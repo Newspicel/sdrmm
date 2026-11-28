@@ -42,9 +42,10 @@ export const INSTALLS: Install[] = [
 echo "deb [signed-by=/usr/share/keyrings/sdrmm.gpg] \\
 https://downloads.sdrmm.com/packages/deb stable main" \\
   | sudo tee /etc/apt/sources.list.d/sdrmm.list
-sudo apt update
-sudo apt install sdrmm-app`,
+sudo apt update`,
       },
+      { label: "App", lines: "sudo apt install sdrmm-app" },
+      { label: "Server", lines: "sudo apt install sdrmm\nsudo systemctl enable --now sdrmm" },
     ],
   },
   {
@@ -55,9 +56,10 @@ sudo apt install sdrmm-app`,
     shells: [
       {
         lines: `sudo dnf config-manager addrepo \\
-  --from-repofile=https://downloads.sdrmm.com/packages/rpm/sdrmm.repo
-sudo dnf install sdrmm-app`,
+  --from-repofile=https://downloads.sdrmm.com/packages/rpm/sdrmm.repo`,
       },
+      { label: "App", lines: "sudo dnf install sdrmm-app" },
+      { label: "Server", lines: "sudo dnf install sdrmm\nsudo systemctl enable --now sdrmm" },
     ],
   },
   {

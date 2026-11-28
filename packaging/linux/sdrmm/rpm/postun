@@ -1,0 +1,6 @@
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload || true
+  if [ "$1" -ge 1 ]; then
+    systemctl try-restart sdrmm.service || true
+  fi
+fi

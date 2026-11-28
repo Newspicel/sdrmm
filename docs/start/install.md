@@ -17,7 +17,7 @@ The desktop app binds a random loopback port reachable only on this machine.
 
 ## Portable server
 
-Unpack the `sdrmm` archive from the [download page](/download) (or `brew install sdrmm`) and run `./sdrmm` (`sdrmm.exe` on Windows), then open `http://localhost:8080`.
+Unpack the `sdrmm` archive from the [download page](/download) (or `brew install sdrmm`) and run `./sdrmm` (`sdrmm.exe` on Windows), then open `http://localhost:8080`. On Debian, Ubuntu and Fedora, install `sdrmm` from APT or DNF to run it as a [service](../server/deployment.md#as-a-system-service).
 
 Pass `--bind 0.0.0.0:8080` to reach it from other machines; `sdrmm` then creates a [token](../server/configuration.md#token) and serves [HTTPS](../server/configuration.md#https-and-webtransport). For Docker USB passthrough and certificates, see [Deployment](../server/deployment.md#docker-compose).
 

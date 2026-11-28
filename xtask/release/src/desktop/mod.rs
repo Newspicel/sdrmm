@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::dist::release_features;
 use crate::media::{ensure_target, host_triple, media_dir, run_against_media_with};
+use crate::pack::fresh;
 use crate::proc::{run_with_env, utf8};
 use crate::web::web_build;
 
@@ -92,7 +93,7 @@ pub fn package(root: &Path, target: Option<&str>, formats: &str) -> Result<()> {
     }
     let platform = build(root, target)?;
     let release = release_dir(root, target);
-    let stage = stage::fresh(&release.join("desktop"))?;
+    let stage = fresh(&release.join("desktop"))?;
     let staged = stage::stage(root, &platform, &release, &stage)?;
     let config = config::write(root, &platform, &staged, &stage, &release)?;
     let packaged: Vec<&str> = formats.iter().copied().filter(|f| *f != "rpm").collect();
@@ -116,7 +117,7 @@ pub fn run(root: &Path) -> Result<()> {
 pub fn runnable_app(root: &Path) -> Result<PathBuf> {
     let platform = build(root, None)?;
     let release = release_dir(root, None);
-    let stage = stage::fresh(&release.join("desktop"))?;
+    let stage = fresh(&release.join("desktop"))?;
     stage::runnable(root, &platform, &release, &stage)
 }
 

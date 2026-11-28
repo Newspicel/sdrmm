@@ -32,6 +32,14 @@ describe("INSTALLS", () => {
     expect(brew?.shells.map((shell) => shell.label)).toEqual(["App", "Server"]);
   });
 
+  it("offers the app and the server from each Linux repository", () => {
+    for (const id of ["apt", "dnf"]) {
+      const shells = INSTALLS.find((install) => install.id === id)?.shells ?? [];
+      expect(shells.map((shell) => shell.label)).toEqual([undefined, "App", "Server"]);
+      expect(shells[2]?.lines).toContain("install sdrmm\n");
+    }
+  });
+
   it("updates the Nix version line cleanly", () => {
     const nix = INSTALLS.find((install) => install.id === "nix");
     expect(nix?.shells[0]?.dynamicVersion).toBe(true);

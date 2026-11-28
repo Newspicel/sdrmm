@@ -26,6 +26,25 @@ pub fn run_with_env(program: &str, args: &[&str], cwd: &Path, env: &[(&str, &str
     Ok(())
 }
 
+/// Runs `program` and hands back what it printed.
+pub fn output(program: &str, args: &[&str], cwd: &Path) -> Result<String> {
+    println!("$ {program} {}", shown(args).join(" "));
+    let out = Command::new(program)
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .with_context(|| format!("failed to spawn `{program}` (is it installed?)"))?;
+    if !out.status.success() {
+        bail!(
+            "`{program} {}` failed with {}: {}",
+            shown(args).join(" "),
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    String::from_utf8(out.stdout).with_context(|| format!("`{program}` printed non-UTF-8"))
+}
+
 /// Inline JSON configs are long; the log shows their first line.
 fn shown<'a>(args: &[&'a str]) -> Vec<&'a str> {
     args.iter()

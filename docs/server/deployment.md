@@ -48,7 +48,17 @@ ipc: host
 
 ## As a system service
 
-Run under a non-root user with USB group access and absolute paths; stop with `SIGTERM` so recordings finalize:
+The `sdrmm` package from APT or DNF ships a systemd unit:
+
+```sh
+sudo apt install sdrmm   # or: sudo dnf install sdrmm
+sudo systemctl enable --now sdrmm
+sudo cat /var/lib/sdrmm/access-token
+```
+
+It serves `https://<host>:8080` as user `sdrmm` (groups `plugdev`, `dialout`, `render`) with its data in `/var/lib/sdrmm`. Change flags with `sudo systemctl edit sdrmm`.
+
+Elsewhere, run under a non-root user with USB group access and absolute paths; stop with `SIGTERM` so recordings finalize:
 
 ```sh
 /usr/local/bin/sdrmm --bind 0.0.0.0:8080 --db /var/lib/sdrmm/sdrmm.db --recordings-dir /var/lib/sdrmm/recordings

@@ -27,14 +27,6 @@ pub struct Staged {
     pub resources: Vec<PathBuf>,
 }
 
-pub fn fresh(dir: &Path) -> Result<PathBuf> {
-    if dir.exists() {
-        std::fs::remove_dir_all(dir).with_context(|| format!("clear {}", dir.display()))?;
-    }
-    std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-    Ok(dir.to_path_buf())
-}
-
 pub fn stage(root: &Path, platform: &Platform, release: &Path, stage: &Path) -> Result<Staged> {
     let cef = cef_dir(root, platform)?;
     let bin_dir = stage.join("bin");

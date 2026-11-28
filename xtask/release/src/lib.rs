@@ -9,6 +9,8 @@ pub mod linkage;
 pub mod media;
 pub mod pack;
 pub mod proc;
+mod rpm;
+mod server_packages;
 mod sums;
 mod updater;
 mod version;
@@ -74,6 +76,10 @@ pub enum Cmd {
         target: Option<String>,
     },
     SourceDist,
+    ServerPackages {
+        #[arg(long)]
+        target: Option<String>,
+    },
     LinkCheck {
         path: PathBuf,
         #[arg(long = "external")]
@@ -102,6 +108,7 @@ pub fn run(root: &Path, cmd: &Cmd) -> Result<()> {
         Cmd::Aur { version, sums, out } => aur::packages(sums, version, out),
         Cmd::Dist { target } => dist::dist(root, target.as_deref()),
         Cmd::SourceDist => dist::source_dist(root),
+        Cmd::ServerPackages { target } => server_packages::packages(root, target.as_deref()),
         Cmd::LinkCheck { path, external } => linkage::check(path, external),
     }
 }

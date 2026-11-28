@@ -1,0 +1,6 @@
+if command -v systemd-sysusers > /dev/null; then
+  systemd-sysusers /usr/lib/sysusers.d/sdrmm.conf
+fi
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload
+fi

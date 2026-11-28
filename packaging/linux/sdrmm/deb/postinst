@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+  if command -v systemd-sysusers > /dev/null; then
+    systemd-sysusers /usr/lib/sysusers.d/sdrmm.conf
+  fi
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    if [ -n "$2" ]; then
+      systemctl try-restart sdrmm.service
+    fi
+  fi
+fi

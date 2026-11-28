@@ -1,0 +1,18 @@
+[Unit]
+Description=SDRmm server
+Documentation=https://sdrmm.com/docs/server/deployment
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=sdrmm
+Group=sdrmm
+StateDirectory=sdrmm
+ExecStart=/usr/bin/sdrmm --bind 0.0.0.0:8080 --db /var/lib/sdrmm/sdrmm.db --recordings-dir /var/lib/sdrmm/recordings --plugins-dir /var/lib/sdrmm/plugins
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

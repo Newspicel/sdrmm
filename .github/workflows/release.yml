@@ -205,12 +205,26 @@ jobs:
           env -u LD_LIBRARY_PATH -u DYLD_LIBRARY_PATH "$STAGED/sdrmm${{ matrix.exe }}" --doctor | tee doctor
           grep -q 'compiled backends:.*soapy' doctor
           grep -qi 'soapysdr' doctor
+      - name: Server packages
+        if: runner.os == 'Linux'
+        run: |
+          .github/actions/rust/retry.sh 120 sudo apt-get install -y --no-install-recommends dpkg-dev rpm
+          cargo xtask-release server-packages --target ${{ matrix.target }}
+      - name: Install the deb
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends ./dist/sdrmm_*.deb
+          test "$(sdrmm --version)" = "sdrmm $VERSION"
+          getent passwd sdrmm
+          systemd-analyze verify /usr/lib/systemd/system/sdrmm.service
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdrmm-${{ matrix.target }}
           path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.deb
+            dist/*.rpm
           if-no-files-found: error
 
   source:
