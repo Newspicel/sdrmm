@@ -105,15 +105,12 @@ fn a_stream_follows_its_channel_picture_and_sound() {
 }
 
 #[test]
-fn a_stream_takes_its_sound_from_the_picture_wire_when_none_is_wired() {
+fn a_stream_without_a_sound_wire_is_silent() {
     let dir = tempfile::TempDir::new().expect("tempdir");
-    let (engine, ds, ch) = radio(&dir);
+    let (engine, ds, _) = radio(&dir);
     let current = resolved(patch(&[VIDEO_PORT]), &engine);
     let wanted = wanted(&current.graph, &current.patch);
-    assert_eq!(
-        wanted.get("out").and_then(|want| want.audio.clone()),
-        Some(AudioRoute::channel(ds, ch))
-    );
+    assert_eq!(wanted.get("out").map(|want| want.audio.clone()), Some(None));
     engine.remove_device_set(ds).expect("close");
 }
 

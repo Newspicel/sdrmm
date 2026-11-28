@@ -1,4 +1,4 @@
-//! The Stream out node: a channel's pictures and sound as an MPEG transport stream.
+//! The Stream out node: wired pictures and sound as an MPEG transport stream.
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;

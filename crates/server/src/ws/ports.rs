@@ -240,9 +240,7 @@ fn channel_streams(
             Tapped::Symbols(addr),
             Tapped::BasebandSpectrum(addr),
         ],
-        PortType::Video => std::iter::once(Tapped::Video(addr))
-            .chain(crate::audio_fx::video_sound(graph, source, addr).map(Tapped::Audio))
-            .collect(),
+        PortType::Video => vec![Tapped::Video(addr)],
         _ => Vec::new(),
     }
 }

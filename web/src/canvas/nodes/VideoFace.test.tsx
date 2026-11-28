@@ -70,13 +70,13 @@ const TV: ChannelInfo = {
   settings: { frequency_hz: 514_000_000, params: { type: "dvbt", settings: {} } },
 };
 
-function fedBy(hasAudio: boolean): string {
+function fedByTelevision(): string {
   const descriptor: ChannelDescriptor = {
     type_id: "dvbt",
     name: "DVB-T/T2",
     band: { low_hz: -4_000_000, high_hz: 4_000_000 },
     input_rate_hz: 9_142_857,
-    has_audio: hasAudio,
+    has_audio: true,
     has_video: true,
     settings: [],
   };
@@ -105,13 +105,9 @@ function fedBy(hasAudio: boolean): string {
 }
 
 describe("video sound", () => {
-  it("plays the sound a television wire carries", () => {
-    const html = fedBy(true);
-    expect(html).toContain(">Sound<");
-    expect(html).toContain('aria-label="Play"');
-  });
-
-  it("offers no sound for a decoder that makes none", () => {
-    expect(fedBy(false)).not.toContain(">Sound<");
+  it("leaves a television's sound to its audio wire", () => {
+    const html = fedByTelevision();
+    expect(html).not.toContain(">Sound<");
+    expect(html).not.toContain('aria-label="Play"');
   });
 });

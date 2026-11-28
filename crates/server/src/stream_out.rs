@@ -1,4 +1,4 @@
-//! Stream out nodes: each encodes its channel's pictures and sound as an MPEG transport
+//! Stream out nodes: each encodes the pictures and sound wired into it as an MPEG transport
 //! stream, served to players over HTTP or sent to one address over UDP or RTP.
 
 use std::{
@@ -226,12 +226,11 @@ fn wanted(graph: &PatchGraph, patch: &ResolvedPatch) -> HashMap<String, Wanted> 
             let NodeBody::StreamOut(settings) = &node.body else {
                 return None;
             };
-            let (pictured, video) = first_channel(patch, &node.id, VIDEO_PORT)?;
+            let video = first_channel(patch, &node.id, VIDEO_PORT)?;
             let audio = patch
                 .feeds(&node.id, AUDIO_PORT)
                 .iter()
-                .find_map(|feed| feed.audio_routes(graph).into_iter().next())
-                .or_else(|| crate::audio_fx::video_sound(graph, &pictured, video));
+                .find_map(|feed| feed.audio_routes(graph).into_iter().next());
             let want = Wanted {
                 settings: settings.clone(),
                 video,
@@ -242,12 +241,12 @@ fn wanted(graph: &PatchGraph, patch: &ResolvedPatch) -> HashMap<String, Wanted> 
         .collect()
 }
 
-/// The node feeding `port` and the first channel it taps.
-fn first_channel(patch: &ResolvedPatch, node: &str, port: &str) -> Option<(String, ChannelAddr)> {
-    patch.feeds(node, port).iter().find_map(|feed| {
-        let at = feed.tap.iter().flat_map(sdrmm_wire::Tap::channels).next()?;
-        Some((feed.source.clone(), at))
-    })
+/// The first channel the wires into `port` tap.
+fn first_channel(patch: &ResolvedPatch, node: &str, port: &str) -> Option<ChannelAddr> {
+    patch
+        .feeds(node, port)
+        .iter()
+        .find_map(|feed| feed.tap.iter().flat_map(sdrmm_wire::Tap::channels).next())
 }
 
 pub(crate) fn follow(state: &AppState) {
