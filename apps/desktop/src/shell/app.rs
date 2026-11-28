@@ -3,15 +3,17 @@ use cef::*;
 use super::{Start, window};
 
 /// Chromium switches for the browser process. Audio starts without a click, as a desktop app's
-/// does; the one page needs no spare renderer kept warm; macOS never asks for Keychain access,
-/// since nothing here stores a password; and Linux picks Wayland or X11 by the session instead
-/// of always X11. Skia Graphite stays on: on macOS it is Chromium's only GPU backend, and
+/// does; the one page needs no spare renderer kept warm; neither macOS Keychain nor a Linux
+/// wallet is asked for access, since nothing here stores a password; and Linux picks Wayland or
+/// X11 by the session instead of always X11. Skia Graphite stays on: on macOS it is Chromium's only GPU backend, and
 /// without it the GPU, WebGL2 and the waterfall are gone.
 const SWITCHES: &[(&str, &str)] = &[
     ("autoplay-policy", "no-user-gesture-required"),
     ("disable-features", "SpareRendererForSitePerProcess"),
     #[cfg(target_os = "macos")]
     ("use-mock-keychain", ""),
+    #[cfg(target_os = "linux")]
+    ("password-store", "basic"),
     #[cfg(target_os = "linux")]
     ("ozone-platform-hint", "auto"),
 ];
@@ -101,6 +103,16 @@ mod tests {
             .filter(|(name, _)| *name == "disable-features")
             .flat_map(|(_, features)| features.split(','));
         assert!(disabled.all(|feature| feature != "SkiaGraphite"));
+    }
+
+    #[test]
+    fn no_os_password_store_is_asked() {
+        #[cfg(target_os = "macos")]
+        let switch = ("use-mock-keychain", "");
+        #[cfg(target_os = "linux")]
+        let switch = ("password-store", "basic");
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        assert!(SWITCHES.contains(&switch));
     }
 
     #[test]
