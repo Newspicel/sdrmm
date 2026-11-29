@@ -61,6 +61,8 @@ Up to 20 000 pairs per packet. The Device follows the stream's centre and rate; 
 
 **GAIN** is a factor on the samples, 0 to 140 dB.
 
+A link that delivers in bursts (VPN, Wi-Fi) is smoothed: after a stall the stream is held back by one and a half times its length, up to 2 s, so the next one passes unheard.
+
 > [!NOTE]
 > A 15 MS/s stream of 8-bit samples is 240 Mbit/s. Over Wi-Fi or a VPN prefer TCP for wide streams.
 

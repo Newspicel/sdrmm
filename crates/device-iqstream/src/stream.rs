@@ -17,6 +17,7 @@ use sdrmm_device::{
 };
 
 use crate::{
+    pacer::Pacer,
     proto::{HEADER_LEN, Header, MAX_PACKET},
     source::{Bare, Source, Transport},
 };
@@ -171,6 +172,8 @@ struct State {
     tuning: Option<Tuning>,
     expected: Option<u32>,
     sender: Option<(SocketAddr, Instant)>,
+    pacer: Pacer,
+    held: Option<(Frame, Instant)>,
     failure: Option<StreamFailure>,
 }
 
@@ -254,6 +257,8 @@ impl IqStream {
                 tuning,
                 expected: None,
                 sender: None,
+                pacer: Pacer::default(),
+                held: None,
                 failure: None,
             }),
         })
@@ -274,6 +279,26 @@ impl IqStream {
             lost,
             spares: self.spares.clone(),
         })
+    }
+
+    fn rate(&self, state: &State) -> u32 {
+        match self.framing {
+            Framing::Packets(_) => state.tuning.map_or(0, |tuning| tuning.rate),
+            Framing::Bare(bare) => bare.rate,
+        }
+    }
+
+    /// Hands `frame` on now, or holds it until the pacer lets it go.
+    fn paced(&self, state: &mut State, frame: Frame) -> Option<Frame> {
+        let pairs = frame.samples.len() as f64 / 2.0;
+        let span = Duration::from_secs_f64(pairs / f64::from(self.rate(state).max(1)));
+        let now = Instant::now();
+        let wait = state.pacer.admit(now, span);
+        if wait.is_zero() {
+            return Some(frame);
+        }
+        state.held = Some((frame, now + wait));
+        None
     }
 
     fn packet(&self, state: &mut State, header: &Header, body: Range<usize>) -> Step {
@@ -413,16 +438,29 @@ impl CaptureStream for IqStream {
         let deadline = Instant::now() + timeout;
         let mut state = self.state.borrow_mut();
         while !self.stop.stopped.load(Ordering::Acquire) {
-            let left = deadline.saturating_duration_since(Instant::now());
+            let now = Instant::now();
+            let left = deadline.saturating_duration_since(now);
             if left.is_zero() {
                 break;
+            }
+            if let Some((frame, due)) = state.held.take() {
+                if due <= now {
+                    return Next::Block(frame);
+                }
+                state.held = Some((frame, due));
+                std::thread::sleep((due - now).min(left));
+                continue;
             }
             let step = match &self.carrier {
                 Carrier::Tcp(connection) => self.read_connection(connection, &mut state, left),
                 Carrier::Udp(socket) => self.read_datagram(socket, &mut state),
             };
             match step {
-                Step::Frame(frame) => return Next::Block(frame),
+                Step::Frame(frame) => {
+                    if let Some(frame) = self.paced(&mut state, frame) {
+                        return Next::Block(frame);
+                    }
+                }
                 Step::More => {}
                 Step::Idle => break,
                 Step::Ended => return Next::Ended,

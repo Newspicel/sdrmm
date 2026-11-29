@@ -20,6 +20,7 @@ use crate::{
 mod caps;
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing;
+mod pacer;
 mod proto;
 mod source;
 mod stream;
