@@ -1,5 +1,7 @@
 //! Speech models: downloaded once into the data directory, loaded on first use and kept.
 
+mod download;
+
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -10,12 +12,16 @@ use std::{
 use reqwest::Client;
 use sdrmm_dsp::audio::speech::Parakeet;
 use sdrmm_wire::{ModelState, SpeechModel, SpeechModelStatus};
-use sha2::{Digest, Sha256};
-use tokio::io::AsyncWriteExt;
+
+use download::{Download, Retry};
 
 /// How long the download may stall before it counts as broken; the whole file takes minutes.
 const STALL: Duration = Duration::from_secs(60);
 const CONNECT: Duration = Duration::from_secs(30);
+const RETRY: Retry = Retry {
+    attempts: 8,
+    pause: Duration::from_secs(3),
+};
 
 #[derive(Default)]
 pub(crate) struct SpeechModels {
@@ -40,6 +46,10 @@ impl SpeechModels {
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .map(|dir| dir.join(model.file_name()))
+    }
+
+    fn partial(&self, model: SpeechModel) -> Option<PathBuf> {
+        self.path(model).map(|path| path.with_extension("part"))
     }
 
     pub(crate) fn installed(&self, model: SpeechModel) -> bool {
@@ -96,10 +106,15 @@ impl SpeechModels {
             }
         }
         locked(&self.loaded).remove(&model);
-        match self.path(model).filter(|path| path.is_file()) {
-            Some(path) => std::fs::remove_file(path).map_err(|error| error.to_string()),
-            None => Ok(()),
+        for path in [self.path(model), self.partial(model)]
+            .into_iter()
+            .flatten()
+        {
+            if path.is_file() {
+                std::fs::remove_file(path).map_err(|error| error.to_string())?;
+            }
         }
+        Ok(())
     }
 
     /// The model ready to run, read from disk the first time. Blocks while it reads.
@@ -118,71 +133,34 @@ impl SpeechModels {
     }
 
     async fn fetch(&self, model: SpeechModel) -> Result<(), String> {
-        let path = self
-            .path(model)
-            .ok_or_else(|| "no data directory for models".to_owned())?;
+        let (Some(path), Some(partial)) = (self.path(model), self.partial(model)) else {
+            return Err("no data directory for models".to_owned());
+        };
         if let Some(dir) = path.parent() {
             tokio::fs::create_dir_all(dir)
                 .await
                 .map_err(|error| error.to_string())?;
         }
-        let partial = path.with_extension("part");
-        let fetched = self.stream_to(model, &partial).await;
-        if let Err(error) = fetched {
-            let _ = tokio::fs::remove_file(&partial).await;
-            return Err(error);
-        }
-        tokio::fs::rename(&partial, &path)
-            .await
-            .map_err(|error| error.to_string())
-    }
-
-    async fn stream_to(&self, model: SpeechModel, partial: &std::path::Path) -> Result<(), String> {
-        let expected = model.artifact();
-        let url = model.url();
         let client = Client::builder()
             .connect_timeout(CONNECT)
             .read_timeout(STALL)
             .build()
             .map_err(|error| format!("no HTTP client: {error}"))?;
-        let mut response = client
-            .get(&url)
-            .send()
+        let url = model.url();
+        let download = Download {
+            client: &client,
+            url: &url,
+            partial: &partial,
+            artifact: model.artifact(),
+        };
+        download
+            .run(&RETRY, |received| {
+                locked(&self.active).insert(model, ModelState::Downloading { received });
+            })
+            .await?;
+        tokio::fs::rename(&partial, &path)
             .await
-            .map_err(|error| format!("could not reach {url}: {error}"))?;
-        if !response.status().is_success() {
-            return Err(format!("{url} answered {}", response.status()));
-        }
-        let mut file = tokio::fs::File::create(partial)
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut digest = Sha256::new();
-        let mut received = 0u64;
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|error| format!("download broke off: {error}"))?
-        {
-            received += chunk.len() as u64;
-            if received > expected.bytes {
-                return Err("download is larger than expected".into());
-            }
-            digest.update(&chunk);
-            file.write_all(&chunk)
-                .await
-                .map_err(|error| error.to_string())?;
-            locked(&self.active).insert(model, ModelState::Downloading { received });
-        }
-        file.flush().await.map_err(|error| error.to_string())?;
-        let sum: String = digest
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        if received != expected.bytes || sum != expected.sha256 {
-            return Err("download does not match its checksum".into());
-        }
-        Ok(())
+            .map_err(|error| error.to_string())
     }
 }
 
