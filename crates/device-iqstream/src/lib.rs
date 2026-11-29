@@ -68,7 +68,7 @@ impl DeviceDriver for IqStreamDriver {
 
     fn spec(&self) -> BackendSpec {
         BackendSpec::new(DRIVER_ID, "IQ stream", BackendReach::Network)
-            .address_hint("192.168.1.5:12000 or udp://0.0.0.0:12000")
+            .address_hint("192.168.1.5:12000 or 0.0.0.0:12000?udp")
     }
 
     fn probe(&self) -> Vec<DeviceInfo> {

@@ -9,6 +9,8 @@ use crate::proto::{Coding, DEFAULT_PORT};
 
 const UDP: &str = "udp://";
 const TCP: &str = "tcp://";
+/// The address field of the app drops a scheme, so UDP is also asked for behind the address.
+const UDP_FLAG: &str = "udp";
 const MIN_RATE: u32 = 1_000;
 const MAX_RATE: u32 = 100_000_000;
 
@@ -29,8 +31,8 @@ pub struct Bare {
 }
 
 /// Where a stream comes from, as the address field spells it: `host:port`,
-/// `udp://address:port`, and `?samples=cs16&rate=2000000&skip=12` behind either for a stream
-/// without a header.
+/// `address:port?udp`, and `?samples=cs16&rate=2000000&skip=12` behind either for a stream
+/// without a header. `udp://address:port` says the same as `?udp`.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct Source {
     pub transport: Transport,
@@ -51,11 +53,24 @@ fn scheme(key: &str) -> (Transport, &str) {
     }
 }
 
-fn bare(query: &str) -> Result<Bare, String> {
+fn query(text: &str) -> Result<(bool, Option<Bare>), String> {
+    let (flags, named): (Vec<&str>, Vec<&str>) = text
+        .split('&')
+        .filter(|part| !part.is_empty())
+        .partition(|part| part.eq_ignore_ascii_case(UDP_FLAG));
+    let bare = if named.is_empty() {
+        None
+    } else {
+        Some(bare(&named)?)
+    };
+    Ok((!flags.is_empty(), bare))
+}
+
+fn bare(parts: &[&str]) -> Result<Bare, String> {
     let mut coding = None;
     let mut rate = None;
     let mut skip = 0;
-    for part in query.split('&').filter(|part| !part.is_empty()) {
+    for part in parts {
         let (name, value) = part
             .split_once('=')
             .ok_or_else(|| format!("{part}: expected name=value"))?;
@@ -91,15 +106,14 @@ fn bare(query: &str) -> Result<Bare, String> {
 impl Source {
     pub fn parse(key: &str) -> Result<Self, DeviceError> {
         let refused = |why: String| DeviceError::NotFound(format!("{key}: {why}"));
-        let (transport, rest) = scheme(key.trim());
-        let (address, query) = match rest.split_once('?') {
-            Some((address, query)) => (address, Some(query)),
-            None => (rest, None),
-        };
+        let (scheme, rest) = scheme(key.trim());
+        let (address, behind) = rest.split_once('?').unwrap_or((rest, ""));
+        let (udp, bare) = query(behind).map_err(refused)?;
+        let transport = if udp { Transport::Udp } else { scheme };
         let source = Self {
             transport,
             endpoint: Endpoint::parse(address.trim_end_matches('/'), DEFAULT_PORT)?,
-            bare: query.map(bare).transpose().map_err(refused)?,
+            bare,
         };
         if transport == Transport::Udp {
             source.listen_at()?;
@@ -120,16 +134,20 @@ impl Source {
 
 impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut behind = Vec::new();
         if self.transport == Transport::Udp {
-            f.write_str(UDP)?;
+            behind.push(UDP_FLAG.to_string());
+        }
+        if let Some(bare) = self.bare {
+            behind.push(format!("samples={}", bare.coding.name()));
+            behind.push(format!("rate={}", bare.rate));
+            if bare.skip > 0 {
+                behind.push(format!("skip={}", bare.skip));
+            }
         }
         write!(f, "{}", self.endpoint)?;
-        let Some(bare) = self.bare else {
-            return Ok(());
-        };
-        write!(f, "?samples={}&rate={}", bare.coding.name(), bare.rate)?;
-        if bare.skip > 0 {
-            write!(f, "&skip={}", bare.skip)?;
+        if !behind.is_empty() {
+            write!(f, "?{}", behind.join("&"))?;
         }
         Ok(())
     }
@@ -154,16 +172,20 @@ mod tests {
 
     #[test]
     fn udp_names_the_local_address_it_listens_on() {
-        let source = Source::parse("UDP://0.0.0.0:12001").expect("parses");
+        let source = Source::parse("0.0.0.0:12001?udp").expect("parses");
         assert_eq!(source.transport, Transport::Udp);
-        assert_eq!(source.to_string(), "udp://0.0.0.0:12001");
+        assert_eq!(source.to_string(), "0.0.0.0:12001?udp");
+        assert_eq!(
+            Source::parse("UDP://0.0.0.0:12001").expect("parses"),
+            source
+        );
         assert_eq!(
             source.listen_at().expect("an address"),
             "0.0.0.0:12001".parse().expect("valid")
         );
-        assert_eq!(spelled("udp://239.1.2.3"), "udp://239.1.2.3:12000");
-        assert_eq!(spelled("udp://[::]:9000"), "udp://[::]:9000");
-        assert!(Source::parse("udp://radio.local:12001").is_err());
+        assert_eq!(spelled("239.1.2.3?udp"), "239.1.2.3:12000?udp");
+        assert_eq!(spelled("udp://[::]:9000"), "[::]:9000?udp");
+        assert!(Source::parse("radio.local:12001?udp").is_err());
     }
 
     #[test]
@@ -182,8 +204,8 @@ mod tests {
             "10.0.0.5:5000?samples=cs16&rate=2000000&skip=12"
         );
         assert_eq!(
-            spelled("udp://0.0.0.0:7000?samples=cu8&rate=250000"),
-            "udp://0.0.0.0:7000?samples=cu8&rate=250000"
+            spelled("0.0.0.0:7000?samples=cu8&rate=250000&udp"),
+            "0.0.0.0:7000?udp&samples=cu8&rate=250000"
         );
     }
 

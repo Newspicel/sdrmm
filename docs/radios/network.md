@@ -39,7 +39,7 @@ Takes IQ samples another program sends, on this computer or another. Receive onl
 | Address | Stream |
 |---|---|
 | `host:port` | TCP, SDRmm connects to the sender |
-| `udp://0.0.0.0:port` | UDP, SDRmm listens: every interface, one address of this computer, or a multicast group |
+| `0.0.0.0:port?udp` | UDP, SDRmm listens: every interface, one address of this computer, or a multicast group |
 
 **With a header** (automatic): each packet starts with 36 bytes, little endian. Over UDP a datagram is one packet.
 

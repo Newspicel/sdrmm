@@ -55,7 +55,7 @@ fn open(key: &str) -> Box<dyn SdrDevice> {
 
 fn free_udp() -> String {
     let probe = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a free port");
-    format!("udp://{}", probe.local_addr().expect("addr"))
+    format!("{}?udp", probe.local_addr().expect("addr"))
 }
 
 fn floats(frame: &[u8]) -> Vec<f32> {
@@ -340,7 +340,7 @@ fn a_bare_tcp_stream_skips_its_preamble_and_keeps_split_pairs_together() {
 
 #[test]
 fn a_bare_udp_stream_skips_the_front_of_every_datagram() {
-    let key = format!("{}?samples=cu8&rate=250000&skip=2", free_udp());
+    let key = format!("{}&samples=cu8&rate=250000&skip=2", free_udp());
     let source = Source::parse(&key).expect("parses");
     let framing = Framing::Bare(Bare {
         coding: Coding::Cu8,
