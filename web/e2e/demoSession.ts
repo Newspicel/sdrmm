@@ -34,8 +34,16 @@ interface Command {
   data?: Record<string, unknown>;
 }
 
-/** The demo serves the generated catalog, so a recording never carries a stale copy. */
 export const CATALOG_PATH = "/api/patch/catalog";
+export const CHANNEL_TYPES_PATH = "/api/channeltypes";
+export const ENCODER_TYPES_PATH = "/api/encodertypes";
+
+/** The demo serves these from generated files, so a recording never carries a stale copy. */
+export const GENERATED_PATHS: readonly string[] = [
+  CATALOG_PATH,
+  CHANNEL_TYPES_PATH,
+  ENCODER_TYPES_PATH,
+];
 
 const SUBSCRIPTION = /^(?:Un)?[Ss]ubscribe([A-Za-z]+)$/;
 const VOLATILE = new Set(["fps", "bins", "params"]);

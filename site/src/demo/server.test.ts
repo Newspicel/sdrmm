@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   CATALOG_PATH,
+  CHANNEL_TYPES_PATH,
   type DemoSession,
+  ENCODER_TYPES_PATH,
   type RecordedResponse,
 } from "../../../web/e2e/demoSession";
 import CATALOG from "../../../web/src/generated/catalog-fixture.json";
+import CHANNEL_TYPES from "../../../web/src/generated/channel-types.json";
+import ENCODER_TYPES from "../../../web/src/generated/encoder-types.json";
 import { DemoServer } from "./server";
 
 function recorded(path: string, body: unknown): RecordedResponse {
@@ -81,6 +85,22 @@ describe("DemoServer", () => {
 
   it("serves the generated node catalog", async () => {
     expect((await call(server(), "GET", CATALOG_PATH)).body).toEqual(CATALOG);
+  });
+
+  it("answers a channel band from its generated type", async () => {
+    const nfm = CHANNEL_TYPES.types.find((type) => type.type_id === "nfm");
+    const params = { type: "nfm", settings: {} };
+    expect((await call(server(), "POST", "/api/channeltypes/band", params)).body).toEqual(
+      nfm?.band,
+    );
+    expect((await call(server(), "POST", "/api/channeltypes/band", { type: "nope" })).status).toBe(
+      400,
+    );
+  });
+
+  it("serves the generated channel and encoder types", async () => {
+    expect((await call(server(), "GET", CHANNEL_TYPES_PATH)).body).toEqual(CHANNEL_TYPES);
+    expect((await call(server(), "GET", ENCODER_TYPES_PATH)).body).toEqual(ENCODER_TYPES);
   });
 
   it("answers an unrecorded GET with an API error", async () => {

@@ -1,8 +1,8 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { type Page, type Response, test } from "@playwright/test";
 import {
-  CATALOG_PATH,
   type DemoSession,
+  GENERATED_PATHS,
   type RecordedMessage,
   type RecordedResponse,
   type RecordedStream,
@@ -69,7 +69,7 @@ class Tape {
       if (
         url.pathname.startsWith("/api/") &&
         url.pathname !== "/api/ws" &&
-        url.pathname !== CATALOG_PATH
+        !GENERATED_PATHS.includes(url.pathname)
       ) {
         const method = response.request().method();
         this.responses.set(`${method} ${url.pathname}${url.search}`, capture(response));

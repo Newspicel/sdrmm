@@ -1,10 +1,15 @@
 import {
   CATALOG_PATH,
+  CHANNEL_TYPES_PATH,
   type DemoSession,
+  ENCODER_TYPES_PATH,
   type RecordedResponse,
 } from "../../../web/e2e/demoSession";
 import CATALOG from "../../../web/src/generated/catalog-fixture.json";
+import CHANNEL_TYPES from "../../../web/src/generated/channel-types.json";
+import ENCODER_TYPES from "../../../web/src/generated/encoder-types.json";
 import type {
+  ChannelParams,
   ChannelSettings,
   DeviceSettings,
   NodeAction,
@@ -15,6 +20,14 @@ import type {
   WorkspaceSnapshot,
   WorkspacesResponse,
 } from "../../../web/src/lib/types";
+
+const GENERATED = new Map<string, unknown>([
+  [CATALOG_PATH, CATALOG],
+  [CHANNEL_TYPES_PATH, CHANNEL_TYPES],
+  [ENCODER_TYPES_PATH, ENCODER_TYPES],
+]);
+
+const CHANNEL_BAND_PATH = "/api/channeltypes/band";
 
 const WORKSPACE = /^\/api\/workspaces\/(\d+)$/;
 const STEP = /^\/api\/workspaces\/(\d+)\/(undo|redo)$/;
@@ -59,14 +72,18 @@ export class DemoServer {
   }
 
   private dynamic(method: string, path: string, body: string | null): Response | null {
-    if (method === "GET" && path === CATALOG_PATH) {
-      return json(CATALOG);
+    const generated = GENERATED.get(path);
+    if (method === "GET" && generated !== undefined) {
+      return json(generated);
     }
     if (method === "GET" && path === "/api/state" && this.state !== null) {
       return json(this.state);
     }
     if (method === "GET" && path === "/api/workspaces" && this.list !== null) {
       return json(this.list);
+    }
+    if (method === "POST" && path === CHANNEL_BAND_PATH && body !== null) {
+      return channelBand(JSON.parse(body) as ChannelParams);
     }
     const workspace = WORKSPACE.exec(path);
     const detail = workspace === null ? undefined : this.details.get(Number(workspace[1]));
@@ -226,6 +243,17 @@ function json(body: unknown): Response {
   return new Response(JSON.stringify(body), {
     headers: { "content-type": "application/json" },
   });
+}
+
+/** A fresh channel's band: the demo has no decoder to lay out settings the operator changed. */
+function channelBand(params: ChannelParams): Response {
+  const type = CHANNEL_TYPES.types.find((entry) => entry.type_id === params.type);
+  return type === undefined
+    ? new Response(JSON.stringify({ error: "Unknown channel type" }), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      })
+    : json(type.band);
 }
 
 function empty(): Response {

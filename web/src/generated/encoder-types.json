@@ -1,0 +1,230 @@
+{
+  "types": [
+    {
+      "type_id": "nfm",
+      "name": "NFM",
+      "summary": "Narrowband FM voice",
+      "rate_hz": 48000.0,
+      "bandwidth_hz": 12500.0,
+      "input": "audio",
+      "settings": [
+        {
+          "key": "bandwidth_hz",
+          "label": "BW",
+          "title": "Channel bandwidth",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": 12500.0,
+                "label": "12.5 kHz"
+              },
+              {
+                "value": 25000.0,
+                "label": "25 kHz"
+              }
+            ]
+          }
+        },
+        {
+          "key": "inversion",
+          "label": "Inversion",
+          "title": "Scramble by inverting the voice",
+          "control": {
+            "type": "toggle"
+          }
+        },
+        {
+          "key": "inversion_hz",
+          "label": "Carrier",
+          "title": "Inversion carrier",
+          "control": {
+            "type": "number",
+            "min": 1500.0,
+            "max": 4500.0,
+            "step": 50.0,
+            "unit": "Hz"
+          },
+          "when": [
+            {
+              "key": "inversion",
+              "any_of": [
+                true
+              ]
+            }
+          ]
+        },
+        {
+          "key": "compander",
+          "label": "Compander",
+          "title": "Compress audio 2:1 for a receiver that expands it",
+          "control": {
+            "type": "toggle"
+          }
+        }
+      ],
+      "defaults": {
+        "bandwidth_hz": 12500.0,
+        "compander": false,
+        "inversion": false,
+        "inversion_hz": 3300.0
+      }
+    },
+    {
+      "type_id": "am",
+      "name": "AM",
+      "summary": "AM voice",
+      "rate_hz": 48000.0,
+      "bandwidth_hz": 10000.0,
+      "input": "audio",
+      "settings": [
+        {
+          "key": "bandwidth_hz",
+          "label": "BW",
+          "title": "Channel bandwidth",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": 5000.0,
+                "label": "5 kHz"
+              },
+              {
+                "value": 8000.0,
+                "label": "8 kHz"
+              },
+              {
+                "value": 10000.0,
+                "label": "10 kHz"
+              }
+            ]
+          }
+        }
+      ],
+      "defaults": {
+        "bandwidth_hz": 10000.0
+      }
+    },
+    {
+      "type_id": "ssb",
+      "name": "SSB",
+      "summary": "Single sideband voice",
+      "rate_hz": 48000.0,
+      "bandwidth_hz": 2700.0,
+      "input": "audio",
+      "settings": [
+        {
+          "key": "sideband",
+          "label": "Side",
+          "title": "Sideband",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "usb",
+                "label": "USB"
+              },
+              {
+                "value": "lsb",
+                "label": "LSB"
+              }
+            ]
+          }
+        },
+        {
+          "key": "bandwidth_hz",
+          "label": "BW",
+          "title": "SSB bandwidth",
+          "control": {
+            "type": "number",
+            "min": 200.0,
+            "max": 10000.0,
+            "step": 100.0,
+            "unit": "Hz"
+          }
+        }
+      ],
+      "defaults": {
+        "bandwidth_hz": 2700.0,
+        "sideband": "usb"
+      }
+    },
+    {
+      "type_id": "aprs",
+      "name": "APRS",
+      "summary": "APRS packets",
+      "rate_hz": 48000.0,
+      "bandwidth_hz": 12500.0,
+      "input": "message",
+      "message": [
+        {
+          "key": "source",
+          "label": "From",
+          "title": "Your callsign",
+          "control": {
+            "type": "text",
+            "placeholder": "N0CALL-9",
+            "optional": false,
+            "secret": false
+          }
+        },
+        {
+          "key": "destination",
+          "label": "To",
+          "title": "Destination address",
+          "control": {
+            "type": "text",
+            "placeholder": "APRS",
+            "optional": false,
+            "secret": false
+          }
+        },
+        {
+          "key": "path",
+          "label": "Path",
+          "title": "Digipeater path, comma separated",
+          "control": {
+            "type": "text",
+            "placeholder": "WIDE1-1,WIDE2-1",
+            "optional": false,
+            "secret": false
+          }
+        },
+        {
+          "key": "text",
+          "label": "Text",
+          "title": "APRS information field",
+          "control": {
+            "type": "text",
+            "placeholder": "!4903.50N/07201.75W-",
+            "optional": false,
+            "secret": false
+          }
+        }
+      ],
+      "settings": [
+        {
+          "key": "mode",
+          "label": "Mode",
+          "title": "APRS mode",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "afsk1200",
+                "label": "AFSK 1200"
+              },
+              {
+                "value": "g3ruh9600",
+                "label": "G3RUH 9600"
+              }
+            ]
+          }
+        }
+      ],
+      "defaults": {
+        "mode": "afsk1200"
+      }
+    }
+  ]
+}

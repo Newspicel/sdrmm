@@ -115,6 +115,18 @@ fn generated(root: &Path) -> Result<Vec<(&'static str, String)>> {
             serde_json::to_string_pretty(&channel_defaults())?,
         ),
         (
+            "web/src/generated/channel-types.json",
+            serde_json::to_string_pretty(&sdrmm_wire::ChannelTypesResponse {
+                types: sdrmm_decoder::descriptors(),
+            })?,
+        ),
+        (
+            "web/src/generated/encoder-types.json",
+            serde_json::to_string_pretty(&sdrmm_wire::EncoderTypesResponse {
+                types: sdrmm_decoder::encoder::encoders(),
+            })?,
+        ),
+        (
             "web/src/generated/resolved-fixtures.json",
             resolved_fixtures::contents(root)?,
         ),

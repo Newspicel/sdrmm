@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CATALOG_PATH, type DemoSession } from "../../../web/e2e/demoSession";
+import { type DemoSession, GENERATED_PATHS } from "../../../web/e2e/demoSession";
 import type { ResolvedState, StateSnapshot, WorkspaceDetail } from "../../../web/src/lib/types";
 import { SCENES } from "./scenes";
 
@@ -50,8 +50,9 @@ describe("demo recordings", () => {
     }
   });
 
-  it.each(SCENES.map((scene) => scene.id))("%s carries no node catalog of its own", (scene) => {
-    expect(sessionOf(scene).responses.map((response) => response.path)).not.toContain(CATALOG_PATH);
+  it.each(SCENES.map((scene) => scene.id))("%s carries no generated data of its own", (scene) => {
+    const paths = sessionOf(scene).responses.map((response) => response.path);
+    expect(paths.filter((path) => GENERATED_PATHS.includes(path))).toEqual([]);
   });
 
   it.each(SCENES.map((scene) => scene.id))(
