@@ -38,13 +38,14 @@ espsdr = ["dep:sdrmm-device-espsdr"]
 # AntSDR, PlutoSDR and every other AD936x board that serves libiio, over ethernet or usb. The
 # protocol is spoken directly, so this links no vendor library either.
 ad936x = ["dep:sdrmm-device-ad936x"]
-# rtl_tcp, SpyServer, SDRconnect and KiwiSDR clients. `std::net` plus the rustls the server links
+# rtl_tcp, SpyServer, SDRconnect, KiwiSDR and IQ stream clients. `std::net` plus the rustls the server links
 # anyway, so it costs a release artifact nothing and is part of the minimal build.
 net-client = [
     "dep:sdrmm-device-rtltcp",
     "dep:sdrmm-device-spyserver",
     "dep:sdrmm-device-sdrconnect",
     "dep:sdrmm-device-kiwisdr",
+    "dep:sdrmm-device-iqstream",
 ]
 # Headless wgpu compute. Runtime selection still keeps small transforms on rustfft and falls
 # back to it when the host has no suitable hardware adapter.
@@ -75,6 +76,7 @@ sdrmm-device-rtltcp = { workspace = true, optional = true }
 sdrmm-device-spyserver = { workspace = true, optional = true }
 sdrmm-device-sdrconnect = { workspace = true, optional = true }
 sdrmm-device-kiwisdr = { workspace = true, optional = true }
+sdrmm-device-iqstream = { workspace = true, optional = true }
 sdrmm-decoder.workspace = true
 sdrmm-array.workspace = true
 sdrmm-recorder.workspace = true

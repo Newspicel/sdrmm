@@ -251,6 +251,10 @@ pub fn registry(
             NET_PRIORITY,
             Box::new(sdrmm_device_kiwisdr::KiwiSdrDriver::new()),
         );
+        registry.register(
+            NET_PRIORITY,
+            Box::new(sdrmm_device_iqstream::IqStreamDriver::new()),
+        );
     }
     let reserved: &[DeviceBackend] = if cfg!(feature = "soapy") {
         &[DeviceBackend::SOAPY]

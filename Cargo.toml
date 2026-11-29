@@ -28,6 +28,7 @@ members = [
     "crates/device-tektronix",
     "crates/device-hackrf",
     "crates/device-rtltcp",
+    "crates/device-iqstream",
     "crates/device-spyserver",
     "crates/usb-stream",
     "crates/serial",
@@ -86,6 +87,7 @@ default-members = [
     "crates/device-tektronix",
     "crates/device-hackrf",
     "crates/device-rtltcp",
+    "crates/device-iqstream",
     "crates/device-spyserver",
     "crates/usb-stream",
     "crates/serial",
@@ -153,6 +155,7 @@ sdrmm-device-aaronia = { path = "crates/device-aaronia" }
 sdrmm-device-tektronix = { path = "crates/device-tektronix" }
 sdrmm-device-hackrf = { path = "crates/device-hackrf" }
 sdrmm-device-rtltcp = { path = "crates/device-rtltcp" }
+sdrmm-device-iqstream = { path = "crates/device-iqstream" }
 sdrmm-device-spyserver = { path = "crates/device-spyserver" }
 sdrmm-usb-stream = { path = "crates/usb-stream" }
 sdrmm-serial = { path = "crates/serial" }
