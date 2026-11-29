@@ -318,6 +318,25 @@ fn a_call_at_the_length_limit_continues_in_a_new_call() {
 }
 
 #[test]
+fn a_retune_ends_the_open_call_and_the_next_one_starts_on_the_new_frequency() {
+    let mut analog = analog();
+    let mut decoded = analog.engine.subscribe_decoded();
+    analog.tracker.follow_tuning(&analog.engine.snapshot());
+    analog.feed(&samples(100 * MS));
+    analog
+        .engine
+        .tune_channel(analog.device_set, analog.channel, 144_200_000.0)
+        .expect("retune");
+    analog.tracker.follow_tuning(&analog.engine.snapshot());
+    analog.feed(&samples(100 * MS));
+    analog.feed(&silence(SQUELCH_HOLD_FRAMES));
+
+    let calls = completed(&mut decoded);
+    let heard: Vec<f64> = calls.iter().map(|call| call.freq_hz).collect();
+    assert_eq!(heard, [144_100_000.0, 144_200_000.0]);
+}
+
+#[test]
 fn unbinding_a_channel_completes_its_open_call() {
     let mut analog = analog();
     let mut decoded = analog.engine.subscribe_decoded();

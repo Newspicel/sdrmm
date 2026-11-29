@@ -268,9 +268,11 @@ pub(crate) async fn run(watch: CallWatch) {
                 break;
             };
             let current = resolved.borrow().clone();
-            let (bound, missing) = bindings::bindings(&current.patch, &strong.snapshot());
+            let live = strong.snapshot();
+            let (bound, missing) = bindings::bindings(&current.patch, &live);
             problems.replace(&strong, ProblemSource::Calls, &missing);
             tracker.rebind(bound);
+            tracker.follow_tuning(&live);
             tracker.rename(bindings::talkgroup_names(&current.graph));
             reconcile_audio(&strong, &input_tx, &tracker.sources(), &mut audio_tasks);
         }

@@ -7,7 +7,8 @@ use std::{
 use sdrmm_dsp::{filter::decim::RealDecimator, filter::fir::design_lowpass};
 use sdrmm_engine::{Engine, PcmBlock, PcmPayload};
 use sdrmm_wire::{
-    DecodedRecord, DecoderEvent, DvFrame, DvFrameKind, EventOrigin, TrunkSystemStatus,
+    DecodedRecord, DecoderEvent, DvFrame, DvFrameKind, EventOrigin, StateSnapshot,
+    TrunkSystemStatus,
 };
 
 use super::{CallBinding, bindings::TalkgroupNames};
@@ -185,6 +186,7 @@ pub(super) struct Tracker {
     taps: Vec<f32>,
     bindings: Bindings,
     names: TalkgroupNames,
+    tunings: HashMap<(u32, u32), f64>,
     active: HashMap<CallKey, ActiveCall>,
 }
 
@@ -196,6 +198,7 @@ impl Tracker {
             taps: design_lowpass(ANTIALIAS_TAPS, 0.5 / DECIMATION as f64),
             bindings: HashMap::new(),
             names: HashMap::new(),
+            tunings: HashMap::new(),
             active: HashMap::new(),
         }
     }
@@ -236,6 +239,37 @@ impl Tracker {
             .cloned()
             .collect();
         for key in unbound {
+            self.finish(&key);
+        }
+    }
+
+    /// Ends every open call on a channel that moved. A call is one frequency, and a scanner goes
+    /// from one busy frequency straight to the next without the squelch closing between them.
+    pub(super) fn follow_tuning(&mut self, live: &StateSnapshot) {
+        let tuned: HashMap<(u32, u32), f64> = live
+            .device_sets
+            .iter()
+            .flat_map(|set| {
+                set.channels
+                    .iter()
+                    .map(move |info| ((set.id, info.id), info.settings.frequency_hz))
+            })
+            .filter(|(source, _)| self.bindings.contains_key(source))
+            .collect();
+        let moved: Vec<CallKey> = self
+            .active
+            .keys()
+            .filter(|key| {
+                let source = (key.device_set, key.channel);
+                matches!(
+                    (self.tunings.get(&source), tuned.get(&source)),
+                    (Some(before), Some(now)) if before != now
+                )
+            })
+            .cloned()
+            .collect();
+        self.tunings = tuned;
+        for key in moved {
             self.finish(&key);
         }
     }
