@@ -50,7 +50,41 @@ function harness() {
   };
 }
 
+const AUDIO = {
+  type: "SubscribePort",
+  data: { node: "speaker", port: "audio", params: { spectrum: true } },
+};
+
+function speakerSession(): DemoSession {
+  const frame = btoa(String.fromCharCode(...new Uint8Array(16)));
+  const stream = (kind: string, id: number) => ({
+    key: 'Port:[["node","speaker"],["port","audio"]]',
+    started: JSON.stringify({ type: "PortStream", data: { stream_id: id, kind } }),
+    frames: [{ at: 100, binary: frame }],
+  });
+  return { ...session(), streams: [stream("audio", 1), stream("spectrum", 2)] };
+}
+
 describe("Player", () => {
+  it("replays every stream one subscription opened", () => {
+    const sent: (string | ArrayBuffer)[] = [];
+    let clock = 0;
+    const player = new Player(
+      speakerSession(),
+      (data) => sent.push(data),
+      () => clock,
+    );
+    player.open();
+    player.command(JSON.stringify(AUDIO));
+    clock = 200;
+    player.tick();
+    const kinds = sent
+      .filter((data): data is string => typeof data === "string" && data.includes("PortStream"))
+      .map((data) => (JSON.parse(data) as { data: { kind: string } }).data.kind);
+    expect(kinds).toEqual(["audio", "spectrum"]);
+    expect(sent.filter((data) => data instanceof ArrayBuffer)).toHaveLength(2);
+  });
+
   it("greets on open", () => {
     const { player, sent } = harness();
     player.open();

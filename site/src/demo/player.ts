@@ -14,7 +14,7 @@ interface Stream {
 export type Emit = (data: string | ArrayBuffer) => void;
 
 export class Player {
-  private readonly streams = new Map<string, Stream>();
+  private readonly streams = new Map<string, Stream[]>();
   private readonly active = new Set<string>();
   private readonly events: RecordedMessage[];
   private readonly loopMs: number;
@@ -28,7 +28,9 @@ export class Player {
     private readonly now: () => number,
   ) {
     for (const stream of session.streams) {
-      this.streams.set(stream.key, { started: stream.started, track: frameTrack(stream.frames) });
+      const held = this.streams.get(stream.key) ?? [];
+      held.push({ started: stream.started, track: frameTrack(stream.frames) });
+      this.streams.set(stream.key, held);
     }
     this.events = session.events.filter((event) => event.text !== undefined);
     this.loopMs = session.loopMs;
@@ -46,8 +48,8 @@ export class Player {
   command(text: string): void {
     const command = JSON.parse(text) as { type: string; data?: Record<string, unknown> };
     const key = subscriptionKey(command);
-    const stream = key === null ? undefined : this.streams.get(key);
-    if (key === null || stream === undefined) {
+    const streams = key === null ? undefined : this.streams.get(key);
+    if (key === null || streams === undefined) {
       return;
     }
     if (isUnsubscribe(command)) {
@@ -55,7 +57,9 @@ export class Player {
       return;
     }
     this.active.add(key);
-    this.emit(stream.started);
+    for (const stream of streams) {
+      this.emit(stream.started);
+    }
   }
 
   tick(): void {
@@ -64,12 +68,10 @@ export class Player {
       this.emit(item.text ?? "");
     }
     for (const key of this.active) {
-      const track = this.streams.get(key)?.track;
-      if (track === undefined) {
-        continue;
-      }
-      for (const { item, lap } of due(track.frames, this.loopMs, this.played, elapsed)) {
-        this.emit(lapped(track, item, lap));
+      for (const { track } of this.streams.get(key) ?? []) {
+        for (const { item, lap } of due(track.frames, this.loopMs, this.played, elapsed)) {
+          this.emit(lapped(track, item, lap));
+        }
       }
     }
     this.played = elapsed;
