@@ -8,7 +8,6 @@ import {
 } from "../lib/api";
 import type { AudioAgcMode, AudioProcessing, DenoiseModel, NotchSettings } from "../lib/types";
 import { Button } from "./BaseControls";
-import { Checkbox } from "./Checkbox";
 import {
   AUDIO_DEFAULTS,
   AUDIO_LIMITS,
@@ -18,7 +17,7 @@ import {
   withNotchRemoved,
 } from "./channelSettings";
 import { CHIP_SETTING, ICON_BTN_SM, type Options } from "./controls";
-import { ChipField, ChoiceChip, SettingChip, ToggleChip } from "./face/Chips";
+import { ChipField, ChoiceChip, SettingChip, ToggleChip, YesNo } from "./face/Chips";
 import { formatHz } from "./format";
 import { Icon } from "./Icon";
 import { ModelDownload } from "./ModelDownload";
@@ -29,7 +28,7 @@ import { SliderField } from "./Slider";
 import { useDebouncedCommit } from "./useDebouncedCommit";
 
 const AGC_MODES: Options<AudioAgcMode> = [
-  { value: "off", label: "off" },
+  { value: "off", label: "Off" },
   { value: "slow", label: "Slow" },
   { value: "medium", label: "Med" },
   { value: "fast", label: "Fast" },
@@ -143,28 +142,32 @@ function DeclickChip({ audio, edit }: { audio: AudioProcessing; edit: Edit }) {
       title="Click removal"
     >
       {() => (
-        <ChipField label="Click removal">
-          <Checkbox
-            label="Click removal"
-            checked={enabled}
-            onChange={(next) => edit({ click_removal: { ...clicks, enabled: next } })}
-          />
-          <SliderField
-            label="Click threshold"
-            disabled={!enabled}
-            min={AUDIO_LIMITS.clickThreshold.min}
-            max={AUDIO_LIMITS.clickThreshold.max}
-            step={0.5}
-            value={shown}
-            onChange={slider.change}
-            readout={
-              <>
-                {shown.toFixed(1)}
-                <span className="text-ink-faint">×</span>
-              </>
-            }
-          />
-        </ChipField>
+        <>
+          <ChipField label="De-click">
+            <YesNo
+              label="Click removal"
+              on={enabled}
+              onChange={(next) => edit({ click_removal: { ...clicks, enabled: next } })}
+            />
+          </ChipField>
+          <ChipField label="Threshold">
+            <SliderField
+              label="Click threshold"
+              disabled={!enabled}
+              min={AUDIO_LIMITS.clickThreshold.min}
+              max={AUDIO_LIMITS.clickThreshold.max}
+              step={0.5}
+              value={shown}
+              onChange={slider.change}
+              readout={
+                <>
+                  {shown.toFixed(1)}
+                  <span className="text-ink-faint">×</span>
+                </>
+              }
+            />
+          </ChipField>
+        </>
       )}
     </SettingChip>
   );
@@ -210,24 +213,23 @@ function DenoiseChip({ audio, edit }: { audio: AudioProcessing; edit: Edit }) {
               />
             )}
           </ChipField>
-          {enabled && (
-            <ChipField label="Strength">
-              <SliderField
-                label="Noise reduction strength"
-                min={0}
-                max={1}
-                step={0.05}
-                value={shown}
-                onChange={slider.change}
-                readout={
-                  <>
-                    {Math.round(shown * 100)}
-                    <span className="text-ink-faint">%</span>
-                  </>
-                }
-              />
-            </ChipField>
-          )}
+          <ChipField label="Strength">
+            <SliderField
+              label="Noise reduction strength"
+              disabled={!enabled}
+              min={0}
+              max={1}
+              step={0.05}
+              value={shown}
+              onChange={slider.change}
+              readout={
+                <>
+                  {Math.round(shown * 100)}
+                  <span className="text-ink-faint">%</span>
+                </>
+              }
+            />
+          </ChipField>
         </>
       )}
     </SettingChip>
@@ -249,36 +251,42 @@ function PassbandChip({ audio, edit }: { audio: AudioProcessing; edit: Edit }) {
       title="Audio filter"
     >
       {() => (
-        <ChipField label="Audio filter">
-          <Checkbox
-            label="Audio filter"
-            checked={enabled}
-            onChange={(next) => edit({ filter: { ...filter, enabled: next } })}
-          />
-          <NumberField
-            label="Audio filter low cut"
-            unit="Hz"
-            value={lowHz}
-            min={AUDIO_LIMITS.toneHz.min}
-            max={AUDIO_LIMITS.toneHz.max}
-            step={10}
-            invalid={invalid}
-            className="w-20"
-            onCommit={(low_hz) => edit({ filter: { ...filter, low_hz } })}
-          />
-          <span className="legend">–</span>
-          <NumberField
-            label="Audio filter high cut"
-            unit="Hz"
-            value={highHz}
-            min={AUDIO_LIMITS.toneHz.min}
-            max={AUDIO_LIMITS.toneHz.max}
-            step={10}
-            invalid={invalid}
-            className="w-20"
-            onCommit={(high_hz) => edit({ filter: { ...filter, high_hz } })}
-          />
-        </ChipField>
+        <>
+          <ChipField label="Passband">
+            <YesNo
+              label="Audio filter"
+              on={enabled}
+              onChange={(next) => edit({ filter: { ...filter, enabled: next } })}
+            />
+          </ChipField>
+          <ChipField label="Range">
+            <NumberField
+              label="Audio filter low cut"
+              unit="Hz"
+              value={lowHz}
+              min={AUDIO_LIMITS.toneHz.min}
+              max={AUDIO_LIMITS.toneHz.max}
+              step={10}
+              disabled={!enabled}
+              invalid={enabled && invalid}
+              className="w-20"
+              onCommit={(low_hz) => edit({ filter: { ...filter, low_hz } })}
+            />
+            <span className="legend">–</span>
+            <NumberField
+              label="Audio filter high cut"
+              unit="Hz"
+              value={highHz}
+              min={AUDIO_LIMITS.toneHz.min}
+              max={AUDIO_LIMITS.toneHz.max}
+              step={10}
+              disabled={!enabled}
+              invalid={enabled && invalid}
+              className="w-20"
+              onCommit={(high_hz) => edit({ filter: { ...filter, high_hz } })}
+            />
+          </ChipField>
+        </>
       )}
     </SettingChip>
   );
@@ -301,9 +309,9 @@ function PeakChip({ audio, edit }: { audio: AudioProcessing; edit: Edit }) {
       {() => (
         <>
           <ChipField label="Peak filter">
-            <Checkbox
+            <YesNo
               label="Peak filter"
-              checked={enabled}
+              on={enabled}
               onChange={(next) => edit({ peak: { ...peak, enabled: next } })}
             />
           </ChipField>

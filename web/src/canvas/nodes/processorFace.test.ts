@@ -110,7 +110,7 @@ describe("processorFaults", () => {
 
 describe("ageLabel", () => {
   it("formats ages", () => {
-    expect(ageLabel(undefined, 1_000)).toBe("-");
+    expect(ageLabel(undefined, 1_000)).toBe("–");
     expect(ageLabel(1_000, 1_400)).toBe("0.4 s");
     expect(ageLabel(0, 12_300)).toBe("12 s");
     expect(ageLabel(0, 185_000)).toBe("3 min");

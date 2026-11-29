@@ -685,7 +685,7 @@ function FramedFooter({ children }: { children: ReactNode }) {
     >
       <div
         ref={inner}
-        className="hidden flex-wrap items-center justify-end gap-2 px-2.5 py-2 has-[>:not(:empty)]:flex"
+        className="hidden flex-wrap items-center justify-end gap-x-3 gap-y-2 px-2.5 py-2 has-[>:not(:empty)]:flex"
       >
         <div
           ref={holdFaults}

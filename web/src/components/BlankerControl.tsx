@@ -1,7 +1,6 @@
 import type { NoiseBlankerSettings } from "../lib/types";
-import { Checkbox } from "./Checkbox";
 import { AUDIO_DEFAULTS, AUDIO_LIMITS } from "./channelSettings";
-import { ChipField, SettingChip } from "./face/Chips";
+import { ChipField, SettingChip, YesNo } from "./face/Chips";
 import { SliderField } from "./Slider";
 import { useDebouncedCommit } from "./useDebouncedCommit";
 
@@ -24,28 +23,32 @@ export function BlankerChip({
       title="Cuts impulse noise before the filter"
     >
       {() => (
-        <ChipField label="Noise blanker">
-          <Checkbox
-            label="Noise blanker"
-            checked={enabled}
-            onChange={(next) => onBlanker({ ...blanker, enabled: next })}
-          />
-          <SliderField
-            label="Noise blanker threshold"
-            disabled={!enabled}
-            min={AUDIO_LIMITS.blankerThreshold.min}
-            max={AUDIO_LIMITS.blankerThreshold.max}
-            step={0.5}
-            value={shown}
-            onChange={slider.change}
-            readout={
-              <>
-                {shown.toFixed(1)}
-                <span className="text-ink-faint">×</span>
-              </>
-            }
-          />
-        </ChipField>
+        <>
+          <ChipField label="Noise blanker">
+            <YesNo
+              label="Noise blanker"
+              on={enabled}
+              onChange={(next) => onBlanker({ ...blanker, enabled: next })}
+            />
+          </ChipField>
+          <ChipField label="Threshold">
+            <SliderField
+              label="Noise blanker threshold"
+              disabled={!enabled}
+              min={AUDIO_LIMITS.blankerThreshold.min}
+              max={AUDIO_LIMITS.blankerThreshold.max}
+              step={0.5}
+              value={shown}
+              onChange={slider.change}
+              readout={
+                <>
+                  {shown.toFixed(1)}
+                  <span className="text-ink-faint">×</span>
+                </>
+              }
+            />
+          </ChipField>
+        </>
       )}
     </SettingChip>
   );

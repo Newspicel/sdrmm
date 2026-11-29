@@ -52,18 +52,19 @@ export function GpsFace({ node }: { node: PatchNode }) {
   const error = state?.error ?? null;
   if (source === null) {
     return (
-      <NodeShell node={node} title="GPS position" category="source">
+      <NodeShell node={node} title="GPS position" category="source" subtitle="no source">
         <Inspect node={node.id}>
           <InspectSection label="Source">
             <GpsChoices onChoose={setSource} />
           </InspectSection>
         </Inspect>
         <FaceBody>
-          <FaceEmpty hint="No source" />
+          <FixReadout fix={null} phone={false} />
         </FaceBody>
       </NodeShell>
     );
   }
+  const waiting = fix === null ? (state?.waiting ?? null) : null;
   return (
     <NodeShell
       node={node}
@@ -72,6 +73,8 @@ export function GpsFace({ node }: { node: PatchNode }) {
       subtitle={
         source.type === "phone" ? (
           <PhoneStandingSaid phone={source.phone} error={error} />
+        ) : fix === null && waiting === null ? (
+          "no fix"
         ) : undefined
       }
     >
@@ -91,11 +94,8 @@ export function GpsFace({ node }: { node: PatchNode }) {
         </InspectSection>
       </Inspect>
       <FaceBody>
-        {fix === null ? (
-          <FaceEmpty hint={state?.waiting ?? "No fix"} />
-        ) : (
-          <FixReadout fix={fix} phone={source.type === "phone"} />
-        )}
+        <FixReadout fix={fix} phone={source.type === "phone"} />
+        {waiting !== null && <FaceEmpty hint={waiting} />}
         {source.type === "phone" && <PhoneListFault />}
         {source.type === "nmea" && <SerialListFault />}
         {fix === null && error !== null && !shownAsStanding(source, error) && (
@@ -150,19 +150,23 @@ function SerialListFault() {
   ) : null;
 }
 
-function FixReadout({ fix, phone }: { fix: PositionFix; phone: boolean }) {
-  const tilt = tiltLabel(fix);
+function FixReadout({ fix, phone }: { fix: PositionFix | null; phone: boolean }) {
+  const tilt = fix === null ? null : tiltLabel(fix);
   return (
     <Readouts>
       <Readout label="Position">
-        {fix.latitude.toFixed(6)}, {fix.longitude.toFixed(6)}
+        {fix === null ? null : `${fix.latitude.toFixed(6)}, ${fix.longitude.toFixed(6)}`}
       </Readout>
-      <Readout label="Grid">{gridLocator(fix.latitude, fix.longitude)}</Readout>
-      {fix.accuracy_m != null && <Readout label="Accuracy">±{fix.accuracy_m.toFixed(0)} m</Readout>}
-      {fix.speed_mps != null && (
+      <Readout label="Grid">
+        {fix === null ? null : gridLocator(fix.latitude, fix.longitude)}
+      </Readout>
+      {fix?.accuracy_m != null && (
+        <Readout label="Accuracy">±{fix.accuracy_m.toFixed(0)} m</Readout>
+      )}
+      {fix?.speed_mps != null && (
         <Readout label="Speed">{(fix.speed_mps * 3.6).toFixed(1)} km/h</Readout>
       )}
-      {(phone || fix.heading_deg != null) && (
+      {fix !== null && (phone || fix.heading_deg != null) && (
         <Readout label="Heading" title="True north">
           {headingLabel(fix)}
         </Readout>
@@ -172,7 +176,7 @@ function FixReadout({ fix, phone }: { fix: PositionFix; phone: boolean }) {
           {tilt}
         </Readout>
       )}
-      {phone && <FixAge time={fix.time} />}
+      {fix !== null && phone && <FixAge time={fix.time} />}
     </Readouts>
   );
 }

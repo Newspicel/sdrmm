@@ -113,7 +113,7 @@ function VisibilityPanel({ node, known, view, dim, receivedAt }: SurfaceProps) {
     <>
       <VisibilityPlots node={node} known={known} index={index} dim={dim} />
       {layer !== undefined && (
-        <div className="flex shrink-0 items-center gap-2 border-t border-line pr-2">
+        <div className="flex shrink-0 items-center gap-2 border-t border-line px-2 py-1">
           {layers.length > 1 && (
             <ChoiceChip
               label="Baseline"
@@ -123,11 +123,20 @@ function VisibilityPanel({ node, known, view, dim, receivedAt }: SurfaceProps) {
               onChange={setChosen}
             />
           )}
-          <Readouts ruled={false} className="min-w-0 flex-1">
-            <Readout label={layer.label} title={layer.title}>
+          {layers.length > 1 ? (
+            <span
+              className="min-w-0 flex-1 truncate text-right font-mono text-xs tabular-nums text-ink"
+              title={layer.title}
+            >
               {layer.text}
-            </Readout>
-          </Readouts>
+            </span>
+          ) : (
+            <Readouts ruled={false} padded={false} className="min-w-0 flex-1">
+              <Readout label={layer.label} title={layer.title}>
+                {layer.text}
+              </Readout>
+            </Readouts>
+          )}
           <FringeLine history={fringe} />
         </div>
       )}

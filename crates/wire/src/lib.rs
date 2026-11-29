@@ -329,11 +329,11 @@ pub use voice_chat::{
     VoiceChatState, VoiceChatStatus, VoiceGateSettings,
 };
 pub use workspace::{
-    CreateWorkspaceRequest, DroppedNode, MAX_NAME_LEN, MAX_REGION_ID_LEN, NoticeWire,
-    PatchApplyReport, PatchBinding, PatchRefusal, PlacementCoverage, UpdateWorkspaceRequest,
-    WORKSPACE_EXPORT_VERSION, WORKSPACE_SNAPSHOT_VERSION, WorkspaceDetail, WorkspaceError,
-    WorkspaceExport, WorkspaceHistory, WorkspaceInfo, WorkspaceNotice, WorkspaceNoticeKind,
-    WorkspaceSettings, WorkspaceSnapshot, WorkspacesResponse,
+    CreateTestWorkspacesRequest, CreateWorkspaceRequest, DroppedNode, MAX_NAME_LEN,
+    MAX_REGION_ID_LEN, NoticeWire, PatchApplyReport, PatchBinding, PatchRefusal, PlacementCoverage,
+    UpdateWorkspaceRequest, WORKSPACE_EXPORT_VERSION, WORKSPACE_SNAPSHOT_VERSION, WorkspaceDetail,
+    WorkspaceError, WorkspaceExport, WorkspaceHistory, WorkspaceInfo, WorkspaceNotice,
+    WorkspaceNoticeKind, WorkspaceSettings, WorkspaceSnapshot, WorkspacesResponse,
 };
 pub use workspace_state::{
     WORKSPACE_STATE_VERSION, WorkspaceChannel, WorkspaceDevice, WorkspaceState, WorkspaceTrunk,

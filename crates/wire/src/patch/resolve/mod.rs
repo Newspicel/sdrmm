@@ -23,7 +23,7 @@ mod ports;
 mod wiring;
 
 pub use bind::{bind, bound_devices};
-pub use wiring::{WireVerdict, WiringRequest, wiring};
+pub use wiring::{WireVerdict, WiringRequest, wire_refusal, wiring};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ResolveCtx<'a> {

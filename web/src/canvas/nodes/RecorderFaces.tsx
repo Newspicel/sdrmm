@@ -85,7 +85,7 @@ function FileReadout({ label, file }: { label: string; file: string }) {
   );
 }
 
-const IDLE = "-";
+const IDLE = null;
 
 function RecordStats({
   elapsedS,

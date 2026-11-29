@@ -10,7 +10,7 @@ import {
   NO_ACCOUNT,
 } from "../../lib/accounts";
 import { aboutQuery, accountsQuery } from "../../lib/api";
-import { portOn, useFeeds } from "../../lib/resolved";
+import { useFeeds } from "../../lib/resolved";
 import type {
   Account,
   EventOutputTarget,
@@ -22,7 +22,6 @@ import { useWorkspaceNow, useWorkspaceSelect } from "../context";
 import { patchNode } from "../graph";
 import { Inspect, InspectSection } from "../inspector";
 import {
-  eventOutputConfigured,
   feedTarget,
   newOutputTarget,
   outputServices,
@@ -35,7 +34,7 @@ import {
 } from "./eventOutput";
 import { FeedOutputControls } from "./FeedOutputControls";
 import { MessageChip } from "./MessageChip";
-import { FaceBody, FaceEmpty, NodeShell } from "./NodeShell";
+import { FaceBody, NodeShell } from "./NodeShell";
 import { OutputDelivery } from "./OutputDelivery";
 
 const NO_ACCOUNTS: readonly Account[] = [];
@@ -55,10 +54,6 @@ function EventOutputNodeFace({ node }: { node: PatchNodeOf<"event_output"> }) {
   const target = node.data.target;
   const feeds = useWorkspaceSelect((workspace) => workspace.context.catalog.feeds) ?? NO_FEEDS;
   const inputs = useFeeds(node.id, "events").length;
-  const configured = eventOutputConfigured(target);
-  const audio = useWorkspaceSelect(
-    (workspace) => portOn(workspace.resolved, node.id, "audio", "in") !== undefined,
-  );
   const editOutput = (next: Partial<PatchNodeOf<"event_output">["data"]>) => {
     now().edit((snapshot) => ({
       ...snapshot,
@@ -93,10 +88,14 @@ function EventOutputNodeFace({ node }: { node: PatchNodeOf<"event_output"> }) {
         </InspectSection>
       </Inspect>
       <FaceBody>
-        <Readouts>
+        <Readouts columns={2}>
           <Readout label="Service" title="Where events go">
             {serviceLabel(target.service, feeds)}
           </Readout>
+          <Readout label="Feeds" title="Wired event sources">
+            {inputs}
+          </Readout>
+          <TargetReadout target={target} accounts={accounts} />
         </Readouts>
         {target.service === "feed" ? (
           <FeedOutputControls
@@ -106,54 +105,47 @@ function EventOutputNodeFace({ node }: { node: PatchNodeOf<"event_output"> }) {
             onEdit={editTarget}
           />
         ) : (
-          <>
-            <OutputHint hint={emptyHint(inputs, configured, target, audio)} />
-            <OutputDelivery node={node.id} />
-          </>
+          <OutputDelivery node={node.id} />
         )}
       </FaceBody>
     </NodeShell>
   );
 }
 
-/** What the output does or still needs; nothing while it has no wire. */
-function OutputHint({ hint }: { hint: string | undefined }) {
-  return hint === undefined ? null : <FaceEmpty hint={hint} />;
-}
-
-function emptyHint(inputs: number, configured: boolean, target: EventOutputTarget, audio: boolean) {
-  if (inputs === 0) {
-    return undefined;
-  }
-  if (target.service === "recordings") {
-    return "One WAV per call in Recordings";
-  }
-  if (target.service === "desktop") {
-    return "One notification per event";
-  }
-  if (target.service === "csv") {
-    return configured ? "One row per event in Recordings" : "Enter a file name";
-  }
-  if (target.service === "text") {
-    return configured ? "One line per event in Recordings" : "Enter a file name";
+function TargetReadout({
+  target,
+  accounts,
+}: {
+  target: EventOutputTarget;
+  accounts: readonly Account[];
+}) {
+  if (target.service === "csv" || target.service === "text") {
+    return (
+      <Readout label="File" wide>
+        {target.file.trim() || null}
+      </Readout>
+    );
   }
   if (target.service === "tunnel") {
-    return configured ? "Received IPv4 and IPv6 datagrams" : "Enter the interface name";
+    return (
+      <Readout label="Interface" wide>
+        {target.interface.trim() || null}
+      </Readout>
+    );
   }
-  if (!configured) {
-    return signsIn(target) && (target.account ?? "") === ""
-      ? "Pick an account"
-      : "Enter where to send";
+  if (signsIn(target)) {
+    const account = accountOf(accountsOf(accounts, [target.service]), target.account ?? NO_ACCOUNT);
+    const place = placeOf(target);
+    return (
+      <>
+        <Readout label="Account" wide={place === undefined}>
+          {account?.name ?? null}
+        </Readout>
+        {place !== undefined && <Readout label={place.label}>{place.value.trim() || null}</Readout>}
+      </>
+    );
   }
-  if (target.service === "postgres") {
-    return "One row per event";
-  }
-  if (target.service === "influx") {
-    return "One point per event";
-  }
-  return audio
-    ? "One send per event, with available audio"
-    : "One send per event, as one JSON object";
+  return null;
 }
 
 type TargetOf<S extends EventOutputTarget["service"]> = Extract<EventOutputTarget, { service: S }>;

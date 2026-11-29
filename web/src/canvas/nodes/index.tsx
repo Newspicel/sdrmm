@@ -4,6 +4,7 @@ import { rem } from "../../lib/prefs";
 import type { NodeKind, PatchNode } from "../../lib/types";
 import type { FlowData } from "../Canvas";
 import { nodeMinSize, nodeSize } from "../graph";
+import { FaceErrorBoundary } from "./FaceErrorBoundary";
 import { CanvasSurface } from "./NodeShell";
 
 type Face = ComponentType<{ node: PatchNode }>;
@@ -24,7 +25,9 @@ function mount(Face: Face) {
   return function FaceNode({ data }: NodeProps<Node<FlowData>>) {
     return (
       <CanvasSurface>
-        <Face node={data.node} />
+        <FaceErrorBoundary node={data.node}>
+          <Face node={data.node} />
+        </FaceErrorBoundary>
       </CanvasSurface>
     );
   };

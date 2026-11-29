@@ -5739,6 +5739,53 @@
         }
       }
     },
+    "/api/workspaces/test": {
+      "post": {
+        "operationId": "create_test_workspaces",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTestWorkspacesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Development-only: generates workspaces holding every node kind, decoder, encoder and processor in unwired, stopped and running states and returns the first workspace id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedRowId"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Disabled outside development builds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to build or store the test workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{id}": {
       "get": {
         "operationId": "get_workspace",
@@ -12370,6 +12417,15 @@
         "properties": {
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "CreateTestWorkspacesRequest": {
+        "type": "object",
+        "properties": {
+          "scale": {
+            "type": "number",
+            "format": "float"
           }
         }
       },

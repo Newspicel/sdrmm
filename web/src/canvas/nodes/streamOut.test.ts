@@ -11,7 +11,7 @@ describe("streamUrl", () => {
 
 describe("pictureSize", () => {
   it("is empty until a picture is coded", () => {
-    expect(pictureSize(null)).toBe("—");
+    expect(pictureSize(null)).toBeNull();
     expect(
       pictureSize({
         node: "out",

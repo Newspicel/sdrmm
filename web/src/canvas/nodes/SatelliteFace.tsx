@@ -361,7 +361,7 @@ function TrackValue({
         title={title}
         className={`truncate text-right font-mono tabular-nums ${children === null ? "text-ink-faint" : (tone ?? "text-ink")}`}
       >
-        {children ?? "-"}
+        {children ?? "–"}
       </dd>
     </>
   );
@@ -376,10 +376,10 @@ function TrackDetail({ status }: { status: SatelliteStatus | null }) {
   const uplink = status?.uplink_hz ?? null;
   return (
     <Readouts>
-      <Readout label="Range">{look === null ? "-" : `${look.range_km.toFixed(0)} km`}</Readout>
-      <Readout label="Doppler rate">{rate === null ? "-" : `${formatDoppler(rate)}/s`}</Readout>
+      <Readout label="Range">{look === null ? null : `${look.range_km.toFixed(0)} km`}</Readout>
+      <Readout label="Doppler rate">{rate === null ? null : `${formatDoppler(rate)}/s`}</Readout>
       <Readout label="Send on" title="The uplink corrected so the satellite hears it on frequency">
-        {uplink === null ? "-" : formatMhz(uplink)}
+        {uplink === null ? null : formatMhz(uplink)}
       </Readout>
     </Readouts>
   );

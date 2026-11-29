@@ -1,10 +1,9 @@
 import { useState } from "react";
 import type { ExtraSetting, Range } from "../lib/types";
 import { Input } from "./BaseControls";
-import { Checkbox } from "./Checkbox";
 import { fitsSlider } from "./capabilities";
 import { FIELD } from "./controls";
-import { ChipField, SettingChip, ToggleChip } from "./face/Chips";
+import { ChipField, SettingChip, ToggleChip, YesNo } from "./face/Chips";
 import { NumberField } from "./NumberField";
 import { SearchableSelect } from "./SearchableSelect";
 import { Select } from "./Select";
@@ -185,10 +184,9 @@ function ExtraField({
   switch (setting.kind) {
     case "bool":
       return (
-        <label className="flex items-center gap-1.5">
-          <Checkbox label={name} checked={boolOf(setting, raw)} onChange={onCommit} />
-          <span className="legend">{name}</span>
-        </label>
+        <ChipField label={name}>
+          <YesNo label={name} on={boolOf(setting, raw)} onChange={onCommit} />
+        </ChipField>
       );
     case "enum": {
       const options = setting.options.map((option) => ({

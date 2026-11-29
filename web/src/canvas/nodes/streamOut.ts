@@ -8,8 +8,8 @@ export function streamUrl(path: string, origin: string): string {
   return new URL(withToken(path), origin).href;
 }
 
-export function pictureSize(status: StreamOutStatus | null): string {
-  return status === null || status.width === 0 ? "—" : `${status.width}×${status.height}`;
+export function pictureSize(status: StreamOutStatus | null): string | null {
+  return status === null || status.width === 0 ? null : `${status.width}×${status.height}`;
 }
 
 /** The node's latest status, cleared when the socket reconnects. */

@@ -1,13 +1,14 @@
 use super::{
     ApiError, AppError, AppState, ApplyTemplateRequest, Author, ChannelSettings,
-    CreateWorkspaceRequest, CreatedRowId, DeviceInfo, DeviceSettings, ExamplesResponse,
-    IntoResponse, Json, NodeBody, PatchApplyReport, PatchGraph, Path, Response, ServerEvent, State,
-    StateScope, StateSnapshot, StatusCode, SteppedWorkspace, Store, StoreError, TemplateInfo,
-    TemplatesResponse, UpdateWorkspaceRequest, WorkspaceDetail, WorkspaceExport, WorkspaceSnapshot,
-    WorkspacesResponse, header, lock_gate, radio_of, rejection, workspace,
+    CreateTestWorkspacesRequest, CreateWorkspaceRequest, CreatedRowId, DeviceInfo, DeviceSettings,
+    ExamplesResponse, IntoResponse, Json, NodeBody, PatchApplyReport, PatchCatalog, PatchGraph,
+    Path, Response, ServerEvent, State, StateScope, StateSnapshot, StatusCode, SteppedWorkspace,
+    Store, StoreError, TemplateInfo, TemplatesResponse, UpdateWorkspaceRequest, WorkspaceDetail,
+    WorkspaceExport, WorkspaceSnapshot, WorkspacesResponse, header, lock_gate, radio_of, rejection,
+    workspace,
 };
 use crate::apply::{bring_up, bring_up_active};
-use sdrmm_wire::ResolvedState;
+use sdrmm_wire::{ResolvedState, WorkspaceState};
 
 #[utoipa::path(
     get, path = "/api/templates",
@@ -371,6 +372,63 @@ pub(super) async fn create_workspace(
         let id = store.create_workspace(&req.name, &snapshot)?;
         engine.emit_scope(StateScope::Workspaces);
         Ok(id)
+    })
+    .await??;
+    Ok(Json(CreatedRowId { id }))
+}
+
+#[utoipa::path(
+    post, path = "/api/workspaces/test",
+    request_body = CreateTestWorkspacesRequest,
+    responses(
+        (
+            status = 200,
+            description = "Development-only: generates workspaces holding every node kind, \
+                           decoder, encoder and processor in unwired, stopped and running states \
+                           and returns the first workspace id",
+            body = CreatedRowId,
+        ),
+        (status = 404, description = "Disabled outside development builds", body = ApiError),
+        (status = 500, description = "Failed to build or store the test workspaces", body = ApiError),
+    ),
+)]
+pub(super) async fn create_test_workspaces(
+    State(state): State<AppState>,
+    Json(req): Json<CreateTestWorkspacesRequest>,
+) -> Result<Json<CreatedRowId>, AppError> {
+    if !cfg!(debug_assertions) {
+        return Err(AppError::not_found(
+            "test workspaces are only available in development".to_owned(),
+        ));
+    }
+    let engine = state.engine.clone();
+    let store = state.store.clone();
+    let id = tokio::task::spawn_blocking(move || -> Result<i64, AppError> {
+        let channels = engine.channel_types();
+        let encoders = engine.encoder_types();
+        let catalog = PatchCatalog::build().with_families_of(&channels);
+        let built = crate::test_workspace::build(&catalog, &channels, &encoders, req.scale)
+            .map_err(|reason| AppError::internal(reason.to_owned()))?;
+        let mut created_ids = Vec::with_capacity(built.len());
+        for item in built {
+            let export = WorkspaceExport::new(item.name, item.snapshot, WorkspaceState::new());
+            match store.import_workspace(&export, &[]) {
+                Ok(created) => created_ids.push(created),
+                Err(error) => {
+                    for id in created_ids {
+                        if let Err(undo) = store.delete_workspace(id) {
+                            tracing::warn!(%undo, id, "a partial test workspace stays");
+                        }
+                    }
+                    return Err(error.into());
+                }
+            }
+        }
+        engine.emit_scope(StateScope::Workspaces);
+        created_ids
+            .into_iter()
+            .next()
+            .ok_or_else(|| AppError::internal("no test workspace was built".to_owned()))
     })
     .await??;
     Ok(Json(CreatedRowId { id }))

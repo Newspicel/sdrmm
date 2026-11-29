@@ -8,6 +8,7 @@ import { usePositionStore } from "../../lib/position";
 import type { PatchNode, PhonesResponse, PositionFix } from "../../lib/types";
 import { stubWorkspace } from "../../test/faceHarness";
 import { placed } from "../../test/fixtures";
+import { resolvedNodeOf, resolvedPatch } from "../../test/resolved";
 import { WorkspaceProvider } from "../context";
 import { InlineInspector } from "../inspector";
 import { GpsFace } from "./GpsFace";
@@ -117,5 +118,25 @@ describe("GpsFace with a phone", () => {
     const html = render(phones(true), null, null, true, "Waiting for a fix");
     expect(html).toContain("Waiting for a fix");
     expect(html).not.toContain('role="alert"');
+  });
+
+  it("keeps Position and Grid readouts when no source is chosen", () => {
+    const empty: PatchNode = placed("gps0", { kind: "gps", data: {} });
+    const resolved = resolvedPatch([resolvedNodeOf("gps0", "gps")]);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={queryClient}>
+        <ReactFlowProvider>
+          <WorkspaceProvider
+            value={stubWorkspace({ graph: { nodes: [empty], edges: [] }, resolved })}
+          >
+            <GpsFace node={empty} />
+          </WorkspaceProvider>
+        </ReactFlowProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain("no source");
+    expect(html).toContain(">Position<");
+    expect(html).toContain(">Grid<");
   });
 });

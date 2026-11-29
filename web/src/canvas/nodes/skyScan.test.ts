@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SkyCell, SkyScanParams } from "../../lib/types";
-import { heatColor, levelSpan, skySlot } from "./skyScan";
+import { heatColor, levelSpan, skyGrid, skySlot } from "./skyScan";
 
 const SETTINGS: SkyScanParams = {
   offset_hz: 0,
@@ -16,6 +16,16 @@ const SETTINGS: SkyScanParams = {
 function cell(azimuth_deg: number, elevation_deg: number, level_dbfs = -60): SkyCell {
   return { azimuth_deg, elevation_deg, level_dbfs };
 }
+
+describe("skyGrid", () => {
+  it("matches full turns and partial sweeps", () => {
+    expect(skyGrid(SETTINGS)).toEqual({ columns: 13, rows: 3 });
+    expect(skyGrid({ ...SETTINGS, azimuth_span_deg: 360, elevation_to_deg: 10 })).toEqual({
+      columns: 36,
+      rows: 1,
+    });
+  });
+});
 
 describe("skySlot", () => {
   it("counts columns clockwise from the start, across north", () => {

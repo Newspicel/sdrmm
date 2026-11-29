@@ -1,7 +1,6 @@
 import { Plus, X } from "lucide-react";
 import type { ChannelBand, IfFilter, IfNotch } from "../lib/types";
 import { Button } from "./BaseControls";
-import { Checkbox } from "./Checkbox";
 import {
   IF_LIMITS,
   type IfEdge,
@@ -13,7 +12,7 @@ import {
   withIfNotchRemoved,
 } from "./channelSettings";
 import { CHIP_SETTING, ICON_BTN_SM } from "./controls";
-import { ChipField, SettingChip } from "./face/Chips";
+import { ChipField, SettingChip, YesNo } from "./face/Chips";
 import { Icon } from "./Icon";
 import { NumberField } from "./NumberField";
 import { rowKeys } from "./rowKeys";
@@ -45,9 +44,9 @@ export function IfFilterChip({
       {() => (
         <>
           <ChipField label="IF filter">
-            <Checkbox
+            <YesNo
               label="IF filter"
-              checked={enabled}
+              on={enabled}
               onChange={(next) => onFilter({ ...filter, enabled: next })}
             />
           </ChipField>

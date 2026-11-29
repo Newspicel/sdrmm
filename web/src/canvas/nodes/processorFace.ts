@@ -191,7 +191,7 @@ export function processorFaults(status: ProcessorStatus | null): FaultRow[] {
 
 export function ageLabel(receivedAt: number | undefined, now: number): string {
   if (receivedAt === undefined) {
-    return "-";
+    return "–";
   }
   const seconds = Math.max(0, now - receivedAt) / 1_000;
   if (seconds < 10) {

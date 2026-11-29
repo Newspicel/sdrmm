@@ -645,6 +645,10 @@ export async function createWorkspace(name: string, snapshot?: WorkspaceSnapshot
   ).id;
 }
 
+export async function createTestWorkspaces(scale: number): Promise<number> {
+  return unwrap(await client.POST("/api/workspaces/test", { body: { scale } })).id;
+}
+
 export async function updateWorkspace(
   id: number,
   update: { revision: number; name?: string; snapshot?: WorkspaceSnapshot },

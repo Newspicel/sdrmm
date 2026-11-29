@@ -29,11 +29,22 @@ pub fn wiring(graph: &PatchGraph, from: &PortRef, ctx: &ResolveCtx<'_>) -> Vec<W
         .iter()
         .map(|edge| WireVerdict {
             to: edge.to.clone(),
-            refusal: checks::refusal(&mut net, edge)
-                .map(|error| error.to_string())
-                .or_else(|| shared_clock(&net, edge).map(|refusal| refusal.text())),
+            refusal: refusal_in(&mut net, edge),
         })
         .collect()
+}
+
+#[must_use]
+pub fn wire_refusal(graph: &PatchGraph, edge: &PatchEdge, ctx: &ResolveCtx<'_>) -> Option<String> {
+    let mut net = Net::new(graph, ctx);
+    checks::wire(&mut net);
+    refusal_in(&mut net, edge)
+}
+
+fn refusal_in<'a>(net: &mut Net<'a>, edge: &'a PatchEdge) -> Option<String> {
+    checks::refusal(net, edge)
+        .map(|error| error.to_string())
+        .or_else(|| shared_clock(net, edge).map(|refusal| refusal.text()))
 }
 
 fn targets(net: &Net<'_>, from: &PortRef) -> Vec<PatchEdge> {

@@ -66,6 +66,10 @@ describe("SkyScanFace", () => {
     useSkyScanStore.getState().put({ ...scan(true), cells: [] });
     expect(render(SkyScanFace, SKY).match(/vector-effect="non-scaling-stroke"/g)).toHaveLength(36);
   });
+
+  it("keeps its grid shape before the server reports a status", () => {
+    expect(render(SkyScanFace, SKY).match(/vector-effect="non-scaling-stroke"/g)).toHaveLength(36);
+  });
 });
 
 describe("AimFace", () => {

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { type CSSProperties, useEffect, useState } from "react";
 import { Button } from "../../components/BaseControls";
 import { Chips, ChoiceChip } from "../../components/face/Chips";
 import { FaceFault } from "../../components/face/Fault";
@@ -109,7 +109,10 @@ function VoiceChatNodeFace({ node }: { node: PatchNodeOf<"voice_chat"> }) {
       badge={account === undefined ? undefined : ACCOUNT_SPECS[account.service].label}
     >
       <FaceBody>
-        <div className="flex flex-col px-2 py-2">
+        <div
+          className="flex flex-col px-2 py-2"
+          style={{ "--meter-label": "5.5rem" } as CSSProperties}
+        >
           <GateMeter
             label="To channel"
             title="Patch audio going into the channel"

@@ -6,7 +6,7 @@ import { useWorkspaceSelect } from "../context";
 import { NodeForm, nodeSettings, StatusGrid } from "./NodeForm";
 import { FaceBody, FaceFooter, FaceStanding, NodeShell } from "./NodeShell";
 import { useUnwired, type Want } from "./needs";
-import { heatColor, levelSpan, skySlot } from "./skyScan";
+import { heatColor, levelSpan, skyGrid, skySlot } from "./skyScan";
 
 const NO_READOUTS: readonly Field[] = [];
 const NO_CELLS: readonly SkyCell[] = [];
@@ -27,9 +27,7 @@ export function SkyScanFace({ node }: { node: PatchNode }) {
   return (
     <NodeShell node={node} title="Sky scan" category="tool" live={running}>
       <FaceBody>
-        {settings !== null && status !== undefined && (
-          <SkyHeat settings={settings} status={status} cells={cells} />
-        )}
+        {settings !== null && <SkyHeat settings={settings} status={status} cells={cells} />}
         <NodeForm node={node} />
         <StatusGrid readouts={status?.readouts ?? NO_READOUTS} />
         <FaceStanding unwired={unwired} error={status?.error} waiting={status?.waiting} />
@@ -74,11 +72,12 @@ function SkyHeat({
   cells,
 }: {
   settings: SkyScanParams;
-  status: SkyScanStatus;
+  status: SkyScanStatus | undefined;
   cells: readonly SkyCell[];
 }) {
-  const columns = Math.max(status.columns, 1);
-  const rows = Math.max(status.rows, 1);
+  const fallback = skyGrid(settings);
+  const columns = Math.max(status?.columns ?? fallback.columns, 1);
+  const rows = Math.max(status?.rows ?? fallback.rows, 1);
   const span = levelSpan(cells);
   return (
     <div className="shrink-0 border-b border-line">

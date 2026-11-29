@@ -79,6 +79,7 @@ mod surfaces;
 mod survey;
 mod sweeps;
 mod templates;
+mod test_workspace;
 pub mod tls;
 mod transcriber;
 mod transmit;

@@ -164,12 +164,12 @@ function SignalSurvey({
         </div>
         <Readouts columns={3}>
           <Readout label="Cells">{cells.length}</Readout>
-          <Readout label="At">{targetHz === null ? "- Hz" : formatHz(targetHz)}</Readout>
+          <Readout label="At">{targetHz === null ? null : formatHz(targetHz)}</Readout>
           <Readout
             label="Level"
             title="Relative receiver level. Keep gain and antenna fixed when comparing locations"
           >
-            {levelDbfs === null ? "- dBFS" : `${levelDbfs.toFixed(1)} dBFS`}
+            {levelDbfs === null ? null : `${levelDbfs.toFixed(1)} dBFS`}
           </Readout>
         </Readouts>
       </FaceBody>

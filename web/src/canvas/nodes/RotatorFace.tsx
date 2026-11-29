@@ -176,10 +176,10 @@ function FollowReadouts({ status }: { status: RotatorStatus | null }) {
   return (
     <>
       <Readout label="Following" title="The best pass in view, or the first to rise">
-        {following ?? "-"}
+        {following}
       </Readout>
       <Readout label="Pass">
-        {lead?.next_pass == null ? "-" : passWhen(lead.next_pass, now)}
+        {lead?.next_pass == null ? null : passWhen(lead.next_pass, now)}
       </Readout>
     </>
   );
@@ -286,8 +286,8 @@ function MountChips({ data, onEdit }: { data: RotatorNode; onEdit: Edit }) {
 }
 
 const FLIP_OPTIONS = [
-  { value: "off", label: "off" },
-  { value: "on", label: "on" },
+  { value: "off", label: "Off" },
+  { value: "on", label: "On" },
 ];
 
 function LinkChoices({ onPick }: { onPick: Pick }) {

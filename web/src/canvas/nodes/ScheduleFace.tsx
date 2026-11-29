@@ -3,6 +3,7 @@ import { Button, Input } from "../../components/BaseControls";
 import { BTN, FIELD, ICON_BTN_SM_DANGER } from "../../components/controls";
 import { Chips } from "../../components/face/Chips";
 import { FaceFault } from "../../components/face/Fault";
+import { Readout, Readouts } from "../../components/face/Readouts";
 import { TextChip } from "../../components/face/TextChip";
 import { Icon } from "../../components/Icon";
 import { SegmentedToggles } from "../../components/Segmented";
@@ -13,7 +14,7 @@ import { useNow } from "../../lib/useNow";
 import { useWorkspaceNow } from "../context";
 import { patchNode } from "../graph";
 import { Inspect, InspectSection } from "../inspector";
-import { FaceBody, FaceEmpty, NodeShell } from "./NodeShell";
+import { FaceBody, NodeShell } from "./NodeShell";
 import { useUnwired, type Want } from "./needs";
 import {
   clockText,
@@ -96,7 +97,11 @@ function ScheduleNodeFace({ node }: { node: PatchNodeOf<"schedule"> }) {
         </InspectSection>
       </Inspect>
       <FaceBody>
-        {unwired || status?.error == null ? <FaceEmpty /> : <FaceFault message={status.error} />}
+        <Readouts columns={2}>
+          <Readout label="Windows">{windows.length}</Readout>
+          <Readout label="Zone">{node.data.zone || "Server"}</Readout>
+        </Readouts>
+        {!unwired && status?.error != null && <FaceFault message={status.error} />}
       </FaceBody>
     </NodeShell>
   );

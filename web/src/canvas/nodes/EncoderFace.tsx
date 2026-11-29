@@ -177,7 +177,7 @@ function EncoderState({
   return (
     <div className="@container flex flex-col gap-1 p-2">
       <FaceState need={need}>
-        <StateValue label="To">{target ?? "-"}</StateValue>
+        <StateValue label="To">{target}</StateValue>
         {changed.map((row) => (
           <StateValue key={row.key} label={row.label}>
             {row.value}

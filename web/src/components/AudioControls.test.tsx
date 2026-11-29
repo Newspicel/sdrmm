@@ -66,6 +66,21 @@ describe("AudioControls", () => {
     }
   });
 
+  it("keeps sub-controls labelled and disabled while their stage is off", () => {
+    const client = new QueryClient();
+    const off = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <ChipRows>
+          <AudioControls audio={{}} onAudio={() => undefined} />
+        </ChipRows>
+      </QueryClientProvider>,
+    );
+    for (const label of ["Threshold", "Strength", "Range", "Frequency", "Width", "Gain"]) {
+      expect(off).toContain(`>${label}</span>`);
+    }
+    expect(off).not.toContain('role="checkbox"');
+  });
+
   it("flags a DPDFNet model that is not downloaded", () => {
     const html = render(NEURAL, {
       models: [{ model: "dpdfnet8_8khz", bytes: 7_282_645, state: "missing" }],

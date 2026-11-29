@@ -498,6 +498,24 @@ pub struct CreateWorkspaceRequest {
     pub snapshot: Option<WorkspaceSnapshot>,
 }
 
+const fn default_test_scale() -> f32 {
+    1.0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct CreateTestWorkspacesRequest {
+    #[serde(default = "default_test_scale")]
+    pub scale: f32,
+}
+
+impl Default for CreateTestWorkspacesRequest {
+    fn default() -> Self {
+        Self {
+            scale: default_test_scale(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct UpdateWorkspaceRequest {
     pub revision: u64,

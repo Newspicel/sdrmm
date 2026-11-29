@@ -65,7 +65,8 @@ describe("propagation face", () => {
 
   it("shows an empty model until spots arrive", () => {
     const html = render(null);
-    expect(html).toContain("No reflection points yet.");
+    expect(html).toContain(">Midpoint<");
+    expect(html).toContain(">Measured MUF<");
   });
 
   it("keeps its settings in the inspector", () => {

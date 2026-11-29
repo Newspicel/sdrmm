@@ -156,7 +156,7 @@ function Propagation({ node }: { node: PatchNodeOf<"propagation"> }) {
             title="Measured MUF is a floor: the highest frequency decoded over each path, projected onto a 3000 km hop"
           >
             {summary.best_muf3000_mhz == null
-              ? "-"
+              ? null
               : `≥ ${summary.best_muf3000_mhz.toFixed(1)} MHz`}
           </Readout>
           <Readout label="Farthest">{Math.round(summary.farthest_km)} km</Readout>
@@ -272,7 +272,7 @@ function ForecastReadouts({
   return (
     <>
       <Readout label="Forecast" title="The ionosonde MUF(3000) over your location">
-        {overheadMhz === null ? "-" : `${overheadMhz.toFixed(1)} MHz`}
+        {overheadMhz === null ? null : `${overheadMhz.toFixed(1)} MHz`}
       </Readout>
       <Readout label="Sites" title={`Sounding sites, from ${source ?? "the ionosonde network"}`}>
         {stations === 0 ? "waiting" : stations}
@@ -309,9 +309,7 @@ function PathTable({
     ? comparisons.toSorted((a, b) => b.cell.weight - a.cell.weight).slice(0, 12)
     : [];
   const plain = rows.length === 0 ? cells.slice(0, 12) : [];
-  if (rows.length === 0 && plain.length === 0) {
-    return <p className="px-2 py-2 font-mono text-2xs text-ink-faint">No reflection points yet.</p>;
-  }
+  const withForecast = rows.length > 0 || (compareForecast && plain.length === 0);
   return (
     <table className="w-full border-collapse">
       <thead className="sticky top-0 bg-panel-2">
@@ -320,8 +318,8 @@ function PathTable({
           <th className={TABLE_HEAD}>Decodes</th>
           <th className={TABLE_HEAD}>Highest</th>
           <th className={TABLE_HEAD}>Measured MUF</th>
-          {rows.length > 0 && <th className={TABLE_HEAD}>Forecast</th>}
-          {rows.length > 0 && <th className={TABLE_HEAD}>Δ</th>}
+          {withForecast && <th className={TABLE_HEAD}>Forecast</th>}
+          {withForecast && <th className={TABLE_HEAD}>Δ</th>}
         </tr>
       </thead>
       <tbody>
@@ -346,9 +344,11 @@ function PathTable({
             <td className={TABLE_CELL}>{cell.decodes}</td>
             <td className={TABLE_CELL}>{formatMhz(cell.best_freq_hz)}</td>
             <td className={TABLE_CELL}>
-              {cell.measured_muf3000_mhz == null
-                ? "-"
-                : `≥ ${cell.measured_muf3000_mhz.toFixed(1)}`}
+              {cell.measured_muf3000_mhz == null ? (
+                <span className="text-ink-faint">–</span>
+              ) : (
+                `≥ ${cell.measured_muf3000_mhz.toFixed(1)}`
+              )}
             </td>
           </tr>
         ))}

@@ -16,8 +16,8 @@ import {
   phasePath,
 } from "./visibility";
 
-const GUTTERS = { left: 34, right: 6, top: 12, bottom: 18 };
-const GAP = 16;
+const GUTTERS = { left: 34, right: 6, top: 16, bottom: 18 };
+const GAP = 20;
 const FREQ_TICKS = 5;
 const LEVEL_TICKS = 3;
 const PHASE_TICKS = [-180, -90, 0, 90, 180] as const;
@@ -50,10 +50,15 @@ export function VisibilityPlots({
   const phase = { x: whole.x, y: whole.y + half + GAP, w: whole.w, h: half };
   return (
     <div ref={ref} className="relative min-h-40 flex-1 bg-plot-bg">
-      <span className="absolute top-0 left-1 font-mono text-plot text-ink-faint">Amplitude dB</span>
       <span
-        className="absolute left-1 font-mono text-plot text-ink-faint"
-        style={{ top: phase.y - GUTTERS.top }}
+        className="absolute top-0.5 font-mono text-plot text-ink-faint"
+        style={{ left: whole.x }}
+      >
+        Amplitude dB
+      </span>
+      <span
+        className="absolute font-mono text-plot text-ink-faint"
+        style={{ left: whole.x, top: phase.y - 14 }}
       >
         Phase °
       </span>

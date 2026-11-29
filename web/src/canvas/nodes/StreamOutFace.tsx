@@ -40,7 +40,8 @@ function StreamOutNodeFace({ node }: { node: PatchNodeOf<"stream_out"> }) {
       ),
     }));
   };
-  const url = status?.path == null ? "—" : streamUrl(status.path, window.location.origin);
+  const url = status?.path == null ? null : streamUrl(status.path, window.location.origin);
+  const destination = sends ? node.data.address : url;
   return (
     <NodeShell node={node} title="Stream out" category="output">
       <Inspect node={node.id}>
@@ -71,8 +72,8 @@ function StreamOutNodeFace({ node }: { node: PatchNodeOf<"stream_out"> }) {
       </Inspect>
       <FaceBody>
         <Readouts>
-          <Readout label={sends ? "To" : "URL"} title={sends ? node.data.address : url} wide>
-            {wired && <span className="select-all">{sends ? node.data.address : url}</span>}
+          <Readout label={sends ? "To" : "URL"} title={destination ?? undefined} wide>
+            {wired && destination !== null && <span className="select-all">{destination}</span>}
           </Readout>
           <Readout label="Picture" title="Coded size, MPEG-2 at 25 frames a second">
             {wired ? pictureSize(status) : null}

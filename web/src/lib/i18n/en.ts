@@ -41,6 +41,7 @@ export const en = {
   "workspace.import": "Import a workspace file",
   "workspace.importTitle": "Read a workspace file exported here or on another machine",
   "workspace.test": "Test workspace",
+  "workspace.testPending": "Building…",
   "workspace.testTitle": "New workspaces with every node in every state",
   "workspace.renameField": "New name for {name}",
   "workspace.deleteAsk": "Delete {name}?",
@@ -61,6 +62,9 @@ export const en = {
   "workspace.exportTitle": "Download this workspace as a file",
   "workspace.deleteNamed": "Delete {name}",
   "workspace.deleteThis": "Delete this workspace",
+
+  "face.failed": "Face failed to draw",
+  "face.retry": "Retry",
 };
 
 export type MessageKey = keyof typeof en;

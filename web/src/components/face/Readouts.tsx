@@ -45,7 +45,7 @@ export function Readouts({
         .join(" ")}
     >
       {label !== undefined && <GroupLine label={label} />}
-      <dl className={`grid ${COLUMNS[columns]} gap-x-3 gap-y-0.5`}>{children}</dl>
+      <dl className={`grid ${COLUMNS[columns]} gap-x-4 gap-y-0.5`}>{children}</dl>
     </div>
   );
 }

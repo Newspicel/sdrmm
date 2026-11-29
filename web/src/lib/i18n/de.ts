@@ -43,6 +43,7 @@ export const de: Catalog = {
   "workspace.importTitle":
     "Eine hier oder auf einem anderen Rechner exportierte Arbeitsbereichsdatei lesen",
   "workspace.test": "Testarbeitsbereich",
+  "workspace.testPending": "Wird erstellt…",
   "workspace.testTitle": "Neue Arbeitsbereiche mit jedem Knoten in jedem Zustand",
   "workspace.renameField": "Neuer Name für {name}",
   "workspace.deleteAsk": "{name} löschen?",
@@ -63,4 +64,7 @@ export const de: Catalog = {
   "workspace.exportTitle": "Diesen Arbeitsbereich als Datei herunterladen",
   "workspace.deleteNamed": "{name} löschen",
   "workspace.deleteThis": "Diesen Arbeitsbereich löschen",
+
+  "face.failed": "Ansicht konnte nicht gezeichnet werden",
+  "face.retry": "Erneut versuchen",
 };

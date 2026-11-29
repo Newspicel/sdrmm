@@ -1,5 +1,5 @@
 import { Button } from "../../components/BaseControls";
-import { FACE_BTN, FACE_BTN_DANGER } from "../../components/controls";
+import { FACE_BTN_DANGER, FACE_BTN_GO } from "../../components/controls";
 import { inTuningRange, tuningRange } from "../../components/dial";
 import { dialId, FrequencyDial } from "../../components/FrequencyDial";
 import { FaceFault } from "../../components/face/Fault";
@@ -13,6 +13,10 @@ import { patchNode } from "../graph";
 import { Inspect, InspectSection } from "../inspector";
 import { FaceBody, FaceFooter, NodeShell, useFaceActive } from "./NodeShell";
 import { SourceHealth } from "./SourceHealth";
+
+const IDLE_RANGE = { min: 0, max: 0 };
+
+function noop(): void {}
 
 export function SignalGenFace({ node }: { node: PatchNode }) {
   const now = useWorkspaceNow();
@@ -37,11 +41,22 @@ export function SignalGenFace({ node }: { node: PatchNode }) {
 
   if (set === null) {
     return (
-      <NodeShell node={node} title="Signal generator" category="source">
+      <NodeShell node={node} title="Signal generator" category="source" subtitle="stopped">
+        <FaceBody>
+          <div className="@container flex min-w-0 items-center gap-1 p-2">
+            <FrequencyDial
+              id={dialId(node.id, 0)}
+              hz={0}
+              range={IDLE_RANGE}
+              disabled
+              onTune={noop}
+            />
+          </div>
+        </FaceBody>
         <FaceFooter>
           <Button
             type="button"
-            className={FACE_BTN}
+            className={FACE_BTN_GO}
             title="Generate a decodable signal to try a decoder without a radio"
             onClick={start}
           >

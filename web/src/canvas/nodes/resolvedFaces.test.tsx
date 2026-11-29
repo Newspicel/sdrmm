@@ -15,7 +15,6 @@ const OUTPUT: PatchNode = placed("out", {
   data: { target: { service: "desktop" } },
 });
 const DECODER = placed("nfm", { kind: "channel", data: { channel_type: "nfm" } });
-const FED = "One notification per event";
 
 function call(id: number): ChannelInfo {
   return {
@@ -43,15 +42,15 @@ describe("faces read the resolved patch", () => {
       nodes: [OUTPUT, DECODER],
       edges: [{ from: { node: "nfm", port: "events" }, to: { node: "out", port: "events" } }],
     };
-    expect(
-      renderFace(EventOutputFace, OUTPUT, { graph: drawn, resolved: fedOutput([]) }),
-    ).not.toContain(FED);
+    expect(renderFace(EventOutputFace, OUTPUT, { graph: drawn, resolved: fedOutput([]) })).toMatch(
+      />Feeds<\/dt><dd[^>]*>0</,
+    );
     expect(
       renderFace(EventOutputFace, OUTPUT, {
         graph: { nodes: [OUTPUT], edges: [] },
         resolved: fedOutput(["nfm"]),
       }),
-    ).toContain(FED);
+    ).toMatch(/>Feeds<\/dt><dd[^>]*>1</);
   });
 
   it("marks a node with the problems the server found", () => {

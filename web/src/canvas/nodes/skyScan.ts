@@ -9,6 +9,23 @@ export interface SkySlot {
   row: number;
 }
 
+export interface SkyGrid {
+  columns: number;
+  rows: number;
+}
+
+/** Grid shape from `settings`, used before the server has reported a scan status. */
+export function skyGrid(settings: SkyScanParams): SkyGrid {
+  const step = Number.isFinite(settings.step_deg) && settings.step_deg > 0 ? settings.step_deg : 10;
+  const steps = Math.max(0, Math.floor(settings.azimuth_span_deg / step));
+  const columns = settings.azimuth_span_deg >= TURN ? Math.max(1, steps) : steps + 1;
+  const rows = Math.max(
+    1,
+    Math.floor((settings.elevation_to_deg - settings.elevation_from_deg) / step) + 1,
+  );
+  return { columns, rows };
+}
+
 /** Where a measured cell sits in the scan's grid, west to east and bottom to top. */
 export function skySlot(settings: SkyScanParams, cell: SkyCell): SkySlot {
   const turned = (((cell.azimuth_deg - settings.azimuth_from_deg) % TURN) + TURN) % TURN;

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { isBlank } from "../../components/face/Readouts";
 
 /**
  * The top row of a signal face where a decoder has its dial. What the node still needs reads
@@ -24,7 +25,9 @@ export function StateValue({ label, children }: { label: string; children: React
   return (
     <span className="flex min-w-0 shrink-0 items-baseline gap-1.5">
       <span className="text-ink-dim">{label}</span>
-      <span className="truncate font-mono text-ink">{children}</span>
+      <span className="truncate font-mono text-ink">
+        {isBlank(children) ? <span className="text-ink-faint">–</span> : children}
+      </span>
     </span>
   );
 }

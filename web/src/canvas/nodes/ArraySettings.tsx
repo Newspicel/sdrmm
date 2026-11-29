@@ -1,7 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
-import { Checkbox } from "../../components/Checkbox";
 import type { Options } from "../../components/controls";
-import { Chips, ChoiceChip, ReadoutChip } from "../../components/face/Chips";
+import { Chips, ChoiceChip, ReadoutChip, YesNo } from "../../components/face/Chips";
 import { formatMhz } from "../../components/format";
 import { NumberField } from "../../components/NumberField";
 import { Segmented } from "../../components/Segmented";
@@ -77,7 +76,7 @@ const CAL_SOURCES: Options<ArrayCalSource["kind"]> = [
   { value: "noise", label: "Noise", title: "Built-in noise source" },
   { value: "pilot", label: "Pilot", title: "A carrier at a known offset" },
   { value: "emitter", label: "Emitter", title: "A transmitter at a known bearing" },
-  { value: "off", label: "off", title: "No calibration" },
+  { value: "off", label: "Off", title: "No calibration" },
 ];
 
 export interface ArraySettingsProps {
@@ -109,7 +108,7 @@ export function ArraySettings(props: ArraySettingsProps) {
           {data.tuning === "spread" && (
             <ReadoutChip
               label="Span"
-              value={props.span === null ? "-" : formatMhz(props.span)}
+              value={props.span === null ? "–" : formatMhz(props.span)}
               title="Band the lanes cover together"
             />
           )}
@@ -317,16 +316,16 @@ function CalibrationRows({ cal, edit }: { cal: ArrayCal; edit: Edit }) {
         />
       </SettingRow>
       <SettingRow label="EQ" title="Flatten each lane across the band">
-        <Checkbox
+        <YesNo
           label="Per-bin equaliser"
-          checked={cal.equaliser}
+          on={cal.equaliser}
           onChange={(equaliser) => setCal({ equaliser })}
         />
       </SettingRow>
       <SettingRow label="Warm start" title="Start from the last stored calibration">
-        <Checkbox
+        <YesNo
           label="Warm start"
-          checked={cal.warm_start}
+          on={cal.warm_start}
           onChange={(warm_start) => setCal({ warm_start })}
         />
       </SettingRow>

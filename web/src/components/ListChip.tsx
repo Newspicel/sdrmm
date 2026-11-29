@@ -20,9 +20,8 @@ import {
 } from "../lib/settingsForm";
 import type { Control, NumberSpec, PresetOption, SettingField } from "../lib/types";
 import { Button } from "./BaseControls";
-import { Checkbox } from "./Checkbox";
 import { BTN_SM, ICON_BTN_DANGER, type Options } from "./controls";
-import { SettingChip } from "./face/Chips";
+import { SettingChip, YesNo } from "./face/Chips";
 import { HzField } from "./HzField";
 import { Icon } from "./Icon";
 import { NumberField, OptionalNumberField } from "./NumberField";
@@ -321,7 +320,7 @@ function ValueControl({
         />
       );
     case "toggle":
-      return <Checkbox label={name} checked={value === true} onChange={onCommit} />;
+      return <YesNo label={name} on={value === true} onChange={onCommit} />;
     case "text":
       return (
         <TextField

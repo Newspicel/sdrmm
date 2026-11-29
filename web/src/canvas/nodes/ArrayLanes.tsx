@@ -102,7 +102,7 @@ function LaneRow({ row }: { row: ArrayLaneRow }) {
         }
         readout={
           lane === null ? (
-            "-"
+            <span className="text-ink-faint">–</span>
           ) : (
             <span className={lane.clipping ? "text-danger" : undefined}>
               {lane.gain_db.toFixed(1)} <Unit symbol="dB" className="text-ink-faint" />
@@ -111,7 +111,11 @@ function LaneRow({ row }: { row: ArrayLaneRow }) {
         }
         trailing={
           <span className="text-right font-mono text-xs tabular-nums text-ink-dim">
-            {lane === null ? "-" : `${lane.phase_deg.toFixed(0)}°`}
+            {lane === null ? (
+              <span className="text-ink-faint">–</span>
+            ) : (
+              `${lane.phase_deg.toFixed(0)}°`
+            )}
           </span>
         }
       />
