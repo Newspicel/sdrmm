@@ -1,7 +1,13 @@
 //! IQ samples another program sends over the network, taken as a radio. The sender has the
 //! receiver, so this end only receives.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use sdrmm_device::{
     Capture, CaptureConfig, CaptureRadio, DeviceDriver, DeviceError, RxSink, SdrDevice,
@@ -96,13 +102,14 @@ impl DeviceDriver for IqStreamDriver {
 struct Radio {
     source: Source,
     framing: Framing,
+    moved: Arc<AtomicBool>,
 }
 
 impl CaptureRadio for Radio {
     type Stream = IqStream;
 
     fn arm(&self) -> Result<IqStream, DeviceError> {
-        IqStream::open(&self.source, self.framing)
+        Ok(IqStream::open(&self.source, self.framing)?.reporting(self.moved.clone()))
     }
 }
 
@@ -129,7 +136,11 @@ impl IqStreamDevice {
         Ok(Self {
             capabilities: caps::capabilities(framing),
             settings: caps::settings(framing),
-            radio: Arc::new(Radio { source, framing }),
+            radio: Arc::new(Radio {
+                source,
+                framing,
+                moved: Arc::default(),
+            }),
             gain: Arc::new(Gain::default()),
             capture: Capture::new(),
         })
@@ -193,6 +204,10 @@ impl SdrDevice for IqStreamDevice {
 
     fn rx_stop(&mut self) {
         self.capture.stop();
+    }
+
+    fn moved(&self) -> bool {
+        self.radio.moved.load(Ordering::Acquire)
     }
 }
 

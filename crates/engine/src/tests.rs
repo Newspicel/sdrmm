@@ -1,5 +1,5 @@
 use std::{
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -230,6 +230,66 @@ impl DeviceDriver for VanishingDriver {
             capabilities: empty_capabilities(),
             settings: mock_settings(),
         }))
+    }
+}
+
+/// A radio whose sender retunes it: once `moved` is set it asks to be opened again, and opens
+/// at whatever `center` holds by then.
+#[derive(Default)]
+struct MovingDriver {
+    center: Arc<AtomicU64>,
+    moved: Arc<AtomicBool>,
+}
+
+impl DeviceDriver for MovingDriver {
+    fn id(&self) -> DeviceBackend {
+        DeviceBackend::RTLSDR
+    }
+
+    fn probe(&self) -> Vec<DeviceInfo> {
+        vec![mock_info("moving", None)]
+    }
+
+    fn open(&self, _info: &DeviceInfo) -> Result<Box<dyn SdrDevice>, DeviceError> {
+        self.moved.store(false, Ordering::SeqCst);
+        Ok(Box::new(MovingDevice {
+            capabilities: empty_capabilities(),
+            settings: DeviceSettings {
+                center_hz: Some(self.center.load(Ordering::SeqCst) as f64),
+                ..mock_settings()
+            },
+            moved: self.moved.clone(),
+        }))
+    }
+}
+
+struct MovingDevice {
+    capabilities: Capabilities,
+    settings: DeviceSettings,
+    moved: Arc<AtomicBool>,
+}
+
+impl SdrDevice for MovingDevice {
+    fn capabilities(&self) -> &Capabilities {
+        &self.capabilities
+    }
+
+    fn settings(&self) -> &DeviceSettings {
+        &self.settings
+    }
+
+    fn apply(&mut self, _settings: &DeviceSettings) -> Result<(), DeviceError> {
+        Ok(())
+    }
+
+    fn rx_start(&mut self, sinks: Vec<RxSink>) -> Result<(), DeviceError> {
+        single_rx_sink(sinks).map(|_| ())
+    }
+
+    fn rx_stop(&mut self) {}
+
+    fn moved(&self) -> bool {
+        self.moved.load(Ordering::SeqCst)
     }
 }
 

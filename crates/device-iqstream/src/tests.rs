@@ -11,7 +11,7 @@ use std::{
 
 use sdrmm_device::{
     CaptureStream, LaneEvent, Next, Sample, SinkItem,
-    net::testing::{DEADLINE, FakeServer},
+    net::testing::{DEADLINE, FakeServer, eventually},
 };
 
 use super::*;
@@ -159,22 +159,55 @@ fn a_missing_sequence_number_steps_the_sample_index() {
 }
 
 #[test]
-fn a_sender_that_retunes_ends_the_stream_as_gone_so_it_is_opened_again() {
+fn a_sender_that_retunes_is_reported_as_moved_and_its_samples_are_held_back() {
     let mut bytes = tone(0, CENTER, 1);
-    bytes.extend(tone(1, CENTER + 200_000, 1));
+    bytes.extend(tone(1, CENTER + 200_000, 2));
+    bytes.extend(tone(2, CENTER + 200_000, 3));
     let server = sender(bytes, usize::MAX);
     let mut device = open(&server.endpoint());
+    assert!(!device.moved());
     let (tx, rx) = mpsc::channel();
     device
-        .rx_start(vec![RxSink::with_fatal_handler(
-            |_, _| {},
-            move |error| tx.send(error).expect("receiver lives"),
-        )])
+        .rx_start(vec![RxSink::new(move |samples: &[Sample], _| {
+            tx.send(samples.to_vec()).expect("receiver lives");
+        })])
         .expect("start");
-    let DeviceError::Disconnected(reason) = rx.recv_timeout(WAIT).expect("reported") else {
-        panic!("a retune is not an I/O error");
-    };
-    assert!(reason.contains("101000000 Hz"), "{reason}");
+    assert_eq!(
+        rx.recv_timeout(WAIT).expect("where it was opened"),
+        [Sample::new(1.0 / 64.0, -1.0 / 64.0); 2]
+    );
+    eventually("the retune to be seen", || device.moved().then_some(()));
+    assert!(
+        rx.recv_timeout(Duration::from_millis(200)).is_err(),
+        "samples of another centre must not pass as this one's"
+    );
+    device.rx_stop();
+}
+
+#[test]
+fn a_stream_opened_after_a_retune_is_where_the_sender_went() {
+    let server = FakeServer::spawn(|mut client, nth| {
+        let center = if nth < 2 { CENTER } else { CENTER + 200_000 };
+        let _ = client.write_all(&tone(0, center, 1));
+        if nth == 1 {
+            let _ = client.write_all(&tone(1, CENTER + 200_000, 1));
+        }
+        hold(client);
+    });
+    let driver = IqStreamDriver::new();
+    let info = driver.resolve(&server.endpoint()).expect("addressable");
+    let mut device = driver.open(&info).expect("open");
+    device
+        .rx_start(vec![RxSink::new(|_, _| {})])
+        .expect("start");
+    eventually("the retune to be seen", || device.moved().then_some(()));
+    drop(device);
+    let reopened = driver.open(&info).expect("open again");
+    assert_eq!(
+        reopened.settings().center_hz,
+        Some((CENTER + 200_000) as f64)
+    );
+    assert!(!reopened.moved());
 }
 
 #[test]

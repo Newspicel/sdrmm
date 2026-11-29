@@ -209,3 +209,31 @@ async fn hotplug_tick_emits_only_on_probe_change() {
         "steady state stays quiet"
     );
 }
+
+#[tokio::test]
+async fn a_radio_its_sender_retunes_is_opened_again_where_it_is_now() {
+    let driver = MovingDriver::default();
+    let (center, moved) = (driver.center.clone(), driver.moved.clone());
+    center.store(100_000_000, Ordering::SeqCst);
+    let mut registry = DeviceRegistry::new();
+    registry.register(50, Box::new(driver));
+    let engine = Engine::with_registry(registry, None);
+    let ds = engine.create_device_set("rtlsdr:moving").unwrap();
+    let mut known = None;
+    let mut missing_once = HashSet::new();
+
+    engine.hotplug_tick_for_test(&mut known, &mut missing_once);
+    let held = engine.snapshot();
+    assert_eq!(held.device_sets[0].status, DeviceSetStatus::Running);
+    assert_eq!(held.device_sets[0].settings.center_hz, Some(100e6));
+
+    center.store(433_920_000, Ordering::SeqCst);
+    moved.store(true, Ordering::SeqCst);
+    engine.hotplug_tick_for_test(&mut known, &mut missing_once);
+    let followed = engine.snapshot();
+    assert_eq!(followed.device_sets[0].status, DeviceSetStatus::Running);
+    assert_eq!(followed.device_sets[0].error, None);
+    assert_eq!(followed.device_sets[0].settings.center_hz, Some(433.92e6));
+    assert!(!moved.load(Ordering::SeqCst), "opened once, not again");
+    engine.remove_device_set(ds).unwrap();
+}

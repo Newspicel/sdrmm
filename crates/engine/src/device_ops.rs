@@ -133,12 +133,34 @@ impl Engine {
         self.report_sinks(self.poll_sinks());
         self.read_agc_gains();
         self.read_readouts();
+        self.follow_moved();
         self.probe_bus(known, missing_once, gate, woken)
     }
 
     pub(crate) fn sink_tick(&self) {
         self.report_sinks(self.poll_sinks());
         self.read_readouts();
+        self.follow_moved();
+    }
+
+    /// Opens every radio again that a hand that is not ours moved, so its new centre and rate
+    /// reach the lanes and its channels are rebuilt on them.
+    fn follow_moved(&self) {
+        let running: Vec<(u32, Arc<DeviceRuntime>)> = self
+            .lock()
+            .device_sets
+            .iter()
+            .filter(|(_, state)| state.status == DeviceSetStatus::Running)
+            .map(|(id, state)| (*id, state.runtime.clone()))
+            .collect();
+        for (ds, runtime) in running {
+            if !lock_runtime(&runtime).moved() {
+                continue;
+            }
+            tracing::info!(ds, "the radio moved; opening it again where it is now");
+            self.mark_device_fault(ds, DeviceError::Disconnected("the radio moved".to_string()));
+            self.reconnect(ds);
+        }
     }
 
     fn read_readouts(&self) {

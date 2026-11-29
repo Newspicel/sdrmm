@@ -432,6 +432,12 @@ pub trait SdrDevice: Send {
         Ok(Vec::new())
     }
 
+    /// Whether a hand that is not ours moved the radio away from where it was opened, a sender
+    /// that retuned its stream, say. The engine opens such a radio again to follow it.
+    fn moved(&self) -> bool {
+        false
+    }
+
     fn set_noise_source(&mut self, _on: bool) -> Result<(), DeviceError> {
         Err(DeviceError::Unsupported(
             "this radio carries no calibration noise source".to_string(),

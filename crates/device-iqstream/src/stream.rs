@@ -59,7 +59,8 @@ impl Tuning {
 }
 
 /// How the samples are told apart from what surrounds them. `Packets(None)` learns the tuning
-/// from the first packet; `Packets(Some(_))` ends the stream when the sender leaves it.
+/// from the first packet; `Packets(Some(_))` hands nothing on once the sender has left it, and
+/// says so, since those samples belong to another centre or rate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Framing {
     Packets(Option<Tuning>),
@@ -216,6 +217,7 @@ pub struct IqStream {
     framing: Framing,
     stop: Stop,
     spares: Spares,
+    moved: Arc<AtomicBool>,
     state: RefCell<State>,
 }
 
@@ -249,6 +251,7 @@ impl IqStream {
                 socket,
             },
             spares: Spares::default(),
+            moved: Arc::default(),
             state: RefCell::new(State {
                 bytes: vec![0; room],
                 start: 0,
@@ -262,6 +265,13 @@ impl IqStream {
                 failure: None,
             }),
         })
+    }
+
+    /// Raises `moved` when the sender leaves the tuning the stream was opened at.
+    #[must_use]
+    pub fn reporting(mut self, moved: Arc<AtomicBool>) -> Self {
+        self.moved = moved;
+        self
     }
 
     /// What the stream says it is, once a packet has said so.
@@ -305,13 +315,8 @@ impl IqStream {
         let said = Tuning::of(header);
         match state.tuning {
             Some(held) if held.moved(&said) => {
-                return state.fail(
-                    format!(
-                        "the sender moved to {} Hz at {} S/s",
-                        said.center, said.rate
-                    ),
-                    true,
-                );
+                self.moved.store(true, Ordering::Release);
+                return Step::More;
             }
             Some(_) => {}
             None => state.tuning = Some(said),
