@@ -16,6 +16,17 @@ const APPIMAGE_RUNTIME: &str = "usr/lib";
 /// Chromium's shared libraries, already in the `AppImage`'s `usr/lib`, which linuxdeploy must
 /// leave as CEF ships them.
 const CHROMIUM_LIBRARIES: &[&str] = &["libcef.so", "libvk_swiftshader.so", "libvulkan.so.1"];
+/// NSS and NSPR come from the host as one set: NSS dlopens the host's `libsoftokn3`, which fails
+/// against an older bundled `libnssutil3`.
+const HOST_NSS: &[&str] = &[
+    "libnss3.so",
+    "libnssutil3.so",
+    "libsmime3.so",
+    "libssl3.so",
+    "libnspr4.so",
+    "libplc4.so",
+    "libplds4.so",
+];
 /// What Chromium links on Debian and Ubuntu; the `t64` names are Ubuntu 24.04's.
 const DEB_DEPENDS: &[&str] = &[
     "libasound2t64 | libasound2",
@@ -115,7 +126,7 @@ fn linux(root: &Path, platform: &Platform, staged: &Staged) -> Value {
         },
         "appimage": {
             "files": runtime_at(staged, APPIMAGE_RUNTIME),
-            "excludedLibs": CHROMIUM_LIBRARIES,
+            "excludedLibs": ([CHROMIUM_LIBRARIES, HOST_NSS].concat()),
         },
     })
 }
@@ -174,6 +185,14 @@ mod tests {
             "usr/lib/sdrmm-app"
         );
         assert_eq!(config["appimage"]["files"]["/stage/runtime"], "usr/lib");
+        let excluded = &config["appimage"]["excludedLibs"];
+        assert!(
+            ["libcef.so", "libnss3.so", "libnssutil3.so", "libnspr4.so"]
+                .iter()
+                .all(|lib| excluded
+                    .as_array()
+                    .is_some_and(|e| e.contains(&Value::from(*lib))))
+        );
         assert_eq!(config["binaries"][0]["path"], "sdrmm-app");
         assert!(
             config["deb"]["depends"]
