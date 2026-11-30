@@ -62,7 +62,7 @@ use sdrmm_wire::{
 };
 
 use sdrmm_decoder::{
-    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_input_rate,
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, Tally, check_input_rate,
 };
 
 const INPUT_RATE_HZ: f64 = 12_000.0;
@@ -72,6 +72,8 @@ const MAX_AUDIO_HZ: f32 = 5_500.0;
 const QUEUED_SLOTS: usize = 2;
 const SPARE_SLOTS: usize = 3;
 const WORKER_IDLE: Duration = Duration::from_millis(2);
+/// Longest a worker waits for a job before it looks whether its channel is gone.
+const WORKER_PARK: Duration = Duration::from_millis(200);
 const WSPR_POWER_DBM: [i32; 19] = [
     0, 3, 7, 10, 13, 17, 20, 23, 27, 30, 33, 37, 40, 43, 47, 50, 53, 57, 60,
 ];
@@ -231,6 +233,16 @@ impl Mode {
         matches!(self, Self::Msk144)
     }
 
+    /// How far back, in stream samples, decodes are remembered for the duplicate check: a
+    /// message sent all through its period repeats in every block of it.
+    fn recall_samples(self) -> u64 {
+        if self.anywhere_in_period() {
+            (2.0 * self.period_s() * self.rate()) as u64
+        } else {
+            2 * self.slot_samples() as u64
+        }
+    }
+
     fn timing(self, window: Option<SystemTime>, start_s: f32) -> (f32, Option<String>) {
         Grid {
             nominal_s: self.nominal_start_s(),
@@ -302,6 +314,7 @@ struct Recent {
     text: String,
     audio_hz: f32,
     start_sample: i64,
+    period: i64,
 }
 
 struct Job {
@@ -342,11 +355,11 @@ struct WeakSignal {
     window_start: u64,
     epoch: u64,
     queued: usize,
-    skipped: u32,
     clock: Option<(u64, SystemTime)>,
     recent: Vec<Recent>,
     jobs: Producer<Job>,
     done: Consumer<Done>,
+    worker: thread::Thread,
     spare: Vec<Vec<f32>>,
     narrow: Option<Narrow>,
     shift_hz: f32,
@@ -360,12 +373,13 @@ impl WeakSignal {
         let (narrow, shift_hz) = front_end(mode, low, high).unzip();
         let (jobs, incoming) = RingBuffer::new(QUEUED_SLOTS);
         let (outgoing, done) = RingBuffer::new(QUEUED_SLOTS);
-        thread::Builder::new()
+        let epoch = 0;
+        let worker = thread::Builder::new()
             .name(format!("{}-decode", mode.type_id()))
-            .spawn(move || run(mode, incoming, outgoing))
-            .map_err(|error| {
-                ChannelError::InvalidSettings(format!("Weak-signal worker: {error}"))
-            })?;
+            .spawn(move || run(Tuned::new(mode, epoch), incoming, outgoing))
+            .map_err(|error| ChannelError::InvalidSettings(format!("Weak-signal worker: {error}")))?
+            .thread()
+            .clone();
         Ok(Self {
             mode,
             audio_low_hz: low,
@@ -374,13 +388,13 @@ impl WeakSignal {
             audio: Vec::with_capacity(2 * mode.slot_samples()),
             read: 0,
             window_start: 0,
-            epoch: 0,
+            epoch,
             queued: 0,
-            skipped: 0,
             clock: None,
             recent: Vec::new(),
             jobs,
             done,
+            worker,
             spare: (0..SPARE_SLOTS)
                 .map(|_| Vec::with_capacity(mode.slot_samples()))
                 .collect(),
@@ -460,10 +474,10 @@ impl WeakSignal {
         let slot = self.mode.slot_samples();
         let hop = self.mode.hop_samples();
         while self.audio.len() - self.read >= slot {
-            self.submit(slot);
+            self.submit(slot, out.losses_mut());
             self.read += hop;
             self.window_start += hop as u64;
-            let oldest = self.window_start.saturating_sub((2 * slot) as u64) as i64;
+            let oldest = self.window_start.saturating_sub(self.mode.recall_samples()) as i64;
             self.recent.retain(|item| item.start_sample >= oldest);
         }
         self.collect(out);
@@ -476,9 +490,10 @@ impl WeakSignal {
         }
     }
 
-    fn submit(&mut self, slot: usize) {
+    /// Hands the window to the worker, booking it in `losses` as skipped when the worker is full.
+    fn submit(&mut self, slot: usize, losses: &mut Tally) {
         let Some(mut samples) = self.spare.pop() else {
-            self.skipped = self.skipped.saturating_add(1);
+            losses.skip(1);
             return;
         };
         samples.clear();
@@ -494,9 +509,12 @@ impl WeakSignal {
             samples,
         };
         match self.jobs.push(job) {
-            Ok(()) => self.queued += 1,
+            Ok(()) => {
+                self.queued += 1;
+                self.worker.unpark();
+            }
             Err(PushError::Full(job)) => {
-                self.skipped = self.skipped.saturating_add(1);
+                losses.skip(1);
                 self.spare.push(job.samples);
             }
         }
@@ -533,20 +551,41 @@ impl WeakSignal {
         }
     }
 
+    /// Whether a decode repeats one already reported: the same text near the same frequency,
+    /// within a second, or within the same period for modes sent all through their period.
     fn is_duplicate(&mut self, text: String, audio_hz: f32, start_sample: i64) -> bool {
+        let period = self.period_index(start_sample);
+        let anywhere = self.mode.anywhere_in_period();
+        let second = self.mode.rate() as u64;
         let duplicate = self.recent.iter().any(|item| {
-            item.text == text
-                && (item.audio_hz - audio_hz).abs() < 3.0
-                && (item.start_sample - start_sample).unsigned_abs() < self.mode.rate() as u64
+            let same_time = if anywhere {
+                item.period == period
+            } else {
+                (item.start_sample - start_sample).unsigned_abs() < second
+            };
+            same_time && item.text == text && (item.audio_hz - audio_hz).abs() < 3.0
         });
         if !duplicate {
             self.recent.push(Recent {
                 text,
                 audio_hz,
                 start_sample,
+                period,
             });
         }
         duplicate
+    }
+
+    /// The period a stream sample falls in: on the UTC grid when the clock is known, else
+    /// counted from the start of the stream.
+    fn period_index(&self, start_sample: i64) -> i64 {
+        let rate = self.mode.rate();
+        let stream_epoch_s = self.clock.and_then(|(index, time)| {
+            let at = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+            Some(at.as_secs_f64() - index as f64 / rate)
+        });
+        let seconds = stream_epoch_s.unwrap_or_default() + start_sample as f64 / rate;
+        ((seconds - self.mode.nominal_start_s()) / self.mode.period_s()).floor() as i64
     }
 }
 
@@ -624,8 +663,32 @@ fn wsjt_decoded(job: &Job, mode: Mode, found: ftx::Found, unclocked: f32) -> Dec
     }
 }
 
-fn run(mode: Mode, mut input: Consumer<Job>, mut output: Producer<Done>) {
-    let mut worker = Worker::new(mode);
+/// The decoder of one tuning. A retune starts a fresh one, so nothing heard before it, such as
+/// the stations FT8 looks for again, carries over to the new frequency.
+struct Tuned {
+    mode: Mode,
+    epoch: u64,
+    worker: Worker,
+}
+
+impl Tuned {
+    fn new(mode: Mode, epoch: u64) -> Self {
+        Self {
+            mode,
+            epoch,
+            worker: Worker::new(mode),
+        }
+    }
+
+    fn decode(&mut self, job: &Job) -> Vec<Decoded> {
+        if job.epoch != self.epoch {
+            *self = Self::new(self.mode, job.epoch);
+        }
+        self.worker.decode(job, self.mode)
+    }
+}
+
+fn run(mut tuned: Tuned, mut input: Consumer<Job>, mut output: Producer<Done>) {
     loop {
         if output.is_abandoned() {
             return;
@@ -634,10 +697,10 @@ fn run(mode: Mode, mut input: Consumer<Job>, mut output: Producer<Done>) {
             if input.is_abandoned() {
                 return;
             }
-            thread::sleep(WORKER_IDLE);
+            thread::park_timeout(WORKER_PARK);
             continue;
         };
-        let events = worker.decode(&job, mode);
+        let events = tuned.decode(&job);
         let mut done = Done {
             epoch: job.epoch,
             window_start: job.window_start,
@@ -789,6 +852,12 @@ fn search_filter(search: (f32, f32, usize)) -> Result<FilterSpec, ChannelError> 
     Ok(FilterSpec::band(FILTER_TAPS, low, high))
 }
 
+/// A channel whose decodes finish on another thread, waited on so a test reads them all.
+#[cfg(test)]
+pub(crate) trait Settles {
+    fn settle(&mut self, out: &mut ChannelOutputs);
+}
+
 macro_rules! channel {
     ($name:ident, $mode:expr, $descriptor:path) => {
         pub struct $name(WeakSignal);
@@ -804,11 +873,15 @@ macro_rules! channel {
         }
 
         impl Channel for $name {
-            fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+            fn apply(
+                &mut self,
+                settings: ChannelSettings,
+                _out: &mut ChannelOutputs,
+            ) -> Result<(), ChannelError> {
                 self.0.apply(&settings)
             }
 
-            fn retuned(&mut self) {
+            fn retuned(&mut self, _out: &mut ChannelOutputs) {
                 self.0.reset();
             }
 
@@ -819,16 +892,19 @@ macro_rules! channel {
             fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
                 self.0.process(iq, out);
             }
-
-            fn skipped(&self) -> u32 {
-                self.0.skipped
-            }
         }
 
         impl $name {
             #[cfg(test)]
             pub(crate) fn settle(&mut self, out: &mut ChannelOutputs) {
                 self.0.settle(out);
+            }
+        }
+
+        #[cfg(test)]
+        impl Settles for $name {
+            fn settle(&mut self, out: &mut ChannelOutputs) {
+                $name::settle(self, out);
             }
         }
     };
@@ -883,8 +959,13 @@ fn ft8_signatures() -> Vec<SignalSignature> {
     ]
 }
 
+/// Why a weak-signal channel keeps itself over a retune: one decode thread per channel, where a
+/// fresh channel would start another beside the one still finishing a slot.
+pub(crate) const KEEPS_WORKER: &str = "it decodes on one worker thread of its own";
+
 pub(crate) fn ft8_decoder() -> Native<WsjtParams> {
     let decoder = Native::new::<Ft8Channel>(|params| search_band(wsjt_config(params)))
+        .keeps_state_on_retune(KEEPS_WORKER)
         .filter(|params| search_filter(wsjt_config(params)))
         .home(14_074_000.0)
         .signatures(ft8_signatures)
@@ -941,6 +1022,7 @@ fn ft4_signatures() -> Vec<SignalSignature> {
 
 pub(crate) fn ft4_decoder() -> Native<WsjtParams> {
     let decoder = Native::new::<Ft4Channel>(|params| search_band(wsjt_config(params)))
+        .keeps_state_on_retune(KEEPS_WORKER)
         .filter(|params| search_filter(wsjt_config(params)))
         .home(14_080_000.0)
         .signatures(ft4_signatures)
@@ -982,6 +1064,7 @@ fn wspr_signatures() -> Vec<SignalSignature> {
 
 pub(crate) fn wspr_decoder() -> Native<WsprParams> {
     let decoder = Native::new::<WsprChannel>(|params| search_band(wspr_config(params)))
+        .keeps_state_on_retune(KEEPS_WORKER)
         .filter(|params| search_filter(wspr_config(params)))
         .home(14_095_600.0)
         .signatures(wspr_signatures)
@@ -1111,7 +1194,7 @@ mod tests {
             channel.settle(&mut out);
         }
         assert_eq!(channel.0.audio.capacity(), capacity);
-        assert_eq!(channel.skipped(), 0);
+        assert_eq!(out.losses().skipped(), 0);
         let one_hop_late = (hop as f64 / INPUT_RATE_HZ) as f32;
         assert!(
             out.events
@@ -1138,7 +1221,36 @@ mod tests {
         .unwrap();
         let mut out = ChannelOutputs::default();
         channel.process(&iq, &mut out);
-        assert!(channel.skipped() >= 21 - SPARE_SLOTS as u32);
+        assert!(out.losses().skipped() >= 21 - SPARE_SLOTS as u32);
+    }
+
+    #[test]
+    fn a_retune_forgets_the_stations_heard_before_it() {
+        let slot = Mode::Ft8.slot_samples();
+        let job = |epoch: u64, samples: Vec<f32>| Job {
+            epoch,
+            window_start: 0,
+            window_time: None,
+            audio_low_hz: 200.0,
+            audio_high_hz: 3_000.0,
+            max_candidates: 200,
+            shift_hz: 0.0,
+            samples,
+        };
+        let heard: Vec<f32> = synth::weak_signal::ft8_slot("W1AW", "FN42", 1_500.0)
+            .expect("a synthetic signal")
+            .iter()
+            .map(|sample| sample.re)
+            .collect();
+        let expecting = |tuned: &Tuned| match &tuned.worker {
+            Worker::Ftx(decoder) => decoder.expecting(2 * slot as u64),
+            _ => panic!("FT8 decodes with the FTX worker"),
+        };
+        let mut tuned = Tuned::new(Mode::Ft8, 0);
+        assert!(!tuned.decode(&job(0, heard)).is_empty());
+        assert!(expecting(&tuned) > 0);
+        tuned.decode(&job(1, vec![0.0; slot]));
+        assert_eq!(expecting(&tuned), 0);
     }
 
     #[test]

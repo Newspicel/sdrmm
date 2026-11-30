@@ -142,12 +142,14 @@ struct WorkerEnds {
     free: Producer<Box<BatchJob>>,
     ready: Consumer<Box<BatchJob>>,
     control: Consumer<BatchControl>,
+    returned: Producer<VirtualLaneSink>,
 }
 
 pub(crate) struct BatchRunner {
     free: Consumer<Box<BatchJob>>,
     ready: Producer<Box<BatchJob>>,
     control: Producer<BatchControl>,
+    returned: Consumer<VirtualLaneSink>,
     filling: Option<Box<BatchJob>>,
     batch: usize,
     pending_skip: u64,
@@ -186,6 +188,7 @@ impl BatchRunner {
         }
         let (ready_tx, ready_rx) = RingBuffer::new(BATCH_JOBS);
         let (control_tx, control_rx) = RingBuffer::new(CONTROL_SLOTS);
+        let (returned_tx, returned_rx) = RingBuffer::new(CONTROL_SLOTS);
         let stop = Arc::new(AtomicBool::new(false));
         let worker = Worker {
             node,
@@ -197,6 +200,7 @@ impl BatchRunner {
                 free: free_tx,
                 ready: ready_rx,
                 control: control_rx,
+                returned: returned_tx,
             },
             stats: stats.clone(),
             base: stats.faults(),
@@ -211,6 +215,7 @@ impl BatchRunner {
             free: free_rx,
             ready: ready_tx,
             control: control_tx,
+            returned: returned_rx,
             filling: None,
             batch,
             pending_skip: 0,
@@ -254,6 +259,7 @@ impl BatchRunner {
             if job.count == 0 {
                 job.start(block, correction, std::mem::take(&mut self.gap));
                 job.first_index = block.first_index + at as u64;
+                job.unix_ns = block.unix_ns.saturating_add(span_ns(at, sample_rate));
                 job.sample_rate = sample_rate;
                 job.skip_before = std::mem::take(&mut self.pending_skip);
             }
@@ -369,6 +375,19 @@ impl BatchRunner {
             _ => None,
         }
     }
+
+    /// A sink the worker let go of, to be dropped off the worker thread.
+    pub(crate) fn returned_sink(&mut self) -> Option<VirtualLaneSink> {
+        self.returned.pop().ok()
+    }
+}
+
+fn span_ns(samples: usize, sample_rate: f64) -> u64 {
+    if sample_rate.is_finite() && sample_rate > 0.0 {
+        (samples as f64 * 1e9 / sample_rate).round() as u64
+    } else {
+        0
+    }
 }
 
 impl Drop for BatchRunner {
@@ -446,12 +465,28 @@ impl Worker {
             }
             BatchControl::Action(action) => self.processor.action(action),
             BatchControl::Sink { port, sink } => {
-                let _ = self.outputs.set_sink(port, sink);
+                self.swap_sink(port, sink);
                 Ok(())
             }
         };
         if result.is_err() {
             self.stats.refused.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn swap_sink(&mut self, port: usize, sink: VirtualLaneSink) {
+        let left = match self.outputs.set_sink(port, sink) {
+            Ok(previous) => previous,
+            Err(unused) => {
+                self.stats.refused.fetch_add(1, Ordering::Relaxed);
+                Some(unused)
+            }
+        };
+        if let Some(left) = left
+            && let Err(PushError::Full(left)) = self.ends.returned.push(left)
+        {
+            tracing::error!(port, "a batch worker dropped a lane sink on its own thread");
+            drop(left);
         }
     }
 

@@ -1,7 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { switchNotice, useSwitchStore } from "../canvas/switches";
-import { useActivityStore } from "./activity";
 import {
   AUDIO_RECORDINGS_KEY,
   BOOKMARKS_KEY,
@@ -19,33 +18,19 @@ import {
   WORKSPACES_KEY,
   webTransportOffer,
 } from "./api";
-import { useArrayStore } from "./arrays";
 import { audioEngine } from "./audio/useChannelAudio";
-import { useChannelStatusStore } from "./channelStatus";
 import { recordEvent } from "./diagnostics";
-import { useFusionStore } from "./fusion";
-import { useHuntStore } from "./hunt";
-import { useLevelStore } from "./levels";
-import { usePipelineHealth } from "./pipeline";
-import { useAimStore, useSkyScanStore } from "./pointing";
 import { portHub } from "./ports";
 import { iqHub, symbolHub } from "./portTaps";
-import { usePositionStore } from "./position";
-import { authorKey, savedName, usePresenceStore } from "./presence";
-import { useProcessorStore } from "./processors";
-import { useReadouts } from "./readouts";
+import "./liveStores";
+import { connectionLost, observeLive } from "./liveStore";
+import { authorKey, savedName } from "./presence";
 import { refresh, refreshKey } from "./refresh";
 import { observeResolved } from "./resolved";
-import { useRotatorStore } from "./rotator";
-import { useSatelliteStore } from "./satellite";
-import { useScannerStore } from "./scanner";
-import { useScheduleStore } from "./schedule";
 import { sinkHub } from "./sinks";
 import { spectrumHub } from "./spectrum";
 import { surfaceHub } from "./surface";
-import { useSurveyStore } from "./survey";
 import { pushToast } from "./toasts";
-import { useTranscriberStore } from "./transcriber";
 import type { ServerEvent, StateScope, WorkspacesResponse } from "./types";
 import { retryNodeState } from "./useNodeStateSync";
 import { videoHub } from "./video";
@@ -105,31 +90,11 @@ export function useSdrSocket(queryClient: QueryClient, workspaceError: string | 
         s.send({ type: "SubscribeDiagnostics", data: { enabled: true } });
         s.send({ type: "Present", data: { author: authorKey(), name: savedName() } });
       } else {
-        usePipelineHealth.getState().reset();
-        useReadouts.getState().reset();
-        usePresenceStore.getState().reset();
+        connectionLost();
       }
       up = now;
     });
-    s.on("event", usePipelineHealth.getState().observe);
-    s.on("event", useReadouts.getState().observe);
-    s.on("event", useScannerStore.getState().observe);
-    s.on("event", useHuntStore.getState().observe);
-    s.on("event", useChannelStatusStore.getState().observe);
-    s.on("event", usePositionStore.getState().observe);
-    s.on("event", useSatelliteStore.getState().observe);
-    s.on("event", useRotatorStore.getState().observe);
-    s.on("event", useAimStore.getState().observe);
-    s.on("event", useTranscriberStore.getState().observe);
-    s.on("event", useSkyScanStore.getState().observe);
-    s.on("event", useScheduleStore.getState().observe);
-    s.on("event", useLevelStore.getState().observe);
-    s.on("event", useProcessorStore.getState().observe);
-    s.on("event", useArrayStore.getState().observe);
-    s.on("event", useFusionStore.getState().observe);
-    s.on("event", useSurveyStore.getState().observe);
-    s.on("event", usePresenceStore.getState().observe);
-    s.on("event", useActivityStore.getState().observe);
+    s.on("event", observeLive);
     portHub.attach(s);
     spectrumHub.attach(s);
     iqHub.attach(s);
@@ -173,6 +138,7 @@ export function useSdrSocket(queryClient: QueryClient, workspaceError: string | 
 
   return { socket, retrySocket };
 }
+
 export function invalidateReads(queryClient: QueryClient): void {
   refresh(queryClient, "reads", { predicate: (query) => query.queryKey[0] === "get" });
 }

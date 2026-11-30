@@ -556,7 +556,7 @@
       "kind": "propagation",
       "name": "Propagation map",
       "category": "output",
-      "summary": "Where FT8, FT4 and WSPR signals came from",
+      "summary": "Where spotted signals came from",
       "role": {
         "role": "plain"
       },
@@ -1423,7 +1423,7 @@
       "kind": "recorder",
       "name": "Recorder",
       "category": "output",
-      "summary": "Records a radio's full IQ, with an optional pre-roll",
+      "summary": "Records a radio's or channels' IQ, with an optional pre-roll",
       "role": {
         "role": "plain"
       },
@@ -1444,7 +1444,24 @@
               "derived"
             ]
           },
-          "multi": "one"
+          "multi": "one",
+          "group": "source",
+          "note": "A radio's full IQ"
+        },
+        {
+          "name": "baseband",
+          "port_type": "baseband",
+          "direction": "in",
+          "payload": {
+            "type": "baseband",
+            "origins": [
+              "channel",
+              "encoder"
+            ]
+          },
+          "multi": "many",
+          "group": "source",
+          "note": "Channels, each to its own file"
         },
         {
           "name": "position",
@@ -1524,54 +1541,6 @@
         "data": {
           "recording": false,
           "skip_silence": false
-        }
-      }
-    },
-    {
-      "kind": "baseband_recorder",
-      "name": "Baseband recorder",
-      "category": "output",
-      "summary": "Records one channel's IQ",
-      "role": {
-        "role": "plain"
-      },
-      "face": {
-        "width": 340,
-        "dial": false
-      },
-      "ports": [
-        {
-          "name": "baseband",
-          "port_type": "baseband",
-          "direction": "in",
-          "payload": {
-            "type": "baseband",
-            "origins": [
-              "channel",
-              "encoder"
-            ]
-          },
-          "multi": "many"
-        },
-        {
-          "name": "control",
-          "port_type": "control",
-          "direction": "in",
-          "payload": {
-            "type": "control",
-            "verbs": [
-              "run"
-            ]
-          },
-          "multi": "many",
-          "takes": "running",
-          "note": "Armed, it records only while a schedule or satellite says so"
-        }
-      ],
-      "default_body": {
-        "kind": "baseband_recorder",
-        "data": {
-          "recording": false
         }
       }
     },
@@ -2470,12 +2439,13 @@
           "payload": {
             "type": "events",
             "kinds": [
-              "df"
+              "df",
+              "vor"
             ]
           },
           "multi": "many",
           "takes": "bearings",
-          "note": "Bearings"
+          "note": "Bearings with a known origin"
         },
         {
           "name": "position",
@@ -2485,7 +2455,7 @@
             "type": "position"
           },
           "multi": "one",
-          "note": "Vehicle to guide"
+          "note": "Vehicle to guide on the grid"
         },
         {
           "name": "events",
@@ -2494,6 +2464,7 @@
           "payload": {
             "type": "events",
             "kinds": [
+              "bearing_fix",
               "df_fix",
               "nav"
             ]
@@ -2505,6 +2476,7 @@
         "kind": "triangulation",
         "data": {
           "settings": {
+            "method": "grid",
             "decay": {
               "kind": "auto"
             },
@@ -2518,6 +2490,26 @@
         }
       },
       "settings": [
+        {
+          "key": "method",
+          "label": "Method",
+          "title": "How the bearings cross",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "grid",
+                "label": "Grid",
+                "title": "Every bearing votes on a fading grid, several emitters"
+              },
+              {
+                "value": "lines",
+                "label": "Lines",
+                "title": "Each station's newest bearing, crossed on the globe"
+              }
+            ]
+          }
+        },
         {
           "key": "decay.kind",
           "label": "Fade",
@@ -2547,7 +2539,15 @@
                 "title": "Pick the half life"
               }
             ]
-          }
+          },
+          "when": [
+            {
+              "key": "method",
+              "any_of": [
+                "grid"
+              ]
+            }
+          ]
         },
         {
           "key": "decay.seconds",
@@ -2566,6 +2566,12 @@
               "key": "decay.kind",
               "any_of": [
                 "half_life"
+              ]
+            },
+            {
+              "key": "method",
+              "any_of": [
+                "grid"
               ]
             }
           ]
@@ -2593,6 +2599,14 @@
               }
             ]
           },
+          "when": [
+            {
+              "key": "method",
+              "any_of": [
+                "grid"
+              ]
+            }
+          ],
           "quiet": [
             "off"
           ]
@@ -2607,7 +2621,15 @@
             "max": 100.0,
             "step": 0.1,
             "unit": "km"
-          }
+          },
+          "when": [
+            {
+              "key": "method",
+              "any_of": [
+                "grid"
+              ]
+            }
+          ]
         },
         {
           "key": "probe_km",
@@ -2619,7 +2641,15 @@
             "max": 50.0,
             "step": 0.5,
             "unit": "km"
-          }
+          },
+          "when": [
+            {
+              "key": "method",
+              "any_of": [
+                "grid"
+              ]
+            }
+          ]
         },
         {
           "key": "min_confidence",
@@ -2630,7 +2660,15 @@
             "min": 0.0,
             "max": 1.0,
             "step": 0.01
-          }
+          },
+          "when": [
+            {
+              "key": "method",
+              "any_of": [
+                "grid"
+              ]
+            }
+          ]
         },
         {
           "key": "align",
@@ -2638,7 +2676,15 @@
           "title": "Learn each station's heading offset from crossing bearings",
           "control": {
             "type": "toggle"
-          }
+          },
+          "when": [
+            {
+              "key": "method",
+              "any_of": [
+                "grid"
+              ]
+            }
+          ]
         },
         {
           "key": "max_emitters",
@@ -2649,54 +2695,17 @@
             "min": 1.0,
             "max": 4.0,
             "step": 1.0
-          }
+          },
+          "when": [
+            {
+              "key": "method",
+              "any_of": [
+                "grid"
+              ]
+            }
+          ]
         }
       ]
-    },
-    {
-      "kind": "bearing_fix",
-      "name": "Bearing fix",
-      "category": "tool",
-      "summary": "Live fix from each station's newest bearing",
-      "role": {
-        "role": "plain"
-      },
-      "face": {
-        "width": 320,
-        "dial": false
-      },
-      "ports": [
-        {
-          "name": "events",
-          "port_type": "events",
-          "direction": "in",
-          "payload": {
-            "type": "events",
-            "kinds": [
-              "df",
-              "vor"
-            ]
-          },
-          "multi": "many",
-          "takes": "bearings",
-          "note": "Bearings with a known origin"
-        },
-        {
-          "name": "events",
-          "port_type": "events",
-          "direction": "out",
-          "payload": {
-            "type": "events",
-            "kinds": [
-              "bearing_fix"
-            ]
-          },
-          "multi": "many"
-        }
-      ],
-      "default_body": {
-        "kind": "bearing_fix"
-      }
     },
     {
       "kind": "microphone",

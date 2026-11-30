@@ -1,3 +1,4 @@
+use sdrmm_decoder::Tally;
 use std::fmt::Write;
 
 use crate::gsm::GsmAssignment;
@@ -129,7 +130,7 @@ pub(crate) struct Monitor {
     recent: [Option<(u32, [u8; BLOCK_BYTES])>; RECENT],
     recent_at: usize,
     frames: Vec<GsmFrame>,
-    rejected: u32,
+    pub(crate) lost: Tally,
 }
 
 impl Monitor {
@@ -147,7 +148,7 @@ impl Monitor {
             recent: [None; RECENT],
             recent_at: 0,
             frames: Vec::with_capacity(16),
-            rejected: 0,
+            lost: Tally::default(),
         }
     }
 
@@ -171,10 +172,6 @@ impl Monitor {
         self.other.clear();
         self.recent = [None; RECENT];
         self.control = Block::new();
-    }
-
-    pub(crate) fn rejected(&self) -> u32 {
-        self.rejected
     }
 
     pub(crate) fn drain(&mut self) -> std::vec::Drain<'_, GsmFrame> {
@@ -204,7 +201,7 @@ impl Monitor {
 
     fn control_block(&mut self, block: &Block, slot: BlockSlot, offset_hz: f32) {
         let Some(octets) = self.decoder.block(&block.data) else {
-            self.rejected += 1;
+            self.lost.reject(1);
             return;
         };
         let Some((message_type, body)) = rr::unit_data(&octets) else {
@@ -411,7 +408,7 @@ impl Monitor {
                 self.followers[place] = None;
                 return;
             }
-            self.rejected += 1;
+            self.lost.reject(1);
             follower.failures += 1;
             self.followers[place] = (follower.failures < MAX_FOLLOW_FAILURES).then_some(follower);
             return;
@@ -510,7 +507,7 @@ impl Sink for Monitor {
     }
 
     fn sync_missed(&mut self) {
-        self.rejected += 1;
+        self.lost.reject(1);
     }
 
     fn burst(&mut self, frame_number: u32, timeslot: u8, burst: &Demodulated, offset_hz: f32) {

@@ -93,12 +93,17 @@ pub fn push(
     profile: &Profile,
     delta: &DeviceSettings,
 ) -> Result<(), DeviceError> {
+    if mode == Mode::Transmitter
+        && let Some(rate) = delta.sample_rate
+    {
+        check_tx_span(profile, rate)?;
+    }
     if let Some(hz) = delta.center_hz {
         api.set_float(dev, CENTER, hz)?;
     }
     match mode {
         Mode::Receiver => push_receiver(api, dev, profile, delta),
-        Mode::Transmitter => push_transmitter(api, dev, profile, delta),
+        Mode::Transmitter => push_transmitter(api, dev, delta),
     }
 }
 
@@ -136,18 +141,29 @@ fn push_receiver(
 fn push_transmitter(
     api: &dyn Rtsa,
     dev: DevHandle,
-    profile: &Profile,
     delta: &DeviceSettings,
 ) -> Result<(), DeviceError> {
-    if let Some(rate) = delta.sample_rate
-        && let Some(max) = profile.tx_span_max()
-    {
-        api.set_float(dev, SPAN, rate.min(max))?;
+    if let Some(rate) = delta.sample_rate {
+        api.set_float(dev, SPAN, rate)?;
     }
     if let Some(gain) = stage_value(&delta.gains, GainKind::Tx.name()) {
         api.set_float(dev, TX_GAIN, gain)?;
     }
     Ok(())
+}
+
+/// Refuses a rate wider than the transmitter spans, so its packets are never stamped for a rate
+/// it is not set to.
+pub fn check_tx_span(profile: &Profile, rate: f64) -> Result<(), DeviceError> {
+    match profile.tx_span_max() {
+        None => Err(DeviceError::Unsupported(
+            "this SPECTRAN does not transmit".to_string(),
+        )),
+        Some(max) if rate > max => Err(DeviceError::Unsupported(format!(
+            "the SPECTRAN transmits at most {max} Hz wide, not {rate} Hz"
+        ))),
+        Some(_) => Ok(()),
+    }
 }
 
 fn stage_value(gains: &[GainValue], stage: &str) -> Option<f64> {

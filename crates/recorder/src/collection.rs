@@ -3,6 +3,7 @@ use std::{
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use num_complex::Complex;
@@ -13,8 +14,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
 
 use crate::{
-    DATA_SUFFIX, META_SUFFIX, SIGMF_VERSION, SigmfCapture, SigmfError, SigmfMeta, SigmfReader,
-    SigmfWriter, claim_error, data_path, holds_recording, meta_path, tmp_meta_path, with_suffix,
+    BYTES_PER_SAMPLE, DATA_SUFFIX, META_SUFFIX, SIGMF_VERSION, Settled, SigmfCapture, SigmfError,
+    SigmfExtension, SigmfMeta, SigmfReader, SigmfWriter, StagedMeta, claim_error, data_path,
+    holds_recording, meta_path, readable_meta, recover_take, staged_meta_path, stems_ending,
+    take_files, tmp_meta_path, unfinished, with_suffix,
 };
 
 mod import;
@@ -23,8 +26,6 @@ pub(crate) use import::import_collection;
 
 pub const COLLECTION_SUFFIX: &str = ".sigmf-collection";
 const TMP_COLLECTION_SUFFIX: &str = ".sigmf-collection.tmp";
-const EXTENSION_NAME: &str = "sdrmm";
-const EXTENSION_VERSION: &str = "1.0.0";
 const NOISE_LABEL: &str = "noise";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,7 +66,7 @@ struct CollectionBody {
     #[serde(rename = "core:version")]
     version: String,
     #[serde(rename = "core:extensions", default)]
-    extensions: Vec<Extension>,
+    extensions: Vec<SigmfExtension>,
     #[serde(rename = "core:streams")]
     streams: Vec<StreamTuple>,
     #[serde(rename = "sdrmm:array")]
@@ -90,13 +91,6 @@ pub struct RecordingNotes {
         skip_serializing_if = "Option::is_none"
     )]
     pub note: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct Extension {
-    name: String,
-    version: String,
-    optional: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -156,29 +150,73 @@ pub fn lane_of(collection: &Path, stem: &Path) -> Option<usize> {
 }
 
 pub fn scan_collections(dir: &Path) -> Result<Vec<PathBuf>, SigmfError> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(err.into()),
-    };
-    let mut stems = Vec::new();
-    for entry in entries {
-        let name = entry?.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if let Some(stem) = name.strip_suffix(COLLECTION_SUFFIX) {
-            stems.push(dir.join(stem));
+    stems_ending(dir, COLLECTION_SUFFIX)
+}
+
+/// The collections a crash left as their claim, with no collection file published.
+pub(crate) fn unfinished_collections(dir: &Path) -> Result<Vec<PathBuf>, SigmfError> {
+    let mut stems = stems_ending(dir, TMP_COLLECTION_SUFFIX)?;
+    stems.retain(|stem| !collection_path(stem).exists());
+    Ok(stems)
+}
+
+/// Publishes a collection a crash cut off once every lane can be recovered, each cut to the
+/// shortest so the lanes still line up. Staged final metas are used only when every lane has
+/// one, since lanes that disagree on their captures would not line up either. Every meta is
+/// read before any lane is touched, so a torn one leaves the whole collection as it was.
+pub(crate) fn recover(stem: &Path, settled: SystemTime) -> Result<bool, SigmfError> {
+    let tmp = tmp_collection_path(stem);
+    let mut file: CollectionFile = serde_json::from_str(&fs::read_to_string(&tmp)?)?;
+    let lanes: Vec<PathBuf> = (0..file.collection.array.lanes.len())
+        .map(|index| lane_stem(stem, index))
+        .collect();
+    if lanes.is_empty() || !lanes.iter().all(|lane| unfinished(lane, settled)) {
+        return Ok(false);
+    }
+    let staged_first = lanes
+        .iter()
+        .all(|lane| readable_meta(&staged_meta_path(lane)).is_ok());
+    if !staged_first {
+        for lane in &lanes {
+            readable_meta(&tmp_meta_path(lane))?;
         }
     }
-    stems.sort();
-    Ok(stems)
+    cut_to_shortest(&lanes)?;
+    for lane in &lanes {
+        recover_take(lane, staged_first)?;
+    }
+    file.collection.streams = lanes
+        .iter()
+        .map(|lane| {
+            Ok(StreamTuple {
+                name: stream_name(lane)?,
+                hash: meta_hash(lane)?,
+            })
+        })
+        .collect::<Result<Vec<_>, SigmfError>>()?;
+    write_collection(File::create(&tmp)?, &file)?;
+    fs::rename(&tmp, collection_path(stem))?;
+    Ok(true)
+}
+
+fn cut_to_shortest(lanes: &[PathBuf]) -> Result<(), SigmfError> {
+    let files = lanes
+        .iter()
+        .map(|lane| File::options().write(true).open(data_path(lane)))
+        .collect::<Result<Vec<File>, _>>()?;
+    let mut shortest = u64::MAX;
+    for file in &files {
+        shortest = shortest.min(file.metadata()?.len() / BYTES_PER_SAMPLE);
+    }
+    for file in &files {
+        file.set_len(shortest * BYTES_PER_SAMPLE)?;
+        file.sync_all()?;
+    }
+    Ok(())
 }
 
 fn meta_hash(stem: &Path) -> Result<String, SigmfError> {
     hash_of(&meta_path(stem))
-}
-
-fn staged_hash(stem: &Path) -> Result<String, SigmfError> {
-    hash_of(&tmp_meta_path(stem))
 }
 
 fn hash_of(path: &Path) -> Result<String, SigmfError> {
@@ -242,6 +280,21 @@ impl CollectionWriter {
     #[must_use]
     pub fn lanes(&self) -> usize {
         self.lanes.len()
+    }
+
+    #[must_use]
+    pub fn stem(&self) -> &Path {
+        &self.stem
+    }
+
+    /// Every file this collection can leave, published or not.
+    #[must_use]
+    pub fn files(&self) -> Vec<PathBuf> {
+        let lanes = (0..self.lanes.len()).flat_map(|lane| take_files(&lane_stem(&self.stem, lane)));
+        [collection_path(&self.stem), tmp_collection_path(&self.stem)]
+            .into_iter()
+            .chain(lanes)
+            .collect()
     }
 
     #[must_use]
@@ -309,24 +362,35 @@ impl CollectionWriter {
         Ok(())
     }
 
+    /// Lands every lane even when the disk filled, all cut to the shortest so they still line
+    /// up. Should the collection file itself fail, the lanes stay playable on their own.
     pub fn finalize(self) -> Result<(), SigmfError> {
-        let mut staged = Vec::with_capacity(self.lanes.len());
-        let mut streams = Vec::with_capacity(self.lanes.len());
-        for writer in self.lanes {
-            let lane = writer.stage()?;
-            streams.push(StreamTuple {
-                name: stream_name(lane.stem())?,
-                hash: staged_hash(lane.stem())?,
-            });
-            staged.push(lane);
+        let Self {
+            stem,
+            lanes,
+            record,
+            ..
+        } = self;
+        let mut lanes: Vec<Settled> = lanes.into_iter().map(SigmfWriter::settle).collect();
+        let shortest = lanes.iter().map(Settled::samples).min().unwrap_or(0);
+        for lane in &mut lanes {
+            if lane.samples() > shortest {
+                lane.cut(shortest);
+            }
         }
-        let tmp = tmp_collection_path(&self.stem);
-        write_collection(File::create(&tmp)?, &body(streams, self.record))?;
-        fs::rename(&tmp, collection_path(&self.stem))?;
+        let staged: Vec<StagedMeta> = lanes.into_iter().map(Settled::stage).collect();
+        let mut fault = write_final(&stem, &staged, record).err();
+        if fault.is_some() {
+            let _ = fs::remove_file(tmp_collection_path(&stem));
+        }
         for lane in staged {
-            lane.publish()?;
+            if let Err(err) = lane.publish()
+                && fault.is_none()
+            {
+                fault = Some(err);
+            }
         }
-        Ok(())
+        fault.map_or(Ok(()), Err)
     }
 
     fn global_index(&self) -> Option<u64> {
@@ -345,15 +409,27 @@ impl CollectionWriter {
     }
 }
 
+fn write_final(stem: &Path, lanes: &[StagedMeta], record: ArrayRecord) -> Result<(), SigmfError> {
+    let streams = lanes
+        .iter()
+        .map(|lane| {
+            Ok(StreamTuple {
+                name: stream_name(lane.stem())?,
+                hash: hash_of(lane.file())?,
+            })
+        })
+        .collect::<Result<Vec<_>, SigmfError>>()?;
+    let tmp = tmp_collection_path(stem);
+    write_collection(File::create(&tmp)?, &body(streams, record))?;
+    fs::rename(&tmp, collection_path(stem))?;
+    Ok(())
+}
+
 fn body(streams: Vec<StreamTuple>, array: ArrayRecord) -> CollectionFile {
     CollectionFile {
         collection: CollectionBody {
             version: SIGMF_VERSION.to_owned(),
-            extensions: vec![Extension {
-                name: EXTENSION_NAME.to_owned(),
-                version: EXTENSION_VERSION.to_owned(),
-                optional: true,
-            }],
+            extensions: vec![SigmfExtension::sdrmm()],
             streams,
             array,
             notes: RecordingNotes::default(),

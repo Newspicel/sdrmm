@@ -1017,6 +1017,44 @@ async fn a_refused_firmware_sweep_falls_back_to_retuning_without_losing_the_radi
 }
 
 #[tokio::test]
+async fn a_radio_lost_on_the_way_back_from_a_firmware_sweep_faults_its_set() {
+    let mut registry = DeviceRegistry::new();
+    registry.register(50, Box::new(LostOnReturnDriver));
+    let engine = Engine::with_registry(registry, None);
+    let ds = engine.create_device_set("rtlsdr:lost-on-return").unwrap();
+    let ch = nfm_decoder(&engine, ds, TEST_CENTER_HZ);
+    engine
+        .start_scan(
+            ds,
+            sdrmm_wire::ScanSettings {
+                ranges: vec![sdrmm_wire::ScanRange {
+                    start_hz: 100_000_000.0,
+                    stop_hz: 100_300_000.0,
+                    step_hz: 25_000.0,
+                }],
+                resume_ms: 60_000,
+                ..sdrmm_wire::ScanSettings::for_channel(ch)
+            },
+        )
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let set = &engine.snapshot().device_sets[0];
+        if set.status == DeviceSetStatus::Error {
+            assert!(set.error.is_some(), "the fault must be named");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "a radio lost on the way back left its set listed as running"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    engine.remove_device_set(ds).unwrap();
+}
+
+#[tokio::test]
 async fn a_plan_wider_than_the_radio_steps_window_by_window_and_times_each_round() {
     let mut registry = DeviceRegistry::new();
     registry.register(50, Box::new(SignalDriver));

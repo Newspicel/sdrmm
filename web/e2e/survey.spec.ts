@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { WORKSPACE_SNAPSHOT_VERSION } from "../src/lib/limits";
 import type { PatchNode, SurveyGrid, WorkspaceSnapshot } from "../src/lib/types";
 import { face, readout } from "./canvas";
 
@@ -7,7 +8,7 @@ function placed(id: string, body: Record<string, unknown>, x: number, y: number)
 }
 
 const SURVEY: WorkspaceSnapshot = {
-  version: 4,
+  version: WORKSPACE_SNAPSHOT_VERSION,
   graph: {
     nodes: [
       placed(

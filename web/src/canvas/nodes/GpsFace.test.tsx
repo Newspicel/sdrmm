@@ -120,6 +120,12 @@ describe("GpsFace with a phone", () => {
     expect(html).not.toContain('role="alert"');
   });
 
+  it("keeps Accuracy and Speed in place before a fix carries them", () => {
+    const html = render(phones(true), null, null);
+    expect(html).toContain(">Accuracy<");
+    expect(html).toContain(">Speed<");
+  });
+
   it("keeps Position and Grid readouts when no source is chosen", () => {
     const empty: PatchNode = placed("gps0", { kind: "gps", data: {} });
     const resolved = resolvedPatch([resolvedNodeOf("gps0", "gps")]);

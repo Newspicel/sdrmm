@@ -14,8 +14,8 @@ import { clientEvents, droppedEvents } from "../lib/diagnostics";
 import { pushToast } from "../lib/toasts";
 import type { PatchGraph } from "../lib/types";
 import { Button, Input } from "./BaseControls";
-import { Checkbox } from "./Checkbox";
 import { BTN, BTN_PRIMARY, BTN_QUIET, DIALOG_TITLE, FIELD, LABEL, SURFACE } from "./controls";
+import { ChipRows, ToggleChip } from "./face/Chips";
 import { pageBody } from "./pageBody";
 import { bugIssueUrl, buildBundle, featureIssueUrl, issueTitle, workspaceFacts } from "./report";
 
@@ -89,16 +89,14 @@ export function ReportProblem({
               onChange={(event) => setTitle(event.target.value)}
             />
           </label>
-          <label className="flex items-center gap-2 text-xs text-ink-dim">
-            <Checkbox
-              label="Include the workspace shape"
-              checked={includeWorkspace}
+          <ChipRows>
+            <ToggleChip
+              label="Workspace shape"
+              title="Include the workspace shape: node and edge counts per kind, no names, positions or frequencies"
+              on={includeWorkspace}
               onChange={setIncludeWorkspace}
             />
-            <span title="Node and edge counts per kind. No names, positions or frequencies.">
-              Include the workspace shape
-            </span>
-          </label>
+          </ChipRows>
         </div>
 
         <p className="mt-3 shrink-0 text-xs text-ink-dim">

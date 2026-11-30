@@ -10,7 +10,7 @@ pub(crate) fn radiosonde_decoder() -> Positive {
         r#""battery_v":2.9"#,
     ])
     .at(48.1235, 11.5432)
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

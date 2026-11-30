@@ -21,7 +21,7 @@ pub(crate) mod codeword;
 mod fragments;
 mod tones;
 
-use codeword::{PHASE_BITS, WORDS, Word, decode_word};
+use codeword::{PHASE_BITS, Received, WORDS, Word};
 use fragments::{MAX_TEXT, Piece, Reassembly};
 use tones::{Afc, Bank, Powers, TONES};
 
@@ -144,7 +144,7 @@ enum State {
     Fiw {
         mode: Mode,
         count: usize,
-        word: u32,
+        word: Received,
     },
     Sync2 {
         mode: Mode,
@@ -160,7 +160,6 @@ enum State {
         errors: u32,
         symbols: usize,
         toggle: bool,
-        phases: [Vec<f32>; 4],
     },
 }
 
@@ -178,7 +177,8 @@ pub struct FlexChannel {
     symbol_samples: usize,
     symbol_target: usize,
     polarity: bool,
-    rejected: u32,
+    /// The soft bits of each phase of the frame being read, kept so no frame allocates.
+    phases: [Vec<f32>; 4],
     fragments: Reassembly,
     scope: Scope,
 }
@@ -326,7 +326,7 @@ impl FlexChannel {
         self.state = State::Fiw {
             mode: candidate.mode,
             count: 0,
-            word: 0,
+            word: Received::EMPTY,
         };
         self.timing = 0.0;
         self.symbol_samples = (self.sample - centre) as usize;
@@ -355,19 +355,19 @@ impl FlexChannel {
         let levels = self.levels();
         let tone = tones::decide(self.history[LATE], levels);
         self.symbol_samples = LATE.saturating_add_signed(-self.retime(tone));
-        let (tone, powers) = if self.polarity {
+        let powers = if self.polarity {
             let mut powers = self.history[LATE];
             powers.reverse();
-            (TONES - 1 - tone, powers)
+            powers
         } else {
-            (tone, self.history[LATE])
+            self.history[LATE]
         };
         if out.symbols.wanted()
             && let State::Data { mode, .. } = &self.state
         {
             self.scope.push(powers, *mode);
         }
-        self.symbol(tone, powers, out);
+        self.symbol(powers, out);
     }
 
     fn levels(&self) -> u8 {
@@ -396,28 +396,26 @@ impl FlexChannel {
         0
     }
 
-    fn symbol(&mut self, tone: usize, powers: Powers, out: &mut ChannelOutputs) {
-        let bit = tone >= TONES / 2;
+    fn symbol(&mut self, powers: Powers, out: &mut ChannelOutputs) {
         let mut next = None;
         let mut rejected = 0;
         match &mut self.state {
             State::Search => {}
             State::Fiw { mode, count, word } => {
                 if *count >= 16 {
-                    *word |= u32::from(bit) << (*count - 16);
+                    word.set(*count - 16, soft_bits(powers, 2)[0]);
                 }
                 *count += 1;
                 if *count == 48 {
                     let mode = *mode;
-                    next = decode_word(*word).and_then(|(data, errors)| {
-                        checksum(data).then_some(State::Sync2 {
-                            mode,
-                            cycle: (data >> 4 & 0xF) as u8,
-                            frame: (data >> 8 & 0x7F) as u8,
-                            errors,
-                            remaining: usize::from(mode.symbol_rate) / 40,
-                        })
+                    next = frame_information(word).map(|(data, errors)| State::Sync2 {
+                        mode,
+                        cycle: (data >> 4 & 0xF) as u8,
+                        frame: (data >> 8 & 0x7F) as u8,
+                        errors,
+                        remaining: usize::from(mode.symbol_rate) / 40,
                     });
+                    rejected = u32::from(next.is_none());
                     self.symbol_target = RATE as usize / usize::from(mode.symbol_rate);
                 }
             }
@@ -430,6 +428,9 @@ impl FlexChannel {
             } => {
                 *remaining -= 1;
                 if *remaining == 0 {
+                    for phase in &mut self.phases {
+                        phase.clear();
+                    }
                     next = Some(State::Data {
                         mode: *mode,
                         cycle: *cycle,
@@ -437,7 +438,6 @@ impl FlexChannel {
                         errors: *errors,
                         symbols: 0,
                         toggle: false,
-                        phases: std::array::from_fn(|_| Vec::with_capacity(PHASE_BITS)),
                     });
                 }
             }
@@ -448,7 +448,6 @@ impl FlexChannel {
                 errors,
                 symbols,
                 toggle,
-                phases,
             } => {
                 let pair = soft_bits(powers, mode.levels);
                 let group = if mode.symbol_rate == 3_200 && *toggle {
@@ -456,9 +455,9 @@ impl FlexChannel {
                 } else {
                     0
                 };
-                phases[group].push(pair[0]);
+                self.phases[group].push(pair[0]);
                 if mode.levels == 4 {
-                    phases[group + 1].push(pair[1]);
+                    self.phases[group + 1].push(pair[1]);
                 }
                 if mode.symbol_rate == 3_200 {
                     *toggle = !*toggle;
@@ -474,7 +473,7 @@ impl FlexChannel {
                     };
                     for &phase in mode.active_phases() {
                         decode_phase(
-                            &phases[phase],
+                            &self.phases[phase],
                             FrameInfo {
                                 mode: *mode,
                                 cycle: *cycle,
@@ -491,13 +490,20 @@ impl FlexChannel {
                 }
             }
         }
-        self.rejected = self.rejected.saturating_add(rejected);
+        out.reject(rejected);
         if let Some(state) = next {
             self.state = state;
         } else if matches!(self.state, State::Fiw { count: 48, .. }) {
             self.reset();
         }
     }
+}
+
+/// The frame information word's data and the bits repaired, once its checksum holds.
+fn frame_information(word: &Received) -> Option<(u32, u32)> {
+    let decoded = codeword::decode(word);
+    let data = decoded.data()?;
+    checksum(data).then_some((data, decoded.errors()))
 }
 
 fn contrast(high: f32, low: f32, total: f32) -> f32 {
@@ -538,12 +544,17 @@ fn decode_phase(bits: &[f32], sync: FrameInfo, delivery: &mut Delivery) {
         return;
     };
     let words = received.map(|word| codeword::decode(&word));
+    if idle(words[0]) {
+        return;
+    }
     let Some(biw) = trusted_biw(words[0]) else {
+        delivery.reject();
         return;
     };
     let address_start = usize::from(((biw >> 8) & 3) as u8) + 1;
     let vector_start = usize::from(((biw >> 10) & 0x3F) as u8);
-    if address_start >= vector_start || vector_start >= WORDS {
+    if address_start > vector_start || vector_start >= WORDS {
+        delivery.reject();
         return;
     }
     let info = FrameInfo {
@@ -647,6 +658,12 @@ struct FrameInfo {
 
 fn errors_in(words: &[Word]) -> u32 {
     words.iter().map(|word| word.errors()).sum()
+}
+
+/// A phase with nothing to send carries idle words, its block information word too.
+fn idle(word: Word) -> bool {
+    word.data()
+        .is_some_and(|data| IDLE_ADDRESS_WORDS.contains(&data))
 }
 
 fn trusted_biw(word: Word) -> Option<u32> {
@@ -783,7 +800,7 @@ fn numeric(field: &[u32], kind: u32) -> String {
     for &word in field {
         stream.extend((0..21).map(|bit| word >> bit & 1 == 1));
     }
-    let skip = if kind == 7 { 14 } else { 6 };
+    let skip = if kind == 7 { 10 } else { 2 };
     stream
         .get(skip..)
         .unwrap_or_default()
@@ -834,7 +851,7 @@ impl NativeChannel for FlexChannel {
             symbol_samples: 0,
             symbol_target: SEARCH_SPS,
             polarity: false,
-            rejected: 0,
+            phases: std::array::from_fn(|_| Vec::with_capacity(PHASE_BITS)),
             fragments: Reassembly::new(FRAGMENT_WAIT),
             scope: Scope::new(),
         })
@@ -842,19 +859,15 @@ impl NativeChannel for FlexChannel {
 }
 
 impl Channel for FlexChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         check_params(&params)?;
         self.invert = params.invert;
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.reset();
-        self.fragments.abandon();
-        self.afc = Afc::new(RATE);
-        self.slow.reset();
-        self.fast.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -869,8 +882,8 @@ impl Channel for FlexChannel {
         self.fragments.expire(self.sample, &mut out.events);
     }
 
-    fn rejected(&self) -> u32 {
-        self.rejected
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        self.fragments.abandon(&mut out.events);
     }
 }
 
@@ -963,6 +976,41 @@ mod tests {
         assert_eq!((messages[0].cycle, messages[0].frame), (0, 72));
     }
 
+    #[test]
+    fn a_retune_hands_out_the_page_waiting_on_its_next_piece() {
+        let mut channel = FlexChannel::new(
+            ChannelCtx { input_rate: RATE },
+            settings(ChannelParams::of(&FlexParams::default()).expect("settings")),
+        )
+        .unwrap();
+        let waiting = FlexMessage {
+            address: 7,
+            payload: PagerPayload::Alpha,
+            text: "Trauma ".to_owned(),
+            baud: 1_600,
+            levels: 2,
+            cycle: 0,
+            frame: 0,
+            phase: 'A',
+            errors_corrected: 0,
+            complete: true,
+        };
+        let continued = Piece::of(3 << 11 | 1 << 10);
+        let mut out = ChannelOutputs::default();
+        channel
+            .fragments
+            .accept(waiting, continued, 0, &mut out.events);
+        assert!(out.events.is_empty());
+        channel.retuned(&mut out);
+        let pages: Vec<FlexMessage> = out
+            .events
+            .iter()
+            .filter_map(sdrmm_wire::DecoderEvent::read::<FlexMessage>)
+            .collect();
+        assert_eq!(pages.len(), 1, "{pages:?}");
+        assert!(!pages[0].complete);
+    }
+
     fn active_power(iq: &[Complex<f32>]) -> f64 {
         let powers: Vec<f64> = iq
             .chunks(48)
@@ -977,18 +1025,7 @@ mod tests {
 
     fn gaussian_noise(iq: &mut [Complex<f32>], snr_db: f64, seed: u64) {
         let sigma = (active_power(iq) / 10f64.powf(snr_db / 10.0) / 2.0).sqrt();
-        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-        let mut uniform = move || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            ((state >> 11) as f64 + 0.5) / (1u64 << 53) as f64
-        };
-        for sample in iq {
-            let radius = (-2.0 * uniform().ln()).sqrt() * sigma;
-            let angle = std::f64::consts::TAU * uniform();
-            *sample += Complex::from_polar(radius as f32, angle as f32);
-        }
+        sdrmm_decoder_test_support::add_awgn(iq, sigma as f32, seed);
     }
 
     #[test]
@@ -1117,12 +1154,13 @@ mod tests {
         for chunk in filtered.chunks(997) {
             channel.process(chunk, &mut out);
         }
+        let rejected = out.losses().rejected();
         let messages = out
             .events
             .into_iter()
             .filter_map(|event| event.read::<FlexMessage>())
             .collect();
-        (messages, channel.rejected())
+        (messages, rejected)
     }
 
     fn hard(data: u32) -> Word {
@@ -1174,21 +1212,24 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_long_numeric_page_starts_in_its_second_vector_word() {
-        let digits = 1 << 6 | 2 << 10 | 3 << 14 | 0xC << 18;
-        let mut words = [hard(0); WORDS];
-        words[3] = hard(checksum_filled(3 << 4 | 5 << 7));
-        words[4] = hard(digits);
-        let info = FrameInfo {
+    fn frame_info() -> FrameInfo {
+        FrameInfo {
             mode: SYNC_CODES[0].1,
             cycle: 0,
             frame: 0,
             phase: 0,
             errors: 0,
-        };
+        }
+    }
+
+    #[test]
+    fn a_long_numeric_page_starts_in_its_second_vector_word() {
+        let digits = 1 << 2 | 2 << 6 | 3 << 10 | 0xC << 14;
+        let mut words = [hard(0); WORDS];
+        words[3] = hard(checksum_filled(3 << 4 | 5 << 7));
+        words[4] = hard(digits);
         let (message, piece) =
-            super::page(&words, 7_831_826, 3, true, &info).expect("numeric page");
+            super::page(&words, 7_831_826, 3, true, &frame_info()).expect("numeric page");
         assert_eq!(piece, Piece::WHOLE);
         assert_eq!(message.payload, PagerPayload::Numeric);
         assert_eq!(message.text, "123");
@@ -1199,6 +1240,66 @@ mod tests {
             .map(|nibble| data | nibble)
             .find(|&word| checksum(word))
             .unwrap_or(data)
+    }
+
+    #[test]
+    fn numeric_digits_follow_the_checksum_bits() {
+        let fill = 0xC << 10 | 0xC << 14;
+        assert_eq!(numeric(&[0b11 | 4 << 2 | 2 << 6 | fill], 3), "42");
+        assert_eq!(numeric(&[0x3FF | 4 << 10 | 2 << 14], 7), "42");
+    }
+
+    fn phase_of(words: &[u32; WORDS]) -> Vec<f32> {
+        let mut bits = Vec::with_capacity(PHASE_BITS);
+        for block in 0..11 {
+            for bit in 0..32 {
+                for &word in &words[block * 8..block * 8 + 8] {
+                    bits.push(if word >> bit & 1 == 1 { 1.0 } else { -1.0 });
+                }
+            }
+        }
+        bits
+    }
+
+    fn rejected_in_phase(biw: u32) -> u32 {
+        let mut words = [codeword::encode_word(0); WORDS];
+        words[0] = codeword::encode_word(biw);
+        let mut events = Vec::new();
+        let mut fragments = Reassembly::new(FRAGMENT_WAIT);
+        let mut delivery = Delivery {
+            events: &mut events,
+            fragments: &mut fragments,
+            now: 0,
+            rejected: 0,
+        };
+        decode_phase(&phase_of(&words), frame_info(), &mut delivery);
+        delivery.rejected
+    }
+
+    #[test]
+    fn a_phase_whose_block_information_word_fails_counts_as_rejected() {
+        assert_eq!(rejected_in_phase(checksum_filled(1 << 10)), 0);
+        assert_eq!(rejected_in_phase(0), 0);
+        assert_eq!(rejected_in_phase(0x1F_FFFF), 0);
+        assert_eq!(rejected_in_phase(2 << 10), 1);
+        assert_eq!(rejected_in_phase(checksum_filled(3 << 8 | 2 << 10)), 1);
+    }
+
+    #[test]
+    fn a_frame_information_word_is_repaired_softly() {
+        let data = checksum_filled(5 << 4 | 83 << 8);
+        let weak = [3, 17, 29];
+        let raw = weak
+            .iter()
+            .fold(codeword::encode_word(data), |raw, &bit| raw ^ 1 << bit);
+        let mut word = Received::EMPTY;
+        for bit in 0..32 {
+            let sign = if raw >> bit & 1 == 1 { 1.0 } else { -1.0 };
+            let sure = if weak.contains(&bit) { 0.05 } else { 1.0 };
+            word.set(bit, sign * sure);
+        }
+        assert_eq!(codeword::decode_word(raw), None);
+        assert_eq!(frame_information(&word), Some((data, 3)));
     }
 
     #[test]

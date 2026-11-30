@@ -13,7 +13,7 @@ pub struct Nibble {
 
 /// The nibble whose codeword best matches six soft chips, positive for a one.
 #[must_use]
-pub fn three_of_six_decode(soft: &[f32]) -> Nibble {
+pub fn three_of_six_decode(soft: &[f32; 6]) -> Nibble {
     let hard = soft
         .iter()
         .fold(0u8, |word, &chip| (word << 1) | u8::from(chip > 0.0));
@@ -53,11 +53,8 @@ pub fn three_of_six_encode(byte: u8) -> [u8; 2] {
 mod tests {
     use super::*;
 
-    fn soft(word: u8) -> Vec<f32> {
-        (0..6)
-            .rev()
-            .map(|k| if word >> k & 1 == 1 { 1.0 } else { -1.0 })
-            .collect()
+    fn soft(word: u8) -> [f32; 6] {
+        std::array::from_fn(|k| if word >> (5 - k) & 1 == 1 { 1.0 } else { -1.0 })
     }
 
     #[test]
@@ -69,13 +66,13 @@ mod tests {
     fn every_nibble_survives_three_of_six_and_one_flipped_chip() {
         for byte in 0..=255u8 {
             let [high, low] = three_of_six_encode(byte);
-            let mut chips = soft(high);
-            chips.extend(soft(low));
-            assert_eq!(three_of_six_decode(&chips[..6]).value, byte >> 4);
-            assert_eq!(three_of_six_decode(&chips[6..]).value, byte & 0x0F);
-            assert!(!three_of_six_decode(&chips[6..]).repaired);
-            chips[2] *= -0.2;
-            let nibble = three_of_six_decode(&chips[..6]);
+            let mut high = soft(high);
+            let low = soft(low);
+            assert_eq!(three_of_six_decode(&high).value, byte >> 4);
+            assert_eq!(three_of_six_decode(&low).value, byte & 0x0F);
+            assert!(!three_of_six_decode(&low).repaired);
+            high[2] *= -0.2;
+            let nibble = three_of_six_decode(&high);
             assert_eq!(nibble.value, byte >> 4);
             assert!(nibble.repaired);
         }

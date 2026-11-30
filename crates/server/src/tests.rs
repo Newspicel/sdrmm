@@ -41,6 +41,7 @@ mod presets;
 mod rebind;
 mod recordings;
 mod scanning;
+mod supervisor;
 mod templates;
 mod tls;
 mod transmit;

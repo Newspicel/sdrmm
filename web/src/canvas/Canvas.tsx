@@ -101,11 +101,13 @@ export function Canvas() {
     setNodes,
     setEdges,
   );
+  const canEdit = useCanEdit();
   const selection = nodes.filter((node) => node.selected).map((node) => node.id);
   useClipboard(
     workspace,
     selection.length > 0 ? selection : workspace.selected === null ? [] : [workspace.selected],
     markPasted,
+    canEdit,
   );
 
   const focus = workspace.selected;
@@ -120,13 +122,16 @@ export function Canvas() {
   });
 
   const edit = workspace.edit;
-  const commitGeometry = useCallback(() => {
-    const moved = movedGeometry(flowRef.current, held.current, heldScale.current);
-    if (moved.size === 0) {
-      return;
-    }
-    edit((snapshot) => ({ ...snapshot, graph: withGeometry(snapshot.graph, moved) }));
-  }, [edit, held, heldScale]);
+  const commitGeometry = useCallback(
+    (ids: readonly string[]) => {
+      const moved = movedGeometry(flowRef.current, held.current, heldScale.current, new Set(ids));
+      if (moved.size === 0) {
+        return;
+      }
+      edit((snapshot) => ({ ...snapshot, graph: withGeometry(snapshot.graph, moved) }));
+    },
+    [edit, held, heldScale],
+  );
 
   const publish = usePointer(workspace.socket);
   usePublishSelection(publish, selection.length > 0 ? selection : [workspace.selected ?? ""]);
@@ -154,7 +159,6 @@ export function Canvas() {
   }, []);
   const replaced = replacing === null ? undefined : nodeOf(workspace.graph, replacing);
 
-  const canEdit = useCanEdit();
   const select = workspace.select;
   const claimed = menu !== null || adding !== null || workspace.expanded !== null;
   useEscapeDeselects(claimed, select, setNodes);
@@ -190,9 +194,9 @@ export function Canvas() {
             dragging: dragged.map((node) => ({ node: node.id, position: node.position })),
           })
         }
-        onNodeDragStop={() => {
+        onNodeDragStop={(_event, _node, dragged) => {
           publish({ dragging: [] });
-          commitGeometry();
+          commitGeometry(dragged.map((node) => node.id));
         }}
         nodesDraggable={canEdit}
         nodesConnectable={canEdit}
@@ -422,6 +426,7 @@ function ContextMenu({
         }),
       );
     }
+    menuItems(menuRef.current)[0]?.focus();
   }, [menu.x, menu.y]);
   const pinned = node !== undefined && isPinned(workspace.rack, node.id);
 
@@ -454,6 +459,7 @@ function ContextMenu({
     <Button
       key={label}
       type="button"
+      role="menuitem"
       title={extra.title}
       className={`${extra.danger === true ? BTN_QUIET_DANGER : BTN_QUIET} w-full justify-start`}
       onClick={() => {
@@ -521,8 +527,10 @@ function ContextMenu({
     <div
       ref={menuRef}
       role="menu"
+      tabIndex={-1}
       className={`${SURFACE} fixed z-40 flex w-52 flex-col p-1`}
       style={place}
+      onKeyDown={moveMenuFocus}
     >
       {items}
       {node !== undefined && (
@@ -532,6 +540,24 @@ function ContextMenu({
       )}
     </div>
   );
+}
+
+const MENU_STEPS: Record<string, number> = { ArrowDown: 1, ArrowUp: -1 };
+
+function moveMenuFocus(event: React.KeyboardEvent<HTMLElement>) {
+  const step = MENU_STEPS[event.key];
+  if (step === undefined) {
+    return;
+  }
+  event.preventDefault();
+  const all = menuItems(event.currentTarget);
+  const at = all.findIndex((item) => item === document.activeElement);
+  const next = at === -1 ? (step > 0 ? 0 : all.length - 1) : (at + step + all.length) % all.length;
+  all[next]?.focus();
+}
+
+function menuItems(menu: HTMLElement | null): HTMLElement[] {
+  return menu === null ? [] : [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')];
 }
 
 /** A node that kept its patch entry, place and size keeps its object, so its face does not redraw

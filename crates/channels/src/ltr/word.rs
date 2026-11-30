@@ -84,6 +84,7 @@ impl Word {
     }
 
     /// The word as a repeater sends it.
+    #[cfg(any(test, feature = "synth"))]
     #[must_use]
     pub fn encode(self) -> u64 {
         let word = SYNC << (WORD_BITS - SYNC_BITS)

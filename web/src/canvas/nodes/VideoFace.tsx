@@ -13,7 +13,7 @@ import { useSinkFeed } from "../../lib/sinks";
 import type { CapturedImage, PatchNode } from "../../lib/types";
 import type { VideoInput } from "../../lib/video";
 import { FaceBody, FaceFooter, NodeShell } from "./NodeShell";
-import { useInputName } from "./sinkInputs";
+import { inputKey, useInputName } from "./sinkInputs";
 
 export function VideoFace({ node }: { node: PatchNode }) {
   const inputs = useInputs(node.id, "video");
@@ -28,9 +28,9 @@ export function VideoFace({ node }: { node: PatchNode }) {
         ) : (
           inputs.map((input) => (
             <VideoView
-              key={input.source}
+              key={inputKey(input)}
               scope={{ node: node.id, port: "video", source: input.source }}
-              onSignal={(signal) => setSignals((held) => ({ ...held, [input.node]: signal }))}
+              onSignal={(signal) => setSignals((held) => ({ ...held, [inputKey(input)]: signal }))}
             />
           ))
         )}
@@ -44,10 +44,10 @@ export function VideoFace({ node }: { node: PatchNode }) {
             </Stat>
           )}
           {inputs.map((input) => {
-            const signal = signals[input.node] ?? null;
+            const signal = signals[inputKey(input)] ?? null;
             return (
               <Stat
-                key={input.node}
+                key={inputKey(input)}
                 label={inputs.length > 1 ? nameOf(input) : "Picture"}
                 title="Decoded picture size and sync"
                 tone={signal?.live === true ? undefined : "warn"}
@@ -58,7 +58,7 @@ export function VideoFace({ node }: { node: PatchNode }) {
           })}
           {inputs.map((input) => (
             <DroppedPictures
-              key={input.source}
+              key={inputKey(input)}
               scope={{ node: node.id, port: "video", source: input.source }}
             />
           ))}

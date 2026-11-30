@@ -69,12 +69,24 @@ impl Parakeet {
             vocab: Vocab::parse(tensors.text("vocab")?),
             bytes: Vec::new(),
         };
+        if !model.shapes_fit() {
+            return Err(SpeechError::Model(
+                "tensor shapes do not fit together".into(),
+            ));
+        }
         if model.vocab.len() != model.transducer.blank {
             return Err(SpeechError::Model(
                 "vocabulary does not match the joint".into(),
             ));
         }
         Ok(Self { bytes, ..model })
+    }
+
+    /// Every size `transcribe` indexes by, checked once so a malformed model fails at load.
+    fn shapes_fit(&self) -> bool {
+        subsampling_fits(&self.subsampling)
+            && self.blocks.iter().all(block_fits)
+            && transducer_fits(&self.transducer, self.projector.cols)
     }
 
     /// The text spoken in `pcm`, mono at [`SAMPLE_RATE_HZ`], computed on up to `threads` threads.
@@ -140,6 +152,44 @@ impl Parakeet {
         }
         Ok((hidden, time))
     }
+}
+
+fn conv3_fits(conv: &Conv3) -> bool {
+    conv.weight.len() == 9 * conv.bias.len()
+}
+
+fn subsampling_fits(subsampling: &Subsampling) -> bool {
+    let mut channels = subsampling.channels;
+    let stages_fit = subsampling.stages.iter().all(|stage| {
+        let fits = conv3_fits(&stage.depthwise)
+            && stage.depthwise.bias.len() == channels
+            && stage.pointwise.depth == channels;
+        channels = stage.pointwise.cols;
+        fits
+    });
+    conv3_fits(&subsampling.first) && stages_fit
+}
+
+fn block_fits(block: &Block) -> bool {
+    let (attention, conv) = (&block.attention, &block.conv);
+    attention.heads >= 1
+        && attention.query.cols.is_multiple_of(attention.heads)
+        && conv.depthwise_bias.len() == conv.project.depth
+        && conv.depthwise.len() == conv.kernel * conv.depthwise_bias.len()
+}
+
+fn transducer_fits(transducer: &Transducer, encoded_width: usize) -> bool {
+    let hidden = transducer.hidden;
+    let outputs = transducer.blank + 1 + transducer.durations.len();
+    transducer.embedding.depth > transducer.blank
+        && !transducer.durations.is_empty()
+        && encoded_width == hidden
+        && transducer.projector.len() == hidden * hidden
+        && transducer.joint.len() == hidden * outputs
+        && transducer
+            .layers
+            .iter()
+            .all(|lstm| lstm.weight.len() == 8 * hidden * hidden && lstm.bias.len() == 4 * hidden)
 }
 
 impl<'a> Tensors<'a> {

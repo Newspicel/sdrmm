@@ -12,7 +12,7 @@ pub(crate) fn hd_radio_decoder() -> Positive {
         r#""long_name":"The University of Texas at Austin""#,
         r#""label":"HD2 Public""#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 /// KUT's hybrid FM signal, off air: 2.25 s from the nrsc5 project's sample capture.

@@ -5,6 +5,7 @@ use crate::wmbus::WmbusMode;
 use crate::wmbus::WmbusQuantity;
 use crate::wmbus::WmbusSecurity;
 use num_complex::Complex;
+use sdrmm_decoder_test_support::Tallied;
 use sdrmm_wire::ChannelParams;
 
 use super::*;
@@ -41,15 +42,15 @@ fn cf32(bytes: &[u8]) -> Vec<Complex<f32>> {
     iq
 }
 
-fn receiver() -> WmbusChannel {
+fn receiver() -> Tallied<WmbusChannel> {
     let settings = ChannelSettings {
         params: ChannelParams::new("wmbus", &WmbusParams::default()).expect("wmbus settings"),
         ..sdrmm_decoder::default_settings("wmbus").unwrap()
     };
-    WmbusChannel::new(ChannelCtx { input_rate: RATE }, settings).unwrap()
+    Tallied::new(WmbusChannel::new(ChannelCtx { input_rate: RATE }, settings).unwrap())
 }
 
-fn feed(rx: &mut WmbusChannel, iq: &[Complex<f32>]) -> Vec<WmbusMessage> {
+fn feed(rx: &mut impl Channel, iq: &[Complex<f32>]) -> Vec<WmbusMessage> {
     let mut out = ChannelOutputs::default();
     for block in iq.chunks(2_048) {
         rx.process(block, &mut out);
@@ -63,7 +64,7 @@ fn feed(rx: &mut WmbusChannel, iq: &[Complex<f32>]) -> Vec<WmbusMessage> {
 fn decode(iq: &[Complex<f32>]) -> Vec<WmbusMessage> {
     let mut rx = receiver();
     let messages = feed(&mut rx, iq);
-    assert_eq!(rx.rejected(), 0);
+    assert_eq!(rx.losses().rejected(), 0);
     messages
 }
 
@@ -283,7 +284,7 @@ fn a_frame_failing_its_crc_is_counted_not_shown() {
     iq.extend(sdrmm_modem::synth::silence(TAIL));
     let mut rx = receiver();
     assert!(feed(&mut rx, &iq).is_empty());
-    assert_eq!(rx.rejected(), 1);
+    assert_eq!(rx.losses().rejected(), 1);
 }
 
 #[test]
@@ -298,10 +299,13 @@ fn a_key_added_later_opens_the_meter() {
             key: KAMSTRUP_KEY.to_owned(),
         }],
     };
-    rx.apply(ChannelSettings {
-        params: ChannelParams::new("wmbus", &keys).expect("wmbus settings"),
-        ..sdrmm_decoder::default_settings("wmbus").unwrap()
-    })
+    rx.apply(
+        ChannelSettings {
+            params: ChannelParams::new("wmbus", &keys).expect("wmbus settings"),
+            ..sdrmm_decoder::default_settings("wmbus").unwrap()
+        },
+        &mut ChannelOutputs::default(),
+    )
     .unwrap();
     let opened = feed(&mut rx, &iq);
     assert_eq!(opened[0].security, WmbusSecurity::Decrypted);

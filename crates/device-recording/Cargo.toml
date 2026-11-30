@@ -20,4 +20,5 @@ arc-swap.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+sdrmm-device = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true

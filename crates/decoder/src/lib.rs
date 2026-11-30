@@ -1,7 +1,7 @@
 //! The one decoder API: what a decoder declares, how a channel runs, and the registries that
 //! open both. Built-in decoders and plugins implement the same traits.
 
-use std::{borrow::Cow, sync::Arc};
+use std::sync::Arc;
 
 use num_complex::Complex;
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, ChannelStatus, DecoderEvent, PositionFix};
@@ -16,23 +16,28 @@ mod front;
 pub mod if_stage;
 pub mod link;
 pub mod pacer;
+mod picture;
 pub mod registry;
 pub mod signal_id;
 pub mod symbols;
+mod tally;
 pub mod voice;
 
 pub use audio_chain::{AudioChain, ClickProfile, DenoiseNets, click_profile};
 pub use encoder::Encoder;
 pub use filter::ChannelFilter;
 pub use front::ChannelFront;
+use picture::Pictures;
+pub use picture::{DecodedImage, Pacing, PictureFeed, Progress, VideoPicture};
 pub use registry::{
-    ChannelLayout, Decoder, Follow, Native, Registry, TrunkGrant, TrunkPlacement, Trunking, Tuned,
-    announced_placements, audio_channels, channel_band, channel_filter, check, create,
+    ChannelLayout, Decoder, Follow, Native, Registry, Retune, TrunkGrant, TrunkPlacement, Trunking,
+    Tuned, announced_placements, audio_channels, channel_band, channel_filter, check, create,
     default_settings, descriptor, descriptors, input_rate, install_plugin_kinds, install_plugins,
-    layout, normalize, occupied_band, plugin_refusal, recipe, recipes, registry, signal_catalog,
-    trunking, tune,
+    layout, normalize, occupied_band, plugin_refusal, recipe, recipes, registry, retune_of,
+    signal_catalog, trunking, tune,
 };
 pub use symbols::SymbolTap;
+pub use tally::Tally;
 
 pub const AUDIO_RATE: u32 = sdrmm_wire::audio::AUDIO_RATE_HZ;
 
@@ -51,6 +56,31 @@ pub fn settings_of<P: sdrmm_wire::DecoderSettings>(
         .params
         .decode()
         .map_err(ChannelError::InvalidSettings)
+}
+
+/// A channel's settings as its decoder's struct, checked against `form` first. For a channel's
+/// own constructor and `apply`, which a caller can reach without going through its decoder.
+pub fn settings_within<P: sdrmm_wire::DecoderSettings>(
+    settings: &ChannelSettings,
+    form: fn() -> Vec<sdrmm_wire::SettingField>,
+) -> Result<P, ChannelError> {
+    settings
+        .params
+        .check_form(&form())
+        .map_err(ChannelError::InvalidSettings)?;
+    settings_of(settings)
+}
+
+/// The narrowest of `widths_hz` that holds `wanted_hz`, or the widest when none does: where a
+/// width measured off the air lands on a form that offers only some.
+#[must_use]
+pub fn fitting_width(widths_hz: &[f64], wanted_hz: f64) -> f64 {
+    let widest = widths_hz.iter().copied().fold(0.0, f64::max);
+    widths_hz
+        .iter()
+        .copied()
+        .filter(|&width| width >= wanted_hz)
+        .fold(widest, f64::min)
 }
 
 /// A serde default for a setting that starts on.
@@ -88,55 +118,57 @@ pub struct ChannelCtx {
     pub input_rate: f64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct VideoPicture {
-    pub width: u16,
-    pub height: u16,
-    pub luma: Vec<u8>,
-    pub rgb: Vec<u8>,
-}
-
-impl VideoPicture {
-    /// A grey picture: each colour channel carries `luma`.
-    #[must_use]
-    pub fn grey(width: u16, height: u16, luma: &[u8]) -> Self {
-        Self {
-            width,
-            height,
-            luma: luma.to_vec(),
-            rgb: luma.iter().flat_map(|&value| [value; 3]).collect(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DecodedImage {
-    /// The decoder that drew it.
-    pub source: Cow<'static, str>,
-    pub mode: String,
-    pub complete: bool,
-    pub lines: u16,
-    pub picture: VideoPicture,
-}
-
 #[derive(Default)]
 pub struct ChannelOutputs {
     pub audio_pcm: Vec<f32>,
     pub audio_rate: u32,
     pub events: Vec<DecoderEvent>,
-    pub video: Vec<VideoPicture>,
-    pub images: Vec<DecodedImage>,
     pub symbols: SymbolTap,
     pub status: Option<ChannelStatus>,
+    pictures: Pictures,
+    losses: Tally,
 }
 
 impl ChannelOutputs {
+    /// Books `count` frames that failed their checks in this block.
+    pub const fn reject(&mut self, count: u32) {
+        self.losses.reject(count);
+    }
+
+    /// Books `count` blocks or frames this block dropped unread.
+    pub const fn skip(&mut self, count: u32) {
+        self.losses.skip(count);
+    }
+
+    /// Books what a part counted lost since it last booked, and empties its count, for a part
+    /// whose losses turn up deep in its own calls.
+    pub fn book(&mut self, pending: &mut Tally) {
+        self.losses += std::mem::take(pending);
+    }
+
+    /// Books as rejected what a part's own running count of failed frames grew by in this
+    /// block, for a part that keeps that count for a report of its own.
+    pub const fn reject_growth(&mut self, before: u32, now: u32) {
+        self.reject(now.saturating_sub(before));
+    }
+
+    /// What this block lost so far.
+    #[must_use]
+    pub const fn losses(&self) -> Tally {
+        self.losses
+    }
+
+    /// Where a part of the decoder books what it loses.
+    pub const fn losses_mut(&mut self) -> &mut Tally {
+        &mut self.losses
+    }
+
     pub fn reset(&mut self) {
+        self.losses = Tally::default();
         self.audio_pcm.clear();
         self.audio_rate = 0;
         self.events.clear();
-        self.video.clear();
-        self.images.clear();
+        self.pictures.reset();
         self.symbols.clear();
         self.status = None;
     }
@@ -151,9 +183,19 @@ pub trait NativeChannel: Channel + Sized {
 
 /// A running decoder channel, built in or loaded as a plugin.
 pub trait Channel: Send {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError>;
+    /// Takes new settings on the running channel. What the change cuts short, a picture or a
+    /// line read so far, goes into `out`, which the next block hands on.
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError>;
 
-    fn retuned(&mut self) {}
+    /// The radio moved under the channel. What the move cuts short goes into `out`, which the
+    /// next block hands on, so no decoder holds it back for its next `process`. Unless its
+    /// decoder declares [`Retune::Keeps`], the channel is then dropped for a fresh one, so this
+    /// only hands out and never resets.
+    fn retuned(&mut self, _out: &mut ChannelOutputs) {}
 
     fn position_changed(&mut self, _fix: Option<&PositionFix>) {}
 
@@ -171,32 +213,10 @@ pub trait Channel: Send {
         true
     }
 
+    /// Decodes one block. What the block loses, frames failing their checks and input dropped
+    /// unread, is booked in `out` with [`ChannelOutputs::reject`] and [`ChannelOutputs::skip`]:
+    /// that is the only way a loss reaches the operator.
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs);
-
-    fn rejected(&self) -> u32 {
-        0
-    }
-
-    fn skipped(&self) -> u32 {
-        0
-    }
-}
-
-/// Refuses a `what` setting outside `range`, in `unit`.
-pub fn check_range<T: PartialOrd + std::fmt::Display + Copy>(
-    what: &str,
-    unit: &str,
-    value: T,
-    range: std::ops::RangeInclusive<T>,
-) -> Result<(), ChannelError> {
-    if range.contains(&value) {
-        return Ok(());
-    }
-    Err(ChannelError::InvalidSettings(format!(
-        "{what} must be in [{}, {}] {unit}, got {value}",
-        range.start(),
-        range.end()
-    )))
 }
 
 /// Refuses an input rate other than the one `descriptor` declares.

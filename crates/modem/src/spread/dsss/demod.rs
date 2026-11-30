@@ -120,12 +120,22 @@ impl DsssDemod {
         let origin = acquisition.origin as f64;
         for k in 0..symbols {
             let index = preamble_symbols + k;
+            if !self.holds(origin + timing.late(), index) {
+                return;
+            }
             let raw = self.despread_at(origin + timing.offset(), index);
             let early = self.despread_at(origin + timing.early(), index).norm_sqr();
             let late = self.despread_at(origin + timing.late(), index).norm_sqr();
             timing.update(early, late);
             out.push(carrier.advance(acquisition.anchor.correct(index, raw), table));
         }
+    }
+
+    /// Whether the last chip of `symbol`, read from `origin`, still lies inside the capture.
+    fn holds(&self, origin: f64, symbol: usize) -> bool {
+        let n = self.params.chips_per_symbol();
+        let last = (symbol * n + n.saturating_sub(1)) * self.params.shaper.sps();
+        (origin + last as f64).round() < self.filtered.len() as f64
     }
 
     #[must_use]

@@ -18,6 +18,15 @@ describe("TransmitFace", () => {
     expect(html).not.toContain("Wire an encoder in");
     expect(html).toContain('aria-label="Type the frequency to send on"');
     expect(html).toContain("Arm");
+    expect(armButton(html)).toMatch(DISABLED);
+  });
+
+  it("keeps its Sent count while disarmed", () => {
+    const html = renderFace(TransmitFace, TX, {
+      graph: { nodes: [TX], edges: [] },
+      resolved: null,
+    });
+    expect(html).toContain(">Sent<");
   });
 
   it("asks for a radio set to send and keeps Arm from keying one set to receive", () => {
@@ -31,6 +40,9 @@ describe("TransmitFace", () => {
     const html = wiredTo("both");
     expect(html).not.toContain("Set the radio to send");
     expect(html).toContain('aria-label="Drive"');
+    const arm = armButton(html);
+    expect(arm).not.toBe("");
+    expect(arm).not.toMatch(DISABLED);
   });
 
   it("names only the radio's use", () => {
@@ -40,6 +52,12 @@ describe("TransmitFace", () => {
     expect(transmitNeed(true, true, false)).toBeNull();
   });
 });
+
+const DISABLED = /\sdisabled=""/;
+
+function armButton(html: string): string {
+  return html.match(/<button[^>]*title="From here on[^"]*"[^>]*>/)?.[0] ?? "";
+}
 
 function wiredTo(radioUse: RadioUse): string {
   const radio = placed("radio", {

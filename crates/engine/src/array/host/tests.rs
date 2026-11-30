@@ -117,6 +117,7 @@ pub(crate) fn talk_params() -> Params {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Heard {
     pub(crate) first_index: u64,
+    pub(crate) unix_ns: u64,
     pub(crate) len: usize,
     pub(crate) corrected: bool,
     pub(crate) gap_before: bool,
@@ -257,6 +258,7 @@ impl ArrayProcessor for Talker {
         }
         let _ = self.heard.push(Heard {
             first_index: block.first_index,
+            unix_ns: block.unix_ns,
             len: block.len(),
             corrected: block.corrected,
             gap_before: block.gap_before,
@@ -678,6 +680,70 @@ fn a_batched_host_hands_full_batches_to_its_worker() {
     let second = wait_for(|| log.pop().ok());
     assert_eq!((first.first_index, first.len), (0, 1_000));
     assert_eq!((second.first_index, second.len), (1_000, 1_000));
+}
+
+#[test]
+fn a_batch_that_starts_inside_a_block_carries_its_own_time() {
+    const START_NS: u64 = 1_700_000_000_000_000_000;
+    const BLOCK_NS: u64 = 14_583_333;
+    let taps = taps(0);
+    let (talker, mut log) = Talker::new(Talk::default());
+    let mut host = ProcessorHost::batched(
+        plan("stamped", talk_params(), &taps.sinks, LANES),
+        &frame(LANES),
+        talker_descriptor(),
+        talker,
+        1_000,
+    )
+    .expect("host");
+    let samples = [Complex::new(0.2, 0.0); 700];
+    let identity = CorrectionSet::identity(LANES);
+    for block in 0..4u64 {
+        let lanes = [&samples[..], &samples[..]];
+        let block = ArrayBlock {
+            lanes: &lanes,
+            corrected: false,
+            correction: CorrectionView::identity(),
+            first_index: block * 700,
+            unix_ns: START_NS + block * BLOCK_NS,
+            generation: 0,
+            gap_before: false,
+            centers_hz: &[100e6, 100e6],
+            cal: CalView::default(),
+            pose: Pose::default(),
+        };
+        host.process(&block, &open(), &identity);
+    }
+    let first = wait_for(|| log.pop().ok());
+    let second = wait_for(|| log.pop().ok());
+    assert_eq!(first.unix_ns, START_NS);
+    assert_eq!(second.first_index, 1_000);
+    assert_eq!(second.unix_ns, START_NS + BLOCK_NS + 6_250_000);
+}
+
+#[test]
+fn a_batched_host_hands_swapped_and_refused_sinks_back() {
+    let taps = taps(0);
+    let (sink, _ring) = VirtualLaneSink::detached(1 << 16);
+    let (talker, _log) = Talker::new(Talk {
+        lanes: true,
+        ..Talk::default()
+    });
+    let mut host = ProcessorHost::batched(
+        laned_plan("laned-swap", &taps.sinks, sink),
+        &frame(LANES),
+        laned(),
+        talker,
+        100,
+    )
+    .expect("host");
+    let (fresh, _fresh_ring) = VirtualLaneSink::detached(1 << 16);
+    assert!(host.set_sink(0, fresh).is_none());
+    let _previous = wait_for(|| host.returned_sink());
+    let (stray, _stray_ring) = VirtualLaneSink::detached(1 << 16);
+    assert!(host.set_sink(usize::MAX, stray).is_none());
+    let _unused = wait_for(|| host.returned_sink());
+    assert_eq!(host.stats().refused.load(Ordering::Relaxed), 1);
 }
 
 #[test]

@@ -149,15 +149,12 @@ impl NativeChannel for AcarsChannel {
 }
 
 impl Channel for AcarsChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         check_params(&params(&settings)?)
-    }
-
-    fn retuned(&mut self) {
-        let rejected = self.framer.rejected;
-        self.framer = Framer::new();
-        self.framer.rejected = rejected;
-        self.detector.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -180,10 +177,6 @@ impl Channel for AcarsChannel {
         for &value in &self.soft {
             self.framer.push(value, out);
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.framer.rejected
     }
 }
 
@@ -210,7 +203,6 @@ struct Framer {
     crc_len: usize,
     blocks: Reassembler,
     files: FileReassembler,
-    rejected: u32,
 }
 
 impl Framer {
@@ -227,7 +219,6 @@ impl Framer {
             crc_len: 0,
             blocks: Reassembler::new(REASSEMBLY_TIMEOUT_SECS),
             files: FileReassembler::new(),
-            rejected: 0,
         }
     }
 
@@ -275,6 +266,7 @@ impl Framer {
                     self.state = State::Crc;
                     self.crc_len = 0;
                 } else if self.octets.len() > MAX_BLOCK_OCTETS {
+                    out.reject(1);
                     self.restart();
                 }
             }
@@ -284,8 +276,9 @@ impl Framer {
                 if self.crc_len == 2 {
                     match self.decode() {
                         Some(message) => out.events.push(DecoderEvent::of(&message)),
-                        None => self.rejected = self.rejected.saturating_add(1),
+                        None => out.reject(1),
                     }
+                    out.reject(self.blocks.take_dropped() + self.files.take_dropped());
                     self.restart();
                 }
             }
@@ -393,6 +386,7 @@ fn message(
 pub(crate) mod fixture;
 #[cfg(test)]
 mod tests {
+    use sdrmm_decoder::Tally;
     use sdrmm_wire::ChannelParams;
 
     use super::*;
@@ -667,7 +661,7 @@ mod tests {
         }
     }
 
-    fn framed(blocks: &[Block<'_>]) -> (Framer, Vec<AcarsMessage>) {
+    fn framed(blocks: &[Block<'_>]) -> (Tally, Vec<AcarsMessage>) {
         let mut framer = Framer::new();
         let mut out = ChannelOutputs::default();
         for block in blocks {
@@ -682,7 +676,7 @@ mod tests {
                     .unwrap_or_else(|| panic!("unexpected event {event:?}"))
             })
             .collect();
-        (framer, messages)
+        (out.losses(), messages)
     }
 
     #[test]
@@ -812,9 +806,9 @@ mod tests {
     #[test]
     fn rejected_blocks_are_counted() {
         let good = synth::acars::block_bytes(&downlink());
-        let (framer, messages) = framed(&[downlink()]);
+        let (losses, messages) = framed(&[downlink()]);
         assert_eq!(messages.len(), 1);
-        assert_eq!(framer.rejected, 0);
+        assert_eq!(losses.rejected(), 0);
 
         for corrupt_at in [4usize, 12, 20, good.len() - 3] {
             let mut broken = good.clone();
@@ -823,7 +817,7 @@ mod tests {
             let mut out = ChannelOutputs::default();
             feed_bytes(&mut framer, &broken, &mut out);
             assert!(out.events.is_empty(), "corrupted at {corrupt_at}");
-            assert_eq!(framer.rejected, 1, "corrupted at {corrupt_at}");
+            assert_eq!(out.losses().rejected(), 1, "corrupted at {corrupt_at}");
         }
 
         let mut chan = channel();
@@ -833,7 +827,20 @@ mod tests {
         }
         let mut out = ChannelOutputs::default();
         chan.process(&iq, &mut out);
-        assert_eq!(chan.rejected(), chan.framer.rejected);
+        assert!(out.events.is_empty());
+        assert_eq!(out.losses().rejected(), 1, "the damaged block");
+    }
+
+    #[test]
+    fn a_block_that_never_ends_is_counted() {
+        let mut bytes = vec![SYN, SYN, SOH];
+        bytes.extend([0xC1; 250]);
+        let mut framer = Framer::new();
+        let mut out = ChannelOutputs::default();
+        feed_bytes(&mut framer, &bytes, &mut out);
+        assert!(out.events.is_empty());
+        assert_eq!(out.losses().rejected(), 1);
+        assert_eq!(framer.state, State::Hunt);
     }
 
     #[test]
@@ -950,7 +957,7 @@ mod tests {
             let mut out = ChannelOutputs::default();
             feed_soft(&mut framer, &good, &weak, &mut out);
             assert_eq!(out.events.len(), 1, "{weak:?}");
-            assert_eq!(framer.rejected, 0);
+            assert_eq!(out.losses().rejected(), 0);
             let message: AcarsMessage = out.events[0].read().expect("acars");
             assert_eq!(message.text, "REPORT ENGINE 1 OK");
         }
@@ -988,7 +995,10 @@ mod tests {
     #[test]
     fn mismatched_params_variant_is_rejected() {
         let mut chan = channel();
-        let err = chan.apply(settings(ChannelParams::bare("nfm")));
+        let err = chan.apply(
+            settings(ChannelParams::bare("nfm")),
+            &mut ChannelOutputs::default(),
+        );
         assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
     }
 

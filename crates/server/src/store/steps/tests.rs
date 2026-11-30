@@ -867,6 +867,23 @@ fn a_stored_baseband_scope_loads_without_it_its_wires_or_a_second_notice() {
 }
 
 #[test]
+fn a_node_dropped_at_startup_lowers_the_listed_count() {
+    let (file, id) = plant(&scoped());
+    rusqlite::Connection::open(file.path())
+        .expect("open the file")
+        .execute("UPDATE workspaces SET nodes = 3 WHERE id = ?1", params![id])
+        .expect("count the planted nodes");
+    let store = Store::open(Some(file.path())).expect("reopen");
+    let listed = store.list_workspaces().expect("list");
+    let info = listed
+        .workspaces
+        .iter()
+        .find(|info| info.id == id)
+        .expect("listed");
+    assert_eq!(info.nodes, 2);
+}
+
+#[test]
 fn an_import_names_the_baseband_scope_it_dropped() {
     for version in [1, sdrmm_wire::WORKSPACE_EXPORT_VERSION] {
         let mut export = json!({ "version": version, "name": "Old", "snapshot": scoped() });

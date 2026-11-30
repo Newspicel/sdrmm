@@ -95,6 +95,71 @@ fn a_deleted_operator_leaves_no_radio_pointing_at_them() {
     assert_eq!(store.cps_device(device).expect("radio").owner_id, None);
 }
 
+fn cps_radio(name: &str, owner_id: Option<i64>) -> sdrmm_wire::cps::CpsDeviceRequest {
+    sdrmm_wire::cps::CpsDeviceRequest {
+        name: name.to_owned(),
+        model_id: "anytone-d890uv".to_owned(),
+        port: None,
+        serial_number: None,
+        firmware: None,
+        owner_id,
+        note: None,
+    }
+}
+
+fn cps_codeplug(
+    device_id: Option<i64>,
+    user_id: Option<i64>,
+) -> sdrmm_wire::cps::CpsCodeplugRequest {
+    sdrmm_wire::cps::CpsCodeplugRequest {
+        name: "club".to_owned(),
+        model_id: "anytone-d890uv".to_owned(),
+        device_id,
+        user_id,
+        codeplug: sdrmm_wire::cps::Codeplug::default(),
+    }
+}
+
+#[test]
+fn a_radio_owned_by_nobody_known_is_a_bad_field_not_a_name_clash() {
+    let store = Store::open(None).expect("in-memory store");
+    assert!(matches!(
+        store.create_cps_device(&cps_radio("handheld", Some(404))),
+        Err(StoreError::CpsField("owner"))
+    ));
+    let device = store
+        .create_cps_device(&cps_radio("handheld", None))
+        .expect("radio");
+    assert!(matches!(
+        store.update_cps_device(device, &cps_radio("handheld", Some(404))),
+        Err(StoreError::CpsField("owner"))
+    ));
+    assert!(matches!(
+        store.create_cps_device(&cps_radio("handheld", None)),
+        Err(StoreError::CpsNameTaken)
+    ));
+}
+
+#[test]
+fn a_codeplug_for_an_unknown_radio_or_operator_is_a_bad_field() {
+    let store = Store::open(None).expect("in-memory store");
+    assert!(matches!(
+        store.store_cps_codeplug(&cps_codeplug(Some(404), None), None),
+        Err(StoreError::CpsField("radio"))
+    ));
+    assert!(matches!(
+        store.store_cps_codeplug(&cps_codeplug(None, Some(404)), None),
+        Err(StoreError::CpsField("operator"))
+    ));
+    let codeplug = store
+        .store_cps_codeplug(&cps_codeplug(None, None), None)
+        .expect("codeplug");
+    assert!(matches!(
+        store.update_cps_codeplug(codeplug, &cps_codeplug(Some(404), None)),
+        Err(StoreError::CpsField("radio"))
+    ));
+}
+
 #[test]
 fn server_id_is_stable_across_opens() {
     let file = tempfile::NamedTempFile::new().expect("temp db");
@@ -1310,6 +1375,11 @@ fn deleting_and_pruning_rows_drops_their_sink_marks_too() {
         .expect("delete");
     assert_eq!(deleted, 1);
     assert_eq!(marks(), 1);
+    assert_eq!(
+        query(&store, &DecoderLogQuery::default()).1,
+        1,
+        "a row no sink holds any more is gone"
+    );
 
     store.prune_decoder_log(0).expect("prune");
     assert_eq!(marks(), 0);
@@ -2567,9 +2637,32 @@ fn a_recorder_saved_before_it_had_a_switch_opens_idle() {
         vec![
             sdrmm_wire::NodeBody::Recorder(off),
             sdrmm_wire::NodeBody::AudioRecorder(sdrmm_wire::AudioRecorderNode::default()),
-            sdrmm_wire::NodeBody::BasebandRecorder(sdrmm_wire::BasebandRecorderNode::default()),
+            sdrmm_wire::NodeBody::Recorder(off),
         ]
     );
+}
+
+#[test]
+fn a_bearing_fix_opens_as_a_triangulation_crossing_lines() {
+    let mut value = serde_json::to_value(WorkspaceSnapshot::empty()).expect("encode");
+    value["graph"]["nodes"] = serde_json::json!([
+        { "id": "fix", "kind": "bearing_fix", "position": { "x": 0.0, "y": 0.0 } },
+        { "id": "map", "kind": "map", "position": { "x": 0.0, "y": 0.0 } }
+    ]);
+    value["graph"]["edges"] = serde_json::json!([{
+        "from": { "node": "fix", "port": "events" },
+        "to": { "node": "map", "port": "events" }
+    }]);
+    let migrated = parse_workspace_snapshot(&value.to_string()).expect("migrated");
+    let lines = sdrmm_wire::TriangulationParams {
+        method: sdrmm_wire::FixMethod::Lines,
+        ..sdrmm_wire::TriangulationParams::default()
+    };
+    assert_eq!(
+        migrated.graph.nodes[0].body,
+        sdrmm_wire::NodeBody::Triangulation(sdrmm_wire::TriangulationNode { settings: lines })
+    );
+    assert_eq!(migrated.graph.edges.len(), 1, "the wire to the map holds");
 }
 
 #[test]
@@ -2657,7 +2750,8 @@ fn a_stored_retired_decoder_event_leaves_the_log() {
              ALTER TABLE workspace_history DROP COLUMN undone_by; \
              ALTER TABLE workspaces ADD COLUMN history_at INTEGER NOT NULL DEFAULT 0; \
              DROP TABLE nanovna_measurements; DROP TABLE nanovna_antennas; DROP TABLE secrets; \
-             DROP TABLE accounts; DROP TABLE sessions;",
+             DROP TABLE accounts; DROP TABLE sessions; \
+             DROP TRIGGER workspaces_unmark; ALTER TABLE workspaces DROP COLUMN upgraded;",
         )
         .expect("drop the later tables");
     }
@@ -2695,7 +2789,8 @@ fn a_stored_broadcast_status_leaves_the_log() {
              ALTER TABLE workspace_history DROP COLUMN undone_by; \
              ALTER TABLE workspaces ADD COLUMN history_at INTEGER NOT NULL DEFAULT 0; \
              DROP TABLE nanovna_measurements; DROP TABLE nanovna_antennas; DROP TABLE secrets; \
-             DROP TABLE accounts; DROP TABLE sessions;",
+             DROP TABLE accounts; DROP TABLE sessions; \
+             DROP TRIGGER workspaces_unmark; ALTER TABLE workspaces DROP COLUMN upgraded;",
         )
         .expect("undo the later migrations");
     }
@@ -2819,7 +2914,8 @@ fn the_author_migration_keeps_the_head_and_drops_the_redo_tail() {
              ALTER TABLE workspace_history DROP COLUMN undone_by; \
              ALTER TABLE workspaces ADD COLUMN history_at INTEGER NOT NULL DEFAULT 0; \
              DROP TABLE nanovna_measurements; DROP TABLE nanovna_antennas; DROP TABLE secrets; \
-             DROP TABLE accounts; DROP TABLE sessions;",
+             DROP TABLE accounts; DROP TABLE sessions; \
+             DROP TRIGGER workspaces_unmark; ALTER TABLE workspaces DROP COLUMN upgraded;",
         )
         .expect("back to the shared history");
         let starter = serde_json::to_string(&WorkspaceSnapshot::starter()).expect("json");

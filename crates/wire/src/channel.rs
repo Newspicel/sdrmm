@@ -296,11 +296,19 @@ impl ChannelSettings {
         }
     }
 
-    /// Every setting checked against the decoder's form, with the squelch and IF filter.
+    /// Every setting checked: the frequency, squelch, blanker and IF filter, and the params
+    /// against the decoder's form.
     pub fn check_limits(&self, form: &[SettingField]) -> Result<(), String> {
+        if !self.frequency_hz.is_finite() {
+            return Err(format!(
+                "frequency_hz must be a finite frequency, got {}",
+                self.frequency_hz
+            ));
+        }
         self.squelch.validate()?;
+        self.blanker.validate()?;
         self.if_filter.validate()?;
-        form::check(self.params.type_id(), &self.params.settings, form)
+        self.params.check_form(form)
     }
 }
 
@@ -451,7 +459,33 @@ pub struct ChannelInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::DecoderFamily;
+    use super::{ChannelParams, ChannelSettings, DecoderFamily, NoiseBlankerSettings};
+
+    fn probe() -> ChannelSettings {
+        ChannelSettings::new(145_000_000.0, ChannelParams::bare("probe"))
+    }
+
+    #[test]
+    fn limits_refuse_a_blanker_out_of_range() {
+        assert_eq!(probe().check_limits(&[]), Ok(()));
+        let settings = ChannelSettings {
+            blanker: NoiseBlankerSettings {
+                enabled: true,
+                threshold: 50.0,
+            },
+            ..probe()
+        };
+        assert!(settings.check_limits(&[]).is_err());
+    }
+
+    #[test]
+    fn limits_refuse_a_frequency_that_is_not_finite() {
+        let settings = ChannelSettings {
+            frequency_hz: f64::NAN,
+            ..probe()
+        };
+        assert!(settings.check_limits(&[]).is_err());
+    }
 
     #[test]
     fn a_family_reads_as_its_group_title() {

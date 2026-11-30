@@ -19,6 +19,7 @@ import {
 } from "../../components/preRoll";
 import { formatDuration, recordingElapsedS } from "../../components/recordings";
 import { SAMPLE_RATE as AUDIO_RATE_HZ } from "../../lib/audio/worklet";
+import { BLANK } from "../../lib/blank";
 import { useFeeds, useInputs } from "../../lib/resolved";
 import type { PatchNode, PatchNodeOf, PreRollStatus, RecordingStatus } from "../../lib/types";
 import { useNow } from "../../lib/useNow";
@@ -100,19 +101,17 @@ function RecordStats({
 }) {
   return (
     <FaceStats>
-      {typeof elapsedS === "number" && (
+      {elapsedS !== undefined && (
         <Stat label="Time" title="Recording length">
-          {formatDuration(elapsedS)}
+          {elapsedS === null ? BLANK : formatDuration(elapsedS)}
         </Stat>
       )}
-      {bytes !== null && (
-        <Stat label="Written" title="Bytes on disk">
-          {formatBytes(bytes)}
-        </Stat>
-      )}
-      {typeof samples === "number" && (
+      <Stat label="Written" title="Bytes on disk">
+        {bytes === null ? BLANK : formatBytes(bytes)}
+      </Stat>
+      {samples !== undefined && (
         <Stat label="Samples" title="Samples written">
-          {formatCount(samples)}
+          {samples === null ? BLANK : formatCount(samples)}
         </Stat>
       )}
       {overruns > 0 && (
@@ -128,7 +127,17 @@ export function RecorderFace({ node }: { node: PatchNode }) {
   if (node.kind !== "recorder") {
     return null;
   }
-  return <IqRecorder node={node} />;
+  return <Recorder node={node} />;
+}
+
+/** Channels wired into the baseband port each record to a file; otherwise the radio's IQ does. */
+function Recorder({ node }: { node: PatchNodeOf<"recorder"> }) {
+  const channels = useInputs(node.id, "baseband");
+  return channels.length > 0 ? (
+    <ChannelRecorder node={node} inputs={channels} />
+  ) : (
+    <IqRecorder node={node} />
+  );
 }
 
 function IqRecorder({ node }: { node: PatchNodeOf<"recorder"> }) {
@@ -352,16 +361,13 @@ function sum(values: readonly number[]): number {
   return values.reduce((total, value) => total + value, 0);
 }
 
-export function BasebandRecorderFace({ node }: { node: PatchNode }) {
-  if (node.kind !== "baseband_recorder") {
-    return null;
-  }
-  return <BasebandRecorder node={node} />;
-}
-
-function BasebandRecorder({ node }: { node: PatchNodeOf<"baseband_recorder"> }) {
-  const inputs = useInputs(node.id, "baseband");
-  const ruled = useRunWired(node.id);
+function ChannelRecorder({
+  node,
+  inputs,
+}: {
+  node: PatchNodeOf<"recorder">;
+  inputs: ReturnType<typeof useInputs>;
+}) {
   const nameOf = useInputName();
   const recording = node.data?.recording ?? false;
   const takes = inputs.map((input) => ({
@@ -370,12 +376,9 @@ function BasebandRecorder({ node }: { node: PatchNodeOf<"baseband_recorder"> }) 
   }));
   const held = takes.flatMap(({ status }) => (status === null ? [] : [status]));
   return (
-    <NodeShell node={node} title="Baseband recorder" category="output">
+    <NodeShell node={node} title="Recorder" category="output">
       <FaceBody>
         <Readouts ruled={false}>
-          {takes.length === 0 && (
-            <Readout label="File">{recording && ruled ? "Waiting" : IDLE}</Readout>
-          )}
           {takes.map(({ input, status }) =>
             status === null ? (
               <Readout key={input.node} label={nameOf(input)}>
@@ -401,7 +404,7 @@ function BasebandRecorder({ node }: { node: PatchNodeOf<"baseband_recorder"> }) 
         <RecorderSwitch
           node={node}
           title="Record every wired channel's baseband to its own SigMF pair"
-          unwired={inputs.length === 0 ? "Wire a channel's baseband in" : null}
+          unwired={null}
         />
       </FaceFooter>
     </NodeShell>

@@ -34,19 +34,9 @@ pub(crate) fn validate_channel(
     descriptor: &ChannelDescriptor,
     settings: &ChannelSettings,
 ) -> Result<(), EngineError> {
-    if !settings.frequency_hz.is_finite() {
-        return Err(ChannelError::InvalidSettings(format!(
-            "frequency_hz must be a finite frequency, got {}",
-            settings.frequency_hz
-        ))
-        .into());
-    }
     settings
         .check_limits(&descriptor.settings)
         .map_err(|reason| EngineError::from(ChannelError::InvalidSettings(reason)))?;
-    if let Err(reason) = settings.blanker.validate() {
-        return Err(ChannelError::InvalidSettings(reason).into());
-    }
     if settings.blanker.enabled && !descriptor.has_audio {
         return Err(ChannelError::InvalidSettings(format!(
             "{} produces no audio, so it has no use for a noise blanker",

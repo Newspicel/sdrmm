@@ -72,11 +72,14 @@ impl Engine {
         }
     }
 
+    /// Builds a channel's host again; `feed` is the transmit feed held for it while its runtime
+    /// was replaced.
     pub(crate) fn rebuild_channel(
         &self,
         ds: u32,
         rebuild: RebuildEntry,
         dead: &mut Vec<ChannelMedia>,
+        feed: Option<crate::transmit::TxFeedTap>,
     ) {
         let (id, stream) = (rebuild.id, rebuild.stream);
         let Some(Settled {
@@ -93,6 +96,9 @@ impl Engine {
             Ok(mut host) => {
                 if let Some(media) = state.media.get(&id) {
                     host.position_changed(media.position.as_ref());
+                }
+                if let Some(feed) = feed {
+                    host.feed_transmitter(feed);
                 }
                 state.send_dsp(
                     stream,
@@ -338,11 +344,13 @@ impl Engine {
             let stream = info.stream;
             let prev = std::mem::replace(&mut info.settings, settings);
             let reset_state = prev.params.type_id() != info.settings.params.type_id();
+            let rate_moved = sdrmm_decoder::input_rate(&prev.params)
+                != sdrmm_decoder::input_rate(&info.settings.params);
             if let Some(mut host) = host {
                 if let Some(media) = state.media.get(&ch) {
                     host.position_changed(media.position.as_ref());
                 }
-                if reset_state {
+                if reset_state || rate_moved {
                     orphaned_baseband = state.release_baseband_sinks(ch, stream);
                 }
                 state.send_dsp(
@@ -360,6 +368,7 @@ impl Engine {
                 }
             }
             inner.revision += 1;
+            inner.transmitters_follow(ds);
             break Ok(());
         };
         for recording in orphaned {
@@ -403,12 +412,15 @@ impl Engine {
                 .device_sets
                 .get_mut(&ds)
                 .ok_or(EngineError::DeviceSetNotFound(ds))?;
-            let stream = state
+            let (stream, node) = state
                 .channels
                 .iter()
                 .find(|c| c.id == ch)
-                .map(|c| c.stream)
+                .map(|c| (c.stream, c.node.clone()))
                 .ok_or(EngineError::ChannelNotFound(ch, ds))?;
+            if let Some(node) = node {
+                self.face_statuses().remove(&node);
+            }
             state.channels.retain(|c| c.id != ch);
             let handle = state.media.remove(&ch);
             let recordings = state.take_audio_recordings(ch);
@@ -431,3 +443,6 @@ impl Engine {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

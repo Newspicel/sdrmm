@@ -51,12 +51,13 @@ fn run(params: TetrapolParams, iq: &[Complex<f32>]) -> (Vec<TetrapolMessage>, u3
         filter.process(chunk, &mut filtered);
         channel.process(&filtered, &mut out);
     }
+    let rejected = out.losses().rejected();
     let messages = out
         .events
         .into_iter()
         .filter_map(|event| event.read::<TetrapolMessage>())
         .collect();
-    (messages, channel.rejected())
+    (messages, rejected)
 }
 
 #[test]

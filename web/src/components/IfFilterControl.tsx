@@ -5,6 +5,7 @@ import {
   IF_LIMITS,
   type IfEdge,
   ifEdgeHz,
+  ifEdgesTooNarrow,
   ifFilterSummary,
   withIfEdge,
   withIfNotchAdded,
@@ -19,6 +20,7 @@ import { rowKeys } from "./rowKeys";
 
 const KHZ = 1_000;
 const MHZ = 1_000_000;
+const NOTCH_STEP_MHZ = 0.0001;
 
 export function IfFilterChip({
   filter,
@@ -83,7 +85,7 @@ function EdgeFields({
   onFilter: (filter: IfFilter) => void;
 }) {
   const edge = (side: IfEdge) => ifEdgeHz(filter, side, own);
-  const invalid = edge("low_hz") >= edge("high_hz");
+  const invalid = ifEdgesTooNarrow(filter, own);
   const field = (side: IfEdge, label: string) => (
     <NumberField
       label={label}
@@ -143,8 +145,8 @@ function NotchRow({
         label={`${name} frequency`}
         unit="MHz"
         value={notch.frequency_hz / MHZ}
-        min={0}
-        step={0.0001}
+        min={NOTCH_STEP_MHZ}
+        step={NOTCH_STEP_MHZ}
         className="w-28"
         onCommit={(mhz) => onEdit({ frequency_hz: mhz * MHZ })}
       />

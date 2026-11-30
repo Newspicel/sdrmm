@@ -10,7 +10,7 @@ pub(crate) fn wenet_decoder() -> Positive {
     ])
     .at(-34.95, 138.52)
     .pictures(1)
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

@@ -204,19 +204,20 @@ pub(super) fn reach(
     }))
 }
 
+/// Appends the step that reached `reached`, stored as `json`.
 pub(super) fn record_step(
     conn: &Connection,
     id: i64,
     author: &str,
     step: Step,
     reached: &Reached,
+    json: &str,
     revision: u64,
 ) -> Result<(), StoreError> {
     let now = now_rfc3339();
     let Some(head) = head(conn, id)? else {
         return Ok(());
     };
-    let json = serde_json::to_string(&reached.snapshot)?;
     let state = reached
         .settings
         .as_ref()
@@ -230,7 +231,7 @@ pub(super) fn record_step(
             seq,
             kind: step.name(),
             author: Some(author),
-            json: &json,
+            json,
             state: state.as_deref(),
             node: None,
             revision,

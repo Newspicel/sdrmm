@@ -230,7 +230,6 @@ libloading = "0.9"
 num-complex = { version = "0.4", features = ["bytemuck"] }
 rustfft = "6"
 tract-onnx = { version = "0.23.10", default-features = false }
-tract-nnef = "0.23.10"
 realfft = "3"
 earshot = "1.2.2"
 mfsk-core = { version = "0.15.1", default-features = false, features = ["std", "fft-rustfft", "ft8", "ft4", "wspr", "internal-testing"] }

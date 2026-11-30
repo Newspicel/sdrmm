@@ -46,30 +46,37 @@ pub(crate) fn check(root: &Path) -> Result<()> {
         String::from_utf8_lossy(&metadata.stderr)
     );
     validate(&serde_json::from_slice(&metadata.stdout)?)?;
+    for features in production_feature_sets() {
+        validate_production_tree(&production_tree(root, &features)?)?;
+    }
+    check_mobile_trees(root)
+}
+
+/// Every feature set a shipped sdrmm is built with: an optional dependency behind one of
+/// them must not pull a test-support crate in either.
+fn production_feature_sets() -> Vec<Vec<String>> {
+    vec![
+        vec!["--no-default-features".to_string()],
+        Vec::new(),
+        crate::release_features().to_vec(),
+    ]
+}
+
+fn production_tree(root: &Path, features: &[String]) -> Result<String> {
     let tree = Command::new("cargo")
-        .args([
-            "tree",
-            "-p",
-            "sdrmm",
-            "--no-default-features",
-            "-e",
-            "normal",
-            "--prefix",
-            "none",
-            "--format",
-            "{p}|{f}",
-        ])
+        .args(["tree", "-p", "sdrmm"])
+        .args(features)
+        .args(["-e", "normal", "--prefix", "none", "--format", "{p}|{f}"])
         .current_dir(root)
         .output()
         .context("inspect production dependencies")?;
     ensure!(
         tree.status.success(),
-        "cargo tree failed: {}",
+        "cargo tree {} failed: {}",
+        features.join(" "),
         String::from_utf8_lossy(&tree.stderr)
     );
-    let tree = String::from_utf8(tree.stdout)?;
-    validate_production_tree(&tree)?;
-    check_mobile_trees(root)
+    Ok(String::from_utf8(tree.stdout)?)
 }
 
 fn check_mobile_trees(root: &Path) -> Result<()> {
@@ -111,12 +118,18 @@ fn validate_production_tree(tree: &str) -> Result<()> {
 
 const DEVICE_FORBIDDEN: &[&str] = &["sdrmm-channels", "sdrmm-engine", "sdrmm-server"];
 
+fn is_device_crate(name: &str) -> bool {
+    name.starts_with("sdrmm-device")
+        || name.starts_with("sdrmm-iqlink")
+        || ["sdrmm-usb-stream", "sdrmm-serial", "sdrmm-dvsi"].contains(&name)
+}
+
 fn validate_device_crates(packages: &[Value]) -> Result<()> {
     for package in packages {
         let Some(name) = package["name"].as_str() else {
             continue;
         };
-        if !name.starts_with("sdrmm-device") {
+        if !is_device_crate(name) {
             continue;
         }
         let Some(dependencies) = package["dependencies"].as_array() else {
@@ -154,6 +167,7 @@ fn validate(metadata: &Value) -> Result<()> {
         ("sdrmm-voicechat", &[][..]),
         ("sdrmm-codec", &["sdrmm-dsp"][..]),
         ("sdrmm-aviation", &["sdrmm-dsp"][..]),
+        ("sdrmm-orbit", &["sdrmm-dsp"][..]),
         (
             "sdrmm-media",
             &["sdrmm-modem", "sdrmm-codec", "sdrmm-decoder"][..],
@@ -223,7 +237,8 @@ mod tests {
             {"name": "sdrmm-aviation", "dependencies": []},
             {"name": "sdrmm-media", "dependencies": []},
             {"name": "sdrmm-array", "dependencies": []},
-            {"name": "sdrmm-voicechat", "dependencies": []}
+            {"name": "sdrmm-voicechat", "dependencies": []},
+            {"name": "sdrmm-orbit", "dependencies": []}
         ]})
     }
 
@@ -342,6 +357,48 @@ mod tests {
             ]
         })];
         assert!(validate_device_crates(&packages).is_ok());
+    }
+
+    #[test]
+    fn orbit_depends_on_dsp_only() {
+        let mut data = metadata(&json!({"name": "num-complex", "kind": null}));
+        data["packages"][12]["dependencies"] = json!([{"name": "sdrmm-dsp", "kind": null}]);
+        assert!(validate(&data).is_ok());
+        data["packages"][12]["dependencies"] = json!([{"name": "sdrmm-modem", "kind": null}]);
+        assert!(validate(&data).is_err());
+    }
+
+    #[test]
+    fn hardware_crates_without_the_device_prefix_are_held_to_the_device_rule() {
+        for name in [
+            "sdrmm-usb-stream",
+            "sdrmm-serial",
+            "sdrmm-iqlink",
+            "sdrmm-iqlinkd",
+            "sdrmm-dvsi",
+        ] {
+            let packages = vec![json!({
+                "name": name,
+                "dependencies": [{"name": "sdrmm-server", "kind": null}]
+            })];
+            assert!(validate_device_crates(&packages).is_err(), "{name}");
+        }
+        let packages = vec![json!({
+            "name": "sdrmm-dvsi",
+            "dependencies": [
+                {"name": "sdrmm-codec", "kind": null},
+                {"name": "sdrmm-serial", "kind": null}
+            ]
+        })];
+        assert!(validate_device_crates(&packages).is_ok());
+    }
+
+    #[test]
+    fn the_leak_check_covers_the_release_features() {
+        let sets = production_feature_sets();
+        assert!(sets.contains(&crate::release_features().to_vec()));
+        assert!(sets.contains(&Vec::new()));
+        assert!(sets.contains(&vec!["--no-default-features".to_string()]));
     }
 
     #[test]

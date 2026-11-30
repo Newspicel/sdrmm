@@ -23,6 +23,11 @@ impl Subframe {
         (self.next_tow_s + WEEK_S - 6) % WEEK_S
     }
 
+    /// The ten-bit broadcast week a subframe 1 carries.
+    pub fn week(&self) -> Option<u16> {
+        (self.id == 1).then(|| self.field(3, 1, 10) as u16)
+    }
+
     fn field(&self, word: usize, first: u32, len: u32) -> u32 {
         (self.data[word - 1] >> (25 - first - len)) & ((1 << len) - 1)
     }

@@ -150,6 +150,18 @@ impl MorseReader {
         }
     }
 
+    /// Ends the transmission where it stands, as a long idle stretch would, and starts the keying
+    /// afresh for whatever is keyed next: what was read lands in `out`.
+    pub fn end(&mut self, out: &mut Vec<MorseChunk>) {
+        self.on_idle(out);
+        self.env.reset();
+        self.slicer.reset();
+        self.key = false;
+        self.run = 0;
+        self.mark_clean = true;
+        self.idle = self.idle_flush;
+    }
+
     #[must_use]
     pub fn marks_scored(&self) -> u32 {
         self.scored
@@ -407,6 +419,17 @@ mod tests {
         let chunks = read(&mut reader, &keyed("OH2B OH2B", 18.0));
         let text: String = chunks.iter().map(|chunk| chunk.text.as_str()).collect();
         assert_eq!(text.trim(), "OH2B OH2B");
+    }
+
+    #[test]
+    fn ending_a_transmission_hands_out_the_word_being_read() {
+        let mut reader = MorseReader::new(RATE, None);
+        let keyed = keyed("CQ CQ DE DL1ABC K", 20.0);
+        let mut chunks = read(&mut reader, &keyed[..keyed.len() / 3]);
+        reader.end(&mut chunks);
+        let text: String = chunks.iter().map(|chunk| chunk.text.as_str()).collect();
+        assert!(text.starts_with("CQ CQ"), "{text:?}");
+        assert!(read(&mut reader, &vec![0.01; 4 * RATE as usize]).is_empty());
     }
 
     #[test]

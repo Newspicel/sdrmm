@@ -1,0 +1,35 @@
+{
+  "name": "532e33ea5eefa2e1",
+  "test": "TriangulationFace > holds its shape when nothing is wired",
+  "graph": {
+    "nodes": [
+      {
+        "id": "tri",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "kind": "triangulation",
+        "data": {
+          "settings": {
+            "method": "grid",
+            "decay": {
+              "kind": "auto"
+            },
+            "extent_km": 12.8,
+            "nav": "auto",
+            "probe_km": 5,
+            "min_confidence": 0.05,
+            "max_emitters": 3,
+            "align": true
+          }
+        }
+      }
+    ],
+    "edges": []
+  },
+  "live": {
+    "device_sets": [],
+    "revision": 0
+  }
+}

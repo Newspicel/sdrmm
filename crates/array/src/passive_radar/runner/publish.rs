@@ -1,7 +1,7 @@
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
-use sdrmm_wire::{RadarUpdate, RangeDopplerOwned, SurfaceFrame};
+use sdrmm_wire::{RadarUpdate, RangeDopplerOwned, SurfaceFrame, radar::MAX_RADAR_TRACKS};
 
-use crate::passive_radar::{PassiveRadarParams, RadarPod, fill_surface, fill_update};
+use crate::passive_radar::{PassiveRadarParams, RadarPod, TrackSlots, fill_surface, fill_update};
 use crate::{ProcessorOutput, Reading, Settings};
 
 const PACKETS: usize = 4;
@@ -24,9 +24,9 @@ impl Packet {
         }
     }
 
-    fn fill(&mut self, pod: &RadarPod, with_surface: bool) {
+    fn fill(&mut self, pod: &RadarPod, slots: &mut TrackSlots, with_surface: bool) {
         if let Some(update) = self.reading.get_mut::<RadarUpdate>() {
-            fill_update(pod, update);
+            fill_update(pod, update, slots);
         }
         if with_surface {
             fill_surface(pod, &mut self.surface);
@@ -39,6 +39,8 @@ pub(super) struct Publisher {
     free: Consumer<Box<Packet>>,
     ready: Producer<Box<Packet>>,
     spare: Option<Box<Packet>>,
+    /// Room for the tracks of every update in flight: the packets and the one the engine holds.
+    tracks: TrackSlots,
 }
 
 impl Publisher {
@@ -46,7 +48,7 @@ impl Publisher {
         let Some(mut packet) = self.spare.take().or_else(|| self.free.pop().ok()) else {
             return false;
         };
-        packet.fill(pod, with_surface);
+        packet.fill(pod, &mut self.tracks, with_surface);
         match self.ready.push(packet) {
             Ok(()) => true,
             Err(PushError::Full(packet)) => {
@@ -95,6 +97,7 @@ pub(super) fn channel(cells: usize) -> (Publisher, Mailbox) {
             free: free_rx,
             ready: ready_tx,
             spare: None,
+            tracks: TrackSlots::reserved(MAX_RADAR_TRACKS * (PACKETS + 1)),
         },
         Mailbox {
             ready: ready_rx,

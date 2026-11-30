@@ -45,6 +45,8 @@ pub struct Chips {
     opener: Arc<dyn Opener>,
     dongles: Dongles,
     next_id: AtomicU64,
+    /// One lock per port, so a slow probe holds back only opens of that same port.
+    probing: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl Chips {
@@ -59,7 +61,25 @@ impl Chips {
             opener,
             dongles: Arc::new(Mutex::new(HashMap::new())),
             next_id: AtomicU64::new(0),
+            probing: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn port_lock(&self, port: &str) -> Arc<Mutex<()>> {
+        let mut probing = self.probing.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(probing.entry(port.to_owned()).or_default())
+    }
+
+    /// A link to the worker already serving `port`, if one still is.
+    fn attach(&self, port: &str, rate: ChipRate) -> Option<ChipLink> {
+        let mut dongles = self.dongles.lock().unwrap_or_else(PoisonError::into_inner);
+        let dongle = dongles.get(port)?;
+        let (link, end) = chip_link(rate, &dongle.name);
+        if dongle.attach.send(end).is_ok() {
+            return Some(link);
+        }
+        dongles.remove(port);
+        None
     }
 
     fn start(&self, port: &str) -> Result<Dongle, ChipError> {
@@ -93,13 +113,10 @@ impl Default for Chips {
 
 impl VocoderChips for Chips {
     fn open(&self, port: &str, rate: ChipRate) -> Result<ChipLink, String> {
-        let mut dongles = self.dongles.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(dongle) = dongles.get(port) {
-            let (link, end) = chip_link(rate, &dongle.name);
-            if dongle.attach.send(end).is_ok() {
-                return Ok(link);
-            }
-            dongles.remove(port);
+        let port_lock = self.port_lock(port);
+        let _probing = port_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(link) = self.attach(port, rate) {
+            return Ok(link);
         }
         let dongle = self.start(port).map_err(|error| error.to_string())?;
         let (link, end) = chip_link(rate, &dongle.name);
@@ -107,7 +124,10 @@ impl VocoderChips for Chips {
             .attach
             .send(end)
             .map_err(|_| "the chip worker stopped at once".to_owned())?;
-        dongles.insert(port.to_owned(), dongle);
+        self.dongles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(port.to_owned(), dongle);
         Ok(link)
     }
 }

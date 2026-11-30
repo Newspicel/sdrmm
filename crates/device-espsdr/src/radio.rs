@@ -5,7 +5,7 @@ use std::{
 };
 
 use sdrmm_device::{
-    Block, BlockGap, BlockPool, CaptureRadio, CaptureStream, DeviceError, Next, Sample,
+    Block, BlockPool, CaptureRadio, CaptureStream, DeviceError, Loss, Next, Sample,
     SampleConverter, StreamFailure, lock,
 };
 
@@ -152,15 +152,8 @@ impl CaptureStream for EspStream {
         }
     }
 
-    fn dropped(&self) -> u64 {
-        0
-    }
-
-    fn block_gap(&self, block: &Burst, _bytes_per_sample: u64) -> Option<BlockGap> {
-        Some(BlockGap {
-            exact: 0,
-            estimated: block.gap,
-        })
+    fn loss(&self, block: &Burst, _bytes_per_sample: u64) -> Loss {
+        Loss::estimated(block.gap)
     }
 
     fn failure(&self) -> StreamFailure {

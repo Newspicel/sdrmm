@@ -67,22 +67,30 @@ impl Dechirper {
         }
     }
 
+    /// Dechirps one symbol and transforms it; chips past the end of `samples` read zero.
     pub fn transform(&mut self, samples: &[Complex<f32>], slope: Slope) {
         let reference = match slope {
             Slope::Up => &self.down,
             Slope::Down => &self.up,
         };
-        for ((bin, &sample), &chirp) in self.bins.iter_mut().zip(samples).zip(reference) {
+        let (heard, missing) = self.bins.split_at_mut(samples.len().min(reference.len()));
+        for ((bin, &sample), &chirp) in heard.iter_mut().zip(samples).zip(reference) {
             *bin = sample * chirp;
         }
+        missing.fill(Complex::new(0.0, 0.0));
         self.fft.process(&mut self.bins);
         let mut lanes = [0.0f32; ENERGY_LANES];
-        let energies = self.energies.as_chunks_mut::<ENERGY_LANES>().0.iter_mut();
-        for (energies, bins) in energies.zip(self.bins.as_chunks::<ENERGY_LANES>().0) {
+        let (energies, energies_rest) = self.energies.as_chunks_mut::<ENERGY_LANES>();
+        let (bins, bins_rest) = self.bins.as_chunks::<ENERGY_LANES>();
+        for (energies, bins) in energies.iter_mut().zip(bins) {
             for ((energy, bin), lane) in energies.iter_mut().zip(bins).zip(&mut lanes) {
                 *energy = bin.norm_sqr();
                 *lane += *energy;
             }
+        }
+        for ((energy, bin), lane) in energies_rest.iter_mut().zip(bins_rest).zip(&mut lanes) {
+            *energy = bin.norm_sqr();
+            *lane += *energy;
         }
         self.total = lanes.iter().sum();
     }
@@ -267,6 +275,24 @@ mod tests {
             let read = dechirper.lateness(&delayed, tone, chips - value);
             assert!((read - late).abs() < 0.02, "{late} read {read}");
         }
+    }
+
+    #[test]
+    fn a_short_symbol_reads_zeros_where_it_ends() {
+        let mut dechirper = Dechirper::new(128);
+        dechirper.transform(&symbol(128, 37, 0.0), Slope::Up);
+        dechirper.transform(&[], Slope::Up);
+        assert!(dechirper.bins().iter().all(|bin| bin.norm_sqr() == 0.0));
+        assert_eq!(dechirper.mean(), 0.0);
+    }
+
+    #[test]
+    fn every_bin_counts_when_the_chips_are_not_a_multiple_of_the_lanes() {
+        let mut dechirper = Dechirper::new(12);
+        dechirper.transform(&symbol(12, 10, 0.0), Slope::Up);
+        let peak = dechirper.peak();
+        assert_eq!(peak.bin, 10);
+        assert!((dechirper.mean() * 12.0 - peak.energy).abs() < 1e-3 * peak.energy);
     }
 
     #[test]

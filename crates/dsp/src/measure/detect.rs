@@ -1,7 +1,7 @@
 //! Finds occupied bands in a stretch of IQ: strong ones against the floor, faint ones by
 //! integrating longer.
 
-use crate::SpectrumAnalyzer;
+use crate::{PowerAverage, SpectrumAnalyzer};
 use num_complex::Complex;
 
 pub const DETECT_FFT: usize = 4_096;
@@ -94,7 +94,7 @@ pub struct Detector {
     analyzer: SpectrumAnalyzer,
     size: usize,
     max_bands: usize,
-    segment_db: Vec<f32>,
+    average: PowerAverage,
     power: Vec<f32>,
     smoothed: Vec<f32>,
     scratch: Vec<f32>,
@@ -130,7 +130,7 @@ impl Detector {
             analyzer: SpectrumAnalyzer::new(size),
             size,
             max_bands,
-            segment_db: vec![0.0; size],
+            average: PowerAverage::new(size),
             power: vec![0.0; size],
             smoothed: vec![0.0; size],
             scratch: vec![0.0; size],
@@ -357,19 +357,12 @@ impl Detector {
             0
         };
 
-        self.power.fill(0.0);
         for s in 0..segments {
             let start = s * hop;
             self.analyzer
-                .power_db(&iq[start..start + self.size], &mut self.segment_db);
-            for (acc, &db) in self.power.iter_mut().zip(&self.segment_db) {
-                *acc += from_db(db);
-            }
+                .accumulate(&iq[start..start + self.size], &mut self.average);
         }
-        let scale = 1.0 / segments as f32;
-        for p in &mut self.power {
-            *p *= scale;
-        }
+        self.average.take_power(&mut self.power);
         self.smooth();
     }
 

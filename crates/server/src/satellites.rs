@@ -5,7 +5,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
-    thread::JoinHandle,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -23,6 +22,7 @@ use crate::{
     control::{self, ControlBus},
     gps::GpsHub,
     resolved::{Resolved, ResolvedHub},
+    supervise::Thread,
 };
 
 pub(crate) mod catalog;
@@ -69,7 +69,7 @@ pub(crate) struct SatelliteHub {
     statuses: Arc<Mutex<HashMap<String, SatelliteStatus>>>,
     wake: Mutex<Option<mpsc::Sender<()>>>,
     stop: Arc<AtomicBool>,
-    worker: Mutex<Option<JoinHandle<()>>>,
+    worker: Mutex<Option<Thread>>,
     pub(crate) catalog: Catalog,
 }
 
@@ -135,9 +135,9 @@ impl SatelliteHub {
             published_at: None,
             placed: HashSet::new(),
         };
-        match std::thread::Builder::new()
-            .name("sdrmm-satellites".to_owned())
-            .spawn(move || tracker.run(&wake_rx))
+        match state
+            .supervisor
+            .thread_once("satellite tracker", move || tracker.run(&wake_rx))
         {
             Ok(handle) => {
                 *worker = Some(handle);
@@ -152,10 +152,9 @@ impl Drop for SatelliteHub {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         locked(&self.wake).take();
-        if let Some(worker) = locked(&self.worker).take()
-            && worker.join().is_err()
-        {
-            tracing::error!("satellite tracker panicked");
+        let worker = locked(&self.worker).take();
+        if let Some(worker) = worker {
+            worker.join();
         }
     }
 }

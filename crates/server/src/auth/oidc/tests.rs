@@ -288,6 +288,9 @@ fn only_a_path_on_this_server_is_returned_to() {
     assert_eq!(safe_next(Some("//evil.example")), "/");
     assert_eq!(safe_next(Some("https://evil.example")), "/");
     assert_eq!(safe_next(Some("/\\evil.example")), "/");
+    assert_eq!(safe_next(Some("/\t/evil.example")), "/");
+    assert_eq!(safe_next(Some("/\n/evil.example")), "/");
+    assert_eq!(safe_next(Some("/ /evil.example")), "/");
     assert_eq!(safe_next(None), "/");
 }
 

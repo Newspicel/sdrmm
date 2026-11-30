@@ -4,6 +4,7 @@ import { formatBytes } from "./format";
 import {
   deleteAll,
   describeRecording,
+  emptyLibraryHint,
   formatDuration,
   formatsFor,
   formatTags,
@@ -215,5 +216,20 @@ describe("deleteAll", () => {
     ]);
     expect(ran).toEqual([1, 2, 3]);
     expect(failed).toBe(1);
+  });
+});
+
+describe("emptyLibraryHint", () => {
+  const state = { pending: false, failed: false, iq: 0, audio: 0 };
+
+  it("says empty only when neither list has a file", () => {
+    expect(emptyLibraryHint(state)).toBe("No recordings yet.");
+    expect(emptyLibraryHint({ ...state, audio: 1 })).toBeNull();
+    expect(emptyLibraryHint({ ...state, iq: 1 })).toBeNull();
+  });
+
+  it("says loading while a list is on its way, and nothing over a failure", () => {
+    expect(emptyLibraryHint({ ...state, pending: true })).toBe("Loading");
+    expect(emptyLibraryHint({ ...state, failed: true })).toBeNull();
   });
 });

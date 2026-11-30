@@ -2,7 +2,7 @@ use std::path::Path;
 
 use sdrmm_decoder::TrunkGrant;
 use sdrmm_decoder_test_support::frames::{decode, decode_with_audio};
-use sdrmm_decoder_test_support::{complex_noise, settings};
+use sdrmm_decoder_test_support::{Tallied, complex_noise, settings};
 use sdrmm_modem::synth::{add_noise, bits, fm_modulate, silence};
 use sdrmm_wire::{ChannelParams, DvFrame};
 
@@ -223,7 +223,7 @@ fn one_spoilt_copy_is_outvoted_and_three_spoil_the_message() {
     framer.frame.copy_from_slice(&spoilt);
     assert!(
         framer
-            .word(0)
+            .word(0, &mut ChannelOutputs::default())
             .is_none_or(|word| word.data != tx::group_update(765, 9))
     );
 }
@@ -246,7 +246,12 @@ fn a_confident_copy_outweighs_two_weak_spoilt_ones() {
     assert!(hard.is_none() || voted.to_vec() != first);
     let mut framer = Framer::new();
     framer.frame.copy_from_slice(&copies);
-    assert_eq!(framer.word(0).map(|word| word.data), Some(message));
+    let mut out = ChannelOutputs::default();
+    assert_eq!(
+        framer.word(0, &mut out).map(|word| word.data),
+        Some(message)
+    );
+    assert_eq!(out.losses().rejected(), 0);
 }
 
 #[test]
@@ -258,9 +263,9 @@ fn an_unreadable_frame_is_counted() {
     keyed.extend(sdrmm_modem::synth::filler(FRAME_BITS, 11));
     keyed.extend((0..5).flat_map(|_| idle.clone()));
     let iq = sdrmm_modem::synth::fsk(&keyed, 9_600.0, 3_000.0, INPUT_RATE_HZ);
-    let mut chan = channel(EdacsParams::default());
+    let mut chan = Tallied::new(channel(EdacsParams::default()));
     decode(&mut chan, &iq);
-    assert!(chan.rejected() > 0);
+    assert!(chan.losses().rejected() > 0);
 }
 
 #[test]
@@ -328,6 +333,26 @@ fn an_analog_grant_is_followed_and_a_digital_one_is_not() {
     let calls = ChannelParams::bare("edacs");
     assert!((trunking.follow)(None, &calls).is_ok());
     assert!((trunking.follow)(Some(1), &calls).is_err());
+}
+
+#[test]
+fn an_analog_all_call_is_followed() {
+    let all = Message::AllCall(Call {
+        source: Some(12),
+        lcn: 4,
+        ..Call::default()
+    })
+    .frame();
+    assert_eq!(
+        (trunk::trunking().grants)(&all),
+        vec![TrunkGrant {
+            logical_channel: 4,
+            slot: None,
+            destination: 0,
+            source: Some(12),
+            group_call: Some(true),
+        }]
+    );
 }
 
 /// What one recording must decode to, and how many messages it must give at least.
@@ -403,7 +428,7 @@ fn decodes_the_sigidwiki_recordings() {
     };
     for recording in &RECORDINGS {
         let iq = discriminator_audio(&dir, recording.stem, air(recording.baud).data_deviation_hz);
-        let mut chan = channel(EdacsParams::default());
+        let mut chan = Tallied::new(channel(EdacsParams::default()));
         let frames = decode(&mut chan, &iq);
         let control = control(&frames);
         let sites = control
@@ -422,7 +447,7 @@ fn decodes_the_sigidwiki_recordings() {
             "{:<16} {} messages, {sites} site, {groups} group {group} on {lcn}, rejected {}",
             recording.stem,
             control.len(),
-            chan.rejected()
+            chan.losses().rejected()
         );
         assert!(control.len() >= recording.min_frames);
         assert!(sites > 0);

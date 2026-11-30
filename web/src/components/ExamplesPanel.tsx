@@ -19,7 +19,6 @@ export function ExamplesPanel({ onImported }: { onImported: (id: number) => void
       pushToast(`${example.name} imported`);
       onImported(id);
     },
-    onError: (e) => pushToast(e.message),
     onSettled: () => void queryClient.invalidateQueries({ queryKey: WORKSPACES_KEY }),
   });
 

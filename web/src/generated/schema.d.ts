@@ -2817,10 +2817,6 @@ export interface components {
          * @enum {string}
          */
         BasebandOrigin: "channel" | "encoder";
-        BasebandRecorderNode: {
-            /** @default false */
-            recording: boolean;
-        };
         BearingRay: {
             /** Format: float */
             confidence: number;
@@ -2853,6 +2849,15 @@ export interface components {
             id: number;
             label: string;
             mode?: string | null;
+        };
+        /** @description A numeric range a setting must hold. */
+        Bounds_f64: {
+            /** @description The range excludes `min`. */
+            above?: boolean;
+            /** Format: double */
+            max: number;
+            /** Format: double */
+            min: number;
         };
         /** @enum {string} */
         CallGate: "frames" | "squelch";
@@ -3888,6 +3893,8 @@ export interface components {
              *     one.
              */
             dropped: number;
+            /** @description Every server part that panicked since the server started. */
+            faults: components["schemas"]["PartFault"][];
             generated_at: string;
             log: components["schemas"]["LogLine"][];
         };
@@ -4290,6 +4297,11 @@ export interface components {
         };
         /** @enum {string} */
         FilterMode: "keep" | "drop";
+        /**
+         * @description How a triangulation crosses its bearings.
+         * @enum {string}
+         */
+        FixMethod: "grid" | "lines";
         /** @description A condition a face shows as a chip. */
         Flag: {
             danger?: boolean;
@@ -5351,10 +5363,6 @@ export interface components {
             /** @enum {string} */
             kind: "audio_recorder";
         } | {
-            data: components["schemas"]["BasebandRecorderNode"];
-            /** @enum {string} */
-            kind: "baseband_recorder";
-        } | {
             data: components["schemas"]["NetworkExportNode"];
             /** @enum {string} */
             kind: "network_export";
@@ -5402,9 +5410,6 @@ export interface components {
             /** @enum {string} */
             kind: "triangulation";
         } | {
-            /** @enum {string} */
-            kind: "bearing_fix";
-        } | {
             data: components["schemas"]["MicrophoneNode"];
             /** @enum {string} */
             kind: "microphone";
@@ -5432,7 +5437,7 @@ export interface components {
         /** @enum {string} */
         NodeCategory: "source" | "channel" | "encoder" | "tool" | "output";
         /** @enum {string} */
-        NodeKind: "device" | "gps" | "array" | "channel" | "scope" | "speaker" | "map" | "signal_map" | "propagation" | "readout" | "decoder_log" | "spectrum_monitor" | "trunk" | "event_filter" | "event_output" | "video" | "recorder" | "audio_recorder" | "baseband_recorder" | "network_export" | "stream_out" | "export" | "scanner" | "hunt" | "schedule" | "satellite" | "rotator" | "aim" | "sky_scan" | "processor" | "triangulation" | "bearing_fix" | "microphone" | "encoder" | "transmit" | "transcriber" | "note" | "voice_chat";
+        NodeKind: "device" | "gps" | "array" | "channel" | "scope" | "speaker" | "map" | "signal_map" | "propagation" | "readout" | "decoder_log" | "spectrum_monitor" | "trunk" | "event_filter" | "event_output" | "video" | "recorder" | "audio_recorder" | "network_export" | "stream_out" | "export" | "scanner" | "hunt" | "schedule" | "satellite" | "rotator" | "aim" | "sky_scan" | "processor" | "triangulation" | "microphone" | "encoder" | "transmit" | "transcriber" | "note" | "voice_chat";
         NodeProblem: {
             node: string;
             source: components["schemas"]["ProblemSource"];
@@ -5567,6 +5572,13 @@ export interface components {
             status?: string | null;
             title?: string | null;
             value: unknown;
+        };
+        /** @description A server part that panicked: how often, and what the last panic said. */
+        PartFault: {
+            /** Format: int64 */
+            count: number;
+            last: string;
+            part: string;
         };
         PassPoint: {
             /** Format: int64 */
@@ -5988,7 +6000,7 @@ export interface components {
             version: number;
         };
         /** @enum {string} */
-        ProblemSource: "bind" | "position" | "monitor" | "apply" | "calls" | "recorder" | "encoder" | "transmit" | "speaker" | "voice_chat" | "sweep" | "array_recorder";
+        ProblemSource: "bind" | "position" | "monitor" | "apply" | "calls" | "recorder" | "encoder" | "transmit" | "speaker" | "voice_chat" | "sweep" | "array_recorder" | "placement" | "triangulation" | "audio_fx" | "survey";
         /**
          * @description Something an operator asks a running processor to do.
          * @enum {string}
@@ -6351,8 +6363,8 @@ export interface components {
         RecorderNode: {
             /**
              * Format: int32
-             * @description Seconds of IQ kept in memory ahead of the record button, so a saved file starts before the
-             *     press. Zero records from the press on.
+             * @description Seconds of a radio's IQ kept in memory ahead of the record button, so a saved file starts
+             *     before the press. Zero records from the press on. Channels wired in record from the press.
              * @default 0
              */
             pre_roll_s: number;
@@ -6824,6 +6836,7 @@ export interface components {
             data: {
                 link?: components["schemas"]["LinkHealth"] | null;
                 queues: components["schemas"]["PipelineQueue"][];
+                threads?: components["schemas"]["ThreadFault"][];
                 websocket: components["schemas"]["QueueHealth"];
             };
             /** @enum {string} */
@@ -7328,7 +7341,10 @@ export interface components {
                 [key: string]: number;
             };
         };
-        /** @description A bare name is a device of the listener's own machine, as a speaker always stored it. */
+        /**
+         * @description A bare name is a device of the listener's own machine, as a speaker always stored it.
+         *     Unknown fields are refused, so a stray object never falls back to the server's card.
+         */
         SpeakerOutput: string | {
             server?: string | null;
         };
@@ -7694,6 +7710,14 @@ export interface components {
         TemplatesResponse: {
             templates: components["schemas"]["TemplateInfo"][];
         };
+        /** @description An engine thread that panicked: which, the node it ran for, how often, and what it said last. */
+        ThreadFault: {
+            error: string;
+            node?: string | null;
+            /** Format: int64 */
+            panics: number;
+            thread: string;
+        };
         /** @enum {string} */
         TimeSlot: "one" | "two";
         Tone: {
@@ -7896,6 +7920,8 @@ export interface components {
              * @default 3
              */
             max_emitters: number;
+            /** @default grid */
+            method: components["schemas"]["FixMethod"];
             /**
              * Format: float
              * @default 0.05000000074505806
@@ -12820,6 +12846,15 @@ export interface operations {
             };
             /** @description No such model */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Still downloading */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

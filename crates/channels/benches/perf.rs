@@ -30,7 +30,7 @@ fn noisy_words(code: &Ldpc, rate: f64, seed: u64) -> Vec<Vec<f32>> {
         .map(|_| {
             let message: Vec<bool> = (0..information).map(|_| rng.next_u64() & 1 == 1).collect();
             let mut codeword = Vec::new();
-            code.encode(&message, &mut codeword);
+            code.encode(&message, &mut codeword).expect("a full block");
             codeword
                 .iter()
                 .map(|&bit| {

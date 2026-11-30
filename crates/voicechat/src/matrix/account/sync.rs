@@ -116,9 +116,16 @@ async fn connected(line: &mut Line, backoff: &mut Backoff) -> Fault {
     if !had && line.made.is_some() {
         connect::save(&client, &line.saved, line.made.as_deref());
     }
+    let http = match crate::matrix::http_client() {
+        Ok(http) => http,
+        Err(error) => {
+            tracing::warn!(%error, "HTTP client not built");
+            return Fault::lasting(crate::matrix::NO_HTTP);
+        }
+    };
     line.status.send_replace(Status::Ready(Arc::new(Ready {
         client: client.clone(),
-        http: reqwest::Client::new(),
+        http,
         events: events.downgrade(),
     })));
     backoff.reset();

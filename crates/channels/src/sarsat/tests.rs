@@ -32,12 +32,13 @@ fn run(iq: &[Complex<f32>]) -> (Vec<SarsatMessage>, u32) {
     for chunk in iq.chunks(997) {
         channel.process(chunk, &mut out);
     }
+    let rejected = out.losses().rejected();
     let messages = out
         .events
         .into_iter()
         .filter_map(|event| event.read::<SarsatMessage>())
         .collect();
-    (messages, channel.rejected())
+    (messages, rejected)
 }
 
 fn close(got: Option<f64>, want: f64) {

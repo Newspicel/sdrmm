@@ -112,8 +112,10 @@ pub fn encode_symbol(value: u8) -> [u8; SYMBOL_BITS] {
 pub fn ecc_index(format: Format) -> Option<usize> {
     match format {
         Format::DistressAlert | Format::AllShipsCall => Some(17),
-        Format::IndividualStationCall | Format::GeographicAreaGroupCall => Some(22),
-        Format::GroupCall | Format::AutomaticServiceCall | Format::Unknown => None,
+        Format::IndividualStationCall | Format::GroupCall | Format::GeographicAreaGroupCall => {
+            Some(22)
+        }
+        Format::AutomaticServiceCall | Format::Unknown => None,
     }
 }
 

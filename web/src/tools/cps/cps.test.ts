@@ -20,6 +20,7 @@ import {
   groupIssues,
   issueLine,
   jobPercent,
+  landedJob,
   latestJob,
   reportSummary,
 } from "./cps";
@@ -109,6 +110,17 @@ describe("transfer jobs", () => {
     expect(anyActive(jobs)).toBe(true);
     expect(anyActive([job({ state: "done" })])).toBe(false);
     expect(latestJob([])).toBe(null);
+  });
+
+  it("lands a job once, when it reaches done after the panel saw it", () => {
+    const done = job({ id: 4, state: "done", codeplug_id: 9 });
+    expect(landedJob(job({ id: 4 }), done)).toBe(done);
+    expect(landedJob(null, done)).toBe(done);
+    expect(landedJob(job({ id: 3, state: "done" }), done)).toBe(done);
+    expect(landedJob(done, done)).toBe(null);
+    expect(landedJob(undefined, done)).toBe(null);
+    expect(landedJob(job({ id: 4 }), job({ id: 4, state: "failed" }))).toBe(null);
+    expect(landedJob(job({ id: 4 }), null)).toBe(null);
   });
 });
 

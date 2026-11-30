@@ -11,8 +11,8 @@ use sdrmm_modem_test_support::ber::{
         ppm::{self as ppm_catalog, RATE as PPM_RATE, SLOT_SPS},
     },
     perf::{
-        PerfBaseline, REGRESSION_FRACTION, assert_no_alloc, committed_for_host, compare_perf,
-        host_id, load_baselines, measure_throughput, require_baseline_write, save_baselines,
+        PerfBaseline, assert_no_alloc, gate, host_id, measure_throughput, require_baseline_write,
+        save_baselines,
     },
 };
 
@@ -179,27 +179,11 @@ fn compare_phase5_perf_baselines() {
         (orthogonal::PERF, measured_mfsk()),
         (ppm_catalog::PERF, measured_ppm()),
     ] {
-        let committed = committed_for_host(
-            &load_baselines(&baseline_path(stem)).unwrap(),
+        gate(
+            &measured,
+            &baseline_path(stem),
             stem,
             "cargo test -p sdrmm-modem --release --test integration orthogonal_ppm_perf::write_phase5_perf_baselines -- --ignored",
         );
-        match compare_perf(&measured, &committed, REGRESSION_FRACTION) {
-            Ok(changes) => {
-                for c in changes {
-                    eprintln!(
-                        "{}: {:+.1}% vs baseline ({:.1} -> {:.1} MS/s)",
-                        c.bench,
-                        100.0 * c.change_fraction,
-                        c.committed_msamples_per_s,
-                        c.measured_msamples_per_s
-                    );
-                }
-            }
-            Err(regressions) => panic!(
-                "throughput regressions past {:.0}%: {regressions:#?}",
-                100.0 * REGRESSION_FRACTION
-            ),
-        }
     }
 }

@@ -14,6 +14,10 @@ pub fn sigma_for_ebn0(signal_energy: f64, info_bits: u64, ebn0_db: f64) -> f64 {
 #[must_use]
 pub fn sigma_for_channel_snr(mean_power: f64, bandwidth: f64, snr_db: f64) -> f64 {
     assert!(
+        mean_power > 0.0,
+        "an SNR is set against a signal's power; this one is silent"
+    );
+    assert!(
         bandwidth.is_finite() && bandwidth > 0.0,
         "a channel SNR is stated in a message bandwidth; {bandwidth} is not one"
     );
@@ -55,8 +59,9 @@ impl Awgn {
     }
 }
 
-impl Impairment for Awgn {
-    fn apply(&self, x: &mut Vec<Complex<f32>>, rng: &mut Rng) {
+impl Awgn {
+    /// Adds the noise in place; it never changes the length, so a slice is enough.
+    pub fn add(&self, x: &mut [Complex<f32>], rng: &mut Rng) {
         let sigma = match self.level {
             Level::Sigma(s) => s,
             Level::EbN0 { ebn0_db, info_bits } => {
@@ -71,6 +76,12 @@ impl Impairment for Awgn {
             s.re += (sigma * i) as f32;
             s.im += (sigma * q) as f32;
         }
+    }
+}
+
+impl Impairment for Awgn {
+    fn apply(&self, x: &mut Vec<Complex<f32>>, rng: &mut Rng) {
+        self.add(x, rng);
     }
 }
 
@@ -139,5 +150,12 @@ mod tests {
         let loud = measure(2.0, 2);
         let ratio_db = 10.0 * (loud / quiet).log10();
         assert!((ratio_db - 6.02).abs() < 0.1, "ratio {ratio_db} dB");
+    }
+
+    #[test]
+    #[should_panic(expected = "this one is silent")]
+    fn an_snr_against_silence_is_refused() {
+        let mut x = vec![Complex::new(0.0f32, 0.0); 64];
+        Awgn::for_channel_snr(0.0, 1.0).apply(&mut x, &mut Rng::new(1));
     }
 }

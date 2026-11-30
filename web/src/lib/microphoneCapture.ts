@@ -1,4 +1,4 @@
-import { FrameChunker, MICROPHONE_RATE_HZ, peakOf } from "./microphone";
+import { FrameChunker, peakOf } from "./microphone";
 
 const PROCESSOR_NAME = "sdr-microphone-capture";
 
@@ -21,28 +21,48 @@ export interface Capture {
   stop(): void;
 }
 
-/** Opens the microphone and hands back 20 ms frames at the uplink rate until stopped. */
+/**
+ * Opens the microphone and hands back 20 ms frames at the uplink rate until stopped. The context
+ * runs at the device rate, since Firefox refuses a microphone on a context of another rate, and
+ * the chunker resamples. Any failure on the way stops the microphone again.
+ */
 export async function startCapture(
   onFrame: (frame: Float32Array, peak: number) => void,
 ): Promise<Capture> {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false },
   });
-  const context = new AudioContext({ sampleRate: MICROPHONE_RATE_HZ });
   const url = URL.createObjectURL(new Blob([processorSource], { type: "text/javascript" }));
+  let context: AudioContext | null = null;
   const release = (): void => {
     for (const track of stream.getTracks()) {
       track.stop();
     }
     URL.revokeObjectURL(url);
-    void context.close();
+    void context?.close();
   };
   try {
-    await context.audioWorklet.addModule(url);
+    context = new AudioContext();
+    const untap = await tapStream(context, stream, url, onFrame);
+    return {
+      stop() {
+        untap();
+        release();
+      },
+    };
   } catch (error) {
     release();
     throw error;
   }
+}
+
+async function tapStream(
+  context: AudioContext,
+  stream: MediaStream,
+  url: string,
+  onFrame: (frame: Float32Array, peak: number) => void,
+): Promise<() => void> {
+  await context.audioWorklet.addModule(url);
   const chunker = new FrameChunker(context.sampleRate, (frame) => onFrame(frame, peakOf(frame)));
   const source = context.createMediaStreamSource(stream);
   const tap = new AudioWorkletNode(context, PROCESSOR_NAME, {
@@ -52,11 +72,8 @@ export async function startCapture(
   });
   tap.port.onmessage = (event: MessageEvent<Float32Array>) => chunker.push(event.data);
   source.connect(tap);
-  return {
-    stop() {
-      tap.port.onmessage = null;
-      source.disconnect();
-      release();
-    },
+  return () => {
+    tap.port.onmessage = null;
+    source.disconnect();
   };
 }

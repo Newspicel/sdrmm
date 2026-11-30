@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect, type Locator, type Page } from "@playwright/test";
+import { confirmLabel } from "../src/lib/confirm";
 import type {
   DeviceRef,
   PatchEdge,
@@ -180,7 +181,7 @@ export async function deleteWire(page: Page, key: string): Promise<void> {
     throw new Error(`a visible stretch of the wire ${key}`);
   }
   await page.mouse.click(exposed.x, exposed.y, { button: "right" });
-  await page.getByRole("menu").getByRole("button", { name: "Delete wire" }).click();
+  await menuItem(page, "Delete wire").click();
   await expect(edge).toHaveCount(0);
 }
 
@@ -207,11 +208,19 @@ export async function fitPatch(page: Page): Promise<void> {
   }
   await expect(page.locator('.react-flow__node[style*="visibility: hidden"]')).toHaveCount(0);
   await page.mouse.click(box.x + 40, box.y + box.height - 40, { button: "right" });
-  await page
-    .getByRole("menu")
-    .getByRole("button", { name: /fit the patch/i })
-    .click();
+  await menuItem(page, /fit the patch/i).click();
   await viewSettled(page);
+}
+
+/** Presses a two-step button: once to arm it, once more to act. */
+export async function confirmClick(scope: Locator, label: string): Promise<void> {
+  await scope.getByRole("button", { name: label, exact: true }).click();
+  await scope.getByRole("button", { name: confirmLabel(label), exact: true }).click();
+}
+
+/** An entry of the open canvas context menu. */
+export function menuItem(page: Page, name: string | RegExp): Locator {
+  return page.getByRole("menu").getByRole("menuitem", { name });
 }
 
 export async function activate(shell: Locator): Promise<void> {
@@ -231,12 +240,12 @@ export async function addNode(page: Page, name: string, group?: string): Promise
   await scope.getByRole("button", { name, exact: true }).click();
 }
 
-/** Adds a node from the palette and waits for its face: the selected `kind` face that was not
- * on the canvas before, since an older one may still be the last. */
 function ids(locator: Locator): Promise<string[]> {
   return locator.evaluateAll((all) => all.map((element) => element.getAttribute("data-id") ?? ""));
 }
 
+/** Adds a node from the palette and waits for its face: the selected `kind` face that was not
+ * on the canvas before, since an older one may still be the last. */
 export async function addFace(page: Page, name: string, kind: string): Promise<Locator> {
   const faces = page.locator(`.react-flow__node[data-id^="${kind}:"]`);
   const before = new Set(await ids(faces));

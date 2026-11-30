@@ -106,8 +106,9 @@ fn a_rewire_stops_a_running_scan_and_new_settings_clear_its_cells() {
         }),
         ..wiring()
     };
-    let changed = hub.apply(HashMap::from([("sky".to_owned(), rewired.clone())]));
-    let status = changed.first().expect("changed");
+    let applied = hub.apply(HashMap::from([("sky".to_owned(), rewired.clone())]));
+    assert_eq!(applied.halted, ["sky"], "its pointing bid is withdrawn");
+    let status = applied.changed.first().expect("changed");
     assert!(!status.running);
     assert_eq!(status.waiting.as_deref(), Some(REWIRED));
     assert_eq!(status.error, None);
@@ -116,8 +117,9 @@ fn a_rewire_stops_a_running_scan_and_new_settings_clear_its_cells() {
     assert!(hub.finish("sky", generation, None).is_none());
     let mut wider = rewired;
     wider.settings.step_deg = 20.0;
-    let changed = hub.apply(HashMap::from([("sky".to_owned(), wider)]));
-    let status = changed.first().expect("changed");
+    let applied = hub.apply(HashMap::from([("sky".to_owned(), wider)]));
+    assert!(applied.halted.is_empty(), "a stopped scan holds no bid");
+    let status = applied.changed.first().expect("changed");
     assert!(status.cells.is_empty());
     assert_eq!((status.columns, status.rows), (18, 1));
 }
@@ -127,13 +129,15 @@ fn an_unchanged_patch_changes_nothing() {
     let hub = SkyScanHub::default();
     assert_eq!(
         hub.apply(HashMap::from([("sky".to_owned(), wiring())]))
+            .changed
             .len(),
         1
     );
     assert!(
         hub.apply(HashMap::from([("sky".to_owned(), wiring())]))
+            .changed
             .is_empty()
     );
-    assert!(hub.apply(HashMap::new()).is_empty());
+    assert!(hub.apply(HashMap::new()).changed.is_empty());
     assert!(hub.status("sky").is_none());
 }

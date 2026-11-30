@@ -3,9 +3,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use num_complex::Complex;
 use sdrmm_dsp::fast_arg;
 
-use sdrmm_dsp::design_lowpass_blackman_harris;
-
-use super::taps::Fir;
+use sdrmm_dsp::{Decimator, design_lowpass_blackman_harris};
 
 const FREQ_ALPHA: f32 = 0.0004;
 const TIMING_GAIN: f64 = 0.1;
@@ -15,7 +13,7 @@ const LOWPASS_TAPS: usize = 101;
 
 pub(super) struct CoherentMskDemod {
     samples_per_bit: f64,
-    lowpass: Fir,
+    lowpass: Decimator,
     filtered: Vec<Complex<f32>>,
     bit_samples: Vec<Complex<f32>>,
     theta: f32,
@@ -33,8 +31,8 @@ impl CoherentMskDemod {
         let samples_per_bit = channel_rate / bit_rate;
         Self {
             samples_per_bit,
-            lowpass: Fir::new(
-                design_lowpass_blackman_harris(LOWPASS_TAPS, 0.6 * bit_rate / channel_rate),
+            lowpass: Decimator::new(
+                &design_lowpass_blackman_harris(LOWPASS_TAPS, 0.6 * bit_rate / channel_rate),
                 1,
             ),
             filtered: Vec::new(),

@@ -9,7 +9,6 @@ import {
   presetsQuery,
   STATE_KEY,
 } from "../lib/api";
-import { pushToast } from "../lib/toasts";
 import { Button, Form, Input } from "./BaseControls";
 import { BTN, BTN_SM, FIELD } from "./controls";
 import { List, ListRow, Panel, PanelHint, RowAction } from "./ListPanel";
@@ -27,17 +26,14 @@ export function PresetsPanel() {
     onSuccess: () => {
       setName("");
     },
-    onError: (e) => pushToast(e.message),
     onSettled: invalidate,
   });
   const applyMut = useMutation({
     mutationFn: applyPreset,
-    onError: (e) => pushToast(e.message),
     onSettled: () => void queryClient.invalidateQueries({ queryKey: STATE_KEY }),
   });
   const deleteMut = useMutation({
     mutationFn: deletePreset,
-    onError: (e) => pushToast(e.message),
     onSettled: invalidate,
   });
 

@@ -1,4 +1,5 @@
 import { formatHz } from "../../components/format";
+import { TRUNK_LIMITS } from "../../lib/limits";
 import type { Form, Settings } from "../../lib/settingsForm";
 import type {
   ChannelDescriptor,
@@ -19,16 +20,16 @@ import type {
   VoiceKey,
 } from "../../lib/types";
 
-export const MAX_SEARCH_RANGES = 8;
-export const MAX_SEARCH_CANDIDATES = 512;
-export const MIN_SEARCH_STEP_HZ = 1_250;
-export const MAX_CHANNEL_MAP = 512;
-export const MAX_TALKGROUPS = 256;
-export const MAX_TALKGROUP_NAME_LEN = 48;
-export const AUTO_PROTOCOL = "auto";
-export const DEFAULT_BAND_SPACING_HZ = 12_500;
-export const MIN_BAND_SPACING_HZ = 1_250;
-export const MAX_BAND_SPACING_HZ = 1_000_000;
+export const MAX_SEARCH_RANGES = TRUNK_LIMITS.search_ranges;
+export const MAX_SEARCH_CANDIDATES = TRUNK_LIMITS.search_candidates;
+export const MIN_SEARCH_STEP_HZ = TRUNK_LIMITS.min_search_step_hz;
+export const MAX_CHANNEL_MAP = TRUNK_LIMITS.channel_map;
+export const MAX_TALKGROUPS = TRUNK_LIMITS.talkgroups;
+export const MAX_TALKGROUP_NAME_LEN = TRUNK_LIMITS.talkgroup_name_len;
+export const AUTO_PROTOCOL = TRUNK_LIMITS.auto_protocol;
+export const DEFAULT_BAND_SPACING_HZ = TRUNK_LIMITS.band_spacing_seed_hz;
+export const MIN_BAND_SPACING_HZ = TRUNK_LIMITS.band_spacing_hz.min;
+export const MAX_BAND_SPACING_HZ = TRUNK_LIMITS.band_spacing_hz.max;
 
 /** The decoders a trunk system can run on, in registry order. */
 export function trunkDecoders(
@@ -189,6 +190,15 @@ function wholeTalkgroups(entries: readonly Settings[]): TalkgroupEntry[] {
     .slice(0, MAX_TALKGROUPS);
 }
 
+/** The talkgroups after an edit; "Priority only" goes off with the last priority talkgroup. */
+export function withTalkgroups(
+  current: TrunkTalkgroups,
+  next: Partial<TrunkTalkgroups>,
+): TrunkTalkgroups {
+  const merged = { ...current, ...next };
+  return merged.priority.length === 0 ? { ...merged, listed_only: false } : merged;
+}
+
 /** List entries back as names, priority and lockout, dropping any without a number yet. */
 export function talkgroupsFrom(
   entries: readonly Settings[],
@@ -270,6 +280,14 @@ export function channelPlanEntries(
   return band == null ? channels : [...channels, { kind: "band", ...band }];
 }
 
+/** A row switched to the other kind keeps its frequency, as a band's channel 0. */
+function asKind(entry: Settings): Settings {
+  if (entry.kind === "band") {
+    return { base_hz: entry.freq_hz, spacing_hz: DEFAULT_BAND_SPACING_HZ, ...entry };
+  }
+  return entry.base_hz === undefined ? entry : { lcn: 0, freq_hz: entry.base_hz, ...entry };
+}
+
 function bandOf({ base_hz, spacing_hz }: Settings): TrunkBand | null {
   const valid =
     typeof base_hz === "number" &&
@@ -285,11 +303,12 @@ export function channelPlanFrom(
   entries: readonly Settings[],
   max: number,
 ): { channel_map: TrunkChannelEntry[]; band: TrunkBand | null } {
-  const band = entries
+  const rows = entries.map(asKind);
+  const band = rows
     .filter((entry) => entry.kind === "band")
     .map(bandOf)
     .find((b) => b !== null);
-  const channel_map = entries.reduce<TrunkChannelEntry[]>((map, { kind, lcn, freq_hz }) => {
+  const channel_map = rows.reduce<TrunkChannelEntry[]>((map, { kind, lcn, freq_hz }) => {
     const entry =
       kind !== "band" && typeof lcn === "number" && typeof freq_hz === "number"
         ? channelEntry(lcn, freq_hz / 1e6, max)

@@ -42,6 +42,7 @@ use crate::{
     AppState,
     auth::Identity,
     phones::{phone_command, phone_event},
+    supervise::{self, Owned},
 };
 
 const MIN_BINS: usize = 16;
@@ -59,13 +60,15 @@ const MAX_INCOMING_BYTES: usize = 1 << 20;
 const DRAIN_LIMIT: usize = 128;
 pub(crate) const MAX_SOCKETS: u32 = 64;
 const TOO_MANY_SOCKETS: &str = "Too many clients";
+const PING_EVERY: Duration = Duration::from_secs(10);
+const SILENT_LIMIT: Duration = Duration::from_secs(30);
 
 pub(crate) async fn handler(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Extension(identity): Extension<Identity>,
 ) -> Response {
-    if state.clients.load(atomic::Ordering::Relaxed) >= MAX_SOCKETS {
+    let Some(slot) = ClientSlot::reserve(&state) else {
         return (
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             axum::Json(sdrmm_wire::ApiError {
@@ -75,11 +78,55 @@ pub(crate) async fn handler(
             }),
         )
             .into_response();
-    }
+    };
     ws.protocols([WS_SUBPROTOCOL])
         .max_message_size(MAX_INCOMING_BYTES)
         .max_frame_size(MAX_INCOMING_BYTES)
-        .on_upgrade(move |socket| handle_socket(socket, state, identity, String::new()))
+        .on_upgrade(move |socket| handle_socket(socket, state, identity, String::new(), slot))
+}
+
+/// One of the `MAX_SOCKETS` places, taken before the upgrade so concurrent dials cannot pass
+/// the cap, and given back on drop however the session ends.
+struct ClientSlot {
+    clients: Arc<atomic::AtomicU32>,
+    engine: Arc<Engine>,
+}
+
+impl ClientSlot {
+    fn reserve(state: &AppState) -> Option<Self> {
+        let before = state
+            .clients
+            .try_update(
+                atomic::Ordering::Relaxed,
+                atomic::Ordering::Relaxed,
+                |live| {
+                    if live < MAX_SOCKETS {
+                        Some(live + 1)
+                    } else {
+                        None
+                    }
+                },
+            )
+            .ok()?;
+        tracing::debug!(clients = before + 1, "client connected");
+        state.engine.emit_scope(StateScope::Clients);
+        Some(Self {
+            clients: state.clients.clone(),
+            engine: state.engine.clone(),
+        })
+    }
+}
+
+impl Drop for ClientSlot {
+    fn drop(&mut self) {
+        let before = self.clients.update(
+            atomic::Ordering::Relaxed,
+            atomic::Ordering::Relaxed,
+            |live| live.saturating_sub(1),
+        );
+        tracing::debug!(clients = before.saturating_sub(1), "client disconnected");
+        self.engine.emit_scope(StateScope::Clients);
+    }
 }
 
 struct Session {
@@ -91,7 +138,7 @@ struct Session {
     ports: Ports,
     next_spectrum_id: u16,
     next_media_id: u16,
-    diagnostics: Option<tokio::task::JoinHandle<()>>,
+    diagnostics: Option<Owned<()>>,
     identity: Identity,
     pose_budget: RateBudget,
     last_limit_error: Option<Instant>,
@@ -143,6 +190,18 @@ impl Session {
         let _ = self.out.send(text_event(&err));
     }
 
+    /// Sends an error a stream of frames would repeat at most once every `LIMIT_ERROR_EVERY`.
+    fn send_paced_error(&mut self, message: impl Into<String>) {
+        let now = Instant::now();
+        if self
+            .last_limit_error
+            .is_none_or(|last| now.duration_since(last) >= LIMIT_ERROR_EVERY)
+        {
+            self.last_limit_error = Some(now);
+            self.send_error(message);
+        }
+    }
+
     async fn dispatch(&mut self, text: &str) {
         let Ok(command) = serde_json::from_str::<ClientCommand>(text) else {
             self.send_error("invalid command");
@@ -159,9 +218,7 @@ impl Session {
         }
         match command {
             ClientCommand::SubscribeDiagnostics { enabled } => {
-                if let Some(task) = self.diagnostics.take() {
-                    task.abort();
-                }
+                self.diagnostics = None;
                 if enabled {
                     self.diagnostics = Some(spawn_diagnostics(
                         self.engine.clone(),
@@ -195,6 +252,10 @@ impl Session {
             self.send_error("invalid microphone frame");
             return;
         };
+        if !crate::encoders::has_microphone(&self.state, &node) {
+            self.send_paced_error(format!("No microphone {node}"));
+            return;
+        }
         let state = self.state.clone();
         let spoken =
             tokio::task::spawn_blocking(move || crate::encoders::speak(&state, &node, &pcm)).await;
@@ -209,14 +270,7 @@ impl Session {
             return;
         };
         if !self.pose_budget.take() {
-            let now = Instant::now();
-            if self
-                .last_limit_error
-                .is_none_or(|last| now.duration_since(last) >= LIMIT_ERROR_EVERY)
-            {
-                self.last_limit_error = Some(now);
-                self.send_error(POSE_TOO_FAST);
-            }
+            self.send_paced_error(POSE_TOO_FAST);
             return;
         }
         let state = self.state.clone();
@@ -232,54 +286,91 @@ impl Session {
             }
         }
     }
-
-    fn abort_streams(self) {
-        self.peer.abort();
-        if let Some(task) = self.diagnostics {
-            task.abort();
-        }
-        self.surfaces.abort();
-        self.sinks.abort();
-        self.ports.abort();
-    }
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState, identity: Identity, fallback: String) {
+async fn handle_socket(
+    socket: WebSocket,
+    state: AppState,
+    identity: Identity,
+    fallback: String,
+    slot: ClientSlot,
+) {
     let (ws_tx, ws_rx) = socket.split();
     let (out_tx, out_rx) = outbox::channel();
     let link = Link {
+        commands: Box::pin(socket_commands(ws_rx, out_tx.clone())),
         out: out_tx,
-        writer: tokio::spawn(write_output(ws_tx, out_rx)),
-        commands: Box::pin(socket_commands(ws_rx)),
+        writer: supervise::spawn("client writer", write_output(ws_tx, out_rx)),
         path: None,
+        slot,
     };
     serve_session(link, state, identity, fallback).await;
 }
 
+/// What one frame from a socket means to its session.
+enum Inbound {
+    Command(String),
+    Alive,
+    Gone,
+}
+
+fn inbound(message: Option<Result<Message, axum::Error>>) -> Inbound {
+    match message {
+        Some(Ok(Message::Text(text))) => Inbound::Command(text.as_str().to_owned()),
+        Some(Ok(Message::Close(_)) | Err(_)) | None => Inbound::Gone,
+        Some(Ok(_)) => Inbound::Alive,
+    }
+}
+
+/// Reads a socket's commands and pings it every `PING_EVERY` through `out`. Ends on Close, on
+/// an error, or after `SILENT_LIMIT` with no frame at all: a client gone without a FIN sends no
+/// Close, and an idle session writes too little to stall.
 fn socket_commands(
-    socket: impl futures::Stream<Item = Result<Message, axum::Error>>,
-) -> impl futures::Stream<Item = String> {
-    socket
-        .take_while(|message| {
-            std::future::ready(
-                matches!(message, Ok(message) if !matches!(message, Message::Close(_))),
-            )
-        })
-        .filter_map(|message| {
-            std::future::ready(match message {
-                Ok(Message::Text(text)) => Some(text.as_str().to_owned()),
-                _ => None,
-            })
-        })
+    socket: impl futures::Stream<Item = Result<Message, axum::Error>> + Send + 'static,
+    out: Outbox,
+) -> impl futures::Stream<Item = String> + Send {
+    let now = tokio::time::Instant::now();
+    let mut pings = tokio::time::interval_at(now + PING_EVERY, PING_EVERY);
+    pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    futures::stream::unfold(
+        (Box::pin(socket), out, pings, now),
+        |(mut socket, out, mut pings, mut heard)| async move {
+            loop {
+                let silence = tokio::time::sleep_until(heard + SILENT_LIMIT);
+                let next = tokio::select! {
+                    message = socket.next() => inbound(message),
+                    _ = pings.tick() => {
+                        if out.send(Message::Ping(axum::body::Bytes::new())).is_ok() {
+                            continue;
+                        }
+                        Inbound::Gone
+                    }
+                    () = silence => {
+                        tracing::debug!("client went silent; closing");
+                        Inbound::Gone
+                    }
+                };
+                heard = tokio::time::Instant::now();
+                match next {
+                    Inbound::Command(command) => {
+                        return Some((command, (socket, out, pings, heard)));
+                    }
+                    Inbound::Alive => {}
+                    Inbound::Gone => return None,
+                }
+            }
+        },
+    )
 }
 
 /// One client's connection, whichever transport carries it: what the session writes goes into
 /// `out`, `writer` drains that to the wire, and `commands` ends when the client leaves.
 struct Link {
     out: Outbox,
-    writer: tokio::task::JoinHandle<()>,
+    writer: Owned<()>,
     commands: std::pin::Pin<Box<dyn futures::Stream<Item = String> + Send>>,
     path: Option<PathProbe>,
+    slot: ClientSlot,
 }
 
 /// Reads the network path of a transport that measures it.
@@ -311,13 +402,13 @@ async fn serve_session(transport: Link, state: AppState, identity: Identity, fal
         mut writer,
         mut commands,
         path,
+        slot,
     } = transport;
     let engine = state.engine.clone();
-    let live = state.clients.fetch_add(1, atomic::Ordering::Relaxed) + 1;
-    tracing::debug!(clients = live, "client connected");
-    engine.emit_scope(StateScope::Clients);
     let link = PhoneLink::join(&state, &identity).await;
     let for_phone = link.is_some();
+    let ended = identity.user().map(|user| state.auth.sessions.ended(user));
+    let mut sign_out = std::pin::pin!(signed_out(ended));
 
     let event_rx = engine.subscribe_events();
     let position_rx = state.gps.subscribe();
@@ -326,13 +417,12 @@ async fn serve_session(transport: Link, state: AppState, identity: Identity, fal
     let events = spawn_events(event_rx, out_tx.clone(), for_phone);
     let positions = spawn_positions(position_rx, out_tx.clone());
 
-    let peer = state.presence.connect();
     let mut session = Session::new(
         engine.clone(),
         state.clone(),
         out_tx.clone(),
         identity,
-        PeerLink::new(peer, fallback),
+        PeerLink::new(state.presence.clone(), fallback),
     );
     session.path = path;
     let mut revocation: Option<watch::Receiver<bool>> = link.as_ref().map(PhoneLink::revoked);
@@ -346,6 +436,7 @@ async fn serve_session(transport: Link, state: AppState, identity: Identity, fal
                 break false;
             }
             () = revoked(&mut revocation) => break true,
+            () = &mut sign_out => break true,
             Ok(()) = resolved.changed() => {
                 session.sync_ports().await;
                 continue;
@@ -365,27 +456,23 @@ async fn serve_session(transport: Link, state: AppState, identity: Identity, fal
         }));
         let _ = out_tx.send(close);
     }
-    session.abort_streams();
-    events.abort();
-    positions.abort();
-    drop(out_tx);
-    if !writer_done
-        && tokio::time::timeout(CLOSE_FLUSH, &mut writer)
-            .await
-            .is_err()
-    {
-        writer.abort();
+    drop((session, events, positions, commands, out_tx));
+    if !writer_done {
+        let _ = tokio::time::timeout(CLOSE_FLUSH, &mut writer).await;
     }
-    state.presence.leave(peer);
+    drop(writer);
     if let Some(link) = link {
-        link.leave(&state).await;
+        link.leave().await;
     }
-    let live = state
-        .clients
-        .fetch_sub(1, atomic::Ordering::Relaxed)
-        .saturating_sub(1);
-    tracing::debug!(clients = live, "client disconnected");
-    engine.emit_scope(StateScope::Clients);
+    drop(slot);
+}
+
+/// Resolves when a signed-in caller's session ends, and never for any other caller.
+async fn signed_out(ended: Option<impl Future<Output = ()>>) {
+    match ended {
+        Some(ended) => ended.await,
+        None => std::future::pending().await,
+    }
 }
 
 fn greet(state: &AppState, out: &Outbox, identity: &Identity) {
@@ -395,29 +482,56 @@ fn greet(state: &AppState, out: &Outbox, identity: &Identity) {
         phone: identity.phone().map(str::to_owned),
     };
     let _ = out.send(text_event(&hello));
-    for position in state.gps.snapshot() {
-        let _ = out.send(text_event(&position));
+    for status in greeting(state, identity.phone().is_some()) {
+        let _ = out.send(text_event(&status));
     }
-    if identity.phone().is_some() {
-        return;
+}
+
+/// The live statuses a client keeps of the active workspace: a new socket gets them after Hello,
+/// and every client again after a workspace switch. Only nodes the workspace draws, so a status
+/// its trackers have not retired yet is never sent.
+pub(crate) fn greeting(state: &AppState, phone: bool) -> Vec<ServerEvent> {
+    let mut statuses = state.gps.snapshot();
+    if !phone {
+        statuses.extend(state.satellites.snapshot());
+        statuses.extend(state.rotators.snapshot());
+        statuses.extend(state.transcribers.snapshot());
+        statuses.extend(state.aims.snapshot());
+        statuses.extend(state.sky_scans.snapshot());
+        statuses.extend(state.schedules.snapshot());
+        statuses.extend(state.engine.channel_statuses());
     }
-    for satellite in state.satellites.snapshot() {
-        let _ = out.send(text_event(&satellite));
+    let resolved = state.resolved.current();
+    let drawn: HashSet<&str> = resolved
+        .graph
+        .nodes
+        .iter()
+        .map(|node| node.id.as_str())
+        .collect();
+    statuses.retain(|status| status_node(status).is_none_or(|node| drawn.contains(node)));
+    statuses
+}
+
+/// Greets every client again once a switched workspace resolved, so none keeps a status of the
+/// workspace it left.
+pub(crate) fn regreet(state: &AppState) {
+    for status in greeting(state, false) {
+        state.engine.emit_event(status);
     }
-    for rotator in state.rotators.snapshot() {
-        let _ = out.send(text_event(&rotator));
-    }
-    for transcriber in state.transcribers.snapshot() {
-        let _ = out.send(text_event(&transcriber));
-    }
-    for aim in state.aims.snapshot() {
-        let _ = out.send(text_event(&aim));
-    }
-    for scan in state.sky_scans.snapshot() {
-        let _ = out.send(text_event(&scan));
-    }
-    for schedule in state.schedules.snapshot() {
-        let _ = out.send(text_event(&schedule));
+}
+
+fn status_node(event: &ServerEvent) -> Option<&str> {
+    match event {
+        ServerEvent::PositionChanged { node, .. } | ServerEvent::ChannelStatus { node, .. } => {
+            Some(node)
+        }
+        ServerEvent::SatelliteUpdate { status } => Some(&status.node),
+        ServerEvent::RotatorUpdate { status } => Some(&status.node),
+        ServerEvent::TranscriberUpdate { status } => Some(&status.node),
+        ServerEvent::AimUpdate { status } => Some(&status.node),
+        ServerEvent::SkyScanUpdate { status } => Some(&status.node),
+        ServerEvent::ScheduleUpdate { status } => Some(&status.node),
+        _ => None,
     }
 }
 
@@ -470,8 +584,8 @@ fn spawn_events(
     mut event_rx: broadcast::Receiver<ServerEvent>,
     out_tx: Outbox,
     for_phone: bool,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+) -> Owned<()> {
+    supervise::spawn("client events", async move {
         loop {
             match event_rx.recv().await {
                 Ok(ev) => {
@@ -497,11 +611,8 @@ fn spawn_events(
     })
 }
 
-fn spawn_positions(
-    mut position_rx: broadcast::Receiver<ServerEvent>,
-    out_tx: Outbox,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+fn spawn_positions(mut position_rx: broadcast::Receiver<ServerEvent>, out_tx: Outbox) -> Owned<()> {
+    supervise::spawn("client positions", async move {
         loop {
             match position_rx.recv().await {
                 Ok(event) => {
@@ -564,8 +675,8 @@ fn spawn_audio(
     stream_id: u16,
     mut rx: broadcast::Receiver<AudioPacket>,
     out_tx: Outbox,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+) -> Owned<()> {
+    supervise::spawn("client audio", async move {
         loop {
             match rx.recv().await {
                 Ok(packet) => {
@@ -608,8 +719,8 @@ fn spawn_symbols(
     stream_id: u16,
     mut rx: broadcast::Receiver<SymbolBlock>,
     out_tx: Outbox,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+) -> Owned<()> {
+    supervise::spawn("client symbols", async move {
         loop {
             match rx.recv().await {
                 Ok(mut block) => {
@@ -671,12 +782,8 @@ fn quantize_iq(samples: &[num_complex::Complex<f32>], out: &mut Vec<i16>) -> f32
     scale
 }
 
-fn spawn_iq(
-    stream_id: u16,
-    mut rx: broadcast::Receiver<IqBlock>,
-    out_tx: Outbox,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+fn spawn_iq(stream_id: u16, mut rx: broadcast::Receiver<IqBlock>, out_tx: Outbox) -> Owned<()> {
+    supervise::spawn("client IQ", async move {
         let mut samples: Vec<i16> = Vec::new();
         loop {
             match rx.recv().await {
@@ -746,8 +853,8 @@ fn spawn_video(
     mut rx: broadcast::Receiver<VideoPacket>,
     out_tx: Outbox,
     pictures: Arc<jpeg::Memo>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+) -> Owned<()> {
+    supervise::spawn("client video", async move {
         loop {
             match rx.recv().await {
                 Ok(mut packet) => {
@@ -791,19 +898,18 @@ pub(crate) fn encode_event(ev: &ServerEvent) -> Utf8Bytes {
 #[cfg(test)]
 mod tests;
 
-fn spawn_diagnostics(
-    engine: Arc<Engine>,
-    out: Outbox,
-    path: Option<PathProbe>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+fn spawn_diagnostics(engine: Arc<Engine>, out: Outbox, path: Option<PathProbe>) -> Owned<()> {
+    supervise::spawn("client diagnostics", async move {
         let mut before = path.as_ref().map(|probe| probe());
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
             let engine = engine.clone();
-            let Ok(queues) = tokio::task::spawn_blocking(move || engine.pipeline_health()).await
+            let Ok((queues, threads)) = tokio::task::spawn_blocking(move || {
+                (engine.pipeline_health(), engine.thread_faults())
+            })
+            .await
             else {
                 break;
             };
@@ -816,6 +922,7 @@ fn spawn_diagnostics(
                 queues,
                 websocket: out.health(),
                 link,
+                threads,
             };
             if out.send(text_event(&event)).is_err() {
                 break;

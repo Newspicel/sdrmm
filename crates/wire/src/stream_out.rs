@@ -48,7 +48,8 @@ impl StreamOutNode {
     #[must_use]
     pub fn valid(&self) -> bool {
         !self.transport.sends()
-            || (!self.address.is_empty() && self.address.len() <= MAX_STREAM_ADDRESS_LEN)
+            || (self.address.len() <= MAX_STREAM_ADDRESS_LEN
+                && crate::patch::valid_host_port(&self.address))
     }
 }
 
@@ -87,6 +88,18 @@ mod tests {
             address: String::new(),
         };
         assert!(!bare.valid());
+        let portless = StreamOutNode {
+            address: "239.0.0.1".to_owned(),
+            ..bare
+        };
+        assert!(!portless.valid());
+        assert!(
+            StreamOutNode {
+                address: "239.0.0.1:5004".to_owned(),
+                ..portless
+            }
+            .valid()
+        );
         assert!(
             StreamOutNode {
                 transport: StreamTransport::Http,

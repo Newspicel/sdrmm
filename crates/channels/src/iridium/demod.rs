@@ -37,6 +37,7 @@ const FADE_RATIO: f32 = 64.0;
 const FADE_RUN: usize = 3;
 const BOXCAR: usize = 16;
 const TAIL_FRACTION: f32 = 0.25;
+const QUIET_TAIL: usize = 1_000;
 
 type Sync = (&'static [u8; 28], &'static [u8; 24]);
 const SYNCS: [Sync; 2] = [(&SYNC_DL, ACCESS_DL), (&SYNC_UL, ACCESS_UL)];
@@ -404,23 +405,25 @@ impl IridiumDemod {
         acc.arg()
     }
 
+    /// Adds the frames found in `chan` to `out`.
     pub fn acquire(
         &mut self,
         chan: &[Complex<f32>],
         burst_start: f64,
         noise: f32,
-    ) -> Vec<DemodBurst> {
+        out: &mut Vec<DemodBurst>,
+    ) {
         self.buf.clear();
         self.buf.extend_from_slice(chan);
+        self.buf.resize(chan.len() + QUIET_TAIL, Complex::default());
         self.noise = noise.max(1e-12);
         let onset = self.onset(burst_start);
         let Some(onset_cfo) = self.tone_cfo(onset) else {
-            return Vec::new();
+            return;
         };
         let to_theta = |cfo: f64| (2.0 * std::f64::consts::PI * cfo / SYMBOL_RATE) as f32;
         let onset_theta = to_theta(onset_cfo);
         let end = self.buf.len() as f64;
-        let mut out = Vec::new();
         let mut search_lo = (onset - FIRST_LEAD).max(0.0);
         let mut span = FIRST_SPAN;
         let mut cfo_pos = onset;
@@ -449,6 +452,5 @@ impl IridiumDemod {
             search_lo = next;
             cfo_pos = next;
         }
-        out
     }
 }

@@ -14,8 +14,8 @@ use sdrmm_wire::{
     Face, ProcessorFacets, ProcessorType, SpatialSpectrumOwned, StreamKind, SurfaceFrame, ViewSpec,
 };
 
-use crate::band::{LaneBand, band_rate};
-use crate::df::{check_band, manifold_of, same_array};
+use crate::band::{LaneBand, band_rate, check_band};
+use crate::df::{manifold_of, same_array};
 use crate::{
     ArrayBlock, ArrayCtx, ArrayProcessor, Execution, LaneFormat, MAX_LANES, Native, Params,
     ProcessorAction, ProcessorFaults, ProcessorNeeds, ProcessorOutput, Reading, ResetCause,
@@ -31,6 +31,9 @@ const MUSIC_SIGNALS: usize = 1;
 const READING_MS: u32 = 1_000;
 const MIN_POWER: f32 = 1e-30;
 const NANOS_PER_MILLI: u64 = 1_000_000;
+/// How many times a column's power must exceed the deepest dip between it and anything
+/// stronger (6 dB) to count as an emitter of its own, so one wideband station is one peak.
+const PEAK_PROMINENCE: f32 = 4.0;
 
 pub fn descriptor() -> Native {
     Native {
@@ -168,6 +171,39 @@ fn refine(ring: &[f32], peak: usize) -> f64 {
         0.0
     };
     peak as f64 + f64::from(shift)
+}
+
+/// The lowest power walking away from a column, and whether something stronger ended the walk.
+fn walk<'a>(
+    here: f32,
+    side: impl Iterator<Item = &'a f32>,
+    stronger: impl Fn(f32) -> bool,
+) -> (f32, bool) {
+    let mut lowest = here;
+    for &power in side {
+        if stronger(power) {
+            return (lowest, true);
+        }
+        lowest = lowest.min(power);
+    }
+    (lowest, false)
+}
+
+/// Whether a column stands `PEAK_PROMINENCE` above the dip that joins it to stronger ground;
+/// of equal neighbours only the first counts.
+fn prominent(power: &[f32], column: usize) -> bool {
+    let here = power[column];
+    if here.is_nan() || here <= 0.0 {
+        return false;
+    }
+    let left = walk(here, power[..column].iter().rev(), |other| other >= here);
+    let right = walk(here, power[column + 1..].iter(), |other| other > here);
+    let floor = match (left, right) {
+        ((low, true), (high, true)) => low.max(high),
+        ((low, true), _) | (_, (low, true)) => low,
+        ((low, false), (high, false)) => low.min(high),
+    };
+    here >= PEAK_PROMINENCE * floor
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -363,10 +399,10 @@ impl SpatialSpectrumProcessor {
         let mut chosen = [usize::MAX; MAX_SPATIAL_PEAKS];
         let mut count = 0;
         for column in 0..self.columns {
-            let power = self.column_power[column];
-            if power <= 0.0 {
+            if !prominent(&self.column_power, column) {
                 continue;
             }
+            let power = self.column_power[column];
             let at = chosen[..count]
                 .iter()
                 .position(|&kept| power > self.column_power[kept])

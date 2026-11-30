@@ -120,11 +120,15 @@ pub(super) async fn apply_preset(
         }
         let total = targets.len();
         for (done, (device_set, device)) in targets.iter().enumerate() {
-            let settings = device.settings.clone().calibrated(&calibration::of(
+            let calibrated = device.settings.clone().calibrated(&calibration::of(
                 &app.engine,
                 &app.store,
                 *device_set,
             ));
+            let settings = match app.engine.capabilities(*device_set) {
+                Some(capabilities) => calibrated.supported_by(&capabilities),
+                None => calibrated,
+            };
             configure_radio(&app.engine, *device_set, settings, &device.channels).map_err(
                 |err| {
                     err.with_detail(format!(

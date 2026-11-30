@@ -1,33 +1,52 @@
 use crate::{
-    DeviceSetState, Engine, EngineError, network_export::NetworkExportTap,
-    publishing::recording::RecordingPublisher, recording::RecorderTap, runtime::DspCommand,
-    sample_rate_of, time_machine::TimeMachineTap,
+    DeviceSetState, Engine, EngineError, Inner,
+    network_export::NetworkExportTap,
+    publishing::recording::RecordingPublisher,
+    recording::RecorderTap,
+    runtime::DspCommand,
+    sample_rate_of,
+    time_machine::TimeMachineTap,
+    transmit::{ChannelFeeds, HeldFeeds},
 };
 
 pub(crate) const SWEEPING: &str = "the radio is sweeping in firmware; stop the scan first";
 
-/// Taps for the IQ sinks of a runtime about to be replaced. They are made while it still runs,
-/// so each writer has its next feed queued before the old one ends and does not take the end of
-/// the old feed for the end of the sink.
+/// Taps for the IQ sinks and transmit feeds of a runtime about to be replaced. They are made
+/// while it still runs, so each writer has its next feed queued before the old one ends and does
+/// not take the end of the old feed for the end of the sink.
 #[derive(Default)]
 pub(crate) struct Handover {
     recording: Option<RecorderTap>,
     network: Option<NetworkExportTap>,
     history: Option<TimeMachineTap>,
+    feeds: HeldFeeds,
 }
 
 impl Engine {
     pub(crate) fn prepare_handover(&self, ds: u32) -> Handover {
-        self.lock()
-            .device_sets
+        let inner = self.lock();
+        let Some(state) = inner.device_sets.get(&ds) else {
+            return Handover::default();
+        };
+        Handover {
+            feeds: inner.hold_feeds(ds),
+            ..state.prepare_handover()
+        }
+    }
+}
+
+impl Inner {
+    /// A firmware sweep carries no IQ, so it would starve these sinks for its whole run.
+    pub(crate) fn holds_iq_sinks(&self, ds: u32) -> bool {
+        self.device_sets
             .get(&ds)
-            .map_or_else(Handover::default, DeviceSetState::prepare_handover)
+            .is_some_and(DeviceSetState::holds_iq_sinks)
+            || self.feeds_transmitter(ds)
     }
 }
 
 impl DeviceSetState {
-    /// A firmware sweep carries no IQ, so it would starve these sinks for its whole run.
-    pub(crate) fn holds_iq_sinks(&self) -> bool {
+    fn holds_iq_sinks(&self) -> bool {
         self.recording.is_some() || self.network_export.is_some() || self.pre_roll.is_some()
     }
 
@@ -36,21 +55,39 @@ impl DeviceSetState {
             recording: self.fresh_recording_tap(),
             network: self.fresh_network_tap(),
             history: self.fresh_history_tap(),
+            feeds: HeldFeeds::default(),
         }
     }
 
-    /// Hands the IQ sinks to the runtime that just took over, so a restart leaves a marked gap in
-    /// them instead of ending them. A sink the new runtime cannot feed fails where the operator
-    /// sees it.
-    pub(crate) fn reattach_iq_sinks(&self, handover: Handover) {
+    /// Hands the IQ sinks and lane transmit feeds to the runtime that just took over, so a
+    /// restart leaves a marked gap in them instead of ending them. A sink the new runtime cannot
+    /// feed fails where the operator sees it. The channel feeds come back for the channels the
+    /// new runtime is about to host.
+    pub(crate) fn reattach_iq_sinks(&self, handover: Handover) -> ChannelFeeds {
         self.reattach_recording(handover.recording);
         self.reattach_network_export(handover.network);
         self.reattach_time_machine(handover.history);
+        self.reattach_transmit_feeds(handover.feeds)
+    }
+
+    /// A lane feed the new runtime cannot take ends its transmitter, which says its source
+    /// stopped.
+    fn reattach_transmit_feeds(&self, feeds: HeldFeeds) -> ChannelFeeds {
+        let (lanes, channels) = feeds.split();
+        for (stream, start) in lanes {
+            let handed = self
+                .check_lane(stream)
+                .and_then(|()| self.hand_over(stream, start));
+            if let Err(why) = handed {
+                tracing::warn!(stream, %why, "a transmit feed did not survive the restart");
+            }
+        }
+        channels
     }
 
     fn fresh_recording_tap(&self) -> Option<RecorderTap> {
         let recording = self.recording.as_ref()?;
-        Some(recording.position.as_ref()?.resume(&recording.shared))
+        Some(recording.position.as_ref()?.resume(&recording.take.shared))
     }
 
     fn fresh_network_tap(&self) -> Option<NetworkExportTap> {
@@ -78,7 +115,7 @@ impl DeviceSetState {
             return;
         };
         let Some(tap) = prepared
-            .filter(|tap| tap.feeds(&recording.shared))
+            .filter(|tap| tap.feeds(&recording.take.shared))
             .or_else(|| self.fresh_recording_tap())
         else {
             return;
@@ -92,7 +129,7 @@ impl DeviceSetState {
             )
         });
         if let Err(why) = handed {
-            recording.shared.fail(lost(&why));
+            recording.take.shared.fail(lost(&why));
         }
     }
 

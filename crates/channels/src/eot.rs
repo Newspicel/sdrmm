@@ -97,13 +97,6 @@ impl Syncs {
             None
         }
     }
-
-    fn reset(&mut self) {
-        self.rear.reset();
-        self.rear_inverted.reset();
-        self.head.reset();
-        self.head_inverted.reset();
-    }
 }
 
 pub struct EotChannel {
@@ -111,7 +104,6 @@ pub struct EotChannel {
     syncs: Syncs,
     frame: Frame,
     symbols: Vec<f32>,
-    rejected: u32,
     clock: u64,
     bit_clock: u64,
     history: [f32; HISTORY_BITS],
@@ -234,7 +226,7 @@ impl EotChannel {
 
     fn emit(&mut self, decoded: Option<Decoded>, out: &mut ChannelOutputs) {
         let Some(decoded) = decoded else {
-            self.rejected = self.rejected.saturating_add(1);
+            out.reject(1);
             return;
         };
         let clock = self.clock;
@@ -253,14 +245,6 @@ impl EotChannel {
             errors_corrected: decoded.errors,
         }));
     }
-
-    fn reset(&mut self) {
-        self.demod.reset();
-        self.syncs.reset();
-        self.frame = Frame::Search;
-        self.repeats = [None; 2];
-        self.last = None;
-    }
 }
 
 impl NativeChannel for EotChannel {
@@ -276,7 +260,6 @@ impl NativeChannel for EotChannel {
             syncs: Syncs::new(),
             frame: Frame::Search,
             symbols: Vec::new(),
-            rejected: 0,
             clock: 0,
             bit_clock: 0,
             history: [0.0; HISTORY_BITS],
@@ -288,12 +271,12 @@ impl NativeChannel for EotChannel {
 }
 
 impl Channel for EotChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         check_params(&params(&settings)?)
-    }
-
-    fn retuned(&mut self) {
-        self.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -306,10 +289,6 @@ impl Channel for EotChannel {
             self.symbol(symbol, out);
         }
         self.symbols = symbols;
-    }
-
-    fn rejected(&self) -> u32 {
-        self.rejected
     }
 }
 

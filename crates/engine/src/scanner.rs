@@ -3,11 +3,10 @@ use std::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
-use sdrmm_device::SweepPlan;
+use sdrmm_device::{Latency, Stop, Supervised, SweepPlan};
 use sdrmm_wire::{
     HeardSignal, PRIORITY_INTERVAL_MS, ScanMode, ScanSettings, ScanState, ScannerStatus,
     ServerEvent, StateScope,
@@ -49,12 +48,11 @@ pub(crate) struct ScannerState {
     /// The plan's lowest and highest target.
     edges: (f64, f64),
     window: Arc<Window>,
-    stop: Arc<AtomicBool>,
     release: Arc<AtomicBool>,
     /// The bits of the frequency to jump to, or zero for none.
     jump: Arc<AtomicU64>,
     status: Arc<Mutex<ScannerStatus>>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<Supervised>,
 }
 
 impl ScannerState {
@@ -91,13 +89,15 @@ impl ScannerState {
     }
 
     pub(crate) fn stop_and_join(mut self) -> ScannerStatus {
-        self.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take()
-            && thread.join().is_err()
-        {
-            tracing::error!("scanner thread panicked");
+        if let Some(mut thread) = self.thread.take() {
+            thread.stop_and_join();
         }
         self.status()
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn thread(&self) -> Option<&Supervised> {
+        self.thread.as_ref()
     }
 }
 
@@ -105,6 +105,25 @@ fn lock_status(status: &Mutex<ScannerStatus>) -> std::sync::MutexGuard<'_, Scann
     status
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Shows the scan ended by `error`, whether it gave up or its thread panicked.
+fn failed(engine: &Weak<Engine>, ds: u32, status: &Mutex<ScannerStatus>, error: String) {
+    tracing::warn!(ds, %error, "scan stopped");
+    let shown = {
+        let mut status = lock_status(status);
+        status.error = Some(error);
+        status.clone()
+    };
+    if let Some(engine) = engine.upgrade() {
+        engine.emit(ServerEvent::ScannerUpdate {
+            device_set: ds,
+            status: Box::new(shown),
+        });
+        engine.emit(ServerEvent::StateChanged {
+            scope: StateScope::DeviceSet(ds),
+        });
+    }
 }
 
 pub(crate) fn spawn(
@@ -130,16 +149,21 @@ pub(crate) fn spawn(
         scan.plan.targets.first().copied().unwrap_or_default(),
         scan.plan.targets.last().copied().unwrap_or_default(),
     );
-    let (stop, release, status) = (scan.stop.clone(), scan.release.clone(), scan.status.clone());
-    let jump = scan.jump.clone();
-    let thread = std::thread::Builder::new()
-        .name(format!("sdrmm-scan-{ds}"))
-        .spawn(move || scan.run())
-        .map_err(|e| EngineError::Scan(format!("spawn scanner thread: {e}")))?;
+    let (release, status, jump) = (scan.release.clone(), scan.status.clone(), scan.jump.clone());
+    let (weak, shown) = (Arc::downgrade(engine), status.clone());
+    let thread = Supervised::spawn(
+        format!("sdrmm-scan-{ds}"),
+        Latency::Ordinary,
+        move |fault| failed(&weak, ds, &shown, fault),
+        move |stop| {
+            scan.stop = stop;
+            scan.run();
+        },
+    )
+    .map_err(|e| EngineError::Scan(format!("spawn scanner thread: {e}")))?;
     Ok(ScannerState {
         edges,
         window,
-        stop,
         release,
         jump,
         status,
@@ -160,7 +184,7 @@ struct Scan {
     lane: ScanLane,
     settle: Settle,
     window: Arc<Window>,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     release: Arc<AtomicBool>,
     jump: Arc<AtomicU64>,
     status: Arc<Mutex<ScannerStatus>>,
@@ -225,7 +249,7 @@ impl Scan {
             lane: ScanLane::new(0.0, None, 0),
             settle: Settle::new(0),
             window: Arc::default(),
-            stop: Arc::new(AtomicBool::new(false)),
+            stop: Stop::default(),
             release: Arc::new(AtomicBool::new(false)),
             jump: Arc::new(AtomicU64::new(0)),
             status: Arc::new(Mutex::new(status)),
@@ -268,16 +292,7 @@ impl Scan {
         }
         match outcome {
             Ok(()) | Err(Halt::Stopped) => {}
-            Err(Halt::Failed(error)) => {
-                tracing::warn!(ds = self.ds, %error, "scan stopped");
-                lock_status(&self.status).error = Some(error);
-                if let Some(engine) = self.engine.upgrade() {
-                    self.push_update(&engine, true);
-                    engine.emit(ServerEvent::StateChanged {
-                        scope: StateScope::DeviceSet(self.ds),
-                    });
-                }
-            }
+            Err(Halt::Failed(error)) => failed(&self.engine, self.ds, &self.status, error),
         }
     }
 
@@ -714,7 +729,7 @@ impl Scan {
     }
 
     fn check_stop(&self) -> Result<(), Halt> {
-        if self.stop.load(Ordering::Acquire) {
+        if self.stop.requested() {
             return Err(Halt::Stopped);
         }
         Ok(())
@@ -932,7 +947,6 @@ mod tests {
         let state = ScannerState {
             edges: (100_000_000.0, 100_000_000.0),
             window: Arc::default(),
-            stop: scan.stop.clone(),
             release: scan.release.clone(),
             jump: scan.jump.clone(),
             status: scan.status.clone(),
@@ -955,7 +969,6 @@ mod tests {
         let state = ScannerState {
             edges: (100_000_000.0, 100_100_000.0),
             window: Arc::default(),
-            stop: scan.stop.clone(),
             release: scan.release.clone(),
             jump: scan.jump.clone(),
             status: scan.status.clone(),
@@ -1073,7 +1086,7 @@ mod tests {
     fn a_stop_beats_the_wait_for_a_frame() {
         let (_tx, mut rx) = tokio::sync::broadcast::channel::<SpectrumSnapshot>(8);
         let mut scan = listener();
-        scan.stop.store(true, Ordering::Release);
+        scan.stop.request();
         let started = Instant::now();
         let mut peak = f32::NEG_INFINITY;
         let listened = scan.listen(

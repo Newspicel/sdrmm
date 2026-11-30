@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     Curve, FAILURE_BER, SENSITIVITY_MARGIN_DB,
     impair::{Cfo, ChannelSpec, Drift, Multipath, MultipathProfile, PhaseNoise},
+    perf::{require_baseline_write, write_baseline},
     sweep::{Link, sweep_ber},
 };
 
@@ -357,6 +358,13 @@ pub fn measure_profile_degradation(
     }
 }
 
+/// Allowed worsening of a quantity in dB: sensitivities, degradations, J/C and IQ gain rows. A
+/// fraction of a dB value is no tolerance: it grows with the operating point and vanishes for a
+/// degradation near 0 dB.
+pub const DB_ALLOWANCE: f64 = 0.5;
+
+/// `tolerance_fraction` bounds how far a row on a linear axis may worsen; a quantity in dB may
+/// worsen by [`DB_ALLOWANCE`].
 pub fn compare_tables(
     measured: &LimitsTable,
     committed: &LimitsTable,
@@ -386,11 +394,13 @@ pub fn compare_tables(
         ),
     ];
     for (what, m, c) in sensitivities {
-        compare_sensitivity(what, m, c, tolerance_fraction, &mut faults);
+        compare_sensitivity(what, m, c, &mut faults);
     }
-    for row in &committed.rows {
-        compare_row(measured, row, tolerance_fraction, &mut faults);
-    }
+    faults.extend(compare_rows(
+        &measured.rows,
+        &committed.rows,
+        tolerance_fraction,
+    ));
     if faults.is_empty() {
         Ok(())
     } else {
@@ -398,11 +408,47 @@ pub fn compare_tables(
     }
 }
 
+/// Every committed row against the measured row on its axis, as [`compare_tables`] holds them.
+#[must_use]
+pub fn compare_rows(
+    measured: &[LimitRow],
+    committed: &[LimitRow],
+    tolerance_fraction: f64,
+) -> Vec<String> {
+    let mut faults = Vec::new();
+    for row in committed {
+        compare_row(measured, row, tolerance_fraction, &mut faults);
+    }
+    faults
+}
+
+/// Holds a remeasured table to the committed one at `path`. A missing baseline is a fault, not a
+/// fresh blessing, unless the run asks to write it.
+pub fn check_or_write_baseline(measured: &LimitsTable, path: &Path, tolerance_fraction: f64) {
+    let entry = &measured.entry;
+    println!(
+        "{entry}: sensitivity 1e-2 {:?}  1e-3 {:?}  1e-4 {:?}",
+        measured.sensitivity_db_1e2, measured.sensitivity_db_1e3, measured.sensitivity_db_1e4
+    );
+    for row in &measured.rows {
+        println!("{:<24} {:>14.4} {}", row.axis, row.threshold, row.unit);
+    }
+    if path.exists() {
+        let committed =
+            load_json(path).unwrap_or_else(|error| panic!("{entry}: {}: {error}", path.display()));
+        if let Err(faults) = compare_tables(measured, &committed, tolerance_fraction) {
+            panic!("{entry} limits regressions: {faults:#?}");
+        }
+    } else {
+        require_baseline_write(&format!("{entry} limits"));
+        write_baseline(path, |path| save_json(measured, path));
+    }
+}
+
 fn compare_sensitivity(
     what: &str,
     measured: Option<f64>,
     committed: Option<f64>,
-    tolerance_fraction: f64,
     faults: &mut Vec<String>,
 ) {
     let Some(c) = committed else { return };
@@ -412,22 +458,21 @@ fn compare_sensitivity(
         ));
         return;
     };
-    let allowance = tolerance_fraction * c.abs();
-    if m.is_nan() || m > c + allowance {
+    if m.is_nan() || m > c + DB_ALLOWANCE {
         faults.push(format!(
-            "{what}: {c} dB -> {m} dB (allowed worsening {allowance} dB)"
+            "{what}: {c} dB -> {m} dB (allowed worsening {DB_ALLOWANCE} dB)"
         ));
     }
 }
 
 fn compare_row(
-    measured: &LimitsTable,
+    measured: &[LimitRow],
     committed: &LimitRow,
     tolerance_fraction: f64,
     faults: &mut Vec<String>,
 ) {
     let axis = &committed.axis;
-    let Some(m) = measured.rows.iter().find(|r| r.axis == *axis) else {
+    let Some(m) = measured.iter().find(|r| r.axis == *axis) else {
         faults.push(format!(
             "row '{axis}': committed, but missing from the measurement"
         ));
@@ -444,7 +489,11 @@ fn compare_row(
     } else {
         committed.threshold - m.threshold
     };
-    let allowance = tolerance_fraction * committed.threshold.abs();
+    let allowance = if committed.unit == "dB" {
+        DB_ALLOWANCE
+    } else {
+        tolerance_fraction * committed.threshold.abs()
+    };
     if m.threshold.is_nan() || committed.threshold.is_nan() || worse_by > allowance {
         faults.push(format!(
             "row '{axis}': threshold {} -> {} {} (allowed worsening {allowance})",
@@ -779,6 +828,37 @@ mod tests {
         let mut swapped = sample_table();
         swapped.rows[0].criterion = "something else".to_string();
         assert!(compare_tables(&swapped, &committed, 0.1).is_err());
+    }
+
+    #[test]
+    fn a_db_quantity_is_allowed_decibels_not_a_fraction_of_itself() {
+        let committed = LimitsTable {
+            sensitivity_db_1e3: Some(13.4),
+            rows: vec![LimitRow {
+                axis: "profile:static-indoor".to_string(),
+                unit: "dB".to_string(),
+                threshold: 0.03,
+                criterion: DEGRADATION_CRITERION.to_string(),
+            }],
+            ..sample_table()
+        };
+        let mut wobble = committed.clone();
+        wobble.rows[0].threshold = 0.3;
+        assert!(compare_tables(&wobble, &committed, 0.2).is_ok());
+        let mut worse = committed.clone();
+        worse.sensitivity_db_1e3 = Some(14.4);
+        let faults = compare_tables(&worse, &committed, 0.2).unwrap_err();
+        assert_eq!(faults.len(), 1, "faults: {faults:?}");
+        assert!(faults[0].contains("sensitivity at BER 1e-3"));
+    }
+
+    #[test]
+    #[should_panic(expected = "SDRMM_WRITE_BASELINES")]
+    fn a_missing_table_is_a_fault_not_a_blessing() {
+        let path = std::env::temp_dir()
+            .join(format!("sdrmm-modem-limits-missing-{}", std::process::id()))
+            .join("table.json");
+        check_or_write_baseline(&sample_table(), &path, 0.2);
     }
 
     #[test]

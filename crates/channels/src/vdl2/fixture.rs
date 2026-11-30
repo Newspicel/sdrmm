@@ -7,5 +7,5 @@ pub(crate) fn vdl2_decoder() -> Positive {
         r#""label":"B6""#,
     ])
     .at(52.0402, 19.8039)
-    .hearing(|| super::tests::fixture().heard())
+    .hearing(super::tests::fixture)
 }

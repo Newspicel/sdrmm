@@ -1,5 +1,4 @@
 use std::{
-    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -11,7 +10,7 @@ use std::{
 use num_complex::Complex;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use sdrmm_array::{ArrayBlock, CalView, MAX_LANES, Pose, ResetCause};
-use sdrmm_device::{Latency, now_ns, schedule::claim};
+use sdrmm_device::{Latency, catch_panic, now_ns, schedule::claim};
 use sdrmm_dsp::IqDcBlocker;
 use sdrmm_wire::{ArrayOrientation, CalPhase, ProcessorGate, SyncState};
 
@@ -243,20 +242,36 @@ impl DcBank {
 
 struct Timing {
     wall_offset_ns: i64,
+    since_read: u64,
 }
 
 impl Timing {
     fn new() -> Self {
-        let wall = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| {
-                i64::try_from(since.as_nanos()).unwrap_or(i64::MAX)
-            });
-        let host = i64::try_from(now_ns()).unwrap_or(i64::MAX);
         Self {
-            wall_offset_ns: wall.saturating_sub(host),
+            wall_offset_ns: wall_offset_ns(),
+            since_read: 0,
         }
     }
+
+    /// Reads the wall clock again after each second of samples, so a clock step reaches the
+    /// block times.
+    fn tick(&mut self, samples: usize, sample_rate: f64) {
+        self.since_read = self.since_read.saturating_add(samples as u64);
+        if self.since_read as f64 >= sample_rate {
+            self.since_read = 0;
+            self.wall_offset_ns = wall_offset_ns();
+        }
+    }
+}
+
+fn wall_offset_ns() -> i64 {
+    let wall = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_nanos()).unwrap_or(i64::MAX)
+        });
+    let host = i64::try_from(now_ns()).unwrap_or(i64::MAX);
+    wall.saturating_sub(host)
 }
 
 pub(crate) struct Aggregator {
@@ -358,8 +373,15 @@ impl Aggregator {
             }
         };
         self.hosts.poll(self.frame.center_hz);
+        self.reclaim_sinks();
         self.counters();
         step
+    }
+
+    fn reclaim_sinks(&mut self) {
+        while let Some(sink) = self.hosts.returned_sink() {
+            self.retire(Retired::Sink(sink));
+        }
     }
 
     fn seed_offsets(&mut self) {
@@ -405,6 +427,7 @@ impl Aggregator {
             self.ended = self.io.events.push(AggregatorEvent::Resumed).is_err();
         }
         let index = self.aligner.index();
+        self.timing.tick(count, self.frame.sample_rate);
         self.board.add_aligned(count as u64);
         self.board.add_events_lost(u64::from(self.notes.dropped()));
         let seen = {
@@ -763,6 +786,7 @@ impl Aggregator {
                     }
                 }
                 self.board.set_sync(SyncState::Searching);
+                self.bump_generation();
                 self.discontinuity();
                 self.retire(Retired::Command(Command::SwapFeeds { slots }));
             }
@@ -775,6 +799,7 @@ impl Aggregator {
                     }
                 }
                 self.board.set_sync(SyncState::Lost);
+                self.bump_generation();
                 self.discontinuity();
                 self.retire(Retired::Command(Command::LanesLost { slots }));
             }
@@ -914,18 +939,21 @@ impl Aggregator {
             let Ok(mut solution) = self.io.solutions.pop() else {
                 return;
             };
+            let fresh = solution
+                .generation
+                .is_none_or(|generation| generation == self.generation && !self.windows.blanking());
             let installed = match solution.correction.take() {
-                Some(set) if solution.outcome.is_ok() => self.install(set),
+                Some(set) if fresh && solution.outcome.is_ok() => self.install(set),
                 Some(set) => {
                     self.recycle(set);
-                    true
+                    fresh
                 }
-                None => true,
+                None => fresh,
             };
             let outcome = if installed {
                 solution.outcome
             } else {
-                Err(SolveFailure::Refused)
+                solution.outcome.and(Err(SolveFailure::Refused))
             };
             match outcome {
                 Ok(summary) => self.solved(&solution, summary),
@@ -1047,6 +1075,9 @@ impl Aggregator {
             if let Some(item) = self.io.spill[index].take() {
                 slot.retire(item);
             }
+        }
+        if self.io.reclaimer.room() >= RETIRE_ROOM && self.board.busy.load(Ordering::Relaxed) {
+            self.board.busy.store(false, Ordering::Relaxed);
         }
     }
 
@@ -1226,17 +1257,17 @@ pub(crate) fn spawn(
         .spawn(move || {
             claim(Latency::Critical);
             let board = aggregator.board.clone();
-            let run = catch_unwind(AssertUnwindSafe(|| {
+            let run = catch_panic(|| {
                 while !stop.load(Ordering::Acquire) {
                     if aggregator.step() == Step::Idle {
                         std::thread::park_timeout(PARK);
                     }
                 }
-            }));
+            });
             match run {
                 Ok(()) => aggregator.exit(),
-                Err(payload) => {
-                    board.stopped(panic_text(payload.as_ref()));
+                Err(text) => {
+                    board.stopped(text);
                     AggregatorExit::default()
                 }
             }
@@ -1259,14 +1290,6 @@ fn park_in_spill(spill: &mut [Option<Retired>; SPILL], item: Retired) -> Option<
         Some(slot) => slot.replace(item),
         None => Some(item),
     }
-}
-
-fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<&str>()
-        .map(|text| (*text).to_owned())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "aggregator panicked".to_owned())
 }
 
 #[cfg(test)]

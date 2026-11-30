@@ -2,12 +2,17 @@
 
 use earshot::Detector;
 
-use crate::measure::level::{LEVEL_FLOOR_DB, power_db};
+use crate::{
+    RealDecimator, design_lowpass,
+    measure::level::{LEVEL_FLOOR_DB, power_db},
+};
 
 pub const VOICE_GATE_RATE_HZ: u32 = 48_000;
 
 const DETECTOR_FRAME: usize = 256;
 const DECIMATION: usize = 3;
+const DECIMATOR_TAPS: usize = 32 * DECIMATION + 1;
+const DECIMATOR_CUTOFF: f64 = 0.45 / DECIMATION as f64;
 const SPEECH_SCORE: f32 = 0.5;
 const SPEECH_FRAMES: usize = 3;
 
@@ -17,12 +22,12 @@ const WARMUP_FRAMES: usize = 8;
 /// Opens on loud, speech-like blocks and closes `hang_ms` after the last one.
 pub struct VoiceGate {
     detector: Box<Detector>,
+    decimator: RealDecimator,
+    narrow: Vec<f32>,
     pending: Vec<f32>,
     recent: [f32; SPEECH_FRAMES],
     next_slot: usize,
     frames_seen: usize,
-    triple_sum: f32,
-    triple_len: usize,
     threshold_db: f32,
     hang_samples: u64,
     hold_left: u64,
@@ -33,12 +38,15 @@ impl VoiceGate {
     pub fn new(threshold_db: f32, hang_ms: u32) -> Self {
         let mut gate = Self {
             detector: Detector::default_boxed(),
+            decimator: RealDecimator::new(
+                &design_lowpass(DECIMATOR_TAPS, DECIMATOR_CUTOFF),
+                DECIMATION,
+            ),
+            narrow: Vec::with_capacity(2 * DETECTOR_FRAME),
             pending: Vec::with_capacity(2 * DETECTOR_FRAME),
             recent: [0.0; SPEECH_FRAMES],
             next_slot: 0,
             frames_seen: 0,
-            triple_sum: 0.0,
-            triple_len: 0,
             threshold_db,
             hang_samples: 0,
             hold_left: 0,
@@ -73,15 +81,8 @@ impl VoiceGate {
     }
 
     fn score(&mut self, block: &[f32]) {
-        for &sample in block {
-            self.triple_sum += sample;
-            self.triple_len += 1;
-            if self.triple_len == DECIMATION {
-                self.pending.push(self.triple_sum / DECIMATION as f32);
-                self.triple_sum = 0.0;
-                self.triple_len = 0;
-            }
-        }
+        self.decimator.process(block, &mut self.narrow);
+        self.pending.extend_from_slice(&self.narrow);
         let mut used = 0;
         while self.pending.len() - used >= DETECTOR_FRAME {
             let score = self
@@ -194,6 +195,29 @@ mod tests {
             odd.feed(block);
         }
         assert_eq!(whole.recent, odd.recent);
+    }
+
+    #[test]
+    fn audio_above_8_khz_does_not_fold_into_the_detector() {
+        let tone = |hz: f32| -> Vec<f32> {
+            let step = std::f32::consts::TAU * hz / VOICE_GATE_RATE_HZ as f32;
+            (0..600)
+                .map(|n| 0.5 * (step * n as f32 + 0.3).sin())
+                .collect()
+        };
+        let narrow_rms = |hz: f32| {
+            let mut gate = VoiceGate::new(-35.0, 600);
+            gate.feed(&tone(hz));
+            let settled = &gate.pending[100..];
+            (settled.iter().map(|s| s * s).sum::<f32>() / settled.len() as f32).sqrt()
+        };
+        let speech = narrow_rms(1_000.0);
+        assert!(
+            (speech - 0.5 * std::f32::consts::FRAC_1_SQRT_2).abs() < 0.03,
+            "1 kHz came through at {speech}"
+        );
+        let hiss = narrow_rms(12_000.0);
+        assert!(hiss < 0.01, "12 kHz folded in at {hiss}");
     }
 
     #[test]

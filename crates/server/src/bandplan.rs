@@ -1,5 +1,6 @@
 use std::sync::LazyLock;
 
+use axum::body::Bytes;
 use sdrmm_wire::{
     BandAllocation, BandBlock, BandChannel, BandLane, BandLayerInfo, BandLayerKind, BandPlan,
     BandProvision, BandRegion, BandRegionMatch, BandRegionsResponse, BandService, ChannelParams,
@@ -328,8 +329,29 @@ pub(crate) fn regions() -> BandRegionsResponse {
     }
 }
 
-pub(crate) fn plan(region: &str) -> Option<BandPlan> {
-    PLANS.iter().find(|plan| plan.region.id == region).cloned()
+/// Each plan serialized once, since the tables are fixed for the life of the process.
+static PLAN_JSON: LazyLock<Vec<(&'static str, serde_json::Result<Bytes>)>> = LazyLock::new(|| {
+    PLANS
+        .iter()
+        .map(|plan| {
+            (
+                plan.region.id.as_str(),
+                serde_json::to_vec(plan).map(Bytes::from),
+            )
+        })
+        .collect()
+});
+
+#[cfg(test)]
+pub(crate) fn plan(region: &str) -> Option<&'static BandPlan> {
+    PLANS.iter().find(|plan| plan.region.id == region)
+}
+
+pub(crate) fn plan_json(region: &str) -> Option<&'static serde_json::Result<Bytes>> {
+    PLAN_JSON
+        .iter()
+        .find(|(id, _)| *id == region)
+        .map(|(_, json)| json)
 }
 
 pub(crate) fn locate(lat: f64, lon: f64) -> BandRegionMatch {
@@ -1101,6 +1123,18 @@ mod tests {
     fn unknown_regions_are_none() {
         assert!(plan("nope").is_none());
         assert!(plan("").is_none());
+        assert!(plan_json("nope").is_none());
+    }
+
+    #[test]
+    fn the_served_json_is_the_plan() {
+        for plan in PLANS.iter() {
+            let Some(Ok(json)) = plan_json(&plan.region.id) else {
+                panic!("{} has no json", plan.region.id);
+            };
+            let served: BandPlan = serde_json::from_slice(json).expect("json");
+            assert_eq!(&served, plan);
+        }
     }
 
     #[test]

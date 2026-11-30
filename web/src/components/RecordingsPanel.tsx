@@ -37,10 +37,12 @@ import { RecordingUpload } from "./RecordingUpload";
 import {
   deleteAll,
   describeRecording,
+  emptyLibraryHint,
   formatDuration,
   formatsFor,
   formatTags,
   MAX_RECORDING_NAME_LEN,
+  MAX_RECORDING_NOTE_LEN,
   matchesRecordingSearch,
   parseTags,
   recordingProvenance,
@@ -50,6 +52,7 @@ import {
 export function RecordingsPanel({ onOpen }: { onOpen: (recording: RecordingInfo) => void }) {
   const queryClient = useQueryClient();
   const recordings = useQuery(recordingsQuery());
+  const audio = useQuery(audioRecordingsQuery());
   const reveal = useQuery(aboutQuery(true)).data?.reveal === true;
   const [search, setSearch] = useState("");
   const [editing, setEditing] = useState<number | null>(null);
@@ -59,25 +62,29 @@ export function RecordingsPanel({ onOpen }: { onOpen: (recording: RecordingInfo)
   };
   const deleteMut = useMutation({
     mutationFn: deleteRecording,
-    onError: (e) => pushToast(e.message),
     onSettled: invalidate,
   });
   const annotateMut = useMutation({
     mutationFn: ({ id, annotation }: { id: number; annotation: RecordingAnnotation }) =>
       annotateRecording(id, annotation),
     onSuccess: () => setEditing(null),
-    onError: (e) => pushToast(e.message),
     onSettled: invalidate,
   });
 
   const revealMut = useMutation({
     mutationFn: revealRecording,
-    onError: (e) => pushToast(e.message),
   });
 
   const listed = recordings.data?.recordings ?? [];
   const shown = listed.filter((r) => matchesRecordingSearch(r, search));
   const dir = recordings.data?.dir;
+  const failure = recordings.error ?? audio.error;
+  const libraryHint = emptyLibraryHint({
+    pending: recordings.isPending || audio.isPending,
+    failed: failure !== null,
+    iq: listed.length,
+    audio: audio.data?.recordings.length ?? 0,
+  });
 
   return (
     <Panel>
@@ -96,7 +103,12 @@ export function RecordingsPanel({ onOpen }: { onOpen: (recording: RecordingInfo)
         <ClearAllRecordings iq={listed.map((r) => r.id)} />
       </PanelToolbar>
       {dir != null && <RecordingsFolder dir={dir} reveal={reveal} />}
-      {listed.length === 0 && <PanelHint>No recordings yet.</PanelHint>}
+      {failure !== null && (
+        <p role="alert" className="text-xs text-danger" title={failure.message}>
+          Recording list failed
+        </p>
+      )}
+      {libraryHint !== null && <PanelHint>{libraryHint}</PanelHint>}
       {listed.length > 0 && shown.length === 0 && (
         <PanelHint>No recording matches “{search}”.</PanelHint>
       )}
@@ -179,7 +191,6 @@ function ClearAllRecordings({ iq }: { iq: readonly number[] }) {
         pushToast(`${failed} recording${failed === 1 ? "" : "s"} could not be deleted`);
       }
     },
-    onError: (e) => pushToast(e.message),
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: RECORDINGS_KEY });
       void queryClient.invalidateQueries({ queryKey: AUDIO_RECORDINGS_KEY });
@@ -203,7 +214,6 @@ function ClearAllRecordings({ iq }: { iq: readonly number[] }) {
 function RecordingsFolder({ dir, reveal }: { dir: string; reveal: boolean }) {
   const revealMut = useMutation({
     mutationFn: revealRecordingsDir,
-    onError: (e) => pushToast(e.message),
   });
   return (
     <PanelToolbar>
@@ -302,6 +312,7 @@ function AnnotationForm({
       <Textarea
         className={`${FIELD} h-auto min-h-14 resize-y py-1 leading-snug`}
         placeholder="What was on the air, and what to remember about it"
+        maxLength={MAX_RECORDING_NOTE_LEN}
         value={note}
         onChange={(e) => setNote(e.target.value)}
         aria-label={`Note for ${recording.file}`}
@@ -323,14 +334,12 @@ function AudioRecordings({ reveal }: { reveal: boolean }) {
   const recordings = useQuery(audioRecordingsQuery());
   const deleteMut = useMutation({
     mutationFn: deleteAudioRecording,
-    onError: (e) => pushToast(e.message),
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: AUDIO_RECORDINGS_KEY });
     },
   });
   const revealMut = useMutation({
     mutationFn: revealAudioRecording,
-    onError: (e) => pushToast(e.message),
   });
   const listed = recordings.data?.recordings ?? [];
   if (listed.length === 0) {

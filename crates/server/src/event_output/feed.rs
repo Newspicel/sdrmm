@@ -6,10 +6,11 @@ use tokio::{
     io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
     sync::{broadcast, watch},
-    task::{JoinHandle, JoinSet},
+    task::JoinSet,
 };
 
 use super::Binding;
+use crate::supervise::{self, Owned};
 
 const MAX_CLIENTS: usize = 16;
 const QUEUE_CAPACITY: usize = 256;
@@ -22,15 +23,7 @@ struct Entry {
     listener: Option<Arc<TcpListener>>,
     frames: broadcast::Sender<Arc<[u8]>>,
     status: watch::Sender<FeedStatus>,
-    worker: Option<JoinHandle<()>>,
-}
-
-impl Drop for Entry {
-    fn drop(&mut self) {
-        if let Some(worker) = &self.worker {
-            worker.abort();
-        }
-    }
+    worker: Option<Owned<()>>,
 }
 
 #[derive(Default)]
@@ -91,7 +84,7 @@ impl Outputs {
     /// Tries again to listen for every feed whose address was taken or whose listener stopped.
     pub fn retry(&mut self) {
         for entry in self.entries.values_mut() {
-            let stopped = entry.worker.as_ref().is_none_or(JoinHandle::is_finished);
+            let stopped = entry.worker.as_ref().is_none_or(Owned::is_finished);
             if stopped && entry.heartbeat.is_some() {
                 entry.start();
             }
@@ -163,12 +156,15 @@ impl Entry {
             status.waiting = None;
         });
         self.listener = Some(listener.clone());
-        self.worker = Some(tokio::spawn(serve(
-            listener,
-            self.frames.clone(),
-            self.status.clone(),
-            heartbeat,
-        )));
+        self.worker = Some(supervise::spawn(
+            "event feed",
+            serve(
+                listener,
+                self.frames.clone(),
+                self.status.clone(),
+                heartbeat,
+            ),
+        ));
     }
 }
 
@@ -312,12 +308,15 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let (frames, _) = broadcast::channel(QUEUE_CAPACITY);
         let (status, observed) = watch::channel(FeedStatus::default());
-        let worker = tokio::spawn(serve(
-            Arc::new(listener),
-            frames.clone(),
-            status.clone(),
-            Arc::from([]),
-        ));
+        let worker = supervise::spawn(
+            "event feed",
+            serve(
+                Arc::new(listener),
+                frames.clone(),
+                status.clone(),
+                Arc::from([]),
+            ),
+        );
         outputs.entries.insert(
             "feed".to_owned(),
             Entry {

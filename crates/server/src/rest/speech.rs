@@ -1,6 +1,7 @@
 use sdrmm_wire::{SpeechModel, SpeechModelsResponse};
 
 use super::{ApiError, AppError, AppState, Json, OpenApiRouter, Path, State, StatusCode, routes};
+use crate::speech_models::Removal;
 
 pub(super) fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -54,6 +55,7 @@ pub(super) async fn download_speech_model(
     responses(
         (status = 204, description = "Model removed"),
         (status = 404, description = "No such model", body = ApiError),
+        (status = 409, description = "Still downloading", body = ApiError),
     ),
 )]
 pub(super) async fn delete_speech_model(
@@ -61,6 +63,12 @@ pub(super) async fn delete_speech_model(
     Path(name): Path<String>,
 ) -> Result<StatusCode, AppError> {
     let model = parse(&name)?;
-    state.speech.remove(model).map_err(AppError::internal)?;
+    state
+        .speech
+        .remove(model)
+        .map_err(|removal| match removal {
+            Removal::Downloading => AppError::conflict(format!("{name} is still downloading")),
+            Removal::Failed(error) => AppError::internal(error),
+        })?;
     Ok(StatusCode::NO_CONTENT)
 }

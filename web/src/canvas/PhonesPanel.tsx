@@ -82,10 +82,6 @@ function withOffer(
   );
 }
 
-function fail(error: Error): void {
-  pushToast(error.message);
-}
-
 function usePairedToast(data: PhonesResponse | undefined): void {
   const watched = useRef<string | null>(null);
   const offer = data?.offer;
@@ -130,26 +126,22 @@ export function PhonesPanel() {
         PHONES_KEY,
         (data) => data && { ...data, access: status },
       ),
-    onError: fail,
     onSettled: refresh,
   });
   const pair = useMutation({
     mutationFn: () => createPairingOffer(),
     onSuccess: (offer) =>
       queryClient.setQueryData<PhonesResponse>(PHONES_KEY, (data) => withOffer(data, offer)),
-    onError: fail,
     onSettled: refresh,
   });
-  const cancel = useMutation({ mutationFn: cancelPairingOffer, onError: fail, onSettled: refresh });
+  const cancel = useMutation({ mutationFn: cancelPairingOffer, onSettled: refresh });
   const rename = useMutation({
     mutationFn: ({ id, name }: { id: string; name: string }) => renamePhone(id, name),
-    onError: fail,
     onSettled: refresh,
   });
   const revoke = useMutation({
     mutationFn: revokePhone,
     onSuccess: () => setConfirming(null),
-    onError: fail,
     onSettled: refresh,
   });
 

@@ -154,20 +154,12 @@ fn every_chain_round_trips_near_clean_at_high_ebn0() {
 
 fn smoke(stem: &str) {
     let m = catalog::measurement(stem).expect("every guarded artifact must be registered");
-    let tier = m.tier(false);
-    let measured = sweep::sweep_ber(
+    sweep::assert_prefix_matches(
+        stem,
         &(m.link)(),
         &ChannelSpec::default(),
-        tier.grid,
-        tier.seed,
-        tier.min_errors,
-        tier.max_trial_bits,
-    );
-    let committed = sweep::load_json(&baseline_path(stem)).unwrap();
-    let drift = m.drift_db(&measured, &committed).unwrap();
-    assert!(
-        drift.abs() < DRIFT_TOLERANCE_DB,
-        "{stem} drift vs committed: {drift} dB"
+        &m.full,
+        &sweep::load_json(&baseline_path(stem)).unwrap(),
     );
 }
 
@@ -385,26 +377,7 @@ fn afsk_filterbank_is_the_tier_one_reference() {
 }
 
 fn compare_rows(measured: &[LimitRow], committed: &LimitsTable, name: &str) {
-    let mut faults = Vec::new();
-    for row in &committed.rows {
-        let Some(m) = measured.iter().find(|m| m.axis == row.axis) else {
-            faults.push(format!("row '{}' vanished", row.axis));
-            continue;
-        };
-        assert_eq!(
-            m.criterion, row.criterion,
-            "criterion changed on '{}'",
-            row.axis
-        );
-        assert_eq!(m.unit, row.unit, "unit changed on '{}'", row.axis);
-        let worse_by = row.threshold - m.threshold;
-        if m.threshold.is_nan() || worse_by > 0.2 * row.threshold.abs() {
-            faults.push(format!(
-                "row '{}': committed {} -> measured {} {}",
-                row.axis, row.threshold, m.threshold, m.unit
-            ));
-        }
-    }
+    let faults = limits::compare_rows(measured, &committed.rows, 0.2);
     assert!(faults.is_empty(), "{name} limits regressions: {faults:#?}");
 }
 
@@ -729,28 +702,12 @@ fn write_perf(name: &str, measured: &[PerfBaseline]) {
 }
 
 fn compare_perf(name: &str, measured: &[PerfBaseline]) {
-    let committed = perf::committed_for_host(
-        &perf::load_baselines(&baseline_path(name)).unwrap(),
+    perf::gate(
+        measured,
+        &baseline_path(name),
         name,
         "cargo test -p sdrmm-modem --release --test integration gmsk_msk_afsk_bundles::write_gmsk_perf_baseline -- --ignored",
     );
-    match perf::compare_perf(measured, &committed, perf::REGRESSION_FRACTION) {
-        Ok(changes) => {
-            for c in changes {
-                eprintln!(
-                    "{}: {:+.1}% vs baseline ({:.1} -> {:.1} MS/s)",
-                    c.bench,
-                    100.0 * c.change_fraction,
-                    c.committed_msamples_per_s,
-                    c.measured_msamples_per_s
-                );
-            }
-        }
-        Err(regressions) => panic!(
-            "{name} throughput regressions past {:.0}%: {regressions:#?}",
-            100.0 * perf::REGRESSION_FRACTION
-        ),
-    }
 }
 
 #[test]
@@ -823,25 +780,7 @@ fn compare_afsk_perf_baseline() {
 
 fn remeasure_curve(link: &Link, template: &ChannelSpec, grid: &[f64], seed: u64, name: &str) {
     let measured = sweep::measure_ber(link, template, grid, seed, FULL_ERRORS, FULL_CAP);
-    let curve = &measured.curve;
-    for (p, clumping) in curve.points.iter().zip(&measured.clumping) {
-        println!(
-            "{:>5.1} dB  {:>7} / {:<9} BER {:.3e}  clumps of {clumping:.1}",
-            p.ebn0_db,
-            p.errors,
-            p.trials,
-            p.rate()
-        );
-    }
-    let path = baseline_path(name);
-    if path.exists() {
-        let committed: Curve = sweep::load_json(&path).unwrap();
-        sweep::assert_curve_matches(name, &measured, &committed);
-    } else {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        sweep::save_json(curve, &path).unwrap();
-        println!("baseline created at {}", path.display());
-    }
+    sweep::check_or_write_baseline(name, &measured, &baseline_path(name));
 }
 
 #[test]
@@ -953,24 +892,7 @@ fn measure_afsk_curves_full() {
 }
 
 fn write_or_check_limits(table: &LimitsTable, name: &str) {
-    println!(
-        "{name}: sensitivity 1e-2 {:?}  1e-3 {:?}  1e-4 {:?}",
-        table.sensitivity_db_1e2, table.sensitivity_db_1e3, table.sensitivity_db_1e4
-    );
-    for row in &table.rows {
-        println!("{:<24} {:>12.4} {}", row.axis, row.threshold, row.unit);
-    }
-    let path = baseline_path(name);
-    if path.exists() {
-        let committed = limits::load_json(&path).unwrap();
-        if let Err(faults) = limits::compare_tables(table, &committed, 0.2) {
-            panic!("{name} limits regressions: {faults:#?}");
-        }
-    } else {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        limits::save_json(table, &path).unwrap();
-        println!("baseline created at {}", path.display());
-    }
+    limits::check_or_write_baseline(table, &baseline_path(name), 0.2);
 }
 
 #[test]

@@ -88,12 +88,17 @@ function useEscapeCloses(open: boolean, inspect: (node: string | null) => void) 
   }, [open, inspect]);
 }
 
+/** Whether the panel draws a live copy of the node's face. */
+export function copiesFace(node: PatchNode): boolean {
+  return !isResizable(node);
+}
+
 /**
  * The node's own face, live, so what the canvas shows is here too. A display face, such as a
  * scope or a map, stays on the canvas: the panel has no room to spare for a second one.
  */
 function FaceCopy({ node, foot }: { node: PatchNode; foot: HTMLElement | null }) {
-  if (isResizable(node.kind)) {
+  if (!copiesFace(node)) {
     return null;
   }
   return (

@@ -239,6 +239,30 @@ describe("declared views", () => {
     expect(html).toContain("20.0 dB");
   });
 
+  it("keeps each view's shape before its field arrives", () => {
+    const idle = (name: string) =>
+      render({ ...EMPTY_SINK, records: [sinkRecord("probe", event(name), { summary: "idle" })] });
+    const table = idle("probe_table");
+    expect(heads(table)).toEqual(["station", "snr ↓", "Age"]);
+    expect(table).not.toContain("<td");
+    const meter = idle("probe_meter");
+    expect(meter).toContain('role="meter"');
+    expect(meter).toContain('aria-valuenow="0"');
+    expect(meter).not.toContain("yet");
+    const trend = idle("probe_trend");
+    expect(trend).toContain('aria-label="Last 60 s"');
+    expect(trend).not.toContain("<polyline");
+    expect(trend).not.toContain("yet");
+    const shot = idle("probe_shot");
+    expect(shot).not.toContain("<img");
+    expect(shot).not.toContain("yet");
+    expect(shot).toContain("min-h-16");
+    const bare = { ...sinkRecord("probe", event("probe_plain"), { summary: "" }), view: null };
+    const plain = render({ ...EMPTY_SINK, records: [bare] });
+    expect(plain).not.toContain("yet");
+    expect(plain).toContain("min-h-16");
+  });
+
   it("shows only the newest picture of a picture view", () => {
     const shot: CapturedImage = {
       id: 1,

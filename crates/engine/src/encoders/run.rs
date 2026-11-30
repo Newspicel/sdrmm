@@ -4,7 +4,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -121,8 +121,8 @@ impl Run {
         }
     }
 
-    pub(crate) fn run(mut self, commands: &mpsc::Receiver<Command>, stop: &AtomicBool) {
-        while !stop.load(Ordering::Acquire) {
+    pub(crate) fn run(mut self, commands: &mpsc::Receiver<Command>, stop: &sdrmm_device::Stop) {
+        while !stop.requested() {
             loop {
                 match commands.try_recv() {
                     Ok(command) => self.obey(command),

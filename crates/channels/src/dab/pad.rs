@@ -163,6 +163,9 @@ impl Pad {
             Ok(None) => self.good += 1,
             Err(message) => self.fail(message, events),
         }
+        for _ in 0..self.mot.take_dropped() {
+            self.fail(mot::DROPPED, events);
+        }
     }
 
     fn report(&mut self, result: Result<(), &'static str>, events: &mut Vec<Event>) {

@@ -185,7 +185,9 @@ fn a_retune_reports_the_new_dial_even_when_it_is_quiet() {
     let window = (INPUT_RATE_HZ * f64::from(INTERVAL_MS) / 1_000.0) as usize;
     channel.process(&complex_noise(0x5566, 0.02, 2 * window), &mut out);
     assert_eq!(out.events.len(), 1);
-    channel.retuned();
+    sdrmm_decoder_test_support::retune(&mut channel, &mut ChannelOutputs::default(), || {
+        IdentChannel::new(ctx, settings(params())).expect("builds")
+    });
     channel.process(&complex_noise(0x7788, 0.02, window), &mut out);
     assert_eq!(out.events.len(), 2, "the new dial gets its own first word");
 }
@@ -469,7 +471,9 @@ fn a_retune_discards_the_half_window_it_was_holding() {
     let half = (INPUT_RATE_HZ * f64::from(INTERVAL_MS) / 1_000.0) as usize / 2;
     channel.process(&complex_noise(0x1122, 0.02, half + 10), &mut out);
     assert!(out.events.is_empty());
-    channel.retuned();
+    sdrmm_decoder_test_support::retune(&mut channel, &mut ChannelOutputs::default(), || {
+        IdentChannel::new(ctx, settings(params())).expect("builds")
+    });
     channel.process(&complex_noise(0x3344, 0.02, half), &mut out);
     assert!(
         out.events.is_empty(),

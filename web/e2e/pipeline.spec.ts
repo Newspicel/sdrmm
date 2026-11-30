@@ -2,6 +2,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { paramsWith } from "../src/components/channelSettings";
 import type { WorkletReport } from "../src/lib/audio/worklet";
 import { decodeAudio } from "../src/lib/frame";
+import { WORKSPACE_SNAPSHOT_VERSION } from "../src/lib/limits";
 import type { ChannelSettings, StateSnapshot, WorkspaceSnapshot } from "../src/lib/types";
 import { nodeUrl } from "./canvas";
 
@@ -170,7 +171,7 @@ for (const { fallback, delayOutput, wideband } of [
     }
     await instrumentPlayback(page, delayOutput);
     const snapshot: WorkspaceSnapshot = {
-      version: 4,
+      version: WORKSPACE_SNAPSHOT_VERSION,
       graph: {
         nodes: [
           {

@@ -3,7 +3,7 @@ use crate::builtin::fixtures::{Fixture, Positive, reads};
 use sdrmm_wire::ChannelParams;
 
 pub(crate) fn ident_decoder() -> Positive {
-    reads(&[r#""type_id":"pocsag""#, r#""confirmed":true"#]).hearing(|| signal().heard())
+    reads(&[r#""type_id":"pocsag""#, r#""confirmed":true"#]).hearing(signal)
 }
 
 /// Pages a pager sends over and over, taken from the signal catalog so the identifier is tried

@@ -18,6 +18,8 @@ const HEADER_PARITY: usize = 8;
 const FIXED_HEADER: usize = 14;
 pub const PROGRAMS: usize = 8;
 const MAX_PACKETS: usize = 64;
+/// Packets one frame can complete across all its programs.
+const FRAME_PACKETS: usize = PROGRAMS * MAX_PACKETS;
 /// Packet sequence numbers count modulo 64.
 const SEQUENCES: u8 = 64;
 pub const MAX_PACKET: usize = 1024;
@@ -97,7 +99,7 @@ impl Frame {
             halves: (0..PROGRAMS)
                 .map(|_| Vec::with_capacity(MAX_PACKET))
                 .collect(),
-            packets: (0..MAX_PACKETS)
+            packets: (0..FRAME_PACKETS)
                 .map(|_| (0, Vec::with_capacity(MAX_PACKET)))
                 .collect(),
             ready: 0,
@@ -360,15 +362,15 @@ impl Frame {
             self.count_lost(program);
             return;
         }
-        self.packets_ok = self.packets_ok.saturating_add(1);
-        if self.ready == MAX_PACKETS {
+        let Some((slot_program, slot)) = self.packets.get_mut(self.ready) else {
+            self.count_lost(program);
             return;
-        }
-        let (slot_program, slot) = &mut self.packets[self.ready];
+        };
         *slot_program = program;
         slot.clear();
         slot.extend_from_slice(&self.halves[program]);
         self.ready += 1;
+        self.packets_ok = self.packets_ok.saturating_add(1);
     }
 
     /// Feeds program service data through its HDLC framing; each whole frame whose FCS holds

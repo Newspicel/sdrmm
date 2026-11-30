@@ -8,7 +8,6 @@ use sdrmm_wire::ChannelParams;
 use super::super::CHANNEL_RATE;
 use super::super::modulate::modulate;
 use super::super::sensitivity::{Found, Sent, es_n0_sigma, matches, traffic};
-use super::super::tests::Gaussian;
 use super::{USABLE_FRACTION, WidebandDecoder};
 use crate::IridiumChannel;
 use sdrmm_decoder::ChannelCtx;
@@ -72,10 +71,7 @@ fn scene(
         placed.push(Placed { sent, offset_hz });
     }
     let sigma = es_n0_sigma(ES_N0_DB, power) * (rate / CHANNEL_RATE).sqrt() as f32;
-    let mut noise = Gaussian(31);
-    for sample in &mut iq {
-        *sample += noise.sample(sigma);
-    }
+    sdrmm_decoder_test_support::add_awgn(&mut iq, sigma, 31);
     (placed, iq)
 }
 
@@ -123,8 +119,7 @@ fn decodes_bursts_across_the_span() {
 
 #[test]
 fn noise_alone_decodes_nothing() {
-    let mut noise = Gaussian(77);
-    let iq: Vec<Complex<f32>> = (0..(RATE as usize)).map(|_| noise.sample(0.3)).collect();
+    let iq = sdrmm_decoder_test_support::awgn(RATE as usize, 0.3, 77);
     assert!(decode(RATE, &iq).is_empty());
 }
 
@@ -188,8 +183,7 @@ fn wideband_throughput() {
         .iter()
         .filter(|p| found.iter().any(|(f, _)| matches(&p.sent, f)))
         .count();
-    let mut noise = Gaussian(3);
-    let quiet: Vec<Complex<f32>> = (0..rate as usize).map(|_| noise.sample(0.3)).collect();
+    let quiet = sdrmm_decoder_test_support::awgn(rate as usize, 0.3, 3);
     let started = std::time::Instant::now();
     let silent = decode(rate, &quiet).len();
     let idle = started.elapsed().as_secs_f64();

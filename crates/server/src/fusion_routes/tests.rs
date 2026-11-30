@@ -460,3 +460,69 @@ fn the_table_names_triangulations_and_their_guides() {
     );
     assert!(table.guided_by("nobody").is_empty());
 }
+
+fn lines(id: &str) -> PatchNode {
+    PatchNode {
+        body: NodeBody::Triangulation(sdrmm_wire::TriangulationNode {
+            settings: sdrmm_wire::TriangulationParams {
+                method: FixMethod::Lines,
+                ..sdrmm_wire::TriangulationParams::default()
+            },
+        }),
+        ..node(id, "triangulation")
+    }
+}
+
+#[test]
+fn a_triangulation_crossing_lines_takes_no_grid_route() {
+    let mut wired = graph();
+    wired.nodes.push(lines("lines"));
+    wired
+        .edges
+        .push(edge(("df", "events"), ("lines", "events")));
+    wired
+        .edges
+        .push(edge(("gps", "position"), ("lines", "position")));
+    let table = Table::of(&Resolved::of(wired, &Default::default()));
+    assert!(table.is_triangulation("tri"));
+    assert!(!table.is_triangulation("lines"));
+    assert_eq!(
+        table.guided_by("gps"),
+        [Guided::Triangulation("tri".to_owned())]
+    );
+}
+
+#[test]
+fn a_bearing_that_is_not_a_df_bearing_is_laid_from_where_it_was_seen() {
+    let ray = BearingRay {
+        from: HOME,
+        true_deg: 42.0,
+        sigma_deg: None,
+        confidence: 0.8,
+    };
+    let record = DecodedRecord {
+        event: DecoderEvent::of(&sdrmm_wire::BearingFix::default()),
+        view: Some(sdrmm_wire::present::Presentation {
+            entity: Some("FFM".to_owned()),
+            bearing: Some(ray),
+            ..sdrmm_wire::present::Presentation::of(String::new())
+        }),
+        ..record("vor", &bearing("roof", HOME, 0.0))
+    };
+    let laid = bearing_of(&record).expect("a bearing");
+    assert_eq!(laid.bearing_deg, 42.0);
+    assert_eq!((laid.lat, laid.lon), (Some(HOME.lat), Some(HOME.lon)));
+    assert_eq!(laid.station_id.as_deref(), Some("FFM"));
+    assert_eq!(laid.node, "vor");
+    assert_eq!(laid.sigma_deg, UNSTATED_SIGMA_DEG);
+    assert!((laid.confidence - 0.8).abs() < f32::EPSILON);
+}
+
+#[test]
+fn an_event_without_a_bearing_is_not_laid() {
+    let record = DecodedRecord {
+        event: DecoderEvent::of(&sdrmm_wire::BearingFix::default()),
+        ..record("vor", &bearing("roof", HOME, 0.0))
+    };
+    assert!(bearing_of(&record).is_none());
+}

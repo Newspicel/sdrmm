@@ -5,14 +5,21 @@ import { FUSION_KEY, WORKSPACES_KEY } from "./api";
 import { useArrayStore } from "./arrays";
 import { useFusionStore } from "./fusion";
 import { ListenerRegistry } from "./listeners";
-import { forgetNodes, resetNodeState } from "./nodeState";
+import { liveStores } from "./liveStore";
+import { forgetNodes } from "./nodeState";
 import { usePositionStore } from "./position";
 import { useProcessorStore } from "./processors";
 import { useRefusalStore } from "./refusals";
 import { surfaceHub } from "./surface";
 import { useSurveyStore } from "./survey";
 import type { ClientCommand } from "./types";
-import { goneNodes, retryNodeState, switchedWorkspace } from "./useNodeStateSync";
+import {
+  goneNodes,
+  leftNodes,
+  NOTHING_DRAWN,
+  retryNodeState,
+  switchedWorkspace,
+} from "./useNodeStateSync";
 
 function fill(node: string): void {
   useProcessorStore.getState().observe({
@@ -46,7 +53,13 @@ const STORES = [
   () => useRefusalStore.getState().byNode,
 ];
 
-afterEach(() => resetNodeState());
+afterEach(() => {
+  for (const { store } of liveStores()) {
+    store.getState().reset();
+  }
+  useRefusalStore.getState().reset();
+  usePositionStore.getState().clear();
+});
 
 describe("nodeState", () => {
   it("forgetNodes clears every store for the removed ids and leaves others", () => {
@@ -59,23 +72,12 @@ describe("nodeState", () => {
     }
   });
 
-  it("forgetNodes drops the fix of a removed position node but a reset keeps fixes", () => {
+  it("forgetNodes drops the fix of a removed position node", () => {
     fixAt("gone");
     fixAt("kept");
     forgetNodes(["gone"]);
     expect(usePositionStore.getState().sources.gone).toBeUndefined();
     expect(usePositionStore.getState().sources.kept?.fix?.latitude).toBe(52);
-    resetNodeState();
-    expect(usePositionStore.getState().sources.kept).toBeDefined();
-    usePositionStore.getState().clear();
-  });
-
-  it("resetNodeState empties every store", () => {
-    fill("a");
-    resetNodeState();
-    for (const byNode of STORES) {
-      expect(byNode()).toEqual({});
-    }
   });
 });
 
@@ -125,6 +127,16 @@ describe("node state sync", () => {
     stop();
     surfaceHub.detach();
     expect(sent.filter((command) => command.type === "SubscribeSurface")).toHaveLength(2);
+  });
+
+  it("removes no node while a switch loads the next workspace", () => {
+    const kept = { id: "kept", position: { x: 0, y: 0 }, kind: "scope" } as const;
+    const shown = leftNodes(NOTHING_DRAWN, 3, [kept]).drawn;
+    const loading = leftNodes(shown, null, []);
+    expect(loading.gone).toEqual([]);
+    const switched = leftNodes(loading.drawn, 4, []);
+    expect(switched.gone).toEqual([]);
+    expect(leftNodes(shown, 3, []).gone).toEqual(["kept"]);
   });
 
   it("names the nodes that left the graph", () => {

@@ -22,12 +22,16 @@ impl LineFit {
         self.sw
     }
 
-    /// The intercept and slope. Samples too close to one abscissa, by `degenerate`, give the
-    /// weighted mean and a flat line.
+    /// The intercept and slope. Samples whose weighted variance in x is at most `degenerate`
+    /// give the weighted mean and a flat line, whatever the scale of the weights; no weight at
+    /// all gives a zero line.
     #[must_use]
     pub fn line(&self, degenerate: f64) -> (f64, f64) {
+        if self.sw <= 0.0 {
+            return (0.0, 0.0);
+        }
         let det = self.sw * self.sxx - self.sx * self.sx;
-        if det.abs() <= degenerate {
+        if det.abs() <= degenerate * self.sw * self.sw {
             return (self.sy / self.sw, 0.0);
         }
         (
@@ -53,5 +57,16 @@ mod tests {
         stacked.push(1.0, 2.0, 1.0);
         stacked.push(1.0, 4.0, 1.0);
         assert_eq!(stacked.line(1e-12), (3.0, 0.0));
+    }
+
+    #[test]
+    fn faint_weights_fit_the_same_line() {
+        let mut faint = LineFit::default();
+        for x in [-21.0, -7.0, 7.0, 21.0] {
+            faint.push(x, 0.25 + 0.01 * x, 1e-10);
+        }
+        let (intercept, slope) = faint.line(1e-12);
+        assert!((intercept - 0.25).abs() < 1e-9 && (slope - 0.01).abs() < 1e-9);
+        assert_eq!(LineFit::default().line(1e-12), (0.0, 0.0));
     }
 }

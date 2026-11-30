@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { WORKSPACE_SNAPSHOT_VERSION } from "../src/lib/limits";
 import type { DeviceRef, WorkspaceSnapshot } from "../src/lib/types";
 import {
   deleteWire,
@@ -32,7 +33,7 @@ function fixed(id: string, lat: number, lon: number, x: number, y: number) {
 
 function radarBench(): WorkspaceSnapshot {
   return {
-    version: 4,
+    version: WORKSPACE_SNAPSHOT_VERSION,
     graph: {
       nodes: [
         node(

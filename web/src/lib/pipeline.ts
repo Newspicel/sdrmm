@@ -1,18 +1,15 @@
-import { create } from "zustand";
+import { defineLiveStore } from "./liveStore";
 import type { ServerEvent } from "./types";
 
 type Health = Extract<ServerEvent, { type: "PipelineHealth" }>["data"];
-export const usePipelineHealth = create<{
-  health: Health | null;
-  observe: (event: ServerEvent) => void;
-  reset: () => void;
-}>((set) => ({
-  health: null,
-  observe: (event) => {
+export const usePipelineHealth = defineLiveStore<{ health: Health | null }>({
+  name: "pipeline",
+  lifetime: "connection",
+  initial: () => ({ health: null }),
+  observe: (event, set) => {
     if (event.type === "PipelineHealth") set({ health: event.data });
   },
-  reset: () => set({ health: null }),
-}));
+});
 
 type Queue = Health["queues"][number];
 
@@ -90,4 +87,17 @@ export function linkTrouble(health: Health | null): LinkTrouble | null {
       `${websocket.dropped} frames dropped`,
     ].join("\n"),
   };
+}
+
+/** Every engine thread that panicked, one per line, or null while none has. */
+export function threadFaults(health: Health | null): string | null {
+  const threads = health?.threads ?? [];
+  if (threads.length === 0) return null;
+  return threads
+    .map((fault) => {
+      const where = fault.node == null ? fault.thread : `${fault.thread} (${fault.node})`;
+      const times = fault.panics > 1 ? `, ${fault.panics} times` : "";
+      return `${where}${times}: ${fault.error}`;
+    })
+    .join("\n");
 }

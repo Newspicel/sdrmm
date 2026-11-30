@@ -133,7 +133,7 @@ fn decodes_the_identity_of_a_modulated_dummy_bearer() {
         ..sig::Station::default()
     };
     let iq = sig::dummy_bearer(&station, 9);
-    let mut chan = channel(DectParams::default());
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(channel(DectParams::default()));
     let decoded = frames(&run_events(&mut chan, &iq));
     let identity = decoded
         .iter()
@@ -142,7 +142,26 @@ fn decodes_the_identity_of_a_modulated_dummy_bearer() {
     assert_eq!(identity.rfpi, "01234D5E6D");
     assert_eq!(identity.emc, Some(0x1234));
     assert!(decoded.iter().all(|frame| frame.side == DectSide::Rfp));
-    assert_eq!(chan.rejected(), 0);
+    assert_eq!(chan.losses().rejected(), 0);
+}
+
+#[test]
+fn decodes_bursts_led_by_a_prolonged_preamble() {
+    let frame_len = super::burst::FRAME_SAMPLES as usize;
+    let lead = 2 * sig::SLOT_SAMPLES as usize;
+    let burst = sig::modulate_prolonged(true, sig::nt(CLASS_A_RFPI));
+    let mut iq = vec![Complex::default(); 9 * frame_len];
+    for at in (0..9).map(|index| index * frame_len + lead) {
+        iq[at..at + burst.len()].copy_from_slice(&burst);
+    }
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(channel(DectParams::default()));
+    let decoded = frames(&run_events(&mut chan, &iq));
+    let identity = decoded
+        .iter()
+        .find_map(|frame| frame.identity.clone())
+        .expect("a prolonged Nt burst should carry the RFPI");
+    assert_eq!(identity.rfpi, "01234D5E6D");
+    assert_eq!(chan.losses().rejected(), 0);
 }
 
 #[test]
@@ -285,7 +304,7 @@ fn a_corrupt_a_field_is_counted_and_never_reported_as_identity() {
     };
     let broken = sig::nt(CLASS_A_RFPI) ^ 0x0000_0000_00FF_0000;
     let iq = sig::with_burst(&station, 12, 7, true, broken);
-    let mut chan = channel(DectParams::default());
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(channel(DectParams::default()));
     let decoded = frames(&run_events(&mut chan, &iq));
     assert!(decoded.iter().all(|frame| {
         frame
@@ -294,7 +313,7 @@ fn a_corrupt_a_field_is_counted_and_never_reported_as_identity() {
             .is_none_or(|id| id.rfpi == "01234D5E6D")
     }));
     assert!(
-        chan.rejected() > 0,
+        chan.losses().rejected() > 0,
         "the damaged burst should be counted, not dropped silently"
     );
 }
@@ -307,20 +326,20 @@ fn only_corrupt_a_fields_are_counted_with_nothing_reported() {
     for start in (0..iq.len()).step_by(frame) {
         iq[start..start + broken.len()].copy_from_slice(&broken);
     }
-    let mut chan = channel(DectParams::default());
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(channel(DectParams::default()));
     let decoded = frames(&run_events(&mut chan, &iq));
     assert!(decoded.is_empty(), "{decoded:?}");
-    assert!(chan.rejected() > 0);
+    assert!(chan.losses().rejected() > 0);
 }
 
 #[test]
 fn noise_alone_rejects_nothing() {
     for (seed, amplitude) in [(0xDEC7, 0.01), (0xDEC8, 0.3), (0xDEC9, 3.0)] {
-        let mut chan = channel(DectParams::default());
+        let mut chan = sdrmm_decoder_test_support::Tallied::new(channel(DectParams::default()));
         let noise =
             sdrmm_decoder_test_support::complex_noise(seed, amplitude, 3 * INPUT_RATE_HZ as usize);
         assert!(frames(&run_events(&mut chan, &noise)).is_empty());
-        assert_eq!(chan.rejected(), 0, "{amplitude}");
+        assert_eq!(chan.losses().rejected(), 0, "{amplitude}");
     }
 }
 
@@ -419,9 +438,9 @@ fn known_station_under_noise(amplitude: f32) -> (usize, u32) {
     };
     let mut iq = sig::dummy_bearer(&station, 100);
     sdrmm_modem::synth::add_noise(&mut iq, 0x5EED, amplitude);
-    let mut chan = channel(DectParams::default());
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(channel(DectParams::default()));
     let heard = frames(&run_events(&mut chan, &iq)).len();
-    (heard, chan.rejected())
+    (heard, chan.losses().rejected())
 }
 
 #[test]

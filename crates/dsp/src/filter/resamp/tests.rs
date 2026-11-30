@@ -5,18 +5,21 @@ use crate::{
     testutil::{complex_tone, rms_c, tone_peak_and_snr},
 };
 
-#[test]
-fn ragged_resampling_matches_double_precision_convolution() {
-    let input: Vec<_> = (0..16_381)
+fn signal(len: usize) -> Vec<Complex<f32>> {
+    (0..len)
         .map(|index| {
             Complex::new(
                 ((index * 37) % 251) as f32 / 251.0 - 0.5,
                 ((index * 71) % 257) as f32 / 257.0 - 0.5,
             )
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn ragged_resampling_matches_double_precision_convolution() {
+    let input = signal(16_381);
     for ratio in [
-        0.2,
         0.75,
         0.768,
         0.96,
@@ -51,6 +54,50 @@ fn ragged_resampling_matches_double_precision_convolution() {
             let actual = widen(*actual);
             assert!(
                 (actual - expected).norm() < 1e-6,
+                "ratio={ratio} sample={index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_integer_decimator_folds_its_whole_symmetric_prototype() {
+    let input = signal(16_381);
+    for ratio in [0.2, 0.5] {
+        let mut resampler = FracResampler::new(ratio);
+        assert!(
+            resampler.decimator.as_ref().is_some_and(StreamFir::folded),
+            "ratio={ratio}"
+        );
+        let prototype = Prototype::Blackman;
+        let taps = prototype.lowpass(
+            taps_per_phase(ratio, prototype) + 1,
+            WHOLE_BAND_CUTOFF * ratio,
+        );
+        let factor = ratio.recip().round() as usize;
+        let mut history = vec![Complex::new(0.0, 0.0); taps.len() - 1];
+        history.extend_from_slice(&input);
+        let expected: Vec<Complex<f64>> = history
+            .windows(taps.len())
+            .step_by(factor)
+            .map(|window| {
+                window
+                    .iter()
+                    .zip(taps.iter().rev())
+                    .map(|(&sample, &tap)| widen(sample) * f64::from(tap))
+                    .sum()
+            })
+            .collect();
+        let mut actual = Vec::new();
+        let mut block = Vec::new();
+        for input in input.chunks(997) {
+            resampler.process(input, &mut block);
+            actual.extend_from_slice(&block);
+        }
+        assert_eq!(actual.len(), expected.len(), "ratio={ratio}");
+        for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+            assert!(
+                (widen(*actual) - expected).norm() < 2e-6,
                 "ratio={ratio} sample={index}"
             );
         }

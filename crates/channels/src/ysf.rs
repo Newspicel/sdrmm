@@ -22,7 +22,7 @@ use sdrmm_codec::voice::chip::ChipRate;
 use sdrmm_codec::voice::{FullRateFrame, HALF_RATE_SOFT_BITS, MbeDecoder, half_soft_frame};
 use sdrmm_decoder::voice::{Speaker, open_chip};
 use sdrmm_decoder::{
-    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_input_rate,
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, Tally, check_input_rate,
 };
 use sdrmm_modem::cpm::c4fm::{DibitWindow, c4fm_demod, c4fm_params};
 
@@ -164,14 +164,13 @@ impl NativeChannel for YsfChannel {
 }
 
 impl Channel for YsfChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         params(&settings)?;
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.demod.reset();
-        self.decoder.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -182,12 +181,9 @@ impl Channel for YsfChannel {
         for &symbol in &self.symbols {
             self.decoder.push(symbol, out);
         }
+        out.book(&mut self.decoder.lost);
         self.decoder.half_vocoder.drain(&mut Speaker(out));
         self.decoder.full_vocoder.drain(&mut Speaker(out));
-    }
-
-    fn rejected(&self) -> u32 {
-        self.decoder.rejected()
     }
 }
 
@@ -206,7 +202,7 @@ struct Decoder {
     voice: Vec<i8>,
     half_vocoder: MbeDecoder,
     full_vocoder: MbeDecoder,
-    rejected: u32,
+    lost: Tally,
 }
 
 impl Decoder {
@@ -226,27 +222,12 @@ impl Decoder {
             voice: Vec::with_capacity(PAYLOAD_SYMBOLS * 2),
             half_vocoder: MbeDecoder::half_rate(),
             full_vocoder: MbeDecoder::full_rate(),
-            rejected: 0,
+            lost: Tally::default(),
         }
     }
 
-    fn rejected(&self) -> u32 {
-        self.rejected
-    }
-
     fn reject(&mut self) {
-        self.rejected = self.rejected.saturating_add(1);
-    }
-
-    fn reset(&mut self) {
-        self.window.reset();
-        self.countdown = 0;
-        self.hunting = true;
-        self.last_kind = None;
-        self.callsigns = Callsigns::default();
-        self.reported_callsigns = Callsigns::default();
-        self.half_vocoder.reset();
-        self.full_vocoder.reset();
+        self.lost.reject(1);
     }
 
     fn push(&mut self, symbol: f32, out: &mut ChannelOutputs) {
@@ -260,7 +241,7 @@ impl Decoder {
                         self.callsigns = Callsigns::default();
                     }
                     self.signalling(&info);
-                    self.voice(info.data_mode, info.frame.kind, out);
+                    self.voice(&info, out);
                     if info.frame.kind != DvFrameKind::Voice
                         || self.last_kind != Some(DvFrameKind::Voice)
                         || self.callsigns != self.reported_callsigns
@@ -268,6 +249,10 @@ impl Decoder {
                         self.callsigns.apply(&mut info.frame);
                         out.events.push(DecoderEvent::of(&info.frame.clone()));
                         self.reported_callsigns = self.callsigns.clone();
+                    }
+                    if info.frame.kind == DvFrameKind::Terminator {
+                        self.callsigns = Callsigns::default();
+                        self.reported_callsigns = Callsigns::default();
                     }
                     self.last_kind = Some(info.frame.kind);
                 }
@@ -310,6 +295,7 @@ impl Decoder {
             frame,
             callsign_type: fich[0] >> 4 & 0x03,
             frame_number: fich[1] >> 3 & 0x07,
+            frame_total: fich[1] & 0x07,
             data_mode,
         })
     }
@@ -331,6 +317,16 @@ impl Decoder {
                 (0 | 1, 0) => {
                     if let Some(data) = self.large_data_unit(0) {
                         self.callsigns.learn_pair(&data);
+                    }
+                    if info.data_mode == 1
+                        && let Some(data) = self.large_data_unit(1)
+                    {
+                        self.callsigns.learn_path(&data);
+                    }
+                }
+                (0, 1) => {
+                    if let Some(data) = self.large_data_unit(0) {
+                        self.callsigns.learn_path(&data);
                     }
                 }
                 (2, 0) => {
@@ -403,10 +399,11 @@ impl Decoder {
         Some(std::array::from_fn(|i| encoded[i] ^ WHITENING[i]))
     }
 
-    fn voice(&mut self, data_mode: u8, kind: DvFrameKind, out: &mut ChannelOutputs) {
+    fn voice(&mut self, info: &FrameInfo, out: &mut ChannelOutputs) {
+        let kind = info.frame.kind;
         self.window
             .vocoder_soft_bits(0, PAYLOAD_SYMBOLS, &mut self.voice);
-        match data_mode {
+        match info.data_mode {
             0 => {
                 if kind != DvFrameKind::Voice {
                     return;
@@ -439,11 +436,10 @@ impl Decoder {
                 }
             }
             3 => {
-                let (first, count) = match kind {
-                    DvFrameKind::Header => (216, 2),
-                    DvFrameKind::Voice => (0, 5),
-                    _ => return,
-                };
+                if kind != DvFrameKind::Voice {
+                    return;
+                }
+                let (first, count) = voice_fr_frames(info);
                 for frame_index in 0..count {
                     let start = (first + frame_index * 72) * 2;
                     self.voice_fr(start, out);
@@ -465,7 +461,18 @@ struct FrameInfo {
     frame: DvFrame,
     callsign_type: u8,
     frame_number: u8,
+    frame_total: u8,
     data_mode: u8,
+}
+
+/// Where a Voice FR communication frame's IMBE frames start and how many it holds: the first
+/// after the header carries CSD3 in its first three blocks, every other one five frames.
+fn voice_fr_frames(info: &FrameInfo) -> (usize, usize) {
+    if info.frame_number == 0 && info.frame_total == 1 {
+        (216, 2)
+    } else {
+        (0, 5)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -796,11 +803,80 @@ mod tests {
         let voice = full_rate_frames(17);
         let fich = tx::Fich {
             data_mode: 3,
+            frame_total: 1,
             ..tx::Fich::default()
         };
         let iq = tx::transmission_with_voice(&fich, tx::Voice::FullRate(&voice), INPUT_RATE_HZ);
         let (_, audio) = decode_with_audio(&mut channel(), &iq);
         assert_tone_audio(&audio, 17);
+    }
+
+    #[test]
+    fn a_voice_fr_header_plays_nothing() {
+        let voice = full_rate_frames(30);
+        let fich = tx::Fich {
+            data_mode: 3,
+            ..tx::Fich::default()
+        };
+        let iq = tx::transmission_with_voice(&fich, tx::Voice::FullRate(&voice), INPUT_RATE_HZ);
+        let (_, audio) = decode_with_audio(&mut channel(), &iq);
+        assert_tone_audio(&audio, 30);
+    }
+
+    #[test]
+    fn a_headerless_transmission_takes_no_callsigns_from_the_last() {
+        let call = tx::Call::default();
+        let mut iq = tx::transmission_with_callsigns(&tx::Fich::default(), &call, INPUT_RATE_HZ);
+        let headerless = tx::Fich {
+            frame_type: 1,
+            ..tx::Fich::default()
+        };
+        iq.extend(tx::transmission(&headerless, INPUT_RATE_HZ));
+        let frames = decode(&mut channel(), &iq);
+
+        let end = frames
+            .iter()
+            .position(|frame| frame.kind == DvFrameKind::Terminator)
+            .expect("a terminator");
+        assert!(
+            frames[..end]
+                .iter()
+                .any(|frame| frame.source_call.is_some())
+        );
+        let next = &frames[end + 1..];
+        assert!(
+            next.iter().any(|frame| frame.kind == DvFrameKind::Voice),
+            "{frames:?}"
+        );
+        assert!(
+            next.iter().all(|frame| {
+                frame.source_call.is_none()
+                    && frame.destination_call.is_none()
+                    && frame.via.is_none()
+            }),
+            "{frames:?}"
+        );
+    }
+
+    #[test]
+    fn recovers_vd1_and_data_fr_paths_after_a_missed_header() {
+        let call = tx::Call::default();
+        for data_mode in [0, 1] {
+            let fich = tx::Fich {
+                data_mode,
+                ..tx::Fich::default()
+            };
+            let iq = tx::late_entry_transmission(&fich, &call, INPUT_RATE_HZ);
+            let frames = decode(&mut channel(), &iq);
+
+            let routed = frames
+                .iter()
+                .find(|frame| frame.via.is_some())
+                .unwrap_or_else(|| panic!("mode {data_mode}: no path in {frames:?}"));
+            assert_eq!(routed.kind, DvFrameKind::Voice);
+            assert_eq!(routed.via.as_deref(), Some("DB0XYZ → DB0ABC"));
+            assert_eq!(routed.source_call.as_deref(), Some(call.source.as_str()));
+        }
     }
 
     const VFR_INFO: [u16; 8] = [0x0AB, 0x123, 0x456, 0x789, 0x2AB, 0x155, 0x3C0, 0x55];

@@ -22,7 +22,7 @@ use sdrmm_wire::{ChannelDescriptor, ChannelSettings, DecoderEvent, DecoderFamily
 use sync::{Acquisition, LineClock, SyncDetector};
 
 use sdrmm_decoder::{
-    Channel, ChannelCtx, ChannelError, ChannelOutputs, DecodedImage, NativeChannel,
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, DecodedImage, NativeChannel, VideoPicture,
     check_input_rate,
 };
 
@@ -80,7 +80,6 @@ pub struct AptChannel {
     rate: f64,
     line: f64,
     keep_partial: bool,
-    abandoned: bool,
     seq: u32,
 }
 
@@ -136,9 +135,7 @@ impl AptChannel {
         self.picture
             .store_line(&self.track, self.clock.start, self.clock.len, synced);
         self.clock.next_line();
-        if self.picture.progress_due() {
-            out.video.push(self.picture.snapshot(self.picture.lines));
-        }
+        self.picture.redraw(out);
         if self.picture.full() {
             self.finish(Ending::Capped, out);
             self.picture.begin(self.clock.start);
@@ -170,7 +167,7 @@ impl AptChannel {
         }
         self.seq = self.seq.wrapping_add(1);
         let duration_ms = (lines as f64 * self.clock.len / self.rate * 1_000.0) as u32;
-        let picture = self.picture.snapshot(lines);
+        let picture = VideoPicture::drawn(|picture| self.picture.draw(lines, picture));
         out.events.push(DecoderEvent::of(&AptImage {
             seq: self.seq,
             lines: picture.height,
@@ -179,22 +176,13 @@ impl AptChannel {
             channel_a: self.picture.channel_a,
             channel_b: self.picture.channel_b,
         }));
-        out.video.push(picture.clone());
-        out.images.push(DecodedImage {
+        out.publish(DecodedImage {
             source: SOURCE.into(),
             mode: self.picture.mode(),
             complete,
             lines: picture.height,
             picture,
         });
-    }
-
-    fn flush_abandoned(&mut self, out: &mut ChannelOutputs) {
-        if !self.abandoned {
-            return;
-        }
-        self.abandoned = false;
-        self.emit(Ending::Aborted, out);
     }
 }
 
@@ -217,29 +205,29 @@ impl NativeChannel for AptChannel {
             rate,
             line,
             keep_partial: p.keep_partial,
-            abandoned: false,
             seq: 0,
         })
     }
 }
 
 impl Channel for AptChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         self.keep_partial = params(&settings)?.keep_partial;
         Ok(())
     }
 
-    fn retuned(&mut self) {
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
         if self.picture.active {
             self.picture.active = false;
-            self.abandoned = true;
+            self.emit(Ending::Aborted, out);
         }
-        self.envelope.reset();
-        self.acquisition.restart(self.track.head());
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
-        self.flush_abandoned(out);
         for chunk in iq.chunks(CHUNK) {
             self.envelope.process(chunk, &mut self.track);
             self.advance(out);
@@ -249,6 +237,7 @@ impl Channel for AptChannel {
 
 pub(crate) fn apt_decoder() -> Native<AptParams> {
     let decoder = Native::new::<AptChannel>(|_| occupied_band())
+        .lossless("an analog picture carries no check")
         .filter(|_| Ok(channel_filter()))
         .home(137_100_000.0)
         .form(apt_form)

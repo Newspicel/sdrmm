@@ -9,7 +9,8 @@ pub(crate) fn apt_decoder() -> Positive {
         r#""channel_b":"ch4""#,
         r#""complete":true"#,
     ])
-    .hearing(|| signal().heard())
+    .pictures(1)
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

@@ -2,7 +2,6 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Pause, Play, RotateCcw, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { nodeAction, STATE_KEY } from "../lib/api";
-import { toastError } from "../lib/toasts";
 import type { DeviceSet, PlaybackAction, PlaybackStatus } from "../lib/types";
 import { useDevicePatch } from "../lib/useDevicePatch";
 import { Button } from "./BaseControls";
@@ -12,7 +11,9 @@ import {
   formatClock,
   isLooping,
   LOOP_SETTING,
+  type PlaybackAnchor,
   playbackPositionAt,
+  reanchor,
   samplesToSeconds,
 } from "./playback";
 import { Slider } from "./Slider";
@@ -38,7 +39,6 @@ export function PlaybackTransport({
         action: "playback",
         with: position === undefined ? { action } : { action, position_samples: position },
       }),
-    onError: (error: Error) => toastError(error),
     onSettled: () => void queryClient.invalidateQueries({ queryKey: STATE_KEY }),
   });
 
@@ -106,28 +106,28 @@ export function PlaybackTransport({
   );
 }
 
+/** The clock ticks while paused too, so a resume anchors at most one tick late. */
 function useLivePosition(status: PlaybackStatus, sampleRate: number, looping: boolean): number {
-  const [anchor, setAnchor] = useState(() => ({
-    position: status.position_samples,
+  const { position_samples: position, paused } = status;
+  const [anchor, setAnchor] = useState<PlaybackAnchor>(() => ({
+    position,
+    paused,
     at: Date.now(),
   }));
   const [now, setNow] = useState(() => Date.now());
-
-  if (anchor.position !== status.position_samples) {
-    setAnchor({ position: status.position_samples, at: now });
+  const current = reanchor(anchor, position, paused, now);
+  if (current !== anchor) {
+    setAnchor(current);
   }
 
   useEffect(() => {
-    if (status.paused) {
-      return;
-    }
     const timer = setInterval(() => setNow(Date.now()), TICK_MS);
     return () => clearInterval(timer);
-  }, [status.paused]);
+  }, []);
 
   return playbackPositionAt(
-    { ...status, position_samples: anchor.position },
-    now - anchor.at,
+    { ...status, position_samples: current.position },
+    now - current.at,
     sampleRate,
     looping,
   );

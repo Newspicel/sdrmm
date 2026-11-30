@@ -23,7 +23,7 @@ A wire joins an output to an input of the same type; the server rejects mismatch
 | Port | Carries | Typical target |
 |---|---|---|
 | `iq` | Raw radio samples | Channel, Scope, Recorder |
-| `baseband` | Filtered channel IQ | Baseband recorder, Network IQ, Transmitter |
+| `baseband` | Filtered channel IQ | Recorder, Network IQ, Transmitter |
 | `audio` | Sound | Speaker, Audio recorder, Encoder |
 | `events` | Decoded frames & call clips | Readout, Decoder log, Map, Event output |
 | `video` | Video & still images | Video |

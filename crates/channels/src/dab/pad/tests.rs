@@ -173,7 +173,7 @@ fn malformed_pad_lengths_and_mot_crc_are_rejected() {
     group[9] ^= 1;
     assert_eq!(
         mot::Mot::default().push(&group),
-        Err("MOT data-group CRC failure")
+        Err("DAB data-group CRC failure")
     );
 }
 

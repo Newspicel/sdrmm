@@ -1,6 +1,8 @@
 use sdrmm_dsp::coding::bits::BitReader;
 use serde::Serialize;
 
+use super::fill_phrase;
+
 mod tables;
 use tables::{DOWNLINK_ELEMENTS, UPLINK_ELEMENTS};
 
@@ -516,18 +518,6 @@ fn read_args(tag: &str, b: &mut BitReader<'_>) -> Option<Vec<String>> {
     }
 }
 
-fn render(template: &str, args: &[String]) -> String {
-    let mut out = template.to_string();
-    for a in args {
-        let Some(start) = out.find('[') else { break };
-        let Some(end) = out[start..].find(']') else {
-            break;
-        };
-        out.replace_range(start..=(start + end), a);
-    }
-    out
-}
-
 pub fn decode(body: &[u8], downlink: bool) -> Option<CpdlcMessage> {
     let mut b = BitReader::new(body);
     let has_more = b.read(1)? == 1;
@@ -562,7 +552,7 @@ pub fn decode(body: &[u8], downlink: bool) -> Option<CpdlcMessage> {
     let text = if args.is_empty() {
         label.to_string()
     } else {
-        render(label, &args)
+        fill_phrase(label, &args)
     };
 
     let mut additional = Vec::new();
@@ -584,7 +574,7 @@ pub fn decode(body: &[u8], downlink: bool) -> Option<CpdlcMessage> {
                 text: if a.is_empty() {
                     label.to_string()
                 } else {
-                    render(label, &a)
+                    fill_phrase(label, &a)
                 },
                 args: a,
             });
@@ -830,6 +820,23 @@ mod composite_tests {
         assert_eq!(m.element, "dM11PositionAltitude");
         assert!(m.text.contains("AT OAKE"), "{}", m.text);
         assert!(m.text.contains("CLIMB TO"), "{}", m.text);
+    }
+
+    #[test]
+    fn a_bracket_inside_an_argument_is_not_a_placeholder() {
+        let mut b = Builder::new();
+        b.push(0, 1);
+        b.push(0, 1);
+        b.push(0, 1);
+        b.push(1, 6);
+        b.push(163, 8);
+        for c in b"[AB]" {
+            b.push(u32::from(*c), 7);
+        }
+        b.push(0, 1);
+        let m = decode(&b.0, false).expect("decode");
+        assert_eq!(m.element, "uM163ICAOfacilitydesignationTp4table");
+        assert_eq!(m.text, "[AB] label A");
     }
 
     #[test]

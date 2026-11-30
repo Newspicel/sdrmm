@@ -1,5 +1,5 @@
 use num_complex::Complex;
-use sdrmm_dsp::{FmDemod, MovingAverage, demod::sync::CrossingClock};
+use sdrmm_dsp::{FmDemod, MovingAverage, SyncDetector, demod::sync::CrossingClock};
 
 pub(crate) const RATE: f64 = 48_000.0;
 pub(super) const CHUNK: usize = 4_096;
@@ -106,10 +106,7 @@ impl Polarity {
 }
 
 pub(super) struct SyncMatcher {
-    pattern: u64,
-    mask: u64,
-    tolerance: u32,
-    register: u64,
+    detector: SyncDetector,
 }
 
 impl SyncMatcher {
@@ -117,16 +114,9 @@ impl SyncMatcher {
         let pattern = bits
             .iter()
             .fold(0u64, |acc, &bit| (acc << 1) | u64::from(bit == b'1'));
-        let mask = if bits.len() >= 64 {
-            u64::MAX
-        } else {
-            (1u64 << bits.len()) - 1
-        };
+        let width = u32::try_from(bits.len()).map_or(64, |len| len.min(64));
         Self {
-            pattern,
-            mask,
-            tolerance,
-            register: 0,
+            detector: SyncDetector::new(pattern, width, tolerance),
         }
     }
 
@@ -143,24 +133,21 @@ impl SyncMatcher {
     }
 
     pub(super) fn push(&mut self, bit: bool) -> Option<Polarity> {
-        self.register = (self.register << 1) | u64::from(bit);
-        let distance = ((self.register ^ self.pattern) & self.mask).count_ones();
-        let width = self.mask.count_ones();
-        if distance <= self.tolerance {
-            Some(Polarity::Normal)
-        } else if width - distance <= self.tolerance {
-            Some(Polarity::Inverted)
+        let inverted = self.detector.push_either(bit)?;
+        Some(if inverted {
+            Polarity::Inverted
         } else {
-            None
-        }
+            Polarity::Normal
+        })
     }
 
+    /// The newest `count` bits, at most the width of the pattern.
     pub(super) fn last_bits(&self, count: u32) -> u64 {
-        self.register & ((1u64 << count) - 1)
+        self.detector.register() & ((1u64 << count) - 1)
     }
 
     pub(super) fn clear(&mut self) {
-        self.register = 0;
+        self.detector.reset();
     }
 }
 

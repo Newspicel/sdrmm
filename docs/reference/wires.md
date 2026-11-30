@@ -279,18 +279,9 @@ Crosses bearings into a position
 
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
-| `events` | in | Events | Bearing | many. Bearings |
-| `position` | in | Position | A live fix and the heading it comes with | one. Vehicle to guide |
-| `events` | out | Events | Fix, Guidance | many |
-
-### Bearing fix
-
-Live fix from each station's newest bearing
-
-| Port | Way | Type | Carries | Wires |
-|---|---|---|---|---|
 | `events` | in | Events | Bearing, VOR | many. Bearings with a known origin |
-| `events` | out | Events | Bearing fix | many |
+| `position` | in | Position | A live fix and the heading it comes with | one. Vehicle to guide on the grid |
+| `events` | out | Events | Bearing fix, Fix, Guidance | many |
 
 ### Transcriber
 
@@ -343,7 +334,7 @@ Maps signal strength while you move
 
 ### Propagation map
 
-Where FT8, FT4 and WSPR signals came from
+Where spotted signals came from
 
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
@@ -384,11 +375,12 @@ ATV frames and decoded pictures
 
 ### Recorder
 
-Records a radio's full IQ, with an optional pre-roll
+Records a radio's or channels' IQ, with an optional pre-roll
 
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
-| `iq` | in | IQ | radio, synthetic, derived | one |
+| `iq` | in | IQ | radio, synthetic, derived | one. A radio's full IQ |
+| `baseband` | in | Baseband | channel, encoder | many. Channels, each to its own file |
 | `position` | in | Position | A live fix and the heading it comes with | one |
 | `control` | in | Control | run | many. Armed, it records only while a schedule or satellite says so |
 
@@ -399,15 +391,6 @@ Records audio to WAV
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
 | `audio` | in | Audio | channel, voice | many |
-| `control` | in | Control | run | many. Armed, it records only while a schedule or satellite says so |
-
-### Baseband recorder
-
-Records one channel's IQ
-
-| Port | Way | Type | Carries | Wires |
-|---|---|---|---|---|
-| `baseband` | in | Baseband | channel, encoder | many |
 | `control` | in | Control | run | many. Armed, it records only while a schedule or satellite says so |
 
 ### Network IQ

@@ -167,8 +167,7 @@ impl Pictures {
         let compression = headers.noaa().map(|noaa| noaa.compression);
         let drawable = headers.primary.file_type == header::IMAGE
             && matches!(compression, Some(NOAA_NONE | NOAA_RICE));
-        if drawable {
-            self.draw(&headers, name, data, file, picture, out);
+        if drawable && self.draw(&headers, name, data, file, picture, out) {
             return;
         }
         out.events.push(DecoderEvent::of(&BroadcastData {
@@ -181,6 +180,7 @@ impl Pictures {
         }));
     }
 
+    /// Draws the image file into its picture; false when it is not drawn, so it is handed on.
     fn draw(
         &mut self,
         headers: &Headers<'_>,
@@ -189,12 +189,12 @@ impl Pictures {
         file: &TransportFile<'_>,
         picture: GoesPicture,
         out: &mut ChannelOutputs,
-    ) {
+    ) -> bool {
         if !Product::parse(name).wanted(picture) {
-            return;
+            return false;
         }
         let Some(image) = headers.image().filter(|image| image.bits_per_pixel == 8) else {
-            return;
+            return false;
         };
         let columns = usize::from(image.columns);
         let segment = headers.segment();
@@ -218,20 +218,21 @@ impl Pictures {
             self.finish(victim, out);
         }
         let Some(index) = self.mosaic.place(&placed, name) else {
-            return;
+            return false;
         };
         if self.mosaic.canvas(index).complete() {
             self.finish(index, out);
-        } else {
-            out.video.push(picture_of(self.mosaic.canvas(index)));
+        } else if let Some(shown) = out.show() {
+            draw(self.mosaic.canvas(index), shown);
         }
+        true
     }
 
     fn finish(&mut self, index: usize, out: &mut ChannelOutputs) {
         let canvas = self.mosaic.canvas(index);
         self.seq = self.seq.wrapping_add(1);
         let product = Product::parse(&canvas.name);
-        let picture = picture_of(canvas);
+        let picture = VideoPicture::drawn(|picture| draw(canvas, picture));
         let complete = canvas.complete();
         out.events.push(DecoderEvent::of(&GoesHritImage {
             seq: self.seq,
@@ -252,8 +253,7 @@ impl Pictures {
             .chain(product.band.map(|band| format!("band {band}")))
             .collect::<Vec<_>>()
             .join(" ");
-        out.video.push(picture.clone());
-        out.images.push(DecodedImage {
+        out.publish(DecodedImage {
             source: SOURCE.into(),
             mode,
             complete,
@@ -271,8 +271,8 @@ impl Pictures {
     }
 }
 
-fn picture_of(canvas: &Canvas) -> VideoPicture {
-    VideoPicture::grey(canvas.width as u16, canvas.height as u16, &canvas.luma)
+fn draw(canvas: &Canvas, picture: &mut VideoPicture) {
+    picture.draw_grey(canvas.width as u16, canvas.height as u16, &canvas.luma);
 }
 
 pub struct GoesHritChannel {
@@ -280,7 +280,6 @@ pub struct GoesHritChannel {
     link: XritLink,
     pictures: Pictures,
     points: Vec<Complex<f32>>,
-    closing: bool,
 }
 
 impl GoesHritChannel {
@@ -312,37 +311,33 @@ impl NativeChannel for GoesHritChannel {
             link: link()?,
             pictures: Pictures::new(),
             points: Vec::with_capacity(CHUNK),
-            closing: false,
         })
     }
 }
 
 impl Channel for GoesHritChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         self.params = params(&settings)?;
         Ok(())
     }
 
-    fn retuned(&mut self) {
-        self.link.reset();
-        self.closing = true;
-    }
-
-    fn rejected(&self) -> u32 {
-        self.link.stats().lost()
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        self.pictures.close(out);
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
-        if self.closing {
-            self.closing = false;
-            self.pictures.close(out);
-        }
         let picture = self.params.picture;
+        let lost = self.link.stats().lost();
         for chunk in iq.chunks(CHUNK) {
             let pictures = &mut self.pictures;
             self.link
                 .process(chunk, &mut |file| pictures.take(&file, picture, out));
             self.tap_symbols(out);
         }
+        out.reject_growth(lost, self.link.stats().lost());
     }
 }

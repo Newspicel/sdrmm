@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use crate::dvbt::DvbtParams;
 use num_complex::Complex;
 use sdrmm_decoder::broadcast::{
-    BroadcastService, BroadcastServiceKind, BroadcastStatus, publish_status,
+    BroadcastService, BroadcastServiceKind, BroadcastStatus, LossLedger, publish_status,
 };
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, ClickProfile, DecoderFamily, EventContract};
 
@@ -67,9 +67,21 @@ pub struct DvbtChannel {
     report_samples: usize,
     tap_samples: usize,
     was_locked: bool,
+    ledger: LossLedger,
 }
 
 impl DvbtChannel {
+    /// Starts receiving afresh under settings that change what is on the air.
+    fn restart(&mut self) {
+        self.receiver.reset();
+        self.demux.reset();
+        self.media.reset();
+        self.selection = None;
+        self.report_samples = 0;
+        self.tap_samples = 0;
+        self.was_locked = false;
+    }
+
     fn play(&mut self, out: &mut ChannelOutputs) {
         let selected = self.demux.program().map(|program| Selection {
             program: program.number,
@@ -119,7 +131,7 @@ impl DvbtChannel {
         }
     }
 
-    fn report(&self, out: &mut ChannelOutputs) {
+    fn report(&mut self, out: &mut ChannelOutputs) {
         let program = self.demux.program();
         let mut status = self.receiver.status(self.params.sample_rate_hz());
         let selected = program.map(|p| u32::from(p.number));
@@ -154,7 +166,7 @@ impl DvbtChannel {
         status.video_frames_bad = self.media.video_errors;
         status.video_error.clone_from(&self.media.video_error);
         status.services = services;
-        publish_status(out, &status, "program");
+        publish_status(out, &status, "program", &mut self.ledger);
     }
 }
 
@@ -180,33 +192,29 @@ impl NativeChannel for DvbtChannel {
             report_samples: 0,
             tap_samples: 0,
             was_locked: false,
+            ledger: LossLedger::default(),
         })
     }
 }
 
 impl Channel for DvbtChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let wanted = params(&settings)?;
         if wanted.standard != self.params.standard
             || wanted.plp != self.params.plp
             || wanted.bandwidth != self.params.bandwidth
             || wanted.low_priority != self.params.low_priority
         {
-            self.retuned();
+            self.restart();
         }
         self.receiver.apply(wanted)?;
         self.demux.select(wanted.program);
         self.params = wanted;
         Ok(())
-    }
-    fn retuned(&mut self) {
-        self.receiver.reset();
-        self.demux.reset();
-        self.media.reset();
-        self.selection = None;
-        self.report_samples = 0;
-        self.tap_samples = 0;
-        self.was_locked = false;
     }
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
         let input_rate = self.params.sample_rate_hz();
@@ -409,7 +417,9 @@ mod tests {
         let mut out = ChannelOutputs::default();
         receiver.process(&iq, &mut out);
         assert!(receiver.receiver.locked());
-        receiver.apply(settings(bandwidth)).unwrap();
+        receiver
+            .apply(settings(bandwidth), &mut ChannelOutputs::default())
+            .unwrap();
         assert!(!receiver.receiver.locked());
         assert!(receiver.selection.is_none());
         assert_eq!(receiver.report_samples, 0);
@@ -503,7 +513,9 @@ mod tests {
         let mut changed = params;
         changed.plp = Some(9);
         config.params = ChannelParams::new("dvbt", &changed).expect("dvbt settings");
-        channel.apply(config).unwrap();
+        channel
+            .apply(config, &mut ChannelOutputs::default())
+            .unwrap();
         assert!(!channel.receiver.locked());
     }
 

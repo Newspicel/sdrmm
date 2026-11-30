@@ -714,3 +714,35 @@ fn beamformer_losing_the_steer_drops_its_nulls() {
     assert!(lost.loading_used.abs() < f32::EPSILON);
     assert_eq!(lost.weights[0].amplitude_db, 0.0);
 }
+
+#[test]
+fn a_fresh_reading_keeps_every_readout_row() {
+    let status = crate::Report::status(&BeamformerReading::default());
+    let keys: Vec<&str> = status
+        .readouts
+        .iter()
+        .map(|field| field.key.as_str())
+        .collect();
+    assert_eq!(
+        keys,
+        ["mode", "snr", "gain", "steer", "cut", "level", "out"]
+    );
+}
+
+#[test]
+fn beamformer_refuses_a_band_past_nyquist() {
+    let bench = kraken("bf-edge");
+    let edge = BeamformerParams {
+        offset_hz: 440_000.0,
+        ..quick(BeamMode::Mrc)
+    };
+    assert_eq!(
+        refusal(BeamformerProcessor::new(&bench.ctx(), &params(edge))).as_deref(),
+        Some("Offset out of range")
+    );
+    let inside = BeamformerParams {
+        offset_hz: 400_000.0,
+        ..quick(BeamMode::Mrc)
+    };
+    assert!(BeamformerProcessor::new(&bench.ctx(), &params(inside)).is_ok());
+}

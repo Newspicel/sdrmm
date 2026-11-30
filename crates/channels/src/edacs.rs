@@ -152,11 +152,6 @@ impl Receiver {
             since_frame: 0,
         }
     }
-
-    fn reset(&mut self) {
-        self.demod.reset();
-        self.framer.reset();
-    }
 }
 
 fn receivers(baud: EdacsBaud) -> Vec<Receiver> {
@@ -187,7 +182,11 @@ impl NativeChannel for EdacsChannel {
 }
 
 impl Channel for EdacsChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         if params.baud != self.baud {
             self.baud = params.baud;
@@ -197,14 +196,6 @@ impl Channel for EdacsChannel {
         }
         self.addressing = params.addressing;
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        for receiver in &mut self.receivers {
-            receiver.reset();
-        }
-        self.locked = None;
-        self.working.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -246,13 +237,6 @@ impl Channel for EdacsChannel {
         }
         self.working.process(iq, data, out);
     }
-
-    fn rejected(&self) -> u32 {
-        self.receivers
-            .iter()
-            .map(|receiver| receiver.framer.rejected)
-            .fold(0, u32::saturating_add)
-    }
 }
 
 /// One message as summed from its three copies and corrected.
@@ -273,7 +257,6 @@ struct Framer {
     collecting: Option<bool>,
     bch: Bch,
     scratch: BchScratch,
-    rejected: u32,
 }
 
 impl Framer {
@@ -288,16 +271,7 @@ impl Framer {
             collecting: None,
             scratch: bch.scratch(),
             bch,
-            rejected: 0,
         }
-    }
-
-    fn reset(&mut self) {
-        self.sync.reset();
-        self.inverse.reset();
-        self.dotting.reset();
-        self.collecting = None;
-        self.filled = 0;
     }
 
     /// Takes one soft bit, positive for a one; reports whether it ended a sync word or a run of
@@ -330,7 +304,7 @@ impl Framer {
     }
 
     fn emit(&mut self, addressing: EdacsAddressing, out: &mut ChannelOutputs) {
-        let [first, second] = [0, 1].map(|half| self.word(half));
+        let [first, second] = [0, 1].map(|half| self.word(half, out));
         let Some(first) = first else {
             return;
         };
@@ -352,8 +326,9 @@ impl Framer {
         }
     }
 
-    /// The message in half `half` of the frame, or `None`, counted, when it cannot be read.
-    fn word(&mut self, half: usize) -> Option<Word> {
+    /// The message in half `half` of the frame, or `None`, booked as rejected, when it cannot
+    /// be read.
+    fn word(&mut self, half: usize, out: &mut ChannelOutputs) -> Option<Word> {
         let copies = &self.frame[half * COPIES * MESSAGE_BITS..(half + 1) * COPIES * MESSAGE_BITS];
         let (summed, disagreements) = vote(copies);
         let (word, reliability) = word_of(&summed);
@@ -369,7 +344,7 @@ impl Framer {
         };
         let acceptance = Acceptance::Radius(BCH_CORRECTS as u32);
         let Some(fixed) = chase(word, &reliability, CHASE_BITS, acceptance, repair) else {
-            self.rejected = self.rejected.saturating_add(1);
+            out.reject(1);
             return None;
         };
         Some(Word {
@@ -429,14 +404,6 @@ impl WorkingChannel {
             since_carrier: usize::MAX,
             speaking: false,
         }
-    }
-
-    fn reset(&mut self) {
-        self.quieting.reset();
-        self.voice.reset();
-        self.since_data = 0;
-        self.since_carrier = usize::MAX;
-        self.speaking = false;
     }
 
     fn process(&mut self, iq: &[Complex<f32>], data: bool, out: &mut ChannelOutputs) {

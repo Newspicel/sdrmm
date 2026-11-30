@@ -30,6 +30,7 @@ const HID_OUT: u8 = 0x02;
 const HID_IN: u8 = 0x82;
 const HID_TIMEOUT: Duration = Duration::from_millis(500);
 const POLL: Duration = Duration::from_millis(100);
+const QUEUED: Duration = Duration::from_millis((TRANSFERS * PACKETS) as u64);
 const DRAIN: Duration = Duration::from_secs(1);
 const SET_CUR: u8 = 0x01;
 const CLASS_ENDPOINT_OUT: u8 = 0x22;
@@ -266,6 +267,25 @@ impl IsoPump {
         !self.in_flight.contains(&true)
     }
 
+    fn reap_all(&mut self, assembler: &mut Assembler) -> Result<usize> {
+        let mut reaped = 0;
+        while let Some(urb) = self.usb.node.reap()? {
+            let index = self.reaped(urb)?;
+            self.complete(index, assembler)?;
+            reaped += 1;
+        }
+        Ok(reaped)
+    }
+
+    fn resubmit(&mut self) -> Result<()> {
+        for index in 0..TRANSFERS {
+            if !self.in_flight[index] {
+                self.submit(index)?;
+            }
+        }
+        Ok(())
+    }
+
     fn abandoned(&mut self) -> Pinned {
         Pinned {
             urbs: std::mem::replace(&mut self.urbs, Vec::new().into_boxed_slice()),
@@ -276,22 +296,29 @@ impl IsoPump {
 
 impl Pump for IsoPump {
     fn run(mut self, assembler: &mut Assembler, state: &PumpState) -> Result<()> {
+        let mut refilled = Instant::now();
         while !state.stopping() && !assembler.is_closed() {
             self.usb.node.wait(POLL)?;
-            while let Some(urb) = self.usb.node.reap()? {
-                let index = self.reaped(urb)?;
-                self.complete(index, assembler)?;
-                if !self.in_flight.contains(&true) {
-                    tracing::warn!("funcube transfers ran dry; samples were lost");
-                    assembler.lost(PACKETS as u64 * SAMPLES_PER_PACKET);
-                }
-                if !state.stopping() {
-                    self.submit(index)?;
-                }
+            if self.reap_all(assembler)? == 0 || state.stopping() {
+                continue;
             }
+            let now = Instant::now();
+            if !self.in_flight.contains(&true) {
+                tracing::warn!("funcube transfers ran dry; samples were lost");
+                assembler.lost(ran_dry_loss(now.saturating_duration_since(refilled)));
+            }
+            self.resubmit()?;
+            refilled = now;
         }
         Ok(())
     }
+}
+
+/// Samples the radio sent while every transfer sat reaped: the wait since the queue was last
+/// refilled, beyond the time that queue could hold.
+fn ran_dry_loss(waited: Duration) -> u64 {
+    let unheld = waited.saturating_sub(QUEUED);
+    (unheld.as_micros() * u128::from(SAMPLES_PER_PACKET) / 1000) as u64
 }
 
 impl Drop for IsoPump {
@@ -312,6 +339,17 @@ impl Drop for IsoPump {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_queue_that_ran_dry_books_the_wait_beyond_what_it_held() {
+        assert_eq!(ran_dry_loss(Duration::ZERO), 0);
+        assert_eq!(ran_dry_loss(QUEUED), 0);
+        assert_eq!(
+            ran_dry_loss(QUEUED + Duration::from_millis(100)),
+            19_200,
+            "100 ms at 192 kS/s"
+        );
+    }
 
     #[test]
     fn transfers_the_kernel_still_owns_outlive_the_pump() {

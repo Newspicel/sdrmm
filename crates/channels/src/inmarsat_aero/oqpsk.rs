@@ -4,19 +4,20 @@ use std::{
 };
 
 use num_complex::Complex;
-use sdrmm_dsp::{Biquad, FracDelay, MovingAverage, design_rrc_unit_energy, fast_arg};
+use sdrmm_dsp::{Biquad, FracDelay, MovingAverage, SampleFir, design_rrc_unit_energy, fast_arg};
 
 use super::{
     acquisition::{CoarseAcquisition, Lock},
-    frame::{FrameDecoder, FrameHeader, HEADER_BITS, HIGH_RATE_BPS, UW},
-    framer::DecodedFrame,
-    taps::Fir,
+    frame::{FrameHeader, HEADER_BITS, HIGH_RATE_BPS, UW},
+    framer::{DecodedFrame, FrameStream},
 };
 
 pub(super) const BIT_RATE: u32 = HIGH_RATE_BPS;
 pub(super) const CHANNEL_RATE_HR: f64 = 48_000.0;
 pub(super) const HR_SKIP_BITS: usize = 16 + 178;
 pub(super) const HR_CODED_BITS: usize = 64 * 78;
+/// The unique word, sent on both rails.
+const HR_UW_BITS: u32 = 64;
 const STROBE_POINT: f64 = 0.85;
 const LOCK_MSE: f32 = 0.5;
 const LOCK_QUAD: f32 = 0.4;
@@ -111,7 +112,7 @@ impl SymbolTiming {
 
 pub(super) struct OqpskDemod {
     fs: f64,
-    rrc: Fir,
+    rrc: SampleFir,
     nco_freq_hz: f64,
     nco_phase: f64,
     phase_trim: f32,
@@ -147,10 +148,11 @@ impl OqpskDemod {
         let samples_per_symbol = channel_rate / (bit_rate / 2.0);
         Self {
             fs: channel_rate,
-            rrc: Fir::new(
-                design_rrc_unit_energy(samples_per_symbol, rrc_beta, RRC_TAPS),
-                1,
-            ),
+            rrc: SampleFir::new(design_rrc_unit_energy(
+                samples_per_symbol,
+                rrc_beta,
+                RRC_TAPS,
+            )),
             nco_freq_hz: 0.0,
             nco_phase: 0.0,
             phase_trim: 0.0,
@@ -203,7 +205,7 @@ impl OqpskDemod {
         if self.nco_phase > TAU {
             self.nco_phase -= TAU;
         }
-        let filtered = self.rrc.filter(raw * rotation);
+        let filtered = self.rrc.push(raw * rotation);
         if self.acquisition.push(raw) {
             let lock = Lock {
                 locked: self.locked(),
@@ -306,7 +308,7 @@ fn check_uw(window: u64) -> Option<[f32; 2]> {
 }
 
 pub(super) struct HrFramer {
-    decoder: FrameDecoder,
+    stream: FrameStream,
     shift: u64,
     buffer: Vec<f32>,
     inversion: Option<[f32; 2]>,
@@ -315,34 +317,41 @@ pub(super) struct HrFramer {
 impl HrFramer {
     pub(super) fn new() -> Self {
         Self {
-            decoder: FrameDecoder::new(BIT_RATE),
+            stream: FrameStream::new(BIT_RATE, HR_UW_BITS),
             shift: 0,
             buffer: Vec::with_capacity(HR_SKIP_BITS + HR_CODED_BITS),
             inversion: None,
         }
     }
 
-    pub(super) fn push(&mut self, soft: f32, hard: u8) -> Option<DecodedFrame> {
-        let mut frame = None;
-        if let Some(inversion) = self.inversion {
-            let index = self.buffer.len();
-            self.buffer.push(soft * inversion[index % 2]);
-            if self.buffer.len() == HR_SKIP_BITS + HR_CODED_BITS {
-                let header = FrameHeader::from_soft_bits(&self.buffer[..HEADER_BITS]);
-                frame = Some(DecodedFrame::decode(
-                    &mut self.decoder,
-                    header,
-                    &self.buffer[HR_SKIP_BITS..],
-                ));
-                self.buffer.clear();
-                self.inversion = None;
-            }
-        }
+    /// Takes one bit, sampled at `at`, and returns a frame once one is decoded.
+    pub(super) fn push(&mut self, soft: f32, hard: u8, at: u64) -> Option<DecodedFrame> {
+        let due = self.stream.tick();
         self.shift = (self.shift << 1) | u64::from(hard);
-        if self.inversion.is_none() {
-            self.inversion = check_uw(self.shift);
+        if let Some(inversion) = self.inversion {
+            return self.collect(soft * inversion[self.buffer.len() % 2], at);
         }
+        self.inversion = check_uw(self.shift);
+        self.stream.hunted(self.inversion.is_some(), due)
+    }
+
+    fn collect(&mut self, soft: f32, at: u64) -> Option<DecodedFrame> {
+        self.buffer.push(soft);
+        if self.buffer.len() < HR_SKIP_BITS + HR_CODED_BITS {
+            return None;
+        }
+        self.inversion = None;
+        let header = FrameHeader::from_soft_bits(&self.buffer[..HEADER_BITS]);
+        let frame = self
+            .stream
+            .complete(header, &self.buffer[HR_SKIP_BITS..], at);
+        self.buffer.clear();
         frame
+    }
+
+    /// Lets the frame waiting for its successor go, as when the stream ends.
+    pub(super) fn finish(&mut self) -> Option<DecodedFrame> {
+        self.stream.finish()
     }
 }
 

@@ -138,10 +138,6 @@ impl HorusReceiver {
         }
     }
 
-    pub(crate) fn rejected(&self) -> u32 {
-        self.framer.rejected()
-    }
-
     /// Keeps each symbol's tone level while a scope looks at them.
     pub(crate) fn watch(&mut self, watched: bool) {
         self.watched = watched;
@@ -182,7 +178,11 @@ impl NativeChannel for HorusChannel {
 }
 
 impl Channel for HorusChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         params(&settings).map(|_| ())
     }
 
@@ -190,12 +190,9 @@ impl Channel for HorusChannel {
         self.receiver.watch(out.symbols.wanted());
         self.receiver.process(iq, &mut self.frames);
         self.receiver.tap(&mut out.symbols);
+        out.book(&mut self.receiver.framer.lost);
         out.events
             .extend(self.frames.drain(..).map(|frame| DecoderEvent::of(&frame)));
-    }
-
-    fn rejected(&self) -> u32 {
-        self.receiver.rejected()
     }
 }
 

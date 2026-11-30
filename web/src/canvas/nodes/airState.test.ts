@@ -114,7 +114,7 @@ describe("reachesListener", () => {
     out?.reaches?.push({ port: "baseband", sink: "rec" });
     const withRecorder = [
       ...nodes,
-      { id: "rec", kind: "baseband_recorder", position: { x: 0, y: 0 }, data: {} },
+      { id: "rec", kind: "recorder", position: { x: 0, y: 0 }, data: {} },
     ] as unknown as PatchNode[];
     expect(reachesListener(recorded, withRecorder, idle, "mic")).toBe(true);
   });

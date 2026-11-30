@@ -9,11 +9,13 @@ use std::{
 };
 
 use sdrmm_recorder::{AudioWriter, create_unique};
+use sdrmm_wire::AudioRecordingStatus;
 
 use crate::{
     EngineError,
+    armed::Armed,
     audio::{PcmBlock, PcmPayload},
-    recording::queue_depth,
+    recording::{ArmedTake, Take, queue_depth, ready_dir},
 };
 
 #[derive(Debug, Default)]
@@ -196,6 +198,57 @@ pub fn audio_dir(recordings_dir: &Path) -> PathBuf {
     recordings_dir.join("audio")
 }
 
+impl Take<AudioRecordingShared> {
+    pub(crate) fn status(
+        &self,
+        node: String,
+        fx: Option<String>,
+        channels: u8,
+    ) -> AudioRecordingStatus {
+        AudioRecordingStatus {
+            node,
+            fx,
+            file: self.file.clone(),
+            started_at: self.started_at.clone(),
+            channels,
+            frames: self.shared.frames(),
+            bytes: self.shared.bytes(),
+            error: self.shared.error(),
+        }
+    }
+}
+
+/// What an audio take records and where it lands.
+pub(crate) struct WavTake {
+    pub(crate) stem: String,
+    pub(crate) started_at: jiff::Timestamp,
+    pub(crate) channels: u8,
+    /// The rate its blocks arrive at, which sizes the queue.
+    pub(crate) arrival_rate: f64,
+    pub(crate) skip_silence: bool,
+}
+
+/// Creates an audio take's WAV and starts its writer.
+pub(crate) fn arm(
+    recordings_dir: Option<&Path>,
+    take: &WavTake,
+) -> Result<ArmedTake<AudioRecorderTap, AudioRecordingShared>, EngineError> {
+    let dir = ready_dir(recordings_dir.map(audio_dir).as_deref())?.to_path_buf();
+    let writer = create_writer(&dir, &take.stem, sdrmm_decoder::AUDIO_RATE, take.channels)?;
+    let path = writer.path().to_path_buf();
+    let file = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_owned();
+    let (tap, blocks, shared) = create_tap(take.arrival_rate, take.skip_silence);
+    let writing = shared.clone();
+    let armed = Armed::writing(tap, vec![path.clone()], || {
+        spawn_writer(writer, blocks, writing)
+    })?;
+    Ok(ArmedTake::new(armed, path, file, take.started_at, shared))
+}
+
 pub(crate) fn create_writer(
     dir: &Path,
     stem: &str,
@@ -334,6 +387,40 @@ mod tests {
             shared.error().as_deref(),
             Some("audio recording writer stopped")
         );
+    }
+
+    fn wav_take() -> WavTake {
+        WavTake {
+            stem: "voice".to_owned(),
+            started_at: jiff::Timestamp::UNIX_EPOCH,
+            channels: 1,
+            arrival_rate: 48_000.0,
+            skip_silence: false,
+        }
+    }
+
+    #[test]
+    fn an_armed_take_dropped_unfed_ends_its_writer_and_leaves_no_file() {
+        let dir = TempDir::new().expect("tempdir");
+        let armed = arm(Some(dir.path()), &wav_take()).expect("armed");
+        let counters = Arc::downgrade(&armed.take().shared);
+        assert!(armed.take().path.exists());
+        drop(armed);
+        assert!(counters.upgrade().is_none(), "the writer still runs");
+        let left = std::fs::read_dir(audio_dir(dir.path())).expect("audio dir");
+        assert_eq!(left.count(), 0);
+    }
+
+    #[test]
+    fn a_committed_take_keeps_its_wav() {
+        let dir = TempDir::new().expect("tempdir");
+        let (tap, mut take) = arm(Some(dir.path()), &wav_take()).expect("armed").commit();
+        assert!(tap.push(samples(0, 1, 480)));
+        drop(tap);
+        take.finish();
+        assert_eq!(take.file, "voice.wav");
+        assert_eq!(take.status("rec".to_owned(), None, 1).frames, 480);
+        assert_eq!(read_audio_info(&take.path).expect("info").frames, 480);
     }
 
     #[test]

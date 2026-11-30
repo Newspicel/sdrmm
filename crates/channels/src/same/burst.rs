@@ -1,6 +1,7 @@
 use crate::same;
 use crate::same::SAME_BURSTS;
 use crate::same::SameMessage;
+use sdrmm_decoder::Tally;
 use sdrmm_dsp::SyncDetector;
 
 use super::RATE;
@@ -10,7 +11,9 @@ pub(crate) const PREAMBLE_BYTE: u8 = 0xAB;
 pub(crate) const PREAMBLE_BYTES: usize = 16;
 const SYNC_BYTES: u32 = 4;
 const SYNC_TOLERANCE: u32 = 2;
-const WINDOW_SAMPLES: u64 = 20 * RATE as u64;
+/// How long a header alone waits for its repeat before it counts as rejected.
+pub(crate) const WINDOW_S: u64 = 20;
+const WINDOW_SAMPLES: u64 = WINDOW_S * RATE as u64;
 const MIN_COPIES: usize = 2;
 
 const fn preamble_word(bytes: u32) -> u64 {
@@ -200,7 +203,7 @@ pub(crate) struct Bursts {
     seen: Vec<Seen>,
     settled: Vec<Settled>,
     ready: Vec<SameMessage>,
-    rejected: u32,
+    pub(crate) lost: Tally,
 }
 
 impl Bursts {
@@ -217,21 +220,18 @@ impl Bursts {
     /// Forgets bursts older than the window; one that read as a header alone counts as rejected.
     pub(crate) fn expire(&mut self, at: u64) {
         let stale = |at_seen: u64| at.saturating_sub(at_seen) > WINDOW_SAMPLES;
-        self.rejected += self
-            .seen
-            .iter()
-            .filter(|seen| stale(seen.at) && seen.burst.text.is_some())
-            .count() as u32;
+        self.lost.reject(
+            self.seen
+                .iter()
+                .filter(|seen| stale(seen.at) && seen.burst.text.is_some())
+                .count() as u32,
+        );
         self.seen.retain(|seen| !stale(seen.at));
         self.settled.retain(|seen| !stale(seen.at));
     }
 
     pub(crate) fn take(&mut self) -> Vec<SameMessage> {
         std::mem::take(&mut self.ready)
-    }
-
-    pub(crate) fn rejected(&self) -> u32 {
-        self.rejected
     }
 
     /// Two bursts that read the same settle the header; otherwise all three bursts' soft bits
@@ -255,13 +255,13 @@ impl Bursts {
         self.seen.clear();
         match read(&combined) {
             Some(text) => self.emit(at, text, usize::from(SAME_BURSTS)),
-            None => self.rejected += 1,
+            None => self.lost.reject(1),
         }
     }
 
     fn emit(&mut self, at: u64, text: String, copies: usize) {
         let Some(body) = same::parse(&text) else {
-            self.rejected += 1;
+            self.lost.reject(1);
             return;
         };
         self.seen

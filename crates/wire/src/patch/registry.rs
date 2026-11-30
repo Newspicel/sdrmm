@@ -3,11 +3,11 @@ use utoipa::ToSchema;
 
 use super::{
     ARRAY_LANE_PORT, ARRAY_PORT, AUDIO_PORT, Accept, AudioOrigin, AudioRecorderNode, BASEBAND_PORT,
-    BasebandOrigin, BasebandRecorderNode, CONTROL_PORT, ChannelNode, DecoderLogNode, DeviceNode,
-    EVENTS_PORT, EventOutputNode, GpsNode, HuntNode, IQ_PORT, IqOrigin, Keeps, NodeCategory,
-    POSITION_PORT, Payload, PortRepeat, PortSpec, PortType as P, PortTypeInfo, RecorderNode,
-    ScannerNode, SignalMapNode, SpeakerNode, TRANSMIT_PORT, TriangulationNode, TrunkNode,
-    VIDEO_PORT, input, output,
+    BasebandOrigin, CONTROL_PORT, ChannelNode, DecoderLogNode, DeviceNode, EVENTS_PORT,
+    EventOutputNode, GpsNode, HuntNode, IQ_PORT, IqOrigin, Keeps, NodeCategory, POSITION_PORT,
+    Payload, PortRepeat, PortSpec, PortType as P, PortTypeInfo, RecorderNode, ScannerNode,
+    SignalMapNode, SpeakerNode, TRANSMIT_PORT, TriangulationNode, TrunkNode, VIDEO_PORT, input,
+    output,
 };
 use crate::{
     aim::AimNode,
@@ -246,6 +246,7 @@ const RUN: &[ControlVerb] = &[ControlVerb::Run];
 const POINT: &[ControlVerb] = &[ControlVerb::Point];
 const NETWORK_SOURCE: &str = "source";
 const TRANSMIT_SOURCE: &str = "source";
+const RECORD_SOURCE: &str = "source";
 const RUN_TAKE: &str = "Armed, it records only while a schedule or satellite says so";
 
 fn iq_in() -> PortSpec {
@@ -454,7 +455,7 @@ nodes! {
                 position_in(),
             ]),
             (Propagation(PropagationNode), "propagation", Output, "Propagation map",
-                "Where FT8, FT4 and WSPR signals came from", Role::Plain,
+                "Where spotted signals came from", Role::Plain,
                 Face::sized(640, 560).min(440, 380), [
                 events_in(Accept::Caps(&[Capability::Spot])).keeps(Keeps::History),
                 position_in(),
@@ -497,21 +498,19 @@ nodes! {
                 input(VIDEO_PORT, Payload::Video).many().keeps(Keeps::Pictures),
             ]),
             (Recorder(RecorderNode), "recorder", Output, "Recorder",
-                "Records a radio's full IQ, with an optional pre-roll",
+                "Records a radio's or channels' IQ, with an optional pre-roll",
                 Role::Plain, Face::fit(340), [
-                iq_in(),
+                iq_in().group(RECORD_SOURCE).noted("A radio's full IQ"),
+                input(BASEBAND_PORT, Payload::baseband(ANY_BASEBAND))
+                    .many()
+                    .group(RECORD_SOURCE)
+                    .noted("Channels, each to its own file"),
                 position_in(),
                 run_in(RUN_TAKE),
             ]),
             (AudioRecorder(AudioRecorderNode), "audio_recorder", Output, "Audio recorder",
                 "Records audio to WAV", Role::Plain, Face::fit(340), [
                 audio_in(ANY_AUDIO),
-                run_in(RUN_TAKE),
-            ]),
-            (BasebandRecorder(BasebandRecorderNode), "baseband_recorder", Output,
-                "Baseband recorder",
-                "Records one channel's IQ", Role::Plain, Face::fit(340), [
-                input(BASEBAND_PORT, Payload::baseband(ANY_BASEBAND)).many(),
                 run_in(RUN_TAKE),
             ]),
             (NetworkExport(NetworkExportNode), "network_export", Output, "Network IQ",
@@ -578,16 +577,11 @@ nodes! {
             ]),
             (Triangulation(TriangulationNode), "triangulation", Tool, "Triangulation",
                 "Crosses bearings into a position", Role::Plain, Face::fit(400), [
-                events_in(kinds!(DF)).takes("bearings").noted("Bearings"),
-                position_in().noted("Vehicle to guide"),
-                events_out(kinds!(DF_FIX, NAV)),
-            ]),
-            (BearingFix, "bearing_fix", Tool, "Bearing fix",
-                "Live fix from each station's newest bearing", Role::Plain, Face::fit(320), [
                 events_in(Accept::Caps(&[Capability::Bearing]))
                     .takes("bearings")
                     .noted("Bearings with a known origin"),
-                events_out(kinds!(BEARING_FIX)),
+                position_in().noted("Vehicle to guide on the grid"),
+                events_out(kinds!(DF_FIX, NAV, BEARING_FIX)),
             ]),
             (Microphone(MicrophoneNode), "microphone", Source, "Microphone",
                 "Your voice on the air", Role::Plain, Face::fit(300), [

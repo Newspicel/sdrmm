@@ -23,8 +23,10 @@ impl CrossingClock {
         }
     }
 
-    /// Takes one sample; returns the mid-bit value when a bit centre passed.
+    /// Takes one sample; returns the mid-bit value when a bit centre passed. A sample that is
+    /// not finite counts as zero, so it cannot stall the clock.
     pub fn push(&mut self, sample: f32) -> Option<f32> {
+        let sample = if sample.is_finite() { sample } else { 0.0 };
         let start = self.phase;
         let mut next = start + self.step;
         if (self.previous < 0.0) != (sample < 0.0) {
@@ -70,6 +72,25 @@ mod tests {
                 .all(|(a, b)| a == b)
         });
         assert!(found, "the decided bits do not follow the sent ones");
+    }
+
+    #[test]
+    fn the_clock_runs_on_after_a_non_finite_sample() {
+        let mut clock = CrossingClock::new(RATE, 4_800.0, 0.12);
+        let mut after = 0;
+        for n in 0..2_000 {
+            let sample = match n {
+                500 => f32::NAN,
+                501 => f32::INFINITY,
+                _ if (n / 10) % 2 == 0 => 1.0,
+                _ => -1.0,
+            };
+            if let Some(symbol) = clock.push(sample) {
+                assert!(symbol.is_finite(), "sample {n}: {symbol}");
+                after += usize::from(n > 600);
+            }
+        }
+        assert!(after > 100, "{after} symbols after the bad samples");
     }
 
     #[test]

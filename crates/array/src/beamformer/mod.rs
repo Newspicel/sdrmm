@@ -4,8 +4,6 @@ mod present;
 mod report;
 mod solve;
 
-use std::sync::Arc;
-
 use num_complex::Complex;
 use sdrmm_dsp::array::beamform::{
     Adaptation as TdlAdaptation, BeamError, BeamMetrics, BlockSolver, Cma, Constraints, Gsc,
@@ -16,12 +14,13 @@ use sdrmm_dsp::array::manifold::{GridSpec, Manifold, SteeringGrid};
 use sdrmm_dsp::math::linalg::{CMat, Qr};
 use sdrmm_wire::{ProcessorFacets, ProcessorPort, ProcessorType, ViewSpec};
 
-use crate::band::{LaneBand, band_lane_format, check_offset};
+use crate::band::{LaneBand, band_lane_format, check_band};
+use crate::df::manifold_of;
 use crate::{
     ArrayBlock, ArrayCtx, ArrayProcessor, Execution, LaneFormat, MAX_LANES, Native, Params,
     ProcessorAction, ProcessorFaults, ProcessorNeeds, ProcessorOutput, Reading, ResetCause,
-    Settings as _, Steer, TuningNeed, banded_execution, boxed, check_tuning, geometry_of, kind_of,
-    no_gpu, no_lane_format, parse,
+    Settings as _, Steer, TuningNeed, banded_execution, boxed, check_tuning, kind_of, no_gpu,
+    no_lane_format, parse,
 };
 use sdrmm_decoder::ChannelError;
 
@@ -279,14 +278,6 @@ fn unbuilt<E>(_: E) -> ChannelError {
     ChannelError::Refused("Too few elements")
 }
 
-fn manifold_of(ctx: &ArrayCtx<'_>) -> Option<Manifold> {
-    let geometry = geometry_of(ctx.geometry, ctx.lanes).ok()?;
-    match ctx.manifold {
-        Some(table) => Manifold::measured(geometry, Arc::new(table.clone())).ok(),
-        None => Some(Manifold::ideal(geometry)),
-    }
-}
-
 pub struct BeamformerProcessor {
     band: LaneBand,
     core: Beamformer,
@@ -343,7 +334,7 @@ impl Beamformer {
         let format = band_lane_format(ctx, settings.offset_hz, settings.bandwidth_hz);
         settings.check_cost(format.sample_rate)?;
         let freq_hz = ctx.center_hz + band.center_offset_hz();
-        let manifold = manifold_of(ctx);
+        let manifold = manifold_of(ctx).ok();
         if steered(settings.mode) && manifold.is_none() {
             return Err(ChannelError::Refused("Needs array geometry"));
         }
@@ -540,9 +531,7 @@ impl ArrayProcessor for BeamformerProcessor {
         }
         let settings = Settings::read(params, ctx.lanes)?;
         check_tuning(TuningNeed::Together, ctx)?;
-        if settings.bandwidth_hz.is_some() {
-            check_offset(ctx.sample_rate, settings.offset_hz)?;
-        }
+        check_band(ctx.sample_rate, settings.offset_hz, settings.bandwidth_hz)?;
         let band = LaneBand::new(
             ctx.lanes,
             ctx.sample_rate,

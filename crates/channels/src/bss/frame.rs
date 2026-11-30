@@ -53,6 +53,16 @@ pub(super) fn lines_up(body: &[u8]) -> bool {
     walk(body, |_| Some(())).is_some()
 }
 
+/// Whether `body` opens as a BSS frame does, with a readable sender, however the rest reads:
+/// enough to own a damaged frame without taking noise for one.
+pub(super) fn heads_ours(body: &[u8]) -> bool {
+    let [MARKER, length, SOURCE, ..] = body else {
+        return false;
+    };
+    body.get(3..2 + usize::from(*length))
+        .is_some_and(|name| !name.is_empty() && name.iter().all(u8::is_ascii_graphic))
+}
+
 pub(super) fn parse(body: &[u8]) -> Option<BssPacket> {
     let mut packet = BssPacket {
         frame: hex(body),

@@ -193,12 +193,17 @@ fn decodes_an_absolute_channel_definition_off_the_air() {
 #[test]
 fn an_interrupted_multi_block_is_not_read_as_a_definition() {
     let iq = tx::interrupted_channel_definition(3, 811, 451_125_000, 456_250_000, INPUT_RATE_HZ);
-    let frames = decode(&mut channel(DmrSlots::Both), &iq);
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(channel(DmrSlots::Both));
+    let frames = decode(&mut chan, &iq);
     assert!(
         frames
             .iter()
             .all(|frame| frame.channel_definition.is_none()),
         "a stale header paired with a later continuation"
+    );
+    assert!(
+        chan.losses().rejected() > 0,
+        "the lost definition was dropped in silence"
     );
 }
 
@@ -1094,19 +1099,21 @@ fn one_unsummed_block_is_dropped_and_a_run_of_them_is_read() {
 #[test]
 fn retuning_forgets_the_masked_checksum_run_and_the_trunking_tier() {
     let payload = [false; 96];
-    let mut decoder = Decoder::new(DmrParams::default());
+    let mut chan = channel(DmrSlots::Both);
     for _ in 1..MASKED_SUM_RUN {
-        assert!(decoder.checked_block(&payload, CSBK_MASK, 0).is_none());
+        assert!(chan.decoder.checked_block(&payload, CSBK_MASK, 0).is_none());
     }
-    decoder.tier_three = true;
-    decoder.reset();
+    chan.decoder.tier_three = true;
+    sdrmm_decoder_test_support::retune(&mut chan, &mut ChannelOutputs::default(), || {
+        channel(DmrSlots::Both)
+    });
 
     assert!(
-        !decoder.tier_three,
+        !chan.decoder.tier_three,
         "the last site's trunking tier survived the retune"
     );
     assert!(
-        decoder.checked_block(&payload, CSBK_MASK, 0).is_none(),
+        chan.decoder.checked_block(&payload, CSBK_MASK, 0).is_none(),
         "the masked run from the last site was carried onto the next one"
     );
 }
@@ -1135,7 +1142,10 @@ fn an_embedded_link_control_that_never_terminates_stops_growing() {
         "the embedded buffer grew past one link control: {}",
         decoder.slots[0].embedded.len()
     );
-    assert!(decoder.rejected() > 0, "the overrun was never reported");
+    assert!(
+        decoder.lost.rejected() > 0,
+        "the overrun was never reported"
+    );
 }
 
 #[test]
@@ -1150,7 +1160,7 @@ fn an_embedded_last_fragment_at_the_wrong_length_clears_the_buffer() {
         decoder.slots[0].embedded.is_empty(),
         "a short link control was left for the next one to append to"
     );
-    assert_eq!(decoder.rejected(), 1);
+    assert_eq!(decoder.lost.rejected(), 1);
 }
 
 #[test]
@@ -1166,7 +1176,10 @@ fn a_short_lc_that_never_terminates_stops_growing() {
         "the short link control buffer grew past one message: {}",
         assembler.payload.len()
     );
-    assert!(assembler.rejected() > 0, "the overrun was never reported");
+    assert!(
+        assembler.lost.rejected() > 0,
+        "the overrun was never reported"
+    );
 }
 
 #[test]
@@ -1179,7 +1192,7 @@ fn a_short_lc_last_fragment_at_the_wrong_length_clears_the_buffer() {
         assembler.payload.is_empty(),
         "a short message was left for the next one to append to"
     );
-    assert_eq!(assembler.rejected(), 1);
+    assert_eq!(assembler.lost.rejected(), 1);
 }
 
 #[test]
@@ -1546,6 +1559,28 @@ fn a_simplex_call_does_not_invent_a_timeslot() {
 }
 
 #[test]
+fn a_simplex_call_cut_short_plays_no_terminator_as_voice() {
+    let mut bursts = tx::call_bursts(&tx::Call::default());
+    let terminator = bursts.split_off(bursts.len() - 1);
+    bursts.truncate(4);
+    bursts.extend(terminator);
+    let iq = tx::simplex_bursts(&bursts, INPUT_RATE_HZ);
+    let (frames, audio) = decode_audio(&iq);
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame.kind == DvFrameKind::Terminator)
+    );
+    let voice_frames = 9;
+    assert!(
+        (audio.len() as isize - (voice_frames * 960) as isize).abs() <= 2,
+        "the terminator played as voice: {} samples",
+        audio.len()
+    );
+    assert_eq!(decode_then_hiss(&iq).1, 0);
+}
+
+#[test]
 fn a_call_decodes_from_its_header_at_any_symbol_timing() {
     const FAST_RATE_HZ: f64 = 10.0 * INPUT_RATE_HZ;
     let iq = tx::simplex_transmission(&tx::Call::default(), FAST_RATE_HZ);
@@ -1647,7 +1682,9 @@ fn retuning_forgets_the_call_in_progress() {
     let mut chan = channel(DmrSlots::Both);
     let mut out = ChannelOutputs::default();
     chan.process(&iq[..iq.len() / 2], &mut out);
-    chan.retuned();
+    sdrmm_decoder_test_support::retune(&mut chan, &mut ChannelOutputs::default(), || {
+        channel(DmrSlots::Both)
+    });
     out.reset();
     chan.process(&iq[iq.len() / 2..], &mut out);
     let frames: Vec<DvFrame> = out
@@ -1968,7 +2005,7 @@ fn a_vocoder_chip_needs_chip_support_in_the_build() {
 
 /// Decodes `iq` and a second of hiss after it, so a lost call has time to be noticed.
 fn decode_then_hiss(iq: &[Complex<f32>]) -> (Vec<DvFrame>, u32) {
-    let mut chan = channel(DmrSlots::Both);
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(channel(DmrSlots::Both));
     let mut iq = iq.to_vec();
     iq.extend(sdrmm_decoder_test_support::complex_noise(
         0x7a11,
@@ -1976,7 +2013,7 @@ fn decode_then_hiss(iq: &[Complex<f32>]) -> (Vec<DvFrame>, u32) {
         INPUT_RATE_HZ as usize,
     ));
     let frames = decode(&mut chan, &iq);
-    (frames, chan.rejected())
+    (frames, chan.losses().rejected())
 }
 
 fn terminators(frames: &[DvFrame], slot: u8) -> usize {

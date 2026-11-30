@@ -144,6 +144,14 @@ fn settings_out_of_range_are_refused() {
         .is_err()
     );
     let mut channel = channel(5);
-    assert!(channel.apply(tuned(61)).is_err());
-    assert!(channel.apply(tuned(10)).is_ok());
+    assert!(
+        channel
+            .apply(tuned(61), &mut ChannelOutputs::default())
+            .is_err()
+    );
+    assert!(
+        channel
+            .apply(tuned(10), &mut ChannelOutputs::default())
+            .is_ok()
+    );
 }

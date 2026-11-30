@@ -58,7 +58,7 @@ impl OfdmDemod {
             sync,
             estimator: ChannelEstimator::LongTraining,
             pilot_tracking: true,
-            backoff: DEFAULT_BACKOFF,
+            backoff: DEFAULT_BACKOFF.min(params.cp()),
             channel: ChannelEstimate::new(fft_size),
             smoother: DelaySmoother::new(
                 params.map(),
@@ -166,12 +166,29 @@ impl OfdmDemod {
         out.copy_from_slice(&self.points);
     }
 
-    pub fn demodulate(&mut self, x: &[Complex<f32>], symbols: usize, out: &mut Vec<Complex<f32>>) {
-        out.reserve(symbols * self.params.data_subcarriers());
-        for symbol in 0..symbols {
+    /// Demodulates up to `symbols` data symbols and returns how many were read: the first whose
+    /// window runs past the end of `x` ends it.
+    pub fn demodulate(
+        &mut self,
+        x: &[Complex<f32>],
+        symbols: usize,
+        out: &mut Vec<Complex<f32>>,
+    ) -> usize {
+        let readable = self.readable_symbols(x, symbols);
+        out.reserve(readable * self.params.data_subcarriers());
+        for symbol in 0..readable {
             self.read_symbol(x, symbol);
             out.extend_from_slice(&self.points);
         }
+        readable
+    }
+
+    /// How many of the first `symbols` data symbols have their whole window inside `x`.
+    #[must_use]
+    pub fn readable_symbols(&self, x: &[Complex<f32>], symbols: usize) -> usize {
+        (0..symbols)
+            .take_while(|&symbol| self.window_start(symbol) + self.params.fft() <= x.len())
+            .count()
     }
 
     pub fn llrs(&self, points: &[Complex<f32>], table: &Constellation, out: &mut [Llr]) {

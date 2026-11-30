@@ -8,8 +8,8 @@ use sdrmm_modem::multicarrier::{
 use sdrmm_modem_test_support::ber::{
     catalog::{multicarrier::gfdm_params, ofdm::RATE},
     perf::{
-        PerfBaseline, REGRESSION_FRACTION, assert_no_alloc, committed_for_host, compare_perf,
-        host_id, load_baselines, measure_throughput, require_baseline_write, save_baselines,
+        PerfBaseline, assert_no_alloc, gate, host_id, measure_throughput, require_baseline_write,
+        save_baselines,
     },
 };
 
@@ -304,28 +304,12 @@ fn compare_multicarrier_perf_baseline() {
         eprintln!("skipping the perf gate: throughput is only comparable in release");
         return;
     }
-    let committed = committed_for_host(
-        &load_baselines(&baseline_path(STEM)).unwrap(),
+    gate(
+        &measured_baselines(),
+        &baseline_path(STEM),
         STEM,
         "cargo test -p sdrmm-modem --release --test integration multicarrier_perf::write_multicarrier_perf_baseline -- --ignored",
     );
-    match compare_perf(&measured_baselines(), &committed, REGRESSION_FRACTION) {
-        Ok(changes) => {
-            for c in changes {
-                eprintln!(
-                    "{}: {:+.1}% vs baseline ({:.1} -> {:.1} MS/s)",
-                    c.bench,
-                    100.0 * c.change_fraction,
-                    c.committed_msamples_per_s,
-                    c.measured_msamples_per_s
-                );
-            }
-        }
-        Err(regressions) => panic!(
-            "throughput regressions past {:.0}%: {regressions:#?}",
-            100.0 * REGRESSION_FRACTION
-        ),
-    }
 }
 
 #[test]

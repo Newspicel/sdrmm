@@ -229,6 +229,8 @@ impl ReedSolomon {
         Some(self.mul(ratio, self.power(exponent)))
     }
 
+    /// Repairs `codeword` in place and returns how many symbols changed. A refused word is
+    /// left as it was.
     pub fn decode(&self, codeword: &mut [u8]) -> Option<u32> {
         if codeword.len() > self.order || codeword.len() < self.parity {
             return None;
@@ -244,6 +246,19 @@ impl ReedSolomon {
         }
         let locator = &locator[..=errors];
         let positions = self.chien(locator, codeword.len(), errors)?;
+        self.repair(codeword, syndromes, locator, &positions[..errors])
+            .then_some(errors as u32)
+    }
+
+    /// Applies the Forney magnitude at each of `positions`, all found before any symbol
+    /// changes, and undoes them when the result is still no codeword.
+    fn repair(
+        &self,
+        codeword: &mut [u8],
+        syndromes: &[u8],
+        locator: &[u8],
+        positions: &[usize],
+    ) -> bool {
         let evaluator = self.evaluator(syndromes, locator);
         let mut derivative = [0u8; SIZE];
         for (index, &coefficient) in locator.iter().enumerate() {
@@ -251,23 +266,39 @@ impl ReedSolomon {
                 derivative[index] = coefficient;
             }
         }
-        for &position in positions.iter().take(errors) {
-            let magnitude = self.magnitude(
+        let mut magnitudes = [0u8; SIZE];
+        for (magnitude, &position) in magnitudes.iter_mut().zip(positions) {
+            let Some(value) = self.magnitude(
                 &evaluator[..self.parity],
                 &derivative[..locator.len()],
                 position,
-            )?;
-            let index = codeword.len().checked_sub(1 + position)?;
-            codeword[index] ^= magnitude;
+            ) else {
+                return false;
+            };
+            *magnitude = value;
         }
-        self.syndromes(codeword)
+        apply(codeword, positions, &magnitudes);
+        if self.syndromes(codeword)[..self.parity]
             .iter()
             .all(|&value| value == 0)
-            .then_some(errors as u32)
+        {
+            return true;
+        }
+        apply(codeword, positions, &magnitudes);
+        false
+    }
+}
+
+fn apply(codeword: &mut [u8], positions: &[usize], magnitudes: &[u8]) {
+    let last = codeword.len() - 1;
+    for (&position, &magnitude) in positions.iter().zip(magnitudes) {
+        codeword[last - position] ^= magnitude;
     }
 }
 
 impl ReedSolomon {
+    /// [`Self::decode`] with the symbols at `erasures` known to be suspect. A refused word is
+    /// left as it was.
     pub fn decode_with_erasures(&self, codeword: &mut [u8], erasures: &[usize]) -> Option<u32> {
         let len = codeword.len();
         if len > self.order
@@ -293,24 +324,7 @@ impl ReedSolomon {
         let errata = self.product(&lambda[..=errors], &gamma[..=erased]);
         let locator = &errata[..=degree];
         let positions = self.chien(locator, len, degree)?;
-        let evaluator = self.evaluator(syndromes, locator);
-        let mut derivative = [0u8; SIZE];
-        for (index, &coefficient) in locator.iter().enumerate() {
-            if index % 2 == 1 {
-                derivative[index] = coefficient;
-            }
-        }
-        for &position in positions.iter().take(degree) {
-            let magnitude = self.magnitude(
-                &evaluator[..self.parity],
-                &derivative[..locator.len()],
-                position,
-            )?;
-            codeword[len - 1 - position] ^= magnitude;
-        }
-        self.syndromes(codeword)[..self.parity]
-            .iter()
-            .all(|&value| value == 0)
+        self.repair(codeword, syndromes, locator, &positions[..degree])
             .then_some(degree as u32)
     }
 
@@ -406,6 +420,54 @@ mod tests {
             codeword[position] ^= 0xC3;
         }
         assert_eq!(code.decode(&mut codeword), None);
+    }
+
+    #[test]
+    fn a_refused_word_is_left_as_it_was() {
+        let code = dab_plus();
+        let mut clean = Vec::new();
+        code.encode(&payload(110, 29), &mut clean);
+        let mut refused = 0;
+        for shift in 0..40 {
+            let mut word = clean.clone();
+            for k in 0..6 {
+                word[(k * 19 + shift * 7) % clean.len()] ^= 0x3C + shift as u8;
+            }
+            let before = word.clone();
+            if code.decode(&mut word).is_none() {
+                refused += 1;
+                assert_eq!(word, before, "shift {shift}");
+            }
+            let mut erased = before.clone();
+            if code.decode_with_erasures(&mut erased, &[shift]).is_none() {
+                assert_eq!(erased, before, "shift {shift} with an erasure");
+            }
+        }
+        assert!(refused > 0);
+    }
+
+    #[test]
+    fn a_repair_that_leaves_no_codeword_is_undone() {
+        let code = dab_plus();
+        let mut single = Vec::new();
+        code.encode(&payload(110, 31), &mut single);
+        single[40] ^= 0x5A;
+        let storage = code.syndromes(&single);
+        let syndromes = &storage[..code.parity()];
+        let (locator, errors) = code.berlekamp_massey(syndromes);
+        assert_eq!(errors, 1);
+        let locator = &locator[..=errors];
+        let positions = code
+            .chien(locator, single.len(), errors)
+            .expect("the one error is found");
+        let mut word = single.clone();
+        word[90] ^= 0x11;
+        let before = word.clone();
+        assert!(!code.repair(&mut word, syndromes, locator, &positions[..errors]));
+        assert_eq!(word, before);
+        let mut repaired = single.clone();
+        assert!(code.repair(&mut repaired, syndromes, locator, &positions[..errors]));
+        assert_ne!(repaired, single);
     }
 
     #[test]

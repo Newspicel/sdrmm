@@ -397,6 +397,7 @@ async fn writer_fault_surfaces_in_state_via_the_hotplug_tick() {
             .recording
             .as_ref()
             .unwrap()
+            .take
             .shared
             .fail("recording write failed: injected".to_string());
     }

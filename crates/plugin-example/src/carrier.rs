@@ -287,7 +287,11 @@ fn unix_ms(time: SystemTime) -> Option<i64> {
 }
 
 impl Channel for Carrier {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         self.settings = settings_of(&settings)?;
         Ok(())
     }

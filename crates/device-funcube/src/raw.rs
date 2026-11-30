@@ -117,10 +117,11 @@ impl Assembler {
         match self.out.try_send(Chunk { block, gap }) {
             Ok(()) => {}
             Err(TrySendError::Full(chunk)) => {
-                self.pending = BlockGap {
-                    exact: chunk.gap.exact + samples,
-                    estimated: chunk.gap.estimated,
-                };
+                self.pending = chunk.gap
+                    + BlockGap {
+                        exact: samples,
+                        estimated: 0,
+                    };
             }
             Err(TrySendError::Disconnected(_)) => self.closed = true,
         }

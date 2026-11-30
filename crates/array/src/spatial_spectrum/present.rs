@@ -1,5 +1,5 @@
 use sdrmm_wire::channel::ChannelStatus;
-use sdrmm_wire::present::{fields, text_of};
+use sdrmm_wire::present::{face_fields, text_of};
 use sdrmm_wire::processor::view::{Mark, MarkShape, ProcessorView, SurfaceView};
 
 use super::{SpatialPeak, SpatialReading};
@@ -18,7 +18,7 @@ impl Report for SpatialReading {
         let mut peaks = self.peaks.clone();
         peaks.sort_by(|a, b| b.db.total_cmp(&a.db));
         peaks.truncate(SPATIAL_PEAK_ROWS);
-        let mut readouts = fields(&[(
+        let mut readouts = face_fields(&[(
             "peak",
             "Peak",
             peaks.first().map(spatial_peak_text).and_then(text_of),

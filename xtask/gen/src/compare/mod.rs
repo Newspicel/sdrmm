@@ -10,13 +10,17 @@ mod report;
 
 #[derive(Subcommand)]
 pub enum Compare {
+    /// Benchmarks DSP kernels
     Dsp(Scope),
+    /// Benchmarks decoders on shared signals
     Decoders(decoders::Scope),
+    /// Measures CPU and memory of whole apps
     Apps(apps::Apps),
 }
 
 #[derive(Args)]
 pub struct Scope {
+    /// Measures `SDRmm` only and keeps the other tools' published results
     #[arg(long)]
     pub ours: bool,
 }

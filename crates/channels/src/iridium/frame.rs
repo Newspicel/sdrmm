@@ -79,23 +79,40 @@ pub fn bch_repair_soft(poly: u32, block: &[u8], reliability: &[f32]) -> Option<V
     Some((0..length).map(|bit| (codeword >> bit & 1) as u8).collect())
 }
 
+/// The remainder a lone set bit leaves at each position of a block, as [`ndivide`] reads it.
+fn position_syndromes(poly: u32, syndromes: &mut [u32]) {
+    let degree = poly.ilog2();
+    let mut remainder = 1u64;
+    for slot in syndromes.iter_mut().rev() {
+        if remainder >> degree & 1 == 1 {
+            remainder ^= u64::from(poly);
+        }
+        *slot = remainder as u32;
+        remainder <<= 1;
+    }
+}
+
+/// Flips the one or two bits whose syndrome matches the block's, trying them in the order a
+/// search flipping every single and pair of bits would.
 pub fn bch_repair(poly: u32, block: &mut [u8]) -> Option<u32> {
-    if ndivide(poly, block) == 0 {
+    let syndrome = ndivide(poly, block);
+    if syndrome == 0 {
         return Some(0);
     }
-    for i in 0..block.len() {
-        block[i] ^= 1;
-        if ndivide(poly, block) == 0 {
+    let mut table = [0u32; 64];
+    let positions = table.get_mut(..block.len())?;
+    position_syndromes(poly, positions);
+    for (i, &single) in positions.iter().enumerate() {
+        if single == syndrome {
+            block[i] ^= 1;
             return Some(1);
         }
-        for j in i + 1..block.len() {
-            block[j] ^= 1;
-            if ndivide(poly, block) == 0 {
-                return Some(2);
-            }
-            block[j] ^= 1;
+        let rest = syndrome ^ single;
+        if let Some(offset) = positions[i + 1..].iter().position(|&other| other == rest) {
+            block[i] ^= 1;
+            block[i + 1 + offset] ^= 1;
+            return Some(2);
         }
-        block[i] ^= 1;
     }
     None
 }
@@ -321,6 +338,52 @@ mod tests {
         b31[17] ^= 1;
         assert_eq!(bch_repair(RINGALERT_BCH_POLY, &mut b31), Some(2));
         assert_eq!(&b31[..21], &data[..]);
+    }
+
+    fn bch_repair_by_search(poly: u32, block: &mut [u8]) -> Option<u32> {
+        if ndivide(poly, block) == 0 {
+            return Some(0);
+        }
+        for i in 0..block.len() {
+            block[i] ^= 1;
+            if ndivide(poly, block) == 0 {
+                return Some(1);
+            }
+            for j in i + 1..block.len() {
+                block[j] ^= 1;
+                if ndivide(poly, block) == 0 {
+                    return Some(2);
+                }
+                block[j] ^= 1;
+            }
+            block[i] ^= 1;
+        }
+        None
+    }
+
+    #[test]
+    fn syndrome_repair_matches_the_bit_flip_search() {
+        let codes = [
+            (RINGALERT_BCH_POLY, 31),
+            (MESSAGING_BCH_POLY, 31),
+            (super::super::lcw::ACCH_BCH_POLY, 31),
+            (HDR_POLY, 7),
+            (LCW2_POLY, 14),
+            (LCW3_POLY, 26),
+        ];
+        for (poly, length) in codes {
+            for seed in 0..400u64 {
+                let block = rand_bits(length, seed * 31 + u64::from(poly));
+                let mut fast = block.clone();
+                let mut slow = block;
+                assert_eq!(
+                    bch_repair(poly, &mut fast),
+                    bch_repair_by_search(poly, &mut slow),
+                    "poly {poly} seed {seed}"
+                );
+                assert_eq!(fast, slow, "poly {poly} seed {seed}");
+            }
+        }
     }
 
     #[test]

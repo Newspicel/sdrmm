@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use num_complex::Complex;
-use sdrmm_decoder::{Channel, ChannelCtx, ChannelOutputs};
+use sdrmm_decoder::{Channel, ChannelCtx, ChannelOutputs, Tally};
 use sdrmm_modem_test_support::ber::perf::{
     CALIBRATION_BENCH, PerfBaseline, REGRESSION_FRACTION, compare_perf, host_id, load_baselines,
     missing_host_baseline, rows_for_host, save_baselines,
@@ -11,6 +11,8 @@ use sdrmm_test_support::{assert_no_alloc, measure_throughput};
 use sdrmm_wire::{ChannelParams, ChannelSettings};
 
 use sdrmm_channels::AirtimeSpan;
+
+use sdrmm_channels::{HrptParams, LrptMode, LrptParams};
 
 use sdrmm_channels::BleLink;
 
@@ -49,9 +51,20 @@ fn searching_signal(rate: f64) -> Vec<Complex<f32>> {
 }
 
 fn drive(rx: &mut dyn Channel, iq: &[Complex<f32>], outputs: &mut ChannelOutputs) {
+    drive_counted(rx, iq, outputs, &mut Tally::default());
+}
+
+/// Drives `iq` through `rx`, adding what each block booked lost to `lost`.
+fn drive_counted(
+    rx: &mut dyn Channel,
+    iq: &[Complex<f32>],
+    outputs: &mut ChannelOutputs,
+    lost: &mut Tally,
+) {
     for block in iq.chunks(BLOCK) {
         outputs.reset();
         rx.process(block, outputs);
+        *lost += outputs.losses();
     }
 }
 
@@ -230,10 +243,13 @@ fn the_stanag_identifier_allocates_nothing_while_it_analyses_windows() {
     let mut iq = vec![Complex::new(0.0, 0.0); (rate * 3.0) as usize];
     sdrmm_modem::synth::add_noise(&mut iq, 0x5EED, NOISE_AMPLITUDE);
     let mut outputs = ChannelOutputs::default();
-    drive(rx.as_mut(), &iq, &mut outputs);
-    assert_no_alloc("stanag", || drive(rx.as_mut(), &iq, &mut outputs));
+    let mut lost = Tally::default();
+    drive_counted(rx.as_mut(), &iq, &mut outputs, &mut lost);
+    assert_no_alloc("stanag", || {
+        drive_counted(rx.as_mut(), &iq, &mut outputs, &mut lost);
+    });
     assert!(outputs.events.is_empty());
-    assert_eq!(rx.rejected(), 0);
+    assert_eq!(lost.rejected(), 0);
 }
 
 #[test]
@@ -304,14 +320,18 @@ fn gsm_allocates_nothing_while_it_tracks_a_quiet_cell() {
     let mut outputs = ChannelOutputs::default();
     let (warmup, tracked) = iq.split_at(iq.len() / 2);
     let mut decoded = 0;
+    let mut lost = Tally::default();
     for block in warmup.chunks(BLOCK) {
         outputs.reset();
         rx.process(block, &mut outputs);
         decoded += outputs.events.len();
+        lost += outputs.losses();
     }
     assert_eq!(decoded, 2);
-    assert_no_alloc("gsm", || drive(rx.as_mut(), tracked, &mut outputs));
-    assert_eq!(rx.rejected(), 0);
+    assert_no_alloc("gsm", || {
+        drive_counted(rx.as_mut(), tracked, &mut outputs, &mut lost);
+    });
+    assert_eq!(lost.rejected(), 0);
 }
 
 fn remote_id_settings(link: RemoteIdLink) -> ChannelSettings {
@@ -506,6 +526,57 @@ fn measurement_channels_allocate_nothing_between_reports() {
     }
 }
 
+/// Drives `iq` past `primed` of its length, then measures to `until`, as a watched channel runs:
+/// a viewer lets go of each live picture by the next block. Returns the redraws measured.
+fn redraws_without_allocating(
+    label: &str,
+    rx: &mut dyn Channel,
+    iq: &[Complex<f32>],
+    (primed, until): (f64, f64),
+) -> usize {
+    let at = |share: f64| (iq.len() as f64 * share) as usize / BLOCK * BLOCK;
+    let mut outputs = ChannelOutputs::default();
+    drive(rx, &iq[..at(primed)], &mut outputs);
+    let mut redraws = 0;
+    assert_no_alloc(label, || {
+        for block in iq[at(primed)..at(until)].chunks(BLOCK) {
+            outputs.reset();
+            rx.process(block, &mut outputs);
+            redraws += outputs.video().len();
+        }
+    });
+    assert!(
+        outputs.images().is_empty(),
+        "{label} finished inside the measure"
+    );
+    redraws
+}
+
+#[test]
+fn watched_weather_passes_redraw_without_allocating() {
+    let params = HrptParams::default();
+    let settings = ChannelSettings {
+        params: ChannelParams::new("hrpt", &params).expect("hrpt settings"),
+        ..sdrmm_decoder::default_settings("hrpt").expect("settings")
+    };
+    let rate = sdrmm_decoder::input_rate(&settings.params);
+    let mut rx = sdrmm_decoder::create(ChannelCtx { input_rate: rate }, &settings).expect("hrpt");
+    let iq = sdrmm_channels::synth::hrpt::transmission(params.satellite, 80, rate, -8_000.0);
+    let redraws = redraws_without_allocating("hrpt", rx.as_mut(), &iq, (0.35, 0.9));
+    assert!(redraws >= 2, "hrpt redrew {redraws} times");
+
+    let mode = LrptMode::Oqpsk72;
+    let settings = ChannelSettings {
+        params: ChannelParams::new("lrpt", &LrptParams { mode }).expect("lrpt settings"),
+        ..sdrmm_decoder::default_settings("lrpt").expect("settings")
+    };
+    let rate = sdrmm_decoder::input_rate(&settings.params);
+    let mut rx = sdrmm_decoder::create(ChannelCtx { input_rate: rate }, &settings).expect("lrpt");
+    let iq = sdrmm_channels::synth::lrpt::transmission(mode, 12, rate);
+    let redraws = redraws_without_allocating("lrpt", rx.as_mut(), &iq, (0.35, 0.9));
+    assert!(redraws >= 2, "lrpt redrew {redraws} times");
+}
+
 #[test]
 fn ism_sensors_allocate_nothing_while_listening_to_noise() {
     let settings = sdrmm_decoder::default_settings("ism").expect("settings");
@@ -567,9 +638,12 @@ fn tetra_allocates_nothing_while_it_follows_an_idle_cell() {
     let iq = downlink.modulate();
     let (warmup, rest) = iq.split_at(iq.len() / 2);
     let mut outputs = ChannelOutputs::default();
-    drive(rx.as_mut(), warmup, &mut outputs);
-    assert_no_alloc("tetra", || drive(rx.as_mut(), rest, &mut outputs));
-    assert_eq!(rx.rejected(), 0);
+    let mut lost = Tally::default();
+    drive_counted(rx.as_mut(), warmup, &mut outputs, &mut lost);
+    assert_no_alloc("tetra", || {
+        drive_counted(rx.as_mut(), rest, &mut outputs, &mut lost);
+    });
+    assert_eq!(lost.rejected(), 0);
 }
 
 #[test]

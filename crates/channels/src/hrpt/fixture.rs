@@ -11,7 +11,7 @@ pub(crate) fn hrpt_decoder() -> Positive {
         r#""picture":"infrared""#,
     ])
     .pictures(1)
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

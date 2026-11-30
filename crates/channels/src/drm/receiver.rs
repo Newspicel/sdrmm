@@ -5,8 +5,7 @@ use sdrmm_codec::aac::{AudioConfig, Coding};
 
 use super::{
     audio::{
-        Superframes, XheAssembler, aac_frames, aac_superframe, frame_audio_frames, join_protected,
-        split_text,
+        Assembly, Superframes, XheAssembler, aac_frames, aac_superframe, join_protected, split_text,
     },
     cells::{Cell as Kind, Layout},
     coding::{Plan, Qam},
@@ -412,6 +411,7 @@ impl Receiver {
         };
         let Some(plan) = cached_msc_plan(&mut self.msc_plan, config, multiplex) else {
             self.data_error = Some("Multiplex does not fit the MSC");
+            self.lose_frame("Multiplex does not fit the MSC", media);
             return;
         };
         self.values.clear();
@@ -424,6 +424,7 @@ impl Receiver {
             .is_none()
         {
             self.data_error = Some("MSC frame could not be decoded");
+            self.lose_frame("MSC frame could not be decoded", media);
             return;
         }
         pack_msb_into(&self.bits, &mut self.bytes);
@@ -440,7 +441,7 @@ impl Receiver {
         if found {
             self.play(&logical_bytes, logical, media);
         } else {
-            media.audio_gap(0, 1, "Audio stream outside the multiplex");
+            self.lose_frame("Audio stream outside the multiplex", media);
         }
         self.logical = logical_bytes;
     }
@@ -500,28 +501,50 @@ impl Receiver {
         }
         let starts = (index + self.pairing_phase).is_multiple_of(2);
         let mut superframe = std::mem::take(&mut self.audio);
-        if self.superframes.push(audio, starts, &mut superframe) {
-            self.audio_superframes = self.audio_superframes.saturating_add(1);
-            match config.coding {
-                Coding::Aac => self.aac(&superframe, &config, higher, media),
-                Coding::Xhe => self.xhe_superframe(&superframe, &config, media),
+        match self.superframes.push(audio, starts, &mut superframe) {
+            Assembly::Ready => {
+                self.audio_superframes = self.audio_superframes.saturating_add(1);
+                match config.coding {
+                    Coding::Aac => self.aac(&superframe, &config, higher, media),
+                    Coding::Xhe => self.xhe_superframe(&superframe, &config, media),
+                }
             }
+            Assembly::Orphaned if self.audio_superframes > 0 => {
+                media.lose_time(self.mode.frame_time(), 1, "DRM+ superframe half lost");
+            }
+            Assembly::Orphaned | Assembly::Pending => {}
         }
         self.audio = superframe;
     }
 
+    /// Counts the audio of one transmission frame lost for `reason` while a service is
+    /// selected, keeping its time once audio has played.
+    fn lose_frame(&self, reason: &str, media: &mut Media) {
+        if self.selection.is_none() {
+            return;
+        }
+        if self.audio_superframes > 0 {
+            media.lose_time(self.mode.frame_time(), 1, reason);
+        } else {
+            media.lose_unplaced(1, reason);
+        }
+    }
+
     fn aac(&mut self, superframe: &[u8], config: &AudioConfig, higher: usize, media: &mut Media) {
         let Some(count) = aac_frames(self.mode.plus(), config.rate_hz) else {
-            media.audio_gap(0, 1, "Unsupported DRM AAC sampling rate");
+            media.lose_time(
+                self.mode.superframe_time(),
+                1,
+                "Unsupported DRM AAC sampling rate",
+            );
             return;
         };
-        let lost = count * frame_audio_frames(config.rate_hz);
         let mut joined = std::mem::take(&mut self.joined);
         let mut ranges = std::mem::take(&mut self.ranges);
         let superframe = if higher > 0 && !self.mode.plus() {
             if let Err(reason) = join_protected(superframe, count, higher, &mut ranges, &mut joined)
             {
-                media.audio_gap(lost, count as u32, reason);
+                self.playout.lose(config, count, reason, media);
                 self.joined = joined;
                 self.ranges = ranges;
                 return;
@@ -541,7 +564,7 @@ impl Receiver {
                 }
             }
             Err(reason) => {
-                media.audio_gap(lost, count as u32, reason);
+                self.playout.lose(config, count, reason, media);
                 self.pairing_failures += 1;
                 if self.mode.plus() && self.pairing_failures >= 2 {
                     self.pairing_phase ^= 1;
@@ -555,12 +578,13 @@ impl Receiver {
     }
 
     fn xhe_superframe(&mut self, superframe: &[u8], config: &AudioConfig, media: &mut Media) {
+        let playout = &mut self.playout;
         let pushed = self.xhe.push(superframe, |frame| match frame {
-            Ok(body) => self.playout.frame(body, config, media),
-            Err(reason) => media.audio_gap(0, 1, reason),
+            Ok(body) => playout.frame(body, config, media),
+            Err(reason) => playout.lose(config, 1, reason, media),
         });
         if let Err(reason) = pushed {
-            media.audio_gap(0, 1, reason);
+            media.lose_time(self.mode.superframe_time(), 1, reason);
         }
     }
 }

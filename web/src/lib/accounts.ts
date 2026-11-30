@@ -30,6 +30,34 @@ export interface AccountSpec {
   fields: readonly AccountField[];
 }
 
+type ServiceAccount<K extends AccountKind> = Extract<Account, { service: K }>;
+
+type ServiceSetting<K extends AccountKind> = Exclude<
+  keyof ServiceAccount<K>,
+  "id" | "name" | "service"
+>;
+
+/** The settings of a `K` account a form can name. */
+type ServiceKey<K extends AccountKind> = ServiceSetting<K> & string;
+
+interface ServiceField<K extends AccountKind> extends AccountField {
+  key: ServiceKey<K>;
+  when?: { key: ServiceKey<K>; is: string | readonly string[] };
+}
+
+/** Specs checked against the generated account types, so a renamed setting fails to compile. */
+type ServiceSpecs = {
+  readonly [K in AccountKind]: AccountSpec & { fields: readonly ServiceField<K>[] };
+};
+
+type MatrixLogin = NonNullable<ServiceAccount<"matrix">["login"]>;
+
+const MATRIX_LOGINS: Readonly<Record<MatrixLogin, string>> = {
+  token: "Token",
+  password: "Password",
+  oauth: "OAuth",
+};
+
 const URL_LEN = ACCOUNT_LIMITS.url_len;
 
 export const ACCOUNT_SPECS: Readonly<Record<AccountKind, AccountSpec>> = {
@@ -98,12 +126,8 @@ export const ACCOUNT_SPECS: Readonly<Record<AccountKind, AccountSpec>> = {
         key: "login",
         label: "Login",
         title: "Token: event output only. Password or OAuth: voice only",
-        choices: [
-          { value: "token", label: "Token" },
-          { value: "password", label: "Password" },
-          { value: "oauth", label: "OAuth" },
-        ],
-        initial: "token",
+        choices: Object.entries(MATRIX_LOGINS).map(([value, label]) => ({ value, label })),
+        initial: "token" satisfies MatrixLogin,
       },
       {
         key: "user",
@@ -193,7 +217,7 @@ export const ACCOUNT_SPECS: Readonly<Record<AccountKind, AccountSpec>> = {
       { key: "token", label: "Token", title: "InfluxDB token", secret: true, optional: true },
     ],
   },
-};
+} satisfies ServiceSpecs;
 
 export const ACCOUNT_KINDS: readonly AccountKind[] = [
   "discord",

@@ -150,6 +150,12 @@ impl Buffer {
         let blocks = map_blocks(&file, chunk_frames * frame_bytes, queued_chunks);
         #[cfg(target_os = "linux")]
         let mapped = blocks.is_some();
+        #[cfg(target_os = "linux")]
+        let file = if mapped {
+            file
+        } else {
+            nonblocking(file, &node)?
+        };
         #[cfg(not(target_os = "linux"))]
         let mapped = false;
         if !mapped {
@@ -182,8 +188,7 @@ impl Buffer {
             return Ok(false);
         }
         chunk.resize(chunk.capacity(), 0);
-        self.file.read_exact(chunk)?;
-        Ok(true)
+        read_chunk(&mut self.file, chunk, stop)
     }
 
     #[cfg(target_os = "linux")]
@@ -229,6 +234,52 @@ fn fill_from_blocks(
         return Ok(true);
     }
     Ok(false)
+}
+
+/// The `read()` path waits in `poll()`, never in `read()`, so a radio that stops delivering cannot
+/// keep the session from ending. The node is closed first, since IIO opens it only once.
+#[cfg(target_os = "linux")]
+fn nonblocking(file: File, node: &Path) -> Result<File, IioError> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    drop(file);
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(node)
+        .map_err(io_at(node))
+}
+
+#[cfg(target_os = "linux")]
+fn read_chunk(file: &mut File, chunk: &mut [u8], stop: &AtomicBool) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+
+    let mut filled = 0;
+    while filled < chunk.len() {
+        if stop.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        if !crate::mapped::readable(file.as_raw_fd(), POLL)? {
+            continue;
+        }
+        match file.read(&mut chunk[filled..]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(read) => filled += read,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_chunk(file: &mut File, chunk: &mut [u8], _stop: &AtomicBool) -> io::Result<bool> {
+    file.read_exact(chunk)?;
+    Ok(true)
 }
 
 #[cfg(target_os = "linux")]
@@ -334,6 +385,22 @@ mod tests {
             Buffer::open(&paths, NAME, &[0, 9], 10),
             Err(IioError::NoElement(_, 9))
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_radio_that_stops_delivering_lets_the_session_stop() {
+        let (reader, _writer) = std::io::pipe().expect("pipe");
+        let mut file = File::from(std::os::fd::OwnedFd::from(reader));
+        let stop = AtomicBool::new(false);
+        let mut chunk = [0u8; 16];
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                stop.store(true, Ordering::Release);
+            });
+            assert!(!read_chunk(&mut file, &mut chunk, &stop).expect("read"));
+        });
     }
 
     #[test]

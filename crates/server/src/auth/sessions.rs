@@ -7,6 +7,7 @@ use std::{
 use axum::http::{HeaderMap, header};
 use sdrmm_wire::{UserRole, phone::hex};
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 
 use crate::store::{SessionRow, Store, StoreError};
 
@@ -38,6 +39,7 @@ struct Held {
     user: Arc<User>,
     expires_at: jiff::Timestamp,
     id_token: Option<String>,
+    closed: watch::Sender<bool>,
 }
 
 /// Signed-in browsers, kept in memory and in the store so a restart signs no one out.
@@ -104,8 +106,32 @@ impl Sessions {
     pub(crate) fn close(&self, cookie: &str) -> Result<Option<String>, StoreError> {
         let key = digest(cookie);
         let removed = lock(&self.held).remove(&key);
+        if let Some(held) = &removed {
+            held.closed.send_replace(true);
+        }
         self.store.delete_session(&key)?;
         Ok(removed.and_then(|held| held.id_token))
+    }
+
+    /// Resolves when the session that holds `user` closes or runs out, so its sockets end with
+    /// it. Its tickets carry the same `Arc`, which is how it is found; a session already gone
+    /// resolves at once.
+    pub(crate) fn ended(&self, user: &Arc<User>) -> impl Future<Output = ()> + Send + use<> {
+        let held = lock(&self.held)
+            .values()
+            .find(|held| Arc::ptr_eq(&held.user, user))
+            .map(|held| (held.closed.subscribe(), held.expires_at));
+        async move {
+            let Some((mut closed, expires_at)) = held else {
+                return;
+            };
+            let left = Duration::try_from(expires_at.duration_since(jiff::Timestamp::now()))
+                .unwrap_or(Duration::ZERO);
+            tokio::select! {
+                () = signed_out(&mut closed) => {}
+                () = tokio::time::sleep(left) => {}
+            }
+        }
     }
 
     pub(crate) fn ticket(&self, user: Arc<User>) -> Option<String> {
@@ -141,6 +167,14 @@ fn held_from(row: SessionRow) -> Held {
         }),
         expires_at: row.expires_at,
         id_token: row.id_token,
+        closed: watch::Sender::new(false),
+    }
+}
+
+async fn signed_out(closed: &mut watch::Receiver<bool>) {
+    let fired = closed.wait_for(|closed| *closed).await.is_ok();
+    if !fired {
+        std::future::pending::<()>().await;
     }
 }
 
@@ -189,6 +223,7 @@ pub(crate) fn session_max_age() -> Duration {
 #[cfg(test)]
 mod tests {
     use axum::http::HeaderValue;
+    use futures::FutureExt;
 
     use super::*;
 
@@ -220,6 +255,37 @@ mod tests {
             Some("jwt")
         );
         assert!(sessions.find(&cookie).is_none());
+    }
+
+    #[tokio::test]
+    async fn closing_a_session_ends_its_sockets() {
+        let sessions = Sessions::new(Arc::new(Store::open(None).expect("store")));
+        let cookie = sessions.open(ada(), None).expect("open");
+        let user = sessions.find(&cookie).expect("found");
+        let ended = sessions.ended(&user);
+        sessions.close(&cookie).expect("close");
+        tokio::time::timeout(Duration::from_secs(5), ended)
+            .await
+            .expect("ended on close");
+        assert!(sessions.ended(&user).now_or_never().is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_ends_its_sockets_when_it_runs_out() {
+        let sessions = Sessions::new(Arc::new(Store::open(None).expect("store")));
+        let cookie = sessions.open(ada(), None).expect("open");
+        let user = sessions.find(&cookie).expect("found");
+        let mut ended = Box::pin(sessions.ended(&user));
+        assert!((&mut ended).now_or_never().is_none());
+        let started = tokio::time::Instant::now();
+        ended.await;
+        assert!(
+            started.elapsed()
+                >= LIFETIME
+                    .unsigned_abs()
+                    .saturating_sub(Duration::from_secs(60))
+        );
+        assert!(sessions.ended(&Arc::new(ada())).now_or_never().is_some());
     }
 
     #[test]

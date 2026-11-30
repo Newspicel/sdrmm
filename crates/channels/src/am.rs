@@ -121,7 +121,11 @@ impl NativeChannel for AmChannel {
 }
 
 impl Channel for AmChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let p = params(&settings)?;
         self.demod = demodulator(&p)?;
         Ok(())
@@ -160,15 +164,16 @@ fn am_signatures() -> Vec<SignalSignature> {
     ]
 }
 
-/// Opens the filter a quarter past the heard width.
+/// Opens the filter on the narrowest offered width a quarter past the heard width.
 fn am_tune(signal: &sdrmm_wire::IdentSignal, p: &mut AmParams) -> f64 {
-    p.bandwidth_hz = (signal.bandwidth_hz * 1.25).clamp(4000.0, 30_000.0);
+    p.bandwidth_hz = sdrmm_decoder::fitting_width(&BANDWIDTHS_HZ, signal.bandwidth_hz * 1.25);
     0.0
 }
 
 pub(crate) fn am_decoder() -> Native<AmParams> {
     let decoder =
         Native::new::<AmChannel>(|p: &AmParams| (-p.bandwidth_hz / 2.0, p.bandwidth_hz / 2.0))
+            .lossless("analog audio carries no frames")
             .filter(channel_filter)
             .signatures(am_signatures)
             .tune(am_tune)
@@ -236,13 +241,16 @@ mod tests {
             bandwidth_hz: 10_000.0,
             ..AmParams::default()
         });
-        chan.apply(settings(
-            ChannelParams::of(&AmParams {
-                bandwidth_hz: 6_000.0,
-                ..AmParams::default()
-            })
-            .expect("am settings"),
-        ))
+        chan.apply(
+            settings(
+                ChannelParams::of(&AmParams {
+                    bandwidth_hz: 6_000.0,
+                    ..AmParams::default()
+                })
+                .expect("am settings"),
+            ),
+            &mut ChannelOutputs::default(),
+        )
         .unwrap();
         let audio = run_ragged(&mut chan, &am_iq(RATE, 1_000.0, 0.5, 48_000));
         let window = &audio[4_000..16_000];
@@ -291,7 +299,10 @@ mod tests {
     #[test]
     fn mismatched_params_variant_is_rejected() {
         let mut chan = channel(&AmParams::default());
-        let err = chan.apply(settings(ChannelParams::bare("wfm")));
+        let err = chan.apply(
+            settings(ChannelParams::bare("wfm")),
+            &mut ChannelOutputs::default(),
+        );
         assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
     }
 }

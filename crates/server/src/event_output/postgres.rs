@@ -67,7 +67,13 @@ impl Connections {
             .get(node)
             .is_some_and(|open| open.settings == wanted && !open.client.is_closed());
         if !reusable {
-            let client = connect(settings).await?;
+            let client = tokio::time::timeout(REQUEST_TIMEOUT, connect(settings))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(DeliveryError::Failed(
+                        "Postgres did not answer in time".to_owned(),
+                    ))
+                })?;
             self.open.insert(
                 node.to_owned(),
                 Open {
@@ -95,7 +101,7 @@ async fn connect(target: &PostgresTarget<'_>) -> Result<Client, DeliveryError> {
         .connect(tls()?)
         .await
         .map_err(|error| DeliveryError::Failed(format!("Postgres connect: {error}")))?;
-    tokio::spawn(async move {
+    crate::supervise::detach("Postgres connection", async move {
         if let Err(error) = connection.await {
             tracing::error!(%error, "Postgres output connection closed");
         }

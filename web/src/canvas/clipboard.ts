@@ -4,7 +4,7 @@ import { pushToast } from "../lib/toasts";
 import type { PatchEdge, PatchGraph, PatchNode, Position } from "../lib/types";
 import type { Workspace } from "./context";
 import { newNodeId, nodeIds, opensDevice } from "./graph";
-import { isTyping } from "./useHotkeys";
+import { type Chord, isTyping } from "./useHotkeys";
 
 export interface Clipboard {
   nodes: readonly PatchNode[];
@@ -87,28 +87,41 @@ function copyOf(node: PatchNode, id: string, offset: Position): PatchNode {
   return { ...node, id, position };
 }
 
+/** What a chord asks of the clipboard. A viewer may copy, but never paste. */
+export function clipboardAction(event: Chord, canEdit: boolean): "copy" | "paste" | null {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) {
+    return null;
+  }
+  switch (event.key.toLowerCase()) {
+    case "c":
+      return "copy";
+    case "v":
+      return canEdit ? "paste" : null;
+    default:
+      return null;
+  }
+}
+
 export function useClipboard(
   workspace: Workspace,
   selection: readonly string[],
   onPasted: (ids: readonly string[]) => void,
+  canEdit: boolean,
 ): void {
-  const latest = useRef({ workspace, selection, onPasted });
+  const latest = useRef({ workspace, selection, onPasted, canEdit });
   useLayoutEffect(() => {
-    latest.current = { workspace, selection, onPasted };
+    latest.current = { workspace, selection, onPasted, canEdit };
   });
   const pastes = useRef(0);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) {
-        return;
-      }
-      const key = event.key.toLowerCase();
-      if ((key !== "c" && key !== "v") || isTyping(event.target)) {
-        return;
-      }
       const { workspace: active, selection: selected, onPasted: pasted } = latest.current;
-      if (key === "c") {
+      const action = clipboardAction(event, latest.current.canEdit);
+      if (action === null || isTyping(event.target)) {
+        return;
+      }
+      if (action === "copy") {
         if (hasTextSelection()) {
           return;
         }

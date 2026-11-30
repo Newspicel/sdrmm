@@ -286,3 +286,16 @@ fn polarimeter_settings_apply_in_place() {
     assert_eq!(processor.faults().lane_mismatch, 1);
     assert_eq!(sink.lanes[0].skipped(), 100);
 }
+
+#[test]
+fn polarimeter_refuses_a_band_past_nyquist() {
+    let bench = Bench::together("polar-edge", 2, RATE, BLOCK);
+    let edge = PolarimeterParams {
+        offset_hz: 115_000.0,
+        ..polar(0, 1)
+    };
+    assert_eq!(
+        refusal(PolarimeterProcessor::new(&bench.ctx(), &params(edge))).as_deref(),
+        Some("Offset out of range")
+    );
+}

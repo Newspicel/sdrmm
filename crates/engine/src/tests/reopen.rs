@@ -20,7 +20,11 @@ fn processed(version: usize) -> u64 {
 struct ProbeRx(usize);
 
 impl Channel for ProbeRx {
-    fn apply(&mut self, _settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        _settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         Ok(())
     }
 

@@ -1,5 +1,5 @@
 use sdrmm_decoder_test_support::frames::{decode, decode_with_audio};
-use sdrmm_decoder_test_support::{complex_noise, settings};
+use sdrmm_decoder_test_support::{Tallied, complex_noise, settings};
 use sdrmm_modem::synth::{add_noise, fm_modulate};
 use sdrmm_wire::ChannelParams;
 
@@ -80,7 +80,7 @@ fn the_scope_sees_the_subaudible_data_as_two_levels() {
 fn decodes_a_call_its_voice_and_its_end() {
     let mut iq = tx::transmission(tx::call(), 15, deviation(), INPUT_RATE_HZ);
     add_noise(&mut iq, 5, 0.2);
-    let mut chan = channel();
+    let mut chan = Tallied::new(channel());
     let (frames, audio) = decode_with_audio(&mut chan, &iq);
     let kinds: Vec<DvFrameKind> = frames.iter().map(|frame| frame.kind).collect();
     assert_eq!(kinds, vec![DvFrameKind::Header, DvFrameKind::Terminator]);
@@ -92,7 +92,7 @@ fn decodes_a_call_its_voice_and_its_end() {
     assert_eq!(header.trunk_protocol.as_deref(), Some("ltr"));
     let voiced = audio.iter().filter(|s| s.abs() > 0.1).count();
     assert!(voiced > 48_000, "{voiced} voiced samples");
-    assert_eq!(chan.rejected(), 0);
+    assert_eq!(chan.losses().rejected(), 0);
 }
 
 #[test]

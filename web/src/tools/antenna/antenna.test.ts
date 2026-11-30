@@ -3,6 +3,7 @@ import type { AntennaDesignType, AntennaReport } from "../../lib/types";
 import {
   antennaReport,
   antennaRequest,
+  curveIdentity,
   DESIGN_OPTIONS,
   defaultDesign,
   formatImpedance,
@@ -79,6 +80,22 @@ describe("antennaRequest", () => {
       simulation: { status: "unavailable", reason: "not solved" },
     };
     expect(antennaReport({ tool: "antenna", result: report })).toBe(report);
+  });
+});
+
+describe("curveIdentity", () => {
+  it("changes with the design, the frequency and the matching network", () => {
+    const request = {
+      frequency_hz: 145_500_000,
+      velocity_factor: 0.95,
+      feedline_velocity_factor: 0.66,
+      design: defaultDesign("dipole"),
+    };
+    const same = curveIdentity({ ...request }, "direct");
+    expect(curveIdentity(request, "direct")).toBe(same);
+    expect(curveIdentity(request, "hairpin")).not.toBe(same);
+    expect(curveIdentity({ ...request, frequency_hz: 14_200_000 }, "direct")).not.toBe(same);
+    expect(curveIdentity({ ...request, design: defaultDesign("yagi") }, "direct")).not.toBe(same);
   });
 });
 

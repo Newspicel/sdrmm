@@ -1,7 +1,7 @@
 use num_complex::Complex;
 use sdrmm_modem_test_support::ber::rng::Rng;
 
-use super::{LOOKAHEAD, Ofdm, PLATEAU_SAMPLES, Plateau, State, tables::RATES};
+use super::{BACKOFF, LOOKAHEAD, Ofdm, PLATEAU_SAMPLES, Plateau, State, tables::RATES};
 use crate::wifi::{WifiPhy, byte, transmit};
 
 #[test]
@@ -69,4 +69,12 @@ fn the_grid_probe_starts_where_the_plateau_slide_starts() {
             );
         }
     }
+}
+
+#[test]
+fn a_long_training_peak_at_the_stream_start_does_not_lock_before_it() {
+    let mut ofdm = Ofdm::new();
+    ofdm.history = vec![Complex::new(0.0, 0.0); LOOKAHEAD];
+    ofdm.history[BACKOFF - 1] = Complex::new(1.0, 0.0);
+    assert!(ofdm.lock(0).is_none());
 }

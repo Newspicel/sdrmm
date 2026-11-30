@@ -53,7 +53,12 @@ export default defineConfig({
     ignoreHTTPSErrors: TLS,
     trace: "retain-on-failure",
   },
-  projects: [{ name: "chromium", use: devices["Desktop Chrome"] }],
+  projects: [
+    {
+      name: "chromium",
+      use: { ...devices["Desktop Chrome"], launchOptions: { args: ["--mute-audio"] } },
+    },
+  ],
   webServer: {
     command:
       PREPARE +

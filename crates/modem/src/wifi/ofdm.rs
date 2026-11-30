@@ -268,7 +268,8 @@ impl Ofdm {
             .norm() as f32;
         }
         let scores = &self.scratch.scores;
-        let first = (0..LTF_SEARCH).max_by(|&a, &b| {
+        let earliest = BACKOFF.saturating_sub(origin);
+        let first = (earliest..LTF_SEARCH).max_by(|&a, &b| {
             (scores[a] + scores[a + FFT]).total_cmp(&(scores[b] + scores[b + FFT]))
         })?;
         let ltf = origin + first;

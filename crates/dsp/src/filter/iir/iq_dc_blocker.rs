@@ -1,6 +1,6 @@
 use num_complex::Complex;
 
-use super::{STRIDE, corner_coeff};
+use super::{STRIDE, corner_coeff, flush_denormal_iq};
 
 /// Removes a zero-IF front end's own DC term from a complex stream.
 ///
@@ -65,6 +65,7 @@ impl IqDcBlocker {
         for s in tail {
             self.step(s);
         }
+        self.mean = flush_denormal_iq(self.mean);
     }
 
     fn stride(&mut self, stride: &mut [Complex<f32>; STRIDE]) {
@@ -190,6 +191,14 @@ mod tests {
         let mut after = vec![offset; 8];
         blocker.process(&mut after);
         assert!(after[0].norm() < 1e-3, "the burst moved the estimate");
+    }
+
+    #[test]
+    fn silence_settles_the_estimate_at_exactly_zero() {
+        let mut blocker = IqDcBlocker::new(48_000.0, 20.0);
+        blocker.process(&mut vec![Complex::new(0.5, -0.5); 4_096]);
+        blocker.process(&mut vec![Complex::new(0.0, 0.0); 200_000]);
+        assert_eq!(blocker.mean, Complex::new(0.0, 0.0));
     }
 
     #[test]

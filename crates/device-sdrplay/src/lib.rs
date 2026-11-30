@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     ffi::{c_int, c_void},
     sync::{
         Arc,
@@ -8,7 +9,7 @@ use std::{
 };
 
 use sdrmm_device::{
-    DeviceDriver, DeviceError, RxSink, SILENT_STREAM_TIMEOUT, SdrDevice, Worker,
+    Claim, DeviceDriver, DeviceError, Faults, RxSink, SILENT_STREAM_TIMEOUT, SdrDevice, Worker,
     check_stream_settings,
 };
 use sdrmm_wire::{
@@ -24,7 +25,7 @@ mod stream;
 #[cfg(test)]
 mod testing;
 
-use api::{DevHandle, InitOutcome};
+use api::{DevHandle, InitOutcome, UninitOutcome};
 pub use api::{Sdrplay, shared};
 pub use model::DRIVER_ID;
 use model::{DuoMode, Model};
@@ -34,6 +35,7 @@ const STARTUP_SAMPLE_RATE_HZ: f64 = 2_000_000.0;
 const MASTER_WAIT: Duration = Duration::from_secs(30);
 const MASTER_POLL: Duration = Duration::from_millis(200);
 const MONITOR_POLL: Duration = Duration::from_millis(100);
+const SLAVE_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug)]
 pub struct RuntimeInfo {
@@ -353,48 +355,56 @@ impl SdrplayDevice {
         ))
     }
 
+    /// Watches the stream until it stops or fails, then stops the API and frees the context,
+    /// a panic included. A fault reaches the sinks after the API stops and before they drop.
     fn monitor(
         api: &dyn Sdrplay,
         handle: DevHandle,
         state: &StreamState,
         context: *mut StreamContext,
+        faults: &Faults,
         running: &AtomicBool,
     ) {
+        let reason = Cell::new(None);
+        let _stream = Claim::new(|| {
+            let reclaimed = Self::reclaimed(api, handle, state, context);
+            if let Some(reason) = reason.take() {
+                faults.fail(&DeviceError::Io(reason));
+            }
+            drop(reclaimed);
+        });
+        reason.set(Self::watch(state, running));
+    }
+
+    fn watch(state: &StreamState, running: &AtomicBool) -> Option<String> {
         let mut seen = state.samples();
         let mut last_change = Instant::now();
-        let mut reason = None;
         while running.load(Ordering::Acquire) {
             std::thread::sleep(MONITOR_POLL);
             if let Some(fatal) = state.fatal() {
-                reason = Some(fatal);
-                break;
+                return Some(fatal);
             }
             let samples = state.samples();
             if samples != seen {
                 seen = samples;
                 last_change = Instant::now();
             } else if last_change.elapsed() >= SILENT_STREAM_TIMEOUT {
-                reason = Some(format!(
+                return Some(format!(
                     "the SDRplay stream delivered nothing for {} seconds",
                     SILENT_STREAM_TIMEOUT.as_secs()
                 ));
-                break;
             }
         }
-        let Some(mut context) = Self::reclaimed(api, handle, context) else {
-            return;
-        };
-        if let Some(reason) = reason {
-            context.fail_sinks(&reason);
-        }
+        None
     }
 
     fn reclaimed(
         api: &dyn Sdrplay,
         handle: DevHandle,
+        state: &StreamState,
         context: *mut StreamContext,
     ) -> Option<Box<StreamContext>> {
-        match api.uninit(handle) {
+        match Self::stopped(api, handle, state) {
             Ok(()) => Some(unsafe { Box::from_raw(context) }),
             Err(error) => {
                 tracing::error!(
@@ -404,6 +414,60 @@ impl SdrplayDevice {
                 None
             }
         }
+    }
+
+    /// An `RSPduo` master with a slave attached gets `StopPending` from `Uninit` and keeps
+    /// streaming until the slave stops, then has to call `Uninit` again.
+    fn stopped(
+        api: &dyn Sdrplay,
+        handle: DevHandle,
+        state: &StreamState,
+    ) -> Result<(), DeviceError> {
+        let deadline = Instant::now() + SLAVE_WAIT;
+        state.watch_slave();
+        loop {
+            if api.uninit(handle)? == UninitOutcome::Stopped {
+                return Ok(());
+            }
+            loop {
+                if Instant::now() >= deadline {
+                    return Err(DeviceError::Io(
+                        "the RSPduo slave application is still streaming".to_string(),
+                    ));
+                }
+                std::thread::sleep(MASTER_POLL);
+                if state.slave_stopped() {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn apply_stream(
+        &mut self,
+        tuner: c_int,
+        resolved: &DeviceSettings,
+        capabilities: &Capabilities,
+    ) -> Result<settings::Applied, DeviceError> {
+        let streaming = self.worker.is_running();
+        let mut target = self.params.target(self.model, self.mode, tuner)?;
+        let (dev, channel) = (*target.dev, *target.channel);
+        let applied = settings::apply(&mut target, resolved, capabilities).and_then(|applied| {
+            if streaming && !applied.reasons.is_empty() {
+                self.api.update(
+                    self.handle,
+                    tuner,
+                    applied.reasons.reason,
+                    applied.reasons.ext1,
+                )?;
+            }
+            Ok(applied)
+        });
+        if applied.is_err() {
+            *target.dev = dev;
+            *target.channel = channel;
+        }
+        applied
     }
 }
 
@@ -418,25 +482,13 @@ impl SdrDevice for SdrplayDevice {
 
     fn apply(&mut self, delta: &DeviceSettings) -> Result<(), DeviceError> {
         check_stream_settings(delta, &self.capabilities)?;
-        let streaming = self.worker.is_running();
         let capabilities = self.capabilities.clone();
         for stream in 0..capabilities.rx_streams {
             let resolved = delta.for_stream(stream, &capabilities.per_stream);
             let tuner = self.tuner_for(stream);
-            let applied = {
-                let mut target = self.target(tuner)?;
-                settings::apply(&mut target, &resolved, &capabilities)?
-            };
+            let applied = self.apply_stream(tuner, &resolved, &capabilities)?;
             if let Some(bandwidth) = applied.bandwidth {
                 self.bandwidth_auto = bandwidth.is_auto();
-            }
-            if streaming && !applied.reasons.is_empty() {
-                self.api.update(
-                    self.handle,
-                    tuner,
-                    applied.reasons.reason,
-                    applied.reasons.ext1,
-                )?;
             }
         }
         self.settings.merge_from(delta);
@@ -458,6 +510,7 @@ impl SdrDevice for SdrplayDevice {
             return Err(DeviceError::AlreadyStreaming);
         }
         let state = StreamState::new(self.api.clone(), self.handle);
+        let faults = Faults::of(&sinks);
         let context = Box::into_raw(StreamContext::new(sinks, state.clone()));
         let started = self
             .api
@@ -467,17 +520,39 @@ impl SdrDevice for SdrplayDevice {
                 InitOutcome::MasterPending => self.wait_for_master(&state, context.cast()),
             });
         if let Err(error) = started {
-            drop(Self::reclaimed(self.api.as_ref(), self.handle, context));
+            drop(Self::reclaimed(
+                self.api.as_ref(),
+                self.handle,
+                &state,
+                context,
+            ));
             return Err(error);
         }
         let api = self.api.clone();
         let handle = self.handle;
         let pointer = SendPtr(context);
-        if let Err(error) = self.worker.start("sdrmm-sdrplay-rx", move |running| {
-            let pointer = pointer;
-            Self::monitor(api.as_ref(), handle, &state, pointer.0, running);
-        }) {
-            drop(Self::reclaimed(self.api.as_ref(), self.handle, context));
+        let watched = state.clone();
+        let monitored = faults.clone();
+        if let Err(error) = self
+            .worker
+            .start("sdrmm-sdrplay-rx", faults, move |running| {
+                let pointer = pointer;
+                Self::monitor(
+                    api.as_ref(),
+                    handle,
+                    &watched,
+                    pointer.0,
+                    &monitored,
+                    running,
+                );
+            })
+        {
+            drop(Self::reclaimed(
+                self.api.as_ref(),
+                self.handle,
+                &state,
+                context,
+            ));
             return Err(error);
         }
         Ok(())
@@ -535,16 +610,14 @@ mod tests {
         let state = StreamState::new(api.clone(), DevHandle(std::ptr::null_mut()));
         let kept = Box::into_raw(StreamContext::new(Vec::new(), state.clone()));
         api.refuse_uninit();
+        let handle = DevHandle(std::ptr::null_mut());
         assert!(
-            SdrplayDevice::reclaimed(api.as_ref(), DevHandle(std::ptr::null_mut()), kept).is_none(),
+            SdrplayDevice::reclaimed(api.as_ref(), handle, &state, kept).is_none(),
             "a context the vendor threads may still write to is never freed"
         );
-        let freed = Box::into_raw(StreamContext::new(Vec::new(), state));
+        let freed = Box::into_raw(StreamContext::new(Vec::new(), state.clone()));
         let api = Arc::new(FakeApi::rsp1a());
-        assert!(
-            SdrplayDevice::reclaimed(api.as_ref(), DevHandle(std::ptr::null_mut()), freed)
-                .is_some()
-        );
+        assert!(SdrplayDevice::reclaimed(api.as_ref(), handle, &state, freed).is_some());
     }
 
     #[test]
@@ -794,6 +867,83 @@ mod tests {
             .expect("the monitor reports the unplug");
         assert!(reported.contains("unplugged"));
         assert!(!api.is_streaming());
+    }
+
+    #[test]
+    fn an_unplug_reaches_the_fatal_handler_even_when_the_api_will_not_stop() {
+        let api = Arc::new(FakeApi::rsp1a());
+        let mut device = open(&api, "1234567890");
+        let (tx, rx) = mpsc::channel();
+        device
+            .rx_start(vec![RxSink::with_fatal_handler(
+                |_, _| {},
+                move |error| tx.send(error.to_string()).expect("receiver lives"),
+            )])
+            .expect("start");
+        api.refuse_uninit();
+        api.unplug();
+        let reported = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the monitor reports the unplug");
+        assert!(reported.contains("unplugged"));
+    }
+
+    #[test]
+    fn a_duo_master_stops_once_its_slave_has_stopped() {
+        let api = Arc::new(FakeApi::with_devices(vec![FakeApi::duo(
+            "1809001DDD",
+            ffi::DUO_MODE_MASTER,
+            ffi::TUNER_A,
+        )]));
+        let mut device = open(&api, "1809001DDD@MST_A");
+        device
+            .rx_start(vec![RxSink::new(|_, _| {})])
+            .expect("start");
+        api.attach_slave();
+        let slave = api.clone();
+        let stopped = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !slave.is_stop_pending() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            slave.stop_slave();
+        });
+        device.rx_stop();
+        stopped.join().expect("the slave thread finishes");
+        assert!(
+            api.is_stop_pending(),
+            "the first Uninit waited for the slave"
+        );
+        assert!(!api.is_streaming());
+    }
+
+    #[test]
+    fn a_refused_delta_leaves_the_parameters_as_they_were() {
+        let api = Arc::new(FakeApi::rsp1a());
+        let mut device = open(&api, "1234567890");
+        device
+            .rx_start(vec![RxSink::new(|_, _| {})])
+            .expect("start");
+        let before = api.channel(ffi::TUNER_A).tuner_params.rf_freq.rf_hz;
+        assert!(
+            device
+                .apply(&DeviceSettings {
+                    center_hz: Some(145_500_000.0),
+                    antenna: Some("Z".to_string()),
+                    ..DeviceSettings::default()
+                })
+                .is_err()
+        );
+        assert_eq!(api.channel(ffi::TUNER_A).tuner_params.rf_freq.rf_hz, before);
+        assert!(api.updates().is_empty());
+        device
+            .apply(&DeviceSettings {
+                center_hz: Some(145_500_000.0),
+                ..DeviceSettings::default()
+            })
+            .expect("tune");
+        assert_eq!(api.updates()[0].1, ffi::UPDATE_TUNER_FRF);
+        device.rx_stop();
     }
 
     #[test]

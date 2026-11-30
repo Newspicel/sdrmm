@@ -69,25 +69,7 @@ pub struct VorChannel {
 }
 
 fn params(settings: &ChannelSettings) -> Result<VorParams, ChannelError> {
-    settings
-        .params
-        .parse()
-        .map_err(ChannelError::InvalidSettings)
-}
-
-fn check_params(params: &VorParams) -> Result<(), ChannelError> {
-    sdrmm_decoder::check_range(
-        "navaid report interval",
-        "ms",
-        params.report_ms,
-        MIN_NAVAID_REPORT_MS..=MAX_NAVAID_REPORT_MS,
-    )?;
-    match (params.station_lat, params.station_lon) {
-        (None, None) | (Some(_), Some(_)) => Ok(()),
-        _ => Err(ChannelError::InvalidSettings(
-            "VOR station latitude and longitude must be given together".to_owned(),
-        )),
-    }
+    sdrmm_decoder::settings_within(settings, vor_form)
 }
 
 pub(crate) fn occupied_band() -> (f64, f64) {
@@ -105,22 +87,19 @@ impl NativeChannel for VorChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = params(&settings)?;
-        check_params(&params)?;
         Ok(Self::build(params))
     }
 }
 
 impl Channel for VorChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
-        check_params(&params)?;
         self.params = params;
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        let params = self.params.clone();
-        *self = Self::build(params);
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -245,6 +224,7 @@ fn vor_signatures() -> Vec<SignalSignature> {
 
 pub(crate) fn vor_decoder() -> Native<VorParams> {
     let decoder = Native::new::<VorChannel>(|_| occupied_band())
+        .lossless("a measurement has no frames to lose")
         .filter(|_| Ok(channel_filter()))
         .home(113_000_000.0)
         .signatures(vor_signatures)
@@ -498,7 +478,10 @@ mod tests {
             .expect("channel");
             assert!(
                 channel
-                    .apply(settings(ChannelParams::of(&params).expect("vor settings")))
+                    .apply(
+                        settings(ChannelParams::of(&params).expect("vor settings")),
+                        &mut ChannelOutputs::default()
+                    )
                     .is_err(),
                 "{report_ms}"
             );

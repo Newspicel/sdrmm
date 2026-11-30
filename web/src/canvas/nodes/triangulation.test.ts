@@ -9,6 +9,7 @@ import type {
   DfStation,
   PatchGraph,
   PatchNode,
+  PatchNodeOf,
 } from "../../lib/types";
 import { catalogBody, processorBody } from "../../test/catalog";
 import { renderFace } from "../../test/faceHarness";
@@ -17,6 +18,7 @@ import { resolvedNodeOf, resolvedPatch, resolvedPort } from "../../test/resolved
 import { HeatMarks } from "./FusionHeat";
 import { TriangulationFace } from "./TriangulationFace";
 import {
+  crossesLines,
   fusionSources,
   geoToGrid,
   insideBox,
@@ -218,7 +220,26 @@ describe("TriangulationFace", () => {
     expect(html).toContain("roof");
     expect(html).toContain("137.0°");
     expect(html).toContain("3.1°");
-    expect(html).toContain("Dropped");
+    expect(html).toMatch(/Dropped<b class="font-medium text-warn">/);
     expect(html).not.toContain("Refused");
   });
+
+  it("keeps no grid when it crosses lines", () => {
+    const lines = linesNode();
+    expect(crossesLines(lines)).toBe(true);
+    const graph = { nodes: [lines], edges: [] };
+    const html = renderFace(TriangulationFace, lines, { graph, resolved: null });
+    expect(html).toContain(">Sources<");
+    expect(html).not.toContain("reporting");
+    expect(html).not.toContain(">Clear<");
+  });
 });
+
+function linesNode(): PatchNodeOf<"triangulation"> {
+  if (TRI.kind !== "triangulation") {
+    throw new Error("not a triangulation");
+  }
+  expect(crossesLines(TRI)).toBe(false);
+  const settings = { ...TRI.data?.settings, method: "lines" };
+  return { ...TRI, data: { ...TRI.data, settings } } as PatchNodeOf<"triangulation">;
+}

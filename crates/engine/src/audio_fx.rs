@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, mpsc},
+    sync::{Arc, Weak, mpsc},
     thread::JoinHandle,
 };
 
@@ -23,6 +23,20 @@ pub(crate) enum FxControl {
     Record(Option<AudioTaps>),
 }
 
+/// Commands one FX stream and keeps it running while held, so a stream opened for a recording
+/// never idles out before its taps arrive.
+#[derive(Clone)]
+pub(crate) struct FxController {
+    commands: mpsc::Sender<FxControl>,
+    _hold: Arc<()>,
+}
+
+impl FxController {
+    pub(crate) fn send(&self, command: FxControl) -> Result<(), mpsc::SendError<FxControl>> {
+        self.commands.send(command)
+    }
+}
+
 pub(crate) struct FxSource {
     pub(crate) pcm: broadcast::Receiver<PcmBlock>,
     pub(crate) channels: u8,
@@ -34,12 +48,20 @@ struct FxStream {
     pcm_tx: broadcast::WeakSender<PcmBlock>,
     audio_tx: broadcast::WeakSender<AudioPacket>,
     control: mpsc::Sender<FxControl>,
+    holds: Arc<()>,
     worker: JoinHandle<()>,
 }
 
 impl FxStream {
     fn live(&self) -> bool {
         !self.worker.is_finished() && self.pcm_tx.strong_count() > 0
+    }
+
+    fn controller(&self) -> FxController {
+        FxController {
+            commands: self.control.clone(),
+            _hold: Arc::clone(&self.holds),
+        }
     }
 }
 
@@ -102,7 +124,8 @@ impl AudioFxHub {
         route: &AudioRoute,
         source: impl FnOnce() -> Result<FxSource, EngineError>,
     ) -> Result<broadcast::Receiver<PcmBlock>, EngineError> {
-        self.stream(route, source)?
+        let (stream, _pinned) = self.stream(route, source)?;
+        stream
             .pcm_tx
             .upgrade()
             .map(|tx| tx.subscribe())
@@ -114,7 +137,8 @@ impl AudioFxHub {
         route: &AudioRoute,
         source: impl FnOnce() -> Result<FxSource, EngineError>,
     ) -> Result<broadcast::Receiver<AudioPacket>, EngineError> {
-        self.stream(route, source)?
+        let (stream, _pinned) = self.stream(route, source)?;
+        stream
             .audio_tx
             .upgrade()
             .map(|tx| tx.subscribe())
@@ -125,16 +149,19 @@ impl AudioFxHub {
         &mut self,
         route: &AudioRoute,
         source: impl FnOnce() -> Result<FxSource, EngineError>,
-    ) -> Result<mpsc::Sender<FxControl>, EngineError> {
-        Ok(self.stream(route, source)?.control.clone())
+    ) -> Result<FxController, EngineError> {
+        let (_, controller) = self.stream(route, source)?;
+        Ok(controller)
     }
 
+    /// The route's stream with a hold on it, taken before a new worker can see its first block.
     fn stream(
         &mut self,
         route: &AudioRoute,
         source: impl FnOnce() -> Result<FxSource, EngineError>,
-    ) -> Result<&FxStream, EngineError> {
+    ) -> Result<(&FxStream, FxController), EngineError> {
         self.prune();
+        let mut pinned = None;
         if !self.streams.contains_key(route) {
             let node = route.fx.as_deref().ok_or_else(|| {
                 EngineError::Audio("the route runs through no audio FX".to_owned())
@@ -146,12 +173,16 @@ impl AudioFxHub {
                 .ok_or_else(|| {
                     EngineError::Audio(format!("audio FX `{node}` is not in the patch"))
                 })?;
-            let stream = spawn(source()?, settings, Arc::clone(&self.models))?;
+            let (stream, controller) = spawn(source()?, settings, Arc::clone(&self.models))?;
             self.streams.insert(route.clone(), stream);
+            pinned = Some(controller);
         }
-        self.streams
+        let stream = self
+            .streams
             .get(route)
-            .ok_or_else(|| EngineError::Audio("audio FX stream vanished".to_owned()))
+            .ok_or_else(|| EngineError::Audio("audio FX stream vanished".to_owned()))?;
+        let controller = pinned.unwrap_or_else(|| stream.controller());
+        Ok((stream, controller))
     }
 }
 
@@ -163,13 +194,19 @@ fn spawn(
     source: FxSource,
     settings: watch::Receiver<AudioProcessing>,
     models: Arc<DenoiseModels>,
-) -> Result<FxStream, EngineError> {
+) -> Result<(FxStream, FxController), EngineError> {
     let (pcm_tx, pcm_rx) = broadcast::channel(source.capacity);
     let (audio_tx, _) = broadcast::channel(audio::AUDIO_CHANNEL_CAP);
     let (control, commands) = mpsc::channel();
     let encoder = audio::spawn_encoder(source.channels, pcm_rx, audio_tx.clone())?;
     let weak_pcm = pcm_tx.downgrade();
     let weak_audio = audio_tx.downgrade();
+    let holds = Arc::new(());
+    let pinned = FxController {
+        commands: control.clone(),
+        _hold: Arc::clone(&holds),
+    };
+    let watched = Arc::downgrade(&holds);
     let worker = {
         std::thread::Builder::new()
             .name("sdrmm-audiofx".to_owned())
@@ -181,6 +218,7 @@ fn spawn(
                     pcm_tx,
                     audio_tx,
                     commands,
+                    holds: watched,
                     recorder: None,
                     failed: false,
                     held: 0,
@@ -190,12 +228,16 @@ fn spawn(
             })
             .map_err(|e| EngineError::Audio(format!("spawn audio FX thread: {e}")))?
     };
-    Ok(FxStream {
-        pcm_tx: weak_pcm,
-        audio_tx: weak_audio,
-        control,
-        worker,
-    })
+    Ok((
+        FxStream {
+            pcm_tx: weak_pcm,
+            audio_tx: weak_audio,
+            control,
+            holds,
+            worker,
+        },
+        pinned,
+    ))
 }
 
 /// One audio chain following its settings and the loaded denoise models.
@@ -266,6 +308,8 @@ struct Worker {
     pcm_tx: broadcast::Sender<PcmBlock>,
     audio_tx: broadcast::Sender<AudioPacket>,
     commands: mpsc::Receiver<FxControl>,
+    /// The stream's holds: the hub keeps one, every outside controller another.
+    holds: Weak<()>,
     recorder: Option<AudioTaps>,
     failed: bool,
     /// Frames of the last open squelch still inside the chain.
@@ -289,7 +333,7 @@ impl Worker {
             }
             match block.payload {
                 PcmPayload::Samples(samples) => {
-                    let payload = PcmPayload::Samples(self.processed(samples.to_vec()));
+                    let payload = PcmPayload::Samples(self.processed(Arc::from(&samples[..])));
                     self.held = self.tail();
                     self.emit(PcmBlock { payload, ..block });
                 }
@@ -313,7 +357,7 @@ impl Worker {
         let flushed = self.held.min(frames);
         self.held -= flushed;
         if flushed > 0 {
-            let zeros = vec![0.0; flushed * usize::from(channels.max(1))];
+            let zeros = std::iter::repeat_n(0.0, flushed * usize::from(channels.max(1))).collect();
             let payload = PcmPayload::Samples(self.processed(zeros));
             self.emit(PcmBlock {
                 start_frame,
@@ -340,6 +384,7 @@ impl Worker {
 
     fn idle(&self) -> bool {
         self.recorder.is_none()
+            && self.holds.strong_count() <= 1
             && self.audio_tx.receiver_count() == 0
             && self.pcm_tx.receiver_count() <= 1
     }
@@ -355,11 +400,12 @@ impl Worker {
         }
     }
 
-    fn processed(&mut self, mut pcm: Vec<f32>) -> Arc<[f32]> {
-        if let Err(error) = self.stage.process(&mut pcm) {
+    /// Runs the chain in place over a block built for this call, so it copies nothing.
+    fn processed(&mut self, mut pcm: Arc<[f32]>) -> Arc<[f32]> {
+        if let Err(error) = self.stage.process(Arc::make_mut(&mut pcm)) {
             report(&mut self.failed, &error);
         }
-        Arc::from(pcm)
+        pcm
     }
 
     fn tail(&self) -> usize {
@@ -631,6 +677,35 @@ mod tests {
         hub.retain(&HashSet::new());
         feed(&tx, &[0.1; 480], 0);
         assert!(matches!(rx.blocking_recv(), Err(RecvError::Closed)));
+    }
+
+    #[test]
+    fn a_route_opened_for_a_recording_waits_for_its_taps() {
+        let (tx, _keep) = broadcast::channel(64);
+        let mut hub = AudioFxHub::new(Arc::default());
+        hub.set("a", AudioProcessing::default());
+        let control = hub
+            .control(&route("a"), || Ok(source(&tx)))
+            .expect("the route opens");
+        for n in 0..5 {
+            feed(&tx, &[0.1; 480], n * 480);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(
+            hub.has(&route("a")),
+            "the route idled out before its recording"
+        );
+        assert!(control.send(FxControl::Record(None)).is_ok());
+        drop(control);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while hub.has(&route("a")) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the route outlived its recording"
+            );
+            feed(&tx, &[0.1; 480], 0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     #[test]

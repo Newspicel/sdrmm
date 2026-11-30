@@ -53,10 +53,6 @@ impl Upper {
         }
     }
 
-    pub(crate) fn reset(&mut self) {
-        self.calls = [None; USAGE_MARKERS];
-    }
-
     pub(crate) fn traffic(&self, stamp: Stamp, marker: u8, out: &mut Vec<DvFrame>) {
         let mut frame = stamp.frame(DvFrameKind::Voice);
         if let Some(call) = self.calls.get(usize::from(marker)).copied().flatten() {

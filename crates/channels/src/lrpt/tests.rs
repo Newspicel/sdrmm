@@ -37,7 +37,7 @@ struct Received {
     progress: usize,
 }
 
-fn run(chan: &mut LrptChannel, iq: &[Complex<f32>], lens: &[usize], received: &mut Received) {
+fn run(chan: &mut impl Channel, iq: &[Complex<f32>], lens: &[usize], received: &mut Received) {
     let mut out = ChannelOutputs::default();
     let mut at = 0;
     for len in lens.iter().cycle() {
@@ -47,16 +47,22 @@ fn run(chan: &mut LrptChannel, iq: &[Complex<f32>], lens: &[usize], received: &m
         let end = (at + len).min(iq.len());
         out.reset();
         chan.process(&iq[at..end], &mut out);
-        received.progress += out.video.len();
-        received.images.append(&mut out.images);
+        received.take(&mut out);
+        at = end;
+    }
+}
+
+impl Received {
+    fn take(&mut self, out: &mut ChannelOutputs) {
+        out.drain_live(|_| self.progress += 1);
+        self.images.extend(out.drain_images());
         for event in out.events.drain(..) {
-            received.events.push(
+            self.events.push(
                 event
                     .read::<LrptImage>()
                     .unwrap_or_else(|| panic!("unexpected event {event:?}")),
             );
         }
-        at = end;
     }
 }
 
@@ -177,10 +183,14 @@ fn a_failed_frame_is_rejected_beyond_the_picture() {
         *byte ^= 0xC3;
     }
     let iq = with_tail(modulate(LrptMode::Qpsk72, &frames, RATE));
-    let mut chan = channel(LrptMode::Qpsk72);
-    assert_eq!(chan.rejected(), 0);
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(channel(LrptMode::Qpsk72));
+    assert_eq!(chan.losses().rejected(), 0);
     run(&mut chan, &iq, &BLOCKS, &mut Received::default());
-    assert!(chan.rejected() >= 1, "rejected {}", chan.rejected());
+    assert!(
+        chan.losses().rejected() >= 1,
+        "rejected {}",
+        chan.losses().rejected()
+    );
 }
 
 #[test]
@@ -216,7 +226,9 @@ fn a_retune_closes_the_picture_as_partial() {
     let mut received = Received::default();
     run(&mut chan, &iq[..iq.len() * 3 / 5], &BLOCKS, &mut received);
     assert!(received.images.is_empty());
-    chan.retuned();
+    let mut out = ChannelOutputs::default();
+    chan.retuned(&mut out);
+    received.take(&mut out);
     run(
         &mut chan,
         &sdrmm_modem::synth::silence(4_096),
@@ -247,7 +259,13 @@ fn wrong_params_and_rates_are_rejected() {
         .is_err()
     );
     let mut chan = channel(LrptMode::Qpsk72);
-    assert!(chan.apply(settings(ChannelParams::bare("nfm"))).is_err());
+    assert!(
+        chan.apply(
+            settings(ChannelParams::bare("nfm")),
+            &mut ChannelOutputs::default()
+        )
+        .is_err()
+    );
 }
 
 fn coded_soft(frames: &[Cadu]) -> Vec<i16> {
@@ -342,7 +360,8 @@ fn a_recorded_meteor_m2_row_decodes_cleanly() {
     );
     assert_eq!(imagery.apids(), vec![64, 65, 68]);
     assert_eq!(imagery.packets_lost(), 0);
-    let row = &imagery.snapshot().luma[..8 * WIDTH];
+    let drawn = VideoPicture::drawn(|picture| imagery.draw(picture));
+    let row = &drawn.luma[..8 * WIDTH];
     let mean = row.iter().map(|&v| f64::from(v)).sum::<f64>() / row.len() as f64;
     let spread = row
         .iter()

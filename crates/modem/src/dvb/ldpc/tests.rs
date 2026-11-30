@@ -301,6 +301,32 @@ fn a_shortened_and_punctured_word_decodes_back_to_its_message() {
 }
 
 #[test]
+fn a_message_of_the_wrong_length_is_refused() {
+    let code = Ldpc::new(Rate::R1_2, Frame::Short).expect("short 1/2");
+    let shape = Shape {
+        shorten: 360,
+        ..Shape::default()
+    };
+    let mut codeword = Vec::new();
+    for len in [code.information - 1, code.information + 1] {
+        assert!(
+            code.encode(&message(len, 3), &mut codeword).is_none(),
+            "{len}"
+        );
+    }
+    for len in [code.message(shape) - 1, code.message(shape) + 1] {
+        let refused = code.encode_shaped(&message(len, 3), shape, &mut codeword);
+        assert!(refused.is_none(), "{len}");
+    }
+    assert!(codeword.is_empty());
+    assert!(
+        code.encode(&message(code.information, 3), &mut codeword)
+            .is_some()
+    );
+    assert_eq!(codeword.len(), code.length);
+}
+
+#[test]
 fn a_clean_codeword_decodes_without_an_iteration() {
     let mut code = Ldpc::new(Rate::R1_2, Frame::Short).expect("short 1/2");
     let information = message(code.information, 11);

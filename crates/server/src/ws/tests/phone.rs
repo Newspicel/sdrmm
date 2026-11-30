@@ -451,3 +451,17 @@ async fn a_closed_phone_socket_makes_its_nodes_offline() {
     wait_until(|| standing(&state).as_deref() == Some(PHONE_OFFLINE)).await;
     assert!(!state.phones.online(&id));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_link_dropped_without_leaving_still_takes_the_phone_offline() {
+    let store = Arc::new(crate::Store::open(None).expect("in-memory store"));
+    let state = AppState::new(test_engine(), store);
+    let paired = pair_one(&state.phones);
+    let id = paired.phone.id.clone();
+    let link = PhoneLink::join(&state, &Identity::Phone(id.clone()))
+        .await
+        .expect("a phone joins");
+    assert!(state.phones.online(&id));
+    drop(link);
+    wait_until(|| !state.phones.online(&id)).await;
+}

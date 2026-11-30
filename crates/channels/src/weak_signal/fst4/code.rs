@@ -136,6 +136,7 @@ impl Code {
         }
     }
 
+    #[cfg(any(test, feature = "synth"))]
     pub(super) fn encode(&self, payload: &[bool]) -> [bool; N] {
         encode_message(self.payload, &with_crc(payload))
     }

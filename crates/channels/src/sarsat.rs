@@ -133,7 +133,6 @@ pub struct SarsatChannel {
     history: [f32; HISTORY_CHIPS],
     chip_clock: u64,
     clock: u64,
-    rejected: u32,
 }
 
 fn params(settings: &ChannelSettings) -> Result<SarsatParams, ChannelError> {
@@ -219,7 +218,7 @@ impl SarsatChannel {
         }
         match message::decode(word, &reliability, locked.self_test) {
             Some(decoded) => out.events.push(DecoderEvent::of(&decoded)),
-            None => self.rejected = self.rejected.saturating_add(1),
+            None => out.reject(1),
         }
         self.stop();
     }
@@ -290,11 +289,6 @@ impl SarsatChannel {
         }
         iq.len()
     }
-
-    fn reset(&mut self) {
-        self.search.reset();
-        self.stop();
-    }
 }
 
 impl NativeChannel for SarsatChannel {
@@ -319,21 +313,20 @@ impl NativeChannel for SarsatChannel {
             history: [0.0; HISTORY_CHIPS],
             chip_clock: 0,
             clock: 0,
-            rejected: 0,
         })
     }
 }
 
 impl Channel for SarsatChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         check_params(&params)?;
         self.search.set_bandwidth(params.bandwidth_hz);
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -350,10 +343,6 @@ impl Channel for SarsatChannel {
                 }
             }
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.rejected
     }
 }
 

@@ -4,7 +4,7 @@ use sdrmm_modem::spread::FhssDemod;
 use sdrmm_modem_test_support::ber::{
     Curve,
     catalog::{
-        FULL_ERRORS,
+        FULL_ERRORS, Tier,
         spread::{
             BARKER11_AWGN, BARKER11_GRID, BARKER11_QPSK_AWGN, BARKER11_QPSK_GRID,
             BARKER11_QPSK_SEED, BARKER11_SEED, CCK_LIMITS, CCK11_AWGN, CCK11_GRID, CCK11_SEED,
@@ -101,17 +101,13 @@ fn every_chain_round_trips_clean_at_high_ebn0() {
 #[test]
 fn every_committed_curve_matches_its_baseline() {
     for (name, link, grid, seed, stem) in ROWS {
-        let committed = load_curve(stem);
-        let measured = sweep::sweep_ber(
+        sweep::assert_prefix_matches(
+            name,
             &link(),
             &ChannelSpec::default(),
-            &grid[..3],
-            *seed,
-            FULL_ERRORS,
-            FULL_CAP,
+            &Tier::full(grid, *seed, FULL_CAP),
+            &load_curve(stem),
         );
-        let worst = sweep::worst_penalty_db_vs_curve(&measured, &committed, grid[0], grid[2]);
-        assert!(worst.abs() < 0.5, "{name} drift vs committed: {worst} dB");
     }
 }
 
@@ -573,30 +569,7 @@ fn hopping_rows(link: &Link, op_db: f64, seed: u64) -> Vec<LimitRow> {
 
 fn assert_table_matches(stem: &str, rows: &[LimitRow]) {
     let committed = limits::load_json(&baseline_path(stem)).unwrap();
-    let mut faults = Vec::new();
-    for row in &committed.rows {
-        let Some(m) = rows.iter().find(|m| m.axis == row.axis) else {
-            faults.push(format!("row '{}' vanished", row.axis));
-            continue;
-        };
-        assert_eq!(
-            m.criterion, row.criterion,
-            "criterion changed on '{}'",
-            row.axis
-        );
-        assert_eq!(m.unit, row.unit, "unit changed on '{}'", row.axis);
-        let worse_by = if row.criterion == limits::DEGRADATION_CRITERION {
-            m.threshold - row.threshold
-        } else {
-            row.threshold - m.threshold
-        };
-        if m.threshold.is_nan() || worse_by > 0.2 * row.threshold.abs().max(0.5) {
-            faults.push(format!(
-                "row '{}': committed {} -> measured {} {}",
-                row.axis, row.threshold, m.threshold, m.unit
-            ));
-        }
-    }
+    let faults = limits::compare_rows(rows, &committed.rows, 0.2);
     assert!(faults.is_empty(), "{stem} regressions: {faults:#?}");
 }
 
@@ -696,24 +669,7 @@ fn remeasure_curve(link: &Link, grid: &[f64], seed: u64, name: &str) -> Curve {
         FULL_ERRORS,
         FULL_CAP,
     );
-    for p in &measured.curve.points {
-        println!(
-            "{:>5.1} dB  {:>8} / {:<10} BER {:.3e}",
-            p.ebn0_db,
-            p.errors,
-            p.trials,
-            p.rate()
-        );
-    }
-    let path = baseline_path(name);
-    if path.exists() {
-        let committed: Curve = sweep::load_json(&path).unwrap();
-        sweep::assert_curve_matches(name, &measured, &committed);
-    } else {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        sweep::save_json(&measured.curve, &path).unwrap();
-        println!("baseline created at {}", path.display());
-    }
+    sweep::check_or_write_baseline(name, &measured, &baseline_path(name));
     measured.curve
 }
 
@@ -747,24 +703,7 @@ fn measure_table_full(
         .operating_point_db()
         .expect("grid must bracket BER 1e-3");
     table.rows = rows(op_db);
-    println!(
-        "{entry}: sensitivity 1e-2 {:?}  1e-3 {:?}  1e-4 {:?}",
-        table.sensitivity_db_1e2, table.sensitivity_db_1e3, table.sensitivity_db_1e4
-    );
-    for row in &table.rows {
-        println!("{:<24} {:>14.4} {}", row.axis, row.threshold, row.unit);
-    }
-    let path = baseline_path(stem);
-    if path.exists() {
-        let committed = limits::load_json(&path).unwrap();
-        if let Err(faults) = limits::compare_tables(&table, &committed, 0.2) {
-            panic!("limits regressions: {faults:#?}");
-        }
-    } else {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        limits::save_json(&table, &path).unwrap();
-        println!("baseline created at {}", path.display());
-    }
+    limits::check_or_write_baseline(&table, &baseline_path(stem), 0.2);
 }
 
 #[test]

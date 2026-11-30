@@ -1,7 +1,9 @@
 use std::f32::consts::TAU;
 
 use num_complex::Complex;
-use sdrmm_dsp::{design_lowpass_blackman_harris, design_rrc_unit_energy, math::fft::Transform};
+use sdrmm_dsp::{
+    SampleFir, design_lowpass_blackman_harris, design_rrc_unit_energy, math::fft::Transform,
+};
 
 pub const RATE: f64 = 12_000.0;
 pub const SYMBOL_RATE: f64 = 1_200.0;
@@ -19,42 +21,6 @@ const CARRIER_LOCKED: f32 = 0.7;
 const SOFT_LIMIT: f32 = 2.0;
 const HISTORY: usize = 24;
 const RESNAP_BINS: f32 = 4.0;
-
-pub struct SampleFir {
-    taps: Vec<f32>,
-    history: Vec<Complex<f32>>,
-    head: usize,
-}
-
-impl SampleFir {
-    pub fn new(taps: Vec<f32>) -> Self {
-        let length = taps.len();
-        Self {
-            taps,
-            history: vec![Complex::new(0.0, 0.0); 2 * length],
-            head: 0,
-        }
-    }
-
-    pub fn push(&mut self, sample: Complex<f32>) -> Complex<f32> {
-        let length = self.taps.len();
-        self.head = if self.head == 0 {
-            length - 1
-        } else {
-            self.head - 1
-        };
-        self.history[self.head] = sample;
-        self.history[self.head + length] = sample;
-        let mut acc = Complex::new(0.0, 0.0);
-        for (value, &tap) in self.history[self.head..self.head + length]
-            .iter()
-            .zip(&self.taps)
-        {
-            acc += *value * tap;
-        }
-        acc
-    }
-}
 
 pub struct BpskDemod {
     samples_per_symbol: f64,

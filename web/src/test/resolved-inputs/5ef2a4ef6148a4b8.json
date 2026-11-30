@@ -1,6 +1,6 @@
 {
   "name": "5ef2a4ef6148a4b8",
-  "test": "stopping a radio > leaves the radio's settings to the inspector",
+  "test": "stopping a radio > keeps Start where Stop was and Forget radio last",
   "graph": {
     "nodes": [
       {

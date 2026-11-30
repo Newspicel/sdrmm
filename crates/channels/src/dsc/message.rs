@@ -301,16 +301,19 @@ pub fn decode(symbols: &[i32]) -> DscMessage {
     match format {
         Format::DistressAlert => decode_distress(symbols),
         Format::AllShipsCall => decode_all_ships(symbols),
-        Format::IndividualStationCall => decode_individual(symbols),
+        Format::IndividualStationCall | Format::GroupCall => decode_addressed(symbols, format),
         Format::GeographicAreaGroupCall => decode_area(symbols),
-        Format::GroupCall | Format::AutomaticServiceCall | Format::Unknown => {
-            let mut message = DscMessage::blank(symbols, format);
-            if format != Format::Unknown {
-                message.from = extract_mmsi(symbols, 2);
-            }
-            "Unsupported".clone_into(&mut message.status);
-            message
-        }
+        Format::AutomaticServiceCall => DscMessage {
+            category: category_at(symbols, 7),
+            to: extract_mmsi(symbols, 2),
+            from: extract_mmsi(symbols, 8),
+            status: "Unsupported".to_owned(),
+            ..DscMessage::blank(symbols, format)
+        },
+        Format::Unknown => DscMessage {
+            status: "Unsupported".to_owned(),
+            ..DscMessage::blank(symbols, format)
+        },
     }
 }
 
@@ -343,14 +346,15 @@ fn decode_all_ships(symbols: &[i32]) -> DscMessage {
     .with_tail(symbols, 16)
 }
 
-fn decode_individual(symbols: &[i32]) -> DscMessage {
+/// An individual and a group call share one layout: the called address, then the caller.
+fn decode_addressed(symbols: &[i32], format: Format) -> DscMessage {
     let mut message = DscMessage {
         category: category_at(symbols, 7),
         to: extract_mmsi(symbols, 2),
         from: extract_mmsi(symbols, 8),
         tc1: at(symbols, 13).map(FirstCommand::from_symbol),
         tc2: at(symbols, 14).map(SecondCommand::from_symbol),
-        ..DscMessage::blank(symbols, Format::IndividualStationCall)
+        ..DscMessage::blank(symbols, format)
     };
     let position_request =
         message.tc1 == Some(FirstCommand::ShipPositionOrLocationRegistrationUpdating);
@@ -754,11 +758,27 @@ mod tests {
 
     #[test]
     fn unsupported_formats_surface_the_sender() {
-        let m = decoded(&[114, 114, 1, 23, 45, 67, 89]);
-        assert_eq!(m.format, Format::GroupCall);
-        assert_eq!(m.from.as_deref(), Some("012345678"));
+        let m = decoded(&[123, 123, 0, 23, 71, 0, 0, 100, 23, 82, 30, 0, 0]);
+        assert_eq!(m.format, Format::AutomaticServiceCall);
+        assert_eq!(m.to.as_deref(), Some("002371000"));
+        assert_eq!(m.from.as_deref(), Some("238230000"));
         assert_eq!(m.status, "Unsupported");
         assert_eq!(decoded(&[]).format, Format::Unknown);
+    }
+
+    #[test]
+    fn group_call_names_the_caller_and_checks_its_ecc() {
+        let m = decoded(&[
+            114, 114, 2, 11, 23, 45, 60, 100, 23, 82, 30, 0, 0, 100, 126, 126, 126, 126, 126, 126,
+            126, 117, 45, 117, 117,
+        ]);
+        assert_eq!(m.format, Format::GroupCall);
+        assert_eq!(m.category, Category::Routine);
+        assert_eq!(m.to.as_deref(), Some("021123456"));
+        assert_eq!(m.from.as_deref(), Some("238230000"));
+        assert_eq!(m.tc1, Some(FirstCommand::AllModesTp));
+        assert_eq!(m.eos, EndOfSequence::AcknowledgeRq);
+        assert_eq!(m.status, "OK");
     }
 
     #[test]

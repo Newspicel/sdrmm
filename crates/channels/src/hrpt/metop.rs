@@ -34,7 +34,9 @@ pub const ROLL_OFF: f64 = 0.5;
 pub const BANDWIDTH_HZ: f64 = SYMBOL_RATE * (1.0 + ROLL_OFF);
 const PULSE_SPAN: usize = 8;
 const CARRIER_BW: f64 = 0.004;
-const FREQUENCY_AID: f64 = 0.01;
+/// Slow enough that the aid pulls in through the noise at the edge of the code's reach, still
+/// within a couple of milliseconds.
+const FREQUENCY_AID: f64 = 3e-4;
 /// A two-byte insert zone sits ahead of the `M_PDU`.
 pub const LAYOUT: MpduLayout = MpduLayout { insert_zone: 2 };
 pub const AVHRR_VCID: u8 = 9;
@@ -100,7 +102,8 @@ struct Lines {
 }
 
 impl Lines {
-    /// Whether `packet` is a whole AVHRR line; lines it shows were skipped count as lost.
+    /// Whether `packet` is a whole AVHRR line; lines it shows were skipped count as lost, and
+    /// so does a broken one, once.
     fn take(&mut self, packet: &[u8]) -> bool {
         let Some(header) = PacketHeader::parse(packet) else {
             return false;
@@ -108,20 +111,17 @@ impl Lines {
         if !AVHRR_APIDS.contains(&header.apid) {
             return false;
         }
-        if packet.len() != PACKET_BYTES || !parity_holds(packet) {
-            self.lost = self.lost.saturating_add(1);
-            return false;
-        }
-        if let Some((apid, previous)) = self.last
-            && apid == header.apid
-        {
-            let gap = sequence_gap(previous, header.sequence);
-            if gap < MAX_GAP {
-                self.lost = self.lost.saturating_add(gap);
+        let whole = packet.len() == PACKET_BYTES && parity_holds(packet);
+        let gap = match self.last {
+            Some((apid, previous)) if apid == header.apid => {
+                sequence_gap(previous, header.sequence)
             }
-        }
+            _ => 0,
+        };
+        let skipped = if gap < MAX_GAP { gap } else { 0 };
+        self.lost = self.lost.saturating_add(skipped + u32::from(!whole));
         self.last = Some((header.apid, header.sequence));
-        true
+        whole
     }
 }
 
@@ -139,7 +139,6 @@ pub struct Link {
     packets: Depacketizer,
     line: Box<[u8; PACKET_BYTES]>,
     lines: Lines,
-    failed: u32,
     since_good: usize,
 }
 
@@ -166,7 +165,6 @@ impl Link {
             packets: depacketizer(),
             line: Box::new([0; PACKET_BYTES]),
             lines: Lines::default(),
-            failed: 0,
             since_good: 0,
         })
     }
@@ -183,12 +181,11 @@ impl Link {
         self.since_good = 0;
     }
 
-    /// CADUs Reed-Solomon could not mend, frames the framer gave up and lines never drawn.
+    /// Frames the framer gave up and lines never drawn. A CADU Reed-Solomon could not mend is
+    /// not among them: [`Self::next`] hands it out marked damaged, and that is where it counts.
     #[must_use]
     pub fn dropped(&self) -> u32 {
-        self.failed
-            .saturating_add(self.framer.dropped())
-            .saturating_add(self.lines.lost)
+        self.framer.dropped().saturating_add(self.lines.lost)
     }
 
     /// The last complete AVHRR packet, primary header first.
@@ -248,7 +245,6 @@ impl Link {
         let coded = &mut self.cadu[ASM_BYTES..];
         randomize(coded);
         if self.rs.decode_interleaved(coded, INTERLEAVE).failed > 0 {
-            self.failed = self.failed.saturating_add(1);
             return Pushed {
                 cadu: Some(Framed {
                     flywheel: true,
@@ -339,6 +335,8 @@ mod tests {
         corrupt[200] ^= 1;
         assert!(!lines.take(&corrupt));
         assert!(!lines.take(&packet(34, 5)));
+        assert_eq!(lines.lost, 3);
+        assert!(lines.take(&packet(103, 5)));
         assert_eq!(lines.lost, 3);
     }
 

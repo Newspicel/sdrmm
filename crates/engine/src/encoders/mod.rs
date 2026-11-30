@@ -3,28 +3,31 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{
-        Arc, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
-    thread::JoinHandle,
+    sync::{Arc, MutexGuard, PoisonError, mpsc},
 };
 
 use sdrmm_decoder::encoder::{EncoderParams, encoder};
+use sdrmm_device::{Latency, Supervised};
 use sdrmm_wire::{
     AudioProcessing, EncoderInput, NetworkExportSettings, NetworkExportStatus, NodeStream,
-    RecordingStatus, ServerEvent, StateScope,
+    RecordingStatus, ServerEvent, StateScope, ThreadFault,
 };
+use tokio::sync::broadcast;
 
 use crate::{
-    Engine, EngineError, NetworkExportState, check_export_request, denoise_models::DenoiseModels,
-    join_network_writer, join_recording_writer, network_export, recording,
-    recording::RecordingShared, remove_recording_files, transmit::AirTap,
+    Engine, EngineError, NetworkExportState,
+    armed::{Refused, until_committed},
+    check_export_request,
+    denoise_models::DenoiseModels,
+    network_export,
+    recording::{self, ArmedTake, IqTake, RecorderTap, RecordingShared, Take},
+    transmit::AirTap,
 };
 
 mod run;
 mod voice;
+
+const THREAD: &str = "sdrmm-encoder";
 
 use run::{Command, EncoderShared, Run, Sink, SinkKind};
 use voice::Voice;
@@ -43,45 +46,22 @@ pub(crate) struct EncodedBand {
     pub(crate) width_hz: f64,
 }
 
+/// An encoder's baseband take; the encoder's clock holds its tap.
 struct EncodedRecording {
-    file: String,
-    started_at: String,
-    shared: Arc<RecordingShared>,
-    writer: JoinHandle<()>,
+    take: Take<RecordingShared>,
 }
+
+/// An encoder's baseband take armed but not yet attached.
+pub(crate) type EncodedArm = ArmedTake<RecorderTap, RecordingShared>;
 
 impl EncodedRecording {
     fn status(&self) -> RecordingStatus {
-        RecordingStatus {
-            file: self.file.clone(),
-            stream: 0,
-            node: None,
-            started_at: self.started_at.clone(),
-            samples: self.shared.samples(),
-            bytes: self.shared.bytes(),
-            overruns: 0,
-            error: self.shared.error(),
-        }
+        self.take.status(0, None, 0)
     }
 
-    fn finish(self) -> RecordingStatus {
-        let Self {
-            file,
-            started_at,
-            shared,
-            writer,
-        } = self;
-        join_recording_writer(writer);
-        RecordingStatus {
-            file,
-            stream: 0,
-            node: None,
-            started_at,
-            samples: shared.samples(),
-            bytes: shared.bytes(),
-            overruns: 0,
-            error: shared.error(),
-        }
+    fn finish(mut self) -> RecordingStatus {
+        self.take.finish();
+        self.status()
     }
 }
 
@@ -90,14 +70,18 @@ struct Running {
     band: EncodedBand,
     commands: mpsc::Sender<Command>,
     voice: Option<Voice>,
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    thread: Supervised,
     recording: Option<EncodedRecording>,
     export: Option<NetworkExportState>,
 }
 
 impl Running {
-    fn start(spec: &EncoderSpec, models: &Arc<DenoiseModels>) -> Result<Self, EngineError> {
+    /// Starts the encoder's clock. If it panics, clients are told to look again.
+    fn start(
+        spec: &EncoderSpec,
+        models: &Arc<DenoiseModels>,
+        told: broadcast::Sender<ServerEvent>,
+    ) -> Result<Self, EngineError> {
         let found = encoder(&spec.params.type_id)?;
         let descriptor = found.descriptor();
         let band = EncodedBand {
@@ -109,26 +93,37 @@ impl Running {
         let voice = (descriptor.input == EncoderInput::Audio)
             .then(|| Voice::spawn(spec.audio.clone(), Arc::clone(models), commands.clone()))
             .transpose()?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let halt = stop.clone();
         let run = Run::new(tx, band.rate, Arc::new(EncoderShared::default()));
-        let thread = std::thread::Builder::new()
-            .name("sdrmm-encoder".to_owned())
-            .spawn(move || {
-                sdrmm_device::schedule::claim(sdrmm_device::Latency::Interactive);
-                run.run(&received, &halt);
-            })
-            .map_err(|error| EngineError::Audio(format!("spawn encoder thread: {error}")))?;
+        let thread = Supervised::spawn(
+            THREAD,
+            Latency::Interactive,
+            move |_| {
+                let _ = told.send(ServerEvent::StateChanged {
+                    scope: StateScope::All,
+                });
+            },
+            move |stop| run.run(&received, &stop),
+        )
+        .map_err(|error| EngineError::Audio(format!("spawn encoder thread: {error}")))?;
         Ok(Self {
             spec: spec.clone(),
             band,
             commands,
             voice,
-            stop,
-            thread: Some(thread),
+            thread,
             recording: None,
             export: None,
         })
+    }
+
+    /// Runs `spec` on a clock that is still going.
+    fn runs(&self, spec: &EncoderSpec) -> bool {
+        self.thread.alive() && self.spec == *spec
+    }
+
+    /// Runs `spec`'s mode on a clock that is still going.
+    fn runs_mode(&self, spec: &EncoderSpec) -> bool {
+        self.thread.alive() && self.spec.params.type_id == spec.params.type_id
     }
 
     fn send(&self, node: &str, command: Command) -> Result<(), EngineError> {
@@ -151,12 +146,7 @@ impl Running {
 
     /// Stops the clock and lets every sink on it finish.
     fn halt(mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take()
-            && thread.join().is_err()
-        {
-            tracing::error!("an encoder thread panicked");
-        }
+        self.thread.stop_and_join();
         if let Some(recording) = self.recording.take() {
             recording.finish();
         }
@@ -194,6 +184,26 @@ impl EncoderHub {
             .send(node, Command::Attach(Sink::Air(tap)))
     }
 
+    #[cfg(test)]
+    pub(crate) fn thread(&self, node: &str) -> Option<&Supervised> {
+        self.runs.get(node).map(|running| &running.thread)
+    }
+
+    /// Every encoder whose clock panicked, by its node.
+    pub(crate) fn faults(&self) -> Vec<ThreadFault> {
+        self.runs
+            .iter()
+            .filter_map(|(node, running)| {
+                Some(ThreadFault {
+                    thread: THREAD.to_owned(),
+                    node: Some(node.clone()),
+                    panics: 1,
+                    error: running.thread.fault()?.to_owned(),
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn node_streams(&self) -> Vec<NodeStream> {
         self.runs
             .iter()
@@ -214,8 +224,8 @@ impl Engine {
         let restarted = {
             let mut hub = self.encoders();
             match hub.runs.get_mut(node) {
-                Some(running) if running.spec == *spec => return Ok(()),
-                Some(running) if running.spec.params.type_id == spec.params.type_id => {
+                Some(running) if running.runs(spec) => return Ok(()),
+                Some(running) if running.runs_mode(spec) => {
                     if running.spec.params != spec.params {
                         let tx = encoder(&spec.params.type_id)?.open(&spec.params)?;
                         running.send(node, Command::Retune(tx))?;
@@ -227,7 +237,8 @@ impl Engine {
                     return Ok(());
                 }
                 _ => {
-                    let started = Running::start(spec, &self.denoise_models)?;
+                    let started =
+                        Running::start(spec, &self.denoise_models, self.event_tx.clone())?;
                     hub.runs.insert(node.to_owned(), started)
                 }
             }
@@ -307,64 +318,68 @@ impl Engine {
         &self,
         node: &str,
     ) -> Result<RecordingStatus, EngineError> {
-        let band = self.encoders().band(node)?;
-        let dir = self.recordings_dir.clone().ok_or_else(|| {
-            EngineError::Recording("no recordings directory configured".to_owned())
-        })?;
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| EngineError::RecordingIo(format!("create {}: {e}", dir.display())))?;
-        let started_at = jiff::Timestamp::now();
-        let (sigmf, file) = recording::create_writer(
-            &dir,
-            &format!("bb_{node}"),
-            0,
-            started_at,
-            band.rate,
-            0.0,
-            "encoder",
+        let status = until_committed(
+            || self.arm_encoder_recording(node),
+            |armed| self.commit_encoder_recording(node, armed),
         )?;
-        let stem = sigmf.stem().to_path_buf();
-        let (tap, position, messages, shared) = recording::create_tap(band.rate);
-        drop(position);
-        let writer = recording::spawn_writer(sigmf, messages, shared.clone())?;
-        let take = EncodedRecording {
-            file,
-            started_at: started_at.to_string(),
-            shared,
-            writer,
+        self.encoder_changed();
+        Ok(status)
+    }
+
+    pub(crate) fn arm_encoder_recording(&self, node: &str) -> Result<EncodedArm, EngineError> {
+        let band = {
+            let hub = self.encoders();
+            let running = hub.running(node)?;
+            if running.recording.is_some() {
+                return Err(EngineError::Recording(
+                    "this encoder is already recording".to_owned(),
+                ));
+            }
+            running.band
         };
-        let committed = {
+        recording::arm(
+            self.recordings_dir.as_deref(),
+            &IqTake {
+                prefix: format!("bb_{node}"),
+                stream: 0,
+                sample_rate: band.rate,
+                center_hz: 0.0,
+                hardware: "encoder",
+                arrival_rate: band.rate,
+            },
+        )
+    }
+
+    pub(crate) fn commit_encoder_recording(
+        &self,
+        node: &str,
+        armed: EncodedArm,
+    ) -> Result<RecordingStatus, Refused> {
+        let refused = {
             let mut hub = self.encoders();
-            match hub.running_mut(node) {
-                Ok(running) if running.recording.is_none() => running
+            let running = hub.running_mut(node)?;
+            if running.recording.is_some() {
+                return Err(
+                    EngineError::Recording("this encoder is already recording".to_owned()).into(),
+                );
+            }
+            let attached = armed.feed(|tap| {
+                running
                     .send(node, Command::Attach(Sink::Record { tap, at: 0 }))
-                    .map(|()| {
-                        let status = take.status();
-                        running.recording = Some(take);
-                        status
-                    })
-                    .map_err(|error| (error, None)),
-                Ok(_) => Err((
-                    EngineError::Recording("this encoder is already recording".to_owned()),
-                    Some((tap, take)),
-                )),
-                Err(error) => Err((error, Some((tap, take)))),
+                    .ok()
+            });
+            match attached {
+                Ok(((), take)) => {
+                    let recording = EncodedRecording { take };
+                    let status = recording.status();
+                    running.recording = Some(recording);
+                    return Ok(status);
+                }
+                Err(rest) => rest,
             }
         };
-        match committed {
-            Ok(status) => {
-                self.encoder_changed();
-                Ok(status)
-            }
-            Err((error, unused)) => {
-                if let Some((tap, take)) = unused {
-                    drop(tap);
-                    take.finish();
-                }
-                remove_recording_files(&stem);
-                Err(error)
-            }
-        }
+        drop(refused);
+        Err(EngineError::EncoderNotRunning(node.to_owned()).into())
     }
 
     pub fn stop_encoder_baseband_recording(
@@ -402,56 +417,48 @@ impl Engine {
     ) -> Result<NetworkExportStatus, EngineError> {
         check_export_request(&export, &settings)?;
         let band = self.encoders().band(node)?;
-        let network_export::Started {
-            tap,
-            shared,
-            writer,
-            ..
-        } = network_export::start(&settings)?;
-        let state = NetworkExportState {
-            clients_seen: 0,
-            node: export,
-            stream: 0,
-            settings,
-            sample_rate: band.rate.round() as u64,
-            center_hz: 0,
-            shared,
-            refeed: None,
-            writer: Some(writer),
-            overruns_at_start: 0,
-            samples_seen: 0,
-            error_seen: false,
-        };
-        let committed = {
+        let network_export::Started { armed, shared, .. } = network_export::start(&settings)?;
+        let refused = {
             let mut hub = self.encoders();
-            match hub.running_mut(node) {
-                Ok(running) if running.export.is_none() => {
-                    match running.send(node, Command::Attach(Sink::Export(tap))) {
-                        Ok(()) => {
-                            let status = state.status(0);
-                            running.export = Some(state);
-                            Ok(status)
-                        }
-                        Err(error) => Err((error, state)),
-                    }
+            let running = hub.running_mut(node)?;
+            if running.export.is_some() {
+                return Err(EngineError::NetworkExport(
+                    "this encoder is already being exported".to_owned(),
+                ));
+            }
+            let attached =
+                armed.feed(|tap| running.send(node, Command::Attach(Sink::Export(tap))).ok());
+            match attached {
+                Ok(((), writer)) => {
+                    let state = NetworkExportState {
+                        clients_seen: 0,
+                        node: export,
+                        stream: 0,
+                        settings,
+                        sample_rate: band.rate.round() as u64,
+                        center_hz: 0,
+                        shared,
+                        refeed: None,
+                        writer,
+                        overruns_at_start: 0,
+                        samples_seen: 0,
+                        error_seen: false,
+                    };
+                    let status = state.status(0);
+                    running.export = Some(state);
+                    Ok(status)
                 }
-                Ok(_) => Err((
-                    EngineError::NetworkExport("this encoder is already being exported".to_owned()),
-                    state,
-                )),
-                Err(error) => Err((error, state)),
+                Err(rest) => Err(rest),
             }
         };
-        match committed {
+        match refused {
             Ok(status) => {
                 self.encoder_changed();
                 Ok(status)
             }
-            Err((error, mut state)) => {
-                if let Some(writer) = state.writer.take() {
-                    join_network_writer(writer);
-                }
-                Err(error)
+            Err(rest) => {
+                drop(rest);
+                Err(EngineError::EncoderNotRunning(node.to_owned()))
             }
         }
     }

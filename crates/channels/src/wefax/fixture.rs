@@ -9,7 +9,8 @@ pub(crate) fn wefax_decoder() -> Positive {
         r#""lines":120"#,
         r#""complete":true"#,
     ])
-    .hearing(|| signal().heard())
+    .pictures(1)
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

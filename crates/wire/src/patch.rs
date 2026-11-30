@@ -374,8 +374,8 @@ pub const MAX_SIGNAL_MAP_BANDWIDTH_HZ: u64 = 100_000_000;
 #[serde(default)]
 pub struct RecorderNode {
     pub recording: bool,
-    /// Seconds of IQ kept in memory ahead of the record button, so a saved file starts before the
-    /// press. Zero records from the press on.
+    /// Seconds of a radio's IQ kept in memory ahead of the record button, so a saved file starts
+    /// before the press. Zero records from the press on. Channels wired in record from the press.
     #[serde(default)]
     pub pre_roll_s: u32,
 }
@@ -385,12 +385,6 @@ impl RecorderNode {
     pub const fn valid(&self) -> bool {
         crate::preroll::pre_roll_valid(self.pre_roll_s)
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(default)]
-pub struct BasebandRecorderNode {
-    pub recording: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -417,8 +411,9 @@ pub struct SpeakerNode {
 pub const SPEAKER_VOLUME_RANGE_DB: f32 = 60.0;
 
 /// A bare name is a device of the listener's own machine, as a speaker always stored it.
+/// Unknown fields are refused, so a stray object never falls back to the server's card.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum SpeakerOutput {
     Listener(String),
     /// The server's own sound card: a device by name, or None for the server's default.
@@ -431,9 +426,10 @@ impl SpeakerNode {
     #[must_use]
     pub fn valid(&self) -> bool {
         self.output_valid()
+            && self.volumes.len() <= MAX_EDGES
             && self.volumes.iter().all(|(source, volume)| {
                 !source.is_empty()
-                    && source.chars().count() <= MAX_SPEAKER_OUTPUT_LEN
+                    && source.len() <= MAX_NODE_ID_LEN
                     && (0.0..=1.0).contains(volume)
             })
     }
@@ -587,8 +583,7 @@ impl NodeBody {
         match self {
             Self::Device(device) => device.waiting = true,
             Self::Recorder(RecorderNode { recording, .. })
-            | Self::AudioRecorder(AudioRecorderNode { recording, .. })
-            | Self::BasebandRecorder(BasebandRecorderNode { recording }) => *recording = false,
+            | Self::AudioRecorder(AudioRecorderNode { recording, .. }) => *recording = false,
             _ => {}
         }
     }
@@ -703,7 +698,12 @@ impl std::fmt::Display for PatchError {
             Self::TooManyEdges => write!(f, "too many edges (max {MAX_EDGES})"),
             Self::NodeId(id) => write!(f, "invalid node id {id:?}"),
             Self::DuplicateNode(id) => write!(f, "duplicate node id {id}"),
-            Self::Label(id) => write!(f, "label of node {id} is longer than {MAX_NAME_LEN}"),
+            Self::Label(id) => {
+                write!(
+                    f,
+                    "label of node {id} must be 1..={MAX_NAME_LEN} characters"
+                )
+            }
             Self::Geometry(id) => write!(f, "node {id} sits outside the canvas bounds"),
             Self::Gps(reason) => write!(f, "invalid GPS source: {reason}"),
             Self::ChannelType(ty) => write!(f, "unknown channel type {ty:?}"),

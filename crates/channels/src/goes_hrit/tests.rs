@@ -28,12 +28,23 @@ pub(super) struct Received {
 }
 
 pub(super) fn run(
-    chan: &mut GoesHritChannel,
+    chan: &mut impl Channel,
     iq: &[Complex<f32>],
     lens: &[usize],
     received: &mut Received,
 ) {
+    run_watched(chan, iq, lens, received, true);
+}
+
+fn run_watched(
+    chan: &mut impl Channel,
+    iq: &[Complex<f32>],
+    lens: &[usize],
+    received: &mut Received,
+    watched: bool,
+) {
     let mut out = ChannelOutputs::default();
+    out.set_video_wanted(watched);
     let mut at = 0;
     for len in lens.iter().cycle() {
         if at >= iq.len() {
@@ -42,26 +53,32 @@ pub(super) fn run(
         let end = (at + len).min(iq.len());
         out.reset();
         chan.process(&iq[at..end], &mut out);
-        received.progress += out.video.len();
-        received.images.append(&mut out.images);
-        for event in out.events.drain(..) {
-            if let Some(picture) = event.read::<GoesHritImage>() {
-                received.pictures.push(picture);
-            } else if let Some(file) = event.read::<BroadcastData>() {
-                received.files.push(file);
-            } else {
-                panic!("unexpected event {event:?}");
-            }
-        }
+        received.take(&mut out);
         at = end;
     }
 }
 
+impl Received {
+    fn take(&mut self, out: &mut ChannelOutputs) {
+        out.drain_live(|_| self.progress += 1);
+        self.images.extend(out.drain_images());
+        for event in out.events.drain(..) {
+            if let Some(picture) = event.read::<GoesHritImage>() {
+                self.pictures.push(picture);
+            } else if let Some(file) = event.read::<BroadcastData>() {
+                self.files.push(file);
+            } else {
+                panic!("unexpected event {event:?}");
+            }
+        }
+    }
+}
+
 fn decode(iq: &[Complex<f32>], lens: &[usize]) -> (Received, u32) {
-    let mut chan = channel(GoesPicture::FullDisk);
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(channel(GoesPicture::FullDisk));
     let mut received = Received::default();
     run(&mut chan, iq, lens, &mut received);
-    (received, chan.rejected())
+    (received, chan.losses().rejected())
 }
 
 fn expected_disk() -> Vec<u8> {
@@ -100,6 +117,21 @@ fn the_synthetic_downlink_decodes_losslessly() {
 }
 
 #[test]
+fn an_unwatched_downlink_draws_nothing_and_keeps_its_picture() {
+    let mut chan = channel(GoesPicture::FullDisk);
+    let mut received = Received::default();
+    run_watched(
+        &mut chan,
+        &synth::transmission(),
+        &BLOCKS,
+        &mut received,
+        false,
+    );
+    assert_eq!(received.progress, 0, "a picture was drawn for nobody");
+    assert_full_chain(&received);
+}
+
+#[test]
 fn noise_and_a_frequency_offset_still_decode() {
     let mut iq = synth::transmission();
     sdrmm_modem::synth::shift(&mut iq, 40_000.0, INPUT_RATE_HZ);
@@ -129,7 +161,19 @@ fn mesoscale_only_skips_the_full_disk_but_keeps_files() {
     let mut received = Received::default();
     run(&mut chan, &synth::transmission(), &BLOCKS, &mut received);
     assert!(received.images.is_empty());
-    assert_eq!(received.files.len(), 1);
+    assert_eq!(received.files.len(), 1 + usize::from(synth::SEGMENTS));
+    let skipped: Vec<&BroadcastData> = received
+        .files
+        .iter()
+        .filter(|file| file.name == synth::IMAGE_NAME)
+        .collect();
+    assert_eq!(skipped.len(), usize::from(synth::SEGMENTS));
+    let disk = expected_disk();
+    let segment = disk.len() / skipped.len();
+    for (file, rows) in skipped.iter().zip(disk.chunks(segment)) {
+        assert_eq!(file.media_type, "application/octet-stream");
+        assert_eq!(file.bytes, rows);
+    }
 }
 
 #[test]
@@ -139,7 +183,9 @@ fn a_retune_closes_the_picture_as_partial() {
     let mut received = Received::default();
     run(&mut chan, &iq[..iq.len() * 4 / 5], &BLOCKS, &mut received);
     assert!(received.images.is_empty());
-    chan.retuned();
+    let mut out = ChannelOutputs::default();
+    chan.retuned(&mut out);
+    received.take(&mut out);
     run(
         &mut chan,
         &vec![Complex::default(); 64],
@@ -178,13 +224,13 @@ const RECORDED: &[u8] = include_bytes!("../../../../fixtures/goes_hrit_offair_1m
 #[test]
 fn a_recorded_goes19_second_gives_satdumps_files() {
     let iq = crate::builtin::fixtures::ci16_le(RECORDED);
-    let mut chan = channel(GoesPicture::All);
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(channel(GoesPicture::All));
     let mut received = Received::default();
     run(&mut chan, &iq, &BLOCKS, &mut received);
-    let stats = chan.link.stats();
+    let stats = chan.channel.link.stats();
     assert!(stats.frames >= 68, "{stats:?}");
     assert_eq!(stats.frames_failed, 0);
-    assert_eq!(chan.rejected(), 0);
+    assert_eq!(chan.losses().rejected(), 0);
     let got: Vec<(&str, &str, usize)> = received
         .files
         .iter()

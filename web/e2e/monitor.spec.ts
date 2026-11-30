@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { formatMhz } from "../src/components/format";
+import { WORKSPACE_SNAPSHOT_VERSION } from "../src/lib/limits";
 import type { DecoderLogResponse, StateSnapshot, WorkspaceSnapshot } from "../src/lib/types";
 import { activate, nodeUrl, radioNodeOf } from "./canvas";
 
@@ -16,7 +17,7 @@ test("monitors IQ through one node and exports transmission audio", async ({ pag
   page.on("pageerror", (error) => errors.push(error.message));
   const previous = await page.request.get("/api/workspaces").then((response) => response.json());
   const snapshot: WorkspaceSnapshot = {
-    version: 4,
+    version: WORKSPACE_SNAPSHOT_VERSION,
     graph: {
       nodes: [
         {

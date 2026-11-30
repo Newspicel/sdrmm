@@ -274,15 +274,29 @@ impl Ldpc {
         parity
     }
 
-    pub fn encode(&self, information: &[bool], out: &mut Vec<bool>) {
+    /// Appends the codeword of `information`; `None` when it is not one information block long.
+    pub fn encode(&self, information: &[bool], out: &mut Vec<bool>) -> Option<()> {
+        if information.len() != self.information {
+            return None;
+        }
         out.extend_from_slice(information);
         out.extend_from_slice(&self.parity_of(information));
+        Some(())
     }
 
-    pub fn encode_shaped(&self, information: &[bool], shape: Shape, out: &mut Vec<bool>) {
+    /// Appends the shortened, punctured codeword of `information`; `None` when it is not
+    /// [`Self::message`] bits long.
+    pub fn encode_shaped(
+        &self,
+        information: &[bool],
+        shape: Shape,
+        out: &mut Vec<bool>,
+    ) -> Option<()> {
+        if self.information.checked_sub(shape.shorten) != Some(information.len()) {
+            return None;
+        }
         let mut full = vec![false; shape.shorten];
         full.extend_from_slice(information);
-        full.resize(self.information, false);
         let parity = self.parity_of(&full);
         out.extend_from_slice(information);
         for (index, &bit) in parity.iter().enumerate() {
@@ -290,6 +304,7 @@ impl Ldpc {
                 out.push(bit);
             }
         }
+        Some(())
     }
 
     pub fn expand(&self, llrs: &[f32], shape: Shape, out: &mut Vec<f32>) {

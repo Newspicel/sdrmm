@@ -79,14 +79,13 @@ impl NativeChannel for DtmfChannel {
 }
 
 impl Channel for DtmfChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         self.decoder.apply(params(&settings)?);
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.demod = demodulator();
-        self.decoder.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -123,11 +122,6 @@ impl Decoder {
         if params != self.params {
             *self = Self::new(params, self.rate);
         }
-    }
-
-    fn reset(&mut self) {
-        self.detector.reset();
-        self.presses.clear();
     }
 
     fn push(&mut self, sample: f32, out: &mut ChannelOutputs) {
@@ -217,6 +211,7 @@ fn dtmf_trial() -> sdrmm_wire::SignalTrial {
 
 pub(crate) fn dtmf_decoder() -> Native<DtmfParams> {
     let decoder = Native::new::<DtmfChannel>(|_| occupied_band())
+        .lossless("its text carries no check")
         .filter(|_| Ok(FilterSpec::lowpass(CHANNEL_TAPS, BANDWIDTH_HZ / 2.0)))
         .signatures(dtmf_signatures)
         .trial(dtmf_trial)

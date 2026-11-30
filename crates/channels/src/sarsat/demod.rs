@@ -58,13 +58,6 @@ impl Search {
         self.half_bins = ((bandwidth_hz / 2.0 / bin_hz) as usize).min(FFT_LEN / 2 - 2);
     }
 
-    pub(crate) fn reset(&mut self) {
-        self.recent.fill(Complex::new(0.0, 0.0));
-        self.at = 0;
-        self.since_hop = 0;
-        self.primed = false;
-    }
-
     /// Learns the floor while a burst is tracked, so its carrier and sidebands, still in the
     /// window when it ends, do not read as a new burst.
     pub(crate) fn feed(&mut self, iq: &[Complex<f32>]) {

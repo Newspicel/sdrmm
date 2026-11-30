@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Button, Input } from "../../components/BaseControls";
-import { BTN_SM, FIELD, LABEL } from "../../components/controls";
+import { ConfirmButton } from "../../components/ConfirmButton";
+import { ALERT, BTN_SM, FIELD, LABEL } from "../../components/controls";
 import { Select } from "../../components/Select";
 import {
   CPS_LIBRARY_KEY,
@@ -35,6 +36,7 @@ export function LibraryPanel({
   const [radioModel, setRadioModel] = useState("");
 
   const addOperator = useMutation({
+    meta: { errors: "inline" },
     mutationFn: async () =>
       createCpsUser({
         name: operator.name.trim(),
@@ -54,6 +56,7 @@ export function LibraryPanel({
   const modelId = radioModel === "" ? (modelOptions[0]?.value ?? "") : radioModel;
 
   const addRadio = useMutation({
+    meta: { errors: "inline" },
     mutationFn: async () => createCpsDevice({ name: radioName.trim(), model_id: modelId }),
     onSuccess: async () => {
       setRadioName("");
@@ -62,6 +65,7 @@ export function LibraryPanel({
   });
 
   const drop = useMutation({
+    meta: { errors: "inline" },
     mutationFn: async (target: { kind: "user" | "device" | "codeplug"; id: number }) => {
       if (target.kind === "user") {
         await deleteCpsUser(target.id);
@@ -71,13 +75,19 @@ export function LibraryPanel({
         await deleteCpsCodeplug(target.id);
       }
     },
-    onSuccess: refresh,
+    onSuccess: async (_, target) => {
+      if (target.kind === "codeplug" && target.id === selected) {
+        onSelect(null);
+      }
+      await refresh();
+    },
   });
 
   const codeplugs = library.data?.codeplugs ?? [];
 
   return (
     <div className="flex min-h-0 flex-col gap-4 overflow-auto pr-1">
+      {drop.error !== null && <p className={ALERT}>{drop.error.message}</p>}
       <section className="flex flex-col gap-1">
         <h3 className={LABEL}>Operators</h3>
         {(library.data?.users ?? []).map((user) => (
@@ -86,13 +96,11 @@ export function LibraryPanel({
               {user.callsign ?? user.name}
               {user.dmr_id === undefined ? "" : ` · ${user.dmr_id}`}
             </span>
-            <Button
-              type="button"
-              className={BTN_SM}
-              onClick={() => drop.mutate({ kind: "user", id: user.id })}
-            >
-              Remove
-            </Button>
+            <ConfirmButton
+              label="Remove"
+              size="sm"
+              onConfirm={() => drop.mutate({ kind: "user", id: user.id })}
+            />
           </div>
         ))}
         <div className="flex flex-wrap gap-1 pt-1">
@@ -139,13 +147,11 @@ export function LibraryPanel({
             <span className="min-w-0 truncate text-ink">
               {device.name} <span className="text-ink-faint">{device.model_id}</span>
             </span>
-            <Button
-              type="button"
-              className={BTN_SM}
-              onClick={() => drop.mutate({ kind: "device", id: device.id })}
-            >
-              Remove
-            </Button>
+            <ConfirmButton
+              label="Remove"
+              size="sm"
+              onConfirm={() => drop.mutate({ kind: "device", id: device.id })}
+            />
           </div>
         ))}
         <div className="flex flex-wrap items-center gap-1 pt-1">
@@ -216,9 +222,7 @@ function CodeplugRow({
           {info.counts.zones} zones
         </span>
       </Button>
-      <Button type="button" className={BTN_SM} onClick={onDelete}>
-        Remove
-      </Button>
+      <ConfirmButton label="Remove" size="sm" onConfirm={onDelete} />
     </div>
   );
 }

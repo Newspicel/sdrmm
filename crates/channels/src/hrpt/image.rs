@@ -50,6 +50,9 @@ pub fn time_label(ms: u32) -> String {
 
 pub struct Imagery {
     planes: [Vec<u8>; PLANES],
+    /// Each plane's level counts over the filled lines, kept as lines arrive so a redraw does not
+    /// walk the whole pass again.
+    histograms: [[u64; 256]; PLANES],
     width: usize,
     line_ms: f64,
     lines: usize,
@@ -62,6 +65,7 @@ impl Imagery {
     pub fn new(width: usize, line_ms: f64) -> Self {
         Self {
             planes: std::array::from_fn(|_| vec![0; MAX_WIDTH * MAX_LINES]),
+            histograms: [[0; 256]; PLANES],
             width: width.min(MAX_WIDTH),
             line_ms,
             lines: 0,
@@ -75,6 +79,7 @@ impl Imagery {
         for plane in &mut self.planes {
             plane[..self.lines * self.width].fill(0);
         }
+        self.histograms = [[0; 256]; PLANES];
         self.width = width.min(MAX_WIDTH);
         self.line_ms = line_ms;
         self.lines = 0;
@@ -109,9 +114,15 @@ impl Imagery {
         }
         self.confirm_time(scan.time_ms);
         let at = self.lines * self.width;
-        for (plane, levels) in self.planes.iter_mut().zip(&scan.planes) {
+        for ((plane, histogram), levels) in self
+            .planes
+            .iter_mut()
+            .zip(&mut self.histograms)
+            .zip(&scan.planes)
+        {
             for (pixel, &level) in plane[at..at + self.width].iter_mut().zip(levels) {
                 *pixel = (level >> 2) as u8;
+                histogram[usize::from(*pixel)] += 1;
             }
         }
         self.lines += 1;
@@ -144,39 +155,40 @@ impl Imagery {
         &self.planes[plane][..self.lines * self.width]
     }
 
-    fn mean(&self, plane: usize) -> u64 {
-        let filled = self.filled(plane);
-        let sum: u64 = filled.iter().map(|&value| u64::from(value)).sum();
-        sum / (filled.len() as u64).max(1)
+    fn pixels(&self) -> u64 {
+        (self.lines * self.width) as u64
     }
 
-    #[must_use]
-    pub fn snapshot(&self, picture: HrptPicture) -> VideoPicture {
-        let pixels = self.lines * self.width;
-        let mut rgb = vec![0u8; pixels * 3];
-        let mut luma = vec![0u8; pixels];
+    fn mean(&self, plane: usize) -> u64 {
+        let sum: u64 = (0u64..)
+            .zip(&self.histograms[plane])
+            .map(|(level, &count)| level * count)
+            .sum();
+        sum / self.pixels().max(1)
+    }
+
+    fn stretch(&self, plane: usize) -> Stretch {
+        Stretch::of(&self.histograms[plane], self.pixels())
+    }
+
+    /// Draws the pass so far as `picture` shows it on `into`.
+    pub fn draw(&self, picture: HrptPicture, into: &mut VideoPicture) {
+        let (luma, rgb) = into.planes(self.width(), self.lines());
         if self.resolve(picture) == HrptPicture::Infrared {
-            let stretch = Stretch::of(self.filled(THERMAL));
+            let stretch = self.stretch(THERMAL);
             for ((pixel, value), &raw) in rgb
-                .as_chunks_mut::<3>()
-                .0
                 .iter_mut()
-                .zip(&mut luma)
+                .zip(luma.iter_mut())
                 .zip(self.filled(THERMAL))
             {
                 *value = 255 - stretch.apply(raw);
                 *pixel = [*value; 3];
             }
         } else {
-            let (red, blue) = (
-                Stretch::of(self.filled(RED)),
-                Stretch::of(self.filled(BLUE)),
-            );
+            let (red, blue) = (self.stretch(RED), self.stretch(BLUE));
             for (((pixel, value), &r), &b) in rgb
-                .as_chunks_mut::<3>()
-                .0
                 .iter_mut()
-                .zip(&mut luma)
+                .zip(luma.iter_mut())
                 .zip(self.filled(RED))
                 .zip(self.filled(BLUE))
             {
@@ -184,12 +196,6 @@ impl Imagery {
                 *pixel = [r, r, b];
                 *value = ((u32::from(r) * 886 + u32::from(b) * 114) / 1000) as u8;
             }
-        }
-        VideoPicture {
-            width: self.width(),
-            height: self.lines(),
-            luma,
-            rgb,
         }
     }
 }
@@ -202,15 +208,12 @@ struct Stretch {
 }
 
 impl Stretch {
-    fn of(values: &[u8]) -> Self {
-        let mut histogram = [0u64; 256];
-        for &value in values {
-            histogram[usize::from(value)] += 1;
-        }
-        let clip = (values.len() as f64 * STRETCH_CLIP) as u64;
+    /// The stretch of `count` values whose levels `histogram` counts.
+    fn of(histogram: &[u64; 256], count: u64) -> Self {
+        let clip = (count as f64 * STRETCH_CLIP) as u64;
         Self {
-            low: past_clip(&histogram, clip, 0..256),
-            high: past_clip(&histogram, clip, (0..256).rev()),
+            low: past_clip(histogram, clip, 0..256),
+            high: past_clip(histogram, clip, (0..256).rev()),
         }
     }
 
@@ -275,10 +278,31 @@ mod tests {
         assert_eq!(imagery.filled(THERMAL), [255, 255, 255, 255, 1, 1, 1, 1]);
     }
 
+    fn histogram(values: &[u8]) -> [u64; 256] {
+        let mut histogram = [0u64; 256];
+        for &value in values {
+            histogram[usize::from(value)] += 1;
+        }
+        histogram
+    }
+
+    #[test]
+    fn the_histograms_count_only_the_lines_since_a_reset() {
+        let mut imagery = Imagery::new(4, LINE_MS);
+        imagery.add(&scan(None, 1023));
+        imagery.reset(4, LINE_MS);
+        imagery.add(&scan(None, 400));
+        imagery.add(&scan(None, 8));
+        for plane in [BLUE, RED, THERMAL] {
+            assert_eq!(imagery.histograms[plane], histogram(imagery.filled(plane)));
+        }
+        assert_eq!(imagery.mean(RED), 51);
+    }
+
     #[test]
     fn a_stretch_spans_the_levels_in_use() {
         let values: Vec<u8> = (0..1000).map(|k| 100 + (k % 51) as u8).collect();
-        let stretch = Stretch::of(&values);
+        let stretch = Stretch::of(&histogram(&values), values.len() as u64);
         assert_eq!((stretch.low, stretch.high), (100, 150));
         assert_eq!(stretch.apply(100), 0);
         assert_eq!(stretch.apply(150), 255);

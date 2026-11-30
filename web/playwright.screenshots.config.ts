@@ -57,7 +57,7 @@ export function recordingsConfig(
       deviceScaleFactor: 1.5,
       colorScheme: "dark",
       trace: "retain-on-failure",
-      launchOptions: { args: ["--autoplay-policy=no-user-gesture-required"] },
+      launchOptions: { args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio"] },
     },
     projects: [{ name: "chromium" }],
     webServer: Array.from({ length: servers }, (_, index) => server(index, playbackSpeed, profile)),

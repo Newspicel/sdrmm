@@ -7,7 +7,10 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use num_complex::Complex;
 use sdrmm_dsp::math::complex::narrow;
 
-pub use apsk::{ApskRing, apsk, apsk16_dvbs2, apsk32_dvbs2};
+pub use apsk::{
+    APSK16_LABELS, APSK16_STEP_RAD, APSK32_LABELS, APSK32_STEP_RAD, ApskRing, apsk, apsk16_dvbs2,
+    apsk32_dvbs2,
+};
 pub use gray::{gray, gray_inverse};
 pub use labelling::{gray_penalty, label_by_descent};
 

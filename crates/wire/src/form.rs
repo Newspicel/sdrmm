@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use crate::channel::{Control, NumberSpec, ParamOption, SettingField};
-use crate::fusion::{NavMode, TriangulationParams};
+use crate::fusion::{FixMethod, NavMode, TriangulationParams};
 use crate::labelled;
 use crate::limits::{BandLimits, Bounds, FUSION_LIMITS};
 use crate::processor::df::DfAlgorithm;
@@ -17,6 +17,10 @@ labelled! {
         Music => "MUSIC": "Subspace scan, splits close sources",
         RootMusic => "Root-MUSIC": "Grid-free MUSIC, needs a line or circle",
         Esprit => "ESPRIT": "Grid-free rotation fit, needs a line or circle",
+    }
+    FixMethod {
+        Grid => "Grid": "Every bearing votes on a fading grid, several emitters",
+        Lines => "Lines": "Each station's newest bearing, crossed on the globe",
     }
     NavMode {
         Auto => "Auto": "Cross the bearings first, then drive at the fix",
@@ -109,6 +113,15 @@ fn half_life(seconds: u32) -> String {
 impl TriangulationParams {
     #[must_use]
     pub fn form() -> Vec<SettingField> {
+        let method = SettingField::new("method", "Method", Control::choice::<FixMethod>())
+            .title("How the bearings cross");
+        let grid = Self::grid_form()
+            .into_iter()
+            .map(|field| field.when("method", [FixMethod::Grid]));
+        std::iter::once(method).chain(grid).collect()
+    }
+
+    fn grid_form() -> Vec<SettingField> {
         let limits = FUSION_LIMITS;
         vec![
             SettingField::new(

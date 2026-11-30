@@ -1,3 +1,5 @@
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 use std::{
     collections::HashSet,
     net::SocketAddr,
@@ -11,6 +13,7 @@ use std::{
 
 use axum::Router;
 use sdrmm_engine::Engine;
+use supervise::Restart;
 use tower_http::{
     compression::predicate::{NotForContentType, Predicate},
     cors::CorsLayer,
@@ -42,6 +45,7 @@ mod encoders;
 mod event_output;
 mod events;
 mod examples;
+mod followers;
 mod fusion_routes;
 mod gps;
 mod images;
@@ -75,6 +79,7 @@ mod speakers;
 mod speech_models;
 mod store;
 mod stream_out;
+mod supervise;
 mod surfaces;
 mod survey;
 mod sweeps;
@@ -158,6 +163,7 @@ pub(crate) struct AppState {
     pub(crate) speech: Arc<speech_models::SpeechModels>,
     pub(crate) transcribers: Arc<transcriber::TranscriberHub>,
     pub(crate) streams: Arc<stream_out::StreamHub>,
+    pub(crate) supervisor: supervise::Supervisor,
     started: std::time::Instant,
 }
 
@@ -168,6 +174,7 @@ impl AppState {
         let runs = Arc::new(run_gate::RunGate::default());
         let sessions = Arc::new(auth::Sessions::new(store.clone()));
         let chat_sessions = Arc::new(voice_chat::Sessions::new(store.clone(), None));
+        let supervisor = supervise::Supervisor::new(Arc::downgrade(&engine));
         Self {
             engine,
             store,
@@ -221,6 +228,7 @@ impl AppState {
             speech: Arc::default(),
             transcribers: Arc::default(),
             streams: Arc::default(),
+            supervisor,
             started: std::time::Instant::now(),
         }
     }
@@ -357,23 +365,19 @@ fn start_runtime(state: &AppState) -> Background {
     let background = start_background(state);
     workspace::spawn_autosave(state);
     placement::spawn_settling(state);
-    resolved::follow(state, "positions", |state| state.gps.reconcile(state));
-    resolved::follow(state, "satellites", |state| {
+    resolved::track(state, "positions", |state| state.gps.reconcile(state));
+    resolved::track(state, "satellites", |state| {
         state.satellites.reconcile(state);
     });
-    resolved::follow(state, "rotators", |state| state.rotators.reconcile(state));
-    resolved::follow(state, "encoders and transmitters", transmit::reconcile);
-    resolved::follow(state, "control", |state| {
+    resolved::track(state, "rotators", |state| state.rotators.reconcile(state));
+    resolved::track(state, "control", |state| {
         state
             .control
             .settle(&state.engine, &state.resolved.current().patch);
     });
     run_gate::follow(state);
     schedules::follow(state);
-    audio_fx::follow(state);
-    speakers::follow(state);
     stream_out::follow(state);
-    voice_chat::follow(state);
     array::start_pump(state);
     reports::start(state);
     aims::start(state);
@@ -383,9 +387,7 @@ fn start_runtime(state: &AppState) -> Background {
     bearing_fix::start(state);
     transcriber::start(state);
     sinks::start(state);
-    survey::follow(state);
-    sweeps::follow(state);
-    array::follow_recordings(state);
+    followers::start(state);
     missions::watch::spawn(state);
     state.gps.spawn_watchdog(state);
     state.gps.spawn_replay(state);
@@ -393,14 +395,10 @@ fn start_runtime(state: &AppState) -> Background {
     background
 }
 
+/// Stops every background part when the server it belongs to goes.
 struct Background {
-    tasks: Vec<BackgroundTask>,
+    supervisor: supervise::Supervisor,
     detached: bool,
-}
-
-enum BackgroundTask {
-    Task(tokio::task::JoinHandle<()>),
-    Owned,
 }
 
 #[cfg(test)]
@@ -412,142 +410,100 @@ impl Background {
 
 impl Drop for Background {
     fn drop(&mut self) {
-        if self.detached {
-            return;
-        }
-        for task in &self.tasks {
-            if let BackgroundTask::Task(task) = task {
-                task.abort();
-            }
+        if !self.detached {
+            self.supervisor.stop();
         }
     }
 }
 
 fn start_background(state: &AppState) -> Background {
-    let resolved = {
-        let state = state.clone();
-        spawn_task("sdrmm-resolved", move || resolved::run(state))
-    };
-    let decoded = {
-        let router = decoded::Router {
-            engine: Arc::downgrade(&state.engine),
-            resolved: state.resolved.subscribe(),
-            feed: state.decoded.clone(),
-            reference: state.reference.clone(),
-            activity: state.activity.clone(),
-        };
-        spawn_task("sdrmm-decoded", move || decoded::run(router))
-    };
-    let activity = {
-        let engine = Arc::downgrade(&state.engine);
-        let activity = state.activity.clone();
-        let resolved = state.resolved.subscribe();
-        spawn_task("sdrmm-activity", move || {
-            activity::run(engine, activity, resolved)
+    let parts = &state.supervisor;
+    let kept = state.clone();
+    parts.keep("patch resolver", Restart::OnPanic, move || {
+        resolved::run(kept.clone())
+    });
+    let kept = state.clone();
+    parts.keep("decoded records", Restart::OnPanic, move || {
+        decoded::run(decoded::Router {
+            engine: Arc::downgrade(&kept.engine),
+            resolved: kept.resolved.subscribe(),
+            feed: kept.decoded.clone(),
+            reference: kept.reference.clone(),
+            activity: kept.activity.clone(),
         })
-    };
-    let rebind = {
-        let state = state.clone();
-        let saved = rebind::Saved::active(&state);
-        spawn_task("sdrmm-rebind", move || rebind::run(state, saved))
-    };
-    let log = {
-        let engine = Arc::downgrade(&state.engine);
-        let store = state.store.clone();
-        let dropped = state.decoder_log_dropped.clone();
-        let records = state.decoded.subscribe();
-        spawn_task("sdrmm-decoderlog", move || {
-            decoderlog::run(records, engine, store, dropped)
+    });
+    let kept = state.clone();
+    parts.keep("activity", Restart::OnPanic, move || {
+        activity::run(
+            Arc::downgrade(&kept.engine),
+            kept.activity.clone(),
+            kept.resolved.subscribe(),
+        )
+    });
+    let kept = state.clone();
+    parts.keep("rebind", Restart::OnPanic, move || {
+        rebind::run(kept.clone(), rebind::Saved::active(&kept))
+    });
+    let kept = state.clone();
+    parts.keep("decoder log", Restart::OnPanic, move || {
+        decoderlog::run(
+            kept.decoded.subscribe(),
+            Arc::downgrade(&kept.engine),
+            kept.store.clone(),
+            kept.decoder_log_dropped.clone(),
+        )
+    });
+    let kept = state.clone();
+    parts.keep("trunking", Restart::OnPanic, move || {
+        trunking::watch_patch(
+            Arc::downgrade(&kept.engine),
+            kept.store.clone(),
+            kept.resolved.subscribe(),
+        )
+    });
+    let kept = state.clone();
+    parts.keep("monitors", Restart::OnPanic, move || {
+        monitor::run(monitor::Watch {
+            engine: Arc::downgrade(&kept.engine),
+            resolved: kept.resolved.subscribe(),
+            problems: kept.problems.clone(),
+            calls: kept.calls.clone(),
         })
-    };
-    let patch = {
-        let engine = Arc::downgrade(&state.engine);
-        let store = state.store.clone();
-        let resolved = state.resolved.subscribe();
-        spawn_task("sdrmm-trunking", move || {
-            trunking::watch_patch(engine, store, resolved)
+    });
+    let kept = state.clone();
+    parts.keep("calls", Restart::OnPanic, move || {
+        calls::run(calls::CallWatch {
+            engine: Arc::downgrade(&kept.engine),
+            calls: kept.calls.clone(),
+            resolved: kept.resolved.subscribe(),
+            problems: kept.problems.clone(),
         })
-    };
-    let monitor = {
-        let watch = monitor::Watch {
-            engine: Arc::downgrade(&state.engine),
-            resolved: state.resolved.subscribe(),
-            problems: state.problems.clone(),
-            calls: state.calls.clone(),
-        };
-        spawn_task("sdrmm-monitors", move || monitor::run(watch))
-    };
-    let calls = {
-        let watch = calls::CallWatch {
-            engine: Arc::downgrade(&state.engine),
-            calls: state.calls.clone(),
-            resolved: state.resolved.subscribe(),
-            problems: state.problems.clone(),
-        };
-        spawn_task("sdrmm-calls", move || calls::run(watch))
-    };
-    let images = {
-        let state = state.clone();
-        spawn_task("sdrmm-images", move || images::run(state))
-    };
-    let event_output = {
-        let engine = Arc::downgrade(&state.engine);
-        let patch = state.resolved.subscribe();
-        let calls = state.calls.clone();
-        let records = state.decoded.subscribe();
-        let shell = state.shell.clone();
-        let store = state.store.clone();
-        spawn_task("sdrmm-event-output", move || {
-            event_output::run(records, engine, patch, calls, shell, store)
-        })
-    };
+    });
+    let kept = state.clone();
+    parts.keep("images", Restart::OnPanic, move || {
+        images::run(kept.clone())
+    });
+    let kept = state.clone();
+    parts.keep("event outputs", Restart::OnPanic, move || {
+        event_output::run(
+            kept.decoded.subscribe(),
+            Arc::downgrade(&kept.engine),
+            kept.resolved.subscribe(),
+            kept.calls.clone(),
+            kept.shell.clone(),
+            kept.store.clone(),
+        )
+    });
     Background {
-        tasks: vec![
-            resolved,
-            decoded,
-            activity,
-            rebind,
-            log,
-            patch,
-            calls,
-            images,
-            event_output,
-            monitor,
-        ],
+        supervisor: state.supervisor.clone(),
         detached: false,
     }
-}
-
-fn spawn_task<F, Fut>(name: &'static str, make: F) -> BackgroundTask
-where
-    F: FnOnce() -> Fut + Send + 'static,
-    Fut: Future<Output = ()> + Send + 'static,
-{
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        let _guard = handle.enter();
-        return BackgroundTask::Task(tokio::spawn(make()));
-    }
-    let spawned = std::thread::Builder::new()
-        .name(name.to_string())
-        .spawn(move || {
-            match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(runtime) => runtime.block_on(make()),
-                Err(err) => tracing::error!(error = %err, name, "no runtime for a background task"),
-            }
-        });
-    if let Err(err) = spawned {
-        tracing::error!(error = %err, name, "failed to start a background task");
-    }
-    BackgroundTask::Owned
 }
 
 pub struct ServerHandle {
     pub local_addr: SocketAddr,
     pub scheme: &'static str,
-    task: tokio::task::JoinHandle<std::io::Result<()>>,
+    task: supervise::Owned<std::io::Result<()>>,
     _gate: phones::gate::GateGuard,
     _background: Background,
 }
@@ -556,14 +512,8 @@ impl ServerHandle {
     pub async fn join(mut self) -> std::io::Result<()> {
         match (&mut self.task).await {
             Ok(res) => res,
-            Err(join_err) => Err(std::io::Error::other(join_err)),
+            Err(ended) => Err(std::io::Error::other(ended)),
         }
-    }
-}
-
-impl Drop for ServerHandle {
-    fn drop(&mut self) {
-        self.task.abort();
     }
 }
 
@@ -576,7 +526,7 @@ pub async fn serve(config: Config, engine: Arc<Engine>) -> std::io::Result<Serve
     engine.start_hotplug_prober(HOTPLUG_INTERVAL)?;
     engine.start_level_meter(LEVEL_INTERVAL)?;
     log_start(&config, &engine);
-    sweep_import_spools(&engine);
+    tidy_recordings(&engine);
     let store = Store::open(config.db_path.as_deref()).map_err(std::io::Error::other)?;
     workspace::adopt_named_devices(&engine, &store);
     let mut state = AppState::new(engine, Arc::new(store));
@@ -613,18 +563,19 @@ pub async fn serve(config: Config, engine: Arc<Engine>) -> std::io::Result<Serve
         config.tls.as_ref(),
         served.as_ref(),
     ));
-    let mut background = start_runtime(&state);
+    let background = start_runtime(&state);
     let reference = state.reference.clone();
-    background
-        .tasks
-        .push(spawn_task("sdrmm-reference", move || reference.run()));
+    state
+        .supervisor
+        .keep("reference data", Restart::OnPanic, move || {
+            reference.clone().run()
+        });
     let app = app(&state, auth::ListenerRole::Main, served.is_some());
     let scheme = if served.is_some() { "https" } else { "http" };
-    if served.is_some() {
-        match ws::webtransport::start(&state, local_addr) {
-            Ok(task) => background.tasks.push(BackgroundTask::Task(task)),
-            Err(error) => tracing::warn!(%error, "WebTransport is off"),
-        }
+    if served.is_some()
+        && let Err(error) = ws::webtransport::start(&state, local_addr)
+    {
+        tracing::warn!(%error, "WebTransport is off");
     }
     tracing::info!(%local_addr, scheme, "SDRmm server listening");
     let task = if let Some(served) = served {
@@ -633,10 +584,15 @@ pub async fn serve(config: Config, engine: Arc<Engine>) -> std::io::Result<Serve
             axum_server::tls_rustls::RustlsConfig::from_config(served.config),
         )?
         .map(tls::redirect::RedirectPlain::before);
-        tokio::spawn(async move { server.serve(app.into_make_service()).await })
+        supervise::spawn("web server", async move {
+            server.serve(app.into_make_service()).await
+        })
     } else {
         let listener = tokio::net::TcpListener::from_std(listener)?;
-        tokio::spawn(async move { axum::serve(listener, app).await })
+        supervise::spawn(
+            "web server",
+            async move { axum::serve(listener, app).await },
+        )
     };
     let gate = phones::gate::GateGuard::new(state.gate.clone());
     state.gate.restore(&state).await;
@@ -681,10 +637,39 @@ fn log_start(config: &Config, engine: &Engine) {
     }
 }
 
-fn sweep_import_spools(engine: &Engine) {
+fn tidy_recordings(engine: &Engine) {
     let Some(dir) = engine.recordings_dir() else {
         return;
     };
+    sweep_import_spools(dir);
+    recover_unfinished_takes(dir);
+}
+
+fn recover_unfinished_takes(dir: &Path) {
+    match sdrmm_recorder::recover_unfinished(dir) {
+        Ok(recovery) => {
+            for stem in recovery.recovered {
+                tracing::info!(stem = %stem.display(), "recovered a take a crash cut off");
+            }
+            for (stem, error) in recovery.failed {
+                tracing::warn!(
+                    stem = %stem.display(),
+                    %error,
+                    "could not recover a take a crash cut off"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                dir = %dir.display(),
+                %error,
+                "could not look for takes a crash cut off"
+            );
+        }
+    }
+}
+
+fn sweep_import_spools(dir: &Path) {
     match sdrmm_recorder::sweep_spools(dir) {
         Ok(removed) => {
             for path in removed {

@@ -43,6 +43,15 @@ async fn the_band_plan_is_served_per_region() {
 }
 
 #[tokio::test]
+async fn the_band_plan_is_json_a_client_may_cache() {
+    let (status, headers, _) =
+        request_parts(test_router(), "GET", "/api/bandplan/regions/de", None, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "application/json");
+    assert_eq!(headers["cache-control"], "private, max-age=3600");
+}
+
+#[tokio::test]
 async fn locating_a_region_validates_its_coordinate() {
     let app = test_router();
     let (status, body) = request(

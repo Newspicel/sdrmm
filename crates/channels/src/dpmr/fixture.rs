@@ -8,7 +8,7 @@ pub(crate) fn dpmr_decoder() -> Positive {
         r#""source":1193046"#,
         r#""destination":65535"#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

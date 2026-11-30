@@ -16,6 +16,8 @@ const POLL: Duration = Duration::from_millis(2);
 /// A chip channel goes back to the pool after a call has been quiet this long.
 const LEASE_IDLE: Duration = Duration::from_millis(500);
 const RECONNECT: Duration = Duration::from_secs(1);
+/// Frames in a row the chip may fumble before it counts as lost.
+const GLITCHES_BEFORE_LOST: u32 = 3;
 /// The port closes once no decoder has used it this long.
 const IDLE_EXIT: Duration = Duration::from_secs(10);
 const SILENCE: [i16; CHIP_FRAME_SAMPLES] = [0; CHIP_FRAME_SAMPLES];
@@ -73,6 +75,7 @@ pub(crate) struct Worker {
     attached: Receiver<ChipEnd>,
     lost_at: Instant,
     used_at: Instant,
+    glitches: u32,
 }
 
 impl Worker {
@@ -93,6 +96,7 @@ impl Worker {
             attached,
             lost_at: Instant::now(),
             used_at: Instant::now(),
+            glitches: 0,
         }
     }
 
@@ -152,6 +156,10 @@ impl Worker {
         for link in &mut self.links {
             match serve_link(&mut chip, &mut self.channels, link) {
                 Ok(served) => worked |= served,
+                Err(error @ ChipError::Refused { .. }) => {
+                    refuse(&self.port, &mut self.channels, link, &error);
+                    worked = true;
+                }
                 Err(error) => {
                     failure = Some(error);
                     break;
@@ -162,15 +170,38 @@ impl Worker {
             self.used_at = Instant::now();
         }
         match failure {
-            None => self.chip = Some(chip),
-            Some(error) => self.lose(&error),
+            None => {
+                if worked {
+                    self.glitches = 0;
+                }
+                self.chip = Some(chip);
+            }
+            Some(error) => self.fail(chip, &error),
         }
         self.drop_abandoned();
         worked
     }
 
+    /// Drops the chip on a port fault or after a run of fumbled frames; a single fumbled
+    /// frame only clears what is left of its answer, so the other calls keep the chip.
+    fn fail(&mut self, mut chip: Chip, error: &ChipError) {
+        self.glitches += 1;
+        if matches!(error, ChipError::Io(_) | ChipError::Open(_))
+            || self.glitches >= GLITCHES_BEFORE_LOST
+        {
+            self.lose(error);
+            return;
+        }
+        tracing::warn!(port = self.port, %error, "dvsi frame failed");
+        match chip.resync() {
+            Ok(()) => self.chip = Some(chip),
+            Err(error) => self.lose(&error),
+        }
+    }
+
     fn lose(&mut self, error: &ChipError) {
         tracing::warn!(port = self.port, %error, "dvsi chip lost");
+        self.glitches = 0;
         self.channels.fill(false);
         for link in &mut self.links {
             link.channel = None;
@@ -235,7 +266,18 @@ impl Worker {
     }
 }
 
-/// Answers every frame `link` has queued; `true` when there was any.
+/// A chip that will not set a channel up for `link`: that call goes back to software while the
+/// chip and its other calls carry on.
+fn refuse(port: &str, channels: &mut [bool], link: &mut Linked, error: &ChipError) {
+    tracing::warn!(port, %error, "dvsi chip refused a call");
+    if let Some(channel) = link.channel.take() {
+        channels[usize::from(channel)] = false;
+    }
+    link.end.set_health(ChipHealth::Lost);
+}
+
+/// Answers every frame `link` has queued; `true` when there was any. A frame that fails
+/// still gets its silence, so the call keeps its pace.
 fn serve_link(
     chip: &mut Chip,
     channels: &mut [bool],
@@ -245,30 +287,46 @@ fn serve_link(
     while let Some(frame) = link.end.next_frame() {
         served = true;
         link.last = Instant::now();
-        match frame {
-            ChipFrame::Silence => link.deliver(SILENCE),
-            ChipFrame::Reset => {
-                if let Some(channel) = link.channel {
-                    chip.restart_decoder(channel)?;
-                }
+        let speaks = matches!(frame, ChipFrame::Voice { played: false, .. });
+        if let Err(error) = serve_frame(chip, channels, link, frame) {
+            if speaks {
+                link.deliver(SILENCE);
             }
-            ChipFrame::Voice { bits, played } => {
-                let Some(channel) = lease(chip, channels, link)? else {
-                    link.end.set_health(ChipHealth::Busy);
-                    if !played {
-                        link.deliver(SILENCE);
-                    }
-                    continue;
-                };
-                link.end.set_health(ChipHealth::Ready);
-                let speech = chip.decode(channel, link.end.rate(), &bits)?;
-                if !played {
-                    link.deliver(speech);
-                }
-            }
+            return Err(error);
         }
     }
     Ok(served)
+}
+
+fn serve_frame(
+    chip: &mut Chip,
+    channels: &mut [bool],
+    link: &mut Linked,
+    frame: ChipFrame,
+) -> Result<(), ChipError> {
+    match frame {
+        ChipFrame::Silence => link.deliver(SILENCE),
+        ChipFrame::Reset => {
+            if let Some(channel) = link.channel {
+                chip.restart_decoder(channel)?;
+            }
+        }
+        ChipFrame::Voice { bits, played } => {
+            let Some(channel) = lease(chip, channels, link)? else {
+                link.end.set_health(ChipHealth::Busy);
+                if !played {
+                    link.deliver(SILENCE);
+                }
+                return Ok(());
+            };
+            link.end.set_health(ChipHealth::Ready);
+            let speech = chip.decode(channel, link.end.rate(), &bits)?;
+            if !played {
+                link.deliver(speech);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The chip channel `link` decodes on, taking a free one for a new call.

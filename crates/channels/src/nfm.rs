@@ -26,7 +26,7 @@ use sdrmm_dsp::audio::clip::clamp_full_scale;
 use sdrmm_modem::analog::{
     inversion::{
         DEFAULT_INVERSION_HZ, Inversion, InversionDetector, MAX_INVERSION_HZ, MIN_INVERSION_HZ,
-        VoiceInverter, is_supported_inversion,
+        VoiceInverter,
     },
     tone_squelch::{CTCSS_TONES_HZ, DCS_CODES, ToneSquelch, is_standard_ctcss, is_standard_dcs},
     voice::{
@@ -102,13 +102,6 @@ impl Scrambler {
             }
             (slot, mode) if mode != NfmScramblerMode::Auto => *slot = None,
             _ => {}
-        }
-    }
-
-    fn reset(&mut self) {
-        self.inverter.reset();
-        if let Some(detector) = &mut self.detector {
-            detector.reset();
         }
     }
 
@@ -191,10 +184,6 @@ impl Tone {
         ChannelHealth::default().lock(locked)
     }
 
-    fn reset(&mut self) {
-        self.detector.reset();
-    }
-
     fn step(&mut self, demodulated: &[f32], out: &mut ChannelOutputs) -> bool {
         let heard = self.detector.process(demodulated);
         let open = match self.mode {
@@ -226,7 +215,7 @@ impl Tone {
 }
 
 fn params(settings: &ChannelSettings) -> Result<NfmParams, ChannelError> {
-    sdrmm_decoder::settings_of::<NfmParams>(settings)
+    sdrmm_decoder::settings_within(settings, nfm_form)
 }
 
 fn check_bandwidth(p: &NfmParams) -> Result<(), ChannelError> {
@@ -262,12 +251,9 @@ fn check_params(p: &NfmParams) -> Result<(), ChannelError> {
 
 fn check_scrambler(p: &NfmParams) -> Result<(), ChannelError> {
     match p.scrambler_mode {
-        NfmScramblerMode::Inversion if !p.inversion_hz.is_some_and(is_supported_inversion) => {
-            Err(ChannelError::InvalidSettings(format!(
-                "nfm inversion needs a carrier in {MIN_INVERSION_HZ}..={MAX_INVERSION_HZ} Hz, got {:?}",
-                p.inversion_hz
-            )))
-        }
+        NfmScramblerMode::Inversion if p.inversion_hz.is_none() => Err(
+            ChannelError::InvalidSettings("nfm inversion needs a carrier".to_owned()),
+        ),
         _ => Ok(()),
     }
 }
@@ -333,7 +319,11 @@ impl NativeChannel for NfmChannel {
 }
 
 impl Channel for NfmChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let p = &params(&settings)?;
         check_params(p)?;
         self.demod = discriminator(DESCRIPTOR.input_rate_hz, p);
@@ -353,20 +343,6 @@ impl Channel for NfmChannel {
             (none, true) => *none = Some(expander()),
         }
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.subaudible_cut.reset();
-        self.deemphasis.reset();
-        if let Some(tone) = &mut self.tone {
-            tone.reset();
-        }
-        if let Some(scrambler) = &mut self.scrambler {
-            scrambler.reset();
-        }
-        if let Some(expander) = &mut self.expander {
-            expander.reset();
-        }
     }
 
     fn needs_gated_input(&self) -> bool {
@@ -433,18 +409,20 @@ fn nfm_signatures() -> Vec<SignalSignature> {
     ]
 }
 
-/// Opens the filter a quarter past the heard width.
+/// Opens the filter on the narrowest offered width a quarter past the heard width.
 fn nfm_tune(signal: &sdrmm_wire::IdentSignal, p: &mut NfmParams) -> f64 {
-    p.bandwidth_hz = (signal.bandwidth_hz * 1.25).clamp(7500.0, 30_000.0);
+    p.bandwidth_hz = sdrmm_decoder::fitting_width(&BANDWIDTHS_HZ, signal.bandwidth_hz * 1.25);
     0.0
 }
 
 pub(crate) fn nfm_decoder() -> Native<NfmParams> {
     let decoder =
         Native::new::<NfmChannel>(|p: &NfmParams| (-p.bandwidth_hz / 2.0, p.bandwidth_hz / 2.0))
+            .lossless("analog audio carries no frames")
             .filter(channel_filter)
             .signatures(nfm_signatures)
             .tune(nfm_tune)
+            .check(check_params)
             .form(nfm_form)
             .kinds(nfm_kinds);
     cfg_select! {
@@ -490,7 +468,7 @@ pub(crate) fn nfm_form() -> Vec<SettingField> {
         SettingField::new(
             "inversion_hz",
             "Carrier",
-            NumberSpec::hz(1_500.0, 4_500.0, 50.0),
+            NumberSpec::hz(MIN_INVERSION_HZ, MAX_INVERSION_HZ, 50.0),
         )
         .title("Inversion carrier")
         .fallback(INVERSION_DEFAULT_HZ)
@@ -545,13 +523,16 @@ mod tests {
     #[test]
     fn apply_wide_bandwidth_rescales_deviation() {
         let mut chan = channel();
-        chan.apply(settings(
-            ChannelParams::of(&NfmParams {
-                bandwidth_hz: 25_000.0,
-                ..NfmParams::default()
-            })
-            .expect("nfm settings"),
-        ))
+        chan.apply(
+            settings(
+                ChannelParams::of(&NfmParams {
+                    bandwidth_hz: 25_000.0,
+                    ..NfmParams::default()
+                })
+                .expect("nfm settings"),
+            ),
+            &mut ChannelOutputs::default(),
+        )
         .unwrap();
         let audio = run_ragged(&mut chan, &fm_iq(RATE, 1_000.0, 5_000.0, 48_000));
         let window = &audio[2_000..14_000];
@@ -595,7 +576,10 @@ mod tests {
     #[test]
     fn mismatched_params_variant_is_rejected() {
         let mut chan = channel();
-        let err = chan.apply(settings(ChannelParams::bare("am")));
+        let err = chan.apply(
+            settings(ChannelParams::bare("am")),
+            &mut ChannelOutputs::default(),
+        );
         assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
         let built = NfmChannel::new(
             ChannelCtx { input_rate: RATE },
@@ -825,9 +809,12 @@ mod tests {
                 "{want}"
             );
 
-            chan.apply(settings(
-                ChannelParams::of(&tone_params(NfmToneMode::Off, None, None)).expect("nfm"),
-            ))
+            chan.apply(
+                settings(
+                    ChannelParams::of(&tone_params(NfmToneMode::Off, None, None)).expect("nfm"),
+                ),
+                &mut ChannelOutputs::default(),
+            )
             .expect("tone off");
             let cleared = last_status(&mut chan, &iq[..4_096]).expect("a cleared footer");
             assert!(cleared.health.is_empty(), "{want}: {cleared:?}");
@@ -940,7 +927,9 @@ mod tests {
             run_tone(&mut chan, &iq).0.last().unwrap().ctcss_hz,
             Some(88.5)
         );
-        chan.retuned();
+        sdrmm_decoder_test_support::retune(&mut chan, &mut ChannelOutputs::default(), || {
+            tone_channel(&tone_params(NfmToneMode::Detect, None, None))
+        });
         let quiet = signalling_iq(&vec![0.0; TONE_LEN]);
         let (statuses, _) = run_tone(&mut chan, &quiet);
         assert_eq!(
@@ -958,9 +947,10 @@ mod tests {
             assert!(tone_channel(&tone_params(mode, ctcss_hz, None)).needs_gated_input());
         }
         let mut chan = tone_channel(&tone_params(NfmToneMode::Detect, None, None));
-        chan.apply(settings(
-            ChannelParams::of(&NfmParams::default()).expect("nfm settings"),
-        ))
+        chan.apply(
+            settings(ChannelParams::of(&NfmParams::default()).expect("nfm settings")),
+            &mut ChannelOutputs::default(),
+        )
         .unwrap();
         assert!(!chan.needs_gated_input());
     }
@@ -985,7 +975,10 @@ mod tests {
             );
             let mut chan = channel();
             assert!(matches!(
-                chan.apply(settings(ChannelParams::of(&p).expect("nfm settings"))),
+                chan.apply(
+                    settings(ChannelParams::of(&p).expect("nfm settings")),
+                    &mut ChannelOutputs::default()
+                ),
                 Err(ChannelError::InvalidSettings(_))
             ));
         }
@@ -1263,9 +1256,10 @@ mod tests {
             settings(ChannelParams::of(&compander_params(true)).expect("nfm settings")),
         )
         .unwrap();
-        chan.apply(settings(
-            ChannelParams::of(&compander_params(false)).expect("nfm settings"),
-        ))
+        chan.apply(
+            settings(ChannelParams::of(&compander_params(false)).expect("nfm settings")),
+            &mut ChannelOutputs::default(),
+        )
         .unwrap();
         assert_eq!(run_ragged(&mut chan, &iq), plain);
     }

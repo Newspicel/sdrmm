@@ -5,21 +5,16 @@ use std::{
 };
 
 use sdrmm_wire::{BroadcastData, DecodedRecord, EventOutputTarget};
-use tokio::{sync::mpsc, task::JoinHandle};
+use tokio::sync::mpsc;
 
 use super::{Binding, status::Statuses};
+use crate::supervise::{self, Owned};
 
 struct Entry {
     target: EventOutputTarget,
     scope: Scope,
     sender: mpsc::Sender<Vec<u8>>,
-    worker: JoinHandle<()>,
-}
-
-impl Drop for Entry {
-    fn drop(&mut self) {
-        self.worker.abort();
-    }
+    _worker: Owned<()>,
 }
 
 pub(super) struct Outputs {
@@ -61,7 +56,7 @@ impl Outputs {
                 .ipv4(*address, *prefix, None)
                 .mtu(65535)
                 .enable(true);
-            let worker = tokio::spawn(async move {
+            let worker = supervise::spawn("event tunnel", async move {
                 let device = match tokio::task::spawn_blocking(move || builder.build_async()).await
                 {
                     Ok(Ok(device)) => device,
@@ -95,7 +90,7 @@ impl Outputs {
                     target: binding.target.clone(),
                     scope: Scope::new(*address, *prefix),
                     sender,
-                    worker,
+                    _worker: worker,
                 },
             );
         }
@@ -254,7 +249,7 @@ mod tests {
                 scope: Scope::new(Ipv4Addr::new(10, 23, 0, 1), 24),
                 target,
                 sender,
-                worker: tokio::spawn(std::future::pending()),
+                _worker: supervise::spawn("event tunnel", std::future::pending()),
             },
         );
         let mut bytes = vec![0; 44];

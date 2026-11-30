@@ -2,13 +2,13 @@ use std::{collections::HashMap, sync::Arc};
 
 use axum::extract::ws::{Message, Utf8Bytes};
 use sdrmm_wire::ServerEvent;
-use tokio::{
-    sync::broadcast::{self, error::RecvError},
-    task::JoinHandle,
-};
+use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{Outbox, Session, text_event};
-use crate::sinks::SinkHub;
+use crate::{
+    sinks::SinkHub,
+    supervise::{self, Owned},
+};
 
 const NOT_A_SINK: &str = "Not a sink";
 const TOO_MANY: &str = "Too many sinks watched";
@@ -16,24 +16,16 @@ pub(super) const MAX_WATCHED: usize = 32;
 
 #[derive(Default)]
 pub(super) struct Sinks {
-    watching: HashMap<String, JoinHandle<()>>,
+    watching: HashMap<String, Owned<()>>,
 }
 
 impl Sinks {
     fn stop(&mut self, node: &str) {
-        if let Some(task) = self.watching.remove(node) {
-            task.abort();
-        }
+        self.watching.remove(node);
     }
 
     fn reap(&mut self) {
         self.watching.retain(|_, task| !task.is_finished());
-    }
-
-    pub(super) fn abort(self) {
-        for task in self.watching.into_values() {
-            task.abort();
-        }
     }
 }
 
@@ -54,8 +46,8 @@ impl Session {
     }
 }
 
-fn spawn(node: String, out: Outbox, hub: Arc<SinkHub>) -> JoinHandle<()> {
-    tokio::spawn(async move {
+fn spawn(node: String, out: Outbox, hub: Arc<SinkHub>) -> Owned<()> {
+    supervise::spawn("sink watch", async move {
         let Some((snapshot, updates)) = hub.watch(&node).await else {
             let refused = ServerEvent::Error {
                 message: NOT_A_SINK.to_owned(),

@@ -1,8 +1,11 @@
 import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
+import { BLANK } from "../src/lib/blank";
+import { WORKSPACE_SNAPSHOT_VERSION } from "../src/lib/limits";
 import type { ArrayStatus, DeviceRef, WorkspaceSnapshot } from "../src/lib/types";
 import {
   activate,
   addNode,
+  confirmClick,
   deleteWire,
   deviceSetOf,
   dragWire,
@@ -48,12 +51,15 @@ function site(lon: number, x: number, y: number) {
 }
 
 function bench(): WorkspaceSnapshot {
-  return { version: 4, graph: { nodes: [kraken(0, 0), site(13.0, -400, 0)], edges: [] } };
+  return {
+    version: WORKSPACE_SNAPSHOT_VERSION,
+    graph: { nodes: [kraken(0, 0), site(13.0, -400, 0)], edges: [] },
+  };
 }
 
 function crossings(): WorkspaceSnapshot {
   return {
-    version: 4,
+    version: WORKSPACE_SNAPSHOT_VERSION,
     graph: {
       nodes: [
         kraken(0, 0),
@@ -82,7 +88,7 @@ function crossings(): WorkspaceSnapshot {
 function finding(): WorkspaceSnapshot {
   const { nodes, edges } = crossings().graph;
   return {
-    version: 4,
+    version: WORKSPACE_SNAPSHOT_VERSION,
     graph: {
       nodes: nodes.filter((placed) => placed.id !== "tri" && placed.id !== "map"),
       edges: (edges ?? []).filter((edge) => edge.to.node !== "tri" && edge.to.node !== "map"),
@@ -203,9 +209,9 @@ test("crosses bearings from two places and clears them", async ({ page }) => {
   await expect(map.getByText("No position", { exact: true })).toHaveCount(0);
 
   await deleteWire(page, edgeKey(["finder", "events"], ["tri", "events"]));
-  await tri.getByRole("button", { name: "Clear" }).click();
+  await confirmClick(tri, "Clear");
   await fitPatch(page);
-  await expect(readout(tri, "Estimate")).toHaveCount(0);
+  await expect(readout(tri, "Estimate")).toHaveText(BLANK);
   await expect(readout(tri, "Bearings")).toHaveText("0");
 });
 

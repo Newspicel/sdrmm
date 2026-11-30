@@ -20,6 +20,7 @@ impl From<CpsJobError> for AppError {
             }
             CpsJobError::Unconfirmed => Self::bad_request(err.to_string()),
             CpsJobError::NoStoredImage(_) => Self::bad_request(err.to_string()),
+            CpsJobError::Crashed(_) | CpsJobError::Unstarted(_) => Self::internal(err.to_string()),
             CpsJobError::Radio(error) if error.is_not_found() => Self::not_found(error.to_string()),
             CpsJobError::Radio(error) => Self::new(
                 StatusCode::BAD_GATEWAY,
@@ -216,6 +217,7 @@ pub(super) async fn create_cps_codeplug(
     if model(&req.model_id).is_none() {
         return Err(unknown_model(&req.model_id));
     }
+    req.codeplug.check().map_err(AppError::bad_request)?;
     let store = state.store.clone();
     let id = tokio::task::spawn_blocking(move || store.store_cps_codeplug(&req, None)).await??;
     Ok(Json(CreatedRowId { id }))
@@ -255,6 +257,7 @@ pub(super) async fn update_cps_codeplug(
     if model(&req.model_id).is_none() {
         return Err(unknown_model(&req.model_id));
     }
+    req.codeplug.check().map_err(AppError::bad_request)?;
     let store = state.store.clone();
     let detail = tokio::task::spawn_blocking(move || -> Result<_, AppError> {
         store.update_cps_codeplug(id, &req)?;

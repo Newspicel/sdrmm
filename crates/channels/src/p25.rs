@@ -25,7 +25,7 @@ use sdrmm_codec::voice::MbeDecoder;
 use sdrmm_codec::voice::chip::ChipRate;
 use sdrmm_decoder::voice::{Speaker, open_chip};
 use sdrmm_decoder::{
-    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_input_rate,
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, Tally, check_input_rate,
 };
 use sdrmm_modem::cpm::c4fm::{DibitWindow, c4fm_demod, c4fm_params};
 pub(crate) mod phase2;
@@ -74,6 +74,11 @@ const IMBE_PER_LDU: usize = IMBE_OFFSETS.len();
 const IMBE_BITS: usize = 144;
 const BODY_START: usize = SYNC_BITS as usize + NID_BITS;
 const IMBE_SPANS: [(usize, usize); 9] = imbe_spans();
+const TSBK_BITS: usize = 196;
+const TSBKS_PER_TSDU: usize = 3;
+const TSBK_ENDS: [usize; TSBKS_PER_TSDU] = tsbk_ends();
+/// Where a packet header's blocks-to-follow count sits, after the full-message flag of octet 6.
+const PDU_BLOCKS_TO_FOLLOW: std::ops::Range<usize> = 49..56;
 
 const DUID_HEADER: u8 = 0x0;
 const DUID_TERMINATOR: u8 = 0x3;
@@ -161,14 +166,14 @@ impl NativeChannel for P25Channel {
 }
 
 impl Channel for P25Channel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         self.decoder.keys = cipher_keys(&params(&settings)?.keys)?;
+        self.decoder.privacy.rekeyed(&self.decoder.keys);
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.demod.reset();
-        self.decoder.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -179,11 +184,8 @@ impl Channel for P25Channel {
         for &symbol in &self.symbols {
             self.decoder.push(symbol, out);
         }
+        out.book(&mut self.decoder.lost);
         self.decoder.vocoder.drain(&mut Speaker(out));
-    }
-
-    fn rejected(&self) -> u32 {
-        self.decoder.rejected()
     }
 }
 
@@ -198,12 +200,15 @@ struct Decoder {
     pending_nac: u16,
     pending_errors: u32,
     next_imbe: usize,
+    next_tsbk: usize,
+    /// Symbols the pending data unit spans from its sync on.
+    unit_symbols: usize,
     encryption: Option<bool>,
     keys: CipherKeys,
     privacy: Privacy,
     vocoder: MbeDecoder,
     logical: Vec<Soft>,
-    rejected: u32,
+    lost: Tally,
     bands: trunk::BandPlan,
 }
 
@@ -220,33 +225,16 @@ impl Decoder {
             pending_nac: 0,
             pending_errors: 0,
             next_imbe: 0,
+            next_tsbk: 0,
+            unit_symbols: 0,
             encryption: None,
             keys,
             privacy: Privacy::new(),
             vocoder,
             logical: Vec::with_capacity(MAX_FRAME_BITS),
-            rejected: 0,
+            lost: Tally::default(),
             bands: trunk::BandPlan::default(),
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.rejected
-    }
-
-    fn reset(&mut self) {
-        self.window.reset();
-        self.countdown = 0;
-        self.hunting = true;
-        self.last_duid = None;
-        self.pending_duid = None;
-        self.pending_nac = 0;
-        self.pending_errors = 0;
-        self.next_imbe = 0;
-        self.encryption = None;
-        self.privacy.reset();
-        self.vocoder.reset();
-        self.bands.reset();
     }
 
     fn push(&mut self, symbol: f32, out: &mut ChannelOutputs) {
@@ -255,6 +243,15 @@ impl Decoder {
             self.countdown -= 1;
             if let Some(duid) = self.pending_duid.filter(|&duid| is_voice(duid)) {
                 self.voice(duid, out);
+            }
+            if self.pending_duid == Some(DUID_TSDU) && self.trunking_progress(out) {
+                self.pending_duid = None;
+                self.countdown = 0;
+                self.hunting = true;
+                return;
+            }
+            if self.pending_duid == Some(DUID_PDU) {
+                self.packet_progress();
             }
             if self.countdown == 0 {
                 if let Some(duid) = self.pending_duid.take() {
@@ -274,6 +271,8 @@ impl Decoder {
                     let consumed = SYNC_BITS as usize / 2 + NID_SYMBOLS;
                     self.pending_duid = Some(duid);
                     self.next_imbe = 0;
+                    self.next_tsbk = 0;
+                    self.unit_symbols = total_symbols;
                     self.countdown = total_symbols.saturating_sub(consumed);
                     if self.countdown == 0 {
                         self.pending_duid = None;
@@ -293,7 +292,7 @@ impl Decoder {
     }
 
     fn reject(&mut self) {
-        self.rejected = self.rejected.saturating_add(1);
+        self.lost.reject(1);
     }
 
     fn nid(&mut self) -> Option<(u8, Option<DvFrame>)> {
@@ -375,20 +374,19 @@ impl Decoder {
         }
     }
 
-    fn logical_frame(&mut self, duid: u8) {
-        let total_symbols = frame_bits(duid) / 2;
-        self.window.soft_bits(0, total_symbols, &mut self.soft);
+    /// The logical bits of the last `symbols` symbols, status symbols left out.
+    fn logical_from(&mut self, symbols: usize) {
+        self.window.soft_bits(0, symbols, &mut self.soft);
         self.logical.clear();
         self.logical.extend(without_status(&self.soft, 0));
     }
 
     fn metadata(&mut self, duid: u8) -> Vec<DvFrame> {
-        self.logical_frame(duid);
+        self.logical_from(self.unit_symbols);
         match duid {
             DUID_HEADER => self.header_data_unit().into_iter().collect(),
             DUID_LDU1 => self.ldu_link_control().into_iter().collect(),
             DUID_LDU2 => self.ldu_encryption_sync().into_iter().collect(),
-            DUID_TSDU => self.trunking_blocks(),
             DUID_PDU => vec![self.packet_data()],
             _ => Vec::new(),
         }
@@ -496,40 +494,91 @@ impl Decoder {
         Some(frame)
     }
 
+    /// Reads each trunking block the moment its last symbol lands, so a data unit of one or two
+    /// blocks frees the receiver for the next sync. True once the data unit is over.
+    fn trunking_progress(&mut self, out: &mut ChannelOutputs) -> bool {
+        let Some(&end) = TSBK_ENDS.get(self.next_tsbk) else {
+            return true;
+        };
+        if frame_bits(DUID_TSDU) / 2 - self.countdown != end {
+            return false;
+        }
+        let block = self.next_tsbk;
+        self.next_tsbk += 1;
+        self.logical_from(end);
+        let last = self.trunking_block(block).is_some_and(|(frame, last)| {
+            out.events.push(DecoderEvent::of(&frame));
+            last
+        });
+        last || self.next_tsbk == TSBKS_PER_TSDU
+    }
+
+    #[cfg(test)]
     fn trunking_blocks(&mut self) -> Vec<DvFrame> {
         let mut frames = Vec::new();
-        for block in 0..3 {
-            let start = BODY_START + block * 196;
-            let Some(coded) = self.logical.get(start..start + 196) else {
-                break;
-            };
-            let Some((payload, overturned)) = decode_p25_trellis(coded) else {
-                self.rejected = self.rejected.saturating_add(1);
-                continue;
-            };
-            let bytes: Vec<u8> = payload[..80]
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|byte| bits_value(byte) as u8)
-                .collect();
-            let found = bits_value(&payload[80..96]) as u16;
-            if crc16_msb(0x1021, 0, &bytes) ^ 0xFFFF != found {
-                self.rejected = self.rejected.saturating_add(1);
-                continue;
-            }
-            self.bands.learn(&payload);
-            let mut frame = decode_tsbk(&payload);
-            self.bands.place(&mut frame);
-            trunk::mark(&mut frame);
-            frame.color_code = Some(self.pending_nac);
-            frame.errors_corrected = self.pending_errors + u32::from(overturned);
-            frames.push(frame);
-            if payload[0] {
-                break;
+        for block in 0..TSBKS_PER_TSDU {
+            if let Some((frame, last)) = self.trunking_block(block) {
+                frames.push(frame);
+                if last {
+                    break;
+                }
             }
         }
         frames
+    }
+
+    /// One trunking block and its last-block flag, or `None` when it does not decode.
+    fn trunking_block(&mut self, block: usize) -> Option<(DvFrame, bool)> {
+        let (payload, overturned) = self.checked_block(block)?;
+        self.bands.learn(&payload);
+        let mut frame = decode_tsbk(&payload);
+        self.bands.place(&mut frame);
+        trunk::mark(&mut frame);
+        frame.color_code = Some(self.pending_nac);
+        frame.errors_corrected = self.pending_errors + u32::from(overturned);
+        Some((frame, payload[0]))
+    }
+
+    /// The 96 bits of the `block`th trellis block after the NID once its CRC holds, and the
+    /// dibits the trellis overturned. A block that fails counts as rejected.
+    fn checked_block(&mut self, block: usize) -> Option<([bool; 96], u16)> {
+        let start = BODY_START + block * TSBK_BITS;
+        let coded = self.logical.get(start..start + TSBK_BITS)?;
+        let Some((payload, overturned)) = decode_p25_trellis(coded) else {
+            self.reject();
+            return None;
+        };
+        let bytes: Vec<u8> = payload[..80]
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|byte| bits_value(byte) as u8)
+            .collect();
+        let found = bits_value(&payload[80..96]) as u16;
+        if crc16_msb(0x1021, 0, &bytes) ^ 0xFFFF != found {
+            self.reject();
+            return None;
+        }
+        Some((payload, overturned))
+    }
+
+    /// Sizes a packet data unit by its header's blocks to follow the moment the header lands,
+    /// so a short packet frees the receiver for the next sync. A header that fails, or a packet
+    /// longer than the window, keeps the longest wait.
+    fn packet_progress(&mut self) {
+        let elapsed = self.unit_symbols - self.countdown;
+        if elapsed != block_end(1) {
+            return;
+        }
+        self.logical_from(elapsed);
+        let Some((header, _)) = self.checked_block(0) else {
+            return;
+        };
+        let total = block_end(1 + bits_value(&header[PDU_BLOCKS_TO_FOLLOW]) as usize);
+        if total <= MAX_FRAME_SYMBOLS {
+            self.unit_symbols = total;
+            self.countdown = total - elapsed;
+        }
     }
 
     fn packet_data(&self) -> DvFrame {
@@ -776,6 +825,23 @@ const fn on_air_bit(logical: usize) -> usize {
     logical + (STATUS_STRIDE - STATUS_START) * (logical / STATUS_START)
 }
 
+/// The symbol count from the sync at which the first `blocks` trellis blocks after the NID
+/// have fully arrived. Trunking and packet blocks are all 196 bits on air.
+const fn block_end(blocks: usize) -> usize {
+    on_air_bit(BODY_START + blocks * TSBK_BITS - 1) / 2 + 1
+}
+
+/// The symbol count at which each trunking block of a trunking data unit has fully arrived.
+const fn tsbk_ends() -> [usize; TSBKS_PER_TSDU] {
+    let mut ends = [0; TSBKS_PER_TSDU];
+    let mut i = 0;
+    while i < ends.len() {
+        ends[i] = block_end(i + 1);
+        i += 1;
+    }
+    ends
+}
+
 /// The first symbol of each vocoder frame in a voice data unit, and the symbol count at which
 /// its last bit has arrived.
 const fn imbe_spans() -> [(usize, usize); 9] {
@@ -994,6 +1060,28 @@ mod tests {
         assert_eq!(control.channel, Some(0x1234));
         assert_eq!(control.destination, Some(0x1201));
         assert_eq!(control.source, Some(0xABCDEF));
+    }
+
+    #[test]
+    fn back_to_back_single_block_trunking_units_all_decode() {
+        let iq = tx::single_block_trunking(0x4D2, 6, INPUT_RATE_HZ);
+        let frames = decode(&mut channel(), &iq);
+        let grants = frames
+            .iter()
+            .filter(|frame| frame.opcode.as_deref() == Some("group voice channel grant"))
+            .count();
+        assert_eq!(grants, 6, "{frames:?}");
+    }
+
+    #[test]
+    fn back_to_back_short_packets_all_decode() {
+        let iq = tx::short_packets(0x4D2, 2, 4, INPUT_RATE_HZ);
+        let frames = decode(&mut channel(), &iq);
+        let packets = frames
+            .iter()
+            .filter(|frame| frame.opcode.as_deref() == Some("packet data unit"))
+            .count();
+        assert_eq!(packets, 4, "{frames:?}");
     }
 
     #[test]
@@ -1224,7 +1312,7 @@ mod tests {
         let frame = decoder.header_data_unit().expect("header");
         assert_eq!(frame.destination, Some(0x1201));
         assert_eq!(frame.key_id, Some(0x1234));
-        assert_eq!(decoder.rejected(), 0);
+        assert_eq!(decoder.lost.rejected(), 0);
     }
 
     #[test]
@@ -1255,7 +1343,7 @@ mod tests {
                 let frame = decoder.ldu_encryption_sync().expect("encryption sync");
                 assert_eq!(frame.key_id, Some(0x1234));
             }
-            assert_eq!(decoder.rejected(), 0, "data unit {duid:#X}");
+            assert_eq!(decoder.lost.rejected(), 0, "data unit {duid:#X}");
         }
     }
 

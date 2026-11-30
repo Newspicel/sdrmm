@@ -5,7 +5,7 @@ use super::{
     geometry::{LINE_WORDS, Side, WEDGE_LINES},
     telemetry::{self, Calibration},
 };
-use sdrmm_decoder::VideoPicture;
+use sdrmm_decoder::{ChannelOutputs, Pacing, PictureFeed, VideoPicture};
 
 pub(crate) const MAX_LINES: usize = 2_400;
 const RAW_SCALE: f32 = 16_384.0;
@@ -13,7 +13,7 @@ const HISTOGRAM_SHIFT: u32 = 6;
 const HISTOGRAM_BINS: usize = 1 << (u16::BITS - HISTOGRAM_SHIFT);
 const STRETCH_TAIL: f64 = 0.005;
 const TELEMETRY_MARGIN: usize = 8;
-const PROGRESS_LINES: usize = 8;
+const REDRAW: Pacing = Pacing::Lines(8);
 
 pub(crate) struct Picture {
     pub(crate) active: bool,
@@ -24,7 +24,7 @@ pub(crate) struct Picture {
     column_a: Vec<f32>,
     column_b: Vec<f32>,
     histogram: Vec<u32>,
-    since_progress: usize,
+    feed: PictureFeed,
     calibration: Option<Calibration>,
     pub(crate) channel_a: Option<AvhrrChannel>,
     pub(crate) channel_b: Option<AvhrrChannel>,
@@ -47,7 +47,7 @@ impl Picture {
             column_a: vec![0.0; MAX_LINES],
             column_b: vec![0.0; MAX_LINES],
             histogram: vec![0; HISTOGRAM_BINS],
-            since_progress: 0,
+            feed: PictureFeed::new(REDRAW).holding(MAX_LINES * LINE_WORDS),
             calibration: None,
             channel_a: None,
             channel_b: None,
@@ -60,7 +60,7 @@ impl Picture {
         self.synced_lines = 0;
         self.started = started;
         self.histogram.fill(0);
-        self.since_progress = 0;
+        self.feed.restart();
         self.calibration = None;
         self.channel_a = None;
         self.channel_b = None;
@@ -88,7 +88,6 @@ impl Picture {
         self.column_a[line] = column_mean(row, Side::A);
         self.column_b[line] = column_mean(row, Side::B);
         self.lines += 1;
-        self.since_progress += 1;
         if synced {
             self.synced_lines = self.lines;
         }
@@ -108,12 +107,11 @@ impl Picture {
         self.channel_b = reading.channel_b.or(self.channel_b);
     }
 
-    pub(crate) fn progress_due(&mut self) -> bool {
-        if self.since_progress < PROGRESS_LINES {
-            return false;
+    /// Redraws the live view once it is due.
+    pub(crate) fn redraw(&mut self, out: &mut ChannelOutputs) {
+        if let Some(picture) = self.feed.redraw(out, self.lines) {
+            self.draw(self.lines, picture);
         }
-        self.since_progress = 0;
-        true
     }
 
     pub(crate) fn calibration(&self) -> Calibration {
@@ -149,19 +147,14 @@ impl Picture {
         }
     }
 
-    pub(crate) fn snapshot(&self, lines: usize) -> VideoPicture {
+    /// Draws its first `lines` on `picture`.
+    pub(crate) fn draw(&self, lines: usize, picture: &mut VideoPicture) {
         let lines = lines.min(self.lines);
         let calibration = self.calibration();
-        let luma: Vec<u8> = self.raw[..lines * LINE_WORDS]
-            .iter()
-            .map(|&raw| calibration.level(raw))
-            .collect();
-        let rgb = luma.iter().flat_map(|&level| [level; 3]).collect();
-        VideoPicture {
-            width: LINE_WORDS as u16,
-            height: lines as u16,
-            luma,
-            rgb,
+        let (luma, rgb) = picture.planes(LINE_WORDS as u16, lines as u16);
+        for ((value, pixel), &raw) in luma.iter_mut().zip(rgb).zip(&self.raw) {
+            *value = calibration.level(raw);
+            *pixel = [*value; 3];
         }
     }
 }

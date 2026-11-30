@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
+use crate::base64;
 use crate::voice_chat::{
     DEFAULT_VOX_HANG_MS, DEFAULT_VOX_THRESHOLD_DB, SendMode, VoiceGateSettings,
 };
@@ -152,33 +153,6 @@ impl From<MicrophoneSaved> for MicrophoneNode {
     }
 }
 
-const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn sextet(symbol: u8) -> Option<u32> {
-    BASE64
-        .iter()
-        .position(|known| *known == symbol)
-        .map(|index| index as u32)
-}
-
-fn base64_octets(encoded: &str) -> Option<Vec<u8>> {
-    let symbols = encoded.trim_end_matches('=').as_bytes();
-    if !encoded.len().is_multiple_of(4) || encoded.len() - symbols.len() > 2 {
-        return None;
-    }
-    let mut octets = Vec::with_capacity(symbols.len() * 3 / 4);
-    for group in symbols.chunks(4) {
-        let mut word = 0u32;
-        for symbol in group {
-            word = word << 6 | sextet(*symbol)?;
-        }
-        word <<= 6 * (4 - group.len());
-        let whole = [(word >> 16) as u8, (word >> 8) as u8, word as u8];
-        octets.extend_from_slice(&whole[..group.len().saturating_sub(1)]);
-    }
-    Some(octets)
-}
-
 /// The samples of one `Speak` command: base64 of mono 16-bit little-endian PCM at
 /// `MICROPHONE_RATE_HZ`. `None` when it is malformed or longer than `MAX_MICROPHONE_FRAME`.
 #[must_use]
@@ -186,7 +160,7 @@ pub fn microphone_pcm(encoded: &str) -> Option<Vec<f32>> {
     if encoded.len() > MAX_MICROPHONE_FRAME * 2 * 4 / 3 + 4 {
         return None;
     }
-    let octets = base64_octets(encoded)?;
+    let octets = base64::decode(encoded)?;
     let (pairs, odd) = octets.as_chunks::<2>();
     if !odd.is_empty() || pairs.len() > MAX_MICROPHONE_FRAME {
         return None;
@@ -206,21 +180,7 @@ pub fn encode_microphone_pcm(pcm: &[f32]) -> String {
         .iter()
         .flat_map(|sample| ((sample.clamp(-1.0, 1.0) * 32_767.0).round() as i16).to_le_bytes())
         .collect();
-    let mut encoded = String::with_capacity(octets.len().div_ceil(3) * 4);
-    for group in octets.chunks(3) {
-        let word = group
-            .iter()
-            .fold(0u32, |word, octet| word << 8 | u32::from(*octet))
-            << (8 * (3 - group.len()));
-        for index in 0..4 {
-            if index <= group.len() {
-                encoded.push(BASE64[(word >> (18 - 6 * index) & 63) as usize] as char);
-            } else {
-                encoded.push('=');
-            }
-        }
-    }
-    encoded
+    base64::encode(&octets)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]

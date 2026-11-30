@@ -437,14 +437,13 @@ impl Receiver {
             (residual, adjustment)
         };
         adjustment += self.follow_drift(fft);
+        let (start, step) = symbol_window(guard, length, adjustment, self.pending.len())
+            .ok_or(DecodeError::Acquisition)?;
         self.trim_clock(fft, length)?;
         self.frequency += residual * 0.2;
         let mode = fft.ilog2() as usize - 10;
         self.modes[mode].map.data(pre, symbol)?;
-        self.transform(
-            mode,
-            (guard as isize + adjustment) as usize - backoff(guard),
-        );
+        self.transform(mode, start);
         self.equalizer.shift(fft, adjustment);
         let map = &self.modes[mode].map;
         let history = match pre.pilots {
@@ -478,7 +477,6 @@ impl Receiver {
         if self.scheduler.report().packets > previous {
             self.locked = true;
         }
-        let step = (length as isize + adjustment) as usize;
         if symbol + 1 == pre.preamble.p2_symbols()? + pre.data_symbols {
             self.consume(step - P1_LEAD);
             self.scheduler.end()?;
@@ -576,6 +574,21 @@ impl Receiver {
         self.pending.drain(..count);
         self.phase = (self.phase + self.frequency * count as f32).rem_euclid(TAU);
     }
+}
+
+/// Where a data symbol's FFT window starts and how far the stream moves past it, or `None`
+/// when the drift moved the window off the `held` samples.
+fn symbol_window(
+    guard: usize,
+    length: usize,
+    adjustment: isize,
+    held: usize,
+) -> Option<(usize, usize)> {
+    let start = usize::try_from(guard as isize + adjustment)
+        .ok()?
+        .checked_sub(backoff(guard))?;
+    let step = usize::try_from(length as isize + adjustment).ok()?;
+    (step <= held).then_some((start, step))
 }
 
 /// How far into the guard interval each FFT window starts, so the ringing of the filters on
@@ -716,4 +729,24 @@ fn tables() -> Result<Vec<Table>, DecodeError> {
         );
     }
     Ok(tables)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_drifted_off_the_held_samples_is_refused() {
+        let guard = 8;
+        let length = 1024 + guard;
+        let held = length + 16;
+        assert_eq!(symbol_window(guard, length, 0, held), Some((6, length)));
+        assert_eq!(
+            symbol_window(guard, length, -6, held),
+            Some((0, length - 6))
+        );
+        assert_eq!(symbol_window(guard, length, -7, held), None);
+        assert_eq!(symbol_window(guard, length, 16, held), Some((22, held)));
+        assert_eq!(symbol_window(guard, length, 17, held), None);
+    }
 }

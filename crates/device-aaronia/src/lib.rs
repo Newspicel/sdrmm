@@ -133,12 +133,26 @@ impl AaroniaDriver {
             return Vec::new();
         };
         let rescan = (api.open_count() == 0).then_some(rescan);
-        match api.devices(rescan) {
-            Ok(found) => found,
-            Err(error) => {
-                tracing::warn!("SPECTRAN enumerate failed: {error}");
-                Vec::new()
-            }
+        enumerate(api.as_ref(), rescan)
+    }
+
+    /// Finds `serial` among the devices the API already knows, and rescans only when it is not
+    /// there, since a search just before an open has usually rescanned already.
+    fn find(&self, api: &dyn Rtsa, serial: &str) -> Option<Found> {
+        let known = |found: &Found| found.serial == serial;
+        enumerate(api, None)
+            .into_iter()
+            .find(known)
+            .or_else(|| self.list(DEEP_RESCAN).into_iter().find(known))
+    }
+}
+
+fn enumerate(api: &dyn Rtsa, rescan: Option<Duration>) -> Vec<Found> {
+    match api.devices(rescan) {
+        Ok(found) => found,
+        Err(error) => {
+            tracing::warn!("SPECTRAN enumerate failed: {error}");
+            Vec::new()
         }
     }
 }
@@ -181,9 +195,7 @@ impl DeviceDriver for AaroniaDriver {
     fn open(&self, info: &DeviceInfo) -> Result<Box<dyn SdrDevice>, DeviceError> {
         let api = self.api().ok_or_else(|| DeviceError::NotFound(info.id()))?;
         let found = self
-            .list(DEEP_RESCAN)
-            .into_iter()
-            .find(|found| found.serial == info.key)
+            .find(api.as_ref(), &info.key)
             .ok_or_else(|| DeviceError::NotFound(info.id()))?;
         Ok(Box::new(AaroniaDevice::open(
             &api,
@@ -315,16 +327,7 @@ impl AaroniaDevice {
     }
 
     fn check_tx_rate(&self) -> Result<(), DeviceError> {
-        let rate = self.tune.rate();
-        match self.profile.tx_span_max() {
-            None => Err(DeviceError::Unsupported(
-                "this SPECTRAN does not transmit".to_string(),
-            )),
-            Some(max) if rate > max => Err(DeviceError::Unsupported(format!(
-                "the SPECTRAN transmits at most {max} Hz wide, not {rate} Hz"
-            ))),
-            Some(_) => Ok(()),
-        }
+        settings::check_tx_span(&self.profile, self.tune.rate())
     }
 }
 

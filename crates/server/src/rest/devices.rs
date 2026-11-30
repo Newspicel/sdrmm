@@ -1,5 +1,7 @@
 use sdrmm_wire::{ChannelBand, ChannelParams};
 
+use crate::workspace::Turned;
+
 use super::{
     ApiError, AppError, AppState, ChannelSettings, ChannelTypesResponse, CreatedRowId,
     DeviceSettings, DevicesResponse, EncoderTypesResponse, Json, Path, SaveRadioRequest,
@@ -92,15 +94,14 @@ pub(crate) fn patch_device_live(
     author: Option<&str>,
 ) -> Result<(), AppError> {
     let _serialized = lock_gate(&state.apply_gate);
-    let edit = workspace::begin_edit(state, ds, None, author);
     let calibrates = settings.ppm.is_some() || settings.offset_hz.is_some();
-    state.engine.patch_device(ds, settings)?;
-    if calibrates {
-        calibration::remember_live(&state.engine, &state.store, ds);
-    }
-    if let Some(edit) = edit {
-        workspace::finish_edit(state, &edit);
-    }
+    workspace::recorded(state, Turned::Radio(ds), author, || {
+        state.engine.patch_device(ds, settings)?;
+        if calibrates {
+            calibration::remember_live(&state.engine, &state.store, ds);
+        }
+        Ok::<_, AppError>(())
+    })?;
     crate::placement::settle_active(state);
     Ok(())
 }
@@ -112,11 +113,13 @@ pub(super) fn patch_channel_locked(
     settings: ChannelSettings,
     author: Option<&str>,
 ) -> Result<(), AppError> {
-    let edit = workspace::begin_edit(state, ds, Some(ch), author);
-    state.engine.patch_channel(ds, ch, settings)?;
-    if let Some(edit) = edit {
-        workspace::finish_edit(state, &edit);
-    }
+    let turned = Turned::Channel {
+        set: ds,
+        channel: ch,
+    };
+    workspace::recorded(state, turned, author, || {
+        state.engine.patch_channel(ds, ch, settings)
+    })?;
     crate::placement::settle_active(state);
     Ok(())
 }

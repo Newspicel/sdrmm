@@ -188,10 +188,6 @@ impl CaptureStream for SdrConnectStream {
         }
     }
 
-    fn dropped(&self) -> u64 {
-        0
-    }
-
     fn failure(&self) -> StreamFailure {
         self.socket.failure()
     }

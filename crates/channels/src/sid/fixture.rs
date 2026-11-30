@@ -5,7 +5,7 @@ use sdrmm_wire::ChannelParams;
 const SID_CENTRE_HZ: f64 = 30_000.0;
 
 pub(crate) fn sid_decoder() -> Positive {
-    reads(&["GQD 42 dB", "DHO38 48 dB", "NAA 38 dB"]).hearing(|| signal().heard())
+    reads(&["GQD 42 dB", "DHO38 48 dB", "NAA 38 dB"]).hearing(signal)
 }
 
 fn signal() -> Fixture {

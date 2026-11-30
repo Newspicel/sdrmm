@@ -210,6 +210,15 @@ fn tone_at_offset_lands_at_dc() {
 }
 
 #[test]
+fn a_far_offset_lands_on_dc_to_a_twentieth_of_a_hertz() {
+    let (input_rate, output_rate, offset) = (20_000_000.0, 48_000.0, 9_876_543.21);
+    let mut ddc = Ddc::new(input_rate, output_rate, offset).expect("rates");
+    let collected = run(&mut ddc, &tone_at_rate(offset, input_rate, 2_000_000));
+    let freq = mean_freq_hz(&collected[ddc.settling()..], output_rate);
+    assert!(freq.abs() < 0.05, "residual frequency {freq} Hz");
+}
+
+#[test]
 fn tone_1_2x_output_rate_away_suppressed_over_50_db() {
     let offset = 400_000.0;
     let mut ddc = Ddc::new(FS_IN, FS_OUT, offset).unwrap();

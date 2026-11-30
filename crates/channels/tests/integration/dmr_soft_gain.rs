@@ -16,7 +16,7 @@ use sdrmm_modem_test_support::ber::{
     Curve, CurvePoint,
     impair::{Awgn, ChannelSpec, Impairment},
     rng::Rng,
-    sweep,
+    sweep::{self, Measured},
 };
 use serde::{Deserialize, Serialize};
 
@@ -344,28 +344,35 @@ fn print_point(p: &PointStats) {
     );
 }
 
+/// Bit errors come a wrong accepted frame at a time; frames fail one by one.
 fn assert_curves_match(name: &str, measured: &CodedCurves, committed: &CodedCurves) {
-    for (what, m, c) in [
-        ("ber", &measured.ber, &committed.ber),
-        ("fer", &measured.fer, &committed.fer),
-        ("undetected", &measured.undetected, &committed.undetected),
-    ] {
-        assert_eq!(
-            m.points.len(),
-            c.points.len(),
-            "{name} {what}: grid changed"
-        );
-        for (mp, cp) in m.points.iter().zip(&c.points) {
-            let ratio = (mp.rate().max(1e-12) / cp.rate().max(1e-12)).log10().abs();
-            assert!(
-                ratio < 0.1,
-                "{name} {what} at {} dB: committed {:.3e}, measured {:.3e}",
-                cp.ebn0_db,
-                cp.rate(),
-                mp.rate()
-            );
-        }
-    }
+    let wrong_frames: Vec<u64> = measured
+        .undetected
+        .points
+        .iter()
+        .map(|p| p.errors)
+        .collect();
+    let faults: Vec<String> = [
+        (
+            "ber",
+            Measured::clumped(measured.ber.clone(), &wrong_frames),
+            &committed.ber,
+        ),
+        (
+            "fer",
+            Measured::scattered(measured.fer.clone()),
+            &committed.fer,
+        ),
+        (
+            "undetected",
+            Measured::scattered(measured.undetected.clone()),
+            &committed.undetected,
+        ),
+    ]
+    .iter()
+    .flat_map(|(what, m, c)| sweep::curve_faults(&format!("{name} {what}"), m, &c.points))
+    .collect();
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
 #[test]

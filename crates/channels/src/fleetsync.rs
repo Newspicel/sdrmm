@@ -55,7 +55,6 @@ struct Framer {
     /// The reliability of each bit of `block`, the newest at index 0.
     reliability: [f32; BLOCK_BITS],
     assembly: Assembly,
-    rejected: u32,
 }
 
 impl Framer {
@@ -69,7 +68,6 @@ impl Framer {
             block: 0,
             reliability: [0.0; BLOCK_BITS],
             assembly: Assembly::new(),
-            rejected: 0,
         }
     }
 
@@ -112,7 +110,7 @@ impl Framer {
         self.reset();
         match self.assembly.message(self.baud) {
             Some(message) => out.events.push(DecoderEvent::of(&message)),
-            None => self.rejected = self.rejected.saturating_add(1),
+            None => out.reject(1),
         }
     }
 }
@@ -165,15 +163,12 @@ impl NativeChannel for FleetSyncChannel {
 }
 
 impl Channel for FleetSyncChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         sdrmm_decoder::settings_of::<FleetSyncParams>(&settings).map(|_| ())
-    }
-
-    fn retuned(&mut self) {
-        for lane in &mut self.lanes {
-            lane.demod.reset();
-            lane.framer.reset();
-        }
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -188,12 +183,6 @@ impl Channel for FleetSyncChannel {
         if let Some(gathering) = self.lanes.iter().position(|lane| lane.framer.gathering) {
             self.watched = gathering;
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.lanes
-            .iter()
-            .fold(0u32, |sum, lane| sum.saturating_add(lane.framer.rejected))
     }
 }
 

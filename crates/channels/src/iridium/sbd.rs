@@ -1,17 +1,29 @@
 use super::lcw::DaFrame;
+use sdrmm_decoder::Tally;
+use sdrmm_dsp::Pending;
 use serde_json::json;
 
 const FREQ_TOL_HZ: f64 = 2000.0;
 const FRAG_GAP_S: f64 = 0.28;
-const EXPIRE_S: f64 = 1.0;
 const SBD_MULTI_EXPIRE_S: f64 = 5.0;
+const MAX_PENDING: usize = 32;
 
-struct Pending {
+/// A burst's carrier and direction, matched by tolerance since the carrier drifts with Doppler.
+#[derive(Clone, Copy, PartialEq)]
+struct Carrier {
     freq: f64,
-    ul: bool,
+    uplink: bool,
+}
+
+impl Carrier {
+    fn near(self, other: Self) -> bool {
+        self.uplink == other.uplink && (self.freq - other.freq).abs() < FREQ_TOL_HZ
+    }
+}
+
+struct Fragments {
     next_ctr: u8,
     data: Vec<u8>,
-    last_time: f64,
 }
 
 struct MultiSbd {
@@ -19,9 +31,7 @@ struct MultiSbd {
     msgcnt: u8,
     typ: u16,
     hdr: serde_json::Map<String, serde_json::Value>,
-    ul: bool,
     body: Vec<u8>,
-    last_time: f64,
 }
 
 type SbdParts = (
@@ -33,8 +43,10 @@ type SbdParts = (
 );
 
 pub struct SbdReassembler {
-    buf: Vec<Pending>,
-    multi: Vec<MultiSbd>,
+    fragments: Pending<Carrier, Fragments, f64>,
+    multi: Pending<Carrier, MultiSbd, f64>,
+    /// Messages whose later parts never came, since the decoder last booked them.
+    pub(super) lost: Tally,
 }
 
 #[derive(Debug, Clone)]
@@ -47,8 +59,9 @@ pub struct SbdMessage {
 impl SbdReassembler {
     pub fn new() -> Self {
         Self {
-            buf: Vec::new(),
-            multi: Vec::new(),
+            fragments: Pending::idle(MAX_PENDING, FRAG_GAP_S),
+            multi: Pending::idle(MAX_PENDING, SBD_MULTI_EXPIRE_S),
+            lost: Tally::default(),
         }
     }
 
@@ -56,47 +69,40 @@ impl SbdReassembler {
         if !f.crc_ok {
             return None;
         }
-        self.buf.retain(|p| time - p.last_time < EXPIRE_S);
+        let lost = &mut self.lost;
+        self.fragments.expire(time, |_, _, _| lost.reject(1));
         let bytes = &f.data[..(f.len as usize).min(20)];
-
-        let m = self.buf.iter().position(|p| {
-            (p.freq - freq).abs() < FREQ_TOL_HZ
-                && p.ul == ul
-                && p.next_ctr == f.ctr
-                && time >= p.last_time
-                && time <= p.last_time + FRAG_GAP_S
-        });
-        if let Some(i) = m {
-            self.buf[i].data.extend_from_slice(bytes);
-            self.buf[i].last_time = time;
+        let carrier = Carrier { freq, uplink: ul };
+        if let Some(mut held) = self.fragments.find(time, |near, waiting| {
+            near.near(carrier) && waiting.next_ctr == f.ctr
+        }) {
+            held.data.extend_from_slice(bytes);
             if f.continuation {
-                self.buf[i].next_ctr = (f.ctr + 1) % 8;
+                held.next_ctr = (f.ctr + 1) % 8;
                 return None;
             }
-            let p = self.buf.remove(i);
-            return self.parse_l2(&p.data, p.ul, time);
+            let (carrier, fragments) = held.take();
+            return self.parse_l2(&fragments.data, carrier.uplink, time, carrier.freq);
         }
-
         match (f.ctr, f.continuation) {
             (0, false) => {
                 let bytes = bytes.to_vec();
-                self.parse_l2(&bytes, ul, time)
+                self.parse_l2(&bytes, ul, time, freq)
             }
             (0, true) => {
-                self.buf.push(Pending {
-                    freq,
-                    ul,
+                let first = Fragments {
                     next_ctr: 1,
                     data: bytes.to_vec(),
-                    last_time: time,
-                });
+                };
+                self.fragments
+                    .insert(carrier, first, time, |_, _, _| lost.reject(1));
                 None
             }
             _ => None,
         }
     }
 
-    fn parse_l2(&mut self, data: &[u8], ul: bool, time: f64) -> Option<SbdMessage> {
+    fn parse_l2(&mut self, data: &[u8], ul: bool, time: f64, freq: f64) -> Option<SbdMessage> {
         if data.len() < 5 {
             return None;
         }
@@ -117,42 +123,39 @@ impl SbdReassembler {
             });
         }
         let (typ, hdr, msgno, msgcnt, body) = Self::sbd_parts(data, ul)?;
-
-        self.multi
-            .retain(|m| time - m.last_time < SBD_MULTI_EXPIRE_S);
-
+        let lost = &mut self.lost;
+        self.multi.expire(time, |_, _, _| lost.reject(1));
         if msgno == 0 || (msgcnt <= 1 && msgno == 1) {
             return Some(Self::parse_acars(typ, &body, hdr));
         }
+        let carrier = Carrier { freq, uplink: ul };
         if msgcnt > 1 && msgno == 1 {
-            self.multi.push(MultiSbd {
+            let first = MultiSbd {
                 msgno,
                 msgcnt: msgcnt as u8,
                 typ,
                 hdr,
-                ul,
                 body,
-                last_time: time,
-            });
+            };
+            self.multi
+                .insert(carrier, first, time, |_, _, _| lost.reject(1));
             return None;
         }
         if msgno > 1 {
-            if let Some(i) = self
-                .multi
-                .iter()
-                .position(|m| m.ul == ul && msgno == m.msgno + 1 && msgno <= m.msgcnt)
-            {
-                self.multi[i].body.extend_from_slice(&body);
-                self.multi[i].msgno = msgno;
-                self.multi[i].last_time = time;
-                if msgno == self.multi[i].msgcnt {
-                    let mut m = self.multi.remove(i);
-                    m.hdr.insert("multi_packets".into(), json!(m.msgcnt));
-                    return Some(Self::parse_acars(m.typ, &m.body, m.hdr));
-                }
+            let mut held = self.multi.find(time, |near, multi| {
+                near.near(carrier)
+                    && multi.msgno.checked_add(1) == Some(msgno)
+                    && msgno <= multi.msgcnt
+            })?;
+            held.body.extend_from_slice(&body);
+            held.msgno = msgno;
+            held.key_mut().freq = freq;
+            if msgno < held.msgcnt {
                 return None;
             }
-            return None;
+            let (_, mut done) = held.take();
+            done.hdr.insert("multi_packets".into(), json!(done.msgcnt));
+            return Some(Self::parse_acars(done.typ, &done.body, done.hdr));
         }
         Some(Self::parse_acars(typ, &body, hdr))
     }
@@ -323,7 +326,7 @@ mod tests {
         data.extend_from_slice(&h);
         data.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
         let m = SbdReassembler::new()
-            .parse_l2(&data, true, 0.0)
+            .parse_l2(&data, true, 0.0, 0.0)
             .expect("sbd message");
         assert_eq!(m.kind, "sbd");
         assert_eq!(m.details["type"], json!("0600"));
@@ -346,7 +349,7 @@ mod tests {
         data.extend_from_slice(&h);
         data.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
         let m = SbdReassembler::new()
-            .parse_l2(&data, false, 0.0)
+            .parse_l2(&data, false, 0.0, 0.0)
             .expect("sbd message");
         assert_eq!(m.details["type"], json!("0600"));
         assert!(m.details.get("imei").is_none(), "imei must be 0x20-only");
@@ -359,7 +362,7 @@ mod tests {
         let mut data = vec![0x76, 0x08, 0x26, 0, 0, 0, 0, 0, 0];
         data.extend_from_slice(b"ST_TXT:ID:01");
         let m = SbdReassembler::new()
-            .parse_l2(&data, false, 0.0)
+            .parse_l2(&data, false, 0.0, 0.0)
             .expect("sbd message");
         assert_eq!(m.details["type"], json!("7608"));
         assert_eq!(m.details["payload_text"], json!("ST_TXT:ID:01"));
@@ -372,7 +375,7 @@ mod tests {
             0x76, 0x08, 0x26, 0x00, 0x07, 0x01, 0x02, 0x00, 0x00, 0xca, 0xfe,
         ];
         let m = SbdReassembler::new()
-            .parse_l2(&data, false, 0.0)
+            .parse_l2(&data, false, 0.0, 0.0)
             .expect("sbd message");
         assert_eq!(m.details["type"], json!("7608"));
         assert_eq!(m.details["mtmsn"], json!(7));
@@ -388,12 +391,12 @@ mod tests {
             0x76, 0x08, 0x26, 0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x10, 0x02, 0x01, 0xde, 0xad,
         ];
         assert!(
-            r.parse_l2(&p1, false, 0.0).is_none(),
+            r.parse_l2(&p1, false, 0.0, 0.0).is_none(),
             "first packet must buffer"
         );
         let p2 = [0x76, 0x0a, 0x10, 0x02, 0x02, 0xbe, 0xef];
         let m = r
-            .parse_l2(&p2, false, 0.1)
+            .parse_l2(&p2, false, 0.1, 0.0)
             .expect("multi-packet message completes");
         assert_eq!(
             m.details["type"],
@@ -411,9 +414,30 @@ mod tests {
             "marked as 2-packet reassembly"
         );
         assert!(
-            r.parse_l2(&p2, false, 0.2).is_none(),
+            r.parse_l2(&p2, false, 0.2, 0.0).is_none(),
             "orphan continuation dropped"
         );
+    }
+
+    #[test]
+    fn sbd_continuations_stay_on_their_own_channel() {
+        let mut r = SbdReassembler::new();
+        let first = |tag: u8| {
+            [
+                0x76, 0x08, 0x26, 0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x10, 0x02, 0x01, tag, tag,
+            ]
+        };
+        let second = |tag: u8| [0x76, 0x0a, 0x10, 0x02, 0x02, tag, tag];
+        assert!(r.parse_l2(&first(0xaa), false, 0.0, 0.0).is_none());
+        assert!(r.parse_l2(&first(0xbb), false, 0.1, 40_000.0).is_none());
+        let b = r
+            .parse_l2(&second(0xbb), false, 0.2, 40_100.0)
+            .expect("second channel completes");
+        assert_eq!(b.details["payload_hex"], json!("bbbbbbbb"));
+        let a = r
+            .parse_l2(&second(0xaa), false, 0.3, 50.0)
+            .expect("first channel completes");
+        assert_eq!(a.details["payload_hex"], json!("aaaaaaaa"));
     }
 
     #[test]
@@ -422,11 +446,12 @@ mod tests {
         let p1 = [
             0x76, 0x08, 0x26, 0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x10, 0x02, 0x01, 0xde, 0xad,
         ];
-        assert!(r.parse_l2(&p1, false, 0.0).is_none());
+        assert!(r.parse_l2(&p1, false, 0.0, 0.0).is_none());
         let p2 = [0x76, 0x0a, 0x10, 0x02, 0x02, 0xbe, 0xef];
         assert!(
-            r.parse_l2(&p2, false, 6.0).is_none(),
+            r.parse_l2(&p2, false, 6.0, 0.0).is_none(),
             "late continuation expired"
         );
+        assert_eq!(r.lost.rejected(), 1, "the expired message is booked lost");
     }
 }

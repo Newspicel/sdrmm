@@ -178,21 +178,21 @@ impl NativeChannel for NavtexChannel {
 }
 
 impl Channel for NavtexChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let wanted = polarity(params(&settings)?);
         if wanted != self.polarity {
             self.polarity = wanted;
-            self.reset();
+            self.restart(out);
         }
         Ok(())
     }
 
-    fn retuned(&mut self) {
-        self.reset();
-    }
-
-    fn rejected(&self) -> u32 {
-        self.decoder.characters_lost
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        self.decoder.emit_message(false, out);
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -220,11 +220,11 @@ impl Channel for NavtexChannel {
 }
 
 impl NavtexChannel {
-    fn reset(&mut self) {
-        let characters_lost = self.decoder.characters_lost;
+    /// Hands out the message being read as cut short and listens afresh.
+    fn restart(&mut self, out: &mut ChannelOutputs) {
+        self.decoder.emit_message(false, out);
         self.sync.reset();
         self.decoder = Decoder::new();
-        self.decoder.characters_lost = characters_lost;
     }
 }
 
@@ -246,7 +246,6 @@ struct Decoder {
     newline: bool,
     tail: [char; 4],
     errors_corrected: u32,
-    characters_lost: u32,
 }
 
 impl Decoder {
@@ -264,7 +263,6 @@ impl Decoder {
             newline: false,
             tail: ['\0'; 4],
             errors_corrected: 0,
-            characters_lost: 0,
         }
     }
 
@@ -335,7 +333,7 @@ impl Decoder {
             self.error_run = self.error_run.saturating_sub(1);
             self.emit_char(code, out);
         } else {
-            self.characters_lost = self.characters_lost.saturating_add(1);
+            out.reject(1);
             self.error_run += 2;
             if self.error_run > MAX_ERROR_RUN {
                 self.emit_message(false, out);
@@ -352,7 +350,7 @@ impl Decoder {
             return;
         }
         let Some(teleprinter) = ita2_for(code) else {
-            self.characters_lost = self.characters_lost.saturating_add(1);
+            out.reject(1);
             return;
         };
         self.since_char = 0;
@@ -504,7 +502,7 @@ mod tests {
 
     use super::*;
     use crate::synth::{self, navtex::transmission};
-    use sdrmm_decoder_test_support::{complex_noise, settings};
+    use sdrmm_decoder_test_support::{Tallied, complex_noise, settings};
 
     const RATE: f64 = 8_000.0;
     const BLOCKS: [usize; 7] = [997, 1, 4_096, 65, 2_048, 7, 1_024];
@@ -518,7 +516,7 @@ mod tests {
     }
 
     fn decode_blocks(
-        chan: &mut NavtexChannel,
+        chan: &mut dyn Channel,
         iq: &[Complex<f32>],
         lens: &[usize],
     ) -> Vec<NavtexMessage> {
@@ -659,10 +657,10 @@ mod tests {
 
     #[test]
     fn characters_lost_in_every_copy_are_counted() {
-        let mut clean = channel(NavtexParams::default());
+        let mut clean = Tallied::new(channel(NavtexParams::default()));
         let messages = decode_blocks(&mut clean, &transmission(BROADCAST, RATE), &BLOCKS);
         assert_eq!(messages.len(), 1, "{messages:?}");
-        assert_eq!(clean.rejected(), 0);
+        assert_eq!(clean.losses().rejected(), 0);
 
         let mut iq = transmission(BROADCAST, RATE);
         let blank = (0.5 * RATE) as usize;
@@ -671,10 +669,10 @@ mod tests {
         for sample in &mut iq[start..end] {
             *sample = Complex::new(0.0, 0.0);
         }
-        let mut damaged = channel(NavtexParams::default());
+        let mut damaged = Tallied::new(channel(NavtexParams::default()));
         decode_blocks(&mut damaged, &iq, &BLOCKS);
         assert!(
-            damaged.rejected() > 0,
+            damaged.losses().rejected() > 0,
             "a character lost in the DX copy, the RX copy and the combination must surface"
         );
     }
@@ -776,7 +774,7 @@ mod tests {
     }
 
     #[test]
-    fn retune_drops_the_message_in_flight() {
+    fn a_retune_hands_out_the_message_in_flight_cut_short() {
         let full = transmission(BROADCAST, RATE);
         let cut = full.len() * 3 / 4;
         let head = &full[..cut];
@@ -790,7 +788,16 @@ mod tests {
 
         let mut retuned = channel(NavtexParams::default());
         assert!(decode_blocks(&mut retuned, head, &BLOCKS).is_empty());
-        retuned.retuned();
+        let mut out = ChannelOutputs::default();
+        retuned.retuned(&mut out);
+        let cut: Vec<NavtexMessage> = out
+            .events
+            .iter()
+            .filter_map(DecoderEvent::read::<NavtexMessage>)
+            .collect();
+        assert_eq!(cut.len(), 1, "{cut:?}");
+        assert!(!cut[0].complete);
+        assert!(cut[0].text.starts_with("GALE"), "{cut:?}");
         assert_eq!(
             decode_blocks(&mut retuned, tail, &BLOCKS),
             Vec::new(),
@@ -808,7 +815,10 @@ mod tests {
     #[test]
     fn mismatched_params_variant_is_rejected() {
         let mut chan = channel(NavtexParams::default());
-        let err = chan.apply(settings(ChannelParams::bare("nfm")));
+        let err = chan.apply(
+            settings(ChannelParams::bare("nfm")),
+            &mut ChannelOutputs::default(),
+        );
         assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
         let built = NavtexChannel::new(
             ChannelCtx { input_rate: RATE },

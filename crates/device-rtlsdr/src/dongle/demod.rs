@@ -19,7 +19,6 @@ const ENDPOINT_RUNNING: u16 = 0x0000;
 
 const IF_MIN: i64 = -(1 << 21);
 const PPM_WORD_MAX: i64 = 0x1fff;
-const RATE_WINDOWS: [(u32, u32); 2] = [(225_001, 300_000), (900_001, 3_200_000)];
 
 const FIR: [i16; 16] = [
     -54, -36, -41, -40, -32, -14, 14, 53, 101, 156, 215, 273, 327, 372, 404, 421,
@@ -53,7 +52,7 @@ const fn crystal_scaled() -> u64 {
 }
 
 pub(crate) fn resampler(rate: u32) -> Result<Resampler> {
-    if !RATE_WINDOWS
+    if !sdrmm_device::rtl2832::RATE_WINDOWS
         .iter()
         .any(|(low, high)| (*low..=*high).contains(&rate))
     {

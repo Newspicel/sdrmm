@@ -10,7 +10,7 @@ pub(crate) fn ble_decoder() -> Positive {
         r#""company":"Apple""#,
         r#""url":"https://sdrmm.com""#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

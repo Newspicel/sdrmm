@@ -1,14 +1,161 @@
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Display,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 use sdrmm_engine::Engine;
 use sdrmm_wire::{NodeProblem, ProblemSource, ServerEvent};
 
+type Held = BTreeMap<(String, ProblemSource), Vec<String>>;
+
+/// What one pass of a part could not do, node by node. The part that settles them names the
+/// source they land under, so a pass cannot post under another part's name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Refusals {
+    found: BTreeSet<(String, String)>,
+    scope: Option<BTreeSet<String>>,
+}
+
+impl Refusals {
+    /// Refusals of a pass that speaks for `nodes` alone: what its part said before about any
+    /// other node stands.
+    pub(crate) fn over(nodes: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            found: BTreeSet::new(),
+            scope: Some(nodes.into_iter().map(Into::into).collect()),
+        }
+    }
+
+    pub(crate) fn refuse(&mut self, node: &str, text: impl Into<String>) {
+        self.found.insert((node.to_owned(), text.into()));
+    }
+
+    /// Refuses every node in `nodes` with the error of `result`, or gives its value back.
+    pub(crate) fn outcome<T, E: Display>(
+        &mut self,
+        nodes: impl IntoIterator<Item = impl AsRef<str>>,
+        result: Result<T, E>,
+    ) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(error) => {
+                let text = error.to_string();
+                for node in nodes {
+                    self.refuse(node.as_ref(), text.clone());
+                }
+                None
+            }
+        }
+    }
+
+    pub(crate) fn refuses(&self, node: &str) -> bool {
+        self.of(node).is_some()
+    }
+
+    /// The first refusal of `node`, if any.
+    pub(crate) fn of(&self, node: &str) -> Option<&str> {
+        self.iter()
+            .find(|(refused, _)| *refused == node)
+            .map(|(_, text)| text)
+    }
+
+    /// Each refusal as node and text, sorted.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.found
+            .iter()
+            .map(|(node, text)| (node.as_str(), text.as_str()))
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.found.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.found.is_empty()
+    }
+
+    fn speaks_for(&self, node: &str) -> bool {
+        self.scope.as_ref().is_none_or(|scope| scope.contains(node)) || self.refuses(node)
+    }
+}
+
+/// Problems found outside a pass, such as by the resolver, keep their text; the part that
+/// settles them names their source.
+impl FromIterator<NodeProblem> for Refusals {
+    fn from_iter<I: IntoIterator<Item = NodeProblem>>(problems: I) -> Self {
+        let mut refusals = Self::default();
+        for problem in problems {
+            refusals.refuse(&problem.node, problem.text);
+        }
+        refusals
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ProblemBoard {
-    held: Mutex<BTreeMap<(String, ProblemSource), Vec<String>>>,
+    held: Mutex<Held>,
 }
 
 impl ProblemBoard {
+    /// Runs one pass of the part that owns `source`. What it refuses replaces what that part
+    /// said before, so a refusal clears once a pass stops making it, and a pass that changes
+    /// nothing announces nothing.
+    pub(crate) fn pass<T>(
+        &self,
+        engine: &Engine,
+        source: ProblemSource,
+        run: impl FnOnce(&mut Refusals) -> T,
+    ) -> T {
+        let mut refusals = Refusals::default();
+        let out = run(&mut refusals);
+        self.settle(engine, source, &refusals);
+        out
+    }
+
+    /// Takes `refusals` as everything the part that owns `source` says about the nodes it
+    /// speaks for.
+    pub(crate) fn settle(&self, engine: &Engine, source: ProblemSource, refusals: &Refusals) {
+        let changed = {
+            let mut held = self.lock();
+            let mut fresh: Held = BTreeMap::new();
+            for (node, text) in refusals.iter() {
+                fresh
+                    .entry((node.to_owned(), source))
+                    .or_default()
+                    .push(text.to_owned());
+            }
+            let stale: Vec<(String, ProblemSource)> = held
+                .keys()
+                .filter(|(node, held_source)| {
+                    *held_source == source
+                        && refusals.speaks_for(node)
+                        && !fresh.contains_key(&(node.clone(), source))
+                })
+                .cloned()
+                .collect();
+            let mut changed = !stale.is_empty();
+            for key in stale {
+                held.remove(&key);
+            }
+            for (key, texts) in fresh {
+                let before = held.get(&key);
+                if before == Some(&texts) {
+                    continue;
+                }
+                tell(&key, &texts, before);
+                held.insert(key, texts);
+                changed = true;
+            }
+            changed
+        };
+        if changed {
+            self.announce(engine);
+        }
+    }
+
+    /// Puts what a watcher of one node finds on it, outside any pass.
     pub(crate) fn set(
         &self,
         engine: &Engine,
@@ -27,31 +174,6 @@ impl ProblemBoard {
             } else {
                 held.insert(key, texts);
             }
-            changed
-        };
-        if changed {
-            self.announce(engine);
-        }
-    }
-
-    pub(crate) fn replace(&self, engine: &Engine, source: ProblemSource, problems: &[NodeProblem]) {
-        let changed = {
-            let mut held = self.lock();
-            let mut fresh: BTreeMap<(String, ProblemSource), Vec<String>> = BTreeMap::new();
-            for problem in problems.iter().filter(|problem| problem.source == source) {
-                fresh
-                    .entry((problem.node.clone(), source))
-                    .or_default()
-                    .push(problem.text.clone());
-            }
-            let before: BTreeMap<_, _> = held
-                .iter()
-                .filter(|((_, held_source), _)| *held_source == source)
-                .map(|(key, texts)| (key.clone(), texts.clone()))
-                .collect();
-            held.retain(|(_, held_source), _| *held_source != source);
-            let changed = before != fresh;
-            held.extend(fresh);
             changed
         };
         if changed {
@@ -93,98 +215,35 @@ impl ProblemBoard {
             .collect()
     }
 
+    #[cfg(test)]
+    pub(crate) fn from(&self, source: ProblemSource) -> Vec<(String, String)> {
+        self.all()
+            .into_iter()
+            .filter(|problem| problem.source == source)
+            .map(|problem| (problem.node, problem.text))
+            .collect()
+    }
+
     fn announce(&self, engine: &Engine) {
         engine.emit_event(ServerEvent::NodeProblems {
             problems: self.all(),
         });
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<(String, ProblemSource), Vec<String>>> {
-        self.held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Logs each refusal a node did not carry before, once.
+fn tell((node, source): &(String, ProblemSource), texts: &[String], before: Option<&Vec<String>>) {
+    for text in texts
+        .iter()
+        .filter(|text| before.is_none_or(|held| !held.contains(text)))
+    {
+        tracing::warn!(node, ?source, text, "node refused");
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn problem(node: &str, text: &str) -> NodeProblem {
-        NodeProblem {
-            node: node.to_owned(),
-            source: ProblemSource::Bind,
-            text: text.to_owned(),
-        }
-    }
-
-    fn announced(rx: &mut tokio::sync::broadcast::Receiver<ServerEvent>) -> usize {
-        std::iter::from_fn(|| rx.try_recv().ok())
-            .filter(|event| matches!(event, ServerEvent::NodeProblems { .. }))
-            .count()
-    }
-
-    #[test]
-    fn problems_are_announced_only_when_they_change() {
-        let engine = Engine::new(None);
-        let mut rx = engine.subscribe_events();
-        let board = ProblemBoard::default();
-
-        board.replace(
-            &engine,
-            ProblemSource::Bind,
-            &[problem("dev", "Radio not open")],
-        );
-        board.replace(
-            &engine,
-            ProblemSource::Bind,
-            &[problem("dev", "Radio not open")],
-        );
-        assert_eq!(announced(&mut rx), 1);
-
-        board.set(
-            &engine,
-            ProblemSource::Monitor,
-            "mon",
-            vec!["Failed".to_owned()],
-        );
-        board.set(
-            &engine,
-            ProblemSource::Monitor,
-            "mon",
-            vec!["Failed".to_owned()],
-        );
-        assert_eq!(announced(&mut rx), 1);
-        assert_eq!(board.all().len(), 2);
-
-        board.replace(&engine, ProblemSource::Bind, &[]);
-        assert_eq!(announced(&mut rx), 1);
-        assert_eq!(board.of("mon"), ["Failed"]);
-        assert!(board.of("dev").is_empty());
-    }
-
-    #[test]
-    fn problems_of_nodes_that_left_are_dropped_once() {
-        let engine = Engine::new(None);
-        let board = ProblemBoard::default();
-        board.set(
-            &engine,
-            ProblemSource::Monitor,
-            "mon",
-            vec!["Failed".to_owned()],
-        );
-        board.set(
-            &engine,
-            ProblemSource::Position,
-            "rec",
-            vec!["Busy".to_owned()],
-        );
-        let mut rx = engine.subscribe_events();
-
-        board.retain(&engine, |node, _| node == "rec");
-        board.retain(&engine, |node, _| node == "rec");
-        assert_eq!(announced(&mut rx), 1);
-        assert!(board.of("mon").is_empty());
-        assert_eq!(board.of("rec"), ["Busy"]);
-    }
-}
+mod tests;

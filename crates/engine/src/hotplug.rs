@@ -1,6 +1,15 @@
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use sdrmm_device::usb::BusWatch;
+use sdrmm_device::{Stop, usb::BusWatch};
+
+use crate::{
+    Engine,
+    supervise::{STOP_POLL, Service},
+};
 
 /// Decides when a hotplug tick is allowed to enumerate radios.
 ///
@@ -55,14 +64,73 @@ impl Pace {
         BusWatch::start().map_or(Self::Polled, Self::Watched)
     }
 
-    /// Waits for the next tick and reports whether the bus is why it came early.
-    pub(crate) fn wait(&self, interval: Duration) -> bool {
-        match self {
-            Self::Watched(watch) => watch.wait(interval).is_some(),
-            Self::Polled => {
-                std::thread::sleep(interval);
-                false
+    /// Waits for the next tick and reports whether the bus is why it came early, or `None` once
+    /// a stop is asked for.
+    pub(crate) fn wait(&self, stop: &Stop, interval: Duration) -> Option<bool> {
+        let Self::Watched(watch) = self else {
+            return stop.sleep(interval).then_some(false);
+        };
+        let deadline = Instant::now() + interval;
+        while !stop.requested() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Some(false);
             }
+            if watch.wait(left.min(STOP_POLL)).is_some() {
+                return Some(true);
+            }
+        }
+        None
+    }
+}
+
+/// Probes the bus when a radio may have come or gone, and polls every sink on each tick between.
+pub(crate) struct Prober {
+    interval: Duration,
+    pace: Pace,
+    known: Option<Vec<String>>,
+    missing_once: HashSet<u32>,
+    gate: ProbeGate,
+    probe_due: Option<Instant>,
+    started: bool,
+}
+
+impl Prober {
+    pub(crate) fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            pace: Pace::start(),
+            known: None,
+            missing_once: HashSet::new(),
+            gate: ProbeGate::default(),
+            probe_due: None,
+            started: false,
+        }
+    }
+}
+
+impl Service for Prober {
+    type Wake = bool;
+
+    fn wait(&mut self, stop: &Stop) -> Option<bool> {
+        if !std::mem::replace(&mut self.started, true) {
+            return Some(false);
+        }
+        self.pace.wait(stop, self.interval.min(SINK_POLL))
+    }
+
+    fn tick(&mut self, engine: &Arc<Engine>, woken: bool) {
+        let now = Instant::now();
+        if probe_is_due(woken, self.probe_due, now) {
+            engine.hotplug_tick(
+                &mut self.known,
+                &mut self.missing_once,
+                &mut self.gate,
+                woken,
+            );
+            self.probe_due = Some(now + self.interval);
+        } else {
+            engine.sink_tick();
         }
     }
 }
@@ -114,7 +182,17 @@ mod tests {
     #[test]
     fn a_polled_pace_sleeps_out_its_interval() {
         let start = std::time::Instant::now();
-        assert!(!Pace::Polled.wait(Duration::from_millis(50)));
+        assert_eq!(
+            Pace::Polled.wait(&Stop::default(), Duration::from_millis(50)),
+            Some(false)
+        );
         assert!(start.elapsed() >= Duration::from_millis(50));
+    }
+
+    #[test]
+    fn a_stopped_pace_ends_its_wait() {
+        let stop = Stop::default();
+        stop.request();
+        assert_eq!(Pace::Polled.wait(&stop, Duration::from_secs(60)), None);
     }
 }

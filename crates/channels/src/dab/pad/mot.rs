@@ -1,11 +1,23 @@
 use sdrmm_wire::BroadcastData;
 
 use self::{
-    entity::Entity,
-    group::{DataGroup, Kind, SegmentNumber, segment_payload},
+    directory::Directory,
+    group::{Kind, segment_payload},
     header::Header,
 };
+pub(in crate::dab) use self::{
+    entity::Entity,
+    group::{DataGroup, SegmentNumber},
+};
 
+/// What an unfinished object that aged or was pushed out of a full table is reported as.
+pub(in crate::dab) const DROPPED: &str = "Incomplete MOT object dropped";
+
+/// The id that ties together the segments of one MOT object or packet-mode datagram.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::dab) struct TransportId(pub(in crate::dab) u16);
+
+mod directory;
 mod entity;
 mod group;
 mod header;
@@ -16,10 +28,14 @@ mod tests;
 #[derive(Default)]
 pub struct Mot {
     transfer: Option<Transfer>,
+    directory: Option<Directory>,
+    /// Data groups seen, the clock unfinished objects age by.
+    groups: u64,
 }
 
 impl Mot {
     pub fn push(&mut self, bytes: &[u8]) -> Result<Option<BroadcastData>, &'static str> {
+        self.groups += 1;
         let group = DataGroup::parse(bytes)?;
         if group.kind == Kind::Unsupported {
             return Ok(None);
@@ -31,6 +47,13 @@ impl Mot {
             .transport_id
             .ok_or("MOT data group without TransportId")?;
         let payload = segment_payload(group.data)?;
+        match group.kind {
+            Kind::Directory => return self.directory_segment(transport_id, segment, payload),
+            Kind::Body if let Some(directory) = &mut self.directory => {
+                return directory.body(TransportId(transport_id), segment, payload, self.groups);
+            }
+            _ => {}
+        }
         let abandoned = self.retire_other(transport_id);
         let transfer = self
             .transfer
@@ -42,13 +65,42 @@ impl Mot {
         }
     }
 
+    fn directory_segment(
+        &mut self,
+        transport_id: u16,
+        segment: SegmentNumber,
+        payload: &[u8],
+    ) -> Result<Option<BroadcastData>, &'static str> {
+        let directory = self.directory.get_or_insert_with(Directory::default);
+        let object = directory.segment(transport_id, segment, payload, self.groups)?;
+        if object.is_some() {
+            return Ok(object);
+        }
+        match self.transfer.take_if(|transfer| {
+            transfer.header.is_empty() && directory.lists(transfer.transport_id)
+        }) {
+            Some(begun) => {
+                directory.adopt(TransportId(begun.transport_id), begun.body, self.groups)
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Directory-mode objects that aged or were pushed out unfinished since the last call.
+    #[must_use]
+    pub fn take_dropped(&mut self) -> u32 {
+        self.directory.as_mut().map_or(0, Directory::take_dropped)
+    }
+
+    /// Drops a transfer of another `TransportId`, telling whether it lost a header-mode object.
+    /// One with no header yet may be a directory-mode body whose directory is still to come.
     fn retire_other(&mut self, transport_id: u16) -> bool {
         match self.transfer.take() {
             Some(transfer) if transfer.transport_id == transport_id => {
                 self.transfer = Some(transfer);
                 false
             }
-            Some(transfer) => !transfer.finished,
+            Some(transfer) => !transfer.finished && !transfer.header.is_empty(),
             None => false,
         }
     }
@@ -96,7 +148,7 @@ impl Transfer {
     fn entity(&mut self, kind: Kind) -> &mut Entity {
         match kind {
             Kind::Header => &mut self.header,
-            Kind::Body | Kind::Unsupported => &mut self.body,
+            Kind::Body | Kind::Directory | Kind::Unsupported => &mut self.body,
         }
     }
 }

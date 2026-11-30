@@ -4,7 +4,7 @@ use serde_json::Value;
 use super::encode::{da_burst_bits, ims_bits, ira_bits, ira_payload, pager_blocks};
 use super::modulate::modulate;
 use super::receiver::ChannelDecoder;
-use super::tests::{Gaussian, place};
+use super::tests::place;
 use super::{CHANNEL_RATE, channel_filter};
 
 #[derive(Clone)]
@@ -132,12 +132,8 @@ fn scene(count: usize) -> Scene {
 
 fn noisy(scene: &Scene, es_n0: f64, seed: u64) -> Vec<Complex<f32>> {
     let sigma = es_n0_sigma(es_n0, scene.power);
-    let mut noise = Gaussian(seed);
-    let iq: Vec<Complex<f32>> = scene
-        .clean
-        .iter()
-        .map(|&s| s + noise.sample(sigma))
-        .collect();
+    let mut iq = scene.clean.clone();
+    sdrmm_decoder_test_support::add_awgn(&mut iq, sigma, seed);
     filtered(&iq)
 }
 
@@ -177,8 +173,7 @@ fn sensitivity_sweep() {
             .collect();
         eprintln!("{es_n0:>5.1} | {}", row.join(" | "));
     }
-    let mut noise = Gaussian(5);
-    let noise_only: Vec<Complex<f32>> = (0..5_000_000).map(|_| noise.sample(0.05)).collect();
+    let noise_only = sdrmm_decoder_test_support::awgn(5_000_000, 0.05, 5);
     let input = filtered(&noise_only);
     for (name, run) in runners {
         eprintln!("noise only, {name}: {} frames", run(&input).len());

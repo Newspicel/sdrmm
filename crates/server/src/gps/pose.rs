@@ -135,22 +135,13 @@ impl GpsHub {
     pub(crate) fn spawn_watchdog(self: &Arc<Self>, state: &AppState) {
         let hub = Arc::downgrade(self);
         let route = RouteState::from(state);
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            tracing::warn!("no runtime in context: silent phones will not be reported");
-            return;
-        };
-        let _guard = handle.enter();
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(WATCH_EVERY);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                tick.tick().await;
-                let Some(hub) = hub.upgrade() else {
-                    break;
-                };
-                hub.report_silent(&route, Instant::now());
-            }
-        });
+        state
+            .supervisor
+            .every("silent phones", WATCH_EVERY, move || {
+                if let Some(hub) = hub.upgrade() {
+                    hub.report_silent(&route, Instant::now());
+                }
+            });
     }
 
     fn report_silent(&self, route: &RouteState, now: Instant) {

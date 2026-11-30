@@ -3,7 +3,7 @@
 use sdrmm_modem_test_support::ber::{
     Curve,
     catalog::{
-        FULL_ERRORS,
+        FULL_ERRORS, Tier,
         orthogonal::{
             FULL_CAP, M2_AWGN, M2_GRID, M2_SEED, M4_AWGN, M4_GRID, M4_LIMITS, M4_SEED, M8_AWGN,
             M8_GRID, M8_SEED, ORACLE_TOLERANCE_DB, RATE, link_sized, mfsk2_link, mfsk4_link,
@@ -36,18 +36,14 @@ fn all_three_chains_round_trip_clean_at_high_ebn0() {
     }
 }
 
-fn assert_curve_prefix(link: &Link, grid: &[f64], seed: u64, name: &str) {
-    let committed = load_curve(name);
-    let measured = sweep::sweep_ber(
+fn assert_curve_prefix(link: &Link, grid: &'static [f64], seed: u64, name: &str) {
+    sweep::assert_prefix_matches(
+        name,
         link,
         &ChannelSpec::default(),
-        &grid[..3],
-        seed,
-        FULL_ERRORS,
-        FULL_CAP,
+        &Tier::full(grid, seed, FULL_CAP),
+        &load_curve(name),
     );
-    let worst = sweep::worst_penalty_db_vs_curve(&measured, &committed, grid[0], grid[2]);
-    assert!(worst.abs() < 0.5, "{name} drift vs committed: {worst} dB");
 }
 
 #[test]
@@ -174,30 +170,7 @@ fn mfsk4_limits_rows_match_committed_table() {
     let op_db = committed.operating_point_db().unwrap();
     let link = mfsk4_link();
     let measured = measure_rows(&link, op_db);
-    let mut faults = Vec::new();
-    for row in &committed.rows {
-        let Some(m) = measured.iter().find(|m| m.axis == row.axis) else {
-            faults.push(format!("row '{}' vanished", row.axis));
-            continue;
-        };
-        assert_eq!(
-            m.criterion, row.criterion,
-            "criterion changed on '{}'",
-            row.axis
-        );
-        assert_eq!(m.unit, row.unit, "unit changed on '{}'", row.axis);
-        let worse_by = if row.criterion == limits::DEGRADATION_CRITERION {
-            m.threshold - row.threshold
-        } else {
-            row.threshold - m.threshold
-        };
-        if m.threshold.is_nan() || worse_by > 0.2 * row.threshold.abs() {
-            faults.push(format!(
-                "row '{}': committed {} -> measured {} {}",
-                row.axis, row.threshold, m.threshold, m.unit
-            ));
-        }
-    }
+    let faults = limits::compare_rows(&measured, &committed.rows, 0.2);
     assert!(faults.is_empty(), "limits regressions: {faults:#?}");
 }
 
@@ -210,24 +183,7 @@ fn remeasure_curve(link: &Link, grid: &[f64], seed: u64, name: &str) -> Curve {
         FULL_ERRORS,
         FULL_CAP,
     );
-    for p in &measured.curve.points {
-        println!(
-            "{:>5.1} dB  {:>8} / {:<10} BER {:.3e}",
-            p.ebn0_db,
-            p.errors,
-            p.trials,
-            p.rate()
-        );
-    }
-    let path = baseline_path(name);
-    if path.exists() {
-        let committed: Curve = sweep::load_json(&path).unwrap();
-        sweep::assert_curve_matches(name, &measured, &committed);
-    } else {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        sweep::save_json(&measured.curve, &path).unwrap();
-        println!("baseline created at {}", path.display());
-    }
+    sweep::check_or_write_baseline(name, &measured, &baseline_path(name));
     measured.curve
 }
 
@@ -276,24 +232,7 @@ fn measure_mfsk4_limits_full() {
         .operating_point_db()
         .expect("grid must bracket BER 1e-3");
     table.rows = measure_rows(&link, op_db);
-    println!(
-        "sensitivity 1e-2 {:?}  1e-3 {:?}  1e-4 {:?}",
-        table.sensitivity_db_1e2, table.sensitivity_db_1e3, table.sensitivity_db_1e4
-    );
-    for row in &table.rows {
-        println!("{:<24} {:>12.4} {}", row.axis, row.threshold, row.unit);
-    }
-    let path = baseline_path(M4_LIMITS);
-    if path.exists() {
-        let committed = limits::load_json(&path).unwrap();
-        if let Err(faults) = limits::compare_tables(&table, &committed, 0.2) {
-            panic!("limits regressions: {faults:#?}");
-        }
-    } else {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        limits::save_json(&table, &path).unwrap();
-        println!("baseline created at {}", path.display());
-    }
+    limits::check_or_write_baseline(&table, &baseline_path(M4_LIMITS), 0.2);
 }
 
 #[test]

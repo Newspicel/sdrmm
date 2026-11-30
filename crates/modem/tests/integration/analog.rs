@@ -40,8 +40,18 @@ const DRIFT_TOLERANCE_DB: f64 = 0.5;
 
 #[test]
 fn every_committed_curve_reproduces_its_smoke_prefix() {
+    assert_curves_hold(false);
+}
+
+#[test]
+#[ignore = "full sweep; nightly holds every committed SINAD curve over its whole grid"]
+fn every_committed_curve_holds_over_its_full_grid() {
+    assert_curves_hold(true);
+}
+
+fn assert_curves_hold(full: bool) {
     for m in measurements() {
-        let measured = measure(m, false);
+        let measured = measure(m, full);
         let committed = load_curve(m.stem);
         let lo = measured.points.first().unwrap().snr_db;
         let hi = measured.points.last().unwrap().snr_db;

@@ -37,7 +37,7 @@ fn app_key_text(key: &[u8; 16]) -> Keys {
 #[test]
 fn the_published_uplink_verifies_and_decrypts() {
     let payload = bytes("40F17DBE4900020001954378762B11FF0D");
-    let frame = decode(&payload, &session("49be7df1")).unwrap();
+    let frame = decode(&payload, &mut session("49be7df1")).unwrap();
     assert_eq!(frame.message_type, LorawanMessageType::UnconfirmedUp);
     assert_eq!(frame.major, 0);
     assert_eq!(frame.dev_addr.as_deref(), Some("49be7df1"));
@@ -54,10 +54,10 @@ fn the_published_uplink_verifies_and_decrypts() {
 #[test]
 fn without_a_session_the_uplink_stays_encrypted() {
     let payload = bytes("40F17DBE4900020001954378762B11FF0D");
-    let frame = decode(&payload, &Keys::default()).unwrap();
+    let frame = decode(&payload, &mut Keys::default()).unwrap();
     assert_eq!(frame.mic_ok, None);
     assert_eq!(frame.decrypted, None);
-    let other = decode(&payload, &session("26011bda")).unwrap();
+    let other = decode(&payload, &mut session("26011bda")).unwrap();
     assert_eq!(other.mic_ok, None);
 }
 
@@ -65,7 +65,7 @@ fn without_a_session_the_uplink_stays_encrypted() {
 fn a_tampered_uplink_fails_its_mic() {
     let mut payload = bytes("40F17DBE4900020001954378762B11FF0D");
     payload[9] ^= 1;
-    let frame = decode(&payload, &session("49be7df1")).unwrap();
+    let frame = decode(&payload, &mut session("49be7df1")).unwrap();
     assert_eq!(frame.mic_ok, Some(false));
     assert_eq!(frame.decrypted, None);
 }
@@ -91,13 +91,37 @@ fn synthesized_uplinks_round_trip() {
         &key(APP_S_KEY),
         true,
     );
-    let frame = decode(&confirmed, &session("49be7df1")).unwrap();
+    let frame = decode(&confirmed, &mut session("49be7df1")).unwrap();
     assert_eq!(frame.message_type, LorawanMessageType::ConfirmedUp);
     assert_eq!(frame.f_cnt, Some(700));
     assert_eq!(frame.f_port, Some(0));
     assert_eq!(frame.mic_ok, Some(true));
     assert_eq!(frame.decrypted.as_deref(), Some("06c83f"));
     assert_eq!(frame.mac_commands, ["DevStatusAns battery 200 margin -1"]);
+}
+
+#[test]
+fn counters_past_16_bits_verify_and_decrypt() {
+    let mut keys = session("49be7df1");
+    let send = |f_cnt| {
+        uplink(
+            0x49be_7df1,
+            f_cnt,
+            1,
+            b"test",
+            &key(NWK_S_KEY),
+            &key(APP_S_KEY),
+            false,
+        )
+    };
+    for f_cnt in [70_000, (255 << 16) | 0xffff, 256 << 16] {
+        let frame = decode(&send(f_cnt), &mut keys).unwrap();
+        assert_eq!(frame.f_cnt, Some(f_cnt as u16));
+        assert_eq!(frame.mic_ok, Some(true), "{f_cnt}");
+        assert_eq!(frame.decrypted.as_deref(), Some("74657374"));
+    }
+    let unheard = decode(&send(256 << 16), &mut session("49be7df1")).unwrap();
+    assert_eq!(unheard.mic_ok, Some(false));
 }
 
 #[test]
@@ -109,15 +133,15 @@ fn join_requests_round_trip_and_check_the_app_key() {
         &APP_KEY,
     );
     assert_eq!(payload.len(), 23);
-    let frame = decode(&payload, &app_key_text(&APP_KEY)).unwrap();
+    let frame = decode(&payload, &mut app_key_text(&APP_KEY)).unwrap();
     assert_eq!(frame.message_type, LorawanMessageType::JoinRequest);
     assert_eq!(frame.join_eui.as_deref(), Some("70b3d57ed0000001"));
     assert_eq!(frame.dev_eui.as_deref(), Some("0004a30b001c0530"));
     assert_eq!(frame.dev_nonce, Some(0x1234));
     assert_eq!(frame.mic_ok, Some(true));
-    assert_eq!(decode(&payload, &Keys::default()).unwrap().mic_ok, None);
-    let wrong = app_key_text(&[7; 16]);
-    assert_eq!(decode(&payload, &wrong).unwrap().mic_ok, Some(false));
+    assert_eq!(decode(&payload, &mut Keys::default()).unwrap().mic_ok, None);
+    let mut wrong = app_key_text(&[7; 16]);
+    assert_eq!(decode(&payload, &mut wrong).unwrap().mic_ok, Some(false));
 }
 
 fn join_accept(key: &[u8; 16], fields: &[u8]) -> Vec<u8> {
@@ -143,7 +167,7 @@ fn join_accepts_decrypt_with_the_app_key() {
     fields.extend_from_slice(&cf_list);
     let payload = join_accept(&APP_KEY, &fields);
     assert_eq!(payload.len(), 33);
-    let frame = decode(&payload, &app_key_text(&APP_KEY)).unwrap();
+    let frame = decode(&payload, &mut app_key_text(&APP_KEY)).unwrap();
     assert_eq!(frame.message_type, LorawanMessageType::JoinAccept);
     assert_eq!(frame.mic_ok, Some(true));
     assert_eq!(frame.join_nonce, Some(0x0003_0201));
@@ -156,11 +180,42 @@ fn join_accepts_decrypt_with_the_app_key() {
         frame.cf_list_hz,
         [867_100_000.0, 867_300_000.0, 867_500_000.0]
     );
-    let locked = decode(&payload, &app_key_text(&[9; 16])).unwrap();
+    let locked = decode(&payload, &mut app_key_text(&[9; 16])).unwrap();
     assert_eq!(locked.mic_ok, Some(false));
     assert_eq!(locked.dev_addr, None);
     assert_eq!(locked.mic, sdrmm_crypto::hex_string(&payload[29..]));
-    assert_eq!(decode(&payload, &Keys::default()).unwrap().mic_ok, None);
+    assert_eq!(decode(&payload, &mut Keys::default()).unwrap().mic_ok, None);
+}
+
+fn session_key(tag: u8, fields: &[u8], dev_nonce: u16) -> [u8; 16] {
+    let mut block = [0; 16];
+    block[0] = tag;
+    block[1..7].copy_from_slice(&fields[..6]);
+    block[7..9].copy_from_slice(&dev_nonce.to_le_bytes());
+    Aes::new(&APP_KEY).unwrap().encrypt(&mut block);
+    block
+}
+
+#[test]
+fn a_heard_join_opens_the_uplinks_that_follow() {
+    let fields = [
+        0x01, 0x02, 0x03, 0x13, 0x00, 0x00, 0xda, 0x1b, 0x01, 0x26, 0x00, 0x00,
+    ];
+    let dev_nonce = 0x1234;
+    let nwk_s_key = session_key(0x01, &fields, dev_nonce);
+    let app_s_key = session_key(0x02, &fields, dev_nonce);
+    let sent = uplink(0x2601_1bda, 3, 1, b"test", &nwk_s_key, &app_s_key, false);
+    let mut keys = app_key_text(&APP_KEY);
+    assert_eq!(decode(&sent, &mut keys).unwrap().mic_ok, None);
+    let request = join_request(0x70b3_d57e_d000_0001, 1, dev_nonce, &APP_KEY);
+    assert_eq!(decode(&request, &mut keys).unwrap().mic_ok, Some(true));
+    let accept = decode(&join_accept(&APP_KEY, &fields), &mut keys).unwrap();
+    assert_eq!(accept.mic_ok, Some(true));
+    let frame = decode(&sent, &mut keys).unwrap();
+    assert_eq!(frame.mic_ok, Some(true));
+    assert_eq!(frame.decrypted.as_deref(), Some("74657374"));
+    decode(&join_accept(&APP_KEY, &fields), &mut keys).unwrap();
+    assert_eq!(decode(&sent, &mut keys).unwrap().mic_ok, None);
 }
 
 #[test]
@@ -168,7 +223,7 @@ fn short_join_accepts_have_no_cf_list() {
     let fields = [
         0x01, 0x02, 0x03, 0x13, 0x00, 0x00, 0xda, 0x1b, 0x01, 0x26, 0x00, 0x00,
     ];
-    let frame = decode(&join_accept(&APP_KEY, &fields), &app_key_text(&APP_KEY)).unwrap();
+    let frame = decode(&join_accept(&APP_KEY, &fields), &mut app_key_text(&APP_KEY)).unwrap();
     assert_eq!(frame.rx_delay_s, Some(1));
     assert!(frame.cf_list_hz.is_empty());
 }
@@ -214,7 +269,7 @@ fn mac_commands_depend_on_direction() {
 #[test]
 fn f_opts_are_read_from_data_frames() {
     let payload = bytes(&["40", "DA1B0126", "A2", "0500", "020D", "11223344"].concat());
-    let frame = decode(&payload, &Keys::default()).unwrap();
+    let frame = decode(&payload, &mut Keys::default()).unwrap();
     assert_eq!(frame.dev_addr.as_deref(), Some("26011bda"));
     assert_eq!(frame.adr, Some(true));
     assert_eq!(frame.ack, Some(true));
@@ -228,7 +283,7 @@ fn f_opts_are_read_from_data_frames() {
 #[test]
 fn downlinks_report_pending_and_no_adr_ack_req() {
     let payload = bytes("60DA1B012670010001AABBCCDD");
-    let frame = decode(&payload, &Keys::default()).unwrap();
+    let frame = decode(&payload, &mut Keys::default()).unwrap();
     assert_eq!(frame.message_type, LorawanMessageType::UnconfirmedDown);
     assert_eq!(frame.adr_ack_req, None);
     assert_eq!(frame.pending_or_class_b, Some(true));
@@ -240,12 +295,12 @@ fn downlinks_report_pending_and_no_adr_ack_req() {
 fn rejoin_and_proprietary_frames_parse_minimally() {
     let rejoin = bytes(&["C000", "130000", "30051C000BA30400", "0700", "01020304"].concat());
     assert_eq!(rejoin.len(), 19);
-    let frame = decode(&rejoin, &Keys::default()).unwrap();
+    let frame = decode(&rejoin, &mut Keys::default()).unwrap();
     assert_eq!(frame.message_type, LorawanMessageType::RejoinRequest);
     assert_eq!(frame.net_id.as_deref(), Some("000013"));
     assert_eq!(frame.dev_eui.as_deref(), Some("0004a30b001c0530"));
     assert_eq!(frame.dev_nonce, Some(7));
-    let proprietary = decode(&[0xe1, 1, 2, 3, 4, 5], &Keys::default()).unwrap();
+    let proprietary = decode(&[0xe1, 1, 2, 3, 4, 5], &mut Keys::default()).unwrap();
     assert_eq!(proprietary.message_type, LorawanMessageType::Proprietary);
     assert_eq!(proprietary.major, 1);
     assert_eq!(proprietary.mic, "02030405");
@@ -253,19 +308,19 @@ fn rejoin_and_proprietary_frames_parse_minimally() {
 
 #[test]
 fn malformed_frames_are_rejected() {
-    let keys = session("49be7df1");
+    let mut keys = session("49be7df1");
     let valid = bytes("40F17DBE4900020001954378762B11FF0D");
-    assert!(decode(&[], &keys).is_none());
-    assert!(decode(&valid[..11], &keys).is_none());
-    assert!(decode(&[[0x41].as_slice(), &valid[1..]].concat(), &keys).is_none());
-    assert!(decode(&bytes("40F17DBE490F0200112233445566"), &keys).is_none());
-    assert!(decode(&bytes("40F17DBE490102000300AABBCCDD"), &keys).is_none());
-    assert!(decode(&bytes("00010203"), &keys).is_none());
-    assert!(decode(&[0x20; 20], &keys).is_none());
+    assert!(decode(&[], &mut keys).is_none());
+    assert!(decode(&valid[..11], &mut keys).is_none());
+    assert!(decode(&[[0x41].as_slice(), &valid[1..]].concat(), &mut keys).is_none());
+    assert!(decode(&bytes("40F17DBE490F0200112233445566"), &mut keys).is_none());
+    assert!(decode(&bytes("40F17DBE490102000300AABBCCDD"), &mut keys).is_none());
+    assert!(decode(&bytes("00010203"), &mut keys).is_none());
+    assert!(decode(&[0x20; 20], &mut keys).is_none());
     assert!(
         decode(
             &[0xc0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            &keys
+            &mut keys
         )
         .is_none()
     );
@@ -273,7 +328,7 @@ fn malformed_frames_are_rejected() {
 
 #[test]
 fn arbitrary_bytes_never_panic() {
-    let keys = Keys::new(&[
+    let mut keys = Keys::new(&[
         LoraKey::LorawanSession {
             dev_addr: "00000000".to_owned(),
             nwk_s_key: NWK_S_KEY.to_owned(),
@@ -295,7 +350,7 @@ fn arbitrary_bytes_never_panic() {
                     state.to_le_bytes()[0]
                 })
                 .collect();
-            let _ = decode(&payload, &keys);
+            let _ = decode(&payload, &mut keys);
             let _ = mac::parse(&payload, length % 2 == 0);
         }
     }

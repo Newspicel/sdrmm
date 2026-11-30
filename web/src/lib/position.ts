@@ -1,6 +1,6 @@
-import { create } from "zustand";
 import { omitNodes } from "./byNode";
-import type { PositionFix, ServerEvent } from "./types";
+import { defineLiveStore } from "./liveStore";
+import type { PositionFix } from "./types";
 
 const HISTORY_CAPACITY = 5_000;
 
@@ -15,16 +15,14 @@ export interface PositionState {
   history: readonly PositionSample[];
 }
 
-interface PositionStore {
-  sources: Readonly<Record<string, PositionState>>;
-  observe: (event: ServerEvent) => void;
-  forget: (nodes: readonly string[]) => void;
-  clear: () => void;
-}
+type Sources = Readonly<Record<string, PositionState>>;
 
-export const usePositionStore = create<PositionStore>((set) => ({
-  sources: {},
-  observe: (event) => {
+export const usePositionStore = defineLiveStore<{ sources: Sources }, { clear: () => void }>({
+  name: "position",
+  lifetime: "workspace",
+  initial: () => ({ sources: {} }),
+  kept: (state) => ({ sources: withoutReadings(state.sources) }),
+  observe: (event, set) => {
     if (event.type !== "PositionChanged") {
       return;
     }
@@ -53,9 +51,19 @@ export const usePositionStore = create<PositionStore>((set) => ({
       };
     });
   },
-  forget: (nodes) => set((state) => ({ sources: omitNodes(state.sources, nodes) })),
-  clear: () => set({ sources: {} }),
-}));
+  forgetNodes: (state, nodes) => ({ sources: omitNodes(state.sources, nodes) }),
+  actions: (set) => ({ clear: () => set({ sources: {} }) }),
+});
+
+/** Each source with its fix, fault and wait dropped for the server to send again, its trail kept. */
+function withoutReadings(sources: Sources): Record<string, PositionState> {
+  return Object.fromEntries(
+    Object.entries(sources).map(([node, source]) => [
+      node,
+      { fix: null, error: null, waiting: null, history: source.history },
+    ]),
+  );
+}
 
 function appendSample(
   history: readonly PositionSample[],

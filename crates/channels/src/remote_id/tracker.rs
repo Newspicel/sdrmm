@@ -1,3 +1,4 @@
+use sdrmm_decoder::Tally;
 use std::collections::VecDeque;
 
 use crate::remote_id::RemoteIdFrame;
@@ -26,25 +27,17 @@ pub(crate) struct Heard<'a> {
 #[derive(Default)]
 pub(crate) struct Tracker {
     ids: VecDeque<(String, String)>,
-    rejected: u32,
+    pub(crate) lost: Tally,
 }
 
 impl Tracker {
-    pub(crate) fn rejected(&self) -> u32 {
-        self.rejected
-    }
-
-    pub(crate) fn clear_rejected(&mut self) {
-        self.rejected = 0;
-    }
-
     pub(crate) fn refuse(&mut self) {
-        self.rejected = self.rejected.saturating_add(1);
+        self.lost.reject(1);
     }
 
     pub(crate) fn frame(&mut self, heard: Heard<'_>) -> Option<RemoteIdFrame> {
         let Ok(messages) = odid::parse(heard.payload) else {
-            self.rejected = self.rejected.saturating_add(1);
+            self.lost.reject(1);
             return None;
         };
         let uas_id = match odid::uas_id(&messages) {

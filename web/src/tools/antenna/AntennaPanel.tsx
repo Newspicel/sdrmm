@@ -10,8 +10,6 @@ import { Popover } from "../../components/Popover";
 import { Segmented } from "../../components/Segmented";
 import { Select } from "../../components/Select";
 import {
-  bandPlanQuery,
-  bandRegionsQuery,
   createNanoVnaAntenna,
   NANOVNA_LIBRARY_KEY,
   saveNanoVnaMeasurement,
@@ -24,12 +22,14 @@ import type {
   AntennaRequest,
   AntennaSimulation,
 } from "../../lib/types";
-import { type HamBand, hamBands } from "../nanovna/bands";
+import type { HamBand } from "../nanovna/bands";
 import { downloadText, exportFilename, savedSource, touchstoneS1p } from "../nanovna/export";
+import { useHamBands } from "../nanovna/useHamBands";
 import { AntennaView } from "./AntennaView";
 import {
   antennaReport,
   antennaRequest,
+  curveIdentity,
   DEFAULT_MODEL,
   DESIGN_OPTIONS,
   defaultDesign,
@@ -140,7 +140,13 @@ export function AntennaPanel() {
           onTrim={trim.start}
         />
         {report !== null && simulation !== null && (
-          <Actions report={report} simulation={simulation} model={model} matching={matching} />
+          <Actions
+            key={curveIdentity(base, matching?.id ?? null)}
+            report={report}
+            simulation={simulation}
+            model={model}
+            matching={matching}
+          />
         )}
       </div>
 
@@ -179,15 +185,10 @@ export function AntennaPanel() {
   );
 }
 
-function useHamBands(): HamBand[] {
-  const regions = useQuery(bandRegionsQuery());
-  const plan = useQuery(bandPlanQuery(regions.data?.default_region ?? null));
-  return useMemo(() => (plan.data === undefined ? [] : hamBands(plan.data)), [plan.data]);
-}
-
 function useTrim(base: AntennaRequest, onFactor: (factor: number) => void) {
   const queryClient = useQueryClient();
   const trim = useMutation({
+    meta: { errors: "inline" },
     mutationFn: async () => {
       const response = await queryClient.fetchQuery(
         toolRunQuery(antennaRequest({ ...base, trim: true })),
@@ -438,6 +439,7 @@ function Actions({
     matching === null || matching.id === "direct" ? "Simulated" : `Simulated, ${matching.label}`;
   const points = pointsOf(simulation.sweep, matching?.apply);
   const save = useMutation({
+    meta: { errors: "inline" },
     mutationFn: async () => {
       const antenna = await createNanoVnaAntenna({ name, notes: necSummary(model) });
       return saveNanoVnaMeasurement(antenna.id, {
@@ -456,7 +458,7 @@ function Actions({
       <Button
         type="button"
         className={BTN}
-        disabled={save.isPending}
+        disabled={save.isPending || save.isSuccess}
         title="Keep this simulated SWR curve next to your NanoVNA measurements"
         onClick={() => save.mutate()}
       >

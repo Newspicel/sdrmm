@@ -13,7 +13,7 @@ use sdrmm_wire::{
 };
 use tokio::sync::broadcast::{self, error::RecvError};
 
-use crate::{AppState, decoded::Decoded, resolved::Resolved};
+use crate::{AppState, decoded::Decoded, resolved::Resolved, supervise::Restart};
 
 #[cfg(test)]
 mod tests;
@@ -228,9 +228,10 @@ fn wirings(resolved: &Resolved) -> Vec<Wiring> {
 }
 
 pub(crate) fn start(state: &AppState) {
-    let records = state.decoded.subscribe();
     let fed = state.clone();
-    let _detached = crate::spawn_task("sdrmm-aims", move || follow(fed, records));
+    state.supervisor.keep("aims", Restart::OnPanic, move || {
+        follow(fed.clone(), fed.decoded.subscribe())
+    });
 }
 
 async fn follow(state: AppState, mut records: broadcast::Receiver<Decoded>) {

@@ -3,6 +3,7 @@ pub mod audio;
 pub mod coding;
 pub mod demod;
 pub mod filter;
+pub mod hash;
 pub mod math;
 pub mod measure;
 pub mod radar;
@@ -39,9 +40,10 @@ pub use coding::fec::{
     syndrome::SyndromeDecoder,
 };
 pub use coding::interleave::{ConvolutionalInterleaver, FrameDelay, Permutation};
+pub use coding::pending::{Ended, Held, Pending};
 pub use demod::fm::FmDemod;
 pub use demod::ofdm::{CyclicPrefix, CyclicPrefixSearch};
-pub use demod::pll::{Costas, LoopFilter, Pll};
+pub use demod::pll::{Costas, LockGate, LoopFilter, Pll};
 pub use demod::sync::{BitSync, SymbolSync, farrow};
 pub use demod::tone::{
     DTMF_COLUMN_HZ, DTMF_ROW_HZ, DtmfDetector, DtmfKey, DtmfPress, DtmfTiming, Envelope, Goertzel,
@@ -64,7 +66,9 @@ pub use filter::iir::{
 pub use filter::interp::{CubicInterpolator, Interpolator, RealInterpolator};
 pub use filter::real_resamp::RealResampler;
 pub use filter::resamp::{FixedRatio, FracResampler};
+pub use filter::sample_fir::SampleFir;
 pub use filter::{average::MovingAverage, frac_delay::FracDelay, moving::MovingSum};
+pub use hash::{Fnv1a, fnv1a};
 pub use math::db::Decibels;
 pub use math::fastmath::{fast_arg, fast_atan2, madd, phase_diff_into};
 pub use math::window::{blackman_harris, coherent_gain, hann};

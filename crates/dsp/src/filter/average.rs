@@ -29,8 +29,9 @@ impl MovingAverage {
     }
 
     /// Takes one sample and returns the mean of the window, counting not yet filled slots as
-    /// zero.
+    /// zero. A non-finite sample is read as zero, so it cannot poison the running sum.
     pub fn push(&mut self, sample: f32) -> f32 {
+        let sample = if sample.is_finite() { sample } else { 0.0 };
         self.sum += f64::from(sample) - f64::from(self.ring[self.position]);
         self.ring[self.position] = sample;
         self.position = (self.position + 1) % self.ring.len();
@@ -58,5 +59,15 @@ mod tests {
         average.reset();
         assert_eq!(average.push(2.0), 0.5);
         assert_eq!(MovingAverage::new(0).len(), 1);
+    }
+
+    #[test]
+    fn a_non_finite_sample_leaves_the_window_once_it_passes() {
+        let mut average = MovingAverage::new(4);
+        for sample in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(average.push(sample).is_finite());
+        }
+        let means: Vec<f32> = [2.0; 4].map(|x| average.push(x)).to_vec();
+        assert_eq!(means[3], 2.0);
     }
 }

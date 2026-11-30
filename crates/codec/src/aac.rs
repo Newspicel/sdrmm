@@ -4,9 +4,11 @@ pub mod hdc;
 mod huffman;
 mod syntax;
 mod tables;
+mod unit;
 mod usac;
 
 pub use encode::drm_frame_padded;
+pub use unit::{UnitLength, unit_length};
 
 use self::{
     huffman::spectral,

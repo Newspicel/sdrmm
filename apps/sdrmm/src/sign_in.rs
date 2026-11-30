@@ -8,10 +8,13 @@ pub(crate) struct SignInArgs {
     /// The address browsers open this server at, such as `https://sdr.example.org`.
     #[arg(long, env = "SDRMM_PUBLIC_URL")]
     public_url: Option<url::Url>,
+    /// OIDC issuer URL
     #[arg(long, env = "SDRMM_OIDC_ISSUER", requires_all = ["oidc_client_id", "public_url"])]
     oidc_issuer: Option<String>,
+    /// OIDC client ID
     #[arg(long, env = "SDRMM_OIDC_CLIENT_ID", requires = "oidc_issuer")]
     oidc_client_id: Option<String>,
+    /// OIDC client secret
     #[arg(
         long,
         env = "SDRMM_OIDC_CLIENT_SECRET",
@@ -22,18 +25,21 @@ pub(crate) struct SignInArgs {
     /// The claim that lists a user's groups.
     #[arg(long, env = "SDRMM_OIDC_GROUPS_CLAIM", default_value = "groups")]
     oidc_groups_claim: String,
+    /// Groups that sign in as admin
     #[arg(
         long = "oidc-admin-group",
         env = "SDRMM_OIDC_ADMIN_GROUPS",
         value_delimiter = ','
     )]
     oidc_admin_groups: Vec<String>,
+    /// Groups that sign in as operator
     #[arg(
         long = "oidc-operator-group",
         env = "SDRMM_OIDC_OPERATOR_GROUPS",
         value_delimiter = ','
     )]
     oidc_operator_groups: Vec<String>,
+    /// Groups that sign in as viewer
     #[arg(
         long = "oidc-viewer-group",
         env = "SDRMM_OIDC_VIEWER_GROUPS",

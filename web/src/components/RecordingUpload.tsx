@@ -32,6 +32,7 @@ export function RecordingUpload({
   };
 
   const send = useMutation({
+    meta: { errors: compact ? "toast" : "inline" },
     mutationFn: uploadRecording,
     onSuccess: (recording) => {
       setSaid(null);
@@ -39,13 +40,14 @@ export function RecordingUpload({
       void queryClient.invalidateQueries({ queryKey: STATE_KEY });
       onUploaded?.(recording);
     },
-    onError: (error: Error) => report(error.message),
   });
+  const shown = said ?? send.error?.message ?? null;
 
   const offer = (chosen: FileList | null): void => {
     const files = [...(chosen ?? [])];
     const problem = checkUpload(files.map((file) => file.name));
     if (problem === null) {
+      setSaid(null);
       send.mutate(files);
     } else {
       report(UPLOAD_SAID[problem]);
@@ -87,9 +89,9 @@ export function RecordingUpload({
   return (
     <div className="flex flex-col gap-1">
       {control}
-      {said !== null && (
+      {shown !== null && (
         <p role="alert" className="font-mono text-2xs text-danger">
-          {said}
+          {shown}
         </p>
       )}
     </div>

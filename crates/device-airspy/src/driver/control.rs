@@ -247,7 +247,7 @@ pub(crate) fn decode_sample_rates(bytes: &[u8]) -> Vec<u32> {
         .0
         .iter()
         .map(|word| u32::from_le_bytes(*word))
-        .filter(|rate| *rate > 0)
+        .take_while(|rate| *rate > 0)
         .collect()
 }
 
@@ -322,5 +322,14 @@ mod tests {
             bytes.extend_from_slice(&rate.to_le_bytes());
         }
         assert_eq!(decode_sample_rates(&bytes), vec![10_000_000, 2_500_000]);
+    }
+
+    #[test]
+    fn a_rate_after_a_zero_is_not_listed_so_every_position_stays_its_firmware_index() {
+        let mut bytes = Vec::new();
+        for rate in [10_000_000_u32, 0, 2_500_000] {
+            bytes.extend_from_slice(&rate.to_le_bytes());
+        }
+        assert_eq!(decode_sample_rates(&bytes), vec![10_000_000]);
     }
 }

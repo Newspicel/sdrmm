@@ -1,3 +1,4 @@
+use sdrmm_decoder::Tally;
 use std::f32::consts::FRAC_PI_2;
 
 use num_complex::Complex;
@@ -247,6 +248,7 @@ pub(super) struct BurstReceiver {
     tapping: bool,
     soft: Vec<f32>,
     step: Complex<f32>,
+    pub(crate) lost: Tally,
 }
 
 impl BurstReceiver {
@@ -266,6 +268,7 @@ impl BurstReceiver {
             tapping: false,
             soft: Vec::with_capacity(MAX_BITS),
             step: Complex::new(1.0, 0.0),
+            lost: Tally::default(),
         }
     }
 
@@ -519,6 +522,7 @@ impl BurstReceiver {
                 return Some(decoded);
             }
         }
+        self.lost.reject(1);
         None
     }
 

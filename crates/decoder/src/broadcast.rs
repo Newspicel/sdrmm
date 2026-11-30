@@ -225,12 +225,45 @@ pub fn broadcast_kind() -> KindSpec {
     KindSpec::of::<BroadcastStatus>("Broadcast", "Services", Hue::Muted).build()
 }
 
+impl BroadcastStatus {
+    /// Every frame, data group and audio or video frame the status counts bad.
+    #[must_use]
+    pub const fn lost(&self) -> u32 {
+        self.frames_bad
+            .saturating_add(self.data_groups_bad)
+            .saturating_add(self.audio_frames_bad)
+            .saturating_add(self.video_frames_bad)
+    }
+}
+
+/// What a broadcast channel's published statuses booked lost, so each books only what its bad
+/// counts gained since the last. A count below the last belongs to a receiver that started
+/// over, so all of it is new.
+#[derive(Debug, Default)]
+pub struct LossLedger {
+    booked: u32,
+}
+
+impl LossLedger {
+    fn book(&mut self, status: &BroadcastStatus, out: &mut ChannelOutputs) {
+        let lost = status.lost();
+        out.reject(lost.checked_sub(self.booked).unwrap_or(lost));
+        self.booked = lost;
+    }
+}
+
 /// A broadcast decoder's status as both its `broadcast` event and its node face: the readouts,
 /// and the services it found offered for the `service_key` setting. The face keeps how the
 /// stream decodes ([`FACE_FIELDS`], bad frames once there are any, why no audio plays while
 /// none has); what it decoded, such as the ensemble or the text now playing, travels on the
 /// event alone.
-pub fn publish_status(out: &mut ChannelOutputs, status: &BroadcastStatus, service_key: &str) {
+pub fn publish_status(
+    out: &mut ChannelOutputs,
+    status: &BroadcastStatus,
+    service_key: &str,
+    ledger: &mut LossLedger,
+) {
+    ledger.book(status, out);
     out.events.push(DecoderEvent::of(status));
     let mut readouts = status.present(&BroadcastStatus::KIND).fields;
     readouts.retain(|field| {

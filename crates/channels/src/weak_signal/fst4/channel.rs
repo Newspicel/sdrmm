@@ -374,6 +374,7 @@ fn fst4w_kinds() -> Vec<KindSpec> {
 
 pub(crate) fn fst4_decoder() -> Native<Fst4Params> {
     let decoder = Native::new::<Fst4Channel>(|params: &Fst4Params| search_band(params.search()))
+        .keeps_state_on_retune(crate::weak_signal::KEEPS_WORKER)
         .filter(|params| search_filter(params.search()))
         .home(474_200.0)
         .form(fst4_form)
@@ -386,6 +387,7 @@ pub(crate) fn fst4_decoder() -> Native<Fst4Params> {
 
 pub(crate) fn fst4w_decoder() -> Native<Fst4wParams> {
     Native::new::<Fst4wChannel>(|params: &Fst4wParams| search_band(params.search()))
+        .keeps_state_on_retune(crate::weak_signal::KEEPS_WORKER)
         .filter(|params| search_filter(params.search()))
         .home(474_200.0)
         .form(fst4w_form)

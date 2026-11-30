@@ -87,6 +87,7 @@ impl SoftDecoder {
         }
     }
 
+    #[cfg(any(test, feature = "synth"))]
     pub(crate) fn encode(&self, data: &[u8; K]) -> [u8; N] {
         let mut out = Vec::with_capacity(N);
         self.code.encode(data, &mut out);

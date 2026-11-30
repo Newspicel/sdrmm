@@ -16,7 +16,7 @@ use wasmtime::TypedFunc;
 
 use crate::{
     engine::CALL_BUDGET,
-    module::{Guest, PluginModule, typed},
+    module::{Guest, PluginModule, trap_reason, typed},
     samples::SAMPLE_BYTES,
 };
 
@@ -147,7 +147,7 @@ impl WasmModulator {
         let packed = self
             .generate
             .call(&mut self.guest.store, (self.handle, max))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| trap_reason(&error))?;
         let (ptr, written) = unpack(packed);
         let written = (written as usize).min(out.len());
         let data = self.guest.memory.data(&self.guest.store);
@@ -185,7 +185,7 @@ impl Modulator for WasmModulator {
         let code = self
             .submit
             .call(&mut self.guest.store, (self.handle, kind as u32, ptr, len))
-            .map_err(|error| self.stop(error.to_string()))?;
+            .map_err(|error| self.stop(trap_reason(&error)))?;
         if code < 0 {
             return Err(EncoderError::Refused {
                 encoder: self.type_id.clone(),

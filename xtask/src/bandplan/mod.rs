@@ -1,7 +1,12 @@
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 mod bnetza;
 mod cept;
@@ -136,7 +141,7 @@ pub(crate) fn run(root: &Path, offline: bool) -> Result<()> {
                     path.display()
                 );
             }
-            fetch(source, &path)?;
+            fetch_whole(&path, |part| fetch(source, part))?;
         }
         let bytes = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
         let digest = sha256(&bytes);
@@ -206,6 +211,20 @@ fn write_layer(
     fs::write(path, format!("{}\n", serde_json::to_string_pretty(&doc)?))
         .with_context(|| format!("write {}", path.display()))?;
     Ok(())
+}
+
+/// Downloads into `<file>.part` and renames it over `to` only once `download` succeeds, so a
+/// cut-off download is never taken for a cached source.
+fn fetch_whole(to: &Path, download: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let part = part_path(to);
+    download(&part)?;
+    fs::rename(&part, to).with_context(|| format!("move {} into place", part.display()))
+}
+
+fn part_path(to: &Path) -> PathBuf {
+    let mut name = to.as_os_str().to_owned();
+    name.push(".part");
+    PathBuf::from(name)
 }
 
 fn fetch(source: &Source, to: &Path) -> Result<()> {
@@ -302,130 +321,10 @@ fn poppler_version() -> Option<String> {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    const K: [u32; 64] = [
-        0x428a_2f98,
-        0x7137_4491,
-        0xb5c0_fbcf,
-        0xe9b5_dba5,
-        0x3956_c25b,
-        0x59f1_11f1,
-        0x923f_82a4,
-        0xab1c_5ed5,
-        0xd807_aa98,
-        0x1283_5b01,
-        0x2431_85be,
-        0x550c_7dc3,
-        0x72be_5d74,
-        0x80de_b1fe,
-        0x9bdc_06a7,
-        0xc19b_f174,
-        0xe49b_69c1,
-        0xefbe_4786,
-        0x0fc1_9dc6,
-        0x240c_a1cc,
-        0x2de9_2c6f,
-        0x4a74_84aa,
-        0x5cb0_a9dc,
-        0x76f9_88da,
-        0x983e_5152,
-        0xa831_c66d,
-        0xb003_27c8,
-        0xbf59_7fc7,
-        0xc6e0_0bf3,
-        0xd5a7_9147,
-        0x06ca_6351,
-        0x1429_2967,
-        0x27b7_0a85,
-        0x2e1b_2138,
-        0x4d2c_6dfc,
-        0x5338_0d13,
-        0x650a_7354,
-        0x766a_0abb,
-        0x81c2_c92e,
-        0x9272_2c85,
-        0xa2bf_e8a1,
-        0xa81a_664b,
-        0xc24b_8b70,
-        0xc76c_51a3,
-        0xd192_e819,
-        0xd699_0624,
-        0xf40e_3585,
-        0x106a_a070,
-        0x19a4_c116,
-        0x1e37_6c08,
-        0x2748_774c,
-        0x34b0_bcb5,
-        0x391c_0cb3,
-        0x4ed8_aa4a,
-        0x5b9c_ca4f,
-        0x682e_6ff3,
-        0x748f_82ee,
-        0x78a5_636f,
-        0x84c8_7814,
-        0x8cc7_0208,
-        0x90be_fffa,
-        0xa450_6ceb,
-        0xbef9_a3f7,
-        0xc671_78f2,
-    ];
-    let mut h: [u32; 8] = [
-        0x6a09_e667,
-        0xbb67_ae85,
-        0x3c6e_f372,
-        0xa54f_f53a,
-        0x510e_527f,
-        0x9b05_688c,
-        0x1f83_d9ab,
-        0x5be0_cd19,
-    ];
-
-    let mut message = bytes.to_vec();
-    let bits = (bytes.len() as u64) * 8;
-    message.push(0x80);
-    while message.len() % 64 != 56 {
-        message.push(0);
-    }
-    message.extend_from_slice(&bits.to_be_bytes());
-
-    for chunk in message.as_chunks::<64>().0 {
-        let mut w = [0u32; 64];
-        for (at, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
-            w[at] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
-        }
-        for at in 16..64 {
-            let s0 = w[at - 15].rotate_right(7) ^ w[at - 15].rotate_right(18) ^ (w[at - 15] >> 3);
-            let s1 = w[at - 2].rotate_right(17) ^ w[at - 2].rotate_right(19) ^ (w[at - 2] >> 10);
-            w[at] = w[at - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[at - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for at in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ (!e & g);
-            let t1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[at])
-                .wrapping_add(w[at]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
-        }
-        for (slot, value) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
-            *slot = slot.wrapping_add(value);
-        }
-    }
-    h.iter().map(|word| format!("{word:08x}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 pub(crate) fn service_of(
@@ -510,6 +409,23 @@ mod tests {
         assert_eq!(unmapped, vec!["QUANTUM TELEPATHY"]);
         service_of("QUANTUM TELEPATHY", &table, &mut unmapped);
         assert_eq!(unmapped.len(), 1);
+    }
+
+    #[test]
+    fn only_a_whole_download_reaches_the_cache() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cached = dir.path().join("source.csv");
+        let cut_off = fetch_whole(&cached, |part| {
+            fs::write(part, "half")?;
+            bail!("curl failed")
+        });
+        assert!(cut_off.is_err());
+        assert!(!cached.exists());
+
+        fetch_whole(&cached, |part| fs::write(part, "whole").context("write"))?;
+        assert_eq!(fs::read_to_string(&cached)?, "whole");
+        assert!(!part_path(&cached).exists());
+        Ok(())
     }
 
     #[test]

@@ -72,6 +72,7 @@ fn admit(control: TcpStream, busy: &Arc<AtomicBool>) {
             }
             return;
         }
+        let _claimed = Claimed(busy);
         let peer = control
             .peer_addr()
             .map_or_else(|_| "unknown".to_string(), |peer| peer.to_string());
@@ -79,8 +80,16 @@ fn admit(control: TcpStream, busy: &Arc<AtomicBool>) {
             Ok(()) => eprintln!("iqlinkd: session from {peer} ended"),
             Err(e) => eprintln!("iqlinkd: session from {peer}: {e}"),
         }
-        busy.store(false, Ordering::Release);
     });
+}
+
+/// Frees the session slot however the session ends, a panic included.
+struct Claimed(Arc<AtomicBool>);
+
+impl Drop for Claimed {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 fn claim(busy: &AtomicBool, deadline: Instant) -> bool {
@@ -113,6 +122,18 @@ mod tests {
         assert!(port(args(&["--port"])).is_err());
         assert!(port(args(&["--port", "x"])).is_err());
         assert!(port(args(&["--port", "1", "2"])).is_err());
+    }
+
+    #[test]
+    fn a_session_that_panics_still_frees_the_slot() {
+        let busy = Arc::new(AtomicBool::new(true));
+        let claimed = Claimed(busy.clone());
+        let session = thread::spawn(move || {
+            let _claimed = claimed;
+            panic!("session");
+        });
+        assert!(session.join().is_err());
+        assert!(!busy.load(Ordering::Acquire));
     }
 
     #[test]

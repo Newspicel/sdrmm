@@ -26,7 +26,7 @@ use std::{
 };
 
 use rtrb::{Consumer, Producer, RingBuffer};
-use sdrmm_array::{GeoFix, INLINE_INPUT_LIMIT, MAX_LANES};
+use sdrmm_array::{GeoFix, MAX_LANES};
 use sdrmm_device::{GapScope, lock};
 use sdrmm_wire::{
     ArrayCalRecord, ArrayFailure, ArrayNode, ArrayOrientation, ArrayTune, ArrayTuningMode,
@@ -54,7 +54,7 @@ pub(crate) use dedicated::{DedicatedPlan, DedicatedRunner, Prepared, engine_host
 pub(crate) use host::{
     ArrayShape, HostPlan, HostSinks, ProcessorHost, ProcessorStats, SteerInput, SteerMailbox,
 };
-pub(crate) use record::{ArrayRecording, RecordTap, record_tap};
+pub(crate) use record::{ArrayRecording, RecordShared, RecordTap, arm as arm_recording};
 pub(crate) use tap::{LaneFeed, TapPort, TapWriter};
 pub(crate) use tier::TierDecision;
 pub(crate) use window::BlankCause;
@@ -372,10 +372,6 @@ pub(crate) struct ArrayRuntime {
     controller_tx: mpsc::Sender<ControlCommand>,
 }
 
-fn heavy(frame: &LiveFrame) -> bool {
-    frame.lanes() as f64 * frame.sample_rate > INLINE_INPUT_LIMIT
-}
-
 impl ArrayRuntime {
     pub(crate) fn start(setup: RuntimeSetup) -> Result<Self, EngineError> {
         let RuntimeSetup {
@@ -419,9 +415,9 @@ impl ArrayRuntime {
             }
         };
         let aggregator_thread = Arc::new(OnceLock::new());
-        let (stage, corrector) = if heavy(&frame) {
-            let (stage, stage_worker) =
-                correction_stage(feeds.len(), stop.clone(), aggregator_thread.clone());
+        let (stage, stage_worker) =
+            correction_stage(feeds.len(), stop.clone(), aggregator_thread.clone());
+        let (stage, corrector) =
             match spawn_stage(format!("sdrmm-array-correct-{serial}"), stage_worker) {
                 Ok(handle) => (Some(stage), Some(handle)),
                 Err(error) => {
@@ -432,10 +428,7 @@ impl ArrayRuntime {
                     join_quietly(worker, "array sync worker");
                     return Err(error);
                 }
-            }
-        } else {
-            (None, None)
-        };
+            };
         let aggregator = aggregator::Aggregator::new(
             feeds,
             Box::new(frame),

@@ -207,7 +207,6 @@ struct Files {
     jpeg: JpegGrey,
     pixels: Vec<u8>,
     seq: u32,
-    undecodable: u32,
 }
 
 impl Files {
@@ -217,7 +216,6 @@ impl Files {
             jpeg: JpegGrey::new(),
             pixels: Vec::new(),
             seq: 0,
-            undecodable: 0,
         }
     }
 
@@ -285,7 +283,7 @@ impl Files {
         out: &mut ChannelOutputs,
     ) -> bool {
         let Ok((columns, lines)) = self.jpeg.decode(data, &mut self.pixels) else {
-            self.undecodable = self.undecodable.saturating_add(1);
+            out.reject(1);
             return false;
         };
         let place = Placement::of(headers, name, lines);
@@ -312,12 +310,8 @@ impl Files {
         let canvas = self.mosaic.canvas(index);
         if canvas.complete() {
             self.finish(index, out);
-        } else {
-            out.video.push(VideoPicture::grey(
-                canvas.width as u16,
-                canvas.height as u16,
-                &canvas.luma,
-            ));
+        } else if let Some(shown) = out.show() {
+            shown.draw_grey(canvas.width as u16, canvas.height as u16, &canvas.luma);
         }
         true
     }
@@ -338,8 +332,7 @@ impl Files {
             segments_expected: canvas.expected,
             complete,
         }));
-        out.video.push(picture.clone());
-        out.images.push(DecodedImage {
+        out.publish(DecodedImage {
             source: SOURCE.into(),
             mode: std::iter::once("GK-2A".to_owned())
                 .chain(channel)
@@ -365,7 +358,6 @@ pub struct Gk2aLritChannel {
     link: XritLink,
     files: Files,
     points: Vec<Complex<f32>>,
-    closing: bool,
 }
 
 impl Gk2aLritChannel {
@@ -397,34 +389,26 @@ impl NativeChannel for Gk2aLritChannel {
             link: link()?,
             files: Files::new(),
             points: Vec::with_capacity(CHUNK),
-            closing: false,
         })
     }
 }
 
 impl Channel for Gk2aLritChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         self.ciphers = ciphers(&params(&settings)?)?;
         Ok(())
     }
 
-    fn retuned(&mut self) {
-        self.link.reset();
-        self.closing = true;
-    }
-
-    fn rejected(&self) -> u32 {
-        self.link
-            .stats()
-            .lost()
-            .saturating_add(self.files.undecodable)
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        self.files.close(out);
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
-        if self.closing {
-            self.closing = false;
-            self.files.close(out);
-        }
+        let lost = self.link.stats().lost();
         for chunk in iq.chunks(CHUNK) {
             let files = &mut self.files;
             let ciphers = &self.ciphers;
@@ -432,5 +416,6 @@ impl Channel for Gk2aLritChannel {
                 .process(chunk, &mut |file| files.take(file, ciphers, out));
             self.tap_symbols(out);
         }
+        out.reject_growth(lost, self.link.stats().lost());
     }
 }

@@ -3,6 +3,7 @@ use std::f64::consts::TAU;
 use crate::radiosonde::RadiosondeFrame;
 use crate::radiosonde::SondeType;
 use num_complex::Complex;
+use sdrmm_decoder::Tally;
 use sdrmm_dsp::crc16_msb;
 
 use super::{
@@ -205,7 +206,6 @@ fn gps_packet(packet: &[u8]) -> Option<GpsFix> {
 pub(crate) struct ImetPackets {
     fresh_gps: Option<GpsFix>,
     serial: Option<String>,
-    rejected: u32,
 }
 
 impl ImetPackets {
@@ -213,24 +213,16 @@ impl ImetPackets {
         Self {
             fresh_gps: None,
             serial: None,
-            rejected: 0,
         }
     }
 
-    pub(crate) fn rejected(&self) -> u32 {
-        self.rejected
-    }
-
-    pub(crate) fn reject(&mut self) {
-        self.rejected += 1;
-    }
-
-    pub(crate) fn packet(&mut self, packet: &[u8]) -> Option<RadiosondeFrame> {
+    /// Reads one packet that passed its CRC, booking a GPS fix it cannot read in `losses`.
+    pub(crate) fn packet(&mut self, packet: &[u8], losses: &mut Tally) -> Option<RadiosondeFrame> {
         match packet[1] {
             PACKET_GPS | PACKET_EXTENDED_GPS => {
                 self.fresh_gps = gps_packet(packet);
                 if self.fresh_gps.is_none() {
-                    self.rejected += 1;
+                    losses.reject(1);
                 }
                 None
             }
@@ -289,34 +281,35 @@ impl Imet {
         }
     }
 
-    pub(crate) fn rejected(&self) -> u32 {
-        self.packets.rejected()
-    }
-
-    pub(crate) fn push(&mut self, audio: &[f32], out: &mut Vec<RadiosondeFrame>) {
+    pub(crate) fn push(
+        &mut self,
+        audio: &[f32],
+        out: &mut Vec<RadiosondeFrame>,
+        losses: &mut Tally,
+    ) {
         for &sample in audio {
             let soft = self.afsk.push(sample);
             if self.uart.samples_next() {
                 self.recorder.push(soft);
             }
             if let Some(byte) = self.uart.push(soft > 0.0) {
-                self.byte(byte, out);
+                self.byte(byte, out, losses);
             }
         }
     }
 
-    fn byte(&mut self, byte: u8, out: &mut Vec<RadiosondeFrame>) {
+    fn byte(&mut self, byte: u8, out: &mut Vec<RadiosondeFrame>, losses: &mut Tally) {
         if self.len == BUFFER {
             self.consume(1);
         }
         self.buffer[self.len] = byte;
         self.len += 1;
-        while let Some(step) = self.scan(out) {
+        while let Some(step) = self.scan(out, losses) {
             self.consume(step);
         }
     }
 
-    fn scan(&mut self, out: &mut Vec<RadiosondeFrame>) -> Option<usize> {
+    fn scan(&mut self, out: &mut Vec<RadiosondeFrame>, losses: &mut Tally) -> Option<usize> {
         if self.len == 0 {
             return None;
         }
@@ -338,10 +331,10 @@ impl Imet {
         let packet = &self.buffer[..need];
         let stored = u16::from_be_bytes([packet[need - 2], packet[need - 1]]);
         if crc(&packet[..need - 2]) != stored {
-            self.packets.reject();
+            losses.reject(1);
             return Some(1);
         }
-        if let Some(frame) = self.packets.packet(packet) {
+        if let Some(frame) = self.packets.packet(packet, losses) {
             out.push(frame);
         }
         Some(need)

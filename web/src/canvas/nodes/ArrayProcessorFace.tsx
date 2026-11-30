@@ -8,7 +8,7 @@ import { COLORMAPS, type Colormap, DEFAULT_COLORMAP } from "../../gl/surface";
 import { nodeAction } from "../../lib/api";
 import { processorStatusOf, useArrayStore } from "../../lib/arrays";
 import { type ProcessorState, readoutsOf, useProcessorStore } from "../../lib/processors";
-import { clearAction, failAction } from "../../lib/refusals";
+import { clearAction, flagAction } from "../../lib/refusals";
 import { oneOf } from "../../lib/remembered";
 import type {
   ArrayTuningMode,
@@ -244,7 +244,7 @@ function ActionButton({ node, action, idle }: { node: string; action: Action; id
   const mutation = useMutation({
     mutationFn: () => nodeAction(node, { action: "processor", with: action.action }),
     onSuccess: () => clearAction(node, action.label),
-    onError: (error) => failAction(node, action.label, error),
+    onError: (error) => flagAction(node, action.label, error),
   });
   return (
     <Button

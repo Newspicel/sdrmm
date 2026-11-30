@@ -4,6 +4,7 @@ use crate::ism::IsmMessage;
 use crate::ism::IsmModulation;
 use crate::ism::IsmParams;
 use num_complex::Complex;
+use sdrmm_decoder_test_support::Tallied;
 use sdrmm_dsp::{Decimator, design_lowpass};
 use sdrmm_wire::{ChannelParams, ChannelSettings};
 
@@ -39,15 +40,15 @@ fn cu8(bytes: &[u8], decimation: usize) -> Vec<Complex<f32>> {
     out
 }
 
-fn receiver(unknown: bool) -> IsmChannel {
+fn receiver(unknown: bool) -> Tallied<IsmChannel> {
     let settings = ChannelSettings {
         params: ChannelParams::new("ism", &IsmParams { unknown }).expect("ism settings"),
         ..sdrmm_decoder::default_settings("ism").unwrap()
     };
-    IsmChannel::new(ChannelCtx { input_rate: RATE }, settings).unwrap()
+    Tallied::new(IsmChannel::new(ChannelCtx { input_rate: RATE }, settings).unwrap())
 }
 
-fn feed(rx: &mut IsmChannel, iq: &[Complex<f32>]) -> Vec<IsmMessage> {
+fn feed(rx: &mut impl Channel, iq: &[Complex<f32>]) -> Vec<IsmMessage> {
     let mut out = ChannelOutputs::default();
     for block in iq.chunks(2_048) {
         rx.process(block, &mut out);
@@ -62,7 +63,7 @@ fn decode(iq: &[Complex<f32>]) -> (Vec<IsmMessage>, u32) {
     let mut rx = receiver(true);
     let mut padded = iq.to_vec();
     padded.extend(sdrmm_modem::synth::silence(TAIL));
-    (feed(&mut rx, &padded), rx.rejected())
+    (feed(&mut rx, &padded), rx.losses().rejected())
 }
 
 fn recorded(bytes: &[u8]) -> Vec<IsmMessage> {
@@ -300,5 +301,5 @@ fn foreign_params_are_refused() {
     settings.params = sdrmm_decoder::default_settings("eot").unwrap().params;
     assert!(IsmChannel::new(ChannelCtx { input_rate: RATE }, settings.clone()).is_err());
     let mut rx = receiver(true);
-    assert!(rx.apply(settings).is_err());
+    assert!(rx.apply(settings, &mut ChannelOutputs::default()).is_err());
 }

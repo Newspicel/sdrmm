@@ -11,6 +11,7 @@ use sdrmm_decoder::{Channel, ChannelCtx, ChannelOutputs, channel_filter};
 use sdrmm_modem::cpm::{KnownSymbols, TIMING_BW_BURST, TIMING_BW_CONTINUOUS};
 use sdrmm_modem_test_support::ber::{
     Curve,
+    catalog::Tier,
     impair::{Awgn, BurstModel, Cfo, ChannelSpec, ClockError, Drift, Impairment, TimingOffset},
     limits::{self, Criterion, LimitRow, LimitsTable},
     rng::Rng,
@@ -210,6 +211,15 @@ const BURST_SEED: u64 = 0x0d5b;
 
 const FULL_ERRORS: u64 = 3_000;
 const FULL_CAP: u64 = 8_000_000;
+
+const fn full_tier(grid: &'static [f64], seed: u64) -> Tier {
+    Tier {
+        grid,
+        seed,
+        min_errors: FULL_ERRORS,
+        max_trial_bits: FULL_CAP,
+    }
+}
 
 const DMR_FAILURE_BER: f64 = 3e-2;
 const DMR_MARGIN_DB: f64 = 6.0;
@@ -427,32 +437,24 @@ fn the_new_chain_meets_the_phase0_reference() {
 
 #[test]
 fn steady_curve_matches_committed_baseline() {
-    let committed = sweep::load_json(&baseline_path("dmr_steady_uncoded_cpm.json")).unwrap();
-    let measured = sweep::sweep_ber(
+    sweep::assert_prefix_matches(
+        "dmr steady",
         &steady_link(),
         &ChannelSpec::default(),
-        &STEADY_GRID[..3],
-        STEADY_SEED,
-        FULL_ERRORS,
-        FULL_CAP,
+        &full_tier(&STEADY_GRID, STEADY_SEED),
+        &sweep::load_json(&baseline_path("dmr_steady_uncoded_cpm.json")).unwrap(),
     );
-    let worst = sweep::worst_penalty_db_vs_curve(&measured, &committed, 4.0, 6.0);
-    assert!(worst.abs() < 0.5, "steady drift vs committed: {worst} dB");
 }
 
 #[test]
 fn burst_curve_matches_committed_baseline() {
-    let committed = sweep::load_json(&baseline_path("dmr_burst_uncoded_cpm.json")).unwrap();
-    let measured = sweep::sweep_ber(
+    sweep::assert_prefix_matches(
+        "dmr burst",
         &burst_link(),
         &BurstRecipe::dmr(BURST_FRAMES).channel(),
-        &BURST_GRID[..3],
-        BURST_SEED,
-        FULL_ERRORS,
-        FULL_CAP,
+        &full_tier(&BURST_GRID, BURST_SEED),
+        &sweep::load_json(&baseline_path("dmr_burst_uncoded_cpm.json")).unwrap(),
     );
-    let worst = sweep::worst_penalty_db_vs_curve(&measured, &committed, 6.0, 8.0);
-    assert!(worst.abs() < 0.5, "burst drift vs committed: {worst} dB");
 }
 
 #[test]
@@ -547,40 +549,8 @@ fn synthetic_call_decodes_through_an_impaired_channel() {
 }
 
 fn remeasure_curve(link: &Link, template: &ChannelSpec, grid: &[f64], seed: u64, name: &str) {
-    let curve = sweep::sweep_ber(link, template, grid, seed, FULL_ERRORS, FULL_CAP);
-    for p in &curve.points {
-        println!(
-            "{:>5.1} dB  {:>8} / {:<10} BER {:.3e}",
-            p.ebn0_db,
-            p.errors,
-            p.trials,
-            p.rate()
-        );
-    }
-    let path = baseline_path(name);
-    if path.exists() {
-        let committed: Curve = sweep::load_json(&path).unwrap();
-        assert_eq!(
-            curve.points.len(),
-            committed.points.len(),
-            "{name}: grid changed"
-        );
-        for (m, c) in curve.points.iter().zip(&committed.points) {
-            assert!((m.ebn0_db - c.ebn0_db).abs() < 1e-9, "{name}: grid changed");
-            let ratio = (m.rate().max(1e-12) / c.rate().max(1e-12)).log10().abs();
-            assert!(
-                ratio < 0.1,
-                "{name} at {} dB: committed BER {:.3e}, measured {:.3e}",
-                c.ebn0_db,
-                c.rate(),
-                m.rate()
-            );
-        }
-    } else {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        sweep::save_json(&curve, &path).unwrap();
-        println!("baseline created at {}", path.display());
-    }
+    let measured = sweep::measure_ber(link, template, grid, seed, FULL_ERRORS, FULL_CAP);
+    sweep::check_or_write_baseline(name, &measured, &baseline_path(name));
 }
 
 #[test]
@@ -610,25 +580,11 @@ fn measure_dmr_burst_full() {
 #[test]
 #[ignore = "full limits run; run in release to (re)generate the committed table"]
 fn measure_dmr_limits_full() {
-    let table = measure_limits();
-    println!(
-        "sensitivity 1e-2 {:?}  1e-3 {:?}  1e-4 {:?}",
-        table.sensitivity_db_1e2, table.sensitivity_db_1e3, table.sensitivity_db_1e4
+    limits::check_or_write_baseline(
+        &measure_limits(),
+        &baseline_path("dmr_limits_cpm.json"),
+        0.2,
     );
-    for row in &table.rows {
-        println!("{:<20} {:>12.4} {}", row.axis, row.threshold, row.unit);
-    }
-    let path = baseline_path("dmr_limits_cpm.json");
-    if path.exists() {
-        let committed = limits::load_json(&path).unwrap();
-        if let Err(faults) = limits::compare_tables(&table, &committed, 0.2) {
-            panic!("limits regressions: {faults:#?}");
-        }
-    } else {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        limits::save_json(&table, &path).unwrap();
-        println!("baseline created at {}", path.display());
-    }
 }
 
 #[test]

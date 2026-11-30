@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use futures::SinkExt;
 use sdrmm_wire::{
     AudioProcessing, EncoderNode, MicrophoneNode, NodeActed, NodeBody, PatchEdge, PatchNode,
     PortRef, Position, RadioActivity, RadioUse, TransmitNode, TransmitPhase, TransmitSettings,
@@ -256,6 +257,33 @@ async fn an_armed_transmitter_follows_the_patch() {
     assert_eq!(crate::encoders::speak(&state, "mic", &[0.0; 480]), 0);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn speech_on_the_socket_keys_the_transmitter_its_microphone_feeds() {
+    let (app, _state) = test_router_with_state();
+    on_the_bench(&app, &station("nfm")).await;
+    acted(&app, "tx", arm()).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let served = app.clone();
+    tokio::spawn(async move { axum::serve(listener, served).await });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/ws"))
+        .await
+        .expect("connect");
+    let speak = sdrmm_wire::ClientCommand::Speak {
+        node: "mic".to_owned(),
+        pcm: sdrmm_wire::encode_microphone_pcm(&vec![0.1; 4_800]),
+    };
+    ws.send(tokio_tungstenite::tungstenite::Message::text(
+        serde_json::to_string(&speak).expect("command json"),
+    ))
+    .await
+    .expect("speak");
+    let keyed = until(&app, "keyed from the socket", |status| status.bursts == 1).await;
+    assert_eq!(keyed.error, None);
+}
+
 #[tokio::test]
 async fn an_encoders_audio_settings_follow_into_the_running_encoder() {
     let (app, state) = test_router_with_state();
@@ -483,10 +511,10 @@ async fn a_source_feeds_an_encoder_while_the_encoder_is_wired() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(
-        changes.has_changed().expect("hub"),
-        "an encoder stopping wakes who feeds it"
-    );
+    tokio::time::timeout(Duration::from_secs(5), changes.changed())
+        .await
+        .expect("an encoder stopping wakes who feeds it")
+        .expect("hub");
 }
 
 /// An encoder wired only to a recorder, its microphone wired only to another.
@@ -497,7 +525,10 @@ fn studio() -> WorkspaceSnapshot {
         node("mod", encoder("nfm")),
         node(
             "base",
-            NodeBody::BasebandRecorder(sdrmm_wire::BasebandRecorderNode { recording: true }),
+            NodeBody::Recorder(sdrmm_wire::RecorderNode {
+                recording: true,
+                pre_roll_s: 0,
+            }),
         ),
         node(
             "takes",

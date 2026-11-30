@@ -157,17 +157,14 @@ impl Cr8Api for LoadedApi {
         if list.is_null() {
             return Ok(Vec::new());
         }
-        let listed = listed_count(count)?;
-        let mut serials = Vec::with_capacity(listed);
-        for index in 0..listed {
-            let info = unsafe { &*list.add(index) };
-            let serial = serial_text(&info.serial);
-            if !serial.is_empty() {
-                serials.push(serial);
-            }
-        }
+        let serials: Result<Vec<String>, DeviceError> = listed_count(count).map(|listed| {
+            (0..listed)
+                .map(|index| serial_text(unsafe { &(*list.add(index)).serial }))
+                .filter(|serial| !serial.is_empty())
+                .collect()
+        });
         unsafe { (self.entries.free_device_list)(list) };
-        Ok(serials)
+        serials
     }
 
     fn open(&self, serial: &str) -> Result<DevHandle, DeviceError> {

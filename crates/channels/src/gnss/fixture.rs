@@ -10,7 +10,7 @@ pub(crate) fn gnss_decoder() -> Positive {
         r#""doppler_hz":1000.0"#,
         r#""code_phase_chips":158.3"#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

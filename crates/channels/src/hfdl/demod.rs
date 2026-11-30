@@ -2,11 +2,15 @@ use std::f32::consts::{PI, TAU};
 
 use num_complex::Complex;
 use sdrmm_dsp::{SoftViterbi, fast_arg};
+use sdrmm_modem::{
+    constellation::{Constellation, ConstellationError, demap::max_log_llrs, tables},
+    soft::Llr,
+};
 
 use super::{
     fec::{self, A, SEGMENT_SYMBOLS, SEQUENCE_LEN, SETTINGS, Setting, T, TRAINING_LEN},
     lms::{EQ_TAPS, Lms},
-    pdu::PduParser,
+    pdu,
 };
 
 pub const SYMBOL_RATE: f64 = 1_800.0;
@@ -40,6 +44,9 @@ const RESCUE_TIMING: [f64; 10] = [-1.0, -0.5, 0.5, 1.0, -1.5, 1.5, -2.0, 2.0, -3
 const RESCUE_CARRIER: [f32; 9] = [
     0.0, -0.007, 0.007, -0.017, 0.017, -0.03, 0.03, -0.045, 0.045,
 ];
+/// The variance the max-log demapper divides by; each segment's weight then scales the LLRs.
+const LLR_VARIANCE: f64 = 2.0;
+const MAX_BITS_PER_SYMBOL: usize = 3;
 
 pub struct Burst {
     pub bps: u32,
@@ -85,12 +92,31 @@ struct Walk {
     segment_error: f32,
 }
 
-struct Equalized {
-    soft: Vec<f32>,
-    points: Vec<Complex<f32>>,
+struct Tracking {
     loop_freq: f32,
     signal_power: f64,
     error_power: f64,
+}
+
+/// The buffers one decoding pass fills, kept between passes so a rescue allocates nothing.
+#[derive(Default)]
+struct Pass {
+    soft: Vec<f32>,
+    points: Vec<Complex<f32>>,
+    deleaved: Vec<f32>,
+    bits: Vec<u8>,
+    recoded: Vec<u8>,
+    payload: Vec<u8>,
+}
+
+/// What a pass measured; its symbols and payload stay in [`Pass`] until made a [`Burst`].
+#[derive(Clone, Copy)]
+struct Outcome {
+    setting: Setting,
+    fec_corrected: u32,
+    freq_skew_hz: f32,
+    snr_db: Option<f32>,
+    intact: bool,
 }
 
 pub struct HfdlDemod {
@@ -101,11 +127,13 @@ pub struct HfdlDemod {
     noise: f32,
     state: State,
     viterbi: SoftViterbi,
+    psk: [Constellation; MAX_BITS_PER_SYMBOL],
+    pass: Pass,
 }
 
 impl HfdlDemod {
-    pub fn new(channel_rate: f64) -> Self {
-        Self {
+    pub fn new(channel_rate: f64) -> Result<Self, ConstellationError> {
+        Ok(Self {
             sps: channel_rate / SYMBOL_RATE,
             buf: Vec::new(),
             start_abs: 0.0,
@@ -113,7 +141,16 @@ impl HfdlDemod {
             noise: 1e-6,
             state: State::Hunt,
             viterbi: SoftViterbi::new(7, 0o133, 0o171),
-        }
+            psk: [tables::psk(2)?, tables::psk(4)?, tables::psk(8)?],
+            pass: Pass::default(),
+        })
+    }
+
+    /// The Gray PSK table of a burst with `bits_per_symbol` bits a symbol.
+    pub fn constellation(&self, bits_per_symbol: u32) -> Option<&Constellation> {
+        (bits_per_symbol as usize)
+            .checked_sub(1)
+            .and_then(|index| self.psk.get(index))
     }
 
     fn sample(&self, abs_pos: f64) -> Option<Complex<f32>> {
@@ -348,19 +385,21 @@ impl HfdlDemod {
         Some(())
     }
 
-    fn equalize(&self, carrier: &Carrier, setting: &Setting) -> Option<Equalized> {
+    fn equalize(&self, carrier: &Carrier, setting: &Setting, pass: &mut Pass) -> Option<Tracking> {
+        let table = self.constellation(setting.bits_per_symbol)?;
+        let bits = table.bits_per_symbol();
         let mut walk = self.start_walk(carrier)?;
-        let step = TAU / (1u32 << setting.bits_per_symbol) as f32;
+        let step = TAU / table.len() as f32;
         for _ in 0..PREAMBLE_TRAINING_SEGMENTS {
             self.train(carrier, &mut walk, step, false)?;
         }
-        let levels = 1u32 << setting.bits_per_symbol;
-        let mut soft = Vec::with_capacity(setting.chips());
-        let mut points = Vec::with_capacity(setting.data_segments() * SEGMENT_SYMBOLS);
+        pass.soft.clear();
+        pass.points.clear();
+        let mut llrs = [Llr(0.0); MAX_BITS_PER_SYMBOL];
         let mut data_index = 0usize;
         for _ in 0..setting.data_segments() {
             let before = walk.segment_error;
-            let start = soft.len();
+            let start = pass.soft.len();
             for _ in 0..SEGMENT_SYMBOLS {
                 let y = self.symbol(carrier, &mut walk, step, None, false)?;
                 let point = if fec::scramble_flip(data_index) {
@@ -369,73 +408,57 @@ impl HfdlDemod {
                     y
                 };
                 data_index += 1;
-                points.push(point);
-                for bit in 0..setting.bits_per_symbol {
-                    soft.push(gray_llr(point, levels, bit));
-                }
+                pass.points.push(point);
+                let slots = llrs.get_mut(..bits)?;
+                max_log_llrs(point, table, LLR_VARIANCE, slots);
+                pass.soft.extend(slots.iter().rev().map(|llr| llr.0));
             }
             self.train(carrier, &mut walk, step, true)?;
             let weight = 2.0 / (before + walk.segment_error).max(2.0 * NOISE_FLOOR);
-            for value in &mut soft[start..] {
+            for value in &mut pass.soft[start..] {
                 *value *= weight;
             }
         }
-        Some(Equalized {
-            soft,
-            points,
+        Some(Tracking {
             loop_freq: walk.loop_freq,
             signal_power: walk.signal_power,
             error_power: walk.error_power,
         })
     }
 
-    fn decode_soft(&self, soft: &[f32], setting: &Setting) -> (Vec<u8>, u32) {
-        let deleaved = fec::deinterleave(soft, setting);
-        let viterbi_in: Vec<f32> = if setting.rate_quarter {
-            deleaved
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&[first, second]| f32::midpoint(first, second))
-                .collect()
-        } else {
-            deleaved
-        };
-        let bits = self.viterbi.decode(&viterbi_in);
-        let recoded = self.viterbi.encode(&bits);
-        let corrected = recoded
-            .iter()
-            .zip(&viterbi_in)
-            .filter(|&(&chip, &soft)| (chip == 1) != (soft > 0.0))
-            .count();
-        let payload = bits
-            .chunks(8)
-            .map(|byte| {
-                byte.iter()
-                    .enumerate()
-                    .fold(0u8, |acc, (i, &bit)| acc | (bit << i))
-            })
-            .collect();
-        (payload, u32::try_from(corrected).unwrap_or(u32::MAX))
+    /// Runs one pass at the given timing and carrier, leaving its symbols and payload in
+    /// `self.pass`.
+    fn finish(&mut self, a1_pos: f64, theta0: f32, setting: Setting) -> Option<Outcome> {
+        let carrier = self.acquire(a1_pos, theta0, &setting)?;
+        let mut pass = std::mem::take(&mut self.pass);
+        let tracking = self.equalize(&carrier, &setting, &mut pass);
+        let fec_corrected = tracking
+            .is_some()
+            .then(|| pass.decode(&mut self.viterbi, &setting));
+        self.pass = pass;
+        let (tracking, fec_corrected) = (tracking?, fec_corrected?);
+        let rotation = carrier.theta + tracking.loop_freq;
+        let snr_db = (tracking.signal_power > 0.0 && tracking.error_power > 0.0)
+            .then(|| 10.0 * (tracking.signal_power / tracking.error_power).log10() as f32);
+        Some(Outcome {
+            setting,
+            fec_corrected,
+            freq_skew_hz: (f64::from(rotation) * SYMBOL_RATE / std::f64::consts::TAU) as f32,
+            snr_db,
+            intact: pdu::intact(&self.pass.payload),
+        })
     }
 
-    fn finish(&self, a1_pos: f64, theta0: f32, setting: Setting) -> Option<Burst> {
-        let carrier = self.acquire(a1_pos, theta0, &setting)?;
-        let equalized = self.equalize(&carrier, &setting)?;
-        let (payload, fec_corrected) = self.decode_soft(&equalized.soft, &setting);
-        let rotation = carrier.theta + equalized.loop_freq;
-        let freq_skew_hz = (f64::from(rotation) * SYMBOL_RATE / std::f64::consts::TAU) as f32;
-        let snr_db = (equalized.signal_power > 0.0 && equalized.error_power > 0.0)
-            .then(|| 10.0 * (equalized.signal_power / equalized.error_power).log10() as f32);
-        Some(Burst {
-            bps: setting.bps,
-            bits_per_symbol: setting.bits_per_symbol,
-            points: equalized.points,
-            payload,
-            fec_corrected,
-            freq_skew_hz,
-            snr_db,
-        })
+    fn burst(&self, outcome: Outcome) -> Burst {
+        Burst {
+            bps: outcome.setting.bps,
+            bits_per_symbol: outcome.setting.bits_per_symbol,
+            points: self.pass.points.clone(),
+            payload: self.pass.payload.clone(),
+            fec_corrected: outcome.fec_corrected,
+            freq_skew_hz: outcome.freq_skew_hz,
+            snr_db: outcome.snr_db,
+        }
     }
 
     fn detect_setting(&self, a1_pos: f64, theta: f32) -> Detection {
@@ -460,25 +483,22 @@ impl HfdlDemod {
         }
     }
 
-    fn finish_with_rescue(&self, a1_pos: f64, theta: f32, setting: Setting) -> Option<Burst> {
-        let nominal = self.finish(a1_pos, theta, setting);
-        if nominal.as_ref().is_some_and(parses) {
-            return nominal;
-        }
-        let mut chosen = nominal;
-        for dt in RESCUE_TIMING {
-            for dth in RESCUE_CARRIER {
-                if let Some(burst) = self.finish(a1_pos + dt, theta + dth, setting) {
-                    if parses(&burst) {
-                        return Some(burst);
-                    }
-                    if chosen.is_none() {
-                        chosen = Some(burst);
-                    }
-                }
+    /// Decodes at the fitted timing and carrier, then at each rescue offset until a pass is
+    /// intact. With none intact it keeps the first pass that decoded at all.
+    fn finish_with_rescue(&mut self, a1_pos: f64, theta: f32, setting: Setting) -> Option<Burst> {
+        let mut fallback = None;
+        for (dt, dth) in std::iter::once((0.0, 0.0)).chain(rescue_offsets()) {
+            let Some(outcome) = self.finish(a1_pos + dt, theta + dth, setting) else {
+                continue;
+            };
+            if outcome.intact {
+                return Some(self.burst(outcome));
+            }
+            if fallback.is_none() {
+                fallback = Some(self.burst(outcome));
             }
         }
-        chosen
+        fallback
     }
 
     fn step_state(&mut self, state: State, out: &mut Vec<Burst>) -> Option<State> {
@@ -564,10 +584,38 @@ impl HfdlDemod {
     }
 }
 
-fn parses(burst: &Burst) -> bool {
-    let mut events = Vec::new();
-    PduParser::new().parse(&burst.payload, burst.bps, &mut events);
-    !events.is_empty()
+/// The rescue offsets in trial order: every timing at the fitted carrier first, since a
+/// symbol-spaced equalizer cannot absorb a timing miss but its loop tracks a small carrier one.
+fn rescue_offsets() -> impl Iterator<Item = (f64, f32)> {
+    RESCUE_CARRIER
+        .into_iter()
+        .flat_map(|dth| RESCUE_TIMING.into_iter().map(move |dt| (dt, dth)))
+}
+
+impl Pass {
+    /// Deinterleaves and Viterbi decodes `soft` into `payload`, returning the coded bits
+    /// the decoder overruled.
+    fn decode(&mut self, viterbi: &mut SoftViterbi, setting: &Setting) -> u32 {
+        fec::deinterleave_into(&self.soft, setting, &mut self.deleaved);
+        if setting.rate_quarter {
+            fec::merge_repeats(&mut self.deleaved);
+        }
+        viterbi.decode_into(&self.deleaved, &mut self.bits);
+        viterbi.encode_into(&self.bits, &mut self.recoded);
+        let corrected = self
+            .recoded
+            .iter()
+            .zip(&self.deleaved)
+            .filter(|&(&chip, &soft)| (chip == 1) != (soft > 0.0))
+            .count();
+        self.payload.clear();
+        self.payload.extend(self.bits.chunks(8).map(|byte| {
+            byte.iter()
+                .enumerate()
+                .fold(0u8, |acc, (i, &bit)| acc | (bit << i))
+        }));
+        u32::try_from(corrected).unwrap_or(u32::MAX)
+    }
 }
 
 fn weighted_line_fit(residual: &[f32], weight: &[f32]) -> Option<(f32, f32)> {
@@ -607,19 +655,20 @@ fn weighted_line_fit(residual: &[f32], weight: &[f32]) -> Option<(f32, f32)> {
     Some((cost / total, slope))
 }
 
-fn gray_llr(y: Complex<f32>, levels: u32, bit: u32) -> f32 {
-    let bits = levels.trailing_zeros();
-    let mut d0 = f32::MAX;
-    let mut d1 = f32::MAX;
-    for n in 0..levels {
-        let label = n ^ (n >> 1);
-        let point = Complex::from_polar(1.0, TAU * n as f32 / levels as f32);
-        let d = (y - point).norm_sqr();
-        if (label >> (bits - 1 - bit)) & 1 == 1 {
-            d1 = d1.min(d);
-        } else {
-            d0 = d0.min(d);
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rescue_tries_every_timing_before_moving_the_carrier() {
+        let offsets: Vec<(f64, f32)> = rescue_offsets().collect();
+        assert_eq!(offsets.len(), RESCUE_TIMING.len() * RESCUE_CARRIER.len());
+        let (fitted, moved) = offsets.split_at(RESCUE_TIMING.len());
+        assert_eq!(
+            fitted.iter().map(|&(dt, _)| dt).collect::<Vec<_>>(),
+            RESCUE_TIMING
+        );
+        assert!(fitted.iter().all(|&(_, dth)| dth.abs() < f32::EPSILON));
+        assert!(moved.iter().all(|&(_, dth)| dth.abs() > f32::EPSILON));
     }
-    (d0 - d1) / 2.0
 }

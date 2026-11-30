@@ -17,6 +17,9 @@ const SOF_EXTENDED: u8 = 0xC1;
 const RST_FIRST: u8 = 0xD0;
 const RST_LAST: u8 = 0xD7;
 const TABLES: usize = 4;
+/// A block takes at least a DC code and an end-of-block code, one bit each, so a byte of scan
+/// holds at most four; a frame claiming more is cut short.
+const MAX_BLOCKS_PER_BYTE: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JpegError {
@@ -170,9 +173,16 @@ impl JpegGrey {
             return Err(JpegError::Unsupported("not one grey component"));
         }
         let component = body.get(6..9).ok_or(JpegError::Truncated)?;
+        let (height, width) = (word(body, 1)?, word(body, 3)?);
+        if height == 0 {
+            return Err(JpegError::Unsupported("no line count"));
+        }
+        if width == 0 {
+            return Err(JpegError::Corrupt);
+        }
         self.frame = Some(Frame {
-            height: word(body, 1)?,
-            width: word(body, 3)?,
+            height,
+            width,
             quant: usize::from(component[2] & 3),
         });
         Ok(())
@@ -218,6 +228,9 @@ impl JpegGrey {
         let frame = self.frame.ok_or(JpegError::Corrupt)?;
         let across = frame.width.div_ceil(BLOCK_SIDE);
         let blocks = across * frame.height.div_ceil(BLOCK_SIDE);
+        if blocks > MAX_BLOCKS_PER_BYTE * data.len().saturating_sub(at) {
+            return Err(JpegError::Truncated);
+        }
         out.clear();
         out.resize(frame.width * frame.height, 0);
         let mut done = 0;
@@ -387,6 +400,17 @@ mod tests {
             .windows(2)
             .position(|pair| pair == [0xFF, SOF_BASELINE])
             .expect("frame");
+        let mut huge = file.clone();
+        huge[sof + 5..sof + 9].copy_from_slice(&[0xFF; 4]);
+        let mut small = Vec::new();
+        assert_eq!(decoder.decode(&huge, &mut small), Err(JpegError::Truncated));
+        assert!(
+            small.capacity() < 1 << 20,
+            "allocated before reading the scan"
+        );
+        let mut empty = file.clone();
+        empty[sof + 7..sof + 9].fill(0);
+        assert_eq!(decoder.decode(&empty, &mut out), Err(JpegError::Corrupt));
         colour[sof + 9] = 3;
         assert_eq!(
             decoder.decode(&colour, &mut out),

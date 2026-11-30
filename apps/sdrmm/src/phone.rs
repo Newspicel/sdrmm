@@ -9,10 +9,13 @@ const RESET: &str = "\x1b[0m";
 
 #[derive(clap::Args, Debug)]
 pub(crate) struct PhoneArgs {
+    /// SQLite database
     #[arg(long)]
     pub(crate) db: Option<PathBuf>,
+    /// Label for the paired phone
     #[arg(long)]
     pub(crate) name: Option<String>,
+    /// Print without colors
     #[arg(long)]
     pub(crate) plain: bool,
 }

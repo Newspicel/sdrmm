@@ -10,7 +10,6 @@ import {
 } from "../lib/api";
 import { useKindLabel } from "../lib/eventKinds";
 import { useSinkFeed } from "../lib/sinks";
-import { toastError } from "../lib/toasts";
 import type { LogGroupKey } from "../lib/types";
 import { Input } from "./BaseControls";
 import { ConfirmButton } from "./ConfirmButton";
@@ -22,6 +21,7 @@ import {
   COLUMN_STEP,
   type ColumnWidths,
   callsignTitle,
+  clearedCount,
   collectLive,
   DEFAULT_LOG_FILTER,
   droppedNotice,
@@ -34,7 +34,8 @@ import {
   logDownloads,
   readColumnWidths,
   resizeColumn,
-  rowSignature,
+  rowIds,
+  stripedAt,
   toQuery,
   totalColumnWidth,
   type WireScope,
@@ -47,13 +48,19 @@ import { FaceStats, Stat } from "./face/Stats";
 import { formatMhz } from "./format";
 import { RowDetail } from "./LogRowDetail";
 import { groupOf, groupRows, VIEW_CHOICES, viewOf } from "./logGroups";
-import { useRowAnchor } from "./rowAnchor";
+import { WindowedTable } from "./WindowedTable";
 
 const SEARCH_DEBOUNCE_MS = 250;
 
 function newestMs(records: readonly { at: string }[]): number {
   const at = Date.parse(records[0]?.at ?? "");
   return Number.isNaN(at) ? 0 : at;
+}
+
+/** Saves the widths as the state holds them, not as the last render read them. */
+function persistWidths(widths: ColumnWidths): ColumnWidths {
+  writeColumnWidths(widths);
+  return widths;
 }
 
 const LIMIT_CHOICES = LIMIT_OPTIONS.map((n) => ({ value: n, label: String(n) }));
@@ -77,7 +84,7 @@ export function DecoderLogPanel({
   const [search, setSearch] = useState(DEFAULT_LOG_FILTER.q);
   const [cleared, setCleared] = useState<number | null>(null);
   const [widths, setWidths] = useState<ColumnWidths>(readColumnWidths);
-  const commit = (): void => writeColumnWidths(widths);
+  const commit = (): void => setWidths(persistWidths);
   const scroller = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -111,11 +118,9 @@ export function DecoderLogPanel({
   const clearMut = useMutation({
     mutationFn: () => clearDecoderLog(query),
     onSuccess: (deleted) => {
-      const live = rows.filter((row) => row.live).length;
       setClearedAt(newestMs(feed.records));
-      setCleared(deleted + live);
+      setCleared(clearedCount(deleted, rows, group === null));
     },
-    onError: toastError,
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: DECODER_LOG_KEY });
     },
@@ -245,12 +250,49 @@ function LogTable({
   commit: () => void;
 }) {
   const [opened, setOpened] = useState<string | null>(null);
-  const anchor = useRowAnchor(scroller, opened);
+  const kindLabel = useKindLabel();
+  const ids = rowIds(rows);
+  const toggle = (id: string): void => setOpened((current) => (current === id ? null : id));
   return (
-    <table
+    <WindowedTable
+      scroller={scroller}
+      keys={ids}
+      pinned={opened}
+      columns={LOG_COLUMNS.length}
       className="table-fixed border-collapse text-xs"
       style={{ width: totalColumnWidth(widths), minWidth: "100%" }}
-    >
+      head={<LogHead widths={widths} setWidths={setWidths} commit={commit} />}
+      renderRow={(index) => {
+        const row = rows[index];
+        const id = ids[index] ?? "";
+        return (
+          row !== undefined && (
+            <LogRows
+              id={id}
+              row={row}
+              kind={kindLabel(row.kind)}
+              striped={stripedAt(index, rows.length)}
+              open={opened === id}
+              onToggle={toggle}
+            />
+          )
+        );
+      }}
+    />
+  );
+}
+
+function LogHead({
+  widths,
+  setWidths,
+  commit,
+}: {
+  widths: ColumnWidths;
+  setWidths: (update: (widths: ColumnWidths) => ColumnWidths) => void;
+  commit: () => void;
+}) {
+  return (
+    <>
       <colgroup>
         {LOG_COLUMNS.map((column) => (
           <col
@@ -282,23 +324,7 @@ function LogTable({
           })}
         </tr>
       </thead>
-      <tbody>
-        {rows.map((row, index) => {
-          const id = rowSignature(row);
-          const open = opened === id;
-          return (
-            <LogRows
-              key={row.key}
-              row={row}
-              striped={index % 2 === 1}
-              open={open}
-              anchor={open ? anchor : undefined}
-              onToggle={() => setOpened(open ? null : id)}
-            />
-          );
-        })}
-      </tbody>
-    </table>
+    </>
   );
 }
 
@@ -366,38 +392,38 @@ function ColumnHandle({
 }
 
 function LogRows({
+  id,
   row,
+  kind,
   striped,
   open,
-  anchor,
   onToggle,
 }: {
+  id: string;
   row: LogRow;
+  kind: string;
   striped: boolean;
   open: boolean;
-  anchor?: RefObject<HTMLTableRowElement | null>;
-  onToggle: () => void;
+  onToggle: (id: string) => void;
 }) {
-  const kindLabel = useKindLabel();
   return (
     <>
       <tr
-        ref={anchor}
         className={tableRow(striped)}
         aria-expanded={open}
         tabIndex={0}
-        onClick={onToggle}
+        onClick={() => onToggle(id)}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            onToggle();
+            onToggle(id);
           }
         }}
       >
         <td className={`${TABLE_CELL} truncate tabular-nums text-ink-dim`} title={row.at}>
           {formatClock(row.at)}
         </td>
-        <td className={`${TABLE_TEXT} truncate text-ink-dim`}>{kindLabel(row.kind)}</td>
+        <td className={`${TABLE_TEXT} truncate text-ink-dim`}>{kind}</td>
         <td className={`${TABLE_CELL} truncate text-right tabular-nums text-ink`}>
           {formatMhz(row.freqHz)}
         </td>

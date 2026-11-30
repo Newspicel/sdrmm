@@ -39,6 +39,30 @@ fn an_encoder_records_its_baseband_with_no_transmitter() {
 }
 
 #[test]
+fn a_take_the_encoder_cannot_attach_leaves_no_files() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let engine = running(&dir);
+    let (gone, _) = mpsc::channel();
+    engine
+        .encoders()
+        .running_mut("enc")
+        .expect("running")
+        .commands = gone;
+    assert!(matches!(
+        engine.start_encoder_baseband_recording("enc"),
+        Err(EngineError::EncoderNotRunning(_))
+    ));
+    std::thread::sleep(Duration::from_millis(100));
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .expect("recordings dir")
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name())
+        .filter(|name| name.to_string_lossy().contains("bb_enc"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
 fn an_encoder_streams_its_baseband_to_the_network() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let engine = running(&dir);

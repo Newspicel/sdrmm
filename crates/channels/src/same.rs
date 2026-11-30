@@ -69,13 +69,6 @@ impl Demod {
         }
     }
 
-    fn reset(&mut self) {
-        self.audio.reset();
-        self.mark.reset();
-        self.space.reset();
-        self.sync.reset();
-    }
-
     /// One soft decision per bit, the tones' contrast: positive for mark, within ±1.
     fn symbols(&mut self, iq: &[Complex<f32>], out: &mut Vec<f32>) {
         self.fm.process(iq, &mut self.discriminated);
@@ -148,14 +141,12 @@ impl NativeChannel for SameChannel {
 }
 
 impl Channel for SameChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         check_params(&params(&settings)?)
-    }
-
-    fn retuned(&mut self) {
-        self.demod.reset();
-        self.framer = Framer::default();
-        self.bursts = Bursts::default();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -169,13 +160,10 @@ impl Channel for SameChannel {
             }
         }
         self.bursts.expire(self.clock);
+        out.book(&mut self.bursts.lost);
         for message in self.bursts.take() {
             out.events.push(DecoderEvent::of(&message));
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.bursts.rejected()
     }
 }
 

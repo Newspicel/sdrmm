@@ -4,7 +4,6 @@ import { Inspect, InspectSection } from "../canvas/inspector";
 import { FaceBody, FaceEmpty, FaceFooter } from "../canvas/nodes/NodeShell";
 import { nodeAction, STATE_KEY } from "../lib/api";
 import { useScannerStore } from "../lib/scanner";
-import { pushToast } from "../lib/toasts";
 import type {
   BandPlan,
   ChannelInfo,
@@ -70,30 +69,26 @@ export function ScannerPanel({
   const queryClient = useQueryClient();
   const { plan } = useBandPlan();
   const pushed = useScannerStore((s) => s.byNode[node]);
-  const clearLive = useScannerStore((s) => s.clear);
+  const forgetLive = useScannerStore((s) => s.forget);
   const status = liveStatus(active, node, pushed);
   const invalidate = (): void => void queryClient.invalidateQueries({ queryKey: STATE_KEY });
   const scan = (action: ScanAction) => () => nodeAction(node, { action: "scan", with: action });
 
   const startMut = useMutation({
     mutationFn: scan("start"),
-    onError: (e) => pushToast(e.message),
     onSettled: invalidate,
   });
   const stopMut = useMutation({
     mutationFn: scan("stop"),
-    onSuccess: () => clearLive(node),
-    onError: (e) => pushToast(e.message),
+    onSuccess: () => forgetLive([node]),
     onSettled: invalidate,
   });
   const skipMut = useMutation({
     mutationFn: scan("skip"),
-    onError: (e) => pushToast(e.message),
     onSettled: invalidate,
   });
   const jumpMut = useMutation({
     mutationFn: (hz: number) => scan({ jump: { hz } })(),
-    onError: (e) => pushToast(e.message),
     onSettled: invalidate,
   });
 
@@ -104,36 +99,20 @@ export function ScannerPanel({
   return (
     <>
       <FaceBody>
-        {status !== null ? (
-          <>
-            <ScanReadouts
-              status={status}
-              active={active}
-              plan={plan}
-              onJump={decoder && !busy && status.state !== "done" ? jumpMut.mutate : null}
-            />
-            {need !== null ? (
-              <FaceEmpty hint={need} />
-            ) : (
-              !unwired && status.error != null && <FaceFault message={status.error} />
-            )}
-          </>
+        <ScanReadouts
+          status={status}
+          settings={settings}
+          active={active}
+          channel={channel}
+          plan={plan}
+          onJump={
+            status !== null && decoder && !busy && status.state !== "done" ? jumpMut.mutate : null
+          }
+        />
+        {need !== null ? (
+          <FaceEmpty hint={need} />
         ) : (
-          <>
-            <Readouts ruled={false}>
-              {channel !== null && (
-                <Readout label="Feeds">
-                  {channel.settings.params.type} at {formatMhz(channel.settings.frequency_hz)}
-                </Readout>
-              )}
-              <Readout label="Sweep">{sweepKind(active, null)}</Readout>
-            </Readouts>
-            {need !== null ? (
-              <FaceEmpty hint={need} />
-            ) : (
-              problem !== null && <FaceFault message={problem} />
-            )}
-          </>
+          <ScanFault status={status} unwired={unwired} problem={problem} />
         )}
       </FaceBody>
 
@@ -149,17 +128,7 @@ export function ScannerPanel({
       )}
 
       <FaceFooter>
-        {status !== null ? (
-          <ScanStats status={status} />
-        ) : (
-          problem === null && (
-            <FaceStats>
-              <Stat label="Targets" title="Frequencies per sweep">
-                {targetCount(settings)}
-              </Stat>
-            </FaceStats>
-          )
-        )}
+        <ScanStats status={status} settings={settings} problem={problem} />
         {status !== null && decoder ? (
           <>
             <Button
@@ -200,41 +169,73 @@ function nextRange(settings: ScanSettings): ScanRange {
   return last ?? { start_hz: 145_600_000, stop_hz: 145_800_000, step_hz: 12_500 };
 }
 
-function ScanReadouts({
+function ScanFault({
   status,
+  unwired,
+  problem,
+}: {
+  status: ScannerStatus | null;
+  unwired: boolean;
+  problem: string | null;
+}) {
+  if (status === null) {
+    return problem === null ? null : <FaceFault message={problem} />;
+  }
+  return unwired || status.error == null ? null : <FaceFault message={status.error} />;
+}
+
+/** The scan readouts, the same rows idle and scanning so the face keeps its shape. */
+export function ScanReadouts({
+  status,
+  settings,
   active,
+  channel,
   plan,
   onJump,
 }: {
-  status: ScannerStatus;
+  status: ScannerStatus | null;
+  settings: ScanSettings;
   active: DeviceSet | null;
+  channel: ChannelInfo | null;
   plan: BandPlan | null;
   onJump: ((hz: number) => void) | null;
 }) {
-  const name = channelName(plan, status.current_hz);
-  const mode = SCAN_MODES.find((entry) => entry.value === (status.settings.mode ?? "targets"));
+  const mode = SCAN_MODES.find(
+    (entry) => entry.value === ((status?.settings ?? settings).mode ?? "targets"),
+  );
   return (
     <Readouts ruled={false}>
+      <Readout label="Feeds">
+        {channel === null
+          ? null
+          : `${channel.settings.params.type} at ${formatMhz(channel.settings.frequency_hz)}`}
+      </Readout>
       <Readout label="State">
-        <span className={status.state === "scanning" ? "" : "text-accent"}>
-          {stateLabel(status)}
-        </span>
+        {status === null ? null : (
+          <span className={status.state === "scanning" ? "" : "text-accent"}>
+            {stateLabel(status)}
+          </span>
+        )}
       </Readout>
-      <Readout label="Frequency">
-        {formatMhz(status.current_hz)}
-        {name !== null && ` ${name}`}
+      <Readout label="Frequency">{status === null ? null : heldAt(status, plan)}</Readout>
+      <Readout label="Over noise">
+        {status === null ? null : formatDb(status.current_snr_db)}
       </Readout>
-      <Readout label="Over noise">{formatDb(status.current_snr_db)}</Readout>
       <Readout label="Heard" title="Last busy frequencies, newest first. Click one to hold it.">
-        <HeardList status={status} onJump={onJump} />
+        {status === null ? null : <HeardList status={status} onJump={onJump} />}
       </Readout>
       <Readout label="Find">{mode?.label ?? "-"}</Readout>
       <Readout label="Sweep">{sweepKind(active, status)}</Readout>
       <Readout label="Span">
-        {formatMhz(status.first_hz)} to {formatMhz(status.last_hz)}
+        {status === null ? null : `${formatMhz(status.first_hz)} to ${formatMhz(status.last_hz)}`}
       </Readout>
     </Readouts>
   );
+}
+
+function heldAt(status: ScannerStatus, plan: BandPlan | null): string {
+  const name = channelName(plan, status.current_hz);
+  return name === null ? formatMhz(status.current_hz) : `${formatMhz(status.current_hz)} ${name}`;
 }
 
 function HeardList({
@@ -266,27 +267,35 @@ function HeardList({
   );
 }
 
-function ScanStats({ status }: { status: ScannerStatus }) {
-  const locked = status.settings.lockouts?.length ?? 0;
+/** The scan counters, at zero before the first scan so the footer keeps its shape. */
+export function ScanStats({
+  status,
+  settings,
+  problem,
+}: {
+  status: ScannerStatus | null;
+  settings: ScanSettings;
+  problem: string | null;
+}) {
+  const planned = problem === null ? targetCount(settings) : "-";
+  const locked = (status?.settings ?? settings).lockouts?.length ?? 0;
   return (
     <FaceStats>
       <Stat label="Targets" title="Frequencies per sweep">
-        {status.targets}
+        {status?.targets ?? planned}
       </Stat>
       <Stat label="Sweeps" title="Sweeps finished">
-        {status.sweeps}
+        {status?.sweeps ?? 0}
       </Stat>
       <Stat label="Hits" title="Signals held">
-        {status.hits}
+        {status?.hits ?? 0}
       </Stat>
       <Stat label="Round" title="Time to check every target once">
-        {formatRound(status.round_ms)}
+        {formatRound(status?.round_ms)}
       </Stat>
-      {locked > 0 && (
-        <Stat label="Locked" title="Frequencies locked out">
-          {locked}
-        </Stat>
-      )}
+      <Stat label="Locked" title="Frequencies locked out">
+        {locked}
+      </Stat>
     </FaceStats>
   );
 }

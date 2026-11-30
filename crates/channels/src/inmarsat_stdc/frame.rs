@@ -109,6 +109,8 @@ pub struct FrameStats {
 pub struct FrameDecoder {
     viterbi: SoftViterbi,
     deleaved: Vec<f32>,
+    bits: Vec<u8>,
+    recoded: Vec<u8>,
 }
 
 impl FrameDecoder {
@@ -116,6 +118,8 @@ impl FrameDecoder {
         Self {
             viterbi: SoftViterbi::new(7, POLY_FIRST, POLY_SECOND),
             deleaved: vec![0.0; CODED_SYMBOLS],
+            bits: Vec::with_capacity(CODED_SYMBOLS / 2),
+            recoded: Vec::with_capacity(CODED_SYMBOLS),
         }
     }
 
@@ -127,16 +131,16 @@ impl FrameDecoder {
                 self.deleaved[col * ROWS + row] = soft[source + col + 2] * sign;
             }
         }
-        let bits = self.viterbi.decode(&self.deleaved);
+        self.viterbi.decode_into(&self.deleaved, &mut self.bits);
+        self.viterbi.encode_into(&self.bits, &mut self.recoded);
         let fec_corrected = self
-            .viterbi
-            .encode(&bits)
+            .recoded
             .iter()
             .zip(&self.deleaved)
             .map(|(&coded, &received)| u32::from(hard(received) != coded))
             .sum();
         let mut frame = [0u8; FRAME_BYTES];
-        for (byte, chunk) in frame.iter_mut().zip(bits.as_chunks::<8>().0) {
+        for (byte, chunk) in frame.iter_mut().zip(self.bits.as_chunks::<8>().0) {
             *byte = chunk
                 .iter()
                 .enumerate()
@@ -241,6 +245,21 @@ mod tests {
         let (frame, stats) = FrameDecoder::new().decode(&soft, false);
         assert_eq!(&frame[..639], &data[..]);
         assert!(stats.fec_corrected > 0 && stats.fec_corrected <= flipped + 4);
+    }
+
+    #[test]
+    fn a_second_frame_reuses_the_decoder_buffers() {
+        let mut decoder = FrameDecoder::new();
+        let first = payload(0x21);
+        let soft = antipodal(&encode_frame(&first), false);
+        assert_eq!(&decoder.decode(&soft, false).0[..639], &first[..]);
+        let buffers = (decoder.bits.as_ptr(), decoder.recoded.as_ptr());
+        let second = payload(0x42);
+        let soft = antipodal(&encode_frame(&second), false);
+        let (frame, stats) = decoder.decode(&soft, false);
+        assert_eq!(&frame[..639], &second[..]);
+        assert_eq!(stats.fec_corrected, 0);
+        assert_eq!((decoder.bits.as_ptr(), decoder.recoded.as_ptr()), buffers);
     }
 
     #[test]

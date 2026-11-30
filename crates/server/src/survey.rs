@@ -1,21 +1,23 @@
 use std::{
     collections::HashMap,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
-use sdrmm_engine::SpectrumSnapshot;
+use sdrmm_engine::{EngineError, SpectrumSnapshot};
 pub(crate) use sdrmm_wire::IQ_PORT;
 use sdrmm_wire::{
-    NodeBody, POSITION_PORT, PositionFix, ServerEvent, SignalMapNode, SurveyAction, SurveyCell,
-    SurveyGrid, SurveyStop, SurveyUpdate, survey::SURVEY_LEVEL_INTERVAL_MS,
+    NodeBody, POSITION_PORT, PositionFix, ProblemSource, ServerEvent, SignalMapNode, SurveyAction,
+    SurveyCell, SurveyGrid, SurveyStop, SurveyUpdate, survey::SURVEY_LEVEL_INTERVAL_MS,
 };
-use tokio::{sync::broadcast::error::RecvError, task::JoinHandle};
+use tokio::sync::broadcast::{self, error::RecvError};
 
 use crate::{
     AppState,
-    resolved::{self, Resolved},
+    problems::Refusals,
+    resolved::{Follower, Part, Resolved},
     rest::AppError,
+    supervise::Owned,
 };
 
 pub(crate) mod measure;
@@ -56,7 +58,7 @@ struct SurveySession {
     dropped: u64,
     last_fix: Option<String>,
     level_at: Option<Instant>,
-    task: Option<JoinHandle<()>>,
+    task: Option<Owned<()>>,
     generation: u64,
 }
 
@@ -96,27 +98,21 @@ impl SurveySession {
     }
 
     fn stop(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
+        self.task = None;
         self.generation = self.generation.wrapping_add(1);
     }
 
-    fn listen(&mut self, state: &AppState, node: &str) {
+    fn listen(&mut self, state: &AppState, node: &str) -> Result<(), EngineError> {
         self.stop();
         let Some(radio) = self.wiring.radio else {
-            return;
+            return Ok(());
         };
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            tracing::warn!(node, "no runtime: the survey cannot listen to its radio");
-            return;
-        };
-        self.task = Some(runtime.spawn(watch(
-            state.clone(),
-            node.to_owned(),
-            radio,
-            self.generation,
-        )));
+        let spectrum = state
+            .engine
+            .subscribe_spectrum(radio.device_set, radio.stream)?;
+        let listen = watch(state.clone(), node.to_owned(), spectrum, self.generation);
+        self.task = Some(state.supervisor.task_once("survey", listen));
+        Ok(())
     }
 
     fn step(
@@ -230,10 +226,10 @@ impl SurveyHub {
                     if session.wiring.position_node.is_none() {
                         return Err(SurveyRefusal::NoPosition.into());
                     }
-                    session.recording = true;
                     if !session.listening() {
-                        session.listen(state, node);
+                        session.listen(state, node)?;
                     }
+                    session.recording = true;
                 }
                 SurveyAction::Stop => session.recording = false,
                 SurveyAction::Clear => {
@@ -252,7 +248,7 @@ impl SurveyHub {
         Ok(grid)
     }
 
-    fn apply(&self, state: &AppState, wanted: HashMap<String, Wiring>) {
+    fn apply(&self, state: &AppState, wanted: HashMap<String, Wiring>, refusals: &mut Refusals) {
         let mut changed = Vec::new();
         {
             let mut sessions = self.lock();
@@ -265,7 +261,7 @@ impl SurveyHub {
             });
             for (node, wiring) in wanted {
                 let session = sessions.entry(node.clone()).or_default();
-                let reason = if !wiring.iq_wired || wiring.position_node.is_none() {
+                let mut reason = if !wiring.iq_wired || wiring.position_node.is_none() {
                     Some(SurveyStop::Unwired)
                 } else if wiring.radio.is_none() {
                     Some(SurveyStop::RadioGone)
@@ -275,6 +271,13 @@ impl SurveyHub {
                 let retuned = session.wiring.radio != wiring.radio;
                 let wanted = wiring.settings.recording;
                 session.wiring = wiring;
+                if (retuned || !session.listening())
+                    && refusals
+                        .outcome([&node], session.listen(state, &node))
+                        .is_none()
+                {
+                    reason = reason.or(Some(SurveyStop::RadioGone));
+                }
                 if let Some(reason) = reason
                     && session.recording
                 {
@@ -284,9 +287,6 @@ impl SurveyHub {
                 if reason.is_none() && wanted && !session.recording {
                     session.recording = true;
                     changed.push((node.clone(), session.update(None, None, None, None)));
-                }
-                if retuned || !session.listening() {
-                    session.listen(state, &node);
                 }
             }
         }
@@ -328,25 +328,12 @@ fn emit(state: &AppState, node: &str, update: SurveyUpdate) {
     });
 }
 
-async fn watch(state: AppState, node: String, radio: Radio, generation: u64) {
-    let engine = state.engine.clone();
-    let subscribed = tokio::task::spawn_blocking(move || {
-        engine.subscribe_spectrum(radio.device_set, radio.stream)
-    })
-    .await;
-    let mut spectrum = match subscribed {
-        Ok(Ok(spectrum)) => spectrum,
-        Ok(Err(error)) => {
-            tracing::warn!(%error, node, "the survey cannot hear its radio");
-            gone(&state, &node, generation);
-            return;
-        }
-        Err(error) => {
-            tracing::error!(%error, node, "the survey listener failed to start");
-            gone(&state, &node, generation);
-            return;
-        }
-    };
+async fn watch(
+    state: AppState,
+    node: String,
+    mut spectrum: broadcast::Receiver<SpectrumSnapshot>,
+    generation: u64,
+) {
     loop {
         match spectrum.recv().await {
             Ok(snapshot) => {
@@ -430,10 +417,16 @@ fn wirings(resolved: &Resolved) -> HashMap<String, Wiring> {
         .collect()
 }
 
-pub(crate) fn follow(state: &AppState) {
-    resolved::follow(state, "surveys", |state| {
-        state
-            .survey
-            .apply(state, wirings(&state.resolved.current()));
-    });
-}
+/// Keeps a listener on every survey's radio, and says on the node why one cannot hear it.
+pub(crate) const FOLLOWER: Follower = Follower::new(
+    Part {
+        name: "surveys",
+        source: ProblemSource::Survey,
+    },
+    |_| {
+        Some(Arc::new(|state: &AppState, refusals: &mut Refusals| {
+            let wanted = wirings(&state.resolved.current());
+            state.survey.apply(state, wanted, refusals);
+        }))
+    },
+);

@@ -1,9 +1,7 @@
 use std::ffi::c_int;
 
 use sdrmm_device::DeviceError;
-use sdrmm_wire::{
-    Capabilities, DeviceSettings, ExtraSetting, GainKind, GainStage, GainValue, any_range_holds,
-};
+use sdrmm_wire::{Capabilities, DeviceSettings, GainKind, GainStage, GainValue, any_range_holds};
 
 use crate::{
     api::{Cr8Api, DevHandle},
@@ -85,27 +83,30 @@ fn clock_step(
     settings: &DeviceSettings,
     capabilities: &Capabilities,
 ) -> Result<Vec<Step>, DeviceError> {
-    let Some(value) = settings
-        .extra
-        .iter()
-        .find(|extra| extra.name == caps::CLOCK_SETTING)
-    else {
-        return Ok(Vec::new());
-    };
-    let known = capabilities.extra.iter().any(
-        |setting| matches!(setting, ExtraSetting::Enum { name, .. } if name == caps::CLOCK_SETTING),
-    );
-    if !known {
-        return Ok(Vec::new());
+    let mut steps = Vec::new();
+    for extra in &settings.extra {
+        let declared = capabilities
+            .extra
+            .iter()
+            .any(|setting| setting.name() == extra.name);
+        if !declared || extra.name != caps::CLOCK_SETTING {
+            return Err(DeviceError::Unsupported(format!(
+                "the CR-8 has no {} setting",
+                extra.name
+            )));
+        }
+        steps.push(match extra.value.as_str() {
+            Some(caps::CLOCK_INTERNAL) => Step::Clock(ffi::CLOCK_INTERNAL),
+            Some(caps::CLOCK_EXTERNAL) => Step::Clock(ffi::CLOCK_EXTERNAL),
+            other => {
+                return Err(DeviceError::Unsupported(format!(
+                    "clock source {}",
+                    other.unwrap_or("(not a name)")
+                )));
+            }
+        });
     }
-    match value.value.as_str() {
-        Some(caps::CLOCK_INTERNAL) => Ok(vec![Step::Clock(ffi::CLOCK_INTERNAL)]),
-        Some(caps::CLOCK_EXTERNAL) => Ok(vec![Step::Clock(ffi::CLOCK_EXTERNAL)]),
-        other => Err(DeviceError::Unsupported(format!(
-            "clock source {}",
-            other.unwrap_or("(not a name)")
-        ))),
-    }
+    Ok(steps)
 }
 
 fn refuse_what_the_radio_lacks(settings: &DeviceSettings) -> Result<(), DeviceError> {
@@ -115,6 +116,16 @@ fn refuse_what_the_radio_lacks(settings: &DeviceSettings) -> Result<(), DeviceEr
         Some("automatic gain")
     } else if settings.bias_tee.is_some() {
         Some("a bias tee")
+    } else if settings.ppm.is_some() {
+        Some("ppm correction")
+    } else if settings.antenna.is_some() {
+        Some("antenna choice")
+    } else if settings
+        .streams
+        .iter()
+        .any(|stream| stream.tuning.is_some())
+    {
+        Some("tuning per channel")
     } else {
         None
     };
@@ -166,4 +177,30 @@ pub fn plan(
         steps.extend(gain_steps(channels, &stream.gains, &capabilities.gains)?);
     }
     Ok(steps)
+}
+
+/// What the radio holds once a plan has run: each gain as its stage took it, not as it was
+/// asked for, so the settings never report a value the radio was not given.
+#[must_use]
+pub fn next(
+    current: &DeviceSettings,
+    delta: &DeviceSettings,
+    capabilities: &Capabilities,
+) -> DeviceSettings {
+    let mut next = current.clone();
+    next.merge_from(delta);
+    next.sample_rate = Some(ffi::SAMPLE_RATE_HZ);
+    snap_all(&mut next.gains, &capabilities.gains);
+    for stream in &mut next.streams {
+        snap_all(&mut stream.gains, &capabilities.gains);
+    }
+    next
+}
+
+fn snap_all(gains: &mut [GainValue], stages: &[GainStage]) {
+    for gain in gains {
+        if let Some(stage) = stages.iter().find(|stage| stage.name == gain.stage) {
+            gain.value_db = f64::from(snapped(stage, gain.value_db));
+        }
+    }
 }

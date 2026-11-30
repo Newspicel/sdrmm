@@ -19,19 +19,18 @@ pub struct OutputWire {
     pub(crate) events: Vec<u8>,
     pub(crate) status: Vec<u8>,
     pub(crate) pictures: Vec<u8>,
-    /// Blocks whose results could not be serialized, counted up over the channel's life.
-    lost: u32,
 }
 
 impl OutputWire {
-    /// Serializes `out` and returns the header pointing at it and at its buffers. `rejected` and
-    /// `skipped` are the channel's own counts.
-    pub fn encode(&mut self, out: &ChannelOutputs, rejected: u32, skipped: u32) -> OutputHeader {
+    /// Serializes `out` and returns the header pointing at it and at its buffers, with what the
+    /// block lost; a block whose results cannot be serialized adds itself as skipped.
+    pub fn encode(&mut self, out: &ChannelOutputs) -> OutputHeader {
+        let mut lost = out.losses();
         if self.write(out).is_err() {
             self.events.clear();
             self.status.clear();
             self.pictures.clear();
-            self.lost = self.lost.saturating_add(1);
+            lost.skip(1);
         }
         let symbols = &out.symbols;
         OutputHeader {
@@ -42,8 +41,8 @@ impl OutputWire {
             events_len: len_u32(self.events.len()),
             status_ptr: address(&self.status),
             status_len: len_u32(self.status.len()),
-            rejected,
-            skipped: skipped.saturating_add(self.lost),
+            rejected: lost.rejected(),
+            skipped: lost.skipped(),
             pictures_ptr: address(&self.pictures),
             pictures_len: len_u32(self.pictures.len()),
             symbols_ptr: address(&symbols.symbols),
@@ -70,10 +69,10 @@ impl OutputWire {
             serde_json::to_writer(&mut self.status, status).map_err(|error| error.to_string())?;
         }
         self.pictures.clear();
-        for frame in &out.video {
+        for frame in out.video() {
             picture(frame, None).write(&mut self.pictures)?;
         }
-        for image in &out.images {
+        for image in out.images() {
             let meta = PictureImage {
                 source: image.source.to_string(),
                 mode: image.mode.clone(),
@@ -108,21 +107,19 @@ mod tests {
 
     #[test]
     fn every_output_lands_in_its_buffer() {
-        let mut out = ChannelOutputs {
-            audio_pcm: vec![0.5; 4],
-            audio_rate: 8_000,
-            ..ChannelOutputs::default()
-        };
+        let mut out = ChannelOutputs::default();
+        out.audio_pcm = vec![0.5; 4];
+        out.audio_rate = 8_000;
         out.events
             .push(DecoderEvent::tagged(EventKind::named("probe"), &1));
         out.status = Some(ChannelStatus::default());
-        out.video.push(VideoPicture {
+        out.frame(VideoPicture {
             width: 2,
             height: 1,
             luma: vec![1, 2],
             rgb: Vec::new(),
         });
-        out.images.push(DecodedImage {
+        out.publish(DecodedImage {
             source: "probe".into(),
             mode: "Test".to_owned(),
             complete: true,
@@ -143,7 +140,9 @@ mod tests {
             3.0,
         );
         let mut wire = OutputWire::default();
-        let header = wire.encode(&out, 2, 5);
+        out.reject(2);
+        out.skip(5);
+        let header = wire.encode(&out);
         assert_eq!((header.audio_len, header.audio_rate), (4, 8_000));
         assert_eq!((header.rejected, header.skipped), (2, 5));
         let events: Vec<DecoderEvent> = serde_json::from_slice(&wire.events).expect("events");
@@ -169,7 +168,7 @@ mod tests {
         out.symbols.set_wanted(true);
         out.symbols
             .carriers(table.points(), &table, 1_536_000.0, 0.0);
-        let header = OutputWire::default().encode(&out, 0, 0);
+        let header = OutputWire::default().encode(&out);
         assert_eq!(header.plane, 3);
         assert_eq!(plane_of(header.plane), Ok(Some(SymbolPlane::Carriers)));
     }
@@ -177,7 +176,7 @@ mod tests {
     #[test]
     fn a_quiet_block_leaves_every_buffer_empty() {
         let mut wire = OutputWire::default();
-        let header = wire.encode(&ChannelOutputs::default(), 0, 0);
+        let header = wire.encode(&ChannelOutputs::default());
         assert_eq!(
             header.events_len + header.status_len + header.pictures_len,
             0

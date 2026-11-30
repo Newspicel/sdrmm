@@ -101,13 +101,12 @@ impl NativeChannel for Mpt1327Channel {
 }
 
 impl Channel for Mpt1327Channel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         check_params(&params(&settings)?)
-    }
-
-    fn retuned(&mut self) {
-        self.ffsk.reset();
-        self.framer.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -119,13 +118,10 @@ impl Channel for Mpt1327Channel {
             self.framer.push(bit, &mut self.frames);
         }
         self.bits = bits;
+        out.book(&mut self.framer.lost);
         for frame in self.frames.drain(..) {
             out.events.push(DecoderEvent::of(&frame));
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.framer.rejected()
     }
 }
 

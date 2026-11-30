@@ -25,6 +25,11 @@ void main() {
   gl_Position = vec4(aPos, 0.0, 1.0);
 }`;
 
+/**
+ * Newest row at the top; older rows scroll downward, one history row per layout pixel, the rule
+ * `rowsForHeight` computes and explains. The caller clamps `uRows` to the ring size, so the
+ * bottom edge never wraps back onto the newest row.
+ */
 const FRAG = `#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -73,10 +78,6 @@ float footprint(float tx, int row, vec4 level) {
 }
 
 void main() {
-  // Newest row at the top; older rows scroll downward, one history row per *layout* pixel: the
-  // rule rowsForHeight computes, and where the reason it is not device pixels is written. uRows
-  // is clamped to the ring size by the caller, so the bottom edge can never wrap back onto the
-  // newest row.
   float rowsBack = (1.0 - vUv.y) * (uRows - 1.0);
   float row = mod(uWrite - 1.0 - rowsBack, uHeight);
   float ty = (row + 0.5) / uHeight;

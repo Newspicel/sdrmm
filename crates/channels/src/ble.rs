@@ -13,18 +13,16 @@ mod repeats;
 use std::sync::LazyLock;
 
 use num_complex::Complex;
+use sdrmm_dsp::Fnv1a;
 use sdrmm_modem::ble::{
     self as phy, Front, Packet, Sink,
     pdu::{self, Adi, AdvPdu},
 };
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, DecoderEvent, DecoderFamily, EventKind};
 
-use self::{
-    ad::Fields,
-    repeats::{Fnv, Repeats},
-};
+use self::{ad::Fields, repeats::Repeats};
 use sdrmm_decoder::{
-    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, SymbolTap, check_rate,
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, SymbolTap, Tally, check_rate,
 };
 use sdrmm_modem::cpm::Mapping;
 
@@ -81,7 +79,7 @@ pub struct BleChannel {
     frequency_hz: f64,
     front: Front,
     repeats: Repeats,
-    unreadable: u32,
+    lost: Tally,
     mapping: Mapping,
 }
 
@@ -97,14 +95,18 @@ impl NativeChannel for BleChannel {
             frequency_hz: settings.frequency_hz,
             front: front(params.link, settings.frequency_hz)?,
             repeats: Repeats::new((phy::RATE_HZ * REPEAT_HOLD_S) as u64),
-            unreadable: 0,
+            lost: Tally::default(),
             mapping: Mapping::natural(2),
         })
     }
 }
 
 impl Channel for BleChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         if params.link.input_rate_hz() != self.link.input_rate_hz() {
             return Err(ChannelError::InvalidSettings(
@@ -114,38 +116,31 @@ impl Channel for BleChannel {
         if params.link != self.link || settings.frequency_hz != self.frequency_hz {
             self.front = front(params.link, settings.frequency_hz)?;
             self.repeats.reset();
-            self.unreadable = 0;
             self.link = params.link;
             self.frequency_hz = settings.frequency_hz;
         }
         Ok(())
     }
 
-    fn retuned(&mut self) {
-        self.front.reset();
-        self.repeats.reset();
-    }
-
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
+        let failed = self.front.rejected();
         let mut events = EventSink {
             repeats: &mut self.repeats,
             events: &mut out.events,
-            unreadable: &mut self.unreadable,
+            lost: &mut self.lost,
             tap: &mut out.symbols,
             mapping: &self.mapping,
         };
         self.front.process(iq, &mut events);
-    }
-
-    fn rejected(&self) -> u32 {
-        self.front.rejected().saturating_add(self.unreadable)
+        out.book(&mut self.lost);
+        out.reject_growth(failed, self.front.rejected());
     }
 }
 
 struct EventSink<'a> {
     repeats: &'a mut Repeats,
     events: &'a mut Vec<DecoderEvent>,
-    unreadable: &'a mut u32,
+    lost: &'a mut Tally,
     tap: &'a mut SymbolTap,
     mapping: &'a Mapping,
 }
@@ -154,14 +149,14 @@ impl Sink for EventSink<'_> {
     fn packet(&mut self, packet: Packet<'_>) {
         let channel = packet.rf.map(phy::channel_index);
         let Some(pdu) = pdu::parse(packet.pdu, channel) else {
-            *self.unreadable = self.unreadable.saturating_add(1);
+            self.lost.reject(1);
             return;
         };
         let Some(repeats) = self.repeats.admit(key(&pdu), content(&pdu), packet.sample) else {
             return;
         };
         let fields = Fields::read(pdu.data);
-        *self.unreadable = self.unreadable.saturating_add(fields.truncated);
+        self.lost.reject(fields.truncated);
         self.events
             .push(DecoderEvent::of(&advert(&pdu, &packet, repeats, fields)));
     }
@@ -178,7 +173,7 @@ fn adi(pdu: &AdvPdu<'_>) -> Option<Adi> {
 
 fn key(pdu: &AdvPdu<'_>) -> u64 {
     let set = adi(pdu).map_or(u8::MAX, |adi| adi.set);
-    let kind = Fnv::new().bytes(&[pdu.kind as u8, set]);
+    let kind = Fnv1a::new().bytes(&[pdu.kind as u8, set]);
     match pdu.sender {
         Some(sender) => kind
             .bytes(&sender.bytes)
@@ -192,7 +187,7 @@ fn content(pdu: &AdvPdu<'_>) -> u64 {
     let target = pdu
         .target
         .map_or([0; pdu::ADDRESS_BYTES], |target| target.bytes);
-    Fnv::new()
+    Fnv1a::new()
         .bytes(&target)
         .bytes(&data_id(pdu))
         .bytes(pdu.data)

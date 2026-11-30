@@ -116,8 +116,11 @@ impl OtfsReceiver {
         acquisition
     }
 
+    /// Demodulates the whole grid and returns its points, or nothing when the frame was not
+    /// acquired or its last symbol runs past the end of `x`.
     pub fn demodulate(&mut self, x: &[Complex<f32>], out: &mut Vec<Complex<f32>>) -> usize {
-        if !self.acquired {
+        let symbols = self.grid.doppler;
+        if !self.acquired || self.carrier.readable_symbols(x, symbols) < symbols {
             return 0;
         }
         self.observe(x);
@@ -367,6 +370,17 @@ mod tests {
             "noise {} want {want}",
             rx.noise_var()
         );
+    }
+
+    #[test]
+    fn a_cut_frame_yields_no_points() {
+        let (_, wave) = burst(9, 0x77);
+        let mut rx = receiver();
+        assert!(rx.acquire(&wave, 200).is_some());
+        let cut = &wave[..wave.len() - 128 - params().symbol_samples()];
+        let mut out = Vec::new();
+        assert_eq!(rx.demodulate(cut, &mut out), 0);
+        assert!(out.is_empty());
     }
 
     #[test]

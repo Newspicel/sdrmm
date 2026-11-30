@@ -1,15 +1,17 @@
-import { Button } from "../../components/BaseControls";
-import { FACE_BTN_DANGER, TABLE_CELL, TABLE_HEAD } from "../../components/controls";
+import { ConfirmButton } from "../../components/ConfirmButton";
+import { TABLE_CELL, TABLE_HEAD } from "../../components/controls";
+import { Readout, Readouts } from "../../components/face/Readouts";
 import { FaceStats, Stat } from "../../components/face/Stats";
 import { formatCount } from "../../components/format";
 import { useFusionClear, useFusionSeed, useFusionStore } from "../../lib/fusion";
-import type { DfFusionState, DfStation, Field, PatchNode } from "../../lib/types";
+import type { DfFusionState, DfStation, Field, PatchNode, PatchNodeOf } from "../../lib/types";
 import { useNow } from "../../lib/useNow";
 import { useWorkspaceSelect } from "../context";
 import { FusionHeat } from "./FusionHeat";
 import { NodeForm, StatusGrid } from "./NodeForm";
 import { FaceBody, FaceFooter, NodeShell } from "./NodeShell";
 import {
+  crossesLines,
   fusionSources,
   stationAge,
   stationAlign,
@@ -22,15 +24,36 @@ const STATION_HEADS = ["Station", "Last", "±", "Align", "Age"] as const;
 const NO_READOUTS: readonly Field[] = [];
 
 export function TriangulationFace({ node }: { node: PatchNode }) {
+  if (node.kind !== "triangulation") {
+    return null;
+  }
+  return crossesLines(node) ? <LinesFace node={node} /> : <GridFace node={node} />;
+}
+
+/** Lines keeps no grid: the fix goes out on events, so the face counts what comes in. */
+function LinesFace({ node }: { node: PatchNodeOf<"triangulation"> }) {
+  const sources = useWorkspaceSelect((workspace) => fusionSources(workspace.resolved, node.id));
+  return (
+    <NodeShell node={node} title="Triangulation" category="tool">
+      <FaceBody>
+        <NodeForm node={node} />
+        <Readouts>
+          <Readout label="Sources" title="Wires bringing bearings in">
+            {sources}
+          </Readout>
+        </Readouts>
+      </FaceBody>
+    </NodeShell>
+  );
+}
+
+function GridFace({ node }: { node: PatchNodeOf<"triangulation"> }) {
   const sources = useWorkspaceSelect((workspace) => fusionSources(workspace.resolved, node.id));
   const fusion = useFusionStore((store) => store.byNode[node.id]);
   const readouts = useFusionStore((store) => store.statusByNode[node.id]?.readouts ?? NO_READOUTS);
   useFusionSeed(node.id);
   const { clear, pending } = useFusionClear(node.id);
   const now = useNow(AGE_TICK_MS);
-  if (node.kind !== "triangulation") {
-    return null;
-  }
   const stations = fusion?.stations ?? [];
   return (
     <NodeShell
@@ -54,15 +77,12 @@ export function TriangulationFace({ node }: { node: PatchNode }) {
       </FaceBody>
       <FaceFooter>
         <FusionStats fusion={fusion} />
-        <Button
-          className={FACE_BTN_DANGER}
-          type="button"
+        <ConfirmButton
+          label="Clear"
           title="Throw away every bearing and start again"
           disabled={pending}
-          onClick={clear}
-        >
-          Clear
-        </Button>
+          onConfirm={clear}
+        />
       </FaceFooter>
     </NodeShell>
   );
@@ -74,12 +94,12 @@ function FusionStats({ fusion }: { fusion: DfFusionState | undefined }) {
   return (
     <FaceStats>
       {dropped > 0 && (
-        <Stat label="Dropped" title="Bearings lost, the queue was full" tone="danger">
+        <Stat label="Dropped" title="Bearings lost, the queue was full" tone="warn">
           {formatCount(dropped)}
         </Stat>
       )}
       {refused > 0 && (
-        <Stat label="Refused" title="Bearings without a place or below Min conf" tone="danger">
+        <Stat label="Refused" title="Bearings without a place or below Min conf">
           {formatCount(refused)}
         </Stat>
       )}

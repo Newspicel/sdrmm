@@ -1,13 +1,17 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
-    mpsc,
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        mpsc,
+    },
 };
 
 use num_complex::Complex;
 use sdrmm_decoder::if_stage::IfStage;
 use sdrmm_decoder::{
     AUDIO_RATE, Channel, ChannelCtx, ChannelError, ChannelFilter, ChannelOutputs, DecodedImage,
+    Retune,
 };
 use sdrmm_dsp::{LevelMeter, NoiseBlanker, Squelch};
 use sdrmm_wire::{ChannelSettings, ChannelStatus, DecoderEvent, PositionFix};
@@ -20,7 +24,7 @@ use crate::{
     audio_recording::AudioTaps,
     iq::IqBlock,
     network_export::NetworkExportTap,
-    publishing::channel::{ChannelPublisher, IQ_WANTED, SYMBOLS_WANTED, iq_capacity},
+    publishing::channel::{ChannelPublisher, IQ_WANTED, SYMBOLS_WANTED, VIDEO_WANTED, iq_capacity},
     recording::RecorderTap,
     symbols::SymbolBlock,
     video::VideoPacket,
@@ -158,6 +162,8 @@ pub(crate) struct ChannelHost {
     rx: Box<dyn Channel>,
     blanker: Option<NoiseBlanker>,
     if_stage: Option<IfStage>,
+    /// The next block's outputs, emptied only once a block is published, so what a retune
+    /// between blocks cuts short goes out with the block after it.
     outputs: ChannelOutputs,
     scratch: Vec<Complex<f32>>,
     filtered: Vec<Complex<f32>>,
@@ -182,7 +188,13 @@ pub(crate) struct ChannelHost {
     input_rate: f64,
     device_rate: f64,
     next_input: Option<u64>,
-    recovering: bool,
+    /// Swaps the decoder for the spare on the next block: it crashed, the input jumped, or the
+    /// radio moved under a decoder that starts fresh.
+    renewing: bool,
+    retune: Retune,
+    /// The decoder has heard nothing since it took over, so a move needs no fresh one.
+    untouched: bool,
+    crashed: u32,
     gap_baseband: f64,
     gap_audio: f64,
     position: Option<PositionFix>,
@@ -191,6 +203,20 @@ pub(crate) struct ChannelHost {
     doppler: Doppler,
     ramp_left: u64,
     captured: Option<std::time::SystemTime>,
+}
+
+fn add_count(counter: &AtomicU32, count: u32) {
+    if count > 0 {
+        let mut current = counter.load(Ordering::Relaxed);
+        while let Err(seen) = counter.compare_exchange_weak(
+            current,
+            current.saturating_add(count),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            current = seen;
+        }
+    }
 }
 
 /// Whether the radio's window covers everything this channel occupies.
@@ -276,7 +302,10 @@ impl ChannelHost {
             input_rate,
             device_rate,
             next_input: None,
-            recovering: false,
+            renewing: false,
+            retune: sdrmm_decoder::retune_of(type_id),
+            untouched: true,
+            crashed: 0,
             gap_baseband: 0.0,
             gap_audio: 0.0,
             position: None,
@@ -293,7 +322,6 @@ impl ChannelHost {
         self.audio_rec = previous.audio_rec.take();
         self.baseband_rec = previous.baseband_rec.take();
         self.baseband_export = previous.baseband_export.take();
-        self.transmit_feed = previous.transmit_feed.take();
         self.baseband_pos = previous.baseband_pos;
         self.gap_audio = previous.gap_audio;
         self.gap_baseband = previous.gap_baseband;
@@ -302,9 +330,20 @@ impl ChannelHost {
         self.place();
     }
 
-    pub(super) fn follow(&mut self, previous: &Self) {
+    /// Takes over what outlives a decoder change: the publication order, the input position and
+    /// the transmit feed, unless this host was built with a feed of its own.
+    pub(super) fn follow(&mut self, previous: &mut Self) {
         self.publisher.queue.follow(&previous.publisher.queue);
         self.next_input = previous.next_input;
+        if self.transmit_feed.is_none() {
+            self.transmit_feed = previous.transmit_feed.take();
+        }
+    }
+
+    /// Writes `tap` from its first block on, for a host built to take over a channel whose
+    /// transmitter waits on it.
+    pub(crate) fn feed_transmitter(&mut self, tap: crate::transmit::TxFeedTap) {
+        self.transmit_feed = Some(tap);
     }
 
     pub(super) fn process_at(&mut self, input: &[Complex<f32>], index: u64, center_hz: f64) {
@@ -329,22 +368,10 @@ impl ChannelHost {
             && next != index
         {
             self.skip_input(index.saturating_sub(next));
-            self.recovering = true;
+            self.reset_chain();
+            self.renewing = true;
         }
         self.next_input = Some(index.saturating_add(input.len() as u64));
-        if self.recovering {
-            if !self.publisher.recover(&mut self.rx) {
-                self.skip_input(input.len() as u64);
-                return;
-            }
-            self.rx.position_changed(self.position.as_ref());
-            self.ddc.reset();
-            self.filter.reset();
-            self.reset_front_end();
-            self.squelch.reset();
-            self.lo_artifact_hz = None;
-            self.recovering = false;
-        }
         if selected.is_some() {
             self.process_selected_block(input, center_hz, selected);
         } else {
@@ -419,6 +446,10 @@ impl ChannelHost {
             self.skip_input(input.len() as u64);
             return;
         }
+        let ready = !self.renewing || self.renew();
+        if !ready {
+            self.outputs.skip(1);
+        }
         self.follow_lo_artifact();
         if self.ddc.select_shared(selected.is_some()) {
             self.filter.reset();
@@ -466,35 +497,29 @@ impl ChannelHost {
         } else {
             0
         };
-        self.outputs.reset();
         let wanted = self.publisher.wanted();
         self.outputs
             .symbols
             .set_wanted(wanted & SYMBOLS_WANTED != 0);
+        self.outputs.set_video_wanted(wanted & VIDEO_WANTED != 0);
         let mut silence = 0;
         if let Some(time) = self.captured {
             self.rx.captured_at(time);
         }
-        if open {
-            self.rx.process(&self.filtered, &mut self.outputs);
-        } else {
-            if self.emits_events {
+        let heard = ready && open && self.decode(false);
+        if !heard {
+            if ready && !open && self.emits_events {
                 self.gated.clear();
                 self.gated
                     .resize(self.filtered.len(), Complex::new(0.0, 0.0));
-                self.rx.process(&self.gated, &mut self.outputs);
+                self.decode(true);
             }
             self.zero_carry += self.filtered.len() as f64 * self.pcm_per_input;
             self.outputs.audio_pcm.clear();
             silence = self.zero_carry as usize;
             self.zero_carry -= silence as f64;
         }
-        self.sinks
-            .rejected
-            .store(self.rx.rejected(), Ordering::Relaxed);
-        self.sinks
-            .skipped
-            .store(self.rx.skipped(), Ordering::Relaxed);
+        self.publish_losses();
         let frames = if self.outputs.audio_pcm.is_empty() {
             silence
         } else {
@@ -505,7 +530,7 @@ impl ChannelHost {
             .pcm_pos
             .fetch_add(frames as u64, Ordering::Relaxed);
         let published = self.publisher.queue.submit(|packet| {
-            std::mem::swap(&mut packet.outputs, &mut self.outputs);
+            self.outputs.hand_over(&mut packet.outputs);
             packet.iq_wanted = wanted & IQ_WANTED != 0;
             packet.symbols_wanted = wanted & SYMBOLS_WANTED != 0;
             packet.iq_start = baseband_start;
@@ -521,6 +546,7 @@ impl ChannelHost {
             packet.recorder.clone_from(&self.audio_rec);
             packet.baseband_recorder.clone_from(&self.baseband_rec);
         });
+        self.outputs.reset();
         if !published {
             if let Some(tap) = self.baseband_rec.take() {
                 tap.publication_failed();
@@ -531,12 +557,63 @@ impl ChannelHost {
         }
     }
 
+    /// Swaps the decoder for the spare built at the channel's frequency. False while no such
+    /// spare is ready; the block then goes out as silence, booked as skipped.
+    fn renew(&mut self) -> bool {
+        if !self.publisher.spare.take_over(&mut self.rx) {
+            return false;
+        }
+        self.took_over();
+        true
+    }
+
+    /// Tells a decoder that just took over what the one before it had been told.
+    fn took_over(&mut self) {
+        self.rx.position_changed(self.position.as_ref());
+        self.lo_artifact_hz = None;
+        self.renewing = false;
+        self.untouched = true;
+    }
+
+    /// Runs the decoder on the filtered block, or on the gated one, and says whether it ran clean.
+    /// A decoder that panics loses the block, counts it as skipped and is swapped for a fresh one
+    /// on the next block, so one bad frame never stops the other channels on the radio.
+    fn decode(&mut self, gated: bool) -> bool {
+        let input = if gated { &self.gated } else { &self.filtered };
+        self.untouched = false;
+        let ran = catch_unwind(AssertUnwindSafe(|| {
+            self.rx.process(input, &mut self.outputs);
+        }));
+        if ran.is_ok() {
+            return true;
+        }
+        self.outputs.reset();
+        self.outputs.skip(1);
+        self.renewing = true;
+        self.crashed = self.crashed.saturating_add(1);
+        if self.crashed == 1 {
+            tracing::error!(
+                frequency_hz = self.frequency_hz,
+                "a decoder panicked; it restarts and its lost blocks count as skipped"
+            );
+        }
+        false
+    }
+
+    /// Adds what this block lost to the channel's counts, which therefore only grow, whatever
+    /// replaced the decoder in between.
+    fn publish_losses(&mut self) {
+        let lost = self.outputs.losses();
+        add_count(&self.sinks.rejected, lost.rejected());
+        add_count(&self.sinks.skipped, lost.skipped());
+    }
+
     fn sink_baseband(&mut self) {
         self.baseband_pos += self.filtered.len() as u64;
         if self
             .transmit_feed
             .as_mut()
-            .is_some_and(|feed| !feed.push(&self.filtered))
+            .is_some_and(|feed| !feed.push(&self.filtered, self.input_rate))
         {
             self.transmit_feed = None;
         }
@@ -565,14 +642,44 @@ impl ChannelHost {
         self.place();
     }
 
-    /// Moves the decoder to another frequency without rebuilding it, as a scan stepping through
-    /// its targets does.
-    pub(crate) fn retune(&mut self, frequency_hz: f64) {
+    /// The decoder a retune to `settings` hands the DSP thread, built here off it; none for a
+    /// decoder that keeps its state over a retune.
+    pub(crate) fn retuned_decoder(
+        settings: &ChannelSettings,
+    ) -> Result<Option<Box<dyn Channel>>, ChannelError> {
+        if sdrmm_decoder::retune_of(settings.params.type_id()) != Retune::Fresh {
+            return Ok(None);
+        }
+        let input_rate = sdrmm_decoder::input_rate(&settings.params);
+        sdrmm_decoder::create(ChannelCtx { input_rate }, settings).map(Some)
+    }
+
+    /// Moves the channel to another frequency without rebuilding the host, as a scan stepping
+    /// through its targets does. `fresh`, built for the new frequency by
+    /// [`Self::retuned_decoder`], takes over at once; without it the spare does on the next
+    /// block. Hands back the decoder to retire off the DSP thread.
+    pub(crate) fn retune(
+        &mut self,
+        frequency_hz: f64,
+        fresh: Option<Box<dyn Channel>>,
+    ) -> Option<Box<dyn Channel>> {
         if frequency_hz == self.frequency_hz {
-            return;
+            return fresh;
         }
         self.frequency_hz = frequency_hz;
+        self.publisher.spare.tune(frequency_hz);
+        let old = fresh.map(|fresh| self.hand_over(fresh));
         self.place();
+        old
+    }
+
+    /// Has `fresh` take over from the decoder, which hands out what the move cuts short and
+    /// comes back to be retired.
+    fn hand_over(&mut self, mut fresh: Box<dyn Channel>) -> Box<dyn Channel> {
+        self.rx.retuned(&mut self.outputs);
+        std::mem::swap(&mut self.rx, &mut fresh);
+        self.took_over();
+        fresh
     }
 
     fn place(&mut self) {
@@ -624,7 +731,18 @@ impl ChannelHost {
         true
     }
 
+    /// Tells the decoder it moved, then has a fresh one take over unless it keeps its state. What
+    /// the move cuts short goes out with the next block, since `outputs` is only emptied once a
+    /// block is published.
     fn restart_chain(&mut self) {
+        self.rx.retuned(&mut self.outputs);
+        if self.retune == Retune::Fresh && !self.untouched {
+            self.renewing = true;
+        }
+        self.reset_chain();
+    }
+
+    fn reset_chain(&mut self) {
         self.ddc.reset();
         self.filter.reset();
         self.reset_front_end();
@@ -656,16 +774,31 @@ impl ChannelHost {
         self.rx.position_changed(fix);
     }
 
+    /// Takes a fix on the DSP thread without copying it and hands back the one it replaces, so
+    /// the caller frees that off the hot path.
+    pub(super) fn swap_position(&mut self, fix: Option<PositionFix>) -> Option<PositionFix> {
+        self.rx.position_changed(fix.as_ref());
+        std::mem::replace(&mut self.position, fix)
+    }
+
     pub(super) fn set_audio_recordings(&mut self, taps: Option<AudioTaps>) -> Option<AudioTaps> {
         std::mem::replace(&mut self.audio_rec, taps)
     }
 
-    pub(super) fn set_baseband_recording(&mut self, tap: Option<RecorderTap>) {
-        self.baseband_rec = tap;
+    /// Swaps the baseband recording tap and hands back the one it replaces.
+    pub(super) fn set_baseband_recording(
+        &mut self,
+        tap: Option<RecorderTap>,
+    ) -> Option<RecorderTap> {
+        std::mem::replace(&mut self.baseband_rec, tap)
     }
 
-    pub(super) fn set_baseband_export(&mut self, tap: Option<NetworkExportTap>) {
-        self.baseband_export = tap;
+    /// Swaps the baseband export tap and hands back the one it replaces.
+    pub(super) fn set_baseband_export(
+        &mut self,
+        tap: Option<NetworkExportTap>,
+    ) -> Option<NetworkExportTap> {
+        std::mem::replace(&mut self.baseband_export, tap)
     }
 
     /// Swaps the tap that feeds a transmitter and hands back the one it replaces.
@@ -889,7 +1022,7 @@ pub(crate) mod tests {
         let (mut host, _rx) = host(&shaped_nfm_settings(carrier_hz));
         assert!(carrier_level(&mut host, carrier_hz, CENTER) < 0.01);
         assert!(carrier_level(&mut host, carrier_hz, CENTER + 5_000.0) < 0.01);
-        host.retune(CENTER + 1_000.0);
+        host.retune(CENTER + 1_000.0, None);
         assert!(carrier_level(&mut host, carrier_hz, CENTER + 5_000.0) < 0.01);
     }
 
@@ -906,14 +1039,14 @@ pub(crate) mod tests {
     fn a_retune_moves_the_decoder_and_a_step_off_the_window_mutes_it() {
         let (mut host, _rx) = host(&nfm_settings(sdrmm_wire::Squelch::Off));
         assert!(host.in_band);
-        host.retune(CENTER + 10_000.0);
+        host.retune(CENTER + 10_000.0, None);
         assert_eq!(host.offset_hz, 10_000.0);
         assert!(
             host.in_band,
             "10 kHz off centre sits inside a 48 kHz window"
         );
 
-        host.retune(CENTER + 40_000.0);
+        host.retune(CENTER + 40_000.0, None);
         assert!(!host.in_band, "40 kHz off centre falls outside the window");
         assert_eq!(
             host.offset_hz, 10_000.0,
@@ -1011,7 +1144,10 @@ pub(crate) mod tests {
                 } else {
                     offset
                 };
-                host.retune(center + offset);
+                let mut tuned = settings.clone();
+                tuned.frequency_hz = center + offset;
+                let fresh = ChannelHost::retuned_decoder(&tuned).expect("a retuned decoder");
+                host.retune(tuned.frequency_hz, fresh);
             }
             for _ in 0..100 {
                 bank.prepare(&mut channels, center, rate);
@@ -1312,7 +1448,7 @@ pub(crate) mod tests {
             DecodedSink::null(),
         )
         .unwrap();
-        next.follow(&previous);
+        next.follow(&mut previous);
         assert_eq!(next.baseband_pos, 0);
         let retirement = std::thread::spawn(move || drop(previous));
         for index in 5..10 {
@@ -1329,6 +1465,19 @@ pub(crate) mod tests {
             expected += samples.len() as u64 / u64::from(block.channels);
         }
         assert_eq!(expected, (10 * BLOCK) as u64);
+    }
+
+    #[test]
+    fn a_decoder_change_keeps_the_transmit_feed() {
+        let shared = Arc::new(crate::transmit::TxShared::default());
+        let (tap, held) = crate::transmit::feed_for_tests(RATE, &shared);
+        let (mut previous, _pcm) = host(&nfm_settings(sdrmm_wire::Squelch::Off));
+        assert!(previous.set_transmit_feed(Some(tap)).is_none());
+        let (mut next, _next_pcm) = host(&am_settings(sdrmm_wire::Squelch::Off));
+        next.follow(&mut previous);
+        drop(previous);
+        assert!(next.transmit_feed.is_some());
+        assert!(held(), "the transmitter lost its feed");
     }
 
     #[test]
@@ -1604,6 +1753,22 @@ pub(crate) mod tests {
         assert!(host.sinks.iq_tx.subscribe().try_recv().is_err());
     }
 
+    #[test]
+    fn a_picture_is_wanted_only_while_someone_watches_it() {
+        let (unwatched, _pcm) = host(&nfm_settings(sdrmm_wire::Squelch::Off));
+        assert_eq!(unwatched.publisher.wanted() & VIDEO_WANTED, 0);
+        let _viewer = unwatched.sinks.video_tx.subscribe();
+        let watched = ChannelHost::build(
+            RATE,
+            CENTER,
+            &nfm_settings(sdrmm_wire::Squelch::Off),
+            unwatched.sinks.clone(),
+            DecodedSink::null(),
+        )
+        .expect("host builds");
+        assert_ne!(watched.publisher.wanted() & VIDEO_WANTED, 0);
+    }
+
     fn blanked_nfm_settings() -> ChannelSettings {
         ChannelSettings {
             blanker: NoiseBlankerSettings {
@@ -1752,5 +1917,282 @@ pub(crate) mod tests {
         host.steer(Doppler::default());
         assert!(host.in_band);
         assert_eq!(host.offset_hz, 0.0);
+    }
+
+    #[derive(Default)]
+    struct Probe {
+        retuned: Arc<AtomicU32>,
+        panics: Arc<AtomicBool>,
+        cut: Option<DecoderEvent>,
+    }
+
+    impl Channel for Probe {
+        fn apply(
+            &mut self,
+            _settings: ChannelSettings,
+            _out: &mut ChannelOutputs,
+        ) -> Result<(), ChannelError> {
+            Ok(())
+        }
+
+        fn retuned(&mut self, out: &mut ChannelOutputs) {
+            self.retuned.fetch_add(1, Ordering::Relaxed);
+            out.events.extend(self.cut.take());
+        }
+
+        fn process(&mut self, _iq: &[Complex<f32>], out: &mut ChannelOutputs) {
+            out.reject(1);
+            assert!(
+                !self.panics.load(Ordering::Relaxed),
+                "a frame the parser never expected"
+            );
+        }
+    }
+
+    fn cut_short() -> DecoderEvent {
+        DecoderEvent::of(&sdrmm_channels::RttyText {
+            text: "cut short".to_owned(),
+        })
+    }
+
+    #[test]
+    fn what_a_retune_cuts_short_goes_out_with_the_next_block() {
+        let (tx, published) = std::sync::mpsc::sync_channel(16);
+        let (image_tx, _images) = std::sync::mpsc::sync_channel(16);
+        let (pcm_tx, _pcm) = broadcast::channel(4096);
+        let decoded = DecodedSink::new(tx, image_tx, Arc::new(AtomicU64::new(0)), None, (0, 0));
+        let mut host = ChannelHost::build(
+            RATE,
+            CENTER,
+            &nfm_settings(sdrmm_wire::Squelch::Off),
+            sinks(pcm_tx, Arc::new(AtomicU64::new(0))),
+            decoded,
+        )
+        .expect("host builds");
+        host.rx = Box::new(Probe {
+            cut: Some(cut_short()),
+            ..Probe::default()
+        });
+
+        host.retune(CENTER + 10_000.0, None);
+        await_spare(&host);
+        host.process_and_flush(&tone(0.0, 0.1, BLOCK), CENTER);
+        assert!(!host.renewing, "a fresh decoder took over");
+
+        let events: Vec<DecoderEvent> = published
+            .try_iter()
+            .filter_map(|raw| match raw.out {
+                Decoded::Event(event) => Some(event),
+                Decoded::Status(_) => None,
+            })
+            .collect();
+        assert_eq!(events, vec![cut_short()]);
+    }
+
+    #[test]
+    fn every_move_under_the_decoder_tells_it_it_was_retuned() {
+        let (mut host, _rx) = host(&nfm_settings(sdrmm_wire::Squelch::Off));
+        host.retune = Retune::Keeps("a probe counts its retunes");
+        let probe = Probe::default();
+        let retuned = probe.retuned.clone();
+        host.rx = Box::new(probe);
+        let count = || retuned.load(Ordering::Relaxed);
+
+        host.retune(CENTER + 10_000.0, None);
+        assert_eq!(count(), 1, "a scan step");
+        host.retune(CENTER + 10_000.0, None);
+        assert_eq!(count(), 1, "standing still is no retune");
+
+        host.process_and_flush(&tone(0.0, 0.1, BLOCK), CENTER + 5_000.0);
+        assert_eq!(count(), 2, "the radio moved under the decoder");
+
+        host.steer(Doppler {
+            shift_hz: 40_000.0,
+            rate_hz_s: 0.0,
+        });
+        assert_eq!(count(), 2, "a decoder off the window is not moved");
+        host.steer(Doppler {
+            shift_hz: 1_000.0,
+            rate_hz_s: 0.0,
+        });
+        assert_eq!(count(), 3, "doppler brought it back on the window");
+    }
+
+    #[test]
+    fn a_panicking_decoder_loses_its_block_and_a_fresh_one_takes_over() {
+        let (mut host, mut pcm) = host(&nfm_settings(sdrmm_wire::Squelch::Off));
+        host.rx = Box::new(Probe {
+            panics: Arc::new(AtomicBool::new(true)),
+            ..Probe::default()
+        });
+        let block = tone(1200.0, 0.5, BLOCK);
+
+        host.process_at(&block, 0, CENTER);
+        host.publisher.queue.flush();
+        assert!(host.renewing, "the broken decoder is due to be replaced");
+        assert_eq!(host.sinks.skipped.load(Ordering::Relaxed), 1);
+        let lost = pcm.try_recv().expect("the lost block still keeps time");
+        let PcmPayload::Silence(frames) = lost.payload else {
+            panic!("a lost block is silence");
+        };
+
+        host.process_at(&block, BLOCK as u64, CENTER);
+        host.publisher.queue.flush();
+        assert!(!host.renewing, "a fresh decoder took over");
+        assert_eq!(
+            pcm.try_recv().expect("the fresh decoder plays").start_frame,
+            lost.start_frame + frames as u64
+        );
+    }
+
+    #[test]
+    fn a_published_loss_count_only_grows_through_a_crash_and_back_to_back_retunes() {
+        let (mut host, _pcm) = host(&nfm_settings(sdrmm_wire::Squelch::Off));
+        let built = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut maker = probe_spares(&mut host, built.clone());
+        let panics = Arc::new(AtomicBool::new(false));
+        host.rx = Box::new(Probe {
+            panics: panics.clone(),
+            ..Probe::default()
+        });
+        let block = tone(1200.0, 0.5, BLOCK);
+        let mut index = 0;
+        let mut published = Vec::new();
+        let mut run = |host: &mut ChannelHost, blocks: usize| {
+            for _ in 0..blocks {
+                host.process_at(&block, index, CENTER);
+                host.publisher.queue.flush();
+                index += BLOCK as u64;
+                published.push(host.sinks.rejected.load(Ordering::Relaxed));
+            }
+        };
+
+        run(&mut host, 3);
+        panics.store(true, Ordering::Relaxed);
+        run(&mut host, 1);
+        assert!(host.renewing, "the broken decoder is due to be replaced");
+        run(&mut host, 1);
+        assert!(!host.renewing, "the spare took over");
+        maker.poll();
+        host.retune(CENTER + 10_000.0, None);
+        run(&mut host, 1);
+        assert!(host.renewing, "no spare at the new frequency yet");
+        maker.poll();
+        host.retune(CENTER + 12_000.0, None);
+        run(&mut host, 1);
+        maker.poll();
+        run(&mut host, 3);
+        assert!(!host.renewing, "a spare at the new frequency took over");
+
+        assert!(
+            published.windows(2).all(|pair| pair[0] <= pair[1]),
+            "{published:?}"
+        );
+        assert_eq!(
+            published.last(),
+            Some(&(3 + 1 + 3)),
+            "every booked reject arrives once: {published:?}"
+        );
+        assert_eq!(
+            host.sinks.skipped.load(Ordering::Relaxed),
+            1 + 2,
+            "the crashed block and the two waiting on a spare"
+        );
+        assert_eq!(
+            *built.lock().expect("built"),
+            [CENTER, CENTER, CENTER + 10_000.0, CENTER + 12_000.0],
+            "each spare is built where the channel is tuned"
+        );
+    }
+
+    /// Has `host` take its spares, probes, from a maker the test runs by hand, noting in `built`
+    /// the frequency each was built for.
+    fn probe_spares(
+        host: &mut ChannelHost,
+        built: Arc<std::sync::Mutex<Vec<f64>>>,
+    ) -> crate::publishing::spare::SpareMaker {
+        let (spare, maker) = crate::publishing::spare::spare(
+            Box::new(move |frequency_hz| {
+                built.lock().expect("built").push(frequency_hz);
+                Ok(Box::new(Probe::default()))
+            }),
+            host.frequency_hz,
+        )
+        .expect("probe spare");
+        host.publisher.spare = spare;
+        maker
+    }
+
+    fn await_spare(host: &ChannelHost) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !host.publisher.spare.is_ready() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no spare at the new frequency"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_retune_swaps_in_a_fresh_decoder_without_allocating_on_the_dsp_thread() {
+        let mut settings = nfm_settings(sdrmm_wire::Squelch::Off);
+        settings.frequency_hz = CENTER + 5_000.0;
+        let (mut host, _rx) = host(&settings);
+        let block = tone(1200.0, 0.5, dsp_block_len(RATE));
+        host.process_and_flush(&block, CENTER);
+        let mut maker = probe_spares(&mut host, Arc::default());
+        let heard_before: *const dyn Channel = &raw const *host.rx;
+        sdrmm_test_support::assert_no_alloc("a retune on the dsp thread", || {
+            host.retune(CENTER + 10_000.0, None);
+        });
+        maker.poll();
+        sdrmm_test_support::assert_no_alloc("the swap on the dsp thread", || {
+            host.process_at(&block, dsp_block_len(RATE) as u64, CENTER);
+        });
+        host.publisher.queue.flush();
+        assert!(!host.renewing);
+        assert!(
+            !std::ptr::addr_eq(heard_before, &raw const *host.rx),
+            "the decoder that heard the old frequency still runs"
+        );
+
+        let brought: Box<dyn Channel> = Box::new(Probe::default());
+        let brought_at: *const dyn Channel = &raw const *brought;
+        let mut retired = None;
+        sdrmm_test_support::assert_no_alloc("a retune that brings its decoder", || {
+            retired = host.retune(CENTER + 12_000.0, Some(brought));
+        });
+        assert!(
+            retired.is_some(),
+            "the decoder it replaced goes to be retired"
+        );
+        assert!(std::ptr::addr_eq(brought_at, &raw const *host.rx));
+        sdrmm_test_support::assert_no_alloc("the first block after it", || {
+            host.process_at(&block, 2 * dsp_block_len(RATE) as u64, CENTER);
+        });
+        host.publisher.queue.flush();
+        assert!(
+            !host.renewing,
+            "a decoder that heard nothing yet needs no spare"
+        );
+    }
+
+    #[test]
+    fn a_decoder_that_keeps_its_state_stays_through_a_retune() {
+        let (mut host, _rx) = host(&nfm_settings(sdrmm_wire::Squelch::Off));
+        host.retune = Retune::Keeps("a probe");
+        let probe = Probe::default();
+        let retuned = probe.retuned.clone();
+        host.rx = Box::new(probe);
+        host.retune(CENTER + 10_000.0, None);
+        host.process_and_flush(&tone(0.0, 0.1, BLOCK), CENTER);
+        assert!(!host.renewing);
+        host.retune(CENTER, None);
+        assert_eq!(
+            retuned.load(Ordering::Relaxed),
+            2,
+            "the same decoder heard both"
+        );
     }
 }

@@ -57,6 +57,36 @@ fn rice_lines_round_trip_for_every_block_size_and_mode() {
 }
 
 #[test]
+fn zero_runs_code_as_one_word_up_to_each_segment_end() {
+    const COLUMNS: usize = 100 * 8;
+    for flags in [49, 17] {
+        let params = RiceParams {
+            flags,
+            pixels_per_block: 8,
+            columns: COLUMNS,
+            ..PARAMS
+        };
+        let mut gapped = [0u8; COLUMNS];
+        gapped[70 * 8..72 * 8].fill(200);
+        let mut decoder = RiceLine::new(params).expect("supported");
+        for sent in [[0; COLUMNS], [77; COLUMNS], gapped] {
+            let mut got = Vec::new();
+            decoder
+                .decode(&rice_encode(params, &sent), &mut got)
+                .expect("decodes");
+            assert_eq!(got, sent, "flags {flags}");
+        }
+        assert!(rice_encode(params, &[0; COLUMNS]).len() <= 4);
+    }
+    let nn = RiceParams {
+        pixels_per_block: 8,
+        columns: COLUMNS,
+        ..PARAMS
+    };
+    assert!(rice_encode(nn, &[77; COLUMNS]).len() <= 4);
+}
+
+#[test]
 fn smooth_lines_compress() {
     let sent: Vec<u8> = (0..2_000).map(|x| (100 + x / 50) as u8).collect();
     let params = RiceParams {
@@ -86,6 +116,10 @@ fn a_truncated_rice_line_is_an_error() {
 }
 
 fn image_headers(name: &str, columns: u16, lines: u16) -> Vec<u8> {
+    packed_image_headers(name, columns, lines, 1)
+}
+
+fn packed_image_headers(name: &str, columns: u16, lines: u16, lines_per_packet: u8) -> Vec<u8> {
     let writer = HeaderWriter::new()
         .image(ImageStructure {
             bits_per_pixel: 8,
@@ -117,7 +151,7 @@ fn image_headers(name: &str, columns: u16, lines: u16) -> Vec<u8> {
         .rice(Rice {
             flags: 49,
             pixels_per_block: 32,
-            lines_per_packet: 1,
+            lines_per_packet,
         });
     let mut file = writer.file(IMAGE, &[]);
     let data_bits = u64::from(columns) * u64::from(lines) * 8;
@@ -195,6 +229,26 @@ fn a_lost_rice_line_is_filled_and_counted() {
     assert_eq!(data.len(), 6 * 200);
     assert!(data[400..600].iter().all(|&value| value == 0));
     assert_eq!(&data[600..], lines[3..].concat());
+}
+
+fn refused(headers: &[u8]) -> SessionStats {
+    let coded = [rice_encode(PARAMS, &line(1, 200))];
+    let packets = rice_image_packets(420, 0, 7, headers, &coded);
+    let mut assembler = SessionAssembler::new(4);
+    assert!(collect(&mut assembler, 13, &packets).is_empty());
+    assembler.stats()
+}
+
+#[test]
+fn a_rice_image_too_large_to_expand_is_lost_and_counted() {
+    let stats = refused(&image_headers("IMG", 8_000, 8_000));
+    assert_eq!((stats.files, stats.files_lost), (0, 1));
+}
+
+#[test]
+fn a_rice_image_of_several_lines_a_packet_is_lost_and_counted() {
+    let stats = refused(&packed_image_headers("IMG", 200, 4, 2));
+    assert_eq!((stats.files, stats.files_lost), (0, 1));
 }
 
 #[test]

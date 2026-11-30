@@ -58,7 +58,6 @@ pub(crate) fn channel_filter() -> FilterSpec {
 
 struct Decoder {
     keys: Keys,
-    rejected: u32,
     mapping: Mapping,
 }
 
@@ -73,7 +72,7 @@ impl Decoder {
         );
         match self.message(burst) {
             Some(message) => out.events.push(DecoderEvent::of(&message)),
-            None => self.rejected = self.rejected.saturating_add(1),
+            None => out.reject(1),
         }
     }
 
@@ -121,7 +120,6 @@ impl NativeChannel for WmbusChannel {
             slow: Box::new(Lane::new(Family::Slow)),
             decoder: Decoder {
                 keys: Keys::new(&params.keys),
-                rejected: 0,
                 mapping: Mapping::natural(2),
             },
         })
@@ -129,14 +127,13 @@ impl NativeChannel for WmbusChannel {
 }
 
 impl Channel for WmbusChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         self.decoder.keys = Keys::new(&params(&settings)?.keys);
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.fast.reset();
-        self.slow.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -146,10 +143,6 @@ impl Channel for WmbusChannel {
             self.fast.push(sample, &mut sink);
             self.slow.push(sample, &mut sink);
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.decoder.rejected
     }
 }
 

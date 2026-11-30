@@ -256,8 +256,34 @@ fn without_position(mut value: Value) -> Value {
     value
 }
 
+const CPDLC_ENVELOPE: [&str; 7] = [
+    "app",
+    "gs_addr",
+    "air_reg",
+    "imi",
+    "crc_ok",
+    "hex_damaged",
+    "payload_hex",
+];
+
+/// xng leaves the CPDLC bodies of CR1, CC1 and DR1 undecoded; `arinc622` tests ours.
+fn drop_connect_bodies(app: Option<&mut Value>) {
+    let Some(object) = app.and_then(Value::as_object_mut) else {
+        return;
+    };
+    if object.get("app").and_then(Value::as_str) == Some("cpdlc")
+        && object.get("imi").and_then(Value::as_str) != Some("at1")
+    {
+        object.retain(|key, _| CPDLC_ENVELOPE.contains(&key.as_str()));
+    }
+}
+
 fn assert_parse_matches(octets: &[u8]) {
-    let ours = block::parse(octets).map(|b| without_fields_xng_drops(to_json(&b)));
+    let ours = block::parse(octets).map(|b| {
+        let mut json = without_fields_xng_drops(to_json(&b));
+        drop_connect_bodies(json.pointer_mut("/core/app"));
+        json
+    });
     let theirs = xng_acars::block::parse(octets).map(|b| to_json(&b));
     assert_eq!(ours, theirs, "block {octets:02x?}");
 }
@@ -289,6 +315,7 @@ fn assert_decode_matches(label: &str, text: &str, downlink: bool) {
     let theirs = xng_acars::decode(label, text, downlink);
     let mut ours_json = to_json(&ours);
     drop_hex_damaged(&mut ours_json);
+    drop_connect_bodies(ours_json.get_mut("app"));
     assert_eq!(
         without_position(ours_json),
         without_position(to_json(&theirs)),

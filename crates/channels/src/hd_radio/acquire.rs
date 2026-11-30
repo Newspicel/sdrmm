@@ -57,14 +57,6 @@ impl Acquire {
         }
     }
 
-    pub fn reset(&mut self) {
-        self.filled = 0;
-        self.phase = Complex::new(1.0, 0.0);
-        self.angle = 0.0;
-        self.cfo = 0;
-        self.keep_extra = 0;
-    }
-
     /// Takes samples until the window is full; returns how many it took.
     pub fn push(&mut self, iq: &[Complex<f32>]) -> usize {
         let take = (WINDOW - self.filled).min(iq.len());

@@ -19,7 +19,7 @@ use num_complex::Complex;
 use sdrmm_dsp::{SoftFrame, hdlc_fcs_ok, hdlc_repair};
 use sdrmm_modem::{
     cpm::Mapping,
-    packet::{PacketMode, PacketReceiver, RecentFrames},
+    packet::{PacketMode, PacketReceiver, RecentFrames, Unmended},
 };
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, DecoderEvent, DecoderFamily, EventKind};
 
@@ -33,6 +33,11 @@ const FCS_BYTES: usize = 2;
 const MIN_FRAME_BYTES: usize = 1 + 3 + FCS_BYTES;
 const MAX_FRAME_BYTES: usize = 512;
 const DEDUP_SAMPLES: u64 = 48_000;
+/// How long a frame no lane mended waits for another lane to decode it before it counts as
+/// rejected.
+const SETTLE_SAMPLES: u64 = 9_600;
+/// The bytes that name a frame across lanes: the marker and the sender's field.
+const KEY_BYTES: usize = 9;
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "bss".to_owned(),
@@ -57,7 +62,7 @@ pub struct BssChannel {
 struct Listener {
     recent: RecentFrames,
     scratch: Vec<u8>,
-    rejected: u32,
+    unmended: Unmended<KEY_BYTES>,
 }
 
 fn params(settings: &ChannelSettings) -> Result<BssParams, ChannelError> {
@@ -87,31 +92,52 @@ fn body(frame: &[u8]) -> &[u8] {
     &frame[..frame.len().saturating_sub(FCS_BYTES)]
 }
 
+/// What a frame turned out to be.
+enum Checked {
+    Intact,
+    Damaged,
+    NotOurs,
+}
+
 impl Listener {
     /// Copies a frame that opens with the BSS marker into `scratch` with its FCS checked or
     /// its weakest bits repaired. Repair only runs on frames whose fields already line up, so
-    /// noise does not buy CRC trials.
-    fn checked(&mut self, frame: SoftFrame<'_>) -> bool {
+    /// noise does not buy CRC trials. A frame neither mends is ours, and damaged, when it opens
+    /// with a readable sender.
+    fn checked(&mut self, frame: SoftFrame<'_>) -> Checked {
         let bytes = frame.bytes;
         if bytes.first() != Some(&frame::MARKER) {
-            return false;
+            return Checked::NotOurs;
         }
-        let intact = hdlc_fcs_ok(bytes);
-        if !intact && !frame::lines_up(body(bytes)) {
-            return false;
+        if frame.whole && (hdlc_fcs_ok(bytes) || frame::lines_up(body(bytes))) {
+            self.scratch.clear();
+            self.scratch.extend_from_slice(bytes);
+            if hdlc_fcs_ok(bytes) || hdlc_repair(&mut self.scratch, frame.reliability) {
+                return Checked::Intact;
+            }
         }
-        self.scratch.clear();
-        self.scratch.extend_from_slice(bytes);
-        intact || hdlc_repair(&mut self.scratch, frame.reliability)
+        if frame::heads_ours(body(bytes)) {
+            Checked::Damaged
+        } else {
+            Checked::NotOurs
+        }
     }
 
     fn hear(&mut self, frame: SoftFrame<'_>, out: &mut ChannelOutputs) {
-        if !self.checked(frame) || !self.recent.first(&self.scratch) {
+        match self.checked(frame) {
+            Checked::Intact => self.unmended.decoded(&self.scratch),
+            Checked::Damaged => {
+                self.unmended.failed(frame.bytes);
+                return;
+            }
+            Checked::NotOurs => return,
+        }
+        if !self.recent.first(&self.scratch) {
             return;
         }
         match frame::parse(body(&self.scratch)) {
             Some(packet) => out.events.push(DecoderEvent::of(&packet)),
-            None => self.rejected = self.rejected.saturating_add(1),
+            None => out.reject(1),
         }
     }
 }
@@ -133,7 +159,7 @@ impl NativeChannel for BssChannel {
             listener: Listener {
                 recent: RecentFrames::new(DEDUP_SAMPLES),
                 scratch: Vec::with_capacity(MAX_FRAME_BYTES),
-                rejected: 0,
+                unmended: Unmended::new(SETTLE_SAMPLES),
             },
             levels: Vec::new(),
             binary: Mapping::natural(2),
@@ -142,7 +168,11 @@ impl NativeChannel for BssChannel {
 }
 
 impl Channel for BssChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         params(&settings).map(|_| ())
     }
 
@@ -154,6 +184,7 @@ impl Channel for BssChannel {
             binary,
         } = self;
         listener.recent.advance(iq.len());
+        out.reject(listener.unmended.advance(iq.len()));
         if !out.symbols.wanted() {
             receiver.process(iq, |frame| listener.hear(frame, out));
             return;
@@ -162,10 +193,6 @@ impl Channel for BssChannel {
         receiver.process_watched(iq, levels, |frame| listener.hear(frame, out));
         out.symbols
             .levels(levels, &[], binary, receiver.mode().baud(), 0.0);
-    }
-
-    fn rejected(&self) -> u32 {
-        self.listener.rejected
     }
 }
 

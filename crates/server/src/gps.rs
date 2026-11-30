@@ -16,11 +16,14 @@ use sdrmm_wire::{
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader},
     sync::broadcast,
-    task::JoinHandle,
 };
 use tokio_serial::SerialPortBuilderExt;
 
-use crate::{AppState, problems::ProblemBoard};
+use crate::{
+    AppState,
+    problems::ProblemBoard,
+    supervise::{self, Owned, Thread},
+};
 
 mod gpsd;
 mod nmea;
@@ -30,7 +33,7 @@ mod routes;
 
 pub(crate) use routes::PositionRoutes;
 
-use gpsd::{GpsdOutcome, GpsdState};
+use gpsd::GpsdState;
 use nmea::NmeaState;
 
 const EVENT_CAPACITY: usize = 128;
@@ -42,6 +45,14 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const GPSD_MAX_LINE: usize = 16 * 1024;
 const NMEA_MAX_LINE: usize = 512;
 const MAX_ERROR_LEN: usize = 256;
+
+/// What one line from a position source says.
+#[derive(Debug, PartialEq)]
+enum SourceOutcome {
+    Fix(PositionFix),
+    NoFix,
+    Nothing,
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct PositionState {
@@ -75,7 +86,7 @@ struct GpsConfiguration {
 
 struct SourceTask {
     source: PositionSource,
-    handle: JoinHandle<()>,
+    handle: Owned<()>,
 }
 
 #[derive(Clone)]
@@ -99,7 +110,7 @@ pub(crate) struct GpsHub {
     configuration: Mutex<GpsConfiguration>,
     routes: Arc<Mutex<Arc<PositionRoutes>>>,
     route_signal: Option<SyncSender<RouteState>>,
-    route_worker: Option<std::thread::JoinHandle<()>>,
+    route_worker: Option<Thread>,
     clear_before_route: Arc<AtomicBool>,
     events: broadcast::Sender<ServerEvent>,
     pose_seen: Mutex<HashMap<String, tokio::time::Instant>>,
@@ -116,32 +127,30 @@ impl Default for GpsHub {
         let clear_before_route = Arc::new(AtomicBool::new(false));
         let route_clear = clear_before_route.clone();
         let (route_signal, route_rx) = std::sync::mpsc::sync_channel::<RouteState>(1);
-        let route_worker = match std::thread::Builder::new()
-            .name("sdrmm-gps-route".to_owned())
-            .spawn(move || {
-                while let Ok(state) = route_rx.recv() {
-                    if route_clear.swap(false, Ordering::AcqRel) {
-                        clear_position_consumers(&state);
-                    }
-                    let table = route_table
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clone();
-                    let positions = route_latest
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clone();
-                    for (node, current) in positions {
-                        routes::push(
-                            &state.engine,
-                            &state.problems,
-                            &table,
-                            &node,
-                            current.fix.as_ref(),
-                        );
-                    }
+        let route_worker = match supervise::thread("GPS routing", move || {
+            while let Ok(state) = route_rx.recv() {
+                if route_clear.swap(false, Ordering::AcqRel) {
+                    clear_position_consumers(&state);
                 }
-            }) {
+                let table = route_table
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                let positions = route_latest
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                for (node, current) in positions {
+                    routes::push(
+                        &state.engine,
+                        &state.problems,
+                        &table,
+                        &node,
+                        current.fix.as_ref(),
+                    );
+                }
+            }
+        }) {
             Ok(worker) => Some(worker),
             Err(error) => {
                 tracing::error!(%error, "could not start GPS routing thread");
@@ -253,9 +262,7 @@ impl GpsHub {
             .cloned()
             .collect();
         for node in removed {
-            if let Some(task) = tasks.remove(&node) {
-                task.handle.abort();
-            }
+            tasks.remove(&node);
         }
 
         for (node, source) in &wanted {
@@ -265,9 +272,7 @@ impl GpsHub {
             if unchanged {
                 continue;
             }
-            if let Some(old) = tasks.remove(node) {
-                old.handle.abort();
-            }
+            tasks.remove(node);
             if matches!(
                 source,
                 PositionSource::Fixed { .. } | PositionSource::Phone { .. }
@@ -287,7 +292,7 @@ impl GpsHub {
             let app = state.clone();
             let task_node = node.clone();
             let task_source = source.clone();
-            let handle = runtime.spawn(async move {
+            let handle = supervise::spawn_on(&runtime, "GPS source", async move {
                 match task_source {
                     PositionSource::Gpsd { address } => {
                         run_gpsd(hub, app, task_node, address).await;
@@ -408,10 +413,8 @@ impl GpsHub {
 impl Drop for GpsHub {
     fn drop(&mut self) {
         self.route_signal.take();
-        if let Some(worker) = self.route_worker.take()
-            && worker.join().is_err()
-        {
-            tracing::error!("GPS routing thread panicked");
+        if let Some(worker) = self.route_worker.take() {
+            worker.join();
         }
     }
 }
@@ -514,9 +517,9 @@ async fn gpsd_session(
             .map_err(|error| format!("gpsd read: {error}"))?
     {
         match parser.line(&line, std::time::Instant::now()) {
-            GpsdOutcome::Fix(fix) => hub.publish_state(state, node, Some(fix), None),
-            GpsdOutcome::NoFix => hub.publish_waiting(state, node),
-            GpsdOutcome::Nothing => {}
+            SourceOutcome::Fix(fix) => hub.publish_state(state, node, Some(fix), None),
+            SourceOutcome::NoFix => hub.publish_waiting(state, node),
+            SourceOutcome::Nothing => {}
         }
     }
     Err("gpsd connection closed".to_owned())
@@ -561,11 +564,18 @@ async fn nmea_session(
             .map_err(|_| "NMEA read timed out".to_owned())?
             .map_err(|error| format!("NMEA read: {error}"))?
     {
-        if let Some(fix) = parser.parse(&line, std::time::Instant::now())
-            && published_at.is_none_or(|last| last.elapsed() >= update_interval)
-        {
-            hub.publish_state(state, node, Some(fix), None);
-            published_at = Some(std::time::Instant::now());
+        match parser.parse(&line, std::time::Instant::now()) {
+            SourceOutcome::Fix(fix)
+                if published_at.is_none_or(|last| last.elapsed() >= update_interval) =>
+            {
+                hub.publish_state(state, node, Some(fix), None);
+                published_at = Some(std::time::Instant::now());
+            }
+            SourceOutcome::NoFix => {
+                hub.publish_waiting(state, node);
+                published_at = None;
+            }
+            SourceOutcome::Fix(_) | SourceOutcome::Nothing => {}
         }
     }
     Err("NMEA device closed".to_owned())

@@ -6,7 +6,7 @@ mod sink;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use sdrmm_device::{DeviceDriver, DeviceError};
+use sdrmm_device::{DeviceDriver, DeviceError, panic_text};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::abi::{Bytes, DEVICE_ABI_VERSION, HostV1, PluginV1, Status, Str};
@@ -94,14 +94,6 @@ pub(crate) fn guard(call: impl FnOnce() -> Result<(), DeviceError>) -> Status {
             panic_text(&*payload)
         ))),
     }
-}
-
-pub(crate) fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<&str>()
-        .map(|text| (*text).to_owned())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "no message".to_owned())
 }
 
 pub(crate) fn put_json<T: Serialize>(out: *mut Bytes, value: &T) -> Result<(), DeviceError> {

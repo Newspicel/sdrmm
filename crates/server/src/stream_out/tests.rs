@@ -143,9 +143,9 @@ async fn a_viewer_receives_transport_packets_of_the_pictures() {
     let hub = StreamHub::default();
     hub.lock().insert(
         "out".to_owned(),
-        Running::start("out".to_owned(), wanted_http()),
+        Running::start("out".to_owned(), wanted_http(), &Supervisor::default()),
     );
-    let mut viewer = hub.watch("out").expect("served");
+    let (_, mut viewer) = hub.watch("out").expect("served");
     let input = hub.lock()["out"].input.clone();
     let mut received = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -174,8 +174,61 @@ fn a_sent_stream_serves_no_viewers() {
     let hub = StreamHub::default();
     let mut sent = wanted_http();
     sent.settings.transport = StreamTransport::Udp;
-    hub.lock()
-        .insert("out".to_owned(), Running::start("out".to_owned(), sent));
+    hub.lock().insert(
+        "out".to_owned(),
+        Running::start("out".to_owned(), sent, &Supervisor::default()),
+    );
     assert!(hub.watch("out").is_none());
     assert!(hub.watch("other").is_none());
+}
+
+#[tokio::test]
+async fn a_viewer_that_falls_behind_counts_what_it_missed() {
+    let stream = Arc::new(Stream::new("out".to_owned()));
+    let rx = stream.watch();
+    for _ in 0..stream::VIEWER_QUEUE + 3 {
+        stream
+            .viewers()
+            .send(Bytes::from_static(&[0x47]))
+            .expect("a viewer listens");
+    }
+    let mut chunks = std::pin::pin!(viewer_chunks(stream.clone(), rx));
+    assert!(futures::StreamExt::next(&mut chunks).await.is_some());
+    assert_eq!(stream.status(&StreamOutNode::default()).dropped, 3);
+}
+
+#[tokio::test]
+async fn a_stream_whose_outlet_fails_keeps_its_error_until_the_retry_is_due() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let (engine, ds, _) = radio(&dir);
+    let mut graph = patch(&[VIDEO_PORT]);
+    for node in &mut graph.nodes {
+        if let NodeBody::StreamOut(settings) = &mut node.body {
+            settings.transport = StreamTransport::Udp;
+            settings.address = "nowhere".to_owned();
+        }
+    }
+    let current = resolved(graph, &engine);
+    let hub = StreamHub::default();
+    let runtime = Handle::current();
+    let supervisor = Supervisor::default();
+    let plant = Plant {
+        runtime: &runtime,
+        supervisor: &supervisor,
+    };
+    hub.settle(&engine, &current, &plant, &|| {});
+    let started = hub.lock()["out"].started;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while hub.lock()["out"].encoding() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    hub.settle(&engine, &current, &plant, &|| {});
+    {
+        let running = hub.lock();
+        let run = &running["out"];
+        assert_eq!(run.started, started, "no restart before the retry is due");
+        assert!(!run.encoding());
+        assert!(run.stream.status(&run.wanted.settings).error.is_some());
+    }
+    engine.remove_device_set(ds).expect("close");
 }

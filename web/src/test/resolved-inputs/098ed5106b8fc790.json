@@ -1,6 +1,6 @@
 {
   "name": "098ed5106b8fc790",
-  "test": "EventOutputFace > shows an account this server does not list as an empty choice, never as a fault",
+  "test": "EventOutputFace > shows an account this server does not list as unknown, never as a fault",
   "graph": {
     "nodes": [
       {

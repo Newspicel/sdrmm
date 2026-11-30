@@ -1,16 +1,28 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+
 use num_complex::Complex;
 use sdrmm_dsp::{
     DbWindowSmoother, PowerAverage, SpanFloor, SpectrumAnalyzer, adaptive_db_window,
     decimate_signal, quantize_db,
 };
 use sdrmm_engine::{IqBlock, PcmBlock, PcmPayload};
-use sdrmm_wire::{SPECTRUM_SIGNAL_MARGIN_DB, ServerEvent, SpectrumFrame, StreamKind};
-use tokio::sync::broadcast;
+use sdrmm_wire::SPECTRUM_SIGNAL_MARGIN_DB;
+use tokio::sync::{broadcast, mpsc};
 
-use super::{FrameThrottle, MAX_BINS, MAX_FPS, MIN_BINS, Outbox, text_event};
+use super::{
+    FrameThrottle,
+    spectrum::{Line, Outlet, Publisher},
+};
+use crate::supervise;
 
 pub(super) const IQ_FFT: usize = 2048;
 pub(super) const AUDIO_FFT: usize = 1024;
+
+/// Blocks waiting for the reducer thread. More than this and the newest are dropped and counted.
+const FEED_HELD: usize = 32;
 
 const AUDIO_RATE: f32 = sdrmm_decoder::AUDIO_RATE as f32;
 
@@ -107,226 +119,203 @@ impl Rows {
     }
 }
 
-fn limits(fps: u16, bins: u16) -> (u16, usize) {
-    (
-        fps.clamp(1, MAX_FPS),
-        (bins as usize).clamp(MIN_BINS, MAX_BINS),
-    )
+/// Where a block sits and what band its spectrum spans.
+struct Stamp {
+    seq: u32,
+    timestamp: u64,
+    center_hz: f64,
+    span_hz: f32,
+    rate: f32,
 }
 
-fn stopped(stream_id: u16, out_tx: &Outbox) {
-    let event = ServerEvent::StreamStopped {
-        stream_id,
-        kind: StreamKind::Spectrum,
-    };
-    let _ = out_tx.send(text_event(&event));
+/// Half-overlapped transforms over a signal, averaged into one row per admitted frame.
+struct Window {
+    ring: Ring,
+    rows: Rows,
+    throttle: FrameThrottle,
+    hop: usize,
+    since: usize,
 }
 
-pub(super) fn spawn_iq_spectrum(
-    stream_id: u16,
-    fps: u16,
-    bins: u16,
-    mut rx: broadcast::Receiver<IqBlock>,
-    out_tx: Outbox,
-) -> tokio::task::JoinHandle<()> {
-    let (fps, bins) = limits(fps, bins);
-    tokio::spawn(async move {
-        let mut ring = Ring::new(IQ_FFT);
-        let mut rows = Rows::new(IQ_FFT, bins, false);
-        let mut throttle = FrameThrottle::new(fps);
-        let mut since = 0;
-        loop {
-            match rx.recv().await {
-                Ok(block) => {
-                    for &sample in block.samples.iter() {
-                        ring.push(sample);
-                        since += 1;
-                        if since >= IQ_FFT / 2 && ring.ready() {
-                            since = 0;
-                            rows.accumulate(&ring);
-                        }
-                    }
-                    if !rows.ready() || !throttle.admit(block.timestamp, block.sample_rate) {
-                        continue;
-                    }
-                    let (db_min, db_max, floor_db, quant) = rows.take();
-                    let frame = SpectrumFrame {
-                        stream_id,
-                        seq: block.seq,
-                        timestamp: block.timestamp,
-                        center_hz: block.center_hz,
-                        span_hz: block.sample_rate,
-                        db_min,
-                        db_max,
-                        floor_db,
-                        bins: quant,
-                    }
-                    .encode();
-                    if out_tx.send_frame(frame).is_err() {
-                        break;
-                    }
+impl Window {
+    fn new(size: usize, one_sided: bool, bins: usize, fps: u16) -> Self {
+        Self {
+            ring: Ring::new(size),
+            rows: Rows::new(size, bins, one_sided),
+            throttle: FrameThrottle::new(fps),
+            hop: size / 2,
+            since: 0,
+        }
+    }
+
+    fn push(&mut self, sample: Complex<f32>) {
+        self.ring.push(sample);
+        self.since += 1;
+        if self.since >= self.hop && self.ring.ready() {
+            self.since = 0;
+            self.rows.accumulate(&self.ring);
+        }
+    }
+
+    fn line(&mut self, stamp: &Stamp) -> Option<Line> {
+        if !self.rows.ready() || !self.throttle.admit(stamp.timestamp, stamp.rate) {
+            return None;
+        }
+        let (db_min, db_max, floor_db, quant) = self.rows.take();
+        Some(Line {
+            seq: stamp.seq,
+            timestamp: stamp.timestamp,
+            center_hz: stamp.center_hz,
+            span_hz: stamp.span_hz,
+            db_min,
+            db_max,
+            floor_db,
+            bins: quant.to_vec(),
+            skipped: 0,
+        })
+    }
+}
+
+/// A block of signal a spectrum can be derived from.
+trait Block: Clone + Send + 'static {
+    const NAME: &'static str;
+    const SIZE: usize;
+    const ONE_SIDED: bool;
+
+    fn feed(&self, window: &mut Window);
+
+    /// The stamp of the `count`th block since the reduction began, counting from one.
+    fn stamp(&self, count: u32) -> Stamp;
+}
+
+impl Block for IqBlock {
+    const NAME: &'static str = "baseband spectrum";
+    const SIZE: usize = IQ_FFT;
+    const ONE_SIDED: bool = false;
+
+    fn feed(&self, window: &mut Window) {
+        for &sample in self.samples.iter() {
+            window.push(sample);
+        }
+    }
+
+    fn stamp(&self, _count: u32) -> Stamp {
+        Stamp {
+            seq: self.seq,
+            timestamp: self.timestamp,
+            center_hz: self.center_hz,
+            span_hz: self.sample_rate,
+            rate: self.sample_rate,
+        }
+    }
+}
+
+impl Block for PcmBlock {
+    const NAME: &'static str = "audio spectrum";
+    const SIZE: usize = AUDIO_FFT;
+    const ONE_SIDED: bool = true;
+
+    fn feed(&self, window: &mut Window) {
+        match &self.payload {
+            PcmPayload::Samples(samples) => {
+                let lanes = usize::from(self.channels).max(1);
+                for frame in samples.chunks(lanes) {
+                    let sum: f32 = frame.iter().sum();
+                    window.push(Complex::new(sum / lanes as f32, 0.0));
                 }
-                Err(broadcast::error::RecvError::Lagged(count)) => {
-                    out_tx.dropped(count);
-                }
-                Err(broadcast::error::RecvError::Closed) => {
-                    stopped(stream_id, &out_tx);
-                    break;
+            }
+            PcmPayload::Silence(frames) => {
+                for _ in 0..*frames {
+                    window.push(Complex::new(0.0, 0.0));
                 }
             }
         }
-    })
+    }
+
+    fn stamp(&self, count: u32) -> Stamp {
+        Stamp {
+            seq: count,
+            timestamp: self.start_frame,
+            center_hz: f64::from(AUDIO_RATE) / 4.0,
+            span_hz: AUDIO_RATE / 2.0,
+            rate: AUDIO_RATE,
+        }
+    }
 }
 
-pub(super) fn spawn_pcm_spectrum(
-    stream_id: u16,
-    fps: u16,
-    bins: u16,
-    mut rx: broadcast::Receiver<PcmBlock>,
-    out_tx: Outbox,
-) -> tokio::task::JoinHandle<()> {
-    let (fps, bins) = limits(fps, bins);
-    tokio::spawn(async move {
-        let mut ring = Ring::new(AUDIO_FFT);
-        let mut rows = Rows::new(AUDIO_FFT, bins, true);
-        let mut throttle = FrameThrottle::new(fps);
-        let mut since = 0;
-        let mut seq: u32 = 0;
-        loop {
-            match rx.recv().await {
-                Ok(block) => {
-                    let lanes = usize::from(block.channels).max(1);
-                    let mut mono = |ring: &mut Ring, sample: f32| {
-                        ring.push(Complex::new(sample, 0.0));
-                        since += 1;
-                        if since >= AUDIO_FFT / 2 && ring.ready() {
-                            since = 0;
-                            rows.accumulate(ring);
-                        }
-                    };
-                    match &block.payload {
-                        PcmPayload::Samples(samples) => {
-                            for frame in samples.chunks(lanes) {
-                                let sum: f32 = frame.iter().sum();
-                                mono(&mut ring, sum / lanes as f32);
-                            }
-                        }
-                        PcmPayload::Silence(frames) => {
-                            for _ in 0..*frames {
-                                mono(&mut ring, 0.0);
-                            }
-                        }
-                    }
-                    seq = seq.wrapping_add(1);
-                    if !rows.ready() || !throttle.admit(block.start_frame, AUDIO_RATE) {
-                        continue;
-                    }
-                    let (db_min, db_max, floor_db, quant) = rows.take();
-                    let frame = SpectrumFrame {
-                        stream_id,
-                        seq,
-                        timestamp: block.start_frame,
-                        center_hz: f64::from(AUDIO_RATE) / 4.0,
-                        span_hz: AUDIO_RATE / 2.0,
-                        db_min,
-                        db_max,
-                        floor_db,
-                        bins: quant,
-                    }
-                    .encode();
-                    if out_tx.send_frame(frame).is_err() {
-                        break;
-                    }
-                }
-                Err(broadcast::error::RecvError::Lagged(count)) => {
-                    out_tx.dropped(count);
-                }
-                Err(broadcast::error::RecvError::Closed) => {
-                    stopped(stream_id, &out_tx);
-                    break;
-                }
-            }
+/// Starts the spectrum `publisher` owns over a channel's baseband.
+pub(super) fn start_baseband(
+    publisher: Publisher,
+    source: broadcast::Receiver<IqBlock>,
+) -> std::io::Result<()> {
+    start(publisher, source)
+}
+
+/// Starts the spectrum `publisher` owns over an audio route.
+pub(super) fn start_audio(
+    publisher: Publisher,
+    source: broadcast::Receiver<PcmBlock>,
+) -> std::io::Result<()> {
+    start(publisher, source)
+}
+
+/// Starts the reduction `publisher` owns over `source`. The transforms run on a thread of their
+/// own; a task only hands blocks over and ends the reduction when its last client leaves.
+fn start<B: Block>(publisher: Publisher, source: broadcast::Receiver<B>) -> std::io::Result<()> {
+    let (feed, blocks) = mpsc::channel(FEED_HELD);
+    let skipped = Arc::new(AtomicU64::new(0));
+    let reduction = publisher.reduction();
+    let window = Window::new(B::SIZE, B::ONE_SIDED, reduction.bins(), reduction.fps());
+    let (outlet, counted) = (publisher.outlet(), skipped.clone());
+    drop(supervise::thread(B::NAME, move || {
+        transform(blocks, window, &outlet, &counted);
+    })?);
+    supervise::detach("spectrum feed", hand_over(publisher, source, feed, skipped));
+    Ok(())
+}
+
+fn transform<B: Block>(
+    mut blocks: mpsc::Receiver<B>,
+    mut window: Window,
+    outlet: &Outlet,
+    skipped: &AtomicU64,
+) {
+    let mut count: u32 = 0;
+    while let Some(block) = blocks.blocking_recv() {
+        block.feed(&mut window);
+        count = count.wrapping_add(1);
+        if let Some(mut line) = window.line(&block.stamp(count)) {
+            line.skipped = skipped.swap(0, Ordering::Relaxed);
+            outlet.send(line);
         }
-    })
+    }
+}
+
+async fn hand_over<B: Block>(
+    publisher: Publisher,
+    mut source: broadcast::Receiver<B>,
+    feed: mpsc::Sender<B>,
+    skipped: Arc<AtomicU64>,
+) {
+    loop {
+        let received = tokio::select! {
+            () = publisher.abandoned() => return,
+            received = source.recv() => received,
+        };
+        let lost = match received {
+            Ok(block) => match feed.try_send(block) {
+                Ok(()) => 0,
+                Err(mpsc::error::TrySendError::Full(_)) => 1,
+                Err(mpsc::error::TrySendError::Closed(_)) => return,
+            },
+            Err(broadcast::error::RecvError::Lagged(count)) => count,
+            Err(broadcast::error::RecvError::Closed) => return,
+        };
+        if lost > 0 {
+            skipped.fetch_add(lost, Ordering::Relaxed);
+        }
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_ring_reads_back_oldest_first_once_full() {
-        let mut ring = Ring::new(4);
-        for value in 1..=6 {
-            ring.push(Complex::new(value as f32, 0.0));
-        }
-        let mut out = vec![Complex::new(0.0, 0.0); 4];
-        ring.oldest_first(&mut out);
-        let seen: Vec<f32> = out.iter().map(|sample| sample.re).collect();
-        assert_eq!(seen, [3.0, 4.0, 5.0, 6.0]);
-    }
-
-    #[test]
-    fn a_ring_is_not_ready_before_it_holds_a_whole_window() {
-        let mut ring = Ring::new(4);
-        ring.push(Complex::new(1.0, 0.0));
-        assert!(!ring.ready());
-        for _ in 0..3 {
-            ring.push(Complex::new(0.0, 0.0));
-        }
-        assert!(ring.ready());
-    }
-
-    #[test]
-    fn a_tone_lands_in_the_bin_that_carries_its_frequency() {
-        let mut ring = Ring::new(AUDIO_FFT);
-        let bins = AUDIO_FFT / 2;
-        for n in 0..AUDIO_FFT {
-            let phase = std::f32::consts::TAU * 3000.0 * n as f32 / AUDIO_RATE;
-            ring.push(Complex::new(phase.sin(), 0.0));
-        }
-        let mut rows = Rows::new(AUDIO_FFT, bins, true);
-        rows.accumulate(&ring);
-        let (_, _, _, quant) = rows.take();
-        let peak = quant
-            .iter()
-            .enumerate()
-            .max_by_key(|&(_, &level)| level)
-            .map(|(bin, _)| bin)
-            .expect("a quantized row has a peak");
-        let hz = peak as f32 * (AUDIO_RATE / 2.0) / bins as f32;
-        assert!((hz - 3000.0).abs() < 100.0, "peak landed at {hz} Hz");
-    }
-
-    #[test]
-    fn a_row_carries_every_window_between_two_frames() {
-        let bins = AUDIO_FFT / 2;
-        let mut rows = Rows::new(AUDIO_FFT, bins, true);
-        for hz in [3000.0, 9000.0] {
-            let mut ring = Ring::new(AUDIO_FFT);
-            for n in 0..AUDIO_FFT {
-                let phase = std::f32::consts::TAU * hz * n as f32 / AUDIO_RATE;
-                ring.push(Complex::new(phase.sin(), 0.0));
-            }
-            rows.accumulate(&ring);
-        }
-        let (db_min, db_max, _, quant) = rows.take();
-        let level = |hz: f32| {
-            let bin = (hz / (AUDIO_RATE / 2.0) * bins as f32).round() as usize;
-            f32::from(quant[bin]) / 255.0 * (db_max - db_min) + db_min
-        };
-        let quiet = level(6000.0);
-        assert!(
-            level(3000.0) > quiet + 20.0 && level(9000.0) > quiet + 20.0,
-            "both tones survive the average: {} and {} against {quiet}",
-            level(3000.0),
-            level(9000.0)
-        );
-    }
-
-    #[test]
-    fn limits_hold_the_client_inside_the_served_range() {
-        assert_eq!(limits(0, 0), (1, MIN_BINS));
-        assert_eq!(limits(240, 9000), (MAX_FPS, MAX_BINS));
-    }
-}
+mod tests;

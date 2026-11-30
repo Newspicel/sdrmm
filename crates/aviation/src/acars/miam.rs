@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+
+use sdrmm_dsp::Pending;
 use serde::Serialize;
 
 use crate::acars::codec;
@@ -88,41 +91,57 @@ pub fn parse(text: &str) -> Option<MiamFrame> {
     }
 }
 
+/// The aircraft and file number that tie the segments of one file transfer together.
+#[derive(PartialEq, Eq)]
+struct FileKey {
+    tail: String,
+    file_id: u16,
+}
+
 pub struct FileReassembler {
-    pending: std::collections::HashMap<(String, u16), FileEntry>,
+    pending: Pending<FileKey, FileEntry, f64>,
+    dropped: u32,
 }
 
 struct FileEntry {
     expected: usize,
-    parts: std::collections::BTreeMap<u16, String>,
-    time: f64,
+    parts: BTreeMap<u16, String>,
 }
 
 const FILE_TIMEOUT_SECS: f64 = 600.0;
+const MAX_FILES: usize = 16;
 
 impl FileReassembler {
     pub fn new() -> Self {
         Self {
-            pending: std::collections::HashMap::new(),
+            pending: Pending::idle(MAX_FILES, FILE_TIMEOUT_SECS),
+            dropped: 0,
         }
     }
 
     pub fn push(&mut self, tail: &str, text: &str, now: f64) -> Option<CorePdu> {
-        self.pending.retain(|_, e| now - e.time < FILE_TIMEOUT_SECS);
+        let dropped = &mut self.dropped;
+        self.pending.expire(now, |_, _, _| *dropped += 1);
+        let key = |file_id| FileKey {
+            tail: tail.to_owned(),
+            file_id,
+        };
         match parse(text)? {
             MiamFrame::FileTransferReq { file_id, file_size } => {
-                self.pending.insert(
-                    (tail.to_owned(), file_id),
-                    FileEntry {
-                        expected: file_size as usize,
-                        parts: Default::default(),
-                        time: now,
-                    },
-                );
+                let restarted = self.pending.take(&key(file_id));
+                if restarted.is_some_and(|entry| !entry.parts.is_empty()) {
+                    *dropped += 1;
+                }
+                let entry = FileEntry {
+                    expected: file_size as usize,
+                    parts: BTreeMap::new(),
+                };
+                self.pending
+                    .insert(key(file_id), entry, now, |_, _, _| *dropped += 1);
                 None
             }
             MiamFrame::FileTransferAbort { file_id, .. } => {
-                self.pending.remove(&(tail.to_owned(), file_id));
+                self.pending.take(&key(file_id));
                 None
             }
             MiamFrame::FileSegment {
@@ -130,14 +149,13 @@ impl FileReassembler {
                 segment_id,
                 payload,
             } => {
-                let e = self.pending.get_mut(&(tail.to_owned(), file_id))?;
-                e.parts.insert(segment_id, payload);
-                e.time = now;
-                let total: usize = e.parts.values().map(std::string::String::len).sum();
-                if total < e.expected {
+                let mut entry = self.pending.get(&key(file_id), now)?;
+                entry.parts.insert(segment_id, payload);
+                let total: usize = entry.parts.values().map(String::len).sum();
+                if total < entry.expected {
                     return None;
                 }
-                let contiguous = e
+                let contiguous = entry
                     .parts
                     .keys()
                     .copied()
@@ -146,12 +164,19 @@ impl FileReassembler {
                 if !contiguous {
                     return None;
                 }
-                let combined: String = e.parts.values().map(String::as_str).collect();
-                self.pending.remove(&(tail.to_owned(), file_id));
+                let (_, done) = entry.take();
+                let combined: String = done.parts.values().map(String::as_str).collect();
                 core_pdu(&combined)
             }
             _ => None,
         }
+    }
+
+    /// Transfers whose segments never all came since the last call, timed out, pushed out of a
+    /// full table, or restarted.
+    #[must_use]
+    pub fn take_dropped(&mut self) -> u32 {
+        std::mem::take(&mut self.dropped)
     }
 }
 
@@ -436,5 +461,22 @@ mod tests {
             .expect("complete");
         assert_eq!(pdu.version, 1);
         assert_eq!(pdu.text.as_deref(), Some("HELLO FILE WORLD"));
+        assert_eq!(fr.take_dropped(), 0);
+    }
+
+    #[test]
+    fn a_file_whose_segments_stop_is_reported_once_it_times_out() {
+        let mut fr = FileReassembler::new();
+        assert!(fr.push("N12345", "F007000020", 0.0).is_none());
+        assert!(fr.push("N12345", "S007001abc", 1.0).is_none());
+        assert!(fr.push("N12345", "S007002def", 601.5).is_none());
+        assert_eq!(fr.take_dropped(), 1);
+        for file_id in 0..=MAX_FILES {
+            assert!(
+                fr.push("N1", &format!("F{file_id:03}000010"), 700.0)
+                    .is_none()
+            );
+        }
+        assert_eq!(fr.take_dropped(), 1, "the oldest transfer is pushed out");
     }
 }

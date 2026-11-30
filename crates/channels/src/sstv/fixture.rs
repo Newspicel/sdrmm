@@ -9,7 +9,8 @@ pub(crate) fn sstv_decoder() -> Positive {
         r#""height":256"#,
         r#""complete":true"#,
     ])
-    .hearing(|| signal().heard())
+    .pictures(1)
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

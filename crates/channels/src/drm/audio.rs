@@ -20,14 +20,6 @@ pub const fn aac_frames(plus: bool, rate_hz: u32) -> Option<usize> {
     }
 }
 
-pub const fn frame_audio_frames(rate_hz: u32) -> usize {
-    if rate_hz == 0 {
-        0
-    } else {
-        sdrmm_decoder::AUDIO_RATE as usize * 960 / rate_hz as usize
-    }
-}
-
 pub(crate) const fn header_bytes(frames: usize) -> usize {
     ((frames - 1) * 12).div_ceil(8)
 }
@@ -260,6 +252,17 @@ fn frame_body(frame: &[u8]) -> Option<&[u8]> {
     (!body.is_empty() && crc(0x1021, 16, byte_bits(body)) == stored).then_some(body)
 }
 
+/// What one logical frame did to the audio superframe being assembled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Assembly {
+    /// Held as the first half of a superframe.
+    Pending,
+    /// Completed a superframe.
+    Ready,
+    /// A half whose partner was lost was dropped, one frame of audio with it.
+    Orphaned,
+}
+
 pub struct Superframes {
     plus: bool,
     first: Vec<u8>,
@@ -281,26 +284,31 @@ impl Superframes {
         self.waiting = false;
     }
 
-    pub fn push(&mut self, logical: &[u8], starts: bool, out: &mut Vec<u8>) -> bool {
+    pub fn push(&mut self, logical: &[u8], starts: bool, out: &mut Vec<u8>) -> Assembly {
         if !self.plus {
             out.clear();
             out.extend_from_slice(logical);
-            return true;
+            return Assembly::Ready;
         }
         if starts {
+            let orphaned = self.waiting;
             self.first.clear();
             self.first.extend_from_slice(logical);
             self.waiting = true;
-            return false;
+            return if orphaned {
+                Assembly::Orphaned
+            } else {
+                Assembly::Pending
+            };
         }
         if !self.waiting {
-            return false;
+            return Assembly::Orphaned;
         }
         self.waiting = false;
         out.clear();
         out.extend_from_slice(&self.first);
         out.extend_from_slice(logical);
-        true
+        Assembly::Ready
     }
 }
 
@@ -345,6 +353,21 @@ pub fn build_aac_superframe(frames: &[Vec<u8>], length: usize) -> Option<Vec<u8>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drm_plus_half_without_its_partner_is_reported_dropped() {
+        let mut superframes = Superframes::new(true);
+        let mut out = Vec::new();
+        assert_eq!(superframes.push(&[1], false, &mut out), Assembly::Orphaned);
+        assert_eq!(superframes.push(&[2], true, &mut out), Assembly::Pending);
+        assert_eq!(superframes.push(&[3], true, &mut out), Assembly::Orphaned);
+        assert_eq!(superframes.push(&[4], false, &mut out), Assembly::Ready);
+        assert_eq!(out, [3, 4]);
+        assert_eq!(
+            Superframes::new(false).push(&[5], false, &mut out),
+            Assembly::Ready
+        );
+    }
 
     #[test]
     fn a_protected_part_round_trips_through_the_receiver() {

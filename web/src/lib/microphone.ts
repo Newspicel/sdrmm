@@ -1,6 +1,8 @@
-export const MICROPHONE_RATE_HZ = 48_000;
+import { TRANSMIT_LIMITS } from "./limits";
+
+export const MICROPHONE_RATE_HZ = TRANSMIT_LIMITS.microphone_rate_hz;
 export const MICROPHONE_FRAME_SAMPLES = 960;
-export const MAX_MICROPHONE_FRAME = 4_800;
+export const MAX_MICROPHONE_FRAME = TRANSMIT_LIMITS.microphone_frame;
 
 /** One frame's samples as a `Speak` command carries them: base64 of 16-bit little-endian mono. */
 export function encodeMicrophonePcm(pcm: Float32Array): string {

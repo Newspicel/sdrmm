@@ -45,7 +45,9 @@ Wire a [calibrated Array](arrays.md#calibrate) (with GPS `position`) → **Direc
 
 ## Triangulate
 
-Wire `events` from one or more Direction finders (or a [Signal hunt](finding-signals.md#sweep-for-a-bearing) sweep) to **Triangulation**, and wire both to **Map** for rays, heat layer, fix, and 1-sigma ellipse.
+Wire `events` from one or more Direction finders (or a [Signal hunt](finding-signals.md#sweep-for-a-bearing) sweep) to **Triangulation**, and wire both to **Map** for rays, heat layer, fix, and 1-sigma ellipse. It takes any bearing with a known origin, such as a VOR radial.
+
+- **Method:** **Grid** lets every bearing vote on a fading grid and finds several emitters; the settings below are its own. **Lines** crosses each station's newest bearing (held 30 s) on the globe, for stations far apart or a fix of your own position from VOR radials.
 
 - **Align:** learns a fixed mount heading offset once a loop/crossing pins it down.
 - **Fade:** ages old bearings (**Auto** picks Fixed/Moving, or **Set** half-life). **Min conf** / **Emitters** filter noise and cap targets.

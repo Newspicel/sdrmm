@@ -18,7 +18,7 @@ use crate::{
     audio_fx::{AudioFxHub, FxSource},
     hunt, lock_runtime,
     planning::{descriptor_for, plan_center},
-    runtime::ScanPaceClaim,
+    runtime::{ChannelHost, ScanPaceClaim},
     sample_rate_of, scanner,
 };
 
@@ -531,6 +531,28 @@ impl Engine {
         ch: u32,
         frequency_hz: f64,
     ) -> Result<bool, EngineError> {
+        let tuned = {
+            let inner = self.lock();
+            let mut settings = inner
+                .device_sets
+                .get(&ds)
+                .ok_or(EngineError::DeviceSetNotFound(ds))?
+                .channels
+                .iter()
+                .find(|c| c.id == ch)
+                .ok_or(EngineError::ChannelNotFound(ch, ds))?
+                .settings
+                .clone();
+            if settings.frequency_hz == frequency_hz {
+                return Ok(false);
+            }
+            settings.frequency_hz = frequency_hz;
+            settings
+        };
+        let fresh = ChannelHost::retuned_decoder(&tuned).unwrap_or_else(|error| {
+            tracing::warn!(ds, channel = ch, %error, "a retuned decoder failed to build");
+            None
+        });
         {
             let mut inner = self.lock();
             let state = inner
@@ -546,14 +568,18 @@ impl Engine {
                 return Ok(false);
             }
             info.settings.frequency_hz = frequency_hz;
+            let fresh = fresh.filter(|_| info.settings == tuned);
             let stream = info.stream;
-            state.send_dsp(
-                stream,
-                DspCommand::RetuneChannel {
-                    id: ch,
-                    frequency_hz,
-                },
-            );
+            if !state.runtime.sweeping() {
+                state.send_dsp(
+                    stream,
+                    DspCommand::RetuneChannel {
+                        id: ch,
+                        frequency_hz,
+                        fresh,
+                    },
+                );
+            }
             inner.revision += 1;
             inner.transmitters_follow(ds);
         }

@@ -27,7 +27,6 @@ import { TuningLock } from "../../components/TuningLock";
 import { addNetworkRadio, STATE_KEY } from "../../lib/api";
 import { faultStats, type ReadoutStat, readoutStats, useDeviceReadouts } from "../../lib/readouts";
 import { resolvedNode, runsOf } from "../../lib/resolved";
-import { toastError } from "../../lib/toasts";
 import type {
   DeviceInfo,
   DeviceRef,
@@ -528,9 +527,9 @@ export function DeviceFace({ node }: { node: PatchNode }) {
   };
 
   const openNetwork = useMutation({
+    meta: { errors: "inline" },
     mutationFn: addNetworkRadio,
     onSuccess: bind,
-    onError: (error: Error) => toastError(error),
     onSettled: () => void queryClient.invalidateQueries({ queryKey: STATE_KEY }),
   });
 

@@ -73,6 +73,11 @@ export function antennaRequest(request: AntennaRequest): ToolRequest {
   return { tool: "antenna", request };
 }
 
+/** Names the simulated curve a request and matching network give, so a save of it can reset. */
+export function curveIdentity(request: AntennaRequest, matchingId: string | null): string {
+  return JSON.stringify([request, matchingId]);
+}
+
 export function antennaReport(response: ToolResponse | undefined): AntennaReport | null {
   return response?.tool === "antenna" ? response.result : null;
 }

@@ -64,6 +64,11 @@ impl ChannelParams {
         parsed.map_err(|error| format!("{} settings: {error}", self.type_id))
     }
 
+    /// Every setting checked against `form`, the form its decoder publishes.
+    pub fn check_form(&self, form: &[super::SettingField]) -> Result<(), String> {
+        super::form::check(&self.type_id, &self.settings, form)
+    }
+
     /// The settings as `P`, refusing settings that belong to another decoder.
     pub fn decode<P: DecoderSettings>(&self) -> Result<P, String> {
         if self.is::<P>() {

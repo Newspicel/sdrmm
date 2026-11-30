@@ -6,19 +6,21 @@ use sdrmm_wire::{
 };
 use tokio::{
     sync::broadcast::{self, error::RecvError},
-    task::JoinHandle,
     time::Instant,
 };
 
 use super::{Outbox, Session, text_event};
-use crate::surfaces::SurfaceItem;
+use crate::{
+    supervise::{self, Owned},
+    surfaces::SurfaceItem,
+};
 
 const SKIPS_TOLD_EVERY: Duration = Duration::from_secs(5);
 
 struct Watching {
     stream_id: u16,
     kind: StreamKind,
-    task: JoinHandle<()>,
+    task: Owned<()>,
 }
 
 #[derive(Default)]
@@ -36,15 +38,7 @@ impl Surfaces {
 
     fn remove(&mut self, node: &str) -> Option<(u16, StreamKind)> {
         let watching = self.streams.remove(node)?;
-        let ended = watching.task.is_finished();
-        watching.task.abort();
-        (!ended).then_some((watching.stream_id, watching.kind))
-    }
-
-    pub(super) fn abort(self) {
-        for watching in self.streams.into_values() {
-            watching.task.abort();
-        }
+        (!watching.task.is_finished()).then_some((watching.stream_id, watching.kind))
     }
 }
 
@@ -128,8 +122,8 @@ pub(super) fn spawn(
     stream: SurfaceStream,
     frames: broadcast::Receiver<SurfaceItem>,
     out: Outbox,
-) -> JoinHandle<()> {
-    tokio::spawn(forward(stream, frames, out))
+) -> Owned<()> {
+    supervise::spawn("surface stream", forward(stream, frames, out))
 }
 
 async fn forward(stream: SurfaceStream, mut frames: broadcast::Receiver<SurfaceItem>, out: Outbox) {

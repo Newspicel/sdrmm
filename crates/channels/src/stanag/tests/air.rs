@@ -4,7 +4,6 @@ use crate::stanag::StanagRate;
 use num_complex::Complex;
 
 use super::{identify, run};
-use sdrmm_decoder::Channel;
 
 fn ci16_le(bytes: &[u8]) -> Vec<Complex<f32>> {
     bytes
@@ -355,7 +354,7 @@ fn names_the_sigidwiki_library() {
         println!(
             "{stem:<44} {:<4} rejected {:<3} {}",
             if ok { "ok" } else { "MISS" },
-            channel.rejected(),
+            channel.losses().rejected(),
             seen.join(", ")
         );
         if !ok {

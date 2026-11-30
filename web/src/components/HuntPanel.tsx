@@ -5,7 +5,7 @@ import { FaceBody, FaceFooter } from "../canvas/nodes/NodeShell";
 import { nodeAction, STATE_KEY } from "../lib/api";
 import { type Clicker, startClicker } from "../lib/geiger";
 import { useHuntStore } from "../lib/hunt";
-import { clearAction, failAction } from "../lib/refusals";
+import { clearAction, flagAction } from "../lib/refusals";
 import type { HuntAction, HuntStatus } from "../lib/types";
 import { Button } from "./BaseControls";
 import { FACE_BTN, FACE_BTN_DANGER } from "./controls";
@@ -59,35 +59,35 @@ function useClicks(running: boolean, clicks: boolean, strength: number): void {
 
 function useHuntActions(node: string) {
   const queryClient = useQueryClient();
-  const clearLive = useHuntStore((s) => s.clear);
+  const forgetLive = useHuntStore((s) => s.forget);
   const invalidate = (): void => void queryClient.invalidateQueries({ queryKey: STATE_KEY });
   const hunt = (action: HuntAction) => (_target: HuntTarget) =>
     nodeAction(node, { action: "hunt", with: action });
   const start = useMutation({
     mutationFn: hunt("start"),
     onSuccess: () => clearAction(node, HUNT_ACTION),
-    onError: (error) => failAction(node, HUNT_ACTION, error),
+    onError: (error) => flagAction(node, HUNT_ACTION, error),
     onSettled: invalidate,
   });
   const stop = useMutation({
     mutationFn: hunt("stop"),
     onSuccess: () => {
       clearAction(node, HUNT_ACTION);
-      clearLive(node);
+      forgetLive([node]);
     },
-    onError: (error) => failAction(node, HUNT_ACTION, error),
+    onError: (error) => flagAction(node, HUNT_ACTION, error),
     onSettled: invalidate,
   });
   const turn = useMutation({
     mutationFn: hunt("sweep"),
     onSuccess: () => clearAction(node, SWEEP_ACTION),
-    onError: (error) => failAction(node, SWEEP_ACTION, error),
+    onError: (error) => flagAction(node, SWEEP_ACTION, error),
     onSettled: invalidate,
   });
   const mark = useMutation({
     mutationFn: hunt("mark"),
     onSuccess: () => clearAction(node, MARK_ACTION),
-    onError: (error) => failAction(node, MARK_ACTION, error),
+    onError: (error) => flagAction(node, MARK_ACTION, error),
   });
   const busy = start.isPending || stop.isPending || turn.isPending || mark.isPending;
   return { start, stop, turn, mark, busy };

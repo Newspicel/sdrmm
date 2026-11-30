@@ -19,7 +19,6 @@ import { mufColor, type PropagationLayer } from "../../lib/map/propagation";
 import { oneOf } from "../../lib/remembered";
 import { useFeeds } from "../../lib/resolved";
 import { useSinkFeed } from "../../lib/sinks";
-import { toastError } from "../../lib/toasts";
 import type { PatchNode, PatchNodeOf, PropagationCell, PropagationView } from "../../lib/types";
 import { useWorkspaceNow } from "../context";
 import { patchNode } from "../graph";
@@ -86,7 +85,6 @@ function Propagation({ node }: { node: PatchNodeOf<"propagation"> }) {
   );
   const clear = useMutation({
     mutationFn: () => clearSink(node.id),
-    onError: (error: Error) => toastError(error),
   });
   const settings = node.data;
   const { cells, summary } = view;

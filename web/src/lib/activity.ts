@@ -1,19 +1,17 @@
-import { create } from "zustand";
-import type { PortActivity, ServerEvent } from "./types";
-
-interface ActivityStore {
-  ports: Readonly<Record<string, PortActivity>>;
-  observe: (event: ServerEvent) => void;
-  reset: () => void;
-}
+import { defineLiveStore } from "./liveStore";
+import type { PortActivity } from "./types";
 
 function activityKey(node: string, port: string): string {
   return `${node}\u0000${port}`;
 }
 
-export const useActivityStore = create<ActivityStore>((set) => ({
-  ports: {},
-  observe: (event) => {
+export const useActivityStore = defineLiveStore<{
+  ports: Readonly<Record<string, PortActivity>>;
+}>({
+  name: "activity",
+  lifetime: "connection",
+  initial: () => ({ ports: {} }),
+  observe: (event, set) => {
     if (event.type !== "NodeActivity") {
       return;
     }
@@ -23,8 +21,7 @@ export const useActivityStore = create<ActivityStore>((set) => ({
     }
     set({ ports });
   },
-  reset: () => set({ ports: {} }),
-}));
+});
 
 export function usePortActivity(node: string, port: string): PortActivity | undefined {
   return useActivityStore((store) => store.ports[activityKey(node, port)]);

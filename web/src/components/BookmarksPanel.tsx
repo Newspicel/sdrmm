@@ -27,12 +27,10 @@ export function BookmarksPanel({ target }: { target: TuneTarget | null }) {
       setLabel("");
       setMode("");
     },
-    onError: (e) => pushToast(e.message),
     onSettled: invalidate,
   });
   const deleteMut = useMutation({
     mutationFn: deleteBookmark,
-    onError: (e) => pushToast(e.message),
     onSettled: invalidate,
   });
 

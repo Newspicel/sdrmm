@@ -227,10 +227,95 @@ fn tracks_a_half_percent_clock_error_without_slipping() {
 }
 
 #[test]
+fn a_steer_that_is_not_a_number_free_runs_instead_of_stalling() {
+    let mut sync = SymbolSync::new(4.0, 0.02);
+    let input = vec![Complex::new(1.0, 0.0); 4_096];
+    let mut symbols = 0;
+    sync.process_steered(&input, |_| {
+        symbols += 1;
+        Some(f64::NAN)
+    });
+    assert!(symbols > 1_000, "{symbols} symbols");
+    assert_eq!(sync.sps(), 4.0);
+}
+
+#[test]
 fn silence_free_runs_at_the_nominal_rate() {
     let mut sync = SymbolSync::new(4.0, 0.02);
     let mut out = Vec::new();
     sync.process(&vec![ZERO; 4_000], &mut out);
     assert_eq!(sync.sps(), 4.0, "silence must not pull the clock");
     assert!((out.len() as i64 - 999).abs() <= 2, "{} symbols", out.len());
+}
+
+fn in_ragged_blocks<T>(signal: &[T], mut feed: impl FnMut(&[T])) {
+    let mut pos = 0;
+    for len in [1usize, 7, 64, 3, 129, 1024, 17].iter().cycle() {
+        if pos >= signal.len() {
+            break;
+        }
+        let end = (pos + len).min(signal.len());
+        feed(&signal[pos..end]);
+        pos = end;
+    }
+}
+
+fn real_part(signal: &[Complex<f32>]) -> Vec<f32> {
+    signal.iter().map(|s| s.re).collect()
+}
+
+fn syncs() -> [SymbolSync; 3] {
+    [
+        SymbolSync::new(4.0, 0.02),
+        SymbolSync::new(4.0, 0.02).with_levels(&[-1.0, 1.0]),
+        SymbolSync::new(4.0, 0.02).with_acquisition(32),
+    ]
+}
+
+#[test]
+fn ragged_real_blocks_match_one_shot_exactly() {
+    let real = real_part(&bpsk(&symbols(400, 0x2bad_c0de), 4.0, 0.21));
+    for (mut whole, mut ragged) in syncs().into_iter().zip(syncs()) {
+        let mut expected = Vec::new();
+        whole.process_real(&real, &mut expected);
+        let mut got = Vec::new();
+        in_ragged_blocks(&real, |block| ragged.process_real(block, &mut got));
+        assert_eq!(expected, got);
+    }
+}
+
+#[test]
+fn real_acquisition_starts_on_the_symbol_centres_at_any_offset() {
+    let syms = symbols(80, 0x1234_5678);
+    for eighth in 0..8 {
+        let real = real_part(&bpsk(&syms, 4.0, f64::from(eighth) / 8.0));
+        let mut sync = SymbolSync::new(4.0, 0.02).with_acquisition(32);
+        let mut out = Vec::new();
+        sync.process_real(&real, &mut out);
+        let out: Vec<_> = out.into_iter().map(|v| Complex::new(v, 0.0)).collect();
+        assert!(
+            alignment(&syms, &out, 8).is_some(),
+            "offset {eighth}/8: no alignment from the eighth symbol on"
+        );
+    }
+}
+
+#[test]
+fn real_samples_are_timed_exactly_like_their_complex_twins() {
+    let signal = bpsk(&symbols(600, 0x0bad_f00d), 4.0, 0.37);
+    let real = real_part(&signal);
+    let cut = signal.len() / 2;
+    for (mut complex, mut plain) in syncs().into_iter().zip(syncs()) {
+        let mut iq = Vec::new();
+        let mut re = Vec::new();
+        in_ragged_blocks(&signal[..cut], |block| complex.process(block, &mut iq));
+        in_ragged_blocks(&real[..cut], |block| plain.process_real(block, &mut re));
+        complex.process_held(&signal[cut..cut + 40], &mut iq);
+        plain.process_real_held(&real[cut..cut + 40], &mut re);
+        in_ragged_blocks(&signal[cut + 40..], |block| complex.process(block, &mut iq));
+        let rest = &real[cut + 40..];
+        in_ragged_blocks(rest, |block| plain.process_real(block, &mut re));
+        assert_eq!(real_part(&iq), re);
+        assert_eq!(complex.sps().to_bits(), plain.sps().to_bits());
+    }
 }

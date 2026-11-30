@@ -22,14 +22,6 @@ impl Noise {
         (self.0 >> 32) as u32
     }
 
-    fn uniform(&mut self) -> f64 {
-        (f64::from(self.next_u32()) + 0.5) / 4_294_967_296.0
-    }
-
-    fn gaussian(&mut self) -> f64 {
-        (-2.0 * self.uniform().ln()).sqrt() * (TAU * self.uniform()).cos()
-    }
-
     pub fn tribit(&mut self) -> u8 {
         (self.next_u32() % 8) as u8
     }
@@ -281,17 +273,5 @@ pub(super) fn ale(seconds: f64, offset_hz: f64, seed: u64) -> Vec<Complex<f32>> 
 }
 
 pub(super) fn awgn(signal: &[Complex<f32>], snr_db_in_3k: f64, seed: u64) -> Vec<Complex<f32>> {
-    let mut noise = Noise::new(seed);
-    let power = signal.iter().map(|s| f64::from(s.norm_sqr())).sum::<f64>() / signal.len() as f64;
-    let in_band = power / 10f64.powf(snr_db_in_3k / 10.0);
-    let sigma = (in_band * RATE / 3_000.0 / 2.0).sqrt();
-    signal
-        .iter()
-        .map(|s| {
-            Complex::new(
-                s.re + (sigma * noise.gaussian()) as f32,
-                s.im + (sigma * noise.gaussian()) as f32,
-            )
-        })
-        .collect()
+    sdrmm_decoder_test_support::at_snr_in(signal, snr_db_in_3k, 3_000.0 / RATE, seed)
 }

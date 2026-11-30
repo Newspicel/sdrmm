@@ -1,10 +1,11 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use sdrmm_wire::{ArrayRecordingRequest, NodeBody, NodeProblem, ProblemSource};
-use tokio::runtime::Handle;
+use sdrmm_wire::{ArrayRecordingRequest, NodeBody, ProblemSource};
 
 use crate::{
     AppState,
+    problems::Refusals,
+    resolved::{Follower, Part},
     rest::{AppError, active_workspace, lock_gate},
 };
 
@@ -24,29 +25,16 @@ pub(super) fn remember(state: &AppState, node: &str, on: bool) -> Result<(), App
 
 /// Starts a take for every array the operator left recording, after a restart or a switch and
 /// once the array runs.
-pub(crate) fn follow(state: &AppState) {
-    crate::resolved::follow(state, "array recordings", settle);
-    let Ok(runtime) = Handle::try_current() else {
-        return;
-    };
-    let state = state.clone();
-    runtime.spawn(async move {
-        let mut tick = tokio::time::interval(RECHECK);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tick.tick().await;
-            let app = state.clone();
-            if tokio::task::spawn_blocking(move || settle(&app))
-                .await
-                .is_err()
-            {
-                return;
-            }
-        }
-    });
-}
+pub(crate) const FOLLOWER: Follower = Follower::new(
+    Part {
+        name: "array recordings",
+        source: ProblemSource::ArrayRecorder,
+    },
+    |_| Some(Arc::new(settle)),
+)
+.every(RECHECK);
 
-pub(crate) fn settle(state: &AppState) {
+fn settle(state: &AppState, refusals: &mut Refusals) {
     let Ok(active) = active_workspace(&state.store) else {
         return;
     };
@@ -57,25 +45,17 @@ pub(crate) fn settle(state: &AppState) {
         .filter(|status| status.recording.is_none())
         .map(|status| status.node)
         .collect();
-    let problems: Vec<NodeProblem> = active
+    let resumed = active
         .snapshot
         .graph
         .nodes
         .iter()
         .filter(|node| matches!(node.body, NodeBody::Array(_)))
-        .filter(|node| active.state.records_array(&node.id) && idle.contains(&node.id))
-        .filter_map(|node| {
-            let started = state
-                .engine
-                .start_array_recording(&node.id, &ArrayRecordingRequest::default());
-            started.err().map(|error| NodeProblem {
-                node: node.id.clone(),
-                source: ProblemSource::ArrayRecorder,
-                text: error.to_string(),
-            })
-        })
-        .collect();
-    state
-        .problems
-        .replace(&state.engine, ProblemSource::ArrayRecorder, &problems);
+        .filter(|node| active.state.records_array(&node.id) && idle.contains(&node.id));
+    for node in resumed {
+        let started = state
+            .engine
+            .start_array_recording(&node.id, &ArrayRecordingRequest::default());
+        refusals.outcome([&node.id], started);
+    }
 }

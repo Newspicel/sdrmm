@@ -13,16 +13,22 @@ const ADMIN_ROUTES: &[(Method, &str)] = &[
     (Method::POST, "/api/accounts"),
     (Method::PUT, "/api/accounts/{id}"),
     (Method::DELETE, "/api/accounts/{id}"),
+    (Method::POST, "/api/accounts/{id}/sign-in"),
+    (Method::GET, "/api/accounts/{id}/sign-in"),
     (Method::GET, "/api/diagnostics"),
 ];
 
 /// The least role a request needs: reading is open to viewers, changing anything takes an
 /// operator, and access and credentials take an admin.
 pub(crate) fn needed(method: &Method, matched: Option<&MatchedPath>) -> UserRole {
-    let admin = matched.is_some_and(|path| {
+    route_needs(method, matched.map(MatchedPath::as_str))
+}
+
+pub(super) fn route_needs(method: &Method, route: Option<&str>) -> UserRole {
+    let admin = route.is_some_and(|path| {
         ADMIN_ROUTES
             .iter()
-            .any(|(allowed, route)| allowed == method && *route == path.as_str())
+            .any(|(allowed, admin_route)| allowed == method && *admin_route == path)
     });
     if admin {
         UserRole::Admin

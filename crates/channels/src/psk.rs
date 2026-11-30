@@ -29,6 +29,8 @@ const TEXT_FLUSH_CHARS: usize = 64;
 const BANDWIDTH_FACTOR: f64 = 1.3;
 const LOCK_RATE: f32 = 0.01;
 const LOCK_MIN: f32 = 0.78;
+const LOCK_SETTLE_SYMBOLS: u32 = 64;
+const IDLE_BITS: usize = 12;
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "psk".to_owned(),
@@ -107,23 +109,23 @@ impl NativeChannel for PskChannel {
 }
 
 impl Channel for PskChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         self.demod = demodulator(params.baud.rate())?;
         self.baud = params.baud;
         self.invert = params.invert;
-        self.retuned();
+        self.restart(out);
         Ok(())
     }
 
-    fn retuned(&mut self) {
-        self.demod.reset();
-        self.differential.reset();
-        self.decoder = VaricodeText::default();
-        self.symbols.clear();
-        self.products.clear();
-        self.lock = 0.0;
-        self.symbols_seen = 0;
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        if let Some(text) = self.decoder.cut() {
+            self.emit(text, out);
+        }
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -146,15 +148,31 @@ impl Channel for PskChannel {
             if self.invert {
                 bit = !bit;
             }
-            if let Some(text) = self.decoder.feed(bit)
-                && self.lock >= LOCK_MIN
-            {
-                out.events.push(DecoderEvent::of(&PskText {
-                    baud: self.baud,
-                    text,
-                }));
+            let locked = self.symbols_seen >= LOCK_SETTLE_SYMBOLS && self.lock >= LOCK_MIN;
+            if let Some(text) = self.decoder.feed(bit, locked) {
+                self.emit(text, out);
             }
         }
+    }
+}
+
+impl PskChannel {
+    /// Starts reading afresh under new settings, handing out the line read so far.
+    fn restart(&mut self, out: &mut ChannelOutputs) {
+        self.demod.reset();
+        self.differential.reset();
+        self.retuned(out);
+        self.symbols.clear();
+        self.products.clear();
+        self.lock = 0.0;
+        self.symbols_seen = 0;
+    }
+
+    fn emit(&self, text: String, out: &mut ChannelOutputs) {
+        out.events.push(DecoderEvent::of(&PskText {
+            baud: self.baud,
+            text,
+        }));
     }
 }
 
@@ -171,17 +189,34 @@ fn binary_phase_fit(product: Complex<f32>) -> f32 {
 struct VaricodeText {
     decoder: VaricodeDecoder,
     text: String,
+    zeros: usize,
+    locked: bool,
 }
 
 impl VaricodeText {
-    fn feed(&mut self, bit: bool) -> Option<String> {
+    /// Losing lock flushes the line at once. A line read without lock is dropped, and an idle
+    /// run clears it, so noise before an over never prefixes its first line.
+    fn feed(&mut self, bit: bool, locked: bool) -> Option<String> {
+        let lost = self.locked && !locked;
+        self.locked = locked;
+        self.zeros = if bit { 0 } else { self.zeros.saturating_add(1) };
+        if !locked && !lost && self.zeros >= IDLE_BITS {
+            self.text.clear();
+        }
         self.text.extend(self.decoder.push(bit));
         let line_end = self.text.ends_with('\n') || self.text.ends_with('\r');
-        if !self.text.is_empty() && (line_end || self.text.chars().count() >= TEXT_FLUSH_CHARS) {
-            Some(std::mem::take(&mut self.text))
-        } else {
-            None
+        let full = line_end || self.text.chars().count() >= TEXT_FLUSH_CHARS;
+        if self.text.is_empty() || !(lost || full) {
+            return None;
         }
+        let text = std::mem::take(&mut self.text);
+        (locked || lost).then_some(text)
+    }
+
+    /// The line read so far under lock, and a fresh start.
+    fn cut(&mut self) -> Option<String> {
+        let cut = std::mem::take(self);
+        (cut.locked && !cut.text.is_empty()).then_some(cut.text)
     }
 }
 
@@ -228,6 +263,7 @@ fn psk_signatures() -> Vec<SignalSignature> {
 
 pub(crate) fn psk_decoder() -> Native<PskParams> {
     let decoder = Native::new::<PskChannel>(|p| occupied_band(*p))
+        .lossless("its text carries no check")
         .filter(|p| Ok(channel_filter(*p)))
         .home(14_070_000.0)
         .signatures(psk_signatures)
@@ -267,7 +303,7 @@ mod tests {
         let mut output = None;
         for ch in "CQ de DL1ABC\n".bytes() {
             for bit in VARICODE[usize::from(ch)].bytes().chain(*b"00") {
-                output = decoder.feed(bit == b'1').or(output);
+                output = decoder.feed(bit == b'1', true).or(output);
             }
         }
         assert_eq!(output.as_deref(), Some("CQ de DL1ABC\n"));
@@ -325,6 +361,39 @@ mod tests {
             assert!(text.contains("DL1ABC"), "{baud:?} decoded {text:?}");
             assert!(events.iter().all(|e| e.baud == baud), "{baud:?} tagging");
         }
+    }
+
+    fn noise(seconds: f64, seed: u32) -> Vec<Complex<f32>> {
+        let mut iq = sdrmm_modem::synth::silence((seconds * INPUT_RATE_HZ) as usize);
+        sdrmm_modem::synth::add_noise(&mut iq, seed, 0.3);
+        iq
+    }
+
+    #[test]
+    fn an_over_ending_without_a_newline_still_emits_its_line() {
+        let mut iq = synth::psk::transmission("CQ de DL1ABC", PskBaud::Psk31.rate())
+            .expect("a synthetic signal");
+        iq.extend(noise(20.0, 0x0c0f_fee1));
+        let text: String = decoded(PskBaud::Psk31, &iq)
+            .iter()
+            .map(|e| e.text.as_str())
+            .collect();
+        assert!(text.contains("DL1ABC"), "decoded {text:?}");
+    }
+
+    #[test]
+    fn noise_before_an_over_adds_no_prefix() {
+        let line = "CQ de DL1ABC\n";
+        let mut iq = noise(10.0, 0x1234_5678);
+        let over =
+            synth::psk::transmission(line, PskBaud::Psk31.rate()).expect("a synthetic signal");
+        iq.extend(over);
+        let text: String = decoded(PskBaud::Psk31, &iq)
+            .iter()
+            .map(|e| e.text.as_str())
+            .collect();
+        assert!(text.ends_with("DL1ABC\n"), "decoded {text:?}");
+        assert!(text.len() <= line.len(), "noise prefix in {text:?}");
     }
 
     #[test]

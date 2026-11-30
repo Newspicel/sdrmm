@@ -11,6 +11,7 @@ use super::ms::{MsBody, PagerReassembler};
 use super::sbd::SbdReassembler;
 use super::{iip, ms, u3, voice};
 use sdrmm_crypto::hex_string as hex;
+use sdrmm_decoder::Tally;
 
 const DA_FRAME_TYPE: u8 = 2;
 const DA_MAX_LCW_ERRORS: u32 = 6;
@@ -75,6 +76,11 @@ impl Reassembly {
                 ..IridiumFrame::new(message.kind, message.details)
             });
         }
+    }
+
+    /// Messages the SBD and pager layers lost since the last call.
+    pub fn take_lost(&mut self) -> Tally {
+        std::mem::take(&mut self.sbd.lost) + std::mem::take(&mut self.pager.lost)
     }
 
     fn page(&mut self, body: &MsBody, time: f64) -> Option<IridiumFrame> {

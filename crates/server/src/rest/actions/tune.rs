@@ -48,7 +48,7 @@ pub(crate) fn tune(
             )?;
             retune_channel(state, node, freq_hz, tuner)
         }
-        NodeBody::Array(_) => tune_array(state, node, freq_hz),
+        NodeBody::Array(_) => tune_array(state, node, freq_hz, author),
         body if body.opens_device() => {
             let set = resolved
                 .patch
@@ -106,19 +106,21 @@ fn tune_lane(
         Lane::Radio { node, set, stream } => {
             tune_radio(state, node, *set, *stream, freq_hz, author)
         }
-        Lane::Array { node, .. } => tune_array(state, node, freq_hz),
+        Lane::Array { node, .. } => tune_array(state, node, freq_hz, author),
     }
 }
 
-fn tune_array(state: &AppState, node: &str, freq_hz: f64) -> Result<(), AppError> {
-    array::tune(
-        state,
-        node,
-        ArrayTuneRequest {
-            center_hz: Some(freq_hz),
-            gain: None,
-        },
-    )
+fn tune_array(
+    state: &AppState,
+    node: &str,
+    freq_hz: f64,
+    author: Option<&str>,
+) -> Result<(), AppError> {
+    let request = ArrayTuneRequest {
+        center_hz: Some(freq_hz),
+        gain: None,
+    };
+    array::tune(state, node, request, author)
 }
 
 fn tune_radio(

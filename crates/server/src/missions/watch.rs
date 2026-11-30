@@ -6,7 +6,7 @@ use tokio::sync::broadcast::{
     error::{RecvError, TryRecvError},
 };
 
-use crate::AppState;
+use crate::{AppState, supervise::Restart};
 
 pub(super) const DEBOUNCE: Duration = Duration::from_millis(250);
 
@@ -20,7 +20,15 @@ pub(crate) fn spawn(state: &AppState) {
         }
     };
     let watched = state.clone();
-    let _detached = crate::spawn_task("sdrmm-missions", move || run(watched, events, last));
+    let mut events = Some(events);
+    state
+        .supervisor
+        .keep("missions", Restart::OnPanic, move || {
+            let events = events
+                .take()
+                .unwrap_or_else(|| watched.engine.subscribe_events());
+            run(watched.clone(), events, last)
+        });
 }
 
 async fn run(state: AppState, mut events: broadcast::Receiver<ServerEvent>, mut last: Option<u64>) {

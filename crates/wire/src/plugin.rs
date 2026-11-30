@@ -24,7 +24,7 @@ pub use output::{OutputHeader, Picture, PictureImage, plane_code, plane_of, read
 
 /// The one ABI the SDK builds plugins for and the server loads. Any other is refused, so a plugin
 /// never sends a host a symbol plane it cannot read.
-pub const ABI_VERSION: u32 = 5;
+pub const ABI_VERSION: u32 = 6;
 pub const IMPORT_MODULE: &str = "sdrmm";
 
 /// Guest exports every plugin has, by name.
@@ -76,6 +76,8 @@ pub mod decoder {
 pub mod process {
     /// Someone watches the channel's symbols: fill the symbol fields of the header.
     pub const WANT_SYMBOLS: u32 = 1;
+    /// Nobody watches the live view: draw nothing for it. Finished pictures still go out.
+    pub const UNWATCHED_VIDEO: u32 = 2;
 }
 
 /// Host imports in [`IMPORT_MODULE`], by name: native `dsp` kernels working on guest memory.

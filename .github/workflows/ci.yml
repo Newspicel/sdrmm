@@ -26,10 +26,16 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/node
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: actionlint
+      - run: actionlint
       - uses: ./.github/actions/rust
         with:
           cache: ubuntu-check
           save: ${{ env.SAVE_CACHE }}
+      - name: Cargo.lock is current
+        run: cargo metadata --locked --format-version 1 > /dev/null
       - run: cargo xtask check
 
   supply-chain:
@@ -44,12 +50,27 @@ jobs:
   performance:
     name: Performance gates (ubuntu)
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/rust
         with:
           cache: performance
+          save: ${{ env.SAVE_CACHE }}
       - run: cargo xtask perf
+
+  desktop:
+    name: Desktop shell (ubuntu)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rust
+        with:
+          cache: desktop
+          save: ${{ env.SAVE_CACHE }}
+          cef: true
+      - run: cargo xtask desktop
 
   test-build:
     name: Build tests (${{ matrix.label }})
@@ -62,6 +83,7 @@ jobs:
           - label: ubuntu-arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
     env:
       CARGO_PROFILE_DEV_OPT_LEVEL: 3
     steps:
@@ -91,6 +113,7 @@ jobs:
         label: [ubuntu, ubuntu-arm64]
         shard: [1, 2, 3, 4]
     runs-on: ${{ matrix.label == 'ubuntu' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup show
@@ -110,11 +133,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/node
-      - uses: ./.github/actions/rust
-        with:
-          cache: web
-          save: ${{ env.SAVE_CACHE }}
-      - run: cargo xtask test web
+      - run: pnpm --dir site install --frozen-lockfile
+      - run: pnpm --dir web test
+      - run: pnpm --dir site test
 
   gpu:
     name: GPU parity (ubuntu)
@@ -160,6 +181,7 @@ jobs:
     name: Browser smoke (ubuntu)
     needs: test-build
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/node

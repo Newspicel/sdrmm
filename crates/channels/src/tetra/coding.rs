@@ -152,6 +152,7 @@ const RM_GENERATOR: [u16; AACH_INFO_BITS] = [
     0b0000_0100_1110_0111,
 ];
 
+#[cfg(any(test, feature = "synth"))]
 pub(crate) fn rm_parity(info: u16) -> u16 {
     RM_GENERATOR
         .iter()
@@ -160,6 +161,7 @@ pub(crate) fn rm_parity(info: u16) -> u16 {
         .fold(0, |acc, (_, &parity)| acc ^ parity)
 }
 
+#[cfg(any(test, feature = "synth"))]
 pub(crate) fn rm_encode(info: u16) -> u32 {
     u32::from(info & 0x3FFF) << 16 | u32::from(rm_parity(info))
 }

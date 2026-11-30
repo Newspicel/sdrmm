@@ -8,7 +8,7 @@ const JOIN_REQUEST: u8 = 0x00;
 
 pub(crate) fn uplink(
     dev_addr: u32,
-    f_cnt: u16,
+    f_cnt: u32,
     f_port: u8,
     payload: &[u8],
     nwk_s_key: &[u8; 16],
@@ -21,7 +21,7 @@ pub(crate) fn uplink(
     let link = Link {
         uplink: true,
         dev_addr,
-        f_cnt: u32::from(f_cnt),
+        f_cnt,
     };
     let mut message = vec![if confirmed {
         CONFIRMED_UP
@@ -30,7 +30,7 @@ pub(crate) fn uplink(
     }];
     message.extend_from_slice(&dev_addr.to_le_bytes());
     message.push(0);
-    message.extend_from_slice(&f_cnt.to_le_bytes());
+    message.extend_from_slice(&f_cnt.to_le_bytes()[..2]);
     message.push(f_port);
     let mut body = payload.to_vec();
     crypt(

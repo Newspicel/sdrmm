@@ -11,6 +11,9 @@ const ALTITUDE_FLOOR_FT: i32 = -1_000;
 const VERTICAL_RATE_STEP_FPM: i32 = 64;
 const SUPERSONIC_FACTOR: i32 = 4;
 const TRACK_STEPS: f64 = 512.0;
+/// A non-ICAO address is marked as readsb and dump978 mark it, so it never merges with an
+/// aircraft whose ICAO address shares its digits.
+const NON_ICAO_MARK: char = '~';
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AirGround {
@@ -25,7 +28,7 @@ enum AirGround {
 pub(crate) fn report(frame: &[u8]) -> AdsbMessage {
     let payload_type = frame[0] >> 3;
     let mut message = AdsbMessage {
-        icao: format!("{:06X}", bits_be(frame, 8, 24)),
+        icao: address(frame),
         raw: hex_lower(frame),
         ..AdsbMessage::default()
     };
@@ -34,6 +37,16 @@ pub(crate) fn report(frame: &[u8]) -> AdsbMessage {
         mode_status(frame, &mut message);
     }
     message
+}
+
+/// The header's address, as hex. Only qualifiers 0 (ADS-B) and 2 (TIS-B or ADS-R) carry an
+/// ICAO address (DO-282B); the rest are self-assigned, track-file, vehicle or beacon numbers.
+fn address(frame: &[u8]) -> String {
+    let address = bits_be(frame, 8, 24);
+    match frame[0] & 0x07 {
+        0 | 2 => format!("{address:06X}"),
+        _ => format!("{NON_ICAO_MARK}{address:06X}"),
+    }
 }
 
 fn state_vector(frame: &[u8], message: &mut AdsbMessage) {
@@ -192,6 +205,17 @@ mod tests {
         assert_eq!(message.icao, "A952B5");
         assert_eq!(message.callsign.as_deref(), Some("N70FC"));
         assert_eq!(message.squawk, None);
+    }
+
+    #[test]
+    fn only_an_icao_qualifier_reads_as_an_icao_address() {
+        let mut frame = [0u8; 18];
+        frame[1..4].copy_from_slice(&[0xAB, 0xCD, 0xEF]);
+        let cases = [(0, "ABCDEF"), (2, "ABCDEF"), (3, "~ABCDEF"), (5, "~ABCDEF")];
+        for (qualifier, address) in cases {
+            frame[0] = qualifier;
+            assert_eq!(report(&frame).icao, address, "qualifier {qualifier}");
+        }
     }
 
     #[test]

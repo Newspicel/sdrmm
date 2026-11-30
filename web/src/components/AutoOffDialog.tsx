@@ -9,8 +9,8 @@ import {
 import { useState } from "react";
 import { cancelLeave, confirmLeave, useAutoOff } from "../lib/autoOff";
 import { Button } from "./BaseControls";
-import { Checkbox } from "./Checkbox";
 import { BTN_PRIMARY, BTN_QUIET, DIALOG_TITLE, SURFACE } from "./controls";
+import { ChipRows, ToggleChip } from "./face/Chips";
 import { pageBody } from "./pageBody";
 
 export function AutoOffDialog() {
@@ -40,10 +40,16 @@ export function AutoOffDialog() {
             On Manual, the radio stays where you put it. Decoders outside its window stop.
           </span>
         </DialogDescription>
-        <label className="mt-3 flex items-center gap-2 text-xs text-ink-dim">
-          <Checkbox checked={neverAgain} onChange={setNeverAgain} />
-          Don't show again
-        </label>
+        <div className="mt-3">
+          <ChipRows>
+            <ToggleChip
+              label="Show again"
+              title="Ask again next time"
+              on={!neverAgain}
+              onChange={(again) => setNeverAgain(!again)}
+            />
+          </ChipRows>
+        </div>
         <div className="mt-4 flex justify-end gap-2 border-t border-line pt-3">
           <Button type="button" className={BTN_QUIET} onClick={() => confirmLeave(neverAgain)}>
             Switch to Manual

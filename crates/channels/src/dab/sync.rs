@@ -193,10 +193,6 @@ pub struct Tracker {
 }
 
 impl Tracker {
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-
     pub fn forget(&mut self) {
         self.next = None;
         self.last = None;

@@ -4,8 +4,11 @@ pub const HEADER: usize = 90;
 pub const SLOT: usize = 90;
 pub const PILOT_PERIOD: usize = 16;
 pub const PILOT_LENGTH: usize = 36;
+pub const SOF_SYMBOLS: usize = 26;
+/// A dummy PLFRAME: its header and 36 slots of unmodulated carrier, never with pilots.
+pub const DUMMY_FRAME: usize = HEADER + 36 * SLOT;
 
-const SOF: [bool; 26] = [
+const SOF: [bool; SOF_SYMBOLS] = [
     false, true, true, false, false, false, true, true, false, true, false, false, true, false,
     true, true, true, false, true, false, false, false, false, false, true, false,
 ];
@@ -52,6 +55,12 @@ impl Signalling {
         }
     }
 
+    /// MODCOD 0 marks a dummy PLFRAME a transmitter sends when its stream runs short.
+    #[must_use]
+    pub const fn is_dummy(self) -> bool {
+        self.modcod == 0
+    }
+
     #[must_use]
     pub const fn from_code(code: u8) -> Self {
         Self {
@@ -89,7 +98,7 @@ pub fn signalling_bits(signalling: Signalling) -> [bool; 64] {
 }
 
 #[must_use]
-pub fn bpsk(index: usize, bit: bool) -> Complex<f32> {
+pub const fn bpsk(index: usize, bit: bool) -> Complex<f32> {
     let amplitude = std::f32::consts::FRAC_1_SQRT_2;
     let (real, imaginary) = match (index.is_multiple_of(2), bit) {
         (true, false) => (amplitude, amplitude),
@@ -115,16 +124,24 @@ pub fn plsc(index: usize, bit: bool, extended: bool) -> Complex<f32> {
     }
 }
 
-#[cfg(any(test, feature = "synth"))]
-pub fn header(signalling: Signalling, out: &mut Vec<Complex<f32>>) {
+/// The PLHEADER symbols a transmitter sends for `signalling`.
+#[must_use]
+pub fn known_header(signalling: Signalling) -> [Complex<f32>; HEADER] {
     let coded = signalling_bits(signalling);
     let jump = extended(signalling);
-    for (index, &bit) in SOF.iter().enumerate() {
-        out.push(bpsk(index, bit));
+    let mut out = [Complex::new(0.0, 0.0); HEADER];
+    for (index, symbol) in out.iter_mut().enumerate() {
+        *symbol = match index.checked_sub(SOF.len()) {
+            None => bpsk(index, SOF[index]),
+            Some(step) => plsc(index, coded[step], jump),
+        };
     }
-    for (step, &bit) in coded.iter().enumerate() {
-        out.push(plsc(SOF.len() + step, bit, jump));
-    }
+    out
+}
+
+#[cfg(any(test, feature = "synth"))]
+pub fn header(signalling: Signalling, out: &mut Vec<Complex<f32>>) {
+    out.extend_from_slice(&known_header(signalling));
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -160,6 +177,18 @@ pub fn correlate_sof(symbols: &[Complex<f32>]) -> Option<SofFit> {
     })
 }
 
+/// How closely `symbols` follow `known` up to one common phase, from 0 for noise to 1.
+#[must_use]
+pub fn coherence(symbols: &[Complex<f32>], known: &[Complex<f32>]) -> f32 {
+    let (sum, energy) = symbols.iter().zip(known).fold(
+        (Complex::new(0.0f32, 0.0), 0.0f32),
+        |(sum, energy), (&symbol, &known)| {
+            (sum + symbol * known.conj(), energy + symbol.norm_sqr())
+        },
+    );
+    sum.norm() / (energy * known.len() as f32).sqrt().max(1e-12)
+}
+
 #[must_use]
 pub fn header_phase(symbols: &[Complex<f32>], signalling: Signalling) -> Option<f32> {
     if symbols.len() < HEADER {
@@ -175,6 +204,33 @@ pub fn header_phase(symbols: &[Complex<f32>], signalling: Signalling) -> Option<
         sum += symbols[SOF.len() + step] * plsc(SOF.len() + step, bit, jump).conj();
     }
     (sum.norm() > 1e-12).then(|| sum.arg())
+}
+
+/// The header's signal power and the power of its error against the symbols `signalling`
+/// puts there, once the header is derotated onto them.
+#[must_use]
+pub fn header_quality(symbols: &[Complex<f32>], signalling: Signalling) -> Option<(f32, f32)> {
+    if symbols.len() < HEADER {
+        return None;
+    }
+    let coded = signalling_bits(signalling);
+    let jump = extended(signalling);
+    let known = |index: usize| {
+        if index < SOF.len() {
+            bpsk(index, SOF[index])
+        } else {
+            plsc(index, coded[index - SOF.len()], jump)
+        }
+    };
+    let gain = (0..HEADER)
+        .map(|index| (symbols[index] * known(index).conj()).re)
+        .sum::<f32>()
+        / HEADER as f32;
+    let error = (0..HEADER)
+        .map(|index| (symbols[index] - known(index) * gain).norm_sqr())
+        .sum::<f32>()
+        / HEADER as f32;
+    Some((gain * gain, error))
 }
 
 #[must_use]
@@ -507,6 +563,38 @@ mod tests {
             let phase = header_phase(&turned, signalling).expect("a phase");
             assert!((phase - turn).abs() < 1e-4, "{turn}: {phase}");
         }
+    }
+
+    #[test]
+    fn a_clean_header_measures_no_error_and_a_damaged_one_does() {
+        let signalling = Signalling {
+            modcod: 16,
+            short: false,
+            pilots: true,
+        };
+        let mut symbols = Vec::new();
+        header(signalling, &mut symbols);
+        let (signal, error) = header_quality(&symbols, signalling).expect("a full header");
+        assert!((signal - 1.0).abs() < 1e-4, "{signal}");
+        assert!(error < 1e-6, "{error}");
+        for (index, symbol) in symbols.iter_mut().enumerate() {
+            let push = if index % 2 == 0 { 0.1 } else { -0.1 };
+            *symbol *= Complex::new(1.0, push);
+        }
+        let (signal, error) = header_quality(&symbols, signalling).expect("a full header");
+        assert!((signal - 1.0).abs() < 1e-4, "{signal}");
+        assert!((error - 0.01).abs() < 1e-4, "{error}");
+    }
+
+    #[test]
+    fn only_modcod_zero_is_a_dummy_frame() {
+        for code in 0..4u8 {
+            assert!(Signalling::from_code(code).is_dummy(), "code {code}");
+        }
+        for code in 4..=255u8 {
+            assert!(!Signalling::from_code(code).is_dummy(), "code {code}");
+        }
+        assert_eq!(DUMMY_FRAME, 3_330);
     }
 
     #[test]

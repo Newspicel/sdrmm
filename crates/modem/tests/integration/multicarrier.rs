@@ -5,7 +5,7 @@ use sdrmm_modem::ofdm::OfdmParams;
 use sdrmm_modem_test_support::ber::{
     Curve,
     catalog::{
-        self, DRIFT_TOLERANCE_DB, FULL_ERRORS, Measurement,
+        self, FULL_ERRORS, Measurement,
         multicarrier::{
             CAP, GFDM_BLOCKS, GFDM_LIMITS, GFDM_OVERHEAD_DB, GFDM_SYNC_LIMITS, GFDM_SYNC_SEED,
             GFDM_ZF_SEED, OTFS_LIMITS, SYMBOLS, fbmc_link, gfdm_amplification_db, gfdm_sync_link,
@@ -44,13 +44,12 @@ fn measure(m: &Measurement, full: bool) -> Curve {
 #[test]
 fn every_committed_curve_reproduces_its_smoke_prefix() {
     for m in measurements() {
-        let measured = measure(m, false);
-        let committed = load_curve(m.stem);
-        let drift = m.drift_db(&measured, &committed).expect("a usable point");
-        assert!(
-            drift.abs() < DRIFT_TOLERANCE_DB,
-            "{}: drifted {drift} dB from its committed curve",
-            m.stem
+        sweep::assert_prefix_matches(
+            m.stem,
+            &(m.link)(),
+            &ChannelSpec::default(),
+            &m.full,
+            &load_curve(m.stem),
         );
     }
 }
@@ -396,6 +395,23 @@ fn every_committed_limits_table_still_holds() {
         if let Err(faults) = limits::compare_tables(&measured, &committed, LIMITS_TOLERANCE) {
             panic!("{stem} regressed:\n  {}", faults.join("\n  "));
         }
+    }
+}
+
+#[test]
+#[ignore = "full sweep; nightly holds every committed curve over its whole grid"]
+fn every_committed_curve_holds_over_its_full_grid() {
+    for m in measurements() {
+        let tier = m.tier(true);
+        let measured = sweep::measure_ber(
+            &(m.link)(),
+            &ChannelSpec::default(),
+            tier.grid,
+            tier.seed,
+            tier.min_errors,
+            tier.max_trial_bits,
+        );
+        sweep::assert_curve_matches(m.stem, &measured, &load_curve(m.stem));
     }
 }
 

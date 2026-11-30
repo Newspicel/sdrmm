@@ -14,7 +14,7 @@ pub const LINE_BYTES: usize = 11_850;
 /// The byte spans of each CADU that carry the MSU-MR stream, in order.
 pub const LINE_SPANS: [(usize, usize); 4] = [(22, 238), (278, 238), (534, 238), (790, 234)];
 pub const WIDTH: usize = 1_572;
-#[cfg(test)]
+#[cfg(any(test, feature = "synth"))]
 pub const CHANNELS: usize = 6;
 pub const TIME_AT: usize = 8;
 const PIXELS_AT: usize = 50;

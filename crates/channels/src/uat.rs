@@ -50,6 +50,7 @@ pub struct UatChannel {
     receiver: Receiver,
     recent: RecentFrames,
     reports: Vec<FisbReport>,
+    repeat_key: Vec<u8>,
     mapping: Mapping,
 }
 
@@ -70,20 +71,20 @@ impl NativeChannel for UatChannel {
             receiver: Receiver::new(),
             recent: RecentFrames::new((REPEAT_HOLD_S * INPUT_RATE_HZ) as u64),
             reports: Vec::new(),
+            repeat_key: Vec::new(),
             mapping: Mapping::natural(2),
         })
     }
 }
 
 impl Channel for UatChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         self.fisb = params(&settings)?.fisb;
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.receiver.reset();
-        self.recent.clear();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -91,11 +92,13 @@ impl Channel for UatChannel {
             fisb: self.fisb,
             recent: &mut self.recent,
             reports: &mut self.reports,
+            repeat_key: &mut self.repeat_key,
             events: &mut out.events,
         };
         self.receiver.set_tapping(out.symbols.wanted());
         self.receiver.process(iq, &mut sink);
         self.recent.advance(iq.len());
+        out.book(&mut self.receiver.lost);
         let offset_hz = f64::from(self.receiver.centre()) * INPUT_RATE_HZ / TAU;
         if !self.receiver.soft().is_empty() {
             out.symbols.levels(
@@ -107,16 +110,13 @@ impl Channel for UatChannel {
             );
         }
     }
-
-    fn rejected(&self) -> u32 {
-        self.receiver.rejected()
-    }
 }
 
 struct EventSink<'a> {
     fisb: bool,
     recent: &'a mut RecentFrames,
     reports: &'a mut Vec<FisbReport>,
+    repeat_key: &'a mut Vec<u8>,
     events: &'a mut Vec<DecoderEvent>,
 }
 
@@ -133,12 +133,36 @@ impl Sink for EventSink<'_> {
                     uplink::reports(&apdu, self.reports);
                 }
                 for report in self.reports.drain(..) {
-                    if self.recent.first(report.text.as_bytes()) {
+                    write_repeat_key(&report, self.repeat_key);
+                    if self.recent.first(self.repeat_key.as_slice()) {
                         self.events.push(DecoderEvent::of(&report));
                     }
                 }
             }
             Heard::Uplink { .. } => {}
+        }
+    }
+}
+
+/// Every part of a report, each length-prefixed, so two stations' reports with the same body
+/// stay apart.
+fn write_repeat_key(report: &FisbReport, key: &mut Vec<u8>) {
+    key.clear();
+    key.extend_from_slice(&report.product_id.to_be_bytes());
+    let parts = [
+        Some(report.product.as_str()),
+        report.location.as_deref(),
+        report.issued.as_deref(),
+        Some(report.text.as_str()),
+    ];
+    for part in parts {
+        match part {
+            Some(part) => {
+                key.push(1);
+                key.extend_from_slice(&(part.len() as u64).to_be_bytes());
+                key.extend_from_slice(part.as_bytes());
+            }
+            None => key.push(0),
         }
     }
 }

@@ -141,6 +141,16 @@ impl CckDemod {
         timing.update(energy(timing.early()), energy(timing.late()));
     }
 
+    /// Whether the last chip of `symbol`, read late, still lies inside the capture.
+    fn holds(&self, timing: &ChipTiming, symbol: usize) -> bool {
+        let Some(acquisition) = self.acquisition else {
+            return false;
+        };
+        let last = ((symbol + 1) * CHIPS - 1) * self.params.shaper.sps();
+        let position = acquisition.origin as f64 + timing.late() + last as f64;
+        position.round() < self.filtered.len() as f64
+    }
+
     fn bank_at(&self, origin: usize, symbol: usize, out: &mut [Complex<f32>]) {
         let mut chips = [Complex::new(0.0, 0.0); CHIPS];
         self.params
@@ -160,6 +170,9 @@ impl CckDemod {
         out.reserve(symbols);
         for k in 0..symbols {
             let index = preamble_symbols + k;
+            if !self.holds(&timing, index) {
+                return;
+            }
             self.tracked_bank(&timing, index, bank);
             tracker.derotate(bank);
             let label = self.params.codebook.decide(bank, index);
@@ -184,6 +197,9 @@ impl CckDemod {
         out.reserve(symbols * bits);
         for k in 0..symbols {
             let index = preamble_symbols + k;
+            if !self.holds(&timing, index) {
+                return;
+            }
             self.tracked_bank(&timing, index, bank);
             tracker.derotate(bank);
             self.params

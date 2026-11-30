@@ -77,6 +77,17 @@ fn a_lane_already_in_an_array_is_refused_elsewhere() {
 }
 
 #[test]
+fn a_verdict_leaves_no_wire_behind_for_the_next() {
+    let mut graph = arrays();
+    graph
+        .nodes
+        .push(node("south", NodeBody::Array(ArrayNode::default())));
+    let all = verdicts(&graph, ("dev", "iq2"), &lanes(Coherence::TimeSync));
+    assert_eq!(verdict(&all, "north", "lane"), Some(&None));
+    assert_eq!(verdict(&all, "south", "lane"), Some(&None));
+}
+
+#[test]
 fn verdicts_cover_only_inputs_of_the_dragged_type() {
     let all = verdicts(&arrays(), ("dev", "iq2"), &lanes(Coherence::TimeSync));
     assert!(all.iter().all(|(_, port, _)| port != "position"));

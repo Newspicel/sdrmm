@@ -245,10 +245,6 @@ impl RdsDecoder {
         );
     }
 
-    pub(crate) fn reset(&mut self) {
-        *self = Self::new(self.mpx_rate);
-    }
-
     /// Keeps the phase-locked BPSK points of each block while a scope looks at them.
     pub(crate) fn watch(&mut self, watched: bool) {
         self.watched = watched;
@@ -1357,12 +1353,23 @@ mod tests {
     }
 
     #[test]
-    fn reset_forgets_the_station() {
-        let mut decoder = RdsDecoder::new(RATE);
-        let events = run(&mut decoder, &composite(&station(), 3.0, None, RATE));
+    fn a_retune_forgets_the_station() {
+        use sdrmm_decoder::{ChannelCtx, ChannelOutputs, NativeChannel};
+        let open = || {
+            crate::wfm::WfmChannel::new(
+                ChannelCtx { input_rate: RATE },
+                sdrmm_decoder_test_support::settings(
+                    sdrmm_wire::ChannelParams::of(&crate::wfm::WfmParams::default())
+                        .expect("wfm settings"),
+                ),
+            )
+            .expect("channel")
+        };
+        let mut channel = open();
+        let events = run(&mut channel.rds, &composite(&station(), 3.0, None, RATE));
         assert!(!events.is_empty());
-        decoder.reset();
-        assert_eq!(decoder.frames.groups, 0);
-        assert_eq!(decoder.frames.station.ps.text, None);
+        sdrmm_decoder_test_support::retune(&mut channel, &mut ChannelOutputs::default(), open);
+        assert_eq!(channel.rds.frames.groups, 0);
+        assert_eq!(channel.rds.frames.station.ps.text, None);
     }
 }

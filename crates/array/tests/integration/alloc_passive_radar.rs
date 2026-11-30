@@ -7,11 +7,11 @@ use sdrmm_array::passive_radar::{
     CfarParams, ClutterMethod, ClutterParams, Illuminator, PassiveRadarParams, ReferenceCleaning,
 };
 use sdrmm_array::passive_radar::{
-    CpiJob, CpiStage, CpuCaf, FrontStage, InLanes, JobSink, RadarCtx, RadarPod, fill_surface,
-    fill_update, plan,
+    CpiJob, CpiStage, CpuCaf, FrontStage, InLanes, JobSink, RadarCtx, RadarPod, TrackPod,
+    TrackSlots, fill_surface, fill_update, plan,
 };
 use sdrmm_wire::{frame::RangeDopplerOwned, frame::SurfaceFrame};
-use sdrmm_wire::{radar::LIGHT_SPEED_M_S, radar::RadarUpdate};
+use sdrmm_wire::{radar::LIGHT_SPEED_M_S, radar::MAX_RADAR_TRACKS, radar::RadarUpdate};
 
 #[cfg(test)]
 mod passive_radar {
@@ -264,6 +264,7 @@ mod passive_radar {
         let mut pool = Pool::new(plan.front.lanes.len(), plan.shape.window());
         let mut pod = RadarPod::new(&plan);
         let mut update = RadarUpdate::reserved();
+        let mut slots = TrackSlots::reserved(MAX_RADAR_TRACKS);
         let mut surface = SurfaceFrame::RangeDoppler(RangeDopplerOwned::default());
         let mut runs = 0;
         let mut start = 0;
@@ -282,7 +283,7 @@ mod passive_radar {
             while let Some(job) = pool.ready.pop_front() {
                 let mut step = || {
                     cpi.run(&job, &mut pod);
-                    fill_update(&pod, &mut update);
+                    fill_update(&pod, &mut update, &mut slots);
                     fill_surface(&pod, &mut surface);
                 };
                 if runs < 5 {
@@ -298,5 +299,37 @@ mod passive_radar {
         }
         assert_eq!(runs, 8);
         assert!(!update.detections.is_empty());
+    }
+
+    #[test]
+    fn a_changing_track_count_does_not_allocate() {
+        let ctx = RadarCtx {
+            sample_rate: 250_000.0,
+            center_hz: CENTER_HZ,
+            elements: 5,
+            positions_m: positions(),
+            manifold: None,
+            tuned_together: true,
+        };
+        let plan = plan(&ctx, &PassiveRadarParams::default()).unwrap();
+        let mut pod = RadarPod::new(&plan);
+        for (id, track) in pod.tracks.iter_mut().enumerate() {
+            *track = TrackPod {
+                id: u32::try_from(id).unwrap(),
+                trail_len: track.trail.len(),
+                ..TrackPod::EMPTY
+            };
+        }
+        let trail = TrackPod::EMPTY.trail.len();
+        let mut update = RadarUpdate::reserved();
+        let mut slots = TrackSlots::reserved(MAX_RADAR_TRACKS);
+        assert_no_alloc("track count", || {
+            for count in [2, 0, 3, MAX_RADAR_TRACKS, 1, 0, 5] {
+                pod.track_count = count;
+                fill_update(&pod, &mut update, &mut slots);
+                assert_eq!(update.tracks.len(), count);
+                assert!(update.tracks.iter().all(|track| track.trail.len() == trail));
+            }
+        });
     }
 }

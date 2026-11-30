@@ -1,4 +1,44 @@
+use sdrmm_media::{Codec, CodecCache, Media};
+
 use super::superframe::AudioFormat;
+
+/// Plays DAB+ access units under the codec of their format, kept while the format holds.
+pub struct Playout {
+    codecs: CodecCache<AudioFormat>,
+}
+
+impl Default for Playout {
+    fn default() -> Self {
+        Self {
+            codecs: CodecCache::new(codec),
+        }
+    }
+}
+
+impl Playout {
+    /// Hands one access unit to `media`, stripped of its PAD and fill, or counts it lost there.
+    pub fn unit(&mut self, unit: &[u8], format: AudioFormat, media: &mut Media) {
+        let codec = match self.codecs.codec(format) {
+            Ok(codec) => codec,
+            Err(reason) => return media.lose_unplaced(1, reason),
+        };
+        match access_unit(unit) {
+            Ok(raw) => media.push(codec, raw, None),
+            Err(reason) => media.lose(codec, 1, reason),
+        }
+    }
+
+    /// Counts `units` access units in `format` lost for `reason`.
+    pub fn lose(&mut self, units: u32, format: AudioFormat, reason: &str, media: &mut Media) {
+        self.codecs.lose(media, format, units, reason);
+    }
+}
+
+fn codec(format: AudioFormat) -> Result<Codec, String> {
+    audio_specific_config(format)
+        .map_err(str::to_owned)
+        .and_then(|config| Codec::fdk(&config, None))
+}
 
 struct Bits {
     bytes: Vec<u8>,
@@ -17,9 +57,11 @@ impl Bits {
     }
 }
 
+/// MPEG Surround rides in an extension payload over a plain stereo core, so the config names
+/// the core alone and the surround signalling is left out.
 pub fn audio_specific_config(format: AudioFormat) -> Result<Vec<u8>, &'static str> {
-    if format.surround != 0 || !matches!(format.sample_rate_hz, 32000 | 48000) {
-        return Err("Unsupported DAB+ surround or sample rate");
+    if !matches!(format.sample_rate_hz, 32000 | 48000) {
+        return Err("Unsupported DAB+ sample rate");
     }
     let mut config = Bits {
         bytes: Vec::with_capacity(4),
@@ -77,7 +119,7 @@ pub fn access_unit(mut unit: &[u8]) -> Result<&[u8], &'static str> {
 #[cfg(test)]
 mod tests {
     use sdrmm_decoder::{AUDIO_RATE, ChannelOutputs};
-    use sdrmm_media::{Codec, Media, decode_audio, length_prefixed};
+    use sdrmm_media::{decode_audio, length_prefixed};
 
     use super::*;
 
@@ -93,11 +135,52 @@ mod tests {
         assert_eq!(audio_specific_config(format), Ok(vec![0x11, 0x8C]));
         assert!(
             audio_specific_config(AudioFormat {
-                surround: 1,
+                sample_rate_hz: 44_100,
                 ..format
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn an_mpeg_surround_service_plays_its_stereo_core() {
+        let core = AudioFormat {
+            sample_rate_hz: 48_000,
+            spectral_band_replication: true,
+            parametric_stereo: false,
+            stereo_core: true,
+            surround: 0,
+        };
+        assert_eq!(
+            audio_specific_config(AudioFormat {
+                surround: 1,
+                ..core
+            }),
+            audio_specific_config(core)
+        );
+        assert!(audio_specific_config(core).is_ok());
+    }
+
+    #[test]
+    fn the_access_units_of_every_format_fill_a_superframe_of_120_ms() {
+        let superframe = AUDIO_RATE as usize * 120 / 1000;
+        for (sample_rate_hz, spectral_band_replication) in [
+            (48_000, false),
+            (48_000, true),
+            (32_000, false),
+            (32_000, true),
+        ] {
+            let format = AudioFormat {
+                sample_rate_hz,
+                spectral_band_replication,
+                ..AudioFormat::default()
+            };
+            let unit = codec(format)
+                .expect("codec")
+                .unit_frames()
+                .expect("a unit length");
+            assert_eq!(unit * format.access_units(), superframe, "{format:?}");
+        }
     }
 
     #[test]
@@ -109,7 +192,7 @@ mod tests {
     /// What the media worker plays of DAB+ `units` in `format`, framed as the channel frames them.
     fn played(units: &[&[u8]], format: AudioFormat) -> Vec<f32> {
         let mut media = Media::new().expect("worker");
-        let codec = Codec::fdk(&audio_specific_config(format).expect("config"), None);
+        let codec = codec(format).expect("codec");
         for unit in units {
             media.push(&codec, access_unit(unit).expect("unit"), None);
         }
@@ -170,7 +253,7 @@ mod tests {
                 stereo_core: stereo,
                 surround: 0,
             };
-            let codec = Codec::fdk(&audio_specific_config(format).expect("config"), None);
+            let codec = codec(format).expect("codec");
             let decoded = decode_audio(
                 &codec,
                 length_prefixed(source)

@@ -59,7 +59,7 @@ fn read_standard(raw: &[u8]) -> Option<usize> {
     }
     let mut count = reader.read(4)? as usize;
     if count == 15 {
-        count += reader.read(8)? as usize - 1;
+        count = 14 + reader.read(8)? as usize;
     }
     if reader.read(4)? != SBR_EXTENSION {
         return None;
@@ -114,4 +114,11 @@ fn the_extra_sbr_bit_follows_the_header_and_data_flag() {
     assert_eq!(sbr_extra_bit(&mut reader), Some(1 + 14 + 2 + 5 + 6 + 1));
     let mut reader = BitReader::new(&[0b0100_0000]);
     assert_eq!(sbr_extra_bit(&mut reader), Some(6));
+}
+
+#[test]
+fn sbr_data_that_ends_before_its_extra_bit_is_damaged() {
+    let reader = BitReader::new(&[0x00]);
+    let mut writer = BitWriter::with_capacity(4);
+    assert_eq!(write_sbr(&mut writer, &reader, 0..2, false), Err(DAMAGED));
 }

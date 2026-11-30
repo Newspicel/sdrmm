@@ -3,7 +3,7 @@ use crate::builtin::fixtures::{Fixture, Positive, reads};
 use sdrmm_wire::ChannelParams;
 
 pub(crate) fn noise_figure_decoder() -> Positive {
-    reads(&["Y 10.00 dB"]).hearing(|| signal().heard())
+    reads(&["Y 10.00 dB"]).hearing(signal)
 }
 
 fn signal() -> Fixture {

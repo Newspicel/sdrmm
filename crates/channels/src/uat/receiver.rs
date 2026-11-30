@@ -2,6 +2,7 @@
 //! word on both sample phases, and a slicer whose threshold the sync word sets.
 
 use num_complex::Complex;
+use sdrmm_decoder::Tally;
 use sdrmm_dsp::{hamming_distance, phase_diff_into};
 
 use super::fec::{Codes, Downlink, LONG_BYTES, UPLINK_BYTES, UPLINK_DATA};
@@ -47,7 +48,7 @@ pub(crate) struct Receiver {
     origin: u64,
     cursor: usize,
     registers: [u64; SAMPLES_PER_BIT],
-    rejected: u32,
+    pub(crate) lost: Tally,
     failed: Option<u64>,
     adsb: [[u8; LONG_BYTES]; SAMPLES_PER_BIT],
     adsb_reliability: [f32; LONG_BYTES],
@@ -91,7 +92,7 @@ impl Receiver {
             origin: 0,
             cursor: 0,
             registers: [0; SAMPLES_PER_BIT],
-            rejected: 0,
+            lost: Tally::default(),
             failed: None,
             adsb: [[0; LONG_BYTES]; SAMPLES_PER_BIT],
             adsb_reliability: [0.0; LONG_BYTES],
@@ -119,19 +120,6 @@ impl Receiver {
     /// The last heard frame's slicing threshold: the carrier's phase step per sample.
     pub(crate) fn centre(&self) -> f32 {
         self.centre
-    }
-
-    /// Sync words found whose frame the code could not repair.
-    pub(crate) fn rejected(&self) -> u32 {
-        self.rejected
-    }
-
-    pub(crate) fn reset(&mut self) {
-        self.previous = Complex::default();
-        self.steps.clear();
-        self.power.clear();
-        self.cursor = 0;
-        self.registers = [0; SAMPLES_PER_BIT];
     }
 
     pub(crate) fn process(&mut self, iq: &[Complex<f32>], sink: &mut impl Sink) {
@@ -179,7 +167,7 @@ impl Receiver {
                 self.registers = [0; SAMPLES_PER_BIT];
             } else {
                 self.failed = Some(absolute);
-                self.rejected = self.rejected.saturating_add(1);
+                self.lost.reject(1);
             }
         }
     }

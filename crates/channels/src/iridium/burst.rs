@@ -12,6 +12,7 @@ const ONSET_LEAD: u64 = 64;
 struct Active {
     start: u64,
     last_hot: u64,
+    lowest: f32,
 }
 
 pub struct Window {
@@ -67,6 +68,7 @@ impl BurstDetector {
                 self.active = Some(Active {
                     start: end - BLOCK as u64,
                     last_hot: end,
+                    lowest: mean,
                 });
             }
             None => {
@@ -76,6 +78,7 @@ impl BurstDetector {
                 if hot {
                     active.last_hot = end;
                 }
+                active.lowest = active.lowest.min(mean);
                 let quiet = end - active.last_hot >= POST_SAMPLES;
                 let long = end - active.start >= MAX_BURST_SAMPLES;
                 if quiet || long {
@@ -85,10 +88,37 @@ impl BurstDetector {
                         onset: active.start.saturating_sub(ONSET_LEAD),
                     });
                     self.active = None;
+                    if !quiet {
+                        self.floor = Some(active.lowest);
+                    }
                 } else {
                     self.active = Some(active);
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn steady(amplitude: f32, samples: usize) -> Vec<Complex<f32>> {
+        vec![Complex::new(amplitude, 0.0); samples]
+    }
+
+    #[test]
+    fn a_level_step_settles_instead_of_holding_the_detector_open() {
+        let mut detector = BurstDetector::new();
+        let mut windows = Vec::new();
+        detector.push(&steady(1.0, 50 * BLOCK), &mut windows);
+        detector.push(&steady(2.0, 400 * BLOCK), &mut windows);
+        assert_eq!(windows.len(), 1);
+        assert!(detector.active.is_none());
+        windows.clear();
+        detector.push(&steady(8.0, 10 * BLOCK), &mut windows);
+        detector.push(&steady(2.0, 20 * BLOCK), &mut windows);
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].onset, 450 * BLOCK as u64 - ONSET_LEAD);
     }
 }

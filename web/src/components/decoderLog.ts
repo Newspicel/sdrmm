@@ -166,15 +166,33 @@ export function collectLive(
   return kept.length > cap ? kept.slice(0, cap) : kept;
 }
 
+const STORED_ROWS = new WeakMap<DecoderLogEntry, LogRow>();
+const LIVE_ROWS = new WeakMap<DecodedRecord, LogRow>();
+
+/** One row object per entry or record, so an unchanged row skips its redraw. */
+function cachedRow<T extends object>(
+  cache: WeakMap<T, LogRow>,
+  source: T,
+  make: (source: T) => LogRow,
+): LogRow {
+  const known = cache.get(source);
+  if (known !== undefined) {
+    return known;
+  }
+  const row = make(source);
+  cache.set(source, row);
+  return row;
+}
+
 export function buildRows(
   entries: readonly DecoderLogEntry[],
   live: readonly DecodedRecord[],
 ): LogRow[] {
-  const stored = entries.map(storedRow);
+  const stored = entries.map((entry) => cachedRow(STORED_ROWS, entry, storedRow));
   const seen = new Set(stored.map(rowSignature));
   const rows: LogRow[] = [];
   for (const record of live) {
-    const row = liveRow(record);
+    const row = cachedRow(LIVE_ROWS, record, liveRow);
     const key = rowSignature(row);
     if (!seen.has(key)) {
       seen.add(key);
@@ -244,6 +262,19 @@ export function callsignTitle(callsign: Callsign): string {
   return `${callsign.country}, ${callsign.continent}, CQ ${callsign.cq_zone}, ITU ${callsign.itu_zone}`;
 }
 
+/**
+ * Rows a clear removed: the server's count plus the live rows it never stored. Only the list view
+ * knows which live rows are stored, so the grouped view counts the server alone.
+ */
+export function clearedCount(deleted: number, rows: readonly LogRow[], listed: boolean): number {
+  return listed ? deleted + rows.filter((row) => row.live).length : deleted;
+}
+
+/** Stripes counted from the oldest row, so a row arriving on top leaves every stripe in place. */
+export function stripedAt(index: number, count: number): boolean {
+  return (count - 1 - index) % 2 === 1;
+}
+
 export function droppedNotice(lost: number, dropped: number): string | null {
   if (lost <= 0 && dropped <= 0) {
     return null;
@@ -264,6 +295,20 @@ function frameWord(n: number): string {
 
 export function rowSignature(row: LogRow): string {
   return `${row.at}|${row.kind}|${row.source}|${row.station ?? ""}|${row.summary}`;
+}
+
+/**
+ * One id per row that a live frame keeps once the log stores it, so an opened or anchored row
+ * holds across a refetch. Rows that look the same get a count, keeping every id unique.
+ */
+export function rowIds(rows: readonly LogRow[]): string[] {
+  const seen = new Map<string, number>();
+  return rows.map((row) => {
+    const signature = rowSignature(row);
+    const repeat = seen.get(signature) ?? 0;
+    seen.set(signature, repeat + 1);
+    return repeat === 0 ? signature : `${signature}#${repeat}`;
+  });
 }
 
 function timeMs(at: string): number {

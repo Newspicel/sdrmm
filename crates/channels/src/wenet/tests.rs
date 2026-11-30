@@ -38,8 +38,8 @@ impl Received {
                 panic!("unexpected event {event:?}");
             }
         }
-        self.progress += out.video.len();
-        self.images.append(&mut out.images);
+        out.drain_live(|_| self.progress += 1);
+        self.images.extend(out.drain_images());
     }
 }
 
@@ -144,6 +144,86 @@ fn the_gps_fix_takes_the_picture_callsign_once_known() {
     let received = decode(&iq, &[4_096]);
     let fix = received.telemetry.last().expect("a fix");
     assert_eq!(fix.callsign.as_deref(), Some(CALLSIGN));
+}
+
+fn picture_halves() -> [Vec<Complex<f32>>; 2] {
+    let packets = wenet_synth::ssdv_packets();
+    let (first, second) = packets.split_at(packets.len() / 2);
+    [first, second].map(|half| wenet_synth::modulate(WenetMode::Uart, half, RATE))
+}
+
+fn assert_shown_then_filled(received: &Received) {
+    let [partial, whole] = received.pictures.as_slice() else {
+        panic!("pictures {:?}", received.pictures);
+    };
+    assert!(!partial.complete, "{partial:?}");
+    assert!(whole.complete, "{whole:?}");
+    assert_eq!(whole.packets as usize, wenet_synth::ssdv_packets().len());
+    assert_eq!(whole.packets_lost, 0);
+    assert!(received.images.last().is_some_and(|image| image.complete));
+}
+
+#[test]
+fn a_picture_keeps_filling_after_a_six_second_fade() {
+    let [mut iq, second] = picture_halves();
+    iq.resize(iq.len() + (6.0 * RATE) as usize, Complex::default());
+    iq.extend(second);
+    assert_shown_then_filled(&decode(&iq, &[65_536]));
+}
+
+#[test]
+fn a_picture_keeps_filling_after_a_retune() {
+    let [first, second] = picture_halves();
+    let mut chan = channel();
+    let mut received = Received::default();
+    let mut out = ChannelOutputs::default();
+    for (index, half) in [first, second].iter().enumerate() {
+        if index == 1 {
+            out.reset();
+            chan.retuned(&mut out);
+            received.take(&mut out);
+        }
+        for block in half.chunks(4_096) {
+            out.reset();
+            chan.process(block, &mut out);
+            received.take(&mut out);
+        }
+    }
+    assert_shown_then_filled(&received);
+}
+
+fn heard_and_rejected(iq: &[Complex<f32>]) -> (Received, u32) {
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(channel());
+    let mut received = Received::default();
+    let mut out = ChannelOutputs::default();
+    for block in iq.chunks(4_096) {
+        out.reset();
+        chan.process(block, &mut out);
+        received.take(&mut out);
+    }
+    (received, chan.losses().rejected())
+}
+
+#[test]
+fn a_frame_whose_ldpc_block_is_ruined_is_booked_as_rejected() {
+    for mode in WenetMode::ALL {
+        let packets = wenet_synth::packets();
+        let clean = wenet_synth::modulate(mode, &packets, RATE);
+        let frame_samples =
+            frame::frame_bits(mode, &frame::code(), &packets[0]).len() as f64 * RATE / mode.baud();
+        let mut ruined = clean.clone();
+        let start = ruined.len() / 2;
+        for sample in &mut ruined[start..start + (frame_samples / 3.0) as usize] {
+            *sample = sample.conj();
+        }
+        assert_eq!(heard_and_rejected(&clean).1, 0, "{mode:?}");
+        let (heard, rejected) = heard_and_rejected(&ruined);
+        assert!(
+            rejected >= 1,
+            "{mode:?} lost a frame in silence: {} pictures",
+            heard.pictures.len()
+        );
+    }
 }
 
 #[test]

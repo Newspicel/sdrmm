@@ -3,7 +3,7 @@ use crate::builtin::fixtures::{Fixture, Positive, reads, with_tail};
 use sdrmm_wire::ChannelParams;
 
 pub(crate) fn rtty_decoder() -> Positive {
-    reads(&[r#""text":"CQ CQ DE DL1ABC K""#]).hearing(|| signal().heard())
+    reads(&[r#""text":"CQ CQ DE DL1ABC K""#]).hearing(signal)
 }
 
 fn signal() -> Fixture {

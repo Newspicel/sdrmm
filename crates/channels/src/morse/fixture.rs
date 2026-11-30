@@ -10,7 +10,7 @@ pub(crate) fn morse_decoder() -> Positive {
         r#""text":" SDR""#,
         r#""text":" K""#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

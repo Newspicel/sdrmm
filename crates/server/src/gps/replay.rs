@@ -140,21 +140,13 @@ impl GpsHub {
         let hub = Arc::downgrade(self);
         let route = RouteState::from(state);
         let resolved = state.resolved.subscribe();
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            tracing::warn!("no runtime in context: recorded positions will not play back");
-            return;
-        };
-        handle.spawn(async move {
-            let mut tick = tokio::time::interval(REPLAY_EVERY);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                tick.tick().await;
-                let Some(hub) = hub.upgrade() else {
-                    break;
-                };
-                hub.step_replays(&route, &resolved);
-            }
-        });
+        state
+            .supervisor
+            .every("position replay", REPLAY_EVERY, move || {
+                if let Some(hub) = hub.upgrade() {
+                    hub.step_replays(&route, &resolved);
+                }
+            });
     }
 
     fn step_replays(&self, route: &RouteState, resolved: &watch::Receiver<Arc<Resolved>>) {

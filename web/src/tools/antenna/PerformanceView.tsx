@@ -10,7 +10,7 @@ import { bandFits, type HamBand } from "../nanovna/bands";
 import { FrequencyChart, Legend } from "../nanovna/MeasureView";
 import type { MarkerRow } from "../nanovna/markers";
 import type { Domain } from "../nanovna/Plot";
-import { BandTable, formatSwr, matchQuality } from "../nanovna/Readouts";
+import { BandTable, formatSwr, matchQuality, RowPick } from "../nanovna/Readouts";
 import { SmithChart } from "../nanovna/SmithChart";
 import { LIVE_COLOR, nearestIndex, REFERENCE_COLORS, type Subject } from "../nanovna/views";
 import { PatternChart } from "./PatternChart";
@@ -169,7 +169,7 @@ function bandWindow(band: HamBand): Domain {
   return { low: band.startHz - margin, high: band.stopHz + margin };
 }
 
-function MatchingTable({
+export function MatchingTable({
   simulation,
   frequencyHz,
   list,
@@ -203,7 +203,6 @@ function MatchingTable({
             return (
               <tr
                 key={matching.id}
-                aria-selected={matching.id === selected}
                 title={matching.detail}
                 onClick={() => onSelect(matching.id)}
                 className={`cursor-pointer border-t border-line/60 ${
@@ -213,8 +212,10 @@ function MatchingTable({
                 }`}
               >
                 <td className="py-1 pl-1">
-                  <span className="font-sans">{matching.label}</span>
-                  <span className="ml-2 text-2xs text-ink-faint">{matching.detail}</span>
+                  <RowPick pressed={matching.id === selected} onPick={() => onSelect(matching.id)}>
+                    <span className="font-sans">{matching.label}</span>
+                    <span className="ml-2 text-2xs text-ink-faint">{matching.detail}</span>
+                  </RowPick>
                 </td>
                 <td className={`py-1 text-right ${quality.tone}`}>
                   <span className="inline-flex items-center gap-1">

@@ -1,9 +1,11 @@
+import { RECORDING_LIMITS } from "../lib/limits";
 import type { RecordingFormat, RecordingInfo, RecordingStatus } from "../lib/types";
 import { formatBytes, formatMhz, formatSampleRate } from "./format";
 
-export const MAX_RECORDING_TAGS = 32;
-export const MAX_RECORDING_TAG_LEN = 48;
-export const MAX_RECORDING_NAME_LEN = 120;
+export const MAX_RECORDING_TAGS = RECORDING_LIMITS.tags;
+export const MAX_RECORDING_TAG_LEN = RECORDING_LIMITS.tag_len;
+export const MAX_RECORDING_NAME_LEN = RECORDING_LIMITS.name_len;
+export const MAX_RECORDING_NOTE_LEN = RECORDING_LIMITS.note_len;
 
 export const downloadFormats: ReadonlyArray<{
   format: RecordingFormat;
@@ -120,6 +122,21 @@ export function recordingProvenance(recording: RecordingInfo): string {
 
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
+}
+
+export interface LibraryState {
+  pending: boolean;
+  failed: boolean;
+  iq: number;
+  audio: number;
+}
+
+/** The hint over an empty library: none while either list has a file or the list failed. */
+export function emptyLibraryHint({ pending, failed, iq, audio }: LibraryState): string | null {
+  if (iq > 0 || audio > 0 || failed) {
+    return null;
+  }
+  return pending ? "Loading" : "No recordings yet.";
 }
 
 export async function deleteAll(deletions: ReadonlyArray<() => Promise<void>>): Promise<number> {

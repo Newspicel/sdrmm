@@ -11,7 +11,7 @@ pub(crate) fn horus_decoder() -> Positive {
         r#""time":"07:30:42""#,
         r#""temperature_c":37.0"#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {
@@ -21,4 +21,5 @@ fn signal() -> Fixture {
             "../../../../fixtures/horus/horus_v1_iq_8k.sigmf-data"
         )),
     )
+    .listening(layer2::MAX_CODED_BITS as f64 / f64::from(BAUD) + 1.0)
 }

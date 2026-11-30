@@ -15,7 +15,7 @@ use super::modulate::modulate;
 use super::receiver::ChannelDecoder;
 use super::{CHANNEL_RATE, IridiumChannel};
 use sdrmm_decoder::{Channel, ChannelCtx};
-use sdrmm_decoder_test_support::{run_events, settings};
+use sdrmm_decoder_test_support::{add_awgn, run_events, settings};
 
 const OFF_AIR_RA: &str = "0011000000110000111100111111100001001010010011010011101101101100001001101011100001110011001100110000000111100010010011010011101011110101110100010010011010000111000101000111100110001000111111111111111111111111111111111111111111111111111111111111111110010111";
 const OFF_AIR_IDA: &str = "0011000000110000111100110011000110001101111001011111011101001001100100101110100110001000000101000000000101001100010000001100000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010001000010010001100000000000000110010001000000010001000110000";
@@ -94,34 +94,6 @@ fn xng(iq: &[Complex<f32>]) -> Vec<Snapshot> {
         .flat_map(|chunk| decoder.process(chunk))
         .map(|frame| xng_snapshot(&frame))
         .collect()
-}
-
-pub(super) struct Gaussian(pub(super) u64);
-
-impl Gaussian {
-    fn unit(&mut self) -> f64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        ((self.0 >> 11) as f64 + 0.5) / (1u64 << 53) as f64
-    }
-
-    pub(super) fn sample(&mut self, sigma: f32) -> Complex<f32> {
-        let radius = (-2.0 * self.unit().ln()).sqrt();
-        let angle = std::f64::consts::TAU * self.unit();
-        Complex::new(
-            (radius * angle.cos()) as f32 * sigma,
-            (radius * angle.sin()) as f32 * sigma,
-        )
-    }
-}
-
-pub(super) fn add_noise(iq: &mut [Complex<f32>], sigma: f32, seed: u64) {
-    let mut noise = Gaussian(seed);
-    for sample in iq {
-        *sample += noise.sample(sigma);
-    }
 }
 
 pub(super) fn place(bursts: &[Vec<Complex<f32>>], gap: usize) -> Vec<Complex<f32>> {
@@ -223,7 +195,7 @@ fn modulated_stream(bursts: &[Vec<u8>], sigma: f32, seed: u64) -> Vec<Complex<f3
         })
         .collect();
     let mut stream = place(&iq, 12_000);
-    add_noise(&mut stream, sigma, seed);
+    add_awgn(&mut stream, sigma, seed);
     stream
 }
 
@@ -332,7 +304,7 @@ fn ira_rf_loopback() {
         &[0x12345678, 0x0BADCAFE],
     ));
     let mut iq = place(&[modulate(&bits, 64, CHANNEL_RATE, 1_500.0, 0.5)], 4_000);
-    add_noise(&mut iq, 0.006, 7);
+    add_awgn(&mut iq, 0.006, 7);
     let frames = ours(&iq);
     let (kind, details, _) = frames.first().expect("burst decodes");
     assert_eq!(kind, "ring-alert");
@@ -575,21 +547,23 @@ fn a_burst_that_carries_no_frame_is_reported_as_rejected() {
     let mut idle = ACCESS_DL.to_vec();
     idle.extend([0u8; 400]);
     let iq = modulated_stream(&[idle], 0.02, 17);
-    let mut chan = IridiumChannel::new(
-        ChannelCtx {
-            input_rate: CHANNEL_RATE,
-        },
-        settings(
-            ChannelParams::new("iridium", &IridiumParams::default()).expect("iridium settings"),
-        ),
-    )
-    .expect("iridium channel");
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(
+        IridiumChannel::new(
+            ChannelCtx {
+                input_rate: CHANNEL_RATE,
+            },
+            settings(
+                ChannelParams::new("iridium", &IridiumParams::default()).expect("iridium settings"),
+            ),
+        )
+        .expect("iridium channel"),
+    );
 
     let events = run_events(&mut chan, &iq);
 
     assert!(events.is_empty(), "an idle burst was reported as a frame");
     assert!(
-        chan.rejected() > 0,
+        chan.losses().rejected() > 0,
         "an idle burst was dropped without a word"
     );
 }
@@ -685,7 +659,7 @@ fn channel_decoder_matches_xng_on_the_reference_burst() {
 #[test]
 fn channel_decoder_stays_silent_on_noise() {
     let mut iq = vec![Complex::default(); 2_000_000];
-    add_noise(&mut iq, 0.05, 3);
+    add_awgn(&mut iq, 0.05, 3);
     assert!(xng(&iq).is_empty());
     assert!(ours(&iq).is_empty());
 }

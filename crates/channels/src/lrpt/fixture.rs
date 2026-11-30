@@ -8,7 +8,8 @@ pub(crate) fn lrpt_decoder() -> Positive {
         r#""apids":[64,65,66]"#,
         r#""complete":true"#,
     ])
-    .hearing(|| signal().heard())
+    .pictures(1)
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

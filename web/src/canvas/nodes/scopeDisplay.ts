@@ -31,6 +31,9 @@ const AVERAGE_KEY = "sdrmm.scopeAverage";
 const OVERLAP_KEY = "sdrmm.scopeOverlap";
 const NO_TRACES: readonly TraceMode[] = [];
 const TRACE_FRACTION = 0.32;
+const TRACE_KEY_STEP = 0.02;
+export const TRACE_MIN = 0.15;
+export const TRACE_MAX = 0.75;
 const IS_TRACES = listOf(oneOf(TRACE_MODES));
 const IS_RANGE = orNull(isDbWindow);
 const IS_UNIT = within(0, 1);
@@ -169,4 +172,19 @@ export function useScopeDisplay(node: string): ScopeDisplay {
     traceFraction,
     setTraceFraction,
   };
+}
+
+export function clampTraceFraction(fraction: number): number {
+  return Math.min(TRACE_MAX, Math.max(TRACE_MIN, fraction));
+}
+
+/// The split an arrow key moves the trace and waterfall divider to, or null for any other key.
+export function nudgeTraceFraction(fraction: number, key: string): number | null {
+  if (key === "ArrowUp") {
+    return clampTraceFraction(fraction - TRACE_KEY_STEP);
+  }
+  if (key === "ArrowDown") {
+    return clampTraceFraction(fraction + TRACE_KEY_STEP);
+  }
+  return null;
 }

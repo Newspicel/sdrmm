@@ -1,9 +1,10 @@
+use std::time::Duration;
+
 use sdrmm_dsp::{GF256_PRIMITIVE, ReedSolomon, crc16_genibus_ok, crc16_msb};
 
-use sdrmm_decoder::AUDIO_RATE;
-
 pub const FRAMES: usize = 5;
-pub const CIF_AUDIO_FRAMES: usize = AUDIO_RATE as usize * 24 / 1_000;
+/// The air time of one common interleaved frame.
+pub const CIF_TIME: Duration = Duration::from_millis(24);
 pub const CODEWORD: usize = 120;
 pub const DATA: usize = 110;
 const FIRE_POLY: u16 = 0x782F;
@@ -38,11 +39,6 @@ impl AudioFormat {
             parametric_stereo: byte & 0x08 != 0,
             surround: byte & 0x07,
         }
-    }
-
-    #[must_use]
-    pub const fn unit_audio_frames(self) -> usize {
-        FRAMES * CIF_AUDIO_FRAMES / self.access_units()
     }
 
     #[must_use]
@@ -514,10 +510,6 @@ mod tests {
             .sum();
         assert!(matches!(seen[FRAMES - 1], Superframe::Ready(_)), "{seen:?}");
         assert_eq!((ready, lost), (2, FRAMES), "{seen:?}");
-        assert_eq!(
-            FRAMES * CIF_AUDIO_FRAMES,
-            format().access_units() * format().unit_audio_frames()
-        );
     }
 
     fn zero_padded_stream(frame_bytes: usize, superframes: usize) -> Vec<Vec<u8>> {

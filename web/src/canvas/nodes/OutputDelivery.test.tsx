@@ -7,9 +7,18 @@ function readout(status: DeliveryStatus | null): string {
 }
 
 describe("DeliveryReadout", () => {
-  it("shows nothing before the first report", () => {
-    expect(readout(null)).toBe("");
-    expect(readout({ node: "out", delivered: 0, failed: 0, error: null })).toBe("");
+  it("keeps Sent and Failed at zero before the first report", () => {
+    const idle = { node: "out", delivered: 0, failed: 0, error: null };
+    for (const html of [readout(null), readout(idle)]) {
+      expect(html).toMatch(/>Sent<b[^>]*>0</);
+      expect(html).toMatch(/>Failed<b[^>]*>0</);
+      expect(html).not.toContain("text-warn");
+    }
+  });
+
+  it("marks failed deliveries in warning ink", () => {
+    const html = readout({ node: "out", delivered: 3, failed: 2, error: null });
+    expect(html).toMatch(/>Failed<b[^>]*text-warn[^>]*>2</);
   });
 
   it("shows a failed delivery as a fault with counts", () => {

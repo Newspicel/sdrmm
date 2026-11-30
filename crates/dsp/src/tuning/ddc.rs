@@ -130,10 +130,12 @@ impl Ddc {
         }
         let ratio = output_rate / rate;
         span += fraction_span(ratio) * input_rate / rate;
+        let mut nco = Nco::new(0.0, 1.0);
+        nco.set_turns(-offset_hz / input_rate);
         Ok(Self {
             settling: (span * output_rate / input_rate).ceil() as usize,
             input_rate,
-            nco: Nco::new((-offset_hz) as f32, input_rate as f32),
+            nco,
             stages,
             fraction: Fraction::for_ratio(ratio, keep),
             mixed: Vec::new(),
@@ -161,8 +163,7 @@ impl Ddc {
     }
 
     pub fn set_offset(&mut self, offset_hz: f64) {
-        self.nco
-            .set_freq((-offset_hz) as f32, self.input_rate as f32);
+        self.nco.set_turns(-offset_hz / self.input_rate);
     }
 
     /// Mixes and runs the first stage chunk by chunk, and the later stages as soon as their

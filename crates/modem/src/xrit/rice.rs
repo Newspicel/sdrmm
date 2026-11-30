@@ -9,8 +9,8 @@ pub const NN: u16 = 32;
 
 const ID_LEN: u32 = 3;
 const RAW_ID: u32 = (1 << ID_LEN) - 1;
-const REST_OF_SEGMENT: u32 = 5;
-const SEGMENT_BLOCKS: usize = 64;
+pub(super) const REST_OF_SEGMENT: u32 = 5;
+pub(super) const SEGMENT_BLOCKS: usize = 64;
 const MAX_SECOND_EXTENSION: u32 = 90;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

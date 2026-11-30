@@ -5,6 +5,7 @@ import { BTN, BTN_ROW, FIELD, LABEL } from "../../components/controls";
 import { NumberField } from "../../components/NumberField";
 import { Segmented } from "../../components/Segmented";
 import { nmeaDevicesQuery, phonesQuery } from "../../lib/api";
+import { POSITION_LIMITS } from "../../lib/limits";
 import { STANDING_LABEL } from "../../lib/phones";
 import type { PositionSource } from "../../lib/types";
 import {
@@ -77,7 +78,7 @@ function ReceiverChoices({ onChoose }: { onChoose: Choose }) {
       </div>
 
       {devices.isPending && <p className="text-ink-dim text-sm">Looking for receivers…</p>}
-      {!devices.isPending && found.length === 0 && (
+      {devices.isSuccess && found.length === 0 && (
         <p className="text-ink-dim text-sm">
           {listed.length > 0 ? "No receiver matches that." : "No serial receiver found."}
         </p>
@@ -162,7 +163,7 @@ function SerialPathForm({ onChoose }: { onChoose: Choose }) {
 }
 
 function GpsdForm({ onChoose }: { onChoose: Choose }) {
-  const [address, setAddress] = useState("127.0.0.1:2947");
+  const [address, setAddress] = useState(POSITION_LIMITS.gpsd_address);
   const valid = validHostPort(address.trim());
   return (
     <Form
@@ -180,7 +181,7 @@ function GpsdForm({ onChoose }: { onChoose: Choose }) {
         type="text"
         aria-label="GPSD address"
         title="Host and port of a gpsd daemon, on this machine or another one"
-        placeholder="127.0.0.1:2947"
+        placeholder={POSITION_LIMITS.gpsd_address}
         value={address}
         onChange={(event) => setAddress(event.target.value)}
       />

@@ -129,13 +129,18 @@ impl NativeChannel for Vdl2Channel {
 }
 
 impl Channel for Vdl2Channel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         params(&settings).map(|_| ())
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
         self.frames.clear();
         self.decoder.process(iq, &mut self.frames);
+        out.book(self.decoder.lost());
         if out.symbols.wanted() && !self.decoder.points().is_empty() {
             out.symbols.linear(
                 self.decoder.points(),

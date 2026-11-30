@@ -13,6 +13,23 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  changed:
+    name: Changed since the last nightly
+    runs-on: ubuntu-24.04
+    outputs:
+      changed: ${{ steps.changed.outputs.changed }}
+    steps:
+      - id: changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous="$(gh api "repos/$GITHUB_REPOSITORY/commits/nightly" --jq .sha 2>/dev/null || true)"
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$previous" = "$GITHUB_SHA" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
   release:
     if: github.event_name == 'schedule'
     uses: ./.github/workflows/release.yml
@@ -25,6 +42,8 @@ jobs:
 
   etsi:
     name: DVB tables vs ETSI (ubuntu)
+    needs: changed
+    if: needs.changed.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,6 +55,8 @@ jobs:
 
   measurements:
     name: Measurements (ubuntu)
+    needs: changed
+    if: needs.changed.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,6 +148,8 @@ jobs:
 
   array-realtime:
     name: Array realtime (ubuntu arm64)
+    needs: changed
+    if: needs.changed.outputs.changed == 'true'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -137,6 +160,8 @@ jobs:
 
   macos-tests:
     name: Tests (macos-arm64)
+    needs: changed
+    if: needs.changed.outputs.changed == 'true'
     runs-on: macos-15
     env:
       CARGO_PROFILE_DEV_OPT_LEVEL: 3
@@ -151,6 +176,8 @@ jobs:
 
   mobile:
     name: Mobile core (ubuntu)
+    needs: changed
+    if: needs.changed.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -177,6 +204,8 @@ jobs:
 
   nix:
     name: Nix package (${{ matrix.arch }})
+    needs: changed
+    if: needs.changed.outputs.changed == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -241,6 +270,8 @@ jobs:
 
   desktop:
     name: Desktop shell (${{ matrix.label }})
+    needs: changed
+    if: needs.changed.outputs.changed == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -263,6 +294,8 @@ jobs:
 
   ios:
     name: iPhone app (macos)
+    needs: changed
+    if: needs.changed.outputs.changed == 'true'
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -280,6 +313,8 @@ jobs:
 
   android:
     name: Android app (ubuntu)
+    needs: changed
+    if: needs.changed.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -319,6 +354,8 @@ jobs:
 
   image:
     name: Container image (${{ matrix.arch }})
+    needs: changed
+    if: needs.changed.outputs.changed == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -364,6 +401,8 @@ jobs:
 
   ios-ui:
     name: iPhone UI (macos)
+    needs: changed
+    if: needs.changed.outputs.changed == 'true'
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -379,6 +418,8 @@ jobs:
 
   ios-e2e:
     name: iPhone end to end (macos)
+    needs: changed
+    if: needs.changed.outputs.changed == 'true'
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -396,6 +437,8 @@ jobs:
 
   android-device:
     name: Android device tests (ubuntu)
+    needs: changed
+    if: needs.changed.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -442,6 +485,8 @@ jobs:
 
   sanitizers:
     name: Sanitizers (ubuntu)
+    needs: changed
+    if: needs.changed.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

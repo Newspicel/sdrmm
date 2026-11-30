@@ -1,7 +1,17 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { channelFrequencyHz } from "../src/components/channelSettings";
+import { WORKSPACE_SNAPSHOT_VERSION } from "../src/lib/limits";
 import type { StateSnapshot, WorkspaceDetail } from "../src/lib/types";
-import { activate, addFace, addNode, dragWire, fitPatch, nodeUrl, radioNodeOf } from "./canvas";
+import {
+  activate,
+  addFace,
+  addNode,
+  dragWire,
+  fitPatch,
+  menuItem,
+  nodeUrl,
+  radioNodeOf,
+} from "./canvas";
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -359,19 +369,19 @@ test.describe("the workspace", () => {
     const auto = settings.getByRole("combobox", {
       name: "Fit the waterfall colours to the signal",
     });
-    await expect(auto).toHaveText(/Yes/);
+    await expect(auto).toHaveText(/On/);
     const automatic = await floor.inputValue();
     await floor.press("ArrowUp");
     await expect(floor).not.toHaveValue(automatic);
-    await expect(auto).toHaveText(/No/);
+    await expect(auto).toHaveText(/Off/);
     await expect(scopePlot.getByText(/· manual/)).toBeVisible();
 
     await ceiling.press("ArrowDown");
     expect(Number(await ceiling.inputValue())).toBeGreaterThan(Number(await floor.inputValue()));
 
     await auto.click();
-    await page.getByRole("option", { name: "Yes" }).click();
-    await expect(auto).toHaveText(/Yes/);
+    await page.getByRole("option", { name: "On", exact: true }).click();
+    await expect(auto).toHaveText(/On/);
     await expect(scopePlot.getByText(/· manual/)).toHaveCount(0);
 
     const viridis = settings.getByRole("button", { name: /^viridis$/i });
@@ -622,9 +632,11 @@ test.describe("the workspace", () => {
     await page.goto("/");
     await page.getByRole("button", { name: "Library" }).click();
     await page.getByRole("tab", { name: "Bands" }).click();
-    const ruler = page.getByRole("checkbox", { name: /draw the ruler/i });
-    await expect(ruler).toBeChecked();
+    const ruler = page.getByRole("combobox", { name: "Draw the ruler on every scope" });
+    await expect(ruler).toHaveText(/On/);
     await ruler.click();
+    await page.getByRole("option", { name: "Off", exact: true }).click();
+    await expect(ruler).toHaveText(/Off/);
 
     await expect
       .poll(async () => {
@@ -637,7 +649,8 @@ test.describe("the workspace", () => {
       .toBe(false);
 
     await ruler.click();
-    await expect(ruler).toBeChecked();
+    await page.getByRole("option", { name: "On", exact: true }).click();
+    await expect(ruler).toHaveText(/On/);
   });
 
   test("undoes a change on the server, where every client reads it", async ({ page }) => {
@@ -962,7 +975,7 @@ test.describe("the workspace", () => {
         data: {
           name: "Offline channel",
           snapshot: {
-            version: 4,
+            version: WORKSPACE_SNAPSHOT_VERSION,
             graph: {
               nodes: [
                 { id: "dev", kind: "device", position: { x: 0, y: 0 }, data: {} },
@@ -1018,7 +1031,7 @@ test.describe("the workspace", () => {
         data: {
           name: "Replaced decoder",
           snapshot: {
-            version: 4,
+            version: WORKSPACE_SNAPSHOT_VERSION,
             graph: {
               nodes: [
                 { id: "dev", kind: "device", position: { x: 0, y: 0 }, data: {} },
@@ -1047,10 +1060,7 @@ test.describe("the workspace", () => {
     const channel = page.locator('.react-flow__node[data-id="voice"]');
     await expect(channel).toBeVisible();
     await channel.locator("header").click({ button: "right" });
-    await page
-      .getByRole("menu")
-      .getByRole("button", { name: /^Replace with/ })
-      .click();
+    await menuItem(page, /^Replace with/).click();
 
     const decoders = page.getByRole("dialog", { name: "Replace the decoder" });
     await expect(decoders).toBeVisible();
@@ -1081,7 +1091,7 @@ test.describe("the workspace", () => {
         data: {
           name: "Typed frequency",
           snapshot: {
-            version: 4,
+            version: WORKSPACE_SNAPSHOT_VERSION,
             graph: {
               nodes: [
                 { id: "dev", kind: "device", position: { x: 0, y: 0 }, data: {} },
@@ -1134,7 +1144,7 @@ test.describe("the workspace", () => {
         data: {
           name: "Absent radio",
           snapshot: {
-            version: 4,
+            version: WORKSPACE_SNAPSHOT_VERSION,
             graph: {
               nodes: [
                 {
@@ -1164,7 +1174,7 @@ test.describe("the workspace", () => {
     await page.mouse.click(header.x + header.width / 2, header.y + header.height / 2, {
       button: "right",
     });
-    await page.getByRole("menu").getByRole("button", { name: "Reset size" }).click();
+    await menuItem(page, "Reset size").click();
     await expect
       .poll(async () => {
         const detail: WorkspaceDetail = await page.request
@@ -1189,7 +1199,7 @@ test.describe("the workspace", () => {
         data: {
           name: "Port rows",
           snapshot: {
-            version: 4,
+            version: WORKSPACE_SNAPSHOT_VERSION,
             graph: {
               nodes: [
                 {

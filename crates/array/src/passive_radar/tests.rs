@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 use num_complex::Complex;
 use sdrmm_dsp::array::manifold::{Direction, Geometry, Vec3};
 use sdrmm_dsp::scene::{ArrayScene, SceneEcho, SceneSignal, SceneSource};
+use sdrmm_wire::radar::MAX_RADAR_TRACKS;
 use sdrmm_wire::{ArrayGeometry, ArrayTuningMode, Coherence, Winding};
 use sdrmm_wire::{frame::SurfaceFrame, frame::VisibilityOwned};
 use sdrmm_wire::{radar::AoaState, radar::LIGHT_SPEED_M_S, radar::RadarUpdate, radar::TrackChange};
@@ -63,6 +64,7 @@ struct Radar {
     pool: Pool,
     pod: Box<RadarPod>,
     update: RadarUpdate,
+    slots: TrackSlots,
     updates: Vec<RadarUpdate>,
     ends_ns: Vec<u64>,
     clock_scale: f64,
@@ -90,6 +92,7 @@ impl Radar {
             },
             pod: RadarPod::new(&plan),
             update: RadarUpdate::reserved(),
+            slots: TrackSlots::reserved(MAX_RADAR_TRACKS),
             updates: Vec::new(),
             ends_ns: Vec::new(),
             clock_scale: 1.0,
@@ -129,7 +132,7 @@ impl Radar {
     fn run_ready(&mut self) {
         while let Some(job) = self.pool.ready.pop_front() {
             self.cpi.run(&job, &mut self.pod);
-            fill_update(&self.pod, &mut self.update);
+            fill_update(&self.pod, &mut self.update, &mut self.slots);
             self.updates.push(self.update.clone());
             self.ends_ns.push(self.pod.cpi_end_unix_ns);
             self.pool.free.push(job);
@@ -854,7 +857,7 @@ fn rebuild_resets_tracks_and_lists_them_as_ended() {
     let next = plan(&radar.plan.ctx, &rebuilt).unwrap();
     assert_eq!(change(&radar.plan, &next), PlanChange::Rebuild);
     radar.cpi.retuned(&mut radar.pod);
-    fill_update(&radar.pod, &mut radar.update);
+    fill_update(&radar.pod, &mut radar.update, &mut radar.slots);
     assert!(radar.update.tracks.is_empty());
     assert!(radar.update.detections.is_empty());
     let lost: Vec<u32> = radar

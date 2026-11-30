@@ -46,6 +46,8 @@ pub(super) struct Discriminator {
     rate: f64,
     /// The narrowest band the video itself needs either side.
     floor_hz: f64,
+    /// How far an embedded sound subcarrier reaches past the picture's own swing.
+    sound_hz: f64,
     filters: Vec<(f64, Decimator)>,
     chosen: Option<usize>,
     candidate: (Option<usize>, u32),
@@ -60,12 +62,14 @@ pub(super) struct Discriminator {
 }
 
 impl Discriminator {
-    /// A discriminator at `rate` that never narrows below `floor_hz` either side.
-    pub fn new(rate: f64, floor_hz: f64) -> Self {
+    /// A discriminator at `rate` that never narrows below `floor_hz` either side, nor below
+    /// the swing plus `sound_hz`, so a subcarrier's sidebands survive wherever the carrier is.
+    pub fn new(rate: f64, floor_hz: f64, sound_hz: f64) -> Self {
         Self {
             prev: Complex::new(1.0, 0.0),
             rate,
             floor_hz,
+            sound_hz,
             filters: IF_HALF_WIDTHS_HZ
                 .iter()
                 .filter(|&&hz| hz < IF_MAX_SHARE * rate)
@@ -112,7 +116,7 @@ impl Discriminator {
             *power += IF_TRACK * (f64::from(bin.norm_sqr()) - *power);
         }
         let wanted = occupied_half(&self.power, &mut self.sorted, self.rate)
-            .map(|hz| (IF_MARGIN * hz).max(self.floor_hz));
+            .map(|hz| (IF_MARGIN * hz + self.sound_hz).max(self.floor_hz));
         let pick = wanted.and_then(|hz| self.filters.iter().position(|&(width, _)| width >= hz));
         self.candidate = if self.candidate.0 == pick {
             (pick, self.candidate.1 + 1)

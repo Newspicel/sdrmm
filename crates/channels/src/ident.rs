@@ -1,6 +1,6 @@
 use sdrmm_decoder::registry::Native;
 use sdrmm_wire::FilterSpec;
-use sdrmm_wire::{Control, NumberSpec, SettingField};
+use sdrmm_wire::{NumberSpec, SettingField};
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
 mod model;
@@ -13,7 +13,6 @@ use sdrmm_decoder::signal_id::{
     Catalog, PROBE_BANDWIDTH_HZ, PROBE_ENVELOPE, PROBED_CONFIDENCE, agreement, classify, confirm,
     features, framing, looks_analog, measure, shifts,
 };
-use sdrmm_dsp::flat_bandwidth_hz;
 use sdrmm_dsp::measure::detect;
 use sdrmm_wire::{
     ChannelDescriptor, ChannelSettings, DecoderEvent, DecoderFamily, EventKind, IdentReport,
@@ -73,22 +72,7 @@ pub struct IdentChannel {
 }
 
 fn params(settings: &ChannelSettings) -> Result<IdentParams, ChannelError> {
-    settings
-        .params
-        .parse()
-        .map_err(ChannelError::InvalidSettings)
-}
-
-fn check_params(p: &IdentParams) -> Result<(), ChannelError> {
-    let widest = flat_bandwidth_hz(INPUT_RATE_HZ).min(MAX_IDENT_BANDWIDTH_HZ);
-    if !(p.bandwidth_hz.is_finite() && (MIN_IDENT_BANDWIDTH_HZ..=widest).contains(&p.bandwidth_hz))
-    {
-        return Err(ChannelError::InvalidSettings(format!(
-            "ident bandwidth must be in [{MIN_IDENT_BANDWIDTH_HZ}, {widest}] Hz, got {}",
-            p.bandwidth_hz
-        )));
-    }
-    Ok(())
+    sdrmm_decoder::settings_within(settings, ident_form)
 }
 
 pub(crate) fn occupied_band(p: &IdentParams) -> (f64, f64) {
@@ -96,10 +80,9 @@ pub(crate) fn occupied_band(p: &IdentParams) -> (f64, f64) {
     (-half, half)
 }
 
-pub(crate) fn channel_filter(p: &IdentParams) -> Result<FilterSpec, ChannelError> {
-    check_params(p)?;
+pub(crate) fn channel_filter(p: &IdentParams) -> FilterSpec {
     let (_, half) = occupied_band(p);
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, half))
+    FilterSpec::lowpass(CHANNEL_TAPS, half)
 }
 
 fn interval_samples(p: &IdentParams) -> usize {
@@ -278,7 +261,6 @@ impl NativeChannel for IdentChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = params(&settings)?;
-        check_params(&params)?;
         Ok(Self {
             window: Vec::with_capacity(interval_samples(&params).min(MAX_WINDOW)),
             params,
@@ -297,9 +279,12 @@ impl NativeChannel for IdentChannel {
 }
 
 impl Channel for IdentChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
-        check_params(&params)?;
         if interval_samples(&params) != interval_samples(&self.params)
             || settings.frequency_hz != self.frequency_hz
         {
@@ -308,10 +293,6 @@ impl Channel for IdentChannel {
         self.params = params;
         self.frequency_hz = settings.frequency_hz;
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.forget();
     }
 
     fn lo_artifact_at(&mut self, offset_hz: Option<f64>) {
@@ -325,13 +306,15 @@ impl Channel for IdentChannel {
         let interval = interval_samples(&self.params);
         let mut rest = iq;
         while !rest.is_empty() {
+            let skip = (interval - self.pending)
+                .saturating_sub(MAX_WINDOW)
+                .min(rest.len());
+            self.pending += skip;
+            rest = &rest[skip..];
             let take = (interval - self.pending).min(rest.len());
             self.window.extend_from_slice(&rest[..take]);
             self.pending += take;
             rest = &rest[take..];
-            if self.window.len() > MAX_WINDOW {
-                self.window.drain(..self.window.len() - MAX_WINDOW);
-            }
             if self.pending >= interval {
                 let report = self.analyse();
                 if self.worth_reporting(&report) {
@@ -346,7 +329,8 @@ impl Channel for IdentChannel {
 
 pub(crate) fn ident_decoder() -> Native<IdentParams> {
     Native::new::<IdentChannel>(occupied_band)
-        .filter(channel_filter)
+        .lossless("a measurement has no frames to lose")
+        .filter(|p| Ok(channel_filter(p)))
         .form(ident_form)
 }
 
@@ -356,8 +340,9 @@ pub(crate) fn ident_form() -> Vec<SettingField> {
     vec![
         SettingField::new(
             "bandwidth_hz",
-            "Width",
-            Control::values(&BANDWIDTHS_HZ, sdrmm_wire::units::hertz),
+            "BW",
+            NumberSpec::hz(MIN_IDENT_BANDWIDTH_HZ, MAX_IDENT_BANDWIDTH_HZ, 500.0)
+                .presets(&BANDWIDTHS_HZ, sdrmm_wire::units::hertz),
         )
         .title("Search bandwidth"),
         SettingField::new(
@@ -393,22 +378,61 @@ mod tests {
     use sdrmm_decoder_test_support::{complex_noise, settings};
     use sdrmm_wire::ChannelParams;
 
-    use super::{INPUT_RATE_HZ, IdentChannel, IdentParams, MAX_WINDOW};
+    use super::{INPUT_RATE_HZ, IdentChannel, IdentParams, MAX_WINDOW, interval_samples};
+
+    fn channel(params: IdentParams) -> Result<IdentChannel, sdrmm_decoder::ChannelError> {
+        let params = ChannelParams::new("ident", &params).expect("ident settings");
+        let ctx = ChannelCtx {
+            input_rate: INPUT_RATE_HZ,
+        };
+        IdentChannel::new(ctx, settings(params))
+    }
 
     #[test]
-    fn a_long_interval_holds_no_more_than_one_window() {
+    fn a_long_interval_keeps_only_its_last_window() {
         let long = IdentParams {
             interval_ms: 2_000,
             ..IdentParams::default()
         };
-        let params = ChannelParams::new("ident", &long).expect("ident settings");
-        let ctx = ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        };
-        let mut channel = IdentChannel::new(ctx, settings(params)).expect("ident channel");
+        let mut channel = channel(long).expect("ident channel");
         let mut out = ChannelOutputs::default();
-        channel.process(&complex_noise(0x77c2, 0.02, MAX_WINDOW + 1), &mut out);
-        assert_eq!(channel.window.len(), MAX_WINDOW);
+        let iq = complex_noise(0x77c2, 0.02, interval_samples(&long) - 1);
+        channel.process(&iq, &mut out);
+        assert_eq!(channel.window.len(), MAX_WINDOW - 1);
+        assert_eq!(
+            channel.window.as_slice(),
+            &iq[iq.len() - (MAX_WINDOW - 1)..]
+        );
         assert!(out.events.is_empty());
+    }
+
+    #[test]
+    fn the_widest_offered_width_fits_the_flat_passband() {
+        assert!(super::MAX_IDENT_BANDWIDTH_HZ <= sdrmm_dsp::flat_bandwidth_hz(INPUT_RATE_HZ));
+    }
+
+    #[test]
+    fn an_interval_or_threshold_off_the_form_is_refused() {
+        for wrong in [
+            IdentParams {
+                interval_ms: 0,
+                ..IdentParams::default()
+            },
+            IdentParams {
+                interval_ms: 60_000,
+                ..IdentParams::default()
+            },
+            IdentParams {
+                threshold_db: 1.0,
+                ..IdentParams::default()
+            },
+            IdentParams {
+                threshold_db: 100.0,
+                ..IdentParams::default()
+            },
+        ] {
+            assert!(channel(wrong).is_err(), "{wrong:?}");
+        }
+        assert!(channel(IdentParams::default()).is_ok());
     }
 }

@@ -3,7 +3,7 @@ use crate::builtin::fixtures::{Fixture, Positive, reads, with_tail};
 use sdrmm_wire::ChannelParams;
 
 pub(crate) fn dtmf_decoder() -> Positive {
-    reads(&[r#""digits":"0123456789*#ABCD""#]).hearing(|| signal().expect("dtmf fixture").heard())
+    reads(&[r#""digits":"0123456789*#ABCD""#]).hearing(|| signal().expect("dtmf fixture"))
 }
 
 fn signal() -> Option<Fixture> {

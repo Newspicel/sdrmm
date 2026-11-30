@@ -5,7 +5,7 @@ use sdrmm_wire::ChannelParams;
 pub(crate) fn gk2a_lrit_decoder() -> Positive {
     reads(&[r#""channel":"IR105""#, r#""segments":10"#, synth::TEXT_NAME])
         .pictures(1)
-        .hearing(|| signal().heard())
+        .hearing(signal)
 }
 
 fn signal() -> Fixture {

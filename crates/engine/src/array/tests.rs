@@ -62,6 +62,15 @@ fn an_array_runtime_starts_its_threads_and_joins_them_on_stop() {
     assert!(board.alive());
 }
 
+#[test]
+fn a_light_array_still_corrects_on_its_own_thread() {
+    let quiet: Arc<dyn ArrayControl> = Arc::new(Quiet);
+    let (setup, _writers, _ports, _board) = setup(2, Arc::downgrade(&quiet), ArrayCalSource::Noise);
+    let runtime = ArrayRuntime::start(setup).expect("a running array");
+    assert!(runtime.corrector.is_some());
+    let _exit = runtime.stop();
+}
+
 #[derive(Default)]
 struct Counted {
     asked: AtomicUsize,

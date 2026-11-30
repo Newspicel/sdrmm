@@ -10,7 +10,7 @@ pub(crate) fn ermes_decoder() -> Positive {
         r#""alert":5"#,
         r#""text":"ERMES ALPHA PAGE""#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

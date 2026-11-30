@@ -45,17 +45,25 @@ pub(crate) struct Mobile {
 
 #[derive(Clone, Debug, clap::Subcommand)]
 pub(crate) enum MobileWhat {
+    /// Generates the Swift and Kotlin bindings
     Bindings,
+    /// Builds the iOS xcframework and Swift bindings
     Ios,
+    /// Builds the Android libraries and Kotlin bindings
     Android {
+        /// Output directory; target/mobile/android by default
         #[arg(long)]
         out: Option<PathBuf>,
+        /// One ABI to build, such as arm64-v8a; repeatable, all by default
         #[arg(long = "abi")]
         abis: Vec<String>,
     },
+    /// Lints the core library for the phone targets; both by default, iOS only on macOS
     Check {
+        /// Checks iOS only
         #[arg(long)]
         ios: bool,
+        /// Checks Android only
         #[arg(long)]
         android: bool,
     },
@@ -87,12 +95,15 @@ pub(crate) fn run(root: &Path, args: &Mobile) -> Result<()> {
             execute(root, &android_plan(&layout, &ndk, &out, &abis))
         }
         MobileWhat::Check { ios, android } => {
-            let both = !ios && !android;
-            if *ios || both {
+            let (check_ios, check_android) =
+                checked_platforms(*ios, *android, cfg!(target_os = "macos"));
+            if check_ios {
                 require_xcode()?;
                 execute(root, &ios_check_plan())?;
+            } else if !*android {
+                println!("mobile check: iOS skipped, it needs macOS");
             }
-            if *android || both {
+            if check_android {
                 let ndk = find_ndk(&|name| std::env::var(name).ok(), &home()?)?;
                 execute(root, &android_check_plan(&ndk))?;
             }
@@ -101,29 +112,16 @@ pub(crate) fn run(root: &Path, args: &Mobile) -> Result<()> {
     }
 }
 
+/// Without a flag both platforms are checked, but iOS only where it can build; a flag asks
+/// for that platform even where it fails.
+fn checked_platforms(ios: bool, android: bool, on_mac: bool) -> (bool, bool) {
+    let both = !ios && !android;
+    (ios || (both && on_mac), android || both)
+}
+
 pub(crate) fn ios_artifacts(root: &Path, out_dir: &Path) -> Result<()> {
     require_xcode()?;
     execute(root, &ios_artifacts_plan(&Layout::find(root)?, out_dir))
-}
-
-pub(crate) fn check(root: &Path) -> Result<()> {
-    let expected = crate::licenses::mobile_notices(root)?;
-    let path = root.join(crate::licenses::MOBILE_NOTICES_JSON);
-    let committed =
-        std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    ensure!(
-        committed == expected,
-        "mobile notices drift: regenerate with `cargo xtask licenses` and commit"
-    );
-    let android = root.join(crate::licenses::ANDROID_NOTICES);
-    let committed =
-        std::fs::read_to_string(&android).with_context(|| format!("read {}", android.display()))?;
-    ensure!(
-        committed == crate::licenses::android_notices(root)?,
-        "Android notices drift: regenerate with `cargo xtask licenses` and commit"
-    );
-    println!("mobile gate: phone notices current");
-    Ok(())
 }
 
 pub(crate) fn phone_targets() -> impl Iterator<Item = &'static str> {
@@ -301,7 +299,11 @@ fn host_library_step() -> Step {
 }
 
 fn bindgen(bin: &str, args: Vec<String>) -> Step {
-    let mut all = strings(["run", "--quiet", "-p", "xtask-gen", "--bin"]);
+    let mut all: Vec<String> = crate::generators::cargo_run(Some(crate::generators::BINDGEN))
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    all.push("--bin".to_owned());
     all.push(bin.to_owned());
     all.push("--".to_owned());
     all.extend(args);
@@ -566,15 +568,12 @@ pub(crate) struct Ndk {
 pub(crate) fn find_ndk(var: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<Ndk> {
     let root = match ["ANDROID_NDK_HOME", "NDK_HOME"].into_iter().find_map(var) {
         Some(root) => PathBuf::from(root),
-        None => sdk_ndk_dirs(var, home)
-            .iter()
-            .find_map(|dir| newest_version_dir(dir))
-            .with_context(|| {
-                format!(
-                    "no Android NDK: set ANDROID_NDK_HOME or ANDROID_HOME, or install one with \
-                     `sdkmanager \"{NDK_PACKAGE}\"`"
-                )
-            })?,
+        None => sdk_ndk(&sdk_ndk_dirs(var, home)).with_context(|| {
+            format!(
+                "no Android NDK: set ANDROID_NDK_HOME or ANDROID_HOME, or install one with \
+                 `sdkmanager \"{NDK_PACKAGE}\"`"
+            )
+        })?,
     };
     let properties = root.join("source.properties");
     let text = std::fs::read_to_string(&properties).with_context(|| {
@@ -606,6 +605,25 @@ fn sdk_ndk_dirs(var: &dyn Fn(&str) -> Option<String>, home: &Path) -> Vec<PathBu
             home.join("Android/Sdk/ndk"),
         ])
         .collect()
+}
+
+/// The revision `NDK_PACKAGE` pins wins over a newer one, so the library links with the NDK
+/// Gradle builds the app with.
+fn sdk_ndk(dirs: &[PathBuf]) -> Option<PathBuf> {
+    let revision = NDK_PACKAGE.trim_start_matches("ndk;");
+    let pinned = dirs
+        .iter()
+        .map(|dir| dir.join(revision))
+        .find(|dir| dir.is_dir());
+    if pinned.is_some() {
+        return pinned;
+    }
+    let newest = dirs.iter().find_map(|dir| newest_version_dir(dir))?;
+    println!(
+        "pinned NDK {revision} missing, building with {}",
+        newest.display()
+    );
+    Some(newest)
 }
 
 fn newest_version_dir(dir: &Path) -> Option<PathBuf> {
@@ -732,6 +750,33 @@ mod tests {
     }
 
     #[test]
+    fn every_bindgen_step_builds_the_bindgen_feature() {
+        let plans = [
+            bindings_plan(&layout()),
+            ios_artifacts_plan(&layout(), Path::new("/out")),
+        ];
+        for plan in &plans {
+            let steps = step_args(plan, "--bin");
+            assert!(!steps.is_empty());
+            for args in steps {
+                assert!(
+                    args.windows(2)
+                        .any(|pair| pair == ["--features", crate::generators::BINDGEN]),
+                    "{args:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_bare_check_skips_ios_off_macos_but_an_ios_flag_does_not() {
+        assert_eq!(checked_platforms(false, false, false), (false, true));
+        assert_eq!(checked_platforms(false, false, true), (true, true));
+        assert_eq!(checked_platforms(true, false, false), (true, false));
+        assert_eq!(checked_platforms(false, true, true), (false, true));
+    }
+
+    #[test]
     fn ndk_major_parses_source_properties() {
         let text = "Pkg.Desc = Android NDK\nPkg.Revision = 30.0.16248370\nPkg.ReleaseName = r30\n";
         assert_eq!(ndk_major(text), Some(30));
@@ -812,6 +857,18 @@ mod tests {
             find_ndk(&|_| None, &home).expect("found").root,
             home.join("Library/Android/sdk/ndk/30.0.1")
         );
+    }
+
+    #[test]
+    fn the_pinned_ndk_beats_a_newer_one() {
+        let dir = Scratch::new("pinned");
+        let revision = NDK_PACKAGE.trim_start_matches("ndk;");
+        fake_ndk(&dir.join("ndk").join(revision), revision);
+        fake_ndk(&dir.join("ndk/99.0.1"), "99.0.1");
+        let sdk = display(&dir);
+        let found =
+            find_ndk(&|name| (name == "ANDROID_HOME").then(|| sdk.clone()), &dir).expect("found");
+        assert_eq!(found.root, dir.join("ndk").join(revision));
     }
 
     #[test]

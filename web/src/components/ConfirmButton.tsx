@@ -1,5 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
+import { confirmLabel } from "../lib/confirm";
 import { Button } from "./BaseControls";
 import {
   BTN_DANGER_SM,
@@ -23,10 +24,6 @@ const CLASS: Record<ConfirmSize, readonly [idle: string, armed: string]> = {
 
 export function confirmClass(size: ConfirmSize, armed: boolean): string {
   return CLASS[size][armed ? 1 : 0];
-}
-
-export function confirmLabel(label: string): string {
-  return `Confirm ${label.charAt(0).toLowerCase()}${label.slice(1)}`;
 }
 
 export function ConfirmButton({

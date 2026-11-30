@@ -39,7 +39,6 @@ const ROT_SRC: [[usize; MIXER_PERIOD]; ROTATION_PHASES] = {
 };
 
 pub struct SubbandFilterBank {
-    tap_len: usize,
     padded_len: usize,
     #[cfg(target_arch = "aarch64")]
     skip_groups: usize,
@@ -90,7 +89,6 @@ impl SubbandFilterBank {
         let mut input = Vec::with_capacity(history + block_len * 2);
         input.resize(history, Complex::new(0.0, 0.0));
         Self {
-            tap_len,
             padded_len,
             #[cfg(target_arch = "aarch64")]
             skip_groups: (pad / 4).min(6),
@@ -169,7 +167,6 @@ impl SubbandFilterBank {
             self.input.truncate(self.input.len() - self.start);
             self.start = 0;
         }
-        let _ = self.tap_len;
     }
 
     fn process_one(&mut self, frame: usize) {

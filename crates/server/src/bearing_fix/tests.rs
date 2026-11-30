@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use sdrmm_wire::{
-    DfBearing, EventContract, NodeKind, PatchEdge, PatchNode, PortRef, Position, WorkspaceSnapshot,
-    fusion::BearingSource,
+    DfBearing, EventContract, NodeKind, PatchEdge, PatchNode, PortRef, Position, TriangulationNode,
+    TriangulationParams, WorkspaceSnapshot, fusion::BearingSource,
 };
 
 use super::*;
@@ -212,11 +212,29 @@ fn wired_graph() -> PatchGraph {
                 body: crate::tests::processor_node(&sdrmm_array::df::DfParams::default()),
                 ..node("df", "processor")
             },
-            node("fix", "bearing_fix"),
+            PatchNode {
+                body: NodeBody::Triangulation(TriangulationNode {
+                    settings: TriangulationParams {
+                        method: FixMethod::Lines,
+                        ..TriangulationParams::default()
+                    },
+                }),
+                ..node("fix", "triangulation")
+            },
             node("map", "map"),
         ],
         edges: vec![events("df", "fix"), events("fix", "map")],
     }
+}
+
+#[test]
+fn only_a_triangulation_crossing_lines_is_followed() {
+    let mut graph = wired_graph();
+    graph.nodes.push(node("grid", "triangulation"));
+    let mut fixes = Fixes::default();
+    fixes.follow(&graph);
+    let followed: Vec<&str> = fixes.nodes.keys().map(String::as_str).collect();
+    assert_eq!(followed, ["fix"]);
 }
 
 fn bench() -> AppState {

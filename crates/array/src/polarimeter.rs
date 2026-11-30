@@ -10,7 +10,7 @@ use sdrmm_dsp::math::linalg::{CMat, Eigen, HermitianEigen};
 use sdrmm_dsp::power_db;
 use sdrmm_wire::{Face, ProcessorFacets, ProcessorPort, ProcessorType, ViewSpec};
 
-use crate::band::{LaneBand, band_lane_format, check_offset};
+use crate::band::{LaneBand, band_lane_format, check_band};
 use crate::beamformer::BEAM_PORT;
 use crate::{
     ArrayBlock, ArrayCtx, ArrayProcessor, LaneFormat, MAX_LANES, Native, Params, ProcessorAction,
@@ -257,7 +257,7 @@ impl ArrayProcessor for PolarimeterProcessor {
             return Err(ChannelError::Refused("Lane out of range"));
         }
         check_tuning(TuningNeed::Together, ctx)?;
-        check_offset(ctx.sample_rate, polar.offset_hz)?;
+        check_band(ctx.sample_rate, polar.offset_hz, Some(polar.bandwidth_hz))?;
         let band = LaneBand::picked(
             ctx.lanes,
             &[h, v],

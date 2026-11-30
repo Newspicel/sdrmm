@@ -1,3 +1,4 @@
+use sdrmm_decoder::Tally;
 use std::f32::consts::PI;
 
 use num_complex::Complex;
@@ -29,6 +30,7 @@ const CORR_THRESHOLD: f32 = 0.6;
 const FIT_COST_MAX: f32 = 0.25;
 const ENERGY_FACTOR: f32 = 12.0;
 const NOISE_ALPHA: f32 = 1e-4;
+const INITIAL_NOISE: f32 = 1e-6;
 const DIFFERENTIAL_GAIN: f32 = 0.1;
 const MAX_TL_BITS: u32 = 16_000;
 const MIN_EDGE_ENERGY: f32 = 0.01;
@@ -158,6 +160,7 @@ pub struct Vdl2Demod {
     strategy: &'static Strategy,
     deframer: HdlcDeframer,
     points: Vec<Complex<f32>>,
+    pub(crate) lost: Tally,
 }
 
 pub struct Burst {
@@ -187,12 +190,13 @@ impl Vdl2Demod {
             buf: Vec::new(),
             start_abs: 0.0,
             cursor: 0.0,
-            noise: 1e-6,
+            noise: INITIAL_NOISE,
             state: State::Hunt,
             strategy: &RECOVERY,
             last_rs_fail: f64::NEG_INFINITY,
             deframer: avlc::deframer(),
             points: Vec::new(),
+            lost: Tally::default(),
         }
     }
 
@@ -404,6 +408,7 @@ impl Vdl2Demod {
         } else if !self.retry(&c) {
             self.last_rs_fail = c.uw_start;
             self.cursor = c.uw_start + 1.0;
+            self.lost.reject(1);
         }
     }
 

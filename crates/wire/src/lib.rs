@@ -6,6 +6,7 @@ pub mod aim;
 pub mod array;
 pub mod audio;
 pub mod bandplan;
+mod base64;
 pub mod callsign;
 pub use callsign::Callsign;
 pub mod channel;
@@ -23,7 +24,7 @@ pub mod frame;
 pub mod fusion;
 pub mod geo;
 mod pipeline;
-pub use pipeline::{LinkHealth, PipelineQueue, PipelineStage, QueueHealth};
+pub use pipeline::{LinkHealth, PipelineQueue, PipelineStage, QueueHealth, ThreadFault};
 pub mod hunt;
 pub mod labels;
 pub mod limits;
@@ -140,7 +141,9 @@ pub use device::{
     Range, Readout, ReadoutValue, StreamScope, StreamSettings, Tuning, UsbIdentity,
     any_range_holds, recording_stem_valid,
 };
-pub use diagnostics::{DiagnosticsReport, LogLevel, LogLine, MAX_LOG_LINES, MAX_LOG_MESSAGE_LEN};
+pub use diagnostics::{
+    DiagnosticsReport, LogLevel, LogLine, MAX_LOG_LINES, MAX_LOG_MESSAGE_LEN, PartFault,
+};
 pub use doctor::{CheckStatus, DoctorCheck, DoctorReport};
 pub use encoder::{EncoderDescriptor, EncoderInput, EncoderTypesResponse};
 pub use event_output::{
@@ -161,7 +164,8 @@ pub use frame::{
 };
 pub use fusion::{
     BearingFix, BearingSource, DfBearing, DfEstimate, DfFusionState, DfFusionView, DfOtherPeak,
-    DfStation, FusionDecay, NavGuide, NavMode, NavTarget, NavTargetKind, TriangulationParams,
+    DfStation, FixMethod, FusionDecay, NavGuide, NavMode, NavTarget, NavTargetKind,
+    TriangulationParams,
 };
 pub use geo::LatLon;
 pub use hunt::{HuntAction, HuntSettings, HuntStatus, HuntSweep, HuntSweepParams, SweepState};
@@ -178,23 +182,22 @@ pub use node_action::{NetworkRadioRequest, NodeActed, NodeAction};
 pub use note::{MAX_NOTE_LEN, NoteNode};
 pub use patch::{
     ARRAY_LANE_PORT, ARRAY_PORT, AUDIO_PORT, Accept, ArrayOffer, AudioOrigin, AudioRecorderNode,
-    BASEBAND_PORT, BEARING_PORT, BasebandOrigin, BasebandRecorderNode, CONTROL_PORT, ChannelAddr,
-    ChannelNode, DEFAULT_SIGNAL_MAP_BANDWIDTH_HZ, DEFAULT_SIGNAL_MAP_OFFSET_HZ,
-    DEFAULT_TRUNK_PROBES, DecoderLogNode, DeviceNode, DeviceRef, EVENTS_PORT, Face, FaceSize,
-    FamilyEntry, Feed, Held, Hue, HuntNode, IQ_PORT, IqOrigin, Keeps, LaneWire,
-    MAX_CHANNELS_PER_RADIO, MAX_EDGES, MAX_MONITORS_PER_RADIO, MAX_NODES,
-    MAX_SIGNAL_MAP_BANDWIDTH_HZ, MAX_SIGNAL_MAP_OFFSET_HZ, MAX_SPEAKER_OUTPUT_LEN, MAX_STREAMS,
-    MAX_TRUNK_BAND_SPACING_HZ, MAX_TRUNK_CHANNEL_MAP, MAX_TRUNK_PROBES,
-    MAX_TRUNK_SEARCH_CANDIDATES, MAX_TRUNK_SEARCH_RANGES, MIN_TRUNK_BAND_SPACING_HZ,
-    MIN_TRUNK_SEARCH_STEP_HZ, Multi, NodeBody, NodeCategory, NodeKind, NodeProblem, NodeTypeInfo,
-    POSITION_PORT, PatchCatalog, PatchEdge, PatchError, PatchGraph, PatchNode, Payload, Picks,
-    PortDirection, PortRef, PortRepeat, PortSpec, PortType, PortTypeInfo, Position, ProblemSource,
-    RACK_COLS, RACK_ROWS, REFUSALS, RackCell, RackLayout, RackSlot, Reach, RecorderNode, Refusal,
-    RefusedEdge, ResolveCtx, ResolvedEdge, ResolvedNode, ResolvedPatch, ResolvedPort,
-    ResolvedState, Role, Runs, STEER_PORT, ScannerNode, SignalMapNode, Size, SpeakerNode,
-    SpeakerOutput, TRANSMIT_PORT, Tap, TriangulationNode, TrunkBand, TrunkChannelEntry,
-    TrunkDiscovery, TrunkNode, TrunkSearchRange, UnboundReason, VIDEO_PORT, channel_ports,
-    generator_key, port_index, port_lane, port_stream, stream_port,
+    BASEBAND_PORT, BEARING_PORT, BasebandOrigin, CONTROL_PORT, ChannelAddr, ChannelNode,
+    DEFAULT_SIGNAL_MAP_BANDWIDTH_HZ, DEFAULT_SIGNAL_MAP_OFFSET_HZ, DEFAULT_TRUNK_PROBES,
+    DecoderLogNode, DeviceNode, DeviceRef, EVENTS_PORT, Face, FaceSize, FamilyEntry, Feed, Held,
+    Hue, HuntNode, IQ_PORT, IqOrigin, Keeps, LaneWire, MAX_CHANNELS_PER_RADIO, MAX_EDGES,
+    MAX_MONITORS_PER_RADIO, MAX_NODES, MAX_SIGNAL_MAP_BANDWIDTH_HZ, MAX_SIGNAL_MAP_OFFSET_HZ,
+    MAX_SPEAKER_OUTPUT_LEN, MAX_STREAMS, MAX_TRUNK_BAND_SPACING_HZ, MAX_TRUNK_CHANNEL_MAP,
+    MAX_TRUNK_PROBES, MAX_TRUNK_SEARCH_CANDIDATES, MAX_TRUNK_SEARCH_RANGES,
+    MIN_TRUNK_BAND_SPACING_HZ, MIN_TRUNK_SEARCH_STEP_HZ, Multi, NodeBody, NodeCategory, NodeKind,
+    NodeProblem, NodeTypeInfo, POSITION_PORT, PatchCatalog, PatchEdge, PatchError, PatchGraph,
+    PatchNode, Payload, Picks, PortDirection, PortRef, PortRepeat, PortSpec, PortType,
+    PortTypeInfo, Position, ProblemSource, RACK_COLS, RACK_ROWS, REFUSALS, RackCell, RackLayout,
+    RackSlot, Reach, RecorderNode, Refusal, RefusedEdge, ResolveCtx, ResolvedEdge, ResolvedNode,
+    ResolvedPatch, ResolvedPort, ResolvedState, Role, Runs, STEER_PORT, ScannerNode, SignalMapNode,
+    Size, SpeakerNode, SpeakerOutput, TRANSMIT_PORT, Tap, TriangulationNode, TrunkBand,
+    TrunkChannelEntry, TrunkDiscovery, TrunkNode, TrunkSearchRange, UnboundReason, VIDEO_PORT,
+    channel_ports, generator_key, port_index, port_lane, port_stream, stream_port,
 };
 #[cfg(feature = "pin")]
 pub use phone::PinError;
@@ -210,8 +213,8 @@ pub use position::{
     PositionFix, PositionSource, SerialDeviceInfo, SerialDevicesResponse, normalize_heading,
 };
 pub use preroll::{
-    DEFAULT_PRE_ROLL_S, MAX_PRE_ROLL_BYTES, MAX_PRE_ROLL_S, MIN_PRE_ROLL_S, PreRollStatus,
-    pre_roll_capacity_samples, pre_roll_valid,
+    DEFAULT_PRE_ROLL_S, IQ_SAMPLE_BYTES, MAX_PRE_ROLL_BYTES, MAX_PRE_ROLL_S, MIN_PRE_ROLL_S,
+    PreRollStatus, pre_roll_capacity_samples, pre_roll_valid,
 };
 pub use presence::{
     AUTHOR_HEADER, DraggedNode, MAX_AUTHOR_LEN, MAX_PEER_NAME_LEN, MAX_POINTER_NODES,

@@ -3,7 +3,7 @@ use crate::builtin::fixtures::{Fixture, Positive, ci16_le, reads};
 use sdrmm_wire::ChannelParams;
 
 pub(crate) fn stanag_decoder() -> Positive {
-    reads(&[r#""modem":"stanag_4285""#, r#""confidence":1.0"#]).hearing(|| signal().heard())
+    reads(&[r#""modem":"stanag_4285""#, r#""confidence":1.0"#]).hearing(signal)
 }
 
 fn signal() -> Fixture {

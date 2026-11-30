@@ -73,16 +73,6 @@ impl Detector {
         }
     }
 
-    pub(super) fn reset(&mut self) {
-        self.warm = 0;
-        self.level = false;
-        self.run = 0;
-        self.pending = 0;
-        self.active = false;
-        self.count = 0;
-        self.fsk.clear();
-    }
-
     pub(super) fn process(&mut self, iq: &[Complex<f32>], sink: &mut dyn FnMut(&Package<'_>)) {
         for &sample in iq {
             self.sample(sample, sink);

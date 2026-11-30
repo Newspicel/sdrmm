@@ -5,13 +5,13 @@ use std::{
 
 use sdrmm_engine::Engine;
 use sdrmm_wire::{
-    AUDIO_PORT, AudioFrom, AudioRoute, BASEBAND_PORT, IQ_PORT, NodeBody, NodeKind, NodeProblem,
-    PatchGraph, ProblemSource, RecorderNode, ResolvedPatch, StateScope, StateSnapshot,
+    AUDIO_PORT, AudioFrom, AudioRoute, BASEBAND_PORT, IQ_PORT, NodeBody, NodeKind, PatchGraph,
+    RecorderNode, ResolvedPatch, StateScope, StateSnapshot,
 };
 
 use crate::{
     gps::GpsHub,
-    problems::ProblemBoard,
+    problems::{ProblemBoard, Refusals},
     resolved::Resolved,
     rest::{lock_gate, reconcile_recordings},
     store::Store,
@@ -62,73 +62,44 @@ struct WantedAudio {
     skip_silence: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum Target {
-    Audio(AudioTake),
-    Iq { device_set: u32 },
-    Baseband { device_set: u32, channel: u32 },
-    Encoded { encoder: String },
-    History { device_set: u32 },
-}
-
-#[derive(Default)]
-pub(crate) struct Recorders {
-    failures: HashMap<Target, String>,
-}
-
 struct Tick<'a> {
     engine: &'a Arc<Engine>,
     hooks: &'a Hooks,
     finished: bool,
     moved_iq: bool,
+    refusals: &'a mut Refusals,
 }
 
-impl Recorders {
-    pub(crate) fn reconcile(&mut self, engine: &Arc<Engine>, resolved: &Resolved, hooks: &Hooks) {
-        let snapshot = engine.snapshot();
-        let mut tick = Tick {
-            engine,
-            hooks,
-            finished: false,
-            moved_iq: false,
-        };
-        let mut wanted_targets = HashSet::new();
-        let (graph, patch) = (&resolved.graph, &resolved.patch);
-        let (audio, mut doubled) = wanted_audio(graph, patch);
-        let (iq, held) = wanted_iq(graph, patch);
-        doubled.extend(held);
-        let (history, taken) = wanted_history(graph, patch);
-        doubled.extend(taken);
-        hooks
-            .problems
-            .replace(engine, ProblemSource::Recorder, &doubled);
-        self.audio(&mut tick, audio, &snapshot, &mut wanted_targets);
-        self.encoded(
-            &mut tick,
-            wanted_encoded(graph, patch),
-            &snapshot,
-            &mut wanted_targets,
-        );
-        self.baseband(
-            &mut tick,
-            wanted_baseband(graph, patch),
-            &snapshot,
-            &mut wanted_targets,
-        );
-        self.history(&mut tick, history, &snapshot, &mut wanted_targets);
-        self.iq(&mut tick, iq, &snapshot, &mut wanted_targets);
-        self.failures
-            .retain(|target, _| wanted_targets.contains(target));
-        tick.finish();
-    }
+/// Starts and stops every take the patch's recorders ask for. What the engine refuses lands on
+/// the recorders that asked.
+pub(crate) fn reconcile(
+    engine: &Arc<Engine>,
+    resolved: &Resolved,
+    hooks: &Hooks,
+    refusals: &mut Refusals,
+) {
+    let snapshot = engine.snapshot();
+    let (graph, patch) = (&resolved.graph, &resolved.patch);
+    let audio = wanted_audio(graph, patch, refusals);
+    let iq = wanted_iq(graph, patch, refusals);
+    let history = wanted_history(graph, patch, refusals);
+    let mut tick = Tick {
+        engine,
+        hooks,
+        finished: false,
+        moved_iq: false,
+        refusals,
+    };
+    tick.audio(&audio, &snapshot);
+    tick.encoded(&wanted_encoded(graph, patch), &snapshot);
+    tick.baseband(&wanted_baseband(graph, patch), &snapshot);
+    tick.history(&history, &snapshot);
+    tick.iq(&iq, &snapshot);
+    tick.finish();
+}
 
-    fn audio(
-        &mut self,
-        tick: &mut Tick<'_>,
-        wanted: HashMap<AudioTake, WantedAudio>,
-        snapshot: &StateSnapshot,
-        targets: &mut HashSet<Target>,
-    ) {
+impl Tick<'_> {
+    fn audio(&mut self, wanted: &HashMap<AudioTake, WantedAudio>, snapshot: &StateSnapshot) {
         let current = running_audio(snapshot);
         for (take, fx) in &current {
             if wanted.get(take).is_some_and(|want| want.route.fx == *fx) {
@@ -138,229 +109,145 @@ impl Recorders {
                 Heard::Channel {
                     device_set,
                     channel,
-                } => tick
+                } => self
                     .engine
                     .stop_audio_recording(&take.node, *device_set, *channel),
-                Heard::Voice(voice) => tick.engine.stop_voice_recording(&take.node, voice),
+                Heard::Voice(voice) => self.engine.stop_voice_recording(&take.node, voice),
             };
-            match stopped {
-                Ok(_) => tick.finished = true,
-                Err(error) => tracing::warn!(?take, %error, "could not stop an audio recording"),
+            if self.refusals.outcome([&take.node], stopped).is_some() {
+                self.finished = true;
             }
         }
-        for (take, want) in &wanted {
+        for (take, want) in wanted {
             if current.get(take) == Some(&want.route.fx) {
                 let skipped = match &take.heard {
                     Heard::Channel {
                         device_set,
                         channel,
-                    } => tick.engine.set_audio_skip_silence(
+                    } => self.engine.set_audio_skip_silence(
                         &take.node,
                         *device_set,
                         *channel,
                         want.skip_silence,
                     ),
                     Heard::Voice(voice) => {
-                        tick.engine
+                        self.engine
                             .set_voice_skip_silence(&take.node, voice, want.skip_silence)
                     }
                 };
-                if let Err(error) = skipped {
-                    tracing::warn!(?take, %error, "could not set silence skipping");
-                }
+                self.refusals.outcome([&take.node], skipped);
                 continue;
             }
-            let result = tick
-                .engine
-                .start_audio_recording(&take.node, &want.route, want.skip_silence)
-                .map(|_| ());
-            self.outcome(Target::Audio(take.clone()), result);
+            let started =
+                self.engine
+                    .start_audio_recording(&take.node, &want.route, want.skip_silence);
+            self.refusals.outcome([&take.node], started);
         }
-        targets.extend(wanted.into_keys().map(Target::Audio));
     }
 
-    fn baseband(
-        &mut self,
-        tick: &mut Tick<'_>,
-        wanted: HashSet<(u32, u32)>,
-        snapshot: &StateSnapshot,
-        targets: &mut HashSet<Target>,
-    ) {
+    fn baseband(&mut self, wanted: &HashMap<(u32, u32), Vec<String>>, snapshot: &StateSnapshot) {
         let current = running_baseband(snapshot);
-        for &(device_set, channel) in current.difference(&wanted) {
-            match tick
+        for &(device_set, channel) in current.iter().filter(|key| !wanted.contains_key(*key)) {
+            match self
                 .engine
                 .stop_channel_baseband_recording(device_set, channel)
             {
-                Ok(_) => tick.finished = true,
+                Ok(_) => self.finished = true,
                 Err(error) => {
                     tracing::warn!(device_set, channel, %error, "could not stop a baseband recording");
                 }
             }
         }
-        for &(device_set, channel) in wanted.difference(&current) {
-            let result = tick
+        let missing = wanted.iter().filter(|(key, _)| !current.contains(*key));
+        for (&(device_set, channel), nodes) in missing {
+            let started = self
                 .engine
-                .start_channel_baseband_recording(device_set, channel)
-                .map(|_| ());
-            self.outcome(
-                Target::Baseband {
-                    device_set,
-                    channel,
-                },
-                result,
-            );
+                .start_channel_baseband_recording(device_set, channel);
+            self.refusals.outcome(nodes, started);
         }
-        targets.extend(
-            wanted
-                .into_iter()
-                .map(|(device_set, channel)| Target::Baseband {
-                    device_set,
-                    channel,
-                }),
-        );
     }
 
-    fn encoded(
-        &mut self,
-        tick: &mut Tick<'_>,
-        wanted: HashSet<String>,
-        snapshot: &StateSnapshot,
-        targets: &mut HashSet<Target>,
-    ) {
+    fn encoded(&mut self, wanted: &HashMap<String, Vec<String>>, snapshot: &StateSnapshot) {
         let current = running_encoded(snapshot);
-        for encoder in current.difference(&wanted) {
-            match tick.engine.stop_encoder_baseband_recording(encoder) {
-                Ok(_) => tick.finished = true,
+        for encoder in current
+            .iter()
+            .filter(|encoder| !wanted.contains_key(*encoder))
+        {
+            match self.engine.stop_encoder_baseband_recording(encoder) {
+                Ok(_) => self.finished = true,
                 Err(error) => {
                     tracing::warn!(encoder, %error, "could not stop an encoder recording");
                 }
             }
         }
-        for encoder in wanted.difference(&current) {
-            let result = tick
-                .engine
-                .start_encoder_baseband_recording(encoder)
-                .map(|_| ());
-            self.outcome(
-                Target::Encoded {
-                    encoder: encoder.clone(),
-                },
-                result,
-            );
+        let missing = wanted
+            .iter()
+            .filter(|(encoder, _)| !current.contains(*encoder));
+        for (encoder, nodes) in missing {
+            let started = self.engine.start_encoder_baseband_recording(encoder);
+            self.refusals.outcome(nodes, started);
         }
-        targets.extend(
-            wanted
-                .into_iter()
-                .map(|encoder| Target::Encoded { encoder }),
-        );
     }
 
-    fn history(
-        &mut self,
-        tick: &mut Tick<'_>,
-        wanted: HashMap<u32, Hold>,
-        snapshot: &StateSnapshot,
-        targets: &mut HashSet<Target>,
-    ) {
+    fn history(&mut self, wanted: &HashMap<u32, Hold>, snapshot: &StateSnapshot) {
         let current = held_history(snapshot);
         for (&device_set, hold) in &current {
             if wanted.get(&device_set) == Some(hold) {
                 continue;
             }
-            match tick.engine.drop_pre_roll(device_set, &hold.node) {
-                Ok(status) => tick.finished |= status.capture.is_some(),
-                Err(error) => {
-                    tracing::warn!(device_set, %error, "could not let go of a pre-roll");
-                }
+            let dropped = self.engine.drop_pre_roll(device_set, &hold.node);
+            if let Some(status) = self.refusals.outcome([&hold.node], dropped) {
+                self.finished |= status.capture.is_some();
             }
         }
-        for (&device_set, want) in &wanted {
+        for (&device_set, want) in wanted {
             if current.get(&device_set) == Some(want) {
                 continue;
             }
-            let result = tick
-                .engine
-                .arm_pre_roll(device_set, want.node.clone(), want.stream, want.pre_roll_s)
-                .map(|_| ());
-            self.outcome(Target::History { device_set }, result);
+            let armed =
+                self.engine
+                    .arm_pre_roll(device_set, &want.node, want.stream, want.pre_roll_s);
+            self.refusals.outcome([&want.node], armed);
         }
-        targets.extend(
-            wanted
-                .into_keys()
-                .map(|device_set| Target::History { device_set }),
-        );
     }
 
-    fn iq(
-        &mut self,
-        tick: &mut Tick<'_>,
-        wanted: HashMap<u32, Take>,
-        snapshot: &StateSnapshot,
-        targets: &mut HashSet<Target>,
-    ) {
+    fn iq(&mut self, wanted: &HashMap<u32, Take>, snapshot: &StateSnapshot) {
         let current = running_iq(snapshot);
         for (&device_set, take) in &current {
             if wanted.get(&device_set) == Some(take) {
                 continue;
             }
             let stopped = match take.held_by() {
-                Some(node) => tick
+                Some(node) => self
                     .engine
                     .stop_pre_roll_capture(device_set, node)
-                    .map(|_| ()),
-                None => tick.engine.stop_recording(device_set).map(|_| ()),
+                    .map(drop),
+                None => self.engine.stop_recording(device_set).map(drop),
             };
-            match stopped {
-                Ok(()) => {
-                    tick.finished = true;
-                    tick.moved_iq = true;
-                }
-                Err(error) => tracing::warn!(device_set, %error, "could not stop an IQ recording"),
+            if self.refusals.outcome(&take.node, stopped).is_some() {
+                self.finished = true;
+                self.moved_iq = true;
             }
         }
-        for (&device_set, take) in &wanted {
+        for (&device_set, take) in wanted {
             if current.get(&device_set) == Some(take) {
                 continue;
             }
-            let result = match take.held_by() {
-                Some(node) => tick
+            let started = match take.held_by() {
+                Some(node) => self
                     .engine
                     .start_pre_roll_capture(device_set, node)
-                    .map(|_| ()),
-                None => tick
+                    .map(drop),
+                None => self
                     .engine
                     .start_recording(device_set, take.stream, take.node.as_deref()),
             };
-            if result.is_ok() {
-                tick.moved_iq = true;
-            }
-            self.outcome(Target::Iq { device_set }, result);
-        }
-        targets.extend(
-            wanted
-                .into_keys()
-                .map(|device_set| Target::Iq { device_set }),
-        );
-    }
-
-    fn outcome(&mut self, target: Target, result: Result<(), sdrmm_engine::EngineError>) {
-        match result {
-            Ok(()) => {
-                self.failures.remove(&target);
-            }
-            Err(error) => {
-                let error = error.to_string();
-                if self.failures.get(&target) != Some(&error) {
-                    tracing::warn!(?target, %error, "recorder cannot record");
-                    self.failures.insert(target, error);
-                }
+            if self.refusals.outcome(&take.node, started).is_some() {
+                self.moved_iq = true;
             }
         }
     }
-}
 
-impl Tick<'_> {
     fn finish(self) {
         if self.moved_iq {
             self.hooks.gps.route_for(self.engine, &self.hooks.problems);
@@ -381,7 +268,6 @@ impl Tick<'_> {
 fn recording(body: &NodeBody) -> bool {
     match body {
         NodeBody::Recorder(recorder) => recorder.recording,
-        NodeBody::BasebandRecorder(recorder) => recorder.recording,
         NodeBody::AudioRecorder(recorder) => recorder.recording,
         _ => false,
     }
@@ -432,9 +318,9 @@ fn running_audio(snapshot: &StateSnapshot) -> HashMap<AudioTake, Option<String>>
 fn wanted_audio(
     graph: &PatchGraph,
     patch: &ResolvedPatch,
-) -> (HashMap<AudioTake, WantedAudio>, Vec<NodeProblem>) {
+    refusals: &mut Refusals,
+) -> HashMap<AudioTake, WantedAudio> {
     let mut wanted = HashMap::new();
-    let mut doubled = Vec::new();
     for node in switched_on(graph, NodeKind::AudioRecorder) {
         let skip_silence = skips_silence(&node.body);
         let mut twice = false;
@@ -462,14 +348,10 @@ fn wanted_audio(
             }
         }
         if twice {
-            doubled.push(NodeProblem {
-                node: node.id.clone(),
-                source: ProblemSource::Recorder,
-                text: ONE_TAKE_PER_CHANNEL.to_owned(),
-            });
+            refusals.refuse(&node.id, ONE_TAKE_PER_CHANNEL);
         }
     }
-    (wanted, doubled)
+    wanted
 }
 
 /// The encoders whose baseband a recorder records.
@@ -482,14 +364,20 @@ fn running_encoded(snapshot: &StateSnapshot) -> HashSet<String> {
         .collect()
 }
 
-fn wanted_encoded(graph: &PatchGraph, patch: &ResolvedPatch) -> HashSet<String> {
-    switched_on(graph, NodeKind::BasebandRecorder)
-        .flat_map(|node| patch.feeds(&node.id, BASEBAND_PORT))
-        .filter_map(|feed| match &feed.tap {
-            Some(sdrmm_wire::Tap::Node { node, .. }) => Some(node.clone()),
-            _ => None,
-        })
-        .collect()
+/// The encoders a recorder records, each with the recorders that asked for it.
+fn wanted_encoded(graph: &PatchGraph, patch: &ResolvedPatch) -> HashMap<String, Vec<String>> {
+    let mut wanted: HashMap<String, Vec<String>> = HashMap::new();
+    for recorder in switched_on(graph, NodeKind::Recorder) {
+        for feed in patch.feeds(&recorder.id, BASEBAND_PORT) {
+            if let Some(sdrmm_wire::Tap::Node { node, .. }) = &feed.tap {
+                wanted
+                    .entry(node.clone())
+                    .or_default()
+                    .push(recorder.id.clone());
+            }
+        }
+    }
+    wanted
 }
 
 fn running_baseband(snapshot: &StateSnapshot) -> HashSet<(u32, u32)> {
@@ -505,12 +393,22 @@ fn running_baseband(snapshot: &StateSnapshot) -> HashSet<(u32, u32)> {
         .collect()
 }
 
-fn wanted_baseband(graph: &PatchGraph, patch: &ResolvedPatch) -> HashSet<(u32, u32)> {
-    switched_on(graph, NodeKind::BasebandRecorder)
-        .flat_map(|node| patch.feeds(&node.id, BASEBAND_PORT))
-        .flat_map(|feed| feed.tap.iter().flat_map(sdrmm_wire::Tap::channels))
-        .map(|addr| (addr.device_set, addr.channel))
-        .collect()
+/// The channels a recorder records, each with the recorders that asked for it.
+fn wanted_baseband(graph: &PatchGraph, patch: &ResolvedPatch) -> HashMap<(u32, u32), Vec<String>> {
+    let mut wanted: HashMap<(u32, u32), Vec<String>> = HashMap::new();
+    for recorder in switched_on(graph, NodeKind::Recorder) {
+        let channels = patch
+            .feeds(&recorder.id, BASEBAND_PORT)
+            .iter()
+            .flat_map(|feed| feed.tap.iter().flat_map(sdrmm_wire::Tap::channels));
+        for addr in channels {
+            wanted
+                .entry((addr.device_set, addr.channel))
+                .or_default()
+                .push(recorder.id.clone());
+        }
+    }
+    wanted
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -555,9 +453,12 @@ fn running_iq(snapshot: &StateSnapshot) -> HashMap<u32, Take> {
         .collect()
 }
 
-fn wanted_iq(graph: &PatchGraph, patch: &ResolvedPatch) -> (HashMap<u32, Take>, Vec<NodeProblem>) {
+fn wanted_iq(
+    graph: &PatchGraph,
+    patch: &ResolvedPatch,
+    refusals: &mut Refusals,
+) -> HashMap<u32, Take> {
     let mut wanted: HashMap<u32, Take> = HashMap::new();
-    let mut held = Vec::new();
     for node in switched_on(graph, NodeKind::Recorder) {
         let pre_roll_s = pre_roll_of(&node.body).map_or(0, |recorder| recorder.pre_roll_s);
         let mut shut_out = false;
@@ -574,14 +475,10 @@ fn wanted_iq(graph: &PatchGraph, patch: &ResolvedPatch) -> (HashMap<u32, Take>, 
             shut_out |= take.node.as_deref() != Some(node.id.as_str());
         }
         if shut_out {
-            held.push(NodeProblem {
-                node: node.id.clone(),
-                source: ProblemSource::Recorder,
-                text: ONE_TAKE_PER_RADIO.to_owned(),
-            });
+            refusals.refuse(&node.id, ONE_TAKE_PER_RADIO);
         }
     }
-    (wanted, held)
+    wanted
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -622,9 +519,9 @@ fn holding_pre_roll(body: &NodeBody) -> Option<&RecorderNode> {
 fn wanted_history(
     graph: &PatchGraph,
     patch: &ResolvedPatch,
-) -> (HashMap<u32, Hold>, Vec<NodeProblem>) {
+    refusals: &mut Refusals,
+) -> HashMap<u32, Hold> {
     let mut wanted: HashMap<u32, Hold> = HashMap::new();
-    let mut taken = Vec::new();
     for node in &graph.nodes {
         let Some(recorder) = holding_pre_roll(&node.body) else {
             continue;
@@ -643,20 +540,14 @@ fn wanted_history(
             shut_out |= hold.node != node.id;
         }
         if shut_out {
-            taken.push(NodeProblem {
-                node: node.id.clone(),
-                source: ProblemSource::Recorder,
-                text: ONE_HISTORY_PER_RADIO.to_owned(),
-            });
+            refusals.refuse(&node.id, ONE_HISTORY_PER_RADIO);
         }
     }
-    (wanted, taken)
+    wanted
 }
 
 #[cfg(test)]
 mod tests {
-    use sdrmm_wire::BasebandRecorderNode;
-
     use sdrmm_wire::DeviceBackend;
 
     use sdrmm_wire::{
@@ -742,12 +633,19 @@ mod tests {
         })
     }
 
-    fn wanted(
-        graph: &PatchGraph,
-        engine: &Engine,
-    ) -> (HashMap<AudioTake, WantedAudio>, Vec<NodeProblem>) {
+    fn wanted(graph: &PatchGraph, engine: &Engine) -> (HashMap<AudioTake, WantedAudio>, Refusals) {
         let resolved = resolved(Some(graph.clone()), engine);
-        wanted_audio(&resolved.graph, &resolved.patch)
+        let mut refusals = Refusals::default();
+        let wanted = wanted_audio(&resolved.graph, &resolved.patch, &mut refusals);
+        (wanted, refusals)
+    }
+
+    /// One pass of the recorders' part, as their follower runs it.
+    fn tick(engine: &Arc<Engine>, resolved: &Resolved, hooks: &Hooks) {
+        let source = crate::audio_fx::FOLLOWER.part.source;
+        hooks.problems.pass(engine, source, |refusals| {
+            reconcile(engine, resolved, hooks, refusals);
+        });
     }
 
     fn take(node: &str, ds: u32, ch: u32) -> AudioTake {
@@ -776,10 +674,7 @@ mod tests {
                 ),
                 channel("ch"),
                 node("iq", NodeBody::Recorder(on(recording))),
-                node(
-                    "base",
-                    NodeBody::BasebandRecorder(BasebandRecorderNode { recording }),
-                ),
+                node("base", NodeBody::Recorder(on(recording))),
                 node("audio", NodeBody::AudioRecorder(audio_on(recording))),
             ],
             edges: vec![
@@ -813,9 +708,13 @@ mod tests {
     }
 
     fn radio(dir: &tempfile::TempDir) -> (Arc<Engine>, u32, u32) {
+        radio_in(Some(dir.path().to_path_buf()))
+    }
+
+    fn radio_in(recordings: Option<std::path::PathBuf>) -> (Arc<Engine>, u32, u32) {
         let mut registry = sdrmm_device::DeviceRegistry::new();
         registry.register(1, Box::new(sdrmm_device_virtual::VirtualDriver::new()));
-        let engine = Engine::with_registry(registry, Some(dir.path().to_path_buf()));
+        let engine = Engine::with_registry(registry, recordings);
         let ds = engine.create_device_set("virtual:band").expect("radio");
         let settings = sdrmm_decoder::default_settings("nfm").expect("nfm");
         let ch = engine
@@ -858,18 +757,15 @@ mod tests {
         graph.nodes.push(node("late", NodeBody::Recorder(on(true))));
         graph.edges.push(wire(("dev", "iq"), ("late", "iq")));
         let resolved = resolved(Some(graph), &engine);
-        let (wanted, held) = wanted_iq(&resolved.graph, &resolved.patch);
+        let mut held = Refusals::default();
+        let wanted = wanted_iq(&resolved.graph, &resolved.patch, &mut held);
         assert_eq!(
             wanted.get(&ds).and_then(|take| take.node.as_deref()),
             Some("iq")
         );
         assert_eq!(
-            held,
-            vec![NodeProblem {
-                node: "late".to_owned(),
-                source: ProblemSource::Recorder,
-                text: ONE_TAKE_PER_RADIO.to_owned(),
-            }]
+            held.iter().collect::<Vec<_>>(),
+            [("late", ONE_TAKE_PER_RADIO)]
         );
         engine.remove_device_set(ds).expect("close");
     }
@@ -884,18 +780,15 @@ mod tests {
             graph.edges.push(wire(("dev", "iq"), (id, "iq")));
         }
         let resolved = resolved(Some(graph), &engine);
-        let (wanted, taken) = wanted_history(&resolved.graph, &resolved.patch);
+        let mut taken = Refusals::default();
+        let wanted = wanted_history(&resolved.graph, &resolved.patch, &mut taken);
         assert_eq!(
             wanted.get(&ds).map(|hold| hold.node.as_str()),
             Some("history")
         );
         assert_eq!(
-            taken,
-            vec![NodeProblem {
-                node: "late".to_owned(),
-                source: ProblemSource::Recorder,
-                text: ONE_HISTORY_PER_RADIO.to_owned(),
-            }]
+            taken.iter().collect::<Vec<_>>(),
+            [("late", ONE_HISTORY_PER_RADIO)]
         );
         engine.remove_device_set(ds).expect("close");
     }
@@ -905,7 +798,6 @@ mod tests {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let (engine, ds, _) = radio(&dir);
         let hooks = hooks();
-        let mut recorders = Recorders::default();
         let drawn = |pre_roll_s: u32| {
             let mut graph = patch(false);
             graph
@@ -921,20 +813,20 @@ mod tests {
                 .map(|held| held.node.clone())
         };
 
-        recorders.reconcile(&engine, &resolved(Some(drawn(1)), &engine), &hooks);
+        tick(&engine, &resolved(Some(drawn(1)), &engine), &hooks);
         assert_eq!(holder().as_deref(), Some("history"));
-        recorders.reconcile(&engine, &resolved(Some(drawn(1)), &engine), &hooks);
+        tick(&engine, &resolved(Some(drawn(1)), &engine), &hooks);
         assert_eq!(
             holder().as_deref(),
             Some("history"),
             "a second tick re-armed"
         );
 
-        recorders.reconcile(&engine, &resolved(Some(drawn(0)), &engine), &hooks);
+        tick(&engine, &resolved(Some(drawn(0)), &engine), &hooks);
         assert_eq!(holder(), None);
 
-        recorders.reconcile(&engine, &resolved(Some(drawn(1)), &engine), &hooks);
-        recorders.reconcile(&engine, &resolved(Some(patch(false)), &engine), &hooks);
+        tick(&engine, &resolved(Some(drawn(1)), &engine), &hooks);
+        tick(&engine, &resolved(Some(patch(false)), &engine), &hooks);
         assert_eq!(
             holder(),
             None,
@@ -948,9 +840,8 @@ mod tests {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let (engine, ds, ch) = radio(&dir);
         let hooks = hooks();
-        let mut recorders = Recorders::default();
 
-        recorders.reconcile(&engine, &resolved(Some(patch(true)), &engine), &hooks);
+        tick(&engine, &resolved(Some(patch(true)), &engine), &hooks);
         let started = running(&engine, ch);
         assert!(started.iq && started.baseband && started.audio == 1);
         assert_eq!(
@@ -961,7 +852,7 @@ mod tests {
             Some("iq"),
             "the IQ take names the recorder that asked for it"
         );
-        recorders.reconcile(&engine, &resolved(Some(patch(true)), &engine), &hooks);
+        tick(&engine, &resolved(Some(patch(true)), &engine), &hooks);
         assert_eq!(
             running(&engine, ch).audio,
             1,
@@ -972,21 +863,47 @@ mod tests {
         two.nodes
             .push(node("other", NodeBody::AudioRecorder(audio_on(true))));
         two.edges.push(audio("ch", "other"));
-        recorders.reconcile(&engine, &resolved(Some(two), &engine), &hooks);
+        tick(&engine, &resolved(Some(two), &engine), &hooks);
         assert_eq!(
             running(&engine, ch).audio,
             2,
             "each recorder on the route owns a file"
         );
 
-        recorders.reconcile(&engine, &resolved(Some(patch(false)), &engine), &hooks);
+        tick(&engine, &resolved(Some(patch(false)), &engine), &hooks);
         let stopped = running(&engine, ch);
         assert!(!stopped.iq && !stopped.baseband && stopped.audio == 0);
 
-        recorders.reconcile(&engine, &resolved(Some(patch(true)), &engine), &hooks);
-        recorders.reconcile(&engine, &resolved(None, &engine), &hooks);
+        tick(&engine, &resolved(Some(patch(true)), &engine), &hooks);
+        tick(&engine, &resolved(None, &engine), &hooks);
         let closed = running(&engine, ch);
         assert!(!closed.iq && !closed.baseband && closed.audio == 0);
+        engine.remove_device_set(ds).expect("close");
+    }
+
+    #[test]
+    fn a_recorder_that_cannot_record_says_why_on_its_node() {
+        let (engine, ds, _) = radio_in(None);
+        let hooks = hooks();
+        let recorders_on_canvas = ["iq", "base", "audio"];
+
+        tick(&engine, &resolved(Some(patch(true)), &engine), &hooks);
+        tick(&engine, &resolved(Some(patch(true)), &engine), &hooks);
+        for recorder in recorders_on_canvas {
+            assert_eq!(
+                hooks.problems.of(recorder).len(),
+                1,
+                "{recorder} kept its refusal to itself"
+            );
+        }
+
+        tick(&engine, &resolved(Some(patch(false)), &engine), &hooks);
+        for recorder in recorders_on_canvas {
+            assert!(
+                hooks.problems.of(recorder).is_empty(),
+                "{recorder} still says it cannot record when off"
+            );
+        }
         engine.remove_device_set(ds).expect("close");
     }
 }

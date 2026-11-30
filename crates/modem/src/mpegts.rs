@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sdrmm_dsp::crc32_mpeg;
 
@@ -276,12 +276,12 @@ fn text(bytes: &[u8]) -> String {
 #[derive(Default)]
 pub struct TsDemux {
     sections: BTreeMap<u16, SectionBuffer>,
-    tables: BTreeMap<(u16, u8), TableAssembly>,
+    tables: BTreeMap<(u16, u8, u16), TableAssembly>,
     pes: BTreeMap<u16, PesBuffer>,
     programs: BTreeMap<u16, Program>,
-    pmt_pids: BTreeMap<u16, u16>,
+    pmt_pids: BTreeSet<u16>,
     selected: Option<u16>,
-    continuity: BTreeMap<u16, (u8, u32)>,
+    continuity: BTreeMap<u16, (u8, [u8; PACKET])>,
     pub dropped: u32,
     pub scrambled: u32,
     pub discontinuities: u32,
@@ -357,8 +357,6 @@ impl TsDemux {
                 return;
             }
             if length > 0 && packet[5] & 0x80 != 0 {
-                self.pes.remove(&pid);
-                self.sections.remove(&pid);
                 self.continuity.remove(&pid);
             }
             offset = 5 + length;
@@ -378,9 +376,8 @@ impl TsDemux {
             return;
         }
         let counter = packet[3] & 15;
-        let fingerprint = crc32_mpeg(packet);
-        if let Some((previous, old)) = self.continuity.insert(pid, (counter, fingerprint)) {
-            if previous == counter && old == fingerprint {
+        if let Some((previous, old)) = self.continuity.insert(pid, (counter, *packet)) {
+            if previous == counter && old == *packet {
                 return;
             }
             if (previous + 1) & 15 != counter {
@@ -405,7 +402,7 @@ impl TsDemux {
     }
 
     fn is_section_pid(&self, pid: u16) -> bool {
-        pid == PAT_PID || pid == SDT_PID || self.pmt_pids.contains_key(&pid)
+        pid == PAT_PID || pid == SDT_PID || self.pmt_pids.contains(&pid)
     }
 
     fn is_selected_stream(&self, pid: u16) -> bool {
@@ -434,8 +431,15 @@ impl TsDemux {
         }
     }
 
+    /// Assembles a table per PID, table and, for a map, programme, since programmes may share
+    /// one map PID.
     fn assemble(&mut self, pid: u16, section: &[u8]) {
-        let assembly = self.tables.entry((pid, section[0])).or_default();
+        let number = if section[0] == PMT_TABLE {
+            u16::from_be_bytes([section[3], section[4]])
+        } else {
+            0
+        };
+        let assembly = self.tables.entry((pid, section[0], number)).or_default();
         if !assembly.absorb(section) {
             return;
         }
@@ -443,12 +447,13 @@ impl TsDemux {
         if section[0] == PAT_TABLE {
             self.apply_pat(&table);
         } else {
-            self.apply_pmt(pid, &table);
+            self.apply_pmt(pid, number, &table);
         }
     }
 
     fn apply_pat(&mut self, table: &BTreeMap<u8, Vec<u8>>) {
         self.pmt_pids.clear();
+        let mut listed = BTreeSet::new();
         for section in table.values() {
             let body = &section[SECTION_HEADER..section.len() - SECTION_CRC];
             for entry in body.as_chunks::<4>().0 {
@@ -457,20 +462,24 @@ impl TsDemux {
                 if number == 0 {
                     continue;
                 }
-                self.pmt_pids.insert(pmt_pid, number);
+                self.pmt_pids.insert(pmt_pid);
+                listed.insert(number);
                 let program = self.programs.entry(number).or_default();
                 program.number = number;
                 program.pmt_pid = pmt_pid;
             }
         }
-        self.programs
-            .retain(|number, _| self.pmt_pids.values().any(|value| value == number));
+        self.programs.retain(|number, _| listed.contains(number));
     }
 
-    fn apply_pmt(&mut self, pid: u16, table: &BTreeMap<u8, Vec<u8>>) {
-        let Some(&number) = self.pmt_pids.get(&pid) else {
+    fn apply_pmt(&mut self, pid: u16, number: u16, table: &BTreeMap<u8, Vec<u8>>) {
+        if self
+            .programs
+            .get(&number)
+            .is_none_or(|program| program.pmt_pid != pid)
+        {
             return;
-        };
+        }
         let mut pcr = None;
         let mut streams = Vec::new();
         for section in table.values() {
@@ -1001,7 +1010,7 @@ mod tests {
     }
 
     #[test]
-    fn adaptation_discontinuity_resets_continuity_and_partial_assemblies() {
+    fn adaptation_discontinuity_resets_continuity() {
         let mut demux = TsDemux::new();
         let mut units = Vec::new();
         for packet in multiplex(b"video", b"audio") {
@@ -1024,6 +1033,61 @@ mod tests {
         demux.push(&packet, &mut units);
         assert_eq!(demux.discontinuities, 0);
         assert_eq!(units.last().expect("PES").pts, Some(0));
+    }
+
+    #[test]
+    fn a_discontinuity_flag_keeps_the_open_unbounded_pes() {
+        let unbounded: Vec<u8> = (0..70_000usize).map(|value| value as u8).collect();
+        let mut writer = TsWriter::new();
+        let mut packets = Vec::new();
+        writer.section(PAT_PID, &pat(), &mut packets);
+        writer.section(PMT_PID, &pmt(), &mut packets);
+        writer.pes(VIDEO_PID, 0xE0, 90_000, &unbounded, &mut packets);
+        writer.pes(VIDEO_PID, 0xE0, 93_600, &[9; 100], &mut packets);
+        let flagged = packets.last_mut().expect("the second PES");
+        assert_eq!(flagged[3] & 0x20, 0x20, "the short PES carries stuffing");
+        flagged[5] = 0x80;
+        flagged[3] = flagged[3] & 0xF0 | (flagged[3] + 5) & 0x0F;
+        let mut demux = TsDemux::new();
+        let mut units = Vec::new();
+        for packet in &packets {
+            demux.push(packet, &mut units);
+        }
+        assert_eq!(demux.dropped, 0);
+        assert_eq!(demux.discontinuities, 0);
+        assert_eq!(units.len(), 2);
+        assert!(units[0].payload == unbounded);
+        assert_eq!(units[1].payload, [9; 100]);
+    }
+
+    #[test]
+    fn programmes_sharing_a_map_pid_each_get_their_own_streams() {
+        let mut body = Vec::new();
+        for number in [1u16, 2] {
+            body.extend_from_slice(&number.to_be_bytes());
+            body.extend_from_slice(&(0xE000 | PMT_PID).to_be_bytes());
+        }
+        let mut second = pmt_for(0x03, AUDIO_PID);
+        second[3..5].copy_from_slice(&2u16.to_be_bytes());
+        let mut demux = TsDemux::new();
+        let mut writer = TsWriter::new();
+        feed(
+            &mut demux,
+            &mut writer,
+            PAT_PID,
+            &build_section(PAT_TABLE, 1, 0, &body),
+        );
+        feed(&mut demux, &mut writer, PMT_PID, &pmt_for(0x02, VIDEO_PID));
+        feed(&mut demux, &mut writer, PMT_PID, &second);
+        let streams = |number: u16| -> Vec<u16> {
+            demux.programs[&number]
+                .streams
+                .iter()
+                .map(|stream| stream.pid)
+                .collect()
+        };
+        assert_eq!(streams(1), [VIDEO_PID]);
+        assert_eq!(streams(2), [AUDIO_PID]);
     }
 
     #[test]

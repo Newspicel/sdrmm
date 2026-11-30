@@ -9,7 +9,7 @@ pub(crate) fn radio_clock_decoder() -> Positive {
         r#""datetime":"2026-10-03T22:04:00+02:00""#,
         r#""dst":true"#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

@@ -267,3 +267,17 @@ fn a_picked_band_reads_its_lanes_and_their_corrections() {
         Some("Lane out of range".to_owned())
     );
 }
+
+#[test]
+fn a_band_must_end_inside_nyquist() {
+    let refused = |offset_hz: f64, bandwidth_hz: Option<f64>| {
+        check_band(RATE, offset_hz, bandwidth_hz)
+            .err()
+            .map(|error| error.to_string())
+    };
+    let past = Some("Offset out of range".to_owned());
+    assert_eq!(refused(1.15e6, Some(200e3)), past);
+    assert_eq!(refused(-1.15e6, Some(200e3)), past);
+    assert_eq!(refused(1.1e6, Some(200e3)), None);
+    assert_eq!(refused(1.15e6, None), None);
+}

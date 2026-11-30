@@ -22,11 +22,13 @@ pub(super) async fn list_decoder_log(
     State(state): State<AppState>,
     Query(filter): Query<DecoderLogQuery>,
 ) -> Result<Json<DecoderLogResponse>, AppError> {
-    let store = state.store.clone();
-    let sink = filter.sink.clone();
-    let (mut entries, total) =
-        tokio::task::spawn_blocking(move || store.query_decoder_log(&filter)).await??;
-    present(&state, sink.as_deref(), &mut entries);
+    let app = state.clone();
+    let (entries, total) = tokio::task::spawn_blocking(move || -> Result<_, AppError> {
+        let (mut entries, total) = app.store.query_decoder_log(&filter)?;
+        present(&app, filter.sink.as_deref(), &mut entries);
+        Ok((entries, total))
+    })
+    .await??;
     Ok(Json(DecoderLogResponse {
         entries,
         total,
@@ -106,18 +108,12 @@ pub(super) async fn export_decoder_log(
     Path(format): Path<ExportFormat>,
     Query(filter): Query<DecoderLogQuery>,
 ) -> Result<Response, AppError> {
-    let store = state.store.clone();
-    let sink = filter.sink.clone();
-    let mut entries =
-        tokio::task::spawn_blocking(move || store.export_decoder_log(&filter)).await??;
-    present(&state, sink.as_deref(), &mut entries);
-    let (content_type, body) = match format {
-        ExportFormat::Csv => ("text/csv; charset=utf-8", csv_export(&entries)),
-        ExportFormat::Json => ("application/json", serde_json::to_string(&entries)),
-        ExportFormat::Txt => ("text/plain; charset=utf-8", Ok(text_export(&entries))),
-    };
-    let body = body
-        .map_err(|err| AppError::internal(format!("serializing the decoder-log export: {err}")))?;
+    let (content_type, body) = tokio::task::spawn_blocking(move || -> Result<_, AppError> {
+        let mut entries = state.store.export_decoder_log(&filter)?;
+        present(&state, filter.sink.as_deref(), &mut entries);
+        encode(format, &entries)
+    })
+    .await??;
     let extension = match format {
         ExportFormat::Csv => "csv",
         ExportFormat::Json => "json",
@@ -135,6 +131,20 @@ pub(super) async fn export_decoder_log(
         body,
     )
         .into_response())
+}
+
+fn encode(
+    format: ExportFormat,
+    entries: &[DecoderLogEntry],
+) -> Result<(&'static str, String), AppError> {
+    let (content_type, body) = match format {
+        ExportFormat::Csv => ("text/csv; charset=utf-8", csv_export(entries)),
+        ExportFormat::Json => ("application/json", serde_json::to_string(entries)),
+        ExportFormat::Txt => ("text/plain; charset=utf-8", Ok(text_export(entries))),
+    };
+    let body = body
+        .map_err(|err| AppError::internal(format!("serializing the decoder-log export: {err}")))?;
+    Ok((content_type, body))
 }
 
 fn present(state: &AppState, sink: Option<&str>, entries: &mut [DecoderLogEntry]) {

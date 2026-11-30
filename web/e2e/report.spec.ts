@@ -39,7 +39,8 @@ test("reporting a problem collects the diagnostics and prefills a GitHub issue",
   await expect(bundle).toContainText("| SDRmm |");
 
   await expect(bundle).not.toContainText("### Workspace");
-  await dialog.getByRole("checkbox", { name: "Include the workspace shape" }).click();
+  await dialog.getByRole("combobox", { name: /include the workspace shape/i }).click();
+  await page.getByRole("option", { name: "On", exact: true }).click();
   await expect(bundle).toContainText("### Workspace");
 
   await dialog.getByRole("textbox").first().fill("Device open failed");

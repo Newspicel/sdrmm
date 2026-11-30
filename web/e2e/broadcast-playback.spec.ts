@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { WORKSPACE_SNAPSHOT_VERSION } from "../src/lib/limits";
 import type { StateSnapshot, WorkspaceSnapshot } from "../src/lib/types";
 import { nodeUrl } from "./canvas";
 
@@ -29,7 +30,7 @@ for (const system of ["dab", "dvbt", "dvbs", "dvbs2", "dvbs2x", "dvbs2sf"] as co
     const inventory = await page.request.get("/api/devices").then((r) => r.json());
     expect(inventory.devices.find((item: { key: string }) => item.key === key)).toBeDefined();
     const snapshot: WorkspaceSnapshot = {
-      version: 4,
+      version: WORKSPACE_SNAPSHOT_VERSION,
       graph: {
         nodes: [
           {

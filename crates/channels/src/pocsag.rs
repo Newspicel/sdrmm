@@ -240,7 +240,6 @@ struct Candidate {
     payload: Vec<bool>,
     /// The reliability of each bit in the detector's register, the newest at index 0.
     reliability: [f32; CODEWORD_BITS as usize],
-    rejected: u32,
 }
 
 impl Candidate {
@@ -258,7 +257,6 @@ impl Candidate {
             pending: None,
             payload: Vec::new(),
             reliability: [0.0; CODEWORD_BITS as usize],
-            rejected: 0,
         }
     }
 
@@ -269,7 +267,15 @@ impl Candidate {
         self.payload.clear();
     }
 
-    fn bit(&mut self, soft: f32, reader: &Reader, out: &mut Vec<DecoderEvent>) -> Framing {
+    /// Starts afresh, booking the page it was reading as dropped unfinished.
+    fn cut(&mut self, out: &mut ChannelOutputs) {
+        if self.pending.is_some() {
+            out.skip(1);
+        }
+        self.reset();
+    }
+
+    fn bit(&mut self, soft: f32, reader: &Reader, out: &mut ChannelOutputs) -> Framing {
         let synced = self.detector.push(soft < 0.0);
         self.reliability
             .copy_within(..CODEWORD_BITS as usize - 1, 1);
@@ -314,7 +320,7 @@ impl Candidate {
         Framing::Held
     }
 
-    fn codeword(&mut self, index: usize, word: u32, reader: &Reader, out: &mut Vec<DecoderEvent>) {
+    fn codeword(&mut self, index: usize, word: u32, reader: &Reader, out: &mut ChannelOutputs) {
         let Some((word, errors)) = repair(word, &self.reliability) else {
             if let Some(pending) = &mut self.pending {
                 pending.poisoned = true;
@@ -345,18 +351,18 @@ impl Candidate {
         }
     }
 
-    fn flush(&mut self, reader: &Reader, out: &mut Vec<DecoderEvent>) {
+    fn flush(&mut self, reader: &Reader, out: &mut ChannelOutputs) {
         let Some(pending) = self.pending.take() else {
             return;
         };
         let Some((payload, text, encrypted)) = self.message(&pending, &reader.vault) else {
-            self.rejected = self.rejected.saturating_add(1);
+            out.reject(1);
             return;
         };
         if reader.alpha_only && payload != PocsagPayload::Alpha {
             return;
         }
-        out.push(DecoderEvent::of(&PocsagMessage {
+        out.events.push(DecoderEvent::of(&PocsagMessage {
             address: pending.address,
             function: pending.function,
             baud: self.baud,
@@ -506,7 +512,11 @@ impl NativeChannel for PocsagChannel {
 }
 
 impl Channel for PocsagChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let p = params(&settings)?;
         check_params(&p)?;
         self.reader = Reader::of(&p, self.reader.vault.clock)?;
@@ -517,6 +527,12 @@ impl Channel for PocsagChannel {
             self.locked = None;
         }
         Ok(())
+    }
+
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        for candidate in &mut self.candidates {
+            candidate.cut(out);
+        }
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -539,7 +555,7 @@ impl Channel for PocsagChannel {
             }
             for &symbol in &soft {
                 let symbol = if self.invert { -symbol } else { symbol };
-                match self.candidates[index].bit(symbol, &self.reader, &mut out.events) {
+                match self.candidates[index].bit(symbol, &self.reader, out) {
                     Framing::Held => {}
                     Framing::Acquired => self.acquire(index),
                     Framing::Lost => {
@@ -554,13 +570,6 @@ impl Channel for PocsagChannel {
 
     fn captured_at(&mut self, time: SystemTime) {
         self.reader.vault.clock = Some(time);
-    }
-
-    fn rejected(&self) -> u32 {
-        self.candidates
-            .iter()
-            .map(|candidate| candidate.rejected)
-            .fold(0, u32::saturating_add)
     }
 }
 
@@ -796,21 +805,21 @@ mod tests {
         sent.push(tone);
         let iq = burst(&sent, 1_200);
         assert_eq!(run(&mut channel(), &iq).len(), 3);
-        let mut chan = channel_with(&PocsagParams {
+        let mut chan = sdrmm_decoder_test_support::Tallied::new(channel_with(&PocsagParams {
             alpha_only: true,
             ..PocsagParams::default()
-        });
+        }));
         let messages = run(&mut chan, &iq);
         assert_eq!(messages.len(), 1, "{messages:?}");
         assert_eq!(messages[0].payload, PocsagPayload::Alpha);
-        assert_eq!(chan.rejected(), 0);
+        assert_eq!(chan.losses().rejected(), 0);
     }
 
     #[test]
     fn a_keyed_page_too_short_for_its_header_is_rejected() {
-        let mut chan = keyed_channel(IDEA_KEY_HEX);
+        let mut chan = sdrmm_decoder_test_support::Tallied::new(keyed_channel(IDEA_KEY_HEX));
         assert!(run(&mut chan, &burst(&[alpha_page("AB")], 1_200)).is_empty());
-        assert_eq!(chan.rejected(), 1);
+        assert_eq!(chan.losses().rejected(), 1);
     }
 
     #[test]
@@ -958,18 +967,33 @@ mod tests {
     }
 
     #[test]
+    fn a_retune_drops_the_batch_being_read_and_books_each_page_it_cut() {
+        let mut chan = channel();
+        let mut out = ChannelOutputs::default();
+        for block in burst(&pages(), 2_400).chunks((RATE / 20.0) as usize) {
+            chan.process(block, &mut out);
+            chan.retuned(&mut out);
+        }
+        assert!(out.events.is_empty(), "{:?}", out.events);
+        assert!(out.losses().skipped() > 0, "a cut page went unbooked");
+    }
+
+    #[test]
     fn apply_switches_the_rate_set() {
         let mut chan = channel();
-        chan.apply(settings(
-            ChannelParams::new(
-                "pocsag",
-                &PocsagParams {
-                    baud: PocsagBaud::B512,
-                    ..PocsagParams::default()
-                },
-            )
-            .expect("pocsag settings"),
-        ))
+        chan.apply(
+            settings(
+                ChannelParams::new(
+                    "pocsag",
+                    &PocsagParams {
+                        baud: PocsagBaud::B512,
+                        ..PocsagParams::default()
+                    },
+                )
+                .expect("pocsag settings"),
+            ),
+            &mut ChannelOutputs::default(),
+        )
         .unwrap();
         assert_expected_pages(&run(&mut chan, &burst(&pages(), 512)), 512);
         assert!(
@@ -977,16 +1001,19 @@ mod tests {
             "a pinned rate must not decode another one"
         );
 
-        chan.apply(settings(
-            ChannelParams::new(
-                "pocsag",
-                &PocsagParams {
-                    baud: PocsagBaud::B2400,
-                    ..PocsagParams::default()
-                },
-            )
-            .expect("pocsag settings"),
-        ))
+        chan.apply(
+            settings(
+                ChannelParams::new(
+                    "pocsag",
+                    &PocsagParams {
+                        baud: PocsagBaud::B2400,
+                        ..PocsagParams::default()
+                    },
+                )
+                .expect("pocsag settings"),
+            ),
+            &mut ChannelOutputs::default(),
+        )
         .unwrap();
         assert_expected_pages(&run(&mut chan, &burst(&pages(), 2_400)), 2_400);
     }
@@ -1130,14 +1157,14 @@ mod tests {
             "the fixture must be uncorrectable"
         );
 
-        let mut chan = channel();
+        let mut chan = sdrmm_decoder_test_support::Tallied::new(channel());
         let messages = run(&mut chan, &burst_of_codewords(&damaged, 1_200));
         assert_eq!(messages.len(), 1, "{messages:?}");
         assert_eq!(
             messages[0].address, NUMERIC_ADDRESS,
             "the undamaged page must survive"
         );
-        assert_eq!(chan.rejected(), 1);
+        assert_eq!(chan.losses().rejected(), 1);
     }
 
     fn burst_of_codewords(words: &[u32], baud: u16) -> Vec<Complex<f32>> {
@@ -1156,9 +1183,9 @@ mod tests {
             numeric: false,
             seal: None,
         };
-        let mut chan = channel();
+        let mut chan = sdrmm_decoder_test_support::Tallied::new(channel());
         assert!(run(&mut chan, &burst(&[long], 2_400)).is_empty());
-        assert_eq!(chan.rejected(), 1);
+        assert_eq!(chan.losses().rejected(), 1);
     }
 
     #[test]
@@ -1194,7 +1221,10 @@ mod tests {
     #[test]
     fn mismatched_params_variant_is_rejected() {
         let mut chan = channel();
-        let err = chan.apply(settings(ChannelParams::bare("nfm")));
+        let err = chan.apply(
+            settings(ChannelParams::bare("nfm")),
+            &mut ChannelOutputs::default(),
+        );
         assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
         let built = PocsagChannel::new(
             ChannelCtx { input_rate: RATE },

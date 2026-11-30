@@ -163,7 +163,11 @@ impl NativeChannel for DectChannel {
 }
 
 impl Channel for DectChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         let rebuilt = params.span != self.params.span
             || params.band != self.params.band
@@ -188,11 +192,6 @@ impl Channel for DectChannel {
         Ok(())
     }
 
-    fn retuned(&mut self) {
-        self.tracker.clear();
-        self.playout.reset();
-    }
-
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
         self.bursts.clear();
         self.front.process(iq, &mut self.bursts);
@@ -203,10 +202,7 @@ impl Channel for DectChannel {
             }
         }
         self.playout.advance(iq.len(), out);
-    }
-
-    fn rejected(&self) -> u32 {
-        self.tracker.rejected()
+        out.book(&mut self.tracker.lost);
     }
 }
 

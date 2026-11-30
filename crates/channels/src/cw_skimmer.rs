@@ -128,6 +128,16 @@ impl Track {
         for sample in &self.narrow {
             self.morse.push(sample.norm(), &mut self.read);
         }
+        self.spot(out);
+    }
+
+    /// Ends the transmission the track was reading and spots what it read.
+    fn end(&mut self, out: &mut Vec<CwSkimmerSpot>) {
+        self.morse.end(&mut self.read);
+        self.spot(out);
+    }
+
+    fn spot(&mut self, out: &mut Vec<CwSkimmerSpot>) {
         for MorseChunk { text, wpm } in self.read.drain(..) {
             let spot = CwSkimmerSpot {
                 offset_hz: self.frequency_hz,
@@ -245,8 +255,26 @@ impl CwSkimmerChannel {
         self.pending.clear();
         self.pending.reserve(pending_limit(self.max_signals));
         self.spots.reserve(spot_limit(self.max_signals));
-        self.tracks.truncate(usize::from(self.max_signals));
+        for track in &mut self.tracks {
+            track.morse.set_wpm(params.wpm);
+        }
+        self.keep_strongest_tracks();
         Ok(())
+    }
+
+    /// A smaller signal limit keeps the proven stations and, after them, the loudest carriers.
+    fn keep_strongest_tracks(&mut self) {
+        let limit = usize::from(self.max_signals);
+        if self.tracks.len() <= limit {
+            return;
+        }
+        self.tracks.sort_unstable_by(|left, right| {
+            right
+                .proven
+                .cmp(&left.proven)
+                .then(right.snr_db.total_cmp(&left.snr_db))
+        });
+        self.tracks.truncate(limit);
     }
 
     /// Feeds the tracks up to the next analysis frame and no further, so a station found in a
@@ -447,17 +475,22 @@ impl NativeChannel for CwSkimmerChannel {
 }
 
 impl Channel for CwSkimmerChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = &params(&settings)?;
         check_params(params)?;
         self.configure(params)
     }
 
-    fn retuned(&mut self) {
-        self.samples.clear();
-        self.pending.clear();
-        self.tracks.clear();
-        self.history_len = 0;
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        self.spots.clear();
+        for track in &mut self.tracks {
+            track.end(&mut self.spots);
+        }
+        publish(&mut self.spots, out);
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -474,6 +507,7 @@ impl Channel for CwSkimmerChannel {
 
 pub(crate) fn cw_skimmer_decoder() -> Native<CwSkimmerParams> {
     let decoder = Native::new::<CwSkimmerChannel>(occupied_band)
+        .lossless("its text carries no check")
         .filter(channel_filter)
         .form(cw_skimmer_form)
         .kinds(cw_skimmer_kinds);
@@ -719,6 +753,67 @@ mod tests {
         assert!(heard.contains("G4BBB"), "{heard:?}");
     }
 
+    fn applied(params: &CwSkimmerParams) -> ChannelSettings {
+        settings(ChannelParams::of(params).expect("cw_skimmer settings"))
+    }
+
+    #[test]
+    fn a_new_speed_reaches_the_tracks_already_running() {
+        let mut channel = channel(&CwSkimmerParams {
+            wpm: Some(40.0),
+            ..CwSkimmerParams::default()
+        })
+        .unwrap();
+        let track = channel.prototype.spawn(2_000.0, 30.0);
+        channel.tracks.push(track);
+        channel
+            .apply(
+                applied(&CwSkimmerParams {
+                    wpm: Some(20.0),
+                    ..CwSkimmerParams::default()
+                }),
+                &mut ChannelOutputs::default(),
+            )
+            .unwrap();
+        let iq = loud(
+            sdrmm_modem::synth::morse::transmission(
+                "CQ CQ DE DL1AAA DL1AAA K CQ DE DL1AAA K",
+                20.0,
+                2_000.0,
+                RATE,
+            ),
+            30.0,
+            5,
+        );
+        let mut heard = Vec::new();
+        for chunk in iq.chunks(2_047) {
+            channel.tracks[0].process(chunk, &mut heard);
+        }
+        let text: String = heard.iter().map(|spot| spot.text.as_str()).collect();
+        assert!(text.contains("DL1AAA"), "{text:?}");
+        assert!(heard.iter().all(|spot| (spot.wpm - 20.0).abs() < 0.5));
+    }
+
+    #[test]
+    fn a_smaller_signal_limit_keeps_the_proven_station() {
+        let mut channel = channel(&CwSkimmerParams::default()).unwrap();
+        let noise = channel.prototype.spawn(-2_000.0, 40.0);
+        let mut station = channel.prototype.spawn(2_000.0, 12.0);
+        station.proven = true;
+        channel.tracks.extend([noise, station]);
+        channel
+            .apply(
+                applied(&CwSkimmerParams {
+                    max_signals: 1,
+                    ..CwSkimmerParams::default()
+                }),
+                &mut ChannelOutputs::default(),
+            )
+            .unwrap();
+        assert_eq!(channel.tracks.len(), 1);
+        assert!(channel.tracks[0].proven);
+    }
+
     #[test]
     fn an_empty_band_is_reported_empty_even_at_the_loosest_threshold() {
         let iq = loud(vec![Complex::new(0.0, 0.0); RATE as usize * 20], 0.0, 3);
@@ -749,6 +844,29 @@ mod tests {
             .map(|spot| spot.text.as_str())
             .collect();
         assert!(heard.contains("G4BBB"), "{heard:?}");
+    }
+
+    #[test]
+    fn a_retune_spots_the_word_each_station_was_sending() {
+        let iq = loud(
+            sdrmm_modem::synth::morse::transmission("VVV VVV CQ DE DL1AAA", 20.0, 1_500.0, RATE),
+            30.0,
+            5,
+        );
+        let mut channel = channel(&CwSkimmerParams::default()).unwrap();
+        let before: String = spots(&mut channel, &iq[..iq.len() * 9 / 10])
+            .iter()
+            .map(|spot| spot.text.as_str())
+            .collect();
+        let mut out = ChannelOutputs::default();
+        channel.retuned(&mut out);
+        let cut: String = out
+            .events
+            .iter()
+            .filter_map(DecoderEvent::read::<CwSkimmerSpot>)
+            .map(|spot| spot.text)
+            .collect();
+        assert!(cut.contains("DL1"), "read {before:?}, then {cut:?}");
     }
 
     #[test]

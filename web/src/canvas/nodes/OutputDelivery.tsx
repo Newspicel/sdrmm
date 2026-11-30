@@ -25,24 +25,20 @@ export function OutputDelivery({ node }: { node: string }) {
 }
 
 export function DeliveryReadout({ status }: { status: DeliveryStatus | null }) {
-  if (status === null) {
-    return null;
-  }
+  const failed = status?.failed ?? 0;
   return (
     <>
-      {status.error ? <FaceFault message="Delivery failed" detail={status.error} /> : null}
-      {status.delivered + status.failed > 0 && (
-        <FaceFooter>
-          <FaceStats>
-            <Stat label="Sent" title="Events delivered">
-              {formatCount(status.delivered)}
-            </Stat>
-            <Stat label="Failed" title="Events not delivered">
-              {formatCount(status.failed)}
-            </Stat>
-          </FaceStats>
-        </FaceFooter>
-      )}
+      {status?.error ? <FaceFault message="Delivery failed" detail={status.error} /> : null}
+      <FaceFooter>
+        <FaceStats>
+          <Stat label="Sent" title="Events delivered">
+            {formatCount(status?.delivered ?? 0)}
+          </Stat>
+          <Stat label="Failed" title="Events not delivered" tone={failed > 0 ? "warn" : undefined}>
+            {formatCount(failed)}
+          </Stat>
+        </FaceStats>
+      </FaceFooter>
     </>
   );
 }

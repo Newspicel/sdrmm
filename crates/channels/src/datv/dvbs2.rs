@@ -10,5 +10,7 @@ pub mod vlsnr;
 pub mod s2x;
 pub mod superframe;
 
-mod transport;
 pub mod xfec;
+
+#[cfg(test)]
+mod sensitivity;

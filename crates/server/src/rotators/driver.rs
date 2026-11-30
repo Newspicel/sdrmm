@@ -17,7 +17,7 @@ use super::{
     locked,
     plan::{self, Mount, Plan},
 };
-use crate::{AppState, control::Lead, satellites::unix_now};
+use crate::{AppState, control::Lead, satellites::unix_now, supervise::Thread};
 
 const POLL: Duration = Duration::from_secs(1);
 const RETRY: Duration = Duration::from_secs(5);
@@ -45,6 +45,7 @@ pub(super) struct Driver {
     connection: Connection,
     follow: Arc<Mutex<Follow>>,
     statuses: Arc<Mutex<HashMap<String, RotatorStatus>>>,
+    predecessor: Option<Thread>,
     engine: Weak<Engine>,
     commands: watch::Receiver<Option<Lead>>,
     sent: Option<SkyPoint>,
@@ -58,6 +59,7 @@ impl Driver {
         connection: Connection,
         follow: Arc<Mutex<Follow>>,
         statuses: Arc<Mutex<HashMap<String, RotatorStatus>>>,
+        predecessor: Option<Thread>,
         state: &AppState,
     ) -> Self {
         Self {
@@ -66,6 +68,7 @@ impl Driver {
             connection,
             follow,
             statuses,
+            predecessor,
             engine: Arc::downgrade(&state.engine),
             sent: None,
             stopped: false,
@@ -74,6 +77,9 @@ impl Driver {
     }
 
     pub(super) fn run(mut self, woken: &mpsc::Receiver<()>) {
+        if let Some(predecessor) = self.predecessor.take() {
+            predecessor.join();
+        }
         self.serve(woken);
         locked(&self.statuses).remove(&self.node);
     }

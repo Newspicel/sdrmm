@@ -718,26 +718,34 @@ pub(super) async fn delete_workspace(
     author: Author,
 ) -> Result<StatusCode, AppError> {
     let gps_state = state.clone();
-    tokio::task::spawn_blocking(move || -> Result<(), AppError> {
+    let switched = tokio::task::spawn_blocking(move || -> Result<Option<Switched>, AppError> {
         let _serialized = lock_gate(&state.apply_gate);
         let before = state.store.active_workspace_id()?;
         let after = state.store.delete_workspace(id)?;
-        if let Some(promoted) = after.filter(|promoted| Some(*promoted) != before) {
-            let detail = state.store.workspace(promoted)?;
-            let saved = state.store.workspace_state(promoted)?;
-            workspace::reconcile(&state, &detail.snapshot.graph, &saved);
-            let report = bring_up_active(&state, promoted)?;
-            state.engine.emit_event(ServerEvent::WorkspaceSwitched {
-                id: promoted,
-                by: author.name(&state),
-                report,
-            });
-        }
+        let switched = match after {
+            Some(promoted) if Some(promoted) != before => {
+                let detail = state.store.workspace(promoted)?;
+                let saved = state.store.workspace_state(promoted)?;
+                workspace::reconcile(&state, &detail.snapshot.graph, &saved);
+                let report = bring_up_active(&state, promoted)?;
+                Some(announce(&state, promoted, author.name(&state), report))
+            }
+            None if before == Some(id) => {
+                workspace::reconcile(&state, &PatchGraph::default(), &WorkspaceState::new());
+                None
+            }
+            _ => None,
+        };
         state.engine.emit_scope(StateScope::Workspaces);
-        Ok(())
+        Ok(switched)
     })
     .await??;
-    resolve_now(gps_state).await?;
+    match switched {
+        Some(switched) => {
+            switched.settle(gps_state).await?;
+        }
+        None => resolve_now(gps_state).await?,
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -763,29 +771,48 @@ pub(super) async fn activate_workspace(
     author: Author,
 ) -> Result<Json<PatchApplyReport>, AppError> {
     let gps_state = state.clone();
-    let report = tokio::task::spawn_blocking(move || {
+    let switched = tokio::task::spawn_blocking(move || {
         let _serialized = lock_gate(&state.apply_gate);
         let by = author.name(&state);
         switch(&state, id, by)
     })
     .await??;
-    resolve_now(gps_state).await?;
-    Ok(Json(report))
+    Ok(Json(switched.settle(gps_state).await?))
 }
 
-pub(crate) fn switch(
-    state: &AppState,
-    id: i64,
-    by: Option<String>,
-) -> Result<PatchApplyReport, AppError> {
+/// A workspace switch every client heard of, whose graph is not resolved yet. Settling it is the
+/// only way to its report, so no switch skips the greeting that follows it.
+#[must_use]
+pub(crate) struct Switched(PatchApplyReport);
+
+impl Switched {
+    /// Resolves the switched workspace and waits for the parts that follow it, then greets every
+    /// client again with its statuses.
+    pub(crate) async fn settle(self, state: AppState) -> Result<PatchApplyReport, AppError> {
+        resolve_now(state.clone()).await?;
+        state.resolved.caught_up().await;
+        crate::ws::regreet(&state);
+        Ok(self.0)
+    }
+
+    pub(crate) fn report(&self) -> &PatchApplyReport {
+        &self.0
+    }
+}
+
+pub(crate) fn switch(state: &AppState, id: i64, by: Option<String>) -> Result<Switched, AppError> {
     activate(state, id)?;
     let report = bring_up_active(state, id)?;
+    Ok(announce(state, id, by, report))
+}
+
+fn announce(state: &AppState, id: i64, by: Option<String>, report: PatchApplyReport) -> Switched {
     state.engine.emit_event(ServerEvent::WorkspaceSwitched {
         id,
         by,
         report: report.clone(),
     });
-    Ok(report)
+    Switched(report)
 }
 
 pub(crate) fn activate(state: &AppState, id: i64) -> Result<(), AppError> {
@@ -965,3 +992,6 @@ pub(crate) fn check_channel_node(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

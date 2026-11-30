@@ -104,8 +104,9 @@ impl Slot {
         self.rice.is_some() && self.lines + count <= self.lines_wanted
     }
 
-    /// Takes the start of the file up to the end of its headers, verbatim.
-    fn take_headers<'a>(&mut self, mut data: &'a [u8]) -> &'a [u8] {
+    /// Takes the start of the file up to the end of its headers, verbatim; `None` when the
+    /// headers describe an image this session cannot expand.
+    fn take_headers<'a>(&mut self, mut data: &'a [u8]) -> Option<&'a [u8]> {
         if self.primary.is_none() {
             let want = PRIMARY_LEN.saturating_sub(self.buf.len()).min(data.len());
             self.buf.extend_from_slice(&data[..want]);
@@ -123,24 +124,32 @@ impl Slot {
             data = &data[want..];
             if self.buf.len() >= primary.header_len {
                 self.headers_done = true;
-                self.setup_rice();
+                if !self.setup_rice() {
+                    return None;
+                }
             }
         }
-        data
+        Some(data)
     }
 
-    fn setup_rice(&mut self) {
+    /// False for a Rice image that packs more than one line a packet or would expand past
+    /// [`MAX_FILE`].
+    fn setup_rice(&mut self) -> bool {
         let Some(headers) = Headers::parse(&self.buf) else {
-            return;
+            return true;
         };
         if headers.primary.file_type != IMAGE {
-            return;
+            return true;
         }
         let (Some(image), Some(rice)) = (headers.image(), headers.rice()) else {
-            return;
+            return true;
         };
         if image.compression != RICE_COMPRESSED {
-            return;
+            return true;
+        }
+        let expanded = usize::from(image.columns) * usize::from(image.lines);
+        if rice.lines_per_packet != 1 || self.buf.len().saturating_add(expanded) > MAX_FILE {
+            return false;
         }
         self.lines_wanted = u32::from(image.lines);
         self.rice = RiceLine::new(RiceParams {
@@ -150,11 +159,14 @@ impl Slot {
             columns: usize::from(image.columns),
         })
         .ok();
+        true
     }
 
     /// Appends one packet's worth of file; false when the line would not decode.
     fn append(&mut self, data: &[u8]) -> bool {
-        let data = self.take_headers(data);
+        let Some(data) = self.take_headers(data) else {
+            return false;
+        };
         if data.is_empty() {
             return true;
         }

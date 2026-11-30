@@ -868,13 +868,13 @@ async fn an_array_left_recording_records_again_until_stopped() {
         .engine
         .stop_array_recording(ARRAY)
         .expect("lost, as on a restart");
-    array::settle_recordings(&state);
+    crate::resolved::once(&state, array::RECORDINGS);
     let taking = status_of(&state, ARRAY).and_then(|status| status.recording);
     assert!(taking.is_some(), "the take starts again");
 
     let (status, _) = request(app, "DELETE", "/api/arrays/arr/recording", None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    array::settle_recordings(&state);
+    crate::resolved::once(&state, array::RECORDINGS);
     let taking = status_of(&state, ARRAY).and_then(|status| status.recording);
     assert!(taking.is_none(), "a stopped array stays stopped");
 }
@@ -1117,4 +1117,49 @@ async fn switching_workspaces_stops_the_old_arrays() {
     assert!(state.arrays.binding(ARRAY).is_none());
     assert_eq!(array::processor_array(&state, "df1"), None);
     assert!(state.surfaces.subscribe("radar").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_array_tune_is_the_tuners_to_undo() {
+    let (app, state) = test_router_with_state();
+    let workspace = put_workspace(&app, &snapshot(kraken_graph(ArrayNode::default()))).await;
+    apply(&app, workspace).await;
+    let center = || status_of(&state, ARRAY).map(|status| status.center_hz);
+    let was = center().expect("the array runs");
+    let (status, body) = tune(&app, ARRAY, r#"{"center_hz":868000000}"#).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let undone = step(&app, workspace, "undo").await;
+    assert!(undone.history.can_redo);
+    assert!(
+        undone.snapshot.graph.node(ARRAY).is_some(),
+        "undo kept the canvas"
+    );
+    assert_eq!(center(), Some(was), "undo puts the array back");
+    step(&app, workspace, "redo").await;
+    assert_eq!(center(), Some(868e6), "redo tunes it again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_array_tuned_over_mcp_is_mcps_to_undo() {
+    let (app, state) = test_router_with_state();
+    put_and_apply(&app, kraken_graph(ArrayNode::default())).await;
+    let center = || status_of(&state, ARRAY).map(|status| status.center_hz);
+    let was = center().expect("the array runs");
+
+    let tuned = mcp_call(
+        &app,
+        "tune_array",
+        serde_json::json!({ "node": ARRAY, "tune": { "center_hz": 868_000_000.0 } }),
+    )
+    .await;
+    let tuned = &tuned["result"]["structuredContent"];
+    assert_eq!(tuned["center_hz"], 868_000_000.0, "{tuned}");
+
+    let undone = mcp_call(&app, "undo", serde_json::json!({})).await;
+    assert!(
+        undone["result"]["structuredContent"].is_object(),
+        "{undone}"
+    );
+    assert_eq!(center(), Some(was), "the MCP undo takes back its own tune");
 }

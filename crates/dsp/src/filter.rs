@@ -10,3 +10,4 @@ pub mod interp;
 pub mod moving;
 pub mod real_resamp;
 pub mod resamp;
+pub mod sample_fir;

@@ -16,6 +16,8 @@ const RR_DISCRIMINATOR: u8 = 0x06;
 const MOBILE_IDENTITY_TAG: u8 = 0x17;
 const RXLEV_FLOOR_DBM: i16 = -110;
 const T3212_UNIT_MIN: u16 = 6;
+/// The T/D bit of the dedicated mode or TBF field (TS 44.018 10.5.2.25b).
+const TBF: u8 = 0x10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Rr {
@@ -109,7 +111,7 @@ fn paging_three(body: &[u8]) -> Vec<GsmIdentity> {
 }
 
 fn immediate(body: &[u8]) -> Option<Vec<GsmAssignment>> {
-    let packet = body.first()? & 0x40 != 0;
+    let packet = body.first()? & TBF != 0;
     Some(vec![assignment(body.get(1..8)?, packet)?])
 }
 
@@ -350,6 +352,16 @@ mod tests {
                 timing_advance: 1,
             }]
         );
+    }
+
+    #[test]
+    fn an_uplink_tbf_assignment_names_a_packet_channel() {
+        let (parsed, _) = rr("2d063f104902d52654c701002b2b2b2b2b2b2b2b2b2b2b");
+        let Some(Rr::Assignment(assignments)) = parsed else {
+            panic!("assignment");
+        };
+        assert_eq!(assignments[0].channel, GsmChannelType::Pdch);
+        assert_eq!(assignments[0].timeslot, 1);
     }
 
     #[test]

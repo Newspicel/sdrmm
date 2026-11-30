@@ -4,7 +4,7 @@ use sdrmm_decoder_test_support::cf32_le;
 use sdrmm_wire::ChannelParams;
 
 pub(crate) fn freedv_decoder() -> Positive {
-    reads(&[r#""mode":"FreeDV""#, r#""opcode":"1600""#]).hearing(|| signal().heard())
+    reads(&[r#""mode":"FreeDV""#, r#""opcode":"1600""#]).hearing(signal)
 }
 
 fn signal() -> Fixture {

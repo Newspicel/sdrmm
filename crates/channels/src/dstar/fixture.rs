@@ -9,7 +9,7 @@ pub(crate) fn dstar_decoder() -> Positive {
         r#""via":"DB0ABC B""#,
         r#""text":"hello from SDRmm""#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

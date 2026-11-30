@@ -5,6 +5,7 @@ import {
   QUEUE_LAG_MS,
   queueLagging,
   queueSummary,
+  threadFaults,
   usePipelineHealth,
 } from "./pipeline";
 
@@ -128,4 +129,22 @@ it("names the worst of loss, round trip and a sender that falls behind", () => {
     label: "100 ms behind",
     detail: "Sending 100 ms behind\n7 frames dropped",
   });
+});
+
+it("names every engine thread that panicked, and nothing while none has", () => {
+  const websocket = { queued: 0, capacity: 16, oldest_ms: 0, dropped: 0 };
+  expect(threadFaults(null)).toBeNull();
+  expect(threadFaults({ queues: [], websocket })).toBeNull();
+  expect(
+    threadFaults({
+      queues: [],
+      websocket,
+      threads: [
+        { thread: "sdrmm-trunk", panics: 3, error: "sdrmm-trunk panicked: boom" },
+        { thread: "sdrmm-encoder", node: "enc", panics: 1, error: "sdrmm-encoder panicked: bad" },
+      ],
+    }),
+  ).toBe(
+    "sdrmm-trunk, 3 times: sdrmm-trunk panicked: boom\nsdrmm-encoder (enc): sdrmm-encoder panicked: bad",
+  );
 });

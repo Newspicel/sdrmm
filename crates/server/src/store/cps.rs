@@ -1,4 +1,4 @@
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use sdrmm_wire::{
     cps::Codeplug, cps::CodeplugCounts, cps::CpsCodeplugDetail, cps::CpsCodeplugInfo,
     cps::CpsCodeplugRequest, cps::CpsDevice, cps::CpsDeviceRequest, cps::CpsUser,
@@ -69,7 +69,7 @@ impl Store {
                 now_rfc3339()
             ],
         )
-        .map_err(taken_name)?;
+        .map_err(|error| refused(error, || "name"))?;
         Ok(conn.last_insert_rowid())
     }
 
@@ -88,7 +88,7 @@ impl Store {
                     request.note
                 ],
             )
-            .map_err(taken_name)?;
+            .map_err(|error| refused(error, || "name"))?;
         (changed > 0)
             .then_some(())
             .ok_or(StoreError::CpsUserNotFound(id))
@@ -143,7 +143,7 @@ impl Store {
                 now_rfc3339()
             ],
         )
-        .map_err(taken_name)?;
+        .map_err(|error| refused(error, || "owner"))?;
         Ok(conn.last_insert_rowid())
     }
 
@@ -166,7 +166,7 @@ impl Store {
                     request.note
                 ],
             )
-            .map_err(taken_name)?;
+            .map_err(|error| refused(error, || "owner"))?;
         (changed > 0)
             .then_some(())
             .ok_or(StoreError::CpsDeviceNotFound(id))
@@ -224,7 +224,8 @@ impl Store {
                 body,
                 image
             ],
-        )?;
+        )
+        .map_err(|error| refused(error, || unknown_link(&conn, request.device_id)))?;
         Ok(conn.last_insert_rowid())
     }
 
@@ -236,19 +237,21 @@ impl Store {
         check_name(&request.name)?;
         let body = serde_json::to_string(&request.codeplug)?;
         let conn = self.lock();
-        let changed = conn.execute(
-            "UPDATE cps_codeplugs SET name = ?2, model_id = ?3, device_id = ?4, user_id = ?5, \
-             updated_at = ?6, codeplug = ?7 WHERE id = ?1",
-            params![
-                id,
-                request.name.trim(),
-                request.model_id,
-                request.device_id,
-                request.user_id,
-                now_rfc3339(),
-                body
-            ],
-        )?;
+        let changed = conn
+            .execute(
+                "UPDATE cps_codeplugs SET name = ?2, model_id = ?3, device_id = ?4, user_id = ?5, \
+                 updated_at = ?6, codeplug = ?7 WHERE id = ?1",
+                params![
+                    id,
+                    request.name.trim(),
+                    request.model_id,
+                    request.device_id,
+                    request.user_id,
+                    now_rfc3339(),
+                    body
+                ],
+            )
+            .map_err(|error| refused(error, || unknown_link(&conn, request.device_id)))?;
         (changed > 0)
             .then_some(())
             .ok_or(StoreError::CpsCodeplugNotFound(id))
@@ -346,13 +349,25 @@ impl Store {
     }
 }
 
-fn taken_name(error: rusqlite::Error) -> StoreError {
-    match &error {
-        rusqlite::Error::SqliteFailure(failure, _)
-            if failure.code == rusqlite::ErrorCode::ConstraintViolation =>
-        {
-            StoreError::CpsNameTaken
-        }
+/// A unique name clash is a conflict; a reference to a row that does not exist is a bad field,
+/// named by `unknown` since SQLite does not say which reference failed.
+fn refused(error: rusqlite::Error, unknown: impl FnOnce() -> &'static str) -> StoreError {
+    match error.sqlite_extended_error_code() {
+        Some(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE) => StoreError::CpsNameTaken,
+        Some(rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY) => StoreError::CpsField(unknown()),
         _ => StoreError::Db(error),
     }
+}
+
+fn unknown_link(conn: &Connection, device_id: Option<i64>) -> &'static str {
+    let device_known = device_id.is_none_or(|id| {
+        conn.query_row(
+            "SELECT 1 FROM cps_devices WHERE id = ?1",
+            params![id],
+            |_| Ok(()),
+        )
+        .optional()
+        .is_ok_and(|found| found.is_some())
+    });
+    if device_known { "operator" } else { "radio" }
 }

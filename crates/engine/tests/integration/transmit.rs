@@ -304,8 +304,39 @@ async fn a_lane_wired_to_a_transmitter_is_sent_as_it_is_received() {
     assert!(level > 0.8, "the band's modulation came back at {level}");
 
     engine.remove_device_set(source).expect("source closed");
-    let silent = settled(&engine, ds, |now| now.phase == TransmitPhase::Idle);
-    assert!(silent.bursts >= 1, "the lane never keyed the transmitter");
+    let stopped = settled(&engine, ds, |now| now.error.is_some());
+    assert_eq!(stopped.phase, TransmitPhase::Idle);
+    assert_eq!(stopped.error.as_deref(), Some("its source stopped"));
+    assert!(stopped.bursts >= 1, "the lane never keyed the transmitter");
+}
+
+#[test]
+fn a_lane_feeds_one_transmitter_at_a_time() {
+    const CENTER_HZ: f64 = 100_000_000.0;
+    let engine = engine();
+    let source = radio(&engine, "virtual:band", CENTER_HZ);
+    let first = radio(&engine, "virtual:transceiver", CENTER_HZ);
+    let second = radio(&engine, "virtual:halfduplex", CENTER_HZ);
+    let lane = || TransmitSource::Lane {
+        device_set: source,
+        stream: 0,
+    };
+    engine
+        .arm_transmitter(first, &request("first", lane(), None))
+        .expect("armed");
+    match engine.arm_transmitter(second, &request("second", lane(), None)) {
+        Err(EngineError::Transmit(reason)) => {
+            assert!(reason.contains("transmitter first"), "{reason}");
+        }
+        other => panic!("a second transmitter took the lane: {other:?}"),
+    }
+    engine
+        .arm_transmitter(first, &request("first", lane(), None))
+        .expect("re-arming the holder");
+    engine.disarm_transmitter(first, "first").expect("disarmed");
+    engine
+        .arm_transmitter(second, &request("second", lane(), None))
+        .expect("the lane is free again");
 }
 
 #[tokio::test]
@@ -345,7 +376,9 @@ async fn a_channels_baseband_is_sent_on_another_frequency() {
     engine
         .remove_channel(source, heard)
         .expect("channel removed");
-    settled(&engine, ds, |now| now.phase == TransmitPhase::Idle);
+    let stopped = settled(&engine, ds, |now| now.error.is_some());
+    assert_eq!(stopped.phase, TransmitPhase::Idle);
+    assert_eq!(stopped.error.as_deref(), Some("its source stopped"));
     assert!(matches!(
         engine.arm_transmitter(
             ds,

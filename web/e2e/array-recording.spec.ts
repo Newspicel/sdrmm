@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect, test } from "@playwright/test";
+import { WORKSPACE_SNAPSHOT_VERSION } from "../src/lib/limits";
 import type {
   ArrayStatus,
   DeviceRef,
@@ -34,7 +35,7 @@ function array() {
 
 function bench(): WorkspaceSnapshot {
   return {
-    version: 4,
+    version: WORKSPACE_SNAPSHOT_VERSION,
     graph: {
       nodes: [
         node(
@@ -55,7 +56,7 @@ function bench(): WorkspaceSnapshot {
 
 function replay(stem: string): WorkspaceSnapshot {
   return {
-    version: 4,
+    version: WORKSPACE_SNAPSHOT_VERSION,
     graph: {
       nodes: [
         node(

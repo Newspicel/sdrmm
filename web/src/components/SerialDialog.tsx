@@ -12,9 +12,9 @@ import { ApiRequestError, devicesQuery, writeSerial } from "../lib/api";
 import { askedDevices, markAsked, nextToAsk, promptOff, turnPromptOff } from "../lib/serialPrompt";
 import type { DeviceInfo } from "../lib/types";
 import { Button, Input } from "./BaseControls";
-import { Checkbox } from "./Checkbox";
 import { BTN_PRIMARY, BTN_QUIET, DIALOG_TITLE, FIELD, SURFACE } from "./controls";
 import { deviceId } from "./devices";
+import { ChipRows, ToggleChip } from "./face/Chips";
 import { pageBody } from "./pageBody";
 
 function failure(error: unknown): string {
@@ -109,10 +109,16 @@ function SerialPrompt({
                 {error}
               </p>
             )}
-            <label className="mt-3 flex items-center gap-2 text-xs text-ink-dim">
-              <Checkbox checked={neverAgain} onChange={setNeverAgain} />
-              Don't show again
-            </label>
+            <div className="mt-3">
+              <ChipRows>
+                <ToggleChip
+                  label="Show again"
+                  title="Ask again for the next dongle"
+                  on={!neverAgain}
+                  onChange={(again) => setNeverAgain(!again)}
+                />
+              </ChipRows>
+            </div>
             <div className="mt-4 flex justify-end gap-2 border-t border-line pt-3">
               <DialogClose className={BTN_QUIET}>No</DialogClose>
               <Button

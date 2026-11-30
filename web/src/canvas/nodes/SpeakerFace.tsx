@@ -11,6 +11,7 @@ import { useDebouncedCommit } from "../../components/useDebouncedCommit";
 import { tapKey } from "../../lib/audio/engine";
 import { resumeAudioOutput } from "../../lib/audio/sink";
 import { audioEngine, useChannelAudio } from "../../lib/audio/useChannelAudio";
+import { BLANK } from "../../lib/blank";
 import { listOf } from "../../lib/remembered";
 import { type Input, useInputs } from "../../lib/resolved";
 import type { PatchNode } from "../../lib/types";
@@ -95,10 +96,10 @@ function IdleInput() {
   return (
     <div className="flex flex-col gap-1 p-2">
       <MeterRow
-        label="–"
+        label={BLANK}
         port="audio"
-        meter={<MeterBar label="Level" value={0} valueText="–" />}
-        readout="–"
+        meter={<MeterBar label="Level" value={0} valueText={BLANK} />}
+        readout={BLANK}
       />
       <SpectrogramFrame />
     </div>

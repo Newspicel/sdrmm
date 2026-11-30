@@ -1,3 +1,5 @@
+use std::sync::{Mutex, PoisonError};
+
 use anyhow::{Context, Result};
 use cargo_packager_updater::{Config, Update, WindowsConfig, WindowsUpdateInstallMode};
 use semver::Version;
@@ -9,6 +11,15 @@ use crate::{dialog, exit::Exit, shell};
 const RELEASE: Option<&str> = option_env!("SDRMM_RELEASE");
 const RELEASES: &str = "https://github.com/Newspicel/sdrmm/releases";
 const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ2QkUwNzFEODc5MzYzRTgKUldUb1k1T0hIUWUrMXQ5M21PK2VmYUJFekgvZnoyS0U1dm9TQ1RPNW5kTnVRTkRaOU9TZUFMelcK";
+/// An update downloaded while the app ran. It installs only once the engine has stopped, since
+/// installing on Windows exits the process on the spot.
+static DOWNLOADED: Mutex<Option<Downloaded>> = Mutex::new(None);
+
+struct Downloaded {
+    update: Update,
+    bytes: Vec<u8>,
+}
+
 const ENDPOINTS: [&str; 2] = [
     "https://downloads.sdrmm.com/releases/latest.json?version={{current_version}}&target={{target}}&arch={{arch}}",
     "https://github.com/newspicel/sdrmm/releases/latest/download/latest.json",
@@ -39,9 +50,36 @@ async fn check() -> Result<()> {
     if !prompt(&update.version).await {
         return Ok(());
     }
-    tokio::task::spawn_blocking(move || update.download_and_install()).await??;
+    let bytes = tokio::task::spawn_blocking({
+        let update = update.clone();
+        move || update.download()
+    })
+    .await??;
+    hold(Downloaded { update, bytes });
     shell::quit(Exit::Relaunch);
     Ok(())
+}
+
+fn hold(downloaded: Downloaded) {
+    *DOWNLOADED.lock().unwrap_or_else(PoisonError::into_inner) = Some(downloaded);
+}
+
+fn take() -> Option<Downloaded> {
+    DOWNLOADED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+}
+
+/// Installs the update the running app downloaded. Called after the engine shut down.
+pub fn install_downloaded() {
+    let Some(Downloaded { update, bytes }) = take() else {
+        return;
+    };
+    tracing::info!("installing update {}", update.version);
+    if let Err(e) = update.install(bytes) {
+        tracing::warn!("update failed: {e}");
+    }
 }
 
 async fn prompt(version: &str) -> bool {
@@ -175,6 +213,32 @@ mod tests {
     #[test]
     fn standalone_releases_update_themselves() {
         assert_eq!(skip(Some("1"), false), None);
+    }
+
+    #[test]
+    fn a_downloaded_update_waits_until_it_is_taken_once() {
+        let update = Update {
+            config: config().unwrap(),
+            body: None,
+            current_version: "1.0.0".to_owned(),
+            version: "1.0.1".to_owned(),
+            date: None,
+            target: "test".to_owned(),
+            extract_path: std::path::PathBuf::new(),
+            download_url: Url::parse("https://example.invalid/update").unwrap(),
+            signature: String::new(),
+            timeout: None,
+            headers: Default::default(),
+            format: cargo_packager_updater::UpdateFormat::App,
+        };
+        hold(Downloaded {
+            update,
+            bytes: vec![1, 2, 3],
+        });
+        let taken = take().unwrap();
+        assert_eq!(taken.bytes, [1, 2, 3]);
+        assert_eq!(taken.update.version, "1.0.1");
+        assert!(take().is_none());
     }
 
     #[test]

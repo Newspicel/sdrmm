@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 
 use sdrmm_dsp::coding::fec::conv::CONFIDENT;
 
-use super::{CpmDemod, CpmParams, KnownSymbols, Mapping, TIMING_BW_BURST};
+use super::{CpmDemod, CpmParams, CpmParamsError, KnownSymbols, Mapping, TIMING_BW_BURST};
 use crate::{
     pulse::{self, Norm},
     soft::SoftBit,
@@ -21,10 +21,20 @@ pub fn dibit_mapping() -> Mapping {
     Mapping::new(vec![1.0, 3.0, -1.0, -3.0])
 }
 
+/// Panics on an invalid waveform: for built-in decoders, whose values are constants.
 #[must_use]
 pub fn c4fm_params(input_rate: f64, baud: f64, deviation_hz: f64, alpha: f64) -> CpmParams {
+    try_c4fm_params(input_rate, baud, deviation_hz, alpha).unwrap_or_else(|error| panic!("{error}"))
+}
+
+pub fn try_c4fm_params(
+    input_rate: f64,
+    baud: f64,
+    deviation_hz: f64,
+    alpha: f64,
+) -> Result<CpmParams, CpmParamsError> {
     let sps = input_rate / baud;
-    CpmParams::from_deviation(
+    CpmParams::try_from_deviation(
         dibit_mapping(),
         deviation_hz,
         baud,
@@ -178,6 +188,16 @@ impl DibitWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_c4fm_waveform_past_nyquist_is_refused_without_a_panic() {
+        assert!(matches!(
+            try_c4fm_params(48_000.0, 4_800.0, 30_000.0, 0.2),
+            Err(CpmParamsError::PastNyquist { .. })
+        ));
+        let made = try_c4fm_params(48_000.0, 4_800.0, 1_944.0, 0.2).expect("a DMR waveform");
+        assert!((made.h() - c4fm_params(48_000.0, 4_800.0, 1_944.0, 0.2).h()).abs() < 1e-12);
+    }
 
     #[test]
     fn an_inverted_sync_flips_every_dibit_sign() {

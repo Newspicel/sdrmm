@@ -550,3 +550,30 @@ async fn a_channel_keeps_the_node_it_was_opened_for_through_a_retune() {
     assert_eq!(engine.snapshot().device_sets[0].channels[1].node, None);
     engine.remove_device_set(ds).unwrap();
 }
+
+fn faces_of(engine: &Engine, wanted: &str) -> usize {
+    engine
+        .channel_statuses()
+        .iter()
+        .filter(|event| matches!(event, ServerEvent::ChannelStatus { node, .. } if node == wanted))
+        .count()
+}
+
+#[tokio::test]
+async fn a_decoder_face_waits_for_late_clients_until_its_channel_goes() {
+    let engine = virtual_engine();
+    let ds = engine.create_device_set("virtual:band").unwrap();
+    let settings = ChannelSettings {
+        params: ChannelParams::new("ssb", &SsbParams::default()).expect("ssb settings"),
+        ..nfm_settings(0.0)
+    };
+    let ch = engine
+        .add_channel_for(ds, 0, settings, Some("voice"))
+        .unwrap();
+    engine.tell_face(Some("voice"), ChannelStatus::default());
+    engine.tell_face(Some("voice"), ChannelStatus::default());
+    assert_eq!(faces_of(&engine, "voice"), 1);
+    engine.remove_channel(ds, ch).unwrap();
+    assert_eq!(faces_of(&engine, "voice"), 0);
+    engine.remove_device_set(ds).unwrap();
+}

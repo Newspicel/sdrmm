@@ -2,14 +2,19 @@ use std::f64::consts::TAU;
 
 use num_complex::Complex;
 
-/// The symbol-rate line in the squared envelope, whose phase is the timing offset.
+/// The symbol-rate line in the squared envelope, whose phase is the timing offset. The energy
+/// is summed per phase of the symbol first, so each phase costs one rotation.
 pub(super) fn square_law_line(filtered: &[Complex<f32>], sps: usize) -> Complex<f64> {
-    let mut acc = Complex::new(0.0f64, 0.0);
-    for (n, y) in filtered.iter().enumerate() {
-        let theta = -TAU * (n % sps) as f64 / sps as f64;
-        acc += Complex::new(theta.cos(), theta.sin()) * f64::from(y.norm_sqr());
-    }
-    acc
+    (0..sps.min(filtered.len()))
+        .map(|phase| {
+            let energy: f64 = filtered[phase..]
+                .iter()
+                .step_by(sps)
+                .map(|y| f64::from(y.norm_sqr()))
+                .sum();
+            Complex::from_polar(energy, -TAU * phase as f64 / sps as f64)
+        })
+        .sum()
 }
 
 #[must_use]

@@ -1,6 +1,6 @@
 use crate::channel::ChannelStatus;
 use crate::fusion::{DfEstimate, DfFusionState, NavTarget, NavTargetKind};
-use crate::present::{Unit, count, fields, number, position, text_of};
+use crate::present::{Unit, count, face_fields, number, position, text_of};
 
 fn distance(metres: f64) -> String {
     if metres >= 1_000.0 {
@@ -35,7 +35,7 @@ impl DfFusionState {
     #[must_use]
     pub fn status(&self) -> ChannelStatus {
         let estimate = self.estimate.as_ref();
-        ChannelStatus::readouts(fields(&[
+        ChannelStatus::readouts(face_fields(&[
             (
                 "estimate",
                 "Estimate",
@@ -74,6 +74,18 @@ mod tests {
             .iter()
             .map(|field| field.key.as_str())
             .collect();
-        assert_eq!(keys, ["bearings", "fade"]);
+        assert_eq!(keys, ["estimate", "spread", "guidance", "bearings", "fade"]);
+    }
+
+    #[test]
+    fn a_fusion_without_an_estimate_keeps_every_readout_row() {
+        let status = DfFusionState::default().status();
+        let empty: Vec<&str> = status
+            .readouts
+            .iter()
+            .filter(|field| field.value == crate::present::FieldValue::Text(String::new()))
+            .map(|field| field.key.as_str())
+            .collect();
+        assert_eq!(empty, ["estimate", "spread", "guidance", "fade"]);
     }
 }

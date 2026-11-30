@@ -4,8 +4,7 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
-    thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -22,10 +21,14 @@ use sdrmm_wire::{
 use tokio::{
     runtime::Handle,
     sync::broadcast::{self, error::RecvError},
-    task::JoinHandle,
 };
 
-use crate::{AppState, resolved::Resolved, rest::AppError};
+use crate::{
+    AppState,
+    resolved::Resolved,
+    rest::AppError,
+    supervise::{self, Owned, Restart, Supervisor, Thread},
+};
 
 mod encode;
 mod send;
@@ -39,6 +42,8 @@ use stream::Stream;
 
 /// How often a node picks up a channel that started late, and how often its status goes out.
 const RECHECK: Duration = Duration::from_secs(1);
+/// How long a node whose outlet failed keeps its error before it tries again.
+const RETRY: Duration = Duration::from_secs(10);
 /// Pictures and sound blocks waiting for the encoder before more are dropped.
 const INPUT_QUEUE: usize = 64;
 
@@ -54,17 +59,10 @@ struct Running {
     wanted: Wanted,
     stream: Arc<Stream>,
     input: mpsc::SyncSender<Input>,
-    encoder: thread::JoinHandle<()>,
-    video: Option<JoinHandle<()>>,
-    audio: Option<JoinHandle<()>>,
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        for task in [&self.video, &self.audio].into_iter().flatten() {
-            task.abort();
-        }
-    }
+    encoder: Option<Thread>,
+    started: Instant,
+    video: Option<Owned<()>>,
+    audio: Option<Owned<()>>,
 }
 
 /// Every running Stream out node, by node id.
@@ -78,25 +76,29 @@ impl StreamHub {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A new viewer of `node`'s HTTP stream, or None when it serves none.
-    fn watch(&self, node: &str) -> Option<broadcast::Receiver<Bytes>> {
+    /// A new viewer of `node`'s HTTP stream and the stream it counts its drops on, or None when
+    /// it serves none.
+    fn watch(&self, node: &str) -> Option<(Arc<Stream>, broadcast::Receiver<Bytes>)> {
         self.lock()
             .get(node)
             .filter(|running| !running.wanted.settings.transport.sends())
-            .map(|running| running.stream.watch())
+            .map(|running| (running.stream.clone(), running.stream.watch()))
     }
 
-    fn settle(&self, engine: &Engine, current: &Resolved, runtime: &Handle, sync_fx: &dyn Fn()) {
+    fn settle(&self, engine: &Engine, current: &Resolved, runtime: &Plant<'_>, sync_fx: &dyn Fn()) {
         let wanted = wanted(&current.graph, &current.patch);
         let mut running = self.lock();
-        running.retain(|node, run| {
-            !run.encoder.is_finished() && wanted.get(node).is_some_and(|want| *want == run.wanted)
-        });
+        running.retain(|node, run| wanted.get(node).is_some_and(|want| *want == run.wanted));
         for (node, want) in wanted {
             let run = running
                 .entry(node.clone())
-                .or_insert_with(|| Running::start(node, want));
-            run.plug(engine, runtime, sync_fx);
+                .or_insert_with(|| Running::start(node, want, runtime.supervisor));
+            if run.retry_due() {
+                *run = Running::launch(run.stream.clone(), run.wanted.clone(), runtime.supervisor);
+            }
+            if run.encoding() {
+                run.plug(engine, runtime.runtime, sync_fx);
+            }
         }
     }
 
@@ -109,37 +111,58 @@ impl StreamHub {
     }
 }
 
+/// Where a node's encoder and wires run.
+struct Plant<'a> {
+    runtime: &'a Handle,
+    supervisor: &'a Supervisor,
+}
+
 impl Running {
-    fn start(node: String, wanted: Wanted) -> Self {
-        let stream = Arc::new(Stream::new(node));
+    fn start(node: String, wanted: Wanted, supervisor: &Supervisor) -> Self {
+        Self::launch(Arc::new(Stream::new(node)), wanted, supervisor)
+    }
+
+    /// Starts an encoder on `stream`, so a retry keeps the counters and the last error.
+    fn launch(stream: Arc<Stream>, wanted: Wanted, supervisor: &Supervisor) -> Self {
         let (input, queue) = mpsc::sync_channel(INPUT_QUEUE);
         let worker = stream.clone();
         let settings = wanted.settings.clone();
         let with_audio = wanted.audio.is_some();
-        let encoder = thread::Builder::new()
-            .name("stream-out".to_owned())
-            .spawn(move || encode::run(&queue, &worker, &settings, with_audio));
-        let encoder = encoder.unwrap_or_else(|error| {
-            stream.fail(format!("Encoder thread: {error}"));
-            thread::spawn(|| {})
+        let encoder = supervisor.thread("stream out encoder", Restart::Never, move || {
+            encode::run(&queue, &worker, &settings, with_audio);
         });
+        let encoder = encoder
+            .inspect_err(|error| stream.fail(format!("Encoder thread: {error}")))
+            .ok();
         Self {
             wanted,
             stream,
             input,
             encoder,
+            started: Instant::now(),
             video: None,
             audio: None,
         }
     }
 
+    fn encoding(&self) -> bool {
+        self.encoder
+            .as_ref()
+            .is_some_and(|encoder| !encoder.is_finished())
+    }
+
+    fn retry_due(&self) -> bool {
+        !self.encoding() && self.started.elapsed() >= RETRY
+    }
+
     /// Subscribes the wires whose channel runs now and were not subscribed yet.
     fn plug(&mut self, engine: &Engine, runtime: &Handle, sync_fx: &dyn Fn()) {
-        if self.video.as_ref().is_none_or(JoinHandle::is_finished) {
+        if self.video.as_ref().is_none_or(Owned::is_finished) {
             let at = self.wanted.video;
             self.video = match engine.subscribe_video(at.device_set, at.channel) {
                 Ok(rx) => {
-                    Some(runtime.spawn(forward_video(rx, self.input.clone(), self.stream.clone())))
+                    let forward = forward_video(rx, self.input.clone(), self.stream.clone());
+                    Some(supervise::spawn_on(runtime, "stream out video", forward))
                 }
                 Err(error) if error.is_not_found() => None,
                 Err(error) => {
@@ -151,13 +174,14 @@ impl Running {
         let Some(route) = &self.wanted.audio else {
             return;
         };
-        if self.audio.as_ref().is_none_or(JoinHandle::is_finished) {
+        if self.audio.as_ref().is_none_or(Owned::is_finished) {
             if route.fx.is_some() {
                 sync_fx();
             }
             self.audio = match engine.subscribe_route_pcm(route) {
                 Ok(rx) => {
-                    Some(runtime.spawn(forward_audio(rx, self.input.clone(), self.stream.clone())))
+                    let forward = forward_audio(rx, self.input.clone(), self.stream.clone());
+                    Some(supervise::spawn_on(runtime, "stream out audio", forward))
                 }
                 Err(error) if error.is_not_found() => None,
                 Err(error) => {
@@ -254,33 +278,28 @@ pub(crate) fn follow(state: &AppState) {
         return;
     };
     let handle = runtime.clone();
-    crate::resolved::follow(state, "stream out", move |state| {
+    crate::resolved::track(state, "stream out", move |state| {
         settle(state, &handle);
     });
-    let state = state.clone();
-    runtime.clone().spawn(async move {
-        let mut tick = tokio::time::interval(RECHECK);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tick.tick().await;
-            let (state, runtime) = (state.clone(), runtime.clone());
-            let step = move || {
-                settle(&state, &runtime);
-                state.streams.report(&state.engine);
-            };
-            if tokio::task::spawn_blocking(step).await.is_err() {
-                return;
-            }
-        }
-    });
+    let kept = state.clone();
+    state
+        .supervisor
+        .every("stream out status", RECHECK, move || {
+            settle(&kept, &runtime);
+            kept.streams.report(&kept.engine);
+        });
 }
 
 fn settle(state: &AppState, runtime: &Handle) {
     let current = state.resolved.current();
-    let sync_fx = || crate::audio_fx::sync(&state.engine, &state.resolved);
+    let sync_fx = || crate::audio_fx::sync(state);
+    let plant = Plant {
+        runtime,
+        supervisor: &state.supervisor,
+    };
     state
         .streams
-        .settle(&state.engine, &current, runtime, &sync_fx);
+        .settle(&state.engine, &current, &plant, &sync_fx);
 }
 
 #[utoipa::path(
@@ -295,22 +314,30 @@ pub(crate) async fn serve(
     State(state): State<AppState>,
     Path(node): Path<String>,
 ) -> Result<Response, AppError> {
-    let rx = state
+    let (stream, rx) = state
         .streams
         .watch(&node)
         .ok_or_else(|| AppError::not_found(format!("{node} serves no stream")))?;
-    let body = Body::from_stream(futures::stream::unfold(rx, |mut rx| async move {
-        loop {
-            match rx.recv().await {
-                Ok(bytes) => return Some((Ok::<_, std::convert::Infallible>(bytes), rx)),
-                Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => return None,
-            }
-        }
-    }));
+    let body = Body::from_stream(viewer_chunks(stream, rx));
     let headers = [
         (header::CONTENT_TYPE, "video/mp2t"),
         (header::CACHE_CONTROL, "no-store"),
     ];
     Ok((headers, body).into_response())
+}
+
+/// A viewer's chunks, counting those it fell too far behind to get as dropped.
+fn viewer_chunks(
+    stream: Arc<Stream>,
+    rx: broadcast::Receiver<Bytes>,
+) -> impl futures::Stream<Item = Result<Bytes, std::convert::Infallible>> + Send + 'static {
+    futures::stream::unfold((stream, rx), |(stream, mut rx)| async move {
+        loop {
+            match rx.recv().await {
+                Ok(bytes) => return Some((Ok::<_, std::convert::Infallible>(bytes), (stream, rx))),
+                Err(RecvError::Lagged(count)) => stream.dropped(count),
+                Err(RecvError::Closed) => return None,
+            }
+        }
+    })
 }

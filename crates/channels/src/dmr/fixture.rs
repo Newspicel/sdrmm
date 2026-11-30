@@ -9,7 +9,7 @@ pub(crate) fn dmr_decoder() -> Positive {
         r#""destination":505"#,
         r#""crc_verified":true"#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

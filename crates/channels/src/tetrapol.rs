@@ -114,7 +114,7 @@ impl TetrapolChannel {
         if decoded.is_some() {
             self.framer.confirm();
         } else if framed.sync_errors == 0 && self.scrambling.known() {
-            self.link.reject();
+            self.link.reject(out);
         }
         self.link.frame(decoded, out);
     }
@@ -149,7 +149,11 @@ impl NativeChannel for TetrapolChannel {
 }
 
 impl Channel for TetrapolChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         check_params(params)?;
         if params.band != self.band {
@@ -158,13 +162,6 @@ impl Channel for TetrapolChannel {
         }
         self.scrambling.set_fixed(params.scrambling);
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.demod.reset();
-        self.framer.reset();
-        self.scrambling.reset();
-        self.link.forget();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -177,10 +174,6 @@ impl Channel for TetrapolChannel {
         self.soft = soft;
         out.symbols
             .cpm(&self.demod, &self.soft, &self.slicer, BAUD, INPUT_RATE_HZ);
-    }
-
-    fn rejected(&self) -> u32 {
-        self.link.rejected()
     }
 }
 

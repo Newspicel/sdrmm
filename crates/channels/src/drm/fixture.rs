@@ -8,7 +8,7 @@ pub(crate) fn drm_decoder() -> Positive {
         r#""system":"drm30""#,
         r#""label":"Rust Wave""#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

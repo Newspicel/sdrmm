@@ -101,7 +101,7 @@ impl Channelizer {
     }
 
     pub fn reset(&mut self) {
-        self.history = Planes::zeroed(self.span - 1);
+        self.history.zero(self.span - 1);
         self.until_output = self.decimation;
         self.position = 0;
     }

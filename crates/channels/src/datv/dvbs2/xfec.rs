@@ -1,11 +1,13 @@
 use num_complex::Complex;
 
+#[cfg(any(test, feature = "synth"))]
+use super::pl;
 use super::{
     bb::{BaseBandData, BaseBandFrame},
     bch::Bch,
     frame::{Constellation, Modulation, column_order},
     ldpc::{Frame, Ldpc, Rate},
-    pl, s2x,
+    s2x,
     superframe::coding::Coding,
     vlsnr::Carrier,
 };
@@ -159,13 +161,13 @@ impl Xfec {
     }
 
     #[cfg(any(test, feature = "synth"))]
-    fn interleaved(&self, baseband: &[bool], compact: bool) -> Vec<bool> {
+    fn interleaved(&self, baseband: &[bool], compact: bool) -> Option<Vec<bool>> {
         let mut protected = Vec::new();
         self.bch.encode(baseband, &mut protected);
         let mut coded = Vec::new();
-        self.ldpc.encode(&protected, &mut coded);
+        self.ldpc.encode(&protected, &mut coded)?;
         if self.carrier != Carrier::Qpsk {
-            return coded;
+            return Some(coded);
         }
         let length = self.length();
         let size = if compact {
@@ -178,7 +180,7 @@ impl Xfec {
             interleaved[at] = coded[bit];
         });
         interleaved.truncate(size);
-        interleaved
+        Some(interleaved)
     }
 
     #[cfg(any(test, feature = "synth"))]
@@ -186,18 +188,31 @@ impl Xfec {
         self.carrier.map(bits, &self.constellation, out);
     }
 
+    /// `None` when `baseband` is not one base band frame long.
     #[cfg(any(test, feature = "synth"))]
-    pub fn encode(&self, baseband: &[bool], compact: bool, out: &mut Vec<Complex<f32>>) {
-        self.map(&self.interleaved(baseband, compact), out);
+    pub fn encode(
+        &self,
+        baseband: &[bool],
+        compact: bool,
+        out: &mut Vec<Complex<f32>>,
+    ) -> Option<()> {
+        self.map(&self.interleaved(baseband, compact)?, out);
+        Some(())
     }
 
+    /// `None` when any of `basebands` is not one base band frame long.
     #[cfg(any(test, feature = "synth"))]
-    pub fn encode_bundle(&self, basebands: &[Vec<bool>], out: &mut Vec<Complex<f32>>) {
-        let bits: Vec<bool> = basebands
-            .iter()
-            .flat_map(|baseband| self.interleaved(baseband, true))
-            .collect();
+    pub fn encode_bundle(
+        &self,
+        basebands: &[Vec<bool>],
+        out: &mut Vec<Complex<f32>>,
+    ) -> Option<()> {
+        let mut bits = Vec::new();
+        for baseband in basebands {
+            bits.extend(self.interleaved(baseband, true)?);
+        }
         self.map(&bits, out);
+        Some(())
     }
 }
 
@@ -249,24 +264,46 @@ mod tests {
                 .build(&packets(codec.baseband.capacity()), &mut carry)
                 .expect("a frame");
             let mut symbols = Vec::new();
-            codec.encode(&baseband, false, &mut symbols);
+            codec
+                .encode(&baseband, false, &mut symbols)
+                .expect("a full block");
             assert_eq!(symbols.len(), coding.slots() * pl::SLOT, "{coding:?}");
             codec.soft(&symbols);
             let decoded = codec
                 .decode(0, false)
                 .unwrap_or_else(|| panic!("{coding:?}"));
-            assert_eq!(decoded.data.transport().len(), codec.baseband.capacity());
+            let sent = codec.baseband.read(&baseband).expect("a readable frame");
+            assert_eq!(decoded.data, sent, "{coding:?}");
             let Some(frames) = coding.bundled(64_800) else {
                 continue;
             };
             let basebands = vec![baseband.clone(); frames];
             let mut symbols = Vec::new();
-            codec.encode_bundle(&basebands, &mut symbols);
+            codec
+                .encode_bundle(&basebands, &mut symbols)
+                .expect("full blocks");
             assert_eq!(symbols.len(), 64_800, "{coding:?}");
             codec.soft(&symbols);
             for index in 0..frames {
                 assert!(codec.decode(index, true).is_some(), "{coding:?} {index}");
             }
         }
+    }
+
+    #[test]
+    fn a_short_base_band_frame_is_refused() {
+        let codec = Xfec::new(Coding::Legacy {
+            modcod: 12,
+            short: false,
+        })
+        .expect("a codec");
+        let mut symbols = Vec::new();
+        assert!(codec.encode(&[false; 100], false, &mut symbols).is_none());
+        assert!(
+            codec
+                .encode_bundle(&[vec![false; 100]], &mut symbols)
+                .is_none()
+        );
+        assert!(symbols.is_empty());
     }
 }

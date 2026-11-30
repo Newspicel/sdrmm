@@ -1,7 +1,7 @@
 use super::*;
 use fec::SETTINGS;
 use modulate::{burst_symbols, modulate};
-use pdu::build::{acars_mpdu, spdu};
+use pdu::build::{acars_mpdu, lpdu_logon_confirm, mpdu_uplink, spdu};
 use sdrmm_decoder_test_support::{run_events, settings};
 use sdrmm_wire::ChannelParams;
 
@@ -52,10 +52,11 @@ fn channel() -> HfdlChannel {
 }
 
 fn decode(iq: &[Complex<f32>]) -> Vec<HfdlEvent> {
-    let mut receiver = Receiver::new(RATE);
+    let mut receiver = Receiver::new(RATE).expect("receiver");
     let mut events = Vec::new();
+    let mut losses = sdrmm_decoder::Tally::default();
     for chunk in iq.chunks(8_192) {
-        receiver.process(chunk, &mut events);
+        receiver.process(chunk, &mut events, &mut losses);
     }
     events
 }
@@ -83,6 +84,26 @@ fn decodes_a_ground_station_squitter() {
             .filter_map(|event| sdrmm_decoder::link::read(event, "hfdl"))
             .any(|message| message.crc_ok && message.message_type == "squitter")
     );
+}
+
+#[test]
+fn a_retune_forgets_the_aircraft_ids_heard_before() {
+    let mut channel = channel();
+    let confirm = mpdu_uplink(4, 0xFF, &[lpdu_logon_confirm(0x040087, 0x42)]);
+    let mut events = Vec::new();
+    channel.receiver.parser.parse(
+        &confirm,
+        300,
+        0.0,
+        &mut events,
+        &mut sdrmm_decoder::Tally::default(),
+    );
+    assert_eq!(
+        channel.receiver.parser.resolve_icao(4, 0x42),
+        Some("040087")
+    );
+    sdrmm_decoder_test_support::retune(&mut channel, &mut ChannelOutputs::default(), self::channel);
+    assert_eq!(channel.receiver.parser.resolve_icao(4, 0x42), None);
 }
 
 #[test]

@@ -9,8 +9,8 @@ use std::{
 };
 
 use sdrmm_device::{
-    BlockGap, CaptureRadio, CaptureStream, DeviceError, Next, Sample, SampleConverter, StopHandle,
-    StreamFailure, lock,
+    CaptureRadio, CaptureStream, DeviceError, Loss, Next, Sample, SampleConverter, StopHandle,
+    StreamFailure, TimestampGap, lock,
 };
 
 use crate::{api::Rsa, ffi, link::Link, model::Chunk};
@@ -94,7 +94,7 @@ pub struct RxStream {
     ticks_per_second: f64,
     stop: RxStop,
     spares: Spares,
-    last_end: Cell<Option<f64>>,
+    stamps: Cell<TimestampGap>,
     overdriven: Cell<bool>,
     failure: RefCell<Option<StreamFailure>>,
 }
@@ -107,7 +107,7 @@ impl RxStream {
             ticks_per_second,
             stop: RxStop::default(),
             spares: Spares::default(),
-            last_end: Cell::new(None),
+            stamps: Cell::new(TimestampGap::default()),
             overdriven: Cell::new(false),
             failure: RefCell::new(None),
         }
@@ -177,23 +177,17 @@ impl CaptureStream for RxStream {
         Next::Idle
     }
 
-    fn dropped(&self) -> u64 {
-        0
-    }
-
-    fn block_gap(&self, block: &Frame, _bytes_per_sample: u64) -> Option<BlockGap> {
-        let ticks = self.ticks_per_sample();
+    fn loss(&self, block: &Frame, _bytes_per_sample: u64) -> Loss {
         let chunk = block.chunk;
-        let estimated = gap_samples(self.last_end.get(), chunk.timestamp, ticks);
-        self.last_end
-            .set(Some(chunk.timestamp as f64 + chunk.pairs as f64 * ticks));
-        if estimated == 0 && chunk.status & ffi::STATUS_LOSS != 0 {
-            tracing::warn!("the analyser flagged lost samples its timestamps do not show");
-        }
-        Some(BlockGap {
-            exact: 0,
-            estimated,
-        })
+        let mut stamps = self.stamps.get();
+        let loss = stamps.place(
+            chunk.timestamp as f64,
+            chunk.pairs as u64,
+            self.ticks_per_sample(),
+            chunk.status & ffi::STATUS_LOSS != 0,
+        );
+        self.stamps.set(stamps);
+        loss
     }
 
     fn failure(&self) -> StreamFailure {
@@ -202,23 +196,6 @@ impl CaptureStream for RxStream {
             gone: false,
         })
     }
-}
-
-/// The samples missing between the end of the previous block and the start of this one, from
-/// the timestamp the API puts on each block's first sample.
-#[must_use]
-pub fn gap_samples(previous_end: Option<f64>, timestamp: u64, ticks_per_sample: f64) -> u64 {
-    let Some(previous_end) = previous_end else {
-        return 0;
-    };
-    if !(ticks_per_sample.is_finite() && ticks_per_sample > 0.0) {
-        return 0;
-    }
-    let gap = timestamp as f64 - previous_end;
-    if gap <= ticks_per_sample / 2.0 {
-        return 0;
-    }
-    (gap / ticks_per_sample).round() as u64
 }
 
 /// One block's IQ pairs in a buffer that goes back to its stream when the block is dropped.
@@ -286,25 +263,64 @@ impl SampleConverter for FloatConverter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{FakeApi, TIMESTAMP_RATE};
 
-    const TICKS: f64 = 112e6 / 3.5e6;
+    const RATE: f64 = 3.5e6;
+    const TICKS: f64 = TIMESTAMP_RATE as f64 / RATE;
+
+    fn stream(rate: f64) -> RxStream {
+        let gauge = Arc::new(Gauge::default());
+        gauge.set(1.0, rate);
+        RxStream::new(Arc::new(FakeApi::rsa306()), gauge, TIMESTAMP_RATE as f64)
+    }
+
+    fn frame(timestamp: u64, pairs: usize, status: u32) -> Frame {
+        Frame {
+            samples: vec![0.0; pairs * 2],
+            chunk: Chunk {
+                pairs,
+                timestamp,
+                status,
+            },
+            spares: Spares::default(),
+        }
+    }
 
     #[test]
     fn back_to_back_blocks_have_no_gap() {
-        assert_eq!(gap_samples(None, 5_000, TICKS), 0);
-        assert_eq!(gap_samples(Some(64_000.0), 64_000, TICKS), 0);
+        let stream = stream(RATE);
+        assert_eq!(stream.loss(&frame(5_000, 2_000, 0), 8), Loss::None);
+        let next = 5_000 + (2_000.0 * TICKS) as u64;
+        assert_eq!(stream.loss(&frame(next, 2_000, 0), 8), Loss::None);
     }
 
     #[test]
     fn a_hole_in_the_timestamps_counts_the_samples_it_lost() {
-        let end = 2_000.0 * TICKS;
+        let stream = stream(RATE);
+        assert_eq!(stream.loss(&frame(0, 2_000, 0), 8), Loss::None);
         let resumed = (2_000.0 * TICKS + 13_213.0 * TICKS) as u64;
-        assert_eq!(gap_samples(Some(end), resumed, TICKS), 13_213);
+        assert_eq!(
+            stream.loss(&frame(resumed, 2_000, 0), 8),
+            Loss::estimated(13_213)
+        );
     }
 
     #[test]
     fn a_rate_that_is_not_known_yet_books_nothing() {
-        assert_eq!(gap_samples(Some(0.0), 1_000_000, f64::INFINITY), 0);
+        let stream = stream(0.0);
+        assert_eq!(stream.loss(&frame(0, 2_000, 0), 8), Loss::None);
+        assert_eq!(stream.loss(&frame(1_000_000, 2_000, 0), 8), Loss::None);
+    }
+
+    #[test]
+    fn a_loss_the_analyser_flags_but_its_timestamps_do_not_show_is_unsized() {
+        let stream = stream(RATE);
+        assert_eq!(stream.loss(&frame(0, 2_000, 0), 8), Loss::None);
+        let next = (2_000.0 * TICKS) as u64;
+        assert_eq!(
+            stream.loss(&frame(next, 2_000, ffi::STATUS_INPUT_OVERFLOW), 8),
+            Loss::Unsized
+        );
     }
 
     #[test]

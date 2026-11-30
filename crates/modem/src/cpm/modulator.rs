@@ -54,12 +54,15 @@ impl CpmMod {
         self.integrate(out);
     }
 
+    /// Sends the pulse tail. The shaper then holds only zeros, so the next symbol starts a
+    /// fresh burst at the phase this one ended on.
     pub fn flush(&mut self, out: &mut Vec<Complex<f32>>) {
         self.impulses.clear();
         self.impulses.resize(self.params.freq_pulse().len(), 0.0);
-        self.samples_out += self.impulses.len() as u64;
         self.shaper.process(&self.impulses, &mut self.shaped);
         self.integrate(out);
+        self.symbols_in = 0;
+        self.samples_out = 0;
     }
 
     #[must_use]
@@ -241,6 +244,28 @@ mod tests {
                 w[0].norm(),
                 w[1].norm()
             );
+        }
+    }
+
+    #[test]
+    fn a_burst_after_a_flush_starts_fresh_at_the_held_phase() {
+        let syms = draws(80, 4, 6);
+        let mut fresh = CpmMod::new(dmr_params());
+        let mut want = Vec::new();
+        fresh.modulate(&syms, &mut want);
+        fresh.flush(&mut want);
+
+        let mut m = CpmMod::new(dmr_params());
+        let mut first = Vec::new();
+        m.modulate(&draws(50, 4, 5), &mut first);
+        m.flush(&mut first);
+        let held = *first.last().expect("a first burst");
+        let mut got = Vec::new();
+        m.modulate(&syms, &mut got);
+        m.flush(&mut got);
+        assert_eq!(got.len(), want.len());
+        for (n, (&g, &w)) in got.iter().zip(&want).enumerate() {
+            assert!((g - w * held).norm() < 1e-4, "sample {n}: {g} vs {w}");
         }
     }
 

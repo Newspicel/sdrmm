@@ -1,4 +1,4 @@
-use super::STRIDE;
+use super::{STRIDE, flush_denormal};
 
 #[derive(Clone, Debug, Default)]
 pub struct DcBlocker {
@@ -36,6 +36,7 @@ impl DcBlocker {
             self.y1 = y;
             *s = y;
         }
+        self.y1 = flush_denormal(self.y1);
     }
 
     fn stride(&mut self, stride: &mut [f32; STRIDE]) {
@@ -105,6 +106,15 @@ mod tests {
         let gain = rms_r(&tone[4_800..]) / FRAC_1_SQRT_2;
         assert!((0.891..1.122).contains(&gain), "post-recovery gain {gain}");
     }
+
+    #[test]
+    fn silence_settles_the_state_at_exactly_zero() {
+        let mut blocker = DcBlocker::new();
+        blocker.process(&mut [1.0; 480]);
+        blocker.process(&mut vec![0.0; 48_000]);
+        assert_eq!((blocker.x1, blocker.y1), (0.0, 0.0));
+    }
+
     #[test]
     fn dc_blocker_kills_dc_and_passes_1_khz() {
         let mut blocker = DcBlocker::new();

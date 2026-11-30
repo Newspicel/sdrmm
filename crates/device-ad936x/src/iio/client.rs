@@ -5,10 +5,13 @@ use std::{
 
 use sdrmm_device::{DeviceError, lock};
 
-use crate::iio::{
-    link::{Link, Transport},
-    proto,
-    xml::Context,
+use crate::{
+    iio::{
+        link::{Link, Transport},
+        proto,
+        xml::Context,
+    },
+    source::Source,
 };
 
 /// How long a control exchange may take. Attribute writes reach the `AD936x` over SPI and a retune
@@ -85,8 +88,12 @@ pub(crate) fn set_remote_timeout(link: &mut Link, timeout: Duration) -> Result<(
 }
 
 /// The control conversation with one radio: everything that is not a buffer.
+///
+/// One opened from a `Source` dials again after an exchange breaks its link, so a radio that
+/// answered late once is not out of step with every command after it.
 pub(crate) struct Client {
-    link: Mutex<Link>,
+    link: Mutex<Option<Link>>,
+    source: Option<Source>,
 }
 
 impl std::fmt::Debug for Client {
@@ -98,19 +105,51 @@ impl std::fmt::Debug for Client {
 impl Client {
     pub(crate) fn new(transport: Arc<dyn Transport>) -> Self {
         Self {
-            link: Mutex::new(Link::new(transport)),
+            link: Mutex::new(Some(Link::new(transport))),
+            source: None,
         }
     }
 
+    pub(crate) fn open(source: &Source) -> Result<Self, DeviceError> {
+        Ok(Self {
+            link: Mutex::new(Some(Link::new(source.open()?))),
+            source: Some(source.clone()),
+        })
+    }
+
     pub(crate) fn close(&self) {
-        lock(&self.link).close();
+        if let Some(link) = lock(&self.link).as_ref() {
+            link.close();
+        }
+    }
+
+    /// Runs one exchange on a link in step with the radio. A broken link is dropped before the
+    /// next one is dialled, so a usb pipe it held is free for its replacement.
+    fn exchange<T>(
+        &self,
+        talk: impl FnOnce(&mut Link) -> Result<T, DeviceError>,
+    ) -> Result<T, DeviceError> {
+        let mut held = lock(&self.link);
+        if let Some(source) = &self.source
+            && held.as_ref().is_none_or(Link::is_broken)
+        {
+            if held.take().is_some() {
+                tracing::info!(at = %source, "reconnecting the control link");
+            }
+            *held = Some(Link::new(source.open()?));
+        }
+        let link = held
+            .as_mut()
+            .ok_or_else(|| DeviceError::Io("the control link is closed".to_string()))?;
+        talk(link)
     }
 
     /// The libiio version the radio serves, for the log line that says what was found.
     pub(crate) fn version(&self) -> Result<String, DeviceError> {
-        let mut link = lock(&self.link);
-        link.send(&proto::version())?;
-        link.read_line(CONTROL_TIMEOUT)
+        self.exchange(|link| {
+            link.send(&proto::version())?;
+            link.read_line(CONTROL_TIMEOUT)
+        })
     }
 
     pub(crate) fn context(&self) -> Result<Context, DeviceError> {
@@ -120,41 +159,35 @@ impl Client {
     /// The context with a patience of the caller's choosing, for a search that asks hosts nobody
     /// said were radios.
     pub(crate) fn context_within(&self, timeout: Duration) -> Result<Context, DeviceError> {
-        let mut link = lock(&self.link);
-        let bytes = exec(
-            &mut link,
-            &proto::print(),
-            "ask the radio what it is",
-            timeout,
-        )?;
-        if bytes > MAX_XML {
-            return Err(oversized(
-                &mut link,
-                bytes,
-                format!(
-                    "the radio described itself in {bytes} bytes, which is more than this driver \
-                     reads"
-                ),
-            ));
-        }
-        let mut xml = vec![0u8; bytes + 1];
-        link.read_exact(&mut xml, timeout)?;
-        xml.truncate(bytes);
-        Context::parse(&String::from_utf8_lossy(&xml))
+        self.exchange(|link| {
+            let bytes = exec(link, &proto::print(), "ask the radio what it is", timeout)?;
+            if bytes > MAX_XML {
+                return Err(oversized(
+                    link,
+                    bytes,
+                    format!(
+                        "the radio described itself in {bytes} bytes, which is more than this \
+                         driver reads"
+                    ),
+                ));
+            }
+            let mut xml = vec![0u8; bytes + 1];
+            link.read_exact(&mut xml, timeout)?;
+            xml.truncate(bytes);
+            Context::parse(&String::from_utf8_lossy(&xml))
+        })
     }
 
     pub(crate) fn read_device_attr(&self, device: &str, attr: &str) -> Result<String, DeviceError> {
-        let mut link = lock(&self.link);
         let command = proto::read_device_attr(device, attr);
         let what = format!("read {device}.{attr}");
-        take_attr(&mut link, &command, &what)
+        self.exchange(|link| take_attr(link, &command, &what))
     }
 
     pub(crate) fn read_debug_attr(&self, device: &str, attr: &str) -> Result<String, DeviceError> {
-        let mut link = lock(&self.link);
         let command = proto::read_debug_attr(device, attr);
         let what = format!("read {device} debug {attr}");
-        take_attr(&mut link, &command, &what)
+        self.exchange(|link| take_attr(link, &command, &what))
     }
 
     pub(crate) fn write_debug_attr(
@@ -163,15 +196,10 @@ impl Client {
         attr: &str,
         value: &str,
     ) -> Result<(), DeviceError> {
-        let mut link = lock(&self.link);
         let payload = payload(value);
         let command = proto::write_debug_attr(device, attr, payload.len());
-        put_attr(
-            &mut link,
-            &command,
-            &payload,
-            &format!("set {device} debug {attr}"),
-        )
+        let what = format!("set {device} debug {attr}");
+        self.exchange(|link| put_attr(link, &command, &payload, &what))
     }
 
     pub(crate) fn write_device_attr(
@@ -180,15 +208,10 @@ impl Client {
         attr: &str,
         value: &str,
     ) -> Result<(), DeviceError> {
-        let mut link = lock(&self.link);
         let payload = payload(value);
         let command = proto::write_device_attr(device, attr, payload.len());
-        put_attr(
-            &mut link,
-            &command,
-            &payload,
-            &format!("set {device}.{attr}"),
-        )
+        let what = format!("set {device}.{attr}");
+        self.exchange(|link| put_attr(link, &command, &payload, &what))
     }
 
     pub(crate) fn read_channel_attr(
@@ -198,10 +221,9 @@ impl Client {
         channel: &str,
         attr: &str,
     ) -> Result<String, DeviceError> {
-        let mut link = lock(&self.link);
         let command = proto::read_channel_attr(device, direction.is_output(), channel, attr);
         let what = format!("read {device}.{channel}.{attr}");
-        take_attr(&mut link, &command, &what)
+        self.exchange(|link| take_attr(link, &command, &what))
     }
 
     pub(crate) fn write_channel_attr(
@@ -212,16 +234,11 @@ impl Client {
         attr: &str,
         value: &str,
     ) -> Result<(), DeviceError> {
-        let mut link = lock(&self.link);
         let payload = payload(value);
         let command =
             proto::write_channel_attr(device, direction.is_output(), channel, attr, payload.len());
-        put_attr(
-            &mut link,
-            &command,
-            &payload,
-            &format!("set {device}.{channel}.{attr}"),
-        )
+        let what = format!("set {device}.{channel}.{attr}");
+        self.exchange(|link| put_attr(link, &command, &payload, &what))
     }
 }
 
@@ -378,6 +395,37 @@ mod tests {
         assert!(error.to_string().contains("weird"), "{error}");
         client.close();
         let _ = server.join();
+    }
+
+    #[test]
+    fn a_broken_link_is_replaced_before_the_next_command_so_no_answer_is_read_out_of_step() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().expect("accept");
+            let asked = read_command(&mut first);
+            let _ = first.write_all(&vec![b'x'; 2048]);
+            let (mut second, _) = listener.accept().expect("accept again");
+            let again = read_command(&mut second);
+            second.write_all(b"3\nabc\n").expect("answer");
+            let mut rest = Vec::new();
+            let _ = second.read_to_end(&mut rest);
+            (asked, again)
+        });
+        let endpoint = Endpoint::parse(&format!("127.0.0.1:{port}"), 30_431).expect("endpoint");
+        let client = Client::open(&Source::Net(endpoint)).expect("connect");
+        let error = client
+            .read_device_attr("ad9361-phy", "ensm_mode")
+            .expect_err("garbage breaks the link");
+        assert!(error.to_string().contains("no end"), "{error}");
+        let value = client
+            .read_device_attr("ad9361-phy", "ensm_mode")
+            .expect("a fresh link answers");
+        assert_eq!(value, "abc");
+        client.close();
+        let (asked, again) = server.join().expect("server");
+        assert_eq!(asked, "READ ad9361-phy ensm_mode\r\n");
+        assert_eq!(again, asked);
     }
 
     #[test]

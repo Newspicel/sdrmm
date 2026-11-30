@@ -16,22 +16,29 @@
       ...
     }:
     let
-      systems = [
+      linuxSystems = [
         "aarch64-linux"
         "x86_64-linux"
       ];
-      forAllSystems = nixpkgs.lib.genAttrs systems;
+      shellSystems = linuxSystems ++ [
+        "aarch64-darwin"
+        "x86_64-darwin"
+      ];
+      pkgsFor =
+        system:
+        import nixpkgs {
+          inherit system;
+          overlays = [ rust-overlay.overlays.default ];
+        };
+      toolchainConfig = builtins.fromTOML (builtins.readFile ./rust-toolchain.toml);
+      rustBin = pkgs: pkgs.rust-bin.stable.${toolchainConfig.toolchain.channel};
     in
     {
-      packages = forAllSystems (
+      packages = nixpkgs.lib.genAttrs linuxSystems (
         system:
         let
-          pkgs = import nixpkgs {
-            inherit system;
-            overlays = [ rust-overlay.overlays.default ];
-          };
-          toolchainConfig = builtins.fromTOML (builtins.readFile ./rust-toolchain.toml);
-          toolchain = pkgs.rust-bin.stable.${toolchainConfig.toolchain.channel}.minimal;
+          pkgs = pkgsFor system;
+          toolchain = (rustBin pkgs).minimal;
           rustPlatform = pkgs.makeRustPlatform {
             cargo = toolchain;
             rustc = toolchain;
@@ -44,6 +51,32 @@
           default = sdrmmDesktop;
           sdrmm = sdrmmDesktop;
           sdrmm-desktop = sdrmmDesktop;
+        }
+      );
+
+      devShells = nixpkgs.lib.genAttrs shellSystems (
+        system:
+        let
+          pkgs = pkgsFor system;
+          toolchain = (rustBin pkgs).default.override {
+            inherit (toolchainConfig.toolchain) targets;
+          };
+        in
+        {
+          default = pkgs.mkShell {
+            packages = with pkgs; [
+              toolchain
+              cargo-nextest
+              nodejs_26
+              pnpm_12
+              python3
+              clang
+              cmake
+              gnumake
+              nasm
+            ];
+            LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
+          };
         }
       );
     };

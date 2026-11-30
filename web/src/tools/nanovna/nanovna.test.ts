@@ -11,10 +11,12 @@ import {
   mismatchLossDb,
   nanoVnaCalibrateRequest,
   nanoVnaConfigureRequest,
+  nanoVnaDescribed,
   nanoVnaDescribeRequest,
   nanoVnaDevices,
   nanoVnaDevicesRequest,
   nanoVnaIgnoredPorts,
+  nanoVnaReport,
   nanoVnaSweep,
   nanoVnaSweepRequest,
   phaseDeg,
@@ -23,7 +25,7 @@ import {
   unwrappedPhase,
   vswr,
 } from "./nanovna";
-import { point, sweepOf } from "./testdata";
+import { DEVICE, point, sweepOf } from "./testdata";
 
 describe("NanoVNA requests", () => {
   it("tags every call with the tool id", () => {
@@ -87,6 +89,11 @@ describe("NanoVNA requests", () => {
     expect(nanoVnaDevices(devices)).toEqual([]);
     expect(nanoVnaIgnoredPorts(devices)).toEqual(["/dev/cu.gnss"]);
     expect(nanoVnaSweep(devices)).toBeNull();
+  });
+
+  it("keeps an edited report as the describe answer it replaces", () => {
+    const calibrated = { ...DEVICE, calibration: { ...DEVICE.calibration, applied: false } };
+    expect(nanoVnaReport(nanoVnaDescribed(calibrated))).toEqual({ ...calibrated, kind: "device" });
   });
 });
 

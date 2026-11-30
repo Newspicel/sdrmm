@@ -15,6 +15,9 @@ const TICK: Duration = Duration::from_millis(10);
 /// enough that a plugin stuck in a loop cannot hold a DSP thread.
 pub(crate) const CALL_BUDGET: u64 = 50;
 
+/// How long one plugin call may run: [`CALL_BUDGET`] ticks.
+pub(crate) const CALL_TIME: Duration = Duration::from_millis(TICK.as_millis() as u64 * CALL_BUDGET);
+
 /// Linear memory one plugin instance may grow to: room for large FFTs and sample buffers, while
 /// a leaking or hostile plugin fails its own allocation instead of taking the host down.
 pub(crate) const MEMORY_LIMIT: usize = 256 << 20;

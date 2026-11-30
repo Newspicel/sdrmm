@@ -10,11 +10,33 @@ mod sign_in;
 
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde::Deserialize;
 
 pub(crate) use account::Matrix;
 pub use sign_in::{SignIn, SignedIn, matrix_sign_in};
+
+/// How long a plain HTTP request may take to connect.
+const HTTP_CONNECT: Duration = Duration::from_secs(10);
+/// How long a plain HTTP request may take to be answered in full.
+const HTTP_ANSWER: Duration = Duration::from_secs(30);
+const NO_HTTP: &str = "No HTTP client";
+
+/// The client for the plain HTTP calls beside the homeserver's own: `lk-jwt-service` and the
+/// OAuth device sign-in. A server that takes a request and never answers fails it in time,
+/// instead of holding a call or a sign-in forever.
+fn http_client() -> reqwest::Result<reqwest::Client> {
+    http_within(HTTP_ANSWER)
+}
+
+fn http_within(answer: Duration) -> reqwest::Result<reqwest::Client> {
+    crate::install_tls_provider();
+    reqwest::Client::builder()
+        .connect_timeout(HTTP_CONNECT.min(answer))
+        .timeout(answer)
+        .build()
+}
 
 /// A Matrix bot account.
 #[derive(Clone, PartialEq, Eq)]

@@ -123,23 +123,67 @@ pub(super) fn power_phases(
 }
 
 pub(super) fn anchored_drift(anchors: &[(usize, f32)]) -> f32 {
+    fit_line(anchors).map_or(0.0, |line| line.slope)
+}
+
+/// The least squares line through phase anchors.
+struct Line {
+    position: f32,
+    phase: f32,
+    slope: f32,
+}
+
+impl Line {
+    fn at(&self, position: usize) -> f32 {
+        self.phase + self.slope * (position as f32 - self.position)
+    }
+}
+
+fn fit_line(anchors: &[(usize, f32)]) -> Option<Line> {
     let count = anchors.len() as f32;
     if count < 2.0 {
-        return 0.0;
+        return None;
     }
-    let mean_position = anchors.iter().map(|a| a.0 as f32).sum::<f32>() / count;
-    let mean_phase = anchors.iter().map(|a| a.1).sum::<f32>() / count;
+    let position = anchors.iter().map(|a| a.0 as f32).sum::<f32>() / count;
+    let phase = anchors.iter().map(|a| a.1).sum::<f32>() / count;
     let (covariance, spread) = anchors
         .iter()
-        .fold((0.0f32, 0.0f32), |(c, s), &(at, phase)| {
-            let offset = at as f32 - mean_position;
-            (c + offset * (phase - mean_phase), s + offset * offset)
+        .fold((0.0f32, 0.0f32), |(c, s), &(at, anchor)| {
+            let offset = at as f32 - position;
+            (c + offset * (anchor - phase), s + offset * offset)
         });
-    if spread > 0.0 {
-        covariance / spread
-    } else {
-        0.0
-    }
+    Some(Line {
+        position,
+        phase,
+        slope: if spread > 0.0 {
+            covariance / spread
+        } else {
+            0.0
+        },
+    })
+}
+
+/// Anchors within this many of each other share a line when smoothed.
+const ANCHOR_REACH: usize = 2;
+
+/// Moves each anchor onto the line fitted through it and its [`ANCHOR_REACH`] neighbours each
+/// side, so short pilot blocks far below 0 dB stop throwing the phase about while a carrier
+/// that wanders over a frame is still followed.
+pub(super) fn smooth_anchors(anchors: &[(usize, f32)], out: &mut Vec<(usize, f32)>) {
+    out.clear();
+    out.extend(
+        anchors
+            .iter()
+            .enumerate()
+            .map(|(index, &(position, phase))| {
+                let near = &anchors[index.saturating_sub(ANCHOR_REACH)
+                    ..(index + ANCHOR_REACH + 1).min(anchors.len())];
+                (
+                    position,
+                    fit_line(near).map_or(phase, |line| line.at(position)),
+                )
+            }),
+    );
 }
 
 fn drift(phases: &[f32]) -> f32 {
@@ -201,4 +245,48 @@ pub(super) fn phase_at(phases: &[f32], index: usize) -> f32 {
     let high = (low + 1).min(phases.len().saturating_sub(1));
     let fraction = (position - low as f32).clamp(0.0, 1.0);
     phases[low] + fraction * (phases[high] - phases[low])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A phase that wanders: a turn that speeds up over the frame.
+    fn wander(position: usize) -> f32 {
+        let at = position as f32;
+        2e-4 * at + 4e-9 * at * at
+    }
+
+    fn spread(anchors: &[(usize, f32)]) -> f32 {
+        anchors
+            .iter()
+            .map(|&(position, phase)| (phase - wander(position)).powi(2))
+            .sum::<f32>()
+            / anchors.len() as f32
+    }
+
+    #[test]
+    fn smoothing_quiets_noisy_anchors_and_still_follows_a_wandering_carrier() {
+        let mut state = 0x1234_5678u32;
+        let noisy: Vec<(usize, f32)> = (0..22)
+            .map(|block| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let jitter = (state >> 8) as f32 / (1 << 24) as f32 - 0.5;
+                let position = 45 + block * 1_476;
+                (position, wander(position) + 0.6 * jitter)
+            })
+            .collect();
+        let mut smoothed = Vec::new();
+        smooth_anchors(&noisy, &mut smoothed);
+        assert_eq!(smoothed.len(), noisy.len());
+        assert!(spread(&smoothed) < spread(&noisy) / 2.0);
+        let line = fit_line(&noisy).expect("a line");
+        let straight: Vec<(usize, f32)> = noisy
+            .iter()
+            .map(|&(position, _)| (position, line.at(position)))
+            .collect();
+        assert!(spread(&smoothed) < spread(&straight));
+    }
 }

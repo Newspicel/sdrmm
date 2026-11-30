@@ -1,5 +1,7 @@
 use crate::per::PerReport;
 
+use sdrmm_decoder::Tally;
+
 use super::frame::Checked;
 
 pub(crate) const MAX_GAP: u32 = 1_024;
@@ -20,15 +22,18 @@ impl Count {
         *self = Self::default();
     }
 
-    pub fn frame(&mut self, checked: Checked) {
+    /// Counts one frame, booking in `losses` a frame whose check failed.
+    pub fn frame(&mut self, checked: Checked, losses: &mut Tally) {
         if checked.sequence.is_none() && checked.bit_errors * 4 > checked.bits {
             return;
         }
         self.bits += u64::from(checked.bits);
         self.bit_errors += u64::from(checked.bit_errors);
-        match checked.sequence {
-            Some(sequence) => self.received(sequence),
-            None => self.errored += 1,
+        if let Some(sequence) = checked.sequence {
+            self.received(sequence);
+        } else {
+            self.errored += 1;
+            losses.reject(1);
         }
     }
 
@@ -45,11 +50,6 @@ impl Count {
         self.sequenced += u64::from(step);
         self.received += 1;
         self.last = Some(sequence);
-    }
-
-    #[must_use]
-    pub fn errored(&self) -> u64 {
-        self.errored
     }
 
     #[must_use]
@@ -100,10 +100,10 @@ mod tests {
     fn gaps_count_as_missed_packets() {
         let mut count = Count::default();
         for sequence in [10, 11, 12, 15, 16] {
-            count.frame(good(sequence));
+            count.frame(good(sequence), &mut Tally::default());
         }
-        count.frame(bad(5));
-        count.frame(bad(200));
+        count.frame(bad(5), &mut Tally::default());
+        count.frame(bad(200), &mut Tally::default());
         let report = count.report();
         assert_eq!(report.received, 5);
         assert_eq!(report.expected, 7);
@@ -119,7 +119,7 @@ mod tests {
     fn a_restarted_transmitter_counts_from_zero() {
         let mut count = Count::default();
         for sequence in [98, 99, 2, 3] {
-            count.frame(good(sequence));
+            count.frame(good(sequence), &mut Tally::default());
         }
         let report = count.report();
         assert_eq!(report.restarts, 1);
@@ -130,8 +130,8 @@ mod tests {
     #[test]
     fn a_wild_jump_restarts_without_inventing_losses() {
         let mut count = Count::default();
-        count.frame(good(5));
-        count.frame(good(5 + MAX_GAP + 1_000_000));
+        count.frame(good(5), &mut Tally::default());
+        count.frame(good(5 + MAX_GAP + 1_000_000), &mut Tally::default());
         let report = count.report();
         assert_eq!(report.missed, 0);
         assert_eq!(report.restarts, 1);
@@ -142,8 +142,8 @@ mod tests {
     #[test]
     fn errored_frames_alone_are_all_missed() {
         let mut count = Count::default();
-        count.frame(bad(3));
-        count.frame(bad(4));
+        count.frame(bad(3), &mut Tally::default());
+        count.frame(bad(4), &mut Tally::default());
         let report = count.report();
         assert_eq!(report.expected, 2);
         assert_eq!(report.missed, 2);
@@ -153,8 +153,8 @@ mod tests {
     #[test]
     fn a_repeated_frame_is_not_counted_twice() {
         let mut count = Count::default();
-        count.frame(good(1));
-        count.frame(good(1));
+        count.frame(good(1), &mut Tally::default());
+        count.frame(good(1), &mut Tally::default());
         assert_eq!(count.report().received, 1);
         assert_eq!(count.report().ber, Some(0.0));
     }

@@ -87,17 +87,32 @@ impl NativeChannel for MorseChannel {
 }
 
 impl Channel for MorseChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let p = &params(&settings)?;
         check_params(p)?;
         self.reader.set_wpm(p.wpm);
         Ok(())
     }
 
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        self.reader.end(&mut self.chunks);
+        self.emit(out);
+    }
+
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
         for sample in iq {
             self.reader.push(sample.norm(), &mut self.chunks);
         }
+        self.emit(out);
+    }
+}
+
+impl MorseChannel {
+    fn emit(&mut self, out: &mut ChannelOutputs) {
         for MorseChunk { text, wpm } in self.chunks.drain(..) {
             out.events.push(DecoderEvent::of(&MorseText { text, wpm }));
         }
@@ -118,6 +133,7 @@ fn morse_signatures() -> Vec<SignalSignature> {
 
 pub(crate) fn morse_decoder() -> Native<MorseParams> {
     let decoder = Native::new::<MorseChannel>(occupied_band)
+        .lossless("its text carries no check")
         .filter(channel_filter)
         .signatures(morse_signatures)
         .form(morse_form)
@@ -359,7 +375,10 @@ mod tests {
     #[test]
     fn mismatched_params_variant_is_rejected() {
         let mut chan = channel(None);
-        let err = chan.apply(settings(ChannelParams::bare("rtty")));
+        let err = chan.apply(
+            settings(ChannelParams::bare("rtty")),
+            &mut ChannelOutputs::default(),
+        );
         assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
         let built = MorseChannel::new(
             ChannelCtx { input_rate: RATE },

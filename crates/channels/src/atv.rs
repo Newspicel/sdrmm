@@ -192,6 +192,7 @@ impl AtvChannel {
             AtvModulation::Fm => Detector::Discriminator(Box::new(Discriminator::new(
                 input_rate,
                 subcarrier_hz(p.color).map_or(FM_MONO_FLOOR_HZ, |hz| hz + FM_CHROMA_HZ),
+                embedded,
             ))),
             AtvModulation::Am => {
                 Detector::am(am_video_hz(p) / input_rate, nyquist_hz(p) / input_rate)
@@ -246,8 +247,10 @@ impl AtvChannel {
             let field = self.fields.on_line(&line, field_len);
             if field.new_field {
                 self.picture.field(&self.samples, field.parity);
-                if let Some(picture) = self.picture.take() {
-                    out.video.push(picture);
+                if self.picture.close_field()
+                    && let Some(shown) = out.show()
+                {
+                    self.picture.show(shown);
                 }
             }
             if line.pulse != Pulse::Line {
@@ -320,7 +323,11 @@ impl NativeChannel for AtvChannel {
 }
 
 impl Channel for AtvChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let p = params(&settings)?;
         check_rate(
             ChannelCtx {
@@ -364,6 +371,7 @@ impl Channel for AtvChannel {
 
 pub(crate) fn atv_decoder() -> Native<AtvParams> {
     let decoder = Native::new::<AtvChannel>(occupied_band)
+        .lossless("an analog picture carries no check")
         .filter(channel_filter)
         .input_rate(input_rate)
         .form(atv_form)
@@ -436,6 +444,9 @@ pub(crate) fn atv_form() -> Vec<SettingField> {
         )
         .title("Turns every colour around the wheel")
         .when("color", COLOURED),
+        SettingField::new("pal_split", "Split", Control::choice::<AtvPalSplit>())
+            .title("PAL luma/chroma separation")
+            .when("color", [AtvColor::Pal]),
         SettingField::new(
             "sound_subcarrier_hz",
             "Sound",

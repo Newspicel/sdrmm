@@ -82,9 +82,9 @@ fn decode(params: GsmParams, iq: &[Complex<f32>]) -> (Vec<GsmFrame>, u32) {
         super::DESCRIPTOR.input_rate_hz,
     )
     .process(iq, &mut filtered);
-    let mut channel = channel(params);
+    let mut channel = sdrmm_decoder_test_support::Tallied::new(channel(params));
     let frames = frames(&run_events(&mut channel, &filtered));
-    (frames, channel.rejected())
+    (frames, channel.losses().rejected())
 }
 
 fn system_information(frames: &[GsmFrame]) -> Vec<GsmSi> {

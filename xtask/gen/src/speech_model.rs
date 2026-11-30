@@ -7,15 +7,16 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::Args;
 use sdrmm_dsp::math::neural::{Graph, Value, Weights, f32_to_f16};
 use sdrmm_wire::{SPEECH_MODELS_PREFIX, SpeechModel};
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
+
+use crate::fetch::{hex, pinned};
 
 const BASE: &str = "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3/resolve/541d1f99c6b0c3cd0b11a95167540bb8edefd82b";
 const BASE_FILES: [(&str, &str); 4] = [
@@ -23,9 +24,18 @@ const BASE_FILES: [(&str, &str); 4] = [
         "model.safetensors",
         "3a2026366188c8c68598edbbff92f8d11590a08e0ae2e6775544e7b07d6a5e11",
     ),
-    ("config.json", ""),
-    ("processor_config.json", ""),
-    ("tokenizer.json", ""),
+    (
+        "config.json",
+        "e747b85e1bdfd300c8b8ac63bac8dd5221f8fe9bc275b48d06c735fcd6971b6e",
+    ),
+    (
+        "processor_config.json",
+        "8346a93a3b987fa1dec57a78f045cd0817d21786589a5a096b41a57a446fd1d7",
+    ),
+    (
+        "tokenizer.json",
+        "bd321b096832a3f270bd3b2a88823957920f1a5c5ada71114a26ea729d0cbe91",
+    ),
 ];
 const ATC: &str = "https://huggingface.co/qenneth/parakeet-tdt-0.6b-v3-finetuned-for-ATC/resolve/ac5200eec345e4e674a8a685ef52ab6b2cf4fa95/parakeet-tdt-0.6b-v3-finetuned-for-ATC.nemo";
 const ATC_FILE: &str = "parakeet-tdt-0.6b-v3-atc.nemo";
@@ -75,7 +85,7 @@ pub(crate) fn run(root: &Path, args: &SpeechModelArgs) -> Result<()> {
     let scratch = root.join("target/speech-model");
     fs::create_dir_all(&scratch)?;
     for (name, sha256) in BASE_FILES {
-        download(&format!("{BASE}/{name}"), sha256, &scratch.join(name))?;
+        pinned(&format!("{BASE}/{name}"), sha256, &scratch.join(name))?;
     }
     let mut stale = Vec::new();
     for model in SpeechModel::ALL {
@@ -85,7 +95,7 @@ pub(crate) fn run(root: &Path, args: &SpeechModelArgs) -> Result<()> {
             }
             SpeechModel::ParakeetTdtV3Atc => {
                 let archive = scratch.join(ATC_FILE);
-                download(ATC, ATC_SHA256, &archive)?;
+                pinned(ATC, ATC_SHA256, &archive)?;
                 Checkpoint::nemo(&archive)?
             }
         };
@@ -122,28 +132,6 @@ fn write(path: &Path, bytes: &[u8]) -> Result<String> {
     Ok(digest)
 }
 
-fn download(url: &str, sha256: &str, to: &Path) -> Result<()> {
-    if !to.exists() {
-        println!("fetching {url}");
-        let status = Command::new("curl")
-            .args(["-fsSL", "--retry", "3", "-o"])
-            .arg(to)
-            .arg(url)
-            .status()
-            .context("curl not found")?;
-        ensure!(status.success(), "curl failed for {url}");
-    }
-    if sha256.is_empty() {
-        return Ok(());
-    }
-    let digest = hex(&Sha256::digest(fs::read(to)?));
-    if digest != sha256 {
-        fs::remove_file(to)?;
-        bail!("{url} changed upstream: sha256 {digest}");
-    }
-    Ok(())
-}
-
 /// A `NeMo` tensor name as the Hugging Face port of the same model spells it.
 fn hugging_face_name(nemo: &str) -> String {
     const RENAMES: [(&str, &str); 14] = [
@@ -166,10 +154,6 @@ fn hugging_face_name(nemo: &str) -> String {
         .iter()
         .fold(nemo.to_owned(), |name, (from, to)| name.replace(from, to));
     renamed.replace("joint.joint_net.2.", "joint.head.")
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn json(path: &Path) -> Result<Json> {

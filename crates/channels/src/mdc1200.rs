@@ -61,7 +61,6 @@ struct Framer {
     state: State,
     /// The block's soft bits, positive for a one.
     bits: [f32; BLOCK_BITS],
-    rejected: u32,
 }
 
 impl Framer {
@@ -71,7 +70,6 @@ impl Framer {
             sync: SyncDetector::new(SYNC, SYNC_BITS, SYNC_TOLERANCE),
             state: State::Hunt,
             bits: [0.0; BLOCK_BITS],
-            rejected: 0,
         }
     }
 
@@ -140,10 +138,10 @@ impl Framer {
             (Some(first), second) => {
                 emit(out, packet(first, second.map(extra)));
                 if second.is_none() {
-                    self.rejected = self.rejected.saturating_add(1);
+                    out.reject(1);
                 }
             }
-            (None, None) => self.rejected = self.rejected.saturating_add(1),
+            (None, None) => out.reject(1),
         }
     }
 }
@@ -215,22 +213,17 @@ impl NativeChannel for MdcChannel {
 }
 
 impl Channel for MdcChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         sdrmm_decoder::settings_of::<MdcParams>(&settings).map(|_| ())
-    }
-
-    fn retuned(&mut self) {
-        self.demod.reset();
-        self.framer.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
         self.demod.symbols(iq, &mut self.symbols);
         self.slice(out);
-    }
-
-    fn rejected(&self) -> u32 {
-        self.framer.rejected
     }
 }
 

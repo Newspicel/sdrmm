@@ -54,7 +54,6 @@ pub struct FreeDvChannel {
     even_frame: bool,
     synced: bool,
     vocoder: Codec2Decoder,
-    rejected: u32,
     dqpsk: Constellation,
     points: Vec<Complex<f32>>,
 }
@@ -96,7 +95,6 @@ impl NativeChannel for FreeDvChannel {
             even_frame: false,
             synced: false,
             vocoder: Codec2Decoder::new(),
-            rejected: 0,
             dqpsk: tables::psk(4)
                 .map_err(|error| ChannelError::InvalidSettings(error.to_string()))?,
             points: Vec::with_capacity(TAP_POINTS),
@@ -105,7 +103,11 @@ impl NativeChannel for FreeDvChannel {
 }
 
 impl Channel for FreeDvChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let sideband = params(&settings)?.sideband;
         if sideband != self.sideband {
             self.modem.reset();
@@ -113,11 +115,6 @@ impl Channel for FreeDvChannel {
             self.reset_stream_state();
         }
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.modem.reset();
-        self.reset_stream_state();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -133,10 +130,6 @@ impl Channel for FreeDvChannel {
             }
         }
         self.tap_symbols(out);
-    }
-
-    fn rejected(&self) -> u32 {
-        self.rejected
     }
 }
 
@@ -179,7 +172,7 @@ impl FreeDvChannel {
             header.opcode = Some("1600".to_owned());
             out.events.push(DecoderEvent::of(&header));
         } else if !sync && self.synced {
-            self.rejected = self.rejected.saturating_add(1);
+            out.reject(1);
             out.events
                 .push(DecoderEvent::of(&dv_frame(DvFrameKind::Terminator)));
         }
@@ -376,14 +369,16 @@ mod tests {
             sdrmm_decoder_test_support::built_filter(channel_filter(params), INPUT_RATE_HZ);
         let mut filtered = Vec::new();
         let mut out = ChannelOutputs::default();
+        let mut rejected = 0;
         for block in iq.chunks(997) {
             filter.process(block, &mut filtered);
             out.reset();
             channel.process(&filtered, &mut out);
+            rejected += out.losses().rejected();
         }
 
         assert!(
-            channel.rejected() > 0,
+            rejected > 0,
             "the modem frame that lost sync was dropped without a word"
         );
     }

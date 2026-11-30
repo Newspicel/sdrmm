@@ -3,17 +3,36 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OfdmError {
     FftSize(usize),
-    CyclicPrefix { fft: usize, cp: usize },
+    CyclicPrefix {
+        fft: usize,
+        cp: usize,
+    },
     NoDataSubcarriers,
-    SubcarrierOutOfRange { offset: i32, fft: usize },
+    SubcarrierOutOfRange {
+        offset: i32,
+        fft: usize,
+    },
     DuplicateSubcarrier(i32),
     NotHermitian(i32),
-    ShortStride { fft: usize, stride: usize },
+    ShortStride {
+        fft: usize,
+        stride: usize,
+    },
     ShortTrainingEmpty,
-    Repeats { what: &'static str, repeats: usize },
-    LongGuard { fft: usize, guard: usize },
+    Repeats {
+        what: &'static str,
+        repeats: usize,
+        least: usize,
+    },
+    LongGuard {
+        fft: usize,
+        guard: usize,
+    },
     EmptyPilotPattern,
-    PilotCountMismatch { pilots: usize, values: usize },
+    PilotCountMismatch {
+        pilots: usize,
+        values: usize,
+    },
 }
 
 impl fmt::Display for OfdmError {
@@ -35,12 +54,12 @@ impl fmt::Display for OfdmError {
                 write!(f, "short-training stride {stride} does not divide {fft}")
             }
             Self::ShortTrainingEmpty => write!(f, "the short-training stride energises no bin"),
-            Self::Repeats { what, repeats } => {
-                write!(
-                    f,
-                    "{what} repeats {repeats} times, fewer than the two a \
-                    repetition metric needs"
-                )
+            Self::Repeats {
+                what,
+                repeats,
+                least,
+            } => {
+                write!(f, "{what} repeats {repeats} times, fewer than {least}")
             }
             Self::LongGuard { fft, guard } => {
                 write!(

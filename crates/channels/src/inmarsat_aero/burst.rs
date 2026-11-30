@@ -1,6 +1,7 @@
 mod rsu;
 
 use num_complex::Complex;
+use sdrmm_decoder::Tally;
 use sdrmm_dsp::crc16_x25;
 use serde_json::Value;
 
@@ -8,7 +9,7 @@ use super::{
     coherent::CoherentMskDemod,
     decoder::CHANNEL_RATE,
     demod::MskDemod,
-    frame::{Scrambler, UW, deinterleave, pack_lsb_first},
+    frame::{Scrambler, UW, deinterleave, pack_lsb_first_into},
     su::{self, AeroUserData, Reassembler},
 };
 use sdrmm_dsp::SoftViterbi;
@@ -41,6 +42,11 @@ pub(super) struct BurstPacketizer {
     viterbi: SoftViterbi,
     t_reassembler: Reassembler,
     r_reassembler: rsu::RIsuReassembler,
+    coded: Vec<f32>,
+    deleaved: Vec<f32>,
+    decoded: Vec<u8>,
+    recoded: Vec<u8>,
+    bytes: Vec<u8>,
 }
 
 fn find_uw(bits: &[(f32, u8)]) -> Option<usize> {
@@ -60,34 +66,51 @@ impl BurstPacketizer {
             viterbi: SoftViterbi::k7(),
             t_reassembler: Reassembler::default(),
             r_reassembler: rsu::RIsuReassembler::default(),
+            coded: Vec::new(),
+            deleaved: Vec::new(),
+            decoded: Vec::new(),
+            recoded: Vec::new(),
+            bytes: Vec::new(),
         }
+    }
+
+    /// Messages the T and R reassembly lost since the last call.
+    pub(super) fn take_lost(&mut self) -> Tally {
+        std::mem::take(&mut self.t_reassembler.lost) + std::mem::take(&mut self.r_reassembler.lost)
     }
 
     pub(super) fn process(&mut self, bits: &[(f32, u8)]) -> Option<BurstResult> {
         let start = find_uw(bits)?;
-        let coded: Vec<f32> = bits[start..].iter().map(|&(soft, _)| soft).collect();
-        if coded.len() < SECTION1_CODED {
+        if bits.len() - start < SECTION1_CODED {
             return None;
         }
-        let mut deleaved = Vec::with_capacity(coded.len());
-        deinterleave(&coded[..SECTION1_CODED], 5, &mut deleaved);
+        self.coded.clear();
+        self.coded
+            .extend(bits[start..].iter().map(|&(soft, _)| soft));
+        self.deleaved.clear();
+        deinterleave(&self.coded[..SECTION1_CODED], 5, &mut self.deleaved);
         let mut offset = SECTION1_CODED;
-        while offset + GROUP_CODED <= coded.len() {
-            deinterleave(&coded[offset..offset + GROUP_CODED], 3, &mut deleaved);
+        while offset + GROUP_CODED <= self.coded.len() {
+            deinterleave(
+                &self.coded[offset..offset + GROUP_CODED],
+                3,
+                &mut self.deleaved,
+            );
             offset += GROUP_CODED;
         }
-        let mut decoded = self.viterbi.decode(&deleaved);
+        self.viterbi.decode_into(&self.deleaved, &mut self.decoded);
+        self.viterbi.encode_into(&self.decoded, &mut self.recoded);
         let fec_corrected = self
-            .viterbi
-            .encode(&decoded)
+            .recoded
             .iter()
-            .zip(&deleaved)
+            .zip(&self.deleaved)
             .filter(|&(&bit, &soft)| bit != u8::from(soft >= 0.0))
             .count() as u32;
-        Scrambler::new().apply(&mut decoded);
-        let bytes = pack_lsb_first(&decoded);
+        Scrambler::new().apply(&mut self.decoded);
+        pack_lsb_first_into(&self.decoded, &mut self.bytes);
+        let bytes = self.bytes.as_slice();
         if bytes.len() >= 6 && crc16_x25(&bytes[..4]) == u16::from_le_bytes([bytes[4], bytes[5]]) {
-            return Some(self.t_burst(&bytes, fec_corrected));
+            return Some(t_burst(&mut self.t_reassembler, bytes, fec_corrected));
         }
         let unit = bytes.get(..R_SU_LEN)?;
         if !rsu::r_su_crc_ok(unit) {
@@ -100,31 +123,34 @@ impl BurstPacketizer {
             fec_corrected,
         })
     }
+}
 
-    fn t_burst(&mut self, bytes: &[u8], fec_corrected: u32) -> BurstResult {
-        let mut users = Vec::new();
-        let mut su_events = Vec::new();
-        for unit in bytes[6..].as_chunks::<{ su::SU_LEN }>().0 {
-            if !su::su_crc_ok(unit) {
-                break;
-            }
-            su_events.extend(su::parse_p_su(unit));
-            users.extend(self.t_reassembler.push(unit));
+fn t_burst(reassembler: &mut Reassembler, bytes: &[u8], fec_corrected: u32) -> BurstResult {
+    let mut users = Vec::new();
+    let mut su_events = Vec::new();
+    for unit in bytes[6..].as_chunks::<{ su::SU_LEN }>().0 {
+        if !su::su_crc_ok(unit) {
+            break;
         }
-        BurstResult {
-            users,
-            su_events,
-            is_t: true,
-            fec_corrected,
-        }
+        su_events.extend(su::parse_p_su(unit));
+        users.extend(reassembler.push(unit));
+    }
+    BurstResult {
+        users,
+        su_events,
+        is_t: true,
+        fec_corrected,
     }
 }
 
+/// Opens on a rise over the noise floor and closes on quiet or at `max_samples`, gathering each
+/// burst in one buffer reserved up front.
 pub(super) struct BurstGate {
     noise: f32,
     power: f32,
     burst_power: f32,
-    active: Option<Vec<Complex<f32>>>,
+    buffer: Vec<Complex<f32>>,
+    open: bool,
     quiet: u32,
     max_samples: usize,
 }
@@ -135,40 +161,51 @@ impl BurstGate {
             noise: 1e-6,
             power: 0.0,
             burst_power: 0.0,
-            active: None,
+            buffer: Vec::with_capacity(max_samples + 1),
+            open: false,
             quiet: 0,
             max_samples,
         }
     }
 
-    pub(super) fn process(&mut self, input: &[Complex<f32>]) -> Vec<Vec<Complex<f32>>> {
-        let mut out = Vec::new();
-        for &sample in input {
-            let power = sample.norm_sqr();
-            self.power += 0.2 * (power - self.power);
-            let Some(buffer) = &mut self.active else {
-                self.noise += 1e-4 * (power - self.noise);
-                if self.power > self.noise * 8.0 {
-                    self.active = Some(Vec::with_capacity(4096));
-                    self.burst_power = self.power;
-                    self.quiet = 0;
-                }
-                continue;
-            };
-            buffer.push(sample);
-            let length = buffer.len();
-            self.burst_power += 0.01 * (self.power - self.burst_power).max(0.0);
-            if self.power < self.burst_power * 0.1 {
-                self.quiet += 1;
-            } else {
+    /// Takes one sample; true when it closes a burst, which [`BurstGate::burst`] then holds.
+    pub(super) fn push(&mut self, sample: Complex<f32>) -> bool {
+        let power = sample.norm_sqr();
+        self.power += 0.2 * (power - self.power);
+        if !self.open {
+            self.noise += 1e-4 * (power - self.noise);
+            if self.power > self.noise * 8.0 {
+                self.open = true;
+                self.buffer.clear();
+                self.burst_power = self.power;
                 self.quiet = 0;
             }
-            if self.quiet > QUIET_SAMPLES || length > self.max_samples {
-                out.extend(self.active.take());
-            }
+            return false;
         }
-        out
+        self.buffer.push(sample);
+        let length = self.buffer.len();
+        self.burst_power += 0.01 * (self.power - self.burst_power).max(0.0);
+        if self.power < self.burst_power * 0.1 {
+            self.quiet += 1;
+        } else {
+            self.quiet = 0;
+        }
+        if length > self.max_samples {
+            self.noise = mean_power(&self.buffer);
+        }
+        self.open = self.quiet <= QUIET_SAMPLES && length <= self.max_samples;
+        !self.open
     }
+
+    /// The last burst the gate closed.
+    pub(super) fn burst(&self) -> &[Complex<f32>] {
+        &self.buffer
+    }
+}
+
+/// Mean power. A gate open for its longest run never fell quiet, so this is its noise floor.
+fn mean_power(samples: &[Complex<f32>]) -> f32 {
+    samples.iter().map(Complex::norm_sqr).sum::<f32>() / samples.len().max(1) as f32
 }
 
 fn cfo_remove(
@@ -310,22 +347,28 @@ impl AeroBurstDecoder {
         self.shown_rate = demods.bit_rate;
     }
 
-    pub(super) fn process(&mut self, input: &[Complex<f32>]) -> Vec<BurstEvent> {
+    /// Decodes the bursts `input` completes, booking one that carried a unique word but passed no
+    /// CRC in `losses`.
+    pub(super) fn process(
+        &mut self,
+        input: &[Complex<f32>],
+        losses: &mut Tally,
+    ) -> Vec<BurstEvent> {
         let mut out = Vec::new();
         self.shown.clear();
-        for burst in self.gate.process(input) {
-            if let Some((index, coherent)) = self.decode(&burst, &mut out) {
+        for &sample in input {
+            if self.gate.push(sample)
+                && let Some((index, coherent)) = self.decode(&mut out, losses)
+            {
                 self.show(index, coherent);
             }
         }
         out
     }
 
-    fn decode(
-        &mut self,
-        burst: &[Complex<f32>],
-        out: &mut Vec<BurstEvent>,
-    ) -> Option<(usize, bool)> {
+    fn decode(&mut self, out: &mut Vec<BurstEvent>, losses: &mut Tally) -> Option<(usize, bool)> {
+        let burst = self.gate.burst();
+        let mut framed = false;
         for (index, (packetizer, demods)) in self
             .packetizers
             .iter_mut()
@@ -334,11 +377,18 @@ impl AeroBurstDecoder {
         {
             let rate = demods.bit_rate;
             for coherent in [false, true] {
-                if let Some(result) = packetizer.process(demods.demod(burst, coherent)) {
+                let bits = demods.demod(burst, coherent);
+                framed |= find_uw(bits).is_some();
+                let result = packetizer.process(bits);
+                *losses += packetizer.take_lost();
+                if let Some(result) = result {
                     out.extend(events(result, rate));
                     return Some((index, coherent));
                 }
             }
+        }
+        if framed {
+            losses.reject(1);
         }
         None
     }
@@ -430,8 +480,16 @@ mod tests {
     }
 
     fn decode(iq: &[Complex<f32>], decoder: &mut AeroBurstDecoder) -> Vec<BurstEvent> {
+        decode_counting(iq, decoder, &mut Tally::default())
+    }
+
+    fn decode_counting(
+        iq: &[Complex<f32>],
+        decoder: &mut AeroBurstDecoder,
+        losses: &mut Tally,
+    ) -> Vec<BurstEvent> {
         iq.chunks(4096)
-            .flat_map(|chunk| decoder.process(chunk))
+            .flat_map(|chunk| decoder.process(chunk, losses))
             .collect()
     }
 
@@ -544,6 +602,96 @@ mod tests {
         assert!(
             forward.is_empty(),
             "the P channel must not read bursts: {forward:?}"
+        );
+    }
+
+    #[test]
+    fn a_burst_failing_every_crc_counts_as_rejected() {
+        let mut bytes = t_burst_bytes();
+        bytes[4] ^= 0xFF;
+        let iq = burst_iq(&burst_bits(&bytes), 1200.0, 180.0, 2000, 126.0);
+        let mut losses = Tally::default();
+        assert!(decode_counting(&iq, &mut AeroBurstDecoder::new(), &mut losses).is_empty());
+        assert_eq!(losses.rejected(), 1);
+    }
+
+    fn burst_lengths(gate: &mut BurstGate, input: &[Complex<f32>]) -> Vec<usize> {
+        let mut lengths = Vec::new();
+        for &sample in input {
+            if gate.push(sample) {
+                lengths.push(gate.burst().len());
+            }
+        }
+        lengths
+    }
+
+    #[test]
+    fn the_gate_learns_steady_noise_and_stays_shut_on_it() {
+        let mut gate = BurstGate::new(10_000);
+        let mut noise = vec![Complex::new(0.0, 0.0); 60_000];
+        Noise(0x5eed).add(&mut noise, 0.01);
+        assert_eq!(burst_lengths(&mut gate, &noise).len(), 1);
+        let mut tail = vec![Complex::new(0.5, 0.0); 2_400];
+        tail.extend(vec![Complex::new(0.0, 0.0); 2_000]);
+        Noise(0xf00d).add(&mut tail, 0.01);
+        let bursts = burst_lengths(&mut gate, &tail);
+        assert_eq!(bursts.len(), 1);
+        assert!(bursts[0] < 4_000, "{}", bursts[0]);
+    }
+
+    #[test]
+    fn every_burst_lands_in_the_buffer_the_gate_reserved() {
+        let mut gate = BurstGate::new(10_000);
+        let buffer = gate.burst().as_ptr();
+        let mut iq = vec![Complex::new(0.0, 0.0); 2_000];
+        for _ in 0..3 {
+            iq.extend(vec![Complex::new(0.5, 0.0); 5_000]);
+            iq.extend(vec![Complex::new(0.0, 0.0); 2_000]);
+        }
+        let bursts = burst_lengths(&mut gate, &iq);
+        assert_eq!(bursts.len(), 3, "{bursts:?}");
+        assert!(
+            bursts.iter().all(|length| (5_000..6_000).contains(length)),
+            "{bursts:?}"
+        );
+        assert_eq!(gate.burst().as_ptr(), buffer);
+    }
+
+    #[test]
+    fn the_packetizer_decodes_every_attempt_in_the_same_buffers() {
+        let iq = burst_iq(&burst_bits(&t_burst_bytes()), 1200.0, 180.0, 2000, 126.0);
+        let mut gate = BurstGate::new(MAX_BURST_SECONDS * CHANNEL_RATE as usize);
+        let burst = iq
+            .iter()
+            .find_map(|&sample| gate.push(sample).then(|| gate.burst().to_vec()))
+            .expect("the gate closes on the burst");
+        let mut demods = RateDemods::new(1200);
+        let bits = [false, true]
+            .into_iter()
+            .map(|coherent| demods.demod(&burst, coherent).to_vec())
+            .find(|bits| BurstPacketizer::new().process(bits).is_some())
+            .expect("a demodulator frames the burst");
+        let mut packetizer = BurstPacketizer::new();
+        let first = packetizer.process(&bits).map(|result| result.fec_corrected);
+        assert!(first.is_some());
+        let buffers = (
+            packetizer.coded.as_ptr(),
+            packetizer.deleaved.as_ptr(),
+            packetizer.decoded.as_ptr(),
+            packetizer.recoded.as_ptr(),
+            packetizer.bytes.as_ptr(),
+        );
+        let again = packetizer.process(&bits).map(|result| result.fec_corrected);
+        assert_eq!(again, first);
+        assert_eq!(
+            (
+                packetizer.coded.as_ptr(),
+                packetizer.deleaved.as_ptr(),
+                packetizer.decoded.as_ptr(),
+                packetizer.recoded.as_ptr(),
+                packetizer.bytes.as_ptr(),
+            ),
+            buffers
         );
     }
 

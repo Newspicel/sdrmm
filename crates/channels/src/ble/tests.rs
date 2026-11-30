@@ -209,7 +209,8 @@ fn run(link: BleLink, frequency_hz: f64, iq: &[Complex<f32>]) -> (Vec<BleAdvert>
         frequency_hz,
         ..settings(channel_params.clone())
     };
-    let mut channel = BleChannel::new(ctx, tuned).expect("builds");
+    let mut channel =
+        sdrmm_decoder_test_support::Tallied::new(BleChannel::new(ctx, tuned).expect("builds"));
     let mut filter = channel_filter(&channel_params).expect("filter");
     let mut filtered = Vec::new();
     let mut out = ChannelOutputs::default();
@@ -224,7 +225,7 @@ fn run(link: BleLink, frequency_hz: f64, iq: &[Complex<f32>]) -> (Vec<BleAdvert>
                 .filter_map(|event| event.read::<BleAdvert>()),
         );
     }
-    (found, channel.rejected())
+    (found, channel.losses().rejected())
 }
 
 fn air(packets: &[Vec<Complex<f32>>], rate: f64, gap_s: f64) -> Vec<Complex<f32>> {

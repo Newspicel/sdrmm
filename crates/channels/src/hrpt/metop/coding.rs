@@ -275,28 +275,29 @@ fn fill(out: &mut Vec<Soft>, symbols: &[[Soft; 2]], mut lock: Lock) {
     }
 }
 
-#[cfg(test)]
-pub mod tests {
-    use super::*;
+/// Rate 3/4 coding of `bits` as QPSK symbols, the first opening a pair.
+#[cfg(any(test, feature = "synth"))]
+#[must_use]
+pub fn encode(bits: &[bool]) -> Vec<Complex<f32>> {
+    let mut coded = Vec::with_capacity(2 * bits.len());
+    conv_code().encode(bits, &mut coded);
+    let level = |bit: bool| if bit { 1.0 } else { -1.0 };
+    coded
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .flat_map(|&[a1, a2, _, b2, c1, _]| {
+            [
+                Complex::new(level(a1), level(a2)),
+                Complex::new(level(c1), level(b2)),
+            ]
+        })
+        .collect()
+}
 
-    /// Rate 3/4 coding of `bits` as QPSK symbols, the first opening a pair.
-    #[must_use]
-    pub fn encode(bits: &[bool]) -> Vec<Complex<f32>> {
-        let mut coded = Vec::with_capacity(2 * bits.len());
-        conv_code().encode(bits, &mut coded);
-        let level = |bit: bool| if bit { 1.0 } else { -1.0 };
-        coded
-            .as_chunks::<6>()
-            .0
-            .iter()
-            .flat_map(|&[a1, a2, _, b2, c1, _]| {
-                [
-                    Complex::new(level(a1), level(a2)),
-                    Complex::new(level(c1), level(b2)),
-                ]
-            })
-            .collect()
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     fn frames(count: usize) -> Vec<bool> {
         let mut bits = Vec::new();

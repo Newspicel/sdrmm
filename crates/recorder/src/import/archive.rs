@@ -400,6 +400,49 @@ mod tests {
         assert_eq!(entries(spool.path()), 0, "an unlanded spool is removed");
     }
 
+    fn cf32_member(dir: &Path, bytes: &[u8]) -> Member {
+        let data = Spooled::copy(dir, &mut &bytes[..], bytes.len() as u64).expect("spool");
+        let meta = serde_json::json!({
+            "global": { "core:datatype": "cf32_le", "core:version": "1.2.6" },
+            "captures": [{ "core:sample_start": 0 }],
+        })
+        .to_string()
+        .into_bytes();
+        Member {
+            name: "kept".to_owned(),
+            meta,
+            data,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cf32_member_lands_by_rename_instead_of_a_copy() {
+        use std::os::unix::fs::MetadataExt;
+
+        let library = TempDir::new().expect("temp");
+        let member = cf32_member(library.path(), &[0x3e; 16]);
+        let spooled = fs::metadata(&member.data.path).expect("spool").ino();
+
+        let imported = crate::import::import_member(library.path(), member).expect("imports");
+
+        assert_eq!(imported.samples, 2);
+        let landed = fs::metadata(data_path(&imported.stem)).expect("data");
+        assert_eq!(landed.ino(), spooled);
+        assert_eq!(entries(library.path()), 2, "the pair and nothing else");
+    }
+
+    #[test]
+    fn a_ragged_cf32_member_is_refused_and_leaves_nothing_behind() {
+        let library = TempDir::new().expect("temp");
+        let member = cf32_member(library.path(), &[0x3e; 12]);
+
+        let err = crate::import::import_member(library.path(), member).expect_err("ragged");
+
+        assert!(matches!(err, SigmfError::Malformed(_)), "{err}");
+        assert_eq!(entries(library.path()), 0);
+    }
+
     #[test]
     fn a_crashed_import_leaves_no_spool_behind_and_a_running_one_keeps_its_own() {
         let dir = TempDir::new().expect("temp");

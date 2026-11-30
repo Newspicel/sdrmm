@@ -187,7 +187,7 @@ const KNOWN_ALAW: [u16; 32] = [
 #[test]
 #[ignore = "needs G726_VECTORS=<ITU-T G.726 Appendix II DISK2 directory>"]
 fn reproduces_the_itu_reset_vectors_bit_for_bit() {
-    let Some(dir) = std::env::var_os("G726_VECTORS").map(std::path::PathBuf::from) else {
+    let Some(dir) = sdrmm_test_support::reference_data::g726_vectors() else {
         return;
     };
     for (input, expected) in [

@@ -80,13 +80,6 @@ impl Front {
         })
     }
 
-    fn reset(&mut self) {
-        match self {
-            Self::Bluetooth(front) => front.reset(),
-            Self::Wifi(wifi) => wifi.reset(),
-        }
-    }
-
     fn rejected(&self) -> u32 {
         match self {
             Self::Bluetooth(front) => front.rejected(),
@@ -123,7 +116,11 @@ impl NativeChannel for RemoteIdChannel {
 }
 
 impl Channel for RemoteIdChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         if params.link.input_rate_hz() != self.link.input_rate_hz() {
             return Err(ChannelError::InvalidSettings(
@@ -132,18 +129,14 @@ impl Channel for RemoteIdChannel {
         }
         if params.link != self.link || settings.frequency_hz != self.frequency_hz {
             self.front = Front::new(params.link, settings.frequency_hz)?;
-            self.tracker.clear_rejected();
             self.link = params.link;
             self.frequency_hz = settings.frequency_hz;
         }
         Ok(())
     }
 
-    fn retuned(&mut self) {
-        self.front.reset();
-    }
-
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
+        let failed = self.front.rejected();
         match &mut self.front {
             Front::Bluetooth(front) => front.process(
                 iq,
@@ -165,12 +158,8 @@ impl Channel for RemoteIdChannel {
                 },
             ),
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.front
-            .rejected()
-            .saturating_add(self.tracker.rejected())
+        out.reject_growth(failed, self.front.rejected());
+        out.book(&mut self.tracker.lost);
     }
 }
 

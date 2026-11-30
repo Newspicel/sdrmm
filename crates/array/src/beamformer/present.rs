@@ -1,5 +1,5 @@
 use sdrmm_wire::channel::{ChannelStatus, SettingChoice};
-use sdrmm_wire::present::{FieldValue, fields, text_of};
+use sdrmm_wire::present::{FieldValue, face_fields, text_of};
 use sdrmm_wire::processor::view::{PatternView, ProcessorView};
 
 use super::BeamformerReading;
@@ -29,7 +29,7 @@ fn null_close(reading: &BeamformerReading) -> bool {
 
 impl Report for BeamformerReading {
     fn status(&self) -> ChannelStatus {
-        let readouts = fields(&[
+        let readouts = face_fields(&[
             ("mode", "Mode", text_of(self.mode.choice_label())),
             ("snr", "SNR", db(self.snr_db, 0)),
             ("gain", "Gain", signed_db(self.sinr_gain_db)),

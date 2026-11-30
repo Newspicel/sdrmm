@@ -139,7 +139,11 @@ impl NativeChannel for WfmChannel {
 }
 
 impl Channel for WfmChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let p = params(&settings)?;
         let deemphasis = deemphasis(&p)?;
         self.deemphasis = deemphasis.clone();
@@ -151,13 +155,6 @@ impl Channel for WfmChannel {
             stereo.deemphasis = deemphasis;
         }
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.rds.reset();
-        if let Some(stereo) = &mut self.stereo {
-            stereo.align(self.rds.pilot_turns());
-        }
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -366,7 +363,11 @@ mod tests {
     #[test]
     fn apply_75_us_deemphasis_keeps_demodulating() {
         let mut chan = channel(50.0);
-        chan.apply(settings(wfm_params(75.0, false))).unwrap();
+        chan.apply(
+            settings(wfm_params(75.0, false)),
+            &mut ChannelOutputs::default(),
+        )
+        .unwrap();
         let audio = run_ragged(&mut chan, &fm_iq(RATE, 1_000.0, DEVIATION_HZ, 240_000));
         let (freq, ratio) = dominant_tone(&audio[2_000..14_000], f64::from(AUDIO_RATE));
         assert!((995.0..1_005.0).contains(&freq), "dominant {freq} Hz");
@@ -376,7 +377,10 @@ mod tests {
     #[test]
     fn mismatched_params_variant_is_rejected() {
         let mut chan = channel(50.0);
-        let err = chan.apply(settings(ChannelParams::bare("ssb")));
+        let err = chan.apply(
+            settings(ChannelParams::bare("ssb")),
+            &mut ChannelOutputs::default(),
+        );
         assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
     }
 
@@ -431,7 +435,11 @@ mod tests {
         let before = last_update(&events);
         assert_eq!(before.ps.as_deref(), Some("WFM+RDS"));
 
-        chan.apply(settings(wfm_params(75.0, false))).unwrap();
+        chan.apply(
+            settings(wfm_params(75.0, false)),
+            &mut ChannelOutputs::default(),
+        )
+        .unwrap();
 
         let renamed = Station {
             ps: "RENAMED".to_owned(),
@@ -456,7 +464,9 @@ mod tests {
         assert_eq!(before.ps.as_deref(), Some("WFM+RDS"));
         assert!(before.groups >= 5, "groups accreted: {}", before.groups);
 
-        chan.retuned();
+        sdrmm_decoder_test_support::retune(&mut chan, &mut ChannelOutputs::default(), || {
+            channel(50.0)
+        });
 
         let (_, events) = run_collecting(&mut chan, &transmission(&station(), 3.5, None, RATE));
         let after = last_update(&events);
@@ -548,7 +558,11 @@ mod tests {
         let mono = run_ragged(&mut chan, &iq);
         assert_eq!(mono.len(), iq.len() / DECIM_FACTOR);
 
-        chan.apply(settings(wfm_params(50.0, true))).unwrap();
+        chan.apply(
+            settings(wfm_params(50.0, true)),
+            &mut ChannelOutputs::default(),
+        )
+        .unwrap();
         let audio = run_ragged(&mut chan, &iq);
         assert_eq!(audio.len(), 2 * (iq.len() / DECIM_FACTOR));
         let (left, _) = settled_channels(&audio);
@@ -556,7 +570,11 @@ mod tests {
             / tone_power(&left, RIGHT_HZ, f64::from(AUDIO_RATE));
         assert!(separation > 100.0, "separation after switching on");
 
-        chan.apply(settings(wfm_params(50.0, false))).unwrap();
+        chan.apply(
+            settings(wfm_params(50.0, false)),
+            &mut ChannelOutputs::default(),
+        )
+        .unwrap();
         let audio = run_ragged(&mut chan, &iq);
         assert_eq!(audio.len(), iq.len() / DECIM_FACTOR);
         let (freq, _) = dominant_tone(&audio[audio.len() / 2..], f64::from(AUDIO_RATE));

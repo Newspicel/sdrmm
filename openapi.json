@@ -5068,6 +5068,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Still downloading",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -9525,15 +9535,6 @@
           "encoder"
         ]
       },
-      "BasebandRecorderNode": {
-        "type": "object",
-        "properties": {
-          "recording": {
-            "type": "boolean",
-            "default": false
-          }
-        }
-      },
       "BearingRay": {
         "type": "object",
         "required": [
@@ -9640,6 +9641,28 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "Bounds_f64": {
+        "type": "object",
+        "description": "A numeric range a setting must hold.",
+        "required": [
+          "min",
+          "max"
+        ],
+        "properties": {
+          "above": {
+            "type": "boolean",
+            "description": "The range excludes `min`."
+          },
+          "max": {
+            "type": "number",
+            "format": "double"
+          },
+          "min": {
+            "type": "number",
+            "format": "double"
           }
         }
       },
@@ -13576,7 +13599,8 @@
           "generated_at",
           "doctor",
           "log",
-          "dropped"
+          "dropped",
+          "faults"
         ],
         "properties": {
           "doctor": {
@@ -13587,6 +13611,13 @@
             "format": "int64",
             "description": "Lines the ring dropped before anyone read it, so a truncated tail never reads as a quiet\none.",
             "minimum": 0
+          },
+          "faults": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PartFault"
+            },
+            "description": "Every server part that panicked since the server started."
           },
           "generated_at": {
             "type": "string"
@@ -15073,6 +15104,14 @@
         "enum": [
           "keep",
           "drop"
+        ]
+      },
+      "FixMethod": {
+        "type": "string",
+        "description": "How a triangulation crosses its bearings.",
+        "enum": [
+          "grid",
+          "lines"
         ]
       },
       "Flag": {
@@ -19174,24 +19213,6 @@
             ],
             "properties": {
               "data": {
-                "$ref": "#/components/schemas/BasebandRecorderNode"
-              },
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "baseband_recorder"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "data",
-              "kind"
-            ],
-            "properties": {
-              "data": {
                 "$ref": "#/components/schemas/NetworkExportNode"
               },
               "kind": {
@@ -19399,20 +19420,6 @@
           {
             "type": "object",
             "required": [
-              "kind"
-            ],
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "bearing_fix"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
               "data",
               "kind"
             ],
@@ -19551,7 +19558,6 @@
           "video",
           "recorder",
           "audio_recorder",
-          "baseband_recorder",
           "network_export",
           "stream_out",
           "export",
@@ -19564,7 +19570,6 @@
           "sky_scan",
           "processor",
           "triangulation",
-          "bearing_fix",
           "microphone",
           "encoder",
           "transmit",
@@ -20066,6 +20071,28 @@
             ]
           },
           "value": {}
+        }
+      },
+      "PartFault": {
+        "type": "object",
+        "description": "A server part that panicked: how often, and what the last panic said.",
+        "required": [
+          "part",
+          "count",
+          "last"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "last": {
+            "type": "string"
+          },
+          "part": {
+            "type": "string"
+          }
         }
       },
       "PassPoint": {
@@ -21779,7 +21806,11 @@
           "speaker",
           "voice_chat",
           "sweep",
-          "array_recorder"
+          "array_recorder",
+          "placement",
+          "triangulation",
+          "audio_fx",
+          "survey"
         ]
       },
       "ProcessorAction": {
@@ -23082,7 +23113,7 @@
           "pre_roll_s": {
             "type": "integer",
             "format": "int32",
-            "description": "Seconds of IQ kept in memory ahead of the record button, so a saved file starts before the\npress. Zero records from the press on.",
+            "description": "Seconds of a radio's IQ kept in memory ahead of the record button, so a saved file starts\nbefore the press. Zero records from the press on. Channels wired in record from the press.",
             "default": 0,
             "minimum": 0
           },
@@ -24828,6 +24859,12 @@
                     "type": "array",
                     "items": {
                       "$ref": "#/components/schemas/PipelineQueue"
+                    }
+                  },
+                  "threads": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ThreadFault"
                     }
                   },
                   "websocket": {
@@ -26702,7 +26739,7 @@
             }
           }
         ],
-        "description": "A bare name is a device of the listener's own machine, as a speaker always stored it."
+        "description": "A bare name is a device of the listener's own machine, as a speaker always stored it.\nUnknown fields are refused, so a stray object never falls back to the server's card."
       },
       "SpectrumMonitorNode": {
         "type": "object",
@@ -28028,6 +28065,34 @@
           }
         }
       },
+      "ThreadFault": {
+        "type": "object",
+        "description": "An engine thread that panicked: which, the node it ran for, how often, and what it said last.",
+        "required": [
+          "thread",
+          "panics",
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "panics": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "thread": {
+            "type": "string"
+          }
+        }
+      },
       "TimeSlot": {
         "type": "string",
         "enum": [
@@ -28643,6 +28708,10 @@
             "format": "int32",
             "default": 3,
             "minimum": 0
+          },
+          "method": {
+            "$ref": "#/components/schemas/FixMethod",
+            "default": "grid"
           },
           "min_confidence": {
             "type": "number",

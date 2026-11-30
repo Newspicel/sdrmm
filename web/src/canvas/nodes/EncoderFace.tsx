@@ -10,7 +10,7 @@ import { SettingsForm } from "../../components/SettingsForm";
 import { SignalRow } from "../../components/SignalRow";
 import { settingsSummary } from "../../components/settingsSummary";
 import { nodeAction } from "../../lib/api";
-import { clearAction, failAction } from "../../lib/refusals";
+import { clearAction, flagAction } from "../../lib/refusals";
 import type { Settings } from "../../lib/settingsForm";
 import type {
   AudioProcessing,
@@ -70,7 +70,7 @@ function EncoderNodeFace({ node }: { node: PatchNodeOf<"encoder"> }) {
   const send = useMutation({
     mutationFn: () => nodeAction(node.id, { action: "send", with: { message } }),
     onSuccess: () => clearAction(node.id, SEND_ACTION),
-    onError: (error: Error) => failAction(node.id, SEND_ACTION, error),
+    onError: (error: Error) => flagAction(node.id, SEND_ACTION, error),
   });
 
   return (

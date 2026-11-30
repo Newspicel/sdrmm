@@ -1,6 +1,6 @@
 {
   "name": "4b2ed6cd2e2f4317",
-  "test": "EventOutputFace > shows the first line of a written layout",
+  "test": "EventOutputFace > keeps a written layout in the settings",
   "graph": {
     "nodes": [
       {

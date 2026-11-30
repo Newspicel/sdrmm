@@ -4,9 +4,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::AtomicU64};
 
 use sdrmm_voicechat::{Link, MatrixAccount, MatrixStore, Service, Session};
 use sdrmm_wire::{Account, AccountService, MatrixLogin, MatrixSignInState, Secret};
-use tokio::{runtime::Handle, sync::watch, task::AbortHandle};
+use tokio::sync::watch;
 
-use crate::Store;
+use crate::{
+    Store,
+    supervise::{self, Owned},
+};
 
 mod sign_in;
 
@@ -48,15 +51,7 @@ pub(crate) trait Links: Send + Sync {
 /// A live session and the task that keeps each sign-in it saves.
 struct Held {
     session: Session,
-    keeper: Option<AbortHandle>,
-}
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        if let Some(keeper) = &self.keeper {
-            keeper.abort();
-        }
-    }
+    _keeper: Option<Owned<()>>,
 }
 
 /// One live session per chat account in use, shared by every node on that account.
@@ -67,6 +62,8 @@ pub(crate) struct Sessions {
     held: Mutex<HashMap<String, Held>>,
     faults: Arc<Mutex<HashMap<String, String>>>,
     sign_ins: Mutex<HashMap<String, sign_in::Run>>,
+    /// The task that waits for each account's newest sign-in to be approved.
+    finishers: Mutex<HashMap<String, Owned<()>>>,
     attempts: AtomicU64,
 }
 
@@ -78,6 +75,7 @@ impl Sessions {
             held: Mutex::new(HashMap::new()),
             faults: Arc::default(),
             sign_ins: Mutex::new(HashMap::new()),
+            finishers: Mutex::new(HashMap::new()),
             attempts: AtomicU64::new(0),
         }
     }
@@ -98,6 +96,7 @@ impl Sessions {
         self.lock().remove(account);
         lock(&self.faults).remove(account);
         lock(&self.sign_ins).remove(account);
+        lock(&self.finishers).remove(account);
     }
 
     /// The account with its credentials read from this server's store.
@@ -195,8 +194,11 @@ impl Sessions {
         let session = Session::open(service);
         let keeper = session
             .saved()
-            .and_then(|saved| self.keep(account, known, saved));
-        Held { session, keeper }
+            .map(|saved| self.keep(account, known, saved));
+        Held {
+            session,
+            _keeper: keeper,
+        }
     }
 
     /// Writes each session the account saves into the store, so the next start restores the
@@ -206,14 +208,10 @@ impl Sessions {
         account: &str,
         mut known: Option<String>,
         mut saved: watch::Receiver<Option<String>>,
-    ) -> Option<AbortHandle> {
-        let Ok(runtime) = Handle::try_current() else {
-            tracing::warn!(account, "no runtime: Matrix sessions will not be kept");
-            return None;
-        };
+    ) -> Owned<()> {
         let (store, faults, account) =
             (self.store.clone(), self.faults.clone(), account.to_owned());
-        let task = runtime.spawn(async move {
+        supervise::spawn("Matrix session keeper", async move {
             while saved.changed().await.is_ok() {
                 let next = saved.borrow_and_update().clone();
                 let Some(session) = next.filter(|next| known.as_ref() != Some(next)) else {
@@ -226,8 +224,7 @@ impl Sessions {
                     None => lock(&faults).remove(&account),
                 };
             }
-        });
-        Some(task.abort_handle())
+        })
     }
 }
 

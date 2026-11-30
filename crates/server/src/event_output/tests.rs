@@ -624,14 +624,18 @@ async fn a_panicking_delivery_fails_its_batch_and_spares_the_worker() {
 }
 
 #[test]
-fn a_stopped_delivery_worker_is_reported_on_every_output() {
+fn a_stopped_delivery_worker_is_reported_on_its_output() {
     let statuses = status::Statuses::default();
-    statuses.configure(&[binding("hook", json_webhook("a"))]);
+    statuses.configure(&[
+        binding("hook", json_webhook("a")),
+        binding("other", json_webhook("b")),
+    ]);
 
-    worker_ended(Ok(()), &statuses);
+    worker_ended("hook", Ok(()), &statuses);
 
     let error = statuses.get("hook").and_then(|status| status.error);
     assert_eq!(error.as_deref(), Some("Delivery worker stopped, restarted"));
+    assert_eq!(statuses.get("other").and_then(|status| status.error), None);
 }
 
 #[tokio::test]
@@ -976,6 +980,49 @@ async fn delivery_outcomes_reach_the_output_status() {
     assert!(bad.error.expect("failure").starts_with("Webhook request:"));
 }
 
+#[tokio::test]
+async fn a_stalled_output_holds_up_only_its_own_events() {
+    let (base, _) = server().await;
+    let stalled = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test listener");
+    let address = stalled.local_addr().expect("local address");
+    let silent = tokio::spawn(async move {
+        let _connection = stalled.accept().await;
+        std::future::pending::<()>().await;
+    });
+    let statuses = status::Statuses::default();
+    statuses.configure(&[
+        binding("stalled", json_webhook("stalled")),
+        binding("good", json_webhook("good")),
+    ]);
+    let senders = senders(None);
+    let mut workers = Workers::default();
+
+    workers.enqueue(
+        &senders,
+        &statuses,
+        webhook_delivery("stalled", format!("http://{address}/hook")),
+    );
+    workers.enqueue(
+        &senders,
+        &statuses,
+        webhook_delivery("good", format!("{base}/hook")),
+    );
+    let delivered = tokio::time::timeout(Duration::from_secs(10), async {
+        while statuses
+            .get("good")
+            .is_none_or(|status| status.delivered == 0)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+
+    silent.abort();
+    assert!(delivered.is_ok(), "the stalled output held up the good one");
+}
+
 fn senders(shell: Option<Arc<dyn NativeShell>>) -> Senders {
     Senders {
         client: Client::new(),
@@ -1288,6 +1335,7 @@ struct Published {
 
 #[derive(Default)]
 struct BrokerLog {
+    connects: usize,
     client_id: String,
     username: Option<String>,
     password: Option<String>,
@@ -1385,6 +1433,7 @@ fn record_connect(log: &Broker, body: &[u8]) {
         .then(|| take_string(body, &mut at))
         .flatten();
     let mut log = log.lock().expect("broker log");
+    log.connects += 1;
     log.client_id = client_id;
     log.username = username;
     log.password = password;
@@ -1402,6 +1451,62 @@ fn record_publish(log: &Broker, header: u8, body: &[u8]) -> Option<u16> {
         payload: body.get(at..)?.to_vec(),
     });
     Some(id)
+}
+
+async fn send_mqtt(target: MqttTarget<'_>, message: &OutputMessage) -> Result<(), DeliveryError> {
+    let mut brokers = MqttSessions::default();
+    let published = brokers.publish("chat", target, message).await;
+    brokers.close().await;
+    published
+}
+
+fn anonymous<'a>(broker_url: &'a str, client_id: &'a str) -> MqttTarget<'a> {
+    MqttTarget {
+        broker_url,
+        topic: "sdrmm/events",
+        username: "",
+        password: "",
+        client_id,
+    }
+}
+
+#[tokio::test]
+async fn mqtt_keeps_one_connection_across_events() {
+    let (broker_url, log) = broker().await;
+    let message = message("chat", &decoded());
+    let mut brokers = MqttSessions::default();
+
+    for _ in 0..3 {
+        brokers
+            .publish("chat", anonymous(&broker_url, "sdrmm-chat"), &message)
+            .await
+            .expect("MQTT delivery");
+    }
+    brokers.close().await;
+
+    let log = log.lock().expect("broker log");
+    assert_eq!(log.connects, 1);
+    assert_eq!(log.published.len(), 3);
+}
+
+#[tokio::test]
+async fn changed_mqtt_settings_open_a_fresh_connection() {
+    let (broker_url, log) = broker().await;
+    let message = message("chat", &decoded());
+    let mut brokers = MqttSessions::default();
+
+    for client_id in ["sdrmm-chat", "sdrmm-other"] {
+        brokers
+            .publish("chat", anonymous(&broker_url, client_id), &message)
+            .await
+            .expect("MQTT delivery");
+    }
+    brokers.close().await;
+
+    let log = log.lock().expect("broker log");
+    assert_eq!(log.connects, 2);
+    assert_eq!(log.client_id, "sdrmm-other");
+    assert_eq!(log.published.len(), 2);
 }
 
 #[tokio::test]
@@ -1862,6 +1967,37 @@ async fn an_unreachable_postgres_surfaces_the_failure() {
         .to_string();
 
     assert!(error.starts_with("Postgres connect:"), "{error}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_postgres_times_out_instead_of_holding_the_worker() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test listener");
+    let address = listener.local_addr().expect("local address");
+    let silent = tokio::spawn(async move {
+        let _connection = listener.accept().await;
+        std::future::pending::<()>().await;
+    });
+    let url = format!("postgres://{address}/radio?sslmode=disable");
+    let batch = [delivery_to(
+        "archive",
+        postgres_target("sdrmm_events"),
+        &decoded(),
+    )];
+    let mut connections = postgres::Connections::default();
+
+    let answered = tokio::time::timeout(
+        REQUEST_TIMEOUT * 2,
+        connections.insert("archive", &postgres_settings(&url, "sdrmm_events"), &batch),
+    )
+    .await;
+
+    silent.abort();
+    assert!(
+        matches!(answered, Ok(Err(_))),
+        "a silent server held the insert"
+    );
 }
 
 #[test]

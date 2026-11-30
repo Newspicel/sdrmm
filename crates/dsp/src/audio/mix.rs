@@ -4,9 +4,7 @@ use std::collections::HashMap;
 
 /// A stable lane id for a name (FNV-1a 64).
 pub fn lane_of(name: &str) -> u64 {
-    name.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
+    crate::hash::fnv1a(&[name.as_bytes()])
 }
 
 struct Lane {
@@ -68,7 +66,7 @@ impl MixBus {
             .filter(|&cursor| cursor >= floor)
             .min()
             .unwrap_or(self.released);
-        let count = ((release - self.released) as usize).min(self.mix.len());
+        let count = (release.saturating_sub(self.released) as usize).min(self.mix.len());
         out.extend(self.mix.drain(..count).map(|s| s.clamp(-1.0, 1.0)));
         self.released += count as u64;
     }
@@ -156,6 +154,18 @@ mod tests {
         bus.push(2, &[0.1; 1]);
         bus.forget(2);
         assert_eq!(drained(&mut bus).len(), 4);
+    }
+
+    #[test]
+    fn forgetting_the_leader_while_a_lane_lags_past_max_lag_releases_nothing() {
+        let mut bus = MixBus::new(10);
+        bus.push(1, &[0.1; 20]);
+        bus.push(2, &[0.2; 5]);
+        assert_eq!(drained(&mut bus).len(), 20);
+        bus.forget(1);
+        assert!(drained(&mut bus).is_empty());
+        bus.push(2, &[0.2; 3]);
+        assert_eq!(drained(&mut bus), vec![0.2; 3]);
     }
 
     #[test]

@@ -235,34 +235,25 @@ impl Imagery {
             .max_by_key(|plane| plane.blocks)
     }
 
-    #[must_use]
-    pub fn snapshot(&self) -> VideoPicture {
+    /// Draws the pass so far on `picture`.
+    pub fn draw(&self, picture: &mut VideoPicture) {
         let pixels = self.rows * MCU_SIDE * WIDTH;
-        let mut rgb = vec![0u8; pixels * 3];
-        let mut luma = vec![0u8; pixels];
+        let (luma, rgb) = picture.planes(WIDTH as u16, self.lines());
         if let Some((red, blue)) = self.composite() {
-            for (index, (pixel, value)) in rgb
-                .as_chunks_mut::<3>()
-                .0
+            for (((pixel, value), &r), &b) in rgb
                 .iter_mut()
-                .zip(&mut luma)
-                .enumerate()
+                .zip(luma.iter_mut())
+                .zip(&red.pixels)
+                .zip(&blue.pixels)
             {
-                let (r, b) = (red.pixels[index], blue.pixels[index]);
                 *pixel = [r, r, b];
                 *value = ((u32::from(r) * 886 + u32::from(b) * 114) / 1000) as u8;
             }
         } else if let Some(plane) = self.strongest() {
             luma.copy_from_slice(&plane.pixels[..pixels]);
-            for (pixel, &value) in rgb.as_chunks_mut::<3>().0.iter_mut().zip(&luma) {
+            for (pixel, &value) in rgb.iter_mut().zip(luma.iter()) {
                 *pixel = [value; 3];
             }
-        }
-        VideoPicture {
-            width: WIDTH as u16,
-            height: self.lines(),
-            luma,
-            rgb,
         }
     }
 }

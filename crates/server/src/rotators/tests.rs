@@ -291,3 +291,43 @@ fn a_tracking_rotator_names_what_it_follows() {
     assert_eq!(lead.node, "sat");
     assert_eq!(lead.name.as_deref(), Some("NOAA 19"));
 }
+
+#[test]
+fn a_new_driver_opens_its_link_only_once_the_old_one_let_go() {
+    let state = AppState::new(
+        sdrmm_engine::Engine::new(None),
+        Arc::new(crate::Store::open(None).expect("store")),
+    );
+    let want = wanted(&resolved(PatchGraph {
+        nodes: vec![node(
+            "dish",
+            NodeBody::Rotator(RotatorNode {
+                link: Some(RotatorLink::Virtual),
+                ..RotatorNode::default()
+            }),
+        )],
+        edges: Vec::new(),
+    }))
+    .remove(0);
+    let hub = RotatorHub::default();
+    let (let_go, holding) = mpsc::channel::<()>();
+    let old = crate::supervise::thread("old driver", move || {
+        let _ = holding.recv();
+    })
+    .expect("thread");
+    locked(&hub.retiring).insert("dish".to_owned(), old);
+    let worker = hub.spawn(&state, want).expect("spawns");
+    locked(&hub.workers).insert("dish".to_owned(), worker);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(
+        hub.status("dish").is_none(),
+        "the old driver still holds the link"
+    );
+
+    drop(let_go);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while hub.status("dish").is_none() {
+        assert!(std::time::Instant::now() < deadline, "no status");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}

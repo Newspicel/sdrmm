@@ -22,7 +22,7 @@ struct Heard {
     reports: Vec<FisbReport>,
 }
 
-fn feed(chan: &mut UatChannel, iq: &[Complex<f32>], blocks: &[usize]) -> Heard {
+fn feed(chan: &mut impl Channel, iq: &[Complex<f32>], blocks: &[usize]) -> Heard {
     let mut out = ChannelOutputs::default();
     let mut heard = Heard::default();
     let mut at = 0;
@@ -48,9 +48,9 @@ fn feed(chan: &mut UatChannel, iq: &[Complex<f32>], blocks: &[usize]) -> Heard {
 }
 
 fn hear(iq: &[Complex<f32>]) -> (Heard, u32) {
-    let mut chan = channel(&UatParams::default());
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(channel(&UatParams::default()));
     let heard = feed(&mut chan, iq, &[997, 16_384, 4_096, 1]);
-    (heard, chan.rejected())
+    (heard, chan.losses().rejected())
 }
 
 #[test]
@@ -122,6 +122,19 @@ fn a_repeated_report_is_passed_on_once() {
     let iq = transmission(&[uplink.clone(), uplink], INPUT_RATE_HZ);
     let (heard, _) = hear(&iq);
     assert_eq!(heard.reports.len(), 1);
+}
+
+#[test]
+fn reports_with_the_same_body_from_two_stations_both_pass() {
+    let ksql = "METAR KSQL 241547Z 31008KT 10SM CLR 14/02 A3012=";
+    let uplink = Burst::Uplink(text_uplink(&[METAR, ksql]));
+    let (heard, _) = hear(&transmission(&[uplink], INPUT_RATE_HZ));
+    let locations: Vec<Option<&str>> = heard
+        .reports
+        .iter()
+        .map(|report| report.location.as_deref())
+        .collect();
+    assert_eq!(locations, [Some("KPAO"), Some("KSQL")], "{heard:?}");
 }
 
 #[test]

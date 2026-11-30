@@ -12,7 +12,7 @@ pub(crate) fn aprs_decoder() -> Positive {
         r#""info":"!5230.00N/01324.00E>SDR FIXTURE""#,
     ])
     .at(52.5, 13.4)
-    .hearing(|| signal().expect("aprs fixture").heard())
+    .hearing(|| signal().expect("aprs fixture"))
 }
 
 fn signal() -> Option<Fixture> {

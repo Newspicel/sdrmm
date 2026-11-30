@@ -2,7 +2,7 @@ use std::f64::consts::TAU;
 
 use num_complex::Complex;
 
-use super::sinc::interp;
+use super::sinc::SincTaps;
 use crate::ber::rng::Rng;
 
 pub(crate) fn ones(len: usize) -> Vec<Complex<f32>> {
@@ -64,10 +64,11 @@ pub(crate) fn est_delay(
     }
 
     let metric_frac = |tau: f64| -> f64 {
+        let taps = SincTaps::at(-tau);
         let mut acc = Complex::new(0.0f64, 0.0);
         for n in range.clone() {
             let a = Complex::new(f64::from(y[n].re), f64::from(y[n].im));
-            let b = interp(x, n as f64 - tau);
+            let b = taps.read(x, n as i64);
             acc += a * Complex::new(f64::from(b.re), f64::from(b.im)).conj();
         }
         acc.norm_sqr()

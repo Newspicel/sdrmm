@@ -97,7 +97,11 @@ impl NativeChannel for SsbChannel {
 }
 
 impl Channel for SsbChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let p = params(&settings)?;
         self.demod = demodulator(&p)?;
         Ok(())
@@ -147,6 +151,7 @@ pub(crate) fn ssb_decoder() -> Native<SsbParams> {
         Sideband::Usb => (PASSBAND_LOW_HZ, p.bandwidth_hz),
         Sideband::Lsb => (-p.bandwidth_hz, -PASSBAND_LOW_HZ),
     })
+    .lossless("analog audio carries no frames")
     .filter(channel_filter)
     .signatures(ssb_signatures)
     .tune(ssb_tune)
@@ -299,13 +304,16 @@ mod tests {
     #[test]
     fn apply_narrower_bandwidth_keeps_demodulating() {
         let mut chan = channel(Sideband::Usb);
-        chan.apply(settings(
-            ChannelParams::of(&SsbParams {
-                sideband: Sideband::Usb,
-                bandwidth_hz: 2_000.0,
-            })
-            .expect("ssb settings"),
-        ))
+        chan.apply(
+            settings(
+                ChannelParams::of(&SsbParams {
+                    sideband: Sideband::Usb,
+                    bandwidth_hz: 2_000.0,
+                })
+                .expect("ssb settings"),
+            ),
+            &mut ChannelOutputs::default(),
+        )
         .unwrap();
         let audio = run_ragged(&mut chan, &complex_tone(1_000.0 / RATE, 48_000));
         let (freq, ratio) = dominant_tone(&audio[2_000..14_000], RATE);
@@ -316,7 +324,10 @@ mod tests {
     #[test]
     fn mismatched_params_variant_is_rejected() {
         let mut chan = channel(Sideband::Usb);
-        let err = chan.apply(settings(ChannelParams::bare("nfm")));
+        let err = chan.apply(
+            settings(ChannelParams::bare("nfm")),
+            &mut ChannelOutputs::default(),
+        );
         assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
     }
 

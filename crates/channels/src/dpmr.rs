@@ -132,14 +132,13 @@ impl NativeChannel for DpmrChannel {
 }
 
 impl Channel for DpmrChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         params(&settings)?;
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.demod.reset();
-        self.decoder.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -151,10 +150,6 @@ impl Channel for DpmrChannel {
             self.decoder.push(symbol, out);
         }
         self.decoder.vocoder.drain(&mut Speaker(out));
-    }
-
-    fn rejected(&self) -> u32 {
-        self.decoder.rejected()
     }
 }
 
@@ -170,7 +165,6 @@ struct Decoder {
     reported: Option<(u32, u32)>,
     id_halves: [Option<u32>; 4],
     vocoder: MbeDecoder,
-    rejected: u32,
     searched: usize,
 }
 
@@ -201,22 +195,8 @@ impl Decoder {
             reported: None,
             id_halves: [None; 4],
             vocoder,
-            rejected: 0,
             searched: 0,
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.rejected
-    }
-
-    fn reset(&mut self) {
-        self.window.reset();
-        self.countdown = 0;
-        self.pending = None;
-        self.end_call();
-        self.inverted = false;
-        self.vocoder.reset();
     }
 
     fn push(&mut self, symbol: f32, out: &mut ChannelOutputs) {
@@ -242,7 +222,7 @@ impl Decoder {
                                 out.events.push(DecoderEvent::of(&frame));
                             }
                         }
-                        None => self.rejected = self.rejected.saturating_add(1),
+                        None => out.reject(1),
                     },
                     Some(Pending::Superframe) => self.superframe(out),
                     None => {}
@@ -263,7 +243,7 @@ impl Decoder {
         self.searched += 1;
         let Some(frame) = self.frame_boundary() else {
             if self.searched > FRAMES_UNTIL_LOST * FRAME_SYMBOLS + SYNC_SYMBOLS + SYNC_SLIP {
-                self.lose_call();
+                self.lose_call(out);
             }
             return;
         };
@@ -331,9 +311,11 @@ impl Decoder {
         self.countdown = SUPERFRAME_SYMBOLS;
     }
 
-    /// Drops a call whose syncs stopped. Its ids stay reported, so rejoining the same call says
-    /// nothing new, but half-read ids go, so they cannot mix into the next call's.
-    fn lose_call(&mut self) {
+    /// Drops a call whose syncs stopped and counts it, since its end was never heard. Its ids
+    /// stay reported, so rejoining the same call says nothing new, but half-read ids go, so they
+    /// cannot mix into the next call's.
+    fn lose_call(&mut self, out: &mut ChannelOutputs) {
+        out.reject(1);
         self.in_call = false;
         self.voice_call = false;
         self.id_halves = [None; 4];
@@ -426,7 +408,7 @@ impl Decoder {
                     self.id_halves[cch.number] = Some(cch.id_half);
                     mode = Some(cch.mode);
                 }
-                None if self.in_call => self.rejected = self.rejected.saturating_add(1),
+                None if self.in_call => out.reject(1),
                 None => {}
             }
         }
@@ -674,7 +656,7 @@ mod tests {
     #[test]
     fn a_header_that_cannot_be_read_is_reported_as_rejected() {
         let iq = tx::transmission_with_unreadable_header(&tx::Call::default(), INPUT_RATE_HZ);
-        let mut chan = channel();
+        let mut chan = sdrmm_decoder_test_support::Tallied::new(channel());
 
         let frames = decode(&mut chan, &iq);
 
@@ -695,7 +677,7 @@ mod tests {
             "the control channel did not name the call: {frames:?}"
         );
         assert!(
-            chan.rejected() > 0,
+            chan.losses().rejected() > 0,
             "an unreadable header was dropped in silence"
         );
     }
@@ -750,6 +732,26 @@ mod tests {
         assert!(
             frames.iter().any(|f| f.kind == DvFrameKind::Terminator),
             "no end frame: {frames:?}"
+        );
+    }
+
+    #[test]
+    fn a_call_that_fades_before_its_end_frame_is_counted() {
+        let mut iq = tx::faded_transmission(&tx::Call::default(), INPUT_RATE_HZ);
+        iq.extend(sdrmm_decoder_test_support::complex_noise(
+            0x7a11,
+            0.5,
+            INPUT_RATE_HZ as usize / 2,
+        ));
+        let mut chan = sdrmm_decoder_test_support::Tallied::new(channel());
+
+        let frames = decode(&mut chan, &iq);
+
+        assert!(frames.iter().all(|f| f.kind != DvFrameKind::Terminator));
+        assert_eq!(
+            chan.losses().rejected(),
+            1,
+            "the faded call vanished in silence"
         );
     }
 

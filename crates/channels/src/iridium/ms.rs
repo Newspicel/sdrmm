@@ -1,5 +1,6 @@
+use sdrmm_decoder::Tally;
+use sdrmm_dsp::Pending;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 use super::frame::bits_to_u32;
 
@@ -216,16 +217,24 @@ fn bcd_content(data: &[u8]) -> Option<MsContent> {
     Some(MsContent::Bcd { digits })
 }
 
+/// The pager address a multi-part message is sent to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Ric(u32);
+
 pub struct PagerReassembler {
-    pending: HashMap<u32, (Vec<Option<String>>, f64)>,
+    pending: Pending<Ric, Vec<Option<String>>, f64>,
+    /// Messages whose later parts never came, since the decoder last booked them.
+    pub(super) lost: Tally,
 }
 
 const PAGE_TIMEOUT_SECS: f64 = 60.0;
+const MAX_PAGES: usize = 32;
 
 impl PagerReassembler {
     pub fn new() -> Self {
         Self {
-            pending: HashMap::new(),
+            pending: Pending::idle(MAX_PAGES, PAGE_TIMEOUT_SECS),
+            lost: Tally::default(),
         }
     }
 
@@ -239,24 +248,23 @@ impl PagerReassembler {
         if *ctr_max == 0 {
             return Some(text.clone());
         }
-        self.pending
-            .retain(|_, (_, t)| time - *t < PAGE_TIMEOUT_SECS);
-        let entry = self
-            .pending
-            .entry(body.ric)
-            .or_insert_with(|| (vec![None; *ctr_max as usize + 1], time));
-        if entry.0.len() != *ctr_max as usize + 1 {
-            entry.0 = vec![None; *ctr_max as usize + 1];
+        let count = usize::from(*ctr_max) + 1;
+        let lost = &mut self.lost;
+        let mut parts = self.pending.entry(
+            Ric(body.ric),
+            time,
+            || vec![None; count],
+            |_, _, _| lost.reject(1),
+        );
+        if parts.len() != count {
+            lost.reject(1);
+            *parts = vec![None; count];
         }
-        let idx = (*ctr as usize).min(entry.0.len() - 1);
-        entry.0[idx] = Some(text.clone());
-        entry.1 = time;
-        if entry.0.iter().all(std::option::Option::is_some) {
-            let full: String = entry.0.iter().map(|p| p.as_deref().unwrap_or("")).collect();
-            self.pending.remove(&body.ric);
-            return Some(full);
+        parts[usize::from(*ctr).min(count - 1)] = Some(text.clone());
+        if !parts.iter().all(Option::is_some) {
+            return None;
         }
-        None
+        Some(parts.take().1.into_iter().flatten().collect())
     }
 }
 
@@ -393,5 +401,32 @@ mod tests {
         };
         assert_eq!(r.push(&part(0, "HELLO "), 0.0), None);
         assert_eq!(r.push(&part(1, "WORLD"), 1.0), Some("HELLO WORLD".into()));
+    }
+
+    #[test]
+    fn a_page_whose_last_part_never_came_is_booked_lost() {
+        let mut r = PagerReassembler::new();
+        let part = |ric: u32, ctr: u8| MsBody {
+            ric,
+            format: 5,
+            seq: 1,
+            content: MsContent::Ascii {
+                text: "PART".into(),
+                ctr,
+                ctr_max: 1,
+                csum_ok: true,
+            },
+        };
+        assert_eq!(r.push(&part(7, 0), 0.0), None);
+        assert_eq!(r.push(&part(8, 0), 61.0), None);
+        assert_eq!(r.lost.rejected(), 1);
+        for ric in 100..100 + MAX_PAGES as u32 {
+            r.push(&part(ric, 0), 62.0);
+        }
+        assert_eq!(
+            r.lost.rejected(),
+            2,
+            "the oldest page is pushed out and booked"
+        );
     }
 }

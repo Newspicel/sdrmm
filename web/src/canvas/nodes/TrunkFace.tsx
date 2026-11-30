@@ -58,6 +58,7 @@ import {
   trunkSpec,
   voiceKeys,
   withHeard,
+  withTalkgroups,
 } from "./trunk";
 
 const WANTS_IQ: readonly Want[] = [{ port: "iq" }];
@@ -159,7 +160,7 @@ export function TrunkFace({ node }: { node: PatchNode }) {
           <TalkgroupChips
             talkgroups={talkgroups}
             heard={status?.heard}
-            onChange={(next) => edit({ talkgroups: { ...talkgroups, ...next } })}
+            onChange={(next) => edit({ talkgroups: withTalkgroups(talkgroups, next) })}
           />
         </InspectSection>
         <InspectSection label="Channel plan">
@@ -308,7 +309,7 @@ function TalkgroupChips({
         quiet={listed.length === 0}
         onChange={(next) => onChange(talkgroupsFrom(next))}
       />
-      {talkgroups.priority.length > 0 && (
+      {(talkgroups.priority.length > 0 || talkgroups.listed_only) && (
         <ToggleChip
           label="Priority only"
           title="Follow only the priority talkgroups"

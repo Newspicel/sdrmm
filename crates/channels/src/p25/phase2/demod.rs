@@ -74,17 +74,6 @@ impl Demod {
         })
     }
 
-    pub(crate) fn reset(&mut self) {
-        self.coarse = Complex::new(0.0, 0.0);
-        self.coarse_samples = 0.0;
-        self.previous = Complex::new(0.0, 0.0);
-        self.nco = Nco::new(0.0, INPUT_RATE_HZ as f32);
-        self.linear.reset();
-        self.differential.reset();
-        self.rotation = Complex::new(0.0, 0.0);
-        self.level = 0.0;
-    }
-
     pub(crate) fn frequency_offset_hz(&self) -> f64 {
         self.coarse_offset_hz()
             + f64::from(self.rotation.arg()) / 4.0 * SYMBOL_RATE / std::f64::consts::TAU

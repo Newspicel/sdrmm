@@ -422,14 +422,66 @@ async fn next_survey_update(
 async fn a_survey_left_recording_records_again_once_wired() {
     let state = state_over(Arc::new(Store::open(None).expect("store")));
     let mut events = state.engine.subscribe_events();
+    let device_set = state
+        .engine
+        .create_device_set("virtual:band")
+        .expect("radio");
     let mut wanted = recording().wiring;
     wanted.settings.recording = true;
-    state
-        .survey
-        .apply(&state, HashMap::from([("map".to_owned(), wanted)]));
+    wanted.radio = Some(Radio {
+        device_set,
+        stream: 0,
+    });
+    state.survey.apply(
+        &state,
+        HashMap::from([("map".to_owned(), wanted)]),
+        &mut Refusals::default(),
+    );
     let update = next_survey_update(&mut events).await;
     assert!(update.recording);
     assert!(state.survey.recording("map"));
+    state.engine.remove_device_set(device_set).expect("close");
+}
+
+#[tokio::test]
+async fn a_survey_that_cannot_hear_its_radio_says_why_on_its_node() {
+    let state = state_over(Arc::new(Store::open(None).expect("store")));
+    let settle = |wiring: Wiring| {
+        FOLLOWER.part.pass(&state, |refusals| {
+            let wanted = HashMap::from([("map".to_owned(), wiring)]);
+            state.survey.apply(&state, wanted, refusals);
+        });
+    };
+    let mut wanted = recording().wiring;
+    wanted.settings.recording = true;
+    wanted.radio = Some(Radio {
+        device_set: 77,
+        stream: 0,
+    });
+    settle(wanted.clone());
+    let told = state.problems.from(ProblemSource::Survey);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, "map");
+    assert!(
+        !state.survey.recording("map"),
+        "it records nothing it cannot hear"
+    );
+
+    let device_set = state
+        .engine
+        .create_device_set("virtual:band")
+        .expect("radio");
+    wanted.radio = Some(Radio {
+        device_set,
+        stream: 0,
+    });
+    settle(wanted);
+    assert!(
+        state.problems.of("map").is_empty(),
+        "a survey that hears its radio still says it cannot"
+    );
+    assert!(state.survey.recording("map"));
+    state.engine.remove_device_set(device_set).expect("close");
 }
 
 #[test]
@@ -453,9 +505,11 @@ async fn unwiring_keeps_the_cells_and_says_why_it_stopped() {
         position_node: None,
         ..recording().wiring
     };
-    state
-        .survey
-        .apply(&state, HashMap::from([("map".to_owned(), unwired)]));
+    state.survey.apply(
+        &state,
+        HashMap::from([("map".to_owned(), unwired)]),
+        &mut Refusals::default(),
+    );
     let update = next_survey_update(&mut events).await;
     assert_eq!(update.stopped, Some(SurveyStop::Unwired));
     assert!(!update.recording);
@@ -472,12 +526,16 @@ async fn unwiring_keeps_the_cells_and_says_why_it_stopped() {
         .get_mut("map")
         .expect("session")
         .recording = true;
-    state
-        .survey
-        .apply(&state, HashMap::from([("map".to_owned(), radioless)]));
+    state.survey.apply(
+        &state,
+        HashMap::from([("map".to_owned(), radioless)]),
+        &mut Refusals::default(),
+    );
     let update = next_survey_update(&mut events).await;
     assert_eq!(update.stopped, Some(SurveyStop::RadioGone));
 
-    state.survey.apply(&state, HashMap::new());
+    state
+        .survey
+        .apply(&state, HashMap::new(), &mut Refusals::default());
     assert!(state.survey.grid("map").is_none());
 }

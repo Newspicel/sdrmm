@@ -53,6 +53,8 @@ pub struct Scan {
     pub encoders: Vec<Arc<dyn Encoder>>,
     pub processors: Vec<Arc<dyn ProcessorFactory>>,
     pub kinds: Vec<KindSpec>,
+    /// Plugins admitted, each once whatever it brings.
+    pub loaded: usize,
     pub errors: Vec<PluginError>,
 }
 
@@ -225,6 +227,7 @@ impl PluginDir {
                 .and_then(|loaded| taken.take(&loaded).map(|()| loaded));
             match admitted {
                 Ok(loaded) => {
+                    scan.loaded += 1;
                     scan.decoders.extend(loaded.decoder);
                     scan.encoders.extend(loaded.encoder);
                     scan.processors.extend(loaded.processor);
@@ -243,14 +246,14 @@ impl PluginDir {
             encoders,
             processors,
             kinds,
+            loaded,
             mut errors,
         } = self.scan();
-        let count = self.loaded.len();
         install_plugin_kinds(kinds);
         let mut replaced = install(install_plugins(decoders), &mut errors);
         install(install_encoders(encoders).map(|()| Vec::new()), &mut errors);
         replaced.extend(install(install_processors(processors), &mut errors));
-        tracing::info!(count, dir = %self.dir.display(), "plugins loaded");
+        tracing::info!(count = loaded, dir = %self.dir.display(), "plugins loaded");
         for error in &errors {
             tracing::error!(%error, "plugin not loaded");
         }

@@ -1,8 +1,9 @@
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use num_complex::Complex;
 use sdrmm_channels::synth;
+use sdrmm_wire::DecoderFamily;
 
 const MAX_SEED_BYTES: usize = 32 * 1024;
 const SEED_SAMPLES: usize = 1_024;
@@ -57,10 +58,12 @@ fn media_bitstream(root: &Path, out: &Path) -> Result<()> {
 
 fn dv_voice(out: &Path) -> Result<()> {
     make(out)?;
-    for (mode, type_id) in DV_MODES.iter().enumerate() {
+    let voices = voices();
+    for type_id in DV_MODES {
+        let selector = selector(&voices, type_id)?;
         let rate = input_rate(type_id)?;
-        for (label, iq) in transmissions(type_id, rate) {
-            let mut seed = vec![u8::try_from(mode)?];
+        for (label, iq) in transmissions(type_id, rate)? {
+            let mut seed = vec![selector];
             seed.extend(quantised(&iq));
             write(&out.join(format!("{type_id}-{label}")), &seed)?;
         }
@@ -97,8 +100,30 @@ fn channel_settings(out: &Path) -> Result<()> {
     Ok(())
 }
 
-fn transmissions(type_id: &str, rate: f64) -> Vec<(&'static str, Vec<Complex<f32>>)> {
-    match type_id {
+/// Every digital voice type id, in the order `fuzz/fuzz_targets/dv_voice.rs` picks one by the
+/// seed's first byte.
+fn voices() -> Vec<String> {
+    let mut voices: Vec<String> = sdrmm_decoder::descriptors()
+        .into_iter()
+        .filter(|descriptor| descriptor.family == DecoderFamily::DIGITAL_VOICE)
+        .map(|descriptor| descriptor.type_id)
+        .collect();
+    voices.sort_unstable();
+    voices
+}
+
+fn selector(voices: &[String], type_id: &str) -> Result<u8> {
+    let at = voices
+        .iter()
+        .position(|voice| voice == type_id)
+        .with_context(|| format!("`{type_id}` is not a digital voice decoder"))?;
+    Ok(u8::try_from(at)?)
+}
+
+type Transmission = (&'static str, Vec<Complex<f32>>);
+
+fn transmissions(type_id: &str, rate: f64) -> Result<Vec<Transmission>> {
+    Ok(match type_id {
         "dmr" => vec![
             (
                 "voice",
@@ -132,7 +157,7 @@ fn transmissions(type_id: &str, rate: f64) -> Vec<(&'static str, Vec<Complex<f32
             ("voice", synth::p25::transmission(0x293, rate)),
             ("trunking", synth::p25::trunking(0x293, rate)),
         ],
-        _ => vec![(
+        "ysf" => vec![(
             "voice",
             synth::ysf::transmission_with_callsigns(
                 &synth::ysf::Fich::default(),
@@ -140,7 +165,8 @@ fn transmissions(type_id: &str, rate: f64) -> Vec<(&'static str, Vec<Complex<f32
                 rate,
             ),
         )],
-    }
+        other => bail!("no seed transmission for `{other}`"),
+    })
 }
 
 fn input_rate(type_id: &str) -> Result<f64> {
@@ -178,4 +204,28 @@ fn read(path: &Path) -> Result<Vec<u8>> {
 
 fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     std::fs::write(path, bytes).with_context(|| format!("write {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_seed_selects_its_own_decoder() {
+        sdrmm_channels::builtin::install();
+        let voices = voices();
+        for type_id in DV_MODES {
+            let selector = selector(&voices, type_id).expect("a digital voice decoder");
+            assert_eq!(
+                voices[usize::from(selector) % voices.len()],
+                type_id,
+                "the {type_id} seed drives another decoder"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mode_without_a_transmission_is_refused() {
+        assert!(transmissions("edacs", 48_000.0).is_err());
+    }
 }

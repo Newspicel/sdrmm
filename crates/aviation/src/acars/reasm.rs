@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+
+use sdrmm_dsp::Pending;
 
 use crate::acars::{AcarsCore, min};
 
@@ -23,16 +25,12 @@ impl Reasm {
     }
 }
 
-#[derive(Hash, PartialEq, Eq, Clone)]
+/// The aircraft, label and message number that tie the blocks of one message together.
+#[derive(PartialEq, Eq)]
 struct Key {
     tail: String,
     label: String,
     msg_num: String,
-}
-
-struct Entry {
-    frags: BTreeMap<i32, String>,
-    deadline: f64,
 }
 
 struct Fragment {
@@ -42,10 +40,13 @@ struct Fragment {
 }
 
 const UPLINK_SEQ_WRAP: i32 = ('X' as i32) - ('A' as i32);
+const MAX_MESSAGES: usize = 64;
 
+/// Joins multi-block messages as libacars does: a message waits at most its timeout from its
+/// first block, however many blocks follow.
 pub struct Reassembler {
-    entries: HashMap<Key, Entry>,
-    timeout_secs: f64,
+    entries: Pending<Key, BTreeMap<i32, String>, f64>,
+    dropped: u32,
 }
 
 fn fragment(core: &AcarsCore) -> Option<Fragment> {
@@ -83,13 +84,14 @@ fn is_contiguous(seqs: &[i32], downlink: bool) -> bool {
 impl Reassembler {
     pub fn new(timeout_secs: f64) -> Self {
         Self {
-            entries: HashMap::new(),
-            timeout_secs,
+            entries: Pending::lifetime(MAX_MESSAGES, timeout_secs),
+            dropped: 0,
         }
     }
 
     pub fn push(&mut self, core: &AcarsCore, now_secs: f64) -> Reasm {
-        self.entries.retain(|_, e| e.deadline > now_secs);
+        let dropped = &mut self.dropped;
+        self.entries.expire(now_secs, |_, _, _| *dropped += 1);
 
         let Some(frag) = fragment(core) else {
             return Reasm::Skipped;
@@ -100,30 +102,37 @@ impl Reassembler {
             label: core.label.clone(),
             msg_num: frag.msg_num,
         };
-        if final_block && !self.entries.contains_key(&key) && (frag.seq == 0 || !frag.downlink) {
+        if final_block
+            && self.entries.peek(&key, now_secs).is_none()
+            && (frag.seq == 0 || !frag.downlink)
+        {
             return Reasm::Skipped;
         }
 
-        let entry = self.entries.entry(key.clone()).or_insert_with(|| Entry {
-            frags: BTreeMap::new(),
-            deadline: now_secs + self.timeout_secs,
-        });
-        if entry.frags.contains_key(&frag.seq) {
+        let mut frags = self
+            .entries
+            .entry(key, now_secs, BTreeMap::new, |_, _, _| *dropped += 1);
+        if frags.contains_key(&frag.seq) {
             return Reasm::Duplicate;
         }
-        entry.frags.insert(frag.seq, core.text.clone());
+        frags.insert(frag.seq, core.text.clone());
 
         if !final_block {
             return Reasm::InProgress;
         }
-        let Some(entry) = self.entries.remove(&key) else {
-            return Reasm::Incomplete;
-        };
-        let seqs: Vec<i32> = entry.frags.keys().copied().collect();
+        let (_, frags) = frags.take();
+        let seqs: Vec<i32> = frags.keys().copied().collect();
         if !is_contiguous(&seqs, frag.downlink) {
             return Reasm::Incomplete;
         }
-        Reasm::Complete(entry.frags.into_values().collect())
+        Reasm::Complete(frags.into_values().collect())
+    }
+
+    /// Messages whose last block never came since the last call, timed out or pushed out of a
+    /// full table.
+    #[must_use]
+    pub fn take_dropped(&mut self) -> u32 {
+        std::mem::take(&mut self.dropped)
     }
 }
 
@@ -198,6 +207,32 @@ mod tests {
         let b = core("N12345", "H1", '3', Some("M01B"), "SECOND", false);
         assert_eq!(r.push(&a, 0.0), Reasm::InProgress);
         assert_eq!(r.push(&b, 200.0), Reasm::Incomplete);
+        assert_eq!(r.take_dropped(), 1, "the timed out message is reported");
+    }
+
+    #[test]
+    fn a_message_times_out_from_its_first_block() {
+        let mut r = Reassembler::new(120.0);
+        let block = |id: char, msg_num: &str, more: bool| {
+            core("N12345", "H1", id, Some(msg_num), "PART", more)
+        };
+        assert_eq!(r.push(&block('2', "M01A", true), 0.0), Reasm::InProgress);
+        assert_eq!(r.push(&block('3', "M01B", true), 100.0), Reasm::InProgress);
+        assert_eq!(r.push(&block('4', "M01C", false), 121.0), Reasm::Incomplete);
+        assert_eq!(r.take_dropped(), 1);
+    }
+
+    #[test]
+    fn a_full_table_reports_the_message_it_pushes_out() {
+        let mut r = Reassembler::new(120.0);
+        for n in 0..=MAX_MESSAGES {
+            let tail = format!("N{n:05}");
+            let first = core(&tail, "H1", '2', Some("M01A"), "PART", true);
+            assert_eq!(r.push(&first, 0.0), Reasm::InProgress);
+        }
+        assert_eq!(r.take_dropped(), 1);
+        let last = core("N00064", "H1", '3', Some("M01B"), "END", false);
+        assert_eq!(r.push(&last, 1.0), Reasm::Complete("PARTEND".into()));
     }
 
     #[test]

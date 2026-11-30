@@ -29,4 +29,5 @@ symphonia-core.workspace = true
 symphonia-bundle-mp3.workspace = true
 
 [dev-dependencies]
+sdrmm-test-support.workspace = true
 blip25-vocoder = { workspace = true, features = ["encode"] }

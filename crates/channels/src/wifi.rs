@@ -9,6 +9,7 @@ pub(crate) use self::occupancy::{channel_filter, input_rate, occupied_band};
 
 pub(crate) fn wifi_occupancy_decoder() -> Native<WifiOccupancyParams> {
     Native::new::<WifiOccupancyChannel>(|p| occupied_band(*p))
+        .lossless("a measurement has no frames to lose")
         .filter(|_| Ok(channel_filter()))
         .input_rate(|p| input_rate(*p))
         .home(2_437_000_000.0)

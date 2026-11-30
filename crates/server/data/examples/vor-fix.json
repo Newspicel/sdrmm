@@ -40,7 +40,12 @@
         },
         {
           "id": "fix",
-          "kind": "bearing_fix",
+          "kind": "triangulation",
+          "data": {
+            "settings": {
+              "method": "lines"
+            }
+          },
           "position": {
             "x": 1040.0,
             "y": 200.0
@@ -58,7 +63,7 @@
           "id": "note",
           "kind": "note",
           "data": {
-            "text": "## VOR fix\n\nTwo **VOR** channels read their radials. Give each its station position and declination from a chart.\n\n**Bearing fix** crosses the newest radial from each station into your position, drawn on the **Map** with its error ellipse."
+            "text": "## VOR fix\n\nTwo **VOR** channels read their radials. Give each its station position and declination from a chart.\n\n**Triangulation**, its method set to Lines, crosses the newest radial from each station into your position, drawn on the **Map** with its error ellipse."
           },
           "position": {
             "x": 0.0,

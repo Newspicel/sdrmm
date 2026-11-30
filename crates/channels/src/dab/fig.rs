@@ -59,15 +59,6 @@ pub struct Ensemble {
 }
 
 impl Ensemble {
-    pub fn clear(&mut self) {
-        self.id = None;
-        self.label = None;
-        self.services.clear();
-        self.subchannels.clear();
-        self.packets.clear();
-        self.fec.clear();
-    }
-
     pub fn playable(&self) -> impl Iterator<Item = (&Service, &SubChannel)> {
         self.services.values().filter_map(|service| {
             let id = service.subchannel.or_else(|| {

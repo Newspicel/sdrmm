@@ -14,6 +14,38 @@ const ADR_ACK_REQ: u8 = 0x40;
 const ACK: u8 = 0x20;
 const PENDING_OR_CLASS_B: u8 = 0x10;
 const OPTS_LEN: u8 = 0x0f;
+/// Counter rollovers tried after the last verified one fails, so a device first heard late in
+/// life, or reset to zero, still verifies.
+const SEARCHED_ROLLOVERS: u16 = 255;
+
+/// The high 16 bits of each frame counter, learned from the last verified frame, since `LoRaWAN`
+/// sends only the low 16.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Rollovers {
+    up: Option<u16>,
+    down: Option<u16>,
+}
+
+impl Rollovers {
+    fn get(self, uplink: bool) -> Option<u16> {
+        if uplink { self.up } else { self.down }
+    }
+
+    fn set(&mut self, uplink: bool, high: u16) {
+        if uplink {
+            self.up = Some(high);
+        } else {
+            self.down = Some(high);
+        }
+    }
+
+    fn guesses(self, uplink: bool) -> impl Iterator<Item = u16> {
+        self.get(uplink)
+            .into_iter()
+            .flat_map(|high| [high, high.wrapping_add(1)])
+            .chain(0..=SEARCHED_ROLLOVERS)
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Link {
@@ -57,7 +89,7 @@ fn header(message: &[u8]) -> Option<Header<'_>> {
 pub(super) fn decode(
     payload: &[u8],
     message_type: LorawanMessageType,
-    keys: &Keys,
+    keys: &mut Keys,
 ) -> Option<LorawanFrame> {
     if payload.len() < MIN_DATA_LEN {
         return None;
@@ -67,26 +99,44 @@ pub(super) fn decode(
     let uplink = message_type.uplink();
     let mut frame = frame(*message.first()?, received_mic);
     describe_header(&mut frame, &header, uplink);
-    let link = Link {
-        uplink,
-        dev_addr: header.dev_addr,
-        f_cnt: u32::from(header.f_cnt),
-    };
     let mut sessions = keys
-        .sessions
-        .iter()
+        .sessions_mut()
         .filter(|session| session.dev_addr == header.dev_addr)
         .peekable();
     if sessions.peek().is_none() {
         return Some(frame);
     }
-    let verified =
-        sessions.find(|session| data_mic(&session.nwk_s_key, link, message) == received_mic);
+    let verified = sessions.find_map(|session| {
+        let found = verify(session, &header, uplink, message, received_mic)?;
+        Some((session, found))
+    });
     frame.mic_ok = Some(verified.is_some());
-    if let Some(session) = verified {
+    if let Some((session, (high, link))) = verified {
+        session.rollovers.set(uplink, high);
         decrypt(&mut frame, &header, session, link);
     }
     Some(frame)
+}
+
+fn verify(
+    session: &Session,
+    header: &Header<'_>,
+    uplink: bool,
+    message: &[u8],
+    received_mic: &[u8],
+) -> Option<(u16, Link)> {
+    session
+        .rollovers
+        .guesses(uplink)
+        .map(|high| {
+            let link = Link {
+                uplink,
+                dev_addr: header.dev_addr,
+                f_cnt: (u32::from(high) << 16) | u32::from(header.f_cnt),
+            };
+            (high, link)
+        })
+        .find(|(_, link)| data_mic(&session.nwk_s_key, *link, message) == received_mic)
 }
 
 fn describe_header(frame: &mut LorawanFrame, header: &Header<'_>, uplink: bool) {

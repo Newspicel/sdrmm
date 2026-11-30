@@ -3,7 +3,7 @@ use crate::builtin::fixtures::{Fixture, Positive, reads};
 use sdrmm_wire::ChannelParams;
 
 pub(crate) fn cw_skimmer_decoder() -> Positive {
-    reads(&["DL1AAA", "20 WPM"]).hearing(|| signal().heard())
+    reads(&["DL1AAA", "20 WPM"]).hearing(signal)
 }
 
 fn signal() -> Fixture {

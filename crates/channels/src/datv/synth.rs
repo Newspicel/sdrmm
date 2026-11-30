@@ -164,7 +164,9 @@ pub fn dvbs2_annex_e(format: u8, superframes: usize) -> Result<Vec<Complex<f32>>
                             .map(|_| baseband())
                             .collect::<Result<Vec<_>, _>>()?;
                         let mut payload = Vec::new();
-                        codec.encode_bundle(&basebands, &mut payload);
+                        codec
+                            .encode_bundle(&basebands, &mut payload)
+                            .need("coded bundle")?;
                         Ok((code, payload))
                     })
                     .collect::<Result<Vec<_>, SynthError>>()?;
@@ -176,7 +178,9 @@ pub fn dvbs2_annex_e(format: u8, superframes: usize) -> Result<Vec<Complex<f32>>
             let plframes = (0..per * superframes)
                 .map(|_| {
                     let mut frame = Vec::new();
-                    codec.encode(&baseband()?, false, &mut frame);
+                    codec
+                        .encode(&baseband()?, false, &mut frame)
+                        .need("coded frame")?;
                     Ok(Plframe::data(coding, 1, frame))
                 })
                 .collect::<Result<Vec<_>, SynthError>>()?;

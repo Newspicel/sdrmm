@@ -10,6 +10,7 @@ use tokio::sync::Notify;
 use wtransport::{Connection, SendStream, VarInt};
 
 use super::super::outbox::{Output, WRITE_TIMEOUT};
+use crate::supervise::{self, Owned};
 
 const LANE_IDLE: Duration = Duration::from_secs(5);
 const CONTROL_PRIORITY: i32 = 2;
@@ -108,22 +109,17 @@ fn key(frame: &[u8]) -> Option<(u8, u16)> {
 
 struct Lane {
     slot: Arc<Slot>,
-    task: tokio::task::JoinHandle<()>,
+    task: Owned<()>,
 }
 
 impl Lane {
     fn open(connection: &Connection, priority: i32) -> Self {
         let slot = Arc::new(Slot::default());
-        Self {
-            task: tokio::spawn(run(connection.clone(), slot.clone(), priority)),
-            slot,
-        }
-    }
-}
-
-impl Drop for Lane {
-    fn drop(&mut self) {
-        self.task.abort();
+        let task = supervise::spawn(
+            "WebTransport lane",
+            run(connection.clone(), slot.clone(), priority),
+        );
+        Self { slot, task }
     }
 }
 

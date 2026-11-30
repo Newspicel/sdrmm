@@ -223,19 +223,16 @@ impl Picture {
         self.adjust = adjust;
     }
 
-    /// The finished field, if it drew anything.
-    pub fn take(&mut self) -> Option<VideoPicture> {
+    /// Closes the field: true when it drew anything.
+    pub fn close_field(&mut self) -> bool {
         self.sharpness.settle();
-        if self.written == 0 {
-            return None;
-        }
+        let drew = self.written > 0;
         self.written = 0;
-        Some(VideoPicture {
-            width: self.g.width,
-            height: self.height(),
-            luma: self.luma.clone(),
-            rgb: self.rgb.clone(),
-        })
+        drew
+    }
+
+    pub fn show(&self, picture: &mut VideoPicture) {
+        picture.draw_from(self.g.width, self.height(), &self.luma, &self.rgb);
     }
 
     /// The oldest sample a held line still reads; the transform keeps its own copy.

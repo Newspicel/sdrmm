@@ -6,7 +6,8 @@ use std::{
 
 use num_complex::Complex;
 use sdrmm_device::{
-    DeviceError, GapScope, LaneMark, RxSink, SdrDevice, Uncertainty, Worker, check_stream_settings,
+    DeviceError, Faults, GapScope, LaneMark, RxSink, SdrDevice, Uncertainty, Worker,
+    check_stream_settings,
 };
 use sdrmm_recorder::{CollectionReader, ReadChunk, SigmfError};
 use sdrmm_wire::{
@@ -200,9 +201,11 @@ impl SdrDevice for CollectionPlayback {
             sample_rate: self.sample_rate,
             playback_speed: self.playback_speed,
         };
-        self.worker.start("sdrmm-collection-rx", move |running| {
-            play(&stem, sinks, pace, running);
-        })
+        let faults = Faults::of(&sinks);
+        self.worker
+            .start("sdrmm-collection-rx", faults, move |running| {
+                play(&stem, sinks, pace, running);
+            })
     }
 
     fn rx_stop(&mut self) {
@@ -217,6 +220,12 @@ struct Pace {
 }
 
 impl Pace {
+    /// What one sink takes at a time: a real-time piece, so an accelerated read never waits for
+    /// more room than a capture ring holds.
+    fn handoff(self) -> usize {
+        ((self.sample_rate * BLOCK_SECS).round() as usize).max(1)
+    }
+
     fn piece(self) -> usize {
         ((self.sample_rate * BLOCK_SECS * self.playback_speed).round() as usize).max(1)
     }
@@ -232,13 +241,14 @@ fn play(stem: &Path, mut sinks: Vec<RxSink>, pace: Pace, running: &AtomicBool) {
         Err(err) => return fail_all(&mut sinks, &err),
     };
     let piece = pace.piece();
+    let handoff = pace.handoff();
     let mut lanes: Vec<Vec<Complex<f32>>> = vec![Vec::with_capacity(piece); sinks.len()];
     let mut offsets: Option<Vec<i64>> = None;
     let mut next = Instant::now();
     while running.load(Ordering::Acquire) {
         match reader.read(&mut lanes, piece) {
             Ok(ReadChunk::Samples(n)) => {
-                if !hand_over(&mut sinks, &lanes, n, running) {
+                if !hand_over(&mut sinks, &lanes, n, handoff, running) {
                     return;
                 }
                 next = sleep_until(next + pace.duration(n));
@@ -262,19 +272,32 @@ fn hand_over(
     sinks: &mut [RxSink],
     lanes: &[Vec<Complex<f32>>],
     n: usize,
+    handoff: usize,
     running: &AtomicBool,
 ) -> bool {
+    let mut sent = 0;
+    while sent < n {
+        let end = sent + handoff.min(n - sent);
+        if !wait_for_room(sinks, end - sent, running) {
+            return false;
+        }
+        for (sink, lane) in sinks.iter_mut().zip(lanes) {
+            sink.push(&lane[sent..end]);
+        }
+        sent = end;
+    }
+    true
+}
+
+fn wait_for_room(sinks: &[RxSink], want: usize, running: &AtomicBool) -> bool {
     while sinks
         .iter()
-        .any(|sink| sink.room().is_some_and(|room| room.free() < n))
+        .any(|sink| sink.room().is_some_and(|room| room.free() < want))
     {
         if !running.load(Ordering::Acquire) {
             return false;
         }
         std::thread::sleep(ROOM_POLL);
-    }
-    for (sink, lane) in sinks.iter_mut().zip(lanes) {
-        sink.push(&lane[..n]);
     }
     true
 }

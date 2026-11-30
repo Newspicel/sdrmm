@@ -81,15 +81,15 @@ pub fn transmission(call: &Call, rate: f64) -> Vec<Complex<f32>> {
 
 #[must_use]
 pub fn simplex_transmission(call: &Call, rate: f64) -> Vec<Complex<f32>> {
-    let voice: [[bool; 216]; 6] = std::array::from_fn(|_| {
-        let mut payload = [false; 216];
-        payload[..108].copy_from_slice(&filler(108, u32::from(call.color_code) + 17));
-        payload[108..].copy_from_slice(&filler(108, u32::from(call.color_code) + 23));
-        payload
-    });
+    simplex_bursts(&call_bursts(call), rate)
+}
+
+/// A mobile's direct transmission, burst by burst.
+#[must_use]
+pub fn simplex_bursts(bursts: &[Vec<bool>], rate: f64) -> Vec<Complex<f32>> {
     let mut tx = Keyed::default();
-    for burst in call_bursts_with_voice(call, &voice) {
-        tx.burst(&ms_sourced(burst));
+    for burst in bursts {
+        tx.burst(&ms_sourced(burst.clone()));
     }
     tx.modulate(rate)
 }

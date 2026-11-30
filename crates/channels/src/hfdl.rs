@@ -73,9 +73,8 @@ use demod::{Burst, HfdlDemod};
 use pdu::{HfdlEvent, PduParser};
 use sdrmm_decoder::link::{self, DataLinkMessage, Fields, Quality};
 use sdrmm_decoder::{
-    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_input_rate,
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, Tally, check_input_rate,
 };
-use sdrmm_modem::constellation::{Constellation, tables};
 
 const RATE: f64 = 12_000.0;
 const HALF_BANDWIDTH: f64 = 3_000.0;
@@ -126,11 +125,14 @@ struct Receiver {
     parser: PduParser,
     bursts: Vec<Burst>,
     shown: Option<Burst>,
+    rate: f64,
+    /// Samples heard, the clock aircraft IDs age by.
+    samples: u64,
 }
 
 impl Receiver {
-    fn new(rate: f64) -> Self {
-        Self {
+    fn new(rate: f64) -> Result<Self, ChannelError> {
+        Ok(Self {
             mixer: Nco::new(-SUBCARRIER_OFFSET_HZ as f32, rate as f32),
             mixed: Vec::new(),
             selectivity: Decimator::new(
@@ -138,21 +140,27 @@ impl Receiver {
                 1,
             ),
             selected: Vec::new(),
-            demod: HfdlDemod::new(rate),
+            demod: HfdlDemod::new(rate)
+                .map_err(|error| ChannelError::InvalidSettings(error.to_string()))?,
             parser: PduParser::new(),
             bursts: Vec::new(),
             shown: None,
-        }
+            rate,
+            samples: 0,
+        })
     }
 
-    fn process(&mut self, iq: &[Complex<f32>], events: &mut Vec<HfdlEvent>) {
+    fn process(&mut self, iq: &[Complex<f32>], events: &mut Vec<HfdlEvent>, losses: &mut Tally) {
         self.mixed.resize(iq.len(), Complex::default());
         self.mixer.mix_into(iq, &mut self.mixed);
         self.selectivity.process(&self.mixed, &mut self.selected);
         self.demod.process(&self.selected, &mut self.bursts);
+        self.samples += iq.len() as u64;
+        let now = self.samples as f64 / self.rate;
         for burst in self.bursts.drain(..) {
             let first = events.len();
-            self.parser.parse(&burst.payload, burst.bps, events);
+            self.parser
+                .parse(&burst.payload, burst.bps, now, events, losses);
             for event in &mut events[first..] {
                 event.fec_corrected = Some(burst.fec_corrected);
                 event.freq_skew_hz = Some(burst.freq_skew_hz);
@@ -198,13 +206,6 @@ fn message(event: &HfdlEvent) -> DataLinkMessage {
 pub struct HfdlChannel {
     receiver: Receiver,
     events: Vec<HfdlEvent>,
-    psk: [Constellation; 3],
-}
-
-fn psk_tables() -> Result<[Constellation; 3], ChannelError> {
-    let table =
-        |m| tables::psk(m).map_err(|error| ChannelError::InvalidSettings(error.to_string()));
-    Ok([table(2)?, table(4)?, table(8)?])
 }
 
 impl HfdlChannel {
@@ -213,10 +214,7 @@ impl HfdlChannel {
         let Some(burst) = self.receiver.shown.take() else {
             return;
         };
-        let Some(table) = (burst.bits_per_symbol as usize)
-            .checked_sub(1)
-            .and_then(|index| self.psk.get(index))
-        else {
+        let Some(table) = self.receiver.demod.constellation(burst.bits_per_symbol) else {
             return;
         };
         out.symbols.linear(
@@ -248,20 +246,25 @@ impl NativeChannel for HfdlChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         params(&settings)?;
         Ok(Self {
-            receiver: Receiver::new(ctx.input_rate),
+            receiver: Receiver::new(ctx.input_rate)?,
             events: Vec::new(),
-            psk: psk_tables()?,
         })
     }
 }
 
 impl Channel for HfdlChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         params(&settings).map(|_| ())
     }
 
+    /// Another frequency is another ground station, whose aircraft IDs mean other aircraft.
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
-        self.receiver.process(iq, &mut self.events);
+        self.receiver
+            .process(iq, &mut self.events, out.losses_mut());
         if out.symbols.wanted() {
             self.tap_symbols(out);
         }

@@ -180,9 +180,14 @@ impl NativeChannel for NxdnChannel {
 }
 
 impl Channel for NxdnChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let p = params(&settings)?;
         self.decoder.keys = cipher_keys(&p.keys)?;
+        self.decoder.privacy.rekeyed(&self.decoder.keys);
         if p.bandwidth != self.bandwidth {
             let (baud, deviation, _) = shape(p.bandwidth);
             self.demod = c4fm_demod(&c4fm_params(self.input_rate, baud, deviation, RRC_ALPHA));
@@ -191,11 +196,6 @@ impl Channel for NxdnChannel {
             self.bandwidth = p.bandwidth;
         }
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.demod.reset();
-        self.decoder.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -207,10 +207,6 @@ impl Channel for NxdnChannel {
             self.decoder.push(symbol, out);
         }
         self.decoder.vocoder.drain(&mut Speaker(out));
-    }
-
-    fn rejected(&self) -> u32 {
-        self.decoder.rejected()
     }
 }
 
@@ -233,7 +229,6 @@ struct Decoder {
     last_quarter: Option<usize>,
     inverted: bool,
     in_run: bool,
-    rejected: u32,
 }
 
 /// A frame's voice: each vocoder frame's slot (0 to 3) and its soft bits on the vocoder's scale.
@@ -245,6 +240,8 @@ struct Held {
     quarter: Option<usize>,
     voice: Voice,
     confirmed: bool,
+    /// Checked parts of the frame that failed their check, booked if the frame is kept.
+    failed: u32,
 }
 
 impl Decoder {
@@ -268,12 +265,7 @@ impl Decoder {
             last_quarter: None,
             inverted: false,
             in_run: false,
-            rejected: 0,
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.rejected
     }
 
     fn reset(&mut self) {
@@ -300,13 +292,10 @@ impl Decoder {
             self.countdown -= 1;
             if self.countdown == 0 {
                 self.hunting = true;
-                self.held = self.frame().map(|(frame, quarter, voice)| Held {
-                    at: self.sync_at,
-                    frame,
-                    quarter,
-                    voice,
-                    confirmed: self.in_run,
-                });
+                self.held = self.frame();
+                if self.held.is_none() && self.in_run {
+                    out.reject(1);
+                }
             }
             return;
         }
@@ -326,12 +315,12 @@ impl Decoder {
         {
             return;
         }
-        match self
-            .held
-            .as_ref()
-            .map(|held| on_cadence(self.clock - held.at))
-        {
-            Some(cadence) => {
+        match self.held.as_ref().map(|held| self.clock - held.at) {
+            Some(delta) => {
+                let cadence = on_cadence(delta);
+                if cadence || self.held.as_ref().is_some_and(|held| held.confirmed) {
+                    out.reject(frames_missed(delta));
+                }
                 self.release(cadence, out);
                 self.in_run = cadence;
             }
@@ -349,9 +338,10 @@ impl Decoder {
             return;
         };
         if !trailing_sync_on_cadence && !held.confirmed {
-            self.rejected = self.rejected.saturating_add(1);
+            out.reject(1);
             return;
         }
+        out.reject(held.failed);
         self.emit(&held.frame, out);
         if held.voice.is_empty() {
             return;
@@ -399,7 +389,7 @@ impl Decoder {
         out.events.push(DecoderEvent::of(frame));
     }
 
-    fn frame(&mut self) -> Option<(DvFrame, Option<usize>, Voice)> {
+    fn frame(&mut self) -> Option<Held> {
         self.window.soft_bits(0, POST_FSW_SYMBOLS, &mut self.soft);
         let mut register = 0xE4u16;
         for symbol in 0..POST_FSW_SYMBOLS {
@@ -435,15 +425,19 @@ impl Decoder {
         let option = field_msb(&information, 4, 2);
         let sacch_start = LICH_SYMBOLS * 2;
         let mut quarter = None;
-        if let Some(sacch) = decode_sacch(
+        let mut failed = 0;
+        match decode_sacch(
             &self.soft[sacch_start..sacch_start + SACCH_BITS],
             &mut self.viterbi,
         ) {
-            frame.color_code = Some(u16::from(sacch.ran));
-            quarter = Some(sacch.quarter());
-            if let Some(layer3) = self.sacch.push(sacch) {
-                self.apply_layer3(&mut frame, &layer3);
+            Some(sacch) => {
+                frame.color_code = Some(u16::from(sacch.ran));
+                quarter = Some(sacch.quarter());
+                if let Some(layer3) = self.sacch.push(sacch) {
+                    self.apply_layer3(&mut frame, &layer3);
+                }
             }
+            None => failed += u32::from(functional != 1),
         }
         let facch_ranges: &[(usize, usize)] = match option {
             0 => &[
@@ -454,11 +448,12 @@ impl Decoder {
             2 => &[(FACCH_SECOND, FACCH_SECOND + FACCH_BITS)],
             _ => &[],
         };
-        for &(start, end) in facch_ranges {
-            if let Some(layer3) = decode_facch(&self.soft[start..end], &mut self.viterbi) {
-                self.apply_layer3(&mut frame, &layer3);
-                break;
-            }
+        let facch = facch_ranges
+            .iter()
+            .find_map(|&(start, end)| decode_facch(&self.soft[start..end], &mut self.viterbi));
+        match facch {
+            Some(layer3) => self.apply_layer3(&mut frame, &layer3),
+            None => failed += u32::from(!facch_ranges.is_empty()),
         }
         let mut voice = Vec::new();
         if rf_channel != 0 && matches!(functional, 0 | 2) {
@@ -478,7 +473,14 @@ impl Decoder {
             }
         }
         frame.cipher = self.privacy.label(&self.keys);
-        Some((frame, quarter, voice))
+        Some(Held {
+            at: self.sync_at,
+            frame,
+            quarter,
+            voice,
+            confirmed: self.in_run,
+            failed,
+        })
     }
 
     fn apply_layer3(&mut self, frame: &mut DvFrame, layer3: &[bool]) {
@@ -503,7 +505,10 @@ impl Decoder {
                 frame.message_indicator = Some(format!("{iv:016X}"));
                 frame.opcode = Some("voice call IV".to_owned());
             }
-            L3_TX_RELEASE => self.privacy.reset(),
+            L3_TX_RELEASE => {
+                self.privacy.reset();
+                self.alias = AliasAssembler::default();
+            }
             _ => {}
         }
         apply_call(frame, layer3);
@@ -662,6 +667,7 @@ impl AliasAssembler {
         if self.received != (1 << self.total) - 1 {
             return None;
         }
+        self.received = 0;
         let text: String = self.bytes[..self.total * 4 - ALIAS_CRC_BYTES]
             .iter()
             .take_while(|&&byte| byte != 0)
@@ -707,6 +713,12 @@ fn apply_call(frame: &mut DvFrame, layer3: &[bool]) {
         }
         .to_owned(),
     );
+}
+
+/// The frames a run passed over between two syncs `delta` symbols apart.
+fn frames_missed(delta: u64) -> u32 {
+    u32::try_from(((delta + FRAME_SYMBOLS / 2) / FRAME_SYMBOLS).saturating_sub(1))
+        .unwrap_or(u32::MAX)
 }
 
 fn on_cadence(delta: u64) -> bool {
@@ -766,7 +778,8 @@ pub(crate) fn nxdn_decoder() -> Native<NxdnParams> {
 
 pub(crate) fn nxdn_form() -> Vec<SettingField> {
     with_vocoder(vec![
-        SettingField::new("bandwidth", "Width", Control::choice::<NxdnBandwidth>()).title("Width"),
+        SettingField::new("bandwidth", "BW", Control::choice::<NxdnBandwidth>())
+            .title("Channel bandwidth"),
         keys_field(
             "Key per key ID: up to 4 hex digits scrambler, 16 DES, 64 AES",
             MAX_KEY_ID,
@@ -1203,7 +1216,7 @@ mod tests {
                 };
                 decoder.window.push(spec_symbol(dibit));
             }
-            let (frame, _, _) = decoder.frame().expect("conformant LICH");
+            let frame = decoder.frame().expect("conformant LICH").frame;
             assert_eq!(frame.opcode.as_deref(), Some(expected), "{scrambled:#06X}");
         }
     }
@@ -1321,5 +1334,24 @@ mod tests {
     fn noise_decodes_to_nothing() {
         let noise = sdrmm_decoder_test_support::complex_noise(57, 0.5, 400_000);
         assert!(decode(&mut channel(NxdnBandwidth::Narrow), &noise).is_empty());
+    }
+
+    fn alias_segments(alias: [u8; 8]) -> [AliasSegment; 3] {
+        std::array::from_fn(|index| AliasSegment {
+            index,
+            total: 3,
+            bytes: std::array::from_fn(|i| alias.get(index * 4 + i).copied().unwrap_or(0)),
+        })
+    }
+
+    #[test]
+    fn a_new_talkers_alias_never_mixes_with_the_last() {
+        let mut assembler = AliasAssembler::default();
+        let first = alias_segments(*b"ALICE123");
+        let second = alias_segments(*b"BOBBY456");
+        let alice: Vec<_> = first.iter().map(|s| assembler.push(s)).collect();
+        assert_eq!(alice, [None, None, Some("ALICE123".to_owned())]);
+        let bobby: Vec<_> = second.iter().map(|s| assembler.push(s)).collect();
+        assert_eq!(bobby, [None, None, Some("BOBBY456".to_owned())]);
     }
 }

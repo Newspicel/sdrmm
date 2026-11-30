@@ -25,7 +25,12 @@ use sdrmm_wire::{
 };
 use talkgroups::HeardTalkgroups;
 
-use crate::Engine;
+use sdrmm_device::Stop;
+
+use crate::{
+    Engine,
+    supervise::{Received, Service, receive},
+};
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -181,6 +186,9 @@ impl FollowerChannel {
 /// The control channel a system listens to, and when it last heard the site on it.
 struct ControlChannel {
     device_set: u32,
+    stream: u32,
+    /// The decoder the system asked for when the receiver opened.
+    decoder: String,
     channel: u32,
     freq_hz: u64,
     configured_hz: u64,
@@ -202,13 +210,39 @@ struct Grant {
     call: Option<TrunkGrant>,
 }
 
-pub(crate) fn spawn(
+/// The trunk follower as an engine service: it reconciles on every input and at least every
+/// [`RECONCILE_INTERVAL`].
+pub(crate) struct FollowerService {
+    follower: Follower,
+    rx: mpsc::Receiver<TrunkInput>,
+    next_reconcile: Instant,
+}
+
+impl Service for FollowerService {
+    type Wake = Option<TrunkInput>;
+
+    fn wait(&mut self, stop: &Stop) -> Option<Option<TrunkInput>> {
+        match receive(stop, &self.rx, Some(self.next_reconcile)) {
+            Received::Item(input) => Some(Some(input)),
+            Received::Idle => Some(None),
+            Received::Closed => None,
+        }
+    }
+
+    fn tick(&mut self, _: &Arc<Engine>, input: Option<TrunkInput>) {
+        if self.follower.take(input) || Instant::now() >= self.next_reconcile {
+            self.follower.reconcile();
+            self.next_reconcile = Instant::now() + RECONCILE_INTERVAL;
+        }
+    }
+}
+
+pub(crate) fn follower(
     engine: &Arc<Engine>,
-    tx: mpsc::SyncSender<TrunkInput>,
     rx: mpsc::Receiver<TrunkInput>,
     status: Arc<Mutex<Vec<TrunkSystemStatus>>>,
     dropped: Arc<AtomicU64>,
-) {
+) -> FollowerService {
     let follower = Follower {
         engine: Arc::downgrade(engine),
         status,
@@ -227,13 +261,12 @@ pub(crate) fn spawn(
         controls: HashMap::new(),
         unreachable: HashSet::new(),
         watching: Vec::new(),
-        tx,
+        tx: engine.trunk_tx.clone(),
     };
-    let spawned = std::thread::Builder::new()
-        .name("sdrmm-trunk".to_string())
-        .spawn(move || follower.run(&rx));
-    if let Err(e) = spawned {
-        tracing::error!("failed to spawn the trunk follower: {e}");
+    FollowerService {
+        follower,
+        rx,
+        next_reconcile: Instant::now(),
     }
 }
 
@@ -263,26 +296,18 @@ struct Follower {
 }
 
 impl Follower {
-    fn run(mut self, rx: &mpsc::Receiver<TrunkInput>) {
-        let mut next_reconcile = Instant::now();
-        loop {
-            let wait = next_reconcile.saturating_duration_since(Instant::now());
-            let woke = match rx.recv_timeout(wait) {
-                Ok(TrunkInput::Record(record)) => self.observe(&record),
-                Ok(TrunkInput::Carriers { device_set, heard }) => {
-                    self.note_carriers(device_set, &heard)
-                }
-                Ok(TrunkInput::Configure(systems)) => {
-                    self.systems = systems;
-                    true
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => true,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            };
-            if woke {
-                self.reconcile();
-                next_reconcile = Instant::now() + RECONCILE_INTERVAL;
+    /// Takes one input, or none when the reconcile came due, and says whether to reconcile now.
+    fn take(&mut self, input: Option<TrunkInput>) -> bool {
+        match input {
+            Some(TrunkInput::Record(record)) => self.observe(&record),
+            Some(TrunkInput::Carriers { device_set, heard }) => {
+                self.note_carriers(device_set, &heard)
             }
+            Some(TrunkInput::Configure(systems)) => {
+                self.systems = systems;
+                true
+            }
+            None => true,
         }
     }
 
@@ -313,7 +338,10 @@ impl Follower {
                     continue;
                 }
             };
-            let Some(center_hz) = set.settings.center_hz else {
+            let tuned = set
+                .settings
+                .for_stream(info.stream, &set.capabilities.per_stream);
+            let Some(center_hz) = tuned.center_hz else {
                 continue;
             };
             let absolute = info.settings.frequency_hz;
@@ -330,7 +358,7 @@ impl Follower {
                     device_set,
                     stream: info.stream,
                     center_hz,
-                    sample_rate: crate::sample_rate_of(&set.settings),
+                    sample_rate: crate::sample_rate_of(&tuned),
                     freq_hz: absolute.round() as u64,
                     calls,
                 },

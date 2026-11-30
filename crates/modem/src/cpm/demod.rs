@@ -178,8 +178,10 @@ impl CpmDemod<IqFront> {
             let (mut swing, alpha) = (self.swing_centre, self.swing_alpha);
             let demod_buf = std::mem::take(&mut self.demod_buf);
             self.gate_run(iq.iter().zip(&demod_buf).map(|(s, &f)| {
-                let wild = (f - swing).abs() > bound;
-                swing += alpha * (f.clamp(swing - bound, swing + bound) - swing);
+                let wild = !f.is_finite() || (f - swing).abs() > bound;
+                if f.is_finite() {
+                    swing += alpha * (f.clamp(swing - bound, swing + bound) - swing);
+                }
                 (s.norm_sqr(), Some(wild))
             }));
             self.swing_centre = swing;

@@ -23,7 +23,7 @@ fn messages(iq: &[Complex<f32>]) -> (Vec<FleetSyncMessage>, u32) {
         .iter()
         .filter_map(DecoderEvent::read::<FleetSyncMessage>)
         .collect();
-    (messages, channel.rejected())
+    (messages, out.losses().rejected())
 }
 
 fn msb(word: u64, bits: u32) -> impl Iterator<Item = bool> {

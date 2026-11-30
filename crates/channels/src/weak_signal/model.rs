@@ -13,7 +13,6 @@ use sdrmm_wire::present::count;
 use sdrmm_wire::present::fields;
 use sdrmm_wire::present::number;
 use sdrmm_wire::present::text;
-use sdrmm_wire::present::trimmed;
 
 fn default_wsjt_low_hz() -> f32 {
     200.0
@@ -108,6 +107,10 @@ pub struct WsprSpot {
 }
 
 const RR73: &str = "RR73";
+const ROGER: &str = "R";
+const THANKS: &str = "TU;";
+const DXPEDITION: &str = "RR73;";
+const UNKNOWN_HASH: &str = "...";
 
 impl EventPayload for WsjtMessage {
     fn present(&self, _kind: &EventKind) -> Presentation {
@@ -127,7 +130,7 @@ impl EventPayload for WsjtMessage {
 
 impl EventPayload for WsprSpot {
     fn present(&self, _kind: &EventKind) -> Presentation {
-        let callsign = trimmed(Some(&self.callsign));
+        let callsign = station(self.callsign.trim()).map(str::to_owned);
         Presentation {
             entity: callsign.clone(),
             spot: self
@@ -182,27 +185,43 @@ fn slot_time(slot: Option<&str>) -> Option<&str> {
 }
 
 fn wsjt_sender(text: &str) -> Option<&str> {
-    let mut words = text.split_whitespace();
-    if words.next()? != "CQ" {
-        return words.next();
-    }
-    words.find(|word| {
-        word.bytes().any(|b| b.is_ascii_digit()) && word.bytes().any(|b| b.is_ascii_alphabetic())
-    })
+    let mut words = text.split_whitespace().skip_while(|word| *word == THANKS);
+    let sender = if words.next()? == "CQ" {
+        words.find(|word| {
+            word.bytes().any(|b| b.is_ascii_digit())
+                && word.bytes().any(|b| b.is_ascii_alphabetic())
+        })
+    } else {
+        match words.next()? {
+            DXPEDITION => words.nth(1),
+            second => Some(second),
+        }
+    };
+    sender.and_then(station)
+}
+
+/// A callsign with the angle brackets of a hashed call removed; `None` for a hash
+/// the receiver never heard in full.
+fn station(word: &str) -> Option<&str> {
+    let call = word
+        .strip_prefix('<')
+        .and_then(|inner| inner.strip_suffix('>'))
+        .unwrap_or(word);
+    (!call.is_empty() && call != UNKNOWN_HASH).then_some(call)
 }
 
 fn message_spot(text: &str, snr_db: f32) -> Option<Spot> {
     let upper = text.to_ascii_uppercase();
-    let words: Vec<&str> = upper.split_whitespace().collect();
-    let (grid, before) = match words.as_slice() {
-        [.., before, grid] => (*grid, Some(*before)),
-        [grid] => (*grid, None),
-        [] => return None,
-    };
+    let mut words = upper.split_whitespace().rev();
+    let grid = words.next()?;
     if grid == RR73 || !is_square(grid) {
         return None;
     }
-    let callsign = before.map_or_default(|word| word.trim_start_matches('<').trim_end_matches('>'));
+    let before = match words.next() {
+        Some(ROGER) => words.next(),
+        before => before,
+    };
+    let callsign = before.and_then(station).unwrap_or_default();
     spot(grid, callsign.to_owned(), snr_db)
 }
 
@@ -336,6 +355,55 @@ mod model_tests {
         assert_eq!(sender("CQ POTA W1AW FN31").as_deref(), Some("W1AW"));
         assert_eq!(sender("W1AW DL1ABC -12").as_deref(), Some("DL1ABC"));
         assert_eq!(sender("CQ"), None);
+        assert_eq!(sender("K1ABC W9XYZ R EN37").as_deref(), Some("W9XYZ"));
+        assert_eq!(sender("TU; K1ABC W9XYZ R 579 MA").as_deref(), Some("W9XYZ"));
+        assert_eq!(
+            sender("K1ABC RR73; W9XYZ <KH1X> -12").as_deref(),
+            Some("KH1X")
+        );
+        assert_eq!(
+            sender("K1ABC <PJ4/W9XYZ> RR73").as_deref(),
+            Some("PJ4/W9XYZ")
+        );
+        assert_eq!(sender("K1ABC <...> RR73"), None);
+    }
+
+    #[test]
+    fn a_roger_grid_spots_the_sender() {
+        let spot = |text: &str| message(text).present(&EventKind::named("ft8")).spot;
+        let roger = spot("K1ABC W9XYZ R EN37").expect("grid spot");
+        assert_eq!(
+            (roger.callsign.as_str(), roger.grid.as_str()),
+            ("W9XYZ", "EN37")
+        );
+        let hashed = spot("K1ABC <W9XYZ> EN37").expect("grid spot");
+        assert_eq!(hashed.callsign, "W9XYZ");
+        assert_eq!(spot("K1ABC <...> EN37").expect("grid spot").callsign, "");
+    }
+
+    #[test]
+    fn a_hashed_wspr_call_is_the_same_station() {
+        let view = |callsign: &str| {
+            WsprSpot {
+                text: format!("{callsign} EN37WX 20"),
+                callsign: callsign.to_owned(),
+                grid: Some("EN37".to_owned()),
+                power_dbm: 20,
+                snr_db: -20.0,
+                audio_hz: 1_500.0,
+                time_offset_s: 0.0,
+                drift_hz: 0.0,
+                slot: None,
+            }
+            .present(&EventKind::named("wspr"))
+        };
+        let hashed = view("<K1ABC>");
+        assert_eq!(hashed.entity.as_deref(), Some("K1ABC"));
+        assert_eq!(hashed.callsign.as_deref(), Some("K1ABC"));
+        assert_eq!(hashed.spot.expect("grid spot").callsign, "K1ABC");
+        assert!(hashed.summary.starts_with("<K1ABC>"));
+        let unknown = view("<...>");
+        assert_eq!((unknown.entity, unknown.callsign), (None, None));
     }
 
     #[test]

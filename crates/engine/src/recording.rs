@@ -10,10 +10,14 @@ use std::{
 };
 
 use num_complex::Complex;
-use sdrmm_recorder::{SigmfError, SigmfWriter, meta_path};
-use sdrmm_wire::PositionFix;
+use sdrmm_recorder::{SigmfError, SigmfWriter, meta_path, take_files};
+use sdrmm_wire::{PositionFix, RecordingStatus};
 
-use crate::{EngineError, runtime::DSP_BLOCK};
+use crate::{
+    EngineError,
+    armed::{Armed, Writer},
+    runtime::DSP_BLOCK,
+};
 
 const REC_QUEUE_SECONDS: f64 = 0.5;
 const REC_QUEUE_MIN_BLOCKS: usize = 64;
@@ -121,6 +125,13 @@ pub(crate) struct RecorderTap {
 }
 
 impl RecorderTap {
+    /// Where live position fixes enter this take, in order with its samples.
+    pub(crate) fn position(&self) -> RecordingPosition {
+        RecordingPosition {
+            tx: self.tx.clone(),
+        }
+    }
+
     pub(crate) fn feeds(&self, shared: &Arc<RecordingShared>) -> bool {
         Arc::ptr_eq(&self.shared, shared)
     }
@@ -195,23 +206,174 @@ pub(crate) fn create_tap(
     sample_rate: f64,
 ) -> (
     RecorderTap,
-    RecordingPosition,
     mpsc::Receiver<RecMessage>,
     Arc<RecordingShared>,
 ) {
     let (tx, rx) = mpsc::sync_channel(queue_depth(sample_rate));
     let shared = Arc::new(RecordingShared::default());
-    let position = RecordingPosition { tx: tx.clone() };
     (
         RecorderTap {
             tx,
             shared: shared.clone(),
             run: 0,
         },
-        position,
         rx,
         shared,
     )
+}
+
+/// A recording a runtime feeds, IQ or audio alike: its file, its live counters and the thread
+/// writing it.
+pub(crate) struct Take<S> {
+    pub(crate) path: PathBuf,
+    pub(crate) file: String,
+    pub(crate) started_at: String,
+    pub(crate) shared: Arc<S>,
+    writer: Writer,
+}
+
+impl<S> Take<S> {
+    /// Waits for the writer to close the file: call it once every tap is gone. False if the
+    /// writer panicked.
+    pub(crate) fn finish(&mut self) -> bool {
+        self.writer.finish()
+    }
+
+    pub(crate) fn is_finished(&self) -> bool {
+        self.writer.is_finished()
+    }
+}
+
+impl Take<RecordingShared> {
+    pub(crate) fn status(
+        &self,
+        stream: u32,
+        node: Option<String>,
+        overruns: u64,
+    ) -> RecordingStatus {
+        RecordingStatus {
+            file: self.file.clone(),
+            stream,
+            node,
+            started_at: self.started_at.clone(),
+            samples: self.shared.samples(),
+            bytes: self.shared.bytes(),
+            overruns,
+            error: self.shared.error(),
+        }
+    }
+}
+
+/// A take whose tap its feeder refused. It rolls back when dropped.
+pub(crate) type Unsent<S> = Box<ArmedTake<(), S>>;
+
+/// A take armed but not yet fed. Dropping it rolls it back, files and all; see [`Armed`].
+#[must_use = "an armed take dropped unfed is rolled back"]
+pub(crate) struct ArmedTake<T, S> {
+    armed: Armed<T>,
+    take: Take<S>,
+}
+
+impl<T, S> ArmedTake<T, S> {
+    pub(crate) fn new(
+        armed: Armed<T>,
+        path: PathBuf,
+        file: String,
+        started_at: jiff::Timestamp,
+        shared: Arc<S>,
+    ) -> Self {
+        Self {
+            armed,
+            take: Take {
+                path,
+                file,
+                started_at: started_at.to_string(),
+                shared,
+                writer: Writer::default(),
+            },
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take(&self) -> &Take<S> {
+        &self.take
+    }
+
+    pub(crate) fn commit(self) -> (T, Take<S>) {
+        let (tap, writer) = self.armed.commit();
+        (
+            tap,
+            Take {
+                writer,
+                ..self.take
+            },
+        )
+    }
+
+    /// See [`Armed::feed`].
+    pub(crate) fn feed<R>(
+        self,
+        deliver: impl FnOnce(T) -> Option<R>,
+    ) -> Result<(R, Take<S>), Unsent<S>> {
+        match self.armed.feed(deliver) {
+            Ok((kept, writer)) => Ok((
+                kept,
+                Take {
+                    writer,
+                    ..self.take
+                },
+            )),
+            Err(armed) => Err(Box::new(ArmedTake {
+                armed,
+                take: self.take,
+            })),
+        }
+    }
+}
+
+/// What an IQ take records and where it lands.
+pub(crate) struct IqTake<'a> {
+    pub(crate) prefix: String,
+    pub(crate) stream: u32,
+    pub(crate) sample_rate: f64,
+    pub(crate) center_hz: f64,
+    pub(crate) hardware: &'a str,
+    /// The rate its blocks arrive at, which sizes the queue.
+    pub(crate) arrival_rate: f64,
+}
+
+/// The recordings directory, made if it is missing.
+pub(crate) fn ready_dir(dir: Option<&Path>) -> Result<&Path, EngineError> {
+    let dir =
+        dir.ok_or_else(|| EngineError::Recording("no recordings directory configured".to_owned()))?;
+    std::fs::create_dir_all(dir)
+        .map_err(|e| EngineError::RecordingIo(format!("create {}: {e}", dir.display())))?;
+    Ok(dir)
+}
+
+/// Creates an IQ take's files and starts its writer.
+pub(crate) fn arm(
+    dir: Option<&Path>,
+    take: &IqTake<'_>,
+) -> Result<ArmedTake<RecorderTap, RecordingShared>, EngineError> {
+    let dir = ready_dir(dir)?;
+    let started_at = jiff::Timestamp::now();
+    let (writer, file) = create_writer(
+        dir,
+        &take.prefix,
+        take.stream,
+        started_at,
+        take.sample_rate,
+        take.center_hz,
+        take.hardware,
+    )?;
+    let path = writer.stem().to_path_buf();
+    let (tap, messages, shared) = create_tap(take.arrival_rate);
+    let writing = shared.clone();
+    let armed = Armed::writing(tap, take_files(&path).into(), || {
+        spawn_writer(writer, messages, writing)
+    })?;
+    Ok(ArmedTake::new(armed, path, file, started_at, shared))
 }
 
 pub(crate) fn spawn_writer(
@@ -367,7 +529,8 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let stem = dir.path().join("rec");
         let writer = SigmfWriter::create(&stem, 48_000.0, 100_000_000.0, "hw").unwrap();
-        let (tap, position, messages, shared) = create_tap(48_000.0);
+        let (tap, messages, shared) = create_tap(48_000.0);
+        let position = tap.position();
         let handle = spawn_writer(writer, messages, shared.clone()).unwrap();
 
         let samples = block(16);
@@ -394,7 +557,8 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let stem = dir.path().join("lossy");
         let writer = SigmfWriter::create(&stem, 48_000.0, 100_000_000.0, "hw").unwrap();
-        let (tap, position, messages, shared) = create_tap(48_000.0);
+        let (tap, messages, shared) = create_tap(48_000.0);
+        let position = tap.position();
         let handle = spawn_writer(writer, messages, shared).unwrap();
         let resumed = SystemTime::UNIX_EPOCH + Duration::from_hours(500000);
 
@@ -423,7 +587,8 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let stem = dir.path().join("resumed");
         let writer = SigmfWriter::create(&stem, 1_000.0, 100_000_000.0, "hw").unwrap();
-        let (tap, position, messages, shared) = create_tap(1_000.0);
+        let (tap, messages, shared) = create_tap(1_000.0);
+        let position = tap.position();
         let handle = spawn_writer(writer, messages, shared.clone()).unwrap();
         let origin = SystemTime::UNIX_EPOCH + Duration::from_hours(500000);
 
@@ -452,7 +617,8 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let stem = dir.path().join("mobile");
         let writer = SigmfWriter::create(&stem, 48_000.0, 100_000_000.0, "hw").unwrap();
-        let (tap, position, messages, shared) = create_tap(48_000.0);
+        let (tap, messages, shared) = create_tap(48_000.0);
+        let position = tap.position();
         let handle = spawn_writer(writer, messages, shared).unwrap();
         position
             .update(Some(PositionFix {
@@ -484,7 +650,8 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let stem = dir.path().join("ordered-position");
         let writer = SigmfWriter::create(&stem, 48_000.0, 100_000_000.0, "hw").unwrap();
-        let (tap, position, messages, shared) = create_tap(48_000.0);
+        let (tap, messages, shared) = create_tap(48_000.0);
+        let position = tap.position();
         let handle = spawn_writer(writer, messages, shared).unwrap();
         assert!(tap.push(&block(16), 0, 100_000_000.0));
         position
@@ -520,7 +687,8 @@ mod tests {
 
     #[test]
     fn full_queue_surfaces_overflow_instead_of_dropping() {
-        let (tap, position, _messages, shared) = create_tap(48_000.0);
+        let (tap, _messages, shared) = create_tap(48_000.0);
+        let position = tap.position();
         let samples = block(4);
         for i in 0..REC_QUEUE_MIN_BLOCKS as u64 {
             assert!(tap.push(&samples, i * 4, 1_000_000.0));
@@ -533,8 +701,7 @@ mod tests {
     #[test]
     fn a_stalled_writer_absorbs_half_a_second_of_iq_before_it_overflows() {
         let rate = 2_400_000.0;
-        let (tap, position, _messages, shared) = create_tap(rate);
-        drop(position);
+        let (tap, _messages, shared) = create_tap(rate);
         let samples = block(DSP_BLOCK);
         let mut absorbed = 0u64;
         while tap.push(&samples, absorbed, 1_000_000.0) {
@@ -581,11 +748,52 @@ mod tests {
 
     #[test]
     fn dead_writer_surfaces_instead_of_dropping() {
-        let (tap, position, messages, shared) = create_tap(48_000.0);
-        drop(position);
+        let (tap, messages, shared) = create_tap(48_000.0);
         drop(messages);
         assert!(!tap.push(&block(4), 0, 1_000_000.0));
         assert_eq!(shared.error().as_deref(), Some("recording writer stopped"));
+    }
+
+    fn iq_take(hardware: &str) -> IqTake<'_> {
+        IqTake {
+            prefix: "rec_1".to_owned(),
+            stream: 0,
+            sample_rate: 48_000.0,
+            center_hz: 1_000_000.0,
+            hardware,
+            arrival_rate: 48_000.0,
+        }
+    }
+
+    #[test]
+    fn an_armed_take_dropped_unfed_ends_its_writer_and_leaves_no_file() {
+        let dir = TempDir::new().unwrap();
+        let armed = arm(Some(dir.path()), &iq_take("hw")).unwrap();
+        let counters = Arc::downgrade(&armed.take().shared);
+        assert!(std::fs::read_dir(dir.path()).unwrap().count() > 0);
+        drop(armed);
+        assert!(counters.upgrade().is_none(), "the writer still runs");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_committed_take_keeps_what_it_wrote() {
+        let dir = TempDir::new().unwrap();
+        let (tap, mut take) = arm(Some(dir.path()), &iq_take("hw")).unwrap().commit();
+        assert!(tap.push(&block(16), 0, 1_000_000.0));
+        drop(tap);
+        take.finish();
+        assert!(take.is_finished());
+        assert_eq!(SigmfReader::open(&take.path).unwrap().total_samples(), 16);
+        assert_eq!(take.status(0, None, 0).samples, 16);
+    }
+
+    #[test]
+    fn arming_without_a_directory_is_refused() {
+        assert!(matches!(
+            arm(None, &iq_take("hw")),
+            Err(EngineError::Recording(_))
+        ));
     }
 
     #[test]

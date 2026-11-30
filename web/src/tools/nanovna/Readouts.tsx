@@ -121,13 +121,16 @@ export function MarkerTable({
           {markers.map((marker) => (
             <tr
               key={marker.id}
-              aria-selected={marker.id === active}
               onClick={() => onActivate(marker.id)}
               className={`cursor-pointer border-t border-line/60 ${
                 marker.id === active ? "bg-accent/10 text-ink" : "text-ink-dim hover:bg-panel-2"
               }`}
             >
-              <td className="py-1 pl-1 font-semibold">{marker.label}</td>
+              <td className="py-1 pl-1 font-semibold">
+                <RowPick pressed={marker.id === active} onPick={() => onActivate(marker.id)}>
+                  {marker.label}
+                </RowPick>
+              </td>
               <td className="py-1">{formatHz(marker.row.frequencyHz)}</td>
               <td className="py-1 text-right">{formatSwr(marker.row.vswr)}</td>
               <td className="py-1 text-right">{formatImpedance(marker.row.impedance)}</td>
@@ -184,7 +187,9 @@ export function BandTable({
                   onClick={() => onFocus(fit)}
                   className="cursor-pointer border-t border-line/60 text-ink-dim hover:bg-panel-2"
                 >
-                  <td className="py-1 text-ink">{fit.band.label}</td>
+                  <td className="py-1 text-ink">
+                    <RowPick onPick={() => onFocus(fit)}>{fit.band.label}</RowPick>
+                  </td>
                   <td className="py-1 text-right">{formatSwr(fit.bestVswr)}</td>
                   <td className="py-1 text-right">{formatHz(fit.bestHz)}</td>
                   <td className={`py-1 text-right ${quality.tone}`}>
@@ -200,6 +205,31 @@ export function BandTable({
         </table>
       )}
     </Panel>
+  );
+}
+
+/** A row's own button, so the keyboard reaches what a click on the row does. */
+export function RowPick({
+  pressed,
+  onPick,
+  children,
+}: {
+  pressed?: boolean;
+  onPick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <Button
+      type="button"
+      className="w-full text-left"
+      aria-pressed={pressed}
+      onClick={(event) => {
+        event.stopPropagation();
+        onPick();
+      }}
+    >
+      {children}
+    </Button>
   );
 }
 

@@ -23,6 +23,7 @@ use tokio::sync::{
 
 use crate::{
     AppState, calls::Calls, decoded::Decoded, resolved::Resolved, speech_models::SpeechModels,
+    supervise::Restart,
 };
 
 /// Clips waiting for the model; past this a clip goes on without its text and counts as dropped.
@@ -107,23 +108,26 @@ pub(crate) fn start(state: &AppState) {
         hub: state.transcribers.clone(),
         models: state.speech.clone(),
     };
-    let spawned = std::thread::Builder::new()
-        .name("sdrmm-transcriber".into())
-        .spawn(move || worker.run(&queue));
-    if let Err(error) = spawned {
+    let started = state
+        .supervisor
+        .thread("transcriber", Restart::OnPanic, move || worker.run(&queue));
+    if let Err(error) = started {
         tracing::error!(%error, "transcriber thread did not start");
         return;
     }
-    let feed = Feed {
-        engine: state.engine.clone(),
-        hub: state.transcribers.clone(),
-        calls: state.calls.clone(),
-        jobs,
-        nodes: HashMap::new(),
-    };
-    let records = state.decoded.subscribe();
-    let changes = state.resolved.subscribe();
-    let _detached = crate::spawn_task("sdrmm-transcriber-feed", move || feed.run(records, changes));
+    let fed = state.clone();
+    state
+        .supervisor
+        .keep("transcriber feed", Restart::OnPanic, move || {
+            let feed = Feed {
+                engine: fed.engine.clone(),
+                hub: fed.transcribers.clone(),
+                calls: fed.calls.clone(),
+                jobs: jobs.clone(),
+                nodes: HashMap::new(),
+            };
+            feed.run(fed.decoded.subscribe(), fed.resolved.subscribe())
+        });
 }
 
 struct Feed {
@@ -154,7 +158,10 @@ impl Feed {
                 }
                 record = records.recv() => match record {
                     Ok(Decoded::Record(routed)) => self.hear(&routed.record),
-                    Ok(Decoded::Lost(count)) | Err(RecvError::Lagged(count)) => self.lost(count),
+                    Ok(Decoded::Lost(_)) => {}
+                    Err(RecvError::Lagged(count)) => {
+                        tracing::warn!(count, "transcribers fell behind the decoded events");
+                    }
                     Err(RecvError::Closed) => break,
                 },
             }
@@ -190,13 +197,6 @@ impl Feed {
                         .publish_decoded(passed_on(&job.node, job.record));
                 }
             }
-        }
-    }
-
-    fn lost(&self, count: u64) {
-        for node in self.nodes.keys() {
-            self.hub
-                .update(&self.engine, node, |status| status.dropped += count);
         }
     }
 }

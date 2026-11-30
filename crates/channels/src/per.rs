@@ -109,7 +109,6 @@ impl Demod {
 
 struct Deframer {
     sync: SyncDetector,
-    inverted: SyncDetector,
     body: Vec<bool>,
     body_len: usize,
     polarity: Option<bool>,
@@ -118,10 +117,8 @@ struct Deframer {
 impl Deframer {
     fn new(payload_bytes: u16) -> Self {
         let body_len = frame::body_bits(payload_bytes);
-        let mask = (1u64 << frame::SYNC_BITS) - 1;
         Self {
             sync: SyncDetector::new(frame::SYNC, frame::SYNC_BITS, SYNC_TOLERANCE),
-            inverted: SyncDetector::new(!frame::SYNC & mask, frame::SYNC_BITS, SYNC_TOLERANCE),
             body: Vec::with_capacity(body_len),
             body_len,
             polarity: None,
@@ -130,10 +127,8 @@ impl Deframer {
 
     fn push(&mut self, bit: bool) -> Option<&[bool]> {
         let Some(inverted) = self.polarity else {
-            let normal = self.sync.push(bit);
-            let flipped = self.inverted.push(bit);
-            if normal || flipped {
-                self.polarity = Some(!normal);
+            if let Some(inverted) = self.sync.push_either(bit) {
+                self.polarity = Some(inverted);
                 self.body.clear();
             }
             return None;
@@ -144,7 +139,6 @@ impl Deframer {
         }
         self.polarity = None;
         self.sync.reset();
-        self.inverted.reset();
         Some(&self.body)
     }
 }
@@ -192,17 +186,17 @@ impl NativeChannel for PerChannel {
 }
 
 impl Channel for PerChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         if params != self.params {
             self.params = params;
             self.rebuild();
         }
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.rebuild();
     }
 
     fn needs_gated_input(&self) -> bool {
@@ -217,9 +211,11 @@ impl Channel for PerChannel {
             count,
             ..
         } = self;
-        demod.bits(iq, out.symbols.wanted(), |bit| {
+        let wanted = out.symbols.wanted();
+        let losses = out.losses_mut();
+        demod.bits(iq, wanted, |bit| {
             if let Some(body) = deframer.push(bit) {
-                count.frame(frame::check(body, expected));
+                count.frame(frame::check(body, expected), losses);
             }
         });
         out.symbols.levels(
@@ -236,10 +232,6 @@ impl Channel for PerChannel {
             self.reported = Some(frames);
             out.events.push(DecoderEvent::of(&self.count.report()));
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        u32::try_from(self.count.errored()).unwrap_or(u32::MAX)
     }
 }
 

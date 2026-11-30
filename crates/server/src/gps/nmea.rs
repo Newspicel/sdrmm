@@ -2,6 +2,8 @@ use std::time::{Duration, Instant};
 
 use sdrmm_wire::{Attitude, HeadingSource, PositionFix, normalize_heading};
 
+use super::SourceOutcome;
+
 const HEADING_MAX_AGE: Duration = Duration::from_secs(2);
 const KNOTS_TO_MPS: f64 = 0.514_444;
 const GNSS_TALKERS: [&str; 7] = ["GP", "GN", "GA", "GB", "GL", "GQ", "GI"];
@@ -18,6 +20,11 @@ pub(super) struct NmeaState {
     heading: Option<(f64, HeadingSource, Instant)>,
 }
 
+enum Lock {
+    Held,
+    Lost,
+}
+
 #[derive(Clone, Copy)]
 enum Heading {
     Set(f64),
@@ -25,34 +32,56 @@ enum Heading {
 }
 
 impl NmeaState {
-    pub(super) fn parse(&mut self, sentence: &str, now: Instant) -> Option<PositionFix> {
+    pub(super) fn parse(&mut self, sentence: &str, now: Instant) -> SourceOutcome {
+        match self.read(sentence, now) {
+            Some(Lock::Held) => self
+                .fix(now)
+                .map_or(SourceOutcome::Nothing, SourceOutcome::Fix),
+            Some(Lock::Lost) => {
+                self.lose_fix();
+                SourceOutcome::NoFix
+            }
+            None => SourceOutcome::Nothing,
+        }
+    }
+
+    fn read(&mut self, sentence: &str, now: Instant) -> Option<Lock> {
         let body = checked_nmea(sentence)?;
         let fields: Vec<&str> = body.split(',').collect();
         let address = fields.first()?;
         let talker = address.get(..2)?;
         match address.get(2..)? {
-            "GGA" => self.gga(&fields)?,
-            "RMC" => self.rmc(&fields)?,
-            "HDT" => self.take_heading(hdt(&fields)?, talker, now),
-            "THS" => self.take_heading(ths(&fields)?, talker, now),
-            _ => return None,
+            "GGA" => self.gga(&fields),
+            "RMC" => self.rmc(&fields),
+            "HDT" => Some(self.take_heading(hdt(&fields)?, talker, now)),
+            "THS" => Some(self.take_heading(ths(&fields)?, talker, now)),
+            _ => None,
         }
-        self.fix(now)
     }
 
-    fn gga(&mut self, fields: &[&str]) -> Option<()> {
+    fn lose_fix(&mut self) {
+        let heading = self.heading.take();
+        *self = Self {
+            heading,
+            ..Self::default()
+        };
+    }
+
+    fn gga(&mut self, fields: &[&str]) -> Option<Lock> {
         if fields.get(6)?.parse::<u8>().ok()? == 0 {
-            return None;
+            return Some(Lock::Lost);
         }
         self.latitude = nmea_coordinate(fields.get(2)?, fields.get(3)?, false);
         self.longitude = nmea_coordinate(fields.get(4)?, fields.get(5)?, true);
         self.altitude_m = fields.get(9).and_then(|value| value.parse().ok());
-        Some(())
+        Some(Lock::Held)
     }
 
-    fn rmc(&mut self, fields: &[&str]) -> Option<()> {
-        if *fields.get(2)? != "A" {
-            return None;
+    fn rmc(&mut self, fields: &[&str]) -> Option<Lock> {
+        match *fields.get(2)? {
+            "A" => {}
+            "V" => return Some(Lock::Lost),
+            _ => return None,
         }
         self.latitude = nmea_coordinate(fields.get(3)?, fields.get(4)?, false);
         self.longitude = nmea_coordinate(fields.get(5)?, fields.get(6)?, true);
@@ -61,14 +90,15 @@ impl NmeaState {
             .and_then(|value| value.parse::<f64>().ok())
             .map(|knots| knots * KNOTS_TO_MPS);
         self.track_deg = fields.get(8).and_then(|value| value.parse().ok());
-        Some(())
+        Some(Lock::Held)
     }
 
-    fn take_heading(&mut self, heading: Heading, talker: &str, now: Instant) {
+    fn take_heading(&mut self, heading: Heading, talker: &str, now: Instant) -> Lock {
         self.heading = match heading {
             Heading::Set(deg) => Some((normalize_heading(deg), heading_source(talker), now)),
             Heading::Cleared => None,
         };
+        Lock::Held
     }
 
     fn attitude(&self, now: Instant) -> Attitude {

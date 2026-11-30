@@ -15,6 +15,7 @@ import {
   formatIds,
   formatWords,
   fromTriState,
+  kindChoices,
   offeredBy,
   type PredicateKey,
   parseIds,
@@ -88,22 +89,23 @@ function Face({ node }: { node: PatchNodeOf<"event_filter"> }) {
               options={FILTER_MODES}
               onChange={(mode) => edit({ mode })}
             />
-            {offered.length > 1 &&
-              offered.map((kind) => (
-                <ToggleChip
-                  key={kind}
-                  label={kindLabel(kind, entries)}
-                  title={`Match ${kindLabel(kind, entries)} events`}
-                  on={kinds.includes(kind)}
-                  onChange={(on) =>
-                    edit({
-                      kinds: on
-                        ? [...kinds, kind].toSorted()
-                        : kinds.filter((held) => held !== kind),
-                    })
-                  }
-                />
-              ))}
+            {kindChoices(offered, kinds).map((kind) => (
+              <ToggleChip
+                key={kind}
+                label={kindLabel(kind, entries)}
+                title={
+                  offered.includes(kind)
+                    ? `Match ${kindLabel(kind, entries)} events`
+                    : `No wired source sends ${kindLabel(kind, entries)}`
+                }
+                on={kinds.includes(kind)}
+                onChange={(on) =>
+                  edit({
+                    kinds: on ? [...kinds, kind].toSorted() : kinds.filter((held) => held !== kind),
+                  })
+                }
+              />
+            ))}
             {sections.flatMap((section) =>
               section.predicates.map((predicate) => (
                 <Predicate

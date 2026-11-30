@@ -146,9 +146,7 @@ impl Privacy {
         let Some((cipher, key_id)) = self.call else {
             return;
         };
-        let found = keys
-            .iter()
-            .position(|(id, key)| *id == key_id && key.cipher() == cipher);
+        let found = find(keys, cipher, key_id);
         if cipher == CIPHER_SCRAMBLER {
             self.key = found;
             self.superframe = 0;
@@ -188,9 +186,24 @@ impl Privacy {
         true
     }
 
-    pub(super) fn label(&self, keys: &CipherKeys) -> Option<String> {
-        self.key.map(|index| keys[index].1.name().to_owned())
+    /// Finds the call's key again after the keys changed; a call whose key is gone mutes.
+    pub(super) fn rekeyed(&mut self, keys: &CipherKeys) {
+        if self.key.is_some() {
+            self.key = self
+                .call
+                .and_then(|(cipher, key_id)| find(keys, cipher, key_id));
+        }
     }
+
+    pub(super) fn label(&self, keys: &CipherKeys) -> Option<String> {
+        let (_, key) = keys.get(self.key?)?;
+        Some(key.name().to_owned())
+    }
+}
+
+fn find(keys: &CipherKeys, cipher: u8, key_id: u8) -> Option<usize> {
+    keys.iter()
+        .position(|(id, key)| *id == key_id && key.cipher() == cipher)
 }
 
 #[cfg(test)]
@@ -274,6 +287,22 @@ mod tests {
     }
 
     #[test]
+    fn shrinking_the_keys_mid_call_never_reads_past_them() {
+        let keys = vec![(1, key("ABCDEF0123456789")), (2, key("0001"))];
+        let mut privacy = Privacy::new();
+        privacy.call(CIPHER_SCRAMBLER, 2);
+        privacy.superframe(&keys);
+        assert!(privacy.decipher(0, &mut silent_frame()));
+        let fewer = vec![(2, key("0001"))];
+        privacy.rekeyed(&fewer);
+        assert_eq!(privacy.label(&fewer).as_deref(), Some("Scrambler"));
+        let none: CipherKeys = Vec::new();
+        privacy.rekeyed(&none);
+        assert_eq!(privacy.label(&none), None);
+        assert!(!privacy.decipher(0, &mut silent_frame()));
+    }
+
+    #[test]
     fn a_call_without_its_key_stays_muted() {
         let keys = vec![(2, key("0001"))];
         let mut privacy = Privacy::new();
@@ -329,7 +358,9 @@ mod tests {
             tone_matches(sample, &out.audio_pcm, AUDIO_RATE as usize)
         }
 
-        let all = samples("nxdn_");
+        let Some(all) = samples("nxdn_") else {
+            return;
+        };
         assert!(!all.is_empty(), "no nxdn samples");
         let mut failed = false;
         for sample in &all {

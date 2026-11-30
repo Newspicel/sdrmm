@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use num_complex::Complex;
 use sdrmm_decoder::broadcast::{
-    BroadcastService, BroadcastServiceKind, BroadcastStatus, publish_status,
+    BroadcastService, BroadcastServiceKind, BroadcastStatus, LossLedger, publish_status,
 };
 use sdrmm_decoder::pacer::Pacer;
 use sdrmm_decoder::{
@@ -18,7 +18,7 @@ use super::{
     frame::PROGRAMS,
     layout::{BLOCK, BLOCKS, DATA_CARRIERS, INPUT_RATE_HZ, MAX_PARTITIONS, SYMBOL},
     model::program_label,
-    playout::{PACKET_FRAMES, Playout},
+    playout::Playout,
     receiver::{Block, Receiver},
 };
 
@@ -53,22 +53,13 @@ pub struct HdRadioChannel {
     playout: Playout,
     media: Media,
     pacer: Pacer,
+    ledger: LossLedger,
     bitrate_kbps: [Option<u32>; PROGRAMS],
     qpsk: Constellation,
     points: Vec<Complex<f32>>,
 }
 
 impl HdRadioChannel {
-    fn reset(&mut self) {
-        self.receiver.reset();
-        self.blocks = 0;
-        self.was_locked = false;
-        self.playout.reset();
-        self.media.reset();
-        self.pacer.reset();
-        self.bitrate_kbps = [None; PROGRAMS];
-    }
-
     fn selected(&self) -> usize {
         self.params.service.map_or(0, usize::from)
     }
@@ -104,8 +95,7 @@ impl HdRadioChannel {
         let selected = self.selected();
         let lost = frame.lost[selected];
         if lost > 0 {
-            self.media
-                .audio_gap(PACKET_FRAMES * lost as usize, lost, "HDC packets lost");
+            self.playout.lose(lost, "HDC packets lost", &mut self.media);
         }
         let mut bytes = [0usize; PROGRAMS];
         for (program, packet) in frame.packets() {
@@ -142,8 +132,8 @@ impl HdRadioChannel {
             .collect()
     }
 
-    fn report(&self, out: &mut ChannelOutputs) {
-        publish_status(out, &self.status(), "service");
+    fn report(&mut self, out: &mut ChannelOutputs) {
+        publish_status(out, &self.status(), "service", &mut self.ledger);
     }
 
     fn status(&self) -> BroadcastStatus {
@@ -232,6 +222,7 @@ impl NativeChannel for HdRadioChannel {
             playout: Playout::default(),
             media: Media::new()?,
             pacer: Pacer::new(INPUT_RATE_HZ),
+            ledger: LossLedger::default(),
             bitrate_kbps: [None; PROGRAMS],
             qpsk: tables::psk_rotated(4, std::f64::consts::FRAC_PI_4)
                 .map_err(|error| ChannelError::InvalidSettings(error.to_string()))?,
@@ -241,22 +232,21 @@ impl NativeChannel for HdRadioChannel {
 }
 
 impl Channel for HdRadioChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let wanted: HdRadioParams = settings
             .params
             .parse()
             .map_err(ChannelError::InvalidSettings)?;
         if wanted != self.params {
-            self.playout.reset();
             self.media.reset();
             self.pacer.reset();
         }
         self.params = wanted;
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {

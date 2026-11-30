@@ -115,7 +115,7 @@ fn report(out: &ChannelOutputs, at_s: f64) -> usize {
     for event in &out.events {
         println!("{at_s:9.4} s  {event:?}");
     }
-    for image in &out.images {
+    for image in out.images() {
         println!(
             "{at_s:9.4} s  image {}x{}",
             image.picture.width, image.picture.height
@@ -135,7 +135,7 @@ fn save_images(out: &ChannelOutputs, dir: Option<&Path>, saved: &mut usize) -> R
     let Some(dir) = dir else {
         return Ok(());
     };
-    for image in &out.images {
+    for image in out.images() {
         *saved += 1;
         let path = dir.join(format!("{}-{saved}.png", image.source));
         let picture = &image.picture;

@@ -1,12 +1,13 @@
+mod aid;
 mod detector;
 
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 use num_complex::Complex;
-use sdrmm_dsp::{LoopFilter, fast_arg, math::special::wrap_rad};
+use sdrmm_dsp::{LoopFilter, math::special::wrap_rad};
 
+use aid::FrequencyAid;
 pub use detector::PhaseDetector;
-use detector::unit_power;
 
 use super::rotation::phasor;
 use crate::constellation::Constellation;
@@ -21,9 +22,7 @@ pub struct CarrierLoop {
     filter: LoopFilter,
     loop_bw: f64,
     phase: f64,
-    fll_gain: f64,
-    fll_freq: f64,
-    last_stripped: Option<Complex<f32>>,
+    aid: Option<FrequencyAid>,
 }
 
 impl CarrierLoop {
@@ -37,24 +36,32 @@ impl CarrierLoop {
             filter: LoopFilter::new(loop_bw, DAMPING, FREQ_LIMIT_CYCLES_PER_SYMBOL),
             loop_bw,
             phase: 0.0,
-            fll_gain: 0.0,
-            fll_freq: 0.0,
-            last_stripped: None,
+            aid: None,
         }
     }
 
+    /// Adds a frequency aid of `gain` that pulls the loop in from far off and lets go once it
+    /// holds lock.
+    ///
+    /// # Panics
+    /// When the detector does not strip the modulation or `gain` is not a finite non-negative.
     #[must_use]
     pub fn with_frequency_aid(mut self, gain: f64) -> Self {
-        assert!(
-            matches!(self.detector, PhaseDetector::MthPower { .. }),
-            "the frequency aid needs a modulation-stripping detector"
-        );
+        let PhaseDetector::MthPower { m } = self.detector else {
+            panic!("the frequency aid needs a modulation-stripping detector");
+        };
         assert!(
             gain >= 0.0 && gain.is_finite(),
             "FLL gain {gain} is not one"
         );
-        self.fll_gain = gain;
+        self.aid = (gain > 0.0).then(|| FrequencyAid::new(gain, m));
         self
+    }
+
+    /// Whether the frequency aid has let go of a loop that holds lock; `None` without an aid.
+    #[cfg(test)]
+    fn aid_released(&self) -> Option<bool> {
+        self.aid.as_ref().map(FrequencyAid::locked)
     }
 
     #[must_use]
@@ -80,10 +87,10 @@ impl CarrierLoop {
         table: &Constellation,
     ) {
         let error = detector.error(out, table);
-        let mut inc = self.filter.advance(error);
-        if self.fll_gain > 0.0 {
-            inc += self.advance_frequency_aid(out);
+        if let Some(aid) = &mut self.aid {
+            aid.steer(&mut self.filter, out, table);
         }
+        let inc = self.filter.advance(error);
         self.phase = wrap_rad(self.phase + inc);
     }
 
@@ -124,27 +131,9 @@ impl CarrierLoop {
     fn turn_around(&mut self, phase: f64) {
         self.phase = phase;
         self.filter.reset(-self.filter.freq_norm());
-        self.fll_freq = -self.fll_freq;
-        self.last_stripped = None;
-    }
-
-    fn advance_frequency_aid(&mut self, y: Complex<f32>) -> f64 {
-        let PhaseDetector::MthPower { m } = self.detector else {
-            return 0.0;
-        };
-        let stripped = unit_power(y, m);
-        if stripped.norm_sqr() <= 0.0 {
-            return self.fll_freq;
+        if let Some(aid) = &mut self.aid {
+            aid.forget();
         }
-        if let Some(previous) = self.last_stripped {
-            let rotation = f64::from(fast_arg(stripped * previous.conj())) / f64::from(m);
-            self.fll_freq = (self.fll_freq + self.fll_gain * rotation).clamp(
-                -TAU * FREQ_LIMIT_CYCLES_PER_SYMBOL,
-                TAU * FREQ_LIMIT_CYCLES_PER_SYMBOL,
-            );
-        }
-        self.last_stripped = Some(stripped);
-        self.fll_freq
     }
 
     #[must_use]
@@ -163,14 +152,15 @@ impl CarrierLoop {
 
     #[must_use]
     pub fn freq_cycles_per_symbol(&self) -> f64 {
-        self.filter.freq_norm() + self.fll_freq / TAU
+        self.filter.freq_norm()
     }
 
     pub fn reset(&mut self) {
         self.filter.reset(0.0);
         self.phase = 0.0;
-        self.fll_freq = 0.0;
-        self.last_stripped = None;
+        if let Some(aid) = &mut self.aid {
+            aid.reset();
+        }
     }
 }
 
@@ -178,8 +168,14 @@ impl CarrierLoop {
 mod tests {
     use sdrmm_modem_test_support::ber::perf::assert_no_alloc;
 
+    use std::f64::consts::FRAC_PI_2;
+
     use super::*;
-    use crate::{constellation::tables, linear::testutil::rotate, testutil::points};
+    use crate::{
+        constellation::tables,
+        linear::testutil::rotate,
+        testutil::{add_noise, points},
+    };
 
     fn residual_turns(y: Complex<f32>, table: &Constellation) -> f64 {
         f64::from((y * table.nearest(y).conj()).arg()).abs() / TAU
@@ -275,6 +271,35 @@ mod tests {
             "the plain loop acquired 0.1 cycles/symbol at a 0.002 loop bandwidth; \
              re-measure where the aid earns its keep"
         );
+    }
+
+    /// Times the quarter turn that best fits each block of `out` to `sent` changes.
+    fn quarter_slips(sent: &[Complex<f32>], out: &[Complex<f32>]) -> usize {
+        const BLOCK: usize = 512;
+        let turns: Vec<i64> = sent
+            .chunks(BLOCK)
+            .zip(out.chunks(BLOCK))
+            .map(|(sent, out)| {
+                let fit: Complex<f32> = sent.iter().zip(out).map(|(&s, &y)| y * s.conj()).sum();
+                (f64::from(fit.arg()) / FRAC_PI_2).round() as i64 & 3
+            })
+            .collect();
+        turns.windows(2).filter(|pair| pair[0] != pair[1]).count()
+    }
+
+    #[test]
+    fn a_locked_aided_loop_holds_its_quarter_turn() {
+        let table = tables::psk(4).unwrap();
+        let sent = points(&table, 200_000, 0x5a1d);
+        let mut wave = sent.clone();
+        rotate(&mut wave, 0.01, 0.3);
+        add_noise(&mut wave, 0x0e1, 0.1);
+        let mut loop_ =
+            CarrierLoop::new(PhaseDetector::MthPower { m: 4 }, 0.004).with_frequency_aid(0.01);
+        let out: Vec<Complex<f32>> = wave.iter().map(|&y| loop_.advance(y, &table)).collect();
+        assert_eq!(loop_.aid_released(), Some(true));
+        let settled = 20_000;
+        assert_eq!(quarter_slips(&sent[settled..], &out[settled..]), 0);
     }
 
     #[test]

@@ -218,7 +218,11 @@ impl NativeChannel for SidChannel {
 }
 
 impl Channel for SidChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         let moved = settings.frequency_hz != self.frequency_hz;
         let paced = params.report_s != self.params.report_s;
@@ -231,10 +235,6 @@ impl Channel for SidChannel {
             self.lanes.iter_mut().for_each(|lane| lane.tracker.reset());
         }
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.rebuild();
     }
 
     fn lo_artifact_at(&mut self, offset_hz: Option<f64>) {
@@ -270,6 +270,7 @@ impl Channel for SidChannel {
 
 pub(crate) fn sid_decoder() -> Native<SidParams> {
     let decoder = Native::new::<SidChannel>(|_| occupied_band())
+        .lossless("a measurement has no frames to lose")
         .filter(|_| Ok(channel_filter()))
         .home(30_000.0)
         .form(sid_form)

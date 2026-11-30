@@ -157,9 +157,9 @@ fn back(
     feeds: &mut Vec<Feed>,
 ) {
     for edge in net
-        .edges
+        .wires_into(node)
         .iter()
-        .filter(|edge| edge.to.node == node && edge.to.port == port)
+        .filter(|edge| edge.to.port == port)
     {
         let source = edge.from.node.as_str();
         if !passes(net, source, port_type) {
@@ -228,9 +228,9 @@ fn forward(
     reaches: &mut Vec<Reach>,
 ) {
     for edge in net
-        .edges
+        .wires_from(node)
         .iter()
-        .filter(|edge| edge.from.node == node && edge.from.port == port)
+        .filter(|edge| edge.from.port == port)
     {
         let target = edge.to.node.as_str();
         if !passes(net, target, port_type) {

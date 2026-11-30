@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { WORKSPACE_SNAPSHOT_VERSION } from "../src/lib/limits";
 import type { WorkspaceDetail, WorkspacesResponse } from "../src/lib/types";
 import { face, fitPatch, node, stage, unstage } from "./canvas";
 
@@ -22,7 +23,7 @@ function field(shell: Locator): Locator {
 
 test.beforeEach(async ({ page }) => {
   await stage(page, "Node names", {
-    version: 4,
+    version: WORKSPACE_SNAPSHOT_VERSION,
     graph: {
       nodes: [node("speaker", { kind: "speaker", data: {} }, { x: 0, y: 0, w: 280, h: 180 })],
       edges: [],

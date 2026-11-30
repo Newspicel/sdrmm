@@ -75,6 +75,11 @@ pub(crate) fn follow(from: &Endpoint, location: &str) -> Result<(Endpoint, Strin
                 "the server redirects to {location}, which SDRmm cannot follow"
             ))
         })?;
+    if from.secure() && !to.secure() {
+        return Err(DeviceError::Io(format!(
+            "the server redirects to {location}, which drops TLS"
+        )));
+    }
     Ok((to, path.to_string()))
 }
 
@@ -351,5 +356,20 @@ mod tests {
         assert!(follow(&from, "ftp://other.example:21/").is_err());
         assert!(moved(&upgrade("KEY")).is_none());
         assert!(moved(b"HTTP/1.1 404 Not Found\r\n\r\n").is_none());
+    }
+
+    #[test]
+    fn a_secure_endpoint_never_follows_a_redirect_to_plain_text() {
+        let from = Endpoint::parse_web("wss://kiwi.example", 443).expect("parses");
+        for plain in ["http://proxy.example/kiwi", "ws://proxy.example:8073/kiwi"] {
+            assert!(
+                follow(&from, plain).is_err_and(|e| e.to_string().contains("drops TLS")),
+                "{plain}"
+            );
+        }
+        let (to, path) = follow(&from, "wss://other.example/kiwi").expect("still secure");
+        assert!(to.secure());
+        assert_eq!(path, "/kiwi");
+        assert!(follow(&from, "/elsewhere").expect("relative").0.secure());
     }
 }

@@ -267,6 +267,7 @@ mod tests {
             global: crate::SigmfGlobal {
                 datatype: DATATYPE_CF32_LE.to_string(),
                 version: crate::SIGMF_VERSION.to_string(),
+                extensions: Vec::new(),
                 sample_rate: Some(20_000_000.0),
                 recorder: None,
                 hw: None,
@@ -276,6 +277,7 @@ mod tests {
                 rx_stream: None,
                 lane: None,
                 geolocation: None,
+                extra: serde_json::Map::new(),
             },
             captures: vec![crate::SigmfCapture {
                 sample_start: 0,
@@ -299,6 +301,7 @@ mod tests {
             global: crate::SigmfGlobal {
                 datatype: DATATYPE_CF32_LE.to_string(),
                 version: crate::SIGMF_VERSION.to_string(),
+                extensions: Vec::new(),
                 sample_rate: Some(20_000_000.0),
                 recorder: None,
                 hw: None,
@@ -308,6 +311,7 @@ mod tests {
                 rx_stream: None,
                 lane: None,
                 geolocation: None,
+                extra: serde_json::Map::new(),
             },
             captures: Vec::new(),
             annotations: Vec::new(),

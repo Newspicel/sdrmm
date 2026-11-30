@@ -11,6 +11,9 @@ use sdrmm_dsp::Ddc;
 use sdrmm_engine::monitor::{MonitorOutput, SpectrumMonitor};
 use sdrmm_wire::{SpectrumMonitorNode, TransmissionState};
 
+const USAGE: &str =
+    "usage: monitor_iq <cf32_le file> <sample rate> <center Hz> [<decoder type> <Hz>]";
+
 fn emit(output: Vec<MonitorOutput>) -> Result<(), Box<dyn Error>> {
     for out in output {
         println!(
@@ -29,23 +32,31 @@ fn emit(output: Vec<MonitorOutput>) -> Result<(), Box<dyn Error>> {
 fn main() -> Result<(), Box<dyn Error>> {
     sdrmm_channels::builtin::install();
     let args: Vec<_> = env::args().collect();
-    if !(4..=5).contains(&args.len()) {
-        return Err("usage: monitor_iq <cf32_le file> <sample rate> <center Hz> [DMR Hz]".into());
-    }
+    let decoding = match args.get(4..) {
+        Some([type_id, frequency]) => Some((type_id.as_str(), frequency.parse::<f64>()?)),
+        Some([]) => None,
+        _ => return Err(USAGE.into()),
+    };
     let rate = args[2].parse::<f64>()?;
     let center = args[3].parse::<f64>()?;
     let mut reader = BufReader::new(File::open(&args[1])?);
     let mut monitor = SpectrumMonitor::new(rate, center, SpectrumMonitorNode::default())?;
-    let settings = sdrmm_decoder::default_settings("dmr").ok_or("missing DMR decoder")?;
-    let mut decoder = create(
-        ChannelCtx {
-            input_rate: 48_000.0,
-        },
-        &settings,
-    )?;
-    let mut filter = channel_filter(&settings.params)?;
-    let frequency = args.get(4).map(|arg| arg.parse::<f64>()).transpose()?;
-    let mut ddc = Ddc::new(rate, 48_000.0, frequency.unwrap_or(center) - center)?;
+    let mut chain = match decoding {
+        Some((type_id, frequency)) => {
+            let settings =
+                sdrmm_decoder::default_settings(type_id).ok_or("unknown decoder type")?;
+            let decoder = create(
+                ChannelCtx {
+                    input_rate: 48_000.0,
+                },
+                &settings,
+            )?;
+            let filter = channel_filter(&settings.params)?;
+            let ddc = Ddc::new(rate, 48_000.0, frequency - center)?;
+            Some((ddc, filter, decoder))
+        }
+        None => None,
+    };
     let mut tuned = Vec::new();
     let mut filtered = Vec::new();
     let mut out = ChannelOutputs::default();
@@ -74,7 +85,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 f32::from_le_bytes(sample[4..].try_into()?),
             ));
         }
-        if frequency.is_some() {
+        if let Some((ddc, filter, decoder)) = chain.as_mut() {
             ddc.process(&samples, &mut tuned);
             filter.process(&tuned, &mut filtered);
             out.reset();

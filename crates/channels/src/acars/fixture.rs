@@ -10,7 +10,7 @@ pub(crate) fn acars_decoder() -> Positive {
         r#""block_id":"4""#,
         r#""text":"SDR FIXTURE""#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

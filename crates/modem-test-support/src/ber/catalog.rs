@@ -19,7 +19,7 @@ pub mod wifi;
 
 use crate::ber::{
     Curve,
-    sweep::{Link, penalty_db, worst_penalty_db, worst_penalty_db_vs_curve},
+    sweep::{Link, penalty_db, worst_penalty_db},
     theory,
 };
 
@@ -37,6 +37,19 @@ pub struct Tier {
     pub seed: u64,
     pub min_errors: u64,
     pub max_trial_bits: u64,
+}
+
+impl Tier {
+    /// The sweep a committed curve is measured with: [`FULL_ERRORS`] per point over `grid`.
+    #[must_use]
+    pub const fn full(grid: &'static [f64], seed: u64, max_trial_bits: u64) -> Self {
+        Self {
+            grid,
+            seed,
+            min_errors: FULL_ERRORS,
+            max_trial_bits,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -77,12 +90,7 @@ impl Measurement {
         Self {
             stem,
             link,
-            full: Tier {
-                grid,
-                seed,
-                min_errors: FULL_ERRORS,
-                max_trial_bits,
-            },
+            full: Tier::full(grid, seed, max_trial_bits),
             smoke_points: SMOKE_POINTS,
             reference: Reference::Committed,
         }
@@ -135,13 +143,6 @@ impl Measurement {
                 ))
             }
         }
-    }
-
-    #[must_use]
-    pub fn drift_db(&self, curve: &Curve, committed: &Curve) -> Option<f64> {
-        let lo = curve.points.first()?.ebn0_db;
-        let hi = curve.points.last()?.ebn0_db;
-        Some(worst_penalty_db_vs_curve(curve, committed, lo, hi))
     }
 }
 

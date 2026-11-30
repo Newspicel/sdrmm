@@ -10,7 +10,7 @@ pub(crate) fn navtex_decoder() -> Positive {
         r#""text":"SDR FIXTURE""#,
         r#""complete":true"#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

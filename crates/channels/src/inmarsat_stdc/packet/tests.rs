@@ -365,3 +365,86 @@ fn truncated_packets_never_panic() {
         }
     }
 }
+
+fn quiet_frames(parser: &mut PacketParser, count: usize) -> Vec<StdcPacket> {
+    (0..count).flat_map(|_| parse(parser, &[])).collect()
+}
+
+#[test]
+fn an_egc_message_missing_its_last_part_surfaces_incomplete() {
+    let mut parser = PacketParser::new();
+    let first = egc_packet(0xB0, 0x31, true, 0, (45, 1), 0, b"PART ONE ");
+    let second = egc_packet(0xB0, 0x31, true, 0, (45, 2), 0, b"PART TWO");
+    assert!(parse(&mut parser, &[first, second].concat()).is_empty());
+    let events = quiet_frames(&mut parser, 8);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].name, "egc-message");
+    assert_eq!(events[0].text.as_deref(), Some("PART ONE PART TWO"));
+    assert_eq!(events[0].details["incomplete"], true);
+    assert!(!events[0].checksum_ok);
+}
+
+#[test]
+fn an_lcn_message_missing_its_clear_surfaces_incomplete() {
+    let mut parser = PacketParser::new();
+    let first = build_packet(&[&[0xAA, 10, 0x65, 7, 0][..], b"HELLO"].concat());
+    parse(&mut parser, &first);
+    let events = quiet_frames(&mut parser, 8);
+    let message = find(&events, "message");
+    assert_eq!(message.text.as_deref(), Some("HELLO"));
+    assert_eq!(message.details["incomplete"], true);
+    assert!(!message.checksum_ok);
+}
+
+#[test]
+fn a_full_table_publishes_its_oldest_message_incomplete() {
+    let mut parser = PacketParser::new();
+    let starts: Vec<u8> = (0..=MAX_ASSEMBLIES as u16)
+        .flat_map(|msg_seq| egc_packet(0xB0, 0x31, true, 0, (msg_seq, 1), 0, b"PART"))
+        .collect();
+    let events = parse(&mut parser, &starts);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].details["msg_seq"], 0);
+    assert_eq!(events[0].details["incomplete"], true);
+}
+
+fn split_egc() -> (Vec<u8>, Vec<u8>) {
+    let inner = egc_packet(0xB0, 0x31, false, 1, (90, 1), 0, b"SPLIT ACROSS FRAMES");
+    let head = medium([&[0xBD, 0][..], &inner[..10]].concat());
+    let tail = medium([&[0xBE, 0][..], &inner[10..]].concat());
+    (head, tail)
+}
+
+#[test]
+fn a_split_packet_joins_across_adjacent_frames() {
+    let (head, tail) = split_egc();
+    let mut parser = PacketParser::new();
+    assert!(parse(&mut parser, &head).is_empty());
+    let events = parse(&mut parser, &tail);
+    assert_eq!(
+        find(&events, "egc-message").text.as_deref(),
+        Some("SPLIT ACROSS FRAMES")
+    );
+}
+
+#[test]
+fn a_split_packet_without_its_continuation_is_dropped_as_damaged() {
+    let (head, tail) = split_egc();
+    let mut parser = PacketParser::new();
+    let mut out = Vec::new();
+    assert_eq!(parser.parse_frame(&head, &mut out), 0);
+    assert_eq!(parser.parse_frame(&[], &mut out), 0);
+    assert_eq!(parser.parse_frame(&tail, &mut out), 1);
+    assert!(out.is_empty(), "{out:?}");
+}
+
+#[test]
+fn a_frame_too_damaged_to_parse_still_ages_a_split_packet() {
+    let (head, tail) = split_egc();
+    let mut parser = PacketParser::new();
+    let mut out = Vec::new();
+    assert_eq!(parser.parse_frame(&head, &mut out), 0);
+    parser.skip_frame(&mut out);
+    assert_eq!(parser.parse_frame(&tail, &mut out), 1);
+    assert!(out.is_empty(), "{out:?}");
+}

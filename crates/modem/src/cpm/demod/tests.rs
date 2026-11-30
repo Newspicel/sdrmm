@@ -109,6 +109,17 @@ fn a_dip_inside_a_burst_does_not_restart_the_gate() {
 }
 
 #[test]
+fn a_block_of_nan_neither_panics_nor_poisons_the_swing() {
+    let params = four_level(1_944.0);
+    let mut demod = CpmDemod::new(&params, &rx_rrc(), TIMING_BW_BURST);
+    let mut out = Vec::new();
+    demod.process(&noise(0x2a, 4_096), &mut out);
+    demod.process(&vec![Complex::new(f32::NAN, f32::NAN); 4_096], &mut out);
+    demod.process(&noise(0x2b, 4_096), &mut out);
+    assert!(demod.swing_centre.is_finite());
+}
+
+#[test]
 fn noise_alone_never_keys_the_gate() {
     let params = four_level(1_944.0);
     let mut demod = CpmDemod::new(&params, &rx_rrc(), TIMING_BW_BURST);

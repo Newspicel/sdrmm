@@ -32,6 +32,9 @@ const CHUNK_BYTES: usize = 8192;
 const INPUT_SLOTS: usize = 256;
 const OUTPUT_SLOTS: usize = 32;
 const OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+/// Audio buffers on their way back to the worker: more than can be out at once, in the output
+/// ring and held for their time, so a returned one always has room.
+const SPARE_SLOTS: usize = 2 * OUTPUT_SLOTS + 2;
 
 /// The codec a unit is in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,22 +51,38 @@ pub enum Codec {
     Fdk(FdkConfig),
 }
 
-/// The `AudioSpecificConfig` raw access units decode under, and the codec name their errors
-/// carry.
+/// The `AudioSpecificConfig` raw access units decode under, the codec name their errors
+/// carry and the output frames each unit fills.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FdkConfig {
-    pub config: Arc<[u8]>,
-    pub name: Option<&'static str>,
+    config: Arc<[u8]>,
+    name: Option<&'static str>,
+    unit_frames: usize,
 }
 
 impl Codec {
-    /// Raw access units under `config`, their errors led by `name`.
-    #[must_use]
-    pub fn fdk(config: &[u8], name: Option<&'static str>) -> Self {
-        Self::Fdk(FdkConfig {
+    /// Raw access units under `config`, their errors led by `name`. Refuses a config that
+    /// does not say how long a unit plays, so every lost unit keeps its time.
+    pub fn fdk(config: &[u8], name: Option<&'static str>) -> Result<Self, String> {
+        let unit_frames = sdrmm_codec::aac::unit_length(config)
+            .map(|length| frames_at_audio_rate(u64::from(length.samples), length.rate_hz.into()))
+            .filter(|&frames| frames > 0)
+            .ok_or_else(|| named(name, "Unsupported AAC configuration".to_owned()))?;
+        Ok(Self::Fdk(FdkConfig {
             config: config.into(),
             name,
-        })
+            unit_frames,
+        }))
+    }
+
+    /// Output frames at [`AUDIO_RATE`] one unit fills. Only raw access units have one; a
+    /// stream's units are bytes that hold no fixed time.
+    #[must_use]
+    pub const fn unit_frames(&self) -> Option<usize> {
+        match self {
+            Self::Fdk(fdk) => Some(fdk.unit_frames),
+            _ => None,
+        }
     }
 
     fn id(&self) -> Id {
@@ -101,12 +120,61 @@ impl Codec {
 
     fn error(&self, message: String) -> String {
         match self {
-            Self::Fdk(FdkConfig {
-                name: Some(name), ..
-            }) => format!("{name}: {message}"),
+            Self::Fdk(fdk) => named(fdk.name, message),
             _ => message,
         }
     }
+}
+
+fn named(name: Option<&str>, message: String) -> String {
+    match name {
+        Some(name) => format!("{name}: {message}"),
+        None => message,
+    }
+}
+
+/// The codec a decoder's raw units decode under, built from its config key when the key
+/// changes and kept while it holds, or why the config was refused.
+pub struct CodecCache<K> {
+    build: fn(K) -> Result<Codec, String>,
+    current: Option<(K, Result<Codec, String>)>,
+}
+
+impl<K: PartialEq + Copy> CodecCache<K> {
+    #[must_use]
+    pub const fn new(build: fn(K) -> Result<Codec, String>) -> Self {
+        Self {
+            build,
+            current: None,
+        }
+    }
+
+    /// The codec under `key`, or why its config was refused.
+    pub fn codec(&mut self, key: K) -> Result<&Codec, &str> {
+        let entry = match self.current.take() {
+            Some(entry) if entry.0 == key => entry,
+            _ => (key, (self.build)(key)),
+        };
+        let (_, codec) = self.current.insert(entry);
+        codec.as_ref().map_err(String::as_str)
+    }
+
+    /// Counts `units` under `key` lost for `reason`, keeping their time when the config
+    /// gives one.
+    pub fn lose(&mut self, media: &mut Media, key: K, units: u32, reason: &str) {
+        match self.codec(key) {
+            Ok(codec) => media.lose(codec, units, reason),
+            Err(_) => media.lose_unplaced(units, reason),
+        }
+    }
+}
+
+/// `samples` at `rate_hz` as output frames at [`AUDIO_RATE`], to the nearest.
+fn frames_at_audio_rate(samples: u64, rate_hz: u64) -> usize {
+    if rate_hz == 0 {
+        return 0;
+    }
+    ((samples * u64::from(AUDIO_RATE) + rate_hz / 2) / rate_hz) as usize
 }
 
 #[cfg(feature = "fuzzing")]
@@ -285,7 +353,38 @@ impl Open {
     }
 }
 
-fn run(mut input: Consumer<Input>, mut output: Producer<Output>, resident: &AtomicUsize) {
+/// `payload` with its PCM moved into a buffer the DSP thread gave back, so that thread only
+/// ever hands buffers on and never frees one the worker allocated.
+fn recycled(payload: Payload, spares: &mut Consumer<Vec<f32>>) -> Payload {
+    match payload {
+        Payload::Audio(pcm) => {
+            let Ok(mut spare) = spares.pop() else {
+                return Payload::Audio(pcm);
+            };
+            spare.clear();
+            spare.extend_from_slice(&pcm);
+            Payload::Audio(spare)
+        }
+        other => other,
+    }
+}
+
+const fn silence(epoch: u64, frames: usize) -> Output {
+    Output {
+        epoch,
+        pts: None,
+        payload: Payload::Silence(frames),
+    }
+}
+
+/// Decodes what comes in and hands back what played. A framed unit that fails to decode
+/// leaves silence of its length, so the audio keeps its place in time.
+fn run(
+    mut input: Consumer<Input>,
+    mut output: Producer<Output>,
+    mut spares: Consumer<Vec<f32>>,
+    resident: &AtomicUsize,
+) {
     let mut epoch = 0;
     let mut open = Open::default();
     let mut frames = Vec::new();
@@ -306,12 +405,7 @@ fn run(mut input: Consumer<Input>, mut output: Producer<Output>, resident: &Atom
             epoch = item.epoch;
         }
         let Some(codec) = &item.codec else {
-            let silence = Output {
-                epoch,
-                pts: None,
-                payload: Payload::Silence(item.frames),
-            };
-            if !publish(&mut output, resident, silence) {
+            if !publish(&mut output, resident, silence(epoch, item.frames)) {
                 return;
             }
             continue;
@@ -326,13 +420,18 @@ fn run(mut input: Consumer<Input>, mut output: Producer<Output>, resident: &Atom
                 Output {
                     epoch,
                     pts,
-                    payload,
+                    payload: recycled(payload, &mut spares),
                 },
             ) {
                 return;
             }
         }
         if let Err(message) = result {
+            if let Some(frames) = codec.unit_frames()
+                && !publish(&mut output, resident, silence(epoch, frames))
+            {
+                return;
+            }
             let failure = Output {
                 epoch,
                 pts: item.pts,
@@ -354,6 +453,7 @@ pub struct Media {
     input: Producer<Input>,
     resident: Arc<AtomicUsize>,
     output: Consumer<Output>,
+    spares: Producer<Vec<f32>>,
     epoch: u64,
     clock: Option<clock::Clock>,
     pending: VecDeque<Output>,
@@ -369,16 +469,18 @@ impl Media {
     pub fn new() -> Result<Self, ChannelError> {
         let (input, incoming) = RingBuffer::new(INPUT_SLOTS);
         let (outgoing, output) = RingBuffer::new(OUTPUT_SLOTS);
+        let (spares, returned) = RingBuffer::new(SPARE_SLOTS);
         let resident = Arc::new(AtomicUsize::new(0));
         let worker_resident = resident.clone();
         thread::Builder::new()
             .name("broadcast-media".to_owned())
-            .spawn(move || run(incoming, outgoing, &worker_resident))
+            .spawn(move || run(incoming, outgoing, returned, &worker_resident))
             .map_err(|error| ChannelError::InvalidSettings(format!("Media worker: {error}")))?;
         Ok(Self {
             input,
             resident,
             output,
+            spares,
             epoch: 0,
             clock: None,
             pending: VecDeque::with_capacity(OUTPUT_SLOTS),
@@ -408,8 +510,8 @@ impl Media {
         if self.clock.is_some() {
             self.enable_clock();
         }
-        for item in self.pending.drain(..) {
-            self.resident.fetch_sub(item.bytes(), Ordering::AcqRel);
+        while let Some(item) = self.pending.pop_front() {
+            self.discard(item);
         }
         self.audio_frames = 0;
         self.video_frames = 0;
@@ -425,11 +527,31 @@ impl Media {
         self.input.slots() == INPUT_SLOTS
     }
 
-    /// Counts `count` lost audio units for `reason` and fills their `frames` with silence.
-    pub fn audio_gap(&mut self, frames: usize, count: u32, reason: &str) {
+    /// Counts `units` of `codec` lost for `reason` and fills the time they held with
+    /// silence. A stream codec has no unit time and keeps its own clock, so only the count moves.
+    pub fn lose(&mut self, codec: &Codec, units: u32, reason: &str) {
+        self.count_lost(units, reason);
+        if let Some(frames) = codec.unit_frames() {
+            self.conceal(frames.saturating_mul(units as usize));
+        }
+    }
+
+    /// Counts `count` losses for `reason` over `time` of the broadcast's own framing, such
+    /// as a transmission frame, and fills it with silence.
+    pub fn lose_time(&mut self, time: Duration, count: u32, reason: &str) {
+        self.count_lost(count, reason);
+        let nanos = u64::try_from(time.as_nanos()).unwrap_or(u64::MAX);
+        self.conceal(frames_at_audio_rate(nanos, 1_000_000_000));
+    }
+
+    /// Counts `count` losses for `reason` that hold no known time, as audio with no codec.
+    pub fn lose_unplaced(&mut self, count: u32, reason: &str) {
+        self.count_lost(count, reason);
+    }
+
+    fn count_lost(&mut self, count: u32, reason: &str) {
         self.audio_errors = self.audio_errors.saturating_add(count);
         self.audio_error = Some(reason.to_owned());
-        self.conceal(frames);
     }
 
     fn conceal(&mut self, frames: usize) {
@@ -491,7 +613,7 @@ impl Media {
                 break;
             };
             if item.epoch != self.epoch {
-                self.resident.fetch_sub(item.bytes(), Ordering::AcqRel);
+                self.discard(item);
                 continue;
             }
             if let (Some(clock), Some(pts)) = (&mut self.clock, item.pts)
@@ -505,19 +627,33 @@ impl Media {
         }
     }
 
+    fn discard(&mut self, item: Output) {
+        self.resident.fetch_sub(item.bytes(), Ordering::AcqRel);
+        if let Payload::Audio(pcm) = item.payload {
+            self.recycle(pcm);
+        }
+    }
+
+    /// Hands `pcm` back to the worker to refill. The ring has room for every buffer in play, so
+    /// none is freed here.
+    fn recycle(&mut self, pcm: Vec<f32>) {
+        let _ = self.spares.push(pcm);
+    }
+
     fn deliver(&mut self, payload: Payload, out: &mut ChannelOutputs) {
         match payload {
             Payload::Audio(pcm) => {
                 out.audio_rate = AUDIO_RATE;
                 out.audio_pcm.extend_from_slice(&pcm);
                 self.audio_frames = self.audio_frames.saturating_add(1);
+                self.recycle(pcm);
             }
             Payload::Silence(frames) => {
                 out.audio_rate = AUDIO_RATE;
                 out.audio_pcm.resize(out.audio_pcm.len() + frames * 2, 0.0);
             }
             Payload::Video(picture) => {
-                out.video.push(picture);
+                out.frame(picture);
                 self.video_frames = self.video_frames.saturating_add(1);
             }
             Payload::Error { video, message } => self.failed(video, message),

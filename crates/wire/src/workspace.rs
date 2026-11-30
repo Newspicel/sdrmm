@@ -58,6 +58,7 @@ pub enum WorkspaceError {
     Patch(PatchError),
     Name,
     Region,
+    State(String),
 }
 
 impl std::fmt::Display for WorkspaceError {
@@ -84,6 +85,7 @@ impl std::fmt::Display for WorkspaceError {
                 f,
                 "band region id must be 1..={MAX_REGION_ID_LEN} characters"
             ),
+            Self::State(reason) => write!(f, "workspace state: {reason}"),
         }
     }
 }
@@ -467,6 +469,16 @@ impl WorkspaceExport {
     }
 
     pub fn validate(&self) -> Result<(), WorkspaceError> {
+        self.check_envelope()?;
+        self.snapshot.validate()
+    }
+
+    pub fn validate_against(&self, channels: &[ChannelDescriptor]) -> Result<(), WorkspaceError> {
+        self.check_envelope()?;
+        self.snapshot.validate_against(channels)
+    }
+
+    fn check_envelope(&self) -> Result<(), WorkspaceError> {
         if self.version != WORKSPACE_EXPORT_VERSION {
             return Err(WorkspaceError::ExportVersion(self.version));
         }
@@ -476,12 +488,7 @@ impl WorkspaceExport {
         if self.name.trim().is_empty() || self.name.chars().count() > MAX_NAME_LEN {
             return Err(WorkspaceError::Name);
         }
-        self.snapshot.validate()
-    }
-
-    pub fn validate_against(&self, channels: &[ChannelDescriptor]) -> Result<(), WorkspaceError> {
-        self.validate()?;
-        self.snapshot.validate_against(channels)
+        self.state.validate().map_err(WorkspaceError::State)
     }
 
     pub fn forget_absent_nodes(&mut self) {
@@ -1127,6 +1134,25 @@ mod tests {
                 "ghost".to_owned()
             )))
         );
+    }
+
+    #[test]
+    fn validate_refuses_an_export_whose_tuning_a_patch_would_refuse() {
+        let mut export = WorkspaceExport::new(
+            "Airband".to_owned(),
+            WorkspaceSnapshot::starter(),
+            saved_state(),
+        );
+        export.state.trunks.push(crate::WorkspaceTrunk {
+            node: "device".to_owned(),
+            color_code: None,
+            channels: vec![crate::patch::TrunkChannelEntry { lcn: 1, freq_hz: 0 }],
+        });
+        assert!(matches!(export.validate(), Err(WorkspaceError::State(_))));
+        assert!(matches!(
+            export.validate_against(&[]),
+            Err(WorkspaceError::State(_))
+        ));
     }
 
     #[test]

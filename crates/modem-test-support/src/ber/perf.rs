@@ -93,6 +93,16 @@ pub fn require_baseline_write(what: &str) {
     }
 }
 
+/// Writes a baseline file that does not exist yet, its directory first.
+pub fn write_baseline(path: &Path, save: impl FnOnce(&Path) -> std::io::Result<()>) {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .unwrap_or_else(|error| panic!("cannot create {}: {error}", dir.display()));
+    }
+    save(path).unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
+    println!("baseline created at {}", path.display());
+}
+
 #[must_use]
 pub fn committed_for_host(
     rows: &[PerfBaseline],
@@ -198,6 +208,40 @@ pub fn compare_perf_calibrated(
     } else {
         Err(regressions)
     }
+}
+
+/// Prints every change against `committed` and panics on a regression past
+/// [`REGRESSION_FRACTION`].
+pub fn assert_no_regression(what: &str, measured: &[PerfBaseline], committed: &[PerfBaseline]) {
+    match compare_perf(measured, committed, REGRESSION_FRACTION) {
+        Ok(changes) => {
+            for c in changes {
+                eprintln!(
+                    "{}: {:+.1}% vs baseline ({:.1} -> {:.1} MS/s)",
+                    c.bench,
+                    100.0 * c.change_fraction,
+                    c.committed_msamples_per_s,
+                    c.measured_msamples_per_s
+                );
+            }
+        }
+        Err(regressions) => panic!(
+            "{what}: throughput regressions past {:.0}%: {regressions:#?}",
+            100.0 * REGRESSION_FRACTION
+        ),
+    }
+}
+
+/// The perf gate: `measured` against this host's committed rows at `path`. A host with no rows
+/// fails with `record_command`, the way to record them.
+pub fn gate(measured: &[PerfBaseline], path: &Path, what: &str, record_command: &str) {
+    let rows =
+        load_baselines(path).unwrap_or_else(|error| panic!("{what}: {}: {error}", path.display()));
+    assert_no_regression(
+        what,
+        measured,
+        &committed_for_host(&rows, what, record_command),
+    );
 }
 
 struct XorShift32(u32);
@@ -318,6 +362,31 @@ mod tests {
         let changes = compare_perf(&measured, &committed, REGRESSION_FRACTION).unwrap();
         assert_eq!(changes.len(), 1);
         assert!((changes[0].change_fraction - 0.30).abs() < 1e-12);
+    }
+
+    fn committed_file(name: &str, rows: &[PerfBaseline]) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "sdrmm-modem-perf-{name}-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&path, serde_json::to_string(rows).unwrap()).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_gate_holds_a_wobble_against_the_committed_file() {
+        let path = committed_file("gate", &[baseline("cpm_demod_m4_48k", 100.0)]);
+        let measured = [baseline("cpm_demod_m4_48k", 70.0)];
+        gate(&measured, &path, "modem throughput", RECORD_COMMAND);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    #[should_panic(expected = "modem throughput: throughput regressions past 35%")]
+    fn the_gate_panics_on_a_doctored_regression() {
+        let committed = [baseline("cpm_demod_m4_48k", 100.0)];
+        let measured = [baseline("cpm_demod_m4_48k", 50.0)];
+        assert_no_regression("modem throughput", &measured, &committed);
     }
 
     #[test]
@@ -537,22 +606,6 @@ mod tests {
             eprintln!("skipping the comparison: throughput is only comparable in release");
             return;
         }
-        match compare_perf(&measured_baselines(), &committed, REGRESSION_FRACTION) {
-            Ok(changes) => {
-                for c in changes {
-                    eprintln!(
-                        "{}: {:+.1}% vs baseline ({:.1} -> {:.1} MS/s)",
-                        c.bench,
-                        100.0 * c.change_fraction,
-                        c.committed_msamples_per_s,
-                        c.measured_msamples_per_s
-                    );
-                }
-            }
-            Err(regressions) => panic!(
-                "throughput regressions past {:.0}%: {regressions:#?}",
-                100.0 * REGRESSION_FRACTION
-            ),
-        }
+        assert_no_regression("modem throughput", &measured_baselines(), &committed);
     }
 }

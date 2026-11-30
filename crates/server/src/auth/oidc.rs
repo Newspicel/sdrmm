@@ -432,11 +432,17 @@ impl Oidc {
     }
 }
 
-/// Keeps a return path on this server: a relative path, never another origin.
+/// Keeps a return path on this server: a relative path, never another origin. Browsers drop
+/// tabs and newlines from a Location, so `/\t/evil.example` would become `//evil.example`.
 fn safe_next(next: Option<&str>) -> String {
-    next.filter(|path| path.starts_with('/') && !path.starts_with("//") && !path.contains('\\'))
-        .unwrap_or("/")
-        .to_owned()
+    next.filter(|path| {
+        path.starts_with('/')
+            && !path.starts_with("//")
+            && !path.contains('\\')
+            && !path.chars().any(|c| c.is_control() || c.is_whitespace())
+    })
+    .unwrap_or("/")
+    .to_owned()
 }
 
 const fn asymmetric(alg: &CoreJwsSigningAlgorithm) -> bool {

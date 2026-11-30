@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -8,7 +9,8 @@ use std::{
 
 use num_complex::Complex;
 use sdrmm_device::{
-    Block, BlockPool, CaptureStream, Next, Sample, SampleConverter, StreamFailure, lock,
+    Block, BlockPool, CaptureStream, Loss, Next, Sample, SampleConverter, SequenceGap, Sequenced,
+    StreamFailure, lock,
     net::{Connection, Read, SocketStop},
 };
 
@@ -119,6 +121,14 @@ impl Phase {
     }
 }
 
+/// Messages the server skipped before the one numbered `number`.
+fn skipped(sequence: &mut SequenceGap<u32>, number: u32) -> u64 {
+    match sequence.place(number, 1) {
+        Sequenced::Skipped(messages) => messages,
+        _ => 0,
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct SpyStream {
     connection: Arc<Connection>,
@@ -126,6 +136,8 @@ pub(crate) struct SpyStream {
     coding: Coding,
     warned: AtomicBool,
     phase: Mutex<Phase>,
+    sequence: Cell<SequenceGap<u32>>,
+    skipped: Cell<u64>,
 }
 
 impl SpyStream {
@@ -136,7 +148,20 @@ impl SpyStream {
             coding,
             warned: AtomicBool::new(false),
             phase: Mutex::new(Phase::header()),
+            sequence: Cell::new(SequenceGap::ordered()),
+            skipped: Cell::new(0),
         }
+    }
+
+    fn count_skipped(&self, header: &MessageHeader) {
+        if !header.sequenced() {
+            return;
+        }
+        let mut sequence = self.sequence.get();
+        let messages = skipped(&mut sequence, header.sequence);
+        self.sequence.set(sequence);
+        self.skipped
+            .set(self.skipped.get().saturating_add(messages));
     }
 }
 
@@ -167,6 +192,7 @@ impl CaptureStream for SpyStream {
                         return Next::Ended;
                     }
                 };
+                self.count_skipped(&header);
                 *phase = if header.body_size == 0 {
                     Phase::header()
                 } else {
@@ -215,8 +241,8 @@ impl CaptureStream for SpyStream {
         }
     }
 
-    fn dropped(&self) -> u64 {
-        0
+    fn loss(&self, _block: &Block, _bytes_per_sample: u64) -> Loss {
+        Loss::transfers(self.skipped.take())
     }
 
     fn failure(&self) -> StreamFailure {
@@ -291,6 +317,30 @@ mod tests {
     fn a_body_that_ends_mid_sample_yields_only_whole_ones() {
         assert_eq!(converted(IqFormat::Uint8, 0, &[128, 200, 64]).len(), 1);
         assert_eq!(converted(IqFormat::Int16, 0, &[0, 1, 2]).len(), 0);
+    }
+
+    fn after(first: u32, number: u32) -> u64 {
+        let mut sequence = SequenceGap::ordered();
+        skipped(&mut sequence, first);
+        skipped(&mut sequence, number)
+    }
+
+    #[test]
+    fn a_gap_in_the_sequence_counts_the_messages_skipped() {
+        assert_eq!(
+            skipped(&mut SequenceGap::ordered(), 9),
+            0,
+            "nothing before the first message"
+        );
+        assert_eq!(after(4, 5), 0);
+        assert_eq!(after(4, 8), 3);
+        assert_eq!(after(u32::MAX, 1), 1, "the count wraps");
+    }
+
+    #[test]
+    fn a_sequence_that_restarts_or_repeats_is_not_a_loss() {
+        assert_eq!(after(500, 0), 0);
+        assert_eq!(after(7, 7), 0);
     }
 
     #[test]

@@ -4,31 +4,37 @@ import { ConfirmButton } from "../components/ConfirmButton";
 import { BTN } from "../components/controls";
 import { formatAge } from "../components/decoderViews";
 import { Readout, Readouts } from "../components/face/Readouts";
+import { BLANK } from "../lib/blank";
 import { copyText } from "../lib/copyText";
 import { useEventKinds } from "../lib/eventKinds";
 import { groupsOf, type SinkView, useSinkStore } from "../lib/sinks";
 import { toastError } from "../lib/toasts";
 import { readoutText, sourceRows } from "./readoutText";
 
-/** What the readout's sidebar shows: each source's pace, what was lost, and copy and clear. */
-export function ReadoutInspector({
-  node,
-  feed,
-  sourceName,
-  now,
-}: {
+interface ReadoutInspectorProps {
   node: string;
   feed: SinkView;
   sourceName: (source: string) => string;
   now: number;
-}) {
+}
+
+/** What the readout's sidebar shows: each source's pace, what was lost, and copy and clear. */
+export function ReadoutInspector(props: ReadoutInspectorProps) {
+  return (
+    <Inspect node={props.node}>
+      <ReadoutSidebar {...props} />
+    </Inspect>
+  );
+}
+
+/** Mounts only while the node is inspected, so an idle readout skips this work. */
+function ReadoutSidebar({ node, feed, sourceName, now }: ReadoutInspectorProps) {
   const entries = useEventKinds();
   const groups = groupsOf(feed);
   const rows = sourceRows(groups, entries, sourceName);
-  const text = readoutText(groups, entries, sourceName);
   const clear = useSinkStore((state) => state.clear);
   return (
-    <Inspect node={node}>
+    <>
       <InspectSection label="Sources">
         <Readouts padded={false} ruled={false}>
           {rows.length === 0 ? (
@@ -36,7 +42,7 @@ export function ReadoutInspector({
           ) : (
             rows.map((row) => (
               <Readout key={row.key} label={row.label} title="Events shown, time since the last">
-                {`${row.count} · ${row.lastMs === null ? "–" : formatAge(now - row.lastMs)}`}
+                {`${row.count} · ${row.lastMs === null ? BLANK : formatAge(now - row.lastMs)}`}
               </Readout>
             ))
           )}
@@ -54,9 +60,9 @@ export function ReadoutInspector({
           <Button
             type="button"
             className={BTN}
-            disabled={text === ""}
+            disabled={groups.length === 0}
             onClick={() => {
-              copyText(text).catch(toastError);
+              copyText(readoutText(groups, entries, sourceName)).catch(toastError);
             }}
           >
             Copy all
@@ -69,6 +75,6 @@ export function ReadoutInspector({
           />
         </div>
       </InspectSection>
-    </Inspect>
+    </>
   );
 }

@@ -34,7 +34,7 @@ pub struct Clusterer {
     gates: usize,
     rows: usize,
     marks: Vec<u32>,
-    stack: Vec<usize>,
+    stack: Vec<(usize, i64)>,
 }
 
 impl Clusterer {
@@ -96,26 +96,45 @@ impl Clusterer {
         let first = hits[self.marks[seed] as usize - 1];
         let mut growth = Growth::new(first);
         self.stack.clear();
-        self.take(seed, hits, &mut growth);
-        while let Some(cell) = self.stack.pop() {
+        self.take(seed, (seed / self.gates) as i64, hits, &mut growth);
+        while let Some((cell, unwrapped)) = self.stack.pop() {
             let (row, gate) = (cell / self.gates, cell % self.gates);
-            for next_row in row.saturating_sub(1)..=(row + 1).min(self.rows - 1) {
+            for step in -1..=1 {
+                let Some(next_row) = self.row_beside(row, step) else {
+                    continue;
+                };
                 for next_gate in gate.saturating_sub(1)..=(gate + 1).min(self.gates - 1) {
-                    self.take(next_row * self.gates + next_gate, hits, &mut growth);
+                    let next = next_row * self.gates + next_gate;
+                    self.take(next, unwrapped + step, hits, &mut growth);
                 }
             }
         }
         growth
     }
 
-    fn take(&mut self, cell: usize, hits: &[Hit], growth: &mut Growth) {
+    /// The row `step` away from `row`. Doppler rows wrap, as they do in the CFAR, once there
+    /// are enough of them for the two neighbours to differ.
+    fn row_beside(&self, row: usize, step: i64) -> Option<usize> {
+        let next = row as i64 + step;
+        if self.rows > 2 {
+            Some(next.rem_euclid(self.rows as i64) as usize)
+        } else {
+            usize::try_from(next)
+                .ok()
+                .filter(|&index| index < self.rows)
+        }
+    }
+
+    /// Takes the hit at `cell`, if one is left there, at `unwrapped`, its row counted on from the
+    /// seed across any Doppler wrap.
+    fn take(&mut self, cell: usize, unwrapped: i64, hits: &[Hit], growth: &mut Growth) {
         let mark = std::mem::take(&mut self.marks[cell]);
         if let Some(hit) = (mark as usize)
             .checked_sub(1)
             .and_then(|index| hits.get(index))
         {
-            growth.absorb(*hit);
-            self.stack.push(cell);
+            growth.absorb(*hit, unwrapped);
+            self.stack.push((cell, unwrapped));
         }
     }
 
@@ -135,11 +154,9 @@ impl Clusterer {
                 .flatten(),
         );
         let across_rows = parabolic(
-            row.checked_sub(1).and_then(|r| level(r, gate)),
+            self.row_beside(row, -1).and_then(|r| level(r, gate)),
             level(row, gate),
-            (row + 1 < self.rows)
-                .then(|| level(row + 1, gate))
-                .flatten(),
+            self.row_beside(row, 1).and_then(|r| level(r, gate)),
         );
         let (centroid_row, centroid_gate) = growth.centroid();
         let mut snapshots = [(0u32, 0u32); MAX_SNAPSHOTS];
@@ -148,7 +165,7 @@ impl Clusterer {
         for (slot, entry) in snapshots.iter_mut().zip(&ranked[..growth.held]) {
             *slot = (entry.1, entry.2);
         }
-        let rows_spanned = growth.max_row - growth.min_row + 1;
+        let rows_spanned = growth.rows_spanned().min(self.rows as u32);
         Cluster {
             gate: gate as f32 + across_gates,
             row: row as f32 + across_rows,
@@ -316,7 +333,30 @@ mod tests {
     }
 
     #[test]
-    fn edges_skip_interpolation() {
+    fn a_patch_across_the_doppler_wrap_is_one_cluster() {
+        let last = ROWS as u32 - 1;
+        let hits = [
+            hit(last, 12, 40.0),
+            hit(0, 12, 60.0),
+            hit(1, 12, 40.0),
+            hit(last, 13, 20.0),
+        ];
+        let (clusters, _) = run(&hits, &map_of(&hits), 8, 16);
+        assert_eq!(clusters.len(), 1);
+        let cluster = clusters[0];
+        assert_eq!(cluster.cells, 4);
+        assert_eq!(cluster.rows_spanned, 3);
+        assert_eq!(cluster.peak_row, 0);
+        assert!(cluster.row.abs() < 1e-5, "{}", cluster.row);
+        assert!(
+            (cluster.centroid_row + 0.125).abs() < 1e-5,
+            "{}",
+            cluster.centroid_row
+        );
+    }
+
+    #[test]
+    fn gate_edges_skip_interpolation() {
         let hits = [hit(0, 0, 100.0), hit(0, 1, 50.0)];
         let (clusters, _) = run(&hits, &map_of(&hits), 8, 8);
         assert_eq!(clusters[0].gate, 0.0);

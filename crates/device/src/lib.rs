@@ -168,7 +168,7 @@ impl Handler {
 
 pub struct RxSink {
     handler: Handler,
-    fatal_fn: Option<FatalFn>,
+    fatal: FatalHandle,
     room: Option<Arc<SinkRoom>>,
     index: u64,
     marks: rtrb::Consumer<LaneMark>,
@@ -180,7 +180,7 @@ impl RxSink {
         let (poster, marks) = MarkPoster::channel();
         Self {
             handler,
-            fatal_fn,
+            fatal: FatalHandle::of(fatal_fn),
             room: None,
             index: 0,
             marks,
@@ -295,21 +295,26 @@ impl RxSink {
     }
 
     pub fn fail(&mut self, err: DeviceError) {
-        if let Some(fatal_fn) = self.fatal_fn.take() {
-            fatal_fn(err);
-        }
+        self.fatal.fail(err);
     }
 
+    /// A second way to fail this sink, for a thread that must report a fault after the sink
+    /// itself is gone. Whichever fails first is heard; the rest are no-ops.
     #[must_use]
-    pub fn share_failure(&mut self) -> FatalHandle {
-        FatalHandle(Arc::new(Mutex::new(self.fatal_fn.take())))
+    pub fn fatal_handle(&self) -> FatalHandle {
+        self.fatal.clone()
     }
 }
 
+/// One fatal handler shared by every clone: the first failure reaches it, the rest are no-ops.
 #[derive(Clone)]
 pub struct FatalHandle(Arc<Mutex<Option<FatalFn>>>);
 
 impl FatalHandle {
+    pub(crate) fn of(fatal_fn: Option<FatalFn>) -> Self {
+        Self(Arc::new(Mutex::new(fatal_fn)))
+    }
+
     pub fn fail(&self, err: DeviceError) {
         let fatal_fn = lock(&self.0).take();
         if let Some(fatal_fn) = fatal_fn {
@@ -391,6 +396,11 @@ pub trait TxStream: Send {
     ) -> Result<usize, DeviceError>;
 
     fn stop(&mut self) -> Result<(), DeviceError>;
+
+    /// Times the radio reported it was fed too late since the stream opened.
+    fn underflows(&self) -> u64 {
+        0
+    }
 }
 
 pub trait SdrDevice: Send {
@@ -459,13 +469,16 @@ pub mod playback;
 pub mod pool;
 pub mod registry;
 pub mod restart;
+pub mod rtl2832;
 pub mod schedule;
 pub mod sweep;
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
 pub mod usb;
 pub mod worker;
 pub use capture::{
-    BlockGap, Capture, CaptureConfig, CaptureRadio, CaptureStream, Next, RxHold, StopHandle,
-    StreamFailure, drain_stream,
+    BlockGap, Capture, CaptureConfig, CaptureRadio, CaptureStream, Counter, Loss, Next, RxHold,
+    SequenceGap, Sequenced, Stamped, StopHandle, StreamFailure, TimestampGap, drain_stream,
 };
 pub use clock::{init_clock, now_ns};
 pub use convert::{ByteCoding, ByteConverter, SampleConverter};
@@ -480,7 +493,7 @@ pub use restart::{Recovery, RestartPolicy, SILENT_STREAM_TIMEOUT};
 pub use schedule::Latency;
 pub use sdrmm_wire::{DeviceBackend, Direction, Duplex};
 pub use sweep::{SweepBand, SweepPlan, SweepSink};
-pub use worker::Worker;
+pub use worker::{Claim, Faults, Stop, Supervised, Worker, catch_panic, panic_text};
 
 #[cfg(test)]
 mod tests {
@@ -490,6 +503,23 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn a_handle_and_the_sink_reach_the_handler_once() {
+        let failed = Arc::new(AtomicUsize::new(0));
+        let count = failed.clone();
+        let mut sink = RxSink::with_fatal_handler(
+            |_, _| {},
+            move |_| {
+                count.fetch_add(1, Ordering::AcqRel);
+            },
+        );
+        let handle = sink.fatal_handle();
+        sink.fail(DeviceError::Io("first".to_string()));
+        handle.fail(DeviceError::Io("second".to_string()));
+        sink.fail(DeviceError::Io("third".to_string()));
+        assert_eq!(failed.load(Ordering::Acquire), 1);
+    }
 
     #[test]
     fn room_keeps_debits_when_a_live_producer_beats_a_release_notification() {

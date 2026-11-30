@@ -290,6 +290,29 @@ mod tests {
     }
 
     #[test]
+    fn settling_releases_all_but_the_decision_depth_and_matches_the_batched_bits() {
+        let code = ConvCode::new(&DVB_S);
+        let bits = message(1_500, 41);
+        let mut coded = Vec::new();
+        code.encode(&bits, &mut coded);
+        let received = softs(&coded);
+        let mut batched = StreamViterbiK7::new(code.clone(), 40);
+        let mut expected = Vec::new();
+        batched.push(&received, &mut expected);
+        batched.flush(&mut expected);
+        let mut settled = StreamViterbiK7::new(code, 40);
+        let mut out = Vec::new();
+        for (index, block) in received.chunks(2 * 300).enumerate() {
+            settled.push(block, &mut out);
+            settled.settle(&mut out);
+            assert_eq!(out.len(), (index + 1) * 300 - 40);
+        }
+        settled.flush(&mut out);
+        assert_eq!(out, expected);
+        assert_eq!(out[..1_400], bits[..1_400]);
+    }
+
+    #[test]
     fn the_streaming_decoder_recovers_after_a_burst() {
         let code = ConvCode::new(&DVB_S);
         let bits = message(4_000, 31);

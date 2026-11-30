@@ -10,16 +10,36 @@ use std::f64::consts::TAU;
 pub mod frames;
 /// The known-key voice samples of github.com/tylerwatt12/known-key-mbe-samples: encrypted vocoder
 /// frames, their key and the audio they decode to. The ignored tests read a checkout named by
-/// `KNOWN_KEY_SAMPLES`.
+/// `KNOWN_KEY_SAMPLES` and skip without one.
 pub mod known_keys;
 pub mod scene;
+mod tallied;
 pub mod xng;
+
+pub use tallied::Tallied;
 
 use num_complex::Complex;
 use sdrmm_wire::{ChannelParams, ChannelSettings, DecoderEvent};
 
-use sdrmm_decoder::{AUDIO_RATE, Channel, ChannelOutputs};
+use sdrmm_decoder::{AUDIO_RATE, Channel, ChannelOutputs, NativeChannel, Retune};
 pub use sdrmm_modem_test_support::audio::{dominant_tone, tone_amplitude, tone_power};
+use sdrmm_modem_test_support::ber::{
+    impair::{Awgn, Cfo, ClockError, DopplerPaths, Impairment, Path},
+    rng::Rng,
+};
+
+/// Retunes `channel` as the host does: it hands out what the move cuts short into `out`, then
+/// a fresh channel from `reopen` takes over unless its decoder keeps its state over a retune.
+pub fn retune<C: NativeChannel>(
+    channel: &mut C,
+    out: &mut ChannelOutputs,
+    reopen: impl FnOnce() -> C,
+) {
+    channel.retuned(out);
+    if sdrmm_decoder::retune_of(&C::descriptor().type_id) == Retune::Fresh {
+        *channel = reopen();
+    }
+}
 
 pub fn settings(params: ChannelParams) -> ChannelSettings {
     ChannelSettings {
@@ -86,11 +106,24 @@ pub fn component(iq: &[Complex<f32>], freq_hz: f64, rate: f64) -> f64 {
     sum.norm() / iq.len() as f64
 }
 
-pub fn run_ragged(chan: &mut dyn Channel, iq: &[Complex<f32>]) -> Vec<f32> {
+/// Chunk lengths that land a block boundary everywhere a decoder keeps state.
+const RAGGED_CHUNKS: [usize; 7] = [997, 1, 4_096, 65, 2_048, 7, 1_024];
+
+/// The audio and events of `iq` fed in ragged chunks.
+pub fn run_chunked(chan: &mut dyn Channel, iq: &[Complex<f32>]) -> (Vec<f32>, Vec<DecoderEvent>) {
+    run_in_chunks(chan, iq, &RAGGED_CHUNKS)
+}
+
+pub fn run_in_chunks(
+    chan: &mut dyn Channel,
+    iq: &[Complex<f32>],
+    chunks: &[usize],
+) -> (Vec<f32>, Vec<DecoderEvent>) {
     let mut out = ChannelOutputs::default();
     let mut audio = Vec::new();
+    let mut events = Vec::new();
     let mut pos = 0;
-    for len in [997usize, 1, 4_096, 65, 2_048, 7, 1_024].iter().cycle() {
+    for len in chunks.iter().cycle() {
         if pos >= iq.len() {
             break;
         }
@@ -101,26 +134,18 @@ pub fn run_ragged(chan: &mut dyn Channel, iq: &[Complex<f32>]) -> Vec<f32> {
             assert_eq!(out.audio_rate, AUDIO_RATE);
         }
         audio.extend_from_slice(&out.audio_pcm);
-        pos = end;
-    }
-    audio
-}
-
-pub fn run_events(chan: &mut dyn Channel, iq: &[Complex<f32>]) -> Vec<DecoderEvent> {
-    let mut out = ChannelOutputs::default();
-    let mut events = Vec::new();
-    let mut pos = 0;
-    for len in [997usize, 1, 4_096, 65, 2_048, 7, 1_024].iter().cycle() {
-        if pos >= iq.len() {
-            break;
-        }
-        let end = (pos + len).min(iq.len());
-        out.reset();
-        chan.process(&iq[pos..end], &mut out);
         events.append(&mut out.events);
         pos = end;
     }
-    events
+    (audio, events)
+}
+
+pub fn run_ragged(chan: &mut dyn Channel, iq: &[Complex<f32>]) -> Vec<f32> {
+    run_chunked(chan, iq).0
+}
+
+pub fn run_events(chan: &mut dyn Channel, iq: &[Complex<f32>]) -> Vec<DecoderEvent> {
+    run_chunked(chan, iq).1
 }
 
 pub fn split_stereo(pcm: &[f32]) -> (Vec<f32>, Vec<f32>) {
@@ -133,86 +158,55 @@ pub fn split_stereo(pcm: &[f32]) -> (Vec<f32>, Vec<f32>) {
 
 pub use sdrmm_modem_test_support::noise::complex_noise;
 
+/// `iq` through `impairment`, from a fresh calibrated generator seeded with `seed`.
+fn impaired(iq: &[Complex<f32>], impairment: &impl Impairment, seed: u64) -> Vec<Complex<f32>> {
+    let mut out = iq.to_vec();
+    impairment.apply(&mut out, &mut Rng::new(seed));
+    out
+}
+
 pub fn frequency_shift(iq: &[Complex<f32>], hz: f64, rate: f64) -> Vec<Complex<f32>> {
-    iq.iter()
-        .enumerate()
-        .map(|(index, &value)| {
-            let phase = TAU * hz * index as f64 / rate;
-            value * Complex::new(phase.cos() as f32, phase.sin() as f32)
-        })
-        .collect()
+    impaired(iq, &Cfo::from_hz(hz, rate), 0)
 }
 
 pub fn sample_clock_offset(iq: &[Complex<f32>], ppm: f64) -> Vec<Complex<f32>> {
-    const HALF: isize = 16;
-    let step = 1.0 / (1.0 + ppm * 1e-6);
-    let count = ((iq.len() as f64 - HALF as f64) / step) as usize;
-    (0..count)
-        .map(|index| {
-            let position = index as f64 * step;
-            let center = position.floor() as isize;
-            (center - HALF + 1..=center + HALF)
-                .filter_map(|tap| {
-                    let sample = iq.get(usize::try_from(tap).ok()?)?;
-                    let x = position - tap as f64;
-                    let sinc = if x.abs() < 1e-12 {
-                        1.0
-                    } else {
-                        (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x)
-                    };
-                    let window = 0.42
-                        + 0.5 * (std::f64::consts::PI * x / HALF as f64).cos()
-                        + 0.08 * (TAU * x / HALF as f64).cos();
-                    Some(sample * (sinc * window) as f32)
-                })
-                .sum()
-        })
-        .collect()
+    impaired(iq, &ClockError::new(ppm), 0)
 }
 
+/// `iq` over `paths` of `(delay in samples, gain, Doppler in Hz)`, summed at unit power.
 pub fn multipath(iq: &[Complex<f32>], paths: &[(usize, f32, f64)], rate: f64) -> Vec<Complex<f32>> {
-    (0..iq.len())
-        .map(|index| {
-            paths
-                .iter()
-                .filter(|&&(delay, _, _)| delay <= index)
-                .map(|&(delay, gain, doppler_hz)| {
-                    let phase = TAU * doppler_hz * index as f64 / rate;
-                    iq[index - delay] * gain * Complex::new(phase.cos() as f32, phase.sin() as f32)
-                })
-                .sum()
-        })
-        .collect()
-}
-
-pub fn at_snr(signal: &[Complex<f32>], snr_db: f32, seed: u64) -> Vec<Complex<f32>> {
-    let power = signal
+    let paths = paths
         .iter()
-        .map(num_complex::Complex::norm_sqr)
-        .sum::<f32>()
-        / signal.len() as f32;
-    let sigma = (power / 10f32.powf(snr_db / 10.0) / 2.0).sqrt();
-    let mut noisy = signal.to_vec();
-    add_awgn(&mut noisy, sigma, seed);
-    noisy
+        .map(|&(delay, gain, doppler_hz)| Path::new(delay, f64::from(gain), doppler_hz / rate));
+    impaired(iq, &DopplerPaths::new(paths), 0)
 }
 
+/// `signal` with white noise `snr_db` below its mean power over the whole sampled band.
+pub fn at_snr(signal: &[Complex<f32>], snr_db: f32, seed: u64) -> Vec<Complex<f32>> {
+    at_snr_in(signal, f64::from(snr_db), 1.0, seed)
+}
+
+/// `signal` with white noise `snr_db` below its mean power, the noise counted over
+/// `bandwidth`, a fraction of the sample rate.
+pub fn at_snr_in(
+    signal: &[Complex<f32>],
+    snr_db: f64,
+    bandwidth: f64,
+    seed: u64,
+) -> Vec<Complex<f32>> {
+    impaired(signal, &Awgn::for_channel_snr(snr_db, bandwidth), seed)
+}
+
+/// Adds white noise of `sigma` per rail.
 pub fn add_awgn(iq: &mut [Complex<f32>], sigma: f32, seed: u64) {
-    let mut state = seed | 1;
-    let mut gaussian = move || {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1);
-        let u = f64::from((state >> 40) as u32) / f64::from(1u32 << 24);
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1);
-        let v = f64::from((state >> 40) as u32) / f64::from(1u32 << 24);
-        ((-2.0 * u.max(1e-12).ln()).sqrt() * (TAU * v).cos()) as f32
-    };
-    for sample in iq {
-        *sample += Complex::new(gaussian() * sigma, gaussian() * sigma);
-    }
+    Awgn::with_sigma(f64::from(sigma)).add(iq, &mut Rng::new(seed));
+}
+
+/// `len` samples of white noise of `sigma` per rail.
+pub fn awgn(len: usize, sigma: f32, seed: u64) -> Vec<Complex<f32>> {
+    let mut noise = vec![Complex::default(); len];
+    add_awgn(&mut noise, sigma, seed);
+    noise
 }
 
 pub fn rms(x: &[f32]) -> f32 {
@@ -268,4 +262,81 @@ pub fn assert_views_hold(spec: &sdrmm_wire::KindSpec, samples: &[DecoderEvent]) 
 /// The filter `spec` asks for, built at `rate` for a test that feeds a decoder by hand.
 pub fn built_filter(spec: sdrmm_wire::FilterSpec, rate: f64) -> sdrmm_decoder::ChannelFilter {
     sdrmm_decoder::ChannelFilter::new(&spec, rate).expect("a valid channel filter")
+}
+
+#[cfg(test)]
+mod tests {
+    use num_complex::Complex;
+    use sdrmm_decoder::{AUDIO_RATE, Channel, ChannelError, ChannelOutputs};
+    use sdrmm_wire::ChannelSettings;
+
+    use sdrmm_modem_test_support::ber::{
+        impair::{Awgn, Impairment},
+        rng::Rng,
+    };
+
+    use super::{add_awgn, at_snr, at_snr_in, run_chunked};
+
+    struct Echo;
+
+    impl Channel for Echo {
+        fn apply(
+            &mut self,
+            _settings: ChannelSettings,
+            _out: &mut ChannelOutputs,
+        ) -> Result<(), ChannelError> {
+            Ok(())
+        }
+
+        fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
+            out.audio_rate = AUDIO_RATE;
+            out.audio_pcm.extend(iq.iter().map(|sample| sample.re));
+        }
+    }
+
+    #[test]
+    fn ragged_chunks_feed_every_sample_once_in_order() {
+        let iq: Vec<Complex<f32>> = (0..20_000).map(|n| Complex::new(n as f32, 0.0)).collect();
+        let (audio, events) = run_chunked(&mut Echo, &iq);
+        assert!(events.is_empty());
+        assert!(audio.iter().zip(&iq).all(|(pcm, sample)| *pcm == sample.re));
+        assert_eq!(audio.len(), iq.len());
+    }
+
+    #[test]
+    fn awgn_is_the_calibrated_generator() {
+        let mut ours = vec![Complex::new(0.5f32, -0.25); 4_096];
+        let mut calibrated = ours.clone();
+        add_awgn(&mut ours, 0.25, 0x5eed);
+        Awgn::with_sigma(0.25).apply(&mut calibrated, &mut Rng::new(0x5eed));
+        assert!(ours == calibrated, "add_awgn left the calibrated generator");
+    }
+
+    #[test]
+    fn at_snr_sets_the_noise_against_the_mean_power() {
+        let signal = vec![Complex::new(2.0f32, 0.0); 200_000];
+        let noisy = at_snr(&signal, 10.0, 3);
+        let noise: f64 = noisy
+            .iter()
+            .zip(&signal)
+            .map(|(n, s)| f64::from((n - s).norm_sqr()))
+            .sum::<f64>()
+            / signal.len() as f64;
+        let snr_db = 10.0 * (4.0 / noise).log10();
+        assert!((snr_db - 10.0).abs() < 0.05, "measured {snr_db} dB");
+    }
+
+    #[test]
+    fn a_narrower_band_takes_proportionally_more_noise() {
+        let signal = vec![Complex::new(1.0f32, 0.0); 200_000];
+        let noise_power = |band: f64| {
+            at_snr_in(&signal, 6.0, band, 9)
+                .iter()
+                .map(|s| f64::from((s - Complex::new(1.0, 0.0)).norm_sqr()))
+                .sum::<f64>()
+                / signal.len() as f64
+        };
+        let ratio_db = 10.0 * (noise_power(0.25) / noise_power(1.0)).log10();
+        assert!((ratio_db - 6.02).abs() < 0.1, "ratio {ratio_db} dB");
+    }
 }

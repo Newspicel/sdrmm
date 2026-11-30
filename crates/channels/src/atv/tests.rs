@@ -33,7 +33,7 @@ fn run_media(chan: &mut AtvChannel, iq: &[Complex<f32>]) -> (Vec<VideoPicture>, 
         let end = (at + size).min(iq.len());
         out.reset();
         chan.process(&iq[at..end], &mut out);
-        pictures.append(&mut out.video);
+        pictures.extend(out.drain_video());
         audio.extend_from_slice(&out.audio_pcm);
         at = end;
     }
@@ -147,6 +147,20 @@ fn decodes_pal_colour_to_the_standard_and_the_am_sound_carrier() {
         usize::from(picture.width) * usize::from(picture.height) * 3
     );
     assert_colour_bars(picture, 14.0);
+    let settled = &audio[audio.len() / 2..];
+    let (tone, ratio) = dominant_tone(settled, f64::from(AUDIO_RATE));
+    assert!((tone - 1_000.0).abs() < 20.0, "sound tone {tone} Hz");
+    assert!(ratio > 20.0, "sound tone ratio {ratio}");
+}
+
+#[test]
+fn fm_keeps_the_sound_subcarrier_its_picture_carries() {
+    let p = AtvParams {
+        sound_subcarrier_hz: Some(6_500_000.0),
+        ..params_for(AtvStandard::Ccir625, AtvModulation::Fm)
+    };
+    let iq = color_bars_with_tone(&AtvSource::new(&p, p.rate_hz), 3);
+    let (_, audio) = run_media(&mut channel(&p), &iq);
     let settled = &audio[audio.len() / 2..];
     let (tone, ratio) = dominant_tone(settled, f64::from(AUDIO_RATE));
     assert!((tone - 1_000.0).abs() < 20.0, "sound tone {tone} Hz");
@@ -311,8 +325,11 @@ fn apply_changes_the_standard_and_the_geometry_with_it() {
     let mut chan = channel(&params_for(AtvStandard::Ccir625, AtvModulation::Am));
     assert_eq!((chan.picture.width(), chan.picture.height()), (922, 576));
     let p = params_for(AtvStandard::SystemA405, AtvModulation::Fm);
-    chan.apply(settings(ChannelParams::of(&p).expect("atv settings")))
-        .unwrap();
+    chan.apply(
+        settings(ChannelParams::of(&p).expect("atv settings")),
+        &mut ChannelOutputs::default(),
+    )
+    .unwrap();
     assert_eq!(chan.picture.height(), 376);
     let iq = bars(&AtvSource::new(&p, p.rate_hz), 3);
     let picture = run(&mut chan, &iq).pop().expect("a picture");
@@ -327,7 +344,10 @@ fn apply_refuses_a_rate_the_channel_is_not_fed() {
         ..AtvParams::default()
     };
     assert!(matches!(
-        chan.apply(settings(ChannelParams::of(&p).expect("atv settings"))),
+        chan.apply(
+            settings(ChannelParams::of(&p).expect("atv settings")),
+            &mut ChannelOutputs::default()
+        ),
         Err(ChannelError::InvalidSettings(_))
     ));
 }
@@ -364,7 +384,10 @@ fn colour_needs_a_rate_that_carries_the_subcarrier() {
 fn mismatched_params_variant_is_rejected() {
     let mut chan = channel(&AtvParams::default());
     assert!(matches!(
-        chan.apply(settings(ChannelParams::bare("nfm"))),
+        chan.apply(
+            settings(ChannelParams::bare("nfm")),
+            &mut ChannelOutputs::default()
+        ),
         Err(ChannelError::InvalidSettings(_))
     ));
 }
@@ -588,8 +611,11 @@ fn saturation_and_hue_apply_without_losing_lock() {
         saturation_pct: 0.0,
         ..p
     };
-    chan.apply(settings(ChannelParams::of(&grey).expect("atv settings")))
-        .expect("apply");
+    chan.apply(
+        settings(ChannelParams::of(&grey).expect("atv settings")),
+        &mut ChannelOutputs::default(),
+    )
+    .expect("apply");
     assert!(
         chan.sync.locked(),
         "a saturation change restarted the decoder"
@@ -607,8 +633,11 @@ fn saturation_and_hue_apply_without_losing_lock() {
         hue_deg: 180.0,
         ..p
     };
-    chan.apply(settings(ChannelParams::of(&turned).expect("atv settings")))
-        .expect("apply");
+    chan.apply(
+        settings(ChannelParams::of(&turned).expect("atv settings")),
+        &mut ChannelOutputs::default(),
+    )
+    .expect("apply");
     let picture = run(&mut chan, &iq).pop().expect("a picture");
     let [r, g, b] = bar_rgb(&picture, usize::from(picture.height) / 3, 5);
     assert!(

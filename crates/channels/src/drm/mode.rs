@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Robustness {
     A,
@@ -386,6 +388,18 @@ impl Robustness {
         matches!(self, Self::E)
     }
 
+    /// The air time of one transmission frame.
+    #[must_use]
+    pub fn frame_time(self) -> Duration {
+        Duration::from_secs_f64((self.symbols() * self.symbol()) as f64 / self.rate_hz())
+    }
+
+    /// The air time of one audio superframe: two frames in DRM+, one in DRM30.
+    #[must_use]
+    pub fn superframe_time(self) -> Duration {
+        self.frame_time() * if self.plus() { 2 } else { 1 }
+    }
+
     #[must_use]
     pub const fn rate_hz(self) -> f64 {
         if self.plus() {
@@ -632,6 +646,19 @@ fn drm30_phase(z: u16, w: u16, q: i64, p: i64, s: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drm30_frames_last_400_ms_and_drm_plus_frames_100_ms() {
+        for mode in Robustness::ALL {
+            let (frame, superframe) = if mode.plus() { (100, 200) } else { (400, 400) };
+            assert_eq!(mode.frame_time().as_micros(), frame * 1000, "{mode:?}");
+            assert_eq!(
+                mode.superframe_time().as_micros(),
+                superframe * 1000,
+                "{mode:?}"
+            );
+        }
+    }
 
     #[test]
     fn fac_tables_hold_the_specified_cell_counts() {

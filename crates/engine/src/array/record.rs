@@ -3,7 +3,6 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    thread::JoinHandle,
     time::Duration,
 };
 
@@ -14,7 +13,11 @@ use sdrmm_device::lock;
 use sdrmm_recorder::CollectionWriter;
 use sdrmm_wire::ArrayRecordingStatus;
 
-use crate::EngineError;
+use crate::{
+    EngineError,
+    armed::Armed,
+    recording::{ArmedTake, Take},
+};
 
 pub(crate) const RECORD_SECONDS: f64 = 0.5;
 pub(crate) const RECORD_NOTES: usize = 256;
@@ -133,43 +136,17 @@ pub(crate) fn record_tap(lanes: usize, sample_rate: f64) -> (Box<RecordTap>, Rec
     )
 }
 
-pub(crate) struct ArrayRecording {
-    stem: String,
-    started_at: String,
-    shared: Arc<RecordShared>,
-    writer: Option<JoinHandle<()>>,
-}
+/// An array take, whose writer drains the tap's lanes into one collection.
+pub(crate) type ArrayRecording = Take<RecordShared>;
 
-impl ArrayRecording {
-    pub(crate) fn start(
-        name: String,
-        stem: String,
-        started_at: String,
-        writer: CollectionWriter,
-        tap: &RecordTap,
-        reader: RecordReader,
-    ) -> Result<Self, EngineError> {
-        let shared = tap.shared.clone();
-        let worker_shared = shared.clone();
-        let handle = std::thread::Builder::new()
-            .name(name)
-            .spawn(move || write_loop(writer, reader, &worker_shared))
-            .map_err(|error| EngineError::Recording(format!("start array recorder: {error}")))?;
-        Ok(Self {
-            stem,
-            started_at,
-            shared,
-            writer: Some(handle),
-        })
-    }
-
+impl Take<RecordShared> {
     pub(crate) fn status(&self) -> ArrayRecordingStatus {
         let lost = self.shared.notes_lost.load(Ordering::Relaxed);
         let error = lock(&self.shared.error)
             .clone()
             .or_else(|| (lost > 0).then(|| format!("{lost} recording marks lost")));
         ArrayRecordingStatus {
-            stem: self.stem.clone(),
+            stem: self.file.clone(),
             started_at: self.started_at.clone(),
             samples: self.shared.samples.load(Ordering::Relaxed),
             dropped: self.shared.dropped.load(Ordering::Relaxed),
@@ -177,24 +154,39 @@ impl ArrayRecording {
         }
     }
 
-    pub(crate) fn finish(mut self) -> ArrayRecordingStatus {
-        if let Some(writer) = self.writer.take()
-            && writer.join().is_err()
-        {
+    /// Waits for the collection to close: call it once the tap is gone.
+    pub(crate) fn close(mut self) -> ArrayRecordingStatus {
+        if !self.finish() {
             *lock(&self.shared.error) = Some("array recorder panicked".to_owned());
         }
         self.status()
     }
 }
 
-impl Drop for ArrayRecording {
-    fn drop(&mut self) {
-        if let Some(writer) = self.writer.take()
-            && writer.join().is_err()
-        {
-            tracing::error!("array recorder panicked");
-        }
-    }
+/// Starts the writer of an array take whose collection `writer` already claimed on disk.
+pub(crate) fn arm(
+    thread: String,
+    started_at: jiff::Timestamp,
+    writer: CollectionWriter,
+    sample_rate: f64,
+) -> Result<ArmedTake<Box<RecordTap>, RecordShared>, EngineError> {
+    let files = writer.files();
+    let path = writer.stem().to_path_buf();
+    let file = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_owned();
+    let (tap, reader) = record_tap(writer.lanes(), sample_rate);
+    let shared = tap.shared.clone();
+    let writing = shared.clone();
+    let armed = Armed::writing(tap, files, || {
+        std::thread::Builder::new()
+            .name(thread)
+            .spawn(move || write_loop(writer, reader, &writing))
+            .map_err(|error| EngineError::Recording(format!("start array recorder: {error}")))
+    })?;
+    Ok(ArmedTake::new(armed, path, file, started_at, shared))
 }
 
 struct Cursor {

@@ -1,6 +1,7 @@
+use sdrmm_decoder::Tally;
+use sdrmm_dsp::Pending;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct X25Packet {
@@ -295,8 +296,19 @@ pub fn parse_x25(b: &[u8]) -> Option<X25Packet> {
     Some(pkt)
 }
 
+/// The AVLC source and destination addresses and the logical channel a packet rides: LCNs are
+/// per link, so every aircraft may use the same one.
+#[derive(PartialEq, Eq)]
+struct X25Key {
+    src: String,
+    dst: String,
+    lcn: u16,
+}
+
 pub struct X25Reassembler {
-    pending: HashMap<u16, (Vec<u8>, f64)>,
+    pending: Pending<X25Key, Vec<u8>, f64>,
+    /// Packets whose later fragments never came, since the decoder last booked them.
+    pub(super) lost: Tally,
 }
 
 const X25_TIMEOUT_SECS: f64 = 60.0;
@@ -306,38 +318,37 @@ const MAX_REASSEMBLY_BYTES: usize = 65_535;
 impl X25Reassembler {
     pub fn new() -> Self {
         Self {
-            pending: HashMap::new(),
+            pending: Pending::idle(MAX_PENDING_ASSEMBLIES, X25_TIMEOUT_SECS),
+            lost: Tally::default(),
         }
     }
 
-    pub fn push(&mut self, pkt: &X25Packet, now: f64) -> Option<Vec<u8>> {
+    pub fn push(&mut self, src: &str, dst: &str, pkt: &X25Packet, now: f64) -> Option<Vec<u8>> {
         if pkt.kind != "data" {
             return None;
         }
-        self.pending.retain(|_, (_, t)| now - *t < X25_TIMEOUT_SECS);
-        if pkt.more {
-            if !self.pending.contains_key(&pkt.lcn) {
-                drop_oldest(&mut self.pending, |(_, t): &(Vec<u8>, f64)| *t);
-            }
-            let e = self
-                .pending
-                .entry(pkt.lcn)
-                .or_insert_with(|| (Vec::new(), now));
-            if e.0.len() + pkt.payload.len() > MAX_REASSEMBLY_BYTES {
-                self.pending.remove(&pkt.lcn);
-                return None;
-            }
-            e.0.extend_from_slice(&pkt.payload);
-            e.1 = now;
+        let lost = &mut self.lost;
+        self.pending.expire(now, |_, _, _| lost.reject(1));
+        let key = X25Key {
+            src: src.to_owned(),
+            dst: dst.to_owned(),
+            lcn: pkt.lcn,
+        };
+        if !pkt.more {
+            let mut whole = self.pending.take(&key).unwrap_or_default();
+            whole.extend_from_slice(&pkt.payload);
+            return Some(whole);
+        }
+        let mut buf = self
+            .pending
+            .entry(key, now, Vec::new, |_, _, _| lost.reject(1));
+        if buf.len() + pkt.payload.len() > MAX_REASSEMBLY_BYTES {
+            buf.take();
+            lost.reject(1);
             return None;
         }
-        match self.pending.remove(&pkt.lcn) {
-            Some((mut buf, _)) => {
-                buf.extend_from_slice(&pkt.payload);
-                Some(buf)
-            }
-            None => Some(pkt.payload.clone()),
-        }
+        buf.extend_from_slice(&pkt.payload);
+        None
     }
 }
 
@@ -383,16 +394,27 @@ pub fn clnp_segment(b: &[u8]) -> Option<ClnpSegment> {
     })
 }
 
-pub struct ClnpReassembler {
-    pending: HashMap<(Vec<u8>, Vec<u8>, u16), ClnpPending>,
+/// The CLNP source and destination NSAPs and the data unit identifier, which each source
+/// numbers on its own.
+#[derive(PartialEq, Eq)]
+struct ClnpKey {
+    src: Vec<u8>,
+    dst: Vec<u8>,
+    pdu_id: u16,
 }
 
+pub struct ClnpReassembler {
+    pending: Pending<ClnpKey, ClnpPending, f64>,
+    /// PDUs whose segments never all came, since the decoder last booked them.
+    pub(super) lost: Tally,
+}
+
+#[derive(Default)]
 struct ClnpPending {
     data: Vec<u8>,
     covered: Coverage,
     data_len: Option<usize>,
     header: Option<Vec<u8>>,
-    last: f64,
 }
 
 const CLNP_TIMEOUT_SECS: f64 = 60.0;
@@ -426,26 +448,11 @@ impl Coverage {
     }
 }
 
-fn drop_oldest<K: Clone + Eq + std::hash::Hash, V>(
-    pending: &mut HashMap<K, V>,
-    age: impl Fn(&V) -> f64,
-) {
-    if pending.len() < MAX_PENDING_ASSEMBLIES {
-        return;
-    }
-    let oldest = pending
-        .iter()
-        .min_by(|a, b| age(a.1).total_cmp(&age(b.1)))
-        .map(|(key, _)| key.clone());
-    if let Some(oldest) = oldest {
-        pending.remove(&oldest);
-    }
-}
-
 impl ClnpReassembler {
     pub fn new() -> Self {
         Self {
-            pending: HashMap::new(),
+            pending: Pending::idle(MAX_PENDING_ASSEMBLIES, CLNP_TIMEOUT_SECS),
+            lost: Tally::default(),
         }
     }
 
@@ -456,32 +463,27 @@ impl ClnpReassembler {
         if seg.offset == 0 && !seg.more {
             return Some(b.to_vec());
         }
-        self.pending.retain(|_, p| now - p.last < CLNP_TIMEOUT_SECS);
+        let lost = &mut self.lost;
+        self.pending.expire(now, |_, _, _| lost.reject(1));
 
         let (dst, src) = clnp_addresses(b)?;
-        let key = (src, dst, seg.pdu_id);
+        let key = ClnpKey {
+            src,
+            dst,
+            pdu_id: seg.pdu_id,
+        };
         let data = &b[seg.hdr_len..];
         let data_len = (seg.total_len as usize).checked_sub(seg.hdr_len)?;
         let offset = seg.offset as usize;
         let end = offset.checked_add(data.len())?;
         if data_len > MAX_REASSEMBLY_BYTES || end > MAX_REASSEMBLY_BYTES {
+            lost.reject(1);
             return None;
         }
-        if !self.pending.contains_key(&key) {
-            drop_oldest(&mut self.pending, |p: &ClnpPending| p.last);
-        }
 
-        let entry = self
+        let mut entry = self
             .pending
-            .entry(key.clone())
-            .or_insert_with(|| ClnpPending {
-                data: Vec::new(),
-                covered: Coverage::default(),
-                data_len: None,
-                header: None,
-                last: now,
-            });
-        entry.last = now;
+            .entry(key, now, ClnpPending::default, |_, _, _| lost.reject(1));
         if entry.data_len.is_none() {
             entry.data_len = Some(data_len);
         }
@@ -498,7 +500,7 @@ impl ClnpReassembler {
         }
 
         if entry.covered.covers(total) && entry.header.is_some() {
-            let ClnpPending { data, header, .. } = self.pending.remove(&key)?;
+            let (_, ClnpPending { data, header, .. }) = entry.take();
             let mut hdr = header?;
             if hdr.len() > 4 {
                 hdr[4] &= !0x40;
@@ -555,9 +557,10 @@ pub fn clnp_cotp_tpdu(b: &[u8]) -> Option<&[u8]> {
     b.get(hdr_len..)
 }
 
-pub fn parse_network(b: &[u8]) -> Option<Value> {
+/// `downlink` is true when the frame came from an aircraft; CPDLC cannot tell the two apart.
+pub fn parse_network(b: &[u8], downlink: bool) -> Option<Value> {
     match b.first()? {
-        0x81 => parse_clnp(b),
+        0x81 => parse_clnp(b, downlink),
         0x82 => Some(parse_esis(b)),
         0x83 => Some(parse_idrp(b)),
         _ => Some(json!({
@@ -1161,7 +1164,7 @@ fn parse_clnp_options(b: &[u8]) -> Vec<Value> {
     out
 }
 
-fn parse_clnp(b: &[u8]) -> Option<Value> {
+fn parse_clnp(b: &[u8], downlink: bool) -> Option<Value> {
     if b.len() < 9 || b[0] != 0x81 {
         return None;
     }
@@ -1231,7 +1234,7 @@ fn parse_clnp(b: &[u8]) -> Option<Value> {
     }
     let payload = &b[hdr_len..];
     if !(more_segments || segment_offset != 0)
-        && let Some(cotp) = parse_cotp(payload)
+        && let Some(cotp) = parse_cotp(payload, downlink)
     {
         out["cotp"] = cotp;
     }
@@ -1260,14 +1263,24 @@ pub fn cotp_dt_segment(b: &[u8]) -> Option<(u16, bool, u32, Vec<u8>)> {
     Some((dst_ref, eot, seq, user))
 }
 
+/// The CLNP source and destination NSAPs and the destination reference: references are only
+/// unique between one pair of transport entities.
+#[derive(PartialEq, Eq)]
+struct CotpKey {
+    src: Vec<u8>,
+    dst: Vec<u8>,
+    dst_ref: u16,
+}
+
 pub struct CotpReassembler {
-    pending: HashMap<u16, CotpPending>,
+    pending: Pending<CotpKey, CotpPending, f64>,
+    /// TSDUs whose later segments never came, since the decoder last booked them.
+    pub(super) lost: Tally,
 }
 
 struct CotpPending {
     data: Vec<u8>,
     next_seq: u32,
-    last: f64,
 }
 
 const COTP_TIMEOUT_SECS: f64 = 60.0;
@@ -1275,46 +1288,45 @@ const COTP_TIMEOUT_SECS: f64 = 60.0;
 impl CotpReassembler {
     pub fn new() -> Self {
         Self {
-            pending: HashMap::new(),
+            pending: Pending::idle(MAX_PENDING_ASSEMBLIES, COTP_TIMEOUT_SECS),
+            lost: Tally::default(),
         }
     }
 
-    pub fn push(&mut self, tpdu: &[u8], now: f64) -> Option<Vec<u8>> {
-        let (dst_ref, eot, seq, user) = cotp_dt_segment(tpdu)?;
-        self.pending.retain(|_, p| now - p.last < COTP_TIMEOUT_SECS);
-
-        if seq == 0 && eot && !self.pending.contains_key(&dst_ref) {
-            return Some(user);
-        }
+    /// Takes the COTP DT segment a whole CLNP PDU carries.
+    pub fn push(&mut self, clnp: &[u8], now: f64) -> Option<Vec<u8>> {
+        let (dst, src) = clnp_addresses(clnp)?;
+        let (dst_ref, eot, seq, user) = cotp_dt_segment(clnp_cotp_tpdu(clnp)?)?;
+        let lost = &mut self.lost;
+        self.pending.expire(now, |_, _, _| lost.reject(1));
+        let key = CotpKey { src, dst, dst_ref };
         if seq == 0 {
-            if !self.pending.contains_key(&dst_ref) {
-                drop_oldest(&mut self.pending, |p: &CotpPending| p.last);
+            if self.pending.take(&key).is_some() {
+                lost.reject(1);
             }
-            self.pending.insert(
-                dst_ref,
-                CotpPending {
-                    data: user,
-                    next_seq: 1,
-                    last: now,
-                },
-            );
-        } else {
-            let entry = self.pending.get_mut(&dst_ref)?;
-            if seq != entry.next_seq {
-                return None;
+            if eot {
+                return Some(user);
             }
-            if entry.data.len() + user.len() > MAX_REASSEMBLY_BYTES {
-                self.pending.remove(&dst_ref);
-                return None;
-            }
-            entry.data.extend_from_slice(&user);
-            entry.next_seq = entry.next_seq.wrapping_add(1);
-            entry.last = now;
+            let first = CotpPending {
+                data: user,
+                next_seq: 1,
+            };
+            self.pending
+                .insert(key, first, now, |_, _, _| lost.reject(1));
+            return None;
         }
-        if eot {
-            return self.pending.remove(&dst_ref).map(|p| p.data);
+        let mut entry = self.pending.get(&key, now)?;
+        if seq != entry.next_seq {
+            return None;
         }
-        None
+        if entry.data.len() + user.len() > MAX_REASSEMBLY_BYTES {
+            entry.take();
+            lost.reject(1);
+            return None;
+        }
+        entry.data.extend_from_slice(&user);
+        entry.next_seq = entry.next_seq.wrapping_add(1);
+        eot.then(|| entry.take().1.data)
     }
 }
 
@@ -1416,7 +1428,7 @@ fn parse_cotp_params(b: &[u8]) -> Vec<Value> {
     out
 }
 
-fn parse_cotp(b: &[u8]) -> Option<Value> {
+fn parse_cotp(b: &[u8], downlink: bool) -> Option<Value> {
     let li = *b.first()? as usize;
     if li == 0 || li == 0xFF || b.len() < 2 + 2 {
         return None;
@@ -1581,17 +1593,22 @@ fn parse_cotp(b: &[u8]) -> Option<Value> {
                     != 0);
         if partial {
             out["tsdu_segment"] = json!(true);
-        } else if let Some(app) = parse_cotp_user_app(user) {
+        } else if let Some(app) = parse_cotp_user_app(user, downlink) {
             out["app"] = app;
         }
     }
     Some(out)
 }
 
-pub fn parse_cotp_user_app(user: &[u8]) -> Option<Value> {
-    sdrmm_aviation::cpdlc::atn::parse_apdu(user)
-        .or_else(|| sdrmm_aviation::cpdlc::atn::parse_cm_logon(user))
-        .or_else(|| sdrmm_aviation::cpdlc::atn::parse_cm_ground(user))
+pub fn parse_cotp_user_app(user: &[u8], downlink: bool) -> Option<Value> {
+    use sdrmm_aviation::cpdlc::atn::{parse_apdu, parse_cm_ground, parse_cm_logon};
+    parse_apdu(user, downlink).or_else(|| {
+        if downlink {
+            parse_cm_logon(user)
+        } else {
+            parse_cm_ground(user)
+        }
+    })
 }
 
 #[cfg(test)]
@@ -1610,8 +1627,38 @@ mod tests {
         let d2 = parse_x25(&p2).unwrap();
         assert!(!d2.more);
         let mut r = X25Reassembler::new();
-        assert_eq!(r.push(&d1, 0.0), None);
-        assert_eq!(r.push(&d2, 1.0), Some(vec![0xAA, 0xBB, 0xCC]));
+        assert_eq!(r.push("800F5C", "10A234", &d1, 0.0), None);
+        assert_eq!(
+            r.push("800F5C", "10A234", &d2, 1.0),
+            Some(vec![0xAA, 0xBB, 0xCC])
+        );
+    }
+
+    #[test]
+    fn x25_fragments_of_two_aircraft_on_one_lcn_stay_apart() {
+        let head = |byte: u8| parse_x25(&[0x10, 0x01, 0b0001_0000, byte]).unwrap();
+        let tail = |byte: u8| parse_x25(&[0x10, 0x01, 0b0000_0010, byte]).unwrap();
+        let mut r = X25Reassembler::new();
+        assert_eq!(r.push("800F5C", "10A234", &head(0xA1), 0.0), None);
+        assert_eq!(r.push("4CA123", "10A234", &head(0xB1), 0.5), None);
+        assert_eq!(
+            r.push("800F5C", "10A234", &tail(0xA2), 1.0),
+            Some(vec![0xA1, 0xA2])
+        );
+        assert_eq!(
+            r.push("4CA123", "10A234", &tail(0xB2), 1.5),
+            Some(vec![0xB1, 0xB2])
+        );
+    }
+
+    #[test]
+    fn an_x25_packet_whose_tail_never_came_is_booked_lost() {
+        let head = parse_x25(&[0x10, 0x01, 0b0001_0000, 0xA1]).unwrap();
+        let tail = parse_x25(&[0x10, 0x01, 0b0000_0010, 0xA2]).unwrap();
+        let mut r = X25Reassembler::new();
+        assert_eq!(r.push("800F5C", "10A234", &head, 0.0), None);
+        assert_eq!(r.push("800F5C", "10A234", &tail, 61.0), Some(vec![0xA2]));
+        assert_eq!(r.lost.rejected(), 1);
     }
 
     #[test]
@@ -1619,7 +1666,7 @@ mod tests {
         let mut b = vec![0x82, 0x0E, 0x01, 0x00, 0x04, 0x02, 0x58, 0x00, 0x00];
         b.push(3);
         b.extend([0x47, 0x00, 0x27]);
-        let v = parse_network(&b).unwrap();
+        let v = parse_network(&b, true).unwrap();
         assert_eq!(v["protocol"], "ES-IS");
         assert_eq!(v["type"], "ISH");
         assert_eq!(v["holding_time_s"], 600);
@@ -1645,7 +1692,7 @@ mod tests {
         let total = b.len() as u16;
         b[1..3].copy_from_slice(&total.to_be_bytes());
 
-        let v = parse_network(&b).unwrap();
+        let v = parse_network(&b, true).unwrap();
         assert_eq!(v["type"], "UPDATE");
         assert_eq!(v["sequence"], 7);
         assert_eq!(v["ack"], 3);
@@ -1662,7 +1709,7 @@ mod tests {
     #[test]
     fn idrp_keepalive_parses() {
         let b = [0x83, 0x00, 0x0C, 0x04, 0x00, 0x00, 0x00, 0x2A, 0, 0, 0, 0];
-        let v = parse_network(&b).unwrap();
+        let v = parse_network(&b, true).unwrap();
         assert_eq!(v["protocol"], "IDRP");
         assert_eq!(v["type"], "KEEPALIVE");
         assert_eq!(v["sequence"], 42);
@@ -1683,14 +1730,14 @@ mod tests {
     #[test]
     fn idrp_rib_refresh_is_sixth_type() {
         let b = idrp_pdu(6, &[]);
-        let v = parse_network(&b).unwrap();
+        let v = parse_network(&b, true).unwrap();
         assert_eq!(v["type"], "RIB-REFRESH");
     }
 
     #[test]
     fn idrp_open_body_fields_decode() {
         let body: &[u8] = &[0x01, 0x00, 0x5A, 0x04, 0x00, 0x03, 0x47, 0x00, 0x27];
-        let v = parse_network(&idrp_pdu(1, body)).unwrap();
+        let v = parse_network(&idrp_pdu(1, body), true).unwrap();
         assert_eq!(v["type"], "OPEN");
         let o = &v["open"];
         assert_eq!(o["version"], 1);
@@ -1701,16 +1748,16 @@ mod tests {
 
     #[test]
     fn idrp_error_code_and_subcode_text() {
-        let v = parse_network(&idrp_pdu(3, &[0x01, 0x02])).unwrap();
+        let v = parse_network(&idrp_pdu(3, &[0x01, 0x02]), true).unwrap();
         assert_eq!(v["type"], "ERROR");
         assert_eq!(v["error_code"], 1);
         assert_eq!(v["error"], "Open PDU error");
         assert_eq!(v["error_subcode"], 2);
         assert_eq!(v["error_subcode_text"], "Bad max PDU size");
-        let v = parse_network(&idrp_pdu(3, &[0x02, 0x06])).unwrap();
+        let v = parse_network(&idrp_pdu(3, &[0x02, 0x06]), true).unwrap();
         assert_eq!(v["error"], "Update PDU error");
         assert_eq!(v["error_subcode_text"], "RD routing loop");
-        let v = parse_network(&idrp_pdu(3, &[0x05, 0x02])).unwrap();
+        let v = parse_network(&idrp_pdu(3, &[0x05, 0x02]), true).unwrap();
         assert_eq!(v["error"], "RIB Refresh PDU error");
         assert_eq!(v["error_subcode_text"], "Unsupported RIB-Atts");
     }
@@ -1722,7 +1769,7 @@ mod tests {
         b.extend([0x47, 0x00, 0x27]);
         b.extend([0xCF, 0x01, 0x06]);
         b.extend([0x88, 0x02, 0xAB, 0xCD]);
-        let v = parse_network(&b).unwrap();
+        let v = parse_network(&b, true).unwrap();
         assert_eq!(v["type"], "ISH");
         assert_eq!(v["addresses"][0], "470027");
         let opts = v["options"].as_array().unwrap();
@@ -1742,7 +1789,7 @@ mod tests {
         b.extend([0x47, 0x00, 0x27]);
         b.extend([0x81, 0x01, 0x0F]);
         b.extend([0xC5, 0x02, 0x00, 0x01]);
-        let v = parse_network(&b).unwrap();
+        let v = parse_network(&b, true).unwrap();
         assert_eq!(v["type"], "ESH");
         assert_eq!(v["addresses"][0], "470027");
         let opts = v["options"].as_array().unwrap();
@@ -1872,7 +1919,7 @@ mod tests {
         b.extend_from_slice(&[2, 0x47, 0x01]);
         b.extend_from_slice(&[2, 0x47, 0x02]);
         b.extend_from_slice(&[0x04, 0xF0, 0x00, 0x01, 0x80, b'H', b'I']);
-        let v = parse_network(&b).unwrap();
+        let v = parse_network(&b, true).unwrap();
         assert_eq!(v["protocol"], "CLNP");
         assert_eq!(v["type"], "DT");
         assert_eq!(v["dst_nsap"], "4701");
@@ -1886,9 +1933,9 @@ mod tests {
 
     #[test]
     fn esis_and_compressed_labeled() {
-        let v = parse_network(&[0x82, 0, 0]).unwrap();
+        let v = parse_network(&[0x82, 0, 0], true).unwrap();
         assert_eq!(v["protocol"], "ES-IS");
-        let v = parse_network(&[0x05, 0, 0]).unwrap();
+        let v = parse_network(&[0x05, 0, 0], true).unwrap();
         assert_eq!(v["protocol"], "clnp-compressed?");
     }
 
@@ -1897,7 +1944,7 @@ mod tests {
         let b = [
             0x0D, 0xE0, 0x00, 0x05, 0x12, 0x34, 0x40, 0xC0, 0x01, 0x0A, 0x08, 0x02, 0x12, 0x34,
         ];
-        let v = parse_cotp(&b).unwrap();
+        let v = parse_cotp(&b, true).unwrap();
         assert_eq!(v["tpdu"], "CR");
         assert_eq!(v["dst_ref"], 5);
         assert_eq!(v["src_ref"], 0x1234);
@@ -1912,7 +1959,7 @@ mod tests {
     #[test]
     fn cotp_cc_decodes_class_and_refs() {
         let b = [0x06, 0xD0, 0x12, 0x34, 0x00, 0x07, 0x40];
-        let v = parse_cotp(&b).unwrap();
+        let v = parse_cotp(&b, true).unwrap();
         assert_eq!(v["tpdu"], "CC");
         assert_eq!(v["dst_ref"], 0x1234);
         assert_eq!(v["src_ref"], 7);
@@ -1923,7 +1970,7 @@ mod tests {
     #[test]
     fn cotp_dr_disconnect_reason_named() {
         let b = [0x06, 0x80, 0x00, 0x09, 0x12, 0x34, 128];
-        let v = parse_cotp(&b).unwrap();
+        let v = parse_cotp(&b, true).unwrap();
         assert_eq!(v["tpdu"], "DR");
         assert_eq!(v["dst_ref"], 9);
         assert_eq!(v["src_ref"], 0x1234);
@@ -1934,7 +1981,7 @@ mod tests {
     #[test]
     fn cotp_dc_decodes_refs() {
         let b = [0x05, 0xC0, 0x00, 0x09, 0x12, 0x34];
-        let v = parse_cotp(&b).unwrap();
+        let v = parse_cotp(&b, true).unwrap();
         assert_eq!(v["tpdu"], "DC");
         assert_eq!(v["dst_ref"], 9);
         assert_eq!(v["src_ref"], 0x1234);
@@ -1943,7 +1990,7 @@ mod tests {
     #[test]
     fn cotp_er_reject_cause_named() {
         let b = [0x04, 0x70, 0x00, 0x09, 0x02];
-        let v = parse_cotp(&b).unwrap();
+        let v = parse_cotp(&b, true).unwrap();
         assert_eq!(v["tpdu"], "ER");
         assert_eq!(v["dst_ref"], 9);
         assert_eq!(v["reject_cause"], 2);
@@ -1953,7 +2000,7 @@ mod tests {
     #[test]
     fn cotp_ed_normal_format() {
         let b = [0x04, 0x10, 0x00, 0x03, 0x85, 0xAB, 0xCD];
-        let v = parse_cotp(&b).unwrap();
+        let v = parse_cotp(&b, true).unwrap();
         assert_eq!(v["tpdu"], "ED");
         assert_eq!(v["dst_ref"], 3);
         assert_eq!(v["eot"], true);
@@ -1964,7 +2011,7 @@ mod tests {
     #[test]
     fn cotp_dt_extended_seq() {
         let b = [0x07, 0xF0, 0x00, 0x02, 0x80, 0x00, 0x00, 0xAA, b'X'];
-        let v = parse_cotp(&b).unwrap();
+        let v = parse_cotp(&b, true).unwrap();
         assert_eq!(v["tpdu"], "DT");
         assert_eq!(v["extended"], true);
         assert_eq!(v["eot"], true);
@@ -1976,7 +2023,7 @@ mod tests {
     #[test]
     fn cotp_ak_normal_credit_in_nibble() {
         let b = [0x04, 0x65, 0x00, 0x01, 0x03];
-        let v = parse_cotp(&b).unwrap();
+        let v = parse_cotp(&b, true).unwrap();
         assert_eq!(v["tpdu"], "AK");
         assert_eq!(v["dst_ref"], 1);
         assert_eq!(v["credit"], 5);
@@ -1986,7 +2033,7 @@ mod tests {
     #[test]
     fn cotp_ak_extended_credit_field() {
         let b = [0x09, 0x60, 0x00, 0x01, 0x00, 0x00, 0x00, 0x07, 0x00, 0x0A];
-        let v = parse_cotp(&b).unwrap();
+        let v = parse_cotp(&b, true).unwrap();
         assert_eq!(v["tpdu"], "AK");
         assert_eq!(v["extended"], true);
         assert_eq!(v["tpdu_seq"], 7);
@@ -1996,11 +2043,11 @@ mod tests {
     #[test]
     fn cotp_ea_and_rj() {
         let ea = [0x04, 0x20, 0x00, 0x02, 0x09];
-        let v = parse_cotp(&ea).unwrap();
+        let v = parse_cotp(&ea, true).unwrap();
         assert_eq!(v["tpdu"], "EA");
         assert_eq!(v["tpdu_seq"], 9);
         let rj = [0x04, 0x52, 0x00, 0x02, 0x06];
-        let v = parse_cotp(&rj).unwrap();
+        let v = parse_cotp(&rj, true).unwrap();
         assert_eq!(v["tpdu"], "RJ");
         assert_eq!(v["credit"], 2);
         assert_eq!(v["tpdu_seq"], 6);
@@ -2038,7 +2085,7 @@ mod tests {
         let mut tagsets = sec_tagset(0x0F, &[0x00]);
         tagsets.extend(sec_tagset(0x03, &[0x02]));
         let opt = clnp_security_option(&[0x47, 0x00, 0x27], &tagsets);
-        let v = parse_network(&clnp_with_options(&opt)).unwrap();
+        let v = parse_network(&clnp_with_options(&opt), true).unwrap();
         assert_eq!(v["protocol"], "CLNP");
         let opts = v["options"].as_array().unwrap();
         assert_eq!(opts[0]["name"], "security");
@@ -2060,7 +2107,7 @@ mod tests {
         let mut tagsets = sec_tagset(0x05, &[0x02, 0x03]);
         tagsets.extend(sec_tagset(0x06, &[0x07]));
         let opt = clnp_security_option(&[0xAB], &tagsets);
-        let v = parse_network(&clnp_with_options(&opt)).unwrap();
+        let v = parse_network(&clnp_with_options(&opt), true).unwrap();
         let info = &v["options"][0]["security_label"]["sec_info"];
         assert_eq!(info[0]["kind"], "subnet_type");
         assert_eq!(info[0]["subnet_id"], 2);
@@ -2076,7 +2123,7 @@ mod tests {
     #[test]
     fn clnp_priority_option_decodes() {
         let opts = [0xCD, 0x01, 0x06, 0xCC, 0x02, 0x00, 0x00];
-        let v = parse_network(&clnp_with_options(&opts)).unwrap();
+        let v = parse_network(&clnp_with_options(&opts), true).unwrap();
         let opts = v["options"].as_array().unwrap();
         assert_eq!(opts[0]["name"], "priority");
         assert_eq!(opts[0]["priority"], 6);
@@ -2089,7 +2136,7 @@ mod tests {
             0x11, 0xF0, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x87, 0x02, 0x00, 0x06, 0xF2, 0x04,
             0x00, 0x00, 0x75, 0x30, 0x42,
         ];
-        let v = parse_cotp(&b).unwrap();
+        let v = parse_cotp(&b, true).unwrap();
         assert_eq!(v["tpdu"], "DT");
         assert_eq!(v["extended"], true);
         assert_eq!(v["tpdu_seq"], 1);
@@ -2137,7 +2184,7 @@ mod tests {
     #[test]
     fn clnp_segment_fields_parse() {
         let pdu = clnp_segment_pdu(0x1234, 0, 100, true, &[0xAA, 0xBB]);
-        let v = parse_network(&pdu).unwrap();
+        let v = parse_network(&pdu, true).unwrap();
         assert_eq!(v["protocol"], "CLNP");
         assert_eq!(v["type"], "DT");
         assert_eq!(v["more_segments"], true);
@@ -2147,7 +2194,7 @@ mod tests {
         assert_eq!(v["segment_offset"], 0);
         assert_eq!(v["total_len"], 100);
         let frag2 = clnp_segment_pdu(0x1234, 2, 100, false, &[0xCC]);
-        let v2 = parse_network(&frag2).unwrap();
+        let v2 = parse_network(&frag2, true).unwrap();
         assert!(v2.get("cotp").is_none());
         assert_eq!(v2["segment_offset"], 2);
     }
@@ -2186,7 +2233,13 @@ mod tests {
         let mut r = ClnpReassembler::new();
         let tiny = clnp_segment_pdu(0x7779, 0, u16::MAX, true, &[0xAA; 20]);
         assert_eq!(r.push(&tiny, 0.0), None);
-        let held: usize = r.pending.values().map(|p| p.data.capacity()).sum();
+        let key = ClnpKey {
+            src: vec![0x47, 0x02],
+            dst: vec![0x47, 0x01],
+            pdu_id: 0x7779,
+        };
+        let held = r.pending.peek(&key, 0.0).map_or(0, |p| p.data.capacity());
+        assert!(held > 0, "the segment waits");
         assert!(held < 1_024, "{held} bytes held for a 20 byte segment");
     }
 
@@ -2202,6 +2255,11 @@ mod tests {
             "{}",
             r.pending.len()
         );
+        assert_eq!(
+            r.lost.rejected(),
+            200 - MAX_PENDING_ASSEMBLIES as u32,
+            "every assembly pushed out is booked"
+        );
     }
 
     #[test]
@@ -2215,7 +2273,7 @@ mod tests {
         assert_eq!(r.push(&seg1, 0.0), None);
         let full = r.push(&seg2, 1.0).expect("reassembled PDU");
         assert_eq!(full[4] & 0x40, 0);
-        let v = parse_network(&full).unwrap();
+        let v = parse_network(&full, true).unwrap();
         assert_eq!(v["protocol"], "CLNP");
         assert_eq!(v["cotp"]["tpdu"], "DT");
         assert_eq!(v["cotp"]["dst_ref"], 1);
@@ -2264,18 +2322,26 @@ mod tests {
         assert!(cotp_dt_segment(&cc).is_none());
     }
 
+    fn clnp_from(src: u8, cotp: &[u8]) -> Vec<u8> {
+        let mut b = vec![0x81, 15, 1, 0x3F, 0x1C, 0x00, 0x00, 0x00, 0x00];
+        b.extend_from_slice(&[2, 0x47, 0x01]);
+        b.extend_from_slice(&[2, 0x47, src]);
+        b.extend_from_slice(cotp);
+        b
+    }
+
     #[test]
     fn cotp_single_segment_passes_through() {
-        let dt = cotp_dt(0x0009, true, 0, &[1, 2, 3]);
+        let dt = clnp_from(2, &cotp_dt(0x0009, true, 0, &[1, 2, 3]));
         let mut r = CotpReassembler::new();
         assert_eq!(r.push(&dt, 0.0), Some(vec![1, 2, 3]));
     }
 
     #[test]
     fn cotp_reassembles_three_dt_segments() {
-        let s0 = cotp_dt(0x0042, false, 0, &[0xAA, 0xBB]);
-        let s1 = cotp_dt(0x0042, false, 1, &[0xCC]);
-        let s2 = cotp_dt(0x0042, true, 2, &[0xDD, 0xEE]);
+        let s0 = clnp_from(2, &cotp_dt(0x0042, false, 0, &[0xAA, 0xBB]));
+        let s1 = clnp_from(2, &cotp_dt(0x0042, false, 1, &[0xCC]));
+        let s2 = clnp_from(2, &cotp_dt(0x0042, true, 2, &[0xDD, 0xEE]));
         let mut r = CotpReassembler::new();
         assert_eq!(r.push(&s0, 0.0), None);
         assert_eq!(r.push(&s1, 1.0), None);
@@ -2284,11 +2350,22 @@ mod tests {
 
     #[test]
     fn cotp_out_of_sequence_dt_rejected() {
-        let s0 = cotp_dt(0x0001, false, 0, &[0x11]);
-        let s2 = cotp_dt(0x0001, true, 2, &[0x22]);
+        let s0 = clnp_from(2, &cotp_dt(0x0001, false, 0, &[0x11]));
+        let s2 = clnp_from(2, &cotp_dt(0x0001, true, 2, &[0x22]));
         let mut r = CotpReassembler::new();
         assert_eq!(r.push(&s0, 0.0), None);
         assert_eq!(r.push(&s2, 1.0), None);
+    }
+
+    #[test]
+    fn cotp_segments_from_two_sources_on_one_reference_stay_apart() {
+        let mut r = CotpReassembler::new();
+        let first = |src: u8, byte: u8| clnp_from(src, &cotp_dt(0x0001, false, 0, &[byte]));
+        let last = |src: u8, byte: u8| clnp_from(src, &cotp_dt(0x0001, true, 1, &[byte]));
+        assert_eq!(r.push(&first(2, 0xA1), 0.0), None);
+        assert_eq!(r.push(&first(3, 0xB1), 0.5), None);
+        assert_eq!(r.push(&last(2, 0xA2), 1.0), Some(vec![0xA1, 0xA2]));
+        assert_eq!(r.push(&last(3, 0xB2), 1.5), Some(vec![0xB1, 0xB2]));
     }
 
     #[test]

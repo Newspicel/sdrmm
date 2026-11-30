@@ -1,6 +1,7 @@
 import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
 import { WS_BEARER_PROTOCOL_PREFIX, WS_SUBPROTOCOL } from "../src/generated/frame";
 import { hexUtf8 } from "../src/lib/hex";
+import { WORKSPACE_SNAPSHOT_VERSION } from "../src/lib/limits";
 import type { AboutResponse, PairingOffer, PairResponse } from "../src/lib/types";
 import { addFace, stage, unstage } from "./canvas";
 
@@ -117,7 +118,7 @@ test("pairs a phone from the library", async ({ page, baseURL }) => {
   await portField.press("Enter");
   await saved;
   await panel.getByRole("combobox", { name: "Allow phones" }).click();
-  await page.getByRole("option", { name: "Yes", exact: true }).click();
+  await page.getByRole("option", { name: "On", exact: true }).click();
   await expect(panel.getByText(`Ready on ${port}`)).toBeVisible();
 
   await panel.getByRole("button", { name: "Pair phone" }).click();
@@ -148,7 +149,10 @@ test("phone GPS source shows heading", async ({ page, context, baseURL }) => {
     .then((response) => response.json());
   const paired = await pair(page.request, port, offer.code, "Heading phone");
 
-  await stage(page, "Phone GPS", { version: 4, graph: { nodes: [], edges: [] } });
+  await stage(page, "Phone GPS", {
+    version: WORKSPACE_SNAPSHOT_VERSION,
+    graph: { nodes: [], edges: [] },
+  });
   const gps = await addGps(page);
   const inspector = page.getByRole("complementary", { name: "Inspector" });
   await inspector

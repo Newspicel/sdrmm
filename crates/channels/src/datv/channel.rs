@@ -11,7 +11,7 @@ use crate::datv::MIN_DATV_SYMBOL_RATE;
 use crate::datv::{SUPERFRAME_KEY, SuperframeStatus};
 use num_complex::Complex;
 use sdrmm_decoder::broadcast::{
-    BroadcastService, BroadcastServiceKind, BroadcastStatus, publish_status,
+    BroadcastService, BroadcastServiceKind, BroadcastStatus, LossLedger, publish_status,
 };
 use sdrmm_dsp::{FracResampler, flat_bandwidth_hz};
 use sdrmm_modem::{
@@ -36,7 +36,11 @@ use super::{
 use sdrmm_decoder::{Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_rate};
 use sdrmm_media::{Codec, Media};
 use sdrmm_modem::{
-    dvb::{PACKET, bb::StreamKind, dvbs::DvbsDecoder},
+    dvb::{
+        PACKET,
+        bb::StreamKind,
+        dvbs::{DvbsDecoder, DvbsMetrics},
+    },
     mpegts::{PesUnit, StreamKind as ElementaryKind, TsDemux},
 };
 
@@ -192,6 +196,8 @@ pub struct DatvChannel {
     protocols: Vec<u16>,
     units: Vec<PesUnit>,
     last: Acquired,
+    reported: DvbsMetrics,
+    ledger: LossLedger,
     video_units: u64,
     audio_units: u64,
     media: Media,
@@ -265,36 +271,12 @@ impl DatvChannel {
             .configure_superframes(superframe_settings(&self.params));
         self.protocols.clear();
         self.last = Acquired::default();
+        self.reported = DvbsMetrics::default();
         self.video_units = 0;
         self.audio_units = 0;
         self.media.reset();
         self.media_selection = None;
         Ok(())
-    }
-
-    fn count(&mut self) {
-        let Some(program) = self.demux.program() else {
-            return;
-        };
-        let video: Vec<u16> = program
-            .streams
-            .iter()
-            .filter(|stream| stream.kind.is_video())
-            .map(|stream| stream.pid)
-            .collect();
-        let audio: Vec<u16> = program
-            .streams
-            .iter()
-            .filter(|stream| stream.kind.is_audio())
-            .map(|stream| stream.pid)
-            .collect();
-        for unit in &self.units {
-            if video.contains(&unit.pid) {
-                self.video_units += 1;
-            } else if audio.contains(&unit.pid) {
-                self.audio_units += 1;
-            }
-        }
     }
 
     fn encapsulated(&self) -> Option<StreamKind> {
@@ -325,15 +307,19 @@ impl DatvChannel {
             for unit in &self.units {
                 if let Some((pid, kind)) = selection.audio
                     && unit.pid == pid
-                    && let Some(codec) = Codec::of_stream(kind)
                 {
-                    self.media.push(&codec, &unit.payload, unit.pts);
+                    self.audio_units += 1;
+                    if let Some(codec) = Codec::of_stream(kind) {
+                        self.media.push(&codec, &unit.payload, unit.pts);
+                    }
                 }
                 if let Some((pid, kind)) = selection.video
                     && unit.pid == pid
-                    && let Some(codec) = Codec::of_stream(kind)
                 {
-                    self.media.push(&codec, &unit.payload, unit.pts);
+                    self.video_units += 1;
+                    if let Some(codec) = Codec::of_stream(kind) {
+                        self.media.push(&codec, &unit.payload, unit.pts);
+                    }
                 }
             }
         }
@@ -439,14 +425,26 @@ impl DatvChannel {
                 let metrics = self.decoder.metrics();
                 (metrics.packets_ok, metrics.packets_bad)
             }
-            DatvStandard::DvbS2 => (
-                self.second.metrics.frames_ok,
-                self.second
-                    .metrics
-                    .frames_bad
-                    .saturating_add(self.second.metrics.transport_errors),
-            ),
+            DatvStandard::DvbS2 => {
+                let metrics = &self.second.metrics;
+                (
+                    metrics.frames_ok,
+                    metrics
+                        .frames_bad
+                        .saturating_add(metrics.transport_errors)
+                        .saturating_add(metrics.gse.dropped)
+                        .saturating_add(metrics.gse.crc_errors),
+                )
+            }
         }
+    }
+
+    /// Frames and packets lost so far: failed codewords, broken transport packets and gaps.
+    fn frames_bad(&self) -> u32 {
+        self.frames()
+            .1
+            .saturating_add(self.demux.dropped)
+            .saturating_add(self.demux.discontinuities)
     }
 
     fn frequency_error_hz(&self, acquired: Acquired) -> f32 {
@@ -475,9 +473,32 @@ impl DatvChannel {
             .map(|found| (SUPERFRAME_KEY.to_owned(), found))
     }
 
+    /// The SNR off the S2 frame headers while frames decode: the power coherence acquisition
+    /// reads stays near 1 dB on an APSK carrier, whatever its real SNR.
+    fn snr_db(&self, acquired: Acquired) -> f32 {
+        match self.params.standard {
+            DatvStandard::DvbS => acquired.snr_db,
+            DatvStandard::DvbS2 => self
+                .second
+                .snr_db()
+                .filter(|_| self.second.locked())
+                .unwrap_or(acquired.snr_db),
+        }
+    }
+
+    fn bit_error_rate(&mut self) -> Option<f32> {
+        let now = self.decoder.metrics();
+        let rate = window_bit_error_rate(now, self.reported);
+        self.reported = now;
+        rate
+    }
+
     fn report(&mut self, acquired: Acquired, out: &mut ChannelOutputs) {
         self.last = acquired;
-        let metrics = self.decoder.metrics();
+        let bit_error_rate = match self.params.standard {
+            DatvStandard::DvbS => self.bit_error_rate(),
+            DatvStandard::DvbS2 => None,
+        };
         let program = self.demux.program();
         publish_status(
             out,
@@ -492,22 +513,16 @@ impl DatvChannel {
                     DatvStandard::DvbS => acquired.locked,
                     DatvStandard::DvbS2 => acquired.locked || self.second.locked(),
                 },
-                snr_db: acquired.snr_db,
+                snr_db: self.snr_db(acquired),
                 frequency_error_hz: self.frequency_error_hz(acquired),
                 symbol_rate: Some(self.params.symbol_rate),
                 service_id: program.map(|program| u32::from(program.number)),
                 label: program.and_then(|program| program.name.clone()),
                 ensemble_label: program.and_then(|program| program.provider.clone()),
                 code_rate: self.coding(),
-                bit_error_rate: (self.params.standard == DatvStandard::DvbS)
-                    .then(|| metrics.byte_error_rate())
-                    .flatten(),
+                bit_error_rate,
                 frames_ok: self.frames().0,
-                frames_bad: self
-                    .frames()
-                    .1
-                    .saturating_add(self.demux.dropped)
-                    .saturating_add(self.demux.discontinuities),
+                frames_bad: self.frames_bad(),
                 data_error: self
                     .second
                     .superframe_format()
@@ -524,8 +539,23 @@ impl DatvChannel {
             }
             .with_system(self.params.standard),
             "program",
+            &mut self.ledger,
         );
     }
+}
+
+/// Bytes Reed-Solomon corrected between two readings of the metrics, per bit sent: a bit error
+/// rate that takes one wrong bit for each wrong byte, as holds at the low rates that matter.
+fn window_bit_error_rate(now: DvbsMetrics, before: DvbsMetrics) -> Option<f32> {
+    DvbsMetrics {
+        packets_ok: now.packets_ok.saturating_sub(before.packets_ok),
+        packets_bad: now.packets_bad.saturating_sub(before.packets_bad),
+        corrected_symbols: now
+            .corrected_symbols
+            .saturating_sub(before.corrected_symbols),
+    }
+    .byte_error_rate()
+    .map(|rate| rate / 8.0)
 }
 
 impl NativeChannel for DatvChannel {
@@ -552,6 +582,8 @@ impl NativeChannel for DatvChannel {
             protocols: Vec::new(),
             units: Vec::new(),
             last: Acquired::default(),
+            reported: DvbsMetrics::default(),
+            ledger: LossLedger::default(),
             video_units: 0,
             audio_units: 0,
             media: Media::new()?,
@@ -571,7 +603,11 @@ impl NativeChannel for DatvChannel {
 }
 
 impl Channel for DatvChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let wanted = params(&settings)?;
         let rebuild = wanted.symbol_rate != self.params.symbol_rate
             || wanted.standard != self.params.standard
@@ -588,20 +624,6 @@ impl Channel for DatvChannel {
                 .configure_superframes(superframe_settings(&wanted));
         }
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.acquisition.reset();
-        self.resampler.reset();
-        self.demod.reset();
-        self.decoder.reset();
-        self.second.reset();
-        self.demux.reset();
-        self.protocols.clear();
-        self.video_units = 0;
-        self.audio_units = 0;
-        self.media.reset();
-        self.media_selection = None;
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -657,7 +679,6 @@ impl Channel for DatvChannel {
             self.demux.push(packet, &mut units);
         }
         self.units = units;
-        self.count();
         self.read_audio(out);
         for acquired in &reports {
             self.report(*acquired, out);
@@ -701,7 +722,7 @@ mod tests {
         })
     }
 
-    fn drive(channel: &mut DatvChannel, iq: &[Complex<f32>]) -> Vec<BroadcastStatus> {
+    fn drive(channel: &mut impl Channel, iq: &[Complex<f32>]) -> Vec<BroadcastStatus> {
         let mut statuses = Vec::new();
         let mut out = ChannelOutputs::default();
         for block in iq.chunks(16_384) {
@@ -845,7 +866,38 @@ mod tests {
                 "{status:?}"
             );
             assert!(channel.video_units > 0, "{label} carried no video");
+            assert!(status.snr_db > 15.0, "{label}: {status:?}");
         }
+    }
+
+    #[test]
+    fn the_bit_error_rate_covers_only_the_last_report_window() {
+        let before = DvbsMetrics {
+            packets_ok: 1_000,
+            packets_bad: 10,
+            corrected_symbols: 5_000,
+        };
+        let clean = DvbsMetrics {
+            packets_ok: 1_100,
+            ..before
+        };
+        assert_eq!(window_bit_error_rate(clean, before), Some(0.0));
+        let noisy = DvbsMetrics {
+            packets_ok: 1_100,
+            packets_bad: 10,
+            corrected_symbols: 5_204,
+        };
+        let rate = window_bit_error_rate(noisy, before).expect("packets arrived");
+        assert!(
+            (rate - 204.0 / (100.0 * 204.0 * 8.0)).abs() < 1e-7,
+            "{rate}"
+        );
+        assert_eq!(window_bit_error_rate(before, before), None);
+        assert_eq!(
+            window_bit_error_rate(DvbsMetrics::default(), before),
+            None,
+            "a reset decoder starts a fresh window"
+        );
     }
 
     #[test]
@@ -947,18 +999,8 @@ mod tests {
 
     #[test]
     fn noise_reports_neither_a_lock_nor_a_program() {
-        let mut state = 0x0bad_c0deu32;
-        let iq: Vec<Complex<f32>> = (0..2 * input_rate_hz(&synth::datv::params()) as usize)
-            .map(|_| {
-                state ^= state << 13;
-                state ^= state >> 17;
-                state ^= state << 5;
-                Complex::new(
-                    (state >> 16) as f32 / 32_768.0 - 1.0,
-                    (state & 0xFFFF) as f32 / 32_768.0 - 1.0,
-                )
-            })
-            .collect();
+        let len = 2 * input_rate_hz(&synth::datv::params()) as usize;
+        let iq = sdrmm_decoder_test_support::complex_noise(0x0bad_c0de, 1.0, len);
         let mut channel = channel(None);
         let statuses = drive(&mut channel, &iq);
         assert!(statuses.iter().all(|status| !status.locked));
@@ -1019,6 +1061,13 @@ mod tests {
         );
     }
 
+    /// `clean` turned `turn` radians a sample, `esn0_db` above the noise at four samples a symbol.
+    fn in_noise(clean: &[Complex<f32>], esn0_db: f64, turn: f64, seed: u64) -> Vec<Complex<f32>> {
+        let turned =
+            sdrmm_decoder_test_support::frequency_shift(clean, turn / std::f64::consts::TAU, 1.0);
+        sdrmm_decoder_test_support::at_snr_in(&turned, esn0_db, 0.25, seed)
+    }
+
     fn s2_frames(
         modulation: crate::datv::dvbs2::frame::Modulation,
         rate: sdrmm_modem::dvb::ldpc::Rate,
@@ -1028,30 +1077,7 @@ mod tests {
     ) -> (u32, u32) {
         let clean = synth::datv::dvbs2_mode(2, modulation, rate, false, pilots)
             .expect("a synthetic signal");
-        let power = clean
-            .iter()
-            .map(num_complex::Complex::norm_sqr)
-            .sum::<f32>()
-            / clean.len() as f32;
-        let deviation = (power * 4.0 / 10f32.powf(esn0_db / 10.0) / 2.0).sqrt();
-        let mut state = 0x2468_ace1u32;
-        let mut uniform = move || {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            (state as f32 + 0.5) / 4_294_967_296.0
-        };
-        let iq: Vec<_> = clean
-            .iter()
-            .enumerate()
-            .map(|(n, &sample)| {
-                let (a, b) = (uniform(), uniform());
-                let radius = (-2.0 * a.ln()).sqrt() * deviation;
-                let noise = Complex::from_polar(radius, std::f32::consts::TAU * b);
-                let turn = (offset * n as f32).rem_euclid(std::f32::consts::TAU);
-                sample * Complex::from_polar(1.0, turn) + noise
-            })
-            .collect();
+        let iq = in_noise(&clean, f64::from(esn0_db), f64::from(offset), 0x2468_ace1);
         let mut channel = second_generation();
         let statuses = drive(&mut channel, &iq);
         statuses
@@ -1106,34 +1132,23 @@ mod tests {
     }
 
     #[test]
+    fn every_bad_frame_the_status_reports_is_booked_as_rejected() {
+        let iq = in_noise(&synth::datv::dvbs(2), 3.0, 0.002, 0x1357_9bdf);
+        let mut channel = sdrmm_decoder_test_support::Tallied::new(channel(None));
+        let statuses = drive(&mut channel, &iq);
+        let reported = statuses.last().map_or(0, |status| status.frames_bad);
+        assert!(reported > 0, "the noise was too kind to test anything");
+        assert!(
+            channel.losses().rejected() >= reported,
+            "{} booked, {reported} reported",
+            channel.losses().rejected()
+        );
+    }
+
+    #[test]
     fn first_generation_decodes_in_noise_with_a_carrier_offset() {
         let clean = synth::datv::dvbs(2);
-        let power = clean
-            .iter()
-            .map(num_complex::Complex::norm_sqr)
-            .sum::<f32>()
-            / clean.len() as f32;
-        let deviation = (power * 4.0 / 10f32.powf(0.5) / 2.0).sqrt();
-        let mut state = 0x1357_9bdfu32;
-        let mut uniform = move || {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            (state as f32 + 0.5) / 4_294_967_296.0
-        };
-        let iq: Vec<_> = clean
-            .iter()
-            .enumerate()
-            .map(|(n, &sample)| {
-                let (a, b) = (uniform(), uniform());
-                let noise = Complex::from_polar(
-                    (-2.0 * a.ln()).sqrt() * deviation,
-                    std::f32::consts::TAU * b,
-                );
-                let turn = (0.002 * n as f32).rem_euclid(std::f32::consts::TAU);
-                sample * Complex::from_polar(1.0, turn) + noise
-            })
-            .collect();
+        let iq = in_noise(&clean, 5.0, 0.002, 0x1357_9bdf);
         let mut channel = channel(None);
         let statuses = drive(&mut channel, &iq);
         let (ok, bad) = statuses

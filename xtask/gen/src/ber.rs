@@ -6,7 +6,7 @@ use sdrmm_modem_test_support::ber::{
     analog::{self as analog_harness, SinadCurve},
     catalog::{self, Entry, Measurement, analog as analog_catalog},
     impair::ChannelSpec,
-    sweep::{save_csv, save_json, sweep_ber},
+    sweep::{Measured, curve_faults, measure_ber, save_csv, save_json},
 };
 
 pub fn run(root: &Path, entry: &str, out: Option<&Path>, full: bool) -> Result<()> {
@@ -89,21 +89,15 @@ fn judge_analog(
     let (Some(lo), Some(hi)) = (curve.points.first(), curve.points.last()) else {
         return Err(format!("{}: the sweep produced no usable point", m.stem));
     };
-    match analog_harness::load_json(&root.join(m.artifact())) {
-        Ok(committed) => {
-            let drift = analog_harness::worst_shortfall_db_vs_curve(
-                curve, &committed, lo.snr_db, hi.snr_db,
-            );
-            println!("{}: drift vs committed {drift:+.4} dB", m.stem);
-            if drift.abs() >= catalog::DRIFT_TOLERANCE_DB {
-                faults.push(format!("{} drifted {drift:+.4} dB", m.stem));
-            }
+    let sole = matches!(m.reference, analog_catalog::AnalogReference::Committed);
+    let loaded = analog_harness::load_json(&root.join(m.artifact()));
+    if let Some(committed) = baseline(loaded, m.stem, &m.artifact(), sole, &mut faults) {
+        let drift =
+            analog_harness::worst_shortfall_db_vs_curve(curve, &committed, lo.snr_db, hi.snr_db);
+        println!("{}: drift vs committed {drift:+.4} dB", m.stem);
+        if drift.abs() >= catalog::DRIFT_TOLERANCE_DB {
+            faults.push(format!("{} drifted {drift:+.4} dB", m.stem));
         }
-        Err(_) => println!(
-            "{}: no committed artifact at {}: nothing to guard against",
-            m.stem,
-            m.artifact()
-        ),
     }
     match m.reference.oracle() {
         Some((name, oracle, from_db, tolerance)) if hi.snr_db >= from_db => {
@@ -145,10 +139,10 @@ fn write_sinad_curve(curve: &SinadCurve, dir: &Path, stem: &str) -> Result<()> {
 fn measure(root: &Path, entry: &Entry, dir: &Path, full: bool) -> Result<()> {
     let mut failures = Vec::new();
     for m in entry.measurements {
-        let curve = sweep(m, full);
-        print_points(&curve);
-        write_curve(&curve, dir, &m.stem.replace('/', "_"))?;
-        if let Err(fault) = judge(root, m, &curve) {
+        let measured = sweep(m, full);
+        print_points(&measured.curve);
+        write_curve(&measured.curve, dir, &m.stem.replace('/', "_"))?;
+        if let Err(fault) = judge(root, m, &measured) {
             println!("FAIL: {fault}");
             failures.push(fault);
         } else {
@@ -173,9 +167,9 @@ fn measure(root: &Path, entry: &Entry, dir: &Path, full: bool) -> Result<()> {
     );
 }
 
-fn sweep(m: &Measurement, full: bool) -> Curve {
+fn sweep(m: &Measurement, full: bool) -> Measured {
     let tier = m.tier(full);
-    sweep_ber(
+    measure_ber(
         &(m.link)(),
         &ChannelSpec::default(),
         tier.grid,
@@ -185,32 +179,24 @@ fn sweep(m: &Measurement, full: bool) -> Curve {
     )
 }
 
-fn judge(root: &Path, m: &Measurement, curve: &Curve) -> std::result::Result<(), String> {
+fn judge(root: &Path, m: &Measurement, measured: &Measured) -> std::result::Result<(), String> {
     let mut faults = Vec::new();
 
-    let path = root.join(m.artifact());
-    match sdrmm_modem_test_support::ber::sweep::load_json(&path) {
-        Ok(committed) => match m.drift_db(curve, &committed) {
-            Some(drift) => {
-                println!(
-                    "{}: drift vs committed {drift:+.4} dB (tolerance {} dB)",
-                    m.stem,
-                    catalog::DRIFT_TOLERANCE_DB
-                );
-                if drift.abs() >= catalog::DRIFT_TOLERANCE_DB {
-                    faults.push(format!("{} drifted {drift:+.4} dB", m.stem));
-                }
-            }
-            None => faults.push(format!("{}: the sweep produced no usable point", m.stem)),
-        },
-        Err(_) => println!(
-            "{}: no committed artifact at {}: nothing to guard against",
+    let sole = matches!(m.reference, catalog::Reference::Committed);
+    let loaded = sdrmm_modem_test_support::ber::sweep::load_json(&root.join(m.artifact()));
+    if let Some(committed) = baseline(loaded, m.stem, &m.artifact(), sole, &mut faults) {
+        let points = measured.curve.points.len();
+        let held = committed.points.get(..points).unwrap_or(&committed.points);
+        let drifted = curve_faults(m.stem, measured, held);
+        println!(
+            "{}: {} of {points} points off the committed curve",
             m.stem,
-            m.artifact()
-        ),
+            drifted.len()
+        );
+        faults.extend(drifted);
     }
 
-    match m.reference_gap(curve) {
+    match m.reference_gap(&measured.curve) {
         Some((reference, gap, tolerance)) => {
             println!(
                 "{}: {gap:+.4} dB vs {reference} (tolerance {tolerance} dB)",
@@ -230,6 +216,34 @@ fn judge(root: &Path, m: &Measurement, curve: &Curve) -> std::result::Result<(),
         Ok(())
     } else {
         Err(faults.join("; "))
+    }
+}
+
+/// The committed curve, if there is one. A file that does not load is a fault, and so is a
+/// missing one when the committed curve is the only reference the measurement has.
+fn baseline<T>(
+    loaded: std::io::Result<T>,
+    stem: &str,
+    artifact: &str,
+    sole_reference: bool,
+    faults: &mut Vec<String>,
+) -> Option<T> {
+    match loaded {
+        Ok(committed) => Some(committed),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && !sole_reference => {
+            println!("{stem}: no committed artifact at {artifact}: nothing to guard against");
+            None
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            faults.push(format!(
+                "{stem}: no committed curve at {artifact}: commit the baseline first"
+            ));
+            None
+        }
+        Err(err) => {
+            faults.push(format!("{stem}: {artifact} does not load: {err}"));
+            None
+        }
     }
 }
 
@@ -287,6 +301,36 @@ mod tests {
             names.dedup();
             assert_eq!(names.len(), count, "{} writes colliding files", entry.name);
         }
+    }
+
+    fn bpsk_ideal() -> (Measurement, Measured) {
+        let m = catalog::find("bpsk-ideal").expect("entry").measurements[0];
+        let committed = crate::root().join(m.artifact());
+        let curve = sdrmm_modem_test_support::ber::sweep::load_json(&committed).expect("curve");
+        (m, Measured::scattered(curve))
+    }
+
+    #[test]
+    fn a_corrupt_committed_curve_is_a_fault() {
+        let (m, curve) = bpsk_ideal();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(m.artifact());
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("create");
+        std::fs::write(&path, "{").expect("write");
+        let fault = judge(dir.path(), &m, &curve).expect_err("a corrupt curve guards nothing");
+        assert!(fault.contains("does not load"), "{fault}");
+    }
+
+    #[test]
+    fn a_commit_and_guard_measurement_needs_its_curve() {
+        let (m, curve) = bpsk_ideal();
+        let m = Measurement {
+            reference: catalog::Reference::Committed,
+            ..m
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fault = judge(dir.path(), &m, &curve).expect_err("nothing to judge against");
+        assert!(fault.contains("commit the baseline first"), "{fault}");
     }
 
     #[test]

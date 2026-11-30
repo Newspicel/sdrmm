@@ -192,6 +192,7 @@ fn band(params: &Q65Params) -> (f64, f64) {
 
 pub(crate) fn q65_decoder() -> Native<Q65Params> {
     let decoder = Native::new::<Q65Channel>(band)
+        .keeps_state_on_retune(crate::weak_signal::KEEPS_WORKER)
         .filter(|params| search_filter(search(params)))
         .home(50_275_000.0)
         .form(form)

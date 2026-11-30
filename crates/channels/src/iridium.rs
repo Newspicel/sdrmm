@@ -89,7 +89,9 @@ use self::ira::IridiumFrame;
 use self::receiver::{ChannelDecoder, Shown};
 use self::wideband::{USABLE_FRACTION, WidebandDecoder};
 use sdrmm_decoder::link::{self, DataLinkMessage, Fields, Quality};
-use sdrmm_decoder::{Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_rate};
+use sdrmm_decoder::{
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, Tally, check_rate,
+};
 use sdrmm_modem::constellation::{Constellation, tables};
 
 const CHANNEL_RATE: f64 = 250_000.0;
@@ -138,10 +140,10 @@ impl Decoder {
         }
     }
 
-    fn rejected(&self) -> u32 {
+    fn lost(&mut self) -> &mut Tally {
         match self {
-            Self::Channel(decoder) => decoder.rejected(),
-            Self::Wide(decoder) => decoder.rejected(),
+            Self::Channel(decoder) => &mut decoder.lost,
+            Self::Wide(decoder) => &mut decoder.lost,
         }
     }
 
@@ -240,7 +242,11 @@ impl NativeChannel for IridiumChannel {
 }
 
 impl Channel for IridiumChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         if params(&settings)?.span == self.span {
             Ok(())
         } else {
@@ -253,6 +259,7 @@ impl Channel for IridiumChannel {
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
         self.frames.clear();
         self.decoder.process(iq, &mut self.frames);
+        out.book(self.decoder.lost());
         let shown = self.decoder.shown();
         if out.symbols.wanted() && !shown.points.is_empty() {
             out.symbols.linear(
@@ -267,9 +274,5 @@ impl Channel for IridiumChannel {
                 .iter()
                 .map(|frame| DecoderEvent::tagged(EventKind::named("iridium"), &message(frame))),
         );
-    }
-
-    fn rejected(&self) -> u32 {
-        self.decoder.rejected()
     }
 }

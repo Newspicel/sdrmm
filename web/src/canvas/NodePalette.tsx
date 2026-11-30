@@ -4,7 +4,7 @@ import { formatHz } from "../components/format";
 import { SearchField } from "../components/ListPanel";
 import { Tip } from "../components/Tip";
 import type { NodeKind } from "../lib/types";
-import { useWorkspaceContext } from "./context";
+import { useWorkspaceSelect } from "./context";
 import {
   filterPalette,
   firstPaletteItem,
@@ -19,15 +19,13 @@ import {
 const SECTION_KEY = "sdrmm.palette.section";
 
 export function NodePalette({ onAdd }: { onAdd: (kind: NodeKind, typeId?: string) => void }) {
-  const workspace = useWorkspaceContext();
+  const catalog = useWorkspaceSelect((workspace) => workspace.context.catalog, Object.is);
+  const channelTypes = useWorkspaceSelect((workspace) => workspace.context.channelTypes, Object.is);
+  const encoderTypes = useWorkspaceSelect((workspace) => workspace.context.encoderTypes, Object.is);
   const [query, setQuery] = useState("");
   const [section, setSection] = useState<PaletteSection>(storedSection);
   const listRef = useRef<HTMLDivElement>(null);
-  const all = paletteGroups(
-    workspace.context.catalog,
-    workspace.context.channelTypes,
-    workspace.context.encoderTypes,
-  );
+  const all = paletteGroups(catalog, channelTypes, encoderTypes);
   const found = filterPalette(all, query);
   const searching = query.trim() !== "";
   const shown = searching ? found : sectionGroups(all, section);

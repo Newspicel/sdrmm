@@ -6,7 +6,7 @@ use std::{
 use sdrmm_wire::PatchGraph;
 use tokio::sync::watch;
 
-use crate::{AppState, apply, rest::lock_gate, workspace};
+use crate::{AppState, apply, rest::lock_gate, supervise::Restart, workspace};
 
 /// Which controllers hold which nodes on. A radio or recorder with a wired run input rests until
 /// one of its controllers says on. The saved patch never changes: [`RunGate::gated`] lays the
@@ -61,34 +61,32 @@ fn resting_radios(graph: &PatchGraph) -> BTreeSet<String> {
 
 /// Closes a radio when its controllers let it rest and opens it again when one says on.
 pub(crate) fn follow(state: &AppState) {
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
-        tracing::warn!("no runtime in context: wired radios will not follow their controllers");
-        return;
-    };
-    let mut holds = state.runs.subscribe();
-    let mut patch = state.resolved.subscribe();
-    let state = state.clone();
-    handle.spawn(async move {
-        let mut resting = BTreeSet::new();
-        loop {
-            let moved = tokio::select! {
-                changed = holds.changed() => changed.map(|()| true),
-                changed = patch.changed() => changed.map(|()| false),
-            };
-            let Ok(moved) = moved else {
-                return;
-            };
-            let app = state.clone();
-            let was = std::mem::take(&mut resting);
-            match tokio::task::spawn_blocking(move || settle(&app, was, moved)).await {
-                Ok(now) => resting = now,
-                Err(error) => {
-                    tracing::error!(%error, "following run controllers stopped");
-                    return;
+    let kept = state.clone();
+    state
+        .supervisor
+        .keep("run controllers", Restart::OnPanic, move || {
+            let mut holds = kept.runs.subscribe();
+            let mut patch = kept.resolved.subscribe();
+            let state = kept.clone();
+            async move {
+                let mut resting = BTreeSet::new();
+                loop {
+                    let moved = tokio::select! {
+                        changed = holds.changed() => changed.map(|()| true),
+                        changed = patch.changed() => changed.map(|()| false),
+                    };
+                    let Ok(moved) = moved else {
+                        return;
+                    };
+                    let app = state.clone();
+                    let was = std::mem::take(&mut resting);
+                    let step = move || settle(&app, was, moved);
+                    if let Some(now) = state.supervisor.step("run controllers", step).await {
+                        resting = now;
+                    }
                 }
             }
-        }
-    });
+        });
 }
 
 /// Reads the active workspace under the apply gate, so a switch that finished while this waited

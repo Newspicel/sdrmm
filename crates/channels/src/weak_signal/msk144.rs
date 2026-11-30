@@ -390,6 +390,7 @@ fn kinds() -> Vec<KindSpec> {
 
 pub(crate) fn msk144_decoder() -> Native<Msk144Params> {
     let decoder = Native::new::<Msk144Channel>(|params| band(*params))
+        .keeps_state_on_retune(super::KEEPS_WORKER)
         .filter(|params| filter(*params))
         .home(50_260_000.0)
         .signatures(signatures)

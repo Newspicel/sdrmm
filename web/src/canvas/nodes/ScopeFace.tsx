@@ -40,7 +40,14 @@ import { PlotHint } from "./PlotIdle";
 import { ScopeMenu } from "./ScopeMenu";
 import { ScopeSettings } from "./ScopeSettings";
 import { markerName, type ScopeChannels, useScopeChannels } from "./scopeChannels";
-import { type ScopeDisplay, useScopeDisplay } from "./scopeDisplay";
+import {
+  clampTraceFraction,
+  nudgeTraceFraction,
+  type ScopeDisplay,
+  TRACE_MAX,
+  TRACE_MIN,
+  useScopeDisplay,
+} from "./scopeDisplay";
 import {
   displayWindow,
   type FrameMeta,
@@ -56,8 +63,6 @@ import type { TrunkChannelOwner } from "./trunk";
 
 const NO_CHANNELS: readonly ChannelInfo[] = [];
 
-const TRACE_MIN = 0.15;
-const TRACE_MAX = 0.75;
 const LABEL_TOP_PX = 28;
 
 export function ScopeFace({ node }: { node: PatchNode }) {
@@ -191,7 +196,7 @@ function Spectrum({
       onPointerDown={gesture.onPointerDown}
       onPointerMove={gesture.onPointerMove}
       onPointerUp={gesture.onPointerUp}
-      onPointerCancel={gesture.onPointerUp}
+      onPointerCancel={gesture.onPointerCancel}
       onPointerLeave={() => gesture.hover(null)}
       onContextMenu={picks.onContextMenu}
       onDoubleClick={onDoubleClick}
@@ -449,9 +454,13 @@ function Divider({
     <div
       role="separator"
       aria-orientation="horizontal"
-      aria-label={`Trace and waterfall split, ${Math.round(fraction * 100)}% trace`}
+      aria-label="Trace and waterfall split"
+      aria-valuenow={Math.round(fraction * 100)}
+      aria-valuemin={Math.round(TRACE_MIN * 100)}
+      aria-valuemax={Math.round(TRACE_MAX * 100)}
+      tabIndex={0}
       data-plot-chrome
-      className="group relative z-10 -my-1 h-[9px] shrink-0 cursor-row-resize touch-none touch:before:absolute touch:before:inset-x-0 touch:before:-inset-y-2"
+      className="group relative z-10 -my-1 h-[9px] shrink-0 cursor-row-resize touch-none focus-visible:outline-none touch:before:absolute touch:before:inset-x-0 touch:before:-inset-y-2"
       onPointerDown={(event) => {
         event.stopPropagation();
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -463,16 +472,24 @@ function Divider({
         event.stopPropagation();
         const rect = plotRef.current.getBoundingClientRect();
         const next = (event.clientY - rect.top) / rect.height;
-        onFraction(Math.min(TRACE_MAX, Math.max(TRACE_MIN, next)));
+        onFraction(clampTraceFraction(next));
       }}
       onPointerUp={(event) => {
         event.stopPropagation();
         event.currentTarget.releasePointerCapture(event.pointerId);
       }}
+      onKeyDown={(event) => {
+        const next = nudgeTraceFraction(fraction, event.key);
+        if (next !== null) {
+          event.preventDefault();
+          event.stopPropagation();
+          onFraction(next);
+        }
+      }}
     >
       <span
         aria-hidden
-        className="absolute inset-x-0 top-1 h-px bg-plot-ink-dim/40 group-hover:bg-accent"
+        className="absolute inset-x-0 top-1 h-px bg-plot-ink-dim/40 group-hover:bg-accent group-focus-visible:bg-accent"
       />
     </div>
   );

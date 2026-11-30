@@ -18,7 +18,9 @@ pub(crate) const DATA_BITS: usize = (PACKET_LEN + CRC_LEN) * 8;
 pub(crate) const PARITY_BITS: usize = 516;
 pub(crate) const CODE_BITS: usize = DATA_BITS + PARITY_BITS;
 pub(crate) const FRAME_BYTES: usize = PACKET_LEN + CRC_LEN + PARITY_LEN;
+#[cfg(any(test, feature = "synth"))]
 pub(crate) const PREAMBLE: u8 = 0x55;
+#[cfg(any(test, feature = "synth"))]
 pub(crate) const PREAMBLE_LEN: usize = 16;
 pub(crate) const UNIQUE_WORD: [u8; 4] = [0xAB, 0xCD, 0xEF, 0x01];
 pub(crate) const UART_BITS: usize = 10;
@@ -132,11 +134,6 @@ impl Deframer {
         self.bytes
             .first_chunk::<PACKET_LEN>()
             .unwrap_or(&[0; PACKET_LEN])
-    }
-
-    pub(crate) fn reset(&mut self) {
-        self.register = 0;
-        self.collecting = None;
     }
 
     const fn frame_symbols(&self) -> usize {

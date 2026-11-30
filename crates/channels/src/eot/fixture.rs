@@ -9,7 +9,7 @@ pub(crate) fn eot_decoder() -> Positive {
         r#""pressure_psig":90"#,
         r#""battery_charge_pct":76"#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

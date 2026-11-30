@@ -258,7 +258,7 @@ fn the_bytes_on_the_wire_arrive_as_rtl_sdr_samples() {
     device.rx_start(vec![sink]).expect("streams");
 
     let block = blocks.recv_timeout(DEADLINE).expect("samples arrive");
-    let expected = |code: u8| (f32::from(code) - 127.4) / 127.5;
+    let expected = |code: u8| sdrmm_device::rtl2832::CODING.level(code);
     assert!((block[0].re - expected(0)).abs() < 1e-6, "{:?}", block[0]);
     assert!((block[0].im - expected(1)).abs() < 1e-6, "{:?}", block[0]);
     assert!((block[1].re - expected(2)).abs() < 1e-6, "{:?}", block[1]);

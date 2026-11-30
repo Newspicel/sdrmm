@@ -10,7 +10,7 @@ use sdrmm_modem::{
 };
 use sdrmm_modem_test_support::ber::{
     Curve, MIN_ERRORS_PER_POINT,
-    catalog::{self, DRIFT_TOLERANCE_DB, Entry, Measurement, linear},
+    catalog::{self, Entry, Measurement, linear},
     e2e::{Payloads, channel_at_margin, loopback},
     impair::{Cfo, ChannelSpec, ClockError, Drift, IqImbalance, TimingOffset},
     limits::{self, CompositeProfile, Criterion, LimitRow, LimitsTable},
@@ -83,22 +83,12 @@ fn every_chain_round_trips_a_noiseless_payload() {
 #[test]
 fn every_committed_curve_reproduces_its_smoke_prefix() {
     for m in linear_measurements() {
-        let link = (m.link)();
-        let tier = m.tier(false);
-        let measured = sweep::sweep_ber(
-            &link,
+        sweep::assert_prefix_matches(
+            m.stem,
+            &(m.link)(),
             &ChannelSpec::default(),
-            tier.grid,
-            tier.seed,
-            tier.min_errors,
-            tier.max_trial_bits,
-        );
-        let committed = load_curve(m.stem);
-        let drift = m.drift_db(&measured, &committed).unwrap();
-        assert!(
-            drift.abs() < DRIFT_TOLERANCE_DB,
-            "{}: smoke prefix drifted {drift:+.3} dB from the committed curve",
-            m.stem
+            &m.full,
+            &load_curve(m.stem),
         );
     }
 }
@@ -556,28 +546,12 @@ fn write_perf(stem: &str, measured: &[PerfBaseline]) {
 }
 
 fn compare_perf_baseline(stem: &str, measured: &[PerfBaseline]) {
-    let committed = perf::committed_for_host(
-        &perf::load_baselines(&baseline_path(stem)).unwrap(),
+    perf::gate(
+        measured,
+        &baseline_path(stem),
         stem,
         "cargo test -p sdrmm-modem --release --test integration linear_bundles::write_perf_baselines -- --ignored",
     );
-    match perf::compare_perf(measured, &committed, perf::REGRESSION_FRACTION) {
-        Ok(changes) => {
-            for c in changes {
-                eprintln!(
-                    "{}: {:+.1}% vs baseline ({:.1} -> {:.1} MS/s)",
-                    c.bench,
-                    100.0 * c.change_fraction,
-                    c.committed_msamples_per_s,
-                    c.measured_msamples_per_s
-                );
-            }
-        }
-        Err(regressions) => panic!(
-            "{stem} throughput regressions past {:.0}%: {regressions:#?}",
-            100.0 * perf::REGRESSION_FRACTION
-        ),
-    }
 }
 
 #[test]
@@ -667,8 +641,26 @@ fn write_linear_limits() {
 }
 
 #[test]
+#[ignore = "full sweeps; nightly holds every committed linear curve over its whole grid"]
+fn every_committed_curve_holds_over_its_full_grid() {
+    for m in linear_measurements() {
+        let tier = m.tier(true);
+        let measured = sweep::measure_ber(
+            &(m.link)(),
+            &ChannelSpec::default(),
+            tier.grid,
+            tier.seed,
+            tier.min_errors,
+            tier.max_trial_bits,
+        );
+        sweep::assert_curve_matches(m.stem, &measured, &load_curve(m.stem));
+    }
+}
+
+#[test]
 #[ignore = "full sweeps; run in release to (re)generate the committed equalised curves"]
-fn measure_equalised_curves_full() {
+fn write_equalised_curves() {
+    perf::require_baseline_write("equalised BER curve");
     for m in catalog::equalised::MEASUREMENTS {
         write_curve(m);
     }

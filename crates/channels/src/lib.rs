@@ -111,6 +111,7 @@ pub mod synth {
     pub use crate::gnss::synth as gnss;
     pub use crate::goes_hrit::synth as goes_hrit;
     pub use crate::gsm::synth as gsm;
+    pub use crate::hrpt::synth as hrpt;
     #[cfg(any(test, feature = "fixtures"))]
     pub use crate::ident::fixtures as ident_fixtures;
     pub use crate::ism_survey::synth as ism_survey;

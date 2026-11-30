@@ -474,7 +474,7 @@ impl Shaped for AudioFrame<'_> {
 
 impl Shaped for IqFrame<'_> {
     fn shape_holds(&self) -> bool {
-        true
+        !self.samples.is_empty() && self.samples.len().is_multiple_of(2)
     }
 }
 

@@ -1,9 +1,12 @@
+import { MutationObserver } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import {
   networkExportControlsLocked,
   networkExportMutationOptions,
 } from "../../components/networkExport";
+import { toaster } from "../../lib/toasts";
 import type { NetworkExportSettings, NetworkExportStatus } from "../../lib/types";
+import { createQueryClient } from "../../Root";
 
 const settings: NetworkExportSettings = {
   transport: "tcp",
@@ -44,10 +47,16 @@ describe("NetworkExportFace lifecycle", () => {
     expect(networkExportControlsLocked({ kind: "active", status }, false)).toBe(true);
   });
 
-  it("routes request failures to the toast callback", () => {
-    const notify = vi.fn();
-    const options = networkExportMutationOptions("net-a", undefined, notify);
-    options.onError(new Error("destination refused"));
-    expect(notify).toHaveBeenCalledWith("destination refused");
+  it("toasts a refused request once", async () => {
+    toaster.dismiss();
+    const request = vi.fn(async () => {
+      throw new Error("destination refused");
+    });
+    const observer = new MutationObserver(
+      createQueryClient(),
+      networkExportMutationOptions("net-a", request),
+    );
+    await observer.mutate("start").catch(() => undefined);
+    expect(toaster.toasts().map((toast) => toast.title)).toEqual(["destination refused"]);
   });
 });

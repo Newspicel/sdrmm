@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type NodeHotkeys, nodeHotkeys, PICK_A_DECODER, PICK_A_RADIO } from "./appHotkeys";
+import { type HotkeyActions, onHotkey } from "./canvas/useHotkeys";
 import type { ChannelDescriptor, PatchNode } from "./lib/types";
 
 const VOICE: ChannelDescriptor[] = ["low", "high"].map((type_id) => ({
@@ -82,5 +83,74 @@ describe("node hotkeys", () => {
     const decoder = hotkeys({ selectedNode: VOICE_NODE, selectedHz: 1 });
     decoder.actions.toggleSquelch();
     expect(decoder.applyEdit).toHaveBeenCalledWith("voice", expect.any(Function));
+  });
+});
+
+class FakeElement {
+  readonly isContentEditable = false;
+  readonly within: readonly string[];
+
+  constructor(within: readonly string[] = []) {
+    this.within = within;
+  }
+
+  closest(selectors: string): FakeElement | null {
+    const wanted = selectors.split(",").map((selector) => selector.trim());
+    return wanted.some((selector) => this.within.includes(selector)) ? this : null;
+  }
+}
+
+class FakeInput extends FakeElement {}
+
+function press(key: string, target: FakeElement): KeyboardEvent {
+  return {
+    key,
+    target,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    preventDefault: vi.fn(),
+  } as unknown as KeyboardEvent;
+}
+
+function every(tune: HotkeyActions["tune"]): HotkeyActions {
+  return {
+    tune,
+    stepBy: vi.fn(),
+    focusDial: vi.fn(),
+    cycleMode: vi.fn(),
+    adjustSquelch: vi.fn(),
+    toggleSquelch: vi.fn(),
+    selectChannel: vi.fn(),
+    selectNode: vi.fn(),
+    togglePin: vi.fn(),
+    toggleView: vi.fn(),
+    toggleFull: vi.fn(),
+    undo: vi.fn(),
+    redo: vi.fn(),
+    showHelp: vi.fn(),
+  };
+}
+
+describe("global hotkeys", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("tune from the canvas but not from inside an open dialog", () => {
+    vi.stubGlobal("HTMLElement", FakeElement);
+    vi.stubGlobal("HTMLInputElement", FakeInput);
+    vi.stubGlobal("HTMLTextAreaElement", FakeInput);
+    const { actions, tuneNode } = hotkeys({ selectedNode: DEVICE, selectedHz: 100e6 });
+    const act = every(actions.tune);
+
+    onHotkey(act, press("ArrowRight", new FakeElement(['[role="dialog"]'])));
+    onHotkey(act, press("v", new FakeElement(['[role="dialog"]'])));
+    expect(tuneNode).not.toHaveBeenCalled();
+    expect(act.toggleView).not.toHaveBeenCalled();
+
+    onHotkey(act, press("ArrowRight", new FakeElement()));
+    expect(tuneNode).toHaveBeenCalledWith("dev", 100e6 + 12_500);
   });
 });

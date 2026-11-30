@@ -149,7 +149,7 @@ fn cbc_nist_sp800_38a_f22() {
 }
 
 fn rc4_stream(key: &str, offset: usize) -> Vec<u8> {
-    let mut cipher = Rc4::new(&bytes(key));
+    let mut cipher = Rc4::new(&bytes(key)).unwrap();
     cipher.skip(offset);
     let mut block = vec![0u8; 16];
     cipher.apply(&mut block);
@@ -174,12 +174,30 @@ fn rc4_rfc6229_forty_bit_key_after_dropping_256_bytes() {
 
 #[test]
 fn rc4_rekeying_starts_the_keystream_over() {
-    let mut cipher = Rc4::new(&bytes("0102030405"));
+    let mut cipher = Rc4::new(&bytes("0102030405")).unwrap();
     cipher.skip(77);
-    cipher.rekey(&bytes("0102030405"));
+    assert!(cipher.rekey(&bytes("0102030405")));
     let mut block = vec![0u8; 16];
     cipher.apply(&mut block);
     assert_eq!(block, bytes("b2396305f03dc027ccc3524a0a1118a8"));
+}
+
+#[test]
+fn rc4_refuses_an_empty_key() {
+    assert!(Rc4::new(&[]).is_none());
+    let mut cipher = Rc4::new(&bytes("0102030405")).unwrap();
+    assert!(!cipher.rekey(&[]));
+    let mut block = vec![0u8; 16];
+    cipher.apply(&mut block);
+    assert_eq!(block, bytes("b2396305f03dc027ccc3524a0a1118a8"));
+}
+
+#[test]
+fn rc4_keyed_by_an_array_matches_a_keyed_slice() {
+    let mut array = Rc4::keyed(&[0x01, 0x02, 0x03, 0x04, 0x05]);
+    let mut block = vec![0u8; 16];
+    array.apply(&mut block);
+    assert_eq!(block, rc4_stream("0102030405", 0));
 }
 
 #[test]

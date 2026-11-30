@@ -37,14 +37,16 @@ pub(crate) async fn run(
     let mut announce_tick = ticker(ANNOUNCE_INTERVAL);
     let mut prune_tick = ticker(PRUNE_INTERVAL);
     let mut unannounced = false;
+    let mut retrying = 0;
     let mut records = records;
     loop {
         tokio::select! {
             received = records.recv() => match received {
                 Ok(Decoded::Record(routed)) if routed.history => {
                     batch.push(*routed);
-                    if batch.len() >= BATCH_MAX {
+                    if full(batch.len(), retrying) {
                         unannounced |= flush(&store, &mut batch, &dropped).await;
+                        retrying = batch.len();
                     }
                 }
                 Ok(Decoded::Record(_)) => {}
@@ -62,6 +64,7 @@ pub(crate) async fn run(
             },
             _ = flush_tick.tick() => {
                 unannounced |= flush(&store, &mut batch, &dropped).await;
+                retrying = batch.len();
             }
             _ = announce_tick.tick() => {
                 if std::mem::take(&mut unannounced) {
@@ -82,6 +85,12 @@ fn ticker(period: Duration) -> tokio::time::Interval {
     ticker
 }
 
+/// A batch flushes once full. Rows a refused insert kept for retry wait for the tick or a full
+/// batch on top of them, so a failing store is not retried on every record.
+const fn full(batch: usize, retrying: usize) -> bool {
+    batch >= retrying + BATCH_MAX
+}
+
 fn announce(engine: &Weak<Engine>) {
     if let Some(engine) = engine.upgrade() {
         engine.emit_scope(StateScope::DecoderLog);
@@ -93,6 +102,7 @@ async fn flush(store: &Arc<Store>, batch: &mut Vec<Routed>, dropped: &AtomicU64)
         return false;
     }
     let records = std::mem::take(batch);
+    let rows = records.len() as u64;
     let owned = store.clone();
     let written = tokio::task::spawn_blocking(move || {
         let result = owned.insert_decoder_events(&records);
@@ -113,7 +123,8 @@ async fn flush(store: &Arc<Store>, batch: &mut Vec<Routed>, dropped: &AtomicU64)
             false
         }
         Err(err) => {
-            tracing::error!(error = %err, "decoder log writer task failed");
+            dropped.fetch_add(rows, Ordering::Relaxed);
+            tracing::error!(error = %err, rows, "decoder log writer task failed");
             false
         }
     }
@@ -400,6 +411,14 @@ mod tests {
             .query_decoder_log(&DecoderLogQuery::default())
             .expect("query");
         assert_eq!(entries[0].station.as_deref(), Some("4CA2D4"));
+    }
+
+    #[test]
+    fn a_refused_batch_waits_for_a_full_batch_more_before_retrying() {
+        assert!(!full(BATCH_MAX - 1, 0));
+        assert!(full(BATCH_MAX, 0));
+        assert!(!full(RETRY_MAX + 1, RETRY_MAX));
+        assert!(full(RETRY_MAX + BATCH_MAX, RETRY_MAX));
     }
 
     #[tokio::test]

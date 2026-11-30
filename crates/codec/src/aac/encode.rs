@@ -177,7 +177,10 @@ pub(super) struct Element {
 fn read_fill(reader: &mut BitReader<'_>, sbr: &mut Vec<bool>) -> Option<()> {
     let mut count = reader.read(4)? as usize;
     if count == 15 {
-        count += reader.read(8)? as usize - 1;
+        count = 14 + reader.read(8)? as usize;
+    }
+    if reader.remaining() < count * 8 {
+        return None;
     }
     let start = reader.position();
     if count > 0 && reader.read(4)? == super::SBR_EXTENSION {

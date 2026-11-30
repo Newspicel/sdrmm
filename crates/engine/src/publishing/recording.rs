@@ -92,7 +92,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let stem = directory.path().join("stalled");
         let writer = SigmfWriter::create(&stem, rate, 100_000_000.0, "test").unwrap();
-        let (tap, position, messages, shared) = create_tap(rate);
+        let (tap, messages, shared) = create_tap(rate);
+        let position = tap.position();
         let mut samples = vec![Complex::new(0.0, 0.0); DSP_BLOCK];
         for index in 0..count {
             samples.fill(Complex::new(index as f32, -(index as f32)));
@@ -152,7 +153,7 @@ mod tests {
     fn exhausted_recording_capacity_fails_without_blocking_or_allocating_on_dsp() {
         let rate = 48_000.0;
         let count = queue_depth(rate);
-        let (tap, _position, messages, shared) = create_tap(rate);
+        let (tap, messages, shared) = create_tap(rate);
         let samples = vec![Complex::new(0.25, -0.5); DSP_BLOCK];
         for index in 0..count {
             assert!(tap.push(&samples, (index * DSP_BLOCK) as u64, 100_000_000.0));
@@ -184,7 +185,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let stem = directory.path().join("batched");
         let writer = SigmfWriter::create(&stem, rate, 100_000_000.0, "test").unwrap();
-        let (tap, position, messages, shared) = create_tap(rate);
+        let (tap, messages, shared) = create_tap(rate);
+        let position = tap.position();
         let mut publisher = RecordingPublisher::new(rate).unwrap();
         let count = crate::runtime::MAX_DSP_BLOCK + 17;
         let samples: Vec<_> = (0..2 * count)

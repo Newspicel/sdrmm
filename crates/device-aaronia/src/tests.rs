@@ -1,6 +1,6 @@
 use std::sync::mpsc;
 
-use sdrmm_device::{LaneEvent, Sample, SinkItem};
+use sdrmm_device::{CaptureRadio, LaneEvent, Sample, SinkItem};
 use sdrmm_wire::{BandwidthSetting, Duplex, ExtraValue, GainKind, GainValue};
 
 use super::*;
@@ -46,6 +46,36 @@ fn a_search_only_rescans_while_nothing_is_open() {
     let before = api.rescans();
     let _ = driver(&api).probe();
     assert_eq!(api.rescans(), before, "an open SPECTRAN is never rescanned");
+}
+
+#[test]
+fn opening_a_listed_spectran_does_not_rescan_again() {
+    let api = Arc::new(FakeApi::v6());
+    let driver = driver(&api);
+    let info = driver.probe_deep().into_iter().next().expect("listed");
+    assert_eq!(api.rescans(), 1);
+    let _device = driver.open(&info).expect("open");
+    assert_eq!(
+        api.rescans(),
+        1,
+        "the search before the open already rescanned"
+    );
+}
+
+#[test]
+fn the_receiver_stays_up_while_a_stream_still_holds_its_packets() {
+    let api = Arc::new(FakeApi::v6());
+    let link = Link::open(api.clone(), Kind::V6, &api.serial(), Mode::Receiver).expect("open");
+    let radio = RxRadio::new(Arc::new(link), Arc::new(Gauge::default()));
+    let stream = radio.arm().expect("armed");
+    radio.disarm();
+    assert!(
+        api.is_streaming(),
+        "disarmed under a stream that may hold a packet"
+    );
+    drop(stream);
+    radio.disarm();
+    assert!(!api.is_streaming());
 }
 
 #[test]
@@ -295,6 +325,30 @@ fn a_burst_is_sent_centred_on_the_tuning_and_the_receiver_comes_back_after() {
     assert_eq!(api.opens().last(), Some(&Mode::Receiver));
     assert_eq!(api.float(Mode::Receiver, caps::CENTER), 145e6);
     device.rx_stop();
+}
+
+#[test]
+fn a_rate_wider_than_the_transmitter_is_refused_mid_burst() {
+    let api = Arc::new(FakeApi::v6());
+    let mut device = open(&api);
+    device
+        .apply(&DeviceSettings {
+            sample_rate: Some(1e6),
+            ..DeviceSettings::default()
+        })
+        .expect("tune");
+    let mut stream = device.tx_start().expect("transmit");
+    let wide = DeviceSettings {
+        sample_rate: Some(120e6),
+        ..DeviceSettings::default()
+    };
+    assert!(matches!(
+        device.apply(&wide),
+        Err(DeviceError::Unsupported(_))
+    ));
+    assert_eq!(api.float(Mode::Transmitter, SPAN), 1e6);
+    assert_eq!(device.settings().sample_rate, Some(1e6));
+    stream.stop().expect("stop");
 }
 
 #[test]

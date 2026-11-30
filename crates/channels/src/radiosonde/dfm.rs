@@ -2,6 +2,7 @@ use std::sync::LazyLock;
 
 use crate::radiosonde::RadiosondeFrame;
 use crate::radiosonde::SondeType;
+use sdrmm_decoder::Tally;
 use sdrmm_dsp::LinearCode;
 
 use super::{
@@ -271,7 +272,6 @@ impl Cycle {
 pub(crate) struct DfmFrames {
     config: Config,
     cycle: Cycle,
-    rejected: u32,
 }
 
 impl DfmFrames {
@@ -282,26 +282,28 @@ impl DfmFrames {
                 mode: MODE_GPS,
                 ..Cycle::default()
             },
-            rejected: 0,
         }
     }
 
-    pub(crate) fn rejected(&self) -> u32 {
-        self.rejected
-    }
-
-    /// Reads one frame of soft bits, positive for a one.
-    pub(crate) fn decode(&mut self, payload: &[f32; PAYLOAD_BITS]) -> Option<RadiosondeFrame> {
+    /// Reads one frame of soft bits, positive for a one, booking a codeword it cannot repair in
+    /// `losses`.
+    pub(crate) fn decode(
+        &mut self,
+        payload: &[f32; PAYLOAD_BITS],
+        losses: &mut Tally,
+    ) -> Option<RadiosondeFrame> {
         let conf_end = 8 * CONF_CODEWORDS;
         let dat_len = 8 * DAT_CODEWORDS;
-        if let Some((nibbles, corrected)) = self.section::<CONF_CODEWORDS>(&payload[..conf_end]) {
+        if let Some((nibbles, corrected)) =
+            Self::section::<CONF_CODEWORDS>(&payload[..conf_end], losses)
+        {
             self.cycle.corrected += corrected;
             self.config.push(nibbles);
         }
         let mut emitted = None;
         for start in [conf_end, conf_end + dat_len] {
             let Some((nibbles, corrected)) =
-                self.section::<DAT_CODEWORDS>(&payload[start..start + dat_len])
+                Self::section::<DAT_CODEWORDS>(&payload[start..start + dat_len], losses)
             else {
                 continue;
             };
@@ -313,13 +315,13 @@ impl DfmFrames {
         emitted
     }
 
-    fn section<const N: usize>(&mut self, bits: &[f32]) -> Option<([u8; N], u32)> {
+    fn section<const N: usize>(bits: &[f32], losses: &mut Tally) -> Option<([u8; N], u32)> {
         let mut nibbles = [0u8; N];
         let mut corrected = 0;
         for (codeword, nibble) in nibbles.iter_mut().enumerate() {
             let code = std::array::from_fn(|bit| bits[interleaved_index(N, codeword, bit)]);
             let Some((value, fixed)) = hamming_decode_soft(&code) else {
-                self.rejected += 1;
+                losses.reject(1);
                 return None;
             };
             *nibble = value;
@@ -388,20 +390,21 @@ impl Dfm {
         }
     }
 
-    pub(crate) fn rejected(&self) -> u32 {
-        self.frames.rejected()
-    }
-
-    pub(crate) fn push(&mut self, audio: &[f32], out: &mut Vec<RadiosondeFrame>) {
+    pub(crate) fn push(
+        &mut self,
+        audio: &[f32],
+        out: &mut Vec<RadiosondeFrame>,
+        losses: &mut Tally,
+    ) {
         for &sample in audio {
             if let Some(symbol) = self.clock.push(sample) {
                 self.recorder.push(symbol);
-                self.symbol(symbol, out);
+                self.symbol(symbol, out, losses);
             }
         }
     }
 
-    fn symbol(&mut self, symbol: f32, out: &mut Vec<RadiosondeFrame>) {
+    fn symbol(&mut self, symbol: f32, out: &mut Vec<RadiosondeFrame>, losses: &mut Tally) {
         match &mut self.receive {
             Receive::Hunt => {
                 if let Some(polarity) = self.sync.push(symbol > 0.0) {
@@ -424,7 +427,7 @@ impl Dfm {
                 for (bit, pair) in self.payload.iter_mut().zip(self.raw.as_chunks::<2>().0) {
                     *bit = sign * (pair[1] - pair[0]);
                 }
-                if let Some(frame) = self.frames.decode(&self.payload) {
+                if let Some(frame) = self.frames.decode(&self.payload, losses) {
                     out.push(frame);
                 }
             }

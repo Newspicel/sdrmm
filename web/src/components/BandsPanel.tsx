@@ -3,8 +3,8 @@ import type { TuneTarget } from "../canvas/libraryTarget";
 import { useBandPlan } from "../lib/useBandPlan";
 import { useBandTune } from "../lib/useBandTune";
 import { searchPlan, serviceEdge, serviceLabel } from "./bandPlan";
-import { Checkbox } from "./Checkbox";
-import { CHIP_SM, LABEL } from "./controls";
+import { CHIP_SM } from "./controls";
+import { ChipRows, ToggleChip } from "./face/Chips";
 import { formatHz } from "./format";
 import { List, ListRow, Panel, PanelHint, PanelToolbar, SearchField } from "./ListPanel";
 import { Select } from "./Select";
@@ -28,10 +28,14 @@ export function BandsPanel({ target }: { target: TuneTarget | null }) {
           options={regions.map((entry) => ({ value: entry.id, label: entry.name }))}
           onChange={setRegion}
         />
-        <label className={`${LABEL} shrink-0 gap-1.5`}>
-          <Checkbox label="Draw the ruler on every scope" checked={ruler} onChange={setRuler} />
-          Ruler
-        </label>
+        <ChipRows>
+          <ToggleChip
+            label="Ruler"
+            title="Draw the ruler on every scope"
+            on={ruler}
+            onChange={setRuler}
+          />
+        </ChipRows>
       </PanelToolbar>
       <SearchField
         placeholder="marine VHF, 70 cm ham, 145.500…"

@@ -52,10 +52,29 @@ fn ours(line1: &str, line2: &str) -> Propagator {
     Propagator::new(&tle).expect("usable elements")
 }
 
+/// The reference propagator on our constants: WGS72 and the IAU sidereal time, without the
+/// AFSPC Lyddane shortcut.
 fn reference(line1: &str, line2: &str) -> sgp4::Constants {
     let elements = sgp4::Elements::from_tle(None, line1.as_bytes(), line2.as_bytes())
         .expect("reference parses");
-    sgp4::Constants::from_elements(&elements).expect("reference initialises")
+    let orbit = sgp4::Orbit::from_kozai_elements(
+        &sgp4::WGS72,
+        elements.inclination.to_radians(),
+        elements.right_ascension.to_radians(),
+        elements.eccentricity,
+        elements.argument_of_perigee.to_radians(),
+        elements.mean_anomaly.to_radians(),
+        elements.mean_motion * (std::f64::consts::PI / 720.0),
+    )
+    .expect("reference elements");
+    sgp4::Constants::new(
+        sgp4::WGS72,
+        sgp4::iau_epoch_to_sidereal_time,
+        elements.epoch(),
+        elements.drag_term,
+        orbit,
+    )
+    .expect("reference initialises")
 }
 
 fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -75,14 +94,12 @@ fn every_orbit_class_matches_the_reference_propagator() {
             };
             let position = distance(got.position_km, expected.position);
             let velocity = distance(got.velocity_km_s, expected.velocity);
-            let days = minutes.abs() / 1_440.0;
-            let allowed_km = 0.1 + 0.4 * days * days;
             assert!(
-                position < allowed_km,
+                position < 1e-3,
                 "{name} at {minutes} min: {position} km off"
             );
             assert!(
-                velocity < allowed_km / 1_000.0,
+                velocity < 1e-6,
                 "{name} at {minutes} min: {velocity} km/s off"
             );
         }

@@ -46,19 +46,7 @@ pub struct IlsChannel {
 }
 
 fn params(settings: &ChannelSettings) -> Result<IlsParams, ChannelError> {
-    settings
-        .params
-        .parse()
-        .map_err(ChannelError::InvalidSettings)
-}
-
-fn check_params(params: IlsParams) -> Result<(), ChannelError> {
-    sdrmm_decoder::check_range(
-        "navaid report interval",
-        "ms",
-        params.report_ms,
-        MIN_NAVAID_REPORT_MS..=MAX_NAVAID_REPORT_MS,
-    )
+    sdrmm_decoder::settings_within(settings, ils_form)
 }
 
 pub(crate) fn occupied_band() -> (f64, f64) {
@@ -76,21 +64,19 @@ impl NativeChannel for IlsChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = params(&settings)?;
-        check_params(params)?;
         Ok(Self::build(params))
     }
 }
 
 impl Channel for IlsChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
-        check_params(params)?;
         self.params = params;
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        *self = Self::build(self.params);
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -194,6 +180,7 @@ fn ils_signatures() -> Vec<SignalSignature> {
 
 pub(crate) fn ils_decoder() -> Native<IlsParams> {
     Native::new::<IlsChannel>(|_| occupied_band())
+        .lossless("a measurement has no frames to lose")
         .filter(|_| Ok(channel_filter()))
         .home(110_300_000.0)
         .signatures(ils_signatures)
@@ -422,7 +409,10 @@ mod tests {
             .expect("channel");
             assert!(
                 channel
-                    .apply(settings(ChannelParams::of(&params).expect("ils settings")))
+                    .apply(
+                        settings(ChannelParams::of(&params).expect("ils settings")),
+                        &mut ChannelOutputs::default()
+                    )
                     .is_err(),
                 "{report_ms}"
             );

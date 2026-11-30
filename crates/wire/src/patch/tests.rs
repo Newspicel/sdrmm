@@ -564,15 +564,12 @@ fn a_network_sink_takes_a_radio_or_a_channel_but_not_both() {
 }
 
 #[test]
-fn a_baseband_recorder_takes_every_channel_wired_into_it() {
+fn a_recorder_takes_every_channel_wired_into_it() {
     let graph = PatchGraph {
         nodes: vec![
             channel("a", "probe_voice"),
             channel("b", "probe_voice"),
-            node(
-                "files",
-                NodeBody::BasebandRecorder(BasebandRecorderNode::default()),
-            ),
+            node("files", NodeBody::Recorder(RecorderNode::default())),
         ],
         edges: vec![
             edge(("a", "baseband"), ("files", "baseband")),
@@ -581,7 +578,30 @@ fn a_baseband_recorder_takes_every_channel_wired_into_it() {
     };
     graph
         .validate_against(&descriptors())
-        .expect("a baseband recorder fans in");
+        .expect("a recorder fans channels in");
+}
+
+#[test]
+fn a_recorder_takes_a_radio_or_channels_but_not_both() {
+    let graph = PatchGraph {
+        nodes: vec![
+            node("dev", NodeBody::Device(DeviceNode::default())),
+            channel("ch", "probe_voice"),
+            node("rec", NodeBody::Recorder(RecorderNode::default())),
+        ],
+        edges: vec![
+            edge(("dev", "iq"), ("rec", "iq")),
+            edge(("ch", "baseband"), ("rec", "baseband")),
+        ],
+    };
+    assert_eq!(
+        graph.validate(),
+        Err(refused(
+            ("ch", "baseband"),
+            ("rec", "baseband"),
+            Refusal::Group
+        ))
+    );
 }
 
 #[test]
@@ -771,13 +791,7 @@ fn the_only_type_level_cycles_are_the_guarded_transforms() {
         .collect();
     assert_eq!(
         cycle,
-        vec![
-            "event_filter",
-            "triangulation",
-            "bearing_fix",
-            "transcriber",
-            "voice_chat"
-        ]
+        vec!["event_filter", "triangulation", "transcriber", "voice_chat"]
     );
 }
 
@@ -1323,7 +1337,7 @@ fn a_channel_tap_cannot_be_wired_where_a_wideband_stream_belongs() {
         "a channel taps out its own passband"
     );
     assert!(!takes("channel", PortType::Baseband));
-    assert!(!takes("recorder", PortType::Baseband));
+    assert!(takes("recorder", PortType::Baseband));
     assert!(takes("recorder", PortType::Iq));
     assert!(!takes("recorder", PortType::Audio));
     assert!(takes("audio_recorder", PortType::Audio));
@@ -2359,6 +2373,32 @@ fn a_speaker_output_name_is_bounded() {
     assert!(!named(String::new()).valid());
     assert!(!served(String::new()).valid());
     assert!(!served("x".repeat(MAX_SPEAKER_OUTPUT_LEN + 1)).valid());
+}
+
+#[test]
+fn a_speaker_output_with_a_stray_key_is_refused() {
+    for output in [r#"{"listener":"js8"}"#, r#"{"server":null,"sever":"hw"}"#] {
+        let json = format!(r#"{{"kind":"speaker","data":{{"output":{output}}}}}"#);
+        assert!(
+            serde_json::from_str::<NodeBody>(&json).is_err(),
+            "{output} played on the server"
+        );
+    }
+}
+
+#[test]
+fn a_speaker_volume_is_keyed_by_a_node_id() {
+    let mut node = SpeakerNode::default();
+    node.volumes.insert("n".repeat(MAX_NODE_ID_LEN), 0.5);
+    assert!(node.valid());
+    node.volumes.insert("n".repeat(MAX_NODE_ID_LEN + 1), 0.5);
+    assert!(!node.valid());
+
+    let crowded = SpeakerNode {
+        volumes: (0..=MAX_EDGES).map(|n| (format!("n{n}"), 1.0)).collect(),
+        ..SpeakerNode::default()
+    };
+    assert!(!crowded.valid());
 }
 
 #[test]

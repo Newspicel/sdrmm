@@ -41,8 +41,8 @@ pub use plan::{
 };
 pub use reference::ReferenceCleaner;
 pub use report::{
-    AoaPod, DetectionPod, RadarCounters, RadarPod, TrackEventPod, TrackPod, axes_of, fill_update,
-    track_events,
+    AoaPod, DetectionPod, RadarCounters, RadarPod, TrackEventPod, TrackPod, TrackSlots, axes_of,
+    fill_update, track_events,
 };
 pub use runner::{CafBackendKind, RadarWorker, RunnerPlan};
 pub use surface::{RangeDopplerSurface, fill_surface, level};

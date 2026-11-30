@@ -1,6 +1,6 @@
 use num_complex::Complex;
 
-use super::corner_coeff;
+use super::{corner_coeff, flush_denormal_iq};
 
 #[derive(Clone, Debug)]
 pub struct ComplexOnePole {
@@ -29,7 +29,7 @@ impl ComplexOnePole {
             Complex::new(0.0, 0.0)
         };
         for stage in &mut self.stages {
-            *stage += (v - *stage) * self.coeff;
+            *stage = flush_denormal_iq(*stage + (v - *stage) * self.coeff);
             v = *stage;
         }
         v
@@ -84,6 +84,21 @@ mod tests {
         assert!(
             (out - dc).norm() < 1e-3,
             "dc settled to {out}, expected {dc}"
+        );
+    }
+
+    #[test]
+    fn silence_settles_every_stage_at_exactly_zero() {
+        let mut filter = ComplexOnePole::new(1.0, CUTOFF_NORM, 2);
+        let _ = filter.process(Complex::new(1.0, -1.0));
+        for _ in 0..100_000 {
+            let _ = filter.process(Complex::new(0.0, 0.0));
+        }
+        assert!(
+            filter
+                .stages
+                .iter()
+                .all(|stage| *stage == Complex::new(0.0, 0.0))
         );
     }
 

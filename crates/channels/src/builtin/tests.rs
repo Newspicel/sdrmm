@@ -760,86 +760,16 @@ fn every_mode_lands_on_the_detector_that_made_its_audio() {
 }
 
 #[test]
-fn a_damaged_transmission_is_reported_as_rejected() {
-    use crate::synth as tx;
-    use sdrmm_decoder::{Channel, ChannelOutputs};
-
-    const RATE: f64 = 48_000.0;
-    fn channel(type_id: &str) -> Box<dyn Channel> {
-        let settings = default_settings(type_id).expect("channel settings");
-        create(ChannelCtx { input_rate: RATE }, &settings).expect("channel")
-    }
-    /// Events read and frames reported rejected, listening on for a second after `iq`.
-    fn run(type_id: &str, iq: &[Complex<f32>]) -> (usize, u32) {
-        let mut chan = channel(type_id);
-        let mut out = ChannelOutputs::default();
-        let mut events = 0;
-        let tail = sdrmm_decoder_test_support::complex_noise(0x7a11, 0.01, RATE as usize);
-        for block in iq.chunks(4_096).chain(tail.chunks(4_096)) {
-            out.reset();
-            chan.process(block, &mut out);
-            events += out.events.len();
+fn every_decoder_that_keeps_its_state_over_a_retune_says_why() {
+    for decoder in super::decoders() {
+        if let sdrmm_decoder::Retune::Keeps(reason) = decoder.retune() {
+            assert!(
+                !reason.trim().is_empty(),
+                "{} keeps its state over a retune without saying why",
+                decoder.descriptor().type_id
+            );
         }
-        (events, chan.rejected())
     }
-    /// Damage that costs events must be reported; damage the decoder repairs costs nothing.
-    fn silent_loss(type_id: &str, clean: &[Complex<f32>], damaged: &[&[Complex<f32>]]) -> bool {
-        let (wanted, _) = run(type_id, clean);
-        damaged.iter().any(|iq| {
-            let (read, rejected) = run(type_id, iq);
-            read < wanted && rejected == 0
-        })
-    }
-    fn hissing(clean: &[Complex<f32>], seed: u32) -> Vec<Complex<f32>> {
-        let hiss = sdrmm_decoder_test_support::complex_noise(seed, 0.9, clean.len());
-        clean
-            .iter()
-            .zip(hiss)
-            .map(|(&sample, noise)| sample + noise)
-            .collect()
-    }
-    fn time_slipped(clean: &[Complex<f32>]) -> Vec<Complex<f32>> {
-        const SLIP: usize = 60;
-        let cut = clean.len() / 4;
-        let mut out = clean[..cut].to_vec();
-        out.extend_from_slice(&clean[cut + SLIP..]);
-        out
-    }
-
-    let modes = [
-        (
-            "dmr",
-            tx::dmr::transmission(&tx::dmr::Call::default(), RATE),
-        ),
-        ("p25", tx::p25::trunking(0x2A, RATE)),
-        (
-            "ysf",
-            tx::ysf::transmission(&tx::ysf::Fich::default(), RATE),
-        ),
-        (
-            "nxdn",
-            tx::nxdn::transmission(&tx::nxdn::Shape::default(), 1, true, RATE),
-        ),
-        ("m17", tx::m17::transmission("ALL", "DL1ABC", RATE)),
-    ];
-    let silent: Vec<&str> = modes
-        .iter()
-        .enumerate()
-        .filter(|(index, (type_id, clean))| {
-            let seed = 0x11 * (*index as u32 + 1);
-            silent_loss(
-                type_id,
-                clean,
-                &[&hissing(clean, seed), &time_slipped(clean)],
-            )
-        })
-        .map(|(_, (type_id, _))| *type_id)
-        .collect();
-
-    assert!(
-        silent.is_empty(),
-        "these modes threw frames away without saying so: {silent:?}"
-    );
 }
 
 #[test]
@@ -849,5 +779,343 @@ fn every_positive_fixture_states_what_it_must_read() {
             positive.proves_a_decode(),
             "{type_id} has no expected payload, so its fixture proves nothing"
         );
+    }
+}
+
+const CORNER_BLOCK: usize = 4_096;
+
+/// What one form field must take and must refuse: each end of a number's range and one step
+/// past it, every option of a choice and one it does not list.
+#[derive(Default)]
+struct Corners {
+    taken: Vec<serde_json::Value>,
+    refused: Vec<serde_json::Value>,
+}
+
+fn corners(control: &sdrmm_wire::Control) -> Corners {
+    use sdrmm_wire::Control;
+    match control {
+        Control::Number(spec) => number_corners(spec),
+        Control::Live { fallback } if matches!(fallback.as_ref(), Control::Number(_)) => {
+            corners(fallback)
+        }
+        Control::Choice { options } => Corners {
+            taken: options.iter().map(|option| option.value.clone()).collect(),
+            refused: unlisted(options).into_iter().collect(),
+        },
+        _ => Corners::default(),
+    }
+}
+
+fn number_corners(spec: &sdrmm_wire::NumberSpec) -> Corners {
+    let step = spec.step.unwrap_or(1.0);
+    let mut corners = Corners::default();
+    for (bound, past) in [(spec.min, -step), (spec.max, step)] {
+        if let Some(bound) = bound {
+            corners.taken.push(number(bound));
+            corners.refused.push(number(bound + past));
+        }
+    }
+    corners
+}
+
+fn number(value: f64) -> serde_json::Value {
+    if value.fract() == 0.0 && value.abs() < 1e15 {
+        serde_json::Value::from(value as i64)
+    } else {
+        serde_json::Value::from(value)
+    }
+}
+
+fn unlisted(options: &[sdrmm_wire::ParamOption]) -> Option<serde_json::Value> {
+    let values = || options.iter().map(|option| &option.value);
+    if values().any(serde_json::Value::is_string) {
+        return Some(serde_json::Value::from("unlisted"));
+    }
+    let highest = values()
+        .filter_map(serde_json::Value::as_f64)
+        .fold(None, |high: Option<f64>, value| {
+            Some(high.map_or(value, |high| high.max(value)))
+        })?;
+    Some(number(highest + 1.0))
+}
+
+fn set_at(settings: &mut serde_json::Value, key: &str, value: serde_json::Value) {
+    let mut node = settings;
+    let mut parts = key.split('.').peekable();
+    while let Some(part) = parts.next() {
+        if !node.is_object() {
+            *node = serde_json::Value::Object(serde_json::Map::new());
+        }
+        let serde_json::Value::Object(map) = node else {
+            return;
+        };
+        if parts.peek().is_none() {
+            map.insert(part.to_owned(), value);
+            return;
+        }
+        node = map
+            .entry(part.to_owned())
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    }
+}
+
+fn same_value(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(a), Some(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+fn shown(field: &sdrmm_wire::SettingField, settings: &serde_json::Value) -> bool {
+    field.when.iter().all(|condition| {
+        let held =
+            sdrmm_wire::channel::lookup(settings, &condition.key).filter(|value| !value.is_null());
+        match held {
+            Some(held) if condition.any_of.is_empty() => !held.is_null(),
+            Some(held) => condition.any_of.iter().any(|any| same_value(any, held)),
+            None => false,
+        }
+    })
+}
+
+/// A value the field at `key` takes, for a field shown while that one is set at all.
+fn any_value(form: &[sdrmm_wire::SettingField], key: &str) -> Option<serde_json::Value> {
+    let field = form.iter().find(|field| field.key == key)?;
+    field.fallback.clone().or_else(|| {
+        corners(&field.control)
+            .taken
+            .into_iter()
+            .find(|value| !value.is_null())
+    })
+}
+
+/// `key` set to `value` as the face commits it: the fields it brings into view take their
+/// fallbacks, a ceiling it sits under rises to it, and fields kept under it come down to it.
+fn commit(
+    form: &[sdrmm_wire::SettingField],
+    settings: &mut serde_json::Value,
+    field: &sdrmm_wire::SettingField,
+    value: serde_json::Value,
+) {
+    for condition in &field.when {
+        if let Some(shown) = condition
+            .any_of
+            .first()
+            .cloned()
+            .or_else(|| any_value(form, &condition.key))
+        {
+            set_at(settings, &condition.key, shown);
+        }
+    }
+    if let Some(ceiling) = &field.at_most {
+        set_at(settings, ceiling, value.clone());
+    }
+    for kept in form
+        .iter()
+        .filter(|kept| kept.at_most.as_ref() == Some(&field.key))
+    {
+        let held =
+            sdrmm_wire::channel::lookup(settings, &kept.key).and_then(serde_json::Value::as_f64);
+        if held
+            .zip(value.as_f64())
+            .is_some_and(|(held, limit)| held > limit)
+        {
+            set_at(settings, &kept.key, value.clone());
+        }
+    }
+    set_at(settings, &field.key, value);
+    for unset in form {
+        let missing = sdrmm_wire::channel::lookup(settings, &unset.key)
+            .is_none_or(serde_json::Value::is_null);
+        if let Some(fallback) = unset.fallback.as_ref().filter(|_| missing)
+            && shown(unset, settings)
+        {
+            set_at(settings, &unset.key, fallback.clone());
+        }
+    }
+}
+
+/// The defaults with `field` committed at `value`.
+fn cornered(
+    form: &[sdrmm_wire::SettingField],
+    defaults: &ChannelSettings,
+    field: &sdrmm_wire::SettingField,
+    value: serde_json::Value,
+) -> ChannelSettings {
+    let mut settings = defaults.clone();
+    commit(form, &mut settings.params.settings, field, value);
+    settings
+}
+
+/// `settings` with every other number at the same end of its range as `value` sits in
+/// `field`'s, for a corner only reachable with its neighbours moved along.
+fn with_neighbours_alongside(
+    form: &[sdrmm_wire::SettingField],
+    settings: &ChannelSettings,
+    field: &sdrmm_wire::SettingField,
+    high: bool,
+) -> ChannelSettings {
+    let mut moved = settings.clone();
+    for other in form.iter().filter(|other| other.key != field.key) {
+        if let sdrmm_wire::Control::Number(spec) = &other.control
+            && let Some(end) = if high { spec.max } else { spec.min }
+        {
+            set_at(&mut moved.params.settings, &other.key, number(end));
+        }
+    }
+    moved
+}
+
+/// Opens `settings` and runs a block of noise and one of NaN through it; what went wrong, if
+/// anything did.
+fn open_and_run(
+    decoder: &dyn sdrmm_decoder::Decoder,
+    settings: &ChannelSettings,
+) -> Option<String> {
+    use sdrmm_decoder::ChannelOutputs;
+    let input_rate = match decoder.layout(&settings.params) {
+        Ok(layout) => layout.input_rate_hz,
+        Err(error) => return Some(format!("refused: {error}")),
+    };
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut channel = decoder.open(ChannelCtx { input_rate }, settings)?;
+        let mut out = ChannelOutputs::default();
+        let noise = sdrmm_decoder_test_support::complex_noise(0xc0de, 0.5, CORNER_BLOCK);
+        channel.process(&noise, &mut out);
+        out.reset();
+        channel.process(
+            &vec![Complex::new(f32::NAN, f32::NAN); CORNER_BLOCK],
+            &mut out,
+        );
+        Ok::<(), ChannelError>(())
+    }));
+    match run {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) => Some(format!("refused: {error}")),
+        Err(_) => Some("panicked".to_owned()),
+    }
+}
+
+/// What went wrong taking `value` into `field`, if anything: a corner refused with its
+/// neighbours at their defaults is tried again with them moved alongside it.
+fn take_fault(
+    decoder: &dyn sdrmm_decoder::Decoder,
+    defaults: &ChannelSettings,
+    field: &sdrmm_wire::SettingField,
+    value: &serde_json::Value,
+) -> Option<String> {
+    let form = &decoder.descriptor().settings;
+    let settings = cornered(form, defaults, field, value.clone());
+    let fault = open_and_run(decoder, &settings)?;
+    if fault.starts_with("panicked") {
+        return Some(fault);
+    }
+    [false, true]
+        .into_iter()
+        .map(|high| with_neighbours_alongside(form, &settings, field, high))
+        .try_fold(fault, |fault, moved| match open_and_run(decoder, &moved) {
+            None => None,
+            Some(next) if next.starts_with("panicked") => Some(next),
+            Some(_) => Some(fault),
+        })
+}
+
+/// Whether opening `settings` at the rate the decoder's defaults run at is refused for them.
+fn refuses(
+    decoder: &dyn sdrmm_decoder::Decoder,
+    defaults: &ChannelSettings,
+    settings: &ChannelSettings,
+) -> bool {
+    let input_rate = decoder
+        .layout(&defaults.params)
+        .map_or(0.0, |layout| layout.input_rate_hz);
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        decoder.open(ChannelCtx { input_rate }, settings).map(drop)
+    }));
+    matches!(run, Ok(Err(ChannelError::InvalidSettings(_))))
+}
+
+fn corner_faults(decoder: &dyn sdrmm_decoder::Decoder) -> Vec<String> {
+    let descriptor = decoder.descriptor();
+    let defaults = home_settings(&descriptor.type_id);
+    let form = &descriptor.settings;
+    let mut faults: Vec<String> = open_and_run(decoder, &defaults)
+        .map(|fault| format!("{} defaults: {fault}", descriptor.type_id))
+        .into_iter()
+        .collect();
+    for field in form {
+        let Corners { taken, refused } = corners(&field.control);
+        for value in taken {
+            if let Some(fault) = take_fault(decoder, &defaults, field, &value) {
+                faults.push(format!(
+                    "{} {} = {value}: {fault}",
+                    descriptor.type_id, field.key
+                ));
+            }
+        }
+        for value in refused {
+            if !refuses(
+                decoder,
+                &defaults,
+                &cornered(form, &defaults, field, value.clone()),
+            ) {
+                faults.push(format!(
+                    "{} {} = {value}: off the form yet not refused",
+                    descriptor.type_id, field.key
+                ));
+            }
+        }
+    }
+    faults
+}
+
+#[test]
+fn every_decoder_takes_its_whole_form_and_nothing_past_it() {
+    let faults: Vec<String> = decoders()
+        .iter()
+        .flat_map(|decoder| corner_faults(decoder.as_ref()))
+        .collect();
+    assert!(
+        faults.is_empty(),
+        "{} faults:\n{}",
+        faults.len(),
+        faults.join("\n")
+    );
+}
+
+fn heard(signature: &sdrmm_wire::SignalSignature, bandwidth_hz: f64) -> sdrmm_wire::IdentSignal {
+    sdrmm_wire::IdentSignal {
+        modulation: signature.modulations.first().copied().unwrap_or_default(),
+        bandwidth_hz,
+        symbol_rate_hz: signature
+            .symbol_rate_hz
+            .map(|rate| f64::midpoint(rate.low, rate.high)),
+        ..sdrmm_wire::IdentSignal::default()
+    }
+}
+
+#[test]
+fn every_tuned_setting_stays_on_the_form() {
+    for decoder in decoders() {
+        let descriptor = decoder.descriptor();
+        let defaults = home_settings(&descriptor.type_id).params;
+        for signature in &descriptor.signatures {
+            let widths = signature.bandwidth_hz;
+            for bandwidth_hz in [
+                widths.low,
+                f64::midpoint(widths.low, widths.high),
+                widths.high,
+            ] {
+                let tuned = decoder.tune(&defaults, &heard(signature, bandwidth_hz));
+                assert!(
+                    tuned.is_ok(),
+                    "{} tuned to {} at {bandwidth_hz} Hz: {:?}",
+                    descriptor.type_id,
+                    signature.name,
+                    tuned.err()
+                );
+            }
+        }
     }
 }

@@ -10,7 +10,8 @@ use crate::flex::{
 
 const CAPCODE_OFFSET: u32 = 0x8000;
 const WORD_BITS: usize = 21;
-const NUMERIC_HEADER_BITS: usize = 6;
+/// The two bits of the numeric checksum the vector word has no room for.
+const NUMERIC_HEADER_BITS: usize = 2;
 const NUMERIC_FILL: u32 = 12;
 const ALPHA_VECTOR: u32 = 5;
 const NUMERIC_VECTOR: u32 = 3;
@@ -417,7 +418,7 @@ mod tests {
     fn numeric_digits_pack_four_bits_after_the_header() {
         let words = numeric_words("19");
         assert_eq!(words.len(), 2);
-        assert_eq!(words[0] & 0x3F, 0);
+        assert_eq!(words[0] & ((1 << NUMERIC_HEADER_BITS) - 1), 0);
         assert_eq!(words[0] >> NUMERIC_HEADER_BITS & 0xF, 1);
         assert_eq!(words[0] >> (NUMERIC_HEADER_BITS + 4) & 0xF, 9);
         assert_eq!(words[0] >> (NUMERIC_HEADER_BITS + 8) & 0xF, NUMERIC_FILL);

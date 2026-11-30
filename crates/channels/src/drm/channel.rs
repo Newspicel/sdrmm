@@ -4,7 +4,7 @@ use crate::drm::DrmMode;
 use crate::drm::DrmParams;
 use num_complex::Complex;
 use sdrmm_decoder::broadcast::{
-    BroadcastService, BroadcastServiceKind, BroadcastStatus, publish_status,
+    BroadcastService, BroadcastServiceKind, BroadcastStatus, LossLedger, publish_status,
 };
 use sdrmm_dsp::{Decimator, design_lowpass};
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, ClickProfile, DecoderFamily, EventContract};
@@ -63,6 +63,7 @@ pub struct DrmChannel {
     locked: Option<Locked>,
     media: Media,
     pacer: Pacer,
+    ledger: LossLedger,
     silent: usize,
     frames: usize,
     grids: [Constellation; 3],
@@ -310,7 +311,7 @@ impl DrmChannel {
                 })
             }
         };
-        publish_status(out, &status, "service");
+        publish_status(out, &status, "service", &mut self.ledger);
     }
 
     fn locked_status(&self, locked: &Locked) -> BroadcastStatus {
@@ -427,6 +428,7 @@ impl NativeChannel for DrmChannel {
             locked: None,
             media: Media::new()?,
             pacer: Pacer::new(INPUT_RATE_HZ),
+            ledger: LossLedger::default(),
             silent: 0,
             frames: 0,
             grids: grids()?,
@@ -436,7 +438,11 @@ impl NativeChannel for DrmChannel {
 }
 
 impl Channel for DrmChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let wanted = params(&settings)?;
         let restart =
             wanted.mode != self.params.mode || wanted.bandwidth_hz != self.params.bandwidth_hz;
@@ -447,10 +453,6 @@ impl Channel for DrmChannel {
             locked.receiver.wanted = wanted.service;
         }
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {

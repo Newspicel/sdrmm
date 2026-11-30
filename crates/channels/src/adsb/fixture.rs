@@ -8,7 +8,7 @@ pub(crate) fn adsb_decoder() -> Positive {
         r#""callsign":"DLH123""#,
         r#""vertical_rate_fpm":-1216"#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

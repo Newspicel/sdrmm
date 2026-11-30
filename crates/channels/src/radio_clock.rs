@@ -12,7 +12,7 @@ use num_complex::Complex;
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, DecoderEvent, DecoderFamily};
 
 use sdrmm_decoder::{
-    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_input_rate,
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, Tally, check_input_rate,
 };
 
 const RATE: f64 = 2_000.0;
@@ -21,6 +21,9 @@ const SECOND: u32 = RATE as u32;
 const BEAT_SLIP: u32 = SECOND / 20;
 const DEBOUNCE: u32 = SECOND / 50;
 const MIN_CONTRAST: f32 = 0.2;
+const ENVELOPE_BLOCK: u32 = SECOND / 10;
+const ENVELOPE_BLOCKS: usize = 30;
+const ENVELOPE_SMOOTHING: f32 = 0.05;
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "radio_clock".to_owned(),
@@ -43,11 +46,68 @@ struct Second {
     b: bool,
 }
 
+/// The carrier's full and reduced levels: the extremes of a 10 ms smoothed envelope over the
+/// last three seconds, so a static crash leaves the window instead of blinding the slicer.
+struct Envelope {
+    smoothed: Option<f32>,
+    block_low: f32,
+    block_high: f32,
+    block_samples: u32,
+    lows: [f32; ENVELOPE_BLOCKS],
+    highs: [f32; ENVELOPE_BLOCKS],
+    next: usize,
+    low: f32,
+    high: f32,
+}
+
+impl Default for Envelope {
+    fn default() -> Self {
+        Self {
+            smoothed: None,
+            block_low: f32::INFINITY,
+            block_high: 0.0,
+            block_samples: 0,
+            lows: [f32::INFINITY; ENVELOPE_BLOCKS],
+            highs: [0.0; ENVELOPE_BLOCKS],
+            next: 0,
+            low: f32::INFINITY,
+            high: 0.0,
+        }
+    }
+}
+
+impl Envelope {
+    /// Takes one magnitude and returns the window's (low, high).
+    fn push(&mut self, magnitude: f32) -> (f32, f32) {
+        let smoothed = self
+            .smoothed
+            .map_or(magnitude, |s| s + (magnitude - s) * ENVELOPE_SMOOTHING);
+        self.smoothed = Some(smoothed);
+        self.block_low = self.block_low.min(smoothed);
+        self.block_high = self.block_high.max(smoothed);
+        self.block_samples += 1;
+        if self.block_samples == ENVELOPE_BLOCK {
+            self.close_block();
+        }
+        (self.low.min(self.block_low), self.high.max(self.block_high))
+    }
+
+    fn close_block(&mut self) {
+        self.lows[self.next] = self.block_low;
+        self.highs[self.next] = self.block_high;
+        self.next = (self.next + 1) % ENVELOPE_BLOCKS;
+        self.block_low = f32::INFINITY;
+        self.block_high = 0.0;
+        self.block_samples = 0;
+        self.low = self.lows.iter().copied().fold(f32::INFINITY, f32::min);
+        self.high = self.highs.iter().copied().fold(0.0, f32::max);
+    }
+}
+
 pub struct RadioClockChannel {
     standard: RadioClockStandard,
     invert: bool,
-    low: f32,
-    high: f32,
+    envelope: Envelope,
     last_active: bool,
     held: bool,
     reduced: bool,
@@ -82,8 +142,7 @@ impl NativeChannel for RadioClockChannel {
         Ok(Self {
             standard: p.standard,
             invert: p.invert,
-            low: f32::INFINITY,
-            high: 0.0,
+            envelope: Envelope::default(),
             last_active: false,
             held: false,
             reduced: false,
@@ -99,7 +158,11 @@ impl NativeChannel for RadioClockChannel {
 }
 
 impl Channel for RadioClockChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let p = params(&settings)?;
         if p.standard != self.standard || p.invert != self.invert {
             self.standard = p.standard;
@@ -107,10 +170,6 @@ impl Channel for RadioClockChannel {
             self.reset();
         }
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -122,8 +181,7 @@ impl Channel for RadioClockChannel {
 
 impl RadioClockChannel {
     fn reset(&mut self) {
-        self.low = f32::INFINITY;
-        self.high = 0.0;
+        self.envelope = Envelope::default();
         self.last_active = false;
         self.held = false;
         self.reduced = false;
@@ -171,16 +229,15 @@ impl RadioClockChannel {
         if !magnitude.is_finite() {
             return;
         }
-        self.low = magnitude.min(self.low + (magnitude - self.low) * 0.000_001);
-        self.high = magnitude.max(self.high + (magnitude - self.high) * 0.000_001);
+        let (low, high) = self.envelope.push(magnitude);
         let (enter, leave) = match self.standard {
             RadioClockStandard::Jjy => (0.2, 0.35),
             _ => (0.35, 0.6),
         };
-        let span = self.high - self.low;
+        let span = high - low;
         let threshold = if self.reduced { leave } else { enter };
-        let level = (magnitude - self.low) / span;
-        self.reduced = if span > self.high * MIN_CONTRAST {
+        let level = (magnitude - low) / span;
+        self.reduced = if span > high * MIN_CONTRAST {
             level < threshold
         } else {
             self.reduced
@@ -221,7 +278,7 @@ impl RadioClockChannel {
                 a: self.bins[1] >= half_bin,
                 b: self.bins[2] >= half_bin,
             };
-            if let Some(frame) = self.decoder.feed(second) {
+            if let Some(frame) = self.decoder.feed(second, out.losses_mut()) {
                 out.events.push(DecoderEvent::of(&frame));
             }
         }
@@ -275,7 +332,9 @@ impl Decoder {
         }
     }
 
-    fn feed(&mut self, second: Second) -> Option<RadioClockFrame> {
+    /// Takes one second, and at a minute's end its frame; a whole minute that fails its checks
+    /// is booked in `losses`.
+    fn feed(&mut self, second: Second, losses: &mut Tally) -> Option<RadioClockFrame> {
         let symbol = classify(self.standard, second);
         if self.standard == RadioClockStandard::Dcf77 && second.spacing_ms > 1_500.0 {
             if self.symbols.len() < 59 {
@@ -284,7 +343,7 @@ impl Decoder {
             if self.symbols.len() == 59 {
                 self.symbols.push(Symbol::Marker);
             }
-            let completed = self.decode();
+            let completed = self.complete(losses);
             self.symbols.clear();
             self.msf_b.clear();
             return completed;
@@ -298,7 +357,7 @@ impl Decoder {
                     && second.spacing_ms < 1_200.0
             }
         };
-        let completed = start.then(|| self.decode()).flatten();
+        let completed = start.then(|| self.complete(losses)).flatten();
         if start {
             self.symbols.clear();
             self.msf_b.clear();
@@ -311,10 +370,20 @@ impl Decoder {
         completed
     }
 
-    fn decode(&self) -> Option<RadioClockFrame> {
+    /// The frame of a whole minute, booking one that fails its checks. A minute heard only in
+    /// part is no loss: the decoder joined it late.
+    fn complete(&self, losses: &mut Tally) -> Option<RadioClockFrame> {
         if self.symbols.len() != 60 {
             return None;
         }
+        let frame = self.decode();
+        if frame.is_none() {
+            losses.reject(1);
+        }
+        frame
+    }
+
+    fn decode(&self) -> Option<RadioClockFrame> {
         match self.standard {
             RadioClockStandard::Dcf77 => decode_dcf77(&self.symbols),
             RadioClockStandard::Wwvb => decode_wwvb(&self.symbols),
@@ -1081,6 +1150,13 @@ mod tests {
     }
 
     fn decode(standard: RadioClockStandard, iq: &[Complex<f32>]) -> Vec<RadioClockFrame> {
+        decode_counted(standard, iq).0
+    }
+
+    fn decode_counted(
+        standard: RadioClockStandard,
+        iq: &[Complex<f32>],
+    ) -> (Vec<RadioClockFrame>, u32) {
         let settings = ChannelSettings {
             frequency_hz: 0.0,
             squelch: sdrmm_wire::Squelch::Off,
@@ -1098,11 +1174,13 @@ mod tests {
         for chunk in iq.chunks(997) {
             channel.process(chunk, &mut output);
         }
-        output
+        let rejected = output.losses().rejected();
+        let frames = output
             .events
             .into_iter()
             .filter_map(|event| event.read::<RadioClockFrame>())
-            .collect()
+            .collect();
+        (frames, rejected)
     }
 
     fn off_air(bytes: &[u8]) -> Vec<Complex<f32>> {
@@ -1126,12 +1204,47 @@ mod tests {
     }
 
     #[test]
+    fn a_minute_with_a_parity_flip_is_booked_as_rejected() {
+        let clean = decode_counted(
+            RadioClockStandard::Dcf77,
+            &dcf77_iq(&golden_dcf77_minute(), &[]),
+        );
+        assert_eq!((clean.0.len(), clean.1), (1, 0), "{:?}", clean.0);
+        let mut flipped = golden_dcf77_minute();
+        flipped[22] = match flipped[22] {
+            Symbol::Zero => Symbol::One,
+            _ => Symbol::Zero,
+        };
+        let (frames, rejected) =
+            decode_counted(RadioClockStandard::Dcf77, &dcf77_iq(&flipped, &[]));
+        assert!(frames.is_empty(), "{frames:?}");
+        assert_eq!(rejected, 1);
+    }
+
+    #[test]
     fn fades_between_pulses_do_not_split_seconds() {
         let fades = [(250, 15), (700, 30), (1_300, 25), (1_950, 20)];
         let frames = decode(
             RadioClockStandard::Dcf77,
             &dcf77_iq(&golden_dcf77_minute(), &fades),
         );
+        assert!(
+            frames
+                .iter()
+                .any(|frame| frame.datetime == "2026-08-15T12:34:00+01:00"),
+            "{frames:?}"
+        );
+    }
+
+    #[test]
+    fn a_static_crash_blinds_the_slicer_for_seconds_not_minutes() {
+        let mut iq = dcf77_iq(&golden_dcf77_minute(), &[]);
+        let crash = 2_000 + 10 * 2_000 + 1_000;
+        for sample in &mut iq[crash..crash + 20] {
+            *sample = Complex::new(10.0, 0.0);
+        }
+        iq.extend((0..2_000).map(|n| Complex::new(if n < 200 { 0.1 } else { 1.0 }, 0.0)));
+        let frames = decode(RadioClockStandard::Dcf77, &iq);
         assert!(
             frames
                 .iter()

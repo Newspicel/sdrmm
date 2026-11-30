@@ -1,4 +1,5 @@
 use crate::radiosonde::RadiosondeFrame;
+use sdrmm_decoder::Tally;
 
 use super::{
     demod::{Recorder, SymbolClock, SyncMatcher},
@@ -43,34 +44,22 @@ pub(crate) struct Accept {
     pub m20: bool,
 }
 
-pub(crate) struct MeteomodemFrames {
-    rejected: u32,
-}
-
-impl MeteomodemFrames {
-    pub(crate) fn new() -> Self {
-        Self { rejected: 0 }
+/// Reads one M10 or M20 frame `accept` lets through, booking one that fails its check in
+/// `losses`.
+pub(crate) fn decode(frame: &[u8], accept: Accept, losses: &mut Tally) -> Option<RadiosondeFrame> {
+    if !frame_check_ok(frame) {
+        losses.reject(1);
+        return None;
     }
-
-    pub(crate) fn rejected(&self) -> u32 {
-        self.rejected
+    let decoded = match frame[1] {
+        m10::TYPE_TRIMBLE | m10::TYPE_GTOP if accept.m10 => m10::decode(frame),
+        m20::TYPE if accept.m20 => m20::decode(frame),
+        _ => return None,
+    };
+    if decoded.is_none() {
+        losses.reject(1);
     }
-
-    pub(crate) fn decode(&mut self, frame: &[u8], accept: Accept) -> Option<RadiosondeFrame> {
-        if !frame_check_ok(frame) {
-            self.rejected += 1;
-            return None;
-        }
-        let decoded = match frame[1] {
-            m10::TYPE_TRIMBLE | m10::TYPE_GTOP if accept.m10 => m10::decode(frame),
-            m20::TYPE if accept.m20 => m20::decode(frame),
-            _ => return None,
-        };
-        if decoded.is_none() {
-            self.rejected += 1;
-        }
-        decoded
-    }
+    decoded
 }
 
 enum Receive {
@@ -91,7 +80,6 @@ pub(crate) struct Meteomodem {
     sync: SyncMatcher,
     receive: Receive,
     frame: [u8; MAX_FRAME],
-    frames: MeteomodemFrames,
     accept: Accept,
 }
 
@@ -103,7 +91,6 @@ impl Meteomodem {
             sync: SyncMatcher::from_bits(RAW_HEADER, SYNC_TOLERANCE),
             receive: Receive::Hunt,
             frame: [0; MAX_FRAME],
-            frames: MeteomodemFrames::new(),
             accept,
         }
     }
@@ -112,20 +99,21 @@ impl Meteomodem {
         self.accept = accept;
     }
 
-    pub(crate) fn rejected(&self) -> u32 {
-        self.frames.rejected()
-    }
-
-    pub(crate) fn push(&mut self, audio: &[f32], out: &mut Vec<RadiosondeFrame>) {
+    pub(crate) fn push(
+        &mut self,
+        audio: &[f32],
+        out: &mut Vec<RadiosondeFrame>,
+        losses: &mut Tally,
+    ) {
         for &sample in audio {
             if let Some(symbol) = self.clock.push(sample) {
                 self.recorder.push(symbol);
-                self.symbol(symbol, out);
+                self.symbol(symbol, out, losses);
             }
         }
     }
 
-    fn symbol(&mut self, symbol: f32, out: &mut Vec<RadiosondeFrame>) {
+    fn symbol(&mut self, symbol: f32, out: &mut Vec<RadiosondeFrame>, losses: &mut Tally) {
         let Receive::Collect {
             len,
             expected,
@@ -173,7 +161,7 @@ impl Meteomodem {
         if *len == *expected {
             let len = *len;
             self.restart();
-            if let Some(frame) = self.frames.decode(&self.frame[..len], self.accept) {
+            if let Some(frame) = decode(&self.frame[..len], self.accept, losses) {
                 out.push(frame);
             }
         }

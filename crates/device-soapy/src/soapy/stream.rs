@@ -147,6 +147,30 @@ impl Pointers {
     }
 }
 
+struct WritePointers(Vec<*const c_void>);
+
+unsafe impl Send for WritePointers {}
+
+impl WritePointers {
+    fn with_capacity(channels: usize) -> Self {
+        Self(Vec::with_capacity(channels))
+    }
+
+    fn fill<S>(&mut self, buffers: &[&[S]]) -> usize {
+        self.0.clear();
+        let mut elements = usize::MAX;
+        for buffer in buffers {
+            elements = elements.min(buffer.len());
+            self.0.push(buffer.as_ptr().cast::<c_void>());
+        }
+        if self.0.is_empty() { 0 } else { elements }
+    }
+
+    fn as_ptr(&self) -> *const *const c_void {
+        self.0.as_ptr()
+    }
+}
+
 pub struct RxStream<S: StreamSample> {
     handle: Handle,
     channels: usize,
@@ -206,6 +230,7 @@ impl<S: StreamSample> RxStream<S> {
 pub struct TxStream<S: StreamSample> {
     handle: Handle,
     channels: usize,
+    pointers: WritePointers,
     sample: PhantomData<S>,
 }
 
@@ -214,6 +239,7 @@ impl<S: StreamSample> TxStream<S> {
         Ok(Self {
             handle: Handle::open(device, super::Direction::Tx, channels, S::FORMAT)?,
             channels: channels.len(),
+            pointers: WritePointers::with_capacity(channels.len()),
             sample: PhantomData,
         })
     }
@@ -240,11 +266,7 @@ impl<S: StreamSample> TxStream<S> {
                 buffers.len()
             )));
         }
-        let elements = buffers.iter().map(|buffer| buffer.len()).min().unwrap_or(0);
-        let pointers: Vec<*const c_void> = buffers
-            .iter()
-            .map(|buffer| buffer.as_ptr().cast::<c_void>())
-            .collect();
+        let elements = self.pointers.fill(buffers);
         let mut flags = c_int::from(time_ns.is_some()) * ffi::HAS_TIME;
         if end_burst {
             flags |= ffi::END_BURST;
@@ -254,7 +276,7 @@ impl<S: StreamSample> TxStream<S> {
             (device.library().entries.write_stream)(
                 device.handle(),
                 self.handle.stream,
-                pointers.as_ptr(),
+                self.pointers.as_ptr(),
                 elements,
                 &raw mut flags,
                 time_ns.unwrap_or(0),
@@ -327,6 +349,28 @@ mod tests {
             assert_eq!(*pointer, buffer.as_mut_ptr().cast::<c_void>());
         }
         assert_eq!(Pointers::with_capacity(0).fill::<u8>(&mut []), 0);
+    }
+
+    #[test]
+    fn write_fills_pointers_without_allocating() {
+        let long = vec![num_complex::Complex::<f32>::new(0.0, 0.0); 64];
+        let short = vec![num_complex::Complex::<f32>::new(0.0, 0.0); 48];
+        let buffers: [&[num_complex::Complex<f32>]; 3] = [&long, &short, &long];
+        let mut pointers = WritePointers::with_capacity(buffers.len());
+        let before = pointers.0.as_ptr();
+        let mut elements = 0;
+        let allocs = sdrmm_test_support::measure_allocs(|| {
+            for _ in 0..100 {
+                elements = pointers.fill(&buffers);
+            }
+        });
+        assert_eq!(allocs, 0, "the pointer table is refilled in place");
+        assert_eq!(pointers.0.as_ptr(), before);
+        assert_eq!(elements, 48, "a write never runs past the shortest buffer");
+        for (pointer, buffer) in pointers.0.iter().zip(buffers) {
+            assert_eq!(*pointer, buffer.as_ptr().cast::<c_void>());
+        }
+        assert_eq!(WritePointers::with_capacity(0).fill::<u8>(&[]), 0);
     }
 
     #[test]

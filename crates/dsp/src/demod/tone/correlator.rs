@@ -9,6 +9,18 @@ const REBUILD_SAMPLES: usize = 1_024;
 /// A sample a [`ToneCorrelator`] can take: real audio or complex baseband.
 pub trait Correlated: Copy + Default {
     fn widen(self) -> Complex<f64>;
+
+    /// The sample, or zero when it is not finite, so one bad sample cannot hold the sliding
+    /// sum at NaN until the next rebuild.
+    #[must_use]
+    fn finite_or_zero(self) -> Self {
+        let wide = self.widen();
+        if wide.re.is_finite() && wide.im.is_finite() {
+            self
+        } else {
+            Self::default()
+        }
+    }
 }
 
 impl Correlated for f32 {
@@ -72,6 +84,7 @@ impl ToneCorrelator<f32> {
 
     #[inline(always)]
     fn step_norm_sqr(&mut self, sample: f32) -> f64 {
+        let sample = sample.finite_or_zero();
         let leaving = self.buf[self.pos];
         self.buf[self.pos] = sample;
         self.pos += 1;
@@ -160,6 +173,7 @@ impl<T: Correlated> ToneCorrelator<T> {
     }
 
     pub fn push(&mut self, sample: T) -> f32 {
+        let sample = sample.finite_or_zero();
         let leaving = self.buf[self.pos];
         self.buf[self.pos] = sample;
         self.pos += 1;
@@ -250,6 +264,24 @@ mod tests {
             b = fresh.push(s);
         }
         assert!((a - b).abs() < 1e-5, "drifted: aged {a} vs fresh {b}");
+    }
+
+    #[test]
+    fn a_non_finite_sample_leaves_the_output_finite() {
+        let window = 48;
+        let mut mark = ToneCorrelator::new(RATE, MARK_HZ, window);
+        let mut space = ToneCorrelator::new(RATE, SPACE_HZ, window);
+        for &s in &real_tone(MARK_HZ / RATE, window * 4) {
+            mark.push(s);
+            space.push(s);
+        }
+        assert!(mark.push(f32::NAN).is_finite());
+        assert!(mark.push(f32::INFINITY).is_finite());
+        let mut out = Vec::new();
+        ToneCorrelator::process_pair_diff(&mut mark, &mut space, &[f32::NAN; 9], &mut out);
+        assert!(out.iter().all(|v| v.is_finite()), "{out:?}");
+        let mut complex = ToneCorrelator::complex(RATE, 3_000.0, 160);
+        assert!(complex.push(Complex::new(f32::NAN, 0.0)).is_finite());
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use sdrmm_device::{BlockGap, CaptureStream, Latency, Next, StopHandle, StreamFailure, lock};
+use sdrmm_device::{CaptureStream, Latency, Loss, Next, StopHandle, StreamFailure, lock};
 
 use super::{Assembler, Chunk, QUEUE};
 use crate::error::{Error, Result};
@@ -90,12 +90,8 @@ impl CaptureStream for RawStream {
         }
     }
 
-    fn dropped(&self) -> u64 {
-        0
-    }
-
-    fn block_gap(&self, chunk: &Chunk, _bytes_per_sample: u64) -> Option<BlockGap> {
-        Some(chunk.gap)
+    fn loss(&self, chunk: &Chunk, _bytes_per_sample: u64) -> Loss {
+        Loss::samples(chunk.gap)
     }
 
     fn failure(&self) -> StreamFailure {

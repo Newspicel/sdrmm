@@ -287,7 +287,8 @@ fn write_sbr(
     if !stereo {
         let mut probe = reader.clone();
         probe.seek(sbr.start);
-        skipped = Some(sbr_extra_bit(&mut probe).ok_or(DAMAGED)?);
+        let at = sbr_extra_bit(&mut probe).filter(|&bit| bit < sbr.end);
+        skipped = Some(at.ok_or(DAMAGED)?);
     }
     let bits = sbr.len() - usize::from(skipped.is_some());
     let bytes = (bits + 4).div_ceil(8);

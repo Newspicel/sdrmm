@@ -1,3 +1,4 @@
+import type { MutationMeta } from "@tanstack/react-query";
 import { createToaster } from "@ui-sdk/react/toast";
 import { describeError, recordEvent } from "./diagnostics";
 import type { ErrorCode } from "./types";
@@ -46,6 +47,34 @@ export function toastError(error: unknown, tone: Tone = "error"): void {
     code: carried?.code,
     detail: carried?.detail,
   });
+}
+
+/** Who shows a failed mutation: a toast, the view that ran it, or only the diagnostics log. */
+export type MutationErrors = "toast" | "inline" | "log";
+
+declare module "@tanstack/react-query" {
+  interface Register {
+    mutationMeta: {
+      /** Where this mutation's failure surfaces; a toast unless it says otherwise. */
+      errors?: MutationErrors | ((error: Error) => MutationErrors);
+    };
+  }
+}
+
+/** The one path a failed mutation takes to the operator, installed on the app's `MutationCache`. */
+export function reportMutationError(
+  error: Error,
+  _variables: unknown,
+  _result: unknown,
+  mutation: { meta?: MutationMeta },
+): void {
+  const errors = mutation.meta?.errors ?? "toast";
+  const shown = typeof errors === "function" ? errors(error) : errors;
+  if (shown === "toast") {
+    toastError(error);
+  } else {
+    recordEvent("error", "mutation", messageOf(error));
+  }
 }
 
 export function toastRejection(task: Promise<unknown>): void {

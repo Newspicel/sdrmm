@@ -1,10 +1,10 @@
-use std::sync::{
-    Arc, Weak,
-    atomic::{AtomicBool, Ordering},
-    mpsc,
+use std::{
+    sync::{Arc, Weak, mpsc},
+    time::Duration,
 };
 
-use tokio::sync::broadcast;
+use sdrmm_device::{Latency, Stop, Supervised};
+use tokio::sync::broadcast::{self, error::TryRecvError};
 
 use super::{Heard, TrunkInput};
 use crate::{Engine, runtime::SpectrumSnapshot};
@@ -15,26 +15,21 @@ const OCCUPIED_MARGIN_DB: f32 = 10.0;
 /// The narrowest run of loud bins that can still be a channel rather than a spur.
 const MIN_CARRIER_HZ: f64 = 2_000.0;
 
+/// How long a watch sleeps when no spectrum is waiting.
+const POLL: Duration = Duration::from_millis(20);
+
 pub(crate) struct Watch {
     pub device_set: u32,
     pub stream: u32,
-    stop: Arc<AtomicBool>,
-    done: Arc<AtomicBool>,
+    thread: Supervised,
 }
 
 impl Watch {
+    /// False once the watch ended, a panic included, so the follower starts it over.
     pub(crate) fn live(&self) -> bool {
-        !self.done.load(Ordering::Relaxed)
+        self.thread.alive()
     }
-}
 
-impl Drop for Watch {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
-}
-
-impl Watch {
     pub(crate) fn start(
         engine: &Arc<Engine>,
         tx: mpsc::SyncSender<TrunkInput>,
@@ -42,54 +37,55 @@ impl Watch {
         stream: u32,
     ) -> Option<Self> {
         let rx = engine.subscribe_spectrum(device_set, stream).ok()?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let done = Arc::new(AtomicBool::new(false));
-        let alive = stop.clone();
-        let finished = done.clone();
         let weak = Arc::downgrade(engine);
-        let spawned = std::thread::Builder::new()
-            .name(format!("sdrmm-trunk-carriers-{device_set}"))
-            .spawn(move || {
-                run(&weak, &alive, rx, &tx, device_set);
-                finished.store(true, Ordering::Relaxed);
-            });
-        if let Err(error) = spawned {
-            tracing::warn!(device_set, %error, "could not watch the band for carriers");
-            return None;
+        let spawned = Supervised::spawn(
+            format!("sdrmm-trunk-carriers-{device_set}"),
+            Latency::Ordinary,
+            |_| {},
+            move |stop| run(&weak, &stop, rx, &tx, device_set),
+        );
+        match spawned {
+            Ok(thread) => Some(Self {
+                device_set,
+                stream,
+                thread,
+            }),
+            Err(error) => {
+                tracing::warn!(device_set, %error, "could not watch the band for carriers");
+                None
+            }
         }
-        Some(Self {
-            device_set,
-            stream,
-            stop,
-            done,
-        })
     }
 }
 
+/// Reports the carriers each spectrum shows. A report the full follower queue refuses is left
+/// for the next spectrum to repeat, so the watch never blocks the follower that joins it.
 fn run(
     engine: &Weak<Engine>,
-    stop: &Arc<AtomicBool>,
+    stop: &Stop,
     mut rx: broadcast::Receiver<SpectrumSnapshot>,
     tx: &mpsc::SyncSender<TrunkInput>,
     device_set: u32,
 ) {
-    while !stop.load(Ordering::Relaxed) && engine.strong_count() > 0 {
-        let snapshot = match rx.blocking_recv() {
+    while !stop.requested() && engine.strong_count() > 0 {
+        let snapshot = match rx.try_recv() {
             Ok(snapshot) => snapshot,
-            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-            Err(broadcast::error::RecvError::Closed) => return,
+            Err(TryRecvError::Lagged(_)) => continue,
+            Err(TryRecvError::Empty) => {
+                let _slept = stop.sleep(POLL);
+                continue;
+            }
+            Err(TryRecvError::Closed) => return,
         };
         let busy = occupied(&snapshot);
         if busy.is_empty() {
             continue;
         }
-        if tx
-            .send(TrunkInput::Carriers {
-                device_set,
-                heard: busy,
-            })
-            .is_err()
-        {
+        let sent = tx.try_send(TrunkInput::Carriers {
+            device_set,
+            heard: busy,
+        });
+        if let Err(mpsc::TrySendError::Disconnected(_)) = sent {
             return;
         }
     }

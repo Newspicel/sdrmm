@@ -1,0 +1,3 @@
+# The supply-chain policy of web/pnpm-workspace.yaml.
+trustPolicy: no-downgrade
+minimumReleaseAge: 1440

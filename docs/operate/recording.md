@@ -5,8 +5,7 @@ description: Record IQ with pre-roll, channel baseband, audio, per-call WAVs, sc
 
 | Node | Records | Wire from | Format |
 |---|---|---|---|
-| Recorder | Full Device IQ (+ pre-roll) | Device `iq` | SigMF (`.sigmf-data` + `.sigmf-meta`) |
-| Baseband recorder | Filtered channel IQ | Channel `baseband` | SigMF |
+| Recorder | Full Device IQ (+ pre-roll), or each channel's filtered IQ | Device `iq` or Channel `baseband` | SigMF (`.sigmf-data` + `.sigmf-meta`) |
 | Audio recorder | Post-squelch/FX audio (**Skip silence** optional) | Channel `audio` | 48 kHz 16-bit WAV |
 | Event output (Recordings) | One file per call | Channel `events` | 8 kHz 16-bit WAV |
 
@@ -27,6 +26,7 @@ GPS position --position--> Recorder
 ## Record IQ, schedules, and pre-roll
 
 - **IQ:** wire `Device iq` (and optional `GPS position`) to **Recorder**. Sample rate locks while recording; drops/restarts begin a new metadata segment instead of aborting.
+- **Channels:** wire one or more Channel `baseband` outputs to **Recorder** instead; each records to its own SigMF pair. A Recorder takes a radio or channels, not both, and pre-roll holds only a radio's IQ.
 - **Schedule / Satellite:** wire `Schedule` or [Satellite](position-satellites.md#satellites) `control` to Recorder `control` (and Device `control` to sleep hardware between windows), then arm **Record**.
 - **Pre-roll:** enable **Pre-roll** (1–120 s, `seconds × rate × 8` bytes, max 1 GiB) to hold recent IQ in RAM and flush it first when **Record** starts.
 

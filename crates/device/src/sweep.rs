@@ -1,4 +1,4 @@
-use crate::{DeviceError, Sample};
+use crate::{DeviceError, FatalHandle, Sample};
 
 /// A stretch of spectrum a firmware sweep walks across.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -69,13 +69,12 @@ impl SweepPlan {
 }
 
 type SweepPushFn = Box<dyn FnMut(f64, &[Sample]) + Send>;
-type SweepFatalFn = Box<dyn FnOnce(DeviceError) + Send>;
 
 /// Where a firmware sweep delivers its blocks. Unlike a receive sink each block carries the
 /// frequency it was tuned to, because a sweep never stays at one.
 pub struct SweepSink {
     push_fn: SweepPushFn,
-    fatal_fn: Option<SweepFatalFn>,
+    fatal: FatalHandle,
     missed: u64,
 }
 
@@ -84,7 +83,7 @@ impl SweepSink {
     pub fn new(push_fn: impl FnMut(f64, &[Sample]) + Send + 'static) -> Self {
         Self {
             push_fn: Box::new(push_fn),
-            fatal_fn: None,
+            fatal: FatalHandle::of(None),
             missed: 0,
         }
     }
@@ -96,7 +95,7 @@ impl SweepSink {
     ) -> Self {
         Self {
             push_fn: Box::new(push_fn),
-            fatal_fn: Some(Box::new(fatal_fn)),
+            fatal: FatalHandle::of(Some(Box::new(fatal_fn))),
             missed: 0,
         }
     }
@@ -124,9 +123,13 @@ impl SweepSink {
     }
 
     pub fn fail(&mut self, err: DeviceError) {
-        if let Some(fatal_fn) = self.fatal_fn.take() {
-            fatal_fn(err);
-        }
+        self.fatal.fail(err);
+    }
+
+    /// A second way to fail this sink, shared with it: whichever fails first is heard.
+    #[must_use]
+    pub fn fatal_handle(&self) -> FatalHandle {
+        self.fatal.clone()
     }
 }
 
@@ -161,6 +164,23 @@ mod tests {
                 .check()
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn a_handle_and_the_sink_reach_the_handler_once() {
+        let failed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = failed.clone();
+        let mut sink = SweepSink::with_fatal_handler(
+            |_, _: &[Sample]| {},
+            move |_| {
+                count.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            },
+        );
+        let handle = sink.fatal_handle();
+        handle.fail(DeviceError::Io("first".to_string()));
+        sink.fail(DeviceError::Io("second".to_string()));
+        handle.fail(DeviceError::Io("third".to_string()));
+        assert_eq!(failed.load(std::sync::atomic::Ordering::Acquire), 1);
     }
 
     #[test]

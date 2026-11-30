@@ -7,8 +7,9 @@ import { Segmented } from "../../components/Segmented";
 import { Select } from "../../components/Select";
 import { SettingRow, Settings } from "../../components/Settings";
 import { tuneArray } from "../../lib/api";
+import { BLANK } from "../../lib/blank";
 import { ARRAY_LIMITS } from "../../lib/limits";
-import { clearAction, failAction } from "../../lib/refusals";
+import { clearAction, flagAction } from "../../lib/refusals";
 import type {
   ArrayCal,
   ArrayCalSource,
@@ -62,7 +63,7 @@ export function useArrayGain(node: string): {
   const gain = useMutation({
     mutationFn: (next: ArrayGain) => tuneArray(node, { gain: next }),
     onSuccess: () => clearAction(node, GAIN_ACTION),
-    onError: (error) => failAction(node, GAIN_ACTION, error),
+    onError: (error) => flagAction(node, GAIN_ACTION, error),
   });
   return { setGain: (next) => gain.mutate(next), pending: gain.isPending };
 }
@@ -108,7 +109,7 @@ export function ArraySettings(props: ArraySettingsProps) {
           {data.tuning === "spread" && (
             <ReadoutChip
               label="Span"
-              value={props.span === null ? "–" : formatMhz(props.span)}
+              value={props.span === null ? BLANK : formatMhz(props.span)}
               title="Band the lanes cover together"
             />
           )}

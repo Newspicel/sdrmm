@@ -5,7 +5,7 @@ use sdrmm_decoder_test_support::settings;
 use sdrmm_wire::ChannelParams;
 
 use super::*;
-use crate::builtin::fixtures::Heard;
+use crate::builtin::fixtures::Fixture;
 use crate::weak_signal::fixture::recording;
 use crate::weak_signal::ftx::message::pack;
 
@@ -105,7 +105,7 @@ fn hear(audio: &[f32], captured: Option<SystemTime>) -> Vec<WsjtMessage> {
         channel.process(hop, &mut out);
         channel.settle(&mut out);
     }
-    assert_eq!(channel.skipped(), 0);
+    assert_eq!(out.losses().skipped(), 0);
     out.events
         .iter()
         .filter(|event| event.kind == "msk144")
@@ -113,23 +113,36 @@ fn hear(audio: &[f32], captured: Option<SystemTime>) -> Vec<WsjtMessage> {
         .collect()
 }
 
-pub(crate) fn heard() -> Heard {
+#[test]
+fn a_transmission_sent_all_period_reads_once() {
+    let second = INPUT_RATE_HZ as usize;
+    let mut audio = noise(16 * second, 0.1, 5);
+    let frames = 14 * second / FRAME;
+    let wave = waveform(pack("CQ K1JT FN20").expect("packs"), 1_500.0, frames).expect("encodes");
+    for (sample, value) in audio[second / 2..].iter_mut().zip(&wave) {
+        *sample += 0.3 * value;
+    }
+    let read = hear(&audio, None);
+    assert_eq!(read.len(), 1, "{read:?}");
+    assert_eq!(read[0].text, "CQ K1JT FN20");
+}
+
+/// A ping in hiss, as the decoder's positive fixture.
+pub(crate) fn fixture() -> Fixture {
     let mut audio = noise(3 * BLOCK, 0.1, 3);
     let wave = waveform(pack("CQ K1JT FN20").expect("packs"), 1_500.0, 4).expect("encodes");
     for (sample, value) in audio[BLOCK..].iter_mut().zip(&wave) {
         *sample += 0.3 * value;
     }
-    let mut channel = channel();
-    let mut out = ChannelOutputs::default();
-    let iq: Vec<Complex<f32>> = audio
+    let iq = audio
         .iter()
         .map(|&sample| Complex::new(sample, 0.0))
         .collect();
-    for hop in iq.chunks(BLOCK_STEP) {
-        channel.process(hop, &mut out);
-        channel.settle(&mut out);
-    }
-    Heard::from_events(&out.events)
+    Fixture::new(
+        ChannelParams::of(&Msk144Params::default()).expect("msk144 settings"),
+        iq,
+    )
+    .opened_by(crate::weak_signal::fixture::settling::<Msk144Channel>)
 }
 
 fn at(utc: &str, seconds: f64) -> SystemTime {

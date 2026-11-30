@@ -1,6 +1,6 @@
 use sdrmm_wire::{
-    ChannelSettings, DeviceSettings, NodeAction, ResolvedPatch, ScanAction, ScannerStatus,
-    StateSnapshot, SweepStatus,
+    ArrayStatus, ArrayTuneRequest, ChannelSettings, DeviceSettings, NodeAction, ResolvedPatch,
+    ScanAction, ScannerStatus, StateSnapshot, SweepStatus,
 };
 
 use super::{
@@ -8,7 +8,7 @@ use super::{
     canvas,
 };
 use crate::{
-    AppState,
+    AppState, array,
     rest::{self, AppError},
     workspace,
 };
@@ -69,6 +69,20 @@ pub(super) fn tune(
     set(&state.engine.snapshot(), device_set)
         .map(|set| set.settings.clone())
         .ok_or_else(|| AppError::bad_request(format!("{id} closed its radio")))
+}
+
+pub(super) fn tune_array(
+    state: &AppState,
+    id: &str,
+    tune: ArrayTuneRequest,
+) -> Result<ArrayStatus, AppError> {
+    array::tune(state, id, tune, Some(super::MCP_AUTHOR))?;
+    state
+        .engine
+        .array_statuses()
+        .into_iter()
+        .find(|status| status.node == id)
+        .ok_or_else(|| AppError::bad_request(format!("{id} stopped")))
 }
 
 pub(super) fn set_channel(

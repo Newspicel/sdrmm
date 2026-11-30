@@ -6,6 +6,7 @@ import { PROBE_CATALOG } from "../../test/kinds";
 import {
   formatIds,
   fromTriState,
+  kindChoices,
   offeredBy,
   parseIds,
   parseWords,
@@ -75,6 +76,18 @@ describe("offeredBy", () => {
 
   it("offers nothing when nothing is wired", () => {
     expect(offeredBy([])).toEqual([]);
+  });
+});
+
+describe("kindChoices", () => {
+  it("keeps a held kind no wire offers, so it can be cleared", () => {
+    expect(kindChoices(["call"], ["satellite"])).toEqual(["call", "satellite"]);
+    expect(kindChoices([], ["satellite"])).toEqual(["satellite"]);
+  });
+
+  it("offers no choice for a single kind nobody picked", () => {
+    expect(kindChoices(["call"], [])).toEqual([]);
+    expect(kindChoices(["call", "dv"], [])).toEqual(["call", "dv"]);
   });
 });
 

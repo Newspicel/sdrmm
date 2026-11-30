@@ -58,7 +58,7 @@ function PatternPlot({ view }: { view: PatternView | null }) {
           className={
             steer !== null && angleGap(deg, steer) < NULL_CLOSE_DEG
               ? "stroke-warn"
-              : "stroke-danger"
+              : "stroke-ink-dim"
           }
           strokeWidth={1.5}
         />

@@ -215,8 +215,7 @@ impl SdrDevice for Cr8Device {
         for step in &plan {
             step.run(self.api.as_ref(), self.handle)?;
         }
-        self.settings.merge_from(settings);
-        self.settings.sample_rate = Some(ffi::SAMPLE_RATE_HZ);
+        self.settings = settings::next(&self.settings, settings, &self.capabilities);
         Ok(())
     }
 
@@ -238,6 +237,9 @@ impl SdrDevice for Cr8Device {
         let started = self.api.start(self.handle, BUFFER_SAMPLES, deliver, ctx);
         if started.is_err() {
             self.lanes = None;
+            if let Err(error) = self.api.disable(self.handle, ffi::CHAN_ALL) {
+                tracing::warn!(%error, "the CR-8 kept its channels enabled");
+            }
         }
         started
     }
@@ -299,6 +301,7 @@ mod tests {
         calls: Mutex<Vec<String>>,
         path: PathBuf,
         refuse_stop: AtomicBool,
+        refuse_start: AtomicBool,
         ctx: AtomicUsize,
     }
 
@@ -353,6 +356,9 @@ mod tests {
         ) -> Result<(), DeviceError> {
             self.ctx.store(ctx as usize, Ordering::SeqCst);
             self.note(format!("start {buffer}"));
+            if self.refuse_start.load(Ordering::SeqCst) {
+                return Err(DeviceError::Io("the receiver would not start".to_owned()));
+            }
             Ok(())
         }
 
@@ -685,6 +691,48 @@ mod tests {
     }
 
     #[test]
+    fn a_start_that_fails_gives_the_channels_back() {
+        let api = recorder(&["DL0001"]);
+        api.refuse_start.store(true, Ordering::SeqCst);
+        let mut device = Cr8Device::new(api.clone(), DevHandle(std::ptr::dangling_mut()));
+        let sinks = (0..8).map(|_| RxSink::new(|_, _| {})).collect();
+        assert!(device.rx_start(sinks).is_err());
+        assert!(device.lanes.is_none());
+        assert_eq!(
+            api.calls(),
+            vec![
+                "enable 0xff".to_owned(),
+                format!("start {BUFFER_SAMPLES}"),
+                "disable 0xff".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_settings_report_each_gain_as_the_stage_took_it() {
+        let mut device = Cr8Device::new(recorder(&["DL0001"]), DevHandle(std::ptr::dangling_mut()));
+        device
+            .apply(&DeviceSettings {
+                gains: vec![GainValue::new(GainKind::Lna, 7.4)],
+                streams: vec![StreamSettings {
+                    stream: 2,
+                    gains: vec![GainValue::new(GainKind::Vga, 40.0)],
+                    ..StreamSettings::default()
+                }],
+                ..DeviceSettings::default()
+            })
+            .expect("gains");
+        let settings = device.settings();
+        assert_eq!(settings.gains, vec![GainValue::new(GainKind::Lna, 7.0)]);
+        assert_eq!(
+            settings.streams[0].gains,
+            vec![GainValue::new(GainKind::Vga, 15.0)],
+            "VGA tops out at 15"
+        );
+        assert_eq!(settings.sample_rate, Some(ffi::SAMPLE_RATE_HZ));
+    }
+
+    #[test]
     fn the_wrong_number_of_sinks_is_refused_by_count() {
         let mut device = Cr8Device::new(recorder(&["DL0001"]), DevHandle(std::ptr::dangling_mut()));
         let Err(DeviceError::Unsupported(message)) = device.rx_start(vec![RxSink::new(|_, _| {})])
@@ -978,6 +1026,41 @@ mod tests {
                     ..DeviceSettings::default()
                 },
                 "bias tee",
+            ),
+            (
+                DeviceSettings {
+                    ppm: Some(1.0),
+                    ..DeviceSettings::default()
+                },
+                "ppm",
+            ),
+            (
+                DeviceSettings {
+                    antenna: Some("RX2".to_owned()),
+                    ..DeviceSettings::default()
+                },
+                "antenna",
+            ),
+            (
+                DeviceSettings {
+                    streams: vec![StreamSettings {
+                        stream: 1,
+                        tuning: Some(sdrmm_wire::Tuning::Manual),
+                        ..StreamSettings::default()
+                    }],
+                    ..DeviceSettings::default()
+                },
+                "tuning per channel",
+            ),
+            (
+                DeviceSettings {
+                    extra: vec![ExtraValue {
+                        name: "dither".to_owned(),
+                        value: serde_json::Value::Bool(true),
+                    }],
+                    ..DeviceSettings::default()
+                },
+                "dither",
             ),
         ] {
             let Err(DeviceError::Unsupported(message)) =

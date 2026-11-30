@@ -169,12 +169,12 @@ async fn a_started_hunt_comes_back_until_it_is_stopped() {
         .engine
         .stop_hunt(ds, ch)
         .expect("lost, as on a restart");
-    crate::sweeps::settle(&state);
+    crate::resolved::once(&state, crate::sweeps::FOLLOWER);
     assert_eq!(get_state(&app).await.device_sets[0].hunts.len(), 1);
 
     assert_eq!(sweep(&app, "hunt", "hunt", "stop").await.error, None);
     assert!(!hunt_running(&app).await);
-    crate::sweeps::settle(&state);
+    crate::resolved::once(&state, crate::sweeps::FOLLOWER);
     assert!(get_state(&app).await.device_sets[0].hunts.is_empty());
 }
 

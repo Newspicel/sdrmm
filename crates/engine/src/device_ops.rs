@@ -228,12 +228,12 @@ impl Engine {
                 grown.push((*id, delta, s.take_worst_stall_ms(), began));
             }
             if let Some(rec) = &mut s.recording {
-                let samples = rec.shared.samples();
+                let samples = rec.take.shared.samples();
                 if samples != rec.samples_seen {
                     rec.samples_seen = samples;
                     dirty = true;
                 }
-                if let Some(error) = rec.shared.error()
+                if let Some(error) = rec.take.shared.error()
                     && !rec.error_seen
                 {
                     rec.error_seen = true;
@@ -242,12 +242,12 @@ impl Engine {
                 }
             }
             for (ch, recording) in &mut s.audio_recordings {
-                let frames = recording.shared.frames();
+                let frames = recording.take.shared.frames();
                 if frames != recording.frames_seen {
                     recording.frames_seen = frames;
                     dirty = true;
                 }
-                if let Some(error) = recording.shared.error()
+                if let Some(error) = recording.take.shared.error()
                     && !recording.error_seen
                 {
                     recording.error_seen = true;
@@ -256,12 +256,12 @@ impl Engine {
                 }
             }
             for (ch, recording) in &mut s.baseband_recordings {
-                let samples = recording.shared.samples();
+                let samples = recording.take.shared.samples();
                 if samples != recording.samples_seen {
                     recording.samples_seen = samples;
                     dirty = true;
                 }
-                if let Some(error) = recording.shared.error()
+                if let Some(error) = recording.take.shared.error()
                     && !recording.error_seen
                 {
                     recording.error_seen = true;
@@ -555,6 +555,8 @@ impl Engine {
             state.settings = settings;
             state.status = DeviceSetStatus::Running;
             state.error = None;
+            state.fault = None;
+            state.refused = None;
             state.playback = playback;
             let rebuilds: Vec<RebuildEntry> = state
                 .channels
@@ -577,7 +579,7 @@ impl Engine {
         let mut dead: Vec<ChannelMedia> = Vec::new();
         self.arrays_after_reconnect(ds);
         for rebuild in rebuilds {
-            self.rebuild_channel(ds, rebuild, &mut dead);
+            self.rebuild_channel(ds, rebuild, &mut dead, None);
         }
         for handle in dead {
             handle.shutdown();
@@ -699,7 +701,7 @@ impl Engine {
         let overruns = runtime.overruns_counters();
         let stalls = runtime.stall_counters();
         let clip_meters = runtime.clip_meters();
-        let faulted = {
+        let pending = {
             let mut inner = self.lock();
             inner.creating.remove(&id);
             let pending = inner.pending_faults.remove(&id);
@@ -749,15 +751,13 @@ impl Engine {
                 },
             );
             inner.revision += 1;
-            pending.is_some()
+            pending
         };
         self.emit(ServerEvent::StateChanged {
             scope: StateScope::All,
         });
-        if faulted {
-            self.emit(ServerEvent::StateChanged {
-                scope: StateScope::DeviceSet(id),
-            });
+        if let Some(err) = pending {
+            self.mark_device_fault(id, err);
         }
         Ok(id)
     }
@@ -1138,7 +1138,7 @@ impl Engine {
         lock_runtime(&runtime).set_meta(&settings, blocking);
         let mut dead: Vec<ChannelMedia> = Vec::new();
         for rebuild in rebuilds {
-            self.rebuild_channel(ds, rebuild, &mut dead);
+            self.rebuild_channel(ds, rebuild, &mut dead, None);
         }
         for handle in dead {
             handle.shutdown();
@@ -1146,7 +1146,7 @@ impl Engine {
         if (resized || self.receivers_of(ds) != receivers_before)
             && let Err(error) = self.restart_lanes(ds)
         {
-            self.mark_device_fault(ds, DeviceError::Io(format!("lane restart: {error}")));
+            tracing::warn!(ds, %error, "lane restart failed");
         }
         self.emit(ServerEvent::StateChanged {
             scope: StateScope::DeviceSet(ds),

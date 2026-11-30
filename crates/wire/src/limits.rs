@@ -1,4 +1,5 @@
 use serde::Serialize;
+use utoipa::ToSchema;
 
 use crate::{
     array::{
@@ -14,10 +15,12 @@ use crate::{
     radar::{SURFACE_DB_MAX, SURFACE_DB_MIN},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+/// A numeric range a setting must hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Bounds<T> {
     pub min: T,
     pub max: T,
+    /// The range excludes `min`.
     #[serde(skip_serializing_if = "includes_min")]
     pub above: bool,
 }
@@ -88,6 +91,12 @@ pub struct Limits {
     pub workspace_snapshot_version: u32,
     pub voice_chat: VoiceChatLimits,
     pub account: AccountLimits,
+    pub trunk: TrunkLimits,
+    pub pre_roll: PreRollLimits,
+    pub transmit: TransmitLimits,
+    pub recording: RecordingLimits,
+    pub position: PositionLimits,
+    pub event_output: EventOutputLimits,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -307,6 +316,102 @@ pub const ACCOUNT_LIMITS: AccountLimits = AccountLimits {
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct TrunkLimits {
+    pub search_ranges: usize,
+    pub search_candidates: usize,
+    pub min_search_step_hz: u64,
+    pub channel_map: usize,
+    pub band_spacing_hz: Bounds<u64>,
+    pub band_spacing_seed_hz: u64,
+    pub talkgroups: usize,
+    pub talkgroup_name_len: usize,
+    pub auto_protocol: &'static str,
+}
+
+pub const TRUNK_LIMITS: TrunkLimits = TrunkLimits {
+    search_ranges: crate::patch::MAX_TRUNK_SEARCH_RANGES,
+    search_candidates: crate::patch::MAX_TRUNK_SEARCH_CANDIDATES,
+    min_search_step_hz: crate::patch::MIN_TRUNK_SEARCH_STEP_HZ,
+    channel_map: crate::patch::MAX_TRUNK_CHANNEL_MAP,
+    band_spacing_hz: Bounds::new(
+        crate::patch::MIN_TRUNK_BAND_SPACING_HZ,
+        crate::patch::MAX_TRUNK_BAND_SPACING_HZ,
+    ),
+    band_spacing_seed_hz: 12_500,
+    talkgroups: crate::trunk::MAX_TRUNK_TALKGROUPS,
+    talkgroup_name_len: crate::trunk::MAX_TALKGROUP_NAME_LEN,
+    auto_protocol: crate::trunk::AUTO_TRUNK_PROTOCOL,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct PreRollLimits {
+    pub seconds: Bounds<u32>,
+    pub seed_s: u32,
+    pub sample_bytes: u64,
+}
+
+pub const PRE_ROLL_LIMITS: PreRollLimits = PreRollLimits {
+    seconds: Bounds::new(
+        crate::preroll::MIN_PRE_ROLL_S,
+        crate::preroll::MAX_PRE_ROLL_S,
+    ),
+    seed_s: crate::preroll::DEFAULT_PRE_ROLL_S,
+    sample_bytes: crate::preroll::IQ_SAMPLE_BYTES,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct TransmitLimits {
+    pub level_db: Bounds<f64>,
+    pub timeout_s: Bounds<u32>,
+    pub microphone_rate_hz: u32,
+    pub microphone_frame: usize,
+}
+
+pub const TRANSMIT_LIMITS: TransmitLimits = TransmitLimits {
+    level_db: Bounds::new(crate::transmit::MIN_TRANSMIT_LEVEL_DB, 0.0),
+    timeout_s: Bounds::new(1, crate::transmit::MAX_TRANSMIT_TIMEOUT_S),
+    microphone_rate_hz: crate::transmit::MICROPHONE_RATE_HZ,
+    microphone_frame: crate::transmit::MAX_MICROPHONE_FRAME,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct RecordingLimits {
+    pub tags: usize,
+    pub tag_len: usize,
+    pub name_len: usize,
+    pub note_len: usize,
+}
+
+pub const RECORDING_LIMITS: RecordingLimits = RecordingLimits {
+    tags: crate::rest::MAX_RECORDING_TAGS,
+    tag_len: crate::rest::MAX_RECORDING_TAG_LEN,
+    name_len: crate::rest::MAX_RECORDING_NAME_LEN,
+    note_len: crate::rest::MAX_RECORDING_NOTE_LEN,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct PositionLimits {
+    pub nmea_baud: u32,
+    pub nmea_interval_ms: u32,
+    pub gpsd_address: &'static str,
+}
+
+pub const POSITION_LIMITS: PositionLimits = PositionLimits {
+    nmea_baud: crate::position::DEFAULT_NMEA_BAUD,
+    nmea_interval_ms: crate::position::DEFAULT_NMEA_UPDATE_INTERVAL_MS,
+    gpsd_address: crate::position::DEFAULT_GPSD_ADDRESS,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct EventOutputLimits {
+    pub postgres_table: &'static str,
+}
+
+pub const EVENT_OUTPUT_LIMITS: EventOutputLimits = EventOutputLimits {
+    postgres_table: crate::event_output::DEFAULT_POSTGRES_TABLE,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct PresenceLimits {
     pub name_len: usize,
     pub pointer_rate_hz: u32,
@@ -429,6 +534,12 @@ pub const LIMITS: Limits = Limits {
     workspace_snapshot_version: crate::workspace::WORKSPACE_SNAPSHOT_VERSION,
     voice_chat: VOICE_CHAT_LIMITS,
     account: ACCOUNT_LIMITS,
+    trunk: TRUNK_LIMITS,
+    pre_roll: PRE_ROLL_LIMITS,
+    transmit: TRANSMIT_LIMITS,
+    recording: RECORDING_LIMITS,
+    position: POSITION_LIMITS,
+    event_output: EVENT_OUTPUT_LIMITS,
 };
 
 pub fn generated() -> Result<String, serde_json::Error> {

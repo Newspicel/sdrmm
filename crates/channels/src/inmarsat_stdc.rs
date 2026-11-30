@@ -205,6 +205,7 @@ impl StdcDecoder {
             if tracked.matches >= UW_TRACK_MATCH {
                 return Some(tracked);
             }
+            self.parser.lost.reject(1);
             self.expected = None;
         }
         if alignment_at(&self.symbols, start).matches < UW_ACQUIRE_MATCH {
@@ -249,6 +250,7 @@ impl StdcDecoder {
     ) {
         let first = out.len();
         let rejected = if fec_corrected > MAX_FEC_CORRECTED {
+            self.parser.skip_frame(out);
             None
         } else {
             Some(self.parser.parse_frame(bytes, out))
@@ -316,12 +318,17 @@ impl NativeChannel for InmarsatStdcChannel {
 }
 
 impl Channel for InmarsatStdcChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         params(&settings).map(|_| ())
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
         self.decoder.process(iq, &mut self.packets);
+        out.book(&mut self.decoder.parser.lost);
         if out.symbols.wanted() {
             out.symbols.linear(
                 self.decoder.demod.points(),
@@ -465,6 +472,35 @@ mod tests {
         assert!(!damaged.checksum_ok);
         assert_eq!(damaged.details["rejected_packets"], 1);
         assert!(packets.iter().all(|packet| !packet.checksum_ok));
+        assert!(
+            decoder.parser.lost.rejected() >= 1,
+            "the damaged packet was dropped in silence"
+        );
+    }
+
+    #[test]
+    fn a_retune_drops_the_old_carrier_lock() {
+        let symbols = bulletin_board_frame();
+        let mut bits: Vec<u8> = (0..4_000).map(|index| (index % 2) as u8).collect();
+        bits.extend(&symbols);
+        bits.extend(&symbols);
+        let iq = modulate::modulate(&bits, 1_200.0, RATE, 0.0, 0.5);
+        let open = || {
+            InmarsatStdcChannel::new(
+                ChannelCtx { input_rate: RATE },
+                settings(
+                    ChannelParams::new("inmarsat_stdc", &InmarsatStdcParams::default())
+                        .expect("inmarsat_stdc settings"),
+                ),
+            )
+            .expect("channel")
+        };
+        let mut channel = open();
+        let mut out = ChannelOutputs::default();
+        channel.process(&iq, &mut out);
+        assert!(channel.decoder.demod.locked);
+        sdrmm_decoder_test_support::retune(&mut channel, &mut ChannelOutputs::default(), open);
+        assert!(!channel.decoder.demod.locked);
     }
 
     #[test]

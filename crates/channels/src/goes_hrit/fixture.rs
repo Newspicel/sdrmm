@@ -8,7 +8,7 @@ pub(crate) fn goes_hrit_decoder() -> Positive {
         "SEVERE THUNDERSTORM WARNING",
         "A_SACA33KWBC262200_C_KWIN_20250626223202_428280-2-SAHOURLY.lrit",
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

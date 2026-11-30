@@ -8,8 +8,8 @@ pub fn clipped_and_peak(samples: &[Complex<f32>]) -> (u64, f32) {
     #[cfg(target_arch = "aarch64")]
     {
         use std::arch::aarch64::{
-            vabsq_f32, vaddvq_u32, vcgeq_f32, vdupq_n_f32, vdupq_n_u32, vld2q_f32, vmaxq_f32,
-            vmaxvq_f32, vsubq_u32,
+            vabsq_f32, vaddvq_u32, vcgeq_f32, vdupq_n_f32, vdupq_n_u32, vld2q_f32, vmaxnmq_f32,
+            vmaxnmvq_f32, vsubq_u32,
         };
         let (chunks, tail) = samples.as_chunks::<4>();
         let mut clipped = 0u64;
@@ -21,13 +21,13 @@ pub fn clipped_and_peak(samples: &[Complex<f32>]) -> (u64, f32) {
                 let mut vcount = vdupq_n_u32(0);
                 for quad in block {
                     let v = vld2q_f32(quad.as_ptr().cast());
-                    let rail = vmaxq_f32(vabsq_f32(v.0), vabsq_f32(v.1));
-                    vmax = vmaxq_f32(vmax, rail);
+                    let rail = vmaxnmq_f32(vabsq_f32(v.0), vabsq_f32(v.1));
+                    vmax = vmaxnmq_f32(vmax, rail);
                     vcount = vsubq_u32(vcount, vcgeq_f32(rail, limit));
                 }
                 clipped += u64::from(vaddvq_u32(vcount));
             }
-            peak = peak.max(vmaxvq_f32(vmax));
+            peak = peak.max(vmaxnmvq_f32(vmax));
         }
         for sample in tail {
             let rail = sample.re.abs().max(sample.im.abs());
@@ -94,6 +94,17 @@ mod tests {
         let mut block = quiet(100_000);
         block[0] = Complex::new(1.0, 0.0);
         assert!(!clips(&block));
+    }
+
+    #[test]
+    fn a_nan_sample_does_not_hide_the_peak_of_its_block() {
+        let mut block = quiet(8);
+        block[1] = Complex::new(0.7, 0.0);
+        block[2] = Complex::new(f32::NAN, 0.0);
+        block[6] = Complex::new(0.0, f32::NAN);
+        let (clipped, peak) = clipped_and_peak(&block);
+        assert_eq!(clipped, 0);
+        assert!((peak - 0.7).abs() < 1e-6, "peak {peak}");
     }
 
     #[test]

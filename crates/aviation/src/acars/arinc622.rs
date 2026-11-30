@@ -127,11 +127,7 @@ pub fn parse(text: &str, downlink: bool) -> Option<AcarsApp> {
             envelope,
         },
         Imi::At1 | Imi::Cr1 | Imi::Cc1 | Imi::Dr1 => AcarsApp::Cpdlc {
-            message: if imi == Imi::At1 {
-                cpdlc::decode(body, downlink)
-            } else {
-                None
-            },
+            message: cpdlc::decode(body, downlink),
             envelope,
             payload_hex: body.iter().map(|b| format!("{b:02x}")).collect(),
         },
@@ -158,19 +154,23 @@ mod tests {
         assert!(envelope.crc_ok, "real off-air message must pass CRC");
     }
 
-    #[test]
-    fn cpdlc_wilco_end_to_end() {
-        let body = [0x02u8, 0x80, 0x00];
+    /// An ARINC 622 message from MSTEC7X to .N123AB carrying `body`, with a valid CRC.
+    fn framed(imi: &str, body: &[u8]) -> String {
         let crc_bytes = (0..=u16::MAX)
             .map(u16::to_be_bytes)
-            .find(|x| arinc_crc(&[b"AT1", b".N123AB", &body, x]) == ARINC_CRC_GOOD)
+            .find(|x| arinc_crc(&[imi.as_bytes(), b".N123AB", body, x]) == ARINC_CRC_GOOD)
             .expect("a valid CRC trailer exists");
         let hex: String = body
             .iter()
             .chain(&crc_bytes)
             .map(|b| format!("{b:02X}"))
             .collect();
-        let app = parse(&format!("/MSTEC7X.AT1.N123AB{hex}"), true).expect("parses");
+        format!("/MSTEC7X.{imi}.N123AB{hex}")
+    }
+
+    #[test]
+    fn cpdlc_wilco_end_to_end() {
+        let app = parse(&framed("AT1", &[0x02, 0x80, 0x00]), true).expect("parses");
         let AcarsApp::Cpdlc {
             envelope, message, ..
         } = &app
@@ -184,6 +184,37 @@ mod tests {
         assert_eq!(m.element, "dM0NULL");
         assert_eq!(m.text, "WILCO");
         assert!(!m.more_elements);
+    }
+
+    #[test]
+    fn a_connect_request_decodes_its_logon_element() {
+        let mut bits: Vec<bool> = Vec::new();
+        let mut push = |value: u32, width: u32| {
+            bits.extend((0..width).rev().map(|k| value >> k & 1 == 1));
+        };
+        push(0, 3);
+        push(1, 6);
+        push(163, 8);
+        for c in b"KZAK" {
+            push(u32::from(*c), 7);
+        }
+        push(0, 1);
+        let mut body = vec![0u8; bits.len().div_ceil(8)];
+        for (i, &bit) in bits.iter().enumerate() {
+            body[i / 8] |= u8::from(bit) << (7 - i % 8);
+        }
+        let app = parse(&framed("CR1", &body), false).expect("parses");
+        let AcarsApp::Cpdlc {
+            envelope, message, ..
+        } = &app
+        else {
+            panic!("expected CPDLC");
+        };
+        assert!(envelope.crc_ok);
+        assert_eq!(envelope.imi, Imi::Cr1);
+        let m = message.as_ref().expect("CR1 body decodes");
+        assert_eq!(m.element, "uM163ICAOfacilitydesignationTp4table");
+        assert_eq!(m.text, "KZAK label A");
     }
 
     #[test]

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { SymbolFrame } from "../../lib/frame";
-import { discriminator, paired, referenceScale, tickLabel, waiting } from "./BasebandView";
+import {
+  discriminator,
+  paired,
+  referenceScale,
+  shownView,
+  tickLabel,
+  waiting,
+} from "./BasebandView";
 
 function block(over: Partial<SymbolFrame> = {}): SymbolFrame {
   return {
@@ -79,6 +86,22 @@ describe("waiting", () => {
 
   it("draws a symbol view from symbols alone when there is no burst yet", () => {
     expect(waiting("levels", null, block())).toBeNull();
+  });
+});
+
+describe("shownView", () => {
+  it("falls back to the spectrum for a symbol view while no symbols come", () => {
+    expect(shownView("quality", null)).toBe("spectrum");
+    expect(shownView("drift", null)).toBe("spectrum");
+    expect(shownView("states", null)).toBe("spectrum");
+  });
+
+  it("keeps a symbol view once symbols arrive", () => {
+    expect(shownView("drift", block())).toBe("drift");
+  });
+
+  it("keeps a signal view without symbols", () => {
+    expect(shownView("eye", null)).toBe("eye");
   });
 });
 

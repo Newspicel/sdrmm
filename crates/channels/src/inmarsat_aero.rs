@@ -18,7 +18,6 @@ mod receiver;
 mod satellite;
 mod state;
 mod su;
-mod taps;
 
 const INMARSAT_BAND: &[HzRange] = &[HzRange::mhz(1_525.0, 1_559.0)];
 
@@ -147,23 +146,31 @@ impl Receiver {
         }
     }
 
+    /// Hands out what a frame waiting for its successor holds, as when the stream ends here.
+    fn finish(&mut self, out: &mut ChannelOutputs) {
+        if let Self::Forward(decoder, events) = self {
+            decoder.finish(events, out.losses_mut());
+            publish(events.drain(..).map(|event| to_message(&event)), out);
+        }
+    }
+
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
         let messages: Vec<DataLinkMessage> = match self {
             Self::Forward(decoder, events) => {
-                decoder.process(iq, events);
+                decoder.process(iq, events, out.losses_mut());
                 events.drain(..).map(|event| to_message(&event)).collect()
             }
-            Self::Burst(receiver) => receiver.process(iq).iter().map(burst_message).collect(),
+            Self::Burst(receiver) => receiver
+                .process(iq, out.losses_mut())
+                .iter()
+                .map(burst_message)
+                .collect(),
             Self::Circuit(receiver, events) => {
                 receiver.process(iq, events);
                 events.drain(..).map(circuit_message).collect()
             }
         };
-        out.events.extend(
-            messages
-                .into_iter()
-                .map(|message| DecoderEvent::tagged(EventKind::named("inmarsat_aero"), &message)),
-        );
+        publish(messages, out);
     }
 
     fn tap(&self, out: &mut ChannelOutputs, scope: &Scope) {
@@ -339,6 +346,14 @@ fn circuit_message(event: CircuitEvent) -> DataLinkMessage {
     )
 }
 
+fn publish(messages: impl IntoIterator<Item = DataLinkMessage>, out: &mut ChannelOutputs) {
+    out.events.extend(
+        messages
+            .into_iter()
+            .map(|message| DecoderEvent::tagged(EventKind::named("inmarsat_aero"), &message)),
+    );
+}
+
 impl NativeChannel for InmarsatAeroChannel {
     fn descriptor() -> &'static ChannelDescriptor {
         &DESCRIPTOR
@@ -355,13 +370,22 @@ impl NativeChannel for InmarsatAeroChannel {
 }
 
 impl Channel for InmarsatAeroChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let channel = params(&settings)?.channel;
         if channel != self.channel {
+            self.receiver.finish(out);
             self.channel = channel;
             self.receiver = Receiver::new(channel);
         }
         Ok(())
+    }
+
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        self.receiver.finish(out);
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {

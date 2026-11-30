@@ -71,81 +71,83 @@ export function useHotkeys(actions: HotkeyActions): void {
   });
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isTyping(event.target)) {
-        return;
-      }
-      const act = latest.current;
-      const history = historyStep(event);
-      if (history !== null) {
-        (history === "undo" ? act.undo : act.redo)();
-        event.preventDefault();
-        return;
-      }
-      if (event.ctrlKey || event.metaKey || event.altKey) {
-        return;
-      }
-      const shift = event.shiftKey;
-      switch (event.key) {
-        case "ArrowLeft":
-          act.tune(shift ? -10 : -1);
-          break;
-        case "ArrowRight":
-          act.tune(shift ? 10 : 1);
-          break;
-        case "[":
-          act.stepBy(-1);
-          break;
-        case "]":
-          act.stepBy(1);
-          break;
-        case "f":
-          act.focusDial();
-          break;
-        case ",":
-          act.selectChannel(-1);
-          break;
-        case ".":
-          act.selectChannel(1);
-          break;
-        case "m":
-        case "M":
-          act.cycleMode(shift ? -1 : 1);
-          break;
-        case "-":
-          act.adjustSquelch(-2);
-          break;
-        case "=":
-        case "+":
-          act.adjustSquelch(2);
-          break;
-        case "s":
-          act.toggleSquelch();
-          break;
-        case "p":
-          act.togglePin();
-          break;
-        case "v":
-          act.toggleView();
-          break;
-        case "z":
-          act.toggleFull();
-          break;
-        case "?":
-          act.showHelp();
-          break;
-        default:
-          if (/^[1-9]$/.test(event.key)) {
-            act.selectNode(Number(event.key) - 1);
-            break;
-          }
-          return;
-      }
-      event.preventDefault();
-    };
+    const onKeyDown = (event: KeyboardEvent) => onHotkey(latest.current, event);
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, []);
+}
+
+/** Runs the action a key names, unless focus is in a field, dialog or menu. */
+export function onHotkey(act: HotkeyActions, event: KeyboardEvent): void {
+  if (isTyping(event.target) || inPopup(event.target)) {
+    return;
+  }
+  const history = historyStep(event);
+  if (history !== null) {
+    (history === "undo" ? act.undo : act.redo)();
+    event.preventDefault();
+    return;
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey) {
+    return;
+  }
+  const shift = event.shiftKey;
+  switch (event.key) {
+    case "ArrowLeft":
+      act.tune(shift ? -10 : -1);
+      break;
+    case "ArrowRight":
+      act.tune(shift ? 10 : 1);
+      break;
+    case "[":
+      act.stepBy(-1);
+      break;
+    case "]":
+      act.stepBy(1);
+      break;
+    case "f":
+      act.focusDial();
+      break;
+    case ",":
+      act.selectChannel(-1);
+      break;
+    case ".":
+      act.selectChannel(1);
+      break;
+    case "m":
+    case "M":
+      act.cycleMode(shift ? -1 : 1);
+      break;
+    case "-":
+      act.adjustSquelch(-2);
+      break;
+    case "=":
+    case "+":
+      act.adjustSquelch(2);
+      break;
+    case "s":
+      act.toggleSquelch();
+      break;
+    case "p":
+      act.togglePin();
+      break;
+    case "v":
+      act.toggleView();
+      break;
+    case "z":
+      act.toggleFull();
+      break;
+    case "?":
+      act.showHelp();
+      break;
+    default:
+      if (/^[1-9]$/.test(event.key)) {
+        act.selectNode(Number(event.key) - 1);
+        break;
+      }
+      return;
+  }
+  event.preventDefault();
 }
 
 export function isTyping(target: EventTarget | null): boolean {

@@ -4,7 +4,7 @@ use sdrmm_decoder_test_support::cf32_le;
 use sdrmm_wire::ChannelParams;
 
 pub(crate) fn mdc1200_decoder() -> Positive {
-    reads(&[r#""unit":6007"#, r#""op":1"#, r#""arg":0"#]).hearing(|| signal().heard())
+    reads(&[r#""unit":6007"#, r#""op":1"#, r#""arg":0"#]).hearing(signal)
 }
 
 fn signal() -> Fixture {

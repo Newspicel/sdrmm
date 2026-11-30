@@ -7,6 +7,8 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 
+use crate::target_dir;
+
 mod distribution;
 mod e2e;
 mod privacy;
@@ -36,17 +38,26 @@ const UI_ATTEMPTS: &str = "2";
 
 #[derive(Clone, Debug, clap::Subcommand)]
 pub(crate) enum IosAction {
+    /// Builds the core library and generates the Xcode project
     Generate,
+    /// Builds the app for the simulator
     Build,
+    /// Runs the unit tests on the simulator
     Test {
+        /// Also runs the UI tests
         #[arg(long)]
         ui: bool,
+        /// Runs only these tests
         #[arg(long)]
         only: Vec<String>,
     },
+    /// Lints the Swift sources
     Lint,
+    /// Runs the end-to-end tests against a local server
     E2e,
+    /// Archives a release build
     Archive,
+    /// Uploads the archive to App Store Connect
     Upload,
 }
 
@@ -129,14 +140,6 @@ fn lint(root: &Path) -> Result<()> {
             root,
         )
     })
-}
-
-fn target_dir(root: &Path) -> PathBuf {
-    match std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from) {
-        Some(dir) if dir.is_absolute() => dir,
-        Some(dir) => root.join(dir),
-        None => root.join("target"),
-    }
 }
 
 fn derived_data(root: &Path) -> PathBuf {

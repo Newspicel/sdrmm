@@ -143,14 +143,13 @@ impl NativeChannel for TetraChannel {
 }
 
 impl Channel for TetraChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         params(&settings)?;
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.demod.reset();
-        self.receiver.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -161,12 +160,9 @@ impl Channel for TetraChannel {
             self.receiver
                 .push(dibit.first, dibit.second, &mut self.frames);
         }
+        out.book(&mut self.receiver.lost);
         out.events
             .extend(self.frames.drain(..).map(|frame| DecoderEvent::of(&frame)));
-    }
-
-    fn rejected(&self) -> u32 {
-        self.receiver.rejected()
     }
 }
 

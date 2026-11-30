@@ -227,6 +227,29 @@ fn llr_magnitudes_predict_their_own_error_rate() {
 }
 
 #[test]
+fn tracking_stops_at_the_end_of_the_capture() {
+    let mode = CckMode::Bits8;
+    let p = params(mode);
+    let preamble = labels(mode, PREAMBLE, 0x0cc4);
+    let payload = labels(mode, 64, 0x0cc8);
+    let wave = transmit(&p, &preamble, &payload);
+    let mut demod = CckDemod::new(p);
+    demod.acquire(&wave, &preamble, LEAD + 48).unwrap();
+    let mut got = Vec::new();
+    let mut llrs = Vec::new();
+    demod.demodulate(PREAMBLE, 100_000, &mut got);
+    demod.llrs(PREAMBLE, 100_000, &mut llrs);
+    assert!(
+        (payload.len()..payload.len() + 8).contains(&got.len()),
+        "{} symbols from a capture of {}",
+        got.len(),
+        payload.len()
+    );
+    assert_eq!(&got[..payload.len()], payload.as_slice());
+    assert_eq!(llrs.len(), got.len() * mode.bits_per_symbol());
+}
+
+#[test]
 fn a_demodulator_with_no_acquisition_produces_nothing() {
     let demod = CckDemod::new(params(CckMode::Bits8));
     let mut labels = Vec::new();

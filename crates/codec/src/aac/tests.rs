@@ -79,6 +79,13 @@ fn drm_frames_convert_back_to_the_same_spectrum() {
 }
 
 #[test]
+fn a_fill_element_longer_than_the_unit_is_rejected() {
+    let config = config(false, AudioMode::Mono, 48_000);
+    assert!(encode::read_element(&[0b1101_1110, 0x00], &config).is_none());
+    assert!(encode::read_element(&[0b1100_0101, 0b1010_0000], &config).is_none());
+}
+
+#[test]
 fn a_flipped_side_information_bit_fails_the_frame_crc() {
     let (source, config) = fixtures()[0];
     let unit = access_units(source)[3];

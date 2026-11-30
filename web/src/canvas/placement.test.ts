@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setTextSize, TEXT_SIZE } from "../lib/prefs";
 import type { PatchGraph, PatchNode } from "../lib/types";
-import { nodeSize } from "./graph";
+import { naturalSize, nodeSize } from "./graph";
 import { dropPosition, dropSize, type PlacementRect, useNodePlacement } from "./placement";
 
 const flow = vi.hoisted(() => ({
@@ -71,6 +71,13 @@ describe("dropSize", () => {
     setTextSize(150);
     expect(dropSize("channel")).toEqual({ w: natural.w * 1.5, h: natural.h * 1.5 });
     expect(natural.w).toBe(nodeSize("channel").w);
+    setTextSize(TEXT_SIZE.base);
+  });
+
+  it("grows a face the operator can resize, as it draws", () => {
+    setTextSize(150);
+    expect(dropSize("scope")).toEqual(naturalSize("scope", 1.5));
+    expect(dropSize("scope").w).toBeGreaterThan(nodeSize("scope").w);
     setTextSize(TEXT_SIZE.base);
   });
 });

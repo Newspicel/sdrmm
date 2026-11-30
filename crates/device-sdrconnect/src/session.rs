@@ -88,10 +88,11 @@ pub(crate) fn interrogate(socket: &WebSocket, tuner: Tuner) -> Result<Snapshot, 
         match socket.next(POLL) {
             Incoming::Text(text) => match decode(&text) {
                 Ok(notification)
-                    if matches!(
-                        notification.event,
-                        Event::GetPropertyResponse | Event::PropertyChanged
-                    ) =>
+                    if notification.tuner == tuner
+                        && matches!(
+                            notification.event,
+                            Event::GetPropertyResponse | Event::PropertyChanged
+                        ) =>
                 {
                     if let Some(property) = notification.property {
                         snapshot.put(property, notification.value);

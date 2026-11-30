@@ -3,7 +3,8 @@ use std::f64::consts::{PI, TAU};
 /// Wraps a phase in radians into [-pi, pi).
 #[must_use]
 pub fn wrap_rad(angle: f64) -> f64 {
-    (angle + PI).rem_euclid(TAU) - PI
+    let turned = (angle + PI).rem_euclid(TAU);
+    (if turned >= TAU { 0.0 } else { turned }) - PI
 }
 
 #[must_use]
@@ -36,6 +37,8 @@ mod tests {
         assert!((wrap_rad(3.0 * PI) + PI).abs() < 1e-12);
         assert!((wrap_rad(-PI) + PI).abs() < 1e-12);
         assert!((wrap_rad(TAU + 0.5) - 0.5).abs() < 1e-12);
+        let just_below = f64::from_bits((-PI).to_bits() + 1);
+        assert_eq!(wrap_rad(just_below), -PI);
     }
 
     #[test]

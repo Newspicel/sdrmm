@@ -7,9 +7,7 @@ use std::{
     },
 };
 
-use sdrmm_device::{
-    DeviceError, GapScope, LaneMark, RxSink, Sample, UNKNOWN_ERROR, Uncertainty, lock,
-};
+use sdrmm_device::{GapScope, LaneMark, RxSink, Sample, UNKNOWN_ERROR, Uncertainty, lock};
 
 use crate::{
     api::{DevHandle, Sdrplay},
@@ -25,6 +23,7 @@ pub struct StreamState {
     dev: DevHandle,
     samples: AtomicU64,
     master_ready: AtomicBool,
+    slave_stopped: AtomicBool,
     fatal: Mutex<Option<String>>,
 }
 
@@ -36,6 +35,7 @@ impl StreamState {
             dev,
             samples: AtomicU64::new(0),
             master_ready: AtomicBool::new(false),
+            slave_stopped: AtomicBool::new(false),
             fatal: Mutex::new(None),
         })
     }
@@ -48,6 +48,17 @@ impl StreamState {
     #[must_use]
     pub fn master_ready(&self) -> bool {
         self.master_ready.load(Ordering::Acquire)
+    }
+
+    /// Whether an `RSPduo` slave stopped since `watch_slave`, which a master needs before its
+    /// own `Uninit` can finish.
+    #[must_use]
+    pub fn slave_stopped(&self) -> bool {
+        self.slave_stopped.load(Ordering::Acquire)
+    }
+
+    pub fn watch_slave(&self) {
+        self.slave_stopped.store(false, Ordering::Release);
     }
 
     #[must_use]
@@ -102,14 +113,6 @@ impl StreamContext {
             stream_a: Some(stream_a),
             stream_b: Some(stream_b),
             event: Some(event),
-        }
-    }
-
-    pub fn fail_sinks(&mut self, reason: &str) {
-        for slot in &mut self.slots {
-            if let Some(slot) = slot.get_mut() {
-                slot.sink.fail(DeviceError::Io(reason.to_string()));
-            }
         }
     }
 }
@@ -283,7 +286,11 @@ unsafe extern "C" fn event(
                 ffi::DUO_EVENT_MASTER_DLL_DISAPPEARED => {
                     state.fail("the RSPduo master application stopped");
                 }
+                ffi::DUO_EVENT_SLAVE_UNINITIALISED => {
+                    state.slave_stopped.store(true, Ordering::Release);
+                }
                 ffi::DUO_EVENT_SLAVE_DLL_DISAPPEARED | ffi::DUO_EVENT_SLAVE_DETACHED => {
+                    state.slave_stopped.store(true, Ordering::Release);
                     tracing::info!("the RSPduo slave application detached");
                 }
                 _ => {}
@@ -297,7 +304,7 @@ unsafe extern "C" fn event(
 mod tests {
     use std::sync::mpsc;
 
-    use sdrmm_device::{LaneEvent, SinkItem};
+    use sdrmm_device::{DeviceError, Faults, LaneEvent, SinkItem};
 
     use super::*;
     use crate::testing::FakeApi;
@@ -683,14 +690,34 @@ mod tests {
     #[test]
     fn a_fatal_event_reaches_the_sinks_fatal_handler() {
         let (tx, rx) = mpsc::channel();
-        let mut context = StreamContext::new(
-            vec![RxSink::with_fatal_handler(
-                |_, _| {},
-                move |error| tx.send(error.to_string()).unwrap(),
-            )],
-            state(),
-        );
-        context.fail_sinks("the SDRplay receiver was unplugged");
+        let sinks = vec![RxSink::with_fatal_handler(
+            |_, _| {},
+            move |error| tx.send(error.to_string()).unwrap(),
+        )];
+        let faults = Faults::of(&sinks);
+        let _context = StreamContext::new(sinks, state());
+        faults.fail(&DeviceError::Io(
+            "the SDRplay receiver was unplugged".to_string(),
+        ));
         assert!(rx.try_recv().expect("fatal").contains("unplugged"));
+    }
+
+    #[test]
+    fn a_slave_that_stops_lets_the_master_stop() {
+        let state = state();
+        let mut context = StreamContext::new(Vec::new(), state.clone());
+        state.watch_slave();
+        let mut params = ffi::EventParamsT {
+            rsp_duo_mode_params: ffi::DUO_EVENT_SLAVE_UNINITIALISED,
+        };
+        unsafe {
+            event(
+                ffi::EVENT_RSPDUO_MODE_CHANGE,
+                ffi::TUNER_B,
+                &raw mut params,
+                std::ptr::from_mut(context.as_mut()).cast(),
+            );
+        }
+        assert!(state.slave_stopped());
     }
 }

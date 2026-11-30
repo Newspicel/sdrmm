@@ -35,6 +35,7 @@ fn fast() -> WefaxParams {
     }
 }
 
+#[derive(Default)]
 struct Received {
     images: Vec<DecodedImage>,
     events: Vec<WefaxPicture>,
@@ -42,32 +43,45 @@ struct Received {
 }
 
 fn run(chan: &mut WefaxChannel, iq: &[Complex<f32>], lens: &[usize]) -> Received {
-    let mut out = ChannelOutputs::default();
-    let mut received = Received {
-        images: Vec::new(),
-        events: Vec::new(),
-        progress: 0,
-    };
+    run_after(chan, ChannelOutputs::default(), iq, lens)
+}
+
+/// Reads `iq` block by block as the engine does: `out` already holds what a hook between
+/// blocks handed on, and it goes out with the first block.
+fn run_after(
+    chan: &mut WefaxChannel,
+    mut out: ChannelOutputs,
+    iq: &[Complex<f32>],
+    lens: &[usize],
+) -> Received {
+    let mut received = Received::default();
     let mut at = 0;
     for len in lens.iter().cycle() {
         if at >= iq.len() {
             break;
         }
         let end = (at + len).min(iq.len());
-        out.reset();
         chan.process(&iq[at..end], &mut out);
-        received.progress += out.video.len();
-        received.images.append(&mut out.images);
-        for event in &out.events {
-            received.events.push(
+        received.take(&mut out);
+        out.reset();
+        at = end;
+    }
+    received.take(&mut out);
+    received
+}
+
+impl Received {
+    fn take(&mut self, out: &mut ChannelOutputs) {
+        out.drain_live(|_| self.progress += 1);
+        self.images.extend(out.drain_images());
+        for event in out.events.drain(..) {
+            self.events.push(
                 event
                     .read::<WefaxPicture>()
                     .unwrap_or_else(|| panic!("unexpected event {event:?}")),
             );
         }
-        at = end;
     }
-    received
 }
 
 fn tail(ms: f64) -> Vec<Complex<f32>> {
@@ -333,20 +347,46 @@ fn ragged_block_splits_decode_identically() {
     assert_eq!(whole.images[0], ragged.images[0]);
 }
 
-#[test]
-fn retuning_drops_the_picture_in_flight() {
+fn retuned_midway(p: WefaxParams) -> Received {
     let ioc = WefaxIoc::Ioc576;
     let iq = short(ioc, &bars(ioc, LINES));
     let split = samples(SHORT.start_ms + 20.0 * 250.0 + 30.0 * 250.0, RATE) as usize;
-    let mut chan = channel(fast());
+    let mut chan = channel(p);
     let mut out = ChannelOutputs::default();
     chan.process(&iq[..split], &mut out);
     assert!(chan.picture.active);
-    chan.retuned();
-    assert!(!chan.picture.active);
+    assert!(out.images().is_empty());
     out.reset();
-    chan.process(&iq[split..], &mut out);
-    assert!(out.images.is_empty(), "a retuned channel still emitted");
+    chan.retuned(&mut out);
+    assert!(!chan.picture.active);
+    run_after(&mut chan, out, &iq[split..], &BLOCKS)
+}
+
+#[test]
+fn retuning_keeps_the_picture_in_flight_as_a_partial() {
+    let received = retuned_midway(fast());
+    assert_eq!(received.events.len(), 1);
+    assert!(!received.events[0].complete);
+    let image = single(received);
+    assert!(!image.complete);
+    assert!(
+        (27..=30).contains(&image.lines),
+        "kept {} lines of 30",
+        image.lines
+    );
+}
+
+#[test]
+fn retuning_without_partials_drops_the_picture_in_flight() {
+    let received = retuned_midway(WefaxParams {
+        keep_partial: false,
+        ..fast()
+    });
+    assert!(
+        received.images.is_empty(),
+        "a retuned channel still emitted"
+    );
+    assert!(received.events.is_empty());
 }
 
 #[test]
@@ -358,11 +398,34 @@ fn changing_the_line_rate_abandons_the_picture() {
     let mut out = ChannelOutputs::default();
     chan.process(&iq[..split], &mut out);
     assert!(chan.picture.active);
-    chan.apply(settings(
-        ChannelParams::new("wefax", &WefaxParams::default()).expect("wefax settings"),
-    ))
+    out.reset();
+    chan.apply(
+        settings(ChannelParams::new("wefax", &WefaxParams::default()).expect("wefax settings")),
+        &mut out,
+    )
     .expect("applies");
     assert!(!chan.picture.active);
+    let received = run_after(&mut chan, out, &iq[split..], &BLOCKS);
+    let cut = received.images.first().expect("the cut picture");
+    assert!(!cut.complete);
+    assert_eq!(cut.mode, "IOC 576 · 240 LPM");
+}
+
+#[test]
+fn progress_on_a_long_chart_thins_out() {
+    let ioc = WefaxIoc::Ioc288;
+    let lines = 400;
+    let received = run(
+        &mut channel(fast()),
+        &short(ioc, &bars(ioc, lines)),
+        &BLOCKS,
+    );
+    assert!(
+        received.progress < usize::from(lines / PROGRESS_LINES) - 10,
+        "{} frames for {lines} lines",
+        received.progress
+    );
+    assert!(single(received).complete);
 }
 
 #[test]
@@ -383,7 +446,10 @@ fn a_second_transmission_follows_the_first() {
 #[test]
 fn mismatched_params_variant_is_rejected() {
     let mut chan = channel(WefaxParams::default());
-    let err = chan.apply(settings(ChannelParams::bare("nfm")));
+    let err = chan.apply(
+        settings(ChannelParams::bare("nfm")),
+        &mut ChannelOutputs::default(),
+    );
     assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
     let built = WefaxChannel::new(
         ChannelCtx { input_rate: RATE },

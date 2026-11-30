@@ -4,11 +4,13 @@ mod detect;
 mod tests;
 
 use num_complex::Complex;
+use sdrmm_decoder::Tally;
 
 use self::channelizer::{BIN_HZ, Channelizer, HOP_OUT, KEEP_FROM};
 use self::detect::{DEPTH, Detector};
 use super::CHANNEL_RATE;
 use super::decode::Reassembly;
+use super::demod::DemodBurst;
 use super::ira::IridiumFrame;
 use super::receiver::{Heard, Shown, WindowDemod, reassemble};
 use sdrmm_decoder::ChannelError;
@@ -34,7 +36,8 @@ pub struct WidebandDecoder {
     active: Vec<Burst>,
     spare: Vec<Vec<Complex<f32>>>,
     found: Vec<usize>,
-    rejected: u32,
+    demodulated: Vec<DemodBurst>,
+    pub(crate) lost: Tally,
     pub shown: Shown,
 }
 
@@ -66,13 +69,10 @@ impl WidebandDecoder {
             active: Vec::new(),
             spare: Vec::new(),
             found: Vec::new(),
-            rejected: 0,
+            demodulated: Vec::new(),
+            lost: Tally::default(),
             shown: Shown::default(),
         })
-    }
-
-    pub fn rejected(&self) -> u32 {
-        self.rejected
     }
 
     pub fn process(&mut self, input: &[Complex<f32>], out: &mut Vec<IridiumFrame>) {
@@ -148,17 +148,21 @@ impl WidebandDecoder {
         let onset = onset_abs.saturating_sub(window_abs) as f64;
         let center_hz = (burst.bin as f64 - (self.channelizer.size() / 2) as f64) * BIN_HZ;
         let time = (frame * HOP_OUT as u64) as f64 / CHANNEL_RATE;
-        for demodulated in self.window.bursts(&burst.samples, onset) {
+        let mut demodulated = std::mem::take(&mut self.demodulated);
+        demodulated.clear();
+        self.window.bursts(&burst.samples, onset, &mut demodulated);
+        for found in &demodulated {
             let heard = Heard {
                 time,
-                freq: center_hz + demodulated.cfo_hz,
+                freq: center_hz + found.cfo_hz,
                 center_hz,
             };
-            if reassemble(&mut self.reassembly, &demodulated, &heard, out) {
-                self.shown.keep(&demodulated, &heard);
+            if reassemble(&mut self.reassembly, found, &heard, out, &mut self.lost) {
+                self.shown.keep(found, &heard);
             } else {
-                self.rejected = self.rejected.saturating_add(1);
+                self.lost.reject(1);
             }
         }
+        self.demodulated = demodulated;
     }
 }

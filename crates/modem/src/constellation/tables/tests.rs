@@ -83,13 +83,55 @@ fn catalog_tables() -> Vec<(String, Constellation)> {
         ("star16".to_string(), qam_star(&[1.0, 2.0], 8).unwrap()),
         ("hier16 a=2".to_string(), qam_hierarchical(16, 2.0).unwrap()),
         ("hier64 a=2".to_string(), qam_hierarchical(64, 2.0).unwrap()),
-        ("apsk16".to_string(), apsk16_dvbs2(3.15).unwrap()),
-        ("apsk32".to_string(), apsk32_dvbs2(2.84, 5.27).unwrap()),
+        ("apsk16".to_string(), descent_apsk16()),
+        ("apsk32".to_string(), descent_apsk32()),
+        ("apsk16 dvbs2".to_string(), apsk16_dvbs2(3.15).unwrap()),
+        (
+            "apsk32 dvbs2".to_string(),
+            apsk32_dvbs2(2.84, 5.27).unwrap(),
+        ),
     ];
     for m in [4u32, 16, 64, 256, 1024] {
         v.push((format!("qam{m}"), qam_square(m).unwrap()));
     }
     v
+}
+
+fn descent_apsk16() -> Constellation {
+    apsk(&[
+        ApskRing {
+            points: 4,
+            radius: 1.0,
+            phase_rad: FRAC_PI_4,
+        },
+        ApskRing {
+            points: 12,
+            radius: 3.15,
+            phase_rad: 0.0,
+        },
+    ])
+    .unwrap()
+}
+
+fn descent_apsk32() -> Constellation {
+    apsk(&[
+        ApskRing {
+            points: 4,
+            radius: 1.0,
+            phase_rad: FRAC_PI_4,
+        },
+        ApskRing {
+            points: 12,
+            radius: 2.84,
+            phase_rad: PI / 12.0,
+        },
+        ApskRing {
+            points: 16,
+            radius: 5.27,
+            phase_rad: 0.0,
+        },
+    ])
+    .unwrap()
 }
 
 #[test]
@@ -234,6 +276,65 @@ fn dvbs2_apsk_carries_its_ring_structure() {
     assert!((r32[10] / r32[0] - 2.84).abs() < 1e-4);
 }
 
+fn labelled_point(c: &Constellation, label: u32) -> Complex<f32> {
+    c.points()[c.index_of(label).unwrap()]
+}
+
+fn turned_to(point: Complex<f32>, angle_rad: f64) -> bool {
+    let apart = (f64::from(point.arg()) - angle_rad).rem_euclid(TAU);
+    apart.min(TAU - apart) < 1e-5
+}
+
+#[test]
+fn dvbs2_apsk_labels_land_where_en_302_307_puts_them() {
+    let twelfth = PI / 12.0;
+    let eighth = PI / 8.0;
+
+    let c = apsk16_dvbs2(2.85).unwrap();
+    let (outer, inner) = (labelled_point(&c, 0).norm(), labelled_point(&c, 12).norm());
+    assert!((f64::from(outer / inner) - 2.85).abs() < 1e-4);
+    for label in 0..12 {
+        let steps = f64::from(labelled_point(&c, label).arg()) / twelfth;
+        assert!(
+            (steps.round() - steps).abs() < 1e-4 && steps.round().rem_euclid(2.0) == 1.0,
+            "16APSK label {label} off the odd twelfths: {steps}"
+        );
+    }
+    for (label, turns, ring) in [
+        (0u32, 3.0, outer),
+        (4, 1.0, outer),
+        (7, -11.0, outer),
+        (12, 3.0, inner),
+        (15, -9.0, inner),
+    ] {
+        let point = labelled_point(&c, label);
+        assert!(turned_to(point, turns * twelfth), "16APSK label {label}");
+        assert!((point.norm() - ring).abs() < 1e-5, "16APSK label {label}");
+    }
+
+    let c = apsk32_dvbs2(2.84, 5.27).unwrap();
+    let (near, mid, far) = (
+        labelled_point(&c, 17).norm(),
+        labelled_point(&c, 0).norm(),
+        labelled_point(&c, 8).norm(),
+    );
+    assert!((f64::from(mid / near) - 2.84).abs() < 1e-4);
+    assert!((f64::from(far / near) - 5.27).abs() < 1e-4);
+    for (label, angle, ring) in [
+        (0u32, 2.0 * eighth, mid),
+        (8, eighth, far),
+        (16, twelfth, mid),
+        (17, 2.0 * eighth, near),
+        (24, 0.0, far),
+        (30, 8.0 * eighth, far),
+        (31, -6.0 * eighth, far),
+    ] {
+        let point = labelled_point(&c, label);
+        assert!(turned_to(point, angle), "32APSK label {label}");
+        assert!((point.norm() - ring).abs() < 1e-5, "32APSK label {label}");
+    }
+}
+
 #[test]
 fn descent_labellings_hold_their_committed_penalty() {
     for (name, want) in [
@@ -260,8 +361,8 @@ fn descent_beats_its_seeds_on_every_exotic_table() {
     for (name, c) in [
         ("cross32", qam_cross(32).unwrap()),
         ("cross128", qam_cross(128).unwrap()),
-        ("apsk16", apsk16_dvbs2(3.15).unwrap()),
-        ("apsk32", apsk32_dvbs2(2.84, 5.27).unwrap()),
+        ("apsk16", descent_apsk16()),
+        ("apsk32", descent_apsk32()),
     ] {
         let weights = pair_weights(c.points());
         let total: f64 = weights.iter().sum::<f64>() / 2.0;

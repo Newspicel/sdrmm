@@ -44,7 +44,8 @@ fn run(link: RemoteIdLink, frequency_hz: f64, iq: &[Complex<f32>]) -> (Vec<Remot
         frequency_hz,
         ..settings(channel_params.clone())
     };
-    let mut channel = RemoteIdChannel::new(ctx, tuned).expect("builds");
+    let mut channel =
+        sdrmm_decoder_test_support::Tallied::new(RemoteIdChannel::new(ctx, tuned).expect("builds"));
     let mut filter = channel_filter(&channel_params).expect("filter");
     let mut filtered = Vec::new();
     let mut out = ChannelOutputs::default();
@@ -59,7 +60,7 @@ fn run(link: RemoteIdLink, frequency_hz: f64, iq: &[Complex<f32>]) -> (Vec<Remot
                 .filter_map(|event| event.read::<RemoteIdFrame>()),
         );
     }
-    (found, channel.rejected())
+    (found, channel.losses().rejected())
 }
 
 fn location() -> RemoteIdLocation {

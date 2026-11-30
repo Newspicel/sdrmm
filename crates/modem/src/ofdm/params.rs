@@ -6,9 +6,10 @@ use super::{
     pilot::PilotPattern,
     preamble::Preamble,
     subcarrier::{Subcarrier, SubcarrierMap},
+    sync::MIN_SHORT_REPEATS,
 };
 
-const MIN_REPEATS: usize = 2;
+const MIN_LONG_REPEATS: usize = 2;
 const REFERENCE_FFT: usize = 64;
 const REFERENCE_CP: usize = 16;
 const REFERENCE_PREAMBLE: Preamble = Preamble {
@@ -214,12 +215,16 @@ fn validate(
             stride: preamble.short_stride,
         });
     }
-    for (what, repeats) in [
-        ("short training", preamble.short_repeats),
-        ("long training", preamble.long_repeats),
+    for (what, repeats, least) in [
+        ("short training", preamble.short_repeats, MIN_SHORT_REPEATS),
+        ("long training", preamble.long_repeats, MIN_LONG_REPEATS),
     ] {
-        if repeats < MIN_REPEATS {
-            return Err(OfdmError::Repeats { what, repeats });
+        if repeats < least {
+            return Err(OfdmError::Repeats {
+                what,
+                repeats,
+                least,
+            });
         }
     }
     if preamble.long_guard > fft {

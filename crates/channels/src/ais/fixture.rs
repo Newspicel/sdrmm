@@ -9,7 +9,7 @@ pub(crate) fn ais_decoder() -> Positive {
         r#""nav_status":0"#,
     ])
     .at(52.3702, 4.8952)
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

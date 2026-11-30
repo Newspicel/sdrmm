@@ -59,6 +59,12 @@ impl ChannelFilter {
                 if low_hz.partial_cmp(&high_hz) != Some(std::cmp::Ordering::Less) {
                     return Err(refused(&format!("band {low_hz}..{high_hz} Hz")));
                 }
+                let fits = low_hz / input_rate_hz > -0.5 && high_hz / input_rate_hz < 0.5;
+                if !fits {
+                    return Err(refused(&format!(
+                        "band {low_hz}..{high_hz} Hz does not fit a {input_rate_hz} Hz rate"
+                    )));
+                }
                 let half = normalized((high_hz - low_hz) / 2.0, input_rate_hz)?;
                 let centre = f64::midpoint(high_hz, low_hz) / input_rate_hz;
                 Ok(Self::Sideband(FirC::from_lowpass(
@@ -201,6 +207,8 @@ mod tests {
             FilterSpec::lowpass(0, 1_000.0),
             FilterSpec::lowpass(65, f64::NAN),
             FilterSpec::band(65, 2_000.0, 1_000.0),
+            FilterSpec::band(65, -14_400.0, 28_800.0),
+            FilterSpec::band(65, -30_000.0, -20_000.0),
             FilterSpec::Lowpass {
                 taps: 65,
                 cutoff_hz: 1_000.0,

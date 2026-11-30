@@ -7,10 +7,33 @@ use sdrmm_wire::{
 
 use crate::{
     AudioTake, ChannelAudioRecording, DEFAULT_CENTER_HZ, Engine, EngineError, FinalizedRecording,
-    NetworkExportCommit, NetworkExportState, RecordingState, audio_recording, check_export_request,
-    join_network_writer, join_recording_writer, network_export, planning::descriptor_for,
-    reattach::SWEEPING, recording, remove_recording_files, runtime::DspCommand, sample_rate_of,
+    NetworkExportState, RecordingState,
+    armed::{Refused, until_committed},
+    audio_fx::FxController,
+    audio_recording::{self, AudioRecorderTap, AudioRecordingShared, WavTake},
+    check_export_request, network_export,
+    planning::descriptor_for,
+    publishing::recording::RecordingPublisher,
+    reattach::SWEEPING,
+    recording::{self, ArmedTake, IqTake, RecorderTap, RecordingShared},
+    runtime::DspCommand,
+    sample_rate_of,
 };
+
+/// An IQ take armed for a radio, with the rate it was armed at.
+pub(crate) struct IqArm {
+    pub(crate) take: ArmedTake<RecorderTap, RecordingShared>,
+    publisher: RecordingPublisher,
+    stream: u32,
+    rate: f64,
+}
+
+/// A channel's audio take armed, with the channel as it was then.
+pub(crate) struct AudioArm {
+    pub(crate) take: ArmedTake<AudioRecorderTap, AudioRecordingShared>,
+    source: AudioSource,
+    fx_control: Option<FxController>,
+}
 
 impl Engine {
     pub fn start_recording(
@@ -19,108 +42,108 @@ impl Engine {
         stream: u32,
         node: Option<&str>,
     ) -> Result<(), EngineError> {
-        loop {
-            let (rate, center, hw) = {
-                let inner = self.lock();
-                let state = inner
-                    .device_sets
-                    .get(&ds)
-                    .ok_or(EngineError::DeviceSetNotFound(ds))?;
-                state.check_physical(stream)?;
-                if state.recording.is_some() {
-                    return Err(EngineError::Recording("already recording".to_string()));
-                }
-                if state.runtime.sweeping() {
-                    return Err(EngineError::Recording(SWEEPING.to_owned()));
-                }
-                if state.status != DeviceSetStatus::Running {
-                    return Err(EngineError::Recording(
-                        "device set is not running".to_string(),
-                    ));
-                }
-                let center = state
-                    .settings
-                    .for_stream(stream, &state.capabilities.per_stream)
-                    .center_hz
-                    .unwrap_or(DEFAULT_CENTER_HZ);
-                (
-                    sample_rate_of(&state.settings),
-                    center,
-                    state.info.label.clone(),
-                )
-            };
-            let Some(dir) = self.recordings_dir.clone() else {
-                return Err(EngineError::Recording(
-                    "no recordings directory configured".to_string(),
-                ));
-            };
-            std::fs::create_dir_all(&dir)
-                .map_err(|e| EngineError::RecordingIo(format!("create {}: {e}", dir.display())))?;
-            let started_at = jiff::Timestamp::now();
-            let (sigmf, file) = recording::create_writer(
-                &dir,
-                &format!("rec_{ds}"),
-                stream,
-                started_at,
-                rate,
-                center,
-                &hw,
-            )?;
-            let stem = sigmf.stem().to_path_buf();
-            let (tap, position, messages, shared) = recording::create_tap(rate);
-            let publisher =
-                crate::publishing::recording::RecordingPublisher::new(rate).map_err(|error| {
-                    EngineError::RecordingIo(format!("start recording publisher: {error}"))
-                })?;
-            let writer = recording::spawn_writer(sigmf, messages, shared.clone())?;
+        until_committed(
+            || self.arm_recording(ds, stream),
+            |armed| self.commit_recording(ds, node, armed),
+        )?;
+        self.emit(ServerEvent::StateChanged {
+            scope: StateScope::DeviceSet(ds),
+        });
+        Ok(())
+    }
 
-            let (aborted, patch_in_flight) = {
-                let mut inner = self.lock();
-                match inner.device_sets.get_mut(&ds) {
-                    Some(state)
-                        if state.status == DeviceSetStatus::Running
-                            && state.recording.is_none()
-                            && state.rate_patches == 0
-                            && state.check_physical(stream).is_ok()
-                            && sample_rate_of(&state.settings) == rate =>
-                    {
-                        state.recording = Some(RecordingState {
-                            file,
-                            stream,
-                            node: node.map(str::to_owned),
-                            started_at: started_at.to_string(),
-                            stem: stem.clone(),
-                            shared,
-                            position: Some(position.clone()),
-                            writer,
-                            overruns_at_start: state.overruns_total(),
-                            samples_seen: 0,
-                            error_seen: false,
-                        });
-                        state.send_dsp(stream, DspCommand::StartRecording { tap, publisher });
-                        inner.revision += 1;
-                        (None, false)
-                    }
-                    Some(state) if state.rate_patches > 0 => (Some((tap, writer)), true),
-                    _ => (Some((tap, writer)), false),
-                }
-            };
-            let Some((tap, writer)) = aborted else {
-                self.emit(ServerEvent::StateChanged {
-                    scope: StateScope::DeviceSet(ds),
-                });
-                return Ok(());
-            };
-            drop(tap);
-            drop(position);
-            join_recording_writer(writer);
-            remove_recording_files(&stem);
-            if patch_in_flight {
+    pub(crate) fn arm_recording(&self, ds: u32, stream: u32) -> Result<IqArm, EngineError> {
+        let (rate, center, hardware) = {
+            let inner = self.lock();
+            let state = inner
+                .device_sets
+                .get(&ds)
+                .ok_or(EngineError::DeviceSetNotFound(ds))?;
+            state.check_physical(stream)?;
+            if state.recording.is_some() {
+                return Err(EngineError::Recording("already recording".to_string()));
+            }
+            if state.runtime.sweeping() {
+                return Err(EngineError::Recording(SWEEPING.to_owned()));
+            }
+            if state.status != DeviceSetStatus::Running {
                 return Err(EngineError::Recording(
-                    "a sample-rate change is in flight; retry once it completes".to_string(),
+                    "device set is not running".to_string(),
                 ));
             }
+            let center = state
+                .settings
+                .for_stream(stream, &state.capabilities.per_stream)
+                .center_hz
+                .unwrap_or(DEFAULT_CENTER_HZ);
+            (
+                sample_rate_of(&state.settings),
+                center,
+                state.info.label.clone(),
+            )
+        };
+        let take = recording::arm(
+            self.recordings_dir.as_deref(),
+            &IqTake {
+                prefix: format!("rec_{ds}"),
+                stream,
+                sample_rate: rate,
+                center_hz: center,
+                hardware: &hardware,
+                arrival_rate: rate,
+            },
+        )?;
+        let publisher = RecordingPublisher::new(rate).map_err(|error| {
+            EngineError::RecordingIo(format!("start recording publisher: {error}"))
+        })?;
+        Ok(IqArm {
+            take,
+            publisher,
+            stream,
+            rate,
+        })
+    }
+
+    pub(crate) fn commit_recording(
+        &self,
+        ds: u32,
+        node: Option<&str>,
+        armed: IqArm,
+    ) -> Result<(), Refused> {
+        let mut inner = self.lock();
+        let state = inner.device_sets.get_mut(&ds).ok_or(Refused::Moved)?;
+        if state.rate_patches > 0 {
+            return Err(EngineError::Recording(
+                "a sample-rate change is in flight; retry once it completes".to_string(),
+            )
+            .into());
         }
+        let fits = state.status == DeviceSetStatus::Running
+            && state.recording.is_none()
+            && state.check_physical(armed.stream).is_ok()
+            && sample_rate_of(&state.settings) == armed.rate;
+        if !fits {
+            return Err(Refused::Moved);
+        }
+        let IqArm {
+            take,
+            publisher,
+            stream,
+            ..
+        } = armed;
+        let (tap, take) = take.commit();
+        state.recording = Some(RecordingState {
+            take,
+            stream,
+            node: node.map(str::to_owned),
+            position: Some(tap.position()),
+            overruns_at_start: state.overruns_total(),
+            samples_seen: 0,
+            error_seen: false,
+        });
+        state.send_dsp(stream, DspCommand::StartRecording { tap, publisher });
+        inner.revision += 1;
+        Ok(())
     }
 
     pub fn stop_recording(&self, ds: u32) -> Result<FinalizedRecording, EngineError> {
@@ -139,29 +162,26 @@ impl Engine {
             (recording, overruns)
         };
         let RecordingState {
-            stem,
+            mut take,
             stream,
-            started_at,
-            shared,
             mut position,
-            writer,
             overruns_at_start,
             ..
         } = recording;
         drop(position.take());
-        join_recording_writer(writer);
+        take.finish();
         self.emit(ServerEvent::StateChanged {
             scope: StateScope::DeviceSet(ds),
         });
         let overruns_now = overruns.total();
         Ok(FinalizedRecording {
-            stem,
+            samples: take.shared.samples(),
+            bytes: take.shared.bytes(),
+            error: take.shared.error(),
+            stem: take.path,
             stream,
-            started_at,
-            samples: shared.samples(),
-            bytes: shared.bytes(),
+            started_at: take.started_at,
             overruns: overruns_now.saturating_sub(overruns_at_start),
-            error: shared.error(),
         })
     }
 
@@ -181,7 +201,7 @@ impl Engine {
         if route.fx.is_some() {
             route.validate().map_err(EngineError::Recording)?;
         }
-        let (device_set, channel) = match &route.from {
+        let addr = match &route.from {
             AudioFrom::Channel {
                 device_set,
                 channel,
@@ -192,72 +212,47 @@ impl Engine {
         };
         let take = AudioTake {
             node: node.to_owned(),
-            channel,
+            channel: addr.1,
         };
-        loop {
-            let source = self.audio_source(&take, (device_set, channel))?;
-            let Some(dir) = self.audio_recordings_dir() else {
-                return Err(EngineError::Recording(
-                    "no recordings directory configured".to_string(),
-                ));
-            };
-            std::fs::create_dir_all(&dir)
-                .map_err(|e| EngineError::RecordingIo(format!("create {}: {e}", dir.display())))?;
-            let started_at = jiff::Timestamp::now();
-            let writer = audio_recording::create_writer(
-                &dir,
-                &sdrmm_recorder::audio_stem(started_at, &source.mode, source.freq_hz),
-                sdrmm_decoder::AUDIO_RATE,
-                source.channels,
-            )?;
-            let path = writer.path().to_path_buf();
-            let file = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or_default()
-                .to_owned();
-            let (tap, blocks, shared) =
-                audio_recording::create_tap(source.device_rate, skip_silence);
-            let thread = audio_recording::spawn_writer(writer, blocks, shared.clone())?;
-            let fx_control = if route.fx.is_none() {
-                None
-            } else {
-                let control = self.fx_hub().control(route, || self.fx_source(route));
-                match control {
-                    Ok(control) => Some(control),
-                    Err(error) => {
-                        abandon_audio(tap, thread, &path);
-                        return Err(error);
-                    }
-                }
-            };
-            let recording = ChannelAudioRecording {
-                node: take.node.clone(),
-                route: route.clone(),
-                file,
-                stream: source.stream,
-                started_at: started_at.to_string(),
+        let status = until_committed(
+            || self.arm_audio(&take, addr, route, skip_silence),
+            |armed| self.commit_audio(&take, addr.0, route, armed),
+        )?;
+        self.emit(ServerEvent::StateChanged {
+            scope: StateScope::DeviceSet(addr.0),
+        });
+        Ok(status)
+    }
+
+    pub(crate) fn arm_audio(
+        &self,
+        take: &AudioTake,
+        addr: (u32, u32),
+        route: &AudioRoute,
+        skip_silence: bool,
+    ) -> Result<AudioArm, EngineError> {
+        let source = self.audio_source(take, addr)?;
+        let started_at = jiff::Timestamp::now();
+        let armed = audio_recording::arm(
+            self.recordings_dir.as_deref(),
+            &WavTake {
+                stem: sdrmm_recorder::audio_stem(started_at, &source.mode, source.freq_hz),
+                started_at,
                 channels: source.channels,
-                tap,
-                shared,
-                writer: thread,
-                fx_control,
-                frames_seen: 0,
-                error_seen: false,
-            };
-            match self.commit_audio(take.clone(), recording) {
-                Ok(status) => {
-                    self.emit(ServerEvent::StateChanged {
-                        scope: StateScope::DeviceSet(device_set),
-                    });
-                    return Ok(status);
-                }
-                Err(recording) => {
-                    let ChannelAudioRecording { tap, writer, .. } = *recording;
-                    abandon_audio(tap, writer, &path);
-                }
-            }
-        }
+                arrival_rate: source.device_rate,
+                skip_silence,
+            },
+        )?;
+        let fx_control = route
+            .fx
+            .as_ref()
+            .map(|_| self.fx_hub().control(route, || self.fx_source(route)))
+            .transpose()?;
+        Ok(AudioArm {
+            take: armed,
+            source,
+            fx_control,
+        })
     }
 
     fn audio_source(
@@ -300,37 +295,63 @@ impl Engine {
         })
     }
 
-    fn commit_audio(
+    pub(crate) fn commit_audio(
         &self,
-        take: AudioTake,
-        recording: ChannelAudioRecording,
-    ) -> Result<AudioRecordingStatus, Box<ChannelAudioRecording>> {
-        let Some((ds, _)) = recording.route.channel_addr() else {
-            return Err(Box::new(recording));
-        };
-        let mut inner = self.lock();
-        let Some(state) = inner.device_sets.get_mut(&ds) else {
-            return Err(Box::new(recording));
-        };
-        let fits = state.status == DeviceSetStatus::Running
-            && !state.audio_recordings.contains_key(&take)
-            && state.channels.iter().any(|c| {
-                c.id == take.channel
-                    && c.stream == recording.stream
-                    && sdrmm_decoder::audio_channels(&c.settings.params) == recording.channels
+        take: &AudioTake,
+        ds: u32,
+        route: &AudioRoute,
+        armed: AudioArm,
+    ) -> Result<AudioRecordingStatus, Refused> {
+        let refused = {
+            let mut inner = self.lock();
+            let state = inner.device_sets.get_mut(&ds).ok_or(Refused::Moved)?;
+            let fits = state.status == DeviceSetStatus::Running
+                && !state.audio_recordings.contains_key(take)
+                && state.channels.iter().any(|c| {
+                    c.id == take.channel
+                        && c.stream == armed.source.stream
+                        && sdrmm_decoder::audio_channels(&c.settings.params)
+                            == armed.source.channels
+                });
+            if !fits {
+                return Err(Refused::Moved);
+            }
+            let AudioArm {
+                take: armed,
+                source,
+                fx_control,
+            } = armed;
+            let mut taps = state.route_taps(take.channel, route.fx.as_deref());
+            let delivered = armed.feed(|tap| {
+                taps.push(tap.clone());
+                let taps = audio_recording::AudioTaps::of(taps);
+                state
+                    .send_taps(route, source.stream, fx_control.as_ref(), taps)
+                    .then_some(tap)
             });
-        if !fits {
-            return Err(Box::new(recording));
-        }
-        let mut taps = state.route_taps(take.channel, recording.route.fx.as_deref());
-        taps.push(recording.tap.clone());
-        if !state.send_taps(&recording, audio_recording::AudioTaps::of(taps)) {
-            return Err(Box::new(recording));
-        }
-        let status = recording.status();
-        state.audio_recordings.insert(take, recording);
-        inner.revision += 1;
-        Ok(status)
+            match delivered {
+                Ok((tap, recorded)) => {
+                    let recording = ChannelAudioRecording {
+                        node: take.node.clone(),
+                        route: route.clone(),
+                        stream: source.stream,
+                        channels: source.channels,
+                        tap,
+                        take: recorded,
+                        fx_control,
+                        frames_seen: 0,
+                        error_seen: false,
+                    };
+                    let status = recording.status();
+                    state.audio_recordings.insert(take.clone(), recording);
+                    inner.revision += 1;
+                    return Ok(status);
+                }
+                Err(rest) => rest,
+            }
+        };
+        drop(refused);
+        Err(Refused::Moved)
     }
 
     pub fn set_audio_skip_silence(
@@ -351,7 +372,7 @@ impl Engine {
                 channel: ch,
             })
             .ok_or_else(not_recording)?;
-        recording.shared.set_skip_silence(skip);
+        recording.take.shared.set_skip_silence(skip);
         Ok(())
     }
 
@@ -376,7 +397,12 @@ impl Engine {
                 .remove(&take)
                 .ok_or_else(not_recording)?;
             let taps = state.route_taps(ch, recording.route.fx.as_deref());
-            state.send_taps(&recording, audio_recording::AudioTaps::of(taps));
+            state.send_taps(
+                &recording.route,
+                recording.stream,
+                recording.fx_control.as_ref(),
+                audio_recording::AudioTaps::of(taps),
+            );
             inner.revision += 1;
             recording
         };
@@ -422,12 +448,11 @@ impl Engine {
                 sample_rate_of(&state.settings)
             };
             let network_export::Started {
-                tap,
+                armed,
                 refeed,
                 shared,
-                writer,
             } = network_export::start(settings)?;
-            let commit = {
+            let verdict = {
                 let mut inner = self.lock();
                 match inner.device_sets.get_mut(&ds) {
                     Some(state)
@@ -442,6 +467,7 @@ impl Engine {
                             .for_stream(stream, &state.capabilities.per_stream)
                             .center_hz
                             .unwrap_or(DEFAULT_CENTER_HZ);
+                        let (tap, writer) = armed.commit();
                         let export = NetworkExportState {
                             clients_seen: 0,
                             node: node.to_owned(),
@@ -451,7 +477,7 @@ impl Engine {
                             center_hz: center.round() as i64,
                             shared,
                             refeed: Some(refeed),
-                            writer: Some(writer),
+                            writer,
                             overruns_at_start: state.overruns_total(),
                             samples_seen: 0,
                             error_seen: false,
@@ -460,40 +486,25 @@ impl Engine {
                         state.network_export = Some(export);
                         state.send_dsp(stream, DspCommand::StartNetworkExport { tap });
                         inner.revision += 1;
-                        NetworkExportCommit::Started(status)
+                        Ok(status)
                     }
-                    Some(state) if state.rate_patches > 0 => NetworkExportCommit::Aborted {
-                        tap,
-                        writer,
-                        patch_in_flight: true,
-                    },
-                    _ => NetworkExportCommit::Aborted {
-                        tap,
-                        writer,
-                        patch_in_flight: false,
-                    },
+                    Some(state) => Err(state.rate_patches > 0),
+                    None => Err(false),
                 }
             };
-            match commit {
-                NetworkExportCommit::Started(status) => {
+            match verdict {
+                Ok(status) => {
                     self.emit(ServerEvent::StateChanged {
                         scope: StateScope::DeviceSet(ds),
                     });
                     return Ok(status);
                 }
-                NetworkExportCommit::Aborted {
-                    tap,
-                    writer,
-                    patch_in_flight,
-                } => {
-                    drop(tap);
-                    join_network_writer(writer);
-                    if patch_in_flight {
-                        return Err(EngineError::NetworkExport(
-                            "a sample-rate change is in flight; retry once it completes".to_owned(),
-                        ));
-                    }
+                Err(true) => {
+                    return Err(EngineError::NetworkExport(
+                        "a sample-rate change is in flight; retry once it completes".to_owned(),
+                    ));
                 }
+                Err(false) => {}
             }
         }
     }
@@ -551,20 +562,4 @@ struct AudioSource {
 
 fn not_recording() -> EngineError {
     EngineError::Recording("this audio is not recording".to_string())
-}
-
-fn abandon_audio(
-    tap: audio_recording::AudioRecorderTap,
-    writer: std::thread::JoinHandle<()>,
-    path: &std::path::Path,
-) {
-    drop(tap);
-    if writer.join().is_err() {
-        tracing::error!("audio recording writer thread panicked");
-    }
-    if let Err(e) = std::fs::remove_file(path)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!(path = %path.display(), error = %e, "aborted audio recording left a file behind");
-    }
 }

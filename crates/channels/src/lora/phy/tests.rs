@@ -9,23 +9,6 @@ use crate::synth::lora::LoraWaveform;
 
 const OVERSAMPLING: f64 = 2.0;
 
-struct Gaussian(u64);
-
-impl Gaussian {
-    fn uniform(&mut self) -> f64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        ((self.0 >> 11) as f64 + 0.5) / (1u64 << 53) as f64
-    }
-
-    fn sample(&mut self, sigma: f64) -> Complex<f32> {
-        let radius = (-2.0 * self.uniform().ln()).sqrt() * sigma;
-        let angle = std::f64::consts::TAU * self.uniform();
-        Complex::new((radius * angle.cos()) as f32, (radius * angle.sin()) as f32)
-    }
-}
-
 fn layout(bandwidth_hz: f64, factors: std::ops::RangeInclusive<u8>) -> Layout {
     Layout {
         bandwidth_hz,
@@ -67,10 +50,7 @@ impl Scene {
 
     fn noise(mut self, snr_db: f64, seed: u64) -> Self {
         let sigma = (OVERSAMPLING * 10f64.powf(-snr_db / 10.0) / 2.0).sqrt();
-        let mut gaussian = Gaussian(seed | 1);
-        for sample in &mut self.iq {
-            *sample += gaussian.sample(sigma);
-        }
+        sdrmm_decoder_test_support::add_awgn(&mut self.iq, sigma as f32, seed);
         self
     }
 }

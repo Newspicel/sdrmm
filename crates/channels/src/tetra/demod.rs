@@ -53,19 +53,6 @@ impl Demod {
         }
     }
 
-    pub(crate) fn reset(&mut self) {
-        self.matched.reset();
-        self.filtered.clear();
-        self.buffer.clear();
-        self.consumed = 0;
-        self.sample = 0;
-        self.position = 1.0;
-        self.timing = Complex::new(0.0, 0.0);
-        self.previous = None;
-        self.rotation = Complex::new(0.0, 0.0);
-        self.level = 0.0;
-    }
-
     pub(crate) fn frequency_offset_hz(&self) -> f64 {
         f64::from(self.rotation.arg()) / 4.0 * SYMBOL_RATE / std::f64::consts::TAU
     }

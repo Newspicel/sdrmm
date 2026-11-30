@@ -302,7 +302,10 @@ fn malformed_keys_and_layout_changes_are_refused() {
     };
     assert!(
         channel
-            .apply(settings(ChannelParams::of(&wider).expect("settings")))
+            .apply(
+                settings(ChannelParams::of(&wider).expect("settings")),
+                &mut ChannelOutputs::default()
+            )
             .is_err()
     );
     let keyed = LoraParams {
@@ -315,7 +318,10 @@ fn malformed_keys_and_layout_changes_are_refused() {
     };
     assert!(
         channel
-            .apply(settings(ChannelParams::of(&keyed).expect("settings")))
+            .apply(
+                settings(ChannelParams::of(&keyed).expect("settings")),
+                &mut ChannelOutputs::default()
+            )
             .is_ok()
     );
 }

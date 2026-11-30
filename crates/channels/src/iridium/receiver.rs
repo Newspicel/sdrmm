@@ -1,4 +1,5 @@
 use num_complex::Complex;
+use sdrmm_decoder::Tally;
 use sdrmm_dsp::design_rrc_unit_energy;
 
 use super::CHANNEL_RATE;
@@ -10,27 +11,45 @@ use super::ira::IridiumFrame;
 const MF_TAPS: usize = 51;
 const MF_ALPHA: f64 = 0.4;
 const QUIET_GUARD: usize = 300;
-const QUIET_TAIL: usize = 1_000;
 const SHOWN_MAX: usize = 4_096;
 
-pub fn matched_filter(x: &[Complex<f32>], taps: &[f32]) -> Vec<Complex<f32>> {
+pub fn matched_filter(x: &[Complex<f32>], taps: &[f32], out: &mut Vec<Complex<f32>>) {
     let half = taps.len() / 2;
-    (0..x.len())
-        .map(|i| {
-            let first = half.saturating_sub(i);
-            let last = taps.len().min(x.len() + half - i);
-            taps[first..last]
-                .iter()
-                .enumerate()
-                .map(|(k, &tap)| x[i + first + k - half] * tap)
-                .sum()
-        })
-        .collect()
+    out.clear();
+    out.extend((0..x.len()).map(|i| {
+        let first = half.saturating_sub(i);
+        let last = taps.len().min(x.len() + half - i);
+        taps[first..last]
+            .iter()
+            .enumerate()
+            .map(|(k, &tap)| x[i + first + k - half] * tap)
+            .sum::<Complex<f32>>()
+    }));
+}
+
+fn demod_window(
+    demod: &mut IridiumDemod,
+    chan: &[Complex<f32>],
+    onset: f64,
+    out: &mut Vec<DemodBurst>,
+) {
+    let quiet = (onset as usize).saturating_sub(QUIET_GUARD).min(chan.len());
+    let noise = if quiet > 0 {
+        chan[..quiet]
+            .iter()
+            .map(num_complex::Complex::norm_sqr)
+            .sum::<f32>()
+            / quiet as f32
+    } else {
+        1.0
+    };
+    demod.acquire(chan, onset, noise, out);
 }
 
 pub struct WindowDemod {
     demod: IridiumDemod,
     taps: Vec<f32>,
+    filtered: Vec<Complex<f32>>,
 }
 
 impl WindowDemod {
@@ -38,31 +57,21 @@ impl WindowDemod {
         Self {
             demod: IridiumDemod::new(CHANNEL_RATE),
             taps: design_rrc_unit_energy(CHANNEL_RATE / SYMBOL_RATE, MF_ALPHA, MF_TAPS),
+            filtered: Vec::new(),
         }
     }
 
-    pub fn bursts(&mut self, window: &[Complex<f32>], onset: f64) -> Vec<DemodBurst> {
-        let filtered = matched_filter(window, &self.taps);
-        let bursts = self.demod_window(filtered, onset);
-        if bursts.iter().any(|b| is_valid(&b.bits)) {
-            return bursts;
+    /// Adds the bursts in `window` to `out`: matched filtered, else raw when filtering found
+    /// nothing valid.
+    pub fn bursts(&mut self, window: &[Complex<f32>], onset: f64, out: &mut Vec<DemodBurst>) {
+        let first = out.len();
+        matched_filter(window, &self.taps, &mut self.filtered);
+        demod_window(&mut self.demod, &self.filtered, onset, out);
+        if out[first..].iter().any(|b| is_valid(&b.bits)) {
+            return;
         }
-        self.demod_window(window.to_vec(), onset)
-    }
-
-    fn demod_window(&mut self, mut chan: Vec<Complex<f32>>, onset: f64) -> Vec<DemodBurst> {
-        let quiet = (onset as usize).saturating_sub(QUIET_GUARD).min(chan.len());
-        let noise = if quiet > 0 {
-            chan[..quiet]
-                .iter()
-                .map(num_complex::Complex::norm_sqr)
-                .sum::<f32>()
-                / quiet as f32
-        } else {
-            1.0
-        };
-        chan.resize(chan.len() + QUIET_TAIL, Complex::default());
-        self.demod.acquire(&chan, onset, noise)
+        out.truncate(first);
+        demod_window(&mut self.demod, window, onset, out);
     }
 }
 
@@ -88,14 +97,18 @@ pub struct Heard {
     pub center_hz: f64,
 }
 
+/// Decodes one burst into `out`, booking in `lost` what its reassembly lost. Tells whether the
+/// burst decoded at all.
 pub fn reassemble(
     reassembly: &mut Reassembly,
     burst: &DemodBurst,
     heard: &Heard,
     out: &mut Vec<IridiumFrame>,
+    lost: &mut Tally,
 ) -> bool {
     let first = out.len();
     reassembly.handle(&burst.bits, &burst.reliability, heard.time, heard.freq, out);
+    *lost += reassembly.take_lost();
     let offset = Some((heard.center_hz + burst.cfo_hz) as f32);
     for frame in &mut out[first..] {
         frame.offset_hz = offset;
@@ -111,7 +124,7 @@ pub struct ChannelDecoder {
     windows: Vec<Window>,
     reassembly: Reassembly,
     bursts: Vec<DemodBurst>,
-    rejected: u32,
+    pub(crate) lost: Tally,
     pub shown: Shown,
 }
 
@@ -125,13 +138,9 @@ impl ChannelDecoder {
             windows: Vec::new(),
             reassembly: Reassembly::new(),
             bursts: Vec::new(),
-            rejected: 0,
+            lost: Tally::default(),
             shown: Shown::default(),
         }
-    }
-
-    pub fn rejected(&self) -> u32 {
-        self.rejected
     }
 
     pub fn process(&mut self, input: &[Complex<f32>], out: &mut Vec<IridiumFrame>) {
@@ -147,10 +156,10 @@ impl ChannelDecoder {
             center_hz: 0.0,
         };
         for burst in &bursts {
-            if reassemble(&mut self.reassembly, burst, &heard, out) {
+            if reassemble(&mut self.reassembly, burst, &heard, out, &mut self.lost) {
                 self.shown.keep(burst, &heard);
             } else {
-                self.rejected = self.rejected.saturating_add(1);
+                self.lost.reject(1);
             }
         }
         self.bursts = bursts;
@@ -166,11 +175,48 @@ impl ChannelDecoder {
             let from = (first - self.start_abs) as usize;
             let to = (window.end.min(now) - self.start_abs) as usize;
             let onset = window.onset.saturating_sub(first) as f64;
-            out.extend(self.window.bursts(&self.buf[from..to], onset));
+            self.window.bursts(&self.buf[from..to], onset, out);
         }
         let keep_from = self.detector.earliest_needed().max(self.start_abs);
         let drop = ((keep_from - self.start_abs) as usize).min(self.buf.len());
         self.buf.drain(..drop);
         self.start_abs += drop as u64;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use num_complex::Complex;
+    use sdrmm_decoder::{ChannelCtx, ChannelOutputs, NativeChannel};
+    use sdrmm_wire::ChannelParams;
+
+    use super::super::{CHANNEL_RATE, Decoder, IridiumChannel, IridiumParams};
+
+    #[test]
+    fn a_retune_forgets_the_old_noise_floor() {
+        let open = || {
+            IridiumChannel::new(
+                ChannelCtx {
+                    input_rate: CHANNEL_RATE,
+                },
+                sdrmm_decoder_test_support::settings(
+                    ChannelParams::new("iridium", &IridiumParams::default())
+                        .expect("iridium settings"),
+                ),
+            )
+            .expect("channel")
+        };
+        let mut channel = open();
+        let mut bursts = Vec::new();
+        let Decoder::Channel(decoder) = &mut channel.decoder else {
+            panic!("a channel decoder");
+        };
+        decoder.demodulate(&vec![Complex::new(0.1, 0.0); 20_000], &mut bursts);
+        sdrmm_decoder_test_support::retune(&mut channel, &mut ChannelOutputs::default(), open);
+        let Decoder::Channel(decoder) = &mut channel.decoder else {
+            panic!("a channel decoder");
+        };
+        decoder.demodulate(&vec![Complex::new(1.0, 0.0); 40_000], &mut bursts);
+        assert!(decoder.windows.is_empty());
     }
 }

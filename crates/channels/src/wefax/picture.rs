@@ -1,7 +1,7 @@
 use crate::wefax::WefaxIoc;
 use crate::wefax::WefaxLpm;
 
-use sdrmm_decoder::VideoPicture;
+use sdrmm_decoder::{ChannelOutputs, PictureFeed, VideoPicture};
 use sdrmm_dsp::SampleHistory;
 
 pub(super) const MAX_LINES: u16 = 4_000;
@@ -14,7 +14,7 @@ pub(super) struct Picture {
     pub line: u16,
     pub decoded: u16,
     pub started: u64,
-    pub since_progress: u16,
+    feed: PictureFeed,
     width: usize,
     origin: f64,
     period: f64,
@@ -30,7 +30,7 @@ impl Picture {
             line: 0,
             decoded: 0,
             started: 0,
-            since_progress: 0,
+            feed: PictureFeed::new(super::REDRAW).holding(MAX_WIDTH * usize::from(MAX_LINES)),
             width: 0,
             origin: 0.0,
             period: 1.0,
@@ -44,7 +44,7 @@ impl Picture {
         self.lpm = lpm;
         self.line = 0;
         self.decoded = 0;
-        self.since_progress = 0;
+        self.feed.restart();
         self.width = usize::from(ioc.width()).min(MAX_WIDTH);
         self.origin = origin;
         self.period = period;
@@ -78,7 +78,6 @@ impl Picture {
         }
         self.line += 1;
         self.decoded = self.line;
-        self.since_progress += 1;
     }
 
     pub(super) fn truncate(&mut self, limit: f64) {
@@ -90,14 +89,18 @@ impl Picture {
         format!("IOC {} · {} LPM", self.ioc.value(), self.lpm.value())
     }
 
-    pub(super) fn snapshot(&self) -> VideoPicture {
-        let luma = self.luma[..self.width * usize::from(self.decoded)].to_vec();
-        let rgb = luma.iter().flat_map(|&level| [level; 3]).collect();
-        VideoPicture {
-            width: self.width(),
-            height: self.decoded,
-            luma,
-            rgb,
+    /// Redraws the live view once it is due.
+    pub(super) fn redraw(&mut self, out: &mut ChannelOutputs) {
+        if let Some(shown) = self.feed.redraw(out, usize::from(self.decoded)) {
+            self.draw(shown);
         }
+    }
+
+    pub(super) fn draw(&self, picture: &mut VideoPicture) {
+        picture.draw_grey(
+            self.width(),
+            self.decoded,
+            &self.luma[..self.width * usize::from(self.decoded)],
+        );
     }
 }

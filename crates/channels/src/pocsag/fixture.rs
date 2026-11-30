@@ -9,7 +9,7 @@ pub(crate) fn pocsag_decoder() -> Positive {
         r#""baud":1200"#,
         r#""text":"SDR FIXTURE""#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

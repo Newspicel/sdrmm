@@ -401,3 +401,38 @@ fn spatial_band_waits_for_a_full_frame() {
         Some("Offset out of range".to_owned())
     );
 }
+
+#[test]
+fn a_wideband_station_is_one_peak_beside_a_weaker_tone() {
+    let station = SceneSource::new(
+        Direction::horizon(40.0),
+        20.0,
+        SceneSignal::Noise {
+            offset_hz: -300e3,
+            bandwidth_hz: 200e3,
+        },
+    );
+    let mut rig = Rig::new(
+        SpatialSpectrumParams::default(),
+        &[station, tone(200.0, 500e3)],
+    );
+    rig.run(BLOCKS_PER_SECOND + 20);
+    let reading = rig.readings.last().unwrap();
+    let in_station: Vec<&SpatialPeak> = reading
+        .peaks
+        .iter()
+        .filter(|peak| (peak.freq_hz - (CENTER_HZ - 300e3)).abs() < 200e3)
+        .collect();
+    assert_eq!(in_station.len(), 1, "{:?}", reading.peaks);
+    assert!(error_deg(f64::from(in_station[0].bearing_deg), 40.0) < 3.0);
+    assert!(error_deg(rig.bearing_at(500e3), 200.0) < 2.0);
+}
+
+#[test]
+fn only_a_column_standing_clear_of_its_dip_is_a_peak() {
+    let power: [f32; 8] = [1.0, 8.0, 7.0, 7.5, 1.0, 5.0, 5.0, 1.0];
+    let peaks: Vec<usize> = (0..power.len())
+        .filter(|&column| prominent(&power, column))
+        .collect();
+    assert_eq!(peaks, [1, 5]);
+}

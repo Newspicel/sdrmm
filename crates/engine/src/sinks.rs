@@ -1,68 +1,51 @@
-use std::{sync::Arc, thread::JoinHandle};
-
 use sdrmm_wire::{
     DeviceSetStatus, NetworkExportSettings, NetworkExportStatus, RecordingStatus, ServerEvent,
     StateScope,
 };
 
 use crate::{
-    DeviceSetState, Engine, EngineError, NetworkExportCommit, NetworkExportState,
-    check_export_request, descriptor_for, join_network_writer, join_recording_writer,
-    network_export, recording,
-    recording::{RecorderTap, RecordingShared},
-    remove_recording_files,
+    DeviceSetState, Engine, EngineError, NetworkExportState,
+    armed::{Refused, until_committed},
+    check_export_request, descriptor_for, network_export,
+    recording::{self, ArmedTake, IqTake, RecorderTap, RecordingShared, Take},
     runtime::DspCommand,
 };
 
 pub(crate) struct ChannelBasebandRecording {
-    pub(crate) file: String,
     pub(crate) stream: u32,
-    pub(crate) started_at: String,
     pub(crate) tap: RecorderTap,
-    pub(crate) shared: Arc<RecordingShared>,
-    pub(crate) writer: JoinHandle<()>,
+    pub(crate) take: Take<RecordingShared>,
     pub(crate) overruns_at_start: u64,
     pub(crate) samples_seen: u64,
     pub(crate) error_seen: bool,
 }
 
+/// A channel's baseband take armed, with the plan it was armed for.
+pub(crate) struct BasebandArm {
+    pub(crate) take: ArmedTake<RecorderTap, RecordingShared>,
+    plan: BasebandPlan,
+}
+
 impl ChannelBasebandRecording {
     pub(crate) fn status(&self, overruns_now: u64) -> RecordingStatus {
-        RecordingStatus {
-            file: self.file.clone(),
-            stream: self.stream,
-            node: None,
-            started_at: self.started_at.clone(),
-            samples: self.shared.samples(),
-            bytes: self.shared.bytes(),
-            overruns: overruns_now.saturating_sub(self.overruns_at_start),
-            error: self.shared.error(),
-        }
+        self.take.status(
+            self.stream,
+            None,
+            overruns_now.saturating_sub(self.overruns_at_start),
+        )
     }
 
     pub(crate) fn finish(self, overruns_now: u64) -> RecordingStatus {
         let Self {
-            file,
             stream,
-            started_at,
             tap,
-            shared,
-            writer,
+            mut take,
             overruns_at_start,
             ..
         } = self;
         drop(tap);
-        join_recording_writer(writer);
-        RecordingStatus {
-            file,
-            stream,
-            node: None,
-            started_at,
-            samples: shared.samples(),
-            bytes: shared.bytes(),
-            overruns: overruns_now.saturating_sub(overruns_at_start),
-            error: shared.error(),
-        }
+        take.finish();
+        take.status(stream, None, overruns_now.saturating_sub(overruns_at_start))
     }
 
     pub(crate) fn join(self) {
@@ -164,86 +147,77 @@ impl Engine {
         ds: u32,
         ch: u32,
     ) -> Result<RecordingStatus, EngineError> {
-        loop {
-            let plan = self.channel_baseband(ds, ch)?;
-            {
-                let inner = self.lock();
-                let state = inner
-                    .device_sets
-                    .get(&ds)
-                    .ok_or(EngineError::DeviceSetNotFound(ds))?;
-                if state.baseband_recordings.contains_key(&ch) {
-                    return Err(EngineError::Recording(
-                        "this channel's baseband is already recording".to_string(),
-                    ));
-                }
-            }
-            let Some(dir) = self.recordings_dir.clone() else {
-                return Err(EngineError::Recording(
-                    "no recordings directory configured".to_string(),
-                ));
-            };
-            std::fs::create_dir_all(&dir)
-                .map_err(|e| EngineError::RecordingIo(format!("create {}: {e}", dir.display())))?;
-            let started_at = jiff::Timestamp::now();
-            let (sigmf, file) = recording::create_writer(
-                &dir,
-                &format!("bb_{ds}_{ch}"),
-                plan.stream,
-                started_at,
-                plan.sample_rate,
-                plan.center_hz,
-                &plan.hardware,
-            )?;
-            let stem = sigmf.stem().to_path_buf();
-            let (tap, position, messages, shared) = recording::create_tap(plan.device_rate);
-            drop(position);
-            let writer = recording::spawn_writer(sigmf, messages, shared.clone())?;
+        let status = until_committed(
+            || self.arm_channel_baseband(ds, ch),
+            |armed| self.commit_channel_baseband(ds, ch, armed),
+        )?;
+        self.emit(ServerEvent::StateChanged {
+            scope: StateScope::DeviceSet(ds),
+        });
+        Ok(status)
+    }
 
-            let committed = {
-                let mut inner = self.lock();
-                match inner.device_sets.get_mut(&ds) {
-                    Some(state)
-                        if !state.baseband_recordings.contains_key(&ch)
-                            && state.baseband_plan(ds, ch).ok().as_ref() == Some(&plan) =>
-                    {
-                        let recording = ChannelBasebandRecording {
-                            file,
-                            stream: plan.stream,
-                            started_at: started_at.to_string(),
-                            tap: tap.clone(),
-                            shared,
-                            writer,
-                            overruns_at_start: state.overruns_total(),
-                            samples_seen: 0,
-                            error_seen: false,
-                        };
-                        let status = recording.status(state.overruns_total());
-                        state.baseband_recordings.insert(ch, recording);
-                        state.send_dsp(
-                            plan.stream,
-                            DspCommand::StartBasebandRecording { id: ch, tap },
-                        );
-                        inner.revision += 1;
-                        Ok(status)
-                    }
-                    _ => Err((tap, writer)),
-                }
-            };
-            match committed {
-                Ok(status) => {
-                    self.emit(ServerEvent::StateChanged {
-                        scope: StateScope::DeviceSet(ds),
-                    });
-                    return Ok(status);
-                }
-                Err((tap, writer)) => {
-                    drop(tap);
-                    join_recording_writer(writer);
-                    remove_recording_files(&stem);
-                }
+    pub(crate) fn arm_channel_baseband(
+        &self,
+        ds: u32,
+        ch: u32,
+    ) -> Result<BasebandArm, EngineError> {
+        let plan = {
+            let inner = self.lock();
+            let state = inner
+                .device_sets
+                .get(&ds)
+                .ok_or(EngineError::DeviceSetNotFound(ds))?;
+            let plan = state.baseband_plan(ds, ch)?;
+            if state.baseband_recordings.contains_key(&ch) {
+                return Err(EngineError::Recording(
+                    "this channel's baseband is already recording".to_string(),
+                ));
             }
+            plan
+        };
+        let take = recording::arm(
+            self.recordings_dir.as_deref(),
+            &IqTake {
+                prefix: format!("bb_{ds}_{ch}"),
+                stream: plan.stream,
+                sample_rate: plan.sample_rate,
+                center_hz: plan.center_hz,
+                hardware: &plan.hardware,
+                arrival_rate: plan.device_rate,
+            },
+        )?;
+        Ok(BasebandArm { take, plan })
+    }
+
+    pub(crate) fn commit_channel_baseband(
+        &self,
+        ds: u32,
+        ch: u32,
+        armed: BasebandArm,
+    ) -> Result<RecordingStatus, Refused> {
+        let mut inner = self.lock();
+        let state = inner.device_sets.get_mut(&ds).ok_or(Refused::Moved)?;
+        if state.baseband_recordings.contains_key(&ch)
+            || state.baseband_plan(ds, ch).ok().as_ref() != Some(&armed.plan)
+        {
+            return Err(Refused::Moved);
         }
+        let stream = armed.plan.stream;
+        let (tap, take) = armed.take.commit();
+        let recording = ChannelBasebandRecording {
+            stream,
+            tap: tap.clone(),
+            take,
+            overruns_at_start: state.overruns_total(),
+            samples_seen: 0,
+            error_seen: false,
+        };
+        let status = recording.status(state.overruns_total());
+        state.baseband_recordings.insert(ch, recording);
+        state.send_dsp(stream, DspCommand::StartBasebandRecording { id: ch, tap });
+        inner.revision += 1;
+        Ok(status)
     }
 
     pub fn stop_channel_baseband_recording(
@@ -301,19 +275,15 @@ impl Engine {
                 ));
             }
         }
-        let network_export::Started {
-            tap,
-            shared,
-            writer,
-            ..
-        } = network_export::start(&settings)?;
-        let commit = {
+        let network_export::Started { armed, shared, .. } = network_export::start(&settings)?;
+        let status = {
             let mut inner = self.lock();
             match inner.device_sets.get_mut(&ds) {
                 Some(state)
                     if !state.channel_exports.contains_key(&ch)
                         && state.baseband_plan(ds, ch).ok().as_ref() == Some(&plan) =>
                 {
+                    let (tap, writer) = armed.commit();
                     let export = NetworkExportState {
                         clients_seen: 0,
                         node,
@@ -323,7 +293,7 @@ impl Engine {
                         center_hz: plan.center_hz.round() as i64,
                         shared,
                         refeed: None,
-                        writer: Some(writer),
+                        writer,
                         overruns_at_start: state.overruns_total(),
                         samples_seen: 0,
                         error_seen: false,
@@ -332,30 +302,18 @@ impl Engine {
                     state.channel_exports.insert(ch, export);
                     state.send_dsp(plan.stream, DspCommand::StartBasebandExport { id: ch, tap });
                     inner.revision += 1;
-                    NetworkExportCommit::Started(status)
+                    Some(status)
                 }
-                _ => NetworkExportCommit::Aborted {
-                    tap,
-                    writer,
-                    patch_in_flight: false,
-                },
+                _ => None,
             }
         };
-        match commit {
-            NetworkExportCommit::Started(status) => {
-                self.emit(ServerEvent::StateChanged {
-                    scope: StateScope::DeviceSet(ds),
-                });
-                Ok(status)
-            }
-            NetworkExportCommit::Aborted { tap, writer, .. } => {
-                drop(tap);
-                join_network_writer(writer);
-                Err(EngineError::NetworkExport(
-                    "the channel went away before its export started".to_owned(),
-                ))
-            }
-        }
+        let status = status.ok_or_else(|| {
+            EngineError::NetworkExport("the channel went away before its export started".to_owned())
+        })?;
+        self.emit(ServerEvent::StateChanged {
+            scope: StateScope::DeviceSet(ds),
+        });
+        Ok(status)
     }
 
     pub fn stop_channel_network_export(

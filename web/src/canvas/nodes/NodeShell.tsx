@@ -28,6 +28,7 @@ import type { NodeCategory, PatchNode, PortSpec, PortType } from "../../lib/type
 import { portKey, useWiringStore } from "../../lib/wiring";
 import { HUE_TEXT, portHue } from "../../sinks/hues";
 import { useWorkspaceNow, useWorkspaceSelect } from "../context";
+import { keepControlClicks } from "../controlClicks";
 import {
   echoesWire,
   handleSignature,
@@ -378,6 +379,7 @@ function FramedShell({
         <div
           className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-b-control nodrag nopan"
           onPointerDownCapture={surface === "canvas" ? () => now().select(node.id) : undefined}
+          onClick={surface === "canvas" ? keepControlClicks : undefined}
         >
           <Active value={active}>
             <WheelClaimSlot value={holdWheel}>

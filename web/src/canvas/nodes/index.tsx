@@ -1,5 +1,11 @@
 import type { Node, NodeProps } from "@xyflow/react";
-import { type ComponentType, type CSSProperties, lazy, Suspense } from "react";
+import {
+  type ComponentType,
+  type CSSProperties,
+  type LazyExoticComponent,
+  lazy,
+  Suspense,
+} from "react";
 import { rem } from "../../lib/prefs";
 import type { NodeKind, PatchNode } from "../../lib/types";
 import type { FlowData } from "../Canvas";
@@ -9,10 +15,29 @@ import { CanvasSurface } from "./NodeShell";
 
 type Face = ComponentType<{ node: PatchNode }>;
 
+/// A lazy component that a failed import replaces with a fresh one, so a retry fetches again:
+/// React keeps a rejected lazy rejected for good.
+export function retryingLazy(load: () => Promise<Face>): () => LazyExoticComponent<Face> {
+  let current: LazyExoticComponent<Face>;
+  const fresh = (): LazyExoticComponent<Face> =>
+    lazy(() =>
+      load().then(
+        (face) => ({ default: face }),
+        (error: unknown) => {
+          current = fresh();
+          throw error;
+        },
+      ),
+    );
+  current = fresh();
+  return () => current;
+}
+
 /// A face whose code loads the first time a node of its kind is drawn, so startup carries none.
 function lazyFace<K extends string>(load: () => Promise<Record<K, Face>>, name: K): Face {
-  const Loaded = lazy<Face>(() => load().then((module) => ({ default: module[name] })));
+  const loaded = retryingLazy(() => load().then((module) => module[name]));
   return function LazyFace({ node }: { node: PatchNode }) {
+    const Loaded = loaded();
     return (
       <Suspense fallback={null}>
         <Loaded node={node} />
@@ -54,7 +79,6 @@ const FACES: Partial<Record<NodeKind, Face>> = {
   video: lazyFace(() => import("./VideoFace"), "VideoFace"),
   recorder: lazyFace(() => import("./RecorderFaces"), "RecorderFace"),
   audio_recorder: lazyFace(() => import("./RecorderFaces"), "AudioRecorderFace"),
-  baseband_recorder: lazyFace(() => import("./RecorderFaces"), "BasebandRecorderFace"),
   network_export: lazyFace(() => import("./NetworkExportFace"), "NetworkExportFace"),
   stream_out: lazyFace(() => import("./StreamOutFace"), "StreamOutFace"),
   export: lazyFace(() => import("./ExportFace"), "ExportFace"),
@@ -66,7 +90,6 @@ const FACES: Partial<Record<NodeKind, Face>> = {
   aim: lazyFace(() => import("./AimFace"), "AimFace"),
   sky_scan: lazyFace(() => import("./SkyScanFace"), "SkyScanFace"),
   triangulation: lazyFace(() => import("./TriangulationFace"), "TriangulationFace"),
-  bearing_fix: lazyFace(() => import("./BearingFixFace"), "BearingFixFace"),
   array: lazyFace(() => import("./ArrayFace"), "ArrayFace"),
   microphone: lazyFace(() => import("./MicrophoneFace"), "MicrophoneFace"),
   encoder: lazyFace(() => import("./EncoderFace"), "EncoderFace"),

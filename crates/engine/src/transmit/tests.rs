@@ -1,0 +1,284 @@
+#![allow(clippy::expect_used)]
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use sdrmm_channels::{NfmParams, WfmParams};
+use sdrmm_device::DeviceRegistry;
+use sdrmm_device_virtual::{NFM_CARRIER_OFFSET_HZ, SWEEP_MARKER_HZ, VirtualDriver};
+use sdrmm_wire::{
+    ChannelParams, ChannelSettings, DeviceSettings, ScanRange, ScanSettings, Squelch,
+    TransmitSettings, TransmitStatus, Tuning,
+};
+
+use super::{TransmitRequest, TransmitSource};
+use crate::Engine;
+
+const HEARD_HZ: f64 = 100_000_000.0;
+const SENT_HZ: f64 = 446_000_000.0;
+const WAIT: Duration = Duration::from_secs(15);
+
+fn engine() -> Arc<Engine> {
+    let mut registry = DeviceRegistry::new();
+    registry.register(10, Box::new(VirtualDriver::new()));
+    Engine::with_registry(registry, None)
+}
+
+fn radio(engine: &Engine, device: &str, center_hz: f64) -> u32 {
+    let ds = engine.create_device_set(device).expect("radio");
+    engine
+        .patch_device(
+            ds,
+            DeviceSettings {
+                center_hz: Some(center_hz),
+                tuning: Some(Tuning::Manual),
+                ..DeviceSettings::default()
+            },
+        )
+        .expect("tuned");
+    ds
+}
+
+fn listening(params: ChannelParams) -> ChannelSettings {
+    ChannelSettings {
+        frequency_hz: HEARD_HZ + NFM_CARRIER_OFFSET_HZ,
+        squelch: Squelch::Off,
+        params,
+        blanker: Default::default(),
+        if_filter: Default::default(),
+    }
+}
+
+fn nfm() -> ChannelParams {
+    ChannelParams::new("nfm", &NfmParams::default()).expect("nfm settings")
+}
+
+fn arm(engine: &Engine, ds: u32, source: TransmitSource) {
+    let request = TransmitRequest {
+        node: "tx".to_owned(),
+        source,
+        settings: TransmitSettings {
+            frequency_hz: Some(SENT_HZ),
+            ..TransmitSettings::default()
+        },
+    };
+    engine.arm_transmitter(ds, &request).expect("armed");
+}
+
+fn transmitter(engine: &Engine, ds: u32) -> TransmitStatus {
+    engine
+        .snapshot()
+        .device_sets
+        .into_iter()
+        .find(|set| set.id == ds)
+        .and_then(|set| set.transmit)
+        .expect("an armed transmitter")
+}
+
+/// Waits for the transmitter to put another stretch on the air, failing on any fault on the way.
+async fn keeps_sending(engine: &Engine, ds: u32, what: &str) -> TransmitStatus {
+    let before = transmitter(engine, ds).samples;
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let now = transmitter(engine, ds);
+        assert_eq!(now.error, None, "{what}: {now:?}");
+        if now.samples > before + 500_000 {
+            return now;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what}: it stopped sending at {now:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn feed_rate(engine: &Engine, ds: u32) -> f64 {
+    engine.lock().device_sets[&ds]
+        .transmit
+        .as_ref()
+        .and_then(|transmit| transmit.feed.as_ref())
+        .map(|fed| fed.band.sample_rate)
+        .expect("a fed transmitter")
+}
+
+#[tokio::test]
+async fn a_lane_fed_transmitter_keeps_sending_across_a_runtime_restart() {
+    let engine = engine();
+    let source = radio(&engine, "virtual:transceiver", HEARD_HZ);
+    let ds = radio(&engine, "virtual:halfduplex", SENT_HZ);
+    arm(
+        &engine,
+        ds,
+        TransmitSource::Lane {
+            device_set: source,
+            stream: 0,
+        },
+    );
+    keeps_sending(&engine, ds, "before the restart").await;
+    engine.restart_lanes(source).expect("restarted");
+    keeps_sending(&engine, ds, "after the restart").await;
+    engine.restart_lanes(source).expect("restarted again");
+    keeps_sending(&engine, ds, "after a second restart").await;
+    engine.remove_device_set(source).expect("source closed");
+    engine.remove_device_set(ds).expect("closed");
+}
+
+#[tokio::test]
+async fn a_channel_fed_transmitter_keeps_sending_across_a_runtime_restart() {
+    let engine = engine();
+    let source = radio(&engine, "virtual:band", HEARD_HZ);
+    let ds = radio(&engine, "virtual:transceiver", SENT_HZ - 200_000.0);
+    let channel = engine
+        .add_channel(source, 0, listening(nfm()))
+        .expect("the channel that is sent");
+    arm(
+        &engine,
+        ds,
+        TransmitSource::Channel {
+            device_set: source,
+            channel,
+        },
+    );
+    keeps_sending(&engine, ds, "before the restart").await;
+    engine.restart_lanes(source).expect("restarted");
+    keeps_sending(&engine, ds, "after the restart").await;
+    engine.remove_device_set(source).expect("source closed");
+    engine.remove_device_set(ds).expect("closed");
+}
+
+#[tokio::test]
+async fn a_decoder_change_hands_a_channel_fed_transmitter_a_feed_at_the_new_rate() {
+    let engine = engine();
+    let source = radio(&engine, "virtual:band", HEARD_HZ);
+    let ds = radio(&engine, "virtual:transceiver", SENT_HZ - 200_000.0);
+    let channel = engine
+        .add_channel(source, 0, listening(nfm()))
+        .expect("the channel that is sent");
+    let wfm = ChannelParams::new("wfm", &WfmParams::default()).expect("wfm settings");
+    let (before, after) = (
+        sdrmm_decoder::input_rate(&nfm()),
+        sdrmm_decoder::input_rate(&wfm),
+    );
+    assert_ne!(before, after, "the change has to move the channel's rate");
+    arm(
+        &engine,
+        ds,
+        TransmitSource::Channel {
+            device_set: source,
+            channel,
+        },
+    );
+    keeps_sending(&engine, ds, "before the decoder change").await;
+    assert_eq!(feed_rate(&engine, ds), before);
+
+    engine
+        .patch_channel(source, channel, listening(wfm))
+        .expect("decoder changed");
+    let changed = keeps_sending(&engine, ds, "after the decoder change").await;
+    assert_eq!(feed_rate(&engine, ds), after);
+    let settled = keeps_sending(&engine, ds, "long after the decoder change").await;
+    assert!(
+        settled.underruns <= changed.underruns + 1,
+        "the channel's samples still miss the feed: {} then {} underruns",
+        changed.underruns,
+        settled.underruns
+    );
+    engine.remove_device_set(source).expect("source closed");
+    engine.remove_device_set(ds).expect("closed");
+}
+
+#[tokio::test]
+async fn transmitters_fed_by_a_scanned_radio_keep_sending_while_it_scans() {
+    let engine = engine();
+    let source = radio(&engine, "virtual:band", HEARD_HZ);
+    assert!(engine.sweeps_in_firmware(source));
+    let from_lane = radio(&engine, "virtual:halfduplex", SENT_HZ);
+    let from_channel = radio(&engine, "virtual:transceiver", SENT_HZ - 200_000.0);
+    let channel = engine
+        .add_channel(source, 0, listening(nfm()))
+        .expect("the scanning channel");
+    arm(
+        &engine,
+        from_lane,
+        TransmitSource::Lane {
+            device_set: source,
+            stream: 0,
+        },
+    );
+    arm(
+        &engine,
+        from_channel,
+        TransmitSource::Channel {
+            device_set: source,
+            channel,
+        },
+    );
+    let scan = ScanSettings {
+        ranges: vec![ScanRange {
+            start_hz: SWEEP_MARKER_HZ - 200_000.0,
+            stop_hz: SWEEP_MARKER_HZ + 200_000.0,
+            step_hz: 50_000.0,
+        }],
+        frequencies: vec![SWEEP_MARKER_HZ + 5_000_000.0],
+        resume_ms: 60_000,
+        measure_bw_hz: Some(25_000.0),
+        ..ScanSettings::for_channel(channel)
+    };
+    engine.start_scan(source, scan).expect("scanning");
+    for round in 0..3 {
+        keeps_sending(&engine, from_lane, &format!("lane, round {round}")).await;
+        keeps_sending(&engine, from_channel, &format!("channel, round {round}")).await;
+    }
+    let scanner = engine
+        .snapshot()
+        .device_sets
+        .into_iter()
+        .find(|set| set.id == source)
+        .and_then(|set| set.scanners.first().cloned())
+        .expect("scan listed");
+    assert_eq!(scanner.error, None);
+    assert!(
+        !scanner.hardware_sweep,
+        "a firmware sweep carries no IQ to send, so the scan retunes instead"
+    );
+    engine.stop_scan(source, channel).expect("stopped");
+    for ds in [source, from_lane, from_channel] {
+        engine.remove_device_set(ds).expect("closed");
+    }
+}
+
+#[test]
+fn a_transmitter_will_not_take_its_feed_from_a_radio_sweeping_in_firmware() {
+    let engine = engine();
+    let source = radio(&engine, "virtual:band", HEARD_HZ);
+    let ds = radio(&engine, "virtual:halfduplex", SENT_HZ);
+    let plan = sdrmm_device::SweepPlan::new(
+        vec![sdrmm_device::SweepBand {
+            start_hz: SWEEP_MARKER_HZ - 1_000_000.0,
+            stop_hz: SWEEP_MARKER_HZ + 1_000_000.0,
+        }],
+        2_048_000.0,
+    );
+    crate::scanner::sweep::enter(&engine, source, &plan).expect("sweeping");
+    let request = TransmitRequest {
+        node: "tx".to_owned(),
+        source: TransmitSource::Lane {
+            device_set: source,
+            stream: 0,
+        },
+        settings: TransmitSettings::default(),
+    };
+    match engine.arm_transmitter(ds, &request) {
+        Err(crate::EngineError::Transmit(reason)) => {
+            assert_eq!(reason, crate::reattach::SWEEPING);
+        }
+        other => panic!("armed from a sweep: {other:?}"),
+    }
+    crate::scanner::sweep::leave(&engine, source).expect("receiving again");
+    engine
+        .arm_transmitter(ds, &request)
+        .expect("armed once it receives");
+}

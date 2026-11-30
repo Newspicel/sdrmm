@@ -24,7 +24,10 @@ pub(super) fn run(
     with_audio: bool,
 ) {
     let mut outlet = match Outlet::open(settings, stream.viewers().clone()) {
-        Ok(outlet) => outlet,
+        Ok(outlet) => {
+            stream.recovered();
+            outlet
+        }
         Err(error) => {
             stream.fail(error);
             return;

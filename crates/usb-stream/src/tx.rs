@@ -99,6 +99,7 @@ pub struct TxQueue<B: BulkOut> {
     stats: TxStats,
     config: TxConfig,
     spare: Vec<Vec<u8>>,
+    tail: Vec<u8>,
     stopping: bool,
 }
 
@@ -113,6 +114,11 @@ impl<B: BulkOut> TxQueue<B> {
         if config.max_packet == 0 {
             return Err(StreamError::Config("max_packet must be at least 1"));
         }
+        if config.transfer_size < config.max_packet {
+            return Err(StreamError::Config(
+                "transfer_size must hold at least one packet",
+            ));
+        }
         bulk_out.clear_halt()?;
         Ok(Self {
             bulk_out,
@@ -120,6 +126,7 @@ impl<B: BulkOut> TxQueue<B> {
             stats: TxStats::default(),
             config,
             spare: Vec::new(),
+            tail: Vec::with_capacity(config.max_packet),
             stopping: false,
         })
     }
@@ -140,21 +147,48 @@ impl<B: BulkOut> TxQueue<B> {
         &self.bulk_out
     }
 
+    /// Submits whole packets only. A remainder short of a packet waits in the tail for the next
+    /// write or [`Self::flush`], so a stream cut into odd blocks puts no zeros mid-burst.
     pub fn write(&mut self, bytes: &[u8], deadline: Option<Instant>) -> Result<usize> {
         let mut accepted = 0;
-        for chunk in bytes.chunks(self.config.transfer_size) {
+        while let Some(take) = self.next_transfer(bytes.len() - accepted) {
             if !self.make_room(deadline)? {
                 return Ok(accepted);
             }
             let mut buffer = self.take_buffer();
-            buffer.extend_from_slice(chunk);
-            buffer.resize(chunk.len().next_multiple_of(self.config.max_packet), 0);
+            buffer.extend_from_slice(&self.tail);
+            buffer.extend_from_slice(&bytes[accepted..accepted + take]);
+            self.tail.clear();
             self.bulk_out.submit(buffer);
-            self.stats.bytes_accepted += chunk.len() as u64;
+            self.stats.bytes_accepted += take as u64;
             self.stats.buffers_submitted += 1;
-            accepted += chunk.len();
+            accepted += take;
         }
-        Ok(accepted)
+        let rest = &bytes[accepted..];
+        self.tail.extend_from_slice(rest);
+        self.stats.bytes_accepted += rest.len() as u64;
+        Ok(accepted + rest.len())
+    }
+
+    /// Pads the carried tail to one whole packet and submits it, as a burst ends.
+    pub fn flush(&mut self) {
+        if self.tail.is_empty() {
+            return;
+        }
+        let mut buffer = self.take_buffer();
+        buffer.extend_from_slice(&self.tail);
+        buffer.resize(self.config.max_packet, 0);
+        self.tail.clear();
+        self.bulk_out.submit(buffer);
+        self.stats.buffers_submitted += 1;
+    }
+
+    /// How many of `remaining` bytes the next whole-packet transfer takes after the tail.
+    fn next_transfer(&self, remaining: usize) -> Option<usize> {
+        let carried = self.tail.len();
+        let whole = (carried + remaining).min(self.config.transfer_size);
+        let whole = whole - whole % self.config.max_packet;
+        whole.checked_sub(carried).filter(|&take| take > 0)
     }
 
     pub fn submit_zeros(&mut self, len: usize) {
@@ -174,11 +208,14 @@ impl<B: BulkOut> TxQueue<B> {
         Ok(true)
     }
 
-    /// Bounded by the queue depth, because a timeout out of `complete_one` leaves the transfer
-    /// pending: an endpoint that stalls or leaves the bus mid-drain would otherwise spin here
-    /// forever, and this runs on the caller's thread inside `TxStream::stop`.
+    /// Flushes the tail, then waits once per transfer pending, because a timeout out of
+    /// `complete_one` leaves the transfer pending: an endpoint that stalls or leaves the bus
+    /// mid-drain would otherwise spin here forever, and this runs on the caller's thread inside
+    /// `TxStream::stop`. A flush and an end marker may sit past the queue depth.
     pub fn drain(&mut self) -> Result<()> {
-        for _ in 0..self.config.queue_depth {
+        self.flush();
+        let outstanding = self.bulk_out.pending();
+        for _ in 0..outstanding {
             if self.bulk_out.pending() == 0 {
                 return Ok(());
             }
@@ -195,8 +232,10 @@ impl<B: BulkOut> TxQueue<B> {
 
     pub fn abort(&mut self) {
         self.stopping = true;
+        self.tail.clear();
+        let outstanding = self.bulk_out.pending();
         self.bulk_out.cancel_all();
-        for _ in 0..self.config.queue_depth {
+        for _ in 0..outstanding {
             if self.bulk_out.pending() == 0 {
                 break;
             }
@@ -302,6 +341,13 @@ mod tests {
                 },
                 "max_packet",
             ),
+            (
+                TxConfig {
+                    transfer_size: MAX_PACKET - 1,
+                    ..config()
+                },
+                "transfer_size below one packet",
+            ),
         ] {
             let error = TxQueue::start(ScriptedBulkOut::default(), config).expect_err(what);
             assert!(matches!(error, StreamError::Config(_)), "{what}: {error}");
@@ -312,6 +358,11 @@ mod tests {
     fn a_short_burst_is_padded_up_to_one_whole_packet() {
         let mut queue = queue();
         assert_eq!(queue.write(&[1, 2, 3, 4], None).unwrap(), 4);
+        assert!(
+            queue.bulk_out.submitted().is_empty(),
+            "a part packet waits for the burst end"
+        );
+        queue.flush();
         assert_eq!(queue.bulk_out.submitted(), vec![MAX_PACKET]);
         assert_eq!(queue.stats().bytes_accepted, 4);
         assert_eq!(queue.stats().zero_buffers, 0);
@@ -323,6 +374,43 @@ mod tests {
         let bytes = vec![7u8; TRANSFER_SIZE + MAX_PACKET];
         assert_eq!(queue.write(&bytes, None).unwrap(), bytes.len());
         assert_eq!(queue.bulk_out.submitted(), vec![TRANSFER_SIZE, MAX_PACKET]);
+    }
+
+    #[test]
+    fn back_to_back_unaligned_writes_submit_no_zeros() {
+        let mut queue = queue();
+        let block = vec![7u8; 1_000];
+        assert_eq!(queue.write(&block, None).unwrap(), block.len());
+        assert_eq!(queue.write(&block, None).unwrap(), block.len());
+        assert_eq!(
+            queue.bulk_out.submitted(),
+            vec![MAX_PACKET, 2 * MAX_PACKET],
+            "only whole packets of samples go out mid-burst"
+        );
+        assert_eq!(queue.tail.len(), 2 * block.len() - 3 * MAX_PACKET);
+        assert_eq!(queue.stats().bytes_accepted, 2 * block.len() as u64);
+
+        queue.flush();
+        assert_eq!(
+            queue.bulk_out.submitted(),
+            vec![MAX_PACKET, 2 * MAX_PACKET, MAX_PACKET]
+        );
+        assert!(queue.tail.is_empty());
+    }
+
+    #[test]
+    fn draining_collects_more_transfers_than_the_queue_depth() {
+        let mut queue = queue();
+        let bytes = vec![0u8; TRANSFER_SIZE];
+        for _ in 0..DEPTH {
+            queue.write(&bytes, None).unwrap();
+        }
+        queue.write(&[1, 2], None).unwrap();
+        queue.submit_zeros(64);
+        queue.drain().unwrap();
+        assert_eq!(queue.pending(), 0);
+        assert_eq!(queue.bulk_out.state().cancel_calls, 0);
+        assert_eq!(queue.stats().buffers_completed, DEPTH as u64 + 2);
     }
 
     #[test]
@@ -405,20 +493,36 @@ mod tests {
     #[test]
     fn aborting_cancels_and_collects_every_transfer() {
         let mut queue = queue();
-        queue.write(&[1, 2], None).unwrap();
+        queue.write(&[1; MAX_PACKET], None).unwrap();
         queue.abort();
         assert_eq!(queue.bulk_out.state().cancel_calls, 1);
         assert_eq!(queue.pending(), 0);
     }
 
     #[test]
+    fn aborting_collects_more_transfers_than_the_queue_depth() {
+        let mut queue = queue();
+        let bytes = vec![0u8; TRANSFER_SIZE];
+        for _ in 0..DEPTH {
+            queue.write(&bytes, None).unwrap();
+        }
+        queue.write(&[1, 2], None).unwrap();
+        queue.flush();
+        queue.submit_zeros(64);
+        assert_eq!(queue.pending(), DEPTH + 2);
+        queue.abort();
+        assert_eq!(queue.pending(), 0);
+        assert!(queue.tail.is_empty());
+    }
+
+    #[test]
     fn completed_buffers_are_reused_instead_of_reallocated() {
         let mut queue = queue();
-        queue.write(&[1, 2], None).unwrap();
+        queue.write(&[1; MAX_PACKET], None).unwrap();
         queue.drain().unwrap();
         assert!(!queue.spare.is_empty(), "buffers must come back for reuse");
         let before = queue.spare.len();
-        queue.write(&[3, 4], None).unwrap();
+        queue.write(&[3; MAX_PACKET], None).unwrap();
         assert_eq!(queue.spare.len(), before - 1);
     }
 }

@@ -1,7 +1,8 @@
 import { Trash2 } from "lucide-react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ConfirmButton, confirmClass, confirmLabel } from "./ConfirmButton";
+import { confirmLabel } from "../lib/confirm";
+import { ConfirmButton, confirmClass } from "./ConfirmButton";
 import {
   BTN_DANGER_SM,
   FACE_BTN_DANGER,

@@ -1,50 +1,55 @@
 //! Frames DRM audio the way the media worker's FDK decoder reads it.
 
 use sdrmm_codec::aac::{AudioConfig, Coding, aac_specific_config, raw_frame, usac_config};
-use sdrmm_media::{Codec, Media};
+use sdrmm_media::{Codec, CodecCache, Media};
 
 /// The name xHE-AAC errors carry, so the status tells them from AAC ones.
 const XHE: &str = "xHE-AAC";
 
-/// The codec the current audio config decodes under, kept while the config holds.
-#[derive(Default)]
+/// Plays DRM audio frames under the codec of their config, kept while the config holds.
 pub struct Playout {
-    codec: Option<(AudioConfig, Result<Codec, String>)>,
+    codecs: CodecCache<AudioConfig>,
 }
 
-impl Playout {
-    fn codec(&mut self, config: &AudioConfig) -> Result<Codec, String> {
-        let (_, codec) = match &mut self.codec {
-            Some(entry) if entry.0 == *config => entry,
-            slot => slot.insert((*config, codec(config))),
-        };
-        codec.clone()
-    }
-
-    /// Hands one audio frame to `media`, or counts it lost there.
-    pub fn frame(&mut self, frame: &[u8], config: &AudioConfig, media: &mut Media) {
-        let codec = match self.codec(config) {
-            Ok(codec) => codec,
-            Err(reason) => return media.audio_gap(0, 1, &reason),
-        };
-        match config.coding {
-            Coding::Aac => match raw_frame(frame, config) {
-                Ok(raw) => media.push(&codec, &raw, None),
-                Err(reason) => media.audio_gap(0, 1, &reason),
-            },
-            Coding::Xhe => media.push(&codec, frame, None),
+impl Default for Playout {
+    fn default() -> Self {
+        Self {
+            codecs: CodecCache::new(codec),
         }
     }
 }
 
-fn codec(config: &AudioConfig) -> Result<Codec, String> {
+impl Playout {
+    /// Hands one audio frame to `media`, or counts it lost there.
+    pub fn frame(&mut self, frame: &[u8], config: &AudioConfig, media: &mut Media) {
+        let codec = match self.codecs.codec(*config) {
+            Ok(codec) => codec,
+            Err(reason) => return media.lose_unplaced(1, reason),
+        };
+        match config.coding {
+            Coding::Aac => match raw_frame(frame, config) {
+                Ok(raw) => media.push(codec, &raw, None),
+                Err(reason) => media.lose(codec, 1, &reason),
+            },
+            Coding::Xhe => media.push(codec, frame, None),
+        }
+    }
+
+    /// Counts `frames` audio frames under `config` lost for `reason`.
+    pub fn lose(&mut self, config: &AudioConfig, frames: usize, reason: &str, media: &mut Media) {
+        let frames = u32::try_from(frames).unwrap_or(u32::MAX);
+        self.codecs.lose(media, *config, frames, reason);
+    }
+}
+
+fn codec(config: AudioConfig) -> Result<Codec, String> {
     match config.coding {
-        Coding::Aac => aac_specific_config(config)
-            .map(|asc| Codec::fdk(&asc, None))
-            .map_err(str::to_owned),
-        Coding::Xhe => usac_config(config)
-            .map(|asc| Codec::fdk(&asc, Some(XHE)))
-            .map_err(|reason| format!("{XHE}: {reason}")),
+        Coding::Aac => aac_specific_config(&config)
+            .map_err(str::to_owned)
+            .and_then(|asc| Codec::fdk(&asc, None)),
+        Coding::Xhe => usac_config(&config)
+            .map_err(|reason| format!("{XHE}: {reason}"))
+            .and_then(|asc| Codec::fdk(&asc, Some(XHE))),
     }
 }
 
@@ -70,7 +75,7 @@ mod tests {
         }
     }
 
-    fn settle(media: &mut Media, done: impl Fn(&Media) -> bool) {
+    fn settle(media: &mut Media, done: impl Fn(&Media) -> bool) -> ChannelOutputs {
         let mut out = ChannelOutputs::default();
         for _ in 0..2000 {
             media.drain(&mut out);
@@ -79,15 +84,16 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        out
     }
+
+    const LC_48K: &[u8] = include_bytes!("../../../../fixtures/drm/drm_lc_mono_48k.drm");
 
     #[test]
     fn a_frame_failing_its_crc_is_counted_lost_and_the_rest_play() {
         let mut media = Media::new().expect("worker");
         let mut playout = Playout::default();
-        let frames = length_prefixed(include_bytes!(
-            "../../../../fixtures/drm/drm_lc_mono_48k.drm"
-        ));
+        let frames = length_prefixed(LC_48K);
         let config = config(Coding::Aac, 48_000, 0);
         let mut damaged = frames[5].to_vec();
         damaged[2] ^= 0x01;
@@ -104,6 +110,37 @@ mod tests {
             media.audio_error.as_deref(),
             Some("DRM AAC frame CRC failure")
         );
+    }
+
+    #[test]
+    fn a_drm_aac_frame_that_cannot_play_keeps_its_place_in_the_timeline() {
+        let frames = length_prefixed(LC_48K);
+        let config = config(Coding::Aac, 48_000, 0);
+        let played = |broken: bool| {
+            let mut media = Media::new().expect("worker");
+            let mut playout = Playout::default();
+            for (index, frame) in frames[..12].iter().enumerate() {
+                if broken && index == 6 {
+                    let mut damaged = frame.to_vec();
+                    damaged[2] ^= 0x01;
+                    playout.frame(&damaged, &config, &mut media);
+                }
+                playout.frame(frame, &config, &mut media);
+            }
+            let out = settle(&mut media, |media| media.audio_frames >= 12);
+            assert_eq!(media.audio_frames, 12, "{:?}", media.audio_error);
+            assert_eq!(media.audio_errors, u32::from(broken));
+            out.audio_pcm.len()
+        };
+        assert_eq!(played(true), played(false) + 960 * 2);
+    }
+
+    #[test]
+    fn frames_lost_under_a_refused_config_are_counted_without_a_time() {
+        let mut media = Media::new().expect("worker");
+        Playout::default().lose(&config(Coding::Aac, 44_100, 0), 3, "lost", &mut media);
+        assert_eq!(media.audio_errors, 3);
+        assert!(media.input_idle());
     }
 
     #[test]

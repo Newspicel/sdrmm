@@ -23,6 +23,20 @@ fn sky(satellites: &[(u8, f64, f64)], noise: f32, ms: usize) -> Vec<Complex<f32>
 }
 
 #[test]
+fn a_subframe_reports_the_week_its_fix_reports() {
+    let mut data = [0; 10];
+    data[2] = 300 << 14;
+    let one = Subframe {
+        id: 1,
+        next_tow_s: 6,
+        data,
+        raw: [0; 10],
+    };
+    assert_eq!(one.week().map(gps_week), Some(2_348));
+    assert_eq!(Subframe { id: 2, ..one }.week(), None);
+}
+
+#[test]
 fn a_clean_satellite_is_acquired_with_its_doppler_and_code_phase() {
     let iq = synth::acquisition(7, 1_000.0, 317, 400);
     let mut channel = GnssChannel::build(GnssParams::default());

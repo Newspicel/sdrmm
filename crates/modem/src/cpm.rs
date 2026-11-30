@@ -22,5 +22,5 @@ pub use mapping::Mapping;
 pub use mlse::{MlseDetector, SymbolResponse};
 pub use modulator::CpmMod;
 pub use msk::MskDetector;
-pub use params::CpmParams;
+pub use params::{CpmParams, CpmParamsError};
 pub use stream::CoherentCpmStream;

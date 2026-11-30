@@ -1,6 +1,7 @@
 mod track;
 
 use crate::dect::DectBand;
+use sdrmm_decoder::Tally;
 
 use crate::dect::DectFrame;
 
@@ -29,7 +30,7 @@ const EXPECTED_SYNC: f32 = 0.65;
 pub(crate) struct Tracker {
     tracks: Vec<Track>,
     band: DectBand,
-    rejected: u32,
+    pub(crate) lost: Tally,
 }
 
 impl Tracker {
@@ -39,12 +40,8 @@ impl Tracker {
         Self {
             tracks,
             band,
-            rejected: 0,
+            lost: Tally::default(),
         }
-    }
-
-    pub fn rejected(&self) -> u32 {
-        self.rejected
     }
 
     pub fn set_band(&mut self, band: DectBand) {
@@ -87,7 +84,7 @@ impl Tracker {
                 .any(|track| track.expects(burst.sample, side, burst.carrier))
         };
         let counted = burst.score >= CLEAR_SYNC || (burst.score >= EXPECTED_SYNC && expected());
-        self.rejected = self.rejected.saturating_add(u32::from(counted));
+        self.lost.reject(u32::from(counted));
     }
 
     fn partner(&self, burst: &Burst) -> Option<usize> {

@@ -163,18 +163,13 @@ impl NativeChannel for DstarChannel {
 }
 
 impl Channel for DstarChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         params(&settings)?;
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.demod.reset();
-        self.coherent.reset();
-        self.decoder.reset();
-        self.coherent_decoder.reset();
-        self.source = Source::Discriminator;
-        self.unlocked = 0;
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -195,13 +190,6 @@ impl Channel for DstarChannel {
         match self.source {
             Source::Discriminator => self.decoder.vocoder.drain(&mut Speaker(out)),
             Source::Coherent => self.coherent_decoder.vocoder.drain(&mut Speaker(out)),
-        }
-    }
-
-    fn rejected(&self) -> u32 {
-        match self.source {
-            Source::Discriminator => self.decoder.rejected(),
-            Source::Coherent => self.coherent_decoder.rejected(),
         }
     }
 }
@@ -303,7 +291,6 @@ struct Decoder {
     reported: Option<String>,
     announced: Option<String>,
     vocoder: DstarVocoder,
-    rejected: u32,
 }
 
 impl Decoder {
@@ -330,12 +317,7 @@ impl Decoder {
             reported: None,
             announced: None,
             vocoder,
-            rejected: 0,
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.rejected
     }
 
     fn adopt(&mut self, other: &Self) {
@@ -359,14 +341,9 @@ impl Decoder {
         true
     }
 
-    fn reset(&mut self) {
-        self.register = 0;
-        self.recent = [0; RECENT_BITS];
-        self.synced = false;
-        self.expecting = 0;
-        self.bit = 0;
-        self.frame = 0;
-        self.packet.clear();
+    /// The superframe sync did not come back, so the transmission is over and nothing it
+    /// said may carry into the next one.
+    fn end_call(&mut self) {
         self.header.clear();
         self.heard.clear();
         self.text = [b' '; MESSAGE_LEN];
@@ -392,7 +369,11 @@ impl Decoder {
                 self.packet.clear();
                 if expected {
                     self.sync_frame_voice(out);
+                } else {
+                    self.header.clear();
                 }
+            } else if expected && self.expecting == 0 {
+                self.end_call();
             }
             return;
         }
@@ -447,17 +428,7 @@ impl Decoder {
         let kind = packet[0] >> 4;
         let length = usize::from(packet[0] & 0x0F).min(packet.len() - 1);
         match kind {
-            TYPE_HEADER => {
-                if self.header.len() + length > HEADER_BYTES {
-                    self.header.clear();
-                }
-                self.header.extend_from_slice(&packet[1..=length]);
-                if self.header.len() == HEADER_BYTES
-                    && let Some(frame) = self.header_frame()
-                {
-                    out.events.push(DecoderEvent::of(&frame));
-                }
-            }
+            TYPE_HEADER => self.header_packet(&packet[1..=length], out),
             TYPE_TEXT => {
                 let block = usize::from(packet[0] & 0x03);
                 let slot = block * SEGMENT_BYTES;
@@ -469,6 +440,27 @@ impl Decoder {
             }
             _ => {}
         }
+    }
+
+    /// A header packet shorter than a full segment is the header's last, so a header that
+    /// lost a packet ends there instead of shifting every one after it.
+    fn header_packet(&mut self, segment: &[u8], out: &mut ChannelOutputs) {
+        if self.header.len() + segment.len() > HEADER_BYTES {
+            self.drop_header(out);
+        }
+        self.header.extend_from_slice(segment);
+        if self.header.len() == HEADER_BYTES {
+            if let Some(frame) = self.header_frame(out) {
+                out.events.push(DecoderEvent::of(&frame));
+            }
+        } else if segment.len() < SEGMENT_BYTES {
+            self.drop_header(out);
+        }
+    }
+
+    fn drop_header(&mut self, out: &mut ChannelOutputs) {
+        self.header.clear();
+        out.reject(1);
     }
 
     fn call(&self, offset: usize, len: usize) -> Option<String> {
@@ -500,11 +492,11 @@ impl Decoder {
         Some(frame)
     }
 
-    fn header_frame(&mut self) -> Option<DvFrame> {
+    fn header_frame(&mut self, out: &mut ChannelOutputs) -> Option<DvFrame> {
         let header = std::mem::take(&mut self.header);
         let (body, crc) = header.split_at(HEADER_BYTES - 2);
         if crc16_x25(body) != u16::from_le_bytes([crc[0], crc[1]]) {
-            self.rejected = self.rejected.saturating_add(1);
+            out.reject(1);
             return None;
         }
         self.heard = header;
@@ -570,7 +562,7 @@ mod tests {
     use super::*;
     use crate::synth::dstar as tx;
     use sdrmm_decoder_test_support::frames::{decode, decode_with_audio};
-    use sdrmm_decoder_test_support::settings;
+    use sdrmm_decoder_test_support::{Tallied, settings};
     use sdrmm_wire::ChannelParams;
 
     fn channel() -> DstarChannel {
@@ -675,7 +667,7 @@ mod tests {
     #[test]
     fn a_header_that_fails_its_checksum_is_reported_as_rejected() {
         let iq = tx::transmission_with_broken_header(&tx::Call::default(), INPUT_RATE_HZ);
-        let mut chan = channel();
+        let mut chan = Tallied::new(channel());
 
         let frames = decode(&mut chan, &iq);
 
@@ -684,7 +676,7 @@ mod tests {
             "a broken header was reported: {frames:?}"
         );
         assert!(
-            chan.rejected() > 0,
+            chan.losses().rejected() > 0,
             "a broken header was dropped in silence"
         );
     }
@@ -719,9 +711,7 @@ mod tests {
         assert_eq!(descrambled, SCRAMBLER);
     }
 
-    #[test]
-    fn slow_data_built_to_the_jarl_mini_header_rules_reports_the_call_and_its_message() {
-        const SPEC_MESSAGE: &str = "hello from SDRmm";
+    fn jarl_header() -> Vec<u8> {
         let mut header = vec![0u8, 0, 0];
         for field in ["DB0ABC B", "DB0ABC B", "CQCQCQ  ", "DL1ABC  "] {
             header.extend_from_slice(field.as_bytes());
@@ -729,13 +719,27 @@ mod tests {
         header.extend_from_slice(b"SDR ");
         header.extend_from_slice(&crc16_x25(&header).to_le_bytes());
         assert_eq!(header.len(), HEADER_BYTES);
+        header
+    }
 
+    fn header_packets(header: &[u8]) -> Vec<[u8; PACKET_BYTES]> {
+        header
+            .chunks(SEGMENT_BYTES)
+            .map(|segment| {
+                let mut packet = [0x66u8; PACKET_BYTES];
+                packet[0] = TYPE_HEADER << 4 | segment.len() as u8;
+                packet[1..=segment.len()].copy_from_slice(segment);
+                packet
+            })
+            .collect()
+    }
+
+    #[test]
+    fn slow_data_built_to_the_jarl_mini_header_rules_reports_the_call_and_its_message() {
+        const SPEC_MESSAGE: &str = "hello from SDRmm";
         let mut decoder = Decoder::new();
         let mut out = ChannelOutputs::default();
-        for segment in header.chunks(SEGMENT_BYTES) {
-            let mut packet = [0x66u8; PACKET_BYTES];
-            packet[0] = TYPE_HEADER << 4 | segment.len() as u8;
-            packet[1..=segment.len()].copy_from_slice(segment);
+        for packet in header_packets(&jarl_header()) {
             decoder.packet_complete(&packet, &mut out);
         }
         let padded = format!("{SPEC_MESSAGE:<MESSAGE_LEN$}");
@@ -774,6 +778,74 @@ mod tests {
             decoder.packet_complete(&packet, &mut out);
         }
         assert_eq!(out.events.len(), before, "the message repeated");
+    }
+
+    #[test]
+    fn a_header_that_lost_a_packet_lets_the_next_one_decode() {
+        let packets = header_packets(&jarl_header());
+        let mut decoder = Decoder::new();
+        let mut out = ChannelOutputs::default();
+        for (index, packet) in packets.iter().enumerate() {
+            if index != 2 {
+                decoder.packet_complete(packet, &mut out);
+            }
+        }
+        assert!(out.events.is_empty());
+        assert_eq!(
+            out.losses().rejected(),
+            1,
+            "the short header was dropped in silence"
+        );
+
+        for packet in &packets {
+            decoder.packet_complete(packet, &mut out);
+        }
+        let calls: Vec<Option<String>> = out
+            .events
+            .iter()
+            .filter_map(DecoderEvent::read::<DvFrame>)
+            .map(|frame| frame.source_call)
+            .collect();
+        assert_eq!(calls, vec![Some("DL1ABC".to_owned())]);
+    }
+
+    fn calls_apart(calls: &[Vec<Complex<f32>>]) -> Vec<Complex<f32>> {
+        let gap = vec![Complex::default(); 14_400];
+        let mut iq = gap.clone();
+        for call in calls {
+            iq.extend_from_slice(call);
+            iq.extend_from_slice(&gap);
+        }
+        iq
+    }
+
+    #[test]
+    fn a_second_call_from_the_same_station_is_heard() {
+        let call = tx::transmission(&tx::Call::default(), INPUT_RATE_HZ);
+        let iq = calls_apart(&[call.clone(), call]);
+        assert_eq!(headers(&iq, 4_096), vec!["DL1ABC", "DL1ABC"]);
+    }
+
+    #[test]
+    fn a_call_without_a_header_takes_no_text_from_the_last() {
+        let first = tx::Call {
+            text: "first call".to_owned(),
+            ..tx::Call::default()
+        };
+        let second = tx::Call {
+            mycall: "DL2XYZ".to_owned(),
+            text: "second call".to_owned(),
+            ..tx::Call::default()
+        };
+        let iq = calls_apart(&[
+            tx::transmission(&first, INPUT_RATE_HZ),
+            tx::transmission_with_broken_header(&second, INPUT_RATE_HZ),
+        ]);
+        let texts: Vec<String> = decode(&mut channel(), &iq)
+            .into_iter()
+            .filter_map(|frame| frame.text)
+            .collect();
+        assert_eq!(texts, vec!["first call"]);
     }
 
     #[test]

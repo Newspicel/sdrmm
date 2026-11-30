@@ -22,8 +22,14 @@ export function ModelDownload<M extends string>({
 }) {
   const queryClient = useQueryClient();
   const refresh = () => void queryClient.invalidateQueries({ queryKey });
-  const fetching = useMutation({ mutationFn: download, onSettled: refresh });
-  const removing = useMutation({ mutationFn: remove, onSettled: refresh });
+  const fetching = useMutation({
+    mutationFn: download,
+    onSettled: refresh,
+  });
+  const removing = useMutation({
+    mutationFn: remove,
+    onSettled: refresh,
+  });
   const size = formatBytes(status.bytes);
   switch (status.state) {
     case "ready":
@@ -33,6 +39,7 @@ export function ModelDownload<M extends string>({
           className={`${ICON_BTN_SM} hover:text-danger`}
           aria-label="Remove model"
           title={`Remove model, frees ${size}`}
+          disabled={removing.isPending}
           onClick={() => removing.mutate(status.model)}
         >
           <Icon glyph={Trash2} size={12} />
@@ -50,6 +57,7 @@ export function ModelDownload<M extends string>({
           type="button"
           className={`${CHIP_SETTING} text-danger`}
           title={status.error}
+          disabled={fetching.isPending}
           onClick={() => fetching.mutate(status.model)}
         >
           <Icon glyph={RotateCw} size={12} />

@@ -2,7 +2,6 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "../components/BaseControls";
 import { BTN_QUIET } from "../components/controls";
 import { dismissNotice, WORKSPACES_KEY } from "../lib/api";
-import { toastError } from "../lib/toasts";
 import type { WorkspaceNotice } from "../lib/types";
 
 const RETIRED_NAMES: Readonly<Record<string, string>> = {
@@ -127,7 +126,6 @@ export function WorkspaceNotices({
   const queryClient = useQueryClient();
   const dismiss = useMutation({
     mutationFn: (notice: number) => dismissNotice(workspace, notice),
-    onError: (error: Error) => toastError(error),
     onSettled: () => queryClient.invalidateQueries({ queryKey: [...WORKSPACES_KEY, workspace] }),
   });
   return (

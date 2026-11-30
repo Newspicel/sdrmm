@@ -1,4 +1,5 @@
-import { conditionHolds, type Form, type Settings } from "./settingsForm";
+import { deepEqual } from "./deepEqual";
+import { conditionHolds, type Form, type Settings, valueLabel } from "./settingsForm";
 import type { Condition, SettingField } from "./types";
 
 /**
@@ -49,23 +50,26 @@ export function needsOf(form: Form, settings: Settings, field: SettingField): Ne
   }
   const parent = form.find((candidate) => candidate.key === unmet.key);
   const name = parent?.label ?? unmet.key;
-  const values = unmet.any_of.map((value) => valueLabel(parent, value));
+  const values = unmet.any_of.map((value) => conditionLabel(parent, value));
   return {
     key: unmet.key,
     hint: values.length === 0 ? `Set ${name} first` : `Set ${name} to ${values.join(" or ")}`,
   };
 }
 
-function valueLabel(field: SettingField | undefined, value: Condition["any_of"][number]): string {
+function conditionLabel(
+  field: SettingField | undefined,
+  value: Condition["any_of"][number],
+): string {
   const control = field?.control;
   if (control?.type === "choice") {
-    const option = control.options.find((candidate) => candidate.value === value);
+    const option = control.options.find((candidate) => deepEqual(candidate.value, value));
     if (option !== undefined) {
       return option.label;
     }
   }
   if (typeof value === "boolean") {
-    return value ? "Yes" : "No";
+    return value ? "On" : "Off";
   }
-  return String(value);
+  return valueLabel(value);
 }

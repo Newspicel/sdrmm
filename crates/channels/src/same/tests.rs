@@ -16,7 +16,7 @@ fn channel() -> SameChannel {
 }
 
 fn messages(iq: &[Complex<f32>]) -> (Vec<SameMessage>, u32) {
-    let mut channel = channel();
+    let mut channel = sdrmm_decoder_test_support::Tallied::new(channel());
     let mut out = ChannelOutputs::default();
     for block in iq.chunks(4_096) {
         channel.process(block, &mut out);
@@ -26,7 +26,7 @@ fn messages(iq: &[Complex<f32>]) -> (Vec<SameMessage>, u32) {
         .iter()
         .filter_map(sdrmm_wire::DecoderEvent::read::<SameMessage>)
         .collect();
-    (decoded, channel.rejected())
+    (decoded, channel.losses().rejected())
 }
 
 #[test]

@@ -77,7 +77,7 @@ fn two_matching_copies_settle_the_header() {
     let settled = bursts.take();
     assert_eq!(settled.len(), 1);
     assert_eq!(settled[0].copies, 2);
-    assert_eq!(bursts.rejected(), 0);
+    assert_eq!(bursts.lost.rejected(), 0);
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn a_third_copy_of_a_settled_header_is_not_logged_again() {
     bursts.received(2_000, heard(HEADER));
     assert!(bursts.take().is_empty());
     bursts.expire(LATER);
-    assert_eq!(bursts.rejected(), 0);
+    assert_eq!(bursts.lost.rejected(), 0);
 }
 
 #[test]
@@ -107,7 +107,7 @@ fn three_copies_that_differ_in_one_byte_settle_by_their_sum() {
     assert_eq!(settled.len(), 1);
     assert_eq!(settled[0].raw, HEADER);
     assert_eq!(settled[0].copies, 3);
-    assert_eq!(bursts.rejected(), 0);
+    assert_eq!(bursts.lost.rejected(), 0);
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn three_copies_that_sum_to_no_header_are_rejected() {
         bursts.received(at, heard(&text));
     }
     assert!(bursts.take().is_empty());
-    assert_eq!(bursts.rejected(), 1);
+    assert_eq!(bursts.lost.rejected(), 1);
 }
 
 #[test]
@@ -127,9 +127,9 @@ fn a_lone_copy_is_rejected_once_its_window_closes() {
     let mut bursts = Bursts::default();
     bursts.received(0, heard(HEADER));
     bursts.expire(WINDOW_SAMPLES);
-    assert_eq!(bursts.rejected(), 0);
+    assert_eq!(bursts.lost.rejected(), 0);
     bursts.expire(LATER);
-    assert_eq!(bursts.rejected(), 1);
+    assert_eq!(bursts.lost.rejected(), 1);
     assert!(bursts.take().is_empty());
 }
 
@@ -139,7 +139,7 @@ fn copies_further_apart_than_the_window_never_settle() {
     bursts.received(0, heard(HEADER));
     bursts.received(LATER, heard(HEADER));
     assert!(bursts.take().is_empty());
-    assert_eq!(bursts.rejected(), 1);
+    assert_eq!(bursts.lost.rejected(), 1);
 }
 
 #[test]

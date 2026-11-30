@@ -148,11 +148,9 @@ fn correct_row(
         && count + 2 <= budget
         && ranked.len() >= count
     {
-        let mut attempt = row.to_vec();
         let mut positions = base.clone();
         positions.extend(ranked.iter().take(count).copied());
-        let fixed = rs.decode_with_erasures(&mut attempt, &positions)?;
-        row.copy_from_slice(&attempt);
+        let fixed = rs.decode_with_erasures(row, &positions)?;
         return Some(RowFix {
             corrected: (fixed as usize).saturating_sub(base.len()),
             soft_assisted: true,
@@ -174,9 +172,7 @@ fn correct_row(
             }
             erasures.extend(ranked.iter().take(extra).copied());
         }
-        let mut attempt = row.to_vec();
-        if let Some(fixed) = rs.decode_with_erasures(&mut attempt, &erasures) {
-            row.copy_from_slice(&attempt);
+        if let Some(fixed) = rs.decode_with_erasures(row, &erasures) {
             return Some(RowFix {
                 corrected: (fixed as usize).saturating_sub(base.len()),
                 soft_assisted: extra > 0,

@@ -42,6 +42,8 @@ pub struct RttyParams {
     pub baud: f64,
     #[serde(default = "default_rtty_shift_hz")]
     pub shift_hz: f64,
+    /// The stop length a transmitter keys. A receiver re-arms on the next start edge, so it
+    /// reads any length and offers no setting for it.
     #[serde(default)]
     pub stop_bits: RttyStopBits,
     #[serde(default)]

@@ -4073,28 +4073,6 @@
           }
         },
         {
-          "key": "stop_bits",
-          "label": "Stop",
-          "title": "RTTY stop bits",
-          "control": {
-            "type": "choice",
-            "options": [
-              {
-                "value": "one",
-                "label": "1"
-              },
-              {
-                "value": "one_and_half",
-                "label": "1.5"
-              },
-              {
-                "value": "two",
-                "label": "2"
-              }
-            ]
-          }
-        },
-        {
           "key": "invert",
           "label": "Invert",
           "title": "Flip the signal's polarity; try it when nothing decodes",
@@ -5006,6 +4984,32 @@
                 "pal",
                 "ntsc",
                 "secam"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "pal_split",
+          "label": "Split",
+          "title": "PAL luma/chroma separation",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "field",
+                "label": "2D"
+              },
+              {
+                "value": "frames",
+                "label": "3D"
+              }
+            ]
+          },
+          "when": [
+            {
+              "key": "color",
+              "any_of": [
+                "pal"
               ]
             }
           ]
@@ -6721,7 +6725,7 @@
         {
           "key": "slots",
           "label": "Slot",
-          "title": "Slot",
+          "title": "TDMA time slots to decode",
           "control": {
             "type": "choice",
             "options": [
@@ -7341,18 +7345,18 @@
       "settings": [
         {
           "key": "bandwidth",
-          "label": "Width",
-          "title": "Width",
+          "label": "BW",
+          "title": "Channel bandwidth",
           "control": {
             "type": "choice",
             "options": [
               {
                 "value": "narrow",
-                "label": "6.25"
+                "label": "6.25 kHz"
               },
               {
                 "value": "wide",
-                "label": "12.5"
+                "label": "12.5 kHz"
               }
             ]
           }
@@ -7759,7 +7763,7 @@
         {
           "key": "slots",
           "label": "Slot",
-          "title": "Slot",
+          "title": "TDMA time slots to decode",
           "control": {
             "type": "choice",
             "options": [
@@ -11217,11 +11221,15 @@
       "settings": [
         {
           "key": "bandwidth_hz",
-          "label": "Width",
+          "label": "BW",
           "title": "Search bandwidth",
           "control": {
-            "type": "choice",
-            "options": [
+            "type": "number",
+            "min": 1000.0,
+            "max": 192000.0,
+            "step": 500.0,
+            "unit": "Hz",
+            "presets": [
               {
                 "value": 12500.0,
                 "label": "12.5 kHz"
@@ -12041,33 +12049,6 @@
           ],
           "prior": 1.0,
           "why": "100 baud at a 170 Hz shift on a distress and calling frequency"
-        },
-        {
-          "name": "DSC (VHF channel 70)",
-          "modulations": [
-            "fm",
-            "fsk2"
-          ],
-          "bandwidth_hz": {
-            "low": 6000.0,
-            "high": 20000.0
-          },
-          "symbol_rate_hz": {
-            "low": 1128.0,
-            "high": 1272.0
-          },
-          "deviation_hz": {
-            "low": 1500.0,
-            "high": 5000.0
-          },
-          "frequencies": [
-            {
-              "low": 156512500.0,
-              "high": 156537500.0
-            }
-          ],
-          "prior": 1.0,
-          "why": "1200 baud audio tones inside an FM channel on marine channel 70"
         }
       ],
       "trial": {

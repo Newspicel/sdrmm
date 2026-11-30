@@ -363,116 +363,6 @@
       "revision": 0
     }
   },
-  "00877154a72ea7fd": {
-    "patch": {
-      "edges": [],
-      "epoch": 0,
-      "nodes": [
-        {
-          "id": "out",
-          "kind": "event_output",
-          "label": "Event output",
-          "ports": [
-            {
-              "direction": "in",
-              "multi": "many",
-              "name": "events",
-              "payload": {
-                "kinds": [
-                  "acars",
-                  "adsb",
-                  "ais",
-                  "aprs",
-                  "apt",
-                  "bearing_fix",
-                  "ble",
-                  "broadcast_data",
-                  "bss",
-                  "call",
-                  "cw_skimmer",
-                  "dect",
-                  "df",
-                  "df_fix",
-                  "dsc",
-                  "dtmf",
-                  "dv",
-                  "eot",
-                  "ermes",
-                  "fisb",
-                  "fleetsync",
-                  "flex",
-                  "fst4",
-                  "fst4w",
-                  "ft4",
-                  "ft8",
-                  "gk2a_lrit",
-                  "gnss",
-                  "gnss_fix",
-                  "goes_hrit",
-                  "gsm",
-                  "hfdl",
-                  "horus",
-                  "hrpt",
-                  "ident",
-                  "ils",
-                  "inmarsat_aero",
-                  "inmarsat_stdc",
-                  "iridium",
-                  "ism",
-                  "ism_survey",
-                  "js8",
-                  "jt65",
-                  "jt9",
-                  "lora",
-                  "lrpt",
-                  "mdc1200",
-                  "morse",
-                  "msk144",
-                  "navtex",
-                  "noise_figure",
-                  "per",
-                  "pocsag",
-                  "psk",
-                  "q65",
-                  "radar",
-                  "radio_clock",
-                  "radiosonde",
-                  "rds",
-                  "remote_id",
-                  "rtty",
-                  "same",
-                  "sarsat",
-                  "scrambler",
-                  "selcall",
-                  "sid",
-                  "sstv",
-                  "stanag",
-                  "tetrapol",
-                  "tone",
-                  "transmission",
-                  "vdl2",
-                  "vor",
-                  "wefax",
-                  "wenet",
-                  "wenet_image",
-                  "wifi_occupancy",
-                  "wmbus",
-                  "wspr"
-                ],
-                "type": "events"
-              },
-              "port_type": "events",
-              "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
-            }
-          ],
-          "runs": {
-            "runs": "server"
-          }
-        }
-      ],
-      "revision": 0
-    }
-  },
   "02ee0bc98738f8eb": {
     "patch": {
       "edges": [
@@ -4000,6 +3890,64 @@
       "revision": 0
     }
   },
+  "532e33ea5eefa2e1": {
+    "patch": {
+      "edges": [],
+      "epoch": 0,
+      "nodes": [
+        {
+          "id": "tri",
+          "kind": "triangulation",
+          "label": "Triangulation",
+          "ports": [
+            {
+              "direction": "in",
+              "multi": "many",
+              "name": "events",
+              "note": "Bearings with a known origin",
+              "payload": {
+                "kinds": [
+                  "df",
+                  "vor"
+                ],
+                "type": "events"
+              },
+              "port_type": "events",
+              "takes": "bearings"
+            },
+            {
+              "direction": "in",
+              "multi": "one",
+              "name": "position",
+              "note": "Vehicle to guide on the grid",
+              "payload": {
+                "type": "position"
+              },
+              "port_type": "position"
+            },
+            {
+              "direction": "out",
+              "multi": "many",
+              "name": "events",
+              "payload": {
+                "kinds": [
+                  "bearing_fix",
+                  "df_fix",
+                  "nav"
+                ],
+                "type": "events"
+              },
+              "port_type": "events"
+            }
+          ],
+          "runs": {
+            "runs": "server"
+          }
+        }
+      ],
+      "revision": 0
+    }
+  },
   "5a137b8f981588dc": {
     "patch": {
       "edges": [
@@ -5597,62 +5545,6 @@
       "revision": 0
     }
   },
-  "7934997307611ce8": {
-    "patch": {
-      "edges": [],
-      "epoch": 0,
-      "nodes": [
-        {
-          "id": "tri",
-          "kind": "triangulation",
-          "label": "Triangulation",
-          "ports": [
-            {
-              "direction": "in",
-              "multi": "many",
-              "name": "events",
-              "note": "Bearings",
-              "payload": {
-                "kinds": [
-                  "df"
-                ],
-                "type": "events"
-              },
-              "port_type": "events",
-              "takes": "bearings"
-            },
-            {
-              "direction": "in",
-              "multi": "one",
-              "name": "position",
-              "note": "Vehicle to guide",
-              "payload": {
-                "type": "position"
-              },
-              "port_type": "position"
-            },
-            {
-              "direction": "out",
-              "multi": "many",
-              "name": "events",
-              "payload": {
-                "kinds": [
-                  "df_fix",
-                  "nav"
-                ],
-                "type": "events"
-              },
-              "port_type": "events"
-            }
-          ],
-          "runs": {
-            "runs": "server"
-          }
-        }
-      ],
-      "revision": 0
-    }
-  },
   "7e4f25b6aa6277e5": {
     "patch": {
       "edges": [
@@ -6924,8 +6816,10 @@
                   }
                 }
               ],
+              "group": "source",
               "multi": "one",
               "name": "iq",
+              "note": "A radio's full IQ",
               "payload": {
                 "origins": [
                   "radio",
@@ -6935,6 +6829,21 @@
                 "type": "iq"
               },
               "port_type": "iq"
+            },
+            {
+              "direction": "in",
+              "group": "source",
+              "multi": "many",
+              "name": "baseband",
+              "note": "Channels, each to its own file",
+              "payload": {
+                "origins": [
+                  "channel",
+                  "encoder"
+                ],
+                "type": "baseband"
+              },
+              "port_type": "baseband"
             },
             {
               "direction": "in",
@@ -7123,8 +7032,10 @@
           "ports": [
             {
               "direction": "in",
+              "group": "source",
               "multi": "one",
               "name": "iq",
+              "note": "A radio's full IQ",
               "payload": {
                 "origins": [
                   "radio",
@@ -7134,6 +7045,21 @@
                 "type": "iq"
               },
               "port_type": "iq"
+            },
+            {
+              "direction": "in",
+              "group": "source",
+              "multi": "many",
+              "name": "baseband",
+              "note": "Channels, each to its own file",
+              "payload": {
+                "origins": [
+                  "channel",
+                  "encoder"
+                ],
+                "type": "baseband"
+              },
+              "port_type": "baseband"
             },
             {
               "direction": "in",
@@ -7422,453 +7348,6 @@
           ],
           "runs": {
             "runs": "engine"
-          }
-        }
-      ],
-      "revision": 0
-    }
-  },
-  "9575c513868923d5": {
-    "patch": {
-      "edges": [
-        {
-          "from": {
-            "node": "finder",
-            "port": "events"
-          },
-          "retunes_source": false,
-          "to": {
-            "node": "tri",
-            "port": "events"
-          }
-        },
-        {
-          "from": {
-            "node": "walk",
-            "port": "events"
-          },
-          "retunes_source": false,
-          "to": {
-            "node": "tri",
-            "port": "events"
-          }
-        },
-        {
-          "from": {
-            "node": "east",
-            "port": "events"
-          },
-          "retunes_source": false,
-          "to": {
-            "node": "filter",
-            "port": "events"
-          }
-        },
-        {
-          "from": {
-            "node": "filter",
-            "port": "events"
-          },
-          "retunes_source": false,
-          "to": {
-            "node": "tri",
-            "port": "events"
-          }
-        }
-      ],
-      "epoch": 0,
-      "nodes": [
-        {
-          "id": "finder",
-          "kind": "processor",
-          "label": "Direction finder",
-          "ports": [
-            {
-              "direction": "in",
-              "multi": "one",
-              "name": "array",
-              "payload": {
-                "type": "array"
-              },
-              "port_type": "array"
-            },
-            {
-              "direction": "out",
-              "multi": "many",
-              "name": "events",
-              "note": "True bearings",
-              "payload": {
-                "kinds": [
-                  "df"
-                ],
-                "type": "events"
-              },
-              "port_type": "events",
-              "reaches": [
-                {
-                  "kinds": [
-                    "df"
-                  ],
-                  "port": "events",
-                  "sink": "tri"
-                }
-              ]
-            },
-            {
-              "direction": "out",
-              "multi": "many",
-              "name": "bearing",
-              "note": "Live bearing to steer a beam",
-              "payload": {
-                "type": "bearing"
-              },
-              "port_type": "bearing"
-            }
-          ],
-          "runs": {
-            "runs": "engine"
-          }
-        },
-        {
-          "id": "walk",
-          "kind": "hunt",
-          "label": "Signal hunt",
-          "ports": [
-            {
-              "direction": "in",
-              "multi": "one",
-              "name": "iq",
-              "note": "The lane it watches",
-              "payload": {
-                "origins": [
-                  "radio",
-                  "synthetic",
-                  "derived"
-                ],
-                "type": "iq"
-              },
-              "port_type": "iq"
-            },
-            {
-              "direction": "out",
-              "multi": "one",
-              "name": "control",
-              "payload": {
-                "type": "control",
-                "verbs": [
-                  "sweep"
-                ]
-              },
-              "port_type": "control"
-            },
-            {
-              "direction": "in",
-              "multi": "one",
-              "name": "position",
-              "note": "Where you stand and which way you point",
-              "payload": {
-                "type": "position"
-              },
-              "port_type": "position"
-            },
-            {
-              "direction": "out",
-              "multi": "many",
-              "name": "events",
-              "note": "Sweep and mark bearings",
-              "payload": {
-                "kinds": [
-                  "df"
-                ],
-                "type": "events"
-              },
-              "port_type": "events",
-              "reaches": [
-                {
-                  "kinds": [
-                    "df"
-                  ],
-                  "port": "events",
-                  "sink": "tri"
-                }
-              ]
-            }
-          ],
-          "runs": {
-            "runs": "server"
-          }
-        },
-        {
-          "id": "filter",
-          "kind": "event_filter",
-          "label": "Event filter",
-          "ports": [
-            {
-              "direction": "in",
-              "feeds": [
-                {
-                  "payload": {
-                    "kinds": [
-                      "df"
-                    ],
-                    "type": "events"
-                  },
-                  "port": "events",
-                  "source": "east"
-                }
-              ],
-              "multi": "many",
-              "name": "events",
-              "payload": {
-                "kinds": [
-                  "acars",
-                  "adsb",
-                  "ais",
-                  "aprs",
-                  "apt",
-                  "bearing_fix",
-                  "ble",
-                  "broadcast",
-                  "broadcast_data",
-                  "bss",
-                  "call",
-                  "cw_skimmer",
-                  "dect",
-                  "df",
-                  "df_fix",
-                  "dsc",
-                  "dtmf",
-                  "dv",
-                  "eot",
-                  "ermes",
-                  "fisb",
-                  "fleetsync",
-                  "flex",
-                  "fst4",
-                  "fst4w",
-                  "ft4",
-                  "ft8",
-                  "gk2a_lrit",
-                  "gnss",
-                  "gnss_fix",
-                  "goes_hrit",
-                  "gsm",
-                  "hfdl",
-                  "horus",
-                  "hrpt",
-                  "ident",
-                  "ils",
-                  "inmarsat_aero",
-                  "inmarsat_stdc",
-                  "iridium",
-                  "ism",
-                  "ism_survey",
-                  "js8",
-                  "jt65",
-                  "jt9",
-                  "lora",
-                  "lrpt",
-                  "mdc1200",
-                  "morse",
-                  "msk144",
-                  "nav",
-                  "navtex",
-                  "noise_figure",
-                  "per",
-                  "pocsag",
-                  "psk",
-                  "q65",
-                  "radar",
-                  "radar_sites",
-                  "radio_clock",
-                  "radiosonde",
-                  "rds",
-                  "remote_id",
-                  "rtty",
-                  "same",
-                  "sarsat",
-                  "satellite",
-                  "scrambler",
-                  "selcall",
-                  "sid",
-                  "sstv",
-                  "stanag",
-                  "tetrapol",
-                  "tone",
-                  "transmission",
-                  "vdl2",
-                  "vor",
-                  "wefax",
-                  "wenet",
-                  "wenet_image",
-                  "wifi_occupancy",
-                  "wmbus",
-                  "wspr"
-                ],
-                "type": "events"
-              },
-              "port_type": "events"
-            },
-            {
-              "direction": "out",
-              "multi": "many",
-              "name": "events",
-              "payload": {
-                "kinds": [
-                  "df"
-                ],
-                "type": "events"
-              },
-              "port_type": "events",
-              "reaches": [
-                {
-                  "kinds": [
-                    "df"
-                  ],
-                  "port": "events",
-                  "sink": "tri"
-                }
-              ]
-            }
-          ],
-          "runs": {
-            "runs": "server"
-          }
-        },
-        {
-          "id": "east",
-          "kind": "processor",
-          "label": "Direction finder",
-          "ports": [
-            {
-              "direction": "in",
-              "multi": "one",
-              "name": "array",
-              "payload": {
-                "type": "array"
-              },
-              "port_type": "array"
-            },
-            {
-              "direction": "out",
-              "multi": "many",
-              "name": "events",
-              "note": "True bearings",
-              "payload": {
-                "kinds": [
-                  "df"
-                ],
-                "type": "events"
-              },
-              "port_type": "events",
-              "reaches": [
-                {
-                  "kinds": [
-                    "df"
-                  ],
-                  "port": "events",
-                  "sink": "tri",
-                  "via": [
-                    "filter"
-                  ]
-                }
-              ]
-            },
-            {
-              "direction": "out",
-              "multi": "many",
-              "name": "bearing",
-              "note": "Live bearing to steer a beam",
-              "payload": {
-                "type": "bearing"
-              },
-              "port_type": "bearing"
-            }
-          ],
-          "runs": {
-            "runs": "engine"
-          }
-        },
-        {
-          "id": "tri",
-          "kind": "triangulation",
-          "label": "Triangulation",
-          "ports": [
-            {
-              "direction": "in",
-              "feeds": [
-                {
-                  "payload": {
-                    "kinds": [
-                      "df"
-                    ],
-                    "type": "events"
-                  },
-                  "port": "events",
-                  "source": "finder"
-                },
-                {
-                  "payload": {
-                    "kinds": [
-                      "df"
-                    ],
-                    "type": "events"
-                  },
-                  "port": "events",
-                  "source": "walk"
-                },
-                {
-                  "payload": {
-                    "kinds": [
-                      "df"
-                    ],
-                    "type": "events"
-                  },
-                  "port": "events",
-                  "source": "east",
-                  "via": [
-                    "filter"
-                  ]
-                }
-              ],
-              "multi": "many",
-              "name": "events",
-              "note": "Bearings",
-              "payload": {
-                "kinds": [
-                  "df"
-                ],
-                "type": "events"
-              },
-              "port_type": "events",
-              "takes": "bearings"
-            },
-            {
-              "direction": "in",
-              "multi": "one",
-              "name": "position",
-              "note": "Vehicle to guide",
-              "payload": {
-                "type": "position"
-              },
-              "port_type": "position"
-            },
-            {
-              "direction": "out",
-              "multi": "many",
-              "name": "events",
-              "payload": {
-                "kinds": [
-                  "df_fix",
-                  "nav"
-                ],
-                "type": "events"
-              },
-              "port_type": "events"
-            }
-          ],
-          "runs": {
-            "runs": "server"
           }
         }
       ],
@@ -8403,154 +7882,6 @@
       "revision": 0
     }
   },
-  "99ef7a96d48cf939": {
-    "patch": {
-      "edges": [
-        {
-          "from": {
-            "node": "radio",
-            "port": "iq"
-          },
-          "retunes_source": false,
-          "to": {
-            "node": "ble",
-            "port": "iq"
-          }
-        }
-      ],
-      "epoch": 0,
-      "nodes": [
-        {
-          "id": "radio",
-          "kind": "device",
-          "label": "Device",
-          "ports": [
-            {
-              "direction": "out",
-              "multi": "many",
-              "name": "iq",
-              "payload": {
-                "origins": [
-                  "radio"
-                ],
-                "type": "iq"
-              },
-              "port_type": "iq",
-              "reaches": [
-                {
-                  "port": "iq",
-                  "sink": "ble"
-                }
-              ],
-              "stream": 0,
-              "uses": [
-                "receive",
-                "both"
-              ]
-            },
-            {
-              "direction": "in",
-              "multi": "many",
-              "name": "control",
-              "note": "Opens the radio only while a schedule or satellite says so",
-              "payload": {
-                "type": "control",
-                "verbs": [
-                  "run"
-                ]
-              },
-              "port_type": "control",
-              "takes": "running"
-            }
-          ],
-          "runs": {
-            "reason": "radio_absent",
-            "runs": "unbound"
-          }
-        },
-        {
-          "id": "ble",
-          "kind": "channel",
-          "label": "Channel",
-          "ports": [
-            {
-              "direction": "in",
-              "feeds": [
-                {
-                  "payload": {
-                    "origins": [
-                      "radio"
-                    ],
-                    "type": "iq"
-                  },
-                  "port": "iq",
-                  "source": "radio",
-                  "stream": 0
-                }
-              ],
-              "multi": "many_lanes",
-              "name": "iq",
-              "note": "every radio that may carry this decoder; it runs on the one that hears it",
-              "payload": {
-                "origins": [
-                  "radio",
-                  "synthetic",
-                  "derived"
-                ],
-                "type": "iq"
-              },
-              "port_type": "iq"
-            },
-            {
-              "direction": "in",
-              "multi": "one",
-              "name": "control",
-              "note": "a scanner, signal hunt or satellite drives this decoder; its radio follows",
-              "payload": {
-                "type": "control",
-                "verbs": [
-                  "tune",
-                  "doppler",
-                  "sweep"
-                ]
-              },
-              "port_type": "control"
-            },
-            {
-              "direction": "out",
-              "multi": "many",
-              "name": "baseband",
-              "payload": {
-                "origins": [
-                  "channel"
-                ],
-                "type": "baseband"
-              },
-              "port_type": "baseband"
-            },
-            {
-              "direction": "out",
-              "multi": "many",
-              "name": "events",
-              "note": "Decoded messages and calls. Analog calls need squelch",
-              "payload": {
-                "kinds": [
-                  "ble"
-                ],
-                "type": "events"
-              },
-              "port_type": "events"
-            }
-          ],
-          "runs": {
-            "reason": "radio_absent",
-            "runs": "unbound"
-          }
-        }
-      ],
-      "revision": 0
-    }
-  },
   "9b2f04c11db32a95": {
     "patch": {
       "edges": [
@@ -8641,8 +7972,10 @@
                   }
                 }
               ],
+              "group": "source",
               "multi": "one",
               "name": "iq",
+              "note": "A radio's full IQ",
               "payload": {
                 "origins": [
                   "radio",
@@ -8652,6 +7985,21 @@
                 "type": "iq"
               },
               "port_type": "iq"
+            },
+            {
+              "direction": "in",
+              "group": "source",
+              "multi": "many",
+              "name": "baseband",
+              "note": "Channels, each to its own file",
+              "payload": {
+                "origins": [
+                  "channel",
+                  "encoder"
+                ],
+                "type": "baseband"
+              },
+              "port_type": "baseband"
             },
             {
               "direction": "in",
@@ -8971,119 +8319,6 @@
       "revision": 0
     }
   },
-  "aa27116b9b069e03": {
-    "patch": {
-      "edges": [],
-      "epoch": 0,
-      "nodes": [
-        {
-          "id": "out",
-          "kind": "event_output",
-          "label": "Event output",
-          "ports": [
-            {
-              "direction": "in",
-              "keeps": [
-                "clips"
-              ],
-              "multi": "many",
-              "name": "events",
-              "payload": {
-                "kinds": [
-                  "acars",
-                  "adsb",
-                  "ais",
-                  "aprs",
-                  "apt",
-                  "bearing_fix",
-                  "ble",
-                  "broadcast_data",
-                  "bss",
-                  "call",
-                  "cw_skimmer",
-                  "dect",
-                  "df",
-                  "df_fix",
-                  "dsc",
-                  "dtmf",
-                  "dv",
-                  "eot",
-                  "ermes",
-                  "fisb",
-                  "fleetsync",
-                  "flex",
-                  "fst4",
-                  "fst4w",
-                  "ft4",
-                  "ft8",
-                  "gk2a_lrit",
-                  "gnss",
-                  "gnss_fix",
-                  "goes_hrit",
-                  "gsm",
-                  "hfdl",
-                  "horus",
-                  "hrpt",
-                  "ident",
-                  "ils",
-                  "inmarsat_aero",
-                  "inmarsat_stdc",
-                  "iridium",
-                  "ism",
-                  "ism_survey",
-                  "js8",
-                  "jt65",
-                  "jt9",
-                  "lora",
-                  "lrpt",
-                  "mdc1200",
-                  "morse",
-                  "msk144",
-                  "navtex",
-                  "noise_figure",
-                  "per",
-                  "pocsag",
-                  "psk",
-                  "q65",
-                  "radar",
-                  "radio_clock",
-                  "radiosonde",
-                  "rds",
-                  "remote_id",
-                  "rtty",
-                  "same",
-                  "sarsat",
-                  "scrambler",
-                  "selcall",
-                  "sid",
-                  "sstv",
-                  "stanag",
-                  "tetrapol",
-                  "tone",
-                  "transmission",
-                  "vdl2",
-                  "vor",
-                  "wefax",
-                  "wenet",
-                  "wenet_image",
-                  "wifi_occupancy",
-                  "wmbus",
-                  "wspr"
-                ],
-                "type": "events"
-              },
-              "port_type": "events",
-              "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
-            }
-          ],
-          "runs": {
-            "runs": "server"
-          }
-        }
-      ],
-      "revision": 0
-    }
-  },
   "aa6f162bd93c918a": {
     "patch": {
       "edges": [
@@ -9275,8 +8510,10 @@
                   }
                 }
               ],
+              "group": "source",
               "multi": "one",
               "name": "iq",
+              "note": "A radio's full IQ",
               "payload": {
                 "origins": [
                   "radio",
@@ -9286,6 +8523,21 @@
                 "type": "iq"
               },
               "port_type": "iq"
+            },
+            {
+              "direction": "in",
+              "group": "source",
+              "multi": "many",
+              "name": "baseband",
+              "note": "Channels, each to its own file",
+              "payload": {
+                "origins": [
+                  "channel",
+                  "encoder"
+                ],
+                "type": "baseband"
+              },
+              "port_type": "baseband"
             },
             {
               "direction": "in",
@@ -10751,116 +10003,6 @@
                   }
                 }
               ]
-            }
-          ],
-          "runs": {
-            "runs": "server"
-          }
-        }
-      ],
-      "revision": 0
-    }
-  },
-  "cbbc8cd046a9eb9e": {
-    "patch": {
-      "edges": [],
-      "epoch": 0,
-      "nodes": [
-        {
-          "id": "out",
-          "kind": "event_output",
-          "label": "Event output",
-          "ports": [
-            {
-              "direction": "in",
-              "multi": "many",
-              "name": "events",
-              "payload": {
-                "kinds": [
-                  "acars",
-                  "adsb",
-                  "ais",
-                  "aprs",
-                  "apt",
-                  "bearing_fix",
-                  "ble",
-                  "broadcast_data",
-                  "bss",
-                  "call",
-                  "cw_skimmer",
-                  "dect",
-                  "df",
-                  "df_fix",
-                  "dsc",
-                  "dtmf",
-                  "dv",
-                  "eot",
-                  "ermes",
-                  "fisb",
-                  "fleetsync",
-                  "flex",
-                  "fst4",
-                  "fst4w",
-                  "ft4",
-                  "ft8",
-                  "gk2a_lrit",
-                  "gnss",
-                  "gnss_fix",
-                  "goes_hrit",
-                  "gsm",
-                  "hfdl",
-                  "horus",
-                  "hrpt",
-                  "ident",
-                  "ils",
-                  "inmarsat_aero",
-                  "inmarsat_stdc",
-                  "iridium",
-                  "ism",
-                  "ism_survey",
-                  "js8",
-                  "jt65",
-                  "jt9",
-                  "lora",
-                  "lrpt",
-                  "mdc1200",
-                  "morse",
-                  "msk144",
-                  "navtex",
-                  "noise_figure",
-                  "per",
-                  "pocsag",
-                  "psk",
-                  "q65",
-                  "radar",
-                  "radio_clock",
-                  "radiosonde",
-                  "rds",
-                  "remote_id",
-                  "rtty",
-                  "same",
-                  "sarsat",
-                  "scrambler",
-                  "selcall",
-                  "sid",
-                  "sstv",
-                  "stanag",
-                  "tetrapol",
-                  "tone",
-                  "transmission",
-                  "vdl2",
-                  "vor",
-                  "wefax",
-                  "wenet",
-                  "wenet_image",
-                  "wifi_occupancy",
-                  "wmbus",
-                  "wspr"
-                ],
-                "type": "events"
-              },
-              "port_type": "events",
-              "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
             }
           ],
           "runs": {
@@ -12519,6 +11661,455 @@
               },
               "port_type": "events",
               "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
+            }
+          ],
+          "runs": {
+            "runs": "server"
+          }
+        }
+      ],
+      "revision": 0
+    }
+  },
+  "e6361ccb55e76858": {
+    "patch": {
+      "edges": [
+        {
+          "from": {
+            "node": "finder",
+            "port": "events"
+          },
+          "retunes_source": false,
+          "to": {
+            "node": "tri",
+            "port": "events"
+          }
+        },
+        {
+          "from": {
+            "node": "walk",
+            "port": "events"
+          },
+          "retunes_source": false,
+          "to": {
+            "node": "tri",
+            "port": "events"
+          }
+        },
+        {
+          "from": {
+            "node": "east",
+            "port": "events"
+          },
+          "retunes_source": false,
+          "to": {
+            "node": "filter",
+            "port": "events"
+          }
+        },
+        {
+          "from": {
+            "node": "filter",
+            "port": "events"
+          },
+          "retunes_source": false,
+          "to": {
+            "node": "tri",
+            "port": "events"
+          }
+        }
+      ],
+      "epoch": 0,
+      "nodes": [
+        {
+          "id": "finder",
+          "kind": "processor",
+          "label": "Direction finder",
+          "ports": [
+            {
+              "direction": "in",
+              "multi": "one",
+              "name": "array",
+              "payload": {
+                "type": "array"
+              },
+              "port_type": "array"
+            },
+            {
+              "direction": "out",
+              "multi": "many",
+              "name": "events",
+              "note": "True bearings",
+              "payload": {
+                "kinds": [
+                  "df"
+                ],
+                "type": "events"
+              },
+              "port_type": "events",
+              "reaches": [
+                {
+                  "kinds": [
+                    "df"
+                  ],
+                  "port": "events",
+                  "sink": "tri"
+                }
+              ]
+            },
+            {
+              "direction": "out",
+              "multi": "many",
+              "name": "bearing",
+              "note": "Live bearing to steer a beam",
+              "payload": {
+                "type": "bearing"
+              },
+              "port_type": "bearing"
+            }
+          ],
+          "runs": {
+            "runs": "engine"
+          }
+        },
+        {
+          "id": "walk",
+          "kind": "hunt",
+          "label": "Signal hunt",
+          "ports": [
+            {
+              "direction": "in",
+              "multi": "one",
+              "name": "iq",
+              "note": "The lane it watches",
+              "payload": {
+                "origins": [
+                  "radio",
+                  "synthetic",
+                  "derived"
+                ],
+                "type": "iq"
+              },
+              "port_type": "iq"
+            },
+            {
+              "direction": "out",
+              "multi": "one",
+              "name": "control",
+              "payload": {
+                "type": "control",
+                "verbs": [
+                  "sweep"
+                ]
+              },
+              "port_type": "control"
+            },
+            {
+              "direction": "in",
+              "multi": "one",
+              "name": "position",
+              "note": "Where you stand and which way you point",
+              "payload": {
+                "type": "position"
+              },
+              "port_type": "position"
+            },
+            {
+              "direction": "out",
+              "multi": "many",
+              "name": "events",
+              "note": "Sweep and mark bearings",
+              "payload": {
+                "kinds": [
+                  "df"
+                ],
+                "type": "events"
+              },
+              "port_type": "events",
+              "reaches": [
+                {
+                  "kinds": [
+                    "df"
+                  ],
+                  "port": "events",
+                  "sink": "tri"
+                }
+              ]
+            }
+          ],
+          "runs": {
+            "runs": "server"
+          }
+        },
+        {
+          "id": "filter",
+          "kind": "event_filter",
+          "label": "Event filter",
+          "ports": [
+            {
+              "direction": "in",
+              "feeds": [
+                {
+                  "payload": {
+                    "kinds": [
+                      "df"
+                    ],
+                    "type": "events"
+                  },
+                  "port": "events",
+                  "source": "east"
+                }
+              ],
+              "multi": "many",
+              "name": "events",
+              "payload": {
+                "kinds": [
+                  "acars",
+                  "adsb",
+                  "ais",
+                  "aprs",
+                  "apt",
+                  "bearing_fix",
+                  "ble",
+                  "broadcast",
+                  "broadcast_data",
+                  "bss",
+                  "call",
+                  "cw_skimmer",
+                  "dect",
+                  "df",
+                  "df_fix",
+                  "dsc",
+                  "dtmf",
+                  "dv",
+                  "eot",
+                  "ermes",
+                  "fisb",
+                  "fleetsync",
+                  "flex",
+                  "fst4",
+                  "fst4w",
+                  "ft4",
+                  "ft8",
+                  "gk2a_lrit",
+                  "gnss",
+                  "gnss_fix",
+                  "goes_hrit",
+                  "gsm",
+                  "hfdl",
+                  "horus",
+                  "hrpt",
+                  "ident",
+                  "ils",
+                  "inmarsat_aero",
+                  "inmarsat_stdc",
+                  "iridium",
+                  "ism",
+                  "ism_survey",
+                  "js8",
+                  "jt65",
+                  "jt9",
+                  "lora",
+                  "lrpt",
+                  "mdc1200",
+                  "morse",
+                  "msk144",
+                  "nav",
+                  "navtex",
+                  "noise_figure",
+                  "per",
+                  "pocsag",
+                  "psk",
+                  "q65",
+                  "radar",
+                  "radar_sites",
+                  "radio_clock",
+                  "radiosonde",
+                  "rds",
+                  "remote_id",
+                  "rtty",
+                  "same",
+                  "sarsat",
+                  "satellite",
+                  "scrambler",
+                  "selcall",
+                  "sid",
+                  "sstv",
+                  "stanag",
+                  "tetrapol",
+                  "tone",
+                  "transmission",
+                  "vdl2",
+                  "vor",
+                  "wefax",
+                  "wenet",
+                  "wenet_image",
+                  "wifi_occupancy",
+                  "wmbus",
+                  "wspr"
+                ],
+                "type": "events"
+              },
+              "port_type": "events"
+            },
+            {
+              "direction": "out",
+              "multi": "many",
+              "name": "events",
+              "payload": {
+                "kinds": [
+                  "df"
+                ],
+                "type": "events"
+              },
+              "port_type": "events",
+              "reaches": [
+                {
+                  "kinds": [
+                    "df"
+                  ],
+                  "port": "events",
+                  "sink": "tri"
+                }
+              ]
+            }
+          ],
+          "runs": {
+            "runs": "server"
+          }
+        },
+        {
+          "id": "east",
+          "kind": "processor",
+          "label": "Direction finder",
+          "ports": [
+            {
+              "direction": "in",
+              "multi": "one",
+              "name": "array",
+              "payload": {
+                "type": "array"
+              },
+              "port_type": "array"
+            },
+            {
+              "direction": "out",
+              "multi": "many",
+              "name": "events",
+              "note": "True bearings",
+              "payload": {
+                "kinds": [
+                  "df"
+                ],
+                "type": "events"
+              },
+              "port_type": "events",
+              "reaches": [
+                {
+                  "kinds": [
+                    "df"
+                  ],
+                  "port": "events",
+                  "sink": "tri",
+                  "via": [
+                    "filter"
+                  ]
+                }
+              ]
+            },
+            {
+              "direction": "out",
+              "multi": "many",
+              "name": "bearing",
+              "note": "Live bearing to steer a beam",
+              "payload": {
+                "type": "bearing"
+              },
+              "port_type": "bearing"
+            }
+          ],
+          "runs": {
+            "runs": "engine"
+          }
+        },
+        {
+          "id": "tri",
+          "kind": "triangulation",
+          "label": "Triangulation",
+          "ports": [
+            {
+              "direction": "in",
+              "feeds": [
+                {
+                  "payload": {
+                    "kinds": [
+                      "df"
+                    ],
+                    "type": "events"
+                  },
+                  "port": "events",
+                  "source": "finder"
+                },
+                {
+                  "payload": {
+                    "kinds": [
+                      "df"
+                    ],
+                    "type": "events"
+                  },
+                  "port": "events",
+                  "source": "walk"
+                },
+                {
+                  "payload": {
+                    "kinds": [
+                      "df"
+                    ],
+                    "type": "events"
+                  },
+                  "port": "events",
+                  "source": "east",
+                  "via": [
+                    "filter"
+                  ]
+                }
+              ],
+              "multi": "many",
+              "name": "events",
+              "note": "Bearings with a known origin",
+              "payload": {
+                "kinds": [
+                  "df",
+                  "vor"
+                ],
+                "type": "events"
+              },
+              "port_type": "events",
+              "takes": "bearings"
+            },
+            {
+              "direction": "in",
+              "multi": "one",
+              "name": "position",
+              "note": "Vehicle to guide on the grid",
+              "payload": {
+                "type": "position"
+              },
+              "port_type": "position"
+            },
+            {
+              "direction": "out",
+              "multi": "many",
+              "name": "events",
+              "payload": {
+                "kinds": [
+                  "bearing_fix",
+                  "df_fix",
+                  "nav"
+                ],
+                "type": "events"
+              },
+              "port_type": "events"
             }
           ],
           "runs": {

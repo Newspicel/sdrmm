@@ -1,6 +1,6 @@
 import type { FusionGridFrame } from "../../lib/frame";
 import { feedSources } from "../../lib/resolved";
-import type { DfStation, ResolvedPatch } from "../../lib/types";
+import type { DfStation, PatchNodeOf, ResolvedPatch } from "../../lib/types";
 
 export interface Box {
   w: number;
@@ -24,6 +24,12 @@ export function geoToGrid(
 
 export function insideBox(point: { x: number; y: number }, box: Box): boolean {
   return point.x >= 0 && point.x <= box.w && point.y >= 0 && point.y <= box.h;
+}
+
+/** Lines crosses each station's newest bearing and keeps no grid. */
+export function crossesLines(node: PatchNodeOf<"triangulation">): boolean {
+  const settings = node.data?.settings;
+  return settings !== undefined && "method" in settings && settings.method === "lines";
 }
 
 export function fusionSources(resolved: ResolvedPatch | null, node: string): number {

@@ -71,18 +71,29 @@ fn find(path: &str) -> Option<&'static Asset> {
         .map(|index| &ASSETS[index])
 }
 
+/// Vite names every file under `assets/` by its content hash, so it never changes and is kept
+/// for good. Pages keep their names across builds and are checked again each load.
+fn cache_control(path: &str) -> HeaderValue {
+    if path.starts_with("assets/") {
+        HeaderValue::from_static("public, max-age=31536000, immutable")
+    } else {
+        HeaderValue::from_static("no-cache")
+    }
+}
+
 fn respond(asset: &'static Asset, headers: &HeaderMap) -> Response {
     let content_type = [(header::CONTENT_TYPE, asset.mime)];
+    let cache = (header::CACHE_CONTROL, cache_control(asset.path));
     if !asset.gzipped {
-        return (content_type, asset.body).into_response();
+        return (content_type, [cache], asset.body).into_response();
     }
     let vary = (header::VARY, HeaderValue::from_static("accept-encoding"));
     if accepts_gzip(headers) {
         let encoding = (header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-        return (content_type, [encoding, vary], asset.body).into_response();
+        return (content_type, [encoding, vary, cache], asset.body).into_response();
     }
     match inflate(asset.body) {
-        Ok(raw) => (content_type, [vary], raw).into_response(),
+        Ok(raw) => (content_type, [vary, cache], raw).into_response(),
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ApiError {
@@ -164,6 +175,24 @@ mod tests {
                 "frame-ancestors 'none'"
             );
         }
+    }
+
+    #[test]
+    fn only_hashed_assets_are_cached_for_good() {
+        static PAGE: Asset = Asset {
+            path: "index.html",
+            mime: "text/html",
+            gzipped: false,
+            body: b"<!doctype html>",
+        };
+        assert_eq!(
+            cache_control("assets/index-DcSXuVhc.js"),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(cache_control("index.html"), "no-cache");
+        assert_eq!(cache_control("favicon.ico"), "no-cache");
+        let page = respond(&PAGE, &HeaderMap::new());
+        assert_eq!(page.headers()[header::CACHE_CONTROL], "no-cache");
     }
 
     #[test]

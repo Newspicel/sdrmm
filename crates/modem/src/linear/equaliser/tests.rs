@@ -1,5 +1,5 @@
 use sdrmm_modem_test_support::ber::{
-    impair::{ClockError, Impairment, MovingEcho},
+    impair::{ClockError, DopplerPaths, Impairment},
     perf::assert_no_alloc,
     rng::Rng,
 };
@@ -202,7 +202,7 @@ fn a_moving_echo_is_tracked() {
     let table = tables::qam_square(16).unwrap();
     let sent = draws(40_000, 16, 0xe2);
     let mut wave = LinearMod::transmission(&params(&table), &sent);
-    MovingEcho::new(SPS, -8.0, 1e-5).apply(&mut wave, &mut Rng::new(1));
+    DopplerPaths::echo(SPS, -8.0, 1e-5).apply(&mut wave, &mut Rng::new(1));
     add_noise(&mut wave, 22.0, 0x6060);
     let tail = &sent[..39_000];
     let plain = symbol_errors(&streamed(&table, &wave, None), tail, &table, 10_000);

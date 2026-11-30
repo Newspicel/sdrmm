@@ -1,30 +1,11 @@
-import { useArrayStore } from "./arrays";
-import { useFusionStore } from "./fusion";
-import { usePositionStore } from "./position";
-import { useProcessorStore } from "./processors";
+import { forgetLiveNodes } from "./liveStore";
 import { useRefusalStore } from "./refusals";
-import { useSurveyStore } from "./survey";
 
-const STORES = [
-  useProcessorStore,
-  useArrayStore,
-  useFusionStore,
-  useSurveyStore,
-  useRefusalStore,
-] as const;
-
+/** Drops what any store holds for nodes that left the graph. */
 export function forgetNodes(ids: readonly string[]): void {
   if (ids.length === 0) {
     return;
   }
-  for (const store of STORES) {
-    store.getState().forget(ids);
-  }
-  usePositionStore.getState().forget(ids);
-}
-
-export function resetNodeState(): void {
-  for (const store of STORES) {
-    store.getState().reset();
-  }
+  forgetLiveNodes(ids);
+  useRefusalStore.getState().forget(ids);
 }

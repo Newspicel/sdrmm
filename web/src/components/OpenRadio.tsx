@@ -12,7 +12,6 @@ import {
   savedRadiosQuery,
   saveRadio,
 } from "../lib/api";
-import { pushToast } from "../lib/toasts";
 import type { DeviceInfo } from "../lib/types";
 import { Button, Form, Input } from "./BaseControls";
 import { BTN, BTN_QUIET, FIELD, ICON_BTN, LABEL } from "./controls";
@@ -40,7 +39,6 @@ function useSavedRadios() {
   const saved = useQuery(savedRadiosQuery());
   const backends = useQuery(devicesQuery()).data?.backends ?? [];
   const settled = {
-    onError: (error: Error) => pushToast(error.message),
     onSettled: () => void queryClient.invalidateQueries({ queryKey: SAVED_RADIOS_KEY }),
   };
   const save = useMutation({
@@ -92,7 +90,6 @@ function AddedRadios({
   const queryClient = useQueryClient();
   const remove = useMutation({
     mutationFn: removeNetworkRadio,
-    onError: (error: Error) => pushToast(error.message),
     onSettled: () => void queryClient.invalidateQueries({ queryKey: DEVICES_KEY }),
   });
   if (radios.length === 0) {

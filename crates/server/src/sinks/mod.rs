@@ -18,7 +18,9 @@ use tokio::{
     time::{MissedTickBehavior, interval, timeout},
 };
 
-use crate::{AppState, decoded::Decoded, resolved::Resolved, surfaces::SurfaceHub};
+use crate::{
+    AppState, decoded::Decoded, resolved::Resolved, supervise::Restart, surfaces::SurfaceHub,
+};
 
 mod entities;
 mod propagation;
@@ -572,10 +574,14 @@ fn prune(sink: &mut Sink, node: &str, resolved: &Resolved) {
 }
 
 pub(crate) fn start(state: &AppState) {
-    let records = state.decoded.subscribe();
-    let positions = state.gps.subscribe();
     let followed = state.clone();
-    let _detached = crate::spawn_task("sdrmm-sinks", move || run(followed, records, positions));
+    state.supervisor.keep("sinks", Restart::OnPanic, move || {
+        run(
+            followed.clone(),
+            followed.decoded.subscribe(),
+            followed.gps.subscribe(),
+        )
+    });
 }
 
 async fn run(
