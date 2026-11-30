@@ -258,7 +258,7 @@ ffmpeg-the-third = { version = "6.0.0", default-features = false, features = ["c
 # Voice chat: Discord voice with DAVE E2EE (songbird's twilight glue caps twilight at 0.17) and a
 # pure Rust TeamSpeak client.
 songbird = { version = "0.6.1", default-features = false, features = ["driver", "gateway", "twilight", "rustls", "receive", "tws"] }
-twilight-gateway = { version = "0.17.1", default-features = false, features = ["rustls-native-roots"] }
+twilight-gateway = { version = "0.18.0", default-features = false, features = ["rustls-native-roots"] }
 twilight-http = { version = "0.17.1", default-features = false, features = ["rustls-webpki-roots"] }
 twilight-model = "0.17.1"
 tsclient-rs = "0.3.3"
