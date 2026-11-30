@@ -39,7 +39,7 @@ import { FaceBody, NodeShell, useFaceActive, useFaceWheel } from "./NodeShell";
 import { PlotHint } from "./PlotIdle";
 import { ScopeMenu } from "./ScopeMenu";
 import { ScopeSettings } from "./ScopeSettings";
-import { type ScopeChannels, useScopeChannels } from "./scopeChannels";
+import { markerName, type ScopeChannels, useScopeChannels } from "./scopeChannels";
 import { type ScopeDisplay, useScopeDisplay } from "./scopeDisplay";
 import {
   displayWindow,
@@ -346,6 +346,7 @@ function ScopeOverlays({
         spanHz={meta.spanHz}
         selected={tuning.selectedChannel}
         owners={tuning.owners}
+        names={tuning.names}
         locked={tuning.locked}
         preview={preview}
         onSelect={tuning.selectChannel}
@@ -485,6 +486,7 @@ function Markers({
   spanHz,
   selected,
   owners,
+  names,
   locked,
   preview,
   onSelect,
@@ -498,6 +500,7 @@ function Markers({
   spanHz: number;
   selected: number | null;
   owners: ReadonlyMap<number, TrunkChannelOwner>;
+  names: ReadonlyMap<number, string>;
   locked: ReadonlyMap<number, string>;
   preview: { channel: number; offsetHz: number } | null;
   onSelect: (channel: number) => void;
@@ -517,7 +520,10 @@ function Markers({
         hz: centerHz + offsetHz,
         id: channel.id,
         at: spanToView(view, offsetToSpan(offsetHz, spanHz)),
-        width: labelWidth(markerName(channel, owners.get(channel.id)), widthPx),
+        width: labelWidth(
+          markerName(channel, owners.get(channel.id), names.get(channel.id)),
+          widthPx,
+        ),
       };
     })
     .filter((marker) => marker.at >= -0.02 && marker.at <= 1.02);
@@ -567,7 +573,13 @@ function Markers({
                       event.stopPropagation();
                       onSelect(channel.id);
                     }}
-                    aria-label={markerHint(channel, hz, owner, locked.get(channel.id))}
+                    aria-label={markerHint(
+                      channel,
+                      hz,
+                      owner,
+                      locked.get(channel.id),
+                      names.get(channel.id),
+                    )}
                   />
                 </Fragment>
               );
@@ -586,10 +598,15 @@ function Markers({
                   shown.hz,
                   owners.get(shown.channel.id),
                   locked.get(shown.channel.id),
+                  names.get(shown.channel.id),
                 )}
                 className={stacked ? "group-hover:hidden" : ""}
               >
-                {markerName(shown.channel, owners.get(shown.channel.id))}
+                {markerName(
+                  shown.channel,
+                  owners.get(shown.channel.id),
+                  names.get(shown.channel.id),
+                )}
                 {stacked && <span className="ml-1 text-plot-ink-dim">×{members.length}</span>}
               </MarkerLabel>
               {stacked &&
@@ -599,10 +616,16 @@ function Markers({
                     active={channel.id === selected}
                     channel={channel.id}
                     owned={held(channel.id)}
-                    title={markerHint(channel, hz, owners.get(channel.id), locked.get(channel.id))}
+                    title={markerHint(
+                      channel,
+                      hz,
+                      owners.get(channel.id),
+                      locked.get(channel.id),
+                      names.get(channel.id),
+                    )}
                     className="hidden group-hover:block"
                   >
-                    {markerName(channel, owners.get(channel.id))}
+                    {markerName(channel, owners.get(channel.id), names.get(channel.id))}
                   </MarkerLabel>
                 ))}
             </div>
@@ -708,23 +731,19 @@ function Bookmarks({
   );
 }
 
-function markerName(channel: ChannelInfo, owner: TrunkChannelOwner | undefined): string {
-  return (owner?.role ?? channel.settings.params.type).toUpperCase();
-}
-
 function markerHint(
   channel: ChannelInfo,
   hz: number,
   owner: TrunkChannelOwner | undefined,
   lock: string | undefined,
+  name: string | undefined,
 ): string {
   if (owner !== undefined) {
     return `trunk ${owner.role} channel: ${formatMhz(hz)}; the system it belongs to tunes it`;
   }
-  if (lock !== undefined) {
-    return `${channel.settings.params.type} channel: ${formatMhz(hz)}; ${lock}`;
-  }
-  return `${channel.settings.params.type} channel: ${formatMhz(hz)}`;
+  const type = channel.settings.params.type;
+  const base = `${name === undefined ? type : `${name} (${type})`}: ${formatMhz(hz)}`;
+  return lock === undefined ? base : `${base}; ${lock}`;
 }
 
 function MarkerLabel({
