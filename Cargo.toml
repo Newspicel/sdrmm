@@ -277,7 +277,7 @@ base64 = "0.23"
 
 # Persistence
 rusqlite = { version = "0.41", features = ["bundled"] }
-jiff = "0.2"
+jiff = "1.0"
 dirs = "7"
 
 # Static asset embedding
