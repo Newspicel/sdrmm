@@ -16,6 +16,7 @@ sdrmm-channels = { path = "../crates/channels", features = ["synth"] }
 sdrmm-media = { path = "../crates/media", features = ["fuzzing"] }
 sdrmm-decoder = { path = "../crates/decoder" }
 sdrmm-cps = { path = "../crates/cps" }
+sdrmm-device-iqstream = { path = "../crates/device-iqstream", features = ["fuzzing"] }
 sdrmm-device-kiwisdr = { path = "../crates/device-kiwisdr", features = ["fuzzing"] }
 sdrmm-device-rtltcp = { path = "../crates/device-rtltcp", features = ["fuzzing"] }
 sdrmm-device-sdrconnect = { path = "../crates/device-sdrconnect", features = ["fuzzing"] }

@@ -23,6 +23,23 @@ export function tuningRange(caps: Capabilities): Range {
   };
 }
 
+/// Where a decoder may sit: anywhere the radio tunes, and anywhere in the band it hears now, so
+/// one pinned to a single centre (a recording, a stream) still lets decoders move inside it.
+export function decoderRange(
+  caps: Capabilities,
+  centerHz: number | null | undefined,
+  spanHz: number | null | undefined,
+): Range {
+  const tuned = tuningRange(caps);
+  if (centerHz == null || spanHz == null || !(spanHz > 0)) {
+    return tuned;
+  }
+  return {
+    min: Math.max(0, Math.min(tuned.min, centerHz - spanHz / 2)),
+    max: Math.max(tuned.max, centerHz + spanHz / 2),
+  };
+}
+
 export function reachableHz(caps: Pick<Capabilities, "freq_ranges">, hz: number): number {
   const ranges = caps.freq_ranges;
   if (ranges.length === 0) {

@@ -9126,6 +9126,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdrmm-device-iqstream"
+version = "0.0.0"
+dependencies = [
+ "num-complex",
+ "sdrmm-device",
+ "sdrmm-wire",
+ "tracing",
+]
+
+[[package]]
 name = "sdrmm-device-kiwisdr"
 version = "0.0.0"
 dependencies = [
@@ -9338,6 +9348,7 @@ dependencies = [
  "sdrmm-device-espsdr",
  "sdrmm-device-funcube",
  "sdrmm-device-hackrf",
+ "sdrmm-device-iqstream",
  "sdrmm-device-kiwisdr",
  "sdrmm-device-plugin",
  "sdrmm-device-recording",

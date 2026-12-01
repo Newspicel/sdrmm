@@ -563,6 +563,10 @@ impl CaptureRuntime {
             .map_or_else(|| Ok(Vec::new()), |device| device.agc_gains())
     }
 
+    pub fn moved(&self) -> bool {
+        self.device.as_ref().is_some_and(|device| device.moved())
+    }
+
     pub fn readouts(&self) -> Result<Vec<sdrmm_wire::Readout>, DeviceError> {
         self.device
             .as_ref()
