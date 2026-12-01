@@ -343,12 +343,19 @@ pub struct TrunkNode {
     /// The serial port of a DVSI vocoder chip the followed calls play through; unset is blip25.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vocoder: Option<String>,
+    /// Seconds a followed call's channel stays open after the call ends.
+    #[serde(default = "default_hang_s")]
+    pub hang_s: u32,
     #[serde(default, skip_serializing_if = "crate::AudioProcessing::is_off")]
     pub audio: crate::AudioProcessing,
 }
 
 fn auto_protocol() -> String {
     crate::AUTO_TRUNK_PROTOCOL.to_owned()
+}
+
+const fn default_hang_s() -> u32 {
+    crate::trunk::DEFAULT_TRUNK_HANG_S
 }
 
 impl TrunkNode {
@@ -362,6 +369,7 @@ impl TrunkNode {
             && self.channel_map.iter().all(|entry| entry.freq_hz > 0)
             && self.band.as_ref().is_none_or(TrunkBand::valid)
             && self.control_hz.is_none_or(|hz| hz > 0)
+            && self.hang_s <= crate::trunk::MAX_TRUNK_HANG_S
     }
 }
 
@@ -503,6 +511,7 @@ impl Default for TrunkNode {
             talkgroups: crate::TrunkTalkgroups::default(),
             keys: Vec::new(),
             vocoder: None,
+            hang_s: default_hang_s(),
             audio: crate::AudioProcessing::default(),
         }
     }

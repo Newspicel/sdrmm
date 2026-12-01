@@ -235,7 +235,12 @@
     "band_spacing_seed_hz": 12500,
     "talkgroups": 256,
     "talkgroup_name_len": 48,
-    "auto_protocol": "auto"
+    "auto_protocol": "auto",
+    "hang_s": {
+      "min": 0,
+      "max": 60
+    },
+    "hang_seed_s": 2
   },
   "pre_roll": {
     "seconds": {

@@ -110,6 +110,7 @@ fn resolve(
                 talkgroups: settings.talkgroups.clone(),
                 keys: settings.keys.clone(),
                 vocoder: settings.vocoder.clone(),
+                hang: Duration::from_secs(settings.hang_s.into()),
             }),
             _ => None,
         })

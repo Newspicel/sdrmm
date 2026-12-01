@@ -102,6 +102,7 @@ fn searching_follower(
             talkgroups: TrunkTalkgroups::default(),
             keys: Vec::new(),
             vocoder: None,
+            hang: Duration::from_secs(u64::from(sdrmm_wire::DEFAULT_TRUNK_HANG_S)),
             radio: Some(TrunkRadio {
                 device_set: carrier.0,
                 stream: 0,
@@ -551,6 +552,7 @@ fn a_system_given_a_radio_opens_its_own_control_channel() {
             talkgroups: TrunkTalkgroups::default(),
             keys: Vec::new(),
             vocoder: None,
+            hang: Duration::from_secs(u64::from(sdrmm_wire::DEFAULT_TRUNK_HANG_S)),
             radio: Some(TrunkRadio {
                 device_set,
                 stream: 0,
@@ -631,6 +633,7 @@ fn moving_the_control_frequency_retunes_the_receiver_in_place() {
             talkgroups: TrunkTalkgroups::default(),
             keys: Vec::new(),
             vocoder: None,
+            hang: Duration::from_secs(u64::from(sdrmm_wire::DEFAULT_TRUNK_HANG_S)),
             radio: radio(center_hz as u64 + 12_500),
         }],
         carriers: HashMap::new(),
@@ -685,6 +688,7 @@ fn retuning_the_radio_keeps_the_control_receiver_on_its_frequency() {
             talkgroups: TrunkTalkgroups::default(),
             keys: Vec::new(),
             vocoder: None,
+            hang: Duration::from_secs(u64::from(sdrmm_wire::DEFAULT_TRUNK_HANG_S)),
             radio: Some(TrunkRadio {
                 device_set,
                 stream: 0,
@@ -1480,13 +1484,37 @@ fn a_site_code_wider_than_a_dmr_colour_code_keys_the_site() {
     assert_eq!(status(&follower).color_code, Some(0x4D2));
 }
 
-fn age_past_linger(follower: &mut Follower) {
+fn age_by(follower: &mut Follower, by: Duration) {
     let past = Instant::now()
-        .checked_sub(FOLLOWER_LINGER)
-        .expect("a clock older than the linger");
+        .checked_sub(by)
+        .expect("a clock older than the age");
     for open in follower.followers.values_mut() {
         open.granted = past;
         open.heard = past;
+        if let Some(ended) = open.ended.as_mut() {
+            *ended = past;
+        }
+    }
+}
+
+fn age_past_fade(follower: &mut Follower) {
+    let by = follower.systems[0].hang + CALL_FADE;
+    age_by(follower, by);
+}
+
+fn traffic_of(follower: &Follower) -> (u32, u32) {
+    follower
+        .followers
+        .values()
+        .map(|open| (open.device_set, open.channel))
+        .next()
+        .expect("a traffic channel")
+}
+
+fn burst(kind: DvFrameKind) -> DvFrame {
+    DvFrame {
+        kind,
+        ..DvFrame::default()
     }
 }
 
@@ -1501,11 +1529,11 @@ fn open_call(engine: &Arc<Engine>) -> (Follower, (u32, u32)) {
 }
 
 #[test]
-fn a_quiet_traffic_channel_closes_after_the_linger() {
+fn a_quiet_traffic_channel_closes_after_the_fade_and_hang() {
     let engine = engine();
     let (mut follower, carrier) = open_call(&engine);
     let traffic = follower.followers.values().next().map(|open| open.channel);
-    age_past_linger(&mut follower);
+    age_past_fade(&mut follower);
 
     follower.reconcile();
 
@@ -1523,24 +1551,77 @@ fn a_quiet_traffic_channel_closes_after_the_linger() {
 fn bursts_on_a_traffic_channel_keep_it_open() {
     let engine = engine();
     let (mut follower, _) = open_call(&engine);
-    let traffic = follower
-        .followers
-        .values()
-        .map(|open| (open.device_set, open.channel))
-        .next()
-        .expect("a traffic channel");
-    age_past_linger(&mut follower);
+    let traffic = traffic_of(&follower);
+    age_past_fade(&mut follower);
 
-    follower.observe(&record(
-        traffic,
-        &DvFrame {
-            kind: DvFrameKind::Voice,
-            ..DvFrame::default()
-        },
-    ));
+    follower.observe(&record(traffic, &burst(DvFrameKind::Voice)));
     follower.reconcile();
 
     assert_eq!(follower.followers.len(), 1);
+}
+
+#[test]
+fn a_terminator_closes_the_call_once_the_hang_passes() {
+    let engine = engine();
+    let (mut follower, _) = open_call(&engine);
+    let traffic = traffic_of(&follower);
+
+    follower.observe(&record(traffic, &burst(DvFrameKind::Terminator)));
+    follower.reconcile();
+    assert_eq!(follower.followers.len(), 1, "closed before the hang");
+    let hang = follower.systems[0].hang;
+    age_by(&mut follower, hang);
+    follower.reconcile();
+
+    assert!(follower.followers.is_empty());
+}
+
+#[test]
+fn no_hang_closes_the_call_on_its_terminator() {
+    let engine = engine();
+    let (mut follower, _) = open_call(&engine);
+    follower.systems[0].hang = Duration::ZERO;
+    let traffic = traffic_of(&follower);
+
+    follower.observe(&record(traffic, &burst(DvFrameKind::Terminator)));
+    follower.reconcile();
+
+    assert!(follower.followers.is_empty());
+}
+
+#[test]
+fn voice_after_a_terminator_keeps_the_call() {
+    let engine = engine();
+    let (mut follower, _) = open_call(&engine);
+    let traffic = traffic_of(&follower);
+
+    follower.observe(&record(traffic, &burst(DvFrameKind::Terminator)));
+    follower.observe(&record(traffic, &burst(DvFrameKind::Voice)));
+    let hang = follower.systems[0].hang;
+    age_by(&mut follower, hang);
+    follower.reconcile();
+
+    assert_eq!(follower.followers.len(), 1);
+}
+
+#[test]
+fn a_grant_update_does_not_revive_an_ended_call_but_a_new_call_does() {
+    let engine = engine();
+    let (mut follower, carrier) = open_call(&engine);
+    let traffic = traffic_of(&follower);
+    follower.observe(&record(traffic, &burst(DvFrameKind::Terminator)));
+
+    follower.observe(&record(
+        carrier,
+        &DvFrame {
+            source: Some(5),
+            ..grant_to(LOGICAL_CHANNEL, 1, 93)
+        },
+    ));
+    assert!(follower.followers.values().all(|open| open.ended.is_some()));
+
+    follower.observe(&record(carrier, &grant_to(LOGICAL_CHANNEL, 1, 94)));
+    assert!(follower.followers.values().all(|open| open.ended.is_none()));
 }
 
 fn analog_grant(channel: u16) -> DvFrame {
@@ -1687,6 +1768,7 @@ fn radio_follower(engine: &Arc<Engine>, radio: TrunkRadio) -> Follower {
             talkgroups: TrunkTalkgroups::default(),
             keys: Vec::new(),
             vocoder: None,
+            hang: Duration::from_secs(u64::from(sdrmm_wire::DEFAULT_TRUNK_HANG_S)),
             radio: Some(radio),
         }],
         carriers: HashMap::new(),

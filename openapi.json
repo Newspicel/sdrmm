@@ -29058,6 +29058,12 @@
           "discovery": {
             "$ref": "#/components/schemas/TrunkDiscovery"
           },
+          "hang_s": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Seconds a followed call's channel stays open after the call ends.",
+            "minimum": 0
+          },
           "ignore_crc": {
             "type": "boolean"
           },

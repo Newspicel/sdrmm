@@ -332,6 +332,14 @@ fn trunk_limits_follow_the_validation() {
     assert!(limits.band_spacing_hz.contains(limits.band_spacing_seed_hz));
     assert!(stepped(limits.min_search_step_hz));
     assert!(!stepped(limits.min_search_step_hz - 1));
+    assert!(limits.hang_s.contains(limits.hang_seed_s));
+    let hung = |hang_s| crate::TrunkNode {
+        hang_s,
+        ..crate::TrunkNode::default()
+    };
+    assert!(hung(limits.hang_s.min).valid());
+    assert!(hung(limits.hang_s.max).valid());
+    assert!(!hung(limits.hang_s.max + 1).valid());
 }
 
 #[test]

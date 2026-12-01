@@ -89,6 +89,7 @@ async fn one_probe_follows_the_band_to_the_channel_a_grant_points_at() {
         talkgroups: Default::default(),
         keys: Vec::new(),
         vocoder: None,
+        hang: Duration::from_secs(u64::from(sdrmm_wire::DEFAULT_TRUNK_HANG_S)),
         radio: Some(TrunkRadio {
             device_set,
             stream: 0,
@@ -172,6 +173,7 @@ async fn the_search_finds_the_other_repeater_of_a_capacity_plus_system() {
         talkgroups: Default::default(),
         keys: Vec::new(),
         vocoder: None,
+        hang: Duration::from_secs(u64::from(sdrmm_wire::DEFAULT_TRUNK_HANG_S)),
         radio: Some(TrunkRadio {
             device_set,
             stream: 0,

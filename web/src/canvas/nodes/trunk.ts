@@ -30,6 +30,8 @@ export const AUTO_PROTOCOL = TRUNK_LIMITS.auto_protocol;
 export const DEFAULT_BAND_SPACING_HZ = TRUNK_LIMITS.band_spacing_seed_hz;
 export const MIN_BAND_SPACING_HZ = TRUNK_LIMITS.band_spacing_hz.min;
 export const MAX_BAND_SPACING_HZ = TRUNK_LIMITS.band_spacing_hz.max;
+export const DEFAULT_HANG_S = TRUNK_LIMITS.hang_seed_s;
+export const MAX_HANG_S = TRUNK_LIMITS.hang_s.max;
 
 /** The decoders a trunk system can run on, in registry order. */
 export function trunkDecoders(

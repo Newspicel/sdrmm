@@ -60,8 +60,9 @@ pub mod tools;
 pub mod transmit;
 pub mod trunk;
 pub use trunk::{
-    AUTO_TRUNK_PROTOCOL, MAX_TRUNK_TALKGROUPS, TalkgroupName, TrunkCallSettings, TrunkKind,
-    TrunkScheme, TrunkSite, TrunkSpec, TrunkTalkgroups,
+    AUTO_TRUNK_PROTOCOL, DEFAULT_TRUNK_HANG_S, MAX_TRUNK_HANG_S, MAX_TRUNK_TALKGROUPS,
+    TalkgroupName, TrunkCallSettings, TrunkKind, TrunkScheme, TrunkSite, TrunkSpec,
+    TrunkTalkgroups,
 };
 pub mod units;
 pub mod voice_chat;

@@ -8056,6 +8056,11 @@ export interface components {
              */
             decoder?: string;
             discovery?: components["schemas"]["TrunkDiscovery"];
+            /**
+             * Format: int32
+             * @description Seconds a followed call's channel stays open after the call ends.
+             */
+            hang_s?: number;
             ignore_crc?: boolean;
             /** @description Voice privacy keys the followed calls are deciphered with. */
             keys?: components["schemas"]["VoiceKey"][];

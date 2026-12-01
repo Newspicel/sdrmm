@@ -326,6 +326,8 @@ pub struct TrunkLimits {
     pub talkgroups: usize,
     pub talkgroup_name_len: usize,
     pub auto_protocol: &'static str,
+    pub hang_s: Bounds<u32>,
+    pub hang_seed_s: u32,
 }
 
 pub const TRUNK_LIMITS: TrunkLimits = TrunkLimits {
@@ -341,6 +343,8 @@ pub const TRUNK_LIMITS: TrunkLimits = TrunkLimits {
     talkgroups: crate::trunk::MAX_TRUNK_TALKGROUPS,
     talkgroup_name_len: crate::trunk::MAX_TALKGROUP_NAME_LEN,
     auto_protocol: crate::trunk::AUTO_TRUNK_PROTOCOL,
+    hang_s: Bounds::new(0, crate::trunk::MAX_TRUNK_HANG_S),
+    hang_seed_s: crate::trunk::DEFAULT_TRUNK_HANG_S,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

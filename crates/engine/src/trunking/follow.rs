@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sdrmm_decoder::TrunkGrant;
 use sdrmm_wire::{
@@ -157,6 +157,9 @@ impl Follower {
             follower.granted = now;
             follower.heard = now;
             if grant.call.is_some() && follower.call != grant.call {
+                if !same_call(follower.call, grant.call) {
+                    follower.ended = None;
+                }
                 follower.call = grant.call;
                 self.publish();
             }
@@ -228,6 +231,7 @@ impl Follower {
                         call: grant.call,
                         granted: Instant::now(),
                         heard: Instant::now(),
+                        ended: None,
                     },
                 );
                 self.publish();
@@ -276,8 +280,8 @@ impl Follower {
         true
     }
 
-    /// Keeps a traffic channel open while bursts decode on it, and notes the talkgroup they
-    /// call. Reports whether the record came from one.
+    /// Keeps a traffic channel open while bursts decode on it, ends its call on a terminator, and
+    /// notes the talkgroup they call. Reports whether the record came from one.
     pub(super) fn note_traffic(&mut self, device_set: u32, channel: u32, frame: &DvFrame) -> bool {
         let Some((key, follower)) = self
             .followers
@@ -288,6 +292,17 @@ impl Follower {
         };
         let now = Instant::now();
         follower.heard = now;
+        if frame.slot.is_none() || key.slot().is_none() || frame.slot == key.slot() {
+            match frame.kind {
+                DvFrameKind::Terminator => {
+                    follower.ended.get_or_insert(now);
+                }
+                DvFrameKind::Header | DvFrameKind::Voice | DvFrameKind::Data => {
+                    follower.ended = None;
+                }
+                DvFrameKind::Control => {}
+            }
+        }
         if let Some(talkgroup) = talkgroups::called_group(frame) {
             talkgroups::hear(
                 &mut self.heard_talkgroups,
@@ -299,15 +314,16 @@ impl Follower {
         true
     }
 
-    /// Closes granted traffic channels nothing has used for [`super::FOLLOWER_LINGER`]. Known
-    /// carriers stay: no grant would open them again.
-    pub(super) fn retire_lingering(&mut self, engine: &Engine) {
+    /// Closes granted traffic channels whose call ended its system's hang ago. Known carriers
+    /// stay: no grant would open them again.
+    pub(super) fn retire_ended(&mut self, engine: &Engine) {
         let now = Instant::now();
         let quiet: Vec<FollowerKey> = self
             .followers
             .iter()
             .filter(|(key, follower)| {
-                matches!(key, FollowerKey::Granted { .. }) && follower.lingered(now)
+                matches!(key, FollowerKey::Granted { .. })
+                    && follower.retired(now, self.hang_of(key.system_node()))
             })
             .map(|(key, _)| key.clone())
             .collect();
@@ -328,6 +344,13 @@ impl Follower {
                 tracing::warn!(device_set, channel, %error, "could not remove a trunk follower");
             }
         }
+    }
+
+    fn hang_of(&self, system_node: &str) -> Duration {
+        self.systems
+            .iter()
+            .find(|system| system.node == system_node)
+            .map_or(Duration::ZERO, |system| system.hang)
     }
 
     pub(super) fn at_limit(&self, system_node: &str) -> bool {
@@ -391,6 +414,12 @@ impl Follower {
         }
         fresh
     }
+}
+
+/// Whether two grants name one call: grant updates often leave out the caller.
+fn same_call(held: Option<TrunkGrant>, granted: Option<TrunkGrant>) -> bool {
+    held.zip(granted)
+        .is_some_and(|(held, granted)| held.destination == granted.destination)
 }
 
 /// The squelch a followed call opens with: none where the decoder hears calls in its frames, and

@@ -24,6 +24,7 @@ fn system(node: &str) -> trunking::TrunkSystem {
         talkgroups: Default::default(),
         keys: Vec::new(),
         vocoder: None,
+        hang: Duration::from_secs(u64::from(sdrmm_wire::DEFAULT_TRUNK_HANG_S)),
         radio: None,
     }
 }

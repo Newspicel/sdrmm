@@ -43,9 +43,9 @@ const RETRY_MAX: Duration = Duration::from_secs(300);
 /// another call may take its receiver.
 const GRANT_HOLD: Duration = Duration::from_secs(3);
 
-/// How long a granted traffic channel keeps its receiver after its last grant or burst. Replies
-/// on a talkgroup find it still open; a quiet channel stops costing a decoder.
-const FOLLOWER_LINGER: Duration = Duration::from_secs(30);
+/// How long a call may go without a grant or burst before it counts as over, when its
+/// terminator was missed.
+const CALL_FADE: Duration = Duration::from_secs(3);
 
 /// How long a control channel may go without a control burst before the follower tries the
 /// site's other control channels.
@@ -70,6 +70,8 @@ pub struct TrunkSystem {
     pub keys: Vec<VoiceKey>,
     /// The serial port of the vocoder chip followed calls play through.
     pub vocoder: Option<String>,
+    /// How long a followed call's receiver stays open after the call ends.
+    pub hang: Duration,
 }
 
 /// What `system` sets on every call it follows, as `decoder`'s params.
@@ -166,20 +168,30 @@ struct FollowerChannel {
     granted: Instant,
     /// The last grant naming this channel or burst decoded on it.
     heard: Instant,
+    /// When a terminator ended the call, until a new call starts on the channel.
+    ended: Option<Instant>,
 }
 
 impl FollowerChannel {
     fn idle(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.granted) >= GRANT_HOLD
+        self.ended.is_some() || now.saturating_duration_since(self.granted) >= GRANT_HOLD
     }
 
-    /// Still carrying its call: granted again, or a burst decoded on it, within [`GRANT_HOLD`].
+    /// Still carrying its call: not ended, and granted again or a burst decoded on it within
+    /// [`GRANT_HOLD`].
     fn active(&self, now: Instant) -> bool {
-        self.call.is_some() && now.saturating_duration_since(self.heard) < GRANT_HOLD
+        self.call.is_some()
+            && self.ended.is_none()
+            && now.saturating_duration_since(self.heard) < GRANT_HOLD
     }
 
-    fn lingered(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.heard) >= FOLLOWER_LINGER
+    /// Done with its call for `hang`: since its terminator, or since [`CALL_FADE`] passed
+    /// without a grant or burst.
+    fn retired(&self, now: Instant, hang: Duration) -> bool {
+        match self.ended {
+            Some(ended) => now.saturating_duration_since(ended) >= hang,
+            None => now.saturating_duration_since(self.heard) >= hang.saturating_add(CALL_FADE),
+        }
     }
 }
 
@@ -474,7 +486,7 @@ impl Follower {
         for key in orphaned {
             self.drop_follower(&engine, &key);
         }
-        self.retire_lingering(&engine);
+        self.retire_ended(&engine);
         let nodes: Vec<&str> = self
             .systems
             .iter()

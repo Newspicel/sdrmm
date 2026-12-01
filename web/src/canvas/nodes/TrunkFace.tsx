@@ -1,4 +1,10 @@
-import { Chips, ChoiceChip, OptionalNumberChip, ToggleChip } from "../../components/face/Chips";
+import {
+  Chips,
+  ChoiceChip,
+  NumberChip,
+  OptionalNumberChip,
+  ToggleChip,
+} from "../../components/face/Chips";
 import { FaceFault } from "../../components/face/Fault";
 import { Readout, Readouts } from "../../components/face/Readouts";
 import { TextChip } from "../../components/face/TextChip";
@@ -35,11 +41,13 @@ import {
   channelPlanFrom,
   channelPlanRows,
   controlChannelStalled,
+  DEFAULT_HANG_S,
   fallbackControl,
   followerCall,
   followerPlace,
   formatSearchRanges,
   heardLatest,
+  MAX_HANG_S,
   maxChannel,
   megahertzHz,
   otherControlLabel,
@@ -157,10 +165,12 @@ export function TrunkFace({ node }: { node: PatchNode }) {
           </Chips>
         </InspectSection>
         <InspectSection label="Calls">
-          <TalkgroupChips
+          <CallChips
             talkgroups={talkgroups}
             heard={status?.heard}
+            hangS={node.data.hang_s ?? DEFAULT_HANG_S}
             onChange={(next) => edit({ talkgroups: withTalkgroups(talkgroups, next) })}
+            onHang={(hang_s) => edit({ hang_s })}
           />
         </InspectSection>
         <InspectSection label="Channel plan">
@@ -288,14 +298,18 @@ function SystemChips({
   );
 }
 
-function TalkgroupChips({
+function CallChips({
   talkgroups,
   heard,
+  hangS,
   onChange,
+  onHang,
 }: {
   talkgroups: TrunkTalkgroups;
   heard: readonly HeardTalkgroup[] | undefined;
+  hangS: number;
   onChange: (next: Partial<TrunkTalkgroups>) => void;
+  onHang: (hangS: number) => void;
 }) {
   const listed = talkgroupEntries(talkgroups);
   const entries = withHeard(listed, heard);
@@ -317,6 +331,17 @@ function TalkgroupChips({
           onChange={(next) => onChange({ listed_only: next })}
         />
       )}
+      <NumberChip
+        label="Hang"
+        title="Seconds a call's channel stays open after the call ends"
+        value={hangS}
+        unit="s"
+        min={0}
+        max={MAX_HANG_S}
+        step={1}
+        quiet={hangS === DEFAULT_HANG_S}
+        onCommit={onHang}
+      />
     </Chips>
   );
 }

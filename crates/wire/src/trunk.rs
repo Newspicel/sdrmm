@@ -6,6 +6,8 @@ pub const AUTO_TRUNK_PROTOCOL: &str = "auto";
 
 pub const MAX_TRUNK_TALKGROUPS: usize = 256;
 pub const MAX_TALKGROUP_NAME_LEN: usize = 48;
+pub const DEFAULT_TRUNK_HANG_S: u32 = 2;
+pub const MAX_TRUNK_HANG_S: u32 = 60;
 
 /// How a trunked protocol places its calls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -231,6 +233,12 @@ mod tests {
         };
         assert_eq!(spec(1).timeslots(), vec![None]);
         assert_eq!(spec(2).timeslots(), vec![Some(1), Some(2)]);
+    }
+
+    #[test]
+    fn an_old_node_without_a_hang_gets_the_default() {
+        let node: crate::TrunkNode = serde_json::from_str("{}").expect("empty node");
+        assert_eq!(node.hang_s, DEFAULT_TRUNK_HANG_S);
     }
 
     #[test]
