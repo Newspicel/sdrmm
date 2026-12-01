@@ -30,6 +30,14 @@ cargo test -p sdrmm-device-tektronix -- --ignored --nocapture --test-threads=1
 
 Streams every rate without loss, retunes and changes rate while streaming, checks a gain step moves the level by as much. The gain test needs FM broadcast on the input.
 
+## Signal Hound
+
+```sh
+cargo test -p sdrmm-device-signalhound -- --ignored --nocapture --test-threads=1
+```
+
+Same checks as Tektronix, plus IQ orientation: set `SDRMM_SIGNALHOUND_FM_HZ` to a strong FM station.
+
 ## KrakenSDR
 
 ```sh
