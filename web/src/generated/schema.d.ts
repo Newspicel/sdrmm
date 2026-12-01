@@ -3847,6 +3847,7 @@ export interface components {
             claims?: components["schemas"]["DeviceClaim"][];
             devices: components["schemas"]["DeviceInfo"][];
             synthetic: boolean;
+            unreached?: components["schemas"]["UnreachedRadio"][];
         };
         DfEstimate: {
             converged: boolean;
@@ -8185,6 +8186,12 @@ export interface components {
         UnboundReason: "not_wired" | "no_radio" | "radio_absent" | "radio_closed" | "not_placed" | "not_running" | "stopped" | "waiting" | "send_only";
         /** @enum {string} */
         Unit: "none" | "hz" | "db" | "dbfs" | "degrees" | "feet" | "metres" | "kilometres" | "knots" | "metres_per_second" | "feet_per_minute" | "celsius" | "percent" | "hectopascal" | "seconds" | "baud" | "millimetres" | "volts" | "db_hz" | "kilometres_per_hour" | "watts_per_square_metre" | "chips" | "wpm" | "dbm" | "psi" | "lux" | "kelvin";
+        /** @description A USB radio on the bus whose driver cannot reach it, with the failing check that says why. */
+        UnreachedRadio: {
+            backend: components["schemas"]["DeviceBackend"];
+            check: components["schemas"]["DoctorCheck"];
+            name: string;
+        };
         UpdateNanoVnaMeasurementRequest: {
             label: string;
             note?: string;

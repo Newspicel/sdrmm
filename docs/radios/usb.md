@@ -94,7 +94,7 @@ Direct `iiod` over USB or Ethernet (auto-discovers `pluto.local`, `192.168.2.1`,
 
 ## SDRplay
 
-Install [SDRplay API 3.15+](https://www.sdrplay.com/downloads/) and run `sdrplay_apiService` (no SoapySDR needed; no vendor code bundled). RF (LNA) and IF (0–39 dB) sliders both increase gain upward; AGC runs IF at 5/50/100 Hz.
+Install [SDRplay API 3.15+](https://www.sdrplay.com/downloads/) and run `sdrplay_apiService` (no SoapySDR needed; no vendor code bundled). Without it an attached RSP shows red in the radio list. SoapySDR's `miri` module is not used. RF (LNA) and IF (0–39 dB) sliders both increase gain upward; AGC runs IF at 5/50/100 Hz.
 
 - **RSPduo:** Tuner 1, Tuner 2, Dual Tuner (≤ 2 MS/s each), Master, and Slave appear as separate entries (busy modes hidden).
 - Containers: see [Docker SDRplay](../server/deployment.md#sdrplay-receivers). Remote RSPs: see [SDRconnect](network.md#sdrconnect).

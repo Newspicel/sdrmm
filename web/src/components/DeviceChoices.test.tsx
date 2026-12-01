@@ -25,6 +25,31 @@ describe("DeviceChoices", () => {
     );
   });
 
+  it("shows an attached radio its driver cannot reach, and what it needs", () => {
+    const html = render({
+      devices: [],
+      backends: [...BACKENDS],
+      synthetic: false,
+      unreached: [
+        {
+          backend: "sdrplay",
+          name: "SDRplay RSP",
+          check: {
+            id: "sdrplay.api",
+            name: "SDRplay API",
+            status: "fail",
+            detail: "not installed",
+            hint: "install it",
+          },
+        },
+      ],
+    });
+    expect(html).toContain("SDRplay RSP");
+    expect(html).toContain("needs SDRplay API");
+    expect(html).toContain('title="install it"');
+    expect(html).not.toContain("No radios found.");
+  });
+
   it("counts none when the server does not serve them", () => {
     const html = render({ devices: [VIRTUAL], backends: [...BACKENDS], synthetic: false });
     expect(html).toContain("Virtual");

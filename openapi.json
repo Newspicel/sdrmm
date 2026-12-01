@@ -13436,6 +13436,12 @@
           },
           "synthetic": {
             "type": "boolean"
+          },
+          "unreached": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnreachedRadio"
+            }
           }
         }
       },
@@ -29444,6 +29450,26 @@
           "lux",
           "kelvin"
         ]
+      },
+      "UnreachedRadio": {
+        "type": "object",
+        "description": "A USB radio on the bus whose driver cannot reach it, with the failing check that says why.",
+        "required": [
+          "backend",
+          "name",
+          "check"
+        ],
+        "properties": {
+          "backend": {
+            "$ref": "#/components/schemas/DeviceBackend"
+          },
+          "check": {
+            "$ref": "#/components/schemas/DoctorCheck"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
       },
       "UpdateNanoVnaMeasurementRequest": {
         "type": "object",

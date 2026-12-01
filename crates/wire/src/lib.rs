@@ -255,7 +255,7 @@ pub use rest::{
     PRESET_SNAPSHOT_VERSION, PatchChannelRequest, PlaybackAction, PlaybackRequest, PresetDevice,
     PresetInfo, PresetSnapshot, RecordingAnnotation, RecordingDownloadQuery, RecordingFormat,
     RecordingInfo, RecordingUpload, RecordingsResponse, SaveRadioRequest, SavedRadio, ServerStatus,
-    SignedOut, TemplateInfo, TemplatesResponse, TransportInfo, UserRole, VoiceCall,
+    SignedOut, TemplateInfo, TemplatesResponse, TransportInfo, UnreachedRadio, UserRole, VoiceCall,
     WebTransportInfo, WriteSerialRequest, WrittenSerial, device_claims, kinds_in,
 };
 pub use rotator::{

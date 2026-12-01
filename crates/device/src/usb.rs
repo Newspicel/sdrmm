@@ -103,6 +103,21 @@ impl BusWatch {
     }
 }
 
+/// The vendor and product id of every attached USB device, empty where the platform cannot list
+/// them. Opens no device.
+#[must_use]
+pub fn attached() -> Vec<(u16, u16)> {
+    match nusb::list_devices().wait() {
+        Ok(devices) => devices
+            .map(|device| (device.vendor_id(), device.product_id()))
+            .collect(),
+        Err(error) => {
+            tracing::debug!("usb enumeration unavailable: {error}");
+            Vec::new()
+        }
+    }
+}
+
 /// Fingerprints the attached USB devices, or `None` when the platform cannot report them.
 ///
 /// Reading the bus this way opens no device, so it is safe to call while a radio is streaming.

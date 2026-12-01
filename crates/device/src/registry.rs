@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use sdrmm_wire::{BackendSpec, DeviceBackend, DeviceInfo, DoctorCheck, UsbIdentity};
+use sdrmm_wire::{
+    BackendSpec, CheckStatus, DeviceBackend, DeviceInfo, DoctorCheck, UnreachedRadio, UsbIdentity,
+};
 
 use crate::{DeviceDriver, DeviceError, SdrDevice};
 
@@ -70,6 +72,33 @@ impl DeviceRegistry {
                     .filter_map(|(_, driver)| driver.health()),
             )
             .collect()
+    }
+
+    /// The radios in `attached` (vendor, product) whose driver reports itself unready, so a
+    /// radio a missing vendor library hides is still shown, with the check that would fix it.
+    #[must_use]
+    pub fn unreached(&self, attached: &[(u16, u16)]) -> Vec<UnreachedRadio> {
+        let mut unreached: Vec<UnreachedRadio> = Vec::new();
+        for (_, driver) in &self.drivers {
+            let spec = driver.spec();
+            if unreached.iter().any(|radio| radio.backend == spec.backend) {
+                continue;
+            }
+            let Some(name) = attached_name(&spec.usb, attached) else {
+                continue;
+            };
+            let Some(mut check) = driver.health().filter(|c| c.status != CheckStatus::Ok) else {
+                continue;
+            };
+            check.status = CheckStatus::Fail;
+            check.detail = format!("{}\n{name} attached", check.detail);
+            unreached.push(UnreachedRadio {
+                backend: spec.backend,
+                name,
+                check,
+            });
+        }
+        unreached
     }
 
     #[must_use]
@@ -221,6 +250,17 @@ impl DeviceRegistry {
     }
 }
 
+fn attached_name(identities: &[UsbIdentity], attached: &[(u16, u16)]) -> Option<String> {
+    identities
+        .iter()
+        .find(|identity| {
+            attached
+                .iter()
+                .any(|&(vendor, product)| identity.matches(vendor, product))
+        })
+        .map(|identity| identity.name.clone())
+}
+
 fn split_device_id(device_id: &str) -> Option<(DeviceBackend, &str)> {
     let (driver, key) = device_id.split_once(':')?;
     Some((DeviceBackend::parse(driver)?, key))
@@ -345,7 +385,7 @@ mod tests {
         fn rx_stop(&mut self) {}
     }
 
-    fn registry(drivers: impl IntoIterator<Item = Fake>) -> DeviceRegistry {
+    fn registry<D: DeviceDriver + 'static>(drivers: impl IntoIterator<Item = D>) -> DeviceRegistry {
         let mut registry = DeviceRegistry::new();
         for driver in drivers {
             registry.register(10, Box::new(driver));
@@ -413,6 +453,64 @@ mod tests {
             .map(|check| check.id)
             .collect();
         assert_eq!(reported, ["ailing.library"]);
+    }
+
+    struct Unready(CheckStatus);
+
+    impl DeviceDriver for Unready {
+        fn id(&self) -> DeviceBackend {
+            DeviceBackend::SDRPLAY
+        }
+
+        fn spec(&self) -> BackendSpec {
+            BackendSpec::bare(self.id()).usb([UsbIdentity::new(0x1df7, None, "SDRplay RSP")])
+        }
+
+        fn probe(&self) -> Vec<DeviceInfo> {
+            Vec::new()
+        }
+
+        fn open(&self, _info: &DeviceInfo) -> Result<Box<dyn SdrDevice>, DeviceError> {
+            Err(DeviceError::NotFound("unready".to_string()))
+        }
+
+        fn health(&self) -> Option<DoctorCheck> {
+            Some(DoctorCheck {
+                id: "sdrplay.api".to_string(),
+                name: "SDRplay API".to_string(),
+                status: self.0,
+                detail: "not installed".to_string(),
+                hint: Some("install it".to_string()),
+            })
+        }
+    }
+
+    #[test]
+    fn an_attached_radio_its_driver_cannot_reach_is_reported_as_a_fault() {
+        let registry = registry([Unready(CheckStatus::Warn)]);
+        let unreached = registry.unreached(&[(0x0bda, 0x2838), (0x1df7, 0x3010)]);
+        assert_eq!(unreached.len(), 1);
+        assert_eq!(unreached[0].backend, DeviceBackend::SDRPLAY);
+        assert_eq!(unreached[0].name, "SDRplay RSP");
+        assert_eq!(unreached[0].check.status, CheckStatus::Fail);
+        assert_eq!(
+            unreached[0].check.detail,
+            "not installed\nSDRplay RSP attached"
+        );
+    }
+
+    #[test]
+    fn a_ready_driver_or_an_empty_bus_reaches_everything() {
+        assert!(
+            registry([Unready(CheckStatus::Ok)])
+                .unreached(&[(0x1df7, 0x3010)])
+                .is_empty()
+        );
+        assert!(
+            registry([Unready(CheckStatus::Warn)])
+                .unreached(&[(0x0bda, 0x2838)])
+                .is_empty()
+        );
     }
 
     #[test]

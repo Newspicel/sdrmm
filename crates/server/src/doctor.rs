@@ -2,6 +2,7 @@ use std::path::Path;
 
 use sdrmm_wire::{
     ArrayStatus, CheckStatus, DeviceBackend, DeviceInfo, DoctorCheck, DoctorReport, SyncState,
+    UnreachedRadio,
 };
 
 const LANE_SUFFIX: &str = " lane ";
@@ -28,6 +29,10 @@ pub fn report(
 ) -> DoctorReport {
     let mut checks = vec![backends_check(registry)];
     checks.extend(registry.health());
+    escalate_unreached(
+        &mut checks,
+        registry.unreached(&sdrmm_device::usb::attached()),
+    );
     checks.extend(devices_checks(registry));
     checks.extend(usb_checks(registry));
     checks.push(path_check(
@@ -49,6 +54,14 @@ pub fn report(
         version: env!("CARGO_PKG_VERSION").to_string(),
         platform: format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH),
         checks,
+    }
+}
+
+fn escalate_unreached(checks: &mut [DoctorCheck], unreached: Vec<UnreachedRadio>) {
+    for radio in unreached {
+        if let Some(check) = checks.iter_mut().find(|check| check.id == radio.check.id) {
+            *check = radio.check;
+        }
     }
 }
 
@@ -609,6 +622,25 @@ mod tests {
             mode,
             openable,
         }
+    }
+
+    #[test]
+    fn a_driver_check_turns_red_when_its_radio_is_attached() {
+        let mut checks = vec![
+            check("sdrplay.api", CheckStatus::Warn, Some("install it")),
+            check("other", CheckStatus::Warn, None),
+        ];
+        let failing = check("sdrplay.api", CheckStatus::Fail, Some("install it"));
+        escalate_unreached(
+            &mut checks,
+            vec![UnreachedRadio {
+                backend: DeviceBackend::SDRPLAY,
+                name: "SDRplay RSP".to_string(),
+                check: failing.clone(),
+            }],
+        );
+        assert_eq!(checks[0], failing);
+        assert_eq!(checks[1].status, CheckStatus::Warn);
     }
 
     #[test]

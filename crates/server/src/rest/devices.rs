@@ -25,7 +25,11 @@ pub(super) async fn get_devices(
     State(state): State<AppState>,
 ) -> Result<Json<DevicesResponse>, AppError> {
     let engine = state.engine.clone();
-    let devices = tokio::task::spawn_blocking(move || engine.probe_devices()).await?;
+    let (devices, unreached) = tokio::task::spawn_blocking(move || {
+        let unreached = engine.registry().unreached(&sdrmm_device::usb::attached());
+        (engine.probe_devices(), unreached)
+    })
+    .await?;
     let claims = sdrmm_wire::device_claims(&state.resolved.current().graph, &devices);
     Ok(Json(DevicesResponse {
         devices,
@@ -33,6 +37,7 @@ pub(super) async fn get_devices(
         claims,
         adopted: state.engine.adopted_devices(),
         synthetic: sdrmm_engine::synthetic_devices_offered(),
+        unreached,
     }))
 }
 

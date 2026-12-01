@@ -24,6 +24,7 @@ export type BandwidthSetting = components["schemas"]["BandwidthSetting"];
 export type Range = components["schemas"]["Range"];
 export type ExtraSetting = components["schemas"]["ExtraSetting"];
 export type DevicesResponse = components["schemas"]["DevicesResponse"];
+export type UnreachedRadio = components["schemas"]["UnreachedRadio"];
 export type ChannelInfo = components["schemas"]["ChannelInfo"];
 export type BandMiss = components["schemas"]["BandMiss"];
 export type ChannelLevel = components["schemas"]["ChannelLevel"];

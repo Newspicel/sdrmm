@@ -203,6 +203,11 @@ fn soapy_hides_exactly_the_radios_this_build_drives_over_usb() {
         cfg!(feature = "ad936x"),
         "the AD936x boards Soapy calls plutosdr are driven over their own iiod connection"
     );
+    assert_eq!(
+        handles("miri"),
+        cfg!(feature = "sdrplay"),
+        "miri drives an RSP's Mirics chip without the SDRplay API and names the model wrong"
+    );
     assert!(
         !handles("sdrplay"),
         "the SDRplay driver reports unique serials and settles its duplicate by priority instead"

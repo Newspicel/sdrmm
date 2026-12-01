@@ -82,10 +82,8 @@ pub fn health(info: &RuntimeInfo) -> DoctorCheck {
                 .unwrap_or_else(|| "not installed".to_string())
         }),
         hint: (!installed).then(|| {
-            "SDRplay receivers need the vendor API, which is licensed for genuine SDRplay \
-             hardware and is not part of this package. Install it from \
-             https://www.sdrplay.com/downloads/ and make sure its service is running. Without \
-             it nothing else is affected, only RSP receivers stay invisible."
+            "install the SDRplay API from https://www.sdrplay.com/downloads/ and start its \
+             service. It is licensed for SDRplay hardware only, so it is not bundled."
                 .to_string()
         }),
     }
@@ -129,6 +127,7 @@ impl DeviceDriver for SdrplayDriver {
 
     fn spec(&self) -> sdrmm_wire::BackendSpec {
         sdrmm_wire::BackendSpec::new(DRIVER_ID, "SDRplay", sdrmm_wire::BackendReach::Local)
+            .soapy_module("miri")
             .usb([sdrmm_wire::UsbIdentity::new(0x1df7, None, "SDRplay RSP")])
     }
 
@@ -1178,6 +1177,14 @@ mod tests {
         assert_eq!(check.status, CheckStatus::Warn);
         assert!(check.detail.contains("ApiVersion failed"));
         assert!(check.hint.is_some());
+    }
+
+    #[test]
+    fn soapy_never_offers_an_rsp_this_driver_speaks_to() {
+        assert_eq!(
+            SdrplayDriver::new().spec().soapy_module.as_deref(),
+            Some("miri")
+        );
     }
 
     #[test]
