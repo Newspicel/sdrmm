@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { Capabilities } from "../lib/types";
 import {
   decoderRange,
   dialDigits,
@@ -13,7 +14,6 @@ import {
   stepDial,
   tuneTargetHz,
 } from "./dial";
-import type { Capabilities } from "../lib/types";
 import { dialId } from "./FrequencyDial";
 
 const WIDE = { min: 0, max: 6e9 };
@@ -27,7 +27,9 @@ describe("decoderRange", () => {
   });
 
   it("keeps a tuner's whole reach", () => {
-    const tuner = { freq_ranges: [{ min: 24e6, max: 1.7e9, step: null }] } as unknown as Capabilities;
+    const tuner = {
+      freq_ranges: [{ min: 24e6, max: 1.7e9, step: null }],
+    } as unknown as Capabilities;
     expect(decoderRange(tuner, 100e6, 2e6)).toEqual({ min: 24e6, max: 1.7e9 });
     expect(decoderRange(tuner, 24e6, 2e6)).toEqual({ min: 23e6, max: 1.7e9 });
   });

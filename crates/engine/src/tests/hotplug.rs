@@ -263,7 +263,10 @@ async fn a_radio_its_sender_retunes_is_opened_again_where_it_is_now() {
     let followed = engine.snapshot();
     assert_eq!(followed.device_sets[0].status, DeviceSetStatus::Running);
     assert_eq!(followed.device_sets[0].error, None);
-    assert_eq!(followed.device_sets[0].fault, None, "a sender's move is no fault");
+    assert_eq!(
+        followed.device_sets[0].fault, None,
+        "a sender's move is no fault"
+    );
     assert_eq!(followed.device_sets[0].settings.center_hz, Some(433.92e6));
     assert!(!moved.load(Ordering::SeqCst), "opened once, not again");
     engine.remove_device_set(ds).unwrap();

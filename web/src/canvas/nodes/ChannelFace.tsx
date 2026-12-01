@@ -207,7 +207,11 @@ function channelView(workspace: Workspace, id: string, typeId: string | null) {
         : {
             centerHz: laneCenterHz(set, stream),
             spanHz: laneRateHz(set, stream),
-            range: decoderRange(set.capabilities, laneCenterHz(set, stream), laneRateHz(set, stream)),
+            range: decoderRange(
+              set.capabilities,
+              laneCenterHz(set, stream),
+              laneRateHz(set, stream),
+            ),
           },
     unbound: unboundOf(runsOf(workspace.resolved, id)),
     carrier:

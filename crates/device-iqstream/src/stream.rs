@@ -11,7 +11,7 @@ use std::{
 };
 
 use sdrmm_device::{
-    BlockGap, CaptureStream, DeviceError, Next, Sample, SampleConverter, StopHandle, StreamFailure,
+    CaptureStream, DeviceError, Loss, Next, Sample, SampleConverter, StopHandle, StreamFailure,
     lock,
     net::{Connection, Read, SocketStop, udp_listener},
 };
@@ -474,16 +474,12 @@ impl CaptureStream for IqStream {
         Next::Idle
     }
 
-    fn dropped(&self) -> u64 {
-        0
-    }
-
     /// A stream without a header numbers nothing, so what it loses cannot be seen.
-    fn block_gap(&self, block: &Frame, _bytes_per_sample: u64) -> Option<BlockGap> {
-        matches!(self.framing, Framing::Packets(_)).then_some(BlockGap {
-            exact: 0,
-            estimated: block.lost,
-        })
+    fn loss(&self, block: &Frame, _bytes_per_sample: u64) -> Loss {
+        match self.framing {
+            Framing::Packets(_) => Loss::estimated(block.lost),
+            Framing::Bare(_) => Loss::None,
+        }
     }
 
     fn failure(&self) -> StreamFailure {
