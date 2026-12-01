@@ -1392,6 +1392,7 @@ fn pose_facing(heading_deg: f64) -> sdrmm_wire::PositionFix {
         speed_mps: None,
         track_deg: None,
         time: jiff::Timestamp::now().to_string(),
+        time_synced: false,
         attitude: sdrmm_wire::Attitude {
             heading_deg: Some(heading_deg.rem_euclid(360.0)),
             heading_accuracy_deg: Some(2.0),

@@ -9,8 +9,6 @@ pub const TRANSPORT_HEADER: usize = 10;
 pub const CRC_LEN: usize = 2;
 const CRC_POLY: u16 = 0x1021;
 const CRC_INIT: u16 = 0xFFFF;
-/// Files larger than this are given up rather than grown without bound.
-pub const MAX_FILE: usize = 48 << 20;
 /// NOAA's Rice image structure compression flag.
 const RICE_COMPRESSED: u8 = 1;
 /// The longest line an image structure can name, rounded up to whole Rice blocks.
@@ -49,6 +47,8 @@ struct Slot {
     sequence: u16,
     counter: u16,
     buf: Vec<u8>,
+    /// The longest file `buf` holds.
+    room: usize,
     primary: Option<Primary>,
     headers_done: bool,
     rice: Option<RiceLine>,
@@ -60,27 +60,23 @@ struct Slot {
 }
 
 impl Slot {
-    fn new() -> Self {
+    fn holding(room: usize) -> Self {
         Self {
             key: None,
             state: State::Idle,
             used: 0,
             sequence: 0,
             counter: 0,
-            buf: Vec::new(),
+            buf: Vec::with_capacity(room),
+            room,
             primary: None,
             headers_done: false,
             rice: None,
-            line_room: Vec::new(),
+            line_room: Vec::with_capacity(MOST_COLUMNS),
             lines: 0,
             lines_wanted: 0,
             lines_missing: 0,
         }
-    }
-
-    fn hold(&mut self, file: usize) {
-        self.buf.reserve(file);
-        self.line_room.reserve(MOST_COLUMNS);
     }
 
     fn begin(&mut self, sequence: u16, counter: u16) {
@@ -144,8 +140,8 @@ impl Slot {
         Some(data)
     }
 
-    /// False for a Rice image that packs more than one line a packet or would expand past
-    /// [`MAX_FILE`].
+    /// False for a Rice image that packs more than one line a packet or would expand past the
+    /// room held.
     fn setup_rice(&mut self) -> bool {
         let Some(headers) = Headers::parse(&self.buf) else {
             return true;
@@ -160,7 +156,7 @@ impl Slot {
             return true;
         }
         let expanded = usize::from(image.columns) * usize::from(image.lines);
-        if rice.lines_per_packet != 1 || self.buf.len().saturating_add(expanded) > MAX_FILE {
+        if rice.lines_per_packet != 1 || self.buf.len().saturating_add(expanded) > self.room {
             return false;
         }
         self.lines_wanted = u32::from(image.lines);
@@ -205,7 +201,8 @@ impl Slot {
 /// Collects the transport files of every virtual channel and APID from their space packets:
 /// checks each packet's CRC, follows the sequence count, and expands NOAA's Rice-coded image
 /// lines as they come. A lost line of a Rice image is filled black and counted; any other loss
-/// gives the file up and counts it.
+/// gives the file up and counts it. Every slot holds its room from the start, so a file grows
+/// nothing; one longer than the room is given up and counted, and no other file pays for it.
 pub struct SessionAssembler {
     slots: Vec<Slot>,
     clock: u64,
@@ -214,24 +211,15 @@ pub struct SessionAssembler {
 }
 
 impl SessionAssembler {
+    /// Assembles up to `slots` files at once, each of up to `room` bytes once expanded.
     #[must_use]
-    pub fn new(slots: usize) -> Self {
+    pub fn new(slots: usize, room: usize) -> Self {
         Self {
-            slots: (0..slots.max(1)).map(|_| Slot::new()).collect(),
+            slots: (0..slots.max(1)).map(|_| Slot::holding(room)).collect(),
             clock: 0,
             stats: SessionStats::default(),
             finished: None,
         }
-    }
-
-    /// Holds room for files of up to `file` bytes in every slot, so assembling one grows
-    /// nothing. A longer file, up to [`MAX_FILE`], still assembles.
-    #[must_use]
-    pub fn holding(mut self, file: usize) -> Self {
-        for slot in &mut self.slots {
-            slot.hold(file.min(MAX_FILE));
-        }
-        self
     }
 
     #[must_use]
@@ -350,7 +338,7 @@ impl SessionAssembler {
     }
 
     fn take(&mut self, index: usize, data: &[u8]) {
-        if self.slots[index].buf.len() + data.len() > MAX_FILE {
+        if self.slots[index].buf.len() + data.len() > self.slots[index].room {
             self.lose(index);
             return;
         }

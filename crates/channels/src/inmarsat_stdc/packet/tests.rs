@@ -448,3 +448,104 @@ fn a_frame_too_damaged_to_parse_still_ages_a_split_packet() {
     assert_eq!(parser.parse_frame(&tail, &mut out), 1);
     assert!(out.is_empty(), "{out:?}");
 }
+
+fn egc_part(msg_seq: u16, pkt_seq: u8, continuation: bool) -> Vec<u8> {
+    egc_packet(
+        0xB0,
+        0x31,
+        continuation,
+        0,
+        (msg_seq, pkt_seq),
+        0,
+        &[b'A'; 240],
+    )
+}
+
+#[test]
+fn unfinished_messages_wait_in_the_room_the_parser_holds() {
+    let mut parser = PacketParser::new();
+    let mut out = Vec::with_capacity(MOST_PACKETS);
+    let waiting = |n: u16| {
+        let data = build_packet(&[&[0xAA, 10, 0x65, n as u8, 0][..], b"HELLO"].concat());
+        let part = egc_packet(0xB0, 0x31, true, 0, (n, 1), 0, &[b'A'; 40]);
+        [part, data].concat()
+    };
+    let frames: Vec<Vec<u8>> = (0..3 * MAX_ASSEMBLIES as u16)
+        .collect::<Vec<_>>()
+        .chunks(8)
+        .map(|numbers| numbers.iter().flat_map(|&n| waiting(n)).collect())
+        .collect();
+    let (head, _) = split_egc();
+    let quiet = [egc_part(500, 1, true), head].concat();
+    sdrmm_test_support::assert_no_alloc("an EGC part and a split packet's head", || {
+        parser.parse_frame(&quiet, &mut out);
+    });
+    assert!(out.is_empty(), "{out:?}");
+    let grown = sdrmm_test_support::measure_growth(|| {
+        for frame in &frames {
+            parser.parse_frame(frame, &mut out);
+            out.clear();
+        }
+    });
+    assert_eq!(grown, 0);
+    assert_eq!(parser.egc.len(), MAX_ASSEMBLIES);
+    assert_eq!(parser.channels.len(), MAX_ASSEMBLIES);
+    assert_eq!(
+        parser.lost.rejected(),
+        1,
+        "the room held every part, and only the split packet's rest never came"
+    );
+}
+
+#[test]
+fn a_part_that_finds_no_room_is_counted_and_its_message_ends_incomplete() {
+    let mut parser = PacketParser::new();
+    let mut out = Vec::with_capacity(MOST_PACKETS);
+    let frames: Vec<Vec<u8>> = (1..=u8::MAX)
+        .map(|pkt_seq| [egc_part(1, pkt_seq, true), egc_part(2, pkt_seq, true)].concat())
+        .collect();
+    let grown = sdrmm_test_support::measure_growth(|| {
+        for frame in &frames {
+            parser.parse_frame(frame, &mut out);
+            assert!(parser.parts.used() <= PARTS_ROOM);
+        }
+    });
+    assert_eq!(grown, 0);
+    assert!(out.is_empty(), "{out:?}");
+    let held = PARTS_ROOM / 240;
+    assert_eq!(parser.parts.used(), held * 240);
+    assert_eq!(parser.lost.rejected() as usize, 2 * 255 - held);
+    parser.parse_frame(&egc_packet(0xB0, 0x31, false, 0, (1, 0), 0, b""), &mut out);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].details["incomplete"], true);
+    assert!(!out[0].checksum_ok);
+    assert!(parser.parts.used() < held * 240, "its room came back");
+}
+
+#[test]
+fn a_split_packet_longer_than_its_room_is_given_up_and_counted() {
+    let mut parser = PacketParser::new();
+    let mut out = Vec::with_capacity(MOST_PACKETS);
+    let head = medium([&[0xBD, 0, 0xC0, 0x13, 0x88][..], &[0x55; 200]].concat());
+    let tail = medium([&[0xBE, 0][..], &[0x55; 250]].concat());
+    let frames = SPLIT_ROOM / 250 + 2;
+    let grown = sdrmm_test_support::measure_growth(|| {
+        parser.parse_frame(&head, &mut out);
+        for _ in 0..frames {
+            parser.parse_frame(&tail, &mut out);
+            assert!(parser.split.len() <= SPLIT_ROOM);
+        }
+    });
+    assert_eq!(grown, 0);
+    assert!(out.is_empty(), "{out:?}");
+    assert!(parser.multiframe.is_none());
+    assert_eq!(parser.lost.rejected(), 1);
+    let (head, tail) = split_egc();
+    parser.parse_frame(&head, &mut out);
+    parser.parse_frame(&tail, &mut out);
+    assert_eq!(
+        find(&out, "egc-message").text.as_deref(),
+        Some("SPLIT ACROSS FRAMES"),
+        "the room is whole again"
+    );
+}

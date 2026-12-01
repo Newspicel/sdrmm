@@ -184,6 +184,18 @@ fn carriers_cross_on_their_own_plane() {
 }
 
 #[test]
+fn a_decoder_names_its_build_by_the_bytes_it_was_built_from() {
+    let build = |plane| {
+        let decoder = painting(ABI_VERSION, plane_code(Some(plane))).expect("loads");
+        decoder.build().map(str::to_owned)
+    };
+    let level = build(SymbolPlane::Level);
+    assert!(level.is_some());
+    assert_eq!(level, build(SymbolPlane::Level));
+    assert_ne!(level, build(SymbolPlane::Carriers));
+}
+
+#[test]
 fn a_plugin_newer_or_older_than_the_host_is_refused() {
     for abi in [ABI_VERSION - 1, ABI_VERSION + 1] {
         let refused = painting(abi, 0);

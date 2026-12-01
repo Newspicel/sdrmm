@@ -200,6 +200,20 @@ impl CpmDemod<IqFront> {
     pub fn reset(&mut self) {
         self.clear();
     }
+
+    /// Back to how it was built, so the next block reads as a new demodulator's first.
+    pub fn rewind(&mut self) {
+        match &mut self.front.0 {
+            IqKind::Quadrature(demod) => demod.reset(),
+            IqKind::Tones(tones) => {
+                tones.plus.reset();
+                tones.minus.reset();
+                tones.tracker.reset();
+            }
+        }
+        self.matched.reset();
+        self.clear();
+    }
 }
 
 impl CpmDemod<RealFront> {

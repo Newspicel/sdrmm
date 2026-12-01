@@ -87,6 +87,7 @@ fn pose(latitude: f64) -> PositionFix {
         speed_mps: None,
         track_deg: None,
         time: "2026-09-28T12:00:00Z".to_owned(),
+        time_synced: false,
         attitude: Attitude {
             heading_deg: Some(87.5),
             heading_accuracy_deg: Some(6.0),
@@ -406,7 +407,7 @@ async fn a_phone_an_hour_behind_finds_the_servers_time() {
     assert_eq!(reply.sent_us, sent_us);
     assert!(reply.received_us >= sent_us + HOUR_US, "{reply:?}");
     assert!(
-        (sample.offset_us - HOUR_US).abs() <= sample.delay_us / 2 + 1,
+        (sample.offset_us() - HOUR_US).abs() <= sample.delay_us() / 2 + 1,
         "{sample:?}"
     );
 }

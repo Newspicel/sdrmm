@@ -170,12 +170,18 @@ impl Ddc {
     /// Makes room for blocks of up to `block` samples, so neither the first block nor the
     /// first after a move off the centre grows anything.
     pub fn hold(&mut self, block: usize) {
-        let first = self.stages.first().map_or(1, Decimator::factor);
-        let staged = block.div_ceil(first) + 1;
-        self.mixed.reserve(block);
-        self.work_in.reserve(staged);
-        self.work_out.reserve(staged);
-        self.staged.reserve(self.longest_output(block));
+        let Some(first) = self.stages.first().map(Decimator::factor) else {
+            self.mixed.reserve(block);
+            return;
+        };
+        let chunk = block.min(CHUNK);
+        let passed = chunk.div_ceil(first) + 1;
+        let batched = (self.batch + passed).min(block.div_ceil(first) + 1);
+        self.mixed.reserve(chunk);
+        self.work_in.reserve(batched);
+        self.work_out.reserve(batched);
+        self.staged
+            .reserve(self.longest_output(batched * first) + self.stages.len());
     }
 
     /// The most samples a block of `block` comes out as.

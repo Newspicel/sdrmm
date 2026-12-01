@@ -95,11 +95,21 @@ pub(crate) fn msk144_decoder() -> Positive {
     reads(&[r#""text":"CQ K1JT FN20""#]).hearing(msk144::tests::fixture)
 }
 
+/// The shortest Q65 period and a few candidates a pass: a window that cuts the signal short
+/// tries every candidate in vain, and a fixture read twice slides through many of them.
+fn q65_brief() -> Q65Params {
+    Q65Params {
+        period: Q65Period::S15,
+        max_candidates: 4,
+        ..Q65Params::default()
+    }
+}
+
 pub(crate) fn q65_decoder() -> Positive {
     reads(&[r#""text":"CQ W1AW FN42""#]).hearing(|| {
         slot::<Q65Channel>(
-            ChannelParams::of(&Q65Params::default()).expect("q65 settings"),
-            synth::q65_slot("W1AW", "FN42", 1_500.0).expect("a synthetic signal"),
+            ChannelParams::of(&q65_brief()).expect("q65 settings"),
+            synth::q65_period(&q65_brief(), "W1AW", "FN42", 1_500.0).expect("a synthetic signal"),
         )
     })
 }

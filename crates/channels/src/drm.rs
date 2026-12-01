@@ -13,6 +13,7 @@ pub(crate) mod coding;
 mod estimate;
 pub(crate) mod fac;
 mod framing;
+mod inline;
 pub(crate) mod mlc;
 pub(crate) mod mode;
 pub(crate) mod msc;

@@ -314,6 +314,34 @@ fn block_splits_do_not_change_the_symbols() {
 }
 
 #[test]
+fn a_rewound_demodulator_reads_as_a_new_one() {
+    let four = four_level(1_944.0);
+    let two = CpmParams::from_h(Mapping::natural(2), 0.5, pulse::rect(SPS, Norm::Area), SPS);
+    let rect = pulse::rect(SPS, Norm::Area);
+    let builds: [(&CpmParams, &dyn Fn() -> CpmDemod); 3] = [
+        (&four, &|| CpmDemod::new(&four, &rx_rrc(), TIMING_BW_BURST)),
+        (&two, &|| CpmDemod::new(&two, &rect, TIMING_BW_BURST)),
+        (&two, &|| CpmDemod::tones(&two, &rect, TIMING_BW_BURST)),
+    ];
+    for (params, build) in builds {
+        let m = params.mapping().m();
+        let before = transmit(params, &draws(700, m, 0x0b0e));
+        let after = transmit(params, &draws(500, m, 0x0a57));
+        let mut fresh = Vec::new();
+        build().process(&after, &mut fresh);
+
+        let mut demod = build();
+        listening(&mut demod, 0x1157);
+        demod.process(&before, &mut Vec::new());
+        demod.rewind();
+        let mut rewound = Vec::new();
+        demod.process(&after, &mut rewound);
+        assert!(!fresh.is_empty());
+        assert_eq!(fresh, rewound, "{m} levels");
+    }
+}
+
+#[test]
 fn a_keyed_transmitter_does_not_lose_its_clock_in_the_dead_time() {
     const ON: usize = 132;
     const FRAME: usize = 288;

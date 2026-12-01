@@ -8928,6 +8928,7 @@ name = "sdrmm-decoder"
 version = "0.0.0"
 dependencies = [
  "num-complex",
+ "rtrb",
  "sdrmm-codec",
  "sdrmm-dsp",
  "sdrmm-modem",

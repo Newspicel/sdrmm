@@ -14,7 +14,10 @@ use sdrmm_wire::{
 };
 
 use history::{RecordedSettings, Step};
-use upgraded::{StoredRow, Upgraded, read_row, read_workspace_state, write_workspace_state};
+use upgraded::{
+    StoredRow, Upgraded, read_row, read_workspace_state, settle_workspace_state,
+    write_workspace_state,
+};
 
 use crate::events::Routed;
 
@@ -506,8 +509,24 @@ pub struct SettingsStep<'a> {
     pub after: &'a WorkspaceState,
 }
 
-/// A workspace after an undo or a redo, with the settings the step reached: `None` when the step
-/// only rearranged the canvas and the radios should be left where they are.
+/// A preset read from the store, beside the stored choices the read had to move.
+pub struct LoadedPreset {
+    pub snapshot: PresetSnapshot,
+    pub moved: Vec<MovedPresetChoices>,
+}
+
+/// The fields of one preset channel whose stored choice its form no longer offers: the
+/// channel at `channel` under the radio the preset drew as `device`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MovedPresetChoices {
+    pub device: String,
+    pub channel: usize,
+    pub fields: Vec<String>,
+}
+
+/// A workspace after an undo or a redo, with the settings the step reached as they are now
+/// stored: `None` when the step only rearranged the canvas and the radios should be left
+/// where they are.
 pub struct SteppedWorkspace {
     pub detail: WorkspaceDetail,
     pub settings: Option<WorkspaceState>,
@@ -591,6 +610,12 @@ impl Store {
     }
 
     pub fn preset_snapshot(&self, id: i64) -> Result<PresetSnapshot, StoreError> {
+        self.load_preset(id).map(|loaded| loaded.snapshot)
+    }
+
+    /// The preset as it enters a workspace: stored choices a form no longer offers moved onto
+    /// ones it does, each named in `moved`, and every channel held as its decoder shapes it.
+    pub fn load_preset(&self, id: i64) -> Result<LoadedPreset, StoreError> {
         let json: String = self
             .lock()
             .query_row(
@@ -601,18 +626,27 @@ impl Store {
             .optional()?
             .ok_or(StoreError::PresetNotFound(id))?;
         let mut snapshot: PresetSnapshot = serde_json::from_str(&json)?;
+        let mut moved = Vec::new();
         for device in &mut snapshot.devices {
             if let Some(migrated) = migrated_recording_device_id(&device.device_id)
                 .or_else(|| steps::migrated_generator_device_id(&device.device_id))
             {
                 device.device_id = migrated;
             }
-            for channel in &mut device.channels {
-                steps::snap_choices(&channel.params.type_id, &mut channel.params.settings);
-                steps::shape_params(&mut channel.params);
+            for (index, channel) in device.channels.iter_mut().enumerate() {
+                let params = &mut channel.params;
+                let fields = steps::snap_choices(&params.type_id, &mut params.settings);
+                steps::shape_params(params);
+                if !fields.is_empty() {
+                    moved.push(MovedPresetChoices {
+                        device: device.node.clone(),
+                        channel: index,
+                        fields,
+                    });
+                }
             }
         }
-        Ok(snapshot)
+        Ok(LoadedPreset { snapshot, moved })
     }
 
     pub fn delete_preset(&self, id: i64) -> Result<(), StoreError> {
@@ -1161,10 +1195,10 @@ impl Store {
         let row = read_row(&tx, id)?;
         let held = row.snapshot(&tx, id)?;
         let saved = read_workspace_state(&tx, id)?;
-        let reached = history::reach(&tx, id, author, step, &held, &saved)?.ok_or(end)?;
+        let mut reached = history::reach(&tx, id, author, step, &held, &saved)?.ok_or(end)?;
         let revision = row.revision.saturating_add(1);
-        if let Some(settings) = &reached.settings {
-            write_workspace_state(&tx, id, settings)?;
+        if let Some(settings) = &mut reached.settings {
+            *settings = settle_workspace_state(&tx, id, settings)?;
         }
         let upgraded = Upgraded::of(&reached.snapshot)?;
         upgraded.write(&tx, id, revision)?;

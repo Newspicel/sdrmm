@@ -1541,6 +1541,44 @@ async fn a_node_gets_back_what_its_decoder_shaped_held_and_running() {
 }
 
 #[tokio::test]
+async fn a_history_step_leaves_the_running_channel_on_what_the_store_holds() {
+    let (defaults, key, value) = shaping_edit();
+    let type_id = defaults.params.type_id();
+    let app = test_router();
+    let snapshot = virtual_snapshot("band", &[("digi", type_id, "iq")]);
+    let workspace = put_active_workspace(&app, &snapshot).await;
+    apply(&app, workspace).await;
+    let both = async || {
+        let running = get_state(&app).await.device_sets[0].channels[0]
+            .settings
+            .clone();
+        let detail = workspace_detail(&app, workspace).await;
+        let stored = detail.state.channel("digi").expect("kept").settings.clone();
+        (running.params, stored.params)
+    };
+
+    let mut edit = get_state(&app).await.device_sets[0].channels[0]
+        .settings
+        .clone();
+    edit.params = ChannelParams::holding(type_id, edit.params.settings.clone());
+    edit.params.settings[key.as_str()] = value;
+    let body = serde_json::json!({"settings": edit}).to_string();
+    let path = "/api/workspaces/active/nodes/digi/channel";
+    let (status, _) = request(app.clone(), "PATCH", path, Some(&body)).await;
+    assert_eq!(status, 204);
+
+    step(&app, workspace, "undo").await;
+    let (running, stored) = both().await;
+    assert_eq!(running, defaults.params);
+    assert_eq!(running, stored);
+
+    step(&app, workspace, "redo").await;
+    let (running, stored) = both().await;
+    assert!(running.asked.is_some(), "{running:?}");
+    assert_eq!(running, stored);
+}
+
+#[tokio::test]
 async fn settings_of_another_channel_type_are_refused() {
     let app = test_router();
     let snapshot = virtual_snapshot("band", &[("voice", "nfm", "iq")]);

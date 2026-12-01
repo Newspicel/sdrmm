@@ -1,11 +1,17 @@
 use sdrmm_dsp::coding::bits::{byte_bits, crc_msb_inverted as crc};
 
+use super::inline::Inline;
+
 const MARKER: [u8; 4] = [0xFF; 4];
 const SEGMENTS: usize = 8;
 const BODY: usize = 16;
 const SEGMENT: usize = 2 + BODY + 2 + 4;
 const CLEAR: u8 = 0b0001;
 
+/// A whole message: its eight segments, each byte read as up to three.
+pub type Message = Inline<{ 3 * SEGMENTS * BODY }>;
+
+/// The text message of a service, held without heap: it is put together on the DSP thread.
 #[derive(Default)]
 pub struct TextMessage {
     segment: [u8; SEGMENT],
@@ -15,7 +21,7 @@ pub struct TextMessage {
     parts: [[u8; BODY]; SEGMENTS],
     lengths: [Option<u8>; SEGMENTS],
     last: Option<usize>,
-    pub message: Option<String>,
+    pub message: Option<Message>,
     pub segments_ok: u32,
     pub segments_bad: u32,
 }
@@ -101,11 +107,8 @@ impl TextMessage {
             bytes[used..used + length].copy_from_slice(&part[..length]);
             used += length;
         }
-        let text = String::from_utf8_lossy(&bytes[..used]);
-        let text = text.trim_matches(char::is_control);
-        if self.message.as_deref() != Some(text) {
-            self.message = Some(text.to_owned());
-        }
+        let text = Message::lossy(&bytes[..used]);
+        self.message = Some(Message::of(text.as_str().trim_matches(char::is_control)));
     }
 }
 
@@ -148,7 +151,7 @@ mod tests {
             text.push(piece);
         }
         assert_eq!(
-            text.message.as_deref(),
+            text.message.as_ref().map(Message::as_str),
             Some("Rust on the short waves, live")
         );
         assert_eq!(text.segments_ok, 2);
@@ -164,5 +167,21 @@ mod tests {
         }
         assert_eq!(text.message, None);
         assert_eq!(text.segments_bad, 1);
+    }
+
+    #[test]
+    fn a_message_is_put_together_and_forgotten_without_allocating() {
+        let longest = "DRM".repeat(SEGMENTS * BODY / 3 + 1);
+        let longest = &longest[..SEGMENTS * BODY];
+        let pieces = pieces(longest, false);
+        let mut text = TextMessage::default();
+        sdrmm_test_support::assert_no_alloc("a text message", || {
+            for &piece in &pieces {
+                text.push(piece);
+            }
+            assert_eq!(text.message.as_ref().map(Message::as_str), Some(longest));
+            text.reset();
+        });
+        assert_eq!(text.message, None);
     }
 }

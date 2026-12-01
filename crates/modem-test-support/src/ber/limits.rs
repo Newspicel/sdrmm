@@ -1,4 +1,4 @@
-use std::{fs, io, path::Path};
+use std::{fs, io, path::Path, thread};
 
 use serde::{Deserialize, Serialize};
 
@@ -267,6 +267,58 @@ pub fn search_axis_limit(
         }
     }
     lo
+}
+
+/// [`search_axis_limit`] taking two bisection steps a round, their three probes side by side.
+/// A probe answers for its value alone, so the limit found is the same and only the wait is
+/// shorter. `metric_at` makes what it needs afresh on each call.
+pub fn search_axis_limit_apart(
+    criterion: Criterion,
+    max_axis: f64,
+    tolerance: f64,
+    metric_at: impl Fn(f64) -> f64 + Sync,
+) -> f64 {
+    let limit = criterion.limit();
+    let passes = |value: f64| metric_at(value) <= limit;
+    let [floor, ceiling, _] = side_by_side(&passes, [0.0, max_axis, 0.0]);
+    if !floor {
+        return 0.0;
+    }
+    if ceiling {
+        return max_axis;
+    }
+    let (mut lo, mut hi) = (0.0f64, max_axis);
+    let mut steps = 0;
+    let unsettled = |lo: f64, hi: f64, steps: u32| steps < MAX_SEARCH_ITERS && hi - lo > tolerance;
+    while unsettled(lo, hi, steps) {
+        let mid = f64::midpoint(lo, hi);
+        let quarters = [f64::midpoint(lo, mid), f64::midpoint(mid, hi)];
+        let [at_mid, at_low, at_high] = side_by_side(&passes, [mid, quarters[0], quarters[1]]);
+        (lo, hi) = if at_mid { (mid, hi) } else { (lo, mid) };
+        steps += 1;
+        if unsettled(lo, hi, steps) {
+            let (quarter, passed) = if at_mid {
+                (quarters[1], at_high)
+            } else {
+                (quarters[0], at_low)
+            };
+            (lo, hi) = if passed { (quarter, hi) } else { (lo, quarter) };
+            steps += 1;
+        }
+    }
+    lo
+}
+
+/// Whether each of `values` passes, the three asked at once.
+fn side_by_side(passes: &(impl Fn(f64) -> bool + Sync), values: [f64; 3]) -> [bool; 3] {
+    thread::scope(|scope| {
+        let asked = values.map(|value| scope.spawn(move || passes(value)));
+        asked.map(|answer| {
+            answer
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+    })
 }
 
 pub fn measure_axis_row(
@@ -859,6 +911,20 @@ mod tests {
             .join(format!("sdrmm-modem-limits-missing-{}", std::process::id()))
             .join("table.json");
         check_or_write_baseline(&sample_table(), &path, 0.2);
+    }
+
+    #[test]
+    fn the_search_side_by_side_finds_what_the_search_in_turn_finds() {
+        for threshold in [-1.0, 0.0, 3.7, 41.0, 99.9, 200.0, 250.0] {
+            let metric = |value: f64| if value <= threshold { 0.0 } else { 1.0 };
+            for tolerance in [0.3, 1.0, 7.0] {
+                assert_eq!(
+                    search_axis_limit_apart(Criterion::FailureBer, 200.0, tolerance, metric),
+                    search_axis_limit(Criterion::FailureBer, 200.0, tolerance, metric),
+                    "threshold {threshold}, tolerance {tolerance}"
+                );
+            }
+        }
     }
 
     #[test]

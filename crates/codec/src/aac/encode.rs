@@ -61,7 +61,6 @@ fn read_ics(
     }
     let offsets = band_offsets(rate_hz, info.short())?;
     let words = standard_positions(info, &sections, offsets)
-        .into_iter()
         .map(|(codebook, window, line)| {
             read_codeword(reader, codebook).map(|partial| partial.finish(window, line))
         })

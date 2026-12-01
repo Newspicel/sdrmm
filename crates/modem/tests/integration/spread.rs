@@ -21,12 +21,12 @@ use sdrmm_modem_test_support::ber::{
     e2e::{Payloads, channel_at_margin, loopback},
     impair::{Cfo, ChannelSpec, ClockError, Drift, Interferer, IqImbalance, TimingOffset},
     limits::{self, CompositeProfile, LimitRow, LimitsTable},
-    sweep::{self, Link},
+    sweep::{self, Link, Prefix},
     theory,
 };
 
 use crate::baselines::{baseline_path, load_curve, sensitivity};
-use crate::limit_rows::axis_row;
+use crate::limit_rows::{axis_row, axis_row_apart};
 
 type Row = (
     &'static str,
@@ -100,15 +100,21 @@ fn every_chain_round_trips_clean_at_high_ebn0() {
 
 #[test]
 fn every_committed_curve_matches_its_baseline() {
-    for (name, link, grid, seed, stem) in ROWS {
-        sweep::assert_prefix_matches(
+    let committed: Vec<(Tier, Curve)> = ROWS
+        .iter()
+        .map(|(_, _, grid, seed, stem)| (Tier::full(grid, *seed, FULL_CAP), load_curve(stem)))
+        .collect();
+    let prefixes: Vec<Prefix<'_>> = ROWS
+        .iter()
+        .zip(&committed)
+        .map(|((name, link, ..), (full, committed))| Prefix {
             name,
-            &link(),
-            &ChannelSpec::default(),
-            &Tier::full(grid, *seed, FULL_CAP),
-            &load_curve(stem),
-        );
-    }
+            link: *link,
+            full,
+            committed,
+        })
+        .collect();
+    sweep::assert_prefixes_match(&prefixes);
 }
 
 #[test]
@@ -525,38 +531,48 @@ fn css_rows(link: &Link, op_db: f64, seed: u64) -> Vec<LimitRow> {
     ]
 }
 
+const CLOCK_ROW: (&str, f64) = ("sample clock", 5.0);
+const CRYSTAL_ROW: (&str, f64) = ("shared crystal", 1.0);
+
+fn off_clock(ppm: f64) -> ChannelSpec {
+    ChannelSpec::default().clock(ClockError::new(ppm))
+}
+
+/// A sample clock and a carrier off by the same `ppm`, as one crystal sets both.
+fn off_crystal(ppm: f64) -> ChannelSpec {
+    off_clock(ppm).cfo(Cfo::from_hz(
+        ppm * 1e-6 * CSS_SHARED_CARRIER_HZ,
+        CSS_BANDWIDTH,
+    ))
+}
+
 fn css_clock_row(link: &Link, op_db: f64, seed: u64) -> LimitRow {
-    axis_row("sample clock", "ppm", CSS_CLOCK_AXIS_PPM, 5.0, |ppm| {
-        probe(
-            link,
-            &ChannelSpec::default().clock(ClockError::new(ppm)),
-            op_db,
-            seed,
-        )
+    let (axis, tolerance) = CLOCK_ROW;
+    axis_row(axis, "ppm", CSS_CLOCK_AXIS_PPM, tolerance, |ppm| {
+        probe(link, &off_clock(ppm), op_db, seed)
     })
 }
 
 fn css_crystal_row(link: &Link, op_db: f64, seed: u64) -> LimitRow {
-    axis_row("shared crystal", "ppm", css_alias_ppm(), 1.0, |ppm| {
-        probe(
-            link,
-            &ChannelSpec::default()
-                .clock(ClockError::new(ppm))
-                .cfo(Cfo::from_hz(
-                    ppm * 1e-6 * CSS_SHARED_CARRIER_HZ,
-                    CSS_BANDWIDTH,
-                )),
-            op_db,
-            seed,
-        )
+    let (axis, tolerance) = CRYSTAL_ROW;
+    axis_row(axis, "ppm", css_alias_ppm(), tolerance, |ppm| {
+        probe(link, &off_crystal(ppm), op_db, seed)
     })
 }
 
-fn css_clock_rows(link: &Link, op_db: f64, seed: u64) -> Vec<LimitRow> {
-    vec![
-        css_clock_row(link, op_db, seed),
-        css_crystal_row(link, op_db, seed),
-    ]
+/// The two clock rows of a chirp link whose probes are slow, searched side by side: every
+/// probe makes a link of its own.
+fn css_clock_rows(link: fn() -> Link, op_db: f64, seed: u64) -> Vec<LimitRow> {
+    let row = |(axis, tolerance): (&str, f64), max: f64, spec: fn(f64) -> ChannelSpec| {
+        axis_row_apart(axis, "ppm", max, tolerance, |ppm| {
+            probe(&link(), &spec(ppm), op_db, seed)
+        })
+    };
+    std::thread::scope(|scope| {
+        let crystal = scope.spawn(|| row(CRYSTAL_ROW, css_alias_ppm(), off_crystal));
+        let clock = row(CLOCK_ROW, CSS_CLOCK_AXIS_PPM, off_clock);
+        vec![clock, crystal.join().expect("the crystal row is searched")]
+    })
 }
 
 fn jammer_only_rows(link: &Link, op_db: f64, seed: u64) -> Vec<LimitRow> {
@@ -640,7 +656,7 @@ fn css_sf12_limits_rows_match_committed_table() {
     let op = operating_point(CSS_SF12_LIMITS);
     assert_table_matches(
         CSS_SF12_LIMITS,
-        &css_clock_rows(&css_link(12), op, CSS_SF12_SEED ^ 0x11e5),
+        &css_clock_rows(css_sf12_link, op, CSS_SF12_SEED ^ 0x11e5),
     );
 }
 
@@ -763,7 +779,7 @@ fn measure_all_limits_full() {
         &css12,
         CSS_SF12_GRID,
         CSS_SF12_SEED,
-        |op| css_clock_rows(&css12, op, CSS_SF12_SEED ^ 0x11e5),
+        |op| css_clock_rows(css_sf12_link, op, CSS_SF12_SEED ^ 0x11e5),
     );
     let fhss = fhss_link();
     measure_table_full(

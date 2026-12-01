@@ -1,6 +1,4 @@
-use std::collections::BTreeMap;
-
-use sdrmm_dsp::Pending;
+use sdrmm_dsp::{Parts, PartsId, Pending};
 
 use crate::acars::{AcarsCore, min};
 
@@ -25,12 +23,55 @@ impl Reasm {
     }
 }
 
+/// A short text kept in place, as the fields of a message's key are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Inline<const N: usize> {
+    bytes: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> Inline<N> {
+    /// `None` for a text longer than the field ever is.
+    pub(crate) fn of(text: &str) -> Option<Self> {
+        let mut bytes = [0; N];
+        bytes
+            .get_mut(..text.len())?
+            .copy_from_slice(text.as_bytes());
+        Some(Self {
+            bytes,
+            len: text.len(),
+        })
+    }
+}
+
+/// The characters of an aircraft address.
+pub(crate) const TAIL: usize = 7;
+const LABEL: usize = 2;
+const MSG_NUM: usize = 4;
+
 /// The aircraft, label and message number that tie the blocks of one message together.
 #[derive(PartialEq, Eq)]
 struct Key {
-    tail: String,
-    label: String,
-    msg_num: String,
+    tail: Inline<TAIL>,
+    label: Inline<LABEL>,
+    msg_num: Inline<MSG_NUM>,
+}
+
+impl Key {
+    fn of(core: &AcarsCore, msg_num: &str) -> Option<Self> {
+        Some(Self {
+            tail: Inline::of(core.tail.as_deref().unwrap_or_default())?,
+            label: Inline::of(&core.label)?,
+            msg_num: Inline::of(msg_num)?,
+        })
+    }
+}
+
+/// A message that waits for the rest of its blocks.
+struct Message {
+    parts: PartsId,
+    /// A block found no room, so the message ends out of sequence.
+    short: bool,
 }
 
 struct Fragment {
@@ -39,13 +80,19 @@ struct Fragment {
     downlink: bool,
 }
 
-const UPLINK_SEQ_WRAP: i32 = ('X' as i32) - ('A' as i32);
+const UPLINK_SEQ_WRAP: u32 = ('X' as u32) - ('A' as u32);
 const MAX_MESSAGES: usize = 64;
+/// Bytes held for the text of every waiting block together.
+const TEXTS_ROOM: usize = 64 << 10;
+const TEXTS_HELD: usize = 8 * MAX_MESSAGES;
 
 /// Joins multi-block messages as libacars does: a message waits at most its timeout from its
-/// first block, however many blocks follow.
+/// first block, however many blocks follow. A full table pushes out its oldest message. A store
+/// with no room refuses the new block, whose message then ends out of sequence: the messages
+/// that wait keep what they have. Each loss is counted.
 pub struct Reassembler {
-    entries: Pending<Key, BTreeMap<i32, String>, f64>,
+    entries: Pending<Key, Message, f64>,
+    texts: Parts,
     dropped: u32,
 }
 
@@ -72,36 +119,44 @@ fn fragment(core: &AcarsCore) -> Option<Fragment> {
     (frag.seq >= 0).then_some(frag)
 }
 
-fn is_contiguous(seqs: &[i32], downlink: bool) -> bool {
-    if downlink {
-        seqs.first() == Some(&0) && seqs.windows(2).all(|w| w[1] == w[0] + 1)
-    } else {
-        seqs.windows(2)
-            .all(|w| w[1] == w[0] + 1 || (w[0] == UPLINK_SEQ_WRAP - 1 && w[1] == 0))
+/// Whether `seqs`, lowest first, are every block of a message.
+fn is_contiguous(mut seqs: impl Iterator<Item = u32>, downlink: bool) -> bool {
+    let Some(mut last) = seqs.next() else {
+        return !downlink;
+    };
+    if downlink && last != 0 {
+        return false;
     }
+    seqs.all(|seq| {
+        let follows = seq == last + 1 || (!downlink && last == UPLINK_SEQ_WRAP - 1 && seq == 0);
+        last = seq;
+        follows
+    })
 }
 
 impl Reassembler {
     pub fn new(timeout_secs: f64) -> Self {
         Self {
             entries: Pending::lifetime(MAX_MESSAGES, timeout_secs),
+            texts: Parts::holding(TEXTS_ROOM, TEXTS_HELD),
             dropped: 0,
         }
     }
 
     pub fn push(&mut self, core: &AcarsCore, now_secs: f64) -> Reasm {
-        let dropped = &mut self.dropped;
-        self.entries.expire(now_secs, |_, _, _| *dropped += 1);
+        let (dropped, texts) = (&mut self.dropped, &mut self.texts);
+        self.entries.expire(now_secs, |_, gone, _| {
+            texts.release(gone.parts);
+            *dropped += 1;
+        });
 
         let Some(frag) = fragment(core) else {
             return Reasm::Skipped;
         };
-        let final_block = !core.more_to_come;
-        let key = Key {
-            tail: core.tail.clone().unwrap_or_default(),
-            label: core.label.clone(),
-            msg_num: frag.msg_num,
+        let Some(key) = Key::of(core, &frag.msg_num) else {
+            return Reasm::Skipped;
         };
+        let final_block = !core.more_to_come;
         if final_block
             && self.entries.peek(&key, now_secs).is_none()
             && (frag.seq == 0 || !frag.downlink)
@@ -109,27 +164,40 @@ impl Reassembler {
             return Reasm::Skipped;
         }
 
-        let mut frags = self
-            .entries
-            .entry(key, now_secs, BTreeMap::new, |_, _, _| *dropped += 1);
-        if frags.contains_key(&frag.seq) {
+        let opened = Message {
+            parts: texts.open(),
+            short: false,
+        };
+        let mut message = self.entries.entry(
+            key,
+            now_secs,
+            || opened,
+            |_, gone, _| {
+                texts.release(gone.parts);
+                *dropped += 1;
+            },
+        );
+        let seq = frag.seq.unsigned_abs();
+        if texts.has(message.parts, seq) {
             return Reasm::Duplicate;
         }
-        frags.insert(frag.seq, core.text.clone());
+        if !texts.file(message.parts, seq, core.text.as_bytes()) {
+            message.short = true;
+            *dropped += 1;
+        }
 
         if !final_block {
             return Reasm::InProgress;
         }
-        let (_, frags) = frags.take();
-        let seqs: Vec<i32> = frags.keys().copied().collect();
-        if !is_contiguous(&seqs, frag.downlink) {
-            return Reasm::Incomplete;
-        }
-        Reasm::Complete(frags.into_values().collect())
+        let (_, message) = message.take();
+        let contiguous = is_contiguous(texts.of(message.parts).map(|(seq, _)| seq), frag.downlink);
+        let whole = (!message.short && contiguous).then(|| texts.text(message.parts));
+        texts.release(message.parts);
+        whole.map_or(Reasm::Incomplete, Reasm::Complete)
     }
 
-    /// Messages whose last block never came since the last call, timed out or pushed out of a
-    /// full table.
+    /// Messages that lost a block since the last call: the last one never came, the message
+    /// was pushed out of a full table, or a block found no room.
     #[must_use]
     pub fn take_dropped(&mut self) -> u32 {
         std::mem::take(&mut self.dropped)
@@ -268,5 +336,47 @@ mod tests {
         r.push(&b1, 0.0);
         assert_eq!(r.push(&a2, 1.0), Reasm::Complete("AAAaaa".into()));
         assert_eq!(r.push(&b2, 1.0), Reasm::Complete("BBBbbb".into()));
+    }
+    #[test]
+    fn blocks_wait_in_the_room_held_and_one_with_no_room_is_counted() {
+        let mut r = Reassembler::new(120.0);
+        let text = "T".repeat(220);
+        let blocks: Vec<AcarsCore> = (0..MAX_MESSAGES)
+            .flat_map(|n| {
+                let tail = format!("N{n:05}");
+                ["M01A", "M01B", "M01C", "M01D", "M01E", "M01F"]
+                    .map(|msg_num| core(&tail, "H1", '2', Some(msg_num), &text, true))
+            })
+            .collect();
+        let grown = sdrmm_test_support::measure_growth(|| {
+            for block in &blocks {
+                assert_eq!(r.push(block, 0.0), Reasm::InProgress);
+                assert!(r.texts.used() <= TEXTS_ROOM);
+            }
+        });
+        assert_eq!(grown, 0);
+        let held = TEXTS_ROOM / 220;
+        assert_eq!(r.texts.used(), held * 220);
+        assert_eq!(r.take_dropped() as usize, blocks.len() - held);
+        let last = core("N00063", "H1", '3', Some("M01G"), "END", false);
+        assert_eq!(r.push(&last, 1.0), Reasm::Incomplete, "it lost a block");
+        let first = core("N00000", "H1", '3', Some("M01G"), "END", false);
+        let whole = format!("{}END", text.repeat(6));
+        assert_eq!(r.push(&first, 1.0), Reasm::Complete(whole));
+        let grown = sdrmm_test_support::measure_growth(|| {
+            let late = core("N99999", "H1", '2', Some("M01A"), "LATE", true);
+            assert_eq!(r.push(&late, 500.0), Reasm::InProgress);
+        });
+        assert_eq!(grown, 0);
+        assert_eq!(r.texts.used(), 4, "what timed out gave its room back");
+        assert_eq!(r.take_dropped() as usize, MAX_MESSAGES - 2);
+    }
+
+    #[test]
+    fn a_key_no_block_carries_is_not_joined() {
+        let mut r = Reassembler::new(120.0);
+        let long = core("N1234567", "H1", '2', Some("M01A"), "FIRST-", true);
+        assert_eq!(r.push(&long, 0.0), Reasm::Skipped);
+        assert!(r.texts.is_empty());
     }
 }

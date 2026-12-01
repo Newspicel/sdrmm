@@ -208,8 +208,8 @@ fn row_code(row: usize) -> u8 {
 
 /// Reads a PLHEADER by all 90 of its symbols, whatever their common phase: the start of frame
 /// and each of the 256 signalling words are summed coherently, the words by fast Hadamard
-/// transforms. It holds 3 dB under the noise, where [`correlate_sof`] and [`read_signalling`]
-/// taken one after the other do not.
+/// transforms. It holds 3 dB under the noise and whatever the carrier turns across the
+/// header, where a start of frame followed by words read at its phase does not.
 #[must_use]
 pub fn fit_header(symbols: &[Complex<f32>]) -> Option<HeaderFit> {
     let symbols = symbols.get(..HEADER)?;
@@ -388,30 +388,6 @@ pub fn header_quality(symbols: &[Complex<f32>], signalling: Signalling) -> Optio
     Some((gain * gain, error))
 }
 
-#[must_use]
-pub fn read_signalling(symbols: &[Complex<f32>]) -> Option<Signalling> {
-    if symbols.len() < HEADER {
-        return None;
-    }
-    let mut best = (f32::NEG_INFINITY, 0u8);
-    for code in 0..=255u8 {
-        let signalling = Signalling::from_code(code);
-        let candidate = signalling_bits(signalling);
-        let jump = extended(signalling);
-        let score: f32 = candidate
-            .iter()
-            .enumerate()
-            .map(|(step, &bit)| {
-                (symbols[SOF.len() + step] * plsc(SOF.len() + step, bit, jump).conj()).re
-            })
-            .sum();
-        if score > best.0 {
-            best = (score, code);
-        }
-    }
-    Some(Signalling::from_code(best.1))
-}
-
 /// A descrambled pilot block summed against the symbol every pilot carries.
 #[must_use]
 pub fn pilot_sum(block: &[Complex<f32>]) -> Complex<f32> {
@@ -561,14 +537,21 @@ mod tests {
             }
             let fit = correlate_sof(&symbols).expect("a full sync word");
             assert!(fit.coherence > 0.99);
-            assert_eq!(read_signalling(&symbols), Some(signalling), "code {code}");
+            assert_eq!(
+                fit_header(&symbols).map(|header| header.signalling),
+                Some(signalling),
+                "code {code}"
+            );
             assert!(header_phase(&symbols, signalling).expect("a phase").abs() < 1e-4);
         }
         let plain = Signalling::from_code(7 << 2 | 1);
         assert!(!extended(plain));
         let mut symbols = Vec::new();
         header(plain, &mut symbols);
-        assert_eq!(read_signalling(&symbols), Some(plain));
+        assert_eq!(
+            fit_header(&symbols).map(|header| header.signalling),
+            Some(plain)
+        );
     }
 
     fn hiss(state: &mut u32) -> Complex<f32> {
@@ -691,7 +674,10 @@ mod tests {
                     assert!(fit.coherence > 0.99, "{}", fit.coherence);
                     let rotation = header_rotation(&symbols, signalling).expect("a rotation");
                     assert!(rotation.abs() < 1e-4);
-                    assert_eq!(read_signalling(&symbols), Some(signalling));
+                    assert_eq!(
+                        fit_header(&symbols).map(|header| header.signalling),
+                        Some(signalling)
+                    );
                 }
             }
         }
@@ -719,7 +705,7 @@ mod tests {
                 .map(|&value| value * fit.reference.conj())
                 .collect();
             assert_eq!(
-                read_signalling(&aligned),
+                fit_header(&aligned).map(|header| header.signalling),
                 Some(signalling),
                 "turn {quarters}"
             );
@@ -791,7 +777,11 @@ mod tests {
                         * fit.reference.conj()
                 })
                 .collect();
-            assert_eq!(read_signalling(&aligned), Some(signalling), "{offset}");
+            assert_eq!(
+                fit_header(&aligned).map(|header| header.signalling),
+                Some(signalling),
+                "{offset}"
+            );
         }
     }
 

@@ -130,6 +130,21 @@ pub fn channel_filter(p: &DatvParams) -> FilterSpec {
 const RESAMPLER_SLACK: usize = 2;
 /// Acquisition reports once a second, so a block ends one report at most; room for two.
 const REPORTS_A_BLOCK: usize = 2;
+/// Transport packets a block completes at most: those a DVB-S search releases at once, or
+/// those of the DVB-S2 frames it ends.
+const PACKETS_A_BLOCK: usize = 256;
+/// PES units a block completes at most before the list of them grows: a DVB-S2 frame hands
+/// over all its packets at once.
+const UNITS_A_BLOCK: usize = 64;
+
+/// The DVB-S receiver, with room to search and follow a carrier where it is the one in use.
+fn first_decoder(params: &DatvParams) -> DvbsDecoder {
+    let decoder = DvbsDecoder::new(params.code_rate.puncture(), params.symbol_rate);
+    match params.standard {
+        DatvStandard::DvbS => decoder.holding(),
+        DatvStandard::DvbS2 => decoder,
+    }
+}
 
 fn demodulator(standard: DatvStandard, roll_off: DatvRollOff) -> Result<LinearDemod, ChannelError> {
     let constellation = tables::psk_rotated(4, std::f64::consts::FRAC_PI_4)
@@ -246,9 +261,6 @@ impl DatvChannel {
         if self.params.standard == DatvStandard::DvbS2 {
             self.second.hold(self.widest());
             self.second_out = Dvbs2Output::holding();
-            let room = self.second_out.packets.capacity();
-            self.packets
-                .reserve(room.saturating_sub(self.packets.len()));
         }
     }
 
@@ -257,10 +269,11 @@ impl DatvChannel {
         self.acquisition = Acquisition::new(self.params.symbol_rate, rate);
         self.resampler = FracResampler::new(SPS as f64 * self.params.symbol_rate / rate);
         self.demod = demodulator(self.params.standard, self.params.roll_off)?;
-        self.decoder = DvbsDecoder::new(self.params.code_rate.puncture(), self.params.symbol_rate);
+        self.decoder = first_decoder(&self.params);
         self.second = Dvbs2Decoder::new();
         self.hold_second();
-        self.demux = TsDemux::new();
+        self.demux.recycle(&mut self.units);
+        self.demux.reset();
         self.demux.select(self.params.program);
         self.second.select(self.params.input_stream);
         self.second.superframes(self.params.superframes);
@@ -571,15 +584,15 @@ impl NativeChannel for DatvChannel {
             reports: Vec::with_capacity(REPORTS_A_BLOCK),
             resampler: FracResampler::new(SPS as f64 * params.symbol_rate / rate),
             demod: demodulator(params.standard, params.roll_off)?.holding(widest),
-            decoder: DvbsDecoder::new(params.code_rate.puncture(), params.symbol_rate),
+            decoder: first_decoder(&params),
             second: Dvbs2Decoder::new(),
-            demux: TsDemux::new(),
+            demux: TsDemux::holding(),
             resampled: Vec::with_capacity(widest),
             symbols: Vec::with_capacity(widest),
-            packets: Vec::new(),
+            packets: Vec::with_capacity(PACKETS_A_BLOCK),
             second_out: Dvbs2Output::default(),
             protocols: Vec::with_capacity(MAX_PROTOCOLS),
-            units: Vec::new(),
+            units: Vec::with_capacity(UNITS_A_BLOCK),
             last: Acquired::default(),
             reported: DvbsMetrics::default(),
             ledger: LossLedger::default(),
@@ -673,7 +686,7 @@ impl Channel for DatvChannel {
         }
         self.symbols = symbols;
         self.tap_symbols(out);
-        self.units.clear();
+        self.demux.recycle(&mut self.units);
         let mut units = std::mem::take(&mut self.units);
         for packet in &self.packets {
             self.demux.push(packet, &mut units);

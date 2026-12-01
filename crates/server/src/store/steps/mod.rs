@@ -280,6 +280,19 @@ fn pending_once(conn: &Connection) -> Result<Vec<(&'static str, Step)>, StoreErr
     Ok(pending)
 }
 
+fn list(held: Option<&mut Value>) -> impl Iterator<Item = &mut Value> {
+    held.and_then(Value::as_array_mut).into_iter().flatten()
+}
+
+/// Hands `visit` every channel stored settings hold: those kept on a node, then those
+/// version 1 kept under a radio.
+fn each_channel(state: &mut Value, mut visit: impl FnMut(&mut Value)) {
+    list(state.get_mut("channels")).for_each(&mut visit);
+    for device in list(state.get_mut("devices")) {
+        list(device.get_mut("channels")).for_each(&mut visit);
+    }
+}
+
 pub(super) fn graph_nodes(snapshot: &mut Value) -> impl Iterator<Item = &mut Value> {
     snapshot
         .get_mut("graph")

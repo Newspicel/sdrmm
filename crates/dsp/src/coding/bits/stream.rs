@@ -95,6 +95,13 @@ impl BitWriter {
         }
     }
 
+    /// A writer over `bytes`, emptied first and its room reused.
+    #[must_use]
+    pub fn reusing(mut bytes: Vec<u8>) -> Self {
+        bytes.clear();
+        Self { bytes, used: 0 }
+    }
+
     #[must_use]
     pub fn bit_len(&self) -> usize {
         self.used

@@ -9,8 +9,10 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 /// A digest of everything the steps read besides the row: their names and the decoders,
-/// processors and event kinds installed now. A row stamped with the mark of now is one the
-/// steps leave as it is, so a read may skip them.
+/// processors and event kinds installed now. A decoder loaded while the server runs counts
+/// by its build too, since a new build may shape settings otherwise under the same
+/// descriptor. A row stamped with the mark of now is one the steps leave as it is, so a read
+/// may skip them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::store) struct Mark(String);
 
@@ -25,6 +27,7 @@ struct Inputs<'a> {
     version: u32,
     steps: &'a [&'static str],
     decoders: &'a [ChannelDescriptor],
+    builds: &'a [(&'a str, &'a str)],
     processors: &'a [ProcessorType],
     kinds: &'a [EventKindEntry],
     feeds: &'a [FeedEntry],
@@ -66,6 +69,7 @@ pub(in crate::store) fn now() -> Result<Mark, serde_json::Error> {
         version: WORKSPACE_SNAPSHOT_VERSION,
         steps: &super::names(),
         decoders: &now.decoders.descriptors(),
+        builds: &now.decoders.builds(),
         processors: &now.processors,
         kinds: &now.kinds.entries(),
         feeds: &now.kinds.feed_entries(),
@@ -85,10 +89,19 @@ mod tests {
     use super::*;
 
     fn mark_of(steps: &[&'static str], decoders: &[ChannelDescriptor]) -> Mark {
+        built(steps, decoders, &[])
+    }
+
+    fn built(
+        steps: &[&'static str],
+        decoders: &[ChannelDescriptor],
+        builds: &[(&str, &str)],
+    ) -> Mark {
         digest(&Inputs {
             version: WORKSPACE_SNAPSHOT_VERSION,
             steps,
             decoders,
+            builds,
             processors: &[],
             kinds: &[],
             feeds: &[],
@@ -106,6 +119,15 @@ mod tests {
         let first = quieter.first_mut().expect("a decoder");
         first.has_audio = !first.has_audio;
         assert_ne!(base, mark_of(&["a", "b"], &quieter));
+    }
+
+    #[test]
+    fn the_mark_follows_the_build_of_a_decoder_under_one_descriptor() {
+        let decoders = sdrmm_decoder::descriptors();
+        let first = built(&["a"], &decoders, &[("probe", "one")]);
+        assert_eq!(first, built(&["a"], &decoders, &[("probe", "one")]));
+        assert_ne!(first, built(&["a"], &decoders, &[("probe", "two")]));
+        assert_ne!(first, mark_of(&["a"], &decoders));
     }
 
     #[test]

@@ -77,7 +77,8 @@ impl PoseTrack {
         };
         let host_ns = fix_time_ns(&fix.time).map_or(received_ns, |fix_ns| {
             let on_host_ns = fix_ns.saturating_sub(self.wall_lead_ns());
-            self.clock.taken_ns(on_host_ns, received_ns)
+            self.clock
+                .taken_ns(on_host_ns, received_ns, fix.time_synced)
         });
         let host_ns = self
             .lost_ns

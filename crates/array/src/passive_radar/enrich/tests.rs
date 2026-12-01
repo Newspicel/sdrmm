@@ -386,6 +386,7 @@ fn transmitter() -> Vec<(String, PositionFix)> {
             speed_mps: None,
             track_deg: None,
             time: String::new(),
+            time_synced: false,
             attitude: Attitude::default(),
         },
     )]

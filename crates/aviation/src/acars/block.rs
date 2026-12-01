@@ -27,30 +27,71 @@ pub struct AcarsBlock {
     pub met: Option<Met>,
 }
 
+/// A block as it came, checked and not yet read. Made without the heap, so a damaged block
+/// costs nothing to turn away.
+#[derive(Clone, Copy, Debug)]
+pub struct Framed<'a> {
+    body: &'a [u8],
+    suffix_idx: usize,
+    pub crc_ok: bool,
+    pub parity_errors: u32,
+}
+
+impl<'a> Framed<'a> {
+    pub fn of(octets: &'a [u8]) -> Option<Self> {
+        if octets.len() < 1 + HEADER_LEN + 1 + 2 || octets[0] != SOH {
+            return None;
+        }
+        let body = &octets[1..];
+
+        let suffix_idx = if body[HEADER_LEN] & 0x7F == ETX || body[HEADER_LEN] & 0x7F == ETB {
+            HEADER_LEN
+        } else if body[HEADER_LEN] & 0x7F == STX {
+            (HEADER_LEN + 1..body.len().saturating_sub(2))
+                .find(|&i| matches!(body[i] & 0x7F, ETX | ETB))?
+        } else {
+            return None;
+        };
+        if body.len() < suffix_idx + 3 {
+            return None;
+        }
+        Some(Self {
+            body,
+            suffix_idx,
+            crc_ok: crc16_ccitt(&body[..suffix_idx + 3]) == 0,
+            parity_errors: body[..=suffix_idx]
+                .iter()
+                .filter(|&&c| c.count_ones() % 2 == 0)
+                .count() as u32,
+        })
+    }
+
+    /// Whether the block came through as sent: its CRC holds and every character its parity.
+    #[must_use]
+    pub fn whole(&self) -> bool {
+        self.crc_ok && self.parity_errors == 0
+    }
+
+    /// The block identifier, which a block that is one of a message always carries.
+    #[must_use]
+    pub fn block_id(&self) -> Option<char> {
+        match self.body[HEADER_LEN - 1] & 0x7F {
+            0 => None,
+            c => Some(c as char),
+        }
+    }
+
+    #[must_use]
+    pub fn read(&self) -> AcarsBlock {
+        read(self.body, self.suffix_idx, self.crc_ok, self.parity_errors)
+    }
+}
+
 pub fn parse(octets: &[u8]) -> Option<AcarsBlock> {
-    if octets.len() < 1 + HEADER_LEN + 1 + 2 || octets[0] != SOH {
-        return None;
-    }
-    let body = &octets[1..];
+    Framed::of(octets).map(|framed| framed.read())
+}
 
-    let suffix_idx = if body[HEADER_LEN] & 0x7F == ETX || body[HEADER_LEN] & 0x7F == ETB {
-        HEADER_LEN
-    } else if body[HEADER_LEN] & 0x7F == STX {
-        (HEADER_LEN + 1..body.len().saturating_sub(2))
-            .find(|&i| matches!(body[i] & 0x7F, ETX | ETB))?
-    } else {
-        return None;
-    };
-    if body.len() < suffix_idx + 3 {
-        return None;
-    }
-
-    let crc_ok = crc16_ccitt(&body[..suffix_idx + 3]) == 0;
-    let parity_errors = body[..=suffix_idx]
-        .iter()
-        .filter(|&&c| c.count_ones() % 2 == 0)
-        .count() as u32;
-
+fn read(body: &[u8], suffix_idx: usize, crc_ok: bool, parity_errors: u32) -> AcarsBlock {
     let ch: Vec<u8> = body[..=suffix_idx].iter().map(|c| c & 0x7F).collect();
     let mode = ch[0] as char;
     let addr = &ch[1..8];
@@ -95,7 +136,7 @@ pub fn parse(octets: &[u8]) -> Option<AcarsBlock> {
     let min = msg_num
         .as_deref()
         .and_then(crate::acars::min::split_downlink);
-    Some(AcarsBlock {
+    AcarsBlock {
         min,
         oooi: appdec.oooi,
         position: appdec.position,
@@ -120,7 +161,7 @@ pub fn parse(octets: &[u8]) -> Option<AcarsBlock> {
         downlink,
         crc_ok,
         parity_errors,
-    })
+    }
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -236,6 +277,31 @@ mod tests {
         octets[n - 2] ^= 0x01;
         let b = parse(&octets).unwrap();
         assert!(!b.crc_ok);
+    }
+
+    #[test]
+    fn a_damaged_block_is_told_without_the_heap() {
+        let mut octets = build(
+            '2',
+            "N123AB",
+            None,
+            "H1",
+            '4',
+            Some("M07C"),
+            Some("UA1234"),
+            "HELLO",
+            false,
+        );
+        let whole = Framed::of(&octets).expect("framed");
+        assert!(whole.whole());
+        assert_eq!(whole.block_id(), Some('4'));
+        assert_eq!(Some(whole.read()), parse(&octets));
+        octets[20] ^= 0x04;
+        let mut damaged = None;
+        sdrmm_test_support::assert_no_alloc("a damaged block", || {
+            damaged = Framed::of(&octets).map(|framed| (framed.whole(), framed.parity_errors));
+        });
+        assert_eq!(damaged, Some((false, 1)));
     }
 
     #[test]

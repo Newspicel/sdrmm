@@ -94,6 +94,7 @@ fn fix_at(at: LatLon) -> PositionFix {
         speed_mps: None,
         track_deg: None,
         time: AT.to_owned(),
+        time_synced: false,
         attitude: sdrmm_wire::Attitude::default(),
     }
 }

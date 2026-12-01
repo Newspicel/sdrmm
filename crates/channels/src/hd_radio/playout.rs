@@ -17,17 +17,20 @@ const PRIMER: [u8; 5] = [0x00, 0x08, 0x00, 0x42, 0x00];
 pub struct Playout {
     codecs: [Result<Codec, String>; 2],
     stereo: bool,
+    rewriter: hdc::Rewriter,
     raw: Vec<u8>,
 }
 
 impl Default for Playout {
     fn default() -> Self {
+        let mut rewriter = hdc::Rewriter::default();
         let mut raw = Vec::with_capacity(MAX_PACKET + RAW_HEADROOM);
-        let primed = hdc::raw_frame(&PRIMER, &mut raw);
+        let primed = rewriter.raw_frame(&PRIMER, &mut raw);
         debug_assert!(primed.is_ok(), "{primed:?}");
         Self {
             codecs: [codec(false), codec(true)],
             stereo: false,
+            rewriter,
             raw,
         }
     }
@@ -45,7 +48,7 @@ impl Playout {
             Ok(codec) => codec,
             Err(reason) => return media.lose_unplaced(1, reason),
         };
-        match hdc::raw_frame(packet, &mut self.raw) {
+        match self.rewriter.raw_frame(packet, &mut self.raw) {
             Ok(()) => media.push(codec, &self.raw, None),
             Err(reason) => media.lose(codec, 1, reason),
         }
@@ -72,8 +75,28 @@ mod tests {
     fn the_primer_is_a_frame_the_codec_rewrites() {
         let mut raw = Vec::new();
         assert_eq!(hdc::stereo(&PRIMER), Ok(false));
-        assert_eq!(hdc::raw_frame(&PRIMER, &mut raw), Ok(()));
+        assert_eq!(
+            hdc::Rewriter::default().raw_frame(&PRIMER, &mut raw),
+            Ok(())
+        );
         assert!(!raw.is_empty());
+    }
+
+    #[test]
+    fn a_recorded_packet_is_rewritten_without_allocating() {
+        let mut playout = Playout::default();
+        let mut rest: &[u8] = include_bytes!("../../../../fixtures/hd_radio/kut_hd1_hdc.aus");
+        let mut rewritten = 0;
+        while let [high, low, tail @ ..] = rest {
+            let (packet, after) = tail.split_at(usize::from(u16::from_be_bytes([*high, *low])));
+            sdrmm_test_support::assert_no_alloc("an HDC packet", || {
+                let written = playout.rewriter.raw_frame(packet, &mut playout.raw);
+                assert_eq!(written, Ok(()));
+            });
+            rest = after;
+            rewritten += 1;
+        }
+        assert_eq!(rewritten, 12);
     }
 
     #[test]

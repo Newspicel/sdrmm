@@ -69,6 +69,9 @@ pub struct IdentChannel {
     artifact_hz: Option<f64>,
     block_power: Vec<f64>,
     last_heard: Option<bool>,
+    zoomer: features::Zoomer,
+    searcher: framing::Searcher,
+    bands: Vec<detect::Band>,
 }
 
 fn params(settings: &ChannelSettings) -> Result<IdentParams, ChannelError> {
@@ -96,13 +99,23 @@ fn window_samples(p: &IdentParams) -> usize {
 }
 
 impl IdentChannel {
-    /// Holds room for the windows `p` analyses, so analysing one grows no scratch.
-    fn hold(&mut self, p: &IdentParams) {
+    /// Holds room for the windows `p` analyses and a trial of every decoder at `frequency_hz`,
+    /// so analysing one grows no scratch and builds no decoder.
+    fn hold(&mut self, p: &IdentParams, frequency_hz: f64) -> Result<(), ChannelError> {
         let window = window_samples(p);
         self.window
             .reserve(window.saturating_sub(self.window.len()));
         self.meter.hold(window + 1);
-        self.confirmer.hold(&self.catalog, window, INPUT_RATE_HZ);
+        self.zoomer.hold(window);
+        self.searcher.hold(&self.catalog, INPUT_RATE_HZ);
+        self.confirmer.hold(
+            &self.catalog,
+            confirm::Shape {
+                rate: INPUT_RATE_HZ,
+                window,
+                frequency_hz,
+            },
+        )
     }
 
     fn restart(&mut self) {
@@ -123,7 +136,8 @@ impl IdentChannel {
 
     fn analyse(&mut self) -> IdentReport {
         let dominated = self.fills_the_span();
-        let survey = self.detector.measure(
+        let mut bands = std::mem::take(&mut self.bands);
+        let levels = self.detector.measure_into(
             &self.window,
             INPUT_RATE_HZ,
             &detect::Search {
@@ -133,16 +147,14 @@ impl IdentChannel {
                 dominated,
                 artifact_hz: self.artifact_hz,
             },
+            &mut bands,
         );
-        let signals = survey
-            .bands
-            .iter()
-            .map(|band| self.describe(band))
-            .collect();
+        let signals = bands.iter().map(|band| self.describe(band)).collect();
+        self.bands = bands;
         self.tracker.sweep();
         self.confirmer.sweep();
         IdentReport {
-            snr_db: survey.peak_db - survey.floor_db,
+            snr_db: levels.peak_db - levels.floor_db,
             signals,
         }
     }
@@ -158,17 +170,17 @@ impl IdentChannel {
             snr_db: band.snr_db,
             ..IdentSignal::default()
         };
-        let Some(zoom) = features::zoom(&self.window, INPUT_RATE_HZ, band) else {
+        let Some(zoom) = self.zoomer.zoom(&self.window, INPUT_RATE_HZ, band) else {
             return located;
         };
-        let waveform = self.meter.measure(&zoom, band);
+        let waveform = self.meter.measure(zoom, band);
         let mut verdict = self
             .tracker
             .settle(band, classify::classify(band, &waveform));
         let mut candidates = self
             .catalog
             .candidates(verdict.modulation, &measure(band, &waveform, dial));
-        framing::confirm(
+        self.searcher.confirm(
             &self.catalog,
             &mut candidates,
             &self.window,
@@ -178,7 +190,9 @@ impl IdentChannel {
         if looks_analog(verdict.modulation)
             && band.bandwidth_hz <= PROBE_BANDWIDTH_HZ
             && waveform.envelope_variation <= PROBE_ENVELOPE
-            && let Some(probe) = framing::probe(&self.catalog, &self.window, INPUT_RATE_HZ, band)
+            && let Some(probe) =
+                self.searcher
+                    .probe(&self.catalog, &self.window, INPUT_RATE_HZ, band)
         {
             verdict.modulation = probe.modulation;
             verdict.confidence = verdict.confidence.max(PROBED_CONFIDENCE);
@@ -191,7 +205,7 @@ impl IdentChannel {
             &self.window,
             INPUT_RATE_HZ,
             band,
-            frequency_hz,
+            self.frequency_hz,
         );
 
         IdentSignal {
@@ -288,10 +302,12 @@ impl NativeChannel for IdentChannel {
             artifact_hz: None,
             block_power: Vec::with_capacity(MAX_WINDOW / OCCUPANCY_BLOCK),
             last_heard: None,
+            zoomer: features::Zoomer::new(),
+            searcher: framing::Searcher::new(),
+            bands: Vec::with_capacity(detect::MAX_BANDS),
         };
         let held = channel.params;
-        channel.hold(&held);
-        confirm::Confirmer::rehearse(&channel.catalog, INPUT_RATE_HZ);
+        channel.hold(&held, settings.frequency_hz)?;
         Ok(channel)
     }
 }
@@ -303,13 +319,12 @@ impl Channel for IdentChannel {
         _out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
-        if interval_samples(&params) != interval_samples(&self.params)
-            || settings.frequency_hz != self.frequency_hz
-        {
+        let moved = settings.frequency_hz != self.frequency_hz;
+        if interval_samples(&params) != interval_samples(&self.params) || moved {
             self.forget();
         }
-        if window_samples(&params) > window_samples(&self.params) {
-            self.hold(&params);
+        if moved || window_samples(&params) > window_samples(&self.params) {
+            self.hold(&params, settings.frequency_hz)?;
         }
         self.params = params;
         self.frequency_hz = settings.frequency_hz;
@@ -395,9 +410,12 @@ pub(crate) fn ident_form() -> Vec<SettingField> {
 pub(crate) mod fixture;
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use sdrmm_decoder::{Channel, ChannelCtx, ChannelOutputs, NativeChannel};
-    use sdrmm_decoder_test_support::{complex_noise, settings};
-    use sdrmm_wire::ChannelParams;
+    use sdrmm_decoder_test_support::{allocations::host_outputs, complex_noise, settings};
+    use sdrmm_test_support::measure_allocs;
+    use sdrmm_wire::{ChannelParams, DecoderEvent, IdentReport};
 
     use super::{INPUT_RATE_HZ, IdentChannel, IdentParams, MAX_WINDOW, interval_samples};
 
@@ -437,6 +455,88 @@ mod tests {
             .apply(settings(longer), &mut ChannelOutputs::default())
             .expect("applies");
         assert!(channel.window.capacity() >= MAX_WINDOW);
+    }
+
+    /// What a frame a trial reads takes: its decoder hands the event out, and the catalog
+    /// reads it to check it.
+    const FRAME_ALLOCATIONS: u64 = 64;
+    /// What the first zoom into a band of a new width takes: its converter.
+    const CONVERTER_ALLOCATIONS: u64 = 64;
+    /// The candidate list growing as it fills.
+    const REPORT_SLACK: u64 = 4;
+    const BLOCK: usize = 16_384;
+
+    /// The allocations `report` takes to build and to hand out.
+    fn cost(report: &IdentReport) -> u64 {
+        let built = measure_allocs(|| {
+            std::hint::black_box(report.clone());
+        });
+        let told = measure_allocs(|| {
+            std::hint::black_box(DecoderEvent::of(report));
+        });
+        built + told + REPORT_SLACK
+    }
+
+    /// The frames `report` says its trials read.
+    fn frames(report: &IdentReport) -> u64 {
+        let read = |why: &str| {
+            let count = why.split(" read ").nth(1)?.split(' ').next()?;
+            count.parse::<u64>().ok()
+        };
+        report
+            .signals
+            .iter()
+            .flat_map(|signal| &signal.candidates)
+            .filter_map(|candidate| read(&candidate.why))
+            .sum()
+    }
+
+    fn restocked(channel: &mut IdentChannel) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !channel.confirmer.restocked() {
+            assert!(Instant::now() < until, "the trials taken were not replaced");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_reporting_block_allocates_only_for_its_report() {
+        let params = IdentParams {
+            interval_ms: 500,
+            ..IdentParams::default()
+        };
+        let mut channel = channel(params).expect("ident channel");
+        let window = interval_samples(&params);
+        let mut iq = super::fixture::pages(INPUT_RATE_HZ);
+        iq.truncate(iq.len() / window * window);
+        let mut out = host_outputs(BLOCK, INPUT_RATE_HZ);
+        let mut read = 0;
+        for widths_known in [false, true] {
+            for block in iq.chunks(BLOCK) {
+                restocked(&mut channel);
+                out.reset();
+                let allocations = measure_allocs(|| channel.process(block, &mut out));
+                let Some(event) = out.events.first() else {
+                    assert_eq!(allocations, 0, "a block that reported nothing allocated");
+                    continue;
+                };
+                let report: IdentReport = event.payload().expect("a report");
+                let new_widths = if widths_known {
+                    0
+                } else {
+                    report.signals.len() as u64
+                };
+                let allowed = cost(&report)
+                    + FRAME_ALLOCATIONS * frames(&report)
+                    + CONVERTER_ALLOCATIONS * new_widths;
+                assert!(
+                    allocations <= allowed,
+                    "{allocations} allocations for a report worth {allowed}: {report:?}"
+                );
+                read += frames(&report);
+            }
+        }
+        assert!(read > 0, "no trial read a frame");
     }
 
     #[test]

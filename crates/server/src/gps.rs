@@ -424,6 +424,7 @@ fn fixed_fix(lat: f64, lon: f64, altitude_m: Option<f64>) -> PositionFix {
         speed_mps: None,
         track_deg: None,
         time: crate::store::rfc3339(jiff::Timestamp::now()),
+        time_synced: false,
         attitude: sdrmm_wire::Attitude::default(),
     }
 }

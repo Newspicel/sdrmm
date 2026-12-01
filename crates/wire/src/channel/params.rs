@@ -58,6 +58,22 @@ impl ChannelParams {
         self.asked.as_ref().unwrap_or(&self.settings)
     }
 
+    /// These params as asked, before any decoder shaped them.
+    #[must_use]
+    pub fn asking(&self) -> Self {
+        Self::holding(&self.type_id, self.wanted().clone())
+    }
+
+    /// These params with what they ask stated outright, so a host takes them whole and not as
+    /// an edit of the ones it holds.
+    #[must_use]
+    pub fn stated(&self) -> Self {
+        Self {
+            asked: Some(self.wanted().clone()),
+            ..self.clone()
+        }
+    }
+
     pub fn of<P: DecoderSettings>(settings: &P) -> Result<Self, String> {
         Self::new(P::TYPE_ID, settings)
     }
@@ -152,6 +168,12 @@ mod tests {
         assert_eq!(json["asked"], serde_json::json!({"width_hz": 1.0}));
         let back: ChannelParams = serde_json::from_value(json).expect("params parse");
         assert_eq!(back, shaped);
+        assert_eq!(
+            shaped.asking(),
+            ChannelParams::of(&Probe { width_hz: 1.0 }).expect("probe")
+        );
+        assert_eq!(shaped.stated(), shaped);
+        assert_eq!(back.asking().stated().asked, shaped.asked);
     }
 
     #[test]

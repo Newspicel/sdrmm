@@ -237,10 +237,6 @@ pub(crate) struct Connection<S> {
     clock_at: Instant,
 }
 
-fn now_us() -> i64 {
-    jiff::Timestamp::now().as_microsecond()
-}
-
 impl<S> Connection<S>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
@@ -357,7 +353,7 @@ where
             return Ok(());
         }
         self.clock_at = Instant::now() + CLOCK_EVERY;
-        let sent_us = now_us();
+        let sent_us = self.wires.clock.now_us();
         self.clock_asked_us = Some(sent_us);
         self.send(&ClientCommand::SyncClock { sent_us }).await
     }
@@ -365,7 +361,7 @@ where
     /// Takes the answer and asks again: soon until the filter is full, then to follow the
     /// drift.
     fn clock_answered(&mut self, reply: ClockReply) {
-        let returned_us = now_us();
+        let returned_us = self.wires.clock.now_us();
         if self.clock_asked_us != Some(reply.sent_us) {
             return;
         }

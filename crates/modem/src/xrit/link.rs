@@ -29,6 +29,8 @@ pub struct LinkConfig {
     pub precoding: Precoding,
     /// Files assembled at once, across all virtual channels and APIDs.
     pub sessions: usize,
+    /// Bytes held for each of them. A longer file is given up and counted lost.
+    pub file_room: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -103,7 +105,7 @@ impl XritLink {
             channels: (0..VCID_COUNT)
                 .map(|_| Depacketizer::new(LAYOUT, PACKET_CAPACITY))
                 .collect(),
-            sessions: SessionAssembler::new(config.sessions),
+            sessions: SessionAssembler::new(config.sessions, config.file_room),
             frames: 0,
             frames_corrected: 0,
             frames_failed: 0,
@@ -164,14 +166,6 @@ impl XritLink {
         self.demod.hold(block);
         self.symbols.reserve(symbols);
         self.soft.reserve(symbols);
-        self
-    }
-
-    /// Holds room for files of up to `file` bytes in every session, so assembling one grows
-    /// nothing. A longer file still assembles.
-    #[must_use]
-    pub fn holding_files(mut self, file: usize) -> Self {
-        self.sessions = self.sessions.holding(file);
         self
     }
 

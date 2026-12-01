@@ -56,6 +56,7 @@ fn fix() -> PositionFix {
         speed_mps: None,
         track_deg: None,
         time: "2026-10-12T00:00:00Z".to_owned(),
+        time_synced: false,
         attitude: sdrmm_wire::Attitude::default(),
     }
 }

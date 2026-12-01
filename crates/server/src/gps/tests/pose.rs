@@ -43,6 +43,7 @@ fn pose(latitude: f64, heading: f64) -> PositionFix {
         speed_mps: None,
         track_deg: None,
         time: "2026-09-28T12:00:00Z".to_owned(),
+        time_synced: false,
         attitude: sdrmm_wire::Attitude {
             heading_deg: Some(heading),
             heading_accuracy_deg: Some(6.0),

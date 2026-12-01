@@ -16,7 +16,7 @@ use sdrmm_modem_test_support::ber::{
     limits::{self, CompositeProfile, Criterion, LimitRow, LimitsTable},
     perf::{self, PerfBaseline},
     rng::Rng,
-    sweep::{self, Link},
+    sweep::{self, Link, Prefix},
 };
 
 use crate::baselines::{baseline_path, load_curve};
@@ -82,15 +82,19 @@ fn every_chain_round_trips_a_noiseless_payload() {
 
 #[test]
 fn every_committed_curve_reproduces_its_smoke_prefix() {
-    for m in linear_measurements() {
-        sweep::assert_prefix_matches(
-            m.stem,
-            &(m.link)(),
-            &ChannelSpec::default(),
-            &m.full,
-            &load_curve(m.stem),
-        );
-    }
+    let measurements = linear_measurements();
+    let committed: Vec<Curve> = measurements.iter().map(|m| load_curve(m.stem)).collect();
+    let prefixes: Vec<Prefix<'_>> = measurements
+        .iter()
+        .zip(&committed)
+        .map(|(m, committed)| Prefix {
+            name: m.stem,
+            link: m.link,
+            full: &m.full,
+            committed,
+        })
+        .collect();
+    sweep::assert_prefixes_match(&prefixes);
 }
 
 #[test]

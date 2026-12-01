@@ -12,7 +12,7 @@ use crate::drm::{
     fac::{Fac, FacService, fac_bits, fac_rate},
     mlc,
     msc::{CellInterleaver, MscConfig, plan as msc_plan},
-    sdc::{self, Audio, Multiplex, Sdc, Stream},
+    sdc::{self, Audio, Code, Label, Multiplex, Sdc, Stream, Streams},
     text,
 };
 
@@ -243,8 +243,8 @@ fn pack_sdc(entities: Vec<Sdc>, plan: &Plan) -> Result<Vec<Vec<bool>>, SynthErro
     let mut blocks = Vec::new();
     let mut current = Sdc::default();
     for entity in entities {
-        let mut candidate = current.clone();
-        candidate.merge(entity.clone());
+        let mut candidate = current;
+        candidate.merge(&entity);
         if encode(&candidate).is_some() {
             current = candidate;
         } else {
@@ -268,10 +268,11 @@ impl Transmitter {
         let probe = Multiplex {
             protection_higher: config.protection_higher,
             protection_lower: config.protection_lower,
-            streams: vec![Stream {
+            streams: Streams::of(&[Stream {
                 higher: config.higher_bytes,
                 lower: 0,
-            }],
+            }])
+            .need("one stream")?,
         };
         let msc_config = MscConfig {
             qam: config.msc,
@@ -284,19 +285,18 @@ impl Transmitter {
             .checked_sub(usize::from(config.higher_bytes) * count)
             .and_then(|lower| lower.checked_div(count))
             .need("MSC room for every service")?;
+        let stream = Stream {
+            higher: config.higher_bytes,
+            lower: share as u16,
+        };
         let multiplex = Multiplex {
             protection_higher: config.protection_higher,
             protection_lower: config.protection_lower,
-            streams: (0..count)
-                .map(|_| Stream {
-                    higher: config.higher_bytes,
-                    lower: share as u16,
-                })
-                .collect(),
+            streams: Streams::of(&vec![stream; count]).need("a stream for every service")?,
         };
         let msc = msc_plan(msc_config, &multiplex).need("MSC plan")?;
         let mut entities = vec![Sdc {
-            multiplex: Some(multiplex.clone()),
+            multiplex: Some(multiplex),
             ..Sdc::default()
         }];
         let programs: Vec<Program> = config
@@ -312,10 +312,10 @@ impl Transmitter {
                 });
                 entities.push(entry);
                 let mut entry = Sdc::default();
-                entry.labels[index] = Some(service.label.to_owned());
+                entry.labels[index] = Some(Label::of(service.label));
                 entities.push(entry);
                 let mut entry = Sdc::default();
-                entry.languages[index] = Some(("eng".to_owned(), "de".to_owned()));
+                entry.languages[index] = Some((Code::of("eng"), Code::of("de")));
                 entities.push(entry);
                 Program {
                     config: audio,
@@ -402,7 +402,7 @@ impl Transmitter {
         self.logical_count += 1;
         let mut higher = Vec::new();
         let mut lower = Vec::new();
-        for (program, stream) in self.programs.iter_mut().zip(&self.multiplex.streams) {
+        for (program, stream) in self.programs.iter_mut().zip(self.multiplex.streams.iter()) {
             let length = usize::from(stream.higher + stream.lower);
             let logical = program.logical(plus, length, usize::from(stream.higher), first)?;
             higher.extend_from_slice(&logical[..usize::from(stream.higher)]);

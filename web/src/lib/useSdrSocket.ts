@@ -190,6 +190,7 @@ export function invalidateScope(queryClient: QueryClient, scope: StateScope): vo
       refreshKey(queryClient, CHANNEL_TYPES_KEY);
       refreshKey(queryClient, ENCODER_TYPES_KEY);
       refreshKey(queryClient, PATCH_CATALOG_KEY);
+      refreshKey(queryClient, WORKSPACES_KEY);
       break;
   }
 }

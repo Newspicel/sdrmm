@@ -137,6 +137,7 @@ fn template_merge(template: &TemplateInfo, device_set: u32) -> Result<Merge, App
         patch: patch.clone(),
         prefix: format!("template:{}:", template.id),
         radios,
+        notices: Vec::new(),
     })
 }
 
@@ -181,6 +182,8 @@ pub(super) struct Merge {
     pub prefix: String,
     pub radios: Vec<(String, u32)>,
     pub settings: Vec<(String, ChannelSettings)>,
+    /// What the merge changed on its way in, for the workspace to tell once it is placed.
+    pub notices: Vec<sdrmm_wire::WorkspaceNoticeKind>,
 }
 
 pub(super) fn place_merged(app: &AppState, merge: &Merge) -> Result<(), AppError> {
@@ -199,6 +202,7 @@ pub(super) fn place_merged(app: &AppState, merge: &Merge) -> Result<(), AppError
         .map(|(node, settings)| (format!("{}{node}", merge.prefix), settings.clone()))
         .collect();
     hold_settings(app, id, &placed)?;
+    app.store.add_notices(id, &merge.notices)?;
     app.engine.emit_scope(StateScope::Workspaces);
     let report = bring_up_active(app, id)?;
     refused_among(&report, &placed)

@@ -367,6 +367,7 @@ fn pose(heading_deg: f64, at: SystemTime) -> PositionFix {
         speed_mps: Some(0.0),
         track_deg: None,
         time: stamp(at),
+        time_synced: false,
         attitude: Attitude {
             heading_deg: Some(heading_deg),
             heading_accuracy_deg: Some(1.0),

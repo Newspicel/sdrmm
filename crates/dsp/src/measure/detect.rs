@@ -91,6 +91,13 @@ pub struct Survey {
     pub bands: Vec<Band>,
 }
 
+/// A survey's noise floor and loudest bin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Levels {
+    pub floor_db: f32,
+    pub peak_db: f32,
+}
+
 pub struct Detector {
     analyzer: SpectrumAnalyzer,
     size: usize,
@@ -144,6 +151,24 @@ impl Detector {
     }
 
     pub fn measure(&mut self, iq: &[Complex<f32>], rate: f64, search: &Search) -> Survey {
+        let mut bands = Vec::new();
+        let Levels { floor_db, peak_db } = self.measure_into(iq, rate, search, &mut bands);
+        Survey {
+            floor_db,
+            peak_db,
+            bands,
+        }
+    }
+
+    /// [`Self::measure`] with the bands put in `bands`, which a caller keeps between surveys so
+    /// one allocates nothing.
+    pub fn measure_into(
+        &mut self,
+        iq: &[Complex<f32>],
+        rate: f64,
+        search: &Search,
+        bands: &mut Vec<Band>,
+    ) -> Levels {
         let Search {
             half_span_hz,
             threshold_db,
@@ -151,10 +176,10 @@ impl Detector {
             dominated,
             artifact_hz,
         } = *search;
-        let quiet = Survey {
+        bands.clear();
+        let quiet = Levels {
             floor_db: -200.0,
             peak_db: -200.0,
-            bands: Vec::new(),
         };
         self.measured = iq.len() >= self.size && rate > 0.0;
         if !self.measured {
@@ -186,24 +211,20 @@ impl Detector {
             bin_hz,
             gap: ((gap_hz / bin_hz) as usize).max(1),
         };
-        let mut survey = Survey {
-            floor_db,
-            peak_db,
-            bands: Vec::new(),
-        };
+        let levels = Levels { floor_db, peak_db };
         if peak_db - floor_db < threshold_db {
             if dominated {
-                survey.bands.push(self.describe(&slice, lo, hi, peak));
+                bands.push(self.describe(&slice, lo, hi, peak));
             }
-            return survey;
+            return levels;
         }
         self.covered = 0;
-        self.survey(&slice, threshold_db, peak, &mut survey.bands);
+        self.survey(&slice, threshold_db, peak, bands);
         if dominated && self.covered as f64 >= DOMINATED_OCCUPANCY * (hi - lo + 1) as f64 {
-            survey.bands.clear();
-            survey.bands.push(self.describe(&slice, lo, hi, peak));
+            bands.clear();
+            bands.push(self.describe(&slice, lo, hi, peak));
         }
-        survey
+        levels
     }
 
     pub fn faint(&mut self, rate: f64, search: &Faint) -> Vec<Band> {
@@ -500,6 +521,25 @@ mod tests {
             dominated,
             artifact_hz,
         }
+    }
+
+    #[test]
+    fn a_survey_into_kept_bands_names_what_a_survey_names() {
+        let iq: Vec<_> = tone(30_000.0, RATE, 65_536, 0.5)
+            .iter()
+            .zip(complex_noise(0x51de, 0.01, 65_536))
+            .map(|(tone, noise)| tone + noise)
+            .collect();
+        let search = search(RATE / 2.0, 12_000.0, false, None);
+        let survey = Detector::new().measure(&iq, RATE, &search);
+        let mut bands = survey.bands.repeat(2);
+        let levels = Detector::new().measure_into(&iq, RATE, &search, &mut bands);
+        assert!(!survey.bands.is_empty());
+        assert_eq!(bands, survey.bands);
+        assert_eq!(
+            (levels.floor_db, levels.peak_db),
+            (survey.floor_db, survey.peak_db)
+        );
     }
 
     fn faint(detector: &mut Detector) -> Vec<Band> {

@@ -1,7 +1,11 @@
 use sdrmm_codec::aac::{AudioConfig, AudioMode, Coding, MAX_CONFIG};
 #[cfg(any(test, feature = "synth"))]
 use sdrmm_dsp::coding::bits::BitWriter;
-use sdrmm_dsp::coding::bits::{BitReader, byte_bits, crc_msb_inverted as crc};
+#[cfg(any(test, feature = "synth"))]
+use sdrmm_dsp::coding::bits::byte_bits;
+use sdrmm_dsp::coding::bits::{BitReader, crc_msb_inverted as crc};
+
+use super::inline::Inline;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stream {
@@ -9,11 +13,42 @@ pub struct Stream {
     pub lower: u16,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The streams one multiplex carries.
+pub const MOST_STREAMS: usize = 4;
+
+/// The streams of a multiplex in their order, held without heap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Streams {
+    streams: [Stream; MOST_STREAMS],
+    used: usize,
+}
+
+impl Streams {
+    /// `streams` in their order, or `None` for more than a multiplex carries.
+    #[must_use]
+    pub fn of(streams: &[Stream]) -> Option<Self> {
+        let mut held = Self::default();
+        held.streams
+            .get_mut(..streams.len())?
+            .copy_from_slice(streams);
+        held.used = streams.len();
+        Some(held)
+    }
+}
+
+impl std::ops::Deref for Streams {
+    type Target = [Stream];
+
+    fn deref(&self) -> &[Stream] {
+        &self.streams[..self.used]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Multiplex {
     pub protection_higher: u8,
     pub protection_lower: u8,
-    pub streams: Vec<Stream>,
+    pub streams: Streams,
 }
 
 impl Multiplex {
@@ -47,13 +82,19 @@ pub struct Application {
     pub domain: u8,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// A service label: as many bytes as its entity carries, each read as up to three.
+pub type Label = Inline<384>;
+/// A language or country code: three Latin-1 letters at most.
+pub type Code = Inline<6>;
+
+/// What the SDC says, held without heap: a block is read and merged on the DSP thread.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sdc {
     pub afs: u8,
     pub multiplex: Option<Multiplex>,
-    pub labels: [Option<String>; 4],
+    pub labels: [Option<Label>; 4],
     pub audio: [Option<Audio>; 4],
-    pub languages: [Option<(String, String)>; 4],
+    pub languages: [Option<(Code, Code)>; 4],
     pub applications: [Option<Application>; 4],
     pub time: Option<(u32, u8, u8)>,
 }
@@ -66,32 +107,38 @@ const XHE_RATES: [u32; 8] = [
 fn multiplex(body: &mut BitReader<'_>, length: usize) -> Option<Multiplex> {
     let protection_higher = body.read(2)? as u8;
     let protection_lower = body.read(2)? as u8;
-    let streams = (0..length / 3)
-        .map(|_| {
-            Some(Stream {
-                higher: body.read(12)? as u16,
-                lower: body.read(12)? as u16,
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
+    let mut streams = [Stream::default(); MOST_STREAMS];
+    let streams = streams.get_mut(..length / 3)?;
+    for stream in streams.iter_mut() {
+        *stream = Stream {
+            higher: body.read(12)? as u16,
+            lower: body.read(12)? as u16,
+        };
+    }
     Some(Multiplex {
         protection_higher,
         protection_lower,
-        streams,
+        streams: Streams::of(streams)?,
     })
 }
 
-fn label(body: &mut BitReader<'_>, length: usize) -> Option<(u8, String)> {
+/// The bytes an entity body can carry: its length is seven bits.
+const MOST_BODY_BYTES: usize = 127;
+
+fn label(body: &mut BitReader<'_>, length: usize) -> Option<(u8, Label)> {
     let short_id = body.read(2)? as u8;
     body.skip(2)?;
-    let bytes = (0..length)
-        .map(|_| body.read(8).map(|byte| byte as u8))
-        .collect::<Option<Vec<u8>>>()?;
-    let text = bytes.strip_prefix(&[0x01]).unwrap_or(&bytes);
-    let text = String::from_utf8_lossy(text)
-        .trim_matches(|c: char| c.is_control() || c.is_whitespace())
-        .to_owned();
-    Some((short_id, text))
+    let mut bytes = [0u8; MOST_BODY_BYTES];
+    let bytes = bytes.get_mut(..length)?;
+    for byte in bytes.iter_mut() {
+        *byte = body.read(8)? as u8;
+    }
+    let bytes: &[u8] = bytes;
+    let text = Label::lossy(bytes.strip_prefix(&[0x01]).unwrap_or(bytes));
+    let text = text
+        .as_str()
+        .trim_matches(|c: char| c.is_control() || c.is_whitespace());
+    Some((short_id, Label::of(text)))
 }
 
 fn audio(body: &mut BitReader<'_>, length: usize) -> Option<(u8, Audio)> {
@@ -172,20 +219,18 @@ fn application(body: &mut BitReader<'_>) -> Option<(u8, Application)> {
     ))
 }
 
-fn language(body: &mut BitReader<'_>) -> Option<(u8, (String, String))> {
+fn language(body: &mut BitReader<'_>) -> Option<(u8, (Code, Code))> {
     let short_id = body.read(2)? as u8;
     body.skip(2)?;
-    let text = |count: usize, body: &mut BitReader<'_>| -> Option<String> {
-        let bytes = (0..count)
-            .map(|_| body.read(8).map(|byte| byte as u8))
-            .collect::<Option<Vec<u8>>>()?;
-        Some(
-            bytes
-                .iter()
-                .map(|&byte| char::from(byte))
-                .filter(|&c| c != '-')
-                .collect(),
-        )
+    let text = |count: usize, body: &mut BitReader<'_>| -> Option<Code> {
+        let mut code = Code::default();
+        for _ in 0..count {
+            let letter = char::from(body.read(8)? as u8);
+            if letter != '-' {
+                code.push(letter);
+            }
+        }
+        Some(code)
     };
     let language = text(3, body)?;
     let country = text(2, body)?;
@@ -200,27 +245,25 @@ fn time(body: &mut BitReader<'_>) -> Option<(u32, u8, u8)> {
 }
 
 impl Sdc {
+    /// Reads one SDC block of `data_bytes` bytes from `bits`, with `data` as scratch.
     #[must_use]
-    pub fn parse(bits: &[bool], data_bytes: usize) -> Option<Self> {
-        let total = 4 + 8 * data_bytes + 16;
-        if bits.len() < total {
+    pub fn parse(bits: &[bool], data_bytes: usize, data: &mut Vec<u8>) -> Option<Self> {
+        let checked = 4 + 8 * data_bytes;
+        let block = bits.get(..checked + 16)?;
+        let (afs, body) = block[..checked].split_at(4);
+        let stored = sdrmm_dsp::word_msb(&block[checked..]) as u32;
+        let covered = [false; 4]
+            .into_iter()
+            .chain(block[..checked].iter().copied());
+        if crc(0x1021, 16, covered) != stored {
             return None;
         }
-        let mut bytes = Vec::with_capacity(data_bytes + 3);
-        sdrmm_dsp::pack_msb_into(&bits[..total], &mut bytes);
-        let mut check = vec![0u8];
-        check
-            .extend((0..data_bytes + 2).map(|index| (bytes[index] << 4) | (bytes[index + 1] >> 4)));
-        check[0] = bytes[0] >> 4;
-        let stored = u32::from(check[data_bytes + 1]) << 8 | u32::from(check[data_bytes + 2]);
-        if crc(0x1021, 16, byte_bits(&check[..=data_bytes])) != stored {
-            return None;
-        }
+        sdrmm_dsp::pack_msb_into(body, data);
         let mut sdc = Self {
-            afs: check[0],
+            afs: sdrmm_dsp::word_msb(afs) as u8,
             ..Self::default()
         };
-        let mut reader = BitReader::new(&check[1..=data_bytes]);
+        let mut reader = BitReader::new(data);
         while reader.remaining() >= 16 {
             let length = reader.read(7)? as usize;
             let version = reader.read(1)?;
@@ -267,7 +310,7 @@ impl Sdc {
         }
     }
 
-    pub fn merge(&mut self, update: Self) {
+    pub fn merge(&mut self, update: &Self) {
         self.afs = update.afs;
         if update.multiplex.is_some() {
             self.multiplex = update.multiplex;
@@ -277,13 +320,13 @@ impl Sdc {
         }
         for index in 0..4 {
             if update.labels[index].is_some() {
-                self.labels[index].clone_from(&update.labels[index]);
+                self.labels[index] = update.labels[index];
             }
             if update.audio[index].is_some() {
                 self.audio[index] = update.audio[index];
             }
             if update.languages[index].is_some() {
-                self.languages[index].clone_from(&update.languages[index]);
+                self.languages[index] = update.languages[index];
             }
             if update.applications[index].is_some() {
                 self.applications[index] = update.applications[index];
@@ -313,7 +356,7 @@ pub fn encode(sdc: &Sdc, data_bytes: usize, total_bits: usize) -> Option<Vec<boo
         let mut body = BitWriter::default();
         body.put(u32::from(multiplex.protection_higher), 2);
         body.put(u32::from(multiplex.protection_lower), 2);
-        for stream in &multiplex.streams {
+        for stream in multiplex.streams.iter() {
             body.put(u32::from(stream.higher), 12);
             body.put(u32::from(stream.lower), 12);
         }
@@ -324,7 +367,7 @@ pub fn encode(sdc: &Sdc, data_bytes: usize, total_bits: usize) -> Option<Vec<boo
             let mut body = BitWriter::default();
             body.put(id as u32, 2);
             body.put(0, 2);
-            for &byte in label.as_bytes() {
+            for &byte in label.as_str().as_bytes() {
                 body.put(u32::from(byte), 8);
             }
             entity(&mut data, 1, &body);
@@ -362,7 +405,7 @@ pub fn encode(sdc: &Sdc, data_bytes: usize, total_bits: usize) -> Option<Vec<boo
             let mut body = BitWriter::default();
             body.put(id as u32, 2);
             body.put(0, 2);
-            for byte in language.bytes().chain(country.bytes()) {
+            for byte in language.as_str().bytes().chain(country.as_str().bytes()) {
                 body.put(u32::from(byte), 8);
             }
             entity(&mut data, 12, &body);
@@ -410,15 +453,16 @@ mod tests {
             multiplex: Some(Multiplex {
                 protection_higher: 0,
                 protection_lower: 1,
-                streams: vec![Stream {
+                streams: Streams::of(&[Stream {
                     higher: 0,
                     lower: 600,
-                }],
+                }])
+                .expect("one stream"),
             }),
             ..Sdc::default()
         };
-        sdc.labels[1] = Some("Rust Wave".to_owned());
-        sdc.languages[1] = Some(("eng".to_owned(), "de".to_owned()));
+        sdc.labels[1] = Some(Label::of("Rust Wave"));
+        sdc.languages[1] = Some((Code::of("eng"), Code::of("de")));
         sdc.applications[2] = Some(Application {
             stream: 1,
             packet_mode: true,
@@ -441,9 +485,12 @@ mod tests {
             },
         });
         let bits = encode(&sdc, 47, 399).expect("fits");
-        assert_eq!(Sdc::parse(&bits, 47), Some(sdc));
+        let mut data = Vec::with_capacity(47);
+        sdrmm_test_support::assert_no_alloc("an SDC block", || {
+            assert_eq!(Sdc::parse(&bits, 47, &mut data), Some(sdc));
+        });
         let mut damaged = bits;
         damaged[100] = !damaged[100];
-        assert_eq!(Sdc::parse(&damaged, 47), None);
+        assert_eq!(Sdc::parse(&damaged, 47, &mut data), None);
     }
 }

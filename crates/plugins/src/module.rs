@@ -12,11 +12,12 @@ use sdrmm_wire::{
     present::Presentation,
 };
 use serde::{Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
 use wasmtime::{Instance, Linker, Memory, Module, Store, Trap, TypedFunc, WasmBacktrace};
 
 use crate::{
     PluginError,
-    cache::ModuleCache,
+    cache::{ModuleCache, hex},
     engine::{CALL_BUDGET, CALL_TIME, engine},
     kernels::{HostState, link},
     processor::check_processor,
@@ -29,6 +30,8 @@ pub struct PluginModule {
     linker: Linker<HostState>,
     control: Mutex<Guest>,
     pub(crate) manifest: PluginManifest,
+    /// A digest of the bytes the plugin was built from, which tells one build from the next.
+    pub(crate) build: String,
 }
 
 /// A running instance of a plugin and the exports every call needs.
@@ -81,6 +84,7 @@ impl PluginModule {
             linker,
             control: Mutex::new(control),
             manifest,
+            build: hex(&Sha256::digest(bytes)),
         }))
     }
 

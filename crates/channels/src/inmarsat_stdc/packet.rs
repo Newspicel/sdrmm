@@ -1,6 +1,6 @@
 use crate::inmarsat_stdc::SeaArea;
 use sdrmm_decoder::Tally;
-use sdrmm_dsp::Pending;
+use sdrmm_dsp::{Parts, PartsId, Pending};
 use serde_json::{Value, json};
 
 use super::fields::{
@@ -14,6 +14,12 @@ use super::fields::{
 const ASSEMBLY_MAX_AGE: u64 = 7;
 const MAX_ASSEMBLIES: usize = 32;
 const SHORTEST_PACKET: usize = 3;
+/// Bytes held for the parts of every unfinished message together.
+const PARTS_ROOM: usize = 64 << 10;
+const MOST_PARTS: usize = 512;
+/// Bytes held for a packet split over frames: one no longer than a frame, split anywhere.
+const SPLIT_ROOM: usize = 2 * super::frame::FRAME_BYTES;
+const LONGEST_ADDRESS: usize = 7;
 /// The most packets one frame hands out: each of its packets and the unfinished message it
 /// pushes out, every message that ages out, and the frame's own damage report.
 pub(crate) const MOST_PACKETS: usize =
@@ -63,7 +69,7 @@ impl StdcPacket {
     }
 }
 
-struct EgcPart {
+struct EgcPart<'a> {
     double_header_part: u8,
     service: u8,
     continuation: bool,
@@ -71,8 +77,8 @@ struct EgcPart {
     msg_seq: u16,
     pkt_seq: u8,
     presentation: u8,
-    address: Vec<u8>,
-    payload: Vec<u8>,
+    address: &'a [u8],
+    payload: &'a [u8],
 }
 
 /// The sequence number that ties the packets of one EGC message together.
@@ -83,31 +89,60 @@ struct MsgSeq(u16);
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Lcn(u8);
 
+/// The area an EGC message is addressed to, as its packets carry it.
+#[derive(Clone, Copy)]
+struct Address {
+    bytes: [u8; LONGEST_ADDRESS],
+    len: usize,
+}
+
+impl Address {
+    fn of(address: &[u8]) -> Self {
+        let len = address.len().min(LONGEST_ADDRESS);
+        let mut bytes = [0; LONGEST_ADDRESS];
+        bytes[..len].copy_from_slice(&address[..len]);
+        Self { bytes, len }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
 struct EgcAssembly {
     service: u8,
     priority: u8,
     presentation: u8,
-    address: Vec<u8>,
-    parts: Vec<(u16, Vec<u8>)>,
+    address: Address,
+    parts: PartsId,
     double_header: bool,
+    /// A part found no room, so the message ends incomplete.
+    short: bool,
 }
 
-#[derive(Default)]
 struct LcnAssembly {
-    parts: Vec<(u8, Vec<u8>)>,
+    parts: PartsId,
+    /// A part found no room, so the message ends incomplete.
+    short: bool,
 }
 
-/// A packet split over frames: its full length, the bytes so far, and frames since the last part.
+/// A packet split over frames: its full length and frames since the last part.
 struct Multiframe {
     needed: usize,
-    bytes: Vec<u8>,
     age: u32,
 }
 
 pub struct PacketParser {
     multiframe: Option<Multiframe>,
+    /// The split packet so far.
+    split: Vec<u8>,
+    /// Takes the place of `split` while the packet it joined is parsed.
+    spare: Vec<u8>,
     egc: Pending<MsgSeq, EgcAssembly>,
     channels: Pending<Lcn, LcnAssembly>,
+    /// What came of every unfinished message. A full store refuses the new part, which is
+    /// counted lost and leaves its message incomplete: the oldest messages keep what they have.
+    parts: Parts,
     /// Frames seen, the clock unfinished messages age by.
     frames: u64,
     /// Packets lost since the channel last booked them.
@@ -118,8 +153,11 @@ impl Default for PacketParser {
     fn default() -> Self {
         Self {
             multiframe: None,
+            split: Vec::with_capacity(SPLIT_ROOM),
+            spare: Vec::with_capacity(SPLIT_ROOM),
             egc: Pending::idle(MAX_ASSEMBLIES, ASSEMBLY_MAX_AGE),
             channels: Pending::idle(MAX_ASSEMBLIES, ASSEMBLY_MAX_AGE),
+            parts: Parts::holding(PARTS_ROOM, MOST_PARTS),
             frames: 0,
             lost: Tally::default(),
         }
@@ -365,7 +403,7 @@ fn stateless_packet(body: &[u8]) -> (&'static str, Option<String>, Value) {
     }
 }
 
-fn parse_egc(descriptor: u8, packet: &[u8]) -> Option<EgcPart> {
+fn parse_egc(descriptor: u8, packet: &[u8]) -> Option<EgcPart<'_>> {
     if packet.len() < 10 {
         return None;
     }
@@ -386,8 +424,8 @@ fn parse_egc(descriptor: u8, packet: &[u8]) -> Option<EgcPart> {
         msg_seq: u16::from_be_bytes([packet[4], packet[5]]),
         pkt_seq: packet[6],
         presentation: packet[7],
-        address: packet[8..8 + address_len].to_vec(),
-        payload: packet[8 + address_len..packet.len() - 2].to_vec(),
+        address: &packet[8..8 + address_len],
+        payload: &packet[8 + address_len..packet.len() - 2],
     })
 }
 
@@ -416,11 +454,12 @@ impl PacketParser {
 
     /// Publishes the messages whose last part never came, marked incomplete.
     fn expire_assemblies(&mut self, out: &mut Vec<StdcPacket>) {
+        let parts = &mut self.parts;
         self.egc.expire(self.frames, |msg_seq, assembly, _| {
-            out.push(incomplete(assembled_egc(msg_seq, assembly)));
+            out.push(incomplete(closed_egc(parts, msg_seq, &assembly)));
         });
         self.channels.expire(self.frames, |lcn, channel, _| {
-            out.extend(assembled_lcn(lcn, channel).map(incomplete));
+            out.extend(closed_lcn(parts, lcn, &channel).map(incomplete));
         });
     }
 
@@ -433,6 +472,7 @@ impl PacketParser {
         let stale = multiframe.age > 1;
         if stale {
             self.multiframe = None;
+            self.split.clear();
         }
         stale
     }
@@ -471,7 +511,7 @@ impl PacketParser {
         match descriptor {
             0xB0..=0xB2 => {
                 if let Some(done) =
-                    parse_egc(descriptor, packet).and_then(|part| self.push_egc(part, out))
+                    parse_egc(descriptor, packet).and_then(|part| self.push_egc(&part, out))
                 {
                     out.push(done);
                 }
@@ -509,14 +549,23 @@ impl PacketParser {
         if body.len() >= 7 {
             let sequence = body[4];
             let data = &body[5..body.len() - 2];
+            let opened = LcnAssembly {
+                parts: self.parts.open(),
+                short: false,
+            };
+            let parts = &mut self.parts;
             let mut channel = self.channels.entry(
                 Lcn(body[3]),
                 self.frames,
-                LcnAssembly::default,
-                |lcn, channel, _| out.extend(assembled_lcn(lcn, channel).map(incomplete)),
+                || opened,
+                |lcn, ended, _| {
+                    out.extend(closed_lcn(parts, lcn, &ended).map(incomplete));
+                },
             );
-            if !channel.parts.iter().any(|(s, _)| *s == sequence) {
-                channel.parts.push((sequence, data.to_vec()));
+            let place = u32::from(sequence);
+            if !parts.has(channel.parts, place) && !parts.file(channel.parts, place, data) {
+                channel.short = true;
+                self.lost.reject(1);
             }
         }
         json!({
@@ -530,12 +579,25 @@ impl PacketParser {
         if body.len() > 4 {
             let inner = &body[2..body.len() - 2];
             if !inner.is_empty() {
+                self.split.clear();
                 self.multiframe = Some(Multiframe {
                     needed: inner_length(inner),
-                    bytes: inner.to_vec(),
                     age: 0,
                 });
+                self.keep_split(inner);
             }
+        }
+    }
+
+    /// Adds `part` to the split packet. One that outgrows the room held for it is given up and
+    /// counted lost.
+    fn keep_split(&mut self, part: &[u8]) {
+        if self.split.len() + part.len() > self.split.capacity() {
+            self.multiframe = None;
+            self.split.clear();
+            self.lost.reject(1);
+        } else {
+            self.split.extend_from_slice(part);
         }
     }
 
@@ -545,63 +607,103 @@ impl PacketParser {
         };
         multiframe.age = 0;
         if body.len() > 4 {
-            multiframe.bytes.extend_from_slice(&body[2..body.len() - 2]);
+            self.keep_split(&body[2..body.len() - 2]);
         }
-        if multiframe.bytes.len() + 2 >= multiframe.needed
-            && let Some(multiframe) = self.multiframe.take()
+        if self
+            .multiframe
+            .as_ref()
+            .is_some_and(|multiframe| self.split.len() + 2 >= multiframe.needed)
         {
-            let rejected = self.parse_stream(&multiframe.bytes, true, out);
+            self.multiframe = None;
+            let whole = std::mem::replace(&mut self.split, std::mem::take(&mut self.spare));
+            let rejected = self.parse_stream(&whole, true, out);
+            self.put_back(whole);
             if rejected > 0 {
                 out.push(StdcPacket::damaged_frame(Some(rejected)));
             }
         }
     }
 
-    fn finish_lcn(&mut self, lcn: u8) -> Option<StdcPacket> {
-        let lcn = Lcn(lcn);
-        assembled_lcn(lcn, self.channels.take(&lcn)?)
+    /// Returns the buffer a split packet was parsed from to the two the parser holds. A packet
+    /// split inside a split packet inside a third finds neither and is given up.
+    fn put_back(&mut self, mut whole: Vec<u8>) {
+        whole.clear();
+        if self.split.capacity() == 0 {
+            self.split = whole;
+        } else {
+            self.spare = whole;
+        }
     }
 
-    fn push_egc(&mut self, part: EgcPart, out: &mut Vec<StdcPacket>) -> Option<StdcPacket> {
-        let opened = || EgcAssembly {
+    fn finish_lcn(&mut self, lcn: u8) -> Option<StdcPacket> {
+        let lcn = Lcn(lcn);
+        let channel = self.channels.take(&lcn)?;
+        let done = closed_lcn(&mut self.parts, lcn, &channel)?;
+        Some(if channel.short {
+            incomplete(done)
+        } else {
+            done
+        })
+    }
+
+    fn push_egc(&mut self, part: &EgcPart<'_>, out: &mut Vec<StdcPacket>) -> Option<StdcPacket> {
+        let opened = EgcAssembly {
             service: part.service,
             priority: part.priority,
             presentation: part.presentation,
-            address: part.address.clone(),
-            parts: Vec::new(),
+            address: Address::of(part.address),
+            parts: self.parts.open(),
             double_header: false,
+            short: false,
         };
+        let parts = &mut self.parts;
         let mut assembly = self.egc.entry(
             MsgSeq(part.msg_seq),
             self.frames,
-            opened,
-            |msg_seq, assembly, _| out.push(incomplete(assembled_egc(msg_seq, assembly))),
+            || opened,
+            |msg_seq, ended, _| out.push(incomplete(closed_egc(parts, msg_seq, &ended))),
         );
         assembly.double_header |= part.double_header_part != 0;
-        let key = u16::from(part.pkt_seq) * 2 + u16::from(part.double_header_part == 2);
-        if !assembly.parts.iter().any(|(k, _)| *k == key) {
-            assembly.parts.push((key, part.payload));
+        let key = u32::from(part.pkt_seq) * 2 + u32::from(part.double_header_part == 2);
+        if !parts.has(assembly.parts, key) && !parts.file(assembly.parts, key, part.payload) {
+            assembly.short = true;
+            self.lost.reject(1);
         }
         if part.continuation || part.double_header_part == 1 {
             return None;
         }
         let (msg_seq, assembly) = assembly.take();
-        Some(assembled_egc(msg_seq, assembly))
+        let done = closed_egc(parts, msg_seq, &assembly);
+        Some(if assembly.short {
+            incomplete(done)
+        } else {
+            done
+        })
     }
 }
 
-fn assembled_lcn(lcn: Lcn, mut channel: LcnAssembly) -> Option<StdcPacket> {
-    if channel.parts.is_empty() {
+/// The message a logical channel carried, its room in `parts` given back.
+fn closed_lcn(parts: &mut Parts, lcn: Lcn, channel: &LcnAssembly) -> Option<StdcPacket> {
+    let message = assembled_lcn(parts, lcn, channel);
+    parts.release(channel.parts);
+    message
+}
+
+/// The EGC message `done` assembled, its room in `parts` given back.
+fn closed_egc(parts: &mut Parts, msg_seq: MsgSeq, done: &EgcAssembly) -> StdcPacket {
+    let message = assembled_egc(parts, msg_seq, done);
+    parts.release(done.parts);
+    message
+}
+
+fn assembled_lcn(parts: &Parts, lcn: Lcn, channel: &LcnAssembly) -> Option<StdcPacket> {
+    let count = parts.count(channel.parts);
+    if count == 0 {
         return None;
     }
-    channel.parts.sort_by_key(|(sequence, _)| *sequence);
-    let payload: Vec<u8> = channel
-        .parts
-        .iter()
-        .flat_map(|(_, p)| p.iter().copied())
-        .collect();
+    let payload = parts.joined(channel.parts);
     let (text, extra) = decode_payload(0xFF, &payload);
-    let mut details = json!({ "lcn": lcn.0, "parts": channel.parts.len() });
+    let mut details = json!({ "lcn": lcn.0, "parts": count });
     merge(&mut details, &extra);
     Some(StdcPacket {
         descriptor: 0xAA,
@@ -623,26 +725,21 @@ fn incomplete(mut packet: StdcPacket) -> StdcPacket {
     packet
 }
 
-fn missing_egc_packet_seqs(parts: &[(u16, Vec<u8>)]) -> Vec<u16> {
-    let mut present: Vec<u16> = parts.iter().map(|(key, _)| key / 2).collect();
-    present.sort_unstable();
+fn missing_egc_packet_seqs(keys: impl Iterator<Item = u32>) -> Vec<u32> {
+    let mut present: Vec<u32> = keys.map(|key| key / 2).collect();
     present.dedup();
     let Some(&last) = present.last() else {
         return Vec::new();
     };
-    (FIRST_EGC_PKT_SEQ..last)
+    (u32::from(FIRST_EGC_PKT_SEQ)..last)
         .filter(|want| !present.contains(want))
         .collect()
 }
 
-fn assembled_egc(msg_seq: MsgSeq, mut done: EgcAssembly) -> StdcPacket {
-    done.parts.sort_by_key(|(key, _)| *key);
-    let missing = missing_egc_packet_seqs(&done.parts);
-    let payload: Vec<u8> = done
-        .parts
-        .iter()
-        .flat_map(|(_, p)| p.iter().copied())
-        .collect();
+fn assembled_egc(parts: &Parts, msg_seq: MsgSeq, done: &EgcAssembly) -> StdcPacket {
+    let missing = missing_egc_packet_seqs(parts.of(done.parts).map(|(key, _)| key));
+    let payload = parts.joined(done.parts);
+    let address = done.address.bytes();
     let (text, extra) = decode_payload(done.presentation, &payload);
     let mut details = json!({
         "service": egc_service_name(done.service),
@@ -650,11 +747,11 @@ fn assembled_egc(msg_seq: MsgSeq, mut done: EgcAssembly) -> StdcPacket {
         "service_code": done.service,
         "priority": PRIORITY[usize::from(done.priority)],
         "msg_seq": msg_seq.0,
-        "address_hex": hex_upper(&done.address),
-        "parts": done.parts.len(),
+        "address_hex": hex_upper(address),
+        "parts": parts.count(done.parts),
         "header_format": if done.double_header { "double-0xB1+0xB2" } else { "single-0xB0" },
     });
-    if let Some(area) = egc_area(done.service, &done.address) {
+    if let Some(area) = egc_area(done.service, address) {
         insert(&mut details, "area", area);
     }
     if !missing.is_empty() {
@@ -670,7 +767,7 @@ fn assembled_egc(msg_seq: MsgSeq, mut done: EgcAssembly) -> StdcPacket {
         fec_corrected: None,
         uw_ber_ppt: None,
         raw: payload,
-        area: sea_area(done.service, &done.address),
+        area: sea_area(done.service, address),
     }
 }
 

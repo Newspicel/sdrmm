@@ -222,7 +222,7 @@ fn collect(assembler: &mut SessionAssembler, vcid: u8, packets: &[Vec<u8>]) -> V
 #[test]
 fn a_rice_image_comes_back_line_for_line() {
     let lines = image_lines(5);
-    let mut assembler = SessionAssembler::new(4);
+    let mut assembler = SessionAssembler::new(4, ROOM);
     let files = collect(&mut assembler, 13, &rice_file(420, 16_380, &lines));
     assert_eq!(files.len(), 1);
     let headers = Headers::parse(&files[0]).expect("headers");
@@ -235,7 +235,7 @@ fn a_lost_rice_line_is_filled_and_counted() {
     let lines = image_lines(6);
     let mut packets = rice_file(420, 0, &lines);
     packets.remove(3);
-    let mut assembler = SessionAssembler::new(4);
+    let mut assembler = SessionAssembler::new(4, ROOM);
     let mut missing = 0;
     let mut file = Vec::new();
     for packet in &packets {
@@ -251,10 +251,13 @@ fn a_lost_rice_line_is_filled_and_counted() {
     assert_eq!(&data[600..], lines[3..].concat());
 }
 
+/// The room the assemblers of these tests hold for a file.
+const ROOM: usize = 1 << 16;
+
 fn refused(headers: &[u8]) -> SessionStats {
     let coded = [rice_encode(PARAMS, &line(1, 200))];
     let packets = rice_image_packets(420, 0, 7, headers, &coded);
-    let mut assembler = SessionAssembler::new(4);
+    let mut assembler = SessionAssembler::new(4, ROOM);
     assert!(collect(&mut assembler, 13, &packets).is_empty());
     assembler.stats()
 }
@@ -263,6 +266,37 @@ fn refused(headers: &[u8]) -> SessionStats {
 fn a_rice_image_too_large_to_expand_is_lost_and_counted() {
     let stats = refused(&image_headers("IMG", 8_000, 8_000));
     assert_eq!((stats.files, stats.files_lost), (0, 1));
+}
+
+#[test]
+fn a_file_longer_than_its_room_is_lost_and_counted_and_grows_nothing() {
+    let long = HeaderWriter::new()
+        .annotation("LONG.lrit")
+        .file(TEXT, &vec![b'L'; 3 * ROOM]);
+    let short = HeaderWriter::new()
+        .annotation("SHORT.lrit")
+        .file(TEXT, b"OK");
+    let image = rice_image_packets(
+        420,
+        0,
+        7,
+        &image_headers("IMG", 200, 400),
+        &[rice_encode(PARAMS, &line(1, 200))],
+    );
+    let long = file_packets(641, 0, 1, &long, 40, 8_000);
+    let short = file_packets(642, 0, 2, &short, short.len(), 8_000);
+    let mut assembler = SessionAssembler::new(2, ROOM);
+    let mut files = 0;
+    let grown = sdrmm_test_support::measure_growth(|| {
+        for round in 0..3 {
+            for packet in long.iter().chain(&image).chain(&short) {
+                files += usize::from(assembler.push(20 + round, packet).is_some());
+            }
+        }
+    });
+    assert_eq!(grown, 0);
+    let stats = assembler.stats();
+    assert_eq!((files, stats.files, stats.files_lost), (3, 3, 6));
 }
 
 #[test]
@@ -281,7 +315,7 @@ fn a_damaged_text_file_is_lost_and_counted() {
     assert_eq!(packets.len(), 4);
     let last = packets[2].len() - 1;
     packets[2][last] ^= 0xFF;
-    let mut assembler = SessionAssembler::new(4);
+    let mut assembler = SessionAssembler::new(4, ROOM);
     assert!(collect(&mut assembler, 20, &packets).is_empty());
     let stats = assembler.stats();
     assert_eq!(stats.packets_failed, 1);
@@ -297,7 +331,7 @@ fn interleaved_channels_and_apids_stay_apart() {
     let b = HeaderWriter::new().annotation("B").file(TEXT, &[2; 1_700]);
     let first = file_packets(641, 0, 1, &a, 20, 800);
     let second = file_packets(642, 0, 2, &b, 20, 800);
-    let mut assembler = SessionAssembler::new(2);
+    let mut assembler = SessionAssembler::new(2, ROOM);
     let mut files = Vec::new();
     for index in 0..first.len().max(second.len()) {
         for (packets, vcid) in [(&first, 20u8), (&second, 22u8)] {
@@ -350,6 +384,7 @@ fn the_link_brings_files_through_noise_and_offset() {
         basis: crate::ccsds::Basis::Dual,
         precoding: crate::ccsds::Precoding::Nrzm,
         sessions: 4,
+        file_room: ROOM,
     })
     .expect("link");
     let mut got = Vec::new();

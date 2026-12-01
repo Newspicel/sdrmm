@@ -7,29 +7,20 @@ use serde_json::Value;
 /// or a history row brings shows what will run before a radio carries it. Settings no
 /// installed decoder takes stay as they are.
 pub(super) fn shape_settings(state: &mut Value) -> Vec<WorkspaceNoticeKind> {
-    shape_channels(state.get_mut("channels"));
-    for device in list(state.get_mut("devices")) {
-        shape_channels(device.get_mut("channels"));
-    }
+    super::each_channel(state, shape_channel);
     Vec::new()
 }
 
-fn list(held: Option<&mut Value>) -> impl Iterator<Item = &mut Value> {
-    held.and_then(Value::as_array_mut).into_iter().flatten()
-}
-
-fn shape_channels(channels: Option<&mut Value>) {
-    for channel in list(channels) {
-        let stored = channel
-            .get_mut("settings")
-            .and_then(|settings| settings.get_mut("params"));
-        if let Some(stored) = stored
-            && let Ok(mut params) = ChannelParams::deserialize(&*stored)
-            && shape(&mut params)
-            && let Ok(shaped) = serde_json::to_value(&params)
-        {
-            *stored = shaped;
-        }
+fn shape_channel(channel: &mut Value) {
+    let stored = channel
+        .get_mut("settings")
+        .and_then(|settings| settings.get_mut("params"));
+    if let Some(stored) = stored
+        && let Ok(mut params) = ChannelParams::deserialize(&*stored)
+        && shape(&mut params)
+        && let Ok(shaped) = serde_json::to_value(&params)
+    {
+        *stored = shaped;
     }
 }
 

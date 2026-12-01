@@ -40,14 +40,23 @@ const FAINT_START: f32 = 0.4;
 const FAINT_HEADER: f32 = 0.5;
 /// The least the header after a faint frame fits to confirm it.
 const FOLLOWING_HEADER: f32 = 0.4;
+/// The least the header one frame before the first found fits for its frame to be read
+/// too, and the header one frame on for its frame to be surveyed with this one. Noise fits
+/// one known header that well three times in ten thousand.
+const PRECEDING_HEADER: f32 = 0.3;
+/// The most frames a survey of an unlocked carrier sums. They wait in the stream meanwhile,
+/// so only as many as it holds: three of the longest.
+const SURVEYED: usize = 8;
 /// Faint headers kept until the header after their frame confirms one.
 const CANDIDATES: usize = 8;
 /// The noise power, against a signal of one, past which a frame's pilots alone carry its
 /// phase: 3 dB, under which a fourth power over a block no longer holds a QPSK carrier.
 const FAINT_NOISE: f32 = 0.5;
 const FLYWHEEL_SLACK: usize = 2;
-/// Symbols from the middle of a PLHEADER, where its phase is read, to the frame's first.
-const HEADER_LEAD: f32 = (pl::HEADER + 1) as f32 / 2.0;
+/// Where the phase of a PLHEADER is read: its middle, counted from its first symbol.
+const HEADER_MIDDLE: f32 = (pl::HEADER - 1) as f32 / 2.0;
+/// Symbols from there to the frame's first.
+const HEADER_LEAD: f32 = pl::HEADER as f32 - HEADER_MIDDLE;
 /// Positions past a VL-SNR header candidate searched for a better fit.
 const PEAK_SLACK: usize = 2;
 /// The most the turn a faint frame's known symbols share is off what was taken out before
@@ -397,6 +406,9 @@ struct Detection {
     faint: bool,
     /// What a VL-SNR frame opens with, once read.
     opening: Option<Opening>,
+    /// The carrier rotation left over the guess that a survey of the frames from this one on
+    /// showed, in radians a symbol.
+    turn: f32,
 }
 
 impl Detection {
@@ -407,6 +419,7 @@ impl Detection {
             rotation: None,
             faint: true,
             opening: None,
+            turn: 0.0,
         }
     }
 
@@ -417,8 +430,17 @@ impl Detection {
             rotation: Some(opening.rotation),
             faint: false,
             opening: Some(opening),
+            turn: 0.0,
         }
     }
+}
+
+/// What a survey of an unlocked carrier says of the frame it starts at.
+enum Survey {
+    /// Read it, the carrier turning this much more than the guess, in radians a symbol.
+    Read(f32),
+    /// The frames that would show the carrier have not all arrived.
+    Wait,
 }
 
 /// What became of a header found in the stream.
@@ -467,6 +489,10 @@ pub struct Dvbs2Decoder {
     scratch: Scratch,
     /// Whether [`Self::hold`] built the codecs ahead.
     held: bool,
+    /// Whether a frame decoded since the carrier was last searched for, so its turn is known.
+    tuned: bool,
+    /// The turn a survey added to the guess the frame being read was turned back by.
+    turn: f32,
     searched: usize,
     frequency: f32,
     good: u32,
@@ -516,6 +542,8 @@ impl Dvbs2Decoder {
             header_search: HeaderSearch::new(),
             scratch: Scratch::new(),
             held: false,
+            tuned: false,
+            turn: 0.0,
             searched: 0,
             frequency: 0.0,
             good: 0,
@@ -562,6 +590,7 @@ impl Dvbs2Decoder {
         self.tap.forget();
         self.forget_pending();
         self.frequency = 0.0;
+        self.tuned = false;
         self.good = 0;
         self.flywheel = 0;
         self.last_span = 0;
@@ -901,6 +930,7 @@ impl Dvbs2Decoder {
                     Search::Miss => {
                         if at >= FLYWHEEL_SLACK {
                             self.flywheel = 0;
+                            self.tuned = false;
                         }
                         self.searched += 1;
                         continue;
@@ -927,12 +957,24 @@ impl Dvbs2Decoder {
         if at + span > self.pending.len() {
             return Taken::Wait;
         }
+        let plain = set.is_none() && !signalling.is_dummy();
+        let (at, mut detection) = if self.flywheel == 0 && plain {
+            self.earliest(at, span, detection)
+        } else {
+            (at, detection)
+        };
+        if plain && !self.tuned {
+            match self.survey(at, span, signalling) {
+                Survey::Read(turn) => detection.turn = turn,
+                Survey::Wait => return Taken::Wait,
+            }
+        }
         let detection = self.opened(at, detection, set);
         let rotation = detection
             .opening
             .map(|opening| opening.rotation)
-            .or(detection.rotation)
-            .unwrap_or(0.0);
+            .or(detection.rotation.filter(|_| detection.turn == 0.0))
+            .unwrap_or(detection.turn);
         self.count_skipped(at);
         self.last_span = span;
         if !signalling.is_dummy() {
@@ -956,6 +998,67 @@ impl Dvbs2Decoder {
         self.ahead = None;
         self.searched = 0;
         Taken::Frame
+    }
+
+    /// The first of the frames like the one found at `at` that the search passed over. Before
+    /// anything is locked a faint header may fall short of the bars the search sets anywhere
+    /// in the stream, and still stand out a frame's length before a header that cleared them.
+    /// The frame found is read after, where the flywheel then expects it.
+    fn earliest(&mut self, at: usize, span: usize, found: Detection) -> (usize, Detection) {
+        let (mut at, mut detection) = (at, found);
+        while let Some(start) = at.checked_sub(span) {
+            self.derotate(start, pl::HEADER, self.frequency, Complex::new(1.0, 0.0));
+            match pl::fit_known(&self.window, found.signalling)
+                .filter(|header| header.coherence >= PRECEDING_HEADER)
+            {
+                Some(header) => (at, detection) = (start, Detection::faint(header)),
+                None => break,
+            }
+        }
+        (at, detection)
+    }
+
+    /// The turn of a carrier no frame has decoded on yet, read off a power of the frame at `at`
+    /// and, where that one is too short or too faint to show it alone, of the frames like it
+    /// that follow, up to [`SURVEYED`]. A frame that needs its neighbours waits for them.
+    fn survey(&mut self, at: usize, span: usize, signalling: Signalling) -> Survey {
+        let order = ModCod::from_index(signalling.modcod)
+            .and_then(|modcod| power_order(modcod.modulation))
+            .filter(|_| self.content == Content::Plain);
+        let Some(order) = order else {
+            return Survey::Read(0.0);
+        };
+        let upright = Complex::new(1.0, 0.0);
+        self.coarse.start();
+        for frame in 0..SURVEYED {
+            let start = at + frame * span;
+            if frame > 0 {
+                if start + span > PENDING_MOST {
+                    break;
+                }
+                if start + pl::HEADER > self.pending.len() {
+                    return Survey::Wait;
+                }
+                self.derotate(start, pl::HEADER, self.frequency, upright);
+                if pl::fit_known(&self.window, signalling)
+                    .is_none_or(|header| header.coherence < PRECEDING_HEADER)
+                {
+                    break;
+                }
+                if start + span > self.pending.len() {
+                    return Survey::Wait;
+                }
+            }
+            self.derotate(start, span, self.frequency, upright);
+            self.frame.clear();
+            self.frame.extend_from_slice(&self.window[pl::HEADER..]);
+            self.scrambler.reset();
+            self.scrambler.descramble(&mut self.frame);
+            if let Some(turn) = self.coarse.add(&self.frame, order) {
+                return Survey::Read(turn);
+            }
+        }
+        Survey::Read(0.0)
     }
 
     /// The VL-SNR frame the flywheel expects after one, found by its whole opening wherever
@@ -1059,7 +1162,8 @@ impl Dvbs2Decoder {
         let clear = fit.coherence >= LOCK_COHERENCE;
         if clear || (expected && fit.coherence >= FLYWHEEL_COHERENCE) {
             self.derotate(at, pl::HEADER, guess, fit.reference);
-            let read = pl::read_signalling(&self.window)
+            let read = pl::fit_header(&self.window)
+                .map(|header| header.signalling)
                 .filter(|&read| clear || self.signalling == Some(read));
             if let Some(signalling) = read {
                 let rotation = pl::header_rotation(&self.window, signalling).filter(|_| clear);
@@ -1070,6 +1174,7 @@ impl Dvbs2Decoder {
                     rotation,
                     faint: false,
                     opening: None,
+                    turn: 0.0,
                 };
                 return Some((at, detection));
             }
@@ -1221,7 +1326,9 @@ impl Dvbs2Decoder {
             }
             return;
         }
-        self.derotate(at, span, self.frequency, detection.reference);
+        self.turn = detection.turn;
+        let reference = detection.reference * Complex::from_polar(1.0, -self.turn * HEADER_MIDDLE);
+        self.derotate(at, span, self.frequency + self.turn, reference);
         self.measure(signalling);
         match ModCod::from_index(signalling.modcod) {
             Some(modcod) => {
@@ -1409,6 +1516,7 @@ impl Dvbs2Decoder {
             Some(()) => {
                 self.metrics.frames_ok += 1;
                 self.good = self.good.saturating_add(1);
+                self.tuned = true;
                 self.frequency += opening.rotation + drift;
                 self.deliver(out);
             }
@@ -1447,9 +1555,14 @@ impl Dvbs2Decoder {
         drift
     }
 
+    /// Books a frame lost. A second in a row says the carrier may have moved, so the next is
+    /// surveyed again.
     fn fail(&mut self) {
         self.transport.reset();
         self.metrics.frames_bad += 1;
+        if self.good == 0 {
+            self.tuned = false;
+        }
         self.good = 0;
     }
 
@@ -1511,11 +1624,15 @@ impl Dvbs2Decoder {
         self.frame.extend_from_slice(&self.window[pl::HEADER..]);
         self.scrambler.reset();
         self.scrambler.descramble(&mut self.frame);
-        let coarse = match (power_order(modcod.modulation), &self.codec) {
-            (Some(order), Some(codec)) if self.content == Content::Plain => {
-                let reference = codec.constellation.point(0).powi(order);
+        let widest = if self.tuned || self.turn != 0.0 {
+            WIDEST_DRIFT
+        } else {
+            f32::INFINITY
+        };
+        let coarse = match power_order(modcod.modulation) {
+            Some(order) if self.content == Content::Plain => {
                 self.coarse
-                    .remove(&mut self.frame, order, reference, HEADER_LEAD)
+                    .remove(&mut self.frame, order, HEADER_LEAD, widest)
             }
             _ => 0.0,
         };
@@ -1604,8 +1721,14 @@ impl Dvbs2Decoder {
         }
         self.metrics.frames_ok += 1;
         self.good = self.good.saturating_add(1);
+        self.tuned = true;
         if let Some(residual) = self.residual {
-            self.frequency += RESIDUAL_GAIN * residual;
+            let gain = if self.good == 1 {
+                ACQUIRE_GAIN
+            } else {
+                RESIDUAL_GAIN
+            };
+            self.frequency += self.turn + gain * residual;
         }
         self.deliver(out);
     }

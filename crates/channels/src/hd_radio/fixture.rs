@@ -13,7 +13,6 @@ pub(crate) fn hd_radio_decoder() -> Positive {
         r#""label":"HD2 Public""#,
     ])
     .hearing(signal)
-    .owing("the codec allocates rewriting each HDC packet")
 }
 
 /// KUT's hybrid FM signal, off air: 2.25 s from the nrsc5 project's sample capture.

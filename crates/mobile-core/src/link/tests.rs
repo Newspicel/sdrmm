@@ -191,6 +191,7 @@ impl Rig {
         let (pose, pose_rx) = watch::channel(None);
         let (activity, activity_rx) = watch::channel(Activity::default());
         let wires = Wires {
+            clock: crate::clock::PhoneClock::system(),
             events: events.clone(),
             inbound: inbound_tx,
             sessions: sessions_tx,
@@ -660,6 +661,7 @@ fn fixed() -> PoseOut {
             speed_mps: None,
             track_deg: None,
             time: time.to_string(),
+            time_synced: false,
             attitude: Attitude::default(),
         }),
         error: None,

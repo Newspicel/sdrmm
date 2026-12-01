@@ -1,4 +1,13 @@
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    num::NonZero,
+    path::Path,
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+};
 
 use num_complex::Complex;
 
@@ -85,40 +94,71 @@ pub fn measure_ber(
     min_errors: u64,
     max_trial_bits: u64,
 ) -> Measured {
-    let mut points = Vec::with_capacity(points_db.len());
-    let mut clumping = Vec::with_capacity(points_db.len());
-    for (index, &ebn0_db) in points_db.iter().enumerate() {
-        let mut rng = Rng::new(point_seed(seed, index));
-        let channel = channel_template
-            .awgn(Awgn::for_ebn0(ebn0_db, link.bits_per_trial as u64))
-            .build();
-        let mut tally = TrialTally::default();
-        while !tally.has_enough(min_errors) && tally.bits < max_trial_bits {
-            let payload = random_bits(&mut rng, link.bits_per_trial);
-            let mut wave = (link.modulate)(&payload);
-            channel.apply(&mut wave, &mut rng);
-            let decoded = (link.demodulate)(&wave);
-            let wrong = payload
-                .iter()
-                .enumerate()
-                .filter(|&(i, &sent)| decoded.get(i) != Some(&sent))
-                .count() as u64;
-            tally.add(payload.len() as u64, wrong);
-        }
-        points.push(CurvePoint {
+    let stop = Stop {
+        min_errors,
+        max_trial_bits,
+    };
+    let measured = points_db.iter().enumerate().map(|(index, &ebn0_db)| {
+        measure_point(
+            link,
+            channel_template,
             ebn0_db,
-            errors: tally.errors,
-            trials: tally.bits,
-        });
-        clumping.push(tally.clumping());
-    }
+            point_seed(seed, index),
+            stop,
+        )
+    });
+    let (points, clumping) = measured.unzip();
     Measured {
         curve: Curve {
-            label: format!("{}, uncoded BER, seed {seed:#x}", link.label),
+            label: curve_label(link, seed),
             points,
         },
         clumping,
     }
+}
+
+fn curve_label(link: &Link, seed: u64) -> String {
+    format!("{}, uncoded BER, seed {seed:#x}", link.label)
+}
+
+/// When a point has been measured long enough.
+#[derive(Clone, Copy)]
+struct Stop {
+    min_errors: u64,
+    max_trial_bits: u64,
+}
+
+/// One point of a curve and its clumping, from the trials `seed` draws.
+fn measure_point(
+    link: &Link,
+    channel_template: &ChannelSpec,
+    ebn0_db: f64,
+    seed: u64,
+    stop: Stop,
+) -> (CurvePoint, f64) {
+    let mut rng = Rng::new(seed);
+    let channel = channel_template
+        .awgn(Awgn::for_ebn0(ebn0_db, link.bits_per_trial as u64))
+        .build();
+    let mut tally = TrialTally::default();
+    while !tally.has_enough(stop.min_errors) && tally.bits < stop.max_trial_bits {
+        let payload = random_bits(&mut rng, link.bits_per_trial);
+        let mut wave = (link.modulate)(&payload);
+        channel.apply(&mut wave, &mut rng);
+        let decoded = (link.demodulate)(&wave);
+        let wrong = payload
+            .iter()
+            .enumerate()
+            .filter(|&(i, &sent)| decoded.get(i) != Some(&sent))
+            .count() as u64;
+        tally.add(payload.len() as u64, wrong);
+    }
+    let point = CurvePoint {
+        ebn0_db,
+        errors: tally.errors,
+        trials: tally.bits,
+    };
+    (point, tally.clumping())
 }
 
 /// The most errors one failed trial counts for toward a point's error target. A trial that loses
@@ -288,6 +328,84 @@ pub fn assert_prefix_matches(
         .get(..grid.len())
         .unwrap_or(&committed.points);
     let faults = curve_faults(name, &measured, prefix);
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// One curve's quick check: how its link is made, its full sweep and its committed curve.
+pub struct Prefix<'a> {
+    pub name: &'a str,
+    pub link: fn() -> Link,
+    pub full: &'a Tier,
+    pub committed: &'a Curve,
+}
+
+impl Prefix<'_> {
+    fn points(&self) -> usize {
+        SMOKE_POINTS.min(self.full.grid.len())
+    }
+
+    /// Point `index` of the full sweep, on the plain channel.
+    fn measure(&self, index: usize) -> (CurvePoint, f64) {
+        let stop = Stop {
+            min_errors: self.full.min_errors,
+            max_trial_bits: self.full.max_trial_bits,
+        };
+        measure_point(
+            &(self.link)(),
+            &ChannelSpec::default(),
+            self.full.grid[index],
+            point_seed(self.full.seed, index),
+            stop,
+        )
+    }
+}
+
+/// [`assert_prefix_matches`] over many curves on the plain channel at once. Every point is
+/// measured on a thread with a link of its own and keeps its seed, so the numbers are those
+/// of the one-by-one check and only the wait is shorter.
+pub fn assert_prefixes_match(curves: &[Prefix<'_>]) {
+    let jobs: Vec<(usize, usize)> = curves
+        .iter()
+        .enumerate()
+        .flat_map(|(curve, prefix)| (0..prefix.points()).map(move |point| (curve, point)))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<Option<(CurvePoint, f64)>>> =
+        Mutex::new(jobs.iter().map(|_| None).collect());
+    let workers = thread::available_parallelism().map_or(1, NonZero::get);
+    thread::scope(|scope| {
+        for _ in 0..workers.min(jobs.len()) {
+            scope.spawn(|| {
+                loop {
+                    let at = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&(curve, point)) = jobs.get(at) else {
+                        break;
+                    };
+                    let measured = curves[curve].measure(point);
+                    done.lock().unwrap_or_else(PoisonError::into_inner)[at] = Some(measured);
+                }
+            });
+        }
+    });
+    let mut measured = done
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner)
+        .into_iter();
+    let mut faults = Vec::new();
+    for prefix in curves {
+        let (points, clumping): (Vec<_>, Vec<_>) =
+            measured.by_ref().take(prefix.points()).flatten().unzip();
+        let remeasured = Measured {
+            curve: Curve {
+                label: prefix.name.to_owned(),
+                points,
+            },
+            clumping,
+        };
+        let committed = &prefix.committed.points;
+        let committed = committed.get(..prefix.points()).unwrap_or(committed);
+        faults.extend(curve_faults(prefix.name, &remeasured, committed));
+    }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 

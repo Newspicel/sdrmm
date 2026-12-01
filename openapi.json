@@ -21342,6 +21342,10 @@
               "time": {
                 "type": "string"
               },
+              "time_synced": {
+                "type": "boolean",
+                "description": "`time` is on the server's clock, put there by a clock exchange."
+              },
               "track_deg": {
                 "type": [
                   "number",

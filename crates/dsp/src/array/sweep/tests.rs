@@ -171,8 +171,29 @@ fn opposite_sweeps_learn_a_lag_up_to_the_limit() {
 }
 
 #[test]
+fn opposite_sweeps_learn_a_lead() {
+    let run = Run {
+        lag_s: -0.3,
+        noise_db: 0.5,
+        seed: 3,
+        ..Run::default()
+    };
+    let mut estimator = SweepEstimator::new(SweepConfig::default());
+    let (bearings, lags): (Vec<f64>, Vec<f64>) =
+        sweep_with_lags(&mut estimator, &back_and_forth(), &run)
+            .into_iter()
+            .map(|(result, lag)| (result.expect("bearing").bearing_deg, lag))
+            .unzip();
+    assert_eq!(bearings.len(), 7, "{bearings:?}");
+    let first_bias = wrap_deg(bearings[0] - 123.0);
+    assert!((first_bias + 36.0).abs() < 2.0, "first bias {first_bias}");
+    assert!((lags[6] + 0.3).abs() < 0.02, "{lags:?}");
+    assert!(wrap_deg(bearings[6] - 123.0).abs() < 3.0, "{bearings:?}");
+}
+
+#[test]
 fn a_split_no_lag_within_the_limit_explains_teaches_nothing() {
-    for lag_s in [-0.15, 0.75] {
+    for lag_s in [-0.75, 0.75] {
         let run = Run {
             lag_s,
             noise_db: 0.5,

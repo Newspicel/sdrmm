@@ -217,6 +217,25 @@ pub(super) fn write_workspace_state(
     id: i64,
     state: &WorkspaceState,
 ) -> Result<(), StoreError> {
+    store_workspace_state(conn, id, state).map(drop)
+}
+
+/// Stores `state` as [`write_workspace_state`] does and answers it as stored, for a caller
+/// that hands the state on: what it hands on is then what a read gives.
+pub(super) fn settle_workspace_state(
+    conn: &Connection,
+    id: i64,
+    state: &WorkspaceState,
+) -> Result<WorkspaceState, StoreError> {
+    let stored = store_workspace_state(conn, id, state)?;
+    Ok(serde_json::from_str::<WorkspaceState>(&stored)?.current())
+}
+
+fn store_workspace_state(
+    conn: &Connection,
+    id: i64,
+    state: &WorkspaceState,
+) -> Result<String, StoreError> {
     let passed = Passed::of_state(serde_json::to_string(state)?)?;
     atomically(conn, || {
         conn.execute(
@@ -229,7 +248,7 @@ pub(super) fn write_workspace_state(
     if let Some(mark) = &passed.mark {
         stamp_state(conn, id, mark)?;
     }
-    Ok(())
+    Ok(passed.json)
 }
 
 /// Marks workspace `id`'s settings current for `mark`. Any later change to their text clears

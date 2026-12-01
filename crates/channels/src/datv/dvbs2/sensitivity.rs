@@ -87,13 +87,18 @@ impl Sent {
     }
 }
 
+/// Symbols of noise after the last frame, as a receiver hears once a carrier is gone.
+const TAIL: usize = 500;
+
 /// Frames recovered of `frames` sent at `es_n0_db`, the stream turned by `offset` radians a
-/// symbol and preceded by noise so the receiver has to find the first header itself.
+/// symbol, preceded by noise so the receiver has to find the first header itself and
+/// followed by noise so it sees that no frame comes after the last.
 pub(super) fn recovered(sent: Sent, es_n0_db: f64, offset: f32, frames: usize, seed: u64) -> u32 {
     let mut clean = vec![Complex::new(0.0f32, 0.0); 1_000 + (seed as usize * 337) % 5_000];
     if sent.symbols(frames, seed as u32, &mut clean).is_none() {
         return 0;
     }
+    clean.resize(clean.len() + TAIL, Complex::new(0.0, 0.0));
     let phase = 0.7 + seed as f32;
     for (index, symbol) in clean.iter_mut().enumerate() {
         *symbol *= Complex::from_polar(1.0, phase + offset * index as f32);
@@ -151,7 +156,9 @@ fn plain_low_rate_frames_are_found_and_read_near_their_threshold() {
         (Rate::R1_4, false, false, -2.5, 0.0),
         (Rate::R1_4, false, false, -2.5, 0.004),
         (Rate::R1_4, false, false, -2.0, 0.02),
-        (Rate::R1_4, true, true, -1.5, -0.0004),
+        (Rate::R1_4, true, true, -2.5, -0.0004),
+        (Rate::R1_4, true, true, -2.5, 0.004),
+        (Rate::R1_4, true, true, -2.0, 0.02),
         (Rate::R1_2, false, true, 1.5, -0.01),
     ] {
         let found = recovered(qpsk(rate, short, pilots), es_n0_db, offset, 5, 3);
@@ -159,6 +166,16 @@ fn plain_low_rate_frames_are_found_and_read_near_their_threshold() {
             found, 5,
             "{rate:?} short {short} pilots {pilots} at {es_n0_db} dB turning {offset}"
         );
+    }
+}
+
+#[test]
+fn the_first_faint_frame_of_a_carrier_is_read_too() {
+    for (short, pilots) in [(true, true), (false, false)] {
+        for seed in 1..=8 {
+            let found = recovered(qpsk(Rate::R1_4, short, pilots), -2.5, 0.0, 3, seed);
+            assert_eq!(found, 3, "short {short} pilots {pilots} seed {seed}");
+        }
     }
 }
 

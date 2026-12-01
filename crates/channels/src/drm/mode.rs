@@ -336,8 +336,33 @@ const FAC_E_4: [i32; 11] = [-82, -66, -50, -34, -18, -2, 14, 30, 46, 62, 78];
 const FAC_E_LAST: [i32; 3] = [-90, -74, -58];
 
 impl Robustness {
-    #[cfg(any(test, feature = "synth"))]
     pub const ALL: [Self; 5] = [Self::A, Self::B, Self::C, Self::D, Self::E];
+
+    /// Where this mode stands in [`Self::ALL`].
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::A => 0,
+            Self::B => 1,
+            Self::C => 2,
+            Self::D => 3,
+            Self::E => 4,
+        }
+    }
+
+    /// The carriers the widest signal of this mode spans.
+    #[must_use]
+    pub const fn width(self) -> usize {
+        let (low, high) = self.span();
+        (high - low + 1) as usize
+    }
+
+    /// The cells of one transmission frame across [`Self::width`]: more than any occupancy
+    /// fills, so room for it holds whatever a frame carries.
+    #[must_use]
+    pub const fn cells(self) -> usize {
+        self.symbols() * self.width()
+    }
 
     #[must_use]
     pub const fn useful(self) -> usize {
@@ -657,6 +682,19 @@ mod tests {
                 superframe * 1000,
                 "{mode:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_span_covers_every_occupancy() {
+        for mode in Robustness::ALL {
+            let (low, high) = mode.span();
+            for occupancy in 0..8 {
+                if let Some((first, last)) = mode.carriers(occupancy) {
+                    assert!(low <= first && last <= high, "{mode:?} {occupancy}");
+                }
+            }
+            assert_eq!(Robustness::ALL[mode.index()], mode);
         }
     }
 

@@ -6,7 +6,8 @@ use sdrmm_dsp::coding::bits::BitWriter;
 use sdrmm_dsp::coding::bits::{BitReader, byte_bits, crc_msb_inverted as crc};
 
 pub const TEXT_BYTES: usize = 4;
-const MAX_FRAMES: usize = 11;
+/// One more than the audio frames of the longest superframe.
+pub const MAX_FRAMES: usize = 11;
 const MAX_BORDERS: usize = 15;
 const MAX_CARRY: usize = 16_384;
 const XHE_INVALID: &str = "Invalid xHE-AAC super frame";
@@ -122,11 +123,21 @@ pub fn split_protected(joined: &[u8], frames: usize, higher: usize) -> Option<Ve
     Some(out)
 }
 
-#[derive(Default)]
 pub struct XheAssembler {
     carry: Vec<u8>,
     synced: bool,
     continuous: bool,
+}
+
+impl Default for XheAssembler {
+    /// An assembler with room for the longest frame it carries over.
+    fn default() -> Self {
+        Self {
+            carry: Vec::with_capacity(MAX_CARRY),
+            synced: false,
+            continuous: false,
+        }
+    }
 }
 
 impl XheAssembler {
@@ -270,13 +281,29 @@ pub struct Superframes {
 }
 
 impl Superframes {
+    #[cfg(test)]
     #[must_use]
     pub fn new(plus: bool) -> Self {
+        let mut superframes = Self::holding(0);
+        superframes.restart(plus);
+        superframes
+    }
+
+    /// Superframes of DRM30 with room for a first half of `bytes` bytes, should
+    /// [`Self::restart`] turn them to DRM+.
+    #[must_use]
+    pub fn holding(bytes: usize) -> Self {
         Self {
-            plus,
-            first: Vec::new(),
+            plus: false,
+            first: Vec::with_capacity(bytes),
             waiting: false,
         }
+    }
+
+    /// Starts over on DRM+ superframes of two logical frames, or DRM30 ones of one.
+    pub fn restart(&mut self, plus: bool) {
+        self.plus = plus;
+        self.reset();
     }
 
     pub fn reset(&mut self) {

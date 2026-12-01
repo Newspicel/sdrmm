@@ -5,19 +5,9 @@ use serde_json::Value;
 /// channels kept on a node and those version 1 kept under a radio, and names each node and
 /// field it moved. Settings of a decoder not installed stay as they are.
 pub(super) fn snap_refused_choices(state: &mut Value) -> Vec<WorkspaceNoticeKind> {
-    let mut moved = snap_channels(state.get_mut("channels"));
-    for device in list(state.get_mut("devices")) {
-        moved.extend(snap_channels(device.get_mut("channels")));
-    }
+    let mut moved = Vec::new();
+    super::each_channel(state, |channel| moved.extend(snap_channel(channel)));
     moved
-}
-
-fn list(held: Option<&mut Value>) -> impl Iterator<Item = &mut Value> {
-    held.and_then(Value::as_array_mut).into_iter().flatten()
-}
-
-fn snap_channels(channels: Option<&mut Value>) -> Vec<WorkspaceNoticeKind> {
-    list(channels).filter_map(snap_channel).collect()
 }
 
 fn snap_channel(channel: &mut Value) -> Option<WorkspaceNoticeKind> {

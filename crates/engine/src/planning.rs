@@ -41,12 +41,10 @@ impl Described {
         &self,
         settings: &ChannelSettings,
     ) -> Result<ChannelSettings, EngineError> {
-        let asked =
-            ChannelParams::holding(settings.params.type_id(), settings.params.wanted().clone());
         self.shaped(
             None,
             ChannelSettings {
-                params: asked,
+                params: settings.params.asking(),
                 ..settings.clone()
             },
         )

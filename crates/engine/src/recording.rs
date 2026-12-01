@@ -640,6 +640,7 @@ mod tests {
                 speed_mps: None,
                 track_deg: None,
                 time: "2026-08-14T12:00:00Z".to_owned(),
+                time_synced: false,
                 attitude: sdrmm_wire::Attitude::default(),
             }))
             .unwrap();
@@ -674,6 +675,7 @@ mod tests {
                 speed_mps: None,
                 track_deg: None,
                 time: "2026-08-14T12:00:01Z".to_owned(),
+                time_synced: false,
                 attitude: sdrmm_wire::Attitude::default(),
             }))
             .unwrap();

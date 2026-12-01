@@ -91,6 +91,13 @@ pub trait Decoder: Send + Sync {
     fn retune(&self) -> Retune {
         Retune::Fresh
     }
+
+    /// What tells this build of the decoder from another that declares the same descriptor,
+    /// for a decoder loaded while the server runs. A host that keeps what the decoder shaped
+    /// shapes it again once the build changes.
+    fn build(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// What a running channel does when the radio moves under it. Either way the channel is told
@@ -515,6 +522,15 @@ impl Registry {
 
     pub fn iter(&self) -> impl Iterator<Item = &Arc<dyn Decoder>> {
         self.decoders.iter()
+    }
+
+    /// The build of every decoder that names one, beside its type id.
+    #[must_use]
+    pub fn builds(&self) -> Vec<(&str, &str)> {
+        self.decoders
+            .iter()
+            .filter_map(|decoder| Some((decoder.descriptor().type_id.as_str(), decoder.build()?)))
+            .collect()
     }
 
     #[must_use]

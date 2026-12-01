@@ -1,5 +1,5 @@
 use sdrmm_decoder::Tally;
-use sdrmm_dsp::Pending;
+use sdrmm_dsp::{Parts, PartsId, Pending};
 use serde::{Deserialize, Serialize};
 
 use super::frame::bits_to_u32;
@@ -236,19 +236,33 @@ fn bcd_content(data: &[u8]) -> Option<MsContent> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Ric(u32);
 
+/// A page that waits for the rest of its parts.
+struct Page {
+    count: usize,
+    parts: PartsId,
+}
+
+/// Joins the parts of a page. A full table pushes out its oldest page. A store with no room
+/// refuses the new part and gives its page up: the pages that wait keep what they have. Each
+/// loss is counted.
 pub struct PagerReassembler {
-    pending: Pending<Ric, Vec<Option<String>>, f64>,
+    pending: Pending<Ric, Page, f64>,
+    texts: Parts,
     /// Messages whose later parts never came, since the decoder last booked them.
     pub(super) lost: Tally,
 }
 
 const PAGE_TIMEOUT_SECS: f64 = 60.0;
 const MAX_PAGES: usize = 32;
+/// Bytes held for the parts of every waiting page together.
+const TEXTS_ROOM: usize = 512 * MAX_PAGES;
+const TEXTS_HELD: usize = 8 * MAX_PAGES;
 
 impl PagerReassembler {
     pub fn new() -> Self {
         Self {
             pending: Pending::idle(MAX_PAGES, PAGE_TIMEOUT_SECS),
+            texts: Parts::holding(TEXTS_ROOM, TEXTS_HELD),
             lost: Tally::default(),
         }
     }
@@ -264,22 +278,37 @@ impl PagerReassembler {
             return Some(text.clone());
         }
         let count = usize::from(*ctr_max) + 1;
-        let lost = &mut self.lost;
-        let mut parts = self.pending.entry(
+        let (lost, texts) = (&mut self.lost, &mut self.texts);
+        let opened = Page {
+            count,
+            parts: texts.open(),
+        };
+        let mut page = self.pending.entry(
             Ric(body.ric),
             time,
-            || vec![None; count],
-            |_, _, _| lost.reject(1),
+            || opened,
+            |_, gone, _| {
+                texts.release(gone.parts);
+                lost.reject(1);
+            },
         );
-        if parts.len() != count {
+        if page.count != count {
             lost.reject(1);
-            *parts = vec![None; count];
+            texts.release(page.parts);
+            page.count = count;
         }
-        parts[usize::from(*ctr).min(count - 1)] = Some(text.clone());
-        if !parts.iter().all(Option::is_some) {
+        let place = usize::from(*ctr).min(count - 1) as u32;
+        let filed = texts.file(page.parts, place, text.as_bytes());
+        if filed && texts.count(page.parts) < count {
             return None;
         }
-        Some(parts.take().1.into_iter().flatten().collect())
+        let (_, page) = page.take();
+        let whole = filed.then(|| texts.text(page.parts));
+        texts.release(page.parts);
+        if !filed {
+            lost.reject(1);
+        }
+        whole
     }
 }
 
@@ -452,5 +481,39 @@ mod tests {
             2,
             "the oldest page is pushed out and booked"
         );
+    }
+    #[test]
+    fn pages_wait_in_the_room_held_and_a_part_with_no_room_is_counted_lost() {
+        let mut r = PagerReassembler::new();
+        let part = |ric: u32, ctr: u8, len: usize| MsBody {
+            ric,
+            format: 5,
+            seq: 1,
+            content: MsContent::Ascii {
+                text: "P".repeat(len),
+                ctr,
+                ctr_max: 200,
+                csum_ok: true,
+            },
+        };
+        let waiting: Vec<MsBody> = (1..MAX_PAGES as u32).map(|ric| part(ric, 0, 16)).collect();
+        let fits = (TEXTS_ROOM - 16 * waiting.len()) / 400;
+        let long: Vec<MsBody> = (0..=fits).map(|ctr| part(0, ctr as u8, 400)).collect();
+        let grown = sdrmm_test_support::measure_growth(|| {
+            for body in waiting.iter().chain(&long) {
+                assert_eq!(r.push(body, 0.0), None);
+                assert!(r.texts.used() <= TEXTS_ROOM);
+            }
+        });
+        assert_eq!(grown, 0);
+        assert_eq!(r.lost.rejected(), 1, "the page that outgrew the room");
+        assert_eq!(r.pending.len(), MAX_PAGES - 1);
+        assert_eq!(r.texts.used(), 16 * (MAX_PAGES - 1));
+        let grown = sdrmm_test_support::measure_growth(|| {
+            assert_eq!(r.push(&part(900, 0, 16), 61.0), None);
+        });
+        assert_eq!(grown, 0);
+        assert_eq!(r.texts.used(), 16, "what aged gave its room back");
+        assert_eq!(r.lost.rejected() as usize, MAX_PAGES);
     }
 }

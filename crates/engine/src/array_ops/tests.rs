@@ -118,6 +118,7 @@ fn fix(at_ms: i64, heading_deg: f64, yaw_rate_dps: Option<f64>) -> PositionFix {
         speed_mps: Some(0.0),
         track_deg: None,
         time: stamp.to_string(),
+        time_synced: false,
         attitude: Attitude {
             heading_deg: Some(heading_deg),
             yaw_rate_dps,
@@ -359,6 +360,17 @@ fn a_plausible_phone_clock_places_a_late_pose_at_its_own_time() {
             "lag {lag_ms} of {late_ms}"
         );
     }
+    let mut synced = PoseTrack::default();
+    let received = i64::try_from(sdrmm_device::now_ns()).expect("fits");
+    let slow = PositionFix {
+        time_synced: true,
+        ..stamped(std::time::SystemTime::now() - Duration::from_millis(900))
+    };
+    let lag_ms = (received - synced.sample(Some(&slow), received).host_ns) as f64 * 1e-6;
+    assert!(
+        (lag_ms - 900.0).abs() < 10.0,
+        "a synced fix keeps its time over a slow link: {lag_ms}"
+    );
     let mut off = PoseTrack::default();
     let received = i64::try_from(sdrmm_device::now_ns()).expect("fits");
     let behind = std::time::SystemTime::now() - Duration::from_secs(5);

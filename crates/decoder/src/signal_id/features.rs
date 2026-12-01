@@ -9,6 +9,11 @@ use super::detect::Band;
 pub const ZOOM_OVERSAMPLE: f64 = 4.0;
 const MIN_ZOOM_RATE_HZ: f64 = 2_000.0;
 const SETTLE: usize = 96;
+/// The zoom rates a [`Zoomer`] keeps a converter for: a window's bands, each a little wider or
+/// narrower from one window to the next.
+const MOST_KEPT: usize = 16;
+/// Samples a converter may hand out past its ratio.
+const ZOOM_SLACK: usize = 64;
 
 const FFT_SIZES: [usize; 3] = [256, 1_024, 4_096];
 const MIN_ANALYSIS_SAMPLES: usize = FFT_SIZES[0];
@@ -84,16 +89,102 @@ pub fn zoom(iq: &[Complex<f32>], rate: f64, band: &Band) -> Option<Zoom> {
     let target = zoom_rate_hz(rate, band)?;
     let mut ddc = Ddc::new(rate, target, band.center_hz).ok()?;
     let mut out = Vec::with_capacity((iq.len() as f64 * target / rate) as usize + 1);
-    ddc.process(iq, &mut out);
-    let settle = SETTLE.max(ddc.settling());
-    if out.len() <= settle + MIN_ANALYSIS_SAMPLES {
-        return None;
-    }
-    out.drain(..settle);
-    Some(Zoom {
+    settled(&mut ddc, iq, &mut out).then_some(Zoom {
         rate: target,
         iq: out,
     })
+}
+
+/// Converts `iq` into `out` less what the converter takes to settle. `false` when too little
+/// is left to measure.
+fn settled(ddc: &mut Ddc, iq: &[Complex<f32>], out: &mut Vec<Complex<f32>>) -> bool {
+    ddc.process(iq, out);
+    let settle = SETTLE.max(ddc.settling());
+    if out.len() <= settle + MIN_ANALYSIS_SAMPLES {
+        return false;
+    }
+    out.drain(..settle);
+    true
+}
+
+struct Kept {
+    input_rate: f64,
+    rate: f64,
+    ddc: Ddc,
+    used: u64,
+}
+
+/// [`zoom`] with the converters of the rates zoomed to last and the samples kept, so a band as
+/// wide as one seen lately builds and grows nothing. A new width builds its converter here.
+pub struct Zoomer {
+    kept: Vec<Kept>,
+    zoom: Zoom,
+    uses: u64,
+}
+
+impl Default for Zoomer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Zoomer {
+    pub fn new() -> Self {
+        Self {
+            kept: Vec::with_capacity(MOST_KEPT),
+            zoom: Zoom {
+                rate: 0.0,
+                iq: Vec::new(),
+            },
+            uses: 0,
+        }
+    }
+
+    /// Holds room for the zoom of a window of up to `samples`.
+    pub fn hold(&mut self, samples: usize) {
+        self.zoom.iq.reserve(samples + ZOOM_SLACK);
+    }
+
+    pub fn zoom(&mut self, iq: &[Complex<f32>], rate: f64, band: &Band) -> Option<&Zoom> {
+        let target = zoom_rate_hz(rate, band)?;
+        self.uses += 1;
+        let ddc = converter(&mut self.kept, self.uses, rate, target)?;
+        ddc.reset();
+        ddc.set_offset(band.center_hz);
+        if !settled(ddc, iq, &mut self.zoom.iq) {
+            return None;
+        }
+        self.zoom.rate = target;
+        Some(&self.zoom)
+    }
+}
+
+/// The kept converter from `rate` to `target`, built in place of the one used longest ago when
+/// none is kept.
+fn converter(kept: &mut Vec<Kept>, uses: u64, rate: f64, target: f64) -> Option<&mut Ddc> {
+    let known = kept
+        .iter()
+        .position(|kept| kept.input_rate == rate && kept.rate == target);
+    let at = if let Some(at) = known {
+        at
+    } else {
+        let ddc = Ddc::new(rate, target, 0.0).ok()?;
+        if kept.len() >= MOST_KEPT
+            && let Some(oldest) = (0..kept.len()).min_by_key(|&at| kept[at].used)
+        {
+            kept.swap_remove(oldest);
+        }
+        kept.push(Kept {
+            input_rate: rate,
+            rate: target,
+            ddc,
+            used: uses,
+        });
+        kept.len() - 1
+    };
+    let kept = &mut kept[at];
+    kept.used = uses;
+    Some(&mut kept.ddc)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -935,6 +1026,27 @@ mod tests {
 
     fn measure(iq: Vec<Complex<f32>>) -> Waveform {
         Meter::new().measure(&Zoom { rate: RATE, iq }, &band())
+    }
+
+    #[test]
+    fn a_kept_converter_zooms_as_a_new_one_does() {
+        let iq = fsk(&[-1.0, 1.0], 1_200.0, 2_400.0, 2_000, 7);
+        let widths = (0..MOST_KEPT + 2).map(|step| 3_000.0 + 250.0 * step as f64);
+        let bands: Vec<Band> = widths
+            .map(|bandwidth_hz| Band {
+                center_hz: bandwidth_hz / 10.0,
+                bandwidth_hz,
+                ..band()
+            })
+            .collect();
+        let mut zoomer = Zoomer::new();
+        for band in bands.iter().chain(&bands[..2]).chain(bands.iter().rev()) {
+            let fresh = zoom(&iq, RATE, band).expect("a zoom");
+            let kept = zoomer.zoom(&iq, RATE, band).expect("a zoom");
+            assert_eq!(kept.rate, fresh.rate);
+            assert_eq!(kept.iq, fresh.iq, "{} Hz wide", band.bandwidth_hz);
+        }
+        assert_eq!(zoomer.kept.len(), MOST_KEPT);
     }
 
     fn room(meter: &Meter) -> [usize; 12] {

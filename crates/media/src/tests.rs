@@ -463,7 +463,9 @@ fn hdc_framed() -> Framed {
         .into_iter()
         .map(|packet| {
             let mut raw = Vec::new();
-            hdc::raw_frame(packet, &mut raw).expect("frame");
+            hdc::Rewriter::default()
+                .raw_frame(packet, &mut raw)
+                .expect("frame");
             raw
         })
         .collect();

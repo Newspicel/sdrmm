@@ -15,7 +15,10 @@ fn extended_modes_have_valid_constellations_codes_and_inverse_interleavers() {
             pilots: true,
         };
         pl::header(signal, &mut header);
-        assert_eq!(pl::read_signalling(&header), Some(signal));
+        assert_eq!(
+            pl::fit_header(&header).map(|fit| fit.signalling),
+            Some(signal)
+        );
         let count = mode.points.len();
         assert_eq!(count, 1 << mode.modulation.bits());
         let power = mode.points.iter().map(|&(i, q)| i * i + q * q).sum::<f32>() / count as f32;

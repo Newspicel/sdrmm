@@ -3,26 +3,21 @@
 
 mod support;
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use sdrmm_mobile_core::{
     CoreError, CoreEvent, HeadingMode, HeadingSample, LinkState, LocationSample, MagAccuracy,
     MissionCommand, MissionControl, MissionKind, MissionsView, MotionFrame, MotionSample, Mount,
-    PoseSettings, RefusalKind,
+    PhoneClock, PoseSettings, RefusalKind,
 };
-use sdrmm_wire::{ApiError, HeadingSource, ServerEvent, geo::wrap_180};
+use sdrmm_wire::{ApiError, HeadingSource, PositionFix, ServerEvent, geo::wrap_180};
 use support::{GPS, HUNT, TestPhone, TestServer, gps_graph, hunt_graph, spawn_server};
 
 const HEADING_DEG: f64 = 123.0;
 const DECLINATION_DEG: f64 = 3.0;
 const MOTION_EVERY: Duration = Duration::from_millis(50);
-
-fn now_ms() -> i64 {
-    let since = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock after 1970");
-    i64::try_from(since.as_millis()).expect("millis fit")
-}
+const SECOND_US: i64 = 1_000_000;
+const HOUR_US: i64 = 3_600 * SECOND_US;
 
 fn missions(event: CoreEvent) -> Option<MissionsView> {
     match event {
@@ -91,10 +86,11 @@ async fn pairs_from_a_qr_link_and_goes_live() {
     assert!(paired.online);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_pose_reaches_the_gps_node_bound_to_the_phone() {
+/// The first fused pose a phone on `clock` lands on its GPS node, with the server's time in
+/// microseconds when it showed.
+async fn shared_pose(clock: PhoneClock) -> (PositionFix, i64) {
     let server = spawn_server().await;
-    let phone = TestPhone::new();
+    let phone = TestPhone::with_clock(clock);
     let saved = phone.go_live(&server).await;
     phone.core.set_pose_settings(PoseSettings {
         heading_mode: HeadingMode::Auto,
@@ -115,7 +111,7 @@ async fn a_pose_reaches_the_gps_node_bound_to_the_phone() {
         loop {
             tick.tick().await;
             step += 1;
-            let t = now_ms();
+            let t = clock.now_ms();
             core.push_motion(level_motion(t));
             if step % 2 == 1 {
                 core.push_heading(compass(t));
@@ -125,23 +121,43 @@ async fn a_pose_reaches_the_gps_node_bound_to_the_phone() {
             }
         }
     });
-    let fix = admin
+    let shown = admin
         .wait_for("a fused pose on the GPS node", |event| match event {
             ServerEvent::PositionChanged {
                 node,
                 fix: Some(fix),
                 ..
             } if node == GPS && fix.attitude.heading_source == Some(HeadingSource::Fused) => {
-                Some(fix)
+                Some((fix, PhoneClock::system().now_us()))
             }
             _ => None,
         })
         .await;
     pushing.abort();
+    shown
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pose_reaches_the_gps_node_bound_to_the_phone() {
+    let (fix, _) = shared_pose(PhoneClock::system()).await;
     assert!((fix.latitude - 48.1).abs() < 1e-9, "{fix:?}");
     assert!((fix.longitude - 11.5).abs() < 1e-9, "{fix:?}");
     let heading = fix.attitude.heading_deg.expect("a heading");
     assert!(wrap_180(heading - HEADING_DEG).abs() <= 3.0, "{heading}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_whose_clock_is_off_stamps_its_poses_on_the_servers() {
+    for ahead_us in [0, 5 * SECOND_US, -5 * SECOND_US, HOUR_US, -HOUR_US] {
+        let (fix, shown_us) = shared_pose(PhoneClock::ahead_by(ahead_us)).await;
+        assert!(fix.time_synced, "{ahead_us} us ahead: {fix:?}");
+        let taken: jiff::Timestamp = fix.time.parse().expect("a fix time");
+        let late_us = shown_us - taken.as_microsecond();
+        assert!(
+            (-SECOND_US / 5..3 * SECOND_US).contains(&late_us),
+            "{ahead_us} us ahead: shown {late_us} us after it was taken"
+        );
+    }
 }
 
 fn level_motion(t: i64) -> MotionSample {

@@ -191,7 +191,8 @@ pub(super) fn reach(
     };
     let settings = match (from_state, to_state) {
         (Some(from), Some(to)) if from != to => {
-            Some(merge_typed(&parse_state(&from)?, &parse_state(&to)?, saved)?.current())
+            let (from, to) = (asked(parse_state(&from)?), asked(parse_state(&to)?));
+            Some(merge_typed(&from, &to, &asked(saved.clone()))?.current())
         }
         _ => None,
     };
@@ -335,6 +336,15 @@ fn entry(conn: &Connection, id: i64, seq: i64) -> Result<Entry, StoreError> {
         snapshot: snapshot.json,
         state: state.map(|state| state.json),
     })
+}
+
+/// `state` with every channel's settings as asked. A step merges these, so each setting it
+/// reaches is one an operator asked for, and the store shapes the result whole.
+fn asked(mut state: WorkspaceState) -> WorkspaceState {
+    for channel in &mut state.channels {
+        channel.settings.params = channel.settings.params.asking();
+    }
+    state
 }
 
 fn parse_state(json: &str) -> Result<WorkspaceState, StoreError> {

@@ -10,10 +10,12 @@ mod usac;
 pub use encode::drm_frame_padded;
 pub use unit::{UnitLength, unit_length};
 
+use std::ops::Range;
+
 use self::{
     huffman::spectral,
     syntax::{
-        Codeword, IcsInfo, Section, band_offsets, read_sections, skip_scalefactors, skip_tns,
+        Codeword, IcsInfo, Section, band_offsets, read_sections_into, skip_scalefactors, skip_tns,
     },
 };
 use sdrmm_dsp::coding::bits::{BitReader, BitWriter, crc_msb_inverted as crc};
@@ -85,11 +87,13 @@ impl AudioConfig {
     }
 }
 
+/// One frame rewritten by a [`Rewriter`] made for it.
 pub fn raw_frame(frame: &[u8], config: &AudioConfig) -> Result<Vec<u8>, String> {
-    if config.coding == Coding::Xhe {
-        return Err("xHE-AAC has no AAC raw data block".to_owned());
-    }
-    standard(frame, config).map_err(str::to_owned)
+    let mut raw = Vec::new();
+    Rewriter::default()
+        .raw_frame(frame, config, &mut raw)
+        .map_err(str::to_owned)?;
+    Ok(raw)
 }
 
 pub fn aac_specific_config(config: &AudioConfig) -> Result<Vec<u8>, &'static str> {
@@ -132,113 +136,212 @@ fn aac_config(config: &AudioConfig) -> Option<BitWriter> {
     Some(writer)
 }
 
+/// The sections of the longest frame: eight groups of fifteen bands, a section a band.
+const MOST_SECTIONS: usize = 8 * 15;
+const DAMAGED: &str = "Damaged DRM AAC frame";
+const UNSUPPORTED_RATE: &str = "Unsupported AAC rate";
+
 struct Channel {
-    tns: Option<std::ops::Range<usize>>,
+    tns: Option<Range<usize>>,
     gain: u8,
     sections: Vec<Section>,
-    scalefactors: std::ops::Range<usize>,
+    scalefactors: Range<usize>,
     reordered: usize,
     longest: usize,
     words: Vec<Codeword>,
 }
 
-fn read_side(reader: &mut BitReader<'_>, info: IcsInfo) -> Option<(bool, Channel)> {
-    let tns = reader.flag()?;
-    if reader.flag()? {
-        return None;
-    }
-    let gain = reader.read(8)? as u8;
-    let sections = read_sections(reader, info, true)?;
-    let scalefactors = skip_scalefactors(reader, info, &sections)?;
-    let reordered = reader.read(14)? as usize;
-    let longest = reader.read(6)? as usize;
-    Some((
-        tns,
-        Channel {
+impl Default for Channel {
+    fn default() -> Self {
+        Self {
             tns: None,
-            gain,
-            sections,
-            scalefactors,
-            reordered,
-            longest,
-            words: Vec::new(),
-        },
-    ))
+            gain: 0,
+            sections: Vec::with_capacity(MOST_SECTIONS),
+            scalefactors: 0..0,
+            reordered: 0,
+            longest: 0,
+            words: Vec::with_capacity(hcr::MOST_CODEWORDS),
+        }
+    }
 }
 
+impl Channel {
+    /// Reads the side information of one channel, and whether TNS data follows for it.
+    fn read_side(&mut self, reader: &mut BitReader<'_>, info: IcsInfo) -> Option<bool> {
+        let tns = reader.flag()?;
+        if reader.flag()? {
+            return None;
+        }
+        self.tns = None;
+        self.gain = reader.read(8)? as u8;
+        read_sections_into(reader, info, true, &mut self.sections)?;
+        self.scalefactors = skip_scalefactors(reader, info, &self.sections)?;
+        self.reordered = reader.read(14)? as usize;
+        self.longest = reader.read(6)? as usize;
+        Some(tns)
+    }
+}
+
+/// Where the parts of one frame lie, the channels aside.
 struct Parsed {
     info: IcsInfo,
-    ms: (u8, Vec<bool>),
-    channels: Vec<Channel>,
-    sbr: Vec<bool>,
+    ms_present: u8,
+    ms_used: Range<usize>,
+    channels: usize,
+    sbr: Range<usize>,
 }
 
-fn parse(body: &[u8], stored_crc: u8, config: &AudioConfig) -> Result<Parsed, &'static str> {
-    let damaged = "Damaged DRM AAC frame";
-    let mut reader = BitReader::new(body);
-    if reader.flag().ok_or(damaged)? {
-        return Err(damaged);
-    }
-    let info = IcsInfo::read_header(&mut reader).ok_or(damaged)?;
-    let offsets = band_offsets(config.rate_hz, info.short()).ok_or("Unsupported AAC rate")?;
-    if usize::from(info.max_sfb) + 1 > offsets.len() {
-        return Err(damaged);
-    }
-    let ms = if config.stereo() {
-        let present = reader.read(2).ok_or(damaged)? as u8;
-        let used = if present == 1 {
-            (0..info.groups().len() * usize::from(info.max_sfb))
-                .map(|_| reader.flag())
-                .collect::<Option<Vec<bool>>>()
-                .ok_or(damaged)?
-        } else {
-            Vec::new()
-        };
-        if present == 3 {
-            return Err(damaged);
-        }
-        (present, used)
-    } else {
-        (0, Vec::new())
-    };
-    let mut channels = Vec::with_capacity(2);
-    let mut tns = Vec::with_capacity(2);
-    for _ in 0..if config.stereo() { 2 } else { 1 } {
-        let (present, channel) = read_side(&mut reader, info).ok_or(damaged)?;
-        tns.push(present);
-        channels.push(channel);
-    }
-    for (channel, present) in channels.iter_mut().zip(tns) {
-        if present {
-            channel.tns = Some(skip_tns(&mut reader, info).ok_or(damaged)?);
+/// Rewrites DRM AAC frames as raw data blocks in room held from the start, so a frame costs
+/// the DSP thread no allocation.
+pub struct Rewriter {
+    channels: [Channel; 2],
+    slots: Vec<hcr::Slot>,
+    spectrum: hcr::Decoder,
+}
+
+impl Default for Rewriter {
+    fn default() -> Self {
+        huffman::build();
+        Self {
+            channels: [Channel::default(), Channel::default()],
+            slots: Vec::with_capacity(hcr::MOST_CODEWORDS),
+            spectrum: hcr::Decoder::default(),
         }
     }
-    let protected = reader.position();
-    if crc(0x1D, 8, (0..protected).map(|at| reader.bit_at(at))) != u32::from(stored_crc) {
-        return Err("DRM AAC frame CRC failure");
+}
+
+impl Rewriter {
+    /// Rewrites one DRM AAC frame as a raw data block into `out`, whose room it reuses. `out`
+    /// is left empty for a frame it refuses.
+    pub fn raw_frame(
+        &mut self,
+        frame: &[u8],
+        config: &AudioConfig,
+        out: &mut Vec<u8>,
+    ) -> Result<(), &'static str> {
+        out.clear();
+        if config.coding == Coding::Xhe {
+            return Err("xHE-AAC has no AAC raw data block");
+        }
+        let (&stored_crc, body) = frame.split_first().ok_or("Empty DRM AAC frame")?;
+        let parsed = self.parse(body, stored_crc, config)?;
+        let mut writer = BitWriter::reusing(std::mem::take(out));
+        let written = self.write(&mut writer, body, &parsed, config);
+        *out = writer.into_bytes();
+        if written.is_err() {
+            out.clear();
+        }
+        written
     }
-    for channel in &mut channels {
-        let slots = hcr::order(info, &channel.sections, offsets);
-        let start = reader.position();
-        channel.words = hcr::decode(&reader, start, channel.reordered, channel.longest, &slots)
-            .ok_or("DRM AAC spectral data damaged")?;
-        reader.skip(channel.reordered).ok_or(damaged)?;
-    }
-    let sbr = if config.sbr && reader.remaining() > 8 {
+
+    fn parse(
+        &mut self,
+        body: &[u8],
+        stored_crc: u8,
+        config: &AudioConfig,
+    ) -> Result<Parsed, &'static str> {
+        let mut reader = BitReader::new(body);
+        if reader.flag().ok_or(DAMAGED)? {
+            return Err(DAMAGED);
+        }
+        let info = IcsInfo::read_header(&mut reader).ok_or(DAMAGED)?;
+        let offsets = band_offsets(config.rate_hz, info.short()).ok_or(UNSUPPORTED_RATE)?;
+        if usize::from(info.max_sfb) + 1 > offsets.len() {
+            return Err(DAMAGED);
+        }
+        let (ms_present, ms_used) = read_ms(&mut reader, info, config.stereo()).ok_or(DAMAGED)?;
+        let count = if config.stereo() { 2 } else { 1 };
+        let mut tns = [false; 2];
+        for (channel, present) in self.channels[..count].iter_mut().zip(&mut tns) {
+            *present = channel.read_side(&mut reader, info).ok_or(DAMAGED)?;
+        }
+        for (channel, present) in self.channels[..count].iter_mut().zip(tns) {
+            if present {
+                channel.tns = Some(skip_tns(&mut reader, info).ok_or(DAMAGED)?);
+            }
+        }
+        let protected = reader.position();
+        if crc(0x1D, 8, (0..protected).map(|at| reader.bit_at(at))) != u32::from(stored_crc) {
+            return Err("DRM AAC frame CRC failure");
+        }
+        for channel in &mut self.channels[..count] {
+            hcr::order_into(info, &channel.sections, offsets, &mut self.slots);
+            self.spectrum
+                .decode(
+                    &reader,
+                    reader.position(),
+                    channel.reordered,
+                    channel.longest,
+                    &self.slots,
+                    &mut channel.words,
+                )
+                .ok_or("DRM AAC spectral data damaged")?;
+            reader.skip(channel.reordered).ok_or(DAMAGED)?;
+        }
         let end = reader.position() + reader.remaining();
-        (reader.position()..end - 8)
-            .rev()
-            .map(|at| reader.bit_at(at))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    Ok(Parsed {
-        info,
-        ms,
-        channels,
-        sbr,
-    })
+        let sbr = if config.sbr && reader.remaining() > 8 {
+            reader.position()..end - 8
+        } else {
+            end..end
+        };
+        Ok(Parsed {
+            info,
+            ms_present,
+            ms_used,
+            channels: count,
+            sbr,
+        })
+    }
+
+    fn write(
+        &mut self,
+        writer: &mut BitWriter,
+        body: &[u8],
+        parsed: &Parsed,
+        config: &AudioConfig,
+    ) -> Result<(), &'static str> {
+        let reader = BitReader::new(body);
+        let offsets = band_offsets(config.rate_hz, parsed.info.short()).ok_or(UNSUPPORTED_RATE)?;
+        if config.stereo() {
+            writer.put(1, 3);
+            writer.put(0, 4);
+            writer.bit(true);
+            write_info(writer, parsed.info);
+            writer.put(u32::from(parsed.ms_present), 2);
+            writer.copy(&reader, parsed.ms_used.start, parsed.ms_used.end);
+        } else {
+            writer.put(0, 3);
+            writer.put(0, 4);
+        }
+        for channel in &mut self.channels[..parsed.channels] {
+            write_channel(
+                writer,
+                &reader,
+                channel,
+                parsed.info,
+                config.stereo(),
+                offsets,
+            )?;
+        }
+        write_sbr(writer, &reader, parsed.sbr.clone());
+        writer.put(7, 3);
+        writer.align();
+        Ok(())
+    }
+}
+
+/// Which bands are coded mid and side: the two-bit mask kind and where its flags lie.
+fn read_ms(reader: &mut BitReader<'_>, info: IcsInfo, stereo: bool) -> Option<(u8, Range<usize>)> {
+    let start = reader.position();
+    if !stereo {
+        return Some((0, start..start));
+    }
+    let present = reader.read(2)? as u8;
+    let start = reader.position();
+    if present == 1 {
+        reader.skip(info.groups().len() * usize::from(info.max_sfb))?;
+    }
+    (present != 3).then(|| (present, start..reader.position()))
 }
 
 fn write_info(writer: &mut BitWriter, info: IcsInfo) {
@@ -252,7 +355,7 @@ fn write_info(writer: &mut BitWriter, info: IcsInfo) {
 fn write_channel(
     writer: &mut BitWriter,
     reader: &BitReader<'_>,
-    channel: &Channel,
+    channel: &mut Channel,
     info: IcsInfo,
     common: bool,
     offsets: &[u16],
@@ -269,8 +372,8 @@ fn write_channel(
         writer.copy(reader, tns.start, tns.end);
     }
     writer.bit(false);
-    let mut words = channel.words.clone();
-    words.sort_by_key(|word| (word.window, word.line));
+    let words = &mut channel.words;
+    words.sort_unstable_by_key(|word| (word.window, word.line));
     for (codebook, window, line) in syntax::standard_positions(info, &channel.sections, offsets) {
         let word = words
             .binary_search_by_key(&(window, line), |word| (word.window, word.line))
@@ -283,7 +386,8 @@ fn write_channel(
     Ok(())
 }
 
-fn write_sbr(writer: &mut BitWriter, sbr: &[bool]) {
+/// Writes the SBR data, which a DRM frame carries last bit first at `sbr`, as a fill element.
+fn write_sbr(writer: &mut BitWriter, reader: &BitReader<'_>, sbr: Range<usize>) {
     if sbr.is_empty() {
         return;
     }
@@ -297,48 +401,12 @@ fn write_sbr(writer: &mut BitWriter, sbr: &[bool]) {
         writer.put((bytes - 14) as u32, 8);
     }
     writer.put(SBR_EXTENSION, 4);
-    for &bit in &sbr[..bits] {
-        writer.bit(bit);
+    for at in sbr.rev().take(bits) {
+        writer.bit(reader.bit_at(at));
     }
     for _ in bits + 4..bytes * 8 {
         writer.bit(false);
     }
-}
-
-fn standard(frame: &[u8], config: &AudioConfig) -> Result<Vec<u8>, &'static str> {
-    let (&stored_crc, body) = frame.split_first().ok_or("Empty DRM AAC frame")?;
-    let parsed = parse(body, stored_crc, config)?;
-    let reader = BitReader::new(body);
-    let offsets =
-        band_offsets(config.rate_hz, parsed.info.short()).ok_or("Unsupported AAC rate")?;
-    let mut writer = BitWriter::with_capacity(body.len() + 32);
-    if config.stereo() {
-        writer.put(1, 3);
-        writer.put(0, 4);
-        writer.bit(true);
-        write_info(&mut writer, parsed.info);
-        writer.put(u32::from(parsed.ms.0), 2);
-        for &used in &parsed.ms.1 {
-            writer.bit(used);
-        }
-    } else {
-        writer.put(0, 3);
-        writer.put(0, 4);
-    }
-    for channel in &parsed.channels {
-        write_channel(
-            &mut writer,
-            &reader,
-            channel,
-            parsed.info,
-            config.stereo(),
-            offsets,
-        )?;
-    }
-    write_sbr(&mut writer, &parsed.sbr);
-    writer.put(7, 3);
-    writer.align();
-    Ok(writer.into_bytes())
 }
 
 #[cfg(test)]

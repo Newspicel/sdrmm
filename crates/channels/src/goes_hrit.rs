@@ -45,7 +45,7 @@ const TAP_EVERY: usize = 64;
 /// Files assembled at once: every virtual channel can have one or two going.
 const SESSIONS: usize = 32;
 /// Room held for each file being assembled: the largest image segments expand to some three
-/// megabytes. A longer one still assembles.
+/// megabytes. A longer one is given up and counted lost.
 const FILE_ROOM: usize = 4 << 20;
 const CANVASES: usize = 6;
 /// Pictures are scaled down until their longer side fits.
@@ -131,6 +131,7 @@ fn link() -> Result<XritLink, ChannelError> {
         basis: Basis::Dual,
         precoding: PRECODING,
         sessions: SESSIONS,
+        file_room: FILE_ROOM,
     })
     .map_err(|error| ChannelError::InvalidSettings(error.to_string()))
 }
@@ -313,7 +314,7 @@ impl NativeChannel for GoesHritChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         Ok(Self {
             params: params(&settings)?,
-            link: link()?.holding(CHUNK).holding_files(FILE_ROOM),
+            link: link()?.holding(CHUNK),
             pictures: Pictures::new(),
             points: Vec::with_capacity(CHUNK),
         })

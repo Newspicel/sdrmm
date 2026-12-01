@@ -122,9 +122,8 @@ impl SweepDf {
         fix.validate()
             .map_err(|problem| ChannelError::InvalidPayload(problem.to_owned()))?;
         let fix_ns = fix_time_ns(&fix.time)?;
-        let taken_ns = self
-            .clock
-            .taken_ns(fix_ns, (received_s * NANOS_PER_S) as i64);
+        let received_ns = (received_s * NANOS_PER_S) as i64;
+        let taken_ns = self.clock.taken_ns(fix_ns, received_ns, fix.time_synced);
         let t_s = taken_ns as f64 / NANOS_PER_S;
         self.last_heading = fix.attitude.heading_deg.map(|heading| HeadingSample {
             t_s,
@@ -356,7 +355,7 @@ mod tests {
     const SECOND_US: i64 = 1_000_000;
     const HOUR_US: i64 = 3_600 * SECOND_US;
     const CLOCKS_AHEAD_US: [i64; 4] = [5 * SECOND_US, -5 * SECOND_US, HOUR_US, -HOUR_US];
-    const EXCHANGES: usize = 8;
+    const EXCHANGES: usize = 16;
 
     /// A phone whose clock runs ahead of the server's, and what it adds to its stamps once it
     /// has asked the server's time.
@@ -470,6 +469,13 @@ mod tests {
         }
     }
 
+    fn pose_of(phone: Phone, t_s: f64, heading_deg: f64) -> PositionFix {
+        PositionFix {
+            time_synced: phone.to_server_us.is_some(),
+            ..fix(phone.stamp_s(t_s), Some(norm_deg(heading_deg)))
+        }
+    }
+
     fn fix(t_s: f64, heading_deg: Option<f64>) -> PositionFix {
         let stamp = jiff::Timestamp::from_nanosecond(EPOCH_NS + (t_s * 1e9).round() as i128)
             .expect("timestamp");
@@ -481,6 +487,7 @@ mod tests {
             speed_mps: Some(0.3),
             track_deg: None,
             time: stamp.to_string(),
+            time_synced: false,
             attitude: Attitude {
                 heading_deg,
                 heading_accuracy_deg: heading_deg.map(|_| 2.0),
@@ -519,7 +526,7 @@ mod tests {
             let heard = tick as f64 * TICK_S + TICK_S / 2.0;
             while delivered < delays.len() && received[delivered] <= heard {
                 let t = delivered as f64 * TICK_S;
-                let pose = fix(phone.stamp_s(t), Some(norm_deg(walk.heading(t))));
+                let pose = pose_of(phone, t, walk.heading(t));
                 df.pose(&pose, EPOCH_S + received[delivered]).unwrap();
                 delivered += 1;
             }
@@ -637,24 +644,103 @@ mod tests {
         }
     }
 
+    /// Every pose over half a second late.
+    fn slow(seed: u64, ticks: usize) -> Vec<f64> {
+        late(seed, ticks)
+            .into_iter()
+            .map(|delay| delay + 0.55)
+            .collect()
+    }
+
     #[test]
-    fn a_clock_that_cannot_sync_and_runs_behind_is_learned_as_lag() {
-        let walk = (0..4).fold(Walk::new(10.0).hold(1.0), |walk, _| {
+    fn a_synced_phone_is_trusted_however_slow_its_link() {
+        let walk = Walk::new(10.0).hold(1.0).turn(270.0, 90.0).hold(3.0);
+        let clean = swept(&walk, &vec![DELIVERY_S; walk.ticks()], Phone::default());
+        let unsynced = swept(&walk, &slow(0, walk.ticks()), Phone::default());
+        assert!(
+            wrap_deg(unsynced - clean).abs() > 30.0,
+            "the same link without the sync: {unsynced} vs {clean}"
+        );
+        for seed in 0..SEEDS {
+            let delays = slow(seed, walk.ticks());
+            for ahead_us in [0, HOUR_US, -HOUR_US] {
+                let synced = swept(&walk, &delays, synced(ahead_us, &even(seed)));
+                assert!(
+                    wrap_deg(synced - clean).abs() < 0.01,
+                    "seed {seed}, {ahead_us} us ahead: {synced} vs {clean}"
+                );
+            }
+        }
+    }
+
+    fn back_and_forth(swings: usize) -> Walk {
+        (0..swings).fold(Walk::new(10.0).hold(1.0), |walk, _| {
             walk.turn(270.0, 90.0)
                 .hold(1.5)
                 .turn(-270.0, 90.0)
                 .hold(1.5)
-        });
+        })
+    }
+
+    fn errors(bearings: &[DfBearing]) -> Vec<f64> {
+        bearings
+            .iter()
+            .map(|bearing| wrap_deg(f64::from(bearing.bearing_deg) - SOURCE_DEG))
+            .collect()
+    }
+
+    #[test]
+    fn an_unsynced_clock_that_runs_ahead_settles_under_jitter() {
+        let walk = back_and_forth(5);
+        let ahead = Phone {
+            ahead_us: 3 * SECOND_US / 10,
+            to_server_us: None,
+        };
+        for seed in 3..9 {
+            let mut df = sweeping(&HuntSweepParams::default());
+            let bearings = run_with_phone(&mut df, &walk, 0.1, &late(seed, walk.ticks()), ahead);
+            let errors = errors(&bearings);
+            assert_eq!(errors.len(), 10, "seed {seed}: {errors:?}");
+            assert!(
+                errors[4..].iter().all(|error| error.abs() < 4.0),
+                "seed {seed}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_clock_that_is_off_over_a_slow_link_is_learned_as_a_lead() {
+        let walk = back_and_forth(4);
+        let off = Phone {
+            ahead_us: -5 * SECOND_US,
+            to_server_us: None,
+        };
+        let mut df = sweeping(&HuntSweepParams::default());
+        let bearings = run_with_phone(&mut df, &walk, 0.1, &vec![0.25; walk.ticks()], off);
+        let errors = errors(&bearings);
+        assert_eq!(errors.len(), 8, "{errors:?}");
+        assert!((errors[0] + 22.5).abs() < 3.0, "{errors:?}");
+        assert!(
+            errors[6..].iter().all(|error| error.abs() < 3.0),
+            "{errors:?}"
+        );
+        assert!(
+            (df.status().lag_ms + 150.0).abs() < 15.0,
+            "{:?}",
+            df.status()
+        );
+    }
+
+    #[test]
+    fn a_clock_that_cannot_sync_and_runs_behind_is_learned_as_lag() {
+        let walk = back_and_forth(4);
         let behind = Phone {
             ahead_us: -3 * SECOND_US / 10,
             to_server_us: None,
         };
         let mut df = sweeping(&HuntSweepParams::default());
         let bearings = run_with_phone(&mut df, &walk, 0.1, &late(3, walk.ticks()), behind);
-        let errors: Vec<f64> = bearings
-            .iter()
-            .map(|bearing| wrap_deg(f64::from(bearing.bearing_deg) - SOURCE_DEG))
-            .collect();
+        let errors = errors(&bearings);
         assert_eq!(errors.len(), 8, "{errors:?}");
         assert!((errors[0] - 27.0).abs() < 3.0, "{errors:?}");
         assert!(

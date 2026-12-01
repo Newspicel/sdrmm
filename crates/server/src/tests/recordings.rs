@@ -1050,6 +1050,7 @@ fn record_drive(dir: &Path) {
         speed_mps: None,
         track_deg: None,
         time: time.to_owned(),
+        time_synced: false,
         attitude: sdrmm_wire::Attitude::default(),
     };
     let quiet = vec![num_complex::Complex::new(0.0f32, 0.0); 48_000];

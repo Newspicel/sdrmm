@@ -5903,6 +5903,8 @@ export interface components {
             /** Format: double */
             speed_mps?: number | null;
             time: string;
+            /** @description `time` is on the server's clock, put there by a clock exchange. */
+            time_synced?: boolean;
             /** Format: double */
             track_deg?: number | null;
         };

@@ -459,6 +459,31 @@ fn reassembles_interleaved_channels() {
 }
 
 #[test]
+fn fragments_that_wait_for_the_rest_grow_nothing_and_are_counted_lost() {
+    let mut unfinished = da_fragments(&acars_l2("N321AB", "UA1234"));
+    unfinished.pop();
+    assert!(unfinished.len() >= 2);
+    let mut reassembly = Reassembly::new();
+    let mut frames = 0;
+    let grown = sdrmm_test_support::measure_growth(|| {
+        for train in 0..40 {
+            for (i, bits) in unfinished.iter().enumerate() {
+                let time = f64::from(train) + i as f64 * 0.09;
+                let freq = f64::from(train) * 10_000.0;
+                reassembly.handle(bits, &[], time, freq, &mut |_| frames += 1);
+            }
+        }
+    });
+    assert_eq!(grown, 0);
+    assert_eq!(
+        frames,
+        40 * unfinished.len(),
+        "only the fragments themselves"
+    );
+    assert_eq!(reassembly.take_lost().rejected(), 39);
+}
+
+#[test]
 fn oracle_validated_da_vector() {
     let f = &decode_burst(&bits_of_str(ORACLE_DA))[0];
     assert_eq!(f.kind, "ida");

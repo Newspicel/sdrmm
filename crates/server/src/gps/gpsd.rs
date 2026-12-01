@@ -59,6 +59,7 @@ impl GpsdState {
             speed_mps: report.speed,
             track_deg: report.track,
             time: report.time.clone().unwrap_or_else(super::now),
+            time_synced: false,
             attitude: self.attitude(now),
         };
         if fix.validate().is_err() {

@@ -40,6 +40,7 @@ pub use coding::fec::{
     syndrome::SyndromeDecoder,
 };
 pub use coding::interleave::{ConvolutionalInterleaver, FrameDelay, Permutation};
+pub use coding::parts::{Parts, PartsId};
 pub use coding::pending::{Ended, Held, Pending};
 pub use demod::fm::FmDemod;
 pub use demod::ofdm::{CyclicPrefix, CyclicPrefixSearch};

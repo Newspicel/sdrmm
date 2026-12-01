@@ -257,6 +257,7 @@ fn sync_offset(bits: &[bool]) -> Option<(usize, bool)> {
 
 struct Trial {
     viterbi: ViterbiK7,
+    depuncturer: Depuncturer,
     mother: Vec<Soft>,
     decoded: Vec<bool>,
 }
@@ -265,24 +266,40 @@ impl Trial {
     fn new() -> Self {
         Self {
             viterbi: ViterbiK7::new(ConvCode::new(&GENERATORS)),
+            depuncturer: depuncturer(),
             mother: Vec::new(),
             decoded: Vec::new(),
         }
     }
 
-    fn carries_sync(&mut self, received: &[Soft], phase: &PuncturePhase) -> bool {
+    /// A trial with room for `softs` received soft bits, so none grows a buffer.
+    fn holding(softs: usize) -> Self {
+        let mother = mother_softs(softs);
+        let steps = mother / GENERATORS.len();
+        Self {
+            viterbi: ViterbiK7::with_capacity(ConvCode::new(&GENERATORS), steps),
+            depuncturer: depuncturer(),
+            mother: Vec::with_capacity(mother),
+            decoded: Vec::with_capacity(steps),
+        }
+    }
+
+    fn depuncture(&mut self, received: &[Soft], phase: &PuncturePhase) {
         self.mother.clear();
         self.mother.resize(phase.prefix, ERASURE);
-        Depuncturer::new(&phase.pattern).process(received, &mut self.mother);
+        self.depuncturer.set_pattern(&phase.pattern);
+        self.depuncturer.process(received, &mut self.mother);
+    }
+
+    fn carries_sync(&mut self, received: &[Soft], phase: &PuncturePhase) -> bool {
+        self.depuncture(received, phase);
         self.decoded.clear();
         self.viterbi.decode(&self.mother, &mut self.decoded);
         sync_offset(&self.decoded).is_some()
     }
 
     fn score(&mut self, received: &[Soft], phase: &PuncturePhase) -> f32 {
-        self.mother.clear();
-        self.mother.resize(phase.prefix, ERASURE);
-        Depuncturer::new(&phase.pattern).process(received, &mut self.mother);
+        self.depuncture(received, phase);
         self.decoded.clear();
         let metric = self.viterbi.decode(&self.mother, &mut self.decoded);
         let energy: i64 = received.iter().map(|&value| i64::from(value.abs())).sum();
@@ -304,6 +321,29 @@ const LONGEST_PATTERN: usize = 14;
 /// The most bits the stream decoder holds back and then releases at once.
 const RELEASE_BITS: usize = 8 * TRACEBACK;
 
+/// The most soft bits of the mother code `softs` received ones depuncture to, whatever the
+/// rate and the phase.
+const fn mother_softs(softs: usize) -> usize {
+    (softs / 8 + 2) * LONGEST_PATTERN + 1
+}
+
+/// The symbols a search holds at most before it tries them: [`DvbsDecoder::push`] keeps four
+/// trials' worth and one block more.
+const SEARCH_SYMBOLS: usize = 5 * TRIAL_SYMBOLS;
+/// The phases of every rate, each a candidate at each of the four rotations.
+const CANDIDATES: usize = 4 * 23;
+
+/// Where `rate` stands in [`RATES`].
+const fn rate_index(rate: PunctureRate) -> usize {
+    match rate {
+        PunctureRate::Half => 0,
+        PunctureRate::TwoThirds => 1,
+        PunctureRate::ThreeQuarters => 2,
+        PunctureRate::FiveSixths => 3,
+        PunctureRate::SevenEighths => 4,
+    }
+}
+
 /// A depuncturer on the rate 1/2 pattern, with room for the longest.
 fn depuncturer() -> Depuncturer {
     let mut depuncturer = Depuncturer::new(puncturing(PunctureRate::SevenEighths));
@@ -321,6 +361,9 @@ pub struct DvbsDecoder {
     depuncturer: Depuncturer,
     prefix: usize,
     trial: Trial,
+    /// The puncture phases of each of [`RATES`], in its order.
+    phases: [Vec<PuncturePhase>; RATES.len()],
+    ranked: Vec<(f32, PunctureRate, u8, usize)>,
     symbols: Vec<Complex<f32>>,
     received: Vec<Soft>,
     mother: Vec<Soft>,
@@ -349,7 +392,9 @@ impl DvbsDecoder {
             depuncturer: depuncturer(),
             prefix: 0,
             trial: Trial::new(),
-            symbols: Vec::with_capacity(5 * TRIAL_SYMBOLS),
+            phases: RATES.map(puncture_phases),
+            ranked: Vec::new(),
+            symbols: Vec::with_capacity(SEARCH_SYMBOLS),
             received: Vec::new(),
             mother: Vec::new(),
             bits: Vec::new(),
@@ -364,11 +409,22 @@ impl DvbsDecoder {
         }
     }
 
+    /// Holds room for [`Self::push`] to search and then follow a carrier, so neither a trial
+    /// nor a block grows a buffer.
+    #[must_use]
+    pub fn holding(mut self) -> Self {
+        let softs = 2 * SEARCH_SYMBOLS;
+        self.trial = Trial::holding(softs);
+        self.ranked.reserve(CANDIDATES);
+        self.received.reserve(softs);
+        self.holding_soft(softs)
+    }
+
     /// Holds room for [`Self::push_soft`] calls of up to `softs` soft bits each, so none grows
     /// a buffer.
     #[must_use]
     pub fn holding_soft(mut self, softs: usize) -> Self {
-        let mother = 2 * (softs + LONGEST_PATTERN);
+        let mother = mother_softs(softs).max(2 * (softs + LONGEST_PATTERN));
         self.mother.reserve(mother);
         self.bits
             .reserve(ALIGN_WINDOW + mother / GENERATORS.len() + RELEASE_BITS);
@@ -426,34 +482,44 @@ impl DvbsDecoder {
         }
     }
 
-    fn acquire(&mut self) -> bool {
-        let mut ranked: Vec<(f32, PunctureRate, u8, usize)> = Vec::new();
+    /// Scores every candidate rate, phase and rotation on the head of the symbols held, best
+    /// first into `self.ranked`.
+    fn rank(&mut self) {
+        self.ranked.clear();
         for rotation in 0..4u8 {
             self.soften(rotation);
             let window = &self.received[..self.received.len().min(2 * SCORE_SYMBOLS)];
             for &rate in self.candidates() {
-                for (index, phase) in puncture_phases(rate).into_iter().enumerate() {
-                    let score = self.trial.score(window, &phase);
+                for (index, phase) in self.phases[rate_index(rate)].iter().enumerate() {
+                    let score = self.trial.score(window, phase);
                     if score >= ACCEPT_METRIC {
-                        ranked.push((score, rate, rotation, index));
+                        self.ranked.push((score, rate, rotation, index));
                     }
                 }
             }
         }
-        ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let verified = ranked
-            .iter()
-            .take(VERIFIED)
-            .copied()
-            .find(|&(_, rate, rotation, index)| {
-                self.soften(rotation);
-                let phase = puncture_phases(rate).swap_remove(index);
-                self.trial.carries_sync(&self.received, &phase)
-            });
-        let Some((_, rate, rotation, phase)) = verified else {
+        self.ranked.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    }
+
+    fn acquire(&mut self) -> bool {
+        self.rank();
+        let mut verified = None;
+        for candidate in 0..self.ranked.len().min(VERIFIED) {
+            let (_, rate, rotation, index) = self.ranked[candidate];
+            self.soften(rotation);
+            if let Some(phase) = self.phases[rate_index(rate)].get(index)
+                && self.trial.carries_sync(&self.received, phase)
+            {
+                verified = Some((rate, rotation, index));
+                break;
+            }
+        }
+        let Some((rate, rotation, phase)) = verified else {
             return false;
         };
-        let selected = puncture_phases(rate).swap_remove(phase);
+        let Some(selected) = self.phases[rate_index(rate)].get(phase) else {
+            return false;
+        };
         self.depuncturer.set_pattern(&selected.pattern);
         self.prefix = selected.prefix;
         self.lock = Some(DvbsLock {

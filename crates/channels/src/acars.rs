@@ -60,7 +60,7 @@ use sdrmm_decoder::{
     Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_input_rate,
 };
 
-use block::AcarsBlock;
+use block::{AcarsBlock, Framed};
 use miam::FileReassembler;
 use reasm::{Reasm, Reassembler};
 
@@ -303,18 +303,21 @@ impl Framer {
         };
     }
 
-    /// The block with its CRC and parity checked, or its weakest bits mended to them.
+    /// The block with its CRC and parity checked, or its weakest bits mended to them. A block
+    /// that stays damaged, or names no block, is turned away before it is read.
     fn checked(&mut self) -> Option<AcarsBlock> {
-        let whole = |block: &AcarsBlock| block.crc_ok && block.parity_errors == 0;
-        let parsed = block::parse(&self.octets)?;
-        if whole(&parsed) {
-            return Some(parsed);
+        let read = |framed: Framed<'_>| framed.block_id().map(|_| framed.read());
+        let framed = Framed::of(&self.octets)?;
+        if framed.whole() {
+            return read(framed);
         }
         let crc = |octets: &[u8]| u32::from(crc16_ccitt(octets.get(1..).unwrap_or_default()));
         if !crc_repair(&mut self.octets, &self.reliability, crc) {
             return None;
         }
-        block::parse(&self.octets).filter(whole)
+        Framed::of(&self.octets)
+            .filter(Framed::whole)
+            .and_then(read)
     }
 
     fn decode(&mut self) -> Option<AcarsMessage> {
@@ -830,6 +833,62 @@ mod tests {
         assert!(out.events.is_empty());
         assert_eq!(out.losses().rejected(), 1);
         assert_eq!(framer.state, State::Hunt);
+    }
+
+    #[test]
+    fn a_block_turned_away_allocates_nothing() {
+        let mut damaged = synth::acars::block_bytes(&downlink());
+        damaged[20] ^= 0x03;
+        let unnamed = synth::acars::block_bytes(&Block {
+            block_id: '\0',
+            ..downlink()
+        });
+        for (bytes, what) in [
+            (damaged, "a damaged block"),
+            (unnamed, "a block of no name"),
+        ] {
+            let mut framer = Framer::new();
+            let mut out = ChannelOutputs::default();
+            sdrmm_test_support::assert_no_alloc(what, || feed_bytes(&mut framer, &bytes, &mut out));
+            assert!(out.events.is_empty(), "{what}");
+            assert_eq!(out.losses().rejected(), 1, "{what}");
+        }
+    }
+
+    #[test]
+    fn blocks_that_wait_for_the_rest_grow_nothing() {
+        let texts: Vec<String> = (0..80)
+            .map(|n| format!("PART {n:03} {}", "x".repeat(200)))
+            .collect();
+        let tails: Vec<String> = (0..80).map(|n| format!(".N{n:05}")).collect();
+        let firsts: Vec<Vec<u8>> = (0..80)
+            .flat_map(|n| {
+                ["M01A", "M01B", "M01C", "M01D"].map(|seq_no| {
+                    synth::acars::block_bytes(&Block {
+                        registration: &tails[n],
+                        seq_no: Some(seq_no),
+                        text: &texts[n],
+                        more: true,
+                        ..downlink()
+                    })
+                })
+            })
+            .collect();
+        let mut framer = Framer::new();
+        let mut out = ChannelOutputs::default();
+        out.events.reserve(1);
+        let grown = sdrmm_test_support::measure_growth(|| {
+            for block in &firsts {
+                feed_bytes(&mut framer, block, &mut out);
+                assert_eq!(out.events.len(), 1);
+                out.events.clear();
+            }
+        });
+        assert_eq!(grown, 0);
+        assert!(
+            out.losses().rejected() > 0,
+            "the table and the room both filled"
+        );
     }
 
     #[test]

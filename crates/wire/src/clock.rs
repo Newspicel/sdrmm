@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-const WINDOW: usize = 8;
+const WINDOW: usize = 16;
 
 /// One two-way time exchange in microseconds since the Unix epoch: `sent_us` on the asker's
 /// clock, the other two on the answerer's.
@@ -12,12 +12,40 @@ pub struct ClockReply {
     pub replied_us: i64,
 }
 
+/// What added to the asker's clock reads the answerer's, as far as an exchange can tell: the
+/// way out cannot have taken less than no time, nor the way back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockSample {
-    /// Added to the asker's clock, it reads the answerer's.
-    pub offset_us: i64,
-    /// The time on the wire, there and back. Half of it bounds the error of `offset_us`.
-    pub delay_us: i64,
+    pub least_us: i64,
+    pub most_us: i64,
+}
+
+impl ClockSample {
+    #[must_use]
+    pub const fn offset_us(self) -> i64 {
+        self.least_us.midpoint(self.most_us)
+    }
+
+    /// The time on the wire, there and back. Half of it bounds the error of the offset.
+    #[must_use]
+    pub const fn delay_us(self) -> i64 {
+        self.most_us.saturating_sub(self.least_us)
+    }
+
+    const fn within(self, other: Self) -> Self {
+        Self {
+            least_us: if self.least_us > other.least_us {
+                self.least_us
+            } else {
+                other.least_us
+            },
+            most_us: if self.most_us < other.most_us {
+                self.most_us
+            } else {
+                other.most_us
+            },
+        }
+    }
 }
 
 impl ClockReply {
@@ -25,19 +53,15 @@ impl ClockReply {
     /// when the stamps cannot be one exchange.
     #[must_use]
     pub fn sample(&self, returned_us: i64) -> Option<ClockSample> {
-        let out = self.received_us.checked_sub(self.sent_us)?;
-        let back = self.replied_us.checked_sub(returned_us)?;
+        let most_us = self.received_us.checked_sub(self.sent_us)?;
+        let least_us = self.replied_us.checked_sub(returned_us)?;
         let held = self.replied_us.checked_sub(self.received_us)?;
-        let delay_us = returned_us.checked_sub(self.sent_us)?.checked_sub(held)?;
-        (held >= 0 && delay_us >= 0).then(|| ClockSample {
-            offset_us: out.midpoint(back),
-            delay_us,
-        })
+        (held >= 0 && least_us <= most_us).then_some(ClockSample { least_us, most_us })
     }
 }
 
-/// The answerer's clock as the last exchanges show it. The one with the least delay is the
-/// least bent by the wire.
+/// The answerer's clock as the last exchanges bound it together: the quickest way out and the
+/// quickest way back need not be one exchange, so jitter one way does not spoil the other.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClockFilter {
     samples: [Option<ClockSample>; WINDOW],
@@ -53,39 +77,35 @@ impl ClockFilter {
         }
     }
 
-    /// Takes a sample. One that no delay reconciles with the best held says a clock was set,
-    /// so the older ones go.
+    /// Takes a sample. One the others leave no room for says a clock was set, so they go.
     pub fn push(&mut self, sample: ClockSample) {
-        if self.best().is_some_and(|best| !agree(best, sample)) {
+        let room = self.bounds().map(|held| held.within(sample));
+        if room.is_some_and(|room| room.least_us > room.most_us) {
             *self = Self::new();
         }
         self.samples[self.next] = Some(sample);
         self.next = (self.next + 1) % WINDOW;
     }
 
+    /// What every exchange held allows.
     #[must_use]
-    pub fn best(&self) -> Option<ClockSample> {
+    pub fn bounds(&self) -> Option<ClockSample> {
         self.samples
             .iter()
             .flatten()
             .copied()
-            .min_by_key(|sample| sample.delay_us)
+            .reduce(ClockSample::within)
     }
 
     #[must_use]
     pub fn offset_us(&self) -> Option<i64> {
-        self.best().map(|sample| sample.offset_us)
+        self.bounds().map(ClockSample::offset_us)
     }
 
     #[must_use]
     pub fn is_full(&self) -> bool {
         self.samples.iter().all(Option::is_some)
     }
-}
-
-fn agree(a: ClockSample, b: ClockSample) -> bool {
-    let reach = a.delay_us.saturating_add(b.delay_us) / 2;
-    a.offset_us.saturating_sub(b.offset_us).saturating_abs() <= reach
 }
 
 #[cfg(test)]
@@ -104,24 +124,24 @@ mod tests {
         .sample(sent_us + out_us + 40 + back_us)
     }
 
+    fn taken(ahead_us: i64, out_us: i64, back_us: i64) -> ClockSample {
+        exchange(ahead_us, 0, out_us, back_us).expect("one exchange")
+    }
+
     #[test]
     fn an_even_exchange_finds_the_offset_at_any_distance() {
         for ahead_us in [0, 5_000_000, -5_000_000, HOUR_US, -HOUR_US] {
-            assert_eq!(
-                exchange(ahead_us, 1_000, 20_000, 20_000),
-                Some(ClockSample {
-                    offset_us: ahead_us,
-                    delay_us: 40_000
-                })
-            );
+            let sample = exchange(ahead_us, 1_000, 20_000, 20_000).expect("one exchange");
+            assert_eq!(sample.offset_us(), ahead_us);
+            assert_eq!(sample.delay_us(), 40_000);
         }
     }
 
     #[test]
     fn an_uneven_exchange_is_off_by_half_the_difference() {
         let sample = exchange(HOUR_US, 1_000, 30_000, 10_000).expect("one exchange");
-        assert_eq!(sample.offset_us, HOUR_US + 10_000);
-        assert_eq!(sample.delay_us, 40_000);
+        assert_eq!(sample.offset_us(), HOUR_US + 10_000);
+        assert_eq!(sample.delay_us(), 40_000);
     }
 
     #[test]
@@ -147,36 +167,41 @@ mod tests {
     }
 
     #[test]
-    fn the_filter_keeps_the_exchange_with_the_least_delay() {
+    fn the_filter_joins_the_quickest_way_out_with_the_quickest_way_back() {
         let mut filter = ClockFilter::new();
         assert_eq!(filter.offset_us(), None);
-        for (out_us, back_us) in [(90_000, 20_000), (21_000, 20_000), (20_000, 150_000)] {
-            filter.push(exchange(HOUR_US, 0, out_us, back_us).expect("one exchange"));
-        }
-        assert_eq!(filter.offset_us(), Some(HOUR_US + 500));
-        assert!(!filter.is_full());
-        for _ in 0..5 {
-            filter.push(exchange(HOUR_US, 0, 60_000, 20_000).expect("one exchange"));
-        }
-        assert_eq!(filter.offset_us(), Some(HOUR_US + 500));
-        assert!(filter.is_full());
-        for _ in 0..2 {
-            filter.push(exchange(HOUR_US, 0, 60_000, 20_000).expect("one exchange"));
-        }
+        filter.push(taken(HOUR_US, 20_000, 150_000));
+        assert_eq!(filter.offset_us(), Some(HOUR_US - 65_000));
+        filter.push(taken(HOUR_US, 90_000, 22_000));
         assert_eq!(
             filter.offset_us(),
-            Some(HOUR_US + 20_000),
-            "the best exchange is forgotten after eight more"
+            Some(HOUR_US - 1_000),
+            "neither exchange was quick both ways"
         );
+        assert_eq!(filter.bounds().map(ClockSample::delay_us), Some(42_000));
+        assert!(!filter.is_full());
+        for _ in 0..WINDOW - 2 {
+            filter.push(taken(HOUR_US, 60_000, 60_000));
+        }
+        assert_eq!(filter.offset_us(), Some(HOUR_US - 1_000));
+        assert!(filter.is_full());
+        filter.push(taken(HOUR_US, 60_000, 60_000));
+        assert_eq!(
+            filter.offset_us(),
+            Some(HOUR_US + 19_000),
+            "the quick way out is forgotten a window later"
+        );
+        filter.push(taken(HOUR_US, 60_000, 60_000));
+        assert_eq!(filter.offset_us(), Some(HOUR_US));
     }
 
     #[test]
     fn a_clock_that_was_set_starts_the_filter_again() {
         let mut filter = ClockFilter::new();
-        for _ in 0..8 {
-            filter.push(exchange(HOUR_US, 0, 2_000, 2_000).expect("one exchange"));
+        for _ in 0..WINDOW {
+            filter.push(taken(HOUR_US, 2_000, 2_000));
         }
-        filter.push(exchange(HOUR_US + 250_000, 0, 30_000, 30_000).expect("one exchange"));
+        filter.push(taken(HOUR_US + 250_000, 30_000, 30_000));
         assert_eq!(filter.offset_us(), Some(HOUR_US + 250_000));
         assert!(!filter.is_full());
     }

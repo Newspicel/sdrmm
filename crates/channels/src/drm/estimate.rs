@@ -17,7 +17,10 @@ pub struct Estimator {
     width: usize,
     pilot_low: i32,
     pilot_high: i32,
-    pilots: Vec<Vec<(usize, Complex<f32>)>>,
+    /// The gain references of every symbol end to end, as their place in `grid` and value.
+    pilots: Vec<(usize, Complex<f32>)>,
+    /// Where each symbol's references start in `pilots`, and where the last end.
+    starts: Vec<usize>,
     grid: Vec<i32>,
     latest: Vec<Occurrence>,
     previous: Vec<Occurrence>,
@@ -42,46 +45,71 @@ fn reference(mode: Robustness, occupancy: u8, symbol: usize, k: i32) -> Complex<
 }
 
 impl Estimator {
+    /// An estimator for `mode` at `occupancy`, with room for any occupancy of the mode.
     #[must_use]
     pub fn new(mode: Robustness, occupancy: u8) -> Self {
-        let (low, high) = mode.span();
-        let width = (high - low + 1) as usize;
-        let (x, y, k0) = mode.gain_grid();
-        let (pilot_low, pilot_high) = mode
-            .carriers(occupancy)
-            .unwrap_or_else(|| mode.carriers(mode.widest()).unwrap_or((low, high)));
-        let grid: Vec<i32> = (pilot_low..=pilot_high)
-            .filter(|k| (k - k0).rem_euclid(x) == 0)
-            .collect();
-        let pilots = (0..mode.symbols())
-            .map(|symbol| {
-                grid.iter()
-                    .enumerate()
-                    .filter(|&(_, &k)| mode.is_gain_ref(symbol, k))
-                    .map(|(index, &k)| (index, reference(mode, occupancy, symbol, k)))
-                    .collect()
-            })
-            .collect();
+        let (low, _) = mode.span();
+        let width = mode.width();
+        let (x, y, _) = mode.gain_grid();
+        let grid = width / x as usize + 1;
         let depth = y as usize;
-        Self {
+        let mut estimator = Self {
             mode,
             low,
             width,
-            pilot_low,
-            pilot_high,
-            pilots,
-            latest: vec![Occurrence::default(); grid.len()],
-            previous: vec![Occurrence::default(); grid.len()],
-            grid,
+            pilot_low: 0,
+            pilot_high: 0,
+            pilots: Vec::with_capacity(mode.symbols() * grid),
+            starts: Vec::with_capacity(mode.symbols() + 1),
+            grid: Vec::with_capacity(grid),
+            latest: Vec::with_capacity(grid),
+            previous: Vec::with_capacity(grid),
             ring: vec![Complex::default(); depth * width],
             ring_symbols: vec![0; depth],
             channel: vec![Complex::default(); width],
-            response: Vec::new(),
+            response: Vec::with_capacity(grid),
             time: 0,
             equalized: vec![Complex::default(); width],
             weights: vec![0.0; width],
             symbol: 0,
+        };
+        estimator.set_occupancy(occupancy);
+        estimator
+    }
+
+    /// Starts over on `occupancy`, in the room held: its gain references laid anew and
+    /// everything heard forgotten.
+    pub fn set_occupancy(&mut self, occupancy: u8) {
+        let mode = self.mode;
+        let (x, _, k0) = mode.gain_grid();
+        let widest = mode.carriers(mode.widest()).unwrap_or_else(|| mode.span());
+        (self.pilot_low, self.pilot_high) = mode.carriers(occupancy).unwrap_or(widest);
+        self.grid.clear();
+        self.grid
+            .extend((self.pilot_low..=self.pilot_high).filter(|k| (k - k0).rem_euclid(x) == 0));
+        self.pilots.clear();
+        self.starts.clear();
+        for symbol in 0..mode.symbols() {
+            self.starts.push(self.pilots.len());
+            let references = self.grid.iter().enumerate();
+            let references = references.filter(|&(_, &k)| mode.is_gain_ref(symbol, k));
+            self.pilots.extend(
+                references.map(|(index, &k)| (index, reference(mode, occupancy, symbol, k))),
+            );
         }
+        self.starts.push(self.pilots.len());
+        self.latest.clear();
+        self.latest.resize(self.grid.len(), Occurrence::default());
+        self.previous.clear();
+        self.previous.resize(self.grid.len(), Occurrence::default());
+        self.ring.fill(Complex::default());
+        self.ring_symbols.fill(0);
+        self.channel.fill(Complex::default());
+        self.response.clear();
+        self.time = 0;
+        self.equalized.fill(Complex::default());
+        self.weights.fill(0.0);
+        self.symbol = 0;
     }
 
     pub fn reset(&mut self) {
@@ -99,7 +127,9 @@ impl Estimator {
         let slot = (self.time % depth as u64) as usize;
         self.ring[slot * self.width..(slot + 1) * self.width].copy_from_slice(bins);
         self.ring_symbols[slot] = symbol;
-        for &(index, reference) in &self.pilots[symbol % self.mode.symbols()] {
+        let symbol_slot = symbol % self.mode.symbols();
+        let references = self.starts[symbol_slot]..self.starts[symbol_slot + 1];
+        for &(index, reference) in &self.pilots[references] {
             let k = self.grid[index];
             let value = bins[(k - self.low) as usize] / reference;
             self.previous[index] = self.latest[index];
@@ -179,5 +209,57 @@ impl Estimator {
                 *channel = Complex::default();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bins(width: usize, time: usize) -> Vec<Complex<f32>> {
+        (0..width)
+            .map(|k| Complex::from_polar(1.0, 0.01 * k as f32 + 0.3 * time as f32))
+            .collect()
+    }
+
+    fn heard(estimator: &mut Estimator, symbols: usize) -> Vec<(bool, Vec<Complex<f32>>)> {
+        (0..symbols)
+            .map(|time| {
+                let ready = estimator.push(&bins(estimator.width, time), time);
+                (ready, estimator.equalized.clone())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_new_occupancy_is_laid_in_the_room_held_and_hears_as_a_fresh_estimator() {
+        for mode in Robustness::ALL {
+            let symbols = 2 * mode.symbols();
+            let mut kept = Estimator::new(mode, mode.widest());
+            heard(&mut kept, symbols);
+            for occupancy in 0..8 {
+                sdrmm_test_support::assert_no_alloc("a new occupancy", || {
+                    kept.set_occupancy(occupancy);
+                });
+                let mut fresh = Estimator::new(mode, occupancy);
+                assert_eq!(
+                    heard(&mut kept, symbols),
+                    heard(&mut fresh, symbols),
+                    "{mode:?} {occupancy}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_symbol_is_equalised_without_allocating() {
+        let mode = Robustness::B;
+        let mut estimator = Estimator::new(mode, 3);
+        let bins = bins(estimator.width, 0);
+        sdrmm_test_support::assert_no_alloc("equalising", || {
+            for symbol in 0..3 * mode.symbols() {
+                estimator.push(&bins, symbol);
+            }
+        });
     }
 }

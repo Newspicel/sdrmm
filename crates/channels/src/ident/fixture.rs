@@ -6,18 +6,9 @@ pub(crate) fn ident_decoder() -> Positive {
     reads(&[r#""type_id":"pocsag""#, r#""confirmed":true"#]).hearing(signal)
 }
 
-/// Pages a pager sends over and over, taken from the signal catalog so the identifier is tried
-/// on another decoder's signal without naming it.
-fn signal() -> Fixture {
-    let params = ChannelParams::new(
-        "ident",
-        &IdentParams {
-            interval_ms: 500,
-            ..IdentParams::default()
-        },
-    )
-    .expect("ident settings");
-    let rate = Fixture::rate(&params);
+/// Two seconds of pages a pager sends over and over at `rate`, taken from the signal catalog so
+/// the identifier is tried on another decoder's signal without naming it.
+pub(super) fn pages(rate: f64) -> Vec<Complex<f32>> {
     let pager = sdrmm_decoder::signal_catalog()
         .find("pocsag")
         .expect("a pager signal");
@@ -31,5 +22,18 @@ fn signal() -> Fixture {
         iq.extend_from_slice(&burst);
     }
     sdrmm_modem::synth::add_noise(&mut iq, 0x5d90, 0.01);
+    iq
+}
+
+fn signal() -> Fixture {
+    let params = ChannelParams::new(
+        "ident",
+        &IdentParams {
+            interval_ms: 500,
+            ..IdentParams::default()
+        },
+    )
+    .expect("ident settings");
+    let iq = pages(Fixture::rate(&params));
     Fixture::new(params, iq)
 }

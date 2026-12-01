@@ -288,6 +288,7 @@ fn berlin() -> PositionFix {
         speed_mps: None,
         track_deg: None,
         time: "2026-09-21T10:00:00Z".to_owned(),
+        time_synced: false,
         attitude: sdrmm_wire::Attitude::default(),
     }
 }
@@ -480,6 +481,7 @@ fn a_propagation_node_turns_wired_spots_into_cells_from_its_receiver() {
         speed_mps: None,
         track_deg: None,
         time: "2026-09-21T10:00:00Z".to_owned(),
+        time_synced: false,
         attitude: sdrmm_wire::Attitude::default(),
     };
     bench.hub.position("gps", Some(&fix));

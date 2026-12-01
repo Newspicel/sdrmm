@@ -187,6 +187,7 @@ fn phone_pose(heading_deg: Option<f64>) -> sdrmm_wire::PositionFix {
         speed_mps: None,
         track_deg: None,
         time: jiff::Timestamp::now().to_string(),
+        time_synced: false,
         attitude: sdrmm_wire::Attitude {
             heading_deg,
             ..sdrmm_wire::Attitude::default()

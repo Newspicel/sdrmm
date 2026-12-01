@@ -749,6 +749,7 @@ mod tests {
                 speed_mps: None,
                 track_deg: None,
                 time: "2026-09-28T12:00:00Z".to_owned(),
+                time_synced: false,
                 attitude: sdrmm_wire::Attitude::default(),
             },
             received_ms: 1_790_000_000_000,

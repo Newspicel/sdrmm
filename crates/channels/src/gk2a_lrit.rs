@@ -42,7 +42,7 @@ const CHUNK: usize = 8_192;
 const TAP_EVERY: usize = 8;
 const SESSIONS: usize = 8;
 /// Room held for each file being assembled: LRIT's largest run to a few hundred kilobytes. A
-/// longer one still assembles.
+/// longer one is given up and counted lost.
 const FILE_ROOM: usize = 1 << 20;
 /// A full disk segment as it decodes: 2200 columns of 220 lines. A larger one still draws.
 const SEGMENT_PIXELS: usize = 2_200 * 220;
@@ -135,6 +135,7 @@ fn link() -> Result<XritLink, ChannelError> {
         basis: Basis::Dual,
         precoding: Precoding::Nrzl,
         sessions: SESSIONS,
+        file_room: FILE_ROOM,
     })
     .map_err(|error| ChannelError::InvalidSettings(error.to_string()))
 }
@@ -392,7 +393,7 @@ impl NativeChannel for Gk2aLritChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         Ok(Self {
             ciphers: ciphers(&params(&settings)?)?,
-            link: link()?.holding(CHUNK).holding_files(FILE_ROOM),
+            link: link()?.holding(CHUNK),
             files: Files::new(),
             points: Vec::with_capacity(CHUNK),
         })

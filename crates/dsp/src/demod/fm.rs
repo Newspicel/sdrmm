@@ -34,6 +34,12 @@ impl FmDemod {
         }
         phase_diff_into(iq, &mut self.prev, self.scale, out);
     }
+
+    /// Forgets the last sample, so the next block reads as a new demodulator's first.
+    pub fn reset(&mut self) {
+        self.prev = Complex::new(1.0, 0.0);
+        self.primed = false;
+    }
 }
 
 #[cfg(test)]

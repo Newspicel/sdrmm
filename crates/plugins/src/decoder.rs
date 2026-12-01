@@ -175,6 +175,10 @@ impl Decoder for WasmDecoder {
         self.feeds.clone()
     }
 
+    fn build(&self) -> Option<&str> {
+        Some(&self.module.build)
+    }
+
     fn tune(&self, params: &ChannelParams, signal: &IdentSignal) -> Result<Tuned, ChannelError> {
         self.check_type(params)?;
         let request = TuneRequest {

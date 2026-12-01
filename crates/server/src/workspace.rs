@@ -337,7 +337,7 @@ fn release(state: &AppState, node: &str) {
 }
 
 /// Puts every bound radio and channel back where the settings say, after undo or redo reached a
-/// step that moved them.
+/// step that moved them. A channel takes its settings whole, so it holds what `saved` holds.
 pub(crate) fn restore_settings(state: &AppState, graph: &PatchGraph, saved: &WorkspaceState) {
     let engine = &state.engine;
     let live = engine.snapshot();
@@ -363,6 +363,7 @@ pub(crate) fn restore_settings(state: &AppState, graph: &PatchGraph, saved: &Wor
                 continue;
             };
             let mut settings = stored.settings.clone();
+            settings.params = settings.params.stated();
             let hand = matches!(resolved.patch.held(&node), Some(Held::Hand));
             if let Some((set, heard)) = live_channel(&live, binding.device_set, channel)
                 && (hand || scanned(set, channel))

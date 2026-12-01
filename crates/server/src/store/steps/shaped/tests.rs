@@ -1,4 +1,5 @@
 use rusqlite::params;
+use sdrmm_channels::{Fst4Params, Fst4Period};
 use sdrmm_wire::{
     ChannelParams, ChannelSettings, Control, PRESET_SNAPSHOT_VERSION, PresetDevice, PresetSnapshot,
     SettingField, WORKSPACE_EXPORT_VERSION, WORKSPACE_STATE_VERSION, WorkspaceSnapshot,
@@ -187,12 +188,93 @@ fn an_undo_writes_the_settings_it_reaches_shaped() {
     };
     assert!(store.record_settings(id, &step, ME).expect("records"));
 
-    store.undo_workspace(id, ME).expect("undoes");
+    let handed = store.undo_workspace(id, ME).expect("undoes").settings;
     let reached = store.workspace_state(id).expect("reads");
     assert_eq!(kept(&reached), shaped);
     assert_eq!(
         reached.channels[0].settings.frequency_hz,
         before.channels[0].settings.frequency_hz
+    );
+    assert_eq!(
+        handed.as_ref(),
+        Some(&reached),
+        "the engine is handed another state"
+    );
+    let entry: String = store
+        .lock()
+        .query_row(
+            "SELECT state FROM workspace_history WHERE workspace_id = ?1 ORDER BY seq DESC LIMIT 1",
+            params![id],
+            |row| row.get(0),
+        )
+        .expect("the undo entry");
+    let entry: WorkspaceState = serde_json::from_str(&entry).expect("state");
+    assert_eq!(entry, reached, "the history holds another state");
+}
+
+fn fst4(params: &Fst4Params) -> WorkspaceState {
+    let mut state = WorkspaceState::new();
+    let params = ChannelParams::of(params).expect("fst4 settings");
+    state.put_channel("digi", ChannelSettings::new(1.0, params));
+    state
+}
+
+/// Stores `after` as `author`'s edit of `before` and answers it as stored.
+fn edited(
+    store: &Store,
+    id: i64,
+    before: &WorkspaceState,
+    after: &WorkspaceState,
+    author: Option<&str>,
+) -> WorkspaceState {
+    store.put_workspace_state(id, after).expect("writes");
+    let stored = store.workspace_state(id).expect("reads");
+    let step = SettingsStep {
+        node: "digi",
+        before,
+        after: &stored,
+    };
+    assert!(store.record_settings(id, &step, author).expect("records"));
+    stored
+}
+
+#[test]
+fn a_redo_into_shaped_settings_keeps_what_another_author_set_since() {
+    let (store, id) = store();
+    let plain = Fst4Params::default();
+    let long = Fst4Params {
+        period: Fst4Period::S300,
+        ..plain
+    };
+    store
+        .put_workspace_state(id, &fst4(&plain))
+        .expect("writes");
+    let start = store.workspace_state(id).expect("reads");
+    let shaped = edited(&store, id, &start, &fst4(&long), ME);
+    assert!(
+        kept(&shaped)[0].asked.is_some(),
+        "a long period shapes nothing"
+    );
+
+    store.undo_workspace(id, ME).expect("undoes");
+    let undone = store.workspace_state(id).expect("reads");
+    assert_eq!(kept(&undone), kept(&start));
+    let fewer = plain.max_candidates / 2;
+    let theirs = Fst4Params {
+        max_candidates: fewer,
+        ..plain
+    };
+    edited(&store, id, &undone, &fst4(&theirs), Some("other"));
+
+    let redone = store.redo_workspace(id, ME).expect("redoes").settings;
+    let both = Fst4Params {
+        max_candidates: fewer,
+        ..long
+    };
+    let both = ChannelParams::of(&both).expect("fst4 settings");
+    assert_eq!(
+        redone.as_ref().map(kept),
+        Some(vec![sdrmm_decoder::shaped(None, &both).expect("shapes")])
     );
 }
 

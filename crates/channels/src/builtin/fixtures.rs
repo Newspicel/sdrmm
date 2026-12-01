@@ -173,7 +173,6 @@ pub(crate) struct Positive {
     audio_samples: usize,
     pictures: usize,
     fixture: fn() -> Fixture,
-    owes: Option<&'static str>,
 }
 
 /// What a fixture must carry, as text its rendered events contain.
@@ -220,7 +219,6 @@ impl Expected {
             audio_samples: self.audio_samples,
             pictures: self.pictures,
             fixture,
-            owes: None,
         }
     }
 }
@@ -233,14 +231,6 @@ impl Positive {
     /// The fixture, made afresh.
     pub(crate) fn fixture(&self) -> Fixture {
         (self.fixture)()
-    }
-
-    /// Says what the decoder still allocates on the DSP thread while it reads, as a debt the
-    /// allocation check lets pass. Whether a block shows it can hang on a worker's timing, so
-    /// the check asks nothing of a decoder that owes.
-    pub(crate) const fn owing(mut self, debt: &'static str) -> Self {
-        self.owes = Some(debt);
-        self
     }
 }
 
@@ -630,9 +620,7 @@ pub(crate) fn finds_without_growing(decoder: &dyn Decoder, expected: &Positive) 
         first.handed_out > 0 || !expected.proves_a_decode(),
         "{type_id} read nothing"
     );
-    if expected.owes.is_none() {
-        assert_first_find_holds(type_id, &first, &again);
-    }
+    assert_first_find_holds(type_id, &first, &again);
 }
 
 /// Runs `decoder`'s positive fixture and checks it read what it must, in kinds it declares.

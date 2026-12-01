@@ -123,6 +123,7 @@ impl NmeaState {
             speed_mps: self.speed_mps,
             track_deg: self.track_deg,
             time: super::now(),
+            time_synced: false,
             attitude: self.attitude(now),
         };
         fix.validate().ok()?;

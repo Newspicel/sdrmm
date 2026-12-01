@@ -13,6 +13,7 @@ mod alloc_doa;
 mod alloc_fec;
 mod alloc_linalg;
 mod alloc_manifold;
+mod alloc_parts;
 mod alloc_radar;
 mod alloc_stitch;
 mod alloc_subspace;

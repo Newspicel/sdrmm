@@ -42,6 +42,7 @@ fn fix(time: &str, latitude: f64) -> PositionFix {
         speed_mps: None,
         track_deg: None,
         time: time.to_owned(),
+        time_synced: false,
         attitude: sdrmm_wire::Attitude::default(),
     }
 }

@@ -293,6 +293,7 @@ async fn the_triangulation_position_input_drives_the_nav_target() {
         speed_mps: None,
         track_deg: None,
         time: jiff::Timestamp::now().to_string(),
+        time_synced: false,
         attitude: sdrmm_wire::Attitude::default(),
     };
     let followed = fused(
@@ -394,6 +395,7 @@ async fn a_hunt_position_wire_feeds_hunt_poses() {
         speed_mps: None,
         track_deg: None,
         time: jiff::Timestamp::now().to_string(),
+        time_synced: false,
         attitude: sdrmm_wire::Attitude {
             heading_deg: Some(100.0),
             ..sdrmm_wire::Attitude::default()

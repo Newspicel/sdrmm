@@ -166,6 +166,7 @@ fn phone_fix(lat: f64, heading_deg: f64) -> PositionFix {
         speed_mps: Some(0.0),
         track_deg: None,
         time: crate::store::rfc3339_now(),
+        time_synced: false,
         attitude: Attitude {
             heading_deg: Some(heading_deg),
             heading_accuracy_deg: Some(4.0),

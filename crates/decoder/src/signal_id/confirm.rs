@@ -1,10 +1,13 @@
 use num_complex::Complex;
-use sdrmm_wire::{ChannelDescriptor, ChannelSettings, DecoderEvent, ProtocolMatch};
+use sdrmm_wire::{ChannelDescriptor, DecoderEvent, ProtocolMatch};
 
-use super::{Catalog, detect::Band};
-use crate::{
-    AUDIO_RATE, Channel, ChannelCtx, ChannelError, ChannelFront, ChannelOutputs, create, input_rate,
+pub use super::bench::Shape;
+use super::{
+    Catalog,
+    bench::{Bench, ROOM_SLACK, Trial},
+    detect::Band,
 };
+use crate::{AUDIO_RATE, Channel, ChannelError, ChannelFront, ChannelOutputs};
 
 const MAX_TRIALS: usize = 3;
 
@@ -16,8 +19,6 @@ const SAME_CENTRE: f64 = 0.5;
 
 /// Events a trial's outputs hold room for, as the engine's do.
 const EVENT_ROOM: usize = 16;
-/// Samples a converter may hand out past its ratio.
-const ROOM_SLACK: usize = 64;
 
 /// `event` proves the trial: one of the decoder's proof kinds, not failing its own check.
 pub fn decoded(descriptor: &ChannelDescriptor, catalog: &Catalog, event: &DecoderEvent) -> bool {
@@ -36,7 +37,7 @@ pub fn confirmable(catalog: &Catalog, type_id: &str) -> bool {
 }
 
 struct Live {
-    type_id: String,
+    plan: usize,
     center_hz: f64,
     bandwidth_hz: f64,
     front: ChannelFront,
@@ -54,6 +55,7 @@ pub struct Confirmer {
     refused: Vec<Refused>,
     filtered: Vec<Complex<f32>>,
     out: ChannelOutputs,
+    bench: Bench,
 }
 
 impl Default for Confirmer {
@@ -69,42 +71,28 @@ impl Confirmer {
             refused: Vec::new(),
             filtered: Vec::new(),
             out: ChannelOutputs::default(),
+            bench: Bench::default(),
         }
     }
 
-    /// Starts every trial `catalog` offers at `rate` once and lets it go, so the tables its
-    /// decoders share are built now and not at the first trial.
-    pub fn rehearse(catalog: &Catalog, rate: f64) {
-        let trials = catalog
-            .descriptors()
-            .iter()
-            .filter(|descriptor| descriptor.trial.is_some());
-        for descriptor in trials {
-            for settings in variants(descriptor, 0.0) {
-                drop(ChannelFront::new(&settings.params, rate, 0.0));
-                drop(create(ChannelCtx::at(descriptor.input_rate_hz), &settings));
-            }
-        }
-    }
-
-    /// Holds room for a trial of any decoder in `catalog` on windows of up to `window` samples
-    /// at `rate`, so running one grows nothing here.
-    pub fn hold(&mut self, catalog: &Catalog, window: usize, rate: f64) {
+    /// Builds a trial of every decoder in `catalog` for `shape` and holds room to run it, so
+    /// starting or running one builds and grows nothing here.
+    pub fn hold(&mut self, catalog: &Catalog, shape: Shape) -> Result<(), ChannelError> {
+        let Shape { rate, window, .. } = shape;
         if !(rate.is_finite() && rate > 0.0) {
-            return;
+            return Ok(());
         }
-        let fastest = catalog
-            .descriptors()
-            .iter()
-            .filter(|descriptor| descriptor.trial.is_some())
-            .flat_map(|descriptor| variants(descriptor, 0.0))
-            .map(|settings| input_rate(&settings.params))
-            .filter(|rate| rate.is_finite())
-            .fold(0.0, f64::max);
+        self.bench.plan(catalog);
         let at = |to: f64| (window as f64 * to / rate).ceil() as usize + ROOM_SLACK;
-        self.filtered.reserve(at(fastest));
+        self.filtered.reserve(at(self.bench.fastest_rate()));
         self.out.audio_pcm.reserve(2 * at(f64::from(AUDIO_RATE)));
         self.out.events.reserve(EVENT_ROOM);
+        self.bench.stock(shape)
+    }
+
+    /// Whether every decoder a trial took has its replacement built.
+    pub fn restocked(&mut self) -> bool {
+        self.bench.restocked()
     }
 
     /// How many decoders would not start and are not tried again.
@@ -134,6 +122,13 @@ impl Confirmer {
         band: &Band,
         frequency_hz: f64,
     ) {
+        let shape = Shape {
+            rate,
+            window: iq.len(),
+            frequency_hz,
+        };
+        self.bench.plan(catalog);
+        self.bench.collect();
         let mut confirmed_any = self.feed_live(candidates, catalog, iq, band);
         let mut trials = 0;
         for candidate in candidates.iter_mut() {
@@ -148,27 +143,28 @@ impl Confirmer {
             else {
                 continue;
             };
-            let type_id = descriptor.type_id.clone();
-            if candidate.confirmed || self.is_live(&type_id, band) {
+            let type_id = descriptor.type_id.as_str();
+            if candidate.confirmed || self.is_live(type_id, band) {
                 continue;
             }
-            if let Some(why) = self.refusal(&type_id) {
-                candidate.why = why.to_owned();
+            if let Some(why) = self.refusal(type_id) {
+                candidate.why.clear();
+                candidate.why.push_str(why);
                 continue;
             }
             trials += 1;
-            for settings in variants(descriptor, frequency_hz) {
+            for plan in self.bench.plans_of(type_id) {
                 if self.live.len() >= MAX_LIVE {
                     break;
                 }
-                let live = match start(descriptor, &settings, rate, band) {
-                    Ok(live) => live,
+                let trial = match self.bench.take(plan, &shape) {
+                    Ok(trial) => trial,
                     Err(error) => {
-                        self.refuse(&type_id, candidate, &error);
+                        self.refuse(type_id, candidate, &error);
                         break;
                     }
                 };
-                self.live.push(live);
+                self.live.push(Live::start(plan, trial, band));
                 let last = self.live.len() - 1;
                 let frames = self.run(last, catalog, iq, band);
                 if frames > 0 {
@@ -211,17 +207,17 @@ impl Confirmer {
             if frames == 0 {
                 continue;
             }
-            let type_id = self.live[index].type_id.clone();
+            let type_id = self.bench.type_id(self.live[index].plan);
             match candidates
                 .iter_mut()
-                .find(|c| c.type_id.as_deref() == Some(type_id.as_str()))
+                .find(|c| c.type_id.as_deref() == Some(type_id))
             {
                 Some(candidate) => mark(candidate, frames),
                 None => {
-                    if let Some(descriptor) = catalog.descriptor(&type_id) {
+                    if let Some(descriptor) = catalog.descriptor(type_id) {
                         let mut candidate = ProtocolMatch {
                             name: descriptor.name.clone(),
-                            type_id: Some(type_id),
+                            type_id: Some(type_id.to_owned()),
                             score: 1.0,
                             confirmed: false,
                             why: String::new(),
@@ -255,7 +251,7 @@ impl Confirmer {
     fn is_live(&self, type_id: &str, band: &Band) -> bool {
         self.live
             .iter()
-            .any(|live| live.type_id == type_id && same_signal(live, band))
+            .any(|live| self.bench.type_id(live.plan) == type_id && same_signal(live, band))
     }
 
     fn run(&mut self, index: usize, catalog: &Catalog, iq: &[Complex<f32>], band: &Band) -> usize {
@@ -266,7 +262,7 @@ impl Confirmer {
         live.front.process(iq, &mut self.filtered);
         self.out.reset();
         live.channel.process(&self.filtered, &mut self.out);
-        let Some(descriptor) = catalog.descriptor(&live.type_id) else {
+        let Some(descriptor) = catalog.descriptor(self.bench.type_id(live.plan)) else {
             return 0;
         };
         self.out
@@ -292,41 +288,17 @@ fn same_signal(live: &Live, band: &Band) -> bool {
     (live.center_hz - band.center_hz).abs() <= narrower * SAME_CENTRE
 }
 
-fn variants(descriptor: &ChannelDescriptor, frequency_hz: f64) -> Vec<ChannelSettings> {
-    let Some(mut settings) = descriptor.defaults.clone() else {
-        return Vec::new();
-    };
-    settings.frequency_hz = frequency_hz;
-    let tried = descriptor
-        .trial
-        .as_ref()
-        .map_or(&[][..], |trial| trial.settings.as_slice());
-    if tried.is_empty() {
-        return vec![settings];
+impl Live {
+    /// `trial` aimed at `band`.
+    fn start(plan: usize, mut trial: Trial, band: &Band) -> Self {
+        trial.front.ddc.set_offset(band.center_hz);
+        Self {
+            plan,
+            center_hz: band.center_hz,
+            bandwidth_hz: band.bandwidth_hz,
+            front: trial.front,
+            channel: trial.channel,
+            seen: false,
+        }
     }
-    tried
-        .iter()
-        .map(|params| ChannelSettings {
-            params: params.clone(),
-            ..settings.clone()
-        })
-        .collect()
-}
-
-fn start(
-    descriptor: &ChannelDescriptor,
-    settings: &ChannelSettings,
-    rate: f64,
-    band: &Band,
-) -> Result<Live, ChannelError> {
-    let front = ChannelFront::new(&settings.params, rate, band.center_hz)?;
-    let channel = create(ChannelCtx::at(descriptor.input_rate_hz), settings)?;
-    Ok(Live {
-        type_id: descriptor.type_id.clone(),
-        center_hz: band.center_hz,
-        bandwidth_hz: band.bandwidth_hz,
-        front,
-        channel,
-        seen: false,
-    })
 }

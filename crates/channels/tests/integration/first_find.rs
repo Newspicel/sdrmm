@@ -260,3 +260,42 @@ fn a_dvb_s2_carrier_is_first_found_without_allocating() {
     }
     assert!(frames >= 30, "{frames} frames read in three passes");
 }
+
+/// A DVB-S and a DVB-S2 carrier with a programme on them: its tables, its sound and its
+/// pictures. The channel allocates for the sound and the pictures it hands out and for
+/// nothing else, and holds no more once the carrier is read.
+#[test]
+fn a_programme_carrying_carrier_allocates_only_for_what_it_hands_out() {
+    use sdrmm_channels::{DatvParams, DatvStandard, Dvbs2Modulation, Dvbs2Rate, synth};
+
+    let carriers = [
+        (DatvStandard::DvbS, synth::datv::dvbs(3)),
+        (
+            DatvStandard::DvbS2,
+            synth::datv::dvbs2_mode(3, Dvbs2Modulation::Qpsk, Dvbs2Rate::R3_4, false, true)
+                .unwrap(),
+        ),
+    ];
+    for (standard, iq) in carriers {
+        let params = DatvParams {
+            standard,
+            ..synth::datv::params()
+        };
+        let settings = ChannelSettings {
+            params: sdrmm_wire::ChannelParams::new("datv", &params).unwrap(),
+            ..sdrmm_decoder::default_settings("datv").unwrap()
+        };
+        let rate = sdrmm_decoder::input_rate(&settings.params);
+        let blocks: Vec<Vec<Complex<f32>>> = iq.chunks(BLOCK).map(<[_]>::to_vec).collect();
+        let ctx = ChannelCtx {
+            input_rate: rate,
+            largest_block: BLOCK,
+        };
+        let mut channel = sdrmm_decoder::create(ctx, &settings).unwrap();
+        let first = read(channel.as_mut(), &blocks, rate);
+        let again = read(channel.as_mut(), &blocks, rate);
+        let id = format!("datv {standard:?}");
+        assert!(first.handed_out > 0, "{id} read nothing");
+        assert_first_find_holds(&id, &first, &again);
+    }
+}

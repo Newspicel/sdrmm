@@ -31,6 +31,12 @@ impl ChannelFront {
         })
     }
 
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing here.
+    pub fn hold(&mut self, block: usize) {
+        self.ddc.hold(block);
+        self.wide.reserve(self.ddc.longest_output(block));
+    }
+
     pub fn process(&mut self, iq: &[Complex<f32>], out: &mut Vec<Complex<f32>>) {
         self.ddc.process(iq, &mut self.wide);
         self.filter.process(&self.wide, out);

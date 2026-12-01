@@ -1,6 +1,7 @@
 uniffi::setup_scaffolding!();
 
 mod api;
+mod clock;
 mod colormap;
 mod error;
 mod events;
@@ -22,6 +23,7 @@ mod vault;
 use sdrmm_wire::geo;
 
 pub use api::{MobileCore, nav_handoff_uri};
+pub use clock::PhoneClock;
 pub use error::{CoreError, VaultError};
 pub use events::CoreEvent;
 pub use logging::{LogLevel, LogListener};

@@ -49,6 +49,12 @@ static SCALEFACTOR: LazyLock<Book> = LazyLock::new(|| {
     )
 });
 
+/// Builds both books now, so the first frame read builds neither.
+pub fn build() {
+    LazyLock::force(&SPECTRAL);
+    LazyLock::force(&SCALEFACTOR);
+}
+
 #[must_use]
 pub const fn spectral(codebook: u8) -> bool {
     matches!(codebook, 1..=11 | 16..=31)
