@@ -5,7 +5,7 @@ import { setSourceData } from "../lib/map/sources";
 import { entityKey, lastSeenMs } from "../lib/sinks";
 import type { Entity, Hue } from "../lib/types";
 import { type Lnglat, lnglat } from "./geometry";
-import { addShape, emptyShapes, type ShapeFeatures } from "./shapes";
+import { addShape, emptyShapes, type LineFeature, type ShapeFeatures } from "./shapes";
 import {
   DOT_RADIUS,
   ICON_SCALE,
@@ -321,25 +321,31 @@ export function installSinkLayers(
   return icons;
 }
 
+export interface SinkDrawing {
+  points: EntityCollection;
+  lines: { features: LineFeature[] };
+}
+
 export function drawSinkFeed(
   map: MapLibreMap,
   entities: readonly Entity[],
   colors: HueColors,
   trails: boolean,
   now: number,
-): EntityCollection {
+): SinkDrawing {
   const points = entityCollection(entities, colors);
   const shapes = shapeCollections(entities, colors, now);
+  const lines = collection(shapes.lines);
   const source = (id: string) => map.getSource<GeoJSONSource>(id);
   setSourceData(source(SINK_SOURCES.entities), points);
-  setSourceData(source(SINK_SOURCES.lines), collection(shapes.lines));
+  setSourceData(source(SINK_SOURCES.lines), lines);
   setSourceData(source(SINK_SOURCES.fills), collection(shapes.fills));
   setSourceData(source(SINK_SOURCES.pins), collection(shapes.pins));
   setSourceData(
     source(SINK_SOURCES.trails),
     trails ? trailCollection(entities, colors) : collection([]),
   );
-  return points;
+  return { points, lines };
 }
 
 export function hitEntity(map: MapLibreMap, event: MapMouseEvent): string | null {

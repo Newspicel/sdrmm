@@ -23,4 +23,32 @@ describe("frameTargetsOnce", () => {
       { padding: 56, maxZoom: 9, duration: 0 },
     );
   });
+
+  it("frames the lines a target draws, such as a ground track", () => {
+    const fitBounds = vi.fn();
+    const map = { fitBounds } as unknown as Pick<MapLibreMap, "fitBounds">;
+    const targets = { features: [{ geometry: { coordinates: [10, 0] as [number, number] } }] };
+    const lines = {
+      features: [
+        {
+          geometry: {
+            coordinates: [
+              [-60, -50],
+              [80, 50],
+            ] as [number, number][],
+          },
+        },
+      ],
+    };
+
+    frameTargetsOnce(map, targets, { current: false }, lines);
+
+    expect(fitBounds).toHaveBeenCalledWith(
+      [
+        [-60, -50],
+        [80, 50],
+      ],
+      { padding: 56, maxZoom: 9, duration: 0 },
+    );
+  });
 });

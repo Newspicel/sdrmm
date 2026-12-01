@@ -135,10 +135,16 @@ interface FrameFlag {
   current: boolean;
 }
 
+export interface LineCollection {
+  features: readonly { geometry: { coordinates: readonly [number, number][] } }[];
+}
+
+/// Lines count toward the frame, so a satellite opens on its ground track, not on its dot.
 export function frameTargetsOnce(
   map: Pick<MapLibreMap, "fitBounds">,
   collection: PointCollection,
   framed: FrameFlag,
+  lines: LineCollection = { features: [] },
 ): void {
   if (framed.current || collection.features.length === 0) {
     return;
@@ -146,7 +152,10 @@ export function frameTargetsOnce(
   framed.current = true;
   framePoints(
     map,
-    collection.features.map((feature) => feature.geometry.coordinates),
+    [
+      ...collection.features.map((feature) => feature.geometry.coordinates),
+      ...lines.features.flatMap((feature) => feature.geometry.coordinates),
+    ],
     TARGETS_MAX_ZOOM,
   );
 }
