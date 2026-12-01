@@ -517,6 +517,67 @@ pub fn frame_symbols(slots: usize, pilots: bool) -> usize {
         }
 }
 
+/// The pilot blocks of a frame of `slots` slots as sent, scrambled, one after the other. A
+/// shorter frame sends the first of them.
+#[must_use]
+pub fn sent_pilots(slots: usize) -> Vec<Complex<f32>> {
+    let mut scrambler = Scrambler::new();
+    let mut sent = Vec::with_capacity(pilot_blocks(slots) * PILOT_LENGTH);
+    let mut passed = 0;
+    for block in 1..=pilot_blocks(slots) {
+        let start = pilot_block_start(block);
+        for _ in passed..start {
+            scrambler.next();
+        }
+        sent.extend((0..PILOT_LENGTH).map(|_| rotate(pilot_symbol(), scrambler.next())));
+        passed = start + PILOT_LENGTH;
+    }
+    sent
+}
+
+/// What a receiver knows was sent in each of a run of like frames: the header and, where the
+/// frames carry them, the pilot blocks.
+pub struct KnownFrames<'a> {
+    header: [Complex<f32>; HEADER],
+    pilots: &'a [Complex<f32>],
+    span: usize,
+}
+
+impl<'a> KnownFrames<'a> {
+    /// Frames of `slots` slots that `signalling` announces, their pilots the first of
+    /// `sent`, which [`sent_pilots`] made.
+    #[must_use]
+    pub fn new(signalling: Signalling, slots: usize, sent: &'a [Complex<f32>]) -> Self {
+        let blocks = if signalling.pilots {
+            pilot_blocks(slots)
+        } else {
+            0
+        };
+        Self {
+            header: known_header(signalling),
+            pilots: &sent[..sent.len().min(blocks * PILOT_LENGTH)],
+            span: frame_symbols(slots, signalling.pilots),
+        }
+    }
+
+    /// Where each known stretch of the first `frames` frames starts, counted from the first
+    /// header, and what was sent there.
+    pub fn stretches(
+        &self,
+        frames: usize,
+    ) -> impl Iterator<Item = (usize, &[Complex<f32>])> + Clone {
+        (0..frames).flat_map(move |frame| {
+            let start = frame * self.span;
+            let pilots = self
+                .pilots
+                .chunks(PILOT_LENGTH)
+                .enumerate()
+                .map(move |(block, sent)| (start + HEADER + pilot_block_start(block + 1), sent));
+            std::iter::once((start, &self.header[..])).chain(pilots)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

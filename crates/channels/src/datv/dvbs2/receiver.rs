@@ -482,6 +482,8 @@ pub struct Dvbs2Decoder {
     anchors: Vec<(usize, f32)>,
     block_phases: Vec<f32>,
     coarse: CoarseFrequency,
+    /// The pilot blocks of the longest frame as sent.
+    pilots: Vec<Complex<f32>>,
     header_search: HeaderSearch,
     scratch: Scratch,
     /// Whether [`Self::hold`] built the codecs ahead.
@@ -538,6 +540,7 @@ impl Dvbs2Decoder {
             anchors: Vec::new(),
             block_phases: Vec::with_capacity(1 << 12),
             coarse: CoarseFrequency::new(),
+            pilots: pl::sent_pilots(LONGEST_SLOTS),
             header_search: HeaderSearch::new(),
             scratch: Scratch::new(),
             held: false,
@@ -1052,19 +1055,26 @@ impl Dvbs2Decoder {
     }
 
     /// The turn of a carrier no frame has decoded on yet, read off a power of the frame at `at`
-    /// and, where that one is too short or too faint to show it alone, of the frames like it
-    /// that follow, as one run. A frame that needs its neighbours waits for them.
+    /// with its header and pilots and, where that one is too short or too faint to show it
+    /// alone, of the frames like it that follow, as one run. A frame that needs its
+    /// neighbours waits for them.
     fn survey(&mut self, at: usize, span: usize, signalling: Signalling) -> Survey {
-        let order = ModCod::from_index(signalling.modcod)
-            .and_then(|modcod| power_order(modcod.modulation))
-            .filter(|_| self.content == Content::Plain);
-        let Some(order) = order else {
+        let surveyed = ModCod::from_index(signalling.modcod)
+            .filter(|_| self.content == Content::Plain)
+            .and_then(|modcod| Some((modcod, power_order(modcod.modulation)?)));
+        let Some((modcod, order)) = surveyed else {
             return Survey::Read(0.0);
         };
+        let slots = modcod.slots(signalling.short);
         let mut end = at + span;
         loop {
-            let run = &self.pending[at..end.min(at + COARSE_SYMBOLS)];
-            if let Some(shown) = self.coarse.show(run, order, self.frequency) {
+            let shown = {
+                let run = &self.pending[at..end.min(at + COARSE_SYMBOLS)];
+                let known = pl::KnownFrames::new(signalling, slots, &self.pilots);
+                let known = known.stretches((end - at) / span);
+                self.coarse.show(run, order, self.frequency, &known)
+            };
+            if let Some(shown) = shown {
                 return Survey::Read(shown - self.frequency);
             }
             if end - at >= COARSE_SYMBOLS || end + span > PENDING_MOST {

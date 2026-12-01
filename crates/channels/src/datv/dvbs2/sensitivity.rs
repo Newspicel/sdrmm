@@ -8,6 +8,7 @@ use sdrmm_modem_test_support::ber::{
 use super::{
     frame::{ModCod, Modulation},
     ldpc::Rate,
+    pl::{KnownFrames, Signalling, sent_pilots},
     receiver::{Dvbs2Decoder, Dvbs2Encoder, Dvbs2Output},
     vlsnr::{VlMode, VlSnrEncoder},
 };
@@ -141,6 +142,34 @@ pub(super) fn recovered(sent: Sent, es_n0_db: f64, offset: f32, frames: usize, s
     decoder.metrics.frames_ok
 }
 
+#[test]
+fn the_known_symbols_of_a_run_are_the_headers_and_pilots_sent() {
+    let pilots = sent_pilots(360);
+    for (short, piloted, stretches) in [(true, true, 12), (false, true, 46), (true, false, 2)] {
+        let mut symbols = Vec::new();
+        qpsk(Rate::R1_4, short, piloted)
+            .symbols(2, 7, &mut symbols)
+            .expect("two frames");
+        let modcod = ModCod::find(Modulation::Qpsk, Rate::R1_4).expect("a mode");
+        let signalling = Signalling {
+            modcod: modcod.index,
+            short,
+            pilots: piloted,
+        };
+        let known = KnownFrames::new(signalling, modcod.slots(short), &pilots);
+        assert_eq!(known.stretches(2).count(), stretches);
+        for (start, sent) in known.stretches(2) {
+            for (offset, (sent, symbol)) in sent.iter().zip(&symbols[start..]).enumerate() {
+                assert!(
+                    (sent - symbol).norm() < 1e-5,
+                    "short {short} pilots {piloted} at {}",
+                    start + offset
+                );
+            }
+        }
+    }
+}
+
 /// A lone frame waits for a header after it that never comes, and only the end reads it. A
 /// run of frames mostly reads itself, and must do so without noise after it to say it is over.
 #[test]
@@ -206,7 +235,7 @@ fn plain_low_rate_frames_are_found_and_read_near_their_threshold() {
         (Rate::R1_4, false, false, -2.0, 0.02),
         (Rate::R1_4, true, true, -2.5, -0.0004),
         (Rate::R1_4, true, true, -2.5, 0.004),
-        (Rate::R1_4, true, true, -2.0, 0.02),
+        (Rate::R1_4, true, true, -2.5, 0.02),
         (Rate::R1_2, false, true, 1.5, -0.01),
     ] {
         let found = recovered(qpsk(rate, short, pilots), es_n0_db, offset, 5, 3);
@@ -224,6 +253,16 @@ fn the_first_faint_frame_of_a_carrier_is_read_too() {
             let found = recovered(qpsk(Rate::R1_4, short, pilots), -2.5, 0.0, 3, seed);
             assert_eq!(found, 3, "short {short} pilots {pilots} seed {seed}");
         }
+    }
+}
+
+/// Three short frames show too little of their carrier in a fourth power one time in
+/// twenty; their headers and pilots show the rest.
+#[test]
+fn a_short_faint_burst_is_read_at_a_carrier_offset() {
+    for seed in 1..=24 {
+        let found = recovered(qpsk(Rate::R1_4, true, true), -2.5, 0.02, 3, seed);
+        assert_eq!(found, 3, "seed {seed}");
     }
 }
 
