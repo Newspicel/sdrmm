@@ -9234,6 +9234,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdrmm-device-signalhound"
+version = "0.0.0"
+dependencies = [
+ "libloading 0.9.0",
+ "num-complex",
+ "sdrmm-device",
+ "sdrmm-wire",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "sdrmm-device-soapy"
 version = "0.0.0"
 dependencies = [
@@ -9344,6 +9356,7 @@ dependencies = [
  "sdrmm-device-rtltcp",
  "sdrmm-device-sdrconnect",
  "sdrmm-device-sdrplay",
+ "sdrmm-device-signalhound",
  "sdrmm-device-soapy",
  "sdrmm-device-spyserver",
  "sdrmm-device-tektronix",

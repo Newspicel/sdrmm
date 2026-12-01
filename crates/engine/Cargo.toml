@@ -12,7 +12,7 @@ publish = false
 workspace = true
 
 [features]
-default = ["soapy", "sdrplay", "aaronia", "tektronix", "cr8", "rtlsdr", "hackrf", "airspy", "airspyhf", "funcube", "espsdr", "ad936x", "net-client", "gpu-fft"]
+default = ["soapy", "sdrplay", "aaronia", "tektronix", "signalhound", "cr8", "rtlsdr", "hackrf", "airspy", "airspyhf", "funcube", "espsdr", "ad936x", "net-client", "gpu-fft"]
 soapy = ["dep:sdrmm-device-soapy"]
 # SDRplay RSP receivers through the vendor API, which is resolved at runtime and never linked,
 # so this costs a release artifact nothing and simply finds no hardware without it installed.
@@ -26,6 +26,9 @@ aaronia = ["dep:sdrmm-device-aaronia"]
 # Tektronix RSA306, RSA500 and RSA600 analysers through an installed RSA API, resolved at runtime
 # and never linked.
 tektronix = ["dep:sdrmm-device-tektronix"]
+# Signal Hound BB60, SP145 and SM200 analysers through the API libraries of an installed Spike,
+# resolved at runtime and never linked.
+signalhound = ["dep:sdrmm-device-signalhound"]
 # RTL2832U and HackRF over the pure-Rust USB stack. Neither links a C library, so both are part
 # of the minimal build and of every release artifact.
 rtlsdr = ["dep:sdrmm-device-rtlsdr"]
@@ -65,6 +68,7 @@ sdrmm-device-sdrplay = { workspace = true, optional = true }
 sdrmm-device-cr8 = { workspace = true, optional = true }
 sdrmm-device-aaronia = { workspace = true, optional = true }
 sdrmm-device-tektronix = { workspace = true, optional = true }
+sdrmm-device-signalhound = { workspace = true, optional = true }
 sdrmm-device-rtlsdr = { workspace = true, optional = true }
 sdrmm-device-hackrf = { workspace = true, optional = true }
 sdrmm-device-airspy = { workspace = true, optional = true }
