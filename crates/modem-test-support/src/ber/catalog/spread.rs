@@ -32,7 +32,10 @@ pub const TAIL: usize = 512;
 
 pub const SEARCH: usize = 192;
 
-pub const FULL_CAP: u64 = 3_000_000;
+/// Buys the last point of every grid its
+/// [`MIN_ERRORS_PER_POINT`](crate::ber::MIN_ERRORS_PER_POINT) independent error events: a wrong
+/// CCK or chirp symbol takes several bits at once. Each grid ends at the last point this affords.
+pub const FULL_CAP: u64 = 12_000_000;
 
 pub const DSSS_PAYLOAD: usize = 2_048;
 
@@ -354,11 +357,11 @@ pub fn maximal_length(degree: u32) -> PnSequence {
 pub const BARKER11_GRID: &[f64] = &[4.0, 5.0, 6.0, 7.0, 8.0, 9.0];
 pub const BARKER11_QPSK_GRID: &[f64] = &[4.0, 5.0, 6.0, 7.0, 8.0, 9.0];
 pub const M31_GRID: &[f64] = &[4.0, 5.0, 6.0, 7.0, 8.0, 9.0];
-pub const CCK11_GRID: &[f64] = &[3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+pub const CCK11_GRID: &[f64] = &[3.0, 4.0, 5.0, 6.0, 7.0];
 pub const CCK55_GRID: &[f64] = &[2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
-pub const CSS_SF7_GRID: &[f64] = &[2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
-pub const CSS_SF10_GRID: &[f64] = &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
-pub const CSS_SF12_GRID: &[f64] = &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+pub const CSS_SF7_GRID: &[f64] = &[2.0, 3.0, 4.0, 5.0, 6.0];
+pub const CSS_SF10_GRID: &[f64] = &[1.0, 2.0, 3.0, 4.0, 5.0];
+pub const CSS_SF12_GRID: &[f64] = &[0.0, 1.0, 2.0, 3.0, 4.0];
 pub const FHSS_GRID: &[f64] = &[4.0, 5.0, 6.0, 7.0, 8.0, 9.0];
 
 pub const BARKER11_SEED: u64 = 0x0_5b11;

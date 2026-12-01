@@ -7,8 +7,7 @@ pub use model::*;
 mod ac_cache;
 mod demod;
 mod fec;
-/// Bursts one block may finish, and events they may carry, without their lists growing.
-const BURSTS_HELD: usize = 4;
+/// Events the bursts of one block may carry without their list growing.
 const EVENTS_HELD: usize = 16;
 
 const HFDL_BANDS: &[HzRange] = &[HzRange::khz(2_500.0, 22_000.0)];
@@ -73,6 +72,33 @@ use serde::Serialize;
 use serde_json::Value;
 
 use demod::{Burst, HfdlDemod};
+
+/// The last burst's symbols, held in room kept from the start until a scope takes them.
+struct Shown {
+    points: Vec<Complex<f32>>,
+    bits_per_symbol: u32,
+    freq_skew_hz: f32,
+    fresh: bool,
+}
+
+impl Shown {
+    fn new() -> Self {
+        Self {
+            points: Vec::with_capacity(HfdlDemod::most_points()),
+            bits_per_symbol: 0,
+            freq_skew_hz: 0.0,
+            fresh: false,
+        }
+    }
+
+    fn keep(&mut self, burst: &Burst<'_>) {
+        self.points.clear();
+        self.points.extend_from_slice(burst.points);
+        self.bits_per_symbol = burst.bits_per_symbol;
+        self.freq_skew_hz = burst.freq_skew_hz;
+        self.fresh = true;
+    }
+}
 use pdu::{HfdlEvent, PduParser};
 use sdrmm_decoder::link::{self, DataLinkMessage, Fields, Quality};
 use sdrmm_decoder::{
@@ -126,8 +152,7 @@ struct Receiver {
     selected: Vec<Complex<f32>>,
     demod: HfdlDemod,
     parser: PduParser,
-    bursts: Vec<Burst>,
-    shown: Option<Burst>,
+    shown: Shown,
     rate: f64,
     /// Samples heard, the clock aircraft IDs age by.
     samples: u64,
@@ -154,8 +179,7 @@ impl Receiver {
             demod: HfdlDemod::new(rate)
                 .map_err(|error| ChannelError::InvalidSettings(error.to_string()))?,
             parser: PduParser::new(),
-            bursts: Vec::with_capacity(BURSTS_HELD),
-            shown: None,
+            shown: Shown::new(),
             rate,
             samples: 0,
         })
@@ -170,20 +194,19 @@ impl Receiver {
 
     fn process(&mut self, iq: &[Complex<f32>], events: &mut Vec<HfdlEvent>, losses: &mut Tally) {
         self.select(iq);
-        self.demod.process(&self.selected, &mut self.bursts);
         self.samples += iq.len() as u64;
         let now = self.samples as f64 / self.rate;
-        for burst in self.bursts.drain(..) {
+        let (parser, shown) = (&mut self.parser, &mut self.shown);
+        self.demod.process(&self.selected, |burst| {
             let first = events.len();
-            self.parser
-                .parse(&burst.payload, burst.bps, now, events, losses);
+            parser.parse(burst.payload, burst.bps, now, events, losses);
             for event in &mut events[first..] {
                 event.fec_corrected = Some(burst.fec_corrected);
                 event.freq_skew_hz = Some(burst.freq_skew_hz);
                 event.snr_db = burst.snr_db;
             }
-            self.shown = Some(burst);
-        }
+            shown.keep(&burst);
+        });
     }
 }
 
@@ -227,17 +250,18 @@ pub struct HfdlChannel {
 impl HfdlChannel {
     /// Shows the last burst's equalised data symbols, one burst a block.
     fn tap_symbols(&mut self, out: &mut ChannelOutputs) {
-        let Some(burst) = self.receiver.shown.take() else {
+        let shown = &mut self.receiver.shown;
+        if !std::mem::take(&mut shown.fresh) {
             return;
-        };
-        let Some(table) = self.receiver.demod.constellation(burst.bits_per_symbol) else {
+        }
+        let Some(table) = self.receiver.demod.constellation(shown.bits_per_symbol) else {
             return;
         };
         out.symbols.linear(
-            &burst.points,
+            &shown.points,
             table,
             demod::SYMBOL_RATE,
-            f64::from(burst.freq_skew_hz),
+            f64::from(shown.freq_skew_hz),
         );
     }
 }

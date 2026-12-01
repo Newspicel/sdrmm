@@ -84,15 +84,39 @@ pub fn dvbs2_mode(
     short: bool,
     pilots: bool,
 ) -> Result<Vec<Complex<f32>>, SynthError> {
+    let mut multiplex = Multiplex::new();
+    dvbs2_carrying(seconds, modulation, rate, short, pilots, || {
+        multiplex.packet()
+    })
+}
+
+/// A DVB-S2 carrier with nothing to carry: normal frames of null packets, which a receiver
+/// decodes and no demultiplexer reads.
+pub fn dvbs2_idle(seconds: usize) -> Result<Vec<Complex<f32>>, SynthError> {
+    dvbs2_carrying(
+        seconds,
+        S2_MODULATION,
+        S2_RATE,
+        false,
+        true,
+        sdrmm_modem::mpegts::null_packet,
+    )
+}
+
+fn dvbs2_carrying(
+    seconds: usize,
+    modulation: Modulation,
+    rate: Rate,
+    short: bool,
+    pilots: bool,
+    mut packet: impl FnMut() -> [u8; PACKET],
+) -> Result<Vec<Complex<f32>>, SynthError> {
     let wanted = seconds * SYMBOL_RATE as usize;
     let modcod = ModCod::find_for_frame(modulation, rate, short).need("DVB-S2 mode")?;
     let mut encoder = Dvbs2Encoder::new(modcod, short, pilots).need("DVB-S2 encoder")?;
-    let mut multiplex = Multiplex::new();
     let mut symbols = Vec::with_capacity(wanted);
     while symbols.len() < wanted {
-        let packets: Vec<[u8; PACKET]> = (0..encoder.capacity())
-            .map(|_| multiplex.packet())
-            .collect();
+        let packets: Vec<[u8; PACKET]> = (0..encoder.capacity()).map(|_| packet()).collect();
         encoder.frame(&packets, &mut symbols);
     }
     Ok(shape(&symbols))

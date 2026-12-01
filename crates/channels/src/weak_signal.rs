@@ -321,6 +321,10 @@ fn grid_timing(
     .timing(window, start_s)
 }
 
+/// Decodes the duplicate check remembers at most, in room held from the start; a busier band
+/// forgets its oldest first.
+const MOST_RECENT: usize = 512;
+
 #[derive(Clone)]
 struct Recent {
     text: String,
@@ -403,7 +407,7 @@ impl WeakSignal {
             epoch,
             queued: 0,
             clock: None,
-            recent: Vec::new(),
+            recent: Vec::with_capacity(MOST_RECENT),
             jobs,
             done,
             worker,
@@ -588,6 +592,9 @@ impl WeakSignal {
             same_time && item.text == text && (item.audio_hz - audio_hz).abs() < 3.0
         });
         if !duplicate {
+            if self.recent.len() == MOST_RECENT {
+                self.recent.remove(0);
+            }
             self.recent.push(Recent {
                 text,
                 audio_hz,

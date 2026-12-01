@@ -7,6 +7,7 @@ pub use model::*;
 use sdrmm_decoder::registry::Native;
 use sdrmm_wire::FilterSpec;
 use sdrmm_wire::{KindSpec, SettingField};
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use num_complex::Complex;
@@ -68,6 +69,27 @@ const SEGMENT_BYTES: usize = PACKET_BYTES - 1;
 const MESSAGE_BLOCKS: usize = 4;
 const MESSAGE_LEN: usize = MESSAGE_BLOCKS * SEGMENT_BYTES;
 const ALL_BLOCKS: u8 = (1 << MESSAGE_BLOCKS) - 1;
+const SAMPLES_PER_SYMBOL: usize = (INPUT_RATE_HZ / BAUD) as usize;
+const FRAME_AUDIO: usize = sdrmm_decoder::AUDIO_RATE as usize * FRAME_BITS / BAUD as usize;
+
+/// The bytes a field of `len` bytes takes as text, each one unreadable at worst.
+const fn text_room(len: usize) -> usize {
+    len * char::REPLACEMENT_CHARACTER.len_utf8()
+}
+
+/// The most voice frames a block of up to `block` samples ends: one a frame time, one the
+/// sync word brings back and one for the symbol clock's slack.
+const fn most_frames(block: usize) -> usize {
+    block / (FRAME_BITS * SAMPLES_PER_SYMBOL) + 3
+}
+
+/// Outputs for the decoder not heard, with room for all a block makes it say.
+fn shadow_outputs(block: usize) -> ChannelOutputs {
+    let mut out = ChannelOutputs::default();
+    out.audio_pcm.reserve(most_frames(block) * FRAME_AUDIO);
+    out.events.reserve(most_frames(block));
+    out
+}
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "dstar".to_owned(),
@@ -159,7 +181,7 @@ impl NativeChannel for DstarChannel {
             unlocked: 0,
             soft: ctx.block(),
             coherent_soft: ctx.block(),
-            shadow: ChannelOutputs::default(),
+            shadow: shadow_outputs(ctx.largest_block),
         })
     }
 }
@@ -290,9 +312,16 @@ struct Decoder {
     heard: Vec<u8>,
     text: [u8; MESSAGE_LEN],
     blocks: u8,
-    reported: Option<String>,
-    announced: Option<String>,
+    /// The call last reported, empty for none.
+    reported: String,
+    /// The message last reported, empty for none.
+    announced: String,
     vocoder: DstarVocoder,
+}
+
+/// The header field at `offset` as text.
+fn field(heard: &[u8], offset: usize, len: usize) -> Cow<'_, str> {
+    String::from_utf8_lossy(heard.get(offset..offset + len).unwrap_or_default())
 }
 
 impl Decoder {
@@ -316,8 +345,8 @@ impl Decoder {
             heard: Vec::with_capacity(HEADER_BYTES),
             text: [b' '; MESSAGE_LEN],
             blocks: 0,
-            reported: None,
-            announced: None,
+            reported: String::with_capacity(text_room(CALLSIGN_LEN)),
+            announced: String::with_capacity(text_room(MESSAGE_LEN)),
             vocoder,
         }
     }
@@ -336,10 +365,11 @@ impl Decoder {
             DvFrameKind::Data => (&mut self.announced, &frame.text),
             _ => return false,
         };
-        if heard.is_none() || *known == *heard {
+        let Some(heard) = heard.as_deref().filter(|heard| *known != *heard) else {
             return false;
-        }
-        known.clone_from(heard);
+        };
+        known.clear();
+        known.push_str(heard);
         true
     }
 
@@ -350,8 +380,8 @@ impl Decoder {
         self.heard.clear();
         self.text = [b' '; MESSAGE_LEN];
         self.blocks = 0;
-        self.reported = None;
-        self.announced = None;
+        self.reported.clear();
+        self.announced.clear();
         self.vocoder.reset();
     }
 
@@ -417,8 +447,9 @@ impl Decoder {
             self.packet
                 .push(((self.data >> (16 - i * 8)) as u8).reverse_bits() ^ mask);
         }
-        if frame.is_multiple_of(2) && self.packet.len() >= PACKET_BYTES {
-            let packet: Vec<u8> = self.packet.drain(..PACKET_BYTES).collect();
+        if frame.is_multiple_of(2)
+            && let Some(&packet) = self.packet.first_chunk::<PACKET_BYTES>()
+        {
             self.packet.clear();
             self.packet_complete(&packet, out);
         } else if self.packet.len() > PACKET_BYTES {
@@ -466,9 +497,9 @@ impl Decoder {
     }
 
     fn call(&self, offset: usize, len: usize) -> Option<String> {
-        let field = self.heard.get(offset..offset + len)?;
-        let text = String::from_utf8_lossy(field).trim().to_owned();
-        (!text.is_empty()).then_some(text)
+        let raw = field(&self.heard, offset, len);
+        let text = raw.trim();
+        (!text.is_empty()).then(|| text.to_owned())
     }
 
     fn call_frame(&self, kind: DvFrameKind) -> DvFrame {
@@ -484,29 +515,35 @@ impl Decoder {
         if self.blocks != ALL_BLOCKS || self.heard.is_empty() {
             return None;
         }
-        let text = String::from_utf8_lossy(&self.text).trim().to_owned();
-        if text.is_empty() || self.announced.as_deref() == Some(text.as_str()) {
+        let message = String::from_utf8_lossy(&self.text);
+        let text = message.trim();
+        if text.is_empty() || self.announced == text {
             return None;
         }
-        self.announced = Some(text.clone());
+        self.announced.clear();
+        self.announced.push_str(text);
         let mut frame = self.call_frame(DvFrameKind::Data);
-        frame.text = Some(text);
+        frame.text = Some(text.to_owned());
         Some(frame)
     }
 
     fn header_frame(&mut self, out: &mut ChannelOutputs) -> Option<DvFrame> {
-        let header = std::mem::take(&mut self.header);
-        let (body, crc) = header.split_at(HEADER_BYTES - 2);
-        if crc16_x25(body) != u16::from_le_bytes([crc[0], crc[1]]) {
+        let (body, crc) = self.header.split_at(HEADER_BYTES - 2);
+        let intact = crc16_x25(body) == u16::from_le_bytes([crc[0], crc[1]]);
+        if !intact {
+            self.header.clear();
             out.reject(1);
             return None;
         }
-        self.heard = header;
-        let source = self.call(27, CALLSIGN_LEN);
-        if self.reported == source && source.is_some() {
+        std::mem::swap(&mut self.heard, &mut self.header);
+        self.header.clear();
+        let source = field(&self.heard, 27, CALLSIGN_LEN);
+        let source = source.trim();
+        if !source.is_empty() && self.reported == source {
             return None;
         }
-        self.reported.clone_from(&source);
+        self.reported.clear();
+        self.reported.push_str(source);
         Some(self.call_frame(DvFrameKind::Header))
     }
 }

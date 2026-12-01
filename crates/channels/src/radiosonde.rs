@@ -107,6 +107,16 @@ fn params(settings: &ChannelSettings) -> Result<RadiosondeParams, ChannelError> 
     sdrmm_decoder::settings_of::<RadiosondeParams>(settings)
 }
 
+/// No sonde frames faster than this, an M20 the closest.
+const MOST_FRAMES_PER_S: f64 = 20.0;
+const DECODERS: usize = 4;
+
+/// The most frames one block can end, over every decoder.
+fn most_frames(ctx: ChannelCtx) -> usize {
+    let block_s = ctx.largest_block as f64 / ctx.input_rate;
+    DECODERS * (1 + (block_s * MOST_FRAMES_PER_S).ceil() as usize)
+}
+
 fn runs(params: &RadiosondeParams, sonde: SondeType) -> bool {
     params.sonde.is_none_or(|fixed| fixed == sonde)
 }
@@ -146,7 +156,7 @@ impl NativeChannel for RadiosondeChannel {
             meteomodem: Meteomodem::new(accept(&params)),
             imet: Imet::new(),
             flights: Flights::default(),
-            frames: Vec::new(),
+            frames: Vec::with_capacity(most_frames(ctx)),
             heard: None,
             binary: Mapping::natural(2),
         })

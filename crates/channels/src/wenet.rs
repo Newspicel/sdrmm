@@ -30,7 +30,7 @@ use sdrmm_decoder::{
 };
 use sdrmm_dsp::demod::sync::CrossingClock;
 use sdrmm_modem::cpm::Mapping;
-use sdrmm_modem::ssdv::{Assembler, Header, PacketChecker};
+use sdrmm_modem::ssdv::{Assembler, Header, MAX_CALLSIGN, MAX_SIDE, PacketChecker, write_callsign};
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, DecoderEvent, DecoderFamily, EventContract};
 
 /// Eight samples a symbol at the legacy rate, as the Wenet receiver runs.
@@ -42,6 +42,13 @@ const SOURCE: &str = "wenet";
 const WENET_BAND: &[HzRange] = &[HzRange::mhz(430.0, 450.0)];
 /// One symbol in this many reaches the scope, some fourteen thousand a second.
 const TAP_EVERY: usize = 8;
+/// The largest picture SSDV can describe.
+const MOST_PIXELS: usize = MAX_SIDE as usize * MAX_SIDE as usize;
+const MOST_CALLSIGN: usize = if MAX_CALLSIGN > packet::IMAGE_CALLSIGN_LEN {
+    MAX_CALLSIGN
+} else {
+    packet::IMAGE_CALLSIGN_LEN
+};
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "wenet".to_owned(),
@@ -127,7 +134,7 @@ struct Picture {
 impl Picture {
     fn new() -> Self {
         Self {
-            assembler: Assembler::new(),
+            assembler: Assembler::new().holding(MOST_PIXELS),
             mode: WenetMode::Uart,
             seq: 0,
             started: 0,
@@ -240,11 +247,41 @@ impl Picture {
     }
 }
 
+/// The callsign last heard, in room held from the start.
+struct Callsign {
+    text: String,
+    heard: bool,
+}
+
+impl Callsign {
+    fn new() -> Self {
+        Self {
+            text: String::with_capacity(MOST_CALLSIGN),
+            heard: false,
+        }
+    }
+
+    fn hear(&mut self, text: &str) {
+        self.text.clear();
+        self.text.push_str(text);
+        self.heard = true;
+    }
+
+    fn hear_packed(&mut self, code: u32) {
+        write_callsign(code, &mut self.text);
+        self.heard = true;
+    }
+
+    fn heard(&self) -> Option<String> {
+        self.heard.then(|| self.text.clone())
+    }
+}
+
 /// Where decoded frames go.
 struct Sink {
     checker: PacketChecker,
     picture: Picture,
-    callsign: Option<String>,
+    callsign: Callsign,
     ssdv_callsign: Option<u32>,
 }
 
@@ -259,9 +296,9 @@ impl Sink {
         match packet::parse(frame, mode) {
             Payload::Telemetry(mut telemetry) => {
                 if let Some(callsign) = &telemetry.callsign {
-                    self.callsign = Some(callsign.clone());
+                    self.callsign.hear(callsign);
                 } else {
-                    telemetry.callsign.clone_from(&self.callsign);
+                    telemetry.callsign = self.callsign.heard();
                 }
                 out.events.push(DecoderEvent::of(&telemetry));
             }
@@ -274,7 +311,7 @@ impl Sink {
                 };
                 if self.ssdv_callsign != Some(checked.header.callsign) {
                     self.ssdv_callsign = Some(checked.header.callsign);
-                    self.callsign = Some(checked.header.callsign());
+                    self.callsign.hear_packed(checked.header.callsign);
                 }
                 self.picture.place(&packet, &checked.header, mode, now, out);
             }
@@ -396,7 +433,7 @@ impl NativeChannel for WenetChannel {
             sink: Sink {
                 checker: PacketChecker::new(),
                 picture: Picture::new(),
-                callsign: None,
+                callsign: Callsign::new(),
                 ssdv_callsign: None,
             },
             scope: Scope {

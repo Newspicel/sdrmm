@@ -76,7 +76,7 @@ fn run_ours(iq: &[Complex<f32>]) -> Vec<Found> {
     let mut decoder = ChannelDecoder::new();
     let mut frames = Vec::new();
     for chunk in iq.chunks(8_192) {
-        decoder.process(chunk, &mut frames);
+        decoder.process(chunk, &mut |frame| frames.push(frame));
     }
     frames
         .into_iter()

@@ -393,7 +393,7 @@ impl NativeChannel for ErmesChannel {
             recent: [0.0; WORD_BITS],
             block_bits: [false; BLOCK_BITS],
             block: [0.0; BLOCK_BITS],
-            message: Vec::new(),
+            message: Vec::with_capacity(MAX_MESSAGE_WORDS),
             message_errors: 0,
             message_dropped: false,
             drop_booked: false,

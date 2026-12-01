@@ -14,7 +14,7 @@ pub mod kernels;
 mod output;
 pub mod processor;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 #[doc(hidden)]
 pub mod abi;
 

@@ -167,6 +167,14 @@ impl XritLink {
         self
     }
 
+    /// Holds room for files of up to `file` bytes in every session, so assembling one grows
+    /// nothing. A longer file still assembles.
+    #[must_use]
+    pub fn holding_files(mut self, file: usize) -> Self {
+        self.sessions = self.sessions.holding(file);
+        self
+    }
+
     pub fn process(&mut self, iq: &[Complex<f32>], on_file: &mut impl FnMut(TransportFile<'_>)) {
         self.symbols.clear();
         let tuned = self.coarse.process(iq);

@@ -156,7 +156,7 @@ impl Drop for SatelliteHub {
         locked(&self.wake).take();
         let worker = locked(&self.worker).take();
         if let Some(worker) = worker {
-            worker.join();
+            worker.stop();
         }
     }
 }

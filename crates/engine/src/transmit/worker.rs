@@ -117,6 +117,17 @@ pub(crate) struct TxFeedTap {
     samples: Producer<Sample>,
     rate: f64,
     shared: Arc<TxShared>,
+    orphaned: Arc<AtomicBool>,
+}
+
+impl Drop for TxFeedTap {
+    /// A tap a panic drops was not let go: its lane died, and the engine queues the next feed
+    /// or ends the transmitter once it hears of it.
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.orphaned.store(true, Ordering::Release);
+        }
+    }
 }
 
 impl TxFeedTap {
@@ -144,38 +155,57 @@ impl TxFeedTap {
 pub(crate) struct TxFeed {
     ring: Consumer<Sample>,
     rate: f64,
+    orphaned: Arc<AtomicBool>,
 }
 
 impl Spent for TxFeed {
     fn spent(&self) -> bool {
         self.ring.spent()
     }
+
+    fn orphaned(&self) -> bool {
+        self.orphaned.load(Ordering::Acquire)
+    }
 }
 
 fn tx_feed(rate: f64, shared: &Arc<TxShared>) -> (TxFeedTap, TxFeed) {
     let capacity = ((rate * FEED_RING_S) as usize).max(FEED_RING_MIN);
     let (samples, ring) = RingBuffer::new(capacity);
+    let orphaned = Arc::new(AtomicBool::new(false));
     let tap = TxFeedTap {
         samples,
         rate,
         shared: shared.clone(),
+        orphaned: orphaned.clone(),
     };
-    (tap, TxFeed { ring, rate })
+    let feed = TxFeed {
+        ring,
+        rate,
+        orphaned,
+    };
+    (tap, feed)
 }
 
 /// Makes the feeds a fed transmitter moves on to: one for each runtime that takes over its
 /// source, and one for each rate the source changes to.
 pub(crate) struct Feeder {
-    refeed: Refeed<TxFeed>,
+    refeed: Option<Refeed<TxFeed>>,
     shared: Arc<TxShared>,
 }
 
 impl Feeder {
     /// A tap at `rate`, queued for the transmitter to read once the feed it reads now is spent.
     pub(crate) fn tap(&self, rate: f64) -> Result<TxFeedTap, RelayEnded> {
+        let refeed = self.refeed.as_ref().ok_or(RelayEnded)?;
         let (tap, feed) = tx_feed(rate, &self.shared);
-        self.refeed.queue(feed)?;
+        refeed.queue(feed)?;
         Ok(tap)
+    }
+
+    /// Queues no more feeds, so the transmitter ends with the last one, even one its lane died
+    /// on.
+    pub(crate) fn close(&mut self) {
+        self.refeed = None;
     }
 }
 
@@ -187,7 +217,7 @@ pub(crate) fn feed(band: Band, shared: &Arc<TxShared>) -> (TxFeedTap, Source, Fe
         center_hz: band.center_hz,
     };
     let feeder = Feeder {
-        refeed,
+        refeed: Some(refeed),
         shared: shared.clone(),
     };
     (tap, source, feeder)
@@ -336,7 +366,7 @@ impl Source {
         match self {
             Self::Encoded { ring, .. } => read(ring, out),
             Self::Feed { relay, .. } => {
-                let TxFeed { ring, rate } = relay.feed_mut();
+                let TxFeed { ring, rate, .. } = relay.feed_mut();
                 let prefill = (PREFILL_S * *rate) as usize;
                 if !on_air && ring.slots() < prefill && !ring.is_abandoned() {
                     return 0;

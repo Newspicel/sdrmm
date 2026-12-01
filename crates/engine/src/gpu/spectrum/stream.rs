@@ -80,6 +80,45 @@ impl DropLog {
     }
 }
 
+/// Sums the power of the overlapping transforms a worker hands it: a [`Batch`] on the GPU, or a
+/// stand-in where a test has no adapter.
+pub(super) trait Backend: Send + 'static {
+    fn size(&self) -> usize;
+    fn capacity(&self) -> usize;
+    /// How many transforms `hop` apart one [`Backend::add`] holds.
+    fn fitting(&self, hop: usize) -> usize;
+    fn add(&mut self, samples: &[Complex<f32>], hop: usize, count: usize) -> Result<(), String>;
+    /// Reads back the mean of `averaged` transforms in dB and clears the sum.
+    fn take_db(&mut self, averaged: u32, out: &mut [f32]) -> Result<(), String>;
+    fn clear(&mut self);
+}
+
+impl Backend for Batch {
+    fn size(&self) -> usize {
+        Self::size(self)
+    }
+
+    fn capacity(&self) -> usize {
+        Self::capacity(self)
+    }
+
+    fn fitting(&self, hop: usize) -> usize {
+        Self::fitting(self, hop)
+    }
+
+    fn add(&mut self, samples: &[Complex<f32>], hop: usize, count: usize) -> Result<(), String> {
+        Self::add(self, samples, hop, count)
+    }
+
+    fn take_db(&mut self, averaged: u32, out: &mut [f32]) -> Result<(), String> {
+        Self::take_db(self, averaged, out)
+    }
+
+    fn clear(&mut self) {
+        Self::clear(self);
+    }
+}
+
 /// Hands contiguous samples to a GPU worker that forms the overlapping windows itself, so the
 /// DSP thread pays one copy per sample however many transforms overlap.
 pub(crate) struct Stream {
@@ -106,7 +145,12 @@ impl Stream {
         size: usize,
         transforms: usize,
     ) -> Result<Self, String> {
-        let batch = Batch::new(context, size, transforms)?;
+        Self::over(Batch::new(context, size, transforms)?)
+    }
+
+    /// A stream whose worker feeds `batch`.
+    fn over(batch: impl Backend) -> Result<Self, String> {
+        let size = batch.size();
         let (samples, sample_rx) = RingBuffer::new(batch.capacity() * RING_BATCHES);
         let (markers, marker_rx) = RingBuffer::new(MARKERS);
         let (completion_tx, completions) = RingBuffer::new(FRAMES);
@@ -249,8 +293,8 @@ struct Segment {
     completed: bool,
 }
 
-struct Worker {
-    batch: Batch,
+struct Worker<B> {
+    batch: B,
     samples: Consumer<Complex<f32>>,
     markers: Consumer<Marker>,
     completions: Producer<Completion>,
@@ -262,9 +306,9 @@ struct Worker {
     dropped: DropLog,
 }
 
-impl Worker {
+impl<B: Backend> Worker<B> {
     fn new(
-        batch: Batch,
+        batch: B,
         samples: Consumer<Complex<f32>>,
         markers: Consumer<Marker>,
         completions: Producer<Completion>,
@@ -480,3 +524,6 @@ fn take(segment: &mut Option<Segment>, pending: &mut Vec<Complex<f32>>, part: &[
     segment.base += skipped;
     pending.extend_from_slice(&part[skipped as usize..]);
 }
+
+#[cfg(test)]
+mod tests;

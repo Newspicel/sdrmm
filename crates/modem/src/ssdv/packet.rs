@@ -8,7 +8,8 @@ use super::{CRC_LEN, HEADER_LEN, MAX_PACKET_LEN, PARITY_LEN, SYNC};
 const TYPE_BASE: u8 = 0x66;
 const NO_MCU: u16 = 0xFFFF;
 const NO_OFFSET: u8 = 0xFF;
-const MAX_CALLSIGN: usize = 6;
+/// The characters a callsign packs at most.
+pub const MAX_CALLSIGN: usize = 6;
 const CALLSIGN_RADIX: u32 = 40;
 const LARGEST_CALLSIGN: u32 = 0xF423_FFFF;
 const MIN_PAYLOAD: usize = 2;
@@ -206,10 +207,17 @@ pub fn encode_callsign(callsign: &str) -> u32 {
 }
 
 #[must_use]
-pub fn decode_callsign(mut code: u32) -> String {
-    let mut callsign = String::new();
+pub fn decode_callsign(code: u32) -> String {
+    let mut callsign = String::with_capacity(MAX_CALLSIGN);
+    write_callsign(code, &mut callsign);
+    callsign
+}
+
+/// Writes the callsign `code` packs over `callsign`, at most [`MAX_CALLSIGN`] characters.
+pub fn write_callsign(mut code: u32, callsign: &mut String) {
+    callsign.clear();
     if code > LARGEST_CALLSIGN {
-        return callsign;
+        return;
     }
     while code > 0 {
         let digit = (code % CALLSIGN_RADIX) as u8;
@@ -220,7 +228,6 @@ pub fn decode_callsign(mut code: u32) -> String {
         });
         code /= CALLSIGN_RADIX;
     }
-    callsign
 }
 
 /// Why a packet was refused.

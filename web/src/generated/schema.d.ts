@@ -3115,6 +3115,13 @@ export interface components {
          *     through untouched.
          */
         ChannelParams: {
+            /**
+             * @description The settings as asked, held while the decoder shapes some of them into `settings`, so a
+             *     later change shapes from what was asked. Absent while the two agree.
+             */
+            asked?: {
+                [key: string]: unknown;
+            } | null;
             settings?: {
                 [key: string]: unknown;
             };
@@ -3201,6 +3208,17 @@ export interface components {
             /** @enum {string} */
             type: "PublishPose";
         } | {
+            /**
+             * @description Asks the server's time, stamped with the asker's own in microseconds since the Unix
+             *     epoch. A pose source asks so it can stamp its fixes on the server's clock.
+             */
+            data: {
+                /** Format: int64 */
+                sent_us: number;
+            };
+            /** @enum {string} */
+            type: "SyncClock";
+        } | {
             data: {
                 fit?: components["schemas"]["SurfaceFit"] | null;
                 node: string;
@@ -3277,6 +3295,18 @@ export interface components {
             lane: number;
             /** Format: int32 */
             lanes: number;
+        };
+        /**
+         * @description One two-way time exchange in microseconds since the Unix epoch: `sent_us` on the asker's
+         *     clock, the other two on the answerer's.
+         */
+        ClockReply: {
+            /** Format: int64 */
+            received_us: number;
+            /** Format: int64 */
+            replied_us: number;
+            /** Format: int64 */
+            sent_us: number;
         };
         Codeplug: {
             channels?: components["schemas"]["Channel"][];
@@ -6850,6 +6880,11 @@ export interface components {
             /** @enum {string} */
             type: "DeviceReadouts";
         } | {
+            /** @description Answers a `SyncClock`. */
+            data: components["schemas"]["ClockReply"];
+            /** @enum {string} */
+            type: "ClockSync";
+        } | {
             data: {
                 phone?: string | null;
                 /** Format: int32 */
@@ -8446,6 +8481,14 @@ export interface components {
             };
             /** @enum {string} */
             kind: "added_nodes";
+        } | {
+            /** @description Stored choices of `node` its form no longer offers, moved onto ones it does. */
+            data: {
+                fields: string[];
+                node: string;
+            };
+            /** @enum {string} */
+            kind: "moved_choices";
         };
         WorkspaceSettings: {
             band_region?: string | null;

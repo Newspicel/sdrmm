@@ -12,6 +12,7 @@ const MAX_TRIM: f64 = 0.002;
 pub struct Pacer {
     frames_per_input: f64,
     fifo: VecDeque<f32>,
+    burst: ChannelOutputs,
     carry: f64,
     playing: bool,
     pub dropped_frames: u32,
@@ -22,6 +23,7 @@ impl Pacer {
         Self {
             frames_per_input: f64::from(AUDIO_RATE) / input_rate,
             fifo: VecDeque::with_capacity(CAPACITY_FRAMES * CHANNELS),
+            burst: burst_room(),
             carry: 0.0,
             playing: false,
             dropped_frames: 0,
@@ -44,13 +46,25 @@ impl Pacer {
         let Some(fresh) = out.audio_pcm.get(from..) else {
             return;
         };
-        let queued = self.buffered();
-        let excess = (queued + fresh.len() / CHANNELS).saturating_sub(CAPACITY_FRAMES);
-        let from_queue = excess.min(queued);
-        self.fifo.drain(..from_queue * CHANNELS);
-        self.fifo.extend(&fresh[(excess - from_queue) * CHANNELS..]);
-        self.dropped_frames = self.dropped_frames.saturating_add(excess as u32);
+        enqueue(&mut self.fifo, &mut self.dropped_frames, fresh);
         out.audio_pcm.truncate(from);
+    }
+
+    /// Where a decoder drains audio that arrives in bursts, such as a media worker's, before
+    /// [`Self::queue`] takes it. Its room is held from the start, so a burst never grows the
+    /// block the host handed in.
+    pub const fn burst(&mut self) -> &mut ChannelOutputs {
+        &mut self.burst
+    }
+
+    /// Queues the audio drained into [`Self::burst`].
+    pub fn queue(&mut self) {
+        enqueue(
+            &mut self.fifo,
+            &mut self.dropped_frames,
+            &self.burst.audio_pcm,
+        );
+        self.burst.audio_pcm.clear();
     }
 
     pub fn release(&mut self, input_samples: usize, out: &mut ChannelOutputs) {
@@ -73,6 +87,23 @@ impl Pacer {
         }
         self.playing = ready == due;
     }
+}
+
+/// Queues `fresh` behind what `fifo` holds, dropping the oldest frames past its capacity.
+fn enqueue(fifo: &mut VecDeque<f32>, dropped_frames: &mut u32, fresh: &[f32]) {
+    let queued = fifo.len() / CHANNELS;
+    let excess = (queued + fresh.len() / CHANNELS).saturating_sub(CAPACITY_FRAMES);
+    let from_queue = excess.min(queued);
+    fifo.drain(..from_queue * CHANNELS);
+    fifo.extend(&fresh[(excess - from_queue) * CHANNELS..]);
+    *dropped_frames = dropped_frames.saturating_add(excess as u32);
+}
+
+/// Empty outputs with room for as much audio as the pacer queues.
+fn burst_room() -> ChannelOutputs {
+    let mut burst = ChannelOutputs::default();
+    burst.audio_pcm.reserve(CAPACITY_FRAMES * CHANNELS);
+    burst
 }
 
 #[cfg(test)]
@@ -154,6 +185,17 @@ mod tests {
         assert_eq!(pacer.fifo.back(), Some(&0.25));
         pacer.reset();
         assert_eq!(pacer.dropped_frames, 0);
+    }
+
+    #[test]
+    fn a_burst_is_queued_in_the_room_held_for_it() {
+        let mut pacer = Pacer::new(INPUT_RATE);
+        let room = pacer.burst().audio_pcm.capacity();
+        pacer.burst().audio_pcm.resize(SUPERFRAME * CHANNELS, 0.5);
+        pacer.queue();
+        assert_eq!(pacer.buffered(), SUPERFRAME);
+        assert!(pacer.burst().audio_pcm.is_empty());
+        assert_eq!(pacer.burst().audio_pcm.capacity(), room);
     }
 
     #[test]

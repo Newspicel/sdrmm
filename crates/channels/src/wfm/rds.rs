@@ -546,7 +546,9 @@ struct TextField {
     staged_seen: u64,
     len: usize,
     terminated: bool,
-    text: Option<String>,
+    text: String,
+    published: bool,
+    draft: String,
 }
 
 impl TextField {
@@ -558,8 +560,15 @@ impl TextField {
             staged_seen: 0,
             len,
             terminated,
-            text: None,
+            text: String::with_capacity(RT_LEN * char::MAX_LEN_UTF8),
+            published: false,
+            draft: String::with_capacity(RT_LEN * char::MAX_LEN_UTF8),
         }
+    }
+
+    /// The last complete message.
+    fn text(&self) -> Option<&str> {
+        self.published.then_some(self.text.as_str())
     }
 
     fn clear(&mut self) {
@@ -571,8 +580,7 @@ impl TextField {
         for (offset, byte) in [(chars >> 8) as u8, chars as u8].into_iter().enumerate() {
             self.write_byte(index + offset, byte, trusted);
         }
-        let complete = self.complete();
-        publish(&mut self.text, complete)
+        self.publish()
     }
 
     fn write_byte(&mut self, at: usize, byte: u8, trusted: bool) {
@@ -601,10 +609,24 @@ impl TextField {
         self.seen |= bit;
     }
 
-    fn complete(&self) -> Option<String> {
+    /// Takes the characters as the message once all of it is seen; true when it is a new one.
+    fn publish(&mut self) -> bool {
         let end = self.end();
         let needed = low_mask(end);
-        (self.seen & needed == needed).then(|| text(self.chars.get(..end).unwrap_or_default()))
+        if self.seen & needed != needed {
+            return false;
+        }
+        self.draft.clear();
+        self.draft
+            .extend(glyphs(self.chars.get(..end).unwrap_or_default()));
+        let complete = self.draft.trim_end();
+        if self.published && self.text == complete {
+            return false;
+        }
+        self.text.clear();
+        self.text.push_str(complete);
+        self.published = true;
+        true
     }
 
     fn end(&self) -> usize {
@@ -649,7 +671,7 @@ impl Default for Station {
             ps: TextField::new(PS_LEN, false),
             rt: TextField::new(RT_LEN, true),
             rt_flag: None,
-            af: Vec::new(),
+            af: Vec::with_capacity(usize::from(AF_COUNT_TOP - AF_COUNT_BASE)),
             af_expected: 0,
         }
     }
@@ -737,8 +759,8 @@ impl Station {
     fn update(&self, groups: u64, blocks: u64, block_errors: u64) -> RdsUpdate {
         RdsUpdate {
             pi: self.pi.map(|pi| format!("{pi:04X}")),
-            ps: self.ps.text.clone(),
-            radiotext: self.rt.text.clone(),
+            ps: self.ps.text().map(str::to_owned),
+            radiotext: self.rt.text().map(str::to_owned),
             pty: self.pty,
             pty_name: self
                 .pty
@@ -767,28 +789,14 @@ fn set<T: PartialEq>(slot: &mut Option<T>, value: T) -> bool {
     moved
 }
 
-fn publish(slot: &mut Option<String>, value: Option<String>) -> bool {
-    match value {
-        Some(text) if slot.as_deref() != Some(text.as_str()) => {
-            *slot = Some(text);
-            true
-        }
-        _ => false,
-    }
-}
-
-fn text(raw: &[u8]) -> String {
-    raw.iter()
-        .map(|&c| {
-            usize::from(c)
-                .checked_sub(FIRST_GLYPH)
-                .and_then(|i| EBU_LATIN.get(i))
-                .copied()
-                .unwrap_or('?')
-        })
-        .collect::<String>()
-        .trim_end()
-        .to_owned()
+fn glyphs(raw: &[u8]) -> impl Iterator<Item = char> + '_ {
+    raw.iter().map(|&c| {
+        usize::from(c)
+            .checked_sub(FIRST_GLYPH)
+            .and_then(|i| EBU_LATIN.get(i))
+            .copied()
+            .unwrap_or('?')
+    })
 }
 
 #[cfg(test)]
@@ -1037,6 +1045,25 @@ mod tests {
         );
     }
 
+    fn text(raw: &[u8]) -> String {
+        glyphs(raw).collect()
+    }
+
+    #[test]
+    fn a_message_heard_again_allocates_nothing() {
+        let mut field = TextField::new(RT_LEN, true);
+        let write = |field: &mut TextField| {
+            (0..RT_LEN / 2).fold(false, |changed, at| {
+                field.write(2 * at, pair(0x91, 0x9B), true) | changed
+            })
+        };
+        sdrmm_test_support::assert_no_alloc("a radiotext", || {
+            assert!(write(&mut field));
+            assert!(!write(&mut field));
+        });
+        assert_eq!(field.text(), Some("äç".repeat(RT_LEN / 2).as_str()));
+    }
+
     #[test]
     fn text_reads_the_ebu_latin_repertoire_of_annex_e() {
         assert_eq!(text(b"Koeln"), "Koeln");
@@ -1234,11 +1261,12 @@ mod tests {
         field.write(0, pair(b'A', b'B'), false);
         field.write(2, pair(b'C', b'D'), true);
         assert_eq!(
-            field.text, None,
+            field.text(),
+            None,
             "a lone repaired block completed a message"
         );
         field.write(0, pair(b'A', b'B'), false);
-        assert_eq!(field.text.as_deref(), Some("ABCD"));
+        assert_eq!(field.text(), Some("ABCD"));
     }
 
     #[test]
@@ -1246,16 +1274,16 @@ mod tests {
         let mut field = TextField::new(4, false);
         field.write(0, pair(b'A', b'B'), true);
         field.write(2, pair(b'C', b'D'), true);
-        assert_eq!(field.text.as_deref(), Some("ABCD"));
+        assert_eq!(field.text(), Some("ABCD"));
 
         field.write(0, pair(b'W', b'X'), true);
         assert_eq!(
-            field.text.as_deref(),
+            field.text(),
             Some("ABCD"),
             "half of the old message was published as a message"
         );
         field.write(2, pair(b'Y', b'Z'), true);
-        assert_eq!(field.text.as_deref(), Some("WXYZ"));
+        assert_eq!(field.text(), Some("WXYZ"));
     }
 
     #[test]
@@ -1428,6 +1456,6 @@ mod tests {
         assert!(!events.is_empty());
         sdrmm_decoder_test_support::retune(&mut channel, &mut ChannelOutputs::default(), open);
         assert_eq!(channel.rds.frames.groups, 0);
-        assert_eq!(channel.rds.frames.station.ps.text, None);
+        assert_eq!(channel.rds.frames.station.ps.text(), None);
     }
 }

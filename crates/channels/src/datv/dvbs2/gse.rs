@@ -2,6 +2,7 @@ use sdrmm_dsp::crc32_mpeg;
 
 pub const MAX_PDU: usize = 65_535;
 const FRAGMENTS: usize = 256;
+const LONGEST_LABEL: usize = 6;
 const LIFETIME: u8 = 255;
 const CRC_BYTES: usize = 4;
 const TOTAL_BYTES: usize = 2;
@@ -67,7 +68,7 @@ impl Gse {
     pub fn new() -> Self {
         Self {
             partial: (0..FRAGMENTS).map(|_| None).collect(),
-            label: Vec::new(),
+            label: Vec::with_capacity(LONGEST_LABEL),
             label_valid: false,
             metrics: GseMetrics::default(),
         }

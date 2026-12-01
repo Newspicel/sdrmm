@@ -1,29 +1,38 @@
 //! The ID3v2.3 tags program service data carries: what is playing.
 
 const HEADER: usize = 10;
-
-/// The title and artist a PSD frame names.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Tags {
-    pub title: Option<String>,
-    pub artist: Option<String>,
+const SEPARATOR: &str = " - ";
+/// UTF-8 bytes a tag of `bytes` can name at most: each Latin-1 byte may take two.
+pub const fn text_room(bytes: usize) -> usize {
+    2 * bytes + SEPARATOR.len()
 }
 
-impl Tags {
-    /// "Artist - Title", or whichever of the two is there.
-    pub fn now_playing(&self) -> Option<String> {
-        match (self.artist.as_deref(), self.title.as_deref()) {
-            (Some(artist), Some(title)) if !artist.is_empty() && !title.is_empty() => {
-                Some(format!("{artist} - {title}"))
-            }
-            (_, Some(title)) if !title.is_empty() => Some(title.to_owned()),
-            (Some(artist), _) if !artist.is_empty() => Some(artist.to_owned()),
-            _ => None,
-        }
+/// The title and artist frames a PSD tag carries, undecoded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Tags<'a> {
+    title: Option<&'a [u8]>,
+    artist: Option<&'a [u8]>,
+}
+
+/// Writes "Artist - Title", or whichever of the two the tag names, into `now`. False when
+/// `bytes` is no tag or names neither.
+pub fn now_playing(bytes: &[u8], now: &mut String) -> bool {
+    now.clear();
+    let Some(tags) = parse(bytes) else {
+        return false;
+    };
+    let artist = tags.artist.is_some_and(|body| append_text(body, now));
+    if artist {
+        now.push_str(SEPARATOR);
     }
+    let title = tags.title.is_some_and(|body| append_text(body, now));
+    if artist && !title {
+        now.truncate(now.len() - SEPARATOR.len());
+    }
+    artist || title
 }
 
-pub fn parse(bytes: &[u8]) -> Option<Tags> {
+fn parse(bytes: &[u8]) -> Option<Tags<'_>> {
     if bytes.len() < HEADER || &bytes[..5] != b"ID3\x03\x00" || bytes[5] != 0 {
         return None;
     }
@@ -45,8 +54,8 @@ pub fn parse(bytes: &[u8]) -> Option<Tags> {
         }
         let body = &bytes[body_start..body_start + len];
         match id {
-            b"TIT2" => tags.title = Some(text(body)),
-            b"TPE1" => tags.artist = Some(text(body)),
+            b"TIT2" => tags.title = Some(body),
+            b"TPE1" => tags.artist = Some(body),
             _ => {}
         }
         at = body_start + len;
@@ -54,35 +63,39 @@ pub fn parse(bytes: &[u8]) -> Option<Tags> {
     Some(tags)
 }
 
-fn text(body: &[u8]) -> String {
+/// Appends a text frame's body to `out`, trimmed; whether any text was left.
+fn append_text(body: &[u8], out: &mut String) -> bool {
+    let start = out.len();
     let Some((&encoding, rest)) = body.split_first() else {
-        return String::new();
+        return false;
     };
-    let decoded = if encoding == 1 {
-        ucs2(rest)
+    if encoding == 1 {
+        out.extend(ucs2(rest));
     } else {
-        rest.iter().map(|&b| char::from(b)).collect()
-    };
-    decoded.trim_end_matches('\0').trim().to_owned()
+        out.extend(rest.iter().map(|&b| char::from(b)));
+    }
+    let kept = out[start..].trim_end_matches('\0').trim_end().len();
+    out.truncate(start + kept);
+    let lead = kept - out[start..].trim_start().len();
+    out.drain(start..start + lead);
+    out.len() > start
 }
 
 /// UCS-2 text, big endian when its byte order mark says so and little endian otherwise.
-pub fn ucs2(bytes: &[u8]) -> String {
+pub fn ucs2(bytes: &[u8]) -> impl Iterator<Item = char> + '_ {
     let (big_endian, body) = match bytes {
         [0xfe, 0xff, rest @ ..] => (true, rest),
         [0xff, 0xfe, rest @ ..] => (false, rest),
         _ => (false, bytes),
     };
-    let units = body.as_chunks::<2>().0.iter().map(|&pair| {
+    let units = body.as_chunks::<2>().0.iter().map(move |&pair| {
         if big_endian {
             u16::from_be_bytes(pair)
         } else {
             u16::from_le_bytes(pair)
         }
     });
-    char::decode_utf16(units)
-        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-        .collect()
+    char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
 }
 
 #[cfg(test)]
@@ -97,19 +110,48 @@ mod tests {
         out
     }
 
+    fn tag(frames: &[u8]) -> Vec<u8> {
+        let mut tag = b"ID3\x03\x00\x00".to_vec();
+        tag.extend([0, 0, 0, frames.len() as u8]);
+        tag.extend(frames);
+        tag
+    }
+
+    fn playing(tag: &[u8]) -> Option<String> {
+        let mut now = String::new();
+        now_playing(tag, &mut now).then_some(now)
+    }
+
     #[test]
     fn title_and_artist_are_read_from_their_frames() {
         let mut frames = frame(*b"TIT2", b"\0Song");
         frames.extend(frame(*b"TPE1", b"\x01\xff\xfeB\0a\0n\0d\0"));
-        let mut tag = b"ID3\x03\x00\x00".to_vec();
-        tag.extend([0, 0, 0, frames.len() as u8]);
-        tag.extend(frames);
-        let tags = parse(&tag).expect("an ID3 tag");
-        assert_eq!(tags.now_playing().as_deref(), Some("Band - Song"));
+        assert_eq!(playing(&tag(&frames)).as_deref(), Some("Band - Song"));
+    }
+
+    #[test]
+    fn one_of_the_two_stands_alone() {
+        let title = frame(*b"TIT2", b"\0 Song \0\0");
+        assert_eq!(playing(&tag(&title)).as_deref(), Some("Song"));
+        let mut artist = frame(*b"TPE1", b"\0Band");
+        artist.extend(frame(*b"TIT2", b"\0  "));
+        assert_eq!(playing(&tag(&artist)).as_deref(), Some("Band"));
+        assert_eq!(playing(&tag(&frame(*b"TIT2", b"\0"))), None);
     }
 
     #[test]
     fn other_data_is_not_a_tag() {
-        assert_eq!(parse(b"not an id3 tag"), None);
+        assert_eq!(playing(b"not an id3 tag"), None);
+    }
+
+    #[test]
+    fn a_tag_fits_the_room_its_bytes_ask_for() {
+        let mut frames = frame(*b"TPE1", &[0xff; 40]);
+        frames.extend(frame(*b"TIT2", &[0xff; 40]));
+        let sent = tag(&frames);
+        let mut now = String::with_capacity(text_room(sent.len()));
+        let room = now.capacity();
+        assert!(now_playing(&sent, &mut now));
+        assert_eq!(now.capacity(), room);
     }
 }

@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use sdrmm_dsp::coding::fec;
 use sdrmm_dsp::coding::fec::BchScratch;
 
@@ -6,10 +8,28 @@ use super::ldpc::Frame;
 const NORMAL_POLY: u32 = 0x1_002D;
 const MEDIUM_POLY: u32 = 0x802D;
 const SHORT_POLY: u32 = 0x402B;
+/// The most errors any of the outer codes corrects.
+const MOST_CORRECTED: usize = 13;
+
+/// The field tables and generator of each outer code, by frame size and errors corrected.
+/// They take a third of a megabyte a code and no frame changes them, so every decoder of the
+/// process shares the one copy, built when the first asks for it.
+static CODES: [[OnceLock<fec::Bch>; MOST_CORRECTED + 1]; 3] =
+    [const { [const { OnceLock::new() }; MOST_CORRECTED + 1] }; 3];
+
+fn shared(frame: Frame, correct: usize) -> &'static fec::Bch {
+    let (size, bits, primitive) = match frame {
+        Frame::Short => (0, 14, SHORT_POLY),
+        Frame::Medium => (1, 15, MEDIUM_POLY),
+        Frame::Normal => (2, 16, NORMAL_POLY),
+    };
+    let correct = correct.min(MOST_CORRECTED);
+    CODES[size][correct].get_or_init(|| fec::Bch::new(bits, primitive, correct))
+}
 
 /// The outer BCH code of a DVB-S2 frame: GF(2^16), GF(2^15) or GF(2^14) by frame size.
 pub struct Bch {
-    code: fec::Bch,
+    code: &'static fec::Bch,
     scratch: BchScratch,
     message: usize,
 }
@@ -17,12 +37,7 @@ pub struct Bch {
 impl Bch {
     #[must_use]
     pub fn new(frame: Frame, correct: usize, message: usize) -> Self {
-        let (bits, primitive) = match frame {
-            Frame::Short => (14, SHORT_POLY),
-            Frame::Medium => (15, MEDIUM_POLY),
-            Frame::Normal => (16, NORMAL_POLY),
-        };
-        let code = fec::Bch::new(bits, primitive, correct);
+        let code = shared(frame, correct);
         Self {
             scratch: code.scratch(),
             code,

@@ -272,6 +272,45 @@ fn a_rule_runs_at_every_door_after_the_settings_settle() {
     );
 }
 
+fn tone_params(width_hz: f64) -> EncoderParams {
+    EncoderParams::new("tone", &ToneParams { width_hz }).expect("tone settings")
+}
+
+#[test]
+fn every_door_of_a_native_encoder_refuses_a_value_off_its_form() {
+    let base = EncoderBase {
+        type_id: "tone",
+        name: "Tone",
+        summary: "A test tone",
+    };
+    let encoder = NativeEncoder::new::<ToneModulator>(base, |p| p.width_hz).form(tone_form);
+    let wide = tone_params(50_000.0);
+    assert!(matches!(
+        encoder.open(&wide).map(drop),
+        Err(EncoderError::Settings { .. })
+    ));
+    assert!(matches!(
+        encoder.width_hz(&wide),
+        Err(EncoderError::Settings { .. })
+    ));
+    let fits = tone_params(20_000.0);
+    assert!(encoder.open(&fits).is_ok());
+    assert_eq!(encoder.width_hz(&fits).ok(), Some(20_000.0));
+}
+
+#[test]
+fn typed_encoder_settings_are_checked_against_the_form_and_the_wire() {
+    let within =
+        |width_hz| crate::encoder::settings_within("tone", &ToneParams { width_hz }, tone_form);
+    assert!(within(20_000.0).is_ok());
+    for width_hz in [50_000.0, f64::NAN] {
+        assert!(
+            matches!(within(width_hz), Err(EncoderError::Settings { .. })),
+            "{width_hz}"
+        );
+    }
+}
+
 #[test]
 fn a_measured_width_lands_on_the_narrowest_offered_width_that_holds_it() {
     let widths = [12_500.0, 25_000.0];

@@ -31,6 +31,10 @@ const BANDWIDTH_HZ: f64 = 1_300_000.0;
 const HOME_HZ: f64 = 978_000_000.0;
 /// A ground station repeats a report every few minutes; it is passed on once in this window.
 const REPEAT_HOLD_S: f64 = 600.0;
+/// The longest repeat key: the product, four length-prefixed parts, and their text. A generic
+/// report cuts all four from one text; a TWGO record adds its place and time.
+const MOST_KEY: usize =
+    2 + 4 * 9 + 2 * uplink::MOST_TEXT + uplink::MOST_PLACE + uplink::MOST_ISSUED;
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "uat".to_owned(),
@@ -49,7 +53,7 @@ pub struct UatChannel {
     fisb: bool,
     receiver: Receiver,
     recent: RecentFrames,
-    reports: Vec<FisbReport>,
+    scratch: uplink::Scratch,
     repeat_key: Vec<u8>,
     mapping: Mapping,
 }
@@ -70,8 +74,8 @@ impl NativeChannel for UatChannel {
             fisb: p.fisb,
             receiver: Receiver::new().holding(ctx.largest_block),
             recent: RecentFrames::new((REPEAT_HOLD_S * INPUT_RATE_HZ) as u64),
-            reports: Vec::new(),
-            repeat_key: Vec::new(),
+            scratch: uplink::Scratch::new(),
+            repeat_key: Vec::with_capacity(MOST_KEY),
             mapping: Mapping::natural(2),
         })
     }
@@ -91,7 +95,7 @@ impl Channel for UatChannel {
         let mut sink = EventSink {
             fisb: self.fisb,
             recent: &mut self.recent,
-            reports: &mut self.reports,
+            scratch: &mut self.scratch,
             repeat_key: &mut self.repeat_key,
             events: &mut out.events,
         };
@@ -115,7 +119,7 @@ impl Channel for UatChannel {
 struct EventSink<'a> {
     fisb: bool,
     recent: &'a mut RecentFrames,
-    reports: &'a mut Vec<FisbReport>,
+    scratch: &'a mut uplink::Scratch,
     repeat_key: &'a mut Vec<u8>,
     events: &'a mut Vec<DecoderEvent>,
 }
@@ -129,14 +133,15 @@ impl Sink for EventSink<'_> {
                 self.events.push(DecoderEvent::of(&message));
             }
             Heard::Uplink { data, .. } if self.fisb => {
+                let (recent, key, events) =
+                    (&mut *self.recent, &mut *self.repeat_key, &mut *self.events);
                 for apdu in uplink::apdus(data) {
-                    uplink::reports(&apdu, self.reports);
-                }
-                for report in self.reports.drain(..) {
-                    write_repeat_key(&report, self.repeat_key);
-                    if self.recent.first(self.repeat_key.as_slice()) {
-                        self.events.push(DecoderEvent::of(&report));
-                    }
+                    uplink::reports(&apdu, self.scratch, &mut |report| {
+                        write_repeat_key(&report, key);
+                        if recent.first(key) {
+                            events.push(DecoderEvent::of(&report.owned()));
+                        }
+                    });
                 }
             }
             Heard::Uplink { .. } => {}
@@ -146,14 +151,14 @@ impl Sink for EventSink<'_> {
 
 /// Every part of a report, each length-prefixed, so two stations' reports with the same body
 /// stay apart.
-fn write_repeat_key(report: &FisbReport, key: &mut Vec<u8>) {
+fn write_repeat_key(report: &uplink::Report<'_>, key: &mut Vec<u8>) {
     key.clear();
     key.extend_from_slice(&report.product_id.to_be_bytes());
     let parts = [
-        Some(report.product.as_str()),
-        report.location.as_deref(),
-        report.issued.as_deref(),
-        Some(report.text.as_str()),
+        Some(report.product),
+        report.location,
+        report.issued,
+        Some(report.text),
     ];
     for part in parts {
         match part {

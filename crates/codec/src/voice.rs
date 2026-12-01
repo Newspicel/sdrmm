@@ -7,7 +7,6 @@ use blip25_vocoder::{
     },
     vocoder::{FrameStatus, Rate, Vocoder},
 };
-use codec2::{Codec2, Codec2Mode};
 use num_complex::Complex;
 use sdrmm_dsp::audio::clip::clamp_full_scale;
 use sdrmm_dsp::{FracResampler, Soft};
@@ -15,6 +14,7 @@ use sdrmm_dsp::{FracResampler, Soft};
 use crate::{
     OUTPUT_RATE,
     ambe::{AmbeDecoder, FRAME_SAMPLES as AMBE_FRAME_SAMPLES},
+    codec2,
 };
 
 pub mod chip;
@@ -524,9 +524,7 @@ impl DstarVocoder {
 }
 
 pub struct Codec2Decoder {
-    codec_3200: Codec2,
-    codec_1600: Codec2,
-    codec_1300: Codec2,
+    decoder: codec2::Decoder,
     output: PcmOutput,
     pcm_3200: [i16; 160],
     pcm: [i16; 320],
@@ -541,9 +539,7 @@ impl Default for Codec2Decoder {
 impl Codec2Decoder {
     pub fn new() -> Self {
         Self {
-            codec_3200: Codec2::new(Codec2Mode::MODE_3200),
-            codec_1600: Codec2::new(Codec2Mode::MODE_1600),
-            codec_1300: Codec2::new(Codec2Mode::MODE_1300),
+            decoder: codec2::Decoder::new(),
             output: PcmOutput::new(),
             pcm_3200: [0; 160],
             pcm: [0; 320],
@@ -560,7 +556,7 @@ impl Codec2Decoder {
             return;
         }
         for frame in payload.as_chunks::<8>().0 {
-            self.codec_3200.decode(&mut self.pcm_3200, frame);
+            self.decoder.decode_3200(frame, &mut self.pcm_3200);
             self.output.append_i16(&self.pcm_3200, out);
         }
     }
@@ -573,12 +569,12 @@ impl Codec2Decoder {
         let Some(frame) = payload.first_chunk::<8>() else {
             return;
         };
-        self.codec_1600.decode(&mut self.pcm, frame);
+        self.decoder.decode_1600(frame, &mut self.pcm);
         self.output.append_i16(&self.pcm, out);
     }
 
     pub fn decode_1300(&mut self, payload: [u8; 7], out: &mut impl SpeechSink) {
-        self.codec_1300.decode(&mut self.pcm, &payload);
+        self.decoder.decode_1300(&payload, &mut self.pcm);
         self.output.append_i16(&self.pcm, out);
     }
 }
@@ -779,6 +775,35 @@ mod tests {
             out.pcm.iter().all(|sample| sample.abs() <= 1.0),
             "vocoder produced a sample outside full scale"
         );
+    }
+
+    /// Speech counted and dropped, so nothing the sink does is measured.
+    #[derive(Default)]
+    struct Counted(usize);
+
+    impl SpeechSink for Counted {
+        fn speak(&mut self, pcm: &[f32]) {
+            self.0 += pcm.len();
+        }
+
+        fn vocoder(&mut self, _: &str) {}
+    }
+
+    #[test]
+    fn codec2_speech_allocates_nothing() {
+        let mut next = words(0xA110_C8ED);
+        let mut vocoder = Codec2Decoder::new();
+        let mut out = Counted::default();
+        let allocations = sdrmm_test_support::measure_allocs(|| {
+            for _ in 0..200 {
+                let payload: [u8; 16] = std::array::from_fn(|_| next() as u8);
+                vocoder.decode_3200(&payload, false, &mut out);
+                vocoder.decode_1600(&payload, false, &mut out);
+                vocoder.decode_1300(std::array::from_fn(|i| payload[i]), &mut out);
+            }
+        });
+        assert_eq!(allocations, 0);
+        assert!(out.0 > 0, "no speech");
     }
 
     #[test]

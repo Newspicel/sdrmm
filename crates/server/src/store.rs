@@ -609,6 +609,7 @@ impl Store {
             }
             for channel in &mut device.channels {
                 steps::snap_choices(&channel.params.type_id, &mut channel.params.settings);
+                steps::shape_params(&mut channel.params);
             }
         }
         Ok(snapshot)

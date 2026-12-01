@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::{
+    clock::ClockReply,
     position::PositionFix,
     presence::{Peer, Pointer},
     workspace::PatchApplyReport,
@@ -181,6 +182,8 @@ pub enum ServerEvent {
         device_set: u32,
         readouts: Vec<crate::Readout>,
     },
+    /// Answers a `SyncClock`.
+    ClockSync(ClockReply),
     Hello {
         revision: u64,
         protocol: u32,
@@ -349,6 +352,11 @@ pub enum ClientCommand {
         fix: Option<PositionFix>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+    },
+    /// Asks the server's time, stamped with the asker's own in microseconds since the Unix
+    /// epoch. A pose source asks so it can stamp its fixes on the server's clock.
+    SyncClock {
+        sent_us: i64,
     },
     SubscribeSurface {
         node: String,

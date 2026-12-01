@@ -3,6 +3,7 @@ use serde_json::Value;
 
 use super::{
     frame::{CODED_BITS, FrameBytes, FrameDecoder, FrameHeader, HEADER_BITS, UW},
+    oqpsk::HR_CODED_BITS,
     satellite::SatelliteResolver,
     state::SuperframeLockStateMachine,
     su::{self, AeroUserData, Reassembler, SU_LEN},
@@ -16,9 +17,17 @@ const SLIP_BITS: u32 = 2;
 
 pub(super) type Unit = [u8; SU_LEN];
 
+/// The signal units of the longest frame, the 10.5 kbit/s one: its coded bits at rate 1/2,
+/// twelve bytes a unit.
+pub(super) const FRAME_UNITS: usize = HR_CODED_BITS / 2 / 8 / SU_LEN;
+/// Room for the signal units and user messages the frames of one block let go.
+const FLUSH_ROOM: usize = 2 * FRAME_UNITS;
+
 pub(super) struct DecodedFrame {
     pub header: FrameHeader,
-    pub units: Vec<Option<Unit>>,
+    /// The frame's units, none where one failed its CRC; `unit_count` of them are read.
+    pub units: [Option<Unit>; FRAME_UNITS],
+    pub unit_count: usize,
     pub fec_corrected: u32,
     /// The sample its last bit came at, which the same frame from the other detector shares.
     pub ended: u64,
@@ -26,22 +35,24 @@ pub(super) struct DecodedFrame {
 
 impl DecodedFrame {
     fn new(frame: FrameBytes<'_>, ended: u64) -> Self {
+        let read = frame.bytes.as_chunks::<SU_LEN>().0;
         Self {
             header: frame.header,
-            units: frame
-                .bytes
-                .as_chunks::<SU_LEN>()
-                .0
-                .iter()
-                .map(|unit| su::su_crc_ok(unit).then_some(*unit))
-                .collect(),
+            units: std::array::from_fn(|at| {
+                read.get(at).filter(|unit| su::su_crc_ok(*unit)).copied()
+            }),
+            unit_count: read.len().min(FRAME_UNITS),
             fec_corrected: frame.fec_corrected,
             ended,
         }
     }
 
+    fn units(&self) -> &[Option<Unit>] {
+        &self.units[..self.unit_count]
+    }
+
     /// Fills the units this frame failed with `other`'s, the same frame from another detector.
-    fn merge(&mut self, other: Self, prefer_other_header: bool) {
+    fn merge(&mut self, other: &Self, prefer_other_header: bool) {
         for (unit, alternative) in self.units.iter_mut().zip(other.units) {
             if unit.is_none() {
                 *unit = alternative;
@@ -88,8 +99,8 @@ impl FrameSink {
             merge,
             lock: SuperframeLockStateMachine::new(),
             resolver: SatelliteResolver::default(),
-            su_events: Vec::new(),
-            users: Vec::new(),
+            su_events: Vec::with_capacity(FLUSH_ROOM),
+            users: Vec::with_capacity(FLUSH_ROOM),
             last_header: None,
             last_fec_corrected: None,
         }
@@ -119,7 +130,7 @@ impl FrameSink {
         });
         if let Some(twin) = twin {
             twin.merged = true;
-            twin.frame.merge(frame, source > twin.source);
+            twin.frame.merge(&frame, source > twin.source);
             return;
         }
         let at = self
@@ -168,9 +179,9 @@ impl FrameSink {
         self.last_header = Some(frame.header);
         self.last_fec_corrected = Some(frame.fec_corrected);
         self.lock.update(frame.header);
-        let failed = frame.units.iter().filter(|unit| unit.is_none()).count();
+        let failed = frame.units().iter().filter(|unit| unit.is_none()).count();
         losses.reject(u32::try_from(failed).unwrap_or(u32::MAX));
-        for unit in frame.units.iter().flatten() {
+        for unit in frame.units().iter().flatten() {
             if let Some(event) = su::parse_p_su(unit) {
                 self.resolver.observe(&event);
                 self.su_events.push(event);

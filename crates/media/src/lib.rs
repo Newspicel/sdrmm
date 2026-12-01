@@ -463,6 +463,26 @@ pub struct Media {
     pub video_errors: u32,
     pub audio_error: Option<String>,
     pub video_error: Option<String>,
+    /// Room for the next audio and video error text, so naming one allocates nothing.
+    error_room: [String; 2],
+}
+
+/// The longest error text this side writes itself.
+const ERROR_ROOM: usize = 64;
+
+/// Writes `error` over `named` in the room it has, or in `room` when nothing was named yet.
+fn name_error(named: &mut Option<String>, room: &mut String, error: &str) {
+    let mut text = named.take().unwrap_or_else(|| std::mem::take(room));
+    text.clear();
+    text.push_str(error);
+    *named = Some(text);
+}
+
+/// Forgets the error `named` and keeps its room for the next.
+fn forget_error(named: &mut Option<String>, room: &mut String) {
+    if let Some(text) = named.take() {
+        *room = text;
+    }
 }
 
 impl Media {
@@ -490,6 +510,10 @@ impl Media {
             video_errors: 0,
             audio_error: None,
             video_error: None,
+            error_room: [
+                String::with_capacity(ERROR_ROOM),
+                String::with_capacity(ERROR_ROOM),
+            ],
         })
     }
 
@@ -517,8 +541,9 @@ impl Media {
         self.video_frames = 0;
         self.audio_errors = 0;
         self.video_errors = 0;
-        self.audio_error = None;
-        self.video_error = None;
+        let [audio_room, video_room] = &mut self.error_room;
+        forget_error(&mut self.audio_error, audio_room);
+        forget_error(&mut self.video_error, video_room);
     }
 
     /// Whether the worker has taken every unit queued.
@@ -551,7 +576,7 @@ impl Media {
 
     fn count_lost(&mut self, count: u32, reason: &str) {
         self.audio_errors = self.audio_errors.saturating_add(count);
-        self.audio_error = Some(reason.to_owned());
+        name_error(&mut self.audio_error, &mut self.error_room[0], reason);
     }
 
     fn conceal(&mut self, frames: usize) {
@@ -563,17 +588,18 @@ impl Media {
             ..Input::new(self.epoch, None)
         };
         if self.input.slots() == 0 || self.input.push(item).is_err() {
-            self.failed(false, "Broadcast media input overflow".to_owned());
+            self.failed(false, "Broadcast media input overflow");
         }
     }
 
-    fn failed(&mut self, video: bool, error: String) {
+    fn failed(&mut self, video: bool, error: &str) {
+        let [audio_room, video_room] = &mut self.error_room;
         if video {
             self.video_errors = self.video_errors.saturating_add(1);
-            self.video_error = Some(error);
+            name_error(&mut self.video_error, video_room, error);
         } else {
             self.audio_errors = self.audio_errors.saturating_add(1);
-            self.audio_error = Some(error);
+            name_error(&mut self.audio_error, audio_room, error);
         }
     }
 
@@ -584,7 +610,7 @@ impl Media {
         if self.input.slots() < bytes.len().div_ceil(CHUNK_BYTES)
             || (framed && bytes.len() > CHUNK_BYTES)
         {
-            self.failed(codec.video(), "Broadcast media input overflow".to_owned());
+            self.failed(codec.video(), "Broadcast media input overflow");
             self.epoch = self.epoch.wrapping_add(1);
             return;
         }
@@ -596,7 +622,7 @@ impl Media {
             };
             item.bytes[..chunk.len()].copy_from_slice(chunk);
             if self.input.push(item).is_err() {
-                self.failed(codec.video(), "Broadcast media worker stopped".to_owned());
+                self.failed(codec.video(), "Broadcast media worker stopped");
                 return;
             }
         }
@@ -656,7 +682,7 @@ impl Media {
                 out.frame(picture);
                 self.video_frames = self.video_frames.saturating_add(1);
             }
-            Payload::Error { video, message } => self.failed(video, message),
+            Payload::Error { video, message } => self.failed(video, &message),
         }
     }
 }

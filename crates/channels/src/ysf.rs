@@ -210,7 +210,9 @@ impl Decoder {
     fn new() -> Self {
         Self {
             window: DibitWindow::new(FRAME_AFTER_SYNC_SYMBOLS),
-            viterbi: Viterbi5::new(),
+            viterbi: Viterbi5::new()
+                .holding(PAYLOAD_SYMBOLS / 2)
+                .holding_soft_output(FICH_SYMBOLS),
             countdown: 0,
             hunting: true,
             soft: Vec::with_capacity(PAYLOAD_SYMBOLS * 2),

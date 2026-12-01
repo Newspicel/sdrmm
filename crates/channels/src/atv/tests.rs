@@ -319,6 +319,46 @@ fn an_empty_channel_produces_no_picture() {
 }
 
 #[test]
+fn a_channel_that_finds_no_sync_keeps_its_lines_in_the_room_it_held() {
+    let p = params_for(AtvStandard::Ccir625, AtvModulation::Am);
+    let block = 65_536;
+    let ctx = ChannelCtx {
+        input_rate: p.rate_hz,
+        largest_block: block,
+    };
+    let mut chan =
+        AtvChannel::new(ctx, settings(ChannelParams::of(&p).expect("atv settings"))).unwrap();
+    let room = chan.samples.capacity();
+    let mut noise = vec![Complex::new(0.0, 0.0); 24 * block];
+    sdrmm_modem::synth::add_noise(&mut noise, 3, 0.2);
+    let mut out = ChannelOutputs::default();
+    for heard in noise.chunks(block) {
+        out.reset();
+        chan.process(heard, &mut out);
+    }
+    assert_eq!(chan.samples.capacity(), room);
+}
+
+#[test]
+fn a_retuned_setting_keeps_the_room_for_a_block() {
+    let p = params_for(AtvStandard::Ccir625, AtvModulation::Am);
+    let ctx = ChannelCtx {
+        input_rate: p.rate_hz,
+        largest_block: 4_096,
+    };
+    let mut chan =
+        AtvChannel::new(ctx, settings(ChannelParams::of(&p).expect("atv settings"))).unwrap();
+    let room = chan.samples.capacity();
+    let flipped = AtvParams { invert: true, ..p };
+    chan.apply(
+        settings(ChannelParams::of(&flipped).expect("atv settings")),
+        &mut ChannelOutputs::default(),
+    )
+    .expect("applies");
+    assert_eq!(chan.samples.capacity(), room);
+}
+
+#[test]
 fn apply_changes_the_standard_and_the_geometry_with_it() {
     let mut chan = channel(&params_for(AtvStandard::Ccir625, AtvModulation::Am));
     assert_eq!((chan.picture.width(), chan.picture.height()), (922, 576));
@@ -626,10 +666,7 @@ fn every_pair_of_offered_choices_opens() {
                     let mut chosen = serde_json::to_value(AtvParams::default()).expect("json");
                     chosen[&first.key] = a.clone();
                     chosen[&second.key] = b;
-                    let params = ChannelParams {
-                        type_id: "atv".to_owned(),
-                        settings: chosen,
-                    };
+                    let params = ChannelParams::holding("atv".to_owned(), chosen);
                     let p: AtvParams = params.parse().expect("atv settings");
                     let made = AtvChannel::new(ChannelCtx::at(p.rate_hz), settings(params));
                     assert!(made.is_ok(), "{p:?}: {:?}", made.err());

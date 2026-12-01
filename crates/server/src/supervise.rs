@@ -176,7 +176,8 @@ pub(crate) fn detach(name: &'static str, work: impl Future<Output = ()> + Send +
     drop(runtime.spawn(logged(name.into(), work)));
 }
 
-/// A thread whose panic was told when it happened. Dropping it lets the thread run to its end.
+/// A thread whose panic was told when it happened. Dropping it lets the thread run to its end,
+/// through every run its restart still owes it.
 #[derive(Debug)]
 pub(crate) struct Thread {
     handle: std::thread::JoinHandle<()>,
@@ -188,16 +189,23 @@ impl Thread {
         self.handle.is_finished()
     }
 
-    /// Waits for the thread to end. One that waits to run again after a panic ends instead.
+    /// Waits for the thread to finish its work, through every run its restart still owes it.
+    /// For work that ends by itself, or was told to by its owner.
     pub(crate) fn join(self) {
-        self.stop.ask();
         if self.handle.join().is_err() {
             tracing::error!("a supervised thread unwound past its guard");
         }
     }
+
+    /// Lets the run in progress end and starts no other, then waits for the thread: one that
+    /// waits to run again after a panic ends now. For an owner that lets go of the part.
+    pub(crate) fn stop(self) {
+        self.stop.ask();
+        self.join();
+    }
 }
 
-/// Whether the owner of a thread waits for it to end.
+/// Whether the owner of a thread stopped it.
 #[derive(Debug, Default)]
 struct Stop {
     asked: Mutex<bool>,

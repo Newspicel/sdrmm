@@ -100,6 +100,7 @@ pub struct RemoteIdChannel {
     link: RemoteIdLink,
     frequency_hz: f64,
     front: Front,
+    block: usize,
     tracker: Tracker,
     mapping: Mapping,
     grids: Grids,
@@ -116,6 +117,7 @@ impl NativeChannel for RemoteIdChannel {
             link: params.link,
             frequency_hz: settings.frequency_hz,
             front: Front::new(params.link, settings.frequency_hz)?.holding(ctx.largest_block),
+            block: ctx.largest_block,
             tracker: Tracker::default(),
             mapping: Mapping::natural(2),
             grids: Grids::new().map_err(invalid)?,
@@ -136,7 +138,7 @@ impl Channel for RemoteIdChannel {
             ));
         }
         if params.link != self.link || settings.frequency_hz != self.frequency_hz {
-            self.front = Front::new(params.link, settings.frequency_hz)?;
+            self.front = Front::new(params.link, settings.frequency_hz)?.holding(self.block);
             self.link = params.link;
             self.frequency_hz = settings.frequency_hz;
         }

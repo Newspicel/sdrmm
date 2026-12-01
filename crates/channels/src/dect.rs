@@ -59,6 +59,13 @@ impl Front {
         self
     }
 
+    fn most_bursts(&self, block: usize) -> usize {
+        match self {
+            Self::Carrier(_) => Detector::most_bursts(block),
+            Self::Band(wideband) => wideband.most_bursts(block),
+        }
+    }
+
     fn new(params: DectParams, frequency_hz: f64) -> Result<Self, ChannelError> {
         let (rfp, pp) = (params.sides.accepts_rfp(), params.sides.accepts_pp());
         Ok(match params.span {
@@ -93,6 +100,7 @@ pub struct DectChannel {
     tracker: station::Tracker,
     playout: voice::Playout,
     bursts: Vec<Burst>,
+    block: usize,
     params: DectParams,
     frequency_hz: f64,
     mapping: Mapping,
@@ -159,11 +167,13 @@ impl NativeChannel for DectChannel {
         let params = params(&settings)?;
         let rate = input_rate(params);
         check_rate(ctx, &DESCRIPTOR, rate)?;
+        let front = Front::new(params, settings.frequency_hz)?.holding(ctx.largest_block);
         Ok(Self {
-            front: Front::new(params, settings.frequency_hz)?.holding(ctx.largest_block),
+            bursts: Vec::with_capacity(front.most_bursts(ctx.largest_block)),
+            front,
             tracker: station::Tracker::new(params.band),
             playout: voice::Playout::new(rate),
-            bursts: Vec::new(),
+            block: ctx.largest_block,
             params,
             frequency_hz: settings.frequency_hz,
             mapping: Mapping::natural(2),
@@ -187,7 +197,9 @@ impl Channel for DectChannel {
                     "DECT span changes the input rate; rebuild the channel".to_owned(),
                 ));
             }
-            self.front = Front::new(params, settings.frequency_hz)?;
+            self.front = Front::new(params, settings.frequency_hz)?.holding(self.block);
+            self.bursts.clear();
+            self.bursts.reserve(self.front.most_bursts(self.block));
             self.tracker.clear();
             self.playout.reset();
         } else if params.sides != self.params.sides {

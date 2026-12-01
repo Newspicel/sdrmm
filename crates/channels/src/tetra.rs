@@ -100,6 +100,9 @@ static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescrip
     ..ChannelDescriptor::default()
 });
 
+/// Room for the frames one block reports, held from the start.
+const FRAMES_ROOM: usize = 64;
+
 pub struct TetraChannel {
     demod: Demod,
     receiver: Receiver,
@@ -135,8 +138,8 @@ impl NativeChannel for TetraChannel {
             demod: Demod::new().holding(ctx.largest_block),
             receiver: Receiver::new(),
             dibits: ctx.block(),
-            symbols: Vec::new(),
-            frames: Vec::new(),
+            symbols: ctx.block(),
+            frames: Vec::with_capacity(FRAMES_ROOM),
             constellation: tables::psk_rotated(4, FRAC_PI_4).ok(),
         })
     }

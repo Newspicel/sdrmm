@@ -1,24 +1,28 @@
-use sdrmm_media::{Codec, CodecCache, Media};
+use sdrmm_media::{Codec, Media};
 
 use super::superframe::AudioFormat;
 
-/// Plays DAB+ access units under the codec of their format, kept while the format holds.
+const UNSUPPORTED_RATE: &str = "Unsupported DAB+ sample rate";
+/// The configs a superframe header can name: its rate, SBR, stereo and PS flags.
+const FORMATS: usize = 1 << 4;
+
+/// Plays DAB+ access units under the codec of their format, each built from the start.
 pub struct Playout {
-    codecs: CodecCache<AudioFormat>,
+    codecs: [Result<Codec, String>; FORMATS],
 }
 
 impl Default for Playout {
     fn default() -> Self {
         Self {
-            codecs: CodecCache::new(codec),
+            codecs: std::array::from_fn(|slot| codec(AudioFormat::from_header((slot as u8) << 3))),
         }
     }
 }
 
 impl Playout {
     /// Hands one access unit to `media`, stripped of its PAD and fill, or counts it lost there.
-    pub fn unit(&mut self, unit: &[u8], format: AudioFormat, media: &mut Media) {
-        let codec = match self.codecs.codec(format) {
+    pub fn unit(&self, unit: &[u8], format: AudioFormat, media: &mut Media) {
+        let codec = match self.codec(format) {
             Ok(codec) => codec,
             Err(reason) => return media.lose_unplaced(1, reason),
         };
@@ -29,9 +33,33 @@ impl Playout {
     }
 
     /// Counts `units` access units in `format` lost for `reason`.
-    pub fn lose(&mut self, units: u32, format: AudioFormat, reason: &str, media: &mut Media) {
-        self.codecs.lose(media, format, units, reason);
+    pub fn lose(&self, units: u32, format: AudioFormat, reason: &str, media: &mut Media) {
+        match self.codec(format) {
+            Ok(codec) => media.lose(codec, units, reason),
+            Err(_) => media.lose_unplaced(units, reason),
+        }
     }
+
+    fn codec(&self, format: AudioFormat) -> Result<&Codec, &str> {
+        if !supported(format) {
+            return Err(UNSUPPORTED_RATE);
+        }
+        self.codecs[usize::from(header_flags(format))]
+            .as_ref()
+            .map_err(String::as_str)
+    }
+}
+
+const fn supported(format: AudioFormat) -> bool {
+    matches!(format.sample_rate_hz, 32000 | 48000)
+}
+
+/// The header's rate, SBR, stereo and PS flags, the surround mode below them left out.
+fn header_flags(format: AudioFormat) -> u8 {
+    u8::from(format.sample_rate_hz == 48_000) << 3
+        | u8::from(format.spectral_band_replication) << 2
+        | u8::from(format.stereo_core) << 1
+        | u8::from(format.parametric_stereo)
 }
 
 fn codec(format: AudioFormat) -> Result<Codec, String> {
@@ -60,8 +88,8 @@ impl Bits {
 /// MPEG Surround rides in an extension payload over a plain stereo core, so the config names
 /// the core alone and the surround signalling is left out.
 pub fn audio_specific_config(format: AudioFormat) -> Result<Vec<u8>, &'static str> {
-    if !matches!(format.sample_rate_hz, 32000 | 48000) {
-        return Err("Unsupported DAB+ sample rate");
+    if !supported(format) {
+        return Err(UNSUPPORTED_RATE);
     }
     let mut config = Bits {
         bytes: Vec::with_capacity(4),
@@ -140,6 +168,24 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn every_header_finds_the_codec_built_for_its_flags() {
+        let playout = Playout::default();
+        for byte in 0..=0x7Fu8 {
+            let format = AudioFormat::from_header(byte);
+            assert_eq!(
+                playout.codec(format).ok(),
+                codec(format).as_ref().ok(),
+                "{format:?}"
+            );
+        }
+        let odd = AudioFormat {
+            sample_rate_hz: 44_100,
+            ..AudioFormat::default()
+        };
+        assert_eq!(playout.codec(odd), Err(UNSUPPORTED_RATE));
     }
 
     #[test]

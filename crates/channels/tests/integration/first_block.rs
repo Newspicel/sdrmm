@@ -3,7 +3,8 @@
 //! has something to say: not on its first block, and not when the receiver's LO artifact moves.
 
 use num_complex::Complex;
-use sdrmm_decoder::{AUDIO_RATE, Channel, ChannelCtx, ChannelOutputs};
+use sdrmm_decoder::{Channel, ChannelCtx};
+use sdrmm_decoder_test_support::allocations::{SLACK, host_outputs, spoke, status_cost};
 use sdrmm_test_support::measure_allocs;
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, Control, SettingField};
 use serde_json::Value;
@@ -11,7 +12,6 @@ use serde_json::Value;
 /// The block a narrow channel gets from a fast radio.
 const SHORT: usize = 96;
 const NOISE_AMPLITUDE: f32 = 0.1;
-const SLACK: usize = 64;
 
 /// The longest block the engine hands a channel fed at `rate`: the one it cuts for a radio
 /// running at that same rate, and the slack it holds on top.
@@ -118,28 +118,15 @@ fn reachable(descriptor: &ChannelDescriptor) -> Vec<Reached> {
     reached
 }
 
-/// Outputs with the room the engine holds for a block of `block` samples at `rate`.
-pub(crate) fn host_outputs(block: usize, rate: f64) -> ChannelOutputs {
-    let frames = (block as f64 * f64::from(AUDIO_RATE) / rate).ceil() as usize + SLACK;
-    let mut out = ChannelOutputs::default();
-    out.audio_pcm.reserve(2 * frames);
-    out.events.reserve(16);
-    out
-}
-
 fn noise(len: usize) -> Vec<Complex<f32>> {
     let mut iq = vec![Complex::new(0.0, 0.0); len];
     sdrmm_modem::synth::add_noise(&mut iq, 0x5EED, NOISE_AMPLITUDE);
     iq
 }
 
-/// Whether the block said something, which is the one thing a first block may allocate for.
-pub(crate) fn spoke(out: &ChannelOutputs) -> bool {
-    !out.events.is_empty() || out.status.is_some() || !out.images().is_empty()
-}
-
 /// The allocations of the first block of `settings` at `block` samples, where they are a fault:
-/// the decoder opened and the block said nothing.
+/// the decoder opened, the block handed out no event or picture, and a status it set does not
+/// account for them.
 fn first_block_allocations(settings: &ChannelSettings, block: usize) -> Option<u64> {
     let mut channel = opened(settings, block)?;
     let rate = sdrmm_decoder::input_rate(&settings.params);
@@ -152,7 +139,8 @@ fn first_block_allocations(settings: &ChannelSettings, block: usize) -> Option<u
         channel.lo_artifact_at(Some(rate / 8.0));
         channel.process(&iq, &mut out);
     });
-    (allocations > 0 && !spoke(&out)).then_some(allocations)
+    let unpaid = allocations.saturating_sub(status_cost(out.status.as_ref()));
+    (unpaid > 0 && !spoke(&out)).then_some(unpaid)
 }
 
 #[test]

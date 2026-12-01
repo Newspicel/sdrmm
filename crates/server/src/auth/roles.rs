@@ -51,6 +51,7 @@ pub(crate) const fn command_needs(command: &ClientCommand) -> UserRole {
         | ClientCommand::SubscribeSink { .. }
         | ClientCommand::UnsubscribeSink { .. }
         | ClientCommand::PublishPose { .. }
+        | ClientCommand::SyncClock { .. }
         | ClientCommand::Present { .. }
         | ClientCommand::Point(_) => UserRole::Viewer,
     }

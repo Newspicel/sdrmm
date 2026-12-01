@@ -9,6 +9,7 @@ mod channel;
 mod decode;
 mod frame;
 mod id3;
+mod kept;
 mod layout;
 mod model;
 mod playout;

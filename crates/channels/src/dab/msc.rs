@@ -1,13 +1,18 @@
 use super::DISPERSAL;
 use sdrmm_dsp::{ConvCode, FrameDelay, Prbs, Soft, ViterbiK7, pack_msb_into};
 
-use super::{fic::GENERATORS, protection::Protection};
+use super::{
+    fic::GENERATORS,
+    protection::{MOTHER_RATE, MOTHER_TAIL, Protection},
+};
 
 pub const CU_BITS: usize = 64;
 pub const CUS_PER_CIF: usize = 864;
 pub const CIF_BITS: usize = CU_BITS * CUS_PER_CIF;
 pub const DEPTH: usize = 16;
 pub const PADDING_BITS: usize = 8;
+/// Bytes the largest sub-channel's logical frame takes.
+pub const LOGICAL_BYTES: usize = CIF_BITS / 8;
 
 const MAP: [usize; DEPTH] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15];
 
@@ -24,12 +29,28 @@ pub struct TimeDeinterleaver {
 }
 
 impl TimeDeinterleaver {
+    #[cfg(test)]
     #[must_use]
     pub fn new(fragment: usize) -> Self {
+        let mut deinterleaver = Self::holding(fragment);
+        deinterleaver.set_fragment(fragment);
+        deinterleaver
+    }
+
+    /// A deinterleaver with room for fragments of up to `longest` bits, idle until
+    /// [`Self::set_fragment`].
+    #[must_use]
+    pub fn holding(longest: usize) -> Self {
         Self {
-            delay: FrameDelay::new(fragment, &MAP.map(|lead| DEPTH - lead)),
+            delay: FrameDelay::holding(longest, &MAP.map(|lead| DEPTH - lead)),
             filled: 0,
         }
+    }
+
+    /// Starts over on fragments of `fragment` bits.
+    pub fn set_fragment(&mut self, fragment: usize) {
+        self.delay.set_len(fragment);
+        self.filled = 0;
     }
 
     #[must_use]
@@ -84,17 +105,37 @@ pub struct SubChannelDecoder {
 }
 
 impl SubChannelDecoder {
+    #[cfg(test)]
     #[must_use]
     pub fn new(protection: Protection) -> Self {
-        let fragment = protection.coded_bits();
+        let mut decoder = Self::holding();
+        decoder.tune(protection);
+        decoder
+    }
+
+    /// A decoder with room for the largest sub-channel a CIF carries, idle until
+    /// [`Self::tune`].
+    #[must_use]
+    pub fn holding() -> Self {
+        let mother = MOTHER_RATE * CIF_BITS + MOTHER_TAIL;
+        let steps = mother / GENERATORS.len();
         Self {
-            protection,
-            deinterleaver: TimeDeinterleaver::new(fragment),
-            viterbi: ViterbiK7::new(ConvCode::new(&GENERATORS)),
-            aligned: Vec::new(),
-            mother: Vec::new(),
-            bits: Vec::new(),
+            protection: Protection::fic_for_mode(crate::dab::DabTransmissionMode::I),
+            deinterleaver: TimeDeinterleaver::holding(CIF_BITS),
+            viterbi: ViterbiK7::with_capacity(ConvCode::new(&GENERATORS), steps),
+            aligned: Vec::with_capacity(CIF_BITS),
+            mother: Vec::with_capacity(mother),
+            bits: Vec::with_capacity(steps),
         }
+    }
+
+    /// Starts over on a sub-channel under `protection`. One too long for a CIF never fills
+    /// a fragment, so none of it is decoded.
+    pub fn tune(&mut self, protection: Protection) {
+        let coded = protection.coded_bits();
+        self.protection = protection;
+        self.deinterleaver
+            .set_fragment(if coded <= CIF_BITS { coded } else { 0 });
     }
 
     pub fn frame(&mut self, fragment: &[Soft], out: &mut Vec<u8>) -> Fragment {
@@ -229,7 +270,7 @@ mod tests {
     fn a_subchannel_logical_frame_round_trips() {
         let protection = Protection::eep(64, Eep::A, 3).expect("EEP-A 3 at 64 kbit/s");
         assert_eq!(protection.coded_bits(), 48 * CU_BITS);
-        let mut encoder = SubChannelEncoder::new(protection.clone());
+        let mut encoder = SubChannelEncoder::new(protection);
         let mut decoder = SubChannelDecoder::new(protection);
         let frames: Vec<Vec<u8>> = (0..30).map(|index| payload(192, 7 + index)).collect();
         let mut decoded = Vec::new();
@@ -246,6 +287,38 @@ mod tests {
         for (index, frame) in decoded.iter().enumerate() {
             assert_eq!(*frame, frames[index], "logical frame {index}");
         }
+    }
+
+    #[test]
+    fn a_decoder_holding_room_tunes_to_any_subchannel_without_growing() {
+        let mut decoder = SubChannelDecoder::holding();
+        let mut out = Vec::with_capacity(LOGICAL_BYTES);
+        let room = (
+            decoder.aligned.capacity(),
+            decoder.mother.capacity(),
+            decoder.bits.capacity(),
+            out.capacity(),
+        );
+        for protection in [
+            Protection::eep(1728, Eep::A, 4).expect("the largest EEP-A sub-channel"),
+            Protection::eep(64, Eep::A, 3).expect("EEP-A 3 at 64 kbit/s"),
+        ] {
+            decoder.tune(protection);
+            let fragment = vec![0; protection.coded_bits()];
+            for _ in 0..=DEPTH {
+                decoder.frame(&fragment, &mut out);
+            }
+            assert_eq!(out.len(), protection.frame_bits() / 8);
+        }
+        assert_eq!(
+            room,
+            (
+                decoder.aligned.capacity(),
+                decoder.mother.capacity(),
+                decoder.bits.capacity(),
+                out.capacity(),
+            )
+        );
     }
 
     #[test]
@@ -275,8 +348,8 @@ mod tests {
         let capacity = CU_BITS * usize::from(uep_size_cu(table_index).unwrap_or(0));
         let padding = capacity - protection.coded_bits();
         assert!(padding > 0);
-        let mut encoder = SubChannelEncoder::new(protection.clone());
-        let mut decoder = SubChannelDecoder::new(protection.clone());
+        let mut encoder = SubChannelEncoder::new(protection);
+        let mut decoder = SubChannelDecoder::new(protection);
         let frames: Vec<Vec<u8>> = (0..30)
             .map(|index| payload(protection.frame_bits() / 8, 11 + index))
             .collect();

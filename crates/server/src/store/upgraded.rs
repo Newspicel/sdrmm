@@ -1,8 +1,11 @@
 use rusqlite::{Connection, OptionalExtension, params};
-use sdrmm_wire::{WorkspaceSnapshot, WorkspaceState};
+use sdrmm_wire::{WorkspaceNoticeKind, WorkspaceSnapshot, WorkspaceState};
 use serde_json::Value;
 
-use super::{StoreError, current_snapshot, now_rfc3339, secrets, steps, typed_snapshot};
+use super::{
+    StoreError, coherent_break::insert_notices, current_snapshot, now_rfc3339, secrets, steps,
+    typed_snapshot,
+};
 
 /// A stored text beside the mark of the steps that last found it current.
 #[derive(Clone, Copy)]
@@ -50,11 +53,11 @@ impl StoredRow {
         if is_current(self.mark.as_deref())? {
             return Ok(current_snapshot(&self.json)?);
         }
-        let (snapshot, mark) = steps::upgrade_marked(&serde_json::from_str(&self.json)?)?;
-        if let Some(mark) = &mark {
+        let stepped = steps::upgrade_marked(&serde_json::from_str(&self.json)?)?;
+        if let Some(mark) = &stepped.mark {
             steps::stamp(conn, id, mark)?;
         }
-        Ok(typed_snapshot(&snapshot)?)
+        Ok(typed_snapshot(&stepped.value)?)
     }
 
     pub(super) fn marked(&self) -> Marked<'_> {
@@ -76,11 +79,11 @@ pub(super) struct Upgraded {
 impl Upgraded {
     pub(super) fn of(snapshot: &WorkspaceSnapshot) -> Result<Self, StoreError> {
         let json = serde_json::to_string(snapshot)?;
-        let (upgraded, mark) = steps::upgrade_marked(&serde_json::from_str(&json)?)?;
+        let stepped = steps::upgrade_marked(&serde_json::from_str(&json)?)?;
         Ok(Self {
             json,
-            snapshot: typed_snapshot(&upgraded)?,
-            mark,
+            snapshot: typed_snapshot(&stepped.value)?,
+            mark: stepped.mark,
         })
     }
 
@@ -117,14 +120,15 @@ impl Upgraded {
     }
 }
 
-type Steps = fn(&Value) -> Result<(Value, Option<steps::Mark>), StoreError>;
+type Steps = fn(&Value) -> Result<steps::Stepped, StoreError>;
 
-/// A stored text after its steps: what a read gives, whether that is a new text to store, and
-/// the mark to stamp when it is not.
+/// A stored text after its steps: what a read gives, whether that is a new text to store, the
+/// mark to stamp when it is not, and what the steps changed when it is.
 pub(super) struct Passed {
     pub(super) json: String,
     pub(super) rewritten: bool,
     pub(super) mark: Option<steps::Mark>,
+    notices: Vec<WorkspaceNoticeKind>,
 }
 
 impl Passed {
@@ -138,24 +142,40 @@ impl Passed {
 
     fn of(json: String, steps: Steps) -> Result<Self, StoreError> {
         let stored = serde_json::from_str(&json)?;
-        let (upgraded, mark) = steps(&stored)?;
-        if mark.is_some() || upgraded == stored {
+        let stepped = steps(&stored)?;
+        if stepped.mark.is_some() || stepped.value == stored {
             return Ok(Self {
                 json,
                 rewritten: false,
-                mark,
+                mark: stepped.mark,
+                notices: Vec::new(),
             });
         }
         Ok(Self {
-            json: serde_json::to_string(&upgraded)?,
+            json: serde_json::to_string(&stepped.value)?,
             rewritten: true,
             mark: None,
+            notices: stepped.notices,
         })
     }
 }
 
+/// Runs `work` whole or not at all: in the transaction `conn` is in, or one of its own.
+fn atomically(
+    conn: &Connection,
+    work: impl FnOnce() -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    if !conn.is_autocommit() {
+        return work();
+    }
+    let tx = conn.unchecked_transaction()?;
+    work()?;
+    Ok(tx.commit()?)
+}
+
 /// Workspace `id`'s settings as a read gives them. A row marked current is taken as stored; any
 /// other runs the state steps, is rewritten when they change it and marked when they do not.
+/// What a rewrite changed is kept as the workspace's notices, so the operator hears of it once.
 pub(super) fn read_workspace_state(
     conn: &Connection,
     id: i64,
@@ -175,10 +195,13 @@ pub(super) fn read_workspace_state(
     } else {
         let passed = Passed::of_state(json)?;
         if passed.rewritten {
-            conn.execute(
-                "UPDATE workspace_state SET state = ?2 WHERE workspace_id = ?1",
-                params![id, passed.json],
-            )?;
+            atomically(conn, || {
+                conn.execute(
+                    "UPDATE workspace_state SET state = ?2 WHERE workspace_id = ?1",
+                    params![id, passed.json],
+                )?;
+                insert_notices(conn, id, &passed.notices)
+            })?;
         } else if let Some(mark) = &passed.mark {
             stamp_state(conn, id, mark)?;
         }
@@ -188,18 +211,21 @@ pub(super) fn read_workspace_state(
 }
 
 /// Stores `state` as workspace `id`'s settings the way the state steps leave it, marked when
-/// they leave it as it is.
+/// they leave it as it is and with a notice of what they changed when they do not.
 pub(super) fn write_workspace_state(
     conn: &Connection,
     id: i64,
     state: &WorkspaceState,
 ) -> Result<(), StoreError> {
     let passed = Passed::of_state(serde_json::to_string(state)?)?;
-    conn.execute(
-        "INSERT INTO workspace_state (workspace_id, updated_at, state) VALUES (?1, ?2, ?3) \
-         ON CONFLICT(workspace_id) DO UPDATE SET updated_at = ?2, state = ?3",
-        params![id, now_rfc3339(), passed.json],
-    )?;
+    atomically(conn, || {
+        conn.execute(
+            "INSERT INTO workspace_state (workspace_id, updated_at, state) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(workspace_id) DO UPDATE SET updated_at = ?2, state = ?3",
+            params![id, now_rfc3339(), passed.json],
+        )?;
+        insert_notices(conn, id, &passed.notices)
+    })?;
     if let Some(mark) = &passed.mark {
         stamp_state(conn, id, mark)?;
     }

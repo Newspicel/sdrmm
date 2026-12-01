@@ -116,7 +116,7 @@ pub struct FrameDecoder {
 impl FrameDecoder {
     pub fn new() -> Self {
         Self {
-            viterbi: SoftViterbi::new(7, POLY_FIRST, POLY_SECOND),
+            viterbi: SoftViterbi::new(7, POLY_FIRST, POLY_SECOND).holding(CODED_SYMBOLS / 2),
             deleaved: vec![0.0; CODED_SYMBOLS],
             bits: Vec::with_capacity(CODED_SYMBOLS / 2),
             recoded: Vec::with_capacity(CODED_SYMBOLS),

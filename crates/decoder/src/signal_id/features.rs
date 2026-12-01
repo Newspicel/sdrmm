@@ -31,6 +31,9 @@ const KEYING_GAP_DB: f32 = 6.0;
 const LINE_THRESHOLD_DB: f32 = 6.0;
 const MIN_CLOCK_SEGMENTS: usize = 3;
 
+/// The lines a symbol rate is picked from: one for each series under each detector.
+const MOST_LINES: usize = 4;
+
 const MAX_HARMONIC: usize = 8;
 /// How far under the loudest line its own fundamental may sit and still be read as the clock.
 /// Squaring a two-level series leaves most of the energy in the octave: on an ACARS burst the
@@ -167,11 +170,31 @@ impl Meter {
             scratch: Vec::new(),
             histogram: vec![0.0; HIST_BINS],
             smoothed: vec![0.0; HIST_BINS],
-            peak_bins: Vec::new(),
+            peak_bins: Vec::with_capacity(HIST_BINS),
             bursts: Vec::new(),
             spans: Vec::new(),
             prefix: CyclicPrefixSearch::new(PREFIX_SAMPLES),
         }
+    }
+
+    /// Holds room for zooms of up to `samples`, so measuring one grows nothing.
+    pub fn hold(&mut self, samples: usize) {
+        let line = samples.max(FFT_SIZES[FFT_SIZES.len() - 1] + 1);
+        for series in [
+            &mut self.amplitude,
+            &mut self.frequency,
+            &mut self.weight,
+            &mut self.edge,
+            &mut self.scratch,
+        ] {
+            series.reserve(line);
+        }
+        self.keyed.reserve(samples);
+        self.settled.reserve(samples);
+        self.runs.reserve(samples / MIN_RUN_SAMPLES + 1);
+        self.starts.reserve(samples / (FFT_SIZES[0] / 2) + 1);
+        self.bursts.reserve(samples / 2 + 1);
+        self.spans.reserve(samples / 2 + 1);
     }
 
     pub fn measure(&mut self, zoom: &Zoom, band: &Band) -> Waveform {
@@ -476,16 +499,20 @@ impl Meter {
         } else {
             &[Series::Envelope, Series::Frequency]
         };
-        let mut lines: Vec<(f64, f32)> = Vec::new();
+        let mut found = [(0.0f64, 0.0f32); MOST_LINES];
+        let mut count = 0;
         for &series in series {
             for &detector in &[Detector::Square, Detector::Difference] {
                 self.build_edge(series, detector);
-                if let Some(line) = self.line_search(rate) {
-                    lines.push(line);
+                if let Some(line) = self.line_search(rate)
+                    && line.1 >= LINE_THRESHOLD_DB
+                {
+                    found[count] = line;
+                    count += 1;
                 }
             }
         }
-        lines.retain(|&(_, db)| db >= LINE_THRESHOLD_DB);
+        let lines = &found[..count];
         let (loudest_hz, loudest_db) = lines
             .iter()
             .copied()
@@ -908,6 +935,40 @@ mod tests {
 
     fn measure(iq: Vec<Complex<f32>>) -> Waveform {
         Meter::new().measure(&Zoom { rate: RATE, iq }, &band())
+    }
+
+    fn room(meter: &Meter) -> [usize; 12] {
+        [
+            meter.amplitude.capacity(),
+            meter.frequency.capacity(),
+            meter.weight.capacity(),
+            meter.edge.capacity(),
+            meter.scratch.capacity(),
+            meter.keyed.capacity(),
+            meter.settled.capacity(),
+            meter.runs.capacity(),
+            meter.starts.capacity(),
+            meter.bursts.capacity(),
+            meter.spans.capacity(),
+            meter.peak_bins.capacity(),
+        ]
+    }
+
+    #[test]
+    fn a_meter_measures_a_zoom_in_the_room_it_holds() {
+        let mut keyed = fsk(&[-1.0, 1.0], 2_400.0, 2_000.0, 4_000, 0x1234);
+        for (k, sample) in keyed.iter_mut().enumerate() {
+            if (k / 97) % 2 == 1 {
+                *sample *= 0.001;
+            }
+        }
+        for iq in [fsk(&[-1.0, 1.0], 2_400.0, 2_000.0, 4_000, 0x1234), keyed] {
+            let mut meter = Meter::new();
+            meter.hold(iq.len());
+            let held = room(&meter);
+            meter.measure(&Zoom { rate: RATE, iq }, &band());
+            assert_eq!(room(&meter), held);
+        }
     }
 
     #[test]

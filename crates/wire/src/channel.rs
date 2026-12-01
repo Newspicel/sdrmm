@@ -18,7 +18,10 @@ mod verification;
 
 pub use choices::{ParamChoice, ParamOption, SettingChoice};
 pub use filter_spec::FilterSpec;
-pub use form::{Condition, Control, LanePick, NumberSpec, PresetOption, SettingField, lookup};
+pub use form::{
+    Condition, Control, LanePick, NumberSpec, PresetOption, SettingField, check as check_form,
+    lookup,
+};
 pub use if_filter::{
     DEFAULT_IF_NOTCH_WIDTH_HZ, IfFilter, IfNotch, MAX_IF_EDGE_HZ, MAX_IF_NOTCH_WIDTH_HZ,
     MAX_IF_NOTCHES, MIN_IF_NOTCH_WIDTH_HZ, MIN_IF_PASSBAND_HZ,
@@ -162,8 +165,8 @@ impl ChannelDescriptor {
     }
 
     /// Moves every choice in `settings` the form does not offer onto one it does: the nearest
-    /// for a number, else the default. Answers whether anything moved.
-    pub fn snap_choices(&self, settings: &mut serde_json::Value) -> bool {
+    /// for a number, else the default. Answers the label of each field that moved.
+    pub fn snap_choices(&self, settings: &mut serde_json::Value) -> Vec<String> {
         let defaults = self.defaults.as_ref().map(|held| &held.params.settings);
         form::snap_choices(settings, &self.settings, defaults)
     }

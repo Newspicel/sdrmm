@@ -174,7 +174,7 @@ impl Engine {
         node: Option<&str>,
     ) -> Result<u32, EngineError> {
         let descriptor = descriptor_for(&settings.params)?;
-        let settings = descriptor.shaped(settings)?;
+        let settings = descriptor.shaped(None, settings)?;
         let (mut device_rate, mut center_hz, id) = {
             let mut inner = self.lock();
             let state = inner
@@ -275,7 +275,6 @@ impl Engine {
         settings: ChannelSettings,
     ) -> Result<(), EngineError> {
         let descriptor = descriptor_for(&settings.params)?;
-        let settings = descriptor.shaped(settings)?;
         let (old, sinks, mut device_rate, mut center_hz, node) = {
             let inner = self.lock();
             let state = inner
@@ -299,6 +298,7 @@ impl Engine {
                 info.node.clone(),
             )
         };
+        let settings = descriptor.shaped(Some(&old), settings)?;
         let mut need_host = old != settings;
         let mut orphaned: Vec<ChannelAudioRecording> = Vec::new();
         let mut orphaned_baseband = BasebandSinks::default();

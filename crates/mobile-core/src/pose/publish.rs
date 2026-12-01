@@ -20,12 +20,26 @@ pub struct PoseOut {
 }
 
 impl PoseOut {
-    pub(crate) fn command(&self) -> ClientCommand {
+    /// The pose as the server takes it, its fix time moved onto the server's clock by what a
+    /// clock exchange found.
+    pub(crate) fn command(&self, to_server_us: Option<i64>) -> ClientCommand {
         ClientCommand::PublishPose {
-            fix: self.fix.clone(),
+            fix: self.fix.as_ref().map(|fix| PositionFix {
+                time: on_server_clock(&fix.time, to_server_us),
+                ..fix.clone()
+            }),
             error: self.error.clone(),
         }
     }
+}
+
+fn on_server_clock(time: &str, to_server_us: Option<i64>) -> String {
+    let moved = to_server_us.and_then(|offset_us| {
+        let taken: jiff::Timestamp = time.parse().ok()?;
+        let server_us = taken.as_microsecond().checked_add(offset_us)?;
+        jiff::Timestamp::from_microsecond(server_us).ok()
+    });
+    moved.map_or_else(|| time.to_owned(), |at| at.to_string())
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -251,6 +265,38 @@ mod tests {
         assert_eq!(out.validate(), Ok(()));
         let bare = build_fix(&fix(T0), T0, None, None).expect("valid");
         assert!(bare.attitude.is_empty());
+    }
+
+    #[test]
+    fn a_pose_goes_out_on_the_servers_clock() {
+        let out = PoseOut {
+            fix: Some(build_fix(&fix(T0), T0, None, None).expect("valid")),
+            error: None,
+        };
+        let time_sent = |to_server_us| match out.command(to_server_us) {
+            ClientCommand::PublishPose { fix: Some(fix), .. } => fix.time,
+            other => panic!("not a pose with a fix: {other:?}"),
+        };
+        assert_eq!(time_sent(None), "2026-09-21T14:13:20Z");
+        assert_eq!(time_sent(Some(0)), "2026-09-21T14:13:20Z");
+        assert_eq!(time_sent(Some(3_600_000_250)), "2026-09-21T15:13:20.00025Z");
+        assert_eq!(time_sent(Some(-5_000_000)), "2026-09-21T14:13:15Z");
+        assert_eq!(
+            time_sent(Some(i64::MAX)),
+            "2026-09-21T14:13:20Z",
+            "an offset past the calendar moves nothing"
+        );
+        let lost = PoseOut {
+            fix: None,
+            error: Some("no GPS fix".to_owned()),
+        };
+        assert_eq!(
+            lost.command(Some(5)),
+            ClientCommand::PublishPose {
+                fix: None,
+                error: Some("no GPS fix".to_owned())
+            }
+        );
     }
 
     #[test]

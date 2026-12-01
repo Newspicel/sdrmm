@@ -6,6 +6,12 @@ use rtrb::Consumer;
 pub(crate) trait Spent {
     /// The writer let go and everything it wrote has been read.
     fn spent(&self) -> bool;
+
+    /// The writer died holding the feed. Whoever queues the feeds hears of it later, so the
+    /// relay waits for the next one.
+    fn orphaned(&self) -> bool {
+        false
+    }
 }
 
 impl<T> Spent for Consumer<T> {
@@ -17,7 +23,7 @@ impl<T> Spent for Consumer<T> {
 /// The reading end of a feed that outlives its writer. When a restart replaces the runtime that
 /// writes it, the relay reads what the old writer left, then moves on to the feed queued for the
 /// new one. It ends only when its feed is spent with none queued, so a writer gone for good still
-/// shows as a stopped feed.
+/// shows as a stopped feed. A feed its writer died on is waited on until the next is queued.
 ///
 /// The queue is read at the moment the current feed is found spent, so a feed queued before the
 /// old writer let go is never missed.
@@ -28,7 +34,8 @@ pub(crate) struct Relay<F> {
 }
 
 /// Queues the feeds a [`Relay`] moves on to. For a relay made by [`relay`], a feed must be
-/// queued before the writer of the one read now lets go, or the relay may end first.
+/// queued before the writer of the one read now lets go, or the relay may end first. A writer
+/// that dies instead leaves the relay waiting.
 pub(crate) struct Refeed<F> {
     queue: mpsc::Sender<F>,
 }
@@ -94,7 +101,9 @@ impl<F: Spent> Relay<F> {
                 self.feed = next;
                 Follow::Moved
             }
-            Err(mpsc::TryRecvError::Empty) if self.lasting => Follow::Waiting,
+            Err(mpsc::TryRecvError::Empty) if self.lasting || self.feed.orphaned() => {
+                Follow::Waiting
+            }
             Err(_) => Follow::Ended,
         }
     }
@@ -168,6 +177,34 @@ mod tests {
         assert_eq!(relay.follow(), Follow::Reading);
         assert_eq!(relay.feed_mut().pop(), Ok(3));
         assert_eq!(relay.follow(), Follow::Waiting);
+        drop(refeed);
+        assert_eq!(relay.follow(), Follow::Ended);
+    }
+
+    struct Orphan(bool);
+
+    impl Spent for Orphan {
+        fn spent(&self) -> bool {
+            true
+        }
+
+        fn orphaned(&self) -> bool {
+            self.0
+        }
+    }
+
+    #[test]
+    fn a_relay_waits_on_a_feed_its_writer_died_on_until_the_next_is_queued() {
+        let (mut relay, refeed) = relay(Orphan(true));
+        assert_eq!(relay.follow(), Follow::Waiting);
+        refeed.queue(Orphan(false)).expect("queued");
+        assert_eq!(relay.follow(), Follow::Moved);
+        assert_eq!(relay.follow(), Follow::Ended);
+    }
+
+    #[test]
+    fn a_relay_on_a_feed_its_writer_died_on_ends_with_its_refeed() {
+        let (mut relay, refeed) = relay(Orphan(true));
         drop(refeed);
         assert_eq!(relay.follow(), Follow::Ended);
     }

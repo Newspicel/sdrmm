@@ -30,13 +30,9 @@ impl PoseClock {
         }
     }
 
-    pub fn map(&mut self, fix_time_ns: i64, received_ns: i64) -> i64 {
-        fix_time_ns.saturating_add(self.least_offset(fix_time_ns, received_ns))
-    }
-
-    /// The host time a fix was taken at. A fix clock that agrees with the host is taken at its
-    /// word, so a late delivery moves nothing. One that is off, or ahead of its own delivery,
-    /// is placed through the least offset seen.
+    /// The host time a fix was taken at. A fix clock that agrees with the host, as a synced one
+    /// does, is taken at its word, so a late delivery moves nothing. One that is off, or ahead
+    /// of its own delivery, is placed through the least offset seen.
     pub fn taken_ns(&mut self, fix_time_ns: i64, received_ns: i64) -> i64 {
         let least = self.least_offset(fix_time_ns, received_ns);
         let limit = if self.off {
@@ -68,35 +64,6 @@ mod tests {
     const MS: i64 = 1_000_000;
 
     #[test]
-    fn pose_clock_maps_fix_time_through_the_minimum_offset() {
-        let mut clock = PoseClock::new();
-        assert_eq!(clock.map(1_000 * MS, 1_300 * MS), 1_300 * MS);
-        assert_eq!(clock.map(1_050 * MS, 1_170 * MS), 1_170 * MS);
-        assert_eq!(
-            clock.map(1_100 * MS, 1_400 * MS),
-            1_220 * MS,
-            "a late delivery keeps the smallest offset seen"
-        );
-        for step in 0..62 {
-            let fix = 1_150 * MS + step * 50 * MS;
-            assert_eq!(clock.map(fix, fix + 200 * MS), fix + 120 * MS);
-        }
-        let fix = 5_000 * MS;
-        assert_eq!(
-            clock.map(fix, fix + 200 * MS),
-            fix + 200 * MS,
-            "an offset older than 64 poses is forgotten"
-        );
-    }
-
-    #[test]
-    fn a_phone_clock_ahead_of_the_host_maps_back() {
-        let mut clock = PoseClock::default();
-        assert_eq!(clock.map(10_000 * MS, 8_100 * MS), 8_100 * MS);
-        assert_eq!(clock.map(10_050 * MS, 8_400 * MS), 8_150 * MS);
-    }
-
-    #[test]
     fn an_agreeing_fix_clock_is_taken_at_its_word_however_late_it_arrives() {
         let mut clock = PoseClock::new();
         for (step, late_ms) in [300, 55, 480, 120, 51, 260].into_iter().enumerate() {
@@ -110,7 +77,21 @@ mod tests {
         let mut behind = PoseClock::new();
         assert_eq!(behind.taken_ns(1_000 * MS, 6_300 * MS), 6_300 * MS);
         assert_eq!(behind.taken_ns(1_050 * MS, 6_170 * MS), 6_170 * MS);
-        assert_eq!(behind.taken_ns(1_100 * MS, 6_400 * MS), 6_220 * MS);
+        assert_eq!(
+            behind.taken_ns(1_100 * MS, 6_400 * MS),
+            6_220 * MS,
+            "a late delivery keeps the least offset seen"
+        );
+        for step in 0..62 {
+            let fix = 1_150 * MS + step * 50 * MS;
+            assert_eq!(behind.taken_ns(fix, fix + 5_200 * MS), fix + 5_120 * MS);
+        }
+        let fix = 5_000 * MS;
+        assert_eq!(
+            behind.taken_ns(fix, fix + 5_200 * MS),
+            fix + 5_200 * MS,
+            "an offset older than 64 poses is forgotten"
+        );
         let mut ahead = PoseClock::new();
         assert_eq!(ahead.taken_ns(10_000 * MS, 8_100 * MS), 8_100 * MS);
         assert_eq!(ahead.taken_ns(10_050 * MS, 8_400 * MS), 8_150 * MS);
@@ -141,15 +122,16 @@ mod tests {
     }
 
     #[test]
-    fn jittered_delivery_maps_to_an_even_track() {
+    fn jittered_delivery_of_a_clock_that_is_off_maps_to_an_even_track() {
         let mut clock = PoseClock::new();
         let jitter = [50, 300, 120, 55, 260, 180, 51, 90, 240, 70];
         let mapped: Vec<i64> = (0..200)
             .map(|step| {
                 let fix = step * 50 * MS;
-                clock.map(fix, fix + jitter[step as usize % jitter.len()] * MS) - fix
+                let late = 5_000 + jitter[step as usize % jitter.len()];
+                clock.taken_ns(fix, fix + late * MS) - fix
             })
             .collect();
-        assert!(mapped[10..].iter().all(|&offset| offset == 50 * MS));
+        assert!(mapped[10..].iter().all(|&offset| offset == 5_050 * MS));
     }
 }

@@ -118,15 +118,20 @@ pub(super) fn recovered(sent: Sent, es_n0_db: f64, offset: f32, frames: usize, s
 }
 
 #[test]
-fn very_low_signal_frames_are_found_where_the_start_of_frame_is_lost() {
-    for (es_n0_db, offset, least) in [
-        (-7.0, 0.0003, 3),
-        (-6.0, 0.0, 4),
-        (-3.0, -0.0005, 4),
-        (0.0, 0.0, 4),
+fn very_low_signal_frames_are_read_down_to_where_their_code_gives_out() {
+    for (header, es_n0_db, offset) in [
+        (4, -10.0, 0.0003),
+        (4, -10.0, 0.02),
+        (4, -9.0, -0.004),
+        (9, -6.25, 0.01),
+        (0, -3.0, -0.0005),
+        (4, 0.0, 0.0),
     ] {
-        let found = recovered(Sent::VeryLow(4), es_n0_db, offset, 4, 2);
-        assert!(found >= least, "{es_n0_db} dB: {found} of 4");
+        let found = recovered(Sent::VeryLow(header), es_n0_db, offset, 4, 2);
+        assert_eq!(
+            found, 4,
+            "header {header} at {es_n0_db} dB turning {offset}"
+        );
     }
 }
 
@@ -141,13 +146,19 @@ const fn qpsk(rate: Rate, short: bool, pilots: bool) -> Sent {
 
 #[test]
 fn plain_low_rate_frames_are_found_and_read_near_their_threshold() {
-    for (rate, short, es_n0_db, offset) in [
-        (Rate::R1_4, false, -2.0, 0.003),
-        (Rate::R1_4, true, -1.5, -0.0004),
-        (Rate::R1_2, false, 1.5, -0.01),
+    for (rate, short, pilots, es_n0_db, offset) in [
+        (Rate::R1_4, false, true, -2.5, 0.003),
+        (Rate::R1_4, false, false, -2.5, 0.0),
+        (Rate::R1_4, false, false, -2.5, 0.004),
+        (Rate::R1_4, false, false, -2.0, 0.02),
+        (Rate::R1_4, true, true, -1.5, -0.0004),
+        (Rate::R1_2, false, true, 1.5, -0.01),
     ] {
-        let found = recovered(qpsk(rate, short, true), es_n0_db, offset, 5, 3);
-        assert!(found >= 4, "{rate:?} at {es_n0_db} dB: {found} of 5");
+        let found = recovered(qpsk(rate, short, pilots), es_n0_db, offset, 5, 3);
+        assert_eq!(
+            found, 5,
+            "{rate:?} short {short} pilots {pilots} at {es_n0_db} dB turning {offset}"
+        );
     }
 }
 
@@ -175,7 +186,11 @@ fn sensitivity_table() {
         qpsk(Rate::R1_2, true, true),
         qpsk(Rate::R1_2, false, false),
     ];
-    for sent in modes {
+    let only: String = env_or("DVBS2_MODE", String::new());
+    for sent in modes
+        .into_iter()
+        .filter(|sent| sent.label().contains(&only))
+    {
         let mut row = format!("{:>24}", sent.label());
         let points: String = env_or("DVBS2_POINTS", "-9,-6,-3,0,3".to_owned());
         for es_n0 in points
@@ -196,10 +211,11 @@ fn sensitivity_table() {
 
 /// Frames the FEC alone recovers at `es_n0_db`, the payload handed over perfectly aligned.
 fn genie(header: u8, es_n0_db: f64, frames: usize) -> u32 {
-    use super::vlsnr::VlSnrCodec;
+    use super::{fec::Scratch, vlsnr::VlSnrCodec};
     let Some(mut codec) = VlMode::from_header(header).and_then(VlSnrCodec::new) else {
         return 0;
     };
+    let mut scratch = Scratch::new();
     let sigma = (10f64.powf(-es_n0_db / 10.0) / 2.0).sqrt();
     let mut found = 0;
     for frame in 0..frames {
@@ -215,7 +231,7 @@ fn genie(header: u8, es_n0_db: f64, frames: usize) -> u32 {
             return 0;
         }
         Awgn::with_sigma(sigma).apply(&mut payload, &mut Rng::new(frame as u64 + 11));
-        found += u32::from(codec.decode(&payload).is_some());
+        found += u32::from(codec.decode(&payload, &mut scratch).is_some());
     }
     found
 }
@@ -225,7 +241,13 @@ fn genie(header: u8, es_n0_db: f64, frames: usize) -> u32 {
 fn fec_table() {
     let frames = env_or("DVBS2_FRAMES", 12usize);
     let points: String = env_or("DVBS2_POINTS", "-10,-9,-8,-7,-6".to_owned());
-    for header in [4u8, 9, 0] {
+    let only: Option<u8> = std::env::var("DVBS2_HEADER")
+        .ok()
+        .and_then(|header| header.parse().ok());
+    for header in [4u8, 9, 0]
+        .into_iter()
+        .filter(|&header| only.is_none_or(|only| only == header))
+    {
         let mut row = format!("{header:>3}");
         for es_n0 in points
             .split(',')

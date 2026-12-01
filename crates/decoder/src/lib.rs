@@ -7,6 +7,7 @@ use num_complex::Complex;
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, ChannelStatus, DecoderEvent, PositionFix};
 
 pub mod aircraft;
+mod asked;
 pub mod audio_chain;
 pub mod broadcast;
 pub mod catalog;
@@ -23,6 +24,7 @@ pub mod symbols;
 mod tally;
 pub mod voice;
 
+pub use asked::{reshape, shaped};
 pub use audio_chain::{AudioChain, ClickProfile, DenoiseNets, click_profile};
 pub use encoder::Encoder;
 pub use filter::ChannelFilter;

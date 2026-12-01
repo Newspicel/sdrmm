@@ -286,13 +286,13 @@ impl NativeChannel for SarsatChannel {
         message::prepare();
         Ok(Self {
             search: Search::new(params.bandwidth_hz),
-            demod: Demod::new(),
+            demod: Demod::new().holding(ctx.largest_block),
             syncs: Syncs::new(),
             state: State::Searching,
             frame: Frame::Hunting,
-            chips: Vec::new(),
+            chips: Vec::with_capacity(Demod::longest_output(ctx.largest_block)),
             chip_levels: Mapping::natural(2),
-            levels: Vec::new(),
+            levels: Vec::with_capacity(Demod::longest_output(ctx.largest_block)),
             carrier_hz: 0.0,
             history: [0.0; HISTORY_CHIPS],
             chip_clock: 0,

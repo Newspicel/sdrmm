@@ -14,7 +14,9 @@ pub use sdrmm_test_support::{
 
 pub const CALIBRATION_BENCH: &str = "__calibration";
 
-pub const BASELINE_DOC: &str = "docs/src/development/building.md";
+pub const BASELINE_DOC: &str = "docs/develop/building.md";
+
+pub const BASELINE_DOC_SECTION: &str = "Updating performance baselines";
 
 #[must_use]
 pub fn calibrate() -> f64 {
@@ -69,7 +71,7 @@ pub fn missing_host_baseline(what: &str, record_command: &str) -> String {
     format!(
         "no committed {what} baseline for {host}, so the gate cannot run.\n\
          Record one on a quiet machine of this host and commit it:\n  {record_command}\n\
-         Procedure: {BASELINE_DOC}, \"Performance baselines\".",
+         Procedure: {BASELINE_DOC}, \"{BASELINE_DOC_SECTION}\".",
         host = host_id()
     )
 }
@@ -478,6 +480,16 @@ mod tests {
         assert!(message.contains(&host_id()), "{message}");
         assert!(message.contains(RECORD_COMMAND), "{message}");
         assert!(message.contains(BASELINE_DOC), "{message}");
+    }
+
+    #[test]
+    fn the_missing_baseline_message_points_at_a_procedure_that_exists() {
+        let doc = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(BASELINE_DOC);
+        let text = std::fs::read_to_string(&doc).unwrap();
+        assert!(text.contains(BASELINE_DOC_SECTION), "{}", doc.display());
+        assert!(text.contains(WRITE_BASELINES), "{}", doc.display());
     }
 
     #[test]

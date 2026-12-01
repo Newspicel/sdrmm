@@ -18,7 +18,10 @@ use sdrmm_dsp::{SoftFrame, hdlc_repair};
 use sdrmm_modem::cpm::Mapping;
 use sdrmm_modem::packet::{
     PacketMode, PacketReceiver, RecentFrames, Unmended,
-    ax25::{ADDRESS_LEN, CONTROL_PF, CONTROL_UI, PID_NO_LAYER3, carries_pid, decode_address},
+    ax25::{
+        ADDRESS_LEN, CONTROL_PF, CONTROL_UI, PID_NO_LAYER3, address_ends, carries_pid,
+        decode_address,
+    },
 };
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, DecoderEvent, DecoderFamily, EventKind};
 
@@ -52,6 +55,8 @@ pub struct AprsChannel {
     receiver: PacketReceiver,
     recent: RecentFrames,
     rejects: Unmended<{ 2 * ADDRESS_LEN }>,
+    /// The frame being checked, its weakest bits mended.
+    mended: Vec<u8>,
     levels: Vec<f32>,
     mapping: Mapping,
 }
@@ -100,7 +105,8 @@ impl NativeChannel for AprsChannel {
             receiver: receiver(p.mode).holding(ctx.largest_block),
             recent: RecentFrames::new(DEDUP_SAMPLES),
             rejects: Unmended::new(SETTLE_SAMPLES),
-            levels: Vec::new(),
+            mended: Vec::with_capacity(MAX_FRAME_BYTES),
+            levels: ctx.block(),
             mapping: Mapping::natural(2),
         })
     }
@@ -126,16 +132,19 @@ impl Channel for AprsChannel {
             receiver,
             recent,
             rejects,
+            mended,
             levels,
             mapping,
         } = self;
         recent.advance(iq.len());
         out.reject(rejects.advance(iq.len()));
         let events = &mut out.events;
-        let heard = |frame: SoftFrame<'_>| match checked_packet(frame) {
-            Ok((packet, repaired)) => {
-                rejects.decoded(&repaired);
-                if recent.first(&repaired) {
+        let heard = |frame: SoftFrame<'_>| match checked(frame, mended) {
+            Ok(()) => {
+                rejects.decoded(mended);
+                if recent.first(mended)
+                    && let Some(packet) = parse_frame(mended)
+                {
                     events.push(DecoderEvent::of(&packet));
                 }
             }
@@ -159,19 +168,42 @@ enum Unheard {
     Corrupt,
 }
 
-/// The frame's packet and its bytes, the FCS checked or the weakest bits mended to it. Repair
-/// only runs on frames whose addresses already parse, so noise does not buy CRC trials.
-fn checked_packet(frame: SoftFrame<'_>) -> Result<(AprsPacket, Vec<u8>), Unheard> {
-    parse_frame(frame.bytes).ok_or(Unheard::Noise)?;
+/// Leaves the frame's bytes in `mended`, the FCS checked or the weakest bits mended to it,
+/// and laid out as a packet. Repair only runs on frames whose addresses already parse, so noise
+/// does not buy CRC trials.
+fn checked(frame: SoftFrame<'_>, mended: &mut Vec<u8>) -> Result<(), Unheard> {
+    if !framed(frame.bytes) {
+        return Err(Unheard::Noise);
+    }
     if !frame.whole {
         return Err(Unheard::Corrupt);
     }
-    let mut bytes = frame.bytes.to_vec();
-    if !hdlc_repair(&mut bytes, frame.reliability) {
-        return Err(Unheard::Corrupt);
+    mended.clear();
+    mended.extend_from_slice(frame.bytes);
+    if hdlc_repair(mended, frame.reliability) && framed(mended) {
+        Ok(())
+    } else {
+        Err(Unheard::Corrupt)
     }
-    let packet = parse_frame(&bytes).ok_or(Unheard::Corrupt)?;
-    Ok((packet, bytes))
+}
+
+/// Whether `frame` is laid out as a packet [`parse_frame`] reads: two to [`MAX_ADDRESSES`]
+/// addresses and a control octet. It builds nothing, so a frame that is not costs nothing.
+fn framed(frame: &[u8]) -> bool {
+    let Some(body) = frame.len().checked_sub(2).and_then(|len| frame.get(..len)) else {
+        return false;
+    };
+    let mut at = 0;
+    for count in 1..=MAX_ADDRESSES {
+        let Some(last) = body.get(at..at + ADDRESS_LEN).and_then(address_ends) else {
+            return false;
+        };
+        at += ADDRESS_LEN;
+        if last {
+            return count >= 2 && body.len() > at;
+        }
+    }
+    false
 }
 
 fn latin1(bytes: &[u8]) -> String {
@@ -1264,15 +1296,22 @@ mod tests {
         frame[bit / 8] ^= 1 << (bit % 8);
         let mut reliability = vec![1.0; frame.len() * 8];
         let heard = |reliability: &[f32]| {
-            checked_packet(SoftFrame {
+            let mut mended = Vec::new();
+            let soft = SoftFrame {
                 bytes: &frame,
                 reliability,
                 whole: true,
-            })
+            };
+            checked(soft, &mut mended).map(|()| parse_frame(&mended).expect("a packet"))
         };
         assert_eq!(heard(&reliability).err(), Some(Unheard::Corrupt));
         reliability[bit] = 0.1;
-        assert_position_packet(&heard(&reliability).expect("repaired").0);
+        assert_position_packet(&heard(&reliability).expect("repaired"));
+
+        let noise = [0xFFu8; MIN_FRAME_BYTES];
+        assert!(!framed(&noise));
+        assert_eq!(parse_frame(&noise), None);
+        assert!(framed(&frame));
     }
 
     #[test]

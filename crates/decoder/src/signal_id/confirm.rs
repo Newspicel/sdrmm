@@ -2,7 +2,9 @@ use num_complex::Complex;
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, DecoderEvent, ProtocolMatch};
 
 use super::{Catalog, detect::Band};
-use crate::{Channel, ChannelCtx, ChannelError, ChannelFront, ChannelOutputs, create};
+use crate::{
+    AUDIO_RATE, Channel, ChannelCtx, ChannelError, ChannelFront, ChannelOutputs, create, input_rate,
+};
 
 const MAX_TRIALS: usize = 3;
 
@@ -11,6 +13,11 @@ const MAX_LIVE: usize = 12;
 const DEMOTION: f32 = 0.4;
 
 const SAME_CENTRE: f64 = 0.5;
+
+/// Events a trial's outputs hold room for, as the engine's do.
+const EVENT_ROOM: usize = 16;
+/// Samples a converter may hand out past its ratio.
+const ROOM_SLACK: usize = 64;
 
 /// `event` proves the trial: one of the decoder's proof kinds, not failing its own check.
 pub fn decoded(descriptor: &ChannelDescriptor, catalog: &Catalog, event: &DecoderEvent) -> bool {
@@ -58,11 +65,46 @@ impl Default for Confirmer {
 impl Confirmer {
     pub fn new() -> Self {
         Self {
-            live: Vec::new(),
+            live: Vec::with_capacity(MAX_LIVE),
             refused: Vec::new(),
             filtered: Vec::new(),
             out: ChannelOutputs::default(),
         }
+    }
+
+    /// Starts every trial `catalog` offers at `rate` once and lets it go, so the tables its
+    /// decoders share are built now and not at the first trial.
+    pub fn rehearse(catalog: &Catalog, rate: f64) {
+        let trials = catalog
+            .descriptors()
+            .iter()
+            .filter(|descriptor| descriptor.trial.is_some());
+        for descriptor in trials {
+            for settings in variants(descriptor, 0.0) {
+                drop(ChannelFront::new(&settings.params, rate, 0.0));
+                drop(create(ChannelCtx::at(descriptor.input_rate_hz), &settings));
+            }
+        }
+    }
+
+    /// Holds room for a trial of any decoder in `catalog` on windows of up to `window` samples
+    /// at `rate`, so running one grows nothing here.
+    pub fn hold(&mut self, catalog: &Catalog, window: usize, rate: f64) {
+        if !(rate.is_finite() && rate > 0.0) {
+            return;
+        }
+        let fastest = catalog
+            .descriptors()
+            .iter()
+            .filter(|descriptor| descriptor.trial.is_some())
+            .flat_map(|descriptor| variants(descriptor, 0.0))
+            .map(|settings| input_rate(&settings.params))
+            .filter(|rate| rate.is_finite())
+            .fold(0.0, f64::max);
+        let at = |to: f64| (window as f64 * to / rate).ceil() as usize + ROOM_SLACK;
+        self.filtered.reserve(at(fastest));
+        self.out.audio_pcm.reserve(2 * at(f64::from(AUDIO_RATE)));
+        self.out.events.reserve(EVENT_ROOM);
     }
 
     /// How many decoders would not start and are not tried again.

@@ -7,6 +7,8 @@ use super::{classify::Verdict, detect::Band};
 const WINDOWS: usize = 5;
 const SAME_CENTRE: f64 = 0.5;
 const SAME_WIDTH: f64 = 2.0;
+/// The signals tracked while a window is settled: the last window's bands and this one's.
+const MOST_TRACKED: usize = 2 * super::detect::MAX_BANDS;
 
 #[derive(Clone, Copy)]
 struct Seen {
@@ -102,7 +104,7 @@ impl Default for Tracker {
 impl Tracker {
     pub fn new() -> Self {
         Self {
-            tracked: Vec::new(),
+            tracked: Vec::with_capacity(MOST_TRACKED),
         }
     }
 

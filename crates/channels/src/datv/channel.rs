@@ -128,6 +128,8 @@ pub fn channel_filter(p: &DatvParams) -> FilterSpec {
 
 /// The samples a resampled block may run over its nominal length.
 const RESAMPLER_SLACK: usize = 2;
+/// Acquisition reports once a second, so a block ends one report at most; room for two.
+const REPORTS_A_BLOCK: usize = 2;
 
 fn demodulator(standard: DatvStandard, roll_off: DatvRollOff) -> Result<LinearDemod, ChannelError> {
     let constellation = tables::psk_rotated(4, std::f64::consts::FRAC_PI_4)
@@ -155,6 +157,7 @@ struct MediaSelection {
 }
 
 pub struct DatvChannel {
+    ctx: ChannelCtx,
     params: DatvParams,
     acquisition: Acquisition,
     reports: Vec<Acquired>,
@@ -230,6 +233,25 @@ impl DatvChannel {
         out.symbols.linear(&self.points, &table.table, rate, offset);
     }
 
+    /// The most symbol-spaced samples one block becomes, and the slack of the resampler.
+    fn widest(&self) -> usize {
+        self.ctx
+            .largest_block_at(SPS as f64 * self.params.symbol_rate)
+            + RESAMPLER_SLACK
+    }
+
+    /// Readies the DVB-S2 receiver where it is the one in use: every codec built and room
+    /// for a frame and the packets it carries held, so no frame builds or grows anything.
+    fn hold_second(&mut self) {
+        if self.params.standard == DatvStandard::DvbS2 {
+            self.second.hold(self.widest());
+            self.second_out = Dvbs2Output::holding();
+            let room = self.second_out.packets.capacity();
+            self.packets
+                .reserve(room.saturating_sub(self.packets.len()));
+        }
+    }
+
     fn rebuild(&mut self) -> Result<(), ChannelError> {
         let rate = input_rate_hz(&self.params);
         self.acquisition = Acquisition::new(self.params.symbol_rate, rate);
@@ -237,6 +259,7 @@ impl DatvChannel {
         self.demod = demodulator(self.params.standard, self.params.roll_off)?;
         self.decoder = DvbsDecoder::new(self.params.code_rate.puncture(), self.params.symbol_rate);
         self.second = Dvbs2Decoder::new();
+        self.hold_second();
         self.demux = TsDemux::new();
         self.demux.select(self.params.program);
         self.second.select(self.params.input_stream);
@@ -542,9 +565,10 @@ impl NativeChannel for DatvChannel {
         check_rate(ctx, &DESCRIPTOR, rate)?;
         let widest = ctx.largest_block_at(SPS as f64 * params.symbol_rate) + RESAMPLER_SLACK;
         let mut channel = Self {
+            ctx,
             params,
             acquisition: Acquisition::new(params.symbol_rate, rate),
-            reports: Vec::new(),
+            reports: Vec::with_capacity(REPORTS_A_BLOCK),
             resampler: FracResampler::new(SPS as f64 * params.symbol_rate / rate),
             demod: demodulator(params.standard, params.roll_off)?.holding(widest),
             decoder: DvbsDecoder::new(params.code_rate.puncture(), params.symbol_rate),
@@ -554,7 +578,7 @@ impl NativeChannel for DatvChannel {
             symbols: Vec::with_capacity(widest),
             packets: Vec::new(),
             second_out: Dvbs2Output::default(),
-            protocols: Vec::new(),
+            protocols: Vec::with_capacity(MAX_PROTOCOLS),
             units: Vec::new(),
             last: Acquired::default(),
             reported: DvbsMetrics::default(),
@@ -566,9 +590,7 @@ impl NativeChannel for DatvChannel {
             points: Vec::new(),
             second_table: None,
         };
-        if params.standard == DatvStandard::DvbS2 {
-            channel.second.hold(widest);
-        }
+        channel.hold_second();
         channel.media.enable_clock();
         channel.demux.select(params.program);
         channel.second.select(params.input_stream);

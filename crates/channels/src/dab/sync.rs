@@ -58,13 +58,37 @@ fn prefix_sum(
 /// Cyclic-prefix coherence over [`ALIGN_SYMBOLS`] symbols for every candidate start, from
 /// running sums of the lag products, so a candidate costs a few subtractions instead of a
 /// pass over every guard interval.
-#[derive(Default)]
 pub struct Aligner {
     lags: Vec<Complex<f64>>,
     power: Vec<f64>,
     offsets: [usize; ALIGN_SYMBOLS],
     low: usize,
     width: usize,
+}
+
+/// The widest search the channel asks for: mode I's guard interval, or the window around a null.
+const WIDEST_SPAN: usize = {
+    let guard = Mode::new(TransmissionMode::I).guard;
+    if guard > 2 * SEARCH {
+        guard
+    } else {
+        2 * SEARCH
+    }
+};
+/// Running sums one search keeps: one row a symbol, each the span, its margins and a guard long.
+const SUMS: usize =
+    ALIGN_SYMBOLS * (WIDEST_SPAN + 2 * SEARCH_STRIDE + Mode::new(TransmissionMode::I).guard + 1);
+
+impl Default for Aligner {
+    fn default() -> Self {
+        Self {
+            lags: Vec::with_capacity(SUMS),
+            power: Vec::with_capacity(SUMS),
+            offsets: [0; ALIGN_SYMBOLS],
+            low: 0,
+            width: 0,
+        }
+    }
 }
 
 impl Aligner {

@@ -90,7 +90,21 @@ fn interval_samples(p: &IdentParams) -> usize {
     wanted.max(MIN_WINDOW)
 }
 
+/// The longest window `p` analyses.
+fn window_samples(p: &IdentParams) -> usize {
+    interval_samples(p).min(MAX_WINDOW)
+}
+
 impl IdentChannel {
+    /// Holds room for the windows `p` analyses, so analysing one grows no scratch.
+    fn hold(&mut self, p: &IdentParams) {
+        let window = window_samples(p);
+        self.window
+            .reserve(window.saturating_sub(self.window.len()));
+        self.meter.hold(window + 1);
+        self.confirmer.hold(&self.catalog, window, INPUT_RATE_HZ);
+    }
+
     fn restart(&mut self) {
         self.window.clear();
         self.pending = 0;
@@ -261,8 +275,8 @@ impl NativeChannel for IdentChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = params(&settings)?;
-        Ok(Self {
-            window: Vec::with_capacity(interval_samples(&params).min(MAX_WINDOW)),
+        let mut channel = Self {
+            window: Vec::new(),
             params,
             frequency_hz: settings.frequency_hz,
             pending: 0,
@@ -274,7 +288,11 @@ impl NativeChannel for IdentChannel {
             artifact_hz: None,
             block_power: Vec::with_capacity(MAX_WINDOW / OCCUPANCY_BLOCK),
             last_heard: None,
-        })
+        };
+        let held = channel.params;
+        channel.hold(&held);
+        confirm::Confirmer::rehearse(&channel.catalog, INPUT_RATE_HZ);
+        Ok(channel)
     }
 }
 
@@ -289,6 +307,9 @@ impl Channel for IdentChannel {
             || settings.frequency_hz != self.frequency_hz
         {
             self.forget();
+        }
+        if window_samples(&params) > window_samples(&self.params) {
+            self.hold(&params);
         }
         self.params = params;
         self.frequency_hz = settings.frequency_hz;
@@ -402,6 +423,20 @@ mod tests {
             &iq[iq.len() - (MAX_WINDOW - 1)..]
         );
         assert!(out.events.is_empty());
+    }
+
+    #[test]
+    fn a_longer_interval_holds_its_window_before_the_first_block() {
+        let mut channel = channel(IdentParams::default()).expect("ident channel");
+        let long = IdentParams {
+            interval_ms: 2_000,
+            ..IdentParams::default()
+        };
+        let longer = ChannelParams::new("ident", &long).expect("ident settings");
+        channel
+            .apply(settings(longer), &mut ChannelOutputs::default())
+            .expect("applies");
+        assert!(channel.window.capacity() >= MAX_WINDOW);
     }
 
     #[test]

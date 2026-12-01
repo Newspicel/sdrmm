@@ -26,6 +26,7 @@ use sdrmm_decoder::{
 const INPUT_RATE_HZ: u32 = 8_000;
 const BAUD: u32 = 100;
 const TONES: usize = 4;
+const BITS_PER_SYMBOL: usize = TONES.ilog2() as usize;
 const BANDWIDTH_HZ: f64 = 6_000.0;
 const FILTER_TAPS: usize = 127;
 
@@ -115,6 +116,12 @@ impl HorusReceiver {
         })
     }
 
+    /// Holds room for the tone levels of up to `symbols` symbols a block.
+    fn holding(mut self, symbols: usize) -> Self {
+        self.levels.reserve(symbols);
+        self
+    }
+
     pub(crate) fn process(&mut self, iq: &[Complex<f32>], frames: &mut Vec<HorusFrame>) {
         let first = frames.len();
         let Self {
@@ -170,9 +177,10 @@ impl NativeChannel for HorusChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         params(&settings)?;
         let (low, high) = occupied_band();
+        let symbols = ctx.largest_block_at(f64::from(BAUD));
         Ok(Self {
-            receiver: HorusReceiver::new((low as f32, high as f32))?,
-            frames: Vec::new(),
+            receiver: HorusReceiver::new((low as f32, high as f32))?.holding(symbols),
+            frames: Vec::with_capacity(framer::most_frames(symbols * BITS_PER_SYMBOL)),
         })
     }
 }

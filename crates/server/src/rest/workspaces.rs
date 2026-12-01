@@ -266,16 +266,15 @@ fn hold_settings(
 ) -> Result<(), AppError> {
     let live = app.engine.snapshot();
     let resolved = app.resolved.current();
+    let mut saved = app.store.workspace_state(id)?;
     let placed: Vec<(String, ChannelSettings)> = placed
         .iter()
         .map(|(node, settings)| {
-            (
-                node.clone(),
-                super::nodes::held(kept_on(&resolved.patch, &live, node, settings)),
-            )
+            let kept = saved.channel(node).map(|kept| &kept.settings);
+            let settings = kept_on(&resolved.patch, &live, node, settings);
+            (node.clone(), super::nodes::held(kept, settings))
         })
         .collect();
-    let mut saved = app.store.workspace_state(id)?;
     for (node, settings) in &placed {
         saved.put_channel(node, settings.clone());
     }

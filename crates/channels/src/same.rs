@@ -122,6 +122,7 @@ impl NativeChannel for SameChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         params(&settings)?;
+        codes::load();
         Ok(Self {
             demod: Demod::new().holding(ctx.largest_block),
             framer: Framer::default(),

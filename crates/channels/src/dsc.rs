@@ -80,7 +80,7 @@ mod modulate;
 mod sensitivity;
 
 use demod::{BAUD, FskDemod, RATE, find_phasing};
-use frame::{Received, decode_at, frame_bits};
+use frame::{Call, Received, decode_at, frame_bits};
 use message::{DscMessage, Format};
 use symbol::{LEADING_DX_PHASING, RX_DELAY, SYMBOL_BITS};
 
@@ -128,6 +128,8 @@ pub struct DscDecoder {
     hard: Vec<u8>,
     scanned: usize,
     waiting: Option<(usize, usize)>,
+    /// The calls handed out with a failed ECC, until the channel books them.
+    lost: Tally,
 }
 
 impl DscDecoder {
@@ -138,13 +140,14 @@ impl DscDecoder {
             hard: Vec::with_capacity(2 * MAX_BITS_WINDOW),
             scanned: 0,
             waiting: None,
+            lost: Tally::default(),
         }
     }
 
     #[cfg(test)]
     pub fn process(&mut self, iq: &[Complex<f32>], out: &mut Vec<DscMessage>) {
         self.demodulate(iq);
-        self.scan(out, &mut Tally::default());
+        self.scan(|message| out.push(message));
     }
 
     /// Demodulates `iq` onto the bit buffers and returns where its soft bits start.
@@ -159,8 +162,8 @@ impl DscDecoder {
         before
     }
 
-    /// Reads every call the bits hold, booking in `losses` each one whose ECC fails.
-    fn scan(&mut self, out: &mut Vec<DscMessage>, losses: &mut Tally) {
+    /// Hands every call the bits hold to `read`, counting each one whose ECC fails as lost.
+    fn scan(&mut self, mut read: impl FnMut(DscMessage)) {
         loop {
             let Some(offset) = self.hard.get(self.scanned..).and_then(find_phasing) else {
                 self.scanned = self.scanned.max(self.phasing_search_end());
@@ -172,9 +175,9 @@ impl DscDecoder {
                 Outcome::Skip => self.scanned = found + SYMBOL_BITS,
                 Outcome::Emit(message, end) => {
                     if !message.ecc_ok() {
-                        losses.reject(1);
+                        self.lost.reject(1);
                     }
-                    out.push(*message);
+                    read(*message);
                     self.scanned = end.max(found + SYMBOL_BITS);
                 }
             }
@@ -201,24 +204,24 @@ impl DscDecoder {
             hard: &self.hard,
             soft: &self.soft,
         };
-        if let Some((start, message)) = best_valid(&received, found) {
+        if let Some((start, call)) = best_valid(&received, found) {
             self.waiting = None;
-            let end = start + frame_bits(&message);
-            return Outcome::Emit(Box::new(message), end);
+            let end = start + frame_bits(&call);
+            return Outcome::Emit(Box::new(received.message(start, &call)), end);
         }
         let primary = decode_at(&received, found);
-        if primary.format == Format::Unknown {
+        if primary.check.format == Format::Unknown {
             return Outcome::Skip;
         }
-        let settled =
-            primary.is_complete() && available >= frame_bits(&primary) + CHAR_PAIR_BITS * RX_DELAY;
+        let settled = primary.check.is_complete()
+            && available >= frame_bits(&primary) + CHAR_PAIR_BITS * RX_DELAY;
         if !settled && available < MAX_FRAME_BITS {
             self.waiting = Some((found, self.hard.len()));
             return Outcome::Wait;
         }
         self.waiting = None;
         let end = found + frame_bits(&primary);
-        Outcome::Emit(Box::new(primary), end)
+        Outcome::Emit(Box::new(received.message(found, &primary)), end)
     }
 
     fn trim(&mut self) {
@@ -238,12 +241,13 @@ impl DscDecoder {
     }
 }
 
-fn best_valid(received: &Received, found: usize) -> Option<(usize, DscMessage)> {
-    let mut best: Option<(usize, usize, DscMessage)> = None;
+fn best_valid(received: &Received, found: usize) -> Option<(usize, Call)> {
+    let mut best: Option<(usize, usize, Call)> = None;
     for start in (0..LEADING_DX_PHASING).filter_map(|back| found.checked_sub(back * CHAR_PAIR_BITS))
     {
-        let message = decode_at(received, start);
-        if message.format == Format::Unknown || !message.is_complete() || !message.ecc_ok() {
+        let call = decode_at(received, start);
+        let check = call.check;
+        if check.format == Format::Unknown || !check.is_complete() || !check.ecc_ok() {
             continue;
         }
         let score = received.phasing_score(start);
@@ -251,10 +255,10 @@ fn best_valid(received: &Received, found: usize) -> Option<(usize, DscMessage)> 
             .as_ref()
             .is_none_or(|(best_score, _, _)| score > *best_score)
         {
-            best = Some((score, start, message));
+            best = Some((score, start, call));
         }
     }
-    best.map(|(_, start, message)| (start, message))
+    best.map(|(_, start, call)| (start, call))
 }
 
 pub fn to_datalink(message: &DscMessage) -> DataLinkMessage {
@@ -280,7 +284,6 @@ pub fn to_datalink(message: &DscMessage) -> DataLinkMessage {
 pub struct DscChannel {
     decoder: DscDecoder,
     rail: Mapping,
-    messages: Vec<DscMessage>,
 }
 
 fn params(settings: &ChannelSettings) -> Result<DscParams, ChannelError> {
@@ -305,7 +308,6 @@ impl NativeChannel for DscChannel {
         Ok(Self {
             decoder: DscDecoder::new(),
             rail: Mapping::natural(2),
-            messages: Vec::new(),
         })
     }
 }
@@ -328,12 +330,13 @@ impl Channel for DscChannel {
             BAUD,
             self.decoder.demod.frequency_error_hz(),
         );
-        self.decoder.scan(&mut self.messages, out.losses_mut());
-        out.events.extend(
-            self.messages.drain(..).map(|message| {
-                DecoderEvent::tagged(EventKind::named("dsc"), &to_datalink(&message))
-            }),
-        );
+        self.decoder.scan(|message| {
+            out.events.push(DecoderEvent::tagged(
+                EventKind::named("dsc"),
+                &to_datalink(&message),
+            ));
+        });
+        out.book(&mut self.decoder.lost);
     }
 }
 

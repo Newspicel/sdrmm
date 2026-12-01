@@ -1,7 +1,7 @@
 {
   "entry": "ppm2-matched-reference",
   "seed": 2994,
-  "sensitivity_db_1e2": 9.02722733790851,
+  "sensitivity_db_1e2": 9.029731386002354,
   "sensitivity_db_1e3": 11.005619189323152,
   "sensitivity_db_1e4": 12.318989021532463,
   "rows": [

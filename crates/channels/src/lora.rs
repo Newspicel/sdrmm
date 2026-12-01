@@ -264,10 +264,11 @@ impl NativeChannel for LoraChannel {
         let params = params(&settings)?;
         params.validate().map_err(ChannelError::InvalidSettings)?;
         check_rate(ctx, &DESCRIPTOR, input_rate(&params))?;
+        let decoder = Decoder::new(&layout(&params), settings.frequency_hz);
         Ok(Self {
-            decoder: Decoder::new(&layout(&params), settings.frequency_hz),
+            frames: Vec::with_capacity(decoder.most_frames(ctx.largest_block)),
+            decoder,
             keys: Keyring::new(&params.keys).map_err(ChannelError::InvalidSettings)?,
-            frames: Vec::new(),
             params,
         })
     }

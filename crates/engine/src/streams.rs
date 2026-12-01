@@ -183,6 +183,7 @@ impl Engine {
                 status.error,
             );
         }
+        self.voice_changed();
         self.emit(ServerEvent::StateChanged {
             scope: StateScope::Recordings,
         });

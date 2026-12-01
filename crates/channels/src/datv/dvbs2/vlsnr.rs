@@ -3,10 +3,11 @@ use num_complex::Complex;
 #[cfg(any(test, feature = "synth"))]
 use super::frame::modulate;
 use super::{
-    bb::{BaseBandData, BaseBandFrame},
+    bb::BaseBandFrame,
     bch::Bch,
+    fec::Scratch,
     frame::{Constellation, Modulation, demodulate},
-    ldpc::{Frame, Ldpc, Rate, Shape},
+    ldpc::{Code, Frame, Rate, Shape},
     level::{Axes, Level},
     pl::{self, Scrambler, Signalling},
 };
@@ -17,9 +18,6 @@ const CORRECT: usize = 12;
 
 pub const HEADER: usize = 900;
 pub const PATTERN_BITS: usize = 896;
-/// The least [`read_header`] confidence a frame is read at. Noise alone scores about 0.024 for
-/// one sigma, so this sits six sigma above it, while a header at -10 dB Es/N0 still scores 0.3.
-pub const CONFIDENCE: f32 = 0.15;
 const SUPERFRAME_RUN: usize = 1440;
 const SUPERFRAME_PILOT: usize = 90;
 const SUPERFRAME_TAIL: usize = 54;
@@ -342,6 +340,7 @@ pub const CATALOGUE: [VlMode; 9] = [
 ];
 
 impl VlMode {
+    #[cfg(any(test, feature = "synth"))]
     #[must_use]
     pub fn from_header(header: u8) -> Option<Self> {
         CATALOGUE.iter().copied().find(|mode| mode.header == header)
@@ -409,100 +408,183 @@ const fn keeps(index: usize, row: usize) -> bool {
     WALSH[index] >> (15 - row) & 1 == 1
 }
 
-/// Each row of `pattern` correlated with the same row of `base`, and the energy of all rows.
-fn row_sums(pattern: &[Complex<f32>], base: &[Complex<f32>]) -> ([Complex<f32>; 16], f32) {
-    let mut rows = [Complex::new(0.0f32, 0.0); 16];
-    let mut energy = 0.0f32;
-    for ((row, symbols), base) in rows
-        .iter_mut()
-        .zip(pattern.as_chunks::<ROW_BITS>().0)
-        .zip(base.as_chunks::<ROW_BITS>().0)
-    {
-        for (&symbol, &known) in symbols.iter().zip(base) {
-            *row += symbol * known.conj();
-            energy += symbol.norm_sqr();
-        }
-    }
-    (rows, energy)
-}
-
-/// `rows` with the phase they turn from row to row taken out, so a carrier offset the search
-/// has not yet measured cannot pull rows at one end of the header against those at the other.
-/// The turn is read off squared row to row steps, which the unknown row signs leave alone.
-fn untwist(rows: &[Complex<f32>; 16]) -> [Complex<f32>; 16] {
-    let doubled = rows
-        .windows(2)
-        .fold(Complex::new(0.0f32, 0.0), |sum, pair| {
-            let step = pair[1] * pair[0].conj();
-            sum + step * step
-        });
-    let step = doubled.arg() / 2.0;
-    let mut out = *rows;
-    for (row, value) in out.iter_mut().enumerate() {
-        *value *= Complex::from_polar(1.0, -step * row as f32);
-    }
-    out
-}
-
-/// The Walsh word whose row signs best fit `rows`, and the normalized correlation it reaches,
-/// `score` reading the signed sum of the rows.
-fn walsh(rows: &[Complex<f32>; 16], energy: f32, score: impl Fn(Complex<f32>) -> f32) -> (u8, f32) {
-    let mut best = (f32::NEG_INFINITY, 0u8);
-    for index in 0..WALSH.len() {
-        let sum = rows
-            .iter()
-            .enumerate()
-            .fold(Complex::new(0.0f32, 0.0), |sum, (row, &value)| {
-                if keeps(index, row) {
-                    sum + value
-                } else {
-                    sum - value
-                }
-            });
-        let score = score(sum);
-        if score > best.0 {
-            best = (score, index as u8);
-        }
-    }
-    (
-        best.1,
-        best.0 / (energy * PATTERN_BITS as f32).sqrt().max(1e-12),
-    )
-}
-
-#[must_use]
-pub fn read_header(symbols: &[Complex<f32>]) -> Option<(u8, f32)> {
-    let pattern = symbols.get(PATTERN_START..HEADER - PATTERN_START)?;
-    let (rows, energy) = row_sums(pattern, &BASE);
-    Some(walsh(&rows, energy, |sum| sum.re))
-}
-
-/// The least coherence the PLHEADER of a VL-SNR frame shows before its own header is read.
-/// Noise reaches it at about one position in 20, and the header read after weeds those out,
-/// while a frame at -9 dB Es/N0 shows about 0.33.
-pub const PLHEADER_COHERENCE: f32 = 0.2;
+/// The least an opening fits before its frame is read. Noise scores about 0.03 a sigma and
+/// tops out near 0.09 over every mode and rotation tried, an opening at -10 dB Es/N0 scores
+/// 0.3.
+pub const CONFIDENCE: f32 = 0.15;
 /// The symbols of known content a VL-SNR frame opens with: its PLHEADER and its own header.
 pub const KNOWN: usize = pl::HEADER + HEADER;
 /// Where the pattern of a VL-SNR header starts, counted from the frame's PLHEADER.
 const OPENING_PATTERN: usize = pl::HEADER + PATTERN_START;
+/// The known symbols of an opening: all but the padding of its header.
+const MATCHED: usize = pl::HEADER + PATTERN_BITS;
+/// The stretches an opening is summed over one by one: the start of frame, the signalling
+/// code and the 16 rows of the header. A carrier the search has not measured turns little
+/// within one, and the unknown sign of a row stays within it.
+const STRETCHES: usize = 2 + ROWS.len();
+/// The Es/N0 the search is laid out for: -10.5 dB.
+const FAINTEST: f32 = 0.09;
+/// The deviations under its mean an opening that faint may fall and still be looked at.
+const GLIMPSE_MARGIN: f32 = 3.0;
+/// The carrier rotation an opening is searched over either side of the guess, in radians a
+/// symbol. At its edge a row still sums to three quarters.
+const WIDEST_ROTATION: f32 = 0.045;
+/// The step of that search: a quarter of the opening's main lobe.
+const ROTATION_STEP: f32 = 1.5 / KNOWN as f32;
+/// Halvings of the step the best rotation is refined by.
+const REFINEMENTS: usize = 8;
+/// The symbols of a row summed as one when an opening is matched. Half a row, since a carrier
+/// that turns half a cycle from row to row looks like another mode's row signs: only the turn
+/// within a row tells the two apart.
+const HALF_ROW: usize = ROW_BITS / 2;
 
-/// A VL-SNR frame found by its PLHEADER, which for these frames carries no unknown bit.
+/// What a first look shows of a VL-SNR opening at one place in the stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glimpse {
+    Nothing,
+    /// Every stretch received so far fits; the rest is yet to arrive.
+    Partial,
+    Opening,
+}
+
+/// The known opening of a VL-SNR frame, matched as a whole.
 #[derive(Clone, Copy, Debug)]
-pub struct Found {
-    pub set: VlSet,
+pub struct Opening {
+    pub mode: VlMode,
+    /// How closely the opening follows the mode's symbols, from 0 for noise to 1.
     pub coherence: f32,
+    /// The carrier rotation left over the guess, in radians a symbol.
+    pub rotation: f32,
+    /// The phase of the frame's first symbol once that rotation is taken out.
     pub reference: Complex<f32>,
+    /// The size of the opening's sum, what a pilot block's sum is weighed against.
+    pub weight: f32,
+}
+
+impl Opening {
+    /// The Es/N0 the opening arrived at.
+    #[must_use]
+    pub fn snr(&self) -> f32 {
+        let signal = self.coherence * self.coherence;
+        signal / (1.0 - signal).max(f32::EPSILON)
+    }
+}
+
+/// An opening summed piece by piece against what the guessed carrier makes of it.
+struct Stretches {
+    start: Complex<f32>,
+    code: Complex<f32>,
+    halves: [Complex<f32>; 2 * ROWS.len()],
+    energy: f32,
+}
+
+impl Stretches {
+    /// Every piece turned back by `rotation` radians a symbol from the frame's first.
+    fn turned(&self, rotation: f32) -> Self {
+        let turn = |middle: f32| Complex::from_polar(1.0, -rotation * middle);
+        let step = turn(HALF_ROW as f32);
+        let mut next = turn(HALF_MIDDLE);
+        Self {
+            start: self.start * turn(START_MIDDLE),
+            code: self.code * turn(CODE_MIDDLE),
+            halves: self.halves.map(|half| {
+                let turned = half * next;
+                next *= step;
+                turned
+            }),
+            energy: self.energy,
+        }
+    }
+
+    /// The whole opening summed as `mode` sends it.
+    fn sum(&self, mode: VlMode) -> Complex<f32> {
+        let header = match mode.set {
+            VlSet::One => self.start + self.code,
+            VlSet::Two => self.start - self.code,
+        };
+        self.halves
+            .iter()
+            .enumerate()
+            .fold(header, |sum, (half, &value)| {
+                if keeps(usize::from(mode.header), half / 2) {
+                    sum + value
+                } else {
+                    sum - value
+                }
+            })
+    }
+
+    /// The mode and rotation the opening fits best, and the sum they reach.
+    fn best(&self) -> (VlMode, f32, Complex<f32>) {
+        let steps = (WIDEST_ROTATION / ROTATION_STEP).ceil() as i32;
+        let mut best = (CATALOGUE[0], 0.0f32, Complex::new(0.0f32, 0.0));
+        for step in -steps..=steps {
+            let rotation = step as f32 * ROTATION_STEP;
+            let turned = self.turned(rotation);
+            for mode in CATALOGUE {
+                let sum = turned.sum(mode);
+                if sum.norm_sqr() > best.2.norm_sqr() {
+                    best = (mode, rotation, sum);
+                }
+            }
+        }
+        let mut width = ROTATION_STEP;
+        for _ in 0..REFINEMENTS {
+            width /= 2.0;
+            for rotation in [best.1 - width, best.1 + width] {
+                let sum = self.turned(rotation).sum(best.0);
+                if sum.norm_sqr() > best.2.norm_sqr() {
+                    best = (best.0, rotation, sum);
+                }
+            }
+        }
+        best
+    }
+}
+
+const START_MIDDLE: f32 = (pl::SOF_SYMBOLS - 1) as f32 / 2.0;
+const CODE_MIDDLE: f32 = (pl::SOF_SYMBOLS + pl::HEADER - 1) as f32 / 2.0;
+const HALF_MIDDLE: f32 = OPENING_PATTERN as f32 + (HALF_ROW - 1) as f32 / 2.0;
+
+/// Where stretch `stage` of an opening lies, counted from the frame's PLHEADER.
+const fn stretch(stage: usize) -> std::ops::Range<usize> {
+    match stage {
+        0 => 0..pl::SOF_SYMBOLS,
+        1 => pl::SOF_SYMBOLS..pl::HEADER,
+        _ => {
+            let start = OPENING_PATTERN + (stage - 2) * ROW_BITS;
+            start..start + ROW_BITS
+        }
+    }
+}
+
+/// The known symbols of an opening up to the end of stretch `stage`.
+const fn seen(stage: usize) -> usize {
+    stretch(stage).end - if stage < 2 { 0 } else { PATTERN_START }
+}
+
+/// The least the stretches up to each one sum to, against the noise, before the next is
+/// looked at: [`GLIMPSE_MARGIN`] deviations under what an opening at [`FAINTEST`] shows.
+fn floors() -> [f32; STRETCHES] {
+    let noise = (1.0 + FAINTEST).recip();
+    std::array::from_fn(|stage| {
+        let freedom = 2.0 * (stage + 1) as f32;
+        let offset = 2.0 * FAINTEST * seen(stage) as f32;
+        let root = ((offset + freedom - 1.0).sqrt() - GLIMPSE_MARGIN).max(0.0);
+        0.5 * noise * root * root
+    })
 }
 
 /// Finds VL-SNR frames by the whole of their known opening rather than the 26-symbol start of
-/// frame, which is lost in the noise below about +1 dB. It correlates the stream with the two
-/// VL-SNR PLHEADERs and then the header that follows, both turned by the carrier offset so the
-/// stream needs no derotation per position. The two PLHEADERs share their start of frame and
-/// send opposite signalling codes, so one pass serves both.
+/// frame, which is lost in the noise below about +1 dB. It sums the stream against the
+/// PLHEADER and the header that follows, both turned by the carrier guess so the stream needs
+/// no derotation per position. The two PLHEADERs share their start of frame and send opposite
+/// signalling codes, so one pass serves both sets.
 pub struct HeaderSearch {
     frequency: f32,
     turned_header: [Complex<f32>; pl::HEADER],
     turned_base: [Complex<f32>; PATTERN_BITS],
+    floors: [f32; STRETCHES],
 }
 
 impl HeaderSearch {
@@ -512,72 +594,101 @@ impl HeaderSearch {
             frequency: 0.0,
             turned_header: pl::known_header(VlSet::One.signalling()),
             turned_base: BASE,
+            floors: floors(),
         }
     }
 
-    /// The set whose PLHEADER fits `symbols` best when the carrier turns `frequency` radians a
-    /// symbol, if it fits at least [`PLHEADER_COHERENCE`].
-    pub fn fit(&mut self, symbols: &[Complex<f32>], frequency: f32) -> Option<Found> {
-        let symbols = symbols.get(..pl::HEADER)?;
+    /// The start of frame at the head of `symbols`, the carrier turning `frequency` radians a
+    /// symbol. Every PLHEADER opens with it.
+    pub fn start(&mut self, symbols: &[Complex<f32>], frequency: f32) -> Option<pl::SofFit> {
+        let symbols = symbols.get(..pl::SOF_SYMBOLS)?;
         self.turn(frequency);
-        let (start, code) = self.header_parts(symbols);
-        let (set, sum) = [(VlSet::One, start + code), (VlSet::Two, start - code)]
-            .into_iter()
-            .max_by(|a, b| a.1.norm_sqr().total_cmp(&b.1.norm_sqr()))?;
-        let energy: f32 = symbols.iter().map(Complex::norm_sqr).sum();
-        let coherence = sum.norm() / (energy * pl::HEADER as f32).sqrt().max(1e-12);
-        (coherence >= PLHEADER_COHERENCE).then(|| Found {
-            set,
-            coherence,
-            reference: sum / sum.norm().max(1e-12),
+        let (sum, energy) = pl::correlate(symbols, &self.turned_header);
+        let size = sum.norm();
+        Some(pl::SofFit {
+            coherence: size / (energy * pl::SOF_SYMBOLS as f32).sqrt().max(1e-12),
+            reference: sum / size.max(1e-12),
         })
     }
 
-    /// Confirms a frame of `set` from `symbols`, its PLHEADER first: the header after must name
-    /// a mode of that set at [`CONFIDENCE`]. Returns the carrier rotation left over
-    /// `frequency`, in radians a symbol, from how the phase moves across the opening.
-    pub fn confirm(&mut self, symbols: &[Complex<f32>], set: VlSet, frequency: f32) -> Option<f32> {
-        let symbols = symbols.get(..KNOWN)?;
-        self.turn(frequency);
-        let pattern = &symbols[OPENING_PATTERN..OPENING_PATTERN + PATTERN_BITS];
-        let (rows, energy) = row_sums(pattern, &self.turned_base);
-        let (index, confidence) = walsh(&untwist(&rows), energy, Complex::norm);
-        if confidence < CONFIDENCE || VlMode::from_header(index).is_none_or(|mode| mode.set != set)
-        {
-            return None;
+    fn known(&self, stage: usize) -> &[Complex<f32>] {
+        let range = stretch(stage);
+        match range.start.checked_sub(OPENING_PATTERN) {
+            None => &self.turned_header[range],
+            Some(start) => &self.turned_base[start..start + ROW_BITS],
         }
-        let (start, code) = self.header_parts(symbols);
-        let header = match set {
-            VlSet::One => start + code,
-            VlSet::Two => start - code,
-        };
-        let signed = |row: usize| {
-            if keeps(usize::from(index), row) {
-                rows[row]
-            } else {
-                -rows[row]
-            }
-        };
-        let first = (0..8).map(signed).fold(header, |sum, row| sum + row);
-        let second = (8..16)
-            .map(signed)
-            .fold(Complex::new(0.0, 0.0), |sum, row| sum + row);
-        Some((second * first.conj()).arg() / HALVES_APART)
     }
 
-    fn header_parts(&self, symbols: &[Complex<f32>]) -> (Complex<f32>, Complex<f32>) {
-        let correlate = |range: std::ops::Range<usize>| {
-            symbols[range.clone()]
-                .iter()
-                .zip(&self.turned_header[range])
-                .fold(Complex::new(0.0f32, 0.0), |sum, (&symbol, &known)| {
-                    sum + symbol * known.conj()
-                })
-        };
-        (
-            correlate(0..pl::SOF_SYMBOLS),
-            correlate(pl::SOF_SYMBOLS..pl::HEADER),
-        )
+    /// Whether an opening may start at the head of `symbols`: its stretches are summed one
+    /// after the other, each on its own, and the look ends at the first the noise explains.
+    pub fn glimpse(&mut self, symbols: &[Complex<f32>], frequency: f32) -> Glimpse {
+        self.turn(frequency);
+        let (mut fit, mut energy) = (0.0f32, 0.0f32);
+        for stage in 0..STRETCHES {
+            let range = stretch(stage);
+            let length = range.len() as f32;
+            let Some(received) = symbols.get(range) else {
+                return Glimpse::Partial;
+            };
+            let (sum, power) = pl::correlate(received, self.known(stage));
+            fit += sum.norm_sqr() / length;
+            energy += power;
+            if fit * (seen(stage) as f32) < self.floors[stage] * energy {
+                return Glimpse::Nothing;
+            }
+        }
+        Glimpse::Opening
+    }
+
+    /// The opening at the head of `symbols`, if one of the modes fits it at [`CONFIDENCE`].
+    /// In a superframe the PLHEADER leaves its pilot bit unset, `pilots` false.
+    pub fn open(
+        &mut self,
+        symbols: &[Complex<f32>],
+        frequency: f32,
+        pilots: bool,
+    ) -> Option<Opening> {
+        let symbols = symbols.get(..KNOWN)?;
+        self.turn(frequency);
+        let stretches = self.stretches(symbols, pilots);
+        let (mode, rotation, sum) = stretches.best();
+        let weight = sum.norm();
+        let coherence = weight / (stretches.energy * MATCHED as f32).sqrt().max(1e-12);
+        (coherence >= CONFIDENCE).then(|| Opening {
+            mode,
+            coherence,
+            rotation,
+            reference: sum / weight.max(1e-12),
+            weight,
+        })
+    }
+
+    fn stretches(&self, symbols: &[Complex<f32>], pilots: bool) -> Stretches {
+        let (start, mut energy) = pl::correlate(&symbols[stretch(0)], self.known(0));
+        let (mut even, mut odd) = (Complex::new(0.0f32, 0.0), Complex::new(0.0f32, 0.0));
+        for (pair, known) in symbols[stretch(1)]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(self.known(1).as_chunks::<2>().0)
+        {
+            even += pair[0] * known[0].conj();
+            odd += pair[1] * known[1].conj();
+            energy += pair[0].norm_sqr() + pair[1].norm_sqr();
+        }
+        let pattern = &symbols[OPENING_PATTERN..];
+        let halves = std::array::from_fn(|half| {
+            let range = half * HALF_ROW..(half + 1) * HALF_ROW;
+            let (sum, power) = pl::correlate(&pattern[range.clone()], &self.turned_base[range]);
+            energy += power;
+            sum
+        });
+        Stretches {
+            start,
+            code: if pilots { even + odd } else { even - odd },
+            halves,
+            energy,
+        }
     }
 
     fn turn(&mut self, frequency: f32) {
@@ -595,17 +706,6 @@ impl HeaderSearch {
         }
     }
 }
-
-/// Symbols between the centres of the two halves [`HeaderSearch::confirm`] splits an opening
-/// into: the PLHEADER with the first eight rows, and the last eight rows.
-const HALVES_APART: f32 = {
-    let rows = 8 * ROW_BITS;
-    let header = pl::HEADER as f32 * (pl::HEADER - 1) as f32 / 2.0;
-    let early = rows as f32 * (OPENING_PATTERN as f32 + (rows - 1) as f32 / 2.0);
-    let first = (header + early) / (pl::HEADER + rows) as f32;
-    let second = (OPENING_PATTERN + rows) as f32 + (rows - 1) as f32 / 2.0;
-    second - first
-};
 
 impl Default for HeaderSearch {
     fn default() -> Self {
@@ -697,23 +797,21 @@ pub const fn frame_symbols(set: VlSet) -> usize {
 
 pub struct VlSnrCodec {
     pub mode: VlMode,
-    pub ldpc: Ldpc,
+    pub ldpc: Code,
     pub bch: Bch,
     pub baseband: BaseBandFrame,
-    pub layout: Vec<Piece>,
-    superframe: bool,
+    plain: Vec<Piece>,
+    superframe: Vec<Piece>,
+    in_superframe: bool,
     constellation: Constellation,
     #[cfg(any(test, feature = "synth"))]
     coded: Vec<bool>,
-    bits: Vec<bool>,
-    llrs: Vec<f32>,
-    expanded: Vec<f32>,
 }
 
 impl VlSnrCodec {
     #[must_use]
     pub fn new(mode: VlMode) -> Option<Self> {
-        let ldpc = Ldpc::new(mode.rate, mode.frame)?;
+        let ldpc = Code::new(mode.rate, mode.frame)?;
         if mode.carrier.symbols(ldpc.transmitted(mode.shape)) != mode.set.payload() {
             return None;
         }
@@ -722,14 +820,12 @@ impl VlSnrCodec {
             ldpc,
             bch: Bch::new(mode.frame, CORRECT, mode.message),
             baseband: BaseBandFrame::new(mode.message),
-            layout: layout(mode.set),
-            superframe: false,
+            plain: layout(mode.set),
+            superframe: superframe_layout(mode.set),
+            in_superframe: false,
             constellation: Constellation::new(Modulation::Qpsk, mode.rate),
             #[cfg(any(test, feature = "synth"))]
             coded: Vec::new(),
-            bits: Vec::new(),
-            llrs: Vec::new(),
-            expanded: Vec::new(),
         })
     }
 
@@ -738,15 +834,18 @@ impl VlSnrCodec {
         &self.constellation
     }
 
-    /// Lays the frame out for a superframe or a plain frame, building it only on a change.
-    pub fn arrange(&mut self, superframe: bool) {
-        if self.superframe != superframe || self.layout.is_empty() {
-            self.superframe = superframe;
-            self.layout = if superframe {
-                superframe_layout(self.mode.set)
-            } else {
-                layout(self.mode.set)
-            };
+    /// Lays the frames that follow out for a superframe or a plain stream.
+    pub const fn arrange(&mut self, superframe: bool) {
+        self.in_superframe = superframe;
+    }
+
+    /// The pieces of a frame after its PLHEADER, as [`Self::arrange`] laid them out.
+    #[must_use]
+    pub fn layout(&self) -> &[Piece] {
+        if self.in_superframe {
+            &self.superframe
+        } else {
+            &self.plain
         }
     }
 
@@ -774,29 +873,21 @@ impl VlSnrCodec {
         Some(())
     }
 
-    fn soft(&mut self, payload: &[Complex<f32>]) {
-        self.llrs.clear();
+    /// Reads the base band frame `payload` carries into `scratch.data`; `None` when its code
+    /// does not hold.
+    pub fn decode(&mut self, payload: &[Complex<f32>], scratch: &mut Scratch) -> Option<()> {
+        scratch.llrs.clear();
         self.mode
             .carrier
-            .soft(payload, &self.constellation, &mut self.llrs);
-    }
-
-    pub fn decode(&mut self, payload: &[Complex<f32>]) -> Option<BaseBandData> {
-        self.soft(payload);
-        let llrs = std::mem::take(&mut self.llrs);
-        self.ldpc.expand(&llrs, self.mode.shape, &mut self.expanded);
-        self.llrs = llrs;
-        self.bits.clear();
-        let expanded = std::mem::take(&mut self.expanded);
-        let converged = self.ldpc.decode(&expanded, &mut self.bits).is_some();
-        self.expanded = expanded;
-        if !converged {
-            return None;
-        }
-        self.bits.drain(..self.mode.shape.shorten);
-        self.bch.decode(&mut self.bits)?;
-        self.bits.truncate(self.bch.message());
-        self.baseband.read(&self.bits)
+            .soft(payload, &self.constellation, &mut scratch.llrs);
+        self.ldpc
+            .expand(&scratch.llrs, self.mode.shape, &mut scratch.ordered);
+        scratch.decode(&self.ldpc)?;
+        scratch.bits.drain(..self.mode.shape.shorten);
+        self.bch.decode(&mut scratch.bits)?;
+        scratch.bits.truncate(self.bch.message());
+        self.baseband
+            .read_into(&mut scratch.bits, &mut scratch.data)
     }
 }
 
@@ -877,7 +968,7 @@ impl VlSnrEncoder {
         }
         self.frame.clear();
         let mut taken = 0;
-        for piece in &self.codec.layout {
+        for piece in self.codec.layout() {
             match piece {
                 Piece::Header => header(self.codec.mode.header, &mut self.frame),
                 Piece::Payload(len) => {
@@ -895,7 +986,7 @@ impl VlSnrEncoder {
         }
         scramble(
             &mut self.scrambler,
-            &self.codec.layout,
+            self.codec.layout(),
             self.codec.mode.carrier,
             &mut self.frame,
             true,
@@ -960,42 +1051,112 @@ mod tests {
         }
     }
 
+    fn opening(mode: VlMode, pilots: bool) -> Vec<Complex<f32>> {
+        let signalling = Signalling {
+            pilots,
+            ..mode.signalling()
+        };
+        let mut symbols = Vec::new();
+        pl::header(signalling, &mut symbols);
+        header(mode.header, &mut symbols);
+        symbols
+    }
+
+    fn turned(symbols: &mut [Complex<f32>], phase: f32, offset: f32) {
+        for (index, symbol) in symbols.iter_mut().enumerate() {
+            *symbol *= Complex::from_polar(1.0, phase + offset * index as f32);
+        }
+    }
+
     #[test]
-    fn a_faint_opening_is_found_and_measures_the_carrier_turn() {
-        for (header_index, set) in [(4u8, VlSet::One), (9, VlSet::Two)] {
-            for (offset, seed) in [(0.0f32, 3u64), (0.001, 5), (-0.002, 7)] {
-                let mut symbols = Vec::new();
-                pl::header(set.signalling(), &mut symbols);
-                header(header_index, &mut symbols);
-                for (index, symbol) in symbols.iter_mut().enumerate() {
-                    *symbol *= Complex::from_polar(1.0, 2.1 + offset * index as f32);
-                }
-                noisy(&mut symbols, -6.0, seed);
-                let mut search = HeaderSearch::new();
-                let found = search.fit(&symbols, 0.0).expect("a PLHEADER");
-                assert_eq!(found.set, set, "{offset}");
-                let turn = search.confirm(&symbols, set, 0.0).expect("an opening");
-                assert!((turn - offset).abs() < 3e-4, "{offset}: {turn}");
+    fn an_opening_ten_decibels_under_the_noise_names_its_mode_and_the_carrier_turn() {
+        for mode in [CATALOGUE[4], CATALOGUE[6], CATALOGUE[0]] {
+            for (offset, seed) in [
+                (0.0f32, 3u64),
+                (0.001, 5),
+                (-0.002, 7),
+                (0.02, 9),
+                (-0.03, 11),
+            ] {
+                let mut symbols = opening(mode, true);
+                turned(&mut symbols, 2.1, offset);
+                noisy(&mut symbols, -10.0, seed);
+                let found = HeaderSearch::new()
+                    .open(&symbols, 0.0, true)
+                    .unwrap_or_else(|| panic!("{} at {offset}", mode.label));
+                assert_eq!(found.mode, mode, "{offset}");
+                assert!(
+                    (found.rotation - offset).abs() < 1e-3,
+                    "{offset}: {}",
+                    found.rotation
+                );
+                let phase = (found.reference * Complex::from_polar(1.0, -2.1)).arg();
+                assert!(phase.abs() < 0.4, "{offset}: {phase}");
+                assert!((found.snr().log10() + 1.0).abs() < 0.2, "{}", found.snr());
             }
         }
     }
 
     #[test]
-    fn noise_seldom_fits_a_plheader_and_never_a_whole_opening() {
-        let mut noise = vec![Complex::new(0.0f32, 0.0); 4_000 + KNOWN];
-        noisy(&mut noise, 0.0, 11);
-        let mut search = HeaderSearch::new();
-        let mut fits = 0;
-        for at in 0..4_000 {
-            if let Some(found) = search.fit(&noise[at..], 0.0) {
-                fits += 1;
+    fn a_clean_opening_fits_whatever_the_guess_and_the_pilot_bit() {
+        for mode in CATALOGUE {
+            for pilots in [true, false] {
+                let mut symbols = opening(mode, pilots);
+                turned(&mut symbols, -0.4, 0.004);
+                let found = HeaderSearch::new()
+                    .open(&symbols, 0.003, pilots)
+                    .unwrap_or_else(|| panic!("{}", mode.label));
+                assert_eq!(found.mode, mode);
                 assert!(
-                    search.confirm(&noise[at..], found.set, 0.0).is_none(),
-                    "at {at}"
+                    found.coherence > 0.99,
+                    "{}: {}",
+                    mode.label,
+                    found.coherence
+                );
+                assert!((found.rotation - 0.001).abs() < 2e-5, "{}", found.rotation);
+                assert!(
+                    (found.weight - MATCHED as f32).abs() < 10.0,
+                    "{}",
+                    found.weight
                 );
             }
         }
-        assert!(fits < 400, "{fits} fits");
+    }
+
+    #[test]
+    fn a_glimpse_lets_a_faint_opening_through_at_any_small_carrier_offset() {
+        let mut search = HeaderSearch::new();
+        for offset in [0.0f32, 0.02, -0.02] {
+            let through = (0..400u64)
+                .filter(|&seed| {
+                    let mut symbols = opening(CATALOGUE[4], true);
+                    turned(&mut symbols, seed as f32, offset);
+                    noisy(&mut symbols, -10.0, seed + 1);
+                    search.glimpse(&symbols, 0.0) == Glimpse::Opening
+                })
+                .count();
+            assert!(through >= 396, "{offset}: {through} of 400");
+        }
+        let mut short = opening(CATALOGUE[4], true);
+        short.truncate(400);
+        assert_eq!(search.glimpse(&short, 0.0), Glimpse::Partial);
+    }
+
+    #[test]
+    fn noise_is_seldom_looked_at_for_long_and_never_opens() {
+        let mut noise = vec![Complex::new(0.0f32, 0.0); 40_000 + KNOWN];
+        noisy(&mut noise, 0.0, 11);
+        let mut search = HeaderSearch::new();
+        for at in 0..40_000 {
+            assert_eq!(
+                search.glimpse(&noise[at..], 0.0),
+                Glimpse::Nothing,
+                "at {at}"
+            );
+        }
+        for at in (0..40_000).step_by(100) {
+            assert!(search.open(&noise[at..], 0.0, true).is_none(), "at {at}");
+        }
     }
 
     #[test]
@@ -1063,47 +1224,12 @@ mod tests {
     }
 
     #[test]
-    fn a_clean_header_names_its_mode() {
-        for mode in CATALOGUE {
-            let mut symbols = Vec::new();
-            header(mode.header, &mut symbols);
-            assert_eq!(symbols.len(), HEADER);
-            let (read, confidence) = read_header(&symbols).expect("a full header");
-            assert_eq!(read, mode.header, "{}", mode.label);
-            assert!(confidence > 0.99, "{}: {confidence}", mode.label);
-        }
-        for index in 0..16u8 {
-            let mut symbols = Vec::new();
-            header(index, &mut symbols);
-            assert_eq!(read_header(&symbols).map(|fit| fit.0), Some(index));
-        }
-    }
-
-    #[test]
     fn the_header_is_padded_with_two_zeroes_at_each_end() {
         let mut symbols = Vec::new();
         header(0, &mut symbols);
         for step in [0, 1, HEADER - 2, HEADER - 1] {
             assert_eq!(symbols[step], pl::bpsk(step, false), "symbol {step}");
         }
-    }
-
-    #[test]
-    fn noise_does_not_pick_a_header_out_of_nothing() {
-        let mut state = 0x51ee_7c0du32;
-        let noise: Vec<Complex<f32>> = (0..HEADER)
-            .map(|_| {
-                state ^= state << 13;
-                state ^= state >> 17;
-                state ^= state << 5;
-                Complex::new(
-                    (state >> 16) as f32 / 32_768.0 - 1.0,
-                    (state & 0xFFFF) as f32 / 32_768.0 - 1.0,
-                )
-            })
-            .collect();
-        let (_, confidence) = read_header(&noise).expect("a full block");
-        assert!(confidence < 0.2, "{confidence}");
     }
 
     #[test]
@@ -1148,31 +1274,6 @@ mod tests {
     }
 
     #[test]
-    fn a_header_far_below_the_noise_is_still_read() {
-        use sdrmm_modem_test_support::ber::{
-            impair::{Awgn, Impairment},
-            rng::Rng,
-        };
-
-        for (es_n0_db, seed) in [(-6.0f64, 3u64), (-9.0, 5), (-10.0, 7)] {
-            let mut symbols = Vec::new();
-            header(9, &mut symbols);
-            let sigma = (10f64.powf(-es_n0_db / 10.0) / 2.0).sqrt();
-            Awgn::with_sigma(sigma).apply(&mut symbols, &mut Rng::new(seed));
-            let (read, confidence) = read_header(&symbols).expect("a full header");
-            assert_eq!(read, 9, "{es_n0_db} dB");
-            assert!(confidence >= CONFIDENCE, "{es_n0_db} dB: {confidence}");
-        }
-        let mut noise = vec![Complex::new(0.0f32, 0.0); HEADER];
-        for seed in 0..32u64 {
-            noise.fill(Complex::new(0.0, 0.0));
-            Awgn::with_sigma(1.0).apply(&mut noise, &mut Rng::new(seed));
-            let (_, confidence) = read_header(&noise).expect("a full block");
-            assert!(confidence < CONFIDENCE, "seed {seed}: {confidence}");
-        }
-    }
-
-    #[test]
     fn a_group_is_sixteen_slots_of_the_stream_it_hides_in() {
         for set in [VlSet::One, VlSet::Two] {
             let mut run = 0usize;
@@ -1203,8 +1304,7 @@ mod tests {
     #[test]
     fn every_mode_fills_the_symbols_its_set_promises() {
         for mode in CATALOGUE {
-            let code = sdrmm_modem::dvb::ldpc::Ldpc::new(mode.rate, mode.frame)
-                .unwrap_or_else(|| panic!("{}", mode.label));
+            let code = Code::new(mode.rate, mode.frame).unwrap_or_else(|| panic!("{}", mode.label));
             assert_eq!(
                 code.message(mode.shape),
                 mode.message + 12 * mode.frame.correct_bits(),

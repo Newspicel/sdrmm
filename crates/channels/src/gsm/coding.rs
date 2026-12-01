@@ -28,7 +28,7 @@ pub(crate) struct Decoder {
 impl Decoder {
     pub(crate) fn new() -> Self {
         Self {
-            viterbi: Viterbi5::with_generators(G0, G1),
+            viterbi: Viterbi5::with_generators(G0, G1).holding(BLOCK_CODED / 2),
             soft: Vec::with_capacity(BLOCK_CODED),
             bits: Vec::with_capacity(BLOCK_DECODED),
         }

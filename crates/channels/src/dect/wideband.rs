@@ -102,6 +102,11 @@ impl Wideband {
         }
     }
 
+    /// The most bursts a block of up to `block` samples holds, over every carrier.
+    pub fn most_bursts(&self, block: usize) -> usize {
+        self.detectors.len() * Detector::most_bursts(self.channelizer.longest_output(block))
+    }
+
     pub fn set_sides(&mut self, accept_rfp: bool, accept_pp: bool) {
         for detector in &mut self.detectors {
             detector.set_sides(accept_rfp, accept_pp);

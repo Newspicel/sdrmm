@@ -177,7 +177,7 @@ impl NativeChannel for DvbtChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         let params = params(&settings)?;
         check_rate(ctx, &DESCRIPTOR, params.sample_rate_hz())?;
-        let mut demux = TsDemux::new();
+        let mut demux = TsDemux::holding();
         demux.select(params.program);
         let mut media = Media::new()?;
         media.enable_clock();
@@ -229,7 +229,7 @@ impl Channel for DvbtChannel {
             self.selection = None;
         }
         self.was_locked = locked;
-        self.units.clear();
+        self.demux.recycle(&mut self.units);
         for packet in &self.packets {
             self.demux.push(packet, &mut self.units);
         }

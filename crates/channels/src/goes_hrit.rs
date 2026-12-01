@@ -44,6 +44,9 @@ const CHUNK: usize = 16_384;
 const TAP_EVERY: usize = 64;
 /// Files assembled at once: every virtual channel can have one or two going.
 const SESSIONS: usize = 32;
+/// Room held for each file being assembled: the largest image segments expand to some three
+/// megabytes. A longer one still assembles.
+const FILE_ROOM: usize = 4 << 20;
 const CANVASES: usize = 6;
 /// Pictures are scaled down until their longer side fits.
 const MAX_SIDE: usize = 1_400;
@@ -264,8 +267,10 @@ impl Pictures {
     }
 
     fn close(&mut self, out: &mut ChannelOutputs) {
-        let open: Vec<usize> = self.mosaic.open().collect();
-        for index in open {
+        loop {
+            let Some(index) = self.mosaic.open().next() else {
+                break;
+            };
             self.finish(index, out);
         }
     }
@@ -308,7 +313,7 @@ impl NativeChannel for GoesHritChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         Ok(Self {
             params: params(&settings)?,
-            link: link()?.holding(CHUNK),
+            link: link()?.holding(CHUNK).holding_files(FILE_ROOM),
             pictures: Pictures::new(),
             points: Vec::with_capacity(CHUNK),
         })

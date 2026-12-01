@@ -57,6 +57,28 @@ impl Outage {
         Some(!(up && failed) || (waits && self.tries < SETTLE_TRIES))
     }
 
+    /// Waits for the radio to come back from a fault, for a reader that failed while it ran:
+    /// its failure stands until then. False when `stop` calls the wait off, or the set or the
+    /// engine is gone.
+    pub(crate) fn reattached(&mut self, engine: &Weak<Engine>, ds: u32, stop: &Stop) -> bool {
+        let Some(failed_at) = reattached(engine, ds) else {
+            return false;
+        };
+        loop {
+            if !stop.sleep(RADIO_POLL) {
+                return false;
+            }
+            match reattached(engine, ds) {
+                None => return false,
+                Some(now) if now == failed_at => {}
+                Some(_) => {
+                    self.tries = 0;
+                    return true;
+                }
+            }
+        }
+    }
+
     /// Waits for the radio to run again, and a breath more for the runtime that took over.
     /// False when `stop` calls the wait off, or the set or the engine is gone.
     pub(crate) fn wait(&mut self, engine: &Weak<Engine>, ds: u32, stop: &Stop) -> bool {
@@ -68,6 +90,12 @@ impl Outage {
     pub(crate) const fn over(&mut self) {
         self.tries = 0;
     }
+}
+
+fn reattached(engine: &Weak<Engine>, ds: u32) -> Option<u64> {
+    let engine = engine.upgrade()?;
+    let inner = engine.lock();
+    Some(inner.device_sets.get(&ds)?.reattached)
 }
 
 fn radio_returned(engine: &Weak<Engine>, ds: u32, stop: &Stop) -> bool {

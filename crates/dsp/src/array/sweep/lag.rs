@@ -5,7 +5,8 @@ pub(super) const START_LAG_S: f64 = 0.1;
 const MAX_LAG_S: f64 = 0.5;
 const LAG_GAIN: f64 = 0.5;
 const PAIR_WINDOW_S: f64 = 30.0;
-const PAIR_WINDOW_DEG: f64 = 30.0;
+/// How far two opposite bearings may stand apart beyond what a lag explains.
+const PAIR_SLACK_DEG: f64 = 10.0;
 
 #[derive(Clone, Copy)]
 pub(super) struct PastSweep {
@@ -18,6 +19,7 @@ pub(super) struct PastSweep {
 impl SweepEstimator {
     /// Learns the level lag from two sweeps in opposite directions over the same bearing: a lag
     /// pushes each one's bearing the way it turns, so their split is the lag times the rates.
+    /// A split no lag within the limit explains is two bearings and teaches nothing.
     pub(super) fn learn_lag(
         &mut self,
         bearing_deg: f64,
@@ -37,7 +39,6 @@ impl SweepEstimator {
         };
         if let Some(opposite) = self.last[other]
             && (at_s - opposite.at_s).abs() <= PAIR_WINDOW_S
-            && wrap_deg(bearing_deg - opposite.bearing_deg).abs() <= PAIR_WINDOW_DEG
         {
             let (cw, ccw) = if mine == 0 {
                 (this, opposite)
@@ -48,7 +49,10 @@ impl SweepEstimator {
             if rates > 0.0 {
                 let split = wrap_deg(cw.bearing_deg - ccw.bearing_deg);
                 let lag = (split + cw.rate_dps * cw.lag_s + ccw.rate_dps * ccw.lag_s) / rates;
-                self.lag_s = (self.lag_s + LAG_GAIN * (lag - self.lag_s)).clamp(0.0, MAX_LAG_S);
+                let slack = PAIR_SLACK_DEG / rates;
+                if (-slack..=MAX_LAG_S + slack).contains(&lag) {
+                    self.lag_s = (self.lag_s + LAG_GAIN * (lag - self.lag_s)).clamp(0.0, MAX_LAG_S);
+                }
             }
         }
         self.last[mine] = Some(this);

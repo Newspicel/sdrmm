@@ -12,6 +12,13 @@ pub(crate) enum Part {
 
 pub(crate) const PARTS: usize = 4;
 
+pub(crate) const ALL_PARTS: [Part; PARTS] = [
+    Part::Fixed,
+    Part::Extended,
+    Part::Extended2,
+    Part::Extended3,
+];
+
 impl Part {
     pub fn from_qh(qh: u8) -> Option<Self> {
         match qh {
@@ -30,6 +37,11 @@ impl Part {
             Self::Extended2 => 2,
             Self::Extended3 => 3,
         }
+    }
+
+    /// The most capabilities the part can name: every flag and its two coded fields.
+    pub const fn most(self) -> usize {
+        self.flags().len() + 2
     }
 
     const fn flags(self) -> &'static [(usize, Cap)] {

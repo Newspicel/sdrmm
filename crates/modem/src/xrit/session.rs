@@ -13,6 +13,8 @@ const CRC_INIT: u16 = 0xFFFF;
 pub const MAX_FILE: usize = 48 << 20;
 /// NOAA's Rice image structure compression flag.
 const RICE_COMPRESSED: u8 = 1;
+/// The longest line an image structure can name, rounded up to whole Rice blocks.
+const MOST_COLUMNS: usize = 1 << 16;
 
 /// A transport file finished on one virtual channel and APID.
 #[derive(Debug)]
@@ -50,6 +52,8 @@ struct Slot {
     primary: Option<Primary>,
     headers_done: bool,
     rice: Option<RiceLine>,
+    /// The Rice scratch line between images.
+    line_room: Vec<u32>,
     lines: u32,
     lines_wanted: u32,
     lines_missing: u32,
@@ -67,10 +71,16 @@ impl Slot {
             primary: None,
             headers_done: false,
             rice: None,
+            line_room: Vec::new(),
             lines: 0,
             lines_wanted: 0,
             lines_missing: 0,
         }
+    }
+
+    fn hold(&mut self, file: usize) {
+        self.buf.reserve(file);
+        self.line_room.reserve(MOST_COLUMNS);
     }
 
     fn begin(&mut self, sequence: u16, counter: u16) {
@@ -80,7 +90,9 @@ impl Slot {
         self.buf.clear();
         self.primary = None;
         self.headers_done = false;
-        self.rice = None;
+        if let Some(rice) = self.rice.take() {
+            self.line_room = rice.into_room();
+        }
         self.lines = 0;
         self.lines_wanted = 0;
         self.lines_missing = 0;
@@ -152,13 +164,13 @@ impl Slot {
             return false;
         }
         self.lines_wanted = u32::from(image.lines);
-        self.rice = RiceLine::new(RiceParams {
+        let params = RiceParams {
             flags: rice.flags,
             bits_per_pixel: image.bits_per_pixel,
             pixels_per_block: rice.pixels_per_block,
             columns: usize::from(image.columns),
-        })
-        .ok();
+        };
+        self.rice = RiceLine::in_room(params, &mut self.line_room).ok();
         true
     }
 
@@ -210,6 +222,16 @@ impl SessionAssembler {
             stats: SessionStats::default(),
             finished: None,
         }
+    }
+
+    /// Holds room for files of up to `file` bytes in every slot, so assembling one grows
+    /// nothing. A longer file, up to [`MAX_FILE`], still assembles.
+    #[must_use]
+    pub fn holding(mut self, file: usize) -> Self {
+        for slot in &mut self.slots {
+            slot.hold(file.min(MAX_FILE));
+        }
+        self
     }
 
     #[must_use]

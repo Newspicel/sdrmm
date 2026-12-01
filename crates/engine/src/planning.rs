@@ -22,14 +22,34 @@ impl Deref for Described {
 }
 
 impl Described {
-    /// `settings` as the decoder reads them. The engine holds these, so a face shows the
-    /// settings in effect, never ones the decoder shaped out of sight.
+    /// `settings` as the decoder reads them, on a channel that holds `held`. The engine holds
+    /// these, so a face shows the settings in effect, and what was asked comes back once the
+    /// decoder takes it.
     pub(crate) fn shaped(
         &self,
+        held: Option<&ChannelSettings>,
         mut settings: ChannelSettings,
     ) -> Result<ChannelSettings, EngineError> {
-        settings.params = self.0.normalize(&settings.params)?;
+        let held = held.map(|held| &held.params);
+        settings.params = sdrmm_decoder::reshape(self.0.as_ref(), held, &settings.params)?;
         Ok(settings)
+    }
+
+    /// `settings` shaped again from what was asked, for a decoder that replaced the one that
+    /// shaped them.
+    pub(crate) fn reshaped(
+        &self,
+        settings: &ChannelSettings,
+    ) -> Result<ChannelSettings, EngineError> {
+        let asked =
+            ChannelParams::holding(settings.params.type_id(), settings.params.wanted().clone());
+        self.shaped(
+            None,
+            ChannelSettings {
+                params: asked,
+                ..settings.clone()
+            },
+        )
     }
 }
 

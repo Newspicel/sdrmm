@@ -467,6 +467,39 @@ fn a_fed_transmitter_moves_on_to_its_next_feed_and_its_rate_when_the_lane_lets_g
     );
 }
 
+/// A lane's DSP thread that panics with the tap in its hands.
+fn dies_holding(tap: TxFeedTap) {
+    let lane = std::thread::spawn(move || {
+        let _held = tap;
+        panic!("the lane died");
+    });
+    assert!(lane.join().is_err(), "the lane lived");
+}
+
+#[test]
+fn a_feed_its_lane_died_on_is_waited_on_until_the_next_comes() {
+    let shared = Arc::new(TxShared::default());
+    let (tap, mut source, feeder) = feed(RADIO, &shared);
+    dies_holding(tap);
+    assert_eq!(source.follow(), Follow::Waiting);
+    let next = feeder.tap(RADIO.sample_rate).expect("queued");
+    assert_eq!(source.follow(), Follow::Moved);
+    assert_eq!(source.follow(), Follow::Reading);
+    drop(next);
+    assert_eq!(source.follow(), Follow::Ended);
+}
+
+#[test]
+fn a_closed_feeder_ends_the_wait_on_a_feed_its_lane_died_on() {
+    let shared = Arc::new(TxShared::default());
+    let (tap, mut source, mut feeder) = feed(RADIO, &shared);
+    dies_holding(tap);
+    assert_eq!(source.follow(), Follow::Waiting);
+    feeder.close();
+    assert_eq!(source.follow(), Follow::Ended);
+    assert!(feeder.tap(RADIO.sample_rate).is_err());
+}
+
 struct LateRadio;
 
 impl TxStream for LateRadio {

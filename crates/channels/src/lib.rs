@@ -81,6 +81,11 @@ mod wifi;
 mod wmbus;
 mod ysf;
 
+/// Counts per thread, so the allocation tests stay exact beside the rest.
+#[cfg(test)]
+#[global_allocator]
+static ALLOC: sdrmm_test_support::CountingAlloc = sdrmm_test_support::CountingAlloc::new();
+
 /// Each decoder's own signal generators, the one public path to them as decoder modules are
 /// private. Shared waveforms live in `sdrmm_modem::synth`.
 #[cfg(any(test, feature = "synth"))]

@@ -23,6 +23,7 @@ use super::{
     dedicated::{self, Link},
     equalizer::Demodulated,
     frames::{BlockSlot, ControlSlot, SyncInfo, control_slot, sdcch8_slot},
+    identity::Identity,
     receiver::Sink,
     rr::{self, CellBook, Rr},
 };
@@ -231,28 +232,32 @@ impl Monitor {
                 self.book.apply(si, &decoded.octets[3..]);
                 GsmMessage::SystemInformation {
                     si,
-                    cell: self.book.cell().clone(),
+                    cell: self.book.cell(),
                 }
             }
-            Rr::Paging(identities) => {
-                if identities.is_empty() || !self.params.paging || self.repeated(decoded) {
+            Rr::Paging(paged) => {
+                let nobody = paged.iter().all(Option::is_none);
+                if nobody || !self.params.paging || self.repeated(decoded) {
                     return;
                 }
+                let identities = paged.iter().flatten().map(Identity::wire).collect();
                 GsmMessage::Paging { identities }
             }
-            Rr::Assignment(assignments) => {
-                for assignment in &assignments {
+            Rr::Assignment(assigned) => {
+                for assignment in assigned.iter().flatten() {
                     self.follow(assignment, decoded.frame_number);
                 }
                 if !self.params.paging || self.repeated(decoded) {
                     return;
                 }
+                let assignments = assigned.into_iter().flatten().collect();
                 GsmMessage::ImmediateAssignment { assignments }
             }
-            Rr::Reject(requests) => {
+            Rr::Reject(rejected) => {
                 if !self.params.paging || self.repeated(decoded) {
                     return;
                 }
+                let requests = rejected.into_iter().flatten().collect();
                 GsmMessage::AssignmentReject { requests }
             }
             Rr::Other(message_type) => {
@@ -438,7 +443,7 @@ impl Monitor {
         {
             if self.system_information_changed(si, &decoded.octets) {
                 self.book.apply(si, &link.info[2..]);
-                let cell = self.book.cell().clone();
+                let cell = self.book.cell();
                 self.emit(decoded, GsmMessage::SystemInformation { si, cell });
             }
             return false;

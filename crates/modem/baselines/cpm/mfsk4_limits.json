@@ -1,26 +1,26 @@
 {
   "entry": "mfsk4-cpfsk-reference",
   "seed": 20316,
-  "sensitivity_db_1e2": 9.752064485617716,
-  "sensitivity_db_1e3": 12.314938115915933,
-  "sensitivity_db_1e4": 14.380497217997766,
+  "sensitivity_db_1e2": 9.58462582175925,
+  "sensitivity_db_1e3": 12.01396622520576,
+  "sensitivity_db_1e4": 13.74736363932086,
   "rows": [
     {
       "axis": "static CFO",
       "unit": "Hz",
-      "threshold": 3890.625,
+      "threshold": 3867.1875,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "frequency drift",
       "unit": "Hz/s",
-      "threshold": 2812.5,
+      "threshold": 2890.625,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "sample clock",
       "unit": "ppm",
-      "threshold": 585.9375,
+      "threshold": 976.5625,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
@@ -38,19 +38,19 @@
     {
       "axis": "burst shortening",
       "unit": "payload symbols removed (of 108)",
-      "threshold": 81.0,
+      "threshold": 93.0,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "level step",
       "unit": "dB attenuation of alternate bursts",
-      "threshold": 5.625,
+      "threshold": 7.875,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "profile:static-indoor",
       "unit": "dB",
-      "threshold": 0.02964918990754839,
+      "threshold": -0.017556425612951898,
       "criterion": "Eb/N0 degradation at BER 1e-3"
     }
   ]

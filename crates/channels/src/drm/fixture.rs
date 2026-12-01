@@ -9,6 +9,7 @@ pub(crate) fn drm_decoder() -> Positive {
         r#""label":"Rust Wave""#,
     ])
     .hearing(signal)
+    .owing("the receiver is built at each lock, and the codec allocates parsing each AAC frame")
 }
 
 fn signal() -> Fixture {

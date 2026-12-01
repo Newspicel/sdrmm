@@ -3,7 +3,7 @@ use std::{fs, io, path::Path};
 use num_complex::Complex;
 
 use super::{
-    Curve, CurvePoint,
+    Curve, CurvePoint, MIN_ERRORS_PER_POINT,
     catalog::{SMOKE_POINTS, Tier},
     impair::{Awgn, ChannelSpec, Impairment},
     perf::{require_baseline_write, write_baseline},
@@ -239,6 +239,30 @@ fn resolved_rate(point: &CurvePoint) -> f64 {
 pub fn assert_curve_matches(name: &str, measured: &Measured, committed: &Curve) {
     let faults = curve_faults(name, measured, &committed.points);
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// One line per point resting on fewer than [`MIN_ERRORS_PER_POINT`] independent error events,
+/// its errors over their clumping. A point the trial cap cut short is worth the events it
+/// counted: a hundred scattered bit errors are a measured rate, a hundred bits of a few wrong
+/// symbols are not.
+#[must_use]
+pub fn thin_points(name: &str, measured: &Measured) -> Vec<String> {
+    measured
+        .curve
+        .points
+        .iter()
+        .zip(&measured.clumping)
+        .filter_map(|(point, &clumping)| {
+            let events = point.errors as f64 / clumping.max(1.0);
+            (events < MIN_ERRORS_PER_POINT as f64).then(|| {
+                format!(
+                    "{name} at {} dB: {} errors in clumps of {clumping:.1} are {events:.0} \
+                     independent events, under the floor of {MIN_ERRORS_PER_POINT}",
+                    point.ebn0_db, point.errors
+                )
+            })
+        })
+        .collect()
 }
 
 /// The quick check of a committed curve: the first [`SMOKE_POINTS`] of its full sweep,
@@ -856,6 +880,22 @@ mod tests {
             clumping: vec![250.0],
         };
         assert_curve_matches("cpm/gmsk_bt05_datalike_awgn", &measured, &committed);
+    }
+
+    #[test]
+    fn a_point_is_thin_by_its_events_not_its_errors() {
+        let measured = Measured {
+            curve: curve_of(vec![
+                point(7.0, 195, 3_018_752),
+                point(9.0, 128, 3_000_320),
+                point(10.0, 99, 3_000_320),
+            ]),
+            clumping: vec![4.4, 1.0, 1.0],
+        };
+        let thin = thin_points("spread", &measured);
+        assert_eq!(thin.len(), 2, "{thin:?}");
+        assert!(thin[0].contains("at 7 dB") && thin[0].contains("44 independent"));
+        assert!(thin[1].contains("at 10 dB"), "{thin:?}");
     }
 
     #[test]

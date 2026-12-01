@@ -15,8 +15,8 @@ mod tests;
 pub use assemble::{Assembler, Progress};
 pub use encode::{EncodeError, EncoderSettings, encode};
 pub use packet::{
-    Checked, Header, McuMode, PacketChecker, PacketError, PacketType, decode_callsign,
-    encode_callsign,
+    Checked, Header, MAX_CALLSIGN, McuMode, PacketChecker, PacketError, PacketType,
+    decode_callsign, encode_callsign, write_callsign,
 };
 
 use crate::jpeg::{BLOCK_PIXELS, ZIGZAG};

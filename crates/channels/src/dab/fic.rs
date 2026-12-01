@@ -8,6 +8,8 @@ use super::protection::Protection;
 pub const GENERATORS: [u16; 4] = [0o133, 0o171, 0o145, 0o133];
 pub const FIB_BYTES: usize = 32;
 pub const FIB_BITS: usize = FIB_BYTES * 8;
+/// The most FIBs one transmission frame carries: mode I's four blocks of three.
+pub const FRAME_FIBS: usize = 12;
 #[cfg(test)]
 pub const BLOCK_BITS: usize = 2_304;
 
@@ -41,11 +43,13 @@ impl FicDecoder {
 
     #[must_use]
     pub fn for_mode(mode: crate::dab::DabTransmissionMode) -> Self {
+        let protection = Protection::fic_for_mode(mode);
+        let steps = protection.mother_bits() / GENERATORS.len();
         Self {
-            protection: Protection::fic_for_mode(mode),
-            viterbi: ViterbiK7::new(ConvCode::new(&GENERATORS)),
-            mother: Vec::new(),
-            bits: Vec::new(),
+            protection,
+            viterbi: ViterbiK7::with_capacity(ConvCode::new(&GENERATORS), steps),
+            mother: Vec::with_capacity(protection.mother_bits()),
+            bits: Vec::with_capacity(steps),
             recent: [false; 48],
             recent_at: 0,
             recent_count: 0,

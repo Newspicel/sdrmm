@@ -2,7 +2,6 @@ use crate::dect::DectBand;
 use crate::dect::DectCapability;
 use crate::dect::DectCipherState;
 use crate::dect::DectFrame;
-use crate::dect::DectIdentity;
 use crate::dect::DectSecurity;
 use crate::dect::DectSide;
 use crate::dect::DectUpdate;
@@ -10,7 +9,8 @@ use crate::dect::DectVoice;
 
 use crate::dect::{
     burst::FRAME_SAMPLES,
-    capabilities::{self, PARTS, Part},
+    capabilities::{self, ALL_PARTS, PARTS, Part},
+    identity::Rfpi,
     mac::{self, EncryptionCommand, EncryptionPhase, StaticInfo},
     voice::BearerVoice,
 };
@@ -45,7 +45,7 @@ pub(super) struct Track {
     pub emitted: bool,
     pub side: DectSide,
     pub tuned_carrier: Option<u8>,
-    pub identity: Option<DectIdentity>,
+    pub identity: Option<Rfpi>,
     carrier: Option<u8>,
     slot_pair: Option<u8>,
     rf_carriers: Option<u16>,
@@ -55,7 +55,10 @@ pub(super) struct Track {
     pub multiframe: Option<u32>,
     parts: [Vec<DectCapability>; PARTS],
     capabilities: Vec<DectCapability>,
+    found: Vec<DectCapability>,
+    /// The security a frame reports, its last command aside.
     pub security: DectSecurity,
+    last_command: Option<(EncryptionCommand, EncryptionPhase)>,
     fmid: Option<u16>,
     pmid: Option<u32>,
     handsets: Vec<u32>,
@@ -67,13 +70,33 @@ pub(super) struct Track {
 }
 
 impl Track {
+    /// A free track with room for all a station can say, so hearing one grows nothing.
+    pub fn new() -> Self {
+        let most: usize = ALL_PARTS.iter().map(|part| part.most()).sum();
+        Self {
+            parts: ALL_PARTS.map(|part| Vec::with_capacity(part.most())),
+            capabilities: Vec::with_capacity(most),
+            found: Vec::with_capacity(most),
+            handsets: Vec::with_capacity(MAX_HANDSETS),
+            ..Self::default()
+        }
+    }
+
     pub fn reset(&mut self, sample: u64, side: DectSide, carrier: Option<u8>) {
+        let mut kept = std::mem::take(self);
+        kept.parts.iter_mut().for_each(Vec::clear);
+        kept.capabilities.clear();
+        kept.handsets.clear();
         *self = Self {
             used: true,
             anchor: sample,
             last: sample,
             side,
             tuned_carrier: carrier,
+            parts: kept.parts,
+            capabilities: kept.capabilities,
+            found: kept.found,
+            handsets: kept.handsets,
             ..Self::default()
         };
     }
@@ -134,11 +157,13 @@ impl Track {
     }
 
     pub fn apply_capabilities(&mut self, part: Part, a_field: u64, dirty: &mut bool) {
-        let mut found = Vec::new();
-        let next = capabilities::decode(part, a_field, &mut found);
-        if self.parts[part.index()] != found {
-            self.parts[part.index()] = found;
-            self.capabilities = self.parts.concat();
+        let next = capabilities::decode(part, a_field, &mut self.found);
+        if self.parts[part.index()] != self.found {
+            self.parts[part.index()].clone_from(&self.found);
+            self.capabilities.clear();
+            for part in &self.parts {
+                self.capabilities.extend_from_slice(part);
+            }
             *dirty = true;
         }
         let has = |capability| self.parts[part.index()].contains(&capability);
@@ -183,22 +208,10 @@ impl Track {
             (_, EncryptionPhase::Grant) => DectCipherState::Active,
             (_, EncryptionPhase::Reject) => DectCipherState::Clear,
         };
-        let command = match message.command {
-            EncryptionCommand::Start => "start encryption",
-            EncryptionCommand::Stop => "stop encryption",
-            EncryptionCommand::StartWithKeyIndex => "start encryption with key index",
-            EncryptionCommand::Reserved => "reserved",
-        };
-        let phase = match message.phase {
-            EncryptionPhase::Request => "request",
-            EncryptionPhase::Confirm => "confirm",
-            EncryptionPhase::Grant => "grant",
-            EncryptionPhase::Reject => "reject",
-        };
         set(&mut self.security.cipher_state, state, dirty);
         set(
-            &mut self.security.last_command,
-            Some(format!("{command}: {phase}")),
+            &mut self.last_command,
+            Some((message.command, message.phase)),
             dirty,
         );
         if let Some(index) = message.key_index {
@@ -227,7 +240,7 @@ impl Track {
         DectFrame {
             side: self.side,
             update,
-            identity: self.identity.clone(),
+            identity: self.identity.map(Rfpi::describe),
             carrier,
             carrier_hz: carrier.and_then(|c| band.carrier_hz(c)),
             slot_pair: self.slot_pair,
@@ -236,7 +249,10 @@ impl Track {
             pscn: self.pscn,
             extended_carriers: self.extended_carriers,
             multiframe: self.multiframe,
-            security: self.security.clone(),
+            security: DectSecurity {
+                last_command: self.last_command.map(command_label),
+                ..self.security.clone()
+            },
             capabilities: self.capabilities.clone(),
             fmid: self.fmid,
             pmid: self.pmid,
@@ -248,9 +264,47 @@ impl Track {
     }
 }
 
+fn command_label((command, phase): (EncryptionCommand, EncryptionPhase)) -> String {
+    let command = match command {
+        EncryptionCommand::Start => "start encryption",
+        EncryptionCommand::Stop => "stop encryption",
+        EncryptionCommand::StartWithKeyIndex => "start encryption with key index",
+        EncryptionCommand::Reserved => "reserved",
+    };
+    let phase = match phase {
+        EncryptionPhase::Request => "request",
+        EncryptionPhase::Confirm => "confirm",
+        EncryptionPhase::Grant => "grant",
+        EncryptionPhase::Reject => "reject",
+    };
+    format!("{command}: {phase}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sdrmm_test_support::assert_no_alloc;
+
+    #[test]
+    fn a_track_holds_room_for_all_a_station_says() {
+        let mut track = Track::new();
+        assert_no_alloc("a station heard on a held track", || {
+            for round in 0..2 {
+                track.reset(round, DectSide::Rfp, None);
+                let mut dirty = false;
+                for part in ALL_PARTS {
+                    track.apply_capabilities(part, u64::MAX, &mut dirty);
+                }
+                for pmid in 0..=MAX_HANDSETS as u32 {
+                    track.note_handset(pmid, &mut dirty);
+                }
+                track.identity = Some(Rfpi::parse(0x01_2345_6780));
+                track.last_command = Some((EncryptionCommand::Start, EncryptionPhase::Grant));
+                assert!(dirty);
+            }
+        });
+        assert_eq!(track.handsets.len(), MAX_HANDSETS);
+    }
 
     fn heard_at(anchor: u64) -> Track {
         let mut track = Track::default();

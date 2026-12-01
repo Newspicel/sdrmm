@@ -1,7 +1,7 @@
 {
   "entry": "ofdm-qpsk-comb",
   "seed": 4060,
-  "sensitivity_db_1e2": 6.5139316160699,
+  "sensitivity_db_1e2": 6.522415038630563,
   "sensitivity_db_1e3": 9.003358641959489,
   "sensitivity_db_1e4": 10.584089278788777,
   "rows": [
@@ -14,13 +14,13 @@
     {
       "axis": "frequency drift",
       "unit": "Hz/s",
-      "threshold": 265625000.0,
+      "threshold": 269531250.0,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "sample clock",
       "unit": "ppm",
-      "threshold": 3750.0,
+      "threshold": 3613.28125,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
@@ -44,7 +44,7 @@
     {
       "axis": "IQ gain",
       "unit": "dB",
-      "threshold": 4.5,
+      "threshold": 4.640625,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {

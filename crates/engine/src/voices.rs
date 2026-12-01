@@ -356,7 +356,7 @@ impl crate::Engine {
         }
     }
 
-    fn voice_changed(&self) {
+    pub(crate) fn voice_changed(&self) {
         self.lock().revision += 1;
         self.emit(ServerEvent::StateChanged {
             scope: StateScope::All,
@@ -417,6 +417,74 @@ mod tests {
         let info = sdrmm_recorder::read_audio_info(&wav).expect("a wav");
         assert_eq!((info.channels, info.frames), (1, 960));
         assert!(engine.snapshot().node_streams.is_empty());
+    }
+
+    fn rec_ended(fault: Option<&str>) -> crate::EndedTake {
+        crate::EndedTake {
+            taken: crate::ended::Taken::Audio {
+                recorder: "rec".to_owned(),
+            },
+            fault: fault.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_take_cut_by_its_voice_going_closes_its_wav_and_tells_its_recorder() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let engine = crate::Engine::new(Some(dir.path().to_path_buf()));
+        let started = engine
+            .start_voice_recording("rec", "mic", false)
+            .expect("recording");
+        engine.speak_voice("mic", &[0.25; 960]);
+        let waiting = engine.ended_waiting();
+        let mut told = engine.subscribe_events();
+        let listed = engine.snapshot();
+        assert_eq!(listed.node_streams[0].audio_recordings[0].node, "rec");
+
+        engine.retain_voices(&HashSet::new());
+        assert!(*waiting.borrow(), "nothing told that a take waits");
+        assert_eq!(engine.take_ended(), [rec_ended(None)]);
+        assert!(engine.take_ended().is_empty(), "a take was told twice");
+        let wav = dir.path().join("audio").join(&started.file);
+        let info = sdrmm_recorder::read_audio_info(&wav).expect("a wav");
+        assert_eq!((info.channels, info.frames), (1, 960));
+        let now = engine.snapshot();
+        assert!(now.node_streams.is_empty());
+        assert!(now.revision > listed.revision, "the take is still listed");
+        let mut scopes = Vec::new();
+        while let Ok(ServerEvent::StateChanged { scope }) = told.try_recv() {
+            scopes.push(scope);
+        }
+        assert!(scopes.contains(&StateScope::All), "{scopes:?}");
+        assert!(scopes.contains(&StateScope::Recordings), "{scopes:?}");
+        assert!(
+            engine.stop_voice_recording("rec", "mic").is_err(),
+            "the cut take can still be stopped"
+        );
+    }
+
+    #[test]
+    fn a_take_cut_by_its_voice_going_tells_the_fault_its_wav_ended_in() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let engine = crate::Engine::new(Some(dir.path().to_path_buf()));
+        engine
+            .start_voice_recording("rec", "mic", false)
+            .expect("recording");
+        engine.voices().streams["mic"].recordings[0]
+            .take
+            .shared
+            .fail("recording write failed: injected".to_owned());
+
+        engine.retain_voices(&HashSet::from(["chat".to_owned()]));
+        assert_eq!(
+            engine.take_ended(),
+            [rec_ended(Some("recording write failed: injected"))]
+        );
+        engine.retain_voices(&HashSet::new());
+        assert!(
+            engine.take_ended().is_empty(),
+            "a voice with no take told one"
+        );
     }
 
     fn highpass() -> sdrmm_wire::AudioProcessing {

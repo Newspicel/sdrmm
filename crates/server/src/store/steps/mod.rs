@@ -22,6 +22,7 @@ mod preroll;
 mod processors;
 mod radio_use;
 mod refused;
+mod shaped;
 mod silent_events;
 mod sources;
 mod speakers;
@@ -99,12 +100,12 @@ const ONCE: &[(&str, Step)] = &[
     ),
 ];
 
-type StateStep = fn(&mut Value);
-
 /// Every read of stored settings not marked current runs these, in order. They are named as
 /// the snapshot steps are, so a changed one takes a new name.
-const STATE_STEPS: &[(&str, StateStep)] =
-    &[("snap_refused_choices", choices::snap_refused_choices)];
+const STATE_STEPS: &[(&str, Step)] = &[
+    ("snap_refused_choices", choices::snap_refused_choices),
+    ("shape_settings", shaped::shape_settings),
+];
 
 /// Installs the built-in decoders and processors first, so a step only drops an event kind no
 /// decoder offers or a wire no processor port takes.
@@ -118,11 +119,12 @@ fn install_built_ins() {
     sdrmm_array::builtin::install();
 }
 
-pub(super) fn upgrade_state(state: &mut Value) {
+pub(super) fn upgrade_state(state: &mut Value) -> Vec<WorkspaceNoticeKind> {
     install_built_ins();
-    for (_, step) in STATE_STEPS {
-        step(state);
-    }
+    STATE_STEPS
+        .iter()
+        .flat_map(|(_, step)| step(state))
+        .collect()
 }
 
 fn names() -> Vec<&'static str> {
@@ -134,28 +136,38 @@ fn names() -> Vec<&'static str> {
 
 pub(super) use mark::{Mark, now as mark};
 
-/// Whether the steps of now leave `stored` as it is, answered with their mark when they do.
-/// The mark is taken before and after, so a plugin loaded meanwhile stamps nothing.
-pub(super) fn upgrade_marked(stored: &Value) -> Result<(Value, Option<Mark>), StoreError> {
-    marked(stored, |snapshot| {
-        upgrade(snapshot);
-    })
+/// A stored text after the steps of now: what they made of it, their mark when they left it
+/// as it was, and what they changed for the operator to hear of.
+pub(super) struct Stepped {
+    pub(super) value: Value,
+    pub(super) mark: Option<Mark>,
+    pub(super) notices: Vec<WorkspaceNoticeKind>,
+}
+
+/// Runs the steps of now over the snapshot `stored`. The mark is taken before and after, so a
+/// plugin loaded meanwhile stamps nothing.
+pub(super) fn upgrade_marked(stored: &Value) -> Result<Stepped, StoreError> {
+    marked(stored, upgrade)
 }
 
 /// What `upgrade_marked` answers for a snapshot, for stored settings.
-pub(super) fn upgrade_state_marked(stored: &Value) -> Result<(Value, Option<Mark>), StoreError> {
+pub(super) fn upgrade_state_marked(stored: &Value) -> Result<Stepped, StoreError> {
     marked(stored, upgrade_state)
 }
 
 fn marked(
     stored: &Value,
-    upgrade: impl Fn(&mut Value),
-) -> Result<(Value, Option<Mark>), StoreError> {
+    upgrade: impl Fn(&mut Value) -> Vec<WorkspaceNoticeKind>,
+) -> Result<Stepped, StoreError> {
     let before = mark()?;
-    let mut upgraded = stored.clone();
-    upgrade(&mut upgraded);
-    let current = upgraded == *stored && mark()? == before;
-    Ok((upgraded, current.then_some(before)))
+    let mut value = stored.clone();
+    let notices = upgrade(&mut value);
+    let current = value == *stored && mark()? == before;
+    Ok(Stepped {
+        value,
+        mark: current.then_some(before),
+        notices,
+    })
 }
 
 /// Marks workspace `id` current for `mark`. Any later change to its text clears the mark: the
@@ -183,6 +195,7 @@ fn upgrade_with(snapshot: &mut Value, once: &[Step]) -> Vec<WorkspaceNoticeKind>
 pub(super) use baseband_scopes::RETIRED_BASEBAND_SCOPE;
 pub(super) use choices::snap as snap_choices;
 pub(super) use generators::migrated_generator_device_id;
+pub(super) use shaped::shape as shape_params;
 
 pub(crate) fn upgrade_import(export: &mut Value) -> Vec<WorkspaceNoticeKind> {
     let mut notices = coherent_break::upgrade_export(export).notices();
@@ -197,7 +210,7 @@ pub(crate) fn upgrade_import(export: &mut Value) -> Vec<WorkspaceNoticeKind> {
         notices.extend(upgrade_with(snapshot, &once));
     }
     if let Some(state) = export.get_mut("state") {
-        upgrade_state(state);
+        notices.extend(upgrade_state(state));
     }
     if old && let Some(fields) = export.as_object_mut() {
         fields.insert("version".to_owned(), WORKSPACE_EXPORT_VERSION.into());

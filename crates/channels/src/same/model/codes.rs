@@ -155,6 +155,11 @@ static COUNTY_INDEX: LazyLock<Vec<(u32, &'static str)>> = LazyLock::new(|| {
         .collect()
 });
 
+/// Builds the county index now, so the first alert read does not.
+pub fn load() {
+    LazyLock::force(&COUNTY_INDEX);
+}
+
 #[must_use]
 pub fn originator(code: &str) -> Option<&'static str> {
     lookup(ORIGINATORS, code)

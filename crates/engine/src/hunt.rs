@@ -448,7 +448,7 @@ impl Shown {
         });
     }
 
-    /// Shows the hunt ended by `error`, whether it gave up or its thread panicked.
+    /// Shows that `error` stopped the hunt, whether it failed or its thread panicked.
     fn failed(&self, error: String) {
         tracing::warn!(ds = self.ds, %error, "hunt stopped");
         lock_status(&self.status).error = Some(error);
@@ -479,37 +479,35 @@ impl Hunt {
     fn run(mut self, stop: &Stop) {
         loop {
             let Err(halt) = self.listen(stop);
-            match self.outlast(halt, stop) {
-                Ok(()) => {}
-                Err(Halt::Stopped) => return,
-                Err(Halt::Failed(error)) => return self.shown.failed(error),
+            if !self.outlast(halt, stop) {
+                return;
             }
         }
     }
 
     /// Carries the hunt over a radio that went down or restarted under it: shows that it waits,
-    /// waits for the radio, then listens again on the runtime that took over. Hands `halt`
-    /// back when the radio is not why the hunt stopped.
-    fn outlast(&mut self, halt: Halt, stop: &Stop) -> Result<(), Halt> {
-        let failed = matches!(halt, Halt::Failed(_));
+    /// waits for the radio, then listens again on the runtime that took over. A hunt that
+    /// failed on a radio that runs shows why until the radio comes back from a fault. False
+    /// when the hunt is to end.
+    fn outlast(&mut self, halt: Halt, stop: &Stop) -> bool {
+        let gave_up = matches!(halt, Halt::Failed(_));
         let waits = lock_status(&self.shown.status).error.as_deref() == Some(AWAITING_RADIO);
         let (engine, ds) = (&self.shown.engine, self.shown.ds);
-        match self.outage.caused(engine, ds, stop, failed, waits) {
-            None => return Err(Halt::Stopped),
-            Some(false) => return Err(halt),
-            Some(true) => {}
+        match (self.outage.caused(engine, ds, stop, gave_up, waits), halt) {
+            (None, _) => return false,
+            (Some(false), Halt::Failed(error)) => {
+                self.shown.failed(error);
+                if !self.outage.reattached(engine, ds, stop) {
+                    return false;
+                }
+            }
+            (Some(_), _) => {}
         }
-        lock_status(&self.shown.status)
-            .error
-            .get_or_insert_with(|| AWAITING_RADIO.to_owned());
+        lock_status(&self.shown.status).error = Some(AWAITING_RADIO.to_owned());
         if let Some(engine) = engine.upgrade() {
             self.publish(&engine);
         }
-        if self.outage.wait(engine, ds, stop) {
-            Ok(())
-        } else {
-            Err(Halt::Stopped)
-        }
+        self.outage.wait(engine, ds, stop)
     }
 
     /// Takes back that the hunt waits for its radio, now that it reads it again.

@@ -7,6 +7,7 @@ use sdrmm_decoder::{
     Channel, ChannelCtx, ChannelError, ChannelFront, ChannelOutputs, DecodedImage, Decoder, Retune,
     Tally, create, input_rate, retune_of,
 };
+use sdrmm_decoder_test_support::allocations::{assert_first_find_holds, read};
 use sdrmm_decoder_test_support::{complex_noise, settings};
 use sdrmm_wire::EventContract;
 use sdrmm_wire::{Capability, ChannelParams, ChannelSettings, DecoderEvent, EventKind};
@@ -172,6 +173,7 @@ pub(crate) struct Positive {
     audio_samples: usize,
     pictures: usize,
     fixture: fn() -> Fixture,
+    owes: Option<&'static str>,
 }
 
 /// What a fixture must carry, as text its rendered events contain.
@@ -218,6 +220,7 @@ impl Expected {
             audio_samples: self.audio_samples,
             pictures: self.pictures,
             fixture,
+            owes: None,
         }
     }
 }
@@ -230,6 +233,14 @@ impl Positive {
     /// The fixture, made afresh.
     pub(crate) fn fixture(&self) -> Fixture {
         (self.fixture)()
+    }
+
+    /// Says what the decoder still allocates on the DSP thread while it reads, as a debt the
+    /// allocation check lets pass. Whether a block shows it can hang on a worker's timing, so
+    /// the check asks nothing of a decoder that owes.
+    pub(crate) const fn owing(mut self, debt: &'static str) -> Self {
+        self.owes = Some(debt);
+        self
     }
 }
 
@@ -310,6 +321,19 @@ impl Fixture {
             drawing: before.drawing,
             after: heard,
         }
+    }
+
+    /// The fixture as the engine hands it to the channel: through its front, block by block.
+    fn blocks(&self, rate: f64) -> Vec<Vec<Complex<f32>>> {
+        let mut front = ChannelFront::new(&self.settings.params, rate, 0.0).expect("front");
+        self.delivered(Script::Clean, rate)
+            .chunks(CHUNK)
+            .map(|block| {
+                let mut filtered = Vec::new();
+                front.process(block, &mut filtered);
+                filtered
+            })
+            .collect()
     }
 
     fn delivered(&self, script: Script, rate: f64) -> Vec<Complex<f32>> {
@@ -478,7 +502,8 @@ pub(crate) fn keyed_after_noise(iq: Vec<Complex<f32>>) -> Vec<Complex<f32>> {
 }
 
 /// Runs `decoder`'s fixture hissed and slipped: damage that costs events must be booked as
-/// rejected, unless the decoder declares it has no frames to check, and then it books nothing.
+/// rejected, unless the decoder declares it has no frames to check, and then it rejects none.
+/// What it skips for want of room it books either way.
 pub(crate) fn books_its_losses(decoder: &dyn Decoder, expected: &Positive) {
     let type_id = &decoder.descriptor().type_id;
     let fixture = expected.fixture();
@@ -486,8 +511,9 @@ pub(crate) fn books_its_losses(decoder: &dyn Decoder, expected: &Positive) {
     for script in [Script::Hiss { seed: 0x11 }, Script::Slip] {
         let heard = fixture.run(script);
         if let Some(reason) = decoder.lossless() {
-            assert!(
-                heard.losses().is_empty(),
+            assert_eq!(
+                heard.losses().rejected(),
+                0,
                 "{type_id} says {reason}, yet booked {:?} {script:?}",
                 heard.losses()
             );
@@ -583,6 +609,30 @@ pub(crate) fn starts_over_on_a_retune(decoder: &dyn Decoder, expected: &Positive
         fresh.rendered(),
         "{type_id} keeps its state over a retune ({reason}) and kept what the retune ends"
     );
+}
+
+/// Reads `decoder`'s fixture twice in blocks the channel was told of: it allocates only for
+/// what it hands out, and keeps none of it.
+pub(crate) fn finds_without_growing(decoder: &dyn Decoder, expected: &Positive) {
+    let type_id = &decoder.descriptor().type_id;
+    let fixture = expected.fixture();
+    let rate = input_rate(&fixture.settings.params);
+    let blocks = fixture.blocks(rate);
+    let largest_block = blocks.iter().map(Vec::len).max().unwrap_or(0);
+    let ctx = ChannelCtx {
+        input_rate: rate,
+        largest_block,
+    };
+    let mut channel = (fixture.open)(ctx, &fixture.settings).expect("builds");
+    let first = read(channel.as_mut(), &blocks, rate);
+    let again = read(channel.as_mut(), &blocks, rate);
+    assert!(
+        first.handed_out > 0 || !expected.proves_a_decode(),
+        "{type_id} read nothing"
+    );
+    if expected.owes.is_none() {
+        assert_first_find_holds(type_id, &first, &again);
+    }
 }
 
 /// Runs `decoder`'s positive fixture and checks it read what it must, in kinds it declares.

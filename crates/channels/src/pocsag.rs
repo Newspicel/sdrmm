@@ -245,7 +245,7 @@ impl Candidate {
             detector: SyncDetector::new(u64::from(FRAME_SYNC), CODEWORD_BITS, SYNC_TOLERANCE),
             batching: Batching::Hunt,
             pending: None,
-            payload: Vec::new(),
+            payload: Vec::with_capacity(MAX_PAYLOAD_BITS),
             reliability: [0.0; CODEWORD_BITS as usize],
         }
     }
@@ -345,13 +345,17 @@ impl Candidate {
         let Some(pending) = self.pending.take() else {
             return;
         };
+        if pending.poisoned {
+            out.reject(1);
+            return;
+        }
+        if reader.alpha_only && self.kind(&pending) != PocsagPayload::Alpha {
+            return;
+        }
         let Some((payload, text, encrypted)) = self.message(&pending, &reader.vault) else {
             out.reject(1);
             return;
         };
-        if reader.alpha_only && payload != PocsagPayload::Alpha {
-            return;
-        }
         out.events.push(DecoderEvent::of(&PocsagMessage {
             address: pending.address,
             function: pending.function,
@@ -363,18 +367,33 @@ impl Candidate {
         }));
     }
 
+    /// What the page carries, known before its text is built.
+    fn kind(&self, pending: &Pending) -> PocsagPayload {
+        if self.payload.is_empty() {
+            PocsagPayload::Tone
+        } else if pending.function == 0 {
+            PocsagPayload::Numeric
+        } else {
+            PocsagPayload::Alpha
+        }
+    }
+
     /// The page as sent, or `None` when it must be dropped: damaged, or on an IDEA RIC
     /// without the header the cipher needs or with one that fails the pager's check.
     fn message(&self, pending: &Pending, vault: &Vault) -> Option<(PocsagPayload, String, bool)> {
         if pending.poisoned {
             return None;
         }
-        if self.payload.is_empty() {
-            return Some((PocsagPayload::Tone, String::new(), false));
+        match self.kind(pending) {
+            PocsagPayload::Tone => Some((PocsagPayload::Tone, String::new(), false)),
+            PocsagPayload::Numeric => {
+                Some((PocsagPayload::Numeric, numeric_text(&self.payload), false))
+            }
+            PocsagPayload::Alpha => self.alpha(pending, vault),
         }
-        if pending.function == 0 {
-            return Some((PocsagPayload::Numeric, numeric_text(&self.payload), false));
-        }
+    }
+
+    fn alpha(&self, pending: &Pending, vault: &Vault) -> Option<(PocsagPayload, String, bool)> {
         let Some(key) = vault.key_for(pending.address) else {
             return Some((PocsagPayload::Alpha, alpha_text(&self.payload), false));
         };

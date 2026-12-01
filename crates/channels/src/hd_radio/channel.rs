@@ -162,10 +162,10 @@ impl HdRadioChannel {
             code_rate: locked.then(|| CODE_RATE.to_owned()),
             bitrate_kbps: self.bitrate_kbps[selected],
             bit_error_rate: locked.then(|| receiver.bit_error_rate()),
-            text: station.slogan.clone().or_else(|| station.long_name.clone()),
+            text: station.slogan.owned().or_else(|| station.long_name.owned()),
             dynamic_label: receiver.frame.now_playing[selected]
-                .clone()
-                .or_else(|| station.message.clone()),
+                .owned()
+                .or_else(|| station.message.owned()),
             frames_ok: receiver.p1_ok,
             frames_bad: receiver.p1_bad,
             data_groups_ok: station.frames_ok,
@@ -193,12 +193,12 @@ fn station_extra(station: &super::sis::Station) -> Map<String, Value> {
             extra.insert(key.to_owned(), value);
         }
     };
-    put("call_sign", station.call_sign.clone().map(Value::from));
-    put("country", station.country.clone().map(Value::from));
+    put("call_sign", station.call_sign.owned().map(Value::from));
+    put("country", station.country.owned().map(Value::from));
     put("facility_id", station.facility_id.map(Value::from));
-    put("long_name", station.long_name.clone().map(Value::from));
-    put("slogan", station.slogan.clone().map(Value::from));
-    put("message", station.message.clone().map(Value::from));
+    put("long_name", station.long_name.owned().map(Value::from));
+    put("slogan", station.slogan.owned().map(Value::from));
+    put("message", station.message.owned().map(Value::from));
     put("latitude", station.latitude.map(Value::from));
     put("longitude", station.longitude.map(Value::from));
     extra
@@ -261,9 +261,8 @@ impl Channel for HdRadioChannel {
                 self.take_block(block, out);
             }
         }
-        let from = out.audio_pcm.len();
-        self.media.drain(out);
-        self.pacer.take(out, from);
+        self.media.drain(self.pacer.burst());
+        self.pacer.queue();
         self.pacer.release(iq.len(), out);
     }
 }

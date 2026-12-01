@@ -272,6 +272,14 @@ impl Comb {
         }
     }
 
+    /// Holds room for stretches of up to `room` samples, so separating one grows nothing.
+    pub fn holding(mut self, room: usize) -> Self {
+        for line in [&mut self.line, &mut self.up, &mut self.down] {
+            line.reserve(room);
+        }
+        self
+    }
+
     /// Chroma of `x` into `chroma`, `COMB_PAD` narrower than `x` at each end; `up` and
     /// `down` are the same stretch of the neighbours, `span` the line's black to white.
     pub fn separate(

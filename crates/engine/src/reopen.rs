@@ -1,10 +1,10 @@
 //! Running channels and array processors moved onto what a reloaded plugin replaced.
 
-use sdrmm_wire::{ServerEvent, StateScope};
+use sdrmm_wire::{ChannelInfo, ChannelSettings, ServerEvent, StateScope};
 
 use crate::{
-    ChannelAudioRecording, Engine, EngineError, RebuildEntry, channel_ops::Settled,
-    runtime::DspCommand,
+    ChannelAudioRecording, Engine, EngineError, Inner, RebuildEntry, channel_ops::Settled,
+    planning::descriptor_for, runtime::DspCommand,
 };
 
 impl Engine {
@@ -18,8 +18,8 @@ impl Engine {
     }
 
     /// Reopens every running channel of `type_ids` on the decoder the registry holds now, keeping
-    /// its settings, node and wires. A channel that will not reopen keeps running on the decoder
-    /// it had, and the reason goes out as an error.
+    /// its node and wires, with what was asked of it shaped by that decoder. A channel that will
+    /// not reopen keeps running on the decoder it had, and the reason goes out as an error.
     pub fn reopen_decoders(&self, type_ids: &[String]) -> Vec<EngineError> {
         let mut errors = Vec::new();
         for (ds, rebuild) in self.running_of(type_ids) {
@@ -57,7 +57,28 @@ impl Engine {
             .collect()
     }
 
+    /// Holds `rebuild`'s settings as the decoder of now shapes what was asked. Settings it
+    /// refuses stay, for the reopen to report.
+    fn reshape_channel(&self, ds: u32, mut rebuild: RebuildEntry) -> RebuildEntry {
+        let reshaped = descriptor_for(&rebuild.settings.params)
+            .and_then(|descriptor| descriptor.reshaped(&rebuild.settings));
+        let Ok(reshaped) = reshaped else {
+            return rebuild;
+        };
+        let mut inner = self.lock();
+        let unmoved = channel(&mut inner, ds, rebuild.id)
+            .is_some_and(|held| held.settings == rebuild.settings);
+        if unmoved {
+            hold(&mut inner, ds, rebuild.id, reshaped.clone());
+            rebuild.settings = reshaped;
+        }
+        rebuild
+    }
+
     fn reopen_channel(&self, ds: u32, rebuild: RebuildEntry) -> Result<(), EngineError> {
+        let running = rebuild.settings.clone();
+        let rebuild = self.reshape_channel(ds, rebuild);
+        let reshaped = rebuild.settings.clone();
         let (id, stream) = (rebuild.id, rebuild.stream);
         let Some(Settled {
             mut inner,
@@ -71,6 +92,9 @@ impl Engine {
         let mut host = match built {
             Ok(host) => host,
             Err(error) => {
+                if settings == reshaped {
+                    hold(&mut inner, ds, id, running);
+                }
                 drop(inner);
                 self.kept_old_decoder(ds, id, &type_id, &error);
                 return Err(error);
@@ -114,5 +138,16 @@ impl Engine {
         self.emit(ServerEvent::Error {
             message: format!("{type_id} reload: channel {id} kept the old decoder: {error}"),
         });
+    }
+}
+
+fn channel(inner: &mut Inner, ds: u32, id: u32) -> Option<&mut ChannelInfo> {
+    let state = inner.device_sets.get_mut(&ds)?;
+    state.channels.iter_mut().find(|held| held.id == id)
+}
+
+fn hold(inner: &mut Inner, ds: u32, id: u32, settings: ChannelSettings) {
+    if let Some(held) = channel(inner, ds, id) {
+        held.settings = settings;
     }
 }

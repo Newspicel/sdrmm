@@ -8,7 +8,8 @@ pub const DETECT_FFT: usize = 4_096;
 
 const MAX_SEGMENTS: usize = 24;
 
-const MAX_BANDS: usize = 8;
+/// The most bands one survey names.
+pub const MAX_BANDS: usize = 8;
 
 const MIN_BAND_SNR_DB: f32 = 3.0;
 

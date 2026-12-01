@@ -6,31 +6,42 @@ use crate::channel::ParamOption;
 /// Moves every choice `check` would refuse onto one its field offers: the nearest for a number
 /// among numbers, else what `defaults` holds at its key, the field's fallback or the first
 /// option. A choice moved can show another field, so passes repeat until one moves nothing.
-/// Answers whether anything moved.
+/// Answers the label of each field that moved, once.
 pub(crate) fn snap_choices(
     settings: &mut Value,
     form: &[SettingField],
     defaults: Option<&Value>,
-) -> bool {
-    let mut moved = false;
+) -> Vec<String> {
+    let mut moved: Vec<String> = Vec::new();
     for _ in form {
-        if !snap_once(settings, form, defaults) {
+        let pass = snap_once(settings, form, defaults);
+        if pass.is_empty() {
             break;
         }
-        moved = true;
+        for label in pass {
+            if !moved.iter().any(|held| held == label) {
+                moved.push(label.to_owned());
+            }
+        }
     }
     moved
 }
 
-fn snap_once(settings: &mut Value, form: &[SettingField], defaults: Option<&Value>) -> bool {
-    let mut moved = false;
+fn snap_once<'a>(
+    settings: &mut Value,
+    form: &'a [SettingField],
+    defaults: Option<&Value>,
+) -> Vec<&'a str> {
+    let mut moved = Vec::new();
     for field in form {
         if !binds(field, settings) {
             continue;
         }
         let default = defaults.and_then(|defaults| lookup(defaults, &field.key));
-        if let Some(value) = lookup_mut(settings, &field.key) {
-            moved |= snap_field(field, value, default);
+        if let Some(value) = lookup_mut(settings, &field.key)
+            && snap_field(field, value, default)
+        {
+            moved.push(field.label.as_str());
         }
     }
     moved
@@ -49,7 +60,7 @@ fn snap_field(field: &SettingField, value: &mut Value, default: Option<&Value>) 
         Control::List { item, .. } => {
             let mut moved = false;
             for entry in value.as_array_mut().into_iter().flatten() {
-                moved |= snap_choices(entry, item, None);
+                moved |= !snap_choices(entry, item, None).is_empty();
             }
             moved
         }
@@ -145,7 +156,7 @@ mod tests {
         ]
     }
 
-    fn snapped(mut settings: Value, defaults: &Value) -> (Value, bool) {
+    fn snapped(mut settings: Value, defaults: &Value) -> (Value, Vec<String>) {
         let moved = snap_choices(&mut settings, &form(), Some(defaults));
         assert_eq!(check("probe", &settings, &form()), Ok(()));
         (settings, moved)
@@ -156,7 +167,7 @@ mod tests {
         let defaults = json!({"mode": "wide", "width": 25_000.0});
         for (stored, nearest) in [(15_000.0, 12_500), (20_000.0, 25_000), (1.0e9, 25_000)] {
             let (settings, moved) = snapped(json!({"mode": "wide", "width": stored}), &defaults);
-            assert!(moved);
+            assert_eq!(moved, ["BW"]);
             assert_eq!(settings, json!({"mode": "wide", "width": nearest}));
         }
     }
@@ -167,7 +178,7 @@ mod tests {
         let stored =
             json!({"mode": "narrow", "width": "wide", "keys": [{"slot": "b"}, {"slot": "c"}]});
         let (settings, moved) = snapped(stored.clone(), &defaults);
-        assert!(moved);
+        assert_eq!(moved, ["Mode", "BW", "Keys"], "each field once");
         assert_eq!(
             settings,
             json!({"mode": "wide", "width": 12_500, "keys": [{"slot": 2}, {"slot": 2}]})
@@ -186,7 +197,7 @@ mod tests {
             json!({}),
         ] {
             let (settings, moved) = snapped(stored.clone(), &defaults);
-            assert!(!moved, "{stored}");
+            assert!(moved.is_empty(), "{stored}");
             assert_eq!(settings, stored);
         }
     }
@@ -200,7 +211,7 @@ mod tests {
         )];
         for (stored, written) in [(49.0, "50"), (46.0, "45.45")] {
             let mut settings = json!({"baud": stored});
-            assert!(snap_choices(&mut settings, &form, None));
+            assert_eq!(snap_choices(&mut settings, &form, None), ["Baud"]);
             assert_eq!(settings["baud"].to_string(), written);
         }
     }

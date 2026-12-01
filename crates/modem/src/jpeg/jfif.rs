@@ -87,6 +87,13 @@ impl JpegGrey {
         }
     }
 
+    /// Holds room for scans of up to `bytes`, so decoding one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, bytes: usize) -> Self {
+        self.scan.reserve(bytes);
+        self
+    }
+
     /// Decodes `data` into `out`, row by row; returns the width and height.
     pub fn decode(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result<(usize, usize), JpegError> {
         if data.get(..2) != Some(&[0xFF, SOI]) {

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use sdrmm_dsp::crc32_mpeg;
 
@@ -24,6 +24,28 @@ const LAST_SECTION_NUMBER: usize = 7;
 const MAP_HEADER: usize = 12;
 const DVB_PRIVATE: u8 = 0x40;
 const MAX_PES: usize = 8 << 20;
+/// PIDs a transport stream numbers.
+const PIDS: usize = 1 << 13;
+/// Programmes listed at most; a multiplex carries a handful.
+const PROGRAMS: usize = 32;
+/// Streams listed in one programme at most.
+const STREAMS: usize = 16;
+/// PIDs whose sections are read at once: the PAT, the SDT and each programme's map.
+const SECTION_PIDS: usize = PROGRAMS + 2;
+/// Tables assembled at once: the PAT and each programme's map.
+const TABLES: usize = PROGRAMS + 1;
+/// Sections a table spans at most, and the bytes of them all.
+const TABLE_SECTIONS: usize = 4;
+const TABLE_BYTES: usize = TABLE_SECTIONS * MAX_SECTION;
+/// UTF-8 bytes of a provider or service name: a descriptor's 255 bytes, two each.
+const NAME_BYTES: usize = 2 * 255;
+/// UTF-8 bytes of a language code: three bytes, two each.
+const LANGUAGE_BYTES: usize = 2 * 3;
+/// Room each PES buffer starts with. A longer unit, up to [`MAX_PES`], grows the buffer it
+/// is in.
+const PES_ROOM: usize = 256 << 10;
+/// PES buffers held: one a stream of the selected programme, and more for units handed out.
+const PES_BUFFERS: usize = STREAMS + 8;
 const PCR_FLAG: u8 = 0x10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +139,39 @@ pub struct PesUnit {
     pub payload: Vec<u8>,
 }
 
+/// Whole, CRC-valid sections one packet completed, end to end.
+#[derive(Default)]
+struct Found {
+    bytes: Vec<u8>,
+    ends: Vec<usize>,
+}
+
+impl Found {
+    fn holding() -> Self {
+        Self {
+            bytes: Vec::with_capacity(MAX_SECTION + PACKET),
+            ends: Vec::with_capacity(PACKET / SECTION_CRC),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.bytes.clear();
+        self.ends.clear();
+    }
+
+    fn push(&mut self, section: &[u8]) {
+        self.bytes.extend_from_slice(section);
+        self.ends.push(self.bytes.len());
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &[u8]> {
+        let starts = std::iter::once(0).chain(self.ends.iter().copied());
+        starts
+            .zip(&self.ends)
+            .map(|(start, &end)| &self.bytes[start..end])
+    }
+}
+
 #[derive(Default)]
 struct SectionBuffer {
     data: Vec<u8>,
@@ -124,7 +179,19 @@ struct SectionBuffer {
 }
 
 impl SectionBuffer {
-    fn push(&mut self, payload: &[u8], start: bool, out: &mut Vec<Vec<u8>>) {
+    fn holding() -> Self {
+        Self {
+            data: Vec::with_capacity(MAX_SECTION + PACKET),
+            want: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.data.clear();
+        self.want = 0;
+    }
+
+    fn push(&mut self, payload: &[u8], start: bool, found: &mut Found) {
         let mut body = payload;
         if start {
             let Some((&pointer, rest)) = body.split_first() else {
@@ -134,10 +201,9 @@ impl SectionBuffer {
                 return;
             }
             if pointer > 0 && !self.data.is_empty() {
-                self.push(&rest[..usize::from(pointer)], false, out);
+                self.push(&rest[..usize::from(pointer)], false, found);
             }
-            self.data.clear();
-            self.want = 0;
+            self.clear();
             body = &rest[usize::from(pointer)..];
         } else if self.data.is_empty() {
             return;
@@ -151,19 +217,18 @@ impl SectionBuffer {
                 let length = usize::from(u16::from_be_bytes([self.data[1] & 0x0F, self.data[2]]));
                 self.want = length + 3;
                 if self.want > MAX_SECTION {
-                    self.data.clear();
-                    self.want = 0;
+                    self.clear();
                     return;
                 }
             }
             if self.data.len() < self.want {
                 return;
             }
-            let section: Vec<u8> = self.data.drain(..self.want).collect();
-            self.want = 0;
-            if section_is_valid(&section) {
-                out.push(section);
+            if section_is_valid(&self.data[..self.want]) {
+                found.push(&self.data[..self.want]);
             }
+            self.data.drain(..self.want);
+            self.want = 0;
             if self.data.first().is_none_or(|&byte| byte == 0xFF) {
                 self.data.clear();
                 return;
@@ -176,16 +241,41 @@ fn section_is_valid(section: &[u8]) -> bool {
     section.len() > 4 && crc32_mpeg(section) == 0
 }
 
+/// One table as its sections arrive, kept end to end in the order they came.
 #[derive(Default)]
 struct TableAssembly {
+    /// The PID, table and, for a map, programme it assembles; `None` while free.
+    key: Option<(u16, u8, u16)>,
     version: Option<u8>,
     last: u8,
-    sections: BTreeMap<u8, Vec<u8>>,
+    data: Vec<u8>,
+    /// Each section's number and where it ends in `data`.
+    parts: Vec<(u8, usize)>,
     published: bool,
 }
 
 impl TableAssembly {
-    fn absorb(&mut self, section: &[u8]) -> bool {
+    fn holding() -> Self {
+        Self {
+            data: Vec::with_capacity(TABLE_BYTES),
+            parts: Vec::with_capacity(TABLE_SECTIONS),
+            ..Self::default()
+        }
+    }
+
+    /// Starts over as the assembly of `key`.
+    fn open(&mut self, key: (u16, u8, u16)) {
+        self.key = Some(key);
+        self.version = None;
+        self.last = 0;
+        self.data.clear();
+        self.parts.clear();
+        self.published = false;
+    }
+
+    /// Takes one section; true when it completes the table. A table past [`TABLE_BYTES`] or
+    /// [`TABLE_SECTIONS`] never completes, and `dropped` counts each section it turns away.
+    fn absorb(&mut self, section: &[u8], dropped: &mut u32) -> bool {
         if section.len() < SECTION_HEADER + SECTION_CRC || section[SECTION_VERSION] & 1 == 0 {
             return false;
         }
@@ -194,23 +284,51 @@ impl TableAssembly {
         if self.version != Some(version) || self.last != last {
             self.version = Some(version);
             self.last = last;
-            self.sections.clear();
+            self.data.clear();
+            self.parts.clear();
             self.published = false;
         }
-        if self.published || section[SECTION_NUMBER] > last {
+        let number = section[SECTION_NUMBER];
+        if self.published || number > last {
             return false;
         }
-        self.sections
-            .insert(section[SECTION_NUMBER], section.to_vec());
-        self.published = self.sections.len() == usize::from(last) + 1;
+        if self.parts.iter().all(|&(held, _)| held != number) {
+            if self.parts.len() == TABLE_SECTIONS || self.data.len() + section.len() > TABLE_BYTES {
+                *dropped = dropped.saturating_add(1);
+                return false;
+            }
+            self.data.extend_from_slice(section);
+            self.parts.push((number, self.data.len()));
+        }
+        self.published = self.parts.len() == usize::from(last) + 1;
         self.published
     }
+}
+
+/// The sections of a finished table, lowest number first.
+fn table_sections<'a>(
+    data: &'a [u8],
+    parts: &'a [(u8, usize)],
+) -> impl Iterator<Item = &'a [u8]> + Clone {
+    (0..=u8::MAX).filter_map(move |number| {
+        let at = parts.iter().position(|&(held, _)| held == number)?;
+        let start = at.checked_sub(1).map_or(0, |before| parts[before].1);
+        data.get(start..parts[at].1)
+    })
 }
 
 #[derive(Default)]
 struct PesBuffer {
     data: Vec<u8>,
     active: bool,
+}
+
+/// Where a PES packet's payload lies, and what its header says of it.
+struct PesHead {
+    stream_id: u8,
+    pts: Option<u64>,
+    start: usize,
+    end: usize,
 }
 
 fn read_timestamp(bytes: &[u8]) -> Option<u64> {
@@ -223,7 +341,7 @@ fn read_timestamp(bytes: &[u8]) -> Option<u64> {
     Some(value)
 }
 
-fn parse_pes(pid: u16, data: &[u8]) -> Option<PesUnit> {
+fn parse_pes(data: &[u8]) -> Option<PesHead> {
     if data.len() < 9 || data[..3] != [0x00, 0x00, 0x01] || data[6] & 0xc0 != 0x80 {
         return None;
     }
@@ -255,38 +373,72 @@ fn parse_pes(pid: u16, data: &[u8]) -> Option<PesUnit> {
         }
         _ => return None,
     };
-    Some(PesUnit {
-        pid,
+    Some(PesHead {
         stream_id,
         pts,
-        payload: data[start..end].to_vec(),
+        start,
+        end,
     })
 }
 
-fn text(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .filter(|&&byte| byte >= 0x20 && byte != 0x7F)
-        .map(|&byte| char::from(byte))
-        .collect::<String>()
-        .trim()
-        .to_owned()
+/// Sets `slot` to the printable text of `bytes`, trimmed, in a string from `spares`; a blank
+/// text leaves it `None` and its string back among the spares.
+fn set_text(slot: &mut Option<String>, spares: &mut Vec<String>, bytes: &[u8]) {
+    let mut text = slot.take().or_else(|| spares.pop()).unwrap_or_default();
+    text.clear();
+    text.extend(
+        bytes
+            .iter()
+            .filter(|&&byte| byte >= 0x20 && byte != 0x7F)
+            .map(|&byte| char::from(byte)),
+    );
+    let kept = text.trim_end().len();
+    text.truncate(kept);
+    let lead = kept - text.trim_start().len();
+    text.drain(..lead);
+    if text.is_empty() {
+        spare(spares, text);
+    } else {
+        *slot = Some(text);
+    }
 }
 
+/// Keeps `item` for reuse while `spares` has room for it.
+fn spare<T>(spares: &mut Vec<T>, item: T) {
+    if spares.len() < spares.capacity() {
+        spares.push(item);
+    }
+}
+
+/// The last packet of one PID, for its continuity.
+struct Continuity {
+    pid: u16,
+    counter: u8,
+    packet: [u8; PACKET],
+}
+
+/// Demultiplexes a transport stream into its programmes and the PES units of the selected one.
+/// [`Self::new`] holds nothing and allocates as the stream shows what it carries;
+/// [`Self::holding`] holds room for it from the start.
 #[derive(Default)]
 pub struct TsDemux {
-    sections: BTreeMap<u16, SectionBuffer>,
-    tables: BTreeMap<(u16, u8, u16), TableAssembly>,
-    pes: BTreeMap<u16, PesBuffer>,
-    programs: BTreeMap<u16, Program>,
-    pmt_pids: BTreeSet<u16>,
+    sections: Vec<(Option<u16>, SectionBuffer)>,
+    tables: Vec<TableAssembly>,
+    pes: Vec<(u16, PesBuffer)>,
+    /// In order of their numbers.
+    programs: Vec<Program>,
     selected: Option<u16>,
-    continuity: BTreeMap<u16, (u8, [u8; PACKET])>,
+    /// In order of their PIDs.
+    continuity: Vec<Continuity>,
     pub dropped: u32,
     pub scrambled: u32,
     pub discontinuities: u32,
     pub packets: u64,
-    scratch: Vec<Vec<u8>>,
+    found: Found,
+    idle_programs: Vec<Program>,
+    names: Vec<String>,
+    languages: Vec<String>,
+    buffers: Vec<Vec<u8>>,
 }
 
 impl TsDemux {
@@ -295,14 +447,47 @@ impl TsDemux {
         Self::default()
     }
 
+    /// A demultiplexer with room for [`PROGRAMS`] programmes of [`STREAMS`] streams each and
+    /// their tables and names, and [`PES_BUFFERS`] buffers of [`PES_ROOM`] bytes for the units
+    /// of the selected one. Fed with [`Self::recycle`] between blocks, it allocates only for a
+    /// stream that carries more.
+    #[must_use]
+    pub fn holding() -> Self {
+        let held = |count: usize, room: usize| -> Vec<String> {
+            (0..count).map(|_| String::with_capacity(room)).collect()
+        };
+        Self {
+            sections: (0..SECTION_PIDS)
+                .map(|_| (None, SectionBuffer::holding()))
+                .collect(),
+            tables: (0..TABLES).map(|_| TableAssembly::holding()).collect(),
+            pes: Vec::with_capacity(STREAMS),
+            programs: Vec::with_capacity(PROGRAMS),
+            continuity: Vec::with_capacity(PIDS),
+            found: Found::holding(),
+            idle_programs: (0..PROGRAMS)
+                .map(|_| Program {
+                    streams: Vec::with_capacity(STREAMS),
+                    ..Program::default()
+                })
+                .collect(),
+            names: held(2 * PROGRAMS, NAME_BYTES),
+            languages: held(PROGRAMS * STREAMS, LANGUAGE_BYTES),
+            buffers: (0..PES_BUFFERS)
+                .map(|_| Vec::with_capacity(PES_ROOM))
+                .collect(),
+            ..Self::default()
+        }
+    }
+
     pub fn programs(&self) -> impl Iterator<Item = &Program> {
-        self.programs.values()
+        self.programs.iter()
     }
 
     pub fn select(&mut self, program: Option<u16>) {
         if self.selected != program {
             self.selected = program;
-            self.pes.clear();
+            self.release_pes(|_| true);
             self.scrambled = 0;
         }
     }
@@ -310,8 +495,8 @@ impl TsDemux {
     #[must_use]
     pub fn program(&self) -> Option<&Program> {
         match self.selected {
-            Some(number) => self.programs.get(&number),
-            None => self.programs.values().find(|program| {
+            Some(number) => self.listed(number).ok().map(|at| &self.programs[at]),
+            None => self.programs.iter().find(|program| {
                 program
                     .streams
                     .iter()
@@ -320,12 +505,25 @@ impl TsDemux {
         }
     }
 
+    /// Takes back the buffers of `units`, for the units to come.
+    pub fn recycle(&mut self, units: &mut Vec<PesUnit>) {
+        for unit in units.drain(..) {
+            self.keep_buffer(unit.payload);
+        }
+    }
+
     pub fn reset(&mut self) {
-        self.sections.clear();
-        self.tables.clear();
-        self.pes.clear();
-        self.programs.clear();
-        self.pmt_pids.clear();
+        for (pid, buffer) in &mut self.sections {
+            *pid = None;
+            buffer.clear();
+        }
+        for table in &mut self.tables {
+            table.key = None;
+        }
+        self.release_pes(|_| true);
+        while let Some(program) = self.programs.pop() {
+            self.retire(program);
+        }
         self.continuity.clear();
         self.discontinuities = 0;
         self.dropped = 0;
@@ -357,7 +555,7 @@ impl TsDemux {
                 return;
             }
             if length > 0 && packet[5] & 0x80 != 0 {
-                self.continuity.remove(&pid);
+                self.forget_continuity(pid);
             }
             offset = 5 + length;
         }
@@ -375,16 +573,14 @@ impl TsDemux {
             self.drop_pid(pid);
             return;
         }
-        let counter = packet[3] & 15;
-        if let Some((previous, old)) = self.continuity.insert(pid, (counter, *packet)) {
-            if previous == counter && old == *packet {
-                return;
-            }
-            if (previous + 1) & 15 != counter {
+        match self.follow_continuity(pid, packet) {
+            Followed::Repeated => return,
+            Followed::Broken => {
                 self.discontinuities = self.discontinuities.saturating_add(1);
-                self.pes.remove(&pid);
-                self.sections.remove(&pid);
+                self.release_pes(|held| held == pid);
+                self.release_sections(|held| held == pid);
             }
+            Followed::InOrder => {}
         }
         let start = packet[1] & 0x40 != 0;
         if self.is_section_pid(pid) {
@@ -394,15 +590,116 @@ impl TsDemux {
         }
     }
 
+    /// Notes `packet` as the last of `pid` and says how it follows the one before.
+    fn follow_continuity(&mut self, pid: u16, packet: &[u8; PACKET]) -> Followed {
+        let counter = packet[3] & 15;
+        match self.continuity.binary_search_by_key(&pid, |last| last.pid) {
+            Ok(at) => {
+                let last = &mut self.continuity[at];
+                let previous = last.counter;
+                if previous == counter && last.packet == *packet {
+                    return Followed::Repeated;
+                }
+                last.counter = counter;
+                last.packet = *packet;
+                if (previous + 1) & 15 == counter {
+                    Followed::InOrder
+                } else {
+                    Followed::Broken
+                }
+            }
+            Err(at) => {
+                self.continuity.insert(
+                    at,
+                    Continuity {
+                        pid,
+                        counter,
+                        packet: *packet,
+                    },
+                );
+                Followed::InOrder
+            }
+        }
+    }
+
+    fn forget_continuity(&mut self, pid: u16) {
+        if let Ok(at) = self.continuity.binary_search_by_key(&pid, |last| last.pid) {
+            self.continuity.remove(at);
+        }
+    }
+
     fn drop_pid(&mut self, pid: u16) {
         self.dropped = self.dropped.saturating_add(1);
-        self.pes.remove(&pid);
-        self.sections.remove(&pid);
-        self.continuity.remove(&pid);
+        self.release_pes(|held| held == pid);
+        self.release_sections(|held| held == pid);
+        self.forget_continuity(pid);
+    }
+
+    /// Ends the PES units open on the PIDs `gone` names, their buffers kept for the next.
+    fn release_pes(&mut self, gone: impl Fn(u16) -> bool) {
+        let mut at = 0;
+        while at < self.pes.len() {
+            if gone(self.pes[at].0) {
+                let (_, buffer) = self.pes.swap_remove(at);
+                self.keep_buffer(buffer.data);
+            } else {
+                at += 1;
+            }
+        }
+    }
+
+    fn release_sections(&mut self, gone: impl Fn(u16) -> bool) {
+        for (pid, buffer) in &mut self.sections {
+            if pid.is_some_and(&gone) {
+                *pid = None;
+                buffer.clear();
+            }
+        }
+    }
+
+    fn keep_buffer(&mut self, mut buffer: Vec<u8>) {
+        buffer.clear();
+        spare(&mut self.buffers, buffer);
+    }
+
+    /// Where programme `number` is listed, or where it would go.
+    fn listed(&self, number: u16) -> Result<usize, usize> {
+        self.programs
+            .binary_search_by_key(&number, |program| program.number)
+    }
+
+    /// Takes a programme off the list, its strings and room kept for the next.
+    fn retire(&mut self, mut program: Program) {
+        for text in [program.name.take(), program.provider.take()]
+            .into_iter()
+            .flatten()
+        {
+            spare(&mut self.names, text);
+        }
+        self.clear_streams(&mut program.streams);
+        spare(
+            &mut self.idle_programs,
+            Program {
+                streams: program.streams,
+                ..Program::default()
+            },
+        );
+    }
+
+    fn clear_streams(&mut self, streams: &mut Vec<ElementaryStream>) {
+        for stream in streams.drain(..) {
+            if let Some(language) = stream.language {
+                spare(&mut self.languages, language);
+            }
+        }
     }
 
     fn is_section_pid(&self, pid: u16) -> bool {
-        pid == PAT_PID || pid == SDT_PID || self.pmt_pids.contains(&pid)
+        pid == PAT_PID || pid == SDT_PID || self.is_map_pid(pid)
+    }
+
+    fn is_map_pid(&self, pid: u16) -> bool {
+        self.programs.iter().any(|program| program.pmt_pid == pid)
     }
 
     fn is_selected_stream(&self, pid: u16) -> bool {
@@ -410,17 +707,37 @@ impl TsDemux {
             .is_some_and(|program| program.streams.iter().any(|stream| stream.pid == pid))
     }
 
+    /// The buffer of section PID `pid`, taking a free one when it has none. `None`, with
+    /// the packet counted dropped, when [`SECTION_PIDS`] others are open.
+    fn section_buffer(&mut self, pid: u16) -> Option<usize> {
+        let held = |wanted: Option<u16>| self.sections.iter().position(|(pid, _)| *pid == wanted);
+        if let Some(at) = held(Some(pid)) {
+            return Some(at);
+        }
+        let free = held(None).or_else(|| {
+            (self.sections.len() < SECTION_PIDS).then(|| {
+                self.sections.push((None, SectionBuffer::default()));
+                self.sections.len() - 1
+            })
+        });
+        match free {
+            Some(at) => self.sections[at].0 = Some(pid),
+            None => self.dropped = self.dropped.saturating_add(1),
+        }
+        free
+    }
+
     fn push_section(&mut self, pid: u16, payload: &[u8], start: bool) {
-        let mut sections = std::mem::take(&mut self.scratch);
-        sections.clear();
-        self.sections
-            .entry(pid)
-            .or_default()
-            .push(payload, start, &mut sections);
-        for section in &sections {
+        let Some(at) = self.section_buffer(pid) else {
+            return;
+        };
+        let mut found = std::mem::take(&mut self.found);
+        found.clear();
+        self.sections[at].1.push(payload, start, &mut found);
+        for section in found.iter() {
             self.apply_section(pid, section);
         }
-        self.scratch = sections;
+        self.found = found;
     }
 
     fn apply_section(&mut self, pid: u16, section: &[u8]) {
@@ -431,6 +748,26 @@ impl TsDemux {
         }
     }
 
+    /// The assembly of table `key`, taking a free one when it has none. `None`, with the
+    /// section counted dropped, when [`TABLES`] others are open.
+    fn table(&mut self, key: (u16, u8, u16)) -> Option<usize> {
+        let held = |wanted| self.tables.iter().position(|table| table.key == wanted);
+        if let Some(at) = held(Some(key)) {
+            return Some(at);
+        }
+        let free = held(None).or_else(|| {
+            (self.tables.len() < TABLES).then(|| {
+                self.tables.push(TableAssembly::default());
+                self.tables.len() - 1
+            })
+        });
+        match free {
+            Some(at) => self.tables[at].open(key),
+            None => self.dropped = self.dropped.saturating_add(1),
+        }
+        free
+    }
+
     /// Assembles a table per PID, table and, for a map, programme, since programmes may share
     /// one map PID.
     fn assemble(&mut self, pid: u16, section: &[u8]) {
@@ -439,61 +776,174 @@ impl TsDemux {
         } else {
             0
         };
-        let assembly = self.tables.entry((pid, section[0], number)).or_default();
-        if !assembly.absorb(section) {
-            return;
-        }
-        let table = std::mem::take(&mut assembly.sections);
-        if section[0] == PAT_TABLE {
-            self.apply_pat(&table);
-        } else {
-            self.apply_pmt(pid, number, &table);
-        }
-    }
-
-    fn apply_pat(&mut self, table: &BTreeMap<u8, Vec<u8>>) {
-        self.pmt_pids.clear();
-        let mut listed = BTreeSet::new();
-        for section in table.values() {
-            let body = &section[SECTION_HEADER..section.len() - SECTION_CRC];
-            for entry in body.as_chunks::<4>().0 {
-                let number = u16::from_be_bytes([entry[0], entry[1]]);
-                let pmt_pid = u16::from_be_bytes([entry[2] & 0x1F, entry[3]]);
-                if number == 0 {
-                    continue;
-                }
-                self.pmt_pids.insert(pmt_pid);
-                listed.insert(number);
-                let program = self.programs.entry(number).or_default();
-                program.number = number;
-                program.pmt_pid = pmt_pid;
-            }
-        }
-        self.programs.retain(|number, _| listed.contains(number));
-    }
-
-    fn apply_pmt(&mut self, pid: u16, number: u16, table: &BTreeMap<u8, Vec<u8>>) {
-        if self
-            .programs
-            .get(&number)
-            .is_none_or(|program| program.pmt_pid != pid)
-        {
-            return;
-        }
-        let mut pcr = None;
-        let mut streams = Vec::new();
-        for section in table.values() {
-            pcr = pcr.or_else(|| pcr_pid(section));
-            elementary_streams(section, &mut streams);
-        }
-        let Some(pcr) = pcr else {
+        let Some(at) = self.table((pid, section[0], number)) else {
             return;
         };
-        let program = self.programs.entry(number).or_default();
+        if !self.tables[at].absorb(section, &mut self.dropped) {
+            return;
+        }
+        let mut data = std::mem::take(&mut self.tables[at].data);
+        let mut parts = std::mem::take(&mut self.tables[at].parts);
+        if section[0] == PAT_TABLE {
+            self.apply_pat(&table_sections(&data, &parts));
+        } else {
+            self.apply_pmt(pid, number, table_sections(&data, &parts));
+        }
+        data.clear();
+        parts.clear();
+        self.tables[at].data = data;
+        self.tables[at].parts = parts;
+    }
+
+    fn apply_pat<'a>(&mut self, table: &(impl Iterator<Item = &'a [u8]> + Clone)) {
+        let entries = |section: &'a [u8]| {
+            section[SECTION_HEADER..section.len() - SECTION_CRC]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|entry| {
+                    (
+                        u16::from_be_bytes([entry[0], entry[1]]),
+                        u16::from_be_bytes([entry[2] & 0x1F, entry[3]]),
+                    )
+                })
+                .filter(|&(number, _)| number != 0)
+        };
+        for (number, pmt_pid) in table.clone().flat_map(entries) {
+            self.list_program(number, pmt_pid);
+        }
+        let mut at = 0;
+        while at < self.programs.len() {
+            let number = self.programs[at].number;
+            if table
+                .clone()
+                .flat_map(entries)
+                .any(|(listed, _)| listed == number)
+            {
+                at += 1;
+            } else {
+                let program = self.programs.remove(at);
+                self.retire(program);
+            }
+        }
+        self.release_closed();
+    }
+
+    /// Lists programme `number` under its map PID, or counts it dropped when [`PROGRAMS`]
+    /// others are listed.
+    fn list_program(&mut self, number: u16, pmt_pid: u16) {
+        let at = match self.listed(number) {
+            Ok(at) => at,
+            Err(_) if self.programs.len() >= PROGRAMS => {
+                self.dropped = self.dropped.saturating_add(1);
+                return;
+            }
+            Err(at) => {
+                let program = self.idle_programs.pop().unwrap_or_default();
+                self.programs.insert(at, program);
+                at
+            }
+        };
+        let program = &mut self.programs[at];
         program.number = number;
-        program.pmt_pid = pid;
+        program.pmt_pid = pmt_pid;
+    }
+
+    /// Frees what a changed programme list leaves without a use: section buffers and tables
+    /// of PIDs that carry no table now, and PES units of streams no longer selected.
+    fn release_closed(&mut self) {
+        for at in 0..self.sections.len() {
+            if let Some(pid) = self.sections[at].0
+                && !self.is_section_pid(pid)
+            {
+                self.sections[at].0 = None;
+                self.sections[at].1.clear();
+            }
+        }
+        for at in 0..self.tables.len() {
+            if let Some((pid, ..)) = self.tables[at].key
+                && !self.is_section_pid(pid)
+            {
+                self.tables[at].key = None;
+            }
+        }
+        let mut at = 0;
+        while at < self.pes.len() {
+            if self.is_selected_stream(self.pes[at].0) {
+                at += 1;
+            } else {
+                let (_, buffer) = self.pes.swap_remove(at);
+                self.keep_buffer(buffer.data);
+            }
+        }
+    }
+
+    fn apply_pmt<'a>(
+        &mut self,
+        pid: u16,
+        number: u16,
+        table: impl Iterator<Item = &'a [u8]> + Clone,
+    ) {
+        let Ok(at) = self.listed(number) else {
+            return;
+        };
+        if self.programs[at].pmt_pid != pid {
+            return;
+        }
+        let Some(pcr) = table.clone().find_map(pcr_pid) else {
+            return;
+        };
+        let mut streams = std::mem::take(&mut self.programs[at].streams);
+        self.clear_streams(&mut streams);
+        for section in table {
+            self.elementary_streams(section, &mut streams);
+        }
+        let program = &mut self.programs[at];
         program.pcr_pid = pcr;
         program.streams = streams;
+        self.release_closed();
+    }
+
+    /// Reads the streams one map section lists into `out`, counting dropped those past
+    /// [`STREAMS`].
+    fn elementary_streams(&mut self, section: &[u8], out: &mut Vec<ElementaryStream>) {
+        if section.len() < MAP_HEADER + SECTION_CRC {
+            return;
+        }
+        let info_len = usize::from(u16::from_be_bytes([section[10] & 0x0F, section[11]]));
+        let mut at = MAP_HEADER + info_len;
+        let end = section.len() - SECTION_CRC;
+        while at + 5 <= end {
+            let mut kind = StreamKind::from_type(section[at]);
+            let pid = u16::from_be_bytes([section[at + 1] & 0x1F, section[at + 2]]);
+            let descriptors = usize::from(u16::from_be_bytes([
+                section[at + 3] & 0x0F,
+                section[at + 4],
+            ]));
+            let next = at + 5 + descriptors;
+            if next > end {
+                break;
+            }
+            let descriptors = &section[at + 5..next];
+            if kind == StreamKind::Other(0x06) {
+                kind = private_audio_descriptor(descriptors).unwrap_or(kind);
+            }
+            if out.len() >= STREAMS {
+                self.dropped = self.dropped.saturating_add(1);
+            } else {
+                let mut language = None;
+                if let Some(code) = language_descriptor(descriptors) {
+                    set_text(&mut language, &mut self.languages, code);
+                    language.get_or_insert_default();
+                }
+                out.push(ElementaryStream {
+                    pid,
+                    kind,
+                    language,
+                });
+            }
+            at = next;
+        }
     }
 
     fn apply_sdt(&mut self, section: &[u8]) {
@@ -513,85 +963,99 @@ impl TsDemux {
                 break;
             }
             if let Some((provider, name)) = service_descriptor(&section[at + 5..next])
-                && let Some(program) = self.programs.get_mut(&number)
+                && let Ok(listed) = self.listed(number)
             {
-                program.provider = provider;
-                program.name = name;
+                let program = &mut self.programs[listed];
+                set_text(&mut program.provider, &mut self.names, provider);
+                set_text(&mut program.name, &mut self.names, name);
             }
             at = next;
         }
     }
 
-    fn push_pes(&mut self, pid: u16, payload: &[u8], start: bool, units: &mut Vec<PesUnit>) {
-        let buffer = self.pes.entry(pid).or_default();
-        if start {
-            if buffer.active {
-                if let Some(unit) = parse_pes(pid, &buffer.data) {
-                    units.push(unit);
-                } else {
-                    self.dropped = self.dropped.saturating_add(1);
-                }
-            }
-            buffer.data.clear();
-            buffer.active = true;
-        } else if !buffer.active {
-            return;
+    /// The PES buffer of `pid`, opening one when it has none. `None`, with the packet
+    /// counted dropped, when [`STREAMS`] others are open.
+    fn pes_buffer(&mut self, pid: u16) -> Option<usize> {
+        if let Some(at) = self.pes.iter().position(|&(held, _)| held == pid) {
+            return Some(at);
         }
-        if buffer.data.len() + payload.len() > MAX_PES {
+        if self.pes.len() >= STREAMS {
             self.dropped = self.dropped.saturating_add(1);
-            buffer.data.clear();
-            buffer.active = false;
+            return None;
+        }
+        let buffer = PesBuffer {
+            data: self.buffers.pop().unwrap_or_default(),
+            active: false,
+        };
+        self.pes.push((pid, buffer));
+        Some(self.pes.len() - 1)
+    }
+
+    fn push_pes(&mut self, pid: u16, payload: &[u8], start: bool, units: &mut Vec<PesUnit>) {
+        let Some(at) = self.pes_buffer(pid) else {
+            return;
+        };
+        if start {
+            if self.pes[at].1.active {
+                self.finish_pes(at, units);
+            }
+            self.pes[at].1.data.clear();
+            self.pes[at].1.active = true;
+        } else if !self.pes[at].1.active {
             return;
         }
+        if self.pes[at].1.data.len() + payload.len() > MAX_PES {
+            self.dropped = self.dropped.saturating_add(1);
+            self.pes[at].1.data.clear();
+            self.pes[at].1.active = false;
+            return;
+        }
+        let buffer = &mut self.pes[at].1;
         buffer.data.extend_from_slice(payload);
         if buffer.data.len() >= 6 {
             let length = usize::from(u16::from_be_bytes([buffer.data[4], buffer.data[5]]));
             if length > 0 && buffer.data.len() >= length + 6 {
-                if let Some(unit) = parse_pes(pid, &buffer.data) {
-                    units.push(unit);
-                } else {
-                    self.dropped = self.dropped.saturating_add(1);
-                }
-                buffer.data.clear();
-                buffer.active = false;
+                self.finish_pes(at, units);
+                self.pes[at].1.data.clear();
+                self.pes[at].1.active = false;
             }
         }
     }
+
+    /// Hands the unit buffered in slot `at` out in its own buffer, the slot taking a spare
+    /// one, or counts it dropped when its header does not hold.
+    fn finish_pes(&mut self, at: usize, units: &mut Vec<PesUnit>) {
+        let (pid, buffer) = &mut self.pes[at];
+        let Some(head) = parse_pes(&buffer.data) else {
+            self.dropped = self.dropped.saturating_add(1);
+            return;
+        };
+        let fresh = self
+            .buffers
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(buffer.data.capacity()));
+        let mut payload = std::mem::replace(&mut buffer.data, fresh);
+        payload.truncate(head.end);
+        payload.drain(..head.start);
+        units.push(PesUnit {
+            pid: *pid,
+            stream_id: head.stream_id,
+            pts: head.pts,
+            payload,
+        });
+    }
+}
+
+/// How a packet follows the last one of its PID.
+enum Followed {
+    InOrder,
+    Repeated,
+    Broken,
 }
 
 fn pcr_pid(section: &[u8]) -> Option<u16> {
     (section.len() >= MAP_HEADER + SECTION_CRC)
         .then(|| u16::from_be_bytes([section[8] & 0x1F, section[9]]))
-}
-
-fn elementary_streams(section: &[u8], out: &mut Vec<ElementaryStream>) {
-    if section.len() < MAP_HEADER + SECTION_CRC {
-        return;
-    }
-    let info_len = usize::from(u16::from_be_bytes([section[10] & 0x0F, section[11]]));
-    let mut at = MAP_HEADER + info_len;
-    let end = section.len() - SECTION_CRC;
-    while at + 5 <= end {
-        let mut kind = StreamKind::from_type(section[at]);
-        let pid = u16::from_be_bytes([section[at + 1] & 0x1F, section[at + 2]]);
-        let descriptors = usize::from(u16::from_be_bytes([
-            section[at + 3] & 0x0F,
-            section[at + 4],
-        ]));
-        let next = at + 5 + descriptors;
-        if next > end {
-            break;
-        }
-        if kind == StreamKind::Other(0x06) {
-            kind = private_audio_descriptor(&section[at + 5..next]).unwrap_or(kind);
-        }
-        out.push(ElementaryStream {
-            pid,
-            kind,
-            language: language_descriptor(&section[at + 5..next]),
-        });
-        at = next;
-    }
 }
 
 fn private_audio_descriptor(mut descriptors: &[u8]) -> Option<StreamKind> {
@@ -610,20 +1074,22 @@ fn private_audio_descriptor(mut descriptors: &[u8]) -> Option<StreamKind> {
     None
 }
 
-fn language_descriptor(descriptors: &[u8]) -> Option<String> {
+/// The three bytes of an ISO 639 language descriptor's first code.
+fn language_descriptor(descriptors: &[u8]) -> Option<&[u8]> {
     let mut at = 0;
     while at + 2 <= descriptors.len() {
         let length = usize::from(descriptors[at + 1]);
         let body = descriptors.get(at + 2..at + 2 + length)?;
         if descriptors[at] == 0x0A && body.len() >= 3 {
-            return Some(text(&body[..3]));
+            return Some(&body[..3]);
         }
         at += 2 + length;
     }
     None
 }
 
-fn service_descriptor(descriptors: &[u8]) -> Option<(Option<String>, Option<String>)> {
+/// The provider and service name bytes of a service descriptor.
+fn service_descriptor(descriptors: &[u8]) -> Option<(&[u8], &[u8])> {
     let mut at = 0;
     while at + 2 <= descriptors.len() {
         let length = usize::from(descriptors[at + 1]);
@@ -633,10 +1099,7 @@ fn service_descriptor(descriptors: &[u8]) -> Option<(Option<String>, Option<Stri
             let provider = body.get(2..2 + provider_len)?;
             let name_len = usize::from(*body.get(2 + provider_len)?);
             let name = body.get(3 + provider_len..3 + provider_len + name_len)?;
-            return Some((
-                Some(text(provider)).filter(|value| !value.is_empty()),
-                Some(text(name)).filter(|value| !value.is_empty()),
-            ));
+            return Some((provider, name));
         }
         at += 2 + length;
     }
@@ -878,7 +1341,7 @@ mod tests {
     }
 
     fn numbers(demux: &TsDemux) -> Vec<u16> {
-        demux.programs.keys().copied().collect()
+        demux.programs.iter().map(|p| p.number).collect()
     }
 
     #[test]
@@ -981,6 +1444,70 @@ mod tests {
     }
 
     #[test]
+    fn a_demux_holding_room_reads_a_multiplex_in_it_time_after_time() {
+        let packets = multiplex(&[42; 1000], b"audio");
+        let mut plain = Vec::new();
+        let mut reference = TsDemux::new();
+        for packet in &packets {
+            reference.push(packet, &mut plain);
+        }
+        let mut demux = TsDemux::holding();
+        let mut units = Vec::with_capacity(plain.len());
+        for _ in 0..3 {
+            for packet in &packets {
+                demux.push(packet, &mut units);
+            }
+            assert_eq!(units, plain);
+            assert_eq!(demux.program(), reference.program());
+            assert!(units.iter().all(|unit| unit.payload.capacity() == PES_ROOM));
+            demux.recycle(&mut units);
+            demux.reset();
+            assert_eq!(demux.buffers.len(), PES_BUFFERS);
+            assert!(demux.buffers.iter().all(|held| held.capacity() == PES_ROOM));
+            assert_eq!(demux.names.len(), 2 * PROGRAMS);
+            assert_eq!(demux.languages.len(), PROGRAMS * STREAMS);
+            assert_eq!(demux.idle_programs.len(), PROGRAMS);
+        }
+    }
+
+    #[test]
+    fn programmes_past_the_room_held_are_counted_dropped() {
+        let mut body = Vec::new();
+        for number in 1..=PROGRAMS as u16 + 3 {
+            body.extend_from_slice(&number.to_be_bytes());
+            body.extend_from_slice(&(0xE000 | (PMT_PID + number)).to_be_bytes());
+        }
+        let mut demux = TsDemux::holding();
+        feed(
+            &mut demux,
+            &mut TsWriter::new(),
+            PAT_PID,
+            &build_section(PAT_TABLE, 1, 0, &body),
+        );
+        assert_eq!(numbers(&demux), (1..=PROGRAMS as u16).collect::<Vec<_>>());
+        assert_eq!(demux.dropped, 3);
+    }
+
+    #[test]
+    fn a_map_listing_more_streams_than_the_room_held_counts_the_rest_dropped() {
+        let listed: Vec<(u8, u16, &[u8])> = (0..STREAMS as u16 + 2)
+            .map(|index| (0x03, AUDIO_PID + index, [].as_slice()))
+            .collect();
+        let mut demux = TsDemux::holding();
+        let mut writer = TsWriter::new();
+        feed(&mut demux, &mut writer, PAT_PID, &pat());
+        feed(
+            &mut demux,
+            &mut writer,
+            PMT_PID,
+            &pmt_of(VIDEO_PID, &listed),
+        );
+        let program = demux.program().expect("a programme");
+        assert_eq!(program.streams.len(), STREAMS);
+        assert_eq!(demux.dropped, 2);
+    }
+
+    #[test]
     fn duplicates_do_not_repeat_payload_or_trigger_continuity_errors() {
         let mut demux = TsDemux::new();
         let mut units = Vec::new();
@@ -1026,7 +1553,7 @@ mod tests {
             0x80,
         ]);
         demux.push(&packet, &mut units);
-        assert!(!demux.continuity.contains_key(&VIDEO_PID));
+        assert!(demux.continuity.iter().all(|last| last.pid != VIDEO_PID));
         packet[3] = 0x10;
         packet[1] |= 0x40;
         packet[4..18].copy_from_slice(&[0, 0, 1, 0xe0, 0, 8, 0x80, 0x80, 5, 0x21, 0, 1, 0, 1]);
@@ -1080,7 +1607,7 @@ mod tests {
         feed(&mut demux, &mut writer, PMT_PID, &pmt_for(0x02, VIDEO_PID));
         feed(&mut demux, &mut writer, PMT_PID, &second);
         let streams = |number: u16| -> Vec<u16> {
-            demux.programs[&number]
+            demux.programs[demux.listed(number).expect("a listed programme")]
                 .streams
                 .iter()
                 .map(|stream| stream.pid)
@@ -1093,16 +1620,16 @@ mod tests {
     #[test]
     fn pts_flags_markers_and_dts_lengths_are_validated() {
         let valid = [0, 0, 1, 0xe0, 0, 8, 0x80, 0x80, 5, 0x21, 0, 1, 0, 1];
-        assert_eq!(parse_pes(1, &valid).expect("PTS").pts, Some(0));
+        assert_eq!(parse_pes(&valid).expect("PTS").pts, Some(0));
         for index in [9, 11, 13] {
             let mut bad = valid;
             bad[index] &= 0xfe;
-            assert!(parse_pes(1, &bad).is_none());
+            assert!(parse_pes(&bad).is_none());
         }
         for flags in [0x40, 0xc0] {
             let mut bad = valid;
             bad[7] = flags;
-            assert!(parse_pes(1, &bad).is_none());
+            assert!(parse_pes(&bad).is_none());
         }
     }
 
@@ -1135,7 +1662,7 @@ mod tests {
     #[test]
     fn a_pointer_field_finishes_the_previous_section_before_starting_another() {
         let mut buffer = SectionBuffer::default();
-        let mut sections = Vec::new();
+        let mut sections = Found::default();
         let section = with_crc(&pat());
         let mut first = vec![0];
         first.extend_from_slice(&section[..10]);
@@ -1144,7 +1671,10 @@ mod tests {
         second.extend_from_slice(&section[10..]);
         second.extend_from_slice(&section);
         buffer.push(&second, true, &mut sections);
-        assert_eq!(sections, vec![section.clone(), section]);
+        assert_eq!(
+            sections.iter().collect::<Vec<_>>(),
+            [section.as_slice(), section.as_slice()]
+        );
     }
 
     #[test]
@@ -1152,7 +1682,7 @@ mod tests {
         let mut demux = TsDemux::default();
         demux.apply_section(PAT_PID, &with_crc(&[0, 0, 0]));
         assert!(demux.programs.is_empty());
-        assert!(parse_pes(1, &[0, 0, 1, 0xe0, 1, 0, 0x80, 0, 0]).is_none());
+        assert!(parse_pes(&[0, 0, 1, 0xe0, 1, 0, 0x80, 0, 0]).is_none());
     }
 
     #[test]

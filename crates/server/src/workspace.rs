@@ -491,10 +491,13 @@ pub(crate) fn reconcile(
                 tracing::warn!(%err, set = set.id, "could not stop a hunt on switch");
             }
         }
-        if let Some(export) = set.network_export.as_ref()
-            && let Err(err) = engine.stop_network_export(set.id, &export.node)
-        {
-            tracing::warn!(%err, set = set.id, "could not stop a network export on switch");
+        if let Some(export) = set.network_export.as_ref() {
+            match engine.stop_network_export(set.id, &export.node) {
+                Ok(stopped) => crate::recorders::export_stopped(engine, &stopped),
+                Err(err) => {
+                    tracing::warn!(%err, set = set.id, "could not stop a network export on switch");
+                }
+            }
         }
         for channel in &set.channels {
             if binding.channels.iter().any(|(_, id)| *id == channel.id) {

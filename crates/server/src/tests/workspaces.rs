@@ -1468,6 +1468,78 @@ async fn a_node_shows_the_settings_its_decoder_shaped_held_and_running() {
     assert_eq!(band(&running.params), (Some(2_000.0), Some(2_050.0)));
 }
 
+/// A decoder's defaults, and one choice of its form that makes it shape another setting.
+fn shaping_edit() -> (ChannelSettings, String, serde_json::Value) {
+    let shapes = |defaults: &ChannelSettings, key: &str, value: &serde_json::Value| {
+        let mut edited = defaults.params.clone();
+        edited.settings[key] = value.clone();
+        sdrmm_decoder::shaped(Some(&defaults.params), &edited)
+            .is_ok_and(|shaped| shaped.asked.is_some())
+    };
+    sdrmm_decoder::descriptors()
+        .into_iter()
+        .find_map(|descriptor| {
+            let defaults = descriptor.defaults?;
+            descriptor
+                .settings
+                .iter()
+                .filter(|field| field.when.is_empty() && !field.key.contains('.'))
+                .find_map(|field| {
+                    let sdrmm_wire::Control::Choice { options } = &field.control else {
+                        return None;
+                    };
+                    let option = options
+                        .iter()
+                        .find(|option| shapes(&defaults, &field.key, &option.value))?;
+                    Some((defaults.clone(), field.key.clone(), option.value.clone()))
+                })
+        })
+        .expect("a decoder shapes a setting when a choice of its form moves")
+}
+
+#[tokio::test]
+async fn a_node_gets_back_what_its_decoder_shaped_held_and_running() {
+    let (defaults, key, value) = shaping_edit();
+    let type_id = defaults.params.type_id();
+    let app = test_router();
+    let snapshot = virtual_snapshot("band", &[("digi", type_id, "iq")]);
+    let workspace = put_active_workspace(&app, &snapshot).await;
+    let facing = |shown: &ChannelSettings, value: &serde_json::Value| {
+        let mut edit = shown.clone();
+        edit.params = ChannelParams::holding(type_id, shown.params.settings.clone());
+        edit.params.settings[key.as_str()] = value.clone();
+        serde_json::json!({"settings": edit, "base": shown}).to_string()
+    };
+    let set = async |body: String| {
+        let path = "/api/workspaces/active/nodes/digi/channel";
+        let (status, _) = request(app.clone(), "PATCH", path, Some(&body)).await;
+        assert_eq!(status, 204);
+    };
+    let held = async || {
+        let detail = workspace_detail(&app, workspace).await;
+        detail.state.channel("digi").expect("held").settings.clone()
+    };
+    let running = async || {
+        get_state(&app).await.device_sets[0].channels[0]
+            .settings
+            .clone()
+    };
+    let asked = &defaults.params.settings[key.as_str()];
+
+    set(facing(&defaults, &value)).await;
+    let shaped = held().await;
+    assert!(shaped.params.asked.is_some(), "{:?}", shaped.params);
+    set(facing(&shaped, asked)).await;
+    assert_eq!(held().await.params, defaults.params);
+
+    apply(&app, workspace).await;
+    set(facing(&running().await, &value)).await;
+    let shaped = running().await;
+    assert!(shaped.params.asked.is_some(), "{:?}", shaped.params);
+    set(facing(&shaped, asked)).await;
+    assert_eq!(running().await.params, defaults.params);
+}
+
 #[tokio::test]
 async fn settings_of_another_channel_type_are_refused() {
     let app = test_router();

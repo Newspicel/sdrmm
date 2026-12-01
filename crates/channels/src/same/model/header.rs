@@ -45,15 +45,53 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// An alert header's fields where they stand in its text, read without building the alert.
+struct Fields<'a> {
+    originator: &'a str,
+    event: &'a str,
+    locations: [u32; MAX_SAME_LOCATIONS],
+    located: usize,
+    valid_minutes: u32,
+    issued: (u16, u8, u8),
+    station: &'a str,
+}
+
+impl Fields<'_> {
+    fn alert(&self) -> SameAlert {
+        let (issued_day, issued_hour, issued_minute) = self.issued;
+        SameAlert {
+            originator: self.originator.to_owned(),
+            originator_name: codes::originator(self.originator).map(str::to_owned),
+            event: self.event.to_owned(),
+            event_name: codes::event(self.event).map(str::to_owned),
+            locations: self.locations[..self.located]
+                .iter()
+                .map(|&code| location(code))
+                .collect(),
+            valid_minutes: self.valid_minutes,
+            issued_day,
+            issued_hour,
+            issued_minute,
+            station: self.station.to_owned(),
+        }
+    }
+}
+
 #[must_use]
 pub fn parse(text: &str) -> Option<SameBody> {
     if text == END_OF_MESSAGE {
         return Some(SameBody::EndOfMessage);
     }
-    alert(text).map(SameBody::Alert)
+    fields(text).map(|fields| SameBody::Alert(fields.alert()))
 }
 
-fn alert(text: &str) -> Option<SameAlert> {
+/// Whether [`parse`] reads `text`, known without building what it reads.
+#[must_use]
+pub fn is_whole(text: &str) -> bool {
+    text == END_OF_MESSAGE || fields(text).is_some()
+}
+
+fn fields(text: &str) -> Option<Fields<'_>> {
     if text.len() > MAX_HEADER_LEN {
         return None;
     }
@@ -65,33 +103,33 @@ fn alert(text: &str) -> Option<SameAlert> {
     cursor.eat('-')?;
     let event = cursor.uppercase(3)?;
     cursor.eat('-')?;
-    let locations = locations(&mut cursor)?;
+    let (locations, located) = locations(&mut cursor)?;
     let valid_minutes = valid_minutes(&mut cursor)?;
     cursor.eat('-')?;
-    let (issued_day, issued_hour, issued_minute) = issued(&mut cursor)?;
+    let issued = issued(&mut cursor)?;
     cursor.eat('-')?;
     let station = station(&mut cursor)?;
-    cursor.rest.is_empty().then_some(SameAlert {
-        originator: originator.to_owned(),
-        originator_name: codes::originator(originator).map(str::to_owned),
-        event: event.to_owned(),
-        event_name: codes::event(event).map(str::to_owned),
+    cursor.rest.is_empty().then_some(Fields {
+        originator,
+        event,
         locations,
+        located,
         valid_minutes,
-        issued_day,
-        issued_hour,
-        issued_minute,
-        station: station.to_owned(),
+        issued,
+        station,
     })
 }
 
-fn locations(cursor: &mut Cursor<'_>) -> Option<Vec<SameLocation>> {
-    let mut locations = Vec::new();
+/// The location codes and how many there are.
+fn locations(cursor: &mut Cursor<'_>) -> Option<([u32; MAX_SAME_LOCATIONS], usize)> {
+    let mut codes = [0; MAX_SAME_LOCATIONS];
+    let mut located = 0;
     loop {
-        locations.push(location(cursor.digits(LOCATION_LEN)?));
+        *codes.get_mut(located)? = cursor.digits(LOCATION_LEN)?;
+        located += 1;
         match cursor.peek()? {
-            '-' if locations.len() < MAX_SAME_LOCATIONS => cursor.eat('-')?,
-            '+' => return Some(locations),
+            '-' if located < MAX_SAME_LOCATIONS => cursor.eat('-')?,
+            '+' => return Some((codes, located)),
             _ => return None,
         }
     }

@@ -84,7 +84,7 @@ impl Driver {
     /// Serves the rotator until its hub lets go of it. A run after a panic opens the link anew.
     pub(super) fn run(&mut self, woken: &mpsc::Receiver<()>) {
         if let Some(predecessor) = self.predecessor.take() {
-            predecessor.join();
+            predecessor.stop();
         }
         if wait(woken, Duration::ZERO) {
             self.serve(woken);

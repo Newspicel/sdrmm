@@ -103,7 +103,7 @@ impl NativeChannel for RttyChannel {
             polarity: polarity(p),
             baud: p.baud,
             rail: Mapping::natural(2),
-            decoder: Decoder::new(ctx.input_rate, p),
+            decoder: Decoder::new(ctx.input_rate, p).holding(ctx.largest_block),
             demod_buf: ctx.block(),
             filtered: ctx.block(),
         })
@@ -184,12 +184,18 @@ impl Decoder {
             positive: true,
             frame: None,
             ita2: ShiftDecoder::new(&ita2::FIGURES_US),
-            text: String::new(),
+            text: String::with_capacity(FLUSH_CHARS + char::MAX_LEN_UTF8),
             newline: false,
             since_char: 0,
         };
         decoder.configure(rate, p);
         decoder
+    }
+
+    /// Holds room for the bit centres of a block of up to `block` samples.
+    fn holding(mut self, block: usize) -> Self {
+        self.sampled.reserve(block);
+        self
     }
 
     fn configure(&mut self, rate: f64, p: &RttyParams) {

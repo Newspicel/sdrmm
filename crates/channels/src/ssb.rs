@@ -405,11 +405,16 @@ mod tests {
     }
 
     #[test]
-    fn tx_refuses_a_bandwidth_below_its_passband() {
-        let built = SsbModulator::new(&SsbEncoderSettings {
-            sideband: Sideband::Usb,
-            bandwidth_hz: 50.0,
-        });
-        assert!(matches!(built, Err(EncoderError::Settings { .. })));
+    fn tx_refuses_a_bandwidth_off_its_form() {
+        for bandwidth_hz in [50.0, 24_000.0, f64::NAN] {
+            let built = SsbModulator::new(&SsbEncoderSettings {
+                sideband: Sideband::Usb,
+                bandwidth_hz,
+            });
+            assert!(
+                matches!(built, Err(EncoderError::Settings { .. })),
+                "{bandwidth_hz}"
+            );
+        }
     }
 }

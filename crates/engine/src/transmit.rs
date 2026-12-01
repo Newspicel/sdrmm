@@ -160,6 +160,15 @@ struct Fed {
     parked: Option<TxFeedTap>,
 }
 
+impl Fed {
+    /// Its source is gone for good, so the transmitter ends: on the kept feed let go here, or
+    /// on the one its lane died on before any was kept.
+    fn forfeit(&mut self) {
+        self.parked = None;
+        self.feeder.close();
+    }
+}
+
 /// The taps for the transmitters a radio's runtime feeds, made while it still runs so each
 /// transmitter has its next feed queued before the old one ends.
 #[derive(Default)]
@@ -436,7 +445,7 @@ impl Inner {
     pub(crate) fn forfeit_feeds(&mut self, ds: u32, channel: Option<u32>) {
         let gone = |fed: &&mut Fed| channel.is_none_or(|id| fed.from.channel == Some(id));
         for fed in self.fed_by(ds).filter(gone) {
-            fed.parked = None;
+            fed.forfeit();
         }
     }
 
@@ -445,7 +454,7 @@ impl Inner {
     pub(crate) fn forfeit_lane_feed(&mut self, ds: u32, stream: u32) {
         let closed = FeedFrom::lane(ds, stream);
         for fed in self.fed_by(ds).filter(|fed| fed.from == closed) {
-            fed.parked = None;
+            fed.forfeit();
         }
     }
 

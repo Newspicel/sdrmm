@@ -16,7 +16,7 @@ const UNUSED: u8 = 0x55;
 const GPS_FIX_AT: usize = 1;
 const IMAGE_FIX_AT: usize = 11;
 const IMAGE_CALLSIGN_AT: usize = 3;
-const IMAGE_CALLSIGN_LEN: usize = 6;
+pub(super) const IMAGE_CALLSIGN_LEN: usize = 6;
 const SYSTEM_AT: usize = 35;
 const SYSTEM_END: usize = 73;
 

@@ -114,10 +114,16 @@ const NATIVE: &[Native] = &[
         files: &["mbelib-ISC.txt"],
     },
     Native {
-        name: "codec2 FDMDV modem",
+        name: "codec2 FDMDV modem and speech decoder",
         license: "LGPL-2.1-only",
         url: "https://github.com/drowe67/codec2",
         files: &["codec2-LGPL-2.1.txt"],
+    },
+    Native {
+        name: "KISS FFT (codec2 speech decoder)",
+        license: "BSD-3-Clause",
+        url: "https://github.com/mborgerding/kissfft",
+        files: &["kissfft-BSD-3-Clause.txt"],
     },
     Native {
         name: "horusdemodlib Horus Binary modem",

@@ -101,6 +101,11 @@ static KEYSTREAM_BASIS: LazyLock<Box<[u64]>> = LazyLock::new(|| {
     basis
 });
 
+/// Builds the basis, so no burst builds it on the DSP thread.
+pub(crate) fn prepare() {
+    LazyLock::force(&KEYSTREAM_BASIS);
+}
+
 const CONSTANT: u32 = 127;
 
 /// GF(64) on x^6 + x + 1: `EXP[i]` is x^i.

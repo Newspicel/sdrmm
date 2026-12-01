@@ -1,6 +1,7 @@
-use sdrmm_wire::{NodeBody, PatchGraph, PatchRefusal, StateSnapshot};
+use sdrmm_engine::EngineError;
+use sdrmm_wire::{NetworkExportStatus, NodeBody, PatchGraph, PatchRefusal, StateSnapshot};
 
-use crate::{AppState, resolved::Resolved, workspace};
+use crate::{AppState, recorders, resolved::Resolved, workspace};
 
 pub(crate) fn release(
     state: &AppState,
@@ -109,25 +110,24 @@ fn stop_dropped_captures(
     let dropped = |node: &str| before.node(node).is_some() && after.node(node).is_none();
     let engine = &state.engine;
     let mut refused = Vec::new();
-    let mut note = |node: &str, result: Result<(), sdrmm_engine::EngineError>| {
-        if let Err(err) = result {
-            refused.push(PatchRefusal {
-                node: node.to_owned(),
-                reason: format!("could not stop: {err}"),
-            });
-        }
+    let mut note = |node: &str, stopped: Result<NetworkExportStatus, EngineError>| match stopped {
+        Ok(stopped) => recorders::export_stopped(engine, &stopped),
+        Err(err) => refused.push(PatchRefusal {
+            node: node.to_owned(),
+            reason: format!("could not stop: {err}"),
+        }),
     };
     for set in &snapshot.device_sets {
         if let Some(export) = set.network_export.as_ref().filter(|e| dropped(&e.node)) {
             note(
                 &export.node,
-                engine.stop_network_export(set.id, &export.node).map(drop),
+                engine.stop_network_export(set.id, &export.node),
             );
         }
         for channel in &set.channels {
             if let Some(export) = channel.network_export.as_ref().filter(|e| dropped(&e.node)) {
                 let stopped = engine.stop_channel_network_export(set.id, channel.id, &export.node);
-                note(&export.node, stopped.map(drop));
+                note(&export.node, stopped);
             }
         }
     }

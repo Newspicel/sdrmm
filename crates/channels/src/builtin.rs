@@ -85,6 +85,20 @@ macro_rules! built_in {
             )*
         }
 
+        /// Each decoder reading its fixture allocates only for what it hands out.
+        #[cfg(test)]
+        mod finds {
+            $(
+                #[test]
+                fn $constructor() {
+                    super::fixtures::finds_without_growing(
+                        &crate::$module::$constructor(),
+                        &crate::$module::fixture::$constructor(),
+                    );
+                }
+            )*
+        }
+
         /// Each decoder emits what it declares and reads what it must from its fixture.
         #[cfg(test)]
         mod positive {

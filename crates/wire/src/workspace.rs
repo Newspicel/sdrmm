@@ -418,13 +418,33 @@ pub struct NoticeWire {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum WorkspaceNoticeKind {
-    DroppedNodes { nodes: Vec<DroppedNode> },
-    ClearedGps { nodes: Vec<String> },
-    ClearedDevices { nodes: Vec<String> },
-    DroppedFilterKinds { node: String, kinds: Vec<String> },
-    DroppedWires { wires: Vec<NoticeWire> },
-    AddedWires { wires: Vec<NoticeWire> },
-    AddedNodes { nodes: Vec<DroppedNode> },
+    DroppedNodes {
+        nodes: Vec<DroppedNode>,
+    },
+    ClearedGps {
+        nodes: Vec<String>,
+    },
+    ClearedDevices {
+        nodes: Vec<String>,
+    },
+    DroppedFilterKinds {
+        node: String,
+        kinds: Vec<String>,
+    },
+    DroppedWires {
+        wires: Vec<NoticeWire>,
+    },
+    AddedWires {
+        wires: Vec<NoticeWire>,
+    },
+    AddedNodes {
+        nodes: Vec<DroppedNode>,
+    },
+    /// Stored choices of `node` its form no longer offers, moved onto ones it does.
+    MovedChoices {
+        node: String,
+        fields: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -754,6 +774,15 @@ mod tests {
             WorkspaceNoticeKind::ClearedGps {
                 nodes: vec!["gps1".to_owned()]
             }
+        );
+
+        let moved = WorkspaceNoticeKind::MovedChoices {
+            node: "ch".to_owned(),
+            fields: vec!["BW".to_owned()],
+        };
+        assert_eq!(
+            serde_json::to_value(&moved).unwrap(),
+            serde_json::json!({"kind": "moved_choices", "data": {"node": "ch", "fields": ["BW"]}})
         );
     }
 

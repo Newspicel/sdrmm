@@ -77,7 +77,7 @@ fn every_transport_framing_reaches_the_program_table() {
             .expect("a synthetic signal");
         let (status, _) = received(&iq);
         let what = format!("{framing:?} short={short}: {status:?}");
-        assert!(status.frames_ok >= if short { 40 } else { 10 }, "{what}");
+        assert!(status.frames_ok >= if short { 56 } else { 12 }, "{what}");
         assert_eq!(status.frames_bad, 0, "{what}");
         assert_eq!(
             status.label.as_deref(),
@@ -95,7 +95,7 @@ fn a_very_low_signal_carrier_takes_a_high_efficiency_stream() {
     };
     let iq = synth::datv::dvbs2_very_low_framed(4, 3, framing).expect("a synthetic signal");
     let (status, _) = received(&iq);
-    assert!(status.frames_ok >= 20, "{status:?}");
+    assert!(status.frames_ok >= 29, "{status:?}");
     assert_eq!(status.frames_bad, 0, "{status:?}");
     assert_eq!(status.label.as_deref(), Some(synth::datv::PROGRAM_NAME));
 }
@@ -104,7 +104,7 @@ fn a_very_low_signal_carrier_takes_a_high_efficiency_stream() {
 fn a_high_efficiency_generic_stream_hands_on_its_datagrams() {
     let iq = synth::datv::dvbs2_generic_high_efficiency(1, &[2]).expect("a synthetic signal");
     let (status, datagrams) = received(&iq);
-    assert!(status.frames_ok >= 5, "{status:?}");
+    assert!(status.frames_ok >= 12, "{status:?}");
     assert_eq!(status.frames_bad, 0, "{status:?}");
-    assert!(datagrams >= 3, "{datagrams} datagrams");
+    assert!(datagrams >= 12, "{datagrams} datagrams");
 }

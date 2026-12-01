@@ -75,6 +75,9 @@ const ETX: u8 = 0x83;
 const ETB: u8 = 0x97;
 
 const MAX_BLOCK_OCTETS: usize = 1 + 240;
+/// The most octets a frame keeps: the text may run one past the block before its end mark
+/// shows, then come two of CRC.
+const FRAME_OCTETS: usize = MAX_BLOCK_OCTETS + 3;
 const REASSEMBLY_TIMEOUT_SECS: f64 = 120.0;
 const MIAM_LABEL: &str = "MA";
 
@@ -200,8 +203,8 @@ impl Framer {
             state: State::Hunt,
             bits_to_byte: 1,
             bits_seen: 0,
-            octets: Vec::new(),
-            reliability: Vec::new(),
+            octets: Vec::with_capacity(FRAME_OCTETS),
+            reliability: Vec::with_capacity(8 * FRAME_OCTETS),
             crc_len: 0,
             blocks: Reassembler::new(REASSEMBLY_TIMEOUT_SECS),
             files: FileReassembler::new(),

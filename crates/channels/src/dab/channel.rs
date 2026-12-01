@@ -20,18 +20,18 @@ use sdrmm_wire::{
 use super::{
     TRANSMISSION_MODES,
     data::ServiceData,
-    fic::{FIB_BYTES, FicDecoder},
+    fic::{FIB_BYTES, FRAME_FIBS, FicDecoder},
     fig::{Audio, Ensemble, SubChannel},
-    msc::{CIF_BITS, Fragment, SubChannelDecoder, subchannel_range},
+    msc::{CIF_BITS, Fragment, LOGICAL_BYTES, SubChannelDecoder, subchannel_range},
     plus,
     prs::PrsProbe,
-    superframe::{AccessUnits, CIF_TIME, Superframe, SuperframeAssembler},
+    superframe::{AudioFormat, CIF_TIME, Superframe, SuperframeAssembler},
     sync::{self, Aligner, MIN_COHERENCE, SEARCH, Tracker},
 };
 use sdrmm_codec::mp2::LayerTwoAudio;
 use sdrmm_decoder::pacer::Pacer;
 use sdrmm_decoder::{
-    AUDIO_RATE, Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_input_rate,
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_input_rate,
 };
 use sdrmm_media::Media;
 
@@ -41,6 +41,11 @@ const MAX_OFFSET_HZ: f64 = 40_000.0;
 const REPORT_FRAMES: u32 = 5;
 const REDETECT_FRAMES: u32 = 40;
 const LOCK_QUALITY: f32 = 0.5;
+/// Mode I, whose frame is the longest and carries the most bits.
+const LONGEST: Mode = Mode::new(TransmissionMode::I);
+/// Samples kept at most: two frames while no frame is in sight, then the search for the next
+/// and that frame whole.
+const PENDING: usize = 3 * LONGEST.frame() + LONGEST.symbol();
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "dab".to_owned(),
@@ -71,11 +76,12 @@ pub fn channel_filter() -> FilterSpec {
     FilterSpec::lowpass(127, BANDWIDTH_HZ / 2.0 + MAX_OFFSET_HZ)
 }
 
+#[derive(Clone, Copy)]
 struct Selection {
     service: u32,
     subchannel: SubChannel,
-    decoder: SubChannelDecoder,
-    assembler: Option<SuperframeAssembler>,
+    /// Whether its logical frames assemble into DAB+ superframes.
+    superframes: bool,
     audio: Audio,
     packet: Option<super::packet::Config>,
 }
@@ -122,6 +128,8 @@ pub struct DabChannel {
     fibs: Vec<[u8; FIB_BYTES]>,
     logical: Vec<u8>,
     selection: Option<Selection>,
+    decoder: SubChannelDecoder,
+    assembler: SuperframeAssembler,
     audio: LayerTwoAudio,
     media: Media,
     playout: plus::Playout,
@@ -133,7 +141,7 @@ pub struct DabChannel {
     snr_db: f32,
     superframes: u32,
     units: u32,
-    last_format: Option<AccessUnits>,
+    last_format: Option<AudioFormat>,
     locked: bool,
     samples_without_frame: usize,
     unlocked_frames: u32,
@@ -199,13 +207,11 @@ impl DabChannel {
     }
 
     fn collect_audio(&mut self, out: &mut ChannelOutputs) {
-        let from = out.audio_pcm.len();
-        if self.audio.drain(&mut out.audio_pcm) {
-            out.audio_rate = AUDIO_RATE;
-        }
-        self.media.drain(out);
+        let burst = self.pacer.burst();
+        self.audio.drain(&mut burst.audio_pcm);
+        self.media.drain(burst);
+        self.pacer.queue();
         self.data.drain(out);
-        self.pacer.take(out, from);
     }
 
     fn next_search(&self, null: Option<usize>) -> Option<(usize, usize)> {
@@ -316,14 +322,12 @@ impl DabChannel {
             return;
         };
         self.fibs.clear();
-        let mut fibs = std::mem::take(&mut self.fibs);
         for block in fic.chunks(self.mode.fic_block_bits()) {
-            self.fic.block(block, &mut fibs);
+            self.fic.block(block, &mut self.fibs);
         }
-        for fib in &fibs {
+        for fib in &self.fibs {
             self.ensemble.absorb(fib);
         }
-        self.fibs = fibs;
     }
 
     fn choose(&mut self) {
@@ -340,31 +344,30 @@ impl DabChannel {
                     }
                 }
         });
-        let Some((service, subchannel)) = chosen else {
+        let Some((service, subchannel)) =
+            chosen.map(|(service, subchannel)| (*service, *subchannel))
+        else {
             if self.selection.take().is_some() {
                 self.stop_audio();
             }
             return;
         };
-        let packet = self.ensemble.packet_config(service);
+        let packet = self.ensemble.packet_config(&service);
         self.data.select(service.id, service.mot_app);
         if self.selection.as_ref().is_some_and(|current| {
             current.service == service.id
-                && current.subchannel == *subchannel
+                && current.subchannel == subchannel
                 && current.audio == service.audio
                 && current.packet == packet
         }) {
             return;
         }
         let frame_bytes = subchannel.protection.frame_bits() / 8;
+        self.decoder.tune(subchannel.protection);
         self.selection = Some(Selection {
             service: service.id,
-            subchannel: subchannel.clone(),
-            decoder: SubChannelDecoder::new(subchannel.protection.clone()),
-            assembler: match service.audio {
-                Audio::AacPlus => SuperframeAssembler::new(frame_bytes),
-                Audio::Mp2 => None,
-            },
+            subchannel,
+            superframes: service.audio == Audio::AacPlus && self.assembler.start(frame_bytes),
             audio: service.audio,
             packet,
         });
@@ -379,7 +382,7 @@ impl DabChannel {
     }
 
     fn read_msc(&mut self) {
-        let Some(selection) = &mut self.selection else {
+        let Some(selection) = self.selection else {
             return;
         };
         let Some((low, high)) =
@@ -393,16 +396,13 @@ impl DabChannel {
             let Some(fragment) = self.symbols.get(start + low..start + high) else {
                 return;
             };
-            let mut logical = std::mem::take(&mut self.logical);
-            let state = selection.decoder.frame(fragment, &mut logical);
-            self.logical = logical;
-            match state {
+            match self.decoder.frame(fragment, &mut self.logical) {
                 Fragment::Filling => continue,
                 Fragment::WrongSize { expected, got } => {
                     let reason = format!("DAB sub-channel fragment is {got} bits, not {expected}");
                     if selection.packet.is_some() {
                         self.data.failed(reason);
-                    } else if selection.assembler.is_some() && self.superframes > 0 {
+                    } else if selection.superframes && self.superframes > 0 {
                         self.media.lose_time(CIF_TIME, 1, &reason);
                     } else {
                         self.media.lose_unplaced(1, &reason);
@@ -420,10 +420,10 @@ impl DabChannel {
                 self.audio.push(&self.logical);
                 self.data.mp2(&self.logical);
             }
-            let Some(assembler) = &mut selection.assembler else {
+            if !selection.superframes {
                 continue;
-            };
-            match assembler.frame(&self.logical) {
+            }
+            match self.assembler.frame(&self.logical) {
                 Superframe::Pending => {}
                 Superframe::Lost(cifs) => {
                     if self.superframes > 0 {
@@ -434,7 +434,7 @@ impl DabChannel {
                 }
                 Superframe::Ready(units) => {
                     self.superframes += 1;
-                    self.units += units.units.len() as u32;
+                    self.units += units.count() as u32;
                     if units.dropped > 0 {
                         self.playout.lose(
                             units.dropped,
@@ -443,11 +443,11 @@ impl DabChannel {
                             &mut self.media,
                         );
                     }
-                    for unit in &units.units {
+                    for unit in self.assembler.units(&units) {
                         self.data.access_unit(unit);
                         self.playout.unit(unit, units.format, &mut self.media);
                     }
-                    self.last_format = Some(units);
+                    self.last_format = Some(units.format);
                 }
             }
         }
@@ -538,7 +538,7 @@ impl DabChannel {
                 id: service.id,
                 label: service
                     .label
-                    .clone()
+                    .and_then(|label| label.text())
                     .unwrap_or_else(|| format!("{:04X}", service.id)),
                 kind: if service.data {
                     BroadcastServiceKind::Data
@@ -556,6 +556,7 @@ impl DabChannel {
         self.samples_without_frame = 0;
         self.tap_symbols(out);
         self.read_fic();
+        out.book(&mut self.ensemble.lost);
         self.choose();
         self.read_msc();
         self.collect_audio(out);
@@ -609,9 +610,8 @@ impl DabChannel {
         let selected = self
             .selection
             .as_ref()
-            .and_then(|selection| self.ensemble.services.get(&selection.service));
-        let text = self.last_format.as_ref().map(|units| {
-            let format = units.format;
+            .and_then(|selection| self.ensemble.service(selection.service));
+        let text = self.last_format.map(|format| {
             let rates = if format.spectral_band_replication {
                 format!(
                     "{}→{} kHz",
@@ -651,9 +651,11 @@ impl DabChannel {
                     .transmission
                     .map(|_| INPUT_RATE_HZ / self.mode.useful as f64),
                 ensemble_id: self.ensemble.id.map(u32::from),
-                ensemble_label: self.ensemble.label.clone(),
+                ensemble_label: self.ensemble.label.and_then(|label| label.text()),
                 service_id: selected.map(|service| service.id),
-                label: selected.and_then(|service| service.label.clone()),
+                label: selected
+                    .and_then(|service| service.label)
+                    .and_then(|label| label.text()),
                 bitrate_kbps: self
                     .selection
                     .as_ref()
@@ -703,16 +705,18 @@ impl NativeChannel for DabChannel {
             tracker: Tracker::default(),
             fic: FicDecoder::for_mode(params.transmission_mode),
             ensemble: Ensemble::default(),
-            pending: Vec::with_capacity(2 * Mode::new(TransmissionMode::I).frame()),
+            pending: Vec::with_capacity(PENDING),
             origin: 0,
             search: None,
             window: vec![Complex::new(0.0, 0.0); mode.useful],
             mixer: Nco::new(0.0, 1.0),
             aligner: Aligner::default(),
-            symbols: Vec::with_capacity(mode.symbols * mode.symbol_bits()),
-            fibs: Vec::new(),
-            logical: Vec::new(),
+            symbols: Vec::with_capacity(LONGEST.symbols * LONGEST.symbol_bits()),
+            fibs: Vec::with_capacity(FRAME_FIBS),
+            logical: Vec::with_capacity(LOGICAL_BYTES),
             selection: None,
+            decoder: SubChannelDecoder::holding(),
+            assembler: SuperframeAssembler::holding(LOGICAL_BYTES),
             audio: LayerTwoAudio::new().map_err(ChannelError::InvalidSettings)?,
             media: Media::new()?,
             playout: plus::Playout::default(),
@@ -730,7 +734,7 @@ impl NativeChannel for DabChannel {
             unlocked_frames: 0,
             dqpsk: tables::psk_rotated(4, std::f64::consts::FRAC_PI_4)
                 .map_err(|error| ChannelError::InvalidSettings(error.to_string()))?,
-            points: Vec::with_capacity(Mode::new(TransmissionMode::I).carriers()),
+            points: Vec::with_capacity(LONGEST.carriers()),
         })
     }
 }
@@ -778,6 +782,7 @@ mod tests {
     use sdrmm_wire::{BroadcastData, DecoderEvent};
     use sdrmm_wire::{ChannelParams, SettingChoice};
 
+    use sdrmm_decoder::AUDIO_RATE;
     use sdrmm_decoder::broadcast::latest_status;
 
     use crate::{
@@ -884,7 +889,7 @@ mod tests {
         ));
         let played = |broken: bool| {
             let mut media = Media::new().expect("worker");
-            let mut playout = plus::Playout::default();
+            let playout = plus::Playout::default();
             for (index, unit) in units[..12].iter().enumerate() {
                 if broken && index == 6 {
                     playout.unit(&[1; 8_001], format, &mut media);
@@ -943,9 +948,9 @@ mod tests {
         assert_eq!(status.bitrate_kbps, Some(96));
         assert!(channel.superframes > 0, "no superframe was assembled");
         assert!(channel.units >= 3 * channel.superframes);
-        let format = channel.last_format.as_ref().expect("an audio format");
-        assert_eq!(format.format.codec(), "HE-AAC");
-        assert_eq!(format.format.output_rate_hz(), 48_000);
+        let format = channel.last_format.expect("an audio format");
+        assert_eq!(format.codec(), "HE-AAC");
+        assert_eq!(format.output_rate_hz(), 48_000);
         let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while channel.media.audio_frames == 0 && std::time::Instant::now() < until {
             channel.media.drain(&mut out);

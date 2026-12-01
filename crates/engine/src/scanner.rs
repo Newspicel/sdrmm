@@ -122,7 +122,7 @@ fn lock_status(status: &Mutex<ScannerStatus>) -> std::sync::MutexGuard<'_, Scann
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Shows the scan ended by `error`, whether it gave up or its thread panicked.
+/// Shows that `error` stopped the scan, whether it failed or its thread panicked.
 fn failed(engine: &Weak<Engine>, ds: u32, status: &Mutex<ScannerStatus>, error: String) {
     tracing::warn!(ds, %error, "scan stopped");
     let shown = {
@@ -285,15 +285,9 @@ impl Scan {
     }
 
     fn run(mut self) {
-        let outcome = self.sweep_forever();
+        self.sweep_forever();
         self.window.clear();
-        if self.in_sweep
-            && let Some(engine) = self.engine.upgrade()
-            && let Err(e) = sweep::leave(&engine, self.ds)
-            && !matches!(e, EngineError::DeviceSetNotFound(_))
-        {
-            tracing::error!(ds = self.ds, error = %e, "could not put the receive stream back");
-        }
+        self.receive_again();
         if let Some(engine) = self.engine.upgrade()
             && let Err(Halt::Failed(error)) = self.follow(&engine, true)
         {
@@ -307,20 +301,30 @@ impl Scan {
                 scope: StateScope::DeviceSet(self.ds),
             });
         }
-        match outcome {
-            Ok(()) | Err(Halt::Stopped) => {}
-            Err(Halt::Failed(error)) => failed(&self.engine, self.ds, &self.status, error),
+    }
+
+    /// Puts the receive stream back if the scan left the radio sweeping in firmware.
+    fn receive_again(&mut self) {
+        if std::mem::take(&mut self.in_sweep)
+            && let Some(engine) = self.engine.upgrade()
+            && let Err(e) = sweep::leave(&engine, self.ds)
+            && !matches!(e, EngineError::DeviceSetNotFound(_))
+        {
+            tracing::error!(ds = self.ds, error = %e, "could not put the receive stream back");
         }
     }
 
-    fn sweep_forever(&mut self) -> Result<(), Halt> {
+    fn sweep_forever(&mut self) {
         self.round_started = Some(Instant::now());
         loop {
-            if let Err(halt) = self.round() {
-                self.outlast(halt)?;
-            } else if self.done {
-                self.finish();
-                return Ok(());
+            match self.round() {
+                Err(halt) => {
+                    if !self.outlast(halt) {
+                        return;
+                    }
+                }
+                Ok(()) if self.done => return self.finish(),
+                Ok(()) => {}
             }
         }
     }
@@ -349,24 +353,30 @@ impl Scan {
     }
 
     /// Carries the scan over a radio that went down or restarted under it: shows that it waits,
-    /// waits for the radio and lets the scan go round again on the runtime that took over.
-    /// Hands `halt` back when the radio is not why the scan stopped.
-    fn outlast(&mut self, halt: Halt) -> Result<(), Halt> {
-        let failed = matches!(halt, Halt::Failed(_));
+    /// waits for the radio and lets the scan go round again on the runtime that took over. A
+    /// scan that failed on a radio that runs shows why until the radio comes back from a fault.
+    /// False when the scan is to end.
+    fn outlast(&mut self, halt: Halt) -> bool {
+        let gave_up = matches!(halt, Halt::Failed(_));
         let waits = lock_status(&self.status).error.as_deref() == Some(AWAITING_RADIO);
         let caused = self
             .outage
-            .caused(&self.engine, self.ds, &self.stop, failed, waits);
-        match caused {
-            None => return Err(Halt::Stopped),
-            Some(false) => return Err(halt),
-            Some(true) => {}
+            .caused(&self.engine, self.ds, &self.stop, gave_up, waits);
+        match (caused, halt) {
+            (None, _) => return false,
+            (Some(false), Halt::Failed(error)) => {
+                self.window.clear();
+                self.receive_again();
+                failed(&self.engine, self.ds, &self.status, error);
+                if !self.outage.reattached(&self.engine, self.ds, &self.stop) {
+                    return false;
+                }
+            }
+            (Some(_), _) => {}
         }
         {
             let mut status = lock_status(&self.status);
-            status
-                .error
-                .get_or_insert_with(|| AWAITING_RADIO.to_owned());
+            status.error = Some(AWAITING_RADIO.to_owned());
             status.state = ScanState::Scanning;
             status.current_snr_db = None;
         }
@@ -376,11 +386,7 @@ impl Scan {
         if let Some(engine) = self.engine.upgrade() {
             self.push_update(&engine, true);
         }
-        if self.outage.wait(&self.engine, self.ds, &self.stop) {
-            Ok(())
-        } else {
-            Err(Halt::Stopped)
-        }
+        self.outage.wait(&self.engine, self.ds, &self.stop)
     }
 
     /// Reads the spectrum of `stream`. That it can says the scan runs again, if it waited.
@@ -530,8 +536,8 @@ impl Scan {
         if !self.window.holds(hz) {
             self.window.clear();
         }
-        lock_status(&self.status).current_hz = hz;
         self.steer(engine, rx, hz)?;
+        lock_status(&self.status).current_hz = hz;
         self.fresh_frame(rx, hz)
     }
 
@@ -821,10 +827,15 @@ impl Scan {
             return Ok(());
         }
         let hz = lock_status(&self.status).current_hz;
+        self.tune(engine, hz)
+    }
+
+    /// Moves the decoder to `hz` unless it is there.
+    fn tune(&mut self, engine: &Engine, hz: f64) -> Result<(), Halt> {
         if self.followed == Some(hz) {
             return Ok(());
         }
-        self.last_follow = Some(now);
+        self.last_follow = Some(Instant::now());
         engine
             .scan_tune_channel(self.ds, self.decoder, hz)
             .map_err(follow_failed)?;

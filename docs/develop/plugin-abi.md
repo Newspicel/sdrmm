@@ -22,7 +22,7 @@ Authoritative contract: `crates/wire/src/plugin.rs`. Must export linear `memory`
 - **Control ops (`sdrmm_call`):** `1` layout, `2` normalize, `3` filter, `4` tune, `5` feed, `6` width, `7` compose.
 - **Decoder:** `sdrmm_open(rate, block, ptr, len) -> handle` (`block` = most samples per `sdrmm_process`, `0` = unset), `sdrmm_apply(handle, ptr, len) -> i32`, `sdrmm_input(handle, samples) -> ptr`, `sdrmm_process(handle, samples, flags) -> ptr` (flag `1` = fill symbols, `2` = nobody watches the live view), `sdrmm_close(handle)`, plus optional `sdrmm_retuned`, `sdrmm_position`, `sdrmm_clock`, `sdrmm_lo_artifact`, `sdrmm_gated`. What `sdrmm_apply` or `sdrmm_retuned` cuts short (a partial picture or line) goes out with the next `sdrmm_process`.
 - **Encoder (`crates/wire/src/plugin/encoder.rs`):** `sdrmm_encoder_open`, `sdrmm_encoder_submit` (kind `0` `f32` audio / `1` bytes), `sdrmm_encoder_generate`, `sdrmm_encoder_close`.
-- **Array (`crates/wire/src/plugin/processor.rs`):** `sdrmm_array_input`, `sdrmm_array_context`, `sdrmm_array_process`, optional `sdrmm_array_action`.
+- **Array (`crates/wire/src/plugin/processor.rs`):** `sdrmm_array_open`, `sdrmm_array_apply`, `sdrmm_array_retune`, `sdrmm_array_reset`, `sdrmm_array_input`, `sdrmm_array_context`, `sdrmm_array_process`, `sdrmm_array_close`, optional `sdrmm_array_action`.
 
 ## `OutputHeader` (22 `u32` words)
 

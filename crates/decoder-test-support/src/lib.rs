@@ -7,6 +7,7 @@
 
 use std::f64::consts::TAU;
 
+pub mod allocations;
 pub mod frames;
 /// The known-key voice samples of github.com/tylerwatt12/known-key-mbe-samples: encrypted vocoder
 /// frames, their key and the audio they decode to. The ignored tests read a checkout named by

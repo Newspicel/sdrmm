@@ -5,7 +5,7 @@ use sdrmm_dsp::design_rrc_unit_energy;
 use super::CHANNEL_RATE;
 use super::burst::{BurstDetector, Window};
 use super::decode::{Reassembly, is_valid};
-use super::demod::{DemodBurst, IridiumDemod, SYMBOL_RATE};
+use super::demod::{Bursts, DemodBurst, IridiumDemod, SYMBOL_RATE};
 use super::ira::IridiumFrame;
 
 const MF_TAPS: usize = 51;
@@ -27,12 +27,7 @@ pub fn matched_filter(x: &[Complex<f32>], taps: &[f32], out: &mut Vec<Complex<f3
     }));
 }
 
-fn demod_window(
-    demod: &mut IridiumDemod,
-    chan: &[Complex<f32>],
-    onset: f64,
-    out: &mut Vec<DemodBurst>,
-) {
+fn demod_window(demod: &mut IridiumDemod, chan: &[Complex<f32>], onset: f64, out: &mut Bursts) {
     let quiet = (onset as usize).saturating_sub(QUIET_GUARD).min(chan.len());
     let noise = if quiet > 0 {
         chan[..quiet]
@@ -53,40 +48,46 @@ pub struct WindowDemod {
 }
 
 impl WindowDemod {
-    pub fn new() -> Self {
+    /// A demodulator holding room for windows of up to `longest` samples.
+    pub fn new(longest: usize) -> Self {
         Self {
-            demod: IridiumDemod::new(CHANNEL_RATE),
+            demod: IridiumDemod::new(CHANNEL_RATE, longest),
             taps: design_rrc_unit_energy(CHANNEL_RATE / SYMBOL_RATE, MF_ALPHA, MF_TAPS),
-            filtered: Vec::new(),
+            filtered: Vec::with_capacity(longest),
         }
     }
 
-    /// Adds the bursts in `window` to `out`: matched filtered, else raw when filtering found
+    /// Fills `out` with the bursts in `window`: matched filtered, else raw when filtering found
     /// nothing valid.
-    pub fn bursts(&mut self, window: &[Complex<f32>], onset: f64, out: &mut Vec<DemodBurst>) {
-        let first = out.len();
+    pub fn bursts(&mut self, window: &[Complex<f32>], onset: f64, out: &mut Bursts) {
         matched_filter(window, &self.taps, &mut self.filtered);
         demod_window(&mut self.demod, &self.filtered, onset, out);
-        if out[first..].iter().any(|b| is_valid(&b.bits)) {
+        if out.iter().any(|burst| is_valid(burst.bits())) {
             return;
         }
-        out.truncate(first);
         demod_window(&mut self.demod, window, onset, out);
     }
 }
 
 /// The symbols of the bursts one block decoded into frames, for the scope.
-#[derive(Default)]
 pub struct Shown {
     pub points: Vec<Complex<f32>>,
     pub offset_hz: f64,
 }
 
 impl Shown {
+    pub fn new() -> Self {
+        Self {
+            points: Vec::with_capacity(SHOWN_MAX),
+            offset_hz: 0.0,
+        }
+    }
+
     pub fn keep(&mut self, burst: &DemodBurst, heard: &Heard) {
         let room = SHOWN_MAX.saturating_sub(self.points.len());
+        let points = burst.points();
         self.points
-            .extend_from_slice(&burst.points[..burst.points.len().min(room)]);
+            .extend_from_slice(&points[..points.len().min(room)]);
         self.offset_hz = heard.center_hz + burst.cfo_hz;
     }
 }
@@ -103,27 +104,86 @@ pub fn reassemble(
     reassembly: &mut Reassembly,
     burst: &DemodBurst,
     heard: &Heard,
-    out: &mut Vec<IridiumFrame>,
+    out: &mut dyn FnMut(IridiumFrame),
     lost: &mut Tally,
 ) -> bool {
-    let first = out.len();
-    reassembly.handle(&burst.bits, &burst.reliability, heard.time, heard.freq, out);
-    *lost += reassembly.take_lost();
     let offset = Some((heard.center_hz + burst.cfo_hz) as f32);
-    for frame in &mut out[first..] {
-        frame.offset_hz = offset;
-    }
-    out.len() > first
+    let mut decoded = false;
+    let mut placed = |frame: IridiumFrame| {
+        decoded = true;
+        out(IridiumFrame {
+            offset_hz: offset,
+            ..frame
+        });
+    };
+    reassembly.handle(
+        burst.bits(),
+        burst.reliability(),
+        heard.time,
+        heard.freq,
+        &mut placed,
+    );
+    *lost += reassembly.take_lost();
+    decoded
 }
 
-pub struct ChannelDecoder {
+/// Cuts the stream into the windows its bursts fill and demodulates each.
+pub struct Cutter {
     detector: BurstDetector,
     window: WindowDemod,
     buf: Vec<Complex<f32>>,
     start_abs: u64,
     windows: Vec<Window>,
+    bursts: Bursts,
+}
+
+impl Cutter {
+    fn new() -> Self {
+        Self {
+            detector: BurstDetector::new(),
+            window: WindowDemod::new(BurstDetector::WINDOW),
+            buf: Vec::new(),
+            start_abs: 0,
+            windows: Vec::new(),
+            bursts: Bursts::new(),
+        }
+    }
+
+    fn hold(&mut self, block: usize) {
+        self.buf.reserve(block + BurstDetector::REACH);
+        self.windows.reserve(block / BurstDetector::SPACING + 1);
+    }
+
+    /// The stream time, in samples, once `more` samples are taken in.
+    fn after(&self, more: usize) -> u64 {
+        self.start_abs + self.buf.len() as u64 + more as u64
+    }
+
+    /// Takes in `input` and hands the bursts of each window it completes to `each`.
+    pub fn demodulate(&mut self, input: &[Complex<f32>], mut each: impl FnMut(&[DemodBurst])) {
+        self.buf.extend_from_slice(input);
+        self.windows.clear();
+        self.detector.push(input, &mut self.windows);
+        let now = self.after(0);
+        for window in &self.windows {
+            let first = window.start.max(self.start_abs);
+            let from = (first - self.start_abs) as usize;
+            let to = (window.end.min(now) - self.start_abs) as usize;
+            let onset = window.onset.saturating_sub(first) as f64;
+            self.window
+                .bursts(&self.buf[from..to], onset, &mut self.bursts);
+            each(&self.bursts);
+        }
+        let keep_from = self.detector.earliest_needed().max(self.start_abs);
+        let drop = ((keep_from - self.start_abs) as usize).min(self.buf.len());
+        self.buf.drain(..drop);
+        self.start_abs += drop as u64;
+    }
+}
+
+pub struct ChannelDecoder {
+    pub cutter: Cutter,
     reassembly: Reassembly,
-    bursts: Vec<DemodBurst>,
     pub(crate) lost: Tally,
     pub shown: Shown,
 }
@@ -131,63 +191,43 @@ pub struct ChannelDecoder {
 impl ChannelDecoder {
     pub fn new() -> Self {
         Self {
-            detector: BurstDetector::new(),
-            window: WindowDemod::new(),
-            buf: Vec::new(),
-            start_abs: 0,
-            windows: Vec::new(),
+            cutter: Cutter::new(),
             reassembly: Reassembly::new(),
-            bursts: Vec::new(),
             lost: Tally::default(),
-            shown: Shown::default(),
+            shown: Shown::new(),
         }
     }
 
-    pub fn process(&mut self, input: &[Complex<f32>], out: &mut Vec<IridiumFrame>) {
-        let time =
-            (self.start_abs + self.buf.len() as u64 + input.len() as u64) as f64 / CHANNEL_RATE;
-        self.shown.points.clear();
-        let mut bursts = std::mem::take(&mut self.bursts);
-        bursts.clear();
-        self.demodulate(input, &mut bursts);
+    /// Hands the frames `input` completes to `out`.
+    pub fn process(&mut self, input: &[Complex<f32>], out: &mut dyn FnMut(IridiumFrame)) {
+        let Self {
+            cutter,
+            reassembly,
+            lost,
+            shown,
+        } = self;
         let heard = Heard {
-            time,
+            time: cutter.after(input.len()) as f64 / CHANNEL_RATE,
             freq: 0.0,
             center_hz: 0.0,
         };
-        for burst in &bursts {
-            if reassemble(&mut self.reassembly, burst, &heard, out, &mut self.lost) {
-                self.shown.keep(burst, &heard);
-            } else {
-                self.lost.reject(1);
+        shown.points.clear();
+        cutter.demodulate(input, |bursts| {
+            for burst in bursts {
+                if reassemble(reassembly, burst, &heard, out, lost) {
+                    shown.keep(burst, &heard);
+                } else {
+                    lost.reject(1);
+                }
             }
-        }
-        self.bursts = bursts;
+        });
     }
 
     /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
     #[must_use]
     pub fn holding(mut self, block: usize) -> Self {
-        self.buf.reserve(block + BurstDetector::REACH);
+        self.cutter.hold(block);
         self
-    }
-
-    pub fn demodulate(&mut self, input: &[Complex<f32>], out: &mut Vec<DemodBurst>) {
-        self.buf.extend_from_slice(input);
-        self.windows.clear();
-        self.detector.push(input, &mut self.windows);
-        let now = self.start_abs + self.buf.len() as u64;
-        for window in &self.windows {
-            let first = window.start.max(self.start_abs);
-            let from = (first - self.start_abs) as usize;
-            let to = (window.end.min(now) - self.start_abs) as usize;
-            let onset = window.onset.saturating_sub(first) as f64;
-            self.window.bursts(&self.buf[from..to], onset, out);
-        }
-        let keep_from = self.detector.earliest_needed().max(self.start_abs);
-        let drop = ((keep_from - self.start_abs) as usize).min(self.buf.len());
-        self.buf.drain(..drop);
-        self.start_abs += drop as u64;
     }
 }
 
@@ -212,16 +252,17 @@ mod tests {
             .expect("channel")
         };
         let mut channel = open();
-        let mut bursts = Vec::new();
         let Decoder::Channel(decoder) = &mut channel.decoder else {
             panic!("a channel decoder");
         };
-        decoder.demodulate(&vec![Complex::new(0.1, 0.0); 20_000], &mut bursts);
+        let quiet = vec![Complex::new(0.1, 0.0); 20_000];
+        decoder.cutter.demodulate(&quiet, |_| ());
         sdrmm_decoder_test_support::retune(&mut channel, &mut ChannelOutputs::default(), open);
         let Decoder::Channel(decoder) = &mut channel.decoder else {
             panic!("a channel decoder");
         };
-        decoder.demodulate(&vec![Complex::new(1.0, 0.0); 40_000], &mut bursts);
-        assert!(decoder.windows.is_empty());
+        let loud = vec![Complex::new(1.0, 0.0); 40_000];
+        decoder.cutter.demodulate(&loud, |_| ());
+        assert!(decoder.cutter.windows.is_empty());
     }
 }

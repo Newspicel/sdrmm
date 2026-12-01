@@ -244,10 +244,9 @@ impl DrmChannel {
         }
     }
 
-    fn collect_audio(&mut self, out: &mut ChannelOutputs) {
-        let from = out.audio_pcm.len();
-        self.media.drain(out);
-        self.pacer.take(out, from);
+    fn collect_audio(&mut self) {
+        self.media.drain(self.pacer.burst());
+        self.pacer.queue();
     }
 
     fn services(locked: &Locked) -> Vec<BroadcastService> {
@@ -464,7 +463,7 @@ impl Channel for DrmChannel {
             self.silent += iq.len();
         }
         self.demodulate(out);
-        self.collect_audio(out);
+        self.collect_audio();
         self.pacer.release(iq.len(), out);
     }
 }

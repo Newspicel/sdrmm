@@ -13,6 +13,7 @@ const SHOWN_KINDS = 4;
 
 const CLEARED_GPS_TITLE = "This device is gone. Pick a phone.";
 const CLEARED_DEVICE_TITLE = "This build no longer has that backend. Pick a radio.";
+const MOVED_CHOICE_TITLE = "The stored value is no longer offered. The nearest took its place.";
 
 export interface KindNames {
   nodes: readonly { kind: string; name: string }[];
@@ -69,6 +70,13 @@ export function noticeLine(notice: WorkspaceNotice, catalog: KindNames): NoticeL
       id: notice.id,
       text: `Unknown filter kinds removed: ${notice.data.kinds.join(", ")}`,
       title: notice.data.node,
+    };
+  }
+  if (notice.kind === "moved_choices") {
+    return {
+      id: notice.id,
+      text: `Setting moved: ${notice.data.node} ${notice.data.fields.join(", ")}`,
+      title: MOVED_CHOICE_TITLE,
     };
   }
   const names = [...new Set(notice.data.nodes.map((node) => kindName(node.kind, catalog)))];

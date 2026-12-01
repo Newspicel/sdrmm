@@ -299,6 +299,18 @@ enum Stage {
     Run,
 }
 
+/// The longest puncturing pattern, rate 7/8's.
+const LONGEST_PATTERN: usize = 14;
+/// The most bits the stream decoder holds back and then releases at once.
+const RELEASE_BITS: usize = 8 * TRACEBACK;
+
+/// A depuncturer on the rate 1/2 pattern, with room for the longest.
+fn depuncturer() -> Depuncturer {
+    let mut depuncturer = Depuncturer::new(puncturing(PunctureRate::SevenEighths));
+    depuncturer.set_pattern(puncturing(PunctureRate::Half));
+    depuncturer
+}
+
 pub struct DvbsDecoder {
     requested: Option<PunctureRate>,
     cooldown: usize,
@@ -334,7 +346,7 @@ impl DvbsDecoder {
             stage: Stage::Search,
             lock: None,
             stream: StreamViterbiK7::new(ConvCode::new(&GENERATORS), TRACEBACK),
-            depuncturer: Depuncturer::new(puncturing(PunctureRate::Half)),
+            depuncturer: depuncturer(),
             prefix: 0,
             trial: Trial::new(),
             symbols: Vec::with_capacity(5 * TRIAL_SYMBOLS),
@@ -350,6 +362,17 @@ impl DvbsDecoder {
             aligning: 0,
             metrics: DvbsMetrics::default(),
         }
+    }
+
+    /// Holds room for [`Self::push_soft`] calls of up to `softs` soft bits each, so none grows
+    /// a buffer.
+    #[must_use]
+    pub fn holding_soft(mut self, softs: usize) -> Self {
+        let mother = 2 * (softs + LONGEST_PATTERN);
+        self.mother.reserve(mother);
+        self.bits
+            .reserve(ALIGN_WINDOW + mother / GENERATORS.len() + RELEASE_BITS);
+        self
     }
 
     #[must_use]

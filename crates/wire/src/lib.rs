@@ -10,6 +10,7 @@ mod base64;
 pub mod callsign;
 pub use callsign::Callsign;
 pub mod channel;
+pub mod clock;
 pub mod control;
 pub mod cps;
 pub mod decode;
@@ -103,7 +104,7 @@ pub use channel::{
     LanePick, MAX_IF_EDGE_HZ, MAX_IF_NOTCH_WIDTH_HZ, MAX_IF_NOTCHES, MAX_SQUELCH_AUTO_MARGIN_DB,
     MIN_IF_NOTCH_WIDTH_HZ, MIN_IF_PASSBAND_HZ, MIN_SQUELCH_AUTO_MARGIN_DB, NumberSpec, ParamChoice,
     ParamOption, PresetOption, RETIRED_CHANNEL_TYPES, SettingChoice, SettingField, Squelch,
-    Verification, retired_channel_type,
+    Verification, check_form, retired_channel_type,
 };
 pub use control::{
     ControlAck, ControlCommand, ControlVerb, DopplerSteer, SkyTrack, SweepJob, SweepStatus,

@@ -188,6 +188,21 @@ impl Demod {
         }
     }
 
+    /// The most samples a block of up to `block` is after decimation, and so the most chips.
+    pub(crate) const fn longest_output(block: usize) -> usize {
+        block / DECIMATION + 1
+    }
+
+    /// Holds room for blocks of up to `block` samples, so the first burst grows nothing.
+    pub(crate) fn holding(mut self, block: usize) -> Self {
+        let work = Self::longest_output(block);
+        self.mixed.reserve(block);
+        self.work.reserve(work);
+        self.quadrature.reserve(work);
+        self.smoothed.reserve(work);
+        self
+    }
+
     pub(crate) fn start(&mut self, carrier_hz: f64) {
         self.mixer.set_freq(-carrier_hz as f32, RATE as f32);
         self.mixer.reset();

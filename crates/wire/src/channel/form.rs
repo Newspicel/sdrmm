@@ -466,7 +466,7 @@ impl From<NumberSpec> for Control {
 
 /// Every setting in `settings` checked against its form field: a number in its range, a choice
 /// among its options, a text within its length.
-pub(crate) fn check(type_id: &str, settings: &Value, form: &[SettingField]) -> Result<(), String> {
+pub fn check(type_id: &str, settings: &Value, form: &[SettingField]) -> Result<(), String> {
     for field in form.iter().filter(|field| binds(field, settings)) {
         let Some(value) = lookup(settings, &field.key).filter(|value| !value.is_null()) else {
             continue;

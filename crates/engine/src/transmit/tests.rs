@@ -210,6 +210,143 @@ async fn a_channel_fed_transmitter_waits_out_a_replug_of_its_source() {
     engine.remove_device_set(ds).expect("closed");
 }
 
+/// How often a first lane's DSP thread has panicked in this process.
+fn lane_panics() -> u64 {
+    crate::supervise::helper_faults()
+        .iter()
+        .find(|fault| fault.thread == "sdrmm-dsp-0")
+        .map_or(0, |fault| fault.panics)
+}
+
+/// Panics the first lane's DSP thread of `source` and waits for it to die. The engine's lock
+/// comes back held, so the engine has yet to hear of it.
+fn lane_dies_unheard(engine: &Engine, source: u32) -> std::sync::MutexGuard<'_, crate::Inner> {
+    let filed = lane_panics();
+    let unheard = engine.lock();
+    unheard.device_sets[&source].send_dsp(
+        0,
+        crate::runtime::DspCommand::Hold(Box::new(|| panic!("injected"))),
+    );
+    let deadline = Instant::now() + WAIT;
+    while lane_panics() == filed {
+        assert!(Instant::now() < deadline, "the lane never died");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    unheard
+}
+
+/// What the transmitter of `ds` says once the lane that feeds it has been dead, unheard by the
+/// engine, for long enough for an ended feed to show.
+fn after_its_lane_died(engine: &Engine, source: u32, ds: u32) -> TransmitStatus {
+    let unheard = lane_dies_unheard(engine, source);
+    std::thread::sleep(NOTICED);
+    unheard.device_sets[&ds]
+        .transmit
+        .as_ref()
+        .expect("an armed transmitter")
+        .status()
+}
+
+/// Closes `source` right after its lane died, with the engine yet to hear of the death.
+fn close_after_its_lane_died(engine: &Arc<Engine>, source: u32) {
+    let unheard = lane_dies_unheard(engine, source);
+    let closing = engine.clone();
+    let closed = std::thread::spawn(move || closing.remove_device_set(source));
+    drop(unheard);
+    closed.join().expect("joined").expect("source closed");
+}
+
+/// Panics the DSP thread of the source, keeps the engine from hearing of it long enough for an
+/// ended feed to show, then lets the radio fault and reattaches it.
+async fn panic_and_reattach(engine: &Engine, source: u32, ds: u32) {
+    let waiting = after_its_lane_died(engine, source, ds);
+    assert_eq!(
+        waiting.error, None,
+        "the lane's death ended the transmitter"
+    );
+    let deadline = Instant::now() + WAIT;
+    while engine.radio_up(source) != Some(false) {
+        assert!(
+            Instant::now() < deadline,
+            "the panic never faulted the radio"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    engine.reconnect(source);
+}
+
+#[tokio::test]
+async fn a_lane_fed_transmitter_waits_out_a_panic_of_its_source() {
+    let engine = engine();
+    let source = radio(&engine, "virtual:transceiver", HEARD_HZ);
+    let ds = radio(&engine, "virtual:halfduplex", SENT_HZ);
+    arm(
+        &engine,
+        ds,
+        TransmitSource::Lane {
+            device_set: source,
+            stream: 0,
+        },
+    );
+    let before = keeps_sending(&engine, ds, "before the panic").await;
+    panic_and_reattach(&engine, source, ds).await;
+    let after = keeps_sending(&engine, ds, "after the panic").await;
+    assert!(
+        after.underruns > before.underruns,
+        "the gap counts as an underrun"
+    );
+    panic_and_reattach(&engine, source, ds).await;
+    keeps_sending(&engine, ds, "after a second panic").await;
+    engine.remove_device_set(source).expect("source closed");
+    engine.remove_device_set(ds).expect("closed");
+}
+
+#[tokio::test]
+async fn a_channel_fed_transmitter_waits_out_a_panic_of_its_source() {
+    let engine = engine();
+    let source = radio(&engine, "virtual:band", HEARD_HZ);
+    let ds = radio(&engine, "virtual:transceiver", SENT_HZ - 200_000.0);
+    let channel = engine
+        .add_channel(source, 0, listening(nfm()))
+        .expect("the channel that is sent");
+    arm(
+        &engine,
+        ds,
+        TransmitSource::Channel {
+            device_set: source,
+            channel,
+        },
+    );
+    let before = keeps_sending(&engine, ds, "before the panic").await;
+    panic_and_reattach(&engine, source, ds).await;
+    let after = keeps_sending(&engine, ds, "after the panic").await;
+    assert!(
+        after.underruns > before.underruns,
+        "the gap counts as an underrun"
+    );
+    engine.remove_device_set(source).expect("source closed");
+    engine.remove_device_set(ds).expect("closed");
+}
+
+#[tokio::test]
+async fn a_transmitter_ends_when_its_source_is_closed_right_after_a_panic() {
+    let engine = engine();
+    let source = radio(&engine, "virtual:transceiver", HEARD_HZ);
+    let ds = radio(&engine, "virtual:halfduplex", SENT_HZ);
+    arm(
+        &engine,
+        ds,
+        TransmitSource::Lane {
+            device_set: source,
+            stream: 0,
+        },
+    );
+    keeps_sending(&engine, ds, "before the panic").await;
+    close_after_its_lane_died(&engine, source);
+    says_its_source_stopped(&engine, ds).await;
+    engine.remove_device_set(ds).expect("closed");
+}
+
 #[tokio::test]
 async fn a_transmitter_disarmed_while_its_source_is_gone_stays_off() {
     let engine = engine();

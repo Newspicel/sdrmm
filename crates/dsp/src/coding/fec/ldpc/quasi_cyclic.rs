@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::{Correction, Kernel, ParityCheck};
 
 const TARGET: f32 = 1_024.0;
@@ -124,7 +126,7 @@ struct Sweep {
 /// so their mean magnitude is 1024, or by [`FINEST`] if that is less, which keeps small
 /// values resolvable and large ones clear of saturation.
 pub struct QuasiCyclic {
-    layout: QcLayout,
+    layout: Arc<QcLayout>,
     kernel: Kernel,
     correction: Correction,
     stride: usize,
@@ -137,6 +139,12 @@ pub struct QuasiCyclic {
 impl QuasiCyclic {
     #[must_use]
     pub fn new(layout: QcLayout) -> Self {
+        Self::sharing(Arc::new(layout))
+    }
+
+    /// A decoder of `layout`, which other decoders may hold too.
+    #[must_use]
+    pub fn sharing(layout: Arc<QcLayout>) -> Self {
         let stride = layout.size.next_multiple_of(LANES);
         let scratch = layout.degree * stride;
         Self {
@@ -152,8 +160,24 @@ impl QuasiCyclic {
     }
 
     #[must_use]
-    pub const fn layout(&self) -> &QcLayout {
+    pub fn layout(&self) -> &QcLayout {
         &self.layout
+    }
+
+    /// Decodes words of `layout` from now on. Its working memory grows only for a code larger
+    /// than any it held before, so one that has adopted every code it will meet moves from
+    /// one to the next without allocating.
+    pub fn adopt(&mut self, layout: &Arc<QcLayout>) {
+        if Arc::ptr_eq(&self.layout, layout) {
+            return;
+        }
+        self.stride = layout.size.next_multiple_of(LANES);
+        self.messages
+            .resize(layout.circulants.len() * self.stride, 0);
+        self.gathered.resize(layout.degree * self.stride, 0);
+        self.parity.resize(self.stride, 0);
+        self.totals.resize(layout.variables, 0);
+        self.layout = Arc::clone(layout);
     }
 
     pub const fn set_kernel(&mut self, kernel: Kernel) {

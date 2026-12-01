@@ -15,6 +15,7 @@ use super::modulate::modulate;
 use super::receiver::ChannelDecoder;
 use super::{CHANNEL_RATE, IridiumChannel};
 use sdrmm_decoder::{Channel, ChannelCtx};
+use sdrmm_decoder_test_support::allocations::{assert_first_find_holds, read};
 use sdrmm_decoder_test_support::{add_awgn, run_events, settings};
 
 const OFF_AIR_RA: &str = "0011000000110000111100111111100001001010010011010011101101101100001001101011100001110011001100110000000111100010010011010011101011110101110100010010011010000111000101000111100110001000111111111111111111111111111111111111111111111111111111111111111110010111";
@@ -67,7 +68,7 @@ fn xng_snapshot(frame: &xng_mode_iridium::ira::IridiumFrame) -> Snapshot {
 
 fn decode_burst(bits: &[u8]) -> Vec<IridiumFrame> {
     let mut out = Vec::new();
-    Reassembly::new().handle(bits, &[], 0.0, 0.0, &mut out);
+    Reassembly::new().handle(bits, &[], 0.0, 0.0, &mut |frame| out.push(frame));
     out
 }
 
@@ -81,7 +82,7 @@ fn ours(iq: &[Complex<f32>]) -> Vec<Snapshot> {
     let mut decoder = ChannelDecoder::new();
     let mut frames = Vec::new();
     for chunk in iq.chunks(65_536) {
-        decoder.process(chunk, &mut frames);
+        decoder.process(chunk, &mut |frame| frames.push(frame));
     }
     frames.iter().map(snapshot).collect()
 }
@@ -278,10 +279,13 @@ fn demodulates_the_gr_iridium_reference_burst() {
     let mut iq = gr_reference_burst();
     iq.extend(std::iter::repeat_n(Complex::default(), 40_000));
     let mut decoder = ChannelDecoder::new();
-    let mut bursts = Vec::new();
-    decoder.demodulate(&iq, &mut bursts);
-    assert!(!bursts.is_empty());
-    let bits = symbol_reverse(&bursts[0].bits);
+    let mut first = None;
+    decoder.cutter.demodulate(&iq, |bursts| {
+        first = first
+            .take()
+            .or(bursts.first().map(|burst| burst.bits().to_vec()));
+    });
+    let bits = symbol_reverse(&first.expect("a burst"));
     assert_eq!(&bits[..24], &ACCESS_DL[..]);
     let payload = &bits[24..];
     assert!(payload.len() >= 300);
@@ -418,7 +422,9 @@ fn sbd_acars_end_to_end() {
         .iter()
         .enumerate()
     {
-        reassembly.handle(bits, &[], i as f64 * 0.09, 0.0, &mut frames);
+        reassembly.handle(bits, &[], i as f64 * 0.09, 0.0, &mut |frame| {
+            frames.push(frame);
+        });
     }
     let block = frames
         .iter()
@@ -439,10 +445,10 @@ fn reassembles_interleaved_channels() {
     for i in 0..a.len().max(b.len()) {
         let t = i as f64 * 0.1;
         if let Some(bits) = a.get(i) {
-            reassembly.handle(bits, &[], t, 100_000.0, &mut frames);
+            reassembly.handle(bits, &[], t, 100_000.0, &mut |frame| frames.push(frame));
         }
         if let Some(bits) = b.get(i) {
-            reassembly.handle(bits, &[], t, 200_000.0, &mut frames);
+            reassembly.handle(bits, &[], t, 200_000.0, &mut |frame| frames.push(frame));
         }
     }
     let flights: Vec<_> = frames
@@ -560,6 +566,62 @@ fn a_burst_that_carries_no_frame_is_reported_as_rejected() {
         chan.losses().rejected() > 0,
         "an idle burst was dropped without a word"
     );
+}
+
+fn noise_bits(count: usize, mut state: u64) -> impl Iterator<Item = u8> {
+    std::iter::repeat_with(move || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as u8 & 1
+    })
+    .take(count)
+}
+
+/// Bursts that pass for a messaging and a data frame until their blocks are read: a page whose
+/// header is no header, and data blocks of noise.
+fn broken_bursts() -> Vec<Vec<u8>> {
+    let page = ims_bits(&[vec![1; 21], vec![1; 21]]);
+    let mut data = ACCESS_DL.to_vec();
+    data.extend(encode_lcw(2, 0, 0));
+    data.extend(noise_bits(312, 6));
+    vec![page, data]
+}
+
+#[test]
+fn a_burst_that_decodes_into_nothing_allocates_nothing() {
+    let mut reassembly = Reassembly::new();
+    for bits in &broken_bursts() {
+        let weights = vec![0.5; bits.len()];
+        let mut frames = 0;
+        let allocations = sdrmm_test_support::measure_allocs(|| {
+            assert!(!super::decode::is_valid(bits));
+            reassembly.handle(bits, &weights, 0.0, 0.0, &mut |_| frames += 1);
+        });
+        assert_eq!((frames, allocations), (0, 0));
+    }
+}
+
+#[test]
+fn reading_every_traffic_class_twice_grows_nothing() {
+    let mut bursts = traffic_bursts();
+    bursts.extend(broken_bursts());
+    let iq = modulated_stream(&bursts, 0.02, 11);
+    let blocks: Vec<Vec<Complex<f32>>> = iq.chunks(4_096).map(<[_]>::to_vec).collect();
+    let mut channel = IridiumChannel::new(
+        ChannelCtx {
+            input_rate: CHANNEL_RATE,
+            largest_block: 4_096,
+        },
+        settings(
+            ChannelParams::new("iridium", &IridiumParams::default()).expect("iridium settings"),
+        ),
+    )
+    .expect("channel");
+    let first = read(&mut channel, &blocks, CHANNEL_RATE);
+    let again = read(&mut channel, &blocks, CHANNEL_RATE);
+    assert!(first.handed_out >= 12, "{first}");
+    assert_first_find_holds("iridium traffic", &first, &again);
 }
 
 #[test]

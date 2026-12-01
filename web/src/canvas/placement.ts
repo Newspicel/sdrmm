@@ -1,4 +1,4 @@
-import { type Node, type Rect, useReactFlow, useStoreApi } from "@xyflow/react";
+import { type Node, type Rect, useReactFlow, useStoreApi, type Viewport } from "@xyflow/react";
 import { useCallback } from "react";
 import { uiScale } from "../lib/prefs";
 import type { PatchGraph, Position } from "../lib/types";
@@ -29,6 +29,7 @@ export interface PlacementRect {
 }
 
 const SCREEN_GAP = 24;
+const VIEW_SLACK = 0.5;
 
 export function useNodePlacement(): (graph: PatchGraph, of: Faced) => Position {
   const flow = useReactFlow();
@@ -78,6 +79,35 @@ export function useReveal(): (face: PlacementRect) => void {
       }
     },
     [flow, store],
+  );
+}
+
+/** `from`, moved the least that brings `face` back inside a pane narrowed to `width`: a slide
+ * left, or a zoom out about the face's top left when it is wider than the pane. */
+export function uncovered(
+  from: Viewport,
+  face: PlacementRect,
+  width: number,
+  minZoom: number,
+): Viewport {
+  const left = face.x * from.zoom + from.x;
+  const over = left + face.w * from.zoom + SCREEN_GAP - width;
+  if (over <= 0) {
+    return from;
+  }
+  if (left - SCREEN_GAP >= over) {
+    return { ...from, x: from.x - over };
+  }
+  const zoom = Math.max(minZoom, Math.min(from.zoom, (width - 2 * SCREEN_GAP) / face.w));
+  const top = face.y * from.zoom + from.y;
+  return { x: SCREEN_GAP - face.x * zoom, y: top - face.y * zoom, zoom };
+}
+
+export function sameView(a: Viewport, b: Viewport): boolean {
+  return (
+    Math.abs(a.x - b.x) < VIEW_SLACK &&
+    Math.abs(a.y - b.y) < VIEW_SLACK &&
+    Math.abs(a.zoom - b.zoom) < VIEW_SLACK / 1000
   );
 }
 

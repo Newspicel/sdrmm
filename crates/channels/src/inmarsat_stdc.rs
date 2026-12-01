@@ -297,6 +297,12 @@ pub struct InmarsatStdcChannel {
     bpsk: Constellation,
 }
 
+/// The most packets a block of up to `block` samples hands out.
+fn most_packets(block: usize) -> usize {
+    let frame = (FRAME_SYMBOLS as f64 * RATE / SYMBOL_RATE) as usize;
+    (1 + block / frame) * packet::MOST_PACKETS
+}
+
 fn params(settings: &ChannelSettings) -> Result<InmarsatStdcParams, ChannelError> {
     sdrmm_decoder::settings_of::<InmarsatStdcParams>(settings)
 }
@@ -318,7 +324,7 @@ impl NativeChannel for InmarsatStdcChannel {
         params(&settings)?;
         Ok(Self {
             decoder: StdcDecoder::new().holding(ctx.largest_block),
-            packets: Vec::new(),
+            packets: Vec::with_capacity(most_packets(ctx.largest_block)),
             bpsk: tables::bpsk(),
         })
     }

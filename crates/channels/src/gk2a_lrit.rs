@@ -41,6 +41,11 @@ const CHUNK: usize = 8_192;
 /// One decision point in this many reaches the scope, some sixteen thousand a second.
 const TAP_EVERY: usize = 8;
 const SESSIONS: usize = 8;
+/// Room held for each file being assembled: LRIT's largest run to a few hundred kilobytes. A
+/// longer one still assembles.
+const FILE_ROOM: usize = 1 << 20;
+/// A full disk segment as it decodes: 2200 columns of 220 lines. A larger one still draws.
+const SEGMENT_PIXELS: usize = 2_200 * 220;
 const CANVASES: usize = 2;
 const MAX_SIDE: usize = 1_100;
 const DES_BLOCK: usize = 8;
@@ -165,12 +170,11 @@ fn sniff(file_type: u8, data: &[u8]) -> &'static str {
 /// The AMI channel and segment number of `IMG_FD_047_IR105_20190713_022006_01.lrit`.
 fn image_name(name: &str) -> (Option<&str>, Option<u16>) {
     let stem = name.split('.').next().unwrap_or(name);
-    let parts: Vec<&str> = stem.split('_').collect();
-    let channel = parts
-        .get(3)
-        .copied()
-        .filter(|_| parts.first() == Some(&"IMG"));
-    let segment = parts.last().and_then(|part| part.parse().ok());
+    let channel = stem
+        .split('_')
+        .nth(3)
+        .filter(|_| stem.split('_').next() == Some("IMG"));
+    let segment = stem.rsplit('_').next().and_then(|part| part.parse().ok());
     (channel, segment)
 }
 
@@ -213,8 +217,8 @@ impl Files {
     fn new() -> Self {
         Self {
             mosaic: Mosaic::new(CANVASES, MAX_SIDE),
-            jpeg: JpegGrey::new(),
-            pixels: Vec::new(),
+            jpeg: JpegGrey::new().holding(FILE_ROOM),
+            pixels: Vec::with_capacity(SEGMENT_PIXELS),
             seq: 0,
         }
     }
@@ -346,8 +350,10 @@ impl Files {
     }
 
     fn close(&mut self, out: &mut ChannelOutputs) {
-        let open: Vec<usize> = self.mosaic.open().collect();
-        for index in open {
+        loop {
+            let Some(index) = self.mosaic.open().next() else {
+                break;
+            };
             self.finish(index, out);
         }
     }
@@ -386,7 +392,7 @@ impl NativeChannel for Gk2aLritChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         Ok(Self {
             ciphers: ciphers(&params(&settings)?)?,
-            link: link()?.holding(CHUNK),
+            link: link()?.holding(CHUNK).holding_files(FILE_ROOM),
             files: Files::new(),
             points: Vec::with_capacity(CHUNK),
         })

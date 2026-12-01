@@ -93,6 +93,8 @@ impl NativeChannel for P25p2Channel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = params(&settings)?;
+        mac::prepare();
+        scrambler::prepare();
         let invalid = |error: demod::DemodError| ChannelError::InvalidSettings(error.to_string());
         let lane = || -> Result<Lane, ChannelError> {
             Ok(Lane {
@@ -114,7 +116,7 @@ impl NativeChannel for P25p2Channel {
                 speaking: None,
                 speaking_hold: 0,
                 bands: BandPlan::default(),
-                frames: Vec::new(),
+                frames: Vec::with_capacity(mac::MAX_PDU_BYTES),
                 hard: [0; BODY_DIBITS],
                 reliability: [0.0; BODY_DIBITS],
             },

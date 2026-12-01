@@ -231,13 +231,45 @@ fn a_thread_shows_itself_down_before_it_runs_again() {
 }
 
 #[test]
-fn a_thread_waiting_to_run_again_ends_when_its_owner_joins_it() {
+fn a_thread_waiting_to_run_again_ends_when_its_owner_stops_it() {
     let supervisor = Supervisor::default();
     let thread = supervisor
         .thread("driver", Restart::OnPanic, || panic!("no link"))
         .expect("thread");
-    thread.join();
+    thread.stop();
     assert_eq!(supervisor.runs("driver"), 1);
+    assert_eq!(supervisor.faults()[0].count, 1);
+}
+
+#[test]
+fn a_stopped_thread_ends_its_run_in_progress_and_starts_no_other() {
+    let supervisor = Supervisor::default();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let thread = supervisor
+        .thread("driver", Restart::OnPanic, move || {
+            let _ = lock(&held).recv();
+            panic!("no link");
+        })
+        .expect("thread");
+    until("its first run", || supervisor.runs("driver") == 1);
+    drop(release);
+    thread.stop();
+    assert_eq!(supervisor.runs("driver"), 1);
+}
+
+#[test]
+fn a_joined_thread_waiting_to_run_again_runs_to_its_end() {
+    let supervisor = Supervisor::default();
+    let runs = Arc::new(AtomicU32::new(0));
+    let counted = runs.clone();
+    let thread = supervisor
+        .thread("scanner", Restart::OnPanic, move || {
+            assert!(counted.fetch_add(1, Ordering::AcqRel) > 0, "first run");
+        })
+        .expect("thread");
+    thread.join();
+    assert_eq!(runs.load(Ordering::Acquire), 2);
     assert_eq!(supervisor.faults()[0].count, 1);
 }
 

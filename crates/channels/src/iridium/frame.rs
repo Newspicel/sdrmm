@@ -7,6 +7,61 @@ pub const ACCESS_UL: &[u8; 24] = &[
     1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0,
 ];
 
+/// The most bits a burst carries, its access code included.
+pub const BURST_BITS: usize = 888;
+const ACCESS_BITS: usize = 24;
+/// The most 32 bit blocks a burst's payload splits into.
+const MOST_BLOCKS: usize = (BURST_BITS - ACCESS_BITS) / 32;
+
+/// Up to `N` items held in place, so a burst comes apart without the heap. Its users size it
+/// to the longest burst, so nothing a burst carries is left out.
+#[derive(Clone, Copy)]
+pub struct Fixed<T, const N: usize> {
+    items: [T; N],
+    len: usize,
+}
+
+impl<T: Copy + Default, const N: usize> Default for Fixed<T, N> {
+    fn default() -> Self {
+        Self {
+            items: [T::default(); N],
+            len: 0,
+        }
+    }
+}
+
+impl<T: Copy, const N: usize> Fixed<T, N> {
+    pub fn push(&mut self, item: T) {
+        if let Some(slot) = self.items.get_mut(self.len) {
+            *slot = item;
+            self.len += 1;
+        }
+    }
+
+    pub fn extend_from_slice(&mut self, items: &[T]) {
+        for &item in items {
+            self.push(item);
+        }
+    }
+
+    pub fn truncate(&mut self, len: usize) {
+        self.len = self.len.min(len);
+    }
+}
+
+impl<T, const N: usize> std::ops::Deref for Fixed<T, N> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        &self.items[..self.len]
+    }
+}
+
+/// A burst's payload as its 32 bit code blocks.
+pub type Blocks = Fixed<[u8; 32], MOST_BLOCKS>;
+/// The data bits of a burst's repaired blocks, 21 from each.
+pub type Payload = Fixed<u8, { MOST_BLOCKS * 21 }>;
+
 pub const HEADER_MESSAGING: &[u8; 32] = &[
     0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1,
 ];
@@ -55,28 +110,29 @@ pub fn ndivide(poly: u32, bits: &[u8]) -> u32 {
     remainder as u32
 }
 
-pub fn bch_repair_soft(poly: u32, block: &[u8], reliability: &[f32]) -> Option<Vec<u8>> {
-    let length = block.len();
-    let reliability = reliability.get(..length)?;
+pub fn bch_repair_soft<const N: usize>(
+    poly: u32,
+    block: &[u8; N],
+    reliability: &[f32; N],
+) -> Option<[u8; N]> {
     let word = block.iter().enumerate().fold(0u64, |word, (bit, &value)| {
         word | u64::from(value & 1) << bit
     });
     let repair = |candidate: u64| {
-        let mut bits = [0u8; 64];
-        for (bit, slot) in bits[..length].iter_mut().enumerate() {
+        let mut bits = [0u8; N];
+        for (bit, slot) in bits.iter_mut().enumerate() {
             *slot = (candidate >> bit & 1) as u8;
         }
-        bch_repair(poly, &mut bits[..length])?;
+        bch_repair(poly, &mut bits)?;
         Some(
-            bits[..length]
-                .iter()
+            bits.iter()
                 .enumerate()
                 .fold(0u64, |word, (bit, &value)| word | u64::from(value) << bit),
         )
     };
     let acceptance = Acceptance::Radius(CORRECTABLE);
     let codeword = chase(word, reliability, CHASE_BITS, acceptance, repair)?;
-    Some((0..length).map(|bit| (codeword >> bit & 1) as u8).collect())
+    Some(std::array::from_fn(|bit| (codeword >> bit & 1) as u8))
 }
 
 /// The remainder a lone set bit leaves at each position of a block, as [`ndivide`] reads it.
@@ -126,57 +182,49 @@ pub fn symbol_reverse(bits: &[u8]) -> Vec<u8> {
     out
 }
 
-fn swapped_symbols<T: Copy>(group: &[T]) -> Vec<[T; 2]> {
-    group
+/// The `N` bits of every `step`th symbol of `group`, backwards from its `skip`th last, the
+/// two bits of each symbol swapped.
+fn every_nth_backwards<T: Copy + Default, const N: usize>(
+    group: &[T],
+    skip: usize,
+    step: usize,
+) -> [T; N] {
+    let mut out = [T::default(); N];
+    let picked = group
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|pair| [pair[1], pair[0]])
-        .collect()
-}
-
-fn every_nth_backwards<T: Copy>(symbols: &[[T; 2]], start: isize, step: usize) -> Vec<T> {
-    let mut out = Vec::with_capacity(2 * symbols.len() / step + 2);
-    let mut index = start;
-    while index >= 0 {
-        out.extend_from_slice(&symbols[index as usize]);
-        index -= step as isize;
+        .rev()
+        .skip(skip)
+        .step_by(step);
+    for (slot, pair) in out.as_chunks_mut::<2>().0.iter_mut().zip(picked) {
+        *slot = [pair[1], pair[0]];
     }
     out
 }
 
-pub fn de_interleave2<T: Copy>(group: &[T]) -> (Vec<T>, Vec<T>) {
-    let symbols = swapped_symbols(group);
-    let n = symbols.len() as isize;
-    (
-        every_nth_backwards(&symbols, n - 1, 2),
-        every_nth_backwards(&symbols, n - 2, 2),
-    )
+/// The two blocks of `N` bits each that `group`, 2 `N` bits long, interleaves.
+pub fn de_interleave2<T: Copy + Default, const N: usize>(group: &[T]) -> [[T; N]; 2] {
+    std::array::from_fn(|skip| every_nth_backwards(group, skip, 2))
 }
 
-pub fn de_interleave3(group: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    let symbols = swapped_symbols(group);
-    let n = symbols.len() as isize;
-    (
-        every_nth_backwards(&symbols, n - 1, 3),
-        every_nth_backwards(&symbols, n - 2, 3),
-        every_nth_backwards(&symbols, n - 3, 3),
-    )
+pub fn de_interleave3(group: &[u8]) -> [[u8; 32]; 3] {
+    std::array::from_fn(|skip| every_nth_backwards(group, skip, 3))
 }
 
-pub fn ecc_blocks(blocks: &[Vec<u8>], poly: u32) -> (Vec<u8>, u32) {
-    let mut data = Vec::new();
+pub fn ecc_blocks(blocks: &[[u8; 32]], poly: u32) -> (Payload, u32) {
+    let mut data = Payload::default();
     let mut fixed = 0u32;
     for block in blocks {
-        if block.len() != 32 {
-            break;
-        }
-        let mut repaired: Vec<u8> = block[..31].to_vec();
-        let Some(errors) = bch_repair(poly, &mut repaired) else {
+        let (mut repaired, parity) = (*block, block[31]);
+        let Some(errors) = bch_repair(poly, &mut repaired[..31]) else {
             break;
         };
-        let ones = repaired.iter().map(|&bit| u32::from(bit)).sum::<u32>() + u32::from(block[31]);
-        if ones % 2 == 1 && errors >= 2 {
+        let ones = repaired[..31]
+            .iter()
+            .map(|&bit| u32::from(bit))
+            .sum::<u32>();
+        if (ones + u32::from(parity)) % 2 == 1 && errors >= 2 {
             break;
         }
         if errors > 0 {
@@ -187,7 +235,7 @@ pub fn ecc_blocks(blocks: &[Vec<u8>], poly: u32) -> (Vec<u8>, u32) {
     (data, fixed)
 }
 
-pub fn strip_fill(blocks: &mut Vec<Vec<u8>>) {
+pub fn strip_fill(blocks: &mut Blocks) {
     while blocks.len() >= 2 {
         let a = bits_to_u32(&blocks[blocks.len() - 2]);
         let b = bits_to_u32(&blocks[blocks.len() - 1]);
@@ -198,20 +246,22 @@ pub fn strip_fill(blocks: &mut Vec<Vec<u8>>) {
     }
 }
 
-pub fn pair_blocks(data: &[u8]) -> Vec<Vec<u8>> {
-    let mut blocks = Vec::with_capacity(data.len() / 32);
+fn add_pairs(data: &[u8], blocks: &mut Blocks) {
     for chunk in data.as_chunks::<64>().0 {
-        let (odd, even) = de_interleave2(chunk);
-        blocks.push(odd);
-        blocks.push(even);
+        blocks.extend_from_slice(&de_interleave2(chunk));
     }
+}
+
+pub fn pair_blocks(data: &[u8]) -> Blocks {
+    let mut blocks = Blocks::default();
+    add_pairs(data, &mut blocks);
     blocks
 }
 
-pub fn ra_blocks(data: &[u8]) -> Vec<Vec<u8>> {
-    let (b1, b2, b3) = de_interleave3(&data[..96]);
-    let mut blocks = vec![b1, b2, b3];
-    blocks.extend(pair_blocks(&data[96..]));
+pub fn ra_blocks(data: &[u8]) -> Blocks {
+    let mut blocks = Blocks::default();
+    blocks.extend_from_slice(&de_interleave3(&data[..96]));
+    add_pairs(&data[96..], &mut blocks);
     blocks
 }
 
@@ -255,12 +305,13 @@ fn is_bc(data: &[u8]) -> bool {
     if data.len() <= 6 + 64 || ndivide(HDR_POLY, &data[..6]) != 0 {
         return false;
     }
-    let (b1, b2) = de_interleave2(&data[6..6 + 64]);
-    ndivide(RINGALERT_BCH_POLY, &b1[..31]) == 0 && ndivide(RINGALERT_BCH_POLY, &b2[..31]) == 0
+    de_interleave2::<u8, 32>(&data[6..6 + 64])
+        .iter()
+        .all(|block| ndivide(RINGALERT_BCH_POLY, &block[..31]) == 0)
 }
 
-pub fn lcw_bits(data: &[u8]) -> Vec<u8> {
-    LCW_TABLE.iter().map(|&index| data[index - 1]).collect()
+pub fn lcw_bits(data: &[u8]) -> [u8; 46] {
+    LCW_TABLE.map(|index| data[index - 1])
 }
 
 fn is_lcw(data: &[u8]) -> bool {
@@ -272,8 +323,8 @@ fn is_lcw(data: &[u8]) -> bool {
         return false;
     }
     [0u8, 1].iter().any(|&missing| {
-        let mut completed = lcw[7..20].to_vec();
-        completed.push(missing);
+        let mut completed = [missing; 14];
+        completed[..13].copy_from_slice(&lcw[7..20]);
         ndivide(LCW2_POLY, &completed) == 0
     })
 }
@@ -282,10 +333,9 @@ fn is_ra(data: &[u8]) -> bool {
     if data.len() < 96 {
         return false;
     }
-    let (b1, b2, b3) = de_interleave3(&data[..96]);
     let mut clean = 0u32;
     let mut errors = 0u32;
-    for mut block in [b1, b2, b3] {
+    for mut block in de_interleave3(&data[..96]) {
         if ndivide(RINGALERT_BCH_POLY, &block[..31]) == 0 {
             clean += 1;
         }
@@ -315,16 +365,33 @@ mod tests {
     fn interleave_roundtrips() {
         let odd = rand_bits(32, 1);
         let even = rand_bits(32, 2);
-        let (o, e) = de_interleave2(&interleave2(&odd, &even));
-        assert_eq!(o, odd);
-        assert_eq!(e, even);
+        let [o, e] = de_interleave2::<u8, 32>(&interleave2(&odd, &even));
+        assert_eq!(o[..], odd[..]);
+        assert_eq!(e[..], even[..]);
         let b1 = rand_bits(32, 3);
         let b2 = rand_bits(32, 4);
         let b3 = rand_bits(32, 5);
-        let (r1, r2, r3) = de_interleave3(&interleave3(&b1, &b2, &b3));
-        assert_eq!(r1, b1);
-        assert_eq!(r2, b2);
-        assert_eq!(r3, b3);
+        let [r1, r2, r3] = de_interleave3(&interleave3(&b1, &b2, &b3));
+        assert_eq!(r1[..], b1[..]);
+        assert_eq!(r2[..], b2[..]);
+        assert_eq!(r3[..], b3[..]);
+    }
+
+    fn coded(seed: u64) -> [u8; 32] {
+        let block = bch_encode(RINGALERT_BCH_POLY, &rand_bits(21, seed));
+        std::array::from_fn(|bit| block[bit])
+    }
+
+    #[test]
+    fn a_burst_of_the_longest_length_keeps_every_block() {
+        let data = rand_bits(BURST_BITS - ACCESS_BITS, 9);
+        assert_eq!(ra_blocks(&data).len(), MOST_BLOCKS);
+        assert_eq!(pair_blocks(&data).len(), MOST_BLOCKS - 1);
+        let blocks = [coded(1); MOST_BLOCKS];
+        assert_eq!(
+            ecc_blocks(&blocks, RINGALERT_BCH_POLY).0.len(),
+            21 * MOST_BLOCKS
+        );
     }
 
     #[test]
@@ -437,11 +504,7 @@ mod tests {
 
     #[test]
     fn ecc_blocks_tolerates_flipped_parity_bit() {
-        let mut blocks = vec![
-            bch_encode(RINGALERT_BCH_POLY, &rand_bits(21, 11)),
-            bch_encode(RINGALERT_BCH_POLY, &rand_bits(21, 12)),
-            bch_encode(RINGALERT_BCH_POLY, &rand_bits(21, 13)),
-        ];
+        let mut blocks = [coded(11), coded(12), coded(13)];
         blocks[2][5] ^= 1;
         blocks[2][31] ^= 1;
         let (payload, fixed) = ecc_blocks(&blocks, RINGALERT_BCH_POLY);
@@ -451,10 +514,7 @@ mod tests {
 
     #[test]
     fn ecc_blocks_stops_at_a_three_error_block() {
-        let mut blocks = vec![
-            bch_encode(RINGALERT_BCH_POLY, &rand_bits(21, 21)),
-            bch_encode(RINGALERT_BCH_POLY, &rand_bits(21, 22)),
-        ];
+        let mut blocks = [coded(21), coded(22)];
         for position in [4, 13, 27] {
             blocks[1][position] ^= 1;
         }

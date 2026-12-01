@@ -108,11 +108,23 @@ pub struct RiceLine {
 
 impl RiceLine {
     pub fn new(params: RiceParams) -> Result<Self, RiceError> {
+        Self::in_room(params, &mut Vec::new())
+    }
+
+    /// A decoder whose scratch line takes over `room`, so one image after another decodes in
+    /// the same room. Unsupported parameters leave `room` as it was.
+    pub fn in_room(params: RiceParams, room: &mut Vec<u32>) -> Result<Self, RiceError> {
         let params = params.check()?;
-        Ok(Self {
-            params,
-            samples: vec![0; params.padded()],
-        })
+        let mut samples = std::mem::take(room);
+        samples.clear();
+        samples.resize(params.padded(), 0);
+        Ok(Self { params, samples })
+    }
+
+    /// Gives the scratch line back for the next image.
+    #[must_use]
+    pub fn into_room(self) -> Vec<u32> {
+        self.samples
     }
 
     #[must_use]

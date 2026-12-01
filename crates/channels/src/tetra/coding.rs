@@ -100,7 +100,7 @@ impl BlockDecoder {
         Self {
             deinterleaved: [0; MAX_TYPE5_BITS],
             mother: [0; MAX_TYPE2_BITS * MOTHER_RATE],
-            viterbi: Viterbi5::with_polys(&GENERATORS),
+            viterbi: Viterbi5::with_polys(&GENERATORS).holding(MAX_TYPE2_BITS),
             type2: Vec::with_capacity(MAX_TYPE2_BITS),
         }
     }

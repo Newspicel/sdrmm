@@ -16,8 +16,8 @@ use futures::{SinkExt, StreamExt};
 use sdrmm_engine::{AudioPacket, Engine, IqBlock, SymbolBlock, VideoPacket};
 use sdrmm_wire::{
     API_PROTOCOL, AudioFrame, ClientCommand, IqFrame, PositionFix, ServerEvent, StateScope,
-    StreamKind, SymbolFrame, VideoFrame, WS_CLOSE_REVOKED, WS_SUBPROTOCOL, phone::POSE_BURST,
-    phone::POSE_RATE_HZ,
+    StreamKind, SymbolFrame, VideoFrame, WS_CLOSE_REVOKED, WS_SUBPROTOCOL, clock::ClockReply,
+    phone::POSE_BURST, phone::POSE_RATE_HZ,
 };
 use tokio::sync::{broadcast, watch};
 
@@ -240,6 +240,7 @@ impl Session {
             ClientCommand::SubscribeSink { node } => self.subscribe_sink(node),
             ClientCommand::UnsubscribeSink { node } => self.unsubscribe_sink(&node),
             ClientCommand::PublishPose { fix, error } => self.publish_pose(fix, error).await,
+            ClientCommand::SyncClock { sent_us } => self.sync_clock(sent_us),
             ClientCommand::Present { author, name } => self.present(&author, &name),
             ClientCommand::Point(pointer) => self.point(pointer),
             ClientCommand::Speak { node, pcm } => self.speak(node, &pcm).await,
@@ -262,6 +263,17 @@ impl Session {
         if let Err(error) = spoken {
             tracing::error!(%error, "carrying microphone audio stopped");
         }
+    }
+
+    /// Answers with the server's time, so the asker can stamp its fixes on this clock.
+    fn sync_clock(&self, sent_us: i64) {
+        let received_us = jiff::Timestamp::now().as_microsecond();
+        let reply = ServerEvent::ClockSync(ClockReply {
+            sent_us,
+            received_us,
+            replied_us: jiff::Timestamp::now().as_microsecond(),
+        });
+        let _ = self.out.send(text_event(&reply));
     }
 
     async fn publish_pose(&mut self, fix: Option<PositionFix>, error: Option<String>) {

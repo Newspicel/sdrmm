@@ -1,7 +1,8 @@
 use rusqlite::params;
 use sdrmm_wire::{
     ChannelSettings, Control, PRESET_SNAPSHOT_VERSION, PresetDevice, PresetSnapshot, SettingField,
-    WORKSPACE_EXPORT_VERSION, WORKSPACE_STATE_VERSION, WorkspaceSnapshot, WorkspaceState,
+    WORKSPACE_EXPORT_VERSION, WORKSPACE_STATE_VERSION, WorkspaceNoticeKind, WorkspaceSnapshot,
+    WorkspaceState,
 };
 use serde_json::{Value, json};
 
@@ -55,6 +56,35 @@ fn stale_channels() -> Vec<(Value, ChannelSettings)> {
             Some((stale, defaults))
         })
         .collect()
+}
+
+/// The node and field each channel of `stale_state` moves on.
+fn moves() -> Vec<(String, Vec<String>)> {
+    sdrmm_decoder::descriptors()
+        .iter()
+        .filter_map(|descriptor| {
+            let defaults = &descriptor.defaults.as_ref()?.params.settings;
+            let stale = |field: &&SettingField| off_default(field, defaults).is_some();
+            Some(descriptor.settings.iter().find(stale)?.label.clone())
+        })
+        .enumerate()
+        .map(|(n, field)| (format!("ch{n}"), vec![field]))
+        .collect()
+}
+
+fn moves_of(notices: impl IntoIterator<Item = WorkspaceNoticeKind>) -> Vec<(String, Vec<String>)> {
+    notices
+        .into_iter()
+        .filter_map(|notice| match notice {
+            WorkspaceNoticeKind::MovedChoices { node, fields } => Some((node, fields)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn told(store: &Store, id: i64) -> Vec<(String, Vec<String>)> {
+    let detail = store.workspace(id).expect("detail");
+    moves_of(detail.notices.into_iter().map(|notice| notice.notice))
 }
 
 fn state_of(channels: &[(Value, ChannelSettings)]) -> Value {
@@ -137,6 +167,44 @@ fn a_stored_choice_off_the_form_is_refused_as_stored_and_loads_on_the_nearest_op
     plant(&store, id, &stale.to_string());
     let state = store.workspace_state(id).expect("reads");
     assert!(on_their_defaults(channels(&state), &defaults));
+}
+
+#[test]
+fn a_choice_moved_on_a_read_is_told_once_with_its_node_and_field() {
+    let (store, id) = store();
+    let (stale, _) = stale_state();
+    plant(&store, id, &stale.to_string());
+    store.workspace_state(id).expect("reads");
+    assert_eq!(told(&store, id), moves());
+    store.workspace_state(id).expect("reads again");
+    assert_eq!(
+        told(&store, id),
+        moves(),
+        "a choice that moved was told twice"
+    );
+}
+
+#[test]
+fn a_choice_moved_on_a_write_or_an_import_is_told_too() {
+    let (store, id) = store();
+    let (stale, defaults) = stale_state();
+    store
+        .put_workspace_state(id, &typed(&stale))
+        .expect("writes");
+    assert_eq!(told(&store, id), moves());
+
+    let mut held = WorkspaceState::new();
+    held.put_channel("held", defaults[0].clone());
+    store.put_workspace_state(id, &held).expect("writes");
+    assert_eq!(told(&store, id), moves(), "an offered choice was told");
+
+    let mut export = json!({
+        "version": WORKSPACE_EXPORT_VERSION,
+        "name": "Imported",
+        "snapshot": WorkspaceSnapshot::starter(),
+        "state": stale,
+    });
+    assert_eq!(moves_of(steps::upgrade_import(&mut export)), moves());
 }
 
 #[test]
@@ -265,7 +333,8 @@ fn channels_kept_under_a_radio_are_snapped_where_they_sit() {
             "channels": stale["channels"],
         }],
     });
-    snap_refused_choices(&mut state);
+    let told = snap_refused_choices(&mut state);
+    assert_eq!(moves_of(told), moves());
     let nested: Vec<ChannelSettings> = state["devices"][0]["channels"]
         .as_array()
         .expect("channels")
@@ -287,6 +356,6 @@ fn settings_of_an_unknown_decoder_and_offered_choices_stay() {
         ],
     });
     let stored = state.clone();
-    snap_refused_choices(&mut state);
+    assert!(snap_refused_choices(&mut state).is_empty());
     assert_eq!(state, stored);
 }

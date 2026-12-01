@@ -3,7 +3,7 @@
 
 mod reader;
 
-pub use reader::{FIT_MAX, MorseChunk, MorseReader};
+pub use reader::{ChunkSink, FIT_MAX, MAX_CHUNK_LEN, MorseChunk, MorseReader};
 
 /// Every character as its dots and dashes. `SK` is the end-of-work prosign.
 pub const TABLE: &[(&str, &str)] = &[

@@ -393,7 +393,7 @@ function ChartPlot({
 }
 
 /** Keeps `latest` on the port's newest spectrum row while `active`, redrawing on each. */
-function useSpectrumRows(
+export function useSpectrumRows(
   node: string,
   active: boolean,
   latest: RefObject<SpectrumFrame | null>,

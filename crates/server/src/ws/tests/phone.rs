@@ -388,6 +388,30 @@ async fn a_phone_socket_moves_its_gps_node() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_phone_an_hour_behind_finds_the_servers_time() {
+    const HOUR_US: i64 = 3_600_000_000;
+    let phone_us = || jiff::Timestamp::now().as_microsecond() - HOUR_US;
+    let (addr, state) = serve_phones(test_engine()).await;
+    let paired = pair_one(&state.phones);
+    let mut ws = dial_phone(addr, &paired.token).await;
+    hello(&mut ws).await;
+    let sent_us = phone_us();
+    send(&mut ws, &ClientCommand::SyncClock { sent_us }).await;
+    let reply = loop {
+        if let ServerEvent::ClockSync(reply) = next_event(&mut ws).await {
+            break reply;
+        }
+    };
+    let sample = reply.sample(phone_us()).expect("one exchange");
+    assert_eq!(reply.sent_us, sent_us);
+    assert!(reply.received_us >= sent_us + HOUR_US, "{reply:?}");
+    assert!(
+        (sample.offset_us - HOUR_US).abs() <= sample.delay_us / 2 + 1,
+        "{sample:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn pose_rate_is_limited_per_connection() {
     let (addr, state) = serve_phones(test_engine()).await;
     let paired = pair_one(&state.phones);

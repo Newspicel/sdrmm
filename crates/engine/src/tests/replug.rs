@@ -602,6 +602,50 @@ async fn a_scan_and_a_hunt_that_wait_for_a_radio_stop_when_asked() {
         .expect("closed");
 }
 
+fn gave_up_on_silence(said: &[Option<String>; 2]) -> bool {
+    said.iter().all(|said| {
+        said.as_deref()
+            .is_some_and(|said| said.contains("no spectrum"))
+    })
+}
+
+#[tokio::test]
+async fn a_scan_and_a_hunt_that_gave_up_on_a_silent_radio_run_again_once_it_is_back() {
+    let engine = virtual_engine();
+    let ds = engine.create_device_set("virtual:band").unwrap();
+    let watchers = watching(&engine, ds);
+    watches_on(&engine, ds, "the scan and the hunt never ran").await;
+
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    engine.lock().device_sets[&ds].send_dsp(
+        0,
+        crate::runtime::DspCommand::Hold(Box::new(move || {
+            let _ = held.recv();
+        })),
+    );
+    until("a watcher read on from a silent radio", || {
+        gave_up_on_silence(&watched(&engine, ds).1)
+    })
+    .await;
+    assert!(watchers_run(&engine, ds, watchers), "a watcher ended");
+    drop(release);
+
+    pull(&engine, ds);
+    let (stalled, said) = watched(&engine, ds);
+    assert!(gave_up_on_silence(&said), "{said:?}");
+    engine.reconnect(ds);
+    until("a watcher stayed down after the radio came back", || {
+        let (now, said) = watched(&engine, ds);
+        said == [None, None]
+            && now
+                .iter()
+                .zip(stalled)
+                .all(|(now, stalled)| *now > stalled + 2)
+    })
+    .await;
+    engine.remove_device_set(ds).unwrap();
+}
+
 struct OtherRateDriver {
     opens: AtomicUsize,
 }

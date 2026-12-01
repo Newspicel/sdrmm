@@ -16,6 +16,12 @@ const MAX_CANDIDATES: usize = 32;
 const KEPT_BITS: usize = 2 * coded_bits(MAX_PAYLOAD);
 const HISTORY_BITS: usize = 2 * KEPT_BITS;
 
+/// The most frames `bits` soft bits can end: frames never overlap, and none is shorter than
+/// the smallest payload coded.
+pub(crate) const fn most_frames(bits: usize) -> usize {
+    bits / coded_bits(PAYLOAD_SIZES[0]) + 1
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Candidate {
     at: u64,

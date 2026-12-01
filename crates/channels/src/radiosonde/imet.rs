@@ -205,14 +205,15 @@ fn gps_packet(packet: &[u8]) -> Option<GpsFix> {
 
 pub(crate) struct ImetPackets {
     fresh_gps: Option<GpsFix>,
-    serial: Option<String>,
+    /// The second of the day the sonde powered on, which names it.
+    power_on: Option<i64>,
 }
 
 impl ImetPackets {
     pub(crate) fn new() -> Self {
         Self {
             fresh_gps: None,
-            serial: None,
+            power_on: None,
         }
     }
 
@@ -237,11 +238,9 @@ impl ImetPackets {
         if let Some(fix) = fix {
             let [hour, minute, second] = fix.clock.map(i64::from);
             let now = hour * 3_600 + minute * 60 + second;
-            self.serial = Some(serial_for(
-                (now - i64::from(number)).rem_euclid(SECONDS_PER_DAY),
-            ));
+            self.power_on = Some((now - i64::from(number)).rem_euclid(SECONDS_PER_DAY));
         }
-        let mut out = empty_frame(SondeType::Imet4, self.serial.clone()?);
+        let mut out = empty_frame(SondeType::Imet4, serial_for(self.power_on?));
         out.frame = Some(u32::from(number));
         let pressure = u32::from_le_bytes([packet[4], packet[5], packet[6], 0]);
         out.pressure_hpa = Some(pressure as f32 / 100.0);

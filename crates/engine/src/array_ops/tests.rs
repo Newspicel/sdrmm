@@ -349,11 +349,24 @@ fn a_plausible_phone_clock_places_a_late_pose_at_its_own_time() {
         ..fix(0, 10.0, None)
     };
     let mut track = PoseTrack::default();
+    for late_ms in [400, 55, 480, 120] {
+        let received = i64::try_from(sdrmm_device::now_ns()).expect("fits");
+        let late = std::time::SystemTime::now() - Duration::from_millis(late_ms);
+        let placed = track.sample(Some(&stamped(late)), received);
+        let lag_ms = (received - placed.host_ns) as f64 * 1e-6;
+        assert!(
+            (lag_ms - late_ms as f64).abs() < 10.0,
+            "lag {lag_ms} of {late_ms}"
+        );
+    }
+    let mut off = PoseTrack::default();
     let received = i64::try_from(sdrmm_device::now_ns()).expect("fits");
-    let late = std::time::SystemTime::now() - Duration::from_millis(400);
-    let placed = track.sample(Some(&stamped(late)), received);
-    let lag = received - placed.host_ns;
-    assert!((390_000_000..410_000_000).contains(&lag), "lag {lag}");
+    let behind = std::time::SystemTime::now() - Duration::from_secs(5);
+    let soonest = off.sample(Some(&stamped(behind)), received);
+    assert_eq!(
+        soonest.host_ns, received,
+        "a clock that is off is placed by its soonest delivery"
+    );
     let ahead = std::time::SystemTime::now() + Duration::from_secs(30);
     let received = i64::try_from(sdrmm_device::now_ns()).expect("fits");
     let clamped = track.sample(Some(&stamped(ahead)), received);

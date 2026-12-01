@@ -5,10 +5,18 @@ use super::frame::Modulation;
 
 /// Symbols a power of the carrier is summed over for one phase at a clear SNR.
 pub(super) const POWER_BLOCK: usize = 128;
-/// The longest such block: a carrier must hold its phase over it.
-const LONGEST_POWER_BLOCK: usize = 2_048;
-/// The SNR a block's fourth power is summed up to before its phase is read: 9 dB.
+/// The SNR a fourth power is summed up to before its phase is read: 9 dB.
 const POWER_SNR: f32 = 8.0;
+/// The SNR known symbols are summed up to before their phase is read: 20 dB.
+const KNOWN_SNR: f32 = 96.0;
+/// The farthest either side of a sum that its neighbours are summed with it. Beside the turn
+/// the whole frame shares, a carrier must hold its phase over twice that.
+const LONGEST_REACH: usize = 4_096;
+/// The step the turn a frame's sums share is searched in, in radians over the frame: a
+/// quarter of the main lobe.
+const TURN_STEP: f32 = 1.5;
+/// Halvings of that step the best turn is refined by.
+const TURN_REFINEMENTS: usize = 6;
 const POWER_SPAN: usize = 2;
 const SLOPE_GAIN: f32 = 0.2;
 const COARSE_BLOCK: usize = 16;
@@ -31,12 +39,14 @@ impl CoarseFrequency {
     }
 
     /// Takes out the rotation a power of the symbols shows and returns it, in radians a
-    /// symbol; none when no bin stands [`COARSE_CLEAR`] of the noise.
+    /// symbol; none when no bin stands [`COARSE_CLEAR`] of the noise. The phase the symbols
+    /// were turned to was read `lead` symbols before the first, so the turn starts there.
     pub(super) fn remove(
         &mut self,
         symbols: &mut [Complex<f32>],
         order: i32,
         reference: Complex<f32>,
+        lead: f32,
     ) -> f32 {
         self.bins.fill(Complex::new(0.0, 0.0));
         for (slot, block) in self.bins.iter_mut().zip(symbols.chunks(COARSE_BLOCK)) {
@@ -74,7 +84,7 @@ impl CoarseFrequency {
         let rotation =
             std::f32::consts::TAU * signed / (COARSE_BINS * COARSE_BLOCK) as f32 / order as f32;
         for (index, symbol) in symbols.iter_mut().enumerate() {
-            let phase = (rotation * index as f32).rem_euclid(std::f32::consts::TAU);
+            let phase = (rotation * (index as f32 + lead)).rem_euclid(std::f32::consts::TAU);
             *symbol *= Complex::from_polar(1.0, -phase);
         }
         rotation
@@ -98,15 +108,121 @@ pub(super) fn power_order(modulation: Modulation) -> Option<i32> {
     }
 }
 
-/// The block a QPSK carrier's fourth power is summed over at a noise power of `noise` against
-/// a signal of one: [`POWER_BLOCK`] where that is clear enough, longer under about 6 dB, since
-/// the fourth power of a symbol loses 16N + 72N^2 + 96N^3 + 24N^4 to the noise.
-pub(super) fn quartic_block(noise: f32) -> usize {
-    let loss = noise * (16.0 + noise * (72.0 + noise * (96.0 + noise * 24.0)));
-    let wanted = (POWER_SNR * loss).clamp(1.0, LONGEST_POWER_BLOCK as f32) as usize;
-    wanted
-        .next_power_of_two()
-        .clamp(POWER_BLOCK, LONGEST_POWER_BLOCK)
+/// What the fourth power of a symbol loses to a noise power of `noise` against a signal of
+/// one: 16N + 72N^2 + 96N^3 + 24N^4.
+fn quartic_loss(noise: f32) -> f32 {
+    noise * (16.0 + noise * (72.0 + noise * (96.0 + noise * 24.0)))
+}
+
+/// How far either side of a block of a QPSK carrier its neighbours' fourth powers are summed
+/// with its own at a noise power of `noise`. None where one [`POWER_BLOCK`] is clear enough to
+/// stand alone, down to about 5 dB.
+pub(super) fn quartic_reach(noise: f32) -> Option<usize> {
+    let wanted = POWER_SNR * quartic_loss(noise);
+    (wanted > POWER_BLOCK as f32).then(|| (wanted / 2.0).min(LONGEST_REACH as f32) as usize)
+}
+
+/// The weight a phase read off `known` symbols carries among sums of fourth powers of symbols
+/// of power `signal`: the size of the sum that says as much of the phase.
+pub(super) fn quartic_weight(known: usize, noise: f32, signal: f32) -> f32 {
+    signal * signal * quartic_loss(noise) * known as f32 / (16.0 * noise.max(f32::MIN_POSITIVE))
+}
+
+/// How far either side of a block of known symbols its neighbours are summed with it, where
+/// such blocks fill `share` of a frame received at an SNR of `snr`.
+pub(super) fn known_reach(snr: f32, share: f32) -> usize {
+    let wanted = KNOWN_SNR / (2.0 * (snr * share).max(f32::MIN_POSITIVE));
+    wanted.min(LONGEST_REACH as f32) as usize
+}
+
+/// Appends the `order`th power of `symbols` summed over each [`POWER_BLOCK`], with where the
+/// block's middle sits when the first symbol sits at `origin`. The plain power, which says
+/// the most of a faint carrier's phase.
+pub(super) fn power_sums(
+    symbols: &[Complex<f32>],
+    order: i32,
+    reference: Complex<f32>,
+    origin: usize,
+    out: &mut Vec<(usize, Complex<f32>)>,
+) {
+    out.extend(symbols.chunks(POWER_BLOCK).enumerate().map(|(block, run)| {
+        let sum: Complex<f32> = run.iter().map(|symbol| symbol.powi(order)).sum();
+        (
+            origin + block * POWER_BLOCK + run.len() / 2,
+            sum * reference.conj(),
+        )
+    }));
+}
+
+fn lined_up(sums: &[(usize, Complex<f32>)], turn: f32) -> f32 {
+    sums.iter()
+        .fold(Complex::new(0.0f32, 0.0), |sum, &(position, value)| {
+            sum + value * Complex::from_polar(1.0, -turn * position as f32)
+        })
+        .norm_sqr()
+}
+
+/// The turn, at most `widest` radians a symbol either way, that lines up the most of `sums`.
+fn shared_turn(sums: &[(usize, Complex<f32>)], widest: f32) -> f32 {
+    let span = match (sums.first(), sums.last()) {
+        (Some(first), Some(last)) if last.0 > first.0 => (last.0 - first.0) as f32,
+        _ => return 0.0,
+    };
+    let mut step = TURN_STEP / span;
+    let steps = (widest / step).ceil() as i32;
+    let mut best = (0.0f32, f32::NEG_INFINITY);
+    for turn in (-steps..=steps).map(|index| index as f32 * step) {
+        let power = lined_up(sums, turn);
+        if power > best.1 {
+            best = (turn, power);
+        }
+    }
+    for _ in 0..TURN_REFINEMENTS {
+        step /= 2.0;
+        for turn in [best.0 - step, best.0 + step] {
+            let power = lined_up(sums, turn);
+            if power > best.1 {
+                best = (turn, power);
+            }
+        }
+    }
+    best.0
+}
+
+/// Reads a phase at each of `sums`, the sums of stretches of a frame against what was sent
+/// there and where their middles sit, too faint to give one each. Each is read off every sum
+/// within `reach` of it, once the turn the frame shares is taken out of them all. Sums are
+/// added, not their phases, so no step from one faint phase to the next can slip a cycle.
+/// Returns the shared turn, in radians a symbol.
+pub(super) fn follow(
+    sums: &[(usize, Complex<f32>)],
+    reach: usize,
+    widest: f32,
+    turned: &mut Vec<Complex<f32>>,
+    out: &mut Vec<(usize, f32)>,
+) -> f32 {
+    let turn = shared_turn(sums, widest);
+    turned.clear();
+    turned.extend(
+        sums.iter()
+            .map(|&(position, sum)| sum * Complex::from_polar(1.0, -turn * position as f32)),
+    );
+    out.clear();
+    let (mut low, mut high) = (0, 0);
+    let mut previous = 0.0f32;
+    for &(position, _) in sums {
+        while sums[low].0 + reach < position {
+            low += 1;
+        }
+        while high < sums.len() && sums[high].0 <= position + reach {
+            high += 1;
+        }
+        let near: Complex<f32> = turned[low..high].iter().sum();
+        let raw = near.arg();
+        previous = raw + ((previous - raw) / std::f32::consts::TAU).round() * std::f32::consts::TAU;
+        out.push((position, previous + turn * position as f32));
+    }
+    turn
 }
 
 pub(super) fn track_power(
@@ -149,27 +265,11 @@ pub(super) fn power_phases(
     residual
 }
 
+/// The slope of the least squares line through phase anchors, in radians a symbol.
 pub(super) fn anchored_drift(anchors: &[(usize, f32)]) -> f32 {
-    fit_line(anchors).map_or(0.0, |line| line.slope)
-}
-
-/// The least squares line through phase anchors.
-struct Line {
-    position: f32,
-    phase: f32,
-    slope: f32,
-}
-
-impl Line {
-    fn at(&self, position: usize) -> f32 {
-        self.phase + self.slope * (position as f32 - self.position)
-    }
-}
-
-fn fit_line(anchors: &[(usize, f32)]) -> Option<Line> {
     let count = anchors.len() as f32;
     if count < 2.0 {
-        return None;
+        return 0.0;
     }
     let position = anchors.iter().map(|a| a.0 as f32).sum::<f32>() / count;
     let phase = anchors.iter().map(|a| a.1).sum::<f32>() / count;
@@ -179,38 +279,11 @@ fn fit_line(anchors: &[(usize, f32)]) -> Option<Line> {
             let offset = at as f32 - position;
             (c + offset * (anchor - phase), s + offset * offset)
         });
-    Some(Line {
-        position,
-        phase,
-        slope: if spread > 0.0 {
-            covariance / spread
-        } else {
-            0.0
-        },
-    })
-}
-
-/// Anchors within this many of each other share a line when smoothed.
-const ANCHOR_REACH: usize = 2;
-
-/// Moves each anchor onto the line fitted through it and its [`ANCHOR_REACH`] neighbours each
-/// side, so short pilot blocks far below 0 dB stop throwing the phase about while a carrier
-/// that wanders over a frame is still followed.
-pub(super) fn smooth_anchors(anchors: &[(usize, f32)], out: &mut Vec<(usize, f32)>) {
-    out.clear();
-    out.extend(
-        anchors
-            .iter()
-            .enumerate()
-            .map(|(index, &(position, phase))| {
-                let near = &anchors[index.saturating_sub(ANCHOR_REACH)
-                    ..(index + ANCHOR_REACH + 1).min(anchors.len())];
-                (
-                    position,
-                    fit_line(near).map_or(phase, |line| line.at(position)),
-                )
-            }),
-    );
+    if spread > 0.0 {
+        covariance / spread
+    } else {
+        0.0
+    }
 }
 
 fn drift(phases: &[f32]) -> f32 {
@@ -278,92 +351,130 @@ pub(super) fn phase_at(phases: &[f32], block: usize, index: usize) -> f32 {
 mod tests {
     use super::*;
 
+    struct Hiss(u32);
+
+    impl Hiss {
+        fn uniform(&mut self) -> f32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 17;
+            self.0 ^= self.0 << 5;
+            (self.0 >> 8) as f32 / (1 << 24) as f32
+        }
+
+        /// Complex noise of power `power`.
+        fn next(&mut self, power: f32) -> Complex<f32> {
+            let size = (-power * self.uniform().max(1e-9).ln()).sqrt();
+            Complex::from_polar(size, std::f32::consts::TAU * self.uniform())
+        }
+    }
+
     /// A phase that wanders: a turn that speeds up over the frame.
     fn wander(position: usize) -> f32 {
         let at = position as f32;
-        2e-4 * at + 4e-9 * at * at
-    }
-
-    fn spread(anchors: &[(usize, f32)]) -> f32 {
-        anchors
-            .iter()
-            .map(|&(position, phase)| (phase - wander(position)).powi(2))
-            .sum::<f32>()
-            / anchors.len() as f32
+        0.3 + 2e-4 * at + 1e-9 * at * at
     }
 
     #[test]
-    fn a_fainter_carrier_is_summed_over_a_longer_block() {
-        assert_eq!(quartic_block(0.0), POWER_BLOCK);
-        assert_eq!(quartic_block(0.2), POWER_BLOCK);
-        assert_eq!(quartic_block(0.5), 512);
-        assert_eq!(quartic_block(0.8), 1_024);
-        assert_eq!(quartic_block(1.7), LONGEST_POWER_BLOCK);
-        assert_eq!(quartic_block(f32::INFINITY), LONGEST_POWER_BLOCK);
+    fn a_fainter_carrier_is_summed_with_more_of_its_neighbours() {
+        assert_eq!(quartic_reach(0.0), None);
+        assert_eq!(quartic_reach(0.2), None);
+        assert_eq!(quartic_reach(0.5), Some(158));
+        assert_eq!(quartic_reach(1.0), Some(832));
+        assert_eq!(quartic_reach(1.8), Some(LONGEST_REACH));
+        assert_eq!(quartic_reach(f32::INFINITY), Some(LONGEST_REACH));
+        assert_eq!(known_reach(10.0, 0.05), 96);
+        assert_eq!(known_reach(0.1, 0.05), LONGEST_REACH);
+        assert_eq!(known_reach(0.0, 0.05), LONGEST_REACH);
     }
 
     #[test]
-    fn a_long_block_holds_a_carrier_a_short_one_loses() {
-        let mut state = 0x9e37_79b9u32;
-        let mut uniform = || {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            (state >> 8) as f32 / (1 << 24) as f32
-        };
+    fn summed_neighbours_hold_a_carrier_single_blocks_lose() {
+        let mut hiss = Hiss(0x9e37_79b9);
         let turn = |index: usize| 0.3 + 1.5e-5 * index as f32;
         let reference = Complex::from_polar(1.0, std::f32::consts::FRAC_PI_4).powi(4);
         let noisy: Vec<Complex<f32>> = (0..32_400)
             .map(|index| {
-                let quadrant = (uniform() * 4.0) as i32;
+                let quadrant = (hiss.uniform() * 4.0) as i32;
                 let point = Complex::from_polar(
                     1.0,
                     std::f32::consts::FRAC_PI_4 + std::f32::consts::FRAC_PI_2 * quadrant as f32,
                 );
-                let size = 0.707 * (-2.0 * uniform().max(1e-9).ln()).sqrt();
-                let hiss = Complex::from_polar(size, std::f32::consts::TAU * uniform());
-                point * Complex::from_polar(1.0, turn(index)) + hiss
+                point * Complex::from_polar(1.0, turn(index)) + hiss.next(1.6)
             })
             .collect();
-        let worst = |block: usize| {
-            let mut phases = Vec::new();
-            power_phases(&noisy, 4, reference, block, &mut phases);
-            (0..noisy.len())
-                .step_by(97)
-                .map(|index| (phase_at(&phases, block, index) - turn(index)).abs())
-                .fold(0.0f32, f32::max)
-        };
-        assert_eq!(quartic_block(1.0), LONGEST_POWER_BLOCK);
-        assert!(
-            worst(LONGEST_POWER_BLOCK) < 0.25,
-            "{}",
-            worst(LONGEST_POWER_BLOCK)
-        );
-        assert!(worst(POWER_BLOCK) > 0.7, "{}", worst(POWER_BLOCK));
+        let reach = quartic_reach(1.6).expect("a faint carrier");
+        let mut sums = vec![(0, Complex::new(quartic_weight(90, 1.6, 1.0), 0.0))];
+        power_sums(&noisy, 4, reference, 45, &mut sums);
+        let (mut turned, mut anchors) = (Vec::new(), Vec::new());
+        let shared = follow(&sums, reach, 4e-4, &mut turned, &mut anchors) / 4.0;
+        assert!((shared - 1.5e-5).abs() < 1e-5, "{shared}");
+        for &(position, phase) in &anchors[1..] {
+            let off = phase / 4.0 - turn(position - 45);
+            assert!(off.abs() < 0.25, "{off} at {position}");
+        }
+        let mut phases = Vec::new();
+        power_phases(&noisy, 4, reference, POWER_BLOCK, &mut phases);
+        let worst = (0..noisy.len())
+            .step_by(97)
+            .map(|index| (phase_at(&phases, POWER_BLOCK, index) - turn(index)).abs())
+            .fold(0.0f32, f32::max);
+        assert!(worst > 0.7, "{worst}");
     }
 
     #[test]
-    fn smoothing_quiets_noisy_anchors_and_still_follows_a_wandering_carrier() {
-        let mut state = 0x1234_5678u32;
-        let noisy: Vec<(usize, f32)> = (0..22)
+    fn faint_pilots_are_followed_through_a_wandering_carrier_without_a_slip() {
+        for seed in 1..=20u32 {
+            let mut hiss = Hiss(seed.wrapping_mul(0x1234_5678) | 1);
+            let sums: Vec<(usize, Complex<f32>)> = (0..46)
+                .map(|block| {
+                    let position = 495 + block * 738;
+                    let (size, noise) = if block == 0 {
+                        (986.0, 9_860.0)
+                    } else {
+                        (36.0, 360.0)
+                    };
+                    (
+                        position,
+                        Complex::from_polar(size, wander(position)) + hiss.next(noise),
+                    )
+                })
+                .collect();
+            let (mut turned, mut anchors) = (Vec::new(), Vec::new());
+            let shared = follow(
+                &sums,
+                known_reach(0.1, 0.047),
+                2e-3,
+                &mut turned,
+                &mut anchors,
+            );
+            assert!((shared - 2.3e-4).abs() < 5e-5, "seed {seed}: {shared}");
+            for &(position, phase) in &anchors {
+                let off = phase - wander(position);
+                assert!(off.abs() < 0.6, "seed {seed}: {off} at {position}");
+            }
+        }
+    }
+
+    #[test]
+    fn clear_sums_stand_alone() {
+        let sums: Vec<(usize, Complex<f32>)> = (0..10)
             .map(|block| {
-                state ^= state << 13;
-                state ^= state >> 17;
-                state ^= state << 5;
-                let jitter = (state >> 8) as f32 / (1 << 24) as f32 - 0.5;
-                let position = 45 + block * 1_476;
-                (position, wander(position) + 0.6 * jitter)
+                (
+                    45 + block * 1_476,
+                    Complex::from_polar(36.0, 0.1 * block as f32),
+                )
             })
             .collect();
-        let mut smoothed = Vec::new();
-        smooth_anchors(&noisy, &mut smoothed);
-        assert_eq!(smoothed.len(), noisy.len());
-        assert!(spread(&smoothed) < spread(&noisy) / 2.0);
-        let line = fit_line(&noisy).expect("a line");
-        let straight: Vec<(usize, f32)> = noisy
-            .iter()
-            .map(|&(position, _)| (position, line.at(position)))
-            .collect();
-        assert!(spread(&smoothed) < spread(&straight));
+        let (mut turned, mut anchors) = (Vec::new(), Vec::new());
+        follow(
+            &sums,
+            known_reach(10.0, 0.024),
+            2e-3,
+            &mut turned,
+            &mut anchors,
+        );
+        for (block, &(_, phase)) in anchors.iter().enumerate() {
+            assert!((phase - 0.1 * block as f32).abs() < 1e-3, "{phase}");
+        }
     }
 }

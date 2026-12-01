@@ -20,6 +20,11 @@ const RECENT: usize = 8;
 /// A message repeated within two seconds at 1200 bit/s is shown once.
 const REPEAT_BITS: u64 = 2_400;
 
+/// The most frames `bits` bits finish: a codeword ends one message and may be all of the next.
+pub(crate) const fn most_frames(bits: usize) -> usize {
+    2 * bits.div_ceil(CODEWORD_BITS)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lock {
     Hunting,

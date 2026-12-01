@@ -76,6 +76,11 @@ impl Detector {
         self.power.reserve(block + LOOKAHEAD);
     }
 
+    /// The most bursts a block of up to `block` samples holds.
+    pub const fn most_bursts(block: usize) -> usize {
+        (block + LOOKAHEAD) / BURST_SAMPLES + 1
+    }
+
     pub fn new(accept_rfp: bool, accept_pp: bool, carrier: Option<u8>) -> Self {
         Self {
             demod: FmDemod::new(INPUT_RATE_HZ, DEVIATION_HZ),

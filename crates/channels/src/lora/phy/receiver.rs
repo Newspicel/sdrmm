@@ -5,6 +5,7 @@ use sdrmm_modem::spread::css::{Dechirper, Slope, wrap};
 use super::{
     Frame,
     align::{self, Candidate},
+    code::{HEADER_SYMBOLS, MAX_PAYLOAD},
     detect::{Accumulator, DETECT_WINDOWS, DownHistory, Levels, STEADY_WINDOWS, Sighting},
     filter::Extractor,
     payload::{Advance, Lock, MAX_COLUMNS, max_symbols},
@@ -70,7 +71,7 @@ enum Stage {
     Search,
     Preamble(Preamble),
     Align(Candidate),
-    Payload { lock: Box<Lock>, rewind: u64 },
+    Payload { lock: Lock, rewind: u64 },
 }
 
 pub(crate) struct Settings {
@@ -91,6 +92,7 @@ pub(crate) struct Tools {
     pub llrs: Vec<f32>,
     pub tail: Vec<f32>,
     pub nibbles: Vec<u8>,
+    pub payload: Vec<u8>,
 }
 
 pub(crate) struct Receiver {
@@ -122,6 +124,7 @@ impl Receiver {
                 llrs: vec![0.0; max_symbols(settings.spreading_factor) * MAX_BITS],
                 tail: vec![0.0; MAX_COLUMNS * chips],
                 nibbles: Vec::with_capacity(max_symbols(settings.spreading_factor) * MAX_BITS),
+                payload: Vec::with_capacity(MAX_PAYLOAD),
             },
             settings,
             cursor: 0,
@@ -135,6 +138,11 @@ impl Receiver {
 
     pub(crate) fn retune(&mut self, carrier_hz: f64) {
         self.settings.carrier_hz = carrier_hz;
+    }
+
+    /// The most frames `samples` of input can end: none is shorter than its header.
+    pub(crate) fn most_frames(&self, samples: usize) -> usize {
+        1 + samples / (HEADER_SYMBOLS * self.chips())
     }
 
     pub(crate) fn run(&mut self, front: &Front, frames: &mut Vec<Frame>) {
@@ -287,7 +295,7 @@ impl Receiver {
     fn payload(
         &mut self,
         front: &Front,
-        mut lock: Box<Lock>,
+        mut lock: Lock,
         rewind: u64,
         frames: &mut Vec<Frame>,
     ) -> Step {
@@ -307,7 +315,7 @@ impl Receiver {
                 } else {
                     finished.resume_chip
                 };
-                if lock.confident() || integrity == LoraIntegrity::CrcOk {
+                if lock.reports(integrity) {
                     frames.push(finished.frame);
                 }
                 self.stage = Stage::Search;

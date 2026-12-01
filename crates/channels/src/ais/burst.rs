@@ -228,9 +228,28 @@ impl Peak {
     }
 }
 
-pub(super) struct Decoded {
-    pub frame: Vec<u8>,
-    pub end: u64,
+/// A frame whose check holds, kept in place so finding one takes nothing from the heap.
+struct Decoded {
+    octets: [u8; MAX_FRAME_BYTES],
+    len: usize,
+    end: u64,
+}
+
+impl Decoded {
+    /// None for a frame longer than the deframer lets through.
+    fn of(frame: &[u8], end: u64) -> Option<Self> {
+        let mut octets = [0; MAX_FRAME_BYTES];
+        octets.get_mut(..frame.len())?.copy_from_slice(frame);
+        Some(Self {
+            octets,
+            len: frame.len(),
+            end,
+        })
+    }
+
+    fn frame(&self) -> &[u8] {
+        &self.octets[..self.len]
+    }
 }
 
 pub(super) struct BurstReceiver {
@@ -287,11 +306,12 @@ impl BurstReceiver {
         self.step
     }
 
-    pub(super) fn process(&mut self, iq: &[Complex<f32>], out: &mut Vec<Decoded>) {
+    /// Hands each frame the samples complete, its FCS still on it, to `found`.
+    pub(super) fn process(&mut self, iq: &[Complex<f32>], mut found: impl FnMut(&[u8])) {
         self.soft.clear();
         for chunk in iq.chunks(HISTORY) {
             self.extend(chunk);
-            self.scan(out);
+            self.scan(&mut found);
             self.trim();
         }
     }
@@ -329,7 +349,7 @@ impl BurstReceiver {
         }
     }
 
-    fn scan(&mut self, out: &mut Vec<Decoded>) {
+    fn scan(&mut self, found: &mut impl FnMut(&[u8])) {
         loop {
             if self.pending.is_some() {
                 let Progress::Finished(decoded) = self.advance() else {
@@ -337,7 +357,7 @@ impl BurstReceiver {
                 };
                 if let Some(decoded) = decoded {
                     self.next = self.next.max((decoded.end - self.base) as usize);
-                    out.push(decoded);
+                    found(decoded.frame());
                 }
             }
             if self.next + TEMPLATE_LEN + SPS * (TIMING_SPAN as usize + 1) > self.samples.len() {
@@ -608,9 +628,8 @@ impl BurstReceiver {
                 return Outcome::Corrupt(k + 1);
             }
             let end = anchor.at + (TEMPLATE_BITS + k + 1) * SPS;
-            let decoded = Decoded {
-                frame: frame.to_vec(),
-                end: self.base + end as u64,
+            let Some(decoded) = Decoded::of(frame, self.base + end as u64) else {
+                return Outcome::Corrupt(k + 1);
             };
             if self.tapping {
                 self.tap(anchor, k + 1);

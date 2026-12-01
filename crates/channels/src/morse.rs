@@ -34,7 +34,19 @@ static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescrip
 #[derive(Clone)]
 pub struct MorseChannel {
     reader: MorseReader,
-    chunks: Vec<MorseChunk>,
+}
+
+/// Hands each chunk the reader finishes out as an event, so no chunk is held between blocks.
+struct Chunks<'a>(&'a mut ChannelOutputs);
+
+impl Extend<MorseChunk> for Chunks<'_> {
+    fn extend<I: IntoIterator<Item = MorseChunk>>(&mut self, chunks: I) {
+        for MorseChunk { text, wpm } in chunks {
+            self.0
+                .events
+                .push(DecoderEvent::of(&MorseText { text, wpm }));
+        }
+    }
 }
 
 fn params(settings: &ChannelSettings) -> Result<MorseParams, ChannelError> {
@@ -60,7 +72,6 @@ impl NativeChannel for MorseChannel {
         let p = &params(&settings)?;
         Ok(Self {
             reader: MorseReader::new(ctx.input_rate, p.wpm),
-            chunks: Vec::new(),
         })
     }
 }
@@ -77,22 +88,13 @@ impl Channel for MorseChannel {
     }
 
     fn retuned(&mut self, out: &mut ChannelOutputs) {
-        self.reader.end(&mut self.chunks);
-        self.emit(out);
+        self.reader.end(&mut Chunks(out));
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
+        let mut chunks = Chunks(out);
         for sample in iq {
-            self.reader.push(sample.norm(), &mut self.chunks);
-        }
-        self.emit(out);
-    }
-}
-
-impl MorseChannel {
-    fn emit(&mut self, out: &mut ChannelOutputs) {
-        for MorseChunk { text, wpm } in self.chunks.drain(..) {
-            out.events.push(DecoderEvent::of(&MorseText { text, wpm }));
+            self.reader.push(sample.norm(), &mut chunks);
         }
     }
 }

@@ -124,10 +124,10 @@ impl Parts {
     }
 
     fn params(&self, settings: Value) -> Result<ChannelParams, String> {
-        Ok(ChannelParams {
-            type_id: self.decoder()?.descriptor().type_id.clone(),
+        Ok(ChannelParams::holding(
+            self.decoder()?.descriptor().type_id.clone(),
             settings,
-        })
+        ))
     }
 
     fn layout(&self, input: &[u8]) -> Result<PluginLayout, String> {

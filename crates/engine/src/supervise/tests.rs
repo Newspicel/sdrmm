@@ -33,7 +33,7 @@ fn engine() -> Arc<Engine> {
 }
 
 /// Starts the services a server adds. The prober reattaches a faulted radio that is still
-/// there, so a test that reads a radio's fault starts them after it.
+/// there, so its fault shows on the set only until then.
 fn serve(engine: &Arc<Engine>) {
     engine
         .start_hotplug_prober(Duration::from_millis(50))
@@ -93,14 +93,34 @@ fn panicked(error: Option<&str>, thread: &str) -> bool {
     error.is_some_and(|error| error.contains(thread) && error.contains("panicked"))
 }
 
-/// An owner of a supervised thread: how to start it, make it panic, see the panic in what
-/// clients read, and stop it.
+/// An owner of a supervised thread: how to start it, make it panic, count the panics clients
+/// can read, and stop it.
 struct Owner {
     name: &'static str,
     start: fn(&Arc<Engine>) -> (u32, u32),
     inject: fn(&Engine, u32, u32),
-    shown: fn(&Engine, u32, u32) -> bool,
+    panics: fn(&Engine, u32, u32) -> u64,
     stop: fn(&Arc<Engine>, u32, u32),
+}
+
+fn lane_panics(engine: &Engine) -> u64 {
+    engine
+        .thread_faults()
+        .iter()
+        .find(|fault| fault.thread == "sdrmm-dsp-0")
+        .map_or(0, |fault| fault.panics)
+}
+
+fn faulted_by_its_lane(engine: &Engine) -> bool {
+    let set = first_set(engine);
+    set.status == DeviceSetStatus::Error && panicked(set.error.as_deref(), "sdrmm-dsp-0")
+}
+
+fn hunt_panicked(engine: &Engine, ds: u32) -> bool {
+    first_set(engine)
+        .hunts
+        .first()
+        .is_some_and(|hunt| panicked(hunt.error.as_deref(), &format!("sdrmm-hunt-{ds}")))
 }
 
 const OWNERS: [Owner; 6] = [
@@ -111,10 +131,7 @@ const OWNERS: [Owner; 6] = [
             engine.lock().device_sets[&ds]
                 .send_dsp(0, DspCommand::Hold(Box::new(|| panic!("injected"))));
         },
-        shown: |engine, _, _| {
-            let set = first_set(engine);
-            set.status == DeviceSetStatus::Error && panicked(set.error.as_deref(), "sdrmm-dsp-0")
-        },
+        panics: |engine, _, _| lane_panics(engine),
         stop: |engine, ds, _| engine.remove_device_set(ds).expect("removed"),
     },
     Owner {
@@ -140,11 +157,11 @@ const OWNERS: [Owner; 6] = [
                 transmit.thread().inject_panic();
             }
         },
-        shown: |engine, _, _| {
-            first_set(engine).transmit.is_some_and(|transmit| {
+        panics: |engine, _, _| {
+            u64::from(first_set(engine).transmit.is_some_and(|transmit| {
                 transmit.phase == TransmitPhase::Idle
                     && panicked(transmit.error.as_deref(), "sdrmm-transmit")
-            })
+            }))
         },
         stop: |engine, ds, _| {
             engine.disarm_transmitter(ds, "tx").expect("disarmed");
@@ -167,12 +184,7 @@ const OWNERS: [Owner; 6] = [
                 .thread()
                 .inject_panic();
         },
-        shown: |engine, ds, _| {
-            first_set(engine)
-                .hunts
-                .first()
-                .is_some_and(|hunt| panicked(hunt.error.as_deref(), &format!("sdrmm-hunt-{ds}")))
-        },
+        panics: |engine, ds, _| u64::from(hunt_panicked(engine, ds)),
         stop: |engine, ds, channel| {
             engine.stop_hunt(ds, channel).expect("stopped");
             engine.remove_device_set(ds).expect("removed");
@@ -200,10 +212,10 @@ const OWNERS: [Owner; 6] = [
                 thread.inject_panic();
             }
         },
-        shown: |engine, ds, _| {
-            first_set(engine).scanners.first().is_some_and(|scanner| {
+        panics: |engine, ds, _| {
+            u64::from(first_set(engine).scanners.first().is_some_and(|scanner| {
                 panicked(scanner.error.as_deref(), &format!("sdrmm-scan-{ds}"))
-            })
+            }))
         },
         stop: |engine, ds, channel| {
             engine.stop_scan(ds, channel).expect("stopped");
@@ -221,10 +233,10 @@ const OWNERS: [Owner; 6] = [
                 thread.inject_panic();
             }
         },
-        shown: |engine, _, _| {
-            engine.thread_faults().iter().any(|fault| {
+        panics: |engine, _, _| {
+            u64::from(engine.thread_faults().iter().any(|fault| {
                 fault.node.as_deref() == Some("enc") && fault.error.contains("panicked")
-            })
+            }))
         },
         stop: |engine, _, _| engine.retain_encoders(&HashSet::new()),
     },
@@ -239,12 +251,12 @@ const OWNERS: [Owner; 6] = [
                 thread.inject_panic();
             }
         },
-        shown: |engine, _, _| {
-            engine.thread_faults().iter().any(|fault| {
+        panics: |engine, _, _| {
+            u64::from(engine.thread_faults().iter().any(|fault| {
                 fault.node.as_deref() == Some("enc")
                     && fault.thread == "sdrmm-encoder-voice"
                     && fault.error.contains("panicked")
-            })
+            }))
         },
         stop: |engine, _, _| engine.retain_encoders(&HashSet::new()),
     },
@@ -253,11 +265,13 @@ const OWNERS: [Owner; 6] = [
 #[test]
 fn every_supervised_thread_that_panics_is_shown_and_still_stops() {
     let engine = engine();
+    serve(&engine);
     for owner in &OWNERS {
         let (ds, channel) = (owner.start)(&engine);
+        let shown = (owner.panics)(&engine, ds, channel);
         (owner.inject)(&engine, ds, channel);
         until(&format!("{} showed its panic", owner.name), || {
-            (owner.shown)(&engine, ds, channel)
+            (owner.panics)(&engine, ds, channel) > shown
         });
         let held = engine.clone();
         let stop = owner.stop;
@@ -265,7 +279,6 @@ fn every_supervised_thread_that_panics_is_shown_and_still_stops() {
             stop(&held, ds, channel);
         });
     }
-    serve(&engine);
     for name in SERVICES {
         services_inject(&engine, name);
         until(&format!("{name} showed its panic"), || {
@@ -293,14 +306,6 @@ fn services_inject(engine: &Engine, name: &str) {
     running.thread.inject_panic();
 }
 
-fn lane_panics(engine: &Engine) -> u64 {
-    engine
-        .thread_faults()
-        .iter()
-        .find(|fault| fault.thread == "sdrmm-dsp-0")
-        .map_or(0, |fault| fault.panics)
-}
-
 #[test]
 fn a_lane_that_panicked_stays_shown_once_its_radio_is_reattached() {
     let engine = engine();
@@ -308,8 +313,8 @@ fn a_lane_that_panicked_stays_shown_once_its_radio_is_reattached() {
     let (ds, channel) = (lane.start)(&engine);
     let filed = lane_panics(&engine);
     (lane.inject)(&engine, ds, channel);
-    until("the lane showed its panic", || {
-        (lane.shown)(&engine, ds, channel)
+    until("the lane faulted its radio", || {
+        faulted_by_its_lane(&engine)
     });
     engine.hotplug_tick_for_test(&mut None, &mut HashSet::new());
     let set = first_set(&engine);

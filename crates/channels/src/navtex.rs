@@ -96,6 +96,8 @@ const MAX_ERROR_RUN: u32 = 6;
 const IDLE_FLUSH_BITS: usize = 300;
 
 const MAX_BODY_CHARS: usize = 10_000;
+/// The room a body takes: a line break and one last character may land past the limit.
+const BODY_ROOM: usize = MAX_BODY_CHARS + 2 * char::MAX_LEN_UTF8;
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "navtex".to_owned(),
@@ -224,7 +226,7 @@ impl NavtexChannel {
     fn restart(&mut self, out: &mut ChannelOutputs) {
         self.decoder.emit_message(false, out);
         self.sync.reset();
-        self.decoder = Decoder::new();
+        self.decoder.reset();
     }
 }
 
@@ -250,6 +252,17 @@ struct Decoder {
 
 impl Decoder {
     fn new() -> Self {
+        Self::holding(String::with_capacity(BODY_ROOM))
+    }
+
+    /// Listens afresh in the room it already holds.
+    fn reset(&mut self) {
+        let mut body = std::mem::take(&mut self.body);
+        body.clear();
+        *self = Self::holding(body);
+    }
+
+    fn holding(body: String) -> Self {
         Self {
             bits: [0.0; HISTORY],
             state: State::Phasing {
@@ -258,7 +271,7 @@ impl Decoder {
             ita2: ShiftDecoder::new(&ita2::FIGURES_US),
             error_run: 0,
             since_char: 0,
-            body: String::new(),
+            body,
             collecting: false,
             newline: false,
             tail: ['\0'; 4],
@@ -404,25 +417,24 @@ impl Decoder {
     }
 
     fn emit_message(&mut self, complete: bool, out: &mut ChannelOutputs) {
-        let body = std::mem::take(&mut self.body);
         let errors_corrected = std::mem::take(&mut self.errors_corrected);
         self.collecting = false;
         self.tail = ['\0'; 4];
-        if !complete && body.trim().is_empty() {
-            return;
+        if complete || !self.body.trim().is_empty() {
+            let (header, text) = split_header(&self.body);
+            out.events.push(DecoderEvent::of(&NavtexMessage {
+                station: header.map(|h| h.0),
+                subject: header.map(|h| h.1),
+                subject_name: header
+                    .and_then(|h| NavtexMessage::subject_name(h.1))
+                    .map(str::to_owned),
+                serial: header.map(|h| h.2),
+                text: text.trim().to_owned(),
+                errors_corrected,
+                complete,
+            }));
         }
-        let (header, text) = split_header(&body);
-        out.events.push(DecoderEvent::of(&NavtexMessage {
-            station: header.map(|h| h.0),
-            subject: header.map(|h| h.1),
-            subject_name: header
-                .and_then(|h| NavtexMessage::subject_name(h.1))
-                .map(str::to_owned),
-            serial: header.map(|h| h.2),
-            text: text.trim().to_owned(),
-            errors_corrected,
-            complete,
-        }));
+        self.body.clear();
     }
 }
 

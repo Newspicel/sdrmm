@@ -13,6 +13,11 @@ use super::fields::{
 /// Frames an unfinished message waits for its next packet before it is published incomplete.
 const ASSEMBLY_MAX_AGE: u64 = 7;
 const MAX_ASSEMBLIES: usize = 32;
+const SHORTEST_PACKET: usize = 3;
+/// The most packets one frame hands out: each of its packets and the unfinished message it
+/// pushes out, every message that ages out, and the frame's own damage report.
+pub(crate) const MOST_PACKETS: usize =
+    2 * (super::frame::FRAME_BYTES / SHORTEST_PACKET) + 2 * MAX_ASSEMBLIES + 1;
 const FIRST_EGC_PKT_SEQ: u16 = 1;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -447,7 +452,7 @@ impl PacketParser {
             let Some(length) = packet_length(rest) else {
                 break;
             };
-            let Some(packet) = rest.get(..length).filter(|_| length >= 3) else {
+            let Some(packet) = rest.get(..length).filter(|_| length >= SHORTEST_PACKET) else {
                 break;
             };
             position += length;

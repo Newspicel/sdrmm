@@ -140,14 +140,57 @@ fn a_sixty_degree_yagi_sweep_finds_the_bearing() {
     assert!(bearing.confidence > 0.3 && bearing.confidence < 1.0);
 }
 
-#[test]
-fn opposite_sweeps_estimate_and_remove_the_lag() {
-    let walk = (0..3)
+fn back_and_forth() -> Walk {
+    (0..3)
         .fold(Walk::new(10.0).hold(1.0), |walk, _| {
             walk.turn(270.0, 90.0).turn(-270.0, 90.0)
         })
         .turn(270.0, 90.0)
-        .hold(1.5);
+        .hold(1.5)
+}
+
+#[test]
+fn opposite_sweeps_learn_a_lag_up_to_the_limit() {
+    let run = Run {
+        lag_s: 0.45,
+        noise_db: 0.5,
+        seed: 3,
+        ..Run::default()
+    };
+    let mut estimator = SweepEstimator::new(SweepConfig::default());
+    let (bearings, lags): (Vec<f64>, Vec<f64>) =
+        sweep_with_lags(&mut estimator, &back_and_forth(), &run)
+            .into_iter()
+            .map(|(result, lag)| (result.expect("bearing").bearing_deg, lag))
+            .unzip();
+    assert_eq!(bearings.len(), 7, "{bearings:?}");
+    let first_bias = wrap_deg(bearings[0] - 123.0);
+    assert!((first_bias - 31.5).abs() < 2.0, "first bias {first_bias}");
+    assert!((lags[6] - 0.45).abs() < 0.02, "{lags:?}");
+    assert!(wrap_deg(bearings[6] - 123.0).abs() < 3.0, "{bearings:?}");
+}
+
+#[test]
+fn a_split_no_lag_within_the_limit_explains_teaches_nothing() {
+    for lag_s in [-0.15, 0.75] {
+        let run = Run {
+            lag_s,
+            noise_db: 0.5,
+            seed: 3,
+            ..Run::default()
+        };
+        let mut estimator = SweepEstimator::new(SweepConfig::default());
+        let lags: Vec<f64> = sweep_with_lags(&mut estimator, &back_and_forth(), &run)
+            .into_iter()
+            .map(|(_, lag)| lag)
+            .collect();
+        assert_eq!(lags, [lag::START_LAG_S; 7], "lag {lag_s}");
+    }
+}
+
+#[test]
+fn opposite_sweeps_estimate_and_remove_the_lag() {
+    let walk = back_and_forth();
     let run = Run {
         lag_s: 0.15,
         noise_db: 0.5,

@@ -163,6 +163,8 @@ impl Picture {
         let secam = color == AtvColor::Secam;
         let sharpness = Sharpness::new(g.rate, bandwidth_hz, sound_hz, secam);
         let stretch = width + 2 * sharpness.widest() + 3 * MARGIN;
+        let room = stretch + 2 * COMB_PAD + Secam::REACH + g.line.ceil() as usize;
+        let scratch = || Vec::with_capacity(room);
         Self {
             g,
             color,
@@ -171,8 +173,8 @@ impl Picture {
             adjust,
             sharpness,
             burst: Burst::new(color == AtvColor::Pal),
-            secam: secam.then(|| Secam::new(g.rate)),
-            comb: Comb::new(g.rate),
+            secam: secam.then(|| Secam::new(g.rate).holding(room)),
+            comb: Comb::new(g.rate).holding(room),
             transform: (color == AtvColor::Pal).then(|| {
                 let first = usize::from(g.picture_delay).saturating_sub(TRANSFORM_MARGIN);
                 let lines = usize::from(g.field_lines) + 2 * TRANSFORM_MARGIN;
@@ -198,15 +200,15 @@ impl Picture {
                 vec![0; pixels * 3]
             },
             written: 0,
-            carrier: Vec::new(),
-            even: Vec::new(),
-            odd: Vec::new(),
-            chroma: Vec::new(),
-            plain: Vec::new(),
-            mix_u: Vec::new(),
-            mix_v: Vec::new(),
-            blurred: Vec::new(),
-            scratch: Vec::new(),
+            carrier: scratch(),
+            even: scratch(),
+            odd: scratch(),
+            chroma: scratch(),
+            plain: scratch(),
+            mix_u: scratch(),
+            mix_v: scratch(),
+            blurred: scratch(),
+            scratch: scratch(),
         }
     }
 

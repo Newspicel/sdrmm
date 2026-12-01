@@ -115,6 +115,9 @@ static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescrip
     ..ChannelDescriptor::default()
 });
 
+/// Room for the events one block decodes, held from the start.
+const EVENTS_ROOM: usize = 32;
+
 enum Receiver {
     Forward(Box<AeroChannelDecoder>, Vec<AeroEvent>),
     Burst(Box<BurstReceiver>),
@@ -157,9 +160,15 @@ impl Receiver {
 
     fn new(channel: AeroChannel) -> Self {
         match channel {
-            AeroChannel::P => Self::Forward(Box::new(AeroChannelDecoder::new()), Vec::new()),
+            AeroChannel::P => Self::Forward(
+                Box::new(AeroChannelDecoder::new()),
+                Vec::with_capacity(EVENTS_ROOM),
+            ),
             AeroChannel::Burst => Self::Burst(Box::new(BurstReceiver::new())),
-            AeroChannel::C => Self::Circuit(Box::new(CircuitReceiver::new()), Vec::new()),
+            AeroChannel::C => Self::Circuit(
+                Box::new(CircuitReceiver::new()),
+                Vec::with_capacity(EVENTS_ROOM),
+            ),
         }
     }
 

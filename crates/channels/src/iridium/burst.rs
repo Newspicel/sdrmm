@@ -44,6 +44,13 @@ impl BurstDetector {
     /// its tail.
     pub const REACH: usize = (PRE_SAMPLES + MAX_BURST_SAMPLES + POST_SAMPLES) as usize;
 
+    /// The most samples a window spans: a burst cut at its longest, with its lead and tail.
+    pub const WINDOW: usize =
+        (PRE_SAMPLES + MAX_BURST_SAMPLES.next_multiple_of(BLOCK as u64) + POST_SAMPLES) as usize;
+
+    /// The fewest samples from one window's end to the next: the quiet that ends a burst.
+    pub const SPACING: usize = POST_SAMPLES.next_multiple_of(BLOCK as u64) as usize;
+
     pub fn earliest_needed(&self) -> u64 {
         let from = self.active.map_or(self.position, |a| a.start);
         from.saturating_sub(PRE_SAMPLES + BLOCK as u64)
@@ -124,5 +131,23 @@ mod tests {
         detector.push(&steady(2.0, 20 * BLOCK), &mut windows);
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].onset, 450 * BLOCK as u64 - ONSET_LEAD);
+    }
+
+    #[test]
+    fn windows_keep_their_spacing_and_their_longest_span() {
+        let mut detector = BurstDetector::new();
+        let mut windows = Vec::new();
+        detector.push(&steady(1.0, BLOCK), &mut windows);
+        for _ in 0..50 {
+            detector.push(&steady(8.0, BLOCK), &mut windows);
+            detector.push(&steady(1.0, BurstDetector::SPACING), &mut windows);
+        }
+        assert_eq!(windows.len(), 50, "a burst right after each quiet tail");
+        let spacing = BurstDetector::SPACING as u64;
+        assert!(windows.is_sorted_by(|a, b| b.end - a.end >= spacing));
+        windows.clear();
+        detector.push(&steady(8.0, 200 * BLOCK), &mut windows);
+        let spans: Vec<u64> = windows.iter().map(|w| w.end - w.start).collect();
+        assert_eq!(spans, [BurstDetector::WINDOW as u64]);
     }
 }

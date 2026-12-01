@@ -58,11 +58,12 @@ pub enum DemodError {
     Equaliser(#[from] EqualiserError),
 }
 
-pub struct Burst {
+/// A decoded burst, its symbols and payload lent until the next pass.
+pub struct Burst<'a> {
     pub bps: u32,
     pub bits_per_symbol: u32,
-    pub points: Vec<Complex<f32>>,
-    pub payload: Vec<u8>,
+    pub points: &'a [Complex<f32>],
+    pub payload: &'a [u8],
     pub fec_corrected: u32,
     pub freq_skew_hz: f32,
     pub snr_db: Option<f32>,
@@ -119,7 +120,13 @@ struct Pass {
     payload: Vec<u8>,
 }
 
-/// What a pass measured; its symbols and payload stay in [`Pass`] until made a [`Burst`].
+/// The symbols and payload of the first pass that decoded, kept while a rescue tries on.
+struct Kept {
+    points: Vec<Complex<f32>>,
+    payload: Vec<u8>,
+}
+
+/// What a pass measured; its symbols and payload stay in [`Pass`], lent to its [`Burst`].
 #[derive(Clone, Copy)]
 struct Outcome {
     setting: Setting,
@@ -145,6 +152,7 @@ pub struct HfdlDemod {
     psk: [Constellation; MAX_BITS_PER_SYMBOL],
     equaliser: TrainedEqualiser,
     pass: Pass,
+    kept: Kept,
 }
 
 /// The Gray PSK table of a burst with `bits_per_symbol` bits a symbol.
@@ -487,6 +495,12 @@ impl HfdlDemod {
         self.signal.buf.reserve(block + burst);
     }
 
+    /// The most symbols a burst shows.
+    #[must_use]
+    pub fn most_points() -> usize {
+        longest_burst().1
+    }
+
     pub fn new(channel_rate: f64) -> Result<Self, DemodError> {
         fec::prepare();
         Ok(Self {
@@ -501,6 +515,10 @@ impl HfdlDemod {
             viterbi: SoftViterbi::new(7, 0o133, 0o171).holding(longest_burst().0 / 2),
             psk: [tables::psk(2)?, tables::psk(4)?, tables::psk(8)?],
             equaliser: TrainedEqualiser::new(EQ_SPAN_SYMBOLS)?,
+            kept: Kept {
+                points: Vec::with_capacity(Self::most_points()),
+                payload: Vec::with_capacity(longest_burst().0 / 16),
+            },
             pass: Pass::roomy(),
         })
     }
@@ -563,12 +581,12 @@ impl HfdlDemod {
         })
     }
 
-    fn burst(&self, outcome: Outcome) -> Burst {
+    fn burst(&self, outcome: Outcome) -> Burst<'_> {
         Burst {
             bps: outcome.setting.bps,
             bits_per_symbol: outcome.setting.bits_per_symbol,
-            points: self.pass.points.clone(),
-            payload: self.pass.payload.clone(),
+            points: &self.pass.points,
+            payload: &self.pass.payload,
             fec_corrected: outcome.fec_corrected,
             freq_skew_hz: outcome.freq_skew_hz,
             snr_db: outcome.snr_db,
@@ -576,24 +594,29 @@ impl HfdlDemod {
     }
 
     /// Decodes at the fitted carrier, then at each rescue step until a pass is intact. With
-    /// none intact it keeps the first pass that decoded at all.
-    fn finish_with_rescue(&mut self, a1_pos: f64, theta: f32, setting: Setting) -> Option<Burst> {
+    /// none intact it keeps the first pass that decoded at all. The pass it settles on is the
+    /// one left in `self.pass`.
+    fn finish_with_rescue(&mut self, a1_pos: f64, theta: f32, setting: Setting) -> Option<Outcome> {
         let mut fallback = None;
         for step in std::iter::once(0.0).chain(RESCUE_CARRIER) {
             let Some(outcome) = self.finish(a1_pos, theta + step, setting) else {
                 continue;
             };
             if outcome.intact {
-                return Some(self.burst(outcome));
+                return Some(outcome);
             }
             if fallback.is_none() {
-                fallback = Some(self.burst(outcome));
+                self.kept.points.clone_from(&self.pass.points);
+                self.kept.payload.clone_from(&self.pass.payload);
+                fallback = Some(outcome);
             }
         }
+        std::mem::swap(&mut self.pass.points, &mut self.kept.points);
+        std::mem::swap(&mut self.pass.payload, &mut self.kept.payload);
         fallback
     }
 
-    fn step_state(&mut self, state: State, out: &mut Vec<Burst>) -> Option<State> {
+    fn step_state(&mut self, state: State, sink: &mut impl FnMut(Burst<'_>)) -> Option<State> {
         match state {
             State::Hunt => {
                 let (a1_pos, theta) = self.hunt()?;
@@ -607,7 +630,7 @@ impl HfdlDemod {
                 a1_pos,
                 theta,
                 plan,
-            } => self.collect(a1_pos, theta, plan, out),
+            } => self.collect(a1_pos, theta, plan, sink),
         }
     }
 
@@ -616,7 +639,7 @@ impl HfdlDemod {
         a1_pos: f64,
         theta: f32,
         plan: Option<(Setting, usize)>,
-        out: &mut Vec<Burst>,
+        sink: &mut impl FnMut(Burst<'_>),
     ) -> Option<State> {
         let pending = State::Collect {
             a1_pos,
@@ -646,16 +669,19 @@ impl HfdlDemod {
             };
             return None;
         }
-        out.extend(self.finish_with_rescue(a1_pos, theta, setting));
+        if let Some(outcome) = self.finish_with_rescue(a1_pos, theta, setting) {
+            sink(self.burst(outcome));
+        }
         self.cursor = end;
         Some(State::Hunt)
     }
 
-    pub fn process(&mut self, input: &[Complex<f32>], out: &mut Vec<Burst>) {
+    /// Hands each burst `input` completes to `sink`.
+    pub fn process(&mut self, input: &[Complex<f32>], mut sink: impl FnMut(Burst<'_>)) {
         self.signal.buf.extend_from_slice(input);
         loop {
             let state = std::mem::replace(&mut self.state, State::Hunt);
-            match self.step_state(state, out) {
+            match self.step_state(state, &mut sink) {
                 Some(next) => self.state = next,
                 None => break,
             }
@@ -793,12 +819,15 @@ mod tests {
         let iq = spaced([burst], GAP_S, RATE);
         let mut receiver = Receiver::new(RATE).expect("receiver").holding(BLOCK);
         let held = receiver.demod.signal.buf.capacity();
+        let shown = receiver.shown.points.capacity();
         let (mut events, mut losses) = (Vec::new(), sdrmm_decoder::Tally::default());
         for block in iq.chunks(BLOCK) {
             receiver.process(block, &mut events, &mut losses);
         }
         assert!(!events.is_empty());
         assert_eq!(receiver.demod.signal.buf.capacity(), held);
+        assert!(!receiver.shown.points.is_empty());
+        assert_eq!(receiver.shown.points.capacity(), shown);
     }
 
     #[test]

@@ -339,7 +339,10 @@ fn quantized(likelihood: &[f32]) -> Vec<u8> {
 mod tests {
     use sdrmm_dsp::math::special::wrap_deg;
     use sdrmm_modem_test_support::ber::rng::Rng;
-    use sdrmm_wire::Attitude;
+    use sdrmm_wire::{
+        Attitude,
+        clock::{ClockFilter, ClockReply},
+    };
 
     use super::*;
 
@@ -350,7 +353,24 @@ mod tests {
     const FREQ_HZ: f64 = 433.92e6;
     const SEEDS: u64 = 200;
     const DELIVERY_S: f64 = 0.05;
-    const PHONE_BEHIND_S: f64 = 5.0;
+    const SECOND_US: i64 = 1_000_000;
+    const HOUR_US: i64 = 3_600 * SECOND_US;
+    const CLOCKS_AHEAD_US: [i64; 4] = [5 * SECOND_US, -5 * SECOND_US, HOUR_US, -HOUR_US];
+    const EXCHANGES: usize = 8;
+
+    /// A phone whose clock runs ahead of the server's, and what it adds to its stamps once it
+    /// has asked the server's time.
+    #[derive(Clone, Copy, Default)]
+    struct Phone {
+        ahead_us: i64,
+        to_server_us: Option<i64>,
+    }
+
+    impl Phone {
+        fn stamp_s(self, t_s: f64) -> f64 {
+            t_s + (self.ahead_us + self.to_server_us.unwrap_or(0)) as f64 * 1e-6
+        }
+    }
 
     struct Walk {
         legs: Vec<(f64, f64)>,
@@ -411,6 +431,45 @@ mod tests {
             .collect()
     }
 
+    /// Every question and every answer of a clock exchange late, each by its own delay.
+    fn uneven(seed: u64) -> Vec<(f64, f64)> {
+        let mut rng = Rng::new(seed);
+        (0..EXCHANGES)
+            .map(|_| {
+                let out_s = DELIVERY_S + 0.25 * rng.uniform();
+                (out_s, DELIVERY_S + 0.25 * rng.uniform())
+            })
+            .collect()
+    }
+
+    /// The same, with each answer as late as its question.
+    fn even(seed: u64) -> Vec<(f64, f64)> {
+        uneven(seed)
+            .into_iter()
+            .map(|(out_s, _)| (out_s, out_s))
+            .collect()
+    }
+
+    /// The phone after it asked the server's time before the walk, once per exchange.
+    fn synced(ahead_us: i64, exchanges: &[(f64, f64)]) -> Phone {
+        let server_us = |t_s: f64| ((EPOCH_S + t_s) * 1e6).round() as i64;
+        let mut filter = ClockFilter::new();
+        for (ask, &(out_s, back_s)) in exchanges.iter().enumerate() {
+            let asked_s = ask as f64 * 0.25 - 5.0;
+            let reply = ClockReply {
+                sent_us: server_us(asked_s) + ahead_us,
+                received_us: server_us(asked_s + out_s),
+                replied_us: server_us(asked_s + out_s),
+            };
+            let returned_us = server_us(asked_s + out_s + back_s) + ahead_us;
+            filter.push(reply.sample(returned_us).expect("one exchange"));
+        }
+        Phone {
+            ahead_us,
+            to_server_us: filter.offset_us(),
+        }
+    }
+
     fn fix(t_s: f64, heading_deg: Option<f64>) -> PositionFix {
         let stamp = jiff::Timestamp::from_nanosecond(EPOCH_NS + (t_s * 1e9).round() as i128)
             .expect("timestamp");
@@ -437,15 +496,15 @@ mod tests {
     }
 
     fn run(df: &mut SweepDf, walk: &Walk, level_lag_s: f64, delays: &[f64]) -> Vec<DfBearing> {
-        run_with_phone_clock(df, walk, level_lag_s, delays, 0.0)
+        run_with_phone(df, walk, level_lag_s, delays, Phone::default())
     }
 
-    fn run_with_phone_clock(
+    fn run_with_phone(
         df: &mut SweepDf,
         walk: &Walk,
         level_lag_s: f64,
         delays: &[f64],
-        phone_behind_s: f64,
+        phone: Phone,
     ) -> Vec<DfBearing> {
         let mut received = Vec::with_capacity(delays.len());
         let mut latest = f64::NEG_INFINITY;
@@ -460,7 +519,7 @@ mod tests {
             let heard = tick as f64 * TICK_S + TICK_S / 2.0;
             while delivered < delays.len() && received[delivered] <= heard {
                 let t = delivered as f64 * TICK_S;
-                let pose = fix(t - phone_behind_s, Some(norm_deg(walk.heading(t))));
+                let pose = fix(phone.stamp_s(t), Some(norm_deg(walk.heading(t))));
                 df.pose(&pose, EPOCH_S + received[delivered]).unwrap();
                 delivered += 1;
             }
@@ -533,16 +592,80 @@ mod tests {
     fn a_phone_clock_that_is_off_is_placed_by_its_soonest_delivery() {
         let walk = swing();
         let mut df = sweeping(&HuntSweepParams::default());
-        let bearings = run_with_phone_clock(
+        let behind = Phone {
+            ahead_us: -5 * SECOND_US,
+            to_server_us: None,
+        };
+        let bearings = run_with_phone(
             &mut df,
             &walk,
             0.1 + DELIVERY_S,
             &vec![DELIVERY_S; walk.ticks()],
-            PHONE_BEHIND_S,
+            behind,
         );
         assert_eq!(bearings.len(), 1, "{bearings:?}");
         let bearing = f64::from(bearings[0].bearing_deg);
         assert!(wrap_deg(bearing - SOURCE_DEG).abs() < 3.0, "{bearing}");
+    }
+
+    fn swept(walk: &Walk, delays: &[f64], phone: Phone) -> f64 {
+        let mut df = sweeping(&HuntSweepParams::default());
+        let bearings = run_with_phone(&mut df, walk, 0.1, delays, phone);
+        assert_eq!(bearings.len(), 1, "{bearings:?}");
+        f64::from(bearings[0].bearing_deg)
+    }
+
+    #[test]
+    fn a_synced_phone_clock_gives_the_same_bearing_at_any_offset() {
+        let walk = swing();
+        let clean = swept(&walk, &vec![DELIVERY_S; walk.ticks()], Phone::default());
+        for seed in 0..SEEDS {
+            let delays = late(seed, walk.ticks());
+            let agreeing = swept(&walk, &delays, synced(0, &uneven(seed)));
+            for ahead_us in CLOCKS_AHEAD_US {
+                let exact = swept(&walk, &delays, synced(ahead_us, &even(seed)));
+                assert!(
+                    wrap_deg(exact - clean).abs() < 0.01,
+                    "seed {seed}, {ahead_us} us ahead, even exchange: {exact} vs {clean}"
+                );
+                let off = swept(&walk, &delays, synced(ahead_us, &uneven(seed)));
+                assert!(
+                    wrap_deg(off - agreeing).abs() < 0.01,
+                    "seed {seed}, {ahead_us} us ahead: {off} vs {agreeing}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_clock_that_cannot_sync_and_runs_behind_is_learned_as_lag() {
+        let walk = (0..4).fold(Walk::new(10.0).hold(1.0), |walk, _| {
+            walk.turn(270.0, 90.0)
+                .hold(1.5)
+                .turn(-270.0, 90.0)
+                .hold(1.5)
+        });
+        let behind = Phone {
+            ahead_us: -3 * SECOND_US / 10,
+            to_server_us: None,
+        };
+        let mut df = sweeping(&HuntSweepParams::default());
+        let bearings = run_with_phone(&mut df, &walk, 0.1, &late(3, walk.ticks()), behind);
+        let errors: Vec<f64> = bearings
+            .iter()
+            .map(|bearing| wrap_deg(f64::from(bearing.bearing_deg) - SOURCE_DEG))
+            .collect();
+        assert_eq!(errors.len(), 8, "{errors:?}");
+        assert!((errors[0] - 27.0).abs() < 3.0, "{errors:?}");
+        assert!(
+            errors[6..].iter().all(|error| error.abs() < 3.0),
+            "{errors:?}"
+        );
+        assert!(
+            (df.status().lag_ms - 400.0).abs() < 15.0,
+            "{:?}",
+            df.status()
+        );
     }
 
     #[test]

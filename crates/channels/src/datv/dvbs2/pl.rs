@@ -280,6 +280,32 @@ pub fn fit_known(symbols: &[Complex<f32>], signalling: Signalling) -> Option<Hea
     })
 }
 
+/// `symbols` summed against `known` over the length they share, and their energy. Four sums
+/// run side by side, so one does not wait on the last and the loop vectorizes.
+#[must_use]
+pub fn correlate(symbols: &[Complex<f32>], known: &[Complex<f32>]) -> (Complex<f32>, f32) {
+    const LANES: usize = 4;
+    let shared = symbols.len().min(known.len());
+    let (blocks, rest) = symbols[..shared].as_chunks::<LANES>();
+    let (known_blocks, known_rest) = known[..shared].as_chunks::<LANES>();
+    let mut sums = [Complex::new(0.0f32, 0.0); LANES];
+    let mut energies = [0.0f32; LANES];
+    for (block, known) in blocks.iter().zip(known_blocks) {
+        for lane in 0..LANES {
+            sums[lane] += block[lane] * known[lane].conj();
+            energies[lane] += block[lane].norm_sqr();
+        }
+    }
+    for (lane, (&symbol, known)) in rest.iter().zip(known_rest).enumerate() {
+        sums[lane] += symbol * known.conj();
+        energies[lane] += symbol.norm_sqr();
+    }
+    (
+        sums[0] + sums[1] + sums[2] + sums[3],
+        energies[0] + energies[1] + energies[2] + energies[3],
+    )
+}
+
 /// How closely `symbols` follow `known` up to one common phase, from 0 for noise to 1.
 #[must_use]
 pub fn coherence(symbols: &[Complex<f32>], known: &[Complex<f32>]) -> f32 {
@@ -386,13 +412,19 @@ pub fn read_signalling(symbols: &[Complex<f32>]) -> Option<Signalling> {
     Some(Signalling::from_code(best.1))
 }
 
+/// A descrambled pilot block summed against the symbol every pilot carries.
 #[must_use]
-pub fn pilot_phase(block: &[Complex<f32>]) -> Option<f32> {
-    let sum = block
+pub fn pilot_sum(block: &[Complex<f32>]) -> Complex<f32> {
+    block
         .iter()
         .fold(Complex::new(0.0f32, 0.0), |sum, &symbol| {
             sum + symbol * pilot_symbol().conj()
-        });
+        })
+}
+
+#[must_use]
+pub fn pilot_phase(block: &[Complex<f32>]) -> Option<f32> {
+    let sum = pilot_sum(block);
     (sum.norm() > 1e-12).then(|| sum.arg())
 }
 

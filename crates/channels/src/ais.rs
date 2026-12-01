@@ -21,7 +21,7 @@ use sdrmm_decoder::{
 
 mod burst;
 
-use burst::{BurstReceiver, Decoded};
+use burst::BurstReceiver;
 
 const CHANNEL_TAPS: usize = 129;
 
@@ -62,7 +62,6 @@ pub struct AisChannelRx {
     letter: char,
     seq: u8,
     burst: BurstReceiver,
-    decoded: Vec<Decoded>,
     mapping: Mapping,
 }
 
@@ -103,7 +102,6 @@ impl NativeChannel for AisChannelRx {
             letter: p.ais_channel.letter(),
             seq: 0,
             burst: BurstReceiver::new(),
-            decoded: Vec::new(),
             mapping: Mapping::natural(2),
         })
     }
@@ -121,23 +119,25 @@ impl Channel for AisChannelRx {
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
-        self.decoded.clear();
         self.burst.set_tapping(out.symbols.wanted());
-        self.burst.process(iq, &mut self.decoded);
-        out.book(&mut self.burst.lost);
-        self.tap(out);
-        for decoded in &self.decoded {
-            let Some((payload, _fcs)) = decoded.frame.split_last_chunk::<2>() else {
-                continue;
-            };
-            let bits = payload.len() * 8;
-            let fill = (6 - bits % 6) % 6;
-            let nmea = sentences(&armour(payload, bits), fill, self.letter, &mut self.seq);
-            if let Some(message) = decode(payload, bits, self.letter, nmea) {
+        let (letter, seq) = (self.letter, &mut self.seq);
+        self.burst.process(iq, |frame| {
+            if let Some(message) = read(frame, letter, seq) {
                 out.events.push(DecoderEvent::of(&message));
             }
-        }
+        });
+        out.book(&mut self.burst.lost);
+        self.tap(out);
     }
+}
+
+/// The message a frame carries, its FCS cut off.
+fn read(frame: &[u8], letter: char, seq: &mut u8) -> Option<AisMessage> {
+    let (payload, _fcs) = frame.split_last_chunk::<2>()?;
+    let bits = payload.len() * 8;
+    let fill = (6 - bits % 6) % 6;
+    let nmea = sentences(&armour(payload, bits), fill, letter, seq);
+    decode(payload, bits, letter, nmea)
 }
 
 struct PositionLayout {

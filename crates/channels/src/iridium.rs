@@ -138,10 +138,10 @@ impl Decoder {
         }
     }
 
-    fn process(&mut self, iq: &[Complex<f32>], frames: &mut Vec<IridiumFrame>) {
+    fn process(&mut self, iq: &[Complex<f32>], out: &mut dyn FnMut(IridiumFrame)) {
         match self {
-            Self::Channel(decoder) => decoder.process(iq, frames),
-            Self::Wide(decoder) => decoder.process(iq, frames),
+            Self::Channel(decoder) => decoder.process(iq, out),
+            Self::Wide(decoder) => decoder.process(iq, out),
         }
     }
 
@@ -163,7 +163,6 @@ impl Decoder {
 pub struct IridiumChannel {
     span: IridiumSpan,
     decoder: Decoder,
-    frames: Vec<IridiumFrame>,
     qpsk: Constellation,
 }
 
@@ -236,10 +235,10 @@ impl NativeChannel for IridiumChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         let params = params(&settings)?;
         check_rate(ctx, &DESCRIPTOR, input_rate(params))?;
+        rs::prepare();
         Ok(Self {
             span: params.span,
             decoder: Decoder::new(params.span, ctx.largest_block)?,
-            frames: Vec::new(),
             qpsk: tables::psk(4)
                 .map_err(|error| ChannelError::InvalidSettings(error.to_string()))?,
         })
@@ -262,8 +261,13 @@ impl Channel for IridiumChannel {
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
-        self.frames.clear();
-        self.decoder.process(iq, &mut self.frames);
+        let events = &mut out.events;
+        self.decoder.process(iq, &mut |frame| {
+            events.push(DecoderEvent::tagged(
+                EventKind::named("iridium"),
+                &message(&frame),
+            ));
+        });
         out.book(self.decoder.lost());
         let shown = self.decoder.shown();
         if out.symbols.wanted() && !shown.points.is_empty() {
@@ -274,10 +278,5 @@ impl Channel for IridiumChannel {
                 shown.offset_hz,
             );
         }
-        out.events.extend(
-            self.frames
-                .iter()
-                .map(|frame| DecoderEvent::tagged(EventKind::named("iridium"), &message(frame))),
-        );
     }
 }

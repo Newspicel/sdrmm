@@ -2,7 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setTextSize, TEXT_SIZE } from "../lib/prefs";
 import type { PatchGraph, PatchNode } from "../lib/types";
 import { naturalSize, nodeSize } from "./graph";
-import { dropPosition, dropSize, type PlacementRect, useNodePlacement } from "./placement";
+import {
+  dropPosition,
+  dropSize,
+  type PlacementRect,
+  sameView,
+  uncovered,
+  useNodePlacement,
+} from "./placement";
 
 const flow = vi.hoisted(() => ({
   fitBounds: vi.fn(),
@@ -154,5 +161,51 @@ describe("dropPosition", () => {
     expect(position.x).toBeLessThan(viewport.x + viewport.w + size.w);
     expect(position.y).toBeLessThan(viewport.y + viewport.h + size.h);
     expect(occupied.every((rect) => !overlaps(position, rect))).toBe(true);
+  });
+});
+
+describe("uncovered", () => {
+  const view = { x: 100, y: 50, zoom: 1 };
+  const face = { x: 600, y: 200, w: 480, h: 312 };
+  const MIN_ZOOM = 0.15;
+
+  it("leaves the canvas alone while the pane still shows the whole face", () => {
+    expect(uncovered(view, face, 1280, MIN_ZOOM)).toBe(view);
+    expect(uncovered(view, face, 1204, MIN_ZOOM)).toBe(view);
+  });
+
+  it("slides a covered face left until it clears the edge by the screen gap", () => {
+    const slid = uncovered(view, face, 896, MIN_ZOOM);
+    expect(slid).toEqual({ x: -208, y: 50, zoom: 1 });
+    expect(face.x + slid.x + face.w).toBe(896 - 24);
+  });
+
+  it("measures the face at the zoom it is drawn at", () => {
+    const small = { ...face, x: 100, w: 300 };
+    const slid = uncovered({ x: 100, y: 50, zoom: 2 }, small, 896, MIN_ZOOM);
+    expect(slid).toEqual({ x: 72, y: 50, zoom: 2 });
+    expect((small.x + small.w) * 2 + slid.x).toBe(896 - 24);
+  });
+
+  it("zooms out about the face's corner when the pane is narrower than the face", () => {
+    const wide = { ...face, w: 1060 };
+    const fitted = uncovered(view, wide, 896, MIN_ZOOM);
+    expect(fitted.zoom).toBeCloseTo(0.8);
+    expect(wide.x * fitted.zoom + fitted.x).toBeCloseTo(24);
+    expect((wide.x + wide.w) * fitted.zoom + fitted.x).toBeCloseTo(896 - 24);
+    expect(wide.y * fitted.zoom + fitted.y).toBeCloseTo(wide.y + view.y);
+  });
+
+  it("never zooms out past the canvas limit", () => {
+    expect(uncovered(view, { ...face, w: 100_000 }, 896, MIN_ZOOM).zoom).toBe(MIN_ZOOM);
+  });
+});
+
+describe("sameView", () => {
+  it("tells a canvas that was moved from one that only rounded", () => {
+    const at = { x: -208, y: 50, zoom: 0.8 };
+    expect(sameView(at, { x: -208.2, y: 50.1, zoom: 0.8 })).toBe(true);
+    expect(sameView(at, { ...at, x: -207 })).toBe(false);
+    expect(sameView(at, { ...at, zoom: 0.81 })).toBe(false);
   });
 });

@@ -654,6 +654,8 @@ struct DeviceSetState {
     loss: Option<f32>,
     /// When the radio faulted, until it is back.
     down_since: Option<Instant>,
+    /// How often the radio came back from a fault.
+    reattached: u64,
     stalls: Vec<Arc<AtomicU64>>,
     clip_meters: Vec<Arc<runtime::clip::ClipMeter>>,
     clipping: Vec<u32>,

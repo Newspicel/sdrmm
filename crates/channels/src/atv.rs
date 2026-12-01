@@ -77,6 +77,8 @@ pub struct AtvChannel {
     fields: Fields,
     picture: Picture,
     was_locked: bool,
+    /// The block length it holds room for.
+    block: usize,
 }
 
 fn params(settings: &ChannelSettings) -> Result<AtvParams, ChannelError> {
@@ -214,6 +216,7 @@ impl AtvChannel {
                 },
             ),
             was_locked: false,
+            block: 0,
         })
     }
 
@@ -264,8 +267,8 @@ impl AtvChannel {
     fn flip_polarity(&mut self) {
         self.picture.flush(&self.samples);
         self.polarity = -self.polarity;
-        self.samples = Samples::default();
-        self.sync = LineSync::new(*self.sync.geometry());
+        self.samples.clear();
+        self.sync.restart();
         self.fields.reset();
         self.was_locked = false;
     }
@@ -311,7 +314,8 @@ impl AtvChannel {
         self.rate.hold(block);
         self.video.reserve(block);
         self.resampled.reserve(video);
-        self.samples.reserve(video);
+        self.samples.reserve(video + self.sync.longest_reach());
+        self.block = block;
         self
     }
 }
@@ -330,7 +334,7 @@ impl Channel for AtvChannel {
             self.params = p;
             return Ok(());
         }
-        *self = Self::build(self.input_rate, &p)?;
+        *self = Self::build(self.input_rate, &p)?.holding(self.block);
         Ok(())
     }
 

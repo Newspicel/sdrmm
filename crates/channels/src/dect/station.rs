@@ -36,7 +36,7 @@ pub(crate) struct Tracker {
 impl Tracker {
     pub fn new(band: DectBand) -> Self {
         let mut tracks = Vec::with_capacity(MAX_TRACKS);
-        tracks.resize_with(MAX_TRACKS, Track::default);
+        tracks.resize_with(MAX_TRACKS, Track::new);
         Self {
             tracks,
             band,
@@ -210,7 +210,7 @@ fn apply_tail(
 ) -> DectUpdate {
     match header.tail {
         Tail::Nt | Tail::NtConnectionless => {
-            let identity = Rfpi::parse(mac::rfpi(burst.a_field)).describe();
+            let identity = Rfpi::parse(mac::rfpi(burst.a_field));
             set(&mut track.identity, Some(identity), dirty);
             DectUpdate::Identity
         }

@@ -2,7 +2,7 @@
 
 use sdrmm_modem::spread::FhssDemod;
 use sdrmm_modem_test_support::ber::{
-    Curve,
+    Curve, MIN_ERRORS_PER_POINT,
     catalog::{
         FULL_ERRORS, Tier,
         spread::{
@@ -108,6 +108,20 @@ fn every_committed_curve_matches_its_baseline() {
             &Tier::full(grid, *seed, FULL_CAP),
             &load_curve(stem),
         );
+    }
+}
+
+#[test]
+fn every_committed_point_is_above_the_error_floor() {
+    for (name, _, _, _, stem) in ROWS {
+        for point in load_curve(stem).points {
+            assert!(
+                point.errors >= MIN_ERRORS_PER_POINT,
+                "{name} at {} dB rests on {} errors",
+                point.ebn0_db,
+                point.errors
+            );
+        }
     }
 }
 
@@ -669,6 +683,8 @@ fn remeasure_curve(link: &Link, grid: &[f64], seed: u64, name: &str) -> Curve {
         FULL_ERRORS,
         FULL_CAP,
     );
+    let thin = sweep::thin_points(name, &measured);
+    assert!(thin.is_empty(), "{}", thin.join("\n"));
     sweep::check_or_write_baseline(name, &measured, &baseline_path(name));
     measured.curve
 }

@@ -3,6 +3,10 @@ use sdrmm_dsp::{ERASURE, Soft};
 const BLOCK: usize = 128;
 const CYCLE: usize = 32;
 const TAIL: usize = 24;
+/// Mother-code bits for each bit of a frame.
+pub const MOTHER_RATE: usize = 4;
+/// Mother-code bits the tail of a frame adds.
+pub const MOTHER_TAIL: usize = TAIL;
 
 const PI: [[u8; CYCLE]; 24] = [
     [
@@ -248,9 +252,13 @@ pub enum Eep {
     B,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Segments a profile strings together at most: the four of an unequal-error profile.
+const SEGMENTS: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Protection {
-    segments: Vec<(usize, usize)>,
+    segments: [(usize, usize); SEGMENTS],
+    used: usize,
     frame_bits: usize,
     coded_bits: usize,
 }
@@ -280,17 +288,25 @@ fn eep_b(bitrate: u16, level: u8) -> Option<(usize, usize, usize, usize)> {
 }
 
 impl Protection {
-    fn build(frame_bits: usize, segments: Vec<(usize, usize)>) -> Option<Self> {
-        if segments.iter().map(|&(count, _)| count).sum::<usize>() * CYCLE != frame_bits {
+    fn build(frame_bits: usize, listed: impl IntoIterator<Item = (usize, usize)>) -> Option<Self> {
+        let mut segments = [(0, 0); SEGMENTS];
+        let mut used = 0;
+        for segment in listed {
+            *segments.get_mut(used)? = segment;
+            used += 1;
+        }
+        let listed = &segments[..used];
+        if listed.iter().map(|&(count, _)| count).sum::<usize>() * CYCLE != frame_bits {
             return None;
         }
-        let coded_bits = segments
+        let coded_bits = listed
             .iter()
             .map(|&(count, index)| count * BLOCK / CYCLE * kept(index))
             .sum::<usize>()
             + ones(&PI_TAIL);
         Some(Self {
             segments,
+            used,
             frame_bits,
             coded_bits,
         })
@@ -302,7 +318,7 @@ impl Protection {
             Eep::A => eep_a(bitrate_kbps, level)?,
             Eep::B => eep_b(bitrate_kbps, level)?,
         };
-        Self::build(24 * usize::from(bitrate_kbps), vec![(l1, pi1), (l2, pi2)])
+        Self::build(24 * usize::from(bitrate_kbps), [(l1, pi1), (l2, pi2)])
     }
 
     #[must_use]
@@ -315,8 +331,7 @@ impl Protection {
             .iter()
             .zip(indices)
             .filter(|&(&count, index)| count > 0 && index > 0)
-            .map(|(&count, index)| (usize::from(count), usize::from(index)))
-            .collect();
+            .map(|(&count, index)| (usize::from(count), usize::from(index)));
         Self::build(24 * usize::from(bitrate), segments)
     }
 
@@ -330,7 +345,8 @@ impl Protection {
     pub fn fic_for_mode(mode: crate::dab::DabTransmissionMode) -> Self {
         let third = mode == crate::dab::DabTransmissionMode::Iii;
         Self {
-            segments: vec![(if third { 29 } else { 21 }, 16), (3, 15)],
+            segments: [(if third { 29 } else { 21 }, 16), (3, 15), (0, 0), (0, 0)],
+            used: 2,
             frame_bits: if third { 1024 } else { 768 },
             coded_bits: if third { 3072 } else { 2304 },
         }
@@ -346,8 +362,14 @@ impl Protection {
         self.coded_bits
     }
 
+    /// Mother-code bits of one frame, tail included.
+    #[must_use]
+    pub const fn mother_bits(&self) -> usize {
+        MOTHER_RATE * self.frame_bits + TAIL
+    }
+
     fn mask(&self) -> impl Iterator<Item = bool> + '_ {
-        self.segments
+        self.segments[..self.used]
             .iter()
             .flat_map(|&(count, index)| {
                 (0..count * BLOCK).map(move |position| PI[index - 1][position % CYCLE] == 1)

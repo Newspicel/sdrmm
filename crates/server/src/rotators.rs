@@ -52,8 +52,8 @@ struct Worker {
 #[derive(Default)]
 pub(crate) struct RotatorHub {
     workers: Mutex<HashMap<String, Worker>>,
-    /// Drivers told to stop that may still hold their link; a successor joins one before it
-    /// opens the same port.
+    /// Drivers told to stop that may still hold their link; a successor waits one out before
+    /// it opens the same port.
     retiring: Mutex<HashMap<String, Thread>>,
     statuses: Arc<Mutex<HashMap<String, RotatorStatus>>>,
 }
@@ -163,7 +163,7 @@ impl Drop for RotatorHub {
             })
             .collect::<Vec<_>>();
         for handle in handles.into_iter().chain(retiring) {
-            handle.join();
+            handle.stop();
         }
     }
 }

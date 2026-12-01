@@ -1958,7 +1958,8 @@ mod fuzz_tests {
 /// Fuzzes on the host triple: cargo-fuzz otherwise defaults to the triple its own binary was
 /// built for, and the prebuilt one is a musl static build that no sanitizer can link against.
 /// The memory budget is split across workers because each holds its own copy of the corpus and
-/// of the target's state, so the runner's memory caps it rather than any one input.
+/// of the target's state, so the runner's memory caps it rather than any one input. The targets
+/// link the media libraries, so they run in the tests' environment.
 fn fuzz(root: &Path, target: Option<&str>, seconds: u64, jobs: u8, minimize: bool) -> Result<()> {
     ensure_tool("fuzz", "cargo-fuzz")?;
     generators::run(root, &["fuzz-seeds"])?;
@@ -1966,22 +1967,25 @@ fn fuzz(root: &Path, target: Option<&str>, seconds: u64, jobs: u8, minimize: boo
     let budget = format!("-max_total_time={seconds}");
     let workers = jobs.to_string();
     let rss = format!("-rss_limit_mb={}", FUZZ_MEMORY_MB / u32::from(jobs.max(1)));
+    let env = test_env(root)?;
     for name in fuzz_targets(target)? {
         if minimize {
-            run(
+            with_env(
                 "cargo",
                 &[NIGHTLY, "fuzz", "cmin", "--target", &host, name],
                 root,
+                &env,
             )?;
             continue;
         }
-        run(
+        with_env(
             "cargo",
             &[
                 NIGHTLY, "fuzz", "run", "--target", &host, "--jobs", &workers, name, "--", &budget,
                 &rss,
             ],
             root,
+            &env,
         )?;
     }
     Ok(())

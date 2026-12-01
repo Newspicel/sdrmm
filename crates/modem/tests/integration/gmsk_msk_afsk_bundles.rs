@@ -363,26 +363,13 @@ fn gmsk_limits_rows_match_committed_table() {
 }
 
 #[test]
-fn gmsk_alternating_steady_limits_still_reproduce_the_historical_table() {
+fn gmsk_alternating_limits_rows_match_committed_table() {
     let committed = limits::load_json(&baseline_path(gmsk::LIMITS_ALTERNATING)).unwrap();
     let curve = sweep::load_json(&baseline_path(gmsk::BT05_AWGN_ALTERNATING)).unwrap();
     let op_db = operating_point(&curve);
     let link = gmsk::alternating_link(0.5);
     let measured = steady_axis_rows(&link, RATE, op_db, gmsk::BT05_SEED ^ 0xbe5);
-    let steady: Vec<LimitRow> = committed
-        .rows
-        .iter()
-        .filter(|row| measured.iter().any(|m| m.axis == row.axis))
-        .cloned()
-        .collect();
-    compare_rows(
-        &measured,
-        &LimitsTable {
-            rows: steady,
-            ..committed
-        },
-        "gmsk alternating (historical)",
-    );
+    compare_rows(&measured, &committed, "gmsk alternating");
 }
 
 #[test]
@@ -395,22 +382,43 @@ fn gmsk_mlse_limits_rows_match_committed_table() {
     compare_rows(&measured, &committed, "gmsk mlse");
 }
 
-#[test]
-#[ignore = "full limits run; run in release to (re)generate the committed table"]
-fn measure_gmsk_mlse_limits_full() {
-    let link = gmsk::mlse_link(0.3);
+fn measure_steady_limits(entry: &str, link: &Link, grid: &[f64], seed: u64, stem: &str) {
     let sensitivity = limits::measure_sensitivity(
-        &link,
+        link,
         &ChannelSpec::default(),
-        gmsk::BT03_MLSE_GRID,
-        gmsk::BT03_MLSE_SEED,
+        grid,
+        seed,
         FULL_ERRORS,
         FULL_CAP,
     );
-    let mut table = LimitsTable::new("gmsk-bt03-mlse", gmsk::BT03_MLSE_SEED, &sensitivity);
+    let mut table = LimitsTable::new(entry, seed, &sensitivity);
     let op_db = operating_point(&sensitivity.curve);
-    table.rows = steady_axis_rows(&link, RATE, op_db, gmsk::BT03_MLSE_SEED ^ 0xbe5);
-    write_or_check_limits(&table, gmsk::MLSE_LIMITS);
+    table.rows = steady_axis_rows(link, RATE, op_db, seed ^ 0xbe5);
+    write_or_check_limits(&table, stem);
+}
+
+#[test]
+#[ignore = "full limits run; run in release to (re)generate the committed table"]
+fn measure_gmsk_mlse_limits_full() {
+    measure_steady_limits(
+        "gmsk-bt03-mlse",
+        &gmsk::mlse_link(0.3),
+        gmsk::BT03_MLSE_GRID,
+        gmsk::BT03_MLSE_SEED,
+        gmsk::MLSE_LIMITS,
+    );
+}
+
+#[test]
+#[ignore = "full limits run; run in release to (re)generate the committed table"]
+fn measure_gmsk_alternating_limits_full() {
+    measure_steady_limits(
+        "gmsk-bt05-discriminator-alternating",
+        &gmsk::alternating_link(0.5),
+        gmsk::BT05_GRID,
+        gmsk::BT05_SEED,
+        gmsk::LIMITS_ALTERNATING,
+    );
 }
 
 #[test]
@@ -889,19 +897,13 @@ fn measure_gmsk_limits_full() {
 #[test]
 #[ignore = "full limits run; run in release to (re)generate the committed table"]
 fn measure_msk_limits_full() {
-    let link = msk::link();
-    let sensitivity = limits::measure_sensitivity(
-        &link,
-        &ChannelSpec::default(),
+    measure_steady_limits(
+        "msk-discriminator",
+        &msk::link(),
         msk::GRID,
         msk::SEED,
-        FULL_ERRORS,
-        FULL_CAP,
+        msk::LIMITS,
     );
-    let mut table = LimitsTable::new("msk-discriminator", msk::SEED, &sensitivity);
-    let op_db = operating_point(&sensitivity.curve);
-    table.rows = steady_axis_rows(&link, RATE, op_db, msk::SEED ^ 0xbe5);
-    write_or_check_limits(&table, msk::LIMITS);
 }
 
 #[test]

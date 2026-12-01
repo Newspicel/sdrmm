@@ -7,9 +7,9 @@ use std::{
 
 use sdrmm_engine::{EndedTake, Engine, FinalizedRecording, Taken};
 use sdrmm_wire::{
-    AUDIO_PORT, AudioFrom, AudioRecordingStatus, AudioRoute, BASEBAND_PORT, IQ_PORT, NodeBody,
-    NodeKind, PatchGraph, PatchNode, PreRollStatus, RecorderNode, RecordingStatus, ResolvedPatch,
-    ServerEvent, StateScope, StateSnapshot,
+    AUDIO_PORT, AudioFrom, AudioRecordingStatus, AudioRoute, BASEBAND_PORT, IQ_PORT,
+    NetworkExportStatus, NodeBody, NodeKind, PatchGraph, PatchNode, PreRollStatus, RecorderNode,
+    RecordingStatus, ResolvedPatch, ServerEvent, StateScope, StateSnapshot,
 };
 
 use crate::{
@@ -259,9 +259,7 @@ impl Tick<'_> {
             }
         }
         if !landed {
-            self.engine.emit_event(ServerEvent::Error {
-                message: format!("{kind}: {fault}"),
-            });
+            tell_clients(self.engine, kind, fault);
         }
     }
 
@@ -337,6 +335,22 @@ impl Tick<'_> {
             }
         }
         self.engine.emit_scope(StateScope::Recordings);
+    }
+}
+
+/// Tells every client what went wrong with a take no node in the patch answers for.
+fn tell_clients(engine: &Engine, kind: &str, fault: &str) {
+    engine.emit_event(ServerEvent::Error {
+        message: format!("{kind}: {fault}"),
+    });
+}
+
+/// Takes how an export ended that was stopped as its node left the patch. Its fault goes to
+/// every client, as that of an export the engine cut does once its node is gone.
+pub(crate) fn export_stopped(engine: &Engine, stopped: &NetworkExportStatus) {
+    if let Some(fault) = &stopped.error {
+        tracing::warn!(node = stopped.node, fault, "an export stopped with a fault");
+        tell_clients(engine, EXPORT, fault);
     }
 }
 
@@ -1290,6 +1304,30 @@ mod tests {
             ["IQ recording: lost", "Network export: peer gone"]
         );
         engine.remove_device_set(ds).expect("close");
+    }
+
+    #[test]
+    fn an_export_stopped_with_its_node_gone_tells_every_client_its_fault() {
+        let engine = Engine::new(None);
+        let mut events = engine.subscribe_events();
+        let stopped = |error: Option<&str>| NetworkExportStatus {
+            node: "net".to_owned(),
+            stream: 0,
+            settings: sdrmm_wire::NetworkExportSettings::default(),
+            sample_rate: 0,
+            center_hz: 0,
+            samples: 0,
+            bytes: 0,
+            packets: 0,
+            clients: 0,
+            overruns: 0,
+            error: error.map(str::to_owned),
+        };
+
+        export_stopped(&engine, &stopped(None));
+        assert!(told_to_clients(&mut events).is_empty());
+        export_stopped(&engine, &stopped(Some("peer gone")));
+        assert_eq!(told_to_clients(&mut events), ["Network export: peer gone"]);
     }
 
     #[cfg(unix)]

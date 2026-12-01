@@ -670,6 +670,49 @@ fn every_built_in_opens_on_its_own_defaults() {
 }
 
 #[test]
+fn every_encoder_takes_its_whole_form_and_nothing_past_it() {
+    for encoder in encoders() {
+        let descriptor = encoder.descriptor();
+        let form = &descriptor.settings;
+        let with = |field: &sdrmm_wire::SettingField, value: serde_json::Value| {
+            let mut settings = descriptor.defaults.clone();
+            commit(form, &mut settings, field, value);
+            EncoderParams {
+                type_id: descriptor.type_id.clone(),
+                settings,
+            }
+        };
+        for field in form {
+            let Corners { taken, refused } = corners(&field.control);
+            for value in taken {
+                let params = with(field, value);
+                assert!(
+                    encoder.open(&params).is_ok() && encoder.width_hz(&params).is_ok(),
+                    "{} refuses {}",
+                    descriptor.type_id,
+                    params.settings
+                );
+            }
+            for value in refused {
+                let params = with(field, value);
+                assert!(
+                    matches!(
+                        encoder.open(&params).map(drop),
+                        Err(EncoderError::Settings { .. })
+                    ) && matches!(
+                        encoder.width_hz(&params),
+                        Err(EncoderError::Settings { .. })
+                    ),
+                    "{} takes {}",
+                    descriptor.type_id,
+                    params.settings
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn an_encoder_refuses_another_encoders_settings_and_an_audio_one_composes_nothing() {
     let nfm = encoder("nfm").expect("nfm encodes");
     assert!(matches!(
@@ -713,10 +756,10 @@ fn every_offered_bandwidth_builds_a_channel_filter() {
         let descriptor = decoder.descriptor();
         for field in &descriptor.settings {
             for width in offered_widths(field) {
-                let params = ChannelParams {
-                    type_id: descriptor.type_id.clone(),
-                    settings: with_width(field, width.clone()),
-                };
+                let params = ChannelParams::holding(
+                    descriptor.type_id.clone(),
+                    with_width(field, width.clone()),
+                );
                 assert!(
                     decoder.filter(&params).is_ok() && decoder.normalize(&params).is_ok(),
                     "{} offers {width} Hz but refuses it",
@@ -1109,6 +1152,130 @@ fn every_shaped_setting_stays_on_the_form_and_shapes_to_itself() {
         "{} faults:\n{}",
         faults.len(),
         faults.join("\n")
+    );
+}
+
+/// What a face showing `shown` sends once `field` is set to `value` on it.
+fn faced(
+    form: &[sdrmm_wire::SettingField],
+    shown: &ChannelParams,
+    field: &sdrmm_wire::SettingField,
+    value: serde_json::Value,
+) -> ChannelParams {
+    let mut settings = shown.settings.clone();
+    commit(form, &mut settings, field, value);
+    ChannelParams::holding(shown.type_id(), settings)
+}
+
+/// What a face showing `shown` sends to take back an edit that turned `was` into `edited`.
+fn taken_back(shown: &ChannelParams, was: &ChannelParams, edited: &ChannelParams) -> ChannelParams {
+    let mut settings = shown.settings.clone();
+    let keys = [&was.settings, &edited.settings]
+        .into_iter()
+        .filter_map(serde_json::Value::as_object)
+        .flat_map(serde_json::Map::keys);
+    for key in keys {
+        let before = was.settings.get(key);
+        if before == edited.settings.get(key) {
+            continue;
+        }
+        settings[key.as_str()] = before.cloned().unwrap_or_default();
+    }
+    ChannelParams::holding(shown.type_id(), settings)
+}
+
+/// Why one edit of `field` on a channel holding `start` does not survive a save and a reload,
+/// or does not give `start` back once taken back, if either.
+fn round_trip_fault(
+    decoder: &dyn sdrmm_decoder::Decoder,
+    start: &ChannelParams,
+    field: &sdrmm_wire::SettingField,
+    value: &serde_json::Value,
+) -> Option<String> {
+    let form = &decoder.descriptor().settings;
+    let edited = faced(form, start, field, value.clone());
+    let moved = sdrmm_decoder::reshape(decoder, Some(start), &edited).ok()?;
+    let saved = serde_json::to_string(&moved).expect("params serialize");
+    let loaded: ChannelParams = serde_json::from_str(&saved).expect("params parse");
+    match sdrmm_decoder::reshape(decoder, None, &loaded) {
+        Ok(opened) if opened == moved => {}
+        opened => return Some(format!("{saved} reloads as {opened:?}")),
+    }
+    let undone = taken_back(&moved, start, &edited);
+    match sdrmm_decoder::reshape(decoder, Some(&moved), &undone) {
+        Ok(back) if back.settings == start.settings => None,
+        Ok(back) => Some(format!(
+            "shows {} and comes back as {}",
+            moved.settings, back.settings
+        )),
+        Err(error) => Some(format!("is refused on the way back: {error}")),
+    }
+}
+
+/// Every corner of the form as one edit, from every corner the decoder takes as asked.
+fn round_trip_faults(decoder: &dyn sdrmm_decoder::Decoder) -> Vec<String> {
+    let descriptor = decoder.descriptor();
+    let defaults = home_settings(&descriptor.type_id);
+    let form = &descriptor.settings;
+    let edits: Vec<(&sdrmm_wire::SettingField, serde_json::Value)> = form
+        .iter()
+        .flat_map(|field| {
+            let taken = corners(&field.control).taken;
+            taken.into_iter().map(move |value| (field, value))
+        })
+        .collect();
+    let mut faults = Vec::new();
+    for (corner, at) in &edits {
+        let asked = cornered(form, &defaults, corner, at.clone()).params;
+        let Ok(start) = sdrmm_decoder::reshape(decoder, None, &asked) else {
+            continue;
+        };
+        if start.asked.is_some() {
+            continue;
+        }
+        for (field, value) in &edits {
+            if let Some(fault) = round_trip_fault(decoder, &start, field, value) {
+                faults.push(format!(
+                    "{} on {}, {} = {value}: {fault}",
+                    descriptor.type_id, start.settings, field.key
+                ));
+            }
+        }
+    }
+    faults
+}
+
+#[test]
+fn every_shaped_setting_survives_a_reload_and_comes_back_once_its_cause_is_undone() {
+    let faults: Vec<String> = decoders()
+        .iter()
+        .flat_map(|decoder| round_trip_faults(decoder.as_ref()))
+        .collect();
+    assert!(
+        faults.is_empty(),
+        "{} faults:\n{}",
+        faults.len(),
+        faults.join("\n")
+    );
+}
+
+#[test]
+fn a_decoder_shapes_a_setting_some_edit_of_its_form_brings_back() {
+    let shaped = decoders().iter().any(|decoder| {
+        let descriptor = decoder.descriptor();
+        let defaults = home_settings(&descriptor.type_id).params;
+        let start = sdrmm_decoder::reshape(decoder.as_ref(), None, &defaults).expect("defaults");
+        descriptor.settings.iter().any(|field| {
+            corners(&field.control).taken.into_iter().any(|value| {
+                let edited = faced(&descriptor.settings, &start, field, value);
+                sdrmm_decoder::reshape(decoder.as_ref(), Some(&start), &edited)
+                    .is_ok_and(|moved| moved.asked.is_some())
+            })
+        })
+    });
+    assert!(
+        shaped,
+        "no edit of any form is shaped, so the round trip checks nothing"
     );
 }
 

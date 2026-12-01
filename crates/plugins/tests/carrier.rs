@@ -196,10 +196,10 @@ fn a_plugin_refuses_what_it_cannot_run() {
 #[test]
 fn a_plugin_layout_and_filter_come_from_its_settings() {
     let decoder = decoder();
-    let params = ChannelParams {
-        type_id: "carrier".to_owned(),
-        settings: serde_json::json!({ "bandwidth_hz": 4_000.0 }),
-    };
+    let params = ChannelParams::holding(
+        "carrier".to_owned(),
+        serde_json::json!({ "bandwidth_hz": 4_000.0 }),
+    );
     let layout = decoder.layout(&params).expect("layout");
     assert_eq!(layout.band, (-2_000.0, 2_000.0));
     assert_eq!(

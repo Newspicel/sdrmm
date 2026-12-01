@@ -80,7 +80,9 @@ impl NativeChannel for Mpt1327Channel {
             framer: Framer::new(),
             bits: ctx.block(),
             rail: Mapping::natural(2),
-            frames: Vec::new(),
+            frames: Vec::with_capacity(framer::most_frames(
+                ctx.largest_block_at(FfskTones::CCIR_1200.baud),
+            )),
         })
     }
 }

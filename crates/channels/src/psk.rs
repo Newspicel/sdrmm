@@ -83,6 +83,8 @@ pub struct PskChannel {
     invert: bool,
     symbols: Vec<Complex<f32>>,
     products: Vec<Complex<f32>>,
+    /// The most samples one block carries, for the demodulator a settings change builds.
+    block: usize,
     lock: f32,
     symbols_seen: u32,
 }
@@ -102,6 +104,7 @@ impl NativeChannel for PskChannel {
             invert: params.invert,
             symbols: ctx.block(),
             products: ctx.block(),
+            block: ctx.largest_block,
             lock: 0.0,
             symbols_seen: 0,
         })
@@ -115,7 +118,7 @@ impl Channel for PskChannel {
         out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
-        self.demod = demodulator(params.baud.rate())?;
+        self.demod = demodulator(params.baud.rate())?.holding(self.block);
         self.baud = params.baud;
         self.invert = params.invert;
         self.restart(out);
@@ -220,14 +223,19 @@ impl VaricodeText {
         if self.text.is_empty() || !(lost || full) {
             return None;
         }
-        let text = std::mem::take(&mut self.text);
-        (locked || lost).then_some(text)
+        let text = (locked || lost).then(|| self.text.clone());
+        self.text.clear();
+        text
     }
 
-    /// The line read so far under lock, and a fresh start.
+    /// The line read so far under lock, and a fresh start in the room it already holds.
     fn cut(&mut self) -> Option<String> {
-        let cut = std::mem::take(self);
-        (cut.locked && !cut.text.is_empty()).then_some(cut.text)
+        let text = (self.locked && !self.text.is_empty()).then(|| self.text.clone());
+        self.decoder = VaricodeDecoder::default();
+        self.text.clear();
+        self.zeros = 0;
+        self.locked = false;
+        text
     }
 }
 

@@ -10591,6 +10591,17 @@
           "type"
         ],
         "properties": {
+          "asked": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The settings as asked, held while the decoder shapes some of them into `settings`, so a\nlater change shapes from what was asked. Absent while the two agree.",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "settings": {
             "type": "object",
             "additionalProperties": {},
@@ -10841,6 +10852,35 @@
                 "type": "string",
                 "enum": [
                   "PublishPose"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Asks the server's time, stamped with the asker's own in microseconds since the Unix\nepoch. A pose source asks so it can stamp its fixes on the server's clock.",
+            "required": [
+              "data",
+              "type"
+            ],
+            "properties": {
+              "data": {
+                "type": "object",
+                "description": "Asks the server's time, stamped with the asker's own in microseconds since the Unix\nepoch. A pose source asks so it can stamp its fixes on the server's clock.",
+                "required": [
+                  "sent_us"
+                ],
+                "properties": {
+                  "sent_us": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "SyncClock"
                 ]
               }
             }
@@ -11166,6 +11206,29 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "ClockReply": {
+        "type": "object",
+        "description": "One two-way time exchange in microseconds since the Unix epoch: `sent_us` on the asker's\nclock, the other two on the answerer's.",
+        "required": [
+          "sent_us",
+          "received_us",
+          "replied_us"
+        ],
+        "properties": {
+          "received_us": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "replied_us": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sent_us": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -24917,6 +24980,26 @@
           },
           {
             "type": "object",
+            "description": "Answers a `SyncClock`.",
+            "required": [
+              "data",
+              "type"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/ClockReply",
+                "description": "Answers a `SyncClock`."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ClockSync"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "required": [
               "data",
               "type"
@@ -30238,6 +30321,41 @@
                 "type": "string",
                 "enum": [
                   "added_nodes"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Stored choices of `node` its form no longer offers, moved onto ones it does.",
+            "required": [
+              "data",
+              "kind"
+            ],
+            "properties": {
+              "data": {
+                "type": "object",
+                "description": "Stored choices of `node` its form no longer offers, moved onto ones it does.",
+                "required": [
+                  "node",
+                  "fields"
+                ],
+                "properties": {
+                  "fields": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "node": {
+                    "type": "string"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "moved_choices"
                 ]
               }
             }

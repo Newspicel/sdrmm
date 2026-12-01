@@ -115,6 +115,26 @@ fn a_truncated_rice_line_is_an_error() {
     );
 }
 
+#[test]
+fn a_rice_line_decodes_in_the_room_it_is_given() {
+    let sent = line(1, 200);
+    let coded = rice_encode(PARAMS, &sent);
+    let mut room = Vec::with_capacity(PARAMS.padded());
+    let held = room.as_ptr();
+    let mut decoder = RiceLine::in_room(PARAMS, &mut room).expect("supported");
+    let mut got = Vec::new();
+    decoder.decode(&coded, &mut got).expect("decodes");
+    assert_eq!(got, sent);
+    room = decoder.into_room();
+    assert_eq!(room.as_ptr(), held);
+    let unsupported = RiceParams {
+        columns: 0,
+        ..PARAMS
+    };
+    assert!(RiceLine::in_room(unsupported, &mut room).is_err());
+    assert_eq!(room.as_ptr(), held);
+}
+
 fn image_headers(name: &str, columns: u16, lines: u16) -> Vec<u8> {
     packed_image_headers(name, columns, lines, 1)
 }

@@ -49,10 +49,7 @@ fn describe(module: &PluginModule, decoder: &DecoderManifest) -> ChannelDescript
             .map(|settings| {
                 ChannelSettings::new(
                     DEFAULT_FREQUENCY_HZ,
-                    ChannelParams {
-                        type_id: descriptor.type_id.clone(),
-                        settings,
-                    },
+                    ChannelParams::holding(descriptor.type_id.clone(), settings),
                 )
             });
     }
@@ -168,10 +165,10 @@ impl Decoder for WasmDecoder {
     }
 
     fn normalize(&self, params: &ChannelParams) -> Result<ChannelParams, ChannelError> {
-        Ok(ChannelParams {
-            type_id: params.type_id.clone(),
-            settings: self.ask(Op::Normalize, params)?,
-        })
+        Ok(ChannelParams::holding(
+            params.type_id.clone(),
+            self.ask(Op::Normalize, params)?,
+        ))
     }
 
     fn feeds(&self) -> Vec<FeedSpec> {
@@ -186,10 +183,7 @@ impl Decoder for WasmDecoder {
         };
         let reply: TuneReply = self.module.call(Op::Tune, &request).map_err(invalid)?;
         Ok(Tuned {
-            params: ChannelParams {
-                type_id: params.type_id.clone(),
-                settings: reply.settings,
-            },
+            params: ChannelParams::holding(params.type_id.clone(), reply.settings),
             offset_hz: reply.offset_hz,
         })
     }

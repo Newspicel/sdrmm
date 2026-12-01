@@ -9,7 +9,7 @@ use super::{
     decoder::{AeroChannelDecoder, AeroEvent, INPUT_RATE},
     frame::FrameEncoder,
     frame::{CODED_BITS, FRAME_BITS, FrameHeader, block_bits_for},
-    framer::{DecodedFrame, FrameSink, Framer, MergeTiming},
+    framer::{DecodedFrame, FRAME_UNITS, FrameSink, Framer, MergeTiming},
     modulate::modulate,
     oqpsk::{self, HrFramer, hr_frame_bits, modulate_oqpsk},
     su, to_message,
@@ -344,11 +344,11 @@ fn chain_frame(valid: &[bool], ended: u64, fec_corrected: u32) -> DecodedFrame {
     let units = su::build_isu_chain(0xA1B2C3, 0x44, 1, 7, &acars_user());
     DecodedFrame {
         header: FrameHeader::from_u16(0x1000),
-        units: units[..6]
-            .iter()
-            .zip(valid)
-            .map(|(unit, &valid)| valid.then(|| unit.as_slice().try_into().expect("unit")))
-            .collect(),
+        units: std::array::from_fn(|at| {
+            let passes = valid.get(at).copied().unwrap_or(false);
+            passes.then(|| units[at].as_slice().try_into().expect("unit"))
+        }),
+        unit_count: valid.len().min(FRAME_UNITS),
         fec_corrected,
         ended,
     }

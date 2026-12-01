@@ -1,6 +1,7 @@
 mod carrier;
 use sdrmm_modem::dvb::{bb, bch, ldpc};
 
+pub mod fec;
 pub mod frame;
 pub mod gse;
 mod level;

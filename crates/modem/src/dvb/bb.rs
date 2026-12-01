@@ -1,4 +1,4 @@
-use sdrmm_dsp::{Prbs, crc8_msb_table, crc8_msb_tabled, pack_msb};
+use sdrmm_dsp::{Prbs, crc8_msb_table, crc8_msb_tabled, pack_msb_into, pack_msb_slice};
 
 use super::{DISPERSAL, PACKET, SYNC};
 
@@ -289,21 +289,31 @@ impl BaseBandFrame {
 
     #[must_use]
     pub fn read(&self, bits: &[bool]) -> Option<BaseBandData> {
-        if bits.len() < self.length {
+        let mut frame = bits.get(..self.length)?.to_vec();
+        let mut data = BaseBandData {
+            header: BaseBandHeader::default(),
+            field: Vec::new(),
+        };
+        self.read_into(&mut frame, &mut data)?;
+        Some(data)
+    }
+
+    /// [`Self::read`] into `data`, whose field keeps its storage from frame to frame, so a
+    /// receiver reads frame after frame without allocating. Descrambles `bits` in place.
+    pub fn read_into(&self, bits: &mut [bool], data: &mut BaseBandData) -> Option<()> {
+        let frame = bits.get_mut(..self.length)?;
+        scramble(frame);
+        let (head, field) = frame.split_at_checked(HEADER_BITS)?;
+        let mut packed = [0u8; HEADER_BYTES];
+        pack_msb_slice(head, &mut packed);
+        let header = BaseBandHeader::parse(&packed)?;
+        let bits = usize::from(header.data_field_bits).div_ceil(8) * 8;
+        if bits > field.len().div_ceil(8) * 8 {
             return None;
         }
-        let mut frame = bits[..self.length].to_vec();
-        scramble(&mut frame);
-        let bytes = pack_msb(&frame);
-        let header = BaseBandHeader::parse(&bytes)?;
-        let end = HEADER_BYTES + usize::from(header.data_field_bits).div_ceil(8);
-        if end > bytes.len() {
-            return None;
-        }
-        Some(BaseBandData {
-            header,
-            field: bytes[HEADER_BYTES..end].to_vec(),
-        })
+        data.header = header;
+        pack_msb_into(&field[..bits.min(field.len())], &mut data.field);
+        Some(())
     }
 }
 
@@ -503,7 +513,7 @@ mod tests {
         let packets = transport(2, 11);
         let mut carry = SYNC;
         let bits = frame.build(&packets, &mut carry).expect("a frame");
-        assert_ne!(pack_msb(&bits)[6], SYNC);
+        assert_ne!(sdrmm_dsp::pack_msb(&bits)[6], SYNC);
         assert_eq!(delivered(&frame, &bits, carry), packets);
     }
 

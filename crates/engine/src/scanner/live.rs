@@ -411,12 +411,12 @@ impl Scan {
         rx: &mut Receiver<SpectrumSnapshot>,
         hz: f64,
     ) -> Result<(), Halt> {
+        self.steer(engine, rx, hz)?;
         {
             let mut status = lock_status(&self.status);
             status.state = ScanState::Holding;
             status.current_hz = hz;
         }
-        self.steer(engine, rx, hz)?;
         self.push_update(engine, true);
         Ok(())
     }

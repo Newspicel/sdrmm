@@ -168,6 +168,29 @@ jobs:
           --lib gpu::caf::tests::radar_matches_cpu_across_tiles_and_fractional_doppler
           -- --ignored --exact
 
+  c-plugin:
+    name: C plugin (ubuntu)
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rust
+        with:
+          cache: ubuntu
+          save: false
+      - name: zig
+        env:
+          VERSION: 0.17.1
+          SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+        run: |
+          name="zig-x86_64-linux-${VERSION}"
+          curl -fsSLO "https://ziglang.org/download/${VERSION}/${name}.tar.xz"
+          echo "${SHA256}  ${name}.tar.xz" | sha256sum -c -
+          tar -xJf "${name}.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/${name}" >> "$GITHUB_PATH"
+      - run: cargo test -p sdrmm-plugins --test c_plugin -- --ignored
+
   simd:
     name: x86 SIMD kernels under SDE (ubuntu)
     runs-on: ubuntu-24.04

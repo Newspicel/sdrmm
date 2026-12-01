@@ -74,6 +74,14 @@ impl Assembler {
         }
     }
 
+    /// Holds room for pictures of up to `pixels`, so starting one allocates nothing.
+    #[must_use]
+    pub fn holding(mut self, pixels: usize) -> Self {
+        self.rgb.reserve(pixels * 3);
+        self.luma.reserve(pixels);
+        self
+    }
+
     /// The picture being drawn.
     #[must_use]
     pub const fn header(&self) -> Option<&Header> {

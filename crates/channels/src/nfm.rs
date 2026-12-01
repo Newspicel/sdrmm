@@ -1268,10 +1268,16 @@ mod tests {
 
     /// The encoder set the way a receiver on `p` hears it.
     fn modulator_for(p: &NfmParams) -> Result<NfmModulator, EncoderError> {
+        let inversion = p.scrambler_mode == NfmScramblerMode::Inversion;
+        let unset = if inversion {
+            f64::NAN
+        } else {
+            DEFAULT_INVERSION_HZ
+        };
         NfmModulator::new(&NfmEncoderSettings {
             bandwidth_hz: p.bandwidth_hz,
-            inversion: p.scrambler_mode == NfmScramblerMode::Inversion,
-            inversion_hz: p.inversion_hz.unwrap_or(f64::NAN),
+            inversion,
+            inversion_hz: p.inversion_hz.unwrap_or(unset),
             compander: p.compander,
         })
     }

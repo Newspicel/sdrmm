@@ -252,6 +252,12 @@ impl Catalog {
         &self.chirps
     }
 
+    /// Every registered decoder.
+    #[must_use]
+    pub fn descriptors(&self) -> &[ChannelDescriptor] {
+        &self.descriptors
+    }
+
     pub fn descriptor(&self, type_id: &str) -> Option<&ChannelDescriptor> {
         self.descriptors
             .iter()

@@ -60,6 +60,15 @@ static RS_ENCRYPTION_SYNC: LazyLock<ReedSolomon> = LazyLock::new(|| reed_solomon
 /// RS(36,20,17) for the header.
 static RS_HEADER: LazyLock<ReedSolomon> = LazyLock::new(|| reed_solomon(16));
 
+/// Builds the codes and the interleaver a channel reads with, so no data unit builds one on
+/// the DSP thread.
+fn prepare() {
+    LazyLock::force(&RS_LINK_CONTROL);
+    LazyLock::force(&RS_ENCRYPTION_SYNC);
+    LazyLock::force(&RS_HEADER);
+    LazyLock::force(&DATA_ORDER);
+}
+
 const STATUS_START: usize = 70;
 const STATUS_STRIDE: usize = 72;
 
@@ -155,6 +164,7 @@ impl NativeChannel for P25Channel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = params(&settings)?;
         let keys = cipher_keys(&params.keys)?;
+        prepare();
         let vocoder = MbeDecoder::full_rate()
             .with_chip(open_chip(params.vocoder.as_deref(), ChipRate::Full)?);
         Ok(Self {

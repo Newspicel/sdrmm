@@ -92,6 +92,59 @@ async fn a_channel_holds_the_settings_its_decoder_shaped() {
 }
 
 #[tokio::test]
+async fn a_shaped_setting_comes_back_once_the_decoder_takes_it() {
+    let mut registry = DeviceRegistry::new();
+    registry.register(VIRTUAL_PRIORITY, Box::new(VirtualDriver::new()));
+    let engine = Engine::with_registry(registry, None);
+    let ds = engine
+        .create_device_set("virtual:band")
+        .expect("device set");
+
+    let asked = Fst4Params::default();
+    let fst4 = engine
+        .add_channel(ds, 0, at(ChannelParams::of(&asked).expect("fst4")))
+        .expect("fst4 opens");
+    let period = |period: Fst4Period| {
+        let shown: Fst4Params = held(&engine, fst4).parse().expect("fst4 settings");
+        let edit = Fst4Params { period, ..shown };
+        engine
+            .patch_channel(ds, fst4, at(ChannelParams::of(&edit).expect("fst4")))
+            .expect("a period");
+        held(&engine, fst4)
+    };
+    let long = period(Fst4Period::S300);
+    assert_eq!(
+        long.asked.as_ref().map(|asked| &asked["audio_high_hz"]),
+        Some(&serde_json::json!(asked.audio_high_hz))
+    );
+    let short = period(Fst4Period::S60);
+    assert_eq!(short, ChannelParams::of(&asked).expect("fst4"));
+
+    let narrow = AtvParams {
+        rate_hz: 2_400_000.0,
+        color: AtvColor::Pal,
+        sound_subcarrier_hz: Some(6_000_000.0),
+        ..AtvParams::default()
+    };
+    let atv = engine
+        .add_channel(ds, 0, at(ChannelParams::new("atv", &narrow).expect("atv")))
+        .expect("atv opens");
+    let shown: AtvParams = held(&engine, atv).parse().expect("atv settings");
+    let wide = AtvParams {
+        rate_hz: 20_000_000.0,
+        ..shown
+    };
+    engine
+        .patch_channel(ds, atv, at(ChannelParams::new("atv", &wide).expect("atv")))
+        .expect("a wider channel");
+    let shown: AtvParams = held(&engine, atv).parse().expect("atv settings");
+    assert_eq!(shown.color, AtvColor::Pal);
+    assert_eq!(shown.sound_subcarrier_hz, Some(6_000_000.0));
+    assert_eq!(held(&engine, atv).asked, None);
+    engine.remove_device_set(ds).expect("remove device set");
+}
+
+#[tokio::test]
 async fn a_patch_that_moves_the_input_rate_finishes_the_baseband_recording() {
     let dir = tempfile::TempDir::new().expect("temp dir");
     let mut registry = DeviceRegistry::new();

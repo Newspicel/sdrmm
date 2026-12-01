@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use sdrmm_wire::{LatLon, geo::offset_m};
 
 use crate::radiosonde::DEFAULT_SONDE_BURST_M;
@@ -23,6 +21,7 @@ const FALLEN_M: f64 = 50.0;
 const DEFAULT_ASCENT_MS: f64 = 5.0;
 const DEFAULT_SEA_DESCENT_MS: f64 = 5.0;
 const MAX_FLIGHTS: usize = 32;
+const SERIAL_ROOM: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Wind {
@@ -39,8 +38,25 @@ struct Fix {
     altitude_m: f64,
 }
 
+/// A serial's first bytes: all of any serial a sonde here sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Serial {
+    bytes: [u8; SERIAL_ROOM],
+    len: usize,
+}
+
+impl Serial {
+    fn of(serial: &str) -> Self {
+        let len = serial.len().min(SERIAL_ROOM);
+        let mut bytes = [0; SERIAL_ROOM];
+        bytes[..len].copy_from_slice(&serial.as_bytes()[..len]);
+        Self { bytes, len }
+    }
+}
+
 struct Flight {
-    winds: Box<Profile>,
+    serial: Serial,
+    winds: Profile,
     peak: Fix,
     ascended: bool,
     descending: bool,
@@ -49,10 +65,19 @@ struct Flight {
     seen: u64,
 }
 
-#[derive(Default)]
+/// The flights heard, with room for all it keeps from the start.
 pub(crate) struct Flights {
-    flights: HashMap<String, Flight>,
+    flights: Vec<Flight>,
     clock: u64,
+}
+
+impl Default for Flights {
+    fn default() -> Self {
+        Self {
+            flights: Vec::with_capacity(MAX_FLIGHTS),
+            clock: 0,
+        }
+    }
 }
 
 impl Flights {
@@ -79,25 +104,30 @@ impl Flights {
         frame.forecast = flight.forecast(fix, climb_ms, params);
     }
 
+    /// The flight of `serial`, a new one taking the oldest's place once all are in use.
     fn flight(&mut self, serial: &str, fix: Fix) -> Option<&mut Flight> {
-        if !self.flights.contains_key(serial) {
-            if self.flights.len() >= MAX_FLIGHTS {
-                self.evict_oldest();
-            }
-            self.flights.insert(serial.to_owned(), Flight::new(fix));
-        }
-        self.flights.get_mut(serial)
-    }
-
-    fn evict_oldest(&mut self) {
-        if let Some(oldest) = self
+        let serial = Serial::of(serial);
+        let known = self
             .flights
             .iter()
-            .min_by_key(|(_, flight)| flight.seen)
-            .map(|(serial, _)| serial.clone())
-        {
-            self.flights.remove(&oldest);
-        }
+            .position(|flight| flight.serial == serial);
+        let at = match known {
+            Some(at) => at,
+            None if self.flights.len() < MAX_FLIGHTS => {
+                self.flights.push(Flight::new(serial, fix));
+                self.flights.len() - 1
+            }
+            None => {
+                let (oldest, _) = self
+                    .flights
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, flight)| flight.seen)?;
+                self.flights[oldest] = Flight::new(serial, fix);
+                oldest
+            }
+        };
+        self.flights.get_mut(at)
     }
 }
 
@@ -123,9 +153,10 @@ fn thinning(altitude_m: f64) -> f64 {
 }
 
 impl Flight {
-    fn new(fix: Fix) -> Self {
+    fn new(serial: Serial, fix: Fix) -> Self {
         Self {
-            winds: Box::new([Wind::default(); LAYERS]),
+            serial,
+            winds: [Wind::default(); LAYERS],
             peak: fix,
             ascended: false,
             descending: false,
@@ -396,7 +427,32 @@ mod tests {
             flights.observe(&mut next, &params);
         }
         assert_eq!(flights.flights.len(), MAX_FLIGHTS);
-        assert!(!flights.flights.contains_key("S0"));
+        let kept = |serial: &str| {
+            flights
+                .flights
+                .iter()
+                .any(|flight| flight.serial == Serial::of(serial))
+        };
+        assert!(!kept("S0"));
+        assert!(kept("S1") && kept(&format!("S{MAX_FLIGHTS}")));
+    }
+
+    #[test]
+    fn a_new_flight_takes_no_memory() {
+        let mut flights = Flights::default();
+        let params = RadiosondeParams::default();
+        let mut frames: Vec<RadiosondeFrame> = (0..=MAX_FLIGHTS)
+            .map(|index| {
+                let mut next = frame(LAUNCH, 0.0, 0.0, (0.0, 0.0));
+                next.serial = format!("S{index}");
+                next
+            })
+            .collect();
+        sdrmm_test_support::assert_no_alloc("a flight first heard", || {
+            for next in &mut frames {
+                flights.observe(next, &params);
+            }
+        });
     }
 
     #[test]
