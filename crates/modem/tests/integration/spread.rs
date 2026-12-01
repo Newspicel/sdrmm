@@ -4,18 +4,17 @@ use sdrmm_modem::spread::FhssDemod;
 use sdrmm_modem_test_support::ber::{
     Curve, MIN_ERRORS_PER_POINT,
     catalog::{
-        FULL_ERRORS, Tier,
+        self, Tier,
         spread::{
-            BARKER11_AWGN, BARKER11_GRID, BARKER11_QPSK_AWGN, BARKER11_QPSK_GRID,
-            BARKER11_QPSK_SEED, BARKER11_SEED, CCK_LIMITS, CCK11_AWGN, CCK11_GRID, CCK11_SEED,
-            CCK55_AWGN, CCK55_GRID, CCK55_SEED, CHIP_SAMPLE_RATE, CHIP_SPS, CSS_BANDWIDTH,
-            CSS_LIMITS, CSS_PREAMBLE, CSS_SF7_AWGN, CSS_SF7_GRID, CSS_SF7_SEED, CSS_SF10_AWGN,
-            CSS_SF10_GRID, CSS_SF10_SEED, CSS_SF12_AWGN, CSS_SF12_GRID, CSS_SF12_LIMITS,
+            BARKER11_AWGN, BARKER11_GRID, BARKER11_QPSK_AWGN, BARKER11_QPSK_GRID, BARKER11_SEED,
+            CCK_LIMITS, CCK11_AWGN, CCK11_SEED, CCK55_AWGN, CHIP_SAMPLE_RATE, CHIP_SPS,
+            CSS_BANDWIDTH, CSS_LIMITS, CSS_PREAMBLE, CSS_SF7_AWGN, CSS_SF7_GRID, CSS_SF7_SEED,
+            CSS_SF10_AWGN, CSS_SF10_GRID, CSS_SF12_AWGN, CSS_SF12_GRID, CSS_SF12_LIMITS,
             CSS_SF12_SEED, CSS_SHARED_CARRIER_HZ, DSSS_LIMITS, DSSS_PAYLOAD, FHSS_AWGN, FHSS_GRID,
-            FHSS_LIMITS, FHSS_SEED, FULL_CAP, HOP_CHANNELS, M31_AWGN, M31_GRID, M31_LIMITS,
-            M31_SEED, PREAMBLE, barker11_link, barker11_qpsk_link, cck11_link, cck55_link,
-            css_alias_ppm, css_link, css_overhead_db, css_payload, dsss_overhead_db, fhss_link,
-            hop_sequence, m31_link,
+            FHSS_LIMITS, FHSS_SEED, HOP_CHANNELS, M31_AWGN, M31_GRID, M31_LIMITS, M31_SEED,
+            PREAMBLE, barker11_link, barker11_qpsk_link, cck11_link, cck55_link, css_alias_ppm,
+            css_link, css_overhead_db, css_payload, dsss_overhead_db, fhss_link, hop_sequence,
+            m31_link,
         },
     },
     e2e::{Payloads, channel_at_margin, loopback},
@@ -26,57 +25,28 @@ use sdrmm_modem_test_support::ber::{
 };
 
 use crate::baselines::{baseline_path, load_curve, sensitivity};
-use crate::limit_rows::{axis_row, axis_row_apart};
+use crate::limit_rows::{axis_row, axis_row_apart, robust_axis_row};
 
-type Row = (
-    &'static str,
-    fn() -> Link,
-    &'static [f64],
-    u64,
-    &'static str,
-);
+type Row = (&'static str, fn() -> Link, &'static str);
 
 const ROWS: &[Row] = &[
-    (
-        "barker-11 bpsk",
-        barker11_link,
-        BARKER11_GRID,
-        BARKER11_SEED,
-        BARKER11_AWGN,
-    ),
-    (
-        "barker-11 qpsk",
-        barker11_qpsk_link,
-        BARKER11_QPSK_GRID,
-        BARKER11_QPSK_SEED,
-        BARKER11_QPSK_AWGN,
-    ),
-    ("m31 bpsk", m31_link, M31_GRID, M31_SEED, M31_AWGN),
-    ("cck 8-bit", cck11_link, CCK11_GRID, CCK11_SEED, CCK11_AWGN),
-    ("cck 4-bit", cck55_link, CCK55_GRID, CCK55_SEED, CCK55_AWGN),
-    (
-        "css sf7",
-        css_sf7_link,
-        CSS_SF7_GRID,
-        CSS_SF7_SEED,
-        CSS_SF7_AWGN,
-    ),
-    (
-        "css sf10",
-        css_sf10_link,
-        CSS_SF10_GRID,
-        CSS_SF10_SEED,
-        CSS_SF10_AWGN,
-    ),
-    (
-        "css sf12",
-        css_sf12_link,
-        CSS_SF12_GRID,
-        CSS_SF12_SEED,
-        CSS_SF12_AWGN,
-    ),
-    ("fhss barker-11", fhss_link, FHSS_GRID, FHSS_SEED, FHSS_AWGN),
+    ("barker-11 bpsk", barker11_link, BARKER11_AWGN),
+    ("barker-11 qpsk", barker11_qpsk_link, BARKER11_QPSK_AWGN),
+    ("m31 bpsk", m31_link, M31_AWGN),
+    ("cck 8-bit", cck11_link, CCK11_AWGN),
+    ("cck 4-bit", cck55_link, CCK55_AWGN),
+    ("css sf7", css_sf7_link, CSS_SF7_AWGN),
+    ("css sf10", css_sf10_link, CSS_SF10_AWGN),
+    ("css sf12", css_sf12_link, CSS_SF12_AWGN),
+    ("fhss barker-11", fhss_link, FHSS_AWGN),
 ];
+
+/// The sweep the catalog commits a curve with: its grid, seed and trial cap.
+fn full(stem: &str) -> Tier {
+    catalog::measurement(stem)
+        .expect("every spread curve is registered")
+        .full
+}
 
 fn css_sf7_link() -> Link {
     css_link(7)
@@ -102,7 +72,7 @@ fn every_chain_round_trips_clean_at_high_ebn0() {
 fn every_committed_curve_matches_its_baseline() {
     let committed: Vec<(Tier, Curve)> = ROWS
         .iter()
-        .map(|(_, _, grid, seed, stem)| (Tier::full(grid, *seed, FULL_CAP), load_curve(stem)))
+        .map(|(_, _, stem)| (full(stem), load_curve(stem)))
         .collect();
     let prefixes: Vec<Prefix<'_>> = ROWS
         .iter()
@@ -119,7 +89,7 @@ fn every_committed_curve_matches_its_baseline() {
 
 #[test]
 fn every_committed_point_is_above_the_error_floor() {
-    for (name, _, _, _, stem) in ROWS {
+    for (name, _, stem) in ROWS {
         for point in load_curve(stem).points {
             assert!(
                 point.errors >= MIN_ERRORS_PER_POINT,
@@ -348,9 +318,6 @@ fn the_payload_survives_a_hopping_channel_with_the_sequencer_known() {
 const PROBE_ERRORS: u64 = 120;
 const PROBE_BITS: u64 = 30_000;
 
-const JAMMER_ERRORS: u64 = 400;
-const JAMMER_BITS: u64 = 500_000;
-
 const DSSS_PROFILE_GRID: [f64; 6] = [5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
 const CCK_PROFILE_GRID: [f64; 6] = [4.0, 5.0, 6.0, 7.0, 8.0, 9.0];
 const CSS_PROFILE_GRID: [f64; 6] = [2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
@@ -367,21 +334,19 @@ fn probe(link: &Link, spec: &ChannelSpec, op_db: f64, seed: u64) -> f64 {
 }
 
 fn jammer_row(link: &Link, op_db: f64, seed: u64, half_band_cycles: f64) -> LimitRow {
-    shifted_jammer_row("narrowband J/C", |jc_db| {
-        limits::measure_ber(
+    shifted_jammer_row("narrowband J/C", seed, |seed, jc_db| {
+        probe(
             link,
             &ChannelSpec::default().cochannel(Interferer::narrowband(-jc_db, half_band_cycles)),
             op_db,
             seed,
-            JAMMER_ERRORS,
-            JAMMER_BITS,
         )
     })
 }
 
-fn shifted_jammer_row(axis: &str, ber_at: impl Fn(f64) -> f64) -> LimitRow {
-    let mut row = axis_row(axis, "dB", JAMMER_AXIS_DB, 0.1, |shifted| {
-        ber_at(shifted - JAMMER_FLOOR_DB)
+fn shifted_jammer_row(axis: &str, seed: u64, ber_at: impl Fn(u64, f64) -> f64) -> LimitRow {
+    let mut row = robust_axis_row(axis, "dB", JAMMER_AXIS_DB, 0.1, seed, |seed, shifted| {
+        ber_at(seed, shifted - JAMMER_FLOOR_DB)
     });
     row.threshold -= JAMMER_FLOOR_DB;
     row
@@ -444,8 +409,8 @@ fn chip_domain_rows(link: &Link, op_db: f64, seed: u64, profile_grid: &[f64]) ->
                 seed,
             )
         }),
-        shifted_jammer_row("parked jammer J/C", |jc_db| {
-            limits::measure_ber(
+        shifted_jammer_row("parked jammer J/C", seed, |seed, jc_db| {
+            probe(
                 link,
                 &ChannelSpec::default().cochannel(Interferer::parked(
                     -jc_db,
@@ -453,8 +418,6 @@ fn chip_domain_rows(link: &Link, op_db: f64, seed: u64, profile_grid: &[f64]) ->
                 )),
                 op_db,
                 seed,
-                JAMMER_ERRORS,
-                JAMMER_BITS,
             )
         }),
         limits::measure_profile_degradation(
@@ -479,7 +442,7 @@ fn css_rows(link: &Link, op_db: f64, seed: u64) -> Vec<LimitRow> {
                 seed,
             )
         }),
-        axis_row("frequency drift", "Hz/s", 1e6, 100.0, |hz_s| {
+        robust_axis_row("frequency drift", "Hz/s", 1e6, 100.0, seed, |seed, hz_s| {
             probe(
                 link,
                 &ChannelSpec::default().drift(Drift::from_hz_per_s(hz_s, CSS_BANDWIDTH)),
@@ -583,14 +546,12 @@ fn hopping_rows(link: &Link, op_db: f64, seed: u64) -> Vec<LimitRow> {
     let sequence = hop_sequence(11);
     let offset = sequence.offset_cycles(HOP_CHANNELS / 2);
     vec![
-        shifted_jammer_row("parked jammer J/C", |jc_db| {
-            limits::measure_ber(
+        shifted_jammer_row("parked jammer J/C", seed, |seed, jc_db| {
+            probe(
                 link,
                 &ChannelSpec::default().cochannel(Interferer::parked(-jc_db, offset)),
                 op_db,
                 seed,
-                JAMMER_ERRORS,
-                JAMMER_BITS,
             )
         }),
         jammer_row(link, op_db, seed, 0.5 / CHIP_SPS as f64),
@@ -690,14 +651,15 @@ fn the_chirp_entry_absorbs_a_carrier_offset_the_chip_entries_cannot() {
     );
 }
 
-fn remeasure_curve(link: &Link, grid: &[f64], seed: u64, name: &str) -> Curve {
+fn remeasure_curve(link: &Link, name: &str) -> Curve {
+    let tier = full(name);
     let measured = sweep::measure_ber(
         link,
         &ChannelSpec::default(),
-        grid,
-        seed,
-        FULL_ERRORS,
-        FULL_CAP,
+        tier.grid,
+        tier.seed,
+        tier.min_errors,
+        tier.max_trial_bits,
     );
     let thin = sweep::thin_points(name, &measured);
     assert!(thin.is_empty(), "{}", thin.join("\n"));
@@ -708,9 +670,9 @@ fn remeasure_curve(link: &Link, grid: &[f64], seed: u64, name: &str) -> Curve {
 #[test]
 #[ignore = "full sweep; run in release to (re)generate the committed curves"]
 fn measure_all_curves_full() {
-    for (name, link, grid, seed, stem) in ROWS {
+    for (name, link, stem) in ROWS {
         println!("--- {name}");
-        remeasure_curve(&link(), grid, *seed, stem);
+        remeasure_curve(&link(), stem);
     }
 }
 
@@ -718,19 +680,19 @@ fn measure_table_full(
     stem: &str,
     entry: &str,
     link: &Link,
-    grid: &[f64],
-    seed: u64,
+    curve: &str,
     rows: impl Fn(f64) -> Vec<LimitRow>,
 ) {
+    let tier = full(curve);
     let sensitivity = limits::measure_sensitivity(
         link,
         &ChannelSpec::default(),
-        grid,
-        seed,
-        FULL_ERRORS,
-        FULL_CAP,
+        tier.grid,
+        tier.seed,
+        tier.min_errors,
+        tier.max_trial_bits,
     );
-    let mut table = LimitsTable::new(entry, seed, &sensitivity);
+    let mut table = LimitsTable::new(entry, tier.seed, &sensitivity);
     let op_db = table
         .operating_point_db()
         .expect("grid must bracket BER 1e-3");
@@ -746,50 +708,29 @@ fn measure_all_limits_full() {
         DSSS_LIMITS,
         "dsss-barker11-bpsk",
         &barker,
-        BARKER11_GRID,
-        BARKER11_SEED,
+        BARKER11_AWGN,
         |op| chip_domain_rows(&barker, op, BARKER11_SEED ^ 0x11e5, &DSSS_PROFILE_GRID),
     );
     let m31 = m31_link();
-    measure_table_full(
-        M31_LIMITS,
-        "dsss-m31-bpsk",
-        &m31,
-        M31_GRID,
-        M31_SEED,
-        |op| jammer_only_rows(&m31, op, M31_SEED ^ 0x11e5),
-    );
+    measure_table_full(M31_LIMITS, "dsss-m31-bpsk", &m31, M31_AWGN, |op| {
+        jammer_only_rows(&m31, op, M31_SEED ^ 0x11e5)
+    });
     let cck = cck11_link();
-    measure_table_full(CCK_LIMITS, "cck-8bit", &cck, CCK11_GRID, CCK11_SEED, |op| {
+    measure_table_full(CCK_LIMITS, "cck-8bit", &cck, CCK11_AWGN, |op| {
         chip_domain_rows(&cck, op, CCK11_SEED ^ 0x11e5, &CCK_PROFILE_GRID)
     });
     let css = css_link(7);
-    measure_table_full(
-        CSS_LIMITS,
-        "css-sf7",
-        &css,
-        CSS_SF7_GRID,
-        CSS_SF7_SEED,
-        |op| css_rows(&css, op, CSS_SF7_SEED ^ 0x11e5),
-    );
+    measure_table_full(CSS_LIMITS, "css-sf7", &css, CSS_SF7_AWGN, |op| {
+        css_rows(&css, op, CSS_SF7_SEED ^ 0x11e5)
+    });
     let css12 = css_link(12);
-    measure_table_full(
-        CSS_SF12_LIMITS,
-        "css-sf12",
-        &css12,
-        CSS_SF12_GRID,
-        CSS_SF12_SEED,
-        |op| css_clock_rows(css_sf12_link, op, CSS_SF12_SEED ^ 0x11e5),
-    );
+    measure_table_full(CSS_SF12_LIMITS, "css-sf12", &css12, CSS_SF12_AWGN, |op| {
+        css_clock_rows(css_sf12_link, op, CSS_SF12_SEED ^ 0x11e5)
+    });
     let fhss = fhss_link();
-    measure_table_full(
-        FHSS_LIMITS,
-        "fhss-barker11",
-        &fhss,
-        FHSS_GRID,
-        FHSS_SEED,
-        |op| hopping_rows(&fhss, op, FHSS_SEED ^ 0x11e5),
-    );
+    measure_table_full(FHSS_LIMITS, "fhss-barker11", &fhss, FHSS_AWGN, |op| {
+        hopping_rows(&fhss, op, FHSS_SEED ^ 0x11e5)
+    });
 }
 
 #[test]

@@ -7,7 +7,9 @@ use sdrmm_decoder::{
     Channel, ChannelCtx, ChannelError, ChannelFront, ChannelOutputs, DecodedImage, Decoder, Retune,
     Tally, create, input_rate, retune_of,
 };
-use sdrmm_decoder_test_support::allocations::{assert_first_find_holds, read};
+use sdrmm_decoder_test_support::allocations::{
+    assert_first_find_holds, longest_block, read, reserved,
+};
 use sdrmm_decoder_test_support::{complex_noise, settings};
 use sdrmm_wire::EventContract;
 use sdrmm_wire::{Capability, ChannelParams, ChannelSettings, DecoderEvent, EventKind};
@@ -166,12 +168,16 @@ impl Heard {
     }
 }
 
+/// The most a default channel may reserve as it opens, unless its fixture allows it more.
+const USUAL_RESERVE: usize = 16 << 20;
+
 /// What a decoder must read from its positive fixture, and the fixture.
 pub(crate) struct Positive {
     carries: &'static [&'static str],
     at: Option<(f64, f64)>,
     audio_samples: usize,
     pictures: usize,
+    reserve: usize,
     fixture: fn() -> Fixture,
 }
 
@@ -182,6 +188,7 @@ pub(crate) const fn reads(carries: &'static [&'static str]) -> Expected {
         at: None,
         audio_samples: 0,
         pictures: 0,
+        reserve: USUAL_RESERVE,
     }
 }
 
@@ -190,6 +197,7 @@ pub(crate) struct Expected {
     at: Option<(f64, f64)>,
     audio_samples: usize,
     pictures: usize,
+    reserve: usize,
 }
 
 impl Expected {
@@ -211,6 +219,15 @@ impl Expected {
         Self { pictures, ..self }
     }
 
+    /// Lets a default channel reserve up to `bytes` as it opens, for a decoder that has to
+    /// hold more than most do.
+    pub(crate) const fn reserving(self, bytes: usize) -> Self {
+        Self {
+            reserve: bytes,
+            ..self
+        }
+    }
+
     /// The positive this expectation makes of the fixture `fixture` makes.
     pub(crate) const fn hearing(self, fixture: fn() -> Fixture) -> Positive {
         Positive {
@@ -218,6 +235,7 @@ impl Expected {
             at: self.at,
             audio_samples: self.audio_samples,
             pictures: self.pictures,
+            reserve: self.reserve,
             fixture,
         }
     }
@@ -621,6 +639,25 @@ pub(crate) fn finds_without_growing(decoder: &dyn Decoder, expected: &Positive) 
         "{type_id} read nothing"
     );
     assert_first_find_holds(type_id, &first, &again);
+}
+
+/// Opens `decoder` on its defaults for the engine's longest block: one more such channel
+/// reserves no more than its fixture allows.
+pub(crate) fn reserves_within_its_bound(decoder: &dyn Decoder, expected: &Positive) {
+    let descriptor = decoder.descriptor();
+    let settings = descriptor.defaults.clone().expect("defaults");
+    let rate = input_rate(&settings.params);
+    let ctx = ChannelCtx {
+        input_rate: rate,
+        largest_block: longest_block(rate),
+    };
+    let held = reserved(|| create(ctx, &settings).expect("opens"));
+    assert!(
+        held <= expected.reserve as i64,
+        "{} reserves {held} bytes as it opens, over the {} it may",
+        descriptor.type_id,
+        expected.reserve
+    );
 }
 
 /// Runs `decoder`'s positive fixture and checks it read what it must, in kinds it declares.

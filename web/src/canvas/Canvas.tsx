@@ -59,6 +59,7 @@ import { type MenuPlace, menuPlace } from "./menuPlace";
 import { flowTypeOf, NODE_TYPES } from "./nodes";
 import { ReplaceDecoder } from "./nodes/ReplaceDecoder";
 import { PeerLayer } from "./PeerLayer";
+import { PanelSlide } from "./placement";
 import { focusNode } from "./selection";
 import { isTyping } from "./useHotkeys";
 
@@ -147,6 +148,7 @@ export function Canvas() {
   const { isValidConnection, onConnect, onConnectStart, onConnectEnd } = useConnections(workspace);
   const viewportKey = rememberedKey("viewport", workspace.id);
   const [saved] = useState(() => readRemembered(viewportKey, null, IS_SAVED_VIEWPORT));
+  const [slide] = useState(() => new PanelSlide());
   useFitOnceMeasured(saved === null);
   const { screenToFlowPosition } = useReactFlow();
 
@@ -221,7 +223,7 @@ export function Canvas() {
         }}
         onMoveEnd={(_event, viewport) => {
           zoomSettled(viewport.zoom);
-          storeRemembered(viewportKey, viewport);
+          storeRemembered(viewportKey, slide.own(viewport));
         }}
         onNodeContextMenu={
           canEdit ? (event, node) => openMenu(event, { kind: "node", id: node.id }) : undefined
@@ -246,7 +248,7 @@ export function Canvas() {
       >
         <Background variant={BackgroundVariant.Dots} gap={grid.step} size={1} className="!bg-bg" />
         <PeerLayer nodes={nodes} />
-        <KeepInView node={workspace.inspected} />
+        <KeepInView node={workspace.inspected} slide={slide} />
       </ReactFlow>
       {menu !== null && (
         <ContextMenu

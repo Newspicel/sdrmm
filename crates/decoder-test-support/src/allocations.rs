@@ -11,6 +11,30 @@ use sdrmm_wire::ChannelStatus;
 /// The samples the engine holds on top of the block it cuts.
 pub const SLACK: usize = 64;
 
+/// The longest block the engine hands a channel fed at `rate`: the one it cuts for a radio
+/// running at that same rate, and the slack it holds on top.
+#[must_use]
+pub fn longest_block(rate: f64) -> usize {
+    let cut = if rate >= 8_192_000.0 {
+        8_192
+    } else if rate >= 4_096_000.0 {
+        4_096
+    } else {
+        2_048
+    };
+    cut + SLACK
+}
+
+/// The bytes one more channel holds once `open` built it. One of its kind is open already, so
+/// the tables they share are not counted.
+pub fn reserved<T>(mut open: impl FnMut() -> T) -> i64 {
+    let shares = open();
+    let mut opened = None;
+    let reserved = measure_growth(|| opened = Some(open()));
+    drop((shares, opened));
+    reserved
+}
+
 /// Outputs with the room the engine holds for a block of `block` samples at `rate`.
 #[must_use]
 pub fn host_outputs(block: usize, rate: f64) -> ChannelOutputs {

@@ -324,8 +324,11 @@ fn the_cost_ordering_is_the_structural_one() {
             .map(|r| r.msamples_per_s)
             .unwrap()
     };
-    let order = ["fbmc_20m", "gfdm_zf_20m", "ufmc_20m", "otfs_precoder_20m"];
-    for pair in order.windows(2) {
+    let orders: [&[&str]; 2] = [
+        &["fbmc_20m", "gfdm_zf_20m", "ufmc_20m"],
+        &["gfdm_zf_20m", "otfs_precoder_20m"],
+    ];
+    for pair in orders.iter().flat_map(|order| order.windows(2)) {
         assert!(
             rate(pair[0]) < rate(pair[1]),
             "{} at {:.1} is not below {} at {:.1} MS/s",

@@ -29,6 +29,7 @@ import {
 const BAND: DeviceRef = { backend: "virtual", key: "band" };
 const KRAKEN: DeviceRef = { backend: "virtual", key: "kraken5" };
 const BAND_CENTER_HZ = 100_000_000;
+const ATV_RECORDING_RATE_HZ = 2_400_000;
 const ISS_TLE = [
   "ISS (ZARYA)",
   "1 25544U 98067A   24001.50000000  .00016717  00000-0  30306-3 0  9999",
@@ -148,6 +149,11 @@ async function midScan(shell: Locator): Promise<void> {
 
 async function fitForCapture(page: Page): Promise<void> {
   await fitPatch(page);
+  await letGo(page);
+}
+
+/** Closes the inspector and drops the selection, so a capture shows the whole patch. */
+async function letGo(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
   const box = await page.locator(".react-flow__pane").boundingBox();
   if (box === null) {
@@ -180,6 +186,7 @@ export async function listen(page: Page, id: string): Promise<void> {
   const shell = face(page, id);
   await shell.click();
   await shell.getByRole("button", { name: /^play$/i }).click();
+  await letGo(page);
 }
 
 function bandPatch(): WorkspaceSnapshot {
@@ -568,12 +575,20 @@ const atv: Scene = {
       if (params.type !== "atv") {
         throw new Error("an ATV channel");
       }
-      return { params: paramsWith(params.type, { ...params.settings, interlace: true }) };
+      return {
+        params: paramsWith(params.type, {
+          ...params.settings,
+          rate_hz: ATV_RECORDING_RATE_HZ,
+          interlace: true,
+        }),
+      };
     });
     await fitForCapture(page);
   },
   async ready(page) {
-    await expect(face(page, "video").locator("canvas")).toBeVisible({ timeout: 60_000 });
+    const video = face(page, "video");
+    await expect(video.locator("canvas")).toBeVisible({ timeout: 60_000 });
+    await expect(video).toContainText(/Picture\s*\d+\s*×\s*\d+/, { timeout: 60_000 });
   },
 };
 

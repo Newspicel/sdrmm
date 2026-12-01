@@ -4,14 +4,16 @@ use std::{
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use sdrmm_device::Stop;
 use sdrmm_wire::DeviceSetStatus;
+use tokio::sync::broadcast::{self, error::TryRecvError};
 
 use crate::{
     CaptureRuntime, DeviceSetState, Engine, EngineError, Inner, NetworkExportState,
+    SpectrumSnapshot,
     history::TimeMachineState,
     lock_runtime,
     network_export::{NetworkExportTap, NetworkRefeed},
@@ -32,7 +34,10 @@ const RADIO_POLL: Duration = Duration::from_millis(50);
 /// fault: the runtime that took over opens its lane outputs a moment after it starts.
 const SETTLE_TRIES: u32 = 100;
 
-/// Carries a scan or hunt over a radio that went down or restarted under it.
+/// How long a lane shows no spectrum before it counts as quiet.
+const QUIET: Duration = Duration::from_millis(250);
+
+/// Carries a scan or hunt over a radio that went down, restarted or fell silent under it.
 #[derive(Default)]
 pub(crate) struct Outage {
     tries: u32,
@@ -57,24 +62,43 @@ impl Outage {
         Some(!(up && failed) || (waits && self.tries < SETTLE_TRIES))
     }
 
-    /// Waits for the radio to come back from a fault, for a reader that failed while it ran:
-    /// its failure stands until then. False when `stop` calls the wait off, or the set or the
-    /// engine is gone.
-    pub(crate) fn reattached(&mut self, engine: &Weak<Engine>, ds: u32, stop: &Stop) -> bool {
-        let Some(failed_at) = reattached(engine, ds) else {
-            return false;
-        };
+    /// Waits for `lane`, a set and its stream, to show spectrum again after it fell quiet, for
+    /// a reader that failed while its radio ran: its failure stands until then. `quiet` says
+    /// the lane's silence is what failed it, so the next frame ends the wait, whether the radio
+    /// streams again on its own or came back from a fault. A reader that failed otherwise waits
+    /// for the lane to fall quiet first. False when `stop` calls the wait off, or the set or
+    /// the engine is gone.
+    pub(crate) fn speaks(
+        &mut self,
+        engine: &Weak<Engine>,
+        lane: (u32, u32),
+        stop: &Stop,
+        mut quiet: bool,
+    ) -> bool {
+        let mut tap = None;
+        let mut heard = Instant::now();
         loop {
+            if tap.is_none() {
+                match subscribed(engine, lane) {
+                    None => return false,
+                    Some(Err(_)) => quiet = true,
+                    Some(Ok(spectrum)) => tap = Some(spectrum),
+                }
+            }
             if !stop.sleep(RADIO_POLL) {
                 return false;
             }
-            match reattached(engine, ds) {
-                None => return false,
-                Some(now) if now == failed_at => {}
-                Some(_) => {
+            match tap.as_mut().map(broadcast::Receiver::try_recv) {
+                Some(Ok(_) | Err(TryRecvError::Lagged(_))) if quiet => {
                     self.tries = 0;
                     return true;
                 }
+                Some(Ok(_) | Err(TryRecvError::Lagged(_))) => heard = Instant::now(),
+                Some(Err(TryRecvError::Closed)) => quiet = true,
+                Some(Err(TryRecvError::Empty)) | None => quiet |= heard.elapsed() >= QUIET,
+            }
+            if quiet {
+                tap = None;
             }
         }
     }
@@ -92,10 +116,16 @@ impl Outage {
     }
 }
 
-fn reattached(engine: &Weak<Engine>, ds: u32) -> Option<u64> {
-    let engine = engine.upgrade()?;
-    let inner = engine.lock();
-    Some(inner.device_sets.get(&ds)?.reattached)
+/// The spectrum of a lane as its radio's runtime of now sends it, or why it has none. `None`
+/// once the set or the engine is gone.
+fn subscribed(
+    engine: &Weak<Engine>,
+    (ds, stream): (u32, u32),
+) -> Option<Result<broadcast::Receiver<SpectrumSnapshot>, EngineError>> {
+    match engine.upgrade()?.subscribe_spectrum(ds, stream) {
+        Err(EngineError::DeviceSetNotFound(_)) => None,
+        spectrum => Some(spectrum),
+    }
 }
 
 fn radio_returned(engine: &Weak<Engine>, ds: u32, stop: &Stop) -> bool {

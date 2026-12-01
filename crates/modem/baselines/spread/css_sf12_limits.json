@@ -3,7 +3,7 @@
   "seed": 23570,
   "sensitivity_db_1e2": 2.4785074999936882,
   "sensitivity_db_1e3": 3.6361507602687917,
-  "sensitivity_db_1e4": null,
+  "sensitivity_db_1e4": 4.472692483904821,
   "rows": [
     {
       "axis": "sample clock",

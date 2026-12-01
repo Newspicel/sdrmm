@@ -55,6 +55,10 @@ fn slot<C: NativeChannel + Settles + 'static>(
     Fixture::new(params, iq).opened_by(settling::<C>)
 }
 
+/// What a default channel with two-minute slots may reserve as it opens: the slot it fills
+/// and the ones waiting on the decode thread.
+const LONG_SLOT_RESERVE: usize = 30 << 20;
+
 fn wsjt(type_id: &str) -> ChannelParams {
     ChannelParams::new(type_id, &WsjtParams::default()).expect("weak-signal settings")
 }
@@ -83,6 +87,7 @@ pub(crate) fn wspr_decoder() -> Positive {
         r#""grid":"FN42""#,
         r#""power_dbm":37"#,
     ])
+    .reserving(LONG_SLOT_RESERVE)
     .hearing(|| {
         slot::<WsprChannel>(
             ChannelParams::new("wspr", &WsprParams::default()).expect("wspr settings"),
@@ -124,12 +129,14 @@ pub(crate) fn fst4_decoder() -> Positive {
 }
 
 pub(crate) fn fst4w_decoder() -> Positive {
-    reads(&[r#""callsign":"K1ABC""#, r#""power_dbm":37"#]).hearing(|| {
-        slot::<Fst4wChannel>(
-            ChannelParams::of(&Fst4wParams::default()).expect("fst4w settings"),
-            synth::fst4w_slot("K1ABC", "FN42", 37, 1_500.0).expect("a synthetic signal"),
-        )
-    })
+    reads(&[r#""callsign":"K1ABC""#, r#""power_dbm":37"#])
+        .reserving(LONG_SLOT_RESERVE)
+        .hearing(|| {
+            slot::<Fst4wChannel>(
+                ChannelParams::of(&Fst4wParams::default()).expect("fst4w settings"),
+                synth::fst4w_slot("K1ABC", "FN42", 37, 1_500.0).expect("a synthetic signal"),
+            )
+        })
 }
 
 pub(crate) fn jt65_decoder() -> Positive {

@@ -1,39 +1,39 @@
 {
-  "label": "orthogonal 8-FSK, spacing 1 cycle/symbol, 4800 baud at 48000 Hz (10 S/sym), continuous phase -> matched tone filterbank + feedforward burst timing, 16+24 symbol overhead in Eb, release, uncoded BER, seed 0xf58",
+  "label": "orthogonal 8-FSK, spacing 1 cycle/symbol, 4800 baud at 48000 Hz (10 sps), continuous phase -> matched tone filterbank + feedforward burst timing, 16+24 symbol overhead in Eb, release, uncoded BER, seed 0xf58",
   "points": [
     {
       "ebn0_db": 4.0,
-      "errors": 2208,
-      "trials": 67584
+      "errors": 20435,
+      "trials": 614400
     },
     {
       "ebn0_db": 5.0,
-      "errors": 2003,
-      "trials": 141312
+      "errors": 8541,
+      "trials": 614400
     },
     {
       "ebn0_db": 6.0,
-      "errors": 2001,
-      "trials": 442368
+      "errors": 2778,
+      "trials": 614400
     },
     {
       "ebn0_db": 7.0,
-      "errors": 2003,
-      "trials": 1726464
+      "errors": 2005,
+      "trials": 1769472
     },
     {
       "ebn0_db": 8.0,
-      "errors": 734,
+      "errors": 719,
       "trials": 4005888
     },
     {
       "ebn0_db": 9.0,
-      "errors": 81,
+      "errors": 79,
       "trials": 4005888
     },
     {
       "ebn0_db": 10.0,
-      "errors": 2,
+      "errors": 1,
       "trials": 4005888
     },
     {

@@ -227,8 +227,8 @@ pub struct Meter {
     histogram: Vec<f32>,
     smoothed: Vec<f32>,
     peak_bins: Vec<usize>,
-    bursts: Vec<(usize, usize)>,
-    spans: Vec<f32>,
+    /// Each burst's first sample and its length. A window is far shorter than a `u32` counts.
+    bursts: Vec<(u32, u32)>,
     prefix: CyclicPrefixSearch,
 }
 
@@ -263,7 +263,6 @@ impl Meter {
             smoothed: vec![0.0; HIST_BINS],
             peak_bins: Vec::with_capacity(HIST_BINS),
             bursts: Vec::new(),
-            spans: Vec::new(),
             prefix: CyclicPrefixSearch::new(PREFIX_SAMPLES),
         }
     }
@@ -285,7 +284,6 @@ impl Meter {
         self.runs.reserve(samples / MIN_RUN_SAMPLES + 1);
         self.starts.reserve(samples / (FFT_SIZES[0] / 2) + 1);
         self.bursts.reserve(samples / 2 + 1);
-        self.spans.reserve(samples / 2 + 1);
     }
 
     pub fn measure(&mut self, zoom: &Zoom, band: &Band) -> Waveform {
@@ -345,10 +343,10 @@ impl Meter {
         if self.bursts.len() < MIN_BURSTS {
             return (None, None);
         }
-        self.spans.clear();
-        self.spans
+        self.scratch.clear();
+        self.scratch
             .extend(self.bursts.iter().map(|&(_, len)| len as f32));
-        let typical = median(&mut self.spans);
+        let typical = median(&mut self.scratch);
         let agreeing = self
             .bursts
             .iter()
@@ -358,22 +356,22 @@ impl Meter {
             return (None, None);
         }
         let burst_ms = f64::from(typical) / rate * 1_000.0;
-        self.spans.clear();
-        self.spans.extend(
+        self.scratch.clear();
+        self.scratch.extend(
             self.bursts
                 .windows(2)
                 .map(|pair| (pair[1].0 - pair[0].0) as f32),
         );
-        if self.spans.is_empty() {
+        if self.scratch.is_empty() {
             return (Some(burst_ms), None);
         }
-        let period = median(&mut self.spans);
+        let period = median(&mut self.scratch);
         let spread = self
-            .spans
+            .scratch
             .iter()
             .map(|&gap| (gap - period).abs())
             .sum::<f32>()
-            / self.spans.len() as f32;
+            / self.scratch.len() as f32;
         let period_ms =
             (spread <= period * BURST_SPREAD).then(|| f64::from(period) / rate * 1_000.0);
         (Some(burst_ms), period_ms)
@@ -398,7 +396,7 @@ impl Meter {
                 (None, true) => start = Some(i),
                 (Some(from), false) => {
                     if from > 0 {
-                        self.bursts.push((from, i - from));
+                        self.bursts.push((from as u32, (i - from) as u32));
                     }
                     start = None;
                 }
@@ -1049,7 +1047,7 @@ mod tests {
         assert_eq!(zoomer.kept.len(), MOST_KEPT);
     }
 
-    fn room(meter: &Meter) -> [usize; 12] {
+    fn room(meter: &Meter) -> [usize; 11] {
         [
             meter.amplitude.capacity(),
             meter.frequency.capacity(),
@@ -1061,7 +1059,6 @@ mod tests {
             meter.runs.capacity(),
             meter.starts.capacity(),
             meter.bursts.capacity(),
-            meter.spans.capacity(),
             meter.peak_bins.capacity(),
         ]
     }

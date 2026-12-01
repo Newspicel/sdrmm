@@ -4,7 +4,7 @@
 
 use num_complex::Complex;
 use sdrmm_decoder::{Channel, ChannelCtx};
-use sdrmm_decoder_test_support::allocations::{SLACK, host_outputs, spoke, status_cost};
+use sdrmm_decoder_test_support::allocations::{host_outputs, longest_block, spoke, status_cost};
 use sdrmm_test_support::measure_allocs;
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, Control, SettingField};
 use serde_json::Value;
@@ -12,19 +12,6 @@ use serde_json::Value;
 /// The block a narrow channel gets from a fast radio.
 const SHORT: usize = 96;
 const NOISE_AMPLITUDE: f32 = 0.1;
-
-/// The longest block the engine hands a channel fed at `rate`: the one it cuts for a radio
-/// running at that same rate, and the slack it holds on top.
-fn longest_block(rate: f64) -> usize {
-    let cut = if rate >= 8_192_000.0 {
-        8_192
-    } else if rate >= 4_096_000.0 {
-        4_096
-    } else {
-        2_048
-    };
-    cut + SLACK
-}
 
 /// The channel `settings` open, told its blocks carry at most `block` samples. None where the
 /// decoder refuses them.

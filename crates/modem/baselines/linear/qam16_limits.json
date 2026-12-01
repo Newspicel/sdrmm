@@ -1,9 +1,9 @@
 {
   "entry": "linear/qam16_limits",
   "seed": 39446,
-  "sensitivity_db_1e2": 8.408943406354977,
-  "sensitivity_db_1e3": 10.904432777813525,
-  "sensitivity_db_1e4": 12.569730892768863,
+  "sensitivity_db_1e2": 8.289956270229066,
+  "sensitivity_db_1e3": 10.921134526490277,
+  "sensitivity_db_1e4": 12.571222309495976,
   "rows": [
     {
       "axis": "static CFO",
@@ -32,19 +32,19 @@
     {
       "axis": "IQ gain imbalance",
       "unit": "dB",
-      "threshold": 2.53125,
+      "threshold": 2.51953125,
       "criterion": "<= 1 dB Eb/N0 penalty at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "IQ phase imbalance",
       "unit": "degrees",
-      "threshold": 25.95703125,
+      "threshold": 26.19140625,
       "criterion": "<= 1 dB Eb/N0 penalty at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "profile:static-indoor",
       "unit": "dB",
-      "threshold": 0.19108616653878485,
+      "threshold": 0.1581554462225121,
       "criterion": "Eb/N0 degradation at BER 1e-3"
     }
   ]

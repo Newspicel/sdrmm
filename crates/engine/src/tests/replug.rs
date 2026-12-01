@@ -403,6 +403,189 @@ async fn a_decoder_change_at_the_same_rate_keeps_the_baseband_sinks() {
     engine.remove_device_set(ds).unwrap();
 }
 
+fn take_files(engine: &Engine, ds: u32, ch: u32) -> (String, String) {
+    let channel = channel_of(engine, ds, ch);
+    (
+        channel.audio_recordings[0].file.clone(),
+        channel.baseband_recording.expect("recording").file,
+    )
+}
+
+#[tokio::test]
+async fn a_rebuild_that_keeps_the_rate_goes_on_in_the_same_files_with_a_seam() {
+    let receiver = std::net::UdpSocket::bind("127.0.0.1:0").expect("receiver");
+    let dir = tempfile::TempDir::new().unwrap();
+    let engine = recording_engine(dir.path());
+    let ds = engine.create_device_set("virtual:band").unwrap();
+    let ch = channel_holding_all(&engine, ds, &receiver).await;
+    let files = take_files(&engine, ds, ch);
+
+    let squelched = ChannelSettings {
+        squelch: sdrmm_wire::Squelch::Manual { level_db: -150.0 },
+        ..nfm_settings(0.0)
+    };
+    engine
+        .patch_channel(ds, ch, squelched.clone())
+        .expect("patched");
+    carries_on(&engine, ds, ch, "a channel sink stopped at a new squelch").await;
+    let moved = ChannelSettings {
+        frequency_hz: TEST_CENTER_HZ + 25_000.0,
+        ..squelched
+    };
+    engine.patch_channel(ds, ch, moved).expect("retuned");
+    carries_on(&engine, ds, ch, "a channel sink stopped at a retune").await;
+
+    assert_eq!(
+        take_files(&engine, ds, ch),
+        files,
+        "a rebuild started new files"
+    );
+    assert_eq!(engine.take_ended(), [], "a rebuild ended a take that fits");
+    let stopped = stop_channel_sinks(&engine, ds, ch);
+    let reader = sdrmm_recorder::SigmfReader::open(&dir.path().join(&stopped.baseband.file))
+        .expect("finalized");
+    let captures = &reader.meta().captures;
+    let at = |hz: f64| captures.iter().filter(move |c| c.frequency == Some(hz));
+    assert!(
+        at(TEST_CENTER_HZ).count() >= 2,
+        "the new squelch left no seam: {captures:?}"
+    );
+    assert_eq!(captures[0].frequency, Some(TEST_CENTER_HZ));
+    let retuned = at(TEST_CENTER_HZ + 25_000.0)
+        .next()
+        .expect("a retuned capture");
+    assert!(
+        retuned.datetime.is_some(),
+        "the retune left no seam: {retuned:?}"
+    );
+    for seam in &captures[1..] {
+        assert!(seam.sample_start > 0 && seam.datetime.is_some(), "{seam:?}");
+    }
+    engine.remove_device_set(ds).unwrap();
+}
+
+fn cut(taken: crate::ended::Taken) -> crate::ended::EndedTake {
+    crate::ended::EndedTake { taken, fault: None }
+}
+
+#[tokio::test]
+async fn a_rebuild_at_another_rate_ends_the_baseband_take_and_the_next_is_a_new_file() {
+    let receiver = std::net::UdpSocket::bind("127.0.0.1:0").expect("receiver");
+    let dir = tempfile::TempDir::new().unwrap();
+    let engine = recording_engine(dir.path());
+    let ds = engine.create_device_set("virtual:band").unwrap();
+    let ch = channel_holding_all(&engine, ds, &receiver).await;
+    let (audio, baseband) = take_files(&engine, ds, ch);
+    let mono = sdrmm_channels::WfmParams {
+        stereo: false,
+        ..Default::default()
+    };
+    let wide = ChannelSettings {
+        params: ChannelParams::new("wfm", &mono).expect("wfm settings"),
+        ..nfm_settings(0.0)
+    };
+    let (narrow_rate, wide_rate) = (
+        sdrmm_decoder::input_rate(&nfm_settings(0.0).params),
+        sdrmm_decoder::input_rate(&wide.params),
+    );
+    assert_ne!(narrow_rate, wide_rate, "this test needs two rates");
+
+    engine.patch_channel(ds, ch, wide).expect("patched");
+    assert_eq!(
+        engine.take_ended(),
+        [
+            cut(crate::ended::Taken::NetworkExport {
+                node: "net".to_owned()
+            }),
+            cut(crate::ended::Taken::ChannelBaseband {
+                device_set: ds,
+                channel: ch
+            }),
+        ]
+    );
+    let rebuilt = channel_of(&engine, ds, ch);
+    assert!(rebuilt.baseband_recording.is_none() && rebuilt.network_export.is_none());
+    assert_eq!(
+        rebuilt.audio_recordings[0].file, audio,
+        "mono audio goes on"
+    );
+    let old = sdrmm_recorder::SigmfReader::open(&dir.path().join(&baseband)).expect("finalized");
+    assert!(old.total_samples() > 0);
+    assert_eq!(old.meta().global.sample_rate, Some(narrow_rate));
+
+    let next = engine
+        .start_channel_baseband_recording(ds, ch)
+        .expect("a new take");
+    assert_ne!(next.file, baseband);
+    wait_for_baseband_samples(&engine, ds, ch, 480).await;
+    let next = engine
+        .stop_channel_baseband_recording(ds, ch)
+        .expect("stopped");
+    assert_eq!(next.error, None);
+    let new = sdrmm_recorder::SigmfReader::open(&dir.path().join(&next.file)).expect("finalized");
+    assert_eq!(new.meta().global.sample_rate, Some(wide_rate));
+    let audio = engine
+        .stop_audio_recording(TAPE, ds, ch)
+        .expect("audio stopped");
+    assert_eq!(audio.error, None);
+    engine.remove_device_set(ds).unwrap();
+}
+
+#[tokio::test]
+async fn a_rebuild_to_another_audio_layout_ends_the_audio_take_and_the_next_is_a_new_file() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let engine = recording_engine(dir.path());
+    let ds = engine.create_device_set("virtual:band").unwrap();
+    let wfm = |stereo: bool| ChannelSettings {
+        params: ChannelParams::new(
+            "wfm",
+            &sdrmm_channels::WfmParams {
+                stereo,
+                ..Default::default()
+            },
+        )
+        .expect("wfm settings"),
+        ..nfm_settings(0.0)
+    };
+    let ch = engine.add_channel(ds, 0, wfm(true)).expect("channel");
+    let route = sdrmm_wire::AudioRoute::channel(ds, ch);
+    let stereo = engine
+        .start_audio_recording(TAPE, &route, false)
+        .expect("audio recording");
+    assert_eq!(stereo.channels, 2);
+    until("the stereo take never carried", || {
+        channel_of(&engine, ds, ch).audio_recordings[0].frames > 4_800
+    })
+    .await;
+
+    engine.patch_channel(ds, ch, wfm(false)).expect("patched");
+    assert_eq!(
+        engine.take_ended(),
+        [cut(crate::ended::Taken::Audio {
+            recorder: TAPE.to_owned()
+        })]
+    );
+    assert!(channel_of(&engine, ds, ch).audio_recordings.is_empty());
+    let audio_dir = engine.audio_recordings_dir().expect("audio dir");
+    let laid = sdrmm_recorder::read_audio_info(&audio_dir.join(&stereo.file)).expect("finalized");
+    assert!(laid.channels == 2 && laid.frames > 4_800, "{laid:?}");
+
+    let mono = engine
+        .start_audio_recording(TAPE, &route, false)
+        .expect("a new take");
+    assert_eq!(mono.channels, 1);
+    assert_ne!(mono.file, stereo.file);
+    until("the mono take never carried", || {
+        channel_of(&engine, ds, ch).audio_recordings[0].frames > 4_800
+    })
+    .await;
+    let mono = engine
+        .stop_audio_recording(TAPE, ds, ch)
+        .expect("audio stopped");
+    assert_eq!(mono.error, None);
+    engine.remove_device_set(ds).unwrap();
+}
+
 #[tokio::test]
 async fn channel_sinks_that_wait_for_a_radio_stop_when_asked() {
     let receiver = std::net::UdpSocket::bind("127.0.0.1:0").expect("receiver");
@@ -609,13 +792,8 @@ fn gave_up_on_silence(said: &[Option<String>; 2]) -> bool {
     })
 }
 
-#[tokio::test]
-async fn a_scan_and_a_hunt_that_gave_up_on_a_silent_radio_run_again_once_it_is_back() {
-    let engine = virtual_engine();
-    let ds = engine.create_device_set("virtual:band").unwrap();
-    let watchers = watching(&engine, ds);
-    watches_on(&engine, ds, "the scan and the hunt never ran").await;
-
+/// Holds the DSP thread of `ds`, so its lane falls silent, until what comes back is dropped.
+fn silence(engine: &Engine, ds: u32) -> std::sync::mpsc::Sender<()> {
     let (release, held) = std::sync::mpsc::channel::<()>();
     engine.lock().device_sets[&ds].send_dsp(
         0,
@@ -623,19 +801,12 @@ async fn a_scan_and_a_hunt_that_gave_up_on_a_silent_radio_run_again_once_it_is_b
             let _ = held.recv();
         })),
     );
-    until("a watcher read on from a silent radio", || {
-        gave_up_on_silence(&watched(&engine, ds).1)
-    })
-    .await;
-    assert!(watchers_run(&engine, ds, watchers), "a watcher ended");
-    drop(release);
+    release
+}
 
-    pull(&engine, ds);
-    let (stalled, said) = watched(&engine, ds);
-    assert!(gave_up_on_silence(&said), "{said:?}");
-    engine.reconnect(ds);
-    until("a watcher stayed down after the radio came back", || {
-        let (now, said) = watched(&engine, ds);
+async fn reads_on(engine: &Engine, ds: u32, stalled: [u64; 2], what: &str) {
+    until(what, || {
+        let (now, said) = watched(engine, ds);
         said == [None, None]
             && now
                 .iter()
@@ -643,7 +814,116 @@ async fn a_scan_and_a_hunt_that_gave_up_on_a_silent_radio_run_again_once_it_is_b
                 .all(|(now, stalled)| *now > stalled + 2)
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_scan_and_a_hunt_that_gave_up_on_a_silent_radio_run_again_when_it_streams_again() {
+    let engine = virtual_engine();
+    let ds = engine.create_device_set("virtual:band").unwrap();
+    let watchers = watching(&engine, ds);
+    watches_on(&engine, ds, "the scan and the hunt never ran").await;
+
+    let release = silence(&engine, ds);
+    until("a watcher read on from a silent radio", || {
+        gave_up_on_silence(&watched(&engine, ds).1)
+    })
+    .await;
+    assert!(watchers_run(&engine, ds, watchers), "a watcher ended");
+    let (stalled, _) = watched(&engine, ds);
+    drop(release);
+    reads_on(
+        &engine,
+        ds,
+        stalled,
+        "a watcher stayed down on a radio that streams",
+    )
+    .await;
+    assert_eq!(set_of(&engine, ds).status, DeviceSetStatus::Running);
     engine.remove_device_set(ds).unwrap();
+}
+
+#[tokio::test]
+async fn a_scan_and_a_hunt_that_gave_up_on_a_silent_radio_run_again_once_it_is_reattached() {
+    let engine = virtual_engine();
+    let ds = engine.create_device_set("virtual:band").unwrap();
+    let watchers = watching(&engine, ds);
+    watches_on(&engine, ds, "the scan and the hunt never ran").await;
+
+    let release = silence(&engine, ds);
+    until("a watcher read on from a silent radio", || {
+        gave_up_on_silence(&watched(&engine, ds).1)
+    })
+    .await;
+    let pulling = engine.clone();
+    let pulled = tokio::task::spawn_blocking(move || pull(&pulling, ds));
+    until("the silent radio never faulted", || {
+        set_of(&engine, ds).status == DeviceSetStatus::Error
+    })
+    .await;
+    drop(release);
+    pulled.await.expect("pulled");
+    assert!(watchers_run(&engine, ds, watchers), "a watcher ended");
+    let (stalled, _) = watched(&engine, ds);
+    engine.reconnect(ds);
+    reads_on(
+        &engine,
+        ds,
+        stalled,
+        "a watcher stayed down after the reattach",
+    )
+    .await;
+    engine.remove_device_set(ds).unwrap();
+}
+
+/// Waits on its own thread for lane 0 of `ds` to speak, as a reader that failed does.
+fn speaks(engine: &Arc<Engine>, ds: u32, quiet: bool) -> std::sync::mpsc::Receiver<bool> {
+    let (told, spoke) = std::sync::mpsc::channel();
+    let engine = Arc::downgrade(engine);
+    std::thread::spawn(move || {
+        let mut outage = crate::reattach::Outage::default();
+        let stop = sdrmm_device::Stop::default();
+        let _ = told.send(outage.speaks(&engine, (ds, 0), &stop, quiet));
+    });
+    spoke
+}
+
+#[test]
+fn a_reader_that_failed_on_silence_reads_again_at_the_next_spectrum() {
+    let engine = virtual_engine();
+    let ds = engine.create_device_set("virtual:band").unwrap();
+    assert_eq!(
+        speaks(&engine, ds, true).recv_timeout(Duration::from_secs(10)),
+        Ok(true),
+        "a lane that streams never spoke"
+    );
+
+    pull(&engine, ds);
+    let spoke = speaks(&engine, ds, true);
+    assert!(
+        spoke.recv_timeout(Duration::from_millis(400)).is_err(),
+        "a radio that is down spoke"
+    );
+    engine.reconnect(ds);
+    assert_eq!(spoke.recv_timeout(Duration::from_secs(10)), Ok(true));
+    engine.remove_device_set(ds).unwrap();
+}
+
+#[test]
+fn a_reader_that_failed_otherwise_reads_again_only_after_an_outage() {
+    let engine = virtual_engine();
+    let ds = engine.create_device_set("virtual:band").unwrap();
+    let spoke = speaks(&engine, ds, false);
+    assert!(
+        spoke.recv_timeout(Duration::from_millis(600)).is_err(),
+        "it tried again on a lane that never fell quiet"
+    );
+    pull(&engine, ds);
+    engine.reconnect(ds);
+    assert_eq!(spoke.recv_timeout(Duration::from_secs(10)), Ok(true));
+
+    let gone = speaks(&engine, ds, false);
+    engine.remove_device_set(ds).unwrap();
+    assert_eq!(gone.recv_timeout(Duration::from_secs(10)), Ok(false));
 }
 
 struct OtherRateDriver {

@@ -7,28 +7,24 @@ use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings};
 
 use super::Catalog;
-use crate::{Channel, ChannelCtx, ChannelError, ChannelFront, create, input_rate};
+use crate::{Channel, ChannelCtx, ChannelError, ChannelFront, create, helper, input_rate};
 
+const THREAD: &str = "signal-id-bench";
 const BUILDER_PARK: Duration = Duration::from_millis(50);
 const BUILDER_IDLE: Duration = Duration::from_millis(1);
 /// Samples a converter may hand out past its ratio.
 pub(super) const ROOM_SLACK: usize = 64;
 
-/// What a trial's decoder is built for: windows of up to `window` samples at `rate`. Its band
-/// is not known yet, so its settings carry `frequency_hz`, where the receiver is tuned.
+/// The most samples a trial is fed at once. A trial holds room for one block and not for the
+/// window it reads, which it takes block by block as a channel takes its signal.
+pub(super) const TRIAL_BLOCK: usize = 1_024;
+
+/// What a trial's decoder is built for: IQ at `rate`. Its band is not known yet, so its
+/// settings carry `frequency_hz`, where the receiver is tuned.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
     pub rate: f64,
-    pub window: usize,
     pub frequency_hz: f64,
-}
-
-impl Shape {
-    fn serves(&self, asked: &Self) -> bool {
-        self.rate == asked.rate
-            && self.frequency_hz == asked.frequency_hz
-            && self.window >= asked.window
-    }
 }
 
 /// One way to try a decoder.
@@ -147,7 +143,7 @@ impl Bench {
 
     /// The spare of `plan` when one built for `shape` waits, else one built here.
     pub fn take(&mut self, plan: usize, shape: &Shape) -> Result<Trial, ChannelError> {
-        let stocked = self.shape.is_some_and(|stocked| stocked.serves(shape));
+        let stocked = self.shape == Some(*shape);
         let ordered = self.spares.get(plan).is_some_and(|spare| spare.ordered);
         if stocked
             && !ordered
@@ -206,9 +202,13 @@ impl Builder {
         let room = 2 * plans.len().max(1);
         let (orders, incoming) = RingBuffer::new(room);
         let (outgoing, built) = RingBuffer::new(room);
+        let fill = move |order: &Order| {
+            let plan = plans.get(order.plan)?;
+            build(plan, &order.shape).ok()
+        };
         let thread = thread::Builder::new()
-            .name("signal-id-bench".to_owned())
-            .spawn(move || run(&plans, incoming, outgoing))
+            .name(THREAD.to_owned())
+            .spawn(move || run(fill, incoming, outgoing))
             .map_err(|error| ChannelError::InvalidSettings(format!("Signal ID bench: {error}")))?
             .thread()
             .clone();
@@ -220,7 +220,13 @@ impl Builder {
     }
 }
 
-fn run(plans: &[Plan], mut orders: Consumer<Order>, mut built: Producer<Built>) {
+/// Fills every order until the bench is gone. A build that panics is kept as the thread's
+/// fault and answered with no trial, and the thread builds on.
+fn run(
+    fill: impl Fn(&Order) -> Option<Trial>,
+    mut orders: Consumer<Order>,
+    mut built: Producer<Built>,
+) {
     loop {
         if built.is_abandoned() {
             return;
@@ -235,9 +241,7 @@ fn run(plans: &[Plan], mut orders: Consumer<Order>, mut built: Producer<Built>) 
         let mut done = Built {
             plan: order.plan,
             shape: order.shape,
-            trial: plans
-                .get(order.plan)
-                .and_then(|plan| build(plan, &order.shape).ok()),
+            trial: helper::unit(|| fill(&order)).flatten(),
         };
         while let Err(PushError::Full(held)) = built.push(done) {
             if built.is_abandoned() {
@@ -283,12 +287,60 @@ fn build(plan: &Plan, shape: &Shape) -> Result<Trial, ChannelError> {
         ..plan.settings.clone()
     };
     let mut front = ChannelFront::new(&settings.params, shape.rate, 0.0)?;
-    front.hold(shape.window);
-    let fed = shape.window as f64 * input_rate(&settings.params) / shape.rate;
+    front.hold(TRIAL_BLOCK);
+    let fed = TRIAL_BLOCK as f64 * input_rate(&settings.params) / shape.rate;
     let ctx = ChannelCtx {
         input_rate: plan.input_rate_hz,
         largest_block: (fed.ceil() as usize).saturating_add(ROOM_SLACK),
     };
     let channel = create(ctx, &settings)?;
     Ok(Trial { front, channel })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    const SHAPE: Shape = Shape {
+        rate: 48_000.0,
+        frequency_hz: 0.0,
+    };
+
+    #[test]
+    fn a_build_that_panics_is_kept_as_the_thread_s_fault_and_the_next_is_still_built() {
+        let (mut orders, incoming) = RingBuffer::new(2);
+        let (outgoing, mut built) = RingBuffer::new(2);
+        let fill = |order: &Order| {
+            assert!(order.plan != 0, "plan {} will not build", order.plan);
+            None
+        };
+        let builder = thread::Builder::new()
+            .name(THREAD.to_owned())
+            .spawn(move || run(fill, incoming, outgoing))
+            .expect("a thread");
+        for plan in [0, 1] {
+            let order = Order { plan, shape: SHAPE };
+            assert!(orders.push(order).is_ok(), "the bench took no order");
+        }
+        builder.thread().unpark();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut answered = Vec::new();
+        while answered.len() < 2 {
+            assert!(Instant::now() < deadline, "the builder died: {answered:?}");
+            match built.pop() {
+                Ok(done) => answered.push((done.plan, done.trial.is_some())),
+                Err(_) => thread::sleep(BUILDER_IDLE),
+            }
+        }
+        assert_eq!(answered, [(0, false), (1, false)]);
+        let fault = helper::faults()
+            .into_iter()
+            .find(|fault| fault.thread == THREAD)
+            .expect("the panic is kept");
+        assert!(fault.error.contains("plan 0 will not build"), "{fault:?}");
+        drop((orders, built));
+        builder.join().expect("the builder ended with its bench");
+    }
 }

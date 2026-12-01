@@ -2,8 +2,14 @@ use super::*;
 use crate::builtin::fixtures::{Fixture, Positive, reads};
 use sdrmm_wire::ChannelParams;
 
+/// What a default channel may reserve as it opens: its window, the room to measure and
+/// search one, and a trial of every decoder built ahead.
+const RESERVE: usize = 32_000_000;
+
 pub(crate) fn ident_decoder() -> Positive {
-    reads(&[r#""type_id":"pocsag""#, r#""confirmed":true"#]).hearing(signal)
+    reads(&[r#""type_id":"pocsag""#, r#""confirmed":true"#])
+        .reserving(RESERVE)
+        .hearing(signal)
 }
 
 /// Two seconds of pages a pager sends over and over at `rate`, taken from the signal catalog so

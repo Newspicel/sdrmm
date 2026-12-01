@@ -23,15 +23,16 @@ fn parser_for(id: codec::Id) -> Option<NonNull<ffi::AVCodecParserContext>> {
 /// One elementary stream's decoder: MP2 in pure Rust, everything else through `FFmpeg`.
 pub enum Decoder {
     Mp2(Box<Mp2Audio>),
-    Av(AvDecoder),
+    Av(Box<AvDecoder>),
 }
 
 impl Decoder {
     pub fn new(codec: &Codec) -> Result<Self, String> {
+        let av = |decoder| Self::Av(Box::new(decoder));
         match codec {
             Codec::Mp2 => Mp2Audio::new().map(|audio| Self::Mp2(Box::new(audio))),
-            Codec::Fdk(fdk) => AvDecoder::fdk(codec, &fdk.config).map(Self::Av),
-            _ => AvDecoder::new(codec).map(Self::Av),
+            Codec::Fdk(fdk) => AvDecoder::fdk(codec, &fdk.config).map(av),
+            _ => AvDecoder::new(codec).map(av),
         }
     }
 
@@ -162,7 +163,7 @@ impl AvDecoder {
             av::decoder::find(id).ok_or_else(|| format!("Decoder unavailable: {codec:?}"))?;
         let opened = open(found, &[])?;
         let parser = parser_for(id).ok_or_else(|| format!("Parser unavailable: {codec:?}"))?;
-        Ok(Self::with(codec.clone(), Some(parser), opened))
+        Ok(Self::with(*codec, Some(parser), opened))
     }
 
     /// `FFmpeg`'s own parametric stereo assumes 32 QMF slots, so the 30-slot frames of DAB+
@@ -172,7 +173,7 @@ impl AvDecoder {
         let found = av::decoder::find_by_name("libfdk_aac")
             .ok_or_else(|| "Decoder unavailable: FDK AAC".to_owned())?;
         let opened = open(found, config)?;
-        Ok(Self::with(codec.clone(), None, opened))
+        Ok(Self::with(*codec, None, opened))
     }
 
     fn with(

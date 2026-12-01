@@ -226,6 +226,43 @@ fn a_frame_whose_ldpc_block_is_ruined_is_booked_as_rejected() {
     }
 }
 
+fn first_packet_of(width: u16, height: u16) -> Header {
+    use sdrmm_modem::ssdv::{McuMode, PacketType};
+    Header {
+        packet_type: PacketType::NoFec,
+        callsign: 0,
+        image_id: 1,
+        packet_id: 0,
+        width,
+        height,
+        quality: 4,
+        eoi: false,
+        mcu_mode: McuMode::Square,
+        first_mcu: Some((0, 0)),
+    }
+}
+
+#[test]
+fn a_picture_as_large_as_a_payload_ships_starts_in_the_room_held() {
+    let mut picture = Picture::new();
+    let canvas = |picture: &Picture| {
+        let assembler = &picture.assembler;
+        (assembler.rgb().as_ptr(), assembler.luma().as_ptr())
+    };
+    let held = canvas(&picture);
+    picture.assembler.start(&first_packet_of(2_016, 1_520));
+    assert_eq!(canvas(&picture), held);
+    assert_eq!(picture.assembler.luma().len(), USUAL_PIXELS);
+}
+
+#[test]
+fn a_picture_larger_than_any_payload_ships_still_starts() {
+    let mut picture = Picture::new();
+    picture.assembler.start(&first_packet_of(2_560, 1_920));
+    assert_eq!(picture.assembler.luma().len(), 2_560 * 1_920);
+    assert_eq!(picture.assembler.rgb().len(), 3 * 2_560 * 1_920);
+}
+
 #[test]
 fn noise_alone_gives_nothing() {
     let noise = sdrmm_decoder_test_support::complex_noise(3, 0.5, RATE as usize);

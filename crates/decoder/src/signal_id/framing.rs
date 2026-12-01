@@ -24,6 +24,10 @@ const SHORTEST_FRAME_SYMBOLS: usize = 96;
 /// Candidates one band is searched for beyond the catalog's own syncs.
 const MOST_CANDIDATES: usize = 16;
 
+/// The most samples a demodulator is fed at once. It holds room for one block and not for
+/// the stretch searched, which it takes block by block.
+const SEARCH_BLOCK: usize = 1_024;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Rigour {
     Candidate,
@@ -99,7 +103,7 @@ impl Searcher {
                 .iter()
                 .all(|earlier| !earlier.same_waveform(sync));
             if first {
-                kept(&mut self.demods, mode, sync, room);
+                kept(&mut self.demods, mode, sync);
             }
         }
         self.soft.reserve(room * self.demods.len().max(1));
@@ -226,10 +230,11 @@ impl Searcher {
                 if offset >= self.baseband.len() {
                     continue;
                 }
-                let room = self.baseband.capacity();
-                let demod = kept(&mut self.demods, reference, &syncs[reference], room);
+                let demod = kept(&mut self.demods, reference, &syncs[reference]);
                 demod.rewind();
-                demod.process(&self.baseband[offset..], &mut self.soft);
+                for block in self.baseband[offset..].chunks(SEARCH_BLOCK) {
+                    demod.process(block, &mut self.soft);
+                }
                 if self.soft.len() <= SETTLE {
                     continue;
                 }
@@ -275,19 +280,14 @@ impl Searcher {
     }
 }
 
-/// The demodulator kept for `mode`, built with room for blocks of `room` samples when none is.
-fn kept<'a>(
-    demods: &'a mut Vec<Kept>,
-    mode: usize,
-    sync: &SyncSearch,
-    room: usize,
-) -> &'a mut CpmDemod {
+/// The demodulator kept for `mode`, built with room for one block when none is.
+fn kept<'a>(demods: &'a mut Vec<Kept>, mode: usize, sync: &SyncSearch) -> &'a mut CpmDemod {
     let at = demods
         .iter()
         .position(|kept| kept.mode == mode)
         .unwrap_or_else(|| {
-            let demod =
-                CpmDemod::new(&sync.params, &sync.receive_filter, TIMING_BW_BURST).holding(room);
+            let demod = CpmDemod::new(&sync.params, &sync.receive_filter, TIMING_BW_BURST)
+                .holding(SEARCH_BLOCK);
             demods.push(Kept { mode, demod });
             demods.len() - 1
         });

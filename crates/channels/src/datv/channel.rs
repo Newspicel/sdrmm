@@ -133,9 +133,8 @@ const REPORTS_A_BLOCK: usize = 2;
 /// Transport packets a block completes at most: those a DVB-S search releases at once, or
 /// those of the DVB-S2 frames it ends.
 const PACKETS_A_BLOCK: usize = 256;
-/// PES units a block completes at most before the list of them grows: a DVB-S2 frame hands
-/// over all its packets at once.
-const UNITS_A_BLOCK: usize = 64;
+/// PES units one packet completes at most: the one its start ends and one it holds whole.
+const UNITS_A_PACKET: usize = 2;
 
 /// The DVB-S receiver, with room to search and follow a carrier where it is the one in use.
 fn first_decoder(params: &DatvParams) -> DvbsDecoder {
@@ -289,13 +288,57 @@ impl DatvChannel {
         Ok(())
     }
 
+    /// Hands on what the DVB-S2 receiver read: its packets to the demultiplexer and its
+    /// datagrams as events.
+    fn hand_on(&mut self, second: &Dvbs2Output, out: &mut ChannelOutputs) {
+        self.packets.extend_from_slice(&second.packets);
+        for (index, pdu) in second.pdus.iter().enumerate() {
+            out.events
+                .push(DecoderEvent::of(&sdrmm_wire::BroadcastData {
+                    service_id: self.params.input_stream.map(u32::from),
+                    protocol: Some(pdu.protocol),
+                    label: pdu.label.clone(),
+                    name: format!("GSE-{}-{index}.bin", self.second.metrics.frames_ok),
+                    media_type: "application/octet-stream".to_owned(),
+                    bytes: pdu.data.clone(),
+                }));
+            if !self.protocols.contains(&pdu.protocol) && self.protocols.len() < MAX_PROTOCOLS {
+                self.protocols.push(pdu.protocol);
+                self.protocols.sort_unstable();
+            }
+        }
+    }
+
+    /// Demultiplexes the packets read and plays the programme they carry.
+    fn play(&mut self, out: &mut ChannelOutputs) {
+        self.demultiplex();
+        self.media.drain(out);
+    }
+
+    /// Feeds the packets read to the demultiplexer, and each unit a packet completes to the
+    /// player at once, its buffer going straight back. However many units a block completes,
+    /// the demultiplexer lends no more buffers than one packet fills.
+    fn demultiplex(&mut self) {
+        let mut units = std::mem::take(&mut self.units);
+        for index in 0..self.packets.len() {
+            let packet = self.packets[index];
+            self.demux.push(&packet, &mut units);
+            if !units.is_empty() {
+                self.feed(&units);
+                self.demux.recycle(&mut units);
+            }
+        }
+        self.units = units;
+    }
+
     fn encapsulated(&self) -> Option<StreamKind> {
         self.second
             .stream
             .filter(|kind| self.params.standard == DatvStandard::DvbS2 && kind.is_encapsulated())
     }
 
-    fn read_audio(&mut self, out: &mut ChannelOutputs) {
+    /// Hands the units that belong to the selected programme's sound and picture to the player.
+    fn feed(&mut self, units: &[PesUnit]) {
         let selection = self.demux.program().map(|program| MediaSelection {
             program: program.number,
             audio: program
@@ -313,27 +356,27 @@ impl DatvChannel {
             self.media.reset();
             self.media_selection = selection;
         }
-        if let Some(selection) = &self.media_selection {
-            for unit in &self.units {
-                if let Some((pid, kind)) = selection.audio
-                    && unit.pid == pid
-                {
-                    self.audio_units += 1;
-                    if let Some(codec) = Codec::of_stream(kind) {
-                        self.media.push(&codec, &unit.payload, unit.pts);
-                    }
+        let Some(selection) = &self.media_selection else {
+            return;
+        };
+        for unit in units {
+            if let Some((pid, kind)) = selection.audio
+                && unit.pid == pid
+            {
+                self.audio_units += 1;
+                if let Some(codec) = Codec::of_stream(kind) {
+                    self.media.push(&codec, &unit.payload, unit.pts);
                 }
-                if let Some((pid, kind)) = selection.video
-                    && unit.pid == pid
-                {
-                    self.video_units += 1;
-                    if let Some(codec) = Codec::of_stream(kind) {
-                        self.media.push(&codec, &unit.payload, unit.pts);
-                    }
+            }
+            if let Some((pid, kind)) = selection.video
+                && unit.pid == pid
+            {
+                self.video_units += 1;
+                if let Some(codec) = Codec::of_stream(kind) {
+                    self.media.push(&codec, &unit.payload, unit.pts);
                 }
             }
         }
-        self.media.drain(out);
     }
 
     fn streams(&self) -> Vec<BroadcastService> {
@@ -592,7 +635,7 @@ impl NativeChannel for DatvChannel {
             packets: Vec::with_capacity(PACKETS_A_BLOCK),
             second_out: Dvbs2Output::default(),
             protocols: Vec::with_capacity(MAX_PROTOCOLS),
-            units: Vec::with_capacity(UNITS_A_BLOCK),
+            units: Vec::with_capacity(UNITS_A_PACKET),
             last: Acquired::default(),
             reported: DvbsMetrics::default(),
             ledger: LossLedger::default(),
@@ -639,6 +682,25 @@ impl Channel for DatvChannel {
         Ok(())
     }
 
+    /// The stream ends here: the DVB-S2 receiver reads the frames it held back for ones to
+    /// follow, and what they carry is handed on.
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        if self.params.standard != DatvStandard::DvbS2 {
+            return;
+        }
+        let before = self.second.metrics.frames_ok;
+        self.packets.clear();
+        let mut second = std::mem::take(&mut self.second_out);
+        second.clear();
+        self.second.finish(&mut second);
+        self.hand_on(&second, out);
+        self.second_out = second;
+        self.play(out);
+        if self.second.metrics.frames_ok != before {
+            self.report(self.last, out);
+        }
+    }
+
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
         self.media.advance(iq.len(), input_rate_hz(&self.params));
         let mut reports = std::mem::take(&mut self.reports);
@@ -663,36 +725,13 @@ impl Channel for DatvChannel {
                 let mut second = std::mem::take(&mut self.second_out);
                 second.clear();
                 self.second.push(&symbols, &mut second);
-                self.packets.extend_from_slice(&second.packets);
-                for (index, pdu) in second.pdus.iter().enumerate() {
-                    out.events
-                        .push(DecoderEvent::of(&sdrmm_wire::BroadcastData {
-                            service_id: self.params.input_stream.map(u32::from),
-                            protocol: Some(pdu.protocol),
-                            label: pdu.label.clone(),
-                            name: format!("GSE-{}-{index}.bin", self.second.metrics.frames_ok),
-                            media_type: "application/octet-stream".to_owned(),
-                            bytes: pdu.data.clone(),
-                        }));
-                    if !self.protocols.contains(&pdu.protocol)
-                        && self.protocols.len() < MAX_PROTOCOLS
-                    {
-                        self.protocols.push(pdu.protocol);
-                        self.protocols.sort_unstable();
-                    }
-                }
+                self.hand_on(&second, out);
                 self.second_out = second;
             }
         }
         self.symbols = symbols;
         self.tap_symbols(out);
-        self.demux.recycle(&mut self.units);
-        let mut units = std::mem::take(&mut self.units);
-        for packet in &self.packets {
-            self.demux.push(packet, &mut units);
-        }
-        self.units = units;
-        self.read_audio(out);
+        self.play(out);
         for acquired in &reports {
             self.report(*acquired, out);
         }
@@ -739,6 +778,24 @@ mod tests {
             statuses.extend(latest_status(&out));
         }
         statuses
+    }
+
+    #[test]
+    fn a_block_that_completes_many_units_borrows_no_buffer_past_its_packet() {
+        let mut channel = channel(None);
+        let stream = synth::datv::transport(4_000);
+        channel.packets.extend_from_slice(&stream[..2_000]);
+        channel.demultiplex();
+        let before = channel.audio_units + channel.video_units;
+        channel.packets.clear();
+        channel.packets.extend_from_slice(&stream[2_000..]);
+        let allocations = sdrmm_test_support::measure_allocs(|| channel.demultiplex());
+        let completed = channel.audio_units + channel.video_units - before;
+        assert!(completed > 100, "{completed} units in one block");
+        assert_eq!(
+            allocations, 0,
+            "{completed} units took buffers of their own"
+        );
     }
 
     #[test]
@@ -847,6 +904,44 @@ mod tests {
         assert!(status.frames_ok > 3, "{status:?}");
         assert_eq!(status.frames_bad, 0, "{status:?}");
         assert!(channel.video_units > 0, "no video access unit arrived");
+    }
+
+    /// One faint frame in noise at `es_n0_db`, as a recording that ends just after it.
+    fn faint_burst(es_n0_db: f64, seed: u64) -> Vec<Complex<f32>> {
+        use crate::datv::dvbs2::frame::Modulation;
+        use sdrmm_modem::dvb::ldpc::Rate;
+        use sdrmm_modem_test_support::ber::{
+            impair::{Awgn, Impairment},
+            rng::Rng,
+        };
+
+        let burst = synth::datv::dvbs2_burst(1, Modulation::Qpsk, Rate::R1_4, false, true)
+            .expect("a synthetic signal");
+        let mut iq = vec![Complex::new(0.0, 0.0); 40_000];
+        iq.extend(burst);
+        iq.resize(iq.len() + 8_000, Complex::new(0.0, 0.0));
+        let sigma = (10f64.powf(-es_n0_db / 10.0) / 2.0).sqrt();
+        Awgn::with_sigma(sigma).apply(&mut iq, &mut Rng::new(seed));
+        iq
+    }
+
+    #[test]
+    fn a_faint_frame_a_stream_ends_on_is_read_when_the_stream_ends() {
+        let mut held = 0;
+        for seed in 7..=12 {
+            let mut channel = second_generation();
+            drive(&mut channel, &faint_burst(1.0, seed));
+            let before = channel.second.metrics.frames_ok;
+            let mut out = ChannelOutputs::default();
+            channel.retuned(&mut out);
+            assert_eq!(channel.second.metrics.frames_ok, 1, "seed {seed}");
+            if before == 0 {
+                held += 1;
+                let status = latest_status(&out).expect("a status for the frame read");
+                assert_eq!(status.frames_ok, 1, "seed {seed}: {status:?}");
+            }
+        }
+        assert!(held > 0, "no frame waited for the end");
     }
 
     #[test]

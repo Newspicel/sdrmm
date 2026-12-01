@@ -525,6 +525,25 @@ impl ChannelHost {
             silence = self.zero_carry as usize;
             self.zero_carry -= silence as f64;
         }
+        self.publish(
+            wanted,
+            self.filtered.len(),
+            baseband_start,
+            silence,
+            video_pos,
+        );
+    }
+
+    /// Hands the outputs of a block to the publisher with the first `carried` filtered samples
+    /// it was decoded from, which started at `baseband_start`.
+    fn publish(
+        &mut self,
+        wanted: u8,
+        carried: usize,
+        baseband_start: u64,
+        silence: usize,
+        video_pos: u64,
+    ) {
         self.publish_losses();
         let frames = if self.outputs.audio_pcm.is_empty() {
             silence
@@ -540,9 +559,9 @@ impl ChannelHost {
             packet.iq_wanted = wanted & IQ_WANTED != 0;
             packet.symbols_wanted = wanted & SYMBOLS_WANTED != 0;
             packet.iq_start = baseband_start;
-            packet.input_len = self.filtered.len();
+            packet.input_len = carried;
             if packet.iq_wanted || self.baseband_rec.is_some() {
-                packet.iq.extend_from_slice(&self.filtered);
+                packet.iq.extend_from_slice(&self.filtered[..carried]);
             }
             packet.audio_start = audio_start;
             packet.silence = silence;
@@ -561,6 +580,19 @@ impl ChannelHost {
                 taps.publication_failed();
             }
         }
+    }
+
+    /// The source ended, as a recording does when it has played out. The decoder hands out
+    /// what it held back for input to come, and that goes out now, since no block follows to
+    /// carry it. Input that comes later, as when the recording starts over, starts afresh.
+    pub(super) fn ended(&mut self) {
+        self.restart_chain();
+        let video_pos = if self.produces_video {
+            self.sinks.video_pos.load(Ordering::Relaxed)
+        } else {
+            0
+        };
+        self.publish(self.publisher.wanted(), 0, self.baseband_pos, 0, video_pos);
     }
 
     /// Swaps the decoder for the spare built at the channel's frequency. False while no such
@@ -2053,6 +2085,22 @@ pub(crate) mod tests {
                 "what the old decoder booked lost is counted once"
             );
         }
+    }
+
+    #[test]
+    fn what_the_end_of_a_source_cuts_short_goes_out_at_once() {
+        let (decoded, published) = listened();
+        let mut host = cutting_host(decoded);
+        host.process_at(&tone(0.0, 0.1, BLOCK), 0, CENTER);
+        host.publisher.queue.flush();
+        assert!(events(&published).is_empty());
+
+        host.ended();
+        host.publisher.queue.flush();
+        assert_eq!(events(&published), vec![cut_short()]);
+        host.ended();
+        host.publisher.queue.flush();
+        assert!(events(&published).is_empty(), "an end is told once");
     }
 
     #[test]

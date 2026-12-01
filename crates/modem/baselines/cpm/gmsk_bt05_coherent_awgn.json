@@ -3,8 +3,8 @@
   "points": [
     {
       "ebn0_db": 4.0,
-      "errors": 2019,
-      "trials": 52224
+      "errors": 3938,
+      "trials": 102400
     },
     {
       "ebn0_db": 5.0,
@@ -13,22 +13,22 @@
     },
     {
       "ebn0_db": 6.0,
-      "errors": 2017,
+      "errors": 2019,
       "trials": 225280
     },
     {
       "ebn0_db": 7.0,
-      "errors": 2002,
-      "trials": 634880
+      "errors": 2000,
+      "trials": 633856
     },
     {
       "ebn0_db": 8.0,
       "errors": 2001,
-      "trials": 2124800
+      "trials": 2126848
     },
     {
       "ebn0_db": 9.0,
-      "errors": 841,
+      "errors": 843,
       "trials": 4000768
     },
     {

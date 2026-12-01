@@ -20,7 +20,7 @@
     {
       "axis": "sample clock",
       "unit": "ppm",
-      "threshold": 18750.0,
+      "threshold": 12890.625,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {

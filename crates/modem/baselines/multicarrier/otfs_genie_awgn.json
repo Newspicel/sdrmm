@@ -3,23 +3,23 @@
   "points": [
     {
       "ebn0_db": 0.0,
-      "errors": 2131,
-      "trials": 15360
+      "errors": 21106,
+      "trials": 153600
     },
     {
       "ebn0_db": 2.0,
-      "errors": 2086,
-      "trials": 24576
+      "errors": 12917,
+      "trials": 153600
     },
     {
       "ebn0_db": 4.0,
-      "errors": 2049,
-      "trials": 47616
+      "errors": 6650,
+      "trials": 153600
     },
     {
       "ebn0_db": 6.0,
-      "errors": 2003,
-      "trials": 125952
+      "errors": 2410,
+      "trials": 153600
     },
     {
       "ebn0_db": 8.0,

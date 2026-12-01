@@ -344,6 +344,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::pose_clock::jitter::{DELIVERY_S, arrivals, late};
 
     const TICK_S: f64 = 0.05;
     const EPOCH_NS: i128 = 1_790_000_000_000_000_000;
@@ -351,7 +352,6 @@ mod tests {
     const SOURCE_DEG: f64 = 123.0;
     const FREQ_HZ: f64 = 433.92e6;
     const SEEDS: u64 = 200;
-    const DELIVERY_S: f64 = 0.05;
     const SECOND_US: i64 = 1_000_000;
     const HOUR_US: i64 = 3_600 * SECOND_US;
     const CLOCKS_AHEAD_US: [i64; 4] = [5 * SECOND_US, -5 * SECOND_US, HOUR_US, -HOUR_US];
@@ -363,11 +363,17 @@ mod tests {
     struct Phone {
         ahead_us: i64,
         to_server_us: Option<i64>,
+        /// When its clock is set, and how far on.
+        set: Option<(f64, i64)>,
     }
 
     impl Phone {
         fn stamp_s(self, t_s: f64) -> f64 {
-            t_s + (self.ahead_us + self.to_server_us.unwrap_or(0)) as f64 * 1e-6
+            let set_us = self
+                .set
+                .filter(|(at_s, _)| t_s >= *at_s)
+                .map_or(0, |(_, on_us)| on_us);
+            t_s + (self.ahead_us + set_us + self.to_server_us.unwrap_or(0)) as f64 * 1e-6
         }
     }
 
@@ -422,14 +428,6 @@ mod tests {
         (10.0 * power * f64::midpoint(1.0, cosine).log10()).max(-15.0)
     }
 
-    /// Every pose late, each by its own delay.
-    fn late(seed: u64, ticks: usize) -> Vec<f64> {
-        let mut rng = Rng::new(seed);
-        (0..ticks)
-            .map(|_| DELIVERY_S + 0.25 * rng.uniform())
-            .collect()
-    }
-
     /// Every question and every answer of a clock exchange late, each by its own delay.
     fn uneven(seed: u64) -> Vec<(f64, f64)> {
         let mut rng = Rng::new(seed);
@@ -466,6 +464,7 @@ mod tests {
         Phone {
             ahead_us,
             to_server_us: filter.offset_us(),
+            set: None,
         }
     }
 
@@ -513,12 +512,7 @@ mod tests {
         delays: &[f64],
         phone: Phone,
     ) -> Vec<DfBearing> {
-        let mut received = Vec::with_capacity(delays.len());
-        let mut latest = f64::NEG_INFINITY;
-        for (tick, delay) in delays.iter().enumerate() {
-            latest = latest.max(tick as f64 * TICK_S + delay);
-            received.push(latest);
-        }
+        let received = arrivals(delays, TICK_S);
         let mut rng = Rng::new(11);
         let mut delivered = 0;
         let mut bearings = Vec::new();
@@ -602,6 +596,7 @@ mod tests {
         let behind = Phone {
             ahead_us: -5 * SECOND_US,
             to_server_us: None,
+            set: None,
         };
         let bearings = run_with_phone(
             &mut df,
@@ -695,6 +690,7 @@ mod tests {
         let ahead = Phone {
             ahead_us: 3 * SECOND_US / 10,
             to_server_us: None,
+            set: None,
         };
         for seed in 3..9 {
             let mut df = sweeping(&HuntSweepParams::default());
@@ -709,11 +705,35 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_set_between_sweeps_costs_none_of_them() {
+        let walk = back_and_forth(4);
+        for set_us in [-SECOND_US, SECOND_US, -HOUR_US, HOUR_US] {
+            let phone = Phone {
+                set: Some((8.6, set_us)),
+                ..Phone::default()
+            };
+            let mut df = sweeping(&HuntSweepParams::default());
+            let bearings = run_with_phone(&mut df, &walk, 0.1, &late(3, walk.ticks()), phone);
+            let errors = errors(&bearings);
+            assert_eq!(errors.len(), 8, "set {set_us} us on: {errors:?}");
+            assert!(
+                errors.iter().all(|error| error.abs() < 10.0),
+                "set {set_us} us on: {errors:?}"
+            );
+            assert!(
+                errors[6..].iter().all(|error| error.abs() < 4.0),
+                "set {set_us} us on: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_clock_that_is_off_over_a_slow_link_is_learned_as_a_lead() {
         let walk = back_and_forth(4);
         let off = Phone {
             ahead_us: -5 * SECOND_US,
             to_server_us: None,
+            set: None,
         };
         let mut df = sweeping(&HuntSweepParams::default());
         let bearings = run_with_phone(&mut df, &walk, 0.1, &vec![0.25; walk.ticks()], off);
@@ -737,6 +757,7 @@ mod tests {
         let behind = Phone {
             ahead_us: -3 * SECOND_US / 10,
             to_server_us: None,
+            set: None,
         };
         let mut df = sweeping(&HuntSweepParams::default());
         let bearings = run_with_phone(&mut df, &walk, 0.1, &late(3, walk.ticks()), behind);

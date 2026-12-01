@@ -16,6 +16,7 @@ use std::{
 
 use ffmpeg_the_third::codec::Id;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
+use sdrmm_codec::aac::SpecificConfig;
 use sdrmm_decoder::{AUDIO_RATE, ChannelError, ChannelOutputs, VideoPicture};
 use sdrmm_modem::mpegts::StreamKind;
 
@@ -36,8 +37,8 @@ const OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 /// ring and held for their time, so a returned one always has room.
 const SPARE_SLOTS: usize = 2 * OUTPUT_SLOTS + 2;
 
-/// The codec a unit is in.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The codec a unit is in. It holds no heap, so naming one to the worker allocates nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
     Mp2,
     Eac3,
@@ -53,23 +54,26 @@ pub enum Codec {
 
 /// The `AudioSpecificConfig` raw access units decode under, the codec name their errors
 /// carry and the output frames each unit fills.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FdkConfig {
-    config: Arc<[u8]>,
+    config: SpecificConfig,
     name: Option<&'static str>,
     unit_frames: usize,
 }
 
+const UNSUPPORTED_CONFIG: &str = "Unsupported AAC configuration";
+
 impl Codec {
-    /// Raw access units under `config`, their errors led by `name`. Refuses a config that
-    /// does not say how long a unit plays, so every lost unit keeps its time.
-    pub fn fdk(config: &[u8], name: Option<&'static str>) -> Result<Self, String> {
+    /// Raw access units under `config`, their decode errors led by `name`. Refuses a config
+    /// that does not say how long a unit plays, so every lost unit keeps its time. A station
+    /// may send a new config at any time, so neither a codec nor a refusal allocates.
+    pub fn fdk(config: &[u8], name: Option<&'static str>) -> Result<Self, &'static str> {
         let unit_frames = sdrmm_codec::aac::unit_length(config)
             .map(|length| frames_at_audio_rate(u64::from(length.samples), length.rate_hz.into()))
             .filter(|&frames| frames > 0)
-            .ok_or_else(|| named(name, "Unsupported AAC configuration".to_owned()))?;
+            .ok_or(UNSUPPORTED_CONFIG)?;
         Ok(Self::Fdk(FdkConfig {
-            config: config.into(),
+            config: SpecificConfig::of(config).ok_or(UNSUPPORTED_CONFIG)?,
             name,
             unit_frames,
         }))
@@ -136,13 +140,13 @@ fn named(name: Option<&str>, message: String) -> String {
 /// The codec a decoder's raw units decode under, built from its config key when the key
 /// changes and kept while it holds, or why the config was refused.
 pub struct CodecCache<K> {
-    build: fn(K) -> Result<Codec, String>,
-    current: Option<(K, Result<Codec, String>)>,
+    build: fn(K) -> Result<Codec, &'static str>,
+    current: Option<(K, Result<Codec, &'static str>)>,
 }
 
 impl<K: PartialEq + Copy> CodecCache<K> {
     #[must_use]
-    pub const fn new(build: fn(K) -> Result<Codec, String>) -> Self {
+    pub const fn new(build: fn(K) -> Result<Codec, &'static str>) -> Self {
         Self {
             build,
             current: None,
@@ -150,13 +154,13 @@ impl<K: PartialEq + Copy> CodecCache<K> {
     }
 
     /// The codec under `key`, or why its config was refused.
-    pub fn codec(&mut self, key: K) -> Result<&Codec, &str> {
+    pub fn codec(&mut self, key: K) -> Result<&Codec, &'static str> {
         let entry = match self.current.take() {
             Some(entry) if entry.0 == key => entry,
             _ => (key, (self.build)(key)),
         };
         let (_, codec) = self.current.insert(entry);
-        codec.as_ref().map_err(String::as_str)
+        codec.as_ref().map_err(|reason| *reason)
     }
 
     /// Counts `units` under `key` lost for `reason`, keeping their time when the config
@@ -336,7 +340,7 @@ impl Open {
             &mut self.audio
         };
         if state.as_ref().is_none_or(|(current, _)| current != codec) {
-            *state = Some((codec.clone(), decoder::Decoder::new(codec)?));
+            *state = Some((*codec, decoder::Decoder::new(codec)?));
         }
         let Some((_, decoder)) = state else {
             return Err("Broadcast decoder missing".to_owned());
@@ -618,7 +622,7 @@ impl Media {
             let mut item = Input {
                 pts: pts.filter(|_| index == 0).map(|v| v as i64),
                 length: chunk.len(),
-                ..Input::new(self.epoch, Some(codec.clone()))
+                ..Input::new(self.epoch, Some(*codec))
             };
             item.bytes[..chunk.len()].copy_from_slice(chunk);
             if self.input.push(item).is_err() {

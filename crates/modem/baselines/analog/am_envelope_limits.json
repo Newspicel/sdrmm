@@ -4,7 +4,7 @@
   "sensitivity_db_1e2": null,
   "sensitivity_db_1e3": null,
   "sensitivity_db_1e4": null,
-  "sinad_sensitivity_db": 17.473009063353956,
+  "sinad_sensitivity_db": 17.473008427511004,
   "rows": [
     {
       "axis": "static CFO",
@@ -21,7 +21,7 @@
     {
       "axis": "sample clock",
       "unit": "ppm",
-      "threshold": 325.775146484375,
+      "threshold": 308.990478515625,
       "criterion": "<= 1 dB SINAD penalty at sensitivity(12 dB SINAD) + 3 dB"
     },
     {

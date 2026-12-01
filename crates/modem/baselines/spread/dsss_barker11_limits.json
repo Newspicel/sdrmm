@@ -32,7 +32,7 @@
     {
       "axis": "narrowband J/C",
       "unit": "dB",
-      "threshold": 1.875,
+      "threshold": 1.5625,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
@@ -50,7 +50,7 @@
     {
       "axis": "parked jammer J/C",
       "unit": "dB",
-      "threshold": 3.671875,
+      "threshold": 3.59375,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {

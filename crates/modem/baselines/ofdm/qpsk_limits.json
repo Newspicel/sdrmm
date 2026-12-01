@@ -38,7 +38,7 @@
     {
       "axis": "exponential PDP spread",
       "unit": "samples",
-      "threshold": 0.5,
+      "threshold": 0.75,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {

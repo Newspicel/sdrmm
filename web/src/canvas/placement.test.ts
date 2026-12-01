@@ -5,6 +5,7 @@ import { naturalSize, nodeSize } from "./graph";
 import {
   dropPosition,
   dropSize,
+  PanelSlide,
   type PlacementRect,
   sameView,
   uncovered,
@@ -207,5 +208,54 @@ describe("sameView", () => {
     expect(sameView(at, { x: -208.2, y: 50.1, zoom: 0.8 })).toBe(true);
     expect(sameView(at, { ...at, x: -207 })).toBe(false);
     expect(sameView(at, { ...at, zoom: 0.81 })).toBe(false);
+  });
+});
+
+describe("PanelSlide", () => {
+  const home = { x: 100, y: 50, zoom: 1 };
+  const far = { x: 600, y: 200, w: 480, h: 312 };
+  const near = { x: 0, y: 200, w: 480, h: 312 };
+  const MIN_ZOOM = 0.15;
+
+  it("calls the view the operator's own until it slides", () => {
+    const slide = new PanelSlide();
+    expect(slide.own(home)).toBe(home);
+    expect(slide.settle(home, near, 896, MIN_ZOOM)).toBe(home);
+    expect(slide.own(home)).toBe(home);
+  });
+
+  it("remembers the view it slid from, not where the slide put it", () => {
+    const slide = new PanelSlide();
+    const at = slide.settle(home, far, 896, MIN_ZOOM);
+    expect(at).toEqual({ x: -208, y: 50, zoom: 1 });
+    expect(slide.own(at)).toBe(home);
+    expect(slide.own({ ...at })).toBe(home);
+  });
+
+  it("goes back when the panel lets go, or moves on to a face it does not cover", () => {
+    const slide = new PanelSlide();
+    const at = slide.settle(home, far, 896, MIN_ZOOM);
+    expect(slide.settle(at, near, 896, MIN_ZOOM)).toBe(home);
+    expect(slide.own(at)).toBe(at);
+
+    const again = slide.settle(home, far, 896, MIN_ZOOM);
+    expect(slide.settle(again, null, 1280, MIN_ZOOM)).toBe(home);
+    expect(slide.own(home)).toBe(home);
+  });
+
+  it("slides again from the same view when only the pane width changes", () => {
+    const slide = new PanelSlide();
+    const at = slide.settle(home, far, 896, MIN_ZOOM);
+    const narrower = slide.settle(at, far, 800, MIN_ZOOM);
+    expect(narrower.x).toBe(at.x - 96);
+    expect(slide.own(narrower)).toBe(home);
+  });
+
+  it("takes a view the operator moved as their own", () => {
+    const slide = new PanelSlide();
+    const at = slide.settle(home, far, 896, MIN_ZOOM);
+    const moved = { ...at, x: at.x + 40 };
+    expect(slide.own(moved)).toBe(moved);
+    expect(slide.settle(moved, null, 1280, MIN_ZOOM)).toBe(moved);
   });
 });

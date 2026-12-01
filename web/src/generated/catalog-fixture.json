@@ -1049,7 +1049,8 @@
             "enabled": false,
             "max_probes": 0
           },
-          "ignore_crc": false
+          "ignore_crc": false,
+          "hang_s": 2
         }
       }
     },

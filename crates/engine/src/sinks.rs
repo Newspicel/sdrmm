@@ -4,8 +4,10 @@ use sdrmm_wire::{
 };
 
 use crate::{
-    DeviceSetState, Engine, EngineError, NetworkExportState,
+    AudioTake, ChannelAudioRecording, DeviceSetState, Engine, EngineError, NetworkExportState,
     armed::{Refused, until_committed},
+    audio_fx::FxControl,
+    audio_recording::AudioTaps,
     check_export_request, descriptor_for,
     ended::Taken,
     network_export,
@@ -15,6 +17,8 @@ use crate::{
 
 pub(crate) struct ChannelBasebandRecording {
     pub(crate) stream: u32,
+    /// The rate its file is written at.
+    sample_rate: f64,
     pub(crate) tap: RecorderTap,
     pub(crate) take: Take<RecordingShared>,
     pub(crate) overruns_at_start: u64,
@@ -74,6 +78,13 @@ impl BasebandSinks {
     }
 }
 
+/// The sinks a rebuilt channel no longer fits, to be ended once the engine's lock is let go.
+#[derive(Default)]
+pub(crate) struct Outgrown {
+    audio: Vec<ChannelAudioRecording>,
+    baseband: BasebandSinks,
+}
+
 impl DeviceSetState {
     pub(crate) fn baseband_plan(&self, ds: u32, ch: u32) -> Result<BasebandPlan, EngineError> {
         if self.status != DeviceSetStatus::Running {
@@ -97,6 +108,77 @@ impl DeviceSetState {
         })
     }
 
+    /// Takes from channel `ch` the sinks its settings no longer fit, before a host built for
+    /// those settings takes over: a baseband take or export made for another rate, whose file
+    /// or stream says one rate for all of it, and an audio take made for another layout. They
+    /// come back to be ended, so a recorder still on starts a new take. What fits stays, a moved
+    /// centre included, which a baseband take marks as a capture of its own.
+    pub(crate) fn shed_sinks(&mut self, ch: u32) -> Outgrown {
+        let Some(channel) = self.channels.iter().find(|c| c.id == ch) else {
+            return Outgrown::default();
+        };
+        let params = &channel.settings.params;
+        let (stream, rate) = (channel.stream, sdrmm_decoder::input_rate(params));
+        let layout = sdrmm_decoder::descriptor(params.type_id())
+            .is_some_and(|descriptor| descriptor.has_audio)
+            .then(|| sdrmm_decoder::audio_channels(params));
+        let mut baseband = BasebandSinks {
+            overruns: self.overruns_total(),
+            ..BasebandSinks::default()
+        };
+        if let Some(take) = self.baseband_recordings.get(&ch)
+            && (take.stream, take.sample_rate) != (stream, rate)
+        {
+            baseband.recording = self.baseband_recordings.remove(&ch);
+            self.send_dsp(stream, DspCommand::StopBasebandRecording { id: ch });
+        }
+        if let Some(export) = self.channel_exports.get(&ch)
+            && (export.stream, export.sample_rate) != (stream, rate.round() as u64)
+        {
+            baseband.export = self.channel_exports.remove(&ch);
+            self.send_dsp(stream, DspCommand::StopBasebandExport { id: ch });
+        }
+        let audio = self.shed_audio_recordings(ch, stream, layout);
+        Outgrown { audio, baseband }
+    }
+
+    /// Takes from channel `ch` the audio takes laid out otherwise than `layout`, the channels
+    /// its audio now has, if it has any. Nothing feeds them from here on, so none sees a block
+    /// of the new layout; the host feeds on what stays.
+    fn shed_audio_recordings(
+        &mut self,
+        ch: u32,
+        stream: u32,
+        layout: Option<u8>,
+    ) -> Vec<ChannelAudioRecording> {
+        let unfit: Vec<AudioTake> = self
+            .audio_recordings
+            .iter()
+            .filter(|(take, recording)| take.channel == ch && Some(recording.channels) != layout)
+            .map(|(take, _)| take.clone())
+            .collect();
+        if unfit.is_empty() {
+            return Vec::new();
+        }
+        let shed: Vec<ChannelAudioRecording> = unfit
+            .iter()
+            .filter_map(|take| self.audio_recordings.remove(take))
+            .collect();
+        for control in shed.iter().filter_map(|take| take.fx_control.as_ref()) {
+            let _ = control.send(FxControl::Record(None));
+        }
+        let taps = AudioTaps::of(self.route_taps(ch, None));
+        self.send_dsp(stream, DspCommand::SetChannelRecordings { id: ch, taps });
+        shed
+    }
+
+    /// Hands the sinks channel `ch` kept to the host just built for it, so the rebuild leaves a
+    /// seam in them instead of ending them.
+    pub(crate) fn rearm_sinks(&self, ch: u32, stream: u32) {
+        self.rearm_audio_recording(ch, stream);
+        self.rearm_baseband_sinks(ch, stream);
+    }
+
     pub(crate) fn release_baseband_sinks(&mut self, ch: u32, stream: u32) -> BasebandSinks {
         let recording = self.baseband_recordings.remove(&ch);
         if recording.is_some() {
@@ -115,6 +197,26 @@ impl DeviceSetState {
 }
 
 impl Engine {
+    /// Ends what a rebuild of channel `ch` left without a fit and tells how each take ended.
+    pub(crate) fn end_outgrown(&self, ds: u32, ch: u32, outgrown: Outgrown) {
+        let Outgrown { audio, baseband } = outgrown;
+        let cut = !audio.is_empty();
+        for recording in audio {
+            tracing::info!(
+                ds,
+                channel = ch,
+                "audio take ended: the channel was rebuilt"
+            );
+            self.end_audio(recording);
+        }
+        if cut {
+            self.emit(ServerEvent::StateChanged {
+                scope: StateScope::Recordings,
+            });
+        }
+        self.close_baseband_sinks(ds, ch, baseband, "the channel was rebuilt");
+    }
+
     pub(crate) fn close_baseband_sinks(&self, ds: u32, ch: u32, sinks: BasebandSinks, why: &str) {
         if sinks.is_empty() {
             return;
@@ -218,6 +320,7 @@ impl Engine {
         let (tap, take) = armed.take.commit();
         let recording = ChannelBasebandRecording {
             stream,
+            sample_rate: armed.plan.sample_rate,
             tap: tap.clone(),
             take,
             overruns_at_start: state.overruns_total(),

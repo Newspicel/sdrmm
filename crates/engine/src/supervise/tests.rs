@@ -413,6 +413,25 @@ fn a_service_that_ends_while_the_engine_lives_is_shown() {
 }
 
 #[test]
+fn a_decoder_s_helper_that_panics_is_listed_with_the_engine_s_threads() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    let built = std::thread::Builder::new()
+        .name("test-decoder-helper".to_owned())
+        .spawn(|| sdrmm_decoder::helper::unit(|| -> u8 { panic!("the build broke") }))
+        .expect("a thread")
+        .join()
+        .expect("the helper lived");
+    assert_eq!(built, None);
+    let faults = engine.thread_faults();
+    assert!(
+        faults.iter().any(|fault| {
+            fault.thread == "test-decoder-helper" && fault.error.contains("the build broke")
+        }),
+        "{faults:?}"
+    );
+}
+
+#[test]
 fn a_helper_that_panics_is_filed_where_the_engine_reads_it() {
     let engine = Engine::with_registry(DeviceRegistry::new(), None);
     let filed = |panics: u64, said: &str| {

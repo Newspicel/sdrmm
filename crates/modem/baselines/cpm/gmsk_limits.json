@@ -8,19 +8,19 @@
     {
       "axis": "static CFO",
       "unit": "Hz",
-      "threshold": 1593.75,
+      "threshold": 1640.625,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "frequency drift",
       "unit": "Hz/s",
-      "threshold": 8906.25,
+      "threshold": 9062.5,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "sample clock",
       "unit": "ppm",
-      "threshold": 18750.0,
+      "threshold": 16015.625,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {

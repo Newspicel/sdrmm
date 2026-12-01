@@ -37,6 +37,10 @@ pub const SEARCH: usize = 192;
 /// CCK or chirp symbol takes several bits at once. Each grid ends at the last point this affords.
 pub const FULL_CAP: u64 = 12_000_000;
 
+/// What the last SF12 point needs for the same floor: at 2e-5 a hundred wrong 12-bit symbols
+/// take 29M bits. Only the full sweep reaches it.
+pub const CSS_SF12_CAP: u64 = 40_000_000;
+
 pub const DSSS_PAYLOAD: usize = 2_048;
 
 #[must_use]
@@ -361,7 +365,7 @@ pub const CCK11_GRID: &[f64] = &[3.0, 4.0, 5.0, 6.0, 7.0];
 pub const CCK55_GRID: &[f64] = &[2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
 pub const CSS_SF7_GRID: &[f64] = &[2.0, 3.0, 4.0, 5.0, 6.0];
 pub const CSS_SF10_GRID: &[f64] = &[1.0, 2.0, 3.0, 4.0, 5.0];
-pub const CSS_SF12_GRID: &[f64] = &[0.0, 1.0, 2.0, 3.0, 4.0];
+pub const CSS_SF12_GRID: &[f64] = &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
 pub const FHSS_GRID: &[f64] = &[4.0, 5.0, 6.0, 7.0, 8.0, 9.0];
 
 pub const BARKER11_SEED: u64 = 0x0_5b11;
@@ -505,14 +509,17 @@ pub const CSS: &[Measurement] = &[
         "exact 1024-ary noncoherent orthogonal + the frame's own overhead",
         css_sf10_ber,
     ),
-    oracle_row(
-        CSS_SF12_AWGN,
-        css_sf12_link,
-        CSS_SF12_GRID,
-        CSS_SF12_SEED,
-        "exact 4096-ary noncoherent orthogonal + the frame's own overhead",
-        css_sf12_ber,
-    ),
+    Measurement {
+        full: Tier::full(CSS_SF12_GRID, CSS_SF12_SEED, CSS_SF12_CAP),
+        ..oracle_row(
+            CSS_SF12_AWGN,
+            css_sf12_link,
+            CSS_SF12_GRID,
+            CSS_SF12_SEED,
+            "exact 4096-ary noncoherent orthogonal + the frame's own overhead",
+            css_sf12_ber,
+        )
+    },
 ];
 
 pub const FHSS: &[Measurement] = &[oracle_row(
@@ -541,6 +548,19 @@ mod tests {
         for sf in 7..=12u32 {
             assert_eq!(css_payload(sf), css_payload(7));
         }
+    }
+
+    #[test]
+    fn only_the_last_chirp_curve_runs_past_the_shared_cap() {
+        for m in DSSS.iter().chain(CCK).chain(CSS).chain(FHSS) {
+            let cap = if m.stem == CSS_SF12_AWGN {
+                CSS_SF12_CAP
+            } else {
+                FULL_CAP
+            };
+            assert_eq!(m.full.max_trial_bits, cap, "{}", m.stem);
+        }
+        const { assert!(CSS_SF12_CAP > FULL_CAP) };
     }
 
     #[test]

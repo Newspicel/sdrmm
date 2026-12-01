@@ -18,7 +18,7 @@ use sdrmm_modem_test_support::ber::{
 };
 
 use crate::baselines::baseline_path;
-use crate::limit_rows::axis_row;
+use crate::limit_rows::{axis_row, robust_axis_row};
 
 const PROBE_ERRORS: u64 = 100;
 const PROBE_CAP: u64 = 30_000;
@@ -28,30 +28,21 @@ fn probe(link: &Link, spec: &ChannelSpec, op_db: f64, seed: u64) -> f64 {
 }
 
 fn steady_axis_rows(link: &Link, rate: f64, op_db: f64, seed: u64) -> Vec<LimitRow> {
+    let robust =
+        |axis: &str, unit: &str, max: f64, tolerance: f64, spec: &dyn Fn(f64) -> ChannelSpec| {
+            robust_axis_row(axis, unit, max, tolerance, seed, |seed, value| {
+                probe(link, &spec(value), op_db, seed)
+            })
+        };
     vec![
-        axis_row("static CFO", "Hz", 3_000.0, 25.0, |hz| {
-            probe(
-                link,
-                &ChannelSpec::default().cfo(Cfo::from_hz(hz, rate)),
-                op_db,
-                seed,
-            )
+        robust("static CFO", "Hz", 3_000.0, 25.0, &|hz| {
+            ChannelSpec::default().cfo(Cfo::from_hz(hz, rate))
         }),
-        axis_row("frequency drift", "Hz/s", 20_000.0, 200.0, |hz_s| {
-            probe(
-                link,
-                &ChannelSpec::default().drift(Drift::from_hz_per_s(hz_s, rate)),
-                op_db,
-                seed,
-            )
+        robust("frequency drift", "Hz/s", 20_000.0, 200.0, &|hz_s| {
+            ChannelSpec::default().drift(Drift::from_hz_per_s(hz_s, rate))
         }),
-        axis_row("sample clock", "ppm", 50_000.0, 500.0, |ppm| {
-            probe(
-                link,
-                &ChannelSpec::default().clock(ClockError::new(ppm)),
-                op_db,
-                seed,
-            )
+        robust("sample clock", "ppm", 50_000.0, 500.0, &|ppm| {
+            ChannelSpec::default().clock(ClockError::new(ppm))
         }),
         axis_row("static timing offset", "samples", 10.0, 0.25, |d| {
             probe(
@@ -459,7 +450,7 @@ fn afsk_axis_rows(link: &Link, op_db: f64, seed: u64) -> Vec<LimitRow> {
                 seed,
             )
         }),
-        axis_row("sample clock", "ppm", 50_000.0, 500.0, |ppm| {
+        robust_axis_row("sample clock", "ppm", 50_000.0, 500.0, seed, |seed, ppm| {
             probe(
                 link,
                 &ChannelSpec::default().clock(ClockError::new(ppm)),

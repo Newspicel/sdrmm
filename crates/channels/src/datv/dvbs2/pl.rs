@@ -170,13 +170,45 @@ pub fn correlate_sof(symbols: &[Complex<f32>]) -> Option<SofFit> {
     })
 }
 
-/// A whole PLHEADER matched as one: what it signals, how closely the 90 symbols follow it up
-/// to one common phase, from 0 for noise to 1, and that phase.
+/// A whole PLHEADER matched as one: what it signals, how closely the 90 symbols follow it,
+/// from 0 for noise to 1, and at what phase.
 #[derive(Clone, Copy, Debug)]
 pub struct HeaderFit {
     pub signalling: Signalling,
     pub coherence: f32,
+    /// The phase at the header's middle.
     pub reference: Complex<f32>,
+}
+
+/// Where a header's start of frame, its signalling code and the header itself have their
+/// middles, in symbols from its first.
+const START_MIDDLE: f32 = (SOF_SYMBOLS - 1) as f32 / 2.0;
+const CODE_MIDDLE: f32 = (SOF_SYMBOLS + HEADER - 1) as f32 / 2.0;
+const MIDDLE: f32 = (HEADER - 1) as f32 / 2.0;
+
+/// A header fitted by its start of frame and its signalling code each summed on its own. The
+/// two sums are added by their sizes, so a carrier that turns between them, up to a quarter
+/// cycle either way, costs the fit nothing; the phase is read where the turn leaves it at the
+/// header's middle.
+fn fit_parts(
+    signalling: Signalling,
+    start: Complex<f32>,
+    code: Complex<f32>,
+    energy: f32,
+) -> HeaderFit {
+    let step = code * start.conj();
+    let rotation = if step.norm_sqr() > 0.0 {
+        step.arg() / (CODE_MIDDLE - START_MIDDLE)
+    } else {
+        0.0
+    };
+    let middle = start * Complex::from_polar(1.0, rotation * (MIDDLE - START_MIDDLE))
+        + code * Complex::from_polar(1.0, -rotation * (CODE_MIDDLE - MIDDLE));
+    HeaderFit {
+        signalling,
+        coherence: (start.norm() + code.norm()) / (energy * HEADER as f32).sqrt().max(1e-12),
+        reference: middle / middle.norm().max(1e-12),
+    }
 }
 
 const PAIRS: usize = 32;
@@ -207,9 +239,10 @@ fn row_code(row: usize) -> u8 {
 }
 
 /// Reads a PLHEADER by all 90 of its symbols, whatever their common phase: the start of frame
-/// and each of the 256 signalling words are summed coherently, the words by fast Hadamard
-/// transforms. It holds 3 dB under the noise and whatever the carrier turns across the
-/// header, where a start of frame followed by words read at its phase does not.
+/// is summed and each of the 256 signalling words, the words by fast Hadamard transforms. It
+/// holds 3 dB under the noise, where a start of frame followed by words read at its phase
+/// does not, and a carrier that turns 0.02 radians a symbol across it. Past 0.035 the turn
+/// from the start of frame to the code passes a quarter cycle and their sign is lost.
 #[must_use]
 pub fn fit_header(symbols: &[Complex<f32>]) -> Option<HeaderFit> {
     let symbols = symbols.get(..HEADER)?;
@@ -244,40 +277,28 @@ pub fn fit_header(symbols: &[Complex<f32>]) -> Option<HeaderFit> {
         });
         hadamard(&mut rows);
         for (row, &value) in rows.iter().enumerate() {
-            for (inverted, sum) in [(false, start + value), (true, start - value)] {
-                let size = sum.norm_sqr();
-                if size > best.0 {
-                    let code = u8::from(extended) << 7
-                        | row_code(row)
-                        | u8::from(inverted) << 1
-                        | u8::from(pilots);
-                    best = (size, code, sum);
-                }
+            let size = value.norm_sqr();
+            if size > best.0 {
+                let code = u8::from(extended) << 7 | row_code(row) | u8::from(pilots);
+                best = (size, code, value);
             }
         }
     }
-    let size = best.0.max(0.0).sqrt();
-    Some(HeaderFit {
-        signalling: Signalling::from_code(best.1),
-        coherence: size / (energy * HEADER as f32).sqrt().max(1e-12),
-        reference: best.2 / size.max(1e-12),
-    })
+    let inverted = (best.2 * start.conj()).re < 0.0;
+    let code = if inverted { -best.2 } else { best.2 };
+    let signalling = Signalling::from_code(best.1 | u8::from(inverted) << 1);
+    Some(fit_parts(signalling, start, code, energy))
 }
 
-/// How closely the header in `symbols` follows the one `signalling` names, and at what phase.
+/// How closely the header in `symbols` follows the one `signalling` names and at what phase,
+/// the carrier turning up to 0.07 radians a symbol across it.
 #[must_use]
 pub fn fit_known(symbols: &[Complex<f32>], signalling: Signalling) -> Option<HeaderFit> {
     let symbols = symbols.get(..HEADER)?;
-    let (sum, energy) = symbols.iter().zip(known_header(signalling)).fold(
-        (Complex::new(0.0f32, 0.0), 0.0f32),
-        |(sum, energy), (&symbol, known)| (sum + symbol * known.conj(), energy + symbol.norm_sqr()),
-    );
-    let size = sum.norm();
-    Some(HeaderFit {
-        signalling,
-        coherence: size / (energy * HEADER as f32).sqrt().max(1e-12),
-        reference: sum / size.max(1e-12),
-    })
+    let known = known_header(signalling);
+    let (start, sync) = correlate(&symbols[..SOF_SYMBOLS], &known[..SOF_SYMBOLS]);
+    let (code, rest) = correlate(&symbols[SOF_SYMBOLS..], &known[SOF_SYMBOLS..]);
+    Some(fit_parts(signalling, start, code, sync + rest))
 }
 
 /// `symbols` summed against `known` over the length they share, and their energy. Four sums
@@ -304,18 +325,6 @@ pub fn correlate(symbols: &[Complex<f32>], known: &[Complex<f32>]) -> (Complex<f
         sums[0] + sums[1] + sums[2] + sums[3],
         energies[0] + energies[1] + energies[2] + energies[3],
     )
-}
-
-/// How closely `symbols` follow `known` up to one common phase, from 0 for noise to 1.
-#[must_use]
-pub fn coherence(symbols: &[Complex<f32>], known: &[Complex<f32>]) -> f32 {
-    let (sum, energy) = symbols.iter().zip(known).fold(
-        (Complex::new(0.0f32, 0.0), 0.0f32),
-        |(sum, energy), (&symbol, &known)| {
-            (sum + symbol * known.conj(), energy + symbol.norm_sqr())
-        },
-    );
-    sum.norm() / (energy * known.len() as f32).sqrt().max(1e-12)
 }
 
 #[must_use]
@@ -586,6 +595,42 @@ mod tests {
             );
         }
         assert!(fit_header(&[Complex::new(1.0, 0.0); HEADER - 1]).is_none());
+    }
+
+    #[test]
+    fn a_header_is_read_as_well_on_a_carrier_that_turns_across_it() {
+        for offset in [-0.02f32, 0.0, 0.02] {
+            let mut state = 0x1357_9bdfu32;
+            let mut read = 0;
+            let mut fits = 0.0;
+            let mut off = 0.0f32;
+            for trial in 0..200u8 {
+                let signalling = Signalling::from_code(trial.wrapping_mul(37) | 4);
+                let mut symbols = known_header(signalling);
+                for (index, symbol) in symbols.iter_mut().enumerate() {
+                    let phase = 0.4 + offset * (index as f32 - MIDDLE);
+                    *symbol = *symbol * Complex::from_polar(1.0, phase) + hiss(&mut state);
+                }
+                let fit = fit_header(&symbols).expect("a full header");
+                read += u32::from(fit.signalling == signalling);
+                let known = fit_known(&symbols, signalling).expect("a full header");
+                fits += known.coherence;
+                off += (known.reference * Complex::from_polar(1.0, -0.4))
+                    .arg()
+                    .powi(2);
+            }
+            assert!(read >= 185, "{offset}: {read} of 200 read");
+            assert!(
+                (fits / 200.0 - 0.6).abs() < 0.05,
+                "{offset}: {}",
+                fits / 200.0
+            );
+            assert!(
+                (off / 200.0).sqrt() < 0.2,
+                "{offset}: {}",
+                (off / 200.0).sqrt()
+            );
+        }
     }
 
     #[test]

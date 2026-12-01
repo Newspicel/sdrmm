@@ -550,7 +550,6 @@ impl Engine {
             state.fault = None;
             state.refused = None;
             state.playback = playback;
-            state.reattached += 1;
             state.count_outage();
             let feeds = if rate_kept {
                 inner.resume(ds)
@@ -721,7 +720,6 @@ impl Engine {
                     overruns_polled: None,
                     loss: None,
                     down_since: None,
-                    reattached: 0,
                     stalls,
                     clip_meters,
                     clipping: Vec::new(),

@@ -41,9 +41,12 @@ const CHUNK: usize = 8_192;
 /// One decision point in this many reaches the scope, some sixteen thousand a second.
 const TAP_EVERY: usize = 8;
 const SESSIONS: usize = 8;
-/// Room held for each file being assembled: LRIT's largest run to a few hundred kilobytes. A
-/// longer one is given up and counted lost.
-const FILE_ROOM: usize = 1 << 20;
+/// The longest file taken. KMA documents no limit: a full disk segment is 484 kB before its
+/// JPEG coding and the charts of the additional data run to about 1 MB, so this leaves four
+/// times that.
+const LONGEST_FILE: usize = 4 << 20;
+/// Room held for all files being assembled.
+const FILE_ROOM: usize = 8 << 20;
 /// A full disk segment as it decodes: 2200 columns of 220 lines. A larger one still draws.
 const SEGMENT_PIXELS: usize = 2_200 * 220;
 const CANVASES: usize = 2;
@@ -135,6 +138,7 @@ fn link() -> Result<XritLink, ChannelError> {
         basis: Basis::Dual,
         precoding: Precoding::Nrzl,
         sessions: SESSIONS,
+        longest_file: LONGEST_FILE,
         file_room: FILE_ROOM,
     })
     .map_err(|error| ChannelError::InvalidSettings(error.to_string()))
@@ -218,7 +222,7 @@ impl Files {
     fn new() -> Self {
         Self {
             mosaic: Mosaic::new(CANVASES, MAX_SIDE),
-            jpeg: JpegGrey::new().holding(FILE_ROOM),
+            jpeg: JpegGrey::new().holding(LONGEST_FILE),
             pixels: Vec::with_capacity(SEGMENT_PIXELS),
             seq: 0,
         }

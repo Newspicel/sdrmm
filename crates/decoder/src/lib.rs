@@ -14,6 +14,7 @@ pub mod catalog;
 pub mod encoder;
 mod filter;
 mod front;
+pub mod helper;
 pub mod if_stage;
 pub mod link;
 pub mod pacer;
@@ -275,9 +276,10 @@ pub trait Channel: Send {
         out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError>;
 
-    /// The channel's run of input ends: the radio moved under it, its input jumped, or new
-    /// settings replace it. What that cuts short goes into `out`, which the next block hands
-    /// on, so no decoder holds it back for its next `process`. Only a decoder that declares
+    /// The channel's run of input ends: the radio moved under it, its input jumped, its source
+    /// played out, or new settings replace it. What that cuts short goes into `out`, which the
+    /// next block hands on, or the end itself where none follows, so no decoder holds it back
+    /// for its next `process`. Only a decoder that declares
     /// [`Retune::Keeps`] hears more, and only after a move; any other channel is then dropped
     /// for a fresh one, so this only hands out and never resets.
     fn retuned(&mut self, _out: &mut ChannelOutputs) {}

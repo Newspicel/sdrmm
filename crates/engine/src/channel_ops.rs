@@ -4,10 +4,10 @@ use sdrmm_device::DeviceError;
 use sdrmm_wire::{ChannelInfo, ChannelSettings, DeviceSettings, ServerEvent, StateScope};
 
 use crate::{
-    ChannelAudioRecording, ChannelMedia, Engine, EngineError, Inner, RebuildEntry, nodes_of,
+    ChannelMedia, Engine, EngineError, Inner, RebuildEntry, nodes_of,
     planning::{descriptor_for, tuner_reaches, validate_channel, validate_streams},
     runtime::{ChannelHost, DspCommand},
-    sinks::BasebandSinks,
+    sinks::Outgrown,
 };
 
 /// A host built for a channel as it stands, with the engine still locked so it goes in before
@@ -99,6 +99,7 @@ impl Engine {
                 if let Some(feed) = feed {
                     host.feed_transmitter(feed);
                 }
+                let outgrown = state.shed_sinks(id);
                 state.send_dsp(
                     stream,
                     DspCommand::AddChannel {
@@ -107,9 +108,10 @@ impl Engine {
                         reset_state: false,
                     },
                 );
-                state.rearm_audio_recording(id, stream);
-                state.rearm_baseband_sinks(id, stream);
+                state.rearm_sinks(id, stream);
                 inner.revision += 1;
+                drop(inner);
+                self.end_outgrown(ds, id, outgrown);
             }
             Err(e) => {
                 tracing::error!(ds, channel = id, error = %e, "channel rebuild failed after rate change; removing channel");
@@ -300,8 +302,7 @@ impl Engine {
         };
         let settings = descriptor.shaped(Some(&old), settings)?;
         let mut need_host = old != settings;
-        let mut orphaned: Vec<ChannelAudioRecording> = Vec::new();
-        let mut orphaned_baseband = BasebandSinks::default();
+        let mut outgrown = Outgrown::default();
         let staged = loop {
             if let Err(e) = validate_channel(&descriptor, &settings) {
                 break Err(e);
@@ -346,15 +347,11 @@ impl Engine {
             let stream = info.stream;
             let prev = std::mem::replace(&mut info.settings, settings);
             let reset_state = prev.params.type_id() != info.settings.params.type_id();
-            let rate_moved = sdrmm_decoder::input_rate(&prev.params)
-                != sdrmm_decoder::input_rate(&info.settings.params);
             if let Some(mut host) = host {
                 if let Some(media) = state.media.get(&ch) {
                     host.position_changed(media.position.as_ref());
                 }
-                if rate_moved {
-                    orphaned_baseband = state.release_baseband_sinks(ch, stream);
-                }
+                outgrown = state.shed_sinks(ch);
                 state.send_dsp(
                     stream,
                     DspCommand::AddChannel {
@@ -363,31 +360,13 @@ impl Engine {
                         reset_state,
                     },
                 );
-                if reset_state && !rate_moved {
-                    state.rearm_baseband_sinks(ch, stream);
-                }
-                if descriptor.has_audio {
-                    state.rearm_audio_recording(ch, stream);
-                } else {
-                    orphaned = state.take_audio_recordings(ch);
-                }
+                state.rearm_sinks(ch, stream);
             }
             inner.revision += 1;
             inner.transmitters_follow(ds);
             break Ok(());
         };
-        for recording in orphaned {
-            tracing::info!(
-                ds,
-                channel = ch,
-                "channel audio recording finished: the channel no longer produces audio"
-            );
-            self.end_audio(recording);
-            self.emit(ServerEvent::StateChanged {
-                scope: StateScope::Recordings,
-            });
-        }
-        self.close_baseband_sinks(ds, ch, orphaned_baseband, "the channel was rebuilt");
+        self.end_outgrown(ds, ch, outgrown);
         staged?;
         self.settle_tuning(ds);
         self.emit(ServerEvent::StateChanged {

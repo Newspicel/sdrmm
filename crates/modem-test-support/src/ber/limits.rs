@@ -254,7 +254,11 @@ pub fn search_axis_limit(
     if passes(max_axis) {
         return max_axis;
     }
-    let (mut lo, mut hi) = (0.0f64, max_axis);
+    bisect(0.0, max_axis, tolerance, passes)
+}
+
+/// The crossing between a passing `lo` and a failing `hi`, to within `tolerance`.
+fn bisect(mut lo: f64, mut hi: f64, tolerance: f64, passes: impl Fn(f64) -> bool) -> f64 {
     for _ in 0..MAX_SEARCH_ITERS {
         if hi - lo <= tolerance {
             break;
@@ -267,6 +271,71 @@ pub fn search_axis_limit(
         }
     }
     lo
+}
+
+/// Steps the walk of [`search_lowest_axis_limit`] takes across its axis. They fall on the
+/// values a bisection's first four halvings would probe, so both searches read the same limit
+/// off a metric that crosses once, to any tolerance finer than a step.
+const WALK_STEPS: u32 = 16;
+
+/// [`search_axis_limit`] for a metric that crosses its limit more than once. A slipping clock
+/// loses frames over one band of offsets and holds them again past it, and a bisection lands
+/// on whichever crossing its first probes bracket. This walks up from zero to the first
+/// failure and bisects below it, so the limit is the lowest crossing the walk resolves.
+pub fn search_lowest_axis_limit(
+    criterion: Criterion,
+    max_axis: f64,
+    tolerance: f64,
+    metric_at: impl Fn(f64) -> f64,
+) -> f64 {
+    let limit = criterion.limit();
+    let passes = |value: f64| metric_at(value) <= limit;
+    if !passes(0.0) {
+        return 0.0;
+    }
+    let mut lo = 0.0;
+    for step in 1..=WALK_STEPS {
+        let value = max_axis * f64::from(step) / f64::from(WALK_STEPS);
+        if !passes(value) {
+            return bisect(lo, value, tolerance, passes);
+        }
+        lo = value;
+    }
+    max_axis
+}
+
+/// Seeds [`pooled`] draws its trials from.
+pub const POOLED_SEEDS: u64 = 16;
+
+/// `metric_at` averaged over [`POOLED_SEEDS`] seeds drawn from `seed`. One probe of a few
+/// dozen trials reads whether a frame happened to fall in them, and a search over such probes
+/// follows its seed; the pool reads the rate.
+pub fn pooled(seed: u64, metric_at: impl Fn(u64) -> f64) -> f64 {
+    let total: f64 = (0..POOLED_SEEDS)
+        .map(|draw| metric_at(seed ^ (draw << 32)))
+        .sum();
+    total / POOLED_SEEDS as f64
+}
+
+/// A row whose limit a single-seed bisection does not pin: every probe is [`pooled`] and the
+/// search is [`search_lowest_axis_limit`], so the limit belongs to the link and not to the
+/// seed. For the rows a seed survey shows moving further than their table's tolerance.
+pub fn measure_robust_axis_row(
+    axis: impl Into<String>,
+    unit: impl Into<String>,
+    criterion: Criterion,
+    (max_axis, tolerance): (f64, f64),
+    seed: u64,
+    metric_at: impl Fn(u64, f64) -> f64,
+) -> LimitRow {
+    LimitRow {
+        axis: axis.into(),
+        unit: unit.into(),
+        threshold: search_lowest_axis_limit(criterion, max_axis, tolerance, |value| {
+            pooled(seed, |seed| metric_at(seed, value))
+        }),
+        criterion: criterion.label(),
+    }
 }
 
 /// [`search_axis_limit`] taking two bisection steps a round, their three probes side by side.
@@ -925,6 +994,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_walk_finds_what_the_bisection_finds_on_one_crossing() {
+        for threshold in [-1.0, 0.0, 3.7, 12.5, 41.0, 99.9, 187.5, 200.0, 250.0] {
+            let metric = |value: f64| if value <= threshold { 0.0 } else { 1.0 };
+            for tolerance in [0.3, 1.0, 7.0] {
+                assert_eq!(
+                    search_lowest_axis_limit(Criterion::FailureBer, 200.0, tolerance, metric),
+                    search_axis_limit(Criterion::FailureBer, 200.0, tolerance, metric),
+                    "threshold {threshold}, tolerance {tolerance}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_walk_stops_at_the_lowest_of_several_crossings() {
+        let island = |ppm: f64| {
+            let fails = (12_900.0..17_500.0).contains(&ppm) || ppm > 18_900.0;
+            if fails { 1.0 } else { 0.0 }
+        };
+        let bisected = search_axis_limit(Criterion::FailureBer, 50_000.0, 500.0, island);
+        assert!(bisected > 18_000.0, "bisection read {bisected}");
+        let lowest = search_lowest_axis_limit(Criterion::FailureBer, 50_000.0, 500.0, island);
+        assert!(
+            lowest <= 12_900.0 && 12_900.0 - lowest < 500.0,
+            "the walk read {lowest}"
+        );
+    }
+
+    #[test]
+    fn a_pool_reads_the_rate_a_single_seed_misses() {
+        let lost_frame = |seed: u64| if (seed >> 32) % 8 == 3 { 0.016 } else { 0.0 };
+        assert!(lost_frame(3 << 32) > FAILURE_BER);
+        let rate = pooled(0x5eed, lost_frame);
+        assert!((rate - 0.002).abs() < 1e-12, "pooled {rate}");
+        let row = measure_robust_axis_row(
+            "sample clock",
+            "ppm",
+            Criterion::FailureBer,
+            (1_000.0, 1.0),
+            0x5eed,
+            |seed, ppm| lost_frame(seed) + if ppm > 370.0 { 1.0 } else { 0.0 },
+        );
+        assert!(
+            row.threshold <= 370.0 && 370.0 - row.threshold < 1.0,
+            "{row:?}"
+        );
     }
 
     #[test]

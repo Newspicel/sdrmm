@@ -15,7 +15,7 @@ const PRIMER: [u8; 5] = [0x00, 0x08, 0x00, 0x42, 0x00];
 
 /// Plays HDC packets under the codec of their channel layout, both built from the start.
 pub struct Playout {
-    codecs: [Result<Codec, String>; 2],
+    codecs: [Result<Codec, &'static str>; 2],
     stereo: bool,
     rewriter: hdc::Rewriter,
     raw: Vec<u8>,
@@ -63,7 +63,7 @@ impl Playout {
     }
 }
 
-fn codec(stereo: bool) -> Result<Codec, String> {
+fn codec(stereo: bool) -> Result<Codec, &'static str> {
     Codec::fdk(&hdc::audio_specific_config(stereo), Some(HDC))
 }
 

@@ -44,9 +44,15 @@ const CHUNK: usize = 16_384;
 const TAP_EVERY: usize = 64;
 /// Files assembled at once: every virtual channel can have one or two going.
 const SESSIONS: usize = 32;
-/// Room held for each file being assembled: the largest image segments expand to some three
-/// megabytes. A longer one is given up and counted lost.
-const FILE_ROOM: usize = 4 << 20;
+/// The side of a full disk at two kilometres, the finest HRIT sends one.
+const FULL_DISK_SIDE: usize = 5_424;
+/// The longest file taken: a Level 2 full disk in one file, as the rain rate comes, with the
+/// longest header record CGMS 03 allows. A band's full disk comes in sixteen files of 1.8 MB
+/// and a mesoscale band 2 in one of 4 MB.
+const LONGEST_FILE: usize = FULL_DISK_SIDE * FULL_DISK_SIDE + (1 << 16);
+/// Room held for all files being assembled: one such full disk, and beside it a segment of
+/// every band, both mesoscale sectors and the bulletins.
+const FILE_ROOM: usize = 64 << 20;
 const CANVASES: usize = 6;
 /// Pictures are scaled down until their longer side fits.
 const MAX_SIDE: usize = 1_400;
@@ -131,6 +137,7 @@ fn link() -> Result<XritLink, ChannelError> {
         basis: Basis::Dual,
         precoding: PRECODING,
         sessions: SESSIONS,
+        longest_file: LONGEST_FILE,
         file_room: FILE_ROOM,
     })
     .map_err(|error| ChannelError::InvalidSettings(error.to_string()))

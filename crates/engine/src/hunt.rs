@@ -472,6 +472,8 @@ struct Hunt {
 
 enum Halt {
     Stopped,
+    /// The lane showed no spectrum for [`SPECTRUM_TIMEOUT`].
+    Silent(String),
     Failed(String),
 }
 
@@ -487,17 +489,22 @@ impl Hunt {
 
     /// Carries the hunt over a radio that went down or restarted under it: shows that it waits,
     /// waits for the radio, then listens again on the runtime that took over. A hunt that
-    /// failed on a radio that runs shows why until the radio comes back from a fault. False
-    /// when the hunt is to end.
+    /// failed on a radio that runs shows why until its lane speaks again: at once after a
+    /// silence, else after the next outage. False when the hunt is to end.
     fn outlast(&mut self, halt: Halt, stop: &Stop) -> bool {
-        let gave_up = matches!(halt, Halt::Failed(_));
-        let waits = lock_status(&self.shown.status).error.as_deref() == Some(AWAITING_RADIO);
+        let (gave_up, quiet) = (
+            !matches!(halt, Halt::Stopped),
+            matches!(halt, Halt::Silent(_)),
+        );
+        let waits =
+            !quiet && lock_status(&self.shown.status).error.as_deref() == Some(AWAITING_RADIO);
         let (engine, ds) = (&self.shown.engine, self.shown.ds);
         match (self.outage.caused(engine, ds, stop, gave_up, waits), halt) {
             (None, _) => return false,
-            (Some(false), Halt::Failed(error)) => {
+            (Some(false), Halt::Silent(error) | Halt::Failed(error)) => {
                 self.shown.failed(error);
-                if !self.outage.reattached(engine, ds, stop) {
+                let lane = (ds, self.decoder.stream);
+                if !self.outage.speaks(engine, lane, stop, quiet) {
                     return false;
                 }
             }
@@ -565,7 +572,7 @@ impl Hunt {
                 }
                 Err(TryRecvError::Empty) => {
                     if heard.elapsed() >= SPECTRUM_TIMEOUT {
-                        return Err(Halt::Failed(format!(
+                        return Err(Halt::Silent(format!(
                             "the device produced no spectrum within {SPECTRUM_TIMEOUT:?}"
                         )));
                     }

@@ -1,14 +1,9 @@
-import { useReactFlow, useStore, useStoreApi, type Viewport } from "@xyflow/react";
-import { useEffect, useLayoutEffect, useRef } from "react";
-import { type PlacementRect, sameView, uncovered, useReveal } from "./placement";
+import { useReactFlow, useStore, useStoreApi } from "@xyflow/react";
+import { useEffect, useLayoutEffect } from "react";
+import { type PanelSlide, type PlacementRect, sameView, useReveal } from "./placement";
 
 type FlowState = Parameters<Parameters<typeof useStore>[0]>[0];
 type FlowStore = ReturnType<typeof useStoreApi>;
-
-interface Slide {
-  home: Viewport;
-  at: Viewport;
-}
 
 const added = new Set<string>();
 
@@ -21,9 +16,9 @@ export function revealWhenInspected(node: string): void {
 /** Keeps the inspected `node` clear of the inspector. One just added zooms the canvas out to
  * join the view. One picked on the canvas slides out from under the panel, and the canvas goes
  * back when the panel lets go of it, unless the operator moved it meanwhile. Only a newly
- * inspected node or a new pane width moves anything, so a face in use stays put. Renders
- * nothing, so its subscriptions redraw no face. */
-export function KeepInView({ node }: { node: string | null }) {
+ * inspected node, its first measure or a new pane width moves anything, so a face in use stays
+ * put. Renders nothing, so its subscriptions redraw no face. */
+export function KeepInView({ node, slide }: { node: string | null; slide: PanelSlide }) {
   const reveal = useReveal();
   const flow = useReactFlow();
   const store = useStoreApi();
@@ -31,7 +26,7 @@ export function KeepInView({ node }: { node: string | null }) {
   const paneHeight = useStore((state) => state.height);
   const width = useStore((state) => measured(state, node)?.width);
   const height = useStore((state) => measured(state, node)?.height);
-  const slide = useRef<Slide | null>(null);
+  const sized = width !== undefined && height !== undefined;
 
   useEffect(
     () => () => {
@@ -43,17 +38,13 @@ export function KeepInView({ node }: { node: string | null }) {
   );
 
   useLayoutEffect(() => {
-    const held = slide.current;
     const now = flow.getViewport();
-    const base = held !== null && sameView(now, held.at) ? held.home : now;
-    const face = node === null || added.has(node) ? null : faceOf(store.getState(), node);
-    const to =
-      face === null ? base : uncovered(base, face, shownWidth(store, paneWidth), minZoomOf(store));
-    slide.current = to === base ? null : { home: base, at: to };
+    const face = node === null || !sized || added.has(node) ? null : faceOf(store.getState(), node);
+    const to = slide.settle(now, face, shownWidth(store, paneWidth), store.getState().minZoom);
     if (!sameView(now, to)) {
       void flow.setViewport(to);
     }
-  }, [node, paneWidth, flow, store]);
+  }, [node, sized, paneWidth, slide, flow, store]);
 
   useEffect(() => {
     if (node === null || !added.has(node) || paneWidth <= 0 || paneHeight <= 0) {
@@ -86,8 +77,4 @@ function faceOf(state: FlowState, id: string): PlacementRect | null {
 /** The pane as laid out now: the store hears of a new width a frame after the inspector opens. */
 function shownWidth(store: FlowStore, known: number): number {
   return store.getState().domNode?.getBoundingClientRect().width ?? known;
-}
-
-function minZoomOf(store: FlowStore): number {
-  return store.getState().minZoom;
 }

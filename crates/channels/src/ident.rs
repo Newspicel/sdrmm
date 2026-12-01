@@ -112,7 +112,6 @@ impl IdentChannel {
             &self.catalog,
             confirm::Shape {
                 rate: INPUT_RATE_HZ,
-                window,
                 frequency_hz,
             },
         )

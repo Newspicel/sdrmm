@@ -3,6 +3,7 @@ use crate::gk2a_lrit::synth;
 use sdrmm_decoder_test_support::{at_snr, complex_noise, settings};
 use sdrmm_wire::ChannelParams;
 
+mod longest;
 mod recorded;
 
 const BLOCKS: [usize; 4] = [8_192, 1, 3_001, 40_000];

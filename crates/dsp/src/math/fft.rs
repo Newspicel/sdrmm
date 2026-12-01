@@ -1,4 +1,8 @@
-use std::sync::Arc;
+use std::{
+    any::{Any, TypeId},
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
+};
 
 use num_complex::Complex;
 use realfft::{ComplexToReal, FftError, RealFftPlanner, RealToComplex};
@@ -22,7 +26,7 @@ impl<T: FftNum> Transform<T> {
     }
 
     fn planned(len: usize, direction: FftDirection) -> Self {
-        let plan = FftPlanner::new().plan_fft(len, direction);
+        let plan = shared_plan(len, direction);
         let scratch = vec![Complex::zero(); plan.get_inplace_scratch_len()];
         Self { plan, scratch }
     }
@@ -40,6 +44,46 @@ impl<T: FftNum> Transform<T> {
     pub fn process(&mut self, buf: &mut [Complex<T>]) {
         self.plan.process_with_scratch(buf, &mut self.scratch);
     }
+}
+
+/// A plan some transform may still hold.
+trait Planned: Send + Sync {
+    fn in_use(&self) -> bool;
+    fn as_any(&self) -> &dyn Any;
+}
+
+impl<T: FftNum> Planned for Weak<dyn Fft<T>> {
+    fn in_use(&self) -> bool {
+        self.strong_count() > 0
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// A plan's sample type, its length and whether it runs forward.
+type PlanKey = (TypeId, usize, bool);
+
+/// Every plan in use. A plan is tables and nothing else, so all transforms of one length
+/// and direction share one, and the last of them to go frees it.
+static PLANS: LazyLock<Mutex<HashMap<PlanKey, Box<dyn Planned>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn shared_plan<T: FftNum>(len: usize, direction: FftDirection) -> Arc<dyn Fft<T>> {
+    let key = (TypeId::of::<T>(), len, direction == FftDirection::Forward);
+    let mut plans = PLANS.lock().unwrap_or_else(PoisonError::into_inner);
+    let kept = plans
+        .get(&key)
+        .and_then(|plan| plan.as_any().downcast_ref::<Weak<dyn Fft<T>>>())
+        .and_then(Weak::upgrade);
+    if let Some(plan) = kept {
+        return plan;
+    }
+    let plan = FftPlanner::new().plan_fft(len, direction);
+    plans.retain(|_, plan| plan.in_use());
+    plans.insert(key, Box::new(Arc::downgrade(&plan)));
+    plan
 }
 
 /// A real forward and inverse FFT pair of one length, with its scratch.
@@ -188,6 +232,31 @@ mod tests {
     use std::f32::consts::TAU;
 
     use super::*;
+
+    fn tables<T: FftNum>(transform: &Transform<T>) -> *const () {
+        Arc::as_ptr(&transform.plan).cast()
+    }
+
+    #[test]
+    fn transforms_of_one_length_and_direction_share_a_plan() {
+        let first = Transform::<f32>::forward(1_536);
+        let second = Transform::<f32>::forward(1_536);
+        assert_eq!(tables(&first), tables(&second));
+        assert_ne!(tables(&first), tables(&Transform::<f32>::inverse(1_536)));
+        assert_ne!(tables(&first), tables(&Transform::<f32>::forward(1_538)));
+        assert_ne!(tables(&first), tables(&Transform::<f64>::forward(1_536)));
+    }
+
+    #[test]
+    fn the_last_transform_to_go_frees_its_plan() {
+        let transform = Transform::<f32>::forward(1_792);
+        let plan = Arc::downgrade(&transform.plan);
+        let shared = transform.clone();
+        drop(transform);
+        assert_eq!(plan.strong_count(), 1);
+        drop(shared);
+        assert_eq!(plan.strong_count(), 0);
+    }
 
     #[test]
     fn a_round_trip_returns_the_input() {

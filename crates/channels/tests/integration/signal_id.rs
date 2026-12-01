@@ -420,11 +420,10 @@ mod confirm {
         sdrmm_channels::synth::pocsag::transmission(&pages, 1_200, 4_500.0, RATE)
     }
 
-    fn held(catalog: &Catalog, iq: &[Complex<f32>]) -> Confirmer {
+    fn held(catalog: &Catalog) -> Confirmer {
         let mut confirmer = Confirmer::new();
         let shape = Shape {
             rate: RATE,
-            window: iq.len(),
             frequency_hz: FREQUENCY_HZ,
         };
         confirmer.hold(catalog, shape).expect("the trials build");
@@ -441,7 +440,7 @@ mod confirm {
     fn a_trial_built_ahead_reads_what_one_built_at_the_trial_reads() {
         let catalog = Catalog::registered();
         let iq = pages();
-        let ahead = tried(&mut held(&catalog, &iq), &catalog, &iq);
+        let ahead = tried(&mut held(&catalog), &catalog, &iq);
         assert!(ahead.confirmed, "{}", ahead.why);
         assert_eq!(ahead, tried(&mut Confirmer::new(), &catalog, &iq));
     }
@@ -450,7 +449,7 @@ mod confirm {
     fn a_trial_built_ahead_starts_without_allocating_and_is_replaced() {
         let catalog = Catalog::registered();
         let noise = complex_noise(0x51ee, 0.05, 120_000);
-        let mut confirmer = held(&catalog, &noise);
+        let mut confirmer = held(&catalog);
         for _ in 0..3 {
             let until = Instant::now() + Duration::from_secs(10);
             while !confirmer.restocked() {

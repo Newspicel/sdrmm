@@ -23,39 +23,35 @@ const COARSE_BLOCK: usize = 16;
 const COARSE_BINS: usize = 4096;
 /// How often noise alone may show a carrier: once in a hundred looks.
 const COARSE_FALSE: f32 = 0.01;
-/// Bins that can peak on their own, to each block of the frame transformed: the transform is
-/// padded, so its bins outnumber what a frame can tell apart.
+/// Bins that can peak on their own, to each block of the symbols transformed: the transform
+/// is padded, so its bins outnumber what the symbols can tell apart.
 const COARSE_PEAKS: f32 = 2.0;
+/// The symbols one transform takes.
+pub(super) const COARSE_SYMBOLS: usize = COARSE_BINS * COARSE_BLOCK;
 
-/// How far the strongest bin of `frames` spectra summed must stand above one spectrum's mean
-/// to be a carrier, for frames of `blocks` blocks: where noise reaches [`COARSE_FALSE`] of the
-/// time. One frame filling the transform needs 13, two summed 15.8, four 20.5.
-fn clear_bar(frames: u32, blocks: usize) -> f32 {
+/// How far the strongest bin must stand above the mean to be a carrier, for `blocks` blocks
+/// transformed: where noise reaches [`COARSE_FALSE`] of the time. A short frame needs 11.5, a
+/// transform filled 13.
+fn clear_bar(blocks: usize) -> f32 {
     let peaks = (COARSE_PEAKS * blocks as f32).min(COARSE_BINS as f32);
-    let more = frames.saturating_sub(1);
-    let ways: f32 = (1..=more).map(|step| (step as f32).ln()).sum();
-    let base = (peaks / COARSE_FALSE).ln() - ways;
-    (0..4).fold(base, |bar, _| base + more as f32 * bar.max(1.0).ln())
+    (peaks / COARSE_FALSE).ln()
 }
 
 pub(super) struct CoarseFrequency {
     transform: Transform,
     bins: Vec<Complex<f32>>,
     power: Vec<f32>,
-    /// The spectra of the frames [`Self::add`] took since [`Self::start`], summed.
-    summed: Vec<f32>,
-    frames: u32,
 }
 
 /// The strongest of `power` within `reach` bins either side of none, and how far it stands
-/// above the mean of `frames` spectra summed.
-fn strongest(power: &[f32], frames: u32, reach: usize) -> (usize, f32) {
+/// above the mean.
+fn strongest(power: &[f32], reach: usize) -> (usize, f32) {
     let reach = reach.min(power.len() / 2);
     let peak = (0..=reach)
         .chain(power.len() - reach..power.len())
         .max_by(|&a, &b| power[a].total_cmp(&power[b]))
         .unwrap_or(0);
-    let mean = power.iter().sum::<f32>() / (power.len() as f32 * frames.max(1) as f32);
+    let mean = power.iter().sum::<f32>() / power.len() as f32;
     (peak, power[peak] / mean.max(f32::MIN_POSITIVE))
 }
 
@@ -75,7 +71,7 @@ fn peak_rotation(power: &[f32], peak: usize, order: i32) -> f32 {
     } else {
         peak as f32
     } + fraction;
-    std::f32::consts::TAU * signed / (COARSE_BINS * COARSE_BLOCK) as f32 / order as f32
+    std::f32::consts::TAU * signed / COARSE_SYMBOLS as f32 / order as f32
 }
 
 impl CoarseFrequency {
@@ -84,12 +80,11 @@ impl CoarseFrequency {
             transform: Transform::forward(COARSE_BINS),
             bins: vec![Complex::new(0.0, 0.0); COARSE_BINS],
             power: vec![0.0; COARSE_BINS],
-            summed: vec![0.0; COARSE_BINS],
-            frames: 0,
         }
     }
 
-    /// The spectrum of a power of `symbols` into `self.power`.
+    /// The spectrum of a power of `symbols`, up to [`COARSE_SYMBOLS`] of them, into
+    /// `self.power`.
     fn transform(&mut self, symbols: &[Complex<f32>], order: i32) {
         self.bins.fill(Complex::new(0.0, 0.0));
         for (slot, block) in self.bins.iter_mut().zip(symbols.chunks(COARSE_BLOCK)) {
@@ -113,10 +108,10 @@ impl CoarseFrequency {
         widest: f32,
     ) -> f32 {
         self.transform(symbols, order);
-        let bin = std::f32::consts::TAU / (COARSE_BINS * COARSE_BLOCK) as f32 / order as f32;
+        let bin = std::f32::consts::TAU / COARSE_SYMBOLS as f32 / order as f32;
         let reach = (widest / bin).ceil().min(COARSE_BINS as f32) as usize;
-        let (peak, clear) = strongest(&self.power, 1, reach);
-        if clear < clear_bar(1, symbols.len().div_ceil(COARSE_BLOCK)) {
+        let (peak, clear) = strongest(&self.power, reach);
+        if clear < clear_bar(symbols.len().div_ceil(COARSE_BLOCK)) {
             return 0.0;
         }
         let rotation = peak_rotation(&self.power, peak, order);
@@ -127,25 +122,21 @@ impl CoarseFrequency {
         rotation
     }
 
-    /// Starts a sum of spectra over the frames [`Self::add`] takes next.
-    pub(super) fn start(&mut self) {
-        self.summed.fill(0.0);
-        self.frames = 0;
-    }
-
-    /// Adds the spectrum of one more frame, of the same kind and read at the same guess of
-    /// the carrier as those before it, and returns the rotation they show together once a
-    /// bin stands clear of the noise. A frame too short or too faint to show its carrier
-    /// alone shows it with its neighbours.
-    pub(super) fn add(&mut self, symbols: &[Complex<f32>], order: i32) -> Option<f32> {
+    /// The rotation, in radians a symbol, that a power of `symbols` shows, the one nearest
+    /// `near` of those the power cannot tell apart; none when no bin stands clear of the
+    /// noise. The symbols are a carrier as it arrived: frames of one PSK run on, since the
+    /// power takes out their scrambling, headers and pilots with the data. So frames too
+    /// short or too faint to show their carrier alone show it as one.
+    pub(super) fn show(&mut self, symbols: &[Complex<f32>], order: i32, near: f32) -> Option<f32> {
+        let symbols = &symbols[..symbols.len().min(COARSE_SYMBOLS)];
         self.transform(symbols, order);
-        for (sum, power) in self.summed.iter_mut().zip(&self.power) {
-            *sum += power;
+        let (peak, clear) = strongest(&self.power, COARSE_BINS);
+        if clear < clear_bar(symbols.len().div_ceil(COARSE_BLOCK)) {
+            return None;
         }
-        self.frames += 1;
-        let (peak, clear) = strongest(&self.summed, self.frames, COARSE_BINS);
-        let bar = clear_bar(self.frames, symbols.len().div_ceil(COARSE_BLOCK));
-        (clear >= bar).then(|| peak_rotation(&self.summed, peak, order))
+        let rotation = peak_rotation(&self.power, peak, order);
+        let alike = std::f32::consts::TAU / (COARSE_BLOCK as f32 * order as f32);
+        Some(rotation + ((near - rotation) / alike).round() * alike)
     }
 }
 
@@ -528,49 +519,25 @@ mod tests {
     }
 
     #[test]
-    fn more_frames_summed_set_a_higher_bar_and_a_shorter_frame_a_lower_one() {
-        assert!(
-            (clear_bar(1, 2_025) - 12.9).abs() < 0.1,
-            "{}",
-            clear_bar(1, 2_025)
-        );
-        assert!(
-            (clear_bar(2, 2_025) - 15.7).abs() < 0.2,
-            "{}",
-            clear_bar(2, 2_025)
-        );
-        assert!(
-            (clear_bar(4, 2_025) - 20.4).abs() < 0.3,
-            "{}",
-            clear_bar(4, 2_025)
-        );
-        assert!(
-            (clear_bar(1, 518) - 11.5).abs() < 0.1,
-            "{}",
-            clear_bar(1, 518)
-        );
+    fn the_bar_rises_with_the_symbols_transformed() {
+        let short = clear_bar(8_280 / COARSE_BLOCK);
+        assert!((short - 11.5).abs() < 0.1, "{short}");
+        let filled = clear_bar(COARSE_BINS);
+        assert!((filled - 12.9).abs() < 0.1, "{filled}");
+        assert_eq!(clear_bar(4 * COARSE_BINS), filled);
     }
 
     #[test]
-    fn short_faint_frames_show_together_the_carrier_none_shows_alone() {
+    fn short_faint_frames_show_as_one_run_the_carrier_none_shows_alone() {
+        const FRAME: usize = 8_280;
         let mut coarse = CoarseFrequency::new();
         let mut alone = 0;
         let mut together = 0;
         for seed in 1..=40u32 {
             let mut hiss = Hiss(seed.wrapping_mul(0x9e37_79b9) | 1);
-            coarse.start();
-            let mut shown = None;
-            for frame in 0..4 {
-                let symbols = faint_frame(&mut hiss, 8_280, 0.02, 1.6);
-                shown = coarse.add(&symbols, 4);
-                if frame == 0 {
-                    alone += usize::from(shown.is_some());
-                }
-                if shown.is_some() {
-                    break;
-                }
-            }
-            if let Some(turn) = shown {
+            let run = faint_frame(&mut hiss, 3 * FRAME, 0.02, 1.6);
+            alone += usize::from(coarse.show(&run[..FRAME], 4, 0.0).is_some());
+            if let Some(turn) = coarse.show(&run, 4, 0.0) {
                 together += 1;
                 assert!((turn - 0.02).abs() < 1e-4, "seed {seed}: {turn}");
             }
@@ -580,15 +547,28 @@ mod tests {
     }
 
     #[test]
+    fn a_carrier_is_shown_nearest_where_it_is_looked_for() {
+        let mut coarse = CoarseFrequency::new();
+        let mut hiss = Hiss(0x1234_5679);
+        let alike = std::f32::consts::TAU / (COARSE_BLOCK as f32 * 4.0);
+        let run = faint_frame(&mut hiss, 8_280, 0.01, 0.3);
+        for near in [0.0, alike, -2.0 * alike] {
+            let shown = coarse.show(&run, 4, near).expect("a clear carrier");
+            assert!((shown - 0.01 - near).abs() < 1e-4, "{near}: {shown}");
+        }
+    }
+
+    #[test]
     fn noise_seldom_shows_a_carrier_and_never_one_far_off_a_locked_one() {
         let mut coarse = CoarseFrequency::new();
         let mut hiss = Hiss(0x0bad_5eed);
         let mut shown = 0;
-        for _ in 0..200 {
-            let mut noise: Vec<Complex<f32>> = (0..8_280).map(|_| hiss.next(1.0)).collect();
-            coarse.start();
-            shown += usize::from(coarse.add(&noise, 4).is_some());
-            let turn = coarse.remove(&mut noise, 4, 45.5, 2e-3);
+        for trial in 0..200 {
+            let frames = 1 + trial % 3;
+            let mut noise: Vec<Complex<f32>> =
+                (0..frames * 8_280).map(|_| hiss.next(1.0)).collect();
+            shown += usize::from(coarse.show(&noise, 4, 0.0).is_some());
+            let turn = coarse.remove(&mut noise[..8_280], 4, 45.5, 2e-3);
             assert!(turn.abs() <= 2.1e-3, "{turn}");
         }
         assert!(shown <= 8, "{shown} of 200");

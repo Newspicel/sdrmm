@@ -3,6 +3,7 @@ use crate::goes_hrit::synth;
 use sdrmm_decoder_test_support::{at_snr, complex_noise, settings};
 use sdrmm_wire::ChannelParams;
 
+mod longest;
 mod recorded;
 
 const BLOCKS: [usize; 4] = [16_384, 1, 7_919, 65_536];

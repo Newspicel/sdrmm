@@ -103,6 +103,24 @@ pub fn dvbs2_idle(seconds: usize) -> Result<Vec<Complex<f32>>, SynthError> {
     )
 }
 
+/// A DVB-S2 carrier that is there for `frames` frames of null packets and no longer.
+pub fn dvbs2_burst(
+    frames: usize,
+    modulation: Modulation,
+    rate: Rate,
+    short: bool,
+    pilots: bool,
+) -> Result<Vec<Complex<f32>>, SynthError> {
+    let modcod = ModCod::find_for_frame(modulation, rate, short).need("DVB-S2 mode")?;
+    let mut encoder = Dvbs2Encoder::new(modcod, short, pilots).need("DVB-S2 encoder")?;
+    let packets = vec![sdrmm_modem::mpegts::null_packet(); encoder.capacity()];
+    let mut symbols = Vec::new();
+    for _ in 0..frames {
+        encoder.frame(&packets, &mut symbols);
+    }
+    Ok(shape(&symbols))
+}
+
 fn dvbs2_carrying(
     seconds: usize,
     modulation: Modulation,

@@ -111,6 +111,25 @@ export function sameView(a: Viewport, b: Viewport): boolean {
   );
 }
 
+/** The canvas's slide out from under the inspector: an offset on top of the view the operator
+ * left, which stays theirs and is what gets remembered. */
+export class PanelSlide {
+  private held: { home: Viewport; at: Viewport } | null = null;
+
+  /** The operator's own view behind `now`: the one slid from, or `now` once they moved it. */
+  own(now: Viewport): Viewport {
+    return this.held !== null && sameView(now, this.held.at) ? this.held.home : now;
+  }
+
+  /** Where the canvas belongs with `face` inspected in a pane `width` wide. No face, no slide. */
+  settle(now: Viewport, face: PlacementRect | null, width: number, minZoom: number): Viewport {
+    const home = this.own(now);
+    const to = face === null ? home : uncovered(home, face, width, minZoom);
+    this.held = to === home ? null : { home, at: to };
+    return to;
+  }
+}
+
 function onScreen(
   flow: ReturnType<typeof useReactFlow>,
   store: ReturnType<typeof useStoreApi>,

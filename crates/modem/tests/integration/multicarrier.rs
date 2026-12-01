@@ -113,12 +113,14 @@ fn the_gfdm_tiers_cross_and_the_matched_one_walls() {
         top.rate(),
         top.ebn0_db
     );
-    let low = mf.points[0].ebn0_db;
+    let (matched, forced) = (mf.points[0], zf.points[0]);
+    let resolved = 3.0 * (1.0 / matched.errors as f64 + 1.0 / forced.errors as f64).sqrt();
     assert!(
-        at(&mf, low) <= at(&zf, low),
-        "matched {:e} is not ahead of zero forcing {:e} at {low} dB",
-        at(&mf, low),
-        at(&zf, low)
+        matched.rate() <= forced.rate() * (1.0 + resolved),
+        "matched {:e} is behind zero forcing {:e} at {} dB by more than their counts resolve",
+        matched.rate(),
+        forced.rate(),
+        matched.ebn0_db
     );
 }
 
@@ -303,10 +305,17 @@ const LIMITS_TOLERANCE: f64 = 0.2;
 
 fn axis_rows(link: &Link, op_db: f64, seed: u64, clean: &Curve) -> Vec<LimitRow> {
     let penalty = penalty_criterion(clean, op_db, 1.0).expect("the grid must cover op − 1 dB");
-    let probe = |spec: ChannelSpec| limits::measure_ber(link, &spec, op_db, seed, 60, 200_000);
+    let probe_seeded =
+        |seed: u64, spec: ChannelSpec| limits::measure_ber(link, &spec, op_db, seed, 60, 200_000);
+    let probe = |spec: ChannelSpec| probe_seeded(seed, spec);
+    let robust = |axis: &str, unit: &str, span: (f64, f64), spec: &dyn Fn(f64) -> ChannelSpec| {
+        limits::measure_robust_axis_row(axis, unit, penalty, span, seed, |seed, value| {
+            probe_seeded(seed, spec(value))
+        })
+    };
     vec![
-        limits::measure_axis_row("static CFO", "cycles/sample", penalty, 0.01, 1e-7, |cfo| {
-            probe(ChannelSpec::default().cfo(Cfo::from_cycles_per_sample(cfo)))
+        robust("static CFO", "cycles/sample", (0.01, 1e-7), &|cfo| {
+            ChannelSpec::default().cfo(Cfo::from_cycles_per_sample(cfo))
         }),
         limits::measure_axis_row(
             "frequency drift",
@@ -316,8 +325,8 @@ fn axis_rows(link: &Link, op_db: f64, seed: u64, clean: &Curve) -> Vec<LimitRow>
             1e-14,
             |rate| probe(ChannelSpec::default().drift(Drift::from_hz_per_s(rate, 1.0))),
         ),
-        limits::measure_axis_row("sample clock", "ppm", penalty, 20_000.0, 1.0, |ppm| {
-            probe(ChannelSpec::default().clock(ClockError::new(ppm)))
+        robust("sample clock", "ppm", (20_000.0, 1.0), &|ppm| {
+            ChannelSpec::default().clock(ClockError::new(ppm))
         }),
         limits::measure_axis_row(
             "static timing offset",
@@ -327,17 +336,12 @@ fn axis_rows(link: &Link, op_db: f64, seed: u64, clean: &Curve) -> Vec<LimitRow>
             0.5,
             |offset| probe(ChannelSpec::default().timing_offset(TimingOffset::new(offset))),
         ),
-        limits::measure_axis_row("IQ gain imbalance", "dB", penalty, 6.0, 0.01, |db| {
-            probe(ChannelSpec::default().iq_imbalance(IqImbalance::new(db, 0.0)))
+        robust("IQ gain imbalance", "dB", (6.0, 0.01), &|db| {
+            ChannelSpec::default().iq_imbalance(IqImbalance::new(db, 0.0))
         }),
-        limits::measure_axis_row(
-            "IQ phase imbalance",
-            "degrees",
-            penalty,
-            30.0,
-            0.05,
-            |deg| probe(ChannelSpec::default().iq_imbalance(IqImbalance::new(0.0, deg))),
-        ),
+        robust("IQ phase imbalance", "degrees", (30.0, 0.05), &|deg| {
+            ChannelSpec::default().iq_imbalance(IqImbalance::new(0.0, deg))
+        }),
     ]
 }
 

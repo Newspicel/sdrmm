@@ -1,7 +1,7 @@
 use num_complex::Complex;
 
 use crate::{
-    math::fft::FftPair,
+    math::fft::Transform,
     math::stats::{median, quantile},
 };
 
@@ -29,7 +29,7 @@ pub struct CyclicPrefix {
 }
 
 pub struct CyclicPrefixSearch {
-    fft: FftPair,
+    forward: Transform,
     buf: Vec<Complex<f32>>,
     magnitude: Vec<f32>,
     scratch: Vec<f32>,
@@ -41,7 +41,7 @@ impl CyclicPrefixSearch {
     pub fn new(len: usize) -> Self {
         let len = len.next_power_of_two().max(2);
         Self {
-            fft: FftPair::new(2 * len),
+            forward: Transform::forward(2 * len),
             buf: vec![Complex::default(); 2 * len],
             magnitude: vec![0.0; len],
             scratch: Vec::with_capacity(len),
@@ -105,12 +105,18 @@ impl CyclicPrefixSearch {
         self.buf[0].re
     }
 
+    /// Turns `buf` into its autocorrelation. A power spectrum is real, and a real input's
+    /// forward transform is the conjugate of its inverse, so the one plan goes both ways.
     fn power_spectrum_to_correlation(&mut self) {
-        self.fft.forward(&mut self.buf);
+        self.forward.process(&mut self.buf);
         for bin in &mut self.buf {
             *bin = Complex::new(bin.norm_sqr(), 0.0);
         }
-        self.fft.inverse_scaled(&mut self.buf);
+        self.forward.process(&mut self.buf);
+        let scale = 1.0 / self.buf.len() as f32;
+        for bin in &mut self.buf {
+            *bin = bin.conj() * scale;
+        }
     }
 
     fn median(&mut self, lo: usize, hi: usize) -> f32 {
@@ -188,7 +194,10 @@ mod tests {
     use std::f32::consts::TAU;
 
     use super::*;
-    use crate::{math::rng::Rng, testutil::complex_noise};
+    use crate::{
+        math::{fft::FftPair, rng::Rng},
+        testutil::complex_noise,
+    };
 
     fn ofdm(
         useful: usize,
@@ -214,6 +223,25 @@ mod tests {
             out.extend_from_slice(&symbol);
         }
         out
+    }
+
+    #[test]
+    fn one_plan_correlates_as_a_forward_and_an_inverse_do() {
+        let iq = complex_noise(1 << 12, 1.0, 0x41);
+        let mut search = CyclicPrefixSearch::new(iq.len());
+        search.autocorrelate(&iq, iq.len());
+        let mut pair = FftPair::new(2 * iq.len());
+        let mut expected = iq;
+        expected.resize(pair.len(), Complex::default());
+        pair.forward(&mut expected);
+        for bin in &mut expected {
+            *bin = Complex::new(bin.norm_sqr(), 0.0);
+        }
+        pair.inverse_scaled(&mut expected);
+        for (lag, (got, want)) in search.buf.iter().zip(&expected).enumerate() {
+            assert_eq!(got.re, want.re, "lag {lag}");
+            assert_eq!(got.norm(), want.norm(), "lag {lag}");
+        }
     }
 
     #[test]

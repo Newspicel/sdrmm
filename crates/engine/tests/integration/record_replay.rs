@@ -7,13 +7,16 @@ use std::{
 };
 
 use crate::common::{assert_tone_dominates, settle_then_collect_second};
-use sdrmm_channels::NfmParams;
+use sdrmm_channels::{InmarsatAeroParams, NfmParams};
 use sdrmm_device::DeviceRegistry;
-use sdrmm_device_recording::RecordingDriver;
+use sdrmm_device_recording::{LOOP_SETTING, RecordingDriver};
 use sdrmm_device_virtual::{NFM_CARRIER_OFFSET_HZ, VirtualDriver};
 use sdrmm_engine::{Engine, FinalizedRecording};
-use sdrmm_recorder::{BYTES_PER_SAMPLE, SigmfReader};
-use sdrmm_wire::{ChannelParams, ChannelSettings, DeviceSettings, GainKind, GainValue};
+use sdrmm_recorder::{BYTES_PER_SAMPLE, SigmfReader, SigmfWriter};
+use sdrmm_wire::{
+    ChannelParams, ChannelSettings, DeviceSettings, ExtraValue, GainKind, GainValue,
+    PlaybackAction, PlaybackRequest,
+};
 use tempfile::TempDir;
 
 const TEST_RATE: f64 = 2_400_000.0;
@@ -169,4 +172,88 @@ async fn playback_streams_spectrum_frames() {
         "recorded tones must be visible in the playback spectrum (peak {peak}, median {median})"
     );
     engine.remove_device_set(ds).unwrap();
+}
+
+const AERO_RATE: f64 = 48_000.0;
+const AERO_HZ: f64 = 1_545_000_000.0;
+
+/// An Aero P channel frame is handed out once the frame after it arrives. This recording ends
+/// on its one frame, so only the end of the recording can hand it out.
+#[tokio::test]
+async fn a_recording_that_plays_out_hands_out_what_its_decoder_held_back() {
+    let dir = TempDir::new().unwrap();
+    let engine = recording_engine(dir.path());
+    let iq: Vec<num_complex::Complex<f32>> =
+        include_bytes!("../../../../fixtures/inmarsat_aero_offair_48k.sigmf-data")
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[i0, i1, q0, q1]| {
+                num_complex::Complex::new(
+                    f32::from(i16::from_le_bytes([i0, i1])) / 32_768.0,
+                    f32::from(i16::from_le_bytes([q0, q1])) / 32_768.0,
+                )
+            })
+            .collect();
+    let mut writer = SigmfWriter::create(
+        &dir.path().join("aero"),
+        AERO_RATE,
+        AERO_HZ,
+        "ends on a frame",
+    )
+    .unwrap();
+    writer.write_block(&iq).unwrap();
+    writer.finalize().unwrap();
+
+    let ds = engine.create_device_set("recording:aero").unwrap();
+    engine
+        .patch_device(
+            ds,
+            DeviceSettings {
+                extra: vec![ExtraValue {
+                    name: LOOP_SETTING.to_string(),
+                    value: serde_json::Value::Bool(false),
+                }],
+                ..DeviceSettings::default()
+            },
+        )
+        .unwrap();
+    let mut decoded = engine.subscribe_decoded();
+    let ch = engine
+        .add_channel(
+            ds,
+            0,
+            ChannelSettings {
+                frequency_hz: AERO_HZ,
+                squelch: sdrmm_wire::Squelch::Off,
+                params: ChannelParams::new("inmarsat_aero", &InmarsatAeroParams::default())
+                    .expect("aero settings"),
+                blanker: Default::default(),
+                if_filter: Default::default(),
+            },
+        )
+        .unwrap();
+    engine
+        .control_playback(
+            ds,
+            &PlaybackRequest {
+                action: PlaybackAction::Seek,
+                position_samples: Some(0),
+            },
+        )
+        .unwrap();
+    let heard = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match decoded.recv().await {
+                Ok(record) if record.device_set == ds && record.channel == ch => return,
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    panic!("decoded stream closed")
+                }
+            }
+        }
+    })
+    .await;
+    engine.remove_device_set(ds).unwrap();
+    heard.expect("the frame the recording ends on");
 }

@@ -1,6 +1,8 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { WORKSPACE_SNAPSHOT_VERSION } from "../src/lib/limits";
-import { activate, face, fitPatch, node, stage, unstage } from "./canvas";
+import { activate, face, fitPatch, node, stage, unstage, viewSettled } from "./canvas";
+
+const MOVE_SETTLED_MS = 500;
 
 interface Frame {
   x: number;
@@ -95,6 +97,21 @@ test.describe("the inspector on a 1280 px window", () => {
     await far.locator("header").click({ position: { x: 24, y: 12 } });
     await far.getByRole("button", { name: "Close inspector" }).click();
     await expect(page.getByRole("complementary", { name: "Inspector" })).toHaveCount(0);
+    expect([await frame(near), await frame(far)]).toEqual(home);
+  });
+
+  test("a reload under the inspector opens on the operator's own view", async ({ page }) => {
+    const near = face(page, "near");
+    const far = face(page, "far");
+    const home = [await frame(near), await frame(far)];
+
+    await activate(far);
+    expect((await frame(far)).x).toBeLessThan(home[1]?.x ?? 0);
+    await page.waitForTimeout(MOVE_SETTLED_MS);
+    await page.reload();
+
+    await expect(page.getByRole("complementary", { name: "Inspector" })).toHaveCount(0);
+    await viewSettled(page);
     expect([await frame(near), await frame(far)]).toEqual(home);
   });
 });

@@ -17,6 +17,8 @@ struct Span {
     len: usize,
     queued: u64,
     arrived: SystemTime,
+    /// The source ended here: an empty span that says so in its place among the samples.
+    ends: bool,
 }
 
 /// When the sample just past a span reached the engine, by the wall clock.
@@ -41,6 +43,7 @@ pub(crate) struct CaptureConsumer {
     recovering: bool,
     last_stale: Option<u64>,
     fresh_since_stale: bool,
+    ended: bool,
     room: Arc<SinkRoom>,
     arrival: Option<Arrival>,
     pub(crate) metrics: Arc<QueueMetrics>,
@@ -67,6 +70,7 @@ pub(crate) fn capture_ring(capacity: usize) -> (CaptureProducer, CaptureConsumer
             recovering: false,
             last_stale: None,
             fresh_since_stale: false,
+            ended: false,
             room,
             arrival: None,
             metrics,
@@ -85,6 +89,20 @@ impl CaptureProducer {
             self.metrics.dropped(at.saturating_sub(next) as usize);
         }
         self.next = Some(at.saturating_add(samples));
+    }
+
+    /// Says the source ended at sample `at`: the consumer hears it once it has taken every
+    /// sample before. Samples that follow, as when a recording starts over, go on as before.
+    pub(crate) fn ended(&mut self, at: u64) {
+        if let Ok(span) = self.spans.write_chunk_uninit(1) {
+            span.fill_from_iter([Span {
+                start: at,
+                len: 0,
+                queued: self.metrics.now(),
+                arrived: SystemTime::now(),
+                ends: true,
+            }]);
+        }
     }
 
     pub(crate) fn push(&mut self, samples: &[Complex<f32>], start: u64) -> usize {
@@ -114,6 +132,7 @@ impl CaptureProducer {
             len,
             queued: self.metrics.now(),
             arrived: SystemTime::now(),
+            ends: false,
         }]);
         len
     }
@@ -123,6 +142,11 @@ impl CaptureConsumer {
     /// The arrival of the span the last consumed samples came from.
     pub(crate) fn arrival(&self) -> Option<Arrival> {
         self.arrival
+    }
+
+    /// Whether the source ended where the samples consumed so far end. True once for each end.
+    pub(crate) fn take_ended(&mut self) -> bool {
+        std::mem::take(&mut self.ended)
     }
 
     #[cfg(test)]
@@ -153,6 +177,10 @@ impl CaptureConsumer {
         let Some(mut span) = self.pending.take().or_else(|| self.spans.pop().ok()) else {
             return 0;
         };
+        if span.ends {
+            self.ended = true;
+            return 0;
+        }
         let len = span.len.min(limit);
         let Ok(chunk) = self.samples.read_chunk(len) else {
             self.pending = Some(span);
@@ -233,6 +261,28 @@ mod tests {
 
     fn expected(indices: impl Iterator<Item = u64>) -> Vec<(u64, f32)> {
         indices.map(|index| (index, index as f32)).collect()
+    }
+
+    #[test]
+    fn the_end_of_a_source_is_heard_after_its_last_sample_and_once() {
+        let (mut producer, mut consumer) = capture_ring(16);
+        producer.push(&ramp(0, 6), 0);
+        producer.ended(6);
+        producer.push(&ramp(6, 2), 6);
+        assert!(!consumer.take_ended());
+        let mut taken = 0;
+        while !consumer.take_ended() {
+            let consumed = consumer.consume(4, |_, _| {});
+            assert!(
+                consumed > 0 || taken == 6,
+                "the end came after {taken} samples"
+            );
+            taken += consumed;
+        }
+        assert_eq!(taken, 6);
+        assert!(!consumer.take_ended());
+        assert_eq!(drain(&mut consumer, 4), expected(6..8));
+        assert!(!consumer.take_ended());
     }
 
     #[test]

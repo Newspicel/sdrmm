@@ -377,6 +377,100 @@ pub fn build_aac_superframe(frames: &[Vec<u8>], length: usize) -> Option<Vec<u8>
     Some(out)
 }
 
+/// One xHE-AAC frame as it is sent: `body` and its CRC.
+#[cfg(any(test, feature = "synth"))]
+#[must_use]
+pub fn xhe_frame(body: &[u8]) -> Vec<u8> {
+    let mut frame = body.to_vec();
+    let check = crc(0x1021, 16, byte_bits(body)) as u16;
+    frame.extend_from_slice(&check.to_be_bytes());
+    frame
+}
+
+/// One xHE-AAC superframe around `payload`, its directory naming `borders`.
+#[cfg(any(test, feature = "synth"))]
+#[must_use]
+pub fn build_xhe_superframe(payload: &[u8], borders: &[u16]) -> Vec<u8> {
+    let count = borders.len() as u8;
+    let first = count << 4 | 3;
+    let mut out = vec![first, crc(0x1D, 8, byte_bits(&[first])) as u8];
+    out.extend_from_slice(payload);
+    for &border in borders.iter().rev() {
+        out.push((border >> 4) as u8);
+        out.push(((border & 0xF) as u8) << 4 | count);
+    }
+    out
+}
+
+/// The border of a frame that ended one byte before the payload starts.
+#[cfg(any(test, feature = "synth"))]
+const ONE_BYTE_BACK: u16 = 0xFFF;
+
+/// The endless byte stream of a service's xHE-AAC frames, cut into superframes as it goes.
+#[cfg(any(test, feature = "synth"))]
+#[derive(Default)]
+pub struct XheStream {
+    bytes: Vec<u8>,
+    /// Where each frame in `bytes` ends.
+    ends: Vec<usize>,
+    /// A border the last superframe had no room to name, as the next one names it.
+    owed: Option<u16>,
+}
+
+#[cfg(any(test, feature = "synth"))]
+impl XheStream {
+    #[must_use]
+    pub fn buffered(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub fn push(&mut self, body: &[u8]) {
+        self.bytes.extend_from_slice(&xhe_frame(body));
+        self.ends.push(self.bytes.len());
+    }
+
+    /// The next superframe of `length` bytes, `None` when fewer are buffered or more frames
+    /// end in it than a directory names. A border that would take the room of its own
+    /// directory entry is named by the superframe after.
+    pub fn superframe(&mut self, length: usize) -> Option<Vec<u8>> {
+        let carried = usize::from(self.owed.is_some());
+        let ends = &self.ends;
+        let room = |count: usize| length.checked_sub(2 + 2 * count);
+        let ending = |payload: usize| ends.iter().take_while(|&&end| end <= payload).count();
+        let mut count = carried;
+        while carried + ending(room(count)?) > count {
+            count += 1;
+        }
+        if carried + ending(room(count)?) < count {
+            count -= 1;
+        }
+        let buffered = self.bytes.len();
+        let payload = room(count).filter(|&payload| count <= MAX_BORDERS && payload <= buffered)?;
+        let named = count - carried;
+        let sent = ending(payload);
+        let borders: Vec<u16> = self
+            .owed
+            .take()
+            .into_iter()
+            .chain(ends[..named].iter().map(|&end| end as u16))
+            .collect();
+        self.owed = (sent > named).then(|| {
+            if ends[named] == payload {
+                0
+            } else {
+                ONE_BYTE_BACK
+            }
+        });
+        let out = build_xhe_superframe(self.bytes.get(..payload)?, &borders);
+        self.bytes.drain(..payload);
+        self.ends.drain(..sent);
+        for end in &mut self.ends {
+            *end -= payload;
+        }
+        Some(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,25 +554,6 @@ mod tests {
         assert!(aac_superframe(&superframe, 5, &mut out).is_err());
     }
 
-    fn xhe_superframe(payload: &[u8], borders: &[u16]) -> Vec<u8> {
-        let count = borders.len() as u8;
-        let first = count << 4 | 3;
-        let mut out = vec![first, crc(0x1D, 8, byte_bits(&[first])) as u8];
-        out.extend_from_slice(payload);
-        for &border in borders.iter().rev() {
-            out.push((border >> 4) as u8);
-            out.push(((border & 0xF) as u8) << 4 | count);
-        }
-        out
-    }
-
-    fn usac_frame(body: &[u8]) -> Vec<u8> {
-        let mut frame = body.to_vec();
-        let check = crc(0x1021, 16, byte_bits(body)) as u16;
-        frame.extend_from_slice(&check.to_be_bytes());
-        frame
-    }
-
     type Outcome = Result<Vec<u8>, &'static str>;
 
     fn collect(
@@ -498,9 +573,9 @@ mod tests {
 
     #[test]
     fn xhe_frames_span_superframes() {
-        let one = usac_frame(&[0x81; 10]);
-        let two = usac_frame(&[0x82; 30]);
-        let three = usac_frame(&[0x83; 5]);
+        let one = xhe_frame(&[0x81; 10]);
+        let two = xhe_frame(&[0x82; 30]);
+        let three = xhe_frame(&[0x83; 5]);
         let mut stream = vec![9, 9, 9];
         let first_border = stream.len() as u16;
         stream.extend_from_slice(&one);
@@ -510,12 +585,12 @@ mod tests {
         stream.extend_from_slice(&three);
         stream.extend_from_slice(&[7, 7]);
         let mut assembler = XheAssembler::default();
-        let first = xhe_superframe(&stream[..30], &[first_border, second_border]);
+        let first = build_xhe_superframe(&stream[..30], &[first_border, second_border]);
         assert_eq!(
             collect(&mut assembler, &first),
             (Ok(()), vec![Ok(body(&one))])
         );
-        let second = xhe_superframe(
+        let second = build_xhe_superframe(
             &stream[30..],
             &[(third - 30) as u16, (stream.len() - 2 - 30) as u16],
         );
@@ -527,8 +602,8 @@ mod tests {
 
     #[test]
     fn a_delayed_border_starts_in_the_previous_payload() {
-        let one = usac_frame(&[0x81; 12]);
-        let two = usac_frame(&[0x82; 20]);
+        let one = xhe_frame(&[0x81; 12]);
+        let two = xhe_frame(&[0x82; 20]);
         let mut first = vec![9, 9, 9];
         first.extend_from_slice(&one);
         first.extend_from_slice(&two[..2]);
@@ -537,11 +612,14 @@ mod tests {
         second.extend_from_slice(&[5; 6]);
         let mut assembler = XheAssembler::default();
         assert_eq!(
-            collect(&mut assembler, &xhe_superframe(&first, &[3])),
+            collect(&mut assembler, &build_xhe_superframe(&first, &[3])),
             (Ok(()), vec![])
         );
         assert_eq!(
-            collect(&mut assembler, &xhe_superframe(&second, &[0xFFE, third])),
+            collect(
+                &mut assembler,
+                &build_xhe_superframe(&second, &[0xFFE, third])
+            ),
             (Ok(()), vec![Ok(body(&one)), Ok(body(&two))])
         );
     }
@@ -549,11 +627,11 @@ mod tests {
     #[test]
     fn after_a_lost_frame_only_an_independent_frame_resumes() {
         let frames = [
-            usac_frame(&[0x81; 8]),
-            usac_frame(&[0x02; 8]),
-            usac_frame(&[0x03; 8]),
-            usac_frame(&[0x84; 8]),
-            usac_frame(&[0x05; 8]),
+            xhe_frame(&[0x81; 8]),
+            xhe_frame(&[0x02; 8]),
+            xhe_frame(&[0x03; 8]),
+            xhe_frame(&[0x84; 8]),
+            xhe_frame(&[0x05; 8]),
         ];
         let mut stream = vec![9];
         let mut borders = Vec::new();
@@ -566,7 +644,7 @@ mod tests {
         stream[1 + 10 + 3] ^= 0x10;
         let mut assembler = XheAssembler::default();
         assert_eq!(
-            collect(&mut assembler, &xhe_superframe(&stream, &borders)),
+            collect(&mut assembler, &build_xhe_superframe(&stream, &borders)),
             (
                 Ok(()),
                 vec![
@@ -582,11 +660,11 @@ mod tests {
 
     #[test]
     fn a_damaged_header_falls_back_to_the_directory_count() {
-        let one = usac_frame(&[0x81; 10]);
+        let one = xhe_frame(&[0x81; 10]);
         let mut stream = vec![9, 9];
         stream.extend_from_slice(&one);
         stream.extend_from_slice(&[4; 3]);
-        let mut superframe = xhe_superframe(&stream, &[2, 2 + one.len() as u16]);
+        let mut superframe = build_xhe_superframe(&stream, &[2, 2 + one.len() as u16]);
         superframe[1] ^= 0xFF;
         let mut assembler = XheAssembler::default();
         assert_eq!(
@@ -597,7 +675,7 @@ mod tests {
 
     #[test]
     fn a_directory_disagreeing_with_its_header_is_rejected() {
-        let mut superframe = xhe_superframe(&[1; 20], &[2, 9]);
+        let mut superframe = build_xhe_superframe(&[1; 20], &[2, 9]);
         let last = superframe.len() - 1;
         superframe[last] ^= 0x01;
         let mut assembler = XheAssembler::default();
@@ -606,5 +684,41 @@ mod tests {
             (Err(XHE_INVALID), vec![])
         );
         assert!(!assembler.synced);
+    }
+
+    #[test]
+    fn a_stream_cut_at_any_length_gives_every_frame_back() {
+        let bodies: Vec<Vec<u8>> = (0..400usize)
+            .map(|index| vec![0x80 | (index % 64) as u8; 1 + index * 7 % 23])
+            .collect();
+        for length in 12..80 {
+            let mut stream = XheStream::default();
+            let mut assembler = XheAssembler::default();
+            let mut sent = bodies.iter();
+            let mut got = Vec::new();
+            for _ in 0..12 {
+                while stream.buffered() < length {
+                    stream.push(sent.next().expect("bodies to send"));
+                }
+                let superframe = stream.superframe(length).expect("a superframe");
+                assert_eq!(superframe.len(), length);
+                let (result, frames) = collect(&mut assembler, &superframe);
+                assert_eq!(result, Ok(()), "length {length}");
+                got.extend(frames);
+            }
+            assert!(got.len() > 4, "length {length}: {}", got.len());
+            let expected: Vec<Outcome> = bodies[1..=got.len()].iter().cloned().map(Ok).collect();
+            assert_eq!(got, expected, "length {length}");
+        }
+    }
+
+    #[test]
+    fn more_frames_than_a_directory_names_are_refused() {
+        let mut stream = XheStream::default();
+        for _ in 0..40 {
+            stream.push(&[0x80]);
+        }
+        assert_eq!(stream.superframe(100), None);
+        assert_eq!(XheStream::default().superframe(100), None);
     }
 }

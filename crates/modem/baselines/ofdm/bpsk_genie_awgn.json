@@ -3,8 +3,8 @@
   "points": [
     {
       "ebn0_db": 6.0,
-      "errors": 2009,
-      "trials": 221184
+      "errors": 2843,
+      "trials": 307200
     },
     {
       "ebn0_db": 7.0,

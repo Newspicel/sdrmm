@@ -7,7 +7,7 @@ use std::{
 use arc_swap::ArcSwap;
 use num_complex::Complex;
 use sdrmm_device::{
-    DeviceError, LaneEvent, Latency, MarkPoster, RxSink, SdrDevice, SinkItem, Supervised,
+    DeviceError, LaneEvent, LaneMark, Latency, MarkPoster, RxSink, SdrDevice, SinkItem, Supervised,
     SweepPlan, SweepSink,
 };
 use sdrmm_wire::{
@@ -685,7 +685,17 @@ fn lane_sink(
                 wake.wake();
             }
             SinkItem::Event(LaneEvent::Deaf { at, samples }) => producer.deaf(at, samples),
-            SinkItem::Event(event) => writer.event(event),
+            SinkItem::Event(event) => {
+                if let LaneEvent::Mark {
+                    at,
+                    mark: LaneMark::Ended,
+                } = event
+                {
+                    producer.ended(at);
+                    wake.wake();
+                }
+                writer.event(event);
+            }
         },
         move |error| report_fatal(&fatal, error),
     )

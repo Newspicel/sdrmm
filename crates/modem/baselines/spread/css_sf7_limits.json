@@ -14,7 +14,7 @@
     {
       "axis": "frequency drift",
       "unit": "Hz/s",
-      "threshold": 50231.93359375,
+      "threshold": 59692.3828125,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {

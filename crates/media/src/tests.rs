@@ -623,7 +623,7 @@ fn lost_time_fills_its_frames_and_an_unplaced_loss_only_counts() {
 
 static BUILT: AtomicUsize = AtomicUsize::new(0);
 
-fn lc_or_refused(config: [u8; 2]) -> Result<Codec, String> {
+fn lc_or_refused(config: [u8; 2]) -> Result<Codec, &'static str> {
     BUILT.fetch_add(1, Ordering::Relaxed);
     Codec::fdk(&config, None)
 }
@@ -638,6 +638,11 @@ fn a_codec_cache_builds_once_per_config_and_loses_a_refused_one_unplaced() {
     let refused = [0x39, 0x88];
     assert_eq!(cache.codec(refused), Err("Unsupported AAC configuration"));
     assert_eq!(BUILT.load(Ordering::Relaxed), 2);
+    let long = [0; sdrmm_codec::aac::MAX_SPECIFIC_CONFIG + 1];
+    assert_eq!(
+        Codec::fdk(&long, Some("xHE-AAC")),
+        Err("Unsupported AAC configuration")
+    );
     let mut media = Media::new().expect("worker");
     cache.lose(&mut media, refused, 3, "lost");
     assert_eq!(media.audio_errors, 3);

@@ -30,7 +30,7 @@ use sdrmm_decoder::{
 };
 use sdrmm_dsp::demod::sync::CrossingClock;
 use sdrmm_modem::cpm::Mapping;
-use sdrmm_modem::ssdv::{Assembler, Header, MAX_CALLSIGN, MAX_SIDE, PacketChecker, write_callsign};
+use sdrmm_modem::ssdv::{Assembler, Header, MAX_CALLSIGN, PacketChecker, write_callsign};
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, DecoderEvent, DecoderFamily, EventContract};
 
 /// Eight samples a symbol at the legacy rate, as the Wenet receiver runs.
@@ -42,8 +42,9 @@ const SOURCE: &str = "wenet";
 const WENET_BAND: &[HzRange] = &[HzRange::mhz(430.0, 450.0)];
 /// One symbol in this many reaches the scope, some fourteen thousand a second.
 const TAP_EVERY: usize = 8;
-/// The largest picture SSDV can describe.
-const MOST_PIXELS: usize = MAX_SIDE as usize * MAX_SIDE as usize;
+/// The largest picture a payload sends as Wenet ships: half a Pi camera's sensor a side, from
+/// the HQ camera. A larger one, up to SSDV's 4080 a side, grows the canvas once as it starts.
+const USUAL_PIXELS: usize = 2_016 * 1_520;
 const MOST_CALLSIGN: usize = if MAX_CALLSIGN > packet::IMAGE_CALLSIGN_LEN {
     MAX_CALLSIGN
 } else {
@@ -134,7 +135,7 @@ struct Picture {
 impl Picture {
     fn new() -> Self {
         Self {
-            assembler: Assembler::new().holding(MOST_PIXELS),
+            assembler: Assembler::new().holding(USUAL_PIXELS),
             mode: WenetMode::Uart,
             seq: 0,
             started: 0,

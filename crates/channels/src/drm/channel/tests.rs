@@ -13,7 +13,7 @@ use crate::{
     drm::coding::Qam,
     synth::{
         self,
-        drm::{Config, defaults, multipath, music, talk},
+        drm::{Config, defaults, multipath, music, talk, xhe},
     },
 };
 use sdrmm_decoder_test_support::{
@@ -118,6 +118,30 @@ fn a_mode_b_multiplex_names_its_services_and_plays_the_first() {
         status.dynamic_label.as_deref(),
         Some("Now playing: a 700 Hz test tone")
     );
+    assert!(out.audio_pcm.iter().any(|sample| sample.abs() > 0.01));
+}
+
+#[test]
+fn an_xhe_aac_service_plays_from_its_first_independent_frame() {
+    let config = Config {
+        services: vec![xhe()],
+        ..defaults(Robustness::B)
+    };
+    let iq = synth::drm::signal(config, 12).expect("a synthetic signal");
+    let mut channel = channel(DrmMode::Drm30, None);
+    let out = run(&mut channel, &iq);
+    let status = status(&out);
+    assert!(status.locked, "{status:?}");
+    assert_eq!(status.label.as_deref(), Some("Rust xHE"));
+    assert!(
+        status
+            .text
+            .as_deref()
+            .is_some_and(|text| text.ends_with("xHE-AAC 38 kHz mono")),
+        "{status:?}"
+    );
+    assert_eq!(status.frames_bad, 0, "{status:?}");
+    assert!(status.audio_frames_ok > 10, "{status:?}");
     assert!(out.audio_pcm.iter().any(|sample| sample.abs() > 0.01));
 }
 
@@ -419,6 +443,10 @@ fn every_mode_is_read_twice_without_allocating() {
             protection_lower: 1,
             sdc_robust: false,
             ..defaults(Robustness::E)
+        },
+        Config {
+            services: vec![xhe()],
+            ..defaults(Robustness::B)
         },
     ];
     for config in cases {

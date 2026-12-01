@@ -429,7 +429,7 @@ impl Scan {
                 Ok(snapshot) => return Ok(snapshot),
                 Err(TryRecvError::Empty) => {
                     if start.elapsed() >= SPECTRUM_TIMEOUT {
-                        return Err(Halt::Failed(format!(
+                        return Err(Halt::Silent(format!(
                             "the device produced no spectrum within {SPECTRUM_TIMEOUT:?}"
                         )));
                     }

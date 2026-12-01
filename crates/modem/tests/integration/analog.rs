@@ -264,48 +264,61 @@ fn every_entry_recovers_its_tone_at_a_stated_margin() {
 
 const LIMITS_TOLERANCE: f64 = 0.2;
 
+/// Trials of one pooled probe. A wideband FM link at its operating point sits near its
+/// threshold, where a click moves one trial's SINAD by more than the 1 dB a row allows.
+const PROBE_TRIALS: usize = 16;
+
 fn axis_rows(link: &AnalogLink, op_db: f64, seed: u64, clean_sinad_db: f64) -> Vec<LimitRow> {
     let penalty = sinad_penalty_criterion(clean_sinad_db, 1.0);
     let floor = Criterion::MinSinad {
         min_sinad_db: ANALOG_SINAD_DB,
     };
-    let probe = |spec: ChannelSpec| sinad_metric(link, &spec, op_db, seed, 2);
+    let robust = |axis: &str,
+                  unit: &str,
+                  criterion: Criterion,
+                  span: (f64, f64),
+                  spec: &dyn Fn(f64) -> ChannelSpec| {
+        limits::measure_robust_axis_row(axis, unit, criterion, span, seed, |seed, value| {
+            sinad_metric(link, &spec(value), op_db, seed, PROBE_TRIALS)
+        })
+    };
     vec![
-        limits::measure_axis_row("static CFO", "cycles/sample", penalty, 0.02, 1e-7, |cfo| {
-            probe(ChannelSpec::default().cfo(Cfo::from_cycles_per_sample(cfo)))
-        }),
-        limits::measure_axis_row(
+        robust(
+            "static CFO",
+            "cycles/sample",
+            penalty,
+            (0.02, 1e-7),
+            &|cfo| ChannelSpec::default().cfo(Cfo::from_cycles_per_sample(cfo)),
+        ),
+        robust(
             "frequency drift",
             "cycles/sample^2",
             penalty,
-            1e-6,
-            1e-12,
-            |rate| probe(ChannelSpec::default().drift(Drift::from_hz_per_s(rate, 1.0))),
+            (1e-6, 1e-12),
+            &|rate| ChannelSpec::default().drift(Drift::from_hz_per_s(rate, 1.0)),
         ),
-        limits::measure_axis_row("sample clock", "ppm", penalty, 50_000.0, 1.0, |ppm| {
-            probe(ChannelSpec::default().clock(ClockError::new(ppm)))
+        robust("sample clock", "ppm", penalty, (50_000.0, 1.0), &|ppm| {
+            ChannelSpec::default().clock(ClockError::new(ppm))
         }),
-        limits::measure_axis_row(
+        robust(
             "static timing offset",
             "samples",
             penalty,
-            64.0,
-            0.5,
-            |offset| probe(ChannelSpec::default().timing_offset(TimingOffset::new(offset))),
+            (64.0, 0.5),
+            &|offset| ChannelSpec::default().timing_offset(TimingOffset::new(offset)),
         ),
-        limits::measure_axis_row("IQ gain imbalance", "dB", penalty, 6.0, 0.01, |db| {
-            probe(ChannelSpec::default().iq_imbalance(IqImbalance::new(db, 0.0)))
+        robust("IQ gain imbalance", "dB", penalty, (6.0, 0.01), &|db| {
+            ChannelSpec::default().iq_imbalance(IqImbalance::new(db, 0.0))
         }),
-        limits::measure_axis_row(
+        robust(
             "IQ phase imbalance",
             "degrees",
             penalty,
-            30.0,
-            0.05,
-            |deg| probe(ChannelSpec::default().iq_imbalance(IqImbalance::new(0.0, deg))),
+            (30.0, 0.05),
+            &|deg| ChannelSpec::default().iq_imbalance(IqImbalance::new(0.0, deg)),
         ),
-        limits::measure_axis_row("phase noise", "degrees RMS", floor, 30.0, 0.05, |deg| {
-            probe(ChannelSpec::default().phase_noise(PhaseNoise::new(deg)))
+        robust("phase noise", "degrees RMS", floor, (30.0, 0.05), &|deg| {
+            ChannelSpec::default().phase_noise(PhaseNoise::new(deg))
         }),
     ]
 }
@@ -358,7 +371,9 @@ fn measure_table(entry: &str, link: &AnalogLink, grid: &[f64], seed: u64) -> Lim
     let op_db = table
         .operating_point_db()
         .expect("the committed grid must bracket 12 dB SINAD");
-    let clean_sinad = -sinad_metric(link, &ChannelSpec::default(), op_db, seed ^ 0x11e5, 2);
+    let clean_sinad = -limits::pooled(seed ^ 0x11e5, |seed| {
+        sinad_metric(link, &ChannelSpec::default(), op_db, seed, PROBE_TRIALS)
+    });
     table
         .rows
         .extend(axis_rows(link, op_db, seed ^ 0x11e5, clean_sinad));

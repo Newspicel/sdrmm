@@ -90,27 +90,46 @@ impl Sent {
 /// Symbols of noise after the last frame, as a receiver hears once a carrier is gone.
 const TAIL: usize = 500;
 
-/// Frames recovered of `frames` sent at `es_n0_db`, the stream turned by `offset` radians a
-/// symbol, preceded by noise so the receiver has to find the first header itself and
-/// followed by noise so it sees that no frame comes after the last.
-pub(super) fn recovered(sent: Sent, es_n0_db: f64, offset: f32, frames: usize, seed: u64) -> u32 {
+/// `frames` frames at `es_n0_db`, the stream turned by `offset` radians a symbol, preceded by
+/// noise so the receiver has to find the first header itself and followed by `tail` symbols
+/// of it.
+fn received(
+    sent: Sent,
+    es_n0_db: f64,
+    offset: f32,
+    frames: usize,
+    seed: u64,
+    tail: usize,
+) -> Option<Vec<Complex<f32>>> {
     let mut clean = vec![Complex::new(0.0f32, 0.0); 1_000 + (seed as usize * 337) % 5_000];
-    if sent.symbols(frames, seed as u32, &mut clean).is_none() {
-        return 0;
-    }
-    clean.resize(clean.len() + TAIL, Complex::new(0.0, 0.0));
+    sent.symbols(frames, seed as u32, &mut clean)?;
+    clean.resize(clean.len() + tail, Complex::new(0.0, 0.0));
     let phase = 0.7 + seed as f32;
     for (index, symbol) in clean.iter_mut().enumerate() {
         *symbol *= Complex::from_polar(1.0, phase + offset * index as f32);
     }
     let sigma = (10f64.powf(-es_n0_db / 10.0) / 2.0).sqrt();
     Awgn::with_sigma(sigma).apply(&mut clean, &mut Rng::new(seed));
+    Some(clean)
+}
+
+fn heard(symbols: &[Complex<f32>]) -> Dvbs2Decoder {
     let mut decoder = Dvbs2Decoder::new();
     let mut output = Dvbs2Output::default();
-    for block in clean.chunks(4_096) {
+    for block in symbols.chunks(4_096) {
         decoder.push(block, &mut output);
         output.packets.clear();
     }
+    decoder
+}
+
+/// Frames recovered of `frames` sent, with noise after the last so the receiver sees that no
+/// frame comes after it.
+pub(super) fn recovered(sent: Sent, es_n0_db: f64, offset: f32, frames: usize, seed: u64) -> u32 {
+    let Some(symbols) = received(sent, es_n0_db, offset, frames, seed, TAIL) else {
+        return 0;
+    };
+    let decoder = heard(&symbols);
     if std::env::var("DVBS2_DEBUG").is_ok() {
         eprintln!(
             "{} {es_n0_db} dB seed {seed}: {:?} frequency {}",
@@ -120,6 +139,35 @@ pub(super) fn recovered(sent: Sent, es_n0_db: f64, offset: f32, frames: usize, s
         );
     }
     decoder.metrics.frames_ok
+}
+
+/// A lone frame waits for a header after it that never comes, and only the end reads it. A
+/// run of frames mostly reads itself, and must do so without noise after it to say it is over.
+#[test]
+fn frames_a_stream_ends_on_are_read_when_it_ends() {
+    let mut held = 0;
+    for (short, pilots, offset, frames, least) in [
+        (true, true, 0.02, 3, 18),
+        (false, false, 0.004, 2, 12),
+        (true, true, 0.0, 1, 5),
+        (false, true, 0.0, 1, 5),
+    ] {
+        let mut read = 0;
+        for seed in 1..=6 {
+            let sent = qpsk(Rate::R1_4, short, pilots);
+            let symbols = received(sent, -2.0, offset, frames, seed, 0).expect("a stream");
+            let mut decoder = heard(&symbols);
+            held += frames as u32 - decoder.metrics.frames_ok;
+            decoder.finish(&mut Dvbs2Output::default());
+            read += decoder.metrics.frames_ok;
+        }
+        assert!(
+            read >= least,
+            "short {short} pilots {pilots} turning {offset}: {read} of {}",
+            6 * frames
+        );
+    }
+    assert!(held > 0, "no frame waited for the end");
 }
 
 #[test]

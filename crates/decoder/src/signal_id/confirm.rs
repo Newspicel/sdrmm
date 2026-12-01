@@ -4,7 +4,7 @@ use sdrmm_wire::{ChannelDescriptor, DecoderEvent, ProtocolMatch};
 pub use super::bench::Shape;
 use super::{
     Catalog,
-    bench::{Bench, ROOM_SLACK, Trial},
+    bench::{Bench, ROOM_SLACK, TRIAL_BLOCK, Trial},
     detect::Band,
 };
 use crate::{AUDIO_RATE, Channel, ChannelError, ChannelFront, ChannelOutputs};
@@ -75,15 +75,15 @@ impl Confirmer {
         }
     }
 
-    /// Builds a trial of every decoder in `catalog` for `shape` and holds room to run it, so
-    /// starting or running one builds and grows nothing here.
+    /// Builds a trial of every decoder in `catalog` for `shape` and holds room to run one a
+    /// block at a time, so starting or running one builds and grows nothing here.
     pub fn hold(&mut self, catalog: &Catalog, shape: Shape) -> Result<(), ChannelError> {
-        let Shape { rate, window, .. } = shape;
+        let rate = shape.rate;
         if !(rate.is_finite() && rate > 0.0) {
             return Ok(());
         }
         self.bench.plan(catalog);
-        let at = |to: f64| (window as f64 * to / rate).ceil() as usize + ROOM_SLACK;
+        let at = |to: f64| (TRIAL_BLOCK as f64 * to / rate).ceil() as usize + ROOM_SLACK;
         self.filtered.reserve(at(self.bench.fastest_rate()));
         self.out.audio_pcm.reserve(2 * at(f64::from(AUDIO_RATE)));
         self.out.events.reserve(EVENT_ROOM);
@@ -122,11 +122,7 @@ impl Confirmer {
         band: &Band,
         frequency_hz: f64,
     ) {
-        let shape = Shape {
-            rate,
-            window: iq.len(),
-            frequency_hz,
-        };
+        let shape = Shape { rate, frequency_hz };
         self.bench.plan(catalog);
         self.bench.collect();
         let mut confirmed_any = self.feed_live(candidates, catalog, iq, band);
@@ -254,22 +250,25 @@ impl Confirmer {
             .any(|live| self.bench.type_id(live.plan) == type_id && same_signal(live, band))
     }
 
+    /// Feeds the trial at `index` the window block by block and counts the frames that prove
+    /// it.
     fn run(&mut self, index: usize, catalog: &Catalog, iq: &[Complex<f32>], band: &Band) -> usize {
         let live = &mut self.live[index];
         live.seen = true;
         live.center_hz = band.center_hz;
         live.bandwidth_hz = band.bandwidth_hz;
-        live.front.process(iq, &mut self.filtered);
-        self.out.reset();
-        live.channel.process(&self.filtered, &mut self.out);
-        let Some(descriptor) = catalog.descriptor(self.bench.type_id(live.plan)) else {
-            return 0;
-        };
-        self.out
-            .events
-            .iter()
-            .filter(|event| decoded(descriptor, catalog, event))
-            .count()
+        let descriptor = catalog.descriptor(self.bench.type_id(live.plan));
+        let mut frames = 0;
+        for block in iq.chunks(TRIAL_BLOCK) {
+            live.front.process(block, &mut self.filtered);
+            self.out.reset();
+            live.channel.process(&self.filtered, &mut self.out);
+            frames += descriptor.map_or(0, |descriptor| {
+                let proves = |event: &&DecoderEvent| decoded(descriptor, catalog, event);
+                self.out.events.iter().filter(proves).count()
+            });
+        }
+        frames
     }
 }
 

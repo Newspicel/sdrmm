@@ -29,7 +29,11 @@ pub struct LinkConfig {
     pub precoding: Precoding,
     /// Files assembled at once, across all virtual channels and APIDs.
     pub sessions: usize,
-    /// Bytes held for each of them. A longer file is given up and counted lost.
+    /// The longest file taken, headers and expanded data. One that announces more is given up
+    /// at its header and counted lost.
+    pub longest_file: usize,
+    /// Bytes held for all of them, lent to each as its header announces its length. A file
+    /// there is no room left for is given up at its header and counted lost.
     pub file_room: usize,
 }
 
@@ -105,7 +109,7 @@ impl XritLink {
             channels: (0..VCID_COUNT)
                 .map(|_| Depacketizer::new(LAYOUT, PACKET_CAPACITY))
                 .collect(),
-            sessions: SessionAssembler::new(config.sessions, config.file_room),
+            sessions: SessionAssembler::new(config.sessions, config.longest_file, config.file_room),
             frames: 0,
             frames_corrected: 0,
             frames_failed: 0,

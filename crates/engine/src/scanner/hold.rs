@@ -208,7 +208,7 @@ impl Scan {
                     return Ok(());
                 }
             } else if now.duration_since(start) >= SPECTRUM_TIMEOUT {
-                return Err(Halt::Failed(format!(
+                return Err(Halt::Silent(format!(
                     "the device produced no spectrum within {SPECTRUM_TIMEOUT:?}"
                 )));
             }

@@ -298,12 +298,14 @@ impl Engine {
         Ok(())
     }
 
-    /// Every engine thread that has panicked: services, encoders and helpers alike.
+    /// Every engine thread that has panicked: services, encoders and helpers alike, a decoder's
+    /// helpers among them.
     #[must_use]
     pub fn thread_faults(&self) -> Vec<ThreadFault> {
         let mut faults = self.services.faults();
         faults.extend(self.encoders().faults());
         faults.extend(helper_faults());
+        faults.extend(sdrmm_decoder::helper::faults());
         faults
     }
 }

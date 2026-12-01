@@ -20,11 +20,11 @@ const AAC_CONFIGS: usize = RATES.len() * MODES.len() * 2;
 const RAW_HEADROOM: usize = 64;
 
 /// Plays DRM audio frames under the codec of their config. Every AAC codec is built from the
-/// start and frames are rewritten in room held, so a frame costs the DSP thread no
-/// allocation; an xHE-AAC codec carries the config its station sends, and is built when that
-/// changes.
+/// start and frames are rewritten in room held; an xHE-AAC codec carries the config its
+/// station sends inline, and is built when that changes. Neither costs the DSP thread an
+/// allocation.
 pub struct Playout {
-    aac: [Result<Codec, String>; AAC_CONFIGS],
+    aac: [Result<Codec, &'static str>; AAC_CONFIGS],
     xhe: CodecCache<AudioConfig>,
     rewriter: Rewriter,
     raw: Vec<u8>,
@@ -75,14 +75,14 @@ impl Playout {
 
 /// The codec `config` decodes under, or why it was refused.
 fn held<'a>(
-    aac: &'a [Result<Codec, String>; AAC_CONFIGS],
+    aac: &'a [Result<Codec, &'static str>; AAC_CONFIGS],
     xhe: &'a mut CodecCache<AudioConfig>,
     config: &AudioConfig,
-) -> Result<&'a Codec, &'a str> {
+) -> Result<&'a Codec, &'static str> {
     match config.coding {
         Coding::Aac => aac_slot(config)
             .ok_or(UNSUPPORTED_RATE)
-            .and_then(|slot| aac[slot].as_ref().map_err(String::as_str)),
+            .and_then(|slot| aac[slot].as_ref().map_err(|reason| *reason)),
         Coding::Xhe => xhe.codec(*config),
     }
 }
@@ -110,14 +110,10 @@ fn aac_config(slot: usize) -> AudioConfig {
     }
 }
 
-fn codec(config: AudioConfig) -> Result<Codec, String> {
+fn codec(config: AudioConfig) -> Result<Codec, &'static str> {
     match config.coding {
-        Coding::Aac => aac_specific_config(&config)
-            .map_err(str::to_owned)
-            .and_then(|asc| Codec::fdk(&asc, None)),
-        Coding::Xhe => usac_config(&config)
-            .map_err(|reason| format!("{XHE}: {reason}"))
-            .and_then(|asc| Codec::fdk(&asc, Some(XHE))),
+        Coding::Aac => Codec::fdk(&aac_specific_config(&config)?, None),
+        Coding::Xhe => Codec::fdk(&usac_config(&config)?, Some(XHE)),
     }
 }
 
@@ -224,7 +220,7 @@ mod tests {
             held(&playout.aac, &mut playout.xhe, &odd),
             Err(UNSUPPORTED_RATE)
         );
-        assert_eq!(codec(odd), Err(UNSUPPORTED_RATE.to_owned()));
+        assert_eq!(codec(odd), Err(UNSUPPORTED_RATE));
     }
 
     #[test]
@@ -257,14 +253,51 @@ mod tests {
     #[test]
     fn xhe_aac_reports_its_codec_on_failure() {
         let mut media = Media::new().expect("worker");
-        Playout::default().frame(
-            &[0x80, 0x11, 0x22, 0x33],
-            &config(Coding::Xhe, 24_000, 4),
-            &mut media,
-        );
+        let config = AudioConfig {
+            config_length: 1,
+            ..config(Coding::Xhe, 24_000, 4)
+        };
+        Playout::default().frame(&[0xFF; 24], &config, &mut media);
         settle(&mut media, |media| media.audio_errors > 0);
         let error = media.audio_error.expect("an error");
         assert!(error.starts_with("xHE-AAC: "), "{error}");
+    }
+
+    #[test]
+    fn an_xhe_aac_frame_under_a_refused_config_is_counted_without_a_time() {
+        let mut media = Media::new().expect("worker");
+        let refused = config(Coding::Xhe, 24_000, 4);
+        Playout::default().frame(&[0x80, 0x11, 0x22, 0x33], &refused, &mut media);
+        assert_eq!(media.audio_errors, 1);
+        assert_eq!(
+            media.audio_error.as_deref(),
+            Some("Invalid xHE-AAC static configuration")
+        );
+        assert!(media.input_idle());
+    }
+
+    #[test]
+    fn xhe_aac_configs_change_without_allocating() {
+        let mut media = Media::new().expect("worker");
+        let mut playout = Playout::default();
+        let units = length_prefixed(include_bytes!(
+            "../../../../fixtures/drm/xhe_4to1_pvc_38k.aus"
+        ));
+        let stream = crate::drm::synth::Source::Xhe.config(false);
+        let other = AudioConfig {
+            config_length: 1,
+            ..config(Coding::Xhe, 38_400, 6)
+        };
+        let refused = config(Coding::Xhe, 24_000, 4);
+        sdrmm_test_support::assert_no_alloc("xHE-AAC config changes", || {
+            for config in [&stream, &other, &refused, &stream] {
+                playout.frame(units[0], config, &mut media);
+                playout.lose(config, 1, "lost", &mut media);
+            }
+        });
+        assert_eq!(media.audio_errors, 5);
+        settle(&mut media, |media| media.audio_frames >= 2);
+        assert!(media.audio_frames >= 2, "{:?}", media.audio_error);
     }
 
     #[test]

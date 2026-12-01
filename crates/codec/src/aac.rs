@@ -21,6 +21,9 @@ use self::{
 use sdrmm_dsp::coding::bits::{BitReader, BitWriter, crc_msb_inverted as crc};
 
 pub const MAX_CONFIG: usize = 64;
+/// The longest `AudioSpecificConfig` held inline: the USAC one of the longest static config,
+/// two bits longer for each extension it lists.
+pub const MAX_SPECIFIC_CONFIG: usize = 96;
 const SBR_EXTENSION: u32 = 13;
 const MAX_FILL_BYTES: usize = 269;
 
@@ -35,6 +38,40 @@ pub enum AudioMode {
     Mono,
     ParametricStereo,
     Stereo,
+}
+
+/// An `AudioSpecificConfig` held inline, so making or handing one on allocates nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct SpecificConfig {
+    bytes: [u8; MAX_SPECIFIC_CONFIG],
+    length: u8,
+}
+
+impl SpecificConfig {
+    /// `config` held inline, `None` when it is longer than [`MAX_SPECIFIC_CONFIG`].
+    #[must_use]
+    pub fn of(config: &[u8]) -> Option<Self> {
+        let mut bytes = [0; MAX_SPECIFIC_CONFIG];
+        bytes.get_mut(..config.len())?.copy_from_slice(config);
+        Some(Self {
+            bytes,
+            length: config.len() as u8,
+        })
+    }
+}
+
+impl std::ops::Deref for SpecificConfig {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.length)]
+    }
+}
+
+impl std::fmt::Debug for SpecificConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,10 +139,8 @@ pub fn aac_specific_config(config: &AudioConfig) -> Result<Vec<u8>, &'static str
         .ok_or("Unsupported DRM AAC sampling rate")
 }
 
-pub fn usac_config(config: &AudioConfig) -> Result<Vec<u8>, &'static str> {
-    usac::audio_specific_config(config)
-        .map(BitWriter::into_bytes)
-        .ok_or("Invalid xHE-AAC static configuration")
+pub fn usac_config(config: &AudioConfig) -> Result<SpecificConfig, &'static str> {
+    usac::audio_specific_config(config).ok_or("Invalid xHE-AAC static configuration")
 }
 
 fn sample_index(rate_hz: u32) -> Option<u32> {

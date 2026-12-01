@@ -219,6 +219,8 @@ struct Scan {
 
 enum Halt {
     Stopped,
+    /// The lane showed no spectrum for [`SPECTRUM_TIMEOUT`].
+    Silent(String),
     Failed(String),
 }
 
@@ -354,21 +356,25 @@ impl Scan {
 
     /// Carries the scan over a radio that went down or restarted under it: shows that it waits,
     /// waits for the radio and lets the scan go round again on the runtime that took over. A
-    /// scan that failed on a radio that runs shows why until the radio comes back from a fault.
-    /// False when the scan is to end.
+    /// scan that failed on a radio that runs shows why until its lane speaks again: at once
+    /// after a silence, else after the next outage. False when the scan is to end.
     fn outlast(&mut self, halt: Halt) -> bool {
-        let gave_up = matches!(halt, Halt::Failed(_));
-        let waits = lock_status(&self.status).error.as_deref() == Some(AWAITING_RADIO);
+        let (gave_up, quiet) = (
+            !matches!(halt, Halt::Stopped),
+            matches!(halt, Halt::Silent(_)),
+        );
+        let waits = !quiet && lock_status(&self.status).error.as_deref() == Some(AWAITING_RADIO);
         let caused = self
             .outage
             .caused(&self.engine, self.ds, &self.stop, gave_up, waits);
         match (caused, halt) {
             (None, _) => return false,
-            (Some(false), Halt::Failed(error)) => {
+            (Some(false), Halt::Silent(error) | Halt::Failed(error)) => {
                 self.window.clear();
                 self.receive_again();
                 failed(&self.engine, self.ds, &self.status, error);
-                if !self.outage.reattached(&self.engine, self.ds, &self.stop) {
+                let lane = (self.ds, self.stream);
+                if !self.outage.speaks(&self.engine, lane, &self.stop, quiet) {
                     return false;
                 }
             }
@@ -586,7 +592,7 @@ impl Scan {
                 Err(TryRecvError::Closed) => return Err(Halt::Stopped),
             }
             if frames == 0 && start.elapsed() >= SPECTRUM_TIMEOUT {
-                return Err(Halt::Failed(format!(
+                return Err(Halt::Silent(format!(
                     "the device produced no spectrum within {SPECTRUM_TIMEOUT:?}"
                 )));
             }
@@ -646,7 +652,7 @@ impl Scan {
                 }
                 Err(TryRecvError::Empty) => {
                     if heard.elapsed() >= SPECTRUM_TIMEOUT {
-                        return Err(Halt::Failed(format!(
+                        return Err(Halt::Silent(format!(
                             "the firmware sweep went quiet for {SPECTRUM_TIMEOUT:?}"
                         )));
                     }
@@ -1166,7 +1172,7 @@ mod tests {
             std::slice::from_mut(&mut peak),
             Duration::from_millis(20),
         );
-        let Err(Halt::Failed(error)) = listened else {
+        let Err(Halt::Silent(error)) = listened else {
             panic!("a silent tap must fail the scan");
         };
         assert!(error.contains("no spectrum"), "unhelpful error: {error}");

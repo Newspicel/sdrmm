@@ -234,6 +234,11 @@ pub(super) fn dsp_loop(
         if let Some(arrival) = consumer.arrival() {
             clock.observe(arrival, snapshot.sample_rate);
         }
+        if consumer.take_ended() {
+            for (_, host) in &mut channels {
+                host.ended();
+            }
+        }
         if consumed == 0 {
             analyzer.idle(cadence, &mut publish);
             std::thread::park_timeout(IDLE_PARK);

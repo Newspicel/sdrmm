@@ -3,8 +3,8 @@
 use sdrmm_wire::{ChannelInfo, ChannelSettings, ServerEvent, StateScope};
 
 use crate::{
-    ChannelAudioRecording, Engine, EngineError, Inner, RebuildEntry, channel_ops::Settled,
-    planning::descriptor_for, runtime::DspCommand,
+    Engine, EngineError, Inner, RebuildEntry, channel_ops::Settled, planning::descriptor_for,
+    runtime::DspCommand,
 };
 
 impl Engine {
@@ -106,6 +106,7 @@ impl Engine {
         if let Some(media) = state.media.get(&id) {
             host.position_changed(media.position.as_ref());
         }
+        let outgrown = state.shed_sinks(id);
         state.send_dsp(
             stream,
             DspCommand::AddChannel {
@@ -114,18 +115,10 @@ impl Engine {
                 reset_state: false,
             },
         );
-        let has_audio = sdrmm_decoder::descriptor(&type_id).is_some_and(|d| d.has_audio);
-        let orphaned: Vec<ChannelAudioRecording> = if has_audio {
-            state.rearm_audio_recording(id, stream);
-            Vec::new()
-        } else {
-            state.take_audio_recordings(id)
-        };
+        state.rearm_sinks(id, stream);
         inner.revision += 1;
         drop(inner);
-        for recording in orphaned {
-            self.end_audio(recording);
-        }
+        self.end_outgrown(ds, id, outgrown);
         tracing::info!(ds, channel = id, decoder = %type_id, "channel reopened on the new decoder");
         self.emit(ServerEvent::StateChanged {
             scope: StateScope::DeviceSet(ds),

@@ -32,7 +32,7 @@ use sdrmm_modem_test_support::ber::{
 };
 
 use crate::baselines::{baseline_path, load_curve, sensitivity};
-use crate::limit_rows::axis_row;
+use crate::limit_rows::{axis_row, robust_axis_row};
 
 #[test]
 fn every_chain_round_trips_clean_at_high_ebn0() {
@@ -352,8 +352,14 @@ fn dmt_loops_back_clean_at_6db_margin() {
     );
 }
 
+const PROBE_SEED: u64 = QPSK_SEED ^ 0x11e5;
+
 fn probe(link: &Link, spec: &ChannelSpec, op_db: f64) -> f64 {
-    limits::measure_ber(link, spec, op_db, QPSK_SEED ^ 0x11e5, 150, 40_000)
+    probe_seeded(link, spec, op_db, PROBE_SEED)
+}
+
+fn probe_seeded(link: &Link, spec: &ChannelSpec, op_db: f64, seed: u64) -> f64 {
+    limits::measure_ber(link, spec, op_db, seed, 150, 40_000)
 }
 
 const PROFILE_ERRORS: u64 = 250;
@@ -413,18 +419,26 @@ fn measure_rows(link: &Link, op_db: f64, profile_grid: &[f64]) -> Vec<LimitRow> 
                 op_db,
             )
         }),
-        axis_row("exponential PDP spread", "samples", 16.0, 0.25, |spread| {
-            probe(
-                link,
-                &ChannelSpec::default().multipath(Multipath::new(
-                    MultipathProfile::ExponentialPdp {
-                        rms_delay_spread_samples: spread.max(1e-3),
-                        taps: 12,
-                    },
-                )),
-                op_db,
-            )
-        }),
+        robust_axis_row(
+            "exponential PDP spread",
+            "samples",
+            16.0,
+            0.0625,
+            PROBE_SEED,
+            |seed, spread| {
+                probe_seeded(
+                    link,
+                    &ChannelSpec::default().multipath(Multipath::new(
+                        MultipathProfile::ExponentialPdp {
+                            rms_delay_spread_samples: spread.max(1e-3),
+                            taps: 12,
+                        },
+                    )),
+                    op_db,
+                    seed,
+                )
+            },
+        ),
         axis_row("IQ gain", "dB", 6.0, 0.05, |db| {
             probe(
                 link,

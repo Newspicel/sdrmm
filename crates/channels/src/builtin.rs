@@ -99,6 +99,20 @@ macro_rules! built_in {
             )*
         }
 
+        /// Each decoder's default channel reserves no more than its fixture allows as it opens.
+        #[cfg(test)]
+        mod reserves {
+            $(
+                #[test]
+                fn $constructor() {
+                    super::fixtures::reserves_within_its_bound(
+                        &crate::$module::$constructor(),
+                        &crate::$module::fixture::$constructor(),
+                    );
+                }
+            )*
+        }
+
         /// Each decoder emits what it declares and reads what it must from its fixture.
         #[cfg(test)]
         mod positive {

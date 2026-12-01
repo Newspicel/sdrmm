@@ -1,14 +1,14 @@
 {
   "entry": "gfdm-zf",
   "seed": 40912,
-  "sensitivity_db_1e2": 5.5865391772416695,
+  "sensitivity_db_1e2": 5.584132314053464,
   "sensitivity_db_1e3": 8.116415673026111,
   "sensitivity_db_1e4": 9.643518316741773,
   "rows": [
     {
       "axis": "static CFO",
       "unit": "cycles/sample",
-      "threshold": 0.000020828247070312496,
+      "threshold": 0.0000225830078125,
       "criterion": "<= 1 dB Eb/N0 penalty at sensitivity(1e-3) + 3 dB"
     },
     {
@@ -20,7 +20,7 @@
     {
       "axis": "sample clock",
       "unit": "ppm",
-      "threshold": 60.4248046875,
+      "threshold": 70.1904296875,
       "criterion": "<= 1 dB Eb/N0 penalty at sensitivity(1e-3) + 3 dB"
     },
     {
@@ -32,13 +32,13 @@
     {
       "axis": "IQ gain imbalance",
       "unit": "dB",
-      "threshold": 2.537109375,
+      "threshold": 2.349609375,
       "criterion": "<= 1 dB Eb/N0 penalty at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "IQ phase imbalance",
       "unit": "degrees",
-      "threshold": 9.84375,
+      "threshold": 9.375,
       "criterion": "<= 1 dB Eb/N0 penalty at sensitivity(1e-3) + 3 dB"
     },
     {

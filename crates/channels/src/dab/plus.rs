@@ -8,7 +8,7 @@ const FORMATS: usize = 1 << 4;
 
 /// Plays DAB+ access units under the codec of their format, each built from the start.
 pub struct Playout {
-    codecs: [Result<Codec, String>; FORMATS],
+    codecs: [Result<Codec, &'static str>; FORMATS],
 }
 
 impl Default for Playout {
@@ -40,13 +40,13 @@ impl Playout {
         }
     }
 
-    fn codec(&self, format: AudioFormat) -> Result<&Codec, &str> {
+    fn codec(&self, format: AudioFormat) -> Result<&Codec, &'static str> {
         if !supported(format) {
             return Err(UNSUPPORTED_RATE);
         }
         self.codecs[usize::from(header_flags(format))]
             .as_ref()
-            .map_err(String::as_str)
+            .map_err(|reason| *reason)
     }
 }
 
@@ -62,10 +62,8 @@ fn header_flags(format: AudioFormat) -> u8 {
         | u8::from(format.parametric_stereo)
 }
 
-fn codec(format: AudioFormat) -> Result<Codec, String> {
-    audio_specific_config(format)
-        .map_err(str::to_owned)
-        .and_then(|config| Codec::fdk(&config, None))
+fn codec(format: AudioFormat) -> Result<Codec, &'static str> {
+    Codec::fdk(&audio_specific_config(format)?, None)
 }
 
 struct Bits {

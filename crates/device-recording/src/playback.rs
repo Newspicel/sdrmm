@@ -10,8 +10,8 @@ use std::{
 use arc_swap::ArcSwap;
 use num_complex::Complex;
 use sdrmm_device::{
-    DeviceError, Faults, PlaybackShared, RxSink, SdrDevice, Worker, check_stream_settings,
-    single_rx_sink,
+    DeviceError, Faults, LaneMark, PlaybackShared, RxSink, SdrDevice, Worker,
+    check_stream_settings, single_rx_sink,
 };
 use sdrmm_recorder::{SigmfError, SigmfReader};
 use sdrmm_wire::{
@@ -309,6 +309,7 @@ impl SdrDevice for FilePlayback {
                         return;
                     }
                     if at_end {
+                        sink.mark(LaneMark::Ended);
                         while running.load(Ordering::Acquire) {
                             std::thread::sleep(Duration::from_secs_f64(BLOCK_SECS));
                             if shared.load_full().looping || transport.seek_pending() {
@@ -609,6 +610,44 @@ mod tests {
 
         let rx = start(&mut dev);
         assert_bits_eq(&recorded, &collect(&rx, 10_000));
+        dev.rx_stop();
+    }
+
+    #[test]
+    fn a_recording_played_once_says_where_it_ends() {
+        use sdrmm_device::{LaneEvent, SinkItem};
+
+        let dir = TempDir::new().unwrap();
+        let stem = record(dir.path(), "ends", &tone(10_000));
+        let mut dev = FilePlayback::open(&stem).unwrap();
+        dev.apply(&loop_setting(false)).unwrap();
+        let (tx, rx) = mpsc::channel();
+        dev.rx_start(vec![RxSink::with_items(
+            move |item: SinkItem<'_>| {
+                let _ = tx.send(match item {
+                    SinkItem::Samples { samples, .. } => Ok(samples.len()),
+                    SinkItem::Event(event) => Err(event),
+                });
+            },
+            |_| {},
+        )])
+        .unwrap();
+        let mut played = 0;
+        let end = loop {
+            match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+                Ok(samples) => played += samples,
+                Err(event) => break event,
+            }
+        };
+        assert_eq!(played, 10_000);
+        assert_eq!(
+            end,
+            LaneEvent::Mark {
+                at: 10_000,
+                mark: LaneMark::Ended
+            }
+        );
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
         dev.rx_stop();
     }
 

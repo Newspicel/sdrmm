@@ -2,8 +2,8 @@ use num_complex::Complex;
 use sdrmm_dsp::fast_arg;
 
 use super::carrier::{
-    CoarseFrequency, POWER_BLOCK, anchored_drift, follow, known_reach, phase_at, power_order,
-    power_phases, power_sums, quartic_reach, quartic_weight, track_power,
+    COARSE_SYMBOLS, CoarseFrequency, POWER_BLOCK, anchored_drift, follow, known_reach, phase_at,
+    power_order, power_phases, power_sums, quartic_reach, quartic_weight, track_power,
 };
 #[cfg(any(test, feature = "synth"))]
 use super::frame::{interleave, modulate};
@@ -44,9 +44,6 @@ const FOLLOWING_HEADER: f32 = 0.4;
 /// too, and the header one frame on for its frame to be surveyed with this one. Noise fits
 /// one known header that well three times in ten thousand.
 const PRECEDING_HEADER: f32 = 0.3;
-/// The most frames a survey of an unlocked carrier sums. They wait in the stream meanwhile,
-/// so only as many as it holds: three of the longest.
-const SURVEYED: usize = 8;
 /// Faint headers kept until the header after their frame confirms one.
 const CANDIDATES: usize = 8;
 /// The noise power, against a signal of one, past which a frame's pilots alone carry its
@@ -491,6 +488,8 @@ pub struct Dvbs2Decoder {
     held: bool,
     /// Whether a frame decoded since the carrier was last searched for, so its turn is known.
     tuned: bool,
+    /// Whether the stream ends with what is held, so nothing waits for more.
+    ending: bool,
     /// The turn a survey added to the guess the frame being read was turned back by.
     turn: f32,
     searched: usize,
@@ -543,6 +542,7 @@ impl Dvbs2Decoder {
             scratch: Scratch::new(),
             held: false,
             tuned: false,
+            ending: false,
             turn: 0.0,
             searched: 0,
             frequency: 0.0,
@@ -748,6 +748,39 @@ impl Dvbs2Decoder {
             }
         }
         self.contained = contained;
+    }
+
+    /// The stream ends with what was pushed. Reads the frames that waited for more to come:
+    /// one whose neighbours would have shown its carrier, and one whose faint header the next
+    /// header would have confirmed.
+    pub fn finish(&mut self, out: &mut Dvbs2Output) {
+        self.ending = true;
+        loop {
+            while self.step(out) {}
+            if !self.take_unconfirmed(out) {
+                break;
+            }
+        }
+        self.ending = false;
+    }
+
+    /// Reads the frame of the first faint header kept whose frame has all arrived, as a
+    /// guess. Whether there was one.
+    fn take_unconfirmed(&mut self, out: &mut Dvbs2Output) -> bool {
+        let whole = |&&(start, signalling): &&(usize, Signalling)| {
+            self.span(signalling, self.very_low_set(signalling))
+                .is_some_and(|span| start + span <= self.pending.len())
+        };
+        let Some(&(start, signalling)) = self.candidates.iter().find(whole) else {
+            return false;
+        };
+        self.derotate(start, pl::HEADER, self.frequency, Complex::new(1.0, 0.0));
+        pl::fit_known(&self.window, signalling).is_some_and(|header| {
+            matches!(
+                self.take(start, Detection::faint(header), out),
+                Taken::Frame
+            )
+        })
     }
 
     fn consume_burst(&mut self, burst: Burst, symbols: &[Complex<f32>], out: &mut Dvbs2Output) {
@@ -1020,7 +1053,7 @@ impl Dvbs2Decoder {
 
     /// The turn of a carrier no frame has decoded on yet, read off a power of the frame at `at`
     /// and, where that one is too short or too faint to show it alone, of the frames like it
-    /// that follow, up to [`SURVEYED`]. A frame that needs its neighbours waits for them.
+    /// that follow, as one run. A frame that needs its neighbours waits for them.
     fn survey(&mut self, at: usize, span: usize, signalling: Signalling) -> Survey {
         let order = ModCod::from_index(signalling.modcod)
             .and_then(|modcod| power_order(modcod.modulation))
@@ -1028,37 +1061,39 @@ impl Dvbs2Decoder {
         let Some(order) = order else {
             return Survey::Read(0.0);
         };
-        let upright = Complex::new(1.0, 0.0);
-        self.coarse.start();
-        for frame in 0..SURVEYED {
-            let start = at + frame * span;
-            if frame > 0 {
-                if start + span > PENDING_MOST {
-                    break;
-                }
-                if start + pl::HEADER > self.pending.len() {
-                    return Survey::Wait;
-                }
-                self.derotate(start, pl::HEADER, self.frequency, upright);
-                if pl::fit_known(&self.window, signalling)
-                    .is_none_or(|header| header.coherence < PRECEDING_HEADER)
-                {
-                    break;
-                }
-                if start + span > self.pending.len() {
-                    return Survey::Wait;
-                }
+        let mut end = at + span;
+        loop {
+            let run = &self.pending[at..end.min(at + COARSE_SYMBOLS)];
+            if let Some(shown) = self.coarse.show(run, order, self.frequency) {
+                return Survey::Read(shown - self.frequency);
             }
-            self.derotate(start, span, self.frequency, upright);
-            self.frame.clear();
-            self.frame.extend_from_slice(&self.window[pl::HEADER..]);
-            self.scrambler.reset();
-            self.scrambler.descramble(&mut self.frame);
-            if let Some(turn) = self.coarse.add(&self.frame, order) {
-                return Survey::Read(turn);
+            if end - at >= COARSE_SYMBOLS || end + span > PENDING_MOST {
+                return Survey::Read(0.0);
+            }
+            match self.follows(end, span, signalling) {
+                Some(true) => end += span,
+                Some(false) => return Survey::Read(0.0),
+                None => return Survey::Wait,
             }
         }
-        Survey::Read(0.0)
+    }
+
+    /// Whether a frame like the one before it starts at `start` and has all arrived. None
+    /// while that cannot be told yet; at the end of a stream what is there is all there is.
+    fn follows(&mut self, start: usize, span: usize, signalling: Signalling) -> Option<bool> {
+        if start + pl::HEADER > self.pending.len() {
+            return self.ending.then_some(false);
+        }
+        self.derotate(start, pl::HEADER, self.frequency, Complex::new(1.0, 0.0));
+        if pl::fit_known(&self.window, signalling)
+            .is_none_or(|header| header.coherence < PRECEDING_HEADER)
+        {
+            return Some(false);
+        }
+        if start + span > self.pending.len() {
+            return self.ending.then_some(false);
+        }
+        Some(true)
     }
 
     /// The VL-SNR frame the flywheel expects after one, found by its whole opening wherever
@@ -1117,14 +1152,14 @@ impl Dvbs2Decoder {
     /// header the last frame signalled fits far more surely than its start of frame alone; the
     /// start of frame still counts for a stream whose mode changes from frame to frame.
     fn align(&mut self) -> usize {
-        let expected = self.signalling.map(pl::known_header);
         let mut best = (f32::NEG_INFINITY, 0);
         for at in 0..=FLYWHEEL_SLACK {
             self.derotate(at, pl::HEADER, self.frequency, Complex::new(1.0, 0.0));
             let start = pl::correlate_sof(&self.window).map_or(0.0, |fit| fit.coherence);
-            let whole = expected
-                .as_ref()
-                .map_or(0.0, |known| pl::coherence(&self.window, known));
+            let whole = self
+                .signalling
+                .and_then(|expected| pl::fit_known(&self.window, expected))
+                .map_or(0.0, |header| header.coherence);
             let fit = start.max(whole);
             if fit > best.0 {
                 best = (fit, at);
