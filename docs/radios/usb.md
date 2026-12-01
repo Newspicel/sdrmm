@@ -115,6 +115,14 @@ Supports **RSA306**, **RSA500** and **RSA600** via the [RSA API](https://www.tek
 - Rates: 56 MS/s and each half down to 13.67 kS/s, 71% clean. A retune pauses the stream a few ms; a rate or gain change restarts it.
 - Tested on an RSA306 only.
 
+## Signal Hound
+
+Supports **BB60A/C/D**, **SP145** and **SM200A/B**, **SM435B** (USB) via the API libraries of [Spike](https://signalhound.com/spike/) (Windows/Linux only; close Spike before opening in SDRmm). On Linux copy `libbb_api.so` (with `libftd2xx.so`), `libsp_api.so` or `libsm_api.so` from the [SDK](https://signalhound.com/software/signal-hound-software-development-kit-sdk/) to `/usr/local/lib` and install its udev rule. Set `SDRMM_SIGNALHOUND_DIR` if they are elsewhere. Each family needs only its own library.
+
+- **GAIN** is inverted reference level (`20 dB` = `-20 dBm` full scale), -20 to 40 dB; the analyser picks attenuator and preamp. **Frequency ref:** internal or external 10 MHz (not on a BB60A).
+- Rates: the top rate and each half below it. BB60: 40 MS/s to 4.88 kS/s (27 MHz wide at 40 MS/s). SP145: 61.44 MS/s. SM: 50 MS/s. Every change restarts the stream (about 40 ms on a BB60D).
+- Tested on a BB60D only. SP145 and SM are written from the API manuals; SM200C and SM435C (10 GbE) are not supported.
+
 ## Dragon Labs CR-8
 
 8 phase-coherent lanes (`iq1`–`iq8`), 24 MHz–1.766 GHz, fixed 12.5 MS/s, internal/external clock. Excluded from packaged builds: compile with `--features cr8`, install the vendor SDK (override path with `SDRMM_DLCR_LIBRARY`), and verify via `sdrmm --doctor`.
