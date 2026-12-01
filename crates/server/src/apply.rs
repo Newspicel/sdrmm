@@ -25,8 +25,15 @@ pub(crate) const APPLY: Part = Part {
     source: ProblemSource::Apply,
 };
 
+/// Brings up workspace `id`, which must be the active one: the engine runs one workspace, so a
+/// client that still holds the one before a switch must not open its radios beside the new one.
 pub(crate) fn bring_up_active(state: &AppState, id: i64) -> Result<PatchApplyReport, AppError> {
     let workspace = state.store.workspace(id)?;
+    if state.store.active_workspace_id()? != Some(id) {
+        return Err(AppError::conflict(format!(
+            "workspace {id} is not the active one"
+        )));
+    }
     let saved = state.store.workspace_state(id)?;
     Ok(bring_up(state, id, &workspace.snapshot, &saved))
 }

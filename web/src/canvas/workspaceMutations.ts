@@ -79,6 +79,10 @@ export function useWorkspaceMutations(queryClient: QueryClient) {
     ...shown,
     mutationFn: applyWorkspace,
     onSuccess: (report) => {
+      if (report === null) {
+        void listed();
+        return;
+      }
       useSwitchStore.getState().publish(report);
       retryNodeState(queryClient);
     },

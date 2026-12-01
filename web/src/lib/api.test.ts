@@ -1,6 +1,7 @@
 import { keepPreviousData } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  applyWorkspace,
   client,
   decoderLogExportUrl,
   NMEA_DEVICES_KEY,
@@ -109,6 +110,26 @@ describe("nanoVnaMeasurementQuery", () => {
     expect(get).toHaveBeenCalledWith("/api/nanovna/measurements/{id}", {
       params: { path: { id: 4 } },
     });
+  });
+});
+
+describe("applyWorkspace", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("has no report for a workspace that is no longer the active one", async () => {
+    vi.spyOn(client, "POST").mockResolvedValue({
+      error: { error: "workspace 2 is not the active one", code: "conflict" },
+      response: new Response(null, { status: 409 }),
+    });
+    await expect(applyWorkspace(2)).resolves.toBeNull();
+  });
+
+  it("still fails on any other refusal", async () => {
+    vi.spyOn(client, "POST").mockResolvedValue({
+      error: { error: "workspace not found", code: "not_found" },
+      response: new Response(null, { status: 404 }),
+    });
+    await expect(applyWorkspace(2)).rejects.toThrow("workspace not found");
   });
 });
 

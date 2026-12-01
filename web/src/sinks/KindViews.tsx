@@ -16,6 +16,7 @@ import { HUE_COLOR } from "./hues";
 import { Pictures } from "./Pictures";
 import { formatNumber, formatValue } from "./values";
 import {
+  carriedFields,
   fieldNumber,
   type MeterView,
   meterLevel,
@@ -81,10 +82,10 @@ function OneView({
 
 function DeclaredTable({ group, view, now }: { group: SinkGroup; view: TableView; now: number }) {
   const rows = tableRows(group, view.key);
-  const columns = namedColumns(
-    view.columns,
-    rows.map((row) => row.fields),
-  );
+  const columns = namedColumns(view.columns, [
+    ...rows.map((row) => row.fields),
+    ...carriedFields(group),
+  ]);
   return (
     <ViewTable
       rows={rows}

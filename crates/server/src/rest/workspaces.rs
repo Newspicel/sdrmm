@@ -935,6 +935,7 @@ pub(crate) async fn step_history(
         ),
         (status = 400, description = "Invalid path parameter", body = ApiError),
         (status = 404, description = "Workspace not found", body = ApiError),
+        (status = 409, description = "Not the active workspace", body = ApiError),
     ),
 )]
 pub(super) async fn apply_workspace(

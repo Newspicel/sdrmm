@@ -31,6 +31,42 @@ async fn applying_a_workspace_opens_its_radio_and_adds_its_channels_once() {
 }
 
 #[tokio::test]
+async fn applying_the_workspace_before_a_switch_opens_nothing_beside_the_new_one() {
+    let app = test_router();
+    let before =
+        put_active_workspace(&app, &virtual_snapshot("band", &[("ch", "nfm", "iq")])).await;
+    apply(&app, before).await;
+    let after = virtual_snapshot("dongle1", &[("ch", "am", "iq")]);
+    let after = store_workspace(&app, "after", &after).await;
+    activate(&app, after).await;
+
+    let (status, body) = request(
+        app.clone(),
+        "POST",
+        &format!("/api/workspaces/{before}/apply"),
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+
+    let sets = get_state(&app).await.device_sets;
+    let running: Vec<(&str, &str)> = sets
+        .iter()
+        .flat_map(|set| {
+            set.channels
+                .iter()
+                .map(|channel| (set.device.key.as_str(), channel.settings.params.type_id()))
+        })
+        .collect();
+    assert_eq!(running, vec![("dongle1", "am")]);
+}
+
+#[tokio::test]
 async fn stopping_a_device_node_closes_its_radio_and_starting_it_brings_the_settings_back() {
     let app = test_router();
     let running = virtual_snapshot("band", &[("voice", "nfm", "iq")]);

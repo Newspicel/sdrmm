@@ -692,8 +692,10 @@ export async function activateWorkspace(id: number): Promise<PatchApplyReport> {
   return unwrap(await client.POST("/api/workspaces/{id}/activate", { params: { path: { id } } }));
 }
 
-export async function applyWorkspace(id: number): Promise<PatchApplyReport> {
-  return unwrap(await client.POST("/api/workspaces/{id}/apply", { params: { path: { id } } }));
+/** Brings the workspace up. Null when another one became the active workspace meanwhile. */
+export async function applyWorkspace(id: number): Promise<PatchApplyReport | null> {
+  const result = await client.POST("/api/workspaces/{id}/apply", { params: { path: { id } } });
+  return result.response.status === 409 ? null : unwrap(result);
 }
 
 export async function stepWorkspace(id: number, step: "undo" | "redo"): Promise<WorkspaceDetail> {
