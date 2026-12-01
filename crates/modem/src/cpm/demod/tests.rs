@@ -520,6 +520,40 @@ fn two_level_cpfsk_loopback_is_clean() {
 }
 
 #[test]
+fn the_held_peak_lasts_longer_the_denser_the_alphabet() {
+    assert_eq!(hold_stretch(&Mapping::natural(2)), 1.0);
+    assert_eq!(hold_stretch(&dibit_mapping()), 1.0);
+    assert_eq!(hold_stretch(&Mapping::natural(8)), 7.0);
+    assert_eq!(hold_stretch(&Mapping::natural(16)), 35.0);
+}
+
+#[test]
+fn eight_levels_slice_clean_without_the_known_symbol_hook() {
+    const SETTLE: usize = 300;
+    let params = CpmParams::from_h(Mapping::natural(8), 0.3, pulse::rect(SPS, Norm::Area), SPS);
+    let sent = draws::<u8>(3_000, 8, 0x0dd5);
+    let iq = transmit(&params, &sent);
+    let mut demod = CpmDemod::new(&params, &pulse::rect(SPS, Norm::Area), TIMING_BW_CONTINUOUS);
+    listening(&mut demod, 0x1157);
+    let mut soft = Vec::new();
+    demod.process(&iq, &mut soft);
+
+    let mapping = params.mapping();
+    let got: Vec<u8> = soft.iter().map(|&s| mapping.slice(s)).collect();
+    let (errors, total) = symbol_errors(&got, &sent, SETTLE);
+    assert!(total > 2_600, "only {total} symbols");
+    assert_eq!(errors, 0, "8-level symbol errors without noise");
+    let worst = soft[SETTLE..]
+        .iter()
+        .map(|&s| (s - mapping.level(mapping.slice(s))).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        worst < mapping.min_spacing() / 4.0,
+        "a symbol read {worst} off its level"
+    );
+}
+
+#[test]
 fn eight_level_loopback_is_clean_on_the_known_symbol_hook() {
     const PATTERN: [u8; 16] = [7, 0, 5, 2, 6, 1, 4, 3, 0, 7, 3, 4, 1, 6, 2, 5];
     const PERIOD: usize = 128;

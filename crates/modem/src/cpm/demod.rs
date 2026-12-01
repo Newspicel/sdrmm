@@ -27,6 +27,9 @@ const PEAK_SYMBOLS: f32 = 60.0;
 
 const PEAK_HOLD_SYMBOLS: f32 = 4.0 * PEAK_SYMBOLS;
 
+/// Half spacings out to the outer level of four levels, the alphabet the hold was set for.
+const FOUR_LEVEL_REACH: f32 = 3.0;
+
 const PEAK_ATTACK: f32 = 0.125;
 
 /// How far past the outer symbol level the discriminator must swing to count as wild. A carrier
@@ -349,7 +352,7 @@ impl<F> CpmDemod<F> {
             idle_peak: level_max,
             centre_alpha: 1.0 / (centre_symbols * sps as f32),
             peak_decay: 1.0 - 1.0 / PEAK_SYMBOLS,
-            peak_hold_decay: 1.0 - 1.0 / PEAK_HOLD_SYMBOLS,
+            peak_hold_decay: 1.0 - 1.0 / (PEAK_HOLD_SYMBOLS * hold_stretch(params.mapping())),
             outer_region: (level_max - params.mapping().min_spacing() / 2.0).max(0.0) / level_max,
             levels: (params.mapping().m() > 2).then(|| params.mapping().clone()),
             offset: 0.0,
@@ -577,6 +580,21 @@ impl<F> CpmDemod<F> {
         self.retimed_carrier.clear();
         self.retimed_settled.clear();
     }
+}
+
+/// How many times longer than four levels' the held peak lasts. The peak leaks on every inner
+/// symbol and catches up on every outer one, so it rests below the outer level by the leak of
+/// the inner symbols in between, a gap that counts in spacings by how far out that level sits.
+/// Stretched by both, the gap stays at four levels' tenth of a half spacing; unstretched, eight
+/// levels read seven tenths low and floored near BER 1e-3.
+fn hold_stretch(mapping: &Mapping) -> f32 {
+    let half_spacing = mapping.min_spacing() / 2.0;
+    let outer_edge = mapping.max_level() - half_spacing;
+    let levels = mapping.levels();
+    let outer = levels.iter().filter(|l| l.abs() > outer_edge).count();
+    let inner_per_outer = (levels.len() - outer) as f32 / outer as f32;
+    let reach = mapping.max_level() / half_spacing;
+    (inner_per_outer * reach / FOUR_LEVEL_REACH).max(1.0)
 }
 
 fn timing_loop(params: &CpmParams, sps: f64, timing_bw: f64) -> SymbolSync {

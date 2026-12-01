@@ -37,6 +37,22 @@ fn all_three_chains_round_trip_clean_at_high_ebn0() {
     assert!(ber < 5e-3, "mfsk4 burst floor {ber} at 30 dB Eb/N0");
 }
 
+/// The quick curve check stops at 12 dB, where a level scale that reads low still passes: it
+/// floored this chain near BER 1e-3 from 18 dB on. Blind slicing reaches 4e-5 there.
+#[test]
+fn mfsk8_keeps_falling_where_a_low_level_scale_floored_it() {
+    let link = mfsk8_link();
+    let ber = limits::measure_ber(
+        &link,
+        &ChannelSpec::default(),
+        18.0,
+        M8_SEED ^ 0xf100,
+        u64::MAX,
+        500_000,
+    );
+    assert!(ber < 2e-4, "mfsk8 BER {ber} at 18 dB Eb/N0");
+}
+
 fn assert_curve_prefix(link: &Link, grid: &'static [f64], seed: u64, name: &str) {
     sweep::assert_prefix_matches(
         name,
