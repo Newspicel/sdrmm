@@ -113,6 +113,7 @@ const SDRPLAY_PRIORITY: u8 = 25;
     feature = "cr8",
     feature = "aaronia",
     feature = "tektronix",
+    feature = "signalhound",
     feature = "rtlsdr",
     feature = "hackrf",
     feature = "airspy",
@@ -198,6 +199,11 @@ pub fn registry(
     registry.register(
         NATIVE_PRIORITY,
         Box::new(sdrmm_device_tektronix::TektronixDriver::new()),
+    );
+    #[cfg(feature = "signalhound")]
+    registry.register(
+        NATIVE_PRIORITY,
+        Box::new(sdrmm_device_signalhound::SignalHoundDriver::new()),
     );
     #[cfg(feature = "rtlsdr")]
     registry.register(
