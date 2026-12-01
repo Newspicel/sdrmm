@@ -1377,6 +1377,11 @@ impl Engine {
         &self.denoise_models
     }
 
+    /// Stands a radio down without a fault, so `reconnect` opens it where its sender moved it.
+    pub(crate) fn stand_down_moved(&self, ds: u32) {
+        self.stand_down(ds, None, reattach::Handover::default());
+    }
+
     fn mark_device_fault(&self, ds: u32, err: DeviceError) {
         self.fault_holding(ds, err, reattach::Handover::default());
     }
@@ -1385,11 +1390,17 @@ impl Engine {
     /// and the transmitters it feeds stay and wait for the radio: the IQ sinks and feeds on the
     /// ones of `handover` or ones queued here, the channel sinks for their channel's next host.
     pub(crate) fn fault_holding(&self, ds: u32, err: DeviceError, handover: reattach::Handover) {
+        self.stand_down(ds, Some(err), handover);
+    }
+
+    /// Stops a set's runtime the way a fault does, so it can be opened again. Without `fault`,
+    /// as when a sender moved its stream, the set reports no error while it is down.
+    fn stand_down(&self, ds: u32, fault: Option<DeviceError>, handover: reattach::Handover) {
         let mut inner = self.lock();
         if let Some(state) = inner.device_sets.get_mut(&ds) {
             state.status = DeviceSetStatus::Error;
-            state.error = Some(err.to_string());
-            state.fault = Some(fault_kind(&err));
+            state.error = fault.as_ref().map(ToString::to_string);
+            state.fault = fault.as_ref().map(fault_kind);
             state.down_since.get_or_insert_with(Instant::now);
             state.watchers_wait();
             let transmit = state.transmit.take();
@@ -1405,11 +1416,13 @@ impl Engine {
             self.emit(ServerEvent::StateChanged {
                 scope: StateScope::DeviceSet(ds),
             });
-        } else if inner.creating.contains(&ds) {
-            inner.pending_faults.insert(ds, err);
-        } else {
-            drop(inner);
-            tracing::warn!(ds, error = %err, "fault for removed device set");
+        } else if let Some(err) = fault {
+            if inner.creating.contains(&ds) {
+                inner.pending_faults.insert(ds, err);
+            } else {
+                drop(inner);
+                tracing::warn!(ds, error = %err, "fault for removed device set");
+            }
         }
     }
 

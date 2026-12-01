@@ -8,7 +8,7 @@ import {
   reachesHz,
 } from "../../components/channelSettings";
 import { FACE_BTN } from "../../components/controls";
-import { ANY_FREQUENCY, tuningRange } from "../../components/dial";
+import { ANY_FREQUENCY, decoderRange } from "../../components/dial";
 import { dialId } from "../../components/FrequencyDial";
 import { ChipRows } from "../../components/face/Chips";
 import { HealthStats, hasHealth } from "../../components/face/Health";
@@ -207,7 +207,7 @@ function channelView(workspace: Workspace, id: string, typeId: string | null) {
         : {
             centerHz: laneCenterHz(set, stream),
             spanHz: laneRateHz(set, stream),
-            range: tuningRange(set.capabilities),
+            range: decoderRange(set.capabilities, laneCenterHz(set, stream), laneRateHz(set, stream)),
           },
     unbound: unboundOf(runsOf(workspace.resolved, id)),
     carrier:

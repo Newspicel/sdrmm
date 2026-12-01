@@ -36,18 +36,17 @@ fn tuned(framing: Framing) -> (Range, f64, Option<f64>) {
         })) => {
             let clean = (bandwidth > 0 && bandwidth <= rate)
                 .then(|| f64::from(bandwidth) / f64::from(rate));
-            let (center, half) = (center as f64, f64::from(rate) / 2.0);
-            let heard = span((center - half).max(0.0), center + half);
-            (heard, f64::from(rate), clean)
+            let center = center as f64;
+            (span(center, center), f64::from(rate), clean)
         }
         Framing::Packets(None) => (span(0.0, TOP_HZ), 0.0, None),
         Framing::Bare(bare) => (span(0.0, TOP_HZ), f64::from(bare.rate), None),
     }
 }
 
-/// A stream with a header runs at the rate it carries and reaches as far as it is heard, so a
-/// decoder may sit anywhere in it; its centre stays the sender's. One without is labelled with
-/// whatever centre the operator sets and runs at the rate its address names.
+/// A stream with a header sits at the centre and rate it carries: the sender has the tuner. One
+/// without is labelled with whatever centre the operator sets and runs at the rate its address
+/// names.
 #[must_use]
 pub fn capabilities(framing: Framing) -> Capabilities {
     let (centers, rate, clean_fraction) = tuned(framing);
@@ -159,12 +158,12 @@ mod tests {
     });
 
     #[test]
-    fn a_stream_with_a_header_reaches_as_far_as_it_is_heard() {
+    fn a_stream_with_a_header_sits_where_its_sender_tuned_it() {
         let caps = capabilities(FM);
         assert_eq!(caps.sample_rates, [200_000.0]);
         assert_eq!(
             (caps.freq_ranges[0].min, caps.freq_ranges[0].max),
-            (100.7e6, 100.9e6)
+            (100.8e6, 100.8e6)
         );
         assert_eq!(caps.clean_fraction, Some(0.8));
         assert_eq!(caps.duplex, Duplex::RxOnly);
@@ -183,7 +182,6 @@ mod tests {
         }));
         let caps = capabilities(unsaid);
         assert_eq!(caps.clean_fraction, None);
-        assert_eq!(caps.freq_ranges[0].min, 0.0, "no reach below zero");
     }
 
     #[test]

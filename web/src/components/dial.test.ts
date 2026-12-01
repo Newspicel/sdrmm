@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  decoderRange,
   dialDigits,
   dialPlaces,
   digitDirection,
@@ -12,9 +13,29 @@ import {
   stepDial,
   tuneTargetHz,
 } from "./dial";
+import type { Capabilities } from "../lib/types";
 import { dialId } from "./FrequencyDial";
 
 const WIDE = { min: 0, max: 6e9 };
+
+describe("decoderRange", () => {
+  const pinned = (hz: number) =>
+    ({ freq_ranges: [{ min: hz, max: hz, step: null }] }) as unknown as Capabilities;
+
+  it("lets a decoder move inside the band a pinned radio hears", () => {
+    expect(decoderRange(pinned(100e6), 100e6, 2e6)).toEqual({ min: 99e6, max: 101e6 });
+  });
+
+  it("keeps a tuner's whole reach", () => {
+    const tuner = { freq_ranges: [{ min: 24e6, max: 1.7e9, step: null }] } as unknown as Capabilities;
+    expect(decoderRange(tuner, 100e6, 2e6)).toEqual({ min: 24e6, max: 1.7e9 });
+    expect(decoderRange(tuner, 24e6, 2e6)).toEqual({ min: 23e6, max: 1.7e9 });
+  });
+
+  it("is the tuning range while the radio has no rate yet", () => {
+    expect(decoderRange(pinned(100e6), 100e6, null)).toEqual({ min: 100e6, max: 100e6 });
+  });
+});
 
 describe("isTunable", () => {
   it("is true for a radio with somewhere to go", () => {

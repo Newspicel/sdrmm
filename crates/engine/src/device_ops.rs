@@ -161,7 +161,7 @@ impl Engine {
                 continue;
             }
             tracing::info!(ds, "the radio moved; opening it again where it is now");
-            self.mark_device_fault(ds, DeviceError::Disconnected("the radio moved".to_string()));
+            self.stand_down_moved(ds);
             self.reconnect(ds);
         }
     }
