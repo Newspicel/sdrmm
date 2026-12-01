@@ -9,11 +9,14 @@ use sdrmm_engine::{Engine, PcmBlock};
 use sdrmm_wire::{DvFrame, EventAudio, ProblemSource, ServerEvent, StateScope, VoiceCall};
 use tokio::{
     sync::{broadcast::error::RecvError, mpsc, watch},
-    task::JoinHandle,
     time::{MissedTickBehavior, interval},
 };
 
-use crate::{problems::ProblemBoard, resolved::Resolved};
+use crate::{
+    problems::ProblemBoard,
+    resolved::Resolved,
+    supervise::{self, Owned},
+};
 
 mod bindings;
 mod tracker;
@@ -256,7 +259,7 @@ pub(crate) async fn run(watch: CallWatch) {
     let mut events = strong.subscribe_events();
     drop(strong);
     let (input_tx, mut input_rx) = mpsc::channel(1024);
-    let mut audio_tasks: HashMap<(u32, u32), JoinHandle<()>> = HashMap::new();
+    let mut audio_tasks: HashMap<(u32, u32), Owned<()>> = HashMap::new();
     let mut tracker = Tracker::new(calls.clone(), engine.clone());
     let mut reconcile_tick = ticker(RECONCILE_INTERVAL);
     let mut idle_tick = ticker(Duration::from_millis(200));
@@ -270,7 +273,11 @@ pub(crate) async fn run(watch: CallWatch) {
             let current = resolved.borrow().clone();
             let live = strong.snapshot();
             let (bound, missing) = bindings::bindings(&current.patch, &live);
-            problems.replace(&strong, ProblemSource::Calls, &missing);
+            problems.settle(
+                &strong,
+                ProblemSource::Calls,
+                &missing.into_iter().collect(),
+            );
             tracker.rebind(bound);
             tracker.follow_tuning(&live);
             tracker.rename(bindings::talkgroup_names(&current.graph));
@@ -309,9 +316,7 @@ pub(crate) async fn run(watch: CallWatch) {
             _ = idle_tick.tick() => tracker.expire_idle(),
         }
     }
-    for (_, task) in audio_tasks {
-        task.abort();
-    }
+    drop(audio_tasks);
     tracker.finish_all();
 }
 
@@ -325,15 +330,9 @@ fn reconcile_audio(
     engine: &Arc<Engine>,
     input_tx: &mpsc::Sender<Input>,
     wanted: &HashSet<(u32, u32)>,
-    tasks: &mut HashMap<(u32, u32), JoinHandle<()>>,
+    tasks: &mut HashMap<(u32, u32), Owned<()>>,
 ) {
-    tasks.retain(|source, task| {
-        let keep = wanted.contains(source);
-        if !keep {
-            task.abort();
-        }
-        keep
-    });
+    tasks.retain(|source, _| wanted.contains(source));
     for &source in wanted {
         if tasks.contains_key(&source) {
             continue;
@@ -349,8 +348,8 @@ fn spawn_audio(
     source: (u32, u32),
     mut receiver: tokio::sync::broadcast::Receiver<PcmBlock>,
     input: mpsc::Sender<Input>,
-) -> JoinHandle<()> {
-    tokio::spawn(async move {
+) -> Owned<()> {
+    supervise::spawn("call audio", async move {
         loop {
             let message = match receiver.recv().await {
                 Ok(block) => Input::Pcm(source.0, source.1, Box::new(block)),

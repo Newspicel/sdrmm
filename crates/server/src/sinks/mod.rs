@@ -18,7 +18,10 @@ use tokio::{
     time::{MissedTickBehavior, interval, timeout},
 };
 
-use crate::{AppState, decoded::Decoded, resolved::Resolved, surfaces::SurfaceHub};
+use crate::{
+    AppState, decoded::Decoded, events::Routed, resolved::Resolved, supervise::Restart,
+    surfaces::SurfaceHub,
+};
 
 mod entities;
 mod propagation;
@@ -77,6 +80,10 @@ fn now_ms() -> i64 {
 
 impl Sink {
     fn new() -> Self {
+        Self::on(broadcast::channel(SINK_BACKLOG).0)
+    }
+
+    fn on(out: broadcast::Sender<Utf8Bytes>) -> Self {
         Self {
             entities: Entities::default(),
             records: VecDeque::new(),
@@ -91,8 +98,22 @@ impl Sink {
             propagation: None,
             propagation_at: None,
             pending: Pending::default(),
-            out: broadcast::channel(SINK_BACKLOG).0,
+            out,
         }
+    }
+
+    /// Forgets what it heard and keeps its watchers: another workspace draws a sink of this id.
+    fn start_over(&mut self) {
+        *self = Self::on(self.out.clone());
+    }
+
+    /// Sends watchers all the sink holds, in place of what they have.
+    fn resend(&self, node: &str) {
+        let snapshot = ServerEvent::SinkSnapshot {
+            node: node.to_owned(),
+            feed: Box::new(self.feed()),
+        };
+        let _unwatched = self.out.send(crate::ws::encode_event(&snapshot));
     }
 
     fn feed(&self) -> SinkFeed {
@@ -255,6 +276,9 @@ fn is_sink(node: &ResolvedNode) -> bool {
 
 pub(crate) struct SinkHub {
     sinks: Mutex<HashMap<String, Sink>>,
+    /// The workspace the sinks belong to. Node ids repeat between workspaces, what a sink heard
+    /// does not carry over.
+    workspace: Mutex<Option<i64>>,
     others: Mutex<HashSet<String>>,
     rewired: watch::Sender<u64>,
 }
@@ -263,6 +287,7 @@ impl Default for SinkHub {
     fn default() -> Self {
         Self {
             sinks: Mutex::default(),
+            workspace: Mutex::default(),
             others: Mutex::default(),
             rewired: watch::Sender::new(0),
         }
@@ -278,6 +303,12 @@ impl SinkHub {
         self.others.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn workspace(&self) -> MutexGuard<'_, Option<i64>> {
+        self.workspace
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn rewire(
         &self,
         resolved: &Resolved,
@@ -291,9 +322,14 @@ impl SinkHub {
             .filter(|node| is_sink(node))
             .collect();
         sinks.retain(|id, _| wanted.iter().any(|node| &node.id == id));
+        let workspace = resolved.patch.workspace;
+        let switched = std::mem::replace(&mut *self.workspace(), workspace) != workspace;
         let mut seeded = Vec::new();
         for node in wanted {
             let sink = sinks.entry(node.id.clone()).or_insert_with(Sink::new);
+            if switched {
+                sink.start_over();
+            }
             sink.takes_pictures = takes_pictures(node);
             sink.keeps_clips = keeps(node, Keeps::Clips);
             sink.events_from = sources_on(node, PortType::Events);
@@ -312,6 +348,9 @@ impl SinkHub {
                 sink.position(&source, fix(&source).as_ref());
             }
             locate(sink);
+            if switched {
+                sink.resend(&node.id);
+            }
         }
         drop(sinks);
         *self.others() = resolved
@@ -350,16 +389,19 @@ impl SinkHub {
             model.clear(now_ms());
             model.changed = false;
         }
-        let snapshot = ServerEvent::SinkSnapshot {
-            node: node.to_owned(),
-            feed: Box::new(sink.feed()),
-        };
-        let _unwatched = sink.out.send(crate::ws::encode_event(&snapshot));
+        sink.resend(node);
         true
     }
 
-    pub(crate) fn deliver(&self, record: &DecodedRecord, now: Instant) -> Vec<(String, u64)> {
+    /// Hands a record to the sinks it was routed to and says which lost one for it. A record
+    /// routed in a workspace that has since given way reaches none: its sinks are gone, and the
+    /// decoder log keeps it.
+    pub(crate) fn deliver(&self, routed: &Routed, now: Instant) -> Vec<(String, u64)> {
         let mut sinks = self.lock();
+        if routed.workspace != *self.workspace() {
+            return Vec::new();
+        }
+        let record = &routed.record;
         record
             .sinks
             .iter()
@@ -572,10 +614,14 @@ fn prune(sink: &mut Sink, node: &str, resolved: &Resolved) {
 }
 
 pub(crate) fn start(state: &AppState) {
-    let records = state.decoded.subscribe();
-    let positions = state.gps.subscribe();
     let followed = state.clone();
-    let _detached = crate::spawn_task("sdrmm-sinks", move || run(followed, records, positions));
+    state.supervisor.keep("sinks", Restart::OnPanic, move || {
+        run(
+            followed.clone(),
+            followed.decoded.subscribe(),
+            followed.gps.subscribe(),
+        )
+    });
 }
 
 async fn run(
@@ -591,6 +637,7 @@ async fn run(
     rewire(&state, &resolved.borrow_and_update().clone());
     loop {
         tokio::select! {
+            biased;
             changed = resolved.changed() => {
                 if changed.is_err() {
                     return;
@@ -600,7 +647,7 @@ async fn run(
             }
             record = records.recv() => match record {
                 Ok(Decoded::Record(routed)) => {
-                    for (sink, lost) in state.sinks.deliver(&routed.record, Instant::now()) {
+                    for (sink, lost) in state.sinks.deliver(&routed, Instant::now()) {
                         state.activity.lost(&sink, EVENTS_PORT, lost);
                     }
                 }
@@ -630,7 +677,10 @@ fn rewire(state: &AppState, resolved: &Arc<Resolved>) {
         let state = state.clone();
         tokio::task::spawn_blocking(move || seed(&state, &node));
     }
-    state.sinks.seed_pictures(|node| state.images.list(node));
+    let workspace = resolved.patch.workspace;
+    state
+        .sinks
+        .seed_pictures(|node| state.images.list(node, workspace));
 }
 
 fn seed(state: &AppState, node: &str) {

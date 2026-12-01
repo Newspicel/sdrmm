@@ -83,12 +83,6 @@ impl Bank {
         }
         powers
     }
-
-    pub fn reset(&mut self) {
-        for tone in &mut self.tones {
-            tone.reset();
-        }
-    }
 }
 
 /// Where a symbol sits on its rail: the outer tones' contrast for two levels, else the

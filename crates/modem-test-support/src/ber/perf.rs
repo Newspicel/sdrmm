@@ -14,7 +14,9 @@ pub use sdrmm_test_support::{
 
 pub const CALIBRATION_BENCH: &str = "__calibration";
 
-pub const BASELINE_DOC: &str = "docs/src/development/building.md";
+pub const BASELINE_DOC: &str = "docs/develop/building.md";
+
+pub const BASELINE_DOC_SECTION: &str = "Updating performance baselines";
 
 #[must_use]
 pub fn calibrate() -> f64 {
@@ -69,7 +71,7 @@ pub fn missing_host_baseline(what: &str, record_command: &str) -> String {
     format!(
         "no committed {what} baseline for {host}, so the gate cannot run.\n\
          Record one on a quiet machine of this host and commit it:\n  {record_command}\n\
-         Procedure: {BASELINE_DOC}, \"Performance baselines\".",
+         Procedure: {BASELINE_DOC}, \"{BASELINE_DOC_SECTION}\".",
         host = host_id()
     )
 }
@@ -91,6 +93,16 @@ pub fn require_baseline_write(what: &str) {
     if cfg!(debug_assertions) {
         panic!("a debug-profile number must never become the committed {what} baseline");
     }
+}
+
+/// Writes a baseline file that does not exist yet, its directory first.
+pub fn write_baseline(path: &Path, save: impl FnOnce(&Path) -> std::io::Result<()>) {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .unwrap_or_else(|error| panic!("cannot create {}: {error}", dir.display()));
+    }
+    save(path).unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
+    println!("baseline created at {}", path.display());
 }
 
 #[must_use]
@@ -198,6 +210,40 @@ pub fn compare_perf_calibrated(
     } else {
         Err(regressions)
     }
+}
+
+/// Prints every change against `committed` and panics on a regression past
+/// [`REGRESSION_FRACTION`].
+pub fn assert_no_regression(what: &str, measured: &[PerfBaseline], committed: &[PerfBaseline]) {
+    match compare_perf(measured, committed, REGRESSION_FRACTION) {
+        Ok(changes) => {
+            for c in changes {
+                eprintln!(
+                    "{}: {:+.1}% vs baseline ({:.1} -> {:.1} MS/s)",
+                    c.bench,
+                    100.0 * c.change_fraction,
+                    c.committed_msamples_per_s,
+                    c.measured_msamples_per_s
+                );
+            }
+        }
+        Err(regressions) => panic!(
+            "{what}: throughput regressions past {:.0}%: {regressions:#?}",
+            100.0 * REGRESSION_FRACTION
+        ),
+    }
+}
+
+/// The perf gate: `measured` against this host's committed rows at `path`. A host with no rows
+/// fails with `record_command`, the way to record them.
+pub fn gate(measured: &[PerfBaseline], path: &Path, what: &str, record_command: &str) {
+    let rows =
+        load_baselines(path).unwrap_or_else(|error| panic!("{what}: {}: {error}", path.display()));
+    assert_no_regression(
+        what,
+        measured,
+        &committed_for_host(&rows, what, record_command),
+    );
 }
 
 struct XorShift32(u32);
@@ -320,6 +366,31 @@ mod tests {
         assert!((changes[0].change_fraction - 0.30).abs() < 1e-12);
     }
 
+    fn committed_file(name: &str, rows: &[PerfBaseline]) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "sdrmm-modem-perf-{name}-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&path, serde_json::to_string(rows).unwrap()).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_gate_holds_a_wobble_against_the_committed_file() {
+        let path = committed_file("gate", &[baseline("cpm_demod_m4_48k", 100.0)]);
+        let measured = [baseline("cpm_demod_m4_48k", 70.0)];
+        gate(&measured, &path, "modem throughput", RECORD_COMMAND);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    #[should_panic(expected = "modem throughput: throughput regressions past 35%")]
+    fn the_gate_panics_on_a_doctored_regression() {
+        let committed = [baseline("cpm_demod_m4_48k", 100.0)];
+        let measured = [baseline("cpm_demod_m4_48k", 50.0)];
+        assert_no_regression("modem throughput", &measured, &committed);
+    }
+
     #[test]
     fn a_wobble_inside_the_tolerance_passes() {
         let committed = vec![baseline("cpm_demod_m4_48k", 100.0)];
@@ -409,6 +480,16 @@ mod tests {
         assert!(message.contains(&host_id()), "{message}");
         assert!(message.contains(RECORD_COMMAND), "{message}");
         assert!(message.contains(BASELINE_DOC), "{message}");
+    }
+
+    #[test]
+    fn the_missing_baseline_message_points_at_a_procedure_that_exists() {
+        let doc = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(BASELINE_DOC);
+        let text = std::fs::read_to_string(&doc).unwrap();
+        assert!(text.contains(BASELINE_DOC_SECTION), "{}", doc.display());
+        assert!(text.contains(WRITE_BASELINES), "{}", doc.display());
     }
 
     #[test]
@@ -537,22 +618,6 @@ mod tests {
             eprintln!("skipping the comparison: throughput is only comparable in release");
             return;
         }
-        match compare_perf(&measured_baselines(), &committed, REGRESSION_FRACTION) {
-            Ok(changes) => {
-                for c in changes {
-                    eprintln!(
-                        "{}: {:+.1}% vs baseline ({:.1} -> {:.1} MS/s)",
-                        c.bench,
-                        100.0 * c.change_fraction,
-                        c.committed_msamples_per_s,
-                        c.measured_msamples_per_s
-                    );
-                }
-            }
-            Err(regressions) => panic!(
-                "throughput regressions past {:.0}%: {regressions:#?}",
-                100.0 * REGRESSION_FRACTION
-            ),
-        }
+        assert_no_regression("modem throughput", &measured_baselines(), &committed);
     }
 }

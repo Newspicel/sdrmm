@@ -47,4 +47,14 @@ pub struct DiagnosticsReport {
     /// Lines the ring dropped before anyone read it, so a truncated tail never reads as a quiet
     /// one.
     pub dropped: u64,
+    /// Every server part that panicked since the server started.
+    pub faults: Vec<PartFault>,
+}
+
+/// A server part that panicked: how often, and what the last panic said.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PartFault {
+    pub part: String,
+    pub count: u64,
+    pub last: String,
 }

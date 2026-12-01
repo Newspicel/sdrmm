@@ -106,7 +106,6 @@ pub struct StanagChannel {
     heard: Option<Heard>,
     switching: Option<StanagModem>,
     misses: u8,
-    rejected: u32,
 }
 
 impl StanagChannel {
@@ -131,7 +130,7 @@ impl StanagChannel {
     fn missed(&mut self, occupied: bool, out: &mut ChannelOutputs) {
         self.switching = None;
         if occupied {
-            self.rejected = self.rejected.saturating_add(1);
+            out.reject(1);
         }
         self.misses = self.misses.saturating_add(1);
         if self.misses >= MISSES_TO_LOSE && self.heard.take().is_some() {
@@ -180,7 +179,7 @@ impl StanagChannel {
                     Some(rate)
                 }
                 Preamble::Unreadable => {
-                    self.rejected = self.rejected.saturating_add(1);
+                    out.reject(1);
                     None
                 }
                 Preamble::Missing => None,
@@ -222,25 +221,28 @@ impl NativeChannel for StanagChannel {
             params,
             frequency_hz: settings.frequency_hz,
             mixer: Nco::new(-NOMINAL_CARRIER_HZ as f32, INPUT_RATE_HZ as f32),
-            mixed: Vec::new(),
+            mixed: ctx.block(),
             decimator: Decimator::new(
                 &design_lowpass(DECIMATION_TAPS, DECIMATION_CUTOFF_HZ / INPUT_RATE_HZ),
                 DECIMATION,
             ),
-            baseband: Vec::new(),
+            baseband: ctx.block(),
             window: Vec::with_capacity(window),
             span: window,
             analysis: Analysis::new(window),
             heard: None,
             switching: None,
             misses: 0,
-            rejected: 0,
         })
     }
 }
 
 impl Channel for StanagChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         if params != self.params {
             let window = window_len(params);
@@ -254,10 +256,6 @@ impl Channel for StanagChannel {
         self.params = params;
         self.frequency_hz = settings.frequency_hz;
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.forget();
     }
 
     fn needs_gated_input(&self) -> bool {
@@ -279,10 +277,6 @@ impl Channel for StanagChannel {
                 self.window.drain(..HOP);
             }
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.rejected
     }
 }
 

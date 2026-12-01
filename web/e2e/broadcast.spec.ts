@@ -1,9 +1,10 @@
 import { expect, test } from "@playwright/test";
+import { WORKSPACE_SNAPSHOT_VERSION } from "../src/lib/limits";
 import type { WorkspaceSnapshot } from "../src/lib/types";
 
 test("persists all DAB transmission modes separately from audio generation", async ({ page }) => {
   const snapshot: WorkspaceSnapshot = {
-    version: 4,
+    version: WORKSPACE_SNAPSHOT_VERSION,
     graph: {
       nodes: [
         { id: "dab", kind: "channel", position: { x: 0, y: 0 }, data: { channel_type: "dab" } },

@@ -1,4 +1,5 @@
 import { GATE_TEXT, processorStatusOf } from "../../lib/arrays";
+import { BLANK } from "../../lib/blank";
 import { isStale, type ProcessorState } from "../../lib/processors";
 import type {
   ArrayStatus,
@@ -191,7 +192,7 @@ export function processorFaults(status: ProcessorStatus | null): FaultRow[] {
 
 export function ageLabel(receivedAt: number | undefined, now: number): string {
   if (receivedAt === undefined) {
-    return "–";
+    return BLANK;
   }
   const seconds = Math.max(0, now - receivedAt) / 1_000;
   if (seconds < 10) {

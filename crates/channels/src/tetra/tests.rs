@@ -5,23 +5,21 @@ use sdrmm_wire::{ChannelParams, DvFrame, DvFrameKind};
 
 use super::{INPUT_RATE_HZ, TetraChannel, cmce, sds::Payload};
 use crate::synth::tetra::{self as tx, Cell};
-use sdrmm_decoder::{Channel, ChannelCtx};
+use sdrmm_decoder::ChannelCtx;
 use sdrmm_decoder_test_support::{
     at_snr, frequency_shift, run_events, sample_clock_offset, settings,
 };
 
 fn channel() -> TetraChannel {
     TetraChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(ChannelParams::new("tetra", &TetraParams::default()).expect("tetra settings")),
     )
     .unwrap()
 }
 
 fn decode(iq: &[Complex<f32>]) -> (Vec<DvFrame>, u32) {
-    let mut channel = channel();
+    let mut channel = sdrmm_decoder_test_support::Tallied::new(channel());
     let frames = run_events(&mut channel, iq)
         .into_iter()
         .map(|event| match event.read::<DvFrame>() {
@@ -29,7 +27,7 @@ fn decode(iq: &[Complex<f32>]) -> (Vec<DvFrame>, u32) {
             None => panic!("unexpected event {event:?}"),
         })
         .collect();
-    (frames, channel.rejected())
+    (frames, channel.losses().rejected())
 }
 
 fn opcode<'a>(frames: &'a [DvFrame], name: &str) -> &'a DvFrame {

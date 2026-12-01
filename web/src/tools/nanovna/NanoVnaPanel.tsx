@@ -1,17 +1,17 @@
-import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { ALERT } from "../../components/controls";
 import { Segmented } from "../../components/Segmented";
-import { bandPlanQuery, bandRegionsQuery, toolRunQuery } from "../../lib/api";
+import { toolRunQuery } from "../../lib/api";
 import type { NanoVnaCalibration, NanoVnaDeviceReport, NanoVnaSweep } from "../../lib/types";
 import type { Recording } from "./AntennaLibrary";
-import { hamBands } from "./bands";
 import { CalibrationPanel } from "./CalibrationPanel";
 import { DeviceReport } from "./DeviceReport";
 import { type ExportSource, savedSource, sweepSource } from "./export";
 import { InstrumentBar } from "./Instrument";
 import { MeasureView, type Primary } from "./MeasureView";
 import {
+  nanoVnaDescribed,
   nanoVnaDescribeRequest,
   nanoVnaDevices,
   nanoVnaDevicesRequest,
@@ -19,6 +19,7 @@ import {
 } from "./nanovna";
 import type { ReferenceSource } from "./references";
 import { type Range, SweepBar } from "./SweepBar";
+import { useHamBands } from "./useHamBands";
 import { useSweeper } from "./useSweeper";
 
 type Tab = "measure" | "calibrate" | "device";
@@ -43,12 +44,13 @@ export function NanoVnaPanel() {
   const [range, setRange] = useState<Range>(DEFAULT_RANGE);
   const [tab, setTab] = useState<Tab>("measure");
   const [opened, setOpened] = useState<{ source: ReferenceSource; after: number } | null>(null);
-  const [edited, setEdited] = useState<Stamped | null>(null);
+  const queryClient = useQueryClient();
 
   const devicesQuery = useQuery(toolRunQuery(nanoVnaDevicesRequest()));
   const devices = nanoVnaDevices(devicesQuery.data);
   const port = chosenPort || devices[0]?.port || "";
-  const describeQuery = useQuery(toolRunQuery(port === "" ? null : nanoVnaDescribeRequest(port)));
+  const describe = port === "" ? null : nanoVnaDescribeRequest(port);
+  const describeQuery = useQuery(toolRunQuery(describe));
   const bands = useHamBands();
 
   const request =
@@ -61,13 +63,16 @@ export function NanoVnaPanel() {
           points: range.points,
           averages: range.averages,
         };
-  const sweeper = useSweeper(request);
+  const sweeper = useSweeper(request, tab === "measure");
   const report = newest([
     { report: nanoVnaReport(describeQuery.data), at: describeQuery.dataUpdatedAt },
     { report: sweeper.sweep?.device ?? null, at: sweeper.at },
-    edited,
   ]);
-  const editReport = (next: NanoVnaDeviceReport) => setEdited({ report: next, at: Date.now() });
+  const editReport = (next: NanoVnaDeviceReport) => {
+    if (describe !== null) {
+      queryClient.setQueryData(toolRunQuery(describe).queryKey, nanoVnaDescribed(next));
+    }
+  };
   const updateCalibration = (calibration: NanoVnaCalibration) => {
     if (report !== null) {
       editReport({ ...report, calibration });
@@ -113,7 +118,7 @@ export function NanoVnaPanel() {
           {sweeper.error !== null && <p className={ALERT}>{sweeper.error}</p>}
           <MeasureView
             primary={primary}
-            recording={showOpened ? null : recordingOf(sweeper.sweep)}
+            recording={showOpened ? null : recordingOf(sweeper.sweep, sweeper.at)}
             bands={bands}
             onOpen={(source) => setOpened({ source, after: sweeper.count })}
             onHarmonicGrid={() =>
@@ -159,12 +164,6 @@ export function NanoVnaPanel() {
   );
 }
 
-function useHamBands() {
-  const regions = useQuery(bandRegionsQuery());
-  const plan = useQuery(bandPlanQuery(regions.data?.default_region ?? null));
-  return useMemo(() => (plan.data === undefined ? [] : hamBands(plan.data)), [plan.data]);
-}
-
 function newest(candidates: readonly (Stamped | null)[]): NanoVnaDeviceReport | null {
   let best: Stamped | null = null;
   for (const candidate of candidates) {
@@ -182,7 +181,7 @@ function statusOf(sweep: NanoVnaSweep | null, live: boolean, opened: boolean): s
   return `${sweep.points.length} points in ${(sweep.elapsed_ms / 1000).toFixed(1)} s${live ? ", live" : ""}`;
 }
 
-function recordingOf(sweep: NanoVnaSweep | null): Recording | null {
+export function recordingOf(sweep: NanoVnaSweep | null, at: number): Recording | null {
   if (sweep === null) {
     return null;
   }
@@ -190,7 +189,7 @@ function recordingOf(sweep: NanoVnaSweep | null): Recording | null {
   return {
     points: sweep.points,
     instrument: `${device.board ?? "NanoVNA"} ${device.firmware}`,
-    label: new Date().toLocaleString(undefined, {
+    label: new Date(at).toLocaleString(undefined, {
       month: "short",
       day: "numeric",
       hour: "2-digit",

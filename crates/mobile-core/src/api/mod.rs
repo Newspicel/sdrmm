@@ -8,6 +8,7 @@ use sdrmm_wire::about::API_PROTOCOL;
 use tokio::sync::{mpsc, watch};
 
 use crate::{
+    clock::PhoneClock,
     error::CoreError,
     events::{CoreEvent, EventQueue, Pop},
     link::{Activity, INBOUND_CAPACITY, LinkCmd, LinkHandle, Net, Session, Subscriptions, Wires},
@@ -36,6 +37,7 @@ pub struct MobileCore {
 
 pub(crate) struct Inner {
     pub(crate) config: CoreConfig,
+    pub(crate) clock: PhoneClock,
     pub(crate) runtime: CoreRuntime,
     pub(crate) events: EventQueue,
     pub(crate) vault: Vault,
@@ -53,33 +55,7 @@ pub(crate) struct Inner {
 impl MobileCore {
     #[uniffi::constructor]
     pub fn new(config: CoreConfig, vault: Arc<dyn SecretVault>) -> Result<Arc<Self>, CoreError> {
-        if !Path::new(&config.data_dir).is_dir() {
-            return Err(CoreError::internal(format!(
-                "No data dir {}",
-                config.data_dir
-            )));
-        }
-        let events = EventQueue::default();
-        if !logging::install() {
-            events.emit(CoreEvent::Notice {
-                notice: Notice::warn("Core logs off"),
-            });
-        }
-        let runtime = CoreRuntime::start()?;
-        tracing::info!(
-            core = env!("CARGO_PKG_VERSION"),
-            app = %config.app_version,
-            platform = ?config.platform,
-            device = %config.device_model,
-            "core started"
-        );
-        events.emit(CoreEvent::Link {
-            state: LinkState::Offline,
-        });
-        let inner = Inner::wire(config, runtime, events, Vault::new(vault));
-        Ok(Arc::new(Self {
-            inner: Arc::new(inner),
-        }))
+        Self::with_clock(config, vault, PhoneClock::system())
     }
 
     pub fn about(&self) -> CoreAbout {
@@ -133,8 +109,52 @@ impl MobileCore {
     }
 }
 
+impl MobileCore {
+    /// A core on a clock of the caller's choosing, for a test of a phone whose clock is off.
+    #[doc(hidden)]
+    pub fn with_clock(
+        config: CoreConfig,
+        vault: Arc<dyn SecretVault>,
+        clock: PhoneClock,
+    ) -> Result<Arc<Self>, CoreError> {
+        if !Path::new(&config.data_dir).is_dir() {
+            return Err(CoreError::internal(format!(
+                "No data dir {}",
+                config.data_dir
+            )));
+        }
+        let events = EventQueue::default();
+        if !logging::install() {
+            events.emit(CoreEvent::Notice {
+                notice: Notice::warn("Core logs off"),
+            });
+        }
+        let runtime = CoreRuntime::start()?;
+        tracing::info!(
+            core = env!("CARGO_PKG_VERSION"),
+            app = %config.app_version,
+            platform = ?config.platform,
+            device = %config.device_model,
+            "core started"
+        );
+        events.emit(CoreEvent::Link {
+            state: LinkState::Offline,
+        });
+        let inner = Inner::wire(config, clock, runtime, events, Vault::new(vault));
+        Ok(Arc::new(Self {
+            inner: Arc::new(inner),
+        }))
+    }
+}
+
 impl Inner {
-    fn wire(config: CoreConfig, runtime: CoreRuntime, events: EventQueue, vault: Vault) -> Self {
+    fn wire(
+        config: CoreConfig,
+        clock: PhoneClock,
+        runtime: CoreRuntime,
+        events: EventQueue,
+        vault: Vault,
+    ) -> Self {
         let (inbound, inbound_rx) = mpsc::channel(INBOUND_CAPACITY);
         let (sessions, sessions_rx) = watch::channel(None);
         let (subs, subs_rx) = watch::channel(Subscriptions::new());
@@ -146,6 +166,7 @@ impl Inner {
         let pose = crate::pose::start(
             &runtime,
             PoseWires {
+                clock,
                 events: events.clone(),
                 out: pose_out,
                 snapshot,
@@ -157,6 +178,7 @@ impl Inner {
         let missions = crate::missions::start(
             &runtime,
             MissionWires {
+                clock,
                 events: events.clone(),
                 inbound: inbound_rx,
                 pose: snapshot_rx,
@@ -166,6 +188,7 @@ impl Inner {
             },
         );
         let wires = Wires {
+            clock,
             events: events.clone(),
             inbound,
             sessions,
@@ -176,6 +199,7 @@ impl Inner {
         };
         Self {
             config,
+            clock,
             runtime,
             events,
             vault,

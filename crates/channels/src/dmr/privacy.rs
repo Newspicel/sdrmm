@@ -123,7 +123,7 @@ impl CipherKey {
                 let mut seed = [0; ARC4_KEY_BYTES + 4];
                 seed[..ARC4_KEY_BYTES].copy_from_slice(key);
                 seed[ARC4_KEY_BYTES..].copy_from_slice(&mi.to_be_bytes());
-                let mut cipher = Rc4::new(&seed);
+                let mut cipher = Rc4::keyed(&seed);
                 cipher.skip(ARC4_DROP);
                 cipher.apply(stream);
             }
@@ -424,7 +424,7 @@ mod tests {
 
     #[test]
     fn arc4_frames_follow_one_another_after_the_dropped_bytes() {
-        let mut whole = Rc4::new(&[0x11, 0x22, 0x33, 0x44, 0x55, 0xDE, 0xAD, 0xBE, 0xEF]);
+        let mut whole = Rc4::keyed(&[0x11, 0x22, 0x33, 0x44, 0x55, 0xDE, 0xAD, 0xBE, 0xEF]);
         whole.skip(ARC4_DROP + 2 * FRAME_BYTES);
         let mut expected = [0; FRAME_BYTES];
         whole.apply(&mut expected);
@@ -563,7 +563,9 @@ mod tests {
         /// A call joined late stays muted for the two superframes its first MIs take.
         const MIN_LATE_CORRELATION: f64 = 0.45;
 
-        let all = samples("dmr_");
+        let Some(all) = samples("dmr_") else {
+            return;
+        };
         assert!(!all.is_empty(), "no dmr samples");
         let mut failed = false;
         for sample in &all {

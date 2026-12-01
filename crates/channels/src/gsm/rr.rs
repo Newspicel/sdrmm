@@ -3,26 +3,36 @@ use crate::gsm::GsmCcch;
 use crate::gsm::GsmCell;
 use crate::gsm::GsmChannelType;
 use crate::gsm::GsmHopping;
-use crate::gsm::GsmIdentity;
 use crate::gsm::GsmSi;
 
 use super::{
     coding::BLOCK_BYTES,
     freq_list,
-    identity::{plmn, sized_identity, tagged_identity, tmsi},
+    identity::{Identity, Plmn, plmn, sized_identity, tagged_identity, tmsi},
 };
 
 const RR_DISCRIMINATOR: u8 = 0x06;
 const MOBILE_IDENTITY_TAG: u8 = 0x17;
 const RXLEV_FLOOR_DBM: i16 = -110;
 const T3212_UNIT_MIN: u16 = 6;
+/// The T/D bit of the dedicated mode or TBF field (TS 44.018 10.5.2.25b).
+const TBF: u8 = 0x10;
 
+/// The mobiles one paging request names at most.
+pub(crate) type Paged = [Option<Identity>; 4];
+/// The channels one immediate assignment gives at most.
+pub(crate) type Assigned = [Option<GsmAssignment>; 2];
+/// The requests one assignment reject answers at most.
+pub(crate) type Rejected = [Option<u8>; 4];
+
+/// A radio resource message as read, kept without heap so one that is not handed out costs
+/// nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Rr {
     SystemInformation(GsmSi),
-    Paging(Vec<GsmIdentity>),
-    Assignment(Vec<GsmAssignment>),
-    Reject(Vec<u8>),
+    Paging(Paged),
+    Assignment(Assigned),
+    Reject(Rejected),
     Other(u8),
 }
 
@@ -65,58 +75,42 @@ pub(crate) fn parse(message_type: u8, body: &[u8]) -> Option<Rr> {
         0x24 => Rr::Paging(paging_three(body)),
         0x3F => Rr::Assignment(immediate(body)?),
         0x39 => Rr::Assignment(immediate_extended(body)?),
-        0x3A => Rr::Reject(
-            [1, 5, 9, 13]
-                .iter()
-                .filter_map(|&at| body.get(at).copied())
-                .collect(),
-        ),
+        0x3A => Rr::Reject([1, 5, 9, 13].map(|at| body.get(at).copied())),
         other => Rr::Other(other),
     })
 }
 
-fn paging_one(body: &[u8]) -> Vec<GsmIdentity> {
-    let mut identities = Vec::new();
+fn paging_one(body: &[u8]) -> Paged {
     let Some(&first) = body.get(1) else {
-        return identities;
+        return [None; 4];
     };
-    identities.extend(sized_identity(&body[1..]));
-    let next = 2 + usize::from(first);
-    identities.extend(
-        body.get(next..)
-            .and_then(|rest| tagged_identity(rest, MOBILE_IDENTITY_TAG)),
-    );
-    identities
+    let tagged = body
+        .get(2 + usize::from(first)..)
+        .and_then(|rest| tagged_identity(rest, MOBILE_IDENTITY_TAG));
+    [sized_identity(&body[1..]), tagged, None, None]
 }
 
-fn paging_two(body: &[u8]) -> Vec<GsmIdentity> {
-    let mut identities: Vec<GsmIdentity> = [1..5, 5..9]
-        .into_iter()
-        .filter_map(|range| body.get(range).and_then(tmsi))
-        .collect();
-    identities.extend(
-        body.get(9..)
-            .and_then(|rest| tagged_identity(rest, MOBILE_IDENTITY_TAG)),
-    );
-    identities
+fn paging_two(body: &[u8]) -> Paged {
+    let numbered = |range| body.get(range).and_then(tmsi);
+    let tagged = body
+        .get(9..)
+        .and_then(|rest| tagged_identity(rest, MOBILE_IDENTITY_TAG));
+    [numbered(1..5), numbered(5..9), tagged, None]
 }
 
-fn paging_three(body: &[u8]) -> Vec<GsmIdentity> {
-    [1..5, 5..9, 9..13, 13..17]
-        .into_iter()
-        .filter_map(|range| body.get(range).and_then(tmsi))
-        .collect()
+fn paging_three(body: &[u8]) -> Paged {
+    [1..5, 5..9, 9..13, 13..17].map(|range| body.get(range).and_then(tmsi))
 }
 
-fn immediate(body: &[u8]) -> Option<Vec<GsmAssignment>> {
-    let packet = body.first()? & 0x40 != 0;
-    Some(vec![assignment(body.get(1..8)?, packet)?])
+fn immediate(body: &[u8]) -> Option<Assigned> {
+    let packet = body.first()? & TBF != 0;
+    Some([Some(assignment(body.get(1..8)?, packet)?), None])
 }
 
-fn immediate_extended(body: &[u8]) -> Option<Vec<GsmAssignment>> {
-    Some(vec![
-        assignment(body.get(1..8)?, false)?,
-        assignment(body.get(8..15)?, false)?,
+fn immediate_extended(body: &[u8]) -> Option<Assigned> {
+    Some([
+        Some(assignment(body.get(1..8)?, false)?),
+        Some(assignment(body.get(8..15)?, false)?),
     ])
 }
 
@@ -147,19 +141,65 @@ fn assignment(octets: &[u8], packet: bool) -> Option<GsmAssignment> {
     })
 }
 
-#[derive(Debug, Default)]
+/// The system information types a cell sends.
+const SI_TYPES: usize = 15;
+/// The lists a cell names its neighbours in: SI 2, 2bis, 2ter and 5.
+const NEIGHBOUR_LISTS: usize = 4;
+
+/// What a cell said of itself so far, in room held from the start: none of it is learned into
+/// fresh memory.
+#[derive(Debug)]
 pub(crate) struct CellBook {
+    /// The cell without its network codes, which `plmn` keeps.
     cell: GsmCell,
-    neighbours: [Vec<u16>; 4],
+    plmn: Option<Plmn>,
+    neighbours: [Vec<u16>; NEIGHBOUR_LISTS],
+}
+
+impl Default for CellBook {
+    fn default() -> Self {
+        Self {
+            cell: GsmCell {
+                cell_channels: Vec::with_capacity(freq_list::MOST_LISTED),
+                neighbours: Vec::with_capacity(NEIGHBOUR_LISTS * freq_list::MOST_LISTED),
+                system_information: Vec::with_capacity(SI_TYPES),
+                ..GsmCell::default()
+            },
+            plmn: None,
+            neighbours: std::array::from_fn(|_| Vec::with_capacity(freq_list::MOST_LISTED)),
+        }
+    }
 }
 
 impl CellBook {
-    pub(crate) fn cell(&self) -> &GsmCell {
-        &self.cell
+    /// The cell as it is handed out.
+    pub(crate) fn cell(&self) -> GsmCell {
+        GsmCell {
+            mcc: self.plmn.map(|plmn| plmn.mcc()),
+            mnc: self.plmn.map(|plmn| plmn.mnc()),
+            ..self.cell.clone()
+        }
     }
 
+    /// Forgets the cell and keeps the room.
     pub(crate) fn clear(&mut self) {
-        *self = Self::default();
+        let cell = &mut self.cell;
+        let mut held = (
+            std::mem::take(&mut cell.cell_channels),
+            std::mem::take(&mut cell.neighbours),
+            std::mem::take(&mut cell.system_information),
+        );
+        held.0.clear();
+        held.1.clear();
+        held.2.clear();
+        *cell = GsmCell {
+            cell_channels: held.0,
+            neighbours: held.1,
+            system_information: held.2,
+            ..GsmCell::default()
+        };
+        self.plmn = None;
+        self.neighbours.iter_mut().for_each(Vec::clear);
     }
 
     pub(crate) fn apply(&mut self, si: GsmSi, body: &[u8]) {
@@ -219,9 +259,8 @@ impl CellBook {
         let Some(octets) = octets.filter(|octets| octets.len() == 5) else {
             return;
         };
-        if let Some((mcc, mnc)) = plmn(&octets[..3]) {
-            self.cell.mcc = Some(mcc);
-            self.cell.mnc = Some(mnc);
+        if let Some(plmn) = plmn(&octets[..3]) {
+            self.plmn = Some(plmn);
         }
         self.cell.lac = Some(u16::from_be_bytes([octets[3], octets[4]]));
     }
@@ -245,10 +284,11 @@ impl CellBook {
         if let Some(octets) = octets {
             freq_list::decode(octets, set);
         }
-        let mut all: Vec<u16> = self.neighbours.iter().flatten().copied().collect();
+        let all = &mut self.cell.neighbours;
+        all.clear();
+        all.extend(self.neighbours.iter().flatten().copied());
         all.sort_unstable();
         all.dedup();
-        self.cell.neighbours = all;
     }
 
     pub(crate) fn combined(&self) -> bool {
@@ -314,21 +354,41 @@ mod tests {
     }
 
     #[test]
+    fn a_cleared_book_forgets_the_cell_and_keeps_its_room() {
+        let mut book = CellBook::default();
+        let (_, si2) = rr("59061a8f6d181080000000000000000000000078b90000");
+        book.apply(GsmSi::Si2, &si2[3..]);
+        let (_, si3) = rr("49061b2bd962f220013ec8070a156009b90000e81f461b");
+        book.apply(GsmSi::Si3, &si3[3..]);
+        let room = book.cell.neighbours.capacity();
+        book.clear();
+        let cell = book.cell();
+        assert_eq!(cell.plmn(), None);
+        assert!(cell.neighbours.is_empty() && cell.system_information.is_empty());
+        assert_eq!(book.cell.neighbours.capacity(), room);
+    }
+
+    #[test]
     fn paging_requests_carry_their_identities() {
         let (parsed, _) = rr("310621200829435109280546128b2b2b2b2b2b2b2b2b2b");
-        let Some(Rr::Paging(identities)) = parsed else {
+        let Some(Rr::Paging(paged)) = parsed else {
             panic!("paging");
         };
+        let identities: Vec<_> = paged.iter().flatten().collect();
         assert_eq!(identities.len(), 1);
         assert_eq!(identities[0].kind, GsmIdentityKind::Imsi);
         let (parsed, _) = rr("410621a005f40156da8d1705f40156e4988b2b2b2b2b2b");
-        let Some(Rr::Paging(identities)) = parsed else {
+        let Some(Rr::Paging(paged)) = parsed else {
             panic!("paging");
         };
-        let labels: Vec<String> = identities.iter().map(GsmIdentity::label).collect();
+        let labels: Vec<String> = paged
+            .iter()
+            .flatten()
+            .map(|identity| identity.wire().label())
+            .collect();
         assert_eq!(labels, ["TMSI 0156DA8D", "TMSI 0156E498"]);
         let (parsed, _) = rr("1506210001f08b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b");
-        assert_eq!(parsed, Some(Rr::Paging(Vec::new())));
+        assert_eq!(parsed, Some(Rr::Paging([None; 4])));
     }
 
     #[test]
@@ -339,17 +399,33 @@ mod tests {
         };
         assert_eq!(
             assignments,
-            [GsmAssignment {
-                channel: GsmChannelType::Sdcch8,
-                timeslot: 1,
-                subchannel: Some(1),
-                arfcn: Some(725),
-                hopping: None,
-                tsc: 0,
-                request: 0x26,
-                timing_advance: 1,
-            }]
+            [
+                Some(GsmAssignment {
+                    channel: GsmChannelType::Sdcch8,
+                    timeslot: 1,
+                    subchannel: Some(1),
+                    arfcn: Some(725),
+                    hopping: None,
+                    tsc: 0,
+                    request: 0x26,
+                    timing_advance: 1,
+                }),
+                None
+            ]
         );
+    }
+
+    #[test]
+    fn an_uplink_tbf_assignment_names_a_packet_channel() {
+        let (parsed, _) = rr("2d063f104902d52654c701002b2b2b2b2b2b2b2b2b2b2b");
+        let Some(Rr::Assignment(assignments)) = parsed else {
+            panic!("assignment");
+        };
+        let [Some(assignment), None] = assignments else {
+            panic!("one assignment");
+        };
+        assert_eq!(assignment.channel, GsmChannelType::Pdch);
+        assert_eq!(assignment.timeslot, 1);
     }
 
     #[test]

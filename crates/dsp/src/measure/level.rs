@@ -1,6 +1,9 @@
 use num_complex::Complex;
 
-use crate::{filter::iir::one_pole_coeff, math::complex::sum_norm_sqr};
+use crate::{
+    filter::iir::{flush_denormal, one_pole_coeff},
+    math::complex::sum_norm_sqr,
+};
 
 const DETECT_TAU_S: f64 = 3e-3;
 const ATTACK_TAU_S: f64 = 5e-3;
@@ -87,6 +90,8 @@ impl LevelMeter {
         for x in rest {
             self.step(x.norm_sqr(), self.sample);
         }
+        self.mean = flush_denormal(self.mean);
+        self.power = flush_denormal(self.power);
         let now = self.level_db();
         if now >= self.peak_db {
             self.peak_db = now;
@@ -264,6 +269,15 @@ mod tests {
             meter.peak_db()
         );
         assert!(meter.peak_db() >= meter.level_db());
+    }
+
+    #[test]
+    fn silence_settles_the_detector_at_exactly_zero() {
+        let mut meter = LevelMeter::new(RATE);
+        meter.process(&tone_at_db(-20.0, 480));
+        meter.process(&vec![Complex::new(0.0, 0.0); 1 << 20]);
+        assert_eq!((meter.mean, meter.power), (0.0, 0.0));
+        assert_eq!(meter.level_db(), LEVEL_FLOOR_DB);
     }
 
     #[test]

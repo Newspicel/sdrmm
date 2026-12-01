@@ -8,7 +8,7 @@ const LEVEL: f32 = 0.7;
 
 fn channel() -> MdcChannel {
     MdcChannel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::of(&MdcParams::default()).expect("mdc settings")),
     )
     .expect("mdc channel")
@@ -29,7 +29,7 @@ fn decode_iq(iq: &[Complex<f32>]) -> (Vec<MdcPacket>, u32) {
     for block in filtered.chunks(1_021) {
         channel.process(block, &mut out);
     }
-    (packets(&out), channel.rejected())
+    (packets(&out), out.losses().rejected())
 }
 
 /// The data bits on air as the tones that send them: a space flips the line, a mark keeps it.

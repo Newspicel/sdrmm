@@ -7,6 +7,8 @@ use std::{
 use reqwest::Client;
 use sdrmm_engine::{DenoiseModels, Engine};
 use sdrmm_wire::{DenoiseModel, DenoiseModelStatus, ModelState};
+
+use crate::supervise;
 use sha2::{Digest, Sha256};
 
 const TIMEOUT: Duration = Duration::from_secs(600);
@@ -43,12 +45,18 @@ impl Downloads {
         }
         let downloads = Arc::clone(self);
         let models = Arc::clone(engine.denoise_models());
-        tokio::spawn(async move {
+        let download = async move {
             let url = model.url();
-            let outcome = match downloads.fetch(model, &url).await {
+            match downloads.fetch(model, &url).await {
                 Ok(bytes) => install(models, model, bytes).await,
                 Err(error) => Err(error),
-            };
+            }
+        };
+        let downloads = Arc::clone(self);
+        supervise::detach("denoise model download", async move {
+            let outcome = supervise::catch(download)
+                .await
+                .unwrap_or_else(|panicked| Err(format!("Download crashed: {panicked}")));
             let mut active = downloads.active();
             match outcome {
                 Ok(()) => {

@@ -229,6 +229,25 @@ pub fn flexible(format: u8, value: u8) -> Option<Mcs> {
     }
 }
 
+/// Every coding a superframe of any format may signal, each once.
+#[must_use]
+pub fn every() -> Vec<Coding> {
+    let bundled =
+        (2..=3u8).flat_map(|format| (0..=127u8).filter_map(move |code| bundle(format, code)));
+    let flexed = (4..=7u8).flat_map(|format| {
+        (0..=255u8).filter_map(move |value| flexible(format, value).map(|mcs| mcs.signal))
+    });
+    let mut codings = Vec::new();
+    for signal in bundled.chain(flexed) {
+        if let Signal::Data(coding) = signal
+            && !codings.contains(&coding)
+        {
+            codings.push(coding);
+        }
+    }
+    codings
+}
+
 #[cfg(any(test, feature = "synth"))]
 #[must_use]
 pub fn flexible_value(format: u8, mcs: Mcs) -> Option<u8> {
@@ -436,6 +455,28 @@ mod tests {
             for value in 0..=255u8 {
                 if let Some(mcs) = flexible(format, value) {
                     assert_eq!(flexible_value(format, mcs), Some(value), "{format} {value}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_coding_a_superframe_may_signal_is_listed_once() {
+        let codings = every();
+        assert!(codings.len() > 100, "{}", codings.len());
+        for (index, coding) in codings.iter().enumerate() {
+            assert!(coding.valid(), "{coding:?}");
+            assert!(!codings[..index].contains(coding), "{coding:?}");
+        }
+        for format in 2..=7u8 {
+            for value in 0..=255u8 {
+                let signal = if format < 4 {
+                    bundle(format, value)
+                } else {
+                    flexible(format, value).map(|mcs| mcs.signal)
+                };
+                if let Some(Signal::Data(coding)) = signal {
+                    assert!(codings.contains(&coding), "{format} {value}");
                 }
             }
         }

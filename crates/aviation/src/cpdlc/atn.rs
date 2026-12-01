@@ -2,20 +2,30 @@ use serde_json::{Value, json};
 
 use sdrmm_dsp::coding::per::Per;
 
+use super::fill_phrase;
+
 mod tables;
 use tables::{DOWNLINK_ELEMENTS, UPLINK_ELEMENTS};
 
-pub fn parse_apdu(bytes: &[u8]) -> Option<Value> {
-    parse_pdus(bytes, true).or_else(|| parse_pdus(bytes, false))
+#[cfg(any(test, feature = "testing"))]
+pub fn build_downlink_wilco_for_test() -> Vec<u8> {
+    build_first_element_send(true)
 }
 
 #[cfg(any(test, feature = "testing"))]
-pub fn build_downlink_wilco_for_test() -> Vec<u8> {
+pub fn build_uplink_unable_for_test() -> Vec<u8> {
+    build_first_element_send(false)
+}
+
+/// A `send` PDU carrying element 0 of its direction's table: WILCO down, UNABLE up.
+#[cfg(any(test, feature = "testing"))]
+fn build_first_element_send(downlink: bool) -> Vec<u8> {
     fn push(bits: &mut Vec<u8>, v: u64, n: usize) {
         for k in (0..n).rev() {
             bits.push(((v >> k) & 1) as u8);
         }
     }
+    let (choice_bits, element_bits) = if downlink { (2, 7) } else { (3, 8) };
     let mut m = Vec::new();
     push(&mut m, 0, 1);
     push(&mut m, 0, 1);
@@ -28,11 +38,11 @@ pub fn build_downlink_wilco_for_test() -> Vec<u8> {
     push(&mut m, 33, 6);
     push(&mut m, 0, 1);
     push(&mut m, 0, 3);
-    push(&mut m, 0, 7);
+    push(&mut m, 0, element_bits);
     let inner_bits = m.len();
     let mut o = Vec::new();
     push(&mut o, 0, 1);
-    push(&mut o, 3, 2);
+    push(&mut o, 3, choice_bits);
     push(&mut o, 0, 1);
     push(&mut o, 0, 1);
     push(&mut o, 1, 1);
@@ -163,7 +173,9 @@ fn read_acse_abrt(p: &mut Per, out: &mut Value) {
     }
 }
 
-fn parse_pdus(bytes: &[u8], downlink: bool) -> Option<Value> {
+/// The direction comes from the link layer: up and down PDUs share their leading bits, so
+/// an uplink read as a downlink still parses, as the wrong PDU.
+pub fn parse_apdu(bytes: &[u8], downlink: bool) -> Option<Value> {
     let mut p = Per::new(bytes);
     let extended = p.bit()? != 0;
     let (alts, idx_bits) = if downlink { (4u64, 2) } else { (6u64, 3) };
@@ -565,29 +577,6 @@ fn read_route_clearance(p: &mut Per) -> Option<Value> {
     Some(Value::Object(out))
 }
 
-fn fill_phrase(phrase: &str, vals: &[String]) -> String {
-    let mut out = String::new();
-    let mut vi = 0;
-    let mut rest = phrase;
-    while let Some(i) = rest.find('[') {
-        out.push_str(&rest[..i]);
-        if let Some(j) = rest[i..].find(']') {
-            if let Some(v) = vals.get(vi) {
-                out.push_str(v);
-            } else {
-                out.push_str(&rest[i..=(i + j)]);
-            }
-            vi += 1;
-            rest = &rest[i + j + 1..];
-        } else {
-            rest = &rest[i..];
-            break;
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
 fn read_argument(p: &mut Per, ty: &str) -> Option<Vec<String>> {
     Some(match ty {
         "Level" => vec![read_level(p)?],
@@ -867,13 +856,7 @@ fn read_frequency(p: &mut Per) -> Option<String> {
         0 => format!("{} kHz", p.constrained(2850, 28000)?),
         1 => format!("{:.3} MHz", p.constrained(23600, 27398)? as f64 * 0.005),
         2 => format!("{:.3} MHz", p.constrained(9000, 15999)? as f64 * 0.025),
-        _ => {
-            let mut s = String::with_capacity(12);
-            for _ in 0..12 {
-                s.push((b'0' + p.uint(4)? as u8) as char);
-            }
-            format!("SAT {s}")
-        }
+        _ => format!("SAT {}", p.restricted(12, 12, b" 0123456789")?.trim()),
     })
 }
 
@@ -1401,7 +1384,7 @@ mod tests {
 
     #[test]
     fn downlink_wilco_decodes() {
-        let v = parse_apdu(&build_downlink_wilco()).expect("apdu");
+        let v = parse_apdu(&build_downlink_wilco(), true).expect("apdu");
         assert_eq!(v["application"], "CPDLC");
         assert_eq!(v["direction"], "downlink");
         assert_eq!(v["pdu"], "send");
@@ -1410,6 +1393,19 @@ mod tests {
         assert_eq!(msg["timestamp"], "2026-06-11T01:22:33Z");
         assert_eq!(msg["elements"][0]["element"], "dM0NULL");
         assert_eq!(msg["elements"][0]["phrase"], "WILCO");
+    }
+
+    #[test]
+    fn uplink_send_decodes_as_uplink() {
+        let bytes = build_uplink_unable_for_test();
+        let v = parse_apdu(&bytes, false).expect("apdu");
+        assert_eq!(v["direction"], "uplink");
+        assert_eq!(v["pdu"], "send");
+        assert_eq!(v["message"]["elements"][0]["element"], "uM0NULL");
+        assert_eq!(
+            parse_apdu(&bytes, true).expect("misread")["pdu"],
+            "abort-provider"
+        );
     }
 
     #[test]
@@ -1442,7 +1438,7 @@ mod tests {
         o.0.extend(&m.0);
         o.push(0, 1);
         o.push(0, 7);
-        let v = parse_pdus(&o.bytes(), false).expect("apdu");
+        let v = parse_apdu(&o.bytes(), false).expect("apdu");
         let el = &v["message"]["elements"][0];
         assert_eq!(el["element"], "uM20Level");
         assert_eq!(el["phrase"], "CLIMB TO [level]");
@@ -1599,7 +1595,7 @@ mod tests {
         b.push(0, 2);
         b.push(0, 1);
         b.push(12, 4);
-        let v = parse_pdus(&b.bytes(), true).expect("apdu");
+        let v = parse_apdu(&b.bytes(), true).expect("apdu");
         assert_eq!(v["pdu"], "abort-user");
         assert_eq!(v["reason"], 12);
         assert_eq!(v["reason_text"], "invalid-CPDLC-message");
@@ -1612,7 +1608,7 @@ mod tests {
         b.push(1, 3);
         b.push(0, 1);
         b.push(4, 3);
-        let v = parse_pdus(&b.bytes(), false).expect("apdu");
+        let v = parse_apdu(&b.bytes(), false).expect("apdu");
         assert_eq!(v["pdu"], "abort-provider");
         assert_eq!(v["reason_text"], "communication-service-error");
     }
@@ -1623,7 +1619,7 @@ mod tests {
         b.push(1, 1);
         b.push(0, 1);
         b.push(0, 6);
-        let v = parse_pdus(&b.bytes(), true).expect("apdu");
+        let v = parse_apdu(&b.bytes(), true).expect("apdu");
         assert_eq!(v["pdu"], "extension-alternative");
         assert_eq!(v["extension_index"], 0);
     }
@@ -1656,7 +1652,7 @@ mod tests {
         o.push(0, 1);
         o.push(16, 7);
         o.push(0xBEEF, 16);
-        let v = parse_apdu(&o.bytes()).expect("apdu");
+        let v = parse_apdu(&o.bytes(), true).expect("apdu");
         assert_eq!(v["pdu"], "send");
         assert_eq!(v["message"]["integrity_check"], "beef");
     }
@@ -1680,7 +1676,7 @@ mod tests {
         b.push(5, 3);
         b.push(0, 1);
         b.push(2, 2);
-        let v = parse_pdus(&b.bytes(), false).expect("apdu");
+        let v = parse_apdu(&b.bytes(), false).expect("apdu");
         assert_eq!(v["pdu"], "forward-response");
         assert_eq!(v["response"], "version-not-equal");
     }
@@ -1712,7 +1708,7 @@ mod tests {
         b.push(data_bits as u64, 7);
         b.0.extend(&data.0);
 
-        let v = parse_pdus(&b.bytes(), false).expect("apdu");
+        let v = parse_apdu(&b.bytes(), false).expect("apdu");
         assert_eq!(v["pdu"], "forward");
         let f = &v["forward"];
         assert_eq!(f["timestamp"], "2026-06-11T08:15:00Z");
@@ -1868,7 +1864,7 @@ mod route_tests {
                 })
                 .collect();
 
-        let v = parse_pdus(&bytes, false).expect("apdu");
+        let v = parse_apdu(&bytes, false).expect("apdu");
         let msg = &v["message"];
         assert_eq!(msg["elements"][0]["element"], "uM80RouteClearance");
         let rc = &msg["route_clearances"][0];
@@ -1935,8 +1931,8 @@ mod arg_tests {
         assert_eq!(decode(&b, "Frequency"), vec!["243.000 MHz"]);
         let mut b = Bb::new();
         b.push(3, 2);
-        for c in "123456789012".chars() {
-            b.push(u64::from(c as u8 - b'0'), 4);
+        for c in "123456789012".bytes() {
+            b.push(u64::from(c - b'0' + 1), 4);
         }
         assert_eq!(decode(&b, "Frequency"), vec!["SAT 123456789012"]);
     }
@@ -2199,7 +2195,7 @@ mod arg_tests {
         o.0.extend(&m.0);
         o.push(0, 1);
         o.push(0, 7);
-        let v = parse_pdus(&o.bytes(), false).expect("apdu");
+        let v = parse_apdu(&o.bytes(), false).expect("apdu");
         let el = &v["message"]["elements"][0];
         assert_eq!(el["element"], "uM166TrafficType");
         assert_eq!(el["argument_type"], "TrafficType");

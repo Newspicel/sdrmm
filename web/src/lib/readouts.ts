@@ -1,21 +1,20 @@
-import { create } from "zustand";
-import type { Readout, ServerEvent } from "./types";
+import { defineLiveStore } from "./liveStore";
+import type { Readout } from "./types";
 
 const NONE: readonly Readout[] = [];
 
-export const useReadouts = create<{
+export const useReadouts = defineLiveStore<{
   byDevice: ReadonlyMap<number, readonly Readout[]>;
-  observe: (event: ServerEvent) => void;
-  reset: () => void;
-}>((set) => ({
-  byDevice: new Map(),
-  observe: (event) => {
+}>({
+  name: "readouts",
+  lifetime: "connection",
+  initial: () => ({ byDevice: new Map() }),
+  observe: (event, set) => {
     if (event.type !== "DeviceReadouts") return;
     const { device_set, readouts } = event.data;
     set((state) => ({ byDevice: new Map(state.byDevice).set(device_set, readouts) }));
   },
-  reset: () => set({ byDevice: new Map() }),
-}));
+});
 
 export function useDeviceReadouts(deviceSet: number): readonly Readout[] {
   return useReadouts((state) => state.byDevice.get(deviceSet) ?? NONE);

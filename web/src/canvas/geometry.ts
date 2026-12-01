@@ -34,15 +34,19 @@ function sameGeometry(node: PatchNode, geometry: Geometry): boolean {
   );
 }
 
-/** Nodes whose place or size changed. A size equal to the face's own at `scale` is no resize. */
+/**
+ * Nodes among `only` whose place or size changed. A size equal to the face's own at `scale` is
+ * no resize. `only` keeps out a node a peer is still dragging.
+ */
 export function movedGeometry(
   placed: readonly Placed[],
   graph: PatchGraph,
   scale: number,
+  only: ReadonlySet<string>,
 ): ReadonlyMap<string, Geometry> {
   const moved = new Map<string, Geometry>();
   for (const held of placed) {
-    const node = nodeOf(graph, held.id);
+    const node = only.has(held.id) ? nodeOf(graph, held.id) : undefined;
     if (node === undefined) {
       continue;
     }

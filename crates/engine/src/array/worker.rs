@@ -1,18 +1,17 @@
 use std::{
     f64::consts::TAU,
-    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    thread::JoinHandle,
     time::Duration,
 };
 
 use num_complex::Complex;
 use rtrb::{Consumer, Producer, PushError};
 use sdrmm_array::MAX_LANES;
+use sdrmm_device::{Latency, Stop, Supervised, catch_panic};
 use sdrmm_dsp::{
     Ddc,
     array::array_sync::{
@@ -147,17 +146,22 @@ pub(crate) struct WorkerIo {
     pub(crate) reports: mpsc::Sender<WorkerReport>,
 }
 
-pub(crate) fn spawn_worker(name: String, io: WorkerIo) -> Result<JoinHandle<()>, EngineError> {
-    std::thread::Builder::new()
-        .name(name)
-        .spawn(move || serve(io))
-        .map_err(|error| EngineError::Processor(format!("start array sync worker: {error}")))
+/// Starts the sync worker. If it panics, `failed` hears what it said.
+pub(crate) fn spawn_worker(
+    name: String,
+    io: WorkerIo,
+    failed: impl FnOnce(String) + Send + 'static,
+) -> Result<Supervised, EngineError> {
+    Supervised::spawn(name, Latency::Ordinary, failed, move |stop| {
+        serve(io, &stop);
+    })
+    .map_err(|error| EngineError::Processor(format!("start array sync worker: {error}")))
 }
 
-fn serve(mut io: WorkerIo) {
+fn serve(mut io: WorkerIo, stop: &Stop) {
     let mut worker = Worker::new(io.lanes, io.sample_rate);
     let mut held: Option<Box<Solution>> = None;
-    while !io.stop.load(Ordering::Acquire) {
+    while !(io.stop.load(Ordering::Acquire) || stop.requested()) {
         let mut worked = false;
         if let Some(solution) = held.take() {
             held = deliver(&mut io.solutions, solution);
@@ -186,20 +190,17 @@ fn next(worker: &mut Worker, io: &mut WorkerIo) -> Option<Handled> {
     let mut spare = || spare_set(sets, lanes);
     if let Ok(order) = io.orders.try_recv() {
         let id = order.id();
-        return catch_unwind(AssertUnwindSafe(|| worker.order(order, &mut spare))).unwrap_or_else(
-            |_| {
-                tracing::error!(id, "the array sync worker failed on an order");
-                Some(Handled::failed(id, SolveFailure::Refused))
-            },
-        );
+        return catch_panic(|| worker.order(order, &mut spare)).unwrap_or_else(|panic| {
+            tracing::error!(id, %panic, "the array sync worker failed on an order");
+            Some(Handled::failed(id, SolveFailure::Refused))
+        });
     }
     let mut job = io.jobs.pop().ok()?;
     let id = job.request.id;
-    let handled = catch_unwind(AssertUnwindSafe(|| worker.handle(&mut job, &mut spare)))
-        .unwrap_or_else(|_| {
-            tracing::error!(id, "the array sync worker failed on a capture");
-            Handled::failed(id, SolveFailure::Refused)
-        });
+    let handled = catch_panic(|| worker.handle(&mut job, &mut spare)).unwrap_or_else(|panic| {
+        tracing::error!(id, %panic, "the array sync worker failed on a capture");
+        Handled::failed(id, SolveFailure::Refused)
+    });
     if let Err(PushError::Full(buffers)) = io.buffers.push(job.buffers) {
         tracing::error!("the array capture pool is full, a capture buffer was dropped");
         drop(buffers);
@@ -236,6 +237,7 @@ impl Handled {
         Self {
             solution: Some(Box::new(Solution {
                 id,
+                generation: None,
                 offsets: None,
                 correction: None,
                 outcome: Err(failure),
@@ -330,14 +332,18 @@ impl Worker {
         if job.buffers.lanes.len() != self.lanes {
             return Handled::failed(id, SolveFailure::Short);
         }
-        match job.request.kind {
+        let mut handled = match job.request.kind {
             CaptureKind::Coarse => self.coarse_job(job),
             CaptureKind::Solve => match self.solve_job(job) {
                 Ok(solved) => self.publish(id, &solved, spare),
                 Err(failure) => Handled::failed(id, failure),
             },
             CaptureKind::Check => self.check_job(job),
+        };
+        if let Some(solution) = handled.solution.as_mut() {
+            solution.generation = Some(job.buffers.generation);
         }
+        handled
     }
 
     fn rate(&self, buffers: &CaptureBuffers) -> f64 {
@@ -400,6 +406,7 @@ impl Worker {
         Handled {
             solution: Some(Box::new(Solution {
                 id,
+                generation: None,
                 offsets: Some(offsets),
                 correction: None,
                 outcome: Ok(summary),
@@ -741,6 +748,7 @@ impl Worker {
         Handled {
             solution: Some(Box::new(Solution {
                 id,
+                generation: None,
                 offsets: Some(solved.offsets),
                 correction: Some(set),
                 outcome: Ok(summary),
@@ -810,6 +818,7 @@ impl Worker {
         Handled {
             solution: Some(Box::new(Solution {
                 id: order.id,
+                generation: None,
                 offsets: order.offsets.then_some(solved.offsets),
                 correction: Some(set),
                 outcome: Ok(summary),

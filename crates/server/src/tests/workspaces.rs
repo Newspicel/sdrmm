@@ -31,6 +31,42 @@ async fn applying_a_workspace_opens_its_radio_and_adds_its_channels_once() {
 }
 
 #[tokio::test]
+async fn applying_the_workspace_before_a_switch_opens_nothing_beside_the_new_one() {
+    let app = test_router();
+    let before =
+        put_active_workspace(&app, &virtual_snapshot("band", &[("ch", "nfm", "iq")])).await;
+    apply(&app, before).await;
+    let after = virtual_snapshot("dongle1", &[("ch", "am", "iq")]);
+    let after = store_workspace(&app, "after", &after).await;
+    activate(&app, after).await;
+
+    let (status, body) = request(
+        app.clone(),
+        "POST",
+        &format!("/api/workspaces/{before}/apply"),
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+
+    let sets = get_state(&app).await.device_sets;
+    let running: Vec<(&str, &str)> = sets
+        .iter()
+        .flat_map(|set| {
+            set.channels
+                .iter()
+                .map(|channel| (set.device.key.as_str(), channel.settings.params.type_id()))
+        })
+        .collect();
+    assert_eq!(running, vec![("dongle1", "am")]);
+}
+
+#[tokio::test]
 async fn stopping_a_device_node_closes_its_radio_and_starting_it_brings_the_settings_back() {
     let app = test_router();
     let running = virtual_snapshot("band", &[("voice", "nfm", "iq")]);
@@ -567,6 +603,183 @@ async fn a_partial_restore_lands_what_fits_and_keeps_remembering_the_rest() {
         "the node goes on remembering what this radio could not take"
     );
     assert_eq!(kept.settings.bias_tee, Some(true));
+}
+
+fn squelched_at(frequency_hz: f64, level_db: f64) -> serde_json::Value {
+    serde_json::json!({"settings": {
+        "frequency_hz": frequency_hz,
+        "squelch": {"mode": "manual", "level_db": level_db},
+        "params": {"type": "nfm", "settings": {}},
+    }})
+}
+
+fn stored_squelch(state: &AppState, workspace: i64, node: &str) -> Option<sdrmm_wire::Squelch> {
+    state
+        .store
+        .workspace_state(workspace)
+        .expect("read the stored settings")
+        .channel(node)
+        .map(|channel| channel.settings.squelch)
+}
+
+#[tokio::test]
+async fn a_partly_restored_radio_still_saves_its_retunes_and_its_channels() {
+    let (app, state) = test_router_with_state();
+    let planted = sdrmm_wire::WorkspaceState {
+        devices: vec![sdrmm_wire::WorkspaceDevice {
+            node: "device".to_string(),
+            settings: DeviceSettings {
+                sample_rate: Some(999.0),
+                bias_tee: Some(true),
+                ..DeviceSettings::default()
+            },
+        }],
+        ..sdrmm_wire::WorkspaceState::new()
+    };
+    let workspace = workspaces(&app).await.active.expect("seeded workspace");
+    state
+        .store
+        .put_workspace_state(workspace, &planted)
+        .expect("plant the stored settings");
+    assert_eq!(store_band_workspace(&app).await, workspace);
+    apply(&app, workspace).await;
+
+    let channel = get_state(&app).await.device_sets[0].channels[0].clone();
+    let (status, body) = patch_node_channel(
+        &app,
+        "voice",
+        squelched_at(channel.settings.frequency_hz, -42.0),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    workspace::save_active(&state).expect("capture the workspace");
+
+    assert_eq!(
+        stored_squelch(&state, workspace, "voice"),
+        Some(sdrmm_wire::Squelch::Manual { level_db: -42.0 }),
+        "a radio without a bias tee froze the channels on it"
+    );
+
+    let (status, _) = patch_node_device(&app, "device", r#"{"center_hz":145500000.0}"#).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    workspace::save_active(&state).expect("capture the workspace");
+    let stored = state
+        .store
+        .workspace_state(workspace)
+        .expect("read the stored settings");
+    let kept = &stored.device("device").expect("kept").settings;
+    assert_eq!(
+        kept.center_hz,
+        Some(145_500_000.0),
+        "a radio without a bias tee froze its own retunes"
+    );
+    assert_eq!(
+        (kept.sample_rate, kept.bias_tee),
+        (Some(999.0), Some(true)),
+        "the node forgot what this radio could not take"
+    );
+}
+
+#[tokio::test]
+async fn a_radio_whose_restore_failed_keeps_what_its_node_remembered() {
+    let (app, state) = test_router_with_state();
+    let planted = sdrmm_wire::WorkspaceState {
+        devices: vec![sdrmm_wire::WorkspaceDevice {
+            node: "device".to_string(),
+            settings: DeviceSettings {
+                center_hz: Some(145_500_000.0),
+                bias_tee: Some(true),
+                ..DeviceSettings::default()
+            },
+        }],
+        ..sdrmm_wire::WorkspaceState::new()
+    };
+    let workspace = workspaces(&app).await.active.expect("seeded workspace");
+    state
+        .store
+        .put_workspace_state(workspace, &planted)
+        .expect("plant the stored settings");
+    assert_eq!(store_band_workspace(&app).await, workspace);
+    apply(&app, workspace).await;
+    state
+        .unrestored
+        .lock()
+        .expect("test lock")
+        .push("device".to_owned());
+
+    let set = get_state(&app).await.device_sets[0].id;
+    state
+        .engine
+        .patch_device(
+            set,
+            DeviceSettings {
+                center_hz: Some(146_000_000.0),
+                ..DeviceSettings::default()
+            },
+        )
+        .expect("the radio moves");
+    workspace::save_active(&state).expect("capture the workspace");
+    let stored = state
+        .store
+        .workspace_state(workspace)
+        .expect("read the stored settings");
+    let kept = &stored.device("device").expect("kept").settings;
+    assert_eq!(
+        (kept.center_hz, kept.bias_tee),
+        (Some(145_500_000.0), Some(true)),
+        "a radio whose restore failed was written over"
+    );
+}
+
+#[tokio::test]
+async fn a_channel_whose_restore_failed_keeps_its_settings_until_the_operator_sets_it() {
+    let (app, state) = test_router_with_state();
+    let workspace = store_band_workspace(&app).await;
+    apply(&app, workspace).await;
+    workspace::save_active(&state).expect("capture the workspace");
+    let set = get_state(&app).await.device_sets[0].clone();
+    let channel = set.channels[0].clone();
+    state
+        .unrestored
+        .lock()
+        .expect("test lock")
+        .push("voice".to_owned());
+
+    let mut drifted = channel.settings.clone();
+    drifted.squelch = sdrmm_wire::Squelch::Manual { level_db: -42.0 };
+    state
+        .engine
+        .patch_channel(set.id, channel.id, drifted)
+        .expect("the channel moves");
+    workspace::save_active(&state).expect("capture the workspace");
+    assert_ne!(
+        stored_squelch(&state, workspace, "voice"),
+        Some(sdrmm_wire::Squelch::Manual { level_db: -42.0 }),
+        "a channel whose restore failed was written over"
+    );
+
+    let (status, body) = patch_node_channel(
+        &app,
+        "voice",
+        squelched_at(channel.settings.frequency_hz, -30.0),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    workspace::save_active(&state).expect("capture the workspace");
+    assert_eq!(
+        stored_squelch(&state, workspace, "voice"),
+        Some(sdrmm_wire::Squelch::Manual { level_db: -30.0 })
+    );
 }
 
 #[tokio::test]
@@ -1258,6 +1471,147 @@ async fn a_channel_node_holds_its_settings_before_any_radio_carries_it() {
         channel.settings.squelch,
         sdrmm_wire::Squelch::Manual { level_db: -70.0 }
     );
+}
+
+#[tokio::test]
+async fn a_node_shows_the_settings_its_decoder_shaped_held_and_running() {
+    let app = test_router();
+    let snapshot = virtual_snapshot("band", &[("digi", "ft8", "iq")]);
+    let workspace = put_active_workspace(&app, &snapshot).await;
+    let path = "/api/workspaces/active/nodes/digi/channel";
+    let asking = |low_hz: f64, high_hz: f64| {
+        let mut settings = sdrmm_decoder::default_settings("ft8").expect("ft8 is built in");
+        settings.params.settings["audio_low_hz"] = low_hz.into();
+        settings.params.settings["audio_high_hz"] = high_hz.into();
+        serde_json::json!({"settings": settings}).to_string()
+    };
+    let band = |params: &sdrmm_wire::ChannelParams| {
+        let read = |key: &str| params.settings[key].as_f64();
+        (read("audio_low_hz"), read("audio_high_hz"))
+    };
+
+    let (status, _) = request(app.clone(), "PATCH", path, Some(&asking(1_000.0, 1_000.0))).await;
+    assert_eq!(status, 204);
+    let detail = workspace_detail(&app, workspace).await;
+    let held = &detail.state.channel("digi").expect("held").settings;
+    assert_eq!(band(&held.params), (Some(1_000.0), Some(1_050.0)));
+
+    apply(&app, workspace).await;
+    let (status, _) = request(app.clone(), "PATCH", path, Some(&asking(2_000.0, 2_010.0))).await;
+    assert_eq!(status, 204);
+    let live = get_state(&app).await;
+    let running = &live.device_sets[0].channels[0].settings;
+    assert_eq!(band(&running.params), (Some(2_000.0), Some(2_050.0)));
+}
+
+/// A decoder's defaults, and one choice of its form that makes it shape another setting.
+fn shaping_edit() -> (ChannelSettings, String, serde_json::Value) {
+    let shapes = |defaults: &ChannelSettings, key: &str, value: &serde_json::Value| {
+        let mut edited = defaults.params.clone();
+        edited.settings[key] = value.clone();
+        sdrmm_decoder::shaped(Some(&defaults.params), &edited)
+            .is_ok_and(|shaped| shaped.asked.is_some())
+    };
+    sdrmm_decoder::descriptors()
+        .into_iter()
+        .find_map(|descriptor| {
+            let defaults = descriptor.defaults?;
+            descriptor
+                .settings
+                .iter()
+                .filter(|field| field.when.is_empty() && !field.key.contains('.'))
+                .find_map(|field| {
+                    let sdrmm_wire::Control::Choice { options } = &field.control else {
+                        return None;
+                    };
+                    let option = options
+                        .iter()
+                        .find(|option| shapes(&defaults, &field.key, &option.value))?;
+                    Some((defaults.clone(), field.key.clone(), option.value.clone()))
+                })
+        })
+        .expect("a decoder shapes a setting when a choice of its form moves")
+}
+
+#[tokio::test]
+async fn a_node_gets_back_what_its_decoder_shaped_held_and_running() {
+    let (defaults, key, value) = shaping_edit();
+    let type_id = defaults.params.type_id();
+    let app = test_router();
+    let snapshot = virtual_snapshot("band", &[("digi", type_id, "iq")]);
+    let workspace = put_active_workspace(&app, &snapshot).await;
+    let facing = |shown: &ChannelSettings, value: &serde_json::Value| {
+        let mut edit = shown.clone();
+        edit.params = ChannelParams::holding(type_id, shown.params.settings.clone());
+        edit.params.settings[key.as_str()] = value.clone();
+        serde_json::json!({"settings": edit, "base": shown}).to_string()
+    };
+    let set = async |body: String| {
+        let path = "/api/workspaces/active/nodes/digi/channel";
+        let (status, _) = request(app.clone(), "PATCH", path, Some(&body)).await;
+        assert_eq!(status, 204);
+    };
+    let held = async || {
+        let detail = workspace_detail(&app, workspace).await;
+        detail.state.channel("digi").expect("held").settings.clone()
+    };
+    let running = async || {
+        get_state(&app).await.device_sets[0].channels[0]
+            .settings
+            .clone()
+    };
+    let asked = &defaults.params.settings[key.as_str()];
+
+    set(facing(&defaults, &value)).await;
+    let shaped = held().await;
+    assert!(shaped.params.asked.is_some(), "{:?}", shaped.params);
+    set(facing(&shaped, asked)).await;
+    assert_eq!(held().await.params, defaults.params);
+
+    apply(&app, workspace).await;
+    set(facing(&running().await, &value)).await;
+    let shaped = running().await;
+    assert!(shaped.params.asked.is_some(), "{:?}", shaped.params);
+    set(facing(&shaped, asked)).await;
+    assert_eq!(running().await.params, defaults.params);
+}
+
+#[tokio::test]
+async fn a_history_step_leaves_the_running_channel_on_what_the_store_holds() {
+    let (defaults, key, value) = shaping_edit();
+    let type_id = defaults.params.type_id();
+    let app = test_router();
+    let snapshot = virtual_snapshot("band", &[("digi", type_id, "iq")]);
+    let workspace = put_active_workspace(&app, &snapshot).await;
+    apply(&app, workspace).await;
+    let both = async || {
+        let running = get_state(&app).await.device_sets[0].channels[0]
+            .settings
+            .clone();
+        let detail = workspace_detail(&app, workspace).await;
+        let stored = detail.state.channel("digi").expect("kept").settings.clone();
+        (running.params, stored.params)
+    };
+
+    let mut edit = get_state(&app).await.device_sets[0].channels[0]
+        .settings
+        .clone();
+    edit.params = ChannelParams::holding(type_id, edit.params.settings.clone());
+    edit.params.settings[key.as_str()] = value;
+    let body = serde_json::json!({"settings": edit}).to_string();
+    let path = "/api/workspaces/active/nodes/digi/channel";
+    let (status, _) = request(app.clone(), "PATCH", path, Some(&body)).await;
+    assert_eq!(status, 204);
+
+    step(&app, workspace, "undo").await;
+    let (running, stored) = both().await;
+    assert_eq!(running, defaults.params);
+    assert_eq!(running, stored);
+
+    step(&app, workspace, "redo").await;
+    let (running, stored) = both().await;
+    assert!(running.asked.is_some(), "{running:?}");
+    assert_eq!(running, stored);
 }
 
 #[tokio::test]
@@ -2018,4 +2372,185 @@ async fn a_switch_tells_every_client_who_made_it() {
     .await
     .expect("announced");
     assert_eq!(switched, (second, Some("Ann".to_owned())));
+}
+
+fn drawn(nodes: Vec<(&str, sdrmm_wire::NodeBody)>) -> sdrmm_wire::WorkspaceSnapshot {
+    let nodes = nodes
+        .into_iter()
+        .map(|(id, body)| sdrmm_wire::PatchNode {
+            id: id.to_owned(),
+            body,
+            position: sdrmm_wire::Position { x: 0.0, y: 0.0 },
+            size: None,
+            label: None,
+        })
+        .collect();
+    sdrmm_wire::WorkspaceSnapshot::new(
+        sdrmm_wire::PatchGraph {
+            nodes,
+            edges: Vec::new(),
+        },
+        sdrmm_wire::RackLayout::default(),
+    )
+}
+
+fn schedules_at(ids: &[&str]) -> sdrmm_wire::WorkspaceSnapshot {
+    drawn(
+        ids.iter()
+            .map(|id| {
+                let body = sdrmm_wire::NodeBody::Schedule(sdrmm_wire::ScheduleNode::default());
+                (*id, body)
+            })
+            .collect(),
+    )
+}
+
+fn rotator_on(link: Option<sdrmm_wire::RotatorLink>) -> sdrmm_wire::WorkspaceSnapshot {
+    let rotator = sdrmm_wire::RotatorNode {
+        link,
+        ..sdrmm_wire::RotatorNode::default()
+    };
+    drawn(vec![("rotator", sdrmm_wire::NodeBody::Rotator(rotator))])
+}
+
+async fn activate_over(app: &Router, id: i64) {
+    let (status, body) = request(
+        app.clone(),
+        "POST",
+        &format!("/api/workspaces/{id}/activate"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_greets_every_client_again_with_only_the_nodes_it_draws() {
+    let (app, state) = test_router_with_state();
+    let left = state
+        .store
+        .create_workspace("Left", &schedules_at(&["kept", "gone"]))
+        .expect("workspace");
+    let opened = state
+        .store
+        .create_workspace("Opened", &schedules_at(&["kept"]))
+        .expect("workspace");
+    activate_over(&app, left).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while state.schedules.snapshot().len() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("both schedules report");
+
+    let mut events = state.engine.subscribe_events();
+    activate_over(&app, opened).await;
+    let mut switched = false;
+    let mut greeted = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        match event {
+            sdrmm_wire::ServerEvent::WorkspaceSwitched { id, .. } => switched = id == opened,
+            sdrmm_wire::ServerEvent::ScheduleUpdate { status } if switched => {
+                greeted.push(status.node);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(greeted, ["kept"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_greets_with_what_schedules_and_aims_say_of_the_workspace_it_opened() {
+    let schedule_in = |zone: &str| {
+        sdrmm_wire::NodeBody::Schedule(sdrmm_wire::ScheduleNode {
+            windows: Vec::new(),
+            zone: Some(zone.to_owned()),
+        })
+    };
+    let aim = || sdrmm_wire::NodeBody::Aim(sdrmm_wire::AimNode::default());
+    let (app, state) = test_router_with_state();
+    let left = state
+        .store
+        .create_workspace(
+            "Left",
+            &drawn(vec![("clock", schedule_in("UTC")), ("aim", aim())]),
+        )
+        .expect("workspace");
+    let opened = state
+        .store
+        .create_workspace(
+            "Opened",
+            &drawn(vec![
+                ("clock", schedule_in("Europe/Berlin")),
+                ("aim", aim()),
+                ("late", aim()),
+            ]),
+        )
+        .expect("workspace");
+    activate_over(&app, left).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while state.schedules.snapshot().is_empty() || state.aims.snapshot().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the schedule and the aim report");
+
+    let mut events = state.engine.subscribe_events();
+    activate_over(&app, opened).await;
+    let mut switched = false;
+    let mut zones = Vec::new();
+    let mut aims = std::collections::BTreeSet::new();
+    while let Ok(event) = events.try_recv() {
+        match event {
+            sdrmm_wire::ServerEvent::WorkspaceSwitched { id, .. } => switched = id == opened,
+            sdrmm_wire::ServerEvent::ScheduleUpdate { status } if switched => {
+                zones.push(status.zone);
+            }
+            sdrmm_wire::ServerEvent::AimUpdate { status } if switched => {
+                aims.insert(status.node);
+            }
+            _ => {}
+        }
+    }
+    assert!(!zones.is_empty(), "the schedule was not greeted");
+    for zone in zones {
+        assert_eq!(zone.as_deref(), Some("Europe/Berlin"), "a left schedule");
+    }
+    assert!(aims.contains("late"), "{aims:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_greets_once_the_parts_that_follow_the_patch_let_go() {
+    let (app, state) = test_router_with_state();
+    let left = state
+        .store
+        .create_workspace("Left", &rotator_on(Some(sdrmm_wire::RotatorLink::Virtual)))
+        .expect("workspace");
+    let opened = state
+        .store
+        .create_workspace("Opened", &rotator_on(None))
+        .expect("workspace");
+    activate_over(&app, left).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while state.rotators.snapshot().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the rotator reports");
+
+    let mut events = state.engine.subscribe_events();
+    activate_over(&app, opened).await;
+    let mut switched = false;
+    let mut greeted = 0;
+    while let Ok(event) = events.try_recv() {
+        match event {
+            sdrmm_wire::ServerEvent::WorkspaceSwitched { id, .. } => switched = id == opened,
+            sdrmm_wire::ServerEvent::RotatorUpdate { .. } if switched => greeted += 1,
+            _ => {}
+        }
+    }
+    assert_eq!(greeted, 0, "a rotator with no link holds no status");
 }

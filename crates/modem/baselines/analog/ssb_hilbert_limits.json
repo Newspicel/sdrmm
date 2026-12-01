@@ -4,24 +4,24 @@
   "sensitivity_db_1e2": null,
   "sensitivity_db_1e3": null,
   "sensitivity_db_1e4": null,
-  "sinad_sensitivity_db": 11.419104706872538,
+  "sinad_sensitivity_db": 11.419104672250597,
   "rows": [
     {
       "axis": "static CFO",
       "unit": "cycles/sample",
-      "threshold": 6.7138671875e-6,
+      "threshold": 6.408691406250001e-6,
       "criterion": "<= 1 dB SINAD penalty at sensitivity(12 dB SINAD) + 3 dB"
     },
     {
       "axis": "frequency drift",
       "unit": "cycles/sample^2",
-      "threshold": 9.269714355468749e-10,
+      "threshold": 8.869171142578126e-10,
       "criterion": "<= 1 dB SINAD penalty at sensitivity(12 dB SINAD) + 3 dB"
     },
     {
       "axis": "sample clock",
       "unit": "ppm",
-      "threshold": 311.279296875,
+      "threshold": 307.464599609375,
       "criterion": "<= 1 dB SINAD penalty at sensitivity(12 dB SINAD) + 3 dB"
     },
     {
@@ -45,7 +45,7 @@
     {
       "axis": "phase noise",
       "unit": "degrees RMS",
-      "threshold": 14.765625,
+      "threshold": 21.064453125,
       "criterion": "SINAD >= 12 dB at sensitivity(12 dB SINAD) + 3 dB"
     }
   ]

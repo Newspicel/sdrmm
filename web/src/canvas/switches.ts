@@ -12,6 +12,7 @@ export interface SwitchState {
   expected: ReadonlySet<number>;
   publish: (report: PatchApplyReport) => void;
   expect: (id: number) => void;
+  unexpect: (id: number) => void;
   observe: (event: ServerEvent) => Switched | null;
 }
 
@@ -20,6 +21,8 @@ export const useSwitchStore = create<SwitchState>((set, get) => ({
   expected: new Set(),
   publish: (report) => set({ report }),
   expect: (id) => set((state) => ({ expected: new Set([...state.expected, id]) })),
+  unexpect: (id) =>
+    set((state) => ({ expected: new Set([...state.expected].filter((held) => held !== id)) })),
   observe: (event) => {
     if (event.type !== "WorkspaceSwitched") {
       return null;

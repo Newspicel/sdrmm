@@ -47,17 +47,6 @@ impl Receiver {
         }
     }
 
-    pub fn reset(&mut self) {
-        self.acquire.reset();
-        self.sync.reset();
-        self.decoder.reset();
-        self.frame.reset();
-        self.station = Station::default();
-        self.p1_ok = 0;
-        self.p1_bad = 0;
-        self.pids_failures = 0;
-    }
-
     pub fn locked(&self) -> bool {
         self.sync.state == State::Locked
     }

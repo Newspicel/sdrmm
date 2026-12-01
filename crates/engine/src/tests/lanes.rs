@@ -188,9 +188,7 @@ async fn sinks_count_overruns_from_their_own_start_across_a_lane_restart() {
     let ds = engine.create_device_set("rtlsdr:lanes").unwrap();
     both_lanes_drained(&engine, ds).await;
     engine.start_recording(ds, 0, None).expect("recording");
-    engine
-        .arm_pre_roll(ds, "tm".to_owned(), 0, 1)
-        .expect("armed");
+    engine.arm_pre_roll(ds, "tm", 0, 1).expect("armed");
     engine
         .start_network_export(ds, "net", 0, &udp_export(&receiver))
         .expect("exporting");
@@ -266,9 +264,7 @@ async fn a_time_machine_and_a_network_export_carry_on_across_a_runtime_restart()
     let dir = tempfile::TempDir::new().unwrap();
     let engine = recording_engine(dir.path());
     let ds = engine.create_device_set("virtual:band").unwrap();
-    engine
-        .arm_pre_roll(ds, "tm".to_owned(), 0, 1)
-        .expect("armed");
+    engine.arm_pre_roll(ds, "tm", 0, 1).expect("armed");
     engine
         .start_network_export(ds, "net", 0, &udp_export(&receiver))
         .expect("exporting");

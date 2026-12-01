@@ -1,6 +1,6 @@
 use sdrmm_decoder::registry::Native;
 use sdrmm_wire::FilterSpec;
-use sdrmm_wire::{Control, NumberSpec, SettingField};
+use sdrmm_wire::{NumberSpec, SettingField};
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
 mod model;
@@ -13,7 +13,6 @@ use sdrmm_decoder::signal_id::{
     Catalog, PROBE_BANDWIDTH_HZ, PROBE_ENVELOPE, PROBED_CONFIDENCE, agreement, classify, confirm,
     features, framing, looks_analog, measure, shifts,
 };
-use sdrmm_dsp::flat_bandwidth_hz;
 use sdrmm_dsp::measure::detect;
 use sdrmm_wire::{
     ChannelDescriptor, ChannelSettings, DecoderEvent, DecoderFamily, EventKind, IdentReport,
@@ -70,25 +69,13 @@ pub struct IdentChannel {
     artifact_hz: Option<f64>,
     block_power: Vec<f64>,
     last_heard: Option<bool>,
+    zoomer: features::Zoomer,
+    searcher: framing::Searcher,
+    bands: Vec<detect::Band>,
 }
 
 fn params(settings: &ChannelSettings) -> Result<IdentParams, ChannelError> {
-    settings
-        .params
-        .parse()
-        .map_err(ChannelError::InvalidSettings)
-}
-
-fn check_params(p: &IdentParams) -> Result<(), ChannelError> {
-    let widest = flat_bandwidth_hz(INPUT_RATE_HZ).min(MAX_IDENT_BANDWIDTH_HZ);
-    if !(p.bandwidth_hz.is_finite() && (MIN_IDENT_BANDWIDTH_HZ..=widest).contains(&p.bandwidth_hz))
-    {
-        return Err(ChannelError::InvalidSettings(format!(
-            "ident bandwidth must be in [{MIN_IDENT_BANDWIDTH_HZ}, {widest}] Hz, got {}",
-            p.bandwidth_hz
-        )));
-    }
-    Ok(())
+    sdrmm_decoder::settings_within(settings, ident_form)
 }
 
 pub(crate) fn occupied_band(p: &IdentParams) -> (f64, f64) {
@@ -96,10 +83,9 @@ pub(crate) fn occupied_band(p: &IdentParams) -> (f64, f64) {
     (-half, half)
 }
 
-pub(crate) fn channel_filter(p: &IdentParams) -> Result<FilterSpec, ChannelError> {
-    check_params(p)?;
+pub(crate) fn channel_filter(p: &IdentParams) -> FilterSpec {
     let (_, half) = occupied_band(p);
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, half))
+    FilterSpec::lowpass(CHANNEL_TAPS, half)
 }
 
 fn interval_samples(p: &IdentParams) -> usize {
@@ -107,7 +93,30 @@ fn interval_samples(p: &IdentParams) -> usize {
     wanted.max(MIN_WINDOW)
 }
 
+/// The longest window `p` analyses.
+fn window_samples(p: &IdentParams) -> usize {
+    interval_samples(p).min(MAX_WINDOW)
+}
+
 impl IdentChannel {
+    /// Holds room for the windows `p` analyses and a trial of every decoder at `frequency_hz`,
+    /// so analysing one grows no scratch and builds no decoder.
+    fn hold(&mut self, p: &IdentParams, frequency_hz: f64) -> Result<(), ChannelError> {
+        let window = window_samples(p);
+        self.window
+            .reserve(window.saturating_sub(self.window.len()));
+        self.meter.hold(window + 1);
+        self.zoomer.hold(window);
+        self.searcher.hold(&self.catalog, INPUT_RATE_HZ);
+        self.confirmer.hold(
+            &self.catalog,
+            confirm::Shape {
+                rate: INPUT_RATE_HZ,
+                frequency_hz,
+            },
+        )
+    }
+
     fn restart(&mut self) {
         self.window.clear();
         self.pending = 0;
@@ -126,7 +135,8 @@ impl IdentChannel {
 
     fn analyse(&mut self) -> IdentReport {
         let dominated = self.fills_the_span();
-        let survey = self.detector.measure(
+        let mut bands = std::mem::take(&mut self.bands);
+        let levels = self.detector.measure_into(
             &self.window,
             INPUT_RATE_HZ,
             &detect::Search {
@@ -136,16 +146,14 @@ impl IdentChannel {
                 dominated,
                 artifact_hz: self.artifact_hz,
             },
+            &mut bands,
         );
-        let signals = survey
-            .bands
-            .iter()
-            .map(|band| self.describe(band))
-            .collect();
+        let signals = bands.iter().map(|band| self.describe(band)).collect();
+        self.bands = bands;
         self.tracker.sweep();
         self.confirmer.sweep();
         IdentReport {
-            snr_db: survey.peak_db - survey.floor_db,
+            snr_db: levels.peak_db - levels.floor_db,
             signals,
         }
     }
@@ -161,17 +169,17 @@ impl IdentChannel {
             snr_db: band.snr_db,
             ..IdentSignal::default()
         };
-        let Some(zoom) = features::zoom(&self.window, INPUT_RATE_HZ, band) else {
+        let Some(zoom) = self.zoomer.zoom(&self.window, INPUT_RATE_HZ, band) else {
             return located;
         };
-        let waveform = self.meter.measure(&zoom, band);
+        let waveform = self.meter.measure(zoom, band);
         let mut verdict = self
             .tracker
             .settle(band, classify::classify(band, &waveform));
         let mut candidates = self
             .catalog
             .candidates(verdict.modulation, &measure(band, &waveform, dial));
-        framing::confirm(
+        self.searcher.confirm(
             &self.catalog,
             &mut candidates,
             &self.window,
@@ -181,7 +189,9 @@ impl IdentChannel {
         if looks_analog(verdict.modulation)
             && band.bandwidth_hz <= PROBE_BANDWIDTH_HZ
             && waveform.envelope_variation <= PROBE_ENVELOPE
-            && let Some(probe) = framing::probe(&self.catalog, &self.window, INPUT_RATE_HZ, band)
+            && let Some(probe) =
+                self.searcher
+                    .probe(&self.catalog, &self.window, INPUT_RATE_HZ, band)
         {
             verdict.modulation = probe.modulation;
             verdict.confidence = verdict.confidence.max(PROBED_CONFIDENCE);
@@ -194,7 +204,7 @@ impl IdentChannel {
             &self.window,
             INPUT_RATE_HZ,
             band,
-            frequency_hz,
+            self.frequency_hz,
         );
 
         IdentSignal {
@@ -278,9 +288,8 @@ impl NativeChannel for IdentChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = params(&settings)?;
-        check_params(&params)?;
-        Ok(Self {
-            window: Vec::with_capacity(interval_samples(&params).min(MAX_WINDOW)),
+        let mut channel = Self {
+            window: Vec::new(),
             params,
             frequency_hz: settings.frequency_hz,
             pending: 0,
@@ -292,26 +301,33 @@ impl NativeChannel for IdentChannel {
             artifact_hz: None,
             block_power: Vec::with_capacity(MAX_WINDOW / OCCUPANCY_BLOCK),
             last_heard: None,
-        })
+            zoomer: features::Zoomer::new(),
+            searcher: framing::Searcher::new(),
+            bands: Vec::with_capacity(detect::MAX_BANDS),
+        };
+        let held = channel.params;
+        channel.hold(&held, settings.frequency_hz)?;
+        Ok(channel)
     }
 }
 
 impl Channel for IdentChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
-        check_params(&params)?;
-        if interval_samples(&params) != interval_samples(&self.params)
-            || settings.frequency_hz != self.frequency_hz
-        {
+        let moved = settings.frequency_hz != self.frequency_hz;
+        if interval_samples(&params) != interval_samples(&self.params) || moved {
             self.forget();
+        }
+        if moved || window_samples(&params) > window_samples(&self.params) {
+            self.hold(&params, settings.frequency_hz)?;
         }
         self.params = params;
         self.frequency_hz = settings.frequency_hz;
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.forget();
     }
 
     fn lo_artifact_at(&mut self, offset_hz: Option<f64>) {
@@ -325,13 +341,15 @@ impl Channel for IdentChannel {
         let interval = interval_samples(&self.params);
         let mut rest = iq;
         while !rest.is_empty() {
+            let skip = (interval - self.pending)
+                .saturating_sub(MAX_WINDOW)
+                .min(rest.len());
+            self.pending += skip;
+            rest = &rest[skip..];
             let take = (interval - self.pending).min(rest.len());
             self.window.extend_from_slice(&rest[..take]);
             self.pending += take;
             rest = &rest[take..];
-            if self.window.len() > MAX_WINDOW {
-                self.window.drain(..self.window.len() - MAX_WINDOW);
-            }
             if self.pending >= interval {
                 let report = self.analyse();
                 if self.worth_reporting(&report) {
@@ -346,7 +364,8 @@ impl Channel for IdentChannel {
 
 pub(crate) fn ident_decoder() -> Native<IdentParams> {
     Native::new::<IdentChannel>(occupied_band)
-        .filter(channel_filter)
+        .lossless("a measurement has no frames to lose")
+        .filter(|p| Ok(channel_filter(p)))
         .form(ident_form)
 }
 
@@ -356,8 +375,9 @@ pub(crate) fn ident_form() -> Vec<SettingField> {
     vec![
         SettingField::new(
             "bandwidth_hz",
-            "Width",
-            Control::values(&BANDWIDTHS_HZ, sdrmm_wire::units::hertz),
+            "BW",
+            NumberSpec::hz(MIN_IDENT_BANDWIDTH_HZ, MAX_IDENT_BANDWIDTH_HZ, 500.0)
+                .presets(&BANDWIDTHS_HZ, sdrmm_wire::units::hertz),
         )
         .title("Search bandwidth"),
         SettingField::new(
@@ -389,26 +409,162 @@ pub(crate) fn ident_form() -> Vec<SettingField> {
 pub(crate) mod fixture;
 #[cfg(test)]
 mod tests {
-    use sdrmm_decoder::{Channel, ChannelCtx, ChannelOutputs, NativeChannel};
-    use sdrmm_decoder_test_support::{complex_noise, settings};
-    use sdrmm_wire::ChannelParams;
+    use std::time::{Duration, Instant};
 
-    use super::{INPUT_RATE_HZ, IdentChannel, IdentParams, MAX_WINDOW};
+    use sdrmm_decoder::{Channel, ChannelCtx, ChannelOutputs, NativeChannel};
+    use sdrmm_decoder_test_support::{allocations::host_outputs, complex_noise, settings};
+    use sdrmm_test_support::measure_allocs;
+    use sdrmm_wire::{ChannelParams, DecoderEvent, IdentReport};
+
+    use super::{INPUT_RATE_HZ, IdentChannel, IdentParams, MAX_WINDOW, interval_samples};
+
+    fn channel(params: IdentParams) -> Result<IdentChannel, sdrmm_decoder::ChannelError> {
+        let params = ChannelParams::new("ident", &params).expect("ident settings");
+        let ctx = ChannelCtx::at(INPUT_RATE_HZ);
+        IdentChannel::new(ctx, settings(params))
+    }
 
     #[test]
-    fn a_long_interval_holds_no_more_than_one_window() {
+    fn a_long_interval_keeps_only_its_last_window() {
         let long = IdentParams {
             interval_ms: 2_000,
             ..IdentParams::default()
         };
-        let params = ChannelParams::new("ident", &long).expect("ident settings");
-        let ctx = ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        };
-        let mut channel = IdentChannel::new(ctx, settings(params)).expect("ident channel");
+        let mut channel = channel(long).expect("ident channel");
         let mut out = ChannelOutputs::default();
-        channel.process(&complex_noise(0x77c2, 0.02, MAX_WINDOW + 1), &mut out);
-        assert_eq!(channel.window.len(), MAX_WINDOW);
+        let iq = complex_noise(0x77c2, 0.02, interval_samples(&long) - 1);
+        channel.process(&iq, &mut out);
+        assert_eq!(channel.window.len(), MAX_WINDOW - 1);
+        assert_eq!(
+            channel.window.as_slice(),
+            &iq[iq.len() - (MAX_WINDOW - 1)..]
+        );
         assert!(out.events.is_empty());
+    }
+
+    #[test]
+    fn a_longer_interval_holds_its_window_before_the_first_block() {
+        let mut channel = channel(IdentParams::default()).expect("ident channel");
+        let long = IdentParams {
+            interval_ms: 2_000,
+            ..IdentParams::default()
+        };
+        let longer = ChannelParams::new("ident", &long).expect("ident settings");
+        channel
+            .apply(settings(longer), &mut ChannelOutputs::default())
+            .expect("applies");
+        assert!(channel.window.capacity() >= MAX_WINDOW);
+    }
+
+    /// What a frame a trial reads takes: its decoder hands the event out, and the catalog
+    /// reads it to check it.
+    const FRAME_ALLOCATIONS: u64 = 64;
+    /// What the first zoom into a band of a new width takes: its converter.
+    const CONVERTER_ALLOCATIONS: u64 = 64;
+    /// The candidate list growing as it fills.
+    const REPORT_SLACK: u64 = 4;
+    const BLOCK: usize = 16_384;
+
+    /// The allocations `report` takes to build and to hand out.
+    fn cost(report: &IdentReport) -> u64 {
+        let built = measure_allocs(|| {
+            std::hint::black_box(report.clone());
+        });
+        let told = measure_allocs(|| {
+            std::hint::black_box(DecoderEvent::of(report));
+        });
+        built + told + REPORT_SLACK
+    }
+
+    /// The frames `report` says its trials read.
+    fn frames(report: &IdentReport) -> u64 {
+        let read = |why: &str| {
+            let count = why.split(" read ").nth(1)?.split(' ').next()?;
+            count.parse::<u64>().ok()
+        };
+        report
+            .signals
+            .iter()
+            .flat_map(|signal| &signal.candidates)
+            .filter_map(|candidate| read(&candidate.why))
+            .sum()
+    }
+
+    fn restocked(channel: &mut IdentChannel) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !channel.confirmer.restocked() {
+            assert!(Instant::now() < until, "the trials taken were not replaced");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_reporting_block_allocates_only_for_its_report() {
+        let params = IdentParams {
+            interval_ms: 500,
+            ..IdentParams::default()
+        };
+        let mut channel = channel(params).expect("ident channel");
+        let window = interval_samples(&params);
+        let mut iq = super::fixture::pages(INPUT_RATE_HZ);
+        iq.truncate(iq.len() / window * window);
+        let mut out = host_outputs(BLOCK, INPUT_RATE_HZ);
+        let mut read = 0;
+        for widths_known in [false, true] {
+            for block in iq.chunks(BLOCK) {
+                restocked(&mut channel);
+                out.reset();
+                let allocations = measure_allocs(|| channel.process(block, &mut out));
+                let Some(event) = out.events.first() else {
+                    assert_eq!(allocations, 0, "a block that reported nothing allocated");
+                    continue;
+                };
+                let report: IdentReport = event.payload().expect("a report");
+                let new_widths = if widths_known {
+                    0
+                } else {
+                    report.signals.len() as u64
+                };
+                let allowed = cost(&report)
+                    + FRAME_ALLOCATIONS * frames(&report)
+                    + CONVERTER_ALLOCATIONS * new_widths;
+                assert!(
+                    allocations <= allowed,
+                    "{allocations} allocations for a report worth {allowed}: {report:?}"
+                );
+                read += frames(&report);
+            }
+        }
+        assert!(read > 0, "no trial read a frame");
+    }
+
+    #[test]
+    fn the_widest_offered_width_fits_the_flat_passband() {
+        assert!(super::MAX_IDENT_BANDWIDTH_HZ <= sdrmm_dsp::flat_bandwidth_hz(INPUT_RATE_HZ));
+    }
+
+    #[test]
+    fn an_interval_or_threshold_off_the_form_is_refused() {
+        for wrong in [
+            IdentParams {
+                interval_ms: 0,
+                ..IdentParams::default()
+            },
+            IdentParams {
+                interval_ms: 60_000,
+                ..IdentParams::default()
+            },
+            IdentParams {
+                threshold_db: 1.0,
+                ..IdentParams::default()
+            },
+            IdentParams {
+                threshold_db: 100.0,
+                ..IdentParams::default()
+            },
+        ] {
+            assert!(channel(wrong).is_err(), "{wrong:?}");
+        }
+        assert!(channel(IdentParams::default()).is_ok());
     }
 }

@@ -32,7 +32,7 @@ pub(crate) mod privacy;
 mod trunk;
 use privacy::{CipherKey, Privacy, late_entry_fragment};
 use sdrmm_decoder::{
-    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_input_rate,
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, Tally, check_input_rate,
 };
 use trunk::{CAPACITY_PLUS, HYTERA_XPT, TIER_THREE};
 
@@ -234,16 +234,15 @@ impl NativeChannel for DmrChannel {
 }
 
 impl Channel for DmrChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         self.decoder.keys = cipher_keys(&params.keys)?;
         self.decoder.params = params;
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.demod.reset();
-        self.decoder.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -254,13 +253,11 @@ impl Channel for DmrChannel {
         for &symbol in &self.symbols {
             self.decoder.push(symbol, out);
         }
+        out.book(&mut self.decoder.lost);
+        out.book(&mut self.decoder.short_lc.lost);
         for slot in &mut self.decoder.slots {
             slot.voice.drain(&mut Speaker(out));
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.decoder.rejected()
     }
 }
 
@@ -275,8 +272,9 @@ impl DmrChannel {
                 MbeDecoder::half_rate().with_chip(open_chip(port.as_deref(), ChipRate::Half)?);
         }
         Ok(Self {
-            demod: c4fm_demod(&c4fm_params(ctx.input_rate, BAUD, DEVIATION_HZ, RRC_ALPHA)),
-            symbols: Vec::new(),
+            demod: c4fm_demod(&c4fm_params(ctx.input_rate, BAUD, DEVIATION_HZ, RRC_ALPHA))
+                .holding(ctx.largest_block),
+            symbols: ctx.block(),
             decoder,
         })
     }
@@ -338,7 +336,7 @@ struct Decoder {
     calls: [Option<Call>; 2],
     tier_three: bool,
     masked_sums: u32,
-    rejected: u32,
+    lost: Tally,
 }
 
 /// A voice call open on a slot, so one that stops without its terminator is counted lost.
@@ -375,15 +373,6 @@ impl SlotState {
             voice: MbeDecoder::half_rate(),
         }
     }
-
-    fn reset(&mut self) {
-        self.embedded.clear();
-        self.embedded_errors = 0;
-        self.encrypted = None;
-        self.privacy.reset();
-        self.talker_alias.reset();
-        self.voice.reset();
-    }
 }
 
 impl Decoder {
@@ -410,34 +399,12 @@ impl Decoder {
             calls: [None; 2],
             tier_three: false,
             masked_sums: 0,
-            rejected: 0,
+            lost: Tally::default(),
         }
     }
 
-    fn rejected(&self) -> u32 {
-        self.rejected.saturating_add(self.short_lc.rejected())
-    }
-
     fn reject(&mut self) {
-        self.rejected = self.rejected.saturating_add(1);
-    }
-
-    fn reset(&mut self) {
-        self.window.reset();
-        self.pending = Pending::None;
-        self.countdown = 0;
-        self.followers = [0; 2];
-        self.follower_countdown = [0; 2];
-        self.follower_cach = [false; 2];
-        self.follower_slot = [None; 2];
-        self.slots.iter_mut().for_each(SlotState::reset);
-        self.short_lc.reset();
-        self.mbc_headers.fill(None);
-        self.speaking = None;
-        self.speaking_hold = 0;
-        self.calls = [None; 2];
-        self.masked_sums = 0;
-        self.tier_three = false;
+        self.lost.reject(1);
     }
 
     fn push(&mut self, symbol: f32, out: &mut ChannelOutputs) {
@@ -486,10 +453,9 @@ impl Decoder {
                     cach: sync.cach,
                 };
                 self.countdown = TRAILING_SYMBOLS;
-                if let Some(index) = slot_index(slot) {
+                if let Some(index) = follower_index(slot, sync.cach) {
                     self.drop_embedded(index);
-                    self.followers[index] = 0;
-                    self.follower_countdown[index] = 0;
+                    self.cancel_followers(index);
                 }
                 return;
             }
@@ -524,16 +490,15 @@ impl Decoder {
             self.schedule_follower(index);
             return;
         }
-        if let Some(index) = slot_index(slot) {
-            self.followers[index] = 0;
-            self.follower_countdown[index] = 0;
+        if let Some(index) = follower_index(slot, cach) {
+            self.cancel_followers(index);
         }
         self.window.bits(0, BURST_SYMBOLS, &mut self.bits);
         self.window.soft_bits(0, BURST_SYMBOLS, &mut self.coded);
         let index = slot_index(slot).unwrap_or(0);
-        let rejected = self.rejected;
+        let rejected = self.lost.rejected();
         let Some(mut frame) = self.data_burst(index, slot) else {
-            if self.rejected != rejected {
+            if self.lost.rejected() != rejected {
                 self.close_counted_call(slot, cach);
             }
             return;
@@ -623,6 +588,11 @@ impl Decoder {
             self.speaking = None;
             self.speaking_hold = 0;
         }
+    }
+
+    fn cancel_followers(&mut self, index: usize) {
+        self.followers[index] = 0;
+        self.follower_countdown[index] = 0;
     }
 
     fn schedule_follower(&mut self, index: usize) {
@@ -921,10 +891,17 @@ impl Decoder {
         payload: &[bool; 96],
         errors: u32,
     ) -> Option<DvFrame> {
-        let header = self.mbc_headers[index].take()?;
+        let Some(header) = self.mbc_headers[index].take() else {
+            self.reject();
+            return None;
+        };
         let opcode = field_msb(payload, 2, 6) as u8;
         let verified = valid_mbc_crc(payload);
-        if opcode != header.opcode || !payload[0] || !self.keep_unverified(verified, errors, 0) {
+        if !payload[0] {
+            return None;
+        }
+        if opcode != header.opcode || !self.keep_unverified(verified, errors, 0) {
+            self.reject();
             return None;
         }
         let mut frame = header.frame;
@@ -1110,6 +1087,12 @@ fn slot_index(slot: Option<u8>) -> Option<usize> {
         .map(|slot| usize::from(slot - 1))
 }
 
+/// The slot whose voice followers a sync interrupts: the one it names, or the single channel of
+/// a mobile's direct transmission. A base station burst whose CACH failed names none.
+fn follower_index(slot: Option<u8>, cach: bool) -> Option<usize> {
+    slot_index(slot).or((!cach).then_some(0))
+}
+
 /// The slot type: Golay (20,8) split around the sync, decoded soft.
 fn slot_type(coded: &[Soft]) -> Option<(u32, u32)> {
     CyclicCode::GOLAY_20_8.decode_soft(&split_word::<20>(coded, 98, 156)?)
@@ -1144,20 +1127,12 @@ fn read_cach(soft: &[Soft]) -> Option<(u8, u8, [Soft; 17])> {
 #[derive(Default)]
 struct ShortLc {
     payload: Vec<Soft>,
-    rejected: u32,
+    lost: Tally,
 }
 
 impl ShortLc {
-    fn reset(&mut self) {
-        self.payload.clear();
-    }
-
-    fn rejected(&self) -> u32 {
-        self.rejected
-    }
-
     fn reject(&mut self) {
-        self.rejected = self.rejected.saturating_add(1);
+        self.lost.reject(1);
     }
 
     fn push(&mut self, lcss: u8, payload: [Soft; 17]) -> Option<DvFrame> {
@@ -1885,12 +1860,6 @@ struct TalkerAlias {
 }
 
 impl TalkerAlias {
-    fn reset(&mut self) {
-        self.bits.clear();
-        self.length = 0;
-        self.next_block = 0;
-    }
-
     fn update(&mut self, flco: u8, lc: &[bool]) -> Option<String> {
         if flco == 4 {
             self.format = field_msb(lc, 16, 2) as u8;
@@ -2019,7 +1988,8 @@ pub(crate) fn dmr_decoder() -> Native<DmrParams> {
 
 pub(crate) fn dmr_form() -> Vec<SettingField> {
     with_vocoder(vec![
-        SettingField::new("slots", "Slot", Control::choice::<DmrSlots>()).title("Slot"),
+        SettingField::new("slots", "Slot", Control::choice::<DmrSlots>())
+            .title("TDMA time slots to decode"),
         SettingField::new("ignore_crc", "Skip CRC", Control::Toggle).title("Ignore data CRC"),
         keys_field(
             "ARC4 or AES key per key ID. Basic Privacy needs no key.",

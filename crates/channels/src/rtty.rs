@@ -59,26 +59,7 @@ pub struct RttyChannel {
 }
 
 fn params(settings: &ChannelSettings) -> Result<RttyParams, ChannelError> {
-    sdrmm_decoder::settings_of::<RttyParams>(settings)
-}
-
-fn check_params(p: &RttyParams) -> Result<(), ChannelError> {
-    let rate = DESCRIPTOR.input_rate_hz;
-    if !(p.baud.is_finite() && p.baud > 0.0 && p.baud < rate / 4.0) {
-        return Err(ChannelError::InvalidSettings(format!(
-            "rtty baud must be in (0, {}), got {}",
-            rate / 4.0,
-            p.baud
-        )));
-    }
-    if !(p.shift_hz.is_finite() && p.shift_hz > 0.0 && p.shift_hz < rate / 4.0) {
-        return Err(ChannelError::InvalidSettings(format!(
-            "rtty shift must be in (0, {}) Hz, got {}",
-            rate / 4.0,
-            p.shift_hz
-        )));
-    }
-    Ok(())
+    sdrmm_decoder::settings_within(settings, rtty_form)
 }
 
 pub(crate) fn occupied_band(p: &RttyParams) -> (f64, f64) {
@@ -86,10 +67,9 @@ pub(crate) fn occupied_band(p: &RttyParams) -> (f64, f64) {
     (-half, half)
 }
 
-pub(crate) fn channel_filter(p: &RttyParams) -> Result<FilterSpec, ChannelError> {
-    check_params(p)?;
+pub(crate) fn channel_filter(p: &RttyParams) -> FilterSpec {
     let (_, half) = occupied_band(p);
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, half))
+    FilterSpec::lowpass(CHANNEL_TAPS, half)
 }
 
 fn post_filter(p: &RttyParams) -> RealDecimator {
@@ -117,24 +97,26 @@ impl NativeChannel for RttyChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let p = &params(&settings)?;
-        check_params(p)?;
         Ok(Self {
             demod: FmDemod::new(ctx.input_rate, p.shift_hz / 2.0),
             post: post_filter(p),
             polarity: polarity(p),
             baud: p.baud,
             rail: Mapping::natural(2),
-            decoder: Decoder::new(ctx.input_rate, p),
-            demod_buf: Vec::new(),
-            filtered: Vec::new(),
+            decoder: Decoder::new(ctx.input_rate, p).holding(ctx.largest_block),
+            demod_buf: ctx.block(),
+            filtered: ctx.block(),
         })
     }
 }
 
 impl Channel for RttyChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let p = &params(&settings)?;
-        check_params(p)?;
         let rate = DESCRIPTOR.input_rate_hz;
         self.demod = FmDemod::new(rate, p.shift_hz / 2.0);
         self.post = post_filter(p);
@@ -142,6 +124,10 @@ impl Channel for RttyChannel {
         self.baud = p.baud;
         self.decoder.configure(rate, p);
         Ok(())
+    }
+
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        self.decoder.flush(out);
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -198,12 +184,18 @@ impl Decoder {
             positive: true,
             frame: None,
             ita2: ShiftDecoder::new(&ita2::FIGURES_US),
-            text: String::new(),
+            text: String::with_capacity(FLUSH_CHARS + char::MAX_LEN_UTF8),
             newline: false,
             since_char: 0,
         };
         decoder.configure(rate, p);
         decoder
+    }
+
+    /// Holds room for the bit centres of a block of up to `block` samples.
+    fn holding(mut self, block: usize) -> Self {
+        self.sampled.reserve(block);
+        self
     }
 
     fn configure(&mut self, rate: f64, p: &RttyParams) {
@@ -316,7 +308,8 @@ fn rtty_signatures() -> Vec<SignalSignature> {
 
 pub(crate) fn rtty_decoder() -> Native<RttyParams> {
     let decoder = Native::new::<RttyChannel>(occupied_band)
-        .filter(channel_filter)
+        .lossless("its text carries no check")
+        .filter(|p| Ok(channel_filter(p)))
         .signatures(rtty_signatures)
         .form(rtty_form)
         .kinds(rtty_kinds);
@@ -340,8 +333,6 @@ pub(crate) fn rtty_form() -> Vec<SettingField> {
             NumberSpec::hz(20.0, 2_000.0, 5.0).presets(&RTTY_SHIFTS_HZ, |hz| format!("{hz}")),
         )
         .title("RTTY shift"),
-        SettingField::new("stop_bits", "Stop", Control::choice::<RttyStopBits>())
-            .title("RTTY stop bits"),
         SettingField::invert(),
         SettingField::new("unshift_on_space", "Unshift", Control::Toggle)
             .title("Drop back to letters after a space, as most stations expect"),
@@ -367,7 +358,7 @@ mod tests {
 
     fn channel(p: &RttyParams) -> RttyChannel {
         RttyChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(p).expect("rtty settings")),
         )
         .unwrap()
@@ -469,6 +460,40 @@ mod tests {
     }
 
     #[test]
+    fn a_retune_hands_out_the_partial_line_and_drops_the_figures_shift() {
+        let p = RttyParams::default();
+        let stop = p.stop_bits.periods();
+        let mut chan = channel(&p);
+        let before = modulate(
+            &encode_codes(&[ita2::FIGS, 0x17], stop),
+            p.baud,
+            p.shift_hz,
+            RATE,
+        );
+        assert!(decode_blocks(&mut chan, &before, &BLOCKS).is_empty());
+        let mut out = ChannelOutputs::default();
+        sdrmm_decoder_test_support::retune(&mut chan, &mut out, || channel(&p));
+        let cut: Vec<String> = out
+            .events
+            .iter()
+            .filter_map(DecoderEvent::read::<RttyText>)
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(cut, vec!["1".to_owned()]);
+        let mut after = modulate(&encode_codes(&[0x03], stop), p.baud, p.shift_hz, RATE);
+        after.extend_from_slice(&tail(p.baud));
+        assert_eq!(
+            decode_blocks(&mut chan, &after, &BLOCKS),
+            vec!["A".to_owned()]
+        );
+    }
+
+    #[test]
+    fn the_form_offers_no_stop_length_the_receiver_would_ignore() {
+        assert!(rtty_form().iter().all(|field| field.key != "stop_bits"));
+    }
+
+    #[test]
     fn inverted_transmission_needs_the_invert_flag() {
         let p = RttyParams::default();
         let normal = burst("TEST DE RTTY", &p);
@@ -521,11 +546,8 @@ mod tests {
 
     fn selected(p: &RttyParams, iq: &[Complex<f32>]) -> Vec<Complex<f32>> {
         let mut filtered = Vec::new();
-        sdrmm_decoder_test_support::built_filter(
-            channel_filter(p).unwrap(),
-            DESCRIPTOR.input_rate_hz,
-        )
-        .process(iq, &mut filtered);
+        sdrmm_decoder_test_support::built_filter(channel_filter(p), DESCRIPTOR.input_rate_hz)
+            .process(iq, &mut filtered);
         filtered
     }
 
@@ -558,8 +580,11 @@ mod tests {
             stop_bits: RttyStopBits::Two,
             ..RttyParams::default()
         };
-        chan.apply(settings(ChannelParams::of(&p).expect("rtty settings")))
-            .unwrap();
+        chan.apply(
+            settings(ChannelParams::of(&p).expect("rtty settings")),
+            &mut ChannelOutputs::default(),
+        )
+        .unwrap();
         let texts = decode_blocks(&mut chan, &burst("QRV 75 BAUD", &p), &BLOCKS);
         assert_eq!(texts, vec!["QRV 75 BAUD".to_owned()]);
     }
@@ -589,7 +614,7 @@ mod tests {
             },
         ] {
             let built = RttyChannel::new(
-                ChannelCtx { input_rate: RATE },
+                ChannelCtx::at(RATE),
                 settings(ChannelParams::of(&p).expect("rtty settings")),
             );
             assert!(
@@ -597,7 +622,10 @@ mod tests {
                 "{p:?} must be rejected"
             );
             assert!(matches!(
-                channel_filter(&p),
+                sdrmm_decoder::Decoder::filter(
+                    &rtty_decoder(),
+                    &ChannelParams::of(&p).expect("rtty settings")
+                ),
                 Err(ChannelError::InvalidSettings(_))
             ));
         }
@@ -606,21 +634,19 @@ mod tests {
     #[test]
     fn mismatched_params_variant_is_rejected() {
         let mut chan = channel(&RttyParams::default());
-        let err = chan.apply(settings(ChannelParams::bare("nfm")));
-        assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
-        let built = RttyChannel::new(
-            ChannelCtx { input_rate: RATE },
+        let err = chan.apply(
             settings(ChannelParams::bare("nfm")),
+            &mut ChannelOutputs::default(),
         );
+        assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
+        let built = RttyChannel::new(ChannelCtx::at(RATE), settings(ChannelParams::bare("nfm")));
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
     }
 
     #[test]
     fn wrong_input_rate_is_rejected() {
         let built = RttyChannel::new(
-            ChannelCtx {
-                input_rate: 48_000.0,
-            },
+            ChannelCtx::at(48_000.0),
             settings(ChannelParams::of(&RttyParams::default()).expect("rtty settings")),
         );
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));

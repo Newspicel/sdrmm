@@ -1,4 +1,4 @@
-use super::corner_coeff;
+use super::{corner_coeff, flush_denormal};
 
 const SECTIONS: usize = 3;
 
@@ -35,6 +35,9 @@ impl Highpass {
                 *s -= *low;
             }
         }
+        for low in &mut self.lows {
+            *low = flush_denormal(*low);
+        }
     }
 }
 
@@ -67,6 +70,14 @@ mod tests {
         }
         assert!(highpass_gain(300.0, 88.5) < 0.03);
         assert!(highpass_gain(300.0, 3_000.0) > 0.9);
+    }
+
+    #[test]
+    fn silence_settles_the_state_at_exactly_zero() {
+        let mut filter = Highpass::new(48_000.0, 300.0);
+        filter.process(&mut [1.0; 480]);
+        filter.process(&mut vec![0.0; 48_000]);
+        assert_eq!(filter.lows, [0.0; SECTIONS]);
     }
 
     #[test]

@@ -223,6 +223,7 @@ pub fn release(root: &Path, dry_run: bool) -> Result<()> {
         return Ok(());
     }
     ensure_clean(root)?;
+    ensure_on_default_branch(root)?;
     tag(root, &version)?;
     println!("tagged v{version}. Publish with `git push origin v{version}`");
     Ok(())
@@ -555,6 +556,19 @@ fn ensure_clean(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A tag on a commit the default branch does not hold would ship unmerged work.
+fn ensure_on_default_branch(root: &Path) -> Result<()> {
+    let branch = DEFAULT_BRANCHES
+        .iter()
+        .find(|branch| has_commit(root, branch))
+        .context("no default branch to release from")?;
+    ensure!(
+        git(root, &["merge-base", "--is-ancestor", "HEAD", *branch]).is_ok(),
+        "HEAD is not on {branch}. Release from a commit merged there"
+    );
+    Ok(())
+}
+
 fn tag(root: &Path, version: &str) -> Result<()> {
     git(
         root,
@@ -750,6 +764,22 @@ mod tests {
         let span = changes_between(&root, "v1.0.0", "v1.0.1").expect("span");
         assert_eq!(span.changes.len(), 1);
         assert!(span.dropped.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn release_tags_only_commits_on_the_default_branch() {
+        let root = repo("branch");
+        commit_changeset(&root, "Base fix", Bump::Patch);
+        git(&root, &["switch", "--quiet", "--create", "feature"]).expect("branch");
+        commit_changeset(&root, "Unmerged fix", Bump::Patch);
+        let refused = release(&root, false).expect_err("off main");
+        assert!(refused.to_string().contains("main"), "{refused}");
+        assert!(versions(&root).expect("tags").is_empty());
+
+        git(&root, &["switch", "--quiet", "main"]).expect("switch");
+        release(&root, false).expect("on main");
+        assert_eq!(latest_version(&root).expect("latest"), "0.0.1");
         let _ = std::fs::remove_dir_all(&root);
     }
 

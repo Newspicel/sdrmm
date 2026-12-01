@@ -1,6 +1,4 @@
 const REMEMBERED: usize = 512;
-const FNV_OFFSET: u64 = 0xCBF2_9CE4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01B3;
 
 #[derive(Clone, Copy, Default)]
 struct Seen {
@@ -55,25 +53,6 @@ impl Repeats {
             *oldest = entry;
         }
         Some(0)
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct Fnv(u64);
-
-impl Fnv {
-    pub(crate) fn new() -> Self {
-        Self(FNV_OFFSET)
-    }
-
-    pub(crate) fn bytes(self, bytes: &[u8]) -> Self {
-        Self(bytes.iter().fold(self.0, |hash, &byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
-        }))
-    }
-
-    pub(crate) fn finish(self) -> u64 {
-        self.0
     }
 }
 

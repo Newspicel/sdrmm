@@ -1,9 +1,9 @@
 {
   "entry": "css-sf12",
   "seed": 23570,
-  "sensitivity_db_1e2": 2.489430837704649,
-  "sensitivity_db_1e3": 3.6209151626940854,
-  "sensitivity_db_1e4": 4.472470125422467,
+  "sensitivity_db_1e2": 2.4785074999936882,
+  "sensitivity_db_1e3": 3.6361507602687917,
+  "sensitivity_db_1e4": 4.472692483904821,
   "rows": [
     {
       "axis": "sample clock",

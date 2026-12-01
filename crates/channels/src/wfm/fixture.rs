@@ -10,7 +10,7 @@ pub(crate) fn wfm_decoder() -> Positive {
         r#""pty":10"#,
     ])
     .audio(16_000)
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

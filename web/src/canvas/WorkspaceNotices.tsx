@@ -2,7 +2,6 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "../components/BaseControls";
 import { BTN_QUIET } from "../components/controls";
 import { dismissNotice, WORKSPACES_KEY } from "../lib/api";
-import { toastError } from "../lib/toasts";
 import type { WorkspaceNotice } from "../lib/types";
 
 const RETIRED_NAMES: Readonly<Record<string, string>> = {
@@ -14,6 +13,7 @@ const SHOWN_KINDS = 4;
 
 const CLEARED_GPS_TITLE = "This device is gone. Pick a phone.";
 const CLEARED_DEVICE_TITLE = "This build no longer has that backend. Pick a radio.";
+const MOVED_CHOICE_TITLE = "The stored value is no longer offered. The nearest took its place.";
 
 export interface KindNames {
   nodes: readonly { kind: string; name: string }[];
@@ -72,6 +72,13 @@ export function noticeLine(notice: WorkspaceNotice, catalog: KindNames): NoticeL
       title: notice.data.node,
     };
   }
+  if (notice.kind === "moved_choices") {
+    return {
+      id: notice.id,
+      text: `Setting moved: ${notice.data.node} ${notice.data.fields.join(", ")}`,
+      title: MOVED_CHOICE_TITLE,
+    };
+  }
   const names = [...new Set(notice.data.nodes.map((node) => kindName(node.kind, catalog)))];
   const more = names.length > SHOWN_KINDS ? ` +${names.length - SHOWN_KINDS}` : "";
   const verb = notice.kind === "added_nodes" ? "Added nodes" : "Removed old nodes";
@@ -127,7 +134,6 @@ export function WorkspaceNotices({
   const queryClient = useQueryClient();
   const dismiss = useMutation({
     mutationFn: (notice: number) => dismissNotice(workspace, notice),
-    onError: (error: Error) => toastError(error),
     onSettled: () => queryClient.invalidateQueries({ queryKey: [...WORKSPACES_KEY, workspace] }),
   });
   return (

@@ -1,6 +1,11 @@
-use super::{Kernel, ParityCheck};
+use std::sync::Arc;
+
+use super::{Correction, Kernel, ParityCheck};
 
 const TARGET: f32 = 1_024.0;
+/// The most fixed-point steps a log-likelihood ratio of one is given, so a word of faint
+/// ratios keeps 64 of them clear of saturation.
+const FINEST: f32 = 512.0;
 const CEILING: f32 = i16::MAX as f32;
 const LANES: usize = 16;
 /// One `size`-square circulant of a quasi-cyclic parity-check matrix: row `lane` of its layer
@@ -115,38 +120,64 @@ struct Sweep {
     flipped: bool,
 }
 
-/// Layered normalized min-sum (scale 7/8) on 16-bit fixed point, all rows of a circulant at
-/// once. Input log-likelihood ratios are scaled so their mean magnitude is 1024, which keeps
-/// small values resolvable and large ones clear of saturation.
+/// Layered min-sum with the [`Correction`] that brings it to sum-product on a check's three
+/// weakest inputs, on 16-bit fixed point, all rows of a circulant at once. Input
+/// log-likelihood ratios must be true ones, 2y/sigma^2 for an antipodal bit. They are scaled
+/// so their mean magnitude is 1024, or by [`FINEST`] if that is less, which keeps small
+/// values resolvable and large ones clear of saturation.
 pub struct QuasiCyclic {
-    layout: QcLayout,
+    layout: Arc<QcLayout>,
     kernel: Kernel,
+    correction: Correction,
     stride: usize,
     totals: Vec<i16>,
     messages: Vec<i16>,
     gathered: Vec<i16>,
-    extrinsic: Vec<i16>,
+    parity: Vec<i16>,
 }
 
 impl QuasiCyclic {
     #[must_use]
     pub fn new(layout: QcLayout) -> Self {
+        Self::sharing(Arc::new(layout))
+    }
+
+    /// A decoder of `layout`, which other decoders may hold too.
+    #[must_use]
+    pub fn sharing(layout: Arc<QcLayout>) -> Self {
         let stride = layout.size.next_multiple_of(LANES);
         let scratch = layout.degree * stride;
         Self {
             messages: vec![0; layout.circulants.len() * stride],
             gathered: vec![0; scratch],
-            extrinsic: vec![0; scratch],
+            parity: vec![0; stride],
             totals: vec![0; layout.variables],
             kernel: Kernel::detect(),
+            correction: Correction::default(),
             stride,
             layout,
         }
     }
 
     #[must_use]
-    pub const fn layout(&self) -> &QcLayout {
+    pub fn layout(&self) -> &QcLayout {
         &self.layout
+    }
+
+    /// Decodes words of `layout` from now on. Its working memory grows only for a code larger
+    /// than any it held before, so one that has adopted every code it will meet moves from
+    /// one to the next without allocating.
+    pub fn adopt(&mut self, layout: &Arc<QcLayout>) {
+        if Arc::ptr_eq(&self.layout, layout) {
+            return;
+        }
+        self.stride = layout.size.next_multiple_of(LANES);
+        self.messages
+            .resize(layout.circulants.len() * self.stride, 0);
+        self.gathered.resize(layout.degree * self.stride, 0);
+        self.parity.resize(self.stride, 0);
+        self.totals.resize(layout.variables, 0);
+        self.layout = Arc::clone(layout);
     }
 
     pub const fn set_kernel(&mut self, kernel: Kernel) {
@@ -161,7 +192,7 @@ impl QuasiCyclic {
 
     /// Starts a new word; `place` maps an index into `llrs` to its variable.
     pub fn load(&mut self, llrs: &[f32], place: impl Fn(usize) -> usize) {
-        let scale = scale(llrs);
+        let scale = self.calibrate(llrs);
         for (bit, &llr) in llrs.iter().enumerate() {
             self.totals[place(bit)] = quantize(llr, scale);
         }
@@ -171,7 +202,7 @@ impl QuasiCyclic {
     /// Starts a new word whose first `information` bits sit linearly and whose parity bits are
     /// stored column-wise across `layers` rows of `layout.size()` lanes.
     pub fn load_column_parity(&mut self, llrs: &[f32], information: usize, layers: usize) {
-        let scale = scale(llrs);
+        let scale = self.calibrate(llrs);
         let group = self.layout.size;
         quantize_slice(&llrs[..information], scale, &mut self.totals[..information]);
         let parity_llrs = &llrs[information..];
@@ -197,6 +228,13 @@ impl QuasiCyclic {
         self.messages.fill(0);
     }
 
+    /// The fixed-point scale for `llrs`, with the correction set to match it.
+    fn calibrate(&mut self, llrs: &[f32]) -> f32 {
+        let scale = scale(llrs);
+        self.correction = Correction::new(scale);
+        scale
+    }
+
     /// Sweeps every layer until a sweep finds every check holding and flips no total, at most
     /// `limit + 1` sweeps. Returns the sweeps that changed something; a word whose hard
     /// decisions already check takes none.
@@ -220,10 +258,7 @@ impl QuasiCyclic {
     /// Whether every check holds on the signs of the totals, at a fraction of a sweep's cost.
     fn hard_decisions_check(&mut self) -> bool {
         let size = self.layout.size;
-        let (row, parity) = (
-            &mut self.gathered[..self.stride],
-            &mut self.extrinsic[..self.stride],
-        );
+        let (row, parity) = (&mut self.gathered[..self.stride], &mut self.parity);
         (0..self.layout.layers()).all(|layer| {
             parity.fill(0);
             for &circulant in self.layout.layer(layer) {
@@ -261,8 +296,8 @@ impl QuasiCyclic {
         }
         let unsatisfied = self.kernel.update(
             stride,
+            self.correction,
             &mut self.gathered[..rows],
-            &mut self.extrinsic[..rows],
             messages,
         );
         let mut flips = 0i16;
@@ -313,7 +348,11 @@ fn scale(llrs: &[f32]) -> f32 {
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     let sum: f32 = scale_sum_scalar(llrs);
     let mean = sum / llrs.len().max(1) as f32;
-    if mean.is_normal() { TARGET / mean } else { 1.0 }
+    if mean.is_normal() {
+        (TARGET / mean).min(FINEST)
+    } else {
+        1.0
+    }
 }
 
 #[cfg(not(target_arch = "aarch64"))]

@@ -171,13 +171,13 @@ async fn a_pending_sign_in_holds_the_session_shut() {
 async fn the_keeper_saves_each_session_and_a_new_session_clears_its_fault() {
     let (sessions, bot) = hub();
     let (saved, watched) = watch::channel(None);
-    let keeper = sessions.keep(&bot.id, None, watched).expect("keeper");
+    let keeper = sessions.keep(&bot.id, None, watched);
     saved.send_replace(Some(session_of(BOT)));
     eventually(|| kept_session(&sessions, &bot.id) == Some(session_of(BOT))).await;
     saved.send_replace(Some(session_of(OTHER)));
     eventually(|| sessions.fault(&bot.id).as_deref() == Some(NOT_SAVED)).await;
     assert_eq!(kept_session(&sessions, &bot.id), Some(session_of(BOT)));
-    keeper.abort();
+    drop(keeper);
 
     let _link = sessions.join(&bot, ROOM).expect("joined");
     assert_eq!(sessions.fault(&bot.id), None);

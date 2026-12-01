@@ -6,7 +6,7 @@ use crate::{
     array::{ArrayTune, WorkspaceArray},
     channel::ChannelSettings,
     device::DeviceSettings,
-    patch::TrunkChannelEntry,
+    patch::{MAX_NODE_ID_LEN, MAX_NODES, MAX_TRUNK_CHANNEL_MAP, TrunkChannelEntry},
 };
 
 pub const WORKSPACE_STATE_VERSION: u32 = 2;
@@ -100,6 +100,55 @@ impl WorkspaceState {
             arrays: Vec::new(),
             recording_arrays: Vec::new(),
         }
+    }
+
+    /// What a patch would accept of the same data: no more entries than a patch has nodes, each
+    /// under a node id a patch takes, and trunk plans and channel settings their nodes take.
+    pub fn validate(&self) -> Result<(), String> {
+        self.check_counts()?;
+        if let Some(node) = self
+            .node_ids()
+            .find(|node| node.is_empty() || node.len() > MAX_NODE_ID_LEN)
+        {
+            return Err(format!("invalid node id {node:?}"));
+        }
+        for trunk in &self.trunks {
+            check_trunk(trunk)?;
+        }
+        for channel in &self.channels {
+            channel
+                .settings
+                .squelch
+                .validate()
+                .and_then(|()| channel.settings.if_filter.validate())
+                .map_err(|reason| format!("channel {}: {reason}", channel.node))?;
+        }
+        Ok(())
+    }
+
+    fn check_counts(&self) -> Result<(), String> {
+        for (list, len) in [
+            ("devices", self.devices.len()),
+            ("channels", self.channels.len()),
+            ("trunk plans", self.trunks.len()),
+            ("arrays", self.arrays.len()),
+            ("recording arrays", self.recording_arrays.len()),
+        ] {
+            if len > MAX_NODES {
+                return Err(format!("more than {MAX_NODES} {list}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn node_ids(&self) -> impl Iterator<Item = &str> {
+        self.devices
+            .iter()
+            .map(|device| device.node.as_str())
+            .chain(self.channels.iter().map(|channel| channel.node.as_str()))
+            .chain(self.trunks.iter().map(|trunk| trunk.node.as_str()))
+            .chain(self.arrays.iter().map(|array| array.node.as_str()))
+            .chain(self.recording_arrays.iter().map(String::as_str))
     }
 
     #[must_use]
@@ -232,6 +281,22 @@ impl WorkspaceState {
             }
         }
     }
+}
+
+fn check_trunk(trunk: &WorkspaceTrunk) -> Result<(), String> {
+    if trunk.channels.len() > MAX_TRUNK_CHANNEL_MAP {
+        return Err(format!(
+            "channel plan of node {} holds more than {MAX_TRUNK_CHANNEL_MAP} channels",
+            trunk.node
+        ));
+    }
+    if trunk.channels.iter().any(|entry| entry.freq_hz == 0) {
+        return Err(format!(
+            "channel plan of node {} has a channel at 0 Hz",
+            trunk.node
+        ));
+    }
+    Ok(())
 }
 
 /// The upgrades below read entries by key, so a state written as a sequence would skip them on
@@ -381,6 +446,40 @@ mod tests {
             state.trunk("p25", Some(0x4D2)),
             Some(&trunk("p25", Some(0x4D2), &[(0x1234, 851_068_750)]))
         );
+    }
+
+    #[test]
+    fn validate_refuses_what_a_patch_would_refuse() {
+        let mut state = WorkspaceState::new();
+        state.merge(vec![device("radio", 100e6)]);
+        state.merge_channels(vec![channel("voice", 145_500_000.0)]);
+        state.merge_trunks(vec![trunk("sys", Some(3), &[(17, 451_012_500)])]);
+        assert_eq!(state.validate(), Ok(()));
+
+        let mut zero = state.clone();
+        zero.trunks[0].channels[0].freq_hz = 0;
+        assert!(zero.validate().is_err());
+
+        let plan: Vec<(u16, u64)> = (0..=MAX_TRUNK_CHANNEL_MAP as u16)
+            .map(|lcn| (lcn, 451_000_000))
+            .collect();
+        let mut long = state.clone();
+        long.trunks = vec![trunk("sys", Some(3), &plan)];
+        assert!(long.validate().is_err());
+
+        let mut unnamed = state.clone();
+        unnamed.merge(vec![device("", 100e6)]);
+        assert!(unnamed.validate().is_err());
+
+        let mut crowded = state.clone();
+        crowded.recording_arrays = (0..=MAX_NODES).map(|n| format!("a{n}")).collect();
+        assert!(crowded.validate().is_err());
+
+        let mut squelched = state;
+        squelched.channels[0].settings.squelch = crate::Squelch::Manual {
+            level_db: f32::INFINITY,
+        };
+        assert!(squelched.validate().is_err());
     }
 
     #[test]

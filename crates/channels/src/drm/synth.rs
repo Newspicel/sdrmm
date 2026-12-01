@@ -6,13 +6,15 @@ use sdrmm_modem::synth::{Need, SynthError};
 use sdrmm_codec::aac::{AudioConfig, AudioMode, Coding, MAX_CONFIG, drm_frame_padded};
 
 use crate::drm::{
-    audio::{TEXT_BYTES, aac_frames, build_aac_superframe, header_bytes, split_protected},
+    audio::{
+        TEXT_BYTES, XheStream, aac_frames, build_aac_superframe, header_bytes, split_protected,
+    },
     cells::{Cell, Layout},
     coding::{Plan, Qam},
     fac::{Fac, FacService, fac_bits, fac_rate},
     mlc,
     msc::{CellInterleaver, MscConfig, plan as msc_plan},
-    sdc::{self, Audio, Multiplex, Sdc, Stream},
+    sdc::{self, Audio, Code, Label, Multiplex, Sdc, Stream, Streams},
     text,
 };
 
@@ -26,7 +28,13 @@ pub enum Source {
     HeParametric,
     LcStereo,
     LcMono48,
+    /// xHE-AAC mono at 38.4 kHz with 4:1 SBR and PVC. Only its first frame stands alone, so a
+    /// receiver plays from where the frames start over.
+    Xhe,
 }
+
+/// The static config of the xHE-AAC source: its frame length, SBR header and fill extension.
+const XHE_STATIC: [u8; 4] = [0xCD, 0x5C, 0x40, 0x00];
 
 impl Source {
     fn units(self) -> Vec<Vec<u8>> {
@@ -35,6 +43,7 @@ impl Source {
             Self::HeParametric => include_bytes!("../../../../fixtures/drm/drm_he_ps_24k.aus"),
             Self::LcStereo => include_bytes!("../../../../fixtures/drm/drm_lc_stereo_24k.aus"),
             Self::LcMono48 => include_bytes!("../../../../fixtures/drm/drm_lc_mono_48k.aus"),
+            Self::Xhe => include_bytes!("../../../../fixtures/drm/xhe_4to1_pvc_38k.aus"),
         };
         let mut units = Vec::new();
         while bytes.len() >= 2 {
@@ -52,17 +61,29 @@ impl Source {
             Self::HeParametric => (true, AudioMode::ParametricStereo, 12_000, 1),
             Self::LcStereo => (false, AudioMode::Stereo, 24_000, 3),
             Self::LcMono48 => (false, AudioMode::Mono, 48_000, 5),
+            Self::Xhe => (false, AudioMode::Mono, 38_400, 6),
+        };
+        let mut config = [0; MAX_CONFIG];
+        let coding = if self == Self::Xhe {
+            config[..XHE_STATIC.len()].copy_from_slice(&XHE_STATIC);
+            Coding::Xhe
+        } else {
+            Coding::Aac
         };
         AudioConfig {
-            coding: Coding::Aac,
+            coding,
             sbr,
             mode,
             rate_hz,
             rate_code,
             text,
             surround: 0,
-            config: [0; MAX_CONFIG],
-            config_length: 0,
+            config,
+            config_length: if coding == Coding::Xhe {
+                XHE_STATIC.len() as u8
+            } else {
+                0
+            },
         }
     }
 }
@@ -119,6 +140,18 @@ pub fn talk() -> Service {
 }
 
 #[must_use]
+pub fn xhe() -> Service {
+    Service {
+        id: 0x00_D7_A3,
+        label: "Rust xHE",
+        source: Source::Xhe,
+        text: None,
+        language: 5,
+        programme: 10,
+    }
+}
+
+#[must_use]
 pub fn defaults(mode: Robustness) -> Config {
     let plus = mode.plus();
     Config {
@@ -141,6 +174,7 @@ struct Program {
     text: Vec<[u8; 4]>,
     text_at: usize,
     pending: Vec<u8>,
+    xhe: XheStream,
 }
 
 impl Program {
@@ -159,6 +193,9 @@ impl Program {
         length: usize,
         higher: usize,
     ) -> Result<Vec<u8>, SynthError> {
+        if self.config.coding == Coding::Xhe {
+            return self.xhe_superframe(length);
+        }
         let count = aac_frames(plus, self.config.rate_hz).need("DRM AAC rate")?;
         let higher = if plus { 0 } else { higher };
         let unused = higher
@@ -185,6 +222,16 @@ impl Program {
             return Ok(joined);
         }
         split_protected(&joined, count, higher).need("protected part holding the headers")
+    }
+
+    fn xhe_superframe(&mut self, length: usize) -> Result<Vec<u8>, SynthError> {
+        while self.xhe.buffered() < length {
+            self.xhe.push(&self.units[self.next % self.units.len()]);
+            self.next += 1;
+        }
+        self.xhe
+            .superframe(length)
+            .need("xHE-AAC frames fitting their superframe")
     }
 
     fn logical(
@@ -243,8 +290,8 @@ fn pack_sdc(entities: Vec<Sdc>, plan: &Plan) -> Result<Vec<Vec<bool>>, SynthErro
     let mut blocks = Vec::new();
     let mut current = Sdc::default();
     for entity in entities {
-        let mut candidate = current.clone();
-        candidate.merge(entity.clone());
+        let mut candidate = current;
+        candidate.merge(&entity);
         if encode(&candidate).is_some() {
             current = candidate;
         } else {
@@ -268,10 +315,11 @@ impl Transmitter {
         let probe = Multiplex {
             protection_higher: config.protection_higher,
             protection_lower: config.protection_lower,
-            streams: vec![Stream {
+            streams: Streams::of(&[Stream {
                 higher: config.higher_bytes,
                 lower: 0,
-            }],
+            }])
+            .need("one stream")?,
         };
         let msc_config = MscConfig {
             qam: config.msc,
@@ -284,19 +332,18 @@ impl Transmitter {
             .checked_sub(usize::from(config.higher_bytes) * count)
             .and_then(|lower| lower.checked_div(count))
             .need("MSC room for every service")?;
+        let stream = Stream {
+            higher: config.higher_bytes,
+            lower: share as u16,
+        };
         let multiplex = Multiplex {
             protection_higher: config.protection_higher,
             protection_lower: config.protection_lower,
-            streams: (0..count)
-                .map(|_| Stream {
-                    higher: config.higher_bytes,
-                    lower: share as u16,
-                })
-                .collect(),
+            streams: Streams::of(&vec![stream; count]).need("a stream for every service")?,
         };
         let msc = msc_plan(msc_config, &multiplex).need("MSC plan")?;
         let mut entities = vec![Sdc {
-            multiplex: Some(multiplex.clone()),
+            multiplex: Some(multiplex),
             ..Sdc::default()
         }];
         let programs: Vec<Program> = config
@@ -312,10 +359,10 @@ impl Transmitter {
                 });
                 entities.push(entry);
                 let mut entry = Sdc::default();
-                entry.labels[index] = Some(service.label.to_owned());
+                entry.labels[index] = Some(Label::of(service.label));
                 entities.push(entry);
                 let mut entry = Sdc::default();
-                entry.languages[index] = Some(("eng".to_owned(), "de".to_owned()));
+                entry.languages[index] = Some((Code::of("eng"), Code::of("de")));
                 entities.push(entry);
                 Program {
                     config: audio,
@@ -326,6 +373,7 @@ impl Transmitter {
                         .map_or_default(|message| text::pieces(message, false)),
                     text_at: 0,
                     pending: Vec::new(),
+                    xhe: XheStream::default(),
                 }
             })
             .collect();
@@ -402,7 +450,7 @@ impl Transmitter {
         self.logical_count += 1;
         let mut higher = Vec::new();
         let mut lower = Vec::new();
-        for (program, stream) in self.programs.iter_mut().zip(&self.multiplex.streams) {
+        for (program, stream) in self.programs.iter_mut().zip(self.multiplex.streams.iter()) {
             let length = usize::from(stream.higher + stream.lower);
             let logical = program.logical(plus, length, usize::from(stream.higher), first)?;
             higher.extend_from_slice(&logical[..usize::from(stream.higher)]);

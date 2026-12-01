@@ -43,10 +43,12 @@ impl Depuncturer {
         }
     }
 
+    /// Starts over on `pattern`, in the room held when it is no longer than the longest so far.
     pub fn set_pattern(&mut self, pattern: &[bool]) {
         self.pattern.clear();
         self.pattern.extend_from_slice(pattern);
-        self.offsets = kept_offsets(pattern);
+        self.offsets.clear();
+        self.offsets.extend(kept(pattern));
         self.at = 0;
     }
 
@@ -118,9 +120,35 @@ impl Depuncturer {
 }
 
 fn kept_offsets(pattern: &[bool]) -> Vec<usize> {
+    let mut offsets = Vec::with_capacity(pattern.len());
+    offsets.extend(kept(pattern));
+    offsets
+}
+
+fn kept(pattern: &[bool]) -> impl Iterator<Item = usize> + '_ {
     pattern
         .iter()
         .enumerate()
         .filter_map(|(index, &keep)| keep.then_some(index))
-        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shorter_pattern_is_set_in_the_room_of_a_longer_one() {
+        let long = [true, true, false, true, true, false];
+        let mut depuncturer = Depuncturer::new(&long);
+        let room = (depuncturer.pattern.as_ptr(), depuncturer.offsets.as_ptr());
+        depuncturer.set_pattern(&[true, true]);
+        depuncturer.set_pattern(&long);
+        assert_eq!(
+            room,
+            (depuncturer.pattern.as_ptr(), depuncturer.offsets.as_ptr())
+        );
+        let mut out = Vec::new();
+        depuncturer.process(&[1, 2, 3, 4], &mut out);
+        assert_eq!(out, [1, 2, ERASURE, 3, 4]);
+    }
 }

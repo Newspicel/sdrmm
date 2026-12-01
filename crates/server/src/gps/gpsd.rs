@@ -3,6 +3,8 @@ use std::time::{Duration, Instant};
 use sdrmm_wire::{Attitude, HeadingSource, PositionFix, normalize_heading};
 use serde::Deserialize;
 
+use super::SourceOutcome;
+
 const ATTITUDE_MAX_AGE: Duration = Duration::from_secs(2);
 
 #[derive(Deserialize)]
@@ -23,13 +25,6 @@ struct GpsdReport {
     mag_st: Option<String>,
 }
 
-#[derive(Debug, PartialEq)]
-pub(super) enum GpsdOutcome {
-    Fix(PositionFix),
-    NoFix,
-    Nothing,
-}
-
 #[derive(Default)]
 pub(super) struct GpsdState {
     last_fix: Option<PositionFix>,
@@ -37,24 +32,24 @@ pub(super) struct GpsdState {
 }
 
 impl GpsdState {
-    pub(super) fn line(&mut self, line: &str, now: Instant) -> GpsdOutcome {
+    pub(super) fn line(&mut self, line: &str, now: Instant) -> SourceOutcome {
         let Ok(report) = serde_json::from_str::<GpsdReport>(line) else {
-            return GpsdOutcome::Nothing;
+            return SourceOutcome::Nothing;
         };
         match report.class.as_str() {
             "TPV" => self.position(&report, now),
             "ATT" => self.turn(&report, now),
-            _ => GpsdOutcome::Nothing,
+            _ => SourceOutcome::Nothing,
         }
     }
 
-    fn position(&mut self, report: &GpsdReport, now: Instant) -> GpsdOutcome {
+    fn position(&mut self, report: &GpsdReport, now: Instant) -> SourceOutcome {
         if report.mode.unwrap_or_default() < 2 {
             self.last_fix = None;
-            return GpsdOutcome::NoFix;
+            return SourceOutcome::NoFix;
         }
         let (Some(latitude), Some(longitude)) = (report.lat, report.lon) else {
-            return GpsdOutcome::Nothing;
+            return SourceOutcome::Nothing;
         };
         let fix = PositionFix {
             latitude,
@@ -64,16 +59,17 @@ impl GpsdState {
             speed_mps: report.speed,
             track_deg: report.track,
             time: report.time.clone().unwrap_or_else(super::now),
+            time_synced: false,
             attitude: self.attitude(now),
         };
         if fix.validate().is_err() {
-            return GpsdOutcome::Nothing;
+            return SourceOutcome::Nothing;
         }
         self.last_fix = Some(fix.clone());
-        GpsdOutcome::Fix(fix)
+        SourceOutcome::Fix(fix)
     }
 
-    fn turn(&mut self, report: &GpsdReport, now: Instant) -> GpsdOutcome {
+    fn turn(&mut self, report: &GpsdReport, now: Instant) -> SourceOutcome {
         let source = if report.mag_st.is_some() {
             HeadingSource::Compass
         } else {
@@ -88,15 +84,15 @@ impl GpsdState {
         };
         if let Err(problem) = attitude.validate() {
             tracing::debug!(problem, "gpsd attitude dropped");
-            return GpsdOutcome::Nothing;
+            return SourceOutcome::Nothing;
         }
         self.attitude = Some((attitude, now));
         match &mut self.last_fix {
             Some(fix) => {
                 fix.attitude = attitude;
-                GpsdOutcome::Fix(fix.clone())
+                SourceOutcome::Fix(fix.clone())
             }
-            None => GpsdOutcome::Nothing,
+            None => SourceOutcome::Nothing,
         }
     }
 

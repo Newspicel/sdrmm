@@ -134,6 +134,17 @@ mod tests {
         assert_eq!(dropped, 2);
     }
 
+    #[test]
+    fn the_packets_after_an_oversized_one_in_its_zone_survive() {
+        let writer = CaduWriter::new(7, LAYOUT, Basis::Dual);
+        let mut sent = vec![space_packet(100, Segment::Unsegmented, 0, &[0x5a; 494])];
+        sent.extend((1..4).map(|index| space_packet(100, Segment::Unsegmented, index, &[7; 40])));
+        let units = derandomized(&writer.channel(3, 0, &sent));
+        let (got, dropped) = unpack(&units, 400);
+        assert_eq!(got, sent[1..]);
+        assert_eq!(dropped, 1);
+    }
+
     fn derandomized(cadus: &[Cadu]) -> Vec<[u8; VCDU_BYTES]> {
         cadus
             .iter()

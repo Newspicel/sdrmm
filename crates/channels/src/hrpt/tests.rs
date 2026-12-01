@@ -15,9 +15,7 @@ const BLOCKS: [usize; 4] = [4_096, 1, 65_536, 12_289];
 fn channel(satellite: HrptSatellite, picture: HrptPicture) -> HrptChannel {
     let params = HrptParams { satellite, picture };
     HrptChannel::new(
-        ChannelCtx {
-            input_rate: input_rate(satellite),
-        },
+        ChannelCtx::at(input_rate(satellite)),
         settings(ChannelParams::new("hrpt", &params).expect("hrpt settings")),
     )
     .expect("builds")
@@ -30,27 +28,39 @@ struct Received {
     progress: usize,
 }
 
-fn run(chan: &mut HrptChannel, iq: &[Complex<f32>]) -> Received {
+fn run(chan: &mut impl Channel, iq: &[Complex<f32>]) -> Received {
+    run_after(chan, ChannelOutputs::default(), iq)
+}
+
+/// Reads `iq` block by block as the engine does: `out` already holds what a hook between
+/// blocks handed on, and it goes out with the first block.
+fn run_after(chan: &mut impl Channel, mut out: ChannelOutputs, iq: &[Complex<f32>]) -> Received {
     let mut received = Received::default();
-    let mut out = ChannelOutputs::default();
     let mut at = 0;
     for &len in BLOCKS.iter().cycle() {
         if at >= iq.len() {
             break;
         }
         let end = (at + len).min(iq.len());
-        out.reset();
         chan.process(&iq[at..end], &mut out);
-        received.events.extend(
+        received.take(&mut out);
+        out.reset();
+        at = end;
+    }
+    received.take(&mut out);
+    received
+}
+
+impl Received {
+    fn take(&mut self, out: &mut ChannelOutputs) {
+        self.events.extend(
             out.events
                 .iter()
                 .filter_map(DecoderEvent::read::<HrptImage>),
         );
-        received.images.append(&mut out.images);
-        received.progress += out.video.len();
-        at = end;
+        out.drain_live(|_| self.progress += 1);
+        self.images.extend(out.drain_images());
     }
-    received
 }
 
 fn with_quiet(mut iq: Vec<Complex<f32>>, seconds: f64) -> Vec<Complex<f32>> {
@@ -172,9 +182,10 @@ fn switching_to_metop_needs_a_new_channel_at_its_rate() {
         picture: HrptPicture::Auto,
     };
     assert!(
-        chan.apply(settings(
-            ChannelParams::new("hrpt", &metop).expect("settings")
-        ))
+        chan.apply(
+            settings(ChannelParams::new("hrpt", &metop).expect("settings")),
+            &mut ChannelOutputs::default()
+        )
         .is_err()
     );
 }
@@ -187,8 +198,9 @@ fn retuning_closes_the_picture_cut_short() {
         &transmission(HrptSatellite::Meteor, 6, RATE, 0.0),
     );
     assert!(first.events.is_empty());
-    chan.retuned();
-    let second = run(&mut chan, &[Complex::default(); 16]);
+    let mut out = ChannelOutputs::default();
+    chan.retuned(&mut out);
+    let second = run_after(&mut chan, out, &[Complex::default(); 16]);
     assert_eq!(second.events.len(), 1);
     assert!(!second.events[0].complete);
     assert_eq!(second.events[0].picture, HrptPicture::Infrared);
@@ -205,12 +217,15 @@ fn switching_satellite_closes_the_picture_under_the_old_one() {
         satellite: HrptSatellite::Noaa,
         picture: HrptPicture::Auto,
     };
-    chan.apply(settings(
-        ChannelParams::new("hrpt", &noaa).expect("settings"),
-    ))
+    let mut out = ChannelOutputs::default();
+    chan.apply(
+        settings(ChannelParams::new("hrpt", &noaa).expect("settings")),
+        &mut out,
+    )
     .expect("applies");
-    let after = run(
+    let after = run_after(
         &mut chan,
+        out,
         &with_quiet(transmission(HrptSatellite::Noaa, 3, RATE, 0.0), 2.5),
     );
     assert_eq!(after.events.len(), 2);
@@ -436,11 +451,32 @@ fn archived_metop_lines_come_back_through_the_radio() {
     assert_eq!((damaged, lines.len()), (1, 4));
     assert_eq!(lines, archived_lines(METOP_CADUS));
     with_quiet_at(&mut iq, 2.5, rate);
-    let received = run(&mut channel(HrptSatellite::Metop, HrptPicture::Auto), &iq);
+    let mut chan =
+        sdrmm_decoder_test_support::Tallied::new(channel(HrptSatellite::Metop, HrptPicture::Auto));
+    let received = run(&mut chan, &iq);
     let image = &received.events[0];
     assert_eq!((image.lines, image.width), (4, 2048));
+    assert_eq!(
+        (image.frames_damaged, chan.losses().rejected()),
+        (2, 3),
+        "each damaged unit counts once, beside the one the framer gave up"
+    );
     assert_eq!(image.first_line.as_deref(), Some("09:06:56 UTC"));
     assert_eq!(image.picture, HrptPicture::Visible);
+}
+
+/// Near the edge of what the rate 3/4 code mends, about 7 dB Es/N0, and 40 kHz off tune as a
+/// pass low on the horizon comes in, every unit still passes Reed-Solomon.
+#[test]
+fn a_weak_metop_pass_far_off_tune_comes_back_whole() {
+    let mut iq = synth::metop_signal(METOP_CADUS, metop::INPUT_RATE_HZ, -40_000.0);
+    let noise = complex_noise(5, 0.22, iq.len());
+    for (sample, noise) in iq.iter_mut().zip(noise) {
+        *sample += noise;
+    }
+    let (lines, damaged, _) = metop_lines(&iq);
+    assert_eq!((damaged, lines.len()), (1, 4));
+    assert_eq!(lines, archived_lines(METOP_CADUS));
 }
 
 #[test]
@@ -461,17 +497,17 @@ fn metop_pixels_unpack_to_the_scene() {
 
 #[test]
 fn metop_noise_alone_draws_nothing() {
-    let mut chan = channel(HrptSatellite::Metop, HrptPicture::Auto);
+    let mut chan =
+        sdrmm_decoder_test_support::Tallied::new(channel(HrptSatellite::Metop, HrptPicture::Auto));
     let noise = complex_noise(9, 0.5, (1.5 * metop::INPUT_RATE_HZ) as usize);
     let received = run(&mut chan, &noise);
     assert!(received.events.is_empty());
     assert_eq!(received.progress, 0);
-    assert_eq!(chan.rejected(), 0);
+    assert_eq!(chan.losses().rejected(), 0);
 }
 
-/// The local-only off-air `MetOp-B` recording `reference_data::metop_ahrpt_sigid` names. Its
-/// carrier jumps a quarter turn every frame or two, so about half its CADUs fail Reed-Solomon
-/// and only one AVHRR line comes through whole.
+/// The local-only off-air `MetOp-B` recording `reference_data::metop_ahrpt_sigid` names:
+/// every CADU of it passes Reed-Solomon and every AVHRR line comes through whole.
 #[test]
 fn a_recorded_metop_pass_draws_its_avhrr_lines() {
     let Some(path) = sdrmm_test_support::reference_data::metop_ahrpt_sigid() else {
@@ -481,23 +517,50 @@ fn a_recorded_metop_pass_draws_its_avhrr_lines() {
         sdrmm_decoder_test_support::cf32_le(&sdrmm_test_support::reference_data::read(&path));
     let (lines, damaged, frames) = metop_lines(&iq);
     assert!(frames - damaged > 1_000, "{damaged} of {frames} damaged");
-    assert_eq!(lines.len(), 1);
-    assert_eq!(metop::time_ms(&lines[0]), Some(METOP_RECORDED_LINE_MS));
-    assert_eq!(sdrmm_dsp::crc32_ieee(&lines[0]), METOP_RECORDED_LINE_CRC32);
+    assert_eq!(damaged, 0, "{damaged} of {frames} damaged");
+    assert_eq!(lines.len(), usize::from(METOP_RECORDED_LINES));
+    let times: Vec<u32> = lines
+        .iter()
+        .filter_map(|line| metop::time_ms(line))
+        .collect();
+    assert_eq!(times.len(), lines.len());
+    assert!(
+        times
+            .windows(2)
+            .all(|pair| (166..=167).contains(&(pair[1] - pair[0]))),
+        "{times:?}"
+    );
+    let line = lines
+        .iter()
+        .find(|line| metop::time_ms(line) == Some(METOP_RECORDED_LINE_MS))
+        .expect("the 09:21:01.302 line");
+    assert_eq!(sdrmm_dsp::crc32_ieee(line), METOP_RECORDED_LINE_CRC32);
+    assert_eq!(
+        sdrmm_dsp::crc32_ieee(&lines.concat()),
+        METOP_RECORDED_LINES_CRC32
+    );
     with_quiet_at(&mut iq, 2.5, metop::INPUT_RATE_HZ);
-    let mut chan = channel(HrptSatellite::Metop, HrptPicture::Auto);
+    let mut chan =
+        sdrmm_decoder_test_support::Tallied::new(channel(HrptSatellite::Metop, HrptPicture::Auto));
     let received = run(&mut chan, &iq);
     let image = &received.events[0];
     assert_eq!(
         (image.satellite, image.lines, image.width),
-        (HrptSatellite::Metop, 1, 2048)
+        (HrptSatellite::Metop, METOP_RECORDED_LINES, 2048)
     );
-    assert!(chan.rejected() > 0);
+    assert_eq!(
+        (image.frames_damaged, chan.losses().rejected()),
+        (3, 4),
+        "only units read on position over the noise past the cut, and the one the framer gave up"
+    );
 }
 
-/// 09:21:01.302 UTC, the one whole line of the recording.
+/// The lines of the recording, the first at 09:20:57.135 UTC.
+const METOP_RECORDED_LINES: u16 = 31;
+/// 09:21:01.302 UTC, a line in the middle of the recording.
 const METOP_RECORDED_LINE_MS: u32 = 33_661_302;
 const METOP_RECORDED_LINE_CRC32: u32 = 0xEB67_5E20;
+const METOP_RECORDED_LINES_CRC32: u32 = 0xF5B0_5295;
 
 fn scope_of(satellite: HrptSatellite) -> sdrmm_decoder::SymbolTap {
     let iq = transmission(satellite, 4, input_rate(satellite), 3_000.0);
@@ -539,4 +602,70 @@ fn the_scope_sees_four_tight_metop_qpsk_clusters() {
     assert!(tap.symbols.len() >= 2 * 50, "{} values", tap.symbols.len());
     assert_eq!(tap.symbol_rate, metop::SYMBOL_RATE);
     assert!(tap.evm < 0.1, "EVM {}", tap.evm);
+}
+
+const PASS_LINES: usize = 2_048;
+
+fn steady(line: usize, x: usize) -> u16 {
+    ((x * 7 + line * 13) % 1_000) as u16 + 8
+}
+
+/// A scene that brightens down the pass, so its stretch keeps moving.
+fn brightening(line: usize, x: usize) -> u16 {
+    ((x * 7 + line * 13) % (200 + line / 3)) as u16
+}
+
+/// Takes a NOAA pass of `lines` scan lines into a watched picture, a line a block, and hands
+/// `seen` what each block put out.
+fn watch_pass(
+    lines: usize,
+    level: fn(usize, usize) -> u16,
+    mut seen: impl FnMut(&Picture, &mut ChannelOutputs),
+) {
+    let mut picture = Picture::new(HrptSatellite::Noaa);
+    let mut out = ChannelOutputs::default();
+    let mut scan = Box::new(Scan::new());
+    for line in 0..lines {
+        for plane in &mut scan.planes {
+            for (x, pixel) in plane.iter_mut().enumerate() {
+                *pixel = level(line, x);
+            }
+        }
+        picture.add(&scan, line as u64, HrptPicture::Visible, RATE, &mut out);
+        picture.progress(HrptPicture::Visible, &mut out);
+        seen(&picture, &mut out);
+        out.reset();
+    }
+}
+
+#[test]
+fn a_redraw_of_a_steady_pass_draws_only_its_new_lines() {
+    let mut viewer = sdrmm_decoder_test_support::Viewer::default();
+    watch_pass(PASS_LINES, steady, |_, out| viewer.watch(out));
+    assert_eq!(viewer.redraws, PASS_LINES / 16);
+    assert_eq!(viewer.shown, 16 * 128 * 129 / 2, "what whole redraws drew");
+    assert_eq!(viewer.drawn, PASS_LINES);
+}
+
+#[test]
+fn a_moving_stretch_redraws_the_pass_in_proportion_to_it() {
+    let mut viewer = sdrmm_decoder_test_support::Viewer::default();
+    watch_pass(PASS_LINES, brightening, |_, out| viewer.watch(out));
+    assert!(viewer.shown > 60 * PASS_LINES, "showed {}", viewer.shown);
+    assert!(viewer.drawn <= 20 * PASS_LINES, "drew {}", viewer.drawn);
+}
+
+#[test]
+fn the_live_view_shows_the_pass_as_the_held_stretch_draws_it() {
+    let mut redraws = 0;
+    watch_pass(400, brightening, |picture, out| {
+        let Some(live) = out.video().last() else {
+            return;
+        };
+        let look = picture.look.held().expect("a look once it draws");
+        let whole = VideoPicture::drawn(|drawn| picture.imagery.draw(look, 0, drawn));
+        assert!(*live == whole, "redraw {redraws} at {} lines", live.height);
+        redraws += 1;
+    });
+    assert!(redraws >= 400 / 16, "{redraws} redraws");
 }

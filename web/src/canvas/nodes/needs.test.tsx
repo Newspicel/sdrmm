@@ -11,7 +11,7 @@ import { ChannelFace } from "./ChannelFace";
 import { DecoderLogFace } from "./DecoderLogFace";
 import { HuntFace } from "./HuntFace";
 import { SWEEP_WANTS, unwiredOf } from "./needs";
-import { AudioRecorderFace, BasebandRecorderFace, RecorderFace } from "./RecorderFaces";
+import { AudioRecorderFace, RecorderFace } from "./RecorderFaces";
 import { RotatorFace } from "./RotatorFace";
 import { ScannerFace } from "./ScannerFace";
 import { ScheduleFace } from "./ScheduleFace";
@@ -120,7 +120,6 @@ describe("a missing wire is never said in words, nor a fault", () => {
       [ChannelFace, placed("ch", catalogBody("channel"))],
       [RecorderFace, placed("rec", catalogBody("recorder"))],
       [AudioRecorderFace, placed("wav", catalogBody("audio_recorder"))],
-      [BasebandRecorderFace, placed("bb", catalogBody("baseband_recorder"))],
       [ScheduleFace, placed("clock", catalogBody("schedule"))],
       [DecoderLogFace, placed("log", catalogBody("decoder_log"))],
     ];

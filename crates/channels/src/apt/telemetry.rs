@@ -8,6 +8,7 @@ const MIN_RAMP_CORRELATION: f64 = 0.98;
 const ID_WEDGES: usize = 6;
 const RAMP_SPAN: usize = ZERO_WEDGE * WEDGE_LINES;
 const FULL_SCALE: f32 = 255.0;
+const COARSE_STEP: f32 = 64.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Calibration {
@@ -16,6 +17,15 @@ pub(crate) struct Calibration {
 }
 
 impl Calibration {
+    /// Rounded to steps well under a grey level, so the noise of a reading does not move it.
+    pub(crate) fn coarse(self) -> Self {
+        let round = |raw: f32| (raw / COARSE_STEP).round() * COARSE_STEP;
+        Self {
+            black: round(self.black),
+            white: round(self.white),
+        }
+    }
+
     pub(crate) fn level(self, raw: u16) -> u8 {
         let span = (self.white - self.black).max(1.0);
         ((f32::from(raw) - self.black) / span * FULL_SCALE)

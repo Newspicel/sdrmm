@@ -12,9 +12,9 @@ poppler's `pdftotext`. `--check` compares with the committed Rust; `dvbs2_spec_c
 checks the DVB-S2 tables, ring ratios, labels and interleavers. CI runs both checks.
 
 ```
-python3 crates/modem-test-support/scripts/s2x_tables.py --cache /tmp/etsi --out crates/channels/src/datv/dvbs2
-python3 crates/modem-test-support/scripts/s2x_tables.py --cache /tmp/etsi --out crates/channels/src/datv/dvbs2 --check
-python3 crates/modem-test-support/scripts/dvbs2_spec_check.py --cache /tmp/etsi --dvbs2 crates/channels/src/datv/dvbs2
+python3 crates/modem-test-support/scripts/s2x_tables.py --cache /tmp/etsi --points crates/channels/src/datv/dvbs2/s2x --tables crates/modem/src/dvb/ldpc/tables
+python3 crates/modem-test-support/scripts/s2x_tables.py --cache /tmp/etsi --points crates/channels/src/datv/dvbs2/s2x --tables crates/modem/src/dvb/ldpc/tables --check
+python3 crates/modem-test-support/scripts/dvbs2_spec_check.py --cache /tmp/etsi --frame crates/channels/src/datv/dvbs2/frame.rs --ldpc crates/modem/src/dvb/ldpc/tables
 ```
 
 ## Independent recordings

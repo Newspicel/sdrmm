@@ -226,6 +226,25 @@ fn iq_samples_travel_as_sixteen_bits_beside_their_scale() {
     assert_eq!(out, samples);
 }
 
+fn iq(samples: &[i16]) -> IqFrame<'_> {
+    IqFrame {
+        stream_id: 0x8100,
+        seq: 1,
+        timestamp: 0,
+        sample_rate: 24_000.0,
+        center_hz: 145_800_000.0,
+        scale: 1.0,
+        samples,
+    }
+}
+
+#[test]
+fn an_iq_frame_without_whole_pairs_is_refused() {
+    assert_eq!(iq(&[]).encode(), Err(FrameError::Shape));
+    assert_eq!(iq(&[1, 2, 3]).encode(), Err(FrameError::Shape));
+    assert!(iq(&[1, 2]).encode().is_ok());
+}
+
 fn video(channels: u8, jpeg: &[u8]) -> VideoFrame<'_> {
     VideoFrame {
         stream_id: 0x8001,

@@ -28,7 +28,7 @@ fn tuned(report_s: u16) -> ChannelSettings {
 }
 
 fn channel(report_s: u16) -> SidChannel {
-    SidChannel::new(ChannelCtx { input_rate: RATE }, tuned(report_s)).expect("builds")
+    SidChannel::new(ChannelCtx::at(RATE), tuned(report_s)).expect("builds")
 }
 
 fn air(seconds: f64, tones: &[(f64, f32)], seed: u32) -> Vec<Complex<f32>> {
@@ -117,8 +117,19 @@ fn the_lo_artifact_hides_the_station_it_lands_on() {
 }
 
 #[test]
+fn a_station_comes_back_once_the_lo_artifact_leaves_it() {
+    let mut channel = channel(1);
+    channel.lo_artifact_at(Some(23_400.0 - CENTRE_HZ));
+    channel.lo_artifact_at(None);
+    let report = reports(&mut channel, &air(1.2, &[], 7))
+        .pop()
+        .expect("a report");
+    assert_eq!(report.stations.len(), STATIONS.len());
+}
+
+#[test]
 fn settings_out_of_range_are_refused() {
-    let ctx = ChannelCtx { input_rate: RATE };
+    let ctx = ChannelCtx::at(RATE);
     let bad = |report_s, threshold_db| {
         settings(
             ChannelParams::new(
@@ -134,16 +145,16 @@ fn settings_out_of_range_are_refused() {
     assert!(SidChannel::new(ctx, bad(0, 3.0)).is_err());
     assert!(SidChannel::new(ctx, bad(5, 0.5)).is_err());
     assert!(SidChannel::new(ctx, bad(5, f32::NAN)).is_err());
-    assert!(
-        SidChannel::new(
-            ChannelCtx {
-                input_rate: 8_000.0
-            },
-            bad(5, 3.0)
-        )
-        .is_err()
-    );
+    assert!(SidChannel::new(ChannelCtx::at(8_000.0), bad(5, 3.0)).is_err());
     let mut channel = channel(5);
-    assert!(channel.apply(tuned(61)).is_err());
-    assert!(channel.apply(tuned(10)).is_ok());
+    assert!(
+        channel
+            .apply(tuned(61), &mut ChannelOutputs::default())
+            .is_err()
+    );
+    assert!(
+        channel
+            .apply(tuned(10), &mut ChannelOutputs::default())
+            .is_ok()
+    );
 }

@@ -10,32 +10,19 @@ use std::{
 use crate::{
     DeviceError, GapScope, Recovery, RestartPolicy, RxSink, SILENT_STREAM_TIMEOUT, SampleConverter,
     UNKNOWN_ERROR, Uncertainty, Worker, lock,
+    worker::{Claim, Faults},
 };
 
+mod loss;
 #[cfg(feature = "usb")]
 mod usb;
+
+pub use loss::{BlockGap, Counter, Loss, SequenceGap, Sequenced, Stamped, TimestampGap};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StreamFailure {
     pub reason: String,
     pub gone: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct BlockGap {
-    pub exact: u64,
-    pub estimated: u64,
-}
-
-impl BlockGap {
-    #[must_use]
-    pub fn from_bytes(exact: u64, estimated: u64, bytes_per_sample: u64) -> Self {
-        let width = bytes_per_sample.max(1);
-        Self {
-            exact: exact.div_ceil(width),
-            estimated: estimated.div_ceil(width),
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -55,9 +42,9 @@ pub trait CaptureStream: Send + 'static {
 
     fn stop_handle(&self) -> Self::Stop;
     fn next_block(&self, timeout: Duration) -> Next<Self::Block>;
-    fn dropped(&self) -> u64;
-    fn block_gap(&self, _block: &Self::Block, _bytes_per_sample: u64) -> Option<BlockGap> {
-        None
+    /// What the transport lost just before `block`, asked once per block before it is converted.
+    fn loss(&self, _block: &Self::Block, _bytes_per_sample: u64) -> Loss {
+        Loss::None
     }
     fn failure(&self) -> StreamFailure;
 }
@@ -68,6 +55,11 @@ pub trait CaptureRadio: Send + Sync + 'static {
     fn arm(&self) -> Result<Self::Stream, DeviceError>;
 
     fn disarm(&self) {}
+
+    /// The rate the radio streams at now, for a radio whose rate can change while it streams.
+    fn streaming_rate(&self) -> Option<f64> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -254,26 +246,33 @@ impl<R: CaptureRadio> Capture<R> {
             }
         };
         *lock(&self.stop) = Some(stream.stop_handle());
+        self.hold.capturing.store(true, Ordering::Release);
         let stop = self.stop.clone();
         let armed = radio.clone();
         let hold = self.hold.clone();
-        let started = self.worker.start(config.thread_name, move |running| {
-            hold.capturing.store(true, Ordering::Release);
-            let shared = Shared {
-                published: &stop,
-                running,
-                hold: &hold,
-            };
-            supervise(stream, &*armed, &shared, sink, converter, &config);
-            hold.capturing.store(false, Ordering::Release);
-            hold.set_parked(false);
-        });
+        let faults = Faults::of([&sink]);
+        let started = self
+            .worker
+            .start(config.thread_name, faults, move |running| {
+                let _released = Claim::new(|| {
+                    armed.disarm();
+                    hold.capturing.store(false, Ordering::Release);
+                    hold.set_parked(false);
+                });
+                let shared = Shared {
+                    published: &stop,
+                    running,
+                    hold: &hold,
+                };
+                supervise(stream, &*armed, &shared, sink, converter, &config);
+            });
         match started {
             Ok(()) => {
                 self.radio = Some(radio);
                 Ok(())
             }
             Err(e) => {
+                self.hold.capturing.store(false, Ordering::Release);
                 *lock(&self.stop) = None;
                 radio.disarm();
                 Err(e)
@@ -311,12 +310,26 @@ struct Shared<'a, S: StopHandle> {
     hold: &'a HoldState,
 }
 
+/// Runs the capture to its end, then takes the radio back once the last stream is dropped, so a
+/// radio that lends its buffers to a stream is never torn down under one.
 fn supervise<R: CaptureRadio, C: SampleConverter>(
-    mut stream: R::Stream,
+    stream: R::Stream,
     radio: &R,
     shared: &Shared<'_, <R::Stream as CaptureStream>::Stop>,
     mut sink: RxSink,
     mut converter: C,
+    config: &CaptureConfig,
+) {
+    restart_in_place(stream, radio, shared, &mut sink, &mut converter, config);
+    radio.disarm();
+}
+
+fn restart_in_place<R: CaptureRadio, C: SampleConverter>(
+    mut stream: R::Stream,
+    radio: &R,
+    shared: &Shared<'_, <R::Stream as CaptureStream>::Stop>,
+    sink: &mut RxSink,
+    converter: &mut C,
     config: &CaptureConfig,
 ) {
     let Shared {
@@ -325,18 +338,10 @@ fn supervise<R: CaptureRadio, C: SampleConverter>(
         hold,
     } = *shared;
     let mut policy = config.restart;
-    let mut dropped = 0u64;
     loop {
         let started = Instant::now();
-        let Some((failure, quiet)) = drain(
-            &stream,
-            running,
-            &mut sink,
-            &mut converter,
-            &mut dropped,
-            config,
-            &hold.wanted,
-        ) else {
+        let Some((failure, quiet)) = drain(&stream, running, sink, converter, config, &hold.wanted)
+        else {
             break;
         };
         if !running.load(Ordering::Acquire) {
@@ -348,21 +353,14 @@ fn supervise<R: CaptureRadio, C: SampleConverter>(
             radio.disarm();
             converter.reset();
             hold.park(running);
-            let Some(fresh) = rearm(
-                radio,
-                running,
-                &mut policy,
-                &mut sink,
-                config,
-                Duration::ZERO,
-            ) else {
+            let Some(fresh) = rearm(radio, running, &mut policy, sink, config, Duration::ZERO)
+            else {
                 break;
             };
             *lock(published) = Some(fresh.stop_handle());
-            let deaf = (held.elapsed().as_secs_f64() * config.sample_rate).ceil() as u64;
+            let deaf = (held.elapsed().as_secs_f64() * live_rate(radio, config)).ceil() as u64;
             sink.deaf(deaf);
             sink.realigned(Uncertainty::Rearmed, UNKNOWN_ERROR, GapScope::Lane);
-            dropped = 0;
             stream = fresh;
             continue;
         }
@@ -388,7 +386,7 @@ fn supervise<R: CaptureRadio, C: SampleConverter>(
         let recovering = Instant::now();
         drop(stream);
         converter.reset();
-        let Some(fresh) = rearm(radio, running, &mut policy, &mut sink, config, delay) else {
+        let Some(fresh) = rearm(radio, running, &mut policy, sink, config, delay) else {
             break;
         };
         *lock(published) = Some(fresh.stop_handle());
@@ -397,13 +395,18 @@ fn supervise<R: CaptureRadio, C: SampleConverter>(
         }
         tracing::info!(radio = config.radio, attempt, "stream restarted");
         let lost =
-            ((quiet + recovering.elapsed()).as_secs_f64() * config.sample_rate).ceil() as u64;
+            ((quiet + recovering.elapsed()).as_secs_f64() * live_rate(radio, config)).ceil() as u64;
         sink.dropped_estimate(lost, lost, GapScope::Lane);
         sink.realigned(Uncertainty::Rearmed, UNKNOWN_ERROR, GapScope::Lane);
-        dropped = 0;
         stream = fresh;
     }
-    radio.disarm();
+}
+
+fn live_rate<R: CaptureRadio>(radio: &R, config: &CaptureConfig) -> f64 {
+    radio
+        .streaming_rate()
+        .filter(|rate| rate.is_finite() && *rate > 0.0)
+        .unwrap_or(config.sample_rate)
 }
 
 fn rearm<R: CaptureRadio>(
@@ -453,18 +456,8 @@ pub fn drain_stream<S: CaptureStream, C: SampleConverter>(
     converter: &mut C,
     config: &CaptureConfig,
 ) -> Option<StreamFailure> {
-    let mut dropped = 0;
     let unheld = AtomicBool::new(false);
-    drain(
-        stream,
-        running,
-        sink,
-        converter,
-        &mut dropped,
-        config,
-        &unheld,
-    )
-    .map(|(failure, _)| failure)
+    drain(stream, running, sink, converter, config, &unheld).map(|(failure, _)| failure)
 }
 
 fn drain<S: CaptureStream, C: SampleConverter>(
@@ -472,7 +465,6 @@ fn drain<S: CaptureStream, C: SampleConverter>(
     running: &AtomicBool,
     sink: &mut RxSink,
     converter: &mut C,
-    dropped: &mut u64,
     config: &CaptureConfig,
     held: &AtomicBool,
 ) -> Option<(StreamFailure, Duration)> {
@@ -491,11 +483,12 @@ fn drain<S: CaptureStream, C: SampleConverter>(
         match stream.next_block(config.poll) {
             Next::Block(block) => {
                 last_block = Instant::now();
-                let lost_transfers = book_gap(stream, &block, sink, converter, dropped);
-                let samples = converter.convert(&block);
-                if lost_transfers > 0 {
-                    book_lost_transfers(lost_transfers, samples.len() as u64, sink, config);
+                let loss = stream.loss(&block, converter.bytes_per_sample());
+                if loss.is_loss() {
+                    converter.reset();
                 }
+                let samples = converter.convert(&block);
+                book(loss, samples.len() as u64, sink, config);
                 for chunk in samples.chunks(chunk_size) {
                     sink.push(chunk);
                 }
@@ -517,55 +510,32 @@ fn drain<S: CaptureStream, C: SampleConverter>(
     None
 }
 
-fn book_gap<S: CaptureStream, C: SampleConverter>(
-    stream: &S,
-    block: &S::Block,
-    sink: &mut RxSink,
-    converter: &mut C,
-    dropped: &mut u64,
-) -> u64 {
-    if let Some(gap) = stream.block_gap(block, converter.bytes_per_sample()) {
-        book_block_gap(gap, sink, converter);
-        return 0;
+/// Books what the transport lost before a block of `delivered` samples, ahead of the block.
+fn book(loss: Loss, delivered: u64, sink: &mut RxSink, config: &CaptureConfig) {
+    match loss {
+        Loss::None => {}
+        Loss::Samples(gap) => {
+            if gap.exact > 0 {
+                sink.dropped(gap.exact);
+            }
+            if gap.estimated > 0 {
+                sink.dropped_estimate(gap.estimated, gap.estimated, GapScope::Lane);
+            }
+        }
+        Loss::Transfers(0) => {}
+        Loss::Transfers(transfers) => {
+            let lost = transfers.saturating_mul(delivered);
+            tracing::warn!(
+                radio = config.radio,
+                transfers,
+                lost,
+                "transport dropped transfers"
+            );
+            let error = if lost == 0 { UNKNOWN_ERROR } else { lost };
+            sink.dropped_estimate(lost, error, GapScope::Lane);
+        }
+        Loss::Unsized => sink.realigned(Uncertainty::Overflow, UNKNOWN_ERROR, GapScope::Lane),
     }
-    let total = stream.dropped();
-    if total <= *dropped {
-        return 0;
-    }
-    let lost = total - *dropped;
-    *dropped = total;
-    converter.reset();
-    lost
-}
-
-fn book_block_gap<C: SampleConverter>(gap: BlockGap, sink: &mut RxSink, converter: &mut C) {
-    if gap == BlockGap::default() {
-        return;
-    }
-    converter.reset();
-    if gap.exact > 0 {
-        sink.dropped(gap.exact);
-    }
-    if gap.estimated > 0 {
-        sink.dropped_estimate(gap.estimated, gap.estimated, GapScope::Lane);
-    }
-}
-
-fn book_lost_transfers(
-    transfers: u64,
-    per_transfer: u64,
-    sink: &mut RxSink,
-    config: &CaptureConfig,
-) {
-    let lost = transfers.saturating_mul(per_transfer);
-    tracing::warn!(
-        radio = config.radio,
-        transfers,
-        lost,
-        "transport dropped transfers"
-    );
-    let error = if lost == 0 { UNKNOWN_ERROR } else { lost };
-    sink.dropped_estimate(lost, error, GapScope::Lane);
 }
 
 #[cfg(test)]
@@ -573,7 +543,7 @@ mod tests {
     use std::{
         collections::VecDeque,
         sync::{
-            atomic::{AtomicU64, AtomicUsize, Ordering},
+            atomic::{AtomicUsize, Ordering},
             mpsc,
         },
     };
@@ -584,8 +554,8 @@ mod tests {
     #[derive(Clone, Debug)]
     enum Step {
         Block(Vec<u8>),
-        AfterGap(BlockGap, Vec<u8>),
-        AfterLostTransfers(u64, Vec<u8>),
+        After(Loss, Vec<u8>),
+        AfterBytes(BlockGap, Vec<u8>),
         Quiet,
         Fail { reason: &'static str, gone: bool },
     }
@@ -607,8 +577,8 @@ mod tests {
         failure: Mutex<Option<StreamFailure>>,
         stop: FakeStop,
         stop_on_failure: Option<Arc<AtomicBool>>,
-        gap: Mutex<Option<BlockGap>>,
-        lost_transfers: AtomicU64,
+        loss: Mutex<Loss>,
+        bytes: Mutex<Option<BlockGap>>,
     }
 
     impl CaptureStream for FakeStream {
@@ -623,12 +593,12 @@ mod tests {
             let step = lock(&self.steps).pop_front();
             match step {
                 Some(Step::Block(bytes)) => Next::Block(bytes),
-                Some(Step::AfterGap(gap, bytes)) => {
-                    *lock(&self.gap) = Some(gap);
+                Some(Step::After(loss, bytes)) => {
+                    *lock(&self.loss) = loss;
                     Next::Block(bytes)
                 }
-                Some(Step::AfterLostTransfers(transfers, bytes)) => {
-                    self.lost_transfers.fetch_add(transfers, Ordering::SeqCst);
+                Some(Step::AfterBytes(gap, bytes)) => {
+                    *lock(&self.bytes) = Some(gap);
                     Next::Block(bytes)
                 }
                 Some(Step::Quiet) | None => Next::Idle,
@@ -645,14 +615,18 @@ mod tests {
             }
         }
 
-        fn dropped(&self) -> u64 {
-            self.lost_transfers.load(Ordering::SeqCst)
-        }
-
-        fn block_gap(&self, _block: &Vec<u8>, bytes_per_sample: u64) -> Option<BlockGap> {
-            lock(&self.gap)
-                .take()
-                .map(|bytes| BlockGap::from_bytes(bytes.exact, bytes.estimated, bytes_per_sample))
+        fn loss(&self, _block: &Vec<u8>, bytes_per_sample: u64) -> Loss {
+            let bytes = lock(&self.bytes).take();
+            bytes.map_or_else(
+                || std::mem::take(&mut *lock(&self.loss)),
+                |bytes| {
+                    Loss::samples(BlockGap::from_bytes(
+                        bytes.exact,
+                        bytes.estimated,
+                        bytes_per_sample,
+                    ))
+                },
+            )
         }
 
         fn failure(&self) -> StreamFailure {
@@ -674,6 +648,7 @@ mod tests {
         unplugged: AtomicBool,
         stop_on_failure: AtomicBool,
         running: Mutex<Option<Arc<AtomicBool>>>,
+        rate: Mutex<Option<f64>>,
     }
 
     impl FakeRadio {
@@ -688,6 +663,7 @@ mod tests {
                 unplugged: AtomicBool::new(false),
                 stop_on_failure: AtomicBool::new(false),
                 running: Mutex::new(None),
+                rate: Mutex::new(None),
             })
         }
 
@@ -746,14 +722,18 @@ mod tests {
                     .load(Ordering::SeqCst)
                     .then(|| lock(&self.running).clone())
                     .flatten(),
-                gap: Mutex::new(None),
-                lost_transfers: AtomicU64::new(0),
+                loss: Mutex::new(Loss::None),
+                bytes: Mutex::new(None),
             })
         }
 
         fn disarm(&self) {
             self.disarms.fetch_add(1, Ordering::SeqCst);
             self.armed.store(false, Ordering::SeqCst);
+        }
+
+        fn streaming_rate(&self) -> Option<f64> {
+            *lock(&self.rate)
         }
     }
 
@@ -798,6 +778,17 @@ mod tests {
         fn bytes_per_sample(&self) -> u64 {
             self.width as u64
         }
+    }
+
+    #[derive(Debug)]
+    struct BrokenConverter;
+
+    impl SampleConverter for BrokenConverter {
+        fn convert(&mut self, _bytes: &[u8]) -> &[Sample] {
+            panic!("the converter broke");
+        }
+
+        fn reset(&mut self) {}
     }
 
     fn config() -> CaptureConfig {
@@ -1114,102 +1105,122 @@ mod tests {
         BlockGap { exact, estimated }
     }
 
+    type LossCase = (&'static str, Loss, [u64; 3], Vec<LaneEvent>, usize);
+
+    fn estimated_gap(at: u64, error: u64) -> LaneEvent {
+        LaneEvent::Uncertain {
+            at,
+            error,
+            scope: GapScope::Lane,
+            cause: Uncertainty::EstimatedGap,
+        }
+    }
+
     #[test]
-    fn drain_books_a_failed_transfer_as_an_estimated_gap() {
-        let radio = FakeRadio::with([vec![
-            Step::Block(vec![1, 2]),
-            Step::AfterGap(gap(3, 5), vec![3]),
-            Step::AfterGap(gap(0, 0), vec![4]),
-            Step::AfterGap(gap(4, 0), vec![5]),
-            gone(),
-        ]]);
-        let run = supervised(&radio, config());
-        assert_eq!(
-            run.blocks,
-            vec![vec![1.0, 2.0], vec![3.0], vec![4.0], vec![5.0]]
-        );
-        assert_eq!(run.starts, vec![0, 10, 11, 16]);
-        assert_eq!(
-            run.events,
-            vec![LaneEvent::Uncertain {
-                at: 10,
-                error: 5,
-                scope: GapScope::Lane,
-                cause: Uncertainty::EstimatedGap,
-            }],
-            "only the estimated part is uncertain"
-        );
-        assert_eq!(
-            run.resets, 2,
-            "only a real gap breaks the converter's carry"
-        );
+    fn every_loss_a_stream_reports_is_booked_before_its_block() {
+        let overflow = LaneEvent::Uncertain {
+            at: 2,
+            error: UNKNOWN_ERROR,
+            scope: GapScope::Lane,
+            cause: Uncertainty::Overflow,
+        };
+        let cases: [LossCase; 8] = [
+            ("none", Loss::None, [0, 2, 4], vec![], 0),
+            (
+                "empty samples",
+                Loss::Samples(gap(0, 0)),
+                [0, 2, 4],
+                vec![],
+                0,
+            ),
+            ("no transfers", Loss::Transfers(0), [0, 2, 4], vec![], 0),
+            ("exact", Loss::exact(3), [0, 5, 7], vec![], 1),
+            (
+                "estimated",
+                Loss::estimated(5),
+                [0, 7, 9],
+                vec![estimated_gap(7, 5)],
+                1,
+            ),
+            (
+                "exact and estimated",
+                Loss::samples(gap(3, 5)),
+                [0, 10, 12],
+                vec![estimated_gap(10, 5)],
+                1,
+            ),
+            (
+                "transfers",
+                Loss::transfers(2),
+                [0, 6, 8],
+                vec![estimated_gap(6, 4)],
+                1,
+            ),
+            ("unsized", Loss::Unsized, [0, 2, 4], vec![overflow], 1),
+        ];
+        for (name, loss, starts, events, resets) in cases {
+            let radio = FakeRadio::with([vec![
+                Step::Block(vec![1, 2]),
+                Step::After(loss, vec![3, 4]),
+                Step::Block(vec![5, 6]),
+                gone(),
+            ]]);
+            let run = supervised(&radio, config());
+            assert_eq!(
+                run.blocks,
+                vec![vec![1.0, 2.0], vec![3.0, 4.0], vec![5.0, 6.0]],
+                "{name}"
+            );
+            assert_eq!(run.starts, starts, "{name}");
+            assert_eq!(run.events, events, "{name}");
+            assert_eq!(
+                run.resets, resets,
+                "{name}: only a loss breaks the converter's carry"
+            );
+        }
     }
 
     #[test]
     fn a_byte_gap_is_counted_in_samples_of_the_converter_width() {
         let radio = FakeRadio::with([vec![
             Step::Block(vec![1, 0, 0, 0]),
-            Step::AfterGap(gap(16, 8), vec![2, 0, 0, 0]),
+            Step::AfterBytes(gap(16, 8), vec![2, 0, 0, 0]),
             gone(),
         ]]);
         let run = supervised_with(&radio, config(), FakeConverter::bytes(4));
         assert_eq!(run.blocks, vec![vec![1.0], vec![2.0]]);
         assert_eq!(run.starts, vec![0, 7]);
-        assert_eq!(
-            run.events,
-            vec![LaneEvent::Uncertain {
-                at: 7,
-                error: 2,
-                scope: GapScope::Lane,
-                cause: Uncertainty::EstimatedGap,
-            }]
-        );
-    }
-
-    #[test]
-    fn a_part_sample_of_missing_bytes_rounds_up() {
-        assert_eq!(BlockGap::from_bytes(5, 8, 4), gap(2, 2));
-        assert_eq!(BlockGap::from_bytes(3, 0, 0), gap(3, 0));
-    }
-
-    #[test]
-    fn transfers_lost_without_a_block_gap_are_booked_as_estimated() {
-        let radio = FakeRadio::with([vec![
-            Step::Block(vec![1, 2]),
-            Step::AfterLostTransfers(2, vec![3, 4]),
-            Step::Block(vec![5]),
-            gone(),
-        ]]);
-        let run = supervised(&radio, config());
-        assert_eq!(run.starts, vec![0, 6, 8]);
-        assert_eq!(
-            run.events,
-            vec![LaneEvent::Uncertain {
-                at: 6,
-                error: 4,
-                scope: GapScope::Lane,
-                cause: Uncertainty::EstimatedGap,
-            }]
-        );
-        assert_eq!(run.resets, 1);
+        assert_eq!(run.events, vec![estimated_gap(7, 2)]);
     }
 
     #[test]
     fn transfers_lost_before_an_empty_block_have_an_unknown_error() {
         let radio = FakeRadio::with([vec![
             Step::Block(vec![1]),
-            Step::AfterLostTransfers(1, Vec::new()),
+            Step::After(Loss::transfers(1), Vec::new()),
             gone(),
         ]]);
         let run = supervised(&radio, config());
-        assert_eq!(
-            run.events,
-            vec![LaneEvent::Uncertain {
-                at: 1,
-                error: UNKNOWN_ERROR,
-                scope: GapScope::Lane,
+        assert_eq!(run.events, vec![estimated_gap(1, UNKNOWN_ERROR)]);
+    }
+
+    #[test]
+    fn a_restart_books_its_gap_at_the_rate_the_radio_streams_now() {
+        let radio = FakeRadio::with([stalled(), vec![Step::Block(vec![2]), gone()]]);
+        *lock(&radio.rate) = Some(1_000_000.0);
+        let run = supervised(&radio, config());
+        let lost = run.events.iter().find_map(|event| match event {
+            LaneEvent::Uncertain {
+                error,
                 cause: Uncertainty::EstimatedGap,
-            }]
+                ..
+            } => Some(*error),
+            _ => None,
+        });
+        assert!(
+            lost.is_some_and(|lost| lost > 0),
+            "the restart took time at the radio's rate: {:?}",
+            run.events
         );
     }
 
@@ -1283,6 +1294,55 @@ mod tests {
             assert!(!radio.is_armed(), "the radio was left armed after a stop");
             assert!(radio.disarms() > 0);
         }
+    }
+
+    #[test]
+    fn a_hold_right_after_start_waits_for_the_receiver_to_let_go() {
+        for _ in 0..32 {
+            let quiet = || vec![Step::Quiet];
+            let radio = FakeRadio::with([quiet(), quiet()]);
+            let mut capture = Capture::new();
+            let hold = capture.hold_handle();
+            capture
+                .start(
+                    radio.clone(),
+                    FakeConverter::default(),
+                    RxSink::new(|_, _| {}),
+                    config(),
+                )
+                .expect("start");
+            hold.hold(Duration::from_secs(5))
+                .expect("the receiver yields");
+            assert!(
+                !radio.is_armed(),
+                "the hold returned with the receiver still on the front end"
+            );
+            hold.release();
+            capture.stop();
+        }
+    }
+
+    #[test]
+    fn a_panicking_capture_faults_the_sink_and_lets_go_of_the_radio() {
+        let radio = FakeRadio::with([vec![Step::Block(vec![1])]]);
+        let (fault_tx, fault_rx) = mpsc::channel();
+        let sink = RxSink::with_fatal_handler(
+            |_, _| {},
+            move |err| {
+                let _ = fault_tx.send(err.to_string());
+            },
+        );
+        let mut capture = Capture::new();
+        capture
+            .start(radio.clone(), BrokenConverter, sink, config())
+            .expect("start");
+        let fault = fault_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the panic reaches the engine");
+        assert!(fault.contains("panicked"), "{fault}");
+        assert!(fault.contains("the converter broke"), "{fault}");
+        assert!(!radio.is_armed(), "a panicked capture left the radio armed");
+        capture.stop();
     }
 
     #[test]

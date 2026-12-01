@@ -1,12 +1,12 @@
 use std::{
     fs::{self, File},
-    io::{BufWriter, Read, Write},
+    io::{BufWriter, ErrorKind, Read, Write},
     path::{Path, PathBuf},
 };
 
 use crate::{
-    DATA_SUFFIX, DATATYPE_CF32_LE, META_SUFFIX, SIGMF_VERSION, SigmfError, SigmfMeta, data_path,
-    lane_of, meta_path, publish_meta, scan_collections, tmp_meta_path,
+    BYTES_PER_SAMPLE, DATA_SUFFIX, DATATYPE_CF32_LE, META_SUFFIX, SIGMF_VERSION, SigmfError,
+    SigmfMeta, data_path, lane_of, meta_path, publish_meta, scan_collections, tmp_meta_path,
 };
 
 mod archive;
@@ -20,6 +20,10 @@ pub use datatype::Datatype;
 pub const MAX_IMPORT_NAME_LEN: usize = 96;
 
 const CHUNK_SAMPLES: usize = 64 * 1024;
+/// Names the uploaded dataset file, which the stored copy is not.
+const DATASET_KEY: &str = "core:dataset";
+/// Hashes the uploaded bytes, which a conversion changes.
+const HASH_KEY: &str = "core:sha512";
 
 #[derive(Debug)]
 pub struct Imported {
@@ -33,41 +37,113 @@ pub fn import_pair(
     meta_json: &[u8],
     data: impl Read,
 ) -> Result<Imported, SigmfError> {
-    let name = sanitize(name)?;
-    let mut meta: SigmfMeta = serde_json::from_slice(meta_json)?;
-    let datatype = Datatype::parse(&meta.global.datatype)
-        .ok_or_else(|| SigmfError::UnsupportedDatatype(meta.global.datatype.clone()))?;
-    fs::create_dir_all(dir)?;
-    let stem = unique_stem(dir, &name)?;
-    let samples = match convert(&stem, datatype, data) {
-        Ok(samples) => samples,
-        Err(err) => {
-            let _ = fs::remove_file(data_path(&stem));
-            return Err(err);
-        }
-    };
-
-    DATATYPE_CF32_LE.clone_into(&mut meta.global.datatype);
-    if meta.global.version.is_empty() {
-        SIGMF_VERSION.clone_into(&mut meta.global.version);
-    }
-    if meta.global.name.is_none() {
-        meta.global.name = Some(name);
-    }
-    if let Err(err) = publish_meta(&stem, &meta) {
-        let _ = fs::remove_file(data_path(&stem));
-        let _ = fs::remove_file(tmp_meta_path(&stem));
-        return Err(err);
-    }
-    Ok(Imported { stem, samples })
+    import_read(dir, Upload::parse(name, meta_json)?, data)
 }
 
 pub fn import_archive(dir: &Path, archive: impl Read) -> Result<Imported, SigmfError> {
     fs::create_dir_all(dir)?;
     match read_archive(archive, dir)? {
-        Archive::Pair(Member { name, meta, data }) => import_pair(dir, &name, &meta, data.open()?),
+        Archive::Pair(member) => import_member(dir, member),
         Archive::Collection(collection) => crate::collection::import_collection(dir, collection),
     }
+}
+
+fn import_read(dir: &Path, upload: Upload, data: impl Read) -> Result<Imported, SigmfError> {
+    fs::create_dir_all(dir)?;
+    let (stem, out) = claim_stem(dir, &upload.name)?;
+    let samples = convert(out, upload.datatype, data);
+    upload.publish(stem, samples)
+}
+
+/// A spooled cf32 member already holds the bytes the library stores, so it lands by rename
+/// instead of being copied a second time.
+fn import_member(dir: &Path, mut member: Member) -> Result<Imported, SigmfError> {
+    let upload = Upload::parse(&member.name, &member.meta)?;
+    if !upload.stored_as_is() {
+        return import_read(dir, upload, member.data.open()?);
+    }
+    let (stem, placeholder) = claim_stem(dir, &upload.name)?;
+    drop(placeholder);
+    let samples = member
+        .data
+        .land(&data_path(&stem))
+        .map_err(SigmfError::from)
+        .and_then(|()| stored_samples(&stem));
+    upload.publish(stem, samples)
+}
+
+struct Upload {
+    name: String,
+    meta: SigmfMeta,
+    datatype: Datatype,
+}
+
+impl Upload {
+    fn parse(name: &str, meta_json: &[u8]) -> Result<Self, SigmfError> {
+        let name = sanitize(name)?;
+        let meta: SigmfMeta = serde_json::from_slice(meta_json)?;
+        let datatype = Datatype::parse(&meta.global.datatype)
+            .ok_or_else(|| SigmfError::UnsupportedDatatype(meta.global.datatype.clone()))?;
+        refuse_padding(&meta)?;
+        Ok(Self {
+            name,
+            meta,
+            datatype,
+        })
+    }
+
+    fn stored_as_is(&self) -> bool {
+        Datatype::parse(DATATYPE_CF32_LE) == Some(self.datatype)
+    }
+
+    fn publish(
+        self,
+        stem: PathBuf,
+        samples: Result<u64, SigmfError>,
+    ) -> Result<Imported, SigmfError> {
+        let samples = match samples {
+            Ok(samples) => samples,
+            Err(err) => {
+                let _ = fs::remove_file(data_path(&stem));
+                return Err(err);
+            }
+        };
+        let converted = !self.stored_as_is();
+        let Self { name, mut meta, .. } = self;
+        DATATYPE_CF32_LE.clone_into(&mut meta.global.datatype);
+        if meta.global.version.is_empty() {
+            SIGMF_VERSION.clone_into(&mut meta.global.version);
+        }
+        if meta.global.name.is_none() {
+            meta.global.name = Some(name);
+        }
+        meta.global.extra.remove(DATASET_KEY);
+        if converted {
+            meta.global.extra.remove(HASH_KEY);
+        }
+        if let Err(err) = publish_meta(&stem, &meta) {
+            let _ = fs::remove_file(data_path(&stem));
+            let _ = fs::remove_file(tmp_meta_path(&stem));
+            return Err(err);
+        }
+        Ok(Imported { stem, samples })
+    }
+}
+
+/// Bytes `SigMF` marks as not samples would be read as IQ and shift every sample after them.
+fn refuse_padding(meta: &SigmfMeta) -> Result<(), SigmfError> {
+    let padded =
+        |value: Option<&serde_json::Value>| value.is_some_and(|bytes| bytes.as_u64() != Some(0));
+    let headers = meta
+        .captures
+        .iter()
+        .any(|capture| padded(capture.extra.get("core:header_bytes")));
+    if headers || padded(meta.global.extra.get("core:trailing_bytes")) {
+        return Err(SigmfError::Malformed(
+            "header or trailing bytes in the data are not supported".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 pub fn sanitize(name: &str) -> Result<String, SigmfError> {
@@ -99,25 +175,54 @@ pub fn sanitize(name: &str) -> Result<String, SigmfError> {
     Ok(kept)
 }
 
-fn unique_stem(dir: &Path, name: &str) -> Result<PathBuf, SigmfError> {
+/// A free stem, claimed by creating its data file so two uploads of one name never share it.
+fn claim_stem(dir: &Path, name: &str) -> Result<(PathBuf, File), SigmfError> {
     let collections = scan_collections(dir)?;
     let mut candidate = dir.join(name);
     let mut n = 2;
-    while meta_path(&candidate).exists()
-        || data_path(&candidate).exists()
-        || crate::collection::holds(&candidate)
-        || collections
-            .iter()
-            .any(|collection| lane_of(collection, &candidate).is_some())
-    {
+    loop {
+        let taken = meta_path(&candidate).exists()
+            || crate::collection::holds(&candidate)
+            || collections
+                .iter()
+                .any(|collection| lane_of(collection, &candidate).is_some());
+        if !taken {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(data_path(&candidate))
+            {
+                Ok(file) => return Ok((candidate, file)),
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
         candidate = dir.join(format!("{name}-{n}"));
         n += 1;
     }
-    Ok(candidate)
 }
 
-fn convert(stem: &Path, datatype: Datatype, mut data: impl Read) -> Result<u64, SigmfError> {
-    let mut out = BufWriter::new(File::create(data_path(stem))?);
+fn stored_samples(stem: &Path) -> Result<u64, SigmfError> {
+    let bytes = fs::metadata(data_path(stem))?.len();
+    counted(bytes / BYTES_PER_SAMPLE, bytes % BYTES_PER_SAMPLE)
+}
+
+fn counted(samples: u64, held: u64) -> Result<u64, SigmfError> {
+    if held != 0 {
+        return Err(SigmfError::Malformed(format!(
+            "the upload ends {held} bytes into a sample"
+        )));
+    }
+    if samples == 0 {
+        return Err(SigmfError::Malformed(
+            "the upload carries no samples".to_owned(),
+        ));
+    }
+    Ok(samples)
+}
+
+fn convert(out: File, datatype: Datatype, mut data: impl Read) -> Result<u64, SigmfError> {
+    let mut out = BufWriter::new(out);
     let stride = datatype.bytes_per_sample();
     let mut input = vec![0u8; CHUNK_SAMPLES * stride];
     let mut encoded = Vec::with_capacity(CHUNK_SAMPLES * 8);
@@ -143,17 +248,7 @@ fn convert(stem: &Path, datatype: Datatype, mut data: impl Read) -> Result<u64, 
     }
     out.flush()?;
     out.get_ref().sync_all()?;
-    if held != 0 {
-        return Err(SigmfError::Malformed(format!(
-            "the upload ends {held} bytes into a sample"
-        )));
-    }
-    if samples == 0 {
-        return Err(SigmfError::Malformed(
-            "the upload carries no samples".to_owned(),
-        ));
-    }
-    Ok(samples)
+    counted(samples, held as u64)
 }
 
 #[cfg(test)]
@@ -242,6 +337,51 @@ mod tests {
             second.stem.file_name().and_then(|n| n.to_str()),
             Some("same-2")
         );
+    }
+
+    #[test]
+    fn two_uploads_of_one_name_never_claim_the_same_stem() {
+        let dir = TempDir::new().expect("temp");
+        let (first, _first) = claim_stem(dir.path(), "take").expect("first");
+        let (second, _second) = claim_stem(dir.path(), "take").expect("second");
+        assert_eq!(first, dir.path().join("take"));
+        assert_eq!(second, dir.path().join("take-2"));
+    }
+
+    #[test]
+    fn header_bytes_in_a_capture_are_refused_rather_than_read_as_samples() {
+        let dir = TempDir::new().expect("temp");
+        let meta = serde_json::json!({
+            "global": { "core:datatype": "ci16_le", "core:version": "1.2.6" },
+            "captures": [{ "core:sample_start": 0, "core:header_bytes": 4 }],
+        })
+        .to_string();
+        let err = import_pair(dir.path(), "ncd", meta.as_bytes(), [0u8; 8].as_slice())
+            .expect_err("a header is not IQ");
+        assert!(matches!(err, SigmfError::Malformed(_)), "{err}");
+        assert!(scan_stems_empty(dir.path()));
+    }
+
+    #[test]
+    fn an_import_keeps_keys_it_does_not_model_and_drops_a_stale_hash() {
+        let dir = TempDir::new().expect("temp");
+        let meta = serde_json::json!({
+            "global": {
+                "core:datatype": "ci16_le",
+                "core:version": "1.2.6",
+                "core:author": "someone",
+                "core:sha512": "00",
+            },
+            "captures": [{ "core:sample_start": 0, "core:header_bytes": 0, "other:gain": 3 }],
+        })
+        .to_string();
+        let data = ci16(&[(1, 1)]);
+        let imported =
+            import_pair(dir.path(), "kept", meta.as_bytes(), data.as_slice()).expect("imports");
+        let stored = crate::read_meta(&imported.stem).expect("meta");
+        assert_eq!(stored.global.extra["core:author"], "someone");
+        assert!(!stored.global.extra.contains_key("core:sha512"));
+        assert_eq!(stored.captures[0].extra["other:gain"], 3);
     }
 
     #[test]

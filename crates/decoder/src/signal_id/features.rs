@@ -9,6 +9,11 @@ use super::detect::Band;
 pub const ZOOM_OVERSAMPLE: f64 = 4.0;
 const MIN_ZOOM_RATE_HZ: f64 = 2_000.0;
 const SETTLE: usize = 96;
+/// The zoom rates a [`Zoomer`] keeps a converter for: a window's bands, each a little wider or
+/// narrower from one window to the next.
+const MOST_KEPT: usize = 16;
+/// Samples a converter may hand out past its ratio.
+const ZOOM_SLACK: usize = 64;
 
 const FFT_SIZES: [usize; 3] = [256, 1_024, 4_096];
 const MIN_ANALYSIS_SAMPLES: usize = FFT_SIZES[0];
@@ -30,6 +35,9 @@ const KEYING_GAP_DB: f32 = 6.0;
 
 const LINE_THRESHOLD_DB: f32 = 6.0;
 const MIN_CLOCK_SEGMENTS: usize = 3;
+
+/// The lines a symbol rate is picked from: one for each series under each detector.
+const MOST_LINES: usize = 4;
 
 const MAX_HARMONIC: usize = 8;
 /// How far under the loudest line its own fundamental may sit and still be read as the clock.
@@ -81,16 +89,102 @@ pub fn zoom(iq: &[Complex<f32>], rate: f64, band: &Band) -> Option<Zoom> {
     let target = zoom_rate_hz(rate, band)?;
     let mut ddc = Ddc::new(rate, target, band.center_hz).ok()?;
     let mut out = Vec::with_capacity((iq.len() as f64 * target / rate) as usize + 1);
-    ddc.process(iq, &mut out);
-    let settle = SETTLE.max(ddc.settling());
-    if out.len() <= settle + MIN_ANALYSIS_SAMPLES {
-        return None;
-    }
-    out.drain(..settle);
-    Some(Zoom {
+    settled(&mut ddc, iq, &mut out).then_some(Zoom {
         rate: target,
         iq: out,
     })
+}
+
+/// Converts `iq` into `out` less what the converter takes to settle. `false` when too little
+/// is left to measure.
+fn settled(ddc: &mut Ddc, iq: &[Complex<f32>], out: &mut Vec<Complex<f32>>) -> bool {
+    ddc.process(iq, out);
+    let settle = SETTLE.max(ddc.settling());
+    if out.len() <= settle + MIN_ANALYSIS_SAMPLES {
+        return false;
+    }
+    out.drain(..settle);
+    true
+}
+
+struct Kept {
+    input_rate: f64,
+    rate: f64,
+    ddc: Ddc,
+    used: u64,
+}
+
+/// [`zoom`] with the converters of the rates zoomed to last and the samples kept, so a band as
+/// wide as one seen lately builds and grows nothing. A new width builds its converter here.
+pub struct Zoomer {
+    kept: Vec<Kept>,
+    zoom: Zoom,
+    uses: u64,
+}
+
+impl Default for Zoomer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Zoomer {
+    pub fn new() -> Self {
+        Self {
+            kept: Vec::with_capacity(MOST_KEPT),
+            zoom: Zoom {
+                rate: 0.0,
+                iq: Vec::new(),
+            },
+            uses: 0,
+        }
+    }
+
+    /// Holds room for the zoom of a window of up to `samples`.
+    pub fn hold(&mut self, samples: usize) {
+        self.zoom.iq.reserve(samples + ZOOM_SLACK);
+    }
+
+    pub fn zoom(&mut self, iq: &[Complex<f32>], rate: f64, band: &Band) -> Option<&Zoom> {
+        let target = zoom_rate_hz(rate, band)?;
+        self.uses += 1;
+        let ddc = converter(&mut self.kept, self.uses, rate, target)?;
+        ddc.reset();
+        ddc.set_offset(band.center_hz);
+        if !settled(ddc, iq, &mut self.zoom.iq) {
+            return None;
+        }
+        self.zoom.rate = target;
+        Some(&self.zoom)
+    }
+}
+
+/// The kept converter from `rate` to `target`, built in place of the one used longest ago when
+/// none is kept.
+fn converter(kept: &mut Vec<Kept>, uses: u64, rate: f64, target: f64) -> Option<&mut Ddc> {
+    let known = kept
+        .iter()
+        .position(|kept| kept.input_rate == rate && kept.rate == target);
+    let at = if let Some(at) = known {
+        at
+    } else {
+        let ddc = Ddc::new(rate, target, 0.0).ok()?;
+        if kept.len() >= MOST_KEPT
+            && let Some(oldest) = (0..kept.len()).min_by_key(|&at| kept[at].used)
+        {
+            kept.swap_remove(oldest);
+        }
+        kept.push(Kept {
+            input_rate: rate,
+            rate: target,
+            ddc,
+            used: uses,
+        });
+        kept.len() - 1
+    };
+    let kept = &mut kept[at];
+    kept.used = uses;
+    Some(&mut kept.ddc)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -133,8 +227,8 @@ pub struct Meter {
     histogram: Vec<f32>,
     smoothed: Vec<f32>,
     peak_bins: Vec<usize>,
-    bursts: Vec<(usize, usize)>,
-    spans: Vec<f32>,
+    /// Each burst's first sample and its length. A window is far shorter than a `u32` counts.
+    bursts: Vec<(u32, u32)>,
     prefix: CyclicPrefixSearch,
 }
 
@@ -167,11 +261,29 @@ impl Meter {
             scratch: Vec::new(),
             histogram: vec![0.0; HIST_BINS],
             smoothed: vec![0.0; HIST_BINS],
-            peak_bins: Vec::new(),
+            peak_bins: Vec::with_capacity(HIST_BINS),
             bursts: Vec::new(),
-            spans: Vec::new(),
             prefix: CyclicPrefixSearch::new(PREFIX_SAMPLES),
         }
+    }
+
+    /// Holds room for zooms of up to `samples`, so measuring one grows nothing.
+    pub fn hold(&mut self, samples: usize) {
+        let line = samples.max(FFT_SIZES[FFT_SIZES.len() - 1] + 1);
+        for series in [
+            &mut self.amplitude,
+            &mut self.frequency,
+            &mut self.weight,
+            &mut self.edge,
+            &mut self.scratch,
+        ] {
+            series.reserve(line);
+        }
+        self.keyed.reserve(samples);
+        self.settled.reserve(samples);
+        self.runs.reserve(samples / MIN_RUN_SAMPLES + 1);
+        self.starts.reserve(samples / (FFT_SIZES[0] / 2) + 1);
+        self.bursts.reserve(samples / 2 + 1);
     }
 
     pub fn measure(&mut self, zoom: &Zoom, band: &Band) -> Waveform {
@@ -231,10 +343,10 @@ impl Meter {
         if self.bursts.len() < MIN_BURSTS {
             return (None, None);
         }
-        self.spans.clear();
-        self.spans
+        self.scratch.clear();
+        self.scratch
             .extend(self.bursts.iter().map(|&(_, len)| len as f32));
-        let typical = median(&mut self.spans);
+        let typical = median(&mut self.scratch);
         let agreeing = self
             .bursts
             .iter()
@@ -244,22 +356,22 @@ impl Meter {
             return (None, None);
         }
         let burst_ms = f64::from(typical) / rate * 1_000.0;
-        self.spans.clear();
-        self.spans.extend(
+        self.scratch.clear();
+        self.scratch.extend(
             self.bursts
                 .windows(2)
                 .map(|pair| (pair[1].0 - pair[0].0) as f32),
         );
-        if self.spans.is_empty() {
+        if self.scratch.is_empty() {
             return (Some(burst_ms), None);
         }
-        let period = median(&mut self.spans);
+        let period = median(&mut self.scratch);
         let spread = self
-            .spans
+            .scratch
             .iter()
             .map(|&gap| (gap - period).abs())
             .sum::<f32>()
-            / self.spans.len() as f32;
+            / self.scratch.len() as f32;
         let period_ms =
             (spread <= period * BURST_SPREAD).then(|| f64::from(period) / rate * 1_000.0);
         (Some(burst_ms), period_ms)
@@ -284,7 +396,7 @@ impl Meter {
                 (None, true) => start = Some(i),
                 (Some(from), false) => {
                     if from > 0 {
-                        self.bursts.push((from, i - from));
+                        self.bursts.push((from as u32, (i - from) as u32));
                     }
                     start = None;
                 }
@@ -476,16 +588,20 @@ impl Meter {
         } else {
             &[Series::Envelope, Series::Frequency]
         };
-        let mut lines: Vec<(f64, f32)> = Vec::new();
+        let mut found = [(0.0f64, 0.0f32); MOST_LINES];
+        let mut count = 0;
         for &series in series {
             for &detector in &[Detector::Square, Detector::Difference] {
                 self.build_edge(series, detector);
-                if let Some(line) = self.line_search(rate) {
-                    lines.push(line);
+                if let Some(line) = self.line_search(rate)
+                    && line.1 >= LINE_THRESHOLD_DB
+                {
+                    found[count] = line;
+                    count += 1;
                 }
             }
         }
-        lines.retain(|&(_, db)| db >= LINE_THRESHOLD_DB);
+        let lines = &found[..count];
         let (loudest_hz, loudest_db) = lines
             .iter()
             .copied()
@@ -908,6 +1024,60 @@ mod tests {
 
     fn measure(iq: Vec<Complex<f32>>) -> Waveform {
         Meter::new().measure(&Zoom { rate: RATE, iq }, &band())
+    }
+
+    #[test]
+    fn a_kept_converter_zooms_as_a_new_one_does() {
+        let iq = fsk(&[-1.0, 1.0], 1_200.0, 2_400.0, 2_000, 7);
+        let widths = (0..MOST_KEPT + 2).map(|step| 3_000.0 + 250.0 * step as f64);
+        let bands: Vec<Band> = widths
+            .map(|bandwidth_hz| Band {
+                center_hz: bandwidth_hz / 10.0,
+                bandwidth_hz,
+                ..band()
+            })
+            .collect();
+        let mut zoomer = Zoomer::new();
+        for band in bands.iter().chain(&bands[..2]).chain(bands.iter().rev()) {
+            let fresh = zoom(&iq, RATE, band).expect("a zoom");
+            let kept = zoomer.zoom(&iq, RATE, band).expect("a zoom");
+            assert_eq!(kept.rate, fresh.rate);
+            assert_eq!(kept.iq, fresh.iq, "{} Hz wide", band.bandwidth_hz);
+        }
+        assert_eq!(zoomer.kept.len(), MOST_KEPT);
+    }
+
+    fn room(meter: &Meter) -> [usize; 11] {
+        [
+            meter.amplitude.capacity(),
+            meter.frequency.capacity(),
+            meter.weight.capacity(),
+            meter.edge.capacity(),
+            meter.scratch.capacity(),
+            meter.keyed.capacity(),
+            meter.settled.capacity(),
+            meter.runs.capacity(),
+            meter.starts.capacity(),
+            meter.bursts.capacity(),
+            meter.peak_bins.capacity(),
+        ]
+    }
+
+    #[test]
+    fn a_meter_measures_a_zoom_in_the_room_it_holds() {
+        let mut keyed = fsk(&[-1.0, 1.0], 2_400.0, 2_000.0, 4_000, 0x1234);
+        for (k, sample) in keyed.iter_mut().enumerate() {
+            if (k / 97) % 2 == 1 {
+                *sample *= 0.001;
+            }
+        }
+        for iq in [fsk(&[-1.0, 1.0], 2_400.0, 2_000.0, 4_000, 0x1234), keyed] {
+            let mut meter = Meter::new();
+            meter.hold(iq.len());
+            let held = room(&meter);
+            meter.measure(&Zoom { rate: RATE, iq }, &band());
+            assert_eq!(room(&meter), held);
+        }
     }
 
     #[test]

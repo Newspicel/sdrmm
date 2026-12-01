@@ -173,12 +173,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "codec2"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c3c8ba70382a99c0b5ebadf6ad50e7d98fb6eb9bcc4c0e30d422f6321798d99"
-
-[[package]]
 name = "combine"
 version = "4.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -295,6 +289,12 @@ name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
+
+[[package]]
+name = "earshot"
+version = "1.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "afea66474c4036a7e5fa4b072a3b0a09cd0b01f00134da3115d76b7cc5899f03"
 
 [[package]]
 name = "either"
@@ -1130,8 +1130,7 @@ dependencies = [
 [[package]]
 name = "rustfft"
 version = "6.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "21db5f9893e91f41798c88680037dba611ca6674703c1a18601b01a72c8adb89"
+source = "git+https://github.com/Newspicel/RustFFT?rev=fe4c666ebbc2a0231a5da801f8f023c5ac7182a9#fe4c666ebbc2a0231a5da801f8f023c5ac7182a9"
 dependencies = [
  "num-complex",
  "num-integer",
@@ -1296,7 +1295,6 @@ name = "sdrmm-codec"
 version = "0.0.0"
 dependencies = [
  "blip25-vocoder",
- "codec2",
  "num-complex",
  "rtrb",
  "sdrmm-dsp",
@@ -1328,6 +1326,7 @@ name = "sdrmm-decoder"
 version = "0.0.0"
 dependencies = [
  "num-complex",
+ "rtrb",
  "sdrmm-codec",
  "sdrmm-dsp",
  "sdrmm-modem",
@@ -1404,6 +1403,7 @@ dependencies = [
 name = "sdrmm-dsp"
 version = "0.0.0"
 dependencies = [
+ "earshot",
  "num-complex",
  "realfft",
  "rustfft",

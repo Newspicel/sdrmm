@@ -3,7 +3,7 @@ use crate::builtin::fixtures::{Fixture, Positive, reads, with_lead, with_tail};
 use sdrmm_wire::ChannelParams;
 
 pub(crate) fn psk_decoder() -> Positive {
-    reads(&[r#""baud":"psk31""#, r#""text":"CQ CQ DE SDR \n""#]).hearing(|| signal().heard())
+    reads(&[r#""baud":"psk31""#, r#""text":"CQ CQ DE SDR \n""#]).hearing(signal)
 }
 
 fn signal() -> Fixture {

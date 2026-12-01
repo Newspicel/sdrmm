@@ -11,7 +11,6 @@ import { Pictures } from "./Pictures";
 import { tableRows } from "./viewData";
 
 const PANE = "flex flex-col gap-2 p-3";
-const EMPTY = "text-sm text-ink-dim";
 const PICTURES = 6;
 
 export function ReadoutView({
@@ -121,7 +120,7 @@ function Transcript({ group }: { group: SinkGroup }) {
 function LatestRecord({ group }: { group: SinkGroup }) {
   const latest = group.records[0];
   if (latest?.view == null) {
-    return <span className={`${EMPTY} p-3`}>Nothing yet.</span>;
+    return <FaceWell />;
   }
   return (
     <div className={PANE}>

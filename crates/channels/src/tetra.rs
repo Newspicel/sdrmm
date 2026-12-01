@@ -100,6 +100,9 @@ static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescrip
     ..ChannelDescriptor::default()
 });
 
+/// Room for the frames one block reports, held from the start.
+const FRAMES_ROOM: usize = 64;
+
 pub struct TetraChannel {
     demod: Demod,
     receiver: Receiver,
@@ -132,25 +135,24 @@ impl NativeChannel for TetraChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         params(&settings)?;
         Ok(Self {
-            demod: Demod::new(),
+            demod: Demod::new().holding(ctx.largest_block),
             receiver: Receiver::new(),
-            dibits: Vec::new(),
-            symbols: Vec::new(),
-            frames: Vec::new(),
+            dibits: ctx.block(),
+            symbols: ctx.block(),
+            frames: Vec::with_capacity(FRAMES_ROOM),
             constellation: tables::psk_rotated(4, FRAC_PI_4).ok(),
         })
     }
 }
 
 impl Channel for TetraChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         params(&settings)?;
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.demod.reset();
-        self.receiver.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -161,12 +163,9 @@ impl Channel for TetraChannel {
             self.receiver
                 .push(dibit.first, dibit.second, &mut self.frames);
         }
+        out.book(&mut self.receiver.lost);
         out.events
             .extend(self.frames.drain(..).map(|frame| DecoderEvent::of(&frame)));
-    }
-
-    fn rejected(&self) -> u32 {
-        self.receiver.rejected()
     }
 }
 

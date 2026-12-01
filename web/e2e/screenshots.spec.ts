@@ -6,6 +6,28 @@ const SHOTS = "../assets/screenshots";
 const DOCS_SHOTS = "../site/public/docs/screens";
 const REPAINT_MS = 2_000;
 const MIN_SPREAD = 0.05;
+const TOAST = '[aria-label="Dismiss"]';
+
+interface ToastWatch {
+  toastShown?: boolean;
+  toastWatch?: MutationObserver;
+}
+
+/** Notes any toast on the page from now on, also one that comes and goes inside a screenshot. */
+async function watchToasts(page: Page): Promise<void> {
+  await page.evaluate((selector) => {
+    const held = window as unknown as ToastWatch;
+    held.toastShown = document.querySelector(selector) !== null;
+    held.toastWatch ??= new MutationObserver(() => {
+      held.toastShown ||= document.querySelector(selector) !== null;
+    });
+    held.toastWatch.observe(document.body, { childList: true, subtree: true });
+  }, TOAST);
+}
+
+function toastShown(page: Page): Promise<boolean> {
+  return page.evaluate(() => (window as unknown as ToastWatch).toastShown === true);
+}
 
 const test = base.extend({
   baseURL: async ({ baseURL }, use, testInfo) => {
@@ -60,16 +82,15 @@ async function spread(page: Page, shot: string, shown: Locator): Promise<number>
 }
 
 async function capture(page: Page, scene: Scene, path: string): Promise<void> {
-  const toasts = page.getByLabel("Dismiss", { exact: true });
   const shown = scene.shows(page);
   for (const element of shown) {
     await expect(element).toBeVisible();
   }
   let shot = "";
   await expect(async () => {
-    expect(await toasts.count()).toBe(0);
+    await watchToasts(page);
     shot = (await page.screenshot({ path })).toString("base64");
-    expect(await toasts.count()).toBe(0);
+    expect(await toastShown(page), `a toast showed in ${path}`).toBe(false);
   }).toPass({ timeout: 90_000 });
   for (const element of shown) {
     expect(

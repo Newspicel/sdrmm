@@ -238,7 +238,7 @@ pub fn metop_signal(cadus: &[u8], rate: f64, offset_hz: f64) -> Vec<Complex<f32>
     }
     bytes.extend(filler());
     let bits: Vec<bool> = bits_of_bytes(&bytes).collect();
-    let symbols = metop::coding::tests::encode(&bits);
+    let symbols = metop::coding::encode(&bits);
     let sps = metop::SPS;
     let taps = pulse::root_raised_cosine(sps as f64, metop::ROLL_OFF, 8, Norm::Energy);
     let mut shaped = vec![Complex::default(); symbols.len() * sps + taps.len()];

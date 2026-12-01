@@ -160,12 +160,12 @@ function FixReadout({ fix, phone }: { fix: PositionFix | null; phone: boolean })
       <Readout label="Grid">
         {fix === null ? null : gridLocator(fix.latitude, fix.longitude)}
       </Readout>
-      {fix?.accuracy_m != null && (
-        <Readout label="Accuracy">±{fix.accuracy_m.toFixed(0)} m</Readout>
-      )}
-      {fix?.speed_mps != null && (
-        <Readout label="Speed">{(fix.speed_mps * 3.6).toFixed(1)} km/h</Readout>
-      )}
+      <Readout label="Accuracy">
+        {fix?.accuracy_m == null ? null : `±${fix.accuracy_m.toFixed(0)} m`}
+      </Readout>
+      <Readout label="Speed">
+        {fix?.speed_mps == null ? null : `${(fix.speed_mps * 3.6).toFixed(1)} km/h`}
+      </Readout>
       {fix !== null && (phone || fix.heading_deg != null) && (
         <Readout label="Heading" title="True north">
           {headingLabel(fix)}

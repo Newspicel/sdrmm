@@ -113,6 +113,15 @@ describe("TrunkFace", () => {
     expect(markup).toContain("Priority only");
   });
 
+  it("keeps Priority only in reach while it is on without a priority talkgroup", () => {
+    const markup = render(
+      trunk({ talkgroups: { priority: [], lockout: [], listed_only: true, names: [] } }),
+      undefined,
+      true,
+    );
+    expect(markup).toContain("Priority only");
+  });
+
   it("says when the follower fell behind", () => {
     expect(render(trunk(), { ...STATUS, dropped: 4 })).toContain("4 frames dropped");
   });

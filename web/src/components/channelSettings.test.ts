@@ -11,6 +11,7 @@ import {
   clampOffsetHz,
   IF_LIMITS,
   ifEdgeHz,
+  ifEdgesTooNarrow,
   ifFilterSummary,
   mergeAudio,
   mergeChannelSettings,
@@ -391,6 +392,14 @@ describe("IF filter", () => {
     expect(ifEdgeHz({}, "low_hz", lsb)).toBe(-2_700);
     expect(ifEdgeHz({}, "high_hz", lsb)).toBe(-100);
     expect(withIfEdge({}, "high_hz", -100, lsb).high_hz).toBeNull();
+  });
+
+  it("refuses a passband narrower than the server accepts", () => {
+    expect(IF_LIMITS.passbandHz).toBe(wire.if_filter.passband_hz);
+    expect(ifEdgesTooNarrow({ low_hz: 1_000, high_hz: 1_050 }, WFM_EDGES)).toBe(true);
+    expect(ifEdgesTooNarrow({ low_hz: 1_000, high_hz: 500 }, WFM_EDGES)).toBe(true);
+    expect(ifEdgesTooNarrow({ low_hz: 1_000, high_hz: 1_100 }, WFM_EDGES)).toBe(false);
+    expect(ifEdgesTooNarrow({}, WFM_EDGES)).toBe(false);
   });
 
   it("adds notches at the channel up to the wire limit", () => {

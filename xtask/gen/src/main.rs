@@ -2,8 +2,10 @@ mod ber;
 mod broadcast_fixtures;
 mod capture;
 mod compare;
+#[cfg(feature = "denoise-model")]
 mod denoise_model;
 mod excerpt;
+mod fetch;
 mod frame_fixtures;
 mod fuzz_seeds;
 mod icons;
@@ -33,30 +35,45 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Writes the files generated from the Rust side
     Codegen,
+    /// Writes the IQ fixture recordings
     Fixtures {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Writes the fuzz corpus seeds
     FuzzSeeds,
+    /// Writes the broadcast recordings
     BroadcastFixtures {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Cuts a `SigMF` fixture out of a recording
     Excerpt(excerpt::Excerpt),
+    /// Runs a decoder over a recording
     Replay(replay::Replay),
+    /// Records IQ from a network receiver
     NetCapture(capture::NetCapture),
+    /// Measures a BER or SINAD curve against its reference
     Ber {
+        /// The catalog entry to measure
         entry: String,
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Sweeps the full grid instead of the smoke points
         #[arg(long)]
         full: bool,
     },
+    /// Converts the pinned denoise models
     DenoiseModel,
+    /// Converts the pinned speech models
     SpeechModel(speech_model::SpeechModelArgs),
+    /// Renders the app icons from assets/icon.svg
     Icons,
+    /// Runs Signal ID over the ident fixtures
     IdentMatrix,
+    /// Benchmarks `SDRmm` against other tools
     Compare {
         #[command(subcommand)]
         suite: compare::Compare,
@@ -75,12 +92,23 @@ fn main() -> Result<()> {
         Cmd::Replay(args) => replay::run(&args),
         Cmd::NetCapture(args) => capture::run(&args),
         Cmd::Ber { entry, out, full } => ber::run(&root(), &entry, out.as_deref(), full),
-        Cmd::DenoiseModel => denoise_model::run(&root()),
+        Cmd::DenoiseModel => denoise_model(&root()),
         Cmd::SpeechModel(args) => speech_model::run(&root(), &args),
         Cmd::Icons => icons::icons(&root()),
         Cmd::IdentMatrix => ident_matrix::run(&root()),
         Cmd::Compare { suite } => compare::run(&root(), &suite),
     }
+}
+
+#[cfg(feature = "denoise-model")]
+fn denoise_model(root: &Path) -> Result<()> {
+    denoise_model::run(root)
+}
+
+/// Only this command needs the tract runtime, so the other generators build without it.
+#[cfg(not(feature = "denoise-model"))]
+fn denoise_model(_root: &Path) -> Result<()> {
+    anyhow::bail!("denoise-model needs tract: run `cargo xtask denoise-model`")
 }
 
 #[expect(clippy::expect_used)]
@@ -258,6 +286,18 @@ fn write_fixture(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory as _;
+
+    #[test]
+    fn xtask_forwards_every_command_and_no_other() {
+        let command = Cli::command();
+        let names: Vec<&str> = command
+            .get_subcommands()
+            .map(clap::Command::get_name)
+            .filter(|name| *name != "help")
+            .collect();
+        assert_eq!(names, xtask_release::GEN_COMMANDS);
+    }
 
     #[test]
     fn generated_files_match_the_committed_copies() {

@@ -1,26 +1,26 @@
 {
   "entry": "gmsk-bt05-discriminator",
   "seed": 25509,
-  "sensitivity_db_1e2": 11.097631853048428,
-  "sensitivity_db_1e3": 13.992096443585405,
-  "sensitivity_db_1e4": 16.20188936536537,
+  "sensitivity_db_1e2": 11.092361438404291,
+  "sensitivity_db_1e3": 14.013166569038816,
+  "sensitivity_db_1e4": 16.218074974771138,
   "rows": [
     {
       "axis": "static CFO",
       "unit": "Hz",
-      "threshold": 820.3125,
+      "threshold": 843.75,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "frequency drift",
       "unit": "Hz/s",
-      "threshold": 8906.25,
+      "threshold": 9062.5,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "sample clock",
       "unit": "ppm",
-      "threshold": 5078.125,
+      "threshold": 5859.375,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
@@ -38,13 +38,13 @@
     {
       "axis": "burst shortening",
       "unit": "payload symbols removed (of 128)",
-      "threshold": 75.25,
+      "threshold": 112.0,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "level step",
       "unit": "dB attenuation of alternate bursts",
-      "threshold": 8.25,
+      "threshold": 8.8125,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     }
   ]

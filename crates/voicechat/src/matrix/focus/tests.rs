@@ -125,6 +125,34 @@ async fn an_unreachable_server_reads_short() {
     assert_eq!(ask(&focus).await.unwrap_err(), "No call server");
 }
 
+#[tokio::test]
+async fn a_server_that_never_answers_reads_short() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let focus = Focus {
+        service_url: format!("http://{}", listener.local_addr().unwrap()),
+    };
+    let stalled = tokio::spawn(async move {
+        let _held = listener.accept().await;
+        std::future::pending::<()>().await;
+    });
+    let http = crate::matrix::http_within(std::time::Duration::from_millis(200)).unwrap();
+    let openid = openid();
+    let asked = livekit_token(
+        &http,
+        &focus,
+        "!r:example.org",
+        "@u:example.org",
+        "DEV",
+        "@u:example.org:DEV",
+        &openid,
+    );
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(5), asked)
+        .await
+        .unwrap();
+    assert_eq!(answer.unwrap_err(), "No call server");
+    stalled.abort();
+}
+
 #[test]
 fn debug_hides_the_token() {
     let grant = LiveKitGrant {

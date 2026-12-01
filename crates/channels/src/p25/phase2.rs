@@ -93,6 +93,8 @@ impl NativeChannel for P25p2Channel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = params(&settings)?;
+        mac::prepare();
+        scrambler::prepare();
         let invalid = |error: demod::DemodError| ChannelError::InvalidSettings(error.to_string());
         let lane = || -> Result<Lane, ChannelError> {
             Ok(Lane {
@@ -102,8 +104,8 @@ impl NativeChannel for P25p2Channel {
             })
         };
         Ok(Self {
-            demod: Demod::new().map_err(invalid)?,
-            phasors: Vec::new(),
+            demod: Demod::new().map_err(invalid)?.holding(ctx.largest_block),
+            phasors: ctx.block(),
             constellation: demod::constellation().map_err(invalid)?,
             framer: Framer::new(),
             receiver: Receiver {
@@ -114,8 +116,7 @@ impl NativeChannel for P25p2Channel {
                 speaking: None,
                 speaking_hold: 0,
                 bands: BandPlan::default(),
-                rejected: 0,
-                frames: Vec::new(),
+                frames: Vec::with_capacity(mac::MAX_PDU_BYTES),
                 hard: [0; BODY_DIBITS],
                 reliability: [0.0; BODY_DIBITS],
             },
@@ -124,15 +125,13 @@ impl NativeChannel for P25p2Channel {
 }
 
 impl Channel for P25p2Channel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         self.receiver.slots = params(&settings)?.slots;
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.demod.reset();
-        self.framer.reset();
-        self.receiver.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -153,10 +152,6 @@ impl Channel for P25p2Channel {
             lane.voice.drain(&mut Speaker(out));
         }
     }
-
-    fn rejected(&self) -> u32 {
-        self.receiver.rejected
-    }
 }
 
 struct Lane {
@@ -174,29 +169,12 @@ struct Receiver {
     speaking: Option<u8>,
     speaking_hold: usize,
     bands: BandPlan,
-    rejected: u32,
     frames: Vec<DvFrame>,
     hard: [u8; BODY_DIBITS],
     reliability: [f32; BODY_DIBITS],
 }
 
 impl Receiver {
-    fn reset(&mut self) {
-        self.masks = None;
-        self.seed_misses = 0;
-        for lane in &mut self.lanes {
-            lane.encrypted = None;
-            lane.voice.reset();
-        }
-        self.speaking = None;
-        self.speaking_hold = 0;
-        self.bands.reset();
-    }
-
-    fn reject(&mut self) {
-        self.rejected = self.rejected.saturating_add(1);
-    }
-
     fn take(&mut self, packet: &Packet, out: &mut ChannelOutputs) {
         self.speaking_hold = self.speaking_hold.saturating_sub(1);
         if self.speaking_hold == 0 {
@@ -210,7 +188,7 @@ impl Receiver {
             Burst::Facch { scrambled } => self.signalling(packet, &FACCH, scrambled, out),
             Burst::Lcch { scrambled } => self.signalling(packet, &LCCH, scrambled, out),
             Burst::Datch | Burst::Reserved(_) => {}
-            Burst::Unknown => self.reject(),
+            Burst::Unknown => out.reject(1),
         }
     }
 
@@ -280,7 +258,7 @@ impl Receiver {
                 self.learn_identity(packet, layout, out);
             }
             let Some(masks) = &self.masks else {
-                self.reject();
+                out.reject(1);
                 return;
             };
             for (hard, &scramble) in self.hard.iter_mut().zip(masks.body(packet.slot)) {
@@ -288,7 +266,7 @@ impl Receiver {
             }
         }
         let Some(pdu) = mac::decode(&self.hard, &self.reliability, layout) else {
-            self.reject();
+            out.reject(1);
             if scrambled {
                 self.seed_misses += 1;
                 if self.seed_misses >= MAX_SEED_MISSES {
@@ -382,7 +360,8 @@ pub(crate) fn p25p2_decoder() -> Native<P25p2Params> {
 
 pub(crate) fn p25p2_form() -> Vec<SettingField> {
     with_vocoder(vec![
-        SettingField::new("slots", "Slot", Control::choice::<P25p2Slots>()).title("Slot"),
+        SettingField::new("slots", "Slot", Control::choice::<P25p2Slots>())
+            .title("TDMA time slots to decode"),
     ])
 }
 

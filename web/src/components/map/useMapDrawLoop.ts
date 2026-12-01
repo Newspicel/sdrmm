@@ -131,8 +131,8 @@ function drawEntities(core: MapCore, inputs: MapInputs, drawn: Drawn, now: numbe
   drawn.entities = entities;
   drawn.tracksOn = inputs.tracks;
   drawn.entitiesAt = now;
-  const points = drawSinkFeed(core.map, entities, core.hues, inputs.tracks, now);
-  frameTargetsOnce(core.map, points, core.framing.targets);
+  const drawing = drawSinkFeed(core.map, entities, core.hues, inputs.tracks, now);
+  frameTargetsOnce(core.map, drawing.points, core.framing.targets, drawing.lines);
 }
 
 export function useMapDrawLoop(

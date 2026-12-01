@@ -1,26 +1,26 @@
 {
   "entry": "gmsk-bt03-mlse",
   "seed": 1671631333,
-  "sensitivity_db_1e2": 10.633405277009963,
-  "sensitivity_db_1e3": 12.800112077672129,
-  "sensitivity_db_1e4": 14.775636048092297,
+  "sensitivity_db_1e2": 10.698065268674092,
+  "sensitivity_db_1e3": 13.055285129832383,
+  "sensitivity_db_1e4": 14.710006543915156,
   "rows": [
     {
       "axis": "static CFO",
       "unit": "Hz",
-      "threshold": 609.375,
+      "threshold": 539.0625,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "frequency drift",
       "unit": "Hz/s",
-      "threshold": 6718.75,
+      "threshold": 6250.0,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "sample clock",
       "unit": "ppm",
-      "threshold": 1953.125,
+      "threshold": 2343.75,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {

@@ -26,7 +26,8 @@ use objc2_core_audio_types::{
 use objc2_core_foundation::{CFRetained, CFString};
 use rtrb::{Consumer, Producer, RingBuffer};
 use sdrmm_device::{
-    Block, BlockGap, BlockPool, CaptureStream, Next, StopHandle, StreamFailure, lock,
+    Block, BlockPool, CaptureStream, Loss, Next, Stamped, StopHandle, StreamFailure, TimestampGap,
+    lock,
 };
 
 use crate::{
@@ -38,9 +39,10 @@ use crate::{
 
 pub(crate) const BLOCK_SAMPLES: usize = 8192;
 const BYTES_PER_SAMPLE: usize = Format::Float32.width();
-const BLOCK_BYTES: usize = BLOCK_SAMPLES * BYTES_PER_SAMPLE;
 const RING_BYTES: usize = 1 << 21;
+const LOSS_SLOTS: usize = 64;
 const POLL: Duration = Duration::from_millis(5);
+const RATE_SETTLE: Duration = Duration::from_millis(500);
 const FIRST_SOUND: Duration = Duration::from_secs(1);
 const CHANNELS: u32 = 2;
 const BITS: u32 = 32;
@@ -228,12 +230,38 @@ pub(crate) fn is_float_stereo(format: &AudioStreamBasicDescription) -> bool {
         && format.mBytesPerFrame as usize == BYTES_PER_SAMPLE
 }
 
-fn prepare(device: AudioObjectID) -> Result<()> {
-    if (nominal_rate(device)? - f64::from(SAMPLE_RATE_HZ)).abs() >= 1.0 {
-        set_nominal_rate(device)?;
+fn at_capture_rate(rate: f64) -> bool {
+    (rate - f64::from(SAMPLE_RATE_HZ)).abs() < 1.0
+}
+
+fn offers_capture(format: &AudioStreamBasicDescription) -> bool {
+    is_float_stereo(format) && at_capture_rate(format.mSampleRate)
+}
+
+/// Core Audio applies a new nominal rate asynchronously, so the format is read again until it
+/// shows the capture rate or `deadline` passes.
+fn settled_format(
+    mut read: impl FnMut() -> Result<AudioStreamBasicDescription>,
+    deadline: Instant,
+) -> Result<AudioStreamBasicDescription> {
+    loop {
+        let format = read()?;
+        if offers_capture(&format) || Instant::now() >= deadline {
+            return Ok(format);
+        }
+        std::thread::sleep(POLL);
     }
-    let format = input_format(device)?;
-    if !is_float_stereo(&format) || (format.mSampleRate - f64::from(SAMPLE_RATE_HZ)).abs() >= 1.0 {
+}
+
+fn prepare(device: AudioObjectID) -> Result<()> {
+    let settle = if at_capture_rate(nominal_rate(device)?) {
+        Duration::ZERO
+    } else {
+        set_nominal_rate(device)?;
+        RATE_SETTLE
+    };
+    let format = settled_format(|| input_format(device), Instant::now() + settle)?;
+    if !offers_capture(&format) {
         return Err(Error::protocol(
             "read audio format",
             "Core Audio does not offer 192 kHz float stereo",
@@ -245,6 +273,7 @@ fn prepare(device: AudioObjectID) -> Result<()> {
 #[derive(Debug, Default)]
 pub(crate) struct Shared {
     lost: AtomicU64,
+    unplaced: AtomicU64,
     rewound: AtomicU64,
     frames: AtomicU64,
     heard: AtomicBool,
@@ -252,17 +281,32 @@ pub(crate) struct Shared {
     gone: AtomicBool,
 }
 
+/// Frames lost after the first `at` frames the ring was given.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LostFrames {
+    at: u64,
+    frames: u64,
+}
+
 pub(crate) struct Feed {
     producer: Producer<u8>,
-    next_sample_time: f64,
+    losses: Producer<LostFrames>,
+    written: u64,
+    stamps: TimestampGap,
     shared: Arc<Shared>,
 }
 
 impl Feed {
-    pub(crate) fn new(producer: Producer<u8>, shared: Arc<Shared>) -> Self {
+    pub(crate) fn new(
+        producer: Producer<u8>,
+        losses: Producer<LostFrames>,
+        shared: Arc<Shared>,
+    ) -> Self {
         Self {
             producer,
-            next_sample_time: f64::NAN,
+            losses,
+            written: 0,
+            stamps: TimestampGap::default(),
             shared,
         }
     }
@@ -271,38 +315,102 @@ impl Feed {
         let whole = bytes.len() - bytes.len() % BYTES_PER_SAMPLE;
         let frames = (whole / BYTES_PER_SAMPLE) as u64;
         if let Some(time) = time {
-            self.track(time, frames);
+            let skipped = self.track(time, frames);
+            self.book(skipped);
         }
         self.shared.frames.fetch_add(frames, Ordering::Relaxed);
         if !self.shared.heard.load(Ordering::Relaxed) && bytes.iter().any(|byte| *byte != 0) {
             self.shared.heard.store(true, Ordering::Release);
         }
+        let kept = self.keep(&bytes[..whole]);
+        self.written += kept;
+        self.book(frames - kept);
+    }
+
+    fn keep(&mut self, bytes: &[u8]) -> u64 {
         let room = self.producer.slots() - self.producer.slots() % BYTES_PER_SAMPLE;
-        let take = whole.min(room);
-        if let Ok(mut chunk) = self.producer.write_chunk(take) {
-            let (first, second) = chunk.as_mut_slices();
-            first.copy_from_slice(&bytes[..first.len()]);
-            second.copy_from_slice(&bytes[first.len()..take]);
-            chunk.commit_all();
+        let take = bytes.len().min(room);
+        let Ok(mut chunk) = self.producer.write_chunk(take) else {
+            return 0;
+        };
+        let (first, second) = chunk.as_mut_slices();
+        first.copy_from_slice(&bytes[..first.len()]);
+        second.copy_from_slice(&bytes[first.len()..take]);
+        chunk.commit_all();
+        (take / BYTES_PER_SAMPLE) as u64
+    }
+
+    /// Books a loss at the write position, so the reader places it after every frame that
+    /// arrived before it. A full loss queue books it on the next block instead.
+    fn book(&mut self, frames: u64) {
+        if frames == 0 {
+            return;
         }
-        let overrun = ((whole - take) / BYTES_PER_SAMPLE) as u64;
-        if overrun > 0 {
-            self.shared.lost.fetch_add(overrun, Ordering::Relaxed);
+        self.shared.lost.fetch_add(frames, Ordering::Relaxed);
+        let loss = LostFrames {
+            at: self.written,
+            frames,
+        };
+        if self.losses.push(loss).is_err() {
+            self.shared.unplaced.fetch_add(frames, Ordering::Relaxed);
         }
     }
 
-    fn track(&mut self, time: f64, frames: u64) {
-        if self.next_sample_time.is_finite() {
-            let skipped = time - self.next_sample_time;
-            if skipped >= 0.5 {
-                self.shared
-                    .lost
-                    .fetch_add(skipped.round() as u64, Ordering::Relaxed);
-            } else if skipped <= -0.5 {
+    fn track(&mut self, time: f64, frames: u64) -> u64 {
+        match self.stamps.step(time, frames, 1.0) {
+            Stamped::Ahead(lost) => lost,
+            Stamped::Behind => {
                 self.shared.rewound.fetch_add(1, Ordering::Relaxed);
+                0
             }
+            Stamped::First | Stamped::InStep => 0,
         }
-        self.next_sample_time = time + frames as f64;
+    }
+}
+
+/// The consumer side of the ring and of the losses booked into it.
+pub(crate) struct Reader {
+    samples: Consumer<u8>,
+    losses: Consumer<LostFrames>,
+    read: u64,
+    gap: u64,
+}
+
+impl Reader {
+    fn new(samples: Consumer<u8>, losses: Consumer<LostFrames>) -> Self {
+        Self {
+            samples,
+            losses,
+            read: 0,
+            gap: 0,
+        }
+    }
+
+    /// Frames the next block may hold: a whole block, cut short where a loss lands inside it so
+    /// the gap falls between the frames either side of it.
+    fn span(&mut self) -> usize {
+        while let Ok(&loss) = self.losses.peek() {
+            if loss.at > self.read {
+                return (loss.at - self.read).min(BLOCK_SAMPLES as u64) as usize;
+            }
+            self.gap += loss.frames;
+            let _ = self.losses.pop();
+        }
+        BLOCK_SAMPLES
+    }
+
+    /// The next block and the frames lost just before it.
+    fn take(&mut self, pool: &BlockPool) -> Option<(Block, u64)> {
+        let frames = self.span();
+        let bytes = frames * BYTES_PER_SAMPLE;
+        let chunk = self.samples.read_chunk(bytes).ok()?;
+        let mut block = pool.take(bytes);
+        let (first, second) = chunk.as_slices();
+        block.bytes_mut()[..first.len()].copy_from_slice(first);
+        block.bytes_mut()[first.len()..].copy_from_slice(second);
+        chunk.commit_all();
+        self.read += frames as u64;
+        Some((block, std::mem::take(&mut self.gap)))
     }
 }
 
@@ -356,9 +464,10 @@ pub(crate) struct AudioStream {
     device: AudioObjectID,
     proc_id: AudioDeviceIOProcID,
     feed: NonNull<Feed>,
-    consumer: Mutex<Consumer<u8>>,
+    reader: Mutex<Reader>,
     shared: Arc<Shared>,
     pool: BlockPool,
+    due: AtomicU64,
     rewinds_seen: AtomicU64,
 }
 
@@ -367,9 +476,14 @@ unsafe impl Send for AudioStream {}
 impl AudioStream {
     pub(crate) fn start(device: AudioObjectID) -> Result<Self> {
         prepare(device)?;
-        let (producer, consumer) = RingBuffer::new(RING_BYTES);
+        let (producer, samples) = RingBuffer::new(RING_BYTES);
+        let (booked, losses) = RingBuffer::new(LOSS_SLOTS);
         let shared = Arc::new(Shared::default());
-        let feed = NonNull::from(Box::leak(Box::new(Feed::new(producer, shared.clone()))));
+        let feed = NonNull::from(Box::leak(Box::new(Feed::new(
+            producer,
+            booked,
+            shared.clone(),
+        ))));
         let mut proc_id: AudioDeviceIOProcID = None;
         let created = unsafe {
             AudioDeviceCreateIOProcID(
@@ -390,9 +504,10 @@ impl AudioStream {
             device,
             proc_id,
             feed,
-            consumer: Mutex::new(consumer),
+            reader: Mutex::new(Reader::new(samples, losses)),
             shared,
             pool: BlockPool::default(),
+            due: AtomicU64::new(0),
             rewinds_seen: AtomicU64::new(0),
         };
         let started = unsafe { AudioDeviceStart(device, proc_id) };
@@ -433,13 +548,9 @@ impl AudioStream {
         }
     }
 
-    fn take_block(&self, consumer: &mut Consumer<u8>) -> Option<Block> {
-        let chunk = consumer.read_chunk(BLOCK_BYTES).ok()?;
-        let mut block = self.pool.take(BLOCK_BYTES);
-        let (first, second) = chunk.as_slices();
-        block.bytes_mut()[..first.len()].copy_from_slice(first);
-        block.bytes_mut()[first.len()..].copy_from_slice(second);
-        chunk.commit_all();
+    fn take_block(&self, reader: &mut Reader) -> Option<Block> {
+        let (block, gap) = reader.take(&self.pool)?;
+        self.due.fetch_add(gap, Ordering::Relaxed);
         Some(block)
     }
 }
@@ -454,12 +565,12 @@ impl CaptureStream for AudioStream {
 
     fn next_block(&self, timeout: Duration) -> Next<Block> {
         let deadline = Instant::now() + timeout;
-        let mut consumer = lock(&self.consumer);
+        let mut reader = lock(&self.reader);
         loop {
             if self.shared.stopped.load(Ordering::Acquire) {
                 return Next::Ended;
             }
-            if let Some(block) = self.take_block(&mut consumer) {
+            if let Some(block) = self.take_block(&mut reader) {
                 return Next::Block(block);
             }
             self.note_rewinds();
@@ -475,15 +586,10 @@ impl CaptureStream for AudioStream {
         }
     }
 
-    fn dropped(&self) -> u64 {
-        self.shared.lost.load(Ordering::Relaxed)
-    }
-
-    fn block_gap(&self, _block: &Block, _bytes_per_sample: u64) -> Option<BlockGap> {
-        Some(BlockGap {
-            exact: self.shared.lost.swap(0, Ordering::Relaxed),
-            estimated: 0,
-        })
+    fn loss(&self, _block: &Block, _bytes_per_sample: u64) -> Loss {
+        Loss::exact(
+            self.due.swap(0, Ordering::Relaxed) + self.shared.unplaced.swap(0, Ordering::Relaxed),
+        )
     }
 
     fn failure(&self) -> StreamFailure {
@@ -517,10 +623,15 @@ impl Drop for AudioStream {
 mod tests {
     use super::*;
 
-    fn feed(capacity: usize) -> (Feed, Consumer<u8>, Arc<Shared>) {
-        let (producer, consumer) = RingBuffer::new(capacity);
+    fn feed(capacity: usize) -> (Feed, Reader, Arc<Shared>) {
+        let (producer, samples) = RingBuffer::new(capacity);
+        let (booked, losses) = RingBuffer::new(LOSS_SLOTS);
         let shared = Arc::new(Shared::default());
-        (Feed::new(producer, shared.clone()), consumer, shared)
+        (
+            Feed::new(producer, booked, shared.clone()),
+            Reader::new(samples, losses),
+            shared,
+        )
     }
 
     fn frames(count: usize) -> Vec<u8> {
@@ -555,10 +666,10 @@ mod tests {
 
     #[test]
     fn whole_frames_pass_through_in_order() {
-        let (mut feed, mut consumer, shared) = feed(4096);
+        let (mut feed, mut reader, shared) = feed(4096);
         let bytes = frames(16);
         feed.accept(&bytes, Some(0.0));
-        let got: Vec<u8> = std::iter::from_fn(|| consumer.pop().ok()).collect();
+        let got: Vec<u8> = std::iter::from_fn(|| reader.samples.pop().ok()).collect();
         assert_eq!(got, bytes);
         assert_eq!(shared.frames.load(Ordering::Relaxed), 16);
         assert!(shared.heard.load(Ordering::Relaxed));
@@ -567,21 +678,21 @@ mod tests {
 
     #[test]
     fn silence_is_noticed_as_silence() {
-        let (mut feed, _consumer, shared) = feed(4096);
+        let (mut feed, _reader, shared) = feed(4096);
         feed.accept(&[0; 64], Some(0.0));
         assert!(!shared.heard.load(Ordering::Relaxed));
     }
 
     #[test]
     fn a_full_ring_counts_every_frame_it_could_not_keep() {
-        let (mut feed, _consumer, shared) = feed(10 * BYTES_PER_SAMPLE + 3);
+        let (mut feed, _reader, shared) = feed(10 * BYTES_PER_SAMPLE + 3);
         feed.accept(&frames(16), None);
         assert_eq!(shared.lost.load(Ordering::Relaxed), 6);
     }
 
     #[test]
     fn a_skip_in_the_audio_clock_counts_as_lost_frames() {
-        let (mut feed, _consumer, shared) = feed(1 << 16);
+        let (mut feed, _reader, shared) = feed(1 << 16);
         feed.accept(&frames(512), Some(1000.0));
         feed.accept(&frames(512), Some(1512.0));
         assert_eq!(shared.lost.load(Ordering::Relaxed), 0);
@@ -593,10 +704,73 @@ mod tests {
     }
 
     #[test]
+    fn a_loss_is_booked_after_the_frames_that_arrived_before_it() {
+        let (mut feed, mut reader, _shared) = feed(1 << 17);
+        let pool = BlockPool::default();
+        feed.accept(&frames(100), Some(0.0));
+        feed.accept(&frames(100), Some(150.0));
+        let (first, gap) = reader.take(&pool).expect("the frames before the loss");
+        assert_eq!((first.len(), gap), (100 * BYTES_PER_SAMPLE, 0));
+        assert!(reader.take(&pool).is_none(), "less than a block is left");
+        feed.accept(&frames(BLOCK_SAMPLES), Some(250.0));
+        let (second, gap) = reader.take(&pool).expect("a whole block");
+        assert_eq!((second.len(), gap), (BLOCK_SAMPLES * BYTES_PER_SAMPLE, 50));
+    }
+
+    #[test]
+    fn a_full_loss_queue_still_books_every_frame() {
+        let (mut feed, _reader, shared) = feed(1 << 16);
+        for at in 0..=LOSS_SLOTS + 1 {
+            feed.accept(&frames(1), Some(at as f64 * 3.0));
+        }
+        assert_eq!(
+            shared.lost.load(Ordering::Relaxed),
+            2 * (LOSS_SLOTS as u64 + 1)
+        );
+        assert_eq!(shared.unplaced.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn a_rate_change_is_read_until_the_format_shows_it() {
+        let mut reads = 0;
+        let format = settled_format(
+            || {
+                reads += 1;
+                Ok(float_stereo(if reads < 3 { 48_000.0 } else { 192_000.0 }))
+            },
+            Instant::now() + Duration::from_secs(5),
+        )
+        .expect("a format");
+        assert_eq!(format.mSampleRate, 192_000.0);
+        assert_eq!(reads, 3);
+    }
+
+    #[test]
+    fn a_format_that_never_settles_is_refused_at_the_deadline() {
+        let format =
+            settled_format(|| Ok(float_stereo(48_000.0)), Instant::now()).expect("a format");
+        assert!(!offers_capture(&format));
+    }
+
+    fn float_stereo(rate: f64) -> AudioStreamBasicDescription {
+        AudioStreamBasicDescription {
+            mSampleRate: rate,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | 8,
+            mBytesPerPacket: 8,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 8,
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 32,
+            mReserved: 0,
+        }
+    }
+
+    #[test]
     fn a_part_frame_is_never_written() {
-        let (mut feed, consumer, shared) = feed(4096);
+        let (mut feed, reader, shared) = feed(4096);
         feed.accept(&frames(3)[..20], None);
-        assert_eq!(consumer.slots(), 16);
+        assert_eq!(reader.samples.slots(), 16);
         assert_eq!(shared.frames.load(Ordering::Relaxed), 2);
     }
 

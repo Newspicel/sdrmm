@@ -92,6 +92,12 @@ export function offeredBy(feeds: readonly Feed[]): string[] {
   return [...kinds].toSorted();
 }
 
+/** The kinds given a chip: each offered one, and each held one so a stale kind can be cleared. */
+export function kindChoices(offered: readonly string[], held: readonly string[]): string[] {
+  const kinds = [...new Set([...offered, ...held])].toSorted();
+  return kinds.length > 1 || held.length > 0 ? kinds : [];
+}
+
 export const FILTER_MODES: readonly { value: FilterMode; label: string; title: string }[] = [
   { value: "keep", label: "Keep", title: "Only events matching every rule pass" },
   { value: "drop", label: "Drop", title: "Events matching every rule are removed" },

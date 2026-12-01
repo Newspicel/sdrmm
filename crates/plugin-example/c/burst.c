@@ -15,7 +15,7 @@ enum { OP_LAYOUT = 1, OP_NORMALIZE = 2, OP_FILTER = 3 };
 enum { HEADER_WORDS = 22 };
 
 static const char MANIFEST[] =
-    "{\"abi\":5,"
+    "{\"abi\":6,"
     "\"decoder\":{\"descriptor\":{\"type_id\":\"burst\",\"name\":\"Burst\",\"summary\":\"Strong bursts\","
     "\"family\":\"utility\",\"bandwidth_hz\":12000.0,\"input_rate_hz\":48000.0,"
     "\"emits\":[\"burst\"]}},"
@@ -68,7 +68,7 @@ static int64_t pack(const void *ptr, size_t len) {
     return ((int64_t)(uintptr_t)ptr << 32) | (int64_t)len;
 }
 
-EXPORT uint32_t sdrmm_abi(void) { return 5; }
+EXPORT uint32_t sdrmm_abi(void) { return 6; }
 
 EXPORT uint32_t sdrmm_alloc(uint32_t len) { return (uint32_t)(uintptr_t)fit(&inbox, len); }
 
@@ -87,7 +87,7 @@ EXPORT int64_t sdrmm_present(uint32_t ptr, uint32_t len) {
     return pack(PRESENTED, sizeof PRESENTED - 1);
 }
 
-EXPORT int32_t sdrmm_open(double rate, uint32_t ptr, uint32_t len) {
+EXPORT int32_t sdrmm_open(double rate, uint32_t block, uint32_t ptr, uint32_t len) {
     loud = 0;
     return 0;
 }

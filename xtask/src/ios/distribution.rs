@@ -42,9 +42,9 @@ pub(super) fn authentication() -> Result<Vec<String>> {
 }
 
 pub(super) fn upload(root: &Path) -> Result<()> {
-    let archive = super::target_dir(root).join("ios/SDRmm.xcarchive");
+    let archive = crate::target_dir(root).join("ios/SDRmm.xcarchive");
     ensure!(archive.is_dir(), "run `cargo xtask ios archive` first");
-    let output = super::target_dir(root).join("ios/upload");
+    let output = crate::target_dir(root).join("ios/upload");
     let options = root.join("apps/ios/Support/ExportOptions.plist");
     let mut args = vec![
         "-exportArchive".to_owned(),

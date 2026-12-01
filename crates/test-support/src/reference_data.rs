@@ -158,6 +158,23 @@ pub fn metop_ahrpt_sigid() -> Option<PathBuf> {
     )
 }
 
+/// A checkout of <https://github.com/tylerwatt12/known-key-mbe-samples>: encrypted vocoder
+/// frames, their key and the audio they decode to.
+pub fn known_key_samples() -> Option<PathBuf> {
+    directory(
+        "KNOWN_KEY_SAMPLES",
+        "a checkout of github.com/tylerwatt12/known-key-mbe-samples",
+    )
+}
+
+/// The DISK2 directory of the ITU-T G.726 Appendix II test software.
+pub fn g726_vectors() -> Option<PathBuf> {
+    directory(
+        "G726_VECTORS",
+        "the DISK2 directory of the ITU-T G.726 Appendix II test vectors",
+    )
+}
+
 pub fn ft8_corpus() -> Option<PathBuf> {
     directory(
         "FT8_CORPUS",

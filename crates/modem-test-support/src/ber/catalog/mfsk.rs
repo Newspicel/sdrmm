@@ -255,9 +255,8 @@ pub fn mfsk8_link_sized(frames: usize) -> Link {
     let entry = mfsk8();
     let demod_entry = mfsk8();
     Link {
-        label: "mfsk8 CPFSK h=0.3 rect natural map, +-9.6 kHz select -> CpmDemod bw 0.003 \
-                + KnownSymbols per 128-sym frame, preamble + 16/128 sync overhead in Eb, \
-                release"
+        label: "mfsk8 CPFSK h=0.3 rect natural map, +-9.6 kHz select -> CpmDemod bw 0.003, \
+                16-sym sync per 128-sym frame, preamble + 16/128 sync overhead in Eb, release"
             .to_string(),
         bits_per_trial: frames * M8_PAYLOAD * 3,
         modulate: Box::new(move |bits| {
@@ -279,19 +278,12 @@ pub fn mfsk8_link_sized(frames: usize) -> Link {
             else {
                 return Vec::new();
             };
-            let mut hook = KnownSymbols::new(&demod_entry.params, (4 * M8_FRAME) as u32);
             for frame in 0..frames {
                 let expect = at0 + frame * M8_FRAME;
                 let at = find_pattern(&sliced, expect.saturating_sub(3), expect + 3, &SYNC8)
                     .unwrap_or(expect);
-                if let Some(window) = soft.get(at..at + SYNC8.len()) {
-                    hook.anchor(&SYNC8, window);
-                }
                 for k in SYNC8.len()..M8_FRAME {
-                    hook.tick();
-                    let symbol = soft
-                        .get(at + k)
-                        .map_or(0, |&s| mapping.slice(hook.correct(s)));
+                    let symbol = sliced.get(at + k).copied().unwrap_or(0);
                     push_symbol_bits(symbol, 3, &mut bits);
                 }
             }

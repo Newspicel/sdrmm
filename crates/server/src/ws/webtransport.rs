@@ -1,7 +1,7 @@
 use std::{
     io,
     net::SocketAddr,
-    sync::{RwLock, atomic},
+    sync::{Arc, RwLock},
     time::Duration,
 };
 
@@ -17,10 +17,13 @@ use wtransport::{
     tls::{Certificate, CertificateChain, PrivateKey},
 };
 
-use super::{Link, MAX_INCOMING_BYTES, MAX_SOCKETS, PathProbe, PathSample, outbox, serve_session};
+use super::{ClientSlot, Link, MAX_INCOMING_BYTES, PathProbe, PathSample, outbox, serve_session};
+use tokio::task::JoinSet;
+
 use crate::{
     AppState,
     auth::{AuthGate, Identity as Caller, ListenerRole},
+    supervise::{self, Ended, Restart},
     tls,
 };
 
@@ -85,7 +88,7 @@ fn config(bind: SocketAddr, identity: Identity) -> io::Result<ServerConfig> {
 }
 
 /// Takes sessions on the UDP port with the same number as the listener at `bind`.
-pub(crate) fn start(state: &AppState, bind: SocketAddr) -> io::Result<tokio::task::JoinHandle<()>> {
+pub(crate) fn start(state: &AppState, bind: SocketAddr) -> io::Result<()> {
     let minted = mint()?;
     let endpoint = Endpoint::server(config(bind, minted.identity)?)?;
     let port = endpoint.local_addr()?.port();
@@ -95,17 +98,24 @@ pub(crate) fn start(state: &AppState, bind: SocketAddr) -> io::Result<tokio::tas
     });
     tracing::info!(port, "WebTransport listening");
     let gate = AuthGate::new(state, ListenerRole::Main, true);
-    Ok(tokio::spawn(run(
-        endpoint,
-        bind,
-        state.clone(),
-        gate,
-        minted.at,
-    )))
+    let (endpoint, kept) = (Arc::new(endpoint), state.clone());
+    state
+        .supervisor
+        .keep("WebTransport", Restart::OnPanic, move || {
+            run(
+                endpoint.clone(),
+                bind,
+                kept.clone(),
+                gate.clone(),
+                minted.at,
+            )
+        });
+    Ok(())
 }
 
+/// Takes sessions until the server stops. A run after a panic takes them on the same port.
 async fn run(
-    endpoint: Endpoint<Server>,
+    endpoint: Arc<Endpoint<Server>>,
     bind: SocketAddr,
     state: AppState,
     gate: AuthGate,
@@ -113,10 +123,16 @@ async fn run(
 ) {
     let mut check = tokio::time::interval(ROTATE_CHECK);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut sessions = JoinSet::new();
     loop {
         tokio::select! {
             incoming = endpoint.accept() => {
-                tokio::spawn(admit(incoming, state.clone(), gate.clone()));
+                sessions.spawn(admit(incoming, state.clone(), gate.clone()));
+            }
+            Some(ended) = sessions.join_next() => {
+                if let Err(ended) = ended.map_err(Ended::from) {
+                    tracing::error!(%ended, "a WebTransport session ended");
+                }
             }
             _ = check.tick() => {
                 if rotation_due(minted_at, jiff::Timestamp::now()) {
@@ -164,12 +180,12 @@ async fn admit(incoming: IncomingSession, state: AppState, gate: AuthGate) {
         request.forbidden().await;
         return;
     };
-    if state.clients.load(atomic::Ordering::Relaxed) >= MAX_SOCKETS {
+    let Some(slot) = ClientSlot::reserve(&state) else {
         request.too_many_requests().await;
         return;
-    }
+    };
     match request.accept().await {
-        Ok(connection) => serve(connection, state, caller).await,
+        Ok(connection) => serve(connection, state, caller, slot).await,
         Err(error) => tracing::debug!(%error, "a WebTransport session was not opened"),
     }
 }
@@ -184,7 +200,7 @@ fn caller(request: &SessionRequest, gate: &AuthGate) -> Option<Caller> {
     gate.admit_session(&http.body(Body::empty()).ok()?).ok()
 }
 
-async fn serve(connection: Connection, state: AppState, caller: Caller) {
+async fn serve(connection: Connection, state: AppState, caller: Caller, slot: ClientSlot) {
     let Ok(Ok((control_tx, control_rx))) =
         tokio::time::timeout(CONTROL_WAIT, connection.accept_bi()).await
     else {
@@ -194,9 +210,13 @@ async fn serve(connection: Connection, state: AppState, caller: Caller) {
     let (out, output) = outbox::channel();
     let link = Link {
         out,
-        writer: tokio::spawn(lanes::write(connection.clone(), control_tx, output)),
+        writer: supervise::spawn(
+            "WebTransport writer",
+            lanes::write(connection.clone(), control_tx, output),
+        ),
         commands: Box::pin(commands(control_rx)),
         path: Some(path_probe(&connection)),
+        slot,
     };
     serve_session(link, state, caller, String::new()).await;
     connection.close(VarInt::from_u32(CLOSE_NORMAL), b"");

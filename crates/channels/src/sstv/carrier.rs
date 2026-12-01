@@ -54,6 +54,14 @@ impl Carrier {
         }
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    pub(crate) fn holding(mut self, block: usize) -> Self {
+        self.audio.reserve(block);
+        self.real.reserve(block);
+        self.out.reserve(block);
+        self
+    }
+
     pub(crate) fn process<'a>(&'a mut self, iq: &'a [Complex<f32>]) -> &'a [Complex<f32>] {
         match &mut self.demod {
             Demod::Usb => return iq,

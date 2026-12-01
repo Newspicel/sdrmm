@@ -428,10 +428,10 @@ impl Engine {
 
     fn revise_array(&self, spec: &ArraySpec) -> Result<(), EngineError> {
         let survey = members::survey(&self.lock(), spec)?;
-        let (old, current_tune, drift) = {
+        let (old, current_tune) = {
             let inner = self.lock();
             let state = find(&inner, &spec.node)?;
-            (state.spec.clone(), state.tune, state.drift)
+            (state.spec.clone(), state.tune)
         };
         let tune = spec.tune.unwrap_or(current_tune);
         check_tune(&tune, &spec.settings.cal)?;
@@ -447,12 +447,12 @@ impl Engine {
         } else {
             (None, survey)
         };
-        let tier = survey.tier(spec.settings.declared, drift.is_some());
         let leased = survey.lease_where(|slot| changed.contains(&slot))?;
         {
             let mut inner = self.lock();
             rehold(&mut inner, &spec.node, &old.lanes, &spec.lanes, &changed);
             let state = find_mut(&mut inner, &spec.node)?;
+            let tier = survey.tier(spec.settings.declared, state.drift.is_some());
             state.swap_lanes(&changed, leased)?;
             if !changed.is_empty() {
                 state.switch_noise(survey.noise());

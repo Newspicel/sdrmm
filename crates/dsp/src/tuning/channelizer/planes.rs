@@ -17,6 +17,14 @@ impl Planes {
             im: vec![0.0; len],
         }
     }
+
+    /// Zeroes both planes to `len` samples, keeping the storage they have grown.
+    pub(super) fn zero(&mut self, len: usize) {
+        for plane in [&mut self.re, &mut self.im] {
+            plane.clear();
+            plane.resize(len, 0.0);
+        }
+    }
 }
 
 /// For each output phase, the rotation of every branch slot into every wanted bin.

@@ -124,18 +124,7 @@ impl FracResampler {
                 .map(|(upper, lower)| upper - lower)
                 .collect(),
         };
-        let decimator = match clock {
-            Clock::Exact {
-                phases: 1,
-                whole,
-                rest: 0,
-                ..
-            } if whole >= 1 && whole <= taps_per_phase => {
-                let taps: Vec<f32> = rows[..taps_per_phase].iter().rev().copied().collect();
-                Some(StreamFir::new(&taps, whole))
-            }
-            _ => None,
-        };
+        let decimator = Self::decimator(&clock, &proto);
         let history = if decimator.is_some() {
             0
         } else {
@@ -151,6 +140,20 @@ impl FracResampler {
             im: DelayLine::new(history, 1, 0),
             decimator,
             isa: Isa::detect(),
+        }
+    }
+
+    /// A one-branch exact clock runs as a plain decimator over the whole prototype, whose
+    /// symmetry lets the kernel fold it.
+    fn decimator(clock: &Clock, proto: &[f32]) -> Option<StreamFir<Complex<f32>, f32>> {
+        match *clock {
+            Clock::Exact {
+                phases: 1,
+                whole,
+                rest: 0,
+                ..
+            } if whole >= 1 && whole <= proto.len() => Some(StreamFir::new(proto, whole)),
+            _ => None,
         }
     }
 

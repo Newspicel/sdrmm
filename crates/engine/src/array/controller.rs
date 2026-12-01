@@ -4,13 +4,13 @@ use std::{
         Arc, Weak,
         mpsc::{self, RecvTimeoutError},
     },
-    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
 use num_complex::Complex;
 use rtrb::Consumer;
 use sdrmm_array::MAX_LANES;
+use sdrmm_device::{Latency, Stop, Supervised};
 use sdrmm_dsp::{
     array::array_sync::{COARSE_LAGS, coarse_decimation},
     array::manifold::{Direction, Vec3, steer},
@@ -32,7 +32,10 @@ use super::{
         SyncLink, WarmOrder, WorkerOrder, WorkerReport,
     },
 };
-use crate::EngineError;
+use crate::{
+    EngineError,
+    supervise::{Received, receive},
+};
 
 pub(crate) const TICK: Duration = Duration::from_millis(20);
 pub(crate) const RETRY_DELAYS: [Duration; 3] = [
@@ -104,27 +107,33 @@ pub(crate) struct ControllerIo {
     pub(crate) link: SyncLink,
 }
 
-pub(crate) fn spawn_controller(
-    name: String,
-    io: ControllerIo,
-) -> Result<JoinHandle<()>, EngineError> {
-    std::thread::Builder::new()
-        .name(name)
-        .spawn(move || serve(io))
-        .map_err(|error| EngineError::Processor(format!("start array controller: {error}")))
+/// Starts the controller. If it panics, the array stops with what it said.
+pub(crate) fn spawn_controller(name: String, io: ControllerIo) -> Result<Supervised, EngineError> {
+    let board = io.board.clone();
+    Supervised::spawn(
+        name,
+        Latency::Ordinary,
+        move |fault| board.stopped(fault),
+        move |stop| serve(io, &stop),
+    )
+    .map_err(|error| EngineError::Processor(format!("start array controller: {error}")))
 }
 
-fn serve(io: ControllerIo) {
+fn serve(io: ControllerIo, stop: &Stop) {
     let (mut controller, commands) = Controller::new(io, Instant::now());
-    if await_start(&mut controller, &commands) {
+    if await_start(&mut controller, &commands, stop) {
         controller.start(Instant::now());
-        serve_started(&mut controller, &commands);
+        serve_started(&mut controller, &commands, stop);
     }
     controller.stop();
 }
 
-fn await_start(controller: &mut Controller, commands: &mpsc::Receiver<ControlCommand>) -> bool {
-    while let Ok(command) = commands.recv() {
+fn await_start(
+    controller: &mut Controller,
+    commands: &mpsc::Receiver<ControlCommand>,
+    stop: &Stop,
+) -> bool {
+    while let Received::Item(command) = receive(stop, commands, None) {
         if matches!(command, ControlCommand::Start) {
             return true;
         }
@@ -135,8 +144,12 @@ fn await_start(controller: &mut Controller, commands: &mpsc::Receiver<ControlCom
     false
 }
 
-fn serve_started(controller: &mut Controller, commands: &mpsc::Receiver<ControlCommand>) {
-    loop {
+fn serve_started(
+    controller: &mut Controller,
+    commands: &mpsc::Receiver<ControlCommand>,
+    stop: &Stop,
+) {
+    while !stop.requested() {
         let first = match commands.recv_timeout(TICK) {
             Ok(command) => Some(command),
             Err(RecvTimeoutError::Timeout) => None,

@@ -84,7 +84,7 @@ impl Receiver {
             symbol: 0,
             since_tps: 0,
             losses: 0,
-            fec: DvbsDecoder::new(None, 1_000_000.0),
+            fec: DvbsDecoder::new(None, 1_000_000.0).holding_soft(6048 * 6),
             parameters: None,
             low_priority,
             snr: 0.0,

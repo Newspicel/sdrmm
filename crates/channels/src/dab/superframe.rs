@@ -1,13 +1,16 @@
+use std::time::Duration;
+
 use sdrmm_dsp::{GF256_PRIMITIVE, ReedSolomon, crc16_genibus_ok, crc16_msb};
 
-use sdrmm_decoder::AUDIO_RATE;
-
 pub const FRAMES: usize = 5;
-pub const CIF_AUDIO_FRAMES: usize = AUDIO_RATE as usize * 24 / 1_000;
+/// The air time of one common interleaved frame.
+pub const CIF_TIME: Duration = Duration::from_millis(24);
 pub const CODEWORD: usize = 120;
 pub const DATA: usize = 110;
 const FIRE_POLY: u16 = 0x782F;
 const HEADER_SPAN: usize = 9;
+/// The most access units one superframe carries.
+const MAX_UNITS: usize = 6;
 
 #[must_use]
 pub fn firecode(header: &[u8]) -> u16 {
@@ -38,11 +41,6 @@ impl AudioFormat {
             parametric_stereo: byte & 0x08 != 0,
             surround: byte & 0x07,
         }
-    }
-
-    #[must_use]
-    pub const fn unit_audio_frames(self) -> usize {
-        FRAMES * CIF_AUDIO_FRAMES / self.access_units()
     }
 
     #[must_use]
@@ -103,28 +101,20 @@ impl AudioFormat {
     }
 }
 
-fn unit_offsets(superframe: &[u8], format: AudioFormat) -> Option<Vec<usize>> {
+/// Where each access unit starts, and where the last one ends: one more entry than units.
+fn unit_offsets(superframe: &[u8], format: AudioFormat) -> Option<([usize; MAX_UNITS + 1], usize)> {
     let units = format.access_units();
-    let mut starts = Vec::with_capacity(units + 1);
-    starts.push(format.first_unit());
-    if units >= 2 {
-        starts.push(usize::from(superframe[3]) << 4 | usize::from(superframe[4]) >> 4);
-    }
-    if units >= 3 {
-        starts.push(usize::from(superframe[4] & 0x0F) << 8 | usize::from(superframe[5]));
-    }
-    if units >= 4 {
-        starts.push(usize::from(superframe[6]) << 4 | usize::from(superframe[7]) >> 4);
-    }
-    if units == 6 {
-        starts.push(usize::from(superframe[7] & 0x0F) << 8 | usize::from(superframe[8]));
-        starts.push(usize::from(superframe[9]) << 4 | usize::from(superframe[10]) >> 4);
-    }
-    starts.push(superframe.len() / CODEWORD * DATA);
-    starts
+    let high = |at: usize| usize::from(superframe[at]) << 4 | usize::from(superframe[at + 1]) >> 4;
+    let low = |at: usize| usize::from(superframe[at] & 0x0F) << 8 | usize::from(superframe[at + 1]);
+    let listed = [high(3), low(4), high(6), low(7), high(9)];
+    let mut starts = [0; MAX_UNITS + 1];
+    starts[0] = format.first_unit();
+    starts[1..units].copy_from_slice(&listed[..units - 1]);
+    starts[units] = superframe.len() / CODEWORD * DATA;
+    starts[..=units]
         .windows(2)
         .all(|pair| pair[0] < pair[1])
-        .then_some(starts)
+        .then_some((starts, units))
 }
 
 /// An all-zero head passes the Fire code (`firecode(0) == 0`) but is the padding of a last
@@ -136,19 +126,30 @@ fn header_ok(superframe: &[u8]) -> bool {
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Superframe {
     Pending,
     Lost(usize),
     Ready(AccessUnits),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The access units of the superframe its assembler holds, read with
+/// [`SuperframeAssembler::units`] until the next frame goes in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AccessUnits {
     pub format: AudioFormat,
-    pub units: Vec<Vec<u8>>,
     pub corrected: u32,
     pub dropped: u32,
+    spans: [(usize, usize); MAX_UNITS],
+    count: usize,
+}
+
+impl AccessUnits {
+    /// How many units passed their CRC.
+    #[must_use]
+    pub const fn count(&self) -> usize {
+        self.count
+    }
 }
 
 /// Collects logical frames into a five-frame window and only accepts a window whose header
@@ -169,19 +170,44 @@ struct Repair {
 }
 
 impl SuperframeAssembler {
+    #[cfg(test)]
     #[must_use]
     pub fn new(frame_bytes: usize) -> Option<Self> {
-        (frame_bytes > 0 && (FRAMES * frame_bytes).is_multiple_of(CODEWORD)).then(|| Self {
+        let mut assembler = Self::holding(frame_bytes);
+        assembler.start(frame_bytes).then_some(assembler)
+    }
+
+    /// An assembler with room for logical frames of up to `longest` bytes, idle until
+    /// [`Self::start`].
+    #[must_use]
+    pub fn holding(longest: usize) -> Self {
+        Self {
             reed_solomon: ReedSolomon::new(GF256_PRIMITIVE, 0, CODEWORD - DATA),
-            frame_bytes,
-            window: Vec::with_capacity(FRAMES * frame_bytes),
-            repaired: Vec::with_capacity(FRAMES * frame_bytes),
+            frame_bytes: 0,
+            window: Vec::with_capacity(FRAMES * longest),
+            repaired: Vec::with_capacity(FRAMES * longest),
             packet: vec![0; CODEWORD],
-        })
+        }
+    }
+
+    /// Starts over on logical frames of `frame_bytes`. False, and idle, when five of them
+    /// hold no whole number of codewords.
+    pub fn start(&mut self, frame_bytes: usize) -> bool {
+        let whole = frame_bytes > 0 && (FRAMES * frame_bytes).is_multiple_of(CODEWORD);
+        self.frame_bytes = if whole { frame_bytes } else { 0 };
+        self.window.clear();
+        whole
+    }
+
+    /// The units `ready` names, each without its CRC.
+    pub fn units(&self, ready: &AccessUnits) -> impl Iterator<Item = &[u8]> {
+        ready.spans[..ready.count]
+            .iter()
+            .filter_map(|&(from, to)| self.repaired.get(from..to))
     }
 
     pub fn frame(&mut self, logical: &[u8]) -> Superframe {
-        if logical.len() != self.frame_bytes {
+        if self.frame_bytes == 0 || logical.len() != self.frame_bytes {
             return Superframe::Lost(1);
         }
         self.window.extend_from_slice(logical);
@@ -235,26 +261,22 @@ impl SuperframeAssembler {
 
     fn split(superframe: &[u8], corrected: u32) -> Option<AccessUnits> {
         let format = AudioFormat::from_header(*superframe.get(2)?);
-        let starts = unit_offsets(superframe, format)?;
-        let mut units = Vec::with_capacity(format.access_units());
-        let mut dropped = 0u32;
-        for pair in starts.windows(2) {
-            let Some(unit) = superframe.get(pair[0]..pair[1]) else {
-                dropped += 1;
-                continue;
-            };
-            if au_crc_ok(unit) {
-                units.push(unit[..unit.len() - 2].to_vec());
-            } else {
-                dropped += 1;
+        let (starts, listed) = unit_offsets(superframe, format)?;
+        let mut units = AccessUnits {
+            format,
+            corrected,
+            ..AccessUnits::default()
+        };
+        for pair in starts[..=listed].windows(2) {
+            match superframe.get(pair[0]..pair[1]) {
+                Some(unit) if au_crc_ok(unit) => {
+                    units.spans[units.count] = (pair[0], pair[1] - 2);
+                    units.count += 1;
+                }
+                _ => units.dropped += 1,
             }
         }
-        Some(AccessUnits {
-            format,
-            units,
-            corrected,
-            dropped,
-        })
+        Some(units)
     }
 }
 
@@ -444,10 +466,11 @@ mod tests {
         assert_eq!(frames.len(), FRAMES);
         let mut assembler = SuperframeAssembler::new(frame_bytes).expect("96 kbit/s assembles");
         let units = assemble(&mut assembler, &frames).expect("a superframe");
+        let read: Vec<&[u8]> = assembler.units(&units).collect();
         assert_eq!(units.format, format());
-        assert_eq!(units.units.len(), sent.len());
-        assert_eq!(units.units[..2], sent[..2]);
-        assert!(units.units[2].starts_with(&sent[2]));
+        assert_eq!(units.count(), sent.len());
+        assert_eq!(read[..2], sent[..2]);
+        assert!(read[2].starts_with(&sent[2]));
         assert_eq!(units.corrected, 0);
         assert_eq!(units.dropped, 0);
     }
@@ -463,8 +486,9 @@ mod tests {
         }
         let mut assembler = SuperframeAssembler::new(frame_bytes).expect("96 kbit/s assembles");
         let units = assemble(&mut assembler, &frames).expect("a repaired superframe");
-        assert_eq!(units.units[..2], sent[..2]);
-        assert!(units.units[2].starts_with(&sent[2]));
+        let read: Vec<&[u8]> = assembler.units(&units).collect();
+        assert_eq!(read[..2], sent[..2]);
+        assert!(read[2].starts_with(&sent[2]));
         assert!(units.corrected > 0);
     }
 
@@ -514,10 +538,6 @@ mod tests {
             .sum();
         assert!(matches!(seen[FRAMES - 1], Superframe::Ready(_)), "{seen:?}");
         assert_eq!((ready, lost), (2, FRAMES), "{seen:?}");
-        assert_eq!(
-            FRAMES * CIF_AUDIO_FRAMES,
-            format().access_units() * format().unit_audio_frames()
-        );
     }
 
     fn zero_padded_stream(frame_bytes: usize, superframes: usize) -> Vec<Vec<u8>> {
@@ -559,6 +579,27 @@ mod tests {
     }
 
     #[test]
+    fn an_assembler_holding_room_starts_over_on_any_bit_rate_without_growing() {
+        let mut assembler = SuperframeAssembler::holding(24 * 192 / 8);
+        let room = (assembler.window.capacity(), assembler.repaired.capacity());
+        for kbps in [192, 96] {
+            let frame_bytes = 24 * kbps / 8;
+            let builder = SuperframeBuilder::new(frame_bytes).expect("builds superframes");
+            let sent = payloads(3, 200);
+            let frames = builder.build(format(), &sent).expect("the units fit");
+            assert!(assembler.start(frame_bytes));
+            let units = assemble(&mut assembler, &frames).expect("a superframe");
+            assert_eq!(units.count(), sent.len());
+        }
+        assert!(!assembler.start(23));
+        assert_eq!(assembler.frame(&[0; 23]), Superframe::Lost(1));
+        assert_eq!(
+            room,
+            (assembler.window.capacity(), assembler.repaired.capacity())
+        );
+    }
+
+    #[test]
     fn a_bit_rate_that_is_not_a_whole_number_of_codewords_is_refused() {
         assert!(SuperframeAssembler::new(0).is_none());
         assert!(SuperframeAssembler::new(23).is_none());
@@ -581,6 +622,7 @@ mod tests {
         let frames: Vec<&[u8]> = superframe.chunks_exact(frame_bytes).collect();
         let units = assemble(&mut assembler, &frames).expect("a superframe with a damaged lane");
         assert!(units.dropped > 0, "{units:?}");
-        assert!(units.units.len() < 3);
+        assert!(units.count() < 3);
+        assert_eq!(assembler.units(&units).count(), units.count());
     }
 }

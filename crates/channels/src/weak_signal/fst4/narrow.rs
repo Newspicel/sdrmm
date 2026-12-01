@@ -40,6 +40,13 @@ impl Narrow {
         }
     }
 
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub(crate) fn hold(&mut self, block: usize) {
+        self.mixed.reserve(block);
+        self.narrowed
+            .reserve(block.div_ceil(self.decimator.factor()));
+    }
+
     /// How far the narrowed stream runs behind its input.
     pub(crate) fn delay_s(&self) -> f64 {
         self.delay_s
@@ -80,19 +87,13 @@ pub(crate) fn shift_hz(rate: f32, center_hz: f32) -> f32 {
     center_hz - rate / 4.0
 }
 
-/// Whether a search from `low_hz` to `high_hz` fits a stream narrowed to `rate`, else the widest
-/// band and the lowest centre it takes.
-pub(crate) fn fits(rate: f32, low_hz: f32, high_hz: f32) -> Result<(), (f32, f32)> {
+/// The part of a search from `low_hz` to `high_hz` a stream narrowed to `rate` holds: no wider
+/// than its flat band, around the search's centre or the lowest centre the stream takes.
+pub(crate) fn fitted(rate: f32, low_hz: f32, high_hz: f32) -> (f32, f32) {
     let rate = f64::from(rate);
-    let widest = 2.0 * (PASS * rate - MARGIN_HZ);
-    let lowest_center = STOP * rate;
-    let width = f64::from(high_hz - low_hz);
-    let center = f64::from(f32::midpoint(low_hz, high_hz));
-    if width <= widest && center >= lowest_center {
-        Ok(())
-    } else {
-        Err((widest as f32, lowest_center as f32))
-    }
+    let half = (f64::from(high_hz - low_hz) / 2.0).min(PASS * rate - MARGIN_HZ);
+    let center = f64::from(f32::midpoint(low_hz, high_hz)).max(STOP * rate);
+    ((center - half) as f32, (center + half) as f32)
 }
 
 #[cfg(test)]
@@ -134,9 +135,10 @@ mod tests {
     }
 
     #[test]
-    fn a_band_too_wide_or_too_low_is_refused() {
-        assert!(fits(750.0, 1_400.0, 1_600.0).is_ok());
-        assert_eq!(fits(750.0, 1_200.0, 1_600.0), Err((280.0, 225.0)));
-        assert!(fits(750.0, 50.0, 200.0).is_err());
+    fn a_band_too_wide_or_too_low_is_cut_to_what_the_stream_holds() {
+        assert_eq!(fitted(750.0, 1_400.0, 1_600.0), (1_400.0, 1_600.0));
+        assert_eq!(fitted(750.0, 1_200.0, 1_600.0), (1_260.0, 1_540.0));
+        assert_eq!(fitted(750.0, 50.0, 200.0), (150.0, 300.0));
+        assert_eq!(fitted(3_000.0, 200.0, 3_000.0), (1_010.0, 2_190.0));
     }
 }

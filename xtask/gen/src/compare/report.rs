@@ -126,6 +126,16 @@ fn replace_ours(old: Suite, new: Suite) -> Result<Suite> {
         );
         groups.push(group);
     }
+    let added: Vec<Group> = new
+        .groups
+        .into_iter()
+        .filter(|fresh| !groups.iter().any(|group| group.id == fresh.id))
+        .map(|mut fresh| {
+            fresh.results.retain(|entry| ours(&entry.tool));
+            fresh
+        })
+        .collect();
+    groups.extend(added);
     Ok(Suite {
         machine: new.machine,
         groups,
@@ -236,6 +246,24 @@ mod tests {
             .collect();
         assert_eq!(values, [("liquid-dsp", 5.0), (SELF, 2.0)]);
         assert_eq!(merged.machine.date, "2026-10-02");
+    }
+
+    #[test]
+    fn ours_publishes_a_newly_measured_group() {
+        let mut new = suite(SELF, 2.0);
+        let mut added = Group::new("iir", "IIR", "IIR", "Msps", Better::Higher);
+        added.push(SELF, "1", 3.0);
+        added.push("liquid-dsp", "1", 4.0);
+        new.groups.push(added);
+        let merged = replace_ours(suite(SELF, 1.0), new).expect("same machine");
+        let ids: Vec<_> = merged
+            .groups
+            .iter()
+            .map(|group| group.id.as_str())
+            .collect();
+        assert_eq!(ids, ["fir", "iir"]);
+        assert_eq!(merged.groups[1].results.len(), 1);
+        assert_eq!(merged.groups[1].results[0].value, 3.0);
     }
 
     #[test]

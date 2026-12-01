@@ -10,7 +10,7 @@ pub(crate) fn dvbt_decoder() -> Positive {
         r#""label":"Rust TV""#,
         r#""ensemble_label":"SDRmm""#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

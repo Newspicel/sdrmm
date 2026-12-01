@@ -5,7 +5,7 @@ use sdrmm_modem::cpm::{CpmDemod, MlseDetector, TIMING_BW_BURST};
 use sdrmm_modem_test_support::ber::{
     Curve,
     catalog::{
-        self, DRIFT_TOLERANCE_DB, FULL_ERRORS, afsk, framing,
+        self, FULL_ERRORS, afsk, framing,
         framing::{FULL_CAP, RATE},
         gmsk, msk,
     },
@@ -18,7 +18,7 @@ use sdrmm_modem_test_support::ber::{
 };
 
 use crate::baselines::baseline_path;
-use crate::limit_rows::axis_row;
+use crate::limit_rows::{axis_row, robust_axis_row};
 
 const PROBE_ERRORS: u64 = 100;
 const PROBE_CAP: u64 = 30_000;
@@ -28,30 +28,21 @@ fn probe(link: &Link, spec: &ChannelSpec, op_db: f64, seed: u64) -> f64 {
 }
 
 fn steady_axis_rows(link: &Link, rate: f64, op_db: f64, seed: u64) -> Vec<LimitRow> {
+    let robust =
+        |axis: &str, unit: &str, max: f64, tolerance: f64, spec: &dyn Fn(f64) -> ChannelSpec| {
+            robust_axis_row(axis, unit, max, tolerance, seed, |seed, value| {
+                probe(link, &spec(value), op_db, seed)
+            })
+        };
     vec![
-        axis_row("static CFO", "Hz", 3_000.0, 25.0, |hz| {
-            probe(
-                link,
-                &ChannelSpec::default().cfo(Cfo::from_hz(hz, rate)),
-                op_db,
-                seed,
-            )
+        robust("static CFO", "Hz", 3_000.0, 25.0, &|hz| {
+            ChannelSpec::default().cfo(Cfo::from_hz(hz, rate))
         }),
-        axis_row("frequency drift", "Hz/s", 20_000.0, 200.0, |hz_s| {
-            probe(
-                link,
-                &ChannelSpec::default().drift(Drift::from_hz_per_s(hz_s, rate)),
-                op_db,
-                seed,
-            )
+        robust("frequency drift", "Hz/s", 20_000.0, 200.0, &|hz_s| {
+            ChannelSpec::default().drift(Drift::from_hz_per_s(hz_s, rate))
         }),
-        axis_row("sample clock", "ppm", 50_000.0, 500.0, |ppm| {
-            probe(
-                link,
-                &ChannelSpec::default().clock(ClockError::new(ppm)),
-                op_db,
-                seed,
-            )
+        robust("sample clock", "ppm", 50_000.0, 500.0, &|ppm| {
+            ChannelSpec::default().clock(ClockError::new(ppm))
         }),
         axis_row("static timing offset", "samples", 10.0, 0.25, |d| {
             probe(
@@ -154,20 +145,12 @@ fn every_chain_round_trips_near_clean_at_high_ebn0() {
 
 fn smoke(stem: &str) {
     let m = catalog::measurement(stem).expect("every guarded artifact must be registered");
-    let tier = m.tier(false);
-    let measured = sweep::sweep_ber(
+    sweep::assert_prefix_matches(
+        stem,
         &(m.link)(),
         &ChannelSpec::default(),
-        tier.grid,
-        tier.seed,
-        tier.min_errors,
-        tier.max_trial_bits,
-    );
-    let committed = sweep::load_json(&baseline_path(stem)).unwrap();
-    let drift = m.drift_db(&measured, &committed).unwrap();
-    assert!(
-        drift.abs() < DRIFT_TOLERANCE_DB,
-        "{stem} drift vs committed: {drift} dB"
+        &m.full,
+        &sweep::load_json(&baseline_path(stem)).unwrap(),
     );
 }
 
@@ -244,54 +227,24 @@ fn afsk_curves_match_committed_baselines() {
 }
 
 #[test]
-fn gmsk_alternating_curves_still_reproduce_the_historical_baselines() {
-    for (bt, grid, seed, stem) in [
-        (
-            0.3,
-            gmsk::BT03_GRID,
-            gmsk::BT03_SEED,
-            gmsk::BT03_AWGN_ALTERNATING,
-        ),
-        (
-            0.5,
-            gmsk::BT05_GRID,
-            gmsk::BT05_SEED,
-            gmsk::BT05_AWGN_ALTERNATING,
-        ),
-    ] {
-        let measured = sweep::sweep_ber(
-            &gmsk::alternating_link(bt),
-            &ChannelSpec::default(),
-            &grid[..3],
-            seed,
-            FULL_ERRORS,
-            FULL_CAP,
-        );
-        let committed = sweep::load_json(&baseline_path(stem)).unwrap();
-        let drift = sweep::worst_penalty_db_vs_curve(&measured, &committed, grid[0], grid[2]);
-        assert!(
-            drift.abs() < DRIFT_TOLERANCE_DB,
-            "{stem} drift vs the historical baseline: {drift} dB"
-        );
-    }
+fn gmsk_alternating_curves_match_committed_baselines() {
+    smoke(gmsk::BT03_AWGN_ALTERNATING);
+    smoke(gmsk::BT05_AWGN_ALTERNATING);
 }
 
 #[test]
 #[ignore = "full sweep; run in release to (re)generate the alternating framing curves"]
 fn write_gmsk_alternating_curves() {
-    for (bt, seed, stem) in [
-        (0.3, gmsk::BT03_SEED, gmsk::BT03_AWGN_ALTERNATING),
-        (0.5, gmsk::BT05_SEED, gmsk::BT05_AWGN_ALTERNATING),
-    ] {
+    for stem in [gmsk::BT03_AWGN_ALTERNATING, gmsk::BT05_AWGN_ALTERNATING] {
+        let m = catalog::measurement(stem).expect("every guarded artifact must be registered");
         let committed = sweep::load_json(&baseline_path(stem)).unwrap();
-        let grid: Vec<f64> = committed.points.iter().map(|p| p.ebn0_db).collect();
         let mut curve = sweep::sweep_ber(
-            &gmsk::alternating_link(bt),
+            &(m.link)(),
             &ChannelSpec::default(),
-            &grid,
-            seed,
-            FULL_ERRORS,
-            FULL_CAP,
+            m.full.grid,
+            m.full.seed,
+            m.full.min_errors,
+            m.full.max_trial_bits,
         );
         curve.label = committed.label;
         sweep::save_json(&curve, &baseline_path(stem)).unwrap();
@@ -385,26 +338,7 @@ fn afsk_filterbank_is_the_tier_one_reference() {
 }
 
 fn compare_rows(measured: &[LimitRow], committed: &LimitsTable, name: &str) {
-    let mut faults = Vec::new();
-    for row in &committed.rows {
-        let Some(m) = measured.iter().find(|m| m.axis == row.axis) else {
-            faults.push(format!("row '{}' vanished", row.axis));
-            continue;
-        };
-        assert_eq!(
-            m.criterion, row.criterion,
-            "criterion changed on '{}'",
-            row.axis
-        );
-        assert_eq!(m.unit, row.unit, "unit changed on '{}'", row.axis);
-        let worse_by = row.threshold - m.threshold;
-        if m.threshold.is_nan() || worse_by > 0.2 * row.threshold.abs() {
-            faults.push(format!(
-                "row '{}': committed {} -> measured {} {}",
-                row.axis, row.threshold, m.threshold, m.unit
-            ));
-        }
-    }
+    let faults = limits::compare_rows(measured, &committed.rows, 0.2);
     assert!(faults.is_empty(), "{name} limits regressions: {faults:#?}");
 }
 
@@ -420,26 +354,13 @@ fn gmsk_limits_rows_match_committed_table() {
 }
 
 #[test]
-fn gmsk_alternating_steady_limits_still_reproduce_the_historical_table() {
+fn gmsk_alternating_limits_rows_match_committed_table() {
     let committed = limits::load_json(&baseline_path(gmsk::LIMITS_ALTERNATING)).unwrap();
     let curve = sweep::load_json(&baseline_path(gmsk::BT05_AWGN_ALTERNATING)).unwrap();
     let op_db = operating_point(&curve);
     let link = gmsk::alternating_link(0.5);
     let measured = steady_axis_rows(&link, RATE, op_db, gmsk::BT05_SEED ^ 0xbe5);
-    let steady: Vec<LimitRow> = committed
-        .rows
-        .iter()
-        .filter(|row| measured.iter().any(|m| m.axis == row.axis))
-        .cloned()
-        .collect();
-    compare_rows(
-        &measured,
-        &LimitsTable {
-            rows: steady,
-            ..committed
-        },
-        "gmsk alternating (historical)",
-    );
+    compare_rows(&measured, &committed, "gmsk alternating");
 }
 
 #[test]
@@ -452,22 +373,43 @@ fn gmsk_mlse_limits_rows_match_committed_table() {
     compare_rows(&measured, &committed, "gmsk mlse");
 }
 
-#[test]
-#[ignore = "full limits run; run in release to (re)generate the committed table"]
-fn measure_gmsk_mlse_limits_full() {
-    let link = gmsk::mlse_link(0.3);
+fn measure_steady_limits(entry: &str, link: &Link, grid: &[f64], seed: u64, stem: &str) {
     let sensitivity = limits::measure_sensitivity(
-        &link,
+        link,
         &ChannelSpec::default(),
-        gmsk::BT03_MLSE_GRID,
-        gmsk::BT03_MLSE_SEED,
+        grid,
+        seed,
         FULL_ERRORS,
         FULL_CAP,
     );
-    let mut table = LimitsTable::new("gmsk-bt03-mlse", gmsk::BT03_MLSE_SEED, &sensitivity);
+    let mut table = LimitsTable::new(entry, seed, &sensitivity);
     let op_db = operating_point(&sensitivity.curve);
-    table.rows = steady_axis_rows(&link, RATE, op_db, gmsk::BT03_MLSE_SEED ^ 0xbe5);
-    write_or_check_limits(&table, gmsk::MLSE_LIMITS);
+    table.rows = steady_axis_rows(link, RATE, op_db, seed ^ 0xbe5);
+    write_or_check_limits(&table, stem);
+}
+
+#[test]
+#[ignore = "full limits run; run in release to (re)generate the committed table"]
+fn measure_gmsk_mlse_limits_full() {
+    measure_steady_limits(
+        "gmsk-bt03-mlse",
+        &gmsk::mlse_link(0.3),
+        gmsk::BT03_MLSE_GRID,
+        gmsk::BT03_MLSE_SEED,
+        gmsk::MLSE_LIMITS,
+    );
+}
+
+#[test]
+#[ignore = "full limits run; run in release to (re)generate the committed table"]
+fn measure_gmsk_alternating_limits_full() {
+    measure_steady_limits(
+        "gmsk-bt05-discriminator-alternating",
+        &gmsk::alternating_link(0.5),
+        gmsk::BT05_GRID,
+        gmsk::BT05_SEED,
+        gmsk::LIMITS_ALTERNATING,
+    );
 }
 
 #[test]
@@ -508,7 +450,7 @@ fn afsk_axis_rows(link: &Link, op_db: f64, seed: u64) -> Vec<LimitRow> {
                 seed,
             )
         }),
-        axis_row("sample clock", "ppm", 50_000.0, 500.0, |ppm| {
+        robust_axis_row("sample clock", "ppm", 50_000.0, 500.0, seed, |seed, ppm| {
             probe(
                 link,
                 &ChannelSpec::default().clock(ClockError::new(ppm)),
@@ -729,28 +671,12 @@ fn write_perf(name: &str, measured: &[PerfBaseline]) {
 }
 
 fn compare_perf(name: &str, measured: &[PerfBaseline]) {
-    let committed = perf::committed_for_host(
-        &perf::load_baselines(&baseline_path(name)).unwrap(),
+    perf::gate(
+        measured,
+        &baseline_path(name),
         name,
         "cargo test -p sdrmm-modem --release --test integration gmsk_msk_afsk_bundles::write_gmsk_perf_baseline -- --ignored",
     );
-    match perf::compare_perf(measured, &committed, perf::REGRESSION_FRACTION) {
-        Ok(changes) => {
-            for c in changes {
-                eprintln!(
-                    "{}: {:+.1}% vs baseline ({:.1} -> {:.1} MS/s)",
-                    c.bench,
-                    100.0 * c.change_fraction,
-                    c.committed_msamples_per_s,
-                    c.measured_msamples_per_s
-                );
-            }
-        }
-        Err(regressions) => panic!(
-            "{name} throughput regressions past {:.0}%: {regressions:#?}",
-            100.0 * perf::REGRESSION_FRACTION
-        ),
-    }
 }
 
 #[test]
@@ -823,25 +749,7 @@ fn compare_afsk_perf_baseline() {
 
 fn remeasure_curve(link: &Link, template: &ChannelSpec, grid: &[f64], seed: u64, name: &str) {
     let measured = sweep::measure_ber(link, template, grid, seed, FULL_ERRORS, FULL_CAP);
-    let curve = &measured.curve;
-    for (p, clumping) in curve.points.iter().zip(&measured.clumping) {
-        println!(
-            "{:>5.1} dB  {:>7} / {:<9} BER {:.3e}  clumps of {clumping:.1}",
-            p.ebn0_db,
-            p.errors,
-            p.trials,
-            p.rate()
-        );
-    }
-    let path = baseline_path(name);
-    if path.exists() {
-        let committed: Curve = sweep::load_json(&path).unwrap();
-        sweep::assert_curve_matches(name, &measured, &committed);
-    } else {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        sweep::save_json(curve, &path).unwrap();
-        println!("baseline created at {}", path.display());
-    }
+    sweep::check_or_write_baseline(name, &measured, &baseline_path(name));
 }
 
 #[test]
@@ -953,24 +861,7 @@ fn measure_afsk_curves_full() {
 }
 
 fn write_or_check_limits(table: &LimitsTable, name: &str) {
-    println!(
-        "{name}: sensitivity 1e-2 {:?}  1e-3 {:?}  1e-4 {:?}",
-        table.sensitivity_db_1e2, table.sensitivity_db_1e3, table.sensitivity_db_1e4
-    );
-    for row in &table.rows {
-        println!("{:<24} {:>12.4} {}", row.axis, row.threshold, row.unit);
-    }
-    let path = baseline_path(name);
-    if path.exists() {
-        let committed = limits::load_json(&path).unwrap();
-        if let Err(faults) = limits::compare_tables(table, &committed, 0.2) {
-            panic!("{name} limits regressions: {faults:#?}");
-        }
-    } else {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        limits::save_json(table, &path).unwrap();
-        println!("baseline created at {}", path.display());
-    }
+    limits::check_or_write_baseline(table, &baseline_path(name), 0.2);
 }
 
 #[test]
@@ -997,19 +888,13 @@ fn measure_gmsk_limits_full() {
 #[test]
 #[ignore = "full limits run; run in release to (re)generate the committed table"]
 fn measure_msk_limits_full() {
-    let link = msk::link();
-    let sensitivity = limits::measure_sensitivity(
-        &link,
-        &ChannelSpec::default(),
+    measure_steady_limits(
+        "msk-discriminator",
+        &msk::link(),
         msk::GRID,
         msk::SEED,
-        FULL_ERRORS,
-        FULL_CAP,
+        msk::LIMITS,
     );
-    let mut table = LimitsTable::new("msk-discriminator", msk::SEED, &sensitivity);
-    let op_db = operating_point(&sensitivity.curve);
-    table.rows = steady_axis_rows(&link, RATE, op_db, msk::SEED ^ 0xbe5);
-    write_or_check_limits(&table, msk::LIMITS);
 }
 
 #[test]

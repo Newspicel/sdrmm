@@ -60,6 +60,40 @@ fn callsigns_round_trip() {
 }
 
 #[test]
+fn a_callsign_is_written_over_the_room_it_was_given() {
+    let mut callsign = String::with_capacity(MAX_CALLSIGN);
+    let room = callsign.as_ptr();
+    for code in [
+        encode_callsign("VK5QI"),
+        encode_callsign("ZZZZZZ"),
+        0,
+        u32::MAX,
+    ] {
+        write_callsign(code, &mut callsign);
+        assert_eq!(callsign, decode_callsign(code));
+        assert_eq!(callsign.as_ptr(), room);
+    }
+}
+
+#[test]
+fn an_assembler_holding_a_picture_starts_it_in_place() {
+    let pixels = usize::from(WIDTH) * usize::from(HEIGHT);
+    let mut assembler = Assembler::new().holding(pixels);
+    let room = (assembler.rgb().as_ptr(), assembler.luma().as_ptr());
+    let rgb = scene(WIDTH, HEIGHT);
+    let packets = encode(
+        &settings(PacketType::NoFec, McuMode::Square),
+        WIDTH,
+        HEIGHT,
+        &rgb,
+    )
+    .expect("encodes");
+    assembler.start(&Header::parse(&packets[0]).expect("header"));
+    assert_eq!((assembler.rgb().as_ptr(), assembler.luma().as_ptr()), room);
+    assert_eq!(assembler.luma().len(), pixels);
+}
+
+#[test]
 fn pictures_round_trip_in_every_unit_shape() {
     let rgb = scene(WIDTH, HEIGHT);
     for packet_type in [PacketType::Fec, PacketType::NoFec] {

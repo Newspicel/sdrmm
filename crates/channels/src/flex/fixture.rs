@@ -9,7 +9,7 @@ pub(crate) fn flex_decoder() -> Positive {
         r#""frame":72"#,
         r#""text":"SDR FIXTURE""#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

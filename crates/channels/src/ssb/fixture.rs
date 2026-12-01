@@ -4,7 +4,7 @@ use num_complex::Complex;
 use sdrmm_wire::ChannelParams;
 
 pub(crate) fn ssb_decoder() -> Positive {
-    reads(&[]).audio(16_000).hearing(|| signal().heard())
+    reads(&[]).audio(16_000).hearing(signal)
 }
 
 fn signal() -> Fixture {

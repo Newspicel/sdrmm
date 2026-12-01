@@ -78,7 +78,7 @@ export interface ScopeFeed {
   scheduleReseed: () => void;
 }
 
-function newFeedState(seed: SpectrumFrame | null): FeedState {
+export function newFeedState(seed: SpectrumFrame | null): FeedState {
   return {
     renderer: null,
     frame: seed,
@@ -235,7 +235,7 @@ function seedHistory(node: string, state: FeedState, held: DbWindow | null): voi
   );
 }
 
-function spectrumListener(
+export function spectrumListener(
   node: string,
   state: FeedState,
   live: RefObject<ScopeLive>,
@@ -282,7 +282,7 @@ function spectrumListener(
     density.current?.add(db, live.current.view, window);
     state.loop?.invalidate();
     count += 1;
-    if (count === 1 || count % 8 === 0) {
+    if (count === 1 || action.kind !== "none" || count % 8 === 0) {
       onMeta(metaOf(frame));
     }
   };

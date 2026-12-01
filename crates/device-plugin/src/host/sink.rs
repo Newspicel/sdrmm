@@ -3,19 +3,18 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
-use sdrmm_device::{FatalHandle, LaneEvent, RxSink, Sample, SweepSink};
+use sdrmm_device::{DeviceError, FatalHandle, LaneEvent, RxSink, Sample, SweepSink, panic_text};
 
 use crate::abi::{EventV1, Handle, Str, decode_error};
 
 /// A host sink lent to a plugin. The plugin feeds `sink` from one thread at a time, and may
 /// fail it from any other, which is why failure goes through the shared `fatal` handle.
-struct Lent {
-    sink: UnsafeCell<RxSink>,
+struct Lent<S> {
+    sink: UnsafeCell<S>,
     fatal: FatalHandle,
 }
 
-pub(crate) fn lend(mut sink: RxSink) -> Handle {
-    let fatal = sink.share_failure();
+fn lent<S>(sink: S, fatal: FatalHandle) -> Handle {
     Box::into_raw(Box::new(Lent {
         sink: UnsafeCell::new(sink),
         fatal,
@@ -23,22 +22,41 @@ pub(crate) fn lend(mut sink: RxSink) -> Handle {
     .cast()
 }
 
+pub(crate) fn lend(sink: RxSink) -> Handle {
+    let fatal = sink.fatal_handle();
+    lent(sink, fatal)
+}
+
+pub(crate) fn lend_sweep(sink: SweepSink) -> Handle {
+    let fatal = sink.fatal_handle();
+    lent(sink, fatal)
+}
+
 /// Runs `call` on the lent sink behind `ctx`, which the plugin feeds from one thread at a time
 /// until it releases it. A panic stays on this side of the boundary and fails the stream.
-fn with_sink(ctx: Handle, call: impl FnOnce(&mut RxSink)) {
-    let lent = unsafe { &*ctx.cast::<Lent>() };
+fn with_lent<S>(ctx: Handle, call: impl FnOnce(&mut S)) {
+    let lent = unsafe { &*ctx.cast::<Lent<S>>() };
     if let Err(payload) = catch_unwind(AssertUnwindSafe(|| call(unsafe { &mut *lent.sink.get() })))
     {
-        let error = sdrmm_device::DeviceError::Io(format!(
-            "the host sink panicked: {}",
-            crate::guest::panic_text(&*payload)
-        ));
+        let error = DeviceError::Io(format!("the host sink panicked: {}", panic_text(&*payload)));
         let _ = catch_unwind(AssertUnwindSafe(|| lent.fatal.fail(error)));
     }
 }
 
+fn fail_lent<S>(ctx: Handle, code: u32, message: Str) {
+    let lent = unsafe { &*ctx.cast::<Lent<S>>() };
+    let error = decode_error(code, unsafe { message.text() }.into_owned());
+    let _ = catch_unwind(AssertUnwindSafe(|| lent.fatal.fail(error)));
+}
+
+fn release_lent<S>(ctx: Handle) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        drop(unsafe { Box::from_raw(ctx.cast::<Lent<S>>()) });
+    }));
+}
+
 pub(super) extern "C" fn samples(ctx: Handle, samples: *const Sample, len: usize) {
-    with_sink(ctx, |sink| {
+    with_lent(ctx, |sink: &mut RxSink| {
         let samples = if samples.is_null() {
             &[]
         } else {
@@ -49,7 +67,7 @@ pub(super) extern "C" fn samples(ctx: Handle, samples: *const Sample, len: usize
 }
 
 pub(super) extern "C" fn event(ctx: Handle, event: EventV1) {
-    with_sink(ctx, |sink| match event.decode(sink.index()) {
+    with_lent(ctx, |sink: &mut RxSink| match event.decode(sink.index()) {
         Some(LaneEvent::Mark { mark, .. }) => sink.mark(mark),
         Some(LaneEvent::Uncertain {
             error,
@@ -67,29 +85,15 @@ pub(super) extern "C" fn event(ctx: Handle, event: EventV1) {
 }
 
 pub(super) extern "C" fn dropped(ctx: Handle, samples: u64) {
-    with_sink(ctx, |sink| sink.dropped(samples));
+    with_lent(ctx, |sink: &mut RxSink| sink.dropped(samples));
 }
 
 pub(super) extern "C" fn fail(ctx: Handle, code: u32, message: Str) {
-    let lent = unsafe { &*ctx.cast::<Lent>() };
-    let error = decode_error(code, unsafe { message.text() }.into_owned());
-    let _ = catch_unwind(AssertUnwindSafe(|| lent.fatal.fail(error)));
+    fail_lent::<RxSink>(ctx, code, message);
 }
 
 pub(super) extern "C" fn release(ctx: Handle) {
-    let _ = catch_unwind(|| drop(unsafe { Box::from_raw(ctx.cast::<Lent>()) }));
-}
-
-struct LentSweep(UnsafeCell<SweepSink>);
-
-pub(crate) fn lend_sweep(sink: SweepSink) -> Handle {
-    Box::into_raw(Box::new(LentSweep(UnsafeCell::new(sink)))).cast()
-}
-
-/// As [`with_sink`]: the plugin feeds and fails one sweep sink from one thread at a time.
-fn with_sweep(ctx: Handle, call: impl FnOnce(&mut SweepSink)) {
-    let lent = unsafe { &*ctx.cast::<LentSweep>() };
-    let _ = catch_unwind(AssertUnwindSafe(|| call(unsafe { &mut *lent.0.get() })));
+    release_lent::<RxSink>(ctx);
 }
 
 pub(super) extern "C" fn sweep_push(
@@ -98,7 +102,7 @@ pub(super) extern "C" fn sweep_push(
     samples: *const Sample,
     len: usize,
 ) {
-    with_sweep(ctx, |sink| {
+    with_lent(ctx, |sink: &mut SweepSink| {
         let samples = if samples.is_null() {
             &[]
         } else {
@@ -109,10 +113,9 @@ pub(super) extern "C" fn sweep_push(
 }
 
 pub(super) extern "C" fn sweep_fail(ctx: Handle, code: u32, message: Str) {
-    let error = decode_error(code, unsafe { message.text() }.into_owned());
-    with_sweep(ctx, |sink| sink.fail(error));
+    fail_lent::<SweepSink>(ctx, code, message);
 }
 
 pub(super) extern "C" fn sweep_release(ctx: Handle) {
-    let _ = catch_unwind(|| drop(unsafe { Box::from_raw(ctx.cast::<LentSweep>()) }));
+    release_lent::<SweepSink>(ctx);
 }

@@ -6,7 +6,7 @@ use sdrmm_wire::ChannelParams;
 const GSM_ARFCN_725_HZ: f64 = 1_847_800_000.0;
 
 pub(crate) fn gsm_decoder() -> Positive {
-    reads(&[r#""arfcn":725"#, r#""bsic":48"#, r#""value":"015C5703""#]).hearing(|| signal().heard())
+    reads(&[r#""arfcn":725"#, r#""bsic":48"#, r#""value":"015C5703""#]).hearing(signal)
 }
 
 fn signal() -> Fixture {

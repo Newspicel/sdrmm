@@ -12,23 +12,25 @@ use sdrmm_wire::ChannelParams;
 
 use super::{INPUT_RATE_HZ, StanagChannel, channel_filter, preamble::RATES};
 use sdrmm_decoder::{Channel, ChannelCtx, ChannelOutputs};
-use sdrmm_decoder_test_support::settings;
+use sdrmm_decoder_test_support::{Tallied, settings};
 
 const SECONDS: f64 = 6.0;
 const OFFSET_HZ: f64 = 23.4;
 const SNR_DB: f64 = 10.0;
 
-fn channel() -> StanagChannel {
-    StanagChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
-        settings(ChannelParams::new("stanag", &StanagParams::default()).expect("stanag settings")),
+fn channel() -> Tallied<StanagChannel> {
+    Tallied::new(
+        StanagChannel::new(
+            ChannelCtx::at(INPUT_RATE_HZ),
+            settings(
+                ChannelParams::new("stanag", &StanagParams::default()).expect("stanag settings"),
+            ),
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
-fn run(channel: &mut StanagChannel, iq: &[Complex<f32>]) -> Vec<StanagReport> {
+fn run(channel: &mut impl Channel, iq: &[Complex<f32>]) -> Vec<StanagReport> {
     let mut filter =
         sdrmm_decoder_test_support::built_filter(channel_filter(), super::INPUT_RATE_HZ);
     let mut filtered = Vec::new();
@@ -50,7 +52,7 @@ fn run(channel: &mut StanagChannel, iq: &[Complex<f32>]) -> Vec<StanagReport> {
 fn identify(iq: &[Complex<f32>]) -> (Vec<StanagReport>, u32) {
     let mut channel = channel();
     let reports = run(&mut channel, iq);
-    (reports, channel.rejected())
+    (reports, channel.losses().rejected())
 }
 
 fn only_modem(iq: &[Complex<f32>]) -> StanagReport {
@@ -121,6 +123,19 @@ fn framed_modems_report_their_carrier_to_a_hertz() {
 }
 
 #[test]
+fn a_slow_framed_carrier_holds_to_a_hertz_on_every_noise_draw() {
+    let carrier = 1_800.0 + OFFSET_HZ;
+    let clean = synth::stanag_4529(SECONDS, carrier, 2);
+    for seed in 1..=10 {
+        let report = only_modem(&synth::awgn(&clean, SNR_DB, seed));
+        assert!(
+            (f64::from(report.audio_hz) - carrier).abs() < 1.0,
+            "seed {seed}: {report:?}"
+        );
+    }
+}
+
+#[test]
 fn other_modems_report_their_carrier_from_the_spectrum() {
     let carrier = 1_800.0 + OFFSET_HZ;
     for clean in [
@@ -170,13 +185,8 @@ fn a_rate_learned_later_is_reported_again() {
 
 #[test]
 fn noise_alone_names_nothing_and_rejects_nothing() {
-    let silence = vec![Complex::default(); (SECONDS * synth::RATE) as usize];
-    let (reports, rejected) = identify(
-        &synth::awgn(&silence, 0.0, 15)
-            .iter()
-            .map(|s| s * 0.1)
-            .collect::<Vec<_>>(),
-    );
+    let noise = sdrmm_decoder_test_support::awgn((SECONDS * synth::RATE) as usize, 0.1, 15);
+    let (reports, rejected) = identify(&noise);
     assert!(reports.is_empty(), "{reports:?}");
     assert_eq!(rejected, 0);
 }
@@ -218,9 +228,7 @@ fn a_modem_that_stops_is_reported_gone() {
 #[test]
 fn the_dial_frequency_places_the_carrier() {
     let mut channel = StanagChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         sdrmm_wire::ChannelSettings {
             frequency_hz: 8_502_000.0,
             ..settings(
@@ -238,9 +246,7 @@ fn the_dial_frequency_places_the_carrier() {
 fn settings_out_of_range_are_refused() {
     for window_s in [1, 13] {
         let refused = StanagChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(
                 ChannelParams::new("stanag", &StanagParams { window_s }).expect("stanag settings"),
             ),
@@ -248,9 +254,7 @@ fn settings_out_of_range_are_refused() {
         assert!(refused.is_err(), "{window_s}");
     }
     let wrong = StanagChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(ChannelParams::bare("other")),
     );
     assert!(wrong.is_err());

@@ -48,9 +48,10 @@ export async function createOpusPacketDecoder(
   return createWasmDecoder(channels, onPcm, onError, onDropped);
 }
 
-// Chromium stamps every output from the first chunk plus the frames decoded so far, so one
-// timestamp gap on the input desyncs them for good; outputs arrive in decode order, so that is
-// the only thing worth matching on.
+/**
+ * Matches outputs to inputs by decode order, since Chromium's output timestamps drift after one
+ * input gap.
+ */
 function createWebCodecsDecoder(
   channels: number,
   onPcm: (pcm: Float32Array) => void,

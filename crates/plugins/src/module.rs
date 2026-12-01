@@ -3,6 +3,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
+use sdrmm_decoder::catalog::signature_refusal;
 use sdrmm_wire::{
     EventKind,
     plugin::{
@@ -11,12 +12,13 @@ use sdrmm_wire::{
     present::Presentation,
 };
 use serde::{Serialize, de::DeserializeOwned};
-use wasmtime::{Instance, Linker, Memory, Module, Store, TypedFunc};
+use sha2::{Digest, Sha256};
+use wasmtime::{Instance, Linker, Memory, Module, Store, Trap, TypedFunc, WasmBacktrace};
 
 use crate::{
     PluginError,
-    cache::ModuleCache,
-    engine::{CALL_BUDGET, engine},
+    cache::{ModuleCache, hex},
+    engine::{CALL_BUDGET, CALL_TIME, engine},
     kernels::{HostState, link},
     processor::check_processor,
 };
@@ -28,6 +30,8 @@ pub struct PluginModule {
     linker: Linker<HostState>,
     control: Mutex<Guest>,
     pub(crate) manifest: PluginManifest,
+    /// A digest of the bytes the plugin was built from, which tells one build from the next.
+    pub(crate) build: String,
 }
 
 /// A running instance of a plugin and the exports every call needs.
@@ -37,6 +41,8 @@ pub(crate) struct Guest {
     pub(crate) memory: Memory,
     alloc: TypedFunc<u32, u32>,
     error: TypedFunc<(), i64>,
+    /// A call into the instance failed partway, so its own state may be torn.
+    trapped: bool,
 }
 
 impl PluginModule {
@@ -78,6 +84,7 @@ impl PluginModule {
             linker,
             control: Mutex::new(control),
             manifest,
+            build: hex(&Sha256::digest(bytes)),
         }))
     }
 
@@ -92,7 +99,9 @@ impl PluginModule {
         input: &impl Serialize,
     ) -> Result<T, String> {
         let mut guest = self.control.lock().unwrap_or_else(PoisonError::into_inner);
-        guest.call(op, input)
+        let reply = guest.call(op, input);
+        self.renew_trapped(&mut guest);
+        reply
     }
 
     /// How the plugin reads one of its events.
@@ -106,7 +115,41 @@ impl PluginModule {
             data: data.clone(),
         };
         let mut guest = self.control.lock().unwrap_or_else(PoisonError::into_inner);
-        guest.present(&request)
+        let presented = guest.present(&request);
+        self.renew_trapped(&mut guest);
+        presented
+    }
+
+    /// Swaps a control instance that trapped for a fresh one: a guest has no unwinding, so its
+    /// locks, borrows and heap stay as the trap left them.
+    fn renew_trapped(&self, guest: &mut Guest) {
+        if !guest.trapped {
+            return;
+        }
+        match self.instantiate() {
+            Ok(fresh) => *guest = fresh,
+            Err(error) => {
+                tracing::error!(plugin = %self.name, %error, "plugin control instance not renewed");
+            }
+        }
+    }
+}
+
+/// Why a guest call failed, in words for the node face. Wasmtime puts the wasm backtrace
+/// outermost, and its text names only code offsets.
+pub(crate) fn trap_reason(error: &wasmtime::Error) -> String {
+    match error.downcast_ref::<Trap>() {
+        Some(Trap::Interrupt) => format!("took over {} ms", CALL_TIME.as_millis()),
+        Some(trap) => trap.to_string(),
+        None => {
+            let backtrace = error.downcast_ref::<WasmBacktrace>().is_some();
+            let causes: Vec<String> = error
+                .chain()
+                .skip(usize::from(backtrace))
+                .map(ToString::to_string)
+                .collect();
+            causes.join(": ")
+        }
     }
 }
 
@@ -120,6 +163,14 @@ fn check_parts(module: &Module, manifest: &PluginManifest) -> Result<(), String>
         check_exports(module, &[export::CALL], "decodes")?;
         if decoder.descriptor.trunking.is_some() {
             return Err("declares trunking, which a plugin cannot run yet".to_owned());
+        }
+        if let Some(refusal) = decoder
+            .descriptor
+            .signatures
+            .iter()
+            .find_map(signature_refusal)
+        {
+            return Err(refusal);
         }
     }
     if manifest.encoder.is_some() {
@@ -152,18 +203,19 @@ fn instantiate(name: &str, module: &Module, linker: &Linker<HostState>) -> Resul
     store.set_epoch_deadline(CALL_BUDGET);
     let instance = linker
         .instantiate(&mut store, module)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| trap_reason(&error))?;
     let memory = instance
         .get_memory(&mut store, "memory")
         .ok_or_else(|| "exports no memory".to_owned())?;
     let abi: TypedFunc<(), u32> = typed(&instance, &mut store, export::ABI)?;
     let version = abi
         .call(&mut store, ())
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| trap_reason(&error))?;
     check_abi(version)?;
     Ok(Guest {
         alloc: typed(&instance, &mut store, export::ALLOC)?,
         error: typed(&instance, &mut store, export::ERROR)?,
+        trapped: false,
         store,
         instance,
         memory,
@@ -208,7 +260,7 @@ impl Guest {
         self.store.set_epoch_deadline(CALL_BUDGET);
         let packed = manifest
             .call(&mut self.store, ())
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| self.trap(&error))?;
         let bytes = self.read_packed(packed)?;
         serde_json::from_slice(&bytes).map_err(|error| format!("manifest: {error}"))
     }
@@ -221,7 +273,7 @@ impl Guest {
         self.store.set_epoch_deadline(CALL_BUDGET);
         let packed = call
             .call(&mut self.store, (op as i32, ptr, len))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| self.trap(&error))?;
         self.reply(packed)
     }
 
@@ -233,8 +285,13 @@ impl Guest {
         self.store.set_epoch_deadline(CALL_BUDGET);
         let packed = present
             .call(&mut self.store, (ptr, len))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| self.trap(&error))?;
         self.reply(packed)
+    }
+
+    fn trap(&mut self, error: &wasmtime::Error) -> String {
+        self.trapped = true;
+        trap_reason(error)
     }
 
     fn reply<T: DeserializeOwned>(&self, packed: i64) -> Result<T, String> {
@@ -250,11 +307,7 @@ impl Guest {
         first: A,
         value: &impl Serialize,
     ) -> Result<i32, String> {
-        let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
-        let (ptr, len) = self.write(&bytes)?;
-        self.store.set_epoch_deadline(CALL_BUDGET);
-        func.call(&mut self.store, (first, ptr, len))
-            .map_err(|error| error.to_string())
+        self.call_placing(func, value, |ptr, len| (first, ptr, len))
     }
 
     /// Calls `func(json)` with `value` as JSON in a guest buffer.
@@ -263,11 +316,22 @@ impl Guest {
         func: &TypedFunc<(u32, u32), i32>,
         value: &impl Serialize,
     ) -> Result<i32, String> {
+        self.call_placing(func, value, |ptr, len| (ptr, len))
+    }
+
+    /// Calls `func` with `value` as JSON in a guest buffer, which `placed` puts among its
+    /// arguments.
+    pub(crate) fn call_placing<P: wasmtime::WasmParams>(
+        &mut self,
+        func: &TypedFunc<P, i32>,
+        value: &impl Serialize,
+        placed: impl FnOnce(u32, u32) -> P,
+    ) -> Result<i32, String> {
         let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
         let (ptr, len) = self.write(&bytes)?;
         self.store.set_epoch_deadline(CALL_BUDGET);
-        func.call(&mut self.store, (ptr, len))
-            .map_err(|error| error.to_string())
+        func.call(&mut self.store, placed(ptr, len))
+            .map_err(|error| self.trap(&error))
     }
 
     /// Copies `bytes` into a buffer the guest allocated for them.
@@ -277,7 +341,7 @@ impl Guest {
         let ptr = self
             .alloc
             .call(&mut self.store, len)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| self.trap(&error))?;
         if len > 0 {
             self.memory
                 .write(&mut self.store, ptr as usize, bytes)
@@ -300,7 +364,7 @@ impl Guest {
         self.store.set_epoch_deadline(CALL_BUDGET);
         self.error
             .call(&mut self.store, ())
-            .map_err(|error| error.to_string())
+            .map_err(|error| self.trap(&error))
             .and_then(|packed| self.read_packed(packed))
             .map_or_else(
                 |error| error,

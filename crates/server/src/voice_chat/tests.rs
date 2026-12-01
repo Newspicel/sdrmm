@@ -157,7 +157,7 @@ fn settle(
     graph: PatchGraph,
     keying: bool,
     air: &Air,
-) -> Vec<NodeProblem> {
+) -> Refusals {
     let current = resolved(graph, engine);
     let runtime = Handle::current();
     let ctx = Ctx {
@@ -167,7 +167,9 @@ fn settle(
         keying: &|_| keying,
         air: &|_| air.clone(),
     };
-    chats.settle(&ctx, &current)
+    let mut refusals = Refusals::default();
+    chats.settle(&ctx, &current, &mut refusals);
+    refusals
 }
 
 fn said(id: &str, level: f32) -> Heard {
@@ -410,7 +412,7 @@ async fn same_account_same_channel_twice_is_a_fault() {
     let both = graph(vec![("a", voice_chat(&[])), ("b", voice_chat(&[]))], true);
     let problems = settle(&mut chats, &engine, both.clone(), false, &air);
     assert_eq!(links.joined().len(), 1);
-    assert_eq!(problems, [problem("b", CLASH.to_owned())]);
+    assert_eq!(problems.iter().collect::<Vec<_>>(), [("b", CLASH)]);
     let statuses = chats.statuses(&both, &problems);
     let second = statuses
         .iter()
@@ -443,7 +445,10 @@ async fn an_account_fault_shows_on_its_nodes() {
     let (air, _) = on_air();
     let wired = graph(vec![("chat", voice_chat(&[]))], true);
     let problems = settle(&mut chats, &engine, wired, false, &air);
-    assert_eq!(problems, [problem("chat", "Session not saved".to_owned())]);
+    assert_eq!(
+        problems.iter().collect::<Vec<_>>(),
+        [("chat", "Session not saved")]
+    );
 }
 
 fn tuning(mode: SendMode) -> Tuning {

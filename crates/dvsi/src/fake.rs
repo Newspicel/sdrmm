@@ -24,6 +24,11 @@ pub(crate) struct State {
     pub(crate) heard: Vec<Heard>,
     pub(crate) configured: Vec<(Option<u8>, Vec<u8>)>,
     pub(crate) restarts: Vec<Option<u8>>,
+    pub(crate) opens: usize,
+    /// Decode requests still to be left without an answer.
+    pub(crate) unanswered: usize,
+    /// The rate field a configure is refused for.
+    pub(crate) refused_rate: Option<u8>,
 }
 
 /// An AMBE chip that answers like DVSI's, at one baud rate, with speech made from the bits.
@@ -59,9 +64,12 @@ impl FakeChip {
 
 impl Opener for FakeChip {
     fn open(&self, _port: &str, baud: u32) -> Result<Box<dyn Transport>, String> {
-        if self.state().unplugged {
+        let mut state = self.state();
+        state.opens += 1;
+        if state.unplugged {
             return Err("no such device".to_owned());
         }
+        drop(state);
         Ok(Box::new(Link {
             chip: self.clone(),
             listening: baud == self.baud,
@@ -109,10 +117,14 @@ impl Link {
                 );
             }
             [rate_id, .., field::INIT, _] => {
-                self.chip.state().configured.push((channel, rest.clone()));
+                let status = {
+                    let mut state = self.chip.state();
+                    state.configured.push((channel, rest.clone()));
+                    u8::from(state.refused_rate == Some(*rate_id)) * 5
+                };
                 self.answer(
                     PacketKind::Control,
-                    &with_channel(channel, &[*rate_id, 0, field::INIT, 0]),
+                    &with_channel(channel, &[*rate_id, status, field::INIT, 0]),
                 );
             }
             other => panic!("fake chip got control fields {other:?}"),
@@ -124,11 +136,18 @@ impl Link {
         let [field::CHANNEL_DATA, bit_count, bits @ ..] = rest.as_slice() else {
             panic!("fake chip got channel fields {rest:?}");
         };
-        self.chip.state().heard.push(Heard {
-            channel,
-            bit_count: *bit_count,
-            bits: bits.to_vec(),
-        });
+        {
+            let mut state = self.chip.state();
+            state.heard.push(Heard {
+                channel,
+                bit_count: *bit_count,
+                bits: bits.to_vec(),
+            });
+            if state.unanswered > 0 {
+                state.unanswered -= 1;
+                return;
+            }
+        }
         let mut speech = channel.map_or_default(|channel| vec![field::CHANNEL_0 + channel]);
         speech.extend([field::SPEECH_DATA, 160]);
         speech.extend((0..160).flat_map(|index| FakeChip::sample(bits, index).to_be_bytes()));

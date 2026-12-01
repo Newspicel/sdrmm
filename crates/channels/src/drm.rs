@@ -13,6 +13,7 @@ pub(crate) mod coding;
 mod estimate;
 pub(crate) mod fac;
 mod framing;
+mod inline;
 pub(crate) mod mlc;
 pub(crate) mod mode;
 pub(crate) mod msc;
@@ -29,8 +30,6 @@ pub use channel::DrmChannel;
 use sdrmm_decoder::ChannelError;
 
 const INPUT_RATE_HZ: f64 = 192_000.0;
-const MIN_DRM30_BANDWIDTH_HZ: f64 = 4_500.0;
-const MAX_DRM30_BANDWIDTH_HZ: f64 = 20_000.0;
 const DRM_PLUS_BANDWIDTH_HZ: f64 = 100_000.0;
 const DRM30_DEFAULT_HZ: f64 = 10_000.0;
 const DRM30_BANDWIDTHS_HZ: [f64; 6] = [4_500.0, 5_000.0, 9_000.0, 10_000.0, 18_000.0, 20_000.0];
@@ -38,33 +37,9 @@ const FILTER_TAPS: usize = 127;
 const FILTER_MARGIN_HZ: f64 = 1_000.0;
 
 fn params(settings: &ChannelSettings) -> Result<DrmParams, ChannelError> {
-    checked(
-        settings
-            .params
-            .parse()
-            .map_err(ChannelError::InvalidSettings)?,
-    )
-}
-
-fn checked(p: DrmParams) -> Result<DrmParams, ChannelError> {
-    let valid = p.bandwidth_hz.is_finite()
-        && match p.mode {
-            DrmMode::Drm30 => {
-                (MIN_DRM30_BANDWIDTH_HZ..=MAX_DRM30_BANDWIDTH_HZ).contains(&p.bandwidth_hz)
-            }
-            DrmMode::DrmPlus | DrmMode::Auto => {
-                (p.bandwidth_hz - DRM_PLUS_BANDWIDTH_HZ).abs() < 1.0
-            }
-        }
-        && p.service.is_none_or(|service| service < 4);
-    if valid {
-        Ok(p)
-    } else {
-        Err(ChannelError::InvalidSettings(format!(
-            "DRM bandwidth {} Hz or service {:?} is invalid for {:?}",
-            p.bandwidth_hz, p.service, p.mode
-        )))
-    }
+    let mut p = sdrmm_decoder::settings_within(settings, drm_form)?;
+    settle(&mut p);
+    Ok(p)
 }
 
 pub(crate) fn occupied_band(p: &DrmParams) -> (f64, f64) {
@@ -80,12 +55,11 @@ pub(crate) fn occupied_band(p: &DrmParams) -> (f64, f64) {
     }
 }
 
-pub(crate) fn channel_filter(p: &DrmParams) -> Result<FilterSpec, ChannelError> {
-    let p = checked(*p)?;
-    let (low, high) = occupied_band(&p);
+pub(crate) fn channel_filter(p: &DrmParams) -> FilterSpec {
+    let (low, high) = occupied_band(p);
     let low = (low - FILTER_MARGIN_HZ).max(-INPUT_RATE_HZ * 0.45);
     let high = (high + FILTER_MARGIN_HZ).min(INPUT_RATE_HZ * 0.45);
-    Ok(FilterSpec::band(FILTER_TAPS, low, high))
+    FilterSpec::band(FILTER_TAPS, low, high)
 }
 
 const HF: &[HzRange] = &[HzRange::khz(150.0, 30_000.0)];
@@ -115,7 +89,7 @@ fn drm_signatures() -> Vec<SignalSignature> {
 
 pub(crate) fn drm_decoder() -> Native<DrmParams> {
     Native::new::<DrmChannel>(occupied_band)
-        .filter(channel_filter)
+        .filter(|p| Ok(channel_filter(p)))
         .signatures(drm_signatures)
         .form(drm_form)
         .kinds(drm_kinds)

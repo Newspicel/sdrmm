@@ -1,3 +1,4 @@
+use sdrmm_decoder::Tally;
 use std::fmt::Write;
 
 use crate::gsm::GsmAssignment;
@@ -22,6 +23,7 @@ use super::{
     dedicated::{self, Link},
     equalizer::Demodulated,
     frames::{BlockSlot, ControlSlot, SyncInfo, control_slot, sdcch8_slot},
+    identity::Identity,
     receiver::Sink,
     rr::{self, CellBook, Rr},
 };
@@ -129,7 +131,7 @@ pub(crate) struct Monitor {
     recent: [Option<(u32, [u8; BLOCK_BYTES])>; RECENT],
     recent_at: usize,
     frames: Vec<GsmFrame>,
-    rejected: u32,
+    pub(crate) lost: Tally,
 }
 
 impl Monitor {
@@ -147,7 +149,7 @@ impl Monitor {
             recent: [None; RECENT],
             recent_at: 0,
             frames: Vec::with_capacity(16),
-            rejected: 0,
+            lost: Tally::default(),
         }
     }
 
@@ -171,10 +173,6 @@ impl Monitor {
         self.other.clear();
         self.recent = [None; RECENT];
         self.control = Block::new();
-    }
-
-    pub(crate) fn rejected(&self) -> u32 {
-        self.rejected
     }
 
     pub(crate) fn drain(&mut self) -> std::vec::Drain<'_, GsmFrame> {
@@ -204,7 +202,7 @@ impl Monitor {
 
     fn control_block(&mut self, block: &Block, slot: BlockSlot, offset_hz: f32) {
         let Some(octets) = self.decoder.block(&block.data) else {
-            self.rejected += 1;
+            self.lost.reject(1);
             return;
         };
         let Some((message_type, body)) = rr::unit_data(&octets) else {
@@ -234,28 +232,32 @@ impl Monitor {
                 self.book.apply(si, &decoded.octets[3..]);
                 GsmMessage::SystemInformation {
                     si,
-                    cell: self.book.cell().clone(),
+                    cell: self.book.cell(),
                 }
             }
-            Rr::Paging(identities) => {
-                if identities.is_empty() || !self.params.paging || self.repeated(decoded) {
+            Rr::Paging(paged) => {
+                let nobody = paged.iter().all(Option::is_none);
+                if nobody || !self.params.paging || self.repeated(decoded) {
                     return;
                 }
+                let identities = paged.iter().flatten().map(Identity::wire).collect();
                 GsmMessage::Paging { identities }
             }
-            Rr::Assignment(assignments) => {
-                for assignment in &assignments {
+            Rr::Assignment(assigned) => {
+                for assignment in assigned.iter().flatten() {
                     self.follow(assignment, decoded.frame_number);
                 }
                 if !self.params.paging || self.repeated(decoded) {
                     return;
                 }
+                let assignments = assigned.into_iter().flatten().collect();
                 GsmMessage::ImmediateAssignment { assignments }
             }
-            Rr::Reject(requests) => {
+            Rr::Reject(rejected) => {
                 if !self.params.paging || self.repeated(decoded) {
                     return;
                 }
+                let requests = rejected.into_iter().flatten().collect();
                 GsmMessage::AssignmentReject { requests }
             }
             Rr::Other(message_type) => {
@@ -411,7 +413,7 @@ impl Monitor {
                 self.followers[place] = None;
                 return;
             }
-            self.rejected += 1;
+            self.lost.reject(1);
             follower.failures += 1;
             self.followers[place] = (follower.failures < MAX_FOLLOW_FAILURES).then_some(follower);
             return;
@@ -441,7 +443,7 @@ impl Monitor {
         {
             if self.system_information_changed(si, &decoded.octets) {
                 self.book.apply(si, &link.info[2..]);
-                let cell = self.book.cell().clone();
+                let cell = self.book.cell();
                 self.emit(decoded, GsmMessage::SystemInformation { si, cell });
             }
             return false;
@@ -510,7 +512,7 @@ impl Sink for Monitor {
     }
 
     fn sync_missed(&mut self) {
-        self.rejected += 1;
+        self.lost.reject(1);
     }
 
     fn burst(&mut self, frame_number: u32, timeslot: u8, burst: &Demodulated, offset_hz: f32) {

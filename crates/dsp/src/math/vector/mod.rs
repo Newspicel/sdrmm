@@ -63,11 +63,15 @@ impl Vector {
         body::sigmoid::<NATIVE_FMA>(values);
     }
 
+    /// `out = lhs * rhs`. A shape the buffers cannot hold is a caller bug: it panics in debug
+    /// builds and zeroes `out` in release, so no stale product is read as a result.
     pub fn gemm(self, shape: GemmShape, lhs: &[f32], rhs: &[f32], out: &mut [f32]) {
         let fits = lhs.len() >= shape.rows * shape.depth
             && rhs.len() >= shape.depth * shape.cols
             && out.len() >= shape.rows * shape.cols;
+        debug_assert!(fits, "gemm shape {shape:?} does not fit its buffers");
         if !fits {
+            out.fill(0.0);
             return;
         }
         #[cfg(target_arch = "x86_64")]

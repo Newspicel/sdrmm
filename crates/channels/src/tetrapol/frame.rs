@@ -105,12 +105,6 @@ impl Framer {
         }
     }
 
-    pub(crate) fn reset(&mut self) {
-        self.bits = 0;
-        self.unlock();
-        self.shunned = [None; SHUNNED];
-    }
-
     fn unlock(&mut self) {
         self.streaks = [[0; FRAME_BITS]; 2];
         self.lock = None;

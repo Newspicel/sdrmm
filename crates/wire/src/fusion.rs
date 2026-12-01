@@ -116,9 +116,21 @@ pub enum NavMode {
     Off,
 }
 
+/// How a triangulation crosses its bearings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FixMethod {
+    /// Every bearing votes on a likelihood grid that fades with time, finding several emitters.
+    #[default]
+    Grid,
+    /// The newest bearing from each station, crossed on the globe, for a fix far across.
+    Lines,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct TriangulationParams {
+    pub method: FixMethod,
     pub decay: FusionDecay,
     pub extent_km: f64,
     pub nav: NavMode,
@@ -131,6 +143,7 @@ pub struct TriangulationParams {
 impl Default for TriangulationParams {
     fn default() -> Self {
         Self {
+            method: FixMethod::Grid,
             decay: FusionDecay::Auto,
             extent_km: 12.8,
             nav: NavMode::Auto,
@@ -448,7 +461,9 @@ impl EventPayload for DfEstimate {
             fields: self.fields(),
             ..Presentation::of(format!(
                 "{:.5}, {:.5} · ±{:.0} m",
-                self.lat, self.lon, self.ellipse_major_m
+                self.lat,
+                self.lon,
+                self.ellipse_major_m / 2.0
             ))
         }
     }
@@ -538,7 +553,10 @@ impl EventPayload for BearingFix {
             fields: self.fields(),
             ..Presentation::of(format!(
                 "{:.5}, {:.5} · ±{:.0} m · {} stations",
-                self.lat, self.lon, self.ellipse_major_m, self.stations
+                self.lat,
+                self.lon,
+                self.ellipse_major_m / 2.0,
+                self.stations
             ))
         }
     }
@@ -887,6 +905,7 @@ mod tests {
         );
         assert_eq!(view.field("Stations"), count(Some(3)).as_ref());
         assert_eq!(view.entity.as_deref(), Some(FIX_ENTITY));
+        assert_eq!(view.summary, "50.10000, 8.20000 · ±1200 m · 3 stations");
     }
 
     #[test]
@@ -916,5 +935,6 @@ mod tests {
         );
         assert_eq!(view.field("Bearings"), count(Some(7)).as_ref());
         assert_eq!(view.field("Converged"), flag(Some(true)).as_ref());
+        assert_eq!(view.summary, "50.10000, 8.20000 · ±420 m");
     }
 }

@@ -537,6 +537,11 @@ impl PreambleScreen {
         }
     }
 
+    /// Makes room for scans of up to `positions` positions, so the first hits grow nothing.
+    pub(super) fn hold(&mut self, positions: usize) {
+        self.hits.reserve(positions);
+    }
+
     pub(super) fn scan(&mut self, mag: &[f32], positions: usize) {
         self.hits.clear();
         let mut tile_hits = [0 as Phases; TILE];

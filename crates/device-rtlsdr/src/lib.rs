@@ -5,7 +5,9 @@ use std::{
 
 use bank::{Lane, Pins};
 use caps::{GainMode, Plan};
-use dongle::{Catalog, Dongle, GAINS, IN_FLIGHT_SAMPLES, Listing, Radio, Transport};
+use dongle::{
+    Catalog, DirectSampling, Dongle, GAINS, IN_FLIGHT_SAMPLES, Listing, Radio, Transport,
+};
 use sdrmm_device::{
     Capture, CaptureConfig, CaptureRadio, DeviceDriver, DeviceError, RxSink, SdrDevice, lock,
     single_rx_sink,
@@ -328,6 +330,21 @@ pub(crate) fn apply_settings<T: Transport>(
     )
 }
 
+fn record_direct_sampling(settings: &mut DeviceSettings, mode: DirectSampling) {
+    let recorded = settings
+        .extra
+        .iter_mut()
+        .find(|extra| extra.name == caps::DIRECT_SAMPLING);
+    match recorded {
+        Some(extra) => extra.value = mode.wire_name().into(),
+        None if mode != DirectSampling::Off => settings.extra.push(ExtraValue {
+            name: caps::DIRECT_SAMPLING.to_string(),
+            value: mode.wire_name().into(),
+        }),
+        None => {}
+    }
+}
+
 fn apply_to_hardware<T: Transport>(
     dongle: &mut Radio<T>,
     plan: &Plan,
@@ -379,7 +396,7 @@ impl SdrDevice for RtlSdrDevice {
             &self.gain_table,
         )?;
         let on_the_bank = self.lane.is_some().then(|| plan.bias_tee.take()).flatten();
-        let (result, center_hz, sample_rate, ppm) = {
+        let (result, center_hz, sample_rate, ppm, direct) = {
             let mut dongle = self.radio.lock();
             let result = apply_settings(&mut dongle, &plan);
             (
@@ -387,11 +404,13 @@ impl SdrDevice for RtlSdrDevice {
                 dongle.center_hz(),
                 dongle.sample_rate(),
                 dongle.ppm(),
+                dongle.direct_sampling(),
             )
         };
         self.settings.center_hz = center_hz.map(f64::from);
         self.settings.sample_rate = Some(f64::from(sample_rate));
         self.settings.ppm = Some(f64::from(ppm));
+        record_direct_sampling(&mut self.settings, direct);
         result.map_err(DeviceError::from)?;
         if let Some(on) = on_the_bank
             && let Some(lane) = self.lane.as_ref()
@@ -607,6 +626,25 @@ mod tests {
             radio.pauses_control(),
             "settings go through the pausing wrapper, so the stall is remembered"
         );
+    }
+
+    #[test]
+    fn the_settings_follow_the_direct_sampling_the_dongle_is_in() {
+        let mut settings = DeviceSettings {
+            extra: vec![ExtraValue {
+                name: caps::DIRECT_SAMPLING.to_string(),
+                value: DirectSampling::Off.wire_name().into(),
+            }],
+            ..DeviceSettings::default()
+        };
+        record_direct_sampling(&mut settings, DirectSampling::I);
+        assert_eq!(
+            settings.extra[0].value.as_str(),
+            Some(DirectSampling::I.wire_name())
+        );
+        let mut lane = DeviceSettings::default();
+        record_direct_sampling(&mut lane, DirectSampling::Off);
+        assert!(lane.extra.is_empty());
     }
 
     #[test]

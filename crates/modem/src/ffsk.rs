@@ -111,6 +111,18 @@ impl FfskDemod {
     }
 
     /// Demodulates FM IQ and slices it into `out`, which is cleared first.
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.discriminated.reserve(block);
+        self.decimated.reserve(block);
+        self.mixed.reserve(block);
+        self.filtered.reserve(block);
+        self.frequency.reserve(block);
+        self.smoothed.reserve(block);
+        self
+    }
+
     pub fn symbols(&mut self, iq: &[Complex<f32>], out: &mut Vec<f32>) {
         self.fm.process(iq, &mut self.discriminated);
         for sample in &mut self.discriminated {

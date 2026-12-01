@@ -1,17 +1,18 @@
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread::{self, JoinHandle, Thread},
+    sync::Arc,
+    thread,
     time::{Duration, Instant},
 };
 
 use num_complex::Complex;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
+use sdrmm_device::{Latency, Stop, Supervised};
 
 use super::{Batch, Context, batch_for};
-use crate::spectrum::{Cadence, SpectrumFrame, Tuning};
+use crate::{
+    spectrum::{Cadence, SpectrumFrame, Tuning},
+    supervise,
+};
 
 /// Batches of samples the ring holds while the GPU works on earlier ones.
 const RING_BATCHES: usize = 4;
@@ -79,6 +80,45 @@ impl DropLog {
     }
 }
 
+/// Sums the power of the overlapping transforms a worker hands it: a [`Batch`] on the GPU, or a
+/// stand-in where a test has no adapter.
+pub(super) trait Backend: Send + 'static {
+    fn size(&self) -> usize;
+    fn capacity(&self) -> usize;
+    /// How many transforms `hop` apart one [`Backend::add`] holds.
+    fn fitting(&self, hop: usize) -> usize;
+    fn add(&mut self, samples: &[Complex<f32>], hop: usize, count: usize) -> Result<(), String>;
+    /// Reads back the mean of `averaged` transforms in dB and clears the sum.
+    fn take_db(&mut self, averaged: u32, out: &mut [f32]) -> Result<(), String>;
+    fn clear(&mut self);
+}
+
+impl Backend for Batch {
+    fn size(&self) -> usize {
+        Self::size(self)
+    }
+
+    fn capacity(&self) -> usize {
+        Self::capacity(self)
+    }
+
+    fn fitting(&self, hop: usize) -> usize {
+        Self::fitting(self, hop)
+    }
+
+    fn add(&mut self, samples: &[Complex<f32>], hop: usize, count: usize) -> Result<(), String> {
+        Self::add(self, samples, hop, count)
+    }
+
+    fn take_db(&mut self, averaged: u32, out: &mut [f32]) -> Result<(), String> {
+        Self::take_db(self, averaged, out)
+    }
+
+    fn clear(&mut self) {
+        Self::clear(self);
+    }
+}
+
 /// Hands contiguous samples to a GPU worker that forms the overlapping windows itself, so the
 /// DSP thread pays one copy per sample however many transforms overlap.
 pub(crate) struct Stream {
@@ -86,9 +126,7 @@ pub(crate) struct Stream {
     markers: Producer<Marker>,
     completions: Consumer<Completion>,
     spare: Producer<Vec<f32>>,
-    worker: Thread,
-    handle: Option<JoinHandle<()>>,
-    stop: Arc<AtomicBool>,
+    worker: Supervised,
     written: u64,
     next_index: Option<u64>,
     segment: Option<(Tuning, Cadence)>,
@@ -107,7 +145,12 @@ impl Stream {
         size: usize,
         transforms: usize,
     ) -> Result<Self, String> {
-        let batch = Batch::new(context, size, transforms)?;
+        Self::over(Batch::new(context, size, transforms)?)
+    }
+
+    /// A stream whose worker feeds `batch`.
+    fn over(batch: impl Backend) -> Result<Self, String> {
+        let size = batch.size();
         let (samples, sample_rx) = RingBuffer::new(batch.capacity() * RING_BATCHES);
         let (markers, marker_rx) = RingBuffer::new(MARKERS);
         let (completion_tx, completions) = RingBuffer::new(FRAMES);
@@ -118,20 +161,16 @@ impl Stream {
                 .map_err(|_| "GPU spectrum frame pool is full".to_owned())?;
         }
         let worker = Worker::new(batch, sample_rx, marker_rx, completion_tx, spare_rx);
-        let stop = Arc::new(AtomicBool::new(false));
-        let worker_stop = stop.clone();
-        let handle = thread::Builder::new()
-            .name("sdrmm-gpu-spectrum".to_owned())
-            .spawn(move || worker.run(&worker_stop))
-            .map_err(|error| format!("start GPU spectrum worker: {error}"))?;
+        let worker = supervise::helper("sdrmm-gpu-spectrum", Latency::Ordinary, move |stop| {
+            worker.run(&stop);
+        })
+        .map_err(|error| format!("start GPU spectrum worker: {error}"))?;
         Ok(Self {
             samples,
             markers,
             completions,
             spare,
-            worker: handle.thread().clone(),
-            handle: Some(handle),
-            stop,
+            worker,
             written: 0,
             next_index: None,
             segment: None,
@@ -164,14 +203,14 @@ impl Stream {
             self.dropped.record((samples.len() - len) as u64);
             self.restart();
         }
-        self.worker.unpark();
+        self.wake();
         Ok(())
     }
 
     /// Ends the running average at a gap; the next push starts a fresh segment.
     pub(crate) fn restart(&mut self) {
         if self.open && self.announce(Marker::Flush { at: self.written }) {
-            self.worker.unpark();
+            self.wake();
         }
         self.open = false;
         self.next_index = None;
@@ -185,7 +224,7 @@ impl Stream {
         self.deliver(publish)?;
         if self.open && !self.settled && self.announce(Marker::Settle { at: self.written }) {
             self.settled = true;
-            self.worker.unpark();
+            self.wake();
         }
         Ok(())
     }
@@ -226,19 +265,18 @@ impl Stream {
                 Completion::Failed(error) => return Err(error),
             }
         }
-        if self.handle.as_ref().is_some_and(JoinHandle::is_finished) {
-            return Err("GPU spectrum worker stopped unexpectedly".to_owned());
+        if !self.worker.alive() {
+            let said = self.worker.fault();
+            return Err(said
+                .unwrap_or("GPU spectrum worker stopped unexpectedly")
+                .to_owned());
         }
         Ok(())
     }
-}
 
-impl Drop for Stream {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        self.worker.unpark();
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+    fn wake(&self) {
+        if let Some(worker) = self.worker.thread() {
+            worker.unpark();
         }
     }
 }
@@ -255,8 +293,8 @@ struct Segment {
     completed: bool,
 }
 
-struct Worker {
-    batch: Batch,
+struct Worker<B> {
+    batch: B,
     samples: Consumer<Complex<f32>>,
     markers: Consumer<Marker>,
     completions: Producer<Completion>,
@@ -268,9 +306,9 @@ struct Worker {
     dropped: DropLog,
 }
 
-impl Worker {
+impl<B: Backend> Worker<B> {
     fn new(
-        batch: Batch,
+        batch: B,
         samples: Consumer<Complex<f32>>,
         markers: Consumer<Marker>,
         completions: Producer<Completion>,
@@ -290,8 +328,8 @@ impl Worker {
         }
     }
 
-    fn run(mut self, stop: &AtomicBool) {
-        while !stop.load(Ordering::Acquire) {
+    fn run(mut self, stop: &Stop) {
+        while !stop.requested() {
             match self.step() {
                 Ok(true) => {}
                 Ok(false) => thread::park_timeout(IDLE),
@@ -300,10 +338,10 @@ impl Worker {
         }
     }
 
-    fn fail(&mut self, error: String, stop: &AtomicBool) {
+    fn fail(&mut self, error: String, stop: &Stop) {
         let mut failure = Completion::Failed(error);
         while let Err(PushError::Full(returned)) = self.completions.push(failure) {
-            if stop.load(Ordering::Acquire) {
+            if stop.requested() {
                 return;
             }
             failure = returned;
@@ -486,3 +524,6 @@ fn take(segment: &mut Option<Segment>, pending: &mut Vec<Complex<f32>>, part: &[
     segment.base += skipped;
     pending.extend_from_slice(&part[skipped as usize..]);
 }
+
+#[cfg(test)]
+mod tests;

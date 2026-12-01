@@ -155,7 +155,24 @@ fn bad_parameter_sets_are_rejected_with_the_right_error() {
         ),
         OfdmError::Repeats {
             what: "long training",
-            repeats: 1
+            repeats: 1,
+            least: 2
+        }
+    );
+    assert_eq!(
+        build(
+            16,
+            pattern(),
+            Preamble {
+                short_repeats: 2,
+                ..preamble
+            },
+            Domain::Complex
+        ),
+        OfdmError::Repeats {
+            what: "short training",
+            repeats: 2,
+            least: 3
         }
     );
     assert_eq!(

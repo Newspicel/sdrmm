@@ -1,4 +1,4 @@
-use std::{thread::JoinHandle, time::Duration};
+use std::time::Duration;
 
 use mdns_sd::{DaemonEvent, Receiver, ServiceDaemon, ServiceInfo};
 use sdrmm_wire::{
@@ -6,6 +6,8 @@ use sdrmm_wire::{
     phone::MDNS_TXT_KEY_PIN, phone::MDNS_TXT_KEY_PROTOCOL, phone::MDNS_TXT_KEY_SERVER,
     phone::MDNS_TXT_KEY_VERSION, phone::MDNS_TXT_VERSION,
 };
+
+use crate::supervise::{self, Thread};
 
 const MAX_INSTANCE_BYTES: usize = 63;
 const INSTANCE_PREFIX: &str = "SDRmm ";
@@ -48,7 +50,7 @@ fn cut_to(text: &str, max_bytes: usize) -> String {
 pub(crate) struct Advertiser {
     daemon: ServiceDaemon,
     fullname: String,
-    monitor: JoinHandle<()>,
+    monitor: Thread,
 }
 
 impl Advertiser {
@@ -80,9 +82,7 @@ impl Advertiser {
             Err(error) => tracing::warn!(%error, "mDNS advert not withdrawn"),
         }
         close(&self.daemon);
-        if self.monitor.join().is_err() {
-            tracing::warn!("mDNS monitor ended with a panic");
-        }
+        self.monitor.join();
     }
 }
 
@@ -90,7 +90,7 @@ fn announce(
     daemon: &ServiceDaemon,
     advert: &Advert,
     report: impl Fn(MdnsState) + Send + 'static,
-) -> Result<(String, JoinHandle<()>), String> {
+) -> Result<(String, Thread), String> {
     let events = daemon.monitor().map_err(|error| error.to_string())?;
     let info = ServiceInfo::new(
         MDNS_SERVICE_TYPE,
@@ -104,9 +104,7 @@ fn announce(
     .enable_addr_auto();
     let fullname = info.get_fullname().to_owned();
     daemon.register(info).map_err(|error| error.to_string())?;
-    let monitor = std::thread::Builder::new()
-        .name("sdrmm-mdns".to_owned())
-        .spawn(move || watch(&events, &report))
+    let monitor = supervise::thread("mDNS monitor", move || watch(&events, &report))
         .map_err(|error| error.to_string())?;
     tracing::info!(instance = %advert.instance, port = advert.port, "mDNS advert on");
     Ok((fullname, monitor))

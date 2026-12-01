@@ -18,7 +18,10 @@ mod verification;
 
 pub use choices::{ParamChoice, ParamOption, SettingChoice};
 pub use filter_spec::FilterSpec;
-pub use form::{Condition, Control, LanePick, NumberSpec, PresetOption, SettingField, lookup};
+pub use form::{
+    Condition, Control, LanePick, NumberSpec, PresetOption, SettingField, check as check_form,
+    lookup,
+};
 pub use if_filter::{
     DEFAULT_IF_NOTCH_WIDTH_HZ, IfFilter, IfNotch, MAX_IF_EDGE_HZ, MAX_IF_NOTCH_WIDTH_HZ,
     MAX_IF_NOTCHES, MIN_IF_NOTCH_WIDTH_HZ, MIN_IF_PASSBAND_HZ,
@@ -160,6 +163,13 @@ impl ChannelDescriptor {
     pub fn has_events(&self) -> bool {
         !self.emits.is_empty() || self.calls.is_some()
     }
+
+    /// Moves every choice in `settings` the form does not offer onto one it does: the nearest
+    /// for a number, else the default. Answers the label of each field that moved.
+    pub fn snap_choices(&self, settings: &mut serde_json::Value) -> Vec<String> {
+        let defaults = self.defaults.as_ref().map(|held| &held.params.settings);
+        form::snap_choices(settings, &self.settings, defaults)
+    }
 }
 
 fn default_has_audio() -> bool {
@@ -296,11 +306,19 @@ impl ChannelSettings {
         }
     }
 
-    /// Every setting checked against the decoder's form, with the squelch and IF filter.
+    /// Every setting checked: the frequency, squelch, blanker and IF filter, and the params
+    /// against the decoder's form.
     pub fn check_limits(&self, form: &[SettingField]) -> Result<(), String> {
+        if !self.frequency_hz.is_finite() {
+            return Err(format!(
+                "frequency_hz must be a finite frequency, got {}",
+                self.frequency_hz
+            ));
+        }
         self.squelch.validate()?;
+        self.blanker.validate()?;
         self.if_filter.validate()?;
-        form::check(self.params.type_id(), &self.params.settings, form)
+        self.params.check_form(form)
     }
 }
 
@@ -451,7 +469,33 @@ pub struct ChannelInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::DecoderFamily;
+    use super::{ChannelParams, ChannelSettings, DecoderFamily, NoiseBlankerSettings};
+
+    fn probe() -> ChannelSettings {
+        ChannelSettings::new(145_000_000.0, ChannelParams::bare("probe"))
+    }
+
+    #[test]
+    fn limits_refuse_a_blanker_out_of_range() {
+        assert_eq!(probe().check_limits(&[]), Ok(()));
+        let settings = ChannelSettings {
+            blanker: NoiseBlankerSettings {
+                enabled: true,
+                threshold: 50.0,
+            },
+            ..probe()
+        };
+        assert!(settings.check_limits(&[]).is_err());
+    }
+
+    #[test]
+    fn limits_refuse_a_frequency_that_is_not_finite() {
+        let settings = ChannelSettings {
+            frequency_hz: f64::NAN,
+            ..probe()
+        };
+        assert!(settings.check_limits(&[]).is_err());
+    }
 
     #[test]
     fn a_family_reads_as_its_group_title() {

@@ -42,6 +42,7 @@ import {
   withChannel,
   withHeard,
   withoutChannel,
+  withTalkgroups,
 } from "./trunk";
 
 const DMR_TRUNKING: TrunkSpec = {
@@ -151,6 +152,12 @@ describe("talkgroups", () => {
       lockout: [900],
     });
     expect(talkgroupsFrom([{ id: 7, name: "  ", follow: "normal" }]).names).toEqual([]);
+  });
+
+  it("drops Priority only with the last priority talkgroup, so the trunk still follows calls", () => {
+    const only = { ...TALKGROUPS, listed_only: true };
+    expect(withTalkgroups(only, { priority: [] }).listed_only).toBe(false);
+    expect(withTalkgroups(only, { priority: [101, 102] }).listed_only).toBe(true);
   });
 
   const NAMES = [{ id: 91, name: "Fire Dispatch" }];
@@ -492,6 +499,18 @@ describe("channel plan list", () => {
       4095,
     );
     expect(plan).toEqual({ channel_map: [{ lcn: 18, freq_hz: 451_025_000 }], band: BAND });
+  });
+
+  it("keeps a row's frequency when its kind is switched", () => {
+    const [channelRow, bandRow] = channelPlanEntries([{ lcn: 17, freq_hz: 451_012_500 }], BAND);
+    expect(channelPlanFrom([{ ...channelRow, kind: "band" }], 4095)).toEqual({
+      channel_map: [],
+      band: { base_hz: 451_012_500, spacing_hz: 12_500 },
+    });
+    expect(channelPlanFrom([{ ...bandRow, kind: "channel" }], 4095)).toEqual({
+      channel_map: [{ lcn: 0, freq_hz: 423_000_000 }],
+      band: null,
+    });
   });
 
   it("drops a band whose spacing is out of range", () => {

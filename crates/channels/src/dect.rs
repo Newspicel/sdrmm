@@ -50,6 +50,22 @@ enum Front {
 }
 
 impl Front {
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    fn holding(mut self, block: usize) -> Self {
+        match &mut self {
+            Self::Carrier(detector) => detector.hold(block),
+            Self::Band(wideband) => wideband.hold(block),
+        }
+        self
+    }
+
+    fn most_bursts(&self, block: usize) -> usize {
+        match self {
+            Self::Carrier(_) => Detector::most_bursts(block),
+            Self::Band(wideband) => wideband.most_bursts(block),
+        }
+    }
+
     fn new(params: DectParams, frequency_hz: f64) -> Result<Self, ChannelError> {
         let (rfp, pp) = (params.sides.accepts_rfp(), params.sides.accepts_pp());
         Ok(match params.span {
@@ -84,6 +100,7 @@ pub struct DectChannel {
     tracker: station::Tracker,
     playout: voice::Playout,
     bursts: Vec<Burst>,
+    block: usize,
     params: DectParams,
     frequency_hz: f64,
     mapping: Mapping,
@@ -150,11 +167,13 @@ impl NativeChannel for DectChannel {
         let params = params(&settings)?;
         let rate = input_rate(params);
         check_rate(ctx, &DESCRIPTOR, rate)?;
+        let front = Front::new(params, settings.frequency_hz)?.holding(ctx.largest_block);
         Ok(Self {
-            front: Front::new(params, settings.frequency_hz)?,
+            bursts: Vec::with_capacity(front.most_bursts(ctx.largest_block)),
+            front,
             tracker: station::Tracker::new(params.band),
             playout: voice::Playout::new(rate),
-            bursts: Vec::new(),
+            block: ctx.largest_block,
             params,
             frequency_hz: settings.frequency_hz,
             mapping: Mapping::natural(2),
@@ -163,7 +182,11 @@ impl NativeChannel for DectChannel {
 }
 
 impl Channel for DectChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         let rebuilt = params.span != self.params.span
             || params.band != self.params.band
@@ -174,7 +197,9 @@ impl Channel for DectChannel {
                     "DECT span changes the input rate; rebuild the channel".to_owned(),
                 ));
             }
-            self.front = Front::new(params, settings.frequency_hz)?;
+            self.front = Front::new(params, settings.frequency_hz)?.holding(self.block);
+            self.bursts.clear();
+            self.bursts.reserve(self.front.most_bursts(self.block));
             self.tracker.clear();
             self.playout.reset();
         } else if params.sides != self.params.sides {
@@ -188,11 +213,6 @@ impl Channel for DectChannel {
         Ok(())
     }
 
-    fn retuned(&mut self) {
-        self.tracker.clear();
-        self.playout.reset();
-    }
-
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
         self.bursts.clear();
         self.front.process(iq, &mut self.bursts);
@@ -203,10 +223,7 @@ impl Channel for DectChannel {
             }
         }
         self.playout.advance(iq.len(), out);
-    }
-
-    fn rejected(&self) -> u32 {
-        self.tracker.rejected()
+        out.book(&mut self.tracker.lost);
     }
 }
 

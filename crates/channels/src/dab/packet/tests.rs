@@ -108,6 +108,25 @@ fn uncorrectable_packet_fec_reports_failure_and_recovers_on_the_next_frame() {
 }
 
 #[test]
+fn one_uncorrectable_fec_row_still_delivers_packets_it_missed() {
+    let data = b"\0\0A packet data service";
+    let mut damaged = frame(data);
+    for column in 100..120 {
+        damaged[column * 12 + 5] ^= 0x27;
+    }
+    let mut decoder = PacketData::new(config(true));
+    let mut events = Vec::new();
+    decoder.push(&damaged, &mut events);
+    assert!(matches!(
+        &events[..],
+        [
+            Event::Error("Uncorrectable DAB packet-mode FEC frame"),
+            Event::Object(object)
+        ] if object.bytes == data[2..]
+    ));
+}
+
+#[test]
 fn packet_crc_damage_never_delivers_a_partial_group() {
     let mut bytes = packet(17, 0, 3, b"payload");
     bytes[6] ^= 1;

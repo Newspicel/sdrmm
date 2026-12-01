@@ -8,11 +8,16 @@ use std::{
 
 use num_complex::Complex;
 use rtrb::Consumer;
-use sdrmm_array::{MAX_LANES, Params, Pose, df::DfParams};
+use sdrmm_array::{
+    MAX_LANES, Params, Pose,
+    df::DfParams,
+    passive_radar::{PassiveRadarParams, ReferenceCleaning},
+};
 use sdrmm_device::{GapScope, LaneEvent, LaneMark};
 use sdrmm_test_support::assert_no_alloc;
 use sdrmm_wire::{
-    ArrayCalSource, ArrayFailure, ArrayOrientation, ArrayStatus, CalPhase, ProcessorGate, SyncState,
+    ArrayCalSource, ArrayFailure, ArrayOrientation, ArrayStatus, CalPhase, Coherence,
+    ProcessorGate, SyncState,
 };
 
 use super::*;
@@ -43,19 +48,7 @@ struct Rig {
     frame: LiveFrame,
     index: u64,
     taps: Taps,
-    _stage: StageGuard,
-}
-
-struct StageGuard(Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>);
-
-impl Drop for StageGuard {
-    fn drop(&mut self) {
-        if let Some((stop, handle)) = self.0.take() {
-            stop.store(true, Ordering::Release);
-            handle.thread().unpark();
-            let _ = handle.join();
-        }
-    }
+    _stage: Option<sdrmm_device::Supervised>,
 }
 
 fn rig(lanes: usize, frame: LiveFrame) -> Rig {
@@ -75,16 +68,16 @@ fn rig_with(lanes: usize, frame: LiveFrame, staged: bool) -> Rig {
         ports.push(port);
         writers.push(writer);
     }
-    let stop = Arc::new(AtomicBool::new(false));
     let (stage, handle) = if staged {
         let (stage, worker) = crate::array::correct::correction_stage(
             lanes,
-            stop.clone(),
+            Arc::default(),
             Arc::new(std::sync::OnceLock::new()),
         );
-        let handle = crate::array::correct::spawn_stage("sdrmm-test-stage".to_owned(), worker)
-            .expect("a stage");
-        (Some(stage), Some((stop, handle)))
+        let handle =
+            crate::array::correct::spawn_stage("sdrmm-test-stage".to_owned(), worker, |_| {})
+                .expect("a stage");
+        (Some(stage), Some(handle))
     } else {
         (None, None)
     };
@@ -108,7 +101,7 @@ fn rig_with(lanes: usize, frame: LiveFrame, staged: bool) -> Rig {
         frame,
         index: 0,
         taps: taps(3),
-        _stage: StageGuard(handle),
+        _stage: handle,
     }
 }
 
@@ -373,6 +366,29 @@ fn the_corrector_is_skipped_without_a_wideband_host() {
         gated,
         (crate::array::correct::CORR_TAPS - crate::array::correct::CORR_DELAY) as u64
     );
+}
+
+#[test]
+fn a_band_wide_against_the_rate_takes_the_corrector() {
+    let taps = taps(0);
+    let mut slow = frame(2);
+    slow.sample_rate = RATE / 4.0;
+    for (rated, corrects) in [(frame(2), false), (slow, true)] {
+        let (talker, _log) = Talker::new(Talk::default());
+        let host = ProcessorHost::with_processor(
+            plan("band", Params::new(DfParams::default()), &taps.sinks, 2),
+            &rated,
+            banded(),
+            talker,
+        )
+        .expect("host");
+        assert_eq!(
+            host.needs_corrector(),
+            corrects,
+            "at {} Hz",
+            rated.sample_rate
+        );
+    }
 }
 
 fn heard_through(staged: bool) -> Vec<Heard> {
@@ -645,6 +661,7 @@ fn a_capture_reaches_the_worker_and_its_solution_applies() {
     offsets[1] = 12;
     let _ = rig.worker.solutions.push(Box::new(Solution {
         id: 5,
+        generation: Some(job.buffers.generation),
         offsets: Some(offsets),
         correction: Some(set),
         outcome: Ok(summary),
@@ -675,6 +692,7 @@ fn a_solution_whose_correction_does_not_fit_is_a_failed_solve() {
     };
     let _ = rig.worker.solutions.push(Box::new(Solution {
         id: 9,
+        generation: None,
         offsets: None,
         correction: Some(Box::new(crate::array::CorrectionSet::identity(3))),
         outcome: Ok(summary),
@@ -691,6 +709,126 @@ fn a_solution_whose_correction_does_not_fit_is_a_failed_solve() {
         }]
     );
     assert!(!rig.status().phase_ready);
+}
+
+#[test]
+fn a_solve_captured_before_a_recalibration_is_refused() {
+    let mut rig = rig(2, frame(2));
+    rig.send(Command::Capture {
+        request: CaptureRequest {
+            id: 6,
+            kind: CaptureKind::Solve,
+            start: CaptureStart::Now,
+            len: 4_096,
+            decimation: 1,
+            source: ArrayCalSource::Noise,
+            equaliser: false,
+        },
+    });
+    rig.noise(2 * BLOCK);
+    rig.settle();
+    let job = rig.worker.jobs.pop().expect("a job");
+    rig.send(Command::Recalibrate);
+    rig.events();
+    let set = rig.worker.sets.pop().expect("a free set");
+    let summary = SolveSummary {
+        lanes: 2,
+        phase_ready: true,
+        gain_ready: true,
+        ..SolveSummary::default()
+    };
+    let _ = rig.worker.solutions.push(Box::new(Solution {
+        id: 6,
+        generation: Some(job.buffers.generation),
+        offsets: None,
+        correction: Some(set),
+        outcome: Ok(summary),
+        quality: CalQuality::default(),
+    }));
+    let _ = rig.worker.buffers.push(job.buffers);
+    let generation = rig.aggregator.generation();
+    rig.aggregator.step();
+    assert_eq!(rig.aggregator.generation(), generation);
+    assert_eq!(
+        rig.events(),
+        [AggregatorEvent::SolveFailed {
+            id: 6,
+            failure: crate::array::SolveFailure::Refused
+        }]
+    );
+    assert!(!rig.status().phase_ready);
+}
+
+#[test]
+fn a_solve_that_lands_inside_a_blank_is_refused() {
+    let mut rig = rig(2, frame(2));
+    rig.send(Command::Capture {
+        request: CaptureRequest {
+            id: 7,
+            kind: CaptureKind::Solve,
+            start: CaptureStart::Now,
+            len: 4_096,
+            decimation: 1,
+            source: ArrayCalSource::Noise,
+            equaliser: false,
+        },
+    });
+    rig.noise(2 * BLOCK);
+    rig.settle();
+    let job = rig.worker.jobs.pop().expect("a job");
+    rig.writers[0].event(LaneEvent::Mark {
+        at: rig.index,
+        mark: LaneMark::Retuned { in_flight: 1 << 30 },
+    });
+    rig.noise(BLOCK);
+    rig.settle();
+    rig.events();
+    let set = rig.worker.sets.pop().expect("a free set");
+    let summary = SolveSummary {
+        lanes: 2,
+        phase_ready: true,
+        gain_ready: true,
+        ..SolveSummary::default()
+    };
+    let _ = rig.worker.solutions.push(Box::new(Solution {
+        id: 7,
+        generation: Some(job.buffers.generation),
+        offsets: None,
+        correction: Some(set),
+        outcome: Ok(summary),
+        quality: CalQuality::default(),
+    }));
+    let _ = rig.worker.buffers.push(job.buffers);
+    rig.aggregator.step();
+    assert!(rig.events().contains(&AggregatorEvent::SolveFailed {
+        id: 7,
+        failure: crate::array::SolveFailure::Refused
+    }));
+    assert!(!rig.status().phase_ready);
+}
+
+#[test]
+fn a_drained_spill_clears_busy() {
+    let mut rig = rig(2, frame(2));
+    rig.aggregator.io.spill[0] = Some(Retired::Node("held".to_owned()));
+    rig.board.busy.store(true, Ordering::Relaxed);
+    assert_eq!(rig.status().failure, Some(ArrayFailure::Busy));
+    rig.aggregator.step();
+    assert!(rig.aggregator.io.spill.iter().all(Option::is_none));
+    assert!(!rig.board.busy.load(Ordering::Relaxed));
+    assert_eq!(rig.status().failure, None);
+}
+
+#[test]
+fn the_wall_clock_is_read_again_after_a_second_of_samples() {
+    let mut timing = Timing::new();
+    let fresh = timing.wall_offset_ns;
+    let stepped = fresh - 3_600_000_000_000;
+    timing.wall_offset_ns = stepped;
+    timing.tick(BLOCK, RATE);
+    assert_eq!(timing.wall_offset_ns, stepped);
+    timing.tick(RATE as usize, RATE);
+    assert!((timing.wall_offset_ns - fresh).abs() < 1_000_000_000);
 }
 
 #[test]
@@ -790,6 +928,31 @@ fn a_failed_retune_holds_the_host_until_a_rebuilt_one_replaces_it() {
 }
 
 #[test]
+fn a_retuned_radar_waits_for_a_rebuild() {
+    let taps = taps(0);
+    let mut radar_frame = frame(3);
+    radar_frame.sample_rate = 500_000.0;
+    radar_frame.tier = Coherence::PhaseCoherent;
+    radar_frame.keeps_phase = true;
+    radar_frame.needs_time = true;
+    let params = Params::new(PassiveRadarParams {
+        cpi_ms: 200,
+        aoa: false,
+        reference: ReferenceCleaning::Off,
+        ..PassiveRadarParams::default()
+    });
+    let built = ProcessorHost::build(plan("radar", params, &taps.sinks, 3), &radar_frame)
+        .expect("radar host");
+    let mut host = built.host;
+    let mut moved = radar_frame;
+    moved.center_hz = 108e6;
+    moved.lane_centers_hz = vec![108e6; 3];
+    host.retune(&moved);
+    assert!(host.stats().wants_rebuild());
+    host.retire();
+}
+
+#[test]
 fn a_lost_lane_gates_every_host_on_sync() {
     let mut rig = rig(2, frame(2));
     let _log = rig.talker("df", Talk::default(), talker_descriptor());
@@ -807,31 +970,52 @@ fn a_lost_lane_gates_every_host_on_sync() {
     assert_eq!(rig.status().lanes[1].sync, SyncState::Lost);
 }
 
+fn spawned(aggregator: Aggregator, board: &Arc<StatusBoard>) -> AggregatorThread {
+    spawn(
+        "sdrmm-array-test".to_owned(),
+        aggregator,
+        Arc::new(AtomicBool::new(false)),
+        crate::array::stops(board),
+    )
+    .expect("spawn")
+}
+
 #[test]
 fn a_panicking_aggregator_is_reported_as_stopped() {
     let rig = rig(2, frame(2));
-    let board = rig.board.clone();
-    let stop = Arc::new(AtomicBool::new(false));
-    let handle = spawn("sdrmm-array-test".to_owned(), rig.aggregator, stop).expect("spawn");
+    let thread = spawned(rig.aggregator, &rig.board);
     rig.queue
         .send(Command::Hold(Box::new(|| panic!("the aggregator broke"))))
         .expect("queued");
-    handle.thread().unpark();
+    thread.thread().expect("a running thread").unpark();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !handle.is_finished() {
+    while thread.alive() {
         assert!(Instant::now() < deadline, "the aggregator never stopped");
         std::thread::sleep(Duration::from_millis(5));
     }
-    let exit = handle.join().expect("caught");
-    assert!(exit.hosts.is_empty());
+    assert!(
+        thread.stop().is_none(),
+        "a panicked aggregator hands nothing back"
+    );
     let mut status = ArrayStatus::default();
-    board.fill(&mut status);
+    rig.board.fill(&mut status);
     assert_eq!(
         status.failure,
         Some(ArrayFailure::Stopped {
-            message: "the aggregator broke".to_owned()
+            message: "sdrmm-array-test panicked: the aggregator broke".to_owned()
         })
     );
+}
+
+#[test]
+fn a_stopped_aggregator_hands_its_lanes_back() {
+    let rig = rig(2, frame(2));
+    let exit = spawned(rig.aggregator, &rig.board).stop().expect("an exit");
+    assert_eq!(exit.feeds.len(), 2);
+    assert!(exit.feeds.iter().all(Option::is_some));
+    let mut status = ArrayStatus::default();
+    rig.board.fill(&mut status);
+    assert_eq!(status.failure, None);
 }
 
 #[cfg(feature = "probe")]

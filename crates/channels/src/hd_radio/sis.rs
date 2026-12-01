@@ -1,7 +1,7 @@
 //! Station Information Service: the PIDS frames' station ID, names, slogan, message, location
 //! and service list (NRSC-5 1020s).
 
-use super::layout::PIDS_BITS;
+use super::{id3, kept::Kept, layout::PIDS_BITS};
 
 const CRC_BITS: usize = 12;
 const PIDS_DATA: usize = PIDS_BITS - CRC_BITS;
@@ -30,11 +30,20 @@ const PAYLOAD: [Option<usize>; 16] = [
 ];
 const LONG_NAME_FRAMES: usize = 8;
 const LONG_NAME_CHARS: usize = 7;
+const LONG_NAME_BYTES: usize = LONG_NAME_FRAMES * LONG_NAME_CHARS;
+const SHORT_NAME_BYTES: usize = 12;
+const SLOGAN_BYTES: usize = 96;
+const MESSAGE_BYTES: usize = 192;
+const COUNTRY_CHARS: usize = 2;
+const CALL_SIGN_CHARS: usize = 4;
 const SHORT_NAME_FRAMES: usize = 2;
 const SLOGAN_FRAMES: usize = 16;
 const MESSAGE_FRAMES: usize = 32;
 const PROGRAMS: usize = 8;
 const UCS2: u8 = 4;
+const FM_SUFFIX: &str = "-FM";
+/// UTF-8 bytes one byte of a text can become.
+const UTF8_PER_BYTE: usize = 2;
 
 /// One audio program the station lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -96,33 +105,65 @@ impl<const FRAMES: usize, const BYTES: usize> Pieces<FRAMES, BYTES> {
         fresh
     }
 
-    fn text(&self, length: usize) -> String {
-        decode_text(self.encoding, &self.bytes[..length.min(BYTES)])
+    fn read(&self, length: usize, text: &mut Kept) {
+        let bytes = &self.bytes[..length.min(BYTES)];
+        if self.encoding == UCS2 {
+            text.set(id3::ucs2(bytes));
+        } else {
+            text.set(bytes.iter().map(|&b| char::from(b)));
+        }
+        text.trim_padding();
     }
 }
 
 /// What the station has said about itself so far.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug)]
 pub struct Station {
-    pub country: Option<String>,
+    pub country: Kept,
     pub facility_id: Option<u32>,
-    pub call_sign: Option<String>,
-    pub name: Option<String>,
-    pub long_name: Option<String>,
-    pub slogan: Option<String>,
-    pub message: Option<String>,
+    pub call_sign: Kept,
+    pub name: Kept,
+    pub long_name: Kept,
+    pub slogan: Kept,
+    pub message: Kept,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
     pub altitude_m: u32,
     pub programs: [Option<Program>; PROGRAMS],
     pub frames_ok: u32,
     pub frames_bad: u32,
-    long: Pieces<LONG_NAME_FRAMES, { LONG_NAME_FRAMES * LONG_NAME_CHARS }>,
-    short: Pieces<SHORT_NAME_FRAMES, 12>,
+    long: Pieces<LONG_NAME_FRAMES, LONG_NAME_BYTES>,
+    short: Pieces<SHORT_NAME_FRAMES, SHORT_NAME_BYTES>,
     short_append: bool,
-    slogan_pieces: Pieces<SLOGAN_FRAMES, 96>,
-    message_pieces: Pieces<MESSAGE_FRAMES, 192>,
+    slogan_pieces: Pieces<SLOGAN_FRAMES, SLOGAN_BYTES>,
+    message_pieces: Pieces<MESSAGE_FRAMES, MESSAGE_BYTES>,
     message_checksum: u8,
+}
+
+impl Default for Station {
+    fn default() -> Self {
+        Self {
+            country: Kept::holding(COUNTRY_CHARS),
+            facility_id: None,
+            call_sign: Kept::holding(CALL_SIGN_CHARS + FM_SUFFIX.len()),
+            name: Kept::holding(UTF8_PER_BYTE * SHORT_NAME_BYTES + FM_SUFFIX.len()),
+            long_name: Kept::holding(UTF8_PER_BYTE * LONG_NAME_BYTES),
+            slogan: Kept::holding(UTF8_PER_BYTE * SLOGAN_BYTES),
+            message: Kept::holding(UTF8_PER_BYTE * MESSAGE_BYTES),
+            latitude: None,
+            longitude: None,
+            altitude_m: 0,
+            programs: [None; PROGRAMS],
+            frames_ok: 0,
+            frames_bad: 0,
+            long: Pieces::default(),
+            short: Pieces::default(),
+            short_append: false,
+            slogan_pieces: Pieces::default(),
+            message_pieces: Pieces::default(),
+            message_checksum: 0,
+        }
+    }
 }
 
 /// Reads `bits` most significant first.
@@ -240,20 +281,22 @@ impl Station {
     }
 
     fn read_station_id(&mut self, bits: &mut Bits<'_>) {
-        let country = [bits.char5(), bits.char5()];
+        let country: [char; COUNTRY_CHARS] = std::array::from_fn(|_| bits.char5());
         bits.take(3);
-        replace(&mut self.country, &country, "");
+        self.country.set(country);
         self.facility_id = Some(bits.take(19));
     }
 
     fn read_short_name(&mut self, bits: &mut Bits<'_>) {
-        let letters: [char; 4] = std::array::from_fn(|_| bits.char5());
+        let letters: [char; CALL_SIGN_CHARS] = std::array::from_fn(|_| bits.char5());
         let length = letters
             .iter()
             .rposition(|&c| c != ' ')
             .map_or(0, |at| at + 1);
-        let suffix = if bits.take(2) == 1 { "-FM" } else { "" };
-        replace(&mut self.call_sign, &letters[..length], suffix);
+        self.call_sign.set(letters[..length].iter().copied());
+        if bits.take(2) == 1 {
+            self.call_sign.push_str(FM_SUFFIX);
+        }
     }
 
     fn read_long_name(&mut self, bits: &mut Bits<'_>) {
@@ -272,7 +315,7 @@ impl Station {
                 .iter()
                 .position(|&b| b == 0)
                 .unwrap_or(self.long.bytes.len());
-            self.long_name = Some(self.long.text(length));
+            self.long.read(length, &mut self.long_name);
         }
     }
 
@@ -314,7 +357,7 @@ impl Station {
                 .sum();
             let checksum = (((sum >> 8) & 0x7f) + (sum & 0xff)) & 0x7f;
             if checksum == u32::from(self.message_checksum) {
-                self.message = Some(pieces.text(pieces.length));
+                pieces.read(pieces.length, &mut self.message);
             } else {
                 pieces.done = false;
             }
@@ -351,12 +394,16 @@ impl Station {
             self.short.put(frame, frame * 6, bytes);
         }
         if self.short.length > 0 && self.short.complete(self.short.length) {
-            let length = self.short.bytes.iter().position(|&b| b == 0).unwrap_or(12);
-            let mut name = self.short.text(length);
+            let length = self
+                .short
+                .bytes
+                .iter()
+                .position(|&b| b == 0)
+                .unwrap_or(SHORT_NAME_BYTES);
+            self.short.read(length, &mut self.name);
             if self.short_append {
-                name.push_str("-FM");
+                self.name.push_str(FM_SUFFIX);
             }
-            self.name = Some(name);
         }
     }
 
@@ -374,7 +421,7 @@ impl Station {
             pieces.put(frame, frame * 6 - 1, bytes);
         }
         if pieces.length > 0 && pieces.complete((pieces.length + 6) / 6) {
-            self.slogan = Some(pieces.text(pieces.length));
+            pieces.read(pieces.length, &mut self.slogan);
         }
     }
 
@@ -382,33 +429,14 @@ impl Station {
     pub fn display_name(&self) -> Option<&str> {
         self.name
             .as_deref()
-            .or(self.call_sign.as_deref())
-            .or(self.long_name.as_deref())
-    }
-}
-
-/// Sets `slot` to `chars` and `suffix`, allocating only when that differs from what it holds.
-fn replace(slot: &mut Option<String>, chars: &[char], suffix: &str) {
-    let same = slot
-        .as_deref()
-        .is_some_and(|held| held.chars().eq(chars.iter().copied().chain(suffix.chars())));
-    if !same {
-        *slot = Some(chars.iter().copied().chain(suffix.chars()).collect());
+            .or_else(|| self.call_sign.as_deref())
+            .or_else(|| self.long_name.as_deref())
     }
 }
 
 /// The long name's sequence number, three bits at the payload's end.
 fn payload_sequence(payload: &[u8]) -> u8 {
     payload[55..58].iter().fold(0u8, |acc, &bit| acc << 1 | bit)
-}
-
-fn decode_text(encoding: u8, bytes: &[u8]) -> String {
-    let text: String = if encoding == UCS2 {
-        super::id3::ucs2(bytes)
-    } else {
-        bytes.iter().map(|&b| char::from(b)).collect()
-    };
-    text.trim_end_matches(['\0', ' ']).to_owned()
 }
 
 #[cfg(test)]

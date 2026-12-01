@@ -44,7 +44,7 @@ fn satdump_files(dir: &std::path::Path) -> (Received, sdrmm_modem::xrit::LinkSta
         link.push_vcdu(&cadu[ASM_BYTES..ASM_BYTES + VCDU_BYTES], &mut |file| {
             pictures.take(&file, GoesPicture::All, &mut out);
         });
-        received.images.append(&mut out.images);
+        received.images.extend(out.drain_images());
         for event in out.events.drain(..) {
             if let Some(picture) = event.read::<GoesHritImage>() {
                 received.pictures.push(picture);

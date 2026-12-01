@@ -108,7 +108,10 @@ pub struct Coder {
     scratch: Vec<Soft>,
     decoded: Vec<bool>,
     level: f32,
+    /// Whether the frames decoded stopped passing.
+    doubted: bool,
     turns: u32,
+    checks: u32,
 }
 
 impl Coder {
@@ -125,7 +128,9 @@ impl Coder {
             scratch: Vec::with_capacity(MOTHER_CAPACITY),
             decoded: Vec::with_capacity(MOTHER_CAPACITY / 2),
             level: 1.0,
+            doubted: false,
             turns: 0,
+            checks: 0,
         }
     }
 
@@ -142,6 +147,19 @@ impl Coder {
         self.turns
     }
 
+    /// Windows checked for a quarter turn.
+    #[cfg(test)]
+    #[must_use]
+    pub const fn checks(&self) -> u32 {
+        self.checks
+    }
+
+    /// Says whether the frames decoded pass. Only while they do not is the fit checked for a
+    /// quarter turn, since its two trial decodes take a quarter of the link's time.
+    pub const fn doubt(&mut self, doubted: bool) {
+        self.doubted = doubted;
+    }
+
     /// Drops the lock; the next symbols are searched afresh.
     pub fn unlock(&mut self) {
         self.lock = None;
@@ -152,6 +170,7 @@ impl Coder {
         self.unlock();
         self.stream.reset();
         self.level = 1.0;
+        self.doubted = false;
     }
 
     fn soften(&mut self, symbol: Complex<f32>) -> [Soft; 2] {
@@ -213,10 +232,13 @@ impl Coder {
     }
 
     /// A carrier that jumped a quarter turn shows as the next rotation fitting better than the
-    /// locked one; the lock turns with it. A half turn cannot show here and is left to the
-    /// framer, which follows a stream that turns over.
+    /// locked one; the lock turns with it. Looked for only while the frames are doubted. A half
+    /// turn cannot show here and is left to the framer, which follows a stream that turns over.
     fn check(&mut self) {
-        if let (Some(lock), Some(start)) = (self.lock, self.window_lock) {
+        if self.doubted
+            && let (Some(lock), Some(start)) = (self.lock, self.window_lock)
+        {
+            self.checks = self.checks.saturating_add(1);
             let turned = Lock {
                 rotation: (start.rotation + 1) & 3,
                 ..start
@@ -275,28 +297,29 @@ fn fill(out: &mut Vec<Soft>, symbols: &[[Soft; 2]], mut lock: Lock) {
     }
 }
 
-#[cfg(test)]
-pub mod tests {
-    use super::*;
+/// Rate 3/4 coding of `bits` as QPSK symbols, the first opening a pair.
+#[cfg(any(test, feature = "synth"))]
+#[must_use]
+pub fn encode(bits: &[bool]) -> Vec<Complex<f32>> {
+    let mut coded = Vec::with_capacity(2 * bits.len());
+    conv_code().encode(bits, &mut coded);
+    let level = |bit: bool| if bit { 1.0 } else { -1.0 };
+    coded
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .flat_map(|&[a1, a2, _, b2, c1, _]| {
+            [
+                Complex::new(level(a1), level(a2)),
+                Complex::new(level(c1), level(b2)),
+            ]
+        })
+        .collect()
+}
 
-    /// Rate 3/4 coding of `bits` as QPSK symbols, the first opening a pair.
-    #[must_use]
-    pub fn encode(bits: &[bool]) -> Vec<Complex<f32>> {
-        let mut coded = Vec::with_capacity(2 * bits.len());
-        conv_code().encode(bits, &mut coded);
-        let level = |bit: bool| if bit { 1.0 } else { -1.0 };
-        coded
-            .as_chunks::<6>()
-            .0
-            .iter()
-            .flat_map(|&[a1, a2, _, b2, c1, _]| {
-                [
-                    Complex::new(level(a1), level(a2)),
-                    Complex::new(level(c1), level(b2)),
-                ]
-            })
-            .collect()
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     fn frames(count: usize) -> Vec<bool> {
         let mut bits = Vec::new();
@@ -344,7 +367,7 @@ pub mod tests {
     }
 
     #[test]
-    fn a_quarter_turn_of_the_carrier_is_followed() {
+    fn a_quarter_turn_of_the_carrier_is_followed_once_the_frames_are_doubted() {
         let sent = frames(8);
         let mut symbols = encode(&sent);
         for symbol in &mut symbols[20_000..] {
@@ -352,7 +375,11 @@ pub mod tests {
         }
         let mut coder = Coder::new();
         let mut bits = Vec::new();
-        coder.push(&symbols, &mut bits);
+        let (before, after) = symbols.split_at(20_000 + 3 * CHECK_SYMBOLS);
+        coder.push(before, &mut bits);
+        assert_eq!((coder.checks(), coder.turns()), (0, 0));
+        coder.doubt(true);
+        coder.push(after, &mut bits);
         assert_eq!(coder.turns(), 1);
         let later = &sent[5 * CADU_BITS..7 * CADU_BITS];
         let inverted: Vec<bool> = later.iter().map(|&bit| !bit).collect();

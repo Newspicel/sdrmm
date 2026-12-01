@@ -37,14 +37,13 @@ pub(crate) fn decode(
 fn run(link: RemoteIdLink, frequency_hz: f64, iq: &[Complex<f32>]) -> (Vec<RemoteIdFrame>, u32) {
     let params = RemoteIdParams { link };
     let channel_params = ChannelParams::new("remote_id", &params).expect("remote_id settings");
-    let ctx = ChannelCtx {
-        input_rate: input_rate(params),
-    };
+    let ctx = ChannelCtx::at(input_rate(params));
     let tuned = ChannelSettings {
         frequency_hz,
         ..settings(channel_params.clone())
     };
-    let mut channel = RemoteIdChannel::new(ctx, tuned).expect("builds");
+    let mut channel =
+        sdrmm_decoder_test_support::Tallied::new(RemoteIdChannel::new(ctx, tuned).expect("builds"));
     let mut filter = channel_filter(&channel_params).expect("filter");
     let mut filtered = Vec::new();
     let mut out = ChannelOutputs::default();
@@ -59,7 +58,7 @@ fn run(link: RemoteIdLink, frequency_hz: f64, iq: &[Complex<f32>]) -> (Vec<Remot
                 .filter_map(|event| event.read::<RemoteIdFrame>()),
         );
     }
-    (found, channel.rejected())
+    (found, channel.losses().rejected())
 }
 
 fn location() -> RemoteIdLocation {
@@ -153,9 +152,7 @@ fn a_legacy_bluetooth_location_carries_the_remembered_id() {
 
 fn try_channel(link: RemoteIdLink, frequency_hz: f64) -> Result<RemoteIdChannel, ChannelError> {
     let params = RemoteIdParams { link };
-    let ctx = ChannelCtx {
-        input_rate: input_rate(params),
-    };
+    let ctx = ChannelCtx::at(input_rate(params));
     RemoteIdChannel::new(
         ctx,
         ChannelSettings {
@@ -183,7 +180,7 @@ fn the_scope_reads_a_bluetooth_pack_as_two_tight_levels() {
         frequency_hz: CHANNEL_37_HZ,
         ..settings(channel_params.clone())
     };
-    let mut channel = RemoteIdChannel::new(ChannelCtx { input_rate: rate }, tuned).expect("builds");
+    let mut channel = RemoteIdChannel::new(ChannelCtx::at(rate), tuned).expect("builds");
     let mut filtered = Vec::new();
     channel_filter(&channel_params)
         .expect("filter")
@@ -275,9 +272,7 @@ fn scope(
         frequency_hz,
         ..settings(channel_params.clone())
     };
-    let ctx = ChannelCtx {
-        input_rate: input_rate(params),
-    };
+    let ctx = ChannelCtx::at(input_rate(params));
     let mut channel = RemoteIdChannel::new(ctx, tuned).expect("builds");
     let mut filtered = Vec::new();
     channel_filter(&channel_params)

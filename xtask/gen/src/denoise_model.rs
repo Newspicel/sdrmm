@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fs, path::Path, process::Command, sync::Arc, time::Instant};
+use std::{collections::HashMap, fs, path::Path, sync::Arc, time::Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use sdrmm_dsp::math::neural::{
@@ -21,7 +21,10 @@ use tract_onnx::tract_core::ops::{
     source::TypedSource,
 };
 
-const SOURCE_BASE: &str = "https://huggingface.co/Ceva-IP/DPDFNet/resolve/main/onnx";
+use crate::fetch::{hex, pinned};
+
+const SOURCE_BASE: &str =
+    "https://huggingface.co/Ceva-IP/DPDFNet/resolve/dd6818d00f50c836fed43a6243ebe49116de5964/onnx";
 const SOURCES: [(DenoiseModel, &str); 2] = [
     (
         DenoiseModel::Dpdfnet2,
@@ -42,7 +45,11 @@ pub(crate) fn run(root: &Path) -> Result<()> {
     let mut stale = Vec::new();
     for (model, sha256) in SOURCES {
         let onnx = scratch.join(format!("{}.onnx", model.name()));
-        download(model, sha256, &onnx)?;
+        pinned(
+            &format!("{SOURCE_BASE}/{}.onnx", model.name()),
+            sha256,
+            &onnx,
+        )?;
         let typed = tract_onnx::onnx()
             .model_for_path(&onnx)?
             .into_typed()?
@@ -81,26 +88,6 @@ pub(crate) fn run(root: &Path) -> Result<()> {
         "upload with: scripts/r2-upload.sh {DENOISE_MODELS_PREFIX} {}/*.sdrmmnn",
         scratch.display()
     );
-    Ok(())
-}
-
-fn download(model: DenoiseModel, sha256: &str, to: &Path) -> Result<()> {
-    let url = format!("{SOURCE_BASE}/{}.onnx", model.name());
-    if !to.exists() {
-        println!("fetching {url}");
-        let status = Command::new("curl")
-            .args(["-fsSL", "--max-time", "600", "-o"])
-            .arg(to)
-            .arg(&url)
-            .status()
-            .context("curl not found")?;
-        ensure!(status.success(), "curl failed for {url}");
-    }
-    let digest = hex(&Sha256::digest(fs::read(to)?));
-    if digest != sha256 {
-        fs::remove_file(to)?;
-        bail!("{url} changed upstream: sha256 {digest}");
-    }
     Ok(())
 }
 
@@ -486,10 +473,6 @@ fn next_noise(state: &mut u64) -> f32 {
     *state ^= *state >> 7;
     *state ^= *state << 17;
     ((*state >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0) * 0.05
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[cfg(test)]

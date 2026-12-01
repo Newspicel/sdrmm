@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { paramsWith } from "../src/components/channelSettings";
+import { WORKSPACE_SNAPSHOT_VERSION } from "../src/lib/limits";
 import type {
   ChannelInfo,
   ChannelSettings,
@@ -28,6 +29,7 @@ import {
 const BAND: DeviceRef = { backend: "virtual", key: "band" };
 const KRAKEN: DeviceRef = { backend: "virtual", key: "kraken5" };
 const BAND_CENTER_HZ = 100_000_000;
+const ATV_RECORDING_RATE_HZ = 2_400_000;
 const ISS_TLE = [
   "ISS (ZARYA)",
   "1 25544U 98067A   24001.50000000  .00016717  00000-0  30306-3 0  9999",
@@ -147,6 +149,11 @@ async function midScan(shell: Locator): Promise<void> {
 
 async function fitForCapture(page: Page): Promise<void> {
   await fitPatch(page);
+  await letGo(page);
+}
+
+/** Closes the inspector and drops the selection, so a capture shows the whole patch. */
+async function letGo(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
   const box = await page.locator(".react-flow__pane").boundingBox();
   if (box === null) {
@@ -179,11 +186,12 @@ export async function listen(page: Page, id: string): Promise<void> {
   const shell = face(page, id);
   await shell.click();
   await shell.getByRole("button", { name: /^play$/i }).click();
+  await letGo(page);
 }
 
 function bandPatch(): WorkspaceSnapshot {
   return {
-    version: 4,
+    version: WORKSPACE_SNAPSHOT_VERSION,
     graph: {
       nodes: [
         node("dev", { kind: "device", data: { device: BAND } }, { x: 0, y: 0, w: 420, h: 236 }),
@@ -208,7 +216,7 @@ const patch: Scene = {
   shows: (page) => [face(page, "scope").locator("canvas").first()],
   async stage(page) {
     await stage(page, "Test band", {
-      version: 4,
+      version: WORKSPACE_SNAPSHOT_VERSION,
       graph: {
         nodes: [
           node("dev", { kind: "device", data: { device: BAND } }, { x: 0, y: 0, w: 420, h: 236 }),
@@ -256,12 +264,10 @@ const spectrum: Scene = {
     await showRack(page);
     const scope = rackSlot(page, "scope");
     await expect(scope).toBeVisible();
-    await scope.getByRole("button", { name: "Scope settings" }).click();
-    await page
-      .getByRole("dialog")
-      .getByRole("button", { name: /^viridis$/i })
-      .click();
-    await page.keyboard.press("Escape");
+    await scope.getByRole("button", { name: "Inspect" }).click();
+    const inspector = page.getByRole("complementary", { name: "Inspector" });
+    await inspector.getByRole("button", { name: /^viridis$/i }).click();
+    await inspector.getByRole("button", { name: "Close inspector" }).click();
     await idle(page);
   },
   async ready(page) {
@@ -277,7 +283,7 @@ const adsb: Scene = {
   async stage(page) {
     const device = await recording(page, "adsb_squitters_2m");
     await stage(page, "Aircraft (ADS-B)", {
-      version: 4,
+      version: WORKSPACE_SNAPSHOT_VERSION,
       graph: {
         nodes: [
           node("dev", { kind: "device", data: { device } }, { x: 0, y: 0, w: 420, h: 160 }),
@@ -317,7 +323,7 @@ const ais: Scene = {
   async stage(page) {
     const device = await recording(page, "ais_position_240k");
     await stage(page, "Ships (AIS)", {
-      version: 4,
+      version: WORKSPACE_SNAPSHOT_VERSION,
       graph: {
         nodes: [
           node("dev", { kind: "device", data: { device } }, { x: 0, y: 0, w: 420, h: 160 }),
@@ -354,7 +360,7 @@ const sstv: Scene = {
   async stage(page) {
     const device = await recording(page, "sstv_robot36_48k");
     await stage(page, "SSTV", {
-      version: 4,
+      version: WORKSPACE_SNAPSHOT_VERSION,
       graph: {
         nodes: [
           node("dev", { kind: "device", data: { device } }, { x: 0, y: 0, w: 420, h: 160 }),
@@ -390,7 +396,7 @@ const pocsag: Scene = {
   async stage(page) {
     const device = await recording(page, "pocsag_1200_240k");
     await stage(page, "Pagers (POCSAG)", {
-      version: 4,
+      version: WORKSPACE_SNAPSHOT_VERSION,
       graph: {
         nodes: [
           node("dev", { kind: "device", data: { device } }, { x: 0, y: 0, w: 420, h: 160 }),
@@ -440,7 +446,7 @@ const ft8: Scene = {
   async stage(page) {
     const device = await recording(page, "ft8_20m_busy_12k");
     await stage(page, "Weak signal (FT8)", {
-      version: 4,
+      version: WORKSPACE_SNAPSHOT_VERSION,
       graph: {
         nodes: [
           node("dev", { kind: "device", data: { device } }, { x: 0, y: 0, w: 420, h: 160 }),
@@ -472,7 +478,7 @@ const rds: Scene = {
   async stage(page) {
     const device = await recording(page, "rds_station_960k");
     await stage(page, "Broadcast FM (RDS)", {
-      version: 4,
+      version: WORKSPACE_SNAPSHOT_VERSION,
       graph: {
         nodes: [
           node("dev", { kind: "device", data: { device } }, { x: 0, y: 0, w: 420, h: 160 }),
@@ -511,7 +517,7 @@ const ident: Scene = {
   async stage(page) {
     const device = await recording(page, "pocsag_1200_240k");
     await stage(page, "Signal identification", {
-      version: 4,
+      version: WORKSPACE_SNAPSHOT_VERSION,
       graph: {
         nodes: [
           node("dev", { kind: "device", data: { device } }, { x: 0, y: 0, w: 420, h: 160 }),
@@ -548,7 +554,7 @@ const atv: Scene = {
   async stage(page) {
     const device = await recording(page, "atv_ccir625_2m4");
     await stage(page, "Amateur television", {
-      version: 4,
+      version: WORKSPACE_SNAPSHOT_VERSION,
       graph: {
         nodes: [
           node("dev", { kind: "device", data: { device } }, { x: 0, y: 0, w: 420, h: 160 }),
@@ -569,12 +575,20 @@ const atv: Scene = {
       if (params.type !== "atv") {
         throw new Error("an ATV channel");
       }
-      return { params: paramsWith(params.type, { ...params.settings, interlace: true }) };
+      return {
+        params: paramsWith(params.type, {
+          ...params.settings,
+          rate_hz: ATV_RECORDING_RATE_HZ,
+          interlace: true,
+        }),
+      };
     });
     await fitForCapture(page);
   },
   async ready(page) {
-    await expect(face(page, "video").locator("canvas")).toBeVisible({ timeout: 60_000 });
+    const video = face(page, "video");
+    await expect(video.locator("canvas")).toBeVisible({ timeout: 60_000 });
+    await expect(video).toContainText(/Picture\s*\d+\s*×\s*\d+/, { timeout: 60_000 });
   },
 };
 
@@ -593,7 +607,7 @@ const rack: Scene = {
     const pocsagDevice = await recording(page, "pocsag_1200_240k");
     const sstvDevice = await recording(page, "sstv_robot36_48k");
     await stage(page, "Watch desk", {
-      version: 4,
+      version: WORKSPACE_SNAPSHOT_VERSION,
       graph: {
         nodes: [
           node(
@@ -661,7 +675,7 @@ const dmr: Scene = {
   async stage(page) {
     const device = await recording(page, "dmr_call_48k");
     await stage(page, "Digital voice (DMR)", {
-      version: 4,
+      version: WORKSPACE_SNAPSHOT_VERSION,
       graph: {
         nodes: [
           node("dev", { kind: "device", data: { device } }, { x: 0, y: 0, w: 420, h: 160 }),
@@ -695,7 +709,7 @@ const df: Scene = {
   shows: (page) => [face(page, "finder"), face(page, "map").locator("canvas").first()],
   async stage(page) {
     await stage(page, "Direction finding", {
-      version: 4,
+      version: WORKSPACE_SNAPSHOT_VERSION,
       graph: {
         nodes: [
           node(
@@ -746,7 +760,7 @@ const radar: Scene = {
   shows: (page) => [face(page, "radar"), face(page, "map").locator("canvas").first()],
   async stage(page) {
     await stage(page, "Passive radar", {
-      version: 4,
+      version: WORKSPACE_SNAPSHOT_VERSION,
       graph: {
         nodes: [
           node(
@@ -797,7 +811,7 @@ const monitor: Scene = {
   shows: (page) => [face(page, "scope").locator("canvas").first(), face(page, "monitor")],
   async stage(page) {
     await stage(page, "Spectrum monitor", {
-      version: 4,
+      version: WORKSPACE_SNAPSHOT_VERSION,
       graph: {
         nodes: [
           node("dev", { kind: "device", data: { device: BAND } }, { x: 0, y: 0, w: 420, h: 236 }),
@@ -826,7 +840,7 @@ const satellite: Scene = {
   shows: (page) => [face(page, "sat"), face(page, "map").locator("canvas").first()],
   async stage(page) {
     await stage(page, "Satellite pass", {
-      version: 4,
+      version: WORKSPACE_SNAPSHOT_VERSION,
       graph: {
         nodes: [
           node(
@@ -865,7 +879,7 @@ const survey: Scene = {
   shows: (page) => [face(page, "survey"), face(page, "scope").locator("canvas").first()],
   async stage(page) {
     await stage(page, "Signal survey", {
-      version: 4,
+      version: WORKSPACE_SNAPSHOT_VERSION,
       graph: {
         nodes: [
           node("dev", { kind: "device", data: { device: BAND } }, { x: 0, y: 0, w: 420, h: 236 }),

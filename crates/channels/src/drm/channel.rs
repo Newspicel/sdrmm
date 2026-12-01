@@ -4,7 +4,7 @@ use crate::drm::DrmMode;
 use crate::drm::DrmParams;
 use num_complex::Complex;
 use sdrmm_decoder::broadcast::{
-    BroadcastService, BroadcastServiceKind, BroadcastStatus, publish_status,
+    BroadcastService, BroadcastServiceKind, BroadcastStatus, LossLedger, publish_status,
 };
 use sdrmm_dsp::{Decimator, design_lowpass};
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, ClickProfile, DecoderFamily, EventContract};
@@ -13,7 +13,7 @@ use super::{
     DRM_PLUS_BANDWIDTH_HZ, INPUT_RATE_HZ,
     coding::Qam,
     fac::language,
-    mode::Robustness,
+    mode::{DRM30_RATE_HZ, Robustness},
     ofdm::{ACQUIRE_SAMPLES, Acquired, Demodulator, Probe},
     params,
     receiver::Receiver,
@@ -46,11 +46,6 @@ static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescrip
     ..ChannelDescriptor::default()
 });
 
-struct Locked {
-    demod: Demodulator,
-    receiver: Receiver,
-}
-
 pub struct DrmChannel {
     params: DrmParams,
     decimator: Decimator,
@@ -60,9 +55,15 @@ pub struct DrmChannel {
     time: u64,
     plus_time: u64,
     acquiring: usize,
-    locked: Option<Locked>,
+    /// A demodulator for each mode, in the order of [`Robustness::ALL`], built from the
+    /// start so a lock builds none.
+    demods: [Demodulator; 5],
+    receiver: Receiver,
+    /// The mode locked to, whose demodulator feeds the receiver.
+    locked: Option<Robustness>,
     media: Media,
     pacer: Pacer,
+    ledger: LossLedger,
     silent: usize,
     frames: usize,
     grids: [Constellation; 3],
@@ -71,7 +72,8 @@ pub struct DrmChannel {
 
 /// Shows up to `TAP_CELLS` MSC cells of each frame on the grid the FAC names.
 fn tap_frame(
-    locked: &Locked,
+    demod: &Demodulator,
+    receiver: &Receiver,
     grids: &[Constellation; 3],
     points: &mut Vec<Complex<f32>>,
     out: &mut ChannelOutputs,
@@ -79,7 +81,7 @@ fn tap_frame(
     if !out.symbols.wanted() {
         return;
     }
-    let Some((qam, cells)) = locked.receiver.msc_points() else {
+    let Some((qam, cells)) = receiver.msc_points() else {
         return;
     };
     points.clear();
@@ -87,8 +89,8 @@ fn tap_frame(
     out.symbols.carriers(
         points,
         &grids[qam.levels() - 1],
-        locked.receiver.msc_rate(),
-        locked.demod.frequency_offset_hz(),
+        receiver.msc_rate(),
+        demod.frequency_offset_hz(),
     );
 }
 
@@ -129,33 +131,31 @@ impl DrmChannel {
     }
 
     fn feed(&mut self, iq: &[Complex<f32>]) {
-        let plus_mode = self.locked.as_ref().map(|locked| locked.demod.mode.plus());
-        if self.plus() {
+        let mut demod = self.locked.map(|mode| &mut self.demods[mode.index()]);
+        if self.params.mode != DrmMode::Drm30 {
             for &sample in iq {
-                match (&mut self.locked, plus_mode) {
-                    (Some(locked), Some(true)) => locked.demod.push(sample, self.plus_time),
-                    (None, _) => self.plus_probe.push(sample, self.plus_time),
-                    _ => {}
+                match &mut demod {
+                    Some(demod) if demod.mode.plus() => demod.push(sample, self.plus_time),
+                    Some(_) => {}
+                    None => self.plus_probe.push(sample, self.plus_time),
                 }
                 self.plus_time += 1;
             }
         }
-        if self.drm30() {
-            let mut decimated = std::mem::take(&mut self.decimated);
-            self.decimator.process(iq, &mut decimated);
-            for &sample in &decimated {
-                match (&mut self.locked, plus_mode) {
-                    (Some(locked), Some(false)) => locked.demod.push(sample, self.time),
-                    (None, _) => {
+        if self.params.mode != DrmMode::DrmPlus {
+            self.decimator.process(iq, &mut self.decimated);
+            for &sample in &self.decimated {
+                match &mut demod {
+                    Some(demod) if !demod.mode.plus() => demod.push(sample, self.time),
+                    Some(_) => {}
+                    None => {
                         for probe in &mut self.probes {
                             probe.push(sample, self.time);
                         }
                     }
-                    _ => {}
                 }
                 self.time += 1;
             }
-            self.decimated = decimated;
         }
     }
 
@@ -187,12 +187,9 @@ impl DrmChannel {
         self.plus_probe.reset();
         match best {
             Some(found) => {
-                let mut receiver = Receiver::new(found.mode);
-                receiver.wanted = self.params.service;
-                self.locked = Some(Locked {
-                    demod: Demodulator::new(found, found.mode.widest()),
-                    receiver,
-                });
+                self.demods[found.mode.index()].start(found);
+                self.receiver.restart(found.mode, self.params.service);
+                self.locked = Some(found.mode);
                 self.silent = 0;
             }
             None => self.report(out),
@@ -201,31 +198,31 @@ impl DrmChannel {
 
     fn demodulate(&mut self, out: &mut ChannelOutputs) {
         let mut report = false;
-        if let Some(locked) = self.locked.as_mut() {
-            while let Some(ready) = locked.demod.next() {
+        if let Some(mode) = self.locked {
+            let demod = &mut self.demods[mode.index()];
+            let receiver = &mut self.receiver;
+            while let Some(ready) = demod.next() {
                 if !ready {
                     continue;
                 }
-                let estimator = locked.demod.estimator();
+                let estimator = demod.estimator();
                 let symbol = estimator.symbol;
-                locked
-                    .receiver
-                    .store(symbol, &estimator.equalized, &estimator.weights);
-                if symbol + 1 < locked.demod.mode.symbols() {
+                receiver.store(symbol, &estimator.equalized, &estimator.weights);
+                if symbol + 1 < mode.symbols() {
                     continue;
                 }
                 self.silent = 0;
-                if let Some(occupancy) = locked.receiver.frame(&mut self.media) {
-                    locked.demod.set_occupancy(occupancy);
+                if let Some(occupancy) = receiver.frame(&mut self.media) {
+                    demod.set_occupancy(occupancy);
                 }
-                tap_frame(locked, &self.grids, &mut self.points, out);
-                if locked.receiver.changed {
-                    locked.receiver.changed = false;
+                tap_frame(demod, receiver, &self.grids, &mut self.points, out);
+                if receiver.changed {
+                    receiver.changed = false;
                     self.media.reset();
                     self.pacer.reset();
                 }
                 self.frames = self.frames.wrapping_add(1);
-                report |= self.frames.is_multiple_of(locked.demod.mode.frames());
+                report |= self.frames.is_multiple_of(mode.frames());
             }
         }
         if report {
@@ -233,8 +230,7 @@ impl DrmChannel {
         }
         let lost = self
             .locked
-            .as_ref()
-            .is_some_and(|locked| locked.demod.lost || self.silent > LOST_INPUT);
+            .is_some_and(|mode| self.demods[mode.index()].lost || self.silent > LOST_INPUT);
         if lost {
             self.locked = None;
             self.media.reset();
@@ -243,15 +239,13 @@ impl DrmChannel {
         }
     }
 
-    fn collect_audio(&mut self, out: &mut ChannelOutputs) {
-        let from = out.audio_pcm.len();
-        self.media.drain(out);
-        self.pacer.take(out, from);
+    fn collect_audio(&mut self) {
+        self.media.drain(self.pacer.burst());
+        self.pacer.queue();
     }
 
-    fn services(locked: &Locked) -> Vec<BroadcastService> {
-        let receiver = &locked.receiver;
-        let frame_seconds = if locked.demod.mode.plus() { 0.1 } else { 0.4 };
+    fn services(receiver: &Receiver) -> Vec<BroadcastService> {
+        let frame_seconds = if receiver.mode.plus() { 0.1 } else { 0.4 };
         let chosen = receiver
             .selection
             .as_ref()
@@ -276,9 +270,10 @@ impl DrmChannel {
                     });
                 Some(BroadcastService {
                     id: u32::from(id),
-                    label: receiver.sdc.labels[index]
-                        .clone()
-                        .unwrap_or_else(|| format!("{:06X}", service.id)),
+                    label: receiver.sdc.labels[index].map_or_else(
+                        || format!("{:06X}", service.id),
+                        |label| label.as_str().to_owned(),
+                    ),
                     kind: if service.data {
                         BroadcastServiceKind::Data
                     } else {
@@ -286,9 +281,8 @@ impl DrmChannel {
                     },
                     bitrate_kbps: bitrate,
                     language: receiver.sdc.languages[index]
-                        .as_ref()
-                        .map(|(code, _)| code.clone())
-                        .filter(|code| !code.is_empty())
+                        .filter(|(code, _)| !code.is_empty())
+                        .map(|(code, _)| code.as_str().to_owned())
                         .or_else(|| {
                             Some(language(service.language).to_owned())
                                 .filter(|name| !name.is_empty())
@@ -300,8 +294,8 @@ impl DrmChannel {
     }
 
     fn report(&mut self, out: &mut ChannelOutputs) {
-        let status = match &self.locked {
-            Some(locked) => self.locked_status(locked),
+        let status = match self.locked {
+            Some(mode) => self.locked_status(&self.demods[mode.index()]),
             None => {
                 BroadcastStatus::default().with_system(if self.params.mode == DrmMode::DrmPlus {
                     DrmMode::DrmPlus
@@ -310,12 +304,12 @@ impl DrmChannel {
                 })
             }
         };
-        publish_status(out, &status, "service");
+        publish_status(out, &status, "service", &mut self.ledger);
     }
 
-    fn locked_status(&self, locked: &Locked) -> BroadcastStatus {
-        let receiver = &locked.receiver;
-        let mode = locked.demod.mode;
+    fn locked_status(&self, demod: &Demodulator) -> BroadcastStatus {
+        let receiver = &self.receiver;
+        let mode = demod.mode;
         let selection = receiver.selection.as_ref();
         let service =
             selection.and_then(|selection| receiver.services[usize::from(selection.short_id)]);
@@ -336,7 +330,7 @@ impl DrmChannel {
                 None => format!("Mode {} · {bandwidth} kHz", mode.label()),
             }
         });
-        let services = Self::services(locked);
+        let services = Self::services(receiver);
         let bitrate = selection.and_then(|selection| {
             services
                 .iter()
@@ -344,14 +338,15 @@ impl DrmChannel {
                 .and_then(|entry| entry.bitrate_kbps)
         });
         BroadcastStatus {
-            dynamic_label: receiver.text.message.clone(),
-            locked: locked.demod.locked() && receiver.fac_locked(),
+            dynamic_label: receiver.text.message.map(|text| text.as_str().to_owned()),
+            locked: demod.locked() && receiver.fac_locked(),
             snr_db: receiver.snr_db,
-            frequency_error_hz: locked.demod.frequency_offset_hz() as f32,
+            frequency_error_hz: demod.frequency_offset_hz() as f32,
             symbol_rate: Some(mode.rate_hz() / mode.symbol() as f64),
             service_id: service.map(|service| service.id),
             label: selection
-                .and_then(|selection| receiver.sdc.labels[usize::from(selection.short_id)].clone()),
+                .and_then(|selection| receiver.sdc.labels[usize::from(selection.short_id)])
+                .map(|label| label.as_str().to_owned()),
             code_rate,
             bitrate_kbps: bitrate,
             text,
@@ -415,7 +410,7 @@ impl NativeChannel for DrmChannel {
         Ok(Self {
             params: params(&settings)?,
             decimator: decimator(),
-            decimated: Vec::with_capacity(16_384),
+            decimated: Vec::with_capacity(ctx.largest_block_at(DRM30_RATE_HZ).max(16_384)),
             probes: [Robustness::A, Robustness::B, Robustness::C, Robustness::D]
                 .into_iter()
                 .map(Probe::new)
@@ -424,9 +419,13 @@ impl NativeChannel for DrmChannel {
             time: 0,
             plus_time: 0,
             acquiring: 0,
+            demods: Robustness::ALL
+                .map(|mode| Demodulator::new(mode, ctx.largest_block_at(mode.rate_hz()))),
+            receiver: Receiver::default(),
             locked: None,
             media: Media::new()?,
             pacer: Pacer::new(INPUT_RATE_HZ),
+            ledger: LossLedger::default(),
             silent: 0,
             frames: 0,
             grids: grids()?,
@@ -436,21 +435,21 @@ impl NativeChannel for DrmChannel {
 }
 
 impl Channel for DrmChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let wanted = params(&settings)?;
         let restart =
             wanted.mode != self.params.mode || wanted.bandwidth_hz != self.params.bandwidth_hz;
         self.params = wanted;
         if restart {
             self.reset();
-        } else if let Some(locked) = self.locked.as_mut() {
-            locked.receiver.wanted = wanted.service;
+        } else if self.locked.is_some() {
+            self.receiver.wanted = wanted.service;
         }
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -462,7 +461,7 @@ impl Channel for DrmChannel {
             self.silent += iq.len();
         }
         self.demodulate(out);
-        self.collect_audio(out);
+        self.collect_audio();
         self.pacer.release(iq.len(), out);
     }
 }

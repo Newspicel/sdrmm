@@ -83,6 +83,7 @@ export const DOCS_NAV: readonly DocSection[] = [
     items: [
       { slug: "develop/building", label: "Build and test" },
       { slug: "develop/architecture", label: "Architecture" },
+      { slug: "develop/decoders", label: "Built-in decoders" },
       {
         slug: "develop/plugins",
         label: "Plugins",

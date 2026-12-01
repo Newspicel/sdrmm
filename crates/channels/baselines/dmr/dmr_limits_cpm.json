@@ -1,26 +1,26 @@
 {
   "entry": "dmr-cpm-chain",
   "seed": 3417,
-  "sensitivity_db_1e2": 14.548295606751607,
-  "sensitivity_db_1e3": null,
-  "sensitivity_db_1e4": null,
+  "sensitivity_db_1e2": 9.451565728176313,
+  "sensitivity_db_1e3": 12.109555823329659,
+  "sensitivity_db_1e4": 13.691652619674452,
   "rows": [
     {
       "axis": "static CFO",
       "unit": "Hz",
-      "threshold": 1945.3125,
+      "threshold": 2718.75,
       "criterion": "BER <= 3e-2 at sensitivity(3e-2) + 6 dB (documented 4.3 override: the chain's continuous-mode floor sits above the 1e-3 default)"
     },
     {
       "axis": "frequency drift",
       "unit": "Hz/s",
-      "threshold": 8828.125,
+      "threshold": 11093.75,
       "criterion": "BER <= 3e-2 at sensitivity(3e-2) + 6 dB (documented 4.3 override: the chain's continuous-mode floor sits above the 1e-3 default)"
     },
     {
       "axis": "sample clock",
       "unit": "ppm",
-      "threshold": 23046.875,
+      "threshold": 24609.375,
       "criterion": "BER <= 3e-2 at sensitivity(3e-2) + 6 dB (documented 4.3 override: the chain's continuous-mode floor sits above the 1e-3 default)"
     },
     {
@@ -38,13 +38,13 @@
     {
       "axis": "burst shortening",
       "unit": "payload symbols removed (of 108)",
-      "threshold": 70.5,
+      "threshold": 94.5,
       "criterion": "BER <= 3e-2 at sensitivity(3e-2) + 6 dB (documented 4.3 override: the chain's continuous-mode floor sits above the 1e-3 default)"
     },
     {
       "axis": "level step",
       "unit": "dB attenuation of alternate bursts",
-      "threshold": 6.75,
+      "threshold": 9.375,
       "criterion": "BER <= 3e-2 at sensitivity(3e-2) + 6 dB (documented 4.3 override: the chain's continuous-mode floor sits above the 1e-3 default)"
     }
   ]

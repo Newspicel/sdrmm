@@ -13,10 +13,13 @@ use crate::{
     drm::coding::Qam,
     synth::{
         self,
-        drm::{Config, defaults, multipath, music, talk},
+        drm::{Config, defaults, multipath, music, talk, xhe},
     },
 };
-use sdrmm_decoder_test_support::{at_snr, realtime_budget};
+use sdrmm_decoder_test_support::{
+    allocations::host_outputs, at_snr, complex_noise, realtime_budget,
+};
+use sdrmm_test_support::{measure_allocs, measure_growth};
 
 fn settings(mode: DrmMode, bandwidth_hz: f64, service: Option<u8>) -> ChannelSettings {
     ChannelSettings {
@@ -43,9 +46,7 @@ fn channel(mode: DrmMode, service: Option<u8>) -> DrmChannel {
         100_000.0
     };
     DrmChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(mode, bandwidth, service),
     )
     .expect("a DRM channel")
@@ -117,6 +118,30 @@ fn a_mode_b_multiplex_names_its_services_and_plays_the_first() {
         status.dynamic_label.as_deref(),
         Some("Now playing: a 700 Hz test tone")
     );
+    assert!(out.audio_pcm.iter().any(|sample| sample.abs() > 0.01));
+}
+
+#[test]
+fn an_xhe_aac_service_plays_from_its_first_independent_frame() {
+    let config = Config {
+        services: vec![xhe()],
+        ..defaults(Robustness::B)
+    };
+    let iq = synth::drm::signal(config, 12).expect("a synthetic signal");
+    let mut channel = channel(DrmMode::Drm30, None);
+    let out = run(&mut channel, &iq);
+    let status = status(&out);
+    assert!(status.locked, "{status:?}");
+    assert_eq!(status.label.as_deref(), Some("Rust xHE"));
+    assert!(
+        status
+            .text
+            .as_deref()
+            .is_some_and(|text| text.ends_with("xHE-AAC 38 kHz mono")),
+        "{status:?}"
+    );
+    assert_eq!(status.frames_bad, 0, "{status:?}");
+    assert!(status.audio_frames_ok > 10, "{status:?}");
     assert!(out.audio_pcm.iter().any(|sample| sample.abs() > 0.01));
 }
 
@@ -353,8 +378,8 @@ fn every_robustness_mode_and_constellation_carries_fac_sdc_and_audio() {
         let status = status(&out);
         let case = format!("{mode:?} {occupancy} {msc:?} {protection}");
         assert!(status.locked, "{case}: {status:?}");
-        let locked = channel.locked.as_ref().expect("locked");
-        let fac = locked.receiver.fac.expect("a FAC");
+        assert_eq!(channel.locked, Some(mode), "{case}");
+        let fac = channel.receiver.fac.expect("a FAC");
         assert_eq!(fac.occupancy, occupancy, "{case}");
         assert_eq!(fac.msc, msc, "{case}");
         assert_eq!(fac.short_interleave, short && !mode.plus(), "{case}");
@@ -366,6 +391,130 @@ fn every_robustness_mode_and_constellation_carries_fac_sdc_and_audio() {
         assert_eq!(status.audio_frames_bad, 0, "{case}: {status:?}");
         assert!(status.snr_db > 25.0, "{case}: {status:?}");
     }
+}
+
+const BLOCK: usize = 16_384;
+
+/// Noise long enough for a locked channel to give its lock up.
+fn silence() -> Vec<Complex<f32>> {
+    complex_noise(7, 0.05, 3 * INPUT_RATE_HZ as usize)
+}
+
+/// What `channel` allocates reading `blocks` in those it reports nothing in, audio or none,
+/// and the heap it holds once they are read that it did not hold before.
+fn unreported(channel: &mut DrmChannel, blocks: &[Vec<Complex<f32>>]) -> (u64, i64) {
+    let mut allocations = 0;
+    let grown = measure_growth(|| {
+        let mut out = host_outputs(BLOCK, INPUT_RATE_HZ);
+        for block in blocks {
+            out.reset();
+            let block = measure_allocs(|| channel.process(block, &mut out));
+            if out.events.is_empty() {
+                allocations += block;
+            }
+        }
+    });
+    (allocations, grown)
+}
+
+#[test]
+fn every_mode_is_read_twice_without_allocating() {
+    let cases = [
+        Config {
+            protection_higher: 0,
+            protection_lower: 1,
+            higher_bytes: 60,
+            ..defaults(Robustness::A)
+        },
+        two_services(Robustness::B),
+        Config {
+            occupancy: 5,
+            msc: Qam::Q16,
+            protection_lower: 0,
+            short_interleave: true,
+            ..defaults(Robustness::C)
+        },
+        Config {
+            short_interleave: true,
+            ..defaults(Robustness::D)
+        },
+        Config {
+            msc: Qam::Q4,
+            protection_lower: 1,
+            sdc_robust: false,
+            ..defaults(Robustness::E)
+        },
+        Config {
+            services: vec![xhe()],
+            ..defaults(Robustness::B)
+        },
+    ];
+    for config in cases {
+        let mode = config.mode;
+        let mut iq = synth::drm::signal(config, 6).expect("a synthetic signal");
+        iq.extend(silence());
+        let blocks: Vec<Vec<Complex<f32>>> = iq.chunks(BLOCK).map(<[_]>::to_vec).collect();
+        let ctx = ChannelCtx {
+            input_rate: INPUT_RATE_HZ,
+            largest_block: BLOCK,
+        };
+        let mut channel =
+            DrmChannel::new(ctx, settings(DrmMode::Auto, 100_000.0, None)).expect("a DRM channel");
+        let first = unreported(&mut channel, &blocks);
+        assert_eq!(channel.locked, None, "{mode:?} kept its lock on noise");
+        let again = unreported(&mut channel, &blocks);
+        assert_eq!(channel.receiver.mode, mode);
+        assert!(channel.receiver.audio_superframes > 0, "{mode:?} no audio");
+        assert_eq!((first.0, again.0), (0, 0), "{mode:?} allocated");
+        assert!(
+            first.1 <= 0 && again.1 <= 0,
+            "{mode:?} grew {first:?} {again:?}"
+        );
+    }
+}
+
+/// Feeds `channel` noise until it has given its lock up and starts a search with nothing
+/// heard, where a channel just made stands.
+fn search_afresh(channel: &mut DrmChannel) {
+    let noise = silence();
+    let mut out = ChannelOutputs::default();
+    for block in noise.chunks(BLOCK) {
+        out.reset();
+        channel.process(block, &mut out);
+    }
+    assert_eq!(channel.locked, None);
+    for block in noise.chunks(DECIMATION).cycle() {
+        if channel.acquiring == 0 {
+            break;
+        }
+        out.reset();
+        channel.process(block, &mut out);
+    }
+}
+
+#[test]
+fn a_lock_after_another_mode_reads_as_a_channel_just_made_does() {
+    let plus = synth::drm::signal(defaults(Robustness::E), 6).expect("a synthetic signal");
+    let wave = synth::drm::signal(two_services(Robustness::B), 6).expect("a synthetic signal");
+    let mut used = channel(DrmMode::Auto, None);
+    assert!(status(&run(&mut used, &plus)).locked);
+    assert_eq!(used.locked, Some(Robustness::E));
+    search_afresh(&mut used);
+    let mut made = channel(DrmMode::Auto, None);
+    let read = |channel: &mut DrmChannel| {
+        let status = status(&run(channel, &wave));
+        let receiver = &channel.receiver;
+        assert!(status.locked && status.audio_frames_ok > 10, "{status:?}");
+        (
+            (status.services, status.label, status.code_rate, status.text),
+            (receiver.fac_ok, receiver.fac_bad),
+            (receiver.sdc_ok, receiver.sdc_bad),
+            (receiver.text.segments_ok, receiver.text.segments_bad),
+            (receiver.logical_frames, receiver.audio_superframes),
+            status.audio_frames_bad,
+        )
+    };
+    assert_eq!(read(&mut used), read(&mut made));
 }
 
 #[test]

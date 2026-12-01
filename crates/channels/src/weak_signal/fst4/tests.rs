@@ -1,5 +1,5 @@
 use super::*;
-use crate::weak_signal::fixture::recording;
+use crate::weak_signal::fixture::{recording, white};
 use crate::weak_signal::{Fst4Channel, Fst4Params, Fst4wChannel, Fst4wParams, Fst4wSpot};
 use sdrmm_decoder::{Channel, ChannelCtx, ChannelOutputs, NativeChannel};
 use sdrmm_decoder_test_support::settings;
@@ -7,30 +7,14 @@ use sdrmm_wire::{ChannelParams, DecoderEvent};
 
 const RATE: usize = 12_000;
 
-struct Noise(u64);
-
-impl Noise {
-    fn uniform(&mut self) -> f64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        ((self.0 >> 11) as f64 / (1u64 << 53) as f64).max(1e-12)
-    }
-
-    fn gaussian(&mut self) -> f32 {
-        let (u, v) = (self.uniform(), self.uniform());
-        ((-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()) as f32
-    }
-}
-
 /// One period with `text` starting `start_s` in at `snr_db` in 2500 Hz of white noise.
 fn period(setup: Fst4Setup, text: &str, audio_hz: f64, start_s: f32, snr_db: f32) -> Vec<f32> {
     const SIGMA: f32 = 0.05;
-    let mut noise = Noise(0x5eed ^ u64::from(setup.period_s));
-    let mut audio: Vec<f32> = (0..setup.period_s as usize * RATE)
-        .map(|_| SIGMA * noise.gaussian())
-        .collect();
+    let mut audio = white(
+        setup.period_s as usize * RATE,
+        SIGMA,
+        0x5eed ^ u64::from(setup.period_s),
+    );
     let amplitude = SIGMA * (2.0 * 10f32.powf(snr_db / 10.0) * 2_500.0 / 6_000.0).sqrt();
     let wave = waveform(setup, text, audio_hz).expect("a waveform");
     let start = (start_s * RATE as f32) as usize;
@@ -139,10 +123,7 @@ fn noise_alone_decodes_to_nothing() {
     for (period_s, wspr, seeds) in [(15, false, 1..9), (120, true, 1..3)] {
         let setup = Fst4Setup { period_s, wspr };
         for seed in seeds {
-            let mut noise = Noise(seed);
-            let audio: Vec<f32> = (0..period_s as usize * RATE)
-                .map(|_| 0.05 * noise.gaussian())
-                .collect();
+            let audio = white(period_s as usize * RATE, 0.05, seed);
             let found = decode(setup, &audio, 200.0, 3_000.0);
             assert!(found.is_empty(), "{period_s} s seed {seed}: {found:?}");
         }
@@ -217,9 +198,7 @@ fn an_off_air_fst4w_1800_period_reads_its_beacon_from_narrowed_audio() {
     assert!((found[0].snr_db + 44.0).abs() < 1.5, "{found:?}");
 }
 
-const CTX: ChannelCtx = ChannelCtx {
-    input_rate: 12_000.0,
-};
+const CTX: ChannelCtx = ChannelCtx::at(12_000.0);
 
 #[test]
 fn the_fst4_channel_reads_the_recorded_period_and_says_which_call_needed_cq_assumed() {
@@ -283,13 +262,98 @@ fn a_long_period_is_narrowed_and_still_reads_where_the_beacon_was() {
 }
 
 #[test]
-fn a_search_too_wide_for_a_narrowed_period_is_refused() {
-    let params = Fst4Params {
-        period: Fst4Period::S1800,
-        ..Fst4Params::default()
-    };
-    let params = ChannelParams::of(&params).expect("fst4 settings");
-    assert!(Fst4Channel::new(CTX, settings(params)).is_err());
+fn a_search_too_wide_for_a_narrowed_period_reads_its_middle() {
+    for (period, band) in [
+        (Fst4Period::S120, (200.0, 3_000.0)),
+        (Fst4Period::S300, (1_010.0, 2_190.0)),
+        (Fst4Period::S900, (1_310.0, 1_890.0)),
+        (Fst4Period::S1800, (1_460.0, 1_740.0)),
+    ] {
+        let params = Fst4Params {
+            period,
+            ..Fst4Params::default()
+        };
+        let params = ChannelParams::of(&params).expect("fst4 settings");
+        let layout = sdrmm_decoder::Decoder::layout(&fst4_decoder(), &params).expect("lays out");
+        assert_eq!(layout.band, band, "{period:?}");
+        assert!(
+            Fst4Channel::new(CTX, settings(params)).is_ok(),
+            "{period:?}"
+        );
+    }
+}
+
+fn shaped(params: &Fst4Params) -> Fst4Params {
+    let params = ChannelParams::of(params).expect("fst4 settings");
+    sdrmm_decoder::Decoder::normalize(&fst4_decoder(), &params)
+        .expect("the form offers it")
+        .parse()
+        .expect("fst4 settings")
+}
+
+#[test]
+fn a_narrowed_period_shows_the_middle_it_reads() {
+    for (period, band) in [
+        (Fst4Period::S120, (200.0, 3_000.0)),
+        (Fst4Period::S300, (1_010.0, 2_190.0)),
+        (Fst4Period::S900, (1_310.0, 1_890.0)),
+        (Fst4Period::S1800, (1_460.0, 1_740.0)),
+    ] {
+        let shown = shaped(&Fst4Params {
+            period,
+            ..Fst4Params::default()
+        });
+        assert_eq!(
+            (shown.audio_low_hz, shown.audio_high_hz),
+            band,
+            "{period:?}"
+        );
+        assert_eq!(shown.period, period);
+    }
+    let beacon = ChannelParams::of(&Fst4wParams {
+        period: Fst4wPeriod::S1800,
+        audio_low_hz: 200.0,
+        audio_high_hz: 3_000.0,
+        ..Fst4wParams::default()
+    })
+    .expect("fst4w settings");
+    let shown: Fst4wParams = sdrmm_decoder::Decoder::normalize(&fst4w_decoder(), &beacon)
+        .expect("the form offers it")
+        .parse()
+        .expect("fst4w settings");
+    assert_eq!(
+        (shown.audio_low_hz, shown.audio_high_hz),
+        (1_460.0, 1_740.0)
+    );
+}
+
+#[test]
+fn a_shown_band_is_the_band_laid_out_and_shapes_to_itself() {
+    for period in [Fst4Period::S300, Fst4Period::S900, Fst4Period::S1800] {
+        for low in (50..=5_450).step_by(150) {
+            for high in (low.max(100)..=5_500).step_by(130) {
+                let asked = Fst4Params {
+                    period,
+                    audio_low_hz: low as f32,
+                    audio_high_hz: high as f32,
+                    ..Fst4Params::default()
+                };
+                let shown = shaped(&asked);
+                assert_eq!(shaped(&shown), shown, "{asked:?}");
+                let params = ChannelParams::of(&asked).expect("fst4 settings");
+                let layout =
+                    sdrmm_decoder::Decoder::layout(&fst4_decoder(), &params).expect("lays out");
+                assert_eq!(
+                    layout.band,
+                    (
+                        f64::from(shown.audio_low_hz),
+                        f64::from(shown.audio_high_hz)
+                    ),
+                    "{asked:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

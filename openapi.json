@@ -5068,6 +5068,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Still downloading",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -6039,6 +6049,16 @@
           },
           "404": {
             "description": "Workspace not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not the active workspace",
             "content": {
               "application/json": {
                 "schema": {
@@ -9525,15 +9545,6 @@
           "encoder"
         ]
       },
-      "BasebandRecorderNode": {
-        "type": "object",
-        "properties": {
-          "recording": {
-            "type": "boolean",
-            "default": false
-          }
-        }
-      },
       "BearingRay": {
         "type": "object",
         "required": [
@@ -9640,6 +9651,28 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "Bounds_f64": {
+        "type": "object",
+        "description": "A numeric range a setting must hold.",
+        "required": [
+          "min",
+          "max"
+        ],
+        "properties": {
+          "above": {
+            "type": "boolean",
+            "description": "The range excludes `min`."
+          },
+          "max": {
+            "type": "number",
+            "format": "double"
+          },
+          "min": {
+            "type": "number",
+            "format": "double"
           }
         }
       },
@@ -10568,6 +10601,17 @@
           "type"
         ],
         "properties": {
+          "asked": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The settings as asked, held while the decoder shapes some of them into `settings`, so a\nlater change shapes from what was asked. Absent while the two agree.",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "settings": {
             "type": "object",
             "additionalProperties": {},
@@ -10818,6 +10862,35 @@
                 "type": "string",
                 "enum": [
                   "PublishPose"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Asks the server's time, stamped with the asker's own in microseconds since the Unix\nepoch. A pose source asks so it can stamp its fixes on the server's clock.",
+            "required": [
+              "data",
+              "type"
+            ],
+            "properties": {
+              "data": {
+                "type": "object",
+                "description": "Asks the server's time, stamped with the asker's own in microseconds since the Unix\nepoch. A pose source asks so it can stamp its fixes on the server's clock.",
+                "required": [
+                  "sent_us"
+                ],
+                "properties": {
+                  "sent_us": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "SyncClock"
                 ]
               }
             }
@@ -11143,6 +11216,29 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "ClockReply": {
+        "type": "object",
+        "description": "One two-way time exchange in microseconds since the Unix epoch: `sent_us` on the asker's\nclock, the other two on the answerer's.",
+        "required": [
+          "sent_us",
+          "received_us",
+          "replied_us"
+        ],
+        "properties": {
+          "received_us": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "replied_us": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sent_us": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -13350,6 +13446,12 @@
           },
           "synthetic": {
             "type": "boolean"
+          },
+          "unreached": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnreachedRadio"
+            }
           }
         }
       },
@@ -13576,7 +13678,8 @@
           "generated_at",
           "doctor",
           "log",
-          "dropped"
+          "dropped",
+          "faults"
         ],
         "properties": {
           "doctor": {
@@ -13587,6 +13690,13 @@
             "format": "int64",
             "description": "Lines the ring dropped before anyone read it, so a truncated tail never reads as a quiet\none.",
             "minimum": 0
+          },
+          "faults": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PartFault"
+            },
+            "description": "Every server part that panicked since the server started."
           },
           "generated_at": {
             "type": "string"
@@ -15073,6 +15183,14 @@
         "enum": [
           "keep",
           "drop"
+        ]
+      },
+      "FixMethod": {
+        "type": "string",
+        "description": "How a triangulation crosses its bearings.",
+        "enum": [
+          "grid",
+          "lines"
         ]
       },
       "Flag": {
@@ -19174,24 +19292,6 @@
             ],
             "properties": {
               "data": {
-                "$ref": "#/components/schemas/BasebandRecorderNode"
-              },
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "baseband_recorder"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "data",
-              "kind"
-            ],
-            "properties": {
-              "data": {
                 "$ref": "#/components/schemas/NetworkExportNode"
               },
               "kind": {
@@ -19399,20 +19499,6 @@
           {
             "type": "object",
             "required": [
-              "kind"
-            ],
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "bearing_fix"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
               "data",
               "kind"
             ],
@@ -19551,7 +19637,6 @@
           "video",
           "recorder",
           "audio_recorder",
-          "baseband_recorder",
           "network_export",
           "stream_out",
           "export",
@@ -19564,7 +19649,6 @@
           "sky_scan",
           "processor",
           "triangulation",
-          "bearing_fix",
           "microphone",
           "encoder",
           "transmit",
@@ -20066,6 +20150,28 @@
             ]
           },
           "value": {}
+        }
+      },
+      "PartFault": {
+        "type": "object",
+        "description": "A server part that panicked: how often, and what the last panic said.",
+        "required": [
+          "part",
+          "count",
+          "last"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "last": {
+            "type": "string"
+          },
+          "part": {
+            "type": "string"
+          }
         }
       },
       "PassPoint": {
@@ -21252,6 +21358,10 @@
               "time": {
                 "type": "string"
               },
+              "time_synced": {
+                "type": "boolean",
+                "description": "`time` is on the server's clock, put there by a clock exchange."
+              },
               "track_deg": {
                 "type": [
                   "number",
@@ -21779,7 +21889,11 @@
           "speaker",
           "voice_chat",
           "sweep",
-          "array_recorder"
+          "array_recorder",
+          "placement",
+          "triangulation",
+          "audio_fx",
+          "survey"
         ]
       },
       "ProcessorAction": {
@@ -23082,7 +23196,7 @@
           "pre_roll_s": {
             "type": "integer",
             "format": "int32",
-            "description": "Seconds of IQ kept in memory ahead of the record button, so a saved file starts before the\npress. Zero records from the press on.",
+            "description": "Seconds of a radio's IQ kept in memory ahead of the record button, so a saved file starts\nbefore the press. Zero records from the press on. Channels wired in record from the press.",
             "default": 0,
             "minimum": 0
           },
@@ -24830,6 +24944,12 @@
                       "$ref": "#/components/schemas/PipelineQueue"
                     }
                   },
+                  "threads": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ThreadFault"
+                    }
+                  },
                   "websocket": {
                     "$ref": "#/components/schemas/QueueHealth"
                   }
@@ -24874,6 +24994,26 @@
                 "type": "string",
                 "enum": [
                   "DeviceReadouts"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Answers a `SyncClock`.",
+            "required": [
+              "data",
+              "type"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/ClockReply",
+                "description": "Answers a `SyncClock`."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ClockSync"
                 ]
               }
             }
@@ -26702,7 +26842,7 @@
             }
           }
         ],
-        "description": "A bare name is a device of the listener's own machine, as a speaker always stored it."
+        "description": "A bare name is a device of the listener's own machine, as a speaker always stored it.\nUnknown fields are refused, so a stray object never falls back to the server's card."
       },
       "SpectrumMonitorNode": {
         "type": "object",
@@ -28028,6 +28168,34 @@
           }
         }
       },
+      "ThreadFault": {
+        "type": "object",
+        "description": "An engine thread that panicked: which, the node it ran for, how often, and what it said last.",
+        "required": [
+          "thread",
+          "panics",
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "panics": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "thread": {
+            "type": "string"
+          }
+        }
+      },
       "TimeSlot": {
         "type": "string",
         "enum": [
@@ -28644,6 +28812,10 @@
             "default": 3,
             "minimum": 0
           },
+          "method": {
+            "$ref": "#/components/schemas/FixMethod",
+            "default": "grid"
+          },
           "min_confidence": {
             "type": "number",
             "format": "float",
@@ -28895,6 +29067,12 @@
           },
           "discovery": {
             "$ref": "#/components/schemas/TrunkDiscovery"
+          },
+          "hang_s": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Seconds a followed call's channel stays open after the call ends.",
+            "minimum": 0
           },
           "ignore_crc": {
             "type": "boolean"
@@ -29288,6 +29466,26 @@
           "lux",
           "kelvin"
         ]
+      },
+      "UnreachedRadio": {
+        "type": "object",
+        "description": "A USB radio on the bus whose driver cannot reach it, with the failing check that says why.",
+        "required": [
+          "backend",
+          "name",
+          "check"
+        ],
+        "properties": {
+          "backend": {
+            "$ref": "#/components/schemas/DeviceBackend"
+          },
+          "check": {
+            "$ref": "#/components/schemas/DoctorCheck"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
       },
       "UpdateNanoVnaMeasurementRequest": {
         "type": "object",
@@ -30169,6 +30367,41 @@
                 "type": "string",
                 "enum": [
                   "added_nodes"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Stored choices of `node` its form no longer offers, moved onto ones it does.",
+            "required": [
+              "data",
+              "kind"
+            ],
+            "properties": {
+              "data": {
+                "type": "object",
+                "description": "Stored choices of `node` its form no longer offers, moved onto ones it does.",
+                "required": [
+                  "node",
+                  "fields"
+                ],
+                "properties": {
+                  "fields": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "node": {
+                    "type": "string"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "moved_choices"
                 ]
               }
             }

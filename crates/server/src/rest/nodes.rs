@@ -161,10 +161,22 @@ fn hold_channel(
     settings: ChannelSettings,
 ) -> Result<(), AppError> {
     let mut saved = state.store.workspace_state(id)?;
+    let kept = saved.channel(node).map(|kept| &kept.settings);
+    let settings = held(kept, settings);
     saved.put_channel(node, settings);
     state.store.put_workspace_state(id, &saved)?;
     state.engine.emit_scope(StateScope::Workspace(id));
     Ok(())
+}
+
+/// `settings` as their decoder shapes them on a node that keeps `kept`, so a channel held for
+/// a radio shows what will run and gets back what was asked once the decoder takes it. What
+/// no installed decoder takes stays as written, to be refused where it opens.
+pub(super) fn held(kept: Option<&ChannelSettings>, settings: ChannelSettings) -> ChannelSettings {
+    match sdrmm_decoder::shaped(kept.map(|kept| &kept.params), &settings.params) {
+        Ok(params) => ChannelSettings { params, ..settings },
+        Err(_) => settings,
+    }
 }
 
 #[utoipa::path(

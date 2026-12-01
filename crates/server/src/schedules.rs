@@ -14,7 +14,7 @@ use sdrmm_wire::{
     ServerEvent, Weekday,
 };
 
-use crate::AppState;
+use crate::{AppState, resolved};
 
 const TICK: Duration = Duration::from_secs(1);
 const LOOK_BACK_DAYS: i64 = 1;
@@ -41,25 +41,10 @@ impl ScheduleHub {
     }
 }
 
-/// Says on or off to every wired radio and recorder once a second.
+/// Says on or off to every wired radio and recorder once a second, and at once on a patch
+/// change, so a switched workspace never shows the schedules of the one it left.
 pub(crate) fn follow(state: &AppState) {
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
-        tracing::warn!("no runtime in context: schedules will not run");
-        return;
-    };
-    let state = state.clone();
-    handle.spawn(async move {
-        let mut ticks = tokio::time::interval(TICK);
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            ticks.tick().await;
-            let app = state.clone();
-            if let Err(error) = tokio::task::spawn_blocking(move || tick(&app)).await {
-                tracing::error!(%error, "schedules stopped");
-                return;
-            }
-        }
-    });
+    resolved::track_every(state, "schedules", TICK, tick);
 }
 
 fn tick(state: &AppState) {

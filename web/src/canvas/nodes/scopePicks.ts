@@ -1,4 +1,4 @@
-import { type RefObject, useState } from "react";
+import { type RefObject, useReducer } from "react";
 import type { SpectrumView } from "../../components/spectrumView";
 import type { ScopeMenuAt } from "./ScopeMenu";
 import type { FrameMeta } from "./scopeFeed";
@@ -21,6 +21,39 @@ export interface ScopePicks {
   closePicker: () => void;
 }
 
+export interface PicksState {
+  frame: string;
+  menu: Opened | null;
+  picker: ScopePick | null;
+}
+
+export type PicksEvent =
+  | { type: "frame"; frame: string }
+  | { type: "open"; menu: Opened }
+  | { type: "pick" }
+  | { type: "closeMenu" }
+  | { type: "closePicker" };
+
+function picksIdle(frame: string): PicksState {
+  return { frame, menu: null, picker: null };
+}
+
+/** A new frame closes the menu and picker, so a view that comes back does not reopen them. */
+export function scopePicksState(state: PicksState, event: PicksEvent): PicksState {
+  switch (event.type) {
+    case "frame":
+      return event.frame === state.frame ? state : picksIdle(event.frame);
+    case "open":
+      return event.menu.frame === state.frame ? { ...state, menu: event.menu } : state;
+    case "pick":
+      return { ...state, menu: null, picker: state.menu?.pick ?? state.picker };
+    case "closeMenu":
+      return { ...state, menu: null };
+    case "closePicker":
+      return { ...state, picker: null };
+  }
+}
+
 export function useScopePicks(input: {
   plotRef: RefObject<HTMLDivElement | null>;
   active: boolean;
@@ -28,10 +61,12 @@ export function useScopePicks(input: {
   view: SpectrumView;
 }): ScopePicks {
   const { plotRef, active, meta, view } = input;
-  const [menu, setMenu] = useState<Opened | null>(null);
-  const [picker, setPicker] = useState<{ pick: ScopePick; frame: string } | null>(null);
   const frame = `${meta?.centerHz}:${meta?.spanHz}:${view.start}:${view.end}`;
-  const open = menu?.frame === frame ? menu : null;
+  const [state, dispatch] = useReducer(scopePicksState, frame, picksIdle);
+  if (state.frame !== frame) {
+    dispatch({ type: "frame", frame });
+  }
+  const current = state.frame === frame;
 
   const openAt = (clientX: number, clientY: number): void => {
     const rect = plotRef.current?.getBoundingClientRect();
@@ -39,16 +74,19 @@ export function useScopePicks(input: {
       return;
     }
     const at = (clientX - rect.left) / rect.width;
-    setMenu({
-      pick: pickAt(meta.centerHz, meta.spanHz, view, at),
-      at: { x: at, y: rect.height === 0 ? 0 : (clientY - rect.top) / rect.height },
-      frame,
+    dispatch({
+      type: "open",
+      menu: {
+        pick: pickAt(meta.centerHz, meta.spanHz, view, at),
+        at: { x: at, y: rect.height === 0 ? 0 : (clientY - rect.top) / rect.height },
+        frame,
+      },
     });
   };
 
   return {
-    menu: open,
-    picker: picker?.frame === frame ? picker.pick : null,
+    menu: current ? state.menu : null,
+    picker: current ? state.picker : null,
     onContextMenu: (event) => {
       const plot = plotRef.current;
       if (!active || meta === null || plot === null || !onPlotSurface(event.target, plot)) {
@@ -59,13 +97,8 @@ export function useScopePicks(input: {
       openAt(event.clientX, event.clientY);
     },
     openAt,
-    pickChannel: () => {
-      if (open !== null) {
-        setPicker({ pick: open.pick, frame });
-      }
-      setMenu(null);
-    },
-    closeMenu: () => setMenu(null),
-    closePicker: () => setPicker(null),
+    pickChannel: () => dispatch({ type: "pick" }),
+    closeMenu: () => dispatch({ type: "closeMenu" }),
+    closePicker: () => dispatch({ type: "closePicker" }),
   };
 }

@@ -3,6 +3,9 @@ import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
+/** Tests that mount components or hooks run in a DOM; every other test runs in plain Node. */
+const DOM_TESTS = "src/**/*.dom.test.{ts,tsx}";
+
 export default defineConfig({
   plugins: [react(), babel({ presets: [reactCompilerPreset()] }), tailwindcss()],
   server: { proxy: { "/api": { target: "http://127.0.0.1:8080", ws: true } } },
@@ -24,5 +27,18 @@ export default defineConfig({
   test: {
     exclude: ["e2e/**", "node_modules/**", "dist/**"],
     setupFiles: ["./vitest.setup.ts"],
+    projects: [
+      { extends: true, test: { name: "node", exclude: [DOM_TESTS] } },
+      {
+        extends: true,
+        test: {
+          name: "dom",
+          environment: "happy-dom",
+          unstubGlobals: true,
+          include: [DOM_TESTS],
+          setupFiles: ["./vitest.dom.setup.ts"],
+        },
+      },
+    ],
   },
 });

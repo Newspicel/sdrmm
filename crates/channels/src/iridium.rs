@@ -89,7 +89,9 @@ use self::ira::IridiumFrame;
 use self::receiver::{ChannelDecoder, Shown};
 use self::wideband::{USABLE_FRACTION, WidebandDecoder};
 use sdrmm_decoder::link::{self, DataLinkMessage, Fields, Quality};
-use sdrmm_decoder::{Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_rate};
+use sdrmm_decoder::{
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, Tally, check_rate,
+};
 use sdrmm_modem::constellation::{Constellation, tables};
 
 const CHANNEL_RATE: f64 = 250_000.0;
@@ -124,24 +126,29 @@ enum Decoder {
 }
 
 impl Decoder {
-    fn new(span: IridiumSpan) -> Result<Self, ChannelError> {
+    /// A decoder that holds room for blocks of up to `block` samples.
+    fn new(span: IridiumSpan, block: usize) -> Result<Self, ChannelError> {
         match span.sample_rate_hz() {
-            None => Ok(Self::Channel(Box::new(ChannelDecoder::new()))),
-            Some(rate) => Ok(Self::Wide(Box::new(WidebandDecoder::new(rate)?))),
+            None => Ok(Self::Channel(Box::new(
+                ChannelDecoder::new().holding(block),
+            ))),
+            Some(rate) => Ok(Self::Wide(Box::new(
+                WidebandDecoder::new(rate)?.holding(block),
+            ))),
         }
     }
 
-    fn process(&mut self, iq: &[Complex<f32>], frames: &mut Vec<IridiumFrame>) {
+    fn process(&mut self, iq: &[Complex<f32>], out: &mut dyn FnMut(IridiumFrame)) {
         match self {
-            Self::Channel(decoder) => decoder.process(iq, frames),
-            Self::Wide(decoder) => decoder.process(iq, frames),
+            Self::Channel(decoder) => decoder.process(iq, out),
+            Self::Wide(decoder) => decoder.process(iq, out),
         }
     }
 
-    fn rejected(&self) -> u32 {
+    fn lost(&mut self) -> &mut Tally {
         match self {
-            Self::Channel(decoder) => decoder.rejected(),
-            Self::Wide(decoder) => decoder.rejected(),
+            Self::Channel(decoder) => &mut decoder.lost,
+            Self::Wide(decoder) => &mut decoder.lost,
         }
     }
 
@@ -156,7 +163,6 @@ impl Decoder {
 pub struct IridiumChannel {
     span: IridiumSpan,
     decoder: Decoder,
-    frames: Vec<IridiumFrame>,
     qpsk: Constellation,
 }
 
@@ -229,10 +235,10 @@ impl NativeChannel for IridiumChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         let params = params(&settings)?;
         check_rate(ctx, &DESCRIPTOR, input_rate(params))?;
+        rs::prepare();
         Ok(Self {
             span: params.span,
-            decoder: Decoder::new(params.span)?,
-            frames: Vec::new(),
+            decoder: Decoder::new(params.span, ctx.largest_block)?,
             qpsk: tables::psk(4)
                 .map_err(|error| ChannelError::InvalidSettings(error.to_string()))?,
         })
@@ -240,7 +246,11 @@ impl NativeChannel for IridiumChannel {
 }
 
 impl Channel for IridiumChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         if params(&settings)?.span == self.span {
             Ok(())
         } else {
@@ -251,8 +261,14 @@ impl Channel for IridiumChannel {
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
-        self.frames.clear();
-        self.decoder.process(iq, &mut self.frames);
+        let events = &mut out.events;
+        self.decoder.process(iq, &mut |frame| {
+            events.push(DecoderEvent::tagged(
+                EventKind::named("iridium"),
+                &message(&frame),
+            ));
+        });
+        out.book(self.decoder.lost());
         let shown = self.decoder.shown();
         if out.symbols.wanted() && !shown.points.is_empty() {
             out.symbols.linear(
@@ -262,14 +278,5 @@ impl Channel for IridiumChannel {
                 shown.offset_hz,
             );
         }
-        out.events.extend(
-            self.frames
-                .iter()
-                .map(|frame| DecoderEvent::tagged(EventKind::named("iridium"), &message(frame))),
-        );
-    }
-
-    fn rejected(&self) -> u32 {
-        self.decoder.rejected()
     }
 }

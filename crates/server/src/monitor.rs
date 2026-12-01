@@ -124,33 +124,17 @@ fn reconcile(
 ) {
     let desired = desired(engine, resolved);
     active.retain(|_, running| running.handle.is_active() && desired.contains(&running.binding));
-    for node in resolved.graph.nodes.iter().filter(|node| {
-        matches!(node.body, NodeBody::SpectrumMonitor(_))
-            && !desired.iter().any(|binding| binding.node == node.id)
-    }) {
-        problems.set(engine, ProblemSource::Monitor, &node.id, Vec::new());
-    }
-    for binding in desired {
-        if active.contains_key(&binding.node) {
-            continue;
-        }
-        let node = binding.node.clone();
-        match start(engine, calls, &binding) {
-            Ok(handle) => {
-                problems.set(engine, ProblemSource::Monitor, &node, Vec::new());
+    problems.pass(engine, ProblemSource::Monitor, |refusals| {
+        for binding in desired {
+            if active.contains_key(&binding.node) {
+                continue;
+            }
+            let node = binding.node.clone();
+            if let Some(handle) = refusals.outcome([&node], start(engine, calls, &binding)) {
                 active.insert(node, Active { binding, handle });
             }
-            Err(error) => {
-                tracing::warn!(%error, node, "spectrum monitor could not start");
-                problems.set(
-                    engine,
-                    ProblemSource::Monitor,
-                    &node,
-                    vec![error.to_string()],
-                );
-            }
         }
-    }
+    });
 }
 
 fn start(

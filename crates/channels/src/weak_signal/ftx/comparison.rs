@@ -12,7 +12,10 @@ use mfsk_core::{
     ft8::Ft8,
 };
 
+use sdrmm_modem_test_support::ber::rng::Rng;
+
 use super::{FT8, FtxDecoder};
+use crate::weak_signal::fixture::below;
 
 struct Recording {
     name: String,
@@ -200,7 +203,7 @@ fn ft8_corpus_against_mfsk_core() {
 
 fn noise_false_decodes(protocol: &'static super::Protocol) {
     let mut decoder = FtxDecoder::new(protocol);
-    let mut noise = Noise(0x1234_5678);
+    let mut noise = Rng::new(0x1234_5678);
     let mut ours = Vec::new();
     let mut theirs = Vec::new();
     let slots: usize = std::env::var("SLOTS")
@@ -209,7 +212,7 @@ fn noise_false_decodes(protocol: &'static super::Protocol) {
         .unwrap_or(40);
     for _ in 0..slots {
         let samples: Vec<f32> = (0..protocol.slot_samples)
-            .map(|_| 0.1 * noise.gaussian())
+            .map(|_| 0.1 * noise.normal() as f32)
             .collect();
         ours.extend(
             decoder
@@ -238,30 +241,6 @@ fn ft4_noise_false_decodes() {
     noise_false_decodes(&super::FT4);
 }
 
-struct Noise(u64);
-
-impl Noise {
-    fn gaussian(&mut self) -> f32 {
-        let mut total = 0.0;
-        for _ in 0..12 {
-            self.0 = self
-                .0
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            total += (self.0 >> 40) as f32 / (1u64 << 24) as f32;
-        }
-        total - 6.0
-    }
-
-    fn below(&mut self, limit: u64) -> u64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        (self.0 >> 33) % limit
-    }
-}
-
 const CALLS: [&str; 8] = [
     "K1ABC", "W9XYZ", "G4ABC", "JA1XYZ", "DL1ABC", "VK2DEF", "PY2GHI", "ZS6JKL",
 ];
@@ -270,19 +249,19 @@ const GRIDS: [&str; 4] = ["FN42", "EN37", "JO22", "QF56"];
 fn slot_with_signals(
     protocol: &'static super::Protocol,
     snr_db: f32,
-    noise: &mut Noise,
+    noise: &mut Rng,
     messages: &[String],
 ) -> Vec<f32> {
     let sigma = 1.0f32;
     let noise_in_2500 = sigma * sigma * 2_500.0 / 6_000.0;
     let amplitude = (2.0 * noise_in_2500 * 10f32.powf(snr_db / 10.0)).sqrt();
     let mut audio: Vec<f32> = (0..protocol.slot_samples)
-        .map(|_| sigma * noise.gaussian())
+        .map(|_| sigma * noise.normal() as f32)
         .collect();
     for (index, message) in messages.iter().enumerate() {
         let payload = super::pack(message).unwrap();
-        let frequency = 400.0 + 500.0 * index as f64 + noise.below(100) as f64 * 0.37;
-        let start = 6_000 + noise.below(6_000) as usize;
+        let frequency = 400.0 + 500.0 * index as f64 + below(noise, 100) as f64 * 0.37;
+        let start = 6_000 + below(noise, 6_000) as usize;
         for (sample, value) in audio[start..]
             .iter_mut()
             .zip(super::waveform(protocol, payload, frequency))
@@ -302,7 +281,7 @@ fn reference_decode(protocol: &'static super::Protocol, samples: &[f32]) -> BTre
 }
 
 fn sweep(protocol: &'static super::Protocol, snrs: &[f32]) {
-    let mut noise = Noise(0xfeed);
+    let mut noise = Rng::new(0xfeed);
     let mut decoder = FtxDecoder::new(protocol);
     let slots = 20;
     for &snr in snrs {
@@ -313,9 +292,9 @@ fn sweep(protocol: &'static super::Protocol, snrs: &[f32]) {
                 .map(|_| {
                     format!(
                         "{} {} {}",
-                        CALLS[noise.below(8) as usize],
-                        CALLS[noise.below(8) as usize],
-                        GRIDS[noise.below(4) as usize]
+                        CALLS[below(&mut noise, 8) as usize],
+                        CALLS[below(&mut noise, 8) as usize],
+                        GRIDS[below(&mut noise, 4) as usize]
                     )
                 })
                 .collect();

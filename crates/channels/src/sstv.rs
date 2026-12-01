@@ -20,8 +20,8 @@ use sdrmm_dsp::FmDemod;
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, DecoderEvent, DecoderFamily, EventKind};
 
 use sdrmm_decoder::{
-    Channel, ChannelCtx, ChannelError, ChannelOutputs, DecodedImage, NativeChannel, VideoPicture,
-    check_input_rate,
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, DecodedImage, NativeChannel, Pacing,
+    PictureFeed, VideoPicture, check_input_rate,
 };
 
 pub(crate) const INPUT_RATE_HZ: f64 = 16_000.0;
@@ -45,7 +45,7 @@ const SEARCH_MS: f64 = 6.0;
 const SYNC_MATCH: f32 = 0.6;
 const SLANT_DAMPING: f64 = 0.5;
 const LOST_SYNC_LIMIT: u16 = 24;
-const PROGRESS_LINES: u16 = 8;
+const REDRAW: Pacing = Pacing::Lines(8);
 const MIN_KEPT_LINES: u16 = 8;
 const NEUTRAL_CHROMA: u8 = 128;
 
@@ -247,7 +247,7 @@ struct Picture {
     started: u64,
     lost_syncs: u16,
     decoded_lines: u16,
-    since_progress: u16,
+    feed: PictureFeed,
     rgb: Vec<u8>,
     luma: Vec<u8>,
     red: Vec<u8>,
@@ -273,7 +273,7 @@ impl Picture {
             started: 0,
             lost_syncs: 0,
             decoded_lines: 0,
-            since_progress: 0,
+            feed: PictureFeed::new(REDRAW).holding(MAX_PIXELS),
             rgb: vec![0; MAX_PIXELS * 3],
             luma: vec![0; MAX_PIXELS],
             red: vec![0; MAX_WIDTH],
@@ -298,7 +298,7 @@ impl Picture {
         self.started = started;
         self.lost_syncs = 0;
         self.decoded_lines = 0;
-        self.since_progress = 0;
+        self.feed.restart();
         let pixels = usize::from(width) * usize::from(height);
         self.rgb[..pixels * 3].fill(0);
         self.luma[..pixels].fill(0);
@@ -312,13 +312,26 @@ impl Picture {
         self.line * self.timing.rows_per_line >= self.height
     }
 
-    fn snapshot(&self) -> VideoPicture {
-        let pixels = usize::from(self.width) * usize::from(self.height);
-        VideoPicture {
-            width: self.width,
-            height: self.height,
-            luma: self.luma[..pixels].to_vec(),
-            rgb: self.rgb[..pixels * 3].to_vec(),
+    /// Draws the rows from `from` on, black below those decoded, on `picture`, which carries
+    /// the rows above.
+    fn draw(&self, from: usize, picture: &mut VideoPicture) {
+        let width = usize::from(self.width);
+        let rows = picture.lines_from(self.width, self.height, from);
+        let start = rows.first * width;
+        let decoded = (usize::from(self.decoded_lines) * width).max(start);
+        rows.luma[..decoded - start].copy_from_slice(&self.luma[start..decoded]);
+        rows.rgb.as_flattened_mut()[..(decoded - start) * 3]
+            .copy_from_slice(&self.rgb[start * 3..decoded * 3]);
+    }
+
+    /// Redraws the live view once the lines scanned so far make it due.
+    fn redraw(&mut self, out: &mut ChannelOutputs) {
+        let scanned = usize::from(self.line);
+        if let Some(shown) = self
+            .feed
+            .extend(out, scanned, usize::from(self.decoded_lines))
+        {
+            self.draw(shown.from, shown.picture);
         }
     }
 
@@ -462,9 +475,9 @@ impl SstvChannel {
         }
         self.align_line(search);
         self.scan_line();
-        self.emit_progress(out);
         self.picture.origin += span;
         self.picture.line += 1;
+        self.picture.redraw(out);
         if self.picture.done() {
             self.finish(true, out);
         } else if self.picture.lost_syncs >= LOST_SYNC_LIMIT {
@@ -577,15 +590,11 @@ impl SstvChannel {
             picture.write_row(line * rows + row);
         }
         picture.decoded_lines = ((line + 1) * rows).min(picture.height);
-        picture.since_progress += 1;
     }
 
-    fn emit_progress(&mut self, out: &mut ChannelOutputs) {
-        if self.picture.since_progress < PROGRESS_LINES {
-            return;
-        }
-        self.picture.since_progress = 0;
-        out.video.push(self.picture.snapshot());
+    fn cut_picture(&mut self, out: &mut ChannelOutputs) {
+        self.finish(false, out);
+        self.pending_vis = None;
     }
 
     fn finish(&mut self, complete: bool, out: &mut ChannelOutputs) {
@@ -600,7 +609,7 @@ impl SstvChannel {
         self.seq = self.seq.wrapping_add(1);
         let elapsed = self.track.head.saturating_sub(self.picture.started);
         let duration_ms = (elapsed as f64 * 1_000.0 / self.rate) as u32;
-        let picture = self.picture.snapshot();
+        let picture = VideoPicture::drawn(|picture| self.picture.draw(0, picture));
         out.events.push(DecoderEvent::of(&SstvPicture {
             seq: self.seq,
             mode: self.picture.timing.mode,
@@ -610,8 +619,7 @@ impl SstvChannel {
             complete,
             duration_ms,
         }));
-        out.video.push(picture.clone());
-        out.images.push(DecodedImage {
+        out.publish(DecodedImage {
             source: SOURCE.into(),
             mode: self.picture.timing.mode.label().to_owned(),
             complete,
@@ -629,10 +637,10 @@ impl NativeChannel for SstvChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let p = params(&settings)?;
         Ok(Self {
-            carrier: Carrier::new(p.modulation, ctx.input_rate),
+            carrier: Carrier::new(p.modulation, ctx.input_rate).holding(ctx.largest_block),
             modulation: p.modulation,
             demod: FmDemod::new(ctx.input_rate, 1.0),
-            freq: Vec::new(),
+            freq: ctx.block(),
             track: Track::new(),
             runs: RunTracker::new(ctx.input_rate),
             rate: ctx.input_rate,
@@ -648,16 +656,20 @@ impl NativeChannel for SstvChannel {
 }
 
 impl Channel for SstvChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let p = params(&settings)?;
         if p.mode != self.forced {
-            self.picture.active = false;
-            self.pending_vis = None;
+            self.cut_picture(out);
         }
         if p.modulation != self.modulation {
             self.carrier = Carrier::new(p.modulation, self.rate);
             self.modulation = p.modulation;
-            self.retuned();
+            self.cut_picture(out);
+            self.runs.reset();
         }
         self.forced = p.mode;
         self.slant = p.slant_correction;
@@ -665,10 +677,8 @@ impl Channel for SstvChannel {
         Ok(())
     }
 
-    fn retuned(&mut self) {
-        self.picture.active = false;
-        self.pending_vis = None;
-        self.runs.reset();
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        self.cut_picture(out);
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -717,6 +727,7 @@ fn sstv_signatures() -> Vec<SignalSignature> {
 
 pub(crate) fn sstv_decoder() -> Native<SstvParams> {
     let decoder = Native::new::<SstvChannel>(|p| occupied_band(*p))
+        .lossless("an analog picture carries no check")
         .filter(|p| Ok(channel_filter(*p)))
         .signatures(sstv_signatures)
         .form(sstv_form)
@@ -771,7 +782,7 @@ mod tests {
 
     fn channel(p: SstvParams) -> SstvChannel {
         SstvChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(&p).expect("settings")),
         )
         .expect("builds")
@@ -798,8 +809,8 @@ mod tests {
             let end = (at + len).min(iq.len());
             out.reset();
             chan.process(&iq[at..end], &mut out);
-            received.progress += out.video.len();
-            received.images.append(&mut out.images);
+            out.drain_live(|_| received.progress += 1);
+            received.images.extend(out.drain_images());
             for event in &out.events {
                 received.events.push(
                     event
@@ -1204,63 +1215,75 @@ mod tests {
     }
 
     #[test]
-    fn retuning_drops_the_picture_in_flight() {
+    fn retuning_closes_the_picture_in_flight_as_a_partial() {
         let mode = SstvMode::MartinM1;
         let iq = transmission(mode, &bars(mode), RATE);
-        let mut chan = channel(SstvParams::default());
-        let mut out = ChannelOutputs::default();
-        chan.process(&iq[..iq.len() / 4], &mut out);
-        assert!(chan.picture.active);
-        chan.retuned();
-        assert!(!chan.picture.active);
-        out.reset();
-        chan.process(&iq[iq.len() / 4..], &mut out);
-        assert!(out.images.is_empty(), "a retuned channel still emitted");
+        for keep_partial in [true, false] {
+            let mut chan = channel(SstvParams {
+                keep_partial,
+                ..SstvParams::default()
+            });
+            let mut out = ChannelOutputs::default();
+            chan.process(&iq[..iq.len() / 4], &mut out);
+            assert!(chan.picture.active);
+            out.reset();
+            chan.retuned(&mut out);
+            chan.process(&iq[iq.len() / 4..], &mut out);
+            assert!(!chan.picture.active);
+            let kept: Vec<bool> = out.images().iter().map(|image| image.complete).collect();
+            let expected: &[bool] = if keep_partial { &[false] } else { &[] };
+            assert_eq!(kept, expected, "keep_partial {keep_partial}");
+        }
     }
 
     #[test]
     fn mismatched_params_variant_is_rejected() {
         let mut chan = channel(SstvParams::default());
-        let err = chan.apply(settings(ChannelParams::bare("other")));
-        assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
-        let built = SstvChannel::new(
-            ChannelCtx { input_rate: RATE },
+        let err = chan.apply(
             settings(ChannelParams::bare("other")),
+            &mut ChannelOutputs::default(),
         );
+        assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
+        let built = SstvChannel::new(ChannelCtx::at(RATE), settings(ChannelParams::bare("other")));
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
     }
 
     #[test]
     fn wrong_input_rate_is_rejected() {
         let built = SstvChannel::new(
-            ChannelCtx {
-                input_rate: 48_000.0,
-            },
+            ChannelCtx::at(48_000.0),
             settings(ChannelParams::new("sstv", &SstvParams::default()).expect("sstv settings")),
         );
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
     }
 
     #[test]
-    fn changing_the_forced_mode_abandons_the_picture() {
+    fn changing_the_forced_mode_closes_the_picture_as_a_partial() {
         let mode = SstvMode::MartinM1;
         let iq = transmission(mode, &bars(mode), RATE);
         let mut chan = channel(SstvParams::default());
         let mut out = ChannelOutputs::default();
         chan.process(&iq[..iq.len() / 4], &mut out);
         assert!(chan.picture.active);
-        chan.apply(settings(
-            ChannelParams::new(
-                "sstv",
-                &SstvParams {
-                    mode: Some(SstvMode::ScottieS1),
-                    ..SstvParams::default()
-                },
-            )
-            .expect("sstv settings"),
-        ))
+        out.reset();
+        chan.apply(
+            settings(
+                ChannelParams::new(
+                    "sstv",
+                    &SstvParams {
+                        mode: Some(SstvMode::ScottieS1),
+                        ..SstvParams::default()
+                    },
+                )
+                .expect("sstv settings"),
+            ),
+            &mut out,
+        )
         .expect("applies");
+        chan.process(&tail(100.0), &mut out);
         assert!(!chan.picture.active);
+        assert_eq!(out.images().len(), 1, "the cut picture was lost");
+        assert!(!out.images()[0].complete);
     }
 
     fn on_air(modulation: SstvModulation, audio: &[Complex<f32>]) -> Vec<Complex<f32>> {
@@ -1343,24 +1366,83 @@ mod tests {
     }
 
     #[test]
-    fn changing_the_modulation_abandons_the_picture() {
+    fn changing_the_modulation_closes_the_picture_as_a_partial() {
         let mode = SstvMode::MartinM1;
         let iq = transmission(mode, &bars(mode), RATE);
         let mut chan = channel(SstvParams::default());
         let mut out = ChannelOutputs::default();
         chan.process(&iq[..iq.len() / 4], &mut out);
         assert!(chan.picture.active);
-        chan.apply(settings(
-            ChannelParams::new(
-                "sstv",
-                &SstvParams {
-                    modulation: SstvModulation::Fm,
-                    ..SstvParams::default()
-                },
-            )
-            .expect("sstv settings"),
-        ))
+        out.reset();
+        chan.apply(
+            settings(
+                ChannelParams::new(
+                    "sstv",
+                    &SstvParams {
+                        modulation: SstvModulation::Fm,
+                        ..SstvParams::default()
+                    },
+                )
+                .expect("sstv settings"),
+            ),
+            &mut out,
+        )
         .expect("applies");
+        chan.process(&tail(100.0), &mut out);
         assert!(!chan.picture.active);
+        assert_eq!(out.images().len(), 1, "the cut picture was lost");
+        assert!(!out.images()[0].complete);
+    }
+
+    #[test]
+    fn a_redraw_copies_only_the_rows_scanned_since() {
+        let mode = SstvMode::MartinM1;
+        let mut iq = transmission(mode, &bars(mode), RATE);
+        iq.extend_from_slice(&tail(2_000.0));
+        let mut chan = channel(SstvParams::default());
+        let mut out = ChannelOutputs::default();
+        let mut viewer = sdrmm_decoder_test_support::Viewer::default();
+        let mut images = Vec::new();
+        for block in iq.chunks(4_096) {
+            out.reset();
+            chan.process(block, &mut out);
+            viewer.watch(&mut out);
+            images.extend(out.drain_images());
+        }
+        let height = usize::from(mode.size().1);
+        assert_eq!(viewer.redraws, height / 8);
+        assert_eq!(viewer.shown, viewer.redraws * height);
+        let copied = viewer.drawn - viewer.black;
+        assert!(copied <= height, "copied {copied} rows of {height}");
+        assert!(images[0].complete);
+    }
+
+    #[test]
+    fn the_live_view_keeps_the_rows_it_carries_as_scanned() {
+        let mode = SstvMode::MartinM1;
+        let mut iq = transmission(mode, &bars(mode), RATE);
+        iq.extend_from_slice(&tail(2_000.0));
+        let mut chan = channel(SstvParams::default());
+        let mut out = ChannelOutputs::default();
+        let mut live = Vec::new();
+        let mut images = Vec::new();
+        for block in iq.chunks(4_096) {
+            out.reset();
+            chan.process(block, &mut out);
+            live.extend(out.video().iter().cloned());
+            images.extend(out.drain_images());
+        }
+        let done = &images[0].picture;
+        let row = 3 * usize::from(done.width);
+        for (redraw, shown) in live.iter().enumerate() {
+            let scanned = 8 * (redraw + 1) * row;
+            assert!(
+                shown.rgb[..scanned] == done.rgb[..scanned],
+                "redraw {redraw}"
+            );
+            assert!(shown.rgb[scanned..].iter().all(|&level| level == 0));
+            assert_eq!(shown.luma.len() * 3, shown.rgb.len());
+        }
+        assert_eq!(live.len(), usize::from(done.height) / 8);
     }
 }

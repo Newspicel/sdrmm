@@ -8,16 +8,13 @@ export function ownRecording(
   return (source?.audio_recordings ?? []).find((status) => status.node === node) ?? null;
 }
 
-export type RecorderNodeOf = PatchNodeOf<"recorder" | "audio_recorder" | "baseband_recorder">;
+export type RecorderNodeOf = PatchNodeOf<"recorder" | "audio_recorder">;
 
 export function withRecording(node: PatchNode, recording: boolean): PatchNode {
   if (node.kind === "recorder") {
     return { ...node, data: { ...node.data, recording } };
   }
   if (node.kind === "audio_recorder") {
-    return { ...node, data: { ...node.data, recording } };
-  }
-  if (node.kind === "baseband_recorder") {
     return { ...node, data: { ...node.data, recording } };
   }
   return node;

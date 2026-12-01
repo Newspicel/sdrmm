@@ -100,7 +100,7 @@ async fn network_export_start_stream_and_stop_roundtrip_over_http() {
     draw(
         &app,
         "network:test",
-        exporter("cu8", &address.to_string()),
+        exporter("udp", "cu8", &address.to_string()),
         &[["radio:band", "iq", "network:test", "iq"]],
     )
     .await;
@@ -120,13 +120,107 @@ async fn network_export_start_stream_and_stop_roundtrip_over_http() {
     assert_eq!(done.error, None);
 }
 
-fn exporter(format: &str, address: &str) -> sdrmm_wire::NodeBody {
+fn exporter(transport: &str, format: &str, address: &str) -> sdrmm_wire::NodeBody {
     sdrmm_wire::NodeBody::NetworkExport(
         serde_json::from_value(serde_json::json!({
-            "transport": "udp", "format": format, "address": address,
+            "transport": transport, "format": format, "address": address,
         }))
         .expect("export settings"),
     )
+}
+
+/// Opens the virtual radio and exports it to a peer that hangs up, so the export holds a
+/// write fault. Answers the radio's device set.
+async fn export_to_a_peer_that_hangs_up(app: &Router) -> u32 {
+    let ds = open_virtual_radio(app).await;
+    let peer = std::net::TcpListener::bind("127.0.0.1:0").expect("bind peer");
+    let address = peer.local_addr().expect("address").to_string();
+    draw(
+        app,
+        "network:test",
+        exporter("tcp", "cu8", &address),
+        &[["radio:band", "iq", "network:test", "iq"]],
+    )
+    .await;
+    exported(app, "network:test", "start").await;
+    drop(peer.accept().expect("the export connects"));
+    drop(peer);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let faulted = |state: &StateSnapshot| {
+        state
+            .device_sets
+            .iter()
+            .filter_map(|set| set.network_export.as_ref())
+            .any(|export| export.error.is_some())
+    };
+    while !faulted(&get_state(app).await) {
+        assert!(Instant::now() < deadline, "the export never faulted");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    ds
+}
+
+async fn export_fault_told(
+    events: &mut tokio::sync::broadcast::Receiver<sdrmm_wire::ServerEvent>,
+) -> String {
+    let told = async {
+        loop {
+            if let Ok(sdrmm_wire::ServerEvent::Error { message }) = events.recv().await
+                && message.starts_with("Network export: ")
+            {
+                return message;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), told)
+        .await
+        .expect("no client heard of the export's fault")
+}
+
+#[tokio::test]
+async fn an_export_stopped_by_dropping_its_node_tells_the_fault_it_ended_in() {
+    let (app, state) = test_router_with_state();
+    export_to_a_peer_that_hangs_up(&app).await;
+    let mut events = state.engine.subscribe_events();
+
+    let workspace = workspaces(&app).await.active.expect("seeded workspace");
+    let mut snapshot = workspace_detail(&app, workspace).await.snapshot;
+    snapshot
+        .graph
+        .nodes
+        .retain(|node| node.id != "network:test");
+    snapshot
+        .graph
+        .edges
+        .retain(|edge| edge.to.node != "network:test");
+    put_workspace(&app, &snapshot).await;
+
+    let told = export_fault_told(&mut events).await;
+    assert!(told.contains("write failed"), "{told}");
+    assert!(
+        get_state(&app).await.device_sets[0]
+            .network_export
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn an_export_stopped_by_a_switch_tells_the_fault_it_ended_in() {
+    let (app, state) = test_router_with_state();
+    let ds = export_to_a_peer_that_hangs_up(&app).await;
+    let second = store_second_workspace(&app, "Marine", "am").await;
+    let mut events = state.engine.subscribe_events();
+
+    activate(&app, second).await;
+
+    let told = export_fault_told(&mut events).await;
+    assert!(told.contains("write failed"), "{told}");
+    let sets = get_state(&app).await.device_sets;
+    assert_eq!(
+        sets[0].id, ds,
+        "the switch closed the radio under the export"
+    );
+    assert!(sets[0].network_export.is_none());
 }
 
 async fn exported(app: &Router, node: &str, action: &str) -> NetworkExportStatus {
@@ -211,7 +305,7 @@ async fn channel_network_export_streams_that_channels_baseband_over_http() {
     draw(
         &app,
         "baseband:test",
-        exporter("cf32_le", &address),
+        exporter("udp", "cf32_le", &address),
         &[["tap-nfm", "baseband", "baseband:test", "baseband"]],
     )
     .await;

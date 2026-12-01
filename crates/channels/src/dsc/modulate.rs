@@ -124,15 +124,13 @@ mod tests {
 
     fn decoded(bits: &[u8]) -> Vec<i32> {
         let soft: Vec<f32> = bits.iter().map(|&bit| f32::from(bit) - 0.5).collect();
-        let message = decode_at(
-            &Received {
-                hard: bits,
-                soft: &soft,
-            },
-            0,
-        );
-        assert!(message.ecc_ok());
-        message.symbols
+        let received = Received {
+            hard: bits,
+            soft: &soft,
+        };
+        let call = decode_at(&received, 0);
+        assert!(call.check.ecc_ok());
+        received.message(0, &call).symbols
     }
 
     #[test]

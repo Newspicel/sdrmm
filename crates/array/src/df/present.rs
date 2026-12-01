@@ -1,5 +1,5 @@
 use sdrmm_wire::channel::ChannelStatus;
-use sdrmm_wire::present::{Unit, count, fields, number, percent};
+use sdrmm_wire::present::{Unit, count, face_fields, number, percent};
 use sdrmm_wire::processor::view::{BearingView, Needle, NeedleWeight, ProcessorView};
 
 use crate::Report;
@@ -41,7 +41,7 @@ fn df_needles(peaks: &[DfPeak]) -> Vec<Needle> {
 impl Report for DfReading {
     fn status(&self) -> ChannelStatus {
         let first = self.peaks.first();
-        let mut readouts = fields(&[
+        let mut readouts = face_fields(&[
             (
                 "bearing",
                 "Bearing",

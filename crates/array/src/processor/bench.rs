@@ -74,15 +74,10 @@ pub(crate) fn block<'a>(lanes: &'a [&'a [Complex<f32>]], unix_ns: u64) -> ArrayB
     }
 }
 
+/// Every seed gets its own stream: `complex_noise` gives an even seed the stream of the odd
+/// one after it.
 pub(crate) fn noise(len: usize, seed: u32) -> Vec<Complex<f32>> {
-    let mut state = seed.max(1);
-    let mut next = move || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        state as f32 / u32::MAX as f32 - 0.5
-    };
-    (0..len).map(|_| Complex::new(next(), next())).collect()
+    sdrmm_modem_test_support::noise::complex_noise(2 * seed + 1, 0.5, len)
 }
 
 /// The built-in descriptor of `type_id`.

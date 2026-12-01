@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet, hash_map::Entry},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -13,16 +13,20 @@ use sdrmm_dsp::audio::mix::lane_of;
 use sdrmm_engine::Engine;
 use sdrmm_voicechat::{FRAME, Hold, Link, LinkState, RATE_HZ};
 use sdrmm_wire::{
-    AUDIO_PORT, Account, AccountService, AudioRoute, NodeBody, NodeProblem, PatchGraph,
-    ProblemSource, ResolvedPatch, ServerEvent, VoiceChatNode, audio::AUDIO_RATE_HZ,
+    AUDIO_PORT, Account, AccountService, AudioRoute, NodeBody, PatchGraph, ProblemSource,
+    ResolvedPatch, ServerEvent, VoiceChatNode, audio::AUDIO_RATE_HZ,
 };
 use tokio::{
     runtime::Handle,
     sync::{mpsc, watch},
-    task::JoinHandle,
 };
 
-use crate::{AppState, resolved::Resolved};
+use crate::{
+    AppState,
+    problems::Refusals,
+    resolved::{Follower, Part, Resolved, Step},
+    supervise::{self, Owned},
+};
 
 mod from_channel;
 mod gate;
@@ -69,17 +73,8 @@ struct Want {
 
 struct ToChannelRun {
     feeds: mpsc::Sender<Feed>,
-    task: JoinHandle<()>,
-    wires: HashMap<AudioRoute, JoinHandle<()>>,
-}
-
-impl Drop for ToChannelRun {
-    fn drop(&mut self) {
-        self.task.abort();
-        for wire in self.wires.values() {
-            wire.abort();
-        }
-    }
+    _task: Owned<()>,
+    wires: HashMap<AudioRoute, Owned<()>>,
 }
 
 /// A node in its voice channel.
@@ -92,19 +87,12 @@ struct Joined {
     seen_drops: u64,
     tuning: watch::Sender<Tuning>,
     meters: Arc<Meters>,
-    from_channel: JoinHandle<()>,
+    from_channel: Owned<()>,
     to_channel: Option<ToChannelRun>,
-    watcher: JoinHandle<()>,
+    _watcher: Owned<()>,
     ended_at: Option<tokio::time::Instant>,
     /// Dropped with the node, so its seat is free for the next join in the same pass.
     _hold: Hold,
-}
-
-impl Drop for Joined {
-    fn drop(&mut self) {
-        self.from_channel.abort();
-        self.watcher.abort();
-    }
 }
 
 /// What a settle step needs from the server, so tests can stand in for it.
@@ -127,49 +115,43 @@ struct VoiceChats {
     waiting: HashSet<String>,
 }
 
-pub(crate) fn follow(state: &AppState) {
-    let Ok(runtime) = Handle::try_current() else {
-        tracing::warn!("no runtime in context: voice chat will not follow the patch");
-        return;
-    };
-    let chats = Arc::new(Mutex::new(VoiceChats::new(state.chat_sessions.clone())));
-    let mut accounts = state.store.subscribe_accounts();
-    accounts.mark_changed();
-    let mut armed = state.encoders.subscribe_changes();
-    let held = chats.clone();
-    let handle = runtime.clone();
-    crate::resolved::follow(state, "voice chat", move |state| {
-        lock(&held).reconcile(state, &handle, None);
-    });
-    let state = state.clone();
-    runtime.clone().spawn(async move {
-        let mut tick = tokio::time::interval(RECHECK);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tokio::select! {
-                _ = tick.tick() => {}
-                changed = armed.changed() => if changed.is_err() {
-                    tracing::error!("voice chat lost the transmitters it follows");
-                    return;
-                },
-            }
-            let edited = accounts.has_changed().unwrap_or(false);
-            accounts.mark_unchanged();
-            let (state, chats, runtime) = (state.clone(), chats.clone(), runtime.clone());
-            let step = move || {
-                let accounts = edited.then(|| state.store.accounts());
-                lock(&chats).reconcile(&state, &runtime, accounts);
-            };
-            if let Err(error) = tokio::task::spawn_blocking(step).await {
-                tracing::error!(%error, "voice chat stopped following the patch");
-                return;
-            }
-        }
-    });
+/// Settles every node when the patch moves, each second, and whenever a transmitter changes.
+pub(crate) const FOLLOWER: Follower = Follower::new(
+    Part {
+        name: "voice chat",
+        source: ProblemSource::VoiceChat,
+    },
+    start,
+)
+.every(RECHECK)
+.woken_by(|state| state.encoders.subscribe_changes());
+
+/// The chats and the account edits they have yet to take.
+struct Following {
+    chats: VoiceChats,
+    accounts: watch::Receiver<u64>,
 }
 
-fn lock(chats: &Mutex<VoiceChats>) -> MutexGuard<'_, VoiceChats> {
-    chats.lock().unwrap_or_else(PoisonError::into_inner)
+fn start(state: &AppState) -> Option<Step> {
+    let Ok(runtime) = Handle::try_current() else {
+        tracing::warn!("no runtime in context: voice chat will not follow the patch");
+        return None;
+    };
+    let mut accounts = state.store.subscribe_accounts();
+    accounts.mark_changed();
+    let following = Mutex::new(Following {
+        chats: VoiceChats::new(state.chat_sessions.clone()),
+        accounts,
+    });
+    Some(Arc::new(
+        move |state: &AppState, refusals: &mut Refusals| {
+            let mut held = following.lock().unwrap_or_else(PoisonError::into_inner);
+            let edited = held.accounts.has_changed().unwrap_or(false);
+            held.accounts.mark_unchanged();
+            let accounts = edited.then(|| state.store.accounts());
+            held.chats.reconcile(state, &runtime, accounts, refusals);
+        },
+    ))
 }
 
 impl VoiceChats {
@@ -189,6 +171,7 @@ impl VoiceChats {
         state: &AppState,
         runtime: &Handle,
         accounts: Option<Result<Vec<Account>, crate::store::StoreError>>,
+        refusals: &mut Refusals,
     ) {
         match accounts {
             Some(Ok(accounts)) => self.set_accounts(accounts),
@@ -206,15 +189,12 @@ impl VoiceChats {
         let ctx = Ctx {
             engine,
             runtime,
-            sync_fx: &|| crate::audio_fx::sync(engine, &state.resolved),
+            sync_fx: &|| crate::audio_fx::sync(state),
             keying: &keying,
             air: &air,
         };
-        let problems = self.settle(&ctx, &current);
-        state
-            .problems
-            .replace(engine, ProblemSource::VoiceChat, &problems);
-        for status in self.statuses(&current.graph, &problems) {
+        self.settle(&ctx, &current, refusals);
+        for status in self.statuses(&current.graph, refusals) {
             engine.emit_event(ServerEvent::VoiceChatStatus(status));
         }
     }
@@ -224,8 +204,8 @@ impl VoiceChats {
         self.accounts_changed = true;
     }
 
-    fn settle(&mut self, ctx: &Ctx<'_>, current: &Resolved) -> Vec<NodeProblem> {
-        let (wanted, mut problems) = self.wanted(&current.graph, &current.patch, ctx.keying);
+    fn settle(&mut self, ctx: &Ctx<'_>, current: &Resolved, refusals: &mut Refusals) {
+        let wanted = self.wanted(&current.graph, &current.patch, ctx.keying, refusals);
         self.joined.retain(|node, joined| {
             wanted.get(node).is_some_and(|want| joined.serves(want)) && !joined.spent()
         });
@@ -244,10 +224,9 @@ impl VoiceChats {
             };
             let account = &wanted[node].account.id;
             if let Some(text) = fault.or_else(|| self.links.fault(account)) {
-                problems.push(problem(node, text));
+                refusals.refuse(node, text);
             }
         }
-        problems
     }
 
     /// The nodes that should be in a channel now. A second node on a channel another node
@@ -257,7 +236,8 @@ impl VoiceChats {
         graph: &PatchGraph,
         patch: &ResolvedPatch,
         keying: &dyn Fn(&str) -> bool,
-    ) -> (HashMap<String, Want>, Vec<NodeProblem>) {
+        refusals: &mut Refusals,
+    ) -> HashMap<String, Want> {
         let mut nodes: Vec<(&str, &VoiceChatNode)> = graph
             .nodes
             .iter()
@@ -269,7 +249,6 @@ impl VoiceChats {
         nodes.sort_by_key(|(id, _)| !self.joined.contains_key(*id));
         let mut taken = HashSet::new();
         let mut wanted = HashMap::new();
-        let mut problems = Vec::new();
         for (id, chat) in nodes {
             let Some(want) = self.want(graph, patch, id, chat, keying) else {
                 continue;
@@ -277,10 +256,10 @@ impl VoiceChats {
             if taken.insert((want.account.id.clone(), want.channel.clone())) {
                 wanted.insert(id.to_owned(), want);
             } else {
-                problems.push(problem(id, CLASH.to_owned()));
+                refusals.refuse(id, CLASH);
             }
         }
-        (wanted, problems)
+        wanted
     }
 
     /// None while the node has no known account, or no channel on a service without a
@@ -358,7 +337,7 @@ impl VoiceChats {
     fn statuses(
         &self,
         graph: &PatchGraph,
-        problems: &[NodeProblem],
+        refusals: &Refusals,
     ) -> Vec<sdrmm_wire::VoiceChatStatus> {
         graph
             .nodes
@@ -371,8 +350,7 @@ impl VoiceChats {
                 if self.waiting.contains(&node.id) {
                     return status::connecting(&node.id);
                 }
-                let fault = problems.iter().find(|problem| problem.node == node.id);
-                status::idle(&node.id, fault.map(|problem| problem.text.clone()))
+                status::idle(&node.id, refusals.of(&node.id).map(str::to_owned))
             })
             .collect()
     }
@@ -389,18 +367,26 @@ impl Joined {
             drops,
             hold,
         } = link;
-        let from_channel = ctx.runtime.spawn(from_channel::run(
-            heard,
-            tuned,
-            meters.clone(),
-            ((ctx.air)(node), said(ctx.engine, node)),
-        ));
-        let watcher = ctx.runtime.spawn(status::watch(
-            node.to_owned(),
-            ctx.engine.clone(),
-            state.clone(),
-            meters.clone(),
-        ));
+        let from_channel = supervise::spawn_on(
+            ctx.runtime,
+            "voice chat from channel",
+            from_channel::run(
+                heard,
+                tuned,
+                meters.clone(),
+                ((ctx.air)(node), said(ctx.engine, node)),
+            ),
+        );
+        let watcher = supervise::spawn_on(
+            ctx.runtime,
+            "voice chat status",
+            status::watch(
+                node.to_owned(),
+                ctx.engine.clone(),
+                state.clone(),
+                meters.clone(),
+            ),
+        );
         Self {
             account: want.account.id.clone(),
             channel: want.channel.clone(),
@@ -412,7 +398,7 @@ impl Joined {
             meters,
             from_channel,
             to_channel: None,
-            watcher,
+            _watcher: watcher,
             ended_at: None,
             _hold: hold,
         }
@@ -473,29 +459,31 @@ impl Joined {
         }
         let run = self.to_channel.get_or_insert_with(|| {
             let (feeds, fed) = mpsc::channel(FEED_QUEUE);
-            let task = ctx.runtime.spawn(to_channel::run(
-                fed,
-                self.send.clone(),
-                self.tuning.subscribe(),
-                self.meters.clone(),
-            ));
+            let task = supervise::spawn_on(
+                ctx.runtime,
+                "voice chat to channel",
+                to_channel::run(
+                    fed,
+                    self.send.clone(),
+                    self.tuning.subscribe(),
+                    self.meters.clone(),
+                ),
+            );
             ToChannelRun {
                 feeds,
-                task,
+                _task: task,
                 wires: HashMap::new(),
             }
         });
         run.wires.retain(|route, wire| {
             let kept = routes.contains(route) && !wire.is_finished();
-            if !kept {
-                wire.abort();
-                if run
+            if !kept
+                && run
                     .feeds
                     .try_send(Feed::Gone(crate::encoders::route_lane(route)))
                     .is_err()
-                {
-                    tracing::debug!(?route, "voice chat mix forgets the wire on its own");
-                }
+            {
+                tracing::debug!(?route, "voice chat mix forgets the wire on its own");
             }
             kept
         });
@@ -507,9 +495,11 @@ impl Joined {
                 continue;
             };
             let lane = crate::encoders::route_lane(route);
-            let wire = ctx
-                .runtime
-                .spawn(to_channel::forward(pcm, lane, run.feeds.clone()));
+            let wire = supervise::spawn_on(
+                ctx.runtime,
+                "voice chat wire",
+                to_channel::forward(pcm, lane, run.feeds.clone()),
+            );
             run.wires.insert(route.clone(), wire);
         }
         Ok(())
@@ -549,14 +539,6 @@ fn routes(graph: &PatchGraph, patch: &ResolvedPatch, node: &str) -> HashSet<Audi
         .iter()
         .flat_map(|feed| feed.audio_routes(graph))
         .collect()
-}
-
-fn problem(node: &str, text: String) -> NodeProblem {
-    NodeProblem {
-        node: node.to_owned(),
-        source: ProblemSource::VoiceChat,
-        text,
-    }
 }
 
 #[cfg(test)]

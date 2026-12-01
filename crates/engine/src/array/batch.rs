@@ -1,9 +1,5 @@
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread::JoinHandle,
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
@@ -14,6 +10,7 @@ use sdrmm_array::{
     ArrayBlock, ArrayProcessor, CalView, CorrectionView, MAX_LANES, Pose, ProcessorAction,
     ProcessorFaults, ResetCause, Steer,
 };
+use sdrmm_device::{Latency, Stop, Supervised};
 use sdrmm_wire::Coherence;
 
 use super::{
@@ -21,8 +18,9 @@ use super::{
     correct::CORR_FFT,
     host::{ArrayShape, Outputs, ProcessorStats, SteerMailbox},
 };
-use crate::{EngineError, runtime::VirtualLaneSink};
+use crate::{EngineError, runtime::VirtualLaneSink, supervise};
 
+const THREAD: &str = "sdrmm-array-batch";
 pub(crate) const BATCH_JOBS: usize = 3;
 const CONTROL_SLOTS: usize = 16;
 const IDLE: Duration = Duration::from_millis(2);
@@ -142,19 +140,20 @@ struct WorkerEnds {
     free: Producer<Box<BatchJob>>,
     ready: Consumer<Box<BatchJob>>,
     control: Consumer<BatchControl>,
+    returned: Producer<VirtualLaneSink>,
 }
 
 pub(crate) struct BatchRunner {
     free: Consumer<Box<BatchJob>>,
     ready: Producer<Box<BatchJob>>,
     control: Producer<BatchControl>,
+    returned: Consumer<VirtualLaneSink>,
     filling: Option<Box<BatchJob>>,
     batch: usize,
     pending_skip: u64,
     gap: bool,
     stats: Arc<ProcessorStats>,
-    stop: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
+    worker: Supervised,
 }
 
 pub(crate) struct BatchStart {
@@ -168,6 +167,8 @@ pub(crate) struct BatchStart {
 }
 
 impl BatchRunner {
+    /// Starts the processor on a thread of its own. If it panics, the processor shows as
+    /// stopped and what it said is filed under its node.
     pub(crate) fn start(start: BatchStart, frame: &LiveFrame) -> Result<Self, EngineError> {
         let BatchStart {
             node,
@@ -186,7 +187,8 @@ impl BatchRunner {
         }
         let (ready_tx, ready_rx) = RingBuffer::new(BATCH_JOBS);
         let (control_tx, control_rx) = RingBuffer::new(CONTROL_SLOTS);
-        let stop = Arc::new(AtomicBool::new(false));
+        let (returned_tx, returned_rx) = RingBuffer::new(CONTROL_SLOTS);
+        let (served, failed) = (node.clone(), stats.clone());
         let worker = Worker {
             node,
             processor,
@@ -197,34 +199,44 @@ impl BatchRunner {
                 free: free_tx,
                 ready: ready_rx,
                 control: control_rx,
+                returned: returned_tx,
             },
             stats: stats.clone(),
             base: stats.faults(),
-            stop: stop.clone(),
             steer_out,
         };
-        let handle = std::thread::Builder::new()
-            .name("sdrmm-array-batch".to_owned())
-            .spawn(move || worker.run())
-            .map_err(|error| EngineError::Processor(format!("start batch worker: {error}")))?;
+        let worker = Supervised::spawn(
+            THREAD,
+            Latency::Ordinary,
+            move |fault| {
+                failed.alive.store(false, Ordering::Relaxed);
+                supervise::report(THREAD, Some(&served), fault);
+            },
+            move |stop| worker.run(&stop),
+        )
+        .map_err(|error| EngineError::Processor(format!("start batch worker: {error}")))?;
         Ok(Self {
             free: free_rx,
             ready: ready_tx,
             control: control_tx,
+            returned: returned_rx,
             filling: None,
             batch,
             pending_skip: 0,
             gap: false,
             stats,
-            stop,
-            worker: Some(handle),
+            worker,
         })
     }
 
     fn alive(&self) -> bool {
-        self.worker
-            .as_ref()
-            .is_some_and(|worker| !worker.is_finished())
+        self.worker.alive()
+    }
+
+    fn wake(&self) {
+        if let Some(worker) = self.worker.thread() {
+            worker.unpark();
+        }
     }
 
     pub(crate) fn watch(&mut self) {
@@ -254,6 +266,7 @@ impl BatchRunner {
             if job.count == 0 {
                 job.start(block, correction, std::mem::take(&mut self.gap));
                 job.first_index = block.first_index + at as u64;
+                job.unix_ns = block.unix_ns.saturating_add(span_ns(at, sample_rate));
                 job.sample_rate = sample_rate;
                 job.skip_before = std::mem::take(&mut self.pending_skip);
             }
@@ -288,11 +301,7 @@ impl BatchRunner {
 
     fn submit(&mut self, job: Box<BatchJob>) {
         match self.ready.push(job) {
-            Ok(()) => {
-                if let Some(worker) = &self.worker {
-                    worker.thread().unpark();
-                }
-            }
+            Ok(()) => self.wake(),
             Err(PushError::Full(mut job)) => {
                 self.pending_skip += job.skip_before;
                 self.drop_samples(job.count);
@@ -324,9 +333,7 @@ impl BatchRunner {
     fn send(&mut self, control: BatchControl) -> Option<BatchControl> {
         match self.control.push(control) {
             Ok(()) => {
-                if let Some(worker) = &self.worker {
-                    worker.thread().unpark();
-                }
+                self.wake();
                 None
             }
             Err(PushError::Full(control)) => {
@@ -369,17 +376,18 @@ impl BatchRunner {
             _ => None,
         }
     }
+
+    /// A sink the worker let go of, to be dropped off the worker thread.
+    pub(crate) fn returned_sink(&mut self) -> Option<VirtualLaneSink> {
+        self.returned.pop().ok()
+    }
 }
 
-impl Drop for BatchRunner {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
-            worker.thread().unpark();
-            if worker.join().is_err() {
-                tracing::error!("array batch worker panicked");
-            }
-        }
+fn span_ns(samples: usize, sample_rate: f64) -> u64 {
+    if sample_rate.is_finite() && sample_rate > 0.0 {
+        (samples as f64 * 1e9 / sample_rate).round() as u64
+    } else {
+        0
     }
 }
 
@@ -392,13 +400,12 @@ struct Worker {
     ends: WorkerEnds,
     stats: Arc<ProcessorStats>,
     base: ProcessorFaults,
-    stop: Arc<AtomicBool>,
     steer_out: Arc<SteerMailbox>,
 }
 
 impl Worker {
-    fn run(mut self) {
-        while !self.stop.load(Ordering::Acquire) {
+    fn run(mut self, stop: &Stop) {
+        while !stop.requested() {
             while let Ok(control) = self.ends.control.pop() {
                 self.control(control);
             }
@@ -446,12 +453,28 @@ impl Worker {
             }
             BatchControl::Action(action) => self.processor.action(action),
             BatchControl::Sink { port, sink } => {
-                let _ = self.outputs.set_sink(port, sink);
+                self.swap_sink(port, sink);
                 Ok(())
             }
         };
         if result.is_err() {
             self.stats.refused.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn swap_sink(&mut self, port: usize, sink: VirtualLaneSink) {
+        let left = match self.outputs.set_sink(port, sink) {
+            Ok(previous) => previous,
+            Err(unused) => {
+                self.stats.refused.fetch_add(1, Ordering::Relaxed);
+                Some(unused)
+            }
+        };
+        if let Some(left) = left
+            && let Err(PushError::Full(left)) = self.ends.returned.push(left)
+        {
+            tracing::error!(port, "a batch worker dropped a lane sink on its own thread");
+            drop(left);
         }
     }
 

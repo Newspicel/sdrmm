@@ -18,9 +18,10 @@ usb = ["dep:sdrmm-usb-stream"]
 # `std::net` sockets seen as a capture transport: the endpoint parser and the connection wrapper
 # every network backend shares, with rustls for `https://` servers.
 net = ["dep:rustls", "dep:rustls-platform-verifier", "dep:socket2"]
-# The loopback server the network backends are tested against. Off outside their own test builds,
-# so nothing ships a listener it does not use.
-test-util = ["net"]
+# Helpers other crates' tests share: the supervised-thread fault check, and with `net` the
+# loopback server the network backends are tested against. Off outside test builds, so nothing
+# ships them.
+test-util = []
 
 [dependencies]
 sdrmm-wire.workspace = true

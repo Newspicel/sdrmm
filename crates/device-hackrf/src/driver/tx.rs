@@ -92,6 +92,7 @@ impl<B: BulkOut> BurstQueue<B> {
     }
 
     fn submit_marker(&mut self) {
+        self.queue.flush();
         self.queue.submit_zeros(self.marker_len);
         self.tail.submitted_marker();
     }
@@ -122,9 +123,36 @@ mod tests {
     #[test]
     fn samples_without_an_end_go_out_unmarked() {
         let mut queue = queue();
-        queue.write(&[1, 2], Duration::MAX, false).unwrap();
+        queue.write(&[1; PACKET], Duration::MAX, false).unwrap();
         assert_eq!(queue.queue.endpoint().submitted(), vec![PACKET]);
         assert_eq!(queue.stats().zero_buffers, 0);
+    }
+
+    #[test]
+    fn unaligned_blocks_carry_into_the_next_write_instead_of_padding() {
+        let mut queue = queue();
+        let block = vec![1u8; 80_000];
+        for _ in 0..2 {
+            assert_eq!(
+                queue.write(&block, Duration::MAX, false).unwrap(),
+                block.len()
+            );
+        }
+        let submitted = queue.queue.endpoint().submitted();
+        assert!(submitted.iter().all(|len| len % PACKET == 0));
+        assert_eq!(
+            submitted.iter().sum::<usize>(),
+            2 * block.len() - 256,
+            "no zeros go out between blocks"
+        );
+        assert_eq!(queue.stats().zero_buffers, 0);
+
+        assert_eq!(queue.write(&[], Duration::MAX, true).unwrap(), 0);
+        assert_eq!(
+            queue.queue.endpoint().submitted()[submitted.len()..],
+            [PACKET, MARKER],
+            "the burst end pads the carried tail, then marks it"
+        );
     }
 
     #[test]
@@ -146,7 +174,10 @@ mod tests {
 
         queue.queue.endpoint().state().starve = false;
         queue.queue.endpoint().state().submitted.clear();
-        assert_eq!(queue.write(&[1, 2], Duration::MAX, false).unwrap(), 2);
+        assert_eq!(
+            queue.write(&[1; PACKET], Duration::MAX, false).unwrap(),
+            PACKET
+        );
         assert_eq!(
             queue.queue.endpoint().submitted(),
             vec![MARKER, PACKET],

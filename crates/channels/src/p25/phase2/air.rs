@@ -204,10 +204,6 @@ impl Framer {
         }
     }
 
-    pub(crate) fn reset(&mut self) {
-        *self = Self::new();
-    }
-
     /// Takes one phasor; true when it completes a named timeslot, which [`Self::packet`] holds.
     pub(crate) fn push(&mut self, phasor: Complex<f32>) -> bool {
         self.recent[self.recent_at] = phasor;

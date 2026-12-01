@@ -25,8 +25,25 @@ impl SyncDetector {
     }
 
     pub fn push(&mut self, bit: bool) -> bool {
+        self.shift(bit) <= self.tolerance
+    }
+
+    /// Matches the word on a link of unknown polarity: `Some(false)` for the word,
+    /// `Some(true)` for its complement, the word winning when both are in tolerance.
+    pub fn push_either(&mut self, bit: bool) -> Option<bool> {
+        let distance = self.shift(bit);
+        if distance <= self.tolerance {
+            Some(false)
+        } else if self.mask.count_ones() - distance <= self.tolerance {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    fn shift(&mut self, bit: bool) -> u32 {
         self.reg = ((self.reg << 1) | u64::from(bit)) & self.mask;
-        hamming_distance(self.reg, self.word) <= self.tolerance
+        hamming_distance(self.reg, self.word)
     }
 
     #[must_use]
@@ -81,6 +98,24 @@ mod tests {
 
         detector.reset();
         assert_eq!(detector.register(), 0);
+    }
+
+    #[test]
+    fn push_either_tells_the_word_from_its_complement() {
+        const WORD: u64 = 0b1100_1011;
+        let feed = |word: u64| {
+            let mut detector = SyncDetector::new(WORD, 8, 1);
+            let mut seen = None;
+            for i in (0..8).rev() {
+                seen = detector.push_either(word >> i & 1 == 1);
+            }
+            seen
+        };
+        assert_eq!(feed(WORD), Some(false));
+        assert_eq!(feed(WORD ^ 0b1000), Some(false));
+        assert_eq!(feed(!WORD & 0xff), Some(true));
+        assert_eq!(feed((!WORD & 0xff) ^ 0b1), Some(true));
+        assert_eq!(feed(WORD ^ 0b1111), None);
     }
 
     #[test]

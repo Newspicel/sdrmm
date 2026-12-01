@@ -92,7 +92,8 @@
         "enabled": false,
         "max_probes": 0
       },
-      "ignore_crc": false
+      "ignore_crc": false,
+      "hang_s": 2
     }
   },
   {
@@ -131,12 +132,6 @@
     "data": {
       "recording": false,
       "skip_silence": false
-    }
-  },
-  {
-    "kind": "baseband_recorder",
-    "data": {
-      "recording": false
     }
   },
   {
@@ -255,6 +250,7 @@
     "kind": "triangulation",
     "data": {
       "settings": {
+        "method": "grid",
         "decay": {
           "kind": "auto"
         },
@@ -266,9 +262,6 @@
         "align": true
       }
     }
-  },
-  {
-    "kind": "bearing_fix"
   },
   {
     "kind": "microphone",

@@ -13,7 +13,7 @@ RUN test -f dist/index.html
 
 
 # --- workspace skeleton ------------------------------------------------------------------
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS planner
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS planner
 WORKDIR /plan
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY .cargo .cargo
@@ -42,7 +42,7 @@ RUN find crates apps xtask -type f ! -name Cargo.toml ! -path 'crates/libopus-sy
 
 
 # --- server binary -----------------------------------------------------------------------
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS builder
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS builder
 # cc + cmake: opusic-sys builds vendored libopus through the cmake crate. Nothing here needs
 # SoapySDR: the backend opens it at runtime and links nothing at build time.
 RUN apt-get update \
@@ -89,7 +89,7 @@ RUN test -f web/dist/index.html \
 
 
 # --- runtime -----------------------------------------------------------------------------
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS runtime
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 LABEL org.opencontainers.image.url="https://sdrmm.com" \
       org.opencontainers.image.source="https://github.com/newspicel/sdrmm" \
       org.opencontainers.image.description="SDRmm: headless SDR server with embedded web UI" \

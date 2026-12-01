@@ -26,7 +26,7 @@ impl<const S: usize> BurstCode<S> {
             let mut pattern = 1u32;
             while pattern < 1 << max_burst {
                 let vector = pattern << shift;
-                if vector >> block_bits == 0 {
+                if matches!(vector.checked_shr(block_bits), None | Some(0)) {
                     let at = remainder(vector, generator, block_bits, check_bits) as usize;
                     if table[at] == 0 {
                         table[at] = vector;
@@ -151,6 +151,21 @@ mod tests {
                 .iter()
                 .any(|&vector| CODE.table[CODE.syndrome(vector) as usize] != vector)
         );
+    }
+
+    #[test]
+    fn a_full_32_bit_block_round_trips_and_repairs() {
+        const WIDE: BurstCode<1024> = BurstCode::new(0x5B9, 32, 10, 1);
+        let data = 0x3F_FFFF;
+        let block = WIDE.encode(data, OFFSETS[0]);
+        assert_eq!(WIDE.check(block, OFFSETS[0]), Some(data));
+        for bit in 0..32 {
+            assert_eq!(
+                WIDE.correct(block ^ (1 << bit), OFFSETS[0]),
+                Some((data, 1)),
+                "bit {bit}"
+            );
+        }
     }
 
     #[test]

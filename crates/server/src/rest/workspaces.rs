@@ -137,6 +137,7 @@ fn template_merge(template: &TemplateInfo, device_set: u32) -> Result<Merge, App
         patch: patch.clone(),
         prefix: format!("template:{}:", template.id),
         radios,
+        notices: Vec::new(),
     })
 }
 
@@ -181,6 +182,8 @@ pub(super) struct Merge {
     pub prefix: String,
     pub radios: Vec<(String, u32)>,
     pub settings: Vec<(String, ChannelSettings)>,
+    /// What the merge changed on its way in, for the workspace to tell once it is placed.
+    pub notices: Vec<sdrmm_wire::WorkspaceNoticeKind>,
 }
 
 pub(super) fn place_merged(app: &AppState, merge: &Merge) -> Result<(), AppError> {
@@ -199,6 +202,7 @@ pub(super) fn place_merged(app: &AppState, merge: &Merge) -> Result<(), AppError
         .map(|(node, settings)| (format!("{}{node}", merge.prefix), settings.clone()))
         .collect();
     hold_settings(app, id, &placed)?;
+    app.store.add_notices(id, &merge.notices)?;
     app.engine.emit_scope(StateScope::Workspaces);
     let report = bring_up_active(app, id)?;
     refused_among(&report, &placed)
@@ -266,16 +270,15 @@ fn hold_settings(
 ) -> Result<(), AppError> {
     let live = app.engine.snapshot();
     let resolved = app.resolved.current();
+    let mut saved = app.store.workspace_state(id)?;
     let placed: Vec<(String, ChannelSettings)> = placed
         .iter()
         .map(|(node, settings)| {
-            (
-                node.clone(),
-                kept_on(&resolved.patch, &live, node, settings),
-            )
+            let kept = saved.channel(node).map(|kept| &kept.settings);
+            let settings = kept_on(&resolved.patch, &live, node, settings);
+            (node.clone(), super::nodes::held(kept, settings))
         })
         .collect();
-    let mut saved = app.store.workspace_state(id)?;
     for (node, settings) in &placed {
         saved.put_channel(node, settings.clone());
     }
@@ -718,26 +721,34 @@ pub(super) async fn delete_workspace(
     author: Author,
 ) -> Result<StatusCode, AppError> {
     let gps_state = state.clone();
-    tokio::task::spawn_blocking(move || -> Result<(), AppError> {
+    let switched = tokio::task::spawn_blocking(move || -> Result<Option<Switched>, AppError> {
         let _serialized = lock_gate(&state.apply_gate);
         let before = state.store.active_workspace_id()?;
         let after = state.store.delete_workspace(id)?;
-        if let Some(promoted) = after.filter(|promoted| Some(*promoted) != before) {
-            let detail = state.store.workspace(promoted)?;
-            let saved = state.store.workspace_state(promoted)?;
-            workspace::reconcile(&state, &detail.snapshot.graph, &saved);
-            let report = bring_up_active(&state, promoted)?;
-            state.engine.emit_event(ServerEvent::WorkspaceSwitched {
-                id: promoted,
-                by: author.name(&state),
-                report,
-            });
-        }
+        let switched = match after {
+            Some(promoted) if Some(promoted) != before => {
+                let detail = state.store.workspace(promoted)?;
+                let saved = state.store.workspace_state(promoted)?;
+                workspace::reconcile(&state, &detail.snapshot.graph, &saved);
+                let report = bring_up_active(&state, promoted)?;
+                Some(announce(&state, promoted, author.name(&state), report))
+            }
+            None if before == Some(id) => {
+                workspace::reconcile(&state, &PatchGraph::default(), &WorkspaceState::new());
+                None
+            }
+            _ => None,
+        };
         state.engine.emit_scope(StateScope::Workspaces);
-        Ok(())
+        Ok(switched)
     })
     .await??;
-    resolve_now(gps_state).await?;
+    match switched {
+        Some(switched) => {
+            switched.settle(gps_state).await?;
+        }
+        None => resolve_now(gps_state).await?,
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -763,29 +774,48 @@ pub(super) async fn activate_workspace(
     author: Author,
 ) -> Result<Json<PatchApplyReport>, AppError> {
     let gps_state = state.clone();
-    let report = tokio::task::spawn_blocking(move || {
+    let switched = tokio::task::spawn_blocking(move || {
         let _serialized = lock_gate(&state.apply_gate);
         let by = author.name(&state);
         switch(&state, id, by)
     })
     .await??;
-    resolve_now(gps_state).await?;
-    Ok(Json(report))
+    Ok(Json(switched.settle(gps_state).await?))
 }
 
-pub(crate) fn switch(
-    state: &AppState,
-    id: i64,
-    by: Option<String>,
-) -> Result<PatchApplyReport, AppError> {
+/// A workspace switch every client heard of, whose graph is not resolved yet. Settling it is the
+/// only way to its report, so no switch skips the greeting that follows it.
+#[must_use]
+pub(crate) struct Switched(PatchApplyReport);
+
+impl Switched {
+    /// Resolves the switched workspace and waits for the parts that follow it, then greets every
+    /// client again with its statuses.
+    pub(crate) async fn settle(self, state: AppState) -> Result<PatchApplyReport, AppError> {
+        resolve_now(state.clone()).await?;
+        state.resolved.caught_up().await;
+        crate::ws::regreet(&state);
+        Ok(self.0)
+    }
+
+    pub(crate) fn report(&self) -> &PatchApplyReport {
+        &self.0
+    }
+}
+
+pub(crate) fn switch(state: &AppState, id: i64, by: Option<String>) -> Result<Switched, AppError> {
     activate(state, id)?;
     let report = bring_up_active(state, id)?;
+    Ok(announce(state, id, by, report))
+}
+
+fn announce(state: &AppState, id: i64, by: Option<String>, report: PatchApplyReport) -> Switched {
     state.engine.emit_event(ServerEvent::WorkspaceSwitched {
         id,
         by,
         report: report.clone(),
     });
-    Ok(report)
+    Switched(report)
 }
 
 pub(crate) fn activate(state: &AppState, id: i64) -> Result<(), AppError> {
@@ -905,6 +935,7 @@ pub(crate) async fn step_history(
         ),
         (status = 400, description = "Invalid path parameter", body = ApiError),
         (status = 404, description = "Workspace not found", body = ApiError),
+        (status = 409, description = "Not the active workspace", body = ApiError),
     ),
 )]
 pub(super) async fn apply_workspace(
@@ -965,3 +996,6 @@ pub(crate) fn check_channel_node(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

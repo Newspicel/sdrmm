@@ -133,25 +133,10 @@ pub struct SarsatChannel {
     history: [f32; HISTORY_CHIPS],
     chip_clock: u64,
     clock: u64,
-    rejected: u32,
 }
 
 fn params(settings: &ChannelSettings) -> Result<SarsatParams, ChannelError> {
-    sdrmm_decoder::settings_of::<SarsatParams>(settings)
-}
-
-fn check_params(params: &SarsatParams) -> Result<(), ChannelError> {
-    if params.bandwidth_hz.is_finite()
-        && (MIN_SARSAT_BANDWIDTH_HZ..=MAX_SARSAT_BANDWIDTH_HZ).contains(&params.bandwidth_hz)
-    {
-        Ok(())
-    } else {
-        Err(ChannelError::InvalidSettings(format!(
-            "sarsat bandwidth must be in [{MIN_SARSAT_BANDWIDTH_HZ}, {MAX_SARSAT_BANDWIDTH_HZ}] \
-             Hz, got {}",
-            params.bandwidth_hz
-        )))
-    }
+    sdrmm_decoder::settings_within(settings, sarsat_form)
 }
 
 pub(crate) fn occupied_band(params: &SarsatParams) -> (f64, f64) {
@@ -159,9 +144,8 @@ pub(crate) fn occupied_band(params: &SarsatParams) -> (f64, f64) {
     (-half, half)
 }
 
-pub(crate) fn channel_filter(params: &SarsatParams) -> Result<FilterSpec, ChannelError> {
-    check_params(params)?;
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0))
+pub(crate) fn channel_filter(params: &SarsatParams) -> FilterSpec {
+    FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0)
 }
 
 impl SarsatChannel {
@@ -219,7 +203,7 @@ impl SarsatChannel {
         }
         match message::decode(word, &reliability, locked.self_test) {
             Some(decoded) => out.events.push(DecoderEvent::of(&decoded)),
-            None => self.rejected = self.rejected.saturating_add(1),
+            None => out.reject(1),
         }
         self.stop();
     }
@@ -290,11 +274,6 @@ impl SarsatChannel {
         }
         iq.len()
     }
-
-    fn reset(&mut self) {
-        self.search.reset();
-        self.stop();
-    }
 }
 
 impl NativeChannel for SarsatChannel {
@@ -304,36 +283,33 @@ impl NativeChannel for SarsatChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = params(&settings)?;
-        check_params(&params)?;
         message::prepare();
         Ok(Self {
             search: Search::new(params.bandwidth_hz),
-            demod: Demod::new(),
+            demod: Demod::new().holding(ctx.largest_block),
             syncs: Syncs::new(),
             state: State::Searching,
             frame: Frame::Hunting,
-            chips: Vec::new(),
+            chips: Vec::with_capacity(Demod::longest_output(ctx.largest_block)),
             chip_levels: Mapping::natural(2),
-            levels: Vec::new(),
+            levels: Vec::with_capacity(Demod::longest_output(ctx.largest_block)),
             carrier_hz: 0.0,
             history: [0.0; HISTORY_CHIPS],
             chip_clock: 0,
             clock: 0,
-            rejected: 0,
         })
     }
 }
 
 impl Channel for SarsatChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
-        check_params(&params)?;
         self.search.set_bandwidth(params.bandwidth_hz);
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -350,10 +326,6 @@ impl Channel for SarsatChannel {
                 }
             }
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.rejected
     }
 }
 
@@ -379,7 +351,7 @@ fn sarsat_trial() -> sdrmm_wire::SignalTrial {
 
 pub(crate) fn sarsat_decoder() -> Native<SarsatParams> {
     let decoder = Native::new::<SarsatChannel>(occupied_band)
-        .filter(channel_filter)
+        .filter(|params| Ok(channel_filter(params)))
         .home(406_034_000.0)
         .signatures(sarsat_signatures)
         .trial(sarsat_trial)

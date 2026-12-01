@@ -76,8 +76,16 @@ fn a_failed_move_keeps_the_original_decoder() {
         refused: Vec::new(),
     };
     let mut report = PatchApplyReport::default();
-    settle(&app, &plan, &mut report);
-    assert_eq!(report.refused.len(), 1, "{report:?}");
+    let mut refusals = Refusals::default();
+    settle(
+        &app,
+        &plan,
+        &mut Placing {
+            report: &mut report,
+            refusals: &mut refusals,
+        },
+    );
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
     assert_eq!(report.closed, 0);
     assert!(report.placement.is_none());
     let snapshot = app.engine.snapshot();
@@ -122,4 +130,45 @@ fn an_exporting_decoder_is_pinned_until_the_export_stops() {
         error: None,
     });
     assert!(holds_channel(set, &channel));
+}
+
+#[test]
+fn a_refused_re_placement_shows_on_its_node_until_it_places() {
+    let app = app();
+    let mut applied = Refusals::default();
+    applied.refuse("fixed", "Lane busy");
+    PLACEMENT.settle(&app, &applied);
+    let plan = |carried: Option<Carried>| Plan {
+        slots: vec![Slot {
+            decoder: Placeable {
+                node: "voice".to_owned(),
+                settings: sdrmm_decoder::default_settings("nfm").unwrap(),
+                lanes: Vec::new(),
+                held: None,
+                pinned: false,
+            },
+            carried,
+            fixed: false,
+        }],
+        refused: Vec::new(),
+    };
+    let stranded = Carried {
+        lane: Lane {
+            device_set: 9,
+            stream: 0,
+        },
+        channel: 0,
+    };
+    place(&app, &plan(Some(stranded)));
+    assert_eq!(
+        app.problems.of("voice"),
+        ["no wired receive stream is available"]
+    );
+    place(&app, &plan(None));
+    assert!(app.problems.of("voice").is_empty());
+    assert_eq!(
+        app.problems.of("fixed"),
+        ["Lane busy"],
+        "a re-placement spoke for a decoder it did not place"
+    );
 }

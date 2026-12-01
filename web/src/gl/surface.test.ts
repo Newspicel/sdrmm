@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { linearTicks } from "../components/plotFrame";
-import { floorAlpha, gridCellAt, PALETTE_STEPS, paletteTable, validGrid } from "./surface";
+import {
+  floorAlpha,
+  gridCellAt,
+  gridPixels,
+  PALETTE_STEPS,
+  paletteTable,
+  validGrid,
+} from "./surface";
 
 describe("gridCellAt", () => {
   it("maps pixels back to the cell drawn there", () => {
@@ -51,6 +58,15 @@ describe("grid painter", () => {
     expect(floorAlpha(0)).toBe(0);
     expect(floorAlpha(255)).toBe(Math.round(255 * 0.85));
     expect(floorAlpha(64)).toBeLessThan(floorAlpha(128));
+  });
+
+  it("paints each level with its floor alpha", () => {
+    const cells = Uint8Array.from({ length: PALETTE_STEPS }, (_, level) => level);
+    const frame = { cols: PALETTE_STEPS, rows: 1, cells };
+    const options = { flipY: false, transparentFloor: true };
+    const pixels = gridPixels(frame, paletteTable("gray"), options);
+    const alphas = Array.from(cells, (level) => pixels[level * 4 + 3]);
+    expect(alphas).toEqual(Array.from(cells, (level) => floorAlpha(level)));
   });
 
   it("refuses a frame whose cells do not fill it", () => {

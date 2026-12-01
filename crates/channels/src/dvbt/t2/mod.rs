@@ -9,9 +9,8 @@ pub mod mapping;
 pub mod receiver;
 pub mod schedule;
 pub mod signalling;
-pub mod transport;
-pub mod transport_clock;
 
+use sdrmm_modem::dvb::bb::TransportError;
 pub use sdrmm_modem::dvb::ldpc::{Frame, Rate};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -42,6 +41,16 @@ pub enum DecodeError {
     Capacity,
     #[error("DVB-T2 stream format is unsupported")]
     Stream,
+}
+
+impl From<TransportError> for DecodeError {
+    fn from(error: TransportError) -> Self {
+        match error {
+            TransportError::Stream => Self::Stream,
+            TransportError::Header => Self::Header,
+            TransportError::Capacity => Self::Capacity,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

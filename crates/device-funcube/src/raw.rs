@@ -7,7 +7,7 @@ use sdrmm_device::{Block, BlockGap, BlockPool};
 
 use crate::{convert::Format, protocol::SAMPLE_RATE_HZ};
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
 mod stream;
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -117,10 +117,11 @@ impl Assembler {
         match self.out.try_send(Chunk { block, gap }) {
             Ok(()) => {}
             Err(TrySendError::Full(chunk)) => {
-                self.pending = BlockGap {
-                    exact: chunk.gap.exact + samples,
-                    estimated: chunk.gap.estimated,
-                };
+                self.pending = chunk.gap
+                    + BlockGap {
+                        exact: samples,
+                        estimated: 0,
+                    };
             }
             Err(TrySendError::Disconnected(_)) => self.closed = true,
         }

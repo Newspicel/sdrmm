@@ -62,5 +62,7 @@ pub(super) async fn control_survey(
     Path(node): Path<String>,
     Json(request): Json<SurveyRequest>,
 ) -> Result<Json<SurveyGrid>, AppError> {
-    state.survey.act(&state, &node, request.action).map(Json)
+    let grid = tokio::task::spawn_blocking(move || state.survey.act(&state, &node, request.action))
+        .await??;
+    Ok(Json(grid))
 }

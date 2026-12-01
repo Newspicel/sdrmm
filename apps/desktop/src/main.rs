@@ -19,6 +19,7 @@ mod dialog;
 mod exit;
 mod newer_db;
 mod paths;
+mod port;
 mod reveal;
 #[expect(
     clippy::transmute_ptr_to_ptr,
@@ -63,7 +64,7 @@ fn run() -> Result<Exit> {
     );
     let engine = Engine::with_registry(registry, Some(recordings));
     let _plugins = watch_plugins(&data_dir, &engine);
-    let url = runtime.block_on(serve(db, Arc::clone(&engine)))?;
+    let url = runtime.block_on(serve(db, Arc::clone(&engine), &data_dir.join("port")))?;
     update::spawn(runtime.handle());
     let start = shell::Start {
         url,
@@ -71,6 +72,7 @@ fn run() -> Result<Exit> {
     };
     let shown = shell::run(start, &paths::cache_dir()?);
     engine.shutdown();
+    update::install_downloaded();
     shown?;
     Ok(Exit::requested())
 }
@@ -90,9 +92,9 @@ fn watch_plugins(data_dir: &Path, engine: &Arc<Engine>) -> Option<Mutex<PluginWa
     }
 }
 
-async fn serve(db: PathBuf, engine: Arc<Engine>) -> Result<Url> {
+async fn serve(db: PathBuf, engine: Arc<Engine>, port_file: &Path) -> Result<Url> {
     let config = sdrmm_server::Config {
-        bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        bind: SocketAddr::from((Ipv4Addr::LOCALHOST, port::pick(port_file))),
         db_path: Some(db),
         tls: None,
         options: sdrmm_server::ServerOptions {
@@ -101,6 +103,7 @@ async fn serve(db: PathBuf, engine: Arc<Engine>) -> Result<Url> {
         },
     };
     let handle = sdrmm_server::serve(config, engine).await?;
+    port::remember(port_file, handle.local_addr.port());
     let url = Url::parse(&format!("http://{}", handle.local_addr))?;
     tokio::spawn(async move {
         if let Err(error) = handle.join().await {

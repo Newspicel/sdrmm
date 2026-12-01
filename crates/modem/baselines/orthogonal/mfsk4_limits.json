@@ -1,14 +1,14 @@
 {
   "entry": "mfsk4-orthogonal-reference",
   "seed": 3924,
-  "sensitivity_db_1e2": 6.535962868249025,
-  "sensitivity_db_1e3": 8.388869976237421,
-  "sensitivity_db_1e4": 9.64855023504532,
+  "sensitivity_db_1e2": 6.538159449707108,
+  "sensitivity_db_1e3": 8.390358549246452,
+  "sensitivity_db_1e4": 9.683359254022557,
   "rows": [
     {
       "axis": "static CFO",
       "unit": "Hz",
-      "threshold": 1537.5,
+      "threshold": 1556.25,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
@@ -20,7 +20,7 @@
     {
       "axis": "sample clock",
       "unit": "ppm",
-      "threshold": 141.6015625,
+      "threshold": 185.546875,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
@@ -32,7 +32,7 @@
     {
       "axis": "profile:static-indoor",
       "unit": "dB",
-      "threshold": 0.7756127297109927,
+      "threshold": 0.8021317466573841,
       "criterion": "Eb/N0 degradation at BER 1e-3"
     }
   ]

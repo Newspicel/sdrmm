@@ -1,6 +1,14 @@
-use sdrmm_dsp::{Prbs, crc8_msb_table, crc8_msb_tabled, pack_msb};
+use sdrmm_dsp::{Prbs, crc8_msb_table, crc8_msb_tabled, pack_msb_into, pack_msb_slice};
 
 use super::{DISPERSAL, PACKET, SYNC};
+
+mod clock;
+mod transport;
+mod writer;
+
+pub use clock::{Clock, TimedPacket};
+pub use transport::{Report, Sink, Transport, TransportError, Unbounded};
+pub use writer::{Framing, Iscr, TransportWriter};
 
 pub const HEADER_BYTES: usize = 10;
 pub const HEADER_BITS: usize = HEADER_BYTES * 8;
@@ -70,6 +78,13 @@ pub struct BaseBandHeader {
     pub sync: u8,
     pub sync_distance: u16,
     pub roll_off: u8,
+    /// ISSYI: each user packet carries an input stream synchronizer.
+    pub issy: bool,
+    /// NPD: null packets are deleted and each user packet counts those before it.
+    pub null_deletion: bool,
+    /// MODE 1, sent as CRC-8 XOR 1: user packets lose their sync byte and UPL and SYNC carry
+    /// ISSY instead.
+    pub high_efficiency: bool,
 }
 
 impl Default for BaseBandHeader {
@@ -84,6 +99,9 @@ impl Default for BaseBandHeader {
             sync: SYNC,
             sync_distance: 0,
             roll_off: 0,
+            issy: false,
+            null_deletion: false,
+            high_efficiency: false,
         }
     }
 }
@@ -91,10 +109,12 @@ impl Default for BaseBandHeader {
 impl BaseBandHeader {
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() < HEADER_BYTES || crc8(&bytes[..HEADER_BYTES - 1]) != bytes[HEADER_BYTES - 1]
-        {
-            return None;
-        }
+        let bytes = bytes.get(..HEADER_BYTES)?;
+        let high_efficiency = match crc8(&bytes[..HEADER_BYTES - 1]) ^ bytes[HEADER_BYTES - 1] {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
         let single = bytes[0] >> 5 & 1 == 1;
         Some(Self {
             kind: StreamKind::from_code(bytes[0] >> 6),
@@ -106,6 +126,9 @@ impl BaseBandHeader {
             sync: bytes[6],
             sync_distance: u16::from_be_bytes([bytes[7], bytes[8]]),
             roll_off: bytes[0] & 0x03,
+            issy: bytes[0] >> 3 & 1 == 1,
+            null_deletion: bytes[0] >> 2 & 1 == 1,
+            high_efficiency,
         })
     }
 
@@ -115,13 +138,15 @@ impl BaseBandHeader {
         out[0] = self.kind.code() << 6
             | u8::from(self.single) << 5
             | u8::from(self.constant) << 4
-            | self.roll_off;
+            | u8::from(self.issy) << 3
+            | u8::from(self.null_deletion) << 2
+            | self.roll_off & 0x03;
         out[1] = if self.single { 0 } else { self.isi };
         out[2..4].copy_from_slice(&self.user_packet_bits.to_be_bytes());
         out[4..6].copy_from_slice(&self.data_field_bits.to_be_bytes());
         out[6] = self.sync;
         out[7..9].copy_from_slice(&self.sync_distance.to_be_bytes());
-        out[HEADER_BYTES - 1] = crc8(&out[..HEADER_BYTES - 1]);
+        out[HEADER_BYTES - 1] = crc8(&out[..HEADER_BYTES - 1]) ^ u8::from(self.high_efficiency);
         out
     }
 }
@@ -178,30 +203,6 @@ pub struct BaseBandData {
     pub field: Vec<u8>,
 }
 
-impl BaseBandData {
-    /// The transport packets of a TS data field, sync bytes restored.
-    #[must_use]
-    pub fn transport(&self) -> Vec<[u8; PACKET]> {
-        if self.header.kind != StreamKind::Transport
-            || usize::from(self.header.user_packet_bits) != USER_PACKET_BITS
-            || self.header.sync != SYNC
-        {
-            return Vec::new();
-        }
-        let start = usize::from(self.header.sync_distance) / 8;
-        self.field[start.min(self.field.len())..]
-            .chunks(PACKET)
-            .filter(|chunk| chunk.len() == PACKET)
-            .map(|chunk| {
-                let mut packet = [0u8; PACKET];
-                packet.copy_from_slice(chunk);
-                packet[0] = SYNC;
-                packet
-            })
-            .collect()
-    }
-}
-
 pub struct BaseBandFrame {
     length: usize,
 }
@@ -252,8 +253,19 @@ impl BaseBandFrame {
         ))
     }
 
+    /// A frame of generic stream encapsulation, `None` when `field` is too long for one.
     #[must_use]
     pub fn encapsulate(&self, field: &[u8], isi: Option<u8>) -> Option<Vec<bool>> {
+        self.encapsulate_as(StreamKind::GenericContinuous, field, isi)
+    }
+
+    /// [`Self::encapsulate`] in high efficiency mode, as EN 302 307-2 signals GSE.
+    #[must_use]
+    pub fn encapsulate_high_efficiency(&self, field: &[u8], isi: Option<u8>) -> Option<Vec<bool>> {
+        self.encapsulate_as(StreamKind::HighEfficiency, field, isi)
+    }
+
+    fn encapsulate_as(&self, kind: StreamKind, field: &[u8], isi: Option<u8>) -> Option<Vec<bool>> {
         if field.len() > self.field_bytes() {
             return None;
         }
@@ -261,7 +273,8 @@ impl BaseBandFrame {
         unpack(field, &mut body);
         Some(self.assemble(
             BaseBandHeader {
-                kind: StreamKind::GenericContinuous,
+                kind,
+                high_efficiency: kind == StreamKind::HighEfficiency,
                 single: isi.is_none(),
                 isi: isi.unwrap_or(0),
                 user_packet_bits: 0,
@@ -276,21 +289,31 @@ impl BaseBandFrame {
 
     #[must_use]
     pub fn read(&self, bits: &[bool]) -> Option<BaseBandData> {
-        if bits.len() < self.length {
+        let mut frame = bits.get(..self.length)?.to_vec();
+        let mut data = BaseBandData {
+            header: BaseBandHeader::default(),
+            field: Vec::new(),
+        };
+        self.read_into(&mut frame, &mut data)?;
+        Some(data)
+    }
+
+    /// [`Self::read`] into `data`, whose field keeps its storage from frame to frame, so a
+    /// receiver reads frame after frame without allocating. Descrambles `bits` in place.
+    pub fn read_into(&self, bits: &mut [bool], data: &mut BaseBandData) -> Option<()> {
+        let frame = bits.get_mut(..self.length)?;
+        scramble(frame);
+        let (head, field) = frame.split_at_checked(HEADER_BITS)?;
+        let mut packed = [0u8; HEADER_BYTES];
+        pack_msb_slice(head, &mut packed);
+        let header = BaseBandHeader::parse(&packed)?;
+        let bits = usize::from(header.data_field_bits).div_ceil(8) * 8;
+        if bits > field.len().div_ceil(8) * 8 {
             return None;
         }
-        let mut frame = bits[..self.length].to_vec();
-        scramble(&mut frame);
-        let bytes = pack_msb(&frame);
-        let header = BaseBandHeader::parse(&bytes)?;
-        let end = HEADER_BYTES + usize::from(header.data_field_bits).div_ceil(8);
-        if end > bytes.len() {
-            return None;
-        }
-        Some(BaseBandData {
-            header,
-            field: bytes[HEADER_BYTES..end].to_vec(),
-        })
+        data.header = header;
+        pack_msb_into(&field[..bits.min(field.len())], &mut data.field);
+        Some(())
     }
 }
 
@@ -374,6 +397,76 @@ mod tests {
     }
 
     #[test]
+    fn the_mode_rides_on_the_crc() {
+        for kind in [StreamKind::HighEfficiency, StreamKind::Transport] {
+            let header = BaseBandHeader {
+                kind,
+                high_efficiency: true,
+                data_field_bits: 2_048,
+                ..BaseBandHeader::default()
+            };
+            let bytes = header.bytes();
+            assert_eq!(bytes[9], crc8(&bytes[..9]) ^ 1);
+            assert_eq!(BaseBandHeader::parse(&bytes), Some(header));
+        }
+        let mut unknown = BaseBandHeader::default().bytes();
+        unknown[9] ^= 0x02;
+        assert!(BaseBandHeader::parse(&unknown).is_none());
+    }
+
+    #[test]
+    fn a_high_efficiency_gse_frame_is_read() {
+        let frame = BaseBandFrame::new(32_208);
+        let field: Vec<u8> = (0..600).map(|index| (index * 3) as u8).collect();
+        let mut body = Vec::new();
+        unpack(&field, &mut body);
+        let header = BaseBandHeader {
+            kind: StreamKind::HighEfficiency,
+            user_packet_bits: 0,
+            data_field_bits: (field.len() * 8) as u16,
+            sync: 0,
+            high_efficiency: true,
+            ..BaseBandHeader::default()
+        };
+        let read = frame
+            .read(&frame.assemble(header, &body))
+            .expect("a readable frame");
+        assert_eq!(read.header, header);
+        assert_eq!(read.field, field);
+    }
+
+    /// The packets `bits` delivers once a next frame brings the CRC-8 of its last one.
+    fn delivered(frame: &BaseBandFrame, bits: &[bool], mut carry: u8) -> Vec<[u8; PACKET]> {
+        let next = frame.build(&transport(1, 99), &mut carry).expect("a frame");
+        let mut receiver = Transport::new();
+        let mut output = Vec::new();
+        for bits in [bits, next.as_slice()] {
+            let data = frame.read(bits).expect("a readable frame");
+            let report = receiver
+                .push(&data, &mut Unbounded(&mut output))
+                .expect("a transport frame");
+            assert_eq!(report.errors(), 0);
+        }
+        output
+    }
+
+    #[test]
+    fn the_packet_flags_survive_the_header() {
+        for (issy, null_deletion) in [(false, true), (true, false), (true, true)] {
+            let header = BaseBandHeader {
+                issy,
+                null_deletion,
+                roll_off: 2,
+                ..BaseBandHeader::default()
+            };
+            let bytes = header.bytes();
+            assert_eq!(bytes[0] >> 3 & 1, u8::from(issy));
+            assert_eq!(bytes[0] >> 2 & 1, u8::from(null_deletion));
+            assert_eq!(BaseBandHeader::parse(&bytes), Some(header));
+        }
+    }
+
+    #[test]
     fn a_baseband_frame_round_trips_its_transport_packets() {
         let frame = BaseBandFrame::new(32_208);
         let packets = transport(frame.capacity(), 5);
@@ -382,7 +475,7 @@ mod tests {
         assert_eq!(bits.len(), 32_208);
         let read = frame.read(&bits).expect("a readable frame");
         assert_eq!(read.header.kind, StreamKind::Transport);
-        assert_eq!(read.transport(), packets);
+        assert_eq!(delivered(&frame, &bits, carry), packets);
     }
 
     #[test]
@@ -392,10 +485,7 @@ mod tests {
         let packets = transport(4, 7);
         let mut carry = SYNC;
         let bits = frame.build(&packets, &mut carry).expect("a frame");
-        assert_eq!(
-            frame.read(&bits).expect("a readable frame").transport(),
-            packets
-        );
+        assert_eq!(delivered(&frame, &bits, carry), packets);
     }
 
     #[test]
@@ -408,7 +498,12 @@ mod tests {
         assert!(!read.header.single);
         assert_eq!(read.header.isi, 3);
         assert_eq!(read.field, field);
-        assert!(read.transport().is_empty());
+        let mut output: Vec<[u8; PACKET]> = Vec::with_capacity(4);
+        assert_eq!(
+            Transport::new().push(&read, &mut output),
+            Err(TransportError::Stream)
+        );
+        assert!(output.is_empty());
         assert!(frame.encapsulate(&vec![0; 10_000], None).is_none());
     }
 
@@ -418,11 +513,8 @@ mod tests {
         let packets = transport(2, 11);
         let mut carry = SYNC;
         let bits = frame.build(&packets, &mut carry).expect("a frame");
-        assert_ne!(pack_msb(&bits)[6], SYNC);
-        assert_eq!(
-            frame.read(&bits).expect("a readable frame").transport(),
-            packets
-        );
+        assert_ne!(sdrmm_dsp::pack_msb(&bits)[6], SYNC);
+        assert_eq!(delivered(&frame, &bits, carry), packets);
     }
 
     #[test]

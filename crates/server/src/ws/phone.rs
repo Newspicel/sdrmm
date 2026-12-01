@@ -3,7 +3,7 @@ use std::time::Instant;
 use sdrmm_wire::StateScope;
 use tokio::sync::watch;
 
-use crate::{AppState, auth::Identity, phones::SessionGuard};
+use crate::{AppState, auth::Identity, phones::SessionGuard, supervise};
 
 pub(super) struct RateBudget {
     tokens: f64,
@@ -35,8 +35,12 @@ impl RateBudget {
     }
 }
 
+/// A phone's socket session. Dropped without `leave`, as when its session task panics, it still
+/// leaves on a task of its own, so the phone does not stay online.
 pub(super) struct PhoneLink {
-    guard: SessionGuard,
+    state: AppState,
+    guard: Option<SessionGuard>,
+    revoked: watch::Receiver<bool>,
 }
 
 impl PhoneLink {
@@ -52,27 +56,52 @@ impl PhoneLink {
             }
             state.engine.emit_scope(StateScope::Phones);
         }
-        Some(Self { guard })
+        Some(Self {
+            state: state.clone(),
+            revoked: guard.revoked.clone(),
+            guard: Some(guard),
+        })
     }
 
     pub(super) fn revoked(&self) -> watch::Receiver<bool> {
-        self.guard.revoked.clone()
+        self.revoked.clone()
     }
 
-    pub(super) async fn leave(self, state: &AppState) {
-        let phone = self.guard.phone.clone();
-        state.phones.touch(&phone);
-        if state.phones.leave(self.guard) {
-            let app = state.clone();
-            let marked =
-                tokio::task::spawn_blocking(move || app.gps.phone_offline(&app, &phone)).await;
-            if let Err(error) = marked {
-                tracing::warn!(%error, "marking a phone offline stopped");
-            }
+    pub(super) async fn leave(mut self) {
+        if let Some(guard) = self.guard.take() {
+            depart(self.state.clone(), guard).await;
         }
-        crate::phones::flush(state.phones.clone()).await;
-        state.engine.emit_scope(StateScope::Phones);
     }
+}
+
+impl Drop for PhoneLink {
+    fn drop(&mut self) {
+        let Some(guard) = self.guard.take() else {
+            return;
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            supervise::detach("phone departure", depart(self.state.clone(), guard));
+            return;
+        }
+        let phone = guard.phone.clone();
+        if self.state.phones.leave(guard) {
+            self.state.gps.phone_offline(&self.state, &phone);
+        }
+    }
+}
+
+async fn depart(state: AppState, guard: SessionGuard) {
+    let phone = guard.phone.clone();
+    state.phones.touch(&phone);
+    if state.phones.leave(guard) {
+        let app = state.clone();
+        let marked = tokio::task::spawn_blocking(move || app.gps.phone_offline(&app, &phone)).await;
+        if let Err(error) = marked {
+            tracing::warn!(%error, "marking a phone offline stopped");
+        }
+    }
+    crate::phones::flush(state.phones.clone()).await;
+    state.engine.emit_scope(StateScope::Phones);
 }
 
 pub(super) async fn revoked(signal: &mut Option<watch::Receiver<bool>>) {

@@ -3,14 +3,23 @@ use std::time::Duration;
 use sdrmm_engine::{Lane, Placeable};
 use sdrmm_wire::{
     ChannelInfo, DeviceSet, Feed, IQ_PORT, NodeBody, PatchApplyReport, PatchGraph, PatchRefusal,
-    ResolvedPatch, Role, ServerEvent, StateScope, StateSnapshot, WorkspaceState,
+    ProblemSource, ResolvedPatch, Role, ServerEvent, StateScope, StateSnapshot, WorkspaceState,
 };
-use tokio::{sync::broadcast::error::RecvError, time::Instant};
 
-use crate::{AppState, workspace};
+use crate::{
+    AppState, problems::Refusals, resolved::Part, rest::lock_gate, supervise::Burst, workspace,
+};
 
-const SETTLE_IDLE: Duration = Duration::from_millis(150);
-const SETTLE_MAX_WAIT: Duration = Duration::from_secs(1);
+/// Decoder placement, at apply and whenever a radio moves.
+pub(crate) const PLACEMENT: Part = Part {
+    name: "decoder placement",
+    source: ProblemSource::Placement,
+};
+
+const SETTLE: Burst = Burst {
+    idle: Duration::from_millis(150),
+    max_wait: Duration::from_secs(1),
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Carried {
@@ -182,56 +191,55 @@ pub(crate) fn plan(
     Plan { slots, refused }
 }
 
-fn open(app: &AppState, slot: &Slot, lane: Lane, report: &mut PatchApplyReport) -> Option<Carried> {
+/// What one placement run did: the decoders it opened and closed, and what it refused.
+pub(crate) struct Placing<'a> {
+    pub(crate) report: &'a mut PatchApplyReport,
+    pub(crate) refusals: &'a mut Refusals,
+}
+
+impl Placing<'_> {
+    fn refuse_planned(&mut self, plan: &Plan) {
+        for (_, refusal) in &plan.refused {
+            self.refusals.refuse(&refusal.node, refusal.reason.clone());
+        }
+    }
+}
+
+fn open(app: &AppState, slot: &Slot, lane: Lane, placing: &mut Placing<'_>) -> Option<Carried> {
     let decoder = &slot.decoder;
-    match app.engine.add_channel_for(
+    let added = app.engine.add_channel_for(
         lane.device_set,
         lane.stream,
         decoder.settings.clone(),
         Some(&decoder.node),
-    ) {
-        Ok(channel) => {
-            report.created += 1;
-            Some(Carried { lane, channel })
-        }
-        Err(err) => {
-            report.refused.push(PatchRefusal {
-                node: decoder.node.clone(),
-                reason: err.to_string(),
-            });
-            None
-        }
-    }
+    );
+    let channel = placing.refusals.outcome([&decoder.node], added)?;
+    placing.report.created += 1;
+    Some(Carried { lane, channel })
 }
 
-fn close(app: &AppState, slot: &Slot, carried: Carried, report: &mut PatchApplyReport) -> bool {
-    match app
+fn close(app: &AppState, slot: &Slot, carried: Carried, placing: &mut Placing<'_>) -> bool {
+    let removed = match app
         .engine
         .remove_channel(carried.lane.device_set, carried.channel)
     {
-        Ok(()) => {
-            report.closed += 1;
-            true
-        }
-        Err(err) if err.is_not_found() => true,
-        Err(err) => {
-            report.refused.push(PatchRefusal {
-                node: slot.decoder.node.clone(),
-                reason: err.to_string(),
-            });
-            false
-        }
-    }
+        Err(err) if err.is_not_found() => return true,
+        removed => removed,
+    };
+    let closed = placing
+        .refusals
+        .outcome([&slot.decoder.node], removed)
+        .is_some();
+    placing.report.closed += u32::from(closed);
+    closed
 }
 
-fn settle(app: &AppState, plan: &Plan, report: &mut PatchApplyReport) {
-    report.placement = None;
-    report
-        .refused
-        .extend(plan.refused.iter().map(|(_, refusal)| refusal.clone()));
+fn settle(app: &AppState, plan: &Plan, placing: &mut Placing<'_>) {
+    placing.report.placement = None;
+    placing.refuse_planned(plan);
     let allocation = app.engine.place_channels(&plan.decoders());
     let placements = &allocation.placements;
-    let refused = report.refused.len();
+    let refused = placing.refusals.len();
     if !allocation.coverage.optimal() {
         tracing::warn!(
             heard = allocation.coverage.heard,
@@ -246,51 +254,51 @@ fn settle(app: &AppState, plan: &Plan, report: &mut PatchApplyReport) {
             .map(|placement| placement.lane);
         match (slot.carried, target) {
             (Some(carried), Some(lane)) if carried.lane == lane => {}
-            (Some(carried), Some(lane)) => {
-                if let Some(created) = open(app, slot, lane, report)
-                    && !close(app, slot, carried, report)
-                {
-                    close(app, slot, created, report);
-                }
-            }
+            (Some(carried), Some(lane)) => move_to(app, slot, (carried, lane), placing),
             (None, Some(lane)) => {
-                open(app, slot, lane, report);
+                open(app, slot, lane, placing);
             }
             (None, None) => {
                 if let Some(lane) = slot.decoder.lanes.first() {
-                    open(app, slot, *lane, report);
+                    open(app, slot, *lane, placing);
                 }
             }
-            (Some(_), None) => report.refused.push(PatchRefusal {
-                node: slot.decoder.node.clone(),
-                reason: "no wired receive stream is available".to_owned(),
-            }),
+            (Some(_), None) => placing
+                .refusals
+                .refuse(&slot.decoder.node, "no wired receive stream is available"),
         }
     }
-    if report.refused.len() == refused {
-        report.placement = Some(allocation.coverage);
+    if placing.refusals.len() == refused {
+        placing.report.placement = Some(allocation.coverage);
     }
 }
 
-fn settle_fixed(app: &AppState, plan: &Plan, report: &mut PatchApplyReport) {
-    report
-        .refused
-        .extend(plan.refused.iter().map(|(_, refusal)| refusal.clone()));
+/// Opens the decoder on `lane` before it leaves `carried`, and takes the new one back if the
+/// old one will not close.
+fn move_to(
+    app: &AppState,
+    slot: &Slot,
+    (carried, lane): (Carried, Lane),
+    placing: &mut Placing<'_>,
+) {
+    if let Some(created) = open(app, slot, lane, placing)
+        && !close(app, slot, carried, placing)
+    {
+        close(app, slot, created, placing);
+    }
+}
+
+fn settle_fixed(app: &AppState, plan: &Plan, placing: &mut Placing<'_>) {
+    placing.refuse_planned(plan);
     for slot in &plan.slots {
         let Some(&lane) = slot.decoder.lanes.first() else {
             continue;
         };
         match slot.carried {
             Some(carried) if carried.lane == lane => {}
-            Some(carried) => {
-                if let Some(created) = open(app, slot, lane, report)
-                    && !close(app, slot, carried, report)
-                {
-                    close(app, slot, created, report);
-                }
-            }
+            Some(carried) => move_to(app, slot, (carried, lane), placing),
             None => {
-                open(app, slot, lane, report);
+                open(app, slot, lane, placing);
             }
         }
     }
@@ -300,24 +308,31 @@ pub(crate) fn settle_workspace(
     app: &AppState,
     graph: &PatchGraph,
     saved: &WorkspaceState,
-    report: &mut PatchApplyReport,
+    placing: &mut Placing<'_>,
 ) {
     let state = app.engine.snapshot();
     let patch = workspace::resolve(graph, &state);
-    settle(app, &plan(graph, &patch, &state, saved).only(false), report);
+    settle(
+        app,
+        &plan(graph, &patch, &state, saved).only(false),
+        placing,
+    );
 }
 
 pub(crate) fn settle_lanes(
     app: &AppState,
     graph: &PatchGraph,
     saved: &WorkspaceState,
-    report: &mut PatchApplyReport,
+    placing: &mut Placing<'_>,
 ) {
     let state = app.engine.snapshot();
     let patch = workspace::resolve(graph, &state);
-    settle_fixed(app, &plan(graph, &patch, &state, saved).only(true), report);
+    settle_fixed(app, &plan(graph, &patch, &state, saved).only(true), placing);
 }
 
+/// Places the active patch's decoders again when a radio moved, if one could move with it.
+/// Its refusals speak for the decoders it placed, and leave what the last apply said of the
+/// rest.
 pub(crate) fn settle_active(app: &AppState) -> bool {
     let resolved = app.resolved.current();
     let Some(workspace) = resolved.patch.workspace else {
@@ -340,17 +355,25 @@ pub(crate) fn settle_active(app: &AppState) -> bool {
     };
     let state = app.engine.snapshot();
     let patch = workspace::resolve(graph, &state);
-    let plan = plan(graph, &patch, &state, &saved).flexible_only();
-    let mut report = PatchApplyReport::default();
-    settle(app, &plan, &mut report);
-    for refusal in &report.refused {
-        tracing::warn!(
-            node = refusal.node,
-            reason = refusal.reason,
-            "a decoder could not be placed"
-        );
-    }
+    let report = place(app, &plan(graph, &patch, &state, &saved).flexible_only());
     report.created > 0 || report.closed > 0
+}
+
+/// Places the decoders of `plan` and puts what it refused on them, leaving what was said of
+/// any other decoder.
+fn place(app: &AppState, plan: &Plan) -> PatchApplyReport {
+    let mut report = PatchApplyReport::default();
+    let mut refusals = Refusals::over(plan.slots.iter().map(|slot| slot.decoder.node.clone()));
+    settle(
+        app,
+        plan,
+        &mut Placing {
+            report: &mut report,
+            refusals: &mut refusals,
+        },
+    );
+    PLACEMENT.settle(app, &refusals);
+    report
 }
 
 fn moves_a_radio(event: &ServerEvent) -> bool {
@@ -363,54 +386,13 @@ fn moves_a_radio(event: &ServerEvent) -> bool {
 }
 
 pub(crate) fn spawn_settling(state: &AppState) {
-    let mut events = state.engine.subscribe_events();
-    let state = state.clone();
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
-        tracing::warn!("no runtime in context: decoders will not follow their radios");
-        return;
-    };
-    let _guard = handle.enter();
-    tokio::spawn(async move {
-        loop {
-            match events.recv().await {
-                Ok(event) if !moves_a_radio(&event) => continue,
-                Ok(_) | Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => break,
-            }
-            let hard = Instant::now() + SETTLE_MAX_WAIT;
-            let mut idle = Instant::now() + SETTLE_IDLE;
-            let mut open = true;
-            while open {
-                tokio::select! {
-                    () = tokio::time::sleep_until(idle.min(hard)) => break,
-                    received = events.recv() => match received {
-                        Ok(event) => {
-                            if moves_a_radio(&event) {
-                                idle = Instant::now() + SETTLE_IDLE;
-                            }
-                        }
-                        Err(RecvError::Lagged(_)) => idle = Instant::now() + SETTLE_IDLE,
-                        Err(RecvError::Closed) => open = false,
-                    },
-                }
-            }
-            let settling = state.clone();
-            if let Err(err) = tokio::task::spawn_blocking(move || {
-                let _serialized = settling
-                    .apply_gate
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                settle_active(&settling)
-            })
-            .await
-            {
-                tracing::warn!(%err, "decoder placement panicked");
-            }
-            if !open {
-                break;
-            }
-        }
-    });
+    let kept = state.clone();
+    state
+        .supervisor
+        .after_bursts(PLACEMENT.name, SETTLE, moves_a_radio, move || {
+            let _serialized = lock_gate(&kept.apply_gate);
+            settle_active(&kept);
+        });
 }
 
 #[cfg(test)]

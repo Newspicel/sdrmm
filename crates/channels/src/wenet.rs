@@ -25,12 +25,12 @@ use frame::{Deframer, Outcome, PACKET_LEN};
 use num_complex::Complex;
 use packet::Payload;
 use sdrmm_decoder::{
-    Channel, ChannelCtx, ChannelError, ChannelOutputs, DecodedImage, NativeChannel, VideoPicture,
-    check_input_rate,
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, DecodedImage, NativeChannel, Pacing,
+    PictureFeed, Progress, VideoPicture, check_input_rate,
 };
 use sdrmm_dsp::demod::sync::CrossingClock;
 use sdrmm_modem::cpm::Mapping;
-use sdrmm_modem::ssdv::{Assembler, Header, PacketChecker};
+use sdrmm_modem::ssdv::{Assembler, Header, MAX_CALLSIGN, PacketChecker, write_callsign};
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, DecoderEvent, DecoderFamily, EventContract};
 
 /// Eight samples a symbol at the legacy rate, as the Wenet receiver runs.
@@ -42,6 +42,14 @@ const SOURCE: &str = "wenet";
 const WENET_BAND: &[HzRange] = &[HzRange::mhz(430.0, 450.0)];
 /// One symbol in this many reaches the scope, some fourteen thousand a second.
 const TAP_EVERY: usize = 8;
+/// The largest picture a payload sends as Wenet ships: half a Pi camera's sensor a side, from
+/// the HQ camera. A larger one, up to SSDV's 4080 a side, grows the canvas once as it starts.
+const USUAL_PIXELS: usize = 2_016 * 1_520;
+const MOST_CALLSIGN: usize = if MAX_CALLSIGN > packet::IMAGE_CALLSIGN_LEN {
+    MAX_CALLSIGN
+} else {
+    packet::IMAGE_CALLSIGN_LEN
+};
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "wenet".to_owned(),
@@ -117,23 +125,24 @@ struct Picture {
     seq: u32,
     started: u64,
     last_packet: u64,
-    last_shown: u64,
-    shown_lines: u16,
+    feed: PictureFeed,
     frames_failed: u32,
+    /// Whether the last event already shows every packet placed so far.
+    reported: bool,
     finished: Option<(u32, u8)>,
 }
 
 impl Picture {
     fn new() -> Self {
         Self {
-            assembler: Assembler::new(),
+            assembler: Assembler::new().holding(USUAL_PIXELS),
             mode: WenetMode::Uart,
             seq: 0,
             started: 0,
             last_packet: 0,
-            last_shown: 0,
-            shown_lines: 0,
+            feed: PictureFeed::new(Pacing::Spaced((PROGRESS_S * INPUT_RATE_HZ) as u64)),
             frames_failed: 0,
+            reported: true,
             finished: None,
         }
     }
@@ -154,47 +163,60 @@ impl Picture {
             self.finish(out);
             self.assembler.start(header);
             self.started = now;
-            self.shown_lines = 0;
+            self.feed.restart();
         }
         self.mode = mode;
         self.last_packet = now;
         self.assembler.feed(packet, header);
+        self.reported = false;
         if header.eoi {
             self.finish(out);
         }
     }
 
-    fn snapshot(&self) -> Option<VideoPicture> {
-        let header = self.assembler.header()?;
-        Some(VideoPicture {
-            width: header.width,
-            height: header.height,
-            luma: self.assembler.luma().to_vec(),
-            rgb: self.assembler.rgb().to_vec(),
-        })
+    fn draw(&self, header: &Header, picture: &mut VideoPicture) {
+        picture.draw_from(
+            header.width,
+            header.height,
+            self.assembler.luma(),
+            self.assembler.rgb(),
+        );
     }
 
     fn progress(&mut self, now: u64, out: &mut ChannelOutputs) {
-        let lines = self.assembler.lines();
-        let due = (now.saturating_sub(self.last_shown) as f64) >= PROGRESS_S * INPUT_RATE_HZ;
-        if lines > self.shown_lines
-            && due
-            && let Some(picture) = self.snapshot()
-        {
-            self.shown_lines = lines;
-            self.last_shown = now;
-            out.video.push(picture);
+        let Some(header) = self.assembler.header().copied() else {
+            return;
+        };
+        let lines = usize::from(self.assembler.lines());
+        if let Some(shown) = self.feed.redraw(out, Progress::at(lines, now)) {
+            self.draw(&header, shown);
         }
     }
 
+    /// Closes the picture: no later packet of it is placed.
     fn finish(&mut self, out: &mut ChannelOutputs) {
         let Some(header) = self.assembler.header().copied() else {
             return;
         };
+        self.report(out);
+        self.finished = Some((header.callsign, header.image_id));
+        self.assembler.clear();
+        self.frames_failed = 0;
+    }
+
+    /// Emits the picture as drawn so far and keeps it open, so packets heard after a fade or a
+    /// retune still fill it.
+    fn report(&mut self, out: &mut ChannelOutputs) {
+        if self.reported {
+            return;
+        }
+        let Some(header) = self.assembler.header().copied() else {
+            return;
+        };
+        self.reported = true;
         let progress = self.assembler.progress();
-        if progress.drawn > 0
-            && let Some(picture) = self.snapshot()
-        {
+        if progress.drawn > 0 {
+            let picture = VideoPicture::drawn(|picture| self.draw(&header, picture));
             self.seq = self.seq.wrapping_add(1);
             let complete = self.assembler.is_complete();
             let lines = self.assembler.lines();
@@ -215,8 +237,7 @@ impl Picture {
                 packets_lost: progress.lost,
                 frames_failed: self.frames_failed,
             }));
-            out.video.push(picture.clone());
-            out.images.push(DecodedImage {
+            out.publish(DecodedImage {
                 source: SOURCE.into(),
                 mode: format!("SSDV {}", header.mcu_mode.label()),
                 complete,
@@ -224,9 +245,36 @@ impl Picture {
                 picture,
             });
         }
-        self.finished = Some((header.callsign, header.image_id));
-        self.assembler.clear();
-        self.frames_failed = 0;
+    }
+}
+
+/// The callsign last heard, in room held from the start.
+struct Callsign {
+    text: String,
+    heard: bool,
+}
+
+impl Callsign {
+    fn new() -> Self {
+        Self {
+            text: String::with_capacity(MOST_CALLSIGN),
+            heard: false,
+        }
+    }
+
+    fn hear(&mut self, text: &str) {
+        self.text.clear();
+        self.text.push_str(text);
+        self.heard = true;
+    }
+
+    fn hear_packed(&mut self, code: u32) {
+        write_callsign(code, &mut self.text);
+        self.heard = true;
+    }
+
+    fn heard(&self) -> Option<String> {
+        self.heard.then(|| self.text.clone())
     }
 }
 
@@ -234,7 +282,7 @@ impl Picture {
 struct Sink {
     checker: PacketChecker,
     picture: Picture,
-    callsign: Option<String>,
+    callsign: Callsign,
     ssdv_callsign: Option<u32>,
 }
 
@@ -249,24 +297,24 @@ impl Sink {
         match packet::parse(frame, mode) {
             Payload::Telemetry(mut telemetry) => {
                 if let Some(callsign) = &telemetry.callsign {
-                    self.callsign = Some(callsign.clone());
+                    self.callsign.hear(callsign);
                 } else {
-                    telemetry.callsign.clone_from(&self.callsign);
+                    telemetry.callsign = self.callsign.heard();
                 }
                 out.events.push(DecoderEvent::of(&telemetry));
             }
             Payload::Ssdv => {
                 let mut packet = *frame;
-                match self.checker.check(&mut packet) {
-                    Ok(checked) => {
-                        if self.ssdv_callsign != Some(checked.header.callsign) {
-                            self.ssdv_callsign = Some(checked.header.callsign);
-                            self.callsign = Some(checked.header.callsign());
-                        }
-                        self.picture.place(&packet, &checked.header, mode, now, out);
-                    }
-                    Err(_) => self.picture.frames_failed += 1,
+                let Ok(checked) = self.checker.check(&mut packet) else {
+                    self.picture.frames_failed += 1;
+                    out.reject(1);
+                    return;
+                };
+                if self.ssdv_callsign != Some(checked.header.callsign) {
+                    self.ssdv_callsign = Some(checked.header.callsign);
+                    self.callsign.hear_packed(checked.header.callsign);
                 }
+                self.picture.place(&packet, &checked.header, mode, now, out);
             }
             Payload::Idle | Payload::Other => {}
         }
@@ -307,18 +355,9 @@ pub struct WenetChannel {
     sink: Sink,
     scope: Scope,
     samples: u64,
-    closing: bool,
 }
 
 impl WenetChannel {
-    fn restart(&mut self) {
-        self.front.reset();
-        for lane in &mut self.lanes {
-            lane.deframer.reset();
-        }
-        self.closing = true;
-    }
-
     fn run_chunk(&mut self, chunk: &[Complex<f32>], out: &mut ChannelOutputs) {
         let wanted = out.symbols.wanted();
         self.scope.levels.clear();
@@ -339,7 +378,10 @@ impl WenetChannel {
                             self.sink
                                 .on_packet(lane.mode, lane.deframer.packet(), now, out);
                         }
-                        Outcome::Failed => self.sink.picture.frames_failed += 1,
+                        Outcome::Failed => {
+                            self.sink.picture.frames_failed += 1;
+                            out.reject(1);
+                        }
                     }
                 }
             }
@@ -366,9 +408,8 @@ impl WenetChannel {
     fn check_signal(&mut self, out: &mut ChannelOutputs) {
         let picture = &mut self.sink.picture;
         let silent = self.samples.saturating_sub(picture.last_packet);
-        if picture.assembler.header().is_some() && (silent as f64) >= SIGNAL_LOSS_S * INPUT_RATE_HZ
-        {
-            picture.finish(out);
+        if (silent as f64) >= SIGNAL_LOSS_S * INPUT_RATE_HZ {
+            picture.report(out);
         }
     }
 }
@@ -393,7 +434,7 @@ impl NativeChannel for WenetChannel {
             sink: Sink {
                 checker: PacketChecker::new(),
                 picture: Picture::new(),
-                callsign: None,
+                callsign: Callsign::new(),
                 ssdv_callsign: None,
             },
             scope: Scope {
@@ -403,26 +444,25 @@ impl NativeChannel for WenetChannel {
                 levels: Vec::with_capacity(CHUNK),
             },
             samples: 0,
-            closing: false,
         })
     }
 }
 
 impl Channel for WenetChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         sdrmm_decoder::settings_of::<WenetParams>(&settings)?;
         Ok(())
     }
 
-    fn retuned(&mut self) {
-        self.restart();
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        self.sink.picture.report(out);
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
-        if self.closing {
-            self.closing = false;
-            self.sink.picture.finish(out);
-        }
         for chunk in iq.chunks(CHUNK) {
             self.run_chunk(chunk, out);
         }

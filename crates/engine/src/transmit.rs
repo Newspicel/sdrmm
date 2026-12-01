@@ -1,11 +1,9 @@
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
-    thread::JoinHandle,
+    collections::HashMap,
+    sync::{Arc, mpsc},
 };
+
+use sdrmm_device::{Latency, Supervised};
 
 use sdrmm_wire::{
     DeviceSetStatus, Direction, ServerEvent, StateScope, TransmitPhase, TransmitSettings,
@@ -14,16 +12,16 @@ use sdrmm_wire::{
 
 use crate::{
     DeviceSetState, Engine, EngineError, Inner, center_of, encoders::EncodedBand,
-    runtime::DspCommand, sample_rate_of,
+    reattach::SWEEPING, runtime::DspCommand, sample_rate_of,
 };
 
 mod worker;
 
 pub(crate) use worker::TxShared;
-#[cfg(test)]
-pub(crate) use worker::encoded_for_tests;
 pub(crate) use worker::{AirTap, TxFeedTap};
-use worker::{Band, TxCommand, Worker};
+use worker::{Band, Feeder, TxCommand, Worker};
+#[cfg(test)]
+pub(crate) use worker::{encoded_for_tests, feed_for_tests};
 
 /// What a transmitter sends.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,11 +51,10 @@ struct Seen {
 
 pub(crate) struct TransmitState {
     request: TransmitRequest,
-    feed: Option<FeedFrom>,
+    feed: Option<Fed>,
     commands: mpsc::Sender<TxCommand>,
     shared: Arc<TxShared>,
-    stop: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
+    worker: Supervised,
     seen: Seen,
 }
 
@@ -79,12 +76,12 @@ impl TransmitState {
     }
 
     pub(crate) fn halt(mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take()
-            && worker.join().is_err()
-        {
-            tracing::error!(node = %self.request.node, "the transmit thread panicked");
-        }
+        self.worker.stop_and_join();
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn thread(&self) -> &Supervised {
+        &self.worker
     }
 
     fn send(&self, command: TxCommand) -> Result<(), EngineError> {
@@ -92,6 +89,47 @@ impl TransmitState {
             return Err(self.disarmed());
         }
         Ok(())
+    }
+
+    /// Tells the transmitter its source now sits in `band`. A feed carries one rate, so a new rate
+    /// takes a new feed: its tap comes back for the source to write.
+    fn follow_source(&mut self, band: Band) -> Result<Option<(FeedFrom, TxFeedTap)>, EngineError> {
+        let Some(fed) = &self.feed else {
+            return Ok(None);
+        };
+        let from = fed.from;
+        let refed = if band.sample_rate == fed.band.sample_rate {
+            None
+        } else {
+            match fed.feeder.tap(band.sample_rate) {
+                Ok(tap) => Some((from, tap)),
+                Err(_) => return Err(self.disarmed()),
+            }
+        };
+        if band.center_hz != fed.band.center_hz {
+            self.send(TxCommand::Moved(band.center_hz))?;
+        }
+        if let Some(fed) = &mut self.feed {
+            fed.band = band;
+        }
+        Ok(refed)
+    }
+
+    /// The feed for a source that was replaced and now sits in `band`: the one kept while it
+    /// was gone, or a new one. A kept feed counts the wait as an underrun.
+    fn take_over(&mut self, band: Band) -> Option<TxFeedTap> {
+        let kept = self.feed.as_mut()?.parked.take();
+        if let Some(tap) = &kept {
+            tap.lapsed();
+        }
+        match self.follow_source(band) {
+            Ok(Some((_, tap))) => Some(tap),
+            Ok(None) => kept.or_else(|| self.feed.as_ref()?.feeder.tap(band.sample_rate).ok()),
+            Err(error) => {
+                tracing::debug!(%error, "a stopped transmitter was not handed its lane");
+                None
+            }
+        }
     }
 
     fn disarmed(&self) -> EngineError {
@@ -111,10 +149,76 @@ struct FeedFrom {
     channel: Option<u32>,
 }
 
+/// A transmitter's feed: where it is tapped, where that source sits now, and how the
+/// transmitter is handed the next feed.
+struct Fed {
+    from: FeedFrom,
+    band: Band,
+    feeder: Feeder,
+    /// The feed queued for a source whose radio is gone. The transmitter waits on it for as long
+    /// as it is kept here.
+    parked: Option<TxFeedTap>,
+}
+
+impl Fed {
+    /// Its source is gone for good, so the transmitter ends: on the kept feed let go here, or
+    /// on the one its lane died on before any was kept.
+    fn forfeit(&mut self) {
+        self.parked = None;
+        self.feeder.close();
+    }
+}
+
+/// The taps for the transmitters a radio's runtime feeds, made while it still runs so each
+/// transmitter has its next feed queued before the old one ends.
+#[derive(Default)]
+pub(crate) struct HeldFeeds(Vec<(FeedFrom, TxFeedTap)>);
+
+impl HeldFeeds {
+    /// The lane feeds, each with the stream that writes it, and the channel feeds, which wait for
+    /// their channel's host to be built again.
+    pub(crate) fn split(self) -> (Vec<(u32, DspCommand)>, ChannelFeeds) {
+        let mut lanes = Vec::new();
+        let mut channels = ChannelFeeds::default();
+        for (from, tap) in self.0 {
+            match from.channel {
+                None => lanes.push((from.stream, from.start(tap))),
+                Some(id) => {
+                    channels.0.insert(id, tap);
+                }
+            }
+        }
+        (lanes, channels)
+    }
+
+    fn take(&mut self, from: FeedFrom) -> Option<TxFeedTap> {
+        let at = self.0.iter().position(|(held, _)| *held == from)?;
+        Some(self.0.swap_remove(at).1)
+    }
+}
+
+/// Transmit feeds held for the channels a new runtime is about to host.
+#[derive(Default)]
+pub(crate) struct ChannelFeeds(HashMap<u32, TxFeedTap>);
+
+impl ChannelFeeds {
+    pub(crate) fn take(&mut self, channel: u32) -> Option<TxFeedTap> {
+        self.0.remove(&channel)
+    }
+}
+
 impl FeedFrom {
+    const fn lane(device_set: u32, stream: u32) -> Self {
+        Self {
+            device_set,
+            stream,
+            channel: None,
+        }
+    }
+
     fn band(self, state: &DeviceSetState) -> Option<Band> {
         match self.channel {
-            None => Some(radio_band(state, self.stream)),
+            None => Some(lane_band(state, self.stream)),
             Some(channel) => state
                 .baseband_plan(self.device_set, channel)
                 .ok()
@@ -162,6 +266,13 @@ fn radio_band(state: &DeviceSetState, stream: u32) -> Band {
     }
 }
 
+fn lane_band(state: &DeviceSetState, stream: u32) -> Band {
+    Band {
+        center_hz: state.lane_center(stream),
+        sample_rate: state.lane_rate(stream),
+    }
+}
+
 impl Inner {
     fn running(&self, ds: u32) -> Result<&DeviceSetState, EngineError> {
         let state = self
@@ -170,6 +281,15 @@ impl Inner {
             .ok_or(EngineError::DeviceSetNotFound(ds))?;
         if state.status != DeviceSetStatus::Running {
             return Err(refused("the radio is not running"));
+        }
+        Ok(state)
+    }
+
+    /// A radio whose lanes can feed a transmitter. A firmware sweep carries no IQ.
+    fn feeding(&self, ds: u32) -> Result<&DeviceSetState, EngineError> {
+        let state = self.running(ds)?;
+        if state.runtime.sweeping() {
+            return Err(refused(SWEEPING));
         }
         Ok(state)
     }
@@ -213,7 +333,7 @@ impl Inner {
                 band: encoded.ok_or_else(|| EngineError::EncoderNotRunning(node.clone()))?,
             },
             TransmitSource::Lane { device_set, stream } => {
-                let lane = self.running(*device_set)?;
+                let lane = self.feeding(*device_set)?;
                 lane.dsp_sender(*stream)?;
                 Planned::Feed {
                     from: FeedFrom {
@@ -221,14 +341,14 @@ impl Inner {
                         stream: *stream,
                         channel: None,
                     },
-                    band: radio_band(lane, *stream),
+                    band: lane_band(lane, *stream),
                 }
             }
             TransmitSource::Channel {
                 device_set,
                 channel,
             } => {
-                let lane = self.running(*device_set)?;
+                let lane = self.feeding(*device_set)?;
                 let tapped = lane.baseband_plan(*device_set, *channel)?;
                 Planned::Feed {
                     from: FeedFrom {
@@ -243,6 +363,13 @@ impl Inner {
                 }
             }
         };
+        if let Planned::Feed { from, .. } = &source
+            && let Some(holder) = self.feed_holder(ds, *from)
+        {
+            return Err(refused(format!(
+                "transmitter {holder} already sends this source"
+            )));
+        }
         Ok(Plan {
             radio: radio_band(state, 0),
             source,
@@ -250,31 +377,170 @@ impl Inner {
         })
     }
 
-    /// Tells every transmitter that sends from or through `ds` where that radio now sits.
-    pub(crate) fn transmitters_follow(&self, ds: u32) {
+    /// The transmitter on another radio already fed from `from`. A lane or channel carries one
+    /// feed, so a second would take it from the first.
+    fn feed_holder(&self, ds: u32, from: FeedFrom) -> Option<&str> {
+        self.device_sets
+            .iter()
+            .filter(|(id, _)| **id != ds)
+            .filter_map(|(_, state)| state.transmit.as_ref())
+            .find(|transmit| transmit.fed_from(from.device_set) == Some(from))
+            .map(|transmit| transmit.request.node.as_str())
+    }
+
+    /// Whether a transmitter sends what a lane of `ds` or a channel on it receives.
+    pub(crate) fn feeds_transmitter(&self, ds: u32) -> bool {
+        self.device_sets
+            .values()
+            .filter_map(|state| state.transmit.as_ref())
+            .any(|transmit| transmit.fed_from(ds).is_some())
+    }
+
+    /// A new feed for every transmitter fed from `ds`, queued while the runtime that writes the
+    /// current ones still runs.
+    pub(crate) fn hold_feeds(&self, ds: u32) -> HeldFeeds {
+        let feeds = self
+            .device_sets
+            .values()
+            .filter_map(|state| state.transmit.as_ref()?.feed.as_ref())
+            .filter(|fed| fed.from.device_set == ds)
+            .filter_map(|fed| {
+                fed.feeder
+                    .tap(fed.band.sample_rate)
+                    .ok()
+                    .map(|tap| (fed.from, tap))
+            })
+            .collect();
+        HeldFeeds(feeds)
+    }
+
+    /// Keeps a queued feed with every transmitter fed from `ds`, for the runtime that next
+    /// writes it: the one `held` brings, or a new one.
+    pub(crate) fn park_feeds(&mut self, ds: u32, mut held: HeldFeeds) {
+        for fed in self.fed_by(ds) {
+            fed.parked = held
+                .take(fed.from)
+                .or_else(|| fed.feeder.tap(fed.band.sample_rate).ok());
+        }
+    }
+
+    /// The feeds kept for the transmitters fed from `ds`, each counting the wait as an underrun.
+    /// A feed from a lane output stays kept until its array opens that lane again.
+    pub(crate) fn unpark_feeds(&mut self, ds: u32) -> HeldFeeds {
+        let physical = self
+            .device_sets
+            .get(&ds)
+            .map_or(0, DeviceSetState::physical_streams);
+        let feeds = self
+            .fed_by(ds)
+            .filter(|fed| fed.from.channel.is_some() || fed.from.stream < physical)
+            .filter_map(|fed| Some((fed.from, fed.parked.take()?)))
+            .inspect(|(_, tap)| tap.lapsed())
+            .collect();
+        HeldFeeds(feeds)
+    }
+
+    /// Lets go of the feeds kept for the transmitters fed from `ds`, or from one channel of it.
+    /// That source is not coming back, so they end with their feeds.
+    pub(crate) fn forfeit_feeds(&mut self, ds: u32, channel: Option<u32>) {
+        let gone = |fed: &&mut Fed| channel.is_none_or(|id| fed.from.channel == Some(id));
+        for fed in self.fed_by(ds).filter(gone) {
+            fed.forfeit();
+        }
+    }
+
+    /// Lets go of the feed kept for the transmitter fed from lane output `stream` of `ds`,
+    /// which closed.
+    pub(crate) fn forfeit_lane_feed(&mut self, ds: u32, stream: u32) {
+        let closed = FeedFrom::lane(ds, stream);
+        for fed in self.fed_by(ds).filter(|fed| fed.from == closed) {
+            fed.forfeit();
+        }
+    }
+
+    /// Hands the transmitter fed from lane output `stream` of `ds` on to the lane just opened
+    /// in its place.
+    pub(crate) fn refeed_lane(&mut self, ds: u32, stream: u32) {
+        let Some(band) = self
+            .device_sets
+            .get(&ds)
+            .map(|lane| lane_band(lane, stream))
+        else {
+            return;
+        };
+        let reopened = FeedFrom::lane(ds, stream);
+        let taps: Vec<TxFeedTap> = self
+            .device_sets
+            .values_mut()
+            .filter_map(|state| state.transmit.as_mut())
+            .filter(|transmit| transmit.fed_from(ds) == Some(reopened))
+            .filter_map(|transmit| transmit.take_over(band))
+            .collect();
+        if let Some(lane) = self.device_sets.get(&ds) {
+            for tap in taps {
+                lane.send_dsp(stream, reopened.start(tap));
+            }
+        }
+    }
+
+    fn fed_by(&mut self, ds: u32) -> impl Iterator<Item = &mut Fed> {
+        self.device_sets
+            .values_mut()
+            .filter_map(|state| state.transmit.as_mut()?.feed.as_mut())
+            .filter(move |fed| fed.from.device_set == ds)
+    }
+
+    /// Tells every transmitter that sends from or through `ds` where that radio now sits, and
+    /// gives a source that changed its rate the feed for it.
+    pub(crate) fn transmitters_follow(&mut self, ds: u32) {
         let Some(moved) = self.device_sets.get(&ds) else {
             return;
         };
-        for (id, state) in &self.device_sets {
-            let Some(transmit) = &state.transmit else {
+        let radio = radio_band(moved, 0);
+        let followers: Vec<(u32, Option<Band>)> = self
+            .device_sets
+            .iter()
+            .filter_map(|(id, state)| {
+                let transmit = state.transmit.as_ref()?;
+                let source = transmit.fed_from(ds).and_then(|from| from.band(moved));
+                (*id == ds || source.is_some()).then_some((*id, source))
+            })
+            .collect();
+        let mut refed = Vec::new();
+        for (id, source) in followers {
+            let Some(transmit) = self
+                .device_sets
+                .get_mut(&id)
+                .and_then(|state| state.transmit.as_mut())
+            else {
                 continue;
             };
-            let told = if *id == ds {
-                transmit.send(TxCommand::Radio(radio_band(moved, 0)))
+            let told = if id == ds {
+                transmit.send(TxCommand::Radio(radio))
             } else {
                 Ok(())
             };
-            let fed = match transmit.feed {
-                Some(from) if from.device_set == ds => from
-                    .band(moved)
-                    .map_or(Ok(()), |band| transmit.send(TxCommand::Feed(band))),
-                _ => Ok(()),
-            };
-            let told = told.and(fed);
-            if let Err(error) = told {
-                tracing::debug!(ds = *id, %error, "a stopped transmitter was not retuned");
+            let fed = source.map_or(Ok(()), |band| {
+                transmit.follow_source(band).map(|tap| refed.extend(tap))
+            });
+            if let Err(error) = told.and(fed) {
+                tracing::debug!(ds = id, %error, "a stopped transmitter was not retuned");
             }
         }
+        if let Some(lane) = self.device_sets.get(&ds) {
+            for (from, tap) in refed {
+                lane.send_dsp(from.stream, from.start(tap));
+            }
+        }
+    }
+}
+
+impl TransmitState {
+    fn fed_from(&self, ds: u32) -> Option<FeedFrom> {
+        self.feed
+            .as_ref()
+            .map(|fed| fed.from)
+            .filter(|from| from.device_set == ds)
     }
 }
 
@@ -286,20 +552,25 @@ struct Started {
 
 fn start(plan: Plan, request: &TransmitRequest) -> Result<Started, EngineError> {
     let shared = Arc::new(TxShared::default());
-    let (source, tap, air) = match plan.source {
+    let (source, tap, air, feed) = match plan.source {
         Planned::Encoded { node, band } => {
             shared.declare_channel(band.width_hz);
             let (air, source) = worker::encoded(band.rate, &shared);
-            (source, None, Some((node, air)))
+            (source, None, Some((node, air)), None)
         }
         Planned::Feed { from, band } => {
-            let (tap, source) = worker::feed(band, &shared);
-            (source, Some((from, tap)), None)
+            let (tap, source, feeder) = worker::feed(band, &shared);
+            let fed = Fed {
+                from,
+                band,
+                feeder,
+                parked: None,
+            };
+            (source, Some((from, tap)), None, Some(fed))
         }
     };
     let (commands, received) = mpsc::channel();
     let stream = plan.runtime.lock().tx_start()?;
-    let stop = Arc::new(AtomicBool::new(false));
     let worker = Worker::new(
         stream,
         source,
@@ -307,22 +578,20 @@ fn start(plan: Plan, request: &TransmitRequest) -> Result<Started, EngineError> 
         request.settings.clone(),
         shared.clone(),
     );
-    let halt = stop.clone();
-    let handle = std::thread::Builder::new()
-        .name("sdrmm-transmit".to_owned())
-        .spawn(move || {
-            sdrmm_device::schedule::claim(sdrmm_device::Latency::Critical);
-            worker.run(&received, &halt);
-        })
-        .map_err(|error| refused(format!("spawn transmit thread: {error}")))?;
-    let feed = tap.as_ref().map(|(from, _)| *from);
+    let died = shared.clone();
+    let worker = Supervised::spawn(
+        "sdrmm-transmit",
+        Latency::Critical,
+        move |fault| died.died(fault),
+        move |stop| worker.run(&received, &stop),
+    )
+    .map_err(|error| refused(format!("spawn transmit thread: {error}")))?;
     let state = TransmitState {
         request: request.clone(),
         feed,
         commands,
         shared,
-        stop,
-        worker: Some(handle),
+        worker,
         seen: Seen {
             phase: TransmitPhase::Idle,
             bursts: 0,
@@ -360,9 +629,10 @@ impl Engine {
             .running(ds)
             .is_ok_and(|radio| radio.transmit.is_none());
         let fed = tap.as_ref().is_none_or(|(from, _)| {
-            inner
-                .running(from.device_set)
-                .is_ok_and(|lane| from.band(lane).is_some() && lane.dsp_sender(from.stream).is_ok())
+            inner.feed_holder(ds, *from).is_none()
+                && inner.feeding(from.device_set).is_ok_and(|lane| {
+                    from.band(lane).is_some() && lane.dsp_sender(from.stream).is_ok()
+                })
         });
         if !(free && fed) {
             drop(inner);
@@ -400,7 +670,10 @@ impl Engine {
                 .device_sets
                 .get_mut(&ds)
                 .and_then(|state| state.transmit.take());
-            if let Some(from) = taken.as_ref().and_then(|transmit| transmit.feed)
+            if let Some(from) = taken
+                .as_ref()
+                .and_then(|transmit| transmit.feed.as_ref())
+                .map(|fed| fed.from)
                 && let Some(lane) = inner.device_sets.get(&from.device_set)
             {
                 lane.send_dsp(from.stream, from.stop());
@@ -457,3 +730,6 @@ impl Engine {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -11,7 +11,7 @@ use std::{
 use sdrmm_device::{DeviceError, lock};
 
 use crate::{
-    api::{DevHandle, InitOutcome, Sdrplay},
+    api::{DevHandle, InitOutcome, Sdrplay, UninitOutcome},
     ffi,
 };
 
@@ -30,6 +30,8 @@ pub struct FakeApi {
     selected: AtomicBool,
     streaming: AtomicBool,
     refuse_uninit: AtomicBool,
+    slave_streaming: AtomicBool,
+    stop_pending: AtomicBool,
     pending_inits: AtomicU32,
     updates: Mutex<Vec<(c_int, c_uint, c_uint)>>,
     callbacks: Mutex<Option<(ffi::CallbackFnsT, ContextPtr)>>,
@@ -79,6 +81,8 @@ impl FakeApi {
             selected: AtomicBool::new(false),
             streaming: AtomicBool::new(false),
             refuse_uninit: AtomicBool::new(false),
+            slave_streaming: AtomicBool::new(false),
+            stop_pending: AtomicBool::new(false),
             pending_inits: AtomicU32::new(0),
             updates: Mutex::new(Vec::new()),
             callbacks: Mutex::new(None),
@@ -142,6 +146,26 @@ impl FakeApi {
 
     pub fn refuse_uninit(&self) {
         self.refuse_uninit.store(true, Ordering::Release);
+    }
+
+    pub fn attach_slave(&self) {
+        self.slave_streaming.store(true, Ordering::Release);
+    }
+
+    #[must_use]
+    pub fn is_stop_pending(&self) -> bool {
+        self.stop_pending.load(Ordering::Acquire)
+    }
+
+    pub fn stop_slave(&self) {
+        self.slave_streaming.store(false, Ordering::Release);
+        self.raise(
+            ffi::EVENT_RSPDUO_MODE_CHANGE,
+            ffi::TUNER_B,
+            ffi::EventParamsT {
+                rsp_duo_mode_params: ffi::DUO_EVENT_SLAVE_UNINITIALISED,
+            },
+        );
     }
 
     #[must_use]
@@ -292,13 +316,17 @@ impl Sdrplay for FakeApi {
         Ok(InitOutcome::Started)
     }
 
-    fn uninit(&self, _dev: DevHandle) -> Result<(), DeviceError> {
+    fn uninit(&self, _dev: DevHandle) -> Result<UninitOutcome, DeviceError> {
         if self.refuse_uninit.load(Ordering::Acquire) {
             return Err(DeviceError::Io("stopping the SDRplay stream".to_string()));
         }
+        if self.slave_streaming.load(Ordering::Acquire) {
+            self.stop_pending.store(true, Ordering::Release);
+            return Ok(UninitOutcome::SlavePending);
+        }
         self.streaming.store(false, Ordering::Release);
         *lock(&self.callbacks) = None;
-        Ok(())
+        Ok(UninitOutcome::Stopped)
     }
 
     fn update(

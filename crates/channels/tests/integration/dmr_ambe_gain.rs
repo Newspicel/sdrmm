@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::path::Path;
+use std::{ops::Range, path::Path};
 
 use crate::common::{
     BAUD, DEVIATION_HZ, RATE, RRC_ALPHA, STEADY_PREAMBLE, STEADY_TAIL, UW_SYMBOLS, alternating,
@@ -15,8 +15,9 @@ use sdrmm_modem::cpm::TIMING_BW_BURST;
 use sdrmm_modem_test_support::ber::{
     Curve, CurvePoint,
     impair::{Awgn, ChannelSpec, Impairment},
+    limits::DB_ALLOWANCE,
     rng::Rng,
-    sweep,
+    sweep::{self, Measured},
 };
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +33,29 @@ const SEED: u64 = 0x0a3b;
 
 const FULL_MIN_ERRORS: u64 = 600;
 const FULL_MAX_TRIALS: u64 = 30_000;
+
+/// The grid points the quick check re-measures as the full sweep does. Past them a point
+/// spends its 30 000 trials on a handful of errors.
+const SMOKE: Range<usize> = 0..2;
+
+struct Side {
+    file: &'static str,
+    name: &'static str,
+    tally: fn(&PointStats) -> Tally,
+}
+
+const SIDES: [Side; 2] = [
+    Side {
+        file: "dmr_ambe_hard.json",
+        name: "hard",
+        tally: |p| p.hard,
+    },
+    Side {
+        file: "dmr_ambe_soft.json",
+        name: "soft",
+        tally: |p| p.soft,
+    },
+];
 
 const AT_BER: f64 = 1e-3;
 /// The soft path must not lose to the hard one. Its gain at BER 1e-3 shrank from 6 dB once burst
@@ -196,6 +220,24 @@ struct CodedCurves {
     uncorrectable: Curve,
 }
 
+impl CodedCurves {
+    fn over(&self, points: &Range<usize>) -> Self {
+        let cut = |curve: &Curve| Curve {
+            label: curve.label.clone(),
+            points: curve
+                .points
+                .get(points.clone())
+                .unwrap_or(&curve.points)
+                .to_vec(),
+        };
+        Self {
+            ber: cut(&self.ber),
+            fer: cut(&self.fer),
+            uncorrectable: cut(&self.uncorrectable),
+        }
+    }
+}
+
 fn coded_curves(
     points: &[PointStats],
     tally: impl Fn(&PointStats) -> Tally,
@@ -280,23 +322,16 @@ fn the_soft_decoder_never_trails_the_hard_one() {
 
 #[test]
 fn coded_curves_match_committed_baselines() {
-    let hard: CodedCurves = load(&baseline_path("dmr_ambe_hard.json"));
-    let soft: CodedCurves = load(&baseline_path("dmr_ambe_soft.json"));
-    let points: Vec<PointStats> = GRID[..2]
-        .iter()
-        .enumerate()
-        .map(|(i, &db)| measure_point(db, i, SEED, FULL_MIN_ERRORS, FULL_MAX_TRIALS))
+    let points: Vec<PointStats> = SMOKE
+        .map(|i| measure_point(GRID[i], i, SEED, FULL_MIN_ERRORS, FULL_MAX_TRIALS))
         .collect();
-    let measured_hard = coded_curves(&points, |p| p.hard, "hard");
-    let measured_soft = coded_curves(&points, |p| p.soft, "soft");
-    for (name, measured, committed) in [
-        ("hard ber", &measured_hard.ber, &hard.ber),
-        ("hard fer", &measured_hard.fer, &hard.fer),
-        ("soft ber", &measured_soft.ber, &soft.ber),
-        ("soft fer", &measured_soft.fer, &soft.fer),
-    ] {
-        let worst = sweep::worst_penalty_db_vs_curve(measured, committed, GRID[0], GRID[1]);
-        assert!(worst.abs() < 0.5, "{name} drift vs committed: {worst} dB");
+    for side in &SIDES {
+        let committed: CodedCurves = load(&baseline_path(side.file));
+        assert_curves_match(
+            side.file,
+            &coded_curves(&points, side.tally, side.name),
+            &committed.over(&SMOKE),
+        );
     }
 }
 
@@ -340,32 +375,30 @@ fn print_point(p: &PointStats) {
     );
 }
 
+/// Bit errors come a wrong frame at a time; frames fail one by one.
 fn assert_curves_match(name: &str, measured: &CodedCurves, committed: &CodedCurves) {
-    for (what, m, c) in [
-        ("ber", &measured.ber, &committed.ber),
-        ("fer", &measured.fer, &committed.fer),
+    let wrong_frames: Vec<u64> = measured.fer.points.iter().map(|p| p.errors).collect();
+    let faults: Vec<String> = [
+        (
+            "ber",
+            Measured::clumped(measured.ber.clone(), &wrong_frames),
+            &committed.ber,
+        ),
+        (
+            "fer",
+            Measured::scattered(measured.fer.clone()),
+            &committed.fer,
+        ),
         (
             "uncorrectable",
-            &measured.uncorrectable,
+            Measured::scattered(measured.uncorrectable.clone()),
             &committed.uncorrectable,
         ),
-    ] {
-        assert_eq!(
-            m.points.len(),
-            c.points.len(),
-            "{name} {what}: grid changed"
-        );
-        for (mp, cp) in m.points.iter().zip(&c.points) {
-            let ratio = (mp.rate().max(1e-12) / cp.rate().max(1e-12)).log10().abs();
-            assert!(
-                ratio < 0.1,
-                "{name} {what} at {} dB: committed {:.3e}, measured {:.3e}",
-                cp.ebn0_db,
-                cp.rate(),
-                mp.rate()
-            );
-        }
-    }
+    ]
+    .iter()
+    .flat_map(|(what, m, c)| sweep::curve_faults(&format!("{name} {what}"), m, &c.points))
+    .collect();
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
 #[test]
@@ -405,7 +438,7 @@ fn measure_soft_ambe_gain_full() {
     if path.exists() {
         let committed: GainRecord = load(&path);
         assert!(
-            (gain.gain_db - committed.gain_db).abs() < 0.5,
+            (gain.gain_db - committed.gain_db).abs() < DB_ALLOWANCE,
             "gain drifted: committed {} dB, measured {} dB",
             committed.gain_db,
             gain.gain_db

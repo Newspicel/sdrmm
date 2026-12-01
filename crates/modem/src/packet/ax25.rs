@@ -17,12 +17,13 @@ pub struct Address {
     pub repeated: bool,
 }
 
-/// One seven octet address field, `None` unless it is a padded alphanumeric callsign.
+/// Whether `field` is the last address field, `None` unless it is a padded alphanumeric
+/// callsign: what [`decode_address`] checks, without making the callsign's text.
 #[must_use]
-pub fn decode_address(field: &[u8]) -> Option<Address> {
+pub fn address_ends(field: &[u8]) -> Option<bool> {
     let (&ssid_octet, chars) = field.split_last()?;
-    let mut call = String::with_capacity(9);
     let mut padded = false;
+    let mut named = false;
     for &octet in chars {
         if octet & 1 != 0 {
             return None;
@@ -35,11 +36,23 @@ pub fn decode_address(field: &[u8]) -> Option<Address> {
         if padded || !c.is_ascii_alphanumeric() {
             return None;
         }
-        call.push(c);
+        named = true;
     }
-    if call.is_empty() {
-        return None;
-    }
+    named.then_some(ssid_octet & 1 != 0)
+}
+
+/// One seven octet address field, `None` unless it is a padded alphanumeric callsign.
+#[must_use]
+pub fn decode_address(field: &[u8]) -> Option<Address> {
+    address_ends(field)?;
+    let (&ssid_octet, chars) = field.split_last()?;
+    let mut call = String::with_capacity(9);
+    call.extend(
+        chars
+            .iter()
+            .map(|&octet| char::from(octet >> 1))
+            .filter(|&c| c != ' '),
+    );
     let ssid = ssid_octet >> 1 & 0x0F;
     if ssid != 0 {
         call.push('-');

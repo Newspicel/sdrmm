@@ -1,15 +1,7 @@
 import limits from "../generated/limits.json" with { type: "json" };
+import type { components } from "../generated/schema";
 
-export interface Bounds {
-  min: number;
-  max: number;
-  above?: boolean;
-}
-
-export interface BandLimits {
-  offset_hz: Bounds;
-  bandwidth_hz: Bounds;
-}
+export type Bounds = components["schemas"]["Bounds_f64"];
 
 export const LIGHT_SPEED_M_S = limits.light_speed_m_s;
 export const BAND_SEED_HZ = limits.band_seed_hz;
@@ -44,6 +36,12 @@ export const WORKSPACE_STATE_VERSION = limits.workspace_state_version;
 export const WORKSPACE_SNAPSHOT_VERSION = limits.workspace_snapshot_version;
 export const VOICE_CHAT_LIMITS = limits.voice_chat;
 export const ACCOUNT_LIMITS = limits.account;
+export const TRUNK_LIMITS = limits.trunk;
+export const PRE_ROLL_LIMITS = limits.pre_roll;
+export const TRANSMIT_LIMITS = limits.transmit;
+export const RECORDING_LIMITS = limits.recording;
+export const POSITION_LIMITS = limits.position;
+export const EVENT_OUTPUT_LIMITS = limits.event_output;
 
 export function lowest(bounds: Bounds, step: number): number {
   return bounds.above === true ? bounds.min + step : bounds.min;

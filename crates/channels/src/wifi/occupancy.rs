@@ -165,7 +165,11 @@ impl NativeChannel for WifiOccupancyChannel {
 }
 
 impl Channel for WifiOccupancyChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         if params.span != self.params.span {
             return Err(ChannelError::InvalidSettings(
@@ -179,10 +183,6 @@ impl Channel for WifiOccupancyChannel {
             self.rebuild();
         }
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.rebuild();
     }
 
     fn needs_gated_input(&self) -> bool {

@@ -9,7 +9,7 @@ mod air;
 
 fn channel() -> Mpt1327Channel {
     Mpt1327Channel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::of(&Mpt1327Params::default()).expect("mpt1327 settings")),
     )
     .expect("mpt1327 channel")

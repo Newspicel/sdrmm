@@ -1,16 +1,17 @@
 use serde_json::{Map, Value, json};
 
 use super::frame::{
-    ACCESS_DL, ACCESS_UL, FrameKind, MESSAGING_BCH_POLY, RINGALERT_BCH_POLY, bits_to_u8,
+    ACCESS_DL, ACCESS_UL, FrameKind, MESSAGING_BCH_POLY, Payload, RINGALERT_BCH_POLY, bits_to_u8,
     bits_to_u32, classify, ecc_blocks, pair_blocks, ra_blocks, strip_fill,
 };
-use super::ira::{IridiumFrame, parse_bc, parse_ra};
+use super::ira::{IridiumFrame, is_ra, parse_bc, parse_ra};
 use super::itl::decode_itl;
 use super::lcw::{DaFrame, Lcw, decode_da, decode_da_soft, decode_lcw};
 use super::ms::{MsBody, PagerReassembler};
 use super::sbd::SbdReassembler;
 use super::{iip, ms, u3, voice};
 use sdrmm_crypto::hex_string as hex;
+use sdrmm_decoder::Tally;
 
 const DA_FRAME_TYPE: u8 = 2;
 const DA_MAX_LCW_ERRORS: u32 = 6;
@@ -32,13 +33,14 @@ impl Reassembly {
         }
     }
 
+    /// Hands the frames a burst decodes into to `out`.
     pub fn handle(
         &mut self,
         bits: &[u8],
         reliability: &[f32],
         time: f64,
         freq: f64,
-        out: &mut Vec<IridiumFrame>,
+        out: &mut dyn FnMut(IridiumFrame),
     ) {
         let payload = if bits.len() > 24 { &bits[24..] } else { bits };
         let ones: usize = payload.iter().map(|&b| usize::from(b)).sum();
@@ -47,16 +49,16 @@ impl Reassembly {
         }
         if let Some((frame, body)) = decode_simplex(bits) {
             if let Some(full) = body.and_then(|body| self.page(&body, time)) {
-                out.push(full);
+                out(full);
             }
-            out.push(frame);
+            out(frame);
             return;
         }
         let Some((lcw, data)) = lcw_frame(bits) else {
             return;
         };
         if lcw.frame_type != DA_FRAME_TYPE {
-            out.push(traffic_frame(&lcw, &data[LCW_BITS..]));
+            out(traffic_frame(&lcw, &data[LCW_BITS..]));
             return;
         }
         let hard = decode_da(&data[LCW_BITS..]);
@@ -67,14 +69,19 @@ impl Reassembly {
         let Some(da) = hard.clone().filter(|da| da.crc_ok).or_else(soft).or(hard) else {
             return;
         };
-        out.push(ida_frame(&da, &lcw));
+        out(ida_frame(&da, &lcw));
         let uplink = bits[..24] == ACCESS_UL[..];
         if let Some(message) = self.sbd.push(&da, time, freq, uplink) {
-            out.push(IridiumFrame {
+            out(IridiumFrame {
                 acars: message.acars,
                 ..IridiumFrame::new(message.kind, message.details)
             });
         }
+    }
+
+    /// Messages the SBD and pager layers lost since the last call.
+    pub fn take_lost(&mut self) -> Tally {
+        std::mem::take(&mut self.sbd.lost) + std::mem::take(&mut self.pager.lost)
     }
 
     fn page(&mut self, body: &MsBody, time: f64) -> Option<IridiumFrame> {
@@ -86,8 +93,9 @@ impl Reassembly {
     }
 }
 
+/// Whether a burst decodes into a frame, told without the heap.
 pub fn is_valid(bits: &[u8]) -> bool {
-    decode_simplex(bits).is_some()
+    simplex(bits).is_some()
         || lcw_frame(bits).is_some_and(|(lcw, data)| {
             lcw.frame_type != DA_FRAME_TYPE
                 || decode_da(&data[LCW_BITS..]).is_some_and(|da| da.crc_ok)
@@ -104,46 +112,72 @@ pub fn decode_bits(bits: &[u8]) -> Option<IridiumFrame> {
     decode_simplex(bits).map(|(frame, _)| frame)
 }
 
-fn decode_simplex(bits: &[u8]) -> Option<(IridiumFrame, Option<MsBody>)> {
+/// A simplex burst repaired and found to carry a frame, not yet written out.
+enum Simplex<'a> {
+    Ring {
+        payload: Payload,
+        fixed: u32,
+    },
+    Broadcast {
+        kind: u32,
+        payload: Payload,
+        fixed: u32,
+    },
+    Message(Payload),
+    TimeLocation(&'a [u8]),
+}
+
+fn simplex(bits: &[u8]) -> Option<Simplex<'_>> {
     let data = access_payload(bits)?;
     match classify(data) {
         FrameKind::Ra => {
             let mut blocks = ra_blocks(data);
             strip_fill(&mut blocks);
             let (payload, fixed) = ecc_blocks(&blocks, RINGALERT_BCH_POLY);
-            parse_ra(&payload, fixed).map(|frame| (frame, None))
+            is_ra(&payload).then_some(Simplex::Ring { payload, fixed })
         }
         FrameKind::Bc => {
             let (payload, fixed) = ecc_blocks(&pair_blocks(&data[6..]), RINGALERT_BCH_POLY);
-            (!payload.is_empty())
-                .then(|| (parse_bc(bits_to_u32(&data[..3]), &payload, fixed), None))
+            let kind = bits_to_u32(&data[..3]);
+            (!payload.is_empty()).then_some(Simplex::Broadcast {
+                kind,
+                payload,
+                fixed,
+            })
         }
-        FrameKind::Ms => decode_messaging(data),
-        FrameKind::Itl => {
-            let details = decode_itl(&data[96..]).map_or_else(
-                || json!({ "type": "time-location", "payload_bits": data.len() - 96 }),
-                |frame| frame.to_json(),
-            );
-            Some((IridiumFrame::new("itl", details), None))
+        FrameKind::Ms => {
+            let mut blocks = pair_blocks(&data[32..]);
+            strip_fill(&mut blocks);
+            let (payload, _) = ecc_blocks(&blocks, MESSAGING_BCH_POLY);
+            ms::is_frame(payload.as_chunks::<21>().0).then_some(Simplex::Message(payload))
         }
+        FrameKind::Itl => Some(Simplex::TimeLocation(&data[96..])),
         FrameKind::Lw | FrameKind::Unknown => None,
     }
 }
 
-fn decode_messaging(data: &[u8]) -> Option<(IridiumFrame, Option<MsBody>)> {
-    let mut blocks = pair_blocks(&data[32..]);
-    strip_fill(&mut blocks);
-    let (payload, _) = ecc_blocks(&blocks, MESSAGING_BCH_POLY);
-    let blocks21: Vec<Vec<u8>> = payload
-        .as_chunks::<21>()
-        .0
-        .iter()
-        .map(|block| block.to_vec())
-        .collect();
-    let frame = ms::parse(&blocks21)?;
-    let details = serde_json::to_value(&frame)
-        .unwrap_or_else(|error| json!({ "serialization_error": error.to_string() }));
-    Some((IridiumFrame::new("msg", details), frame.body))
+fn decode_simplex(bits: &[u8]) -> Option<(IridiumFrame, Option<MsBody>)> {
+    match simplex(bits)? {
+        Simplex::Ring { payload, fixed } => parse_ra(&payload, fixed).map(|frame| (frame, None)),
+        Simplex::Broadcast {
+            kind,
+            payload,
+            fixed,
+        } => Some((parse_bc(kind, &payload, fixed), None)),
+        Simplex::Message(payload) => {
+            let frame = ms::parse(payload.as_chunks::<21>().0)?;
+            let details = serde_json::to_value(&frame)
+                .unwrap_or_else(|error| json!({ "serialization_error": error.to_string() }));
+            Some((IridiumFrame::new("msg", details), frame.body))
+        }
+        Simplex::TimeLocation(payload) => {
+            let details = decode_itl(payload).map_or_else(
+                || json!({ "type": "time-location", "payload_bits": payload.len() }),
+                |frame| frame.to_json(),
+            );
+            Some((IridiumFrame::new("itl", details), None))
+        }
+    }
 }
 
 fn lcw_frame(bits: &[u8]) -> Option<(Lcw, &[u8])> {

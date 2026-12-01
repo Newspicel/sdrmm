@@ -46,6 +46,8 @@ pub(super) struct Discriminator {
     rate: f64,
     /// The narrowest band the video itself needs either side.
     floor_hz: f64,
+    /// How far an embedded sound subcarrier reaches past the picture's own swing.
+    sound_hz: f64,
     filters: Vec<(f64, Decimator)>,
     chosen: Option<usize>,
     candidate: (Option<usize>, u32),
@@ -60,12 +62,14 @@ pub(super) struct Discriminator {
 }
 
 impl Discriminator {
-    /// A discriminator at `rate` that never narrows below `floor_hz` either side.
-    pub fn new(rate: f64, floor_hz: f64) -> Self {
+    /// A discriminator at `rate` that never narrows below `floor_hz` either side, nor below
+    /// the swing plus `sound_hz`, so a subcarrier's sidebands survive wherever the carrier is.
+    pub fn new(rate: f64, floor_hz: f64, sound_hz: f64) -> Self {
         Self {
             prev: Complex::new(1.0, 0.0),
             rate,
             floor_hz,
+            sound_hz,
             filters: IF_HALF_WIDTHS_HZ
                 .iter()
                 .filter(|&&hz| hz < IF_MAX_SHARE * rate)
@@ -112,7 +116,7 @@ impl Discriminator {
             *power += IF_TRACK * (f64::from(bin.norm_sqr()) - *power);
         }
         let wanted = occupied_half(&self.power, &mut self.sorted, self.rate)
-            .map(|hz| (IF_MARGIN * hz).max(self.floor_hz));
+            .map(|hz| (IF_MARGIN * hz + self.sound_hz).max(self.floor_hz));
         let pick = wanted.and_then(|hz| self.filters.iter().position(|&(width, _)| width >= hz));
         self.candidate = if self.candidate.0 == pick {
             (pick, self.candidate.1 + 1)
@@ -157,6 +161,23 @@ impl Detector {
     /// Synchronous AM with a Nyquist slope: `video` and `ramp` are shares of the rate.
     pub fn am(video: f64, ramp: f64) -> Self {
         Self::Synchronous(Box::new(Synchronous::new(video, ramp)))
+    }
+
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub fn hold(&mut self, block: usize) {
+        match self {
+            Self::Synchronous(detector) => {
+                for rail in [
+                    &mut detector.re,
+                    &mut detector.im,
+                    &mut detector.even_out,
+                    &mut detector.odd_out,
+                ] {
+                    rail.reserve(block);
+                }
+            }
+            Self::Discriminator(fm) => fm.filtered.reserve(block + fm.delay.len()),
+        }
     }
 
     pub fn process(&mut self, iq: &[Complex<f32>], video: &mut Vec<f32>) {
@@ -385,6 +406,21 @@ impl Rate {
         )))
     }
 
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub fn hold(&mut self, block: usize) {
+        if let Self::Resample(resampler) = self {
+            resampler.hold(block);
+        }
+    }
+
+    /// The most samples a block of `block` comes out as.
+    pub fn longest_output(&self, block: usize) -> usize {
+        match self {
+            Self::Same => block,
+            Self::Resample(resampler) => resampler.longest_output(block),
+        }
+    }
+
     pub fn process(&mut self, video: &[f32], out: &mut Vec<f32>) {
         match self {
             Self::Same => {
@@ -430,6 +466,17 @@ impl SoundDecoder {
             demodulated: Vec::new(),
             real_iq: Vec::new(),
         })
+    }
+
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    pub fn holding(mut self, block: usize) -> Self {
+        let sound = self.ddc.longest_output(block);
+        self.ddc.hold(block);
+        self.discriminator = self.discriminator.holding(sound);
+        self.baseband.reserve(sound);
+        self.demodulated.reserve(sound);
+        self.real_iq.reserve(block);
+        self
     }
 
     pub fn process_iq(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {

@@ -27,11 +27,14 @@ pub struct Frame {
     pub tag: Option<String>,
 }
 
-/// Every sample directory whose name starts with `prefix`, or none without the checkout.
-pub fn samples(prefix: &str) -> Vec<Sample> {
-    let Ok(root) = std::env::var("KNOWN_KEY_SAMPLES") else {
-        return Vec::new();
-    };
+/// Every sample directory whose name starts with `prefix`, or `None` without the checkout,
+/// which the test then skips.
+pub fn samples(prefix: &str) -> Option<Vec<Sample>> {
+    let root = sdrmm_test_support::reference_data::known_key_samples()?;
+    Some(samples_in(&root, prefix))
+}
+
+fn samples_in(root: &Path, prefix: &str) -> Vec<Sample> {
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(root)
         .expect("sample checkout")
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))

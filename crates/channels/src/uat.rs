@@ -31,6 +31,10 @@ const BANDWIDTH_HZ: f64 = 1_300_000.0;
 const HOME_HZ: f64 = 978_000_000.0;
 /// A ground station repeats a report every few minutes; it is passed on once in this window.
 const REPEAT_HOLD_S: f64 = 600.0;
+/// The longest repeat key: the product, four length-prefixed parts, and their text. A generic
+/// report cuts all four from one text; a TWGO record adds its place and time.
+const MOST_KEY: usize =
+    2 + 4 * 9 + 2 * uplink::MOST_TEXT + uplink::MOST_PLACE + uplink::MOST_ISSUED;
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "uat".to_owned(),
@@ -49,7 +53,8 @@ pub struct UatChannel {
     fisb: bool,
     receiver: Receiver,
     recent: RecentFrames,
-    reports: Vec<FisbReport>,
+    scratch: uplink::Scratch,
+    repeat_key: Vec<u8>,
     mapping: Mapping,
 }
 
@@ -67,35 +72,37 @@ impl NativeChannel for UatChannel {
         let p = params(&settings)?;
         Ok(Self {
             fisb: p.fisb,
-            receiver: Receiver::new(),
+            receiver: Receiver::new().holding(ctx.largest_block),
             recent: RecentFrames::new((REPEAT_HOLD_S * INPUT_RATE_HZ) as u64),
-            reports: Vec::new(),
+            scratch: uplink::Scratch::new(),
+            repeat_key: Vec::with_capacity(MOST_KEY),
             mapping: Mapping::natural(2),
         })
     }
 }
 
 impl Channel for UatChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         self.fisb = params(&settings)?.fisb;
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.receiver.reset();
-        self.recent.clear();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
         let mut sink = EventSink {
             fisb: self.fisb,
             recent: &mut self.recent,
-            reports: &mut self.reports,
+            scratch: &mut self.scratch,
+            repeat_key: &mut self.repeat_key,
             events: &mut out.events,
         };
         self.receiver.set_tapping(out.symbols.wanted());
         self.receiver.process(iq, &mut sink);
         self.recent.advance(iq.len());
+        out.book(&mut self.receiver.lost);
         let offset_hz = f64::from(self.receiver.centre()) * INPUT_RATE_HZ / TAU;
         if !self.receiver.soft().is_empty() {
             out.symbols.levels(
@@ -107,16 +114,13 @@ impl Channel for UatChannel {
             );
         }
     }
-
-    fn rejected(&self) -> u32 {
-        self.receiver.rejected()
-    }
 }
 
 struct EventSink<'a> {
     fisb: bool,
     recent: &'a mut RecentFrames,
-    reports: &'a mut Vec<FisbReport>,
+    scratch: &'a mut uplink::Scratch,
+    repeat_key: &'a mut Vec<u8>,
     events: &'a mut Vec<DecoderEvent>,
 }
 
@@ -129,16 +133,41 @@ impl Sink for EventSink<'_> {
                 self.events.push(DecoderEvent::of(&message));
             }
             Heard::Uplink { data, .. } if self.fisb => {
+                let (recent, key, events) =
+                    (&mut *self.recent, &mut *self.repeat_key, &mut *self.events);
                 for apdu in uplink::apdus(data) {
-                    uplink::reports(&apdu, self.reports);
-                }
-                for report in self.reports.drain(..) {
-                    if self.recent.first(report.text.as_bytes()) {
-                        self.events.push(DecoderEvent::of(&report));
-                    }
+                    uplink::reports(&apdu, self.scratch, &mut |report| {
+                        write_repeat_key(&report, key);
+                        if recent.first(key) {
+                            events.push(DecoderEvent::of(&report.owned()));
+                        }
+                    });
                 }
             }
             Heard::Uplink { .. } => {}
+        }
+    }
+}
+
+/// Every part of a report, each length-prefixed, so two stations' reports with the same body
+/// stay apart.
+fn write_repeat_key(report: &uplink::Report<'_>, key: &mut Vec<u8>) {
+    key.clear();
+    key.extend_from_slice(&report.product_id.to_be_bytes());
+    let parts = [
+        Some(report.product),
+        report.location,
+        report.issued,
+        Some(report.text),
+    ];
+    for part in parts {
+        match part {
+            Some(part) => {
+                key.push(1);
+                key.extend_from_slice(&(part.len() as u64).to_be_bytes());
+                key.extend_from_slice(part.as_bytes());
+            }
+            None => key.push(0),
         }
     }
 }

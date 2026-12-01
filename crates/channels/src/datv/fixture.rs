@@ -3,7 +3,7 @@ use crate::builtin::fixtures::{Fixture, Positive, reads};
 use sdrmm_wire::ChannelParams;
 
 pub(crate) fn datv_decoder() -> Positive {
-    reads(&[r#""protocol":2048"#, r#""name":"GSE-1-0.bin""#]).hearing(|| signal().heard())
+    reads(&[r#""protocol":2048"#, r#""name":"GSE-1-0.bin""#]).hearing(signal)
 }
 
 fn signal() -> Fixture {

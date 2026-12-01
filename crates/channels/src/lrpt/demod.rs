@@ -2,16 +2,14 @@ use std::f32::consts::TAU;
 
 use crate::lrpt::LrptMode;
 use num_complex::Complex;
-use sdrmm_dsp::design_rrc;
+use sdrmm_dsp::{LockGate, design_rrc};
 
 pub const ROLL_OFF: f64 = 0.6;
 const FILTER_SPAN: usize = 6;
 const SOFT_GAIN: f32 = 64.0;
 const SOFT_LIMIT: f32 = 127.0;
 const POWER_SMOOTHING: f32 = 1.0 / 512.0;
-const LOCK_SMOOTHING: f32 = 1.0 / 256.0;
-const LOCK_ENTER: f32 = 0.4;
-const LOCK_LEAVE: f32 = 0.15;
+const LOCK: LockGate = LockGate::new(1.0 / 256.0, 0.4, 0.15);
 const FLL_GAIN: f32 = 1e-4;
 const MAX_STEP: f32 = 0.35;
 const CARRIER_BANDWIDTH: f32 = 0.006;
@@ -95,8 +93,7 @@ pub struct Demod {
     trim: f32,
     strobes: Strobes,
     symbol_power: f32,
-    lock: f32,
-    locked: bool,
+    lock: LockGate,
     carrier: LoopGains,
     tap_every: usize,
     tap_count: usize,
@@ -120,8 +117,7 @@ impl Demod {
             trim: 0.0,
             strobes: Strobes::default(),
             symbol_power: 1e-9,
-            lock: 0.0,
-            locked: false,
+            lock: LOCK,
             carrier: LoopGains::second_order(CARRIER_BANDWIDTH, COSTAS_GAIN),
             tap_every: 0,
             tap_count: 0,
@@ -157,8 +153,7 @@ impl Demod {
         self.trim = 0.0;
         self.strobes = Strobes::default();
         self.symbol_power = 1e-9;
-        self.lock = 0.0;
-        self.locked = false;
+        self.lock.reset();
     }
 
     pub fn process(&mut self, iq: &[Complex<f32>], soft: &mut Vec<i16>) {
@@ -185,7 +180,7 @@ impl Demod {
         self.sample_power += (power - self.sample_power) * POWER_SMOOTHING;
         let error = (filtered * self.fll_previous.conj()).im / self.sample_power.max(1e-12);
         self.fll_previous = filtered;
-        if self.locked {
+        if self.lock.locked() {
             return;
         }
         self.step = (self.step + FLL_GAIN * error.clamp(-1.0, 1.0)).clamp(-MAX_STEP, MAX_STEP);
@@ -264,12 +259,7 @@ impl Demod {
             (self.step + self.carrier.integral * error / self.sps).clamp(-MAX_STEP, MAX_STEP);
         let fourth = symbol * symbol * symbol * symbol;
         let quality = -fourth.re / symbol.norm_sqr().powi(2).max(1e-12);
-        self.lock += (quality - self.lock) * LOCK_SMOOTHING;
-        self.locked = if self.locked {
-            self.lock > LOCK_LEAVE
-        } else {
-            self.lock > LOCK_ENTER
-        };
+        self.lock.update(quality);
     }
 }
 

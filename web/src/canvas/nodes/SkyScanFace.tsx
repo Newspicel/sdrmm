@@ -1,4 +1,5 @@
 import { Button } from "../../components/BaseControls";
+import { ConfirmButton } from "../../components/ConfirmButton";
 import { FACE_BTN, FACE_BTN_DANGER } from "../../components/controls";
 import { useSkyScanControl, useSkyScanStore } from "../../lib/pointing";
 import type { Field, PatchNode, SkyCell, SkyScanParams, SkyScanStatus } from "../../lib/types";
@@ -33,15 +34,12 @@ export function SkyScanFace({ node }: { node: PatchNode }) {
         <FaceStanding unwired={unwired} error={status?.error} waiting={status?.waiting} />
       </FaceBody>
       <FaceFooter>
-        <Button
-          className={FACE_BTN_DANGER}
-          type="button"
+        <ConfirmButton
+          label="Clear"
           title="Forget every measured point"
           disabled={pending || cells.length === 0}
-          onClick={() => control("clear")}
-        >
-          Clear
-        </Button>
+          onConfirm={() => control("clear")}
+        />
         <Button
           className={running ? FACE_BTN_DANGER : FACE_BTN}
           type="button"

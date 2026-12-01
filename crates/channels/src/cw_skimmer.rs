@@ -9,11 +9,11 @@ use std::sync::LazyLock;
 
 use num_complex::Complex;
 use sdrmm_dsp::{Ddc, Decimator, NoiseFloor, SpectrumAnalyzer, design_lowpass};
-use sdrmm_modem::morse::{FIT_MAX, MorseChunk, MorseReader};
+use sdrmm_modem::morse::{ChunkSink, FIT_MAX, MAX_CHUNK_LEN, MorseReader};
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, DecoderEvent, DecoderFamily};
 
 use sdrmm_decoder::{
-    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_input_rate,
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, Tally, check_input_rate,
 };
 
 const RATE: f64 = 48_000.0;
@@ -41,6 +41,10 @@ const ECHO_MARGIN_DB: f32 = 6.0;
 /// the analysis window's own skirt, not another operator.
 const SPUR_RANGE_DB: f32 = 80.0;
 const UNHEARD_FLOOR_DB: f32 = 30.0;
+/// Chunks a track holds room for between two looks at what it read. More still land.
+const READ_CHUNKS: usize = 16;
+/// A spectrum peak stands over the bin either side, so at most every other bin is one.
+const MOST_CANDIDATES: usize = FFT_SIZE / 2;
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "cw_skimmer".to_owned(),
@@ -55,6 +59,70 @@ static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescrip
     ..ChannelDescriptor::default()
 });
 
+/// Chunks of text, each with what it was read at, in room held from the start: taking one
+/// allocates nothing.
+struct Texts<T> {
+    text: String,
+    chunks: Vec<(usize, T)>,
+}
+
+impl<T: Copy> Texts<T> {
+    fn holding(chunks: usize) -> Self {
+        Self {
+            text: String::with_capacity(chunks * MAX_CHUNK_LEN),
+            chunks: Vec::with_capacity(chunks),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.text.clear();
+        self.chunks.clear();
+    }
+
+    fn push(&mut self, earlier: &str, text: &str, at: T) {
+        self.text.push_str(earlier);
+        self.text.push_str(text);
+        self.chunks.push((self.text.len(), at));
+    }
+
+    fn len(&self) -> usize {
+        self.chunks.len()
+    }
+
+    fn get(&self, index: usize) -> (&str, T) {
+        let start = index
+            .checked_sub(1)
+            .map_or(0, |before| self.chunks[before].0);
+        let (end, at) = self.chunks[index];
+        (&self.text[start..end], at)
+    }
+}
+
+impl ChunkSink for Texts<f32> {
+    fn chunk(&mut self, earlier: &str, text: &str, wpm: f32) {
+        self.push(earlier, text, wpm);
+    }
+}
+
+/// What a held chunk was read at.
+#[derive(Clone, Copy)]
+struct Heard {
+    offset_hz: f32,
+    wpm: f32,
+    snr_db: f32,
+}
+
+impl Heard {
+    fn spot(self, text: &str) -> CwSkimmerSpot {
+        CwSkimmerSpot {
+            offset_hz: self.offset_hz,
+            text: text.to_owned(),
+            wpm: self.wpm,
+            snr_db: self.snr_db,
+        }
+    }
+}
+
 struct Track {
     frequency_hz: f32,
     snr_db: f32,
@@ -62,17 +130,22 @@ struct Track {
     age: u16,
     chunks: u8,
     proven: bool,
-    held: Vec<CwSkimmerSpot>,
+    held: Texts<Heard>,
     ddc: Ddc,
     filter: Decimator,
     morse: MorseReader,
     mixed: Vec<Complex<f32>>,
     narrow: Vec<Complex<f32>>,
-    read: Vec<MorseChunk>,
+    read: Texts<f32>,
 }
 
 impl Track {
-    fn prototype(wpm: Option<f32>) -> Result<Self, ChannelError> {
+    /// An idle track with all the room it reads in.
+    fn idle(wpm: Option<f32>) -> Result<Self, ChannelError> {
+        let mut ddc = Ddc::new(RATE, MORSE_RATE, 0.0)
+            .map_err(|error| ChannelError::InvalidSettings(error.to_string()))?;
+        ddc.hold(FFT_SIZE);
+        let narrow = ddc.longest_output(FFT_SIZE);
         Ok(Self {
             frequency_hz: 0.0,
             snr_db: 0.0,
@@ -80,35 +153,30 @@ impl Track {
             age: 0,
             chunks: 0,
             proven: false,
-            held: Vec::new(),
-            ddc: Ddc::new(RATE, MORSE_RATE, 0.0)
-                .map_err(|error| ChannelError::InvalidSettings(error.to_string()))?,
+            held: Texts::holding(usize::from(PROVE_CHUNKS)),
+            ddc,
             filter: Decimator::new(&design_lowpass(TRACK_TAPS, 250.0 / MORSE_RATE), 1),
             morse: MorseReader::new(MORSE_RATE, wpm),
-            mixed: Vec::new(),
-            narrow: Vec::new(),
-            read: Vec::new(),
+            mixed: Vec::with_capacity(narrow),
+            narrow: Vec::with_capacity(narrow),
+            read: Texts::holding(READ_CHUNKS),
         })
     }
 
-    fn spawn(&self, frequency_hz: f32, snr_db: f32) -> Self {
-        let mut ddc = self.ddc.clone();
-        ddc.set_offset(f64::from(frequency_hz));
-        Self {
-            frequency_hz,
-            snr_db,
-            misses: 0,
-            age: 0,
-            chunks: 0,
-            proven: false,
-            held: Vec::with_capacity(usize::from(PROVE_CHUNKS)),
-            ddc,
-            filter: self.filter.clone(),
-            morse: self.morse.clone(),
-            mixed: Vec::new(),
-            narrow: Vec::new(),
-            read: Vec::new(),
-        }
+    /// Starts over on the carrier at `frequency_hz`, in the room it holds.
+    fn restart(&mut self, frequency_hz: f32, snr_db: f32, wpm: Option<f32>) {
+        self.frequency_hz = frequency_hz;
+        self.snr_db = snr_db;
+        self.misses = 0;
+        self.age = 0;
+        self.chunks = 0;
+        self.proven = false;
+        self.held.clear();
+        self.read.clear();
+        self.ddc.reset();
+        self.ddc.set_offset(f64::from(frequency_hz));
+        self.filter.reset();
+        self.morse.restart(wpm);
     }
 
     fn spent(&self) -> bool {
@@ -122,30 +190,48 @@ impl Track {
         self.misses = 0;
     }
 
+    /// Reads `iq` a block at a time, so the room for one block takes any stretch.
     fn process(&mut self, iq: &[Complex<f32>], out: &mut Vec<CwSkimmerSpot>) {
-        self.ddc.process(iq, &mut self.mixed);
-        self.filter.process(&self.mixed, &mut self.narrow);
-        for sample in &self.narrow {
-            self.morse.push(sample.norm(), &mut self.read);
+        for block in iq.chunks(FFT_SIZE) {
+            self.ddc.process(block, &mut self.mixed);
+            self.filter.process(&self.mixed, &mut self.narrow);
+            for sample in &self.narrow {
+                self.morse.push(sample.norm(), &mut self.read);
+            }
         }
-        for MorseChunk { text, wpm } in self.read.drain(..) {
-            let spot = CwSkimmerSpot {
+        self.spot(out);
+    }
+
+    /// Ends the transmission the track was reading and spots what it read.
+    fn end(&mut self, out: &mut Vec<CwSkimmerSpot>) {
+        self.morse.end(&mut self.read);
+        self.spot(out);
+    }
+
+    fn spot(&mut self, out: &mut Vec<CwSkimmerSpot>) {
+        for index in 0..self.read.len() {
+            let (text, wpm) = self.read.get(index);
+            let heard = Heard {
                 offset_hz: self.frequency_hz,
-                text,
                 wpm,
                 snr_db: self.snr_db,
             };
             self.chunks = self.chunks.saturating_add(1);
             if self.morse.element_fit() <= FIT_MAX && self.morse.marks_scored() >= PROVE_MARKS {
                 self.proven = true;
-                out.append(&mut self.held);
-                out.push(spot);
+                out.extend((0..self.held.len()).map(|earlier| {
+                    let (text, at) = self.held.get(earlier);
+                    at.spot(text)
+                }));
+                self.held.clear();
+                out.push(heard.spot(text));
             } else if self.proven || self.chunks >= PROVE_CHUNKS {
                 self.held.clear();
             } else {
-                self.held.push(spot);
+                self.held.push("", text, heard);
             }
         }
+        self.read.clear();
     }
 }
 
@@ -160,7 +246,7 @@ pub struct CwSkimmerChannel {
     bandwidth_hz: f64,
     threshold_db: f32,
     max_signals: u16,
-    prototype: Track,
+    wpm: Option<f32>,
     analyzer: SpectrumAnalyzer,
     noise: NoiseFloor,
     samples: Vec<Complex<f32>>,
@@ -171,30 +257,16 @@ pub struct CwSkimmerChannel {
     pending: Vec<Pending>,
     spots: Vec<CwSkimmerSpot>,
     tracks: Vec<Track>,
+    /// Tracks waiting for a carrier: with the ones running, as many as signals are allowed.
+    idle: Vec<Track>,
+    lost: Tally,
     history: Vec<Complex<f32>>,
     history_at: usize,
     history_len: usize,
 }
 
 fn params(settings: &ChannelSettings) -> Result<CwSkimmerParams, ChannelError> {
-    sdrmm_decoder::settings_of::<CwSkimmerParams>(settings)
-}
-
-fn check_params(params: &CwSkimmerParams) -> Result<(), ChannelError> {
-    let widest = DESCRIPTOR.bandwidth_hz;
-    if !(params.bandwidth_hz.is_finite() && (1_000.0..=widest).contains(&params.bandwidth_hz)) {
-        return Err(ChannelError::InvalidSettings(format!(
-            "cw skimmer bandwidth must be in [1000, {widest}] Hz, got {}",
-            params.bandwidth_hz
-        )));
-    }
-    if !(1..=MAX_SIGNALS).contains(&params.max_signals) {
-        return Err(ChannelError::InvalidSettings(format!(
-            "cw skimmer max signals must be in [1, {MAX_SIGNALS}], got {}",
-            params.max_signals
-        )));
-    }
-    Ok(())
+    sdrmm_decoder::settings_within(settings, cw_skimmer_form)
 }
 
 /// A hard-keyed station's key clicks carry its own keying across kilohertz of band, so a weaker
@@ -231,9 +303,8 @@ pub(crate) fn occupied_band(params: &CwSkimmerParams) -> (f64, f64) {
     (-half, half)
 }
 
-pub(crate) fn channel_filter(params: &CwSkimmerParams) -> Result<FilterSpec, ChannelError> {
-    check_params(params)?;
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0))
+pub(crate) fn channel_filter(params: &CwSkimmerParams) -> FilterSpec {
+    FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0)
 }
 
 impl CwSkimmerChannel {
@@ -241,12 +312,43 @@ impl CwSkimmerChannel {
         self.bandwidth_hz = params.bandwidth_hz;
         self.threshold_db = params.threshold_db;
         self.max_signals = params.max_signals;
-        self.prototype = Track::prototype(params.wpm)?;
+        self.wpm = params.wpm;
         self.pending.clear();
         self.pending.reserve(pending_limit(self.max_signals));
         self.spots.reserve(spot_limit(self.max_signals));
-        self.tracks.truncate(usize::from(self.max_signals));
+        for track in &mut self.tracks {
+            track.morse.set_wpm(params.wpm);
+        }
+        self.keep_strongest_tracks();
+        self.fill_pool()
+    }
+
+    /// Holds a track for every signal allowed: the ones running, and idle ones for the rest.
+    fn fill_pool(&mut self) -> Result<(), ChannelError> {
+        let limit = usize::from(self.max_signals);
+        let spare = limit.saturating_sub(self.tracks.len());
+        self.tracks.reserve(spare);
+        self.idle.truncate(spare);
+        self.idle.reserve(limit - self.idle.len());
+        while self.idle.len() < spare {
+            self.idle.push(Track::idle(self.wpm)?);
+        }
         Ok(())
+    }
+
+    /// A smaller signal limit keeps the proven stations and, after them, the loudest carriers.
+    fn keep_strongest_tracks(&mut self) {
+        let limit = usize::from(self.max_signals);
+        if self.tracks.len() <= limit {
+            return;
+        }
+        self.tracks.sort_unstable_by(|left, right| {
+            right
+                .proven
+                .cmp(&left.proven)
+                .then(right.snr_db.total_cmp(&left.snr_db))
+        });
+        self.tracks.truncate(limit);
     }
 
     /// Feeds the tracks up to the next analysis frame and no further, so a station found in a
@@ -272,16 +374,30 @@ impl CwSkimmerChannel {
         self.history_len = (self.history_len + iq.len()).min(HISTORY);
     }
 
-    /// A track for a carrier first seen `frames` analysis frames ago, already fed what was sent
-    /// since, so the characters keyed while the carrier was being confirmed are read too.
-    fn spawn(&mut self, frequency_hz: f32, snr_db: f32, frames: u8) -> Track {
-        let mut track = self.prototype.spawn(frequency_hz, snr_db);
+    /// Starts track `index` on a carrier first seen `frames` analysis frames ago and feeds it
+    /// what was sent since, so the characters keyed while the carrier was being confirmed are
+    /// read too.
+    fn start(&mut self, index: usize, frequency_hz: f32, snr_db: f32, frames: u8) {
+        let track = &mut self.tracks[index];
+        track.restart(frequency_hz, snr_db, self.wpm);
         let back = (FFT_SIZE + usize::from(frames) * FFT_HOP).min(self.history_len);
         let start = (self.history_at + HISTORY - back) % HISTORY;
         let first = back.min(HISTORY - start);
         track.process(&self.history[start..start + first], &mut self.spots);
         track.process(&self.history[..back - first], &mut self.spots);
-        track
+    }
+
+    /// Takes the tracks that lost their carrier or read nothing a hand sent back into the pool.
+    fn retire_tracks(&mut self) {
+        let mut index = 0;
+        while index < self.tracks.len() {
+            let track = &self.tracks[index];
+            if track.misses < TRACK_MISSES && !track.spent() {
+                index += 1;
+            } else {
+                self.idle.push(self.tracks.remove(index));
+            }
+        }
     }
 
     fn band_floor(&mut self) -> f32 {
@@ -361,8 +477,7 @@ impl CwSkimmerChannel {
         }
         self.pending
             .retain(|entry| entry.hits < INIT_HITS && entry.age < INIT_FRAMES);
-        self.tracks
-            .retain(|track| track.misses < TRACK_MISSES && !track.spent());
+        self.retire_tracks();
     }
 
     /// A single frame's peak is as likely to be the noise the threshold lets through as a station,
@@ -398,9 +513,9 @@ impl CwSkimmerChannel {
             return;
         }
         let (frequency_hz, snr_db, frames) = (entry.frequency_hz, entry.snr_db, entry.age);
-        if self.tracks.len() < usize::from(self.max_signals) {
-            let track = self.spawn(frequency_hz, snr_db, frames);
+        if let Some(track) = self.idle.pop() {
             self.tracks.push(track);
+            self.start(self.tracks.len() - 1, frequency_hz, snr_db, frames);
             return;
         }
         let weakest = self
@@ -410,8 +525,9 @@ impl CwSkimmerChannel {
             .filter(|(_, track)| !track.proven && track.snr_db < snr_db)
             .min_by(|(_, left), (_, right)| left.snr_db.total_cmp(&right.snr_db))
             .map(|(index, _)| index);
-        if let Some(index) = weakest {
-            self.tracks[index] = self.spawn(frequency_hz, snr_db, frames);
+        match weakest {
+            Some(index) => self.start(index, frequency_hz, snr_db, frames),
+            None => self.lost.skip(1),
         }
     }
 }
@@ -423,41 +539,48 @@ impl NativeChannel for CwSkimmerChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = &params(&settings)?;
-        check_params(params)?;
-        Ok(Self {
+        let mut channel = Self {
             bandwidth_hz: params.bandwidth_hz,
             threshold_db: params.threshold_db,
             max_signals: params.max_signals,
-            prototype: Track::prototype(params.wpm)?,
+            wpm: params.wpm,
             analyzer: SpectrumAnalyzer::new(FFT_SIZE),
-            noise: NoiseFloor::new(FLOOR_HALF_BINS, FLOOR_STRIDE_BINS),
+            noise: NoiseFloor::new(FLOOR_HALF_BINS, FLOOR_STRIDE_BINS).holding(FFT_SIZE),
             samples: Vec::with_capacity(FFT_SIZE + FFT_HOP),
             power: vec![0.0; FFT_SIZE],
             floor: Vec::with_capacity(FFT_SIZE),
             ranked: Vec::with_capacity(FFT_SIZE),
-            candidates: Vec::with_capacity(usize::from(params.max_signals) * 4),
+            candidates: Vec::with_capacity(MOST_CANDIDATES),
             pending: Vec::with_capacity(pending_limit(params.max_signals)),
             spots: Vec::with_capacity(spot_limit(params.max_signals)),
-            tracks: Vec::with_capacity(usize::from(params.max_signals)),
+            tracks: Vec::new(),
+            idle: Vec::new(),
+            lost: Tally::default(),
             history: vec![Complex::default(); HISTORY],
             history_at: 0,
             history_len: 0,
-        })
+        };
+        channel.fill_pool()?;
+        Ok(channel)
     }
 }
 
 impl Channel for CwSkimmerChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = &params(&settings)?;
-        check_params(params)?;
         self.configure(params)
     }
 
-    fn retuned(&mut self) {
-        self.samples.clear();
-        self.pending.clear();
-        self.tracks.clear();
-        self.history_len = 0;
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        self.spots.clear();
+        for track in &mut self.tracks {
+            track.end(&mut self.spots);
+        }
+        publish(&mut self.spots, out);
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -469,12 +592,14 @@ impl Channel for CwSkimmerChannel {
             rest = later;
         }
         publish(&mut self.spots, out);
+        out.book(&mut self.lost);
     }
 }
 
 pub(crate) fn cw_skimmer_decoder() -> Native<CwSkimmerParams> {
     let decoder = Native::new::<CwSkimmerChannel>(occupied_band)
-        .filter(channel_filter)
+        .lossless("its text carries no check")
+        .filter(|params| Ok(channel_filter(params)))
         .form(cw_skimmer_form)
         .kinds(cw_skimmer_kinds);
     cfg_select! {
@@ -488,7 +613,7 @@ pub(crate) fn cw_skimmer_form() -> Vec<SettingField> {
         SettingField::new(
             "bandwidth_hz",
             "Passband",
-            NumberSpec::hz(1_000.0, 24_000.0, 500.0),
+            NumberSpec::hz(1_000.0, DESCRIPTOR.bandwidth_hz, 500.0),
         )
         .title("CW skimmer passband"),
         SettingField::new(
@@ -497,8 +622,12 @@ pub(crate) fn cw_skimmer_form() -> Vec<SettingField> {
             NumberSpec::new(3.0, 40.0, 1.0).unit("dB SNR"),
         )
         .title("Carrier threshold above the noise floor"),
-        SettingField::new("max_signals", "Signals", NumberSpec::new(1.0, 128.0, 1.0))
-            .title("Maximum simultaneous CW signals"),
+        SettingField::new(
+            "max_signals",
+            "Signals",
+            NumberSpec::new(1.0, f64::from(MAX_SIGNALS), 1.0),
+        )
+        .title("Maximum simultaneous CW signals"),
         SettingField::new(
             "wpm",
             "Speed",
@@ -524,7 +653,7 @@ mod tests {
 
     fn channel(params: &CwSkimmerParams) -> Result<CwSkimmerChannel, ChannelError> {
         CwSkimmerChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(params).expect("cw_skimmer settings")),
         )
     }
@@ -719,6 +848,71 @@ mod tests {
         assert!(heard.contains("G4BBB"), "{heard:?}");
     }
 
+    fn applied(params: &CwSkimmerParams) -> ChannelSettings {
+        settings(ChannelParams::of(params).expect("cw_skimmer settings"))
+    }
+
+    #[test]
+    fn a_new_speed_reaches_the_tracks_already_running() {
+        let mut channel = channel(&CwSkimmerParams {
+            wpm: Some(40.0),
+            ..CwSkimmerParams::default()
+        })
+        .unwrap();
+        let track = channel.idle.pop().expect("an idle track");
+        channel.tracks.push(track);
+        channel.tracks[0].restart(2_000.0, 30.0, channel.wpm);
+        channel
+            .apply(
+                applied(&CwSkimmerParams {
+                    wpm: Some(20.0),
+                    ..CwSkimmerParams::default()
+                }),
+                &mut ChannelOutputs::default(),
+            )
+            .unwrap();
+        let iq = loud(
+            sdrmm_modem::synth::morse::transmission(
+                "CQ CQ DE DL1AAA DL1AAA K CQ DE DL1AAA K",
+                20.0,
+                2_000.0,
+                RATE,
+            ),
+            30.0,
+            5,
+        );
+        let mut heard = Vec::new();
+        for chunk in iq.chunks(2_047) {
+            channel.tracks[0].process(chunk, &mut heard);
+        }
+        let text: String = heard.iter().map(|spot| spot.text.as_str()).collect();
+        assert!(text.contains("DL1AAA"), "{text:?}");
+        assert!(heard.iter().all(|spot| (spot.wpm - 20.0).abs() < 0.5));
+    }
+
+    #[test]
+    fn a_smaller_signal_limit_keeps_the_proven_station() {
+        let mut channel = channel(&CwSkimmerParams::default()).unwrap();
+        let wpm = channel.wpm;
+        let mut noise = channel.idle.pop().expect("an idle track");
+        noise.restart(-2_000.0, 40.0, wpm);
+        let mut station = channel.idle.pop().expect("an idle track");
+        station.restart(2_000.0, 12.0, wpm);
+        station.proven = true;
+        channel.tracks.extend([noise, station]);
+        channel
+            .apply(
+                applied(&CwSkimmerParams {
+                    max_signals: 1,
+                    ..CwSkimmerParams::default()
+                }),
+                &mut ChannelOutputs::default(),
+            )
+            .unwrap();
+        assert_eq!(channel.tracks.len(), 1);
+        assert!(channel.tracks[0].proven);
+    }
+
     #[test]
     fn an_empty_band_is_reported_empty_even_at_the_loosest_threshold() {
         let iq = loud(vec![Complex::new(0.0, 0.0); RATE as usize * 20], 0.0, 3);
@@ -752,6 +946,29 @@ mod tests {
     }
 
     #[test]
+    fn a_retune_spots_the_word_each_station_was_sending() {
+        let iq = loud(
+            sdrmm_modem::synth::morse::transmission("VVV VVV CQ DE DL1AAA", 20.0, 1_500.0, RATE),
+            30.0,
+            5,
+        );
+        let mut channel = channel(&CwSkimmerParams::default()).unwrap();
+        let before: String = spots(&mut channel, &iq[..iq.len() * 9 / 10])
+            .iter()
+            .map(|spot| spot.text.as_str())
+            .collect();
+        let mut out = ChannelOutputs::default();
+        channel.retuned(&mut out);
+        let cut: String = out
+            .events
+            .iter()
+            .filter_map(DecoderEvent::read::<CwSkimmerSpot>)
+            .map(|spot| spot.text)
+            .collect();
+        assert!(cut.contains("DL1"), "read {before:?}, then {cut:?}");
+    }
+
+    #[test]
     fn decodes_two_cw_signals_in_the_same_passband() {
         let first =
             sdrmm_modem::synth::morse::transmission("VVV VVV CQ DE DL1AAA K", 18.0, -3_500.0, RATE);
@@ -767,7 +984,7 @@ mod tests {
         }
         sdrmm_modem::synth::add_noise(&mut iq, 17, 0.002);
         let mut channel = CwSkimmerChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(
                 ChannelParams::of(&CwSkimmerParams {
                     bandwidth_hz: 16_000.0,

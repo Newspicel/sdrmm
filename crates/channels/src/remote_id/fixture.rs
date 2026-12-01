@@ -10,7 +10,7 @@ pub(crate) fn remote_id_decoder() -> Positive {
         r#""ua_type":"rotorcraft""#,
     ])
     .at(52.5163, 13.3777)
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

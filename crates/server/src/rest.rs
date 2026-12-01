@@ -139,7 +139,7 @@ use workspaces::{
     update_workspace,
 };
 pub(crate) use workspaces::{
-    HistoryStep, active_workspace, check_channel_node, resolve_now, step_history, switch,
+    HistoryStep, Switched, active_workspace, check_channel_node, resolve_now, step_history, switch,
 };
 
 use crate::{
@@ -198,7 +198,7 @@ impl AppError {
         )
     }
 
-    fn conflict(message: impl Into<String>) -> Self {
+    pub(crate) fn conflict(message: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, ErrorCode::Conflict, message.into())
     }
 
@@ -434,22 +434,17 @@ pub(crate) fn reconcile_recordings(dir: &std::path::Path, store: &Store) -> Resu
     }
     let library = scan_library(dir)
         .map_err(|err| AppError::internal(format!("scan {}: {err}", dir.display())))?;
-    let mut kept = Vec::with_capacity(library.len());
-    for stored in &library {
-        let Some(name) = stored.stem().file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        let row = match stored {
-            Stored::Recording(stem) => recording_row(stem, name),
-            Stored::Collection(stem) => collection_row(stem, name),
-        };
-        let Some(row) = row else {
-            continue;
-        };
-        store.upsert_recording(&row)?;
-        kept.push(name.to_string());
-    }
-    store.prune_recordings(&kept)?;
+    let rows: Vec<RecordingRow> = library
+        .iter()
+        .filter_map(|stored| {
+            let name = stored.stem().file_name()?.to_str()?;
+            match stored {
+                Stored::Recording(stem) => recording_row(stem, name),
+                Stored::Collection(stem) => collection_row(stem, name),
+            }
+        })
+        .collect();
+    store.sync_recordings(&rows)?;
     Ok(())
 }
 
@@ -465,6 +460,7 @@ pub(crate) fn reconcile_recordings(dir: &std::path::Path, store: &Store) -> Resu
         RecordingFormat,
         TemplateInfo,
         ScannerStatus,
+        sdrmm_wire::limits::Bounds<f64>,
     )),
 )]
 struct ApiDoc;

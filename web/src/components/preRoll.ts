@@ -1,9 +1,10 @@
+import { PRE_ROLL_LIMITS } from "../lib/limits";
 import type { DeviceSet, PreRollStatus } from "../lib/types";
 
-export const MIN_PRE_ROLL_S = 1;
-export const MAX_PRE_ROLL_S = 120;
-export const DEFAULT_PRE_ROLL_S = 10;
-export const PRE_ROLL_BYTES_PER_SAMPLE = 8;
+export const MIN_PRE_ROLL_S = PRE_ROLL_LIMITS.seconds.min;
+export const MAX_PRE_ROLL_S = PRE_ROLL_LIMITS.seconds.max;
+export const DEFAULT_PRE_ROLL_S = PRE_ROLL_LIMITS.seed_s;
+export const PRE_ROLL_BYTES_PER_SAMPLE = PRE_ROLL_LIMITS.sample_bytes;
 
 export type PreRollPhase =
   | { kind: "unavailable" }

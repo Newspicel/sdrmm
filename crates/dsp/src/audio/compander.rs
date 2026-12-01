@@ -72,6 +72,9 @@ impl Compander {
     pub fn process(&mut self, samples: &mut [f32]) {
         self.settle();
         for s in samples {
+            if !s.is_finite() {
+                *s = 0.0;
+            }
             *s *= self.follow(*s);
         }
     }
@@ -79,6 +82,9 @@ impl Compander {
     pub fn process_keyed(&mut self, samples: &mut [f32], key: &[f32]) {
         self.settle();
         for (s, &k) in samples.iter_mut().zip(key) {
+            if !s.is_finite() {
+                *s = 0.0;
+            }
             *s *= self.follow(k);
         }
     }
@@ -90,6 +96,7 @@ impl Compander {
     }
 
     fn follow(&mut self, key: f32) -> f32 {
+        let key = if key.is_finite() { key } else { 0.0 };
         self.power += self.power_coeff * (key * key - self.power);
         let instant = self.power.max(0.0).sqrt();
         let coeff = if instant > self.level {
@@ -246,6 +253,43 @@ mod tests {
             assert!(x.iter().all(|v| v.is_finite()), "still poisoned");
             assert!(law.gain().is_finite());
         }
+    }
+
+    #[test]
+    fn a_non_finite_sample_does_not_blast_the_rest_of_its_block() {
+        for mut law in [expander(), compressor()] {
+            let mut clean = tone_at(0.0);
+            let mut poisoned = clean.clone();
+            poisoned[0] = f32::NAN;
+            law.clone().process(&mut clean);
+            law.process(&mut poisoned);
+            assert!(
+                poisoned.iter().all(|v| v.is_finite()),
+                "the bad sample came out"
+            );
+            let (want, got) = (settled_db(&clean), settled_db(&poisoned));
+            assert!(
+                (got - want).abs() < 0.1,
+                "settled at {got:.2} dB, not {want:.2}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_non_finite_key_sample_does_not_blast_the_rest_of_its_block() {
+        let key = tone_at(-12.0);
+        let mut poisoned_key = key.clone();
+        poisoned_key[0] = f32::INFINITY;
+        let mut clean = tone_at(0.0);
+        let mut poisoned = clean.clone();
+        expander().process_keyed(&mut clean, &key);
+        expander().process_keyed(&mut poisoned, &poisoned_key);
+        assert!(poisoned.iter().all(|v| v.is_finite()));
+        let (want, got) = (settled_db(&clean), settled_db(&poisoned));
+        assert!(
+            (got - want).abs() < 0.1,
+            "settled at {got:.2} dB, not {want:.2}"
+        );
     }
 
     #[test]

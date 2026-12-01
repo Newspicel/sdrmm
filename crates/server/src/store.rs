@@ -14,6 +14,10 @@ use sdrmm_wire::{
 };
 
 use history::{RecordedSettings, Step};
+use upgraded::{
+    StoredRow, Upgraded, read_row, read_workspace_state, settle_workspace_state,
+    write_workspace_state,
+};
 
 use crate::events::Routed;
 
@@ -466,6 +470,29 @@ const MIGRATIONS: &[&str] = &[
     ) WITHOUT ROWID;
     ",
     "ALTER TABLE chat_accounts RENAME TO accounts;",
+    "
+    ALTER TABLE workspaces ADD COLUMN upgraded TEXT;
+    CREATE TRIGGER workspaces_unmark AFTER UPDATE OF snapshot ON workspaces
+    WHEN NEW.snapshot IS NOT OLD.snapshot
+    BEGIN
+        UPDATE workspaces SET upgraded = NULL WHERE id = NEW.id;
+    END;
+    ",
+    "
+    ALTER TABLE workspace_history ADD COLUMN upgraded TEXT;
+    CREATE TRIGGER workspace_history_unmark AFTER UPDATE OF snapshot, state ON workspace_history
+    WHEN NEW.snapshot IS NOT OLD.snapshot OR NEW.state IS NOT OLD.state
+    BEGIN
+        UPDATE workspace_history SET upgraded = NULL
+        WHERE workspace_id = NEW.workspace_id AND seq = NEW.seq;
+    END;
+    ALTER TABLE workspace_state ADD COLUMN upgraded TEXT;
+    CREATE TRIGGER workspace_state_unmark AFTER UPDATE OF state ON workspace_state
+    WHEN NEW.state IS NOT OLD.state
+    BEGIN
+        UPDATE workspace_state SET upgraded = NULL WHERE workspace_id = NEW.workspace_id;
+    END;
+    ",
 ];
 
 const SERVER_ID_KEY: &str = "server_id";
@@ -482,8 +509,24 @@ pub struct SettingsStep<'a> {
     pub after: &'a WorkspaceState,
 }
 
-/// A workspace after an undo or a redo, with the settings the step reached: `None` when the step
-/// only rearranged the canvas and the radios should be left where they are.
+/// A preset read from the store, beside the stored choices the read had to move.
+pub struct LoadedPreset {
+    pub snapshot: PresetSnapshot,
+    pub moved: Vec<MovedPresetChoices>,
+}
+
+/// The fields of one preset channel whose stored choice its form no longer offers: the
+/// channel at `channel` under the radio the preset drew as `device`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MovedPresetChoices {
+    pub device: String,
+    pub channel: usize,
+    pub fields: Vec<String>,
+}
+
+/// A workspace after an undo or a redo, with the settings the step reached as they are now
+/// stored: `None` when the step only rearranged the canvas and the radios should be left
+/// where they are.
 pub struct SteppedWorkspace {
     pub detail: WorkspaceDetail,
     pub settings: Option<WorkspaceState>,
@@ -567,6 +610,12 @@ impl Store {
     }
 
     pub fn preset_snapshot(&self, id: i64) -> Result<PresetSnapshot, StoreError> {
+        self.load_preset(id).map(|loaded| loaded.snapshot)
+    }
+
+    /// The preset as it enters a workspace: stored choices a form no longer offers moved onto
+    /// ones it does, each named in `moved`, and every channel held as its decoder shapes it.
+    pub fn load_preset(&self, id: i64) -> Result<LoadedPreset, StoreError> {
         let json: String = self
             .lock()
             .query_row(
@@ -577,14 +626,27 @@ impl Store {
             .optional()?
             .ok_or(StoreError::PresetNotFound(id))?;
         let mut snapshot: PresetSnapshot = serde_json::from_str(&json)?;
+        let mut moved = Vec::new();
         for device in &mut snapshot.devices {
             if let Some(migrated) = migrated_recording_device_id(&device.device_id)
                 .or_else(|| steps::migrated_generator_device_id(&device.device_id))
             {
                 device.device_id = migrated;
             }
+            for (index, channel) in device.channels.iter_mut().enumerate() {
+                let params = &mut channel.params;
+                let fields = steps::snap_choices(&params.type_id, &mut params.settings);
+                steps::shape_params(params);
+                if !fields.is_empty() {
+                    moved.push(MovedPresetChoices {
+                        device: device.node.clone(),
+                        channel: index,
+                        fields,
+                    });
+                }
+            }
         }
-        Ok(snapshot)
+        Ok(LoadedPreset { snapshot, moved })
     }
 
     pub fn delete_preset(&self, id: i64) -> Result<(), StoreError> {
@@ -697,32 +759,23 @@ impl Store {
         Ok(())
     }
 
-    pub fn upsert_recording(&self, row: &RecordingRow) -> Result<(), StoreError> {
-        self.lock().execute(
-            "INSERT INTO recordings (stem, name, created_at, device_label, center_hz, \
-             sample_rate, samples, bytes, tags, note, lanes) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
-             ON CONFLICT(stem) DO UPDATE SET name = excluded.name, \
-             created_at = excluded.created_at, \
-             device_label = excluded.device_label, center_hz = excluded.center_hz, \
-             sample_rate = excluded.sample_rate, samples = excluded.samples, \
-             bytes = excluded.bytes, tags = excluded.tags, note = excluded.note, \
-             lanes = excluded.lanes",
-            params![
-                row.stem,
-                row.name,
-                row.created_at,
-                row.device_label,
-                row.center_hz,
-                row.sample_rate,
-                row.samples as i64,
-                row.bytes as i64,
-                serde_json::to_string(&row.tags)?,
-                row.note,
-                row.lanes
-            ],
-        )?;
+    /// Brings the index to `rows` in one transaction. A row that matches its stored copy is
+    /// not rewritten, and stems missing from `rows` are dropped.
+    pub fn sync_recordings(&self, rows: &[RecordingRow]) -> Result<(), StoreError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        for row in rows {
+            upsert_recording_row(&tx, row)?;
+        }
+        let kept: Vec<&str> = rows.iter().map(|row| row.stem.as_str()).collect();
+        prune_recording_rows(&tx, &kept)?;
+        tx.commit()?;
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn upsert_recording(&self, row: &RecordingRow) -> Result<(), StoreError> {
+        upsert_recording_row(&self.lock(), row)
     }
 
     pub fn list_recordings(&self) -> Result<Vec<RecordingInfo>, StoreError> {
@@ -786,18 +839,10 @@ impl Store {
         Ok(())
     }
 
-    pub fn prune_recordings(&self, keep_stems: &[String]) -> Result<(), StoreError> {
-        let conn = self.lock();
-        if keep_stems.is_empty() {
-            conn.execute("DELETE FROM recordings", [])?;
-            return Ok(());
-        }
-        let placeholders = vec!["?"; keep_stems.len()].join(", ");
-        conn.execute(
-            &format!("DELETE FROM recordings WHERE stem NOT IN ({placeholders})"),
-            params_from_iter(keep_stems),
-        )?;
-        Ok(())
+    #[cfg(test)]
+    pub(crate) fn prune_recordings(&self, keep_stems: &[String]) -> Result<(), StoreError> {
+        let kept: Vec<&str> = keep_stems.iter().map(String::as_str).collect();
+        prune_recording_rows(&self.lock(), &kept)
     }
 
     pub(crate) fn insert_decoder_events(&self, records: &[Routed]) -> Result<usize, StoreError> {
@@ -908,29 +953,29 @@ impl Store {
     ) -> Result<u64, StoreError> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let ids: Vec<i64> = {
-            let mut stmt = tx.prepare(&format!(
-                "SELECT decoder_log.id FROM {}{}",
+        tx.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS unmarking (id INTEGER PRIMARY KEY); \
+             DELETE FROM temp.unmarking;",
+        )?;
+        tx.execute(
+            &format!(
+                "INSERT OR IGNORE INTO temp.unmarking SELECT decoder_log.id FROM {}{}",
                 predicate.from, predicate.clause
-            ))?;
-            let rows = stmt.query_map(params_from_iter(&predicate.params), |row| row.get(0))?;
-            rows.collect::<Result<_, _>>()?
-        };
-        let mut removed = 0;
-        {
-            let mut unmark =
-                tx.prepare_cached("DELETE FROM decoder_log_sinks WHERE sink = ?1 AND entry = ?2")?;
-            let mut orphan = tx.prepare_cached(
-                "DELETE FROM decoder_log WHERE id = ?1 AND NOT EXISTS \
-                 (SELECT 1 FROM decoder_log_sinks AS m WHERE m.entry = decoder_log.id)",
-            )?;
-            for id in ids {
-                removed += unmark.execute(params![sink, id])? as u64;
-                orphan.execute(params![id])?;
-            }
-        }
+            ),
+            params_from_iter(&predicate.params),
+        )?;
+        let removed = tx.execute(
+            "DELETE FROM decoder_log_sinks \
+             WHERE sink = ?1 AND entry IN (SELECT id FROM temp.unmarking)",
+            params![sink],
+        )?;
+        tx.execute_batch(
+            "DELETE FROM decoder_log WHERE id IN (SELECT id FROM temp.unmarking) AND NOT EXISTS \
+             (SELECT 1 FROM decoder_log_sinks AS m WHERE m.entry = decoder_log.id); \
+             DELETE FROM temp.unmarking;",
+        )?;
         tx.commit()?;
-        Ok(removed)
+        Ok(removed as u64)
     }
 
     pub fn prune_decoder_log_before(&self, cutoff: &str) -> Result<u64, StoreError> {
@@ -1058,16 +1103,17 @@ impl Store {
         req: &UpdateWorkspaceRequest,
         author: Option<&str>,
     ) -> Result<WorkspaceDetail, StoreError> {
-        let settled = req.snapshot.clone().map(settled);
-        if let Some(snapshot) = &settled {
-            snapshot.validate_against(&sdrmm_decoder::descriptors())?;
-        }
+        let ours = req
+            .snapshot
+            .clone()
+            .map(|snapshot| Ours::prepare(settled(snapshot), req.revision))
+            .transpose()?;
         if let Some(name) = &req.name {
             validate_name(name)?;
         }
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let (current, held) = read_revision(&tx, id)?;
+        let row = read_row(&tx, id)?;
         if let Some(name) = &req.name {
             tx.execute(
                 "UPDATE workspaces SET name = ?2, updated_at = ?3 WHERE id = ?1",
@@ -1075,18 +1121,11 @@ impl Store {
             )
             .map_err(|err| name_taken(err, name))?;
         }
-        if let Some(ours) = settled {
-            let held = parse_workspace_snapshot(&held)?;
-            let merged = rebase(&tx, id, req.revision, current, &held, &ours)?;
-            if merged != held {
-                let revision = current.saturating_add(1);
-                forget_released_radios(&tx, id, &merged.graph)?;
-                let json = serde_json::to_string(&merged)?;
-                history::record(&tx, id, &json, None, author, revision)?;
-                write_snapshot(&tx, id, &merged, revision)?;
-            }
-        }
-        let detail = read_workspace(&tx, id, author)?;
+        let snapshot = match ours {
+            Some(ours) => ours.write(&tx, id, &row, author)?,
+            None => row.snapshot(&tx, id)?,
+        };
+        let detail = workspace_detail(&tx, id, author, snapshot)?;
         tx.commit()?;
         Ok(detail)
     }
@@ -1121,18 +1160,18 @@ impl Store {
         let after = serde_json::to_string(step.after)?;
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let (revision, snapshot) = read_revision(&tx, id)?;
+        let row = read_row(&tx, id)?;
         let recorded = history::record(
             &tx,
             id,
-            &snapshot,
+            row.marked(),
             Some(RecordedSettings {
                 node: step.node,
                 before: &before,
                 after: &after,
             }),
             author,
-            revision,
+            row.revision,
         )?;
         tx.commit()?;
         Ok(recorded)
@@ -1153,17 +1192,18 @@ impl Store {
         };
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let (current, held) = read_revision(&tx, id)?;
-        let held = parse_workspace_snapshot(&held)?;
+        let row = read_row(&tx, id)?;
+        let held = row.snapshot(&tx, id)?;
         let saved = read_workspace_state(&tx, id)?;
-        let reached = history::reach(&tx, id, author, step, &held, &saved)?.ok_or(end)?;
-        let revision = current.saturating_add(1);
-        if let Some(settings) = &reached.settings {
-            write_workspace_state(&tx, id, settings)?;
+        let mut reached = history::reach(&tx, id, author, step, &held, &saved)?.ok_or(end)?;
+        let revision = row.revision.saturating_add(1);
+        if let Some(settings) = &mut reached.settings {
+            *settings = settle_workspace_state(&tx, id, settings)?;
         }
-        write_snapshot(&tx, id, &reached.snapshot, revision)?;
-        history::record_step(&tx, id, author, step, &reached, revision)?;
-        let detail = read_workspace(&tx, id, Some(author))?;
+        let upgraded = Upgraded::of(&reached.snapshot)?;
+        upgraded.write(&tx, id, revision)?;
+        history::record_step(&tx, id, author, step, &reached, upgraded.marked(), revision)?;
+        let detail = workspace_detail(&tx, id, Some(author), upgraded.snapshot)?;
         tx.commit()?;
         Ok(SteppedWorkspace {
             detail,
@@ -1367,54 +1407,89 @@ fn read_workspace_info(conn: &Connection, id: i64) -> Result<WorkspaceInfo, Stor
     .ok_or(StoreError::WorkspaceNotFound(id))
 }
 
+fn upsert_recording_row(conn: &Connection, row: &RecordingRow) -> Result<(), StoreError> {
+    conn.prepare_cached(
+        "INSERT INTO recordings (stem, name, created_at, device_label, center_hz, \
+         sample_rate, samples, bytes, tags, note, lanes) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+         ON CONFLICT(stem) DO UPDATE SET name = excluded.name, \
+         created_at = excluded.created_at, \
+         device_label = excluded.device_label, center_hz = excluded.center_hz, \
+         sample_rate = excluded.sample_rate, samples = excluded.samples, \
+         bytes = excluded.bytes, tags = excluded.tags, note = excluded.note, \
+         lanes = excluded.lanes \
+         WHERE recordings.name IS NOT excluded.name \
+         OR recordings.created_at IS NOT excluded.created_at \
+         OR recordings.device_label IS NOT excluded.device_label \
+         OR recordings.center_hz IS NOT excluded.center_hz \
+         OR recordings.sample_rate IS NOT excluded.sample_rate \
+         OR recordings.samples IS NOT excluded.samples \
+         OR recordings.bytes IS NOT excluded.bytes \
+         OR recordings.tags IS NOT excluded.tags \
+         OR recordings.note IS NOT excluded.note \
+         OR recordings.lanes IS NOT excluded.lanes",
+    )?
+    .execute(params![
+        row.stem,
+        row.name,
+        row.created_at,
+        row.device_label,
+        row.center_hz,
+        row.sample_rate,
+        row.samples as i64,
+        row.bytes as i64,
+        serde_json::to_string(&row.tags)?,
+        row.note,
+        row.lanes
+    ])?;
+    Ok(())
+}
+
+fn prune_recording_rows(conn: &Connection, keep_stems: &[&str]) -> Result<(), StoreError> {
+    if keep_stems.is_empty() {
+        conn.execute("DELETE FROM recordings", [])?;
+        return Ok(());
+    }
+    let placeholders = vec!["?"; keep_stems.len()].join(", ");
+    conn.execute(
+        &format!("DELETE FROM recordings WHERE stem NOT IN ({placeholders})"),
+        params_from_iter(keep_stems),
+    )?;
+    Ok(())
+}
+
 fn read_workspace(
     conn: &Connection,
     id: i64,
     author: Option<&str>,
 ) -> Result<WorkspaceDetail, StoreError> {
-    let info = read_workspace_info(conn, id)?;
-    let json: String = conn.query_row(
-        "SELECT snapshot FROM workspaces WHERE id = ?1",
-        params![id],
-        |row| row.get(0),
-    )?;
+    let snapshot = read_row(conn, id)?.snapshot(conn, id)?;
+    workspace_detail(conn, id, author, snapshot)
+}
+
+/// The detail of workspace `id` around a `snapshot` already parsed from its stored row.
+fn workspace_detail(
+    conn: &Connection,
+    id: i64,
+    author: Option<&str>,
+    snapshot: WorkspaceSnapshot,
+) -> Result<WorkspaceDetail, StoreError> {
     Ok(WorkspaceDetail {
-        info,
-        snapshot: parse_workspace_snapshot(&json)?,
+        info: read_workspace_info(conn, id)?,
+        snapshot,
         history: history::read(conn, id, author)?,
         state: read_workspace_state(conn, id)?,
         notices: coherent_break::read_notices(conn, id)?,
     })
 }
 
-fn read_workspace_state(
-    conn: &Connection,
-    workspace_id: i64,
-) -> Result<WorkspaceState, StoreError> {
-    let stored: Option<String> = conn
-        .query_row(
-            "SELECT state FROM workspace_state WHERE workspace_id = ?1",
-            params![workspace_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    match stored {
-        Some(json) => Ok(serde_json::from_str::<WorkspaceState>(&json)?.current()),
-        None => Ok(WorkspaceState::new()),
-    }
-}
-
 fn forget_released_radios(
     conn: &Connection,
     id: i64,
+    held: &PatchGraph,
     graph: &PatchGraph,
 ) -> Result<(), StoreError> {
-    let json: String = conn.query_row(
-        "SELECT snapshot FROM workspaces WHERE id = ?1",
-        params![id],
-        |row| row.get(0),
-    )?;
-    let released = graph.released_radios(&parse_workspace_snapshot(&json)?.graph);
+    let released = graph.released_radios(held);
     if released.is_empty() {
         return Ok(());
     }
@@ -1425,48 +1500,51 @@ fn forget_released_radios(
     write_workspace_state(conn, id, &state)
 }
 
-fn write_workspace_state(
-    conn: &Connection,
-    workspace_id: i64,
-    state: &WorkspaceState,
-) -> Result<(), StoreError> {
-    conn.execute(
-        "INSERT INTO workspace_state (workspace_id, updated_at, state) VALUES (?1, ?2, ?3) \
-         ON CONFLICT(workspace_id) DO UPDATE SET updated_at = ?2, state = ?3",
-        params![workspace_id, now_rfc3339(), serde_json::to_string(state)?],
-    )?;
-    Ok(())
+/// A client's snapshot on its way in: checked, and passed through the steps before the store
+/// is locked, so a write made against the revision it holds runs them only there.
+struct Ours {
+    snapshot: WorkspaceSnapshot,
+    sent: u64,
+    upgraded: Upgraded,
 }
 
-fn read_revision(conn: &Connection, id: i64) -> Result<(u64, String), StoreError> {
-    conn.query_row(
-        "SELECT revision, snapshot FROM workspaces WHERE id = ?1",
-        params![id],
-        |row| Ok((row.get::<_, i64>(0)?.unsigned_abs(), row.get(1)?)),
-    )
-    .optional()?
-    .ok_or(StoreError::WorkspaceNotFound(id))
-}
+impl Ours {
+    fn prepare(snapshot: WorkspaceSnapshot, sent: u64) -> Result<Self, StoreError> {
+        snapshot.validate_against(&sdrmm_decoder::descriptors())?;
+        let upgraded = Upgraded::of(&snapshot)?;
+        Ok(Self {
+            snapshot,
+            sent,
+            upgraded,
+        })
+    }
 
-fn write_snapshot(
-    conn: &Connection,
-    id: i64,
-    snapshot: &WorkspaceSnapshot,
-    revision: u64,
-) -> Result<(), StoreError> {
-    conn.execute(
-        "UPDATE workspaces SET snapshot = ?2, nodes = ?3, revision = ?4, updated_at = ?5 \
-         WHERE id = ?1",
-        params![
-            id,
-            serde_json::to_string(snapshot)?,
-            snapshot.graph.nodes.len() as i64,
-            i64::try_from(revision).unwrap_or(i64::MAX),
-            now_rfc3339()
-        ],
-    )?;
-    secrets::collect(conn)?;
-    Ok(())
+    /// Writes this over `row`, merged first when it was made against an older revision, and
+    /// answers the snapshot a read now gives.
+    fn write(
+        self,
+        conn: &Connection,
+        id: i64,
+        row: &StoredRow,
+        author: Option<&str>,
+    ) -> Result<WorkspaceSnapshot, StoreError> {
+        let held = row.snapshot(conn, id)?;
+        let (merged, upgraded) = if self.sent == row.revision {
+            (self.snapshot, self.upgraded)
+        } else {
+            let merged = rebase(conn, id, self.sent, row.revision, &held, &self.snapshot)?;
+            let upgraded = Upgraded::of(&merged)?;
+            (merged, upgraded)
+        };
+        if merged == held {
+            return Ok(held);
+        }
+        let revision = row.revision.saturating_add(1);
+        forget_released_radios(conn, id, &held.graph, &merged.graph)?;
+        history::record(conn, id, upgraded.marked(), None, author, revision)?;
+        upgraded.write(conn, id, revision)?;
+        Ok(upgraded.snapshot)
+    }
 }
 
 fn rebase(
@@ -1477,12 +1555,8 @@ fn rebase(
     held: &WorkspaceSnapshot,
     ours: &WorkspaceSnapshot,
 ) -> Result<WorkspaceSnapshot, StoreError> {
-    if sent == current {
-        return Ok(ours.clone());
-    }
     let conflict = || StoreError::WorkspaceConflict { id, sent, current };
     let base = history::snapshot_at(conn, id, sent)?.ok_or_else(conflict)?;
-    let base = parse_workspace_snapshot(&base)?;
     let mut merged = crate::merge::merge_typed(&base, ours, held).map_err(|_| conflict())?;
     merged.drop_dangling();
     merged
@@ -1491,10 +1565,24 @@ fn rebase(
     Ok(merged)
 }
 
+#[cfg(test)]
 fn parse_workspace_snapshot(json: &str) -> Result<WorkspaceSnapshot, serde_json::Error> {
     let mut value: serde_json::Value = serde_json::from_str(json)?;
     steps::upgrade(&mut value);
-    let snapshot: WorkspaceSnapshot = crate::json::from_value(&value)?;
+    typed_snapshot(&value)
+}
+
+/// A snapshot the steps already passed, read as this build's type.
+fn typed_snapshot(value: &serde_json::Value) -> Result<WorkspaceSnapshot, serde_json::Error> {
+    current_snapshot(&value.to_string())
+}
+
+/// A stored text the steps leave as it is, read as this build's type.
+fn current_snapshot(json: &str) -> Result<WorkspaceSnapshot, serde_json::Error> {
+    current_version(serde_json::from_str(json)?)
+}
+
+fn current_version(snapshot: WorkspaceSnapshot) -> Result<WorkspaceSnapshot, serde_json::Error> {
     if snapshot.version != WORKSPACE_SNAPSHOT_VERSION {
         return Err(serde::de::Error::custom(WorkspaceError::Version(
             snapshot.version,
@@ -1615,7 +1703,6 @@ fn migrate_dataless_nodes(snapshot: &mut serde_json::Value) {
                     kind,
                     NodeKind::Recorder
                         | NodeKind::AudioRecorder
-                        | NodeKind::BasebandRecorder
                         | NodeKind::Scanner
                         | NodeKind::DecoderLog
                 )
@@ -2276,11 +2363,14 @@ mod phones;
 mod secrets;
 mod sessions;
 mod steps;
+mod upgraded;
 
 pub(crate) use legacy_logins::LegacyLogins;
 pub(crate) use phones::{OfferFailure, OfferRow, PairWrite, PhoneRow};
 pub(crate) use sessions::SessionRow;
 pub(crate) use steps::upgrade_import;
 
+#[cfg(test)]
+mod recording_sync_tests;
 #[cfg(test)]
 mod tests;

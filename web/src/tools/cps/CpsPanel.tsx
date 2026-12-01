@@ -1,16 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Input } from "../../components/BaseControls";
-import {
-  ALERT,
-  BTN,
-  BTN_DANGER,
-  BTN_PRIMARY,
-  BTN_SM,
-  CHIP,
-  FIELD,
-  LABEL,
-} from "../../components/controls";
+import { ConfirmButton } from "../../components/ConfirmButton";
+import { ALERT, BTN, BTN_PRIMARY, BTN_SM, CHIP, FIELD, LABEL } from "../../components/controls";
 import { Select } from "../../components/Select";
 import {
   CPS_LIBRARY_KEY,
@@ -26,6 +18,7 @@ import {
   readRadio,
   writeRadio,
 } from "../../lib/api";
+import { failuresShownTogether, useLatestFailure } from "../../lib/mutations";
 import type {
   ConversionReport,
   CpsCodeplugInfo,
@@ -41,12 +34,20 @@ import {
   candidateModels,
   describeJob,
   jobPercent,
+  landedJob,
   latestJob,
   modelLabel,
   portOptions,
 } from "./cps";
 import { LibraryPanel } from "./LibraryPanel";
 import { ReportView } from "./ReportView";
+
+const JOB_POLL_MS = 400;
+
+const CPS_ACTIONS = ["cps-action"] as const;
+
+/** Every radio and codeplug action reports here; the panel shows the newest one's failure. */
+const failures = failuresShownTogether(CPS_ACTIONS);
 
 const MERGE_MODES: { value: MergeMode; label: string }[] = [
   { value: "union", label: "Add what is missing" },
@@ -69,10 +70,9 @@ export function CpsPanel() {
   const [targetModel, setTargetModel] = useState("");
   const [report, setReport] = useState<ConversionReport | null>(null);
   const [name, setName] = useState("");
+  const failure = useLatestFailure(CPS_ACTIONS);
 
-  const jobs = useQuery(cpsJobsQuery(true));
-  const running = anyActive(jobs.data?.jobs ?? []);
-  const job = latestJob(jobs.data?.jobs ?? []);
+  const { jobs, job, running } = useJobs(setSelected);
   const codeplug = useQuery(cpsCodeplugQuery(selected));
 
   const chosenPort: CpsPort | null =
@@ -92,6 +92,7 @@ export function CpsPanel() {
 
   const identify = useMutation({
     mutationFn: async () => identifyRadio(model, port),
+    ...failures,
   });
 
   const read = useMutation({
@@ -103,6 +104,7 @@ export function CpsPanel() {
         user_id: userId === 0 ? undefined : userId,
       }),
     onSuccess: refresh,
+    ...failures,
   });
 
   const write = useMutation({
@@ -119,6 +121,7 @@ export function CpsPanel() {
       });
     },
     onSuccess: refresh,
+    ...failures,
   });
 
   const { convert, mergeIn } = useCodeplugEdits({
@@ -135,10 +138,9 @@ export function CpsPanel() {
   const stop = useMutation({
     mutationFn: async (id: number) => cancelCpsJob(id),
     onSuccess: refresh,
+    ...failures,
   });
-
-  const failure =
-    identify.error ?? read.error ?? write.error ?? convert.error ?? mergeIn.error ?? null;
+  const busy = running || read.isPending || write.isPending;
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
@@ -157,7 +159,7 @@ export function CpsPanel() {
         <Button
           type="button"
           className={BTN}
-          disabled={port === "" || model === "" || identify.isPending || running}
+          disabled={port === "" || model === "" || identify.isPending || busy}
           onClick={() => identify.mutate()}
         >
           Identify
@@ -172,20 +174,18 @@ export function CpsPanel() {
         <Button
           type="button"
           className={BTN_PRIMARY}
-          disabled={port === "" || model === "" || running}
+          disabled={port === "" || model === "" || busy}
           onClick={() => read.mutate()}
         >
           Read radio
         </Button>
-        <Button
-          type="button"
-          className={BTN_DANGER}
-          disabled={port === "" || model === "" || selected === null || running}
-          onClick={() => write.mutate()}
+        <ConfirmButton
+          label="Write to radio"
+          size="md"
+          disabled={port === "" || model === "" || selected === null || busy}
+          onConfirm={() => write.mutate()}
           title="Reads the radio first, then writes back only the blocks that differ"
-        >
-          Write to radio
-        </Button>
+        />
         {identify.data !== undefined && (
           <span className={CHIP} title="What the radio answered">
             {identify.data.reported_model}
@@ -222,19 +222,47 @@ export function CpsPanel() {
 
           <ReportView report={report ?? job?.report ?? null} />
 
-          {codeplug.data === undefined ? (
+          {codeplug.error !== null && <p className={ALERT}>{codeplug.error.message}</p>}
+          {codeplug.data !== undefined && <CodeplugView codeplug={codeplug.data.codeplug} />}
+          {codeplug.data === undefined && codeplug.error === null && (
             <p className="text-xs text-ink-dim">
               {selected === null
                 ? "Pick a codeplug on the left, or read one off a radio."
                 : "Loading the codeplug…"}
             </p>
-          ) : (
-            <CodeplugView codeplug={codeplug.data.codeplug} />
           )}
         </div>
       </div>
     </div>
   );
+}
+
+/** Polls transfer jobs while one runs, and refreshes the library when one lands. */
+function useJobs(onRead: (codeplugId: number) => void) {
+  const queryClient = useQueryClient();
+  const jobs = useQuery({
+    ...cpsJobsQuery(false),
+    refetchInterval: (query) => (anyActive(query.state.data?.jobs ?? []) ? JOB_POLL_MS : false),
+  });
+  const job = latestJob(jobs.data?.jobs ?? []);
+  const seen = useRef<CpsJob | null | undefined>(undefined);
+
+  useEffect(() => {
+    if (jobs.data === undefined) {
+      return;
+    }
+    const landed = landedJob(seen.current, job);
+    seen.current = job;
+    if (landed === null) {
+      return;
+    }
+    void queryClient.invalidateQueries({ queryKey: CPS_LIBRARY_KEY });
+    if (landed.kind === "read" && landed.codeplug_id != null) {
+      onRead(landed.codeplug_id);
+    }
+  }, [jobs.data, job, queryClient, onRead]);
+
+  return { jobs, job, running: anyActive(jobs.data?.jobs ?? []) };
 }
 
 function useCodeplugEdits({
@@ -271,6 +299,7 @@ function useCodeplugEdits({
       onReport(result.report);
       await refresh();
     },
+    ...failures,
   });
 
   const mergeIn = useMutation({
@@ -285,6 +314,7 @@ function useCodeplugEdits({
       await refresh();
       await refetchCodeplug();
     },
+    ...failures,
   });
 
   return { convert, mergeIn };

@@ -449,21 +449,12 @@ impl Reader {
 
     fn take(&mut self, result: Result<ReadResult, soapy::Error>, identity: &ProbeIdentity) -> Read {
         match result {
-            Ok(read) => {
+            Ok(read) if read.samples > 0 => {
                 self.watchdog.delivered(Instant::now());
-                if read.samples > 0 {
-                    Read::Samples(read)
-                } else {
-                    Read::Nothing
-                }
+                Read::Samples(read)
             }
-            Err(error) if error.code == ErrorCode::Timeout => {
-                match stalled(&mut self.watchdog, identity, self.lane) {
-                    Stall::Wait => Read::Nothing,
-                    Stall::Gone(reason) => Read::End(Outcome::Gone(reason)),
-                    Stall::Failed(reason) => Read::End(Outcome::Failed(reason)),
-                }
-            }
+            Ok(_) => self.stall(identity),
+            Err(error) if error.code == ErrorCode::Timeout => self.stall(identity),
             Err(error) if error.code == ErrorCode::Overflow => {
                 self.overflows += 1;
                 log_overflow(self.lane, self.overflows);
@@ -474,6 +465,15 @@ impl Reader {
                 self.lane,
                 &format!("read failed: {error}"),
             ))),
+        }
+    }
+
+    /// A read that brought nothing, whether the driver timed out or returned no samples.
+    fn stall(&mut self, identity: &ProbeIdentity) -> Read {
+        match stalled(&mut self.watchdog, identity, self.lane) {
+            Stall::Wait => Read::Nothing,
+            Stall::Gone(reason) => Read::End(Outcome::Gone(reason)),
+            Stall::Failed(reason) => Read::End(Outcome::Failed(reason)),
         }
     }
 
@@ -708,7 +708,10 @@ mod tests {
             {
                 self.running.store(false, Ordering::Release);
             }
-            thread::sleep(Duration::from_millis(1));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while self.running.load(Ordering::Acquire) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(1));
+            }
         }
     }
 
@@ -1119,6 +1122,52 @@ mod tests {
         let paused = quiesce.pause(true).expect("a capturing radio pauses");
         assert!(started.elapsed() >= RELEASE_TIMEOUT);
         drop(paused);
+    }
+
+    #[test]
+    fn reads_of_no_samples_do_not_keep_a_stalled_stream_alive() {
+        let mut reader = Reader::new(RATE, None);
+        let quiet_since = Instant::now()
+            .checked_sub(sdrmm_device::SILENT_STREAM_TIMEOUT)
+            .unwrap();
+        reader.watchdog = Watchdog::new(quiet_since);
+        let nothing = ReadResult {
+            samples: 0,
+            flags: 0,
+            time_ns: None,
+        };
+        assert!(matches!(
+            reader.take(Ok(nothing), &identity()),
+            Read::End(Outcome::Failed(_))
+        ));
+    }
+
+    #[test]
+    fn a_read_with_samples_feeds_the_watchdog() {
+        let mut reader = Reader::new(RATE, None);
+        let quiet_since = Instant::now()
+            .checked_sub(sdrmm_device::SILENT_STREAM_TIMEOUT)
+            .unwrap();
+        reader.watchdog = Watchdog::new(quiet_since);
+        let samples = ReadResult {
+            samples: BLOCK,
+            flags: 0,
+            time_ns: None,
+        };
+        assert!(matches!(
+            reader.take(Ok(samples), &identity()),
+            Read::Samples(_)
+        ));
+        assert!(matches!(
+            reader.take(
+                Ok(ReadResult {
+                    samples: 0,
+                    ..samples
+                }),
+                &identity()
+            ),
+            Read::Nothing
+        ));
     }
 
     #[test]

@@ -2,10 +2,7 @@ const LNA_STEPS: [i32; 16] = [0, 9, 13, 40, 38, 13, 31, 22, 26, 31, 26, 14, 19, 
 const MIXER_STEPS: [i32; 16] = [0, 5, 10, 10, 19, 9, 10, 25, 17, 10, 8, 16, 13, 6, 3, -8];
 const ROUNDS: usize = 15;
 
-pub(crate) const GAINS: &[i32] = &[
-    0, 9, 14, 27, 37, 77, 87, 125, 144, 157, 166, 197, 207, 229, 254, 280, 297, 328, 338, 364, 372,
-    386, 402, 421, 434, 439, 445, 480, 496,
-];
+pub(crate) const GAINS: &[i32] = &sdrmm_device::rtl2832::R82XX_GAINS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stages {

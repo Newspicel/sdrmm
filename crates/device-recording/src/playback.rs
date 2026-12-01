@@ -10,7 +10,8 @@ use std::{
 use arc_swap::ArcSwap;
 use num_complex::Complex;
 use sdrmm_device::{
-    DeviceError, PlaybackShared, RxSink, SdrDevice, Worker, check_stream_settings, single_rx_sink,
+    DeviceError, Faults, LaneMark, PlaybackShared, RxSink, SdrDevice, Worker,
+    check_stream_settings, single_rx_sink,
 };
 use sdrmm_recorder::{SigmfError, SigmfReader};
 use sdrmm_wire::{
@@ -245,85 +246,89 @@ impl SdrDevice for FilePlayback {
         let stem = self.stem.clone();
         let sample_rate = self.sample_rate;
         let playback_speed = self.playback_speed;
-        self.worker.start("sdrmm-playback-rx", move |running| {
-            let mut reader = match SigmfReader::open(&stem) {
-                Ok(reader) => reader,
-                Err(err) => {
-                    sink.fail(DeviceError::Io(err.to_string()));
-                    return;
-                }
-            };
-            let piece = ((sample_rate * BLOCK_SECS).round() as usize).max(1);
-            let n = ((piece as f64 * playback_speed).round() as usize).max(1);
-            let mut block = vec![Complex::new(0.0f32, 0.0); n];
-            let mut next = Instant::now();
-            'stream: while running.load(Ordering::Acquire) {
-                let params = *shared.load_full();
-                let position_generation = transport.position_generation();
-                if let Some(target) = transport.take_seek()
-                    && let Err(err) = reader.seek_to(target)
-                {
-                    sink.fail(DeviceError::Io(err.to_string()));
-                    return;
-                }
-                if transport.paused() {
-                    std::thread::sleep(Duration::from_secs_f64(BLOCK_SECS));
-                    next = Instant::now();
-                    continue;
-                }
-                let mut filled = 0;
-                let mut at_end = false;
-                while filled < block.len() {
-                    match reader.read_block(&mut block[filled..]) {
-                        Ok(0) if params.looping && reader.total_samples() > 0 => {
-                            if filled > 0 {
+        let faults = Faults::of([&sink]);
+        self.worker
+            .start("sdrmm-playback-rx", faults, move |running| {
+                let mut reader = match SigmfReader::open(&stem) {
+                    Ok(reader) => reader,
+                    Err(err) => {
+                        sink.fail(DeviceError::Io(err.to_string()));
+                        return;
+                    }
+                };
+                let piece = ((sample_rate * BLOCK_SECS).round() as usize).max(1);
+                let n = ((piece as f64 * playback_speed).round() as usize).max(1);
+                let mut block = vec![Complex::new(0.0f32, 0.0); n];
+                let mut next = Instant::now();
+                'stream: while running.load(Ordering::Acquire) {
+                    let params = *shared.load_full();
+                    let position_generation = transport.position_generation();
+                    if let Some(target) = transport.take_seek()
+                        && let Err(err) = reader.seek_to(target)
+                    {
+                        sink.fail(DeviceError::Io(err.to_string()));
+                        return;
+                    }
+                    if transport.paused() {
+                        std::thread::sleep(Duration::from_secs_f64(BLOCK_SECS));
+                        next = Instant::now();
+                        continue;
+                    }
+                    let mut filled = 0;
+                    let mut at_end = false;
+                    while filled < block.len() {
+                        match reader.read_block(&mut block[filled..]) {
+                            Ok(0) if params.looping && reader.total_samples() > 0 => {
+                                if filled > 0 {
+                                    break;
+                                }
+                                if let Err(err) = reader.rewind() {
+                                    sink.fail(DeviceError::Io(err.to_string()));
+                                    return;
+                                }
+                            }
+                            Ok(0) => {
+                                at_end = true;
                                 break;
                             }
-                            if let Err(err) = reader.rewind() {
+                            Ok(read) => filled += read,
+                            Err(err) => {
                                 sink.fail(DeviceError::Io(err.to_string()));
                                 return;
                             }
                         }
-                        Ok(0) => {
-                            at_end = true;
-                            break;
-                        }
-                        Ok(read) => filled += read,
-                        Err(err) => {
-                            sink.fail(DeviceError::Io(err.to_string()));
-                            return;
-                        }
                     }
-                }
-                let progress = Progress {
-                    transport: &transport,
-                    start: reader.position().saturating_sub(filled as u64),
-                    generation: position_generation,
-                };
-                if filled > 0 && !hand_over(&mut sink, &block[..filled], piece, running, &progress)
-                {
-                    return;
-                }
-                if at_end {
-                    while running.load(Ordering::Acquire) {
-                        std::thread::sleep(Duration::from_secs_f64(BLOCK_SECS));
-                        if shared.load_full().looping || transport.seek_pending() {
-                            next = Instant::now();
-                            continue 'stream;
-                        }
+                    let progress = Progress {
+                        transport: &transport,
+                        start: reader.position().saturating_sub(filled as u64),
+                        generation: position_generation,
+                    };
+                    if filled > 0
+                        && !hand_over(&mut sink, &block[..filled], piece, running, &progress)
+                    {
+                        return;
                     }
-                    return;
-                }
+                    if at_end {
+                        sink.mark(LaneMark::Ended);
+                        while running.load(Ordering::Acquire) {
+                            std::thread::sleep(Duration::from_secs_f64(BLOCK_SECS));
+                            if shared.load_full().looping || transport.seek_pending() {
+                                next = Instant::now();
+                                continue 'stream;
+                            }
+                        }
+                        return;
+                    }
 
-                next += Duration::from_secs_f64(filled as f64 / sample_rate / playback_speed);
-                let now = Instant::now();
-                if next > now {
-                    std::thread::sleep(next - now);
-                } else {
-                    next = now;
+                    next += Duration::from_secs_f64(filled as f64 / sample_rate / playback_speed);
+                    let now = Instant::now();
+                    if next > now {
+                        std::thread::sleep(next - now);
+                    } else {
+                        next = now;
+                    }
                 }
-            }
-        })
+            })
     }
 
     fn rx_stop(&mut self) {
@@ -605,6 +610,44 @@ mod tests {
 
         let rx = start(&mut dev);
         assert_bits_eq(&recorded, &collect(&rx, 10_000));
+        dev.rx_stop();
+    }
+
+    #[test]
+    fn a_recording_played_once_says_where_it_ends() {
+        use sdrmm_device::{LaneEvent, SinkItem};
+
+        let dir = TempDir::new().unwrap();
+        let stem = record(dir.path(), "ends", &tone(10_000));
+        let mut dev = FilePlayback::open(&stem).unwrap();
+        dev.apply(&loop_setting(false)).unwrap();
+        let (tx, rx) = mpsc::channel();
+        dev.rx_start(vec![RxSink::with_items(
+            move |item: SinkItem<'_>| {
+                let _ = tx.send(match item {
+                    SinkItem::Samples { samples, .. } => Ok(samples.len()),
+                    SinkItem::Event(event) => Err(event),
+                });
+            },
+            |_| {},
+        )])
+        .unwrap();
+        let mut played = 0;
+        let end = loop {
+            match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+                Ok(samples) => played += samples,
+                Err(event) => break event,
+            }
+        };
+        assert_eq!(played, 10_000);
+        assert_eq!(
+            end,
+            LaneEvent::Mark {
+                at: 10_000,
+                mark: LaneMark::Ended
+            }
+        );
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
         dev.rx_stop();
     }
 

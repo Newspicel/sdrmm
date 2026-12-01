@@ -161,6 +161,13 @@ pub struct StdcDecoder {
 }
 
 impl StdcDecoder {
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.demod = self.demod.holding(block);
+        self
+    }
+
     pub fn new() -> Self {
         Self {
             demod: BpskDemod::new(RATE),
@@ -205,6 +212,7 @@ impl StdcDecoder {
             if tracked.matches >= UW_TRACK_MATCH {
                 return Some(tracked);
             }
+            self.parser.lost.reject(1);
             self.expected = None;
         }
         if alignment_at(&self.symbols, start).matches < UW_ACQUIRE_MATCH {
@@ -249,6 +257,7 @@ impl StdcDecoder {
     ) {
         let first = out.len();
         let rejected = if fec_corrected > MAX_FEC_CORRECTED {
+            self.parser.skip_frame(out);
             None
         } else {
             Some(self.parser.parse_frame(bytes, out))
@@ -288,6 +297,12 @@ pub struct InmarsatStdcChannel {
     bpsk: Constellation,
 }
 
+/// The most packets a block of up to `block` samples hands out.
+fn most_packets(block: usize) -> usize {
+    let frame = (FRAME_SYMBOLS as f64 * RATE / SYMBOL_RATE) as usize;
+    (1 + block / frame) * packet::MOST_PACKETS
+}
+
 fn params(settings: &ChannelSettings) -> Result<InmarsatStdcParams, ChannelError> {
     sdrmm_decoder::settings_of::<InmarsatStdcParams>(settings)
 }
@@ -308,20 +323,25 @@ impl NativeChannel for InmarsatStdcChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         params(&settings)?;
         Ok(Self {
-            decoder: StdcDecoder::new(),
-            packets: Vec::new(),
+            decoder: StdcDecoder::new().holding(ctx.largest_block),
+            packets: Vec::with_capacity(most_packets(ctx.largest_block)),
             bpsk: tables::bpsk(),
         })
     }
 }
 
 impl Channel for InmarsatStdcChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         params(&settings).map(|_| ())
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
         self.decoder.process(iq, &mut self.packets);
+        out.book(&mut self.decoder.parser.lost);
         if out.symbols.wanted() {
             out.symbols.linear(
                 self.decoder.demod.points(),
@@ -391,7 +411,7 @@ mod tests {
         bits.extend(&symbols);
         let iq = modulate::modulate(&bits, 1_200.0, RATE, 0.0, 0.5);
         let mut channel = InmarsatStdcChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(
                 ChannelParams::new("inmarsat_stdc", &InmarsatStdcParams::default())
                     .expect("inmarsat_stdc settings"),
@@ -422,7 +442,7 @@ mod tests {
         bits.extend(&symbols);
         let iq = modulate::modulate(&bits, 1_200.0, RATE, 0.0, 0.5);
         let mut channel = InmarsatStdcChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(
                 ChannelParams::new("inmarsat_stdc", &InmarsatStdcParams::default())
                     .expect("inmarsat_stdc settings"),
@@ -465,6 +485,35 @@ mod tests {
         assert!(!damaged.checksum_ok);
         assert_eq!(damaged.details["rejected_packets"], 1);
         assert!(packets.iter().all(|packet| !packet.checksum_ok));
+        assert!(
+            decoder.parser.lost.rejected() >= 1,
+            "the damaged packet was dropped in silence"
+        );
+    }
+
+    #[test]
+    fn a_retune_drops_the_old_carrier_lock() {
+        let symbols = bulletin_board_frame();
+        let mut bits: Vec<u8> = (0..4_000).map(|index| (index % 2) as u8).collect();
+        bits.extend(&symbols);
+        bits.extend(&symbols);
+        let iq = modulate::modulate(&bits, 1_200.0, RATE, 0.0, 0.5);
+        let open = || {
+            InmarsatStdcChannel::new(
+                ChannelCtx::at(RATE),
+                settings(
+                    ChannelParams::new("inmarsat_stdc", &InmarsatStdcParams::default())
+                        .expect("inmarsat_stdc settings"),
+                ),
+            )
+            .expect("channel")
+        };
+        let mut channel = open();
+        let mut out = ChannelOutputs::default();
+        channel.process(&iq, &mut out);
+        assert!(channel.decoder.demod.locked);
+        sdrmm_decoder_test_support::retune(&mut channel, &mut ChannelOutputs::default(), open);
+        assert!(!channel.decoder.demod.locked);
     }
 
     #[test]
@@ -507,7 +556,7 @@ mod tests {
     #[test]
     fn the_scope_sees_two_tight_bpsk_clusters_off_air() {
         let mut channel = InmarsatStdcChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(
                 ChannelParams::new("inmarsat_stdc", &InmarsatStdcParams::default())
                     .expect("inmarsat_stdc settings"),

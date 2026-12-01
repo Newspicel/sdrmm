@@ -1,14 +1,14 @@
 {
   "entry": "cck-8bit",
   "seed": 23752,
-  "sensitivity_db_1e2": 3.8252368012779847,
-  "sensitivity_db_1e3": 5.532595010958911,
-  "sensitivity_db_1e4": 6.777003296080251,
+  "sensitivity_db_1e2": 3.8733467786468894,
+  "sensitivity_db_1e3": 5.523002681066652,
+  "sensitivity_db_1e4": 6.713169486572824,
   "rows": [
     {
       "axis": "static CFO",
       "unit": "Hz",
-      "threshold": 18911.1328125,
+      "threshold": 19794.921875,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
@@ -32,7 +32,7 @@
     {
       "axis": "narrowband J/C",
       "unit": "dB",
-      "threshold": -5.234375,
+      "threshold": -5.390625,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
@@ -50,13 +50,13 @@
     {
       "axis": "parked jammer J/C",
       "unit": "dB",
-      "threshold": -5.546875,
+      "threshold": -5.46875,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "profile:static-indoor",
       "unit": "dB",
-      "threshold": 0.10299613603097324,
+      "threshold": 0.03840590254210152,
       "criterion": "Eb/N0 degradation at BER 1e-3"
     }
   ]

@@ -7,31 +7,10 @@ use mfsk_core::{
     wspr::Wspr,
 };
 
+use sdrmm_modem_test_support::ber::rng::Rng;
+
 use super::{SLOT_SAMPLES, WsprDecoder, waveform};
-
-struct Noise(u64);
-
-impl Noise {
-    fn gaussian(&mut self) -> f32 {
-        let mut total = 0.0;
-        for _ in 0..12 {
-            self.0 = self
-                .0
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            total += (self.0 >> 40) as f32 / (1u64 << 24) as f32;
-        }
-        total - 6.0
-    }
-
-    fn below(&mut self, limit: u64) -> u64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        (self.0 >> 33) % limit
-    }
-}
+use crate::weak_signal::fixture::below;
 
 const CALLS: [&str; 8] = [
     "K1ABC", "W9XYZ", "G4ABC", "JA1XYZ", "DL1ABC", "VK2DEF", "PY2GHI", "ZS6JKL",
@@ -39,13 +18,13 @@ const CALLS: [&str; 8] = [
 const GRIDS: [&str; 4] = ["FN42", "EN37", "JO22", "QF56"];
 const POWERS: [&str; 4] = ["23", "30", "37", "10"];
 
-fn slot(snr_db: f32, noise: &mut Noise, messages: &[String]) -> Vec<f32> {
+fn slot(snr_db: f32, noise: &mut Rng, messages: &[String]) -> Vec<f32> {
     let noise_in_2500 = 2_500.0 / 6_000.0;
     let amplitude = (2.0 * noise_in_2500 * 10f32.powf(snr_db / 10.0)).sqrt();
-    let mut audio: Vec<f32> = (0..SLOT_SAMPLES).map(|_| noise.gaussian()).collect();
+    let mut audio: Vec<f32> = (0..SLOT_SAMPLES).map(|_| noise.normal() as f32).collect();
     for (index, message) in messages.iter().enumerate() {
-        let frequency = 1_420.0 + 40.0 * index as f32 + noise.below(100) as f32 * 0.07;
-        let start = 12_000 + noise.below(24_000) as usize;
+        let frequency = 1_420.0 + 40.0 * index as f32 + below(noise, 100) as f32 * 0.07;
+        let start = 12_000 + below(noise, 24_000) as usize;
         for (sample, value) in audio[start..]
             .iter_mut()
             .zip(waveform(message, frequency).unwrap())
@@ -68,7 +47,7 @@ fn reference(samples: &[f32], table: &mut Decoder<Wspr>) -> BTreeSet<String> {
 #[test]
 #[ignore = "sensitivity sweep against mfsk-core; run in release"]
 fn wspr_sweep_against_mfsk_core() {
-    let mut noise = Noise(0xbeef);
+    let mut noise = Rng::new(0xbeef);
     let mut decoder = WsprDecoder::new();
     let mut table = Decoder::<Wspr>::with_defaults();
     let slots: usize = std::env::var("SLOTS")
@@ -91,9 +70,9 @@ fn wspr_sweep_against_mfsk_core() {
                 .map(|_| {
                     format!(
                         "{} {} {}",
-                        CALLS[noise.below(8) as usize],
-                        GRIDS[noise.below(4) as usize],
-                        POWERS[noise.below(4) as usize]
+                        CALLS[below(&mut noise, 8) as usize],
+                        GRIDS[below(&mut noise, 4) as usize],
+                        POWERS[below(&mut noise, 4) as usize]
                     )
                 })
                 .collect();
@@ -125,7 +104,7 @@ fn wspr_sweep_against_mfsk_core() {
 #[test]
 #[ignore = "false decodes on pure noise; run in release"]
 fn wspr_noise_false_decodes() {
-    let mut noise = Noise(0x5eed);
+    let mut noise = Rng::new(0x5eed);
     let mut decoder = WsprDecoder::new();
     let mut table = Decoder::<Wspr>::with_defaults();
     let slots: usize = std::env::var("SLOTS")
@@ -153,13 +132,13 @@ fn wspr_noise_false_decodes() {
 #[test]
 #[ignore = "crowded band against mfsk-core; run in release"]
 fn wspr_crowded_band_against_mfsk_core() {
-    let mut noise = Noise(0xc0ffee);
+    let mut noise = Rng::new(0xc0ffee);
     let mut decoder = WsprDecoder::new();
     let mut table = Decoder::<Wspr>::with_defaults();
     let (mut ours, mut theirs, mut total) = (0, 0, 0);
     let (mut ours_time, mut theirs_time) = (0.0, 0.0);
     for _ in 0..8 {
-        let mut audio: Vec<f32> = (0..SLOT_SAMPLES).map(|_| noise.gaussian()).collect();
+        let mut audio: Vec<f32> = (0..SLOT_SAMPLES).map(|_| noise.normal() as f32).collect();
         let mut messages = Vec::new();
         let mut placed = Vec::new();
         let count: usize = std::env::var("CROWD")
@@ -169,18 +148,18 @@ fn wspr_crowded_band_against_mfsk_core() {
         for index in 0..count {
             let text = format!(
                 "{} {} {}",
-                CALLS[noise.below(8) as usize],
-                GRIDS[noise.below(4) as usize],
-                POWERS[noise.below(4) as usize]
+                CALLS[below(&mut noise, 8) as usize],
+                GRIDS[below(&mut noise, 4) as usize],
+                POWERS[below(&mut noise, 4) as usize]
             );
             if messages.contains(&text) {
                 continue;
             }
-            let snr = -30.0 + noise.below(15) as f32;
+            let snr = -30.0 + below(&mut noise, 15) as f32;
             let amplitude = (2.0 * 2_500.0 / 6_000.0 * 10f32.powf(snr / 10.0)).sqrt();
             let frequency =
-                1_405.0 + 190.0 / count as f32 * index as f32 + noise.below(20) as f32 * 0.1;
-            let start = 12_000 + noise.below(24_000) as usize;
+                1_405.0 + 190.0 / count as f32 * index as f32 + below(&mut noise, 20) as f32 * 0.1;
+            let start = 12_000 + below(&mut noise, 24_000) as usize;
             for (sample, value) in audio[start..]
                 .iter_mut()
                 .zip(waveform(&text, frequency).unwrap())

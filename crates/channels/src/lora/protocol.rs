@@ -20,8 +20,8 @@ impl Keyring {
     }
 }
 
-fn lorawan(payload: &[u8], keys: &Keyring) -> Option<LoraPayload> {
-    lorawan::decode(payload, &keys.lorawan).map(LoraPayload::Lorawan)
+fn lorawan(payload: &[u8], keys: &mut Keyring) -> Option<LoraPayload> {
+    lorawan::decode(payload, &mut keys.lorawan).map(LoraPayload::Lorawan)
 }
 
 fn meshtastic(payload: &[u8], keys: &Keyring) -> Option<LoraPayload> {
@@ -36,7 +36,7 @@ pub(crate) fn interpret(
     protocol: LoraProtocol,
     sync_word: u8,
     payload: &[u8],
-    keys: &Keyring,
+    keys: &mut Keyring,
 ) -> Option<LoraPayload> {
     match protocol {
         LoraProtocol::Raw => None,

@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::path::Path;
+use std::{ops::Range, path::Path};
 
 use crate::common::{
     BAUD, DEVIATION_HZ, RATE, RRC_ALPHA, STEADY_PREAMBLE, STEADY_TAIL, UW_SYMBOLS, alternating,
@@ -16,7 +16,7 @@ use sdrmm_modem_test_support::ber::{
     Curve, CurvePoint,
     impair::{Awgn, ChannelSpec, Impairment},
     rng::Rng,
-    sweep,
+    sweep::{self, Measured},
 };
 use serde::{Deserialize, Serialize};
 
@@ -24,16 +24,35 @@ const INFO_BITS: usize = Bptc196::DATA_BITS;
 const PAYLOAD_SYMBOLS: usize = Bptc196::CODED_BITS / 2;
 
 const GRID: [f64; 9] = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0];
-/// The first of the two grid points the quick check re-measures: below it the soft decoder
-/// accepts too few blocks to count errors in.
-const QUICK_FROM: usize = 3;
-/// Errors the quick check counts: enough to place a curve this steep well inside its 0.5 dB
-/// tolerance.
-const QUICK_MIN_ERRORS: u64 = 100;
+/// The grid points the quick check re-measures: below them the soft decoder accepts too few
+/// blocks to count errors in.
+const SMOKE: Range<usize> = 3..5;
+/// Errors the quick check counts at a point. The committed point is held as tightly as this
+/// count allows.
+const SMOKE_MIN_ERRORS: u64 = 100;
 const SEED: u64 = 0x0d5f;
 
 const FULL_MIN_ERRORS: u64 = 600;
 const FULL_MAX_FRAMES: u64 = 30_000;
+
+struct Side {
+    file: &'static str,
+    name: &'static str,
+    tally: fn(&PointStats) -> Tally,
+}
+
+const SIDES: [Side; 2] = [
+    Side {
+        file: "dmr_bptc_hard_cpm.json",
+        name: "hard",
+        tally: |p| p.hard,
+    },
+    Side {
+        file: "dmr_bptc_soft_cpm.json",
+        name: "soft",
+        tally: |p| p.soft,
+    },
+];
 
 const AT_BER: f64 = 1e-3;
 
@@ -159,6 +178,24 @@ struct CodedCurves {
     undetected: Curve,
 }
 
+impl CodedCurves {
+    fn over(&self, points: &Range<usize>) -> Self {
+        let cut = |curve: &Curve| Curve {
+            label: curve.label.clone(),
+            points: curve
+                .points
+                .get(points.clone())
+                .unwrap_or(&curve.points)
+                .to_vec(),
+        };
+        Self {
+            ber: cut(&self.ber),
+            fer: cut(&self.fer),
+            undetected: cut(&self.undetected),
+        }
+    }
+}
+
 fn coded_curves(
     points: &[PointStats],
     tally: impl Fn(&PointStats) -> Tally,
@@ -249,40 +286,16 @@ fn coded_frame_round_trips_clean_at_high_ebn0() {
 
 #[test]
 fn coded_curves_match_committed_baselines() {
-    let hard: CodedCurves = load(&baseline_path("dmr_bptc_hard_cpm.json"));
-    let soft: CodedCurves = load(&baseline_path("dmr_bptc_soft_cpm.json"));
-    let points: Vec<PointStats> = GRID
-        .iter()
-        .enumerate()
-        .skip(QUICK_FROM)
-        .take(2)
-        .map(|(i, &db)| measure_point(db, i, SEED, QUICK_MIN_ERRORS, FULL_MAX_FRAMES))
+    let points: Vec<PointStats> = SMOKE
+        .map(|i| measure_point(GRID[i], i, SEED, SMOKE_MIN_ERRORS, FULL_MAX_FRAMES))
         .collect();
-    let measured_hard = coded_curves(&points, |p| p.hard, "hard");
-    let measured_soft = coded_curves(&points, |p| p.soft, "soft");
-    for (name, measured, committed) in [
-        ("hard ber", &measured_hard.ber, &hard.ber),
-        ("hard fer", &measured_hard.fer, &hard.fer),
-        (
-            "hard undetected",
-            &measured_hard.undetected,
-            &hard.undetected,
-        ),
-        ("soft ber", &measured_soft.ber, &soft.ber),
-        ("soft fer", &measured_soft.fer, &soft.fer),
-        (
-            "soft undetected",
-            &measured_soft.undetected,
-            &soft.undetected,
-        ),
-    ] {
-        let worst = sweep::worst_penalty_db_vs_curve(
-            measured,
-            committed,
-            GRID[QUICK_FROM],
-            GRID[QUICK_FROM + 1],
+    for side in &SIDES {
+        let committed: CodedCurves = load(&baseline_path(side.file));
+        assert_curves_match(
+            side.file,
+            &coded_curves(&points, side.tally, side.name),
+            &committed.over(&SMOKE),
         );
-        assert!(worst.abs() < 0.5, "{name} drift vs committed: {worst} dB");
     }
 }
 
@@ -344,28 +357,35 @@ fn print_point(p: &PointStats) {
     );
 }
 
+/// Bit errors come a wrong accepted frame at a time; frames fail one by one.
 fn assert_curves_match(name: &str, measured: &CodedCurves, committed: &CodedCurves) {
-    for (what, m, c) in [
-        ("ber", &measured.ber, &committed.ber),
-        ("fer", &measured.fer, &committed.fer),
-        ("undetected", &measured.undetected, &committed.undetected),
-    ] {
-        assert_eq!(
-            m.points.len(),
-            c.points.len(),
-            "{name} {what}: grid changed"
-        );
-        for (mp, cp) in m.points.iter().zip(&c.points) {
-            let ratio = (mp.rate().max(1e-12) / cp.rate().max(1e-12)).log10().abs();
-            assert!(
-                ratio < 0.1,
-                "{name} {what} at {} dB: committed {:.3e}, measured {:.3e}",
-                cp.ebn0_db,
-                cp.rate(),
-                mp.rate()
-            );
-        }
-    }
+    let wrong_frames: Vec<u64> = measured
+        .undetected
+        .points
+        .iter()
+        .map(|p| p.errors)
+        .collect();
+    let faults: Vec<String> = [
+        (
+            "ber",
+            Measured::clumped(measured.ber.clone(), &wrong_frames),
+            &committed.ber,
+        ),
+        (
+            "fer",
+            Measured::scattered(measured.fer.clone()),
+            &committed.fer,
+        ),
+        (
+            "undetected",
+            Measured::scattered(measured.undetected.clone()),
+            &committed.undetected,
+        ),
+    ]
+    .iter()
+    .flat_map(|(what, m, c)| sweep::curve_faults(&format!("{name} {what}"), m, &c.points))
+    .collect();
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
 #[test]

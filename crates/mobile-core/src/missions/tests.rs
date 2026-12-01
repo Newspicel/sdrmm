@@ -961,6 +961,7 @@ fn the_hub_fetches_missions_when_live_and_publishes_its_state() {
     let hub = start(
         &runtime,
         MissionWires {
+            clock: crate::clock::PhoneClock::system(),
             events: events.clone(),
             inbound,
             pose,

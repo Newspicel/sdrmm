@@ -87,6 +87,7 @@ fn pose(latitude: f64) -> PositionFix {
         speed_mps: None,
         track_deg: None,
         time: "2026-09-28T12:00:00Z".to_owned(),
+        time_synced: false,
         attitude: Attitude {
             heading_deg: Some(87.5),
             heading_accuracy_deg: Some(6.0),
@@ -388,6 +389,30 @@ async fn a_phone_socket_moves_its_gps_node() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_phone_an_hour_behind_finds_the_servers_time() {
+    const HOUR_US: i64 = 3_600_000_000;
+    let phone_us = || jiff::Timestamp::now().as_microsecond() - HOUR_US;
+    let (addr, state) = serve_phones(test_engine()).await;
+    let paired = pair_one(&state.phones);
+    let mut ws = dial_phone(addr, &paired.token).await;
+    hello(&mut ws).await;
+    let sent_us = phone_us();
+    send(&mut ws, &ClientCommand::SyncClock { sent_us }).await;
+    let reply = loop {
+        if let ServerEvent::ClockSync(reply) = next_event(&mut ws).await {
+            break reply;
+        }
+    };
+    let sample = reply.sample(phone_us()).expect("one exchange");
+    assert_eq!(reply.sent_us, sent_us);
+    assert!(reply.received_us >= sent_us + HOUR_US, "{reply:?}");
+    assert!(
+        (sample.offset_us() - HOUR_US).abs() <= sample.delay_us() / 2 + 1,
+        "{sample:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn pose_rate_is_limited_per_connection() {
     let (addr, state) = serve_phones(test_engine()).await;
     let paired = pair_one(&state.phones);
@@ -450,4 +475,18 @@ async fn a_closed_phone_socket_makes_its_nodes_offline() {
     drop(second);
     wait_until(|| standing(&state).as_deref() == Some(PHONE_OFFLINE)).await;
     assert!(!state.phones.online(&id));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_link_dropped_without_leaving_still_takes_the_phone_offline() {
+    let store = Arc::new(crate::Store::open(None).expect("in-memory store"));
+    let state = AppState::new(test_engine(), store);
+    let paired = pair_one(&state.phones);
+    let id = paired.phone.id.clone();
+    let link = PhoneLink::join(&state, &Identity::Phone(id.clone()))
+        .await
+        .expect("a phone joins");
+    assert!(state.phones.online(&id));
+    drop(link);
+    wait_until(|| !state.phones.online(&id)).await;
 }

@@ -17,6 +17,7 @@ use sdrmm_wire::{
 use super::*;
 use crate::planning::{centre_clears_channels, dc_block};
 
+mod armed;
 mod auto_tuning;
 #[cfg(all(feature = "rtlsdr", feature = "hackrf"))]
 mod capture_health;
@@ -25,6 +26,7 @@ mod channels;
 mod clipping;
 mod device_patch;
 mod discovery;
+mod ended;
 mod front_end;
 #[cfg(all(feature = "rtlsdr", feature = "hackrf", feature = "soapy"))]
 mod hardware;
@@ -34,6 +36,7 @@ mod origin;
 mod placement;
 mod recording;
 mod reopen;
+mod replug;
 mod scanning;
 mod time_machine;
 
@@ -715,6 +718,66 @@ impl SdrDevice for RefusedSweepDevice {
         Err(DeviceError::Io(
             "the firmware refused the sweep".to_string(),
         ))
+    }
+}
+
+/// A radio that refuses a firmware sweep and then will not take its settings back, as one that
+/// dropped off the bus during the switch does.
+struct LostOnReturnDriver;
+
+impl DeviceDriver for LostOnReturnDriver {
+    fn id(&self) -> DeviceBackend {
+        DeviceBackend::RTLSDR
+    }
+
+    fn probe(&self) -> Vec<DeviceInfo> {
+        vec![mock_info("lost-on-return", Some("MOCK-LOST"))]
+    }
+
+    fn open(&self, info: &DeviceInfo) -> Result<Box<dyn SdrDevice>, DeviceError> {
+        Ok(Box::new(LostOnReturnDevice {
+            inner: RefusedSweepDriver.open(info)?,
+            lost: false,
+        }))
+    }
+}
+
+struct LostOnReturnDevice {
+    inner: Box<dyn SdrDevice>,
+    lost: bool,
+}
+
+impl SdrDevice for LostOnReturnDevice {
+    fn capabilities(&self) -> &Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn settings(&self) -> &DeviceSettings {
+        self.inner.settings()
+    }
+
+    fn apply(&mut self, settings: &DeviceSettings) -> Result<(), DeviceError> {
+        if self.lost {
+            return Err(DeviceError::Io("the radio dropped off the bus".to_string()));
+        }
+        self.inner.apply(settings)
+    }
+
+    fn rx_start(&mut self, sinks: Vec<RxSink>) -> Result<(), DeviceError> {
+        self.inner.rx_start(sinks)
+    }
+
+    fn rx_stop(&mut self) {
+        self.inner.rx_stop();
+    }
+
+    fn sweep_start(
+        &mut self,
+        plan: &sdrmm_device::SweepPlan,
+        sink: sdrmm_device::SweepSink,
+    ) -> Result<(), DeviceError> {
+        self.lost = true;
+        self.inner.sweep_start(plan, sink)
     }
 }
 

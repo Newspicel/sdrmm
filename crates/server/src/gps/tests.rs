@@ -7,11 +7,7 @@ use sdrmm_wire::{
     phone::PHONE_OFFLINE, phone::PHONE_SILENT,
 };
 
-use super::{
-    gpsd::{GpsdOutcome, GpsdState},
-    nmea::nmea_coordinate,
-    *,
-};
+use super::{gpsd::GpsdState, nmea::nmea_coordinate, *};
 
 mod pose;
 mod routes;
@@ -19,22 +15,22 @@ mod routes;
 #[test]
 fn parses_checked_gga_and_rmc_sentences() {
     let mut state = NmeaState::default();
-    let gga = state
-        .parse(
-            "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47",
-            Instant::now(),
-        )
-        .expect("GGA fix");
+    let gga = nmea(
+        &mut state,
+        "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47",
+        Instant::now(),
+    )
+    .expect("GGA fix");
     assert!((gga.latitude - 48.1173).abs() < 0.000_001);
     assert!((gga.longitude - 11.516_666_7).abs() < 0.000_001);
     assert_eq!(gga.altitude_m, Some(545.4));
 
-    let rmc = state
-        .parse(
-            "$GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W*6A",
-            Instant::now(),
-        )
-        .expect("RMC fix");
+    let rmc = nmea(
+        &mut state,
+        "$GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W*6A",
+        Instant::now(),
+    )
+    .expect("RMC fix");
     assert!((rmc.speed_mps.expect("speed") - 11.523_545_6).abs() < 0.000_001);
     assert_eq!(rmc.track_deg, Some(84.4));
     assert_eq!(rmc.altitude_m, Some(545.4));
@@ -44,21 +40,21 @@ fn parses_checked_gga_and_rmc_sentences() {
 fn rejects_a_bad_checksum_and_invalid_coordinates() {
     let mut state = NmeaState::default();
     assert!(
-        state
-            .parse(
-                "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*00",
-                Instant::now(),
-            )
-            .is_none()
+        nmea(
+            &mut state,
+            "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*00",
+            Instant::now(),
+        )
+        .is_none()
     );
     assert!(nmea_coordinate("1260.0", "N", false).is_none());
     assert!(
-        state
-            .parse(
-                "$GPGGA,123519,9100.000,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*4F",
-                Instant::now(),
-            )
-            .is_none()
+        nmea(
+            &mut state,
+            "$GPGGA,123519,9100.000,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*4F",
+            Instant::now(),
+        )
+        .is_none()
     );
 }
 
@@ -237,6 +233,13 @@ fn a_position_typed_in_stands_in_for_a_receiver_that_never_moves() {
     );
 }
 
+fn nmea(state: &mut NmeaState, line: &str, now: Instant) -> Option<PositionFix> {
+    match state.parse(line, now) {
+        SourceOutcome::Fix(fix) => Some(fix),
+        SourceOutcome::NoFix | SourceOutcome::Nothing => None,
+    }
+}
+
 fn sentence(body: &str) -> String {
     let sum = body.bytes().fold(0_u8, |sum, byte| sum ^ byte);
     format!("${body}*{sum:02X}")
@@ -252,23 +255,23 @@ fn heading_of(fix: &PositionFix) -> (Option<f64>, Option<HeadingSource>) {
 fn nmea_hdt_and_ths_fill_the_heading() {
     let mut state = NmeaState::default();
     let now = Instant::now();
-    assert!(state.parse(&sentence("GPHDT,123.4,T"), now).is_none());
-    state.parse(&sentence(GGA), now).expect("fix");
-    let hdt = state.parse(&sentence("GPHDT,123.4,T"), now).expect("fix");
+    assert!(nmea(&mut state, &sentence("GPHDT,123.4,T"), now).is_none());
+    nmea(&mut state, &sentence(GGA), now).expect("fix");
+    let hdt = nmea(&mut state, &sentence("GPHDT,123.4,T"), now).expect("fix");
     assert_eq!(heading_of(&hdt), (Some(123.4), Some(HeadingSource::Gnss)));
-    let ths = state.parse(&sentence("GNTHS,77.0,A"), now).expect("fix");
+    let ths = nmea(&mut state, &sentence("GNTHS,77.0,A"), now).expect("fix");
     assert_eq!(heading_of(&ths), (Some(77.0), Some(HeadingSource::Gnss)));
-    let invalid = state.parse(&sentence("GNTHS,77.0,V"), now).expect("fix");
+    let invalid = nmea(&mut state, &sentence("GNTHS,77.0,V"), now).expect("fix");
     assert_eq!(heading_of(&invalid), (None, None));
-    let compass = state.parse(&sentence("HCHDT,360.0,T"), now).expect("fix");
+    let compass = nmea(&mut state, &sentence("HCHDT,360.0,T"), now).expect("fix");
     assert_eq!(
         heading_of(&compass),
         (Some(0.0), Some(HeadingSource::Compass))
     );
-    let gyro = state.parse(&sentence("HEHDT,10.5,T"), now).expect("fix");
+    let gyro = nmea(&mut state, &sentence("HEHDT,10.5,T"), now).expect("fix");
     assert_eq!(heading_of(&gyro), (Some(10.5), Some(HeadingSource::Sensor)));
-    assert!(state.parse(&sentence("HEHDT,11.0,M"), now).is_none());
-    let cleared = state.parse(&sentence("GPHDT,,T"), now).expect("fix");
+    assert!(nmea(&mut state, &sentence("HEHDT,11.0,M"), now).is_none());
+    let cleared = nmea(&mut state, &sentence("GPHDT,,T"), now).expect("fix");
     assert_eq!(heading_of(&cleared), (None, None));
 }
 
@@ -276,16 +279,34 @@ fn nmea_hdt_and_ths_fill_the_heading() {
 fn an_old_nmea_heading_is_dropped() {
     let mut state = NmeaState::default();
     let start = Instant::now();
-    state.parse(&sentence(GGA), start).expect("fix");
-    state.parse(&sentence("GPHDT,200.0,T"), start).expect("fix");
-    let fresh = state
-        .parse(&sentence(GGA), start + Duration::from_secs(1))
-        .expect("fix");
+    nmea(&mut state, &sentence(GGA), start).expect("fix");
+    nmea(&mut state, &sentence("GPHDT,200.0,T"), start).expect("fix");
+    let fresh = nmea(&mut state, &sentence(GGA), start + Duration::from_secs(1)).expect("fix");
     assert_eq!(fresh.attitude.heading_deg, Some(200.0));
-    let stale = state
-        .parse(&sentence(GGA), start + Duration::from_secs(3))
-        .expect("fix");
+    let stale = nmea(&mut state, &sentence(GGA), start + Duration::from_secs(3)).expect("fix");
     assert_eq!(stale.attitude.heading_deg, None);
+}
+
+#[test]
+fn a_lost_nmea_fix_waits_until_it_returns() {
+    let mut state = NmeaState::default();
+    let now = Instant::now();
+    nmea(&mut state, &sentence(GGA), now).expect("fix");
+    let lost_gga = "GPGGA,123520,,,,,0,00,,,M,,M,,";
+    assert_eq!(state.parse(&sentence(lost_gga), now), SourceOutcome::NoFix);
+    assert_eq!(
+        state.parse(&sentence("GPHDT,123.4,T"), now),
+        SourceOutcome::Nothing
+    );
+    nmea(&mut state, &sentence(GGA), now).expect("fix");
+    let lost_rmc = "GPRMC,123521,V,,,,,,,230394,,";
+    assert_eq!(state.parse(&sentence(lost_rmc), now), SourceOutcome::NoFix);
+    assert_eq!(
+        state.parse(&sentence("GNTHS,77.0,A"), now),
+        SourceOutcome::Nothing
+    );
+    let back = nmea(&mut state, &sentence(GGA), now).expect("a fix returns");
+    assert!((back.latitude - 48.1173).abs() < 0.000_001);
 }
 
 #[test]
@@ -293,9 +314,9 @@ fn gpsd_att_adds_heading_pitch_and_roll() {
     let mut gpsd = GpsdState::default();
     let start = Instant::now();
     let att = r#"{"class":"ATT","heading":90.0,"pitch":2.0,"roll":-1.0,"mag_st":"N"}"#;
-    assert_eq!(gpsd.line(att, start), GpsdOutcome::Nothing);
+    assert_eq!(gpsd.line(att, start), SourceOutcome::Nothing);
     let tpv = r#"{"class":"TPV","mode":3,"lat":48.1,"lon":11.5,"time":"2026-09-28T12:00:00Z"}"#;
-    let GpsdOutcome::Fix(fix) = gpsd.line(tpv, start) else {
+    let SourceOutcome::Fix(fix) = gpsd.line(tpv, start) else {
         panic!("a 3D fix is a fix");
     };
     assert_eq!(heading_of(&fix), (Some(90.0), Some(HeadingSource::Compass)));
@@ -304,7 +325,7 @@ fn gpsd_att_adds_heading_pitch_and_roll() {
         (Some(2.0), Some(-1.0))
     );
     let turned = r#"{"class":"ATT","heading":-80.0}"#;
-    let GpsdOutcome::Fix(again) = gpsd.line(turned, start) else {
+    let SourceOutcome::Fix(again) = gpsd.line(turned, start) else {
         panic!("an attitude republishes the last fix");
     };
     assert_eq!(
@@ -312,16 +333,16 @@ fn gpsd_att_adds_heading_pitch_and_roll() {
         (Some(280.0), Some(HeadingSource::Sensor))
     );
     assert_eq!(again.latitude, 48.1);
-    let GpsdOutcome::Fix(stale) = gpsd.line(tpv, start + Duration::from_secs(3)) else {
+    let SourceOutcome::Fix(stale) = gpsd.line(tpv, start + Duration::from_secs(3)) else {
         panic!("a 3D fix is a fix");
     };
     assert_eq!(heading_of(&stale), (None, None));
     let bad = r#"{"class":"ATT","heading":10.0,"pitch":95.0}"#;
-    assert_eq!(gpsd.line(bad, start), GpsdOutcome::Nothing);
+    assert_eq!(gpsd.line(bad, start), SourceOutcome::Nothing);
     assert_eq!(
         gpsd.line(r#"{"class":"TPV","mode":1}"#, start),
-        GpsdOutcome::NoFix
+        SourceOutcome::NoFix
     );
-    assert_eq!(gpsd.line(turned, start), GpsdOutcome::Nothing);
-    assert_eq!(gpsd.line("not json", start), GpsdOutcome::Nothing);
+    assert_eq!(gpsd.line(turned, start), SourceOutcome::Nothing);
+    assert_eq!(gpsd.line("not json", start), SourceOutcome::Nothing);
 }

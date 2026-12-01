@@ -1,19 +1,22 @@
 use num_complex::Complex;
 
+#[cfg(any(test, feature = "synth"))]
+use super::pl;
 use super::{
-    bb::{BaseBandData, BaseBandFrame},
+    bb::BaseBandFrame,
     bch::Bch,
+    fec::Scratch,
     frame::{Constellation, Modulation, column_order},
-    ldpc::{Frame, Ldpc, Rate},
-    pl, s2x,
+    ldpc::{Code, Rate},
+    s2x,
     superframe::coding::Coding,
     vlsnr::Carrier,
 };
 
 const ROBUST_CORRECT: usize = 12;
 
+/// What decoding a frame took; the frame itself is in the [`Scratch`] it was decoded in.
 pub struct Decoded {
-    pub data: BaseBandData,
     pub iterations: usize,
     pub corrected: usize,
 }
@@ -22,13 +25,10 @@ pub struct Xfec {
     coding: Coding,
     carrier: Carrier,
     order: &'static [usize],
-    ldpc: Ldpc,
+    ldpc: Code,
     bch: Bch,
     pub baseband: BaseBandFrame,
     constellation: Constellation,
-    llrs: Vec<f32>,
-    ordered: Vec<f32>,
-    bits: Vec<bool>,
 }
 
 fn parts(coding: Coding) -> Option<(Carrier, &'static [usize], Rate, usize, Constellation)> {
@@ -94,7 +94,7 @@ impl Xfec {
         }
         let (carrier, order, rate, correct, constellation) = parts(coding)?;
         let frame = coding.frame();
-        let ldpc = Ldpc::new(rate, frame)?;
+        let ldpc = Code::new(rate, frame)?;
         let message = rate
             .information(frame)
             .checked_sub(correct * frame.correct_bits())?;
@@ -107,9 +107,6 @@ impl Xfec {
             bch,
             baseband: BaseBandFrame::new(message),
             constellation,
-            llrs: Vec::with_capacity(Frame::Normal.length()),
-            ordered: vec![0.0; frame.length()],
-            bits: Vec::with_capacity(Frame::Normal.length()),
         })
     }
 
@@ -128,44 +125,57 @@ impl Xfec {
         &self.constellation
     }
 
+    #[must_use]
+    pub const fn code(&self) -> &Code {
+        &self.ldpc
+    }
+
     fn length(&self) -> usize {
         self.coding.frame().length()
     }
 
-    pub fn soft(&mut self, symbols: &[Complex<f32>]) {
-        self.llrs.clear();
+    /// Softens the symbols of a burst into `scratch.llrs`.
+    pub fn soft(&self, symbols: &[Complex<f32>], scratch: &mut Scratch) {
+        scratch.llrs.clear();
         self.carrier
-            .soft(symbols, &self.constellation, &mut self.llrs);
+            .soft(symbols, &self.constellation, &mut scratch.llrs);
     }
 
-    pub fn decode(&mut self, index: usize, compact: bool) -> Option<Decoded> {
+    /// Reads frame `index` of the burst [`Self::soft`] softened into `scratch.data`.
+    pub fn decode(
+        &mut self,
+        index: usize,
+        compact: bool,
+        scratch: &mut Scratch,
+    ) -> Option<Decoded> {
         let length = self.length();
-        let stride = if compact { length } else { self.llrs.len() };
-        let source = self.llrs.get(index * stride..(index + 1) * stride)?;
-        let ordered = &mut self.ordered;
+        let stride = if compact { length } else { scratch.llrs.len() };
+        let source = scratch.llrs.get(index * stride..(index + 1) * stride)?;
+        let ordered = &mut scratch.ordered;
+        ordered.clear();
+        ordered.resize(length, 0.0);
         place(self.order, length, compact, |at, bit| {
             ordered[bit] = source.get(at).copied().unwrap_or(0.0);
         });
-        self.bits.clear();
-        let iterations = self.ldpc.decode(&self.ordered, &mut self.bits)?;
-        let corrected = self.bch.decode(&mut self.bits)?;
-        self.bits.truncate(self.bch.message());
-        let data = self.baseband.read(&self.bits)?;
+        let iterations = scratch.decode(&self.ldpc)?;
+        let corrected = self.bch.decode(&mut scratch.bits)?;
+        scratch.bits.truncate(self.bch.message());
+        self.baseband
+            .read_into(&mut scratch.bits, &mut scratch.data)?;
         Some(Decoded {
-            data,
             iterations,
             corrected,
         })
     }
 
     #[cfg(any(test, feature = "synth"))]
-    fn interleaved(&self, baseband: &[bool], compact: bool) -> Vec<bool> {
+    fn interleaved(&self, baseband: &[bool], compact: bool) -> Option<Vec<bool>> {
         let mut protected = Vec::new();
         self.bch.encode(baseband, &mut protected);
         let mut coded = Vec::new();
-        self.ldpc.encode(&protected, &mut coded);
+        self.ldpc.encode(&protected, &mut coded)?;
         if self.carrier != Carrier::Qpsk {
-            return coded;
+            return Some(coded);
         }
         let length = self.length();
         let size = if compact {
@@ -178,7 +188,7 @@ impl Xfec {
             interleaved[at] = coded[bit];
         });
         interleaved.truncate(size);
-        interleaved
+        Some(interleaved)
     }
 
     #[cfg(any(test, feature = "synth"))]
@@ -186,25 +196,41 @@ impl Xfec {
         self.carrier.map(bits, &self.constellation, out);
     }
 
+    /// `None` when `baseband` is not one base band frame long.
     #[cfg(any(test, feature = "synth"))]
-    pub fn encode(&self, baseband: &[bool], compact: bool, out: &mut Vec<Complex<f32>>) {
-        self.map(&self.interleaved(baseband, compact), out);
+    pub fn encode(
+        &self,
+        baseband: &[bool],
+        compact: bool,
+        out: &mut Vec<Complex<f32>>,
+    ) -> Option<()> {
+        self.map(&self.interleaved(baseband, compact)?, out);
+        Some(())
     }
 
+    /// `None` when any of `basebands` is not one base band frame long.
     #[cfg(any(test, feature = "synth"))]
-    pub fn encode_bundle(&self, basebands: &[Vec<bool>], out: &mut Vec<Complex<f32>>) {
-        let bits: Vec<bool> = basebands
-            .iter()
-            .flat_map(|baseband| self.interleaved(baseband, true))
-            .collect();
+    pub fn encode_bundle(
+        &self,
+        basebands: &[Vec<bool>],
+        out: &mut Vec<Complex<f32>>,
+    ) -> Option<()> {
+        let mut bits = Vec::new();
+        for baseband in basebands {
+            bits.extend(self.interleaved(baseband, true)?);
+        }
         self.map(&bits, out);
+        Some(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sdrmm_modem::{dvb::PACKET, mpegts::null_packet};
+    use sdrmm_modem::{
+        dvb::{PACKET, ldpc::Frame},
+        mpegts::null_packet,
+    };
 
     fn packets(count: usize) -> Vec<[u8; PACKET]> {
         (0..count)
@@ -249,24 +275,49 @@ mod tests {
                 .build(&packets(codec.baseband.capacity()), &mut carry)
                 .expect("a frame");
             let mut symbols = Vec::new();
-            codec.encode(&baseband, false, &mut symbols);
+            codec
+                .encode(&baseband, false, &mut symbols)
+                .expect("a full block");
             assert_eq!(symbols.len(), coding.slots() * pl::SLOT, "{coding:?}");
-            codec.soft(&symbols);
-            let decoded = codec
-                .decode(0, false)
+            let mut scratch = Scratch::new();
+            codec.soft(&symbols, &mut scratch);
+            codec
+                .decode(0, false, &mut scratch)
                 .unwrap_or_else(|| panic!("{coding:?}"));
-            assert_eq!(decoded.data.transport().len(), codec.baseband.capacity());
+            let sent = codec.baseband.read(&baseband).expect("a readable frame");
+            assert_eq!(scratch.data, sent, "{coding:?}");
             let Some(frames) = coding.bundled(64_800) else {
                 continue;
             };
             let basebands = vec![baseband.clone(); frames];
             let mut symbols = Vec::new();
-            codec.encode_bundle(&basebands, &mut symbols);
+            codec
+                .encode_bundle(&basebands, &mut symbols)
+                .expect("full blocks");
             assert_eq!(symbols.len(), 64_800, "{coding:?}");
-            codec.soft(&symbols);
+            codec.soft(&symbols, &mut scratch);
             for index in 0..frames {
-                assert!(codec.decode(index, true).is_some(), "{coding:?} {index}");
+                let decoded = codec.decode(index, true, &mut scratch);
+                assert!(decoded.is_some(), "{coding:?} {index}");
+                assert_eq!(scratch.data, sent, "{coding:?} {index}");
             }
         }
+    }
+
+    #[test]
+    fn a_short_base_band_frame_is_refused() {
+        let codec = Xfec::new(Coding::Legacy {
+            modcod: 12,
+            short: false,
+        })
+        .expect("a codec");
+        let mut symbols = Vec::new();
+        assert!(codec.encode(&[false; 100], false, &mut symbols).is_none());
+        assert!(
+            codec
+                .encode_bundle(&[vec![false; 100]], &mut symbols)
+                .is_none()
+        );
+        assert!(symbols.is_empty());
     }
 }

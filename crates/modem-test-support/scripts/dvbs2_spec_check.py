@@ -7,6 +7,7 @@ from pathlib import Path
 import dvbs2_spec
 
 FILES = {"normal.rs": "N", "short.rs": "S", "medium.rs": "M"}
+APSK = Path(__file__).resolve().parents[2] / "modem/src/constellation/tables/apsk.rs"
 
 
 def rust_tables(folder):
@@ -82,20 +83,23 @@ def check_ratios(spec, rust, name):
     return errors
 
 
-def check_labels(rings, source):
+def rust_labels(source, name):
+    match = re.search(rf"const {name}: \[\(usize, f64\); \d+\] = \[(.*?)\];", source, re.S)
+    pairs = re.findall(r"\((\d+), (-?\d+(?:\.\d+)?)\)", match.group(1))
+    return [(int(ring), Fraction(steps)) for ring, steps in pairs]
+
+
+def check_labels(rings, frame, apsk):
     errors = []
-    units = {"QPSK_PHASES": 4, "PSK8_PHASES": 4, "APSK16_ANGLES": 12, "APSK32_ANGLES": 24}
-    for name, family in (
-        ("QPSK_PHASES", "QPSK"),
-        ("PSK8_PHASES", "8PSK"),
-        ("APSK16_ANGLES", "16APSK"),
-        ("APSK32_ANGLES", "32APSK"),
-    ):
-        angles = [(value / units[name]) % 2 for value in rust_array(source, name)]
+    for name, family, unit in (("QPSK_PHASES", "QPSK", 4), ("PSK8_PHASES", "8PSK", 4)):
+        angles = [(value / unit) % 2 for value in rust_array(frame, name)]
         if angles != [angle for _, angle in rings[family]]:
             errors.append(f"{family}: label angles differ from ETSI figure")
-    for name, family in (("APSK16_RINGS", "16APSK"), ("APSK32_RINGS", "32APSK")):
-        if rust_array(source, name) != [ring for ring, _ in rings[family]]:
+    for name, family, unit in (("APSK16_LABELS", "16APSK", 12), ("APSK32_LABELS", "32APSK", 24)):
+        labels = rust_labels(apsk, name)
+        if [(steps / unit) % 2 for _, steps in labels] != [angle for _, angle in rings[family]]:
+            errors.append(f"{family}: label angles differ from ETSI figure")
+        if [ring for ring, _ in labels] != [ring for ring, _ in rings[family]]:
             errors.append(f"{family}: label rings differ from ETSI figure")
     return errors
 
@@ -123,6 +127,7 @@ def main():
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--frame", type=Path, required=True)
     parser.add_argument("--ldpc", type=Path, required=True)
+    parser.add_argument("--apsk", type=Path, default=APSK)
     args = parser.parse_args()
     s2 = dvbs2_spec.Standard(args.cache, "s2")
     s2x = dvbs2_spec.Standard(args.cache, "s2x")
@@ -130,7 +135,7 @@ def main():
     errors = check_ldpc(s2, s2x, args.ldpc)
     errors += check_ratios(dvbs2_spec.ratios(s2, "9:"), rust_ratios(source, "apsk16_radii"), "16APSK")
     errors += check_ratios(dvbs2_spec.ratios(s2, "10:"), rust_ratios(source, "apsk32_radii"), "32APSK")
-    errors += check_labels(dvbs2_spec.s2_rings(s2), source)
+    errors += check_labels(dvbs2_spec.s2_rings(s2), source, args.apsk.read_text())
     errors += check_interleaver(s2, source)
     for error in errors:
         print(error, file=sys.stderr)

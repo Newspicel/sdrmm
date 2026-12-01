@@ -23,6 +23,7 @@ pub(crate) const SYNT: u16 = 0b0011_1011_0010_1000;
 pub(crate) const PREAMBLE: u16 = 0b1010_1010_1010_1010;
 
 pub(crate) const INFO_BITS: u32 = 48;
+#[cfg(any(test, feature = "synth"))]
 const INFO_MASK: u64 = (1 << INFO_BITS) - 1;
 const SYSTEM_MASK: u64 = 0x7FFF;
 
@@ -79,6 +80,7 @@ impl Code {
         }
     }
 
+    #[cfg(any(test, feature = "synth"))]
     pub(crate) fn encode(&self, info: u64) -> u64 {
         let block = self.code.encode(u128::from(info & INFO_MASK)) as u64 ^ 1;
         block << 1 | u64::from(block.count_ones() & 1)

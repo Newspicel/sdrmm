@@ -312,7 +312,7 @@ pub struct Ad936xDevice {
 
 impl Ad936xDevice {
     fn open(source: Source) -> Result<Self, DeviceError> {
-        let client = Client::new(source.open()?);
+        let client = Client::open(&source)?;
         match client.version() {
             Ok(version) => tracing::debug!(%version, "iiod answered"),
             Err(e) => tracing::debug!("iiod version: {e}"),

@@ -19,7 +19,7 @@ use sdrmm_wire::{
 };
 use tokio::sync::broadcast::{self, error::RecvError};
 
-use crate::{AppState, array, decoded::Decoded, resolved::Resolved};
+use crate::{AppState, array, decoded::Decoded, resolved::Resolved, supervise::Restart};
 
 #[cfg(test)]
 mod tests;
@@ -384,9 +384,12 @@ pub(crate) fn release(state: &AppState, graph: &PatchGraph) {
 }
 
 pub(crate) fn start(state: &AppState) {
-    let records = state.decoded.subscribe();
     let fed = state.clone();
-    let _detached = crate::spawn_task("sdrmm-report-truth", move || feed_tracks(fed, records));
+    state
+        .supervisor
+        .keep("report tracks", Restart::OnPanic, move || {
+            feed_tracks(fed.clone(), fed.decoded.subscribe())
+        });
 }
 
 async fn feed_tracks(state: AppState, mut records: broadcast::Receiver<Decoded>) {

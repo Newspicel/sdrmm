@@ -2,7 +2,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Info } from "lucide-react";
 import { useState } from "react";
 import { applyTemplate, STATE_KEY, templatesQuery } from "../lib/api";
-import { pushToast } from "../lib/toasts";
 import type { DeviceSet, TemplateInfo } from "../lib/types";
 import { Button } from "./BaseControls";
 import { BTN_SM, ICON_BTN_SM } from "./controls";
@@ -34,7 +33,6 @@ export function TemplatesPanel({
       setApplied(v.template);
       onApplied?.(v.template);
     },
-    onError: (e) => pushToast(e.message),
     onSettled: () => void queryClient.invalidateQueries({ queryKey: STATE_KEY }),
   });
 

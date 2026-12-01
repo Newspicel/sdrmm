@@ -22,17 +22,39 @@ pub struct CellDeinterleaver {
 }
 
 impl CellDeinterleaver {
+    #[cfg(test)]
     #[must_use]
     pub fn new(cells: usize, depth: usize) -> Self {
-        let mut order = Vec::with_capacity(cells);
-        permutation(cells, CELL_INTERLEAVER, &mut order);
+        let mut deinterleaver = Self::holding(cells, depth);
+        deinterleaver.lay(cells, depth);
+        deinterleaver
+    }
+
+    /// Room for frames of up to `cells` cells interleaved `depth` deep, laid for none yet.
+    #[must_use]
+    pub fn holding(cells: usize, depth: usize) -> Self {
         Self {
-            cells,
-            depth: depth.max(1),
-            order,
-            slots: vec![Cell::default(); cells * depth.max(1)],
+            cells: 0,
+            depth: 0,
+            order: Vec::with_capacity(cells),
+            slots: Vec::with_capacity(cells * depth.max(1)),
             received: 0,
         }
+    }
+
+    /// Starts over on frames of `cells` cells interleaved `depth` deep, in the room held.
+    pub fn lay(&mut self, cells: usize, depth: usize) {
+        self.cells = cells;
+        self.depth = depth.max(1);
+        permutation(cells, CELL_INTERLEAVER, &mut self.order);
+        self.slots.clear();
+        self.slots.resize(cells * self.depth, Cell::default());
+        self.received = 0;
+    }
+
+    /// Forgets the frames held, so the next one lays it anew.
+    pub const fn forget(&mut self) {
+        self.depth = 0;
     }
 
     #[must_use]
@@ -41,7 +63,7 @@ impl CellDeinterleaver {
     }
 
     pub fn push(&mut self, frame: &[Cell], out: &mut Vec<Cell>) -> bool {
-        if frame.len() != self.cells {
+        if frame.len() != self.cells || self.depth == 0 {
             self.received = 0;
             return false;
         }
@@ -165,7 +187,7 @@ pub fn stream<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drm::sdc::Stream;
+    use crate::drm::sdc::{Stream, Streams};
 
     #[test]
     fn long_interleaving_restores_every_frame_after_its_delay() {
@@ -199,11 +221,44 @@ mod tests {
     }
 
     #[test]
+    fn a_deinterleaver_is_laid_anew_in_the_room_held() {
+        let (cells, depth) = (1259, 5);
+        let frames: Vec<Vec<Cell>> = (0..depth)
+            .map(|frame| {
+                let cell = |index| Cell {
+                    value: Complex::new(frame as f32, index as f32),
+                    weight: 1.0,
+                };
+                (0..cells).map(cell).collect()
+            })
+            .collect();
+        let mut held = CellDeinterleaver::holding(2 * cells, depth + 1);
+        let mut out = Vec::with_capacity(2 * cells);
+        sdrmm_test_support::assert_no_alloc("laying a deinterleaver", || {
+            held.lay(2 * cells, depth + 1);
+            held.lay(cells, 1);
+            assert!(held.push(&frames[1], &mut out));
+            held.forget();
+            assert!(!held.matches(cells, 1) && !held.push(&frames[1], &mut out));
+            held.lay(cells, depth);
+        });
+        let mut fresh = CellDeinterleaver::new(cells, depth);
+        let mut expected = Vec::new();
+        for frame in &frames {
+            assert_eq!(held.push(frame, &mut out), fresh.push(frame, &mut expected));
+        }
+        let values =
+            |cells: &[Cell]| -> Vec<Complex<f32>> { cells.iter().map(|cell| cell.value).collect() };
+        assert_eq!(values(&out), values(&expected));
+        assert_eq!(out.len(), cells);
+    }
+
+    #[test]
     fn streams_join_their_protected_parts() {
         let multiplex = Multiplex {
             protection_higher: 0,
             protection_lower: 1,
-            streams: vec![
+            streams: Streams::of(&[
                 Stream {
                     higher: 2,
                     lower: 3,
@@ -212,7 +267,8 @@ mod tests {
                     higher: 1,
                     lower: 2,
                 },
-            ],
+            ])
+            .expect("two streams"),
         };
         let frame = [10, 11, 20, 12, 13, 14, 21, 22, 0];
         let mut out = Vec::new();
@@ -231,10 +287,11 @@ mod tests {
         let multiplex = Multiplex {
             protection_higher: 0,
             protection_lower: 1,
-            streams: vec![Stream {
+            streams: Streams::of(&[Stream {
                 higher: 40,
                 lower: 900,
-            }],
+            }])
+            .expect("one stream"),
         };
         let config = MscConfig {
             qam: Qam::Q64,

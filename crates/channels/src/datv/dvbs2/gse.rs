@@ -2,6 +2,7 @@ use sdrmm_dsp::crc32_mpeg;
 
 pub const MAX_PDU: usize = 65_535;
 const FRAGMENTS: usize = 256;
+const LONGEST_LABEL: usize = 6;
 const LIFETIME: u8 = 255;
 const CRC_BYTES: usize = 4;
 const TOTAL_BYTES: usize = 2;
@@ -48,6 +49,8 @@ impl GsePdu {
 
 struct Fragment {
     label: Vec<u8>,
+    /// Label bytes the start fragment carried: none when it re-used the label before it.
+    carried: usize,
     total: usize,
     covered: Vec<u8>,
     ttl: u8,
@@ -65,7 +68,7 @@ impl Gse {
     pub fn new() -> Self {
         Self {
             partial: (0..FRAGMENTS).map(|_| None).collect(),
-            label: Vec::new(),
+            label: Vec::with_capacity(LONGEST_LABEL),
             label_valid: false,
             metrics: GseMetrics::default(),
         }
@@ -169,15 +172,15 @@ impl Gse {
         };
         let protocol = u16::from_be_bytes([*body.get(cursor)?, *body.get(cursor + 1)?]);
         cursor += PROTOCOL_BYTES;
-        let label = match Self::label_length(label_type) {
+        let (label, carried) = match Self::label_length(label_type) {
             Some(len) => {
                 let taken = body.get(cursor..cursor + len)?.to_vec();
                 cursor += len;
                 self.label.clone_from(&taken);
                 self.label_valid = len > 0;
-                taken
+                (taken, len)
             }
-            None if self.label_valid => self.label.clone(),
+            None if self.label_valid => (self.label.clone(), 0),
             None => return None,
         };
         let data = body.get(cursor..)?;
@@ -189,13 +192,13 @@ impl Gse {
         }
         let id = id?;
         let total = total?;
-        if total < PROTOCOL_BYTES + label.len() + data.len() || total > MAX_PDU {
+        if total < PROTOCOL_BYTES + carried + data.len() || total > MAX_PDU {
             return None;
         }
         let mut covered = Vec::with_capacity(TOTAL_BYTES + total);
         covered.extend_from_slice(&(total as u16).to_be_bytes());
         covered.extend_from_slice(&protocol.to_be_bytes());
-        covered.extend_from_slice(&label);
+        covered.extend_from_slice(&label[..carried]);
         covered.extend_from_slice(data);
         if self.partial[usize::from(id)].is_some() {
             self.metrics.dropped += 1;
@@ -203,6 +206,7 @@ impl Gse {
         self.metrics.fragments += 1;
         self.partial[usize::from(id)] = Some(Fragment {
             label,
+            carried,
             total,
             covered,
             ttl: LIFETIME,
@@ -230,7 +234,7 @@ impl Gse {
             self.metrics.crc_errors += 1;
             return Some(());
         }
-        let head = TOTAL_BYTES + PROTOCOL_BYTES + fragment.label.len();
+        let head = TOTAL_BYTES + PROTOCOL_BYTES + fragment.carried;
         let protocol = u16::from_be_bytes([
             fragment.covered[TOTAL_BYTES],
             fragment.covered[TOTAL_BYTES + 1],
@@ -560,6 +564,27 @@ mod tests {
         assert_eq!(out[1].label, first.label);
         assert_eq!(out[1].protocol, 0x86DD);
         assert_eq!(out[1].data.len(), 20);
+    }
+
+    #[test]
+    fn a_fragmented_packet_may_reuse_the_label_before_it() {
+        let first = pdu(0x0800, &[1, 2, 3, 4, 5, 6], 60, 29);
+        let second = pdu(0x86DD, &[], 300, 31);
+        let mut field = Vec::new();
+        GseWriter::whole(&first, &mut field);
+        let start = field.len();
+        GseWriter::new().fragmented(&second, 3, &mut field);
+        field[start] |= 0x30;
+        let mut gse = Gse::new();
+        let mut out = Vec::new();
+        gse.push(&field, &mut out);
+        let reused = GsePdu {
+            label: first.label.clone(),
+            ..second
+        };
+        assert_eq!(out, vec![first, reused]);
+        assert_eq!(gse.metrics.crc_errors, 0);
+        assert_eq!(gse.metrics.dropped, 0);
     }
 
     #[test]

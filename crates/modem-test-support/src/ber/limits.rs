@@ -1,10 +1,11 @@
-use std::{fs, io, path::Path};
+use std::{fs, io, path::Path, thread};
 
 use serde::{Deserialize, Serialize};
 
 use super::{
     Curve, FAILURE_BER, SENSITIVITY_MARGIN_DB,
     impair::{Cfo, ChannelSpec, Drift, Multipath, MultipathProfile, PhaseNoise},
+    perf::{require_baseline_write, write_baseline},
     sweep::{Link, sweep_ber},
 };
 
@@ -253,7 +254,11 @@ pub fn search_axis_limit(
     if passes(max_axis) {
         return max_axis;
     }
-    let (mut lo, mut hi) = (0.0f64, max_axis);
+    bisect(0.0, max_axis, tolerance, passes)
+}
+
+/// The crossing between a passing `lo` and a failing `hi`, to within `tolerance`.
+fn bisect(mut lo: f64, mut hi: f64, tolerance: f64, passes: impl Fn(f64) -> bool) -> f64 {
     for _ in 0..MAX_SEARCH_ITERS {
         if hi - lo <= tolerance {
             break;
@@ -266,6 +271,123 @@ pub fn search_axis_limit(
         }
     }
     lo
+}
+
+/// Steps the walk of [`search_lowest_axis_limit`] takes across its axis. They fall on the
+/// values a bisection's first four halvings would probe, so both searches read the same limit
+/// off a metric that crosses once, to any tolerance finer than a step.
+const WALK_STEPS: u32 = 16;
+
+/// [`search_axis_limit`] for a metric that crosses its limit more than once. A slipping clock
+/// loses frames over one band of offsets and holds them again past it, and a bisection lands
+/// on whichever crossing its first probes bracket. This walks up from zero to the first
+/// failure and bisects below it, so the limit is the lowest crossing the walk resolves.
+pub fn search_lowest_axis_limit(
+    criterion: Criterion,
+    max_axis: f64,
+    tolerance: f64,
+    metric_at: impl Fn(f64) -> f64,
+) -> f64 {
+    let limit = criterion.limit();
+    let passes = |value: f64| metric_at(value) <= limit;
+    if !passes(0.0) {
+        return 0.0;
+    }
+    let mut lo = 0.0;
+    for step in 1..=WALK_STEPS {
+        let value = max_axis * f64::from(step) / f64::from(WALK_STEPS);
+        if !passes(value) {
+            return bisect(lo, value, tolerance, passes);
+        }
+        lo = value;
+    }
+    max_axis
+}
+
+/// Seeds [`pooled`] draws its trials from.
+pub const POOLED_SEEDS: u64 = 16;
+
+/// `metric_at` averaged over [`POOLED_SEEDS`] seeds drawn from `seed`. One probe of a few
+/// dozen trials reads whether a frame happened to fall in them, and a search over such probes
+/// follows its seed; the pool reads the rate.
+pub fn pooled(seed: u64, metric_at: impl Fn(u64) -> f64) -> f64 {
+    let total: f64 = (0..POOLED_SEEDS)
+        .map(|draw| metric_at(seed ^ (draw << 32)))
+        .sum();
+    total / POOLED_SEEDS as f64
+}
+
+/// A row whose limit a single-seed bisection does not pin: every probe is [`pooled`] and the
+/// search is [`search_lowest_axis_limit`], so the limit belongs to the link and not to the
+/// seed. For the rows a seed survey shows moving further than their table's tolerance.
+pub fn measure_robust_axis_row(
+    axis: impl Into<String>,
+    unit: impl Into<String>,
+    criterion: Criterion,
+    (max_axis, tolerance): (f64, f64),
+    seed: u64,
+    metric_at: impl Fn(u64, f64) -> f64,
+) -> LimitRow {
+    LimitRow {
+        axis: axis.into(),
+        unit: unit.into(),
+        threshold: search_lowest_axis_limit(criterion, max_axis, tolerance, |value| {
+            pooled(seed, |seed| metric_at(seed, value))
+        }),
+        criterion: criterion.label(),
+    }
+}
+
+/// [`search_axis_limit`] taking two bisection steps a round, their three probes side by side.
+/// A probe answers for its value alone, so the limit found is the same and only the wait is
+/// shorter. `metric_at` makes what it needs afresh on each call.
+pub fn search_axis_limit_apart(
+    criterion: Criterion,
+    max_axis: f64,
+    tolerance: f64,
+    metric_at: impl Fn(f64) -> f64 + Sync,
+) -> f64 {
+    let limit = criterion.limit();
+    let passes = |value: f64| metric_at(value) <= limit;
+    let [floor, ceiling, _] = side_by_side(&passes, [0.0, max_axis, 0.0]);
+    if !floor {
+        return 0.0;
+    }
+    if ceiling {
+        return max_axis;
+    }
+    let (mut lo, mut hi) = (0.0f64, max_axis);
+    let mut steps = 0;
+    let unsettled = |lo: f64, hi: f64, steps: u32| steps < MAX_SEARCH_ITERS && hi - lo > tolerance;
+    while unsettled(lo, hi, steps) {
+        let mid = f64::midpoint(lo, hi);
+        let quarters = [f64::midpoint(lo, mid), f64::midpoint(mid, hi)];
+        let [at_mid, at_low, at_high] = side_by_side(&passes, [mid, quarters[0], quarters[1]]);
+        (lo, hi) = if at_mid { (mid, hi) } else { (lo, mid) };
+        steps += 1;
+        if unsettled(lo, hi, steps) {
+            let (quarter, passed) = if at_mid {
+                (quarters[1], at_high)
+            } else {
+                (quarters[0], at_low)
+            };
+            (lo, hi) = if passed { (quarter, hi) } else { (lo, quarter) };
+            steps += 1;
+        }
+    }
+    lo
+}
+
+/// Whether each of `values` passes, the three asked at once.
+fn side_by_side(passes: &(impl Fn(f64) -> bool + Sync), values: [f64; 3]) -> [bool; 3] {
+    thread::scope(|scope| {
+        let asked = values.map(|value| scope.spawn(move || passes(value)));
+        asked.map(|answer| {
+            answer
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+    })
 }
 
 pub fn measure_axis_row(
@@ -357,6 +479,13 @@ pub fn measure_profile_degradation(
     }
 }
 
+/// Allowed worsening of a quantity in dB: sensitivities, degradations, J/C and IQ gain rows. A
+/// fraction of a dB value is no tolerance: it grows with the operating point and vanishes for a
+/// degradation near 0 dB.
+pub const DB_ALLOWANCE: f64 = 0.5;
+
+/// `tolerance_fraction` bounds how far a row on a linear axis may worsen; a quantity in dB may
+/// worsen by [`DB_ALLOWANCE`].
 pub fn compare_tables(
     measured: &LimitsTable,
     committed: &LimitsTable,
@@ -386,11 +515,13 @@ pub fn compare_tables(
         ),
     ];
     for (what, m, c) in sensitivities {
-        compare_sensitivity(what, m, c, tolerance_fraction, &mut faults);
+        compare_sensitivity(what, m, c, &mut faults);
     }
-    for row in &committed.rows {
-        compare_row(measured, row, tolerance_fraction, &mut faults);
-    }
+    faults.extend(compare_rows(
+        &measured.rows,
+        &committed.rows,
+        tolerance_fraction,
+    ));
     if faults.is_empty() {
         Ok(())
     } else {
@@ -398,11 +529,47 @@ pub fn compare_tables(
     }
 }
 
+/// Every committed row against the measured row on its axis, as [`compare_tables`] holds them.
+#[must_use]
+pub fn compare_rows(
+    measured: &[LimitRow],
+    committed: &[LimitRow],
+    tolerance_fraction: f64,
+) -> Vec<String> {
+    let mut faults = Vec::new();
+    for row in committed {
+        compare_row(measured, row, tolerance_fraction, &mut faults);
+    }
+    faults
+}
+
+/// Holds a remeasured table to the committed one at `path`. A missing baseline is a fault, not a
+/// fresh blessing, unless the run asks to write it.
+pub fn check_or_write_baseline(measured: &LimitsTable, path: &Path, tolerance_fraction: f64) {
+    let entry = &measured.entry;
+    println!(
+        "{entry}: sensitivity 1e-2 {:?}  1e-3 {:?}  1e-4 {:?}",
+        measured.sensitivity_db_1e2, measured.sensitivity_db_1e3, measured.sensitivity_db_1e4
+    );
+    for row in &measured.rows {
+        println!("{:<24} {:>14.4} {}", row.axis, row.threshold, row.unit);
+    }
+    if path.exists() {
+        let committed =
+            load_json(path).unwrap_or_else(|error| panic!("{entry}: {}: {error}", path.display()));
+        if let Err(faults) = compare_tables(measured, &committed, tolerance_fraction) {
+            panic!("{entry} limits regressions: {faults:#?}");
+        }
+    } else {
+        require_baseline_write(&format!("{entry} limits"));
+        write_baseline(path, |path| save_json(measured, path));
+    }
+}
+
 fn compare_sensitivity(
     what: &str,
     measured: Option<f64>,
     committed: Option<f64>,
-    tolerance_fraction: f64,
     faults: &mut Vec<String>,
 ) {
     let Some(c) = committed else { return };
@@ -412,22 +579,21 @@ fn compare_sensitivity(
         ));
         return;
     };
-    let allowance = tolerance_fraction * c.abs();
-    if m.is_nan() || m > c + allowance {
+    if m.is_nan() || m > c + DB_ALLOWANCE {
         faults.push(format!(
-            "{what}: {c} dB -> {m} dB (allowed worsening {allowance} dB)"
+            "{what}: {c} dB -> {m} dB (allowed worsening {DB_ALLOWANCE} dB)"
         ));
     }
 }
 
 fn compare_row(
-    measured: &LimitsTable,
+    measured: &[LimitRow],
     committed: &LimitRow,
     tolerance_fraction: f64,
     faults: &mut Vec<String>,
 ) {
     let axis = &committed.axis;
-    let Some(m) = measured.rows.iter().find(|r| r.axis == *axis) else {
+    let Some(m) = measured.iter().find(|r| r.axis == *axis) else {
         faults.push(format!(
             "row '{axis}': committed, but missing from the measurement"
         ));
@@ -444,7 +610,11 @@ fn compare_row(
     } else {
         committed.threshold - m.threshold
     };
-    let allowance = tolerance_fraction * committed.threshold.abs();
+    let allowance = if committed.unit == "dB" {
+        DB_ALLOWANCE
+    } else {
+        tolerance_fraction * committed.threshold.abs()
+    };
     if m.threshold.is_nan() || committed.threshold.is_nan() || worse_by > allowance {
         faults.push(format!(
             "row '{axis}': threshold {} -> {} {} (allowed worsening {allowance})",
@@ -779,6 +949,100 @@ mod tests {
         let mut swapped = sample_table();
         swapped.rows[0].criterion = "something else".to_string();
         assert!(compare_tables(&swapped, &committed, 0.1).is_err());
+    }
+
+    #[test]
+    fn a_db_quantity_is_allowed_decibels_not_a_fraction_of_itself() {
+        let committed = LimitsTable {
+            sensitivity_db_1e3: Some(13.4),
+            rows: vec![LimitRow {
+                axis: "profile:static-indoor".to_string(),
+                unit: "dB".to_string(),
+                threshold: 0.03,
+                criterion: DEGRADATION_CRITERION.to_string(),
+            }],
+            ..sample_table()
+        };
+        let mut wobble = committed.clone();
+        wobble.rows[0].threshold = 0.3;
+        assert!(compare_tables(&wobble, &committed, 0.2).is_ok());
+        let mut worse = committed.clone();
+        worse.sensitivity_db_1e3 = Some(14.4);
+        let faults = compare_tables(&worse, &committed, 0.2).unwrap_err();
+        assert_eq!(faults.len(), 1, "faults: {faults:?}");
+        assert!(faults[0].contains("sensitivity at BER 1e-3"));
+    }
+
+    #[test]
+    #[should_panic(expected = "SDRMM_WRITE_BASELINES")]
+    fn a_missing_table_is_a_fault_not_a_blessing() {
+        let path = std::env::temp_dir()
+            .join(format!("sdrmm-modem-limits-missing-{}", std::process::id()))
+            .join("table.json");
+        check_or_write_baseline(&sample_table(), &path, 0.2);
+    }
+
+    #[test]
+    fn the_search_side_by_side_finds_what_the_search_in_turn_finds() {
+        for threshold in [-1.0, 0.0, 3.7, 41.0, 99.9, 200.0, 250.0] {
+            let metric = |value: f64| if value <= threshold { 0.0 } else { 1.0 };
+            for tolerance in [0.3, 1.0, 7.0] {
+                assert_eq!(
+                    search_axis_limit_apart(Criterion::FailureBer, 200.0, tolerance, metric),
+                    search_axis_limit(Criterion::FailureBer, 200.0, tolerance, metric),
+                    "threshold {threshold}, tolerance {tolerance}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_walk_finds_what_the_bisection_finds_on_one_crossing() {
+        for threshold in [-1.0, 0.0, 3.7, 12.5, 41.0, 99.9, 187.5, 200.0, 250.0] {
+            let metric = |value: f64| if value <= threshold { 0.0 } else { 1.0 };
+            for tolerance in [0.3, 1.0, 7.0] {
+                assert_eq!(
+                    search_lowest_axis_limit(Criterion::FailureBer, 200.0, tolerance, metric),
+                    search_axis_limit(Criterion::FailureBer, 200.0, tolerance, metric),
+                    "threshold {threshold}, tolerance {tolerance}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_walk_stops_at_the_lowest_of_several_crossings() {
+        let island = |ppm: f64| {
+            let fails = (12_900.0..17_500.0).contains(&ppm) || ppm > 18_900.0;
+            if fails { 1.0 } else { 0.0 }
+        };
+        let bisected = search_axis_limit(Criterion::FailureBer, 50_000.0, 500.0, island);
+        assert!(bisected > 18_000.0, "bisection read {bisected}");
+        let lowest = search_lowest_axis_limit(Criterion::FailureBer, 50_000.0, 500.0, island);
+        assert!(
+            lowest <= 12_900.0 && 12_900.0 - lowest < 500.0,
+            "the walk read {lowest}"
+        );
+    }
+
+    #[test]
+    fn a_pool_reads_the_rate_a_single_seed_misses() {
+        let lost_frame = |seed: u64| if (seed >> 32) % 8 == 3 { 0.016 } else { 0.0 };
+        assert!(lost_frame(3 << 32) > FAILURE_BER);
+        let rate = pooled(0x5eed, lost_frame);
+        assert!((rate - 0.002).abs() < 1e-12, "pooled {rate}");
+        let row = measure_robust_axis_row(
+            "sample clock",
+            "ppm",
+            Criterion::FailureBer,
+            (1_000.0, 1.0),
+            0x5eed,
+            |seed, ppm| lost_frame(seed) + if ppm > 370.0 { 1.0 } else { 0.0 },
+        );
+        assert!(
+            row.threshold <= 370.0 && 370.0 - row.threshold < 1.0,
+            "{row:?}"
+        );
     }
 
     #[test]

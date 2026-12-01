@@ -23,6 +23,22 @@ impl<T: Copy + Default> FrameDelay<T> {
         }
     }
 
+    /// A delay with room for frames of up to `longest` cells, idle until [`Self::set_len`].
+    #[must_use]
+    pub fn holding(longest: usize, delays: &[usize]) -> Self {
+        let mut delay = Self::new(0, delays);
+        delay.lines.reserve(delay.depth * longest);
+        delay
+    }
+
+    /// Starts over on frames of `len` cells, in the room already held when they fit it.
+    pub fn set_len(&mut self, len: usize) {
+        self.lines.clear();
+        self.lines.resize(self.depth * len, T::default());
+        self.len = len;
+        self.at = 0;
+    }
+
     #[must_use]
     pub const fn len(&self) -> usize {
         self.len
@@ -75,6 +91,21 @@ mod tests {
         }
         assert_eq!(history[5], [60, 51, 32, 43]);
         assert_eq!(history[0], [10, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_delay_holding_room_starts_over_on_a_new_length_without_growing() {
+        let mut delay = FrameDelay::holding(8, &[1, 2]);
+        let room = delay.lines.capacity();
+        for len in [8, 2, 4] {
+            delay.set_len(len);
+            let mut out = vec![0u32; len];
+            delay.push(&vec![7; len], &mut out);
+            assert_eq!(out, vec![0; len]);
+            delay.push(&vec![9; len], &mut out);
+            assert_eq!(out[..2], [7, 0]);
+        }
+        assert_eq!(delay.lines.capacity(), room);
     }
 
     #[test]

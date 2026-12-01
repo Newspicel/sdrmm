@@ -85,19 +85,16 @@ impl NativeChannel for GnssChannel {
 }
 
 impl Channel for GnssChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let p = params(&settings)?;
         if p != self.params {
             *self = Self::build(p);
         }
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.pending.clear();
-        self.blocks = 0;
-        self.search.reset();
-        self.trackers.clear();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -184,6 +181,7 @@ impl GnssChannel {
             let mut lost = false;
             while !lost && self.trackers[index].needs_until() <= end {
                 let step = self.trackers[index].step(&self.history, origin);
+                out.book(&mut self.trackers[index].lost);
                 if shown == Some(self.trackers[index].prn) {
                     self.prompts.push(self.trackers[index].prompt());
                 }
@@ -239,9 +237,7 @@ impl GnssChannel {
             cn0_db_hz: tracker.cn0_db_hz,
             subframe: subframe.map(|s| s.id),
             tow_seconds: subframe.map(|s| s.next_tow_s),
-            week: subframe
-                .filter(|s| s.id == 1)
-                .map(|s| ((s.data[2] >> 14) & 0x3FF) as u16),
+            week: subframe.and_then(Subframe::week).map(gps_week),
             words: subframe.map_or_else(Vec::new, |s| {
                 s.raw.iter().map(|word| format!("{word:08X}")).collect()
             }),
@@ -295,9 +291,14 @@ fn fix_event(solution: &Solution, any: &Measurement) -> GnssFix {
         vdop: solution.vdop as f32,
         residual_m: solution.residual_rms_m as f32,
         clock_bias_us: solution.clock_bias_m / SPEED_OF_LIGHT * 1e6,
-        week: WEEK_ROLLOVER + any.ephemeris.week,
+        week: gps_week(any.ephemeris.week),
         tow_seconds: solution.tow_s,
     }
+}
+
+/// The full GPS week of a ten-bit broadcast week.
+fn gps_week(broadcast: u16) -> u16 {
+    WEEK_ROLLOVER + broadcast
 }
 
 pub(crate) fn gnss_decoder() -> Native<GnssParams> {

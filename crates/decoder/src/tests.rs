@@ -25,7 +25,7 @@ static TONE: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
 struct ToneChannel;
 
 impl Channel for ToneChannel {
-    fn apply(&mut self, _: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(&mut self, _: ChannelSettings, _out: &mut ChannelOutputs) -> Result<(), ChannelError> {
         Ok(())
     }
 
@@ -40,6 +40,35 @@ impl NativeChannel for ToneChannel {
     fn new(ctx: ChannelCtx, _: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, Self::descriptor())?;
         Ok(Self)
+    }
+}
+
+/// Opens only on a width of at least 1 kHz, as a channel whose decoder settles its settings.
+struct WideTone;
+
+impl Channel for WideTone {
+    fn apply(&mut self, _: ChannelSettings, _out: &mut ChannelOutputs) -> Result<(), ChannelError> {
+        Ok(())
+    }
+
+    fn process(&mut self, _: &[Complex<f32>], _: &mut ChannelOutputs) {}
+}
+
+impl NativeChannel for WideTone {
+    fn descriptor() -> &'static ChannelDescriptor {
+        &TONE
+    }
+
+    fn new(_: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
+        let params: ToneParams = settings
+            .params
+            .parse()
+            .map_err(ChannelError::InvalidSettings)?;
+        if params.width_hz >= 1_000.0 {
+            Ok(Self)
+        } else {
+            Err(ChannelError::InvalidSettings("too narrow".to_owned()))
+        }
     }
 }
 
@@ -176,6 +205,122 @@ fn a_native_decoder_lays_out_its_own_settings() {
 }
 
 #[test]
+fn a_native_decoder_opens_its_channel_with_settled_settings() {
+    let decoder = Native::<ToneParams>::new::<WideTone>(|_| (0.0, 0.0))
+        .settle(|p| p.width_hz = p.width_hz.max(1_000.0));
+    let ctx = ChannelCtx::at(48_000.0);
+    assert!(
+        decoder
+            .open(ctx, &ChannelSettings::new(0.0, tone(10.0)))
+            .is_ok()
+    );
+}
+
+fn tone_form() -> Vec<sdrmm_wire::SettingField> {
+    vec![sdrmm_wire::SettingField::new(
+        "width_hz",
+        "BW",
+        sdrmm_wire::NumberSpec::hz(0.0, 20_000.0, 100.0),
+    )]
+}
+
+fn at_most_5_khz(p: &ToneParams) -> Result<(), ChannelError> {
+    if p.width_hz <= 5_000.0 {
+        Ok(())
+    } else {
+        Err(ChannelError::InvalidSettings("wider than 5 kHz".to_owned()))
+    }
+}
+
+fn refused_at_every_door(decoder: &dyn Decoder, params: &ChannelParams) -> bool {
+    let ctx = ChannelCtx::at(48_000.0);
+    let refused =
+        |result: Result<(), ChannelError>| matches!(result, Err(ChannelError::InvalidSettings(_)));
+    refused(
+        decoder
+            .open(ctx, &ChannelSettings::new(0.0, params.clone()))
+            .map(drop),
+    ) && refused(decoder.layout(params).map(drop))
+        && refused(decoder.filter(params).map(drop))
+        && refused(decoder.normalize(params).map(drop))
+}
+
+#[test]
+fn every_door_of_a_native_decoder_refuses_a_value_off_its_form() {
+    let decoder = Native::<ToneParams>::new::<WideTone>(|_| (0.0, 0.0)).form(tone_form);
+    assert!(refused_at_every_door(&decoder, &tone(50_000.0)));
+    let ctx = ChannelCtx::at(48_000.0);
+    assert!(
+        decoder
+            .open(ctx, &ChannelSettings::new(0.0, tone(20_000.0)))
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_rule_runs_at_every_door_after_the_settings_settle() {
+    let decoder = Native::<ToneParams>::new::<WideTone>(|_| (0.0, 0.0))
+        .form(tone_form)
+        .settle(|p| p.width_hz = p.width_hz.max(1_000.0))
+        .check(at_most_5_khz);
+    assert!(refused_at_every_door(&decoder, &tone(6_000.0)));
+    let ctx = ChannelCtx::at(48_000.0);
+    assert!(
+        decoder
+            .open(ctx, &ChannelSettings::new(0.0, tone(10.0)))
+            .is_ok()
+    );
+}
+
+fn tone_params(width_hz: f64) -> EncoderParams {
+    EncoderParams::new("tone", &ToneParams { width_hz }).expect("tone settings")
+}
+
+#[test]
+fn every_door_of_a_native_encoder_refuses_a_value_off_its_form() {
+    let base = EncoderBase {
+        type_id: "tone",
+        name: "Tone",
+        summary: "A test tone",
+    };
+    let encoder = NativeEncoder::new::<ToneModulator>(base, |p| p.width_hz).form(tone_form);
+    let wide = tone_params(50_000.0);
+    assert!(matches!(
+        encoder.open(&wide).map(drop),
+        Err(EncoderError::Settings { .. })
+    ));
+    assert!(matches!(
+        encoder.width_hz(&wide),
+        Err(EncoderError::Settings { .. })
+    ));
+    let fits = tone_params(20_000.0);
+    assert!(encoder.open(&fits).is_ok());
+    assert_eq!(encoder.width_hz(&fits).ok(), Some(20_000.0));
+}
+
+#[test]
+fn typed_encoder_settings_are_checked_against_the_form_and_the_wire() {
+    let within =
+        |width_hz| crate::encoder::settings_within("tone", &ToneParams { width_hz }, tone_form);
+    assert!(within(20_000.0).is_ok());
+    for width_hz in [50_000.0, f64::NAN] {
+        assert!(
+            matches!(within(width_hz), Err(EncoderError::Settings { .. })),
+            "{width_hz}"
+        );
+    }
+}
+
+#[test]
+fn a_measured_width_lands_on_the_narrowest_offered_width_that_holds_it() {
+    let widths = [12_500.0, 25_000.0];
+    assert_eq!(crate::fitting_width(&widths, 9_000.0), 12_500.0);
+    assert_eq!(crate::fitting_width(&widths, 12_500.0), 12_500.0);
+    assert_eq!(crate::fitting_width(&widths, 15_600.0), 25_000.0);
+    assert_eq!(crate::fitting_width(&widths, 40_000.0), 25_000.0);
+}
+
+#[test]
 fn a_native_decoder_refuses_another_decoders_settings() {
     installed();
     let registry = registry();
@@ -191,24 +336,20 @@ fn a_native_decoder_refuses_another_decoders_settings() {
 fn create_opens_a_built_in_at_its_rate_only() {
     installed();
     let settings = ChannelSettings::new(0.0, tone(1_000.0));
-    assert!(
-        create(
-            ChannelCtx {
-                input_rate: 48_000.0
-            },
-            &settings
-        )
-        .is_ok()
-    );
+    assert!(create(ChannelCtx::at(48_000.0), &settings).is_ok());
     assert!(matches!(
-        create(
-            ChannelCtx {
-                input_rate: 96_000.0
-            },
-            &settings
-        ),
+        create(ChannelCtx::at(96_000.0), &settings),
         Err(ChannelError::InvalidSettings(_))
     ));
+}
+
+#[test]
+fn a_native_decoder_hands_back_the_settings_it_settled() {
+    let decoder = Native::<ToneParams>::new::<WideTone>(|_| (0.0, 0.0))
+        .settle(|p| p.width_hz = p.width_hz.max(1_000.0));
+    let settled = decoder.normalize(&tone(10.0)).expect("settles");
+    assert_eq!(settled, tone(1_000.0));
+    assert_eq!(decoder.normalize(&settled).expect("holds"), settled);
 }
 
 #[test]
@@ -227,10 +368,7 @@ fn an_unknown_type_occupies_nothing_and_opens_nothing() {
     assert_eq!(occupied_band(&params), (0.0, 0.0));
     assert!(descriptor("nowhere").is_none());
     assert!(matches!(
-        create(
-            ChannelCtx { input_rate: 0.0 },
-            &ChannelSettings::new(0.0, params)
-        ),
+        create(ChannelCtx::at(0.0), &ChannelSettings::new(0.0, params)),
         Err(ChannelError::UnknownType(_))
     ));
 }
@@ -302,12 +440,127 @@ fn a_clashing_encoder_set_installs_nothing() {
 }
 
 #[test]
-fn a_setting_outside_its_range_is_refused_with_its_bounds() {
-    assert!(crate::check_range("report interval", "ms", 500, 100..=1_000).is_ok());
-    let refused =
-        crate::check_range("report interval", "ms", 50, 100..=1_000).expect_err("below the range");
-    assert_eq!(
-        refused.to_string(),
-        "invalid settings: report interval must be in [100, 1000] ms, got 50"
-    );
+fn outputs_start_watched_and_a_reset_keeps_the_watch() {
+    let mut out = ChannelOutputs::default();
+    assert!(out.video_wanted());
+    out.set_video_wanted(false);
+    out.reset();
+    assert!(!out.video_wanted());
+}
+
+#[test]
+fn a_tally_saturates_instead_of_wrapping() {
+    let mut tally = Tally::new(u32::MAX - 1, 3);
+    tally.reject(5);
+    tally.skip(u32::MAX);
+    assert_eq!(tally, Tally::new(u32::MAX, u32::MAX));
+    tally += Tally::new(1, 1);
+    assert_eq!(tally, Tally::new(u32::MAX, u32::MAX));
+}
+
+#[test]
+fn booking_a_part_empties_its_count_so_nothing_books_twice() {
+    let mut pending = Tally::new(2, 1);
+    let mut out = ChannelOutputs::default();
+    out.book(&mut pending);
+    out.book(&mut pending);
+    assert_eq!(out.losses(), Tally::new(2, 1));
+    assert!(pending.is_empty());
+}
+
+#[test]
+fn a_running_count_books_only_its_growth_and_never_less_than_nothing() {
+    let mut out = ChannelOutputs::default();
+    out.reject_growth(7, 10);
+    out.reject_growth(10, 4);
+    assert_eq!(out.losses(), Tally::new(3, 0));
+}
+
+#[test]
+fn reset_forgets_the_losses_of_the_last_block() {
+    let mut out = ChannelOutputs::default();
+    out.reject(2);
+    out.losses_mut().skip(1);
+    assert_eq!(out.losses(), Tally::new(2, 1));
+    out.reset();
+    assert_eq!(out.losses(), Tally::default());
+}
+
+fn note(text: &str) -> DecoderEvent {
+    DecoderEvent::tagged(sdrmm_wire::EventKind::new("note"), &text)
+}
+
+fn drawn(lines: u16) -> DecodedImage {
+    DecodedImage {
+        source: "probe".into(),
+        mode: "Test".to_owned(),
+        complete: false,
+        lines,
+        picture: VideoPicture::grey(1, lines, &vec![7; usize::from(lines)]),
+    }
+}
+
+/// Outputs holding what a retune handed out: an event, a picture and a reject.
+fn handed_out() -> ChannelOutputs {
+    let mut out = ChannelOutputs::default();
+    out.events.push(note("cut short"));
+    out.publish(drawn(2));
+    out.reject(1);
+    out
+}
+
+#[test]
+fn a_lost_block_takes_only_what_it_wrote() {
+    let mut out = handed_out();
+    let mark = out.mark();
+    out.audio_pcm.extend([0.5; 8]);
+    out.audio_rate = AUDIO_RATE;
+    out.events.push(note("half read"));
+    out.publish(drawn(3));
+    out.frame(VideoPicture::grey(1, 1, &[1]));
+    out.status = Some(ChannelStatus::default());
+    out.symbols.symbols.push(1.0);
+    out.reject(4);
+    out.skip(2);
+
+    out.rewind(&mark);
+    assert!(out.audio_pcm.is_empty());
+    assert_eq!(out.audio_rate, 0);
+    assert_eq!(out.events, [note("cut short")]);
+    assert_eq!(out.images(), [drawn(2)]);
+    assert!(out.video().is_empty());
+    assert!(out.status.is_none());
+    assert!(out.symbols.symbols.is_empty());
+    assert_eq!(out.losses(), Tally::new(1, 0));
+}
+
+#[test]
+fn what_a_channel_leaves_goes_to_the_one_that_takes_over() {
+    let mut old = handed_out();
+    old.audio_pcm.extend([0.5; 8]);
+    old.status = Some(ChannelStatus::default());
+    let mut next = ChannelOutputs::default();
+    next.skip(1);
+
+    old.leave_to(&mut next);
+    assert_eq!(next.events, [note("cut short")]);
+    assert_eq!(next.images(), [drawn(2)]);
+    assert_eq!(next.losses(), Tally::new(1, 1));
+    assert!(next.audio_pcm.is_empty(), "audio is the old channel's");
+    assert!(next.status.is_none(), "so is its status");
+    assert!(old.events.is_empty() && old.images().is_empty());
+    assert_eq!(old.losses(), Tally::default(), "nothing is booked twice");
+}
+
+#[test]
+fn a_context_holds_room_for_its_largest_block_at_any_rate() {
+    let ctx = ChannelCtx {
+        input_rate: 48_000.0,
+        largest_block: 480,
+    };
+    assert!(ctx.block::<f32>().capacity() >= 480);
+    assert_eq!(ctx.largest_block_at(8_000.0), 81);
+    assert!(ctx.block_at::<f32>(96_000.0).capacity() >= 960);
+    assert_eq!(ChannelCtx::at(48_000.0).largest_block_at(8_000.0), 0);
+    assert_eq!(ChannelCtx::at(48_000.0).block::<f32>().capacity(), 0);
 }

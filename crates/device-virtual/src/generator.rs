@@ -5,7 +5,9 @@ use std::{
 
 use arc_swap::ArcSwap;
 use num_complex::Complex;
-use sdrmm_device::{DeviceError, RxSink, SdrDevice, Worker, check_stream_settings, single_rx_sink};
+use sdrmm_device::{
+    DeviceError, Faults, RxSink, SdrDevice, Worker, check_stream_settings, single_rx_sink,
+};
 use sdrmm_modem::synth::{self, Catalog, Rendered, Signal};
 use sdrmm_wire::{
     Agc, ArgumentOption, Capabilities, Coherence, DcArtifact, DeviceSettings, Duplex, ExtraSetting,
@@ -300,50 +302,52 @@ impl SdrDevice for SignalGen {
     fn rx_start(&mut self, sinks: Vec<RxSink>) -> Result<(), DeviceError> {
         let mut sink = single_rx_sink(sinks)?;
         let shared = self.shared.clone();
-        self.worker.start("sdrmm-generator-rx", move |running| {
-            let mut rendered: Option<(Params, Vec<Complex<f32>>)> = None;
-            let mut at = 0usize;
-            let mut clock = SampleClock::start();
-            while running.load(Ordering::Acquire) {
-                let params = *shared.load_full();
-                let stale = rendered
-                    .as_ref()
-                    .is_none_or(|(built, _)| !built.renders_the_same_as(&params));
-                if stale {
-                    match renderable(&params) {
-                        Ok(block) => rendered = Some((params, block)),
-                        Err(error) => {
-                            sink.fail(error);
-                            return;
+        let faults = Faults::of([&sink]);
+        self.worker
+            .start("sdrmm-generator-rx", faults, move |running| {
+                let mut rendered: Option<(Params, Vec<Complex<f32>>)> = None;
+                let mut at = 0usize;
+                let mut clock = SampleClock::start();
+                while running.load(Ordering::Acquire) {
+                    let params = *shared.load_full();
+                    let stale = rendered
+                        .as_ref()
+                        .is_none_or(|(built, _)| !built.renders_the_same_as(&params));
+                    if stale {
+                        match renderable(&params) {
+                            Ok(block) => rendered = Some((params, block)),
+                            Err(error) => {
+                                sink.fail(error);
+                                return;
+                            }
                         }
+                        at = 0;
+                        clock = SampleClock::start();
                     }
-                    at = 0;
-                    clock = SampleClock::start();
+                    let Some((_, block)) = rendered.as_ref() else {
+                        return;
+                    };
+                    let gap = (params.gap_s * params.rate_hz) as u64;
+                    let lost = clock.overrun(params.rate_hz);
+                    let (dropped, gap_left) = skip_replay(&mut at, block.len(), gap, lost);
+                    sink.dropped(dropped);
+                    if gap_left > 0 {
+                        clock.step_for(Duration::from_secs_f64(gap_left as f64 / params.rate_hz));
+                        continue;
+                    }
+                    let step = ((params.rate_hz * BLOCK_SECS).round() as usize).max(1);
+                    let end = (at + step).min(block.len());
+                    sink.push(&block[at..end]);
+                    let sent = end - at;
+                    at = end;
+                    let mut idle = 0.0;
+                    if at >= block.len() {
+                        at = 0;
+                        idle = params.gap_s;
+                    }
+                    clock.step_for(Duration::from_secs_f64(sent as f64 / params.rate_hz + idle));
                 }
-                let Some((_, block)) = rendered.as_ref() else {
-                    return;
-                };
-                let gap = (params.gap_s * params.rate_hz) as u64;
-                let lost = clock.overrun(params.rate_hz);
-                let (dropped, gap_left) = skip_replay(&mut at, block.len(), gap, lost);
-                sink.dropped(dropped);
-                if gap_left > 0 {
-                    clock.step_for(Duration::from_secs_f64(gap_left as f64 / params.rate_hz));
-                    continue;
-                }
-                let step = ((params.rate_hz * BLOCK_SECS).round() as usize).max(1);
-                let end = (at + step).min(block.len());
-                sink.push(&block[at..end]);
-                let sent = end - at;
-                at = end;
-                let mut idle = 0.0;
-                if at >= block.len() {
-                    at = 0;
-                    idle = params.gap_s;
-                }
-                clock.step_for(Duration::from_secs_f64(sent as f64 / params.rate_hz + idle));
-            }
-        })
+            })
     }
 
     fn rx_stop(&mut self) {
@@ -698,6 +702,16 @@ mod tests {
                 .open(&VirtualDriver::generator_info(&CATALOG, &key))
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn every_virtual_radio_faults_its_sinks_when_a_push_panics() {
+        let driver = VirtualDriver::new().with_signals(&CATALOG);
+        assert!(driver.resolve(&generator_key("panicking")).is_some());
+        for info in driver.probe() {
+            let mut device = driver.open(&info).expect("open");
+            sdrmm_device::testing::assert_push_panic_faults(&info.key, device.as_mut());
+        }
     }
 
     #[test]

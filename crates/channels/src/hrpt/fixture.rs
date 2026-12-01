@@ -3,6 +3,8 @@ use crate::builtin::fixtures::{Fixture, Positive, ci16_le, reads, with_tail};
 use sdrmm_wire::ChannelParams;
 
 const METEOR_HZ: f64 = 1_700_000_000.0;
+/// What a default channel may reserve as it opens: three pictures a whole pass long.
+const RESERVE: usize = 40 << 20;
 
 pub(crate) fn hrpt_decoder() -> Positive {
     reads(&[
@@ -11,7 +13,8 @@ pub(crate) fn hrpt_decoder() -> Positive {
         r#""picture":"infrared""#,
     ])
     .pictures(1)
-    .hearing(|| signal().heard())
+    .reserving(RESERVE)
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

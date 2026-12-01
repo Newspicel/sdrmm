@@ -8814,6 +8814,7 @@ dependencies = [
  "num-complex",
  "rtrb",
  "sdrmm-decoder",
+ "sdrmm-decoder-test-support",
  "sdrmm-dsp",
  "sdrmm-modem",
  "sdrmm-modem-test-support",
@@ -8898,6 +8899,7 @@ dependencies = [
  "num-complex",
  "rtrb",
  "sdrmm-dsp",
+ "sdrmm-test-support",
  "symphonia-bundle-mp3",
  "symphonia-core 0.6.1",
  "thiserror 2.0.21",
@@ -8926,6 +8928,7 @@ name = "sdrmm-decoder"
 version = "0.0.0"
 dependencies = [
  "num-complex",
+ "rtrb",
  "sdrmm-codec",
  "sdrmm-dsp",
  "sdrmm-modem",
@@ -8945,6 +8948,7 @@ dependencies = [
  "sdrmm-decoder",
  "sdrmm-modem",
  "sdrmm-modem-test-support",
+ "sdrmm-test-support",
  "sdrmm-wire",
  "serde_json",
  "xng-types",
@@ -9322,6 +9326,7 @@ dependencies = [
  "sdrmm-array",
  "sdrmm-channels",
  "sdrmm-decoder",
+ "sdrmm-decoder-test-support",
  "sdrmm-device",
  "sdrmm-device-aaronia",
  "sdrmm-device-ad936x",
@@ -9345,6 +9350,7 @@ dependencies = [
  "sdrmm-device-virtual",
  "sdrmm-dsp",
  "sdrmm-modem",
+ "sdrmm-modem-test-support",
  "sdrmm-recorder",
  "sdrmm-test-support",
  "sdrmm-wire",
@@ -9368,6 +9374,7 @@ name = "sdrmm-iqlinkd"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "sdrmm-device",
  "sdrmm-iqlink",
  "tempfile",
  "thiserror 2.0.21",
@@ -11493,7 +11500,6 @@ checksum = "def0bced596beb4318148cac90de95dc9953089bb1df86ce2ef4c733ee450773"
 dependencies = [
  "byteorder",
  "erased-serde",
- "flate2",
  "log",
  "nom 8.0.0",
  "nom-language",
@@ -13715,7 +13721,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "tempfile",
- "tract-nnef",
  "tract-onnx",
  "uniffi",
  "xtask-release",

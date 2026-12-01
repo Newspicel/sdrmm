@@ -1,3 +1,4 @@
+use sdrmm_decoder::Tally;
 use sdrmm_wire::{DvChannelDefinition, DvFrame, DvFrameKind};
 
 use super::{
@@ -104,7 +105,7 @@ pub(crate) struct Receiver {
     type5: [Soft; MAX_TYPE5_BITS],
     block: [bool; FULL_SLOT.type1],
     upper: Upper,
-    rejected: u32,
+    pub(crate) lost: Tally,
 }
 
 impl Receiver {
@@ -126,22 +127,8 @@ impl Receiver {
             type5: [0; MAX_TYPE5_BITS],
             block: [false; FULL_SLOT.type1],
             upper: Upper::new(),
-            rejected: 0,
+            lost: Tally::default(),
         }
-    }
-
-    pub(crate) fn reset(&mut self) {
-        self.sync.reset();
-        self.cell = None;
-        self.time = None;
-        self.sysinfo = None;
-        self.reported = None;
-        self.drop_state();
-        self.upper.reset();
-    }
-
-    pub(crate) fn rejected(&self) -> u32 {
-        self.rejected
     }
 
     pub(crate) fn push(&mut self, first: Soft, second: Soft, out: &mut Vec<DvFrame>) {
@@ -154,7 +141,7 @@ impl Receiver {
             }
             Some(SyncEvent::Missed) => {
                 self.advance();
-                self.rejected = self.rejected.saturating_add(1);
+                self.lost.reject(1);
             }
             Some(SyncEvent::Lost) => {
                 self.time = None;
@@ -273,7 +260,7 @@ impl Receiver {
     }
 
     fn reject(&mut self) {
-        self.rejected = self.rejected.saturating_add(1);
+        self.lost.reject(1);
     }
 
     fn set_cell(&mut self, cell: Cell) {
@@ -456,7 +443,7 @@ impl Receiver {
         let fragment = &mut self.fragments[slot];
         let address = fragment.address.take()?;
         if !fragment.append(body) {
-            self.rejected = self.rejected.saturating_add(1);
+            self.lost.reject(1);
             return Some(stop);
         }
         self.upper

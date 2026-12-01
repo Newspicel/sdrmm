@@ -4,23 +4,27 @@ use std::{
     sync::{
         Arc, OnceLock,
         atomic::{AtomicU8, AtomicU64, Ordering},
-        mpsc,
     },
-    thread::JoinHandle,
     time::Duration,
 };
 
 use num_complex::Complex;
 use rtrb::{Consumer, Producer, RingBuffer};
+use sdrmm_device::{Latency, Stop};
 use sdrmm_wire::{NetworkExportSettings, NetworkSampleFormat, NetworkTransport};
 
-use crate::EngineError;
+use crate::{
+    EngineError,
+    armed::{Armed, Writer},
+    relay::{Follow, Refeed, Relay, lasting_relay},
+};
 
 mod rtl_tcp;
 
 const NETWORK_RING_CAPACITY: usize = 1 << 20;
 const UDP_PAYLOAD_BYTES: usize = 1_400;
 const NETWORK_IO_TIMEOUT: Duration = Duration::from_secs(3);
+const IDLE_SLEEP: Duration = Duration::from_millis(1);
 
 #[repr(u8)]
 enum FeedFault {
@@ -84,6 +88,11 @@ impl NetworkExportShared {
     pub(crate) fn fail(&self, message: String) {
         let _ = self.error.set(message);
     }
+
+    /// A faulted feed takes no samples from any later tap, so the writer stops waiting for one.
+    fn feed_faulted(&self) -> bool {
+        self.feed_fault.load(Ordering::Acquire) != 0
+    }
 }
 
 pub(crate) struct NetworkExportTap {
@@ -123,32 +132,43 @@ impl NetworkExportTap {
 
 type Feed = Consumer<Complex<f32>>;
 
-/// Hands the writer a new feed when the runtime behind the export restarts.
+/// Hands the writer a new feed when the runtime behind the export restarts. The writer waits for
+/// one for as long as this lives.
 pub(crate) struct NetworkRefeed {
-    feeds: mpsc::Sender<Feed>,
+    feeds: Refeed<Feed>,
     shared: Arc<NetworkExportShared>,
+    /// The feed queued for a radio that is gone. The writer waits on it for as long as it is
+    /// kept here.
+    parked: Option<NetworkExportTap>,
 }
 
 impl NetworkRefeed {
-    /// The writer drains the current feed, then moves on to this one. It must be queued before the
-    /// current feed is dropped, or the writer ends with it.
+    /// The writer drains the current feed, then moves on to this one.
     pub(crate) fn tap(&self) -> Result<NetworkExportTap, EngineError> {
         let (samples, feed) = RingBuffer::new(NETWORK_RING_CAPACITY);
         self.feeds
-            .send(feed)
+            .queue(feed)
             .map_err(|_| EngineError::NetworkExport("the export writer stopped".to_owned()))?;
         Ok(NetworkExportTap {
             samples,
             shared: self.shared.clone(),
         })
     }
+
+    pub(crate) fn park(&mut self, tap: Option<NetworkExportTap>) {
+        self.parked = tap;
+    }
+
+    pub(crate) fn unpark(&mut self) -> Option<NetworkExportTap> {
+        self.parked.take()
+    }
 }
 
+/// The first tap goes with the refeed, so rolling back lets go of both before the writer is
+/// joined.
 pub(crate) struct Started {
-    pub(crate) tap: NetworkExportTap,
-    pub(crate) refeed: NetworkRefeed,
+    pub(crate) armed: Armed<(NetworkExportTap, NetworkRefeed)>,
     pub(crate) shared: Arc<NetworkExportShared>,
-    pub(crate) writer: JoinHandle<()>,
 }
 
 enum Connection {
@@ -165,24 +185,30 @@ pub(crate) fn start(settings: &NetworkExportSettings) -> Result<Started, EngineE
         samples: producer,
         shared: shared.clone(),
     };
-    let (feeds, refeeds) = mpsc::channel();
-    let worker_shared = shared.clone();
+    let (samples, feeds) = lasting_relay(consumer);
+    let (worker_shared, failed) = (shared.clone(), shared.clone());
     let format = settings.format;
-    let writer = std::thread::Builder::new()
-        .name("sdrmm-network-export".to_owned())
-        .spawn(move || {
-            write_loop(connection, format, consumer, &refeeds, &worker_shared);
-            worker_shared.clients.store(0, Ordering::Relaxed);
-        })
-        .map_err(|error| EngineError::NetworkExport(format!("spawn writer thread: {error}")))?;
-    Ok(Started {
-        tap,
-        refeed: NetworkRefeed {
-            feeds,
-            shared: shared.clone(),
+    let writer = Writer::spawn(
+        "sdrmm-network-export",
+        Latency::Ordinary,
+        move |fault| {
+            failed.fail(fault);
+            failed.clients.store(0, Ordering::Relaxed);
         },
+        move |stop| {
+            write_loop(connection, format, samples, &worker_shared, &stop);
+            worker_shared.clients.store(0, Ordering::Relaxed);
+        },
+    )
+    .map_err(|error| EngineError::NetworkExport(format!("spawn writer thread: {error}")))?;
+    let refeed = NetworkRefeed {
+        feeds,
+        shared: shared.clone(),
+        parked: None,
+    };
+    Ok(Started {
+        armed: Armed::new((tap, refeed), writer),
         shared,
-        writer,
     })
 }
 
@@ -256,9 +282,9 @@ fn connect(settings: &NetworkExportSettings) -> Result<Connection, EngineError> 
 fn write_loop(
     mut connection: Connection,
     format: NetworkSampleFormat,
-    mut samples: Feed,
-    refeeds: &mpsc::Receiver<Feed>,
+    mut samples: Relay<Feed>,
     shared: &NetworkExportShared,
+    stop: &Stop,
 ) {
     let mut encoded = Vec::new();
     loop {
@@ -268,19 +294,17 @@ fn write_loop(
             shared.fail(format!("rtl_tcp server failed: {error}"));
             return;
         }
-        let available = samples.slots();
+        let available = samples.feed().slots();
         if available == 0 {
-            if !samples.is_abandoned() {
-                std::thread::sleep(Duration::from_millis(1));
-            } else if samples.is_empty() {
-                let Ok(next) = refeeds.try_recv() else {
-                    return;
-                };
-                samples = next;
+            match samples.follow() {
+                Follow::Moved => {}
+                Follow::Reading if stop.sleep(IDLE_SLEEP) => {}
+                Follow::Waiting if !shared.feed_faulted() && stop.sleep(IDLE_SLEEP) => {}
+                Follow::Reading | Follow::Waiting | Follow::Ended => return,
             }
             continue;
         }
-        let Ok(chunk) = samples.read_chunk(available) else {
+        let Ok(chunk) = samples.feed_mut().read_chunk(available) else {
             continue;
         };
         let (first, second) = chunk.as_slices();
@@ -456,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refed_export_keeps_sending_after_its_first_feed_ends() {
+    fn an_export_waits_out_a_lost_feed_and_sends_on_the_next() {
         let receiver = UdpSocket::bind("127.0.0.1:0").expect("receiver");
         receiver
             .set_read_timeout(Some(Duration::from_secs(2)))
@@ -466,15 +490,16 @@ mod tests {
             transport: NetworkTransport::Udp,
             format: NetworkSampleFormat::Cf32Le,
         };
-        let Started {
-            mut tap,
-            refeed,
-            shared,
-            writer,
-        } = start(&settings).expect("export");
+        let Started { armed, shared } = start(&settings).expect("export");
+        let ((mut tap, refeed), mut writer) = armed.commit();
         assert!(tap.push(&VECTOR[..1]));
-        let mut refed = refeed.tap().expect("refeed");
         drop(tap);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            !writer.is_finished(),
+            "the writer took a lost feed for its end"
+        );
+        let mut refed = refeed.tap().expect("refeed");
         assert!(refed.push(&VECTOR[1..]));
         let mut received = Vec::new();
         let mut packet = [0u8; UDP_PAYLOAD_BYTES];
@@ -486,9 +511,43 @@ mod tests {
         encode(NetworkSampleFormat::Cf32Le, &VECTOR, &mut expected);
         assert_eq!(received, expected);
         drop(refed);
-        writer.join().expect("the writer ends with its last feed");
-        assert_eq!(shared.error(), None);
         drop(refeed);
+        assert!(writer.finish(), "the writer ends with its last feed");
+        assert_eq!(shared.error(), None);
+    }
+
+    #[test]
+    fn a_faulted_feed_ends_its_writer_instead_of_waiting() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").expect("receiver");
+        let settings = NetworkExportSettings {
+            address: receiver.local_addr().expect("address").to_string(),
+            transport: NetworkTransport::Udp,
+            format: NetworkSampleFormat::Cf32Le,
+        };
+        let Started { armed, shared } = start(&settings).expect("export");
+        let ((tap, refeed), mut writer) = armed.commit();
+        drop(tap);
+        shared
+            .feed_fault
+            .store(FeedFault::Overflow as u8, Ordering::Release);
+        assert!(writer.finish());
+        assert!(
+            refeed.tap().is_err(),
+            "a feed queued for a writer that ended"
+        );
+    }
+
+    #[test]
+    fn an_export_rolled_back_unfed_ends_its_writer() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").expect("receiver");
+        let settings = NetworkExportSettings {
+            address: receiver.local_addr().expect("address").to_string(),
+            transport: NetworkTransport::Udp,
+            format: NetworkSampleFormat::Cf32Le,
+        };
+        let Started { armed, shared } = start(&settings).expect("export");
+        drop(armed);
+        assert_eq!(Arc::strong_count(&shared), 1, "the writer still runs");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use sdrmm_decoder::Tally;
 
 use super::{
     fic::FIB_BYTES,
@@ -11,6 +11,12 @@ pub use ebu::ebu_text;
 
 const LABEL_BYTES: usize = 16;
 const END_MARKER: u8 = 0xFF;
+/// Sub-channel identifiers: six bits.
+const SUBCHANNELS: usize = 1 << 6;
+/// Packet service component identifiers: twelve bits.
+const PACKET_COMPONENTS: usize = 1 << 12;
+/// Services kept; an ensemble's 864 capacity units carry far fewer.
+const SERVICES: usize = 128;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Audio {
@@ -19,7 +25,7 @@ pub enum Audio {
     AacPlus,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SubChannel {
     pub id: u8,
     pub start_cu: u16,
@@ -28,10 +34,34 @@ pub struct SubChannel {
     pub protection: Protection,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// A label as sent, read as text only where a status carries it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Label {
+    bytes: [u8; LABEL_BYTES],
+    charset: u8,
+}
+
+impl Label {
+    fn sent(bytes: &[u8], charset: u8) -> Option<Self> {
+        Some(Self {
+            bytes: bytes.try_into().ok()?,
+            charset,
+        })
+    }
+
+    /// The label's text, `None` when it is blank or in no character set known.
+    #[must_use]
+    pub fn text(&self) -> Option<String> {
+        let text = super::pad::label::text(&self.bytes, self.charset).ok()?;
+        let text = text.trim_end_matches([' ', '\0']).to_owned();
+        (!text.is_empty()).then_some(text)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Service {
     pub id: u32,
-    pub label: Option<String>,
+    pub label: Option<Label>,
     pub subchannel: Option<u8>,
     pub audio: Audio,
     pub data: bool,
@@ -40,7 +70,7 @@ pub struct Service {
     pub data_kind: u8,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 struct PacketComponent {
     subchannel: u8,
     address: u16,
@@ -48,35 +78,82 @@ struct PacketComponent {
     data_groups: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+/// What the FIC says the ensemble carries, in tables held from the start.
+#[derive(Debug)]
 pub struct Ensemble {
     pub id: Option<u16>,
-    pub label: Option<String>,
-    pub services: BTreeMap<u32, Service>,
-    pub subchannels: BTreeMap<u8, SubChannel>,
-    packets: BTreeMap<u16, PacketComponent>,
-    fec: BTreeMap<u8, bool>,
+    pub label: Option<Label>,
+    /// In order of their identifiers.
+    pub services: Vec<Service>,
+    subchannels: Vec<Option<SubChannel>>,
+    packets: Vec<Option<PacketComponent>>,
+    fec: [Option<bool>; SUBCHANNELS],
+    /// Figures naming a service past the [`SERVICES`] kept, dropped unread.
+    pub lost: Tally,
+}
+
+impl Default for Ensemble {
+    fn default() -> Self {
+        Self {
+            id: None,
+            label: None,
+            services: Vec::with_capacity(SERVICES),
+            subchannels: vec![None; SUBCHANNELS],
+            packets: vec![None; PACKET_COMPONENTS],
+            fec: [None; SUBCHANNELS],
+            lost: Tally::default(),
+        }
+    }
 }
 
 impl Ensemble {
-    pub fn clear(&mut self) {
-        self.id = None;
-        self.label = None;
-        self.services.clear();
-        self.subchannels.clear();
-        self.packets.clear();
-        self.fec.clear();
-    }
-
     pub fn playable(&self) -> impl Iterator<Item = (&Service, &SubChannel)> {
-        self.services.values().filter_map(|service| {
+        self.services.iter().filter_map(|service| {
             let id = service.subchannel.or_else(|| {
                 service
                     .packet_id
-                    .and_then(|id| self.packets.get(&id).map(|packet| packet.subchannel))
+                    .and_then(|id| self.packet(id).map(|packet| packet.subchannel))
             })?;
-            Some((service, self.subchannels.get(&id)?))
+            Some((service, self.subchannel(id)?))
         })
+    }
+
+    #[must_use]
+    pub fn service(&self, id: u32) -> Option<&Service> {
+        let at = self.services.binary_search_by_key(&id, |s| s.id).ok()?;
+        self.services.get(at)
+    }
+
+    #[must_use]
+    pub fn subchannel(&self, id: u8) -> Option<&SubChannel> {
+        self.subchannels.get(usize::from(id))?.as_ref()
+    }
+
+    fn packet(&self, id: u16) -> Option<&PacketComponent> {
+        self.packets.get(usize::from(id))?.as_ref()
+    }
+
+    /// The service `id`, listed now if it was not. `None`, counted in [`Self::lost`], when
+    /// the list is full.
+    fn service_mut(&mut self, id: u32) -> Option<&mut Service> {
+        let at = match self.services.binary_search_by_key(&id, |s| s.id) {
+            Ok(at) => at,
+            Err(_) if self.services.len() >= SERVICES => {
+                self.lost.skip(1);
+                return None;
+            }
+            Err(at) => {
+                self.services.insert(
+                    at,
+                    Service {
+                        id,
+                        ..Service::default()
+                    },
+                );
+                at
+            }
+        };
+        self.services.get_mut(at)
     }
 
     #[cfg(test)]
@@ -125,7 +202,7 @@ impl Ensemble {
             3 => self.packet_components(data),
             14 => {
                 for &entry in data {
-                    self.fec.insert(entry >> 2, entry & 3 == 1);
+                    self.fec[usize::from(entry >> 2)] = Some(entry & 3 == 1);
                 }
             }
             13 => self.user_applications(data, long_ids),
@@ -138,12 +215,12 @@ impl Ensemble {
             return None;
         }
         if let Some(id) = service.packet_id {
-            let packet = self.packets.get(&id)?;
+            let packet = self.packet(id)?;
             Some(super::packet::Config {
                 address: packet.address,
                 kind: packet.kind,
                 data_groups: packet.data_groups,
-                fec: self.fec.get(&packet.subchannel).copied().unwrap_or(false),
+                fec: self.fec[usize::from(packet.subchannel)].unwrap_or(false),
             })
         } else {
             Some(super::packet::Config {
@@ -161,16 +238,13 @@ impl Ensemble {
             if bytes.len() < length {
                 return;
             }
-            let id = (u16::from(bytes[0]) << 4) | u16::from(bytes[1] >> 4);
-            self.packets.insert(
-                id,
-                PacketComponent {
-                    subchannel: bytes[3] >> 2,
-                    address: (u16::from(bytes[3] & 3) << 8) | u16::from(bytes[4]),
-                    kind: bytes[2] & 63,
-                    data_groups: bytes[2] & 128 == 0,
-                },
-            );
+            let id = (usize::from(bytes[0]) << 4) | usize::from(bytes[1] >> 4);
+            self.packets[id] = Some(PacketComponent {
+                subchannel: bytes[3] >> 2,
+                address: (u16::from(bytes[3] & 3) << 8) | u16::from(bytes[4]),
+                kind: bytes[2] & 63,
+                data_groups: bytes[2] & 128 == 0,
+            });
             bytes = &bytes[length..];
         }
     }
@@ -195,14 +269,10 @@ impl Ensemble {
                 };
                 if kind == 2 && component == 0 && application.len() >= 2 {
                     let app = application[0] & 31;
-                    if (4..=30).contains(&app) {
-                        self.services
-                            .entry(id)
-                            .or_insert_with(|| Service {
-                                id,
-                                ..Service::default()
-                            })
-                            .mot_app = Some(app);
+                    if (4..=30).contains(&app)
+                        && let Some(service) = self.service_mut(id)
+                    {
+                        service.mot_app = Some(app);
                     }
                 }
                 bytes = &bytes[2 + length..];
@@ -251,16 +321,13 @@ impl Ensemble {
                 };
                 (size, bitrate, protection, 3)
             };
-            self.subchannels.insert(
+            self.subchannels[usize::from(id)] = Some(SubChannel {
                 id,
-                SubChannel {
-                    id,
-                    start_cu,
-                    size_cu,
-                    bitrate_kbps: bitrate,
-                    protection,
-                },
-            );
+                start_cu,
+                size_cu,
+                bitrate_kbps: bitrate,
+                protection,
+            });
             at += used;
         }
     }
@@ -276,46 +343,14 @@ impl Ensemble {
             };
             let components = usize::from(data[at + identifier] & 0x0F);
             let first = at + identifier + 1;
-            if first + 2 * components > data.len() {
+            let Some(descriptors) = data.get(first..first + 2 * components) else {
                 return;
-            }
-            let service = self.services.entry(id).or_insert_with(|| Service {
-                id,
-                ..Service::default()
-            });
-            for index in 0..components {
-                let descriptor = &data[first + 2 * index..first + 2 * index + 2];
-                let transport = descriptor[0] >> 6;
-                let primary = descriptor[1] & 0x02 != 0;
-                if !(primary || index == 0) {
-                    continue;
-                }
-                match transport {
-                    0 => {
-                        let kind = descriptor[0] & 0x3F;
-                        service.subchannel = Some(descriptor[1] >> 2);
-                        service.audio = if kind == 63 {
-                            Audio::AacPlus
-                        } else {
-                            Audio::Mp2
-                        };
-                        service.data = false;
-                        service.packet_id = None;
+            };
+            if let Some(service) = self.service_mut(id) {
+                for (index, descriptor) in descriptors.as_chunks::<2>().0.iter().enumerate() {
+                    if descriptor[1] & 0x02 != 0 || index == 0 {
+                        bind_component(service, *descriptor);
                     }
-                    1 => {
-                        service.subchannel = Some(descriptor[1] >> 2);
-                        service.data = true;
-                        service.data_kind = descriptor[0] & 63;
-                        service.packet_id = None;
-                    }
-                    3 => {
-                        service.packet_id = Some(
-                            (u16::from(descriptor[0] & 63) << 6) | u16::from(descriptor[1] >> 2),
-                        );
-                        service.data = true;
-                        service.subchannel = None;
-                    }
-                    _ => {}
                 }
             }
             at = first + 2 * components;
@@ -329,46 +364,65 @@ impl Ensemble {
         if header & 0x08 != 0 {
             return;
         }
+        let charset = header >> 4;
         match header & 0x07 {
             0 => {
-                if data.len() >= 2 + LABEL_BYTES {
+                if let Some(label) = data.get(2..2 + LABEL_BYTES) {
                     self.id = Some(u16::from_be_bytes([data[0], data[1]]));
-                    self.label = decoded_label(&data[2..2 + LABEL_BYTES], header >> 4);
+                    self.label = Label::sent(label, charset);
                 }
             }
             1 => {
-                if data.len() >= 2 + LABEL_BYTES {
+                if let Some(label) = data.get(2..2 + LABEL_BYTES) {
                     let id = u32::from(u16::from_be_bytes([data[0], data[1]]));
-                    let text = decoded_label(&data[2..2 + LABEL_BYTES], header >> 4);
-                    self.services
-                        .entry(id)
-                        .or_insert_with(|| Service {
-                            id,
-                            ..Service::default()
-                        })
-                        .label = text;
+                    self.name_service(id, label, charset);
                 }
             }
-            5 if data.len() >= 4 + LABEL_BYTES => {
-                let id = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
-                let text = decoded_label(&data[4..4 + LABEL_BYTES], header >> 4);
-                self.services
-                    .entry(id)
-                    .or_insert_with(|| Service {
-                        id,
-                        ..Service::default()
-                    })
-                    .label = text;
+            5 => {
+                if let Some(label) = data.get(4..4 + LABEL_BYTES) {
+                    let id = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+                    self.name_service(id, label, charset);
+                }
             }
             _ => {}
         }
     }
+
+    fn name_service(&mut self, id: u32, label: &[u8], charset: u8) {
+        if let Some(service) = self.service_mut(id) {
+            service.label = Label::sent(label, charset);
+        }
+    }
 }
 
-fn decoded_label(bytes: &[u8], charset: u8) -> Option<String> {
-    let text = super::pad::label::text(bytes, charset).ok()?;
-    let text = text.trim_end_matches([' ', '\0']).to_owned();
-    (!text.is_empty()).then_some(text)
+/// Binds `service` to the transport one service component descriptor names.
+fn bind_component(service: &mut Service, descriptor: [u8; 2]) {
+    match descriptor[0] >> 6 {
+        0 => {
+            let kind = descriptor[0] & 0x3F;
+            service.subchannel = Some(descriptor[1] >> 2);
+            service.audio = if kind == 63 {
+                Audio::AacPlus
+            } else {
+                Audio::Mp2
+            };
+            service.data = false;
+            service.packet_id = None;
+        }
+        1 => {
+            service.subchannel = Some(descriptor[1] >> 2);
+            service.data = true;
+            service.data_kind = descriptor[0] & 63;
+            service.packet_id = None;
+        }
+        3 => {
+            service.packet_id =
+                Some((u16::from(descriptor[0] & 63) << 6) | u16::from(descriptor[1] >> 2));
+            service.data = true;
+            service.subchannel = None;
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -383,6 +437,10 @@ pub fn label(bytes: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
     use crate::dab::fic::append_fib_crc;
+
+    fn text(label: Option<Label>) -> Option<String> {
+        label.and_then(|label| label.text())
+    }
 
     fn fib(figures: &[(u8, Vec<u8>)]) -> [u8; FIB_BYTES] {
         let mut body = Vec::new();
@@ -439,14 +497,14 @@ mod tests {
         let mut ensemble = Ensemble::default();
         ensemble.absorb(&fib(&[label_figure(0, &[0x10, 0xC2], "BBC National")]));
         assert_eq!(ensemble.id, Some(0x10C2));
-        assert_eq!(ensemble.label.as_deref(), Some("BBC National"));
+        assert_eq!(text(ensemble.label).as_deref(), Some("BBC National"));
     }
 
     #[test]
     fn a_subchannel_definition_becomes_a_bit_rate_and_a_protection_profile() {
         let mut ensemble = Ensemble::default();
         ensemble.absorb(&fib(&[subchannel_figure(3, 84, 3, 48)]));
-        let subchannel = &ensemble.subchannels[&3];
+        let subchannel = ensemble.subchannel(3).expect("the sub-channel");
         assert_eq!(subchannel.start_cu, 84);
         assert_eq!(subchannel.size_cu, 48);
         assert_eq!(subchannel.bitrate_kbps, 64);
@@ -463,7 +521,7 @@ mod tests {
         ensemble.absorb(&fib(&[label_figure(1, &[0xC2, 0x21], "Radio 1")]));
         let (service, subchannel) = ensemble.pick(None).expect("a playable service");
         assert_eq!(service.id, 0xC221);
-        assert_eq!(service.label.as_deref(), Some("Radio 1"));
+        assert_eq!(text(service.label).as_deref(), Some("Radio 1"));
         assert_eq!(service.audio, Audio::AacPlus);
         assert_eq!(subchannel.id, 3);
     }
@@ -524,6 +582,28 @@ mod tests {
             );
             assert!(ensemble.pick(None).is_none());
         }
+    }
+
+    #[test]
+    fn a_blank_label_names_nothing() {
+        let mut ensemble = Ensemble::default();
+        ensemble.absorb(&fib(&[label_figure(1, &[0xC2, 0x21], "")]));
+        assert_eq!(text(ensemble.service(0xC221).and_then(|s| s.label)), None);
+    }
+
+    #[test]
+    fn services_past_the_room_held_are_counted_and_nothing_grows() {
+        let mut ensemble = Ensemble::default();
+        let room = ensemble.services.capacity();
+        for id in 0..SERVICES as u16 + 5 {
+            ensemble.absorb(&fib(&[service_figure(0x1000 + id, 1, true)]));
+        }
+        ensemble.absorb(&fib(&[service_figure(0x1000, 2, true)]));
+        assert_eq!(ensemble.services.len(), SERVICES);
+        assert_eq!(ensemble.services.capacity(), room);
+        assert_eq!(ensemble.lost.skipped(), 5);
+        assert!(ensemble.services.is_sorted_by_key(|service| service.id));
+        assert_eq!(ensemble.service(0x1000).and_then(|s| s.subchannel), Some(2));
     }
 
     #[test]

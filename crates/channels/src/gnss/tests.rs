@@ -23,6 +23,20 @@ fn sky(satellites: &[(u8, f64, f64)], noise: f32, ms: usize) -> Vec<Complex<f32>
 }
 
 #[test]
+fn a_subframe_reports_the_week_its_fix_reports() {
+    let mut data = [0; 10];
+    data[2] = 300 << 14;
+    let one = Subframe {
+        id: 1,
+        next_tow_s: 6,
+        data,
+        raw: [0; 10],
+    };
+    assert_eq!(one.week().map(gps_week), Some(2_348));
+    assert_eq!(Subframe { id: 2, ..one }.week(), None);
+}
+
+#[test]
 fn a_clean_satellite_is_acquired_with_its_doppler_and_code_phase() {
     let iq = synth::acquisition(7, 1_000.0, 317, 400);
     let mut channel = GnssChannel::build(GnssParams::default());
@@ -213,6 +227,7 @@ fn an_open_sky_capture_fixes_within_thirty_metres_of_the_survey() {
     stream(&path, |iq| channel.process(iq, &mut out));
     let fixes: Vec<GnssFix> = events(&out);
     assert!(fixes.len() >= 10, "{} fixes", fixes.len());
+    assert!(out.losses().is_empty(), "{:?}", out.losses());
     for fix in &fixes {
         let (horizontal, up) = off_survey_m(Geodetic {
             lat_deg: fix.lat,

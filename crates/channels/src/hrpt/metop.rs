@@ -34,7 +34,9 @@ pub const ROLL_OFF: f64 = 0.5;
 pub const BANDWIDTH_HZ: f64 = SYMBOL_RATE * (1.0 + ROLL_OFF);
 const PULSE_SPAN: usize = 8;
 const CARRIER_BW: f64 = 0.004;
-const FREQUENCY_AID: f64 = 0.01;
+/// Slow enough that the aid pulls in through the noise at the edge of the code's reach, still
+/// within a couple of milliseconds.
+const FREQUENCY_AID: f64 = 3e-4;
 /// A two-byte insert zone sits ahead of the `M_PDU`.
 pub const LAYOUT: MpduLayout = MpduLayout { insert_zone: 2 };
 pub const AVHRR_VCID: u8 = 9;
@@ -100,7 +102,8 @@ struct Lines {
 }
 
 impl Lines {
-    /// Whether `packet` is a whole AVHRR line; lines it shows were skipped count as lost.
+    /// Whether `packet` is a whole AVHRR line; lines it shows were skipped count as lost, and
+    /// so does a broken one, once.
     fn take(&mut self, packet: &[u8]) -> bool {
         let Some(header) = PacketHeader::parse(packet) else {
             return false;
@@ -108,20 +111,17 @@ impl Lines {
         if !AVHRR_APIDS.contains(&header.apid) {
             return false;
         }
-        if packet.len() != PACKET_BYTES || !parity_holds(packet) {
-            self.lost = self.lost.saturating_add(1);
-            return false;
-        }
-        if let Some((apid, previous)) = self.last
-            && apid == header.apid
-        {
-            let gap = sequence_gap(previous, header.sequence);
-            if gap < MAX_GAP {
-                self.lost = self.lost.saturating_add(gap);
+        let whole = packet.len() == PACKET_BYTES && parity_holds(packet);
+        let gap = match self.last {
+            Some((apid, previous)) if apid == header.apid => {
+                sequence_gap(previous, header.sequence)
             }
-        }
+            _ => 0,
+        };
+        let skipped = if gap < MAX_GAP { gap } else { 0 };
+        self.lost = self.lost.saturating_add(skipped + u32::from(!whole));
         self.last = Some((header.apid, header.sequence));
-        true
+        whole
     }
 }
 
@@ -139,7 +139,6 @@ pub struct Link {
     packets: Depacketizer,
     line: Box<[u8; PACKET_BYTES]>,
     lines: Lines,
-    failed: u32,
     since_good: usize,
 }
 
@@ -148,7 +147,7 @@ impl Link {
         Ok(Self {
             resampler: FracResampler::new(DEMOD_RATE_HZ / INPUT_RATE_HZ),
             resampled: Vec::with_capacity(2 * super::CHUNK),
-            demod: demodulator()?,
+            demod: demodulator()?.holding(2 * super::CHUNK),
             symbols: Vec::with_capacity(super::CHUNK),
             coder: Coder::new(),
             bits: Vec::with_capacity(2 * MOTHER_CAPACITY),
@@ -166,7 +165,6 @@ impl Link {
             packets: depacketizer(),
             line: Box::new([0; PACKET_BYTES]),
             lines: Lines::default(),
-            failed: 0,
             since_good: 0,
         })
     }
@@ -183,12 +181,11 @@ impl Link {
         self.since_good = 0;
     }
 
-    /// CADUs Reed-Solomon could not mend, frames the framer gave up and lines never drawn.
+    /// Frames the framer gave up and lines never drawn. A CADU Reed-Solomon could not mend is
+    /// not among them: [`Self::next`] hands it out marked damaged, and that is where it counts.
     #[must_use]
     pub fn dropped(&self) -> u32 {
-        self.failed
-            .saturating_add(self.framer.dropped())
-            .saturating_add(self.lines.lost)
+        self.framer.dropped().saturating_add(self.lines.lost)
     }
 
     /// The last complete AVHRR packet, primary header first.
@@ -248,7 +245,7 @@ impl Link {
         let coded = &mut self.cadu[ASM_BYTES..];
         randomize(coded);
         if self.rs.decode_interleaved(coded, INTERLEAVE).failed > 0 {
-            self.failed = self.failed.saturating_add(1);
+            self.coder.doubt(true);
             return Pushed {
                 cadu: Some(Framed {
                     flywheel: true,
@@ -257,6 +254,7 @@ impl Link {
                 line: false,
             };
         }
+        self.coder.doubt(false);
         self.since_good = 0;
         self.packets
             .load(&self.cadu[ASM_BYTES..ASM_BYTES + VCDU_BYTES]);
@@ -306,7 +304,53 @@ pub fn scan(line: &[u8], out: &mut Scan) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hrpt::synth;
     use sdrmm_modem::ccsds::{PACKET_HEADER, Segment};
+
+    fn pass() -> Vec<Complex<f32>> {
+        let cadus = synth::metop_cadus(6);
+        let mut iq = synth::metop_signal(cadus.as_flattened(), INPUT_RATE_HZ, 12_000.0);
+        sdrmm_decoder_test_support::add_awgn(&mut iq, 0.05, 7);
+        iq
+    }
+
+    /// The units of `iq` that passed, the quarter turns followed, and the fit checks run by
+    /// the last unit that passed.
+    fn heard(iq: &[Complex<f32>]) -> (u32, u32, u32) {
+        let mut link = Link::new().expect("link");
+        let (mut passed, mut checks) = (0, 0);
+        for chunk in iq.chunks(super::super::CHUNK) {
+            link.feed(chunk);
+            while let Some(pushed) = link.next() {
+                if pushed.cadu.is_some_and(|framed| !framed.flywheel) {
+                    passed += 1;
+                    checks = link.coder.checks();
+                }
+            }
+        }
+        (passed, link.coder.turns(), checks)
+    }
+
+    #[test]
+    fn a_steady_pass_is_never_checked_for_a_quarter_turn() {
+        let (passed, turns, checks) = heard(&pass());
+        assert!(passed > 80, "{passed} units");
+        assert_eq!((turns, checks), (0, 0));
+    }
+
+    /// Without the follower the lock is only found again once six units have failed.
+    #[test]
+    fn a_quarter_turn_of_the_carrier_costs_a_few_units() {
+        let steady = heard(&pass()).0;
+        let mut iq = pass();
+        let half = iq.len() / 2;
+        for sample in &mut iq[half..] {
+            *sample *= Complex::new(0.0, 1.0);
+        }
+        let (passed, turns, _) = heard(&iq);
+        assert_eq!(turns, 1);
+        assert!(passed + 4 >= steady, "{passed} of {steady} units");
+    }
 
     fn packet(apid: u16, sequence: u16) -> Vec<u8> {
         let mut bytes = vec![0u8; PACKET_BYTES];
@@ -339,6 +383,8 @@ mod tests {
         corrupt[200] ^= 1;
         assert!(!lines.take(&corrupt));
         assert!(!lines.take(&packet(34, 5)));
+        assert_eq!(lines.lost, 3);
+        assert!(lines.take(&packet(103, 5)));
         assert_eq!(lines.lost, 3);
     }
 

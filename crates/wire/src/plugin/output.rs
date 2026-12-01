@@ -19,7 +19,9 @@ pub struct OutputHeader {
     /// A JSON `ChannelStatus`, empty when unchanged.
     pub status_ptr: u32,
     pub status_len: u32,
+    /// Frames this block rejected, never a running total: the host adds blocks up.
     pub rejected: u32,
+    /// Blocks or frames this block dropped unread, never a running total.
     pub skipped: u32,
     /// Records [`Picture::write`] made, empty when none.
     pub pictures_ptr: u32,

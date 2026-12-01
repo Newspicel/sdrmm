@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 use num_complex::Complex;
 use sdrmm_dsp::array::manifold::{Direction, Geometry, Vec3};
 use sdrmm_dsp::scene::{ArrayScene, SceneEcho, SceneSignal, SceneSource};
+use sdrmm_wire::radar::MAX_RADAR_TRACKS;
 use sdrmm_wire::{ArrayGeometry, ArrayTuningMode, Coherence, Winding};
 use sdrmm_wire::{frame::SurfaceFrame, frame::VisibilityOwned};
 use sdrmm_wire::{radar::AoaState, radar::LIGHT_SPEED_M_S, radar::RadarUpdate, radar::TrackChange};
@@ -18,6 +19,8 @@ use crate::passive_radar::{
     ReferenceCleaning,
 };
 use sdrmm_decoder::ChannelError;
+use sdrmm_decoder_test_support::awgn;
+use sdrmm_modem_test_support::ber::rng::Rng;
 
 type C32 = Complex<f32>;
 
@@ -63,6 +66,7 @@ struct Radar {
     pool: Pool,
     pod: Box<RadarPod>,
     update: RadarUpdate,
+    slots: TrackSlots,
     updates: Vec<RadarUpdate>,
     ends_ns: Vec<u64>,
     clock_scale: f64,
@@ -90,6 +94,7 @@ impl Radar {
             },
             pod: RadarPod::new(&plan),
             update: RadarUpdate::reserved(),
+            slots: TrackSlots::reserved(MAX_RADAR_TRACKS),
             updates: Vec::new(),
             ends_ns: Vec::new(),
             clock_scale: 1.0,
@@ -129,7 +134,7 @@ impl Radar {
     fn run_ready(&mut self) {
         while let Some(job) = self.pool.ready.pop_front() {
             self.cpi.run(&job, &mut self.pod);
-            fill_update(&self.pod, &mut self.update);
+            fill_update(&self.pod, &mut self.update, &mut self.slots);
             self.updates.push(self.update.clone());
             self.ends_ns.push(self.pod.cpi_end_unix_ns);
             self.pool.free.push(job);
@@ -704,37 +709,22 @@ fn phase_unknown_blocks_aoa_only() {
     assert_eq!(last.health.aoa, AoaState::PhaseUnknown);
 }
 
-fn xorshift(seed: u64) -> impl FnMut() -> f64 {
-    let mut state = seed | 1;
-    move || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        ((state >> 11) as f64 + 0.5) / (1u64 << 53) as f64
-    }
-}
-
 fn random_fm(len: usize, seed: u64) -> Vec<C32> {
-    let mut uniform = xorshift(seed);
+    let mut rng = Rng::new(seed);
     let mut phase = 0.0f64;
     let mut drive = 0.0f64;
     (0..len)
         .map(|_| {
-            drive = 0.995 * drive + 0.1 * (uniform() - 0.5);
+            drive = 0.995 * drive + 0.1 * (rng.uniform() - 0.5);
             phase += drive;
             C32::from_polar(1.0, phase as f32)
         })
         .collect()
 }
 
+/// White noise of `sigma` rms per complex sample.
 fn gaussian(len: usize, sigma: f32, seed: u64) -> Vec<C32> {
-    let mut uniform = xorshift(seed);
-    (0..len)
-        .map(|_| {
-            let radius = (-uniform().ln()).sqrt() as f32 * sigma;
-            C32::from_polar(radius, (TAU * uniform()) as f32)
-        })
-        .collect()
+    awgn(len, sigma * std::f32::consts::FRAC_1_SQRT_2, seed)
 }
 
 fn multipath_lanes(len: usize) -> Vec<Vec<C32>> {
@@ -854,7 +844,7 @@ fn rebuild_resets_tracks_and_lists_them_as_ended() {
     let next = plan(&radar.plan.ctx, &rebuilt).unwrap();
     assert_eq!(change(&radar.plan, &next), PlanChange::Rebuild);
     radar.cpi.retuned(&mut radar.pod);
-    fill_update(&radar.pod, &mut radar.update);
+    fill_update(&radar.pod, &mut radar.update, &mut radar.slots);
     assert!(radar.update.tracks.is_empty());
     assert!(radar.update.detections.is_empty());
     let lost: Vec<u32> = radar

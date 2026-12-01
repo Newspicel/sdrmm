@@ -8,8 +8,23 @@ pub(super) struct Samples {
 }
 
 impl Samples {
+    pub fn reserve(&mut self, samples: usize) {
+        self.data.reserve(samples);
+    }
+
     pub fn extend(&mut self, samples: &[f32]) {
         self.data.extend_from_slice(samples);
+    }
+
+    #[cfg(test)]
+    pub fn capacity(&self) -> usize {
+        self.data.capacity()
+    }
+
+    /// Forgets every sample and counts from the start again, in the room it holds.
+    pub fn clear(&mut self) {
+        self.data.clear();
+        self.base = 0;
     }
 
     pub fn end(&self) -> u64 {
@@ -262,6 +277,16 @@ pub(super) struct LineSync {
 
 impl LineSync {
     pub fn new(g: Geometry) -> Self {
+        let len = g.line.round() as usize;
+        Self::in_room(g, [Vec::with_capacity(len), Vec::with_capacity(len)])
+    }
+
+    /// Starts over as new, in the room it holds.
+    pub fn restart(&mut self) {
+        *self = Self::in_room(self.g, std::mem::take(&mut self.folds));
+    }
+
+    fn in_room(g: Geometry, folds: [Vec<f32>; 2]) -> Self {
         Self {
             g,
             boxcar: (g.us(1.0).round() as usize).max(1),
@@ -278,8 +303,18 @@ impl LineSync {
             jitter: 0.0,
             inverted: false,
             upside_down: 0,
-            folds: [Vec::new(), Vec::new()],
+            folds,
         }
+    }
+
+    /// The most samples behind the newest it still reads: a fold of lines short of its last.
+    pub fn longest_reach(&self) -> usize {
+        self.fold_reach() as usize + self.g.line.ceil() as usize + self.boxcar + 1
+    }
+
+    /// Samples one fold reads: its lines, and one more for the last to run into.
+    fn fold_reach(&self) -> u64 {
+        (FOLD_LINES as f64 * self.g.line).ceil() as u64 + self.g.line.round() as u64
     }
 
     pub fn geometry(&self) -> &Geometry {
@@ -336,7 +371,7 @@ impl LineSync {
         }
         let (found, folded) = match found {
             Some(found) => (Some(found), false),
-            None => (self.fold(samples), true),
+            None => (self.fold_held(samples), true),
         };
         if let Some((fall, rough)) = found {
             self.phase = fall + self.g.line;
@@ -355,6 +390,22 @@ impl LineSync {
         }
     }
 
+    /// Folds every stretch of lines the samples held complete, so a block of many lines leaves
+    /// none behind to pile up.
+    fn fold_held(&mut self, samples: &Samples) -> Option<(f64, Levels)> {
+        loop {
+            let Mode::Acquire(a) = &self.mode else {
+                return None;
+            };
+            if self.inverted || samples.end() < a.fold_from + self.fold_reach() {
+                return None;
+            }
+            if let Some(found) = self.fold(samples) {
+                return Some(found);
+            }
+        }
+    }
+
     /// Lays `FOLD_LINES` lines over each other at the nominal line rate and finds the sync in
     /// their mean, for signals too weak to show it line by line. Both halves of the fold must
     /// put it in the same place.
@@ -365,9 +416,6 @@ impl LineSync {
         let g = self.g;
         let len = g.line.round() as usize;
         let span = (FOLD_LINES as f64 * g.line).ceil() as u64;
-        if samples.end() < a.fold_from + span + len as u64 {
-            return None;
-        }
         let from = a.fold_from;
         a.fold_from += span / 2;
         let half = FOLD_LINES / 2;

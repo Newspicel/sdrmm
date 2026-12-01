@@ -9,8 +9,8 @@ use std::{
 };
 
 use sdrmm_device::{
-    BlockGap, CaptureRadio, CaptureStream, DeviceError, Next, Sample, SampleConverter, StopHandle,
-    StreamFailure, lock,
+    CaptureRadio, CaptureStream, DeviceError, Loss, Next, Sample, SampleConverter, StopHandle,
+    StreamFailure, TimestampGap, lock,
 };
 
 use crate::{
@@ -54,6 +54,9 @@ pub struct RxRadio {
     link: Arc<Link>,
     gauge: Arc<Gauge>,
     armed: Mutex<Option<DevHandle>>,
+    /// Set while a stream may still read packets the API lends it, so a stop from another thread
+    /// never tears the device down under it. The stream clears it when it is dropped.
+    live: Arc<AtomicBool>,
 }
 
 impl RxRadio {
@@ -63,6 +66,7 @@ impl RxRadio {
             link,
             gauge,
             armed: Mutex::new(None),
+            live: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -80,14 +84,27 @@ impl CaptureRadio for RxRadio {
             }
             return Err(error);
         }
-        *lock(&self.armed) = Some(dev);
-        Ok(RxStream::new(api.clone(), dev, self.gauge.clone()))
+        let mut armed = lock(&self.armed);
+        *armed = Some(dev);
+        self.live.store(true, Ordering::Release);
+        drop(armed);
+        Ok(RxStream::new(
+            api.clone(),
+            dev,
+            self.gauge.clone(),
+            self.live.clone(),
+        ))
     }
 
     fn disarm(&self) {
-        let Some(dev) = lock(&self.armed).take() else {
+        let mut armed = lock(&self.armed);
+        if self.live.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(dev) = armed.take() else {
             return;
         };
+        drop(armed);
         let api = &self.link.api;
         if let Err(error) = api.stop(dev) {
             tracing::warn!(%error, "stopping the SPECTRAN stream");
@@ -95,6 +112,10 @@ impl CaptureRadio for RxRadio {
         if let Err(error) = api.disconnect(dev) {
             tracing::warn!(%error, "disconnecting the SPECTRAN");
         }
+    }
+
+    fn streaming_rate(&self) -> Option<f64> {
+        Some(self.gauge.rate())
     }
 }
 
@@ -135,23 +156,25 @@ pub struct RxStream {
     dev: DevHandle,
     gauge: Arc<Gauge>,
     stop: RxStop,
-    last_end: Cell<Option<f64>>,
+    stamps: Cell<TimestampGap>,
     watch: Cell<RateWatch>,
     clipping: Cell<bool>,
     failure: RefCell<Option<StreamFailure>>,
+    live: Arc<AtomicBool>,
 }
 
 impl RxStream {
-    fn new(api: Arc<dyn Rtsa>, dev: DevHandle, gauge: Arc<Gauge>) -> Self {
+    fn new(api: Arc<dyn Rtsa>, dev: DevHandle, gauge: Arc<Gauge>, live: Arc<AtomicBool>) -> Self {
         Self {
             api,
             dev,
             gauge,
             stop: RxStop::default(),
-            last_end: Cell::new(None),
+            stamps: Cell::new(TimestampGap::default()),
             watch: Cell::new(RateWatch::default()),
             clipping: Cell::new(false),
             failure: RefCell::new(None),
+            live,
         }
     }
 
@@ -237,20 +260,17 @@ impl CaptureStream for RxStream {
         Next::Idle
     }
 
-    fn dropped(&self) -> u64 {
-        0
-    }
-
-    fn block_gap(&self, block: &PacketBlock, _bytes_per_sample: u64) -> Option<BlockGap> {
-        let estimated = gap_samples(self.last_end.get(), &block.view);
-        self.last_end.set(Some(block.view.end_time));
-        if estimated == 0 && block.view.flags & ffi::PACKET_WARN_DROPPED != 0 {
-            tracing::warn!("the SPECTRAN flagged a dropped packet its timestamps do not show");
-        }
-        Some(BlockGap {
-            exact: 0,
-            estimated,
-        })
+    fn loss(&self, block: &PacketBlock, _bytes_per_sample: u64) -> Loss {
+        let view = &block.view;
+        let mut stamps = self.stamps.get();
+        let loss = stamps.place(
+            view.start_time,
+            view.num.max(0) as u64,
+            per_sample(view),
+            view.flags & ffi::PACKET_WARN_DROPPED != 0,
+        );
+        self.stamps.set(stamps);
+        loss
     }
 
     fn failure(&self) -> StreamFailure {
@@ -261,25 +281,20 @@ impl CaptureStream for RxStream {
     }
 }
 
-/// The samples missing between the end of the previous packet and the start of this one, from
-/// the timestamps the API puts on both.
-#[must_use]
-pub fn gap_samples(previous_end: Option<f64>, view: &PacketView) -> u64 {
-    let Some(previous_end) = previous_end else {
-        return 0;
-    };
-    let mut per_sample = (view.end_time - view.start_time) / view.num.max(1) as f64;
-    if !(per_sample.is_finite() && per_sample > 0.0) && view.step_hz > 0.0 {
-        per_sample = 1.0 / view.step_hz;
+impl Drop for RxStream {
+    fn drop(&mut self) {
+        self.live.store(false, Ordering::Release);
     }
-    if !(per_sample.is_finite() && per_sample > 0.0) {
-        return 0;
+}
+
+/// The seconds between a packet's samples, from its time stamps or else from its rate.
+fn per_sample(view: &PacketView) -> f64 {
+    let spanned = (view.end_time - view.start_time) / view.num.max(1) as f64;
+    if spanned.is_finite() && spanned > 0.0 {
+        spanned
+    } else {
+        1.0 / view.step_hz
     }
-    let gap = view.start_time - previous_end;
-    if gap <= per_sample / 2.0 {
-        return 0;
-    }
-    (gap / per_sample).round() as u64
 }
 
 /// One packet's IQ pairs, lent by the API until this block is dropped and the packet consumed.
@@ -346,6 +361,7 @@ impl SampleConverter for FloatConverter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::FakeApi;
 
     fn view(start: f64, end: f64, num: i64) -> PacketView {
         PacketView {
@@ -360,15 +376,56 @@ mod tests {
         }
     }
 
+    fn stream(api: &Arc<dyn Rtsa>) -> (RxStream, Arc<AtomicBool>) {
+        let live = Arc::new(AtomicBool::new(true));
+        let stream = RxStream::new(api.clone(), DevHandle(1), Arc::default(), live.clone());
+        (stream, live)
+    }
+
+    fn packet(api: &Arc<dyn Rtsa>, flags: u64, start: f64, end: f64) -> PacketBlock {
+        PacketBlock {
+            api: api.clone(),
+            dev: DevHandle(1),
+            view: PacketView {
+                flags,
+                ..view(start, end, 1000)
+            },
+        }
+    }
+
     #[test]
     fn back_to_back_packets_have_no_gap() {
-        assert_eq!(gap_samples(Some(1.0), &view(1.0, 1.001, 1000)), 0);
-        assert_eq!(gap_samples(None, &view(5.0, 5.001, 1000)), 0);
+        let api: Arc<dyn Rtsa> = Arc::new(FakeApi::v6());
+        let (stream, _) = stream(&api);
+        assert_eq!(stream.loss(&packet(&api, 0, 5.0, 5.001), 8), Loss::None);
+        assert_eq!(stream.loss(&packet(&api, 0, 5.001, 5.002), 8), Loss::None);
     }
 
     #[test]
     fn a_hole_in_the_timestamps_counts_the_samples_it_lost() {
-        assert_eq!(gap_samples(Some(1.0), &view(1.002, 1.003, 1000)), 2000);
+        let api: Arc<dyn Rtsa> = Arc::new(FakeApi::v6());
+        let (stream, _) = stream(&api);
+        assert_eq!(stream.loss(&packet(&api, 0, 0.999, 1.0), 8), Loss::None);
+        assert_eq!(
+            stream.loss(&packet(&api, 0, 1.002, 1.003), 8),
+            Loss::estimated(2000)
+        );
+    }
+
+    #[test]
+    fn a_dropped_packet_flag_is_a_loss_even_when_the_times_line_up() {
+        let api: Arc<dyn Rtsa> = Arc::new(FakeApi::v6());
+        let (stream, live) = stream(&api);
+        assert_eq!(stream.loss(&packet(&api, 0, 1.0, 1.001), 8), Loss::None);
+        assert_eq!(
+            stream.loss(&packet(&api, ffi::PACKET_WARN_DROPPED, 1.001, 1.002), 8),
+            Loss::Unsized
+        );
+        drop(stream);
+        assert!(
+            !live.load(Ordering::Acquire),
+            "a dropped stream is no longer live"
+        );
     }
 
     #[test]

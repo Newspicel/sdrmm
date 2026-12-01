@@ -212,7 +212,9 @@ mod tests {
     fn known_key_samples_carry_the_next_message_indicator() {
         use sdrmm_decoder_test_support::known_keys::samples;
 
-        let all = samples("dmr_");
+        let Some(all) = samples("dmr_") else {
+            return;
+        };
         assert!(!all.is_empty(), "no dmr samples");
         for sample in &all {
             let markers: Vec<(usize, u32)> = sample

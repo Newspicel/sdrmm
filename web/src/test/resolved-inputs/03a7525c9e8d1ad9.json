@@ -1,6 +1,6 @@
 {
   "name": "03a7525c9e8d1ad9",
-  "test": "stopping a radio > offers Start on a stopped node and keeps the radio named",
+  "test": "stopping a radio > keeps Start where Stop was and Forget radio last",
   "graph": {
     "nodes": [
       {

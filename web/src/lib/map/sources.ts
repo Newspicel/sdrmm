@@ -129,41 +129,35 @@ export function updateSignalSource(
   return collection;
 }
 
-function frame(map: Pick<MapLibreMap, "fitBounds">, collection: PointCollection): void {
-  let west = Number.POSITIVE_INFINITY;
-  let south = Number.POSITIVE_INFINITY;
-  let east = Number.NEGATIVE_INFINITY;
-  let north = Number.NEGATIVE_INFINITY;
-  for (const feature of collection.features) {
-    const [lon, lat] = feature.geometry.coordinates;
-    west = Math.min(west, lon);
-    east = Math.max(east, lon);
-    south = Math.min(south, lat);
-    north = Math.max(north, lat);
-  }
-  map.fitBounds(
-    [
-      [west, south],
-      [east, north],
-    ],
-    { padding: 56, maxZoom: 9, duration: 0 },
-  );
-}
+const TARGETS_MAX_ZOOM = 9;
 
 interface FrameFlag {
   current: boolean;
 }
 
+export interface LineCollection {
+  features: readonly { geometry: { coordinates: readonly [number, number][] } }[];
+}
+
+/// Lines count toward the frame, so a satellite opens on its ground track, not on its dot.
 export function frameTargetsOnce(
   map: Pick<MapLibreMap, "fitBounds">,
   collection: PointCollection,
   framed: FrameFlag,
+  lines: LineCollection = { features: [] },
 ): void {
   if (framed.current || collection.features.length === 0) {
     return;
   }
   framed.current = true;
-  frame(map, collection);
+  framePoints(
+    map,
+    [
+      ...collection.features.map((feature) => feature.geometry.coordinates),
+      ...lines.features.flatMap((feature) => feature.geometry.coordinates),
+    ],
+    TARGETS_MAX_ZOOM,
+  );
 }
 
 export function framePositionOnce(
@@ -199,10 +193,11 @@ export function frameSignalOnce(
 function framePoints(
   map: Pick<MapLibreMap, "fitBounds">,
   coordinates: readonly [number, number][],
+  maxZoom = 14,
 ): void {
   const bounds = trailBounds(coordinates);
   if (bounds === null) {
     return;
   }
-  map.fitBounds(bounds, { padding: 56, maxZoom: 14, duration: 0 });
+  map.fitBounds(bounds, { padding: 56, maxZoom, duration: 0 });
 }

@@ -25,7 +25,12 @@ use sdrmm_wire::{
 };
 use talkgroups::HeardTalkgroups;
 
-use crate::Engine;
+use sdrmm_device::Stop;
+
+use crate::{
+    Engine,
+    supervise::{Received, Service, receive},
+};
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -38,9 +43,9 @@ const RETRY_MAX: Duration = Duration::from_secs(300);
 /// another call may take its receiver.
 const GRANT_HOLD: Duration = Duration::from_secs(3);
 
-/// How long a granted traffic channel keeps its receiver after its last grant or burst. Replies
-/// on a talkgroup find it still open; a quiet channel stops costing a decoder.
-const FOLLOWER_LINGER: Duration = Duration::from_secs(30);
+/// How long a call may go without a grant or burst before it counts as over, when its
+/// terminator was missed.
+const CALL_FADE: Duration = Duration::from_secs(3);
 
 /// How long a control channel may go without a control burst before the follower tries the
 /// site's other control channels.
@@ -65,6 +70,8 @@ pub struct TrunkSystem {
     pub keys: Vec<VoiceKey>,
     /// The serial port of the vocoder chip followed calls play through.
     pub vocoder: Option<String>,
+    /// How long a followed call's receiver stays open after the call ends.
+    pub hang: Duration,
 }
 
 /// What `system` sets on every call it follows, as `decoder`'s params.
@@ -161,26 +168,39 @@ struct FollowerChannel {
     granted: Instant,
     /// The last grant naming this channel or burst decoded on it.
     heard: Instant,
+    /// When a terminator ended the call, until a new call starts on the channel.
+    ended: Option<Instant>,
 }
 
 impl FollowerChannel {
     fn idle(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.granted) >= GRANT_HOLD
+        self.ended.is_some() || now.saturating_duration_since(self.granted) >= GRANT_HOLD
     }
 
-    /// Still carrying its call: granted again, or a burst decoded on it, within [`GRANT_HOLD`].
+    /// Still carrying its call: not ended, and granted again or a burst decoded on it within
+    /// [`GRANT_HOLD`].
     fn active(&self, now: Instant) -> bool {
-        self.call.is_some() && now.saturating_duration_since(self.heard) < GRANT_HOLD
+        self.call.is_some()
+            && self.ended.is_none()
+            && now.saturating_duration_since(self.heard) < GRANT_HOLD
     }
 
-    fn lingered(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.heard) >= FOLLOWER_LINGER
+    /// Done with its call for `hang`: since its terminator, or since [`CALL_FADE`] passed
+    /// without a grant or burst.
+    fn retired(&self, now: Instant, hang: Duration) -> bool {
+        match self.ended {
+            Some(ended) => now.saturating_duration_since(ended) >= hang,
+            None => now.saturating_duration_since(self.heard) >= hang.saturating_add(CALL_FADE),
+        }
     }
 }
 
 /// The control channel a system listens to, and when it last heard the site on it.
 struct ControlChannel {
     device_set: u32,
+    stream: u32,
+    /// The decoder the system asked for when the receiver opened.
+    decoder: String,
     channel: u32,
     freq_hz: u64,
     configured_hz: u64,
@@ -202,13 +222,39 @@ struct Grant {
     call: Option<TrunkGrant>,
 }
 
-pub(crate) fn spawn(
+/// The trunk follower as an engine service: it reconciles on every input and at least every
+/// [`RECONCILE_INTERVAL`].
+pub(crate) struct FollowerService {
+    follower: Follower,
+    rx: mpsc::Receiver<TrunkInput>,
+    next_reconcile: Instant,
+}
+
+impl Service for FollowerService {
+    type Wake = Option<TrunkInput>;
+
+    fn wait(&mut self, stop: &Stop) -> Option<Option<TrunkInput>> {
+        match receive(stop, &self.rx, Some(self.next_reconcile)) {
+            Received::Item(input) => Some(Some(input)),
+            Received::Idle => Some(None),
+            Received::Closed => None,
+        }
+    }
+
+    fn tick(&mut self, _: &Arc<Engine>, input: Option<TrunkInput>) {
+        if self.follower.take(input) || Instant::now() >= self.next_reconcile {
+            self.follower.reconcile();
+            self.next_reconcile = Instant::now() + RECONCILE_INTERVAL;
+        }
+    }
+}
+
+pub(crate) fn follower(
     engine: &Arc<Engine>,
-    tx: mpsc::SyncSender<TrunkInput>,
     rx: mpsc::Receiver<TrunkInput>,
     status: Arc<Mutex<Vec<TrunkSystemStatus>>>,
     dropped: Arc<AtomicU64>,
-) {
+) -> FollowerService {
     let follower = Follower {
         engine: Arc::downgrade(engine),
         status,
@@ -227,13 +273,12 @@ pub(crate) fn spawn(
         controls: HashMap::new(),
         unreachable: HashSet::new(),
         watching: Vec::new(),
-        tx,
+        tx: engine.trunk_tx.clone(),
     };
-    let spawned = std::thread::Builder::new()
-        .name("sdrmm-trunk".to_string())
-        .spawn(move || follower.run(&rx));
-    if let Err(e) = spawned {
-        tracing::error!("failed to spawn the trunk follower: {e}");
+    FollowerService {
+        follower,
+        rx,
+        next_reconcile: Instant::now(),
     }
 }
 
@@ -263,26 +308,18 @@ struct Follower {
 }
 
 impl Follower {
-    fn run(mut self, rx: &mpsc::Receiver<TrunkInput>) {
-        let mut next_reconcile = Instant::now();
-        loop {
-            let wait = next_reconcile.saturating_duration_since(Instant::now());
-            let woke = match rx.recv_timeout(wait) {
-                Ok(TrunkInput::Record(record)) => self.observe(&record),
-                Ok(TrunkInput::Carriers { device_set, heard }) => {
-                    self.note_carriers(device_set, &heard)
-                }
-                Ok(TrunkInput::Configure(systems)) => {
-                    self.systems = systems;
-                    true
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => true,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            };
-            if woke {
-                self.reconcile();
-                next_reconcile = Instant::now() + RECONCILE_INTERVAL;
+    /// Takes one input, or none when the reconcile came due, and says whether to reconcile now.
+    fn take(&mut self, input: Option<TrunkInput>) -> bool {
+        match input {
+            Some(TrunkInput::Record(record)) => self.observe(&record),
+            Some(TrunkInput::Carriers { device_set, heard }) => {
+                self.note_carriers(device_set, &heard)
             }
+            Some(TrunkInput::Configure(systems)) => {
+                self.systems = systems;
+                true
+            }
+            None => true,
         }
     }
 
@@ -313,7 +350,10 @@ impl Follower {
                     continue;
                 }
             };
-            let Some(center_hz) = set.settings.center_hz else {
+            let tuned = set
+                .settings
+                .for_stream(info.stream, &set.capabilities.per_stream);
+            let Some(center_hz) = tuned.center_hz else {
                 continue;
             };
             let absolute = info.settings.frequency_hz;
@@ -330,7 +370,7 @@ impl Follower {
                     device_set,
                     stream: info.stream,
                     center_hz,
-                    sample_rate: crate::sample_rate_of(&set.settings),
+                    sample_rate: crate::sample_rate_of(&tuned),
                     freq_hz: absolute.round() as u64,
                     calls,
                 },
@@ -446,7 +486,7 @@ impl Follower {
         for key in orphaned {
             self.drop_follower(&engine, &key);
         }
-        self.retire_lingering(&engine);
+        self.retire_ended(&engine);
         let nodes: Vec<&str> = self
             .systems
             .iter()

@@ -23,6 +23,11 @@ impl Subframe {
         (self.next_tow_s + WEEK_S - 6) % WEEK_S
     }
 
+    /// The ten-bit broadcast week a subframe 1 carries.
+    pub fn week(&self) -> Option<u16> {
+        (self.id == 1).then(|| self.field(3, 1, 10) as u16)
+    }
+
     fn field(&self, word: usize, first: u32, len: u32) -> u32 {
         (self.data[word - 1] >> (25 - first - len)) & ((1 << len) - 1)
     }
@@ -224,6 +229,14 @@ pub(super) mod tests {
             d30 = raw & 1 != 0;
         }
         bits
+    }
+
+    /// The bits of a subframe `id` with an empty body.
+    pub(in crate::gnss) fn empty_subframe(id: u8) -> Vec<bool> {
+        let mut data = [0_u32; 10];
+        data[0] = u32::from(PREAMBLE) << 16;
+        data[1] = (100 << 7) | (u32::from(id) << 2);
+        encode_subframe(data)
     }
 
     const GPS_SPS_TABLE_2_14_PARITY_TERMS: [&[u8]; 6] = [

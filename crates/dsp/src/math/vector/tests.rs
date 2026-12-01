@@ -71,7 +71,8 @@ fn gemm_matches_the_textbook_product_for_ragged_shapes() {
 }
 
 #[test]
-fn gemm_leaves_short_buffers_alone() {
+#[cfg_attr(debug_assertions, should_panic(expected = "does not fit its buffers"))]
+fn gemm_zeroes_rather_than_keeps_a_stale_product_on_short_buffers() {
     let mut out = vec![7.0; 4];
     Vector::detect().gemm(
         GemmShape {
@@ -83,7 +84,7 @@ fn gemm_leaves_short_buffers_alone() {
         &[1.0; 4],
         &mut out,
     );
-    assert_eq!(out, [7.0; 4]);
+    assert_eq!(out, [0.0; 4]);
 }
 
 #[test]

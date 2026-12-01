@@ -1,35 +1,35 @@
 {
-  "label": "bpsk-dsss m31 uncoded, DSSS 31 chips/symbol at 11 Mchip/s, 4 samples/chip, RRC α=0.35, 64-symbol preamble, 2048-symbol payload, correlator + gain anchor, uncoded BER, seed 0x5b31",
+  "label": "bpsk-dsss m31 uncoded, DSSS 31 chips/symbol at 11 Mchip/s, 4 samples/chip, RRC α=0.35, 64-symbol preamble, 2048-symbol payload, correlator + gain anchor + decision-directed phase tracking, uncoded BER, seed 0x5b31",
   "points": [
     {
       "ebn0_db": 4.0,
-      "errors": 2013,
-      "trials": 139264
+      "errors": 3013,
+      "trials": 204800
     },
     {
       "ebn0_db": 5.0,
-      "errors": 2000,
-      "trials": 301056
+      "errors": 2008,
+      "trials": 288768
     },
     {
       "ebn0_db": 6.0,
       "errors": 2004,
-      "trials": 743424
+      "trials": 698368
     },
     {
       "ebn0_db": 7.0,
-      "errors": 2000,
-      "trials": 2179072
+      "errors": 2002,
+      "trials": 2123776
     },
     {
       "ebn0_db": 8.0,
-      "errors": 728,
-      "trials": 3000320
+      "errors": 2000,
+      "trials": 8114176
     },
     {
       "ebn0_db": 9.0,
-      "errors": 147,
-      "trials": 3000320
+      "errors": 543,
+      "trials": 12001280
     }
   ]
 }

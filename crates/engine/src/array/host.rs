@@ -630,7 +630,8 @@ pub(crate) struct ProcessorHost {
     descriptor: Descriptor,
     needs: ProcessorNeeds,
     tuning: TuningNeed,
-    banded: bool,
+    narrow_band: bool,
+    sample_rate: f64,
     runner: Runner,
     outputs: Option<Box<Outputs>>,
     stats: Arc<ProcessorStats>,
@@ -748,7 +749,8 @@ impl ProcessorHost {
         Ok(Box::new(Self {
             needs: descriptor.needs(&plan.params),
             tuning: descriptor.tuning(&plan.params),
-            banded: descriptor.band(&plan.params).is_some(),
+            narrow_band: narrow_band(&descriptor, &plan.params, frame.sample_rate),
+            sample_rate: frame.sample_rate,
             node: plan.node,
             descriptor,
             runner,
@@ -787,7 +789,7 @@ impl ProcessorHost {
     }
 
     pub(crate) const fn needs_corrector(&self) -> bool {
-        (self.needs.time || self.needs.phase) && !self.banded
+        (self.needs.time || self.needs.phase) && !self.narrow_band
     }
 
     fn steered_by(&self, source: &str) -> bool {
@@ -954,28 +956,30 @@ impl ProcessorHost {
         }
     }
 
+    /// A dedicated runner holds plans built for one carrier, so a retune rebuilds it.
     pub(crate) fn retune(&mut self, frame: &LiveFrame) {
-        let result = match &mut self.runner {
+        let retuned = match &mut self.runner {
             Runner::Inline(processor) => {
                 let ctx = self.shape.ctx(&self.node, frame);
-                processor.retune(&ctx)
+                processor.retune(&ctx).is_ok()
             }
             Runner::Batched(batch) => {
                 batch.retune(frame);
-                Ok(())
+                true
             }
-            Runner::Dedicated(_) => Ok(()),
+            Runner::Dedicated(_) => false,
         };
-        match result {
-            Ok(()) => self.reset(ResetCause::Retuned),
-            Err(_) => self.stats.rebuild.store(true, Ordering::Relaxed),
+        if retuned {
+            self.reset(ResetCause::Retuned);
+        } else {
+            self.stats.rebuild.store(true, Ordering::Relaxed);
         }
     }
 
     pub(crate) fn apply(&mut self, params: Box<Params>) -> Option<Box<Params>> {
         let needs = self.descriptor.needs(&params);
         let tuning = self.descriptor.tuning(&params);
-        let banded = self.descriptor.band(&params).is_some();
+        let narrow = narrow_band(&self.descriptor, &params, self.sample_rate);
         let (applied, left) = match &mut self.runner {
             Runner::Inline(processor) => {
                 let applied = processor.apply(&params).is_ok();
@@ -996,7 +1000,7 @@ impl ProcessorHost {
         if applied {
             self.needs = needs;
             self.tuning = tuning;
-            self.banded = banded;
+            self.narrow_band = narrow;
         }
         left
     }
@@ -1024,9 +1028,19 @@ impl ProcessorHost {
             (Runner::Batched(batch), _) => batch.set_sink(port, sink),
             (_, Some(outputs)) => match outputs.set_sink(port, sink) {
                 Ok(previous) => previous,
-                Err(unused) => Some(unused),
+                Err(unused) => {
+                    self.stats.refused.fetch_add(1, Ordering::Relaxed);
+                    Some(unused)
+                }
             },
             (_, None) => Some(sink),
+        }
+    }
+
+    pub(crate) fn returned_sink(&mut self) -> Option<VirtualLaneSink> {
+        match &mut self.runner {
+            Runner::Batched(batch) => batch.returned_sink(),
+            Runner::Inline(_) | Runner::Dedicated(_) => None,
         }
     }
 
@@ -1065,6 +1079,16 @@ impl ProcessorHost {
             .as_ref()
             .map(VirtualLaneSink::next_index)
     }
+}
+
+/// The widest band, as a share of the array rate, that one phase factor at its centre corrects:
+/// the sub-sample delay it leaves bends the phase by at most about 2 degrees at the band edges.
+const NARROW_BAND_SHARE: f64 = 0.025;
+
+fn narrow_band(descriptor: &Descriptor, params: &Params, sample_rate: f64) -> bool {
+    descriptor
+        .band(params)
+        .is_some_and(|(_, width_hz)| width_hz <= NARROW_BAND_SHARE * sample_rate)
 }
 
 fn publisher_error(error: &io::Error) -> EngineError {
@@ -1164,6 +1188,10 @@ impl HostList {
         for host in &mut self.hosts {
             host.poll(freq_hz);
         }
+    }
+
+    pub(crate) fn returned_sink(&mut self) -> Option<VirtualLaneSink> {
+        self.hosts.iter_mut().find_map(|host| host.returned_sink())
     }
 
     pub(crate) fn reset(&mut self, cause: ResetCause) {

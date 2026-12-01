@@ -47,18 +47,25 @@ pub fn transmission(call: &Call, rate: f64) -> Vec<Complex<f32>> {
 
 #[must_use]
 pub fn transmission_with_unreadable_header(call: &Call, rate: f64) -> Vec<Complex<f32>> {
-    keyed_transmission(call, &[[false; 72]; 32], false, rate)
+    keyed_transmission(call, &[[false; 72]; 32], false, true, rate)
+}
+
+/// A call that fades out before its end frame.
+#[must_use]
+pub fn faded_transmission(call: &Call, rate: f64) -> Vec<Complex<f32>> {
+    keyed_transmission(call, &[[false; 72]; 32], true, false, rate)
 }
 
 #[must_use]
 pub fn transmission_with_voice(call: &Call, voice: &[[bool; 72]], rate: f64) -> Vec<Complex<f32>> {
-    keyed_transmission(call, voice, true, rate)
+    keyed_transmission(call, voice, true, true, rate)
 }
 
 fn keyed_transmission(
     call: &Call,
     voice: &[[bool; 72]],
     readable_header: bool,
+    ended: bool,
     rate: f64,
 ) -> Vec<Complex<f32>> {
     let head = |seed: u32| {
@@ -78,7 +85,9 @@ fn keyed_transmission(
         symbols.extend(dibits(&bits(FS2, 24)));
         symbols.extend(superframe(frames, call));
     }
-    symbols.extend(dibits(&bits(FS3, 24)));
+    if ended {
+        symbols.extend(dibits(&bits(FS3, 24)));
+    }
     symbols.extend(dibits(&filler(400, 73)));
     c4fm(&symbols, rate, BAUD, DEVIATION_HZ, RRC_ALPHA)
 }

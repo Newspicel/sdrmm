@@ -1,20 +1,6 @@
-import { create } from "zustand";
-import type { ScheduleStatus, ServerEvent } from "./types";
+import { statusStore } from "./liveStore";
+import type { ScheduleStatus } from "./types";
 
-interface ScheduleStore {
-  byNode: Readonly<Record<string, ScheduleStatus>>;
-  observe: (event: ServerEvent) => void;
-  reset: () => void;
-}
-
-export const useScheduleStore = create<ScheduleStore>((set) => ({
-  byNode: {},
-  observe: (event) => {
-    if (event.type !== "ScheduleUpdate") {
-      return;
-    }
-    const status = event.data.status;
-    set((state) => ({ byNode: { ...state.byNode, [status.node]: status } }));
-  },
-  reset: () => set({ byNode: {} }),
-}));
+export const useScheduleStore = statusStore<ScheduleStatus>("schedule", (event) =>
+  event.type === "ScheduleUpdate" ? event.data.status : null,
+);

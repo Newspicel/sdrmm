@@ -9,14 +9,14 @@ Drop a `.wasm` into `--plugins-dir` (default `<data>/sdrmm/plugins`). The folder
 
 ```sh
 cargo install cargo-generate
-cargo generate --git https://github.com/newspicel/sdrmm --tag v2.4.3 crates/plugin-example \
-  --name my-plugin --define sdrmm_tag=v2.4.3
+cargo generate --git https://github.com/newspicel/sdrmm --tag v2.5.1 crates/plugin-example \
+  --name my-plugin --define sdrmm_tag=v2.5.1
 cd my-plugin
 cargo build --target wasm32-unknown-unknown --release
 cp target/wasm32-unknown-unknown/release/my_plugin.wasm ~/Library/Application\ Support/sdrmm/plugins/
 ```
 
-Or add `sdrmm-plugin = { git = "https://github.com/newspicel/sdrmm", tag = "v2.4.3" }` to a `cdylib` crate.
+Or add `sdrmm-plugin = { git = "https://github.com/newspicel/sdrmm", tag = "v2.5.1" }` to a `cdylib` crate.
 
 ## SDK traits
 
@@ -28,6 +28,6 @@ Or add `sdrmm-plugin = { git = "https://github.com/newspicel/sdrmm", tag = "v2.4
 
 ## ABI, speed, and safety
 
-- **ABI v5:** other builds are refused until recompiled against the current SDK.
+- **ABI v6:** other builds are refused until recompiled against the current SDK.
 - **Native kernels:** `sdrmm_plugin::kernels` runs host FIR, FFT, and fractional resamplers directly on guest memory (and in-process under `cargo test`).
 - **Isolation:** per-call time budget + 256 MiB memory cap. Runaway plugins stop only their own channel. Plugins are crash-isolated, not security-sandboxed; install only trusted code.

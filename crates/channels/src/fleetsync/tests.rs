@@ -8,7 +8,7 @@ const ANI: [u8; 6] = [0xFE, 0x80, 0x08, 0x30, 0x53, 0x05];
 
 fn messages(iq: &[Complex<f32>]) -> (Vec<FleetSyncMessage>, u32) {
     let mut channel = FleetSyncChannel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::of(&FleetSyncParams::default()).expect("fleetsync settings")),
     )
     .expect("fleetsync channel");
@@ -23,7 +23,7 @@ fn messages(iq: &[Complex<f32>]) -> (Vec<FleetSyncMessage>, u32) {
         .iter()
         .filter_map(DecoderEvent::read::<FleetSyncMessage>)
         .collect();
-    (messages, channel.rejected())
+    (messages, out.losses().rejected())
 }
 
 fn msb(word: u64, bits: u32) -> impl Iterator<Item = bool> {
@@ -100,7 +100,7 @@ fn the_scope_follows_the_lane_that_found_a_2400_baud_sync() {
     );
     let iq = transmission(FfskTones::MSK_2400, &blocks);
     let mut channel = FleetSyncChannel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::of(&FleetSyncParams::default()).expect("fleetsync settings")),
     )
     .expect("fleetsync channel");

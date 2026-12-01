@@ -11,8 +11,8 @@ use reqwest::{
 };
 use sdrmm_engine::Engine;
 use sdrmm_mobile_core::{
-    CoreConfig, CoreError, CoreEvent, LinkState, MobileCore, PairOffer, Platform, SavedServer,
-    SecretVault, VaultError,
+    CoreConfig, CoreError, CoreEvent, LinkState, MobileCore, PairOffer, PhoneClock, Platform,
+    SavedServer, SecretVault, VaultError,
 };
 use sdrmm_server::{Config, ServerHandle, ServerOptions, tls::Tls};
 use sdrmm_wire::{
@@ -344,9 +344,13 @@ impl Drop for TestPhone {
 
 impl TestPhone {
     pub fn new() -> Self {
+        Self::with_clock(PhoneClock::system())
+    }
+
+    pub fn with_clock(clock: PhoneClock) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let vault = Arc::new(MemoryVault::default());
-        let core = MobileCore::new(
+        let core = MobileCore::with_clock(
             CoreConfig {
                 app_version: "1.0".to_owned(),
                 platform: Platform::Ios,
@@ -354,6 +358,7 @@ impl TestPhone {
                 data_dir: dir.path().display().to_string(),
             },
             vault.clone(),
+            clock,
         )
         .expect("core starts");
         Self {

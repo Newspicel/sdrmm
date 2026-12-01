@@ -33,3 +33,4 @@ sdrmm-wire = { workspace = true, features = ["testing"] }
 sdrmm-test-support.workspace = true
 sdrmm-dsp = { workspace = true, features = ["test-scene"] }
 sdrmm-modem-test-support.workspace = true
+sdrmm-decoder-test-support.workspace = true

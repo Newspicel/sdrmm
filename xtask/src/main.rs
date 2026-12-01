@@ -1,6 +1,7 @@
 #[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
+    collections::HashSet,
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -9,16 +10,17 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use notify::{Config, Event, EventKind, PollWatcher, RecursiveMode, Watcher};
 pub(crate) use xtask_release::dist::release_features;
 pub(crate) use xtask_release::media::{ensure_target, media_dir, media_env};
 pub(crate) use xtask_release::proc::{run, run_with_env, utf8};
-pub(crate) use xtask_release::web::{PNPM, ensure_web_deps, web_build};
+pub(crate) use xtask_release::web::{PNPM, ensure_web_deps};
 
 mod architecture;
 mod bandplan;
 mod comments;
+mod generators;
 mod ios;
 mod licenses;
 mod mobile;
@@ -37,52 +39,74 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Regenerates every file generated from the wire types
     Codegen,
+    /// Regenerates the third-party notices
     Licenses,
+    /// Runs the server and the Vite dev server
     Dev {
+        /// Restarts the server when Rust sources change
         #[arg(long)]
         watch: bool,
     },
+    /// Runs the static gates
     Check,
+    /// Runs the workspace, web and site tests
     Test {
         #[command(subcommand)]
         step: Option<TestStep>,
     },
+    /// Runs the performance gates
     Perf,
+    /// Runs the channel tests under `ASan` and `UBSan` on nightly
     Sanitize,
+    /// Fuzzes the targets in fuzz/ on nightly
     Fuzz {
+        /// One fuzz target; without it every target runs
         #[arg(long)]
         target: Option<String>,
+        /// Fuzzing time per target
         #[arg(long, default_value_t = 60)]
         seconds: u64,
+        /// Parallel fuzz workers
         #[arg(long, default_value_t = 1)]
         jobs: u8,
+        /// Minimizes the corpus instead of fuzzing
         #[arg(long)]
         minimize: bool,
     },
+    /// Checks dependencies against the advisory database
     Audit,
     /// `--prebuilt DIR` runs what `test archive` packed into DIR instead of building it.
     Smoke {
         #[arg(long)]
         prebuilt: Option<PathBuf>,
     },
+    /// Captures the UI screenshots into assets/ and the docs
     Screenshots,
+    /// Regenerates the band plans from the regulators' publications
     Bandplan {
+        /// Never downloads; fails when a source is not cached yet
         #[arg(long)]
         offline: bool,
     },
     /// Lints the desktop app; `--bundles` packages it, `--run` starts it.
     Desktop {
+        /// Target triple; the host by default
         #[arg(long)]
         target: Option<String>,
+        /// Installer formats to build, such as `app,dmg`
         #[arg(long, conflicts_with = "run")]
         bundles: Option<String>,
+        /// Starts the desktop app
         #[arg(long)]
         run: bool,
     },
     #[command(flatten)]
     Release(xtask_release::Cmd),
+    /// Builds and checks the phone core library
     Mobile(mobile::Mobile),
+    /// Builds, tests and ships the iOS app
     Ios {
         #[command(subcommand)]
         action: ios::IosAction,
@@ -94,7 +118,7 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
-    match Cli::parse().cmd {
+    match cli().cmd {
         Cmd::Codegen => codegen(&root()),
         Cmd::Licenses => licenses::run(&root(), PNPM),
         Cmd::Dev { watch } => dev(&root(), watch),
@@ -120,8 +144,18 @@ fn main() -> Result<()> {
         Cmd::Release(cmd) => xtask_release::run(&root(), &cmd),
         Cmd::Mobile(args) => mobile::run(&root(), &args),
         Cmd::Ios { action } => ios::run(&root(), &action),
-        Cmd::Gen(args) => xtask_gen(&root(), &args),
+        Cmd::Gen(args) => generators::run(&root(), &args),
     }
+}
+
+/// The generator commands live in `xtask-gen`, out of clap's sight here, so the help names them.
+fn command() -> clap::Command {
+    let generators = xtask_release::GEN_COMMANDS.join(", ");
+    Cli::command().after_help(format!("Generators: {generators}"))
+}
+
+fn cli() -> Cli {
+    Cli::from_arg_matches(&command().get_matches()).unwrap_or_else(|error| error.exit())
 }
 
 #[expect(clippy::expect_used)]
@@ -130,7 +164,7 @@ fn root() -> PathBuf {
 }
 
 fn codegen(root: &Path) -> Result<()> {
-    xtask_gen(root, &["codegen"])?;
+    generators::run(root, &["codegen"])?;
     openapi_typescript(root)
 }
 
@@ -152,12 +186,6 @@ fn openapi_typescript(root: &Path) -> Result<()> {
         ],
         root,
     )
-}
-
-fn xtask_gen(root: &Path, args: &[impl AsRef<str>]) -> Result<()> {
-    let mut all = vec!["run", "--quiet", "-p", "xtask-gen", "--"];
-    all.extend(args.iter().map(AsRef::as_ref));
-    run("cargo", &all, root)
 }
 
 fn dev(root: &Path, watch: bool) -> Result<()> {
@@ -529,29 +557,37 @@ fn check(root: &Path) -> Result<()> {
     architecture::check(root)?;
     units::check(root)?;
     check_toolchain_pins(root)?;
+    check_plugin_sdk_tag(root)?;
+    check_fuzz_patch(root)?;
     comments::check(root)?;
     size::check(root)?;
     check_windows_rs_alignment(root)?;
     check_baked_in_fixtures(root)?;
-    mobile::check(root)?;
     ios::check(root)?;
     xtask_release::changeset::check(root)?;
     run("cargo", &["fmt", "--all", "--", "--check"], root)?;
 
     ensure_web_deps(root)?;
     run(PNPM, &["--dir", "web", "exec", "biome", "ci", "."], root)?;
-    run(
-        PNPM,
-        &["--dir", "web", "exec", "oxlint", "--type-aware"],
-        root,
-    )?;
-    run(PNPM, &["--dir", "web", "exec", "tsc", "--noEmit"], root)?;
+    run(PNPM, &["--dir", "web", "lint"], root)?;
+    run(PNPM, &["--dir", "web", "typecheck"], root)?;
     run(PNPM, &["--dir", "site", "exec", "biome", "ci", "."], root)?;
     run(PNPM, &["--dir", "site", "typecheck"], root)?;
 
     run(
         "cargo",
-        &["clippy", "--all-targets", "--", "-D", "warnings"],
+        &[
+            "clippy",
+            "--workspace",
+            "--exclude",
+            "sdrmm-desktop",
+            "--all-targets",
+            "--features",
+            generators::ALL_FEATURES,
+            "--",
+            "-D",
+            "warnings",
+        ],
         root,
     )?;
     run(
@@ -559,6 +595,12 @@ fn check(root: &Path) -> Result<()> {
         &["check", "-p", "sdrmm", "--no-default-features"],
         root,
     )?;
+    run(
+        "cargo",
+        &["check", "-p", "sdrmm", "--features", "dvsi"],
+        root,
+    )?;
+    check_fuzz_targets(root)?;
     run(
         "cargo",
         &[
@@ -572,7 +614,7 @@ fn check(root: &Path) -> Result<()> {
         root,
     )?;
 
-    web_build(root)?;
+    check_web_bundle(root)?;
 
     openapi_typescript(root)?;
     run("git", &["diff", "--exit-code", "--", SCHEMA], root)
@@ -587,12 +629,55 @@ fn check(root: &Path) -> Result<()> {
             "--",
             licenses::NOTICES_JSON,
             licenses::NOTICES_MARKDOWN,
+            licenses::MOBILE_NOTICES_JSON,
+            licenses::ANDROID_NOTICES,
         ],
         root,
     )
     .context("notices drift: regenerate with `cargo xtask licenses` and commit")?;
     println!("check: all gates green");
     Ok(())
+}
+
+/// The fuzz crate sits outside the workspace, so nothing else compiles it before the nightly
+/// fuzz jobs. It shares the workspace target dir to reuse the dependencies built above.
+fn check_fuzz_targets(root: &Path) -> Result<()> {
+    let target = target_dir(root);
+    run(
+        "cargo",
+        &[
+            "clippy",
+            "--manifest-path",
+            "fuzz/Cargo.toml",
+            "--target-dir",
+            utf8(&target)?,
+            "--bins",
+            "--",
+            "-D",
+            "warnings",
+        ],
+        root,
+    )
+}
+
+/// Bundles the UI outside `web/dist`: the server's build script watches that directory, so
+/// rewriting it would rebuild the server on the next cargo command. `tsc` already ran.
+fn check_web_bundle(root: &Path) -> Result<()> {
+    let out = target_dir(root).join("web-check");
+    run(
+        PNPM,
+        &[
+            "--dir",
+            "web",
+            "exec",
+            "vite",
+            "build",
+            "--outDir",
+            utf8(&out)?,
+            "--emptyOutDir",
+        ],
+        root,
+    )
 }
 
 fn check_toolchain_pins(root: &Path) -> Result<()> {
@@ -610,7 +695,11 @@ fn check_toolchain_pins(root: &Path) -> Result<()> {
         "Dockerfile".to_string(),
         pin(&dockerfile, "pnpm@", "\n", "Dockerfile", "pnpm pin")?,
     )];
-    for rel in ["web/package.json", "site/package.json"] {
+    for rel in [
+        "web/package.json",
+        "site/package.json",
+        "codegen/package.json",
+    ] {
         pnpm.push((
             rel.to_string(),
             pin(
@@ -650,8 +739,230 @@ fn check_toolchain_pins(root: &Path) -> Result<()> {
 
     agree("pnpm", &pnpm)?;
     agree("the Node major", &node)?;
+    check_container_features(&dockerfile)?;
     check_ndk_pin(root)?;
     check_cef_pin(root)
+}
+
+/// The container image ships the release backends, so its `FEATURES` default is the release list.
+fn check_container_features(dockerfile: &str) -> Result<()> {
+    let features = slice_between(dockerfile, "ARG FEATURES=", "\n")
+        .context("Dockerfile declares no `ARG FEATURES=`")?;
+    let release = release_features();
+    let pins = [
+        ("release_features()".to_string(), release[2].clone()),
+        ("Dockerfile".to_string(), features.to_string()),
+    ];
+    agree("the release features", &pins)
+}
+
+const PLUGIN_DOCS: &str = "docs/develop/plugins.md";
+const PLUGIN_ABI: &str = "crates/wire/src/plugin.rs";
+
+/// The plugin quick start builds against a tagged SDK and the host loads one ABI, so the tag
+/// must build the ABI of the newest release. An ABI no release has yet is not held to it, so
+/// the change that bumps the ABI can land before its release.
+fn check_plugin_sdk_tag(root: &Path) -> Result<()> {
+    let docs = std::fs::read_to_string(root.join(PLUGIN_DOCS))
+        .with_context(|| format!("read {PLUGIN_DOCS}"))?;
+    let pins: Vec<(String, String)> = sdk_tags(&docs)
+        .into_iter()
+        .map(|tag| (PLUGIN_DOCS.to_owned(), tag.to_owned()))
+        .collect();
+    ensure!(!pins.is_empty(), "{PLUGIN_DOCS} names no SDK tag");
+    agree("the plugin SDK tag", &pins)?;
+    let pinned = &pins[0].1;
+    let newest = newest_release(root)?;
+    let (built, loaded) = (abi_at(root, pinned)?, abi_at(root, &newest)?);
+    ensure!(
+        built == loaded,
+        "{PLUGIN_DOCS} builds plugins against {pinned}, whose SDK has ABI {built}, but {newest} \
+         loads ABI {loaded} only. Point it at {newest}."
+    );
+    Ok(())
+}
+
+fn sdk_tags(docs: &str) -> Vec<&str> {
+    ["--tag ", "sdrmm_tag=", "tag = \""]
+        .into_iter()
+        .flat_map(|marker| docs.split(marker).skip(1))
+        .filter_map(|rest| {
+            rest.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+                .next()
+        })
+        .filter(|tag| is_release_tag(tag))
+        .collect()
+}
+
+fn is_release_tag(tag: &str) -> bool {
+    tag.strip_prefix('v').is_some_and(|version| {
+        version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    })
+}
+
+fn newest_release(root: &Path) -> Result<String> {
+    git(root, &["tag", "--list", "v*", "--sort=-v:refname"])?
+        .lines()
+        .find(|tag| is_release_tag(tag))
+        .map(str::to_owned)
+        .context("no release tag: fetch them with `git fetch --tags`")
+}
+
+fn abi_at(root: &Path, tag: &str) -> Result<u32> {
+    let spec = format!("{tag}:{PLUGIN_ABI}");
+    let source = git(root, &["show", spec.as_str()])?;
+    abi_version(&source).with_context(|| format!("{PLUGIN_ABI} at {tag} declares no ABI_VERSION"))
+}
+
+fn abi_version(source: &str) -> Option<u32> {
+    slice_between(source, "ABI_VERSION: u32 = ", ";")?
+        .parse()
+        .ok()
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .with_context(|| format!("git {}", args.join(" ")))?;
+    ensure!(
+        out.status.success(),
+        "git {} failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    String::from_utf8(out.stdout).context("git output is not UTF-8")
+}
+
+#[cfg(test)]
+mod plugin_tag_tests {
+    use super::*;
+
+    fn git_in(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    fn release(dir: &Path, tag: &str, abi: u32) {
+        let source = dir.join(PLUGIN_ABI);
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(source, format!("pub const ABI_VERSION: u32 = {abi};\n")).unwrap();
+        git_in(dir, &["add", "."]);
+        git_in(dir, &["commit", "--quiet", "-m", tag]);
+        git_in(dir, &["tag", tag]);
+    }
+
+    fn docs(dir: &Path, tag: &str) {
+        let docs = dir.join(PLUGIN_DOCS);
+        std::fs::create_dir_all(docs.parent().unwrap()).unwrap();
+        let text = format!(
+            "cargo generate --tag {tag} crates/plugin-example --define sdrmm_tag={tag}\n\
+             `sdrmm-plugin = {{ git = \"x\", tag = \"{tag}\" }}`\n"
+        );
+        std::fs::write(docs, text).unwrap();
+    }
+
+    fn repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        git_in(dir.path(), &["init", "--quiet"]);
+        release(dir.path(), "v1.9.0", 1);
+        release(dir.path(), "v1.10.0", 5);
+        dir
+    }
+
+    #[test]
+    fn docs_that_build_the_newest_release_abi_pass() {
+        let dir = repo();
+        docs(dir.path(), "v1.10.0");
+        check_plugin_sdk_tag(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn docs_that_build_an_older_abi_fail() {
+        let dir = repo();
+        docs(dir.path(), "v1.9.0");
+        let error = check_plugin_sdk_tag(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("ABI 1"), "{error}");
+        assert!(error.contains("v1.10.0"), "{error}");
+    }
+
+    #[test]
+    fn tags_come_from_cargo_generate_and_the_dependency_line() {
+        let text = "--tag v2.5.1 x --define sdrmm_tag=v2.5.1\ntag = \"v2.5.1\" }\n--tag <name>\n";
+        assert_eq!(sdk_tags(text), ["v2.5.1", "v2.5.1", "v2.5.1"]);
+    }
+
+    #[test]
+    fn only_plain_versions_are_releases() {
+        assert!(is_release_tag("v2.5.1"));
+        assert!(!is_release_tag("v2.5.1-rc.1"));
+        assert!(!is_release_tag("v"));
+        assert!(!is_release_tag("ios-1.0"));
+    }
+
+    #[test]
+    fn the_abi_is_read_from_the_wire_constant() {
+        assert_eq!(abi_version("pub const ABI_VERSION: u32 = 5;\n"), Some(5));
+        assert_eq!(abi_version("pub const OTHER: u32 = 5;\n"), None);
+    }
+}
+
+const FUZZ_MANIFEST: &str = "fuzz/Cargo.toml";
+
+/// The fuzz crate is a workspace of its own, so the root's `[patch]` does not reach it. It
+/// carries the same rustfft fork, or the fuzzers exercise an FFT the product does not ship.
+fn check_fuzz_patch(root: &Path) -> Result<()> {
+    let mut pins = Vec::new();
+    for rel in ["Cargo.toml", FUZZ_MANIFEST] {
+        let manifest =
+            std::fs::read_to_string(root.join(rel)).with_context(|| format!("read {rel}"))?;
+        let patch =
+            rustfft_patch(&manifest).with_context(|| format!("{rel} patches no rustfft"))?;
+        pins.push((rel.to_owned(), patch.to_owned()));
+    }
+    agree("the rustfft fork", &pins)
+}
+
+fn rustfft_patch(manifest: &str) -> Option<&str> {
+    manifest
+        .split_once("[patch.crates-io]")?
+        .1
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("rustfft "))
+}
+
+#[cfg(test)]
+mod fuzz_patch_tests {
+    use super::*;
+
+    #[test]
+    fn the_fuzz_crate_builds_the_shipped_rustfft() {
+        check_fuzz_patch(&root()).unwrap();
+    }
+
+    #[test]
+    fn the_patch_is_read_from_the_patch_table() {
+        let manifest = "[workspace.dependencies]\nrustfft = \"6\"\n\n[patch.crates-io]\n\
+                        rustfft = { git = \"x\", rev = \"a\" }\n";
+        assert_eq!(
+            rustfft_patch(manifest),
+            Some("rustfft = { git = \"x\", rev = \"a\" }")
+        );
+        assert_eq!(rustfft_patch("rustfft = \"6\"\n"), None);
+    }
 }
 
 const NIX_PACKAGE: &str = "packaging/nix/package.nix";
@@ -756,6 +1067,20 @@ mod ndk_pin_tests {
     }
 
     #[test]
+    fn a_container_on_the_release_backends_passes() {
+        check_container_features(&format!("ARG FEATURES={}\n", release_features()[2])).unwrap();
+    }
+
+    #[test]
+    fn a_container_that_drops_a_release_backend_fails() {
+        let error = check_container_features("ARG FEATURES=soapy\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("the release features"), "{error}");
+        assert!(error.contains("Dockerfile"), "{error}");
+    }
+
+    #[test]
     fn revisions_come_from_sdkmanager_names_and_paths() {
         let text = "sdkmanager \"ndk;30.0.1\"\nANDROID_NDK_HOME=$HOME/ndk/30.0.1\nndk/notes\n";
         assert_eq!(ndk_revisions(text), ["30.0.1", "30.0.1"]);
@@ -813,6 +1138,7 @@ fn locked_package<'a>(lock: &'a str, package: &str) -> Option<&'a str> {
 }
 
 fn check_baked_in_fixtures(root: &Path) -> Result<()> {
+    let tracked = tracked_files(root)?;
     let mut sources = Vec::new();
     for dir in ["crates", "apps", "xtask"] {
         sources.extend(sources::files(&root.join(dir), &["rs"])?);
@@ -820,30 +1146,132 @@ fn check_baked_in_fixtures(root: &Path) -> Result<()> {
     for source in sources {
         let text = std::fs::read_to_string(&source)
             .with_context(|| format!("read {}", source.display()))?;
-        for included in text
-            .split("include_bytes!(\"")
-            .skip(1)
-            .filter_map(|rest| rest.split_once('"').map(|(path, _)| path))
-            .filter(|path| path.contains("fixtures/"))
-        {
-            let rel = baked_path(root, &source, included);
-            let tracked = Command::new("git")
-                .args(["ls-files", "--error-unmatch", "--", &rel])
-                .current_dir(root)
-                .output()
-                .context("git ls-files")?
-                .status
-                .success();
-            ensure!(
-                tracked,
-                "{} bakes in {rel}, which git does not track: the build only works where that \
-                 file was generated. Commit it with `git add -f {rel}` (and say why in \
-                 fixtures/README.md), or point the test at a fixture it generates itself.",
-                source.display()
-            );
+        for baked in baked_includes(&text) {
+            if let Some(rel) = untracked_bakes(root, &source, &baked, &tracked)?.first() {
+                bail!(
+                    "{} bakes in {rel}, which git does not track: the build only works where \
+                     that file was generated. Commit it with `git add -f {rel}` (and say why in \
+                     fixtures/README.md), or point the test at a fixture it generates itself.",
+                    source.display()
+                );
+            }
         }
     }
     Ok(())
+}
+
+fn tracked_files(root: &Path) -> Result<HashSet<String>> {
+    let out = Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(root)
+        .output()
+        .context("git ls-files")?;
+    ensure!(
+        out.status.success(),
+        "git ls-files failed with {}",
+        out.status
+    );
+    Ok(out
+        .stdout
+        .split(|&byte| byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect())
+}
+
+/// A fixture a source bakes in: one literal path, or a `concat!` whose first literal names the
+/// directory and whose last literal, when it ends the call, names the file suffix.
+#[derive(Debug, PartialEq, Eq)]
+enum Baked<'a> {
+    File(&'a str),
+    Pattern { prefix: &'a str, suffix: &'a str },
+}
+
+impl Baked<'_> {
+    fn path(&self) -> &str {
+        match self {
+            Self::File(path) | Self::Pattern { prefix: path, .. } => path,
+        }
+    }
+}
+
+fn baked_includes(text: &str) -> Vec<Baked<'_>> {
+    ["include_bytes!(", "include_str!("]
+        .into_iter()
+        .flat_map(|call| text.split(call).skip(1))
+        .filter_map(|rest| {
+            let rest = rest.trim_start();
+            if let Some(args) = rest.strip_prefix("concat!(") {
+                concat_pattern(args)
+            } else {
+                string_literal(rest).map(Baked::File)
+            }
+        })
+        .filter(|baked| baked.path().contains("fixtures/"))
+        .collect()
+}
+
+fn concat_pattern(args: &str) -> Option<Baked<'_>> {
+    let args: Vec<&str> = args
+        .split_once(')')?
+        .0
+        .split(',')
+        .map(str::trim)
+        .filter(|arg| !arg.is_empty())
+        .collect();
+    let prefix = string_literal(args.first().copied()?)?;
+    let suffix = if let [_, .., last] = args.as_slice() {
+        string_literal(last).unwrap_or_default()
+    } else {
+        ""
+    };
+    Some(Baked::Pattern { prefix, suffix })
+}
+
+fn string_literal(text: &str) -> Option<&str> {
+    Some(text.strip_prefix('"')?.split_once('"')?.0)
+}
+
+/// The root-relative paths `baked` reaches that git does not track. A pattern reaches every
+/// file in its directory that matches it, so a capture whose name `concat!` builds is caught.
+fn untracked_bakes(
+    root: &Path,
+    source: &Path,
+    baked: &Baked<'_>,
+    tracked: &HashSet<String>,
+) -> Result<Vec<String>> {
+    let (prefix, suffix) = match baked {
+        Baked::File(path) => {
+            let rel = baked_path(root, source, path);
+            if tracked.contains(&rel) {
+                return Ok(Vec::new());
+            }
+            return Ok(vec![rel]);
+        }
+        Baked::Pattern { prefix, suffix } => (*prefix, *suffix),
+    };
+    let (dir, stem) = prefix.rsplit_once('/').unwrap_or(("", prefix));
+    let dir_rel = baked_path(root, source, dir);
+    let entries = match std::fs::read_dir(root.join(&dir_rel)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error).with_context(|| format!("read {dir_rel}")),
+    };
+    let mut untracked = Vec::new();
+    for entry in entries {
+        let entry = entry.with_context(|| format!("read {dir_rel}"))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let rel = format!("{dir_rel}/{name}");
+        if name.starts_with(stem)
+            && name.ends_with(suffix)
+            && entry.path().is_file()
+            && !tracked.contains(&rel)
+        {
+            untracked.push(rel);
+        }
+    }
+    untracked.sort();
+    Ok(untracked)
 }
 
 /// Where an `include_bytes!` path from `source` lands, relative to `root`, so a fixture
@@ -885,6 +1313,52 @@ mod baked_tests {
             baked_path(root, &source, "../../../../../fixtures/dab/a.bin"),
             "fixtures/dab/a.bin"
         );
+    }
+
+    #[test]
+    fn baked_includes_read_both_macros_and_concat_built_names() {
+        let text = "include_str!(\"../fixtures/a.txt\")\n\
+                    include_bytes!(\n    \"../fixtures/b.bin\"\n)\n\
+                    include_bytes!(concat!(\n    \"../fixtures/ism/\",\n\
+                    $stem,\n    \".sigmf-data\"\n))\n\
+                    include_bytes!(concat!(env!(\"OUT_DIR\"), \"/fixtures/x.gz\"))\n\
+                    include_str!(\"data.json\")";
+        assert_eq!(
+            baked_includes(text),
+            vec![
+                Baked::File("../fixtures/b.bin"),
+                Baked::Pattern {
+                    prefix: "../fixtures/ism/",
+                    suffix: ".sigmf-data",
+                },
+                Baked::File("../fixtures/a.txt"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_untracked_capture_a_concat_path_reaches_is_caught() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let captures = root.join("fixtures/ism");
+        std::fs::create_dir_all(&captures)?;
+        for name in ["a.sigmf-data", "b.sigmf-data", "README.md"] {
+            std::fs::write(captures.join(name), "")?;
+        }
+        let tracked = HashSet::from(["fixtures/ism/a.sigmf-data".to_owned()]);
+        let source = root.join("crates/x/src/tests.rs");
+        let pattern = Baked::Pattern {
+            prefix: "../../../fixtures/ism/",
+            suffix: ".sigmf-data",
+        };
+        assert_eq!(
+            untracked_bakes(root, &source, &pattern, &tracked)?,
+            vec!["fixtures/ism/b.sigmf-data"]
+        );
+        let committed = Baked::File("../../../fixtures/ism/a.sigmf-data");
+        let listed = untracked_bakes(root, &source, &committed, &tracked)?;
+        assert!(listed.is_empty());
+        Ok(())
     }
 }
 
@@ -1037,15 +1511,14 @@ mod perf_tests {
 #[derive(Subcommand)]
 enum TestStep {
     /// Build every test, synthesize the fixtures and pack both into DIR.
-    Archive {
-        dir: PathBuf,
-    },
+    Archive { dir: PathBuf },
     /// Run one slice, such as `slice:2/4`, of what `archive` packed into DIR.
     Shard {
         dir: PathBuf,
         #[arg(long)]
         partition: String,
     },
+    /// Run the web and site tests only.
     Web,
 }
 
@@ -1056,10 +1529,12 @@ const EXAMPLE_PLUGINS_DIR: &str = "example-plugins";
 const MEDIA_DIR: &str = "media";
 const RECORDINGS_DIR: &str = "recordings";
 /// The desktop app links Chromium, which only `cargo xtask desktop` fetches and tests against.
-const TEST_TARGETS: [&str; 6] = [
+const TEST_TARGETS: [&str; 8] = [
     "--workspace",
     "--exclude",
     "sdrmm-desktop",
+    "--features",
+    generators::ALL_FEATURES,
     "--lib",
     "--bins",
     "--tests",
@@ -1112,7 +1587,39 @@ fn build_tests(root: &Path) -> Result<()> {
 }
 
 fn target_dir(root: &Path) -> PathBuf {
-    std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from)
+    let configured = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
+    resolve_target_dir(root, configured)
+}
+
+/// Cargo runs in the workspace root, so a relative `CARGO_TARGET_DIR` is read from there.
+fn resolve_target_dir(root: &Path, configured: Option<PathBuf>) -> PathBuf {
+    match configured {
+        Some(dir) if dir.is_absolute() => dir,
+        Some(dir) => root.join(dir),
+        None => root.join("target"),
+    }
+}
+
+#[cfg(test)]
+mod target_dir_tests {
+    use super::*;
+
+    #[test]
+    fn a_relative_target_dir_is_read_from_the_workspace_root() {
+        let root = Path::new("/repo");
+        assert_eq!(
+            resolve_target_dir(root, Some(PathBuf::from("tgt"))),
+            PathBuf::from("/repo/tgt")
+        );
+        assert_eq!(
+            resolve_target_dir(root, Some(PathBuf::from("/elsewhere"))),
+            PathBuf::from("/elsewhere")
+        );
+        assert_eq!(
+            resolve_target_dir(root, None),
+            PathBuf::from("/repo/target")
+        );
+    }
 }
 
 fn generator(root: &Path) -> String {
@@ -1431,33 +1938,54 @@ fn fuzz_targets(target: Option<&str>) -> Result<Vec<&str>> {
     Ok(vec![name])
 }
 
+#[cfg(test)]
+mod fuzz_tests {
+    use super::*;
+
+    #[test]
+    fn fuzz_targets_are_the_bins_of_the_fuzz_crate() {
+        let path = root().join("fuzz/Cargo.toml");
+        let manifest = std::fs::read_to_string(path).expect("fuzz manifest");
+        let bins: Vec<&str> = manifest
+            .split("[[bin]]")
+            .skip(1)
+            .filter_map(|bin| slice_between(bin, "name = \"", "\""))
+            .collect();
+        assert_eq!(bins, FUZZ_TARGETS);
+    }
+}
+
 /// Fuzzes on the host triple: cargo-fuzz otherwise defaults to the triple its own binary was
 /// built for, and the prebuilt one is a musl static build that no sanitizer can link against.
 /// The memory budget is split across workers because each holds its own copy of the corpus and
-/// of the target's state, so the runner's memory caps it rather than any one input.
+/// of the target's state, so the runner's memory caps it rather than any one input. The targets
+/// link the media libraries, so they run in the tests' environment.
 fn fuzz(root: &Path, target: Option<&str>, seconds: u64, jobs: u8, minimize: bool) -> Result<()> {
     ensure_tool("fuzz", "cargo-fuzz")?;
-    xtask_gen(root, &["fuzz-seeds"])?;
+    generators::run(root, &["fuzz-seeds"])?;
     let host = host_target()?;
     let budget = format!("-max_total_time={seconds}");
     let workers = jobs.to_string();
     let rss = format!("-rss_limit_mb={}", FUZZ_MEMORY_MB / u32::from(jobs.max(1)));
+    let env = test_env(root)?;
     for name in fuzz_targets(target)? {
         if minimize {
-            run(
+            with_env(
                 "cargo",
                 &[NIGHTLY, "fuzz", "cmin", "--target", &host, name],
                 root,
+                &env,
             )?;
             continue;
         }
-        run(
+        with_env(
             "cargo",
             &[
                 NIGHTLY, "fuzz", "run", "--target", &host, "--jobs", &workers, name, "--", &budget,
                 &rss,
             ],
             root,
+            &env,
         )?;
     }
     Ok(())
@@ -1521,7 +2049,7 @@ fn build_smoke(root: &Path, recordings: &Path) -> Result<()> {
         ],
         root,
     )?;
-    xtask_gen(root, &["broadcast-fixtures", "--out", utf8(recordings)?])
+    generators::run(root, &["broadcast-fixtures", "--out", utf8(recordings)?])
 }
 
 fn unpack_smoke(root: &Path, dir: &Path, recordings: &Path) -> Result<PathBuf> {

@@ -104,17 +104,6 @@ impl Sync {
         }
     }
 
-    pub fn reset(&mut self) {
-        self.loop_phase.fill(0.0);
-        self.loop_frequency.fill(0.0);
-        self.state = State::Searching;
-        self.psmi = 1;
-        self.block = 0;
-        self.tracking = None;
-        self.cfo_wait = 0;
-        self.mer_db = 0.0;
-    }
-
     /// Turns each tracked subcarrier's phase for a block that starts `samples` later.
     pub fn retime(&mut self, samples: i32) {
         for i in 0..=MAX_PARTITIONS * PARTITION {

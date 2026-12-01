@@ -168,6 +168,30 @@ fn a_pose_arrives_in_the_documented_shape() {
 }
 
 #[test]
+fn a_clock_exchange_keeps_its_stamps() {
+    let asked = ClientCommand::SyncClock {
+        sent_us: 1_790_000_000_123_456,
+    };
+    assert_eq!(
+        round_trip(&asked),
+        json!({"type": "SyncClock", "data": {"sent_us": 1_790_000_000_123_456_i64}})
+    );
+    let answered = ServerEvent::ClockSync(ClockReply {
+        sent_us: 1_790_000_000_123_456,
+        received_us: 1_790_003_600_123_999,
+        replied_us: 1_790_003_600_124_001,
+    });
+    assert_eq!(
+        round_trip(&answered),
+        json!({"type": "ClockSync", "data": {
+            "sent_us": 1_790_000_000_123_456_i64,
+            "received_us": 1_790_003_600_123_999_i64,
+            "replied_us": 1_790_003_600_124_001_i64
+        }})
+    );
+}
+
+#[test]
 fn a_surface_subscription_may_name_its_fit() {
     let fitted: ClientCommand = serde_json::from_value(json!({
         "type": "SubscribeSurface",

@@ -1,8 +1,10 @@
 mod layout;
 mod tables;
 
+use std::sync::Arc;
+
 use layout::Layout;
-use sdrmm_dsp::coding::fec::ldpc::QuasiCyclic;
+use sdrmm_dsp::coding::fec::ldpc::{QcLayout, QuasiCyclic};
 
 pub const GROUP: usize = 360;
 pub const NORMAL: usize = 64_800;
@@ -58,7 +60,9 @@ impl Shape {
             && parity / self.period < self.punctured
     }
 }
-const MAX_ITERATIONS: usize = 20;
+/// The rate 1/4 codes take about 30 sweeps near their threshold. A word that converges
+/// sooner stops there, so only a failing word pays for the rest.
+const MAX_ITERATIONS: usize = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rate {
@@ -208,15 +212,17 @@ impl Rate {
     }
 }
 
-pub struct Ldpc {
+/// A DVB LDPC code: its length, where its checks sit and how a word of it is encoded.
+/// Decoding takes the working memory of a [`Decoder`], which any number of codes share.
+#[derive(Clone)]
+pub struct Code {
     length: usize,
     information: usize,
     layout: Layout,
-    decoder: QuasiCyclic,
-    hard: Vec<bool>,
+    circulants: Arc<QcLayout>,
 }
 
-impl Ldpc {
+impl Code {
     #[must_use]
     pub fn new(rate: Rate, frame: Frame) -> Option<Self> {
         let addresses = rate.addresses(frame)?;
@@ -227,18 +233,26 @@ impl Ldpc {
     pub fn with_addresses(frame: Frame, addresses: &[&[u16]]) -> Option<Self> {
         let length = frame.length();
         let (layout, circulants) = Layout::build(length, addresses)?;
-        let information = layout.information;
         Some(Self {
             length,
-            information,
+            information: layout.information,
             layout,
-            decoder: QuasiCyclic::new(circulants),
-            hard: vec![false; information],
+            circulants: Arc::new(circulants),
         })
     }
 
     #[must_use]
-    pub fn parity(&self) -> usize {
+    pub const fn length(&self) -> usize {
+        self.length
+    }
+
+    #[must_use]
+    pub const fn information(&self) -> usize {
+        self.information
+    }
+
+    #[must_use]
+    pub const fn parity(&self) -> usize {
         self.length - self.information
     }
 
@@ -253,10 +267,9 @@ impl Ldpc {
     }
 
     fn parity_of(&self, full: &[bool]) -> Vec<bool> {
-        let circulants = self.decoder.layout();
         let mut parity = vec![false; self.parity()];
-        for layer in 0..circulants.layers() {
-            for circulant in circulants.layer(layer) {
+        for layer in 0..self.circulants.layers() {
+            for circulant in self.circulants.layer(layer) {
                 for lane in 0..GROUP {
                     if let Some(position) = circulant.variable(lane, GROUP)
                         && position < self.information
@@ -274,15 +287,29 @@ impl Ldpc {
         parity
     }
 
-    pub fn encode(&self, information: &[bool], out: &mut Vec<bool>) {
+    /// Appends the codeword of `information`; `None` when it is not one information block long.
+    pub fn encode(&self, information: &[bool], out: &mut Vec<bool>) -> Option<()> {
+        if information.len() != self.information {
+            return None;
+        }
         out.extend_from_slice(information);
         out.extend_from_slice(&self.parity_of(information));
+        Some(())
     }
 
-    pub fn encode_shaped(&self, information: &[bool], shape: Shape, out: &mut Vec<bool>) {
+    /// Appends the shortened, punctured codeword of `information`; `None` when it is not
+    /// [`Self::message`] bits long.
+    pub fn encode_shaped(
+        &self,
+        information: &[bool],
+        shape: Shape,
+        out: &mut Vec<bool>,
+    ) -> Option<()> {
+        if self.information.checked_sub(shape.shorten) != Some(information.len()) {
+            return None;
+        }
         let mut full = vec![false; shape.shorten];
         full.extend_from_slice(information);
-        full.resize(self.information, false);
         let parity = self.parity_of(&full);
         out.extend_from_slice(information);
         for (index, &bit) in parity.iter().enumerate() {
@@ -290,6 +317,7 @@ impl Ldpc {
                 out.push(bit);
             }
         }
+        Some(())
     }
 
     pub fn expand(&self, llrs: &[f32], shape: Shape, out: &mut Vec<f32>) {
@@ -307,9 +335,129 @@ impl Ldpc {
             }
         }
     }
+}
 
+/// The working memory a word of any [`Code`] is decoded in. It grows only for a code larger
+/// than any it met, so one [`Self::fit`] to every code it will meet decodes without allocating.
+pub struct Decoder {
+    decoder: QuasiCyclic,
+    hard: Vec<bool>,
+}
+
+impl Decoder {
+    #[must_use]
+    pub fn new(code: &Code) -> Self {
+        Self {
+            decoder: QuasiCyclic::sharing(Arc::clone(&code.circulants)),
+            hard: vec![false; code.information],
+        }
+    }
+
+    /// Makes room for words of `code`.
+    pub fn fit(&mut self, code: &Code) {
+        self.decoder.adopt(&code.circulants);
+        self.hard.resize(code.information, false);
+    }
+
+    /// Appends the information bits of a word of `code` given as true log-likelihood ratios,
+    /// positive for a 0, and returns the sweeps it took; `None` when it did not converge.
+    pub fn decode(&mut self, code: &Code, llrs: &[f32], out: &mut Vec<bool>) -> Option<usize> {
+        self.decode_with_iterations(code, llrs, out, MAX_ITERATIONS)
+    }
+
+    pub fn decode_with_iterations(
+        &mut self,
+        code: &Code,
+        llrs: &[f32],
+        out: &mut Vec<bool>,
+        limit: usize,
+    ) -> Option<usize> {
+        if llrs.len() != code.length {
+            return None;
+        }
+        self.fit(code);
+        self.decoder
+            .load_column_parity(llrs, code.information, code.layout.layers);
+        let converged = self.decoder.run(limit);
+        self.decoder.harden(&mut self.hard);
+        let iterations = converged?;
+        out.extend_from_slice(&self.hard);
+        Some(iterations)
+    }
+
+    /// The hard decisions of the last word's information bits, converged or not.
+    #[must_use]
+    pub fn hard_information(&self) -> &[bool] {
+        &self.hard
+    }
+}
+
+/// A [`Code`] with a [`Decoder`] of its own.
+pub struct Ldpc {
+    code: Code,
+    decoder: Decoder,
+}
+
+impl Ldpc {
+    #[must_use]
+    pub fn new(rate: Rate, frame: Frame) -> Option<Self> {
+        Code::new(rate, frame).map(Self::of)
+    }
+
+    #[must_use]
+    pub fn with_addresses(frame: Frame, addresses: &[&[u16]]) -> Option<Self> {
+        Code::with_addresses(frame, addresses).map(Self::of)
+    }
+
+    fn of(code: Code) -> Self {
+        Self {
+            decoder: Decoder::new(&code),
+            code,
+        }
+    }
+
+    #[must_use]
+    pub const fn code(&self) -> &Code {
+        &self.code
+    }
+
+    #[must_use]
+    pub const fn parity(&self) -> usize {
+        self.code.parity()
+    }
+
+    #[must_use]
+    pub const fn message(&self, shape: Shape) -> usize {
+        self.code.message(shape)
+    }
+
+    #[must_use]
+    pub const fn transmitted(&self, shape: Shape) -> usize {
+        self.code.transmitted(shape)
+    }
+
+    /// See [`Code::encode`].
+    pub fn encode(&self, information: &[bool], out: &mut Vec<bool>) -> Option<()> {
+        self.code.encode(information, out)
+    }
+
+    /// See [`Code::encode_shaped`].
+    pub fn encode_shaped(
+        &self,
+        information: &[bool],
+        shape: Shape,
+        out: &mut Vec<bool>,
+    ) -> Option<()> {
+        self.code.encode_shaped(information, shape, out)
+    }
+
+    pub fn expand(&self, llrs: &[f32], shape: Shape, out: &mut Vec<f32>) {
+        self.code.expand(llrs, shape, out);
+    }
+
+    /// See [`Decoder::decode`].
     pub fn decode(&mut self, llrs: &[f32], out: &mut Vec<bool>) -> Option<usize> {
-        self.decode_with_iterations(llrs, out, MAX_ITERATIONS)
+        self.decoder.decode(&self.code, llrs, out)
     }
 
     pub fn decode_with_iterations(
@@ -318,21 +466,13 @@ impl Ldpc {
         out: &mut Vec<bool>,
         limit: usize,
     ) -> Option<usize> {
-        if llrs.len() != self.length {
-            return None;
-        }
         self.decoder
-            .load_column_parity(llrs, self.information, self.layout.layers);
-        let converged = self.decoder.run(limit);
-        self.decoder.harden(&mut self.hard);
-        let iterations = converged?;
-        out.extend_from_slice(&self.hard);
-        Some(iterations)
+            .decode_with_iterations(&self.code, llrs, out, limit)
     }
 
     #[must_use]
     pub fn hard_information(&self) -> &[bool] {
-        &self.hard
+        self.decoder.hard_information()
     }
 }
 

@@ -1,6 +1,6 @@
-import { create } from "zustand";
 import { omitNodes } from "./byNode";
-import type { ChannelStatus, Field, ProcessorView, ServerEvent } from "./types";
+import { defineLiveStore } from "./liveStore";
+import type { ChannelStatus, Field, ProcessorView } from "./types";
 
 export interface ProcessorState {
   view: ProcessorView;
@@ -10,19 +10,16 @@ export interface ProcessorState {
   periodMs: number;
 }
 
-export interface ProcessorStore {
-  byNode: Readonly<Record<string, ProcessorState>>;
-  observe: (event: ServerEvent) => void;
-  forget: (nodes: readonly string[]) => void;
-  reset: () => void;
-}
-
 export const STALE_FLOOR_MS = 2_000;
 const NO_VIEW: ProcessorView = {};
 
-export const useProcessorStore = create<ProcessorStore>((set) => ({
-  byNode: {},
-  observe: (event) => {
+export const useProcessorStore = defineLiveStore<{
+  byNode: Readonly<Record<string, ProcessorState>>;
+}>({
+  name: "processors",
+  lifetime: "workspace",
+  initial: () => ({ byNode: {} }),
+  observe: (event, set) => {
     if (event.type !== "ProcessorUpdate") {
       return;
     }
@@ -39,9 +36,8 @@ export const useProcessorStore = create<ProcessorStore>((set) => ({
       };
     });
   },
-  forget: (nodes) => set((state) => ({ byNode: omitNodes(state.byNode, nodes) })),
-  reset: () => set({ byNode: {} }),
-}));
+  forgetNodes: (state, nodes) => ({ byNode: omitNodes(state.byNode, nodes) }),
+});
 
 export function isStale(receivedAt: number, now: number, periodMs: number): boolean {
   return now - receivedAt > Math.max(3 * periodMs, STALE_FLOOR_MS);

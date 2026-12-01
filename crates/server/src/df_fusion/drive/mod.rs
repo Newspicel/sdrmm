@@ -406,6 +406,7 @@ impl Drive {
             speed_mps: Some(self.speed_mps),
             track_deg: Some(heading_deg),
             time: AT.to_owned(),
+            time_synced: false,
             attitude: Attitude {
                 heading_deg: Some(heading_deg),
                 heading_accuracy_deg: Some(f64::from(self.compass.sigma_deg)),

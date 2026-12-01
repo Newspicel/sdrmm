@@ -4,7 +4,7 @@
 
 SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 
-## Rust crates (1093)
+## Rust crates (1092)
 
 | Component | Version | License |
 | --- | --- | --- |
@@ -124,7 +124,6 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [cmake](https://github.com/rust-lang/cmake-rs) | 0.1.58 | MIT OR Apache-2.0 |
 | [cmov](https://github.com/RustCrypto/utils) | 0.5.4 | Apache-2.0 OR MIT |
 | [cobs](https://github.com/jamesmunns/cobs.rs) | 0.3.0 | MIT OR Apache-2.0 |
-| [codec2](https://github.com/scriptjunkie/codec2) | 0.3.1 | LGPL-2.1-only AND MIT |
 | [codespan-reporting](https://github.com/brendanzab/codespan) | 0.13.1 | Apache-2.0 |
 | [colorchoice](https://github.com/rust-cli/anstyle.git) | 1.0.5 | MIT OR Apache-2.0 |
 | [combine](https://github.com/Marwes/combine) | 4.6.9 | MIT |
@@ -1170,11 +1169,11 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [use-sync-external-store](https://github.com/react/react#readme) | 1.7.0 | MIT |
 | [zustand](https://github.com/pmndrs/zustand) | 4.5.7, 5.1.0 | MIT |
 
-## Hardware libraries (29)
+## Hardware libraries (30)
 
 | Component | Version | License |
 | --- | --- | --- |
-| [codec2 FDMDV modem](https://github.com/drowe67/codec2) | - | LGPL-2.1-only |
+| [codec2 FDMDV modem and speech decoder](https://github.com/drowe67/codec2) | - | LGPL-2.1-only |
 | [dmrconfig](https://github.com/OpenRTX/dmrconfig) | - | BSD-3-Clause |
 | [DPDFNet](https://github.com/ceva-ip/DPDFNet) | - | Apache-2.0 |
 | [dump978 (UAT frame layout)](https://github.com/mutability/dump978) | - | GPL-2.0-or-later |
@@ -1187,6 +1186,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [hackrf.h (libhackrf API)](https://github.com/greatscottgadgets/hackrf) | - | BSD-3-Clause |
 | [horusdemodlib Horus Binary modem](https://github.com/projecthorus/horusdemodlib) | - | LGPL-2.1-only |
 | [JS8Call (JS8 LDPC tables, CRC and message layer)](https://github.com/js8call/js8call) | - | GPL-3.0-or-later |
+| [KISS FFT (codec2 speech decoder)](https://github.com/mborgerding/kissfft) | - | BSD-3-Clause |
 | [libaec (CCSDS 121.0 Rice decoding)](https://gitlab.dkrz.de/k202009/libaec) | - | BSD-2-Clause |
 | [libairspy](https://github.com/airspy/airspyone_host) | - | BSD-3-Clause |
 | [libairspyhf](https://github.com/airspy/airspyhf) | - | BSD-3-Clause |

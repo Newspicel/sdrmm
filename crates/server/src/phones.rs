@@ -255,23 +255,15 @@ fn gps_nodes(graph: Option<&PatchGraph>, phone: &str) -> Vec<String> {
 
 pub(crate) fn spawn_flusher(state: &AppState) {
     let phones = Arc::downgrade(&state.phones);
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
-        tracing::warn!("no runtime in context: when phones were last seen is not saved");
-        return;
-    };
-    let _guard = handle.enter();
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(FLUSH_EVERY);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        tick.tick().await;
-        loop {
-            tick.tick().await;
-            let Some(phones) = phones.upgrade() else {
-                break;
-            };
-            flush(phones).await;
-        }
-    });
+    state
+        .supervisor
+        .every("phones last seen", FLUSH_EVERY, move || {
+            if let Some(phones) = phones.upgrade()
+                && let Err(error) = phones.flush_seen()
+            {
+                tracing::warn!(%error, "could not save when phones were last seen");
+            }
+        });
 }
 
 pub(crate) async fn flush(phones: Arc<Phones>) {

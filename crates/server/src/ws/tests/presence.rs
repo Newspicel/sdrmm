@@ -94,3 +94,59 @@ async fn a_bad_author_key_is_refused() {
         }
     }
 }
+
+fn present_as(author: &str, name: &str) -> ClientCommand {
+    ClientCommand::Present {
+        author: author.to_owned(),
+        name: name.to_owned(),
+    }
+}
+
+async fn lists_before_a_pointer(ws: &mut WsClient) -> usize {
+    let mut lists = 0;
+    loop {
+        match next_event(ws).await {
+            ServerEvent::Peers { .. } => lists += 1,
+            ServerEvent::PeerPointer { .. } => return lists,
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn presenting_the_same_again_tells_no_one() {
+    let (addr, _state) = serve_ws(test_engine()).await;
+    let mut ann = dial(addr).await;
+    let mut bob = dial(addr).await;
+    present(&mut ann, "ann-key", "Ann").await;
+    present(&mut bob, "bob-key", "Bob").await;
+    peers(&mut ann).await;
+
+    for _ in 0..50 {
+        send(&mut bob, &present_as("bob-key", "Bob")).await;
+    }
+    send(&mut bob, &present_as("bob-key", "Robert")).await;
+    send(&mut bob, &ClientCommand::Point(Pointer::default())).await;
+    assert_eq!(lists_before_a_pointer(&mut ann).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_of_new_names_is_refused_past_its_budget() {
+    let (addr, _state) = serve_ws(test_engine()).await;
+    let mut ann = dial(addr).await;
+    let mut bob = dial(addr).await;
+    present(&mut ann, "ann-key", "Ann").await;
+    present(&mut bob, "bob-key", "Bob").await;
+    peers(&mut ann).await;
+
+    for step in 0..50 {
+        send(&mut bob, &present_as("bob-key", &format!("Bob {step}"))).await;
+    }
+    assert_eq!(
+        next_error(&mut bob).await,
+        super::super::presence::PRESENT_TOO_FAST
+    );
+    send(&mut bob, &ClientCommand::Point(Pointer::default())).await;
+    let lists = lists_before_a_pointer(&mut ann).await;
+    assert!((1..10).contains(&lists), "{lists} lists for a flood of 50");
+}

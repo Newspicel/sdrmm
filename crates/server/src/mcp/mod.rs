@@ -17,8 +17,8 @@ use sdrmm_wire::{
 
 use self::{
     args::{
-        Applied, ChannelArgs, ChannelSet, ChannelTypes, DeviceChoice, Devices, NodeArgs,
-        PutNodeArgs, ScanArgs, Spectrum, SpectrumArgs, TuneArgs, WireArgs, WorkspaceArgs,
+        Applied, ArrayTuneArgs, ChannelArgs, ChannelSet, ChannelTypes, DeviceChoice, Devices,
+        NodeArgs, PutNodeArgs, ScanArgs, Spectrum, SpectrumArgs, TuneArgs, WireArgs, WorkspaceArgs,
     },
     schema::{Args, input},
 };
@@ -164,13 +164,13 @@ impl SdrMcp {
         &self,
         Args(args): Args<WorkspaceArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        let report = self
+        let switched = self
             .blocking(move |state| {
                 let _serialized = rest::lock_gate(&state.apply_gate);
                 rest::switch(state, args.workspace, Some(MCP_NAME.to_owned()))
             })
             .await?;
-        rest::resolve_now(self.state.clone()).await?;
+        let report = switched.settle(self.state.clone()).await?;
         structured(&Applied { node: None, report })
     }
 
@@ -273,6 +273,23 @@ impl SdrMcp {
         structured(
             &self
                 .blocking(move |state| live::tune(state, &args.node, args.settings))
+                .await?,
+        )
+    }
+
+    #[tool(
+        description = "Retune an Array node: every lane follows its centre frequency and gain. \
+                       Only the fields given change.",
+        input_schema = input::<ArrayTuneArgs>(),
+        annotations(title = "Tune array", idempotent_hint = true)
+    )]
+    async fn tune_array(
+        &self,
+        Args(args): Args<ArrayTuneArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        structured(
+            &self
+                .blocking(move |state| live::tune_array(state, &args.node, args.tune))
                 .await?,
         )
     }
@@ -478,6 +495,7 @@ mod tests {
                 "scan",
                 "set_channel",
                 "spectrum_snapshot",
+                "tune_array",
                 "tune_radio",
                 "undo",
             ]

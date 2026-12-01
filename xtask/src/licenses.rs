@@ -114,10 +114,16 @@ const NATIVE: &[Native] = &[
         files: &["mbelib-ISC.txt"],
     },
     Native {
-        name: "codec2 FDMDV modem",
+        name: "codec2 FDMDV modem and speech decoder",
         license: "LGPL-2.1-only",
         url: "https://github.com/drowe67/codec2",
         files: &["codec2-LGPL-2.1.txt"],
+    },
+    Native {
+        name: "KISS FFT (codec2 speech decoder)",
+        license: "BSD-3-Clause",
+        url: "https://github.com/mborgerding/kissfft",
+        files: &["kissfft-BSD-3-Clause.txt"],
     },
     Native {
         name: "horusdemodlib Horus Binary modem",
@@ -215,7 +221,8 @@ struct NoticesDocument {
 }
 
 pub fn run(root: &Path, pnpm: &str) -> Result<()> {
-    let document = harvest(root, pnpm)?;
+    let metadata = cargo_metadata(root)?;
+    let document = harvest(root, pnpm, &metadata)?;
 
     let json = serde_json::to_string_pretty(&document).context("serialize notices")?;
     write(&root.join(NOTICES_JSON), &format!("{json}\n"))?;
@@ -225,14 +232,16 @@ pub fn run(root: &Path, pnpm: &str) -> Result<()> {
         document.components.len(),
         document.texts.len()
     );
-    write(&root.join(MOBILE_NOTICES_JSON), &mobile_notices(root)?)?;
+    write(
+        &root.join(MOBILE_NOTICES_JSON),
+        &mobile_notices(root, &metadata)?,
+    )?;
     write(&root.join(ANDROID_NOTICES), &android_notices(root)?)?;
     Ok(())
 }
 
-pub(crate) fn mobile_notices(root: &Path) -> Result<String> {
+fn mobile_notices(root: &Path, metadata: &Metadata) -> Result<String> {
     let shipped = crate::mobile::phone_packages(root)?;
-    let metadata = cargo_metadata(root)?;
     let members: HashSet<&str> = metadata
         .workspace_members
         .iter()
@@ -287,10 +296,10 @@ fn write(path: &Path, contents: &str) -> Result<()> {
     Ok(())
 }
 
-fn harvest(root: &Path, pnpm: &str) -> Result<NoticesDocument> {
+fn harvest(root: &Path, pnpm: &str, metadata: &Metadata) -> Result<NoticesDocument> {
     let mut pool = TextPool::default();
     let mut components = Vec::new();
-    components.extend(rust_components(root, &mut pool)?);
+    components.extend(rust_components(metadata, &mut pool)?);
     components.extend(web_components(root, pnpm, &mut pool)?);
     components.extend(native_components(root, &mut pool)?);
 
@@ -434,9 +443,7 @@ fn cargo_metadata(root: &Path) -> Result<Metadata> {
     serde_json::from_slice(&output.stdout).context("parse `cargo metadata` output")
 }
 
-fn rust_components(root: &Path, pool: &mut TextPool) -> Result<Vec<Attribution>> {
-    let metadata = cargo_metadata(root)?;
-
+fn rust_components(metadata: &Metadata, pool: &mut TextPool) -> Result<Vec<Attribution>> {
     let packages: HashMap<&str, &MetaPackage> = metadata
         .packages
         .iter()

@@ -1,9 +1,9 @@
 import { useMemo } from "react";
-import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { randomHex } from "./hex";
 import { PRESENCE_LIMITS } from "./limits";
-import type { Peer, Pointer, Position, ServerEvent } from "./types";
+import { defineLiveStore } from "./liveStore";
+import type { Peer, Pointer, Position } from "./types";
 
 const AUTHOR_KEY = "sdrmm.author";
 const NAME_KEY = "sdrmm.name";
@@ -60,15 +60,13 @@ export interface PresenceState {
   you: number | null;
   peers: readonly Peer[];
   pointers: Readonly<Record<number, Pointer>>;
-  observe: (event: ServerEvent) => void;
-  reset: () => void;
 }
 
-export const usePresenceStore = create<PresenceState>((set) => ({
-  you: null,
-  peers: [],
-  pointers: {},
-  observe: (event: ServerEvent) => {
+export const usePresenceStore = defineLiveStore<PresenceState>({
+  name: "presence",
+  lifetime: "connection",
+  initial: () => ({ you: null, peers: [], pointers: {} }),
+  observe: (event, set) => {
     if (event.type === "Peers") {
       const live = new Set(event.data.peers.map((peer) => peer.id));
       set((state) => ({
@@ -82,12 +80,11 @@ export const usePresenceStore = create<PresenceState>((set) => ({
       set((state) =>
         state.peers.some((peer) => peer.id === event.data.peer)
           ? { pointers: { ...state.pointers, [event.data.peer]: event.data.pointer } }
-          : state,
+          : {},
       );
     }
   },
-  reset: () => set({ you: null, peers: [], pointers: {} }),
-}));
+});
 
 export function othersOf(peers: readonly Peer[], you: number | null): Peer[] {
   return peers.filter((peer) => peer.id !== you);

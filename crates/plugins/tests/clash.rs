@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use sdrmm_array::processor_plugin;
 use sdrmm_decoder::{descriptors, registry};
-use sdrmm_plugins::{PluginDir, PluginError};
+use sdrmm_plugins::{PluginDir, PluginError, load_dir};
 
 mod common;
 
@@ -14,7 +14,7 @@ fn write(dir: &std::path::Path, file: &str, type_id: &str, processor: Option<&st
         format!(r#","processor":{{"type_id":"{id}","name":"{id}"}}"#)
     });
     let manifest = format!(
-        r#"{{"abi":5,"decoder":{{"descriptor":{{"type_id":"{type_id}","name":"{file}","bandwidth_hz":1000.0,"input_rate_hz":48000.0}}}}{processor}}}"#
+        r#"{{"abi":6,"decoder":{{"descriptor":{{"type_id":"{type_id}","name":"{file}","bandwidth_hz":1000.0,"input_rate_hz":48000.0}}}}{processor}}}"#
     );
     let text = common::wat_text(common::ABI, &manifest, "i32.const 0", common::ARRAY_EXPORTS);
     std::fs::write(dir.join(format!("{file}.wasm")), text)
@@ -66,4 +66,18 @@ fn a_clashing_plugin_is_refused_alone() {
     assert!(Arc::ptr_eq(kept, &before));
     let meter = processor_plugin("clash_meter").expect("the first meter loads");
     assert_eq!(meter.kind().name, "clash_meter");
+}
+
+#[test]
+fn a_refused_plugin_is_not_counted_as_loaded() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("clash-count");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("{error}"));
+    write(&dir, "a_first", "count_twin", None);
+    write(&dir, "b_second", "count_twin", None);
+
+    let scan = load_dir(&dir);
+
+    assert_eq!(scan.loaded, 1);
+    assert_eq!(refused(&scan.errors).len(), 1);
 }

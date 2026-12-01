@@ -15,11 +15,12 @@ use super::{
 use sdrmm_decoder::{
     AUDIO_RATE,
     encoder::{
-        EncoderBase, EncoderError, Modulator, NativeEncoder, NativeModulator, TxPayload, tx_limiter,
+        EncoderBase, EncoderError, Modulator, NativeEncoder, NativeModulator, TxPayload,
+        settings_within, tx_limiter,
     },
 };
 use sdrmm_modem::analog::inversion::{
-    DEFAULT_INVERSION_HZ, MAX_INVERSION_HZ, MIN_INVERSION_HZ, VoiceInverter, is_supported_inversion,
+    DEFAULT_INVERSION_HZ, MAX_INVERSION_HZ, MIN_INVERSION_HZ, VoiceInverter,
 };
 
 const TYPE_ID: &str = "nfm";
@@ -75,26 +76,6 @@ fn tx_inverter(s: &NfmEncoderSettings, rate: f64) -> Option<VoiceInverter> {
         .then(|| VoiceInverter::new(rate, s.inversion_hz))
 }
 
-fn check_encoder(s: &NfmEncoderSettings) -> Result<(), EncoderError> {
-    let rate = DESCRIPTOR.input_rate_hz;
-    if !(s.bandwidth_hz.is_finite() && s.bandwidth_hz > 0.0 && s.bandwidth_hz < rate) {
-        return Err(EncoderError::settings(
-            TYPE_ID,
-            format!("width must be in (0, {rate}) Hz, got {}", s.bandwidth_hz),
-        ));
-    }
-    if s.inversion && !is_supported_inversion(s.inversion_hz) {
-        return Err(EncoderError::settings(
-            TYPE_ID,
-            format!(
-                "inversion needs a carrier in {MIN_INVERSION_HZ}..={MAX_INVERSION_HZ} Hz, got {}",
-                s.inversion_hz
-            ),
-        ));
-    }
-    Ok(())
-}
-
 impl NativeModulator for NfmModulator {
     type Settings = NfmEncoderSettings;
 
@@ -103,7 +84,7 @@ impl NativeModulator for NfmModulator {
     }
 
     fn new(settings: &NfmEncoderSettings) -> Result<Self, EncoderError> {
-        check_encoder(settings)?;
+        settings_within(TYPE_ID, settings, nfm_encoder_form)?;
         let rate = DESCRIPTOR.input_rate_hz;
         Ok(Self {
             rate,
@@ -266,11 +247,16 @@ mod tests {
     }
 
     #[test]
-    fn tx_refuses_a_width_past_its_rate() {
-        let built = NfmModulator::new(&NfmEncoderSettings {
-            bandwidth_hz: 96_000.0,
-            ..NfmEncoderSettings::default()
-        });
-        assert!(matches!(built, Err(EncoderError::Settings { .. })));
+    fn tx_refuses_a_width_off_its_form() {
+        for bandwidth_hz in [96_000.0, 20_000.0, 0.0, f64::NAN] {
+            let built = NfmModulator::new(&NfmEncoderSettings {
+                bandwidth_hz,
+                ..NfmEncoderSettings::default()
+            });
+            assert!(
+                matches!(built, Err(EncoderError::Settings { .. })),
+                "{bandwidth_hz}"
+            );
+        }
     }
 }

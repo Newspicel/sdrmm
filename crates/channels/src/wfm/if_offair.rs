@@ -69,7 +69,7 @@ fn listen(band: &[Complex<f32>], filter: &IfFilter) -> Vec<f32> {
         ..
     } = ChannelFront::new(&params, MIX_RATE, 0.0).unwrap();
     let mut stage = IfStage::build(filter, wide_rate, TUNED_HZ, BLOCK).unwrap();
-    let mut wfm = WfmChannel::new(ChannelCtx { input_rate: RATE }, settings(params)).unwrap();
+    let mut wfm = WfmChannel::new(ChannelCtx::at(RATE), settings(params)).unwrap();
     let (mut baseband, mut filtered) = (Vec::new(), Vec::new());
     let mut out = ChannelOutputs::default();
     let mut audio = Vec::new();

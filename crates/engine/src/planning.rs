@@ -21,6 +21,36 @@ impl Deref for Described {
     }
 }
 
+impl Described {
+    /// `settings` as the decoder reads them, on a channel that holds `held`. The engine holds
+    /// these, so a face shows the settings in effect, and what was asked comes back once the
+    /// decoder takes it.
+    pub(crate) fn shaped(
+        &self,
+        held: Option<&ChannelSettings>,
+        mut settings: ChannelSettings,
+    ) -> Result<ChannelSettings, EngineError> {
+        let held = held.map(|held| &held.params);
+        settings.params = sdrmm_decoder::reshape(self.0.as_ref(), held, &settings.params)?;
+        Ok(settings)
+    }
+
+    /// `settings` shaped again from what was asked, for a decoder that replaced the one that
+    /// shaped them.
+    pub(crate) fn reshaped(
+        &self,
+        settings: &ChannelSettings,
+    ) -> Result<ChannelSettings, EngineError> {
+        self.shaped(
+            None,
+            ChannelSettings {
+                params: settings.params.asking(),
+                ..settings.clone()
+            },
+        )
+    }
+}
+
 pub(crate) fn descriptor_for(params: &ChannelParams) -> Result<Described, EngineError> {
     let type_id = params.type_id();
     sdrmm_decoder::registry()
@@ -34,19 +64,9 @@ pub(crate) fn validate_channel(
     descriptor: &ChannelDescriptor,
     settings: &ChannelSettings,
 ) -> Result<(), EngineError> {
-    if !settings.frequency_hz.is_finite() {
-        return Err(ChannelError::InvalidSettings(format!(
-            "frequency_hz must be a finite frequency, got {}",
-            settings.frequency_hz
-        ))
-        .into());
-    }
     settings
         .check_limits(&descriptor.settings)
         .map_err(|reason| EngineError::from(ChannelError::InvalidSettings(reason)))?;
-    if let Err(reason) = settings.blanker.validate() {
-        return Err(ChannelError::InvalidSettings(reason).into());
-    }
     if settings.blanker.enabled && !descriptor.has_audio {
         return Err(ChannelError::InvalidSettings(format!(
             "{} produces no audio, so it has no use for a noise blanker",

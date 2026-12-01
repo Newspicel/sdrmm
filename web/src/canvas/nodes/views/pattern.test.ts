@@ -1,4 +1,7 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { BeamPattern } from "./BeamPattern";
 import { amplitudePercent, angleGap, patternPath, weightTitle } from "./pattern";
 
 describe("lane weights", () => {
@@ -19,6 +22,14 @@ describe("lane weights", () => {
 });
 
 describe("beam pattern", () => {
+  it("draws an ordinary null neutral and one beside the steer in warning", () => {
+    const view = { pattern: [], weights: [], steer_deg: 90, nulls_deg: [10, 95] };
+    const html = renderToStaticMarkup(createElement(BeamPattern, { view, dim: false }));
+    expect(html).toContain("stroke-ink-dim");
+    expect(html).toContain("stroke-warn");
+    expect(html).not.toContain("stroke-danger");
+  });
+
   it("measures the gap between two angles round the circle", () => {
     expect(angleGap(355, 3)).toBe(8);
     expect(angleGap(10, 190)).toBe(180);

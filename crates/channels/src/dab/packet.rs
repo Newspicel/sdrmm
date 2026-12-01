@@ -1,7 +1,10 @@
 use sdrmm_dsp::{GF256_PRIMITIVE, ReedSolomon, crc32_mpeg};
 use sdrmm_wire::BroadcastData;
 
-use super::pad::{Event, crc_ok, mot::Mot};
+use super::pad::{
+    Event, crc_ok,
+    mot::{self, Mot},
+};
 
 mod group;
 
@@ -81,6 +84,7 @@ impl PacketData {
             }
             self.fec_aligned = true;
             let mut corrected = [0u8; APPLICATION];
+            corrected.copy_from_slice(&self.pending[at..at + APPLICATION]);
             let mut valid = true;
             for row in 0..12 {
                 let mut word = [0u8; 204];
@@ -94,18 +98,16 @@ impl PacketData {
                 }
                 if self.rs.decode(&mut word).is_none() {
                     valid = false;
-                    break;
+                    continue;
                 }
                 for column in 0..188 {
                     corrected[column * 12 + row] = word[column];
                 }
             }
-            if valid {
-                self.packets(&corrected, events);
-            } else {
-                self.active = false;
+            if !valid {
                 events.push(Event::Error("Uncorrectable DAB packet-mode FEC frame"));
             }
+            self.packets(&corrected, events);
             at += FEC_FRAME;
         }
         self.pending.drain(..at);
@@ -195,6 +197,8 @@ impl PacketData {
                     Err(error) => events.push(Event::Error(error)),
                 }
             }
+            events.extend((0..self.groups.take_dropped()).map(|_| Event::Error(group::DROPPED)));
+            events.extend((0..self.mot.take_dropped()).map(|_| Event::Error(mot::DROPPED)));
             self.group = group;
             self.group.clear();
         }

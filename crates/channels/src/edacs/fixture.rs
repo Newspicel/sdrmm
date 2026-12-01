@@ -10,7 +10,7 @@ pub(crate) fn edacs_decoder() -> Positive {
         r#""source":4660"#,
         r#""site_id":2"#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

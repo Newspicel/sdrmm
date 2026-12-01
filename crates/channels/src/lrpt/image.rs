@@ -65,8 +65,18 @@ pub struct Imagery {
     anchor: Option<i64>,
     sequence: Option<(u16, i64)>,
     rows: usize,
+    /// The row the latest packet went to.
+    open: usize,
     packets_lost: u32,
     block: Block,
+}
+
+/// What a pass draws: red and blue together, or the one channel that got the most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    Nothing,
+    Composite,
+    Plane(usize),
 }
 
 fn row_of(distance: i64) -> Option<usize> {
@@ -84,6 +94,7 @@ impl Imagery {
             anchor: None,
             sequence: None,
             rows: 0,
+            open: 0,
             packets_lost: 0,
             block: [0; MCU_SIDE * MCU_SIDE],
         }
@@ -97,6 +108,7 @@ impl Imagery {
         self.anchor = None;
         self.sequence = None;
         self.rows = 0;
+        self.open = 0;
         self.packets_lost = 0;
     }
 
@@ -113,6 +125,12 @@ impl Imagery {
     #[must_use]
     pub fn lines(&self) -> u16 {
         (self.rows * MCU_SIDE) as u16
+    }
+
+    /// Lines no later packet changes: those above the row the latest went to.
+    #[must_use]
+    pub fn settled(&self) -> usize {
+        self.open * MCU_SIDE
     }
 
     #[must_use]
@@ -194,6 +212,7 @@ impl Imagery {
             return Placement::Ignored;
         };
         self.rows = self.rows.max(row + 1);
+        self.open = row;
         self.decode(slot, row, first_mcu, data)
     }
 
@@ -215,12 +234,14 @@ impl Imagery {
 
     #[must_use]
     pub fn label(&self) -> String {
-        match self.composite() {
-            Some(_) => "LRPT 221".to_owned(),
-            None => self
-                .strongest()
+        match self.look() {
+            Shown::Composite => "LRPT 221".to_owned(),
+            Shown::Plane(slot) => self
+                .planes
+                .get(slot)
                 .and_then(|plane| plane.apid)
                 .map_or_else(|| "LRPT".to_owned(), |apid| format!("LRPT APID {apid}")),
+            Shown::Nothing => "LRPT".to_owned(),
         }
     }
 
@@ -228,41 +249,50 @@ impl Imagery {
         Some((self.plane(RED_APID)?, self.plane(BLUE_APID)?))
     }
 
-    fn strongest(&self) -> Option<&Plane> {
-        self.planes
-            .iter()
-            .filter(|plane| plane.apid.is_some())
-            .max_by_key(|plane| plane.blocks)
+    fn strongest(&self) -> Option<usize> {
+        (0..SLOTS)
+            .filter(|&slot| self.planes[slot].apid.is_some())
+            .max_by_key(|&slot| self.planes[slot].blocks)
     }
 
+    /// What the pass so far draws.
     #[must_use]
-    pub fn snapshot(&self) -> VideoPicture {
-        let pixels = self.rows * MCU_SIDE * WIDTH;
-        let mut rgb = vec![0u8; pixels * 3];
-        let mut luma = vec![0u8; pixels];
-        if let Some((red, blue)) = self.composite() {
-            for (index, (pixel, value)) in rgb
-                .as_chunks_mut::<3>()
-                .0
-                .iter_mut()
-                .zip(&mut luma)
-                .enumerate()
-            {
-                let (r, b) = (red.pixels[index], blue.pixels[index]);
-                *pixel = [r, r, b];
-                *value = ((u32::from(r) * 886 + u32::from(b) * 114) / 1000) as u8;
-            }
-        } else if let Some(plane) = self.strongest() {
-            luma.copy_from_slice(&plane.pixels[..pixels]);
-            for (pixel, &value) in rgb.as_chunks_mut::<3>().0.iter_mut().zip(&luma) {
-                *pixel = [value; 3];
-            }
+    pub fn look(&self) -> Shown {
+        if self.composite().is_some() {
+            Shown::Composite
+        } else {
+            self.strongest().map_or(Shown::Nothing, Shown::Plane)
         }
-        VideoPicture {
-            width: WIDTH as u16,
-            height: self.lines(),
-            luma,
-            rgb,
+    }
+
+    /// Draws the pass from line `from` on as `shown` draws it on `picture`, which carries the
+    /// lines above.
+    pub fn draw(&self, shown: Shown, from: usize, picture: &mut VideoPicture) {
+        let lines = picture.lines_from(WIDTH as u16, self.lines(), from);
+        let filled = lines.first * WIDTH..self.rows * MCU_SIDE * WIDTH;
+        match shown {
+            Shown::Composite => {
+                let Some((red, blue)) = self.composite() else {
+                    return;
+                };
+                let levels = red.pixels[filled.clone()].iter().zip(&blue.pixels[filled]);
+                for ((pixel, value), (&r, &b)) in
+                    lines.rgb.iter_mut().zip(lines.luma.iter_mut()).zip(levels)
+                {
+                    *pixel = [r, r, b];
+                    *value = ((u32::from(r) * 886 + u32::from(b) * 114) / 1000) as u8;
+                }
+            }
+            Shown::Plane(slot) => {
+                let Some(plane) = self.planes.get(slot) else {
+                    return;
+                };
+                lines.luma.copy_from_slice(&plane.pixels[filled]);
+                for (pixel, &value) in lines.rgb.iter_mut().zip(lines.luma.iter()) {
+                    *pixel = [value; 3];
+                }
+            }
+            Shown::Nothing => {}
         }
     }
 }

@@ -8,7 +8,7 @@ use sdrmm_wire::{StreamOutNode, StreamOutStatus, stream_out_path};
 use tokio::sync::broadcast;
 
 /// Chunks a slow HTTP viewer may fall behind before it skips ahead.
-const VIEWER_QUEUE: usize = 512;
+pub(super) const VIEWER_QUEUE: usize = 512;
 
 /// What a node's encoder shares with its viewers and its status.
 pub(super) struct Stream {

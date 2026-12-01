@@ -10,7 +10,7 @@ use std::{
 
 use sdrmm_device::{
     Block, BlockGap, BlockPool, ByteCoding, ByteConverter, CaptureRadio, CaptureStream,
-    DeviceError, Next, StreamFailure, lock,
+    DeviceError, Loss, Next, StreamFailure, lock,
     net::{Endpoint, udp_receiver},
 };
 
@@ -97,8 +97,8 @@ struct State {
     tracker: Tracker,
     datagram: Vec<u8>,
     held: bool,
-    carried: Option<BlockGap>,
-    returned: Option<BlockGap>,
+    carried: BlockGap,
+    returned: BlockGap,
     malformed: u64,
 }
 
@@ -109,13 +109,6 @@ pub(crate) struct NetStream {
     stop: Stop,
     state: Mutex<State>,
     failure: Mutex<Option<StreamFailure>>,
-}
-
-fn merge(first: Option<BlockGap>, second: BlockGap) -> BlockGap {
-    first.map_or(second, |first| BlockGap {
-        exact: first.exact + second.exact,
-        estimated: first.estimated + second.estimated,
-    })
 }
 
 impl NetStream {
@@ -129,8 +122,8 @@ impl NetStream {
                 tracker: Tracker::default(),
                 datagram: vec![0; PACKET_BYTES + 1],
                 held: false,
-                carried: None,
-                returned: None,
+                carried: BlockGap::default(),
+                returned: BlockGap::default(),
                 malformed: 0,
             }),
             failure: Mutex::new(None),
@@ -167,7 +160,7 @@ impl NetStream {
     fn gather(&self, state: &mut State, timeout: Duration) -> Result<Option<Block>, DeviceError> {
         let mut block = self.pool.take(BLOCK_BYTES);
         let mut filled = 0;
-        let mut gap = state.carried.take();
+        let mut gap = std::mem::take(&mut state.carried);
         let deadline = Instant::now() + timeout;
         loop {
             if std::mem::take(&mut state.held) {
@@ -180,11 +173,11 @@ impl NetStream {
                 None | Some(Placed::Stale) => {}
                 Some(Placed::After(found)) if filled > 0 => {
                     state.held = true;
-                    state.carried = Some(found);
+                    state.carried = found;
                     break;
                 }
                 Some(Placed::After(found)) => {
-                    gap = Some(merge(gap, found));
+                    gap += found;
                     state.held = true;
                 }
                 Some(Placed::Next) => state.held = true,
@@ -232,12 +225,8 @@ impl CaptureStream for NetStream {
         }
     }
 
-    fn dropped(&self) -> u64 {
-        0
-    }
-
-    fn block_gap(&self, _block: &Block, _bytes_per_sample: u64) -> Option<BlockGap> {
-        lock(&self.state).returned.take()
+    fn loss(&self, _block: &Block, _bytes_per_sample: u64) -> Loss {
+        Loss::samples(std::mem::take(&mut lock(&self.state).returned))
     }
 
     fn failure(&self) -> StreamFailure {
@@ -339,16 +328,10 @@ mod tests {
         let first = block(&stream);
         assert_eq!(first.len(), 2 * PAYLOAD_BYTES);
         assert_eq!((first[0], first[PAYLOAD_BYTES]), (1, 2));
-        assert_eq!(stream.block_gap(&first, 2), None);
+        assert_eq!(stream.loss(&first, 2), Loss::None);
         let second = block(&stream);
         assert_eq!((second.len(), second[0]), (PAYLOAD_BYTES, 3));
-        assert_eq!(
-            stream.block_gap(&second, 2),
-            Some(BlockGap {
-                exact: 672,
-                estimated: 0
-            })
-        );
+        assert_eq!(stream.loss(&second, 2), Loss::exact(672));
 
         let mut tuned = esp32().defaults();
         tuned.center_mhz = 2_450;

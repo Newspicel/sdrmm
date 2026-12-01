@@ -40,6 +40,11 @@ where
         self.line.reset();
     }
 
+    #[cfg(test)]
+    pub(crate) fn folded(&self) -> bool {
+        self.plan.folded()
+    }
+
     pub(crate) fn process(&mut self, input: &[T], out: &mut Vec<T>) {
         out.clear();
         for chunk in input.chunks(self.line.room()) {

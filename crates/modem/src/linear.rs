@@ -24,7 +24,7 @@ pub use demod::{
 pub use dense::{DEFAULT_EQUALISER_TAPS, DenseError, DenseQamDemod, DenseState};
 pub use differential::{DifferentialDetector, differential_detect};
 pub use envelope::{EnvelopeDemod, EnvelopeTiming, slice_amplitude};
-pub use equaliser::{Equaliser, EqualiserConfig, EqualiserError};
+pub use equaliser::{Equaliser, EqualiserConfig, EqualiserError, TrainedEqualiser};
 pub use frontend::{FrontCorrection, FrontEstimator};
 pub use modulator::LinearMod;
 pub use params::{LinearError, LinearParams};

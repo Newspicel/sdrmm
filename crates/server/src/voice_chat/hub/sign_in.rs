@@ -8,6 +8,7 @@ use sdrmm_wire::{Account, AccountService, MatrixLogin, MatrixSignInPrompt, Matri
 use tokio::sync::oneshot;
 
 use super::{Sessions, lock, save};
+use crate::supervise;
 
 const DEVICE_NAME: &str = "sdrmm";
 const FAILED: &str = "Sign-in failed";
@@ -63,7 +64,12 @@ impl Sessions {
             expires_in_s: u32::try_from(started.expires_in.as_secs()).unwrap_or(u32::MAX),
         };
         let attempt = self.show_sign_in(&account.id, prompt.clone());
-        tokio::spawn(self.finish_sign_in(account.id.clone(), attempt, started.done));
+        let finisher = supervise::spawn(
+            "Matrix sign-in",
+            self.clone()
+                .finish_sign_in(account.id.clone(), attempt, started.done),
+        );
+        lock(&self.finishers).insert(account.id, finisher);
         Ok(prompt)
     }
 

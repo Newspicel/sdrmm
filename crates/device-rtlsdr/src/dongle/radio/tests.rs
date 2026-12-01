@@ -260,6 +260,17 @@ fn direct_sampling_bypasses_the_tuner() {
 }
 
 #[test]
+fn a_negative_ppm_still_reaches_the_top_of_direct_sampling() {
+    let (mut radio, fake) = generic();
+    radio.set_ppm(-1).unwrap();
+    radio.set_direct_sampling(DirectSampling::Q).unwrap();
+    fake.clear();
+    radio.set_center(DIRECT_MAX_HZ).unwrap();
+    assert_eq!(radio.center_hz(), Some(DIRECT_MAX_HZ));
+    assert_eq!(if_writes(&fake), [[0x20, 0x00, 0x01]]);
+}
+
+#[test]
 fn the_i_branch_selects_the_other_adc() {
     let (mut radio, fake) = generic();
     radio.set_direct_sampling(DirectSampling::I).unwrap();

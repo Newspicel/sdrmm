@@ -15,7 +15,7 @@ use sdrmm_dsp::coding::bits::{BitReader, BitWriter};
 use super::{
     MAX_FILL_BYTES, SBR_EXTENSION,
     syntax::{
-        IcsInfo, Section, read_codeword, read_sections, skip_scalefactors, standard_positions,
+        IcsInfo, Section, read_codeword, read_sections_into, skip_scalefactors, standard_positions,
     },
 };
 
@@ -82,35 +82,63 @@ struct Parsed {
     sbr: Option<Range<usize>>,
 }
 
-/// Rewrites one HDC frame as a raw data block into `out`.
-pub fn raw_frame(frame: &[u8], out: &mut Vec<u8>) -> Result<(), &'static str> {
+/// The sections of the longest frame: eight groups, a section a band.
+const MOST_SECTIONS: usize = 8 * (BANDS_SHORT.len() - 1);
+
+/// Rewrites HDC frames as raw data blocks in room held from the start, so a frame costs the
+/// DSP thread no allocation.
+pub struct Rewriter {
+    sections: Vec<Section>,
+}
+
+impl Default for Rewriter {
+    fn default() -> Self {
+        Self {
+            sections: Vec::with_capacity(MOST_SECTIONS.max(BANDS_LONG.len())),
+        }
+    }
+}
+
+impl Rewriter {
+    /// Rewrites one HDC frame as a raw data block into `out`, whose room it reuses. `out` is
+    /// left empty for a frame it refuses.
+    pub fn raw_frame(&mut self, frame: &[u8], out: &mut Vec<u8>) -> Result<(), &'static str> {
+        let parsed = parse(frame, &mut self.sections)?;
+        let mut writer = BitWriter::reusing(std::mem::take(out));
+        let written = write(&mut writer, frame, &parsed);
+        *out = writer.into_bytes();
+        if written.is_err() {
+            out.clear();
+        }
+        written
+    }
+}
+
+fn write(writer: &mut BitWriter, frame: &[u8], parsed: &Parsed) -> Result<(), &'static str> {
     let reader = BitReader::new(frame);
-    let parsed = parse(frame)?;
-    let mut writer = BitWriter::with_capacity(frame.len() + 16);
     if parsed.stereo {
         writer.put(1, 3);
         writer.put(0, 4);
         writer.bit(true);
-        write_info(&mut writer, parsed.info);
+        write_info(writer, parsed.info);
         writer.copy(&reader, parsed.ms.start, parsed.ms.end);
     } else {
         writer.put(0, 3);
         writer.put(0, 4);
     }
     for channel in parsed.channels.iter().flatten() {
-        write_channel(&mut writer, &reader, channel, parsed.info, parsed.stereo);
+        write_channel(writer, &reader, channel, parsed.info, parsed.stereo);
     }
-    if let Some(sbr) = parsed.sbr {
-        write_sbr(&mut writer, &reader, sbr, parsed.stereo)?;
+    if let Some(sbr) = parsed.sbr.clone() {
+        write_sbr(writer, &reader, sbr, parsed.stereo)?;
     }
     writer.put(ID_END, 3);
     writer.align();
-    out.clear();
-    out.extend_from_slice(writer.bytes());
     Ok(())
 }
 
-fn parse(frame: &[u8]) -> Result<Parsed, &'static str> {
+/// Reads where each part of `frame` lies, with `sections` as scratch.
+fn parse(frame: &[u8], sections: &mut Vec<Section>) -> Result<Parsed, &'static str> {
     let stereo = stereo(frame)?;
     let mut reader = BitReader::new(frame);
     reader.skip(3).ok_or(DAMAGED)?;
@@ -143,7 +171,7 @@ fn parse(frame: &[u8]) -> Result<Parsed, &'static str> {
     }
     let mut channels = [None, None];
     for (slot, tns) in channels[..count].iter_mut().zip(tns) {
-        *slot = Some(read_channel(&mut reader, info, offsets, tns).ok_or(DAMAGED)?);
+        *slot = Some(read_channel(&mut reader, info, offsets, tns, sections).ok_or(DAMAGED)?);
     }
     let sbr =
         (reader.remaining() > 4 && reader.read(3) == Some(ID_FIL) && reader.flag() == Some(true))
@@ -180,14 +208,15 @@ fn read_channel(
     info: IcsInfo,
     offsets: &[u16],
     tns: Option<Range<usize>>,
+    parsed: &mut Vec<Section>,
 ) -> Option<Channel> {
     let gain = reader.read(8)?;
     let start = reader.position();
-    let parsed: Vec<Section> = read_sections(reader, info, false)?;
+    read_sections_into(reader, info, false, parsed)?;
     let sections = start..reader.position();
-    let scalefactors = skip_scalefactors(reader, info, &parsed)?;
+    let scalefactors = skip_scalefactors(reader, info, parsed)?;
     let start = reader.position();
-    for (codebook, _, _) in standard_positions(info, &parsed, offsets) {
+    for (codebook, _, _) in standard_positions(info, parsed, offsets) {
         read_codeword(reader, codebook)?;
     }
     Some(Channel {
@@ -287,7 +316,8 @@ fn write_sbr(
     if !stereo {
         let mut probe = reader.clone();
         probe.seek(sbr.start);
-        skipped = Some(sbr_extra_bit(&mut probe).ok_or(DAMAGED)?);
+        let at = sbr_extra_bit(&mut probe).filter(|&bit| bit < sbr.end);
+        skipped = Some(at.ok_or(DAMAGED)?);
     }
     let bits = sbr.len() - usize::from(skipped.is_some());
     let bytes = (bits + 4).div_ceil(8);

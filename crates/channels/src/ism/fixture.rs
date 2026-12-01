@@ -9,7 +9,7 @@ pub(crate) fn ism_decoder() -> Positive {
         r#""temperature_c":19.0"#,
         r#""humidity_pct":71"#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

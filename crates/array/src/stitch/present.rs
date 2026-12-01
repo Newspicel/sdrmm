@@ -1,5 +1,5 @@
 use sdrmm_wire::channel::ChannelStatus;
-use sdrmm_wire::present::{Unit, count, fields, number};
+use sdrmm_wire::present::{Unit, count, face_fields, number};
 use sdrmm_wire::processor::view::{Cell, ProcessorView, TableRow, TableView};
 
 use super::{StitchLane, StitchReading};
@@ -35,7 +35,7 @@ fn lane_row(lane: &StitchLane) -> TableRow {
 
 impl Report for StitchReading {
     fn status(&self) -> ChannelStatus {
-        ChannelStatus::readouts(fields(&[
+        ChannelStatus::readouts(face_fields(&[
             (
                 "center",
                 "Center",

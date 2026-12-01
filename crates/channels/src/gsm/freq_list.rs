@@ -1,4 +1,6 @@
 const LIST_OCTETS: usize = 16;
+/// The channels one list names at most, a channel a bit.
+pub(crate) const MOST_LISTED: usize = LIST_OCTETS * 8;
 const ARFCN_SPACE: u16 = 1024;
 const BITMAP_ZERO_HIGHEST: u16 = 124;
 const VARIABLE_BITS: u16 = 111;

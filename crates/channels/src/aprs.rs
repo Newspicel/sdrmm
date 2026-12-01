@@ -17,8 +17,11 @@ use num_complex::Complex;
 use sdrmm_dsp::{SoftFrame, hdlc_repair};
 use sdrmm_modem::cpm::Mapping;
 use sdrmm_modem::packet::{
-    PacketMode, PacketReceiver, RecentFrames,
-    ax25::{ADDRESS_LEN, CONTROL_PF, CONTROL_UI, PID_NO_LAYER3, carries_pid, decode_address},
+    PacketMode, PacketReceiver, RecentFrames, Unmended,
+    ax25::{
+        ADDRESS_LEN, CONTROL_PF, CONTROL_UI, PID_NO_LAYER3, address_ends, carries_pid,
+        decode_address,
+    },
 };
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, DecoderEvent, DecoderFamily, EventKind};
 
@@ -51,9 +54,16 @@ const DEDUP_SAMPLES: u64 = 48_000;
 pub struct AprsChannel {
     receiver: PacketReceiver,
     recent: RecentFrames,
+    rejects: Unmended<{ 2 * ADDRESS_LEN }>,
+    /// The frame being checked, its weakest bits mended.
+    mended: Vec<u8>,
     levels: Vec<f32>,
     mapping: Mapping,
 }
+
+/// How long a frame no lane mended waits for another lane to decode the same addresses before
+/// it counts as rejected.
+const SETTLE_SAMPLES: u64 = 9_600;
 
 const fn packet_mode(mode: AprsMode) -> PacketMode {
     match mode {
@@ -71,19 +81,7 @@ fn receiver(mode: AprsMode) -> PacketReceiver {
 }
 
 fn params(settings: &ChannelSettings) -> Result<AprsParams, ChannelError> {
-    sdrmm_decoder::settings_of::<AprsParams>(settings)
-}
-
-fn check_params(p: &AprsParams) -> Result<(), ChannelError> {
-    let rate = DESCRIPTOR.input_rate_hz;
-    if p.bandwidth_hz.is_finite() && p.bandwidth_hz > 0.0 && p.bandwidth_hz < rate {
-        Ok(())
-    } else {
-        Err(ChannelError::InvalidSettings(format!(
-            "aprs bandwidth must be in (0, {rate}) Hz, got {}",
-            p.bandwidth_hz
-        )))
-    }
+    sdrmm_decoder::settings_within(settings, aprs_form)
 }
 
 pub(crate) fn occupied_band(p: &AprsParams) -> (f64, f64) {
@@ -91,10 +89,9 @@ pub(crate) fn occupied_band(p: &AprsParams) -> (f64, f64) {
     (-half, half)
 }
 
-pub(crate) fn channel_filter(p: &AprsParams) -> Result<FilterSpec, ChannelError> {
-    check_params(p)?;
+pub(crate) fn channel_filter(p: &AprsParams) -> FilterSpec {
     let (_, half) = occupied_band(p);
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, half))
+    FilterSpec::lowpass(CHANNEL_TAPS, half)
 }
 
 impl NativeChannel for AprsChannel {
@@ -104,20 +101,24 @@ impl NativeChannel for AprsChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let p = params(&settings)?;
-        check_params(&p)?;
         Ok(Self {
-            receiver: receiver(p.mode),
+            receiver: receiver(p.mode).holding(ctx.largest_block),
             recent: RecentFrames::new(DEDUP_SAMPLES),
-            levels: Vec::new(),
+            rejects: Unmended::new(SETTLE_SAMPLES),
+            mended: Vec::with_capacity(MAX_FRAME_BYTES),
+            levels: ctx.block(),
             mapping: Mapping::natural(2),
         })
     }
 }
 
 impl Channel for AprsChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let p = params(&settings)?;
-        check_params(&p)?;
         let wanted = receiver(p.mode);
         if wanted.mode() != self.receiver.mode() {
             self.receiver = wanted;
@@ -130,17 +131,25 @@ impl Channel for AprsChannel {
         let Self {
             receiver,
             recent,
+            rejects,
+            mended,
             levels,
             mapping,
         } = self;
         recent.advance(iq.len());
+        out.reject(rejects.advance(iq.len()));
         let events = &mut out.events;
-        let heard = |frame: SoftFrame<'_>| {
-            if let Some((packet, repaired)) = checked_packet(frame)
-                && recent.first(&repaired)
-            {
-                events.push(DecoderEvent::of(&packet));
+        let heard = |frame: SoftFrame<'_>| match checked(frame, mended) {
+            Ok(()) => {
+                rejects.decoded(mended);
+                if recent.first(mended)
+                    && let Some(packet) = parse_frame(mended)
+                {
+                    events.push(DecoderEvent::of(&packet));
+                }
             }
+            Err(Unheard::Corrupt) => rejects.failed(frame.bytes),
+            Err(Unheard::Noise) => {}
         };
         if !out.symbols.wanted() {
             receiver.process(iq, heard);
@@ -153,15 +162,48 @@ impl Channel for AprsChannel {
     }
 }
 
-/// The frame's packet and its bytes, the FCS checked or the weakest bits mended to it. Repair
-/// only runs on frames whose addresses already parse, so noise does not buy CRC trials.
-fn checked_packet(frame: SoftFrame<'_>) -> Option<(AprsPacket, Vec<u8>)> {
-    parse_frame(frame.bytes)?;
-    let mut bytes = frame.bytes.to_vec();
-    if !hdlc_repair(&mut bytes, frame.reliability) {
-        return None;
+#[derive(Debug, PartialEq, Eq)]
+enum Unheard {
+    Noise,
+    Corrupt,
+}
+
+/// Leaves the frame's bytes in `mended`, the FCS checked or the weakest bits mended to it,
+/// and laid out as a packet. Repair only runs on frames whose addresses already parse, so noise
+/// does not buy CRC trials.
+fn checked(frame: SoftFrame<'_>, mended: &mut Vec<u8>) -> Result<(), Unheard> {
+    if !framed(frame.bytes) {
+        return Err(Unheard::Noise);
     }
-    Some((parse_frame(&bytes)?, bytes))
+    if !frame.whole {
+        return Err(Unheard::Corrupt);
+    }
+    mended.clear();
+    mended.extend_from_slice(frame.bytes);
+    if hdlc_repair(mended, frame.reliability) && framed(mended) {
+        Ok(())
+    } else {
+        Err(Unheard::Corrupt)
+    }
+}
+
+/// Whether `frame` is laid out as a packet [`parse_frame`] reads: two to [`MAX_ADDRESSES`]
+/// addresses and a control octet. It builds nothing, so a frame that is not costs nothing.
+fn framed(frame: &[u8]) -> bool {
+    let Some(body) = frame.len().checked_sub(2).and_then(|len| frame.get(..len)) else {
+        return false;
+    };
+    let mut at = 0;
+    for count in 1..=MAX_ADDRESSES {
+        let Some(last) = body.get(at..at + ADDRESS_LEN).and_then(address_ends) else {
+            return false;
+        };
+        at += ADDRESS_LEN;
+        if last {
+            return count >= 2 && body.len() > at;
+        }
+    }
+    false
 }
 
 fn latin1(bytes: &[u8]) -> String {
@@ -594,10 +636,12 @@ fn speed_course(sp: u8, dc: u8, se: u8) -> Option<(Option<f64>, Option<f64>)> {
     Some((Some(f64::from(speed)), course_deg))
 }
 
+/// The status text past its device type code. APRS 1.2 reuses the APRS 1.0 telemetry flags
+/// `` ` `` and `'` as type codes, which Yaesu and most current radios send.
 fn mic_e_status(status: &[u8]) -> &[u8] {
     match status.first().copied() {
-        Some(MIC_E_CURRENT | MIC_E_OLD | MIC_E_OLD_BETA) => &[],
-        Some(b'>' | b']') => status.get(1..).unwrap_or_default(),
+        Some(MIC_E_OLD_BETA) => &[],
+        Some(b'>' | b']' | MIC_E_CURRENT | MIC_E_OLD) => status.get(1..).unwrap_or_default(),
         _ => status,
     }
 }
@@ -910,7 +954,7 @@ fn aprs_trial() -> sdrmm_wire::SignalTrial {
 
 pub(crate) fn aprs_decoder() -> Native<AprsParams> {
     let decoder = Native::new::<AprsChannel>(occupied_band)
-        .filter(channel_filter)
+        .filter(|p| Ok(channel_filter(p)))
         .home(144_800_000.0)
         .signatures(aprs_signatures)
         .trial(aprs_trial)
@@ -969,7 +1013,7 @@ mod tests {
     }
 
     fn channel(mode: AprsMode) -> AprsChannel {
-        AprsChannel::new(ChannelCtx { input_rate: RATE }, mode_settings(mode)).unwrap()
+        AprsChannel::new(ChannelCtx::at(RATE), mode_settings(mode)).unwrap()
     }
 
     fn transmitter(mode: AprsMode) -> AprsModulator {
@@ -1223,6 +1267,27 @@ mod tests {
         assert!(decode(AprsMode::Afsk1200, &iq).is_empty());
     }
 
+    fn settled(chan: &mut AprsChannel, iq: &[Complex<f32>]) -> (Vec<AprsPacket>, u32) {
+        let mut out = ChannelOutputs::default();
+        chan.process(iq, &mut out);
+        let silence = vec![Complex::new(0.0, 0.0); 2 * SETTLE_SAMPLES as usize];
+        chan.process(&silence, &mut out);
+        (packets(&out), out.losses().rejected())
+    }
+
+    #[test]
+    fn a_frame_no_lane_mends_counts_once_as_rejected() {
+        let iq = keyed_frames(AprsMode::Afsk1200, &[&position_frame()], 0x0501);
+        let (heard, rejected) = settled(&mut channel(AprsMode::Afsk1200), &iq);
+        assert!(heard.is_empty());
+        assert_eq!(rejected, 1);
+
+        let iq = keyed(AprsMode::Afsk1200, &position_frame());
+        let (heard, rejected) = settled(&mut channel(AprsMode::Afsk1200), &iq);
+        assert_eq!(heard.len(), 1);
+        assert_eq!(rejected, 0);
+    }
+
     #[test]
     fn a_weak_wrong_bit_is_repaired_and_a_confident_one_is_not() {
         let mut frame = position_frame();
@@ -1231,14 +1296,22 @@ mod tests {
         frame[bit / 8] ^= 1 << (bit % 8);
         let mut reliability = vec![1.0; frame.len() * 8];
         let heard = |reliability: &[f32]| {
-            checked_packet(SoftFrame {
+            let mut mended = Vec::new();
+            let soft = SoftFrame {
                 bytes: &frame,
                 reliability,
-            })
+                whole: true,
+            };
+            checked(soft, &mut mended).map(|()| parse_frame(&mended).expect("a packet"))
         };
-        assert!(heard(&reliability).is_none());
+        assert_eq!(heard(&reliability).err(), Some(Unheard::Corrupt));
         reliability[bit] = 0.1;
-        assert_position_packet(&heard(&reliability).expect("repaired").0);
+        assert_position_packet(&heard(&reliability).expect("repaired"));
+
+        let noise = [0xFFu8; MIN_FRAME_BYTES];
+        assert!(!framed(&noise));
+        assert_eq!(parse_frame(&noise), None);
+        assert!(framed(&frame));
     }
 
     #[test]
@@ -1480,12 +1553,27 @@ mod tests {
         let packet = mic_e_packet(&MicE {
             lat: 48.0,
             lon: 11.0,
-            status: "'7200007100",
+            status: "\u{1d}7200007100",
             ..MicE::default()
         });
         assert_eq!(packet.comment, None);
         assert_eq!(packet.altitude_ft, None);
         assert!(packet.lat.is_some(), "telemetry must not lose the position");
+    }
+
+    #[test]
+    fn mic_e_altitude_and_comment_survive_a_yaesu_type_code() {
+        for prefix in ["`", "'"] {
+            let status = format!("{prefix}\"4T}}146.520MHz_%");
+            let packet = mic_e_packet(&MicE {
+                lat: 48.0,
+                lon: 11.0,
+                status: &status,
+                ..MicE::default()
+            });
+            assert_eq!(packet.altitude_ft, Some(200), "{prefix}");
+            assert_eq!(packet.comment.as_deref(), Some("\"4T}146.520MHz_%"));
+        }
     }
 
     #[test]
@@ -1593,16 +1681,19 @@ mod tests {
     #[test]
     fn apply_switches_the_physical_layer() {
         let mut chan = channel(AprsMode::Afsk1200);
-        chan.apply(settings(
-            ChannelParams::new(
-                "aprs",
-                &AprsParams {
-                    mode: AprsMode::G3ruh9600,
-                    ..AprsParams::default()
-                },
-            )
-            .expect("aprs settings"),
-        ))
+        chan.apply(
+            settings(
+                ChannelParams::new(
+                    "aprs",
+                    &AprsParams {
+                        mode: AprsMode::G3ruh9600,
+                        ..AprsParams::default()
+                    },
+                )
+                .expect("aprs settings"),
+            ),
+            &mut ChannelOutputs::default(),
+        )
         .unwrap();
         let mut out = ChannelOutputs::default();
         chan.process(&keyed(AprsMode::G3ruh9600, &position_frame()), &mut out);
@@ -1619,13 +1710,6 @@ mod tests {
         let norm = space_gain.max(1.0);
         let sps = (RATE / AFSK_BAUD) as usize;
         let (mut tone, mut carrier) = (0.0f64, 0.0f64);
-        let mut state = seed | 1;
-        let mut uniform = move || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            ((state >> 11) as f64 + 0.5) / (1u64 << 53) as f64
-        };
         let mut iq = Vec::with_capacity(bits.len() * sps + 2_000);
         for _ in 0..1_000 {
             iq.push(Complex::new(0.0, 0.0));
@@ -1646,11 +1730,7 @@ mod tests {
         for _ in 0..1_000 {
             iq.push(Complex::new(0.0, 0.0));
         }
-        for s in &mut iq {
-            let r = (-2.0 * uniform().ln()).sqrt() * sigma;
-            let theta = TAU * uniform();
-            *s += Complex::new((r * theta.cos()) as f32, (r * theta.sin()) as f32);
-        }
+        sdrmm_decoder_test_support::add_awgn(&mut iq, sigma as f32, seed);
         iq
     }
 
@@ -1661,7 +1741,7 @@ mod tests {
                 let frame = AprsModulator::ui_frame("DL1ABC-9", "APRS", &["WIDE1-1"], &info);
                 let iq = twisted_afsk(&frame, twist_db, sigma, 0x51c0 + k);
                 let mut filter = sdrmm_decoder_test_support::built_filter(
-                    channel_filter(&AprsParams::default()).unwrap(),
+                    channel_filter(&AprsParams::default()),
                     DESCRIPTOR.input_rate_hz,
                 );
                 let mut selected = Vec::new();
@@ -1725,7 +1805,7 @@ mod tests {
     fn out_of_range_bandwidth_is_rejected() {
         for bad in [0.0, -1.0, 48_000.0, f64::NAN] {
             let built = AprsChannel::new(
-                ChannelCtx { input_rate: RATE },
+                ChannelCtx::at(RATE),
                 settings(
                     ChannelParams::new(
                         "aprs",
@@ -1747,21 +1827,19 @@ mod tests {
     #[test]
     fn mismatched_params_variant_is_rejected() {
         let mut chan = channel(AprsMode::Afsk1200);
-        let err = chan.apply(settings(ChannelParams::bare("nfm")));
-        assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
-        let built = AprsChannel::new(
-            ChannelCtx { input_rate: RATE },
+        let err = chan.apply(
             settings(ChannelParams::bare("nfm")),
+            &mut ChannelOutputs::default(),
         );
+        assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
+        let built = AprsChannel::new(ChannelCtx::at(RATE), settings(ChannelParams::bare("nfm")));
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
     }
 
     #[test]
     fn wrong_input_rate_is_rejected() {
         let built = AprsChannel::new(
-            ChannelCtx {
-                input_rate: 240_000.0,
-            },
+            ChannelCtx::at(240_000.0),
             settings(ChannelParams::new("aprs", &AprsParams::default()).expect("aprs settings")),
         );
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));

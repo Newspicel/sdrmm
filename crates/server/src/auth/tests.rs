@@ -842,6 +842,35 @@ async fn the_phone_listener_takes_no_session_cookie() {
 }
 
 #[test]
+fn every_account_and_phone_admin_route_needs_an_admin() {
+    use axum::http::Method;
+
+    let spec = serde_json::to_value(crate::openapi()).expect("OpenAPI");
+    let paths = spec["paths"].as_object().expect("paths");
+    let guarded = paths.iter().filter(|(path, _)| {
+        (path.starts_with("/api/accounts") || path.starts_with("/api/phones"))
+            && !matches!(path.as_str(), "/api/phones/pair" | "/api/phones/self")
+    });
+    for (path, item) in guarded {
+        for method in [
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+        ] {
+            if item[method.as_str().to_lowercase()].is_object() {
+                assert_eq!(
+                    super::roles::route_needs(&method, Some(path.as_str())),
+                    UserRole::Admin,
+                    "{method} {path}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn speaking_needs_an_operator() {
     let speak = sdrmm_wire::ClientCommand::Speak {
         node: "mic".to_owned(),

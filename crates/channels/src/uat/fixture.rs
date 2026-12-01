@@ -8,7 +8,7 @@ pub(crate) fn uat_decoder() -> Positive {
         r#""callsign":"N70FC""#,
         r#""location":"KPAO""#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

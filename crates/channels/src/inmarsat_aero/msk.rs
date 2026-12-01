@@ -1,12 +1,9 @@
 use std::f32::consts::{FRAC_1_PI, FRAC_PI_2, PI, TAU};
 
 use num_complex::Complex;
-use sdrmm_dsp::{design_lowpass_blackman_harris, fast_arg};
+use sdrmm_dsp::{SampleFir, design_lowpass_blackman_harris, fast_arg};
 
-use super::{
-    acquisition::{CoarseAcquisition, Lock},
-    taps::Fir,
-};
+use super::acquisition::{CoarseAcquisition, Lock};
 
 const MAG_ALPHA: f32 = 0.01;
 const LOCK_ALPHA: f32 = 0.01;
@@ -23,7 +20,7 @@ const CLEAN_ERROR: f32 = 0.1;
 pub(super) struct CoherentMsk {
     samples_per_bit: f64,
     fs: f64,
-    lowpass: Fir,
+    lowpass: SampleFir,
     acquisition: CoarseAcquisition,
     weights: Vec<f32>,
     early_late: usize,
@@ -54,13 +51,10 @@ impl CoherentMsk {
         Self {
             samples_per_bit,
             fs: channel_rate,
-            lowpass: Fir::new(
-                design_lowpass_blackman_harris(
-                    LOWPASS_TAPS,
-                    LOWPASS_BIT_RATE_FRACTION * bit_rate / channel_rate,
-                ),
-                1,
-            ),
+            lowpass: SampleFir::new(design_lowpass_blackman_harris(
+                LOWPASS_TAPS,
+                LOWPASS_BIT_RATE_FRACTION * bit_rate / channel_rate,
+            )),
             acquisition: CoarseAcquisition::new(
                 ACQUISITION_FFT,
                 channel_rate,
@@ -84,6 +78,11 @@ impl CoherentMsk {
     }
 
     /// The last block's in-phase decision points over their running level, near plus or minus one.
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub(super) fn hold(&mut self, block: usize) {
+        self.levels.reserve(block);
+    }
+
     pub(super) fn levels(&self) -> &[f32] {
         &self.levels
     }
@@ -111,7 +110,7 @@ impl CoherentMsk {
         }
         let mixed = sample * Complex::from_polar(1.0, -self.nco_phase);
         self.nco_phase = wrap(self.nco_phase + self.nco_freq);
-        let filtered = self.lowpass.filter(mixed);
+        let filtered = self.lowpass.push(mixed);
         self.head = (self.head + 1) % self.history.len();
         self.history[self.head] = filtered;
         let mut output = None;
@@ -203,8 +202,9 @@ fn wrap(phase: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::inmarsat_aero::{
-        decoder::CHANNEL_RATE, demod::MskDemod, modulate::modulate, tests::Gauss,
+        decoder::CHANNEL_RATE, demod::MskDemod, modulate::modulate, tests::add_es_n0_noise,
     };
+    use sdrmm_modem_test_support::ber::rng::Rng;
 
     const SETTLE_BITS: usize = 3_000;
 
@@ -220,11 +220,15 @@ mod tests {
             .fold(1.0, f64::min)
     }
 
+    fn random_bits(seed: u64) -> Vec<u8> {
+        let mut rng = Rng::new(seed);
+        (0..9_000).map(|_| (rng.next_u64() >> 63) as u8).collect()
+    }
+
     fn rates(rate: f64, cfo: f64, es_n0_db: f64) -> (f64, f64) {
-        let mut noise = Gauss(77);
-        let bits: Vec<u8> = (0..9_000).map(|_| u8::from(noise.sample() > 0.0)).collect();
+        let bits = random_bits(77);
         let mut iq = modulate(&bits, rate, CHANNEL_RATE, cfo, 1.0);
-        noise.add(&mut iq, 1.0, CHANNEL_RATE / rate, es_n0_db);
+        add_es_n0_noise(&mut iq, 1.0, CHANNEL_RATE / rate, es_n0_db, 78);
         let (mut coherent, mut discriminator) = (Vec::new(), Vec::new());
         CoherentMsk::new(CHANNEL_RATE, rate).process(&iq, &mut coherent);
         MskDemod::new(CHANNEL_RATE, rate).process(&iq, &mut discriminator);
@@ -251,8 +255,7 @@ mod tests {
 
     #[test]
     fn periodic_data_and_far_carriers_lock_true() {
-        let mut noise = Gauss(5);
-        let random: Vec<u8> = (0..9_000).map(|_| u8::from(noise.sample() > 0.0)).collect();
+        let random = random_bits(5);
         let period_12: Vec<u8> = random[..12].iter().copied().cycle().take(9_000).collect();
         let eights: Vec<u8> = [[1u8; 8], [0u8; 8]]
             .concat()

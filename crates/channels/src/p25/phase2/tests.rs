@@ -35,9 +35,7 @@ const DUID_FACCH_CLEAR: u8 = 15;
 
 fn channel(slots: P25p2Slots) -> P25p2Channel {
     P25p2Channel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(
             ChannelParams::of(&P25p2Params {
                 slots,

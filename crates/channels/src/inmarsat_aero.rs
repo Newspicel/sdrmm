@@ -18,7 +18,6 @@ mod receiver;
 mod satellite;
 mod state;
 mod su;
-mod taps;
 
 const INMARSAT_BAND: &[HzRange] = &[HzRange::mhz(1_525.0, 1_559.0)];
 
@@ -116,6 +115,9 @@ static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescrip
     ..ChannelDescriptor::default()
 });
 
+/// Room for the events one block decodes, held from the start.
+const EVENTS_ROOM: usize = 32;
+
 enum Receiver {
     Forward(Box<AeroChannelDecoder>, Vec<AeroEvent>),
     Burst(Box<BurstReceiver>),
@@ -139,31 +141,62 @@ impl Scope {
 }
 
 impl Receiver {
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    fn holding(self, block: usize) -> Self {
+        match self {
+            Self::Forward(decoder, events) => {
+                Self::Forward(Box::new(decoder.holding(block)), events)
+            }
+            Self::Burst(mut receiver) => {
+                receiver.hold(block);
+                Self::Burst(receiver)
+            }
+            Self::Circuit(mut receiver, events) => {
+                receiver.hold(block);
+                Self::Circuit(receiver, events)
+            }
+        }
+    }
+
     fn new(channel: AeroChannel) -> Self {
         match channel {
-            AeroChannel::P => Self::Forward(Box::new(AeroChannelDecoder::new()), Vec::new()),
+            AeroChannel::P => Self::Forward(
+                Box::new(AeroChannelDecoder::new()),
+                Vec::with_capacity(EVENTS_ROOM),
+            ),
             AeroChannel::Burst => Self::Burst(Box::new(BurstReceiver::new())),
-            AeroChannel::C => Self::Circuit(Box::new(CircuitReceiver::new()), Vec::new()),
+            AeroChannel::C => Self::Circuit(
+                Box::new(CircuitReceiver::new()),
+                Vec::with_capacity(EVENTS_ROOM),
+            ),
+        }
+    }
+
+    /// Hands out what a frame waiting for its successor holds, as when the stream ends here.
+    fn finish(&mut self, out: &mut ChannelOutputs) {
+        if let Self::Forward(decoder, events) = self {
+            decoder.finish(events, out.losses_mut());
+            publish(events.drain(..).map(|event| to_message(&event)), out);
         }
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
         let messages: Vec<DataLinkMessage> = match self {
             Self::Forward(decoder, events) => {
-                decoder.process(iq, events);
+                decoder.process(iq, events, out.losses_mut());
                 events.drain(..).map(|event| to_message(&event)).collect()
             }
-            Self::Burst(receiver) => receiver.process(iq).iter().map(burst_message).collect(),
+            Self::Burst(receiver) => receiver
+                .process(iq, out.losses_mut())
+                .iter()
+                .map(burst_message)
+                .collect(),
             Self::Circuit(receiver, events) => {
                 receiver.process(iq, events);
                 events.drain(..).map(circuit_message).collect()
             }
         };
-        out.events.extend(
-            messages
-                .into_iter()
-                .map(|message| DecoderEvent::tagged(EventKind::named("inmarsat_aero"), &message)),
-        );
+        publish(messages, out);
     }
 
     fn tap(&self, out: &mut ChannelOutputs, scope: &Scope) {
@@ -339,6 +372,14 @@ fn circuit_message(event: CircuitEvent) -> DataLinkMessage {
     )
 }
 
+fn publish(messages: impl IntoIterator<Item = DataLinkMessage>, out: &mut ChannelOutputs) {
+    out.events.extend(
+        messages
+            .into_iter()
+            .map(|message| DecoderEvent::tagged(EventKind::named("inmarsat_aero"), &message)),
+    );
+}
+
 impl NativeChannel for InmarsatAeroChannel {
     fn descriptor() -> &'static ChannelDescriptor {
         &DESCRIPTOR
@@ -348,20 +389,29 @@ impl NativeChannel for InmarsatAeroChannel {
         let channel = params(&settings)?.channel;
         Ok(Self {
             channel,
-            receiver: Receiver::new(channel),
+            receiver: Receiver::new(channel).holding(ctx.largest_block),
             scope: Scope::new()?,
         })
     }
 }
 
 impl Channel for InmarsatAeroChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let channel = params(&settings)?.channel;
         if channel != self.channel {
+            self.receiver.finish(out);
             self.channel = channel;
             self.receiver = Receiver::new(channel);
         }
         Ok(())
+    }
+
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        self.receiver.finish(out);
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {

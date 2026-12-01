@@ -42,6 +42,13 @@ describe("invalidateScope", () => {
     expect(client.getQueryState(STATE_KEY)?.isInvalidated).toBe(false);
   });
 
+  it("reads stored settings again when plugins reload, as the new build shapes them", () => {
+    const client = seeded();
+    client.setQueryData([...WORKSPACES_KEY, 1], {});
+    invalidateScope(client, { scope: "decoders" });
+    expect(client.getQueryState([...WORKSPACES_KEY, 1])?.isInvalidated).toBe(true);
+  });
+
   it("refreshes only the one workspace a dial step touched", () => {
     const client = seeded();
     client.setQueryData(WORKSPACES_KEY, { workspaces: [] });

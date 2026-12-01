@@ -79,43 +79,85 @@ impl Impairment for Multipath {
     }
 }
 
+/// One copy of the signal: `delay_samples` late, scaled by `gain` and turning at its own
+/// Doppler.
 #[derive(Clone, Copy, Debug)]
-pub struct MovingEcho {
+pub struct Path {
     delay_samples: usize,
-    relative_db: f64,
+    gain: f64,
     doppler_cycles_per_sample: f64,
 }
 
-impl MovingEcho {
+impl Path {
     #[must_use]
-    pub fn new(delay_samples: usize, relative_db: f64, doppler_cycles_per_sample: f64) -> Self {
+    pub fn new(delay_samples: usize, gain: f64, doppler_cycles_per_sample: f64) -> Self {
         Self {
             delay_samples,
-            relative_db,
+            gain,
             doppler_cycles_per_sample,
         }
     }
 
-    fn echo_at(&self, n: usize) -> Complex<f64> {
-        let r = 10f64.powf(self.relative_db / 20.0);
+    #[must_use]
+    pub fn direct() -> Self {
+        Self::new(0, 1.0, 0.0)
+    }
+
+    fn weight_at(&self, n: usize) -> Complex<f64> {
         let theta = std::f64::consts::TAU * (self.doppler_cycles_per_sample * n as f64).fract();
-        Complex::from_polar(r, theta)
+        Complex::from_polar(self.gain, theta)
     }
 }
 
-impl Impairment for MovingEcho {
+/// The signal heard over several paths at once, each with its own delay, gain and Doppler, summed
+/// at unit total power so the impairment moves no level a later SNR is set against.
+#[derive(Clone, Debug)]
+pub struct DopplerPaths {
+    paths: Vec<Path>,
+    scale: f64,
+}
+
+impl DopplerPaths {
+    /// # Panics
+    /// When no path carries power, since such a channel delivers nothing to normalise.
+    #[must_use]
+    pub fn new(paths: impl IntoIterator<Item = Path>) -> Self {
+        let paths: Vec<Path> = paths.into_iter().collect();
+        let power: f64 = paths.iter().map(|path| path.gain * path.gain).sum();
+        assert!(
+            power.is_finite() && power > 0.0,
+            "a channel needs a path that carries power"
+        );
+        Self {
+            paths,
+            scale: power.sqrt().recip(),
+        }
+    }
+
+    /// The direct path and one echo `relative_db` below it, turning at its Doppler.
+    #[must_use]
+    pub fn echo(delay_samples: usize, relative_db: f64, doppler_cycles_per_sample: f64) -> Self {
+        let gain = 10f64.powf(relative_db / 20.0);
+        Self::new([
+            Path::direct(),
+            Path::new(delay_samples, gain, doppler_cycles_per_sample),
+        ])
+    }
+}
+
+impl Impairment for DopplerPaths {
     fn apply(&self, x: &mut Vec<Complex<f32>>, _rng: &mut Rng) {
         let src = x.clone();
-        let r = 10f64.powf(self.relative_db / 20.0);
-        let scale = (1.0 + r * r).sqrt().recip();
         for (n, s) in x.iter_mut().enumerate() {
-            let direct = Complex::new(f64::from(src[n].re), f64::from(src[n].im));
-            let late = n
-                .checked_sub(self.delay_samples)
-                .map_or(Complex::new(0.0, 0.0), |i| {
-                    Complex::new(f64::from(src[i].re), f64::from(src[i].im)) * self.echo_at(n)
-                });
-            let y = (direct + late) * scale;
+            let y: Complex<f64> = self
+                .paths
+                .iter()
+                .filter_map(|path| {
+                    let v = src[n.checked_sub(path.delay_samples)?];
+                    Some(Complex::new(f64::from(v.re), f64::from(v.im)) * path.weight_at(n))
+                })
+                .sum::<Complex<f64>>()
+                * self.scale;
             *s = Complex::new(y.re as f32, y.im as f32);
         }
     }
@@ -125,7 +167,7 @@ impl Impairment for MovingEcho {
 mod tests {
     use num_complex::Complex;
 
-    use super::{MovingEcho, Multipath, MultipathProfile};
+    use super::{DopplerPaths, Multipath, MultipathProfile, Path};
     use crate::ber::{
         impair::{Impairment, mean_power, testutil::white},
         rng::Rng,
@@ -192,7 +234,7 @@ mod tests {
         let mut impulse = vec![Complex::new(0.0f32, 0.0); 64];
         impulse[10] = Complex::new(1.0, 0.0);
         let mut y = impulse.clone();
-        MovingEcho::new(5, 0.0, 0.01).apply(&mut y, &mut Rng::new(1));
+        DopplerPaths::echo(5, 0.0, 0.01).apply(&mut y, &mut Rng::new(1));
         let echo = Complex::new(f64::from(y[15].re), f64::from(y[15].im))
             / Complex::new(f64::from(y[10].re), f64::from(y[10].im));
         assert!(
@@ -227,5 +269,39 @@ mod tests {
             let ratio = mean_power(&y) / mean_power(&x);
             assert!((ratio - 1.0).abs() < 0.02, "power ratio {ratio}");
         }
+    }
+
+    #[test]
+    fn every_path_turns_at_its_own_doppler_at_unit_power() {
+        let mut impulse = vec![Complex::new(0.0f32, 0.0); 64];
+        impulse[10] = Complex::new(1.0, 0.0);
+        let mut y = impulse;
+        let paths = [
+            Path::direct(),
+            Path::new(3, 0.5, 0.02),
+            Path::new(7, 0.3, -0.02),
+        ];
+        DopplerPaths::new(paths).apply(&mut y, &mut Rng::new(1));
+        let at = |n: usize| Complex::new(f64::from(y[n].re), f64::from(y[n].im));
+        let scale = (1.0f64 + 0.25 + 0.09).sqrt().recip();
+        assert!((at(10).norm() - scale).abs() < 1e-6, "direct {}", at(10));
+        for (n, gain, doppler) in [(13, 0.5, 0.02), (17, 0.3, -0.02)] {
+            let echo = at(n) / at(10);
+            assert!((echo.norm() - gain).abs() < 1e-5, "echo at {n}: {echo}");
+            let want = std::f64::consts::TAU * (doppler * n as f64);
+            assert!(
+                (echo.arg() - want).abs() < 1e-5,
+                "echo at {n}: phase {}",
+                echo.arg()
+            );
+        }
+        let silent = (0..64).filter(|n| ![10, 13, 17].contains(n));
+        assert!(silent.into_iter().all(|n| at(n).norm() < 1e-9));
+    }
+
+    #[test]
+    #[should_panic(expected = "a channel needs a path that carries power")]
+    fn a_channel_without_power_is_refused() {
+        let _ = DopplerPaths::new([Path::new(2, 0.0, 0.1)]);
     }
 }

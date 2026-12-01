@@ -419,7 +419,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_grandchild_holding_the_pipes_does_not_wedge_the_probe() {
-        let (_dir, path) = helper("sleep 30 &\necho '[]'");
+        let (dir, path) = helper("sleep 30 &\necho $! > \"$0.pid\"\necho '[]'");
+        let _grandchild = Reaped(dir.path().join("helper.pid"));
         let start = Instant::now();
         let error = run(&path, "", Scope::Fast, None, Duration::from_millis(200))
             .expect_err("the reply never arrives whole");
@@ -490,6 +491,20 @@ mod tests {
         assert_eq!(reported.chars().count(), STDERR_TAIL + 1);
     }
 
+    /// Kills the process whose id a helper wrote here, so it does not outlive its test holding
+    /// every descriptor the test process had open.
+    #[cfg(unix)]
+    struct Reaped(PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for Reaped {
+        fn drop(&mut self) {
+            if let Ok(pid) = std::fs::read_to_string(&self.0) {
+                let _ = Command::new("kill").arg(pid.trim()).status();
+            }
+        }
+    }
+
     #[cfg(unix)]
     fn helper(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
         use std::os::unix::fs::PermissionsExt;
@@ -549,7 +564,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_wedged_helper_is_killed_and_reported() {
-        let (_dir, path) = helper("sleep 30");
+        let (_dir, path) = helper("exec sleep 30");
         let start = Instant::now();
         let error = run(&path, "", Scope::Fast, None, Duration::from_millis(200))
             .expect_err("probe must fail");

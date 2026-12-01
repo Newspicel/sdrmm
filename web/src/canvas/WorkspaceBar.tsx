@@ -12,6 +12,7 @@ import { useWorkspaceContext } from "./context";
 import { LinkQuality } from "./LinkQuality";
 import { NodePalette } from "./NodePalette";
 import { Peers } from "./Peers";
+import { ThreadFaults } from "./ThreadFaults";
 import { useAddNode } from "./useAddNode";
 import { WorkspaceMenu } from "./WorkspaceMenu";
 
@@ -151,6 +152,7 @@ export function WorkspaceBar({
       </Popover>
 
       <span className="ml-auto flex items-center gap-1">
+        <ThreadFaults />
         <LinkQuality />
         <Peers />
         <Rule />

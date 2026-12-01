@@ -3,6 +3,7 @@ use crate::gk2a_lrit::synth;
 use sdrmm_decoder_test_support::{at_snr, complex_noise, settings};
 use sdrmm_wire::ChannelParams;
 
+mod longest;
 mod recorded;
 
 const BLOCKS: [usize; 4] = [8_192, 1, 3_001, 40_000];
@@ -19,9 +20,7 @@ fn test_key() -> Gk2aKey {
 
 pub(super) fn channel(keys: Vec<Gk2aKey>) -> Gk2aLritChannel {
     Gk2aLritChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(ChannelParams::new("gk2a_lrit", &Gk2aLritParams { keys }).expect("settings")),
     )
     .expect("builds")
@@ -36,7 +35,7 @@ pub(super) struct Received {
 }
 
 pub(super) fn run(
-    chan: &mut Gk2aLritChannel,
+    chan: &mut impl Channel,
     iq: &[Complex<f32>],
     lens: &[usize],
     received: &mut Received,
@@ -50,18 +49,24 @@ pub(super) fn run(
         let end = (at + len).min(iq.len());
         out.reset();
         chan.process(&iq[at..end], &mut out);
-        received.progress += out.video.len();
-        received.images.append(&mut out.images);
+        received.take(&mut out);
+        at = end;
+    }
+}
+
+impl Received {
+    fn take(&mut self, out: &mut ChannelOutputs) {
+        out.drain_live(|_| self.progress += 1);
+        self.images.extend(out.drain_images());
         for event in out.events.drain(..) {
             if let Some(picture) = event.read::<Gk2aLritImage>() {
-                received.pictures.push(picture);
+                self.pictures.push(picture);
             } else if let Some(file) = event.read::<BroadcastData>() {
-                received.files.push(file);
+                self.files.push(file);
             } else {
                 panic!("unexpected event {event:?}");
             }
         }
-        at = end;
     }
 }
 
@@ -90,7 +95,7 @@ fn assert_text(received: &Received) {
 
 #[test]
 fn with_the_key_every_segment_draws() {
-    let mut chan = channel(vec![test_key()]);
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(channel(vec![test_key()]));
     let mut received = Received::default();
     run(&mut chan, &synth::transmission(), &BLOCKS, &mut received);
     assert_eq!(received.images.len(), 1);
@@ -107,7 +112,7 @@ fn with_the_key_every_segment_draws() {
     assert_text(&received);
     assert_eq!(received.files.len(), 1);
     assert!(received.progress >= 9);
-    assert_eq!(chan.rejected(), 0);
+    assert_eq!(chan.losses().rejected(), 0);
 }
 
 #[test]
@@ -127,7 +132,9 @@ fn without_the_key_the_locked_segment_is_handed_on_whole() {
         sdrmm_modem::xrit::Headers::parse(&locked.bytes).and_then(sdrmm_modem::xrit::Headers::key),
         Some(synth::KEY_INDEX)
     );
-    chan.retuned();
+    let mut out = ChannelOutputs::default();
+    chan.retuned(&mut out);
+    received.take(&mut out);
     run(&mut chan, &[Complex::default(); 16], &BLOCKS, &mut received);
     assert_eq!(received.images.len(), 1);
     assert!(!received.images[0].complete);
@@ -153,18 +160,16 @@ fn noise_an_offset_and_an_inverted_carrier_still_decode() {
 #[test]
 fn pure_noise_emits_nothing() {
     let noise = complex_noise(9, 0.5, (2.0 * INPUT_RATE_HZ) as usize);
-    let mut chan = channel(Vec::new());
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(channel(Vec::new()));
     let mut received = Received::default();
     run(&mut chan, &noise, &BLOCKS, &mut received);
     assert!(received.images.is_empty() && received.files.is_empty());
-    assert_eq!(chan.rejected(), 0);
+    assert_eq!(chan.losses().rejected(), 0);
 }
 
 #[test]
 fn bad_keys_params_and_rates_are_rejected() {
-    let ctx = ChannelCtx {
-        input_rate: INPUT_RATE_HZ,
-    };
+    let ctx = ChannelCtx::at(INPUT_RATE_HZ);
     let short = Gk2aLritParams {
         keys: vec![Gk2aKey {
             index: 1,
@@ -174,9 +179,7 @@ fn bad_keys_params_and_rates_are_rejected() {
     let params = ChannelParams::new("gk2a_lrit", &short).expect("settings");
     assert!(Gk2aLritChannel::new(ctx, settings(params)).is_err());
     assert!(Gk2aLritChannel::new(ctx, settings(ChannelParams::bare("nfm"))).is_err());
-    let slow = ChannelCtx {
-        input_rate: 48_000.0,
-    };
+    let slow = ChannelCtx::at(48_000.0);
     let params = ChannelParams::new("gk2a_lrit", &Gk2aLritParams::default()).expect("settings");
     assert!(Gk2aLritChannel::new(slow, settings(params)).is_err());
 }

@@ -42,6 +42,7 @@ export function CalibrationPanel({
   const [slot, setSlot] = useState(0);
   const [pending, setPending] = useState<string | null>(null);
   const calibrate = useMutation({
+    meta: { errors: "inline" },
     mutationFn: async ({ step }: { step: CalibrationStep; key: string }) =>
       nanoVnaCalibration(
         await runTool(

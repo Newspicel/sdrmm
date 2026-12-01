@@ -149,6 +149,26 @@ impl Drop for Presence {
     }
 }
 
+/// Runs a runner thread's body. A panic in it is logged with what it said, then goes on to
+/// whoever joins the thread.
+pub(super) fn heard(body: impl FnOnce()) {
+    let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) else {
+        return;
+    };
+    let said = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("no message");
+    tracing::error!(
+        thread = std::thread::current().name().unwrap_or("radar"),
+        panic = said,
+        "a radar thread panicked"
+    );
+    std::panic::resume_unwind(payload);
+}
+
+/// Starts a runner thread. If its body panics, the runner is dead and says so.
 fn spawn(
     name: &str,
     shared: &Arc<Shared>,
@@ -164,7 +184,7 @@ fn spawn(
             if let Some(host) = host {
                 host.raise();
             }
-            body();
+            heard(body);
         })
         .map_err(|error| ChannelError::Unsupported(format!("Radar thread did not start: {error}")))
 }

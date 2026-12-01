@@ -57,6 +57,7 @@ export const IF_LIMITS = {
   edgeHz: IF_FILTER_LIMITS.edge_hz,
   notchWidthHz: IF_FILTER_LIMITS.notch_width_hz,
   notchWidthSeedHz: IF_FILTER_LIMITS.notch_width_seed_hz,
+  passbandHz: IF_FILTER_LIMITS.passband_hz,
 } as const;
 
 export type IfEdge = "low_hz" | "high_hz";
@@ -67,6 +68,11 @@ export function ownIfEdgeHz(edge: IfEdge, own: ChannelBand): number {
 
 export function ifEdgeHz(filter: IfFilter, edge: IfEdge, own: ChannelBand): number {
   return filter[edge] ?? ownIfEdgeHz(edge, own);
+}
+
+/** True when the edges leave less passband than the server accepts. */
+export function ifEdgesTooNarrow(filter: IfFilter, own: ChannelBand): boolean {
+  return ifEdgeHz(filter, "high_hz", own) - ifEdgeHz(filter, "low_hz", own) < IF_LIMITS.passbandHz;
 }
 
 /** An edge moved back onto the decoder's own is dropped, so the decoder keeps its filter. */

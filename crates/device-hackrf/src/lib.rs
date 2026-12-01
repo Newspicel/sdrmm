@@ -4,14 +4,17 @@ use std::{
 };
 
 use convert::samples_to_cs8;
-use driver::{BurstQueue, DeviceDescriptor, FilterWidth, HackRf, SweepBlocks, TX_TRANSFER_SIZE};
+use driver::{
+    BurstQueue, DeviceDescriptor, FilterWidth, HackRf, SWEEP_BLOCK_BYTES, SweepBlocks,
+    TX_TRANSFER_SIZE,
+};
 pub use driver::{SweepPlan, SweepRange, SweepStyle};
 use sdrmm_device::{
     ByteConverter, Capture, CaptureConfig, CaptureRadio, DeviceDriver, DeviceError, Direction,
-    DuplexState, RxHold, RxSink, Sample, SampleConverter, SdrDevice, SweepSink, TxStream, TxTurn,
-    Worker, lock, single_rx_sink,
+    DuplexState, Faults, RxHold, RxSink, Sample, SampleConverter, SdrDevice, SweepSink, TxStream,
+    TxTurn, Worker, lock, single_rx_sink,
 };
-use sdrmm_usb_stream::{NusbBulkOut, RxStream};
+use sdrmm_usb_stream::{NusbBulkOut, RxStream, StreamError};
 use sdrmm_wire::{Capabilities, DeviceBackend, DeviceInfo, DeviceSettings};
 
 mod caps;
@@ -309,19 +312,16 @@ impl SdrDevice for HackRfDevice {
         let rate = u32::try_from(plan.sample_rate_hz.round() as i64).map_err(|_| {
             DeviceError::Unsupported(format!("sweep sample rate {} Hz", plan.sample_rate_hz))
         })?;
-        self.radio
-            .lock()
-            .set_sample_rate_hz(rate)
-            .map_err(map_err)?;
         let firmware = SweepPlan::interleaved(ranges, rate & !3);
-        let mut sweep = self.sweep_start(&firmware)?;
+        let mut sweep = self.start_sweep_at(&firmware, Some(rate))?;
+        let faults = Faults::of_sweep(&sink);
         self.sweeper
-            .start("sdrmm-hackrf-sweep", move |running| {
+            .start("sdrmm-hackrf-sweep", faults, move |running| {
                 while running.load(std::sync::atomic::Ordering::Acquire) {
                     match sweep.read(SWEEP_READ_TIMEOUT, |capture| {
                         sink.push(capture.tuned_hz as f64, capture.samples);
                     }) {
-                        Ok(_) => {}
+                        Ok(_) => sink.missed(sweep.take_missed()),
                         Err(e) => {
                             sink.fail(e);
                             return;
@@ -364,20 +364,65 @@ impl SdrDevice for HackRfDevice {
 
 impl HackRfDevice {
     pub fn sweep_start(&mut self, plan: &SweepPlan) -> Result<HackRfSweep, DeviceError> {
+        self.start_sweep_at(plan, None)
+    }
+
+    /// Claims the front end before the radio is touched, so a sweep refused by a running
+    /// receiver leaves its sample rate alone. A sweep at its own `rate` hands the radio back at
+    /// the rate it found when it stops.
+    fn start_sweep_at(
+        &mut self,
+        plan: &SweepPlan,
+        rate: Option<u32>,
+    ) -> Result<HackRfSweep, DeviceError> {
         lock(&self.duplex).claim(Direction::Rx)?;
-        let started = self.radio.lock().start_rx_sweep(plan);
+        let started = {
+            let mut device = self.radio.lock();
+            let found_hz = device.config().sample_rate_hz;
+            let started = start_sweep_stream(&mut device, plan, rate);
+            if started.is_err()
+                && rate.is_some()
+                && let Err(e) = device.set_sample_rate_hz(found_hz)
+            {
+                tracing::debug!("hackrf sample rate restore failed: {e}");
+            }
+            started.map(|stream| (stream, found_hz))
+        };
         match started {
-            Ok(stream) => Ok(HackRfSweep {
+            Ok((stream, found_hz)) => Ok(HackRfSweep {
                 radio: self.radio.clone(),
                 duplex: self.duplex.clone(),
                 stream: Some(stream),
                 decoder: SweepDecoder::new(u64::from(plan.offset_hz)),
+                restore_hz: rate.map(|_| found_hz),
             }),
             Err(e) => {
                 lock(&self.duplex).release(Direction::Rx);
                 Err(map_err(e))
             }
         }
+    }
+}
+
+fn start_sweep_stream(
+    device: &mut HackRf,
+    plan: &SweepPlan,
+    rate: Option<u32>,
+) -> Result<RxStream, driver::Error> {
+    if let Some(rate) = rate {
+        device.set_sample_rate_hz(rate)?;
+    }
+    device.start_rx_sweep(plan)
+}
+
+/// A sweep stream that ended reads as an unplugged radio when the bus says so, as on receive.
+fn sweep_ended(error: Option<&StreamError>) -> DeviceError {
+    match error {
+        Some(error) if error.is_disconnected() => {
+            DeviceError::Disconnected(format!("sweep stream failed: {error}"))
+        }
+        Some(error) => DeviceError::Io(format!("sweep stream failed: {error}")),
+        None => DeviceError::Io("sweep stream ended".to_string()),
     }
 }
 
@@ -392,6 +437,7 @@ struct SweepDecoder {
     converter: ByteConverter,
     offset_hz: u64,
     skipped: u64,
+    missed: u64,
 }
 
 impl SweepDecoder {
@@ -400,7 +446,17 @@ impl SweepDecoder {
             converter: convert::sweep_converter(),
             offset_hz,
             skipped: 0,
+            missed: 0,
         }
+    }
+
+    /// Books the bytes the USB stream dropped before a transfer as the blocks they held.
+    fn lost_bytes(&mut self, bytes: u64) {
+        self.missed += bytes.div_ceil(SWEEP_BLOCK_BYTES as u64);
+    }
+
+    const fn take_missed(&mut self) -> u64 {
+        std::mem::replace(&mut self.missed, 0)
     }
 
     fn decode(&mut self, transfer: &[u8], mut visit: impl FnMut(SweepCapture<'_>)) -> usize {
@@ -418,6 +474,7 @@ impl SweepDecoder {
 
         if skipped > 0 {
             self.skipped += skipped as u64;
+            self.missed += skipped as u64;
             tracing::warn!(
                 skipped,
                 total = self.skipped,
@@ -437,6 +494,7 @@ pub struct HackRfSweep {
     duplex: Arc<Mutex<DuplexState>>,
     stream: Option<RxStream>,
     decoder: SweepDecoder,
+    restore_hz: Option<u32>,
 }
 
 impl HackRfSweep {
@@ -445,6 +503,12 @@ impl HackRfSweep {
     #[must_use]
     pub const fn skipped(&self) -> u64 {
         self.decoder.skipped_total()
+    }
+
+    /// Blocks lost since the last call, whether the USB stream dropped them or they were not
+    /// sweep frames. In an interleaved sweep one block is one dwell.
+    pub const fn take_missed(&mut self) -> u64 {
+        self.decoder.take_missed()
     }
 
     pub fn read(
@@ -458,14 +522,10 @@ impl HackRfSweep {
         let transfer = match stream.recv_timeout(timeout) {
             Ok(transfer) => transfer,
             Err(RecvTimeoutError::Timeout) => return Ok(0),
-            Err(RecvTimeoutError::Disconnected) => {
-                let reason = stream.error().map_or_else(
-                    || "sweep stream ended".to_string(),
-                    |error| format!("sweep stream failed: {error}"),
-                );
-                return Err(DeviceError::Io(reason));
-            }
+            Err(RecvTimeoutError::Disconnected) => return Err(sweep_ended(stream.error())),
         };
+        self.decoder
+            .lost_bytes(transfer.missing_exact_bytes() + transfer.missing_estimated_bytes());
         Ok(self.decoder.decode(&transfer, visit))
     }
 
@@ -473,7 +533,15 @@ impl HackRfSweep {
         let Some(mut stream) = self.stream.take() else {
             return Ok(());
         };
-        let stopped = self.radio.lock().set_mode_off();
+        let stopped = {
+            let mut device = self.radio.lock();
+            let off = device.set_mode_off();
+            let restored = self
+                .restore_hz
+                .take()
+                .map_or(Ok(()), |hz| device.set_sample_rate_hz(hz));
+            off.and(restored)
+        };
         tracing::info!(stats = ?stream.stop(), "hackrf sweep finished");
         lock(&self.duplex).release(Direction::Rx);
         stopped.map_err(map_err)
@@ -866,6 +934,43 @@ mod tests {
         let mut decoder = SweepDecoder::new(0);
         let delivered = decoder.decode(&vec![0u8; 16_384], |_| panic!("nothing to decode"));
         assert_eq!(delivered, 0);
+    }
+
+    #[test]
+    fn a_block_that_is_not_a_sweep_frame_is_reported_missed_once() {
+        let mut transfer = sweep_block(88_000_000, 0x7f);
+        transfer.extend(vec![0u8; 16_384]);
+        transfer.extend(sweep_block(93_000_000, 0x7f));
+        let mut decoder = SweepDecoder::new(0);
+        assert_eq!(decoder.decode(&transfer, |_| {}), 2);
+        assert_eq!(decoder.take_missed(), 1);
+        assert_eq!(decoder.take_missed(), 0, "a loss is reported once");
+    }
+
+    #[test]
+    fn transfers_the_usb_stream_dropped_are_reported_as_their_blocks() {
+        let mut decoder = SweepDecoder::new(0);
+        decoder.lost_bytes(2 * 16 * 16_384);
+        decoder.lost_bytes(0);
+        assert_eq!(decoder.take_missed(), 32);
+    }
+
+    #[test]
+    fn a_sweep_that_lost_its_radio_reads_as_gone() {
+        let unplugged = StreamError::Transfers {
+            attempts: 3,
+            source: nusb::transfer::TransferError::Disconnected,
+        };
+        let stalled = StreamError::Transfers {
+            attempts: 3,
+            source: nusb::transfer::TransferError::Stall,
+        };
+        assert!(matches!(
+            sweep_ended(Some(&unplugged)),
+            DeviceError::Disconnected(_)
+        ));
+        assert!(matches!(sweep_ended(Some(&stalled)), DeviceError::Io(_)));
+        assert!(matches!(sweep_ended(None), DeviceError::Io(_)));
     }
 
     #[test]

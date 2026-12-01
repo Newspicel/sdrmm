@@ -68,6 +68,15 @@ impl StereoDemux {
         }
     }
 
+    /// Holds room for blocks of up to `block` composite samples, so the first one grows nothing.
+    #[must_use]
+    pub(super) fn holding(mut self, block: usize) -> Self {
+        self.mixed.reserve(block);
+        self.side_bb.reserve(block);
+        self.side.reserve(block);
+        self
+    }
+
     /// Puts the subcarrier mixer at twice the pilot mixer's phase.
     pub(super) fn align(&mut self, pilot_turns: f64) {
         self.subcarrier.set_phase(2.0 * pilot_turns);

@@ -7,7 +7,9 @@ pub use model::*;
 mod ac_cache;
 mod demod;
 mod fec;
-mod lms;
+/// Events the bursts of one block may carry without their list growing.
+const EVENTS_HELD: usize = 16;
+
 const HFDL_BANDS: &[HzRange] = &[HzRange::khz(2_500.0, 22_000.0)];
 
 fn hfdl_signatures() -> Vec<SignalSignature> {
@@ -70,12 +72,38 @@ use serde::Serialize;
 use serde_json::Value;
 
 use demod::{Burst, HfdlDemod};
+
+/// The last burst's symbols, held in room kept from the start until a scope takes them.
+struct Shown {
+    points: Vec<Complex<f32>>,
+    bits_per_symbol: u32,
+    freq_skew_hz: f32,
+    fresh: bool,
+}
+
+impl Shown {
+    fn new() -> Self {
+        Self {
+            points: Vec::with_capacity(HfdlDemod::most_points()),
+            bits_per_symbol: 0,
+            freq_skew_hz: 0.0,
+            fresh: false,
+        }
+    }
+
+    fn keep(&mut self, burst: &Burst<'_>) {
+        self.points.clear();
+        self.points.extend_from_slice(burst.points);
+        self.bits_per_symbol = burst.bits_per_symbol;
+        self.freq_skew_hz = burst.freq_skew_hz;
+        self.fresh = true;
+    }
+}
 use pdu::{HfdlEvent, PduParser};
 use sdrmm_decoder::link::{self, DataLinkMessage, Fields, Quality};
 use sdrmm_decoder::{
-    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_input_rate,
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, Tally, check_input_rate,
 };
-use sdrmm_modem::constellation::{Constellation, tables};
 
 const RATE: f64 = 12_000.0;
 const HALF_BANDWIDTH: f64 = 3_000.0;
@@ -124,13 +152,23 @@ struct Receiver {
     selected: Vec<Complex<f32>>,
     demod: HfdlDemod,
     parser: PduParser,
-    bursts: Vec<Burst>,
-    shown: Option<Burst>,
+    shown: Shown,
+    rate: f64,
+    /// Samples heard, the clock aircraft IDs age by.
+    samples: u64,
 }
 
 impl Receiver {
-    fn new(rate: f64) -> Self {
-        Self {
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    fn holding(mut self, block: usize) -> Self {
+        self.mixed.reserve(block);
+        self.selected.reserve(block);
+        self.demod.hold(block);
+        self
+    }
+
+    fn new(rate: f64) -> Result<Self, ChannelError> {
+        Ok(Self {
             mixer: Nco::new(-SUBCARRIER_OFFSET_HZ as f32, rate as f32),
             mixed: Vec::new(),
             selectivity: Decimator::new(
@@ -138,28 +176,37 @@ impl Receiver {
                 1,
             ),
             selected: Vec::new(),
-            demod: HfdlDemod::new(rate),
+            demod: HfdlDemod::new(rate)
+                .map_err(|error| ChannelError::InvalidSettings(error.to_string()))?,
             parser: PduParser::new(),
-            bursts: Vec::new(),
-            shown: None,
-        }
+            shown: Shown::new(),
+            rate,
+            samples: 0,
+        })
     }
 
-    fn process(&mut self, iq: &[Complex<f32>], events: &mut Vec<HfdlEvent>) {
+    /// Leaves the subcarrier's band of `iq` in `selected`.
+    fn select(&mut self, iq: &[Complex<f32>]) {
         self.mixed.resize(iq.len(), Complex::default());
         self.mixer.mix_into(iq, &mut self.mixed);
         self.selectivity.process(&self.mixed, &mut self.selected);
-        self.demod.process(&self.selected, &mut self.bursts);
-        for burst in self.bursts.drain(..) {
+    }
+
+    fn process(&mut self, iq: &[Complex<f32>], events: &mut Vec<HfdlEvent>, losses: &mut Tally) {
+        self.select(iq);
+        self.samples += iq.len() as u64;
+        let now = self.samples as f64 / self.rate;
+        let (parser, shown) = (&mut self.parser, &mut self.shown);
+        self.demod.process(&self.selected, |burst| {
             let first = events.len();
-            self.parser.parse(&burst.payload, burst.bps, events);
+            parser.parse(burst.payload, burst.bps, now, events, losses);
             for event in &mut events[first..] {
                 event.fec_corrected = Some(burst.fec_corrected);
                 event.freq_skew_hz = Some(burst.freq_skew_hz);
                 event.snr_db = burst.snr_db;
             }
-            self.shown = Some(burst);
-        }
+            shown.keep(&burst);
+        });
     }
 }
 
@@ -198,32 +245,23 @@ fn message(event: &HfdlEvent) -> DataLinkMessage {
 pub struct HfdlChannel {
     receiver: Receiver,
     events: Vec<HfdlEvent>,
-    psk: [Constellation; 3],
-}
-
-fn psk_tables() -> Result<[Constellation; 3], ChannelError> {
-    let table =
-        |m| tables::psk(m).map_err(|error| ChannelError::InvalidSettings(error.to_string()));
-    Ok([table(2)?, table(4)?, table(8)?])
 }
 
 impl HfdlChannel {
     /// Shows the last burst's equalised data symbols, one burst a block.
     fn tap_symbols(&mut self, out: &mut ChannelOutputs) {
-        let Some(burst) = self.receiver.shown.take() else {
+        let shown = &mut self.receiver.shown;
+        if !std::mem::take(&mut shown.fresh) {
             return;
-        };
-        let Some(table) = (burst.bits_per_symbol as usize)
-            .checked_sub(1)
-            .and_then(|index| self.psk.get(index))
-        else {
+        }
+        let Some(table) = self.receiver.demod.constellation(shown.bits_per_symbol) else {
             return;
         };
         out.symbols.linear(
-            &burst.points,
+            &shown.points,
             table,
             demod::SYMBOL_RATE,
-            f64::from(burst.freq_skew_hz),
+            f64::from(shown.freq_skew_hz),
         );
     }
 }
@@ -248,20 +286,25 @@ impl NativeChannel for HfdlChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         params(&settings)?;
         Ok(Self {
-            receiver: Receiver::new(ctx.input_rate),
-            events: Vec::new(),
-            psk: psk_tables()?,
+            receiver: Receiver::new(ctx.input_rate)?.holding(ctx.largest_block),
+            events: Vec::with_capacity(EVENTS_HELD),
         })
     }
 }
 
 impl Channel for HfdlChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         params(&settings).map(|_| ())
     }
 
+    /// Another frequency is another ground station, whose aircraft IDs mean other aircraft.
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
-        self.receiver.process(iq, &mut self.events);
+        self.receiver
+            .process(iq, &mut self.events, out.losses_mut());
         if out.symbols.wanted() {
             self.tap_symbols(out);
         }

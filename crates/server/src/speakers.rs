@@ -9,12 +9,15 @@ use std::{
 
 use sdrmm_audio_out::Output;
 use sdrmm_engine::{Engine, PcmBlock};
-use sdrmm_wire::{
-    AUDIO_PORT, AudioRoute, NodeBody, NodeProblem, PatchGraph, ProblemSource, ResolvedPatch,
-};
-use tokio::{runtime::Handle, sync::broadcast, task::JoinHandle};
+use sdrmm_wire::{AUDIO_PORT, AudioRoute, NodeBody, PatchGraph, ProblemSource, ResolvedPatch};
+use tokio::{runtime::Handle, sync::broadcast};
 
-use crate::{AppState, resolved::Resolved};
+use crate::{
+    AppState,
+    problems::Refusals,
+    resolved::{Follower, Part, Resolved, Step},
+    supervise::{self, Owned},
+};
 
 mod feed;
 
@@ -30,14 +33,15 @@ struct Wanted {
 
 /// One wire feeding the card, with a gain the fader turns while it plays.
 struct Wire {
-    task: JoinHandle<()>,
+    task: Owned<()>,
     gain: Arc<AtomicU32>,
 }
 
+/// A card and the wires that play on it. The wires go first, before the card they feed.
 struct Playing {
+    wires: HashMap<AudioRoute, Wire>,
     device: Option<String>,
     output: Output,
-    wires: HashMap<AudioRoute, Wire>,
 }
 
 impl Playing {
@@ -51,19 +55,8 @@ impl Playing {
     }
 
     fn unplug(&mut self, keep: impl Fn(&AudioRoute) -> bool) {
-        self.wires.retain(|route, wire| {
-            let kept = keep(route) && !wire.task.is_finished();
-            if !kept {
-                wire.task.abort();
-            }
-            kept
-        });
-    }
-}
-
-impl Drop for Playing {
-    fn drop(&mut self) {
-        self.unplug(|_| false);
+        self.wires
+            .retain(|route, wire| keep(route) && !wire.task.is_finished());
     }
 }
 
@@ -73,29 +66,23 @@ pub(crate) struct Speakers {
     playing: HashMap<String, Playing>,
 }
 
-pub(crate) fn follow(state: &AppState) {
-    let Ok(runtime) = Handle::try_current() else {
-        return;
-    };
-    let speakers = Arc::new(Mutex::new(Speakers::default()));
-    let held = speakers.clone();
-    let handle = runtime.clone();
-    crate::resolved::follow(state, "speakers", move |state| {
-        lock(&held).reconcile(state, &handle);
-    });
-    let state = state.clone();
-    runtime.clone().spawn(async move {
-        let mut tick = tokio::time::interval(RECHECK);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tick.tick().await;
-            let (state, speakers, runtime) = (state.clone(), speakers.clone(), runtime.clone());
-            let step = move || lock(&speakers).reconcile(&state, &runtime);
-            if tokio::task::spawn_blocking(step).await.is_err() {
-                return;
-            }
-        }
-    });
+pub(crate) const FOLLOWER: Follower = Follower::new(
+    Part {
+        name: "speakers",
+        source: ProblemSource::Speaker,
+    },
+    start,
+)
+.every(RECHECK);
+
+fn start(_: &AppState) -> Option<Step> {
+    let runtime = Handle::try_current().ok()?;
+    let speakers = Mutex::new(Speakers::default());
+    Some(Arc::new(
+        move |state: &AppState, refusals: &mut Refusals| {
+            lock(&speakers).reconcile(state, &runtime, refusals);
+        },
+    ))
 }
 
 fn lock(speakers: &Mutex<Speakers>) -> std::sync::MutexGuard<'_, Speakers> {
@@ -103,28 +90,24 @@ fn lock(speakers: &Mutex<Speakers>) -> std::sync::MutexGuard<'_, Speakers> {
 }
 
 impl Speakers {
-    fn reconcile(&mut self, state: &AppState, runtime: &Handle) {
+    fn reconcile(&mut self, state: &AppState, runtime: &Handle, refusals: &mut Refusals) {
         let current = state.resolved.current();
-        let sync_fx = || crate::audio_fx::sync(&state.engine, &state.resolved);
-        let problems = self.settle(&state.engine, &current, &sync_fx, runtime);
-        state
-            .problems
-            .replace(&state.engine, ProblemSource::Speaker, &problems);
+        let sync_fx = || crate::audio_fx::sync(state);
+        self.settle(&state.engine, &current, (&sync_fx, runtime), refusals);
     }
 
     fn settle(
         &mut self,
         engine: &Engine,
         current: &Resolved,
-        sync_fx: &dyn Fn(),
-        runtime: &Handle,
-    ) -> Vec<NodeProblem> {
+        (sync_fx, runtime): (&dyn Fn(), &Handle),
+        refusals: &mut Refusals,
+    ) {
         let wanted = wanted(&current.graph, &current.patch);
-        let mut problems = Vec::new();
         self.playing.retain(|node, playing| {
             let fault = playing.output.fault();
             if let Some(text) = fault.clone() {
-                problems.push(problem(node, text));
+                refusals.refuse(node, text);
             }
             fault.is_none()
                 && wanted
@@ -132,14 +115,12 @@ impl Speakers {
                     .is_some_and(|want| want.device == playing.device)
         });
         for (node, want) in wanted {
-            if problems.iter().any(|problem| problem.node == node) {
+            if refusals.refuses(&node) {
                 continue;
             }
-            if let Err(text) = self.play(engine, &node, want, sync_fx, runtime) {
-                problems.push(problem(&node, text));
-            }
+            let played = self.play(engine, &node, want, sync_fx, runtime);
+            refusals.outcome([&node], played);
         }
-        problems
     }
 
     fn play(
@@ -165,7 +146,8 @@ impl Speakers {
             };
             let voice = playing.output.voice().map_err(|error| error.to_string())?;
             let gain = Arc::new(AtomicU32::new(gain.to_bits()));
-            let task = runtime.spawn(feed::run(pcm, voice, playing.output.rate(), gain.clone()));
+            let feed = feed::run(pcm, voice, playing.output.rate(), gain.clone());
+            let task = supervise::spawn_on(runtime, "speaker wire", feed);
             playing.wires.insert(route, Wire { task, gain });
         }
         Ok(())
@@ -185,14 +167,6 @@ fn subscribe(
         Ok(pcm) => Ok(Some(pcm)),
         Err(error) if error.is_not_found() => Ok(None),
         Err(error) => Err(error.to_string()),
-    }
-}
-
-fn problem(node: &str, text: String) -> NodeProblem {
-    NodeProblem {
-        node: node.to_owned(),
-        source: ProblemSource::Speaker,
-        text,
     }
 }
 

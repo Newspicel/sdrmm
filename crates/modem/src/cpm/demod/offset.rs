@@ -48,6 +48,17 @@ impl OffsetTracker {
         }
     }
 
+    pub(super) fn reset(&mut self) {
+        self.frequency = 0.0;
+        self.rotor = Complex::new(1.0, 0.0);
+        self.step = Complex::new(1.0, 0.0);
+        self.since_step = 0;
+        self.previous = [Complex::new(0.0, 0.0); 2];
+        self.power = 0.0;
+        self.lag = Complex::new(0.0, 0.0);
+        self.last = Complex::new(0.0, 0.0);
+    }
+
     pub(super) fn centre(&mut self, sample: Complex<f32>) -> Complex<f32> {
         if !(sample.re.is_finite() && sample.im.is_finite()) {
             return Complex::new(0.0, 0.0);

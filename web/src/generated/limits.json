@@ -222,5 +222,58 @@
     "discord_nickname_len": 32,
     "url_len": 2048,
     "secret_len": 4096
+  },
+  "trunk": {
+    "search_ranges": 8,
+    "search_candidates": 512,
+    "min_search_step_hz": 1250,
+    "channel_map": 512,
+    "band_spacing_hz": {
+      "min": 1250,
+      "max": 1000000
+    },
+    "band_spacing_seed_hz": 12500,
+    "talkgroups": 256,
+    "talkgroup_name_len": 48,
+    "auto_protocol": "auto",
+    "hang_s": {
+      "min": 0,
+      "max": 60
+    },
+    "hang_seed_s": 2
+  },
+  "pre_roll": {
+    "seconds": {
+      "min": 1,
+      "max": 120
+    },
+    "seed_s": 10,
+    "sample_bytes": 8
+  },
+  "transmit": {
+    "level_db": {
+      "min": -60.0,
+      "max": 0.0
+    },
+    "timeout_s": {
+      "min": 1,
+      "max": 3600
+    },
+    "microphone_rate_hz": 48000,
+    "microphone_frame": 4800
+  },
+  "recording": {
+    "tags": 32,
+    "tag_len": 48,
+    "name_len": 120,
+    "note_len": 4000
+  },
+  "position": {
+    "nmea_baud": 9600,
+    "nmea_interval_ms": 1000,
+    "gpsd_address": "127.0.0.1:2947"
+  },
+  "event_output": {
+    "postgres_table": "sdrmm_events"
   }
 }

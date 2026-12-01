@@ -1,6 +1,7 @@
 mod track;
 
 use crate::dect::DectBand;
+use sdrmm_decoder::Tally;
 
 use crate::dect::DectFrame;
 
@@ -29,22 +30,18 @@ const EXPECTED_SYNC: f32 = 0.65;
 pub(crate) struct Tracker {
     tracks: Vec<Track>,
     band: DectBand,
-    rejected: u32,
+    pub(crate) lost: Tally,
 }
 
 impl Tracker {
     pub fn new(band: DectBand) -> Self {
         let mut tracks = Vec::with_capacity(MAX_TRACKS);
-        tracks.resize_with(MAX_TRACKS, Track::default);
+        tracks.resize_with(MAX_TRACKS, Track::new);
         Self {
             tracks,
             band,
-            rejected: 0,
+            lost: Tally::default(),
         }
-    }
-
-    pub fn rejected(&self) -> u32 {
-        self.rejected
     }
 
     pub fn set_band(&mut self, band: DectBand) {
@@ -87,7 +84,7 @@ impl Tracker {
                 .any(|track| track.expects(burst.sample, side, burst.carrier))
         };
         let counted = burst.score >= CLEAR_SYNC || (burst.score >= EXPECTED_SYNC && expected());
-        self.rejected = self.rejected.saturating_add(u32::from(counted));
+        self.lost.reject(u32::from(counted));
     }
 
     fn partner(&self, burst: &Burst) -> Option<usize> {
@@ -213,7 +210,7 @@ fn apply_tail(
 ) -> DectUpdate {
     match header.tail {
         Tail::Nt | Tail::NtConnectionless => {
-            let identity = Rfpi::parse(mac::rfpi(burst.a_field)).describe();
+            let identity = Rfpi::parse(mac::rfpi(burst.a_field));
             set(&mut track.identity, Some(identity), dirty);
             DectUpdate::Identity
         }

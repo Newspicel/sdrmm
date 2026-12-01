@@ -190,7 +190,11 @@ impl NativeChannel for IsmSurveyChannel {
 }
 
 impl Channel for IsmSurveyChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         if params.span != self.params.span {
             return Err(ChannelError::InvalidSettings(
@@ -204,10 +208,6 @@ impl Channel for IsmSurveyChannel {
             self.rebuild();
         }
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.rebuild();
     }
 
     fn needs_gated_input(&self) -> bool {
@@ -268,6 +268,7 @@ impl Channel for IsmSurveyChannel {
 
 pub(crate) fn ism_survey_decoder() -> Native<IsmSurveyParams> {
     let decoder = Native::new::<IsmSurveyChannel>(|p| occupied_band(*p))
+        .lossless("a measurement has no frames to lose")
         .filter(|_| Ok(channel_filter()))
         .input_rate(|p| input_rate(*p))
         .home(2_442_000_000.0)

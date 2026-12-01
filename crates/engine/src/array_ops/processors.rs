@@ -771,6 +771,9 @@ impl Engine {
                 Err(error.into())
             }
         };
+        if opened.is_ok() {
+            inner.refeed_lane(ds, stream);
+        }
         inner.revision += 1;
         (opened, retired)
     }
@@ -802,6 +805,7 @@ impl Engine {
                 return;
             }
             let retired = lock_runtime(&state.runtime).remove_virtual_lane(stream);
+            inner.forfeit_lane_feed(ds, stream);
             inner.revision += 1;
             retired
         };
@@ -833,7 +837,7 @@ impl Engine {
                 });
         let mut dead = Vec::new();
         for rebuild in rebuilds {
-            self.rebuild_channel(ds, rebuild, &mut dead);
+            self.rebuild_channel(ds, rebuild, &mut dead, None);
         }
         for media in dead {
             media.shutdown();
@@ -892,6 +896,7 @@ impl Engine {
         lane.sample_rate = format.sample_rate;
         lock_runtime(&state.runtime).set_virtual_meta(stream, format.center_hz, format.sample_rate);
         inner.revision += 1;
+        inner.transmitters_follow(ds);
     }
 
     pub(super) fn reattach_lanes(&self, array: &str, ds: u32) {

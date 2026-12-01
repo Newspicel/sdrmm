@@ -99,6 +99,7 @@ impl RecordedTrack {
             speed_mps: None,
             track_deg: None,
             time: place.time.as_deref().unwrap_or(undated).to_owned(),
+            time_synced: false,
             attitude: Attitude::default(),
         })
     }
@@ -146,6 +147,7 @@ mod tests {
             speed_mps: None,
             track_deg: None,
             time: time.to_owned(),
+            time_synced: false,
             attitude: Attitude::default(),
         }
     }

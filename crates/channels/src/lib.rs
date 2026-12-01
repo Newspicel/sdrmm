@@ -81,6 +81,11 @@ mod wifi;
 mod wmbus;
 mod ysf;
 
+/// Counts per thread, so the allocation tests stay exact beside the rest.
+#[cfg(test)]
+#[global_allocator]
+static ALLOC: sdrmm_test_support::CountingAlloc = sdrmm_test_support::CountingAlloc::new();
+
 /// Each decoder's own signal generators, the one public path to them as decoder modules are
 /// private. Shared waveforms live in `sdrmm_modem::synth`.
 #[cfg(any(test, feature = "synth"))]
@@ -111,6 +116,7 @@ pub mod synth {
     pub use crate::gnss::synth as gnss;
     pub use crate::goes_hrit::synth as goes_hrit;
     pub use crate::gsm::synth as gsm;
+    pub use crate::hrpt::synth as hrpt;
     #[cfg(any(test, feature = "fixtures"))]
     pub use crate::ident::fixtures as ident_fixtures;
     pub use crate::ism_survey::synth as ism_survey;
@@ -319,14 +325,10 @@ pub use remote_id::{
 };
 pub use rtty::{RTTY_BAUDS, RTTY_SHIFTS_HZ, RttyParams, RttyStopBits, RttyText};
 pub use same::{
-    MAX_SAME_BANDWIDTH_HZ, MAX_SAME_LOCATIONS, MIN_SAME_BANDWIDTH_HZ, SAME_BANDWIDTH_HZ, SAME_BAUD,
-    SAME_BURSTS, SAME_MARK_HZ, SAME_SPACE_HZ, SameAlert, SameBody, SameLocation, SameMessage,
-    SameParams,
+    MAX_SAME_LOCATIONS, SAME_BANDWIDTH_HZ, SAME_BAUD, SAME_BURSTS, SAME_MARK_HZ, SAME_SPACE_HZ,
+    SameAlert, SameBody, SameLocation, SameMessage, SameParams,
 };
-pub use sarsat::{
-    MAX_SARSAT_BANDWIDTH_HZ, MIN_SARSAT_BANDWIDTH_HZ, SARSAT_BANDWIDTH_HZ, SarsatBeacon,
-    SarsatMessage, SarsatParams, SarsatProtocol,
-};
+pub use sarsat::{SARSAT_BANDWIDTH_HZ, SarsatBeacon, SarsatMessage, SarsatParams, SarsatProtocol};
 pub use sdrmm_wire::PagerPayload;
 pub use sdrmm_wire::VoiceKey;
 pub use sdrmm_wire::{

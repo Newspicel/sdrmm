@@ -34,6 +34,8 @@ pub struct Constellation {
     bits_per_symbol: usize,
     grid: Option<Grid>,
     separable: Option<SeparableLabels>,
+    min_distance: f64,
+    rotational_order: u32,
 }
 
 impl Constellation {
@@ -75,14 +77,19 @@ impl Constellation {
         for (index, &label) in labels.iter().enumerate() {
             index_of_label[label as usize] = index;
         }
-        Ok(Self {
+        let mut table = Self {
             points,
             labels,
             index_of_label,
             bits_per_symbol: n.trailing_zeros() as usize,
             grid,
             separable,
-        })
+            min_distance: 0.0,
+            rotational_order: 1,
+        };
+        table.min_distance = table.scanned_min_distance();
+        table.rotational_order = table.scanned_rotational_order();
+        Ok(table)
     }
 
     #[must_use]
@@ -149,6 +156,16 @@ impl Constellation {
 
     #[must_use]
     pub fn min_distance(&self) -> f64 {
+        self.min_distance
+    }
+
+    /// The largest rotation order the table is invariant under, 1 when it has none.
+    #[must_use]
+    pub fn rotational_order(&self) -> u32 {
+        self.rotational_order
+    }
+
+    fn scanned_min_distance(&self) -> f64 {
         if let Some(grid) = &self.grid {
             return f64::from(grid.step());
         }
@@ -161,9 +178,8 @@ impl Constellation {
         min
     }
 
-    #[must_use]
-    pub fn rotational_order(&self) -> u32 {
-        let tolerance = SYMMETRY_TOLERANCE * self.min_distance().max(f64::MIN_POSITIVE);
+    fn scanned_rotational_order(&self) -> u32 {
+        let tolerance = SYMMETRY_TOLERANCE * self.min_distance.max(f64::MIN_POSITIVE);
         (1..=MAX_ROTATIONAL_ORDER)
             .rev()
             .find(|&m| self.is_invariant_under(TAU / f64::from(m), tolerance))
@@ -207,6 +223,20 @@ mod tests {
             ("apsk16", tables::apsk16_dvbs2(2.57).unwrap(), 4),
         ] {
             assert_eq!(table.rotational_order(), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_stored_geometry_matches_a_fresh_scan() {
+        for table in [
+            tables::pam(4).unwrap(),
+            tables::psk(8).unwrap(),
+            tables::qam_square(16).unwrap(),
+            tables::qam_cross(32).unwrap(),
+            tables::apsk16_dvbs2(2.57).unwrap(),
+        ] {
+            assert_eq!(table.min_distance(), table.scanned_min_distance());
+            assert_eq!(table.rotational_order(), table.scanned_rotational_order());
         }
     }
 

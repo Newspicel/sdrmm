@@ -3,7 +3,7 @@ use crate::builtin::fixtures::{Fixture, Positive, reads};
 use sdrmm_wire::ChannelParams;
 
 pub(crate) fn atv_decoder() -> Positive {
-    reads(&[]).pictures(1).hearing(|| signal().heard())
+    reads(&[]).pictures(1).hearing(signal)
 }
 
 fn signal() -> Fixture {

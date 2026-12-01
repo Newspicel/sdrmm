@@ -64,8 +64,25 @@ fn mint(path: &Path) -> anyhow::Result<String> {
     getrandom::fill(&mut bytes).map_err(|error| anyhow::anyhow!("no randomness: {error}"))?;
     let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     sdrmm_server::diagnostics::hide_secret(&token);
-    write_private(path, &token).with_context(|| format!("cannot write {}", path.display()))?;
+    let written = match write_private(path, &token) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => replace_private(path, &token),
+        written => written,
+    };
+    written.with_context(|| format!("cannot write {}", path.display()))?;
     Ok(token)
+}
+
+/// Replaces a token file left empty, by a crash mid-write or by hand to reset it, without ever
+/// leaving it half written.
+fn replace_private(path: &Path, token: &str) -> std::io::Result<()> {
+    let fresh = path.with_extension("new");
+    if let Err(error) = fs::remove_file(&fresh)
+        && error.kind() != ErrorKind::NotFound
+    {
+        return Err(error);
+    }
+    write_private(&fresh, token)?;
+    fs::rename(&fresh, path)
 }
 
 fn write_private(path: &Path, token: &str) -> std::io::Result<()> {
@@ -74,7 +91,8 @@ fn write_private(path: &Path, token: &str) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(path)?;
-    writeln!(file, "{token}")
+    writeln!(file, "{token}")?;
+    file.sync_all()
 }
 
 #[cfg(test)]
@@ -167,6 +185,30 @@ mod tests {
         fs::write(file(dir.path()), "  chosen \n").expect("write");
         let token = resolve(open(), None, false, false, dir.path()).expect("resolve");
         assert_eq!(token.as_deref(), Some("chosen"));
+    }
+
+    #[test]
+    fn an_empty_token_file_is_replaced_by_a_minted_token() {
+        let dir = tempfile::tempdir().expect("dir");
+        fs::write(file(dir.path()), " \n").expect("write");
+        let token = resolve(open(), None, false, false, dir.path())
+            .expect("resolve")
+            .expect("minted");
+        assert_eq!(token.len(), TOKEN_BYTES * 2);
+        assert_eq!(
+            fs::read_to_string(file(dir.path())).expect("read").trim(),
+            token
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).expect("dir").count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(file(dir.path()))
+                .expect("meta")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 
     #[test]

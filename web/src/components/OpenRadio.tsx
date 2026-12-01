@@ -12,8 +12,7 @@ import {
   savedRadiosQuery,
   saveRadio,
 } from "../lib/api";
-import { pushToast } from "../lib/toasts";
-import type { DeviceInfo } from "../lib/types";
+import type { DeviceInfo, UnreachedRadio } from "../lib/types";
 import { Button, Form, Input } from "./BaseControls";
 import { BTN, BTN_QUIET, FIELD, ICON_BTN, LABEL } from "./controls";
 import {
@@ -40,7 +39,6 @@ function useSavedRadios() {
   const saved = useQuery(savedRadiosQuery());
   const backends = useQuery(devicesQuery()).data?.backends ?? [];
   const settled = {
-    onError: (error: Error) => pushToast(error.message),
     onSettled: () => void queryClient.invalidateQueries({ queryKey: SAVED_RADIOS_KEY }),
   };
   const save = useMutation({
@@ -92,7 +90,6 @@ function AddedRadios({
   const queryClient = useQueryClient();
   const remove = useMutation({
     mutationFn: removeNetworkRadio,
-    onError: (error: Error) => pushToast(error.message),
     onSettled: () => void queryClient.invalidateQueries({ queryKey: DEVICES_KEY }),
   });
   if (radios.length === 0) {
@@ -205,14 +202,29 @@ function RadioList({
   );
 }
 
+function UnreachedRadios({ radios }: { radios: readonly UnreachedRadio[] }) {
+  return radios.map((radio) => (
+    <div
+      key={radio.backend}
+      className="flex h-7 items-center justify-between gap-2 border border-danger/60 px-2.5 text-xs"
+      title={radio.check.hint ?? radio.check.detail}
+    >
+      <span className="truncate text-ink-dim">{radio.name}</span>
+      <span className="whitespace-nowrap text-danger">{`needs ${radio.check.name}`}</span>
+    </div>
+  ));
+}
+
 function Radios({
   radios,
+  unreached,
   pending,
   elsewhere,
   busy,
   onChoose,
 }: {
   radios: readonly DeviceInfo[];
+  unreached: readonly UnreachedRadio[];
   pending: boolean;
   elsewhere: number;
   busy: boolean;
@@ -221,8 +233,9 @@ function Radios({
   return (
     <>
       <RadioList devices={radios} busy={busy} onChoose={onChoose} />
+      <UnreachedRadios radios={unreached} />
       {pending && <p className="text-sm text-ink-dim">Looking for radios…</p>}
-      {!pending && radios.length === 0 && (
+      {!pending && radios.length === 0 && unreached.length === 0 && (
         <p
           className="text-sm text-ink-dim"
           title={
@@ -287,6 +300,7 @@ export function DeviceChoices({
       {shown === "radios" && (
         <Radios
           radios={groups.radios}
+          unreached={devices.data?.unreached ?? []}
           pending={devices.isPending}
           elsewhere={visible.length - found.length}
           busy={busy}

@@ -108,6 +108,14 @@ impl StreamViterbiK7 {
         self.decisions.truncate(self.depth);
     }
 
+    /// Releases every bit that already has `depth` decisions after it, without waiting for a
+    /// full batch, so a framed stream takes a frame as soon as the next one has settled its end.
+    pub fn settle(&mut self, out: &mut Vec<bool>) {
+        if self.decisions.len() > self.depth {
+            self.release(out);
+        }
+    }
+
     pub fn flush(&mut self, out: &mut Vec<bool>) {
         if self.decisions.is_empty() {
             return;

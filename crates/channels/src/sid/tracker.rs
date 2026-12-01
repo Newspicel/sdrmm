@@ -33,21 +33,19 @@ impl Tracker {
             baseline_db: self.baseline.map(|baseline| baseline as f32),
             disturbed: false,
         };
-        if snr_db < MIN_SNR_DB {
-            self.beyond = 0;
-            self.disturbed_for = 0;
-            return reading;
-        }
         let level = f64::from(level_db);
+        let heard = snr_db >= MIN_SNR_DB;
         let Some(baseline) = self.baseline else {
-            self.baseline = Some(level);
-            self.reports = 1;
+            if heard {
+                self.baseline = Some(level);
+                self.reports = 1;
+            }
             return reading;
         };
         let deviation = (level - baseline).abs();
         let threshold = f64::from(threshold_db);
         if self.disturbed_for > 0 {
-            self.follow_event(deviation < threshold / 2.0, level, report_s);
+            self.follow_event(deviation < threshold / 2.0, level, heard, report_s);
         } else if deviation >= threshold {
             self.beyond += 1;
             if f64::from(self.beyond) * report_s >= CONFIRM_S.max(2.0 * report_s) {
@@ -55,7 +53,9 @@ impl Tracker {
             }
         } else {
             self.beyond = 0;
-            self.learn(level, report_s);
+            if heard {
+                self.learn(level, report_s);
+            }
         }
         Reading {
             disturbed: self.disturbed_for > 0,
@@ -63,15 +63,15 @@ impl Tracker {
         }
     }
 
-    fn follow_event(&mut self, calmed: bool, level: f64, report_s: f64) {
+    fn follow_event(&mut self, calmed: bool, level: f64, heard: bool, report_s: f64) {
         if calmed {
             self.disturbed_for = 0;
             self.beyond = 0;
         } else if f64::from(self.disturbed_for) * report_s >= MAX_EVENT_S {
             self.disturbed_for = 0;
             self.beyond = 0;
-            self.baseline = Some(level);
-            self.reports = 1;
+            self.baseline = heard.then_some(level);
+            self.reports = u32::from(heard);
         } else {
             self.disturbed_for += 1;
         }
@@ -127,6 +127,20 @@ mod tests {
         let mut tracker = Tracker::default();
         run(&mut tracker, -50.0, 600.0);
         assert!(run(&mut tracker, -56.0, 60.0).disturbed);
+    }
+
+    #[test]
+    fn a_dip_into_the_noise_is_still_a_disturbance() {
+        let mut tracker = Tracker::default();
+        run(&mut tracker, -50.0, 600.0);
+        let mut last = None;
+        for _ in 0..(60.0 / REPORT_S) as usize {
+            last = Some(tracker.update(-57.0, 3.0, 3.0, REPORT_S));
+        }
+        let dipped = last.expect("at least one report");
+        assert!(dipped.disturbed);
+        assert_eq!(dipped.baseline_db, Some(-50.0));
+        assert!(!run(&mut tracker, -50.0, REPORT_S).disturbed);
     }
 
     #[test]

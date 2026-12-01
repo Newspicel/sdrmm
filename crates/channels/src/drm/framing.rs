@@ -51,8 +51,8 @@ fn pilots(mode: Robustness, symbol: usize) -> Vec<(usize, Complex<f32>)> {
 impl Framing {
     #[must_use]
     pub fn new(mode: Robustness, reach: i32) -> Self {
-        let (low, high) = mode.span();
-        let width = (high - low + 1) as usize;
+        let (low, _) = mode.span();
+        let width = mode.width();
         let symbols = mode.symbols();
         let depth = mode.gain_grid().1 as usize;
         let shifts = (2 * reach + 1) as usize;
@@ -220,6 +220,17 @@ impl Framing {
         self.rows = 0;
         self.frame.fill((Complex::default(), 0.0));
     }
+
+    /// Forgets every symbol stored and measured, leaving the framing as it was made.
+    pub fn clear(&mut self) {
+        self.history.fill(Complex::default());
+        self.stored = 0;
+        self.products.fill(Complex::default());
+        self.magnitudes.fill(0.0);
+        self.sums.fill(Complex::default());
+        self.norms.fill(0.0);
+        self.restart();
+    }
 }
 
 #[cfg(test)]
@@ -275,5 +286,25 @@ mod tests {
             assert!(best.metric > 0.9, "{mode:?} {best:?}");
             assert!(best.runner_up < 0.6, "{mode:?} {best:?}");
         }
+    }
+
+    #[test]
+    fn a_cleared_framing_measures_as_a_fresh_one() {
+        let mode = Robustness::B;
+        let layout = Layout::new(mode, mode.widest()).expect("widest occupancy");
+        let heard = |framing: &mut Framing, offset: usize| {
+            let mut rows = Vec::new();
+            for time in 0..2 * mode.symbols() + 5 {
+                let bins = symbol_bins(&layout, offset + time, 1, time);
+                rows.push((framing.measure_all(&bins), framing.best()));
+                framing.measure(&bins, time % mode.symbols());
+                framing.store(&bins);
+            }
+            (rows, framing.frame_metric())
+        };
+        let mut kept = Framing::new(mode, 4);
+        heard(&mut kept, 3);
+        sdrmm_test_support::assert_no_alloc("clearing", || kept.clear());
+        assert_eq!(heard(&mut kept, 7), heard(&mut Framing::new(mode, 4), 7));
     }
 }

@@ -6,6 +6,8 @@ use crate::{
 };
 
 impl Engine {
+    /// Restarts the capture on the same radio. A failure once the radio is released faults the
+    /// set, since nothing holds the radio any more; its sinks then wait for it to come back.
     pub(crate) fn restart_lanes(&self, ds: u32) -> Result<(), EngineError> {
         let (runtime, settings, blocking, receive) = {
             let inner = self.lock();
@@ -28,16 +30,24 @@ impl Engine {
         };
         let device = device
             .ok_or_else(|| EngineError::Device(DeviceError::Io("the radio is down".to_string())))?;
-        let receiving = CaptureRuntime::start_with_taps(
+        let restarted = CaptureRuntime::start_with_taps(
             device,
             &settings,
             blocking,
             &taps,
             receive,
             fault_handler(self, ds),
-        )?;
-        swap_runtime(self, ds, receiving, handover)?;
-        rebuild_channels(self, ds);
+        );
+        let receiving = match restarted {
+            Ok(receiving) => receiving,
+            Err(error) => {
+                let fault = DeviceError::Io(format!("lane restart: {error}"));
+                self.fault_holding(ds, fault, handover);
+                return Err(error.into());
+            }
+        };
+        let feeds = swap_runtime(self, ds, receiving, handover)?;
+        rebuild_channels(self, ds, feeds);
         Ok(())
     }
 }

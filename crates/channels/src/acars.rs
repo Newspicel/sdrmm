@@ -27,7 +27,7 @@ fn acars_trial() -> sdrmm_wire::SignalTrial {
 
 pub(crate) fn acars_decoder() -> Native<AcarsParams> {
     let decoder = Native::new::<AcarsChannel>(occupied_band)
-        .filter(channel_filter)
+        .filter(|p| Ok(channel_filter(p)))
         .home(131_550_000.0)
         .signatures(acars_signatures)
         .trial(acars_trial)
@@ -60,7 +60,7 @@ use sdrmm_decoder::{
     Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_input_rate,
 };
 
-use block::AcarsBlock;
+use block::{AcarsBlock, Framed};
 use miam::FileReassembler;
 use reasm::{Reasm, Reassembler};
 
@@ -75,6 +75,9 @@ const ETX: u8 = 0x83;
 const ETB: u8 = 0x97;
 
 const MAX_BLOCK_OCTETS: usize = 1 + 240;
+/// The most octets a frame keeps: the text may run one past the block before its end mark
+/// shows, then come two of CRC.
+const FRAME_OCTETS: usize = MAX_BLOCK_OCTETS + 3;
 const REASSEMBLY_TIMEOUT_SECS: f64 = 120.0;
 const MIAM_LABEL: &str = "MA";
 
@@ -102,20 +105,7 @@ pub struct AcarsChannel {
 }
 
 fn params(settings: &ChannelSettings) -> Result<AcarsParams, ChannelError> {
-    sdrmm_decoder::settings_of::<AcarsParams>(settings)
-}
-
-fn check_params(p: &AcarsParams) -> Result<(), ChannelError> {
-    let rate = DESCRIPTOR.input_rate_hz;
-    if p.bandwidth_hz.is_finite() && p.bandwidth_hz > 2.0 * BAUD && p.bandwidth_hz < rate {
-        Ok(())
-    } else {
-        Err(ChannelError::InvalidSettings(format!(
-            "acars bandwidth must be in ({}, {rate}) Hz, got {}",
-            2.0 * BAUD,
-            p.bandwidth_hz
-        )))
-    }
+    sdrmm_decoder::settings_within(settings, acars_form)
 }
 
 pub(crate) fn occupied_band(p: &AcarsParams) -> (f64, f64) {
@@ -123,10 +113,9 @@ pub(crate) fn occupied_band(p: &AcarsParams) -> (f64, f64) {
     (-half, half)
 }
 
-pub(crate) fn channel_filter(p: &AcarsParams) -> Result<FilterSpec, ChannelError> {
-    check_params(p)?;
+pub(crate) fn channel_filter(p: &AcarsParams) -> FilterSpec {
     let (_, half) = occupied_band(p);
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, half))
+    FilterSpec::lowpass(CHANNEL_TAPS, half)
 }
 
 impl NativeChannel for AcarsChannel {
@@ -135,11 +124,11 @@ impl NativeChannel for AcarsChannel {
     }
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
-        check_params(&params(&settings)?)?;
+        params(&settings)?;
         Ok(Self {
-            envelope: Vec::new(),
-            bits: Vec::new(),
-            soft: Vec::new(),
+            envelope: ctx.block(),
+            bits: ctx.block(),
+            soft: ctx.block(),
             mapping: Mapping::natural(2),
             dc: DcBlocker::new(),
             detector: MskDetector::new(ctx.input_rate, CENTRE_HZ, BAUD),
@@ -149,15 +138,12 @@ impl NativeChannel for AcarsChannel {
 }
 
 impl Channel for AcarsChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
-        check_params(&params(&settings)?)
-    }
-
-    fn retuned(&mut self) {
-        let rejected = self.framer.rejected;
-        self.framer = Framer::new();
-        self.framer.rejected = rejected;
-        self.detector.reset();
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
+        params(&settings).map(drop)
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -180,10 +166,6 @@ impl Channel for AcarsChannel {
         for &value in &self.soft {
             self.framer.push(value, out);
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.framer.rejected
     }
 }
 
@@ -210,7 +192,6 @@ struct Framer {
     crc_len: usize,
     blocks: Reassembler,
     files: FileReassembler,
-    rejected: u32,
 }
 
 impl Framer {
@@ -222,12 +203,11 @@ impl Framer {
             state: State::Hunt,
             bits_to_byte: 1,
             bits_seen: 0,
-            octets: Vec::new(),
-            reliability: Vec::new(),
+            octets: Vec::with_capacity(FRAME_OCTETS),
+            reliability: Vec::with_capacity(8 * FRAME_OCTETS),
             crc_len: 0,
             blocks: Reassembler::new(REASSEMBLY_TIMEOUT_SECS),
             files: FileReassembler::new(),
-            rejected: 0,
         }
     }
 
@@ -275,6 +255,7 @@ impl Framer {
                     self.state = State::Crc;
                     self.crc_len = 0;
                 } else if self.octets.len() > MAX_BLOCK_OCTETS {
+                    out.reject(1);
                     self.restart();
                 }
             }
@@ -284,8 +265,9 @@ impl Framer {
                 if self.crc_len == 2 {
                     match self.decode() {
                         Some(message) => out.events.push(DecoderEvent::of(&message)),
-                        None => self.rejected = self.rejected.saturating_add(1),
+                        None => out.reject(1),
                     }
+                    out.reject(self.blocks.take_dropped() + self.files.take_dropped());
                     self.restart();
                 }
             }
@@ -321,18 +303,21 @@ impl Framer {
         };
     }
 
-    /// The block with its CRC and parity checked, or its weakest bits mended to them.
+    /// The block with its CRC and parity checked, or its weakest bits mended to them. A block
+    /// that stays damaged, or names no block, is turned away before it is read.
     fn checked(&mut self) -> Option<AcarsBlock> {
-        let whole = |block: &AcarsBlock| block.crc_ok && block.parity_errors == 0;
-        let parsed = block::parse(&self.octets)?;
-        if whole(&parsed) {
-            return Some(parsed);
+        let read = |framed: Framed<'_>| framed.block_id().map(|_| framed.read());
+        let framed = Framed::of(&self.octets)?;
+        if framed.whole() {
+            return read(framed);
         }
         let crc = |octets: &[u8]| u32::from(crc16_ccitt(octets.get(1..).unwrap_or_default()));
         if !crc_repair(&mut self.octets, &self.reliability, crc) {
             return None;
         }
-        block::parse(&self.octets).filter(whole)
+        Framed::of(&self.octets)
+            .filter(Framed::whole)
+            .and_then(read)
     }
 
     fn decode(&mut self) -> Option<AcarsMessage> {
@@ -393,6 +378,7 @@ fn message(
 pub(crate) mod fixture;
 #[cfg(test)]
 mod tests {
+    use sdrmm_decoder::Tally;
     use sdrmm_wire::ChannelParams;
 
     use super::*;
@@ -407,7 +393,7 @@ mod tests {
 
     fn channel() -> AcarsChannel {
         let mut chan = AcarsChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::new("acars", &AcarsParams::default()).expect("acars settings")),
         )
         .unwrap();
@@ -451,7 +437,7 @@ mod tests {
     fn filtered(iq: &[Complex<f32>]) -> Vec<Complex<f32>> {
         let mut narrow = Vec::new();
         sdrmm_decoder_test_support::built_filter(
-            channel_filter(&AcarsParams::default()).unwrap(),
+            channel_filter(&AcarsParams::default()),
             DESCRIPTOR.input_rate_hz,
         )
         .process(iq, &mut narrow);
@@ -667,7 +653,7 @@ mod tests {
         }
     }
 
-    fn framed(blocks: &[Block<'_>]) -> (Framer, Vec<AcarsMessage>) {
+    fn framed(blocks: &[Block<'_>]) -> (Tally, Vec<AcarsMessage>) {
         let mut framer = Framer::new();
         let mut out = ChannelOutputs::default();
         for block in blocks {
@@ -682,7 +668,7 @@ mod tests {
                     .unwrap_or_else(|| panic!("unexpected event {event:?}"))
             })
             .collect();
-        (framer, messages)
+        (out.losses(), messages)
     }
 
     #[test]
@@ -812,9 +798,9 @@ mod tests {
     #[test]
     fn rejected_blocks_are_counted() {
         let good = synth::acars::block_bytes(&downlink());
-        let (framer, messages) = framed(&[downlink()]);
+        let (losses, messages) = framed(&[downlink()]);
         assert_eq!(messages.len(), 1);
-        assert_eq!(framer.rejected, 0);
+        assert_eq!(losses.rejected(), 0);
 
         for corrupt_at in [4usize, 12, 20, good.len() - 3] {
             let mut broken = good.clone();
@@ -823,7 +809,7 @@ mod tests {
             let mut out = ChannelOutputs::default();
             feed_bytes(&mut framer, &broken, &mut out);
             assert!(out.events.is_empty(), "corrupted at {corrupt_at}");
-            assert_eq!(framer.rejected, 1, "corrupted at {corrupt_at}");
+            assert_eq!(out.losses().rejected(), 1, "corrupted at {corrupt_at}");
         }
 
         let mut chan = channel();
@@ -833,7 +819,76 @@ mod tests {
         }
         let mut out = ChannelOutputs::default();
         chan.process(&iq, &mut out);
-        assert_eq!(chan.rejected(), chan.framer.rejected);
+        assert!(out.events.is_empty());
+        assert_eq!(out.losses().rejected(), 1, "the damaged block");
+    }
+
+    #[test]
+    fn a_block_that_never_ends_is_counted() {
+        let mut bytes = vec![SYN, SYN, SOH];
+        bytes.extend([0xC1; 250]);
+        let mut framer = Framer::new();
+        let mut out = ChannelOutputs::default();
+        feed_bytes(&mut framer, &bytes, &mut out);
+        assert!(out.events.is_empty());
+        assert_eq!(out.losses().rejected(), 1);
+        assert_eq!(framer.state, State::Hunt);
+    }
+
+    #[test]
+    fn a_block_turned_away_allocates_nothing() {
+        let mut damaged = synth::acars::block_bytes(&downlink());
+        damaged[20] ^= 0x03;
+        let unnamed = synth::acars::block_bytes(&Block {
+            block_id: '\0',
+            ..downlink()
+        });
+        for (bytes, what) in [
+            (damaged, "a damaged block"),
+            (unnamed, "a block of no name"),
+        ] {
+            let mut framer = Framer::new();
+            let mut out = ChannelOutputs::default();
+            sdrmm_test_support::assert_no_alloc(what, || feed_bytes(&mut framer, &bytes, &mut out));
+            assert!(out.events.is_empty(), "{what}");
+            assert_eq!(out.losses().rejected(), 1, "{what}");
+        }
+    }
+
+    #[test]
+    fn blocks_that_wait_for_the_rest_grow_nothing() {
+        let texts: Vec<String> = (0..80)
+            .map(|n| format!("PART {n:03} {}", "x".repeat(200)))
+            .collect();
+        let tails: Vec<String> = (0..80).map(|n| format!(".N{n:05}")).collect();
+        let firsts: Vec<Vec<u8>> = (0..80)
+            .flat_map(|n| {
+                ["M01A", "M01B", "M01C", "M01D"].map(|seq_no| {
+                    synth::acars::block_bytes(&Block {
+                        registration: &tails[n],
+                        seq_no: Some(seq_no),
+                        text: &texts[n],
+                        more: true,
+                        ..downlink()
+                    })
+                })
+            })
+            .collect();
+        let mut framer = Framer::new();
+        let mut out = ChannelOutputs::default();
+        out.events.reserve(1);
+        let grown = sdrmm_test_support::measure_growth(|| {
+            for block in &firsts {
+                feed_bytes(&mut framer, block, &mut out);
+                assert_eq!(out.events.len(), 1);
+                out.events.clear();
+            }
+        });
+        assert_eq!(grown, 0);
+        assert!(
+            out.losses().rejected() > 0,
+            "the table and the room both filled"
+        );
     }
 
     #[test]
@@ -950,7 +1005,7 @@ mod tests {
             let mut out = ChannelOutputs::default();
             feed_soft(&mut framer, &good, &weak, &mut out);
             assert_eq!(out.events.len(), 1, "{weak:?}");
-            assert_eq!(framer.rejected, 0);
+            assert_eq!(out.losses().rejected(), 0);
             let message: AcarsMessage = out.events[0].read().expect("acars");
             assert_eq!(message.text, "REPORT ENGINE 1 OK");
         }
@@ -972,12 +1027,18 @@ mod tests {
         for bandwidth_hz in [0.0, 3_000.0, f64::NAN, 60_000.0] {
             let p = AcarsParams { bandwidth_hz };
             assert!(
-                matches!(channel_filter(&p), Err(ChannelError::InvalidSettings(_))),
+                matches!(
+                    sdrmm_decoder::Decoder::filter(
+                        &acars_decoder(),
+                        &ChannelParams::of(&p).expect("settings")
+                    ),
+                    Err(ChannelError::InvalidSettings(_))
+                ),
                 "{bandwidth_hz} must be rejected"
             );
             assert!(matches!(
                 AcarsChannel::new(
-                    ChannelCtx { input_rate: RATE },
+                    ChannelCtx::at(RATE),
                     settings(ChannelParams::of(&p).expect("settings")),
                 ),
                 Err(ChannelError::InvalidSettings(_))
@@ -988,16 +1049,17 @@ mod tests {
     #[test]
     fn mismatched_params_variant_is_rejected() {
         let mut chan = channel();
-        let err = chan.apply(settings(ChannelParams::bare("nfm")));
+        let err = chan.apply(
+            settings(ChannelParams::bare("nfm")),
+            &mut ChannelOutputs::default(),
+        );
         assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
     }
 
     #[test]
     fn wrong_input_rate_is_rejected() {
         let built = AcarsChannel::new(
-            ChannelCtx {
-                input_rate: 8_000.0,
-            },
+            ChannelCtx::at(8_000.0),
             settings(ChannelParams::new("acars", &AcarsParams::default()).expect("acars settings")),
         );
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));

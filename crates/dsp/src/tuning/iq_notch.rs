@@ -38,8 +38,15 @@ impl IqNotch {
         notch
     }
 
+    /// A width that is not a number leaves the narrowest notch rather than a pole that poisons
+    /// every sample.
     pub fn retune(&mut self, offset_hz: f64) {
-        let radius = (1.0 - PI * self.width_hz / self.rate).clamp(0.0, MAX_POLE_RADIUS);
+        let radius = 1.0 - PI * self.width_hz / self.rate;
+        let radius = if radius.is_nan() {
+            MAX_POLE_RADIUS
+        } else {
+            radius.clamp(0.0, MAX_POLE_RADIUS)
+        };
         self.zero = Complex::from_polar(1.0, TAU * offset_hz / self.rate);
         self.pole = self.zero * radius;
         self.gain = f64::midpoint(1.0, radius);
@@ -49,13 +56,16 @@ impl IqNotch {
         self.state = Complex::new(0.0, 0.0);
     }
 
+    /// A sample that is not finite passes through as it came and restarts the filter, so it
+    /// spoils only itself.
     pub fn process(&mut self, samples: &mut [Complex<f32>]) {
-        if !self.state.is_finite() {
-            self.reset();
-        }
         for sample in samples {
             let x = widen(*sample);
             let w = x + self.pole * self.state;
+            if !w.is_finite() {
+                self.reset();
+                continue;
+            }
             let y = (w - self.zero * self.state) * self.gain;
             self.state = w;
             *sample = narrow(y);
@@ -106,6 +116,22 @@ mod tests {
         assert!(through(&mut notch, -50_000.0) < 0.01);
         notch.reset();
         assert!(through(&mut notch, 30_000.0) > 0.95);
+    }
+
+    #[test]
+    fn a_non_finite_sample_mid_block_spoils_only_itself() {
+        let mut notch = IqNotch::new(RATE, 30_000.0, 1_000.0);
+        let mut tone = complex_tone(30_000.0 / RATE, 2 * 96_000);
+        tone[96_000] = Complex::new(f32::NAN, 0.0);
+        notch.process(&mut tone);
+        assert!(tone[96_001..].iter().all(|sample| sample.is_finite()));
+        assert!(rms_c(&tone[96_001 + SETTLE..]) < 0.01);
+    }
+
+    #[test]
+    fn a_width_that_is_not_a_number_leaves_the_band_alone() {
+        let mut notch = IqNotch::new(RATE, 30_000.0, f64::NAN);
+        assert!(through(&mut notch, -30_000.0) > 0.95);
     }
 
     #[test]

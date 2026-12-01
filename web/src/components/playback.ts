@@ -26,6 +26,26 @@ export function playbackPositionAt(
   return looping ? advanced % status.total_samples : status.total_samples;
 }
 
+/** Where the clock last restarted: the reported position, whether it was paused, and when. */
+export interface PlaybackAnchor {
+  position: number;
+  paused: boolean;
+  at: number;
+}
+
+/** Restarts the clock when the reported position or the pause changes, so a pause never plays on. */
+export function reanchor(
+  anchor: PlaybackAnchor,
+  position: number,
+  paused: boolean,
+  nowMs: number,
+): PlaybackAnchor {
+  if (anchor.position === position && anchor.paused === paused) {
+    return anchor;
+  }
+  return { position, paused, at: nowMs };
+}
+
 export function samplesToSeconds(samples: number, sampleRate: number): number {
   return sampleRate > 0 ? samples / sampleRate : 0;
 }

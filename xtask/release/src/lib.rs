@@ -21,31 +21,55 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use clap::Subcommand;
 
+/// The commands `xtask-gen` runs. `cargo xtask` forwards only these, so a mistyped name fails
+/// before cargo builds the decoders, and its help lists them.
+pub const GEN_COMMANDS: &[&str] = &[
+    "codegen",
+    "fixtures",
+    "fuzz-seeds",
+    "broadcast-fixtures",
+    "excerpt",
+    "replay",
+    "net-capture",
+    "ber",
+    "denoise-model",
+    "speech-model",
+    "icons",
+    "ident-matrix",
+    "compare",
+];
+
 const HOMEPAGE: &str = "https://sdrmm.com";
 const DOWNLOADS: &str = "https://downloads.sdrmm.com/releases";
 
 #[derive(Subcommand)]
 pub enum Cmd {
+    /// Prints whether the iOS app changed since a release
     IosChanged {
+        /// The release to compare with; without it the answer is true
         #[arg(long)]
         base: Option<String>,
     },
-    SetVersion {
-        version: String,
-    },
+    /// Stamps a version into Cargo.toml, Cargo.lock and the Android build
+    SetVersion { version: String },
+    /// Adds a changeset to .changeset/
     Changeset {
         bump: changeset::Bump,
         summary: String,
     },
+    /// Tags the next version from .changeset/
     Release {
+        /// Prints the version and notes without tagging
         #[arg(long)]
         dry_run: bool,
     },
+    /// Writes the notes of a tagged version
     ReleaseNotes {
         version: String,
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Writes the Discord webhook payload for a release
     Discord {
         version: String,
         #[arg(long)]
@@ -53,9 +77,11 @@ pub enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Writes the desktop updater manifest for built artifacts
     UpdaterManifest {
         #[arg(long)]
         version: String,
+        /// Where the artifacts are
         #[arg(long)]
         dir: PathBuf,
         #[arg(long)]
@@ -63,25 +89,32 @@ pub enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Writes the AUR packages for a release
     Aur {
         #[arg(long)]
         version: String,
+        /// The release's sha256 sums file
         #[arg(long)]
         sums: PathBuf,
         #[arg(long)]
         out: PathBuf,
     },
+    /// Builds and stages the release archive
     Dist {
         #[arg(long)]
         target: Option<String>,
     },
+    /// Packs the source archive with the built UI
     SourceDist,
+    /// Packages the staged server as deb and RPM
     ServerPackages {
         #[arg(long)]
         target: Option<String>,
     },
+    /// Checks that every library a bundle links resolves inside it
     LinkCheck {
         path: PathBuf,
+        /// A library name fragment allowed to come from outside the bundle
         #[arg(long = "external")]
         external: Vec<String>,
     },

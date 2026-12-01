@@ -119,11 +119,12 @@ export function BasebandView({
   const dbRef = useRef<Float32Array | null>(null);
   const railRef = useRef<Float32Array | null>(null);
   const fold = foldRate(symbols, symbolRate);
-  const settingsRef = useRef({ view, eyeComponent, symbolRate, fold, decimate });
+  const shown = shownView(view, symbols);
+  const settingsRef = useRef({ view: shown, eyeComponent, symbolRate, fold, decimate });
   const colormapRef = useRef(colormap);
   const loopRef = useRef<DrawLoop | null>(null);
   useLayoutEffect(() => {
-    settingsRef.current = { view, eyeComponent, symbolRate, fold, decimate };
+    settingsRef.current = { view: shown, eyeComponent, symbolRate, fold, decimate };
     colormapRef.current = colormap;
   });
 
@@ -136,7 +137,7 @@ export function BasebandView({
     }
     loopRef.current?.invalidate();
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- the settings are what the clear reacts to
-  }, [view, eyeComponent, symbolRate, fold, decimate]);
+  }, [shown, eyeComponent, symbolRate, fold, decimate]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the recolour is the effect
   useEffect(() => {
@@ -195,7 +196,7 @@ export function BasebandView({
     });
   }, [node, trends]);
 
-  useSpectrumRows(node, view === "spectrum", spectrumRef, loopRef);
+  useSpectrumRows(node, shown === "spectrum", spectrumRef, loopRef);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -232,7 +233,6 @@ export function BasebandView({
   const nyquist = frame === null ? Number.POSITIVE_INFINITY : frame.sampleRate / 2;
   const period = frame === null || fold === null ? null : samplesPerSymbol(frame.sampleRate, fold);
 
-  const shown = symbols === null && SYMBOL_VIEWS.includes(view) ? "spectrum" : view;
   const pickView = (name: BasebandView): void => {
     if (name === shown && onClose !== undefined) {
       onClose();
@@ -393,7 +393,7 @@ function ChartPlot({
 }
 
 /** Keeps `latest` on the port's newest spectrum row while `active`, redrawing on each. */
-function useSpectrumRows(
+export function useSpectrumRows(
   node: string,
   active: boolean,
   latest: RefObject<SpectrumFrame | null>,
@@ -502,6 +502,11 @@ function ViewOptions({
       </InspectSection>
     </Inspect>
   );
+}
+
+/** The view drawn: a remembered symbol view falls back to the spectrum while no symbols come. */
+export function shownView(view: BasebandView, symbols: SymbolFrame | null): BasebandView {
+  return symbols === null && SYMBOL_VIEWS.includes(view) ? "spectrum" : view;
 }
 
 export function waiting(

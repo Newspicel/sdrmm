@@ -16,6 +16,12 @@ static RS6: LazyLock<ReedSolomon> =
     LazyLock::new(|| ReedSolomon::with_field(6, GF64_PRIMITIVE, RS6_FCR, RS6_NPAR));
 static RS8: LazyLock<ReedSolomon> = LazyLock::new(|| ReedSolomon::new(GF256_PRIMITIVE, 0, 16));
 
+/// Builds both codes now, so the first voice or data frame builds none.
+pub fn prepare() {
+    LazyLock::force(&RS6);
+    LazyLock::force(&RS8);
+}
+
 pub fn rs6_correct(cw: &mut [u8; RS6_N]) -> Option<u32> {
     RS6.decode(cw)
 }

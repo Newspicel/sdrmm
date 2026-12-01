@@ -94,7 +94,10 @@ wgpu = { workspace = true, optional = true }
 
 [dev-dependencies]
 ctor.workspace = true
+sdrmm-device = { workspace = true, features = ["test-util"] }
 sdrmm-test-support = { workspace = true, features = ["denoise-models"] }
+sdrmm-modem-test-support.workspace = true
+sdrmm-decoder-test-support.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }
 tempfile.workspace = true
 sdrmm-channels = { workspace = true, features = ["synth"] }

@@ -47,7 +47,7 @@ load_signatures() {
   err=$(mktemp)
   if out=$(gh api "repos/$repo/contents/$path?ref=$branch" 2>"$err"); then
     signatures_sha=$(jq -r .sha <<<"$out")
-    signatures=$(jq -r '.content | @base64d' <<<"$out")
+    signatures=$(jq -r '.content | gsub("\n"; "") | @base64d' <<<"$out")
   elif grep -q 'HTTP 404' "$err"; then
     signatures_sha=''
     signatures='[]'

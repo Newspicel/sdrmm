@@ -10,7 +10,7 @@ import { formatCount, formatMhz } from "../../components/format";
 import { TuneTo } from "../../components/TuneTo";
 import { calibrateArray, startArrayRecording, stopArrayRecording } from "../../lib/api";
 import { failureText, isNeed, shownCenterHz, useArrayStore } from "../../lib/arrays";
-import { clearAction, failAction } from "../../lib/refusals";
+import { clearAction, flagAction } from "../../lib/refusals";
 import type { ArrayFailure, ArrayNode, ArrayStatus, DeviceSet, PatchNode } from "../../lib/types";
 import { useArrayTune } from "../../lib/useArrayTune";
 import { useNow } from "../../lib/useNow";
@@ -44,13 +44,12 @@ function useArrayAction(node: string, action: string, run: () => Promise<unknown
   return useMutation({
     mutationFn: run,
     onSuccess: () => clearAction(node, action),
-    onError: (error) => failAction(node, action, error),
+    onError: (error) => flagAction(node, action, error),
   });
 }
 
 export function ArrayFace({ node }: { node: PatchNode }) {
   const status = useArrayStore((store) => store.byNode[node.id]);
-  const now = useNow(AGE_TICK_MS);
   const edit = useArrayEdit(node.id);
   const { lanes, rows, members, memberCount, positionWired, span } = useWorkspaceSelect(
     (workspace) => arrayView(workspace, node.id, status),
@@ -72,7 +71,6 @@ export function ArrayFace({ node }: { node: PatchNode }) {
           status={status}
           orientation={node.data.orientation}
           positionWired={positionWired}
-          now={now}
         />
         <ArrayFailureLine failure={failure} lanes={rows.length} />
         <ArrayLanes node={node.id} rows={rows} status={status} />
@@ -260,13 +258,12 @@ function ArrayStatusReadout({
   status,
   orientation,
   positionWired,
-  now,
 }: {
   status: ArrayStatus | undefined;
   orientation: ArrayNode["orientation"];
   positionWired: boolean;
-  now: number;
 }) {
+  const now = useNow(AGE_TICK_MS);
   const lost = orientation.kind === "heading" && !positionWired;
   return (
     <Readouts columns={2}>

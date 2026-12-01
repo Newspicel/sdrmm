@@ -39,8 +39,15 @@ import { FaceBody, NodeShell, useFaceActive, useFaceWheel } from "./NodeShell";
 import { PlotHint } from "./PlotIdle";
 import { ScopeMenu } from "./ScopeMenu";
 import { ScopeSettings } from "./ScopeSettings";
-import { type ScopeChannels, useScopeChannels } from "./scopeChannels";
-import { type ScopeDisplay, useScopeDisplay } from "./scopeDisplay";
+import { markerName, type ScopeChannels, useScopeChannels } from "./scopeChannels";
+import {
+  clampTraceFraction,
+  nudgeTraceFraction,
+  type ScopeDisplay,
+  TRACE_MAX,
+  TRACE_MIN,
+  useScopeDisplay,
+} from "./scopeDisplay";
 import {
   displayWindow,
   type FrameMeta,
@@ -56,8 +63,6 @@ import type { TrunkChannelOwner } from "./trunk";
 
 const NO_CHANNELS: readonly ChannelInfo[] = [];
 
-const TRACE_MIN = 0.15;
-const TRACE_MAX = 0.75;
 const LABEL_TOP_PX = 28;
 
 export function ScopeFace({ node }: { node: PatchNode }) {
@@ -191,7 +196,7 @@ function Spectrum({
       onPointerDown={gesture.onPointerDown}
       onPointerMove={gesture.onPointerMove}
       onPointerUp={gesture.onPointerUp}
-      onPointerCancel={gesture.onPointerUp}
+      onPointerCancel={gesture.onPointerCancel}
       onPointerLeave={() => gesture.hover(null)}
       onContextMenu={picks.onContextMenu}
       onDoubleClick={onDoubleClick}
@@ -346,6 +351,7 @@ function ScopeOverlays({
         spanHz={meta.spanHz}
         selected={tuning.selectedChannel}
         owners={tuning.owners}
+        names={tuning.names}
         locked={tuning.locked}
         preview={preview}
         onSelect={tuning.selectChannel}
@@ -448,9 +454,13 @@ function Divider({
     <div
       role="separator"
       aria-orientation="horizontal"
-      aria-label={`Trace and waterfall split, ${Math.round(fraction * 100)}% trace`}
+      aria-label="Trace and waterfall split"
+      aria-valuenow={Math.round(fraction * 100)}
+      aria-valuemin={Math.round(TRACE_MIN * 100)}
+      aria-valuemax={Math.round(TRACE_MAX * 100)}
+      tabIndex={0}
       data-plot-chrome
-      className="group relative z-10 -my-1 h-[9px] shrink-0 cursor-row-resize touch-none touch:before:absolute touch:before:inset-x-0 touch:before:-inset-y-2"
+      className="group relative z-10 -my-1 h-[9px] shrink-0 cursor-row-resize touch-none focus-visible:outline-none touch:before:absolute touch:before:inset-x-0 touch:before:-inset-y-2"
       onPointerDown={(event) => {
         event.stopPropagation();
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -462,16 +472,24 @@ function Divider({
         event.stopPropagation();
         const rect = plotRef.current.getBoundingClientRect();
         const next = (event.clientY - rect.top) / rect.height;
-        onFraction(Math.min(TRACE_MAX, Math.max(TRACE_MIN, next)));
+        onFraction(clampTraceFraction(next));
       }}
       onPointerUp={(event) => {
         event.stopPropagation();
         event.currentTarget.releasePointerCapture(event.pointerId);
       }}
+      onKeyDown={(event) => {
+        const next = nudgeTraceFraction(fraction, event.key);
+        if (next !== null) {
+          event.preventDefault();
+          event.stopPropagation();
+          onFraction(next);
+        }
+      }}
     >
       <span
         aria-hidden
-        className="absolute inset-x-0 top-1 h-px bg-plot-ink-dim/40 group-hover:bg-accent"
+        className="absolute inset-x-0 top-1 h-px bg-plot-ink-dim/40 group-hover:bg-accent group-focus-visible:bg-accent"
       />
     </div>
   );
@@ -485,6 +503,7 @@ function Markers({
   spanHz,
   selected,
   owners,
+  names,
   locked,
   preview,
   onSelect,
@@ -498,6 +517,7 @@ function Markers({
   spanHz: number;
   selected: number | null;
   owners: ReadonlyMap<number, TrunkChannelOwner>;
+  names: ReadonlyMap<number, string>;
   locked: ReadonlyMap<number, string>;
   preview: { channel: number; offsetHz: number } | null;
   onSelect: (channel: number) => void;
@@ -517,7 +537,10 @@ function Markers({
         hz: centerHz + offsetHz,
         id: channel.id,
         at: spanToView(view, offsetToSpan(offsetHz, spanHz)),
-        width: labelWidth(markerName(channel, owners.get(channel.id)), widthPx),
+        width: labelWidth(
+          markerName(channel, owners.get(channel.id), names.get(channel.id)),
+          widthPx,
+        ),
       };
     })
     .filter((marker) => marker.at >= -0.02 && marker.at <= 1.02);
@@ -567,7 +590,13 @@ function Markers({
                       event.stopPropagation();
                       onSelect(channel.id);
                     }}
-                    aria-label={markerHint(channel, hz, owner, locked.get(channel.id))}
+                    aria-label={markerHint(
+                      channel,
+                      hz,
+                      owner,
+                      locked.get(channel.id),
+                      names.get(channel.id),
+                    )}
                   />
                 </Fragment>
               );
@@ -586,10 +615,15 @@ function Markers({
                   shown.hz,
                   owners.get(shown.channel.id),
                   locked.get(shown.channel.id),
+                  names.get(shown.channel.id),
                 )}
                 className={stacked ? "group-hover:hidden" : ""}
               >
-                {markerName(shown.channel, owners.get(shown.channel.id))}
+                {markerName(
+                  shown.channel,
+                  owners.get(shown.channel.id),
+                  names.get(shown.channel.id),
+                )}
                 {stacked && <span className="ml-1 text-plot-ink-dim">×{members.length}</span>}
               </MarkerLabel>
               {stacked &&
@@ -599,10 +633,16 @@ function Markers({
                     active={channel.id === selected}
                     channel={channel.id}
                     owned={held(channel.id)}
-                    title={markerHint(channel, hz, owners.get(channel.id), locked.get(channel.id))}
+                    title={markerHint(
+                      channel,
+                      hz,
+                      owners.get(channel.id),
+                      locked.get(channel.id),
+                      names.get(channel.id),
+                    )}
                     className="hidden group-hover:block"
                   >
-                    {markerName(channel, owners.get(channel.id))}
+                    {markerName(channel, owners.get(channel.id), names.get(channel.id))}
                   </MarkerLabel>
                 ))}
             </div>
@@ -708,23 +748,19 @@ function Bookmarks({
   );
 }
 
-function markerName(channel: ChannelInfo, owner: TrunkChannelOwner | undefined): string {
-  return (owner?.role ?? channel.settings.params.type).toUpperCase();
-}
-
 function markerHint(
   channel: ChannelInfo,
   hz: number,
   owner: TrunkChannelOwner | undefined,
   lock: string | undefined,
+  name: string | undefined,
 ): string {
   if (owner !== undefined) {
     return `trunk ${owner.role} channel: ${formatMhz(hz)}; the system it belongs to tunes it`;
   }
-  if (lock !== undefined) {
-    return `${channel.settings.params.type} channel: ${formatMhz(hz)}; ${lock}`;
-  }
-  return `${channel.settings.params.type} channel: ${formatMhz(hz)}`;
+  const type = channel.settings.params.type;
+  const base = `${name === undefined ? type : `${name} (${type})`}: ${formatMhz(hz)}`;
+  return lock === undefined ? base : `${base}; ${lock}`;
 }
 
 function MarkerLabel({

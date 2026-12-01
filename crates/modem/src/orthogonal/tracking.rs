@@ -60,7 +60,7 @@ pub enum TrackingMfskError {
     Oversample { oversample: usize },
     Tones { tones: usize },
     Search { low: f32, high: f32 },
-    Block { symbols: usize },
+    Block { symbols: usize, least: usize },
 }
 
 impl fmt::Display for TrackingMfskError {
@@ -77,8 +77,8 @@ impl fmt::Display for TrackingMfskError {
             Self::Search { low, high } => {
                 write!(f, "search band {low}..{high} Hz is empty or past Nyquist")
             }
-            Self::Block { symbols } => {
-                write!(f, "a block needs at least two symbols, got {symbols}")
+            Self::Block { symbols, least } => {
+                write!(f, "a block needs at least {least} symbols, got {symbols}")
             }
         }
     }
@@ -123,8 +123,13 @@ struct Search {
 impl TrackingMfsk {
     pub fn new(config: TrackingMfskConfig) -> Result<Self, TrackingMfskError> {
         let sps = samples_per_symbol(&config)?;
+        let search = Search::new(&config)?;
         let symbols = config.block_symbols;
         let block = sps * symbols;
+        let least = (search.transform_len() + sps / 2).div_ceil(sps);
+        if symbols < least {
+            return Err(TrackingMfskError::Block { symbols, least });
+        }
         let memory = block + 2 * sps;
         let phases = (symbols + 1) * config.oversample;
         Ok(Self {
@@ -137,7 +142,7 @@ impl TrackingMfsk {
             memory,
             nin: block,
             staged: Vec::with_capacity(block + sps),
-            search: Search::new(&config)?,
+            search,
             tones_hz: vec![0.0; config.tones],
             rotors: vec![Complex::new(1.0, 0.0); config.tones],
             mixed: vec![Complex::default(); config.tones * memory],
@@ -342,6 +347,7 @@ fn samples_per_symbol(config: &TrackingMfskConfig) -> Result<usize, TrackingMfsk
     if block_symbols < 2 {
         return Err(TrackingMfskError::Block {
             symbols: block_symbols,
+            least: 2,
         });
     }
     Ok(sps)
@@ -380,6 +386,11 @@ impl Search {
             bins,
             blank: (BLANK_SHARE_OF_BAUD * baud * len as f64 / rate) as usize,
         })
+    }
+
+    /// The search transform length: the shortest block, half a symbol early, must hold one.
+    fn transform_len(&self) -> usize {
+        self.buffer.len()
     }
 
     fn estimate(&mut self, input: &[Complex<f32>], rate: f32, tones_hz: &mut [f32]) {
@@ -583,5 +594,16 @@ mod tests {
             bad(odd),
             Some(TrackingMfskError::Oversample { oversample: 7 })
         ));
+        let mut short = TrackingMfskConfig::new(8_000, 100, 4, (0.0, 1_000.0));
+        short.block_symbols = 10;
+        assert!(matches!(
+            bad(short),
+            Some(TrackingMfskError::Block {
+                symbols: 10,
+                least: 14
+            })
+        ));
+        short.block_symbols = 14;
+        assert!(TrackingMfsk::new(short).is_ok());
     }
 }

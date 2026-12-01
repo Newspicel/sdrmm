@@ -80,6 +80,8 @@ use sdrmm_modem::constellation::{Constellation, tables};
 const RATE: f64 = 100_000.0;
 const HALF_BANDWIDTH: f64 = 8_500.0;
 const INFO_HEX_LIMIT: usize = 64;
+/// Frames one block may read without the list of them growing.
+const FRAMES_HELD: usize = 16;
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "vdl2".to_owned(),
@@ -120,8 +122,8 @@ impl NativeChannel for Vdl2Channel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         params(&settings)?;
         Ok(Self {
-            decoder: Vdl2Decoder::new(ctx.input_rate),
-            frames: Vec::new(),
+            decoder: Vdl2Decoder::new(ctx.input_rate).holding(ctx.largest_block),
+            frames: Vec::with_capacity(FRAMES_HELD),
             d8psk: tables::psk(8)
                 .map_err(|error| ChannelError::InvalidSettings(error.to_string()))?,
         })
@@ -129,13 +131,18 @@ impl NativeChannel for Vdl2Channel {
 }
 
 impl Channel for Vdl2Channel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         params(&settings).map(|_| ())
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
         self.frames.clear();
         self.decoder.process(iq, &mut self.frames);
+        out.book(self.decoder.lost());
         if out.symbols.wanted() && !self.decoder.points().is_empty() {
             out.symbols.linear(
                 self.decoder.points(),

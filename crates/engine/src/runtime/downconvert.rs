@@ -26,6 +26,7 @@ impl Downconverter {
         offset: f64,
     ) -> Result<Self, DdcError> {
         let mut direct = Ddc::for_band(input_rate, output_rate, band_rate, offset)?;
+        direct.hold(dsp_block_len(input_rate));
         let shared = match SubbandPlan::new(input_rate)
             .filter(|plan| band_rate <= plan.bandwidth() && output_rate <= plan.output_rate())
         {
@@ -39,6 +40,7 @@ impl Downconverter {
                 let mut output = Vec::new();
                 let shared_len =
                     (block_len as f64 * plan.output_rate() / input_rate).ceil() as usize;
+                ddc.hold(shared_len);
                 for _ in 0..8 {
                     direct.process(&input, &mut output);
                     ddc.process(&input[..shared_len], &mut output);

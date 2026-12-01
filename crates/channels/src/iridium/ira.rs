@@ -54,17 +54,24 @@ fn pos_component(bits: &[u8], start: usize) -> i32 {
     field(bits, start + 1..start + 12) as i32 - i32::from(bits[start]) * (1 << 11)
 }
 
-pub fn parse_ra(data: &[u8], fixed: u32) -> Option<IridiumFrame> {
+/// The satellite a ring alert names and where it is, None for an alert cut short or left
+/// empty.
+fn ra_origin(data: &[u8]) -> Option<(u32, [i32; 3])> {
     if data.len() < 63 {
         return None;
     }
     let sat = field(data, 0..7);
-    let x = pos_component(data, 13);
-    let y = pos_component(data, 25);
-    let z = pos_component(data, 37);
-    if sat == 0 && x == 0 && y == 0 && z == 0 {
-        return None;
-    }
+    let place = [13, 25, 37].map(|start| pos_component(data, start));
+    (sat != 0 || place != [0; 3]).then_some((sat, place))
+}
+
+/// Whether [`parse_ra`] reads a ring alert out of `data`, told without the heap.
+pub fn is_ra(data: &[u8]) -> bool {
+    ra_origin(data).is_some()
+}
+
+pub fn parse_ra(data: &[u8], fixed: u32) -> Option<IridiumFrame> {
+    let (sat, [x, y, z]) = ra_origin(data)?;
     let (xf, yf, zf) = (f64::from(x), f64::from(y), f64::from(z));
     let radius_km = (xf * xf + yf * yf + zf * zf).sqrt() * 4.0;
     let (pages, complete) = ra_pages(&data[63..]);
@@ -337,5 +344,10 @@ mod tests {
     #[test]
     fn rejects_all_zero_ring_alert() {
         assert!(parse_ra(&[0u8; 96], 0).is_none());
+        assert!(!is_ra(&[0u8; 96]));
+        let mut named = [0u8; 96];
+        named[6] = 1;
+        assert!(is_ra(&named));
+        assert!(!is_ra(&named[..62]));
     }
 }

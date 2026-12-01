@@ -117,6 +117,16 @@ pub struct DevicesResponse {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub adopted: Vec<String>,
     pub synthetic: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreached: Vec<UnreachedRadio>,
+}
+
+/// A USB radio on the bus whose driver cannot reach it, with the failing check that says why.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct UnreachedRadio {
+    pub backend: crate::DeviceBackend,
+    pub name: String,
+    pub check: crate::DoctorCheck,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

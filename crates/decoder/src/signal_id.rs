@@ -3,6 +3,7 @@
 //! registry: each decoder's signatures, frame syncs and chirp sweeps.
 
 pub mod agreement;
+mod bench;
 pub mod chirp;
 pub mod classify;
 pub mod confirm;

@@ -1,16 +1,10 @@
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread::JoinHandle,
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 use arc_swap::ArcSwap;
-use sdrmm_device::{
-    DeviceError, RxSink, SdrDevice,
-    schedule::{self, Latency},
-};
+use sdrmm_device::{DeviceError, Latency, RxSink, SdrDevice, Supervised};
 use sdrmm_dsp::scene::Scene;
 use sdrmm_wire::{
     Agc, Capabilities, DeviceInfo, DeviceSettings, Duplex, ExtraSetting, ExtraValue, GainKind,
@@ -252,7 +246,7 @@ fn check_agc(settings: &DeviceSettings) -> Result<(), DeviceError> {
 #[derive(Default)]
 struct LaneThreads {
     running: Arc<AtomicBool>,
-    handles: Vec<JoinHandle<()>>,
+    handles: Vec<Supervised>,
 }
 
 impl LaneThreads {
@@ -263,17 +257,18 @@ impl LaneThreads {
         self.running.store(true, Ordering::Release);
         for (name, ctx, sink) in lanes {
             let running = self.running.clone();
-            let spawned = std::thread::Builder::new()
-                .name(name.clone())
-                .spawn(move || {
-                    schedule::claim(Latency::Critical);
-                    lane::run(ctx, sink, &running);
-                });
+            let fatal = sink.fatal_handle();
+            let spawned = Supervised::spawn(
+                name,
+                Latency::Critical,
+                move |fault| fatal.fail(DeviceError::Io(fault)),
+                move |_| lane::run(ctx, sink, &running),
+            );
             match spawned {
                 Ok(handle) => self.handles.push(handle),
                 Err(err) => {
                     self.stop();
-                    return Err(DeviceError::Io(format!("spawn {name}: {err}")));
+                    return Err(err);
                 }
             }
         }
@@ -282,9 +277,7 @@ impl LaneThreads {
 
     fn stop(&mut self) {
         self.running.store(false, Ordering::Release);
-        for handle in self.handles.drain(..) {
-            let _ = handle.join();
-        }
+        self.handles.clear();
     }
 }
 

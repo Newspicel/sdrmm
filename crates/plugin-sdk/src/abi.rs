@@ -13,10 +13,13 @@ use std::{
 };
 
 use num_complex::Complex;
-use sdrmm_decoder::{Channel, ChannelOutputs};
+use sdrmm_decoder::{Channel, ChannelCtx, ChannelOutputs};
 use sdrmm_wire::{
     PositionFix,
-    plugin::{OutputHeader, Reply, pack, process::WANT_SYMBOLS},
+    plugin::{
+        OutputHeader, Reply, pack,
+        process::{UNWATCHED_VIDEO, WANT_SYMBOLS},
+    },
 };
 
 use crate::{
@@ -27,13 +30,32 @@ use crate::{
 
 pub mod encoder;
 pub mod processor;
+#[cfg(test)]
+mod tests;
 
 struct ChannelSlot {
     channel: Box<dyn Channel>,
     input: Vec<Complex<f32>>,
+    /// The next block's outputs, which `apply` and `retuned` write into too.
     out: ChannelOutputs,
+    /// The block the host is reading, held until the next `process`.
+    sent: ChannelOutputs,
     wire: OutputWire,
     header: [u8; OutputHeader::BYTES],
+}
+
+impl ChannelSlot {
+    /// A slot whose input holds `ctx`'s largest block from the start.
+    fn new(channel: Box<dyn Channel>, ctx: ChannelCtx) -> Self {
+        Self {
+            channel,
+            input: ctx.block(),
+            out: ChannelOutputs::default(),
+            sent: ChannelOutputs::default(),
+            wire: OutputWire::default(),
+            header: [0; OutputHeader::BYTES],
+        }
+    }
 }
 
 static PARTS: OnceLock<Parts> = OnceLock::new();
@@ -128,15 +150,13 @@ fn with_channel<R>(handle: i32, f: impl FnOnce(&mut ChannelSlot) -> R) -> Option
     with_stored::<ChannelSlot, R>(handle, f)
 }
 
-pub fn open(parts: &Parts, rate: f64, ptr: u32, len: u32) -> i32 {
-    match parts.open(rate, &take(ptr, len)) {
-        Ok(channel) => store(ChannelSlot {
-            channel,
-            input: Vec::new(),
-            out: ChannelOutputs::default(),
-            wire: OutputWire::default(),
-            header: [0; OutputHeader::BYTES],
-        }),
+pub fn open(parts: &Parts, rate: f64, block: u32, ptr: u32, len: u32) -> i32 {
+    let ctx = ChannelCtx {
+        input_rate: rate,
+        largest_block: block as usize,
+    };
+    match parts.open(ctx, &take(ptr, len)) {
+        Ok(channel) => store(ChannelSlot::new(channel, ctx)),
         Err(error) => fail(&error),
     }
 }
@@ -145,7 +165,7 @@ pub fn apply(handle: i32, ptr: u32, len: u32) -> i32 {
     let applied = parse(&take(ptr, len)).and_then(|settings| {
         with_channel(handle, |slot| {
             slot.channel
-                .apply(settings)
+                .apply(settings, &mut slot.out)
                 .map_err(|error| error.to_string())
         })
         .unwrap_or_else(|| Err(format!("no channel {handle}")))
@@ -163,21 +183,21 @@ pub fn input(handle: i32, samples: u32) -> u32 {
 
 pub fn process(handle: i32, samples: u32, flags: u32) -> u32 {
     with_channel(handle, |slot| {
-        slot.out.reset();
         slot.out.symbols.set_wanted(flags & WANT_SYMBOLS != 0);
+        slot.out.set_video_wanted(flags & UNWATCHED_VIDEO == 0);
         let n = (samples as usize).min(slot.input.len());
         slot.channel.process(&slot.input[..n], &mut slot.out);
-        let header = slot
-            .wire
-            .encode(&slot.out, slot.channel.rejected(), slot.channel.skipped());
+        let header = slot.wire.encode(&slot.out);
         slot.header = header.to_bytes();
+        std::mem::swap(&mut slot.out, &mut slot.sent);
+        slot.out.reset();
         address(&slot.header)
     })
     .unwrap_or(0)
 }
 
 pub fn retuned(handle: i32) {
-    with_channel(handle, |slot| slot.channel.retuned());
+    with_channel(handle, |slot| slot.channel.retuned(&mut slot.out));
 }
 
 pub fn position(handle: i32, ptr: u32, len: u32) {

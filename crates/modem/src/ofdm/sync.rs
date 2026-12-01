@@ -7,7 +7,7 @@ use super::{modulator::long_training_time, params::OfdmParams};
 use crate::framesync::{RepetitionDetector, conj_product, rotor};
 
 /// Short-training periods a repetition metric needs: a window of all but two, plus the lag.
-const MIN_SHORT_REPEATS: usize = 3;
+pub(super) const MIN_SHORT_REPEATS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Acquisition {
@@ -33,7 +33,7 @@ impl PreambleSync {
     pub fn new(params: &OfdmParams) -> Self {
         let preamble = params.preamble();
         let period = preamble.short_period(params.fft());
-        assert!(
+        debug_assert!(
             preamble.short_repeats >= MIN_SHORT_REPEATS,
             "a repetition metric needs at least three short-training periods, got {}",
             preamble.short_repeats
@@ -102,7 +102,7 @@ impl PreambleSync {
     ) -> Option<usize> {
         let span = self.short_samples + self.long_guard + self.period;
         let last = (from + span).min(x.len().checked_sub(2 * self.fft)?);
-        let search_count = last - from + 1;
+        let search_count = last.checked_sub(from)? + 1;
         let total = search_count + 2 * self.fft - 1;
         let slice = &x[from..from + total];
         derotated.clear();
@@ -257,6 +257,32 @@ mod tests {
             }
         }
         assert_eq!(placed, 20, "{placed} of 20 frames placed exactly");
+    }
+
+    #[test]
+    fn a_plateau_too_close_to_the_end_finds_no_long_training() {
+        let wifi = OfdmParams::wifi_like();
+        let preamble = crate::ofdm::Preamble {
+            short_repeats: 5,
+            ..wifi.preamble()
+        };
+        let params = OfdmParams::new(
+            wifi.cp(),
+            wifi.map().clone(),
+            wifi.pilot_pattern().clone(),
+            preamble,
+            crate::ofdm::Domain::Complex,
+        )
+        .unwrap();
+        let s = PreambleSync::new(&params);
+        let period = preamble.short_period(params.fft());
+        let mut x = vec![Complex::new(0.0f32, 0.0); 200];
+        let tail = x.len() - s.window - period;
+        for (n, sample) in x[tail..].iter_mut().enumerate() {
+            *sample = Complex::from_polar(1.0, TAU as f32 * n as f32 / period as f32);
+        }
+        assert_eq!(s.detect(&x, x.len()).map(|found| found.0), Some(tail));
+        assert_eq!(s.acquire(&x, x.len()), None);
     }
 
     #[test]

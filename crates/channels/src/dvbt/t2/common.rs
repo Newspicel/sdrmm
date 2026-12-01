@@ -6,9 +6,11 @@ use super::{
     DecodeError,
     schedule::{Report, Scheduler},
     signalling::{Plp, Post, Pre},
-    transport_clock::{Clock, TimedPacket},
 };
-use sdrmm_modem::dvb::PACKET;
+use sdrmm_modem::dvb::{
+    PACKET,
+    bb::{Clock, TimedPacket},
+};
 
 #[derive(Clone, Copy, Default)]
 struct Timing {

@@ -16,7 +16,6 @@ const ENVELOPE_CUTOFF_HZ: f64 = 2_040.0;
 const MIXER_STEPS: usize = 5;
 
 pub(crate) struct Envelope {
-    input_rate: f64,
     fm: FmDemod,
     audio: RealDecimator,
     dc: Highpass,
@@ -41,7 +40,6 @@ impl Envelope {
         });
         let decimated = CHUNK / DECIMATION + DECIMATION;
         Self {
-            input_rate,
             fm: FmDemod::new(input_rate, DEVIATION_HZ),
             audio: RealDecimator::new(&design_lowpass(AUDIO_TAPS, AUDIO_CUTOFF), DECIMATION),
             dc: Highpass::new(rate, DC_CORNER_HZ),
@@ -53,14 +51,6 @@ impl Envelope {
             mixed: Vec::with_capacity(decimated),
             baseband: Vec::with_capacity(decimated),
         }
-    }
-
-    pub(crate) fn reset(&mut self) {
-        self.fm = FmDemod::new(self.input_rate, DEVIATION_HZ);
-        self.audio.reset();
-        self.dc.reset();
-        self.lowpass.reset();
-        self.step = 0;
     }
 
     pub(crate) fn process(&mut self, iq: &[Complex<f32>], track: &mut SampleHistory) {

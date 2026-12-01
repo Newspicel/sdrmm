@@ -1,28 +1,29 @@
-import { create } from "zustand";
 import labels from "../generated/labels.json" with { type: "json" };
 import { omitNodes } from "./byNode";
+import { defineLiveStore, type LiveState } from "./liveStore";
 import type {
   ArrayFailure,
   ArrayStatus,
   CalPhase,
   ProcessorGate,
   ProcessorStatus,
-  ServerEvent,
   SyncState,
 } from "./types";
 
-export interface ArrayStore {
+interface Arrays {
   byNode: Readonly<Record<string, ArrayStatus>>;
   receivedAt: Readonly<Record<string, number>>;
   tuning: Readonly<Record<string, number>>;
   tunes: Readonly<Record<string, PendingTune>>;
-  observe: (event: ServerEvent) => void;
+}
+
+interface ArrayActions {
   seed: (statuses: readonly ArrayStatus[]) => void;
   retune: (node: string, centerHz: number) => void;
   tuned: (node: string, centerHz: number | null) => void;
-  forget: (nodes: readonly string[]) => void;
-  reset: () => void;
 }
+
+export type ArrayStore = LiveState<Arrays, ArrayActions>;
 
 export interface PendingTune {
   left: readonly number[];
@@ -31,7 +32,7 @@ export interface PendingTune {
 
 export const STALE_REPORT_MS = 2000;
 
-type TuneState = Pick<ArrayStore, "tuning" | "tunes">;
+type TuneState = Pick<Arrays, "tuning" | "tunes">;
 
 function dropTune(state: TuneState, node: string): TuneState {
   return { tuning: omitNodes(state.tuning, [node]), tunes: omitNodes(state.tunes, [node]) };
@@ -59,12 +60,11 @@ function confirmTunes(state: TuneState, statuses: readonly ArrayStatus[], now: n
   return next;
 }
 
-export const useArrayStore = create<ArrayStore>((set) => ({
-  byNode: {},
-  receivedAt: {},
-  tuning: {},
-  tunes: {},
-  observe: (event) => {
+export const useArrayStore = defineLiveStore<Arrays, ArrayActions>({
+  name: "arrays",
+  lifetime: "workspace",
+  initial: () => ({ byNode: {}, receivedAt: {}, tuning: {}, tunes: {} }),
+  observe: (event, set) => {
     if (event.type !== "ArrayUpdate") {
       return;
     }
@@ -76,57 +76,57 @@ export const useArrayStore = create<ArrayStore>((set) => ({
       receivedAt: { ...state.receivedAt, [status.node]: now },
     }));
   },
-  seed: (statuses) => {
-    const now = Date.now();
-    set((state) => ({
-      ...confirmTunes(state, statuses, now),
-      byNode: Object.fromEntries(statuses.map((status) => [status.node, status])),
-      receivedAt: Object.fromEntries(statuses.map((status) => [status.node, now])),
-    }));
-  },
-  retune: (node, centerHz) =>
-    set((state) => {
-      const shown = shownCenterHz(state, node);
-      const left = state.tunes[node]?.left ?? [];
-      return {
-        tuning: { ...state.tuning, [node]: centerHz },
-        tunes: {
-          ...state.tunes,
-          [node]: {
-            left: shown === undefined || shown === centerHz ? left : [...left, shown],
-            settledAt: null,
+  forgetNodes: (state, nodes) => ({
+    byNode: omitNodes(state.byNode, nodes),
+    receivedAt: omitNodes(state.receivedAt, nodes),
+    tuning: omitNodes(state.tuning, nodes),
+    tunes: omitNodes(state.tunes, nodes),
+  }),
+  actions: (set) => ({
+    seed: (statuses) => {
+      const now = Date.now();
+      set((state) => ({
+        ...confirmTunes(state, statuses, now),
+        byNode: Object.fromEntries(statuses.map((status) => [status.node, status])),
+        receivedAt: Object.fromEntries(statuses.map((status) => [status.node, now])),
+      }));
+    },
+    retune: (node, centerHz) =>
+      set((state) => {
+        const shown = shownCenterHz(state, node);
+        const left = state.tunes[node]?.left ?? [];
+        return {
+          tuning: { ...state.tuning, [node]: centerHz },
+          tunes: {
+            ...state.tunes,
+            [node]: {
+              left: shown === undefined || shown === centerHz ? left : [...left, shown],
+              settledAt: null,
+            },
           },
-        },
-      };
-    }),
-  tuned: (node, centerHz) =>
-    set((state) => {
-      const status = state.byNode[node];
-      const tune = state.tunes[node];
-      if (centerHz === null || status === undefined || status.center_hz === centerHz) {
-        return dropTune(state, node);
-      }
-      return {
-        tuning: { ...state.tuning, [node]: centerHz },
-        tunes: {
-          ...state.tunes,
-          [node]: { left: tune?.left ?? [status.center_hz], settledAt: Date.now() },
-        },
-        byNode: { ...state.byNode, [node]: { ...status, center_hz: centerHz } },
-      };
-    }),
-  forget: (nodes) =>
-    set((state) => ({
-      byNode: omitNodes(state.byNode, nodes),
-      receivedAt: omitNodes(state.receivedAt, nodes),
-      tuning: omitNodes(state.tuning, nodes),
-      tunes: omitNodes(state.tunes, nodes),
-    })),
-  reset: () => set({ byNode: {}, receivedAt: {}, tuning: {}, tunes: {} }),
-}));
+        };
+      }),
+    tuned: (node, centerHz) =>
+      set((state) => {
+        const status = state.byNode[node];
+        const tune = state.tunes[node];
+        if (centerHz === null || status === undefined || status.center_hz === centerHz) {
+          return dropTune(state, node);
+        }
+        return {
+          tuning: { ...state.tuning, [node]: centerHz },
+          tunes: {
+            ...state.tunes,
+            [node]: { left: tune?.left ?? [status.center_hz], settledAt: Date.now() },
+          },
+          byNode: { ...state.byNode, [node]: { ...status, center_hz: centerHz } },
+        };
+      }),
+  }),
+});
 
 export function shownCenterHz(
-  state: Pick<ArrayStore, "byNode" | "tuning">,
+  state: Pick<Arrays, "byNode" | "tuning">,
   node: string,
 ): number | undefined {
   return state.tuning[node] ?? state.byNode[node]?.center_hz;

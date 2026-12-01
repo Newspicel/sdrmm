@@ -109,6 +109,17 @@ fn a_dip_inside_a_burst_does_not_restart_the_gate() {
 }
 
 #[test]
+fn a_block_of_nan_neither_panics_nor_poisons_the_swing() {
+    let params = four_level(1_944.0);
+    let mut demod = CpmDemod::new(&params, &rx_rrc(), TIMING_BW_BURST);
+    let mut out = Vec::new();
+    demod.process(&noise(0x2a, 4_096), &mut out);
+    demod.process(&vec![Complex::new(f32::NAN, f32::NAN); 4_096], &mut out);
+    demod.process(&noise(0x2b, 4_096), &mut out);
+    assert!(demod.swing_centre.is_finite());
+}
+
+#[test]
 fn noise_alone_never_keys_the_gate() {
     let params = four_level(1_944.0);
     let mut demod = CpmDemod::new(&params, &rx_rrc(), TIMING_BW_BURST);
@@ -303,6 +314,34 @@ fn block_splits_do_not_change_the_symbols() {
 }
 
 #[test]
+fn a_rewound_demodulator_reads_as_a_new_one() {
+    let four = four_level(1_944.0);
+    let two = CpmParams::from_h(Mapping::natural(2), 0.5, pulse::rect(SPS, Norm::Area), SPS);
+    let rect = pulse::rect(SPS, Norm::Area);
+    let builds: [(&CpmParams, &dyn Fn() -> CpmDemod); 3] = [
+        (&four, &|| CpmDemod::new(&four, &rx_rrc(), TIMING_BW_BURST)),
+        (&two, &|| CpmDemod::new(&two, &rect, TIMING_BW_BURST)),
+        (&two, &|| CpmDemod::tones(&two, &rect, TIMING_BW_BURST)),
+    ];
+    for (params, build) in builds {
+        let m = params.mapping().m();
+        let before = transmit(params, &draws(700, m, 0x0b0e));
+        let after = transmit(params, &draws(500, m, 0x0a57));
+        let mut fresh = Vec::new();
+        build().process(&after, &mut fresh);
+
+        let mut demod = build();
+        listening(&mut demod, 0x1157);
+        demod.process(&before, &mut Vec::new());
+        demod.rewind();
+        let mut rewound = Vec::new();
+        demod.process(&after, &mut rewound);
+        assert!(!fresh.is_empty());
+        assert_eq!(fresh, rewound, "{m} levels");
+    }
+}
+
+#[test]
 fn a_keyed_transmitter_does_not_lose_its_clock_in_the_dead_time() {
     const ON: usize = 132;
     const FRAME: usize = 288;
@@ -386,6 +425,44 @@ fn the_first_burst_is_clean_at_any_timing_phase() {
 }
 
 #[test]
+fn a_burst_shorter_than_the_timing_estimate_comes_out_settled_and_clean() {
+    const ON: usize = ACQUIRE_SYMBOLS * 3 / 4;
+    let params = four_level(1_944.0);
+    let sent = draws(ON, 4, 23);
+    let mut keyed = vec![None; 40];
+    keyed.extend(sent.iter().copied().map(Some));
+    keyed.extend(vec![None; 40]);
+    let burst = CpmMod::new(params.clone()).keyed(&keyed);
+    for delay in 0..SPS as usize {
+        let mut iq = noise(0x99, delay);
+        iq.extend_from_slice(&burst);
+        let floor = noise(0xbeef, iq.len());
+        for (s, n) in iq.iter_mut().zip(floor) {
+            *s += n;
+        }
+        let mut demod = CpmDemod::new(&params, &rx_rrc(), TIMING_BW_BURST);
+        listening(&mut demod, 0x1157);
+        let mut soft = Vec::new();
+        demod.process(&iq, &mut soft);
+        let settled = demod.settled().iter().filter(|&&settled| settled).count();
+        assert!(
+            settled >= ON / 2,
+            "{settled} of {ON} symbols settled at a delay of {delay} samples"
+        );
+        let got: Vec<u8> = soft.iter().map(|&s| params.mapping().slice(s)).collect();
+        let errors = (0..soft.len())
+            .map(|lag| {
+                (1..ON)
+                    .filter(|&i| got.get(i + lag) != Some(&sent[i]))
+                    .count()
+            })
+            .min()
+            .unwrap_or(ON);
+        assert_eq!(errors, 0, "symbol errors at a delay of {delay} samples");
+    }
+}
+
+#[test]
 fn a_continuous_stream_holds_lock_over_twenty_thousand_symbols() {
     let sent = draws(20_000, 4, 0x5eed);
     let params = four_level(1_944.0);
@@ -440,6 +517,40 @@ fn two_level_cpfsk_loopback_is_clean() {
     let (errors, total) = symbol_errors(&got, &sent, 100);
     assert!(total > 400);
     assert_eq!(errors, 0, "2FSK symbol errors");
+}
+
+#[test]
+fn the_held_peak_lasts_longer_the_denser_the_alphabet() {
+    assert_eq!(hold_stretch(&Mapping::natural(2)), 1.0);
+    assert_eq!(hold_stretch(&dibit_mapping()), 1.0);
+    assert_eq!(hold_stretch(&Mapping::natural(8)), 7.0);
+    assert_eq!(hold_stretch(&Mapping::natural(16)), 35.0);
+}
+
+#[test]
+fn eight_levels_slice_clean_without_the_known_symbol_hook() {
+    const SETTLE: usize = 300;
+    let params = CpmParams::from_h(Mapping::natural(8), 0.3, pulse::rect(SPS, Norm::Area), SPS);
+    let sent = draws::<u8>(3_000, 8, 0x0dd5);
+    let iq = transmit(&params, &sent);
+    let mut demod = CpmDemod::new(&params, &pulse::rect(SPS, Norm::Area), TIMING_BW_CONTINUOUS);
+    listening(&mut demod, 0x1157);
+    let mut soft = Vec::new();
+    demod.process(&iq, &mut soft);
+
+    let mapping = params.mapping();
+    let got: Vec<u8> = soft.iter().map(|&s| mapping.slice(s)).collect();
+    let (errors, total) = symbol_errors(&got, &sent, SETTLE);
+    assert!(total > 2_600, "only {total} symbols");
+    assert_eq!(errors, 0, "8-level symbol errors without noise");
+    let worst = soft[SETTLE..]
+        .iter()
+        .map(|&s| (s - mapping.level(mapping.slice(s))).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        worst < mapping.min_spacing() / 4.0,
+        "a symbol read {worst} off its level"
+    );
 }
 
 #[test]

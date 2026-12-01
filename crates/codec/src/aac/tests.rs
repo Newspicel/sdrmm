@@ -10,6 +10,12 @@ pub(crate) fn access_units(mut bytes: &[u8]) -> Vec<&[u8]> {
     units
 }
 
+fn standard(frame: &[u8], config: &AudioConfig) -> Result<Vec<u8>, &'static str> {
+    let mut raw = Vec::new();
+    Rewriter::default().raw_frame(frame, config, &mut raw)?;
+    Ok(raw)
+}
+
 pub(crate) fn config(sbr: bool, mode: AudioMode, rate_hz: u32) -> AudioConfig {
     AudioConfig {
         coding: Coding::Aac,
@@ -76,6 +82,75 @@ fn drm_frames_convert_back_to_the_same_spectrum() {
             assert_eq!(config.sbr, !original.sbr.is_empty());
         }
     }
+}
+
+/// The frames [`write_drm_frame_fixtures`] recorded from each source, in the order of
+/// [`fixtures`].
+const RECORDED: [&[u8]; 4] = [
+    include_bytes!("../../../../fixtures/drm/drm_he_mono_24k.drm"),
+    include_bytes!("../../../../fixtures/drm/drm_he_ps_24k.drm"),
+    include_bytes!("../../../../fixtures/drm/drm_lc_stereo_24k.drm"),
+    include_bytes!("../../../../fixtures/drm/drm_lc_mono_48k.drm"),
+];
+
+#[test]
+fn the_recorded_frames_are_still_what_each_source_encodes_to() {
+    for ((source, config), recorded) in fixtures().into_iter().zip(RECORDED) {
+        let frames = access_units(recorded);
+        let units = access_units(source);
+        assert_eq!(frames.len(), units.len());
+        for (unit, frame) in units.into_iter().zip(frames) {
+            assert_eq!(drm_frame(unit, &config).as_deref(), Ok(frame));
+        }
+    }
+}
+
+#[test]
+fn recorded_frames_are_rewritten_without_allocating() {
+    let mut rewriter = Rewriter::default();
+    let mut raw = Vec::with_capacity(1024);
+    let mut rewritten = 0;
+    for ((_, config), recorded) in fixtures().into_iter().zip(RECORDED) {
+        for frame in access_units(recorded) {
+            sdrmm_test_support::assert_no_alloc("a DRM AAC frame", || {
+                assert_eq!(rewriter.raw_frame(frame, &config, &mut raw), Ok(()));
+            });
+            assert_eq!(Ok(raw.clone()), standard(frame, &config));
+            rewritten += 1;
+        }
+    }
+    assert!(rewritten > 40, "{rewritten}");
+}
+
+#[test]
+fn a_refused_frame_leaves_nothing_written_and_the_room_kept() {
+    let (_, config) = fixtures()[3];
+    let frame = access_units(RECORDED[3])[0];
+    let mut rewriter = Rewriter::default();
+    let mut raw = Vec::new();
+    assert_eq!(rewriter.raw_frame(frame, &config, &mut raw), Ok(()));
+    let (room, written) = (raw.capacity(), raw.clone());
+    let cut = &frame[..frame.len() / 2];
+    assert!(rewriter.raw_frame(cut, &config, &mut raw).is_err());
+    assert!(raw.is_empty());
+    assert_eq!(
+        rewriter.raw_frame(&[], &config, &mut raw),
+        Err("Empty DRM AAC frame")
+    );
+    let xhe = AudioConfig {
+        coding: Coding::Xhe,
+        ..config
+    };
+    assert!(rewriter.raw_frame(frame, &xhe, &mut raw).is_err());
+    assert_eq!(rewriter.raw_frame(frame, &config, &mut raw), Ok(()));
+    assert_eq!((raw.capacity(), raw), (room, written));
+}
+
+#[test]
+fn a_fill_element_longer_than_the_unit_is_rejected() {
+    let config = config(false, AudioMode::Mono, 48_000);
+    assert!(encode::read_element(&[0b1101_1110, 0x00], &config).is_none());
+    assert!(encode::read_element(&[0b1100_0101, 0b1010_0000], &config).is_none());
 }
 
 #[test]

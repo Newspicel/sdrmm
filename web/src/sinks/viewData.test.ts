@@ -3,6 +3,7 @@ import type { SinkGroup } from "../lib/sinks";
 import type { Field, SortKey } from "../lib/types";
 import { sinkEntity, sinkRecord } from "../test/sinks";
 import {
+  carriedFields,
   fieldNumber,
   mergeFields,
   meterLevel,
@@ -72,6 +73,45 @@ describe("table rows", () => {
     };
     expect(tableRows(group, null).map((one) => one.name)).toEqual(["Ex"]);
     expect(tableRows(group, "call")).toEqual([]);
+  });
+
+  it("keeps a keyed row its entity holds once the records are gone", () => {
+    const held = sinkEntity("probe", "probe", "A", EVENT, {
+      summary: "a",
+      label: "Alpha",
+      fields: [text("call", "A"), num("snr", 2), text("grid", "JO62")],
+    });
+    const group: SinkGroup = { source: "probe", kind: "probe", entities: [held], records: [] };
+    const [kept] = tableRows(group, "call");
+    expect(kept?.id).toBe('{"type":"text","value":"A"}');
+    expect(kept?.name).toBe("Alpha");
+    expect(kept?.fields.map((field) => field.key)).toEqual(["call", "snr", "grid"]);
+
+    const fresh = {
+      ...group,
+      records: [record([text("call", "A"), num("snr", 9)], "2026-09-21T10:00:03Z")],
+    };
+    const rows = tableRows(fresh, "call");
+    expect(rows).toHaveLength(1);
+    expect(fieldNumber(rows[0]?.fields[1])).toBe(9);
+    expect(rows[0]?.fields.map((field) => field.key)).toEqual(["call", "snr", "grid"]);
+    expect(rows[0]?.seenMs).toBe(Date.parse("2026-09-21T10:00:03Z"));
+  });
+
+  it("names columns from every field a group carries", () => {
+    const group: SinkGroup = {
+      source: "probe",
+      kind: "probe",
+      entities: [
+        sinkEntity("probe", "probe", "A", EVENT, { summary: "a", fields: [num("snr", 2, "SNR")] }),
+      ],
+      records: [record([text("grid", "JO62", "Grid")], "2026-09-21T10:00:00Z")],
+    };
+    expect(
+      carriedFields(group)
+        .flat()
+        .map((field) => field.label),
+    ).toEqual(["SNR", "Grid"]);
   });
 
   it("keeps newer fields when merging", () => {

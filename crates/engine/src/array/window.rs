@@ -134,6 +134,11 @@ impl Windows {
         self.rate = rate;
     }
 
+    /// True while a retune or gain change blanks the stream, before its end bumps the generation.
+    pub(crate) const fn blanking(&self) -> bool {
+        self.blank.is_some()
+    }
+
     pub(crate) const fn forget(&mut self) {
         self.acc_len = 0;
         self.head = 0;

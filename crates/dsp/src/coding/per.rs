@@ -33,13 +33,19 @@ impl<'a> Per<'a> {
         Some(value)
     }
 
+    /// A whole number in `lo..=hi`, sent as its offset from `lo`. An offset past `hi`, as a
+    /// garbled frame carries, is refused, and so are bounds with `hi` below `lo`.
     pub fn constrained(&mut self, lo: i64, hi: i64) -> Option<i64> {
-        let range = (hi - lo + 1) as u64;
-        if range == 1 {
+        let span = u64::try_from(i128::from(hi) - i128::from(lo)).ok()?;
+        if span == 0 {
             return Some(lo);
         }
-        let bits = 64 - (range - 1).leading_zeros() as usize;
-        Some(lo + self.uint(bits)? as i64)
+        let bits = 64 - span.leading_zeros() as usize;
+        let offset = self.uint(bits)?;
+        if offset > span {
+            return None;
+        }
+        i64::try_from(i128::from(lo) + i128::from(offset)).ok()
     }
 
     fn length_frag(&mut self) -> Option<(usize, bool)> {
@@ -229,6 +235,19 @@ mod tests {
         assert_eq!(per.length(), Some(3));
         assert_eq!(per.remaining_bytes(5), Some(vec![0b1111_1000]));
         assert_eq!(per.uint(4), None);
+    }
+
+    #[test]
+    fn a_constrained_offset_past_the_upper_bound_is_refused() {
+        assert_eq!(Per::new(&[0b1011_0000]).constrained(1, 12), Some(12));
+        assert_eq!(Per::new(&[0b1101_0000]).constrained(1, 12), None);
+        assert_eq!(Per::new(&[0b1111_0000]).constrained(1, 31), Some(31));
+        assert_eq!(Per::new(&[0b1111_1000]).constrained(1, 31), None);
+        assert_eq!(Per::new(&[0xFF]).constrained(5, 4), None);
+        assert_eq!(
+            Per::new(&[0; 8]).constrained(i64::MIN, i64::MAX),
+            Some(i64::MIN)
+        );
     }
 
     #[test]

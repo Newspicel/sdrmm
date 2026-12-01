@@ -72,7 +72,10 @@ pub async fn matrix_sign_in(
         .ok_or_else(|| VoiceChatError::Start("No device sign-in".into()))?;
     let client_id = register(&discovery, device_name).await?;
     let device = DeviceId::new();
-    let http = reqwest::Client::new();
+    let http = super::http_client().map_err(|error| {
+        tracing::warn!(%error, "HTTP client not built");
+        VoiceChatError::Start(super::NO_HTTP.into())
+    })?;
     let grant = authorize(&http, &device_endpoint, &client_id, &device).await?;
     let (answer, done) = oneshot::channel();
     let shown = SignIn {

@@ -28,6 +28,7 @@ const RUNS: usize = 3;
 
 #[derive(Args)]
 pub struct Scope {
+    /// Measures `SDRmm` only and keeps the other tools' published results
     #[arg(long)]
     pub ours: bool,
     #[arg(long, help = "Measure one signal and print it without publishing")]

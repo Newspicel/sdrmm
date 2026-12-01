@@ -24,9 +24,7 @@ const HANDSET_TONE_HZ: f64 = 1_700.0;
 
 fn build(params: DectParams, frequency_hz: f64) -> DectChannel {
     DectChannel::new(
-        ChannelCtx {
-            input_rate: input_rate(params),
-        },
+        ChannelCtx::at(input_rate(params)),
         ChannelSettings {
             frequency_hz,
             ..settings(ChannelParams::of(&params).expect("dect settings"))
@@ -35,7 +33,7 @@ fn build(params: DectParams, frequency_hz: f64) -> DectChannel {
     .expect("dect channel")
 }
 
-fn run(chan: &mut DectChannel, iq: &[Complex<f32>]) -> (Vec<DectFrame>, Vec<f32>) {
+fn run(chan: &mut impl Channel, iq: &[Complex<f32>]) -> (Vec<DectFrame>, Vec<f32>) {
     let mut out = ChannelOutputs::default();
     let mut frames = Vec::new();
     let mut audio = Vec::new();
@@ -163,7 +161,7 @@ fn reads_every_carrier_of_the_eu_band_at_once() {
         span: DectSpan::Band,
         ..DectParams::default()
     };
-    let mut chan = build(params, band.center_hz());
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(build(params, band.center_hz()));
     let (frames, _) = run(&mut chan, &air.into_iq());
     let seen: BTreeMap<String, Option<u8>> = frames
         .iter()
@@ -174,7 +172,7 @@ fn reads_every_carrier_of_the_eu_band_at_once() {
         let rfpi = format!("{:010X}", CLASS_A_RFPI + u64::from(carrier));
         assert_eq!(seen.get(&rfpi), Some(&Some(carrier)), "{rfpi}");
     }
-    assert_eq!(chan.rejected(), 0);
+    assert_eq!(chan.losses().rejected(), 0);
 }
 
 #[test]
@@ -184,11 +182,11 @@ fn wideband_noise_alone_rejects_nothing() {
         span: DectSpan::Band,
         ..DectParams::default()
     };
-    let mut chan = build(params, band.center_hz());
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(build(params, band.center_hz()));
     let noise = sdrmm_decoder_test_support::complex_noise(0xBA5D, 0.3, input_rate(params) as usize);
     let (frames, _) = run(&mut chan, &noise);
     assert!(frames.is_empty(), "{frames:?}");
-    assert_eq!(chan.rejected(), 0);
+    assert_eq!(chan.losses().rejected(), 0);
 }
 
 #[test]
@@ -347,7 +345,7 @@ fn decodes_two_real_base_stations_off_air() {
     let mut ddc = sdrmm_dsp::Ddc::new(rate, crate::dect::burst::INPUT_RATE_HZ, 0.0).expect("ddc");
     let mut resampled = Vec::new();
     ddc.process(&iq, &mut resampled);
-    let mut chan = build(DectParams::default(), 0.0);
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(build(DectParams::default(), 0.0));
     let (frames, _) = run(&mut chan, &resampled);
     let stations: BTreeMap<String, &DectFrame> = frames
         .iter()
@@ -374,9 +372,9 @@ fn decodes_two_real_base_stations_off_air() {
     assert_eq!(strong.carrier, Some(7));
     let heard: u32 = stations.values().map(|frame| frame.bursts).sum();
     assert!(
-        chan.rejected() * 10 < heard,
+        chan.losses().rejected() * 10 < heard,
         "{} of {heard}",
-        chan.rejected()
+        chan.losses().rejected()
     );
 }
 

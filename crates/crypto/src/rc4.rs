@@ -8,17 +8,42 @@ pub struct Rc4 {
 }
 
 impl Rc4 {
-    pub fn new(key: &[u8]) -> Self {
-        let mut cipher = Self {
-            state: [0; 256],
-            i: 0,
-            j: 0,
-        };
-        cipher.rekey(key);
+    /// The keystream `key` starts, or `None` for an empty key.
+    #[must_use]
+    pub fn new(key: &[u8]) -> Option<Self> {
+        let mut cipher = Self::unkeyed();
+        cipher.rekey(key).then_some(cipher)
+    }
+
+    /// The keystream a fixed-size key starts; a key of no bytes does not compile.
+    #[must_use]
+    pub fn keyed<const N: usize>(key: &[u8; N]) -> Self {
+        const { assert!(N > 0, "an RC4 key holds at least one byte") };
+        let mut cipher = Self::unkeyed();
+        cipher.schedule(key);
         cipher
     }
 
-    pub fn rekey(&mut self, key: &[u8]) {
+    /// Starts the keystream over from `key`; an empty key leaves the state as it was and
+    /// gives `false`.
+    #[must_use]
+    pub fn rekey(&mut self, key: &[u8]) -> bool {
+        if key.is_empty() {
+            return false;
+        }
+        self.schedule(key);
+        true
+    }
+
+    const fn unkeyed() -> Self {
+        Self {
+            state: [0; 256],
+            i: 0,
+            j: 0,
+        }
+    }
+
+    fn schedule(&mut self, key: &[u8]) {
         for (slot, value) in self.state.iter_mut().zip(0u8..=255) {
             *slot = value;
         }

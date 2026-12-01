@@ -65,6 +65,12 @@ impl FtxDecoder {
         self.history.remember(window_start, &found);
         found
     }
+
+    /// How many stations heard earlier it looks for again in a window at `window_start`.
+    #[cfg(test)]
+    pub(crate) fn expecting(&self, window_start: u64) -> usize {
+        self.history.expected(window_start, 0.0, f32::MAX).len()
+    }
 }
 
 #[cfg(any(test, feature = "synth"))]

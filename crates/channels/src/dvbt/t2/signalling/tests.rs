@@ -20,7 +20,7 @@ fn fec_encode(
     let mut bch = Vec::new();
     fec.bch.encode(&word, &mut bch);
     let mut encoded = Vec::new();
-    fec.ldpc.encode(&bch, &mut encoded);
+    fec.ldpc.encode(&bch, &mut encoded).expect("a full block");
     let count = message.len() + 16200 - size - length;
     for i in 0..count {
         omitted[fec.information + puncture[i / 360] + puncture.len() * (i % 360)] = true;

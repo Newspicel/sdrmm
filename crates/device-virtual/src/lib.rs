@@ -11,8 +11,8 @@ use std::sync::{
 use arc_swap::ArcSwap;
 use num_complex::Complex;
 use sdrmm_device::{
-    DeviceDriver, DeviceError, Direction, DuplexState, RxSink, SdrDevice, SweepPlan, SweepSink,
-    TxStream, TxTurn, Worker, check_stream_settings, lock, single_rx_sink,
+    DeviceDriver, DeviceError, Direction, DuplexState, Faults, RxSink, SdrDevice, SweepPlan,
+    SweepSink, TxStream, TxTurn, Worker, check_stream_settings, lock, single_rx_sink,
 };
 use sdrmm_dsp::scene::{LaneRenderer, LaneSetup};
 use sdrmm_modem::synth::{Catalog, EMPTY_CATALOG};
@@ -403,7 +403,8 @@ impl SdrDevice for BandGen {
     fn rx_start(&mut self, sinks: Vec<RxSink>) -> Result<(), DeviceError> {
         let mut sink = single_rx_sink(sinks)?;
         let shared = self.shared.clone();
-        self.worker.start("sdrmm-band-rx", move |running| {
+        let faults = Faults::of([&sink]);
+        self.worker.start("sdrmm-band-rx", faults, move |running| {
             let mut generator = Generator::new();
             let mut block: Vec<Complex<f32>> = Vec::new();
             let mut clock = SampleClock::start();
@@ -432,23 +433,25 @@ impl SdrDevice for BandGen {
             ));
         }
         let sample_rate = plan.sample_rate_hz;
-        self.sweeper.start("sdrmm-band-sweep", move |running| {
-            let mut generator = Generator::stream_marker(0);
-            let mut block = vec![Complex::new(0.0f32, 0.0); SWEEP_BLOCK_SAMPLES];
-            let mut clock = SampleClock::start();
-            let mut at = 0usize;
-            while running.load(Ordering::Acquire) {
-                let skipped = clock.overrun(sample_rate);
-                sink.missed(skipped / SWEEP_BLOCK_SAMPLES as u64);
-                at = swept_past(at, centers.len(), skipped);
-                let center = centers[at];
-                at = (at + 1) % centers.len();
-                generator.set_marker_offset_hz(SWEEP_MARKER_HZ - center);
-                generator.fill(&mut block, sample_rate);
-                sink.push(center, &block);
-                clock.step(block.len(), sample_rate);
-            }
-        })
+        let faults = Faults::of_sweep(&sink);
+        self.sweeper
+            .start("sdrmm-band-sweep", faults, move |running| {
+                let mut generator = Generator::stream_marker(0);
+                let mut block = vec![Complex::new(0.0f32, 0.0); SWEEP_BLOCK_SAMPLES];
+                let mut clock = SampleClock::start();
+                let mut at = 0usize;
+                while running.load(Ordering::Acquire) {
+                    let skipped = clock.overrun(sample_rate);
+                    sink.missed(skipped / SWEEP_BLOCK_SAMPLES as u64);
+                    at = swept_past(at, centers.len(), skipped);
+                    let center = centers[at];
+                    at = (at + 1) % centers.len();
+                    generator.set_marker_offset_hz(SWEEP_MARKER_HZ - center);
+                    generator.fill(&mut block, sample_rate);
+                    sink.push(center, &block);
+                    clock.step(block.len(), sample_rate);
+                }
+            })
     }
 
     fn sweep_stop(&mut self) {
@@ -700,46 +703,49 @@ impl SdrDevice for MarkerGen {
         let shared = self.shared.clone();
         let antennas = self.antennas.clone();
         let quiet_until = self.quiet_until.clone();
-        let started = self.worker.start("sdrmm-marker-rx", move |running| {
-            let mut lanes: Vec<(Generator, RxSink)> = sinks
-                .into_iter()
-                .enumerate()
-                .map(|(stream, sink)| (Generator::stream_marker(stream as u32), sink))
-                .collect();
-            let mut block: Vec<Complex<f32>> = Vec::new();
-            let mut clock = SampleClock::start();
-            while running.load(Ordering::Acquire) {
-                let params = shared.load_full();
-                let n = ((params.sample_rate * BLOCK_SECS).round() as usize).max(1);
-                let skipped = clock.overrun(params.sample_rate);
-                for (_, sink) in &mut lanes {
-                    sink.dropped(skipped);
-                }
-                let due_ns = air::ns_at(clock.due());
-                let quiet = due_ns < quiet_until.load(Ordering::Acquire);
-                block.resize(n, Complex::new(0.0, 0.0));
-                for (stream, (generator, sink)) in lanes.iter_mut().enumerate() {
-                    let offset = params
-                        .marker_offsets
-                        .get(stream)
-                        .copied()
-                        .unwrap_or_else(|| stream_marker_offset_hz(stream as u32));
-                    generator.set_marker_offset_hz(offset);
-                    generator.fill(&mut block, params.sample_rate);
-                    if quiet {
-                        sink.deaf(n as u64);
-                        continue;
+        let faults = Faults::of(&sinks);
+        let started = self
+            .worker
+            .start("sdrmm-marker-rx", faults, move |running| {
+                let mut lanes: Vec<(Generator, RxSink)> = sinks
+                    .into_iter()
+                    .enumerate()
+                    .map(|(stream, sink)| (Generator::stream_marker(stream as u32), sink))
+                    .collect();
+                let mut block: Vec<Complex<f32>> = Vec::new();
+                let mut clock = SampleClock::start();
+                while running.load(Ordering::Acquire) {
+                    let params = shared.load_full();
+                    let n = ((params.sample_rate * BLOCK_SECS).round() as usize).max(1);
+                    let skipped = clock.overrun(params.sample_rate);
+                    for (_, sink) in &mut lanes {
+                        sink.dropped(skipped);
                     }
-                    if let (Some(antenna), Some(center)) =
-                        (antennas.get(stream), params.lane_centers.get(stream))
-                    {
-                        antenna.add_to(&mut block, *center, params.sample_rate, due_ns);
+                    let due_ns = air::ns_at(clock.due());
+                    let quiet = due_ns < quiet_until.load(Ordering::Acquire);
+                    block.resize(n, Complex::new(0.0, 0.0));
+                    for (stream, (generator, sink)) in lanes.iter_mut().enumerate() {
+                        let offset = params
+                            .marker_offsets
+                            .get(stream)
+                            .copied()
+                            .unwrap_or_else(|| stream_marker_offset_hz(stream as u32));
+                        generator.set_marker_offset_hz(offset);
+                        generator.fill(&mut block, params.sample_rate);
+                        if quiet {
+                            sink.deaf(n as u64);
+                            continue;
+                        }
+                        if let (Some(antenna), Some(center)) =
+                            (antennas.get(stream), params.lane_centers.get(stream))
+                        {
+                            antenna.add_to(&mut block, *center, params.sample_rate, due_ns);
+                        }
+                        sink.push(&block);
                     }
-                    sink.push(&block);
+                    clock.step(n, params.sample_rate);
                 }
-                clock.step(n, params.sample_rate);
-            }
-        });
+            });
         if started.is_err() {
             lock(&self.duplex).release(Direction::Rx);
         }

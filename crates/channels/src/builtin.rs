@@ -10,7 +10,7 @@ pub fn install() {
 }
 
 /// Lists each decoder once: [`decoders`] opens them, and under test each one's positive fixture
-/// from its own `fixture` module runs as a test of its own.
+/// from its own `fixture` module runs as a test of its own, clean and damaged.
 macro_rules! built_in {
     ($($module:ident::$constructor:ident),* $(,)?) => {
         /// Every decoder compiled in, in the order the palette lists them; the first is what a
@@ -26,6 +26,91 @@ macro_rules! built_in {
                 Decoder::descriptor(&crate::$module::$constructor()).type_id.clone(),
                 crate::$module::fixture::$constructor(),
             )),*]
+        }
+
+        /// Each decoder books as rejected what damage to its fixture costs it.
+        #[cfg(test)]
+        mod damage {
+            $(
+                #[test]
+                fn $constructor() {
+                    super::fixtures::books_its_losses(
+                        &crate::$module::$constructor(),
+                        &crate::$module::fixture::$constructor(),
+                    );
+                }
+            )*
+        }
+
+        /// Each decoder that draws pictures draws its live view only for a viewer.
+        #[cfg(test)]
+        mod pictures {
+            $(
+                #[test]
+                fn $constructor() {
+                    super::fixtures::draws_only_for_a_viewer(
+                        &crate::$module::$constructor(),
+                        &crate::$module::fixture::$constructor(),
+                    );
+                }
+            )*
+        }
+
+        /// Each decoder hands out what a retune cuts short.
+        #[cfg(test)]
+        mod retune {
+            $(
+                #[test]
+                fn $constructor() {
+                    super::fixtures::hands_out_what_a_retune_cuts(
+                        &crate::$module::$constructor(),
+                        &crate::$module::fixture::$constructor(),
+                    );
+                }
+            )*
+        }
+
+        /// Each decoder that keeps its state over a retune reads its fixture after one as a
+        /// fresh channel does.
+        #[cfg(test)]
+        mod keeps {
+            $(
+                #[test]
+                fn $constructor() {
+                    super::fixtures::starts_over_on_a_retune(
+                        &crate::$module::$constructor(),
+                        &crate::$module::fixture::$constructor(),
+                    );
+                }
+            )*
+        }
+
+        /// Each decoder reading its fixture allocates only for what it hands out.
+        #[cfg(test)]
+        mod finds {
+            $(
+                #[test]
+                fn $constructor() {
+                    super::fixtures::finds_without_growing(
+                        &crate::$module::$constructor(),
+                        &crate::$module::fixture::$constructor(),
+                    );
+                }
+            )*
+        }
+
+        /// Each decoder's default channel reserves no more than its fixture allows as it opens.
+        #[cfg(test)]
+        mod reserves {
+            $(
+                #[test]
+                fn $constructor() {
+                    super::fixtures::reserves_within_its_bound(
+                        &crate::$module::$constructor(),
+                        &crate::$module::fixture::$constructor(),
+                    );
+                }
+            )*
         }
 
         /// Each decoder emits what it declares and reads what it must from its fixture.

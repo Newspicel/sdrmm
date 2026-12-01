@@ -46,7 +46,8 @@ pub fn fast_log2(x: f32) -> f32 {
     }
 }
 
-/// Fast `10 * log10(power)` for normal positive finite inputs (`power >= f32::MIN_POSITIVE`).
+/// Fast `10 * log10(power)` for normal positive inputs (`power >= f32::MIN_POSITIVE`). A
+/// non-finite power reads as NaN, never as a finite level.
 #[must_use]
 #[inline(always)]
 pub fn fast_power_db_normal(power: f32) -> f32 {
@@ -54,7 +55,8 @@ pub fn fast_power_db_normal(power: f32) -> f32 {
     let exponent = (bits.wrapping_sub(SQRT_HALF_BITS) as i32) >> MANTISSA_BITS;
     let mantissa = f32::from_bits(bits.wrapping_sub((exponent as u32) << MANTISSA_BITS));
     let t = mantissa - 1.0;
-    madd(t, log2_series(t), exponent as f32) * POWER_DB_PER_OCTAVE
+    let db = madd(t, log2_series(t), exponent as f32) * POWER_DB_PER_OCTAVE;
+    if power < f32::INFINITY { db } else { f32::NAN }
 }
 
 #[must_use]
@@ -70,6 +72,7 @@ pub fn fast_power_db(power: f32) -> f32 {
 }
 
 /// Computes `10 * log10(bin.norm_sqr() * scale + epsilon)` for each bin, assuming `epsilon >= f32::MIN_POSITIVE`.
+/// A bin whose power is not finite reads as NaN.
 pub fn power_db_bins(bins: &[Complex<f32>], scale: f32, epsilon: f32, out: &mut [f32]) {
     let len = bins.len().min(out.len());
     let bins = &bins[..len];
@@ -106,6 +109,8 @@ struct NeonLogConsts {
     eps: std::arch::aarch64::float32x4_t,
     sqrt_half: std::arch::aarch64::uint32x4_t,
     one: std::arch::aarch64::float32x4_t,
+    infinity: std::arch::aarch64::float32x4_t,
+    nan: std::arch::aarch64::float32x4_t,
     c: [std::arch::aarch64::float32x4_t; 6],
     db: std::arch::aarch64::float32x4_t,
 }
@@ -118,9 +123,9 @@ unsafe fn eval4_neon(
     k: &NeonLogConsts,
 ) -> std::arch::aarch64::float32x4_t {
     use std::arch::aarch64::{
-        vcvtq_f32_s32, vfmaq_f32, vmulq_f32, vreinterpretq_f32_u32, vreinterpretq_s32_u32,
-        vreinterpretq_u32_f32, vreinterpretq_u32_s32, vshlq_n_u32, vshrq_n_s32, vsubq_f32,
-        vsubq_u32,
+        vbslq_f32, vcltq_f32, vcvtq_f32_s32, vfmaq_f32, vmulq_f32, vreinterpretq_f32_u32,
+        vreinterpretq_s32_u32, vreinterpretq_u32_f32, vreinterpretq_u32_s32, vshlq_n_u32,
+        vshrq_n_s32, vsubq_f32, vsubq_u32,
     };
     unsafe {
         let p = vfmaq_f32(vmulq_f32(im, im), re, re);
@@ -138,7 +143,7 @@ unsafe fn eval4_neon(
         let p45 = vfmaq_f32(k.c[4], t, k.c[5]);
         let poly = vfmaq_f32(p01, t2, vfmaq_f32(p23, t2, p45));
         let log2 = vfmaq_f32(vcvtq_f32_s32(exp), t, poly);
-        vmulq_f32(log2, k.db)
+        vbslq_f32(vcltq_f32(x, k.infinity), vmulq_f32(log2, k.db), k.nan)
     }
 }
 
@@ -153,6 +158,8 @@ fn power_db_bins_neon(bins: &[Complex<f32>], scale: f32, epsilon: f32, out: &mut
             eps: vdupq_n_f32(epsilon),
             sqrt_half: vdupq_n_u32(SQRT_HALF_BITS),
             one: vdupq_n_f32(1.0),
+            infinity: vdupq_n_f32(f32::INFINITY),
+            nan: vdupq_n_f32(f32::NAN),
             c: LOG2_SERIES.map(|v| vdupq_n_f32(v)),
             db: vdupq_n_f32(POWER_DB_PER_OCTAVE),
         };
@@ -177,10 +184,10 @@ fn power_db_bins_neon(bins: &[Complex<f32>], scale: f32, epsilon: f32, out: &mut
 #[target_feature(enable = "avx2", enable = "fma")]
 unsafe fn power_db_bins_avx2(bins: &[Complex<f32>], scale: f32, epsilon: f32, out: &mut [f32]) {
     use std::arch::x86_64::{
-        _mm256_castpd_ps, _mm256_castps_pd, _mm256_castps_si256, _mm256_castsi256_ps,
-        _mm256_cvtepi32_ps, _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_mul_ps, _mm256_permute4x64_pd,
-        _mm256_set1_epi32, _mm256_set1_ps, _mm256_shuffle_ps, _mm256_slli_epi32, _mm256_srai_epi32,
-        _mm256_storeu_ps, _mm256_sub_epi32, _mm256_sub_ps,
+        _CMP_LT_OQ, _mm256_blendv_ps, _mm256_castpd_ps, _mm256_castps_pd, _mm256_castps_si256,
+        _mm256_castsi256_ps, _mm256_cmp_ps, _mm256_cvtepi32_ps, _mm256_fmadd_ps, _mm256_loadu_ps,
+        _mm256_mul_ps, _mm256_permute4x64_pd, _mm256_set1_epi32, _mm256_set1_ps, _mm256_shuffle_ps,
+        _mm256_slli_epi32, _mm256_srai_epi32, _mm256_storeu_ps, _mm256_sub_epi32, _mm256_sub_ps,
     };
     let (out_blocks, out_tail) = out.as_chunks_mut::<8>();
     let (bin_blocks, bin_tail) = bins.as_chunks::<8>();
@@ -195,6 +202,8 @@ unsafe fn power_db_bins_avx2(bins: &[Complex<f32>], scale: f32, epsilon: f32, ou
     let vc4 = _mm256_set1_ps(LOG2_SERIES[4]);
     let vc5 = _mm256_set1_ps(LOG2_SERIES[5]);
     let vdb = _mm256_set1_ps(POWER_DB_PER_OCTAVE);
+    let vinfinity = _mm256_set1_ps(f32::INFINITY);
+    let vnan = _mm256_set1_ps(f32::NAN);
     for (dst, src) in out_blocks.iter_mut().zip(bin_blocks) {
         let sp = src.as_ptr().cast::<f32>();
         let lo = unsafe { _mm256_loadu_ps(sp) };
@@ -213,7 +222,8 @@ unsafe fn power_db_bins_avx2(bins: &[Complex<f32>], scale: f32, epsilon: f32, ou
         let p45 = _mm256_fmadd_ps(t, vc5, vc4);
         let poly = _mm256_fmadd_ps(t2, _mm256_fmadd_ps(t2, p45, p23), p01);
         let log2 = _mm256_fmadd_ps(t, poly, _mm256_cvtepi32_ps(exp));
-        let db = _mm256_mul_ps(log2, vdb);
+        let finite = _mm256_cmp_ps::<_CMP_LT_OQ>(x, vinfinity);
+        let db = _mm256_blendv_ps(vnan, _mm256_mul_ps(log2, vdb), finite);
         let ordered = _mm256_castpd_ps(_mm256_permute4x64_pd::<0xD8>(_mm256_castps_pd(db)));
         unsafe { _mm256_storeu_ps(dst.as_mut_ptr(), ordered) };
     }
@@ -304,5 +314,28 @@ mod tests {
                 assert!((g - w).abs() < 1e-4, "len={len} k={k}: {g} vs {w}");
             }
         }
+    }
+
+    #[test]
+    fn a_non_finite_bin_reads_as_nan_on_every_path() {
+        let broken = [
+            Complex::new(f32::NAN, 0.0),
+            Complex::new(f32::INFINITY, 0.0),
+            Complex::new(0.0, f32::NEG_INFINITY),
+            Complex::new(f32::MAX, f32::MAX),
+        ];
+        let fine = Complex::new(0.5, 0.5);
+        for len in [4, 8, 12, 16, 17] {
+            let bins: Vec<Complex<f32>> = (0..len)
+                .map(|i| broken.get(i % 5).copied().unwrap_or(fine))
+                .collect();
+            let mut got = vec![0.0f32; len];
+            power_db_bins(&bins, 0.25, 1e-24, &mut got);
+            for (k, db) in got.iter().enumerate() {
+                assert_eq!(db.is_nan(), k % 5 < broken.len(), "len={len} k={k}: {db}");
+            }
+        }
+        assert!(fast_power_db_normal(f32::INFINITY).is_nan());
+        assert!(fast_power_db_normal(f32::NAN).is_nan());
     }
 }

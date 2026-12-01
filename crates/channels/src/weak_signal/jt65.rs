@@ -10,8 +10,7 @@ use sdrmm_decoder::registry::Native;
 use sdrmm_wire::{ChannelDescriptor, EventKind, Verification};
 
 use super::{
-    WsjtParams,
-    jt72::{self, Words},
+    WsjtParams, jt72,
     minute::{self, MinuteDecoder},
     sync_tone::{Candidate, Heard, Layout, Lock, MAX_TONES, SyncTone},
 };
@@ -87,7 +86,8 @@ fn channel_symbols(codeword: &Channel) -> Channel {
 }
 
 /// The 126 tones that send `words`, 0 the sync tone.
-pub(crate) fn tones(decoder: &SoftDecoder, words: &Words) -> [u8; SYMBOLS] {
+#[cfg(any(test, feature = "synth"))]
+pub(crate) fn tones(decoder: &SoftDecoder, words: &jt72::Words) -> [u8; SYMBOLS] {
     let mut data = [0u8; K];
     for (slot, &word) in data.iter_mut().zip(words.iter().rev()) {
         *slot = word;
@@ -296,7 +296,9 @@ pub(crate) static JT65_DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|
 pub(crate) fn jt65_decoder() -> Native<WsjtParams> {
     let decoder =
         Native::new::<super::Jt65Channel>(|params| super::search_band(super::wsjt_config(params)))
-            .filter(|params| super::search_filter(super::wsjt_config(params)))
+            .keeps_state_on_retune(super::KEEPS_WORKER)
+            .settle(super::wsjt_settle)
+            .filter(|params| Ok(super::search_filter(super::wsjt_config(params))))
             .home(14_076_000.0)
             .form(super::wsjt_form)
             .kinds(|| vec![minute::kind("jt65", "JT65")]);

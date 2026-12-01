@@ -36,6 +36,13 @@ impl LoopFilter {
         self.freq / TAU
     }
 
+    /// Moves the integrator by `step` radians a step, as a frequency aid pulls it in.
+    pub fn pull(&mut self, step: f64) {
+        if step.is_finite() {
+            self.freq = (self.freq + step).clamp(-self.limit, self.limit);
+        }
+    }
+
     pub fn reset(&mut self, freq_norm: f64) {
         self.freq = (TAU * freq_norm).clamp(-self.limit, self.limit);
     }
@@ -79,6 +86,17 @@ mod tests {
             "reset ignored the limit: {}",
             f.freq_norm()
         );
+    }
+
+    #[test]
+    fn a_pull_moves_the_integrator_within_its_limit() {
+        let mut f = LoopFilter::new(0.01, DAMPING, 0.01);
+        f.pull(TAU * 0.004);
+        assert!((f.freq_norm() - 0.004).abs() < 1e-12);
+        f.pull(f64::NAN);
+        assert!((f.freq_norm() - 0.004).abs() < 1e-12);
+        f.pull(TAU);
+        assert!((f.freq_norm() - 0.01).abs() < 1e-12);
     }
 
     #[test]

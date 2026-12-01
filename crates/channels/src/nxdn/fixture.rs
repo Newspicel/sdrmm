@@ -13,7 +13,7 @@ pub(crate) fn nxdn_decoder() -> Positive {
         r#""destination":2002"#,
         r#""opcode":"voice call""#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

@@ -139,23 +139,43 @@ impl Level {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The levels of the densest constellation.
+pub const MOST_LEVELS: usize = 3;
+
+/// What fills the levels a plan does not use.
+const NO_LEVEL: Level = Level {
+    higher: None,
+    lower: R1_2,
+    higher_bits: 0,
+    lower_bits: 0,
+    tail: Tail::Continue,
+};
+
+/// How one block of cells is coded, held without heap: a receiver makes one on the DSP
+/// thread whenever the signalling changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plan {
     pub qam: Qam,
     pub higher_cells: usize,
     pub lower_cells: usize,
-    pub levels: Vec<Level>,
+    levels: [Level; MOST_LEVELS],
+    used: usize,
 }
 
 impl Plan {
     #[must_use]
+    pub fn levels(&self) -> &[Level] {
+        &self.levels[..self.used]
+    }
+
+    #[must_use]
     pub fn bits(&self) -> usize {
-        self.levels.iter().map(Level::bits).sum()
+        self.levels().iter().map(Level::bits).sum()
     }
 
     #[must_use]
     pub fn higher_bits(&self) -> usize {
-        self.levels.iter().map(|level| level.higher_bits).sum()
+        self.levels().iter().map(|level| level.higher_bits).sum()
     }
 
     #[must_use]
@@ -182,42 +202,45 @@ impl Plan {
         {
             return None;
         }
-        let levels = (0..qam.levels())
-            .map(|p| {
-                let rate = lower[p];
-                let span = (2 * lower_cells - 12) / rate.denominator;
-                Level {
-                    higher: higher.map(|rates| rates[p]),
-                    lower: rate,
-                    higher_bits: higher.map_or(0, |rates| {
-                        2 * higher_cells * rates[p].numerator / rates[p].denominator
-                    }),
-                    lower_bits: rate.numerator * span,
-                    tail: Tail::Table(2 * lower_cells - 12 - rate.denominator * span),
-                }
-            })
-            .collect();
+        let mut levels = [NO_LEVEL; MOST_LEVELS];
+        for (p, level) in levels[..qam.levels()].iter_mut().enumerate() {
+            let rate = lower[p];
+            let span = (2 * lower_cells - 12) / rate.denominator;
+            *level = Level {
+                higher: higher.map(|rates| rates[p]),
+                lower: rate,
+                higher_bits: higher.map_or(0, |rates| {
+                    2 * higher_cells * rates[p].numerator / rates[p].denominator
+                }),
+                lower_bits: rate.numerator * span,
+                tail: Tail::Table(2 * lower_cells - 12 - rate.denominator * span),
+            };
+        }
         Some(Self {
             qam,
             higher_cells,
             lower_cells,
             levels,
+            used: qam.levels(),
         })
     }
 
     #[must_use]
     pub fn fac(qam: Qam, cells: usize, rate: Rate, bits: usize) -> Self {
+        let mut levels = [NO_LEVEL; MOST_LEVELS];
+        levels[0] = Level {
+            higher: None,
+            lower: rate,
+            higher_bits: 0,
+            lower_bits: bits,
+            tail: Tail::Continue,
+        };
         Self {
             qam,
             higher_cells: 0,
             lower_cells: cells,
-            levels: vec![Level {
-                higher: None,
-                lower: rate,
-                higher_bits: 0,
-                lower_bits: bits,
-                tail: Tail::Continue,
-            }],
+            levels,
+            used: 1,
         }
     }
 
@@ -225,7 +248,7 @@ impl Plan {
         let higher = self.higher_bits();
         let mut a = 0;
         let mut b = higher;
-        self.levels.iter().map(move |level| {
+        self.levels().iter().map(move |level| {
             let offsets = (a, b, level.higher_bits);
             a += level.higher_bits;
             b += level.lower_bits;
@@ -238,14 +261,14 @@ impl Plan {
         out.clear();
         if let Some((a, b, higher)) = self.level_offsets().nth(level) {
             out.extend_from_slice(&bits[a..a + higher]);
-            out.extend_from_slice(&bits[b..b + self.levels[level].lower_bits]);
+            out.extend_from_slice(&bits[b..b + self.levels()[level].lower_bits]);
         }
     }
 
     pub fn merge(&self, level: usize, decoded: &[bool], out: &mut [bool]) {
         if let Some((a, b, higher)) = self.level_offsets().nth(level) {
             out[a..a + higher].copy_from_slice(&decoded[..higher]);
-            let lower = self.levels[level].lower_bits;
+            let lower = self.levels()[level].lower_bits;
             out[b..b + lower].copy_from_slice(&decoded[higher..higher + lower]);
         }
     }
@@ -317,17 +340,44 @@ pub fn permutation(inputs: usize, t: usize, out: &mut Vec<usize>) {
     }
 }
 
-pub fn encode_level(level: &Level, bits: &[bool], code: &ConvCode, out: &mut Vec<bool>) {
-    let mut coded = Vec::with_capacity(6 * (bits.len() + TAIL_STEPS));
-    let mut padded = bits.to_vec();
-    padded.extend_from_slice(&[false; TAIL_STEPS]);
-    code.encode(&padded, &mut coded);
-    out.clear();
-    for (step, outputs) in coded.as_chunks::<6>().0.iter().enumerate() {
-        let mask = level.mask(step);
-        for (index, &bit) in outputs.iter().enumerate() {
-            if mask >> index & 1 == 1 {
-                out.push(bit);
+/// Codes one level at a time, in room held from the start.
+pub struct LevelEncoder {
+    code: ConvCode,
+    padded: Vec<bool>,
+    mother: Vec<bool>,
+}
+
+impl Default for LevelEncoder {
+    fn default() -> Self {
+        Self::holding(0)
+    }
+}
+
+impl LevelEncoder {
+    /// An encoder with room for levels of up to `bits` bits.
+    #[must_use]
+    pub fn holding(bits: usize) -> Self {
+        let steps = bits + TAIL_STEPS;
+        Self {
+            code: ConvCode::new(&MOTHER),
+            padded: Vec::with_capacity(steps),
+            mother: Vec::with_capacity(MOTHER.len() * steps),
+        }
+    }
+
+    pub fn encode(&mut self, level: &Level, bits: &[bool], out: &mut Vec<bool>) {
+        self.padded.clear();
+        self.padded.extend_from_slice(bits);
+        self.padded.extend_from_slice(&[false; TAIL_STEPS]);
+        self.mother.clear();
+        self.code.encode(&self.padded, &mut self.mother);
+        out.clear();
+        for (step, outputs) in self.mother.as_chunks::<6>().0.iter().enumerate() {
+            let mask = level.mask(step);
+            for (index, &bit) in outputs.iter().enumerate() {
+                if mask >> index & 1 == 1 {
+                    out.push(bit);
+                }
             }
         }
     }
@@ -341,10 +391,19 @@ pub struct LevelDecoder {
 
 impl Default for LevelDecoder {
     fn default() -> Self {
+        Self::holding(0)
+    }
+}
+
+impl LevelDecoder {
+    /// A decoder with room for levels of up to `bits` bits.
+    #[must_use]
+    pub fn holding(bits: usize) -> Self {
+        let steps = bits + TAIL_STEPS;
         Self {
-            viterbi: ViterbiK7::new(ConvCode::new(&MOTHER)),
-            mother: Vec::new(),
-            decoded: Vec::new(),
+            viterbi: ViterbiK7::with_capacity(ConvCode::new(&MOTHER), steps),
+            mother: Vec::with_capacity(MOTHER.len() * steps),
+            decoded: Vec::with_capacity(steps),
         }
     }
 }
@@ -395,9 +454,12 @@ mod tests {
 
     #[test]
     fn fac_codewords_fill_their_cells() {
-        assert_eq!(Plan::fac(Qam::Q4, 65, R3_5, 72).levels[0].coded_bits(), 130);
         assert_eq!(
-            Plan::fac(Qam::Q4, 244, R1_4, 116).levels[0].coded_bits(),
+            Plan::fac(Qam::Q4, 65, R3_5, 72).levels()[0].coded_bits(),
+            130
+        );
+        assert_eq!(
+            Plan::fac(Qam::Q4, 244, R1_4, 116).levels()[0].coded_bits(),
             488
         );
     }
@@ -413,7 +475,7 @@ mod tests {
                 let higher = higher_cells(97, rates);
                 let plan = Plan::protected(qam, higher, 2959 - higher, Some(rates), rates)
                     .expect("a valid plan");
-                for level in &plan.levels {
+                for level in plan.levels() {
                     assert_eq!(level.coded_bits(), 2 * 2959, "{qam:?} {protection}");
                 }
                 assert!(plan.higher_bits() >= 8 * 97);
@@ -447,10 +509,10 @@ mod tests {
     #[test]
     fn a_level_survives_encoding_and_decoding() {
         let plan = Plan::eep(Qam::Q4, 405, &[R1_2]).expect("SDC plan");
-        let level = plan.levels[0];
+        let level = plan.levels()[0];
         let bits: Vec<bool> = (0..level.bits()).map(|i| (i * 7 + i / 3) % 5 < 2).collect();
         let mut coded = Vec::new();
-        encode_level(&level, &bits, &ConvCode::new(&MOTHER), &mut coded);
+        LevelEncoder::default().encode(&level, &bits, &mut coded);
         assert_eq!(coded.len(), 810);
         let soft: Vec<Soft> = coded
             .iter()

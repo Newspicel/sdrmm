@@ -27,6 +27,7 @@ pub(crate) fn phone_event(event: &ServerEvent) -> bool {
     matches!(
         event,
         ServerEvent::Hello { .. }
+            | ServerEvent::ClockSync(_)
             | ServerEvent::StateChanged { .. }
             | ServerEvent::Error { .. }
             | ServerEvent::PositionChanged { .. }
@@ -45,6 +46,7 @@ pub(crate) fn phone_command(command: &ClientCommand) -> bool {
     matches!(
         command,
         ClientCommand::PublishPose { .. }
+            | ClientCommand::SyncClock { .. }
             | ClientCommand::SubscribeSurface { .. }
             | ClientCommand::UnsubscribeSurface { .. }
     )

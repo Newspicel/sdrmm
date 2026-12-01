@@ -1,0 +1,13 @@
+# The workspace settings, repeated: clippy reads only the nearest clippy.toml.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+too-many-lines-threshold = 200
+
+# Tasks and threads start in supervise.rs, so each has an owner and no panic goes untold.
+disallowed-methods = [
+    { path = "tokio::task::spawn", reason = "use supervise::spawn or a Supervisor part" },
+    { path = "tokio::runtime::Handle::spawn", reason = "use supervise::spawn_on or a Supervisor part" },
+    { path = "tokio::runtime::Runtime::spawn", reason = "use supervise::spawn_on or a Supervisor part" },
+    { path = "std::thread::spawn", reason = "use supervise::thread or Supervisor::thread" },
+    { path = "std::thread::Builder::spawn", reason = "use supervise::thread or Supervisor::thread" },
+]

@@ -114,11 +114,14 @@ impl Depacketizer {
         self.assembling = true;
     }
 
+    /// Steps over the rest of a packet past the capacity. Without a boundary it began in this
+    /// zone, so the packets after it in the zone still follow; the next zone's pointer resyncs.
     fn skip_oversized(&mut self) {
         self.dropped = self.dropped.saturating_add(1);
         self.assembling = false;
+        let end = self.at + (self.need - self.packet.len());
         self.packet.clear();
-        self.at = self.boundary.unwrap_or(self.zone_len);
+        self.at = self.boundary.unwrap_or_else(|| end.min(self.zone_len));
     }
 
     pub fn next_packet(&mut self) -> Option<&[u8]> {

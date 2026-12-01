@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::{
+    clock::ClockReply,
     position::PositionFix,
     presence::{Peer, Pointer},
     workspace::PatchApplyReport,
@@ -9,6 +10,7 @@ use crate::{
 
 pub const WS_SUBPROTOCOL: &str = "sdrmm";
 pub const WS_BEARER_PROTOCOL_PREFIX: &str = "sdrmm.bearer.";
+/// Closes a socket whose phone key or signed-in session ended.
 pub const WS_CLOSE_REVOKED: u16 = 4003;
 pub const WEBTRANSPORT_PATH: &str = "/api/wt";
 /// Every message on a WebTransport stream follows its own length, a little-endian `u32`.
@@ -173,11 +175,15 @@ pub enum ServerEvent {
         websocket: crate::QueueHealth,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link: Option<crate::LinkHealth>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        threads: Vec<crate::ThreadFault>,
     },
     DeviceReadouts {
         device_set: u32,
         readouts: Vec<crate::Readout>,
     },
+    /// Answers a `SyncClock`.
+    ClockSync(ClockReply),
     Hello {
         revision: u64,
         protocol: u32,
@@ -346,6 +352,11 @@ pub enum ClientCommand {
         fix: Option<PositionFix>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+    },
+    /// Asks the server's time, stamped with the asker's own in microseconds since the Unix
+    /// epoch. A pose source asks so it can stamp its fixes on the server's clock.
+    SyncClock {
+        sent_us: i64,
     },
     SubscribeSurface {
         node: String,

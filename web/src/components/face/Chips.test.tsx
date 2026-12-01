@@ -22,11 +22,11 @@ describe("ChipRows", () => {
     expect(rows(choice)).toContain('role="combobox"');
   });
 
-  it("draws on/off as a Yes/No dropdown", () => {
+  it("draws on/off as an On/Off dropdown", () => {
     const toggle = <ToggleChip label="AGC" on title="AGC" onChange={() => {}} />;
     const html = rows(toggle);
     expect(html).toContain('role="combobox"');
-    expect(html).toContain(">Yes<");
+    expect(html).toContain(">On<");
     expect(html).not.toContain('role="switch"');
   });
 

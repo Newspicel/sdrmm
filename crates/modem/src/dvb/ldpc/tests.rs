@@ -152,8 +152,8 @@ fn every_code_has_the_length_its_rate_promises() {
         16_200, 21_600, 25_920, 32_400, 38_880, 43_200, 48_600, 51_840, 54_000, 57_600, 58_320,
     ]) {
         let code = Ldpc::new(rate, Frame::Normal).unwrap_or_else(|| panic!("{rate:?} normal"));
-        assert_eq!(code.length, NORMAL);
-        assert_eq!(code.information, information, "{rate:?}");
+        assert_eq!(code.code.length, NORMAL);
+        assert_eq!(code.code.information, information, "{rate:?}");
         assert_eq!(rate.information(Frame::Normal), information, "{rate:?}");
         assert!(code.parity().is_multiple_of(GROUP));
     }
@@ -161,8 +161,8 @@ fn every_code_has_the_length_its_rate_promises() {
         3_240, 5_400, 6_480, 7_200, 9_720, 10_800, 11_880, 12_600, 13_320, 14_400,
     ]) {
         let code = Ldpc::new(*rate, Frame::Short).unwrap_or_else(|| panic!("{rate:?} short"));
-        assert_eq!(code.length, SHORT);
-        assert_eq!(code.information, information, "{rate:?}");
+        assert_eq!(code.code.length, SHORT);
+        assert_eq!(code.code.information, information, "{rate:?}");
         assert_eq!(rate.information(Frame::Short), information, "{rate:?}");
     }
     assert!(Ldpc::new(Rate::R9_10, Frame::Short).is_none());
@@ -173,20 +173,20 @@ fn every_code_has_the_length_its_rate_promises() {
 fn every_layout_matches_the_parity_check_matrix() {
     for (rate, frame, addresses) in every_code() {
         let code = Ldpc::with_addresses(frame, addresses).expect("a code");
-        let circulants = code.decoder.layout();
+        let circulants = &code.code.circulants;
         let mut layered = Vec::new();
         for layer in 0..circulants.layers() {
             for circulant in circulants.layer(layer) {
                 for lane in 0..GROUP {
                     if let Some(position) = circulant.variable(lane, GROUP) {
-                        layered.push((code.layout.check(layer, lane), position));
+                        layered.push((code.code.layout.check(layer, lane), position));
                     }
                 }
             }
         }
         let mut flooding = reference_edges(frame.length(), addresses);
         for edge in &mut flooding {
-            edge.1 = code.layout.position(edge.1);
+            edge.1 = code.code.layout.position(edge.1);
         }
         layered.sort_unstable();
         flooding.sort_unstable();
@@ -198,10 +198,10 @@ fn every_layout_matches_the_parity_check_matrix() {
 fn every_encoded_word_satisfies_its_parity_checks() {
     for (rate, frame, addresses) in every_code() {
         let code = Ldpc::with_addresses(frame, addresses).expect("a code");
-        let information = message(code.information, 7);
+        let information = message(code.code.information, 7);
         let mut codeword = Vec::new();
         code.encode(&information, &mut codeword);
-        assert_eq!(codeword.len(), code.length);
+        assert_eq!(codeword.len(), code.code.length);
         assert!(
             reference(rate, frame).code().satisfies(&codeword),
             "{rate:?} {frame:?} leaves a non-zero syndrome"
@@ -220,8 +220,8 @@ fn every_very_low_rate_code_has_the_length_its_table_promises() {
         (Rate::R4_15, Frame::Short, 4_320),
     ] {
         let code = Ldpc::new(rate, frame).unwrap_or_else(|| panic!("{rate:?} {frame:?}"));
-        assert_eq!(code.length, frame.length(), "{rate:?} {frame:?}");
-        assert_eq!(code.information, information, "{rate:?} {frame:?}");
+        assert_eq!(code.code.length, frame.length(), "{rate:?} {frame:?}");
+        assert_eq!(code.code.information, information, "{rate:?} {frame:?}");
         assert!(code.parity().is_multiple_of(GROUP), "{rate:?} {frame:?}");
         let message = message(information, 29);
         let mut codeword = Vec::new();
@@ -301,9 +301,35 @@ fn a_shortened_and_punctured_word_decodes_back_to_its_message() {
 }
 
 #[test]
+fn a_message_of_the_wrong_length_is_refused() {
+    let code = Ldpc::new(Rate::R1_2, Frame::Short).expect("short 1/2");
+    let shape = Shape {
+        shorten: 360,
+        ..Shape::default()
+    };
+    let mut codeword = Vec::new();
+    for len in [code.code.information - 1, code.code.information + 1] {
+        assert!(
+            code.encode(&message(len, 3), &mut codeword).is_none(),
+            "{len}"
+        );
+    }
+    for len in [code.message(shape) - 1, code.message(shape) + 1] {
+        let refused = code.encode_shaped(&message(len, 3), shape, &mut codeword);
+        assert!(refused.is_none(), "{len}");
+    }
+    assert!(codeword.is_empty());
+    assert!(
+        code.encode(&message(code.code.information, 3), &mut codeword)
+            .is_some()
+    );
+    assert_eq!(codeword.len(), code.code.length);
+}
+
+#[test]
 fn a_clean_codeword_decodes_without_an_iteration() {
     let mut code = Ldpc::new(Rate::R1_2, Frame::Short).expect("short 1/2");
-    let information = message(code.information, 11);
+    let information = message(code.code.information, 11);
     let mut codeword = Vec::new();
     code.encode(&information, &mut codeword);
     let mut out = Vec::new();
@@ -314,7 +340,7 @@ fn a_clean_codeword_decodes_without_an_iteration() {
 #[test]
 fn scattered_errors_are_repaired() {
     let mut code = Ldpc::new(Rate::R3_4, Frame::Short).expect("short 3/4");
-    let information = message(code.information, 13);
+    let information = message(code.code.information, 13);
     let mut codeword = Vec::new();
     code.encode(&information, &mut codeword);
     let mut received = llrs(&codeword, 4.0);
@@ -331,7 +357,7 @@ fn scattered_errors_are_repaired() {
 fn layered_decoding_repairs_errors_at_every_rate() {
     for (rate, frame, addresses) in every_code() {
         let mut code = Ldpc::with_addresses(frame, addresses).expect("a code");
-        let information = message(code.information, 17);
+        let information = message(code.code.information, 17);
         let mut codeword = Vec::new();
         code.encode(&information, &mut codeword);
         let mut received = llrs(&codeword, 4.0);
@@ -352,7 +378,7 @@ fn layered_decoding_repairs_errors_at_every_rate() {
 fn every_kernel_decodes_a_noisy_word_bit_exactly() {
     let mut rng = Rng::new(0xfec);
     let mut code = Ldpc::new(Rate::R1_2, Frame::Normal).expect("normal 1/2");
-    let information = message(code.information, 19);
+    let information = message(code.code.information, 19);
     let mut codeword = Vec::new();
     code.encode(&information, &mut codeword);
     let received = awgn(&codeword, 0.5, 2.5, &mut rng);
@@ -365,10 +391,10 @@ fn every_kernel_decodes_a_noisy_word_bit_exactly() {
     let outcomes: Vec<_> = kernels()
         .into_iter()
         .map(|kernel| {
-            code.decoder.set_kernel(kernel);
+            code.decoder.decoder.set_kernel(kernel);
             let mut out = Vec::new();
             let iterations = code.decode(&received, &mut out);
-            (iterations, out, code.decoder.totals().to_vec())
+            (iterations, out, code.decoder.decoder.totals().to_vec())
         })
         .collect();
     assert!(outcomes[0].0.is_some_and(|count| count > 0));
@@ -379,10 +405,44 @@ fn every_kernel_decodes_a_noisy_word_bit_exactly() {
 }
 
 #[test]
+fn one_decoder_serves_codes_of_every_size() {
+    let codes = [
+        Code::new(Rate::R3_4, Frame::Short).expect("short 3/4"),
+        Code::new(Rate::R1_2, Frame::Normal).expect("normal 1/2"),
+        Code::new(Rate::R1_5, Frame::Medium).expect("medium 1/5"),
+    ];
+    let mut decoder = Decoder::new(&codes[0]);
+    for code in &codes {
+        decoder.fit(code);
+    }
+    for round in 0..2 {
+        for code in &codes {
+            let information = message(code.information, 23 + round);
+            let mut codeword = Vec::new();
+            code.encode(&information, &mut codeword);
+            let mut received = llrs(&codeword, 4.0);
+            for position in (0..received.len()).step_by(211) {
+                received[position] = -received[position];
+            }
+            let mut out = Vec::new();
+            let iterations = decoder.decode(code, &received, &mut out);
+            assert!(iterations.is_some_and(|count| count > 0));
+            assert_eq!(out, information);
+            assert_eq!(decoder.hard_information().len(), code.information);
+        }
+    }
+    assert!(
+        decoder
+            .decode(&codes[0], &[0.0; 7], &mut Vec::new())
+            .is_none()
+    );
+}
+
+#[test]
 fn noise_does_not_converge_on_a_codeword() {
     let mut code = Ldpc::new(Rate::R1_2, Frame::Short).expect("short 1/2");
     let mut state = 0x1357_9bdfu32;
-    let received: Vec<f32> = (0..code.length)
+    let received: Vec<f32> = (0..code.code.length)
         .map(|_| {
             state ^= state << 13;
             state ^= state >> 17;
@@ -393,7 +453,7 @@ fn noise_does_not_converge_on_a_codeword() {
     let mut out = Vec::new();
     assert!(code.decode(&received, &mut out).is_none());
     assert!(out.is_empty());
-    assert_eq!(code.hard_information().len(), code.information);
+    assert_eq!(code.hard_information().len(), code.code.information);
 }
 
 struct Trial {
@@ -414,7 +474,7 @@ fn trial(rate: Rate, fraction: f64, eb_n0_db: f64) -> (Trial, Trial) {
         iterations: 0,
     };
     for seed in 0..60 {
-        let information = message(code.information, seed * 7 + 3);
+        let information = message(code.code.information, seed * 7 + 3);
         let mut codeword = Vec::new();
         code.encode(&information, &mut codeword);
         let received = awgn(&codeword, fraction, eb_n0_db, &mut rng);

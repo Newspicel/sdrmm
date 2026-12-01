@@ -95,13 +95,17 @@ fn xid_frame() -> Vec<u8> {
     f
 }
 
-fn cpdlc_frame() -> Vec<u8> {
+fn cpdlc_clnp() -> Vec<u8> {
     let apdu = sdrmm_aviation::cpdlc::atn::build_downlink_wilco_for_test();
     let mut cotp = vec![0x04, 0xF0, 0x00, 0x01, 0x80];
     cotp.extend(apdu);
     let mut clnp = vec![0x81, 15, 1, 0x3F, 0x1C, 0x00, 0x00, 0x00, 0x00];
     clnp.extend([2, 0x47, 0x01, 2, 0x47, 0x02]);
     clnp.extend(cotp);
+    clnp
+}
+
+fn x25_frame(packet_type: u8, payload: &[u8]) -> Vec<u8> {
     let mut f = Vec::new();
     f.extend(encode_address(
         AddressType::GroundIcao,
@@ -111,9 +115,13 @@ fn cpdlc_frame() -> Vec<u8> {
     ));
     f.extend(encode_address(AddressType::Aircraft, 0x800F5C, false, true));
     f.push(0x00);
-    f.extend([0x10, 0x23, 0x00]);
-    f.extend(clnp);
+    f.extend([0x10, 0x23, packet_type]);
+    f.extend_from_slice(payload);
     f
+}
+
+fn cpdlc_frame() -> Vec<u8> {
+    x25_frame(0x00, &cpdlc_clnp())
 }
 
 fn esis_frame() -> Vec<u8> {
@@ -170,6 +178,21 @@ fn decodes_burst_at_channel_rate() {
 }
 
 #[test]
+fn a_long_burst_is_collected_in_the_room_held_from_the_start() {
+    const BLOCK: usize = 1_024;
+    let frames = vec![aoa_frame(); 12];
+    let iq = padded(burst_iq(&frames, RATE, 0.0, 0.5), 800);
+    let mut decoder = Vdl2Decoder::new(RATE).holding(BLOCK);
+    let held = decoder.room();
+    let mut read = Vec::new();
+    for block in iq.chunks(BLOCK) {
+        decoder.process(block, &mut read);
+    }
+    assert_eq!(read.len(), frames.len());
+    assert_eq!(decoder.room(), held);
+}
+
+#[test]
 fn freq_skew_tracks_injected_cfo() {
     for cfo in [150.0_f64, -250.0, 400.0] {
         let iq = padded(burst_iq(&[aoa_frame()], 50_000.0, cfo, 0.5), 800);
@@ -199,7 +222,7 @@ fn the_scope_sees_eight_tight_d8psk_clusters() {
         2_000,
     );
     let mut channel = Vdl2Channel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::new("vdl2", &Vdl2Params::default()).expect("vdl2 settings")),
     )
     .expect("channel");
@@ -242,11 +265,71 @@ fn decodes_atn_cpdlc_through_x25() {
     assert_eq!(atn["network"]["cotp"]["app"]["application"], "CPDLC");
 }
 
+fn vdl2_channel() -> Vdl2Channel {
+    Vdl2Channel::new(
+        ChannelCtx::at(RATE),
+        settings(ChannelParams::new("vdl2", &Vdl2Params::default()).expect("vdl2 settings")),
+    )
+    .expect("channel")
+}
+
+fn cpdlc_application(channel: &mut Vdl2Channel, frame: Vec<u8>) -> Value {
+    let iq = padded(burst_iq(&[frame], RATE, 0.0, 0.5), 800);
+    let message = run_events(channel, &iq)
+        .iter()
+        .find_map(|event| sdrmm_decoder::link::read(event, "vdl2"))
+        .expect("a VDL2 message");
+    message.details["details"]["atn"]["network"]["cotp"]["app"]["application"].clone()
+}
+
+#[test]
+fn a_retune_drops_the_half_built_x25_packet() {
+    let clnp = cpdlc_clnp();
+    let (head, tail) = clnp.split_at(clnp.len() / 2);
+    for (retune, want) in [(false, Value::from("CPDLC")), (true, Value::Null)] {
+        let mut channel = vdl2_channel();
+        cpdlc_application(&mut channel, x25_frame(0x10, head));
+        if retune {
+            sdrmm_decoder_test_support::retune(
+                &mut channel,
+                &mut ChannelOutputs::default(),
+                vdl2_channel,
+            );
+        }
+        assert_eq!(
+            cpdlc_application(&mut channel, x25_frame(0x02, tail)),
+            want,
+            "retune {retune}"
+        );
+    }
+}
+
+#[test]
+fn a_burst_its_fec_cannot_mend_is_counted() {
+    const INTACT_SYMBOLS: f64 = 40.0;
+    let mut burst = burst_iq(&[aoa_frame()], RATE, 0.0, 0.5);
+    let sps = RATE / demod::SYMBOL_RATE;
+    let mut noise = Noise(0x0f1e_2d3c_4b5a_6978);
+    let (mut symbol, mut turn) = (0, Complex::new(1.0f32, 0.0));
+    let start = (INTACT_SYMBOLS * sps) as usize;
+    for (n, sample) in burst.iter_mut().enumerate().skip(start) {
+        let at = (n as f64 / sps) as usize;
+        if at != symbol {
+            symbol = at;
+            turn = Complex::from_polar(1.0, noise.next() * std::f32::consts::PI);
+        }
+        *sample *= turn;
+    }
+    let mut channel = sdrmm_decoder_test_support::Tallied::new(vdl2_channel());
+    assert!(run_events(&mut channel, &padded(burst, 800)).is_empty());
+    assert!(channel.losses().rejected() > 0);
+}
+
 #[test]
 fn decodes_an_avlc_supervisory_frame() {
     let iq = padded(burst_iq(&[rr_frame()], RATE, 0.0, 0.5), 800);
     let mut channel = Vdl2Channel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::new("vdl2", &Vdl2Params::default()).expect("vdl2 settings")),
     )
     .expect("channel");

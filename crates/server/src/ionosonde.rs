@@ -165,7 +165,14 @@ fn station(entry: FeedEntry, now_utc: jiff::Timestamp) -> Option<IonosondeStatio
         return None;
     }
     let latitude = entry.station.latitude.trim().parse::<f64>().ok()?;
-    let longitude = wrap_longitude(entry.station.longitude.trim().parse::<f64>().ok()?);
+    let longitude = entry
+        .station
+        .longitude
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|longitude| longitude.is_finite())
+        .map(wrap_longitude)?;
     if !latitude.is_finite() || !(-90.0..=90.0).contains(&latitude) {
         return None;
     }
@@ -200,9 +207,6 @@ fn measured_at(time: Option<&str>) -> Option<jiff::Timestamp> {
 }
 
 fn wrap_longitude(longitude: f64) -> f64 {
-    if !longitude.is_finite() {
-        return f64::NAN;
-    }
     let wrapped = (longitude + 180.0).rem_euclid(360.0) - 180.0;
     if wrapped == -180.0 { 180.0 } else { wrapped }
 }
@@ -238,6 +242,16 @@ mod tests {
           "station": {"code": "UC000", "id": 5, "name": "Unscored, Somewhere",
                       "latitude": "-38.7", "longitude": "297.7"},
           "time": "2026-08-16T18:20:00", "mufd": 25.7, "cs": -1.0
+        },
+        {
+          "station": {"code": "NL000", "id": 6, "name": "No longitude",
+                      "latitude": "10.0", "longitude": "NaN"},
+          "time": "2026-08-16T18:20:01", "mufd": 25.0, "cs": 100.0
+        },
+        {
+          "station": {"code": "IL000", "id": 7, "name": "Endless longitude",
+                      "latitude": "10.0", "longitude": "inf"},
+          "time": "2026-08-16T18:20:01", "mufd": 25.0, "cs": 100.0
         }
     ]"#;
 
@@ -276,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_or_empty_reading_is_left_out() {
+    fn a_stale_empty_or_unplaceable_reading_is_left_out() {
         let report = report();
         let codes: Vec<&str> = report
             .stations

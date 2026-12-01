@@ -22,7 +22,7 @@ use wasmtime::TypedFunc;
 
 use crate::{
     engine::CALL_BUDGET,
-    module::{Guest, PluginModule, typed},
+    module::{Guest, PluginModule, trap_reason, typed},
     samples::{SAMPLE_BYTES, floats, write_samples},
 };
 
@@ -235,7 +235,7 @@ impl WasmProcessor {
         guest.store.set_epoch_deadline(CALL_BUDGET);
         let handle = open
             .call(&mut guest.store, (ptr, len))
-            .map_err(|error| invalid(error.to_string()))?;
+            .map_err(|error| invalid(trap_reason(&error)))?;
         if handle < 0 {
             return Err(invalid(guest.last_error()));
         }
@@ -289,13 +289,13 @@ impl WasmProcessor {
         let ptr = self
             .input
             .call(&mut self.guest.store, (self.handle, lanes, count))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| trap_reason(&error))?;
         self.write_lanes(ptr, block, samples)?;
         self.write_context(block)?;
         let header_ptr = self
             .process
             .call(&mut self.guest.store, (self.handle, lanes, count))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| trap_reason(&error))?;
         self.guest
             .memory
             .read(&self.guest.store, header_ptr as usize, &mut self.header)
@@ -325,7 +325,7 @@ impl WasmProcessor {
         let ptr = self
             .context
             .call(&mut self.guest.store, self.handle)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| trap_reason(&error))?;
         let bytes = block_context(block, self.steer.as_ref(), self.offset_hz).to_bytes();
         self.guest
             .memory
@@ -440,7 +440,7 @@ impl ArrayProcessor for WasmProcessor {
         if let Err(error) = self.reset.call(&mut self.guest.store, (self.handle, code)) {
             tracing::error!(plugin = %self.module.name, %error, "plugin processor stopped");
             self.faults.solver_failures += 1;
-            self.fault = Some(error.to_string());
+            self.fault = Some(trap_reason(&error));
         }
     }
 
@@ -458,7 +458,7 @@ impl ArrayProcessor for WasmProcessor {
         self.guest.store.set_epoch_deadline(CALL_BUDGET);
         let code = act
             .call(&mut self.guest.store, (self.handle, action_code(action)))
-            .map_err(|error| invalid(error.to_string()))?;
+            .map_err(|error| invalid(trap_reason(&error)))?;
         if code < 0 {
             return Err(invalid(self.guest.last_error()));
         }

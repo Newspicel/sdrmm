@@ -36,7 +36,7 @@ fn rear() -> synth::eot::Rear {
 
 fn channel() -> EotChannel {
     EotChannel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::new("eot", &EotParams::default()).expect("eot settings")),
     )
     .unwrap()
@@ -55,7 +55,8 @@ fn run(iq: &[Complex<f32>]) -> (Vec<EotMessage>, u32) {
     for chunk in iq.chunks(991) {
         channel.process(chunk, &mut out);
     }
-    (eot(out), channel.rejected())
+    let rejected = out.losses().rejected();
+    (eot(out), rejected)
 }
 
 #[test]
@@ -88,7 +89,8 @@ fn bit_run(bits: impl IntoIterator<Item = bool>) -> (Vec<EotMessage>, u32) {
     for bit in bits {
         channel.symbol(if bit { 1.0 } else { -1.0 }, &mut out);
     }
-    (eot(out), channel.rejected())
+    let rejected = out.losses().rejected();
+    (eot(out), rejected)
 }
 
 fn bit_messages(bits: impl IntoIterator<Item = bool>) -> Vec<EotMessage> {
@@ -202,7 +204,8 @@ fn weak_copies(sync_lost: bool) -> (Vec<EotMessage>, u32) {
     for symbol in symbols {
         channel.symbol(symbol, &mut out);
     }
-    (eot(out), channel.rejected())
+    let rejected = out.losses().rejected();
+    (eot(out), rejected)
 }
 
 #[test]

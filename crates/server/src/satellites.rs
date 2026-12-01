@@ -5,7 +5,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
-    thread::JoinHandle,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -23,6 +22,7 @@ use crate::{
     control::{self, ControlBus},
     gps::GpsHub,
     resolved::{Resolved, ResolvedHub},
+    supervise::{Panicked, Restart, Thread},
 };
 
 pub(crate) mod catalog;
@@ -69,7 +69,7 @@ pub(crate) struct SatelliteHub {
     statuses: Arc<Mutex<HashMap<String, SatelliteStatus>>>,
     wake: Mutex<Option<mpsc::Sender<()>>>,
     stop: Arc<AtomicBool>,
-    worker: Mutex<Option<JoinHandle<()>>>,
+    worker: Mutex<Option<Thread>>,
     pub(crate) catalog: Catalog,
 }
 
@@ -123,7 +123,7 @@ impl SatelliteHub {
             return;
         }
         let (wake_tx, wake_rx) = mpsc::channel();
-        let tracker = Tracker {
+        let mut tracker = Tracker {
             engine: Arc::downgrade(&state.engine),
             gps: state.gps.clone(),
             resolved: state.resolved.clone(),
@@ -135,9 +135,11 @@ impl SatelliteHub {
             published_at: None,
             placed: HashSet::new(),
         };
-        match std::thread::Builder::new()
-            .name("sdrmm-satellites".to_owned())
-            .spawn(move || tracker.run(&wake_rx))
+        let crashed = tracker.shows_crash();
+        let track = move || tracker.run(&wake_rx);
+        match state
+            .supervisor
+            .thread_or("satellite tracker", Restart::OnPanic, track, crashed)
         {
             Ok(handle) => {
                 *worker = Some(handle);
@@ -152,10 +154,9 @@ impl Drop for SatelliteHub {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         locked(&self.wake).take();
-        if let Some(worker) = locked(&self.worker).take()
-            && worker.join().is_err()
-        {
-            tracing::error!("satellite tracker panicked");
+        let worker = locked(&self.worker).take();
+        if let Some(worker) = worker {
+            worker.stop();
         }
     }
 }
@@ -225,7 +226,33 @@ fn fix_record(status: &SatelliteStatus) -> DecodedRecord {
 }
 
 impl Tracker {
-    fn run(mut self, wake: &mpsc::Receiver<()>) {
+    /// Shows every satellite down with what crashed the tracker, until its next run.
+    fn shows_crash(&self) -> impl Fn(&Panicked) + Send + 'static {
+        let (statuses, engine) = (self.statuses.clone(), self.engine.clone());
+        move |panicked| {
+            let down: Vec<SatelliteStatus> = locked(&statuses)
+                .values_mut()
+                .map(|status| {
+                    *status = SatelliteStatus {
+                        node: status.node.clone(),
+                        error: Some(panicked.shown()),
+                        ..SatelliteStatus::default()
+                    };
+                    status.clone()
+                })
+                .collect();
+            let Some(engine) = engine.upgrade() else {
+                return;
+            };
+            for status in down {
+                engine.emit_event(ServerEvent::SatelliteUpdate {
+                    status: Box::new(status),
+                });
+            }
+        }
+    }
+
+    fn run(&mut self, wake: &mpsc::Receiver<()>) {
         let mut rebind = true;
         loop {
             if self.stop.load(Ordering::Acquire) {
@@ -719,5 +746,45 @@ mod tests {
         });
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].position.as_deref(), Some("gps"));
+    }
+
+    #[test]
+    fn a_tracker_that_crashes_shows_its_satellites_down() {
+        let tracker = tracker();
+        locked(&tracker.statuses).insert(
+            "sat".to_owned(),
+            SatelliteStatus {
+                node: "sat".to_owned(),
+                name: Some("ISS".to_owned()),
+                ..SatelliteStatus::default()
+            },
+        );
+        tracker.shows_crash()(&Panicked("bad orbit".to_owned()));
+        let status = locked(&tracker.statuses).get("sat").cloned().expect("kept");
+        assert_eq!(status.error.as_deref(), Some("Crashed: bad orbit"));
+        assert_eq!(status.name, None);
+    }
+
+    #[test]
+    fn a_tracker_that_crashes_runs_again() {
+        let state = AppState::new(
+            Engine::new(None),
+            Arc::new(crate::Store::open(None).expect("store")),
+        );
+        let hub = SatelliteHub::default();
+        locked(&hub.plan).wirings.push(Wiring {
+            node: "sat".to_owned(),
+            settings: SatelliteNode::default(),
+            position: None,
+        });
+        state.supervisor.crash("satellite tracker");
+        hub.ensure_worker(&state);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !locked(&hub.statuses).contains_key("sat") {
+            assert!(Instant::now() < deadline, "the tracker stays down");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(state.supervisor.runs("satellite tracker"), 2);
+        assert_eq!(state.supervisor.faults()[0].part, "satellite tracker");
     }
 }

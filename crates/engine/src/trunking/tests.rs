@@ -57,6 +57,21 @@ fn follower(engine: &Arc<Engine>, protocol: &str, carrier: (u32, u32)) -> Follow
     )
 }
 
+/// A follower whose control receiver already runs `decoder`, as `control_channel_of` opened it.
+fn decoding_follower(
+    engine: &Arc<Engine>,
+    protocol: &str,
+    decoder: &str,
+    carrier: (u32, u32),
+) -> Follower {
+    let mut follower = follower(engine, protocol, carrier);
+    follower.systems[0].decoder = decoder.to_owned();
+    if let Some(control) = follower.controls.get_mut("trunk") {
+        decoder.clone_into(&mut control.decoder);
+    }
+    follower
+}
+
 fn searching_follower(
     engine: &Arc<Engine>,
     protocol: &str,
@@ -87,6 +102,7 @@ fn searching_follower(
             talkgroups: TrunkTalkgroups::default(),
             keys: Vec::new(),
             vocoder: None,
+            hang: Duration::from_secs(u64::from(sdrmm_wire::DEFAULT_TRUNK_HANG_S)),
             radio: Some(TrunkRadio {
                 device_set: carrier.0,
                 stream: 0,
@@ -98,6 +114,8 @@ fn searching_follower(
             "trunk".to_owned(),
             ControlChannel {
                 device_set: carrier.0,
+                stream: 0,
+                decoder: String::new(),
                 channel: carrier.1,
                 freq_hz: control_hz,
                 configured_hz: control_hz,
@@ -534,6 +552,7 @@ fn a_system_given_a_radio_opens_its_own_control_channel() {
             talkgroups: TrunkTalkgroups::default(),
             keys: Vec::new(),
             vocoder: None,
+            hang: Duration::from_secs(u64::from(sdrmm_wire::DEFAULT_TRUNK_HANG_S)),
             radio: Some(TrunkRadio {
                 device_set,
                 stream: 0,
@@ -614,6 +633,7 @@ fn moving_the_control_frequency_retunes_the_receiver_in_place() {
             talkgroups: TrunkTalkgroups::default(),
             keys: Vec::new(),
             vocoder: None,
+            hang: Duration::from_secs(u64::from(sdrmm_wire::DEFAULT_TRUNK_HANG_S)),
             radio: radio(center_hz as u64 + 12_500),
         }],
         carriers: HashMap::new(),
@@ -668,6 +688,7 @@ fn retuning_the_radio_keeps_the_control_receiver_on_its_frequency() {
             talkgroups: TrunkTalkgroups::default(),
             keys: Vec::new(),
             vocoder: None,
+            hang: Duration::from_secs(u64::from(sdrmm_wire::DEFAULT_TRUNK_HANG_S)),
             radio: Some(TrunkRadio {
                 device_set,
                 stream: 0,
@@ -1365,8 +1386,7 @@ fn a_protocol_with_one_call_per_carrier_follows_its_grant_without_a_timeslot() {
     let p25 = ChannelParams::new("p25", &P25Params::default()).expect("p25 settings");
     let (device_set, channel, center_hz) = control_channel_of(&engine, p25.clone());
     let carrier = (device_set, channel);
-    let mut follower = follower(&engine, "p25", carrier);
-    follower.systems[0].decoder = "p25".to_owned();
+    let mut follower = decoding_follower(&engine, "p25", "p25", carrier);
     follower.reconcile();
     let traffic = center_hz as u64 + 125_000;
     let logical_channel = (1 << 12) | 0xA;
@@ -1407,8 +1427,7 @@ fn a_p25_grant_in_a_timeslot_follows_on_phase_2() {
     let p25 = ChannelParams::new("p25", &P25Params::default()).expect("p25 settings");
     let (device_set, channel, center_hz) = control_channel_of(&engine, p25);
     let carrier = (device_set, channel);
-    let mut follower = follower(&engine, "p25", carrier);
-    follower.systems[0].decoder = "p25".to_owned();
+    let mut follower = decoding_follower(&engine, "p25", "p25", carrier);
     follower.reconcile();
     let traffic = center_hz as u64 + 125_000;
     let logical_channel = (2 << 12) | 0x15;
@@ -1449,8 +1468,7 @@ fn a_site_code_wider_than_a_dmr_colour_code_keys_the_site() {
     let p25 = ChannelParams::new("p25", &P25Params::default()).expect("p25 settings");
     let (device_set, channel, _) = control_channel_of(&engine, p25);
     let carrier = (device_set, channel);
-    let mut follower = follower(&engine, "p25", carrier);
-    follower.systems[0].decoder = "p25".to_owned();
+    let mut follower = decoding_follower(&engine, "p25", "p25", carrier);
     follower.reconcile();
 
     follower.observe(&record(
@@ -1466,13 +1484,37 @@ fn a_site_code_wider_than_a_dmr_colour_code_keys_the_site() {
     assert_eq!(status(&follower).color_code, Some(0x4D2));
 }
 
-fn age_past_linger(follower: &mut Follower) {
+fn age_by(follower: &mut Follower, by: Duration) {
     let past = Instant::now()
-        .checked_sub(FOLLOWER_LINGER)
-        .expect("a clock older than the linger");
+        .checked_sub(by)
+        .expect("a clock older than the age");
     for open in follower.followers.values_mut() {
         open.granted = past;
         open.heard = past;
+        if let Some(ended) = open.ended.as_mut() {
+            *ended = past;
+        }
+    }
+}
+
+fn age_past_fade(follower: &mut Follower) {
+    let by = follower.systems[0].hang + CALL_FADE;
+    age_by(follower, by);
+}
+
+fn traffic_of(follower: &Follower) -> (u32, u32) {
+    follower
+        .followers
+        .values()
+        .map(|open| (open.device_set, open.channel))
+        .next()
+        .expect("a traffic channel")
+}
+
+fn burst(kind: DvFrameKind) -> DvFrame {
+    DvFrame {
+        kind,
+        ..DvFrame::default()
     }
 }
 
@@ -1487,11 +1529,11 @@ fn open_call(engine: &Arc<Engine>) -> (Follower, (u32, u32)) {
 }
 
 #[test]
-fn a_quiet_traffic_channel_closes_after_the_linger() {
+fn a_quiet_traffic_channel_closes_after_the_fade_and_hang() {
     let engine = engine();
     let (mut follower, carrier) = open_call(&engine);
     let traffic = follower.followers.values().next().map(|open| open.channel);
-    age_past_linger(&mut follower);
+    age_past_fade(&mut follower);
 
     follower.reconcile();
 
@@ -1509,24 +1551,77 @@ fn a_quiet_traffic_channel_closes_after_the_linger() {
 fn bursts_on_a_traffic_channel_keep_it_open() {
     let engine = engine();
     let (mut follower, _) = open_call(&engine);
-    let traffic = follower
-        .followers
-        .values()
-        .map(|open| (open.device_set, open.channel))
-        .next()
-        .expect("a traffic channel");
-    age_past_linger(&mut follower);
+    let traffic = traffic_of(&follower);
+    age_past_fade(&mut follower);
 
-    follower.observe(&record(
-        traffic,
-        &DvFrame {
-            kind: DvFrameKind::Voice,
-            ..DvFrame::default()
-        },
-    ));
+    follower.observe(&record(traffic, &burst(DvFrameKind::Voice)));
     follower.reconcile();
 
     assert_eq!(follower.followers.len(), 1);
+}
+
+#[test]
+fn a_terminator_closes_the_call_once_the_hang_passes() {
+    let engine = engine();
+    let (mut follower, _) = open_call(&engine);
+    let traffic = traffic_of(&follower);
+
+    follower.observe(&record(traffic, &burst(DvFrameKind::Terminator)));
+    follower.reconcile();
+    assert_eq!(follower.followers.len(), 1, "closed before the hang");
+    let hang = follower.systems[0].hang;
+    age_by(&mut follower, hang);
+    follower.reconcile();
+
+    assert!(follower.followers.is_empty());
+}
+
+#[test]
+fn no_hang_closes_the_call_on_its_terminator() {
+    let engine = engine();
+    let (mut follower, _) = open_call(&engine);
+    follower.systems[0].hang = Duration::ZERO;
+    let traffic = traffic_of(&follower);
+
+    follower.observe(&record(traffic, &burst(DvFrameKind::Terminator)));
+    follower.reconcile();
+
+    assert!(follower.followers.is_empty());
+}
+
+#[test]
+fn voice_after_a_terminator_keeps_the_call() {
+    let engine = engine();
+    let (mut follower, _) = open_call(&engine);
+    let traffic = traffic_of(&follower);
+
+    follower.observe(&record(traffic, &burst(DvFrameKind::Terminator)));
+    follower.observe(&record(traffic, &burst(DvFrameKind::Voice)));
+    let hang = follower.systems[0].hang;
+    age_by(&mut follower, hang);
+    follower.reconcile();
+
+    assert_eq!(follower.followers.len(), 1);
+}
+
+#[test]
+fn a_grant_update_does_not_revive_an_ended_call_but_a_new_call_does() {
+    let engine = engine();
+    let (mut follower, carrier) = open_call(&engine);
+    let traffic = traffic_of(&follower);
+    follower.observe(&record(traffic, &burst(DvFrameKind::Terminator)));
+
+    follower.observe(&record(
+        carrier,
+        &DvFrame {
+            source: Some(5),
+            ..grant_to(LOGICAL_CHANNEL, 1, 93)
+        },
+    ));
+    assert!(follower.followers.values().all(|open| open.ended.is_some()));
+
+    follower.observe(&record(carrier, &grant_to(LOGICAL_CHANNEL, 1, 94)));
+    assert!(follower.followers.values().all(|open| open.ended.is_none()));
 }
 
 fn analog_grant(channel: u16) -> DvFrame {
@@ -1550,9 +1645,8 @@ fn an_analog_grant_is_followed_by_a_squelched_fm_receiver_on_the_band() {
         ChannelParams::of(&sdrmm_channels::Mpt1327Params::default()).expect("mpt1327 settings"),
     );
     let carrier = (device_set, channel);
-    let mut follower = follower(&engine, "mpt1327", carrier);
+    let mut follower = decoding_follower(&engine, "mpt1327", "mpt1327", carrier);
     let spacing_hz = 12_500;
-    follower.systems[0].decoder = "mpt1327".to_owned();
     follower.systems[0].band = Some(TrunkBand {
         base_hz: center_hz as u64 - 10 * spacing_hz,
         spacing_hz,
@@ -1654,4 +1748,209 @@ fn dropping_the_system_forgets_its_talkgroups() {
     follower.reconcile();
 
     assert!(follower.heard_talkgroups.is_empty());
+}
+
+/// A follower for one system on `radio`, with no control receiver open yet.
+fn radio_follower(engine: &Arc<Engine>, radio: TrunkRadio) -> Follower {
+    Follower {
+        engine: Arc::downgrade(engine),
+        status: Arc::new(Mutex::new(Vec::new())),
+        dropped: Arc::new(AtomicU64::new(0)),
+        sites: HashMap::new(),
+        systems: vec![TrunkSystem {
+            node: "trunk".to_owned(),
+            decoder: String::new(),
+            protocol: "tier_three".to_owned(),
+            discovery: TrunkDiscovery::default(),
+            channel_map: Vec::new(),
+            band: None,
+            learned: Vec::new(),
+            talkgroups: TrunkTalkgroups::default(),
+            keys: Vec::new(),
+            vocoder: None,
+            hang: Duration::from_secs(u64::from(sdrmm_wire::DEFAULT_TRUNK_HANG_S)),
+            radio: Some(radio),
+        }],
+        carriers: HashMap::new(),
+        definitions: HashMap::new(),
+        followers: HashMap::new(),
+        problems: HashMap::new(),
+        detected: HashMap::new(),
+        heard_talkgroups: HashMap::new(),
+        prospectors: HashMap::new(),
+        probes: HashMap::new(),
+        controls: HashMap::new(),
+        unreachable: HashSet::new(),
+        watching: Vec::new(),
+        tx: mpsc::sync_channel(1).0,
+    }
+}
+
+fn manual(center_hz: f64) -> DeviceSettings {
+    DeviceSettings {
+        center_hz: Some(center_hz),
+        tuning: Some(sdrmm_wire::Tuning::Manual),
+        ..DeviceSettings::default()
+    }
+}
+
+fn channels_on(engine: &Engine, device_set: u32) -> Vec<sdrmm_wire::ChannelInfo> {
+    engine
+        .snapshot()
+        .device_sets
+        .into_iter()
+        .find(|set| set.id == device_set)
+        .map(|set| set.channels)
+        .expect("the radio")
+}
+
+#[test]
+fn moving_the_system_to_another_radio_moves_its_control_receiver() {
+    const CENTER_HZ: f64 = 100_000_000.0;
+    let engine = engine();
+    let first = engine
+        .create_device_set("virtual:band")
+        .expect("virtual device");
+    let second = engine
+        .create_device_set("virtual:transceiver")
+        .expect("virtual device");
+    for device_set in [first, second] {
+        engine
+            .patch_device(device_set, manual(CENTER_HZ))
+            .expect("tuned");
+    }
+    let control_hz = CENTER_HZ as u64 + 12_500;
+    let radio = |device_set| TrunkRadio {
+        device_set,
+        stream: 0,
+        control_hz,
+        ignore_crc: false,
+    };
+    let mut follower = radio_follower(&engine, radio(first));
+    follower.reconcile();
+    assert_eq!(channels_on(&engine, first).len(), 1);
+
+    follower.systems[0].radio = Some(radio(second));
+    follower.reconcile();
+
+    assert!(
+        channels_on(&engine, first).is_empty(),
+        "the control receiver stayed on the old radio"
+    );
+    let moved = channels_on(&engine, second);
+    assert_eq!(moved.len(), 1, "no control receiver on the new radio");
+    assert_eq!(moved[0].settings.frequency_hz, control_hz as f64);
+    assert_eq!(
+        status(&follower).control.map(|control| control.device_set),
+        Some(second)
+    );
+}
+
+#[test]
+fn a_control_channel_on_a_retuned_stream_reaches_round_that_streams_centre() {
+    const CENTER_HZ: f64 = 100_000_000.0;
+    const LANE_HZ: f64 = CENTER_HZ - 50_000.0;
+    let engine = engine();
+    let device_set = engine
+        .create_device_set("virtual:transceiver")
+        .expect("virtual device");
+    engine
+        .patch_device(device_set, manual(CENTER_HZ))
+        .expect("tuned");
+    engine
+        .patch_device(
+            device_set,
+            DeviceSettings {
+                streams: vec![sdrmm_wire::StreamSettings {
+                    stream: 1,
+                    center_hz: Some(LANE_HZ),
+                    ..sdrmm_wire::StreamSettings::default()
+                }],
+                ..DeviceSettings::default()
+            },
+        )
+        .expect("stream 1 tuned apart");
+    let mut follower = radio_follower(
+        &engine,
+        TrunkRadio {
+            device_set,
+            stream: 1,
+            control_hz: LANE_HZ as u64 + 12_500,
+            ignore_crc: false,
+        },
+    );
+
+    follower.reconcile();
+
+    let carrier = follower
+        .carriers
+        .values()
+        .next()
+        .expect("the control channel is a carrier");
+    assert_eq!(carrier.stream, 1);
+    assert_eq!(carrier.center_hz, LANE_HZ);
+}
+
+#[test]
+fn a_backlog_of_input_does_not_hold_off_the_reconcile() {
+    let engine = engine();
+    let device_set = engine
+        .create_device_set("virtual:band")
+        .expect("virtual device");
+    let center_hz = engine.snapshot().device_sets[0]
+        .settings
+        .center_hz
+        .expect("a tuned radio");
+    let follower = radio_follower(
+        &engine,
+        TrunkRadio {
+            device_set,
+            stream: 0,
+            control_hz: center_hz as u64 + 12_500,
+            ignore_crc: false,
+        },
+    );
+    let (tx, rx) = mpsc::sync_channel(8);
+    for _ in 0..4 {
+        tx.send(TrunkInput::Carriers {
+            device_set,
+            heard: Vec::new(),
+        })
+        .expect("queued");
+    }
+    drop(tx);
+
+    let mut service = FollowerService {
+        follower,
+        rx,
+        next_reconcile: Instant::now(),
+    };
+    let stop = sdrmm_device::Stop::default();
+    while let Some(input) = service.wait(&stop) {
+        service.tick(&engine, input);
+    }
+
+    assert_eq!(
+        channels_on(&engine, device_set).len(),
+        1,
+        "the queued input kept the follower from reconciling"
+    );
+}
+
+#[test]
+fn a_new_decoder_reopens_the_control_receiver_with_it() {
+    let engine = engine();
+    let p25 = ChannelParams::new("p25", &P25Params::default()).expect("p25 settings");
+    let (device_set, channel, _) = control_channel_of(&engine, p25);
+    let mut follower = decoding_follower(&engine, "p25", "p25", (device_set, channel));
+    follower.reconcile();
+    assert_eq!(channels_on(&engine, device_set).len(), 1);
+
+    follower.systems[0].decoder = "mpt1327".to_owned();
+    follower.reconcile();
+
+    let channels = channels_on(&engine, device_set);
+    assert_eq!(channels.len(), 1, "the old control receiver stayed open");
+    assert_ne!(channels[0].id, channel);
+    assert_eq!(channels[0].settings.params.type_id(), "mpt1327");
 }

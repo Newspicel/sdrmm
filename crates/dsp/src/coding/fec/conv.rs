@@ -141,6 +141,21 @@ impl Viterbi5 {
             .unwrap_or(UNREACHED_METRIC)
     }
 
+    /// Holds room for codewords of up to `steps` symbols, so the first one decoded grows
+    /// nothing.
+    #[must_use]
+    pub fn holding(mut self, steps: usize) -> Self {
+        self.decisions.reserve(steps);
+        self
+    }
+
+    /// Holds room for [`Self::decode_soft_output`] over codewords of up to `steps` symbols.
+    #[must_use]
+    pub fn holding_soft_output(mut self, steps: usize) -> Self {
+        self.forward.reserve(steps + 1);
+        self
+    }
+
     fn steps(&self, coded: &[Soft]) -> usize {
         assert!(
             coded.len().is_multiple_of(self.outputs),
@@ -238,6 +253,24 @@ mod tests {
         let mut out = Vec::new();
         Viterbi5::new().decode(&softs(&coded), &mut out);
         assert_eq!(out, bits);
+    }
+
+    #[test]
+    fn a_held_decoder_grows_nothing_for_a_codeword_it_holds_room_for() {
+        let bits = message(100, 9);
+        let mut coded = Vec::new();
+        encode(&bits, &mut coded);
+        let coded = softs(&coded);
+        let mut viterbi = Viterbi5::new()
+            .holding(bits.len())
+            .holding_soft_output(bits.len());
+        let room = (viterbi.decisions.capacity(), viterbi.forward.capacity());
+        viterbi.decode(&coded, &mut Vec::new());
+        viterbi.decode_soft_output(&coded, &mut Vec::new());
+        assert_eq!(
+            (viterbi.decisions.capacity(), viterbi.forward.capacity()),
+            room
+        );
     }
 
     #[test]

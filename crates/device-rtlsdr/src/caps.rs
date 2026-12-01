@@ -1,4 +1,7 @@
-use sdrmm_device::{DeviceError, check_stream_settings};
+use sdrmm_device::{
+    DeviceError, check_stream_settings,
+    rtl2832::{RATE_MENU, nearest_gain, rate_ranges},
+};
 use sdrmm_wire::{
     Agc, AgcSetting, ArgumentOption, BandwidthSetting, Capabilities, DcArtifact, DeviceInfo,
     DeviceSettings, Duplex, ExtraSetting, ExtraValue, GainKind, GainStage, GainValue, Range,
@@ -21,20 +24,6 @@ const DIRECT_RANGE: Range = Range {
     max: DIRECT_MAX_HZ as f64,
     step: None,
 };
-
-const RATE_WINDOWS: [(f64, f64); 2] = [(225_001.0, 300_000.0), (900_001.0, 3_200_000.0)];
-
-const RATE_MENU: [f64; 9] = [
-    250_000.0,
-    1_024_000.0,
-    1_536_000.0,
-    1_920_000.0,
-    2_048_000.0,
-    2_400_000.0,
-    2_560_000.0,
-    2_880_000.0,
-    3_200_000.0,
-];
 
 const PPM_MAX: f64 = 200.0;
 
@@ -140,14 +129,7 @@ pub(crate) fn capabilities(board: Board, gains: &[i32]) -> Capabilities {
     Capabilities {
         freq_ranges,
         sample_rates: RATE_MENU.to_vec(),
-        sample_rate_ranges: RATE_WINDOWS
-            .iter()
-            .map(|(min, max)| Range {
-                min: *min,
-                max: *max,
-                step: None,
-            })
-            .collect(),
+        sample_rate_ranges: rate_ranges(),
         gains: tuner_stage(gains).into_iter().collect(),
         antennas: vec!["RX".to_string()],
         bandwidths: Vec::new(),
@@ -186,13 +168,12 @@ fn capped_rates() -> Vec<f64> {
 }
 
 fn capped_rate_windows() -> Vec<Range> {
-    RATE_WINDOWS
-        .iter()
-        .filter(|(min, _)| *min <= bank::MAX_RATE_HZ)
-        .map(|(min, max)| Range {
-            min: *min,
-            max: max.min(bank::MAX_RATE_HZ),
-            step: None,
+    rate_ranges()
+        .into_iter()
+        .filter(|range| range.min <= bank::MAX_RATE_HZ)
+        .map(|range| Range {
+            max: range.max.min(bank::MAX_RATE_HZ),
+            ..range
         })
         .collect()
 }
@@ -277,13 +258,6 @@ fn direct_sampling_of(settings: &DeviceSettings) -> DirectSampling {
 
 fn tenths_to_db(tenths: i32) -> f64 {
     f64::from(tenths) / 10.0
-}
-
-pub(crate) fn nearest_gain(table: &[i32], tenths: i32) -> Option<i32> {
-    table
-        .iter()
-        .copied()
-        .min_by_key(|g| ((i64::from(*g) - i64::from(tenths)).abs(), i64::from(*g)))
 }
 
 struct Requested {
@@ -825,18 +799,6 @@ mod tests {
         let extra = capabilities(Board::Generic, GAINS).extra;
         let names: Vec<&str> = extra.iter().map(ExtraSetting::name).collect();
         assert_eq!(names, vec![DIRECT_SAMPLING]);
-    }
-
-    #[test]
-    fn nearest_gain_snaps_clamps_and_breaks_ties_downward() {
-        let table = [0, 100, 200];
-        assert_eq!(nearest_gain(&table, -50), Some(0));
-        assert_eq!(nearest_gain(&table, 400), Some(200));
-        assert_eq!(nearest_gain(&table, 100), Some(100));
-        assert_eq!(nearest_gain(&table, 130), Some(100));
-        assert_eq!(nearest_gain(&table, 170), Some(200));
-        assert_eq!(nearest_gain(&table, 150), Some(100));
-        assert_eq!(nearest_gain(&[], 100), None);
     }
 
     #[test]

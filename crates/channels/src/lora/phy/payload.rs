@@ -153,6 +153,12 @@ impl Lock {
         self.confident
     }
 
+    /// Whether a frame that ended with `integrity` is reported.
+    #[must_use]
+    pub(crate) fn reports(&self, integrity: LoraIntegrity) -> bool {
+        self.confident || integrity == LoraIntegrity::CrcOk
+    }
+
     fn chips(settings: &Settings) -> usize {
         1 << settings.spreading_factor
     }
@@ -296,7 +302,26 @@ impl Lock {
 
     fn finish(&mut self, settings: &Settings, tools: &mut Tools, plan: Plan) -> Finished {
         self.nibbles(settings, tools, plan);
-        let tools = &*tools;
+        let mut payload = std::mem::take(&mut tools.payload);
+        let integrity = self.read_payload(settings, tools, plan, &mut payload);
+        let reported = if self.reports(integrity) {
+            payload.clone()
+        } else {
+            Vec::new()
+        };
+        tools.payload = payload;
+        let frame = self.frame(settings, plan.header.coding_rate, integrity, reported);
+        self.finished(settings, frame)
+    }
+
+    /// Dewhitens the decoded nibbles into `payload` and checks it.
+    fn read_payload(
+        &self,
+        settings: &Settings,
+        tools: &Tools,
+        plan: Plan,
+        payload: &mut Vec<u8>,
+    ) -> LoraIntegrity {
         let decoded = &tools.nibbles;
         let skip = if settings.implicit_header.is_none() {
             HEADER_NIBBLES.min(decoded.len())
@@ -305,19 +330,16 @@ impl Lock {
         };
         let nibbles = &decoded[skip..];
         let length = usize::from(plan.header.length);
-        let mut payload = Vec::with_capacity(length);
-        dewhiten(nibbles, length, &mut payload);
-        let integrity = if !plan.header.crc {
+        dewhiten(nibbles, length, payload);
+        if !plan.header.crc {
             LoraIntegrity::NoCrc
-        } else if received_crc(nibbles, length) == Some(payload_crc(&payload))
+        } else if received_crc(nibbles, length) == Some(payload_crc(payload))
             && self.tail_holds(settings, tools, plan, decoded)
         {
             LoraIntegrity::CrcOk
         } else {
             LoraIntegrity::CrcFailed
-        };
-        let frame = self.frame(settings, plan.header.coding_rate, integrity, payload);
-        self.finished(settings, frame)
+        }
     }
 
     fn tail_start(plan: Plan) -> Option<usize> {

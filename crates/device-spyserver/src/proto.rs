@@ -158,10 +158,17 @@ pub(crate) struct MessageHeader {
     pub(crate) kind: u16,
     pub(crate) flags: u16,
     pub(crate) stream_type: u32,
+    pub(crate) sequence: u32,
     pub(crate) body_size: u32,
 }
 
 impl MessageHeader {
+    /// Whether this message is numbered in the stream's sequence. The device info and client
+    /// sync answers sit outside it, as in the reference clients.
+    pub(crate) const fn sequenced(&self) -> bool {
+        self.kind != MSG_DEVICE_INFO && self.kind != MSG_CLIENT_SYNC
+    }
+
     pub(crate) fn parse(bytes: &[u8; HEADER_LEN]) -> Result<Self, DeviceError> {
         let word = |at: usize| {
             u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
@@ -187,6 +194,7 @@ impl MessageHeader {
             kind: (message_type & 0xFFFF) as u16,
             flags: (message_type >> 16) as u16,
             stream_type: word(8),
+            sequence: word(12),
             body_size,
         })
     }
@@ -356,7 +364,9 @@ mod tests {
             "the digital gain the server applied, in dB"
         );
         assert_eq!(header.stream_type, STREAM_TYPE_IQ);
+        assert_eq!(header.sequence, 7);
         assert_eq!(header.body_size, 64);
+        assert!(header.sequenced());
     }
 
     #[test]

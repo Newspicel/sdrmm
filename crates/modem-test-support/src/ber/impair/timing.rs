@@ -1,6 +1,9 @@
 use num_complex::Complex;
 
-use super::{Impairment, sinc::interp};
+use super::{
+    Impairment,
+    sinc::{SincTaps, interp},
+};
 use crate::ber::rng::Rng;
 
 #[derive(Clone, Copy, Debug)]
@@ -19,8 +22,9 @@ impl TimingOffset {
 impl Impairment for TimingOffset {
     fn apply(&self, x: &mut Vec<Complex<f32>>, _rng: &mut Rng) {
         let src = x.clone();
-        for (n, s) in x.iter_mut().enumerate() {
-            *s = interp(&src, n as f64 - self.delay_samples);
+        let taps = SincTaps::at(-self.delay_samples);
+        for (n, s) in (0i64..).zip(x.iter_mut()) {
+            *s = taps.read(&src, n);
         }
     }
 }

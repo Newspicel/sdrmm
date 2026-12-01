@@ -118,6 +118,15 @@ impl RealInterpolator {
         Self { phases, scratch }
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        for lane in &mut self.scratch {
+            lane.reserve(block);
+        }
+        self
+    }
+
     pub fn reset(&mut self) {
         for phase in &mut self.phases {
             phase.reset();
@@ -152,6 +161,15 @@ impl Interpolator {
             .collect();
         let scratch = (0..phases.len()).map(|_| Vec::new()).collect();
         Self { phases, scratch }
+    }
+
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        for lane in &mut self.scratch {
+            lane.reserve(block);
+        }
+        self
     }
 
     pub fn reset(&mut self) {

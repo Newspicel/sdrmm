@@ -60,6 +60,7 @@ async fn live_position_survives_a_channel_rate_rebuild() {
         speed_mps: Some(12.0),
         track_deg: Some(90.0),
         time: "2026-08-14T12:00:00Z".to_owned(),
+        time_synced: false,
         attitude: sdrmm_wire::Attitude::default(),
     };
     engine
@@ -549,4 +550,69 @@ async fn a_channel_keeps_the_node_it_was_opened_for_through_a_retune() {
     engine.add_channel(ds, 0, nfm_settings(0.0)).unwrap();
     assert_eq!(engine.snapshot().device_sets[0].channels[1].node, None);
     engine.remove_device_set(ds).unwrap();
+}
+
+fn faces_of(engine: &Engine, wanted: &str) -> usize {
+    engine
+        .channel_statuses()
+        .iter()
+        .filter(|event| matches!(event, ServerEvent::ChannelStatus { node, .. } if node == wanted))
+        .count()
+}
+
+#[tokio::test]
+async fn a_decoder_face_waits_for_late_clients_until_its_channel_goes() {
+    let engine = virtual_engine();
+    let ds = engine.create_device_set("virtual:band").unwrap();
+    let settings = ChannelSettings {
+        params: ChannelParams::new("ssb", &SsbParams::default()).expect("ssb settings"),
+        ..nfm_settings(0.0)
+    };
+    let ch = engine
+        .add_channel_for(ds, 0, settings, Some("voice"))
+        .unwrap();
+    engine.tell_face((ds, ch), "voice", ChannelStatus::default());
+    engine.tell_face((ds, ch), "voice", ChannelStatus::default());
+    assert_eq!(faces_of(&engine, "voice"), 1);
+    engine.remove_channel(ds, ch).unwrap();
+    assert_eq!(faces_of(&engine, "voice"), 0);
+    engine.remove_device_set(ds).unwrap();
+}
+
+fn faces_told(events: &mut broadcast::Receiver<ServerEvent>) -> usize {
+    std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|event| matches!(event, ServerEvent::ChannelStatus { .. }))
+        .count()
+}
+
+#[tokio::test]
+async fn a_status_that_outlives_its_channel_shows_on_no_face() {
+    let engine = virtual_engine();
+    let ds = engine.create_device_set("virtual:band").unwrap();
+    let gone = engine
+        .add_channel_for(ds, 0, nfm_settings(0.0), Some("voice"))
+        .unwrap();
+    engine.remove_channel(ds, gone).unwrap();
+    let mut events = engine.subscribe_events();
+    engine.tell_face((ds, gone), "voice", ChannelStatus::default());
+    assert_eq!(faces_of(&engine, "voice"), 0, "a late status came back");
+    assert_eq!(faces_told(&mut events), 0, "a late status was told");
+
+    let again = engine
+        .add_channel_for(ds, 0, nfm_settings(0.0), Some("voice"))
+        .unwrap();
+    engine.tell_face((ds, gone), "voice", ChannelStatus::default());
+    assert_eq!(
+        faces_of(&engine, "voice"),
+        0,
+        "the old channel spoke for the new"
+    );
+    engine.tell_face((ds, again), "voice", ChannelStatus::default());
+    assert_eq!(faces_of(&engine, "voice"), 1);
+    assert_eq!(faces_told(&mut events), 1);
+
+    engine.remove_device_set(ds).unwrap();
+    assert_eq!(faces_of(&engine, "voice"), 0, "a face outlived its radio");
+    engine.tell_face((ds, again), "voice", ChannelStatus::default());
+    assert_eq!(faces_of(&engine, "voice"), 0);
 }

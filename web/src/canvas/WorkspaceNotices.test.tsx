@@ -121,6 +121,20 @@ describe("WorkspaceNotices", () => {
     expect(line.title).toBe("only");
   });
 
+  it("names the node and the fields whose stored choice moved", () => {
+    const line = noticeLine(
+      {
+        id: 11,
+        at: "2026-12-01T12:00:00Z",
+        kind: "moved_choices",
+        data: { node: "voice", fields: ["BW", "Tone"] },
+      },
+      CATALOG,
+    );
+    expect(line.text).toBe("Setting moved: voice BW, Tone");
+    expect(line.title).toBe("The stored value is no longer offered. The nearest took its place.");
+  });
+
   it("lists the wires a contract refused with their reasons", () => {
     const line = noticeLine(
       {

@@ -31,6 +31,7 @@ impl From<NetError> for NeuralDenoiseError {
     }
 }
 
+/// The Vorbis analysis and synthesis windows add back to unity only at a hop of half the window.
 struct Shape {
     window_len: usize,
     hop: usize,
@@ -45,7 +46,8 @@ impl Shape {
         let factor = (audio_rate / rate.max(1)) as usize;
         let bins = window_len / 2 + 1;
         let fits = hop > 0
-            && hop <= window_len
+            && window_len.is_multiple_of(2)
+            && hop == window_len / 2
             && factor >= 1
             && audio_rate == rate * factor as u32
             && net.input_len(0) == Some(2 * bins)
@@ -204,6 +206,9 @@ impl NeuralDenoiser {
     }
 
     pub fn process(&mut self, pcm: &mut [f32]) -> Result<(), NeuralDenoiseError> {
+        for sample in pcm.iter_mut().filter(|sample| !sample.is_finite()) {
+            *sample = 0.0;
+        }
         if self.factor == 1 {
             self.frame_in.extend_from_slice(pcm);
         } else {
@@ -242,12 +247,16 @@ impl NeuralDenoiser {
         self.fft.forward(&mut self.frame, &mut self.spectrum)?;
         self.noisy_head = (self.noisy_head + 1) % self.noisy.len();
         self.noisy[self.noisy_head].copy_from_slice(&self.spectrum);
-        self.infer();
+        let healthy = self.infer();
         let delayed = &self.noisy[(self.noisy_head + 1) % self.noisy.len()];
         let wet = 1.0 - self.dry_mix;
         let enhanced = self.session.output(0);
         for (bin, slot) in self.spectrum.iter_mut().enumerate() {
-            let model = Complex::new(enhanced[2 * bin], enhanced[2 * bin + 1]);
+            let model = if healthy {
+                Complex::new(enhanced[2 * bin], enhanced[2 * bin + 1])
+            } else {
+                Complex::new(0.0, 0.0)
+            };
             *slot = delayed[bin] * self.dry_mix + model * wet;
         }
         self.spectrum[0].im = 0.0;
@@ -266,7 +275,9 @@ impl NeuralDenoiser {
         Ok(())
     }
 
-    fn infer(&mut self) {
+    /// Runs the model on the current spectrum and says whether its output is finite. A carried
+    /// state gone non-finite starts over from the initial state, so one bad frame cannot wedge it.
+    fn infer(&mut self) -> bool {
         for (pair, value) in self
             .session
             .input_mut(0)
@@ -280,6 +291,17 @@ impl NeuralDenoiser {
         }
         self.session.run();
         self.session.carry(1, 1);
+        if self
+            .session
+            .input_mut(1)
+            .iter()
+            .any(|value| !value.is_finite())
+        {
+            self.session
+                .input_mut(1)
+                .copy_from_slice(&self.initial_state);
+        }
+        self.session.output(0).iter().all(|value| value.is_finite())
     }
 }
 
@@ -291,4 +313,124 @@ fn vorbis(len: usize) -> Vec<f32> {
             (0.5 * std::f32::consts::PI * s * s).sin()
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::neural::{Binary, Graph, Node, Op, Value, Weights};
+
+    const RATE: u32 = 16_000;
+    const BLOCK: usize = 64;
+
+    fn value(len: usize) -> Value {
+        Value {
+            shape: vec![len],
+            data: None,
+        }
+    }
+
+    fn constant(x: f32) -> Value {
+        Value {
+            shape: vec![1],
+            data: Some(Weights::F32(vec![x])),
+        }
+    }
+
+    fn node(op: Op, inputs: &[usize], output: usize) -> Node {
+        Node {
+            op,
+            inputs: inputs.to_vec(),
+            outputs: vec![output],
+        }
+    }
+
+    /// Hands the spectrum back and multiplies its state by `growth` every frame. A non-finite
+    /// spectrum poisons the state, and a non-finite state poisons the spectrum.
+    fn passthrough(growth: f32, hop: &str) -> Arc<Net> {
+        let first = |end| Op::Slice {
+            axis: 0,
+            start: 0,
+            end,
+        };
+        let meta = [
+            ("n_fft", "8"),
+            ("hop_length", hop),
+            ("sample_rate", "16000"),
+            ("erb_norm_init", "0.5"),
+            ("spec_norm_init", "0.25"),
+        ];
+        let graph = Graph {
+            meta: meta
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect(),
+            values: vec![
+                value(10),
+                value(2),
+                constant(0.0),
+                constant(growth),
+                value(1),
+                value(1),
+                value(10),
+                value(2),
+                value(2),
+                value(2),
+                value(2),
+            ],
+            nodes: vec![
+                node(first(1), &[1], 4),
+                node(Op::Binary(Binary::Mul), &[4, 2], 5),
+                node(Op::Binary(Binary::Add), &[0, 5], 6),
+                node(first(2), &[0], 7),
+                node(Op::Binary(Binary::Mul), &[7, 2], 8),
+                node(Op::Binary(Binary::Mul), &[1, 3], 9),
+                node(Op::Binary(Binary::Add), &[9, 8], 10),
+            ],
+            inputs: vec![0, 1],
+            outputs: vec![6, 10],
+        };
+        Arc::new(Net::from_graph(&graph).expect("compiles"))
+    }
+
+    fn tone() -> Vec<f32> {
+        (0..BLOCK).map(|n| 0.1 * (n as f32 * 0.3).sin()).collect()
+    }
+
+    fn last_of(denoiser: &mut NeuralDenoiser, blocks: usize) -> Vec<f32> {
+        let mut block = Vec::new();
+        for _ in 0..blocks {
+            block = tone();
+            denoiser.process(&mut block).expect("runs");
+        }
+        block
+    }
+
+    #[test]
+    fn a_non_finite_sample_does_not_poison_what_follows() {
+        let mut denoiser = NeuralDenoiser::new(passthrough(1.0, "4"), RATE, 1.0).expect("fits");
+        let mut poisoned = tone();
+        poisoned[10] = f32::NAN;
+        denoiser.process(&mut poisoned).expect("runs");
+        let later = last_of(&mut denoiser, 10);
+        assert!(later.iter().all(|v| v.is_finite()), "still poisoned");
+        assert!(later.iter().any(|&v| v != 0.0), "fell silent");
+    }
+
+    #[test]
+    fn a_state_that_overflows_starts_over() {
+        let mut denoiser = NeuralDenoiser::new(passthrough(1.0e30, "4"), RATE, 1.0).expect("fits");
+        let later = last_of(&mut denoiser, 10);
+        assert!(
+            later.iter().all(|v| v.is_finite()),
+            "the overflow reached the output"
+        );
+        assert!(later.iter().any(|&v| v != 0.0), "fell silent");
+    }
+
+    #[test]
+    fn a_hop_other_than_half_the_window_is_refused() {
+        assert!(NeuralDenoiser::new(passthrough(1.0, "2"), RATE, 1.0).is_err());
+        assert!(NeuralDenoiser::new(passthrough(1.0, "4"), RATE, 1.0).is_ok());
+    }
 }

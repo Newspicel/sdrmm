@@ -1,20 +1,24 @@
 use std::{
+    convert::Infallible,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
-    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
 use sdrmm_array::hunt_sweep::SweepDf;
+use sdrmm_device::{Latency, Stop, Supervised};
 use sdrmm_wire::{
     DecodedRecord, DecoderEvent, DfBearing, EventOrigin, HuntSettings, HuntStatus, PositionFix,
     ServerEvent, StateScope,
 };
 use tokio::sync::broadcast::error::TryRecvError;
 
-use crate::{DeviceSetStatus, Engine, EngineError};
+use crate::{
+    DeviceSetStatus, Engine, EngineError,
+    reattach::{AWAITING_RADIO, Outage},
+};
 
 const SMOOTHING: f32 = 0.25;
 const SPECTRUM_TIMEOUT: Duration = Duration::from_secs(2);
@@ -28,12 +32,11 @@ const POSE_CAPACITY: usize = 256;
 type SharedSweep = Arc<Mutex<Option<SweepSide>>>;
 
 pub(crate) struct HuntState {
-    stop: Arc<AtomicBool>,
     status: Arc<Mutex<HuntStatus>>,
     pose_drops: Arc<AtomicU64>,
     poses: Option<PoseInbox>,
     sweep: SharedSweep,
-    thread: Option<JoinHandle<()>>,
+    thread: Supervised,
 }
 
 struct PoseSample {
@@ -138,14 +141,22 @@ impl HuntState {
         Ok(self.status())
     }
 
+    /// Shows at once that the hunt waits for its radio; the hunt takes it back when it runs
+    /// again. A hunt that ended keeps what it said.
+    pub(crate) fn radio_down(&self) {
+        lock_status(&self.status)
+            .error
+            .get_or_insert_with(|| AWAITING_RADIO.to_owned());
+    }
+
     pub(crate) fn stop_and_join(mut self) -> HuntStatus {
-        self.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take()
-            && thread.join().is_err()
-        {
-            tracing::error!("hunt thread panicked");
-        }
+        self.thread.stop_and_join();
         self.status()
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn thread(&self) -> &Supervised {
+        &self.thread
     }
 }
 
@@ -384,76 +395,154 @@ pub(crate) fn spawn(
         sweep: sweep_status,
         error: None,
     }));
-    let stop = Arc::new(AtomicBool::new(false));
-    let thread = {
-        let hunt = Hunt {
-            engine: Arc::downgrade(engine),
-            ds,
-            settings,
-            decoder,
-            stop: stop.clone(),
-            status: status.clone(),
-            pose_drops: pose_drops.clone(),
-            sweep: sweep.clone(),
-            smooth: None,
-        };
-        std::thread::Builder::new()
-            .name(format!("sdrmm-hunt-{ds}"))
-            .spawn(move || hunt.run())
-            .map_err(|e| EngineError::Scan(format!("spawn hunt thread: {e}")))?
+    let shown = Shown {
+        engine: Arc::downgrade(engine),
+        ds,
+        status: status.clone(),
+        pose_drops: pose_drops.clone(),
     };
+    let crashed = shown.clone();
+    let hunt = Hunt {
+        shown,
+        settings,
+        decoder,
+        sweep: sweep.clone(),
+        smooth: None,
+        outage: Outage::default(),
+    };
+    let thread = Supervised::spawn(
+        format!("sdrmm-hunt-{ds}"),
+        Latency::Ordinary,
+        move |fault| crashed.failed(fault),
+        move |stop| hunt.run(&stop),
+    )
+    .map_err(|e| EngineError::Scan(format!("spawn hunt thread: {e}")))?;
     Ok(HuntState {
-        stop,
         status,
         pose_drops,
         poses,
         sweep,
-        thread: Some(thread),
+        thread,
     })
 }
 
-struct Hunt {
+/// What a hunt shows clients, and how it tells them.
+#[derive(Clone)]
+struct Shown {
     engine: Weak<Engine>,
     ds: u32,
-    settings: HuntSettings,
-    decoder: Decoder,
-    stop: Arc<AtomicBool>,
     status: Arc<Mutex<HuntStatus>>,
     pose_drops: Arc<AtomicU64>,
+}
+
+impl Shown {
+    fn publish(&self, engine: &Engine) {
+        let status = {
+            let mut status = lock_status(&self.status);
+            status.pose_drops = self.pose_drops.load(Ordering::Relaxed);
+            status.clone()
+        };
+        engine.emit(ServerEvent::HuntUpdate {
+            device_set: self.ds,
+            status: Box::new(status),
+        });
+    }
+
+    /// Shows that `error` stopped the hunt, whether it failed or its thread panicked.
+    fn failed(&self, error: String) {
+        tracing::warn!(ds = self.ds, %error, "hunt stopped");
+        lock_status(&self.status).error = Some(error);
+        if let Some(engine) = self.engine.upgrade() {
+            self.publish(&engine);
+            engine.emit(ServerEvent::StateChanged {
+                scope: StateScope::DeviceSet(self.ds),
+            });
+        }
+    }
+}
+
+struct Hunt {
+    shown: Shown,
+    settings: HuntSettings,
+    decoder: Decoder,
     sweep: SharedSweep,
     smooth: Option<f32>,
+    outage: Outage,
 }
 
 enum Halt {
     Stopped,
+    /// The lane showed no spectrum for [`SPECTRUM_TIMEOUT`].
+    Silent(String),
     Failed(String),
 }
 
 impl Hunt {
-    fn run(mut self) {
-        match self.listen() {
-            Ok(()) | Err(Halt::Stopped) => {}
-            Err(Halt::Failed(error)) => {
-                tracing::warn!(ds = self.ds, %error, "hunt stopped");
-                lock_status(&self.status).error = Some(error);
-                if let Some(engine) = self.engine.upgrade() {
-                    self.publish(&engine);
-                    engine.emit(ServerEvent::StateChanged {
-                        scope: StateScope::DeviceSet(self.ds),
-                    });
-                }
+    fn run(mut self, stop: &Stop) {
+        loop {
+            let Err(halt) = self.listen(stop);
+            if !self.outlast(halt, stop) {
+                return;
             }
         }
     }
 
-    fn listen(&mut self) -> Result<(), Halt> {
-        let engine = self.engine.upgrade().ok_or(Halt::Stopped)?;
+    /// Carries the hunt over a radio that went down or restarted under it: shows that it waits,
+    /// waits for the radio, then listens again on the runtime that took over. A hunt that
+    /// failed on a radio that runs shows why until its lane speaks again: at once after a
+    /// silence, else after the next outage. False when the hunt is to end.
+    fn outlast(&mut self, halt: Halt, stop: &Stop) -> bool {
+        let (gave_up, quiet) = (
+            !matches!(halt, Halt::Stopped),
+            matches!(halt, Halt::Silent(_)),
+        );
+        let waits =
+            !quiet && lock_status(&self.shown.status).error.as_deref() == Some(AWAITING_RADIO);
+        let (engine, ds) = (&self.shown.engine, self.shown.ds);
+        match (self.outage.caused(engine, ds, stop, gave_up, waits), halt) {
+            (None, _) => return false,
+            (Some(false), Halt::Silent(error) | Halt::Failed(error)) => {
+                self.shown.failed(error);
+                let lane = (ds, self.decoder.stream);
+                if !self.outage.speaks(engine, lane, stop, quiet) {
+                    return false;
+                }
+            }
+            (Some(_), _) => {}
+        }
+        lock_status(&self.shown.status).error = Some(AWAITING_RADIO.to_owned());
+        if let Some(engine) = engine.upgrade() {
+            self.publish(&engine);
+        }
+        self.outage.wait(engine, ds, stop)
+    }
+
+    /// Takes back that the hunt waits for its radio, now that it reads it again.
+    fn runs_again(&mut self, engine: &Engine) {
+        self.outage.over();
+        let waited = lock_status(&self.shown.status)
+            .error
+            .take_if(|error| error == AWAITING_RADIO)
+            .is_some();
+        if waited {
+            self.publish(engine);
+            engine.emit(ServerEvent::StateChanged {
+                scope: StateScope::DeviceSet(self.shown.ds),
+            });
+        }
+    }
+
+    /// Holds the engine only per window, so a running hunt never keeps it alive.
+    fn listen(&mut self, stop: &Stop) -> Result<Infallible, Halt> {
+        let engine = self.engine()?;
         let mut rx = engine
-            .subscribe_spectrum(self.ds, self.decoder.stream)
+            .subscribe_spectrum(self.shown.ds, self.decoder.stream)
             .map_err(|e| match e {
                 EngineError::DeviceSetNotFound(_) => Halt::Stopped,
                 other => Halt::Failed(other.to_string()),
             })?;
+        self.runs_again(&engine);
+        drop(engine);
 
         let interval = Duration::from_millis(u64::from(self.settings.interval_ms))
             .clamp(MIN_INTERVAL, MAX_INTERVAL);
@@ -462,7 +551,7 @@ impl Hunt {
         let mut window_end = Instant::now() + interval;
         let mut peak = f32::NEG_INFINITY;
         loop {
-            if self.stop.load(Ordering::Acquire) {
+            if stop.requested() {
                 return Err(Halt::Stopped);
             }
             match rx.try_recv() {
@@ -483,7 +572,7 @@ impl Hunt {
                 }
                 Err(TryRecvError::Empty) => {
                     if heard.elapsed() >= SPECTRUM_TIMEOUT {
-                        return Err(Halt::Failed(format!(
+                        return Err(Halt::Silent(format!(
                             "the device produced no spectrum within {SPECTRUM_TIMEOUT:?}"
                         )));
                     }
@@ -496,6 +585,7 @@ impl Hunt {
                 continue;
             }
             window_end = Instant::now() + interval;
+            let engine = self.engine()?;
             self.follow_decoder(&engine)?;
             let level = peak.is_finite().then_some(peak);
             let at_ms = unix_ms();
@@ -510,15 +600,19 @@ impl Hunt {
         }
     }
 
+    fn engine(&self) -> Result<Arc<Engine>, Halt> {
+        self.shown.engine.upgrade().ok_or(Halt::Stopped)
+    }
+
     fn follow_decoder(&mut self, engine: &Engine) -> Result<(), Halt> {
         let decoder = engine
-            .decoder_of(self.ds, self.settings.channel)
+            .decoder_of(self.shown.ds, self.settings.channel)
             .ok_or_else(|| Halt::Failed("the decoder being hunted was removed".to_string()))?;
         if decoder == self.decoder {
             return Ok(());
         }
         self.decoder = decoder;
-        let mut status = lock_status(&self.status);
+        let mut status = lock_status(&self.shown.status);
         status.freq_hz = decoder.freq_hz;
         status.bw_hz = decoder.bw_hz;
         Ok(())
@@ -529,7 +623,7 @@ impl Hunt {
         let smooth = previous.map_or(level_db, |had| had + (level_db - had) * SMOOTHING);
         self.smooth = Some(smooth);
 
-        let mut status = lock_status(&self.status);
+        let mut status = lock_status(&self.shown.status);
         status.level_db = Some(level_db);
         status.smooth_db = Some(smooth);
         status.floor_db = Some(status.floor_db.map_or(smooth, |had| had.min(smooth)));
@@ -551,10 +645,10 @@ impl Hunt {
         let Some((bearing, snapshot)) = outcome else {
             return;
         };
-        lock_status(&self.status).sweep = Some(snapshot);
+        lock_status(&self.shown.status).sweep = Some(snapshot);
         if let Some(bearing) = bearing {
             engine.publish_decoded(bearing_record(
-                self.ds,
+                self.shown.ds,
                 self.settings.channel,
                 self.decoder.freq_hz,
                 &bearing,
@@ -563,15 +657,7 @@ impl Hunt {
     }
 
     fn publish(&self, engine: &Engine) {
-        let status = {
-            let mut status = lock_status(&self.status);
-            status.pose_drops = self.pose_drops.load(Ordering::Relaxed);
-            status.clone()
-        };
-        engine.emit(ServerEvent::HuntUpdate {
-            device_set: self.ds,
-            status: Box::new(status),
-        });
+        self.shown.publish(engine);
     }
 }
 
@@ -670,6 +756,7 @@ mod tests {
                 speed_mps: None,
                 track_deg: None,
                 time: "2026-09-28T12:00:00Z".to_owned(),
+                time_synced: false,
                 attitude: sdrmm_wire::Attitude::default(),
             },
             received_ms: 1_790_000_000_000,
@@ -682,6 +769,51 @@ mod tests {
             sweep,
             ..HuntSettings::for_channel(1)
         }
+    }
+
+    #[tokio::test]
+    async fn a_running_hunt_does_not_keep_the_engine_alive() {
+        let mut registry = sdrmm_device::DeviceRegistry::new();
+        registry.register(10, Box::new(sdrmm_device_virtual::VirtualDriver::new()));
+        let engine = Engine::with_registry(registry, None);
+        let ds = engine
+            .create_device_set("virtual:band")
+            .expect("the virtual radio opens");
+        let center = engine.snapshot().device_sets[0]
+            .settings
+            .center_hz
+            .expect("a tuned radio");
+        let settings = sdrmm_wire::ChannelSettings {
+            frequency_hz: center,
+            squelch: sdrmm_wire::Squelch::Off,
+            params: sdrmm_wire::ChannelParams::new("nfm", &sdrmm_channels::NfmParams::default())
+                .expect("nfm settings"),
+            blanker: Default::default(),
+            if_filter: Default::default(),
+        };
+        let channel = engine.add_channel(ds, 0, settings).expect("a decoder");
+        let held = Arc::strong_count(&engine);
+        engine
+            .start_hunt(
+                ds,
+                HuntSettings {
+                    interval_ms: 20,
+                    ..HuntSettings::for_channel(channel)
+                },
+            )
+            .expect("hunting");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let hunt = engine.snapshot().device_sets[0].hunts[0].clone();
+            assert_eq!(hunt.error, None);
+            if hunt.readings > 0 && Arc::strong_count(&engine) == held {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the hunt holds the engine");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        engine.stop_hunt(ds, channel).expect("stopped");
+        engine.remove_device_set(ds).expect("closes");
     }
 
     #[test]

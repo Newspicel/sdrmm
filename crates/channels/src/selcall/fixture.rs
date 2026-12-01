@@ -4,7 +4,7 @@ use sdrmm_wire::ChannelParams;
 
 pub(crate) fn selcall_decoder() -> Positive {
     reads(&[r#""system":"ccir1""#, r#""code":"12234""#])
-        .hearing(|| signal().expect("selcall fixture").heard())
+        .hearing(|| signal().expect("selcall fixture"))
 }
 
 fn signal() -> Option<Fixture> {

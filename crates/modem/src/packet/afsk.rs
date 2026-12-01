@@ -57,6 +57,11 @@ impl Afsk {
         }
     }
 
+    pub(super) fn hold(&mut self, block: usize) {
+        self.decimated.reserve(block);
+        self.filtered.reserve(block);
+    }
+
     pub(super) fn frames(
         &mut self,
         discriminated: &mut [f32],

@@ -22,7 +22,7 @@ export function useGraphChanges(
   workspace: Workspace,
   onNodesChange: (changes: NodeChange<Node<FlowData>>[]) => void,
   onEdgesChange: (changes: EdgeChange<Edge>[]) => void,
-  commitGeometry: () => void,
+  commitGeometry: (ids: readonly string[]) => void,
 ) {
   const handleNodesChange = useCallback(
     (changes: NodeChange<Node<FlowData>>[]) => {
@@ -32,13 +32,17 @@ export function useGraphChanges(
         workspace.select(selects.find((change) => change.selected)?.id ?? null);
       }
       const removed: string[] = [];
+      const resized: string[] = [];
       for (const change of changes) {
         if (change.type === "dimensions" && change.resizing === false) {
-          queueMicrotask(commitGeometry);
+          resized.push(change.id);
         }
         if (change.type === "remove") {
           removed.push(change.id);
         }
+      }
+      if (resized.length > 0) {
+        queueMicrotask(() => commitGeometry(resized));
       }
       dropNodes(workspace, removed);
     },

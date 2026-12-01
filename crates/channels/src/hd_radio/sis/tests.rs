@@ -74,7 +74,7 @@ fn a_frame_with_a_flipped_bit_fails_its_crc() {
     let mut sent = frame(&[(1, short_name("KABC", false))]);
     sent[20] ^= 1;
     assert!(!station.push(&sent));
-    assert_eq!(station.call_sign, None);
+    assert_eq!(station.call_sign.as_deref(), None);
     assert_eq!(station.frames_bad, 1);
 }
 
@@ -104,7 +104,7 @@ fn a_slogan_is_assembled_from_its_frames() {
     }
     let mut station = Station::default();
     assert!(station.push(&frame(&[(8, second)])));
-    assert_eq!(station.slogan, None);
+    assert_eq!(station.slogan.as_deref(), None);
     assert!(station.push(&frame(&[(8, first)])));
     assert_eq!(station.slogan.as_deref(), Some(slogan));
 }

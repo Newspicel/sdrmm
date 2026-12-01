@@ -190,12 +190,6 @@ impl Lane {
         }
     }
 
-    pub(super) fn reset(&mut self) {
-        self.stage = Stage::Hunt;
-        self.shift = 0;
-        self.dc = 0.0;
-    }
-
     pub(super) fn push(&mut self, sample: Complex<f32>, sink: &mut dyn FnMut(Burst<'_>)) {
         let level = self.tones.push(sample, matches!(self.stage, Stage::Hunt));
         let previous = self.last - self.dc;
@@ -354,8 +348,13 @@ impl Lane {
         let chips = &self.chips[start..start + shape.per_byte];
         let byte = match shape.mode {
             WmbusMode::T => {
-                let high = three_of_six_decode(&chips[..6]);
-                let low = three_of_six_decode(&chips[6..]);
+                let (Some(high), Some(low)) = (chips.first_chunk::<6>(), chips.last_chunk::<6>())
+                else {
+                    self.repaired += 2;
+                    return 0;
+                };
+                let high = three_of_six_decode(high);
+                let low = three_of_six_decode(low);
                 self.repaired += u32::from(high.repaired) + u32::from(low.repaired);
                 high.value << 4 | low.value
             }

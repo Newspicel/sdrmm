@@ -19,6 +19,12 @@ pub enum InitOutcome {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UninitOutcome {
+    Stopped,
+    SlavePending,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DevHandle(pub ffi::Handle);
 
 unsafe impl Send for DevHandle {}
@@ -37,7 +43,7 @@ pub trait Sdrplay: Send + Sync {
         callbacks: &ffi::CallbackFnsT,
         context: *mut c_void,
     ) -> Result<InitOutcome, DeviceError>;
-    fn uninit(&self, dev: DevHandle) -> Result<(), DeviceError>;
+    fn uninit(&self, dev: DevHandle) -> Result<UninitOutcome, DeviceError>;
     fn update(
         &self,
         dev: DevHandle,
@@ -67,7 +73,7 @@ pub fn error_message(code: ffi::ErrT) -> &'static str {
             "the SDRplay API service is not running: start sdrplay_apiService and retry"
         }
         ffi::START_PENDING => "waiting for the RSPduo master application to start",
-        16 => "stop pending",
+        ffi::STOP_PENDING => "waiting for the RSPduo slave application to stop",
         ffi::INVALID_MODE => "invalid mode for this device",
         18..=23 => "the API failed to verify the device",
         ffi::INVALID_SERVICE_VERSION => {
@@ -335,11 +341,13 @@ impl Sdrplay for LoadedApi {
         Ok(InitOutcome::Started)
     }
 
-    fn uninit(&self, dev: DevHandle) -> Result<(), DeviceError> {
-        self.describe(
-            unsafe { (self.entries.uninit)(dev.0) },
-            "stopping the SDRplay stream",
-        )
+    fn uninit(&self, dev: DevHandle) -> Result<UninitOutcome, DeviceError> {
+        let code = unsafe { (self.entries.uninit)(dev.0) };
+        if code == ffi::STOP_PENDING {
+            return Ok(UninitOutcome::SlavePending);
+        }
+        self.describe(code, "stopping the SDRplay stream")?;
+        Ok(UninitOutcome::Stopped)
     }
 
     fn update(

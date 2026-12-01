@@ -10,7 +10,7 @@ pub(crate) fn dect_decoder() -> Positive {
         r#""pscn":5"#,
         r#""authentication_supported":true"#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

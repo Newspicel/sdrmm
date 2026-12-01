@@ -18,6 +18,7 @@ use tokio::{
 };
 
 use crate::{
+    clock::PhoneClock,
     events::{CoreEvent, EventQueue},
     pose::PoseOut,
     records::{LinkState, Notice, Platform, RefusalKind},
@@ -166,6 +167,7 @@ pub(crate) trait Dialer: Send + Sync + 'static {
 
 #[derive(Clone)]
 pub(crate) struct Wires {
+    pub(crate) clock: PhoneClock,
     pub(crate) events: EventQueue,
     pub(crate) inbound: mpsc::Sender<Inbound>,
     pub(crate) sessions: watch::Sender<Option<Arc<Session>>>,

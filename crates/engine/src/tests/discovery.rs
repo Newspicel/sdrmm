@@ -203,6 +203,11 @@ fn soapy_hides_exactly_the_radios_this_build_drives_over_usb() {
         cfg!(feature = "ad936x"),
         "the AD936x boards Soapy calls plutosdr are driven over their own iiod connection"
     );
+    assert_eq!(
+        handles("miri"),
+        cfg!(feature = "sdrplay"),
+        "miri drives an RSP's Mirics chip without the SDRplay API and names the model wrong"
+    );
     assert!(
         !handles("sdrplay"),
         "the SDRplay driver reports unique serials and settles its duplicate by priority instead"
@@ -372,4 +377,63 @@ async fn a_radio_the_network_search_adopts_announces_itself() {
             .iter()
             .any(|device| device.id() == "rtlsdr:adopted")
     );
+}
+
+/// A driver whose first network search panics and whose later ones find a radio.
+#[derive(Default)]
+struct BreakingDriver {
+    searches: AtomicUsize,
+}
+
+impl DeviceDriver for BreakingDriver {
+    fn id(&self) -> DeviceBackend {
+        DeviceBackend::RTLSDR
+    }
+
+    fn probe(&self) -> Vec<DeviceInfo> {
+        Vec::new()
+    }
+
+    fn probe_deep(&self) -> Vec<DeviceInfo> {
+        assert!(
+            self.searches.fetch_add(1, Ordering::SeqCst) > 0,
+            "the search broke"
+        );
+        vec![mock_info("found", None)]
+    }
+
+    fn open(&self, _info: &DeviceInfo) -> Result<Box<dyn SdrDevice>, DeviceError> {
+        Ok(Box::new(SilentDevice {
+            capabilities: empty_capabilities(),
+            settings: mock_settings(),
+        }))
+    }
+}
+
+#[test]
+fn a_network_search_that_panics_is_shown_and_the_next_one_still_runs() {
+    let mut registry = DeviceRegistry::new();
+    registry.register(50, Box::new(BreakingDriver::default()));
+    let engine = Engine::with_registry(registry, None);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let until = |what: &str, done: &mut dyn FnMut() -> bool| {
+        while !done() {
+            assert!(Instant::now() < deadline, "never {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    assert!(engine.probe_devices().is_empty());
+    until("showed the panicked search", &mut || {
+        engine.thread_faults().iter().any(|fault| {
+            fault.thread == "sdrmm-discovery" && fault.error.contains("the search broke")
+        })
+    });
+    engine.lock_discovery().expire();
+    until("found the radio on the next search", &mut || {
+        engine
+            .probe_devices()
+            .iter()
+            .any(|device| device.id() == "rtlsdr:found")
+    });
 }

@@ -6,6 +6,7 @@ use super::RATE_HZ;
 pub(super) const MAX_LAG: usize = 1_100;
 const MIN_STRENGTH: f32 = 0.04;
 const MIN_Z: f32 = 6.0;
+const PHASE_Z: f32 = 3.0;
 const MIN_TOLERANCE: f64 = 1.5;
 const GAP: usize = 2;
 const MIN_RING: usize = 6;
@@ -46,6 +47,12 @@ pub(super) struct Peak {
 impl Peak {
     pub fn passes(&self) -> bool {
         self.strength >= MIN_STRENGTH && self.z >= MIN_Z
+    }
+
+    /// Clear enough to read the carrier from its phase, which takes less than naming a modem by
+    /// it: a sync lag that rides on data rarely stands six sigma out, yet turns true.
+    pub fn holds_phase(&self) -> bool {
+        self.strength >= MIN_STRENGTH && self.z >= PHASE_Z
     }
 }
 

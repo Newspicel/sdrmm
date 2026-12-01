@@ -26,7 +26,7 @@ Enforced by `cargo xtask check`:
 | Runtime | `recorder`, `tools`, `cps`, `engine`, `server` | Full orchestration |
 | Companion | `mobile-core` | `wire` only (no engine, server, DSP, USB, FFmpeg, SQLite) |
 
-Nothing outside `sdrmm-channels` names a decoder; nothing outside `sdrmm-array` names a processor. Engine, server, and UI read descriptors, forms, presenters, and capabilities from the registries.
+Nothing outside `sdrmm-channels` names a decoder ([adding one](decoders.md)); nothing outside `sdrmm-array` names a processor. Engine, server, and UI read descriptors, forms, presenters, and capabilities from the registries.
 
 ## Core invariants
 

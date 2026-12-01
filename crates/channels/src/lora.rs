@@ -235,7 +235,7 @@ fn layout(params: &LoraParams) -> Layout {
     }
 }
 
-fn event(frame: &Frame, params: &LoraParams, keys: &Keyring) -> DecoderEvent {
+fn event(frame: &Frame, params: &LoraParams, keys: &mut Keyring) -> DecoderEvent {
     DecoderEvent::of(&LoraFrame {
         spreading_factor: frame.spreading_factor,
         bandwidth_hz: params.bandwidth.hz(),
@@ -264,17 +264,22 @@ impl NativeChannel for LoraChannel {
         let params = params(&settings)?;
         params.validate().map_err(ChannelError::InvalidSettings)?;
         check_rate(ctx, &DESCRIPTOR, input_rate(&params))?;
+        let decoder = Decoder::new(&layout(&params), settings.frequency_hz);
         Ok(Self {
-            decoder: Decoder::new(&layout(&params), settings.frequency_hz),
+            frames: Vec::with_capacity(decoder.most_frames(ctx.largest_block)),
+            decoder,
             keys: Keyring::new(&params.keys).map_err(ChannelError::InvalidSettings)?,
-            frames: Vec::new(),
             params,
         })
     }
 }
 
 impl Channel for LoraChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let next = params(&settings)?;
         next.validate().map_err(ChannelError::InvalidSettings)?;
         if layout(&next) != layout(&self.params) {
@@ -294,7 +299,7 @@ impl Channel for LoraChannel {
         out.events.extend(
             self.frames
                 .iter()
-                .map(|frame| event(frame, &self.params, &self.keys)),
+                .map(|frame| event(frame, &self.params, &mut self.keys)),
         );
     }
 }

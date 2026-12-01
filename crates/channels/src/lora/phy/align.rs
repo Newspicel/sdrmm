@@ -55,7 +55,7 @@ pub(crate) struct Candidate {
 pub(crate) enum Outcome {
     Waiting,
     Rejected,
-    Locked(Box<Lock>),
+    Locked(Lock),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -467,12 +467,12 @@ pub(crate) fn lock(
         cfo_bins: grid.cfo_bins + clock.cfo_bins,
         drift: clock.drift,
     };
-    Outcome::Locked(Box::new(Lock::new(
+    Outcome::Locked(Lock::new(
         settings,
         start,
         sfd.sync_word(n),
         statistics,
         10.0 * snr.max(f32::MIN_POSITIVE).log10(),
         sfd.confident(chips),
-    )))
+    ))
 }

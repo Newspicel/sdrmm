@@ -4,7 +4,6 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
-    thread::JoinHandle,
 };
 
 use sdrmm_wire::{AudioRecordingStatus, NodeStream, ServerEvent, StateScope};
@@ -14,9 +13,11 @@ use sdrmm_decoder::ClickProfile;
 
 use crate::{
     AudioPacket, EngineError, PcmBlock, PcmPayload,
+    armed::Writer,
     audio::{AUDIO_CHANNEL_CAP, spawn_encoder},
     audio_fx::{Stage, report},
-    audio_recording::{self, AudioRecorderTap, AudioRecordingShared},
+    audio_recording::{self, AudioRecorderTap, AudioRecordingShared, WavTake},
+    recording::{ArmedTake, Take},
 };
 
 /// Twenty-millisecond frames a listener may fall behind by: a second and a quarter.
@@ -25,51 +26,28 @@ const VOICE_QUEUE: usize = 64;
 /// One recorder's take of a voice.
 pub(crate) struct VoiceRecording {
     pub(crate) recorder: String,
-    pub(crate) file: String,
-    pub(crate) started_at: String,
     pub(crate) tap: AudioRecorderTap,
-    pub(crate) shared: Arc<AudioRecordingShared>,
-    pub(crate) writer: JoinHandle<()>,
+    pub(crate) take: Take<AudioRecordingShared>,
 }
+
+/// A voice take armed for one recorder.
+pub(crate) type VoiceArm = ArmedTake<AudioRecorderTap, AudioRecordingShared>;
 
 impl VoiceRecording {
     fn status(&self) -> AudioRecordingStatus {
-        AudioRecordingStatus {
-            node: self.recorder.clone(),
-            fx: None,
-            file: self.file.clone(),
-            started_at: self.started_at.clone(),
-            channels: 1,
-            frames: self.shared.frames(),
-            bytes: self.shared.bytes(),
-            error: self.shared.error(),
-        }
+        self.take.status(self.recorder.clone(), None, 1)
     }
 
     /// Lets the writer run out and close the file.
     pub(crate) fn finish(self) -> AudioRecordingStatus {
         let Self {
             recorder,
-            file,
-            started_at,
             tap,
-            shared,
-            writer,
+            mut take,
         } = self;
         drop(tap);
-        if writer.join().is_err() {
-            tracing::error!(%file, "the voice recording writer panicked");
-        }
-        AudioRecordingStatus {
-            node: recorder,
-            fx: None,
-            file,
-            started_at,
-            channels: 1,
-            frames: shared.frames(),
-            bytes: shared.bytes(),
-            error: shared.error(),
-        }
+        take.finish();
+        take.status(recorder, None, 1)
     }
 }
 
@@ -101,7 +79,7 @@ struct VoiceStream {
     recordings: Vec<VoiceRecording>,
     fx: Option<VoiceFx>,
     /// Ends on its own once `pcm_tx` drops.
-    _encoder: JoinHandle<()>,
+    _encoder: Writer,
 }
 
 impl VoiceStream {
@@ -222,25 +200,34 @@ impl VoiceHub {
         })
     }
 
+    /// Commits `recorder`'s armed take of `voice`. A refused take comes back to be dropped
+    /// once the hub is let go.
     pub(crate) fn record(
         &mut self,
         voice: &str,
-        recording: VoiceRecording,
+        recorder: &str,
+        armed: VoiceArm,
         stage: Option<Stage>,
-    ) -> Result<AudioRecordingStatus, (EngineError, Box<VoiceRecording>)> {
-        if self.records(voice, &recording.recorder) {
+    ) -> Result<AudioRecordingStatus, (EngineError, Box<VoiceArm>)> {
+        if self.records(voice, recorder) {
             return Err((
                 EngineError::Recording("this recorder already records this voice".to_owned()),
-                Box::new(recording),
+                Box::new(armed),
             ));
         }
         match self.stream(voice, stage) {
             Ok(stream) => {
+                let (tap, take) = armed.commit();
+                let recording = VoiceRecording {
+                    recorder: recorder.to_owned(),
+                    tap,
+                    take,
+                };
                 let status = recording.status();
                 stream.recordings.push(recording);
                 Ok(status)
             }
-            Err(error) => Err((error, Box::new(recording))),
+            Err(error) => Err((error, Box::new(armed))),
         }
     }
 
@@ -262,7 +249,7 @@ impl VoiceHub {
                     .iter()
                     .find(|recording| recording.recorder == recorder)
             })
-            .map(|recording| recording.shared.set_skip_silence(skip))
+            .map(|recording| recording.take.shared.set_skip_silence(skip))
             .is_some()
     }
 
@@ -298,52 +285,45 @@ impl crate::Engine {
         voice: &str,
         skip_silence: bool,
     ) -> Result<AudioRecordingStatus, EngineError> {
+        let armed = self.arm_voice_recording(recorder, voice, skip_silence)?;
+        let status = self.commit_voice_recording(recorder, voice, armed)?;
+        self.voice_changed();
+        Ok(status)
+    }
+
+    pub(crate) fn arm_voice_recording(
+        &self,
+        recorder: &str,
+        voice: &str,
+        skip_silence: bool,
+    ) -> Result<VoiceArm, EngineError> {
         if self.voices().records(voice, recorder) {
             return Err(EngineError::Recording(
                 "this recorder already records this voice".to_owned(),
             ));
         }
-        let dir = self.audio_recordings_dir().ok_or_else(|| {
-            EngineError::Recording("no recordings directory configured".to_owned())
-        })?;
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| EngineError::RecordingIo(format!("create {}: {e}", dir.display())))?;
         let started_at = jiff::Timestamp::now();
-        let writer = audio_recording::create_writer(
-            &dir,
-            &sdrmm_recorder::source_stem(started_at, voice),
-            sdrmm_decoder::AUDIO_RATE,
-            1,
-        )?;
-        let file = writer
-            .path()
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default()
-            .to_owned();
-        let (tap, blocks, shared) =
-            audio_recording::create_tap(f64::from(sdrmm_decoder::AUDIO_RATE), skip_silence);
-        let writer = audio_recording::spawn_writer(writer, blocks, shared.clone())?;
-        let take = VoiceRecording {
-            recorder: recorder.to_owned(),
-            file,
-            started_at: started_at.to_string(),
-            tap,
-            shared,
-            writer,
-        };
+        audio_recording::arm(
+            self.recordings_dir.as_deref(),
+            &WavTake {
+                stem: sdrmm_recorder::source_stem(started_at, voice),
+                started_at,
+                channels: 1,
+                arrival_rate: f64::from(sdrmm_decoder::AUDIO_RATE),
+                skip_silence,
+            },
+        )
+    }
+
+    pub(crate) fn commit_voice_recording(
+        &self,
+        recorder: &str,
+        voice: &str,
+        armed: VoiceArm,
+    ) -> Result<AudioRecordingStatus, EngineError> {
         let stage = self.fx_hub().stage(voice);
-        let recorded = self.voices().record(voice, take, stage);
-        match recorded {
-            Ok(status) => {
-                self.voice_changed();
-                Ok(status)
-            }
-            Err((error, take)) => {
-                take.finish();
-                Err(error)
-            }
-        }
+        let recorded = self.voices().record(voice, recorder, armed, stage);
+        recorded.map_err(|(error, _refused)| error)
     }
 
     pub fn stop_voice_recording(
@@ -376,7 +356,7 @@ impl crate::Engine {
         }
     }
 
-    fn voice_changed(&self) {
+    pub(crate) fn voice_changed(&self) {
         self.lock().revision += 1;
         self.emit(ServerEvent::StateChanged {
             scope: StateScope::All,
@@ -437,6 +417,74 @@ mod tests {
         let info = sdrmm_recorder::read_audio_info(&wav).expect("a wav");
         assert_eq!((info.channels, info.frames), (1, 960));
         assert!(engine.snapshot().node_streams.is_empty());
+    }
+
+    fn rec_ended(fault: Option<&str>) -> crate::EndedTake {
+        crate::EndedTake {
+            taken: crate::ended::Taken::Audio {
+                recorder: "rec".to_owned(),
+            },
+            fault: fault.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_take_cut_by_its_voice_going_closes_its_wav_and_tells_its_recorder() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let engine = crate::Engine::new(Some(dir.path().to_path_buf()));
+        let started = engine
+            .start_voice_recording("rec", "mic", false)
+            .expect("recording");
+        engine.speak_voice("mic", &[0.25; 960]);
+        let waiting = engine.ended_waiting();
+        let mut told = engine.subscribe_events();
+        let listed = engine.snapshot();
+        assert_eq!(listed.node_streams[0].audio_recordings[0].node, "rec");
+
+        engine.retain_voices(&HashSet::new());
+        assert!(*waiting.borrow(), "nothing told that a take waits");
+        assert_eq!(engine.take_ended(), [rec_ended(None)]);
+        assert!(engine.take_ended().is_empty(), "a take was told twice");
+        let wav = dir.path().join("audio").join(&started.file);
+        let info = sdrmm_recorder::read_audio_info(&wav).expect("a wav");
+        assert_eq!((info.channels, info.frames), (1, 960));
+        let now = engine.snapshot();
+        assert!(now.node_streams.is_empty());
+        assert!(now.revision > listed.revision, "the take is still listed");
+        let mut scopes = Vec::new();
+        while let Ok(ServerEvent::StateChanged { scope }) = told.try_recv() {
+            scopes.push(scope);
+        }
+        assert!(scopes.contains(&StateScope::All), "{scopes:?}");
+        assert!(scopes.contains(&StateScope::Recordings), "{scopes:?}");
+        assert!(
+            engine.stop_voice_recording("rec", "mic").is_err(),
+            "the cut take can still be stopped"
+        );
+    }
+
+    #[test]
+    fn a_take_cut_by_its_voice_going_tells_the_fault_its_wav_ended_in() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let engine = crate::Engine::new(Some(dir.path().to_path_buf()));
+        engine
+            .start_voice_recording("rec", "mic", false)
+            .expect("recording");
+        engine.voices().streams["mic"].recordings[0]
+            .take
+            .shared
+            .fail("recording write failed: injected".to_owned());
+
+        engine.retain_voices(&HashSet::from(["chat".to_owned()]));
+        assert_eq!(
+            engine.take_ended(),
+            [rec_ended(Some("recording write failed: injected"))]
+        );
+        engine.retain_voices(&HashSet::new());
+        assert!(
+            engine.take_ended().is_empty(),
+            "a voice with no take told one"
+        );
     }
 
     fn highpass() -> sdrmm_wire::AudioProcessing {

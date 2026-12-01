@@ -36,8 +36,8 @@ fn dispatch(
 ) -> Result<(), AppError> {
     match &mission.body {
         MissionBody::Hunt(hunt) => hunt_action(state, (&mission.node, hunt), action, author),
-        MissionBody::Df(df) => array_action(state, df.array.as_deref(), action),
-        MissionBody::Radar(radar) => array_action(state, radar.array.as_deref(), action),
+        MissionBody::Df(df) => array_action(state, df.array.as_deref(), action, author),
+        MissionBody::Radar(radar) => array_action(state, radar.array.as_deref(), action, author),
         MissionBody::Survey(_) => survey_action(state, &mission.node, action),
         MissionBody::Triangulation(_) => match action {
             MissionAction::ClearFusion => df_fusion::clear(state, &mission.node),
@@ -67,7 +67,7 @@ fn hunt_action(
         MissionAction::Mark => HuntAction::Mark,
         _ => return Err(MissionRefusal::NotAControl.into()),
     };
-    rest::controlled(rest::act(state, node, NodeAction::Hunt(action), None)?)?;
+    rest::controlled(rest::act(state, node, NodeAction::Hunt(action), author)?)?;
     Ok(())
 }
 
@@ -86,10 +86,11 @@ fn array_action(
     state: &AppState,
     array: Option<&str>,
     action: &MissionAction,
+    author: Option<&str>,
 ) -> Result<(), AppError> {
     let array = array.ok_or(MissionRefusal::NotRunning)?;
     match action {
-        MissionAction::Tune { frequency_hz } => tune(state, array, *frequency_hz, None),
+        MissionAction::Tune { frequency_hz } => tune(state, array, *frequency_hz, author),
         MissionAction::Calibrate => array::calibrate(state, array),
         _ => Err(MissionRefusal::NotAControl.into()),
     }

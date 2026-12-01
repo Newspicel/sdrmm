@@ -18,12 +18,13 @@ const EDGE_GUARD: usize = 12;
 
 fn channel(p: AptParams) -> AptChannel {
     AptChannel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::of(&p).expect("settings")),
     )
     .expect("builds")
 }
 
+#[derive(Default)]
 struct Received {
     images: Vec<DecodedImage>,
     events: Vec<AptImage>,
@@ -31,32 +32,45 @@ struct Received {
 }
 
 fn run(chan: &mut AptChannel, iq: &[Complex<f32>], lens: &[usize]) -> Received {
-    let mut out = ChannelOutputs::default();
-    let mut received = Received {
-        images: Vec::new(),
-        events: Vec::new(),
-        progress: 0,
-    };
+    run_after(chan, ChannelOutputs::default(), iq, lens)
+}
+
+/// Reads `iq` block by block as the engine does: `out` already holds what a hook between
+/// blocks handed on, and it goes out with the first block.
+fn run_after(
+    chan: &mut AptChannel,
+    mut out: ChannelOutputs,
+    iq: &[Complex<f32>],
+    lens: &[usize],
+) -> Received {
+    let mut received = Received::default();
     let mut at = 0;
     for len in lens.iter().cycle() {
         if at >= iq.len() {
             break;
         }
         let end = (at + len).min(iq.len());
-        out.reset();
         chan.process(&iq[at..end], &mut out);
-        received.progress += out.video.len();
-        received.images.append(&mut out.images);
-        for event in &out.events {
-            received.events.push(
+        received.take(&mut out);
+        out.reset();
+        at = end;
+    }
+    received.take(&mut out);
+    received
+}
+
+impl Received {
+    fn take(&mut self, out: &mut ChannelOutputs) {
+        out.drain_live(|_| self.progress += 1);
+        self.images.extend(out.drain_images());
+        for event in out.events.drain(..) {
+            self.events.push(
                 event
                     .read::<AptImage>()
                     .unwrap_or_else(|| panic!("unexpected event {event:?}")),
             );
         }
-        at = end;
     }
-    received
 }
 
 fn tail(seconds: f64) -> Vec<Complex<f32>> {
@@ -212,7 +226,7 @@ fn a_full_picture_ends_visibly_and_the_pass_continues() {
     assert!(chan.picture.active);
     chan.picture.lines = picture::MAX_LINES - 4;
     let mut received = run(&mut chan, &iq[quarter..], &BLOCKS);
-    received.images.append(&mut out.images);
+    received.images.extend(out.drain_images());
     assert_eq!(received.images.len(), 2);
     let capped = &received.images[0];
     assert!(!capped.complete);
@@ -226,9 +240,10 @@ fn retune_midway(p: AptParams) -> (AptChannel, Received) {
     let mut out = ChannelOutputs::default();
     chan.process(&iq[..iq.len() / 2], &mut out);
     assert!(chan.picture.active);
-    chan.retuned();
+    out.reset();
+    chan.retuned(&mut out);
     assert!(!chan.picture.active);
-    let received = run(&mut chan, &tail(12.0), &BLOCKS);
+    let received = run_after(&mut chan, out, &tail(12.0), &BLOCKS);
     (chan, received)
 }
 
@@ -254,21 +269,19 @@ fn retuning_keeps_a_partial_when_asked() {
 #[test]
 fn mismatched_params_variant_is_rejected() {
     let mut chan = channel(AptParams::default());
-    let err = chan.apply(settings(ChannelParams::bare("nfm")));
-    assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
-    let built = AptChannel::new(
-        ChannelCtx { input_rate: RATE },
+    let err = chan.apply(
         settings(ChannelParams::bare("nfm")),
+        &mut ChannelOutputs::default(),
     );
+    assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
+    let built = AptChannel::new(ChannelCtx::at(RATE), settings(ChannelParams::bare("nfm")));
     assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
 }
 
 #[test]
 fn wrong_input_rate_is_rejected() {
     let built = AptChannel::new(
-        ChannelCtx {
-            input_rate: 48_000.0,
-        },
+        ChannelCtx::at(48_000.0),
         settings(ChannelParams::new("apt", &AptParams::default()).expect("apt settings")),
     );
     assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));

@@ -13,12 +13,17 @@ use sdrmm_decoder::encoder::EncoderParams;
 use sdrmm_dsp::audio::{downmix::mono_mix, mix::lane_of, voice_gate::VoiceGate};
 use sdrmm_engine::{Engine, PcmBlock, PcmPayload, encoders::EncoderSpec};
 use sdrmm_wire::{
-    AUDIO_PORT, AudioFrom, AudioRoute, BASEBAND_PORT, MicrophoneNode, NodeBody, NodeProblem,
-    ProblemSource, SendMode,
+    AUDIO_PORT, AudioFrom, AudioRoute, BASEBAND_PORT, MicrophoneNode, NodeBody, ProblemSource,
+    SendMode,
 };
 use tokio::sync::{broadcast::error::RecvError, watch};
 
-use crate::{AppState, resolved::Resolved, rest::AppError};
+use crate::{
+    AppState,
+    problems::Refusals,
+    resolved::{Part, Resolved},
+    rest::AppError,
+};
 
 /// A channel's audio carried into a running encoder.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -70,7 +75,7 @@ impl EncoderLinks {
 
     /// Starts a forwarder for every channel wired into a running encoder and stops the ones the
     /// patch no longer asks for.
-    fn relink(&self, engine: &Arc<Engine>, resolved: &Resolved) {
+    fn relink(&self, engine: &Arc<Engine>, resolved: &Resolved, refusals: &mut Refusals) {
         self.forget_gates_of_gone_microphones(resolved);
         let wanted = wanted_links(engine, resolved);
         let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
@@ -85,11 +90,8 @@ impl EncoderLinks {
             if links.contains_key(&link) {
                 continue;
             }
-            match forward(engine, &link) {
-                Ok(stop) => {
-                    links.insert(link, stop);
-                }
-                Err(error) => tracing::warn!(?link, %error, "channel audio not carried"),
+            if let Some(stop) = refusals.outcome([&link.encoder], forward(engine, &link)) {
+                links.insert(link, stop);
             }
         }
     }
@@ -112,31 +114,29 @@ fn wanted_spec(resolved: &Resolved, node: &str, body: &NodeBody) -> Option<Encod
     })
 }
 
+/// The encoders, run by every part that needs them running first.
+pub(crate) const ENCODERS: Part = Part {
+    name: "encoders",
+    source: ProblemSource::Encoder,
+};
+
 /// Runs every wired encoder of the patch and stops the rest.
 pub(crate) fn settle(state: &AppState) {
     let resolved = state.resolved.current();
-    let mut running = HashSet::new();
-    let mut problems = Vec::new();
-    for node in &resolved.graph.nodes {
-        let Some(spec) = wanted_spec(&resolved, &node.id, &node.body) else {
-            continue;
-        };
-        match state.engine.run_encoder(&node.id, &spec) {
-            Ok(()) => {
+    ENCODERS.pass(state, |refusals| {
+        let mut running = HashSet::new();
+        for node in &resolved.graph.nodes {
+            let Some(spec) = wanted_spec(&resolved, &node.id, &node.body) else {
+                continue;
+            };
+            let ran = state.engine.run_encoder(&node.id, &spec);
+            if refusals.outcome([&node.id], ran).is_some() {
                 running.insert(node.id.clone());
             }
-            Err(error) => problems.push(NodeProblem {
-                node: node.id.clone(),
-                source: ProblemSource::Encoder,
-                text: error.to_string(),
-            }),
         }
-    }
-    state.engine.retain_encoders(&running);
-    state
-        .problems
-        .replace(&state.engine, ProblemSource::Encoder, &problems);
-    state.encoders.relink(&state.engine, &resolved);
+        state.engine.retain_encoders(&running);
+        state.encoders.relink(&state.engine, &resolved, refusals);
+    });
     state.encoders.tick();
 }
 
@@ -156,8 +156,7 @@ fn reached_from<'a>(
 /// mode lets the frame through. Returns how many encoders took it.
 pub(crate) fn speak(state: &AppState, microphone: &str, pcm: &[f32]) -> usize {
     let resolved = state.resolved.current();
-    let Some(NodeBody::Microphone(node)) = resolved.graph.node(microphone).map(|found| &found.body)
-    else {
+    let Some(node) = microphone_of(&resolved, microphone) else {
         return 0;
     };
     if !state.encoders.passes(microphone, node, pcm) {
@@ -165,6 +164,18 @@ pub(crate) fn speak(state: &AppState, microphone: &str, pcm: &[f32]) -> usize {
     }
     state.engine.speak_voice(microphone, pcm);
     speak_as(state, microphone, lane_of(microphone), pcm)
+}
+
+/// Whether `id` names a Microphone node of the patch.
+pub(crate) fn has_microphone(state: &AppState, id: &str) -> bool {
+    microphone_of(&state.resolved.current(), id).is_some()
+}
+
+fn microphone_of<'a>(resolved: &'a Resolved, id: &str) -> Option<&'a MicrophoneNode> {
+    match resolved.graph.node(id).map(|found| &found.body) {
+        Some(NodeBody::Microphone(node)) => Some(node),
+        _ => None,
+    }
 }
 
 /// Whether `source`'s audio out reaches an encoder that runs.
@@ -255,23 +266,21 @@ fn forward(engine: &Arc<Engine>, link: &Link) -> Result<Arc<AtomicBool>, String>
     let stop = Arc::new(AtomicBool::new(false));
     let lane = route_lane(&link.route);
     let (engine, link, halted) = (engine.clone(), link.clone(), stop.clone());
-    std::thread::Builder::new()
-        .name("sdrmm-encoder-audio".to_owned())
-        .spawn(move || {
-            while !halted.load(Ordering::Acquire) {
-                let block = match audio.blocking_recv() {
-                    Ok(block) => block,
-                    Err(RecvError::Lagged(_)) => continue,
-                    Err(RecvError::Closed) => return,
-                };
-                let Some(pcm) = mono(&block) else {
-                    continue;
-                };
-                if engine.encoder_audio(&link.encoder, lane, pcm).is_err() {
-                    return;
-                }
+    crate::supervise::thread("encoder audio", move || {
+        while !halted.load(Ordering::Acquire) {
+            let block = match audio.blocking_recv() {
+                Ok(block) => block,
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => return,
+            };
+            let Some(pcm) = mono(&block) else {
+                continue;
+            };
+            if engine.encoder_audio(&link.encoder, lane, pcm).is_err() {
+                return;
             }
-        })
-        .map_err(|error| format!("spawn audio forwarder: {error}"))?;
+        }
+    })
+    .map_err(|error| format!("spawn audio forwarder: {error}"))?;
     Ok(stop)
 }

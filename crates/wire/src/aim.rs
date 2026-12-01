@@ -19,7 +19,7 @@ pub struct AimParams {
 impl AimParams {
     #[must_use]
     pub fn valid(&self) -> bool {
-        self.entity.len() <= MAX_AIM_ENTITY_LEN
+        self.entity.chars().count() <= MAX_AIM_ENTITY_LEN
     }
 
     #[must_use]
@@ -134,6 +134,14 @@ mod tests {
             entity: "x".repeat(MAX_AIM_ENTITY_LEN + 1),
         };
         assert!(!params.valid());
+    }
+
+    #[test]
+    fn an_entity_is_measured_in_characters() {
+        let params = AimParams {
+            entity: "ü".repeat(MAX_AIM_ENTITY_LEN),
+        };
+        assert!(params.valid());
     }
 
     #[test]

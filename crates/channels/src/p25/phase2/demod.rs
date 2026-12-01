@@ -74,15 +74,14 @@ impl Demod {
         })
     }
 
-    pub(crate) fn reset(&mut self) {
-        self.coarse = Complex::new(0.0, 0.0);
-        self.coarse_samples = 0.0;
-        self.previous = Complex::new(0.0, 0.0);
-        self.nco = Nco::new(0.0, INPUT_RATE_HZ as f32);
-        self.linear.reset();
-        self.differential.reset();
-        self.rotation = Complex::new(0.0, 0.0);
-        self.level = 0.0;
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub(crate) fn holding(mut self, block: usize) -> Self {
+        self.centred.reserve(block);
+        self.linear.hold(block);
+        self.symbols.reserve(block);
+        self.products.reserve(block);
+        self
     }
 
     pub(crate) fn frequency_offset_hz(&self) -> f64 {

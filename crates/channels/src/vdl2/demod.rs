@@ -1,3 +1,4 @@
+use sdrmm_decoder::Tally;
 use std::f32::consts::PI;
 
 use num_complex::Complex;
@@ -5,7 +6,7 @@ use sdrmm_dsp::{HdlcDeframer, Prbs, ReedSolomon, fast_arg};
 
 use super::avlc::{self, AvlcFrame};
 use super::header::{self, HEADER_BITS};
-use super::interleave::{self, Erasures};
+use super::interleave::{self, Erasures, Read, Scratch};
 use super::scramble::scrambler;
 
 pub const SYMBOL_RATE: f64 = 10_500.0;
@@ -29,10 +30,16 @@ const CORR_THRESHOLD: f32 = 0.6;
 const FIT_COST_MAX: f32 = 0.25;
 const ENERGY_FACTOR: f32 = 12.0;
 const NOISE_ALPHA: f32 = 1e-4;
+const INITIAL_NOISE: f32 = 1e-6;
 const DIFFERENTIAL_GAIN: f32 = 0.1;
 const MAX_TL_BITS: u32 = 16_000;
+/// The header readings a burst may be tried with: its own, and one for each doubted symbol.
+const MOST_READINGS: usize = 8;
 const MIN_EDGE_ENERGY: f32 = 0.01;
 const FIT_STEP: f64 = 0.25;
+/// Symbols held around a burst beyond its own: those kept before its unique word, and the
+/// hunt's reach past it.
+const KEPT_SYMBOLS: usize = 24;
 const PROFILES: [Detector; 3] = [
     Detector::Coherent {
         carrier_gain: 0.3,
@@ -136,6 +143,63 @@ struct BurstLength {
     total_bits: usize,
 }
 
+impl Collecting {
+    /// Buffers with room for the longest burst, so reading one allocates nothing.
+    fn roomy() -> Self {
+        let bits = longest_burst().map_or(0, |length| length.total_bits);
+        let symbols = bits.div_ceil(3) + 1;
+        Self {
+            lock: Lock {
+                uw_pos: 0.0,
+                theta: 0.0,
+                phase: 0.0,
+            },
+            profile: 0,
+            uw_start: 0.0,
+            next_pos: 0.0,
+            tracker: Tracker {
+                detector: Detector::Differential,
+                reference: 0.0,
+                prev: Complex::new(0.0, 0.0),
+                theta: 0.0,
+            },
+            bits: Vec::with_capacity(3 * symbols),
+            conf: Vec::with_capacity(symbols),
+            doubts: Vec::with_capacity(HEADER_BITS),
+            points: Vec::with_capacity(symbols),
+            scr: scrambler(),
+            length: None,
+            fallbacks: Vec::with_capacity(MOST_READINGS),
+        }
+    }
+
+    /// Starts over on the burst at `lock`, read by `tracker` from sample `next_pos` on.
+    fn restart(&mut self, lock: Lock, profile: usize, tracker: Tracker, next_pos: f64) {
+        self.lock = lock;
+        self.profile = profile;
+        self.uw_start = lock.uw_pos;
+        self.next_pos = next_pos;
+        self.tracker = tracker;
+        self.bits.clear();
+        self.conf.clear();
+        self.doubts.clear();
+        self.points.clear();
+        self.scr = scrambler();
+        self.length = None;
+        self.fallbacks.clear();
+    }
+}
+
+/// The longest burst a header may announce.
+fn longest_burst() -> Option<BurstLength> {
+    let tl_bits = MAX_TL_BITS as usize;
+    let layout = interleave::layout(tl_bits)?;
+    Some(BurstLength {
+        tl_bits,
+        total_bits: HEADER_BITS + layout.total_tx_bits,
+    })
+}
+
 enum Collected {
     Pending,
     BadHeader,
@@ -157,7 +221,11 @@ pub struct Vdl2Demod {
     state: State,
     strategy: &'static Strategy,
     deframer: HdlcDeframer,
+    /// The buffers a burst is read into, here whenever none is being read.
+    spare: Option<Box<Collecting>>,
+    scratch: Scratch,
     points: Vec<Complex<f32>>,
+    pub(crate) lost: Tally,
 }
 
 pub struct Burst {
@@ -181,19 +249,37 @@ struct Fit {
 }
 
 impl Vdl2Demod {
+    /// Makes room for blocks of up to `block` samples and the longest burst they can add to,
+    /// so neither the first block nor a burst being read grows anything.
+    pub fn hold(&mut self, block: usize) {
+        let symbols = longest_burst().map_or(0, |length| length.total_bits.div_ceil(3));
+        let burst = ((UW_DELTAS.len() + symbols + KEPT_SYMBOLS) as f64 * self.sps).ceil() as usize;
+        self.buf.reserve(block + burst);
+        self.points.reserve(symbols);
+    }
+
     pub fn new(channel_rate: f64) -> Self {
         Self {
             sps: channel_rate / SYMBOL_RATE,
             buf: Vec::new(),
             start_abs: 0.0,
             cursor: 0.0,
-            noise: 1e-6,
+            noise: INITIAL_NOISE,
             state: State::Hunt,
             strategy: &RECOVERY,
             last_rs_fail: f64::NEG_INFINITY,
             deframer: avlc::deframer(),
+            spare: Some(Box::new(Collecting::roomy())),
+            scratch: Scratch::holding(MAX_TL_BITS as usize),
             points: Vec::new(),
+            lost: Tally::default(),
         }
+    }
+
+    /// The samples it holds room for.
+    #[cfg(test)]
+    pub fn room(&self) -> usize {
+        self.buf.capacity()
     }
 
     /// The symbol phase steps of the bursts this block decoded, over their mean amplitude:
@@ -315,7 +401,8 @@ impl Vdl2Demod {
     fn collect(&self, c: &mut Collecting) -> Collected {
         loop {
             if c.length.is_none() && c.bits.len() >= HEADER_BITS {
-                c.fallbacks = burst_lengths(&c.bits, &mut c.doubts, self.strategy.header_doubts);
+                let tries = self.strategy.header_doubts;
+                burst_lengths(&c.bits, &mut c.doubts, tries, &mut c.fallbacks);
                 match c.fallbacks.pop() {
                     Some(length) => c.length = Some(length),
                     None => return Collected::BadHeader,
@@ -351,48 +438,40 @@ impl Vdl2Demod {
             self.cursor = lock.uw_pos + 17.0 * self.sps;
             return true;
         }
-        match self.collecting(lock, 0) {
-            Some(c) => {
-                self.state = State::Collect(Box::new(c));
-                true
-            }
-            None => false,
-        }
+        self.begin(lock, 0)
     }
 
-    fn collecting(&self, lock: Lock, profile: usize) -> Option<Collecting> {
-        let detector = *self.strategy.profiles.get(profile)?;
+    /// Starts reading the burst at `lock` with the strategy's detector `profile`, in the
+    /// buffers the last burst left. False when the strategy has no such detector or the
+    /// burst's first symbol has not come yet.
+    fn begin(&mut self, lock: Lock, profile: usize) -> bool {
+        let Some(&detector) = self.strategy.profiles.get(profile) else {
+            return false;
+        };
         let last_uw = lock.uw_pos + 15.0 * self.sps;
-        let prev = self.sample(last_uw)?;
-        Some(Collecting {
-            uw_start: lock.uw_pos,
-            next_pos: last_uw + self.sps,
-            tracker: Tracker {
-                detector,
-                reference: wrap(lock.phase),
-                prev,
-                theta: lock.theta,
-            },
-            lock,
-            profile,
-            bits: Vec::new(),
-            conf: Vec::new(),
-            doubts: Vec::new(),
-            points: Vec::new(),
-            scr: scrambler(),
-            length: None,
-            fallbacks: Vec::new(),
-        })
+        let Some(prev) = self.sample(last_uw) else {
+            return false;
+        };
+        let tracker = Tracker {
+            detector,
+            reference: wrap(lock.phase),
+            prev,
+            theta: lock.theta,
+        };
+        let mut c = self
+            .spare
+            .take()
+            .unwrap_or_else(|| Box::new(Collecting::roomy()));
+        c.restart(lock, profile, tracker, last_uw + self.sps);
+        self.state = State::Collect(c);
+        true
     }
 
-    fn retry(&mut self, c: &Collecting) -> bool {
-        match self.collecting(c.lock, c.profile + 1) {
-            Some(next) => {
-                self.state = State::Collect(Box::new(next));
-                true
-            }
-            None => false,
-        }
+    /// Starts the burst `c` read over with the next detector, if the strategy has one.
+    fn retry(&mut self, c: Box<Collecting>) -> bool {
+        let (lock, profile) = (c.lock, c.profile + 1);
+        self.spare = Some(c);
+        self.begin(lock, profile)
     }
 
     /// Tries the header's next reading on the same symbols, then the next detector, then gives
@@ -401,9 +480,13 @@ impl Vdl2Demod {
         if let Some(length) = c.fallbacks.pop() {
             c.length = Some(length);
             self.state = State::Collect(c);
-        } else if !self.retry(&c) {
-            self.last_rs_fail = c.uw_start;
-            self.cursor = c.uw_start + 1.0;
+            return;
+        }
+        let uw_start = c.uw_start;
+        if !self.retry(c) {
+            self.last_rs_fail = uw_start;
+            self.cursor = uw_start + 1.0;
+            self.lost.reject(1);
         }
     }
 
@@ -412,17 +495,17 @@ impl Vdl2Demod {
     }
 
     fn finish(&mut self, c: &Collecting, length: BurstLength, rs: &ReedSolomon) -> Option<Burst> {
-        let decoded = self.strategy.ladder.iter().find_map(|&erasures| {
-            let decoded = interleave::deinterleave_soft(
-                &c.bits[HEADER_BITS..length.total_bits],
-                &c.conf,
-                HEADER_BITS,
-                length.tl_bits,
-                rs,
-                erasures,
-            )?;
-            let frames = avlc::scan(&mut self.deframer, &decoded.bits);
-            (!self.strategy.fcs_arbitrates || !frames.is_empty()).then_some((decoded, frames))
+        let strategy = self.strategy;
+        let read = Read {
+            tx_bits: &c.bits[HEADER_BITS..length.total_bits],
+            sym_conf: &c.conf,
+            bit_offset: HEADER_BITS,
+            tl_bits: length.tl_bits,
+        };
+        let decoded = strategy.ladder.iter().find_map(|&erasures| {
+            let fixed = interleave::deinterleave_soft(&read, rs, erasures, &mut self.scratch)?;
+            let frames = avlc::scan(&mut self.deframer, self.scratch.bits());
+            (!strategy.fcs_arbitrates || !frames.is_empty()).then_some((fixed, frames))
         });
         let (decoded, frames) = decoded?;
         self.show(c);
@@ -459,10 +542,13 @@ impl Vdl2Demod {
                         break;
                     }
                     Collected::BadHeader => {
-                        self.retry(&c);
+                        self.retry(c);
                     }
                     Collected::Complete(length) => match self.finish(&c, length, rs) {
-                        Some(burst) => out.push(burst),
+                        Some(burst) => {
+                            out.push(burst);
+                            self.spare = Some(c);
+                        }
                         None => self.reject(c),
                     },
                 },
@@ -510,12 +596,13 @@ impl Doubt {
 /// The burst lengths the header may hold, the likeliest last: its hard decisions, then each
 /// reading with one of its `tries` least certain symbols as its nearest other point. The
 /// burst's FEC picks between them.
-fn burst_lengths(bits: &[u8], doubts: &mut [Doubt], tries: usize) -> Vec<BurstLength> {
+fn burst_lengths(bits: &[u8], doubts: &mut [Doubt], tries: usize, lengths: &mut Vec<BurstLength>) {
+    lengths.clear();
     let Some(header) = bits
         .get(..HEADER_BITS)
         .and_then(|h| <[u8; HEADER_BITS]>::try_from(h).ok())
     else {
-        return Vec::new();
+        return;
     };
     doubts.sort_by(|a, b| b.residual.total_cmp(&a.residual));
     let readings = doubts
@@ -527,7 +614,6 @@ fn burst_lengths(bits: &[u8], doubts: &mut [Doubt], tries: usize) -> Vec<BurstLe
             reading[doubt.bit] ^= 1;
             reading
         });
-    let mut lengths: Vec<BurstLength> = Vec::new();
     for reading in std::iter::once(header).chain(readings) {
         if let Some(length) = burst_length(&reading)
             && !lengths.contains(&length)
@@ -536,7 +622,6 @@ fn burst_lengths(bits: &[u8], doubts: &mut [Doubt], tries: usize) -> Vec<BurstLe
         }
     }
     lengths.reverse();
-    lengths
 }
 
 fn burst_length(header: &[u8; HEADER_BITS]) -> Option<BurstLength> {
@@ -628,6 +713,12 @@ mod tests {
         Doubt { residual, bit }
     }
 
+    fn lengths(bits: &[u8], doubts: &mut [Doubt], tries: usize) -> Vec<BurstLength> {
+        let mut lengths = Vec::new();
+        burst_lengths(bits, doubts, tries, &mut lengths);
+        lengths
+    }
+
     #[test]
     fn a_doubt_names_the_bit_its_neighbour_differs_in() {
         for (idx, &(x, y, z)) in GRAY_INV.iter().enumerate() {
@@ -654,8 +745,8 @@ mod tests {
         ];
         let want = burst_length(&header::encode(489)).expect("length");
         let mut unread = doubts;
-        assert!(!burst_lengths(&bits, &mut unread, 0).contains(&want));
-        let lengths = burst_lengths(&bits, &mut doubts, 3);
+        assert!(!lengths(&bits, &mut unread, 0).contains(&want));
+        let lengths = lengths(&bits, &mut doubts, 3);
         assert!(lengths.contains(&want), "{lengths:?}");
     }
 
@@ -663,7 +754,7 @@ mod tests {
     fn a_clean_header_is_tried_first() {
         let bits = header::encode(489);
         let mut doubts = [doubt(0.35, 1), doubt(0.34, 4)];
-        let lengths = burst_lengths(&bits, &mut doubts, 3);
+        let lengths = lengths(&bits, &mut doubts, 3);
         assert_eq!(lengths.last(), burst_length(&bits).as_ref());
     }
 }

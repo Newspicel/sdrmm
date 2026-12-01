@@ -71,17 +71,27 @@ pub fn run(root: &Path, args: &Apps) -> Result<()> {
         warmup: Duration::from_secs(args.warmup),
         window: Duration::from_secs(args.window),
     };
+    let old = published(&root.join("site/src/data/bench/apps.json"))?;
     let measured = if args.pid.is_empty() {
         launched(root, &args.programs, timing, args.runs)?
     } else {
         vec![attached(&args.pid, args, timing)?]
     };
-    let path = root.join("site/src/data/bench/apps.json");
-    let old = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Suite>(&text).ok());
     let suite = merge::merge(old, report::machine()?, &measured);
     report::write(root, "apps", &suite)
+}
+
+/// The published results, or none before the first run. A file that does not parse is an
+/// error: starting fresh would drop the numbers of tools that are not installed here.
+fn published(path: &Path) -> Result<Option<Suite>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err).with_context(|| format!("read {}", path.display())),
+    };
+    serde_json::from_str(&text)
+        .map(Some)
+        .with_context(|| format!("parse {}", path.display()))
 }
 
 fn attached(pids: &[u32], args: &Apps, timing: Timing) -> Result<Measurement> {
@@ -256,6 +266,15 @@ mod tests {
     fn a_case_is_named_by_its_receiver_count() {
         assert_eq!(parse_case("nfm-4"), Ok(4));
         assert!(parse_case("nfm-3").is_err());
+    }
+
+    #[test]
+    fn unreadable_published_results_are_an_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("apps.json");
+        assert!(published(&path).expect("missing is fine").is_none());
+        std::fs::write(&path, "{").expect("write");
+        assert!(published(&path).is_err());
     }
 
     #[test]

@@ -7,13 +7,15 @@ use crate::ber::sweep::Link;
 pub const PAYLOAD_BYTES: usize = 100;
 pub const PAYLOAD_BITS: usize = PAYLOAD_BYTES * 8;
 pub const GUARD_SAMPLES: usize = 4_000;
-pub const FULL_CAP: u64 = 3_000_000;
+/// A guard no point reaches: a lost frame counts every bit, so a point cut short would rest
+/// on a few frames. Each grid ends at its first point under one lost frame in a hundred.
+pub const FULL_CAP: u64 = 50_000_000;
 const HEADER: [u8; 24] = [0x80; 24];
 
-pub const DSSS_GRID: &[f64] = &[11.0, 12.0, 13.0, 14.0, 15.0, 16.0];
+pub const DSSS_GRID: &[f64] = &[10.0, 11.0, 12.0, 13.0];
 pub const DSSS_SEED: u64 = 0x1f11;
 pub const DSSS_AWGN: &str = "wifi/dsss1m_awgn";
-pub const OFDM_GRID: &[f64] = &[11.0, 12.0, 13.0, 14.0, 15.0, 16.0];
+pub const OFDM_GRID: &[f64] = &[11.0, 12.0, 13.0, 14.0, 15.0];
 pub const OFDM_SEED: u64 = 0x1f16;
 pub const OFDM_AWGN: &str = "wifi/ofdm6m_awgn";
 

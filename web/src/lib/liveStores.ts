@@ -1,0 +1,21 @@
+/** Every live store, loaded with the socket so each is fed from its first event. */
+import "./activity";
+import "./arrays";
+import "./channelStatus";
+import "./fusion";
+import "./hunt";
+import "./levels";
+import "./pipeline";
+import "./pointing";
+import "./position";
+import "./presence";
+import "./processors";
+import "./readouts";
+import "./refusals";
+import "./rotator";
+import "./satellite";
+import "./scanner";
+import "./schedule";
+import "./sinks";
+import "./survey";
+import "./transcriber";

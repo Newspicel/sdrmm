@@ -23,7 +23,7 @@ use sdrmm_wire::{
 use sdrmm_codec::voice::Codec2Decoder;
 use sdrmm_decoder::voice::Speaker;
 use sdrmm_decoder::{
-    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_input_rate,
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, Tally, check_input_rate,
 };
 use sdrmm_modem::cpm::c4fm::{DibitWindow, c4fm_demod, c4fm_params};
 
@@ -126,22 +126,22 @@ impl NativeChannel for M17Channel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         params(&settings)?;
         Ok(Self {
-            demod: c4fm_demod(&c4fm_params(ctx.input_rate, BAUD, DEVIATION_HZ, RRC_ALPHA)),
-            symbols: Vec::new(),
+            demod: c4fm_demod(&c4fm_params(ctx.input_rate, BAUD, DEVIATION_HZ, RRC_ALPHA))
+                .holding(ctx.largest_block),
+            symbols: ctx.block(),
             decoder: Decoder::new(),
         })
     }
 }
 
 impl Channel for M17Channel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         params(&settings)?;
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.demod.reset();
-        self.decoder.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -152,10 +152,7 @@ impl Channel for M17Channel {
         for &symbol in &self.symbols {
             self.decoder.push(symbol, out);
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.decoder.rejected()
+        out.book(&mut self.decoder.lost);
     }
 }
 
@@ -181,14 +178,14 @@ struct Decoder {
     stream_coded: Vec<Soft>,
     stream_info: Vec<bool>,
     vocoder: Codec2Decoder,
-    rejected: u32,
+    lost: Tally,
 }
 
 impl Decoder {
     fn new() -> Self {
         Self {
             window: DibitWindow::new(PAYLOAD_SYMBOLS),
-            viterbi: Viterbi5::new(),
+            viterbi: Viterbi5::new().holding(LSF_CODED_BITS / 2),
             pending: None,
             countdown: 0,
             soft: Vec::with_capacity(PAYLOAD_BITS),
@@ -201,22 +198,8 @@ impl Decoder {
             stream_coded: Vec::with_capacity(STREAM_CODED_BITS),
             stream_info: Vec::with_capacity(STREAM_BITS + 4),
             vocoder: Codec2Decoder::new(),
-            rejected: 0,
+            lost: Tally::default(),
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.rejected
-    }
-
-    fn reset(&mut self) {
-        self.window.reset();
-        self.pending = None;
-        self.countdown = 0;
-        self.in_stream = false;
-        self.stream_type = None;
-        self.late_chunks = 0;
-        self.vocoder.reset();
     }
 
     fn push(&mut self, symbol: f32, out: &mut ChannelOutputs) {
@@ -287,7 +270,7 @@ impl Decoder {
     }
 
     fn reject(&mut self) {
-        self.rejected = self.rejected.saturating_add(1);
+        self.lost.reject(1);
     }
 
     fn link_setup(&mut self) -> Option<DvFrame> {
@@ -524,9 +507,7 @@ mod tests {
 
     fn channel() -> M17Channel {
         M17Channel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(ChannelParams::new("m17", &M17Params::default()).expect("m17 settings")),
         )
         .expect("m17 channel")
@@ -647,7 +628,7 @@ mod tests {
             let mut decoder = Decoder::new();
             assert!(decoder.late_entry(&damaged).is_none());
             assert_eq!(decoder.late_chunks, joined);
-            assert_eq!(decoder.rejected(), u32::from(!weak));
+            assert_eq!(decoder.lost.rejected(), u32::from(!weak));
         }
     }
 

@@ -21,7 +21,7 @@ use sdrmm_decoder::{
 
 mod burst;
 
-use burst::{BurstReceiver, Decoded};
+use burst::BurstReceiver;
 
 const CHANNEL_TAPS: usize = 129;
 
@@ -35,6 +35,13 @@ const SOG_UNAVAILABLE: u64 = 1_023;
 const COG_INVALID: u64 = 3_600;
 const HEADING_UNAVAILABLE: u16 = 511;
 const COORD_UNITS_PER_DEGREE: f64 = 600_000.0;
+/// Type 27 long-range broadcasts give positions in tenths of a minute.
+const LONG_RANGE_UNITS_PER_DEGREE: f64 = 600.0;
+const LONG_RANGE_SOG_UNAVAILABLE: u64 = 63;
+const LONG_RANGE_COG_UNAVAILABLE: u64 = 511;
+/// Where an aid-to-navigation report's name extension starts.
+const AID_NAME_EXTENSION_AT: usize = 272;
+const AID_NAME_EXTENSION_CHARS: usize = 14;
 
 const MAX_PAYLOAD_CHARS: usize = 60;
 
@@ -55,7 +62,6 @@ pub struct AisChannelRx {
     letter: char,
     seq: u8,
     burst: BurstReceiver,
-    decoded: Vec<Decoded>,
     mapping: Mapping,
 }
 
@@ -96,36 +102,42 @@ impl NativeChannel for AisChannelRx {
             letter: p.ais_channel.letter(),
             seq: 0,
             burst: BurstReceiver::new(),
-            decoded: Vec::new(),
             mapping: Mapping::natural(2),
         })
     }
 }
 
 impl Channel for AisChannelRx {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let p = params(&settings)?;
         self.letter = p.ais_channel.letter();
         Ok(())
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
-        self.decoded.clear();
         self.burst.set_tapping(out.symbols.wanted());
-        self.burst.process(iq, &mut self.decoded);
-        self.tap(out);
-        for decoded in &self.decoded {
-            let Some((payload, _fcs)) = decoded.frame.split_last_chunk::<2>() else {
-                continue;
-            };
-            let bits = payload.len() * 8;
-            let fill = (6 - bits % 6) % 6;
-            let nmea = sentences(&armour(payload, bits), fill, self.letter, &mut self.seq);
-            if let Some(message) = decode(payload, bits, self.letter, nmea) {
+        let (letter, seq) = (self.letter, &mut self.seq);
+        self.burst.process(iq, |frame| {
+            if let Some(message) = read(frame, letter, seq) {
                 out.events.push(DecoderEvent::of(&message));
             }
-        }
+        });
+        out.book(&mut self.burst.lost);
+        self.tap(out);
     }
+}
+
+/// The message a frame carries, its FCS cut off.
+fn read(frame: &[u8], letter: char, seq: &mut u8) -> Option<AisMessage> {
+    let (payload, _fcs) = frame.split_last_chunk::<2>()?;
+    let bits = payload.len() * 8;
+    let fill = (6 - bits % 6) % 6;
+    let nmea = sentences(&armour(payload, bits), fill, letter, seq);
+    decode(payload, bits, letter, nmea)
 }
 
 struct PositionLayout {
@@ -170,7 +182,18 @@ fn decode(msg: &[u8], bits: usize, letter: char, nmea: String) -> Option<AisMess
             out.nav_status = Some(bits_be(msg, 38, 4) as u8);
             read_position(msg, &CLASS_A_POSITION, &mut out);
         }
+        4 | 11 if bits >= 168 => read_lat_lon(msg, 79, 107, &mut out),
+        9 if bits >= 168 => read_sar_position(msg, &mut out),
         18 if bits >= 168 => read_position(msg, &CLASS_B_POSITION, &mut out),
+        19 if bits >= 312 => {
+            read_position(msg, &CLASS_B_POSITION, &mut out);
+            out.name = text(msg, 143, 20);
+        }
+        21 if bits >= AID_NAME_EXTENSION_AT => {
+            out.name = aid_name(msg, bits);
+            read_lat_lon(msg, 164, 192, &mut out);
+        }
+        27 if bits >= 96 => read_long_range(msg, &mut out),
         5 if bits >= 424 => {
             out.call_sign = text(msg, 70, 7);
             out.name = text(msg, 112, 20);
@@ -191,12 +214,47 @@ fn decode(msg: &[u8], bits: usize, letter: char, nmea: String) -> Option<AisMess
 fn read_position(msg: &[u8], layout: &PositionLayout, out: &mut AisMessage) {
     let sog = bits_be(msg, layout.sog, 10);
     out.sog_kt = (sog != SOG_UNAVAILABLE).then(|| sog as f64 / 10.0);
-    out.lon = coord(signed(msg, layout.lon, 28), 180.0);
-    out.lat = coord(signed(msg, layout.lat, 27), 90.0);
-    let cog = bits_be(msg, layout.cog, 12);
-    out.cog_deg = (cog < COG_INVALID).then(|| cog as f64 / 10.0);
+    read_lat_lon(msg, layout.lon, layout.lat, out);
+    read_cog(msg, layout.cog, out);
     let heading = bits_be(msg, layout.heading, 9) as u16;
     out.heading_deg = (heading != HEADING_UNAVAILABLE).then_some(heading);
+}
+
+fn read_lat_lon(msg: &[u8], lon: usize, lat: usize, out: &mut AisMessage) {
+    out.lon = coord(signed(msg, lon, 28), COORD_UNITS_PER_DEGREE, 180.0);
+    out.lat = coord(signed(msg, lat, 27), COORD_UNITS_PER_DEGREE, 90.0);
+}
+
+fn read_cog(msg: &[u8], at: usize, out: &mut AisMessage) {
+    let cog = bits_be(msg, at, 12);
+    out.cog_deg = (cog < COG_INVALID).then(|| cog as f64 / 10.0);
+}
+
+/// A type 9 search and rescue aircraft report: the Class A layout with speed in whole knots.
+fn read_sar_position(msg: &[u8], out: &mut AisMessage) {
+    let sog = bits_be(msg, CLASS_A_POSITION.sog, 10);
+    out.sog_kt = (sog != SOG_UNAVAILABLE).then_some(sog as f64);
+    read_lat_lon(msg, CLASS_A_POSITION.lon, CLASS_A_POSITION.lat, out);
+    read_cog(msg, CLASS_A_POSITION.cog, out);
+}
+
+fn read_long_range(msg: &[u8], out: &mut AisMessage) {
+    out.lon = coord(signed(msg, 44, 18), LONG_RANGE_UNITS_PER_DEGREE, 180.0);
+    out.lat = coord(signed(msg, 62, 17), LONG_RANGE_UNITS_PER_DEGREE, 90.0);
+    let sog = bits_be(msg, 79, 6);
+    out.sog_kt = (sog != LONG_RANGE_SOG_UNAVAILABLE).then_some(sog as f64);
+    let cog = bits_be(msg, 85, 9);
+    out.cog_deg = (cog != LONG_RANGE_COG_UNAVAILABLE).then_some(cog as f64);
+}
+
+/// An aid to navigation's name with the extension that follows the fixed fields.
+fn aid_name(msg: &[u8], bits: usize) -> Option<String> {
+    let chars = ((bits - AID_NAME_EXTENSION_AT) / 6).min(AID_NAME_EXTENSION_CHARS);
+    match (text(msg, 43, 20), text(msg, AID_NAME_EXTENSION_AT, chars)) {
+        (Some(name), Some(extension)) => Some(name + &extension),
+        (name, None) => name,
+        (None, extension) => extension,
+    }
 }
 
 fn signed(msg: &[u8], offset: usize, len: usize) -> i64 {
@@ -208,8 +266,8 @@ fn signed(msg: &[u8], offset: usize, len: usize) -> i64 {
     }
 }
 
-fn coord(raw: i64, limit_deg: f64) -> Option<f64> {
-    let deg = raw as f64 / COORD_UNITS_PER_DEGREE;
+fn coord(raw: i64, units_per_degree: f64, limit_deg: f64) -> Option<f64> {
+    let deg = raw as f64 / units_per_degree;
     (deg.abs() <= limit_deg).then_some(deg)
 }
 
@@ -338,7 +396,7 @@ mod tests {
     }
 
     fn channel(ais_channel: AisChannel) -> AisChannelRx {
-        AisChannelRx::new(ChannelCtx { input_rate: RATE }, ais_settings(ais_channel)).unwrap()
+        AisChannelRx::new(ChannelCtx::at(RATE), ais_settings(ais_channel)).unwrap()
     }
 
     fn report() -> PositionReport {
@@ -354,7 +412,7 @@ mod tests {
     }
 
     fn run_blocks(
-        chan: &mut AisChannelRx,
+        chan: &mut impl Channel,
         iq: &[Complex<f32>],
         sizes: &[usize],
     ) -> Vec<AisMessage> {
@@ -551,9 +609,9 @@ mod tests {
     #[test]
     fn an_undecoded_message_type_still_reports_its_sender_and_sentence() {
         let mut payload = position_payload(&report());
-        payload[..6].copy_from_slice(&[false, false, false, true, false, false]);
+        payload[..6].copy_from_slice(&[false, false, false, true, true, false]);
         let m = only(run(&transmission(&payload)));
-        assert_eq!(m.msg_type, 4);
+        assert_eq!(m.msg_type, 6);
         assert_eq!(m.mmsi, 244_670_316);
         assert_eq!(
             (m.lat, m.lon, m.sog_kt, m.nav_status),
@@ -608,6 +666,26 @@ mod tests {
         let iq = framed(corrupted_burst(&payload, 100, RATE));
         assert!(run(&select(&iq)).is_empty());
         assert_eq!(only(run(&transmission(&payload))).mmsi, 244_670_316);
+    }
+
+    #[test]
+    fn a_burst_no_retry_mends_counts_as_rejected() {
+        let payload = position_payload(&report());
+        let mut chan = sdrmm_decoder_test_support::Tallied::new(channel(AisChannel::A));
+        let iq = select(&framed(corrupted_burst(&payload, 100, RATE)));
+        assert!(run_blocks(&mut chan, &iq, &[997]).is_empty());
+        assert!(
+            chan.losses().rejected() >= 1,
+            "rejected {}",
+            chan.losses().rejected()
+        );
+
+        let mut chan = sdrmm_decoder_test_support::Tallied::new(channel(AisChannel::A));
+        assert_eq!(
+            run_blocks(&mut chan, &transmission(&payload), &[997]).len(),
+            1
+        );
+        assert_eq!(chan.losses().rejected(), 0);
     }
 
     #[test]
@@ -717,19 +795,20 @@ mod tests {
     #[test]
     fn mismatched_params_variant_is_rejected() {
         let mut chan = channel(AisChannel::A);
-        let err = chan.apply(settings(ChannelParams::bare("am")));
-        assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
-        let built = AisChannelRx::new(
-            ChannelCtx { input_rate: RATE },
+        let err = chan.apply(
             settings(ChannelParams::bare("am")),
+            &mut ChannelOutputs::default(),
         );
+        assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
+        let built = AisChannelRx::new(ChannelCtx::at(RATE), settings(ChannelParams::bare("am")));
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
     }
 
     #[test]
     fn apply_switches_the_reported_channel_letter() {
         let mut chan = channel(AisChannel::A);
-        chan.apply(ais_settings(AisChannel::B)).unwrap();
+        chan.apply(ais_settings(AisChannel::B), &mut ChannelOutputs::default())
+            .unwrap();
         let msgs = run_blocks(
             &mut chan,
             &transmission(&position_payload(&report())),
@@ -807,12 +886,7 @@ mod tests {
 
     #[test]
     fn wrong_input_rate_is_rejected() {
-        let built = AisChannelRx::new(
-            ChannelCtx {
-                input_rate: 240_000.0,
-            },
-            ais_settings(AisChannel::A),
-        );
+        let built = AisChannelRx::new(ChannelCtx::at(240_000.0), ais_settings(AisChannel::A));
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
     }
 
@@ -868,6 +942,51 @@ mod tests {
                 m.lon
             );
         }
+    }
+
+    fn reference(payload: &str) -> AisMessage {
+        let octets = sdrmm_dsp::pack_msb(&armoured_bits(payload));
+        decode(&octets, octets.len() * 8, 'A', String::new()).unwrap()
+    }
+
+    fn assert_at(m: &AisMessage, lat: f64, lon: f64) {
+        let near = |got: Option<f64>, want: f64| got.is_some_and(|v| (v - want).abs() < 1e-4);
+        assert!(near(m.lat, lat) && near(m.lon, lon), "{m:?}");
+    }
+
+    #[test]
+    fn base_stations_and_sar_aircraft_decode_their_published_positions() {
+        let base = reference("403OviQuMGCqWrRO9>E6fE700@GO");
+        assert_eq!((base.msg_type, base.mmsi), (4, 3_669_702));
+        assert_at(&base, 36.883_767, -76.352_362);
+
+        let sar = reference("91b55wi;hbOS@OdQAC062Ch2089h");
+        assert_eq!((sar.msg_type, sar.mmsi), (9, 111_232_511));
+        assert_at(&sar, 58.144, -6.278_843);
+        assert_eq!((sar.sog_kt, sar.cog_deg), (Some(42.0), Some(154.5)));
+    }
+
+    #[test]
+    fn extended_class_b_aids_and_long_range_reports_decode() {
+        let class_b = reference("C5N3SRgPEnJGEBT>NhWAwwo862PaLELTBJ:V00000000S0D:R220");
+        assert_eq!((class_b.msg_type, class_b.mmsi), (19, 367_059_850));
+        assert_eq!(class_b.name.as_deref(), Some("CAPT.J.RIMES"));
+        assert_at(&class_b, 29.543_695, -88.810_392);
+        assert_eq!((class_b.sog_kt, class_b.cog_deg), (Some(8.7), Some(335.9)));
+        assert_eq!(class_b.heading_deg, None);
+
+        let aid = reference("E1mg=5J1T4W0h97aRh6ba84<h2d;W:Te=eLvH50```q:D44QDlp0C1DU00");
+        assert_eq!((aid.msg_type, aid.mmsi), (21, 123_456_789));
+        assert_eq!(aid.name.as_deref(), Some("CHINA ROSE MURPHY EXPRESS ALERT"));
+        assert_at(&aid, 47.920_618, -122.698_592);
+
+        let long_range = reference("KC5E2b@U19PFdLbL");
+        assert_eq!((long_range.msg_type, long_range.mmsi), (27, 206_914_217));
+        assert_at(&long_range, 4.84, 137.023_333);
+        assert_eq!(
+            (long_range.sog_kt, long_range.cog_deg),
+            (Some(57.0), Some(167.0))
+        );
     }
 
     #[test]

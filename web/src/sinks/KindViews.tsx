@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { FaceWell } from "../canvas/nodes/NodeShell";
 import { Button } from "../components/BaseControls";
 import { TABLE_CELL, TABLE_HEAD } from "../components/controls";
 import {
@@ -15,6 +16,7 @@ import { HUE_COLOR } from "./hues";
 import { Pictures } from "./Pictures";
 import { formatNumber, formatValue } from "./values";
 import {
+  carriedFields,
   fieldNumber,
   type MeterView,
   meterLevel,
@@ -31,7 +33,6 @@ import {
 } from "./viewData";
 
 const PANE = "flex flex-col gap-2 p-3";
-const EMPTY = "p-3 text-sm text-ink-dim";
 
 /** Every layout a kind declares, in its order, over one source's events of that kind. */
 export function KindViews({
@@ -75,20 +76,16 @@ function OneView({
     case "trend":
       return <FieldTrend records={group.records} view={view} now={now} />;
     case "picture":
-      return pictures.length === 0 ? (
-        <span className={`${EMPTY} block`}>No picture yet.</span>
-      ) : (
-        <Pictures pictures={pictures} limit={1} />
-      );
+      return pictures.length === 0 ? <FaceWell /> : <Pictures pictures={pictures} limit={1} />;
   }
 }
 
 function DeclaredTable({ group, view, now }: { group: SinkGroup; view: TableView; now: number }) {
   const rows = tableRows(group, view.key);
-  const columns = namedColumns(
-    view.columns,
-    rows.map((row) => row.fields),
-  );
+  const columns = namedColumns(view.columns, [
+    ...rows.map((row) => row.fields),
+    ...carriedFields(group),
+  ]);
   return (
     <ViewTable
       rows={rows}
@@ -115,9 +112,6 @@ export function ViewTable({
   now: number;
 }) {
   const [sort, setSort] = useState(initialSort);
-  if (rows.length === 0) {
-    return <span className={`${EMPTY} block`}>Nothing yet.</span>;
-  }
   return (
     <div className={`${PANE} overflow-x-auto`}>
       <table className="w-full border-collapse">
@@ -228,19 +222,17 @@ function TableRow({
 function FieldMeter({ records, view }: { records: readonly DecodedRecord[]; view: MeterView }) {
   const field = newestField(records, view.field);
   const value = fieldNumber(field);
-  if (field === undefined || value === null) {
-    return <span className={`${EMPTY} block`}>No reading yet.</span>;
-  }
-  const text = formatValue(field.value);
+  const label = field?.label ?? view.field;
+  const text = field === undefined || value === null ? "-" : formatValue(field.value);
   return (
     <div className="px-3 py-2">
       <MeterRow
-        label={field.label}
-        title={`${field.label}, ${rangeText(field, view)}`}
+        label={label}
+        title={`${label}, ${rangeText(field, view)}`}
         meter={
           <MeterBar
-            label={field.label}
-            value={meterLevel(value, view.min, view.max)}
+            label={label}
+            value={value === null ? 0 : meterLevel(value, view.min, view.max)}
             valueText={text}
           />
         }
@@ -250,8 +242,8 @@ function FieldMeter({ records, view }: { records: readonly DecodedRecord[]; view
   );
 }
 
-function rangeText(field: Field, view: MeterView): string {
-  if (field.value.type !== "number") {
+function rangeText(field: Field | undefined, view: MeterView): string {
+  if (field?.value.type !== "number") {
     return `${view.min} to ${view.max}`;
   }
   const { unit, digits } = field.value.value;
@@ -277,9 +269,6 @@ function FieldTrend({
 }) {
   const series = trendSeries(records, view.fields, view.window_s, now);
   const range = trendRange(series);
-  if (range === null) {
-    return <span className={`${EMPTY} block`}>No reading yet.</span>;
-  }
   const window = { windowS: view.window_s, nowMs: now };
   return (
     <div className={PANE}>
@@ -290,16 +279,17 @@ function FieldTrend({
         role="img"
         aria-label={`Last ${view.window_s} s`}
       >
-        {series.map((one, index) => (
-          <polyline
-            key={one.key}
-            points={trendLine(one.points, range, window, { width: TREND_W, height: TREND_H })}
-            fill="none"
-            stroke={seriesColor(index)}
-            strokeWidth={1.5}
-            vectorEffect="non-scaling-stroke"
-          />
-        ))}
+        {range !== null &&
+          series.map((one, index) => (
+            <polyline
+              key={one.key}
+              points={trendLine(one.points, range, window, { width: TREND_W, height: TREND_H })}
+              fill="none"
+              stroke={seriesColor(index)}
+              strokeWidth={1.5}
+              vectorEffect="non-scaling-stroke"
+            />
+          ))}
       </svg>
       <span className="flex flex-wrap gap-3 font-mono text-2xs text-ink-faint">
         {series.map((one, index) => (

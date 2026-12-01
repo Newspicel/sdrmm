@@ -326,7 +326,7 @@ impl Message {
             Self::IndividualCall(call) => {
                 call_frame(&mut frame, call, Some(false), "Individual call");
             }
-            Self::AllCall(call) => call_frame(&mut frame, call, None, "All call"),
+            Self::AllCall(call) => call_frame(&mut frame, call, Some(true), "All call"),
             Self::DataCall { target, group, lcn } => {
                 frame.opcode = Some("Data call".to_owned());
                 frame.destination = Some(target);

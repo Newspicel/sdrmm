@@ -11,13 +11,13 @@ use sdrmm_wire::{
 };
 use tokio::{
     sync::broadcast::{self, error::RecvError},
-    task::JoinHandle,
     time::Instant,
 };
 
 use crate::{
     AppState, control,
     resolved::{self, Resolved},
+    supervise::{Owned, Panicked},
     survey::{Radio, measure::measure_dbfs},
 };
 
@@ -66,7 +66,7 @@ struct Plan {
 struct Session {
     wiring: Wiring,
     status: SkyScanStatus,
-    task: Option<JoinHandle<()>>,
+    task: Option<Owned<()>>,
     generation: u64,
 }
 
@@ -76,9 +76,7 @@ impl Session {
     }
 
     fn halt(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
+        self.task = None;
         self.generation = self.generation.wrapping_add(1);
         self.status.running = false;
     }
@@ -100,6 +98,14 @@ impl Session {
             rotator,
         })
     }
+}
+
+/// What a patch change did: the statuses it changed and the scans it stopped mid-run, whose
+/// pointing bids must be withdrawn since their tasks never reach their own release.
+#[derive(Default)]
+struct Applied {
+    changed: Vec<SkyScanStatus>,
+    halted: Vec<String>,
 }
 
 #[derive(Default)]
@@ -146,7 +152,13 @@ impl SkyScanHub {
                     session.status.waiting = None;
                     session.status.shape(&plan.settings);
                     session.status.running = true;
-                    session.task = spawn(state, node, plan, session.generation);
+                    let generation = session.generation;
+                    let scan = run(state.clone(), node.to_owned(), plan, generation);
+                    let (app, crashed) = (state.clone(), node.to_owned());
+                    let crashed = move |panicked: &Panicked| {
+                        end(&app, &crashed, generation, Some(panicked.shown()));
+                    };
+                    session.task = Some(state.supervisor.task_once("sky scan", scan, crashed));
                 }
                 SurveyAction::Stop => session.halt(),
                 SurveyAction::Clear => {
@@ -164,7 +176,7 @@ impl SkyScanHub {
         Ok(status)
     }
 
-    fn apply(&self, wanted: HashMap<String, Wiring>) -> Vec<SkyScanStatus> {
+    fn apply(&self, wanted: HashMap<String, Wiring>) -> Applied {
         let mut sessions = self.lock();
         sessions.retain(|node, session| {
             let keep = wanted.contains_key(node);
@@ -173,7 +185,7 @@ impl SkyScanHub {
             }
             keep
         });
-        let mut changed = Vec::new();
+        let mut applied = Applied::default();
         for (node, wiring) in wanted {
             let session = sessions.entry(node.clone()).or_default();
             if session.wiring == wiring && session.status.node == node {
@@ -182,6 +194,7 @@ impl SkyScanHub {
             if session.status.running {
                 session.halt();
                 session.status.waiting = Some(REWIRED.to_owned());
+                applied.halted.push(node.clone());
             }
             session.status.node = node;
             if session.wiring.settings != wiring.settings {
@@ -189,9 +202,9 @@ impl SkyScanHub {
             }
             session.status.shape(&wiring.settings);
             session.wiring = wiring;
-            changed.push(session.view());
+            applied.changed.push(session.view());
         }
-        changed
+        applied
     }
 
     fn record(
@@ -222,19 +235,17 @@ impl SkyScanHub {
     }
 }
 
-fn spawn(state: &AppState, node: &str, plan: Plan, generation: u64) -> Option<JoinHandle<()>> {
-    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-        tracing::warn!(node, "no runtime: the sky scan cannot run");
-        return None;
-    };
-    Some(runtime.spawn(run(state.clone(), node.to_owned(), plan, generation)))
-}
-
 async fn run(state: AppState, node: String, plan: Plan, generation: u64) {
     let error = sweep(&state, &node, &plan, generation).await.err();
-    if let Some(status) = state.sky_scans.finish(&node, generation, error) {
-        release(&state, &node);
-        emit(&state, status);
+    end(&state, &node, generation, error);
+}
+
+/// Ends the run `generation` of a scan: it reads stopped, with `error` if it has one, and
+/// gives up its pointing bid.
+fn end(state: &AppState, node: &str, generation: u64, error: Option<String>) {
+    if let Some(status) = state.sky_scans.finish(node, generation, error) {
+        release(state, node);
+        emit(state, status);
     }
 }
 
@@ -435,9 +446,12 @@ fn wirings(resolved: &Resolved) -> HashMap<String, Wiring> {
 }
 
 pub(crate) fn follow(state: &AppState) {
-    resolved::follow(state, "sky scans", |state| {
-        let changed = state.sky_scans.apply(wirings(&state.resolved.current()));
-        for status in changed {
+    resolved::track(state, "sky scans", |state| {
+        let applied = state.sky_scans.apply(wirings(&state.resolved.current()));
+        for node in &applied.halted {
+            release(state, node);
+        }
+        for status in applied.changed {
             emit(state, status);
         }
     });

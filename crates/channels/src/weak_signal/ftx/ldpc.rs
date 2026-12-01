@@ -639,15 +639,6 @@ mod tests {
         })
     }
 
-    fn noise(seed: &mut u64) -> f32 {
-        let mut total = 0.0;
-        for _ in 0..12 {
-            *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-            total += (*seed >> 40) as f32 / (1u64 << 24) as f32;
-        }
-        total - 6.0
-    }
-
     #[test]
     fn every_codeword_satisfies_every_check() {
         for payload in [0u128, 1, 0x1234_5678_9abc_def0_1234, (1 << 77) - 1] {
@@ -676,12 +667,12 @@ mod tests {
         let payload = 0x1f00_ba11_c0ff_ee00_0042u128;
         let codeword = encode(payload);
         let mut decoder = Decoder::new(&Ft);
-        let mut seed = 7u64;
+        let mut rng = sdrmm_modem_test_support::ber::rng::Rng::new(7);
         let mut osd_wins = 0;
         for _ in 0..40 {
             let llr: [f32; N] = std::array::from_fn(|bit| {
                 let sign = if codeword[bit] == 1 { 1.0 } else { -1.0 };
-                2.0 * (sign * 0.9 + 0.95 * noise(&mut seed))
+                2.0 * (sign * 0.9 + 0.95 * rng.normal() as f32)
             });
             let bp = decoder.decode(&llr, 30, 0).map(|decoded| decoded.payload);
             let osd = decoder.decode(&llr, 30, 3).map(|decoded| decoded.payload);

@@ -1,5 +1,5 @@
 use sdrmm_wire::channel::ChannelStatus;
-use sdrmm_wire::present::{Unit, fields, number, percent, text_of};
+use sdrmm_wire::present::{Unit, face_fields, number, percent, text_of};
 use sdrmm_wire::processor::view::{EllipseView, ProcessorView};
 
 use super::{Hand, PolarimeterReading};
@@ -16,7 +16,7 @@ const fn hand_text(hand: Hand) -> &'static str {
 
 impl Report for PolarimeterReading {
     fn status(&self) -> ChannelStatus {
-        let readouts = fields(&[
+        let readouts = face_fields(&[
             ("i", "I", db(Some(self.i_db), 1)),
             ("degree", "Pol", percent(self.degree.clamp(0.0, 1.0))),
             ("q", "Q", number(Some(self.q), Unit::None, 2)),

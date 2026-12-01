@@ -3,8 +3,8 @@ use std::sync::LazyLock;
 use num_complex::Complex;
 use sdrmm_decoder::registry::Native;
 use sdrmm_decoder::{
-    AUDIO_RATE, Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_input_rate,
-    check_range,
+    AUDIO_RATE, Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, Tally,
+    check_input_rate,
 };
 use sdrmm_dsp::FmDemod;
 use sdrmm_modem::analog::subaudible::NrzReceiver;
@@ -51,27 +51,15 @@ static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescrip
 });
 
 fn params(settings: &ChannelSettings) -> Result<LtrParams, ChannelError> {
-    let params = sdrmm_decoder::settings_of::<LtrParams>(settings)?;
-    check_width(&params)?;
-    Ok(params)
-}
-
-fn check_width(params: &LtrParams) -> Result<(), ChannelError> {
-    check_range(
-        "LTR bandwidth",
-        "Hz",
-        params.bandwidth_hz,
-        WIDTHS_HZ[0]..=WIDTHS_HZ[1],
-    )
+    sdrmm_decoder::settings_within(settings, ltr_form)
 }
 
 fn occupied_band(params: &LtrParams) -> (f64, f64) {
     (-params.bandwidth_hz / 2.0, params.bandwidth_hz / 2.0)
 }
 
-fn channel_filter(params: &LtrParams) -> Result<FilterSpec, ChannelError> {
-    check_width(params)?;
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0))
+fn channel_filter(params: &LtrParams) -> FilterSpec {
+    FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0)
 }
 
 pub(crate) fn deviation_hz(params: &LtrParams) -> f64 {
@@ -99,29 +87,26 @@ impl NativeChannel for LtrChannel {
         let params = params(&settings)?;
         Ok(Self {
             discriminator: FmDemod::new(INPUT_RATE_HZ, deviation_hz(&params)),
-            detected: Vec::new(),
-            data: NrzReceiver::new(INPUT_RATE_HZ, BAUD),
-            soft: Vec::new(),
+            detected: ctx.block(),
+            data: NrzReceiver::new(INPUT_RATE_HZ, BAUD).holding(ctx.largest_block),
+            soft: ctx.block_at(BAUD),
             rail: Mapping::natural(2),
             framer: Framer::default(),
-            voice: FmVoice::new(INPUT_RATE_HZ),
+            voice: FmVoice::new(INPUT_RATE_HZ).holding(ctx.largest_block),
             call: CallState::default(),
         })
     }
 }
 
 impl Channel for LtrChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         self.discriminator = FmDemod::new(INPUT_RATE_HZ, deviation_hz(&params));
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.data.reset();
-        self.framer = Framer::default();
-        self.voice.reset();
-        self.call = CallState::default();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -130,7 +115,7 @@ impl Channel for LtrChannel {
         self.data.soft(&self.detected, &mut self.soft);
         out.symbols.levels(&self.soft, &[], &self.rail, BAUD, 0.0);
         for &level in &self.soft {
-            if let Some(word) = self.framer.push(level >= 0.0) {
+            if let Some(word) = self.framer.push(level >= 0.0, out.losses_mut()) {
                 self.call.heard(word, out);
             }
         }
@@ -143,10 +128,6 @@ impl Channel for LtrChannel {
             out.audio_rate = AUDIO_RATE;
         }
     }
-
-    fn rejected(&self) -> u32 {
-        self.framer.rejected
-    }
 }
 
 /// Finds words in the bit stream. A word found alone could be chance, so the stream locks
@@ -158,11 +139,10 @@ struct Framer {
     countdown: u32,
     locked: bool,
     misses: u32,
-    rejected: u32,
 }
 
 impl Framer {
-    fn push(&mut self, bit: bool) -> Option<Word> {
+    fn push(&mut self, bit: bool, losses: &mut Tally) -> Option<Word> {
         self.register = self.register << 1 | u64::from(bit);
         if self.countdown > 1 {
             self.countdown -= 1;
@@ -184,7 +164,7 @@ impl Framer {
             }
             (None, true) => {
                 if self.locked {
-                    self.rejected = self.rejected.saturating_add(1);
+                    losses.reject(1);
                     self.misses += 1;
                     self.locked = self.misses < MAX_MISSES;
                     if self.locked {
@@ -286,7 +266,7 @@ fn frame(meaning: Meaning, word: Word) -> DvFrame {
 
 pub(crate) fn ltr_decoder() -> Native<LtrParams> {
     Native::new::<LtrChannel>(occupied_band)
-        .filter(channel_filter)
+        .filter(|params| Ok(channel_filter(params)))
         .form(ltr_form)
         .kinds(ltr_kinds)
         .trunking(trunk::trunking())

@@ -189,7 +189,7 @@ fn grid_field(value: u32) -> Option<String> {
     if value < NGBASE {
         return Some(locator(value));
     }
-    Some(match value - NGBASE - 1 {
+    Some(match value.checked_sub(NGBASE + 1)? {
         0 => String::new(),
         n @ 1..=30 => format!("-{n:02}"),
         n @ 31..=60 => format!("R-{:02}", n - 30),
@@ -440,6 +440,14 @@ mod tests {
     fn call_value(call: &str) -> u32 {
         let words = pack(&format!("{call} {call}")).expect("packs");
         fields(&words).first
+    }
+
+    #[test]
+    fn the_unused_first_report_slot_is_refused() {
+        let call = u128::from(call_value("K1ABC"));
+        let bits = call << 44 | call << 16 | u128::from(NGBASE);
+        let words: Words = std::array::from_fn(|i| (bits >> (66 - 6 * i) & 63) as u8);
+        assert_eq!(unpack(&words), None);
     }
 
     #[test]

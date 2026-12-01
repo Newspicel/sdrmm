@@ -13,6 +13,8 @@ use reqwest::Client;
 use sdrmm_dsp::audio::speech::Parakeet;
 use sdrmm_wire::{ModelState, SpeechModel, SpeechModelStatus};
 
+use crate::supervise;
+
 use download::{Download, Retry};
 
 /// How long the download may stall before it counts as broken; the whole file takes minutes.
@@ -22,6 +24,14 @@ const RETRY: Retry = Retry {
     attempts: 8,
     pause: Duration::from_secs(3),
 };
+
+/// Why a model could not be removed.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Removal {
+    /// The fetch is still writing it; deleting now would let a retry put it back.
+    Downloading,
+    Failed(String),
+}
 
 #[derive(Default)]
 pub(crate) struct SpeechModels {
@@ -82,8 +92,10 @@ impl SpeechModels {
             active.insert(model, ModelState::Downloading { received: 0 });
         }
         let models = Arc::clone(self);
-        tokio::spawn(async move {
-            let outcome = models.fetch(model).await;
+        supervise::detach("speech model download", async move {
+            let outcome = supervise::catch(models.fetch(model))
+                .await
+                .unwrap_or_else(|panicked| Err(format!("Download crashed: {panicked}")));
             let mut active = locked(&models.active);
             match outcome {
                 Ok(()) => {
@@ -98,12 +110,13 @@ impl SpeechModels {
         true
     }
 
-    pub(crate) fn remove(&self, model: SpeechModel) -> Result<(), String> {
-        {
-            let mut active = locked(&self.active);
-            if matches!(active.get(&model), Some(ModelState::Failed { .. })) {
-                active.remove(&model);
-            }
+    pub(crate) fn remove(&self, model: SpeechModel) -> Result<(), Removal> {
+        let mut active = locked(&self.active);
+        if matches!(active.get(&model), Some(ModelState::Downloading { .. })) {
+            return Err(Removal::Downloading);
+        }
+        if matches!(active.get(&model), Some(ModelState::Failed { .. })) {
+            active.remove(&model);
         }
         locked(&self.loaded).remove(&model);
         for path in [self.path(model), self.partial(model)]
@@ -111,7 +124,7 @@ impl SpeechModels {
             .flatten()
         {
             if path.is_file() {
-                std::fs::remove_file(path).map_err(|error| error.to_string())?;
+                std::fs::remove_file(path).map_err(|error| Removal::Failed(error.to_string()))?;
             }
         }
         Ok(())
@@ -189,5 +202,25 @@ mod tests {
         };
         assert!(error.contains("not downloaded"), "{error}");
         assert_eq!(models.remove(SpeechModel::ParakeetTdtV3), Ok(()));
+    }
+
+    #[test]
+    fn a_model_on_its_way_is_not_removed() {
+        let models = SpeechModels::default();
+        let dir = tempfile::tempdir().unwrap();
+        models.set_dir(dir.path().to_path_buf());
+        let model = SpeechModel::ParakeetTdtV3;
+        let partial = models.partial(model).unwrap();
+        std::fs::write(&partial, b"half").unwrap();
+        locked(&models.active).insert(model, ModelState::Downloading { received: 4 });
+
+        assert_eq!(models.remove(model), Err(Removal::Downloading));
+        assert!(partial.is_file());
+        let state = models
+            .statuses()
+            .into_iter()
+            .find(|status| status.model == model)
+            .map(|status| status.state);
+        assert_eq!(state, Some(ModelState::Downloading { received: 4 }));
     }
 }

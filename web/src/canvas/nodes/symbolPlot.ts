@@ -225,7 +225,7 @@ export function drawTrend(
     ctx.lineJoin = "round";
     ctx.beginPath();
     for (let i = 0; i < trend.length; i++) {
-      const x = box.x + (i / (longest - 1)) * box.w;
+      const x = trendX(box, longest, trend.length, i);
       const y = toY(trend.sample(i));
       if (i === 0) {
         ctx.moveTo(x, y);
@@ -247,6 +247,11 @@ export function drawTrend(
   plotLabel(ctx, unit, box.x + box.w - 6, box.y + 11, "right");
   plotLabel(ctx, "older", box.x, box.y + box.h + 12);
   plotLabel(ctx, "now", box.x + box.w, box.y + box.h + 12, "right");
+}
+
+/** Right-aligns a series against the longest, so every series ends on the "now" edge. */
+export function trendX(box: PlotBox, longest: number, length: number, index: number): number {
+  return box.x + ((longest - length + index) / (longest - 1)) * box.w;
 }
 
 export function drawStates(

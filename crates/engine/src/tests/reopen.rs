@@ -20,7 +20,11 @@ fn processed(version: usize) -> u64 {
 struct ProbeRx(usize);
 
 impl Channel for ProbeRx {
-    fn apply(&mut self, _settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        _settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         Ok(())
     }
 
@@ -29,17 +33,24 @@ impl Channel for ProbeRx {
     }
 }
 
-/// A decoder standing in for one build of a plugin; `broken` builds refuse to open.
+/// A decoder standing in for one build of a plugin; `broken` builds refuse to open, and a
+/// build shapes `width_hz` down to its `widest_hz`.
 struct Probe {
     version: usize,
     broken: bool,
+    widest_hz: f64,
     descriptor: ChannelDescriptor,
 }
 
 fn probe(version: usize, broken: bool) -> Arc<dyn Decoder> {
+    capped(version, broken, f64::INFINITY)
+}
+
+fn capped(version: usize, broken: bool, widest_hz: f64) -> Arc<dyn Decoder> {
     Arc::new(Probe {
         version,
         broken,
+        widest_hz,
         descriptor: ChannelDescriptor {
             type_id: PROBE.to_owned(),
             name: "Probe".to_owned(),
@@ -80,9 +91,20 @@ impl Decoder for Probe {
     }
 
     fn normalize(&self, params: &ChannelParams) -> Result<ChannelParams, ChannelError> {
-        Ok(params.clone())
+        let mut shaped = ChannelParams::holding(PROBE, params.settings.clone());
+        if let Some(width_hz) = shaped
+            .settings
+            .get("width_hz")
+            .and_then(serde_json::Value::as_f64)
+        {
+            shaped.settings["width_hz"] = width_hz.min(self.widest_hz).into();
+        }
+        Ok(shaped)
     }
 }
+
+/// One test at a time swaps the plugins, which every engine shares.
+static PLUGINS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn probe_settings() -> ChannelSettings {
     ChannelSettings {
@@ -105,6 +127,7 @@ async fn runs(version: usize) {
 
 #[tokio::test]
 async fn a_replaced_decoder_reopens_its_running_channels_in_place() {
+    let _plugins = PLUGINS.lock().await;
     install_plugins(vec![probe(1, false)]).expect("probe installs");
     let engine = virtual_engine();
     let ds = engine.create_device_set("virtual:band").unwrap();
@@ -138,6 +161,48 @@ async fn a_replaced_decoder_reopens_its_running_channels_in_place() {
     .await
     .expect("the failed reopen is reported");
     assert!(refused.contains("broken build"), "{refused}");
+
+    install_plugins(Vec::new()).expect("probe leaves");
+    engine.remove_device_set(ds).unwrap();
+}
+
+#[tokio::test]
+async fn a_replaced_decoder_shapes_again_what_was_asked() {
+    let _plugins = PLUGINS.lock().await;
+    install_plugins(vec![capped(0, false, 1_000.0)]).expect("probe installs");
+    let engine = virtual_engine();
+    let ds = engine.create_device_set("virtual:band").unwrap();
+    let asked = serde_json::json!({ "width_hz": 5_000.0 });
+    let settings = ChannelSettings {
+        params: ChannelParams::holding(PROBE, asked.clone()),
+        ..probe_settings()
+    };
+    engine.add_channel(ds, 0, settings).unwrap();
+    let held = || {
+        engine.snapshot().device_sets[0].channels[0]
+            .settings
+            .params
+            .clone()
+    };
+    assert_eq!(held().settings["width_hz"], 1_000.0);
+    assert_eq!(held().asked, Some(asked.clone()));
+
+    let replaced = install_plugins(vec![capped(0, false, 2_000.0)]).expect("probe installs");
+    assert!(engine.reopen_decoders(&replaced).is_empty());
+    assert_eq!(held().settings["width_hz"], 2_000.0);
+    assert_eq!(held().asked, Some(asked.clone()));
+
+    let replaced = install_plugins(vec![capped(0, true, 3_000.0)]).expect("probe installs");
+    assert_eq!(engine.reopen_decoders(&replaced).len(), 1);
+    assert_eq!(
+        held().settings["width_hz"],
+        2_000.0,
+        "a channel left on its old decoder shows another's shaping"
+    );
+
+    let replaced = install_plugins(vec![probe(0, false)]).expect("probe installs");
+    assert!(engine.reopen_decoders(&replaced).is_empty());
+    assert_eq!(held(), ChannelParams::holding(PROBE, asked));
 
     install_plugins(Vec::new()).expect("probe leaves");
     engine.remove_device_set(ds).unwrap();

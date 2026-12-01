@@ -45,6 +45,8 @@ abstract class UniffiBindgenTask : DefaultTask() {
             "--quiet",
             "-p",
             "xtask-gen",
+            "--features",
+            "bindgen",
             "--bin",
             "uniffi-bindgen",
             "--",

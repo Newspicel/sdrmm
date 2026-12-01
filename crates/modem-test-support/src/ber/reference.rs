@@ -125,9 +125,11 @@ mod tests {
 
     use super::*;
     use crate::ber::{
+        Curve, catalog,
         impair::{Awgn, ChannelSpec, Impairment, signal_energy},
+        perf::require_baseline_write,
         rng::Rng,
-        sweep::{load_json, sweep_ber, worst_penalty_db, worst_penalty_db_vs_curve},
+        sweep::{load_json, save_json, sweep_ber, worst_penalty_db, worst_penalty_db_vs_curve},
         theory,
     };
 
@@ -220,26 +222,41 @@ mod tests {
         assert!(worst < 0.02, "worst statistic error {worst}");
     }
 
+    const STEM: &str = "bpsk_ideal_awgn";
+
     fn baseline_path() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
-            .join(crate::ber::catalog::BASELINE_DIR)
-            .join("bpsk_ideal_awgn.json")
+            .join(catalog::BASELINE_DIR)
+            .join(format!("{STEM}.json"))
+    }
+
+    /// The sweep the catalog commits the curve with.
+    fn full_curve() -> Curve {
+        let tier = catalog::measurement(STEM)
+            .expect("the ideal BPSK curve is registered")
+            .full;
+        sweep_ber(
+            &ideal_bpsk(),
+            &ChannelSpec::default(),
+            tier.grid,
+            tier.seed,
+            tier.min_errors,
+            tier.max_trial_bits,
+        )
+    }
+
+    #[test]
+    #[ignore = "rewrites the committed curve; needs SDRMM_WRITE_BASELINES=1"]
+    fn write_bpsk_baseline() {
+        require_baseline_write("ideal BPSK curve");
+        save_json(&full_curve(), &baseline_path()).unwrap();
     }
 
     #[test]
     #[ignore = "full gate: ~2e8 trial bits, run in release (see doc comment)"]
     fn bpsk_matches_erfc_full() {
-        let link = ideal_bpsk();
-        let points: Vec<f64> = (0..=10).map(f64::from).collect();
-        let curve = sweep_ber(
-            &link,
-            &ChannelSpec::default(),
-            &points,
-            0x5eed,
-            10_000,
-            50_000_000,
-        );
+        let curve = full_curve();
         for p in &curve.points {
             assert!(p.errors >= 100, "point {p:?} under the error floor");
         }

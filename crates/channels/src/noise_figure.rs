@@ -190,17 +190,17 @@ impl NativeChannel for NoiseFigureChannel {
 }
 
 impl Channel for NoiseFigureChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         self.meter.enr_db = params(&settings)?.enr_db;
         if settings.frequency_hz != self.frequency_hz {
             self.frequency_hz = settings.frequency_hz;
             self.reset();
         }
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.reset();
     }
 
     fn lo_artifact_at(&mut self, offset_hz: Option<f64>) {
@@ -223,6 +223,7 @@ impl Channel for NoiseFigureChannel {
 
 pub(crate) fn noise_figure_decoder() -> Native<NoiseFigureParams> {
     let decoder = Native::new::<NoiseFigureChannel>(|_| occupied_band())
+        .lossless("a measurement has no frames to lose")
         .filter(|_| Ok(channel_filter()))
         .form(noise_figure_form)
         .kinds(noise_figure_kinds);

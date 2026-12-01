@@ -7,5 +7,5 @@ pub(crate) fn wmbus_decoder() -> Positive {
         r#""device_type":7"#,
         r#""value":123.529"#,
     ])
-    .hearing(|| super::tests::fixture().heard())
+    .hearing(super::tests::fixture)
 }

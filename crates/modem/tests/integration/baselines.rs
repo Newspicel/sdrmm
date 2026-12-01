@@ -16,6 +16,10 @@ pub fn load_curve(stem: &str) -> Curve {
 }
 
 pub fn sensitivity(stem: &str) -> f64 {
-    limits::ebn0_at_ber(&load_curve(stem), SENSITIVITY_BER)
-        .expect("committed curve must bracket BER 1e-3")
+    sensitivity_at(stem, SENSITIVITY_BER)
+}
+
+pub fn sensitivity_at(stem: &str, ber: f64) -> f64 {
+    limits::ebn0_at_ber(&load_curve(stem), ber)
+        .unwrap_or_else(|| panic!("{stem} must bracket BER {ber:e}"))
 }

@@ -8,10 +8,10 @@ use sdrmm_wire::ChannelParams;
 use super::super::CHANNEL_RATE;
 use super::super::modulate::modulate;
 use super::super::sensitivity::{Found, Sent, es_n0_sigma, matches, traffic};
-use super::super::tests::Gaussian;
-use super::{USABLE_FRACTION, WidebandDecoder};
+use super::{MAX_FRAMES, USABLE_FRACTION, WidebandDecoder, most_bursts};
 use crate::IridiumChannel;
 use sdrmm_decoder::ChannelCtx;
+use sdrmm_decoder_test_support::allocations::{assert_first_find_holds, read};
 use sdrmm_decoder_test_support::{run_events, settings};
 
 const RATE: f64 = 2_500_000.0;
@@ -72,10 +72,7 @@ fn scene(
         placed.push(Placed { sent, offset_hz });
     }
     let sigma = es_n0_sigma(ES_N0_DB, power) * (rate / CHANNEL_RATE).sqrt() as f32;
-    let mut noise = Gaussian(31);
-    for sample in &mut iq {
-        *sample += noise.sample(sigma);
-    }
+    sdrmm_decoder_test_support::add_awgn(&mut iq, sigma, 31);
     (placed, iq)
 }
 
@@ -85,7 +82,7 @@ fn decode(rate: f64, iq: &[Complex<f32>]) -> Vec<(Found, f32)> {
     };
     let mut frames = Vec::new();
     for chunk in iq.chunks(65_536) {
-        decoder.process(chunk, &mut frames);
+        decoder.process(chunk, &mut |frame| frames.push(frame));
     }
     frames
         .into_iter()
@@ -122,9 +119,28 @@ fn decodes_bursts_across_the_span() {
 }
 
 #[test]
+fn bursts_past_the_held_room_are_counted_and_allocate_nothing() {
+    let rate = 1_000_000.0;
+    let mut decoder = WidebandDecoder::new(rate).expect("decoder");
+    let room = most_bursts(rate);
+    let found = decoder.detector.most_found();
+    assert!(
+        found > room,
+        "the detector can find more than the room holds"
+    );
+    decoder.found.extend(0..found);
+    let allocations = sdrmm_test_support::measure_allocs(|| decoder.start_bursts(0));
+    assert_eq!(allocations, 0);
+    assert_eq!(decoder.active.len(), found);
+    assert_eq!(decoder.lost.skipped() as usize, found - room);
+    decoder.finish_bursts(MAX_FRAMES, &mut |_| ());
+    assert!(decoder.active.is_empty());
+    assert_eq!(decoder.spare.len(), room, "every burst gave its room back");
+}
+
+#[test]
 fn noise_alone_decodes_nothing() {
-    let mut noise = Gaussian(77);
-    let iq: Vec<Complex<f32>> = (0..(RATE as usize)).map(|_| noise.sample(0.3)).collect();
+    let iq = sdrmm_decoder_test_support::awgn(RATE as usize, 0.3, 77);
     assert!(decode(RATE, &iq).is_empty());
 }
 
@@ -141,7 +157,7 @@ fn a_wide_channel_reports_where_the_burst_was() {
     );
     let (placed, iq) = scene(rate, &[-310_000.0], &[0.1], 0.2);
     let mut channel = IridiumChannel::new(
-        ChannelCtx { input_rate: rate },
+        ChannelCtx::at(rate),
         settings(ChannelParams::of(&params).expect("settings")),
     )
     .expect("channel");
@@ -156,13 +172,34 @@ fn a_wide_channel_reports_where_the_burst_was() {
     );
     assert!(
         IridiumChannel::new(
-            ChannelCtx {
-                input_rate: CHANNEL_RATE
-            },
+            ChannelCtx::at(CHANNEL_RATE),
             settings(ChannelParams::of(&params).expect("settings")),
         )
         .is_err()
     );
+}
+
+#[test]
+fn a_wide_channel_reads_its_bursts_twice_and_grows_nothing() {
+    let params = IridiumParams {
+        span: IridiumSpan::Mhz1,
+    };
+    let rate = 1_000_000.0;
+    let offsets = [-310_000.0, -41_667.0, 125_000.0, 330_000.0];
+    let (_, iq) = scene(rate, &offsets, &staggered(offsets.len()), 0.4);
+    let blocks: Vec<Vec<Complex<f32>>> = iq.chunks(65_536).map(<[_]>::to_vec).collect();
+    let mut channel = IridiumChannel::new(
+        ChannelCtx {
+            input_rate: rate,
+            largest_block: 65_536,
+        },
+        settings(ChannelParams::of(&params).expect("settings")),
+    )
+    .expect("channel");
+    let first = read(&mut channel, &blocks, rate);
+    let again = read(&mut channel, &blocks, rate);
+    assert!(first.handed_out >= offsets.len(), "{first}");
+    assert_first_find_holds("iridium wide", &first, &again);
 }
 
 #[test]
@@ -188,8 +225,7 @@ fn wideband_throughput() {
         .iter()
         .filter(|p| found.iter().any(|(f, _)| matches(&p.sent, f)))
         .count();
-    let mut noise = Gaussian(3);
-    let quiet: Vec<Complex<f32>> = (0..rate as usize).map(|_| noise.sample(0.3)).collect();
+    let quiet = sdrmm_decoder_test_support::awgn(rate as usize, 0.3, 3);
     let started = std::time::Instant::now();
     let silent = decode(rate, &quiet).len();
     let idle = started.elapsed().as_secs_f64();

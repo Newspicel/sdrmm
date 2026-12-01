@@ -89,6 +89,44 @@ fn mean_freq_hz(out: &[Complex<f32>], rate: f64) -> f64 {
     sum / (out.len() - 1) as f64 * rate / std::f64::consts::TAU
 }
 
+fn capacities(ddc: &Ddc) -> [usize; 4] {
+    [
+        ddc.mixed.capacity(),
+        ddc.work_in.capacity(),
+        ddc.work_out.capacity(),
+        ddc.staged.capacity(),
+    ]
+}
+
+#[test]
+fn a_block_it_holds_room_for_grows_no_buffer() {
+    for (input_rate, output_rate, block) in [
+        (240_000.0, 48_000.0, 262_144),
+        (240_000.0, 24_000.0, 65_536),
+        (240_000.0, 12_345.0, 100_000),
+        (240_000.0, 200_000.0, 4_096),
+        (240_000.0, 240_000.0, 8_192),
+        (48_000.0, 96_000.0, 4_096),
+        (FS_IN, FS_OUT, BLOCK),
+        (FS_IN, 37_000.0, 1_000),
+        (2_400_000.0, 2_000.0, 262_144),
+    ] {
+        let mut ddc = Ddc::new(input_rate, output_rate, 12_500.0).unwrap();
+        ddc.hold(block);
+        let held = capacities(&ddc);
+        let iq = tone_at_rate(1_000.0, input_rate, block);
+        let mut out = Vec::new();
+        for len in [block, 1, block / 3, block, 2_047.min(block), block] {
+            ddc.process(&iq[..len], &mut out);
+        }
+        assert_eq!(
+            capacities(&ddc),
+            held,
+            "{input_rate} to {output_rate} Hz in blocks of {block}"
+        );
+    }
+}
+
 #[test]
 fn reset_does_not_splice_old_filter_history_into_a_fresh_signal() {
     for (input_rate, output_rate) in [(240_000.0, 48_000.0), (240_000.0, 44_100.0)] {
@@ -207,6 +245,15 @@ fn tone_at_offset_lands_at_dc() {
     }
     let freq = mean_freq_hz(settled, FS_OUT);
     assert!(freq.abs() < 2.0, "residual frequency {freq} Hz");
+}
+
+#[test]
+fn a_far_offset_lands_on_dc_to_a_twentieth_of_a_hertz() {
+    let (input_rate, output_rate, offset) = (20_000_000.0, 48_000.0, 9_876_543.21);
+    let mut ddc = Ddc::new(input_rate, output_rate, offset).expect("rates");
+    let collected = run(&mut ddc, &tone_at_rate(offset, input_rate, 2_000_000));
+    let freq = mean_freq_hz(&collected[ddc.settling()..], output_rate);
+    assert!(freq.abs() < 0.05, "residual frequency {freq} Hz");
 }
 
 #[test]

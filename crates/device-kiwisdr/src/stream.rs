@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -8,7 +9,8 @@ use std::{
 
 use num_complex::Complex;
 use sdrmm_device::{
-    Block, BlockGap, CaptureStream, Next, Sample, SampleConverter, StreamFailure,
+    Block, CaptureStream, Loss, Next, Sample, SampleConverter, SequenceGap, Sequenced,
+    StreamFailure,
     net::{Incoming, SocketStop, WebSocket},
 };
 
@@ -19,7 +21,6 @@ use crate::{
 
 const SCALE: f32 = 1.0 / 32_768.0;
 const KEEPALIVE: Duration = Duration::from_secs(5);
-const NO_SEQ: u64 = u64::MAX;
 
 #[derive(Debug, Default)]
 pub(crate) struct IqConverter {
@@ -50,13 +51,11 @@ impl SampleConverter for IqConverter {
     fn reset(&mut self) {}
 }
 
-fn missing_frames(last: u64, seq: u32) -> u64 {
-    let Ok(last) = u32::try_from(last) else {
-        return 0;
-    };
-    match seq.wrapping_sub(last) {
-        step if step > u32::MAX / 2 => 0,
-        step => u64::from(step.saturating_sub(1)),
+/// The samples lost before a frame: the frames its sequence number skipped, each as long as it.
+fn frame_loss(sequence: &mut SequenceGap<u32>, seq: u32, pairs: usize) -> Loss {
+    match sequence.place(seq, 1) {
+        Sequenced::Skipped(frames) => Loss::exact(frames.saturating_mul(pairs as u64)),
+        _ => Loss::None,
     }
 }
 
@@ -65,7 +64,7 @@ pub(crate) struct KiwiStream {
     socket: Arc<WebSocket>,
     epoch: Instant,
     keepalive_ms: AtomicU64,
-    last_seq: AtomicU64,
+    sequence: Cell<SequenceGap<u32>>,
     overloaded: AtomicBool,
     ended: OnceLock<StreamFailure>,
 }
@@ -76,7 +75,7 @@ impl KiwiStream {
             socket,
             epoch: Instant::now(),
             keepalive_ms: AtomicU64::new(0),
-            last_seq: AtomicU64::new(NO_SEQ),
+            sequence: Cell::new(SequenceGap::ordered()),
             overloaded: AtomicBool::new(false),
             ended: OnceLock::new(),
         }
@@ -159,17 +158,14 @@ impl CaptureStream for KiwiStream {
         }
     }
 
-    fn dropped(&self) -> u64 {
-        0
-    }
-
-    fn block_gap(&self, block: &Block, _bytes_per_sample: u64) -> Option<BlockGap> {
-        let frame = snd(block)?;
-        let last = self.last_seq.swap(u64::from(frame.seq), Ordering::Relaxed);
-        Some(BlockGap {
-            exact: missing_frames(last, frame.seq) * frame.pairs() as u64,
-            estimated: 0,
-        })
+    fn loss(&self, block: &Block, _bytes_per_sample: u64) -> Loss {
+        let Some(frame) = snd(block) else {
+            return Loss::None;
+        };
+        let mut sequence = self.sequence.get();
+        let loss = frame_loss(&mut sequence, frame.seq, frame.pairs());
+        self.sequence.set(sequence);
+        loss
     }
 
     fn failure(&self) -> StreamFailure {
@@ -234,11 +230,14 @@ mod tests {
     }
 
     #[test]
-    fn sequence_gaps_count_the_frames_between() {
-        assert_eq!(missing_frames(NO_SEQ, 9), 0);
-        assert_eq!(missing_frames(1, 2), 0);
-        assert_eq!(missing_frames(1, 5), 3);
-        assert_eq!(missing_frames(u64::from(u32::MAX), 1), 1);
-        assert_eq!(missing_frames(5, 4), 0);
+    fn sequence_gaps_count_the_samples_of_the_frames_between() {
+        let mut sequence = SequenceGap::ordered();
+        assert_eq!(frame_loss(&mut sequence, 1, 512), Loss::None);
+        assert_eq!(frame_loss(&mut sequence, 2, 512), Loss::None);
+        assert_eq!(frame_loss(&mut sequence, 5, 512), Loss::exact(2 * 512));
+        assert_eq!(frame_loss(&mut sequence, 4, 512), Loss::None, "a restart");
+        let mut wrapping = SequenceGap::ordered();
+        assert_eq!(frame_loss(&mut wrapping, u32::MAX, 512), Loss::None);
+        assert_eq!(frame_loss(&mut wrapping, 1, 512), Loss::exact(512));
     }
 }

@@ -13,15 +13,8 @@ fn gpu() -> Arc<Context> {
     Arc::clone(crate::gpu::context().expect("GPU adapter"))
 }
 
-fn noise(len: usize, seed: u64) -> Vec<C32> {
-    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-    let mut next = move || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        (state >> 40) as f32 / (1u64 << 24) as f32 - 0.5
-    };
-    (0..len).map(|_| C32::new(next(), next())).collect()
+fn noise(len: usize, seed: u32) -> Vec<C32> {
+    sdrmm_decoder_test_support::complex_noise(2 * seed + 1, 0.5, len)
 }
 
 fn flat(values: &[C32]) -> Vec<[f32; 2]> {
@@ -119,7 +112,7 @@ fn every_power_of_two_from_16_to_2_22_matches_rustfft() {
     for bits in 4..=22 {
         let size = 1usize << bits;
         let batches = ((1usize << 16) / size).max(1) + 1;
-        let input = noise(size * batches, bits as u64);
+        let input = noise(size * batches, bits);
         for inverse in [false, true] {
             let data = upload(&context, &flat(&input));
             let fft = FftBatch::new(&context, &data, size, batches, inverse).expect("fft");
@@ -206,7 +199,7 @@ fn every_option_matches_rustfft() {
         for bits in [4, 5, 6, 10, 12, 13, 15, 17, 20] {
             let size = 1usize << bits;
             let batches = 3;
-            let input = noise(size * (batches + 1), bits as u64);
+            let input = noise(size * (batches + 1), bits);
             for inverse in [false, true] {
                 let data = upload(&context, &flat(&input));
                 let plan = Transforms {
@@ -265,10 +258,7 @@ fn windowed_loads_match_rustfft_of_windowed_hops() {
         let size = 1usize << bits;
         let (batches, count, hop) = (3, 2, size / 2 + 3);
         let window: Vec<f32> = (0..size).map(|i| 0.5 + i as f32 / size as f32).collect();
-        let streams = [
-            noise(2 * hop + size, bits as u64),
-            noise(2 * hop + size, 99),
-        ];
+        let streams = [noise(2 * hop + size, bits), noise(2 * hop + size, 99)];
         let inputs: Vec<_> = streams.iter().map(|s| upload(&context, &flat(s))).collect();
         let params = crate::gpu::compute::initialized(&context, &[hop as u32, count as u32]);
         let window_buffer = crate::gpu::compute::initialized(&context, &window);

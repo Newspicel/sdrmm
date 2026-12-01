@@ -1,9 +1,9 @@
 use super::{
-    Parakeet,
+    Parakeet, SpeechError,
     matmul::{HalfMatrix, matmul},
     vocab::Vocab,
 };
-use crate::math::neural::f32_to_f16;
+use crate::math::neural::{Graph, Weights, f32_to_f16};
 
 const RATE: f64 = 16_000.0;
 
@@ -74,6 +74,49 @@ fn silence_too_short_to_frame_is_no_text() {
 #[test]
 fn a_file_that_is_not_a_speech_model_is_refused() {
     assert!(Parakeet::load(b"SDRMMNN1".to_vec()).is_err());
+}
+
+fn altered(change: impl FnOnce(&mut Graph)) -> Vec<u8> {
+    let mut graph = Graph::decode(include_bytes!("fixtures/tiny.sdrmmnn")).unwrap();
+    change(&mut graph);
+    graph.encode()
+}
+
+fn tensor<'a>(graph: &'a mut Graph, name: &str) -> &'a mut Weights {
+    let at = graph
+        .meta("tensors")
+        .unwrap()
+        .split('\n')
+        .position(|tensor| tensor == name)
+        .unwrap();
+    graph.values[at].data.as_mut().unwrap()
+}
+
+#[test]
+fn a_model_whose_shapes_do_not_fit_is_refused_at_load() {
+    let no_heads = altered(|graph| {
+        for (key, value) in &mut graph.meta {
+            if key.as_str() == "heads" {
+                *value = "0".into();
+            }
+        }
+    });
+    assert!(matches!(
+        Parakeet::load(no_heads),
+        Err(SpeechError::Model(_))
+    ));
+    let short_joint = altered(|graph| match tensor(graph, "joint.weight") {
+        Weights::F32(data) => {
+            data.pop();
+        }
+        Weights::F16(data) => {
+            data.pop();
+        }
+    });
+    assert!(matches!(
+        Parakeet::load(short_joint),
+        Err(SpeechError::Model(_))
+    ));
 }
 
 #[test]

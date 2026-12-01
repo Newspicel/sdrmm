@@ -29,6 +29,12 @@ pub struct LinkConfig {
     pub precoding: Precoding,
     /// Files assembled at once, across all virtual channels and APIDs.
     pub sessions: usize,
+    /// The longest file taken, headers and expanded data. One that announces more is given up
+    /// at its header and counted lost.
+    pub longest_file: usize,
+    /// Bytes held for all of them, lent to each as its header announces its length. A file
+    /// there is no room left for is given up at its header and counted lost.
+    pub file_room: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -103,7 +109,7 @@ impl XritLink {
             channels: (0..VCID_COUNT)
                 .map(|_| Depacketizer::new(LAYOUT, PACKET_CAPACITY))
                 .collect(),
-            sessions: SessionAssembler::new(config.sessions),
+            sessions: SessionAssembler::new(config.sessions, config.longest_file, config.file_room),
             frames: 0,
             frames_corrected: 0,
             frames_failed: 0,
@@ -154,6 +160,17 @@ impl XritLink {
             channel.reset();
         }
         self.sessions.reset();
+    }
+
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        let symbols = block.div_ceil(self.sps) + 1;
+        self.coarse.reserve(block);
+        self.demod.hold(block);
+        self.symbols.reserve(symbols);
+        self.soft.reserve(symbols);
+        self
     }
 
     pub fn process(&mut self, iq: &[Complex<f32>], on_file: &mut impl FnMut(TransportFile<'_>)) {

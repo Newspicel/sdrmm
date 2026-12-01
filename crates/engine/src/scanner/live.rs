@@ -285,9 +285,7 @@ impl Scan {
         if self.settings.mode == ScanMode::All || self.in_sweep || !self.plan_could_fit(rate) {
             return Ok(());
         }
-        let mut rx = engine
-            .subscribe_spectrum(self.ds, self.stream)
-            .map_err(|e| Halt::Failed(e.to_string()))?;
+        let mut rx = self.subscribe(engine, self.stream)?;
         if !self.framed(engine, &mut rx)? {
             return Ok(());
         }
@@ -413,12 +411,12 @@ impl Scan {
         rx: &mut Receiver<SpectrumSnapshot>,
         hz: f64,
     ) -> Result<(), Halt> {
+        self.steer(engine, rx, hz)?;
         {
             let mut status = lock_status(&self.status);
             status.state = ScanState::Holding;
             status.current_hz = hz;
         }
-        self.steer(engine, rx, hz)?;
         self.push_update(engine, true);
         Ok(())
     }
@@ -431,7 +429,7 @@ impl Scan {
                 Ok(snapshot) => return Ok(snapshot),
                 Err(TryRecvError::Empty) => {
                     if start.elapsed() >= SPECTRUM_TIMEOUT {
-                        return Err(Halt::Failed(format!(
+                        return Err(Halt::Silent(format!(
                             "the device produced no spectrum within {SPECTRUM_TIMEOUT:?}"
                         )));
                     }

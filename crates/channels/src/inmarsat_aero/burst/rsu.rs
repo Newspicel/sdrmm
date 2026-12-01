@@ -1,4 +1,5 @@
-use sdrmm_dsp::crc16_x25;
+use sdrmm_decoder::Tally;
+use sdrmm_dsp::{Pending, crc16_x25};
 use serde_json::{Value, json};
 
 use crate::inmarsat_aero::su::AeroUserData;
@@ -6,7 +7,9 @@ use crate::inmarsat_aero::su::AeroUserData;
 pub(in crate::inmarsat_aero) const R_SU_LEN: usize = 19;
 const R_PAYLOAD: usize = 11;
 const USER_DATA_FLAG: u8 = 0x08;
-const PENDING_MAX_AGE: u32 = 10;
+/// User-data units a message waits for its next part before it counts as lost.
+const PENDING_MAX_AGE: u64 = 9;
+const MAX_PENDING: usize = 16;
 
 pub(super) fn r_su_crc_ok(su: &[u8]) -> bool {
     su.len() == R_SU_LEN && crc16_x25(&su[..17]) == u16::from_le_bytes([su[17], su[18]])
@@ -64,18 +67,31 @@ pub(super) fn parse_r_su(su: &[u8]) -> Option<Value> {
     Some(value)
 }
 
-struct PendingRIsu {
+/// The sender and reference numbers that tie the parts of one R-channel message together.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Sender {
     aes_id: u32,
     ges_id: u8,
     qno: u8,
     refno: u8,
-    parts: Vec<Option<Vec<u8>>>,
-    age: u32,
 }
 
-#[derive(Default)]
 pub(super) struct RIsuReassembler {
-    pending: Vec<PendingRIsu>,
+    pending: Pending<Sender, Vec<Option<Vec<u8>>>>,
+    /// User-data units seen, the clock a message ages by while it waits for its parts.
+    units: u64,
+    /// Messages whose parts never all came, since the decoder last booked them.
+    pub(super) lost: Tally,
+}
+
+impl Default for RIsuReassembler {
+    fn default() -> Self {
+        Self {
+            pending: Pending::idle(MAX_PENDING, PENDING_MAX_AGE),
+            units: 0,
+            lost: Tally::default(),
+        }
+    }
 }
 
 impl RIsuReassembler {
@@ -88,52 +104,36 @@ impl RIsuReassembler {
         if su_type == 15 || su_type == 0 {
             return None;
         }
-        let qno = su[1] >> 4;
-        let refno = su[1] & 0x07;
-        let aes_id = u32::from_be_bytes([0, su[2], su[3], su[4]]);
-        let ges_id = su[5];
+        let sender = Sender {
+            aes_id: u32::from_be_bytes([0, su[2], su[3], su[4]]),
+            ges_id: su[5],
+            qno: su[1] >> 4,
+            refno: su[1] & 0x07,
+        };
         let take = if index == total {
             usize::from(su_type).min(R_PAYLOAD)
         } else {
             R_PAYLOAD
         };
-        for pending in &mut self.pending {
-            pending.age += 1;
-        }
-        self.pending.retain(|pending| pending.age < PENDING_MAX_AGE);
-        let position = self
-            .pending
-            .iter()
-            .position(|pending| {
-                pending.aes_id == aes_id
-                    && pending.ges_id == ges_id
-                    && pending.qno == qno
-                    && pending.refno == refno
-            })
-            .unwrap_or_else(|| {
-                self.pending.push(PendingRIsu {
-                    aes_id,
-                    ges_id,
-                    qno,
-                    refno,
-                    parts: vec![None; usize::from(total)],
-                    age: 0,
-                });
-                self.pending.len() - 1
-            });
-        let pending = &mut self.pending[position];
-        *pending.parts.get_mut(usize::from(index - 1))? = Some(su[6..6 + take].to_vec());
-        pending.age = 0;
-        if !pending.parts.iter().all(Option::is_some) {
+        self.units += 1;
+        let lost = &mut self.lost;
+        let mut parts = self.pending.entry(
+            sender,
+            self.units,
+            || vec![None; usize::from(total)],
+            |_, _, _| lost.reject(1),
+        );
+        *parts.get_mut(usize::from(index - 1))? = Some(su[6..6 + take].to_vec());
+        if !parts.iter().all(Option::is_some) {
             return None;
         }
-        let done = self.pending.swap_remove(position);
+        let (sender, parts) = parts.take();
         Some(AeroUserData {
-            aes_id: format!("{:06X}", done.aes_id),
-            ges_id: done.ges_id,
-            qno: done.qno,
-            refno: done.refno,
-            data: done.parts.into_iter().flatten().flatten().collect(),
+            aes_id: format!("{:06X}", sender.aes_id),
+            ges_id: sender.ges_id,
+            qno: sender.qno,
+            refno: sender.refno,
+            data: parts.into_iter().flatten().flatten().collect(),
         })
     }
 }

@@ -34,18 +34,22 @@ struct StoredImages {
 
 struct StoredImage {
     image: CapturedImage,
+    /// The workspace that drew the sinks it names: node ids repeat between workspaces.
+    workspace: Option<i64>,
     png: Option<Bytes>,
     expires: Instant,
 }
 
 impl Images {
-    pub(crate) fn list(&self, sink: &str) -> Vec<CapturedImage> {
+    /// The pictures `sink` of `workspace` holds, newest first.
+    pub(crate) fn list(&self, sink: &str, workspace: Option<i64>) -> Vec<CapturedImage> {
         let mut inner = self.lock();
         prune(&mut inner);
         inner
             .images
             .iter()
             .rev()
+            .filter(|item| item.workspace == workspace)
             .filter(|item| item.image.sinks.iter().any(|held| held == sink))
             .map(|item| item.image.clone())
             .collect()
@@ -104,6 +108,7 @@ impl Images {
         inner.bytes += png.as_ref().map_or(0, Bytes::len);
         inner.images.push_back(StoredImage {
             image: image.clone(),
+            workspace: route.workspace,
             png,
             expires: Instant::now() + RETENTION,
         });
@@ -194,6 +199,7 @@ pub(crate) fn encode_png(picture: &VideoPicture) -> Result<Bytes, String> {
 pub(crate) struct Route {
     pub(crate) node: String,
     pub(crate) sinks: Vec<String>,
+    pub(crate) workspace: Option<i64>,
 }
 
 pub(crate) fn route(patch: &ResolvedPatch, capture: &ImageCapture) -> Option<Route> {
@@ -218,6 +224,7 @@ pub(crate) fn route(patch: &ResolvedPatch, capture: &ImageCapture) -> Option<Rou
     Some(Route {
         node: node.to_owned(),
         sinks,
+        workspace: patch.workspace,
     })
 }
 
@@ -273,7 +280,10 @@ fn store(capture: &ImageCapture, state: &crate::AppState) {
 }
 
 fn reload(state: &crate::AppState) {
-    state.sinks.reload_pictures(|sink| state.images.list(sink));
+    let workspace = state.resolved.current().patch.workspace;
+    state
+        .sinks
+        .reload_pictures(|sink| state.images.list(sink, workspace));
     state.engine.emit_scope(StateScope::Images);
 }
 
@@ -292,6 +302,7 @@ mod tests {
         Route {
             node: "sstv".to_owned(),
             sinks: sinks.iter().map(|sink| (*sink).to_owned()).collect(),
+            workspace: None,
         }
     }
 
@@ -375,21 +386,36 @@ mod tests {
             (&capture(8, 8), route_to(&["other"])),
             encode_png(&picture(8, 8)),
         );
-        let listed = images.list("screen");
+        let listed = images.list("screen", None);
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].node, "sstv");
         assert_eq!(listed[0].sinks, ["screen"]);
-        assert!(images.list("nobody").is_empty());
+        assert!(images.list("nobody", None).is_empty());
+    }
+
+    #[test]
+    fn a_picture_stays_with_the_workspace_that_took_it() {
+        let images = Images::default();
+        let taken = Route {
+            workspace: Some(1),
+            ..route_to(&["screen"])
+        };
+        images.push((&capture(8, 8), taken), encode_png(&picture(8, 8)));
+        assert_eq!(images.list("screen", Some(1)).len(), 1);
+        assert!(
+            images.list("screen", Some(2)).is_empty(),
+            "another workspace's node of the same id shows it"
+        );
     }
 
     fn picture(width: u16, height: u16) -> VideoPicture {
         let pixels = usize::from(width) * usize::from(height);
-        VideoPicture {
+        VideoPicture::new(
             width,
             height,
-            luma: vec![128; pixels],
-            rgb: (0..pixels * 3).map(|i| (i % 251) as u8).collect(),
-        }
+            vec![128; pixels],
+            (0..pixels * 3).map(|i| (i % 251) as u8).collect(),
+        )
     }
 
     fn capture(width: u16, height: u16) -> ImageCapture {
@@ -450,7 +476,7 @@ mod tests {
             Some("/api/images/1/png")
         );
         assert!(stored.image_error.is_none());
-        assert_eq!(images.list("screen").len(), 1);
+        assert_eq!(images.list("screen", None).len(), 1);
         let png = images.png(1).expect("png");
         assert_eq!(&png[..4], b"\x89PNG");
         assert!(images.png(2).is_none());
@@ -465,7 +491,7 @@ mod tests {
         );
         assert!(stored.image.is_none());
         assert_eq!(stored.image_error.as_deref(), Some("no pixels"));
-        assert_eq!(images.list("screen").len(), 1);
+        assert_eq!(images.list("screen", None).len(), 1);
     }
 
     #[test]
@@ -479,7 +505,7 @@ mod tests {
             evictions += usize::from(evicted);
         }
         assert!(evictions >= 1, "eviction was never reported");
-        let listed = images.list("screen");
+        let listed = images.list("screen", None);
         assert_eq!(listed.len(), 3);
         assert!(
             listed
@@ -499,7 +525,7 @@ mod tests {
                 encode_png(&picture(8, 8)),
             );
         }
-        let listed = images.list("screen");
+        let listed = images.list("screen", None);
         assert_eq!(listed.len(), MAX_STORED_IMAGES);
         assert_eq!(listed[0].id, (MAX_STORED_IMAGES + 4) as u64);
     }

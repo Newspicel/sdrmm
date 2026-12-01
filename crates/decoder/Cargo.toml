@@ -17,6 +17,7 @@ sdrmm-dsp.workspace = true
 sdrmm-modem.workspace = true
 sdrmm-codec.workspace = true
 num-complex.workspace = true
+rtrb.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

@@ -30,10 +30,6 @@ impl FrontEnd {
         }
     }
 
-    pub(crate) fn reset(&mut self) {
-        self.dc = 0.0;
-    }
-
     /// Frequency per sample, centred on the middle of the two tones.
     pub(crate) fn demodulate(&mut self, iq: &[Complex<f32>]) -> &[f32] {
         self.fm.process(iq, &mut self.audio);

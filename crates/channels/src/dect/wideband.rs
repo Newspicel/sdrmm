@@ -91,6 +91,22 @@ impl Wideband {
         })
     }
 
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub fn hold(&mut self, block: usize) {
+        let lane_block = self.channelizer.longest_output(block);
+        self.shifted.reserve(block);
+        self.channelizer.hold(block);
+        for (detector, lane) in self.detectors.iter_mut().zip(&mut self.lanes) {
+            lane.reserve(lane_block);
+            detector.hold(lane_block);
+        }
+    }
+
+    /// The most bursts a block of up to `block` samples holds, over every carrier.
+    pub fn most_bursts(&self, block: usize) -> usize {
+        self.detectors.len() * Detector::most_bursts(self.channelizer.longest_output(block))
+    }
+
     pub fn set_sides(&mut self, accept_rfp: bool, accept_pp: bool) {
         for detector in &mut self.detectors {
             detector.set_sides(accept_rfp, accept_pp);

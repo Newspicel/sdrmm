@@ -28,7 +28,7 @@ pub(super) fn check(engine: &Engine, elapsed: Duration) {
 pub(super) fn start(engine: &Engine, sets: &[(u32, Vec<u32>)]) {
     for (ds, _) in sets {
         engine
-            .arm_pre_roll(*ds, NODE.to_owned(), 0, pre_roll_s())
+            .arm_pre_roll(*ds, NODE, 0, pre_roll_s())
             .expect("arm history");
     }
     let deadline = Instant::now() + Duration::from_secs(10 + u64::from(pre_roll_s()));

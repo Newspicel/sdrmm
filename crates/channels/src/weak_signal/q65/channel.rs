@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{Q65Decoder, Q65Setup};
 use crate::weak_signal::{
-    Decoded, Job, Mode, Q65Channel, WsjtMessage, descriptor, search_band, search_filter,
-    wsjt_decoded, wsjt_form,
+    Decoded, Job, Mode, Q65Channel, Search, WsjtMessage, descriptor, search_band, search_filter,
+    search_of, wsjt_decoded, wsjt_form,
 };
 
 const RATE: usize = 12_000;
@@ -141,11 +141,11 @@ pub(crate) static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| {
     )
 });
 
-pub(crate) fn search(params: &Q65Params) -> (f32, f32, usize) {
-    (
+pub(crate) fn search(params: &Q65Params) -> Search {
+    search_of(
         params.audio_low_hz,
         params.audio_high_hz,
-        usize::from(params.max_candidates),
+        params.max_candidates,
     )
 }
 
@@ -165,7 +165,7 @@ pub(crate) fn decoded(decoder: &mut Q65Decoder, job: &Job, mode: Mode) -> Vec<De
         .collect()
 }
 
-fn form() -> Vec<SettingField> {
+pub(crate) fn form() -> Vec<SettingField> {
     let mut form = vec![
         SettingField::new("period", "Period", Control::choice::<Q65Period>()).title("T/R period"),
         SettingField::new("submode", "Submode", Control::choice::<Q65Submode>())
@@ -190,9 +190,16 @@ fn band(params: &Q65Params) -> (f64, f64) {
     search_band(search(params))
 }
 
+/// Moves the From and the To onto the band they search, so the form shows what is read.
+fn settle(params: &mut Q65Params) {
+    (params.audio_low_hz, params.audio_high_hz, _) = search(params);
+}
+
 pub(crate) fn q65_decoder() -> Native<Q65Params> {
     let decoder = Native::new::<Q65Channel>(band)
-        .filter(|params| search_filter(search(params)))
+        .keeps_state_on_retune(crate::weak_signal::KEEPS_WORKER)
+        .settle(settle)
+        .filter(|params| Ok(search_filter(search(params))))
         .home(50_275_000.0)
         .form(form)
         .kinds(kinds);

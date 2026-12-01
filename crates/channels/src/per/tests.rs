@@ -8,18 +8,18 @@ use sdrmm_wire::{ChannelParams, ChannelSettings};
 use super::{PerChannel, RATE, channel_filter};
 use crate::synth::per::frames;
 use sdrmm_decoder::{Channel, ChannelCtx, ChannelOutputs};
-use sdrmm_decoder_test_support::settings;
+use sdrmm_decoder_test_support::{Tallied, settings};
 use sdrmm_modem::synth::{add_noise, silence};
 
 fn tuned(params: PerParams) -> ChannelSettings {
     settings(ChannelParams::of(&params).expect("per settings"))
 }
 
-fn channel(params: PerParams) -> PerChannel {
-    PerChannel::new(ChannelCtx { input_rate: RATE }, tuned(params)).expect("builds")
+fn channel(params: PerParams) -> Tallied<PerChannel> {
+    Tallied::new(PerChannel::new(ChannelCtx::at(RATE), tuned(params)).expect("builds"))
 }
 
-fn run(channel: &mut PerChannel, params: PerParams, iq: &[Complex<f32>]) -> Vec<PerReport> {
+fn run(channel: &mut impl Channel, params: PerParams, iq: &[Complex<f32>]) -> Vec<PerReport> {
     let mut filter = sdrmm_decoder_test_support::built_filter(
         channel_filter(params),
         super::DESCRIPTOR.input_rate_hz,
@@ -101,7 +101,7 @@ fn skipped_frames_are_missed_packets() {
     assert_eq!(report.received, 27);
     assert_eq!(report.missed, 3);
     assert_eq!(report.expected, 30);
-    assert_eq!(channel.rejected(), 0);
+    assert_eq!(channel.losses().rejected(), 0);
 }
 
 #[test]
@@ -129,7 +129,7 @@ fn noise_raises_the_bit_error_rate_and_surfaces_rejects() {
     assert!(report.bit_errors > 0, "{report:?}");
     assert!(report.per > 0.0, "{report:?}");
     assert!(report.received > 0, "{report:?}");
-    assert_eq!(u64::from(channel.rejected()), report.errored);
+    assert_eq!(u64::from(channel.losses().rejected()), report.errored);
 }
 
 #[test]
@@ -150,7 +150,9 @@ fn a_new_setting_starts_a_new_count() {
         payload_bytes: 48,
         ..params
     };
-    channel.apply(tuned(longer)).expect("applies");
+    channel
+        .apply(tuned(longer), &mut ChannelOutputs::default())
+        .expect("applies");
     let report = run(&mut channel, longer, &frames(&longer, 100..103, RATE))
         .pop()
         .expect("a report");
@@ -160,21 +162,17 @@ fn a_new_setting_starts_a_new_count() {
 
 #[test]
 fn settings_out_of_range_are_refused() {
-    let ctx = ChannelCtx { input_rate: RATE };
+    let ctx = ChannelCtx::at(RATE);
     let empty = PerParams {
         payload_bytes: 0,
         ..PerParams::default()
     };
     assert!(PerChannel::new(ctx, tuned(empty)).is_err());
-    assert!(
-        PerChannel::new(
-            ChannelCtx {
-                input_rate: 48_000.0
-            },
-            tuned(PerParams::default())
-        )
-        .is_err()
-    );
+    assert!(PerChannel::new(ChannelCtx::at(48_000.0), tuned(PerParams::default())).is_err());
     let mut channel = channel(PerParams::default());
-    assert!(channel.apply(tuned(empty)).is_err());
+    assert!(
+        channel
+            .apply(tuned(empty), &mut ChannelOutputs::default())
+            .is_err()
+    );
 }

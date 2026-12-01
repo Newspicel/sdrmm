@@ -7,9 +7,7 @@ use super::*;
 
 fn decode(iq: &[Complex<f32>]) -> Vec<Js8Message> {
     let mut channel = Js8Channel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(ChannelParams::new("js8", &WsjtParams::default()).expect("js8 settings")),
     )
     .unwrap();
@@ -165,9 +163,7 @@ fn a_recorded_slow_period_reads_its_frame_on_the_utc_grid() {
     let period: jiff::Timestamp = "2026-11-07T15:00:00Z".parse().unwrap();
     let captured = std::time::SystemTime::from(period) - std::time::Duration::from_secs(4);
     let mut channel = Js8Channel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(ChannelParams::new("js8", &WsjtParams::default()).expect("js8 settings")),
     )
     .unwrap();

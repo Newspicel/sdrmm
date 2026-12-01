@@ -107,6 +107,11 @@ impl Dsss {
         self.rejected
     }
 
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub fn hold(&mut self, block: usize) {
+        self.matched.hold(block);
+    }
+
     pub fn reset(&mut self) {
         self.history.clear();
         self.matched.reset();

@@ -2,9 +2,12 @@ use std::{sync::Arc, time::Duration};
 
 use sdrmm_engine::{Engine, TrunkSystem, trunking::TrunkRadio};
 use sdrmm_wire::{IQ_PORT, NodeBody, ResolvedPatch, ServerEvent, StateScope};
-use tokio::sync::{broadcast::error::RecvError, watch};
+use tokio::sync::{
+    broadcast::{self, error::RecvError},
+    watch,
+};
 
-use crate::{Store, resolved::Resolved};
+use crate::{Store, StoreError, resolved::Resolved};
 
 const DEBOUNCE: Duration = Duration::from_millis(250);
 
@@ -32,29 +35,42 @@ pub(crate) async fn watch_patch(
             tokio::task::spawn_blocking(move || resolve(&store, &engine, &current)).await
         };
         match resolved {
-            Ok(systems) => {
+            Ok(Ok(systems)) => {
                 if configured.as_ref() != Some(&systems) {
                     strong.configure_trunking(systems.clone());
                     configured = Some(systems);
                 }
             }
+            Ok(Err(error)) => tracing::warn!(%error, "could not read the learned trunk plans"),
             Err(error) => tracing::warn!(%error, "could not resolve the trunk systems"),
         }
         drop(strong);
-        loop {
-            tokio::select! {
-                changed = patch.changed() => match changed {
-                    Ok(()) => break,
-                    Err(_) => return,
-                },
-                event = tokio::time::timeout(REFRESH, events.recv()) => match event {
-                    Ok(Ok(event)) if !touches_binding(&event) => {}
-                    Ok(Err(RecvError::Closed)) => return,
-                    Ok(_) | Err(_) => break,
-                },
-            }
+        if !wait_for_change(&mut patch, &mut events, REFRESH).await {
+            return;
         }
         tokio::time::sleep(DEBOUNCE).await;
+    }
+}
+
+/// Waits for a new patch, a change to a radio or workspace, or the refresh that picks up a plan
+/// learned since. The refresh is one deadline, so a stream of unrelated events cannot hold it
+/// off. False once the patch or the events are gone.
+async fn wait_for_change<T>(
+    patch: &mut watch::Receiver<T>,
+    events: &mut broadcast::Receiver<ServerEvent>,
+    refresh: Duration,
+) -> bool {
+    let mut refresh = std::pin::pin!(tokio::time::sleep(refresh));
+    loop {
+        tokio::select! {
+            changed = patch.changed() => return changed.is_ok(),
+            () = refresh.as_mut() => return true,
+            event = events.recv() => match event {
+                Ok(event) if !touches_binding(&event) => {}
+                Err(RecvError::Closed) => return false,
+                Ok(_) | Err(RecvError::Lagged(_)) => return true,
+            },
+        }
     }
 }
 
@@ -67,13 +83,17 @@ fn touches_binding(event: &ServerEvent) -> bool {
     )
 }
 
-fn resolve(store: &Store, engine: &Engine, resolved: &Resolved) -> Vec<TrunkSystem> {
+fn resolve(
+    store: &Store,
+    engine: &Engine,
+    resolved: &Resolved,
+) -> Result<Vec<TrunkSystem>, StoreError> {
     let Some(workspace) = resolved.patch.workspace else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let saved = store.workspace_state(workspace).unwrap_or_default();
+    let saved = store.workspace_state(workspace)?;
     let live_trunks = engine.trunk_systems();
-    resolved
+    Ok(resolved
         .graph
         .nodes
         .iter()
@@ -90,10 +110,11 @@ fn resolve(store: &Store, engine: &Engine, resolved: &Resolved) -> Vec<TrunkSyst
                 talkgroups: settings.talkgroups.clone(),
                 keys: settings.keys.clone(),
                 vocoder: settings.vocoder.clone(),
+                hang: Duration::from_secs(settings.hang_s.into()),
             }),
             _ => None,
         })
-        .collect()
+        .collect())
 }
 
 /// What the search already worked out for the site this system is sitting on. Keyed by colour
@@ -144,7 +165,7 @@ mod tests {
     fn resolved(store: &Store, engine: &Engine) -> Vec<TrunkSystem> {
         let hub = ResolvedHub::default();
         hub.reload(store, engine, &ProblemBoard::default());
-        resolve(store, engine, &hub.current())
+        resolve(store, engine, &hub.current()).expect("the stored workspace reads")
     }
 
     fn trunk_node() -> PatchNode {
@@ -274,5 +295,26 @@ mod tests {
             .expect("store the patch");
 
         assert_eq!(resolved(&store, &engine).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_stream_of_unrelated_events_does_not_hold_off_the_refresh() {
+        let (_patch_tx, mut patch) = watch::channel(());
+        let (events_tx, mut events) = broadcast::channel(16);
+        let chatter = tokio::spawn(async move {
+            loop {
+                let _ = events_tx.send(ServerEvent::DecodedLost { count: 1 });
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+
+        let woke = tokio::time::timeout(
+            Duration::from_secs(5),
+            wait_for_change(&mut patch, &mut events, Duration::from_millis(100)),
+        )
+        .await;
+        chatter.abort();
+
+        assert_eq!(woke, Ok(true), "the refresh never came");
     }
 }

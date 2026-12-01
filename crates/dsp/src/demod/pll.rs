@@ -8,7 +8,7 @@ use std::f64::consts::{PI, TAU};
 use num_complex::Complex;
 
 pub(crate) use self::loop_filter::loop_gains;
-pub use self::{costas::Costas, loop_filter::LoopFilter};
+pub use self::{costas::Costas, lock::LockGate, loop_filter::LoopFilter};
 use self::{
     lock::LockDetector,
     phase::{phase_error, phasor, step_phase, wrap_pi},

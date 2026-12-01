@@ -3,8 +3,10 @@ import type { DeviceSet, PlaybackStatus } from "../lib/types";
 import {
   formatClock,
   isLooping,
+  type PlaybackAnchor,
   playbackPositionAt,
   playbackProgress,
+  reanchor,
   samplesToSeconds,
 } from "./playback";
 
@@ -80,6 +82,27 @@ describe("playbackPositionAt", () => {
     expect(
       playbackPositionAt(status({ position_samples: 99_999, paused: true }), 0, 48_000, false),
     ).toBe(48_000);
+  });
+});
+
+describe("reanchor", () => {
+  const start: PlaybackAnchor = { position: 0, paused: false, at: 0 };
+
+  it("keeps the anchor while nothing reported changed", () => {
+    expect(reanchor(start, 0, false, 5_000)).toBe(start);
+  });
+
+  it("restarts the clock on resume, so the pause is not played through", () => {
+    const paused = reanchor(start, 24_000, true, 500);
+    const resumed = reanchor(paused, 24_000, false, 60_500);
+    expect(resumed).toEqual({ position: 24_000, paused: false, at: 60_500 });
+    const at = playbackPositionAt(
+      status({ position_samples: resumed.position }),
+      60_700 - resumed.at,
+      48_000,
+      true,
+    );
+    expect(at).toBe(24_000 + 9_600);
   });
 });
 

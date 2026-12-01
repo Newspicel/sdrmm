@@ -92,6 +92,18 @@ export function latestJob(jobs: readonly CpsJob[]): CpsJob | null {
   );
 }
 
+/**
+ * The newest job, when it reached `done` since the poll that showed `seen`: it was still
+ * running then, or it was not there yet. Before the first poll (`seen` undefined) nothing lands,
+ * so a job finished on an earlier visit stays quiet.
+ */
+export function landedJob(seen: CpsJob | null | undefined, now: CpsJob | null): CpsJob | null {
+  if (seen === undefined || now === null || now.state !== "done") {
+    return null;
+  }
+  return seen === null || seen.id !== now.id || jobIsActive(seen) ? now : null;
+}
+
 export function anyActive(jobs: readonly CpsJob[]): boolean {
   return jobs.some(jobIsActive);
 }

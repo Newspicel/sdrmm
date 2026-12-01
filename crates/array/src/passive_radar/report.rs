@@ -209,7 +209,52 @@ pub fn axes_of(plan: &RadarPlan) -> RadarAxes {
     }
 }
 
-pub fn fill_update(pod: &RadarPod, update: &mut RadarUpdate) {
+/// Blank wire tracks with their trail room reserved. A track list that grows on the CPI
+/// thread takes one from here instead of allocating it, and one that shrinks gives it back.
+pub struct TrackSlots {
+    free: Vec<RadarTrack>,
+}
+
+impl TrackSlots {
+    #[must_use]
+    pub fn reserved(count: usize) -> Self {
+        let mut free = Vec::with_capacity(count);
+        free.extend(std::iter::repeat_with(blank_track).take(count));
+        Self { free }
+    }
+
+    fn take(&mut self) -> RadarTrack {
+        self.free.pop().unwrap_or_else(blank_track)
+    }
+
+    fn give(&mut self, track: RadarTrack) {
+        if self.free.len() < self.free.capacity() {
+            self.free.push(track);
+        }
+    }
+}
+
+fn blank_track() -> RadarTrack {
+    RadarTrack {
+        id: 0,
+        state: TrackState::Confirmed,
+        range_km: 0.0,
+        range_rate_mps: 0.0,
+        doppler_hz: 0.0,
+        accel_mps2: 0.0,
+        range_sigma_m: 0.0,
+        rate_sigma_mps: 0.0,
+        snr_db: 0.0,
+        looks: 0,
+        misses: 0,
+        aoa: None,
+        fix: None,
+        truth: None,
+        trail: Vec::with_capacity(MAX_TRACK_TRAIL),
+    }
+}
+
+pub fn fill_update(pod: &RadarPod, update: &mut RadarUpdate, slots: &mut TrackSlots) {
     update.seq = pod.seq;
     stamp_at(&mut update.at, pod.cpi_end_unix_ns);
     update.axes = pod.axes;
@@ -219,7 +264,7 @@ pub fn fill_update(pod: &RadarPod, update: &mut RadarUpdate) {
             .iter()
             .map(|detection| wire_detection(pod, detection)),
     );
-    fill_tracks(pod, &mut update.tracks);
+    fill_tracks(pod, &mut update.tracks, slots);
     update.truth.clear();
     fill_health(pod, &mut update.health);
     update.geometry = None;
@@ -265,32 +310,16 @@ fn wire_detection(pod: &RadarPod, detection: &DetectionPod) -> RadarDetection {
     }
 }
 
-fn fill_tracks(pod: &RadarPod, tracks: &mut Vec<RadarTrack>) {
+fn fill_tracks(pod: &RadarPod, tracks: &mut Vec<RadarTrack>, slots: &mut TrackSlots) {
     let source = pod.tracks();
-    tracks.truncate(source.len());
+    let kept = source.len().min(tracks.len());
+    for track in tracks.drain(kept..) {
+        slots.give(track);
+    }
+    let missing = source.len() - kept;
+    tracks.extend((0..missing).map(|_| slots.take()));
     for (slot, track) in tracks.iter_mut().zip(source) {
         write_track(slot, track);
-    }
-    for track in &source[tracks.len()..] {
-        let mut slot = RadarTrack {
-            id: 0,
-            state: TrackState::Confirmed,
-            range_km: 0.0,
-            range_rate_mps: 0.0,
-            doppler_hz: 0.0,
-            accel_mps2: 0.0,
-            range_sigma_m: 0.0,
-            rate_sigma_mps: 0.0,
-            snr_db: 0.0,
-            looks: 0,
-            misses: 0,
-            aoa: None,
-            fix: None,
-            truth: None,
-            trail: Vec::with_capacity(MAX_TRACK_TRAIL),
-        };
-        write_track(&mut slot, track);
-        tracks.push(slot);
     }
 }
 

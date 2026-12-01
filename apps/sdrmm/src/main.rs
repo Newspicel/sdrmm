@@ -14,32 +14,44 @@ mod sign_in;
 mod token;
 
 #[derive(Parser, Debug)]
-#[command(name = "sdrmm", version, about)]
+#[command(name = "sdrmm", version, about = "Software-defined radio server")]
 struct Args {
     #[command(subcommand)]
     command: Option<Command>,
+    /// Listen address
     #[arg(long, default_value = "127.0.0.1:8080")]
     bind: SocketAddr,
+    /// Allow a separate dev frontend origin
     #[arg(long)]
     dev_cors: bool,
+    /// SQLite database
     #[arg(long)]
     db: Option<PathBuf>,
+    /// Recordings directory
     #[arg(long)]
     recordings_dir: Option<PathBuf>,
+    /// WASM plugins directory
     #[arg(long)]
     plugins_dir: Option<PathBuf>,
+    /// Replay speed of recordings, 1 is real time
     #[arg(long, hide = true, default_value_t = 1.0, value_parser = parse_playback_speed)]
     playback_speed: f64,
+    /// Shared bearer token
     #[arg(long, env = "SDRMM_TOKEN", hide_env_values = true)]
     token: Option<String>,
+    /// Run a network bind open, for a trusted LAN only
     #[arg(long, env = "SDRMM_NO_AUTH", value_parser = clap::builder::BoolishValueParser::new())]
     no_auth: bool,
+    /// PEM certificate chain, with --tls-key
     #[arg(long, requires = "tls_key", conflicts_with = "tls_self_signed")]
     tls_cert: Option<PathBuf>,
+    /// PEM private key, with --tls-cert
     #[arg(long, requires = "tls_cert", conflicts_with = "tls_self_signed")]
     tls_key: Option<PathBuf>,
+    /// Serve HTTPS with a managed self-signed certificate
     #[arg(long)]
     tls_self_signed: bool,
+    /// Extra names the self-signed certificate covers
     #[arg(
         long = "tls-name",
         env = "SDRMM_TLS_NAMES",
@@ -47,6 +59,7 @@ struct Args {
         conflicts_with = "tls_cert"
     )]
     tls_names: Vec<String>,
+    /// Plain HTTP on a network bind, for a proxy in front
     #[arg(
         long,
         env = "SDRMM_NO_TLS",
@@ -56,8 +69,10 @@ struct Args {
     no_tls: bool,
     #[command(flatten)]
     sign_in: sign_in::SignInArgs,
+    /// Print diagnostics and exit
     #[arg(long)]
     doctor: bool,
+    /// Probe sample rates and exit
     #[arg(long)]
     doctor_rates: bool,
 }
@@ -74,6 +89,7 @@ enum Command {
 struct DeviceBenchArgs {
     /// The radio, as `backend:key` like the doctor lists it.
     device: String,
+    /// How long to stream
     #[arg(long, default_value_t = 10.0)]
     seconds: f64,
 }
@@ -303,6 +319,8 @@ async fn terminated() {
 
 #[cfg(test)]
 mod tests {
+    use clap::CommandFactory;
+
     use super::*;
 
     #[test]
@@ -349,6 +367,11 @@ mod tests {
         for raw in ["0.5", "0", "-2", "inf", "nan", "fast"] {
             assert!(parse_playback_speed(raw).is_err(), "accepted {raw}");
         }
+    }
+
+    #[test]
+    fn every_flag_says_what_it_does() {
+        Args::command().help_expected(true).debug_assert();
     }
 
     #[test]

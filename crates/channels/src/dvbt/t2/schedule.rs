@@ -5,10 +5,11 @@ use super::{
     bicm::Decoder,
     interleave,
     signalling::{Plp, Post, Pre},
-    transport::Transport,
-    transport_clock::Sink,
 };
-use sdrmm_modem::dvb::PACKET;
+use sdrmm_modem::dvb::{
+    PACKET,
+    bb::{Sink, Transport},
+};
 
 /// The time interleaving memory EN 302 755 clause 6.5 allows a PLP: 2^19 + 2^15 cells.
 const TIME_CAPACITY: usize = (1 << 19) + (1 << 15);
@@ -332,17 +333,16 @@ impl Scheduler {
                         .report
                         .corrected_bits
                         .saturating_add(decoded.corrected_bits as u32);
-                    self.transport.push_to(&self.word[..decoded.bits], packets)
+                    self.transport
+                        .push_bits(&self.word[..decoded.bits], packets)
+                        .map_err(DecodeError::from)
                 }
                 Err(error) => Err(error),
             };
             match result {
                 Ok(report) => {
                     self.report.packets = self.report.packets.saturating_add(report.packets as u32);
-                    self.report.errors = self
-                        .report
-                        .errors
-                        .saturating_add((report.crc_errors + report.discontinuities) as u32);
+                    self.report.errors = self.report.errors.saturating_add(report.errors() as u32);
                     if report.crc_errors > 0 {
                         self.report.last_error = Some(DecodeError::Header);
                     } else if report.discontinuities > 0 {

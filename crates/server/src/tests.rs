@@ -41,6 +41,7 @@ mod presets;
 mod rebind;
 mod recordings;
 mod scanning;
+mod supervisor;
 mod templates;
 mod tls;
 mod transmit;
@@ -1042,13 +1043,21 @@ async fn apply(app: &Router, workspace: i64) -> sdrmm_wire::PatchApplyReport {
 
 async fn store_second_workspace(app: &Router, name: &str, channel_type: &str) -> i64 {
     let snapshot = virtual_snapshot("band", &[("other", channel_type, "iq")]);
+    store_workspace(app, name, &snapshot).await
+}
+
+async fn store_workspace(
+    app: &Router,
+    name: &str,
+    snapshot: &sdrmm_wire::WorkspaceSnapshot,
+) -> i64 {
     let (status, body) = request(
         app.clone(),
         "POST",
         "/api/workspaces",
         Some(&format!(
             r#"{{"name":"{name}","snapshot":{}}}"#,
-            serde_json::to_string(&snapshot).unwrap()
+            serde_json::to_string(snapshot).unwrap()
         )),
     )
     .await;

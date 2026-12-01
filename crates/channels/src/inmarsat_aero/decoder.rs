@@ -1,6 +1,6 @@
 use num_complex::Complex;
-use sdrmm_decoder::SymbolTap;
-use sdrmm_dsp::design_lowpass_blackman_harris;
+use sdrmm_decoder::{SymbolTap, Tally};
+use sdrmm_dsp::{Decimator, design_lowpass_blackman_harris};
 use serde_json::Value;
 
 use super::{
@@ -8,11 +8,10 @@ use super::{
     acars_block::AcarsBlock,
     demod::MskDemod,
     frame::{FRAME_BITS, FrameHeader},
-    framer::{FrameSink, Framer, MergeTiming},
+    framer::{DecodedFrame, FrameSink, Framer, MergeTiming},
     msk::CoherentMsk,
     oqpsk::{self, HrFramer, OqpskDemod},
     su::{self, AeroUserData},
-    taps::Fir,
 };
 
 pub(crate) const INPUT_RATE: f64 = 48_000.0;
@@ -127,25 +126,87 @@ impl RateChain {
         }
     }
 
-    fn process(&mut self, channel: &[Complex<f32>], bits: &mut Vec<(f32, u8)>) {
-        self.samples += channel.len() as u64;
+    fn process(&mut self, channel: &[Complex<f32>], bits: &mut Vec<(f32, u8)>, losses: &mut Tally) {
+        let span = Span::after(self.samples, channel.len());
+        self.samples = span.end;
         bits.clear();
         self.discriminator.demod.process(channel, bits);
-        for &(soft, hard) in bits.iter() {
-            if let Some(frame) = self.discriminator.framer.push(soft, hard) {
-                self.sink.offer(DISCRIMINATOR, self.samples, frame);
+        for (soft, hard, at) in span.timed(bits) {
+            if let Some(frame) = self.discriminator.framer.push(soft, hard, at) {
+                self.sink.offer(DISCRIMINATOR, span.end, frame, losses);
             }
         }
         if let Some(coherent) = &mut self.coherent {
             bits.clear();
             coherent.demod.process(channel, bits);
-            for &(soft, hard) in bits.iter() {
-                if let Some(frame) = coherent.framer.push(soft, hard) {
-                    self.sink.offer(COHERENT, self.samples, frame);
+            for (soft, hard, at) in span.timed(bits) {
+                if let Some(frame) = coherent.framer.push(soft, hard, at) {
+                    self.sink.offer(COHERENT, span.end, frame, losses);
                 }
             }
         }
-        self.sink.expire(self.samples);
+        self.sink.expire(self.samples, &self.held_ends(), losses);
+    }
+
+    fn held_ends(&self) -> [Option<u64>; 2] {
+        [
+            self.discriminator.framer.held_end(),
+            self.coherent
+                .as_ref()
+                .and_then(|coherent| coherent.framer.held_end()),
+        ]
+    }
+
+    /// Lets every held frame go, as when the stream ends, and books the frame that end cuts
+    /// short as dropped unread: once, though both detectors were reading it.
+    fn finish(&mut self, losses: &mut Tally) {
+        let frames = [
+            (DISCRIMINATOR, self.discriminator.framer.finish()),
+            (
+                COHERENT,
+                self.coherent
+                    .as_mut()
+                    .and_then(|coherent| coherent.framer.finish()),
+            ),
+        ];
+        for (source, frame) in frames {
+            if let Some(frame) = frame {
+                self.sink.offer(source, self.samples, frame, losses);
+            }
+        }
+        self.sink.drain(losses);
+        let cut = [
+            self.discriminator.framer.cut(),
+            self.coherent
+                .as_mut()
+                .is_some_and(|coherent| coherent.framer.cut()),
+        ];
+        losses.skip(u32::from(cut.contains(&true)));
+    }
+}
+
+/// The samples one block of input covers, which times the bits demodulated from it.
+#[derive(Clone, Copy)]
+struct Span {
+    start: u64,
+    end: u64,
+}
+
+impl Span {
+    fn after(start: u64, len: usize) -> Self {
+        Self {
+            start,
+            end: start + len as u64,
+        }
+    }
+
+    /// Each bit with the sample it came at, the bits spread evenly over the span.
+    fn timed(self, bits: &[(f32, u8)]) -> impl Iterator<Item = (f32, u8, u64)> + '_ {
+        let count = bits.len().max(1) as u64;
+        bits.iter().enumerate().map(move |(index, &(soft, hard))| {
+            let at = self.start + (index as u64 + 1) * (self.end - self.start) / count;
+            (soft, hard, at)
+        })
     }
 }
 
@@ -153,19 +214,28 @@ struct HighRateChain {
     demod: OqpskDemod,
     framer: HrFramer,
     sink: FrameSink,
+    samples: u64,
+}
+
+impl HighRateChain {
+    fn offer(&mut self, frame: Option<DecodedFrame>, losses: &mut Tally) {
+        if let Some(frame) = frame {
+            self.sink.offer(DISCRIMINATOR, self.samples, frame, losses);
+        }
+    }
 }
 
 pub(super) struct AeroChannelDecoder {
-    front: Fir,
+    front: Decimator,
     channel: Vec<Complex<f32>>,
     chains: [RateChain; 2],
     high_rate: HighRateChain,
     bits: Vec<(f32, u8)>,
 }
 
-pub(super) fn front_filter() -> Fir {
-    Fir::new(
-        design_lowpass_blackman_harris(FRONT_TAPS, PASSBAND_HZ / INPUT_RATE),
+pub(super) fn front_filter() -> Decimator {
+    Decimator::new(
+        &design_lowpass_blackman_harris(FRONT_TAPS, PASSBAND_HZ / INPUT_RATE),
         DECIMATION,
     )
 }
@@ -189,6 +259,7 @@ impl AeroChannelDecoder {
                 demod: OqpskDemod::new(oqpsk::CHANNEL_RATE_HR),
                 framer: HrFramer::new(),
                 sink: FrameSink::new(None),
+                samples: 0,
             },
             bits: Vec::new(),
         }
@@ -223,21 +294,57 @@ impl AeroChannelDecoder {
         }
     }
 
-    pub(super) fn process(&mut self, input: &[Complex<f32>], out: &mut Vec<AeroEvent>) {
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub(super) fn holding(mut self, block: usize) -> Self {
+        self.channel.reserve(block);
+        self.bits.reserve(block);
+        for chain in &mut self.chains {
+            chain.discriminator.demod.hold(block);
+            if let Some(coherent) = &mut chain.coherent {
+                coherent.demod.hold(block);
+            }
+        }
+        self.high_rate.demod.hold(block);
+        self
+    }
+
+    /// Decodes `input`, booking signal units that failed their CRC in `losses`.
+    pub(super) fn process(
+        &mut self,
+        input: &[Complex<f32>],
+        out: &mut Vec<AeroEvent>,
+        losses: &mut Tally,
+    ) {
         self.channel.clear();
         self.front.process(input, &mut self.channel);
         for chain in &mut self.chains {
-            chain.process(&self.channel, &mut self.bits);
+            chain.process(&self.channel, &mut self.bits, losses);
             emit(&mut chain.sink, chain.rate, true, out);
         }
         let chain = &mut self.high_rate;
+        let span = Span::after(chain.samples, input.len());
+        chain.samples = span.end;
         self.bits.clear();
         chain.demod.process(input, &mut self.bits);
-        for &(soft, hard) in &self.bits {
-            if let Some(frame) = chain.framer.push(soft, hard) {
-                chain.sink.offer(DISCRIMINATOR, 0, frame);
-            }
+        for (soft, hard, at) in span.timed(&self.bits) {
+            let frame = chain.framer.push(soft, hard, at);
+            chain.offer(frame, losses);
         }
+        emit(&mut chain.sink, oqpsk::BIT_RATE, false, out);
+    }
+
+    /// Lets every frame still waiting for its successor go, as when the radio moves away, and
+    /// books each frame the move cuts short.
+    pub(super) fn finish(&mut self, out: &mut Vec<AeroEvent>, losses: &mut Tally) {
+        for chain in &mut self.chains {
+            chain.finish(losses);
+            emit(&mut chain.sink, chain.rate, true, out);
+        }
+        let chain = &mut self.high_rate;
+        let frame = chain.framer.finish();
+        chain.offer(frame, losses);
+        losses.skip(u32::from(chain.framer.cut()));
         emit(&mut chain.sink, oqpsk::BIT_RATE, false, out);
     }
 }

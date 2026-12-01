@@ -9,7 +9,13 @@ const MAX_LENGTH: [u8; 32] = [
     29, 33, 33, 33, 37, 37, 41,
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The codewords of the longest frame: 960 lines, two to a codeword.
+pub const MOST_CODEWORDS: usize = 480;
+
+/// One more than the highest [`priority`].
+const PRIORITIES: usize = 23;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Slot {
     pub codebook: u8,
     pub window: u8,
@@ -29,46 +35,37 @@ const fn priority(codebook: u8) -> u8 {
     }
 }
 
-fn push_unit(slots: &mut Vec<Slot>, codebook: u8, window: u8, line: u16) {
-    if huffman::dimension(codebook) == 4 {
-        slots.push(Slot {
+fn see_unit(see: &mut impl FnMut(Slot), codebook: u8, window: u8, line: u16) {
+    let offsets: &[u16] = if huffman::dimension(codebook) == 4 {
+        &[0]
+    } else {
+        &[0, 2]
+    };
+    for offset in offsets {
+        see(Slot {
             codebook,
             window,
-            line,
+            line: line + offset,
         });
-    } else {
-        for offset in [0, 2] {
-            slots.push(Slot {
-                codebook,
-                window,
-                line: line + offset,
+    }
+}
+
+fn long_slots(sections: &[Section], offsets: &[u16], see: &mut impl FnMut(Slot)) {
+    for section in sections {
+        let dimension = huffman::dimension(section.codebook);
+        let lines = offsets[usize::from(section.start)]..offsets[usize::from(section.end)];
+        for line in lines.step_by(dimension) {
+            see(Slot {
+                codebook: section.codebook,
+                window: 0,
+                line,
             });
         }
     }
 }
 
-fn long_sections(sections: &[Section], offsets: &[u16]) -> Vec<(u8, Vec<Slot>)> {
-    sections
-        .iter()
-        .map(|section| {
-            let dimension = huffman::dimension(section.codebook);
-            let lines = offsets[usize::from(section.start)]..offsets[usize::from(section.end)];
-            let slots = lines
-                .step_by(dimension)
-                .map(|line| Slot {
-                    codebook: section.codebook,
-                    window: 0,
-                    line,
-                })
-                .collect();
-            (section.codebook, slots)
-        })
-        .collect()
-}
-
-fn short_sections(info: IcsInfo, sections: &[Section], offsets: &[u16]) -> Vec<(u8, Vec<Slot>)> {
+fn short_slots(info: IcsInfo, sections: &[Section], offsets: &[u16], see: &mut impl FnMut(Slot)) {
     let groups = info.groups();
-    let mut runs: Vec<(u8, Vec<Slot>)> = Vec::new();
     for band in 0..info.max_sfb {
         let low = offsets[usize::from(band)];
         let high = offsets[usize::from(band) + 1];
@@ -77,34 +74,52 @@ fn short_sections(info: IcsInfo, sections: &[Section], offsets: &[u16]) -> Vec<(
             for (group, &length) in groups.iter().enumerate() {
                 let codebook = codebook_at(sections, group, band);
                 for _ in 0..length {
-                    match runs.last_mut() {
-                        Some((current, slots)) if *current == codebook => {
-                            push_unit(slots, codebook, window, unit);
-                        }
-                        _ => {
-                            let mut slots = Vec::new();
-                            push_unit(&mut slots, codebook, window, unit);
-                            runs.push((codebook, slots));
-                        }
-                    }
+                    see_unit(see, codebook, window, unit);
                     window += 1;
                 }
             }
         }
     }
-    runs
+}
+
+/// Every codeword slot of a channel in the order its sections name them.
+fn visit(info: IcsInfo, sections: &[Section], offsets: &[u16], mut see: impl FnMut(Slot)) {
+    if info.short() {
+        short_slots(info, sections, offsets, &mut see);
+    } else {
+        long_slots(sections, offsets, &mut see);
+    }
 }
 
 #[must_use]
 pub fn order(info: IcsInfo, sections: &[Section], offsets: &[u16]) -> Vec<Slot> {
-    let mut runs = if info.short() {
-        short_sections(info, sections, offsets)
-    } else {
-        long_sections(sections, offsets)
-    };
-    runs.retain(|(codebook, _)| priority(*codebook) > 0);
-    runs.sort_by_key(|(codebook, _)| std::cmp::Reverse(priority(*codebook)));
-    runs.into_iter().flat_map(|(_, slots)| slots).collect()
+    let mut slots = Vec::new();
+    order_into(info, sections, offsets, &mut slots);
+    slots
+}
+
+/// [`order`] into `slots`, emptied first and its room reused: the slots by falling priority,
+/// those of one priority in the order the sections name them.
+pub fn order_into(info: IcsInfo, sections: &[Section], offsets: &[u16], slots: &mut Vec<Slot>) {
+    let mut starts = [0usize; PRIORITIES];
+    visit(info, sections, offsets, |slot| {
+        starts[usize::from(priority(slot.codebook))] += 1;
+    });
+    let mut total = 0;
+    for count in starts[1..].iter_mut().rev() {
+        let start = total;
+        total += *count;
+        *count = start;
+    }
+    slots.clear();
+    slots.resize(total, Slot::default());
+    visit(info, sections, offsets, |slot| {
+        let priority = usize::from(priority(slot.codebook));
+        if priority > 0 {
+            slots[starts[priority]] = slot;
+            starts[priority] += 1;
+        }
+    });
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -129,8 +144,8 @@ impl Segment {
     }
 }
 
-fn segments(slots: &[Slot], length: usize, longest: usize) -> Vec<Segment> {
-    let mut segments: Vec<Segment> = Vec::new();
+fn lay_segments(slots: &[Slot], length: usize, longest: usize, segments: &mut Vec<Segment>) {
+    segments.clear();
     let mut position = 0;
     for slot in slots {
         let width = usize::from(MAX_LENGTH[usize::from(slot.codebook)]).min(longest);
@@ -149,76 +164,97 @@ fn segments(slots: &[Slot], length: usize, longest: usize) -> Vec<Segment> {
             break;
         }
     }
-    segments
 }
 
-pub fn decode(
-    reader: &BitReader<'_>,
-    start: usize,
-    length: usize,
-    longest: usize,
-    slots: &[Slot],
-) -> Option<Vec<Codeword>> {
-    if slots.is_empty() {
-        return Some(Vec::new());
-    }
-    if longest == 0 || reader.remaining() + reader.position() < start + length {
-        return None;
-    }
-    let mut segments = segments(slots, length, longest);
-    let count = segments.len();
-    if count == 0 {
-        return None;
-    }
-    let mut words = Vec::with_capacity(slots.len());
-    for (slot, segment) in slots.iter().zip(&mut segments) {
-        let mut partial = Partial::new(slot.codebook);
-        loop {
-            if segment.remaining == 0 {
-                return None;
-            }
-            let at = segment.take(false);
-            if partial.push(reader.bit_at(start + at))? {
-                break;
-            }
+/// Reads reordered spectral data in room held from the start, so a frame costs the DSP thread
+/// no allocation.
+pub struct Decoder {
+    segments: Vec<Segment>,
+    partials: Vec<Partial>,
+}
+
+impl Default for Decoder {
+    fn default() -> Self {
+        huffman::build();
+        Self {
+            segments: Vec::with_capacity(MOST_CODEWORDS),
+            partials: Vec::with_capacity(MOST_CODEWORDS),
         }
-        words.push(partial.finish(slot.window, slot.line));
     }
-    let sets = (slots.len() - 1) / count + 1;
-    let mut backwards = true;
-    for set in 1..sets {
-        let base = set * count;
-        let members = &slots[base..slots.len().min(base + count)];
-        let mut partials: Vec<Partial> = members
-            .iter()
-            .map(|slot| Partial::new(slot.codebook))
-            .collect();
-        for trial in 0..count {
-            for (index, segment) in segments.iter_mut().enumerate() {
-                let word = (index + count - trial) % count;
-                let Some(partial) = partials.get_mut(word) else {
-                    continue;
-                };
-                while !partial.done() && segment.remaining > 0 {
-                    let at = segment.take(backwards);
-                    partial.push(reader.bit_at(start + at))?;
+}
+
+impl Decoder {
+    /// The codewords of `slots` from the `length` bits at `start`, into `words`, emptied first.
+    pub fn decode(
+        &mut self,
+        reader: &BitReader<'_>,
+        start: usize,
+        length: usize,
+        longest: usize,
+        slots: &[Slot],
+        words: &mut Vec<Codeword>,
+    ) -> Option<()> {
+        words.clear();
+        if slots.is_empty() {
+            return Some(());
+        }
+        if longest == 0 || reader.remaining() + reader.position() < start + length {
+            return None;
+        }
+        lay_segments(slots, length, longest, &mut self.segments);
+        let count = self.segments.len();
+        if count == 0 {
+            return None;
+        }
+        for (slot, segment) in slots.iter().zip(&mut self.segments) {
+            let mut partial = Partial::new(slot.codebook);
+            loop {
+                if segment.remaining == 0 {
+                    return None;
                 }
-            }
-        }
-        for (slot, partial) in members.iter().zip(&partials) {
-            if !partial.done() {
-                return None;
+                let at = segment.take(false);
+                if partial.push(reader.bit_at(start + at))? {
+                    break;
+                }
             }
             words.push(partial.finish(slot.window, slot.line));
         }
-        backwards = !backwards;
+        let sets = (slots.len() - 1) / count + 1;
+        let mut backwards = true;
+        for set in 1..sets {
+            let base = set * count;
+            let members = &slots[base..slots.len().min(base + count)];
+            self.partials.clear();
+            self.partials
+                .extend(members.iter().map(|slot| Partial::new(slot.codebook)));
+            for trial in 0..count {
+                for (index, segment) in self.segments.iter_mut().enumerate() {
+                    let word = (index + count - trial) % count;
+                    let Some(partial) = self.partials.get_mut(word) else {
+                        continue;
+                    };
+                    while !partial.done() && segment.remaining > 0 {
+                        let at = segment.take(backwards);
+                        partial.push(reader.bit_at(start + at))?;
+                    }
+                }
+            }
+            for (slot, partial) in members.iter().zip(&self.partials) {
+                if !partial.done() {
+                    return None;
+                }
+                words.push(partial.finish(slot.window, slot.line));
+            }
+            backwards = !backwards;
+        }
+        Some(())
     }
-    Some(words)
 }
 
 fn place(words: &[Codeword], length: usize, longest: usize, slots: &[Slot]) -> Option<Vec<bool>> {
     let mut bits = vec![false; length];
-    let mut segments = segments(slots, length, longest);
+    let mut segments = Vec::new();
+    lay_segments(slots, length, longest, &mut segments);
     let count = segments.len();
     if count == 0 {
         return words.is_empty().then_some(bits);
@@ -345,8 +381,29 @@ mod tests {
         }
         writer.align();
         let reader = BitReader::new(writer.bytes());
-        let decoded = decode(&reader, 0, bits.len(), longest, &slots).expect("decodable");
+        let mut decoded = Vec::new();
+        Decoder::default()
+            .decode(&reader, 0, bits.len(), longest, &slots, &mut decoded)
+            .expect("decodable");
         assert_eq!(decoded, words);
+    }
+
+    /// Fails unless `order` gives the slots by falling priority, each priority in the order
+    /// the sections name its slots.
+    fn assert_ordered(info: IcsInfo, sections: &[Section], offsets: &[u16]) {
+        let mut named = Vec::new();
+        visit(info, sections, offsets, |slot| named.push(slot));
+        let slots = order(info, sections, offsets);
+        let ranks: Vec<u8> = slots.iter().map(|slot| priority(slot.codebook)).collect();
+        assert!(ranks.is_sorted_by(|a, b| a >= b), "{ranks:?}");
+        assert!(ranks.iter().all(|&rank| rank > 0));
+        for rank in 1..PRIORITIES as u8 {
+            let of_rank = |slots: &[Slot]| -> Vec<Slot> {
+                let ranked = slots.iter().filter(|slot| priority(slot.codebook) == rank);
+                ranked.copied().collect()
+            };
+            assert_eq!(of_rank(&slots), of_rank(&named), "priority {rank}");
+        }
     }
 
     #[test]
@@ -375,6 +432,7 @@ mod tests {
         for seed in 1..20 {
             round_trip(info, &sections, offsets, seed);
         }
+        assert_ordered(info, &sections, offsets);
     }
 
     #[test]
@@ -401,8 +459,46 @@ mod tests {
         for seed in 1..20 {
             round_trip(info, &sections, offsets, seed);
         }
-        let standard = syntax::standard_positions(info, &sections, offsets);
+        let standard = syntax::standard_positions(info, &sections, offsets).count();
         let slots = order(info, &sections, offsets);
-        assert_eq!(standard.len(), slots.len());
+        assert_eq!(standard, slots.len());
+        assert_ordered(info, &sections, offsets);
+    }
+
+    #[test]
+    fn a_frame_is_ordered_and_read_in_the_room_held() {
+        let offsets = band_offsets(48_000, false).expect("48 kHz bands");
+        let info = IcsInfo {
+            sequence: 0,
+            shape: false,
+            max_sfb: (offsets.len() - 1) as u8,
+            grouping: 0,
+        };
+        let sections = [Section {
+            group: 0,
+            codebook: 11,
+            start: 0,
+            end: info.max_sfb,
+        }];
+        let slots = order(info, &sections, offsets);
+        assert_eq!(slots.len(), MOST_CODEWORDS);
+        let words = words(&slots, 7);
+        let (bits, longest) = encode(&words, &slots).expect("the codewords fit");
+        let mut writer = BitWriter::default();
+        for &bit in &bits {
+            writer.bit(bit);
+        }
+        writer.align();
+        let reader = BitReader::new(writer.bytes());
+        let mut decoder = Decoder::default();
+        let mut ordered = Vec::with_capacity(MOST_CODEWORDS);
+        let mut decoded = Vec::with_capacity(MOST_CODEWORDS);
+        sdrmm_test_support::assert_no_alloc("the longest frame", || {
+            order_into(info, &sections, offsets, &mut ordered);
+            decoder
+                .decode(&reader, 0, bits.len(), longest, &ordered, &mut decoded)
+                .expect("decodable");
+        });
+        assert_eq!(decoded, words);
     }
 }

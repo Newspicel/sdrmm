@@ -26,7 +26,6 @@ import {
   updateAccount,
 } from "../lib/api";
 import { ACCOUNT_LIMITS } from "../lib/limits";
-import { pushToast } from "../lib/toasts";
 import type { Account, MatrixSignInState, Secret } from "../lib/types";
 import { Button } from "./BaseControls";
 import { ConfirmButton } from "./ConfirmButton";
@@ -67,13 +66,11 @@ export function AccountsPanel() {
     mutationFn: (account: Account) =>
       account.id === "" ? createAccount(account) : updateAccount(account),
     onSuccess: () => setDraft(null),
-    onError: (error) => pushToast(error.message),
     onSettled: refresh,
   });
   const remove = useMutation({
     mutationFn: deleteAccount,
     onSuccess: (_, id) => setDraft((current) => (current?.id === id ? null : current)),
-    onError: (error) => pushToast(error.message),
     onSettled: refresh,
   });
   return (
@@ -188,7 +185,6 @@ function SignIn({ id }: { id: string }) {
   const state = useQuery(signInQuery(id, true));
   const start = useMutation({
     mutationFn: () => startSignIn(id),
-    onError: (error) => pushToast(error.message),
     onSettled: () => queryClient.invalidateQueries({ queryKey: signInKey(id) }),
   });
   const pending = state.data?.state === "pending";

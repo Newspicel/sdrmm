@@ -34,6 +34,14 @@ describe("gridLocator", () => {
 describe("position history", () => {
   beforeEach(() => usePositionStore.getState().clear());
 
+  it("drops the fix on a greeting, which resends it, and keeps the trail", () => {
+    usePositionStore.getState().observe(event(fix(52.52)));
+    usePositionStore.getState().observe({ type: "Hello", data: { revision: 1, protocol: 1 } });
+    const source = usePositionStore.getState().sources.gps;
+    expect(source?.fix).toBeNull();
+    expect(source?.history).toHaveLength(1);
+  });
+
   it("replaces a duplicate location with its newest measurements", () => {
     usePositionStore.getState().observe(event(fix(52.52, { speed_mps: 1 })));
     usePositionStore.getState().observe(event(fix(52.52, { speed_mps: 2 })));

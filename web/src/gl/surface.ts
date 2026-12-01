@@ -46,6 +46,10 @@ export function floorAlpha(level: number): number {
   return level === 0 ? 0 : Math.round(255 * FLOOR_OPACITY * (level / 255) ** FLOOR_GAMMA);
 }
 
+const FLOOR_ALPHA = Uint8ClampedArray.from({ length: PALETTE_STEPS }, (_, level) =>
+  floorAlpha(level),
+);
+
 export function gridPixels(
   frame: GridFrame,
   table: Uint8ClampedArray,
@@ -64,7 +68,7 @@ export function gridPixels(
       pixels[at] = table[level * 3] ?? 0;
       pixels[at + 1] = table[level * 3 + 1] ?? 0;
       pixels[at + 2] = table[level * 3 + 2] ?? 0;
-      pixels[at + 3] = options.transparentFloor ? floorAlpha(level) : 255;
+      pixels[at + 3] = options.transparentFloor ? (FLOOR_ALPHA[level] ?? 0) : 255;
     }
   }
   return pixels;

@@ -22,7 +22,7 @@ pub struct NxdnParams {
 }
 
 labelled! {
-    NxdnBandwidth { Narrow => "6.25", Wide => "12.5" }
+    NxdnBandwidth { Narrow => "6.25 kHz", Wide => "12.5 kHz" }
 }
 
 impl sdrmm_wire::DecoderSettings for NxdnParams {

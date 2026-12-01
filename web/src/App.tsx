@@ -58,6 +58,14 @@ const STEP_KEY = rememberedKey("tuneStep");
 const IS_VIEW = oneOf(VIEWS.map((option) => option.value));
 const IS_STEP = oneOf<number>(TUNE_STEPS_HZ);
 
+/** The first startup query that failed before it ever loaded; without it the app cannot draw. */
+export function loadFault(
+  ...queries: readonly { error: Error | null; data: unknown }[]
+): string | null {
+  const failed = queries.find((query) => query.error !== null && query.data === undefined);
+  return failed?.error?.message ?? null;
+}
+
 function useCatalogLoader(catalog: PatchCatalog | undefined) {
   useEffect(() => {
     if (catalog !== undefined) {
@@ -123,6 +131,7 @@ export function App() {
   const problems = resolvedState.data?.problems ?? NO_PROBLEMS;
 
   const { socket, retrySocket } = useSdrSocket(queryClient, workspace.error);
+  const unreachable = workspace.unreachable ?? loadFault(catalog, channelTypes, encoderTypes);
 
   const snapshot = workspace.active?.snapshot ?? null;
   const graph: PatchGraph = useMemo(
@@ -257,15 +266,15 @@ export function App() {
           </WorkspaceProvider>
         )}
 
-        {workspace.unreachable !== null && (
+        {unreachable !== null && (
           <ServerDown
-            reason={workspace.unreachable}
+            reason={unreachable}
             onReachable={retrySocket}
             onReport={() => setShowReport(true)}
           />
         )}
 
-        {workspace.unreachable === null && workspace.active === null && !workspace.pending && (
+        {unreachable === null && workspace.active === null && !workspace.pending && (
           <WorkspaceStart onCreate={workspace.create} />
         )}
 

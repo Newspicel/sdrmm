@@ -5,7 +5,7 @@ use sdrmm_wire::ChannelParams;
 pub(crate) fn nfm_decoder() -> Positive {
     reads(&[r#""ctcss_hz":88.5"#, r#""open":true"#])
         .audio(16_000)
-        .hearing(|| signal().heard())
+        .hearing(signal)
 }
 
 fn signal() -> Fixture {

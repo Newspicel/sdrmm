@@ -95,6 +95,14 @@ impl Decoder {
         }
     }
 
+    /// The most frames a block of up to `block` samples can end, over every receiver.
+    pub(crate) fn most_frames(&self, block: usize) -> usize {
+        self.receivers
+            .iter()
+            .map(|receiver| receiver.most_frames(block))
+            .sum()
+    }
+
     pub(crate) fn retune(&mut self, carrier_hz: f64) {
         for receiver in &mut self.receivers {
             receiver.retune(carrier_hz);

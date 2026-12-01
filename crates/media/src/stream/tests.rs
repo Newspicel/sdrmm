@@ -9,12 +9,7 @@ fn picture(width: u16, height: u16, shade: u8) -> VideoPicture {
     let rgb = (0..usize::from(width) * usize::from(height))
         .flat_map(|at| [shade, (at % 251) as u8, 255 - shade])
         .collect();
-    VideoPicture {
-        width,
-        height,
-        luma: Vec::new(),
-        rgb,
-    }
+    VideoPicture::new(width, height, Vec::new(), rgb)
 }
 
 fn tone(start: usize) -> Vec<f32> {
@@ -132,12 +127,7 @@ fn pictures_faster_than_the_frame_rate_are_thinned() {
 fn grey_pictures_and_new_sizes_are_coded() {
     let mut encoder = TsEncoder::new(false);
     let mut out = Vec::new();
-    let grey = VideoPicture {
-        width: 33,
-        height: 21,
-        luma: vec![128; 33 * 21],
-        rgb: Vec::new(),
-    };
+    let grey = VideoPicture::new(33, 21, vec![128; 33 * 21], Vec::new());
     encoder.picture(&grey, 0, &mut out).expect("grey");
     encoder
         .picture(&picture(48, 32, 9), FRAME_TICKS, &mut out)
@@ -156,11 +146,7 @@ fn grey_pictures_and_new_sizes_are_coded() {
 #[test]
 fn coded_sizes_are_even_and_within_high_level() {
     assert_eq!(coded_size(&picture(65, 49, 0)), Ok((64, 48)));
-    let uhd = VideoPicture {
-        width: 3840,
-        height: 2160,
-        ..VideoPicture::default()
-    };
+    let uhd = VideoPicture::new(3840, 2160, Vec::new(), Vec::new());
     assert_eq!(coded_size(&uhd), Ok((1920, 1080)));
     assert!(coded_size(&picture(8, 8, 0)).is_err());
 }

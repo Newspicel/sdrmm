@@ -291,3 +291,123 @@ fn a_tracking_rotator_names_what_it_follows() {
     assert_eq!(lead.node, "sat");
     assert_eq!(lead.name.as_deref(), Some("NOAA 19"));
 }
+
+#[test]
+fn a_new_driver_opens_its_link_only_once_the_old_one_let_go() {
+    let state = AppState::new(
+        sdrmm_engine::Engine::new(None),
+        Arc::new(crate::Store::open(None).expect("store")),
+    );
+    let want = wanted(&resolved(PatchGraph {
+        nodes: vec![node(
+            "dish",
+            NodeBody::Rotator(RotatorNode {
+                link: Some(RotatorLink::Virtual),
+                ..RotatorNode::default()
+            }),
+        )],
+        edges: Vec::new(),
+    }))
+    .remove(0);
+    let hub = RotatorHub::default();
+    let (let_go, holding) = mpsc::channel::<()>();
+    let old = crate::supervise::thread("old driver", move || {
+        let _ = holding.recv();
+    })
+    .expect("thread");
+    locked(&hub.retiring).insert("dish".to_owned(), old);
+    let worker = hub.spawn(&state, want).expect("spawns");
+    locked(&hub.workers).insert("dish".to_owned(), worker);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(
+        hub.status("dish").is_none(),
+        "the old driver still holds the link"
+    );
+
+    drop(let_go);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while hub.status("dish").is_none() {
+        assert!(std::time::Instant::now() < deadline, "no status");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn status_once(hub: &RotatorHub, node: &str, wanted: fn(&RotatorStatus) -> bool) -> RotatorStatus {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if let Some(status) = hub.status(node).filter(wanted) {
+            return status;
+        }
+        assert!(std::time::Instant::now() < deadline, "no such status");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_driver_that_crashes_shows_down_and_runs_again() {
+    let state = AppState::new(
+        sdrmm_engine::Engine::new(None),
+        Arc::new(crate::Store::open(None).expect("store")),
+    );
+    let want = wanted(&resolved(PatchGraph {
+        nodes: vec![node(
+            "dish",
+            NodeBody::Rotator(RotatorNode {
+                link: Some(RotatorLink::Virtual),
+                ..RotatorNode::default()
+            }),
+        )],
+        edges: Vec::new(),
+    }))
+    .remove(0);
+    let hub = RotatorHub::default();
+    state.supervisor.crash("rotator");
+    let worker = hub.spawn(&state, want).expect("spawns");
+    locked(&hub.workers).insert("dish".to_owned(), worker);
+
+    let down = status_once(&hub, "dish", |status| status.error.is_some());
+    assert_eq!(
+        down.error,
+        Some(format!("Crashed: {}", crate::supervise::probe::INJECTED))
+    );
+    assert_eq!(down.position, None);
+
+    let up = status_once(&hub, "dish", |status| status.error.is_none());
+    assert!(up.position.is_some());
+    assert_eq!(state.supervisor.runs("rotator"), 2);
+}
+
+#[test]
+fn a_driver_let_go_while_it_waits_to_run_again_opens_no_link() {
+    let state = AppState::new(
+        sdrmm_engine::Engine::new(None),
+        Arc::new(crate::Store::open(None).expect("store")),
+    );
+    let want = wanted(&resolved(PatchGraph {
+        nodes: vec![node(
+            "dish",
+            NodeBody::Rotator(RotatorNode {
+                link: Some(RotatorLink::Virtual),
+                ..RotatorNode::default()
+            }),
+        )],
+        edges: Vec::new(),
+    }))
+    .remove(0);
+    let hub = RotatorHub::default();
+    let mut events = state.engine.subscribe_events();
+    state.supervisor.crash("rotator");
+    let worker = hub.spawn(&state, want).expect("spawns");
+    status_once(&hub, "dish", |status| status.error.is_some());
+    let Worker { handle, wake, .. } = worker;
+    drop(wake);
+    while !handle.is_finished() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(hub.status("dish").is_none(), "its status went with it");
+    assert_eq!(state.supervisor.runs("rotator"), 2);
+    let read = std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|event| matches!(event, ServerEvent::RotatorUpdate { status } if status.error.is_none()))
+        .count();
+    assert_eq!(read, 0, "it read no position");
+}

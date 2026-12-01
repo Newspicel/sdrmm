@@ -1,9 +1,9 @@
 {
   "entry": "otfs",
   "seed": 2038,
-  "sensitivity_db_1e2": 6.534387152090185,
-  "sensitivity_db_1e3": 9.097053688589076,
-  "sensitivity_db_1e4": 10.68100975071615,
+  "sensitivity_db_1e2": 6.53831978630946,
+  "sensitivity_db_1e3": 9.094599896594994,
+  "sensitivity_db_1e4": 10.683548497849502,
   "rows": [
     {
       "axis": "static CFO",
@@ -20,7 +20,7 @@
     {
       "axis": "sample clock",
       "unit": "ppm",
-      "threshold": 113.525390625,
+      "threshold": 150.146484375,
       "criterion": "<= 1 dB Eb/N0 penalty at sensitivity(1e-3) + 3 dB"
     },
     {
@@ -32,19 +32,19 @@
     {
       "axis": "IQ gain imbalance",
       "unit": "dB",
-      "threshold": 1.55859375,
+      "threshold": 2.080078125,
       "criterion": "<= 1 dB Eb/N0 penalty at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "IQ phase imbalance",
       "unit": "degrees",
-      "threshold": 13.2421875,
+      "threshold": 14.150390625,
       "criterion": "<= 1 dB Eb/N0 penalty at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "profile:static-indoor",
       "unit": "dB",
-      "threshold": 0.5223687248925089,
+      "threshold": 0.5444421132359079,
       "criterion": "Eb/N0 degradation at BER 1e-3"
     }
   ]

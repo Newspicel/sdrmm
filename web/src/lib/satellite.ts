@@ -1,20 +1,6 @@
-import { create } from "zustand";
-import type { SatelliteStatus, ServerEvent } from "./types";
+import { statusStore } from "./liveStore";
+import type { SatelliteStatus } from "./types";
 
-interface SatelliteStore {
-  byNode: Readonly<Record<string, SatelliteStatus>>;
-  observe: (event: ServerEvent) => void;
-  reset: () => void;
-}
-
-export const useSatelliteStore = create<SatelliteStore>((set) => ({
-  byNode: {},
-  observe: (event) => {
-    if (event.type !== "SatelliteUpdate") {
-      return;
-    }
-    const status = event.data.status;
-    set((state) => ({ byNode: { ...state.byNode, [status.node]: status } }));
-  },
-  reset: () => set({ byNode: {} }),
-}));
+export const useSatelliteStore = statusStore<SatelliteStatus>("satellite", (event) =>
+  event.type === "SatelliteUpdate" ? event.data.status : null,
+);

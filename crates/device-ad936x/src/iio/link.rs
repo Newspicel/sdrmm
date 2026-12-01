@@ -75,11 +75,15 @@ impl StopHandle for Stopper {
 }
 
 /// A transport read as lines and byte counts, which is the only shape IIOD answers in.
+///
+/// An exchange that broke leaves an answer that may still arrive, which the next command would
+/// take for its own, so a broken link is closed and refuses every exchange after it.
 pub(crate) struct Link {
     transport: Arc<dyn Transport>,
     buf: Vec<u8>,
     start: usize,
     end: usize,
+    broke: Option<String>,
 }
 
 impl std::fmt::Debug for Link {
@@ -97,6 +101,18 @@ impl Link {
             buf: vec![0u8; BUFFER],
             start: 0,
             end: 0,
+            broke: None,
+        }
+    }
+
+    pub(crate) const fn is_broken(&self) -> bool {
+        self.broke.is_some()
+    }
+
+    fn refuse_if_broken(&self) -> Result<(), DeviceError> {
+        match &self.broke {
+            Some(reason) => Err(DeviceError::Io(format!("{reason}; the link is closed"))),
+            None => Ok(()),
         }
     }
 
@@ -118,6 +134,7 @@ impl Link {
 
     pub(crate) fn send(&self, command: &str) -> Result<(), DeviceError> {
         tracing::trace!(command = command.trim_end(), "iiod command");
+        self.refuse_if_broken()?;
         self.transport.send(command.as_bytes())
     }
 
@@ -175,6 +192,7 @@ impl Link {
     /// One answer line, without its terminator. Blank lines are skipped: IIOD ends some answers
     /// with a newline of their own before the next line begins.
     pub(crate) fn read_line(&mut self, timeout: Duration) -> Result<String, DeviceError> {
+        self.refuse_if_broken()?;
         let deadline = Instant::now() + timeout;
         loop {
             if let Some(line) = self.next_line()? {
@@ -199,7 +217,8 @@ impl Link {
 
     fn next_line(&mut self) -> Result<Option<String>, DeviceError> {
         loop {
-            let Some(end) = self.buffered().iter().position(|byte| *byte == b'\n') else {
+            let found = self.buffered().iter().position(|byte| *byte == b'\n');
+            let Some(end) = found else {
                 if self.buffered().len() > MAX_LINE {
                     return Err(self.broken("iiod sent an answer line with no end to it"));
                 }
@@ -275,8 +294,10 @@ impl Link {
         Ok(())
     }
 
-    fn broken(&self, reason: &str) -> DeviceError {
+    fn broken(&mut self, reason: &str) -> DeviceError {
         self.transport.fail(reason.to_string());
+        self.transport.close();
+        self.broke = Some(reason.to_string());
         DeviceError::Io(reason.to_string())
     }
 
@@ -414,6 +435,22 @@ mod tests {
         let mut link = link(&[&filler]);
         let error = link.read_line(SHORT).expect_err("refused");
         assert!(error.to_string().contains("no end"), "{error}");
+    }
+
+    #[test]
+    fn a_broken_link_refuses_the_next_exchange_rather_than_take_a_late_answer() {
+        let filler = vec![b'x'; MAX_LINE + 8];
+        let transport = Scripted::with(&[&filler]);
+        let mut link = Link::new(transport.clone());
+        link.read_line(SHORT).expect_err("refused");
+        assert!(link.is_broken());
+        transport.feed(&[b"11\n"]);
+        assert!(link.send("READ ad9361-phy ensm_mode\r\n").is_err());
+        assert!(
+            link.read_line(SHORT).is_err(),
+            "the late answer is not taken"
+        );
+        assert!(lock(&transport.sent).is_empty());
     }
 
     #[test]

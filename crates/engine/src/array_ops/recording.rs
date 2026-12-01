@@ -10,8 +10,13 @@ use sdrmm_wire::{
 use super::{find, find_mut};
 use crate::{
     Engine, EngineError,
-    array::{ArrayRecording, Command, record_tap},
+    armed::{Refused, until_committed},
+    array::{ArrayRecording, Command, RecordShared, RecordTap, arm_recording},
+    recording::ArmedTake,
 };
+
+/// An array take armed but not yet handed to the array's runtime.
+pub(crate) type ArrayArm = ArmedTake<Box<RecordTap>, RecordShared>;
 
 const MAX_STEM_TRIES: u32 = 1_000;
 const BAD_NAME: &str = "Bad name";
@@ -40,11 +45,7 @@ fn base_name(
     }
 }
 
-fn create_collection(
-    dir: &Path,
-    base: &str,
-    plan: &Plan,
-) -> Result<(CollectionWriter, String), EngineError> {
+fn create_collection(dir: &Path, base: &str, plan: &Plan) -> Result<CollectionWriter, EngineError> {
     for attempt in 1..=MAX_STEM_TRIES {
         let name = if attempt == 1 {
             base.to_owned()
@@ -53,7 +54,7 @@ fn create_collection(
         };
         match CollectionWriter::create(&dir.join(&name), &plan.lanes, plan.rate, plan.array.clone())
         {
-            Ok(writer) => return Ok((writer, name)),
+            Ok(writer) => return Ok(writer),
             Err(SigmfError::StemTaken(_)) => {}
             Err(error) => {
                 return Err(EngineError::RecordingIo(format!(
@@ -119,6 +120,21 @@ impl Engine {
         request: &ArrayRecordingRequest,
     ) -> Result<String, EngineError> {
         let _edits = lock(&self.array_edits);
+        let stem = until_committed(
+            || self.arm_array_recording(node, request),
+            |armed| self.commit_array_recording(node, armed),
+        )?;
+        self.emit(ServerEvent::StateChanged {
+            scope: StateScope::Arrays,
+        });
+        Ok(stem)
+    }
+
+    pub(crate) fn arm_array_recording(
+        &self,
+        node: &str,
+        request: &ArrayRecordingRequest,
+    ) -> Result<ArrayArm, EngineError> {
         let dir = self.recordings_dir.clone().ok_or_else(|| {
             EngineError::Recording("no recordings directory configured".to_owned())
         })?;
@@ -128,37 +144,40 @@ impl Engine {
         std::fs::create_dir_all(&dir).map_err(|error| {
             EngineError::RecordingIo(format!("create {}: {error}", dir.display()))
         })?;
-        let (writer, stem) = create_collection(&dir, &base, &plan)?;
-        let (tap, reader) = record_tap(plan.lanes.len(), plan.rate);
-        let recording = ArrayRecording::start(
-            "sdrmm-array-rec".to_owned(),
-            stem.clone(),
-            started_at.to_string(),
-            writer,
-            &tap,
-            reader,
-        )?;
-        let mut pending = Some(recording);
-        let sent = {
+        let writer = create_collection(&dir, &base, &plan)?;
+        arm_recording("sdrmm-array-rec".to_owned(), started_at, writer, plan.rate)
+    }
+
+    pub(crate) fn commit_array_recording(
+        &self,
+        node: &str,
+        armed: ArrayArm,
+    ) -> Result<String, Refused> {
+        let refused = {
             let mut inner = self.lock();
-            let sent = find_mut(&mut inner, node).and_then(|state| {
-                state.send(Command::Record { writer: Some(tap) })?;
-                state.recording = pending.take();
-                Ok(())
+            let state = find_mut(&mut inner, node)?;
+            let mut refusal = None;
+            let sent = armed.feed(|tap| {
+                state
+                    .send(Command::Record { writer: Some(tap) })
+                    .map_err(|error| refusal = Some(error))
+                    .ok()
             });
-            if sent.is_ok() {
-                inner.revision += 1;
+            match sent {
+                Ok(((), recording)) => {
+                    let stem = recording.file.clone();
+                    state.recording = Some(recording);
+                    inner.revision += 1;
+                    return Ok(stem);
+                }
+                Err(rest) => (rest, refusal),
             }
-            sent
         };
-        if let Some(recording) = pending {
-            self.finish_recording(node, recording);
-        }
-        sent?;
-        self.emit(ServerEvent::StateChanged {
-            scope: StateScope::Arrays,
-        });
-        Ok(stem)
+        let (rest, refusal) = refused;
+        drop(rest);
+        Err(refusal
+            .unwrap_or_else(|| EngineError::Recording("the array refused its recording".to_owned()))
+            .into())
     }
 
     pub fn stop_array_recording(&self, node: &str) -> Result<(), EngineError> {
@@ -183,7 +202,7 @@ impl Engine {
     }
 
     pub(super) fn finish_recording(&self, node: &str, recording: ArrayRecording) {
-        let finished = recording.finish();
+        let finished = recording.close();
         if let Some(error) = finished.error {
             tracing::warn!(array = %node, stem = %finished.stem, %error, "array recording ended with an error");
             self.emit(ServerEvent::Error {

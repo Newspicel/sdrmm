@@ -4,7 +4,7 @@ use sdrmm_dsp::{ReedSolomon, crc_msb_bits};
 
 pub(crate) const RS_LENGTH: usize = 63;
 pub(crate) const PARITY: usize = 28;
-const MAX_PDU_BYTES: usize = 23;
+pub(crate) const MAX_PDU_BYTES: usize = 23;
 const CRC12_POLY: u32 = 0x897;
 const CRC16_POLY: u32 = 0x1021;
 /// Parity the weakest-hexbit erasures leave unspent, so noise seldom passes the code and CRC.
@@ -12,6 +12,11 @@ const SPARE_PARITY: usize = 4;
 
 /// RS(63,35) over GF(64) on x^6 + x + 1, roots from x: sent shortened and punctured.
 static RS: LazyLock<ReedSolomon> = LazyLock::new(|| ReedSolomon::with_field(6, 0x43, 1, PARITY));
+
+/// Builds the code, so no burst builds it on the DSP thread.
+pub(crate) fn prepare() {
+    LazyLock::force(&RS);
+}
 
 /// Where a signalling channel's code sits in a burst body.
 pub(crate) struct Layout {

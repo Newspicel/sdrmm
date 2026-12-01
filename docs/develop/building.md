@@ -68,6 +68,8 @@ cargo test -p sdrmm-modem --release --test integration -- --ignored --test-threa
 cargo test -p sdrmm-channels --release --test integration -- --ignored --exact channel_perf::write_perf_baseline
 ```
 
+BER curves and limits tables under `crates/modem/baselines/` record the same way: a `write_*` test overwrites its JSON, a `measure_*_full` test checks it and writes it only once the file is deleted. A limits row that ten probe seeds move further than its table's tolerance is measured with `robust_axis_row`.
+
 Extra tasks: `cargo xtask excerpt`, `net-capture`, `replay`, `ber <entry>`, `ident-matrix`, `compare <dsp|decoders|apps>`. See [Releases](releases.md#desktop-bundles-and-auto-updates) for packaging.
 
 </details>

@@ -61,7 +61,7 @@ fn decode(iq: &[Complex<f32>], rate: f64, settings: &ChannelSettings) -> Vec<Dec
     let input_rate = sdrmm_decoder::input_rate(&settings.params);
     let mut ddc = Ddc::new(rate, input_rate, 0.0).unwrap();
     let mut filter = sdrmm_decoder::channel_filter(&settings.params).unwrap();
-    let mut rx = sdrmm_decoder::create(ChannelCtx { input_rate }, settings).unwrap();
+    let mut rx = sdrmm_decoder::create(ChannelCtx::at(input_rate), settings).unwrap();
     let (mut narrow, mut filtered) = (Vec::new(), Vec::new());
     let mut outputs = ChannelOutputs::default();
     let mut events = Vec::new();

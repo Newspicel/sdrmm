@@ -2,7 +2,7 @@
 
 use sdrmm_modem_test_support::ber::{
     catalog::{
-        FULL_ERRORS,
+        FULL_ERRORS, Tier,
         ble::{
             self, CODED_S2_AWGN, CODED_S2_GRID, CODED_S2_SEED, CODED_S8_AWGN, CODED_S8_GRID,
             CODED_S8_SEED, LE1M_AWGN, LE1M_GRID, LE1M_SEED,
@@ -10,11 +10,15 @@ use sdrmm_modem_test_support::ber::{
         wifi::{self, DSSS_AWGN, DSSS_GRID, DSSS_SEED, OFDM_AWGN, OFDM_GRID, OFDM_SEED},
     },
     impair::ChannelSpec,
-    limits,
+    limits, perf,
     sweep::{self, Link},
 };
 
-use crate::baselines::{baseline_path, load_curve, sensitivity};
+use crate::baselines::{baseline_path, load_curve, sensitivity_at};
+
+/// Bit error rate a packet curve's sensitivity is read at: a lost packet counts every bit, so
+/// this is one lost packet in a hundred, the lowest rate every curve reaches on full counts.
+const SENSITIVITY_BER: f64 = 1e-2;
 
 type Row = (
     &'static str,
@@ -79,17 +83,13 @@ fn every_packet_link_round_trips_clean_at_high_ebn0() {
 #[test]
 fn every_committed_packet_curve_matches_its_baseline() {
     for (name, link, grid, seed, stem, cap) in ROWS {
-        let committed = load_curve(stem);
-        let measured = sweep::sweep_ber(
+        sweep::assert_prefix_matches(
+            name,
             &link(),
             &ChannelSpec::default(),
-            &grid[..3],
-            *seed,
-            FULL_ERRORS,
-            *cap,
+            &Tier::full(grid, *seed, *cap),
+            &load_curve(stem),
         );
-        let worst = sweep::worst_penalty_db_vs_curve(&measured, &committed, grid[0], grid[2]);
-        assert!(worst.abs() < 0.5, "{name} drift vs committed: {worst} dB");
     }
 }
 
@@ -100,7 +100,28 @@ fn snr_at_sensitivity(link: fn() -> Link, stem: &str) -> f64 {
         .iter()
         .map(|x| f64::from(x.norm_sqr()))
         .sum();
-    sensitivity(stem) - 10.0 * (energy / link.bits_per_trial as f64).log10()
+    sensitivity_at(stem, SENSITIVITY_BER) - 10.0 * (energy / link.bits_per_trial as f64).log10()
+}
+
+#[test]
+fn every_committed_packet_point_ran_to_its_error_target() {
+    for (name, _, _, _, stem, cap) in ROWS {
+        for point in load_curve(stem).points {
+            assert!(
+                point.trials < *cap,
+                "{name} at {} dB was cut by the cap on {} errors",
+                point.ebn0_db,
+                point.errors
+            );
+        }
+    }
+}
+
+#[test]
+fn every_committed_packet_curve_reaches_its_sensitivity() {
+    for (_, _, _, _, stem, _) in ROWS {
+        sensitivity_at(stem, SENSITIVITY_BER);
+    }
 }
 
 #[test]
@@ -113,8 +134,26 @@ fn coding_buys_long_range_its_margin() {
 }
 
 #[test]
-#[ignore = "full sweep; run in release to (re)generate the committed curves"]
-fn measure_all_packet_curves_full() {
+#[ignore = "full sweep; nightly holds every committed packet curve over its whole grid"]
+fn every_committed_packet_curve_holds_over_its_full_grid() {
+    for (name, link, grid, seed, stem, cap) in ROWS {
+        println!("--- {name}");
+        let measured = sweep::measure_ber(
+            &link(),
+            &ChannelSpec::default(),
+            grid,
+            *seed,
+            FULL_ERRORS,
+            *cap,
+        );
+        sweep::assert_curve_matches(stem, &measured, &load_curve(stem));
+    }
+}
+
+#[test]
+#[ignore = "full sweep; run in release with SDRMM_WRITE_BASELINES=1 to rewrite the committed curves"]
+fn write_all_packet_curves() {
+    perf::require_baseline_write("packet BER curve");
     for (name, link, grid, seed, stem, cap) in ROWS {
         let curve = sweep::sweep_ber(
             &link(),

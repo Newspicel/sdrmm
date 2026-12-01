@@ -33,13 +33,7 @@ const SI5: &str = "0001030349061d9f6d1810800000000000000000000000";
 fn channel(params: GsmParams) -> GsmChannel {
     let mut settings = settings(ChannelParams::of(&params).expect("gsm settings"));
     settings.frequency_hz = ARFCN_725_HZ;
-    GsmChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
-        settings,
-    )
-    .expect("gsm channel")
+    GsmChannel::new(ChannelCtx::at(INPUT_RATE_HZ), settings).expect("gsm channel")
 }
 
 fn frames(events: &[DecoderEvent]) -> Vec<GsmFrame> {
@@ -82,9 +76,9 @@ fn decode(params: GsmParams, iq: &[Complex<f32>]) -> (Vec<GsmFrame>, u32) {
         super::DESCRIPTOR.input_rate_hz,
     )
     .process(iq, &mut filtered);
-    let mut channel = channel(params);
+    let mut channel = sdrmm_decoder_test_support::Tallied::new(channel(params));
     let frames = frames(&run_events(&mut channel, &filtered));
-    (frames, channel.rejected())
+    (frames, channel.losses().rejected())
 }
 
 fn system_information(frames: &[GsmFrame]) -> Vec<GsmSi> {

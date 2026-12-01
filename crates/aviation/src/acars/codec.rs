@@ -2,6 +2,8 @@ use flate2::{Decompress, FlushDecompress, Status};
 
 const BASE64_PAD: u8 = b'=';
 const INFLATE_CHUNK: usize = 4096;
+/// The most a compressed ACARS body may inflate to; a deflate bomb past it is dropped.
+const MAX_INFLATED: usize = 4 << 20;
 
 fn base64_sextet(c: u8) -> Option<u32> {
     let v = match c {
@@ -57,11 +59,18 @@ fn inflate(input: &[u8], zlib: bool) -> Option<Vec<u8>> {
         let consumed = usize::try_from(state.total_in()).ok()?;
         let before = (state.total_in(), state.total_out());
         if out.len() == out.capacity() {
-            out.reserve(INFLATE_CHUNK.max(out.len()));
+            out.reserve_exact(
+                INFLATE_CHUNK
+                    .max(out.len())
+                    .min(MAX_INFLATED + 1 - out.len()),
+            );
         }
         let status = state
             .decompress_vec(input.get(consumed..)?, &mut out, FlushDecompress::None)
             .ok()?;
+        if out.len() > MAX_INFLATED {
+            return None;
+        }
         match status {
             Status::StreamEnd => return Some(out),
             Status::Ok | Status::BufError => {
@@ -163,6 +172,17 @@ mod tests {
         assert_eq!(inflate_raw(&deflate(&data)).unwrap(), data);
         assert_eq!(inflate_zlib(&zlib(&data)).unwrap(), data);
         assert_eq!(inflate_raw(&deflate(b"")).unwrap(), b"");
+    }
+
+    #[test]
+    fn inflate_stops_at_its_output_cap() {
+        let whole = vec![0u8; MAX_INFLATED];
+        assert_eq!(
+            inflate_raw(&deflate(&whole)).map(|out| out.len()),
+            Some(MAX_INFLATED)
+        );
+        let bomb = vec![0u8; MAX_INFLATED + 1];
+        assert!(inflate_raw(&deflate(&bomb)).is_none());
     }
 
     #[test]

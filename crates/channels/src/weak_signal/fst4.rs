@@ -20,7 +20,8 @@ use std::sync::Arc;
 
 use super::ftx::message::CallBook;
 pub(crate) use channel::{
-    DESCRIPTOR, FST4W_DESCRIPTOR, decoded, fst4_decoder, fst4w_decoder, search, setup, shift_hz,
+    DESCRIPTOR, FST4W_DESCRIPTOR, decoded, form, fst4_decoder, fst4w_decoder, search, setup,
+    shift_hz,
 };
 pub use channel::{Fst4Params, Fst4Period, Fst4wParams, Fst4wPeriod};
 use code::{Code, Decoded, N, Payload};

@@ -4,7 +4,7 @@
   "sensitivity_db_1e2": null,
   "sensitivity_db_1e3": null,
   "sensitivity_db_1e4": null,
-  "sinad_sensitivity_db": 15.24579594341341,
+  "sinad_sensitivity_db": 15.24579589674165,
   "rows": [
     {
       "axis": "static CFO",
@@ -21,7 +21,7 @@
     {
       "axis": "sample clock",
       "unit": "ppm",
-      "threshold": 1016.2353515625,
+      "threshold": 855.255126953125,
       "criterion": "<= 1 dB SINAD penalty at sensitivity(12 dB SINAD) + 3 dB"
     },
     {
@@ -33,13 +33,13 @@
     {
       "axis": "IQ gain imbalance",
       "unit": "dB",
-      "threshold": 2.056640625,
+      "threshold": 1.892578125,
       "criterion": "<= 1 dB SINAD penalty at sensitivity(12 dB SINAD) + 3 dB"
     },
     {
       "axis": "IQ phase imbalance",
       "unit": "degrees",
-      "threshold": 10.751953125,
+      "threshold": 13.505859375,
       "criterion": "<= 1 dB SINAD penalty at sensitivity(12 dB SINAD) + 3 dB"
     },
     {

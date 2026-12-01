@@ -13,5 +13,6 @@ runs:
         cache-dependency-path: |
           web/pnpm-lock.yaml
           site/pnpm-lock.yaml
+          codegen/pnpm-lock.yaml
     - shell: bash
       run: pnpm --dir web install --frozen-lockfile

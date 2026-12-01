@@ -5,6 +5,10 @@ use utoipa::ToSchema;
 use super::choices::{ParamOption, SettingChoice, of, option};
 use crate::MAX_POSITION_ENDPOINT_LEN as MAX_SERIAL_PATH_LEN;
 
+mod snap;
+
+pub(crate) use snap::snap_choices;
+
 /// One setting on a decoder's form, keyed by its field in the decoder's settings object. A
 /// dotted key (`header.length`) names a field of a nested object.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -460,15 +464,32 @@ impl From<NumberSpec> for Control {
     }
 }
 
-/// Every number in `settings` checked against the range its form field publishes.
-pub(crate) fn check(type_id: &str, settings: &Value, form: &[SettingField]) -> Result<(), String> {
-    for field in form {
+/// Every setting in `settings` checked against its form field: a number in its range, a choice
+/// among its options, a text within its length.
+pub fn check(type_id: &str, settings: &Value, form: &[SettingField]) -> Result<(), String> {
+    for field in form.iter().filter(|field| binds(field, settings)) {
         let Some(value) = lookup(settings, &field.key).filter(|value| !value.is_null()) else {
             continue;
         };
         check_field(type_id, field, value)?;
     }
     Ok(())
+}
+
+/// Whether `field` limits what `settings` hold. A choice lists what the face offers where the
+/// field shows, so it binds only there; any other control bounds the value wherever it sits.
+fn binds(field: &SettingField, settings: &Value) -> bool {
+    !matches!(field.control, Control::Choice { .. }) || shown(field, settings)
+}
+
+fn shown(field: &SettingField, settings: &Value) -> bool {
+    field.when.iter().all(|condition| {
+        match lookup(settings, &condition.key).filter(|value| !value.is_null()) {
+            Some(held) if condition.any_of.is_empty() => !held.is_null(),
+            Some(held) => condition.any_of.iter().any(|any| same_value(any, held)),
+            None => false,
+        }
+    })
 }
 
 fn check_field(type_id: &str, field: &SettingField, value: &Value) -> Result<(), String> {
@@ -478,7 +499,11 @@ fn check_field(type_id: &str, field: &SettingField, value: &Value) -> Result<(),
 fn check_control(type_id: &str, key: &str, control: &Control, value: &Value) -> Result<(), String> {
     match control {
         Control::Number(spec) => check_number(type_id, key, spec, value),
-        Control::Live { fallback } => check_control(type_id, key, fallback, value),
+        Control::Choice { options } => check_choice(type_id, key, options, value),
+        Control::Live { fallback } => match fallback.as_ref() {
+            Control::Choice { .. } => Ok(()),
+            fallback => check_control(type_id, key, fallback, value),
+        },
         Control::List { item, .. } => value
             .as_array()
             .into_iter()
@@ -494,11 +519,34 @@ fn check_control(type_id: &str, key: &str, control: &Control, value: &Value) -> 
         },
         Control::Numbers { spec, max_len } => check_numbers(type_id, key, spec, *max_len, value),
         Control::SerialPort { .. } => check_serial_port(type_id, key, value),
-        Control::Choice { .. }
-        | Control::Toggle
-        | Control::Text { .. }
-        | Control::Preset { .. }
-        | Control::Lanes { .. } => Ok(()),
+        Control::Toggle | Control::Text { .. } | Control::Preset { .. } | Control::Lanes { .. } => {
+            Ok(())
+        }
+    }
+}
+
+/// Refuses a value none of the options holds; a number matches its option whatever its JSON
+/// form, so `12500` is the option `12500.0`.
+fn check_choice(
+    type_id: &str,
+    key: &str,
+    options: &[ParamOption],
+    value: &Value,
+) -> Result<(), String> {
+    if options
+        .iter()
+        .any(|option| same_value(&option.value, value))
+    {
+        Ok(())
+    } else {
+        Err(format!("{type_id} {key} offers no {value}"))
+    }
+}
+
+fn same_value(option: &Value, value: &Value) -> bool {
+    match (option.as_f64(), value.as_f64()) {
+        (Some(option), Some(value)) => option == value,
+        _ => option == value,
     }
 }
 
@@ -550,6 +598,16 @@ mod tests {
         vec![
             SettingField::new("baud", "Baud", NumberSpec::new(10.0, 1_200.0, 0.05)),
             SettingField::new(
+                "width",
+                "BW",
+                Control::values(&[12_500.0, 25_000.0], |hz| format!("{hz} Hz")),
+            ),
+            SettingField::new(
+                "live",
+                "Live",
+                Control::live(Control::values(&[1, 2], |n| n.to_string())),
+            ),
+            SettingField::new(
                 "keys",
                 "Keys",
                 Control::list(
@@ -582,5 +640,45 @@ mod tests {
         let error = check("rtty", &json!({"baud": 5.0}), &form()).expect_err("too slow");
         assert!(error.contains("rtty baud"), "{error}");
         assert!(check("rtty", &json!({"keys": [{"slot": 9}]}), &form()).is_err());
+    }
+
+    #[test]
+    fn a_choice_takes_only_its_options() {
+        for listed in [json!(12_500.0), json!(12_500), json!(25_000)] {
+            assert_eq!(check("nfm", &json!({ "width": listed }), &form()), Ok(()));
+        }
+        let error = check("nfm", &json!({"width": 15_000}), &form()).expect_err("unlisted");
+        assert!(error.contains("nfm width"), "{error}");
+        assert!(check("nfm", &json!({"width": "wide"}), &form()).is_err());
+    }
+
+    #[test]
+    fn a_hidden_choice_binds_nothing_but_a_hidden_range_still_does() {
+        let form = vec![
+            SettingField::new(
+                "mode",
+                "Mode",
+                Control::values(&["auto", "wide"], str::to_owned),
+            ),
+            SettingField::new(
+                "width",
+                "BW",
+                Control::values(&[12_500.0, 25_000.0], |hz| format!("{hz} Hz")),
+            )
+            .when("mode", ["wide"]),
+            SettingField::new("carrier", "Carrier", NumberSpec::hz(1_500.0, 4_500.0, 50.0))
+                .when("mode", ["wide"]),
+        ];
+        assert_eq!(
+            check("drm", &json!({"mode": "auto", "width": 100_000}), &form),
+            Ok(())
+        );
+        assert!(check("drm", &json!({"mode": "wide", "width": 100_000}), &form).is_err());
+        assert!(check("nfm", &json!({"mode": "auto", "carrier": 100}), &form).is_err());
+    }
+
+    #[test]
+    fn a_live_choice_takes_what_the_decoder_publishes() {
+        assert_eq!(check("dab", &json!({"live": 7}), &form()), Ok(()));
     }
 }

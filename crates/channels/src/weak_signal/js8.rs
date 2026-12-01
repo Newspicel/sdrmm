@@ -200,7 +200,9 @@ fn js8_kinds() -> Vec<KindSpec> {
 
 pub(crate) fn js8_decoder() -> Native<WsjtParams> {
     Native::new::<Js8Channel>(|params| search_band(wsjt_config(params)))
-        .filter(|params| search_filter(wsjt_config(params)))
+        .keeps_state_on_retune(super::KEEPS_WORKER)
+        .settle(super::wsjt_settle)
+        .filter(|params| Ok(search_filter(wsjt_config(params))))
         .home(14_078_000.0)
         .signatures(js8_signatures)
         .form(wsjt_form)

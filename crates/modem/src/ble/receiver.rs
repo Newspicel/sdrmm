@@ -102,6 +102,11 @@ impl Lane {
         })
     }
 
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub fn hold(&mut self, block: usize) {
+        self.filtered.reserve(block);
+    }
+
     pub fn reset(&mut self) {
         self.matched.reset();
         self.y.clear();

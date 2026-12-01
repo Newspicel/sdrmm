@@ -1,7 +1,7 @@
 use std::{
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -11,7 +11,11 @@ use arc_swap::ArcSwap;
 
 use super::{
     ChannelHost, DspCommand, DspMeta, MAX_LANE_CHANNELS, MAX_LANE_MONITORS, Watch,
-    clock::SampleClock, dsp_block_len, frontend::Frontend, retire::Reclaimer, subbands::Subbands,
+    clock::SampleClock,
+    dsp_block_len,
+    frontend::Frontend,
+    retire::{Reclaimer, Slot},
+    subbands::Subbands,
 };
 use crate::{
     audio_recording::AudioTaps,
@@ -42,7 +46,7 @@ impl Waker {
 
 pub(super) struct LaneShared {
     pub(super) meta: Arc<ArcSwap<DspMeta>>,
-    pub(super) stop: Arc<AtomicBool>,
+    pub(super) stop: sdrmm_device::Stop,
     pub(super) stalled_us: Arc<AtomicU64>,
     pub(super) waker: Arc<Waker>,
     pub(super) max_age: Duration,
@@ -53,11 +57,14 @@ pub(super) enum Retired {
     Subbands(Box<Subbands>),
     Monitor(Box<crate::monitor::MonitorTap>),
     Channel(Box<ChannelHost>),
+    Decoder(Box<dyn sdrmm_decoder::Channel>),
     Recording(Option<RecorderTap>, Option<RecordingPublisher>),
     Network(NetworkExportTap),
     Feed(crate::transmit::TxFeedTap),
     History(TimeMachineTap),
     AudioTaps(Option<AudioTaps>),
+    /// The time text of a position fix a channel let go, its one part on the heap.
+    Position(String),
 }
 
 impl Retired {
@@ -66,11 +73,13 @@ impl Retired {
             Self::Subbands(bands) => drop(bands),
             Self::Monitor(tap) => drop(tap),
             Self::Channel(host) => drop(host),
+            Self::Decoder(decoder) => drop(decoder),
             Self::Recording(tap, publisher) => release_recording(tap, publisher),
             Self::Network(tap) => drop(tap),
             Self::Feed(tap) => drop(tap),
             Self::History(tap) => drop(tap),
             Self::AudioTaps(taps) => drop(taps),
+            Self::Position(time) => drop(time),
         }
     }
 }
@@ -80,11 +89,16 @@ fn release_recording(tap: Option<RecorderTap>, publisher: Option<RecordingPublis
         drop(tap);
         return;
     }
-    let handed = std::thread::Builder::new()
-        .name("sdrmm-iq-retire".to_owned())
-        .spawn(move || drop((publisher, tap)));
-    if let Err(error) = handed {
-        tracing::error!(%error, "recording teardown had no thread and closed here");
+    let handed = crate::supervise::helper(
+        "sdrmm-iq-retire",
+        sdrmm_device::Latency::Ordinary,
+        move |_| drop((publisher, tap)),
+    );
+    match handed {
+        Ok(thread) => thread.detach(),
+        Err(error) => {
+            tracing::error!(%error, "recording teardown had no thread and closed here");
+        }
     }
 }
 
@@ -132,7 +146,7 @@ pub(super) fn dsp_loop(
     let mut frontend = Frontend::new(*meta.load_full());
     let mut subbands = Box::new(Subbands::new(meta.load().sample_rate));
 
-    while !stop.load(Ordering::Acquire) {
+    while !stop.requested() {
         drain_commands(
             commands,
             &mut channels,
@@ -186,7 +200,9 @@ pub(super) fn dsp_loop(
             {
                 slot.retire(Retired::Network(network));
             }
-            if transmit_feed.as_mut().is_some_and(|feed| !feed.push(slice))
+            if transmit_feed
+                .as_mut()
+                .is_some_and(|feed| !feed.push(slice, snapshot.sample_rate))
                 && let Some(slot) = retirement.slot()
                 && let Some(feed) = transmit_feed.take()
             {
@@ -217,6 +233,11 @@ pub(super) fn dsp_loop(
         });
         if let Some(arrival) = consumer.arrival() {
             clock.observe(arrival, snapshot.sample_rate);
+        }
+        if consumer.take_ended() {
+            for (_, host) in &mut channels {
+                host.ended();
+            }
         }
         if consumed == 0 {
             analyzer.idle(cadence, &mut publish);
@@ -317,11 +338,21 @@ fn drain_commands(
                     slot.retire(Retired::Channel(channels.remove(index).1));
                 }
             }
-            DspCommand::RetuneChannel { id, frequency_hz } => {
-                if let Some((_, host)) = channels.iter_mut().find(|(existing, _)| *existing == id) {
-                    host.retune(frequency_hz);
+            DspCommand::RetuneChannel {
+                id,
+                frequency_hz,
+                fresh,
+            } => {
+                let unused = if let Some((_, host)) =
+                    channels.iter_mut().find(|(existing, _)| *existing == id)
+                {
+                    host.retune(frequency_hz, fresh)
                 } else {
                     tracing::debug!(id, "retune for a channel no longer hosted");
+                    fresh
+                };
+                if let Some(decoder) = unused {
+                    slot.retire(Retired::Decoder(decoder));
                 }
             }
             DspCommand::SteerChannel { id, doppler } => {
@@ -332,10 +363,14 @@ fn drain_commands(
                 }
             }
             DspCommand::PositionChanged { id, fix } => {
-                if let Some((_, host)) = channels.iter_mut().find(|(existing, _)| *existing == id) {
-                    host.position_changed(fix.as_ref());
+                let replaced = if let Some(host) = hosted(channels, id) {
+                    host.swap_position(fix)
                 } else {
                     tracing::debug!(id, "position for a channel no longer hosted");
+                    fix
+                };
+                if let Some(old) = replaced {
+                    slot.retire(Retired::Position(old.time));
                 }
             }
             DspCommand::StartRecording {
@@ -358,31 +393,10 @@ fn drain_commands(
                     slot.retire(Retired::AudioTaps(taps));
                 }
             }
-            DspCommand::StartBasebandRecording { id, tap: armed } => {
-                match channels.iter_mut().find(|(existing, _)| *existing == id) {
-                    Some((_, host)) => host.set_baseband_recording(Some(armed)),
-                    None => {
-                        tracing::debug!(id, "baseband recording for a channel no longer hosted");
-                    }
-                }
-            }
-            DspCommand::StopBasebandRecording { id } => {
-                if let Some((_, host)) = channels.iter_mut().find(|(existing, _)| *existing == id) {
-                    host.set_baseband_recording(None);
-                }
-            }
-            DspCommand::StartBasebandExport { id, tap: armed } => {
-                if let Some((_, host)) = channels.iter_mut().find(|(existing, _)| *existing == id) {
-                    host.set_baseband_export(Some(armed));
-                } else {
-                    tracing::debug!(id, "baseband export for a channel no longer hosted");
-                }
-            }
-            DspCommand::StopBasebandExport { id } => {
-                if let Some((_, host)) = channels.iter_mut().find(|(existing, _)| *existing == id) {
-                    host.set_baseband_export(None);
-                }
-            }
+            cmd @ (DspCommand::StartBasebandRecording { .. }
+            | DspCommand::StopBasebandRecording { .. }
+            | DspCommand::StartBasebandExport { .. }
+            | DspCommand::StopBasebandExport { .. }) => swap_baseband_tap(cmd, channels, slot),
             DspCommand::StartNetworkExport { tap: armed } => {
                 if let Some(old) = network_tap.replace(armed) {
                     slot.retire(Retired::Network(old));
@@ -436,8 +450,64 @@ fn drain_commands(
     }
 }
 
+fn hosted(channels: &mut [(u32, Box<ChannelHost>)], id: u32) -> Option<&mut ChannelHost> {
+    channels
+        .iter_mut()
+        .find(|(existing, _)| *existing == id)
+        .map(|(_, host)| &mut **host)
+}
+
+/// Swaps a channel's baseband recording or export tap and retires the tap it lets go, or one armed
+/// for a channel this lane no longer hosts, so no tap is dropped on the DSP thread.
+fn swap_baseband_tap(
+    cmd: DspCommand,
+    channels: &mut [(u32, Box<ChannelHost>)],
+    slot: Slot<'_, Retired>,
+) {
+    match cmd {
+        DspCommand::StartBasebandRecording { id, tap } => {
+            let replaced = if let Some(host) = hosted(channels, id) {
+                host.set_baseband_recording(Some(tap))
+            } else {
+                tracing::debug!(id, "baseband recording for a channel no longer hosted");
+                Some(tap)
+            };
+            if let Some(old) = replaced {
+                slot.retire(Retired::Recording(Some(old), None));
+            }
+        }
+        DspCommand::StopBasebandRecording { id } => {
+            if let Some(old) =
+                hosted(channels, id).and_then(|host| host.set_baseband_recording(None))
+            {
+                slot.retire(Retired::Recording(Some(old), None));
+            }
+        }
+        DspCommand::StartBasebandExport { id, tap } => {
+            let replaced = if let Some(host) = hosted(channels, id) {
+                host.set_baseband_export(Some(tap))
+            } else {
+                tracing::debug!(id, "baseband export for a channel no longer hosted");
+                Some(tap)
+            };
+            if let Some(old) = replaced {
+                slot.retire(Retired::Network(old));
+            }
+        }
+        DspCommand::StopBasebandExport { id } => {
+            if let Some(old) = hosted(channels, id).and_then(|host| host.set_baseband_export(None))
+            {
+                slot.retire(Retired::Network(old));
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+
     use super::*;
 
     #[test]
@@ -480,6 +550,116 @@ mod tests {
         assert_eq!(channels.len(), 1);
     }
 
+    fn drain_into(
+        commands: &mpsc::Receiver<DspCommand>,
+        channels: &mut Vec<(u32, Box<ChannelHost>)>,
+        retirement: &mut Reclaimer<Retired>,
+    ) {
+        drain_commands(
+            commands,
+            channels,
+            &mut Box::new(Subbands::new(48_000.0)),
+            CommandSinks {
+                monitors: &mut hosted_monitors(),
+                tap: &mut None,
+                network_tap: &mut None,
+                transmit_feed: &mut None,
+                history: &mut None,
+                recording_publisher: &mut None,
+            },
+            retirement,
+        );
+    }
+
+    fn fix(time: &str) -> sdrmm_wire::PositionFix {
+        sdrmm_wire::PositionFix {
+            latitude: 48.1,
+            longitude: 11.5,
+            altitude_m: None,
+            accuracy_m: None,
+            speed_mps: None,
+            track_deg: None,
+            time: time.to_owned(),
+            time_synced: false,
+            attitude: sdrmm_wire::Attitude::default(),
+        }
+    }
+
+    #[test]
+    fn a_position_fix_allocates_nothing_on_the_dsp_thread() {
+        let (orders, commands) = mpsc::channel();
+        let mut channels = hosted_channels();
+        let (host, _pcm) = crate::runtime::channel::tests::nfm_host();
+        channels.push((1, host));
+        let mut monitors = hosted_monitors();
+        let mut subbands = Box::new(Subbands::new(48_000.0));
+        let mut retirement = Reclaimer::new(Retired::release).expect("a reclaimer");
+        let mut drain = |channels: &mut Vec<(u32, Box<ChannelHost>)>| {
+            drain_commands(
+                &commands,
+                channels,
+                &mut subbands,
+                CommandSinks {
+                    monitors: &mut monitors,
+                    tap: &mut None,
+                    network_tap: &mut None,
+                    transmit_feed: &mut None,
+                    history: &mut None,
+                    recording_publisher: &mut None,
+                },
+                &mut retirement,
+            );
+        };
+        for time in ["2026-11-30T12:00:00Z", "2026-11-30T12:00:01Z"] {
+            orders
+                .send(DspCommand::PositionChanged {
+                    id: 1,
+                    fix: Some(fix(time)),
+                })
+                .expect("queued");
+        }
+        drain(&mut channels);
+        orders
+            .send(DspCommand::PositionChanged {
+                id: 1,
+                fix: Some(fix("2026-11-30T12:00:02Z")),
+            })
+            .expect("queued");
+        sdrmm_test_support::assert_no_alloc("a position fix", || drain(&mut channels));
+    }
+
+    #[test]
+    fn a_baseband_tap_let_go_on_the_dsp_thread_is_retired() {
+        let (orders, commands) = mpsc::channel();
+        let mut channels = hosted_channels();
+        let (host, _pcm) = crate::runtime::channel::tests::nfm_host();
+        channels.push((1, host));
+        let (retired_tx, retired_rx) = mpsc::channel();
+        let mut retirement = Reclaimer::new(move |retired: Retired| {
+            if let Retired::Recording(Some(_), None) = &retired {
+                let _ = retired_tx.send(());
+            }
+            retired.release();
+        })
+        .expect("a reclaimer");
+        let tap = || crate::recording::create_tap(48_000.0).0;
+        for cmd in [
+            DspCommand::StartBasebandRecording { id: 1, tap: tap() },
+            DspCommand::StartBasebandRecording { id: 1, tap: tap() },
+            DspCommand::StopBasebandRecording { id: 1 },
+            DspCommand::StartBasebandRecording { id: 9, tap: tap() },
+        ] {
+            orders.send(cmd).expect("queued");
+        }
+        drain_into(&commands, &mut channels, &mut retirement);
+        drop(retirement);
+        assert_eq!(
+            retired_rx.try_iter().count(),
+            3,
+            "the replaced, the stopped and the orphaned tap all go to retirement"
+        );
+    }
+
     #[test]
     fn retiring_a_stalled_recording_never_waits_on_the_thread_that_retires_it() {
         use num_complex::Complex;
@@ -495,7 +675,8 @@ mod tests {
         let directory = tempfile::tempdir().expect("scratch");
         let stem = directory.path().join("stalled");
         let writer = SigmfWriter::create(&stem, rate, 100e6, "test").expect("a writer");
-        let (tap, position, messages, shared) = create_tap(rate);
+        let (tap, messages, shared) = create_tap(rate);
+        let position = tap.position();
         let samples = vec![Complex::new(0.5, -0.25); DSP_BLOCK];
         for index in 0..depth {
             assert!(tap.push(&samples, (index * DSP_BLOCK) as u64, 100e6));
@@ -509,11 +690,11 @@ mod tests {
             let _ = done.send(());
         });
         let released = finished.recv_timeout(Duration::from_millis(500)).is_ok();
-        let handle = spawn_writer(writer, messages, shared.clone()).expect("a writer thread");
+        let mut handle = spawn_writer(writer, messages, shared.clone()).expect("a writer thread");
         retirement.join().expect("retirement");
         drop(tap);
         drop(position);
-        handle.join().expect("the writer finishes");
+        assert!(handle.finish());
         assert!(released, "retirement waited on the stalled writer");
         assert_eq!(shared.error(), None);
         assert_eq!(shared.samples(), ((depth + 1) * DSP_BLOCK) as u64);

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use sdrmm_wire::{
     DecodedRecord, LatLon, PropagationCell, PropagationNode, PropagationPath, PropagationSummary,
@@ -311,7 +311,7 @@ pub(crate) fn summary(observations: &[Observation]) -> PropagationSummary {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Propagation {
-    heard: Vec<Heard>,
+    heard: VecDeque<Heard>,
     keys: HashSet<String>,
     cleared_ms: i64,
     pub settings: PropagationNode,
@@ -326,8 +326,9 @@ impl Propagation {
         }
         let at = self.heard.partition_point(|held| held.at_ms <= heard.at_ms);
         self.heard.insert(at, heard);
-        if self.heard.len() > OBSERVATION_CAPACITY {
-            let gone = self.heard.remove(0);
+        if self.heard.len() > OBSERVATION_CAPACITY
+            && let Some(gone) = self.heard.pop_front()
+        {
             self.keys.remove(&gone.key);
         }
         self.changed = true;

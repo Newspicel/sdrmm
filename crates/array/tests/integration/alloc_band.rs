@@ -1,22 +1,12 @@
 use num_complex::Complex;
 use sdrmm_array::band::LaneBand;
 use sdrmm_array::{ArrayBlock, CalView, CorrectionView, MAX_LANES, Pose};
+use sdrmm_modem_test_support::noise::complex_noise;
 use sdrmm_test_support::assert_no_alloc;
 
 const LANES: usize = 4;
 const RATE: f64 = 2_400_000.0;
 const MAX_BLOCK: usize = 16_384;
-
-fn noise(len: usize, seed: u32) -> Vec<Complex<f32>> {
-    let mut state = seed;
-    let mut next = move || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        state as f32 / u32::MAX as f32 - 0.5
-    };
-    (0..len).map(|_| Complex::new(next(), next())).collect()
-}
 
 fn block<'a>(
     lanes: &'a [&'a [Complex<f32>]],
@@ -50,7 +40,7 @@ fn run(
 #[test]
 fn lane_band_views_do_not_allocate() {
     let owned: Vec<_> = (0..LANES)
-        .map(|lane| noise(MAX_BLOCK, lane as u32 + 3))
+        .map(|lane| complex_noise(2 * lane as u32 + 3, 0.5, MAX_BLOCK))
         .collect();
     let full: Vec<&[Complex<f32>]> = owned.iter().map(Vec::as_slice).collect();
     let short: Vec<&[Complex<f32>]> = owned.iter().map(|lane| &lane[..3_001]).collect();

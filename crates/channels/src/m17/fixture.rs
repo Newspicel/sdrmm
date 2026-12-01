@@ -8,7 +8,7 @@ pub(crate) fn m17_decoder() -> Positive {
         r#""destination_call":"ALL""#,
         r#""opcode":"stream""#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

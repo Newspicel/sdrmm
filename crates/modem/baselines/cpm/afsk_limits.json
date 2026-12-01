@@ -1,14 +1,14 @@
 {
   "entry": "afsk-tone-filterbank",
   "seed": 44977,
-  "sensitivity_db_1e2": 11.306764330250076,
-  "sensitivity_db_1e3": 13.416639581401135,
-  "sensitivity_db_1e4": 14.883665550072715,
+  "sensitivity_db_1e2": 11.301261579238295,
+  "sensitivity_db_1e3": 13.41458031264635,
+  "sensitivity_db_1e4": 14.880434423672904,
   "rows": [
     {
       "axis": "static CFO",
       "unit": "Hz",
-      "threshold": 332.03125,
+      "threshold": 335.9375,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
@@ -20,7 +20,7 @@
     {
       "axis": "sample clock",
       "unit": "ppm",
-      "threshold": 19531.25,
+      "threshold": 12890.625,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {

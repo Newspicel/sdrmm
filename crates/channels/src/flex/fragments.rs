@@ -1,4 +1,5 @@
 use crate::flex::FlexMessage;
+use sdrmm_dsp::Pending;
 use sdrmm_wire::DecoderEvent;
 
 /// The fragment number of a message's first piece; later pieces count 0, 1, 2, 0, ...
@@ -35,25 +36,24 @@ impl Piece {
     }
 }
 
-struct Pending {
+/// The capcode a page is sent to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Address(u64);
+
+struct Waiting {
     message: FlexMessage,
     piece: Piece,
-    since: u64,
 }
 
 /// Joins an alpha page that a long message spreads over later frames, keyed by capcode.
 pub struct Reassembly {
-    pending: Vec<Pending>,
-    wait: u64,
-    stale: bool,
+    pending: Pending<Address, Waiting>,
 }
 
 impl Reassembly {
     pub fn new(wait: u64) -> Self {
         Self {
-            pending: Vec::with_capacity(MAX_PENDING),
-            wait,
-            stale: false,
+            pending: Pending::idle(MAX_PENDING, wait),
         }
     }
 
@@ -64,7 +64,9 @@ impl Reassembly {
         now: u64,
         events: &mut Vec<DecoderEvent>,
     ) {
-        let message = match self.take(message.address) {
+        self.expire(now, events);
+        let address = Address(message.address);
+        let message = match self.pending.take(&address) {
             Some(earlier) if piece.follows(earlier.piece) => joined(earlier.message, &message),
             earlier => {
                 if let Some(earlier) = earlier {
@@ -81,40 +83,26 @@ impl Reassembly {
             events.push(finished(message, true));
             return;
         }
-        if self.pending.len() == MAX_PENDING {
-            let oldest = self.pending.remove(0);
+        let waiting = Waiting { message, piece };
+        self.pending.insert(address, waiting, now, |_, oldest, _| {
             events.push(finished(oldest.message, false));
-        }
-        self.pending.push(Pending {
-            message,
-            piece,
-            since: now,
         });
     }
 
-    /// Emits, as incomplete, every page whose next piece is overdue or whose channel was retuned.
+    /// Emits, as incomplete, every page whose next piece is overdue.
     pub fn expire(&mut self, now: u64, events: &mut Vec<DecoderEvent>) {
-        let stale = std::mem::take(&mut self.stale);
-        let wait = self.wait;
+        self.pending.expire(now, |_, waiting, _| {
+            events.push(finished(waiting.message, false));
+        });
+    }
+
+    /// Emits every waiting page now, as incomplete, for a channel the radio moved away from.
+    pub fn abandon(&mut self, events: &mut Vec<DecoderEvent>) {
         events.extend(
             self.pending
-                .extract_if(.., |pending| {
-                    stale || now.saturating_sub(pending.since) > wait
-                })
-                .map(|pending| finished(pending.message, false)),
+                .drain()
+                .map(|(_, waiting)| finished(waiting.message, false)),
         );
-    }
-
-    pub fn abandon(&mut self) {
-        self.stale = true;
-    }
-
-    fn take(&mut self, address: u64) -> Option<Pending> {
-        let index = self
-            .pending
-            .iter()
-            .position(|pending| pending.message.address == address)?;
-        Some(self.pending.remove(index))
     }
 }
 
@@ -251,8 +239,7 @@ mod tests {
         let mut fragments = Reassembly::new(WAIT);
         let mut events = Vec::new();
         fragments.accept(message(7, "Trauma "), piece(3, true), 0, &mut events);
-        fragments.abandon();
-        fragments.expire(1, &mut events);
+        fragments.abandon(&mut events);
         assert_eq!(pages(&events), owned(&[("Trauma", false)]));
         fragments.accept(message(8, "next "), piece(3, true), 2, &mut events);
         fragments.expire(3, &mut events);

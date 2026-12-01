@@ -44,6 +44,14 @@ impl Header {
         Ok(header)
     }
 
+    /// The `HeaderSize` a header core at the start of `bytes` announces.
+    pub fn size(bytes: &[u8]) -> Option<usize> {
+        let core = bytes.first_chunk::<CORE_LENGTH>()?;
+        let mut word = [0; 8];
+        word[1..].copy_from_slice(core);
+        Some(field(u64::from_be_bytes(word), 15, 13))
+    }
+
     pub fn media_type(&self) -> &str {
         self.mime_type
             .as_deref()

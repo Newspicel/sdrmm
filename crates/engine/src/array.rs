@@ -22,12 +22,12 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
-    thread::{JoinHandle, Thread},
+    thread::Thread,
 };
 
 use rtrb::{Consumer, Producer, RingBuffer};
-use sdrmm_array::{GeoFix, INLINE_INPUT_LIMIT, MAX_LANES};
-use sdrmm_device::{GapScope, lock};
+use sdrmm_array::{GeoFix, MAX_LANES};
+use sdrmm_device::{GapScope, Supervised, lock};
 use sdrmm_wire::{
     ArrayCalRecord, ArrayFailure, ArrayNode, ArrayOrientation, ArrayTune, ArrayTuningMode,
     Coherence, ProcessorParams, SurfaceFrame,
@@ -54,7 +54,7 @@ pub(crate) use dedicated::{DedicatedPlan, DedicatedRunner, Prepared, engine_host
 pub(crate) use host::{
     ArrayShape, HostPlan, HostSinks, ProcessorHost, ProcessorStats, SteerInput, SteerMailbox,
 };
-pub(crate) use record::{ArrayRecording, RecordTap, record_tap};
+pub(crate) use record::{ArrayRecording, RecordShared, RecordTap, arm as arm_recording};
 pub(crate) use tap::{LaneFeed, TapPort, TapWriter};
 pub(crate) use tier::TierDecision;
 pub(crate) use window::BlankCause;
@@ -363,20 +363,23 @@ pub(crate) struct RuntimeSetup {
 
 pub(crate) struct ArrayRuntime {
     commands: Arc<CommandQueue>,
-    board: Arc<StatusBoard>,
     stop: Arc<AtomicBool>,
-    aggregator: Option<JoinHandle<AggregatorExit>>,
-    worker: Option<JoinHandle<()>>,
-    controller: Option<JoinHandle<()>>,
-    corrector: Option<JoinHandle<()>>,
+    aggregator: Option<aggregator::AggregatorThread>,
+    worker: Option<Supervised>,
+    controller: Option<Supervised>,
+    corrector: Option<Supervised>,
     controller_tx: mpsc::Sender<ControlCommand>,
 }
 
-fn heavy(frame: &LiveFrame) -> bool {
-    frame.lanes() as f64 * frame.sample_rate > INLINE_INPUT_LIMIT
+/// What a thread of the array does with its own panic: the array stops with what it said.
+fn stops(board: &Arc<StatusBoard>) -> impl FnOnce(String) + Send + 'static + use<> {
+    let board = board.clone();
+    move |fault| board.stopped(fault)
 }
 
 impl ArrayRuntime {
+    /// Starts the array's threads. One that fails to start ends those before it, which stop
+    /// and join as they drop.
     pub(crate) fn start(setup: RuntimeSetup) -> Result<Self, EngineError> {
         let RuntimeSetup {
             node,
@@ -392,7 +395,11 @@ impl ArrayRuntime {
         let queue = Arc::new(queue);
         let stop = Arc::new(AtomicBool::new(false));
         let wiring = aggregator::wire(feeds.len(), frame.sample_rate, stop.clone())?;
-        let worker = spawn_worker(format!("sdrmm-array-sync-{serial}"), wiring.worker)?;
+        let worker = spawn_worker(
+            format!("sdrmm-array-sync-{serial}"),
+            wiring.worker,
+            stops(&board),
+        )?;
         let (controller_tx, controller_rx) = mpsc::channel();
         let controller = spawn_controller(
             format!("sdrmm-array-ctl-{serial}"),
@@ -407,72 +414,48 @@ impl ArrayRuntime {
                 config,
                 link: wiring.link,
             },
-        );
-        let controller = match controller {
-            Ok(controller) => controller,
-            Err(error) => {
-                stop.store(true, Ordering::Release);
-                worker.thread().unpark();
-                drop(wiring.aggregator);
-                join_quietly(worker, "array sync worker");
-                return Err(error);
-            }
-        };
+        )?;
         let aggregator_thread = Arc::new(OnceLock::new());
-        let (stage, corrector) = if heavy(&frame) {
-            let (stage, stage_worker) =
-                correction_stage(feeds.len(), stop.clone(), aggregator_thread.clone());
-            match spawn_stage(format!("sdrmm-array-correct-{serial}"), stage_worker) {
-                Ok(handle) => (Some(stage), Some(handle)),
-                Err(error) => {
-                    stop.store(true, Ordering::Release);
-                    let _ = controller_tx.send(ControlCommand::Stop);
-                    worker.thread().unpark();
-                    join_quietly(controller, "array controller");
-                    join_quietly(worker, "array sync worker");
-                    return Err(error);
-                }
-            }
-        } else {
-            (None, None)
-        };
+        let (stage, stage_worker) =
+            correction_stage(feeds.len(), stop.clone(), aggregator_thread.clone());
+        let corrector = spawn_stage(
+            format!("sdrmm-array-correct-{serial}"),
+            stage_worker,
+            stops(&board),
+        )?;
         let aggregator = aggregator::Aggregator::new(
             feeds,
             Box::new(frame),
             board.clone(),
             commands,
             wiring.aggregator,
-            Some(worker.thread().clone()),
-            stage,
+            worker.thread().cloned(),
+            Some(stage),
         );
-        let spawned = aggregator::spawn(format!("sdrmm-array-{serial}"), aggregator, stop.clone());
-        let aggregator = match spawned {
-            Ok(handle) => handle,
-            Err(error) => {
-                stop.store(true, Ordering::Release);
-                let _ = controller_tx.send(ControlCommand::Stop);
-                worker.thread().unpark();
-                join_quietly(controller, "array controller");
-                join_quietly(worker, "array sync worker");
-                if let Some(corrector) = corrector {
-                    corrector.thread().unpark();
-                    join_quietly(corrector, "array correction");
-                }
-                return Err(error);
-            }
-        };
-        let _ = aggregator_thread.set(aggregator.thread().clone());
-        queue.wake(aggregator.thread().clone());
+        let aggregator = aggregator::spawn(
+            format!("sdrmm-array-{serial}"),
+            aggregator,
+            stop.clone(),
+            stops(&board),
+        )?;
+        if let Some(thread) = aggregator.thread() {
+            let _ = aggregator_thread.set(thread.clone());
+            queue.wake(thread.clone());
+        }
         Ok(Self {
             commands: queue,
-            board,
             stop,
             aggregator: Some(aggregator),
             worker: Some(worker),
             controller: Some(controller),
-            corrector,
+            corrector: Some(corrector),
             controller_tx,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn corrector(&self) -> Option<&Supervised> {
+        self.corrector.as_ref()
     }
 
     pub(crate) fn send(&self, command: Command) -> Result<(), EngineError> {
@@ -488,7 +471,9 @@ impl ArrayRuntime {
     }
 
     pub(crate) fn is_finished(&self) -> bool {
-        self.aggregator.as_ref().is_none_or(JoinHandle::is_finished)
+        self.aggregator
+            .as_ref()
+            .is_none_or(|aggregator| !aggregator.alive())
     }
 
     pub(crate) fn stop(mut self) -> Option<AggregatorExit> {
@@ -497,24 +482,16 @@ impl ArrayRuntime {
 
     fn halt(&mut self) -> Option<AggregatorExit> {
         let _ = self.controller_tx.send(ControlCommand::Stop);
-        if let Some(controller) = self.controller.take()
-            && controller.thread().id() != std::thread::current().id()
-        {
-            join_quietly(controller, "array controller");
+        if let Some(mut controller) = self.controller.take() {
+            controller.join();
         }
         self.stop.store(true, Ordering::Release);
-        let exit = match self.aggregator.take() {
-            Some(aggregator) => joined_exit(aggregator, &self.board),
-            None => None,
-        };
-        if let Some(worker) = self.worker.take() {
-            worker.thread().unpark();
-            join_quietly(worker, "array sync worker");
-        }
-        if let Some(corrector) = self.corrector.take() {
-            corrector.thread().unpark();
-            join_quietly(corrector, "array correction");
-        }
+        let exit = self
+            .aggregator
+            .take()
+            .and_then(aggregator::AggregatorThread::stop);
+        drop(self.worker.take());
+        drop(self.corrector.take());
         exit
     }
 }
@@ -522,25 +499,6 @@ impl ArrayRuntime {
 impl Drop for ArrayRuntime {
     fn drop(&mut self) {
         drop(self.halt());
-    }
-}
-
-fn joined_exit(
-    aggregator: JoinHandle<AggregatorExit>,
-    board: &StatusBoard,
-) -> Option<AggregatorExit> {
-    aggregator.thread().unpark();
-    if let Ok(exit) = aggregator.join() {
-        Some(exit)
-    } else {
-        board.stopped("the array aggregator panicked while handing its lanes back".to_owned());
-        None
-    }
-}
-
-fn join_quietly(handle: JoinHandle<()>, what: &str) {
-    if handle.join().is_err() {
-        tracing::error!(thread = what, "an array thread panicked");
     }
 }
 

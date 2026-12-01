@@ -84,12 +84,12 @@ impl Scan {
         stay: Stay,
     ) -> Result<Option<(Call, Stay)>, Halt> {
         self.release.store(false, Ordering::Release);
+        self.tune(engine, call.hz)?;
         {
             let mut status = lock_status(&self.status);
             status.state = ScanState::Holding;
             status.current_hz = call.hz;
         }
-        self.follow(engine, true)?;
         self.push_update(engine, true);
 
         let probes = self.hold_probes(call.hz, stay);
@@ -208,7 +208,7 @@ impl Scan {
                     return Ok(());
                 }
             } else if now.duration_since(start) >= SPECTRUM_TIMEOUT {
-                return Err(Halt::Failed(format!(
+                return Err(Halt::Silent(format!(
                     "the device produced no spectrum within {SPECTRUM_TIMEOUT:?}"
                 )));
             }

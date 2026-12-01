@@ -7,23 +7,22 @@ use crate::Engine;
 
 impl Follower {
     pub(super) fn tune_control_channels(&mut self, engine: &Engine) {
-        let nodes: Vec<String> = self
-            .systems
-            .iter()
-            .filter(|system| system.radio.is_some())
-            .map(|system| system.node.clone())
-            .collect();
-        let dropped: Vec<(String, u32, u32)> = self
+        let stale: Vec<(String, u32, u32)> = self
             .controls
             .iter()
-            .filter(|(node, _)| !nodes.contains(node))
+            .filter(|(node, control)| {
+                !self.systems.iter().any(|system| {
+                    system.node == **node
+                        && system
+                            .radio
+                            .is_some_and(|radio| control.serves(&radio, &system.decoder))
+                })
+            })
             .map(|(node, control)| (node.clone(), control.device_set, control.channel))
             .collect();
-        for (node, device_set, channel) in dropped {
+        for (node, device_set, channel) in stale {
             self.controls.remove(&node);
-            match engine.remove_channel(device_set, channel) {
-                Ok(()) | Err(_) => {}
-            }
+            close_control(engine, &node, device_set, channel);
         }
         let wanted: Vec<(String, TrunkRadio, String)> = self
             .systems
@@ -66,6 +65,8 @@ impl Follower {
                         node,
                         ControlChannel {
                             device_set: radio.device_set,
+                            stream: radio.stream,
+                            decoder,
                             channel,
                             freq_hz: radio.control_hz,
                             configured_hz: radio.control_hz,
@@ -172,6 +173,29 @@ impl Follower {
                 }
             }
         }
+    }
+}
+
+impl ControlChannel {
+    /// Whether this receiver is the one `radio` and `decoder` want, at whatever frequency.
+    fn serves(&self, radio: &TrunkRadio, decoder: &str) -> bool {
+        self.device_set == radio.device_set
+            && self.stream == radio.stream
+            && self.decoder == decoder
+    }
+}
+
+fn close_control(engine: &Engine, node: &str, device_set: u32, channel: u32) {
+    match engine.remove_channel(device_set, channel) {
+        Ok(()) => {}
+        Err(error) if error.is_not_found() => {}
+        Err(error) => tracing::warn!(
+            node,
+            device_set,
+            channel,
+            %error,
+            "could not close a trunk control channel"
+        ),
     }
 }
 

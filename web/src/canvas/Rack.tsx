@@ -2,9 +2,17 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "../components/BaseControls";
 import { deepEqual } from "../lib/deepEqual";
+import { useCanEdit } from "../lib/role";
 import type { PatchNode, RackLayout } from "../lib/types";
 import { useWorkspaceContext } from "./context";
-import { RACK_COLS, RACK_ROWS, type RackCell } from "./graph";
+import {
+  descriptorOf,
+  type GraphContext,
+  nodeType,
+  RACK_COLS,
+  RACK_ROWS,
+  type RackCell,
+} from "./graph";
 import { NodeFace, rackFaceSize } from "./nodes";
 import {
   applyGesture,
@@ -42,6 +50,7 @@ interface Drag extends Gesture {
 
 export function Rack() {
   const workspace = useWorkspaceContext();
+  const canEdit = useCanEdit();
   const hostRef = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -110,7 +119,7 @@ export function Rack() {
   );
 
   const begin = (event: React.PointerEvent, node: string, mode: GestureMode) => {
-    if (event.button !== 0) {
+    if (!canEdit || event.button !== 0) {
       return;
     }
     event.preventDefault();
@@ -135,7 +144,7 @@ export function Rack() {
 
   const nudge = (event: React.KeyboardEvent, node: string, mode: GestureMode) => {
     const step = NUDGES[event.key];
-    if (step === undefined) {
+    if (!canEdit || step === undefined) {
       return;
     }
     event.preventDefault();
@@ -177,7 +186,7 @@ export function Rack() {
           <div
             key={slot.node}
             data-id={slot.node}
-            className={`relative min-h-0 min-w-0 rounded-control has-[>button:focus-visible]:outline-2 has-[>button:focus-visible]:outline-accent [&_header]:cursor-grab [&_header]:touch-none ${
+            className={`relative min-h-0 min-w-0 rounded-control has-[>button:focus-visible]:outline-2 has-[>button:focus-visible]:outline-accent ${canEdit ? "[&_header]:cursor-grab [&_header]:touch-none" : ""} ${
               ghost?.partner === slot.node ? "outline-2 outline-accent" : ""
             }`}
             style={area(slot)}
@@ -188,7 +197,14 @@ export function Rack() {
                 <RackFace node={node} />
               </div>
             </div>
-            <Grips node={slot.node} onBegin={begin} onNudge={nudge} />
+            {canEdit && (
+              <Grips
+                node={slot.node}
+                name={gripName(node, workspace.context)}
+                onBegin={begin}
+                onNudge={nudge}
+              />
+            )}
           </div>
         );
       })}
@@ -197,7 +213,7 @@ export function Rack() {
           aria-hidden
           data-ghost={ghost.legal ? "legal" : "blocked"}
           className={`pointer-events-none z-20 rounded-control border-2 border-dashed ${
-            ghost.legal ? "border-accent bg-accent/10" : "border-danger bg-danger/10"
+            ghost.legal ? "border-accent bg-accent/10" : "border-line-strong"
           }`}
           style={area(ghost.cell)}
         />
@@ -213,19 +229,25 @@ const RackFace = memo(function RackFace({ node }: { node: PatchNode }) {
 const EDGE_LINE =
   "before:absolute before:bg-accent before:opacity-0 before:transition-opacity hover:before:opacity-100 touch:before:opacity-45";
 
+function gripName(node: PatchNode, context: GraphContext): string {
+  return node.label ?? descriptorOf(context, node)?.name ?? nodeType(node.kind)?.name ?? node.kind;
+}
+
 function Grips({
   node,
+  name,
   onBegin,
   onNudge,
 }: {
   node: string;
+  name: string;
   onBegin: (event: React.PointerEvent, node: string, mode: GestureMode) => void;
   onNudge: (event: React.KeyboardEvent, node: string, mode: GestureMode) => void;
 }) {
   const grip = (mode: GestureMode, className: string, label: string, hint: string) => (
     <Button
       type="button"
-      aria-label={`${label} ${node}`}
+      aria-label={`${label} ${name}`}
       aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight"
       title={hint}
       className={`absolute z-10 touch-none touch:after:absolute touch:after:-inset-2 ${className}`}

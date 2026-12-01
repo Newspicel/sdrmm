@@ -1,5 +1,3 @@
-use std::collections::VecDeque;
-
 use sdrmm_wire::Modulation;
 
 use super::{classify::Verdict, detect::Band};
@@ -7,6 +5,8 @@ use super::{classify::Verdict, detect::Band};
 const WINDOWS: usize = 5;
 const SAME_CENTRE: f64 = 0.5;
 const SAME_WIDTH: f64 = 2.0;
+/// The signals tracked while a window is settled: the last window's bands and this one's.
+const MOST_TRACKED: usize = 2 * super::detect::MAX_BANDS;
 
 #[derive(Clone, Copy)]
 struct Seen {
@@ -14,8 +14,10 @@ struct Seen {
     confidence: f32,
 }
 
+/// The last few windows' readings of one signal, oldest first, kept without allocating.
 pub struct Agreement {
-    seen: VecDeque<Seen>,
+    seen: [Seen; WINDOWS],
+    len: usize,
     band: Option<(f64, f64)>,
 }
 
@@ -28,28 +30,38 @@ impl Default for Agreement {
 impl Agreement {
     pub fn new() -> Self {
         Self {
-            seen: VecDeque::with_capacity(WINDOWS),
+            seen: [Seen {
+                modulation: Modulation::Unknown,
+                confidence: 0.0,
+            }; WINDOWS],
+            len: 0,
             band: None,
         }
+    }
+
+    fn seen(&self) -> &[Seen] {
+        &self.seen[..self.len]
     }
 
     pub fn settle(&mut self, band: &Band, verdict: Verdict) -> Verdict {
         let here = (band.center_hz, band.bandwidth_hz);
         if !self.band.is_some_and(|there| same_signal(there, here)) {
-            self.seen.clear();
+            self.len = 0;
         }
         self.band = Some(here);
 
-        if self.seen.len() == WINDOWS {
-            self.seen.pop_front();
+        if self.len == WINDOWS {
+            self.seen.copy_within(1.., 0);
+            self.len -= 1;
         }
-        self.seen.push_back(Seen {
+        self.seen[self.len] = Seen {
             modulation: verdict.modulation,
             confidence: verdict.confidence,
-        });
+        };
+        self.len += 1;
 
         let (modulation, weight, count) = self.majority(verdict.modulation);
-        let total: f32 = self.seen.iter().map(|seen| seen.confidence).sum();
+        let total: f32 = self.seen().iter().map(|seen| seen.confidence).sum();
         let share = if total > 0.0 { weight / total } else { 1.0 };
         let mean = weight / count as f32;
         Verdict {
@@ -63,7 +75,7 @@ impl Agreement {
 
     fn majority(&self, latest: Modulation) -> (Modulation, f32, usize) {
         let mut best = (latest, 0.0f32, 1usize);
-        for candidate in self.seen.iter().map(|seen| seen.modulation) {
+        for candidate in self.seen().iter().map(|seen| seen.modulation) {
             let (weight, count) = self.weight_of(candidate);
             if weight > best.1 || (weight == best.1 && candidate == latest) {
                 best = (candidate, weight, count);
@@ -74,7 +86,7 @@ impl Agreement {
 
     fn weight_of(&self, modulation: Modulation) -> (f32, usize) {
         let matching = self
-            .seen
+            .seen()
             .iter()
             .filter(|seen| seen.modulation == modulation);
         matching.fold((0.0, 0), |(weight, count), seen| {
@@ -102,7 +114,7 @@ impl Default for Tracker {
 impl Tracker {
     pub fn new() -> Self {
         Self {
-            tracked: Vec::new(),
+            tracked: Vec::with_capacity(MOST_TRACKED),
         }
     }
 
@@ -205,6 +217,25 @@ mod tests {
             .settle(&steady, verdict(Modulation::Fm, 0.8))
             .confidence;
         assert!(disputed < alone, "{disputed} vs {alone}");
+    }
+
+    #[test]
+    fn a_reading_older_than_the_windows_kept_stops_counting() {
+        let mut agreement = Agreement::new();
+        let steady = band(0.0, 12_500.0);
+        for _ in 0..WINDOWS {
+            agreement.settle(&steady, verdict(Modulation::Fm, 0.9));
+        }
+        let mut settled = verdict(Modulation::Fm, 0.0);
+        for _ in 0..WINDOWS {
+            settled = agreement.settle(&steady, verdict(Modulation::Ook, 0.6));
+        }
+        assert_eq!(settled.modulation, Modulation::Ook);
+        assert!(
+            (settled.confidence - 0.6).abs() < 1e-6,
+            "{}",
+            settled.confidence
+        );
     }
 
     #[test]

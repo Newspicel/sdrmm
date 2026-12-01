@@ -2,11 +2,13 @@ use std::hint::black_box;
 
 use num_complex::Complex;
 use sdrmm_dsp::{
-    CyclicCode, FracResampler, NoiseFloor, SpectrumAnalyzer, Squelch,
+    Channelizer, CyclicCode, Duc, FracResampler, IqNotch, NoiseFloor, RealToIq, SpectrumAnalyzer,
+    Squelch,
     radar::{
         cfar::Hit,
         cluster::{Cluster, Clusterer},
     },
+    tuning::subband::SubbandPlan,
 };
 use sdrmm_test_support::{assert_no_alloc, measure_throughput};
 
@@ -37,6 +39,79 @@ fn tuning_and_downconversion_reuse_storage_across_ragged_blocks_and_retunes() {
             }
         });
     }
+}
+
+const RAGGED: [usize; 4] = [1, 17, 2048, 4099];
+
+/// Runs `workload` twice to grow every buffer it needs, then checks a third run allocates
+/// nothing.
+fn steady_without_alloc(label: &str, mut workload: impl FnMut()) {
+    workload();
+    workload();
+    assert_no_alloc(label, workload);
+}
+
+#[test]
+fn channelizers_converters_and_notches_reuse_storage_across_ragged_blocks_and_resets() {
+    let samples = vec![Complex::new(0.5f32, -0.25); 4099];
+    let real: Vec<f32> = samples.iter().map(|sample| sample.re).collect();
+    for (bins, decimation, cutoff, wanted) in [
+        (12, 9, 0.044, vec![-5, -1, 0, 3, 4]),
+        (12, 9, 0.044, (-6..3).collect::<Vec<i32>>()),
+        (16, 8, 0.03, (-8..8).collect::<Vec<i32>>()),
+    ] {
+        let mut channelizer = Channelizer::new(bins, decimation, cutoff, &wanted).unwrap();
+        let mut lanes = vec![Vec::new(); channelizer.outputs()];
+        steady_without_alloc("channelizer", || {
+            for size in RAGGED {
+                for chunk in samples.chunks(size) {
+                    channelizer.process(chunk, &mut lanes);
+                }
+                channelizer.reset();
+            }
+        });
+    }
+    let mut bank = SubbandPlan::new(20_000_000.0).unwrap().filter_bank(4099);
+    steady_without_alloc("subband filter bank", || {
+        for size in RAGGED {
+            for chunk in samples.chunks(size) {
+                bank.process(chunk);
+            }
+            bank.reset();
+        }
+    });
+    let mut converter = RealToIq::default();
+    let mut converted = Vec::new();
+    steady_without_alloc("real to iq", || {
+        for size in RAGGED {
+            for chunk in real.chunks(size) {
+                converter.process(chunk, &mut converted);
+            }
+            converter.reset();
+        }
+    });
+    let mut duc = Duc::new(48_000.0, 2_400_000.0, 100_000.0).unwrap();
+    let mut upconverted = Vec::new();
+    steady_without_alloc("duc", || {
+        for size in RAGGED {
+            for chunk in samples.chunks(size) {
+                duc.process(chunk, &mut upconverted);
+            }
+            duc.set_offset(-250_000.0);
+            duc.reset();
+        }
+    });
+    let mut notch = IqNotch::new(240_000.0, 30_000.0, 1_000.0);
+    let mut block = samples;
+    steady_without_alloc("iq notch", || {
+        for size in RAGGED {
+            for chunk in block.chunks_mut(size) {
+                notch.process(chunk);
+            }
+            notch.retune(-50_000.0);
+            notch.reset();
+        }
+    });
 }
 
 #[test]

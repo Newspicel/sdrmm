@@ -40,14 +40,14 @@ mod tests;
 use std::sync::LazyLock;
 
 use demod::Demod;
-use image::{Imagery, Placement};
+use image::{Imagery, MAX_LINES, Placement, Shown, WIDTH};
 use num_complex::Complex;
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, DecoderEvent, DecoderFamily, EventKind};
 
 use link::{IDLE_APID, PacketHeader};
 use sdrmm_decoder::{
-    Channel, ChannelCtx, ChannelError, ChannelOutputs, DecodedImage, NativeChannel,
-    check_input_rate,
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, DecodedImage, Look, NativeChannel, Pacing,
+    PictureFeed, VideoPicture, check_input_rate,
 };
 use sdrmm_modem::ccsds::{Deframer, Depacketizer, FrameOutcome};
 use sdrmm_modem::constellation::{Constellation, tables};
@@ -58,6 +58,11 @@ const CHUNK: usize = 4_096;
 const SIGNAL_LOSS_S: f64 = 2.0;
 const MIN_COMPLETE_LINES: u16 = 16;
 const SOURCE: &str = "lrpt";
+/// A picture redraws with each new row of blocks.
+const REDRAW: Pacing = Pacing::Lines(1);
+/// Which channels it draws follows from the whole pass, so the live view picks them anew only
+/// each time the pass grew by a sixteenth: a redraw then draws the rows still filling.
+const LOOK: Pacing = Pacing::Share { min: 1, share: 16 };
 /// One decision point in this many reaches the scope, some fifteen thousand a second.
 const TAP_EVERY: usize = 5;
 
@@ -113,7 +118,8 @@ struct Picture {
     seq: u32,
     started: u64,
     last_frame: u64,
-    shown_rows: usize,
+    feed: PictureFeed,
+    look: Look<Shown>,
 }
 
 impl Picture {
@@ -124,14 +130,16 @@ impl Picture {
             seq: 0,
             started: 0,
             last_frame: 0,
-            shown_rows: 0,
+            feed: PictureFeed::new(REDRAW).holding(WIDTH * MAX_LINES),
+            look: Look::new(LOOK),
         }
     }
 
     fn clear(&mut self) {
         self.imagery.reset();
         self.stats = FrameStats::default();
-        self.shown_rows = 0;
+        self.feed.restart();
+        self.look.restart();
     }
 
     fn place(&mut self, packet: &[u8], now: u64, mode: LrptMode, out: &mut ChannelOutputs) {
@@ -147,12 +155,14 @@ impl Picture {
         if was_empty && !self.imagery.is_empty() {
             self.started = now;
         }
+        self.feed.rewrote(self.imagery.settled());
     }
 
     fn progress(&mut self, out: &mut ChannelOutputs) {
-        if self.imagery.rows() > self.shown_rows {
-            self.shown_rows = self.imagery.rows();
-            out.video.push(self.imagery.snapshot());
+        let rows = self.imagery.rows();
+        let shown = self.look.at(rows, &mut self.feed, || self.imagery.look());
+        if let Some(redraw) = self.feed.extend(out, rows, self.imagery.settled()) {
+            self.imagery.draw(shown, redraw.from, redraw.picture);
         }
     }
 
@@ -164,7 +174,8 @@ impl Picture {
         self.seq = self.seq.wrapping_add(1);
         let lines = self.imagery.lines();
         let elapsed = self.last_frame.saturating_sub(self.started);
-        let picture = self.imagery.snapshot();
+        let shown = self.imagery.look();
+        let picture = VideoPicture::drawn(|picture| self.imagery.draw(shown, 0, picture));
         out.events.push(DecoderEvent::of(&LrptImage {
             seq: self.seq,
             mode,
@@ -178,8 +189,7 @@ impl Picture {
             frames_failed: self.stats.failed,
             packets_lost: self.imagery.packets_lost(),
         }));
-        out.video.push(picture.clone());
-        out.images.push(DecodedImage {
+        out.publish(DecodedImage {
             source: SOURCE.into(),
             mode: self.imagery.label(),
             complete,
@@ -199,24 +209,21 @@ pub struct LrptChannel {
     picture: Picture,
     soft: Vec<i16>,
     samples: u64,
-    closing: bool,
-    /// Frames Reed-Solomon could not repair, over the channel's life.
-    frames_failed: u32,
 }
 
 impl LrptChannel {
-    fn restart(&mut self) {
+    fn restart(&mut self, out: &mut ChannelOutputs) {
         self.demod.reset();
         self.deframer.reset();
         self.depacketizer.reset();
-        self.closing = true;
+        self.picture.finish(self.mode, false, out);
     }
 
     fn on_frame(&mut self, outcome: FrameOutcome, out: &mut ChannelOutputs) {
         let picture = &mut self.picture;
         picture.stats.count(outcome);
         if outcome.failed {
-            self.frames_failed = self.frames_failed.saturating_add(1);
+            out.reject(1);
             self.depacketizer.reset();
             return;
         }
@@ -256,9 +263,11 @@ impl LrptChannel {
         }
         self.samples += chunk.len() as u64;
         self.deframer.push(&self.soft);
+        let dropped = self.depacketizer.dropped();
         while let Some(outcome) = self.deframer.next_frame() {
             self.on_frame(outcome, out);
         }
+        out.reject_growth(dropped, self.depacketizer.dropped());
         self.picture.progress(out);
         self.check_signal(out);
     }
@@ -281,37 +290,30 @@ impl NativeChannel for LrptChannel {
             picture: Picture::new(),
             soft: Vec::with_capacity(2 * CHUNK),
             samples: 0,
-            closing: false,
-            frames_failed: 0,
         })
     }
 }
 
 impl Channel for LrptChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let mode = params(&settings)?.mode;
         if mode != self.mode {
+            self.restart(out);
             self.mode = mode;
             self.demod = Demod::new(mode, INPUT_RATE_HZ);
-            self.restart();
         }
         Ok(())
     }
 
-    fn retuned(&mut self) {
-        self.restart();
-    }
-
-    fn rejected(&self) -> u32 {
-        self.frames_failed
-            .saturating_add(self.depacketizer.dropped())
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        self.picture.finish(self.mode, false, out);
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
-        if self.closing {
-            self.closing = false;
-            self.picture.finish(self.mode, false, out);
-        }
         for chunk in iq.chunks(CHUNK) {
             self.run_chunk(chunk, out);
         }

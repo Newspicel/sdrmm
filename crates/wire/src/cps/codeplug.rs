@@ -302,6 +302,18 @@ impl Codeplug {
         }
     }
 
+    /// Refuses a codeplug of another format version, whose fields this build could drop.
+    pub fn check(&self) -> Result<(), String> {
+        if self.version == CODEPLUG_VERSION {
+            Ok(())
+        } else {
+            Err(format!(
+                "codeplug version {} unsupported, this build reads {CODEPLUG_VERSION}",
+                self.version
+            ))
+        }
+    }
+
     #[must_use]
     pub fn counts(&self) -> CodeplugCounts {
         CodeplugCounts {
@@ -323,4 +335,21 @@ pub struct CodeplugCounts {
     pub zones: u32,
     pub scan_lists: u32,
     pub radio_ids: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_this_codeplug_version_passes() {
+        assert_eq!(Codeplug::empty().check(), Ok(()));
+        for version in [0, CODEPLUG_VERSION + 1] {
+            let codeplug = Codeplug {
+                version,
+                ..Codeplug::empty()
+            };
+            assert!(codeplug.check().is_err(), "{version}");
+        }
+    }
 }

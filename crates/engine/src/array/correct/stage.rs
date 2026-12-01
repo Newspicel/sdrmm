@@ -3,13 +3,14 @@ use std::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    thread::{JoinHandle, Thread},
+    thread::Thread,
     time::Duration,
 };
 
 use num_complex::Complex;
 use rtrb::{Consumer, Producer, RingBuffer};
 use sdrmm_array::MAX_LANES;
+use sdrmm_device::{Latency, Stop, Supervised};
 
 use super::{CORR_FFT, CorrectionSet, Corrector};
 use crate::{
@@ -195,9 +196,9 @@ pub(crate) struct StageWorker {
 }
 
 impl StageWorker {
-    fn run(mut self) {
+    fn run(mut self, stop: &Stop) {
         let _ = self.worker.set(std::thread::current());
-        while !self.stop.load(Ordering::Acquire) {
+        while !(self.stop.load(Ordering::Acquire) || stop.requested()) {
             let Ok(mut job) = self.jobs.pop() else {
                 std::thread::park_timeout(IDLE);
                 continue;
@@ -240,12 +241,14 @@ pub(crate) fn correction_stage(
     (stage, runner)
 }
 
+/// Starts the correction stage. If it panics, `failed` hears what it said.
 pub(crate) fn spawn_stage(
     name: String,
     worker: StageWorker,
-) -> Result<JoinHandle<()>, EngineError> {
-    std::thread::Builder::new()
-        .name(name)
-        .spawn(move || worker.run())
-        .map_err(|error| EngineError::Processor(format!("start array correction: {error}")))
+    failed: impl FnOnce(String) + Send + 'static,
+) -> Result<Supervised, EngineError> {
+    Supervised::spawn(name, Latency::Ordinary, failed, move |stop| {
+        worker.run(&stop);
+    })
+    .map_err(|error| EngineError::Processor(format!("start array correction: {error}")))
 }

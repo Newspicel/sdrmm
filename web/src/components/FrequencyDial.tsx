@@ -44,6 +44,11 @@ export function FrequencyDial({
   const [draft, setDraft] = useState<string | null>(null);
   const [entryHeight, setEntryHeight] = useState(0);
   const dialRef = useRef<HTMLDivElement>(null);
+  const requested = useRef(hz);
+
+  useEffect(() => {
+    requested.current = hz;
+  }, [hz]);
 
   const index = Math.min(active, places.length - 1);
   const place = places[index] ?? 6;
@@ -62,11 +67,13 @@ export function FrequencyDial({
       event.preventDefault();
       event.stopPropagation();
       setActive(places.indexOf(wheelPlace));
-      onTune(stepDial(hz, wheelPlace, event.deltaY < 0 ? 1 : -1, range));
+      const next = stepDial(requested.current, wheelPlace, event.deltaY < 0 ? 1 : -1, range);
+      requested.current = next;
+      onTune(next);
     };
     dial.addEventListener("wheel", onWheel, { passive: false });
     return () => dial.removeEventListener("wheel", onWheel);
-  }, [hz, places, range, onTune, draft, disabled, wheelTunes]);
+  }, [places, range, onTune, draft, disabled, wheelTunes]);
 
   if (draft !== null) {
     return (

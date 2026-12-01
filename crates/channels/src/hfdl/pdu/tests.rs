@@ -9,9 +9,28 @@ use crate::hfdl::systable::{GroundStation, GsFrequency, build_gs_record, build_s
 use sdrmm_test_support::xng::without_fields_xng_drops;
 
 fn parse(parser: &mut PduParser, payload: &[u8], bps: u32) -> Vec<HfdlEvent> {
+    parse_counted(parser, payload, bps).0
+}
+
+fn parse_counted(parser: &mut PduParser, payload: &[u8], bps: u32) -> (Vec<HfdlEvent>, Tally) {
     let mut out = Vec::new();
-    parser.parse(payload, bps, &mut out);
-    out
+    let mut losses = Tally::default();
+    parser.parse(payload, bps, 0.0, &mut out, &mut losses);
+    (out, losses)
+}
+
+#[test]
+fn a_unit_whose_fcs_fails_is_booked_as_rejected() {
+    let confirm = mpdu_uplink(4, 0xFF, &[lpdu_logon_confirm(0x040087, 0x42)]);
+    let (heard, clean) = parse_counted(&mut PduParser::new(), &confirm, 300);
+    assert_eq!((heard.len(), clean.rejected()), (1, 0));
+    for at in [1, confirm.len() - 3] {
+        let mut broken = confirm.clone();
+        broken[at] ^= 0x10;
+        let (heard, losses) = parse_counted(&mut PduParser::new(), &broken, 300);
+        assert!(heard.is_empty(), "byte {at}: {heard:?}");
+        assert_eq!(losses.rejected(), 1, "byte {at}");
+    }
 }
 
 fn parse_fresh(payload: &[u8]) -> Vec<HfdlEvent> {
@@ -268,6 +287,37 @@ fn corrupted_mpdu_header_rejected() {
 }
 
 #[test]
+fn intact_agrees_with_the_parser() {
+    let mut header_hit = acars_mpdu();
+    header_hit[1] ^= 0x01;
+    let mut lpdu_hit = acars_mpdu();
+    if let Some(last) = lpdu_hit.last_mut() {
+        *last ^= 0x01;
+    }
+    let mut spdu_hit = spdu(7, 1234, 52);
+    spdu_hit[10] ^= 0x01;
+    let broken = [header_hit, lpdu_hit, spdu_hit, Vec::new(), vec![0x01]];
+    for payload in &broken {
+        assert!(!intact(payload), "{payload:02X?}");
+    }
+    let echo = lpdu_hfnpdu(&[0xFF, 0xDE]);
+    let first_fcs = 8 + 2 + echo.len() - 1;
+    let mut one_of_two = mpdu_downlink(4, 0xC7, &[echo.clone(), echo]);
+    one_of_two[first_fcs] ^= 0x01;
+    assert!(intact(&one_of_two));
+    let mut corpus = equivalence_corpus();
+    corpus.extend(broken);
+    corpus.push(one_of_two);
+    for payload in &corpus {
+        assert_eq!(
+            intact(payload),
+            !parse_fresh(payload).is_empty(),
+            "{payload:02X?}"
+        );
+    }
+}
+
+#[test]
 fn performance_data_full_record() {
     let events = parse_hfnpdu_body(&full_performance_record());
     let d = &find(&events, "performance-data").details;
@@ -353,7 +403,7 @@ fn cache_resolves_downlink_icao_after_logon_confirm() {
     let confirm = mpdu_uplink(4, 0xFF, &[lpdu_logon_confirm(0x040087, 0x42)]);
     let events = parse(&mut parser, &confirm, 300);
     assert_eq!(find(&events, "logon-confirm").details["icao"], "040087");
-    assert_eq!(parser.resolve_icao(0x42), Some("040087"));
+    assert_eq!(parser.resolve_icao(4, 0x42), Some("040087"));
     let perf = perf_with_fix(*b"UAL042", 40.0, -73.0, 10_800);
     let events = parse(
         &mut parser,
@@ -371,7 +421,7 @@ fn cache_evicts_on_logoff() {
     let mut parser = PduParser::new();
     let confirm = mpdu_uplink(4, 0xFF, &[lpdu_logon_confirm(0x04C11B, 0x55)]);
     parse(&mut parser, &confirm, 300);
-    assert_eq!(parser.resolve_icao(0x55), Some("04C11B"));
+    assert_eq!(parser.resolve_icao(4, 0x55), Some("04C11B"));
     let logoff = with_fcs(vec![
         0x3F,
         0x04u8.reverse_bits(),
@@ -384,16 +434,37 @@ fn cache_evicts_on_logoff() {
         find(&events, "logoff-request").details["reason_text"],
         "Invalid aircraft ID"
     );
-    assert_eq!(parser.resolve_icao(0x55), None);
+    assert_eq!(parser.resolve_icao(4, 0x55), None);
 }
 
 #[test]
 fn cache_ttl_expiry_drops_resolution() {
-    let mut parser = PduParser::with_ac_cache_ttl(std::time::Duration::ZERO);
+    let mut parser = PduParser::with_ac_cache_ttl(10.0);
     let confirm = mpdu_uplink(4, 0xFF, &[lpdu_logon_confirm(0x040087, 0x42)]);
     parse(&mut parser, &confirm, 300);
-    std::thread::sleep(std::time::Duration::from_millis(1));
-    assert_eq!(parser.resolve_icao(0x42), None);
+    assert_eq!(parser.resolve_icao(4, 0x42), Some("040087"));
+    parser.parse(&[], 300, 10.5, &mut Vec::new(), &mut Tally::default());
+    assert_eq!(parser.resolve_icao(4, 0x42), None);
+}
+
+#[test]
+fn an_aircraft_id_resolves_only_at_the_station_that_assigned_it() {
+    let mut parser = PduParser::new();
+    let confirm = mpdu_uplink(4, 0xFF, &[lpdu_logon_confirm(0x040087, 0x42)]);
+    parse(&mut parser, &confirm, 300);
+    let perf = perf_with_fix(*b"UAL042", 40.0, -73.0, 10_800);
+    let elsewhere = parse(
+        &mut parser,
+        &mpdu_downlink(7, 0x42, &[lpdu_hfnpdu(&perf)]),
+        300,
+    );
+    let d = &find(&elsewhere, "performance-data").details;
+    assert!(d["who"].get("icao").is_none(), "{d}");
+    assert!(d["position"].get("icao").is_none());
+    let other = mpdu_uplink(7, 0xFF, &[lpdu_logon_confirm(0x04C11B, 0x42)]);
+    parse(&mut parser, &other, 300);
+    assert_eq!(parser.resolve_icao(4, 0x42), Some("040087"));
+    assert_eq!(parser.resolve_icao(7, 0x42), Some("04C11B"));
 }
 
 #[test]

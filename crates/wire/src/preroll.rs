@@ -7,6 +7,8 @@ pub const MIN_PRE_ROLL_S: u32 = 1;
 pub const MAX_PRE_ROLL_S: u32 = 120;
 pub const DEFAULT_PRE_ROLL_S: u32 = 10;
 pub const MAX_PRE_ROLL_BYTES: u64 = 1 << 30;
+/// Bytes of one IQ sample as held and recorded: a little-endian cf32 pair.
+pub const IQ_SAMPLE_BYTES: u64 = 8;
 
 /// What a recorder holds in memory ahead of the record button, and what it has written since the
 /// button went down.

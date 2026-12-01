@@ -1,6 +1,6 @@
 use sdrmm_wire::{
-    ChannelAddr, DeviceInfo, NodeBody, NodeProblem, PatchApplyReport, PatchBinding, PatchGraph,
-    PatchNode, PatchRefusal, ProblemSource, StateSnapshot, WorkspaceSnapshot, WorkspaceState,
+    ChannelAddr, DeviceInfo, NodeBody, PatchApplyReport, PatchBinding, PatchGraph, PatchNode,
+    PatchRefusal, ProblemSource, StateSnapshot, WorkspaceSnapshot, WorkspaceState,
 };
 
 mod radio_use;
@@ -10,14 +10,30 @@ use radio_use::settle_uses;
 pub(crate) use release::{drops_radio, release};
 
 use crate::{
-    AppState, array, reports,
-    resolved::Resolved,
+    AppState, array,
+    placement::{self, PLACEMENT, Placing},
+    problems::Refusals,
+    reports,
+    resolved::{Part, Resolved},
     rest::AppError,
-    workspace::{self, Restored},
+    workspace,
 };
 
+/// Bringing a workspace's radios and parts up, for what is not placing its decoders.
+pub(crate) const APPLY: Part = Part {
+    name: "apply",
+    source: ProblemSource::Apply,
+};
+
+/// Brings up workspace `id`, which must be the active one: the engine runs one workspace, so a
+/// client that still holds the one before a switch must not open its radios beside the new one.
 pub(crate) fn bring_up_active(state: &AppState, id: i64) -> Result<PatchApplyReport, AppError> {
     let workspace = state.store.workspace(id)?;
+    if state.store.active_workspace_id()? != Some(id) {
+        return Err(AppError::conflict(format!(
+            "workspace {id} is not the active one"
+        )));
+    }
     let saved = state.store.workspace_state(id)?;
     Ok(bring_up(state, id, &workspace.snapshot, &saved))
 }
@@ -34,14 +50,19 @@ pub(crate) fn bring_up(
     restore_bound(app, workspace, &graph, saved, &mut report);
     report.refused.extend(settle_uses(app, &graph));
     open_radios(app, workspace, &graph, saved, &mut report);
-    crate::placement::settle_workspace(app, &graph, saved, &mut report);
+    let mut placed = Refusals::default();
+    let mut placing = Placing {
+        report: &mut report,
+        refusals: &mut placed,
+    };
+    placement::settle_workspace(app, &graph, saved, &mut placing);
     let resolved = Resolved::of(graph.clone(), &app.engine.snapshot());
-    report.closed += close_unowned(app, &resolved, &report.bound);
+    placing.report.closed += close_unowned(app, &resolved, &placing.report.bound);
     for (node, reason) in hooks(app, &resolved, saved) {
-        report.refused.push(PatchRefusal { node, reason });
+        placing.report.refused.push(PatchRefusal { node, reason });
     }
-    crate::placement::settle_lanes(app, &graph, saved, &mut report);
-    publish_refusals(app, &report);
+    placement::settle_lanes(app, &graph, saved, &mut placing);
+    publish_refusals(app, &mut report, &placed);
     app.resolve_now();
     report
 }
@@ -52,18 +73,21 @@ fn hooks(state: &AppState, resolved: &Resolved, saved: &WorkspaceState) -> Vec<(
     refusals
 }
 
-fn publish_refusals(app: &AppState, report: &PatchApplyReport) {
-    let problems: Vec<NodeProblem> = report
+/// Puts the apply's own refusals and its placement's on their nodes, each under its part, and
+/// tells the caller all of them.
+fn publish_refusals(app: &AppState, report: &mut PatchApplyReport, placed: &Refusals) {
+    let mut applied = Refusals::default();
+    for refusal in &report.refused {
+        applied.refuse(&refusal.node, refusal.reason.clone());
+    }
+    APPLY.settle(app, &applied);
+    PLACEMENT.settle(app, placed);
+    report
         .refused
-        .iter()
-        .map(|refusal| NodeProblem {
-            node: refusal.node.clone(),
-            source: ProblemSource::Apply,
-            text: refusal.reason.clone(),
-        })
-        .collect();
-    app.problems
-        .replace(&app.engine, ProblemSource::Apply, &problems);
+        .extend(placed.iter().map(|(node, reason)| PatchRefusal {
+            node: node.to_owned(),
+            reason: reason.to_owned(),
+        }));
 }
 
 fn restore_bound(
@@ -89,7 +113,7 @@ fn restore(
     report: &mut PatchApplyReport,
 ) {
     match workspace::restore_device(&app.engine, &app.store, device_set, node, saved) {
-        Ok(whole) => note_restore(app, node, whole == Restored::Whole),
+        Ok(()) => note_restore(app, node, true),
         Err(reason) => {
             note_restore(app, node, false);
             report.refused.push(PatchRefusal {

@@ -2,13 +2,18 @@ use super::*;
 use crate::builtin::fixtures::{Fixture, Positive, reads, with_tail};
 use sdrmm_wire::ChannelParams;
 
+/// What a default channel may reserve as it opens: three pictures a whole pass long.
+const RESERVE: usize = 30 << 20;
+
 pub(crate) fn lrpt_decoder() -> Positive {
     reads(&[
         r#""mode":"oqpsk72""#,
         r#""apids":[64,65,66]"#,
         r#""complete":true"#,
     ])
-    .hearing(|| signal().heard())
+    .pictures(1)
+    .reserving(RESERVE)
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

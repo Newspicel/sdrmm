@@ -194,7 +194,7 @@ pub(super) fn refine_offset(lags: &mut Lags, modem: StanagModem, coarse_hz: f64)
     let mut offset_hz = coarse_hz;
     for &lag in carrier_lags(modem) {
         let peak = lags.peak(lag);
-        if !peak.passes() {
+        if !peak.holds_phase() {
             break;
         }
         let delay = peak.lag as f64 / RATE_HZ;

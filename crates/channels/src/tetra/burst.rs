@@ -92,14 +92,6 @@ impl Synchronizer {
         }
     }
 
-    pub(crate) fn reset(&mut self) {
-        self.written = 0;
-        self.register = 0;
-        self.flipped = 0;
-        self.next = None;
-        self.misses = 0;
-    }
-
     pub(crate) fn window(&self) -> &[Soft; BURST_BITS] {
         &self.window
     }

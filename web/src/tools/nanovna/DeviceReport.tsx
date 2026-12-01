@@ -33,6 +33,7 @@ export function DeviceReport({
   onReport: (report: NanoVnaDeviceReport) => void;
 }) {
   const configure = useMutation({
+    meta: { errors: "inline" },
     mutationFn: async (change: { bandwidth_hz?: number; power?: NanoVnaPower }) =>
       nanoVnaReport(await runTool(nanoVnaConfigureRequest({ port: report.port, ...change }))),
     onSuccess: (next) => {

@@ -201,6 +201,25 @@ fn a_symbol_past_the_filtered_tail_is_not_despread() {
 }
 
 #[test]
+fn tracking_stops_at_the_end_of_the_capture() {
+    let table = tables::qam_square(4).unwrap();
+    let p = params(PnSequence::barker(11).unwrap());
+    let preamble = points(&table, PREAMBLE, 0x0b0c);
+    let payload = points(&table, 64, 0x0b0d);
+    let wave = transmit(&p, &preamble, &payload);
+    let mut demod = DsssDemod::new(p).with_tracking(table, TRACK_BW);
+    demod.genie(&wave, identity(LEAD, &payload));
+    let mut got = Vec::new();
+    demod.demodulate(PREAMBLE, 100_000, &mut got);
+    assert!(
+        (payload.len()..payload.len() + 8).contains(&got.len()),
+        "{} symbols from a capture of {}",
+        got.len(),
+        payload.len()
+    );
+}
+
+#[test]
 fn the_anchor_removes_a_rotation() {
     let table = tables::qam_square(4).unwrap();
     let p = params(PnSequence::barker(11).unwrap());

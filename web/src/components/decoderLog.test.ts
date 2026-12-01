@@ -4,6 +4,7 @@ import {
   buildRows,
   callsignTitle,
   clampColumnWidth,
+  clearedCount,
   collectLive,
   DEFAULT_LOG_FILTER,
   defaultColumnWidths,
@@ -19,8 +20,10 @@ import {
   matchesFilter,
   readColumnWidths,
   resizeColumn,
+  rowIds,
   rowSignature,
   storedRow,
+  stripedAt,
   toQuery,
   totalColumnWidth,
   writeColumnWidths,
@@ -138,6 +141,14 @@ describe("collectLive", () => {
   });
 });
 
+describe("clearedCount", () => {
+  it("adds the unstored live rows in the list view only", () => {
+    const rows = buildRows([entry()], [record()]);
+    expect(clearedCount(3, rows, true)).toBe(4);
+    expect(clearedCount(3, buildRows([], [record()]), false)).toBe(3);
+  });
+});
+
 describe("buildRows", () => {
   it("puts live rows above the stored page and marks them", () => {
     const rows = buildRows([entry()], [record()]);
@@ -169,9 +180,35 @@ describe("buildRows", () => {
     expect(rowSignature(stored)).toBe(rowSignature(liveRow(record())));
   });
 
+  it("hands back the same row objects for the same entries and records", () => {
+    const entries = [entry({ at: "2026-08-09T12:00:00Z" })];
+    const live = [record({ at: "2026-08-09T12:00:05Z" })];
+    const first = buildRows(entries, live);
+    const again = buildRows(entries, live);
+    expect(again[0]).toBe(first[0]);
+    expect(again[1]).toBe(first[1]);
+  });
+
+  it("ids a live row and its stored copy alike, and twins apart", () => {
+    const live = liveRow(record());
+    const stored = storedRow(entry({ at: "2026-08-09T12:00:01Z", view: PLANE_VIEW }));
+    expect(rowIds([live])).toEqual(rowIds([stored]));
+    const [first, second] = rowIds([stored, stored]);
+    expect(second).not.toBe(first);
+  });
+
   it("keys rows uniquely even when two identical frames arrive at the same instant", () => {
     const rows = buildRows([entry(), entry({ id: 2 })], [record(), record()]);
     expect(new Set(rows.map((r) => r.key)).size).toBe(rows.length);
+  });
+});
+
+describe("stripedAt", () => {
+  it("keeps every stripe when a row arrives on top", () => {
+    const before = [0, 1, 2].map((index) => stripedAt(index, 3));
+    const after = [1, 2, 3].map((index) => stripedAt(index, 4));
+    expect(after).toEqual(before);
+    expect(before).toEqual([false, true, false]);
   });
 });
 

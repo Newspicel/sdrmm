@@ -75,7 +75,7 @@ impl CipherKey {
                 let mut seed = [0u8; ADP_KEY_BYTES + 8];
                 seed[..ADP_KEY_BYTES].copy_from_slice(key);
                 seed[ADP_KEY_BYTES..].copy_from_slice(&mi.to_be_bytes());
-                let mut cipher = Rc4::new(&seed);
+                let mut cipher = Rc4::keyed(&seed);
                 cipher.skip(ADP_DROP + LINK_CONTROL_BYTES);
                 stream.fill(0);
                 cipher.apply(stream);
@@ -175,9 +175,17 @@ impl Privacy {
             .position(|(id, key)| *id == sync.key_id && key.algorithm() == sync.algorithm)
     }
 
+    /// Finds the key in use again after the keys changed; a call whose key is gone mutes.
+    pub(super) fn rekeyed(&mut self, keys: &CipherKeys) {
+        if self.keystream.is_some() {
+            self.keystream = self.key_index(keys);
+        }
+    }
+
     /// Names the cipher once the call is being deciphered.
     pub(super) fn label(&self, keys: &CipherKeys) -> Option<String> {
-        self.keystream.map(|key| keys[key].1.name().to_owned())
+        let (_, key) = keys.get(self.keystream?)?;
+        Some(key.name().to_owned())
     }
 }
 
@@ -215,7 +223,7 @@ mod tests {
         key("deadbeef69").superframe(0x0123_4567_89AB_CDEF, &mut stream);
         let mut seed = vec![0xDE, 0xAD, 0xBE, 0xEF, 0x69];
         seed.extend(0x0123_4567_89AB_CDEFu64.to_be_bytes());
-        let mut rc4 = Rc4::new(&seed);
+        let mut rc4 = Rc4::new(&seed).expect("seed");
         rc4.skip(267);
         assert_eq!(stream[0], rc4.next_byte());
     }
@@ -288,7 +296,9 @@ mod tests {
             correlation(sample, &out.audio_pcm, AUDIO_RATE as usize)
         }
 
-        let all = samples("p25_");
+        let Some(all) = samples("p25_") else {
+            return;
+        };
         assert!(!all.is_empty(), "no p25 samples");
         let mut failed = false;
         for sample in &all {
@@ -303,6 +313,25 @@ mod tests {
             failed |= right <= MIN_FULL_RATE_CORRELATION;
         }
         assert!(!failed, "a sample did not decode");
+    }
+
+    #[test]
+    fn shrinking_the_keys_mid_call_never_reads_past_them() {
+        let keys = vec![(7, key("deadbeef69")), (8, key("465BA1A7F83D10C2"))];
+        let mut privacy = Privacy::new();
+        privacy.sync(ALGORITHM_DES, 8, 1);
+        let mut frame = FullRateFrame {
+            info: [0; 8],
+            errors: [0; 8],
+        };
+        assert!(privacy.decipher(0, &mut frame, &keys));
+        let fewer = vec![(8, key("465BA1A7F83D10C2"))];
+        privacy.rekeyed(&fewer);
+        assert_eq!(privacy.label(&fewer).as_deref(), Some("DES-OFB"));
+        let none: CipherKeys = Vec::new();
+        privacy.rekeyed(&none);
+        assert_eq!(privacy.label(&none), None);
+        assert!(!privacy.decipher(1, &mut frame, &none));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use sdrmm_codec::voice::chip::{
     MAX_CHIP_FRAME_BYTES, VocoderChips,
 };
 
-use crate::{BAUDS, Chip, ChipError, Chips, fake::FakeChip};
+use crate::{BAUDS, Chip, ChipError, Chips, Opener, Transport, fake::FakeChip, protocol::field};
 
 const PATIENCE: Duration = Duration::from_secs(3);
 
@@ -157,10 +157,90 @@ fn an_unplugged_chip_is_lost_and_found_again() {
     fake.state().unplugged = true;
     assert!(link.send(voice(1, false)));
     wait_health(&link, ChipHealth::Lost);
+    assert_eq!(wait_for(|| link.receive()), [0; CHIP_FRAME_SAMPLES]);
     fake.state().unplugged = false;
     wait_health(&link, ChipHealth::Ready);
     assert!(link.send(voice(5, false)));
     assert_eq!(wait_for(|| link.receive()), speech_for(5));
+}
+
+#[test]
+fn a_frame_the_chip_never_answers_is_silence_and_the_chip_stays() {
+    let fake = FakeChip::new("AMBE3000R", 460_800);
+    let chips = hub(&fake);
+    let mut link = chips.open("/dev/ttyUSB0", ChipRate::Half).expect("open");
+    let opens = fake.state().opens;
+    fake.state().unanswered = 1;
+    assert!(link.send(voice(1, false)));
+    assert!(link.send(voice(2, false)));
+    assert_eq!(wait_for(|| link.receive()), [0; CHIP_FRAME_SAMPLES]);
+    assert_eq!(wait_for(|| link.receive()), speech_for(2));
+    assert_eq!(link.health(), ChipHealth::Ready);
+    assert_eq!(fake.state().opens, opens, "the chip was never probed again");
+}
+
+#[test]
+fn a_chip_that_keeps_missing_frames_is_lost() {
+    let fake = FakeChip::new("AMBE3000R", 460_800);
+    let chips = hub(&fake);
+    let mut link = chips.open("/dev/ttyUSB0", ChipRate::Half).expect("open");
+    fake.state().unanswered = 3;
+    for first in 1..=3 {
+        assert!(link.send(voice(first, false)));
+    }
+    wait_health(&link, ChipHealth::Lost);
+}
+
+#[test]
+fn a_call_the_chip_refuses_leaves_the_other_calls_decoding() {
+    let fake = FakeChip::new("AMBE3003", 921_600);
+    fake.state().refused_rate = Some(field::RATE_WORDS);
+    let chips = hub(&fake);
+    let mut refused = chips.open("/dev/ttyUSB1", ChipRate::Full).expect("open");
+    let mut kept = chips.open("/dev/ttyUSB1", ChipRate::Half).expect("open");
+    let opens = fake.state().opens;
+    assert!(refused.send(voice(1, false)));
+    assert!(kept.send(voice(2, false)));
+    assert_eq!(wait_for(|| refused.receive()), [0; CHIP_FRAME_SAMPLES]);
+    assert_eq!(wait_for(|| kept.receive()), speech_for(2));
+    wait_health(&refused, ChipHealth::Lost);
+    assert_eq!(kept.health(), ChipHealth::Ready);
+    assert_eq!(fake.state().opens, opens, "the chip was never probed again");
+}
+
+/// Ports by name, each with its own chip.
+struct Ports(Vec<(&'static str, FakeChip)>);
+
+impl Opener for Ports {
+    fn open(&self, port: &str, baud: u32) -> Result<Box<dyn Transport>, String> {
+        self.0.iter().find(|(name, _)| *name == port).map_or_else(
+            || Err("no such device".to_owned()),
+            |(_, chip)| chip.open(port, baud),
+        )
+    }
+}
+
+#[test]
+fn a_slow_probe_holds_back_only_its_own_port() {
+    let chips = Chips::with_opener(Arc::new(Ports(vec![
+        ("/dev/ttyUSB0", FakeChip::new("AMBE3000R", 115_200)),
+        ("/dev/ttyUSB1", FakeChip::new("AMBE3000R", 460_800)),
+    ])));
+    std::thread::scope(|scope| {
+        let silent = scope.spawn(|| chips.open("/dev/ttyUSB0", ChipRate::Half).err());
+        std::thread::sleep(Duration::from_millis(50));
+        let started = Instant::now();
+        chips
+            .open("/dev/ttyUSB1", ChipRate::Half)
+            .expect("the answering port opens");
+        assert!(
+            started.elapsed() < Duration::from_millis(900),
+            "waited {:?} on the other port's probe",
+            started.elapsed()
+        );
+        let error = silent.join().expect("joined").expect("an error");
+        assert!(error.contains("no DVSI chip answered"), "{error}");
+    });
 }
 
 #[test]

@@ -1,6 +1,14 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_AVERAGE } from "../../components/videoAverage";
-import { isDbWindow, isSpectrumView, readAverage, readOverlap } from "./scopeDisplay";
+import {
+  isDbWindow,
+  isSpectrumView,
+  nudgeTraceFraction,
+  readAverage,
+  readOverlap,
+  TRACE_MAX,
+  TRACE_MIN,
+} from "./scopeDisplay";
 
 const AVERAGE_KEY = "sdrmm.scopeAverage";
 
@@ -43,5 +51,19 @@ describe("remembered scope views", () => {
     expect(isDbWindow({ min: -120, max: -20 })).toBe(true);
     expect(isDbWindow({ min: -20, max: -120 })).toBe(false);
     expect(isDbWindow({ min: "x", max: 0 })).toBe(false);
+  });
+});
+
+describe("nudgeTraceFraction", () => {
+  it("moves the split with the arrow keys inside its limits", () => {
+    expect(nudgeTraceFraction(0.4, "ArrowUp")).toBeCloseTo(0.38);
+    expect(nudgeTraceFraction(0.4, "ArrowDown")).toBeCloseTo(0.42);
+    expect(nudgeTraceFraction(TRACE_MIN, "ArrowUp")).toBe(TRACE_MIN);
+    expect(nudgeTraceFraction(TRACE_MAX, "ArrowDown")).toBe(TRACE_MAX);
+  });
+
+  it("leaves other keys alone", () => {
+    expect(nudgeTraceFraction(0.4, "Enter")).toBeNull();
+    expect(nudgeTraceFraction(0.4, "ArrowLeft")).toBeNull();
   });
 });

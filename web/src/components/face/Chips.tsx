@@ -36,8 +36,8 @@ export function useRows(): boolean {
 }
 
 const YES_NO = [
-  { value: "yes", label: "Yes" },
-  { value: "no", label: "No" },
+  { value: "yes", label: "On" },
+  { value: "no", label: "Off" },
 ] as const;
 
 /** An on/off setting as the inspector draws it: the same dropdown every choice uses. */

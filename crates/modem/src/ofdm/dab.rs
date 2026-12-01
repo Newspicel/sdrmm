@@ -548,6 +548,10 @@ impl FrameSync {
             if smoothed < average * NULL_POWER_RATIO {
                 quiet += 1;
                 started = true;
+                if quiet >= self.longest {
+                    average = smoothed.max(1e-12);
+                    quiet = 0;
+                }
                 continue;
             }
             average = sdrmm_dsp::madd(
@@ -715,6 +719,28 @@ mod tests {
             (expected - NULL_WINDOW..=expected).contains(&starts[0]),
             "found the frame at {} rather than within a window before {expected}",
             starts[0]
+        );
+    }
+
+    #[test]
+    fn the_null_is_found_again_after_the_level_drops() {
+        let frame = modulate(&(0..4).map(payload).collect::<Vec<_>>());
+        let mut sync = FrameSync::new();
+        let mut lead = vec![Complex::new(4.0, -3.0); 4_000];
+        lead.extend_from_slice(&frame);
+        lead.extend_from_slice(&frame);
+        let mut starts = Vec::new();
+        for (index, &sample) in lead.iter().enumerate() {
+            if let Some(carrier_run) = sync.push(sample) {
+                starts.push(index + 1 - carrier_run);
+            }
+        }
+        let expected = 4_000 + frame.len() + NULL;
+        assert!(
+            starts
+                .iter()
+                .any(|&start| (expected - NULL_WINDOW..=expected).contains(&start)),
+            "no null near {expected} after the drop, found {starts:?}"
         );
     }
 }

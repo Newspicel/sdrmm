@@ -1,7 +1,7 @@
 use sdrmm_wire::{
-    ChannelDescriptor, ChannelInfo, ChannelSettings, DeviceInfo, DeviceRef, DeviceSet,
-    DeviceSettings, NodeBody, PatchApplyReport, PatchNode, PortRef, Position, ScanAction,
-    ScannerStatus, WorkspaceDetail,
+    ArrayTuneRequest, ChannelDescriptor, ChannelInfo, ChannelSettings, DeviceInfo, DeviceRef,
+    DeviceSet, DeviceSettings, NodeBody, PatchApplyReport, PatchNode, PortRef, Position,
+    ScanAction, ScannerStatus, WorkspaceDetail,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -38,6 +38,12 @@ pub(super) struct WireArgs {
 pub(super) struct TuneArgs {
     pub node: String,
     pub settings: DeviceSettings,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub(super) struct ArrayTuneArgs {
+    pub node: String,
+    pub tune: ArrayTuneRequest,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]

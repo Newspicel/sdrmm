@@ -4,10 +4,10 @@ use sdrmm_device::DeviceError;
 use sdrmm_wire::{ChannelInfo, ChannelSettings, DeviceSettings, ServerEvent, StateScope};
 
 use crate::{
-    ChannelAudioRecording, ChannelMedia, Engine, EngineError, Inner, RebuildEntry,
+    ChannelMedia, Engine, EngineError, Inner, RebuildEntry, nodes_of,
     planning::{descriptor_for, tuner_reaches, validate_channel, validate_streams},
     runtime::{ChannelHost, DspCommand},
-    sinks::BasebandSinks,
+    sinks::Outgrown,
 };
 
 /// A host built for a channel as it stands, with the engine still locked so it goes in before
@@ -72,11 +72,14 @@ impl Engine {
         }
     }
 
+    /// Builds a channel's host again and hands it the channel's recordings and export; `feed` is
+    /// the transmit feed held for it while its runtime was replaced.
     pub(crate) fn rebuild_channel(
         &self,
         ds: u32,
         rebuild: RebuildEntry,
         dead: &mut Vec<ChannelMedia>,
+        feed: Option<crate::transmit::TxFeedTap>,
     ) {
         let (id, stream) = (rebuild.id, rebuild.stream);
         let Some(Settled {
@@ -88,12 +91,15 @@ impl Engine {
         let Some(state) = inner.device_sets.get_mut(&ds) else {
             return;
         };
-        let orphaned = state.release_baseband_sinks(id, stream);
         match built {
             Ok(mut host) => {
                 if let Some(media) = state.media.get(&id) {
                     host.position_changed(media.position.as_ref());
                 }
+                if let Some(feed) = feed {
+                    host.feed_transmitter(feed);
+                }
+                let outgrown = state.shed_sinks(id);
                 state.send_dsp(
                     stream,
                     DspCommand::AddChannel {
@@ -102,21 +108,23 @@ impl Engine {
                         reset_state: false,
                     },
                 );
-                state.rearm_audio_recording(id, stream);
+                state.rearm_sinks(id, stream);
                 inner.revision += 1;
                 drop(inner);
-                self.close_baseband_sinks(ds, id, orphaned, "the channel was rebuilt");
+                self.end_outgrown(ds, id, outgrown);
             }
             Err(e) => {
                 tracing::error!(ds, channel = id, error = %e, "channel rebuild failed after rate change; removing channel");
+                self.forget_faces(nodes_of(state.channels.iter().filter(|c| c.id == id)));
                 state.channels.retain(|c| c.id != id);
                 dead.extend(state.media.remove(&id));
                 let recordings = state.take_audio_recordings(id);
+                let orphaned = state.release_baseband_sinks(id, stream);
                 state.send_dsp(stream, DspCommand::RemoveChannel { id });
                 inner.revision += 1;
                 drop(inner);
                 for recording in recordings {
-                    recording.join();
+                    self.end_audio(recording);
                 }
                 self.close_baseband_sinks(ds, id, orphaned, "the channel was removed");
             }
@@ -168,6 +176,7 @@ impl Engine {
         node: Option<&str>,
     ) -> Result<u32, EngineError> {
         let descriptor = descriptor_for(&settings.params)?;
+        let settings = descriptor.shaped(None, settings)?;
         let (mut device_rate, mut center_hz, id) = {
             let mut inner = self.lock();
             let state = inner
@@ -291,9 +300,9 @@ impl Engine {
                 info.node.clone(),
             )
         };
+        let settings = descriptor.shaped(Some(&old), settings)?;
         let mut need_host = old != settings;
-        let mut orphaned: Vec<ChannelAudioRecording> = Vec::new();
-        let mut orphaned_baseband = BasebandSinks::default();
+        let mut outgrown = Outgrown::default();
         let staged = loop {
             if let Err(e) = validate_channel(&descriptor, &settings) {
                 break Err(e);
@@ -342,9 +351,7 @@ impl Engine {
                 if let Some(media) = state.media.get(&ch) {
                     host.position_changed(media.position.as_ref());
                 }
-                if reset_state {
-                    orphaned_baseband = state.release_baseband_sinks(ch, stream);
-                }
+                outgrown = state.shed_sinks(ch);
                 state.send_dsp(
                     stream,
                     DspCommand::AddChannel {
@@ -353,27 +360,13 @@ impl Engine {
                         reset_state,
                     },
                 );
-                if descriptor.has_audio {
-                    state.rearm_audio_recording(ch, stream);
-                } else {
-                    orphaned = state.take_audio_recordings(ch);
-                }
+                state.rearm_sinks(ch, stream);
             }
             inner.revision += 1;
+            inner.transmitters_follow(ds);
             break Ok(());
         };
-        for recording in orphaned {
-            tracing::info!(
-                ds,
-                channel = ch,
-                "channel audio recording finished: the channel no longer produces audio"
-            );
-            recording.join();
-            self.emit(ServerEvent::StateChanged {
-                scope: StateScope::Recordings,
-            });
-        }
-        self.close_baseband_sinks(ds, ch, orphaned_baseband, "the channel was rebuilt");
+        self.end_outgrown(ds, ch, outgrown);
         staged?;
         self.settle_tuning(ds);
         self.emit(ServerEvent::StateChanged {
@@ -403,22 +396,24 @@ impl Engine {
                 .device_sets
                 .get_mut(&ds)
                 .ok_or(EngineError::DeviceSetNotFound(ds))?;
-            let stream = state
+            let (stream, node) = state
                 .channels
                 .iter()
                 .find(|c| c.id == ch)
-                .map(|c| c.stream)
+                .map(|c| (c.stream, c.node.clone()))
                 .ok_or(EngineError::ChannelNotFound(ch, ds))?;
+            self.forget_faces(node.as_deref());
             state.channels.retain(|c| c.id != ch);
             let handle = state.media.remove(&ch);
             let recordings = state.take_audio_recordings(ch);
             let baseband = state.release_baseband_sinks(ch, stream);
             state.send_dsp(stream, DspCommand::RemoveChannel { id: ch });
+            inner.forfeit_feeds(ds, Some(ch));
             inner.revision += 1;
             (handle, recordings, baseband)
         };
         for recording in recording {
-            recording.join();
+            self.end_audio(recording);
         }
         self.close_baseband_sinks(ds, ch, baseband, "the channel was removed");
         if let Some(handle) = handle {
@@ -431,3 +426,6 @@ impl Engine {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

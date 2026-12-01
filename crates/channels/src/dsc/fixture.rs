@@ -10,7 +10,7 @@ pub(crate) fn dsc_decoder() -> Positive {
         r#""category":"safety""#,
         r#""crc_ok":true"#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

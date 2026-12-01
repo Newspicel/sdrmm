@@ -4,7 +4,6 @@ use super::{frame::Scrambler, su};
 
 pub(super) const FRAME_CODED_BITS: usize = 4096;
 pub(super) const INFO_BITS: usize = 2714;
-#[cfg(test)]
 const DECODED_BITS: usize = 2730;
 const SUBBLOCK_BITS: usize = 109;
 const VOICE_FRAMES: usize = 25;
@@ -121,6 +120,9 @@ pub(super) struct CChannelDeframer {
     synced: bool,
     frame: Vec<f32>,
     viterbi: SoftViterbi,
+    deleaved: Vec<f32>,
+    depunctured: Vec<f32>,
+    bits: Vec<u8>,
 }
 
 impl CChannelDeframer {
@@ -133,6 +135,9 @@ impl CChannelDeframer {
             synced: false,
             frame: Vec::with_capacity(FRAME_CODED_BITS),
             viterbi: SoftViterbi::k7(),
+            deleaved: Vec::with_capacity(FRAME_CODED_BITS),
+            depunctured: Vec::with_capacity(DECODED_BITS * 2),
+            bits: Vec::with_capacity(DECODED_BITS),
         }
     }
 
@@ -163,29 +168,29 @@ impl CChannelDeframer {
 
     fn decode_frame(&mut self) -> Vec<CChannelEvent> {
         self.synced = false;
-        let mut deleaved = Vec::with_capacity(FRAME_CODED_BITS);
+        self.deleaved.clear();
         for block in self.frame.as_chunks::<BLOCK>().0 {
             for column in 0..COLUMNS {
                 for row in 0..ROWS {
-                    deleaved.push(block[depermute(row) * COLUMNS + column]);
+                    self.deleaved.push(block[depermute(row) * COLUMNS + column]);
                 }
             }
         }
-        let mut depunctured = Vec::with_capacity(5460);
-        for (index, &soft) in deleaved[..deleaved.len() - 1].iter().enumerate() {
-            depunctured.push(soft);
+        self.depunctured.clear();
+        for (index, &soft) in self.deleaved[..self.deleaved.len() - 1].iter().enumerate() {
+            self.depunctured.push(soft);
             if index % 3 == 2 {
-                depunctured.push(0.0);
+                self.depunctured.push(0.0);
             }
         }
-        let mut bits = self.viterbi.decode(&depunctured);
-        bits.truncate(INFO_BITS);
-        if bits.len() < INFO_BITS {
+        self.viterbi.decode_into(&self.depunctured, &mut self.bits);
+        self.bits.truncate(INFO_BITS);
+        if self.bits.len() < INFO_BITS {
             return Vec::new();
         }
-        Scrambler::new().apply(&mut bits);
-        let mut out = voice_frames(&bits);
-        out.extend(signal_units(&bits));
+        Scrambler::new().apply(&mut self.bits);
+        let mut out = voice_frames(&self.bits);
+        out.extend(signal_units(&self.bits));
         out
     }
 }
@@ -284,8 +289,8 @@ mod tests {
     use crate::inmarsat_aero::{
         oqpsk::{CHANNEL_RATE_HR, OqpskDemod, modulate_oqpsk_rate},
         su::su_with_crc,
-        tests::Noise,
     };
+    use sdrmm_decoder_test_support::add_awgn;
 
     fn frame_with(unit: &[u8], voice_byte: u8) -> Vec<u8> {
         let mut bits = vec![0u8; INFO_BITS];
@@ -355,6 +360,33 @@ mod tests {
     }
 
     #[test]
+    fn frames_decode_in_the_buffers_the_deframer_was_built_with() {
+        let info = frame_with(&call_progress([0x12, 0x34, 0x56], 0x07), 0x3C);
+        let mut encoder = CChannelEncoder::new();
+        let mut deframer = CChannelDeframer::new();
+        let buffers = (
+            deframer.deleaved.as_ptr(),
+            deframer.depunctured.as_ptr(),
+            deframer.bits.as_ptr(),
+        );
+        let mut events = Vec::new();
+        for _ in 0..3 {
+            for &bit in &encoder.encode(&info) {
+                events.extend(deframer.push(if bit == 1 { 0.9 } else { -0.9 }));
+            }
+        }
+        assert!(split(&events).1.len() >= 2, "{} events", events.len());
+        assert_eq!(
+            (
+                deframer.deleaved.as_ptr(),
+                deframer.depunctured.as_ptr(),
+                deframer.bits.as_ptr(),
+            ),
+            buffers
+        );
+    }
+
+    #[test]
     fn interleaver_roundtrip() {
         let block: Vec<u8> = (0..256u32)
             .map(|index| ((index % 2) ^ ((index / 3) % 2)) as u8)
@@ -393,11 +425,9 @@ mod tests {
         let mut encoder = CChannelEncoder::new();
         let bits: Vec<u8> = (0..6).flat_map(|_| encoder.encode(&info)).collect();
         let mut iq = modulate_oqpsk_rate(&bits, 8_400.0, 0.6, CHANNEL_RATE_HR, 90.0, 0.5);
-        Noise(0x0123_4567_89ab_cdef).add(&mut iq, 0.02);
+        add_awgn(&mut iq, 0.02, 0x0123_4567_89ab_cdef);
         let mut channel = crate::inmarsat_aero::InmarsatAeroChannel::new(
-            ChannelCtx {
-                input_rate: CHANNEL_RATE_HR,
-            },
+            ChannelCtx::at(CHANNEL_RATE_HR),
             sdrmm_decoder_test_support::settings(
                 sdrmm_wire::ChannelParams::new(
                     "inmarsat_aero",
@@ -436,7 +466,7 @@ mod tests {
         let mut encoder = CChannelEncoder::new();
         let bits: Vec<u8> = (0..4).flat_map(|_| encoder.encode(&info)).collect();
         let mut iq = modulate_oqpsk_rate(&bits, 8_400.0, 0.6, CHANNEL_RATE_HR, 90.0, 0.5);
-        Noise(0x0123_4567_89ab_cdef).add(&mut iq, 0.02);
+        add_awgn(&mut iq, 0.02, 0x0123_4567_89ab_cdef);
         let mut demod = OqpskDemod::new_c_channel(CHANNEL_RATE_HR);
         let mut deframer = CChannelDeframer::new();
         let mut soft = Vec::new();

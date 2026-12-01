@@ -70,6 +70,7 @@ pub(super) fn padded_code(prn: u8) -> [f32; CHIPS + 2] {
 }
 
 /// The code held for each of `samples` samples spanning one period.
+#[cfg(any(test, feature = "synth"))]
 pub(super) fn sampled_code(prn: u8, samples: usize) -> Vec<f32> {
     let mut out = vec![0.0; samples];
     fill_sampled_code(prn, &mut out);

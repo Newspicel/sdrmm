@@ -16,7 +16,7 @@ fn params() -> ChannelParams {
 }
 
 fn channel() -> WenetChannel {
-    WenetChannel::new(ChannelCtx { input_rate: RATE }, settings(params())).expect("builds")
+    WenetChannel::new(ChannelCtx::at(RATE), settings(params())).expect("builds")
 }
 
 #[derive(Default)]
@@ -38,8 +38,8 @@ impl Received {
                 panic!("unexpected event {event:?}");
             }
         }
-        self.progress += out.video.len();
-        self.images.append(&mut out.images);
+        out.drain_live(|_| self.progress += 1);
+        self.images.extend(out.drain_images());
     }
 }
 
@@ -144,6 +144,123 @@ fn the_gps_fix_takes_the_picture_callsign_once_known() {
     let received = decode(&iq, &[4_096]);
     let fix = received.telemetry.last().expect("a fix");
     assert_eq!(fix.callsign.as_deref(), Some(CALLSIGN));
+}
+
+fn picture_halves() -> [Vec<Complex<f32>>; 2] {
+    let packets = wenet_synth::ssdv_packets();
+    let (first, second) = packets.split_at(packets.len() / 2);
+    [first, second].map(|half| wenet_synth::modulate(WenetMode::Uart, half, RATE))
+}
+
+fn assert_shown_then_filled(received: &Received) {
+    let [partial, whole] = received.pictures.as_slice() else {
+        panic!("pictures {:?}", received.pictures);
+    };
+    assert!(!partial.complete, "{partial:?}");
+    assert!(whole.complete, "{whole:?}");
+    assert_eq!(whole.packets as usize, wenet_synth::ssdv_packets().len());
+    assert_eq!(whole.packets_lost, 0);
+    assert!(received.images.last().is_some_and(|image| image.complete));
+}
+
+#[test]
+fn a_picture_keeps_filling_after_a_six_second_fade() {
+    let [mut iq, second] = picture_halves();
+    iq.resize(iq.len() + (6.0 * RATE) as usize, Complex::default());
+    iq.extend(second);
+    assert_shown_then_filled(&decode(&iq, &[65_536]));
+}
+
+#[test]
+fn a_picture_keeps_filling_after_a_retune() {
+    let [first, second] = picture_halves();
+    let mut chan = channel();
+    let mut received = Received::default();
+    let mut out = ChannelOutputs::default();
+    for (index, half) in [first, second].iter().enumerate() {
+        if index == 1 {
+            out.reset();
+            chan.retuned(&mut out);
+            received.take(&mut out);
+        }
+        for block in half.chunks(4_096) {
+            out.reset();
+            chan.process(block, &mut out);
+            received.take(&mut out);
+        }
+    }
+    assert_shown_then_filled(&received);
+}
+
+fn heard_and_rejected(iq: &[Complex<f32>]) -> (Received, u32) {
+    let mut chan = sdrmm_decoder_test_support::Tallied::new(channel());
+    let mut received = Received::default();
+    let mut out = ChannelOutputs::default();
+    for block in iq.chunks(4_096) {
+        out.reset();
+        chan.process(block, &mut out);
+        received.take(&mut out);
+    }
+    (received, chan.losses().rejected())
+}
+
+#[test]
+fn a_frame_whose_ldpc_block_is_ruined_is_booked_as_rejected() {
+    for mode in WenetMode::ALL {
+        let packets = wenet_synth::packets();
+        let clean = wenet_synth::modulate(mode, &packets, RATE);
+        let frame_samples =
+            frame::frame_bits(mode, &frame::code(), &packets[0]).len() as f64 * RATE / mode.baud();
+        let mut ruined = clean.clone();
+        let start = ruined.len() / 2;
+        for sample in &mut ruined[start..start + (frame_samples / 3.0) as usize] {
+            *sample = sample.conj();
+        }
+        assert_eq!(heard_and_rejected(&clean).1, 0, "{mode:?}");
+        let (heard, rejected) = heard_and_rejected(&ruined);
+        assert!(
+            rejected >= 1,
+            "{mode:?} lost a frame in silence: {} pictures",
+            heard.pictures.len()
+        );
+    }
+}
+
+fn first_packet_of(width: u16, height: u16) -> Header {
+    use sdrmm_modem::ssdv::{McuMode, PacketType};
+    Header {
+        packet_type: PacketType::NoFec,
+        callsign: 0,
+        image_id: 1,
+        packet_id: 0,
+        width,
+        height,
+        quality: 4,
+        eoi: false,
+        mcu_mode: McuMode::Square,
+        first_mcu: Some((0, 0)),
+    }
+}
+
+#[test]
+fn a_picture_as_large_as_a_payload_ships_starts_in_the_room_held() {
+    let mut picture = Picture::new();
+    let canvas = |picture: &Picture| {
+        let assembler = &picture.assembler;
+        (assembler.rgb().as_ptr(), assembler.luma().as_ptr())
+    };
+    let held = canvas(&picture);
+    picture.assembler.start(&first_packet_of(2_016, 1_520));
+    assert_eq!(canvas(&picture), held);
+    assert_eq!(picture.assembler.luma().len(), USUAL_PIXELS);
+}
+
+#[test]
+fn a_picture_larger_than_any_payload_ships_still_starts() {
+    let mut picture = Picture::new();
+    picture.assembler.start(&first_packet_of(2_560, 1_920));
+    assert_eq!(picture.assembler.luma().len(), 2_560 * 1_920);
+    assert_eq!(picture.assembler.rgb().len(), 3 * 2_560 * 1_920);
 }
 
 #[test]

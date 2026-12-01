@@ -243,3 +243,159 @@ async fn the_active_workspace_is_served_resolved() {
     let raw: serde_json::Value = serde_json::from_slice(&body).expect("json");
     assert_eq!(raw["patch"]["nodes"][0]["runs"]["runs"], "radio");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follow_step_that_panics_is_told_and_following_goes_on() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let store = Arc::new(Store::open(None).expect("store"));
+    let state = crate::tests::state_over(store.clone());
+    let mut events = state.engine.subscribe_events();
+    let steps = Arc::new(AtomicU32::new(0));
+    let counted = steps.clone();
+    track(&state, "tuning", move |_| {
+        assert!(counted.fetch_add(1, Ordering::AcqRel) > 0, "bad patch");
+    });
+    let told = loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(10), events.recv()).await {
+            Ok(Ok(ServerEvent::Error { message })) => break message,
+            Ok(Ok(_)) => {}
+            other => panic!("no error was told: {other:?}"),
+        }
+    };
+    assert_eq!(told, "Tuning crashed: bad patch");
+
+    let workspace = store
+        .create_workspace("bench", &snapshot(&["voice"]))
+        .expect("create");
+    store.activate_workspace(workspace).expect("activate");
+    assert!(state.resolve_now());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while steps.load(Ordering::Acquire) < 2 {
+        assert!(std::time::Instant::now() < deadline, "following stopped");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        state.supervisor.runs("tuning"),
+        1,
+        "the part itself never stopped"
+    );
+}
+
+static REFUSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+const TUNER: Follower = Follower::new(
+    Part {
+        name: "tuner",
+        source: ProblemSource::Speaker,
+    },
+    |_| Some(Arc::new(tune)),
+);
+
+fn tune(_: &AppState, refusals: &mut crate::problems::Refusals) {
+    if REFUSING.load(std::sync::atomic::Ordering::Acquire) {
+        refusals.refuse("voice", "No card");
+    }
+}
+
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follower_refusal_lands_on_its_node_and_clears_on_the_next_clean_pass() {
+    let store = Arc::new(Store::open(None).expect("store"));
+    let state = crate::tests::state_over(store.clone());
+    follow(&state, TUNER);
+    until("the refusal never reached its node", || {
+        state.problems.of("voice") == ["No card"]
+    })
+    .await;
+
+    REFUSING.store(false, std::sync::atomic::Ordering::Release);
+    let workspace = store
+        .create_workspace("bench", &snapshot(&["voice"]))
+        .expect("create");
+    store.activate_workspace(workspace).expect("activate");
+    assert!(state.resolve_now());
+    until(
+        "the refusal outlived the pass that stopped making it",
+        || state.problems.of("voice").is_empty(),
+    )
+    .await;
+
+    let mut events = state.engine.subscribe_events();
+    let step = (TUNER.start)(&state).expect("step");
+    beat(&state, TUNER.part, &step);
+    beat(&state, TUNER.part, &step);
+    let told = std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|event| matches!(event, ServerEvent::NodeProblems { .. }))
+        .count();
+    assert_eq!(told, 0, "an unchanged pass announced problems");
+}
+
+static OWED: std::sync::LazyLock<watch::Sender<bool>> =
+    std::sync::LazyLock::new(|| watch::Sender::new(false));
+static TAKEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+const TAKER: Follower = Follower::new(
+    Part {
+        name: "taker",
+        source: ProblemSource::Speaker,
+    },
+    |_| Some(Arc::new(take)),
+)
+.taking(|_| OWED.subscribe());
+
+/// Makes work of its own, as a step may, and takes all that waits.
+fn take(_: &AppState, _: &mut crate::problems::Refusals) {
+    OWED.send_replace(true);
+    OWED.send_if_modified(|owed| {
+        *owed = false;
+        false
+    });
+    TAKEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follower_runs_again_for_what_waits_and_not_for_what_its_step_took() {
+    let taken = || TAKEN.load(std::sync::atomic::Ordering::Acquire);
+    let settle = std::time::Duration::from_millis(200);
+    let state = crate::tests::state_over(Arc::new(Store::open(None).expect("store")));
+    follow(&state, TAKER);
+    until("the step never ran", || taken() == 1).await;
+    tokio::time::sleep(settle).await;
+    assert_eq!(taken(), 1, "the step woke itself with what it took");
+
+    OWED.send_replace(true);
+    until("the step slept through what waited", || taken() >= 2).await;
+    tokio::time::sleep(settle).await;
+    assert_eq!(taken(), 2, "the step ran again with nothing waiting");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn catching_up_waits_for_a_slow_part_to_run_on_the_new_patch() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let store = Arc::new(Store::open(None).expect("store"));
+    let state = crate::tests::state_over(store.clone());
+    let steps = Arc::new(AtomicU32::new(0));
+    let counted = steps.clone();
+    track(&state, "slow", move |_| {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        counted.fetch_add(1, Ordering::AcqRel);
+    });
+    until("the part never ran", || steps.load(Ordering::Acquire) == 1).await;
+
+    let workspace = store
+        .create_workspace("bench", &snapshot(&["voice"]))
+        .expect("create");
+    store.activate_workspace(workspace).expect("activate");
+    assert!(state.resolve_now());
+    state.resolved.caught_up().await;
+    assert_eq!(steps.load(Ordering::Acquire), 2);
+}

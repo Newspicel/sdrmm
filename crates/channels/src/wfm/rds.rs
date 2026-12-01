@@ -11,7 +11,7 @@ use std::f64::consts::FRAC_1_SQRT_2;
 pub(crate) use block::encode_block;
 pub(crate) use block::{RdsOffset, check_block, corrected_word};
 use num_complex::Complex;
-use sdrmm_decoder::SymbolTap;
+use sdrmm_decoder::{SymbolTap, Tally};
 use sdrmm_dsp::{
     ComplexOnePole, Costas, Decimator, Nco, Pll, SymbolSync,
     coding::fec::{Acceptance, chase},
@@ -186,6 +186,25 @@ impl RdsDecoder {
         }
     }
 
+    /// Holds room for blocks of up to `block` composite samples, so the first one grows nothing.
+    #[must_use]
+    pub(crate) fn holding(mut self, block: usize) -> Self {
+        let narrow = block.div_ceil(decimation(self.mpx_rate)) + 1;
+        self.pilot_mix.reserve(block);
+        self.data_mix.reserve(block);
+        for baseband in [
+            &mut self.pilot_bb,
+            &mut self.data_bb,
+            &mut self.carrier_free,
+            &mut self.shaped,
+            &mut self.symbols,
+            &mut self.points,
+        ] {
+            baseband.reserve(narrow);
+        }
+        self
+    }
+
     /// Decodes a block of the composite. `keep_pilot` keeps the front end running for a pilot
     /// listener such as the stereo decoder even while the RDS band holds only noise.
     pub(crate) fn process(&mut self, mpx: &[f32], keep_pilot: bool, out: &mut Vec<DecoderEvent>) {
@@ -245,10 +264,6 @@ impl RdsDecoder {
         );
     }
 
-    pub(crate) fn reset(&mut self) {
-        *self = Self::new(self.mpx_rate);
-    }
-
     /// Keeps the phase-locked BPSK points of each block while a scope looks at them.
     pub(crate) fn watch(&mut self, watched: bool) {
         self.watched = watched;
@@ -275,6 +290,11 @@ impl RdsDecoder {
     /// The phase, in turns, at which the next sample meets the pilot mixer.
     pub(crate) fn pilot_turns(&self) -> f64 {
         self.pilot_nco.turns()
+    }
+
+    /// Blocks no repair could read, and blocks read but dropped with their group at a sync loss.
+    pub(crate) const fn lost(&mut self) -> &mut Tally {
+        &mut self.frames.lost
     }
 }
 
@@ -327,6 +347,7 @@ struct GroupDecoder {
     blocks_read: u64,
     block_errors: u64,
     reported_errors: u64,
+    lost: Tally,
     /// Station data a partial group brought in before the first whole group, held back so an
     /// update never reports a station no group has confirmed.
     unreported: bool,
@@ -401,10 +422,12 @@ impl GroupDecoder {
         let block = check_slot(self.window, slot, Some(&self.reliability), version_b);
         if block.is_none() {
             self.block_errors = self.block_errors.saturating_add(1);
+            self.lost.reject(1);
         }
         self.store(slot, block);
         let recent = recent_misses(recent, block.is_none());
         if recent.count_ones() > SYNC_WINDOW_LIMIT {
+            self.lost.skip(self.blocks.iter().flatten().count() as u32);
             self.blocks = [None; BLOCKS_PER_GROUP];
             self.sync = BlockSync::Hunt;
             return;
@@ -523,7 +546,9 @@ struct TextField {
     staged_seen: u64,
     len: usize,
     terminated: bool,
-    text: Option<String>,
+    text: String,
+    published: bool,
+    draft: String,
 }
 
 impl TextField {
@@ -535,8 +560,15 @@ impl TextField {
             staged_seen: 0,
             len,
             terminated,
-            text: None,
+            text: String::with_capacity(RT_LEN * char::MAX_LEN_UTF8),
+            published: false,
+            draft: String::with_capacity(RT_LEN * char::MAX_LEN_UTF8),
         }
+    }
+
+    /// The last complete message.
+    fn text(&self) -> Option<&str> {
+        self.published.then_some(self.text.as_str())
     }
 
     fn clear(&mut self) {
@@ -548,8 +580,7 @@ impl TextField {
         for (offset, byte) in [(chars >> 8) as u8, chars as u8].into_iter().enumerate() {
             self.write_byte(index + offset, byte, trusted);
         }
-        let complete = self.complete();
-        publish(&mut self.text, complete)
+        self.publish()
     }
 
     fn write_byte(&mut self, at: usize, byte: u8, trusted: bool) {
@@ -578,10 +609,24 @@ impl TextField {
         self.seen |= bit;
     }
 
-    fn complete(&self) -> Option<String> {
+    /// Takes the characters as the message once all of it is seen; true when it is a new one.
+    fn publish(&mut self) -> bool {
         let end = self.end();
         let needed = low_mask(end);
-        (self.seen & needed == needed).then(|| text(self.chars.get(..end).unwrap_or_default()))
+        if self.seen & needed != needed {
+            return false;
+        }
+        self.draft.clear();
+        self.draft
+            .extend(glyphs(self.chars.get(..end).unwrap_or_default()));
+        let complete = self.draft.trim_end();
+        if self.published && self.text == complete {
+            return false;
+        }
+        self.text.clear();
+        self.text.push_str(complete);
+        self.published = true;
+        true
     }
 
     fn end(&self) -> usize {
@@ -626,7 +671,7 @@ impl Default for Station {
             ps: TextField::new(PS_LEN, false),
             rt: TextField::new(RT_LEN, true),
             rt_flag: None,
-            af: Vec::new(),
+            af: Vec::with_capacity(usize::from(AF_COUNT_TOP - AF_COUNT_BASE)),
             af_expected: 0,
         }
     }
@@ -714,8 +759,8 @@ impl Station {
     fn update(&self, groups: u64, blocks: u64, block_errors: u64) -> RdsUpdate {
         RdsUpdate {
             pi: self.pi.map(|pi| format!("{pi:04X}")),
-            ps: self.ps.text.clone(),
-            radiotext: self.rt.text.clone(),
+            ps: self.ps.text().map(str::to_owned),
+            radiotext: self.rt.text().map(str::to_owned),
             pty: self.pty,
             pty_name: self
                 .pty
@@ -744,28 +789,14 @@ fn set<T: PartialEq>(slot: &mut Option<T>, value: T) -> bool {
     moved
 }
 
-fn publish(slot: &mut Option<String>, value: Option<String>) -> bool {
-    match value {
-        Some(text) if slot.as_deref() != Some(text.as_str()) => {
-            *slot = Some(text);
-            true
-        }
-        _ => false,
-    }
-}
-
-fn text(raw: &[u8]) -> String {
-    raw.iter()
-        .map(|&c| {
-            usize::from(c)
-                .checked_sub(FIRST_GLYPH)
-                .and_then(|i| EBU_LATIN.get(i))
-                .copied()
-                .unwrap_or('?')
-        })
-        .collect::<String>()
-        .trim_end()
-        .to_owned()
+fn glyphs(raw: &[u8]) -> impl Iterator<Item = char> + '_ {
+    raw.iter().map(|&c| {
+        usize::from(c)
+            .checked_sub(FIRST_GLYPH)
+            .and_then(|i| EBU_LATIN.get(i))
+            .copied()
+            .unwrap_or('?')
+    })
 }
 
 #[cfg(test)]
@@ -1014,6 +1045,25 @@ mod tests {
         );
     }
 
+    fn text(raw: &[u8]) -> String {
+        glyphs(raw).collect()
+    }
+
+    #[test]
+    fn a_message_heard_again_allocates_nothing() {
+        let mut field = TextField::new(RT_LEN, true);
+        let write = |field: &mut TextField| {
+            (0..RT_LEN / 2).fold(false, |changed, at| {
+                field.write(2 * at, pair(0x91, 0x9B), true) | changed
+            })
+        };
+        sdrmm_test_support::assert_no_alloc("a radiotext", || {
+            assert!(write(&mut field));
+            assert!(!write(&mut field));
+        });
+        assert_eq!(field.text(), Some("äç".repeat(RT_LEN / 2).as_str()));
+    }
+
     #[test]
     fn text_reads_the_ebu_latin_repertoire_of_annex_e() {
         assert_eq!(text(b"Koeln"), "Koeln");
@@ -1088,6 +1138,7 @@ mod tests {
         }
         let (decoder, events) = drive(&bits);
         assert!(decoder.block_errors > 0, "the damage went uncounted");
+        assert_eq!(u64::from(decoder.lost.rejected()), decoder.block_errors);
         assert!(
             decoder.groups >= 50,
             "sync never came back: {} groups",
@@ -1130,6 +1181,20 @@ mod tests {
             "{} blocks read: the hunt for sync was counted too",
             decoder.blocks_read
         );
+    }
+
+    #[test]
+    fn a_block_read_before_sync_drops_is_booked_skipped_with_its_group() {
+        const SYNCED: usize = 2 * BLOCKS_PER_GROUP;
+        let misses = SYNC_WINDOW_LIMIT as usize + 1;
+        let mut blocks = tx_groups(&station(), 40);
+        for block in blocks.iter_mut().skip(SYNCED + 1).step_by(2).take(misses) {
+            *block ^= BLOCK_MASK;
+        }
+        let (decoder, _) = drive(&bits_of(&blocks));
+        assert_eq!(decoder.lost, Tally::new(misses as u32, 1));
+        assert_eq!(decoder.block_errors, misses as u64);
+        assert!(decoder.groups >= 20, "{} groups", decoder.groups);
     }
 
     #[test]
@@ -1196,11 +1261,12 @@ mod tests {
         field.write(0, pair(b'A', b'B'), false);
         field.write(2, pair(b'C', b'D'), true);
         assert_eq!(
-            field.text, None,
+            field.text(),
+            None,
             "a lone repaired block completed a message"
         );
         field.write(0, pair(b'A', b'B'), false);
-        assert_eq!(field.text.as_deref(), Some("ABCD"));
+        assert_eq!(field.text(), Some("ABCD"));
     }
 
     #[test]
@@ -1208,16 +1274,16 @@ mod tests {
         let mut field = TextField::new(4, false);
         field.write(0, pair(b'A', b'B'), true);
         field.write(2, pair(b'C', b'D'), true);
-        assert_eq!(field.text.as_deref(), Some("ABCD"));
+        assert_eq!(field.text(), Some("ABCD"));
 
         field.write(0, pair(b'W', b'X'), true);
         assert_eq!(
-            field.text.as_deref(),
+            field.text(),
             Some("ABCD"),
             "half of the old message was published as a message"
         );
         field.write(2, pair(b'Y', b'Z'), true);
-        assert_eq!(field.text.as_deref(), Some("WXYZ"));
+        assert_eq!(field.text(), Some("WXYZ"));
     }
 
     #[test]
@@ -1356,13 +1422,40 @@ mod tests {
         assert!(!events.is_empty(), "the weak station still decodes");
     }
 
+    fn open() -> crate::wfm::WfmChannel {
+        use sdrmm_decoder::{ChannelCtx, NativeChannel};
+        crate::wfm::WfmChannel::new(
+            ChannelCtx::at(RATE),
+            sdrmm_decoder_test_support::settings(
+                sdrmm_wire::ChannelParams::of(&crate::wfm::WfmParams::default())
+                    .expect("wfm settings"),
+            ),
+        )
+        .expect("channel")
+    }
+
     #[test]
-    fn reset_forgets_the_station() {
-        let mut decoder = RdsDecoder::new(RATE);
-        let events = run(&mut decoder, &composite(&station(), 3.0, None, RATE));
+    fn the_channel_books_every_block_error_as_a_rejected_frame() {
+        use sdrmm_decoder::{Channel, ChannelOutputs};
+        const DEAD: usize = RATE as usize / 10;
+        let mut iq = crate::synth::rds::transmission(&station(), 4.0, None, RATE);
+        let noise = sdrmm_decoder_test_support::complex_noise(7, 1.0, DEAD);
+        iq[2 * RATE as usize..][..DEAD].copy_from_slice(&noise);
+        let mut channel = sdrmm_decoder_test_support::Tallied::new(open());
+        channel.process(&iq, &mut ChannelOutputs::default());
+        let errors = channel.channel.rds.frames.block_errors;
+        assert!(errors > 0, "the dead patch cost no block");
+        assert_eq!(u64::from(channel.losses().rejected()), errors);
+    }
+
+    #[test]
+    fn a_retune_forgets_the_station() {
+        use sdrmm_decoder::ChannelOutputs;
+        let mut channel = open();
+        let events = run(&mut channel.rds, &composite(&station(), 3.0, None, RATE));
         assert!(!events.is_empty());
-        decoder.reset();
-        assert_eq!(decoder.frames.groups, 0);
-        assert_eq!(decoder.frames.station.ps.text, None);
+        sdrmm_decoder_test_support::retune(&mut channel, &mut ChannelOutputs::default(), open);
+        assert_eq!(channel.rds.frames.groups, 0);
+        assert_eq!(channel.rds.frames.station.ps.text(), None);
     }
 }

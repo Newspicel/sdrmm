@@ -98,8 +98,7 @@ impl DenoiseNets for DenoiseModels {
             return Ok(Arc::clone(net));
         }
         let net = self.load(model)?;
-        self.cache().insert(model, Arc::clone(&net));
-        Ok(net)
+        Ok(Arc::clone(self.cache().entry(model).or_insert(net)))
     }
 }
 

@@ -8,6 +8,7 @@ use futures::{SinkExt, StreamExt, future::BoxFuture};
 use rustls::{ClientConfig, pki_types::ServerName};
 use sdrmm_wire::{
     about::API_PROTOCOL,
+    clock::{ClockFilter, ClockReply},
     frame::{self, FrameKind},
     rest::ApiError,
     ws::{ClientCommand, ServerEvent, StateScope, WS_CLOSE_REVOKED, WS_SUBPROTOCOL},
@@ -44,6 +45,13 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const PING_EVERY: Duration = Duration::from_secs(15);
 pub(crate) const DEAD_AFTER: Duration = Duration::from_secs(45);
 pub(crate) const POSE_GAP: Duration = Duration::from_millis(crate::pose::PUBLISH_GAP_MS);
+const CLOCK_SOON: Duration = Duration::from_millis(250);
+pub(crate) const CLOCK_EVERY: Duration = Duration::from_secs(5);
+/// How many questions in a row may go unanswered before the phone stops asking.
+pub(crate) const CLOCK_TRIES: u32 = 3;
+/// How long a pose waits for the server's clock. A server that never answers gets the
+/// phone's own.
+pub(crate) const CLOCK_WAIT: Duration = Duration::from_secs(1);
 const MAX_MESSAGE: usize = 8 << 20;
 const NORMAL_CLOSE: u16 = 1000;
 
@@ -223,6 +231,10 @@ pub(crate) struct Connection<S> {
     pose_waiting: bool,
     subs_open: bool,
     pose_open: bool,
+    clock: ClockFilter,
+    clock_asked_us: Option<i64>,
+    clock_unanswered: u32,
+    clock_at: Instant,
 }
 
 impl<S> Connection<S>
@@ -250,6 +262,10 @@ where
             pose_waiting: true,
             subs_open: true,
             pose_open: true,
+            clock: ClockFilter::new(),
+            clock_asked_us: None,
+            clock_unanswered: 0,
+            clock_at: now,
         }
     }
 
@@ -271,11 +287,13 @@ where
 
     async fn pump(&mut self) -> Result<(), DialError> {
         self.sync_subscriptions().await?;
+        self.ask_clock().await?;
         self.flush_pose().await?;
         let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let pose_at = self.pose_ready_at();
+            let asking = self.clock_unanswered < CLOCK_TRIES;
             tokio::select! {
                 message = self.socket.next() => {
                     self.last_rx = Instant::now();
@@ -301,14 +319,65 @@ where
                 () = tokio::time::sleep_until(pose_at), if self.pose_waiting => {
                     self.flush_pose().await?;
                 }
+                () = tokio::time::sleep_until(self.clock_at), if asking => {
+                    self.ask_clock().await?;
+                }
                 _ = ping.tick() => self.ping().await?,
             }
         }
     }
 
     fn pose_ready_at(&self) -> Instant {
-        self.last_pose
-            .map_or_else(Instant::now, |last| last + POSE_GAP)
+        self.pose_held_until().unwrap_or_else(Instant::now)
+    }
+
+    /// A pose keeps its distance from the last one and waits for the server's clock, so no
+    /// fix on the phone's clock goes ahead of the ones on the server's.
+    fn pose_held_until(&self) -> Option<Instant> {
+        let spaced = self.last_pose.map(|last| last + POSE_GAP);
+        let synced = self
+            .clock
+            .offset_us()
+            .is_none()
+            .then_some(self.started + CLOCK_WAIT);
+        spaced.max(synced)
+    }
+
+    /// Asks the server's time, again when the answer is overdue. A server that never answers
+    /// is one without a clock to ask.
+    async fn ask_clock(&mut self) -> Result<(), DialError> {
+        if self.clock_asked_us.is_some() {
+            self.clock_unanswered += 1;
+        }
+        if self.clock_unanswered >= CLOCK_TRIES {
+            return Ok(());
+        }
+        self.clock_at = Instant::now() + CLOCK_EVERY;
+        let sent_us = self.wires.clock.now_us();
+        self.clock_asked_us = Some(sent_us);
+        self.send(&ClientCommand::SyncClock { sent_us }).await
+    }
+
+    /// Takes the answer and asks again: soon until the filter is full, then to follow the
+    /// drift.
+    fn clock_answered(&mut self, reply: ClockReply) {
+        let returned_us = self.wires.clock.now_us();
+        if self.clock_asked_us != Some(reply.sent_us) {
+            return;
+        }
+        self.clock_asked_us = None;
+        self.clock_unanswered = 0;
+        if let Some(sample) = reply.sample(returned_us) {
+            self.clock.push(sample);
+        } else {
+            tracing::debug!(?reply, "clock answer unusable");
+        }
+        let every = if self.clock.is_full() {
+            CLOCK_EVERY
+        } else {
+            CLOCK_SOON
+        };
+        self.clock_at = Instant::now() + every;
     }
 
     async fn send(&mut self, command: &ClientCommand) -> Result<(), DialError> {
@@ -380,14 +449,14 @@ where
 
     async fn flush_pose(&mut self) -> Result<(), DialError> {
         let now = Instant::now();
-        if self.last_pose.is_some_and(|last| now < last + POSE_GAP) {
+        if self.pose_held_until().is_some_and(|until| now < until) {
             return Ok(());
         }
         self.pose_waiting = false;
         let pose = self.wires.pose.borrow_and_update().clone();
         if let Some(pose) = pose {
             self.last_pose = Some(now);
-            self.send(&pose.command()).await?;
+            self.send(&pose.command(self.clock.offset_us())).await?;
         }
         Ok(())
     }
@@ -429,6 +498,7 @@ where
 
     fn text(&mut self, text: &str) {
         match serde_json::from_str::<ServerEvent>(text) {
+            Ok(ServerEvent::ClockSync(reply)) => self.clock_answered(reply),
             Ok(event) => {
                 self.watch_surfaces(&event);
                 self.wires.forward(Inbound::Event(Box::new(event)));

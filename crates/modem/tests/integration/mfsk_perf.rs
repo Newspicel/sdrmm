@@ -5,8 +5,8 @@ use sdrmm_modem::cpm::CpmDemod;
 use sdrmm_modem_test_support::ber::{
     catalog::mfsk::{PERF, RATE, mfsk4_burst, modulate},
     perf::{
-        PerfBaseline, REGRESSION_FRACTION, committed_for_host, compare_perf, host_id,
-        load_baselines, measure_throughput, require_baseline_write, save_baselines, test_dibits,
+        PerfBaseline, gate, host_id, measure_throughput, require_baseline_write, save_baselines,
+        test_dibits,
     },
 };
 
@@ -57,26 +57,10 @@ fn compare_cpm_perf_baseline() {
         eprintln!("skipping the perf gate: throughput is only comparable in release");
         return;
     }
-    let committed = committed_for_host(
-        &load_baselines(&committed_path()).unwrap(),
+    gate(
+        &measured_baselines(),
+        &committed_path(),
         "cpm throughput",
         "cargo test -p sdrmm-modem --release --test integration mfsk_perf::write_cpm_perf_baseline -- --ignored",
     );
-    match compare_perf(&measured_baselines(), &committed, REGRESSION_FRACTION) {
-        Ok(changes) => {
-            for c in changes {
-                eprintln!(
-                    "{}: {:+.1}% vs baseline ({:.1} -> {:.1} MS/s)",
-                    c.bench,
-                    100.0 * c.change_fraction,
-                    c.committed_msamples_per_s,
-                    c.measured_msamples_per_s
-                );
-            }
-        }
-        Err(regressions) => panic!(
-            "throughput regressions past {:.0}%: {regressions:#?}",
-            100.0 * REGRESSION_FRACTION
-        ),
-    }
 }

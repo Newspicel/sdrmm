@@ -1,8 +1,12 @@
+use std::{borrow::Cow, sync::LazyLock};
+
 use sdrmm_dsp::{Prbs, PrbsSpec};
 
 pub const SEQUENCE_LEN: usize = 127;
 pub const TRAINING_LEN: usize = 15;
 pub const SEGMENT_SYMBOLS: usize = 30;
+/// A twice, then M1 run on by one training length: the preamble before its training segments.
+pub const PREAMBLE_SEQUENCE_SYMS: usize = 3 * SEQUENCE_LEN + TRAINING_LEN;
 const INTERLEAVER_ROWS: usize = 40;
 const INTERLEAVER_ROW_STEP: usize = 9;
 const SCRAMBLER_CYCLE: usize = 120;
@@ -49,6 +53,14 @@ pub fn scramble_flip(data_symbol: usize) -> bool {
 
 pub fn m1_chip(setting: &Setting, index: usize) -> u8 {
     M[(setting.m1_shift + index) % SEQUENCE_LEN]
+}
+
+/// The chip `index` symbols into the preamble, for `index` below [`PREAMBLE_SEQUENCE_SYMS`].
+pub fn preamble_chip(setting: &Setting, index: usize) -> u8 {
+    match index.checked_sub(2 * SEQUENCE_LEN) {
+        None => A[index % SEQUENCE_LEN],
+        Some(into_m1) => m1_chip(setting, into_m1),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,15 +159,54 @@ fn pop_indices(chips: usize, cols: usize) -> Vec<usize> {
     out
 }
 
-pub fn deinterleave(soft: &[f32], setting: &Setting) -> Vec<f32> {
+/// Each setting's deinterleaver, built once: the received chip each decoded chip comes from.
+static DEINTERLEAVERS: LazyLock<[Vec<usize>; SETTINGS.len()]> =
+    LazyLock::new(|| SETTINGS.map(|setting| deinterleaver(&setting)));
+
+/// Builds every setting's deinterleaver now, so the first burst decoded builds none.
+pub fn prepare() {
+    LazyLock::force(&DEINTERLEAVERS);
+}
+
+fn deinterleaver(setting: &Setting) -> Vec<usize> {
     let chips = setting.chips();
-    let push = push_indices(chips, setting.cols(), setting.col_shift());
-    let pop = pop_indices(chips, setting.cols());
-    let mut table = vec![0.0f32; chips];
-    for (&position, &value) in push.iter().zip(soft) {
-        table[position] = value;
+    let mut received = vec![0usize; chips];
+    for (index, position) in push_indices(chips, setting.cols(), setting.col_shift())
+        .into_iter()
+        .enumerate()
+    {
+        received[position] = index;
     }
-    pop.iter().map(|&position| table[position]).collect()
+    pop_indices(chips, setting.cols())
+        .into_iter()
+        .map(|position| received[position])
+        .collect()
+}
+
+/// Replaces `out` with `soft` in decoded order, reusing its buffer.
+pub fn deinterleave_into(soft: &[f32], setting: &Setting, out: &mut Vec<f32>) {
+    let order = SETTINGS
+        .iter()
+        .position(|known| known == setting)
+        .map_or_else(
+            || Cow::Owned(deinterleaver(setting)),
+            |index| Cow::Borrowed(DEINTERLEAVERS[index].as_slice()),
+        );
+    out.clear();
+    out.extend(
+        order
+            .iter()
+            .map(|&from| soft.get(from).copied().unwrap_or_default()),
+    );
+}
+
+/// Folds each repeated pair of a quarter-rate frame into its mean, in place.
+pub fn merge_repeats(chips: &mut Vec<f32>) {
+    let pairs = chips.len() / 2;
+    for index in 0..pairs {
+        chips[index] = f32::midpoint(chips[2 * index], chips[2 * index + 1]);
+    }
+    chips.truncate(pairs);
 }
 
 #[cfg(test)]
@@ -214,10 +265,31 @@ mod tests {
                 .iter()
                 .map(|&b| if b == 1 { 1.0 } else { -1.0 })
                 .collect();
-            let back = deinterleave(&soft, setting);
+            let mut back = Vec::new();
+            deinterleave_into(&soft, setting, &mut back);
             let hard: Vec<u8> = back.iter().map(|&v| u8::from(v > 0.0)).collect();
             assert_eq!(hard, chips);
         }
+    }
+
+    #[test]
+    fn deinterleaving_again_reuses_the_buffer() {
+        let setting = &SETTINGS[0];
+        let soft: Vec<f32> = (0..setting.chips()).map(|i| i as f32).collect();
+        let mut out = Vec::new();
+        deinterleave_into(&soft, setting, &mut out);
+        let first = out.clone();
+        let buffer = out.as_ptr();
+        deinterleave_into(&soft, setting, &mut out);
+        assert_eq!(out, first);
+        assert_eq!(out.as_ptr(), buffer);
+    }
+
+    #[test]
+    fn repeats_merge_into_their_mean() {
+        let mut chips = vec![1.0, 3.0, -2.0, 0.0, 5.0];
+        merge_repeats(&mut chips);
+        assert_eq!(chips, [2.0, -1.0]);
     }
 
     #[test]

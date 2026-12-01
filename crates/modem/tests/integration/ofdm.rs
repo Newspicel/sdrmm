@@ -8,7 +8,7 @@ use sdrmm_modem::{
 use sdrmm_modem_test_support::ber::{
     Curve,
     catalog::{
-        FULL_ERRORS,
+        FULL_ERRORS, Tier,
         ofdm::{
             BPSK_AWGN, BPSK_GENIE_AWGN, BPSK_GENIE_GRID, BPSK_GENIE_SEED, BPSK_GRID, BPSK_SEED,
             COMB_GRID, COMB_LIMITS, COMB_SEED, DMT_AWGN, DMT_GENIE_AWGN, DMT_GENIE_GRID,
@@ -32,7 +32,7 @@ use sdrmm_modem_test_support::ber::{
 };
 
 use crate::baselines::{baseline_path, load_curve, sensitivity};
-use crate::limit_rows::axis_row;
+use crate::limit_rows::{axis_row, robust_axis_row};
 
 #[test]
 fn every_chain_round_trips_clean_at_high_ebn0() {
@@ -54,18 +54,14 @@ fn every_chain_round_trips_clean_at_high_ebn0() {
     }
 }
 
-fn assert_curve_prefix(link: &Link, grid: &[f64], seed: u64, name: &str) {
-    let committed = load_curve(name);
-    let measured = sweep::sweep_ber(
+fn assert_curve_prefix(link: &Link, grid: &'static [f64], seed: u64, name: &str) {
+    sweep::assert_prefix_matches(
+        name,
         link,
         &ChannelSpec::default(),
-        &grid[..3],
-        seed,
-        FULL_ERRORS,
-        FULL_CAP,
+        &Tier::full(grid, seed, FULL_CAP),
+        &load_curve(name),
     );
-    let worst = sweep::worst_penalty_db_vs_curve(&measured, &committed, grid[0], grid[2]);
-    assert!(worst.abs() < 0.5, "{name} drift vs committed: {worst} dB");
 }
 
 #[test]
@@ -356,8 +352,14 @@ fn dmt_loops_back_clean_at_6db_margin() {
     );
 }
 
+const PROBE_SEED: u64 = QPSK_SEED ^ 0x11e5;
+
 fn probe(link: &Link, spec: &ChannelSpec, op_db: f64) -> f64 {
-    limits::measure_ber(link, spec, op_db, QPSK_SEED ^ 0x11e5, 150, 40_000)
+    probe_seeded(link, spec, op_db, PROBE_SEED)
+}
+
+fn probe_seeded(link: &Link, spec: &ChannelSpec, op_db: f64, seed: u64) -> f64 {
+    limits::measure_ber(link, spec, op_db, seed, 150, 40_000)
 }
 
 const PROFILE_ERRORS: u64 = 250;
@@ -417,18 +419,26 @@ fn measure_rows(link: &Link, op_db: f64, profile_grid: &[f64]) -> Vec<LimitRow> 
                 op_db,
             )
         }),
-        axis_row("exponential PDP spread", "samples", 16.0, 0.25, |spread| {
-            probe(
-                link,
-                &ChannelSpec::default().multipath(Multipath::new(
-                    MultipathProfile::ExponentialPdp {
-                        rms_delay_spread_samples: spread.max(1e-3),
-                        taps: 12,
-                    },
-                )),
-                op_db,
-            )
-        }),
+        robust_axis_row(
+            "exponential PDP spread",
+            "samples",
+            16.0,
+            0.0625,
+            PROBE_SEED,
+            |seed, spread| {
+                probe_seeded(
+                    link,
+                    &ChannelSpec::default().multipath(Multipath::new(
+                        MultipathProfile::ExponentialPdp {
+                            rms_delay_spread_samples: spread.max(1e-3),
+                            taps: 12,
+                        },
+                    )),
+                    op_db,
+                    seed,
+                )
+            },
+        ),
         axis_row("IQ gain", "dB", 6.0, 0.05, |db| {
             probe(
                 link,
@@ -459,30 +469,7 @@ fn assert_table_matches(stem: &str, link: &Link, profile_grid: &[f64]) {
     let committed = limits::load_json(&baseline_path(stem)).unwrap();
     let op_db = committed.operating_point_db().unwrap();
     let measured = measure_rows(link, op_db, profile_grid);
-    let mut faults = Vec::new();
-    for row in &committed.rows {
-        let Some(m) = measured.iter().find(|m| m.axis == row.axis) else {
-            faults.push(format!("row '{}' vanished", row.axis));
-            continue;
-        };
-        assert_eq!(
-            m.criterion, row.criterion,
-            "criterion changed on '{}'",
-            row.axis
-        );
-        assert_eq!(m.unit, row.unit, "unit changed on '{}'", row.axis);
-        let worse_by = if row.criterion == limits::DEGRADATION_CRITERION {
-            m.threshold - row.threshold
-        } else {
-            row.threshold - m.threshold
-        };
-        if m.threshold.is_nan() || worse_by > 0.2 * row.threshold.abs() {
-            faults.push(format!(
-                "row '{}': committed {} -> measured {} {}",
-                row.axis, row.threshold, m.threshold, m.unit
-            ));
-        }
-    }
+    let faults = limits::compare_rows(&measured, &committed.rows, 0.2);
     assert!(faults.is_empty(), "{stem} regressions: {faults:#?}");
 }
 
@@ -544,24 +531,7 @@ fn remeasure_curve(link: &Link, grid: &[f64], seed: u64, name: &str) -> Curve {
         FULL_ERRORS,
         FULL_CAP,
     );
-    for p in &measured.curve.points {
-        println!(
-            "{:>5.1} dB  {:>8} / {:<10} BER {:.3e}",
-            p.ebn0_db,
-            p.errors,
-            p.trials,
-            p.rate()
-        );
-    }
-    let path = baseline_path(name);
-    if path.exists() {
-        let committed: Curve = sweep::load_json(&path).unwrap();
-        sweep::assert_curve_matches(name, &measured, &committed);
-    } else {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        sweep::save_json(&measured.curve, &path).unwrap();
-        println!("baseline created at {}", path.display());
-    }
+    sweep::check_or_write_baseline(name, &measured, &baseline_path(name));
     measured.curve
 }
 
@@ -643,24 +613,7 @@ fn measure_table_full(
         .operating_point_db()
         .expect("grid must bracket BER 1e-3");
     table.rows = measure_rows(link, op_db, profile_grid);
-    println!(
-        "{entry}: sensitivity 1e-2 {:?}  1e-3 {:?}  1e-4 {:?}",
-        table.sensitivity_db_1e2, table.sensitivity_db_1e3, table.sensitivity_db_1e4
-    );
-    for row in &table.rows {
-        println!("{:<24} {:>14.4} {}", row.axis, row.threshold, row.unit);
-    }
-    let path = baseline_path(stem);
-    if path.exists() {
-        let committed = limits::load_json(&path).unwrap();
-        if let Err(faults) = limits::compare_tables(&table, &committed, 0.2) {
-            panic!("limits regressions: {faults:#?}");
-        }
-    } else {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        limits::save_json(&table, &path).unwrap();
-        println!("baseline created at {}", path.display());
-    }
+    limits::check_or_write_baseline(&table, &baseline_path(stem), 0.2);
 }
 
 #[test]

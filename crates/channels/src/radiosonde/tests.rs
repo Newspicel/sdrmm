@@ -13,13 +13,14 @@ use super::{
     },
     imet::{self, ImetPackets},
     m10,
-    meteomodem::{Accept, MeteomodemFrames},
+    meteomodem::{self, Accept},
     rs41::{self, Rs41Frames},
     *,
 };
 use crate::synth::radiosonde::{
     Flight, RATE, dfm_payload, flight, imet_packets, m10_frame, m20_frame, rs41_frame, transmission,
 };
+use sdrmm_decoder::Tally;
 use sdrmm_decoder_test_support::{add_awgn, complex_noise, settings};
 
 const BLOCKS: [usize; 7] = [4_096, 1, 997, 65, 12_288, 7, 2_048];
@@ -30,7 +31,7 @@ const BOTH: Accept = Accept {
 
 fn channel(sonde: Option<SondeType>) -> RadiosondeChannel {
     RadiosondeChannel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(
             ChannelParams::new(
                 "radiosonde",
@@ -50,8 +51,18 @@ fn run(
     iq: &[Complex<f32>],
     blocks: &[usize],
 ) -> Vec<RadiosondeFrame> {
+    run_counting(chan, iq, blocks).0
+}
+
+/// The frames `chan` decodes from `iq` fed in `blocks`, and what it lost on the way.
+fn run_counting(
+    chan: &mut RadiosondeChannel,
+    iq: &[Complex<f32>],
+    blocks: &[usize],
+) -> (Vec<RadiosondeFrame>, Tally) {
     let mut out = ChannelOutputs::default();
     let mut frames = Vec::new();
+    let mut losses = Tally::default();
     let mut at = 0;
     for len in blocks.iter().cycle() {
         if at >= iq.len() {
@@ -60,6 +71,7 @@ fn run(
         let end = (at + len).min(iq.len());
         out.reset();
         chan.process(&iq[at..end], &mut out);
+        losses += out.losses();
         for event in out.events.drain(..) {
             frames.push(
                 event
@@ -69,7 +81,7 @@ fn run(
         }
         at = end;
     }
-    frames
+    (frames, losses)
 }
 
 fn decode(sonde: Option<SondeType>, iq: &[Complex<f32>]) -> Vec<RadiosondeFrame> {
@@ -163,10 +175,11 @@ fn rs41_bytes(index: u32) -> [u8; rs41::EXTENDED_LEN] {
 fn rs41_full_calibration_adds_pressure() {
     let truth = flight(SondeType::Rs41);
     let mut frames = Rs41Frames::new();
+    let mut losses = Tally::default();
     let mut last = None;
     for index in 0..60 {
         let mut bytes = rs41_bytes(index);
-        last = frames.decode(&mut bytes, &RS41_SURE, rs41::STANDARD_LEN);
+        last = frames.decode(&mut bytes, &RS41_SURE, rs41::STANDARD_LEN, &mut losses);
     }
     let last = last.expect("decoded");
     close(
@@ -176,7 +189,7 @@ fn rs41_full_calibration_adds_pressure() {
         0.05,
     );
     close("temperature", temperature(&last), truth.temperature_c, 0.01);
-    assert_eq!(frames.rejected(), 0);
+    assert_eq!(losses.rejected(), 0);
 }
 
 #[test]
@@ -187,7 +200,12 @@ fn rs41_reed_solomon_repairs_byte_errors_and_reports_them() {
         bytes[at] ^= 0x5A;
     }
     let frame = Rs41Frames::new()
-        .decode(&mut bytes, &RS41_SURE, rs41::STANDARD_LEN)
+        .decode(
+            &mut bytes,
+            &RS41_SURE,
+            rs41::STANDARD_LEN,
+            &mut Tally::default(),
+        )
         .expect("corrected frame");
     assert_eq!(frame.errors_corrected, 8);
     check_fix(&truth, &frame, 1e-6, 0.05);
@@ -205,11 +223,21 @@ fn rs41_weak_bytes_past_the_error_radius_are_erased() {
     let mut frames = Rs41Frames::new();
     assert!(
         frames
-            .decode(&mut bytes.clone(), &RS41_SURE, rs41::STANDARD_LEN)
+            .decode(
+                &mut bytes.clone(),
+                &RS41_SURE,
+                rs41::STANDARD_LEN,
+                &mut Tally::default()
+            )
             .is_none()
     );
     let frame = frames
-        .decode(&mut bytes, &reliability, rs41::STANDARD_LEN)
+        .decode(
+            &mut bytes,
+            &reliability,
+            rs41::STANDARD_LEN,
+            &mut Tally::default(),
+        )
         .expect("erased and repaired");
     assert_eq!(frame.errors_corrected, 16);
     check_fix(&truth, &frame, 1e-6, 0.05);
@@ -217,17 +245,17 @@ fn rs41_weak_bytes_past_the_error_radius_are_erased() {
 
 #[test]
 fn rs41_uncorrectable_status_block_emits_nothing_and_counts() {
-    let mut frames = Rs41Frames::new();
+    let mut losses = Tally::default();
     let mut bytes = rs41_bytes(4);
     for at in (0x3B..0x3B + 26).step_by(2) {
         bytes[at] ^= 0xFF;
     }
     assert!(
-        frames
-            .decode(&mut bytes, &RS41_SURE, rs41::STANDARD_LEN)
+        Rs41Frames::new()
+            .decode(&mut bytes, &RS41_SURE, rs41::STANDARD_LEN, &mut losses)
             .is_none()
     );
-    assert_eq!(frames.rejected(), 1);
+    assert_eq!(losses.rejected(), 1);
 }
 
 #[test]
@@ -308,6 +336,7 @@ fn dfm_soft_hamming_repairs_two_weak_errors_and_refuses_two_sure_ones() {
 #[test]
 fn dfm_damaged_codewords_are_counted_and_corrected() {
     let mut frames = DfmFrames::new();
+    let mut losses = Tally::default();
     let mut emitted = Vec::new();
     for index in 0..40 {
         let mut bits: [f32; dfm::PAYLOAD_BITS] =
@@ -317,9 +346,9 @@ fn dfm_damaged_codewords_are_counted_and_corrected() {
             bits[60] = -bits[60];
             bits[60 + 13] = -bits[60 + 13];
         }
-        emitted.extend(frames.decode(&bits));
+        emitted.extend(frames.decode(&bits, &mut losses));
     }
-    assert!(frames.rejected() >= 1);
+    assert!(losses.rejected() >= 1);
     assert!(!emitted.is_empty());
     assert!(emitted.iter().all(|frame| frame.errors_corrected >= 5));
 }
@@ -370,18 +399,18 @@ fn m20_round_trip_recovers_fields() {
 
 #[test]
 fn meteomodem_checksum_failures_emit_nothing_and_count() {
-    let mut frames = MeteomodemFrames::new();
+    let mut losses = Tally::default();
     let good = m10_frame(2);
-    assert!(frames.decode(&good, BOTH).is_some());
+    assert!(meteomodem::decode(&good, BOTH, &mut losses).is_some());
     for index in [5, 40, 90] {
         let mut bad = good.clone();
         bad[index] ^= 0x10;
-        assert!(frames.decode(&bad, BOTH).is_none());
+        assert!(meteomodem::decode(&bad, BOTH, &mut losses).is_none());
     }
     let mut bad20 = m20_frame(2);
     bad20[0x1D] ^= 0x01;
-    assert!(frames.decode(&bad20, BOTH).is_none());
-    assert_eq!(frames.rejected(), 4);
+    assert!(meteomodem::decode(&bad20, BOTH, &mut losses).is_none());
+    assert_eq!(losses.rejected(), 4);
 }
 
 #[test]
@@ -454,9 +483,11 @@ fn imet_extended_gps_carries_velocity() {
         Some(gps.len()),
         imet::packet_len(imet::PACKET_EXTENDED_GPS, None)
     );
-    assert!(packets.packet(&gps).is_none());
+    let mut losses = Tally::default();
+    assert!(packets.packet(&gps, &mut losses).is_none());
     let ptu = &imet_packets(0)[18..];
-    let frame = packets.packet(ptu).expect("frame");
+    let frame = packets.packet(ptu, &mut losses).expect("frame");
+    assert_eq!(losses.rejected(), 0);
     close("alt", frame.altitude_m, 1_000.0, 1e-9);
     close("speed", frame.speed_ms, 5.0, 1e-6);
     close("heading", frame.heading_deg, 36.869_897_6, 1e-5);
@@ -473,7 +504,7 @@ fn imet_extended_gps_carries_velocity() {
 fn imet_crc_failure_emits_nothing_and_counts() {
     let mut iq = transmission(SondeType::Imet4, 3, RATE);
     let mut chan = channel(Some(SondeType::Imet4));
-    let clean = run(&mut chan, &iq, &BLOCKS);
+    let (clean, clean_losses) = run_counting(&mut chan, &iq, &BLOCKS);
     assert!(!clean.is_empty());
     let mut damaged_chan = channel(Some(SondeType::Imet4));
     let bit_samples = 40;
@@ -482,10 +513,10 @@ fn imet_crc_failure_emits_nothing_and_counts() {
         let phase = std::f64::consts::TAU * imet::SPACE_HZ * n as f64 / RATE;
         *sample = Complex::from_polar(1.0, phase.sin() as f32);
     }
-    let damaged = run(&mut damaged_chan, &iq, &BLOCKS);
+    let (damaged, losses) = run_counting(&mut damaged_chan, &iq, &BLOCKS);
     assert_eq!(damaged.len() + 1, clean.len());
-    assert!(damaged_chan.rejected() >= 1);
-    assert_eq!(chan.rejected(), 0);
+    assert!(losses.rejected() >= 1);
+    assert_eq!(clean_losses.rejected(), 0);
 }
 
 fn mixed_signal() -> Vec<Complex<f32>> {
@@ -593,22 +624,17 @@ fn ragged_block_splits_decode_identically() {
 #[test]
 fn pure_noise_emits_and_rejects_nothing() {
     let noise = complex_noise(99, 0.7, (RATE * 6.0) as usize);
-    let mut chan = channel(None);
-    assert!(run(&mut chan, &noise, &BLOCKS).is_empty());
-    assert_eq!(chan.rejected(), 0);
+    let (frames, losses) = run_counting(&mut channel(None), &noise, &BLOCKS);
+    assert!(frames.is_empty());
+    assert_eq!(losses.rejected(), 0);
 }
 
 #[test]
 fn wrong_params_and_rate_are_rejected() {
-    let wrong = RadiosondeChannel::new(
-        ChannelCtx { input_rate: RATE },
-        settings(ChannelParams::bare("nfm")),
-    );
+    let wrong = RadiosondeChannel::new(ChannelCtx::at(RATE), settings(ChannelParams::bare("nfm")));
     assert!(matches!(wrong, Err(ChannelError::InvalidSettings(_))));
     let rate = RadiosondeChannel::new(
-        ChannelCtx {
-            input_rate: 96_000.0,
-        },
+        ChannelCtx::at(96_000.0),
         settings(
             ChannelParams::new("radiosonde", &RadiosondeParams::default())
                 .expect("radiosonde settings"),
@@ -616,7 +642,13 @@ fn wrong_params_and_rate_are_rejected() {
     );
     assert!(rate.is_err());
     let mut chan = channel(None);
-    assert!(chan.apply(settings(ChannelParams::bare("nfm"))).is_err());
+    assert!(
+        chan.apply(
+            settings(ChannelParams::bare("nfm")),
+            &mut ChannelOutputs::default()
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -724,4 +756,19 @@ fn a_rising_sonde_is_sent_with_its_burst_and_landing_for_the_map() {
     let view = sdrmm_wire::present::EventPayload::present(last, &EventKind::named("radiosonde"));
     assert_eq!(forecast_lines(&view), 1);
     assert_eq!(pins(&view), ["Burst", "Landing"]);
+}
+
+#[test]
+fn a_retune_drops_the_half_collected_frame() {
+    let iq = transmission(SondeType::Rs41, 3, RATE);
+    assert!(!decode(Some(SondeType::Rs41), &iq).is_empty());
+    let mut chan = channel(Some(SondeType::Rs41));
+    let mut out = ChannelOutputs::default();
+    for block in iq.chunks(2_400) {
+        chan.process(block, &mut out);
+        sdrmm_decoder_test_support::retune(&mut chan, &mut ChannelOutputs::default(), || {
+            channel(Some(SondeType::Rs41))
+        });
+    }
+    assert!(out.events.is_empty(), "{:?}", out.events);
 }

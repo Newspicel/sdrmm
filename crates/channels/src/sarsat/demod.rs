@@ -58,13 +58,6 @@ impl Search {
         self.half_bins = ((bandwidth_hz / 2.0 / bin_hz) as usize).min(FFT_LEN / 2 - 2);
     }
 
-    pub(crate) fn reset(&mut self) {
-        self.recent.fill(Complex::new(0.0, 0.0));
-        self.at = 0;
-        self.since_hop = 0;
-        self.primed = false;
-    }
-
     /// Learns the floor while a burst is tracked, so its carrier and sidebands, still in the
     /// window when it ends, do not read as a new burst.
     pub(crate) fn feed(&mut self, iq: &[Complex<f32>]) {
@@ -193,6 +186,21 @@ impl Demod {
             smoothed: Vec::new(),
             sync: BitSync::new(WORK_RATE, CHIP_RATE),
         }
+    }
+
+    /// The most samples a block of up to `block` is after decimation, and so the most chips.
+    pub(crate) const fn longest_output(block: usize) -> usize {
+        block / DECIMATION + 1
+    }
+
+    /// Holds room for blocks of up to `block` samples, so the first burst grows nothing.
+    pub(crate) fn holding(mut self, block: usize) -> Self {
+        let work = Self::longest_output(block);
+        self.mixed.reserve(block);
+        self.work.reserve(work);
+        self.quadrature.reserve(work);
+        self.smoothed.reserve(work);
+        self
     }
 
     pub(crate) fn start(&mut self, carrier_hz: f64) {

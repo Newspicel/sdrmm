@@ -6,7 +6,7 @@ use sdrmm_modem::constellation::tables::gray_inverse;
 
 use super::{
     demod::SYMBOL_RATE,
-    fec::{self, A, SEGMENT_SYMBOLS, SEQUENCE_LEN, Setting, T, TRAINING_LEN},
+    fec::{self, PREAMBLE_SEQUENCE_SYMS, SEGMENT_SYMBOLS, Setting, T},
 };
 
 const PREKEY_SYMBOLS: usize = 448;
@@ -32,10 +32,7 @@ fn coded_air_chips(payload: &[u8], setting: &Setting) -> Vec<u8> {
 pub fn burst_symbols(payload: &[u8], setting: &Setting) -> Vec<f64> {
     let air = coded_air_chips(payload, setting);
     let mut symbols = vec![0.0; PREKEY_SYMBOLS];
-    for _ in 0..2 {
-        symbols.extend(A.iter().map(|&b| bpsk(b)));
-    }
-    symbols.extend((0..SEQUENCE_LEN + TRAINING_LEN).map(|j| bpsk(fec::m1_chip(setting, j))));
+    symbols.extend((0..PREAMBLE_SEQUENCE_SYMS).map(|j| bpsk(fec::preamble_chip(setting, j))));
     for _ in 0..9 {
         symbols.extend(T.iter().map(|&b| bpsk(b)));
     }

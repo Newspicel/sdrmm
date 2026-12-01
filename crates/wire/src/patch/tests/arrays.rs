@@ -413,11 +413,11 @@ fn triangulation_accepts_only_bearing_sources() {
 }
 
 #[test]
-fn a_bearing_fix_takes_bearings_and_hands_a_fix_to_a_map() {
+fn a_triangulation_hands_its_fix_to_a_map() {
     let wired = graph(
         vec![
             node("src", body("df")),
-            node("fix", body("bearing_fix")),
+            node("fix", body("triangulation")),
             node("map", body("map")),
         ],
         vec![
@@ -426,17 +426,6 @@ fn a_bearing_fix_takes_bearings_and_hands_a_fix_to_a_map() {
         ],
     );
     assert!(wired.validate().is_ok());
-    let wrong = graph(
-        vec![
-            channel("src", "probe_station"),
-            node("fix", body("bearing_fix")),
-        ],
-        vec![edge(("src", "events"), ("fix", "events"))],
-    );
-    assert_eq!(
-        refusal(&wrong).as_deref(),
-        Some("Bearing fix takes bearings")
-    );
 }
 
 #[test]

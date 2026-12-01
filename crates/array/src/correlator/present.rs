@@ -1,5 +1,5 @@
 use sdrmm_wire::channel::ChannelStatus;
-use sdrmm_wire::present::{Unit, count, fields, number};
+use sdrmm_wire::present::{Unit, count, face_fields, number};
 use sdrmm_wire::processor::view::{Layer, ProcessorView, SurfaceView};
 
 use super::{Baseline, CorrelatorReading};
@@ -26,7 +26,7 @@ impl Report for CorrelatorReading {
             .iter()
             .map(|baseline| baseline.coherence)
             .reduce(f32::max);
-        ChannelStatus::readouts(fields(&[
+        ChannelStatus::readouts(face_fields(&[
             (
                 "integrated",
                 "Int",

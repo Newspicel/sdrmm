@@ -12,6 +12,7 @@ pub const NOT_INITIALISED: ErrT = 10;
 pub const HW_VER_ERROR: ErrT = 12;
 pub const SERVICE_NOT_RESPONDING: ErrT = 14;
 pub const START_PENDING: ErrT = 15;
+pub const STOP_PENDING: ErrT = 16;
 pub const INVALID_MODE: ErrT = 17;
 pub const INVALID_SERVICE_VERSION: ErrT = 24;
 
@@ -112,6 +113,7 @@ pub const OVERLOAD_DETECTED: c_int = 0;
 
 pub const DUO_EVENT_MASTER_INITIALISED: c_int = 0;
 pub const DUO_EVENT_SLAVE_DETACHED: c_int = 2;
+pub const DUO_EVENT_SLAVE_UNINITIALISED: c_int = 4;
 pub const DUO_EVENT_MASTER_DLL_DISAPPEARED: c_int = 5;
 pub const DUO_EVENT_SLAVE_DLL_DISAPPEARED: c_int = 6;
 

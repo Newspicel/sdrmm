@@ -85,6 +85,16 @@ impl Secam {
         }
     }
 
+    /// Holds room for stretches of up to `room` samples, so demodulating one grows nothing.
+    pub fn holding(mut self, room: usize) -> Self {
+        self.filtered.reserve(room);
+        self.levels.reserve(room);
+        for line in self.halves.iter_mut().chain(&mut self.parts) {
+            line.reserve(room);
+        }
+        self
+    }
+
     /// Samples the filter reads past each end of the stretch it demodulates.
     pub const REACH: usize = TAPS / 2 + 2 * DECIMATION;
 

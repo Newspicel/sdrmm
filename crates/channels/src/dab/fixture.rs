@@ -8,7 +8,7 @@ pub(crate) fn dab_decoder() -> Positive {
         r#""name":"slide.png""#,
         r#""media_type":"image/png""#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

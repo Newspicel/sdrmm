@@ -1,6 +1,8 @@
+use sdrmm_dsp::{Parts, PartsId, Pending};
 use serde::Serialize;
 
 use crate::acars::codec;
+use crate::acars::reasm::{Inline, TAIL};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "frame", rename_all = "snake_case")]
@@ -88,41 +90,76 @@ pub fn parse(text: &str) -> Option<MiamFrame> {
     }
 }
 
+/// The aircraft and file number that tie the segments of one file transfer together.
+#[derive(PartialEq, Eq)]
+struct FileKey {
+    tail: Inline<TAIL>,
+    file_id: u16,
+}
+
+/// Joins the segments of a file transfer. A full table pushes out its oldest transfer. A file
+/// longer than the room held is refused when it is announced, and a store with no room refuses
+/// the new segment and gives its transfer up: the transfers that wait keep what they have. Each
+/// loss is counted.
 pub struct FileReassembler {
-    pending: std::collections::HashMap<(String, u16), FileEntry>,
+    pending: Pending<FileKey, FileEntry, f64>,
+    segments: Parts,
+    dropped: u32,
 }
 
 struct FileEntry {
     expected: usize,
-    parts: std::collections::BTreeMap<u16, String>,
-    time: f64,
+    parts: PartsId,
 }
 
 const FILE_TIMEOUT_SECS: f64 = 600.0;
+const MAX_FILES: usize = 16;
+/// Bytes held for the segments of every waiting transfer together.
+const SEGMENTS_ROOM: usize = 64 << 10;
+const SEGMENTS_HELD: usize = 512;
 
 impl FileReassembler {
     pub fn new() -> Self {
         Self {
-            pending: std::collections::HashMap::new(),
+            pending: Pending::idle(MAX_FILES, FILE_TIMEOUT_SECS),
+            segments: Parts::holding(SEGMENTS_ROOM, SEGMENTS_HELD),
+            dropped: 0,
         }
     }
 
     pub fn push(&mut self, tail: &str, text: &str, now: f64) -> Option<CorePdu> {
-        self.pending.retain(|_, e| now - e.time < FILE_TIMEOUT_SECS);
+        let (dropped, segments) = (&mut self.dropped, &mut self.segments);
+        self.pending.expire(now, |_, gone, _| {
+            segments.release(gone.parts);
+            *dropped += 1;
+        });
+        let key = |file_id| Inline::of(tail).map(|tail| FileKey { tail, file_id });
         match parse(text)? {
             MiamFrame::FileTransferReq { file_id, file_size } => {
-                self.pending.insert(
-                    (tail.to_owned(), file_id),
-                    FileEntry {
-                        expected: file_size as usize,
-                        parts: Default::default(),
-                        time: now,
-                    },
-                );
+                let expected = file_size as usize;
+                let key = key(file_id).filter(|_| expected <= SEGMENTS_ROOM);
+                let Some(key) = key else {
+                    *dropped += 1;
+                    return None;
+                };
+                if let Some(restarted) = self.pending.take(&key) {
+                    *dropped += u32::from(segments.count(restarted.parts) > 0);
+                    segments.release(restarted.parts);
+                }
+                let entry = FileEntry {
+                    expected,
+                    parts: segments.open(),
+                };
+                self.pending.insert(key, entry, now, |_, gone, _| {
+                    segments.release(gone.parts);
+                    *dropped += 1;
+                });
                 None
             }
             MiamFrame::FileTransferAbort { file_id, .. } => {
-                self.pending.remove(&(tail.to_owned(), file_id));
+                if let Some(aborted) = self.pending.take(&key(file_id)?) {
+                    segments.release(aborted.parts);
+                }
                 None
             }
             MiamFrame::FileSegment {
@@ -130,28 +167,34 @@ impl FileReassembler {
                 segment_id,
                 payload,
             } => {
-                let e = self.pending.get_mut(&(tail.to_owned(), file_id))?;
-                e.parts.insert(segment_id, payload);
-                e.time = now;
-                let total: usize = e.parts.values().map(std::string::String::len).sum();
-                if total < e.expected {
+                let entry = self.pending.get(&key(file_id)?, now)?;
+                let filed = segments.file(entry.parts, u32::from(segment_id), payload.as_bytes());
+                if filed && segments.len_of(entry.parts) < entry.expected {
                     return None;
                 }
-                let contiguous = e
-                    .parts
-                    .keys()
-                    .copied()
-                    .zip(1u16..)
+                let contiguous = segments
+                    .of(entry.parts)
+                    .map(|(segment, _)| segment)
+                    .zip(1u32..)
                     .all(|(have, want)| have == want);
-                if !contiguous {
+                if filed && !contiguous {
                     return None;
                 }
-                let combined: String = e.parts.values().map(String::as_str).collect();
-                self.pending.remove(&(tail.to_owned(), file_id));
-                core_pdu(&combined)
+                let (_, done) = entry.take();
+                let combined = filed.then(|| segments.text(done.parts));
+                segments.release(done.parts);
+                *dropped += u32::from(!filed);
+                core_pdu(&combined?)
             }
             _ => None,
         }
+    }
+
+    /// Transfers whose segments never all came since the last call: timed out, pushed out of a
+    /// full table, restarted, or with no room for the file.
+    #[must_use]
+    pub fn take_dropped(&mut self) -> u32 {
+        std::mem::take(&mut self.dropped)
     }
 }
 
@@ -436,5 +479,53 @@ mod tests {
             .expect("complete");
         assert_eq!(pdu.version, 1);
         assert_eq!(pdu.text.as_deref(), Some("HELLO FILE WORLD"));
+        assert_eq!(fr.take_dropped(), 0);
+    }
+
+    #[test]
+    fn a_file_whose_segments_stop_is_reported_once_it_times_out() {
+        let mut fr = FileReassembler::new();
+        assert!(fr.push("N12345", "F007000020", 0.0).is_none());
+        assert!(fr.push("N12345", "S007001abc", 1.0).is_none());
+        assert!(fr.push("N12345", "S007002def", 601.5).is_none());
+        assert_eq!(fr.take_dropped(), 1);
+        for file_id in 0..=MAX_FILES {
+            assert!(
+                fr.push("N1", &format!("F{file_id:03}000010"), 700.0)
+                    .is_none()
+            );
+        }
+        assert_eq!(fr.take_dropped(), 1, "the oldest transfer is pushed out");
+    }
+    #[test]
+    fn segments_wait_in_the_room_held_and_a_transfer_with_no_room_is_counted() {
+        let mut fr = FileReassembler::new();
+        let requests: Vec<String> = (0..MAX_FILES)
+            .map(|file_id| format!("F{file_id:03}{SEGMENTS_ROOM:06}"))
+            .collect();
+        let segments: Vec<String> = (0..MAX_FILES)
+            .flat_map(|file_id| {
+                (1..=24).map(move |segment| format!("S{file_id:03}{segment:03}{}", "s".repeat(200)))
+            })
+            .collect();
+        let grown = sdrmm_test_support::measure_growth(|| {
+            for frame in requests.iter().chain(&segments) {
+                assert!(fr.push("N12345", frame, 0.0).is_none());
+                assert!(fr.segments.used() <= SEGMENTS_ROOM);
+            }
+        });
+        assert_eq!(grown, 0);
+        assert!(fr.segments.used() > SEGMENTS_ROOM - 24 * 200);
+        let given_up = fr.take_dropped();
+        assert!(given_up > 0, "the store never filled");
+        assert_eq!(fr.pending.len(), MAX_FILES - given_up as usize);
+        let too_long = format!("F900{:06}", SEGMENTS_ROOM + 1);
+        assert!(fr.push("N12345", &too_long, 1.0).is_none());
+        assert_eq!(fr.take_dropped(), 1, "a file no room holds is refused");
+        let grown = sdrmm_test_support::measure_growth(|| {
+            assert!(fr.push("N12345", "S000001late", 700.0).is_none());
+        });
+        assert_eq!(grown, 0);
+        assert!(fr.segments.is_empty(), "what timed out gave its room back");
     }
 }

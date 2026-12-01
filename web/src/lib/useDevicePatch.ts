@@ -1,10 +1,8 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef } from "react";
 import { followOffset } from "../components/converter";
 import { patchNodeDevice, STATE_KEY } from "./api";
-import { recordEvent } from "./diagnostics";
 import { cachedRadio } from "./nodeCache";
-import { toastError } from "./toasts";
 import type { DeviceSettings, StateSnapshot, StreamScope, StreamSettings } from "./types";
 
 export function mergeSettings(current: DeviceSettings, delta: DeviceSettings): DeviceSettings {
@@ -119,8 +117,18 @@ function mergeByKey<T>(current: T[] | undefined, delta: T[], key: (item: T) => s
   return merged;
 }
 
+export interface PatchQueueHooks {
+  /** Shows a radio's waiting change again, since state read meanwhile lacks it. */
+  show: (node: string, waiting: DeviceSettings) => void;
+  /** A radio has nothing left to send. */
+  drained: (node: string) => void;
+}
+
+const QUIET: PatchQueueHooks = { show: () => undefined, drained: () => undefined };
+
 export function createPatchQueue(
   send: (node: string, settings: DeviceSettings) => Promise<unknown>,
+  hooks: PatchQueueHooks = QUIET,
 ): (node: string, delta: DeviceSettings) => void {
   const waiting = new Map<string, DeviceSettings>();
   const inFlight = new Set<string>();
@@ -129,13 +137,22 @@ export function createPatchQueue(
     const settings = waiting.get(node);
     if (settings === undefined) {
       inFlight.delete(node);
+      hooks.drained(node);
       return;
     }
     waiting.delete(node);
     inFlight.add(node);
     void send(node, settings)
       .catch(() => undefined)
-      .finally(() => run(node));
+      .finally(() => settled(node));
+  };
+
+  const settled = (node: string): void => {
+    const held = waiting.get(node);
+    if (held !== undefined) {
+      hooks.show(node, held);
+    }
+    run(node);
   };
 
   return (node: string, delta: DeviceSettings): void => {
@@ -145,6 +162,25 @@ export function createPatchQueue(
       run(node);
     }
   };
+}
+
+/** Merges `delta` into the cached settings of the radio `node` runs, ahead of the server. */
+function showSettings(queryClient: QueryClient, node: string, delta: DeviceSettings): void {
+  const radio = cachedRadio(queryClient, node);
+  if (radio === undefined) {
+    return;
+  }
+  void queryClient.cancelQueries({ queryKey: STATE_KEY });
+  queryClient.setQueryData<StateSnapshot>(STATE_KEY, (prev) =>
+    prev === undefined
+      ? prev
+      : {
+          ...prev,
+          device_sets: prev.device_sets.map((d) =>
+            d.id === radio.id ? { ...d, settings: mergeSettings(d.settings, delta) } : d,
+          ),
+        },
+  );
 }
 
 export function refusedByRadio(error: unknown): error is Error {
@@ -159,14 +195,7 @@ export function useDevicePatch(): {
   const patchMut = useMutation({
     mutationFn: (v: { node: string; settings: DeviceSettings }) =>
       patchNodeDevice(v.node, v.settings),
-    onError: (error) => {
-      if (refusedByRadio(error)) {
-        recordEvent("error", "device", error.message);
-        return;
-      }
-      toastError(error);
-    },
-    onSettled: () => void queryClient.invalidateQueries({ queryKey: STATE_KEY }),
+    meta: { errors: (error) => (refusedByRadio(error) ? "log" : "toast") },
   });
 
   const mutate = useRef(patchMut.mutateAsync);
@@ -174,25 +203,18 @@ export function useDevicePatch(): {
     mutate.current = patchMut.mutateAsync;
   });
   const queue = useRef<((node: string, delta: DeviceSettings) => void) | null>(null);
-  queue.current ??= createPatchQueue((node, settings) => mutate.current({ node, settings }));
+  queue.current ??= createPatchQueue((node, settings) => mutate.current({ node, settings }), {
+    show: (node, waiting) => showSettings(queryClient, node, waiting),
+    drained: () => void queryClient.invalidateQueries({ queryKey: STATE_KEY }),
+  });
 
   const applyPatch = (node: string, delta: DeviceSettings): void => {
-    void queryClient.cancelQueries({ queryKey: STATE_KEY });
     const current = cachedRadio(queryClient, node);
     if (current === undefined) {
       return;
     }
     const followed = followOffset(current.settings, delta);
-    queryClient.setQueryData<StateSnapshot>(STATE_KEY, (prev) =>
-      prev === undefined
-        ? prev
-        : {
-            ...prev,
-            device_sets: prev.device_sets.map((d) =>
-              d.id === current.id ? { ...d, settings: mergeSettings(d.settings, followed) } : d,
-            ),
-          },
-    );
+    showSettings(queryClient, node, followed);
     queue.current?.(node, followed);
   };
 

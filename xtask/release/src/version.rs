@@ -9,13 +9,16 @@ pub fn set(root: &Path, version: &str) -> Result<()> {
     let lock = root.join("Cargo.lock");
     let properties = root.join(ANDROID_PROPERTIES);
     let manifest_text = read(&manifest)?;
-    let members = members(&read(&lock)?, &workspace_version(&manifest_text)?);
-    write(&manifest, &stamp_manifest(&manifest_text, version)?)?;
-    write(&lock, &stamp_lock(&read(&lock)?, &members, version))?;
-    write(
-        &properties,
-        &stamp_properties(&read(&properties)?, version)?,
-    )?;
+    let lock_text = read(&lock)?;
+    let members = members(&lock_text, &workspace_version(&manifest_text)?);
+    let stamped = [
+        (&manifest, stamp_manifest(&manifest_text, version)?),
+        (&lock, stamp_lock(&lock_text, &members, version)),
+        (&properties, stamp_properties(&read(&properties)?, version)?),
+    ];
+    for (path, text) in &stamped {
+        write(path, text)?;
+    }
     println!("version: {version}");
     Ok(())
 }
@@ -183,6 +186,26 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("found 0"), "{error}");
+    }
+
+    #[test]
+    fn a_bad_properties_file_leaves_every_file_untouched() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let manifest = "[workspace.package]\nversion = \"0.9.0\"\n";
+        let files = [
+            ("Cargo.toml", manifest),
+            ("Cargo.lock", LOCK),
+            (ANDROID_PROPERTIES, "sdrmm.abis=arm64-v8a\n"),
+        ];
+        for (rel, text) in files {
+            let path = root.path().join(rel);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("create");
+            std::fs::write(path, text).expect("write");
+        }
+        assert!(set(root.path(), "2.0.0").is_err());
+        for (rel, text) in files {
+            assert_eq!(read(&root.path().join(rel)).expect("read"), text, "{rel}");
+        }
     }
 
     #[test]

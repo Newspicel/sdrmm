@@ -10,7 +10,7 @@ pub(crate) fn lora_decoder() -> Positive {
         r#""integrity":"crc_ok""#,
         r#""payload":"deadbeef""#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

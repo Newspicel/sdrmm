@@ -6,8 +6,8 @@ use std::{
 use sdrmm_dsp::array::bearing_fix::{BearingLine, LineFix, cross};
 use sdrmm_engine::Engine;
 use sdrmm_wire::{
-    BearingFix, DecodedRecord, DecoderEvent, EventOrigin, NO_CHANNEL, NodeBody, PatchGraph,
-    ServerEvent,
+    BearingFix, DecodedRecord, DecoderEvent, EventOrigin, FixMethod, NO_CHANNEL, NodeBody,
+    PatchGraph, ServerEvent,
     geo::{self, Enu, LatLon},
     present::BearingRay,
 };
@@ -16,7 +16,7 @@ use tokio::sync::{
     watch,
 };
 
-use crate::{AppState, decoded::Decoded, df_fusion::now_s, resolved::Resolved};
+use crate::{AppState, decoded::Decoded, df_fusion::now_s, resolved::Resolved, supervise::Restart};
 
 /// How long a station's newest bearing still counts toward the fix.
 const HOLD_S: f64 = 30.0;
@@ -143,7 +143,7 @@ impl Fixes {
         let wanted: HashSet<&str> = graph
             .nodes
             .iter()
-            .filter(|node| matches!(node.body, NodeBody::BearingFix))
+            .filter(|node| crosses_lines(&node.body))
             .map(|node| node.id.as_str())
             .collect();
         self.nodes.retain(|node, _| wanted.contains(node.as_str()));
@@ -173,7 +173,7 @@ impl Fixes {
                 }
                 None if crossing.unplaced(station.clone()) => {
                     engine.emit_event(ServerEvent::Error {
-                        message: format!("Bearing fix: {} has no position", label(&station)),
+                        message: format!("Triangulation: {} has no position", label(&station)),
                     });
                 }
                 None => {}
@@ -184,10 +184,14 @@ impl Fixes {
     fn lost(&self, engine: &Engine, count: u64) {
         if !self.nodes.is_empty() {
             engine.emit_event(ServerEvent::Error {
-                message: format!("Bearing fix missed {count} events"),
+                message: format!("Triangulation missed {count} events"),
             });
         }
     }
+}
+
+fn crosses_lines(body: &NodeBody) -> bool {
+    matches!(body, NodeBody::Triangulation(node) if node.settings.method == FixMethod::Lines)
 }
 
 fn sighted(record: &DecodedRecord) -> (Station, Option<BearingRay>) {
@@ -230,10 +234,16 @@ fn fix_record(node: &str, from: &DecodedRecord, fix: BearingFix) -> DecodedRecor
 }
 
 pub(crate) fn start(state: &AppState) {
-    let records = state.decoded.subscribe();
-    let changes = state.resolved.subscribe();
-    let engine = state.engine.clone();
-    let _detached = crate::spawn_task("sdrmm-bearing-fix", move || run(engine, records, changes));
+    let fed = state.clone();
+    state
+        .supervisor
+        .keep("bearing fixes", Restart::OnPanic, move || {
+            run(
+                fed.engine.clone(),
+                fed.decoded.subscribe(),
+                fed.resolved.subscribe(),
+            )
+        });
 }
 
 async fn run(

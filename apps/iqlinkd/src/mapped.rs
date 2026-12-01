@@ -105,22 +105,7 @@ impl Blocks {
     }
 
     pub fn dequeue(&mut self, timeout: Duration) -> io::Result<Option<Dequeued>> {
-        let mut ready = libc::pollfd {
-            fd: self.fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let millis = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
-        let polled = unsafe { libc::poll(&raw mut ready, 1, millis) };
-        if polled < 0 {
-            let error = io::Error::last_os_error();
-            return if error.kind() == io::ErrorKind::Interrupted {
-                Ok(None)
-            } else {
-                Err(error)
-            };
-        }
-        if polled == 0 {
+        if !readable(self.fd, timeout)? {
             return Ok(None);
         }
         let mut desc = BlockDesc::default();
@@ -153,6 +138,26 @@ impl Blocks {
             .ok_or_else(|| io::Error::other(format!("no block {id} to hand back")))?;
         control(self.fd, ENQUEUE, &raw mut mapping.desc)
     }
+}
+
+/// Waits up to `timeout` for `fd` to have data; false when it timed out or a signal broke in.
+pub fn readable(fd: i32, timeout: Duration) -> io::Result<bool> {
+    let mut ready = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let millis = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+    let polled = unsafe { libc::poll(&raw mut ready, 1, millis) };
+    if polled < 0 {
+        let error = io::Error::last_os_error();
+        return if error.kind() == io::ErrorKind::Interrupted {
+            Ok(false)
+        } else {
+            Err(error)
+        };
+    }
+    Ok(polled > 0)
 }
 
 fn buffer_fd(file: &File) -> Option<OwnedFd> {

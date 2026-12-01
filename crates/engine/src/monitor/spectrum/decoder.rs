@@ -99,7 +99,7 @@ impl Decoder {
                 .map_err(|e| ChannelError::InvalidSettings(e.to_string()))?,
             filter: channel_filter(&settings.params)?,
             channels: usize::from(audio_channels(&settings.params)),
-            channel: create(ChannelCtx { input_rate }, &settings)?,
+            channel: create(ChannelCtx::at(input_rate), &settings)?,
             tuned: Vec::new(),
             filtered: Vec::new(),
             out: ChannelOutputs::default(),
@@ -130,7 +130,7 @@ impl Decoder {
         self.out.reset();
         self.channel.process(&self.filtered, &mut self.out);
         let mut error = None;
-        if !self.out.images.is_empty() || !self.out.video.is_empty() {
+        if !self.out.images().is_empty() || !self.out.video().is_empty() {
             error = Some("decoded images or video are not supported by event export".to_owned());
         }
         let descriptor = catalog.descriptor(&self.kind);

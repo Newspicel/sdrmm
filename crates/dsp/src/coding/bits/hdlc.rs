@@ -15,6 +15,10 @@ const FLAG_TAIL_BITS: [u8; 2] = [5, 6];
 pub struct SoftFrame<'a> {
     pub bytes: &'a [u8],
     pub reliability: &'a [f32],
+    /// Whether the frame closed on a byte boundary. One that did not lost or gained a bit on
+    /// the way, so it is damaged: its bytes hold what was read before the closing flag, for the
+    /// reader to tell its own damaged frame from noise.
+    pub whole: bool,
 }
 
 /// Bits in, HDLC frames out. A closed frame is lent from a buffer the next frame reuses, so a
@@ -32,6 +36,7 @@ pub struct HdlcDeframer {
     closed_reliability: Vec<f32>,
     in_frame: bool,
     overflow: bool,
+    closed_whole: bool,
 }
 
 impl HdlcDeframer {
@@ -53,18 +58,22 @@ impl HdlcDeframer {
             closed_reliability: Vec::with_capacity(max_bytes * 8),
             in_frame: false,
             overflow: false,
+            closed_whole: false,
         }
     }
 
+    /// Takes one bit; a frame that closed whole comes out.
     pub fn push(&mut self, bit: bool) -> Option<&[u8]> {
-        self.step(bit, 1.0).then_some(self.closed.as_slice())
+        (self.step(bit, 1.0) && self.closed_whole).then_some(self.closed.as_slice())
     }
 
-    /// Takes one soft bit, positive is one; a closed frame comes with each bit's magnitude.
+    /// Takes one soft bit, positive is one; a closed frame comes with each bit's magnitude, and
+    /// one that closed off its byte boundary comes too, marked damaged.
     pub fn push_soft(&mut self, value: f32) -> Option<SoftFrame<'_>> {
         self.step(value > 0.0, value.abs()).then_some(SoftFrame {
             bytes: &self.closed,
             reliability: &self.closed_reliability,
+            whole: self.closed_whole,
         })
     }
 
@@ -125,12 +134,11 @@ impl HdlcDeframer {
     }
 
     fn close(&mut self) -> bool {
-        let aligned = FLAG_TAIL_BITS.contains(&self.nbits);
         let keep = self.in_frame
-            && aligned
             && !self.overflow
             && (self.min_bytes..=self.max_bytes).contains(&self.frame.len());
         if keep {
+            self.closed_whole = FLAG_TAIL_BITS.contains(&self.nbits);
             self.reliability.truncate(self.frame.len() * 8);
             std::mem::swap(&mut self.frame, &mut self.closed);
             std::mem::swap(&mut self.reliability, &mut self.closed_reliability);
@@ -348,5 +356,21 @@ mod tests {
         bits.push(false);
         bits.extend(FLAG);
         assert!(deframe(&mut HdlcDeframer::new(2, 64), &bits).is_empty());
+    }
+
+    #[test]
+    fn a_soft_frame_that_slipped_a_bit_comes_out_marked_damaged() {
+        let mut bits = FLAG.to_vec();
+        bits.extend(stuff(&[0x11, 0x22, 0x33]));
+        bits.push(false);
+        bits.extend(FLAG);
+        let mut deframer = HdlcDeframer::new(2, 64);
+        let mut closed = Vec::new();
+        for &bit in &bits {
+            if let Some(frame) = deframer.push_soft(if bit { 1.0 } else { -1.0 }) {
+                closed.push((frame.bytes.to_vec(), frame.whole));
+            }
+        }
+        assert_eq!(closed, vec![(vec![0x11, 0x22, 0x33], false)]);
     }
 }

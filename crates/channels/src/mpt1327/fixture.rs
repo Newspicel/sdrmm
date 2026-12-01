@@ -9,7 +9,7 @@ pub(crate) fn mpt1327_decoder() -> Positive {
         r#""destination_call":"10/4105""#,
         r#""system_id":8151"#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

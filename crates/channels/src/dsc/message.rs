@@ -6,6 +6,12 @@ use super::symbol::ERASURE;
 
 const POSITION_ERROR: &str = "--error--";
 const NOT_IMPLEMENTED: &str = "--not implemented--";
+const SHORT_CALL_EOS: usize = 16;
+const LONG_CALL_EOS: usize = 21;
+/// Where the end of sequence stands and is sent again, counted from its first copy.
+const EOS_COPIES: [usize; 3] = [0, 2, 3];
+/// The symbols a call's check reads: through the last end of sequence copy of a long call.
+pub const CHECKED_SYMBOLS: usize = LONG_CALL_EOS + EOS_COPIES[2] + 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,6 +47,17 @@ impl Format {
             Self::GeographicAreaGroupCall => "geographic_area_group_call",
             Self::AutomaticServiceCall => "automatic_service_call",
             Self::Unknown => "unknown",
+        }
+    }
+
+    /// Where the call's end of sequence stands, for a format that carries a check.
+    pub const fn eos_index(self) -> Option<usize> {
+        match self {
+            Self::DistressAlert | Self::AllShipsCall => Some(SHORT_CALL_EOS),
+            Self::IndividualStationCall | Self::GroupCall | Self::GeographicAreaGroupCall => {
+                Some(LONG_CALL_EOS)
+            }
+            Self::AutomaticServiceCall | Self::Unknown => None,
         }
     }
 }
@@ -270,15 +287,11 @@ impl DscMessage {
         }
     }
 
-    fn with_tail(mut self, symbols: &[i32], eos_at: usize) -> Self {
-        let ecc_at = eos_at + 1;
-        self.eos = extract_eos(symbols, eos_at);
-        self.ecc = at(symbols, ecc_at).unwrap_or(ERASURE);
-        let status = if ecc_valid(symbols, ecc_at) {
-            "OK"
-        } else {
-            "Error"
-        };
+    fn with_tail(mut self, symbols: &[i32]) -> Self {
+        let check = check(symbols);
+        self.eos = check.eos;
+        self.ecc = check.ecc;
+        let status = if check.ecc_ok { "OK" } else { "Error" };
         status.clone_into(&mut self.status);
         self
     }
@@ -286,31 +299,73 @@ impl DscMessage {
     pub fn ecc_ok(&self) -> bool {
         self.status == "OK"
     }
+}
 
-    pub fn is_complete(&self) -> bool {
+/// What a call's format and check symbols say, read without building the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Check {
+    pub format: Format,
+    eos: EndOfSequence,
+    ecc: i32,
+    ecc_ok: bool,
+}
+
+impl Check {
+    pub fn ecc_ok(self) -> bool {
+        self.ecc_ok
+    }
+
+    pub fn is_complete(self) -> bool {
         self.eos != EndOfSequence::Unknown && self.ecc != ERASURE
     }
 }
 
-pub fn decode(symbols: &[i32]) -> DscMessage {
+/// The check of the call `symbols` start with, which reads none past [`CHECKED_SYMBOLS`].
+pub fn check(symbols: &[i32]) -> Check {
+    let format = format_of(symbols);
+    let Some(eos_at) = format.eos_index() else {
+        return Check {
+            format,
+            eos: EndOfSequence::Unknown,
+            ecc: ERASURE,
+            ecc_ok: false,
+        };
+    };
+    let ecc_at = eos_at + 1;
+    Check {
+        format,
+        eos: extract_eos(symbols, eos_at),
+        ecc: at(symbols, ecc_at).unwrap_or(ERASURE),
+        ecc_ok: ecc_valid(symbols, ecc_at),
+    }
+}
+
+fn format_of(symbols: &[i32]) -> Format {
     let format_symbol = match symbols.first().copied() {
         Some(symbol) if symbol != ERASURE => symbol,
         _ => symbols.get(1).copied().unwrap_or(ERASURE),
     };
-    let format = Format::from_symbol(format_symbol);
+    Format::from_symbol(format_symbol)
+}
+
+pub fn decode(symbols: &[i32]) -> DscMessage {
+    let format = format_of(symbols);
     match format {
         Format::DistressAlert => decode_distress(symbols),
         Format::AllShipsCall => decode_all_ships(symbols),
-        Format::IndividualStationCall => decode_individual(symbols),
+        Format::IndividualStationCall | Format::GroupCall => decode_addressed(symbols, format),
         Format::GeographicAreaGroupCall => decode_area(symbols),
-        Format::GroupCall | Format::AutomaticServiceCall | Format::Unknown => {
-            let mut message = DscMessage::blank(symbols, format);
-            if format != Format::Unknown {
-                message.from = extract_mmsi(symbols, 2);
-            }
-            "Unsupported".clone_into(&mut message.status);
-            message
-        }
+        Format::AutomaticServiceCall => DscMessage {
+            category: category_at(symbols, 7),
+            to: extract_mmsi(symbols, 2),
+            from: extract_mmsi(symbols, 8),
+            status: "Unsupported".to_owned(),
+            ..DscMessage::blank(symbols, format)
+        },
+        Format::Unknown => DscMessage {
+            status: "Unsupported".to_owned(),
+            ..DscMessage::blank(symbols, format)
+        },
     }
 }
 
@@ -324,7 +379,7 @@ fn decode_distress(symbols: &[i32]) -> DscMessage {
         time: extract_time(symbols, 13),
         ..DscMessage::blank(symbols, Format::DistressAlert)
     }
-    .with_tail(symbols, 16)
+    .with_tail(symbols)
 }
 
 fn decode_all_ships(symbols: &[i32]) -> DscMessage {
@@ -340,17 +395,18 @@ fn decode_all_ships(symbols: &[i32]) -> DscMessage {
             .flatten(),
         ..DscMessage::blank(symbols, Format::AllShipsCall)
     }
-    .with_tail(symbols, 16)
+    .with_tail(symbols)
 }
 
-fn decode_individual(symbols: &[i32]) -> DscMessage {
+/// An individual and a group call share one layout: the called address, then the caller.
+fn decode_addressed(symbols: &[i32], format: Format) -> DscMessage {
     let mut message = DscMessage {
         category: category_at(symbols, 7),
         to: extract_mmsi(symbols, 2),
         from: extract_mmsi(symbols, 8),
         tc1: at(symbols, 13).map(FirstCommand::from_symbol),
         tc2: at(symbols, 14).map(SecondCommand::from_symbol),
-        ..DscMessage::blank(symbols, Format::IndividualStationCall)
+        ..DscMessage::blank(symbols, format)
     };
     let position_request =
         message.tc1 == Some(FirstCommand::ShipPositionOrLocationRegistrationUpdating);
@@ -362,7 +418,7 @@ fn decode_individual(symbols: &[i32]) -> DscMessage {
         Some(126) => {}
         _ => message.frequency = extract_frequencies(symbols, 15),
     }
-    message.with_tail(symbols, 21)
+    message.with_tail(symbols)
 }
 
 fn decode_area(symbols: &[i32]) -> DscMessage {
@@ -378,7 +434,7 @@ fn decode_area(symbols: &[i32]) -> DscMessage {
             .flatten(),
         ..DscMessage::blank(symbols, Format::GeographicAreaGroupCall)
     }
-    .with_tail(symbols, 21)
+    .with_tail(symbols)
 }
 
 fn at(symbols: &[i32], index: usize) -> Option<i32> {
@@ -475,9 +531,9 @@ fn extract_time(symbols: &[i32], start: usize) -> Option<String> {
 }
 
 fn extract_eos(symbols: &[i32], start: usize) -> EndOfSequence {
-    let symbol = [start, start + 2, start + 3]
+    let symbol = EOS_COPIES
         .into_iter()
-        .map(|index| at(symbols, index).unwrap_or(ERASURE))
+        .map(|offset| at(symbols, start + offset).unwrap_or(ERASURE))
         .find(|&symbol| symbol != ERASURE)
         .unwrap_or(ERASURE);
     EndOfSequence::from_symbol(symbol)
@@ -724,7 +780,7 @@ mod tests {
         assert_eq!(m.eos, EndOfSequence::Unknown);
         assert_eq!(m.ecc, -1);
         assert_eq!(m.status, "Error");
-        assert!(!m.is_complete());
+        assert!(!check(&m.symbols).is_complete());
     }
 
     #[test]
@@ -754,11 +810,27 @@ mod tests {
 
     #[test]
     fn unsupported_formats_surface_the_sender() {
-        let m = decoded(&[114, 114, 1, 23, 45, 67, 89]);
-        assert_eq!(m.format, Format::GroupCall);
-        assert_eq!(m.from.as_deref(), Some("012345678"));
+        let m = decoded(&[123, 123, 0, 23, 71, 0, 0, 100, 23, 82, 30, 0, 0]);
+        assert_eq!(m.format, Format::AutomaticServiceCall);
+        assert_eq!(m.to.as_deref(), Some("002371000"));
+        assert_eq!(m.from.as_deref(), Some("238230000"));
         assert_eq!(m.status, "Unsupported");
         assert_eq!(decoded(&[]).format, Format::Unknown);
+    }
+
+    #[test]
+    fn group_call_names_the_caller_and_checks_its_ecc() {
+        let m = decoded(&[
+            114, 114, 2, 11, 23, 45, 60, 100, 23, 82, 30, 0, 0, 100, 126, 126, 126, 126, 126, 126,
+            126, 117, 45, 117, 117,
+        ]);
+        assert_eq!(m.format, Format::GroupCall);
+        assert_eq!(m.category, Category::Routine);
+        assert_eq!(m.to.as_deref(), Some("021123456"));
+        assert_eq!(m.from.as_deref(), Some("238230000"));
+        assert_eq!(m.tc1, Some(FirstCommand::AllModesTp));
+        assert_eq!(m.eos, EndOfSequence::AcknowledgeRq);
+        assert_eq!(m.status, "OK");
     }
 
     #[test]

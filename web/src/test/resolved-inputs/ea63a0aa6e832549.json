@@ -1,6 +1,6 @@
 {
   "name": "ea63a0aa6e832549",
-  "test": "video face > shows no gallery before a picture arrives",
+  "test": "video face > keeps an empty screen and its picture stat while unwired",
   "graph": {
     "nodes": [
       {

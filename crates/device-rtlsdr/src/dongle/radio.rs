@@ -168,6 +168,12 @@ impl<T: Transport> Radio<T> {
         demod::write_if(&self.chip, if_hz, demod::corrected(CRYSTAL_HZ, self.ppm))
     }
 
+    /// The highest IF the demod can mix: half the corrected crystal, a few hertz under
+    /// `DIRECT_MAX_HZ` when the ppm is negative.
+    fn direct_nyquist_hz(&self) -> u32 {
+        demod::corrected(CRYSTAL_HZ, self.ppm) / 2
+    }
+
     fn retune(&mut self) -> Result<()> {
         match self.center_hz {
             Some(hz) => self.set_center(hz),
@@ -184,7 +190,7 @@ impl<T: Transport> Radio<T> {
             if hz > DIRECT_MAX_HZ {
                 return Err(Invalid::DirectCenter(hz).into());
             }
-            self.write_if(hz)?;
+            self.write_if(hz.min(self.direct_nyquist_hz()))?;
         }
         self.center_hz = Some(hz);
         Ok(())

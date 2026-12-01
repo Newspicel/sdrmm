@@ -11,7 +11,8 @@ use super::{AUDIO_TAPS, DESCRIPTOR, PASSBAND_LOW_HZ, SsbParams, ssb_form};
 use sdrmm_decoder::{
     AUDIO_RATE,
     encoder::{
-        EncoderBase, EncoderError, Modulator, NativeEncoder, NativeModulator, TxPayload, tx_limiter,
+        EncoderBase, EncoderError, Modulator, NativeEncoder, NativeModulator, TxPayload,
+        settings_within, tx_limiter,
     },
 };
 
@@ -19,21 +20,12 @@ const TYPE_ID: &str = "ssb";
 
 const HILBERT_TAPS: usize = 257;
 
-fn audio_bandpass(bandwidth_hz: f64) -> Result<RealDecimator, EncoderError> {
+fn audio_bandpass(bandwidth_hz: f64) -> RealDecimator {
     let rate = DESCRIPTOR.input_rate_hz;
-    if !(bandwidth_hz.is_finite() && bandwidth_hz > PASSBAND_LOW_HZ && bandwidth_hz < rate / 2.0) {
-        return Err(EncoderError::settings(
-            TYPE_ID,
-            format!(
-                "width must be in ({PASSBAND_LOW_HZ}, {}) Hz, got {bandwidth_hz}",
-                rate / 2.0
-            ),
-        ));
-    }
-    Ok(RealDecimator::new(
+    RealDecimator::new(
         &design_bandpass(AUDIO_TAPS, PASSBAND_LOW_HZ / rate, bandwidth_hz / rate),
         1,
-    ))
+    )
 }
 
 /// What an SSB encoder sends: the sideband and how wide its audio runs.
@@ -76,10 +68,11 @@ impl NativeModulator for SsbModulator {
     }
 
     fn new(settings: &SsbEncoderSettings) -> Result<Self, EncoderError> {
+        settings_within(TYPE_ID, settings, ssb_form)?;
         Ok(Self {
             queue: TxQueue::new(TYPE_ID, f64::from(AUDIO_RATE)),
             sideband: settings.sideband,
-            audio_bp: audio_bandpass(settings.bandwidth_hz)?,
+            audio_bp: audio_bandpass(settings.bandwidth_hz),
             hilbert: RealDecimator::new(&design_hilbert(HILBERT_TAPS), 1),
             delay: Delay::new(HILBERT_TAPS / 2),
             limiter: tx_limiter(f64::from(AUDIO_RATE)),

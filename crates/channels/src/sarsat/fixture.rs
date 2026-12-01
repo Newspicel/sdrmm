@@ -9,7 +9,7 @@ pub(crate) fn sarsat_decoder() -> Positive {
         r#""country":211"#,
     ])
     .at(54.3233, 10.1233)
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

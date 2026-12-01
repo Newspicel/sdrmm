@@ -1,6 +1,6 @@
 use super::{
     demod::PHASING,
-    message::{self, DscMessage, Format},
+    message::{self, CHECKED_SYMBOLS, Check, DscMessage, Format},
     symbol::{ERASURE, LEADING_DX_PHASING, RX_DELAY, SYMBOL_BITS, decode_symbol, zero_count},
 };
 
@@ -9,9 +9,32 @@ const FIRST_RX_PHASING: u8 = 111;
 const RX_PHASING: usize = LEADING_DX_PHASING + RX_DELAY;
 const MAX_FILL_DISTANCE: u32 = 1;
 
+/// The symbols a call's check reads, and whether each one's two copies leave no doubt.
 pub struct Recovered {
-    pub symbols: Vec<i32>,
-    pub certain: Vec<bool>,
+    pub symbols: [i32; CHECKED_SYMBOLS],
+    pub certain: [bool; CHECKED_SYMBOLS],
+    /// How many of them the bits reach.
+    len: usize,
+    /// How many symbols the bits hold from the call's start on.
+    total: usize,
+}
+
+impl Recovered {
+    fn read(&self) -> &[i32] {
+        &self.symbols[..self.len]
+    }
+}
+
+/// One symbol set to the value its check or its second copy gives.
+type Mend = (usize, i32);
+
+/// A call found in the bits and not built yet: what its check says, how many symbols follow
+/// its start, and the symbol mended to pass.
+#[derive(Clone, Copy)]
+pub struct Call {
+    pub check: Check,
+    symbols: usize,
+    mend: Option<Mend>,
 }
 
 pub struct Received<'a> {
@@ -64,12 +87,37 @@ impl Received<'_> {
         }
     }
 
-    pub fn symbols(&self, start: usize) -> Recovered {
-        let dx_chars = self.chars(start).div_ceil(2);
-        let (symbols, certain) = (0..dx_chars.saturating_sub(LEADING_DX_PHASING))
-            .map(|data| self.data_symbol(start, data))
-            .unzip();
-        Recovered { symbols, certain }
+    fn data_symbols(&self, start: usize) -> usize {
+        self.chars(start)
+            .div_ceil(2)
+            .saturating_sub(LEADING_DX_PHASING)
+    }
+
+    pub fn head(&self, start: usize) -> Recovered {
+        let total = self.data_symbols(start);
+        let mut recovered = Recovered {
+            symbols: [ERASURE; CHECKED_SYMBOLS],
+            certain: [false; CHECKED_SYMBOLS],
+            len: total.min(CHECKED_SYMBOLS),
+            total,
+        };
+        for data in 0..recovered.len {
+            (recovered.symbols[data], recovered.certain[data]) = self.data_symbol(start, data);
+        }
+        recovered
+    }
+
+    /// The call `call` found at `start`, built with every symbol the bits hold after it.
+    pub fn message(&self, start: usize, call: &Call) -> DscMessage {
+        let mut symbols: Vec<i32> = (0..self.data_symbols(start))
+            .map(|data| self.data_symbol(start, data).0)
+            .collect();
+        if let Some((at, value)) = call.mend
+            && let Some(symbol) = symbols.get_mut(at)
+        {
+            *symbol = value;
+        }
+        message::decode(&symbols)
     }
 
     pub fn phasing_score(&self, start: usize) -> usize {
@@ -110,26 +158,29 @@ pub fn encode_symbol(value: u8) -> [u8; SYMBOL_BITS] {
 }
 
 pub fn ecc_index(format: Format) -> Option<usize> {
-    match format {
-        Format::DistressAlert | Format::AllShipsCall => Some(17),
-        Format::IndividualStationCall | Format::GeographicAreaGroupCall => Some(22),
-        Format::GroupCall | Format::AutomaticServiceCall | Format::Unknown => None,
-    }
+    format.eos_index().map(|eos| eos + 1)
 }
 
-pub fn frame_bits(message: &DscMessage) -> usize {
-    let data = ecc_index(message.format).map_or(message.symbols.len(), |ecc| ecc + 1);
+pub fn frame_bits(call: &Call) -> usize {
+    let data = ecc_index(call.check.format).map_or(call.symbols, |ecc| ecc + 1);
     CHAR_PAIR_BITS * (LEADING_DX_PHASING + data)
 }
 
-fn with_format_from_second_copy(symbols: &[i32]) -> Option<DscMessage> {
+/// The check `symbols` pass once `mend` is made, if they pass it then.
+fn mended(symbols: &[i32], mend: Mend) -> Option<(Check, Mend)> {
+    let mut repaired = [ERASURE; CHECKED_SYMBOLS];
+    let repaired = repaired.get_mut(..symbols.len())?;
+    repaired.copy_from_slice(symbols);
+    *repaired.get_mut(mend.0)? = mend.1;
+    Some((message::check(repaired), mend)).filter(|(check, _)| check.ecc_ok())
+}
+
+fn with_format_from_second_copy(symbols: &[i32]) -> Option<(Check, Mend)> {
     let (&first, &second) = (symbols.first()?, symbols.get(1)?);
     if first == second || second == ERASURE {
         return None;
     }
-    let mut repaired = symbols.to_vec();
-    repaired[0] = second;
-    Some(message::decode(&repaired)).filter(DscMessage::ecc_ok)
+    mended(symbols, (0, second))
 }
 
 fn with_single_doubt_resolved(
@@ -137,9 +188,9 @@ fn with_single_doubt_resolved(
     start: usize,
     recovered: &Recovered,
     format: Format,
-) -> Option<DscMessage> {
+) -> Option<(Check, Mend)> {
     let ecc_at = ecc_index(format)?;
-    let symbols = &recovered.symbols;
+    let symbols = recovered.read();
     let ecc = *symbols.get(ecc_at).filter(|&&ecc| ecc != ERASURE)?;
     let mut doubtful =
         (1..ecc_at).filter(|&index| !recovered.certain.get(index).copied().unwrap_or(false));
@@ -154,21 +205,28 @@ fn with_single_doubt_resolved(
     if received.fill_distance(start, position, parity)? > MAX_FILL_DISTANCE {
         return None;
     }
-    let mut repaired = symbols.clone();
-    repaired[position] = parity;
-    Some(message::decode(&repaired)).filter(DscMessage::ecc_ok)
+    mended(symbols, (position, parity))
 }
 
-pub fn decode_at(received: &Received, start: usize) -> DscMessage {
-    let recovered = received.symbols(start);
-    if let Some(protected) = with_format_from_second_copy(&recovered.symbols) {
-        return protected;
+/// The call the bits read as at `start`, found without building it.
+pub fn decode_at(received: &Received, start: usize) -> Call {
+    let recovered = received.head(start);
+    let call = |check, mend| Call {
+        check,
+        symbols: recovered.total,
+        mend,
+    };
+    if let Some((check, mend)) = with_format_from_second_copy(recovered.read()) {
+        return call(check, Some(mend));
     }
-    let decoded = message::decode(&recovered.symbols);
-    if decoded.ecc_ok() {
-        return decoded;
+    let plain = message::check(recovered.read());
+    if plain.ecc_ok() {
+        return call(plain, None);
     }
-    with_single_doubt_resolved(received, start, &recovered, decoded.format).unwrap_or(decoded)
+    match with_single_doubt_resolved(received, start, &recovered, plain.format) {
+        Some((check, mend)) => call(check, Some(mend)),
+        None => call(plain, None),
+    }
 }
 
 #[cfg(test)]
@@ -224,8 +282,10 @@ mod tests {
             hard: &bits,
             soft: &soft,
         };
-        assert_eq!(received.symbols(0).symbols[data], ERASURE);
-        let message = decode_at(&received, 0);
+        assert_eq!(received.head(0).symbols[data], ERASURE);
+        let call = decode_at(&received, 0);
+        assert!(call.check.ecc_ok());
+        let message = received.message(0, &call);
         assert!(message.ecc_ok());
         assert_eq!(&message.symbols[..CALL.len()], CALL);
     }
@@ -243,7 +303,7 @@ mod tests {
             hard: &bits,
             soft: &soft,
         };
-        let recovered = received.symbols(0);
+        let recovered = received.head(0);
         assert_eq!(recovered.symbols[data], CALL[data]);
         assert!(!recovered.certain[data]);
     }
@@ -253,7 +313,49 @@ mod tests {
         let mut symbols = CALL.to_vec();
         symbols[0] = 116;
         assert_eq!(message::decode(&symbols).format, Format::AllShipsCall);
-        let repaired = with_format_from_second_copy(&symbols).expect("repaired");
-        assert_eq!(repaired.format, Format::DistressAlert);
+        let (check, mend) = with_format_from_second_copy(&symbols).expect("repaired");
+        assert_eq!(check.format, Format::DistressAlert);
+        assert_eq!(mend, (0, 112));
+    }
+
+    #[test]
+    fn a_call_is_built_with_every_symbol_after_its_start() {
+        let mut bits = m493_bits(CALL);
+        bits.extend(m493_bits(CALL));
+        let soft = soft_of(&bits);
+        let received = Received {
+            hard: &bits,
+            soft: &soft,
+        };
+        let call = decode_at(&received, 0);
+        let message = received.message(0, &call);
+        assert!(message.symbols.len() > CHECKED_SYMBOLS);
+        assert_eq!(
+            frame_bits(&call),
+            CHAR_PAIR_BITS * (LEADING_DX_PHASING + 18)
+        );
+    }
+
+    #[test]
+    fn the_check_agrees_with_the_call_it_stands_for() {
+        let mut bits = m493_bits(CALL);
+        bits.extend(m493_bits(CALL));
+        let soft = soft_of(&bits);
+        for flipped in (0..bits.len()).step_by(7) {
+            let mut bits = bits.clone();
+            let mut soft = soft.clone();
+            bits[flipped] ^= 1;
+            soft[flipped] = -soft[flipped];
+            let received = Received {
+                hard: &bits,
+                soft: &soft,
+            };
+            for start in [0, CHAR_PAIR_BITS] {
+                let call = decode_at(&received, start);
+                let message = received.message(start, &call);
+                assert_eq!(call.check, message::check(&message.symbols));
+                assert_eq!(call.check.ecc_ok(), message.ecc_ok());
+            }
+        }
     }
 }

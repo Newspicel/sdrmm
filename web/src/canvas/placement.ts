@@ -1,8 +1,8 @@
-import { type Node, type Rect, useReactFlow, useStoreApi } from "@xyflow/react";
+import { type Node, type Rect, useReactFlow, useStoreApi, type Viewport } from "@xyflow/react";
 import { useCallback } from "react";
 import { uiScale } from "../lib/prefs";
 import type { PatchGraph, Position } from "../lib/types";
-import { type Faced, nodeSize } from "./graph";
+import { type Faced, naturalSize, nodeSize } from "./graph";
 
 const ASSUMED_HEIGHT = 320;
 
@@ -11,14 +11,14 @@ const ASSUMED_HEIGHT = 320;
 const ASSUMED_CHANNEL_HEIGHT = 600;
 
 export function dropSize(of: Faced): { w: number; h: number } {
-  const size = nodeSize(of);
-  if (size.h !== undefined) {
-    return { w: size.w, h: size.h };
+  const scale = uiScale();
+  const drawn = naturalSize(of, scale);
+  if (drawn.h !== undefined) {
+    return { w: drawn.w, h: drawn.h };
   }
   const kind = typeof of === "string" ? of : of.kind;
-  const scale = uiScale();
   const tall = kind === "channel" ? ASSUMED_CHANNEL_HEIGHT : ASSUMED_HEIGHT;
-  return { w: size.w * scale, h: tall * scale };
+  return { w: nodeSize(of).w * scale, h: tall * scale };
 }
 
 export interface PlacementRect {
@@ -29,6 +29,7 @@ export interface PlacementRect {
 }
 
 const SCREEN_GAP = 24;
+const VIEW_SLACK = 0.5;
 
 export function useNodePlacement(): (graph: PatchGraph, of: Faced) => Position {
   const flow = useReactFlow();
@@ -79,6 +80,54 @@ export function useReveal(): (face: PlacementRect) => void {
     },
     [flow, store],
   );
+}
+
+/** `from`, moved the least that brings `face` back inside a pane narrowed to `width`: a slide
+ * left, or a zoom out about the face's top left when it is wider than the pane. */
+export function uncovered(
+  from: Viewport,
+  face: PlacementRect,
+  width: number,
+  minZoom: number,
+): Viewport {
+  const left = face.x * from.zoom + from.x;
+  const over = left + face.w * from.zoom + SCREEN_GAP - width;
+  if (over <= 0) {
+    return from;
+  }
+  if (left - SCREEN_GAP >= over) {
+    return { ...from, x: from.x - over };
+  }
+  const zoom = Math.max(minZoom, Math.min(from.zoom, (width - 2 * SCREEN_GAP) / face.w));
+  const top = face.y * from.zoom + from.y;
+  return { x: SCREEN_GAP - face.x * zoom, y: top - face.y * zoom, zoom };
+}
+
+export function sameView(a: Viewport, b: Viewport): boolean {
+  return (
+    Math.abs(a.x - b.x) < VIEW_SLACK &&
+    Math.abs(a.y - b.y) < VIEW_SLACK &&
+    Math.abs(a.zoom - b.zoom) < VIEW_SLACK / 1000
+  );
+}
+
+/** The canvas's slide out from under the inspector: an offset on top of the view the operator
+ * left, which stays theirs and is what gets remembered. */
+export class PanelSlide {
+  private held: { home: Viewport; at: Viewport } | null = null;
+
+  /** The operator's own view behind `now`: the one slid from, or `now` once they moved it. */
+  own(now: Viewport): Viewport {
+    return this.held !== null && sameView(now, this.held.at) ? this.held.home : now;
+  }
+
+  /** Where the canvas belongs with `face` inspected in a pane `width` wide. No face, no slide. */
+  settle(now: Viewport, face: PlacementRect | null, width: number, minZoom: number): Viewport {
+    const home = this.own(now);
+    const to = face === null ? home : uncovered(home, face, width, minZoom);
+    this.held = to === home ? null : { home, at: to };
+    return to;
+  }
 }
 
 function onScreen(

@@ -55,6 +55,7 @@ export interface ScopeGesture {
   onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
   onPointerMove: (event: ReactPointerEvent<HTMLDivElement>) => void;
   onPointerUp: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onPointerCancel: (event: ReactPointerEvent<HTMLDivElement>) => void;
   hover: (at: number | null) => void;
 }
 
@@ -80,43 +81,40 @@ export function onPlotSurface(target: EventTarget | null, plot: HTMLElement): bo
   return !(target instanceof Element) || target.closest("[data-plot-chrome]") === null;
 }
 
-export function useScopeGesture(input: {
-  plotRef: RefObject<HTMLDivElement | null>;
-  active: boolean;
+/// Commits a drag: the channel to where its preview stands, or the centre a full-view drag reached.
+function dropTune(input: {
+  gesture: Gesture;
+  preview: ScopePreview | null;
   meta: FrameMeta | null;
-  channels: readonly ChannelInfo[];
-  levels: SetLevels | undefined;
-  display: ScopeDisplay;
-  hoverRef: RefObject<number | null>;
   tuning: ScopeChannels;
-  onHold: (clientX: number, clientY: number) => void;
-}): ScopeGesture {
-  const { plotRef, active, meta, channels, levels, display, hoverRef, tuning, onHold } = input;
-  const gestureRef = useRef<Gesture | null>(null);
-  const touches = useRef(new Map<number, number>());
-  const pinchRef = useRef<Pinch | null>(null);
-  const holdRef = useRef<number | null>(null);
-  const [preview, setPreview] = useState<ScopePreview | null>(null);
-  const [panning, setPanning] = useState(false);
-  const [hovering, setHovering] = useState(false);
-  const spanHz = meta?.spanHz ?? 0;
-
-  const hover = (at: number | null): void => {
-    hoverRef.current = at;
-    setHovering(at !== null);
-  };
-
-  const pointerFraction = (clientX: number): number => {
-    const rect = plotRef.current?.getBoundingClientRect();
-    return rect === undefined || rect.width === 0 ? 0 : (clientX - rect.left) / rect.width;
-  };
-
-  const cancelHold = (): void => {
-    if (holdRef.current !== null) {
-      window.clearTimeout(holdRef.current);
-      holdRef.current = null;
+  deltaPx: number;
+  width: number;
+}): void {
+  const { gesture, preview, meta, tuning, deltaPx, width } = input;
+  if (meta === null) {
+    return;
+  }
+  if (gesture.channel !== null) {
+    if (preview !== null) {
+      tuning.tuneChannel(gesture.channel, meta.centerHz + preview.offsetHz);
     }
-  };
+    return;
+  }
+  if (!isFullView(gesture.view) || tuning.centerHeld) {
+    return;
+  }
+  const hz = dragTuneHz(gesture.centerHz, meta.spanHz, gesture.view, deltaPx, width);
+  if (hz !== gesture.sentHz) {
+    tuning.tuneCenter(hz);
+  }
+}
+
+/// A finger held still opens the pick menu, since touch has no right click.
+function useLongPress(): {
+  arm: (event: ReactPointerEvent<HTMLDivElement>, onHold: (x: number, y: number) => void) => void;
+  cancel: () => void;
+} {
+  const holdRef = useRef<number | null>(null);
 
   useEffect(
     () => () => {
@@ -127,19 +125,41 @@ export function useScopeGesture(input: {
     [],
   );
 
-  /// A finger held still opens the pick menu, since touch has no right click.
-  const armHold = (event: ReactPointerEvent<HTMLDivElement>): void => {
+  const cancel = (): void => {
+    if (holdRef.current !== null) {
+      window.clearTimeout(holdRef.current);
+      holdRef.current = null;
+    }
+  };
+
+  const arm = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    onHold: (x: number, y: number) => void,
+  ): void => {
     if (event.pointerType !== "touch") {
       return;
     }
     const { clientX, clientY } = event;
     holdRef.current = window.setTimeout(() => {
       holdRef.current = null;
-      gestureRef.current = null;
       swallowNextClick(window);
       onHold(clientX, clientY);
     }, HOLD_MS);
   };
+
+  return { arm, cancel };
+}
+
+function usePinchView(
+  display: ScopeDisplay,
+  pointerFraction: (clientX: number) => number,
+): {
+  touchDown: (event: ReactPointerEvent<HTMLDivElement>) => boolean;
+  touchMove: (event: ReactPointerEvent<HTMLDivElement>) => boolean;
+  touchUp: (event: ReactPointerEvent<HTMLDivElement>) => boolean;
+} {
+  const touches = useRef(new Map<number, number>());
+  const pinchRef = useRef<Pinch | null>(null);
 
   const fingers = (): FingerPair | null => {
     const [a, b] = [...touches.current.values()];
@@ -157,10 +177,6 @@ export function useScopeGesture(input: {
     if (from === null) {
       return false;
     }
-    gestureRef.current = null;
-    cancelHold();
-    setPanning(false);
-    setPreview(null);
     pinchRef.current ??= { view: display.view, from };
     event.currentTarget.setPointerCapture(event.pointerId);
     return true;
@@ -191,12 +207,53 @@ export function useScopeGesture(input: {
     return true;
   };
 
+  return { touchDown, touchMove, touchUp };
+}
+
+export function useScopeGesture(input: {
+  plotRef: RefObject<HTMLDivElement | null>;
+  active: boolean;
+  meta: FrameMeta | null;
+  channels: readonly ChannelInfo[];
+  levels: SetLevels | undefined;
+  display: ScopeDisplay;
+  hoverRef: RefObject<number | null>;
+  tuning: ScopeChannels;
+  onHold: (clientX: number, clientY: number) => void;
+}): ScopeGesture {
+  const { plotRef, active, meta, channels, levels, display, hoverRef, tuning, onHold } = input;
+  const gestureRef = useRef<Gesture | null>(null);
+  const [preview, setPreview] = useState<ScopePreview | null>(null);
+  const [panning, setPanning] = useState(false);
+  const [hovering, setHovering] = useState(false);
+  const spanHz = meta?.spanHz ?? 0;
+
+  const hover = (at: number | null): void => {
+    hoverRef.current = at;
+    setHovering(at !== null);
+  };
+
+  const pointerFraction = (clientX: number): number => {
+    const rect = plotRef.current?.getBoundingClientRect();
+    return rect === undefined || rect.width === 0 ? 0 : (clientX - rect.left) / rect.width;
+  };
+
+  const hold = useLongPress();
+  const pinch = usePinchView(display, pointerFraction);
+
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     const plot = plotRef.current;
     if (!active || event.button !== 0 || plot === null || meta === null || spanHz <= 0) {
       return;
     }
-    if (!onPlotSurface(event.target, plot) || touchDown(event)) {
+    if (!onPlotSurface(event.target, plot)) {
+      return;
+    }
+    if (pinch.touchDown(event)) {
+      gestureRef.current = null;
+      hold.cancel();
+      setPanning(false);
+      setPreview(null);
       return;
     }
     const rect = plot.getBoundingClientRect();
@@ -218,7 +275,10 @@ export function useScopeGesture(input: {
       sentAt: 0,
     };
     if (grabbed === null) {
-      armHold(event);
+      hold.arm(event, (clientX, clientY) => {
+        gestureRef.current = null;
+        onHold(clientX, clientY);
+      });
     }
     event.currentTarget.setPointerCapture(event.pointerId);
   };
@@ -254,14 +314,14 @@ export function useScopeGesture(input: {
         : null,
     );
     const gesture = gestureRef.current;
-    if (touchMove(event) || gesture === null) {
+    if (pinch.touchMove(event) || gesture === null) {
       return;
     }
     if (!gesture.moved && Math.abs(event.clientX - gesture.pointerX) < DRAG_SLOP_PX) {
       return;
     }
     gesture.moved = true;
-    cancelHold();
+    hold.cancel();
     if (gesture.channel !== null) {
       if (!tuning.heldChannel(gesture.channel)) {
         dragChannel(gesture, pointerFraction(event.clientX));
@@ -280,47 +340,37 @@ export function useScopeGesture(input: {
     display.setView(panView(gesture.view, (gesture.pointerX - event.clientX) / width));
   };
 
-  const dropped = (gesture: Gesture, event: ReactPointerEvent<HTMLDivElement>): void => {
-    if (gesture.channel !== null && preview !== null && meta !== null) {
-      tuning.tuneChannel(gesture.channel, meta.centerHz + preview.offsetHz);
-      return;
-    }
-    if (gesture.channel !== null || !isFullView(gesture.view) || tuning.centerHeld) {
-      return;
-    }
-    if (meta === null) {
-      return;
-    }
-    const width = plotRef.current?.getBoundingClientRect().width || 1;
-    const hz = dragTuneHz(
-      gesture.centerHz,
-      meta.spanHz,
-      gesture.view,
-      gesture.pointerX - event.clientX,
-      width,
-    );
-    if (hz !== gesture.sentHz) {
-      tuning.tuneCenter(hz);
-    }
-  };
-
-  const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    cancelHold();
-    if (touchUp(event)) {
-      return;
+  /// Ends the press and hands back what it was, or null when a pinch held it.
+  const release = (event: ReactPointerEvent<HTMLDivElement>): Gesture | null => {
+    hold.cancel();
+    if (pinch.touchUp(event)) {
+      return null;
     }
     const gesture = gestureRef.current;
     gestureRef.current = null;
     setPanning(false);
     setPreview(null);
+    if (gesture !== null && event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    return gesture;
+  };
+
+  const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const gesture = release(event);
     if (gesture === null) {
       return;
     }
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
     if (gesture.moved) {
-      dropped(gesture, event);
+      const width = plotRef.current?.getBoundingClientRect().width || 1;
+      dropTune({
+        gesture,
+        preview,
+        meta,
+        tuning,
+        deltaPx: gesture.pointerX - event.clientX,
+        width,
+      });
       return;
     }
     if (meta === null || gesture.channel !== null) {
@@ -334,6 +384,11 @@ export function useScopeGesture(input: {
     }
   };
 
+  /// A cancelled press (a system gesture, a pen leaving range) drops without tuning.
+  const onPointerCancel = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    release(event);
+  };
+
   return {
     panning,
     hovering,
@@ -342,6 +397,7 @@ export function useScopeGesture(input: {
     onPointerDown,
     onPointerMove,
     onPointerUp,
+    onPointerCancel,
     hover,
   };
 }

@@ -21,12 +21,12 @@ pub fn decode_lcw(bits: &[u8]) -> Option<Lcw> {
     if bits.len() < 46 {
         return None;
     }
-    let lcw = lcw_bits(bits);
-    let mut header = lcw[..7].to_vec();
-    let header_errors = bch_repair(HDR_POLY, &mut header)?;
-    let (control_errors, control) = repair_control(&lcw[7..20])?;
-    let mut payload = lcw[20..].to_vec();
-    let payload_errors = bch_repair(LCW3_POLY, &mut payload)?;
+    let mut lcw = lcw_bits(bits);
+    let (header, rest) = lcw.split_at_mut(7);
+    let (control, payload) = rest.split_at_mut(13);
+    let header_errors = bch_repair(HDR_POLY, header)?;
+    let (control_errors, control) = repair_control(control)?;
+    let payload_errors = bch_repair(LCW3_POLY, payload)?;
     Some(Lcw {
         frame_type: bits_to_u8(&header[..3]),
         control: bits_to_u32(&control[..6]),
@@ -35,10 +35,12 @@ pub fn decode_lcw(bits: &[u8]) -> Option<Lcw> {
     })
 }
 
-fn repair_control(received: &[u8]) -> Option<(u32, Vec<u8>)> {
+fn repair_control(received: &[u8]) -> Option<(u32, [u8; 14])> {
     let completed = |missing: u8| {
-        let mut block = received.to_vec();
-        block.push(missing);
+        let mut block = [missing; 14];
+        for (slot, &bit) in block.iter_mut().zip(received) {
+            *slot = bit;
+        }
         let errors = bch_repair(LCW2_POLY, &mut block);
         (errors, block)
     };
@@ -62,19 +64,25 @@ pub struct DaFrame {
     pub bch_corrected: u32,
 }
 
-pub fn da_blocks<T: Copy>(data: &[T]) -> Vec<Vec<T>> {
-    let mut blocks: Vec<Vec<T>> = Vec::with_capacity(10);
-    for chunk in data[..248].as_chunks::<124>().0 {
-        let (first, second) = de_interleave2(chunk);
-        let all: Vec<T> = first.iter().chain(&second).copied().collect();
-        let quarters: Vec<&[T; 31]> = all.as_chunks::<31>().0.iter().collect();
-        for index in [3, 1, 2, 0] {
-            blocks.push(quarters[index].to_vec());
+const DA_BLOCKS: usize = 10;
+const DA_BITS: usize = 20 * DA_BLOCKS;
+/// The bits a data frame's CRC covers, the CRC included.
+const CRC_SPAN: usize = DA_BITS - 4;
+/// The zero bits the CRC reads between a data frame's header and its payload.
+const CRC_GAP: [u8; 12] = [0; 12];
+
+pub fn da_blocks<T: Copy + Default>(data: &[T]) -> [[T; 31]; DA_BLOCKS] {
+    let mut blocks = [[T::default(); 31]; DA_BLOCKS];
+    for (group, chunk) in data[..248].as_chunks::<124>().0.iter().enumerate() {
+        let halves: [[T; 62]; 2] = de_interleave2(chunk);
+        let quarters = halves.as_flattened().as_chunks::<31>().0;
+        for (slot, index) in [3, 1, 2, 0].into_iter().enumerate() {
+            blocks[4 * group + slot] = quarters[index];
         }
     }
-    let (first, second) = de_interleave2(&data[248..312]);
-    blocks.push(second[1..].to_vec());
-    blocks.push(first[1..].to_vec());
+    let [first, second]: [[T; 32]; 2] = de_interleave2(&data[248..312]);
+    blocks[8].copy_from_slice(&second[1..]);
+    blocks[9].copy_from_slice(&first[1..]);
     blocks
 }
 
@@ -82,13 +90,16 @@ pub fn decode_da(data: &[u8]) -> Option<DaFrame> {
     if data.len() < 312 {
         return None;
     }
-    let mut bits = Vec::with_capacity(200);
+    let mut bits = [0u8; DA_BITS];
     let mut fixed = 0u32;
-    for mut block in da_blocks(data) {
+    for (mut block, slot) in da_blocks(data)
+        .into_iter()
+        .zip(bits.as_chunks_mut::<20>().0)
+    {
         if bch_repair(ACCH_BCH_POLY, &mut block)? > 0 {
             fixed += 1;
         }
-        bits.extend_from_slice(&block[..20]);
+        slot.copy_from_slice(&block[..20]);
     }
     da_frame(&bits, fixed)
 }
@@ -97,14 +108,15 @@ pub fn decode_da_soft(data: &[u8], reliability: &[f32]) -> Option<DaFrame> {
     if data.len() < 312 || reliability.len() < 312 {
         return None;
     }
-    let mut bits = Vec::with_capacity(200);
+    let mut bits = [0u8; DA_BITS];
     let mut fixed = 0u32;
-    for (block, weights) in da_blocks(data).iter().zip(da_blocks(reliability)) {
-        let codeword = bch_repair_soft(ACCH_BCH_POLY, block, &weights)?;
-        if codeword != *block {
+    let blocks = da_blocks(data).into_iter().zip(da_blocks(reliability));
+    for ((block, weights), slot) in blocks.zip(bits.as_chunks_mut::<20>().0) {
+        let codeword = bch_repair_soft(ACCH_BCH_POLY, &block, &weights)?;
+        if codeword != block {
             fixed += 1;
         }
-        bits.extend_from_slice(&codeword[..20]);
+        slot.copy_from_slice(&codeword[..20]);
     }
     da_frame(&bits, fixed).filter(|frame| frame.crc_ok)
 }
@@ -123,20 +135,19 @@ pub fn da_frame(bits: &[u8], fixed: u32) -> Option<DaFrame> {
         ctr: bits_to_u8(&bits[5..8]),
         len,
         data,
-        crc_ok: len > 0 && da_crc(bits, 196) == 0,
+        crc_ok: len > 0 && da_crc(bits, CRC_SPAN) == 0,
         bch_corrected: fixed,
     })
 }
 
+/// The CRC over the first `end` bits of a data frame, at most the [`CRC_SPAN`] one carries.
 pub fn da_crc(bits: &[u8], end: usize) -> u16 {
-    let mut stream: Vec<u8> = bits[..20].to_vec();
-    stream.extend([0u8; 12]);
-    stream.extend_from_slice(&bits[20..end]);
-    let bytes: Vec<u8> = stream
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .map(|byte| bits_to_u8(byte))
-        .collect();
-    crc16_msb(CCITT_POLY, CCITT_INIT, &bytes)
+    let stream = bits[..20].iter().chain(&CRC_GAP).chain(&bits[20..end]);
+    let mut bytes = [0u8; (CRC_GAP.len() + CRC_SPAN) / 8];
+    let mut count = 0;
+    for (&bit, index) in stream.zip(0..8 * bytes.len()) {
+        bytes[index / 8] = (bytes[index / 8] << 1) | bit;
+        count = index + 1;
+    }
+    crc16_msb(CCITT_POLY, CCITT_INIT, &bytes[..count / 8])
 }

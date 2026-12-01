@@ -3,7 +3,7 @@ use std::f32::consts::PI;
 use num_complex::Complex;
 use sdrmm_dsp::{fast_arg, math::fft::Transform};
 
-use super::frame::{ACCESS_DL, ACCESS_UL, FrameKind, classify};
+use super::frame::{ACCESS_DL, ACCESS_UL, BURST_BITS, FrameKind, classify};
 use super::lcw::decode_lcw;
 
 pub const SYMBOL_RATE: f64 = 25_000.0;
@@ -19,7 +19,7 @@ const DQPSK_MAP: [u8; 4] = [0, 2, 3, 1];
 const ACCESS_TOL: usize = 12;
 const PRE_SYMS: f64 = 64.0;
 const GATE_MULT: f32 = 8.0;
-const SIMPLEX_SYMBOLS: usize = 444;
+const SIMPLEX_SYMBOLS: usize = BURST_BITS / 2;
 const DUPLEX_SYMBOLS: usize = 191;
 const DUPLEX_MAX_LCW_ERRORS: u32 = 6;
 const CFO_REFINE: i32 = 2;
@@ -37,39 +37,114 @@ const FADE_RATIO: f32 = 64.0;
 const FADE_RUN: usize = 3;
 const BOXCAR: usize = 16;
 const TAIL_FRACTION: f32 = 0.25;
+const QUIET_TAIL: usize = 1_000;
 
 type Sync = (&'static [u8; 28], &'static [u8; 24]);
 const SYNCS: [Sync; 2] = [(&SYNC_DL, ACCESS_DL), (&SYNC_UL, ACCESS_UL)];
 
+/// One demodulated burst, in room for the longest.
 pub struct DemodBurst {
-    pub bits: Vec<u8>,
-    pub reliability: Vec<f32>,
+    bits: [u8; BURST_BITS],
+    reliability: [f32; BURST_BITS],
+    points: [Complex<f32>; SIMPLEX_SYMBOLS],
+    symbols: usize,
+    shown: usize,
     pub cfo_hz: f64,
+}
+
+impl DemodBurst {
+    fn empty() -> Self {
+        Self {
+            bits: [0; BURST_BITS],
+            reliability: [0.0; BURST_BITS],
+            points: [Complex::default(); SIMPLEX_SYMBOLS],
+            symbols: 0,
+            shown: 0,
+            cfo_hz: 0.0,
+        }
+    }
+
+    pub fn bits(&self) -> &[u8] {
+        &self.bits[..2 * self.symbols]
+    }
+
+    pub fn reliability(&self) -> &[f32] {
+        &self.reliability[..2 * self.symbols]
+    }
+
     /// The derotated symbols over their mean amplitude: QPSK points at multiples of 90 degrees.
-    pub points: Vec<Complex<f32>>,
+    pub fn points(&self) -> &[Complex<f32>] {
+        &self.points[..self.shown]
+    }
+}
+
+/// The bursts one window demodulates into, in room held from the start.
+pub struct Bursts {
+    held: Box<[DemodBurst]>,
+    kept: usize,
+}
+
+impl Bursts {
+    /// Room for every frame [`IridiumDemod::acquire`] looks for in a window.
+    pub fn new() -> Self {
+        Self {
+            held: (0..MAX_FRAMES_PER_BURST)
+                .map(|_| DemodBurst::empty())
+                .collect(),
+            kept: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.kept = 0;
+    }
+
+    fn spare(&mut self) -> Option<&mut DemodBurst> {
+        self.held.get_mut(self.kept)
+    }
+
+    fn keep(&mut self) {
+        self.kept += 1;
+    }
+}
+
+impl std::ops::Deref for Bursts {
+    type Target = [DemodBurst];
+
+    fn deref(&self) -> &[DemodBurst] {
+        &self.held[..self.kept]
+    }
 }
 
 struct Symbols {
-    decisions: Vec<u8>,
-    confidence: Vec<f32>,
-    points: Vec<Complex<f32>>,
+    decisions: [u8; SIMPLEX_SYMBOLS],
+    confidence: [f32; SIMPLEX_SYMBOLS],
+    count: usize,
 }
 
-/// Drops the near-silent tail a burst's last symbols ring into, then scales to unit amplitude.
-fn unit_amplitude(mut points: Vec<Complex<f32>>) -> Vec<Complex<f32>> {
+/// What demodulating at one sync found: the symbols it read, and whether they made a burst.
+struct Tried {
+    symbols: usize,
+    kept: bool,
+}
+
+/// Scales to unit amplitude the points before the near-silent tail a burst's last symbols ring
+/// into, and tells how many those are.
+fn unit_amplitude(points: &mut [Complex<f32>]) -> usize {
     let peak = points.iter().map(|p| p.norm()).fold(0.0f32, f32::max);
-    while points
-        .last()
-        .is_some_and(|p| p.norm() < TAIL_FRACTION * peak)
-    {
-        points.pop();
-    }
+    let tail = points
+        .iter()
+        .rev()
+        .take_while(|p| p.norm() < TAIL_FRACTION * peak)
+        .count();
+    let kept = points.len() - tail;
+    let points = &mut points[..kept];
     let amplitude = points.iter().map(|p| p.norm()).sum::<f32>() / points.len().max(1) as f32;
     let scale = 1.0 / amplitude.max(f32::MIN_POSITIVE);
-    for point in &mut points {
+    for point in points.iter_mut() {
         *point *= scale;
     }
-    points
+    points.len()
 }
 
 pub struct IridiumDemod {
@@ -98,21 +173,23 @@ fn slice(derotated: Complex<f32>) -> (u8, f32) {
     )
 }
 
-fn differential(symbols: &Symbols) -> (Vec<u8>, Vec<f32>) {
-    let count = symbols.decisions.len();
-    let mut bits = Vec::with_capacity(count * 2);
-    let mut reliability = Vec::with_capacity(count * 2);
+fn differential(symbols: &Symbols, burst: &mut DemodBurst) {
+    let decided = symbols.decisions.iter().zip(&symbols.confidence);
+    let bits = burst.bits.as_chunks_mut::<2>().0.iter_mut();
+    let reliability = burst.reliability.as_chunks_mut::<2>().0.iter_mut();
     let mut old = 0u8;
-    let mut old_confidence = symbols.confidence.first().copied().unwrap_or(0.0);
-    for (&symbol, &confidence) in symbols.decisions.iter().zip(&symbols.confidence) {
+    let mut old_confidence = symbols.confidence[0];
+    for (((&symbol, &confidence), bits), reliability) in
+        decided.take(symbols.count).zip(bits).zip(reliability)
+    {
         let mapped = DQPSK_MAP[usize::from((symbol + 4 - old) % 4)];
         let weakest = confidence.min(old_confidence);
         old = symbol;
         old_confidence = confidence;
-        bits.extend([mapped & 1, mapped >> 1]);
-        reliability.extend([weakest, weakest]);
+        *bits = [mapped & 1, mapped >> 1];
+        *reliability = [weakest, weakest];
     }
-    (bits, reliability)
+    burst.symbols = symbols.count;
 }
 
 fn access_errors(bits: &[u8], access: &[u8; 24]) -> usize {
@@ -168,14 +245,15 @@ fn line_slope(phases: &[f32]) -> f32 {
 }
 
 impl IridiumDemod {
-    pub fn new(channel_rate: f64) -> Self {
+    /// A demodulator holding room for windows of up to `longest` samples.
+    pub fn new(channel_rate: f64, longest: usize) -> Self {
         let sps = channel_rate / SYMBOL_RATE;
         let base = ((sps * 26.0) as usize).max(4);
         let cfo_len = 1usize << (usize::BITS - 1 - base.leading_zeros());
         let size = cfo_len * FFT_OVERSAMPLE;
         Self {
             sps,
-            buf: Vec::new(),
+            buf: Vec::with_capacity(longest + QUIET_TAIL),
             noise: 1.0,
             cfo_len,
             cfo_fft: Transform::forward(size),
@@ -246,10 +324,18 @@ impl IridiumDemod {
         burst_start
     }
 
-    fn frame_symbols(&self, uw_pos: f64, theta: f32, phase: f32) -> Symbols {
-        let mut decisions = Vec::new();
-        let mut confidence = Vec::new();
-        let mut points = Vec::new();
+    fn frame_symbols(
+        &self,
+        uw_pos: f64,
+        theta: f32,
+        phase: f32,
+        points: &mut [Complex<f32>; SIMPLEX_SYMBOLS],
+    ) -> Symbols {
+        let mut symbols = Symbols {
+            decisions: [0; SIMPLEX_SYMBOLS],
+            confidence: [0.0; SIMPLEX_SYMBOLS],
+            count: 0,
+        };
         let mut carrier = phase;
         let mut peak = 0.0f32;
         let mut weak_run = 0usize;
@@ -266,9 +352,7 @@ impl IridiumDemod {
                     0
                 };
                 if weak_run >= FADE_RUN {
-                    decisions.truncate(decisions.len() + 1 - weak_run);
-                    confidence.truncate(decisions.len());
-                    points.truncate(decisions.len());
+                    symbols.count = k + 1 - weak_run;
                     break;
                 }
             }
@@ -277,50 +361,44 @@ impl IridiumDemod {
             if k >= UW_SYMBOLS {
                 carrier += PLL_GAIN * residual;
             }
-            decisions.push(symbol);
-            confidence.push(derotated.norm() * (2.0 * residual).cos().max(0.0));
-            points.push(derotated);
+            symbols.decisions[k] = symbol;
+            symbols.confidence[k] = derotated.norm() * (2.0 * residual).cos().max(0.0);
+            points[k] = derotated;
+            symbols.count = k + 1;
         }
-        Symbols {
-            decisions,
-            confidence,
-            points,
-        }
+        symbols
     }
 
+    /// Demodulates the frame whose unique word starts at `uw_pos` into `burst`.
     fn demod_from(
         &self,
         uw_pos: f64,
         theta: f32,
         phase: f32,
         access: &[u8; 24],
-    ) -> (Option<DemodBurst>, usize) {
-        let symbols = self.frame_symbols(uw_pos, theta, phase);
-        let count = symbols.decisions.len();
-        if count < MIN_SYMBOLS {
-            return (None, count);
-        }
-        let (mut bits, mut reliability) = differential(&symbols);
-        if access_errors(&bits, access) > ACCESS_TOL {
-            return (None, count);
-        }
-        let count = if is_duplex(&bits) {
-            bits.truncate(2 * DUPLEX_SYMBOLS);
-            reliability.truncate(2 * DUPLEX_SYMBOLS);
-            count.min(DUPLEX_SYMBOLS)
-        } else {
-            count
+        burst: &mut DemodBurst,
+    ) -> Tried {
+        let symbols = self.frame_symbols(uw_pos, theta, phase, &mut burst.points);
+        let missed = Tried {
+            symbols: symbols.count,
+            kept: false,
         };
-        let cfo_hz = f64::from(theta) * SYMBOL_RATE / std::f64::consts::TAU;
-        let mut points = symbols.points;
-        points.truncate(count);
-        let burst = DemodBurst {
-            bits,
-            reliability,
-            cfo_hz,
-            points: unit_amplitude(points),
-        };
-        (Some(burst), count)
+        if missed.symbols < MIN_SYMBOLS {
+            return missed;
+        }
+        differential(&symbols, burst);
+        if access_errors(burst.bits(), access) > ACCESS_TOL {
+            return missed;
+        }
+        if is_duplex(burst.bits()) {
+            burst.symbols = burst.symbols.min(DUPLEX_SYMBOLS);
+        }
+        burst.cfo_hz = f64::from(theta) * SYMBOL_RATE / std::f64::consts::TAU;
+        burst.shown = unit_amplitude(&mut burst.points[..burst.symbols]);
+        Tried {
+            symbols: burst.symbols,
+            kept: true,
+        }
     }
 
     fn sync_samples(&self, o: f64) -> Option<([Complex<f32>; SYNC_LEN], f32)> {
@@ -404,23 +482,26 @@ impl IridiumDemod {
         acc.arg()
     }
 
+    /// Fills `out` with the frames found in `chan`.
     pub fn acquire(
         &mut self,
         chan: &[Complex<f32>],
         burst_start: f64,
         noise: f32,
-    ) -> Vec<DemodBurst> {
+        out: &mut Bursts,
+    ) {
+        out.clear();
         self.buf.clear();
         self.buf.extend_from_slice(chan);
+        self.buf.resize(chan.len() + QUIET_TAIL, Complex::default());
         self.noise = noise.max(1e-12);
         let onset = self.onset(burst_start);
         let Some(onset_cfo) = self.tone_cfo(onset) else {
-            return Vec::new();
+            return;
         };
         let to_theta = |cfo: f64| (2.0 * std::f64::consts::PI * cfo / SYMBOL_RATE) as f32;
         let onset_theta = to_theta(onset_cfo);
         let end = self.buf.len() as f64;
-        let mut out = Vec::new();
         let mut search_lo = (onset - FIRST_LEAD).max(0.0);
         let mut span = FIRST_SPAN;
         let mut cfo_pos = onset;
@@ -437,18 +518,22 @@ impl IridiumDemod {
             let (o, theta) = self.refine_sync(o, sync, theta + db);
             let uw_pos = o + UW_OFFSET as f64 * self.sps;
             let phase = self.uw_phase(uw_pos, sync, theta);
-            let (frame, count) = self.demod_from(uw_pos, theta, phase, access);
-            out.extend(frame);
-            if count < MIN_SYMBOLS {
+            let Some(burst) = out.spare() else {
+                break;
+            };
+            let tried = self.demod_from(uw_pos, theta, phase, access, burst);
+            if tried.kept {
+                out.keep();
+            }
+            if tried.symbols < MIN_SYMBOLS {
                 break;
             }
-            let next = uw_pos + count as f64 * self.sps;
+            let next = uw_pos + tried.symbols as f64 * self.sps;
             if next <= search_lo + self.sps {
                 break;
             }
             search_lo = next;
             cfo_pos = next;
         }
-        out
     }
 }

@@ -18,6 +18,9 @@ pub struct BchScratch {
     locator: Vec<u16>,
     previous: Vec<u16>,
     saved: Vec<u16>,
+    terms: Vec<u16>,
+    steps: Vec<u16>,
+    positions: Vec<usize>,
 }
 
 impl Bch {
@@ -114,6 +117,9 @@ impl Bch {
             locator: vec![0; 2 * self.correct + 1],
             previous: vec![0; 2 * self.correct + 1],
             saved: vec![0; 2 * self.correct + 1],
+            terms: vec![0; self.correct + 1],
+            steps: vec![0; self.correct + 1],
+            positions: Vec::with_capacity(self.correct),
         }
     }
 
@@ -130,6 +136,7 @@ impl Bch {
             locator,
             previous,
             saved,
+            ..
         } = scratch;
         locator.fill(0);
         previous.fill(0);
@@ -165,7 +172,8 @@ impl Bch {
     }
 
     /// Corrects `word` in place. Returns the bits flipped, or `None` when the word is beyond
-    /// repair. Allocates its scratch; see [`Bch::decode_with_scratch`].
+    /// repair, which leaves it as it was. Allocates its scratch; see
+    /// [`Bch::decode_with_scratch`].
     pub fn decode(&self, word: &mut [bool]) -> Option<usize> {
         self.decode_with_scratch(word, &mut self.scratch())
     }
@@ -188,25 +196,57 @@ impl Bch {
         if errors == 0 || errors > self.correct {
             return None;
         }
-        let last = word.len() - 1;
-        let mut found = 0;
-        for (position, slot) in word.iter_mut().enumerate() {
-            let inverse = self.power(self.order - (last - position) % self.order);
-            let mut sum = 0;
-            let mut term = 1;
-            for &coefficient in &scratch.locator[..=errors] {
-                sum ^= self.mul(coefficient, term);
-                term = self.mul(term, inverse);
-            }
-            if sum == 0 {
-                *slot ^= true;
-                found += 1;
-            }
-        }
-        if found != errors {
+        if !self.chien(word.len(), errors, scratch) {
             return None;
         }
-        (self.divider.remainder(word) == Remainder::default()).then_some(errors)
+        flip(word, &scratch.positions);
+        if self.divider.remainder(word) == Remainder::default() {
+            return Some(errors);
+        }
+        flip(word, &scratch.positions);
+        None
+    }
+
+    /// Fills `scratch.positions` with the word indices where the locator vanishes, and says
+    /// whether there are exactly `errors` of them. Each term of the locator moves on by a
+    /// fixed power of the field a position, so the search takes no modulo and one product a
+    /// term.
+    fn chien(&self, len: usize, errors: usize, scratch: &mut BchScratch) -> bool {
+        let BchScratch {
+            locator,
+            terms,
+            steps,
+            positions,
+            ..
+        } = scratch;
+        let terms = &mut terms[..=errors];
+        let steps = &mut steps[..=errors];
+        let first = self.order - (len - 1);
+        for (degree, (term, step)) in terms.iter_mut().zip(steps.iter_mut()).enumerate() {
+            *term = self.mul(locator[degree], self.power(degree * first));
+            *step = self.power(degree);
+        }
+        positions.clear();
+        for position in 0..len {
+            let mut sum = 0;
+            for (term, &step) in terms.iter_mut().zip(steps.iter()) {
+                sum ^= *term;
+                *term = self.mul(*term, step);
+            }
+            if sum == 0 {
+                if positions.len() == errors {
+                    return false;
+                }
+                positions.push(position);
+            }
+        }
+        positions.len() == errors
+    }
+}
+
+fn flip(word: &mut [bool], positions: &[usize]) {
+    for &position in positions {
+        word[position] ^= true;
     }
 }
 
@@ -369,6 +409,32 @@ mod tests {
             word[step * 101 + 11] ^= true;
         }
         assert_eq!(code.decode(&mut word), None);
+    }
+
+    #[test]
+    fn a_refused_word_is_left_as_it_was() {
+        let code = Bch::new(4, GF16, 2);
+        let mut clean = Vec::new();
+        code.encode(&message(4, 3), &mut clean);
+        assert_eq!(clean.len(), 12);
+        let mut scratch = code.scratch();
+        let mut refused = 0;
+        for a in 0..clean.len() {
+            for b in a + 1..clean.len() {
+                for c in b + 1..clean.len() {
+                    let mut word = clean.clone();
+                    for position in [a, b, c] {
+                        word[position] ^= true;
+                    }
+                    let before = word.clone();
+                    if code.decode_with_scratch(&mut word, &mut scratch).is_none() {
+                        refused += 1;
+                        assert_eq!(word, before, "errors at {a}, {b}, {c}");
+                    }
+                }
+            }
+        }
+        assert!(refused > 0);
     }
 
     #[test]

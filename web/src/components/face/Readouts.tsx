@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { BLANK } from "../../lib/blank";
 import { InfoTip } from "../InfoTip";
 import { GroupLine } from "../Settings";
 import { WithUnit } from "../Unit";
@@ -80,7 +81,7 @@ export function Readout({
       </dt>
       <dd className={`min-w-0 truncate text-right font-mono text-xs tabular-nums ${ink}`}>
         {isBlank(children) ? (
-          <span className="text-ink-faint">–</span>
+          <span className="text-ink-faint">{BLANK}</span>
         ) : (
           <WithUnit>{children}</WithUnit>
         )}

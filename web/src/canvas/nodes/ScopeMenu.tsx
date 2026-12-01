@@ -52,7 +52,6 @@ export function ScopeMenu({
         freq_hz: pick.hz,
         mode: draft.mode,
       }),
-    onError: (error: Error) => toastError(error),
     onSuccess: onClose,
     onSettled: () => void queryClient.invalidateQueries({ queryKey: BOOKMARKS_KEY }),
   });

@@ -27,8 +27,17 @@ pub fn band_capacity(max_block: usize, input_rate: f64, output_rate: f64) -> usi
     (max_block as f64 * output_rate / input_rate).ceil() as usize + BAND_MARGIN
 }
 
-pub fn check_offset(input_rate: f64, offset_hz: f64) -> Result<(), ChannelError> {
-    if offset_hz.is_finite() && offset_hz.abs() <= input_rate / 2.0 {
+/// Refuses a band reaching past Nyquist, where the DDC would fold the far edge into it. A
+/// bandwidth that is no number passes, for `LaneBand` to name.
+pub fn check_band(
+    input_rate: f64,
+    offset_hz: f64,
+    bandwidth_hz: Option<f64>,
+) -> Result<(), ChannelError> {
+    let Some(bandwidth) = bandwidth_hz.filter(|hz| hz.is_finite() && *hz > 0.0) else {
+        return Ok(());
+    };
+    if offset_hz.is_finite() && offset_hz.abs() + bandwidth / 2.0 <= input_rate / 2.0 {
         Ok(())
     } else {
         Err(ChannelError::Refused("Offset out of range"))

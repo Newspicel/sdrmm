@@ -1,9 +1,9 @@
 {
   "entry": "css-sf7",
   "seed": 23559,
-  "sensitivity_db_1e2": 3.4644295246358476,
+  "sensitivity_db_1e2": 3.4594265143973475,
   "sensitivity_db_1e3": 4.8595727740750965,
-  "sensitivity_db_1e4": 5.834374986569845,
+  "sensitivity_db_1e4": 5.856925409814927,
   "rows": [
     {
       "axis": "static CFO",
@@ -14,7 +14,7 @@
     {
       "axis": "frequency drift",
       "unit": "Hz/s",
-      "threshold": 30883.7890625,
+      "threshold": 59692.3828125,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {

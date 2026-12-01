@@ -1,5 +1,5 @@
 use sdrmm_wire::channel::{ChannelHealth, ChannelStatus};
-use sdrmm_wire::present::{Unit, count, fields, number, percent, text_of};
+use sdrmm_wire::present::{Unit, count, face_fields, number, percent, text_of};
 use sdrmm_wire::processor::view::{
     Cell, Flag, Headline, Mark, MarkShape, ProcessorView, SurfaceView, TableRow, TableView,
 };
@@ -153,7 +153,7 @@ impl Report for RadarUpdate {
             .filter(|track| track.state == TrackState::Confirmed)
             .count();
         let lost = health.dropped_cpis + health.dropped_reports + health.lagged_updates;
-        let readouts = fields(&[
+        let readouts = face_fields(&[
             ("targets", "Targets", count(Some(targets as f64))),
             ("clutter", "Clutter", db(mean(&health.suppression_db), 0)),
             ("load", "Load", percent(health.load)),
@@ -163,11 +163,7 @@ impl Report for RadarUpdate {
                 "CPI",
                 number(Some(self.axes.cpi_ms / 1_000.0), Unit::Seconds, 2),
             ),
-            (
-                "drops",
-                "Drops",
-                count(Some(lost as f64).filter(|lost| *lost > 0.0)),
-            ),
+            ("drops", "Drops", count(Some(lost as f64))),
         ]);
         ChannelStatus {
             health: ChannelHealth::default().lock(health.reference.locked),

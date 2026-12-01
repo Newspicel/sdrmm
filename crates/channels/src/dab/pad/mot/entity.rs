@@ -3,29 +3,44 @@ use std::collections::BTreeMap;
 use super::group::SegmentNumber;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Conflict;
+pub(in crate::dab) struct Conflict;
 
 #[derive(Debug, Default)]
-pub struct Entity {
+pub(in crate::dab) struct Entity {
     segments: BTreeMap<u16, Vec<u8>>,
     last: Option<u16>,
+    bytes: usize,
 }
 
 impl Entity {
-    pub fn store(&mut self, segment: SegmentNumber, data: &[u8]) -> Result<(), Conflict> {
+    pub(in crate::dab) fn store(
+        &mut self,
+        segment: SegmentNumber,
+        data: &[u8],
+    ) -> Result<(), Conflict> {
         if self.contradicts(segment, data) {
             return Err(Conflict);
         }
         if segment.last {
             self.last = Some(segment.number);
         }
-        self.segments
-            .entry(segment.number)
-            .or_insert_with(|| data.to_vec());
+        if !self.segments.contains_key(&segment.number) {
+            self.bytes += data.len();
+            self.segments.insert(segment.number, data.to_vec());
+        }
         Ok(())
     }
 
-    pub fn assembled(&self) -> Option<Vec<u8>> {
+    pub(in crate::dab) fn is_empty(&self) -> bool {
+        self.segments.is_empty()
+    }
+
+    /// The bytes of every distinct segment stored so far.
+    pub(in crate::dab) const fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub(in crate::dab) fn assembled(&self) -> Option<Vec<u8>> {
         let last = self.last?;
         if self.segments.range(..=last).count() != usize::from(last) + 1 {
             return None;
@@ -72,6 +87,15 @@ mod tests {
         assert_eq!(entity.assembled(), None);
         assert_eq!(entity.store(segment(1, false), b"b"), Ok(()));
         assert_eq!(entity.assembled(), Some(b"abc".to_vec()));
+    }
+
+    #[test]
+    fn a_repeated_segment_counts_its_bytes_once() {
+        let mut entity = Entity::default();
+        entity.store(segment(0, false), b"ab").ok();
+        entity.store(segment(0, false), b"ab").ok();
+        entity.store(segment(1, true), b"c").ok();
+        assert_eq!(entity.bytes(), 3);
     }
 
     #[test]

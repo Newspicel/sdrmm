@@ -55,11 +55,34 @@ fn pilot(mode: Robustness, occupancy: u8, frame: usize, symbol: usize, k: i32) -
 }
 
 impl Layout {
+    #[cfg(any(test, feature = "synth"))]
     #[must_use]
     pub fn new(mode: Robustness, occupancy: u8) -> Option<Self> {
-        let (low, high) = mode.carriers(occupancy)?;
-        let width = (high - low + 1) as usize;
-        let mut cells = Vec::with_capacity(mode.frames() * mode.symbols() * width);
+        let mut layout = Self::holding(&[mode]);
+        layout.lay(mode, occupancy).then_some(layout)
+    }
+
+    /// Room for any occupancy of each of `modes`, laid for none yet.
+    #[must_use]
+    pub fn holding(modes: &[Robustness]) -> Self {
+        let most = modes.iter().map(|mode| mode.frames() * mode.cells());
+        Self {
+            mode: modes.first().copied().unwrap_or(Robustness::A),
+            occupancy: 0,
+            low: 0,
+            high: -1,
+            cells: Vec::with_capacity(most.max().unwrap_or(0)),
+            msc_cells: 0,
+        }
+    }
+
+    /// Lays the cells of `mode` at `occupancy` in the room held, or says the mode has no such
+    /// occupancy and leaves the layout as it was.
+    pub fn lay(&mut self, mode: Robustness, occupancy: u8) -> bool {
+        let Some((low, high)) = mode.carriers(occupancy) else {
+            return false;
+        };
+        self.cells.clear();
         let mut msc_cells = 0;
         for frame in 0..mode.frames() {
             for symbol in 0..mode.symbols() {
@@ -77,18 +100,14 @@ impl Layout {
                         msc_cells += 1;
                         Cell::Msc
                     };
-                    cells.push(cell);
+                    self.cells.push(cell);
                 }
             }
         }
-        Some(Self {
-            mode,
-            occupancy,
-            low,
-            high,
-            cells,
-            msc_cells,
-        })
+        (self.mode, self.occupancy) = (mode, occupancy);
+        (self.low, self.high) = (low, high);
+        self.msc_cells = msc_cells;
+        true
     }
 
     #[cfg(any(test, feature = "synth"))]
@@ -149,6 +168,25 @@ mod tests {
             assert_eq!(layout.msc_cells, msc, "{mode:?} {occupancy} MSC");
             assert_eq!(layout.multiplex_cells(), multiplex, "{mode:?} {occupancy}");
         }
+    }
+
+    #[test]
+    fn every_occupancy_is_laid_in_the_room_held() {
+        let mut layout = Layout::holding(&Robustness::ALL);
+        sdrmm_test_support::assert_no_alloc("laying a layout", || {
+            for mode in Robustness::ALL {
+                for occupancy in 0..8 {
+                    let defined = mode.carriers(occupancy).is_some();
+                    assert_eq!(layout.lay(mode, occupancy), defined);
+                }
+            }
+        });
+        let last = Layout::new(Robustness::E, 0).expect("the DRM+ layout");
+        assert_eq!(layout.cells, last.cells);
+        assert_eq!(
+            (layout.mode, layout.low, layout.msc_cells),
+            (last.mode, last.low, last.msc_cells)
+        );
     }
 
     #[test]

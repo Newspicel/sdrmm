@@ -110,7 +110,7 @@ fn ais_fields(m: &AisMessage) -> Vec<Field> {
         ("message_type", "Message type", count(Some(m.msg_type))),
         ("channel", "Channel", text_of(m.ais_channel)),
         ("name", "Name", text(m.name.as_deref())),
-        ("call_sign", "Call sign", text(m.call_sign.as_deref())),
+        ("call_sign", "Callsign", text(m.call_sign.as_deref())),
         ("destination", "Destination", text(m.destination.as_deref())),
         ("position", "Position", position(m.lat, m.lon)),
         ("sog", "SOG", number(m.sog_kt, Unit::Knots, 1)),
@@ -120,9 +120,33 @@ fn ais_fields(m: &AisMessage) -> Vec<Field> {
             "Heading",
             number(true_heading(m), Unit::Degrees, 0),
         ),
-        ("nav_status", "Nav status", count(m.nav_status)),
+        ("nav_status", "Nav status", text(nav_status(m.nav_status))),
         ("nmea", "NMEA", text(Some(&m.nmea))),
     ])
+}
+
+/// ITU-R M.1371 navigational status, by code.
+const NAV_STATUS: [&str; 16] = [
+    "Under way",
+    "At anchor",
+    "Not under command",
+    "Restricted",
+    "Constrained",
+    "Moored",
+    "Aground",
+    "Fishing",
+    "Sailing",
+    "Reserved",
+    "Reserved",
+    "Towing",
+    "Pushing",
+    "Reserved",
+    "SART active",
+    "Not defined",
+];
+
+fn nav_status(code: Option<u8>) -> Option<&'static str> {
+    NAV_STATUS.get(usize::from(code?)).copied()
 }
 
 fn ais_summary(m: &AisMessage) -> String {
@@ -169,7 +193,6 @@ impl sdrmm_wire::DecoderSettings for AisParams {
 #[cfg(test)]
 mod model_tests {
     use super::*;
-    use sdrmm_wire::present::FieldValue;
 
     #[test]
     fn a_vessel_without_heading_points_along_its_course() {
@@ -215,7 +238,7 @@ mod model_tests {
             "cog_deg": 87.6, "heading_deg": 90, "nav_status": 0,
         }));
         assert_eq!(view.field("Name"), text(Some("NORDIC")).as_ref());
-        assert_eq!(view.field("Call sign"), text(Some("DABC")).as_ref());
+        assert_eq!(view.field("Callsign"), text(Some("DABC")).as_ref());
         assert_eq!(view.field("Destination"), text(Some("KIEL")).as_ref());
         assert_eq!(
             view.field("COG"),
@@ -225,14 +248,21 @@ mod model_tests {
             view.field("Heading"),
             number(Some(90), Unit::Degrees, 0).as_ref()
         );
-        assert_eq!(
-            view.field("Nav status"),
-            Some(&FieldValue::Number {
-                value: 0.0,
-                unit: Unit::None,
-                digits: 0
-            })
-        );
+        assert_eq!(view.field("Nav status"), text(Some("Under way")).as_ref());
+    }
+
+    #[test]
+    fn nav_status_reads_as_its_meaning() {
+        let status = |code: u8| {
+            ais(serde_json::json!({
+                "mmsi": 211234560, "msg_type": 1, "ais_channel": "A", "nmea": "!AIVDM",
+                "nav_status": code,
+            }))
+            .field("Nav status")
+            .cloned()
+        };
+        assert_eq!(status(3), text(Some("Restricted")));
+        assert_eq!(status(15), text(Some("Not defined")));
     }
 
     #[test]

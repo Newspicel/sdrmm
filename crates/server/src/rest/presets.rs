@@ -5,6 +5,8 @@ use super::{
     StateScope, StateSnapshot, StatusCode, calibration, lock_gate, place_merged, resolve_now,
     workspace,
 };
+use crate::store::{LoadedPreset, MovedPresetChoices};
+use sdrmm_wire::WorkspaceNoticeKind;
 
 #[utoipa::path(
     get, path = "/api/presets",
@@ -101,7 +103,7 @@ pub(super) async fn apply_preset(
     let app = state.clone();
     tokio::task::spawn_blocking(move || -> Result<(), AppError> {
         let _serialized = lock_gate(&app.apply_gate);
-        let snapshot = app.store.preset_snapshot(id)?;
+        let LoadedPreset { snapshot, moved } = app.store.load_preset(id)?;
         if snapshot.version != PRESET_SNAPSHOT_VERSION {
             return Err(AppError::bad_request(format!(
                 "preset {id} has unsupported snapshot version {} (this build applies \
@@ -120,11 +122,15 @@ pub(super) async fn apply_preset(
         }
         let total = targets.len();
         for (done, (device_set, device)) in targets.iter().enumerate() {
-            let settings = device.settings.clone().calibrated(&calibration::of(
+            let calibrated = device.settings.clone().calibrated(&calibration::of(
                 &app.engine,
                 &app.store,
                 *device_set,
             ));
+            let settings = match app.engine.capabilities(*device_set) {
+                Some(capabilities) => calibrated.supported_by(&capabilities),
+                None => calibrated,
+            };
             configure_radio(&app.engine, *device_set, settings, &device.channels).map_err(
                 |err| {
                     err.with_detail(format!(
@@ -133,7 +139,7 @@ pub(super) async fn apply_preset(
                 },
             )?;
         }
-        place_merged(&app, &preset_merge(id, &targets))
+        place_merged(&app, &preset_merge(id, &targets, &moved))
     })
     .await??;
     resolve_now(state).await?;
@@ -182,7 +188,27 @@ fn configure_radio(
 const PRESET_COLUMN: f32 = 520.0;
 const PRESET_ROW: f32 = 240.0;
 
-fn preset_merge(id: i64, targets: &[(u32, PresetDevice)]) -> Merge {
+/// A notice for each placed channel whose stored choice the load moved, named by the node the
+/// channel lands on.
+fn moved_notices(
+    prefix: &str,
+    targets: &[(u32, PresetDevice)],
+    moved: &[MovedPresetChoices],
+) -> Vec<WorkspaceNoticeKind> {
+    let placed = targets.iter().enumerate();
+    placed
+        .flat_map(|(radio, (_, device))| {
+            let under = moved.iter().filter(|moved| moved.device == device.node);
+            under.map(move |moved| WorkspaceNoticeKind::MovedChoices {
+                node: format!("{prefix}{radio}:ch{}", moved.channel),
+                fields: moved.fields.clone(),
+            })
+        })
+        .collect()
+}
+
+fn preset_merge(id: i64, targets: &[(u32, PresetDevice)], moved: &[MovedPresetChoices]) -> Merge {
+    let prefix = format!("preset:{id}:");
     let mut patch = PatchGraph::default();
     let mut radios = Vec::new();
     let mut settings = Vec::new();
@@ -221,8 +247,9 @@ fn preset_merge(id: i64, targets: &[(u32, PresetDevice)]) -> Merge {
         radios.push((dev, *device_set));
     }
     Merge {
+        notices: moved_notices(&prefix, targets, moved),
         patch,
-        prefix: format!("preset:{id}:"),
+        prefix,
         radios,
         settings,
     }

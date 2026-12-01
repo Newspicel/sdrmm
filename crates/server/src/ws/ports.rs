@@ -1,18 +1,24 @@
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
+
+use sdrmm_engine::EngineError;
 
 use sdrmm_wire::{
     AudioRoute, ChannelAddr, Feed, PatchGraph, PortType, ResolvedPatch, ServerEvent, StreamKind,
     StreamParams,
 };
-use tokio::task::JoinHandle;
 
 use super::{
-    MEDIA_ID_BASE, SPECTRUM_ID_BASE, Session, SpectrumLane, alloc_stream_id,
-    derived::{spawn_iq_spectrum, spawn_pcm_spectrum},
-    flatten_join, spawn_audio, spawn_iq, spawn_symbols, spawn_video,
-    spectrum::spawn_spectrum,
+    MEDIA_ID_BASE, SPECTRUM_ID_BASE, Session, SpectrumLane, alloc_stream_id, derived, flatten_join,
+    spawn_audio, spawn_iq, spawn_symbols, spawn_video,
+    spectrum::{Line, Publisher, Reduction, Source, forward, spawn_spectrum},
     text_event,
 };
+use tokio::sync::broadcast;
+
+use crate::supervise::Owned;
 
 const NO_NODE: &str = "No such node";
 const NO_PORT: &str = "No such port";
@@ -76,7 +82,7 @@ pub(super) struct Wanted {
 struct Live {
     id: u16,
     from: Upstream,
-    task: JoinHandle<()>,
+    task: Owned<()>,
 }
 
 struct PortSub {
@@ -110,7 +116,7 @@ impl Ports {
                 let live = Live {
                     id,
                     from: Upstream::default(),
-                    task: tokio::spawn(async {}),
+                    task: crate::supervise::spawn("port stream", async {}),
                 };
                 (tapped, live)
             })
@@ -123,14 +129,6 @@ impl Ports {
                 refused: None,
             },
         );
-    }
-
-    pub(super) fn abort(self) {
-        for sub in self.subs.into_values() {
-            for live in sub.streams.into_values() {
-                live.task.abort();
-            }
-        }
     }
 }
 
@@ -437,8 +435,6 @@ impl Session {
                     task,
                 },
             );
-        } else {
-            task.abort();
         }
         Ok(())
     }
@@ -448,9 +444,7 @@ impl Session {
         reason = "stopping ends the stream's ownership"
     )]
     fn stop_stream(&self, tapped: &Tapped, live: Live) {
-        let ended = live.task.is_finished();
-        live.task.abort();
-        if ended {
+        if live.task.is_finished() {
             return;
         }
         let stopped = ServerEvent::StreamStopped {
@@ -472,12 +466,30 @@ impl Session {
         self.media_stream_id()
     }
 
+    /// Listens to the derived spectrum `reduction`, subscribing its source and starting it only
+    /// when no client runs it yet.
+    async fn derived<B: Send + 'static>(
+        &self,
+        reduction: Reduction,
+        start: fn(Publisher, broadcast::Receiver<B>) -> std::io::Result<()>,
+        subscribe: impl FnOnce() -> Result<broadcast::Receiver<B>, EngineError> + Send + 'static,
+    ) -> Result<broadcast::Receiver<Arc<Line>>, String> {
+        if let Some(lines) = self.state.spectra.listen(&reduction) {
+            return Ok(lines);
+        }
+        let source = flatten_join(tokio::task::spawn_blocking(subscribe).await)?;
+        self.state
+            .spectra
+            .join(reduction, |publisher| start(publisher, source))
+            .map_err(|error| error.to_string())
+    }
+
     async fn spawn_tapped(
         &self,
         id: u16,
         tapped: &Tapped,
         params: StreamParams,
-    ) -> Result<JoinHandle<()>, String> {
+    ) -> Result<Owned<()>, String> {
         let engine = self.engine.clone();
         let out = self.out.clone();
         match tapped.clone() {
@@ -507,11 +519,11 @@ impl Session {
                 ))
             }
             Tapped::Audio(route) => {
-                let resolved = self.state.resolved.clone();
+                let state = self.state.clone();
                 let rx = flatten_join(
                     tokio::task::spawn_blocking(move || {
                         if route.fx.is_some() {
-                            crate::audio_fx::sync(&engine, &resolved);
+                            crate::audio_fx::sync(&state);
                         }
                         engine.subscribe_route_audio(&route)
                     })
@@ -529,26 +541,26 @@ impl Session {
                 Ok(spawn_iq(id, rx, out))
             }
             Tapped::BasebandSpectrum(at) => {
-                let rx = flatten_join(
-                    tokio::task::spawn_blocking(move || {
+                let reduction = Reduction::new(Source::Baseband(at), params);
+                let lines = self
+                    .derived(reduction, derived::start_baseband, move || {
                         engine.subscribe_iq(at.device_set, at.channel)
                     })
-                    .await,
-                )?;
-                Ok(spawn_iq_spectrum(id, params.fps, params.bins, rx, out))
+                    .await?;
+                Ok(forward(id, lines, out, ()))
             }
             Tapped::AudioSpectrum(route) => {
-                let resolved = self.state.resolved.clone();
-                let rx = flatten_join(
-                    tokio::task::spawn_blocking(move || {
+                let reduction = Reduction::new(Source::Audio(route.clone()), params);
+                let state = self.state.clone();
+                let lines = self
+                    .derived(reduction, derived::start_audio, move || {
                         if route.fx.is_some() {
-                            crate::audio_fx::sync(&engine, &resolved);
+                            crate::audio_fx::sync(&state);
                         }
                         engine.subscribe_route_pcm(&route)
                     })
-                    .await,
-                )?;
-                Ok(spawn_pcm_spectrum(id, params.fps, params.bins, rx, out))
+                    .await?;
+                Ok(forward(id, lines, out, ()))
             }
             Tapped::Symbols(at) => {
                 let rx = flatten_join(

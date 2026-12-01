@@ -2,6 +2,7 @@ pub(crate) mod ptu;
 
 use crate::radiosonde::RadiosondeFrame;
 use crate::radiosonde::SondeType;
+use sdrmm_decoder::Tally;
 use sdrmm_dsp::{ReedSolomon, crc16_msb};
 
 use super::{
@@ -154,7 +155,6 @@ struct Blocks {
 pub(crate) struct Rs41Frames {
     code: ReedSolomon,
     calibration: Calibration,
-    rejected: u32,
 }
 
 impl Rs41Frames {
@@ -162,32 +162,28 @@ impl Rs41Frames {
         Self {
             code: reed_solomon(),
             calibration: Calibration::new(),
-            rejected: 0,
         }
     }
 
-    pub(crate) fn rejected(&self) -> u32 {
-        self.rejected
-    }
-
     /// Reads a frame of `len` bytes, `reliability` the distance of each byte's least sure
-    /// symbol from the threshold.
+    /// symbol from the threshold, booking a frame or block it cannot read in `losses`.
     pub(crate) fn decode(
         &mut self,
         frame: &mut [u8; EXTENDED_LEN],
         reliability: &[f32; EXTENDED_LEN],
         len: usize,
+        losses: &mut Tally,
     ) -> Option<RadiosondeFrame> {
         whiten(&mut frame[..len]);
         frame[len..].fill(0);
         let corrected = self.correct(frame, reliability, len);
-        let blocks = self.blocks(frame, len);
+        let blocks = Self::blocks(frame, len, losses);
         let Some(status) = blocks.status else {
-            self.rejected += 1;
+            losses.reject(1);
             return None;
         };
         let Some(mut out) = self.status(frame, status) else {
-            self.rejected += 1;
+            losses.reject(1);
             return None;
         };
         out.errors_corrected = corrected;
@@ -218,7 +214,7 @@ impl Rs41Frames {
             .sum()
     }
 
-    fn blocks(&mut self, frame: &[u8; EXTENDED_LEN], len: usize) -> Blocks {
+    fn blocks(frame: &[u8; EXTENDED_LEN], len: usize, losses: &mut Tally) -> Blocks {
         let mut found = Blocks::default();
         let mut pos = BLOCKS_POS;
         while pos + 4 <= len {
@@ -228,12 +224,12 @@ impl Rs41Frames {
                 break;
             }
             if crc(&frame[pos + 2..end]) != u16_le(frame, end) {
-                self.rejected += u32::from(id != BLOCK_STATUS);
+                losses.reject(u32::from(id != BLOCK_STATUS));
                 pos = end + 2;
                 continue;
             }
             if end - (pos + 2) < fields_len(id) {
-                self.rejected += 1;
+                losses.reject(1);
                 pos = end + 2;
                 continue;
             }
@@ -352,20 +348,21 @@ impl Rs41 {
         }
     }
 
-    pub(crate) fn rejected(&self) -> u32 {
-        self.frames.rejected()
-    }
-
-    pub(crate) fn push(&mut self, audio: &[f32], out: &mut Vec<RadiosondeFrame>) {
+    pub(crate) fn push(
+        &mut self,
+        audio: &[f32],
+        out: &mut Vec<RadiosondeFrame>,
+        losses: &mut Tally,
+    ) {
         for &sample in audio {
             if let Some(symbol) = self.clock.push(sample) {
                 self.recorder.push(symbol);
-                self.symbol(symbol, out);
+                self.symbol(symbol, out, losses);
             }
         }
     }
 
-    fn symbol(&mut self, symbol: f32, out: &mut Vec<RadiosondeFrame>) {
+    fn symbol(&mut self, symbol: f32, out: &mut Vec<RadiosondeFrame>, losses: &mut Tally) {
         let bit = symbol > 0.0;
         match &mut self.receive {
             Receive::Hunt => {
@@ -408,7 +405,9 @@ impl Rs41 {
                     let len = *len;
                     self.receive = Receive::Hunt;
                     self.sync.clear();
-                    let frame = self.frames.decode(&mut self.frame, &self.reliability, len);
+                    let frame = self
+                        .frames
+                        .decode(&mut self.frame, &self.reliability, len, losses);
                     if let Some(frame) = frame {
                         out.push(frame);
                     }
@@ -486,16 +485,16 @@ mod tests {
 
     #[test]
     fn a_block_too_short_for_its_fields_is_rejected_instead_of_read() {
-        let mut frames = Rs41Frames::new();
+        let mut losses = Tally::default();
         let mut frame = [0u8; EXTENDED_LEN];
         let pos = BLOCKS_POS;
         frame[pos] = BLOCK_STATUS;
         frame[pos + 1] = 0;
         frame[pos + 2..pos + 4].copy_from_slice(&crc(&[]).to_le_bytes());
 
-        let found = frames.blocks(&frame, pos + 4);
+        let found = Rs41Frames::blocks(&frame, pos + 4, &mut losses);
 
         assert_eq!(found.status, None);
-        assert_eq!(frames.rejected(), 1);
+        assert_eq!(losses.rejected(), 1);
     }
 }

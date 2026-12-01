@@ -1,11 +1,10 @@
-use std::sync::Arc;
-
 use sdrmm_device::{SdrDevice, SweepBand, SweepPlan};
 
 use crate::{
     CaptureRuntime, DeviceSetStatus, Engine, EngineError, RebuildEntry, dc_block, lock_runtime,
-    reattach::Handover,
-    runtime::{DeviceRuntime, SpectrumTap},
+    reattach::{Handover, Takeover},
+    runtime::SpectrumTap,
+    transmit::ChannelFeeds,
 };
 
 /// How far apart two targets have to sit before sweeping the gap costs more than tuning across it.
@@ -66,9 +65,10 @@ pub(crate) fn enter(engine: &Engine, ds: u32, plan: &SweepPlan) -> Result<(), En
                 array: array.to_owned(),
             });
         }
-        if state.holds_iq_sinks() {
+        if inner.holds_iq_sinks(ds) {
             return Err(EngineError::Scan(
-                "IQ is being recorded or exported, and a firmware sweep carries none".to_string(),
+                "IQ is being recorded, exported or sent, and a firmware sweep carries none"
+                    .to_string(),
             ));
         }
         (state.runtime.clone(), state.settings.offset())
@@ -92,7 +92,7 @@ pub(crate) fn enter(engine: &Engine, ds: u32, plan: &SweepPlan) -> Result<(), En
         fault_handler(engine, ds),
     );
     match started {
-        Ok(sweeping) => swap_runtime(engine, ds, sweeping, handover),
+        Ok(sweeping) => swap_runtime(engine, ds, sweeping, handover).map(drop),
         Err((device, refused)) => {
             restore_receiving(engine, ds, device, &taps, handover)?;
             Err(EngineError::Device(refused))
@@ -101,6 +101,8 @@ pub(crate) fn enter(engine: &Engine, ds: u32, plan: &SweepPlan) -> Result<(), En
 }
 
 /// Puts a radio that refused to sweep straight back on the air, so asking never costs the stream.
+/// A radio that will not come back is a device fault, so the set shows it and can be reopened
+/// instead of staying listed as running on a runtime with no radio in it.
 fn restore_receiving(
     engine: &Engine,
     ds: u32,
@@ -117,20 +119,22 @@ fn restore_receiving(
         (state.settings.clone(), state.radio_use.receives())
     };
     let blocking = dc_block(device.capabilities(), &settings);
-    device
+    let receiving = device
         .apply(&settings.to_hardware())
+        .and_then(|()| {
+            CaptureRuntime::start_with_taps(
+                device,
+                &settings,
+                blocking,
+                taps,
+                receive,
+                fault_handler(engine, ds),
+            )
+        })
+        .inspect_err(|error| fault_handler(engine, ds)(error.clone()))
         .map_err(EngineError::Device)?;
-    let receiving = CaptureRuntime::start_with_taps(
-        device,
-        &settings,
-        blocking,
-        taps,
-        receive,
-        fault_handler(engine, ds),
-    )
-    .map_err(EngineError::Device)?;
-    swap_runtime(engine, ds, receiving, handover)?;
-    rebuild_channels(engine, ds);
+    let feeds = swap_runtime(engine, ds, receiving, handover)?;
+    rebuild_channels(engine, ds, feeds);
     Ok(())
 }
 
@@ -160,42 +164,34 @@ pub(crate) fn leave(engine: &Engine, ds: u32) -> Result<(), EngineError> {
 }
 
 /// Installs `runtime` in place of the current one and hands it the IQ sinks prepared in
-/// `handover` before the old runtime let go of its device.
+/// `handover` before the old runtime let go of its device. The channel transmit feeds come back
+/// for [`rebuild_channels`].
 pub(crate) fn swap_runtime(
     engine: &Engine,
     ds: u32,
     runtime: CaptureRuntime,
     handover: Handover,
-) -> Result<(), EngineError> {
-    let cmd_txs = runtime.command_senders();
-    let overruns = runtime.overruns_counters();
-    let stalls = runtime.stall_counters();
-    let clip_meters = runtime.clip_meters();
-    let runtime = Arc::new(DeviceRuntime::new(runtime));
-    let replaced = {
+) -> Result<ChannelFeeds, EngineError> {
+    let takeover = Takeover::of(runtime);
+    let (replaced, feeds) = {
         let mut inner = engine.lock();
         let Some(state) = inner.device_sets.get_mut(&ds) else {
             drop(inner);
-            lock_runtime(&runtime).stop();
+            takeover.abandon();
             return Err(EngineError::DeviceSetNotFound(ds));
         };
-        state.cmd_txs = cmd_txs;
-        state.adopt_overruns(overruns);
-        state.overruns_polled = None;
-        state.loss = None;
-        state.stalls = stalls;
-        state.clip_meters = clip_meters;
-        state.clipping.clear();
-        let replaced = std::mem::replace(&mut state.runtime, runtime);
-        state.reattach_iq_sinks(handover);
+        let replaced = state.adopt(takeover);
+        let feeds = state.reattach_iq_sinks(handover);
         inner.revision += 1;
-        replaced
+        (replaced, feeds)
     };
     lock_runtime(&replaced).stop();
-    Ok(())
+    Ok(feeds)
 }
 
-pub(crate) fn rebuild_channels(engine: &Engine, ds: u32) {
+/// Builds every channel again on the runtime that took over, each with the transmit feed held
+/// for it.
+pub(crate) fn rebuild_channels(engine: &Engine, ds: u32, mut feeds: ChannelFeeds) {
     let rebuilds: Vec<RebuildEntry> = {
         let inner = engine.lock();
         let Some(state) = inner.device_sets.get(&ds) else {
@@ -216,7 +212,8 @@ pub(crate) fn rebuild_channels(engine: &Engine, ds: u32) {
     };
     let mut dead = Vec::new();
     for rebuild in rebuilds {
-        engine.rebuild_channel(ds, rebuild, &mut dead);
+        let feed = feeds.take(rebuild.id);
+        engine.rebuild_channel(ds, rebuild, &mut dead, feed);
     }
     for handle in dead {
         handle.shutdown();

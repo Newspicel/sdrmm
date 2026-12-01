@@ -1,4 +1,4 @@
-use crate::p25::{DATA_DIBITS, DATA_ORDER, DATA_STEPS, DATA_TRELLIS, reed_solomon};
+use crate::p25::{DATA_DIBITS, DATA_ORDER, DATA_STEPS, DATA_TRELLIS, block_end, reed_solomon};
 use blip25_vocoder::fullrate::frame::encode_frame;
 use num_complex::Complex;
 use sdrmm_dsp::{CyclicCode, ParityCode, crc16_msb};
@@ -27,6 +27,8 @@ const BAUD: f64 = 4_800.0;
 const DEVIATION_HZ: f64 = 1_944.0;
 const RRC_ALPHA: f64 = 0.2;
 const SYNC: u64 = 0x5575_F5FF_77FF;
+/// One trunking block after the sync and NID, with the four status symbols among them.
+const SINGLE_TSBK_BITS: usize = 316;
 
 fn frame_bits(duid: u8) -> usize {
     match duid {
@@ -148,10 +150,48 @@ pub fn trunking(nac: u16, rate: f64) -> Vec<Complex<f32>> {
     c4fm(&symbols, rate, BAUD, DEVIATION_HZ, RRC_ALPHA)
 }
 
+/// `count` trunking data units back to back, each one block long with its last-block flag set.
+#[must_use]
+pub fn single_block_trunking(nac: u16, count: usize, rate: f64) -> Vec<Complex<f32>> {
+    let mut symbols = dibits(&filler(400, 41));
+    for _ in 0..count {
+        symbols.extend(sized_frame(nac, 0x7, None, CLEAR, SINGLE_TSBK_BITS));
+    }
+    symbols.extend(dibits(&filler(200, 43)));
+    c4fm(&symbols, rate, BAUD, DEVIATION_HZ, RRC_ALPHA)
+}
+
+/// `count` packet data units back to back, each a header and `follow` unconfirmed blocks.
+#[must_use]
+pub fn short_packets(nac: u16, follow: u8, count: usize, rate: f64) -> Vec<Complex<f32>> {
+    let total = 2 * block_end(1 + usize::from(follow));
+    let mut body = sized_logical(nac, 0xC, None, CLEAR, total);
+    insert_pdu_header(&mut body, follow);
+    let mut symbols = dibits(&filler(400, 41));
+    for _ in 0..count {
+        symbols.extend(on_air(&body, total));
+    }
+    symbols.extend(dibits(&filler(200, 43)));
+    c4fm(&symbols, rate, BAUD, DEVIATION_HZ, RRC_ALPHA)
+}
+
 /// A data unit as dibits on air, the status symbols in.
 fn frame(nac: u16, duid: u8, voice: Option<&[[bool; 144]; 9]>, sync: Sync) -> Vec<u8> {
-    let total = frame_bits(duid);
-    let body = logical(nac, duid, voice, sync);
+    sized_frame(nac, duid, voice, sync, frame_bits(duid))
+}
+
+fn sized_frame(
+    nac: u16,
+    duid: u8,
+    voice: Option<&[[bool; 144]; 9]>,
+    sync: Sync,
+    total: usize,
+) -> Vec<u8> {
+    on_air(&sized_logical(nac, duid, voice, sync, total), total)
+}
+
+/// Logical bits as `total` bits on air, the status symbols in.
+fn on_air(body: &[bool], total: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(total);
     let mut read = 0;
     while out.len() < total {
@@ -168,9 +208,19 @@ fn frame(nac: u16, duid: u8, voice: Option<&[[bool; 144]; 9]>, sync: Sync) -> Ve
 }
 
 /// A data unit's bits from the sync on, without status symbols.
+#[cfg(test)]
 fn logical(nac: u16, duid: u8, voice: Option<&[[bool; 144]; 9]>, sync: Sync) -> Vec<bool> {
+    sized_logical(nac, duid, voice, sync, frame_bits(duid))
+}
+
+fn sized_logical(
+    nac: u16,
+    duid: u8,
+    voice: Option<&[[bool; 144]; 9]>,
+    sync: Sync,
+    total: usize,
+) -> Vec<bool> {
     const IMBE_OFFSETS: [usize; 9] = [0, 72, 164, 256, 348, 440, 532, 624, 712];
-    let total = frame_bits(duid);
     let status_count = total.saturating_sub(70).div_ceil(72);
     let logical_len = total - status_count * 2;
     let mut body = bits(SYNC, 48);
@@ -275,6 +325,23 @@ fn insert_tsbk(frame: &mut [bool]) {
     payload.extend(bits(0x1234, 16));
     payload.extend(bits(0x1201, 16));
     payload.extend(bits(0xABCDEF, 24));
+    insert_block(frame, payload);
+}
+
+/// An unconfirmed packet header to logical link 0xABCDEF, `follow` blocks after it.
+fn insert_pdu_header(frame: &mut [bool], follow: u8) {
+    let mut payload = bits(0x15, 8);
+    payload.extend(bits(0xC0, 8));
+    payload.extend(bits(0, 8));
+    payload.extend(bits(0xABCDEF, 24));
+    payload.extend(bits(0x80 | u64::from(follow & 0x7F), 8));
+    payload.extend(bits(0, 24));
+    insert_block(frame, payload);
+}
+
+/// Appends the CRC to an 80-bit block and writes it trellis coded as the first block after the
+/// NID.
+fn insert_block(frame: &mut [bool], mut payload: Vec<bool>) {
     let bytes: Vec<u8> = payload
         .as_slice()
         .as_chunks::<8>()

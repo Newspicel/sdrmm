@@ -5,7 +5,9 @@ use std::{
 };
 
 use num_complex::Complex;
-use sdrmm_decoder::{Channel, ChannelError, ChannelOutputs, DecodedImage, VideoPicture};
+use sdrmm_decoder::{
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, DecodedImage, VideoPicture,
+};
 use sdrmm_wire::{
     ChannelSettings, ChannelStatus, DecoderEvent, PositionFix,
     plugin::{OutputHeader, Picture, decoder as export, plane_of, process, read_pictures},
@@ -15,7 +17,7 @@ use wasmtime::TypedFunc;
 
 use crate::{
     engine::CALL_BUDGET,
-    module::{Guest, PluginModule, typed},
+    module::{Guest, PluginModule, trap_reason, typed},
     samples::{SAMPLE_BYTES, floats, write_samples},
 };
 
@@ -56,8 +58,6 @@ pub struct WasmChannel {
     /// A hook's trap, shown on the node face at the next block.
     trapped: Option<String>,
     fault: Option<String>,
-    rejected: u32,
-    skipped: u32,
     header: [u8; OutputHeader::BYTES],
 }
 
@@ -68,14 +68,17 @@ fn opened(error: String) -> ChannelError {
 impl WasmChannel {
     pub fn open(
         module: Arc<PluginModule>,
-        input_rate: f64,
+        ctx: ChannelCtx,
         settings: &ChannelSettings,
     ) -> Result<Self, ChannelError> {
         let mut guest = module.instantiate().map_err(opened)?;
-        let open: TypedFunc<(f64, u32, u32), i32> =
+        let open: TypedFunc<(f64, u32, u32, u32), i32> =
             typed(&guest.instance, &mut guest.store, export::OPEN).map_err(opened)?;
+        let block = u32::try_from(ctx.largest_block).unwrap_or(u32::MAX);
         let handle = guest
-            .call_json(&open, input_rate, settings)
+            .call_placing(&open, settings, |ptr, len| {
+                (ctx.input_rate, block, ptr, len)
+            })
             .map_err(opened)?;
         if handle < 0 {
             return Err(opened(guest.last_error()));
@@ -93,8 +96,6 @@ impl WasmChannel {
             handle,
             trapped: None,
             fault: None,
-            rejected: 0,
-            skipped: 0,
             header: [0; OutputHeader::BYTES],
         };
         channel.gated = channel.ask_gated().map_err(opened)?;
@@ -109,7 +110,7 @@ impl WasmChannel {
         gated
             .call(&mut self.guest.store, self.handle)
             .map(|code| code != 0)
-            .map_err(|error| error.to_string())
+            .map_err(|error| trap_reason(&error))
     }
 
     /// Stops the channel for good and says why on its node face.
@@ -130,7 +131,7 @@ impl WasmChannel {
         };
         self.guest.store.set_epoch_deadline(CALL_BUDGET);
         if let Err(error) = hook.call(&mut self.guest.store, params) {
-            self.trapped.get_or_insert(error.to_string());
+            self.trapped.get_or_insert(trap_reason(&error));
         }
     }
 
@@ -140,17 +141,13 @@ impl WasmChannel {
         let ptr = self
             .input
             .call(&mut self.guest.store, (self.handle, samples))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| trap_reason(&error))?;
         self.write_iq(ptr, iq)?;
-        let flags = if out.symbols.wanted() {
-            process::WANT_SYMBOLS
-        } else {
-            0
-        };
+        let flags = process_flags(out);
         let header_ptr = self
             .process
             .call(&mut self.guest.store, (self.handle, samples, flags))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| trap_reason(&error))?;
         self.guest
             .memory
             .read(&self.guest.store, header_ptr as usize, &mut self.header)
@@ -209,28 +206,41 @@ impl WasmChannel {
             tap.margin = header.margin;
             tap.freq_error_hz = header.freq_error_hz;
         }
-        self.rejected = header.rejected;
-        self.skipped = self.skipped.max(header.skipped);
+        out.reject(header.rejected);
+        out.skip(header.skipped);
         Ok(())
     }
 }
 
+/// The process flags that tell the guest what `out` is wanted for.
+fn process_flags(out: &ChannelOutputs) -> u32 {
+    let mut flags = 0;
+    if out.symbols.wanted() {
+        flags |= process::WANT_SYMBOLS;
+    }
+    if !out.video_wanted() {
+        flags |= process::UNWATCHED_VIDEO;
+    }
+    flags
+}
+
 fn collect_picture(picture: Picture<'_>, out: &mut ChannelOutputs) {
-    let frame = VideoPicture {
-        width: picture.width,
-        height: picture.height,
-        luma: picture.luma.to_vec(),
-        rgb: picture.rgb.to_vec(),
-    };
+    let (width, height) = (picture.width, picture.height);
     match picture.image {
-        Some(image) => out.images.push(DecodedImage {
+        Some(image) => out.publish(DecodedImage {
             source: Cow::Owned(image.source),
             mode: image.mode,
             complete: image.complete,
             lines: image.lines,
-            picture: frame,
+            picture: VideoPicture::drawn(|frame| {
+                frame.draw_from(width, height, picture.luma, picture.rgb);
+            }),
         }),
-        None => out.video.push(frame),
+        None => {
+            if let Some(frame) = out.show() {
+                frame.draw_from(width, height, picture.luma, picture.rgb);
+            }
+        }
     }
 }
 
@@ -243,7 +253,12 @@ fn unix_ns(time: SystemTime) -> i64 {
 }
 
 impl Channel for WasmChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    /// The guest writes what a change cuts into its own next block, which `process` reads.
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let code = self
             .guest
             .call_json(&self.apply, self.handle, &settings)
@@ -255,8 +270,19 @@ impl Channel for WasmChannel {
         Ok(())
     }
 
-    fn retuned(&mut self) {
+    /// The guest writes what a retune cuts into its own next block, read here at once: the host
+    /// drops this instance for a fresh one, so it never runs that block.
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        if self.hooks.retuned.is_none() || self.fault.is_some() {
+            return;
+        }
         self.hook(self.hooks.retuned.clone(), self.handle);
+        if self.trapped.is_some() {
+            return;
+        }
+        if let Err(error) = self.run(&[], out) {
+            self.stop(error, out);
+        }
     }
 
     fn position_changed(&mut self, fix: Option<&PositionFix>) {
@@ -292,20 +318,13 @@ impl Channel for WasmChannel {
             self.stop(error, out);
         }
         if self.fault.is_some() {
-            self.skipped = self.skipped.saturating_add(1);
+            out.skip(1);
             return;
         }
         if let Err(error) = self.run(iq, out) {
+            out.skip(1);
             self.stop(error, out);
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.rejected
-    }
-
-    fn skipped(&self) -> u32 {
-        self.skipped
     }
 }
 

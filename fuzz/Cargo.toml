@@ -95,4 +95,7 @@ bench = false
 [profile.release]
 debug = 1
 
+[patch.crates-io]
+rustfft = { git = "https://github.com/Newspicel/RustFFT", rev = "fe4c666ebbc2a0231a5da801f8f023c5ac7182a9" }
+
 [workspace]

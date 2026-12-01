@@ -6,6 +6,7 @@ use sdrmm_wire::{
 use tokio::sync::broadcast::error::TryRecvError;
 
 use super::*;
+use crate::events::{RouteOutcome, Stations};
 
 fn node(id: &str, body: NodeBody) -> PatchNode {
     PatchNode {
@@ -103,6 +104,24 @@ fn call(node: &str) -> DecoderEvent {
     })
 }
 
+/// Routes `record` over `resolved` and hands it to the sinks it reached.
+fn route_to(hub: &SinkHub, resolved: &Resolved, mut record: DecodedRecord) -> RouteOutcome {
+    let outcome = resolved.events.route(&mut record, &mut Stations::default());
+    let routed = Routed {
+        workspace: resolved.events.workspace,
+        ..Routed::unattributed(record)
+    };
+    hub.deliver(&routed, Instant::now());
+    outcome
+}
+
+fn in_workspace(id: i64, graph: PatchGraph) -> Resolved {
+    let mut resolved = Resolved::of(graph, &StateSnapshot::default());
+    resolved.patch.workspace = Some(id);
+    resolved.events.workspace = Some(id);
+    resolved
+}
+
 struct Bench {
     hub: SinkHub,
     resolved: Resolved,
@@ -117,11 +136,7 @@ impl Bench {
     }
 
     fn send(&self, record: DecodedRecord) {
-        let mut record = record;
-        self.resolved
-            .events
-            .route(&mut record, &mut crate::events::Stations::default());
-        self.hub.deliver(&record, Instant::now());
+        route_to(&self.hub, &self.resolved, record);
     }
 
     fn feed(&self, sink: &str) -> SinkFeed {
@@ -236,6 +251,47 @@ fn removing_a_wire_drops_what_it_brought() {
     );
 }
 
+fn decoder_and_readout(channel_type: &str) -> PatchGraph {
+    PatchGraph {
+        nodes: vec![
+            channel("ch", channel_type),
+            node("readout", NodeBody::Readout),
+        ],
+        edges: vec![events("ch", "readout")],
+    }
+}
+
+#[test]
+fn a_sink_starts_empty_in_the_workspace_switched_to() {
+    let before = in_workspace(1, decoder_and_readout("adsb"));
+    let hub = SinkHub::default();
+    hub.rewire(&before, |_| None);
+    route_to(&hub, &before, from("ch", aircraft("3c6444", "DLH123")));
+    let (_, mut watched) = hub.subscribe("readout").expect("readout is a sink");
+    assert_eq!(hub.feed("readout").expect("a sink").entities.len(), 1);
+
+    let after = in_workspace(2, decoder_and_readout("wfm"));
+    hub.rewire(&after, |_| None);
+
+    let feed = hub.feed("readout").expect("a sink");
+    assert!(feed.entities.is_empty(), "{:?}", feed.entities);
+    assert!(feed.records.is_empty());
+    let told = watched.try_recv().expect("the watcher is told");
+    let event: ServerEvent = serde_json::from_str(told.as_str()).expect("snapshot json");
+    let ServerEvent::SinkSnapshot { node, feed } = event else {
+        panic!("a switched sink sends what it holds now");
+    };
+    assert_eq!(node, "readout");
+    assert!(feed.entities.is_empty() && feed.records.is_empty());
+
+    route_to(&hub, &before, from("ch", aircraft("3c6444", "DLH123")));
+    let feed = hub.feed("readout").expect("a sink");
+    assert!(
+        feed.entities.is_empty() && feed.records.is_empty(),
+        "a record routed before the switch reached the new workspace"
+    );
+}
+
 #[test]
 fn a_clip_stays_only_in_a_sink_that_keeps_clips() {
     let graph = PatchGraph {
@@ -288,6 +344,7 @@ fn berlin() -> PositionFix {
         speed_mps: None,
         track_deg: None,
         time: "2026-09-21T10:00:00Z".to_owned(),
+        time_synced: false,
         attitude: sdrmm_wire::Attitude::default(),
     }
 }
@@ -404,15 +461,9 @@ fn a_lost_satellite_leaves_the_map() {
 #[test]
 fn an_unwired_satellite_reaches_no_map() {
     let bench = Bench::over(satellite_and_map(false));
-    let mut record = from("sat", satellite_fix());
+    let outcome = route_to(&bench.hub, &bench.resolved, from("sat", satellite_fix()));
 
-    let outcome = bench
-        .resolved
-        .events
-        .route(&mut record, &mut crate::events::Stations::default());
-    bench.hub.deliver(&record, Instant::now());
-
-    assert_eq!(outcome, crate::events::RouteOutcome::Unrouted);
+    assert_eq!(outcome, RouteOutcome::Unrouted);
     assert!(bench.feed("map").entities.is_empty());
 }
 
@@ -480,6 +531,7 @@ fn a_propagation_node_turns_wired_spots_into_cells_from_its_receiver() {
         speed_mps: None,
         track_deg: None,
         time: "2026-09-21T10:00:00Z".to_owned(),
+        time_synced: false,
         attitude: sdrmm_wire::Attitude::default(),
     };
     bench.hub.position("gps", Some(&fix));
@@ -583,7 +635,9 @@ fn a_record_its_station_let_through_survives_a_rewire() {
     for event in [aircraft("3c6444", "DLH123"), ident] {
         let mut record = from("adsb", event);
         bench.resolved.events.route(&mut record, &mut stations);
-        bench.hub.deliver(&record, Instant::now());
+        bench
+            .hub
+            .deliver(&Routed::unattributed(record), Instant::now());
     }
     assert_eq!(bench.feed("readout").records.len(), 2);
 

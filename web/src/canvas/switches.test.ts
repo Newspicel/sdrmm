@@ -16,6 +16,16 @@ describe("switches", () => {
     expect(useSwitchStore.getState().report).toBe(report);
   });
 
+  it("takes a peer's switch as theirs once ours failed", () => {
+    const store = useSwitchStore.getState();
+    store.expect(7);
+    store.unexpect(7);
+    const theirs = useSwitchStore
+      .getState()
+      .observe({ type: "WorkspaceSwitched", data: { id: 7, by: "Ann", report } });
+    expect(theirs?.mine).toBe(false);
+  });
+
   it("says who switched and where", () => {
     const list = {
       workspaces: [

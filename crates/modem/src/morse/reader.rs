@@ -1,6 +1,6 @@
 use sdrmm_dsp::{Envelope, KeyingSlicer};
 
-use super::decode;
+use super::{TABLE, decode};
 
 const ENV_ATTACK_S: f64 = 2e-3;
 const ENV_RELEASE_S: f64 = 2e-3;
@@ -18,6 +18,27 @@ const MAX_CHUNK_CHARS: usize = 64;
 const MAX_ELEMENTS: u8 = 8;
 const FIT_ALPHA: f32 = 0.15;
 const UNKNOWN: &str = "*";
+/// The runs held while the speed is learned: marks and spaces take turns, and the mark that
+/// fills [`CALIB_MARKS`] ends the learning.
+const HOLD_RUNS: usize = 2 * CALIB_MARKS;
+/// The longest text one character reads as.
+const MAX_CHAR_LEN: usize = {
+    let mut longest = UNKNOWN.len();
+    let mut at = 0;
+    while at < TABLE.len() {
+        if TABLE[at].1.len() > longest {
+            longest = TABLE[at].1.len();
+        }
+        at += 1;
+    }
+    longest
+};
+/// The room a chunk takes: a space and a last character land on one just short of its limit.
+const TEXT_ROOM: usize = MAX_CHUNK_CHARS + MAX_CHAR_LEN;
+/// The room unproven text takes: a chunk lands on text just short of the limit.
+const UNPROVEN_ROOM: usize = MAX_CHUNK_CHARS + TEXT_ROOM;
+/// The longest text one chunk carries: all the unproven text and the chunk that vouches for it.
+pub const MAX_CHUNK_LEN: usize = UNPROVEN_ROOM + TEXT_ROOM;
 
 /// Timing this far off the one-dot and three-dot lengths came from a slicer chewing on noise, not
 /// from a hand or a keyer.
@@ -33,11 +54,51 @@ pub struct MorseChunk {
     pub wpm: f32,
 }
 
+/// Where a reader's finished chunks go. One that copies the text into room of its own takes a
+/// chunk without allocating; anything that collects [`MorseChunk`]s owns each one.
+pub trait ChunkSink {
+    /// Takes a chunk sent at `wpm` whose text is `earlier` and then `text`.
+    fn chunk(&mut self, earlier: &str, text: &str, wpm: f32);
+}
+
+impl<E: Extend<MorseChunk>> ChunkSink for E {
+    fn chunk(&mut self, earlier: &str, text: &str, wpm: f32) {
+        let mut whole = String::with_capacity(earlier.len() + text.len());
+        whole.push_str(earlier);
+        whole.push_str(text);
+        self.extend(std::iter::once(MorseChunk { text: whole, wpm }));
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Run {
     on: bool,
     len: u32,
     clean: bool,
+}
+
+const NO_RUN: Run = Run {
+    on: false,
+    len: 0,
+    clean: false,
+};
+
+/// Text that keeps its room when it is cleared and when it is cloned, so a reader made from
+/// another grows nothing either.
+struct Line(String);
+
+impl Line {
+    fn holding(room: usize) -> Self {
+        Self(String::with_capacity(room))
+    }
+}
+
+impl Clone for Line {
+    fn clone(&self) -> Self {
+        let mut line = Self::holding(self.0.capacity());
+        line.0.push_str(&self.0);
+        line
+    }
 }
 
 /// Reads Morse from the magnitude of a keyed carrier, one sample at a time.
@@ -64,8 +125,8 @@ pub struct MorseReader {
     pending: Option<Run>,
 
     dot: Option<f32>,
-    hold: Vec<Run>,
-    replay: Vec<Run>,
+    hold: [Run; HOLD_RUNS],
+    held: usize,
     marks_held: usize,
 
     pattern: u16,
@@ -75,8 +136,8 @@ pub struct MorseReader {
     pending_space: bool,
     fit: f32,
     scored: u32,
-    unproven: String,
-    text: String,
+    unproven: Line,
+    text: Line,
 }
 
 fn dot_samples(wpm: f32, rate: f64) -> f32 {
@@ -87,6 +148,25 @@ impl MorseReader {
     /// `wpm` fixes the speed; `None` learns it.
     #[must_use]
     pub fn new(rate: f64, wpm: Option<f32>) -> Self {
+        Self::in_room(
+            rate,
+            wpm,
+            Line::holding(UNPROVEN_ROOM),
+            Line::holding(TEXT_ROOM),
+        )
+    }
+
+    /// Starts over as new at `wpm`, in the room it holds.
+    pub fn restart(&mut self, wpm: Option<f32>) {
+        let empty = || Line(String::new());
+        let mut unproven = std::mem::replace(&mut self.unproven, empty());
+        let mut text = std::mem::replace(&mut self.text, empty());
+        unproven.0.clear();
+        text.0.clear();
+        *self = Self::in_room(self.rate, wpm, unproven, text);
+    }
+
+    fn in_room(rate: f64, wpm: Option<f32>, unproven: Line, text: Line) -> Self {
         Self {
             rate,
             fixed_wpm: wpm,
@@ -101,8 +181,8 @@ impl MorseReader {
             idle: 0,
             pending: None,
             dot: wpm.map(|wpm| dot_samples(wpm, rate)),
-            hold: Vec::new(),
-            replay: Vec::new(),
+            hold: [NO_RUN; HOLD_RUNS],
+            held: 0,
             marks_held: 0,
             pattern: 1,
             elements: 0,
@@ -111,8 +191,8 @@ impl MorseReader {
             pending_space: false,
             fit: 1.0,
             scored: 0,
-            unproven: String::new(),
-            text: String::new(),
+            unproven,
+            text,
         }
     }
 
@@ -125,7 +205,7 @@ impl MorseReader {
     }
 
     /// Takes the carrier's magnitude for one sample; finished chunks land in `out`.
-    pub fn push(&mut self, magnitude: f32, out: &mut Vec<MorseChunk>) {
+    pub fn push(&mut self, magnitude: f32, out: &mut impl ChunkSink) {
         let key = self.slicer.push(self.env.push(magnitude));
         if key {
             self.mark_clean &= self.slicer.snr() >= MIN_SNR;
@@ -150,6 +230,18 @@ impl MorseReader {
         }
     }
 
+    /// Ends the transmission where it stands, as a long idle stretch would, and starts the keying
+    /// afresh for whatever is keyed next: what was read lands in `out`.
+    pub fn end(&mut self, out: &mut impl ChunkSink) {
+        self.on_idle(out);
+        self.env.reset();
+        self.slicer.reset();
+        self.key = false;
+        self.run = 0;
+        self.mark_clean = true;
+        self.idle = self.idle_flush;
+    }
+
     #[must_use]
     pub fn marks_scored(&self) -> u32 {
         self.scored
@@ -167,7 +259,7 @@ impl MorseReader {
         }
     }
 
-    fn push_run(&mut self, run: Run, out: &mut Vec<MorseChunk>) {
+    fn push_run(&mut self, run: Run, out: &mut impl ChunkSink) {
         match self.pending.take() {
             None => self.pending = Some(run),
             Some(prev) if prev.on == run.on || run.len < self.min_run => {
@@ -184,9 +276,12 @@ impl MorseReader {
         }
     }
 
-    fn consume(&mut self, run: Run, out: &mut Vec<MorseChunk>) {
+    fn consume(&mut self, run: Run, out: &mut impl ChunkSink) {
         if self.dot.is_none() {
-            self.hold.push(run);
+            if let Some(slot) = self.hold.get_mut(self.held) {
+                *slot = run;
+                self.held += 1;
+            }
             if run.on {
                 self.marks_held += 1;
                 if self.marks_held >= CALIB_MARKS {
@@ -198,10 +293,11 @@ impl MorseReader {
         self.classify(run, out);
     }
 
-    fn calibrate(&mut self, out: &mut Vec<MorseChunk>) {
-        let marks = self.hold.iter().filter(|r| r.on).count();
-        let seed = self
-            .hold
+    fn calibrate(&mut self, out: &mut impl ChunkSink) {
+        let held = self.hold;
+        let held = &held[..self.held];
+        let marks = held.iter().filter(|r| r.on).count();
+        let seed = held
             .iter()
             .filter(|r| r.on)
             .skip(usize::from(marks > 1))
@@ -210,20 +306,15 @@ impl MorseReader {
         if let Some(seed) = seed {
             let (lo, hi) = self.dot_bounds;
             self.dot = Some((seed as f32).clamp(lo, hi));
-            std::mem::swap(&mut self.hold, &mut self.replay);
-            let mut i = 0;
-            while let Some(&run) = self.replay.get(i) {
+            for &run in held {
                 self.classify(run, out);
-                i += 1;
             }
-            self.replay.clear();
-            std::mem::swap(&mut self.hold, &mut self.replay);
         }
-        self.hold.clear();
+        self.held = 0;
         self.marks_held = 0;
     }
 
-    fn classify(&mut self, run: Run, out: &mut Vec<MorseChunk>) {
+    fn classify(&mut self, run: Run, out: &mut impl ChunkSink) {
         let Some(dot) = self.dot else { return };
         let len = run.len as f32;
         if run.on {
@@ -279,7 +370,7 @@ impl MorseReader {
         self.overflow = false;
     }
 
-    fn finish_character(&mut self, out: &mut Vec<MorseChunk>) {
+    fn finish_character(&mut self, out: &mut impl ChunkSink) {
         if self.elements == 0 && !self.overflow {
             return;
         }
@@ -289,33 +380,31 @@ impl MorseReader {
             decode(self.pattern).unwrap_or(UNKNOWN)
         };
         if self.pending_space {
-            self.text.push(' ');
+            self.text.0.push(' ');
             self.pending_space = false;
         }
-        self.text.push_str(decoded);
+        self.text.0.push_str(decoded);
         self.reset_character();
-        if self.text.len() >= MAX_CHUNK_CHARS {
+        if self.text.0.len() >= MAX_CHUNK_CHARS {
             self.flush(out);
         }
     }
 
-    fn flush(&mut self, out: &mut Vec<MorseChunk>) {
-        if self.text.is_empty() {
+    fn flush(&mut self, out: &mut impl ChunkSink) {
+        if self.text.0.is_empty() {
             return;
         }
         if self.element_fit() > FIT_MAX {
-            if self.unproven.len() >= MAX_CHUNK_CHARS {
-                self.unproven.clear();
+            if self.unproven.0.len() >= MAX_CHUNK_CHARS {
+                self.unproven.0.clear();
             }
-            self.unproven.push_str(&std::mem::take(&mut self.text));
+            self.unproven.0.push_str(&self.text.0);
+            self.text.0.clear();
             return;
         }
-        let mut text = std::mem::take(&mut self.unproven);
-        text.push_str(&std::mem::take(&mut self.text));
-        out.push(MorseChunk {
-            text,
-            wpm: self.wpm(),
-        });
+        out.chunk(&self.unproven.0, &self.text.0, self.wpm());
+        self.unproven.0.clear();
+        self.text.0.clear();
     }
 
     fn speed_ran_into_its_limit(&self) -> bool {
@@ -331,7 +420,7 @@ impl MorseReader {
 
     /// Ends the transmission. A learned speed is dropped with it: the next one may be another
     /// sender, and noise the slicer cut into marks before it must not set its pace.
-    fn on_idle(&mut self, out: &mut Vec<MorseChunk>) {
+    fn on_idle(&mut self, out: &mut impl ChunkSink) {
         if let Some(run) = self.pending.take() {
             self.consume(run, out);
         }
@@ -407,6 +496,76 @@ mod tests {
         let chunks = read(&mut reader, &keyed("OH2B OH2B", 18.0));
         let text: String = chunks.iter().map(|chunk| chunk.text.as_str()).collect();
         assert_eq!(text.trim(), "OH2B OH2B");
+    }
+
+    #[test]
+    fn ending_a_transmission_hands_out_the_word_being_read() {
+        let mut reader = MorseReader::new(RATE, None);
+        let keyed = keyed("CQ CQ DE DL1ABC K", 20.0);
+        let mut chunks = read(&mut reader, &keyed[..keyed.len() / 3]);
+        reader.end(&mut chunks);
+        let text: String = chunks.iter().map(|chunk| chunk.text.as_str()).collect();
+        assert!(text.starts_with("CQ CQ"), "{text:?}");
+        assert!(read(&mut reader, &vec![0.01; 4 * RATE as usize]).is_empty());
+    }
+
+    #[test]
+    fn a_restarted_reader_reads_as_a_new_one_in_the_room_it_held() {
+        let mut reader = MorseReader::new(RATE, Some(30.0));
+        let room = (reader.text.0.as_ptr(), reader.unproven.0.as_ptr());
+        read(
+            &mut reader,
+            &keyed("CQ CQ DE DL1ABC K", 30.0)[..RATE as usize * 3],
+        );
+        reader.restart(None);
+        assert_eq!((reader.text.0.as_ptr(), reader.unproven.0.as_ptr()), room);
+        let sent = keyed("OH2B OH2B", 18.0);
+        let again = read(&mut reader, &sent);
+        assert_eq!(again, read(&mut MorseReader::new(RATE, None), &sent));
+        assert!(!again.is_empty());
+    }
+
+    #[test]
+    fn a_sink_with_room_of_its_own_takes_a_chunk_in_two_parts() {
+        struct Joined(String);
+        impl ChunkSink for Joined {
+            fn chunk(&mut self, earlier: &str, text: &str, _wpm: f32) {
+                self.0.push_str(earlier);
+                self.0.push_str(text);
+            }
+        }
+        let sent = keyed("CQ CQ DE DL1ABC K", 20.0);
+        let mut joined = Joined(String::new());
+        let mut reader = MorseReader::new(RATE, None);
+        for &sample in &sent {
+            reader.push(sample, &mut joined);
+        }
+        let owned: String = read(&mut MorseReader::new(RATE, None), &sent)
+            .iter()
+            .map(|chunk| chunk.text.as_str())
+            .collect();
+        assert_eq!(joined.0, owned);
+        assert!(owned.len() <= 4 * MAX_CHUNK_LEN);
+    }
+
+    #[test]
+    fn a_cloned_reader_holds_the_same_room() {
+        let made = MorseReader::new(RATE, None);
+        let cloned = made.clone();
+        assert!(made.text.0.capacity() >= TEXT_ROOM);
+        assert!(made.unproven.0.capacity() >= UNPROVEN_ROOM);
+        assert_eq!(cloned.text.0.capacity(), made.text.0.capacity());
+        assert_eq!(cloned.unproven.0.capacity(), made.unproven.0.capacity());
+    }
+
+    #[test]
+    fn text_never_outgrows_its_room() {
+        let mut reader = MorseReader::new(RATE, None);
+        let (text, unproven) = (reader.text.0.capacity(), reader.unproven.0.capacity());
+        let sent = format!("{} {}", "E".repeat(2 * MAX_CHUNK_CHARS), "CQ ".repeat(8));
+        read(&mut reader, &keyed(&sent, 25.0));
+        assert_eq!(reader.text.0.capacity(), text);
+        assert_eq!(reader.unproven.0.capacity(), unproven);
     }
 
     #[test]

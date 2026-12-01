@@ -56,12 +56,22 @@ pub fn msk144_ping(text: &str, audio_hz: f32) -> Result<Vec<Complex<f32>>, Synth
 
 /// A Q65-60A period sending `CQ call grid`.
 pub fn q65_slot(call: &str, grid: &str, audio_hz: f32) -> Result<Vec<Complex<f32>>, SynthError> {
+    q65_period(&Q65Params::default(), call, grid, audio_hz)
+}
+
+/// A period of the Q65 mode `params` set, sending `CQ call grid`.
+pub fn q65_period(
+    params: &Q65Params,
+    call: &str,
+    grid: &str,
+    audio_hz: f32,
+) -> Result<Vec<Complex<f32>>, SynthError> {
     let payload = pack_ftx(&format!("CQ {call} {grid}")).need("Q65 message")?;
-    let setup = Q65Params::default().setup();
+    let setup = params.setup();
     Ok(slot(
         &q65_waveform(setup, payload, f64::from(audio_hz)),
         setup.period_s as usize * RATE,
-        RATE,
+        (setup.nominal_start_s() * RATE as f32) as usize,
     ))
 }
 

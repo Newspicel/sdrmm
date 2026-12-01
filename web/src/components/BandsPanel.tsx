@@ -3,13 +3,14 @@ import type { TuneTarget } from "../canvas/libraryTarget";
 import { useBandPlan } from "../lib/useBandPlan";
 import { useBandTune } from "../lib/useBandTune";
 import { searchPlan, serviceEdge, serviceLabel } from "./bandPlan";
-import { Checkbox } from "./Checkbox";
-import { CHIP_SM, LABEL } from "./controls";
+import { CHIP_SM } from "./controls";
+import { ChipRows, ChoiceChip, ToggleChip } from "./face/Chips";
 import { formatHz } from "./format";
-import { List, ListRow, Panel, PanelHint, PanelToolbar, SearchField } from "./ListPanel";
-import { Select } from "./Select";
+import { List, ListRow, Panel, PanelHint, SearchField } from "./ListPanel";
 
 const LIMIT = 30;
+
+const SETTINGS = "grid grid-cols-[minmax(0,13rem)_5rem] gap-2";
 
 export function BandsPanel({ target }: { target: TuneTarget | null }) {
   const { plan, region, regions, ruler, setRegion, setRuler } = useBandPlan();
@@ -21,18 +22,23 @@ export function BandsPanel({ target }: { target: TuneTarget | null }) {
 
   return (
     <Panel>
-      <PanelToolbar>
-        <Select
-          label="Band plan region"
-          value={region ?? ""}
-          options={regions.map((entry) => ({ value: entry.id, label: entry.name }))}
-          onChange={setRegion}
-        />
-        <label className={`${LABEL} shrink-0 gap-1.5`}>
-          <Checkbox label="Draw the ruler on every scope" checked={ruler} onChange={setRuler} />
-          Ruler
-        </label>
-      </PanelToolbar>
+      <div className={SETTINGS}>
+        <ChipRows>
+          <ChoiceChip
+            label="Region"
+            title="Band plan region"
+            value={region ?? ""}
+            options={regions.map((entry) => ({ value: entry.id, label: entry.name }))}
+            onChange={setRegion}
+          />
+          <ToggleChip
+            label="Ruler"
+            title="Draw the ruler on every scope"
+            on={ruler}
+            onChange={setRuler}
+          />
+        </ChipRows>
+      </div>
       <SearchField
         placeholder="marine VHF, 70 cm ham, 145.500…"
         value={query}

@@ -1,9 +1,9 @@
 {
   "entry": "linear/qpsk_limits",
   "seed": 39763,
-  "sensitivity_db_1e2": 4.727541629959005,
-  "sensitivity_db_1e3": 7.152019683220241,
-  "sensitivity_db_1e4": 8.769025720350482,
+  "sensitivity_db_1e2": 4.673051924553827,
+  "sensitivity_db_1e3": 7.151784949551719,
+  "sensitivity_db_1e4": 8.769139295311856,
   "rows": [
     {
       "axis": "static CFO",
@@ -44,7 +44,7 @@
     {
       "axis": "profile:static-indoor",
       "unit": "dB",
-      "threshold": 0.014753144433044874,
+      "threshold": 0.0138225896096289,
       "criterion": "Eb/N0 degradation at BER 1e-3"
     }
   ]

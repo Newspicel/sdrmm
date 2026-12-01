@@ -12,7 +12,7 @@ mod tests;
 
 use num_complex::Complex;
 
-pub(crate) use channel::{DESCRIPTOR, decoded, q65_decoder, search};
+pub(crate) use channel::{DESCRIPTOR, decoded, form, q65_decoder, search};
 pub use channel::{Q65Params, Q65Period, Q65Submode};
 
 use super::ftx::{Found, message::CallBook, message::unpack};

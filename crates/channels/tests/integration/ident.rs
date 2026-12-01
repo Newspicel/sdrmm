@@ -41,9 +41,7 @@ fn run(params: IdentParams, iq: &[Complex<f32>]) -> Vec<IdentReport> {
 }
 
 fn run_at(settings: ChannelSettings, iq: &[Complex<f32>]) -> Vec<IdentReport> {
-    let ctx = ChannelCtx {
-        input_rate: INPUT_RATE_HZ,
-    };
+    let ctx = ChannelCtx::at(INPUT_RATE_HZ);
     let mut channel =
         IdentChannel::new(ctx, settings).expect("ident channel builds at its own rate");
     let mut out = ChannelOutputs::default();
@@ -177,15 +175,15 @@ fn a_signal_that_stops_is_reported_gone_once() {
 
 #[test]
 fn a_retune_reports_the_new_dial_even_when_it_is_quiet() {
-    let ctx = ChannelCtx {
-        input_rate: INPUT_RATE_HZ,
-    };
+    let ctx = ChannelCtx::at(INPUT_RATE_HZ);
     let mut channel = IdentChannel::new(ctx, settings(params())).expect("builds");
     let mut out = ChannelOutputs::default();
     let window = (INPUT_RATE_HZ * f64::from(INTERVAL_MS) / 1_000.0) as usize;
     channel.process(&complex_noise(0x5566, 0.02, 2 * window), &mut out);
     assert_eq!(out.events.len(), 1);
-    channel.retuned();
+    sdrmm_decoder_test_support::retune(&mut channel, &mut ChannelOutputs::default(), || {
+        IdentChannel::new(ctx, settings(params())).expect("builds")
+    });
     channel.process(&complex_noise(0x7788, 0.02, window), &mut out);
     assert_eq!(out.events.len(), 2, "the new dial gets its own first word");
 }
@@ -461,15 +459,15 @@ fn a_deeply_modulated_carrier_is_amplitude_modulation_not_keying() {
 
 #[test]
 fn a_retune_discards_the_half_window_it_was_holding() {
-    let ctx = ChannelCtx {
-        input_rate: INPUT_RATE_HZ,
-    };
+    let ctx = ChannelCtx::at(INPUT_RATE_HZ);
     let mut channel = IdentChannel::new(ctx, settings(params())).expect("builds");
     let mut out = ChannelOutputs::default();
     let half = (INPUT_RATE_HZ * f64::from(INTERVAL_MS) / 1_000.0) as usize / 2;
     channel.process(&complex_noise(0x1122, 0.02, half + 10), &mut out);
     assert!(out.events.is_empty());
-    channel.retuned();
+    sdrmm_decoder_test_support::retune(&mut channel, &mut ChannelOutputs::default(), || {
+        IdentChannel::new(ctx, settings(params())).expect("builds")
+    });
     channel.process(&complex_noise(0x3344, 0.02, half), &mut out);
     assert!(
         out.events.is_empty(),

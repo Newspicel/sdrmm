@@ -76,6 +76,11 @@ export function nanoVnaReport(response: ToolResponse | undefined): NanoVnaDevice
   return response.result;
 }
 
+/** The describe answer that carries `report`, so a change made here outlives the panel. */
+export function nanoVnaDescribed(report: NanoVnaDeviceReport): ToolResponse {
+  return { tool: "nanovna", result: { ...report, kind: "device" } };
+}
+
 export function nanoVnaSweep(response: ToolResponse | undefined): NanoVnaSweep | null {
   if (response?.tool !== "nanovna" || response.result.kind !== "sweep") {
     return null;

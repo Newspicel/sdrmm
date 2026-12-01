@@ -1,5 +1,6 @@
 import type { Options } from "../../components/controls";
 import type { AutocompleteSuggestion } from "../../components/TextAutocomplete";
+import { POSITION_LIMITS } from "../../lib/limits";
 import type { PositionSource, SerialDeviceInfo } from "../../lib/types";
 
 export type GpsTab = "receiver" | "network" | "fixed" | "phone";
@@ -72,8 +73,8 @@ export function filterNmeaDevices(
   );
 }
 
-export const DEFAULT_NMEA_BAUD = 9_600;
-export const DEFAULT_NMEA_INTERVAL_MS = 1_000;
+export const DEFAULT_NMEA_BAUD = POSITION_LIMITS.nmea_baud;
+export const DEFAULT_NMEA_INTERVAL_MS = POSITION_LIMITS.nmea_interval_ms;
 
 export function nmeaSource(path: string): PositionSource {
   return {

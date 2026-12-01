@@ -187,19 +187,26 @@ pub struct BlockContext {
     pub lane: [BlockLane; CONTEXT_LANES],
 }
 
-/// Writes little-endian scalars in order.
-#[derive(Default)]
-struct Writer {
-    bytes: Vec<u8>,
+/// Writes little-endian scalars in order into a fixed buffer; past its end it writes nothing.
+struct Writer<'a> {
+    bytes: &'a mut [u8],
+    at: usize,
 }
 
-impl Writer {
+impl Writer<'_> {
+    fn put<const N: usize>(&mut self, word: [u8; N]) {
+        if let Some(slot) = self.bytes.get_mut(self.at..self.at + N) {
+            slot.copy_from_slice(&word);
+        }
+        self.at += N;
+    }
+
     fn u32(&mut self, value: u32) {
-        self.bytes.extend_from_slice(&value.to_le_bytes());
+        self.put(value.to_le_bytes());
     }
 
     fn u64(&mut self, value: u64) {
-        self.bytes.extend_from_slice(&value.to_le_bytes());
+        self.put(value.to_le_bytes());
     }
 
     fn f32(&mut self, value: f32) {
@@ -263,9 +270,11 @@ impl BlockContext {
         + CONTEXT_LANES * (8 + 4 * 2);
 
     #[must_use]
-    pub fn to_bytes(&self) -> Vec<u8> {
+    pub fn to_bytes(&self) -> [u8; Self::BYTES] {
+        let mut bytes = [0u8; Self::BYTES];
         let mut out = Writer {
-            bytes: Vec::with_capacity(Self::BYTES),
+            bytes: &mut bytes,
+            at: 0,
         };
         out.u64(self.first_index);
         out.u64(self.unix_ns);
@@ -282,10 +291,11 @@ impl BlockContext {
             out.f32(lane.correction[0]);
             out.f32(lane.correction[1]);
         }
-        out.bytes
+        debug_assert_eq!(out.at, Self::BYTES);
+        bytes
     }
 
-    fn write_cal(&self, out: &mut Writer) {
+    fn write_cal(&self, out: &mut Writer<'_>) {
         let cal = &self.cal;
         out.u32(cal.phase);
         out.u32(cal.source);
@@ -298,7 +308,7 @@ impl BlockContext {
         out.f64(cal.valid_high_hz);
     }
 
-    fn write_pose(&self, out: &mut Writer) {
+    fn write_pose(&self, out: &mut Writer<'_>) {
         let pose = &self.pose;
         out.f64(pose.heading_deg);
         out.f32(pose.heading_sigma_deg);
@@ -312,7 +322,7 @@ impl BlockContext {
         out.flag(pose.follows);
     }
 
-    fn write_steer(&self, out: &mut Writer) {
+    fn write_steer(&self, out: &mut Writer<'_>) {
         let steer = &self.steer;
         out.flag(steer.present);
         out.flag(steer.same_array);

@@ -17,6 +17,25 @@ pub struct IcsInfo {
     pub grouping: u8,
 }
 
+/// The short windows of one frame.
+const SHORT_WINDOWS: usize = 8;
+
+/// How many windows each group of a frame holds, kept without heap: a frame is rewritten on
+/// the DSP thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Groups {
+    lengths: [usize; SHORT_WINDOWS],
+    count: usize,
+}
+
+impl std::ops::Deref for Groups {
+    type Target = [usize];
+
+    fn deref(&self) -> &[usize] {
+        &self.lengths[..self.count]
+    }
+}
+
 impl IcsInfo {
     #[must_use]
     pub const fn short(self) -> bool {
@@ -24,18 +43,21 @@ impl IcsInfo {
     }
 
     #[must_use]
-    pub fn groups(self) -> Vec<usize> {
-        if !self.short() {
-            return vec![1];
-        }
-        let mut groups = vec![1];
-        for bit in (0..7).rev() {
-            match groups.last_mut() {
-                Some(length) if self.grouping >> bit & 1 == 1 => *length += 1,
-                _ => groups.push(1),
+    pub fn groups(self) -> Groups {
+        let mut lengths = [0; SHORT_WINDOWS];
+        lengths[0] = 1;
+        let mut count = 1;
+        if self.short() {
+            for bit in (0..SHORT_WINDOWS - 1).rev() {
+                if self.grouping >> bit & 1 == 1 {
+                    lengths[count - 1] += 1;
+                } else {
+                    lengths[count] = 1;
+                    count += 1;
+                }
             }
         }
-        groups
+        Groups { lengths, count }
     }
 
     pub fn read_header(reader: &mut BitReader<'_>) -> Option<Self> {
@@ -246,9 +268,21 @@ pub fn read_sections(
     info: IcsInfo,
     resilient: bool,
 ) -> Option<Vec<Section>> {
+    let mut sections = Vec::new();
+    read_sections_into(reader, info, resilient, &mut sections)?;
+    Some(sections)
+}
+
+/// [`read_sections`] into `sections`, emptied first and its room reused.
+pub fn read_sections_into(
+    reader: &mut BitReader<'_>,
+    info: IcsInfo,
+    resilient: bool,
+    sections: &mut Vec<Section>,
+) -> Option<()> {
     let length_bits = if info.short() { 3 } else { 5 };
     let escape = (1 << length_bits) - 1;
-    let mut sections = Vec::new();
+    sections.clear();
     for group in 0..info.groups().len() {
         let mut sfb = 0u8;
         while sfb < info.max_sfb {
@@ -282,7 +316,7 @@ pub fn read_sections(
             sfb = end as u8;
         }
     }
-    Some(sections)
+    Some(())
 }
 
 pub fn write_sections(
@@ -372,35 +406,34 @@ pub fn skip_tns(reader: &mut BitReader<'_>, info: IcsInfo) -> Option<Range<usize
     Some(start..reader.position())
 }
 
-pub fn standard_positions(
+/// The codebook, window and first line of every spectral codeword, in the order a standard
+/// frame carries them. It walks the sections as it is read and holds nothing.
+pub fn standard_positions<'a>(
     info: IcsInfo,
-    sections: &[Section],
-    offsets: &[u16],
-) -> Vec<(u8, u8, u16)> {
+    sections: &'a [Section],
+    offsets: &'a [u16],
+) -> impl Iterator<Item = (u8, u8, u16)> + 'a {
     let groups = info.groups();
-    let mut starts = Vec::with_capacity(groups.len());
+    let mut starts = [0usize; SHORT_WINDOWS];
     let mut window = 0usize;
-    for &length in &groups {
-        starts.push(window);
+    for (start, &length) in starts.iter_mut().zip(groups.iter()) {
+        *start = window;
         window += length;
     }
-    let mut positions = Vec::new();
-    for section in sections {
-        if !huffman::spectral(section.codebook) {
-            continue;
-        }
+    let spectral = sections
+        .iter()
+        .filter(|section| huffman::spectral(section.codebook));
+    spectral.flat_map(move |section| {
         let dimension = huffman::dimension(section.codebook);
-        for sfb in section.start..section.end {
+        (section.start..section.end).flat_map(move |sfb| {
             let lines = offsets[usize::from(sfb)]..offsets[usize::from(sfb) + 1];
-            for w in 0..groups[section.group] {
+            (0..groups[section.group]).flat_map(move |w| {
                 let window = (starts[section.group] + w) as u8;
-                for line in lines.clone().step_by(dimension) {
-                    positions.push((section.codebook, window, line));
-                }
-            }
-        }
-    }
-    positions
+                let firsts = lines.clone().step_by(dimension);
+                firsts.map(move |line| (section.codebook, window, line))
+            })
+        })
+    })
 }
 
 #[cfg(test)]
@@ -415,7 +448,7 @@ mod tests {
             max_sfb: 10,
             grouping: 0b110_1011,
         };
-        assert_eq!(info.groups(), vec![3, 2, 3]);
+        assert_eq!(*info.groups(), [3, 2, 3]);
     }
 
     #[test]

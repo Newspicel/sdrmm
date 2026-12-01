@@ -11,23 +11,7 @@ use super::{
 const LEN: usize = 65_536;
 
 fn gaussian(len: usize, seed: u64) -> Vec<Complex<f32>> {
-    let mut state = seed.max(1);
-    let mut uniform = move || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        ((state >> 11) as f64 + 0.5) / (1u64 << 53) as f64
-    };
-    (0..len)
-        .map(|_| {
-            let radius = (-2.0 * uniform().ln()).sqrt();
-            let angle = TAU * uniform();
-            Complex::new(
-                (radius * angle.cos() * 0.1) as f32,
-                (radius * angle.sin() * 0.1) as f32,
-            )
-        })
-        .collect()
+    sdrmm_decoder_test_support::awgn(len, 0.1, seed)
 }
 
 fn shaped(source: &[Complex<f32>], response: impl Fn(f64) -> Complex<f64>) -> Vec<Complex<f32>> {
@@ -213,23 +197,20 @@ fn a_stream_starting_at_index_zero_has_no_labels_before_it() {
 
 struct StageRig {
     stage: CorrectionStage,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
+    _handle: sdrmm_device::Supervised,
 }
 
 impl StageRig {
     fn new(lanes: usize) -> Self {
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (stage, worker) = correction_stage(
             lanes,
-            stop.clone(),
+            std::sync::Arc::default(),
             std::sync::Arc::new(std::sync::OnceLock::new()),
         );
-        let handle = spawn_stage("sdrmm-test-correct".to_owned(), worker).expect("a stage");
+        let handle = spawn_stage("sdrmm-test-correct".to_owned(), worker, |_| {}).expect("a stage");
         Self {
             stage,
-            stop,
-            handle: Some(handle),
+            _handle: handle,
         }
     }
 
@@ -241,16 +222,6 @@ impl StageRig {
             }
             assert!(std::time::Instant::now() < deadline, "the stage answered");
             std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-    }
-}
-
-impl Drop for StageRig {
-    fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Release);
-        if let Some(handle) = self.handle.take() {
-            handle.thread().unpark();
-            let _ = handle.join();
         }
     }
 }

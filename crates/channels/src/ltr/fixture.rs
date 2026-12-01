@@ -10,7 +10,7 @@ pub(crate) fn ltr_decoder() -> Positive {
         r#""rest_channel":2"#,
     ])
     .audio(24_000)
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

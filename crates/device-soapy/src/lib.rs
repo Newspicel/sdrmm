@@ -5,7 +5,8 @@ use std::{
 };
 
 use sdrmm_device::{
-    DeviceDriver, DeviceError, DuplexState, RxSink, Sample, SdrDevice, TxStream, Worker, lock,
+    Claim, DeviceDriver, DeviceError, DuplexState, Faults, RxSink, Sample, SdrDevice, TxStream,
+    Worker, lock,
 };
 use sdrmm_wire::{
     AgcSetting, BandwidthSetting, Capabilities, ChannelCapabilities, DeviceBackend, DeviceInfo,
@@ -897,9 +898,10 @@ impl SdrDevice for SoapyDevice {
         let identity = self.identity.clone();
         let duplex = self.duplex.clone();
         let quiesce = self.quiesce.clone();
-        if let Err(error) = self.worker.start("sdrmm-soapy-rx", move |running| {
+        let faults = Faults::of(&sinks);
+        if let Err(error) = self.worker.start("sdrmm-soapy-rx", faults, move |running| {
+            let _receiving = Claim::new(|| lock(&duplex).release(WireDirection::Rx));
             capture::run(&plan, armed, &identity, &quiesce, running, sinks);
-            lock(&duplex).release(WireDirection::Rx);
         }) {
             lock(&self.duplex).release(WireDirection::Rx);
             return Err(error);
@@ -1005,6 +1007,7 @@ struct SoapyTx {
     io: Option<Box<dyn TxIo>>,
     channels: usize,
     duplex: Arc<Mutex<DuplexState>>,
+    underflows: u64,
 }
 
 impl SoapyTx {
@@ -1013,10 +1016,13 @@ impl SoapyTx {
             io: Some(io),
             channels,
             duplex,
+            underflows: 0,
         }
     }
 
-    fn status(io: &mut dyn TxIo) -> Result<(), DeviceError> {
+    /// The radio's report on the samples handed to it. An underflow means the host fed it late,
+    /// which the transmission survives, so it is counted and logged rather than ending it.
+    fn status(io: &mut dyn TxIo, underflows: &mut u64) -> Result<(), DeviceError> {
         match io.read_status(0) {
             Ok(status) => {
                 tracing::debug!(
@@ -1030,8 +1036,11 @@ impl SoapyTx {
             }
             Err(error) if error.code == ErrorCode::Timeout => Ok(()),
             Err(error) if error.code == ErrorCode::Underflow => {
-                tracing::warn!("soapy tx underflow: {error}");
-                Err(DeviceError::Io(format!("tx underflow: {error}")))
+                *underflows += 1;
+                if underflows.is_power_of_two() {
+                    tracing::warn!(underflows = *underflows, "soapy tx underflow: {error}");
+                }
+                Ok(())
             }
             Err(error) => Err(DeviceError::Io(format!("tx status failed: {error}"))),
         }
@@ -1068,7 +1077,7 @@ impl TxStream for SoapyTx {
             Err(error) if error.code == ErrorCode::Timeout => 0,
             Err(error) => return Err(DeviceError::Io(format!("tx write failed: {error}"))),
         };
-        Self::status(io)?;
+        Self::status(io, &mut self.underflows)?;
         Ok(written)
     }
 
@@ -1076,12 +1085,16 @@ impl TxStream for SoapyTx {
         let Some(mut io) = self.io.take() else {
             return Ok(());
         };
-        let status = Self::status(io.as_mut());
+        let status = Self::status(io.as_mut(), &mut self.underflows);
         let deactivate = io
             .deactivate()
             .map_err(|error| DeviceError::Io(format!("tx deactivate failed: {error}")));
         lock(&self.duplex).release(WireDirection::Tx);
         status.and(deactivate)
+    }
+
+    fn underflows(&self) -> u64 {
+        self.underflows
     }
 }
 
@@ -1656,11 +1669,30 @@ mod tests {
     }
 
     #[test]
-    fn tx_underflow_is_reported() {
-        let (mut tx, _, _) = tx(vec![Ok(8)], vec![Err(error(ErrorCode::Underflow))]);
+    fn a_tx_underflow_keeps_the_samples_written_and_is_counted() {
+        let (mut tx, _, _) = tx(
+            vec![Ok(8), Ok(8)],
+            vec![
+                Err(error(ErrorCode::Underflow)),
+                Err(error(ErrorCode::Underflow)),
+            ],
+        );
+        let samples = vec![Sample::new(0.0, 0.0); 8];
+        for _ in 0..2 {
+            assert_eq!(
+                tx.write(&samples, Duration::from_millis(1), false).unwrap(),
+                8
+            );
+        }
+        assert_eq!(TxStream::underflows(&tx), 2);
+    }
+
+    #[test]
+    fn a_tx_stream_fault_still_ends_the_write() {
+        let (mut tx, _, _) = tx(vec![Ok(8)], vec![Err(error(ErrorCode::StreamError))]);
         let samples = vec![Sample::new(0.0, 0.0); 8];
         let failure = tx.write(&samples, Duration::from_millis(1), false);
-        assert!(matches!(failure, Err(DeviceError::Io(message)) if message.contains("underflow")));
+        assert!(matches!(failure, Err(DeviceError::Io(message)) if message.contains("tx status")));
     }
 
     #[test]

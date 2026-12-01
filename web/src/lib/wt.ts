@@ -17,29 +17,51 @@ export function webTransportUrl(info: WebTransportInfo, token: string | null): s
   return `https://${window.location.hostname}:${info.port}${WEBTRANSPORT_PATH}${query}`;
 }
 
+/** Cuts a stream into length-prefixed messages, copying each byte once into its message. */
 export class MessageSplitter {
-  private pending = new Uint8Array(0);
+  private readonly header = new Uint8Array(WEBTRANSPORT_LENGTH_BYTES);
+  private headerFilled = 0;
+  private body: Uint8Array | null = null;
+  private bodyFilled = 0;
 
   push(chunk: Uint8Array): Uint8Array[] {
-    const joined = new Uint8Array(this.pending.length + chunk.length);
-    joined.set(this.pending);
-    joined.set(chunk, this.pending.length);
     const messages: Uint8Array[] = [];
     let at = 0;
-    while (joined.length - at >= WEBTRANSPORT_LENGTH_BYTES) {
-      const length = new DataView(joined.buffer, at).getUint32(0, true);
-      if (length > MAX_MESSAGE_BYTES) {
-        throw new Error(`a ${length} byte message is over the limit`);
+    for (;;) {
+      if (this.body === null) {
+        at = this.fillHeader(chunk, at);
+        if (this.headerFilled < WEBTRANSPORT_LENGTH_BYTES) {
+          return messages;
+        }
+        this.body = new Uint8Array(this.announcedLength());
+        this.bodyFilled = 0;
       }
-      const end = at + WEBTRANSPORT_LENGTH_BYTES + length;
-      if (end > joined.length) {
-        break;
+      const taken = Math.min(this.body.length - this.bodyFilled, chunk.length - at);
+      this.body.set(chunk.subarray(at, at + taken), this.bodyFilled);
+      this.bodyFilled += taken;
+      at += taken;
+      if (this.bodyFilled < this.body.length) {
+        return messages;
       }
-      messages.push(joined.slice(at + WEBTRANSPORT_LENGTH_BYTES, end));
-      at = end;
+      messages.push(this.body);
+      this.body = null;
+      this.headerFilled = 0;
     }
-    this.pending = joined.slice(at);
-    return messages;
+  }
+
+  private fillHeader(chunk: Uint8Array, at: number): number {
+    const taken = Math.min(WEBTRANSPORT_LENGTH_BYTES - this.headerFilled, chunk.length - at);
+    this.header.set(chunk.subarray(at, at + taken), this.headerFilled);
+    this.headerFilled += taken;
+    return at + taken;
+  }
+
+  private announcedLength(): number {
+    const length = new DataView(this.header.buffer).getUint32(0, true);
+    if (length > MAX_MESSAGE_BYTES) {
+      throw new Error(`a ${length} byte message is over the limit`);
+    }
+    return length;
   }
 }
 

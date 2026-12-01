@@ -3,7 +3,12 @@ use serde_json::Value;
 use super::*;
 use crate::{
     ArrayCal, ArrayCalSource, ArrayGain, ArrayNode, FusionDecay, TriangulationParams,
+    event_output::valid_sql_identifier,
     hunt::HuntSweepParams,
+    patch::{TrunkBand, TrunkSearchRange},
+    preroll::pre_roll_valid,
+    rest::{AnnotationError, RecordingAnnotation},
+    transmit::TransmitSettings,
 };
 
 const WRITTEN: &str = include_str!("../../../../web/src/generated/limits.json");
@@ -29,6 +34,33 @@ fn checked<T: Default>(
 
 fn hunt(edit: impl FnOnce(&mut HuntSweepParams)) -> Option<&'static str> {
     checked(edit, HuntSweepParams::problem)
+}
+
+fn spaced(spacing_hz: u64) -> bool {
+    TrunkBand {
+        base_hz: 450_000_000,
+        spacing_hz,
+    }
+    .valid()
+}
+
+fn stepped(step_hz: u64) -> bool {
+    TrunkSearchRange {
+        start_hz: 450_000_000,
+        end_hz: 450_000_000,
+        step_hz,
+    }
+    .valid()
+}
+
+fn transmit(edit: impl FnOnce(&mut TransmitSettings)) -> Option<String> {
+    let mut settings = TransmitSettings::default();
+    edit(&mut settings);
+    settings.problem()
+}
+
+fn annotated(annotation: &RecordingAnnotation) -> Result<RecordingAnnotation, AnnotationError> {
+    annotation.normalized()
 }
 
 fn pilot(offset_hz: f64, bandwidth_hz: f64) -> bool {
@@ -247,4 +279,117 @@ fn hunt_sweep_validation_follows_the_limits() {
         hunt(|p| p.mount_offset_deg = limits.mount_offset_deg.min),
         None
     );
+}
+
+#[test]
+fn the_operator_limits_name_their_wire_constants() {
+    let json = parsed(&generated().expect("limits serialize"));
+    assert_eq!(
+        json["trunk"]["channel_map"],
+        crate::patch::MAX_TRUNK_CHANNEL_MAP
+    );
+    assert_eq!(
+        json["trunk"]["talkgroup_name_len"],
+        crate::trunk::MAX_TALKGROUP_NAME_LEN
+    );
+    assert_eq!(
+        json["trunk"]["auto_protocol"],
+        crate::trunk::AUTO_TRUNK_PROTOCOL
+    );
+    assert_eq!(
+        json["pre_roll"]["seed_s"],
+        crate::preroll::DEFAULT_PRE_ROLL_S
+    );
+    assert_eq!(
+        json["pre_roll"]["sample_bytes"],
+        crate::preroll::IQ_SAMPLE_BYTES
+    );
+    assert_eq!(
+        json["transmit"]["microphone_frame"],
+        crate::transmit::MAX_MICROPHONE_FRAME
+    );
+    assert_eq!(
+        json["recording"]["note_len"],
+        crate::rest::MAX_RECORDING_NOTE_LEN
+    );
+    assert_eq!(
+        json["position"]["nmea_baud"],
+        crate::position::DEFAULT_NMEA_BAUD
+    );
+    assert_eq!(
+        json["event_output"]["postgres_table"],
+        crate::event_output::DEFAULT_POSTGRES_TABLE
+    );
+}
+
+#[test]
+fn trunk_limits_follow_the_validation() {
+    let limits = TRUNK_LIMITS;
+    assert!(spaced(limits.band_spacing_hz.min));
+    assert!(spaced(limits.band_spacing_hz.max));
+    assert!(!spaced(limits.band_spacing_hz.min - 1));
+    assert!(!spaced(limits.band_spacing_hz.max + 1));
+    assert!(limits.band_spacing_hz.contains(limits.band_spacing_seed_hz));
+    assert!(stepped(limits.min_search_step_hz));
+    assert!(!stepped(limits.min_search_step_hz - 1));
+    assert!(limits.hang_s.contains(limits.hang_seed_s));
+    let hung = |hang_s| crate::TrunkNode {
+        hang_s,
+        ..crate::TrunkNode::default()
+    };
+    assert!(hung(limits.hang_s.min).valid());
+    assert!(hung(limits.hang_s.max).valid());
+    assert!(!hung(limits.hang_s.max + 1).valid());
+}
+
+#[test]
+fn pre_roll_and_transmit_limits_follow_the_validation() {
+    let pre_roll = PRE_ROLL_LIMITS;
+    assert!(pre_roll_valid(pre_roll.seconds.min));
+    assert!(pre_roll_valid(pre_roll.seconds.max));
+    assert!(!pre_roll_valid(pre_roll.seconds.max + 1));
+    assert!(pre_roll.seconds.contains(pre_roll.seed_s));
+    let limits = TRANSMIT_LIMITS;
+    for level_db in [limits.level_db.min, limits.level_db.max] {
+        assert_eq!(transmit(|s| s.level_db = level_db), None);
+    }
+    assert!(transmit(|s| s.level_db = limits.level_db.min - 1.0).is_some());
+    assert!(transmit(|s| s.level_db = limits.level_db.max + 0.5).is_some());
+    for timeout_s in [limits.timeout_s.min, limits.timeout_s.max] {
+        assert_eq!(transmit(|s| s.timeout_s = timeout_s), None);
+    }
+    assert!(transmit(|s| s.timeout_s = limits.timeout_s.min - 1).is_some());
+    assert!(transmit(|s| s.timeout_s = limits.timeout_s.max + 1).is_some());
+}
+
+#[test]
+fn recording_limits_follow_the_validation() {
+    let limits = RECORDING_LIMITS;
+    let note = |len: usize| RecordingAnnotation {
+        note: Some("n".repeat(len)),
+        ..RecordingAnnotation::default()
+    };
+    assert!(annotated(&note(limits.note_len)).is_ok());
+    assert_eq!(
+        annotated(&note(limits.note_len + 1)),
+        Err(AnnotationError::NoteLen(limits.note_len + 1))
+    );
+    let name = |len: usize| RecordingAnnotation {
+        name: Some("n".repeat(len)),
+        ..RecordingAnnotation::default()
+    };
+    assert!(annotated(&name(limits.name_len)).is_ok());
+    assert!(annotated(&name(limits.name_len + 1)).is_err());
+    let tags = |count: usize, len: usize| RecordingAnnotation {
+        tags: (0..count).map(|i| format!("{i:0>len$}")).collect(),
+        ..RecordingAnnotation::default()
+    };
+    assert!(annotated(&tags(limits.tags, limits.tag_len)).is_ok());
+    assert!(annotated(&tags(limits.tags + 1, limits.tag_len)).is_err());
+    assert!(annotated(&tags(1, limits.tag_len + 1)).is_err());
+}
+
+#[test]
+fn the_postgres_table_seed_is_a_table_the_output_accepts() {
+    assert!(valid_sql_identifier(EVENT_OUTPUT_LIMITS.postgres_table));
 }

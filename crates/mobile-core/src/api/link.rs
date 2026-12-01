@@ -298,7 +298,7 @@ mod tests {
                 message: "Not a control of this mission".to_owned()
             })
         );
-        let now = crate::pose::now_ms();
+        let now = crate::clock::PhoneClock::system().now_ms();
         core.push_location(LocationSample {
             t_unix_ms: now,
             lat: 52.52,

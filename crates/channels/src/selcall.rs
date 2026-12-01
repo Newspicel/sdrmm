@@ -143,25 +143,24 @@ impl NativeChannel for SelcallChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = params(&settings)?;
         Ok(Self {
-            demod: demodulator(),
-            audio: Vec::new(),
+            demod: demodulator().holding(ctx.largest_block),
+            audio: ctx.block(),
             decoder: Decoder::new(params.system),
         })
     }
 }
 
 impl Channel for SelcallChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         if params.system != self.decoder.system {
             self.decoder = Decoder::new(params.system);
         }
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.demod = demodulator();
-        self.decoder.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -210,21 +209,6 @@ impl Decoder {
             symbols: Vec::with_capacity(CALL_SYMBOLS),
             durations_ms: Vec::with_capacity(CALL_SYMBOLS),
         }
-    }
-
-    fn reset(&mut self) {
-        for tone in &mut self.bank {
-            tone.reset();
-        }
-        self.samples = 0;
-        self.candidate = None;
-        self.candidate_decisions = 0;
-        self.active = None;
-        self.active_decisions = 0;
-        self.silence_decisions = 0;
-        self.completed = false;
-        self.symbols.clear();
-        self.durations_ms.clear();
     }
 
     fn push(&mut self, sample: f32, out: &mut ChannelOutputs) {
@@ -350,6 +334,7 @@ fn selcall_trial() -> sdrmm_wire::SignalTrial {
 
 pub(crate) fn selcall_decoder() -> Native<SelcallParams> {
     let decoder = Native::new::<SelcallChannel>(|_| occupied_band())
+        .lossless("its text carries no check")
         .filter(|_| Ok(channel_filter()))
         .signatures(selcall_signatures)
         .trial(selcall_trial)
@@ -509,9 +494,7 @@ mod tests {
         let params = SelcallParams { system };
         let iq = synth::selcall::transmission(system, code, INPUT_RATE_HZ).unwrap();
         let mut channel = SelcallChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(ChannelParams::of(&params).expect("selcall settings")),
         )
         .unwrap();

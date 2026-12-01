@@ -61,7 +61,9 @@ impl Source {
             .expect("a base band frame");
         self.sent.extend(packets);
         let mut out = Vec::new();
-        codec.encode(&baseband, compact, &mut out);
+        codec
+            .encode(&baseband, compact, &mut out)
+            .expect("a full block");
         out
     }
 
@@ -85,7 +87,9 @@ impl Source {
             })
             .collect();
         let mut payload = Vec::with_capacity(size);
-        codec.encode_bundle(&basebands, &mut payload);
+        codec
+            .encode_bundle(&basebands, &mut payload)
+            .expect("full blocks");
         (code, payload)
     }
 

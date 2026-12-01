@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use num_complex::Complex;
-use sdrmm_decoder::{Channel, ChannelCtx, ChannelOutputs};
+use sdrmm_decoder::{Channel, ChannelCtx, ChannelOutputs, Tally};
 use sdrmm_modem_test_support::ber::perf::{
     CALIBRATION_BENCH, PerfBaseline, REGRESSION_FRACTION, compare_perf, host_id, load_baselines,
     missing_host_baseline, rows_for_host, save_baselines,
@@ -11,6 +11,8 @@ use sdrmm_test_support::{assert_no_alloc, measure_throughput};
 use sdrmm_wire::{ChannelParams, ChannelSettings};
 
 use sdrmm_channels::AirtimeSpan;
+
+use sdrmm_channels::{HrptParams, LrptMode, LrptParams};
 
 use sdrmm_channels::BleLink;
 
@@ -49,9 +51,20 @@ fn searching_signal(rate: f64) -> Vec<Complex<f32>> {
 }
 
 fn drive(rx: &mut dyn Channel, iq: &[Complex<f32>], outputs: &mut ChannelOutputs) {
+    drive_counted(rx, iq, outputs, &mut Tally::default());
+}
+
+/// Drives `iq` through `rx`, adding what each block booked lost to `lost`.
+fn drive_counted(
+    rx: &mut dyn Channel,
+    iq: &[Complex<f32>],
+    outputs: &mut ChannelOutputs,
+    lost: &mut Tally,
+) {
     for block in iq.chunks(BLOCK) {
         outputs.reset();
         rx.process(block, outputs);
+        *lost += outputs.losses();
     }
 }
 
@@ -64,7 +77,7 @@ fn survey() -> Vec<Row> {
         let settings = sdrmm_decoder::default_settings(&descriptor.type_id)
             .expect("every registered channel has defaults");
         let rate = descriptor.input_rate_hz;
-        let ctx = ChannelCtx { input_rate: rate };
+        let ctx = ChannelCtx::at(rate);
         let mut rx = sdrmm_decoder::create(ctx, &settings)
             .unwrap_or_else(|error| panic!("{} cannot be measured: {error}", descriptor.type_id));
         let seconds = match descriptor.type_id.as_str() {
@@ -210,8 +223,7 @@ fn the_cw_skimmer_allocates_nothing_while_it_searches_an_empty_band() {
         .find(|descriptor| descriptor.type_id == "cw_skimmer")
         .expect("descriptor");
     let rate = descriptor.input_rate_hz;
-    let mut rx =
-        sdrmm_decoder::create(ChannelCtx { input_rate: rate }, &settings).expect("receiver");
+    let mut rx = sdrmm_decoder::create(ChannelCtx::at(rate), &settings).expect("receiver");
     let mut iq = vec![Complex::new(0.0, 0.0); (rate as usize).max(BLOCK)];
     sdrmm_modem::synth::add_noise(&mut iq, 0x5EED, NOISE_AMPLITUDE);
     let mut outputs = ChannelOutputs::default();
@@ -225,15 +237,17 @@ fn the_cw_skimmer_allocates_nothing_while_it_searches_an_empty_band() {
 fn the_stanag_identifier_allocates_nothing_while_it_analyses_windows() {
     let settings = sdrmm_decoder::default_settings("stanag").expect("settings");
     let rate = sdrmm_decoder::input_rate(&settings.params);
-    let mut rx =
-        sdrmm_decoder::create(ChannelCtx { input_rate: rate }, &settings).expect("receiver");
+    let mut rx = sdrmm_decoder::create(ChannelCtx::at(rate), &settings).expect("receiver");
     let mut iq = vec![Complex::new(0.0, 0.0); (rate * 3.0) as usize];
     sdrmm_modem::synth::add_noise(&mut iq, 0x5EED, NOISE_AMPLITUDE);
     let mut outputs = ChannelOutputs::default();
-    drive(rx.as_mut(), &iq, &mut outputs);
-    assert_no_alloc("stanag", || drive(rx.as_mut(), &iq, &mut outputs));
+    let mut lost = Tally::default();
+    drive_counted(rx.as_mut(), &iq, &mut outputs, &mut lost);
+    assert_no_alloc("stanag", || {
+        drive_counted(rx.as_mut(), &iq, &mut outputs, &mut lost);
+    });
     assert!(outputs.events.is_empty());
-    assert_eq!(rx.rejected(), 0);
+    assert_eq!(lost.rejected(), 0);
 }
 
 #[test]
@@ -245,8 +259,7 @@ fn analog_channels_allocate_nothing_after_warmup_and_exceed_realtime() {
             .find(|descriptor| descriptor.type_id == type_id)
             .expect("descriptor");
         let rate = descriptor.input_rate_hz;
-        let mut rx =
-            sdrmm_decoder::create(ChannelCtx { input_rate: rate }, &settings).expect("receiver");
+        let mut rx = sdrmm_decoder::create(ChannelCtx::at(rate), &settings).expect("receiver");
         let iq = searching_signal(rate);
         let mut outputs = ChannelOutputs::default();
         for _ in 0..4 {
@@ -265,8 +278,7 @@ fn analog_channels_allocate_nothing_after_warmup_and_exceed_realtime() {
 fn lora_allocates_nothing_while_every_spreading_factor_searches() {
     let settings = sdrmm_decoder::default_settings("lora").expect("settings");
     let rate = sdrmm_decoder::input_rate(&settings.params);
-    let mut rx =
-        sdrmm_decoder::create(ChannelCtx { input_rate: rate }, &settings).expect("receiver");
+    let mut rx = sdrmm_decoder::create(ChannelCtx::at(rate), &settings).expect("receiver");
     let iq = searching_signal(rate);
     let mut outputs = ChannelOutputs::default();
     for _ in 0..4 {
@@ -294,24 +306,22 @@ fn gsm_allocates_nothing_while_it_tracks_a_quiet_cell() {
         frequency_hz: 1_847_800_000.0,
         ..sdrmm_decoder::default_settings("gsm").expect("settings")
     };
-    let mut rx = sdrmm_decoder::create(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
-        &settings,
-    )
-    .expect("receiver");
+    let mut rx = sdrmm_decoder::create(ChannelCtx::at(INPUT_RATE_HZ), &settings).expect("receiver");
     let mut outputs = ChannelOutputs::default();
     let (warmup, tracked) = iq.split_at(iq.len() / 2);
     let mut decoded = 0;
+    let mut lost = Tally::default();
     for block in warmup.chunks(BLOCK) {
         outputs.reset();
         rx.process(block, &mut outputs);
         decoded += outputs.events.len();
+        lost += outputs.losses();
     }
     assert_eq!(decoded, 2);
-    assert_no_alloc("gsm", || drive(rx.as_mut(), tracked, &mut outputs));
-    assert_eq!(rx.rejected(), 0);
+    assert_no_alloc("gsm", || {
+        drive_counted(rx.as_mut(), tracked, &mut outputs, &mut lost);
+    });
+    assert_eq!(lost.rejected(), 0);
 }
 
 fn remote_id_settings(link: RemoteIdLink) -> ChannelSettings {
@@ -384,8 +394,7 @@ fn remote_id_allocates_nothing_on_a_busy_channel_without_remote_id() {
     ] {
         let settings = remote_id_settings(link);
         let rate = sdrmm_decoder::input_rate(&settings.params);
-        let mut rx =
-            sdrmm_decoder::create(ChannelCtx { input_rate: rate }, &settings).expect("receiver");
+        let mut rx = sdrmm_decoder::create(ChannelCtx::at(rate), &settings).expect("receiver");
         let iq = match link {
             RemoteIdLink::Wifi => busy_wifi(rate),
             _ => busy_bluetooth(rate, link == RemoteIdLink::BluetoothBand),
@@ -406,8 +415,7 @@ fn remote_id_allocates_nothing_while_every_link_searches() {
     ] {
         let settings = remote_id_settings(link);
         let rate = sdrmm_decoder::input_rate(&settings.params);
-        let mut rx =
-            sdrmm_decoder::create(ChannelCtx { input_rate: rate }, &settings).expect("receiver");
+        let mut rx = sdrmm_decoder::create(ChannelCtx::at(rate), &settings).expect("receiver");
         let iq = searching_signal(rate);
         let mut outputs = ChannelOutputs::default();
         for _ in 0..4 {
@@ -425,8 +433,7 @@ fn ble_allocates_nothing_once_every_device_is_known() {
             ..sdrmm_decoder::default_settings("ble").expect("settings")
         };
         let rate = link.input_rate_hz();
-        let mut rx =
-            sdrmm_decoder::create(ChannelCtx { input_rate: rate }, &settings).expect("receiver");
+        let mut rx = sdrmm_decoder::create(ChannelCtx::at(rate), &settings).expect("receiver");
         let iq = busy_bluetooth(rate, link == BleLink::Band);
         let mut outputs = ChannelOutputs::default();
         drive(rx.as_mut(), &iq, &mut outputs);
@@ -466,8 +473,7 @@ fn airtime_decoders_allocate_nothing_and_keep_up_at_every_span() {
         for span in [AirtimeSpan::Mhz20, AirtimeSpan::Mhz40, AirtimeSpan::Mhz80] {
             let settings = airtime_settings(type_id, span);
             let rate = span.sample_rate_hz();
-            let mut rx = sdrmm_decoder::create(ChannelCtx { input_rate: rate }, &settings)
-                .expect("receiver");
+            let mut rx = sdrmm_decoder::create(ChannelCtx::at(rate), &settings).expect("receiver");
             let mut iq = busy_wifi(rate);
             iq.resize((rate * 0.02) as usize, Complex::new(0.0, 0.0));
             sdrmm_modem::synth::add_noise(&mut iq, 0x5EED, 0.02);
@@ -494,8 +500,7 @@ fn measurement_channels_allocate_nothing_between_reports() {
     for type_id in ["noise_figure", "per", "sid"] {
         let settings = sdrmm_decoder::default_settings(type_id).expect("settings");
         let rate = sdrmm_decoder::input_rate(&settings.params);
-        let mut rx =
-            sdrmm_decoder::create(ChannelCtx { input_rate: rate }, &settings).expect("receiver");
+        let mut rx = sdrmm_decoder::create(ChannelCtx::at(rate), &settings).expect("receiver");
         let iq = searching_signal(rate);
         let mut outputs = ChannelOutputs::default();
         for _ in 0..2 {
@@ -506,12 +511,62 @@ fn measurement_channels_allocate_nothing_between_reports() {
     }
 }
 
+/// Drives `iq` past `primed` of its length, then measures to `until`, as a watched channel runs:
+/// a viewer lets go of each live picture by the next block. Returns the redraws measured.
+fn redraws_without_allocating(
+    label: &str,
+    rx: &mut dyn Channel,
+    iq: &[Complex<f32>],
+    (primed, until): (f64, f64),
+) -> usize {
+    let at = |share: f64| (iq.len() as f64 * share) as usize / BLOCK * BLOCK;
+    let mut outputs = ChannelOutputs::default();
+    drive(rx, &iq[..at(primed)], &mut outputs);
+    let mut redraws = 0;
+    assert_no_alloc(label, || {
+        for block in iq[at(primed)..at(until)].chunks(BLOCK) {
+            outputs.reset();
+            rx.process(block, &mut outputs);
+            redraws += outputs.video().len();
+        }
+    });
+    assert!(
+        outputs.images().is_empty(),
+        "{label} finished inside the measure"
+    );
+    redraws
+}
+
+#[test]
+fn watched_weather_passes_redraw_without_allocating() {
+    let params = HrptParams::default();
+    let settings = ChannelSettings {
+        params: ChannelParams::new("hrpt", &params).expect("hrpt settings"),
+        ..sdrmm_decoder::default_settings("hrpt").expect("settings")
+    };
+    let rate = sdrmm_decoder::input_rate(&settings.params);
+    let mut rx = sdrmm_decoder::create(ChannelCtx::at(rate), &settings).expect("hrpt");
+    let iq = sdrmm_channels::synth::hrpt::transmission(params.satellite, 80, rate, -8_000.0);
+    let redraws = redraws_without_allocating("hrpt", rx.as_mut(), &iq, (0.35, 0.9));
+    assert!(redraws >= 2, "hrpt redrew {redraws} times");
+
+    let mode = LrptMode::Oqpsk72;
+    let settings = ChannelSettings {
+        params: ChannelParams::new("lrpt", &LrptParams { mode }).expect("lrpt settings"),
+        ..sdrmm_decoder::default_settings("lrpt").expect("settings")
+    };
+    let rate = sdrmm_decoder::input_rate(&settings.params);
+    let mut rx = sdrmm_decoder::create(ChannelCtx::at(rate), &settings).expect("lrpt");
+    let iq = sdrmm_channels::synth::lrpt::transmission(mode, 12, rate);
+    let redraws = redraws_without_allocating("lrpt", rx.as_mut(), &iq, (0.35, 0.9));
+    assert!(redraws >= 2, "lrpt redrew {redraws} times");
+}
+
 #[test]
 fn ism_sensors_allocate_nothing_while_listening_to_noise() {
     let settings = sdrmm_decoder::default_settings("ism").expect("settings");
     let rate = sdrmm_decoder::input_rate(&settings.params);
-    let mut rx =
-        sdrmm_decoder::create(ChannelCtx { input_rate: rate }, &settings).expect("receiver");
+    let mut rx = sdrmm_decoder::create(ChannelCtx::at(rate), &settings).expect("receiver");
     let iq = searching_signal(rate);
     let mut outputs = ChannelOutputs::default();
     drive(rx.as_mut(), &iq, &mut outputs);
@@ -524,8 +579,7 @@ fn packet_decoders_allocate_nothing_while_listening_to_noise() {
     for type_id in ["aprs", "bss"] {
         let settings = sdrmm_decoder::default_settings(type_id).expect("settings");
         let rate = sdrmm_decoder::input_rate(&settings.params);
-        let mut rx =
-            sdrmm_decoder::create(ChannelCtx { input_rate: rate }, &settings).expect("receiver");
+        let mut rx = sdrmm_decoder::create(ChannelCtx::at(rate), &settings).expect("receiver");
         let iq = searching_signal(rate);
         let mut outputs = ChannelOutputs::default();
         drive(rx.as_mut(), &iq, &mut outputs);
@@ -538,8 +592,7 @@ fn packet_decoders_allocate_nothing_while_listening_to_noise() {
 fn wmbus_allocates_nothing_while_listening_to_noise() {
     let settings = sdrmm_decoder::default_settings("wmbus").expect("settings");
     let rate = sdrmm_decoder::input_rate(&settings.params);
-    let mut rx =
-        sdrmm_decoder::create(ChannelCtx { input_rate: rate }, &settings).expect("receiver");
+    let mut rx = sdrmm_decoder::create(ChannelCtx::at(rate), &settings).expect("receiver");
     let iq = searching_signal(rate);
     let mut outputs = ChannelOutputs::default();
     drive(rx.as_mut(), &iq, &mut outputs);
@@ -552,8 +605,7 @@ fn tetra_allocates_nothing_while_it_follows_an_idle_cell() {
     use sdrmm_channels::synth::tetra::{Cell, Downlink};
     let settings = sdrmm_decoder::default_settings("tetra").expect("settings");
     let rate = sdrmm_decoder::input_rate(&settings.params);
-    let mut rx =
-        sdrmm_decoder::create(ChannelCtx { input_rate: rate }, &settings).expect("receiver");
+    let mut rx = sdrmm_decoder::create(ChannelCtx::at(rate), &settings).expect("receiver");
     let mut downlink = Downlink::new(Cell::default());
     for _ in 0..8 {
         downlink.idle();
@@ -567,17 +619,19 @@ fn tetra_allocates_nothing_while_it_follows_an_idle_cell() {
     let iq = downlink.modulate();
     let (warmup, rest) = iq.split_at(iq.len() / 2);
     let mut outputs = ChannelOutputs::default();
-    drive(rx.as_mut(), warmup, &mut outputs);
-    assert_no_alloc("tetra", || drive(rx.as_mut(), rest, &mut outputs));
-    assert_eq!(rx.rejected(), 0);
+    let mut lost = Tally::default();
+    drive_counted(rx.as_mut(), warmup, &mut outputs, &mut lost);
+    assert_no_alloc("tetra", || {
+        drive_counted(rx.as_mut(), rest, &mut outputs, &mut lost);
+    });
+    assert_eq!(lost.rejected(), 0);
 }
 
 #[test]
 fn the_gps_receiver_allocates_nothing_while_it_tracks_and_searches() {
     let settings = sdrmm_decoder::default_settings("gnss").expect("settings");
     let rate = sdrmm_decoder::input_rate(&settings.params);
-    let mut rx =
-        sdrmm_decoder::create(ChannelCtx { input_rate: rate }, &settings).expect("receiver");
+    let mut rx = sdrmm_decoder::create(ChannelCtx::at(rate), &settings).expect("receiver");
     let mut iq = vec![Complex::new(0.0, 0.0); (rate * 2.0) as usize];
     sdrmm_modem::synth::add_noise(&mut iq, 0x5EED, 0.5);
     for (prn, doppler, start) in [

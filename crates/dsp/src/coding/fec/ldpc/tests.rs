@@ -230,8 +230,14 @@ fn kernels() -> Vec<Kernel> {
 #[test]
 fn every_kernel_updates_a_layer_bit_exactly() {
     let mut state = 0x51d;
-    for (degree, stride) in [(3, 16), (7, 368), (11, 368), (30, 48)] {
+    for (degree, stride, unit) in [
+        (3, 16, 512.0),
+        (7, 368, 96.0),
+        (11, 368, 3.0),
+        (30, 48, 0.0),
+    ] {
         let rows = degree * stride;
+        let correction = Correction::new(unit);
         let mut sample = || match next(&mut state) % 16 {
             0 => i16::MIN,
             1 => i16::MAX,
@@ -245,15 +251,104 @@ fn every_kernel_updates_a_layer_bit_exactly() {
             .into_iter()
             .map(|kernel| {
                 let mut gathered = gathered.clone();
-                let mut extrinsic = vec![0; rows];
                 let mut messages = messages.clone();
-                let unsatisfied =
-                    kernel.update(stride, &mut gathered, &mut extrinsic, &mut messages);
-                (unsatisfied, gathered, extrinsic, messages)
+                let unsatisfied = kernel.update(stride, correction, &mut gathered, &mut messages);
+                (unsatisfied, gathered, messages)
             })
             .collect();
         for outcome in &outcomes[1..] {
             assert!(*outcome == outcomes[0], "degree {degree}");
         }
     }
+}
+
+const UNIT: f32 = 256.0;
+
+/// What sum-product sends back to each input of one check.
+fn sum_product(inputs: &[f32]) -> Vec<f32> {
+    (0..inputs.len())
+        .map(|skipped| {
+            let product: f64 = inputs
+                .iter()
+                .enumerate()
+                .filter(|&(index, _)| index != skipped)
+                .map(|(_, &input)| (f64::from(input) / 2.0).tanh())
+                .product();
+            (2.0 * product.atanh()) as f32
+        })
+        .collect()
+}
+
+/// The messages every kernel sends back to `inputs`, one check wide, in log-likelihood ratios.
+fn check_messages(inputs: &[f32]) -> Vec<f32> {
+    let stride = 16;
+    let rows = inputs.len() * stride;
+    let outcomes: Vec<Vec<i16>> = kernels()
+        .into_iter()
+        .map(|kernel| {
+            let mut gathered: Vec<i16> = inputs
+                .iter()
+                .flat_map(|&input| [(input * UNIT).round() as i16; 16])
+                .collect();
+            let mut messages = vec![0; rows];
+            kernel.update(stride, Correction::new(UNIT), &mut gathered, &mut messages);
+            messages
+        })
+        .collect();
+    for outcome in &outcomes[1..] {
+        assert_eq!(outcome, &outcomes[0]);
+    }
+    outcomes[0]
+        .iter()
+        .step_by(stride)
+        .map(|&message| f32::from(message) / UNIT)
+        .collect()
+}
+
+#[test]
+fn a_check_of_up_to_four_sends_close_to_what_sum_product_would() {
+    for inputs in [
+        vec![0.3, -0.5, 0.8],
+        vec![0.2, 0.2, -0.2, 0.2],
+        vec![-1.5, 0.4, 2.5, -0.9],
+        vec![3.0, -6.0, 0.1, 9.0],
+        vec![12.0, 14.0, -13.0, 40.0],
+    ] {
+        let sent = check_messages(&inputs);
+        for (index, (sent, exact)) in sent.iter().zip(sum_product(&inputs)).enumerate() {
+            assert!(
+                (sent - exact).abs() < 0.2,
+                "{inputs:?} input {index}: {sent} for {exact}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_wide_check_never_sends_more_than_min_sum_nor_less_than_sum_product() {
+    let inputs = [0.9, -2.0, 1.4, 3.3, -0.6, 2.8, 5.0, -1.1, 4.2];
+    let sent = check_messages(&inputs);
+    for (index, (sent, exact)) in sent.iter().zip(sum_product(&inputs)).enumerate() {
+        let weakest_other = inputs
+            .iter()
+            .enumerate()
+            .filter(|&(other, _)| other != index)
+            .map(|(_, input)| input.abs())
+            .fold(f32::MAX, f32::min);
+        assert!(sent.abs() <= weakest_other, "input {index}: {sent}");
+        assert!(sent.abs() >= exact.abs() - 0.05, "input {index}: {sent}");
+        assert_eq!(sent.is_sign_negative(), exact.is_sign_negative());
+    }
+}
+
+#[test]
+fn a_zero_correction_leaves_plain_min_sum() {
+    assert_eq!(Correction::new(0.0), Correction::default());
+    assert_ne!(Correction::new(512.0), Correction::new(256.0));
+    let mut gathered = [500i16, -700, 600, 900];
+    let mut messages = [0; 4];
+    let unsatisfied = Kernel::Scalar.update(1, Correction::default(), &mut gathered, &mut messages);
+    assert_eq!(unsatisfied, 1);
+    assert_eq!(messages, [-600, 500, -500, -500]);
+    assert_eq!(gathered, messages);
 }

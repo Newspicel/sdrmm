@@ -2,6 +2,7 @@
 //! channel the stream runs on in 64-bit codewords, each slot's system codeword ending in the next
 //! SYNC.
 
+use sdrmm_decoder::Tally;
 use sdrmm_dsp::SyncDetector;
 use sdrmm_wire::DvFrame;
 
@@ -18,6 +19,11 @@ const MAX_DATA: usize = 4;
 const RECENT: usize = 8;
 /// A message repeated within two seconds at 1200 bit/s is shown once.
 const REPEAT_BITS: u64 = 2_400;
+
+/// The most frames `bits` bits finish: a codeword ends one message and may be all of the next.
+pub(crate) const fn most_frames(bits: usize) -> usize {
+    2 * bits.div_ceil(CODEWORD_BITS)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lock {
@@ -59,7 +65,7 @@ pub(crate) struct Framer {
     recent: [(u64, u64); RECENT],
     next_recent: usize,
     clock: u64,
-    rejected: u32,
+    pub(crate) lost: Tally,
 }
 
 impl Framer {
@@ -84,24 +90,8 @@ impl Framer {
             recent: [(u64::MAX, 0); RECENT],
             next_recent: 0,
             clock: 0,
-            rejected: 0,
+            lost: Tally::default(),
         }
-    }
-
-    pub(crate) fn reset(&mut self) {
-        self.control_sync.reset();
-        self.traffic_sync.reset();
-        self.lock = Lock::Hunting;
-        if self.pending.take().is_some() {
-            self.rejected = self.rejected.saturating_add(1);
-        }
-        self.system = None;
-        self.recent = [(u64::MAX, 0); RECENT];
-    }
-
-    /// Codewords that failed their check right after a sync, and messages cut short.
-    pub(crate) const fn rejected(&self) -> u32 {
-        self.rejected
     }
 
     /// Takes one soft bit, positive for a one.
@@ -201,7 +191,7 @@ impl Framer {
 
     fn miss(&mut self, misses: u8, fresh: bool, frames: &mut Vec<DvFrame>) {
         if fresh {
-            self.rejected = self.rejected.saturating_add(1);
+            self.lost.reject(1);
         }
         let misses = misses + 1;
         if misses >= MAX_MISSES {
@@ -234,7 +224,7 @@ impl Framer {
 
     fn finish(&mut self, pending: &Pending, frames: &mut Vec<DvFrame>) {
         if !pending.complete() {
-            self.rejected = self.rejected.saturating_add(1);
+            self.lost.reject(1);
         }
         if pending.len == 0 && self.repeated(pending.info) {
             return;

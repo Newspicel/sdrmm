@@ -73,6 +73,22 @@ pub trait NativeModulator: Modulator + Sized + 'static {
     fn new(settings: &Self::Settings) -> Result<Self, EncoderError>;
 }
 
+/// An encoder's typed settings checked against `form`, and against the wire: a value JSON
+/// cannot carry, such as a NaN, is refused. For a modulator's own constructor, which a caller
+/// can reach without going through its encoder.
+pub fn settings_within<S: Serialize + DeserializeOwned>(
+    type_id: &str,
+    settings: &S,
+    form: fn() -> Vec<SettingField>,
+) -> Result<(), EncoderError> {
+    let refused = |reason: String| EncoderError::settings(type_id, reason);
+    let carried = serde_json::to_value(settings).map_err(|error| refused(error.to_string()))?;
+    sdrmm_wire::check_form(type_id, &carried, &form()).map_err(refused)?;
+    S::deserialize(&carried)
+        .map(drop)
+        .map_err(|error| refused(error.to_string()))
+}
+
 /// An encoder's settings as a node stores them: its type id and its own settings object.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EncoderParams {
@@ -191,6 +207,12 @@ where
                 got: params.type_id.clone(),
             });
         }
+        sdrmm_wire::check_form(
+            &params.type_id,
+            &params.settings,
+            &self.descriptor().settings,
+        )
+        .map_err(|reason| EncoderError::settings(&params.type_id, reason))?;
         params.parse()
     }
 

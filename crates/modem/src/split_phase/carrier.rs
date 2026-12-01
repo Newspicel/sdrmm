@@ -2,16 +2,14 @@ use std::f32::consts::{PI, TAU};
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use num_complex::Complex;
-use sdrmm_dsp::{LoopFilter, fast_arg};
+use sdrmm_dsp::{LockGate, LoopFilter, fast_arg};
 
 /// The loop updates once per block of this many hertz worth of samples, which also bounds
 /// its pull-in to half of it either side.
 const BLOCK_RATE_HZ: f64 = 160_000.0;
 const FREQ_LIMIT: f64 = 0.45;
 const FLL_GAIN: f64 = 0.1;
-const LOCK_SMOOTHING: f32 = 1.0 / 64.0;
-const LOCK_ENTER: f32 = 0.8;
-const LOCK_LEAVE: f32 = 0.5;
+const LOCK: LockGate = LockGate::new(1.0 / 64.0, 0.8, 0.5);
 
 /// Holds the residual carrier of a phase-modulated downlink at zero phase. The split-phase
 /// data has no power near the carrier, so each block's mean is the carrier alone: its angle
@@ -24,8 +22,7 @@ pub struct ResidualCarrier {
     previous: Complex<f32>,
     phase: f32,
     step: f32,
-    lock: f32,
-    locked: bool,
+    lock: LockGate,
     sample_rate: f64,
 }
 
@@ -42,8 +39,7 @@ impl ResidualCarrier {
             previous: Complex::default(),
             phase: 0.0,
             step: 0.0,
-            lock: 0.0,
-            locked: false,
+            lock: LOCK,
             sample_rate,
         }
     }
@@ -55,13 +51,12 @@ impl ResidualCarrier {
         self.previous = Complex::default();
         self.phase = 0.0;
         self.step = 0.0;
-        self.lock = 0.0;
-        self.locked = false;
+        self.lock.reset();
     }
 
     #[must_use]
     pub fn locked(&self) -> bool {
-        self.locked
+        self.lock.locked()
     }
 
     /// The carrier's offset from the channel centre.
@@ -96,23 +91,13 @@ impl ResidualCarrier {
             return;
         }
         let error = fast_arg(mean);
-        self.track_lock(error);
-        if !self.locked && self.previous.norm_sqr() > 0.0 {
+        let locked = self.lock.update(error.cos());
+        if !locked && self.previous.norm_sqr() > 0.0 {
             let turn = f64::from(fast_arg(mean * self.previous.conj()));
-            let pulled = self.filter.freq_norm() + FLL_GAIN * turn / std::f64::consts::TAU;
-            self.filter.reset(pulled);
+            self.filter.pull(FLL_GAIN * turn);
         }
         self.previous = mean;
         let per_block = self.filter.advance(f64::from(error));
         self.step = (per_block / self.block as f64) as f32;
-    }
-
-    fn track_lock(&mut self, error: f32) {
-        self.lock += (error.cos() - self.lock) * LOCK_SMOOTHING;
-        self.locked = if self.locked {
-            self.lock > LOCK_LEAVE
-        } else {
-            self.lock > LOCK_ENTER
-        };
     }
 }

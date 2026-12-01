@@ -3,32 +3,32 @@
   "points": [
     {
       "ebn0_db": 10.0,
-      "errors": 2419,
-      "trials": 163840
+      "errors": 47197,
+      "trials": 3276800
     },
     {
       "ebn0_db": 11.0,
-      "errors": 2046,
-      "trials": 262144
+      "errors": 26545,
+      "trials": 3276800
     },
     {
       "ebn0_db": 12.0,
-      "errors": 2134,
-      "trials": 524288
+      "errors": 13524,
+      "trials": 3276800
     },
     {
       "ebn0_db": 13.0,
-      "errors": 2051,
-      "trials": 1146880
+      "errors": 5876,
+      "trials": 3276800
     },
     {
       "ebn0_db": 14.0,
-      "errors": 2003,
-      "trials": 3211264
+      "errors": 2035,
+      "trials": 3276800
     },
     {
       "ebn0_db": 15.0,
-      "errors": 687,
+      "errors": 686,
       "trials": 4030464
     },
     {

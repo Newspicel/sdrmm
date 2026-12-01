@@ -17,14 +17,18 @@ use sdrmm_wire::{
     WorkspaceState, array::MAX_ARRAY_LANES,
 };
 
-use crate::{AppState, resolved::Resolved, rest::AppError};
+use crate::{
+    AppState,
+    resolved::Resolved,
+    rest::AppError,
+    supervise::Restart,
+    workspace::{self, Turned},
+};
 
 mod pump;
 mod recording;
 
-pub(crate) use recording::follow as follow_recordings;
-#[cfg(test)]
-pub(crate) use recording::settle as settle_recordings;
+pub(crate) use recording::FOLLOWER as RECORDINGS;
 
 #[cfg(test)]
 pub(crate) use pump::handle;
@@ -563,10 +567,14 @@ pub(crate) fn start_pump(state: &AppState) {
     if state.arrays.pumping.swap(true, Ordering::AcqRel) {
         return;
     }
-    let events = state.engine.subscribe_arrays();
-    let positions = state.gps.subscribe();
     let pumped = state.clone();
-    let _detached = crate::spawn_task("sdrmm-arrays", move || pump::run(pumped, events, positions));
+    state.supervisor.keep("arrays", Restart::OnPanic, move || {
+        pump::run(
+            pumped.clone(),
+            pumped.engine.subscribe_arrays(),
+            pumped.gps.subscribe(),
+        )
+    });
 }
 
 fn forward_pose(state: &AppState, position: &str, fix: Option<&PositionFix>) {
@@ -636,15 +644,44 @@ fn refusal(state: &AppState, node: &str, error: EngineError) -> AppError {
     }
 }
 
+/// Retunes an Array as one step of `author`'s history, the way a radio's settings are.
 pub(crate) fn tune(
     state: &AppState,
     node: &str,
     request: ArrayTuneRequest,
+    author: Option<&str>,
 ) -> Result<(), AppError> {
-    state
-        .engine
-        .tune_array(node, request)
-        .map_err(|error| refusal(state, node, error))
+    let _serialized = crate::rest::lock_gate(&state.apply_gate);
+    workspace::recorded(state, Turned::Array(node), author, || {
+        state
+            .engine
+            .tune_array(node, request)
+            .map_err(|error| refusal(state, node, error))
+    })
+}
+
+/// Tunes every running Array the canvas draws back to the tune `saved` holds, after undo or redo
+/// reached a step that moved one. An Array not running takes the saved tune when it next binds.
+pub(crate) fn restore_tunes(state: &AppState, graph: &PatchGraph, saved: &WorkspaceState) {
+    for status in state.engine.array_statuses() {
+        let Some(held) = saved.array(&status.node) else {
+            continue;
+        };
+        let live = ArrayTune {
+            center_hz: status.center_hz,
+            gain: status.gain,
+        };
+        if graph.node(&status.node).is_none() || live == held.tune {
+            continue;
+        }
+        let request = ArrayTuneRequest {
+            center_hz: Some(held.tune.center_hz),
+            gain: Some(held.tune.gain),
+        };
+        if let Err(err) = state.engine.tune_array(&status.node, request) {
+            tracing::warn!(%err, node = status.node, "could not step an array back");
+        }
+    }
 }
 
 pub(crate) fn calibrate(state: &AppState, node: &str) -> Result<(), AppError> {

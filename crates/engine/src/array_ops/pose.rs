@@ -10,7 +10,7 @@ const MIN_RATE_SPAN_NS: i64 = 20_000_000;
 const MAX_RATE_SPAN_NS: i64 = 2_000_000_000;
 const HEADING_SIGMA_DEG: f64 = 10.0;
 const MOVING_MPS: f64 = 1.0;
-const MAX_POSE_LAG_NS: i64 = 2_000_000_000;
+const WALL_STEP_NS: u64 = 1_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PoseView {
@@ -22,6 +22,7 @@ pub(crate) struct PoseView {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PoseTrack {
     clock: PoseClock,
+    wall_lead_ns: Option<i64>,
     turn_from: Option<(f64, i64)>,
     last: Option<PoseView>,
     lost_ns: Option<i64>,
@@ -74,8 +75,11 @@ impl PoseTrack {
                 moving: false,
             };
         };
-        let host_ns = fix_time_ns(&fix.time)
-            .map_or(received_ns, |fix_ns| self.host_time(fix_ns, received_ns));
+        let host_ns = fix_time_ns(&fix.time).map_or(received_ns, |fix_ns| {
+            let on_host_ns = fix_ns.saturating_sub(self.wall_lead_ns());
+            self.clock
+                .taken_ns(on_host_ns, received_ns, fix.time_synced)
+        });
         let host_ns = self
             .lost_ns
             .take()
@@ -110,14 +114,14 @@ impl PoseTrack {
         }
     }
 
-    fn host_time(&mut self, fix_ns: i64, received_ns: i64) -> i64 {
-        let mapped = self.clock.map(fix_ns, received_ns);
-        let trusted = fix_ns.saturating_sub(wall_minus_host_ns());
-        if (0..=MAX_POSE_LAG_NS).contains(&received_ns.saturating_sub(trusted)) {
-            trusted
-        } else {
-            mapped
-        }
+    /// The wall clock's lead over the host clock. Two reads never agree to the nanosecond, so
+    /// one is held until the wall clock is set.
+    fn wall_lead_ns(&mut self) -> i64 {
+        let read = wall_minus_host_ns();
+        let held = self
+            .wall_lead_ns
+            .filter(|held| held.abs_diff(read) < WALL_STEP_NS);
+        *self.wall_lead_ns.insert(held.unwrap_or(read))
     }
 
     fn derived_rate(&self, heading_deg: Option<f64>, host_ns: i64) -> Option<f32> {

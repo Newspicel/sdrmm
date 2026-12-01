@@ -39,6 +39,26 @@ describe("MessageSplitter", () => {
     }
   });
 
+  it("copies a large message read in small chunks once, not per chunk", () => {
+    const body = new Uint8Array(8 * 1024 * 1024);
+    for (let at = 0; at < body.length; at++) {
+      body[at] = at % 251;
+    }
+    const header = new Uint8Array(4);
+    new DataView(header.buffer).setUint32(0, body.length, true);
+    const stream = joined(header, body, lengthPrefixed("after"));
+    const splitter = new MessageSplitter();
+    const messages: Uint8Array[] = [];
+    for (let at = 0; at < stream.length; at += 1024) {
+      messages.push(...splitter.push(stream.subarray(at, at + 1024)));
+    }
+    expect(messages).toHaveLength(2);
+    const [large, after] = messages;
+    expect(large?.length).toBe(body.length);
+    expect(large?.findIndex((byte, at) => byte !== body[at])).toBe(-1);
+    expect(texts(after === undefined ? [] : [after])).toEqual(["after"]);
+  });
+
   it("refuses a length no frame can have", () => {
     const splitter = new MessageSplitter();
     expect(() => splitter.push(Uint8Array.of(0xff, 0xff, 0xff, 0xff))).toThrow(/over the limit/);

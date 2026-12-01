@@ -1,4 +1,5 @@
 import type { AccountKind } from "../../lib/accounts";
+import { EVENT_OUTPUT_LIMITS } from "../../lib/limits";
 import type { EventOutputTarget, FeedEntry } from "../../lib/types";
 
 export const OUTPUT_SERVICES = [
@@ -109,7 +110,7 @@ export function newOutputTarget(
     case "mqtt":
       return { service, account: "", topic: "" };
     case "postgres":
-      return { service, account: "", table: "sdrmm_events" };
+      return { service, account: "", table: EVENT_OUTPUT_LIMITS.postgres_table };
     case "influx":
       return { service, account: "", bucket: "" };
   }

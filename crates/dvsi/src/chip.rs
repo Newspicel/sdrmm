@@ -123,6 +123,13 @@ impl Chip {
         self.control(channel, &fields, &[rate_id, field::INIT])
     }
 
+    /// Forgets a half-read answer, so the next request starts clean.
+    pub(crate) fn resync(&mut self) -> Result<(), ChipError> {
+        self.deframer.clear();
+        self.port.discard_input()?;
+        Ok(())
+    }
+
     /// Restarts the decoder of `channel` between calls.
     pub fn restart_decoder(&mut self, channel: u8) -> Result<(), ChipError> {
         self.control(channel, &[field::INIT, init::DECODER], &[field::INIT])

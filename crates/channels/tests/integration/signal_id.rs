@@ -352,13 +352,20 @@ mod chirp {
 
 mod confirm {
 
+    use std::time::{Duration, Instant};
+
     use num_complex::Complex;
     use sdrmm_decoder::signal_id::{
         Catalog,
-        confirm::{Confirmer, confirmable, decoded},
+        confirm::{Confirmer, Shape, confirmable, decoded},
     };
+    use sdrmm_decoder_test_support::complex_noise;
     use sdrmm_dsp::measure::detect::Band;
+    use sdrmm_test_support::measure_allocs;
     use sdrmm_wire::{DecoderEvent, ProtocolMatch};
+
+    const RATE: f64 = 240_000.0;
+    const FREQUENCY_HZ: f64 = 148_000_000.0;
 
     fn band() -> Band {
         Band {
@@ -400,6 +407,70 @@ mod confirm {
                 details: serde_json::Value::Null,
             },
         )
+    }
+
+    fn pages() -> Vec<Complex<f32>> {
+        let pages = [sdrmm_channels::synth::pocsag::Page {
+            address: 1_234_567,
+            function: 3,
+            text: "TRIAL".to_owned(),
+            numeric: false,
+            seal: None,
+        }];
+        sdrmm_channels::synth::pocsag::transmission(&pages, 1_200, 4_500.0, RATE)
+    }
+
+    fn held(catalog: &Catalog) -> Confirmer {
+        let mut confirmer = Confirmer::new();
+        let shape = Shape {
+            rate: RATE,
+            frequency_hz: FREQUENCY_HZ,
+        };
+        confirmer.hold(catalog, shape).expect("the trials build");
+        confirmer
+    }
+
+    fn tried(confirmer: &mut Confirmer, catalog: &Catalog, iq: &[Complex<f32>]) -> ProtocolMatch {
+        let mut candidates = vec![pocsag()];
+        confirmer.confirm(&mut candidates, catalog, iq, RATE, &band(), FREQUENCY_HZ);
+        candidates.remove(0)
+    }
+
+    #[test]
+    fn a_trial_built_ahead_reads_what_one_built_at_the_trial_reads() {
+        let catalog = Catalog::registered();
+        let iq = pages();
+        let ahead = tried(&mut held(&catalog), &catalog, &iq);
+        assert!(ahead.confirmed, "{}", ahead.why);
+        assert_eq!(ahead, tried(&mut Confirmer::new(), &catalog, &iq));
+    }
+
+    #[test]
+    fn a_trial_built_ahead_starts_without_allocating_and_is_replaced() {
+        let catalog = Catalog::registered();
+        let noise = complex_noise(0x51ee, 0.05, 120_000);
+        let mut confirmer = held(&catalog);
+        for _ in 0..3 {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !confirmer.restocked() {
+                assert!(Instant::now() < until, "the trial taken was not replaced");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let mut candidates = vec![pocsag()];
+            let allocations = measure_allocs(|| {
+                confirmer.confirm(
+                    &mut candidates,
+                    &catalog,
+                    &noise,
+                    RATE,
+                    &band(),
+                    FREQUENCY_HZ,
+                );
+            });
+            assert_eq!(allocations, 0, "{:?}", candidates[0].why);
+            confirmer.sweep();
+            confirmer.sweep();
+        }
     }
 
     #[test]
@@ -456,18 +527,89 @@ mod confirm {
 mod framing {
 
     use num_complex::Complex;
+    use sdrmm_channels::synth;
     use sdrmm_decoder::{
         catalog::SyncSearch,
         signal_id::{
             Catalog,
-            framing::{confirm, hits},
+            framing::{Searcher, confirm, hits, probe},
         },
     };
+    use sdrmm_decoder_test_support::complex_noise;
     use sdrmm_dsp::measure::detect::Band;
+    use sdrmm_test_support::measure_allocs;
     use sdrmm_wire::ProtocolMatch;
+
+    const RATE: f64 = 240_000.0;
 
     fn catalog() -> Catalog {
         Catalog::registered()
+    }
+
+    /// Framed signals of two waveforms and one with no framing.
+    fn signals() -> [Vec<Complex<f32>>; 3] {
+        [
+            synth::dmr::transmission(&synth::dmr::Call::default(), RATE),
+            synth::p25::transmission(0x293, RATE),
+            complex_noise(0x0f2a, 0.2, 200_000),
+        ]
+    }
+
+    /// Every sync the catalog searches for, as a candidate.
+    fn every_sync(catalog: &Catalog) -> Vec<ProtocolMatch> {
+        let named = |mode: &SyncSearch| ProtocolMatch {
+            name: mode.name.clone(),
+            type_id: Some(mode.type_id.clone()),
+            score: 0.5,
+            confirmed: false,
+            why: String::new(),
+        };
+        catalog.syncs().iter().map(named).collect()
+    }
+
+    #[test]
+    fn a_kept_search_finds_what_a_new_one_finds() {
+        let catalog = catalog();
+        let signals = signals();
+        let mut searcher = Searcher::new();
+        let mut found = 0;
+        for iq in signals.iter().chain(&signals) {
+            let kept = searcher.probe(&catalog, iq, RATE, &band());
+            let new = probe(&catalog, iq, RATE, &band());
+            found += kept.as_ref().map_or(0, |probe| probe.matches.len());
+            assert_eq!(
+                kept.map(|probe| (probe.matches, probe.modulation)),
+                new.map(|probe| (probe.matches, probe.modulation))
+            );
+            let mut kept = every_sync(&catalog);
+            let mut new = kept.clone();
+            searcher.confirm(&catalog, &mut kept, iq, RATE, &band());
+            confirm(&catalog, &mut new, iq, RATE, &band());
+            assert_eq!(kept, new);
+        }
+        assert!(found > 0, "no probe found a frame sync");
+    }
+
+    #[test]
+    fn a_held_search_allocates_only_for_what_it_finds() {
+        let catalog = catalog();
+        let mut searcher = Searcher::new();
+        searcher.hold(&catalog, RATE);
+        for iq in signals() {
+            let mut found = None;
+            let allocations = measure_allocs(|| {
+                found = searcher.probe(&catalog, &iq, RATE, &band());
+            });
+            let handed_out = found.map_or(0, |probe| {
+                measure_allocs(|| {
+                    std::hint::black_box(probe.matches.clone());
+                })
+            });
+            assert!(
+                allocations <= 2 * handed_out,
+                "{allocations} allocations for matches worth {handed_out}"
+            );
+        }
     }
 
     fn mode<'a>(catalog: &'a Catalog, type_id: &str) -> &'a SyncSearch {

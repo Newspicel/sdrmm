@@ -1,4 +1,30 @@
+use std::ops::Range;
+
 const LIMIT: i16 = 16_383;
+const WIDEST: usize = 64;
+const SHALLOW: f32 = 0.4;
+
+/// The curve ln(1 + e^-x) on a decoder's fixed-point scale: the largest of zero, a line of
+/// slope 1/2 from ln 2 and a line of slope 1/8. Adding two log-likelihood ratios through it
+/// instead of taking the smaller is worth 2 dB on the rate 1/4 codes, whose checks join
+/// three or four bits, and needs the ratios to be true ones.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Correction {
+    steep: i16,
+    shallow: i16,
+}
+
+impl Correction {
+    /// `unit` is the fixed-point value of a log-likelihood ratio of one.
+    #[must_use]
+    pub fn new(unit: f32) -> Self {
+        let fixed = |value: f32| (value * unit).round().clamp(0.0, f32::from(LIMIT)) as i16;
+        Self {
+            steep: fixed(std::f32::consts::LN_2),
+            shallow: fixed(SHALLOW),
+        }
+    }
+}
 
 /// The check-node update a [`super::QuasiCyclic`] decoder runs. Every kernel is bit exact
 /// with [`Kernel::Scalar`]; the others process 8, 16 or 32 lanes at once.
@@ -28,478 +54,717 @@ impl Kernel {
         Self::Vector
     }
 
+    /// Updates one layer: `gathered` holds each circulant's totals row by row and comes back
+    /// as the change to them, `messages` the layer's check messages. Each message is the sum,
+    /// through `correction`, of the three weakest other inputs of its check, which is every
+    /// other input of a check of up to four. Returns the checks the totals left unsatisfied.
     pub(super) fn update(
         self,
         stride: usize,
+        correction: Correction,
         gathered: &mut [i16],
-        extrinsic: &mut [i16],
         messages: &mut [i16],
     ) -> u32 {
         let rows = messages.len() - messages.len() % stride;
-        let messages = &mut messages[..rows];
-        let gathered = &mut gathered[..rows];
-        let extrinsic = &mut extrinsic[..rows];
+        let layer = Layer {
+            stride,
+            rows,
+            correction,
+            gathered: gathered[..rows].as_mut_ptr(),
+            messages: messages.as_mut_ptr(),
+        };
         match self {
-            Self::Scalar => scalar(stride, gathered, extrinsic, messages),
-            Self::Vector => vector(stride, gathered, extrinsic, messages),
+            Self::Scalar => unsafe { layer.checks::<i16>(0..stride) },
+            Self::Vector => layer.vector(),
             #[cfg(target_arch = "x86_64")]
-            Self::Wide => unsafe { wide(stride, gathered, extrinsic, messages) },
+            Self::Wide => unsafe { layer.wide() },
             #[cfg(target_arch = "x86_64")]
-            Self::Wide512 => unsafe { wide_avx512(stride, gathered, extrinsic, messages) },
+            Self::Wide512 => unsafe { layer.wide512() },
         }
     }
 }
 
-const fn scale(magnitude: i16) -> i16 {
-    let scaled = magnitude - (magnitude >> 3);
-    if scaled < LIMIT { scaled } else { LIMIT }
+/// A run of 16-bit lanes one instruction works on at once.
+trait Lanes: Copy {
+    const WIDTH: usize;
+    fn splat(value: i16) -> Self;
+    unsafe fn load(from: *const i16) -> Self;
+    unsafe fn store(self, to: *mut i16);
+    fn xor(self, other: Self) -> Self;
+    fn least(self, other: Self) -> Self;
+    fn most(self, other: Self) -> Self;
+    fn minus(self, other: Self) -> Self;
+    fn plus_saturating(self, other: Self) -> Self;
+    fn minus_saturating(self, other: Self) -> Self;
+    fn magnitude(self) -> Self;
+    fn half(self) -> Self;
+    fn eighth(self) -> Self;
+    /// All ones in each negative lane, zero in the others.
+    fn sign(self) -> Self;
+    /// `then` in each lane that equals `other`'s, `otherwise` in the rest.
+    fn pick(self, other: Self, then: Self, otherwise: Self) -> Self;
+
+    fn sum(self) -> u32 {
+        let mut lanes = [0i16; WIDEST];
+        unsafe { self.store(lanes.as_mut_ptr()) };
+        lanes[..Self::WIDTH]
+            .iter()
+            .map(|&lane| u32::from(lane.unsigned_abs()))
+            .sum()
+    }
 }
 
-fn scalar(stride: usize, gathered: &mut [i16], extrinsic: &mut [i16], messages: &mut [i16]) -> u32 {
-    let mut unsatisfied = 0;
-    for lane in 0..stride {
-        let mut first = i16::MAX;
-        let mut second = i16::MAX;
-        let mut sign = 0i16;
-        let mut parity = 0i16;
-        for at in (lane..messages.len()).step_by(stride) {
-            let total = gathered[at];
-            let value = total.saturating_sub(messages[at]);
-            extrinsic[at] = value;
-            sign ^= value;
-            parity ^= total;
-            let magnitude = value.saturating_abs();
-            second = second.min(first.max(magnitude));
-            first = first.min(magnitude);
-        }
-        unsatisfied += u32::from(parity < 0);
-        let near = scale(first);
-        let far = scale(second);
-        for at in (lane..messages.len()).step_by(stride) {
-            let value = extrinsic[at];
-            let magnitude = if value.saturating_abs() == first {
-                far
-            } else {
-                near
-            };
-            let flip = (sign ^ value) >> 15;
-            let message = (magnitude ^ flip) - flip;
-            gathered[at] = message.saturating_sub(messages[at]);
-            messages[at] = message;
+impl Lanes for i16 {
+    const WIDTH: usize = 1;
+
+    #[inline(always)]
+    fn splat(value: i16) -> Self {
+        value
+    }
+
+    #[inline(always)]
+    unsafe fn load(from: *const i16) -> Self {
+        unsafe { *from }
+    }
+
+    #[inline(always)]
+    unsafe fn store(self, to: *mut i16) {
+        unsafe { *to = self }
+    }
+
+    #[inline(always)]
+    fn xor(self, other: Self) -> Self {
+        self ^ other
+    }
+
+    #[inline(always)]
+    fn least(self, other: Self) -> Self {
+        self.min(other)
+    }
+
+    #[inline(always)]
+    fn most(self, other: Self) -> Self {
+        self.max(other)
+    }
+
+    #[inline(always)]
+    fn minus(self, other: Self) -> Self {
+        self.wrapping_sub(other)
+    }
+
+    #[inline(always)]
+    fn plus_saturating(self, other: Self) -> Self {
+        self.saturating_add(other)
+    }
+
+    #[inline(always)]
+    fn minus_saturating(self, other: Self) -> Self {
+        self.saturating_sub(other)
+    }
+
+    #[inline(always)]
+    fn magnitude(self) -> Self {
+        self.saturating_abs()
+    }
+
+    #[inline(always)]
+    fn half(self) -> Self {
+        self >> 1
+    }
+
+    #[inline(always)]
+    fn eighth(self) -> Self {
+        self >> 3
+    }
+
+    #[inline(always)]
+    fn sign(self) -> Self {
+        self >> 15
+    }
+
+    #[inline(always)]
+    fn pick(self, other: Self, then: Self, otherwise: Self) -> Self {
+        if self == other { then } else { otherwise }
+    }
+}
+
+/// Two runs side by side, so their dependency chains overlap in the processor.
+impl<V: Lanes> Lanes for [V; 2] {
+    const WIDTH: usize = 2 * V::WIDTH;
+
+    #[inline(always)]
+    fn splat(value: i16) -> Self {
+        [V::splat(value); 2]
+    }
+
+    #[inline(always)]
+    unsafe fn load(from: *const i16) -> Self {
+        unsafe { [V::load(from), V::load(from.add(V::WIDTH))] }
+    }
+
+    #[inline(always)]
+    unsafe fn store(self, to: *mut i16) {
+        unsafe {
+            self[0].store(to);
+            self[1].store(to.add(V::WIDTH));
         }
     }
-    unsatisfied
+
+    #[inline(always)]
+    fn xor(self, other: Self) -> Self {
+        [self[0].xor(other[0]), self[1].xor(other[1])]
+    }
+
+    #[inline(always)]
+    fn least(self, other: Self) -> Self {
+        [self[0].least(other[0]), self[1].least(other[1])]
+    }
+
+    #[inline(always)]
+    fn most(self, other: Self) -> Self {
+        [self[0].most(other[0]), self[1].most(other[1])]
+    }
+
+    #[inline(always)]
+    fn minus(self, other: Self) -> Self {
+        [self[0].minus(other[0]), self[1].minus(other[1])]
+    }
+
+    #[inline(always)]
+    fn plus_saturating(self, other: Self) -> Self {
+        [
+            self[0].plus_saturating(other[0]),
+            self[1].plus_saturating(other[1]),
+        ]
+    }
+
+    #[inline(always)]
+    fn minus_saturating(self, other: Self) -> Self {
+        [
+            self[0].minus_saturating(other[0]),
+            self[1].minus_saturating(other[1]),
+        ]
+    }
+
+    #[inline(always)]
+    fn magnitude(self) -> Self {
+        [self[0].magnitude(), self[1].magnitude()]
+    }
+
+    #[inline(always)]
+    fn half(self) -> Self {
+        [self[0].half(), self[1].half()]
+    }
+
+    #[inline(always)]
+    fn eighth(self) -> Self {
+        [self[0].eighth(), self[1].eighth()]
+    }
+
+    #[inline(always)]
+    fn sign(self) -> Self {
+        [self[0].sign(), self[1].sign()]
+    }
+
+    #[inline(always)]
+    fn pick(self, other: Self, then: Self, otherwise: Self) -> Self {
+        [
+            self[0].pick(other[0], then[0], otherwise[0]),
+            self[1].pick(other[1], then[1], otherwise[1]),
+        ]
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
-fn vector(stride: usize, gathered: &mut [i16], extrinsic: &mut [i16], messages: &mut [i16]) -> u32 {
+mod neon {
     use std::arch::aarch64::{
-        vaddq_s16, vaddvq_s16, vbslq_s16, vceqq_s16, vdupq_n_s16, veorq_s16, vld1q_s16, vmaxq_s16,
-        vminq_s16, vqabsq_s16, vqsubq_s16, vshrq_n_s16, vst1q_s16, vsubq_s16,
+        int16x8_t, vbslq_s16, vceqq_s16, vdupq_n_s16, veorq_s16, vld1q_s16, vmaxq_s16, vminq_s16,
+        vqabsq_s16, vqaddq_s16, vqsubq_s16, vshrq_n_s16, vst1q_s16, vsubq_s16,
     };
-    let rows = messages.len();
-    let gathered = gathered.as_mut_ptr();
-    let extrinsic = extrinsic.as_mut_ptr();
-    let messages = messages.as_mut_ptr();
-    unsafe {
-        let limit = vdupq_n_s16(LIMIT);
-        let mut count0 = vdupq_n_s16(0);
-        let mut count1 = vdupq_n_s16(0);
-        let mut lane = 0;
-        while lane + 16 <= stride {
-            let mut first0 = vdupq_n_s16(i16::MAX);
-            let mut second0 = first0;
-            let mut sign0 = vdupq_n_s16(0);
-            let mut parity0 = sign0;
-            let mut first1 = first0;
-            let mut second1 = first0;
-            let mut sign1 = sign0;
-            let mut parity1 = sign0;
-            for at in (lane..rows).step_by(stride) {
-                let total0 = vld1q_s16(gathered.add(at));
-                let total1 = vld1q_s16(gathered.add(at + 8));
-                let value0 = vqsubq_s16(total0, vld1q_s16(messages.add(at)));
-                let value1 = vqsubq_s16(total1, vld1q_s16(messages.add(at + 8)));
-                vst1q_s16(extrinsic.add(at), value0);
-                vst1q_s16(extrinsic.add(at + 8), value1);
-                sign0 = veorq_s16(sign0, value0);
-                sign1 = veorq_s16(sign1, value1);
-                parity0 = veorq_s16(parity0, total0);
-                parity1 = veorq_s16(parity1, total1);
-                let mag0 = vqabsq_s16(value0);
-                let mag1 = vqabsq_s16(value1);
-                second0 = vminq_s16(second0, vmaxq_s16(first0, mag0));
-                first0 = vminq_s16(first0, mag0);
-                second1 = vminq_s16(second1, vmaxq_s16(first1, mag1));
-                first1 = vminq_s16(first1, mag1);
-            }
-            count0 = vsubq_s16(count0, vshrq_n_s16::<15>(parity0));
-            count1 = vsubq_s16(count1, vshrq_n_s16::<15>(parity1));
-            let near0 = vminq_s16(vsubq_s16(first0, vshrq_n_s16::<3>(first0)), limit);
-            let far0 = vminq_s16(vsubq_s16(second0, vshrq_n_s16::<3>(second0)), limit);
-            let near1 = vminq_s16(vsubq_s16(first1, vshrq_n_s16::<3>(first1)), limit);
-            let far1 = vminq_s16(vsubq_s16(second1, vshrq_n_s16::<3>(second1)), limit);
-            for at in (lane..rows).step_by(stride) {
-                let value0 = vld1q_s16(extrinsic.add(at));
-                let value1 = vld1q_s16(extrinsic.add(at + 8));
-                let mag0 = vbslq_s16(vceqq_s16(vqabsq_s16(value0), first0), far0, near0);
-                let mag1 = vbslq_s16(vceqq_s16(vqabsq_s16(value1), first1), far1, near1);
-                let flip0 = vshrq_n_s16::<15>(veorq_s16(sign0, value0));
-                let flip1 = vshrq_n_s16::<15>(veorq_s16(sign1, value1));
-                let msg0 = vsubq_s16(veorq_s16(mag0, flip0), flip0);
-                let msg1 = vsubq_s16(veorq_s16(mag1, flip1), flip1);
-                let prev0 = vld1q_s16(messages.add(at));
-                let prev1 = vld1q_s16(messages.add(at + 8));
-                vst1q_s16(gathered.add(at), vqsubq_s16(msg0, prev0));
-                vst1q_s16(gathered.add(at + 8), vqsubq_s16(msg1, prev1));
-                vst1q_s16(messages.add(at), msg0);
-                vst1q_s16(messages.add(at + 8), msg1);
-            }
-            lane += 16;
+
+    use super::Lanes;
+
+    impl Lanes for int16x8_t {
+        const WIDTH: usize = 8;
+
+        #[inline(always)]
+        fn splat(value: i16) -> Self {
+            unsafe { vdupq_n_s16(value) }
         }
-        while lane + 8 <= stride {
-            let mut first = vdupq_n_s16(i16::MAX);
-            let mut second = first;
-            let mut sign = vdupq_n_s16(0);
-            let mut parity = sign;
-            for at in (lane..rows).step_by(stride) {
-                let total = vld1q_s16(gathered.add(at));
-                let value = vqsubq_s16(total, vld1q_s16(messages.add(at)));
-                vst1q_s16(extrinsic.add(at), value);
-                sign = veorq_s16(sign, value);
-                parity = veorq_s16(parity, total);
-                let magnitude = vqabsq_s16(value);
-                second = vminq_s16(second, vmaxq_s16(first, magnitude));
-                first = vminq_s16(first, magnitude);
-            }
-            count0 = vsubq_s16(count0, vshrq_n_s16::<15>(parity));
-            let near = vminq_s16(vsubq_s16(first, vshrq_n_s16::<3>(first)), limit);
-            let far = vminq_s16(vsubq_s16(second, vshrq_n_s16::<3>(second)), limit);
-            for at in (lane..rows).step_by(stride) {
-                let value = vld1q_s16(extrinsic.add(at));
-                let magnitude = vbslq_s16(vceqq_s16(vqabsq_s16(value), first), far, near);
-                let flip = vshrq_n_s16::<15>(veorq_s16(sign, value));
-                let message = vsubq_s16(veorq_s16(magnitude, flip), flip);
-                let previous = vld1q_s16(messages.add(at));
-                vst1q_s16(gathered.add(at), vqsubq_s16(message, previous));
-                vst1q_s16(messages.add(at), message);
-            }
-            lane += 8;
+
+        #[inline(always)]
+        unsafe fn load(from: *const i16) -> Self {
+            unsafe { vld1q_s16(from) }
         }
-        u32::from(vaddvq_s16(vaddq_s16(count0, count1)).unsigned_abs())
+
+        #[inline(always)]
+        unsafe fn store(self, to: *mut i16) {
+            unsafe { vst1q_s16(to, self) }
+        }
+
+        #[inline(always)]
+        fn xor(self, other: Self) -> Self {
+            unsafe { veorq_s16(self, other) }
+        }
+
+        #[inline(always)]
+        fn least(self, other: Self) -> Self {
+            unsafe { vminq_s16(self, other) }
+        }
+
+        #[inline(always)]
+        fn most(self, other: Self) -> Self {
+            unsafe { vmaxq_s16(self, other) }
+        }
+
+        #[inline(always)]
+        fn minus(self, other: Self) -> Self {
+            unsafe { vsubq_s16(self, other) }
+        }
+
+        #[inline(always)]
+        fn plus_saturating(self, other: Self) -> Self {
+            unsafe { vqaddq_s16(self, other) }
+        }
+
+        #[inline(always)]
+        fn minus_saturating(self, other: Self) -> Self {
+            unsafe { vqsubq_s16(self, other) }
+        }
+
+        #[inline(always)]
+        fn magnitude(self) -> Self {
+            unsafe { vqabsq_s16(self) }
+        }
+
+        #[inline(always)]
+        fn half(self) -> Self {
+            unsafe { vshrq_n_s16::<1>(self) }
+        }
+
+        #[inline(always)]
+        fn eighth(self) -> Self {
+            unsafe { vshrq_n_s16::<3>(self) }
+        }
+
+        #[inline(always)]
+        fn sign(self) -> Self {
+            unsafe { vshrq_n_s16::<15>(self) }
+        }
+
+        #[inline(always)]
+        fn pick(self, other: Self, then: Self, otherwise: Self) -> Self {
+            unsafe { vbslq_s16(vceqq_s16(self, other), then, otherwise) }
+        }
     }
 }
 
 #[cfg(target_arch = "x86_64")]
-fn vector(stride: usize, gathered: &mut [i16], extrinsic: &mut [i16], messages: &mut [i16]) -> u32 {
+mod x86 {
     use std::arch::x86_64::{
-        _mm_and_si128, _mm_andnot_si128, _mm_cmpeq_epi16, _mm_loadu_si128, _mm_max_epi16,
-        _mm_min_epi16, _mm_or_si128, _mm_set1_epi16, _mm_setzero_si128, _mm_srai_epi16,
-        _mm_storeu_si128, _mm_sub_epi16, _mm_subs_epi16, _mm_xor_si128,
+        __m128i, __m256i, __m512i, _mm_adds_epi16, _mm_and_si128, _mm_andnot_si128,
+        _mm_cmpeq_epi16, _mm_loadu_si128, _mm_max_epi16, _mm_min_epi16, _mm_or_si128,
+        _mm_set1_epi16, _mm_setzero_si128, _mm_srai_epi16, _mm_storeu_si128, _mm_sub_epi16,
+        _mm_subs_epi16, _mm_xor_si128, _mm256_adds_epi16, _mm256_blendv_epi8, _mm256_cmpeq_epi16,
+        _mm256_loadu_si256, _mm256_max_epi16, _mm256_min_epi16, _mm256_set1_epi16,
+        _mm256_setzero_si256, _mm256_srai_epi16, _mm256_storeu_si256, _mm256_sub_epi16,
+        _mm256_subs_epi16, _mm256_xor_si256, _mm512_adds_epi16, _mm512_cmpeq_epi16_mask,
+        _mm512_loadu_si512, _mm512_mask_blend_epi16, _mm512_max_epi16, _mm512_min_epi16,
+        _mm512_set1_epi16, _mm512_setzero_si512, _mm512_srai_epi16, _mm512_storeu_si512,
+        _mm512_sub_epi16, _mm512_subs_epi16, _mm512_xor_si512,
     };
-    let rows = messages.len();
-    let gathered = gathered.as_mut_ptr();
-    let extrinsic = extrinsic.as_mut_ptr();
-    let messages = messages.as_mut_ptr();
-    unsafe {
-        let zero = _mm_setzero_si128();
-        let limit = _mm_set1_epi16(LIMIT);
-        let mut count = zero;
-        for lane in (0..stride).step_by(8) {
-            let mut first = _mm_set1_epi16(i16::MAX);
-            let mut second = first;
-            let mut sign = zero;
-            let mut parity = zero;
-            for at in (lane..rows).step_by(stride) {
-                let total = _mm_loadu_si128(gathered.add(at).cast());
-                let value = _mm_subs_epi16(total, _mm_loadu_si128(messages.add(at).cast()));
-                _mm_storeu_si128(extrinsic.add(at).cast(), value);
-                sign = _mm_xor_si128(sign, value);
-                parity = _mm_xor_si128(parity, total);
-                let magnitude = _mm_max_epi16(value, _mm_subs_epi16(zero, value));
-                second = _mm_min_epi16(second, _mm_max_epi16(first, magnitude));
-                first = _mm_min_epi16(first, magnitude);
-            }
-            count = _mm_sub_epi16(count, _mm_srai_epi16::<15>(parity));
-            let near = _mm_min_epi16(_mm_sub_epi16(first, _mm_srai_epi16::<3>(first)), limit);
-            let far = _mm_min_epi16(_mm_sub_epi16(second, _mm_srai_epi16::<3>(second)), limit);
-            for at in (lane..rows).step_by(stride) {
-                let value = _mm_loadu_si128(extrinsic.add(at).cast());
-                let magnitude = _mm_max_epi16(value, _mm_subs_epi16(zero, value));
-                let tied = _mm_cmpeq_epi16(magnitude, first);
-                let chosen = _mm_or_si128(_mm_and_si128(tied, far), _mm_andnot_si128(tied, near));
-                let flip = _mm_srai_epi16::<15>(_mm_xor_si128(sign, value));
-                let message = _mm_sub_epi16(_mm_xor_si128(chosen, flip), flip);
-                let previous = _mm_loadu_si128(messages.add(at).cast());
-                _mm_storeu_si128(gathered.add(at).cast(), _mm_subs_epi16(message, previous));
-                _mm_storeu_si128(messages.add(at).cast(), message);
+
+    use super::Lanes;
+
+    impl Lanes for __m128i {
+        const WIDTH: usize = 8;
+
+        #[inline(always)]
+        fn splat(value: i16) -> Self {
+            unsafe { _mm_set1_epi16(value) }
+        }
+
+        #[inline(always)]
+        unsafe fn load(from: *const i16) -> Self {
+            unsafe { _mm_loadu_si128(from.cast()) }
+        }
+
+        #[inline(always)]
+        unsafe fn store(self, to: *mut i16) {
+            unsafe { _mm_storeu_si128(to.cast(), self) }
+        }
+
+        #[inline(always)]
+        fn xor(self, other: Self) -> Self {
+            unsafe { _mm_xor_si128(self, other) }
+        }
+
+        #[inline(always)]
+        fn least(self, other: Self) -> Self {
+            unsafe { _mm_min_epi16(self, other) }
+        }
+
+        #[inline(always)]
+        fn most(self, other: Self) -> Self {
+            unsafe { _mm_max_epi16(self, other) }
+        }
+
+        #[inline(always)]
+        fn minus(self, other: Self) -> Self {
+            unsafe { _mm_sub_epi16(self, other) }
+        }
+
+        #[inline(always)]
+        fn plus_saturating(self, other: Self) -> Self {
+            unsafe { _mm_adds_epi16(self, other) }
+        }
+
+        #[inline(always)]
+        fn minus_saturating(self, other: Self) -> Self {
+            unsafe { _mm_subs_epi16(self, other) }
+        }
+
+        #[inline(always)]
+        fn magnitude(self) -> Self {
+            unsafe { _mm_max_epi16(self, _mm_subs_epi16(_mm_setzero_si128(), self)) }
+        }
+
+        #[inline(always)]
+        fn half(self) -> Self {
+            unsafe { _mm_srai_epi16::<1>(self) }
+        }
+
+        #[inline(always)]
+        fn eighth(self) -> Self {
+            unsafe { _mm_srai_epi16::<3>(self) }
+        }
+
+        #[inline(always)]
+        fn sign(self) -> Self {
+            unsafe { _mm_srai_epi16::<15>(self) }
+        }
+
+        #[inline(always)]
+        fn pick(self, other: Self, then: Self, otherwise: Self) -> Self {
+            unsafe {
+                let equal = _mm_cmpeq_epi16(self, other);
+                _mm_or_si128(
+                    _mm_and_si128(equal, then),
+                    _mm_andnot_si128(equal, otherwise),
+                )
             }
         }
-        let mut lanes = [0i16; 8];
-        _mm_storeu_si128(lanes.as_mut_ptr().cast(), count);
-        lanes
-            .iter()
-            .map(|&lane| u32::from(lane.unsigned_abs()))
-            .sum()
+    }
+
+    /// Only reached through [`super::Layer::wide`], which AVX2 gates.
+    impl Lanes for __m256i {
+        const WIDTH: usize = 16;
+
+        #[inline(always)]
+        fn splat(value: i16) -> Self {
+            unsafe { _mm256_set1_epi16(value) }
+        }
+
+        #[inline(always)]
+        unsafe fn load(from: *const i16) -> Self {
+            unsafe { _mm256_loadu_si256(from.cast()) }
+        }
+
+        #[inline(always)]
+        unsafe fn store(self, to: *mut i16) {
+            unsafe { _mm256_storeu_si256(to.cast(), self) }
+        }
+
+        #[inline(always)]
+        fn xor(self, other: Self) -> Self {
+            unsafe { _mm256_xor_si256(self, other) }
+        }
+
+        #[inline(always)]
+        fn least(self, other: Self) -> Self {
+            unsafe { _mm256_min_epi16(self, other) }
+        }
+
+        #[inline(always)]
+        fn most(self, other: Self) -> Self {
+            unsafe { _mm256_max_epi16(self, other) }
+        }
+
+        #[inline(always)]
+        fn minus(self, other: Self) -> Self {
+            unsafe { _mm256_sub_epi16(self, other) }
+        }
+
+        #[inline(always)]
+        fn plus_saturating(self, other: Self) -> Self {
+            unsafe { _mm256_adds_epi16(self, other) }
+        }
+
+        #[inline(always)]
+        fn minus_saturating(self, other: Self) -> Self {
+            unsafe { _mm256_subs_epi16(self, other) }
+        }
+
+        #[inline(always)]
+        fn magnitude(self) -> Self {
+            unsafe { _mm256_max_epi16(self, _mm256_subs_epi16(_mm256_setzero_si256(), self)) }
+        }
+
+        #[inline(always)]
+        fn half(self) -> Self {
+            unsafe { _mm256_srai_epi16::<1>(self) }
+        }
+
+        #[inline(always)]
+        fn eighth(self) -> Self {
+            unsafe { _mm256_srai_epi16::<3>(self) }
+        }
+
+        #[inline(always)]
+        fn sign(self) -> Self {
+            unsafe { _mm256_srai_epi16::<15>(self) }
+        }
+
+        #[inline(always)]
+        fn pick(self, other: Self, then: Self, otherwise: Self) -> Self {
+            unsafe { _mm256_blendv_epi8(otherwise, then, _mm256_cmpeq_epi16(self, other)) }
+        }
+    }
+
+    /// Only reached through [`super::Layer::wide512`], which AVX-512BW gates.
+    impl Lanes for __m512i {
+        const WIDTH: usize = 32;
+
+        #[inline(always)]
+        fn splat(value: i16) -> Self {
+            unsafe { _mm512_set1_epi16(value) }
+        }
+
+        #[inline(always)]
+        unsafe fn load(from: *const i16) -> Self {
+            unsafe { _mm512_loadu_si512(from.cast()) }
+        }
+
+        #[inline(always)]
+        unsafe fn store(self, to: *mut i16) {
+            unsafe { _mm512_storeu_si512(to.cast(), self) }
+        }
+
+        #[inline(always)]
+        fn xor(self, other: Self) -> Self {
+            unsafe { _mm512_xor_si512(self, other) }
+        }
+
+        #[inline(always)]
+        fn least(self, other: Self) -> Self {
+            unsafe { _mm512_min_epi16(self, other) }
+        }
+
+        #[inline(always)]
+        fn most(self, other: Self) -> Self {
+            unsafe { _mm512_max_epi16(self, other) }
+        }
+
+        #[inline(always)]
+        fn minus(self, other: Self) -> Self {
+            unsafe { _mm512_sub_epi16(self, other) }
+        }
+
+        #[inline(always)]
+        fn plus_saturating(self, other: Self) -> Self {
+            unsafe { _mm512_adds_epi16(self, other) }
+        }
+
+        #[inline(always)]
+        fn minus_saturating(self, other: Self) -> Self {
+            unsafe { _mm512_subs_epi16(self, other) }
+        }
+
+        #[inline(always)]
+        fn magnitude(self) -> Self {
+            unsafe { _mm512_max_epi16(self, _mm512_subs_epi16(_mm512_setzero_si512(), self)) }
+        }
+
+        #[inline(always)]
+        fn half(self) -> Self {
+            unsafe { _mm512_srai_epi16::<1>(self) }
+        }
+
+        #[inline(always)]
+        fn eighth(self) -> Self {
+            unsafe { _mm512_srai_epi16::<3>(self) }
+        }
+
+        #[inline(always)]
+        fn sign(self) -> Self {
+            unsafe { _mm512_srai_epi16::<15>(self) }
+        }
+
+        #[inline(always)]
+        fn pick(self, other: Self, then: Self, otherwise: Self) -> Self {
+            unsafe {
+                _mm512_mask_blend_epi16(_mm512_cmpeq_epi16_mask(self, other), otherwise, then)
+            }
+        }
     }
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-fn wide(stride: usize, gathered: &mut [i16], extrinsic: &mut [i16], messages: &mut [i16]) -> u32 {
-    use std::arch::x86_64::{
-        _mm256_add_epi16, _mm256_blendv_epi8, _mm256_cmpeq_epi16, _mm256_loadu_si256,
-        _mm256_max_epi16, _mm256_min_epi16, _mm256_set1_epi16, _mm256_setzero_si256,
-        _mm256_srai_epi16, _mm256_storeu_si256, _mm256_sub_epi16, _mm256_subs_epi16,
-        _mm256_xor_si256,
-    };
-    let rows = messages.len();
-    let gathered = gathered.as_mut_ptr();
-    let extrinsic = extrinsic.as_mut_ptr();
-    let messages = messages.as_mut_ptr();
-    unsafe {
-        let zero = _mm256_setzero_si256();
-        let limit = _mm256_set1_epi16(LIMIT);
-        let mut count0 = zero;
-        let mut count1 = zero;
-        let mut lane = 0;
-        while lane + 32 <= stride {
-            let mut first0 = _mm256_set1_epi16(i16::MAX);
-            let mut second0 = first0;
-            let mut sign0 = zero;
-            let mut parity0 = zero;
-            let mut first1 = first0;
-            let mut second1 = first0;
-            let mut sign1 = zero;
-            let mut parity1 = zero;
-            for at in (lane..rows).step_by(stride) {
-                let total0 = _mm256_loadu_si256(gathered.add(at).cast());
-                let total1 = _mm256_loadu_si256(gathered.add(at + 16).cast());
-                let value0 = _mm256_subs_epi16(total0, _mm256_loadu_si256(messages.add(at).cast()));
-                let value1 =
-                    _mm256_subs_epi16(total1, _mm256_loadu_si256(messages.add(at + 16).cast()));
-                _mm256_storeu_si256(extrinsic.add(at).cast(), value0);
-                _mm256_storeu_si256(extrinsic.add(at + 16).cast(), value1);
-                sign0 = _mm256_xor_si256(sign0, value0);
-                sign1 = _mm256_xor_si256(sign1, value1);
-                parity0 = _mm256_xor_si256(parity0, total0);
-                parity1 = _mm256_xor_si256(parity1, total1);
-                let mag0 = _mm256_max_epi16(value0, _mm256_subs_epi16(zero, value0));
-                let mag1 = _mm256_max_epi16(value1, _mm256_subs_epi16(zero, value1));
-                second0 = _mm256_min_epi16(second0, _mm256_max_epi16(first0, mag0));
-                first0 = _mm256_min_epi16(first0, mag0);
-                second1 = _mm256_min_epi16(second1, _mm256_max_epi16(first1, mag1));
-                first1 = _mm256_min_epi16(first1, mag1);
-            }
-            count0 = _mm256_sub_epi16(count0, _mm256_srai_epi16::<15>(parity0));
-            count1 = _mm256_sub_epi16(count1, _mm256_srai_epi16::<15>(parity1));
-            let near0 = _mm256_min_epi16(
-                _mm256_sub_epi16(first0, _mm256_srai_epi16::<3>(first0)),
-                limit,
-            );
-            let far0 = _mm256_min_epi16(
-                _mm256_sub_epi16(second0, _mm256_srai_epi16::<3>(second0)),
-                limit,
-            );
-            let near1 = _mm256_min_epi16(
-                _mm256_sub_epi16(first1, _mm256_srai_epi16::<3>(first1)),
-                limit,
-            );
-            let far1 = _mm256_min_epi16(
-                _mm256_sub_epi16(second1, _mm256_srai_epi16::<3>(second1)),
-                limit,
-            );
-            for at in (lane..rows).step_by(stride) {
-                let value0 = _mm256_loadu_si256(extrinsic.add(at).cast());
-                let value1 = _mm256_loadu_si256(extrinsic.add(at + 16).cast());
-                let mag0 = _mm256_max_epi16(value0, _mm256_subs_epi16(zero, value0));
-                let mag1 = _mm256_max_epi16(value1, _mm256_subs_epi16(zero, value1));
-                let chosen0 = _mm256_blendv_epi8(near0, far0, _mm256_cmpeq_epi16(mag0, first0));
-                let chosen1 = _mm256_blendv_epi8(near1, far1, _mm256_cmpeq_epi16(mag1, first1));
-                let flip0 = _mm256_srai_epi16::<15>(_mm256_xor_si256(sign0, value0));
-                let flip1 = _mm256_srai_epi16::<15>(_mm256_xor_si256(sign1, value1));
-                let msg0 = _mm256_sub_epi16(_mm256_xor_si256(chosen0, flip0), flip0);
-                let msg1 = _mm256_sub_epi16(_mm256_xor_si256(chosen1, flip1), flip1);
-                let prev0 = _mm256_loadu_si256(messages.add(at).cast());
-                let prev1 = _mm256_loadu_si256(messages.add(at + 16).cast());
-                _mm256_storeu_si256(gathered.add(at).cast(), _mm256_subs_epi16(msg0, prev0));
-                _mm256_storeu_si256(gathered.add(at + 16).cast(), _mm256_subs_epi16(msg1, prev1));
-                _mm256_storeu_si256(messages.add(at).cast(), msg0);
-                _mm256_storeu_si256(messages.add(at + 16).cast(), msg1);
-            }
-            lane += 32;
+/// The curve of a [`Correction`], splat across lanes.
+#[derive(Clone, Copy)]
+struct Curve<V> {
+    steep: V,
+    shallow: V,
+    zero: V,
+    limit: V,
+}
+
+impl<V: Lanes> Curve<V> {
+    #[inline(always)]
+    fn new(correction: Correction) -> Self {
+        Self {
+            steep: V::splat(correction.steep),
+            shallow: V::splat(correction.shallow),
+            zero: V::splat(0),
+            limit: V::splat(LIMIT),
         }
-        while lane + 16 <= stride {
-            let mut first = _mm256_set1_epi16(i16::MAX);
-            let mut second = first;
-            let mut sign = zero;
-            let mut parity = zero;
-            for at in (lane..rows).step_by(stride) {
-                let total = _mm256_loadu_si256(gathered.add(at).cast());
-                let value = _mm256_subs_epi16(total, _mm256_loadu_si256(messages.add(at).cast()));
-                _mm256_storeu_si256(extrinsic.add(at).cast(), value);
-                sign = _mm256_xor_si256(sign, value);
-                parity = _mm256_xor_si256(parity, total);
-                let magnitude = _mm256_max_epi16(value, _mm256_subs_epi16(zero, value));
-                second = _mm256_min_epi16(second, _mm256_max_epi16(first, magnitude));
-                first = _mm256_min_epi16(first, magnitude);
-            }
-            count0 = _mm256_sub_epi16(count0, _mm256_srai_epi16::<15>(parity));
-            let near = _mm256_min_epi16(
-                _mm256_sub_epi16(first, _mm256_srai_epi16::<3>(first)),
-                limit,
-            );
-            let far = _mm256_min_epi16(
-                _mm256_sub_epi16(second, _mm256_srai_epi16::<3>(second)),
-                limit,
-            );
-            for at in (lane..rows).step_by(stride) {
-                let value = _mm256_loadu_si256(extrinsic.add(at).cast());
-                let magnitude = _mm256_max_epi16(value, _mm256_subs_epi16(zero, value));
-                let tied = _mm256_cmpeq_epi16(magnitude, first);
-                let chosen = _mm256_blendv_epi8(near, far, tied);
-                let flip = _mm256_srai_epi16::<15>(_mm256_xor_si256(sign, value));
-                let message = _mm256_sub_epi16(_mm256_xor_si256(chosen, flip), flip);
-                let previous = _mm256_loadu_si256(messages.add(at).cast());
-                _mm256_storeu_si256(
-                    gathered.add(at).cast(),
-                    _mm256_subs_epi16(message, previous),
-                );
-                _mm256_storeu_si256(messages.add(at).cast(), message);
-            }
-            lane += 16;
-        }
-        let mut lanes = [0i16; 16];
-        _mm256_storeu_si256(lanes.as_mut_ptr().cast(), _mm256_add_epi16(count0, count1));
-        lanes
-            .iter()
-            .map(|&lane| u32::from(lane.unsigned_abs()))
-            .sum()
+    }
+
+    #[inline(always)]
+    fn at(self, distance: V) -> V {
+        self.steep
+            .minus(distance.half())
+            .most(self.shallow.minus(distance.eighth()))
+            .most(self.zero)
+    }
+
+    /// The magnitude two inputs leave together, `weaker` being no larger than `stronger`.
+    #[inline(always)]
+    fn join(self, weaker: V, stronger: V) -> V {
+        let apart = self.at(stronger.minus(weaker));
+        let together = self.at(weaker.plus_saturating(stronger));
+        weaker.minus(apart.minus(together)).most(self.zero)
     }
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512bw,avx2")]
-fn wide_avx512(
+#[derive(Clone, Copy)]
+struct Layer {
     stride: usize,
-    gathered: &mut [i16],
-    extrinsic: &mut [i16],
-    messages: &mut [i16],
-) -> u32 {
-    use std::arch::x86_64::{
-        _mm256_blendv_epi8, _mm256_cmpeq_epi16, _mm256_loadu_si256, _mm256_max_epi16,
-        _mm256_min_epi16, _mm256_set1_epi16, _mm256_setzero_si256, _mm256_srai_epi16,
-        _mm256_storeu_si256, _mm256_sub_epi16, _mm256_subs_epi16, _mm256_xor_si256,
-        _mm512_cmpeq_epi16_mask, _mm512_loadu_si512, _mm512_mask_blend_epi16, _mm512_max_epi16,
-        _mm512_min_epi16, _mm512_set1_epi16, _mm512_setzero_si512, _mm512_srai_epi16,
-        _mm512_storeu_si512, _mm512_sub_epi16, _mm512_subs_epi16, _mm512_xor_si512,
-    };
-    let rows = messages.len();
-    let gathered = gathered.as_mut_ptr();
-    let extrinsic = extrinsic.as_mut_ptr();
-    let messages = messages.as_mut_ptr();
-    unsafe {
-        let zero = _mm512_setzero_si512();
-        let limit = _mm512_set1_epi16(LIMIT);
-        let mut count = zero;
-        let mut lane = 0;
-        while lane + 32 <= stride {
-            let mut first = _mm512_set1_epi16(i16::MAX);
-            let mut second = first;
-            let mut sign = zero;
-            let mut parity = zero;
-            for at in (lane..rows).step_by(stride) {
-                let total = _mm512_loadu_si512(gathered.add(at).cast());
-                let value = _mm512_subs_epi16(total, _mm512_loadu_si512(messages.add(at).cast()));
-                _mm512_storeu_si512(extrinsic.add(at).cast(), value);
-                sign = _mm512_xor_si512(sign, value);
-                parity = _mm512_xor_si512(parity, total);
-                let magnitude = _mm512_max_epi16(value, _mm512_subs_epi16(zero, value));
-                second = _mm512_min_epi16(second, _mm512_max_epi16(first, magnitude));
-                first = _mm512_min_epi16(first, magnitude);
-            }
-            count = _mm512_sub_epi16(count, _mm512_srai_epi16::<15>(parity));
-            let near = _mm512_min_epi16(
-                _mm512_sub_epi16(first, _mm512_srai_epi16::<3>(first)),
-                limit,
-            );
-            let far = _mm512_min_epi16(
-                _mm512_sub_epi16(second, _mm512_srai_epi16::<3>(second)),
-                limit,
-            );
-            for at in (lane..rows).step_by(stride) {
-                let value = _mm512_loadu_si512(extrinsic.add(at).cast());
-                let magnitude = _mm512_max_epi16(value, _mm512_subs_epi16(zero, value));
-                let tied = _mm512_cmpeq_epi16_mask(magnitude, first);
-                let chosen = _mm512_mask_blend_epi16(tied, near, far);
-                let flip = _mm512_srai_epi16::<15>(_mm512_xor_si512(sign, value));
-                let message = _mm512_sub_epi16(_mm512_xor_si512(chosen, flip), flip);
-                let previous = _mm512_loadu_si512(messages.add(at).cast());
-                _mm512_storeu_si512(
-                    gathered.add(at).cast(),
-                    _mm512_subs_epi16(message, previous),
-                );
-                _mm512_storeu_si512(messages.add(at).cast(), message);
-            }
-            lane += 32;
-        }
-        let mut total_unsat: u32 = {
-            let mut lanes = [0i16; 32];
-            _mm512_storeu_si512(lanes.as_mut_ptr().cast(), count);
-            lanes.iter().map(|&l| u32::from(l.unsigned_abs())).sum()
-        };
-        if lane + 16 <= stride {
-            let zero256 = _mm256_setzero_si256();
-            let limit256 = _mm256_set1_epi16(LIMIT);
-            let mut first = _mm256_set1_epi16(i16::MAX);
-            let mut second = first;
-            let mut sign = zero256;
-            let mut parity = zero256;
-            for at in (lane..rows).step_by(stride) {
-                let total = _mm256_loadu_si256(gathered.add(at).cast());
-                let value = _mm256_subs_epi16(total, _mm256_loadu_si256(messages.add(at).cast()));
-                _mm256_storeu_si256(extrinsic.add(at).cast(), value);
-                sign = _mm256_xor_si256(sign, value);
-                parity = _mm256_xor_si256(parity, total);
-                let magnitude = _mm256_max_epi16(value, _mm256_subs_epi16(zero256, value));
-                second = _mm256_min_epi16(second, _mm256_max_epi16(first, magnitude));
-                first = _mm256_min_epi16(first, magnitude);
-            }
-            let tail_count = _mm256_sub_epi16(zero256, _mm256_srai_epi16::<15>(parity));
-            let near = _mm256_min_epi16(
-                _mm256_sub_epi16(first, _mm256_srai_epi16::<3>(first)),
-                limit256,
-            );
-            let far = _mm256_min_epi16(
-                _mm256_sub_epi16(second, _mm256_srai_epi16::<3>(second)),
-                limit256,
-            );
-            for at in (lane..rows).step_by(stride) {
-                let value = _mm256_loadu_si256(extrinsic.add(at).cast());
-                let magnitude = _mm256_max_epi16(value, _mm256_subs_epi16(zero256, value));
-                let tied = _mm256_cmpeq_epi16(magnitude, first);
-                let chosen = _mm256_blendv_epi8(near, far, tied);
-                let flip = _mm256_srai_epi16::<15>(_mm256_xor_si256(sign, value));
-                let message = _mm256_sub_epi16(_mm256_xor_si256(chosen, flip), flip);
-                let previous = _mm256_loadu_si256(messages.add(at).cast());
-                _mm256_storeu_si256(
-                    gathered.add(at).cast(),
-                    _mm256_subs_epi16(message, previous),
-                );
-                _mm256_storeu_si256(messages.add(at).cast(), message);
-            }
-            let mut lanes = [0i16; 16];
-            _mm256_storeu_si256(lanes.as_mut_ptr().cast(), tail_count);
-            total_unsat += lanes
-                .iter()
-                .map(|&l| u32::from(l.unsigned_abs()))
-                .sum::<u32>();
-        }
-        total_unsat
-    }
+    rows: usize,
+    correction: Correction,
+    gathered: *mut i16,
+    messages: *mut i16,
 }
 
-#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-fn vector(stride: usize, gathered: &mut [i16], extrinsic: &mut [i16], messages: &mut [i16]) -> u32 {
-    scalar(stride, gathered, extrinsic, messages)
+impl Layer {
+    /// Updates the checks of `lanes` a whole `V` at a time and returns how many the totals
+    /// left unsatisfied. Lanes past the last whole `V` are left alone.
+    #[inline(always)]
+    unsafe fn checks<V: Lanes>(self, lanes: Range<usize>) -> u32 {
+        let curve = Curve::<V>::new(self.correction);
+        let mut unsatisfied = curve.zero;
+        let mut lane = lanes.start;
+        while lane + V::WIDTH <= lanes.end {
+            let mut first = V::splat(i16::MAX);
+            let mut second = first;
+            let mut third = first;
+            let mut sign = curve.zero;
+            let mut parity = curve.zero;
+            for at in (lane..self.rows).step_by(self.stride) {
+                let total = unsafe { V::load(self.gathered.add(at)) };
+                let value = total.minus_saturating(unsafe { V::load(self.messages.add(at)) });
+                sign = sign.xor(value);
+                parity = parity.xor(total);
+                let magnitude = value.magnitude();
+                let above_first = first.most(magnitude);
+                first = first.least(magnitude);
+                let above_second = second.most(above_first);
+                second = second.least(above_first);
+                third = third.least(above_second);
+            }
+            unsatisfied = unsatisfied.minus(parity.sign());
+            let pair = curve.join(first, second);
+            let without_first = curve.join(second, third).least(curve.limit);
+            let without_second = curve.join(first, third).least(curve.limit);
+            let without_third = pair.least(curve.limit);
+            let all = curve.join(pair, third).least(curve.limit);
+            for at in (lane..self.rows).step_by(self.stride) {
+                let previous = unsafe { V::load(self.messages.add(at)) };
+                let value = unsafe { V::load(self.gathered.add(at)) }.minus_saturating(previous);
+                let magnitude = value.magnitude();
+                let chosen = magnitude.pick(
+                    first,
+                    without_first,
+                    magnitude.pick(
+                        second,
+                        without_second,
+                        magnitude.pick(third, without_third, all),
+                    ),
+                );
+                let flip = sign.xor(value).sign();
+                let message = chosen.xor(flip).minus(flip);
+                unsafe {
+                    message
+                        .minus_saturating(previous)
+                        .store(self.gathered.add(at));
+                    message.store(self.messages.add(at));
+                }
+            }
+            lane += V::WIDTH;
+        }
+        unsatisfied.sum()
+    }
+
+    /// Lanes `from..self.stride` split where the last whole run of `width` ends.
+    fn split(self, from: usize, width: usize) -> (Range<usize>, Range<usize>) {
+        let whole = self.stride - (self.stride - from) % width;
+        (from..whole, whole..self.stride)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn vector(self) -> u32 {
+        use std::arch::aarch64::int16x8_t;
+        let (pairs, rest) = self.split(0, 16);
+        let (single, loose) = self.split(rest.start, 8);
+        unsafe {
+            self.checks::<[int16x8_t; 2]>(pairs)
+                + self.checks::<int16x8_t>(single)
+                + self.checks::<i16>(loose)
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn vector(self) -> u32 {
+        use std::arch::x86_64::__m128i;
+        let (whole, loose) = self.split(0, 8);
+        unsafe { self.checks::<__m128i>(whole) + self.checks::<i16>(loose) }
+    }
+
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    fn vector(self) -> u32 {
+        unsafe { self.checks::<i16>(0..self.stride) }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn wide(self) -> u32 {
+        use std::arch::x86_64::__m256i;
+        let (pairs, rest) = self.split(0, 32);
+        let (single, loose) = self.split(rest.start, 16);
+        unsafe {
+            self.checks::<[__m256i; 2]>(pairs)
+                + self.checks::<__m256i>(single)
+                + self.checks::<i16>(loose)
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx512bw,avx2")]
+    unsafe fn wide512(self) -> u32 {
+        use std::arch::x86_64::{__m256i, __m512i};
+        let (whole, rest) = self.split(0, 32);
+        let (half, loose) = self.split(rest.start, 16);
+        unsafe {
+            self.checks::<__m512i>(whole) + self.checks::<__m256i>(half) + self.checks::<i16>(loose)
+        }
+    }
 }

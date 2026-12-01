@@ -77,11 +77,10 @@ fn shared_clock(net: &Net<'_>, edge: &PatchEdge) -> Option<Refusal> {
     if !input.coherent || coherence(net, &edge.from.node)? != Coherence::None {
         return None;
     }
-    net.edges
+    net.wires_into(&edge.to.node)
         .iter()
         .any(|kept| {
-            kept.to.node == edge.to.node
-                && kept.from.node == edge.from.node
+            kept.from.node == edge.from.node
                 && net
                     .spec(&kept.to, PortDirection::In)
                     .is_some_and(|other| other.coherent)
@@ -90,6 +89,6 @@ fn shared_clock(net: &Net<'_>, edge: &PatchEdge) -> Option<Refusal> {
 }
 
 fn coherence(net: &Net<'_>, node: &str) -> Option<Coherence> {
-    let index = net.graph.nodes.iter().position(|found| found.id == node)?;
+    let index = net.index_of(node)?;
     net.coherence.get(index).copied().flatten()
 }

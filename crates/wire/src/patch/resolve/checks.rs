@@ -128,7 +128,7 @@ pub(super) fn wire(net: &mut Net<'_>) -> Vec<(PatchEdge, PatchError)> {
             continue;
         }
         match refusal(net, edge) {
-            None => net.edges.push(edge),
+            None => net.keep(edge),
             Some(error) => refused.push((edge.clone(), error)),
         }
     }
@@ -154,7 +154,7 @@ pub(super) fn refusal<'a>(net: &mut Net<'a>, edge: &'a PatchEdge) -> Option<Patc
         });
     }
     if net
-        .edges
+        .wires_into(&edge.to.node)
         .iter()
         .any(|kept| kept.from == edge.from && kept.to == edge.to)
     {
@@ -172,9 +172,9 @@ pub(super) fn refusal<'a>(net: &mut Net<'a>, edge: &'a PatchEdge) -> Option<Patc
     if input.port_type != PortType::Transmit && reaches(net, &edge.to.node, &edge.from.node) {
         return Some(PatchError::Cycle(edge.to.node.clone()));
     }
-    net.edges.push(edge);
+    net.keep(edge);
     let found = admission(net, edge, &input).or_else(|| room(net, edge, &input));
-    net.edges.pop();
+    net.unkeep();
     found.and_then(refused)
 }
 
@@ -194,11 +194,12 @@ fn endpoint(
 }
 
 fn arity(net: &Net<'_>, edge: &PatchEdge, out: &PortSpec, input: &PortSpec) -> Option<Refusal> {
-    let landed = net.edges.iter().filter(|kept| kept.to.node == edge.to.node);
+    let landed = net.wires_into(&edge.to.node).iter();
     if input.multi == Multi::One && landed.clone().any(|kept| kept.to.port == edge.to.port) {
         return Some(Refusal::OneWire);
     }
-    if out.multi == Multi::One && net.edges.iter().any(|kept| kept.from == edge.from) {
+    let left = net.wires_from(&edge.from.node);
+    if out.multi == Multi::One && left.iter().any(|kept| kept.from == edge.from) {
         return Some(Refusal::OneTarget);
     }
     if let Some(group) = &input.group
@@ -212,7 +213,7 @@ fn arity(net: &Net<'_>, edge: &PatchEdge, out: &PortSpec, input: &PortSpec) -> O
         return Some(Refusal::Group);
     }
     if input.exclusive
-        && let Some(holder) = net.edges.iter().find(|kept| {
+        && let Some(holder) = left.iter().find(|kept| {
             kept.from == edge.from
                 && net
                     .spec(&kept.to, PortDirection::In)
@@ -229,20 +230,19 @@ fn arity(net: &Net<'_>, edge: &PatchEdge, out: &PortSpec, input: &PortSpec) -> O
 /// Whether samples flow from `from` to `goal` inside the patch. A wire into a radio's
 /// transmitter leaves through the antenna, so it closes no loop here.
 fn reaches(net: &Net<'_>, from: &str, goal: &str) -> bool {
-    let mut seen: Vec<&str> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     let mut open = vec![from];
     while let Some(node) = open.pop() {
         if node == goal {
             return true;
         }
-        if seen.contains(&node) {
+        if !seen.insert(node) {
             continue;
         }
-        seen.push(node);
         open.extend(
-            net.edges
+            net.wires_from(node)
                 .iter()
-                .filter(|edge| edge.from.node == node && !radiates(net, edge))
+                .filter(|edge| !radiates(net, edge))
                 .map(|edge| edge.to.node.as_str()),
         );
     }

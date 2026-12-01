@@ -1,5 +1,4 @@
 use sdrmm_decoder::registry::Native;
-use sdrmm_wire::FilterSpec;
 use sdrmm_wire::{ClickProfile, Control, KindSpec, NumberSpec, SettingField};
 mod chroma;
 #[cfg(test)]
@@ -29,11 +28,8 @@ use standard::{CHROMA_BANDWIDTH_HZ, Geometry, subcarrier_hz, video_rate_hz};
 use sync::{Fields, LineSync, Pulse, Samples};
 use transform::Depth;
 
-const MIN_BANDWIDTH_HZ: f64 = 100_000.0;
 const COLOURED: [AtvColor; 3] = [AtvColor::Pal, AtvColor::Ntsc, AtvColor::Secam];
 const MAX_SATURATION_PCT: f64 = 200.0;
-const MAX_BANDWIDTH_HZ: f64 = 10_000_000.0;
-const RATES_HZ: (f64, f64) = (1_000_000.0, 122_880_000.0);
 /// What an AM picture keeps when the luma bandwidth follows the noise.
 const AM_VIDEO_HZ: f64 = 5_000_000.0;
 /// The chroma an AM vestigial-sideband channel carries above the subcarrier.
@@ -81,46 +77,33 @@ pub struct AtvChannel {
     fields: Fields,
     picture: Picture,
     was_locked: bool,
+    /// The block length it holds room for.
+    block: usize,
 }
 
 fn params(settings: &ChannelSettings) -> Result<AtvParams, ChannelError> {
-    sdrmm_decoder::settings_of::<AtvParams>(settings)
+    let mut p = sdrmm_decoder::settings_within(settings, atv_form)?;
+    settle(&mut p);
+    Ok(p)
 }
 
-fn check_params(p: &AtvParams) -> Result<(), ChannelError> {
-    let saturation_ok =
-        p.saturation_pct.is_finite() && (0.0..=MAX_SATURATION_PCT).contains(&p.saturation_pct);
-    let hue_ok = p.hue_deg.is_finite() && (-180.0..=180.0).contains(&p.hue_deg);
-    if !(saturation_ok && hue_ok) {
-        return Err(ChannelError::InvalidSettings(format!(
-            "atv saturation must be in [0, {MAX_SATURATION_PCT}] % and hue in [-180, 180] degrees, got {} % and {} degrees",
-            p.saturation_pct, p.hue_deg
-        )));
+/// Leaves out what the lines or the channel rate cannot carry, so every picture the form
+/// offers opens: SECAM off its 625 lines and colour past the Nyquist limit show monochrome,
+/// and a sound subcarrier past it stays silent.
+fn settle(p: &mut AtvParams) {
+    let off_its_lines = p.color == AtvColor::Secam && p.standard != AtvStandard::Ccir625;
+    if off_its_lines || !video_fits(p) {
+        p.color = AtvColor::Monochrome;
     }
-    if p.color == AtvColor::Secam && p.standard != AtvStandard::Ccir625 {
-        return Err(ChannelError::InvalidSettings(
-            "atv SECAM needs 625 lines".to_owned(),
-        ));
-    }
-    if !(p.rate_hz.is_finite() && (RATES_HZ.0..=RATES_HZ.1).contains(&p.rate_hz)) {
-        return Err(ChannelError::InvalidSettings(format!(
-            "atv rate must be in [{}, {}] Hz, got {}",
-            RATES_HZ.0, RATES_HZ.1, p.rate_hz
-        )));
-    }
-    match p.bandwidth_hz {
-        Some(hz) if !(hz.is_finite() && (MIN_BANDWIDTH_HZ..=MAX_BANDWIDTH_HZ).contains(&hz)) => {
-            Err(ChannelError::InvalidSettings(format!(
-                "atv bandwidth must be in [{MIN_BANDWIDTH_HZ}, {MAX_BANDWIDTH_HZ}] Hz, got {hz}"
-            )))
-        }
-        _ => Ok(()),
+    if sound_band_hz(p) >= p.rate_hz / 2.0 {
+        p.sound_subcarrier_hz = None;
     }
 }
 
-pub(crate) fn channel_filter(p: &AtvParams) -> Result<FilterSpec, ChannelError> {
-    check_params(p)?;
-    Ok(FilterSpec::Passthrough)
+/// Whether the channel rate carries the video band the colour system needs.
+fn video_fits(p: &AtvParams) -> bool {
+    let video_rate = video_rate_hz(p.standard, p.color, p.rate_hz);
+    2.0 * keep_hz(p, video_rate) < p.rate_hz.min(video_rate)
 }
 
 pub(crate) fn input_rate(p: &AtvParams) -> f64 {
@@ -171,7 +154,6 @@ fn keep_hz(p: &AtvParams, video_rate: f64) -> f64 {
 
 impl AtvChannel {
     fn build(input_rate: f64, p: &AtvParams) -> Result<Self, ChannelError> {
-        check_params(p)?;
         let video_rate = video_rate_hz(p.standard, p.color, input_rate);
         let keep = keep_hz(p, video_rate);
         let embedded = if p.modulation == AtvModulation::Fm {
@@ -192,6 +174,7 @@ impl AtvChannel {
             AtvModulation::Fm => Detector::Discriminator(Box::new(Discriminator::new(
                 input_rate,
                 subcarrier_hz(p.color).map_or(FM_MONO_FLOOR_HZ, |hz| hz + FM_CHROMA_HZ),
+                embedded,
             ))),
             AtvModulation::Am => {
                 Detector::am(am_video_hz(p) / input_rate, nyquist_hz(p) / input_rate)
@@ -233,6 +216,7 @@ impl AtvChannel {
                 },
             ),
             was_locked: false,
+            block: 0,
         })
     }
 
@@ -246,8 +230,10 @@ impl AtvChannel {
             let field = self.fields.on_line(&line, field_len);
             if field.new_field {
                 self.picture.field(&self.samples, field.parity);
-                if let Some(picture) = self.picture.take() {
-                    out.video.push(picture);
+                if self.picture.close_field()
+                    && let Some(shown) = out.show()
+                {
+                    self.picture.show(shown);
                 }
             }
             if line.pulse != Pulse::Line {
@@ -281,8 +267,8 @@ impl AtvChannel {
     fn flip_polarity(&mut self) {
         self.picture.flush(&self.samples);
         self.polarity = -self.polarity;
-        self.samples = Samples::default();
-        self.sync = LineSync::new(*self.sync.geometry());
+        self.samples.clear();
+        self.sync.restart();
         self.fields.reset();
         self.was_locked = false;
     }
@@ -315,28 +301,40 @@ impl NativeChannel for AtvChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         let p = params(&settings)?;
         check_rate(ctx, &DESCRIPTOR, p.rate_hz)?;
-        Self::build(ctx.input_rate, &p)
+        Ok(Self::build(ctx.input_rate, &p)?.holding(ctx.largest_block))
+    }
+}
+
+impl AtvChannel {
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    fn holding(mut self, block: usize) -> Self {
+        let video = self.rate.longest_output(block);
+        self.detector.hold(block);
+        self.sound = self.sound.map(|sound| sound.holding(block));
+        self.rate.hold(block);
+        self.video.reserve(block);
+        self.resampled.reserve(video);
+        self.samples.reserve(video + self.sync.longest_reach());
+        self.block = block;
+        self
     }
 }
 
 impl Channel for AtvChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let p = params(&settings)?;
-        check_rate(
-            ChannelCtx {
-                input_rate: self.input_rate,
-            },
-            &DESCRIPTOR,
-            p.rate_hz,
-        )?;
+        check_rate(ChannelCtx::at(self.input_rate), &DESCRIPTOR, p.rate_hz)?;
         if p.without_adjustments() == self.params.without_adjustments() {
-            check_params(&p)?;
             self.picture
                 .set_adjust(Adjust::new(p.saturation_pct, p.hue_deg));
             self.params = p;
             return Ok(());
         }
-        *self = Self::build(self.input_rate, &p)?;
+        *self = Self::build(self.input_rate, &p)?.holding(self.block);
         Ok(())
     }
 
@@ -364,7 +362,8 @@ impl Channel for AtvChannel {
 
 pub(crate) fn atv_decoder() -> Native<AtvParams> {
     let decoder = Native::new::<AtvChannel>(occupied_band)
-        .filter(channel_filter)
+        .lossless("an analog picture carries no check")
+        .settle(settle)
         .input_rate(input_rate)
         .form(atv_form)
         .kinds(atv_kinds);
@@ -421,7 +420,7 @@ pub(crate) fn atv_form() -> Vec<SettingField> {
         )
         .title("Luma bandwidth; Auto softens it as noise rises"),
         SettingField::new("color", "Colour", Control::choice::<AtvColor>())
-            .title("Composite colour system"),
+            .title("Composite colour system; mono where the lines or the rate cannot carry it"),
         SettingField::new(
             "saturation_pct",
             "Sat",
@@ -436,12 +435,15 @@ pub(crate) fn atv_form() -> Vec<SettingField> {
         )
         .title("Turns every colour around the wheel")
         .when("color", COLOURED),
+        SettingField::new("pal_split", "Split", Control::choice::<AtvPalSplit>())
+            .title("PAL luma/chroma separation")
+            .when("color", [AtvColor::Pal]),
         SettingField::new(
             "sound_subcarrier_hz",
             "Sound",
             NumberSpec::mhz(500_000.0, 7_500_000.0, 500_000.0).optional("off"),
         )
-        .title("FM sound subcarrier, empty for none"),
+        .title("FM sound subcarrier, empty for none; silent past half the rate"),
         SettingField::new("interlace", "Interlace", Control::Toggle)
             .title("Weave both fields into one frame"),
         SettingField::invert(),

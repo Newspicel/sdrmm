@@ -35,12 +35,12 @@ const RECONNECTED: usize = 1;
 const SENT: i16 = 16_384;
 const EXPECTED: f32 = 0.5;
 
-fn message(kind: u16, flags: u16, stream_type: u32, body: &[u8]) -> Vec<u8> {
+fn message(kind: u16, flags: u16, stream_type: u32, sequence: u32, body: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(20 + body.len());
     bytes.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
     bytes.extend_from_slice(&(u32::from(kind) | (u32::from(flags) << 16)).to_le_bytes());
     bytes.extend_from_slice(&stream_type.to_le_bytes());
-    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&sequence.to_le_bytes());
     bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
     bytes.extend_from_slice(body);
     bytes
@@ -86,6 +86,7 @@ struct Behaviour {
     can_control: bool,
     drop_capture: bool,
     split_messages: bool,
+    skip_a_message: bool,
 }
 
 impl Default for Behaviour {
@@ -94,9 +95,12 @@ impl Default for Behaviour {
             can_control: true,
             drop_capture: false,
             split_messages: false,
+            skip_a_message: false,
         }
     }
 }
+
+const SKIPPED_AT: u32 = 2;
 
 fn fake_spyserver(behaviour: Behaviour) -> (FakeServer, Observed) {
     let observed: Observed = Arc::new(Mutex::new(HashMap::new()));
@@ -116,6 +120,7 @@ fn fake_spyserver(behaviour: Behaviour) -> (FakeServer, Observed) {
                 MSG_DEVICE_INFO,
                 0,
                 STREAM_TYPE_STATUS,
+                0,
                 &device_info(),
             ))
             .is_err()
@@ -127,6 +132,7 @@ fn fake_spyserver(behaviour: Behaviour) -> (FakeServer, Observed) {
                 MSG_CLIENT_SYNC,
                 0,
                 STREAM_TYPE_STATUS,
+                0,
                 &client_sync(behaviour.can_control),
             ))
             .is_err()
@@ -156,10 +162,15 @@ fn fake_spyserver(behaviour: Behaviour) -> (FakeServer, Observed) {
         let body: Vec<u8> = std::iter::repeat_n(SENT.to_le_bytes(), 128)
             .flatten()
             .collect();
-        let iq = message(MSG_INT16_IQ, 0, STREAM_TYPE_IQ, &body);
         let started = std::time::Instant::now();
+        let mut sequence = 0u32;
         loop {
             if *lock(&streaming) {
+                if behaviour.skip_a_message && sequence == SKIPPED_AT {
+                    sequence += 1;
+                }
+                let iq = message(MSG_INT16_IQ, 0, STREAM_TYPE_IQ, sequence, &body);
+                sequence = sequence.wrapping_add(1);
                 let written = if behaviour.split_messages {
                     let (head, tail) = iq.split_at(30);
                     stream.write_all(head).and_then(|()| {
@@ -195,6 +206,16 @@ fn blocking_sink() -> (RxSink, mpsc::Receiver<Vec<Sample>>) {
     (
         RxSink::new(move |samples: &[Sample], _| {
             let _ = tx.send(samples.to_vec());
+        }),
+        rx,
+    )
+}
+
+fn indexed_sink() -> (RxSink, mpsc::Receiver<(u64, usize)>) {
+    let (tx, rx) = mpsc::channel();
+    (
+        RxSink::new(move |samples: &[Sample], index| {
+            let _ = tx.send((index, samples.len()));
         }),
         rx,
     )
@@ -305,6 +326,28 @@ fn a_message_split_across_reads_is_still_one_block() {
         assert_eq!(block.len(), 64, "the framer held the split body together");
         assert!((block[0].re - EXPECTED).abs() < 1e-6);
     }
+    device.rx_stop();
+}
+
+#[test]
+fn a_message_the_server_skipped_is_booked_as_lost_samples() {
+    let (server, _) = fake_spyserver(Behaviour {
+        skip_a_message: true,
+        ..Behaviour::default()
+    });
+    let driver = SpyServerDriver::new();
+    let mut device = open(&driver, &server.endpoint()).expect("opens");
+    let (sink, blocks) = indexed_sink();
+    device.rx_start(vec![sink]).expect("streams");
+
+    let starts: Vec<u64> = (0..4)
+        .map(|_| blocks.recv_timeout(DEADLINE).expect("samples arrive").0)
+        .collect();
+    assert_eq!(
+        starts,
+        vec![0, 64, 192, 256],
+        "the skipped message's 64 samples are a gap in the timeline"
+    );
     device.rx_stop();
 }
 

@@ -95,11 +95,11 @@ impl Parts {
         }
     }
 
-    /// A channel of the decoder fed at `rate`, a JSON [`ChannelSettings`] in.
-    pub fn open(&self, rate: f64, settings: &[u8]) -> Result<Box<dyn Channel>, String> {
+    /// A channel of the decoder fed as `ctx` says, a JSON [`ChannelSettings`] in.
+    pub fn open(&self, ctx: ChannelCtx, settings: &[u8]) -> Result<Box<dyn Channel>, String> {
         let settings: ChannelSettings = parse(settings)?;
         self.decoder()?
-            .open(ChannelCtx { input_rate: rate }, &settings)
+            .open(ctx, &settings)
             .map_err(|error| error.to_string())
     }
 
@@ -124,10 +124,10 @@ impl Parts {
     }
 
     fn params(&self, settings: Value) -> Result<ChannelParams, String> {
-        Ok(ChannelParams {
-            type_id: self.decoder()?.descriptor().type_id.clone(),
+        Ok(ChannelParams::holding(
+            self.decoder()?.descriptor().type_id.clone(),
             settings,
-        })
+        ))
     }
 
     fn layout(&self, input: &[u8]) -> Result<PluginLayout, String> {

@@ -10,7 +10,7 @@ pub(crate) fn tetra_decoder() -> Positive {
         r#""site_id":4242"#,
         r#""text":"Einsatz Hbf""#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

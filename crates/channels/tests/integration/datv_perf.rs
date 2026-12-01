@@ -57,7 +57,7 @@ fn drive(
 
 fn measure(mode: &'static str, standard: DatvStandard, iq: &[Complex<f32>]) -> Row {
     let input_rate = sdrmm_decoder::input_rate(&settings(standard).params);
-    let ctx = ChannelCtx { input_rate };
+    let ctx = ChannelCtx::at(input_rate);
     let mut rx = sdrmm_decoder::create(ctx, &settings(standard)).expect("a DATV receiver");
     let mut outputs = ChannelOutputs::default();
     let frames_ok = drive(rx.as_mut(), iq, &mut outputs);

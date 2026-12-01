@@ -158,6 +158,17 @@ pub fn modulate(from_rfp: bool, a_field: u64) -> Vec<Complex<f32>> {
     modulate_bits(&packet_bits(from_rfp, a_field, None), SPS, INPUT_RATE_HZ)
 }
 
+/// A burst led by the 16-bit prolonged preamble, the alternating pattern the S field opens with.
+#[must_use]
+pub fn modulate_prolonged(from_rfp: bool, a_field: u64) -> Vec<Complex<f32>> {
+    let sync = if from_rfp { RFP_SYNC } else { PP_SYNC };
+    let mut bits: Vec<bool> = (0..S_FIELD_BITS / 2)
+        .map(|index| (sync >> (S_FIELD_BITS - 1 - index)) & 1 == 1)
+        .collect();
+    bits.extend(packet_bits(from_rfp, a_field, None));
+    modulate_bits(&bits, SPS, INPUT_RATE_HZ)
+}
+
 fn place(canvas: &mut [Complex<f32>], at: usize, burst: &[Complex<f32>]) {
     let end = (at + burst.len()).min(canvas.len());
     if at >= end {

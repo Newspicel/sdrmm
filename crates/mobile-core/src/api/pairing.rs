@@ -2,7 +2,6 @@ use super::MobileCore;
 use crate::{
     error::CoreError,
     pairing::{self as flow, PairInput},
-    pose::now_ms,
     records::{DiscoveredServer, PairOffer, SavedServer},
     vault::ServerRecord,
 };
@@ -58,7 +57,7 @@ impl MobileCore {
             platform: self.inner.config.platform,
             rebind: previous.as_ref().map(|record| record.token.clone()),
             net: self.inner.net.clone(),
-            now_ms: now_ms(),
+            now_ms: self.inner.clock.now_ms(),
         };
         let paired = self
             .inner

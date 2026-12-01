@@ -70,7 +70,6 @@ struct Decoders {
     unknown: Unknown,
     show_unknown: bool,
     pending: Vec<IsmMessage>,
-    rejected: u32,
 }
 
 impl Decoders {
@@ -80,11 +79,10 @@ impl Decoders {
             unknown: Unknown::new(),
             show_unknown: params.unknown,
             pending: Vec::with_capacity(PENDING),
-            rejected: 0,
         }
     }
 
-    fn package(&mut self, package: &Package<'_>) {
+    fn package(&mut self, package: &Package<'_>, losses: &mut sdrmm_decoder::Tally) {
         let mut tally = Tally::default();
         for tier in [Tier::First, Tier::Fallback] {
             for device in DEVICES
@@ -104,7 +102,7 @@ impl Decoders {
             return;
         }
         if tally.mic {
-            self.rejected = self.rejected.saturating_add(1);
+            losses.reject(1);
         }
     }
 
@@ -144,14 +142,7 @@ pub struct IsmChannel {
 }
 
 fn fingerprint(message: &IsmMessage) -> u64 {
-    message
-        .model
-        .bytes()
-        .chain([0])
-        .chain(message.raw.bytes())
-        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        })
+    sdrmm_dsp::fnv1a(&[message.model.as_bytes(), &[0], message.raw.as_bytes()])
 }
 
 impl IsmChannel {
@@ -195,26 +186,22 @@ impl NativeChannel for IsmChannel {
 }
 
 impl Channel for IsmChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         self.decoders.show_unknown = params(&settings)?.unknown;
         Ok(())
     }
 
-    fn retuned(&mut self) {
-        self.detector.reset();
-        self.recent = [(0, 0); RECENT];
-    }
-
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
         let decoders = &mut self.decoders;
+        let losses = out.losses_mut();
         self.detector
-            .process(iq, &mut |package| decoders.package(package));
+            .process(iq, &mut |package| decoders.package(package, losses));
         self.clock += iq.len() as u64;
         self.flush(out);
-    }
-
-    fn rejected(&self) -> u32 {
-        self.decoders.rejected
     }
 }
 

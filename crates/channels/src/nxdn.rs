@@ -43,7 +43,6 @@ pub(crate) const FSW_BITS: u32 = 20;
 pub(crate) const FSWS: [u64; 2] = [FSW, inverted(FSW, FSW_BITS)];
 pub(crate) const SYNC_TOLERANCE: u32 = 2;
 
-const LICH_BITS: usize = 8;
 const LICH_SYMBOLS: usize = 8;
 const FSW_SYMBOLS: usize = FSW_BITS as usize / 2;
 
@@ -57,6 +56,12 @@ const FACCH_BITS: usize = 144;
 const FACCH_INFO_BITS: usize = 80;
 const FACCH_FIRST: usize = VOICE_START * 2;
 const FACCH_SECOND: usize = FACCH_FIRST + FACCH_BITS;
+/// The soft zeros that flush the encoder after a SACCH or FACCH.
+const FLUSH_BITS: usize = 8;
+const SACCH_MOTHER_BITS: usize = 72;
+const FACCH_MOTHER_BITS: usize = 192;
+const SACCH_CODED: usize = SACCH_MOTHER_BITS + FLUSH_BITS;
+const FACCH_CODED: usize = FACCH_MOTHER_BITS + FLUSH_BITS;
 
 const SACCH_PUNCTURES: [usize; 12] = [5, 11, 17, 23, 29, 35, 41, 47, 53, 59, 65, 71];
 const FACCH_PUNCTURES: [usize; 48] = [
@@ -108,10 +113,12 @@ pub struct NxdnChannel {
     baud: f64,
 }
 
+/// A frame with the fields that take no heap. [`Held::handed_out`] names its mode.
 fn dv_frame(kind: DvFrameKind) -> DvFrame {
     DvFrame {
         code_style: CodeStyle::Ran,
-        ..DvFrame::new("NXDN", kind)
+        kind,
+        ..DvFrame::default()
     }
 }
 
@@ -166,8 +173,9 @@ impl NativeChannel for NxdnChannel {
         let p = params(&settings)?;
         let (baud, deviation, _) = shape(p.bandwidth);
         Ok(Self {
-            demod: c4fm_demod(&c4fm_params(ctx.input_rate, baud, deviation, RRC_ALPHA)),
-            symbols: Vec::new(),
+            demod: c4fm_demod(&c4fm_params(ctx.input_rate, baud, deviation, RRC_ALPHA))
+                .holding(ctx.largest_block),
+            symbols: ctx.block(),
             decoder: Decoder::new(
                 cipher_keys(&p.keys)?,
                 MbeDecoder::half_rate().with_chip(open_chip(p.vocoder.as_deref(), ChipRate::Half)?),
@@ -180,9 +188,14 @@ impl NativeChannel for NxdnChannel {
 }
 
 impl Channel for NxdnChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let p = params(&settings)?;
         self.decoder.keys = cipher_keys(&p.keys)?;
+        self.decoder.privacy.rekeyed(&self.decoder.keys);
         if p.bandwidth != self.bandwidth {
             let (baud, deviation, _) = shape(p.bandwidth);
             self.demod = c4fm_demod(&c4fm_params(self.input_rate, baud, deviation, RRC_ALPHA));
@@ -191,11 +204,6 @@ impl Channel for NxdnChannel {
             self.bandwidth = p.bandwidth;
         }
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.demod.reset();
-        self.decoder.reset();
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -207,10 +215,6 @@ impl Channel for NxdnChannel {
             self.decoder.push(symbol, out);
         }
         self.decoder.vocoder.drain(&mut Speaker(out));
-    }
-
-    fn rejected(&self) -> u32 {
-        self.decoder.rejected()
     }
 }
 
@@ -224,7 +228,7 @@ struct Decoder {
     held: Option<Held>,
     sync_at: u64,
     vocoder: MbeDecoder,
-    viterbi: Viterbi5,
+    fec: Fec,
     soft: Vec<i16>,
     sacch: SacchAssembler,
     alias: AliasAssembler,
@@ -233,18 +237,94 @@ struct Decoder {
     last_quarter: Option<usize>,
     inverted: bool,
     in_run: bool,
-    rejected: u32,
 }
 
 /// A frame's voice: each vocoder frame's slot (0 to 3) and its soft bits on the vocoder's scale.
-type Voice = Vec<(usize, [i8; HALF_RATE_SOFT_BITS])>;
+#[derive(Clone, Copy)]
+struct Voice {
+    frames: [(usize, [i8; HALF_RATE_SOFT_BITS]); VOICE_PER_FRAME],
+    len: usize,
+}
+
+impl Voice {
+    const fn new() -> Self {
+        Self {
+            frames: [(0, [0; HALF_RATE_SOFT_BITS]); VOICE_PER_FRAME],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, slot: usize, soft: [i8; HALF_RATE_SOFT_BITS]) {
+        if let Some(place) = self.frames.get_mut(self.len) {
+            *place = (slot, soft);
+            self.len += 1;
+        }
+    }
+
+    fn frames(&self) -> &[(usize, [i8; HALF_RATE_SOFT_BITS])] {
+        &self.frames[..self.len]
+    }
+}
+
+/// What a frame's opcode says, put in words once the frame is handed out.
+#[derive(Clone, Copy)]
+enum Opcode {
+    Channel { rf_channel: u32, outbound: bool },
+    VoiceCall,
+    VoiceCallIv,
+    TransmitRelease,
+}
+
+impl Opcode {
+    fn text(self) -> String {
+        match self {
+            Self::Channel {
+                rf_channel,
+                outbound,
+            } => format!(
+                "{} {}",
+                channel_name(rf_channel),
+                if outbound { "outbound" } else { "inbound" }
+            ),
+            Self::VoiceCall => "voice call".to_owned(),
+            Self::VoiceCallIv => "voice call IV".to_owned(),
+            Self::TransmitRelease => "transmit release".to_owned(),
+        }
+    }
+}
+
+/// What becomes a held frame's texts once it is handed out, so holding it allocates nothing.
+#[derive(Clone, Copy)]
+struct Texts {
+    opcode: Opcode,
+    iv: Option<u64>,
+    alias: Option<Alias>,
+}
 
 struct Held {
     at: u64,
+    /// The frame's fields that take no heap; `texts` fills in the rest.
     frame: DvFrame,
+    texts: Texts,
     quarter: Option<usize>,
     voice: Voice,
     confirmed: bool,
+    /// Checked parts of the frame that failed their check, booked if the frame is kept.
+    failed: u32,
+}
+
+impl Held {
+    /// The frame as it is handed out, deciphered with `cipher` if with any.
+    fn handed_out(&self, cipher: Option<String>) -> DvFrame {
+        DvFrame {
+            mode: "NXDN".to_owned(),
+            opcode: Some(self.texts.opcode.text()),
+            message_indicator: self.texts.iv.map(|iv| format!("{iv:016X}")),
+            talker_alias: self.texts.alias.map(|alias| alias.text()),
+            cipher,
+            ..self.frame.clone()
+        }
+    }
 }
 
 impl Decoder {
@@ -253,13 +333,13 @@ impl Decoder {
             window: DibitWindow::new(POST_FSW_SYMBOLS.max(FSW_SYMBOLS)),
             countdown: 0,
             hunting: true,
-            bits: Vec::with_capacity(LICH_BITS),
+            bits: Vec::with_capacity(POST_FSW_SYMBOLS * 2),
             last_kind: None,
             clock: 0,
             held: None,
             sync_at: 0,
             vocoder,
-            viterbi: Viterbi5::new(),
+            fec: Fec::new(),
             soft: Vec::with_capacity(POST_FSW_SYMBOLS * 2),
             sacch: SacchAssembler::default(),
             alias: AliasAssembler::default(),
@@ -268,12 +348,7 @@ impl Decoder {
             last_quarter: None,
             inverted: false,
             in_run: false,
-            rejected: 0,
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        self.rejected
     }
 
     fn reset(&mut self) {
@@ -300,13 +375,10 @@ impl Decoder {
             self.countdown -= 1;
             if self.countdown == 0 {
                 self.hunting = true;
-                self.held = self.frame().map(|(frame, quarter, voice)| Held {
-                    at: self.sync_at,
-                    frame,
-                    quarter,
-                    voice,
-                    confirmed: self.in_run,
-                });
+                self.held = self.frame();
+                if self.held.is_none() && self.in_run {
+                    out.reject(1);
+                }
             }
             return;
         }
@@ -326,12 +398,12 @@ impl Decoder {
         {
             return;
         }
-        match self
-            .held
-            .as_ref()
-            .map(|held| on_cadence(self.clock - held.at))
-        {
-            Some(cadence) => {
+        match self.held.as_ref().map(|held| self.clock - held.at) {
+            Some(delta) => {
+                let cadence = on_cadence(delta);
+                if cadence || self.held.as_ref().is_some_and(|held| held.confirmed) {
+                    out.reject(frames_missed(delta));
+                }
                 self.release(cadence, out);
                 self.in_run = cadence;
             }
@@ -349,11 +421,12 @@ impl Decoder {
             return;
         };
         if !trailing_sync_on_cadence && !held.confirmed {
-            self.rejected = self.rejected.saturating_add(1);
+            out.reject(1);
             return;
         }
-        self.emit(&held.frame, out);
-        if held.voice.is_empty() {
+        out.reject(held.failed);
+        self.emit(&held, out);
+        if held.voice.frames().is_empty() {
             return;
         }
         if let Some(quarter) = held.quarter {
@@ -362,7 +435,7 @@ impl Decoder {
             }
             self.last_quarter = Some(quarter);
         }
-        for (slot, soft) in held.voice {
+        for &(slot, soft) in held.voice.frames() {
             let mut frame = half_soft_frame(&soft);
             let playable = match (self.privacy.encrypted(), held.quarter) {
                 (None, _) => true,
@@ -387,19 +460,20 @@ impl Decoder {
             .find(|&fsw| self.window.sync_distance(fsw, FSW_BITS) <= SYNC_TOLERANCE)
     }
 
-    fn emit(&mut self, frame: &DvFrame, out: &mut ChannelOutputs) {
-        if frame.kind == DvFrameKind::Voice
+    fn emit(&mut self, held: &Held, out: &mut ChannelOutputs) {
+        if held.frame.kind == DvFrameKind::Voice
             && self.last_kind == Some(DvFrameKind::Voice)
-            && frame.source.is_none()
-            && frame.talker_alias.is_none()
+            && held.frame.source.is_none()
+            && held.texts.alias.is_none()
         {
             return;
         }
-        self.last_kind = Some(frame.kind);
-        out.events.push(DecoderEvent::of(frame));
+        self.last_kind = Some(held.frame.kind);
+        let frame = held.handed_out(self.privacy.label(&self.keys));
+        out.events.push(DecoderEvent::of(&frame));
     }
 
-    fn frame(&mut self) -> Option<(DvFrame, Option<usize>, Voice)> {
+    fn frame(&mut self) -> Option<Held> {
         self.window.soft_bits(0, POST_FSW_SYMBOLS, &mut self.soft);
         let mut register = 0xE4u16;
         for symbol in 0..POST_FSW_SYMBOLS {
@@ -412,7 +486,7 @@ impl Decoder {
         }
         self.bits.clear();
         self.bits.extend(self.soft.iter().map(|&bit| bit > 0));
-        let information: Vec<bool> = (0..LICH_SYMBOLS).map(|i| self.bits[i * 2]).collect();
+        let information: [bool; LICH_SYMBOLS] = std::array::from_fn(|i| self.bits[i * 2]);
         if !lich_parity_holds(&information) {
             return None;
         }
@@ -427,23 +501,30 @@ impl Decoder {
             _ => DvFrameKind::Voice,
         };
         let mut frame = dv_frame(kind);
-        frame.opcode = Some(format!(
-            "{} {}",
-            channel_name(rf_channel),
-            if outbound { "outbound" } else { "inbound" }
-        ));
+        let mut texts = Texts {
+            opcode: Opcode::Channel {
+                rf_channel,
+                outbound,
+            },
+            iv: None,
+            alias: None,
+        };
         let option = field_msb(&information, 4, 2);
         let sacch_start = LICH_SYMBOLS * 2;
         let mut quarter = None;
-        if let Some(sacch) = decode_sacch(
+        let mut failed = 0;
+        match decode_sacch(
             &self.soft[sacch_start..sacch_start + SACCH_BITS],
-            &mut self.viterbi,
+            &mut self.fec,
         ) {
-            frame.color_code = Some(u16::from(sacch.ran));
-            quarter = Some(sacch.quarter());
-            if let Some(layer3) = self.sacch.push(sacch) {
-                self.apply_layer3(&mut frame, &layer3);
+            Some(sacch) => {
+                frame.color_code = Some(u16::from(sacch.ran));
+                quarter = Some(sacch.quarter());
+                if let Some(layer3) = self.sacch.push(sacch) {
+                    self.apply_layer3(&mut frame, &mut texts, &layer3);
+                }
             }
+            None => failed += u32::from(functional != 1),
         }
         let facch_ranges: &[(usize, usize)] = match option {
             0 => &[
@@ -454,13 +535,14 @@ impl Decoder {
             2 => &[(FACCH_SECOND, FACCH_SECOND + FACCH_BITS)],
             _ => &[],
         };
-        for &(start, end) in facch_ranges {
-            if let Some(layer3) = decode_facch(&self.soft[start..end], &mut self.viterbi) {
-                self.apply_layer3(&mut frame, &layer3);
-                break;
-            }
+        let facch = facch_ranges
+            .iter()
+            .find_map(|&(start, end)| decode_facch(&self.soft[start..end], &mut self.fec));
+        match facch {
+            Some(layer3) => self.apply_layer3(&mut frame, &mut texts, &layer3),
+            None => failed += u32::from(!facch_ranges.is_empty()),
         }
-        let mut voice = Vec::new();
+        let mut voice = Voice::new();
         if rf_channel != 0 && matches!(functional, 0 | 2) {
             let ranges: &[(usize, usize)] = match option {
                 1 => &[(VOICE_START + 72, VOICE_START + 144)],
@@ -473,17 +555,24 @@ impl Decoder {
                     let at = frame_start * 2;
                     let soft: [i8; HALF_RATE_SOFT_BITS] =
                         std::array::from_fn(|bit| vocoder_soft(self.soft[at + bit]));
-                    voice.push(((frame_start - VOICE_START) / 36, soft));
+                    voice.push((frame_start - VOICE_START) / 36, soft);
                 }
             }
         }
-        frame.cipher = self.privacy.label(&self.keys);
-        Some((frame, quarter, voice))
+        Some(Held {
+            at: self.sync_at,
+            frame,
+            texts,
+            quarter,
+            voice,
+            confirmed: self.in_run,
+            failed,
+        })
     }
 
-    fn apply_layer3(&mut self, frame: &mut DvFrame, layer3: &[bool]) {
+    fn apply_layer3(&mut self, frame: &mut DvFrame, texts: &mut Texts, layer3: &[bool]) {
         if let Some(segment) = alias_segment(layer3) {
-            frame.talker_alias = self.alias.push(&segment);
+            texts.alias = self.alias.push(&segment);
             return;
         }
         match field_msb(layer3, 2, 6) {
@@ -500,13 +589,16 @@ impl Decoder {
             L3_VOICE_CALL_IV if layer3.len() >= 72 => {
                 let iv = word_msb(&layer3[8..72]);
                 self.privacy.iv(iv);
-                frame.message_indicator = Some(format!("{iv:016X}"));
-                frame.opcode = Some("voice call IV".to_owned());
+                texts.iv = Some(iv);
+                texts.opcode = Opcode::VoiceCallIv;
             }
-            L3_TX_RELEASE => self.privacy.reset(),
+            L3_TX_RELEASE => {
+                self.privacy.reset();
+                self.alias = AliasAssembler::default();
+            }
             _ => {}
         }
-        apply_call(frame, layer3);
+        apply_call(frame, texts, layer3);
     }
 }
 
@@ -573,7 +665,43 @@ impl SacchAssembler {
     }
 }
 
-fn decode_sacch(channel: &[i16], viterbi: &mut Viterbi5) -> Option<Sacch> {
+/// The convolutional decoder the SACCH and FACCH share, with the room the longer needs.
+struct Fec {
+    viterbi: Viterbi5,
+    info: Vec<bool>,
+}
+
+impl Fec {
+    fn new() -> Self {
+        Self {
+            viterbi: Viterbi5::new().holding(FACCH_CODED / 2),
+            info: Vec::with_capacity(FACCH_CODED / 2),
+        }
+    }
+
+    fn decode(&mut self, coded: &[Soft]) -> &[bool] {
+        self.info.clear();
+        self.viterbi.decode(coded, &mut self.info);
+        &self.info
+    }
+}
+
+/// `deinterleaved` put back on the mother code: an erasure where `punctures` cut a bit, and
+/// the encoder's flush after.
+fn depunctured<const CODED: usize>(deinterleaved: &[Soft], punctures: &[usize]) -> [Soft; CODED] {
+    let mut coded = [-CONFIDENT; CODED];
+    let mut kept = deinterleaved.iter();
+    for (i, slot) in coded[..CODED - FLUSH_BITS].iter_mut().enumerate() {
+        *slot = if punctures.contains(&i) {
+            ERASURE
+        } else {
+            kept.next().copied().unwrap_or(ERASURE)
+        };
+    }
+    coded
+}
+
+fn decode_sacch(channel: &[i16], fec: &mut Fec) -> Option<Sacch> {
     if channel.len() != SACCH_BITS {
         return None;
     }
@@ -581,33 +709,22 @@ fn decode_sacch(channel: &[i16], viterbi: &mut Viterbi5) -> Option<Sacch> {
     for (i, value) in deinterleaved.iter_mut().enumerate() {
         *value = channel[(i % 12) * 5 + i / 12];
     }
-    let mut coded = Vec::with_capacity(80);
-    let mut read = 0;
-    for i in 0..72 {
-        if SACCH_PUNCTURES.contains(&i) {
-            coded.push(ERASURE);
-        } else {
-            coded.push(deinterleaved[read]);
-            read += 1;
-        }
-    }
-    coded.extend([-CONFIDENT; 8]);
-    let mut info = Vec::with_capacity(40);
-    viterbi.decode(&coded, &mut info);
+    let coded = depunctured::<SACCH_CODED>(&deinterleaved, &SACCH_PUNCTURES);
+    let info = fec.decode(&coded);
     if info.len() < 32
-        || crc_msb_bits(0x27, 6, 0x3f, info[..26].iter().copied()) != field_msb(&info, 26, 6)
+        || crc_msb_bits(0x27, 6, 0x3f, info[..26].iter().copied()) != field_msb(info, 26, 6)
     {
         return None;
     }
     let data = std::array::from_fn(|i| info[8 + i]);
     Some(Sacch {
-        structure: field_msb(&info, 0, 2) as u8,
-        ran: field_msb(&info, 2, 6) as u8,
+        structure: field_msb(info, 0, 2) as u8,
+        ran: field_msb(info, 2, 6) as u8,
         data,
     })
 }
 
-fn decode_facch(channel: &[i16], viterbi: &mut Viterbi5) -> Option<[bool; FACCH_INFO_BITS]> {
+fn decode_facch(channel: &[i16], fec: &mut Fec) -> Option<[bool; FACCH_INFO_BITS]> {
     if channel.len() != FACCH_BITS {
         return None;
     }
@@ -615,21 +732,10 @@ fn decode_facch(channel: &[i16], viterbi: &mut Viterbi5) -> Option<[bool; FACCH_
     for (i, value) in deinterleaved.iter_mut().enumerate() {
         *value = channel[(i % 16) * 9 + i / 16];
     }
-    let mut coded = Vec::with_capacity(200);
-    let mut read = 0;
-    for i in 0..192 {
-        if FACCH_PUNCTURES.contains(&i) {
-            coded.push(ERASURE);
-        } else {
-            coded.push(deinterleaved[read]);
-            read += 1;
-        }
-    }
-    coded.extend([-CONFIDENT; 8]);
-    let mut info = Vec::with_capacity(100);
-    viterbi.decode(&coded, &mut info);
+    let coded = depunctured::<FACCH_CODED>(&deinterleaved, &FACCH_PUNCTURES);
+    let info = fec.decode(&coded);
     if info.len() < 92
-        || crc_msb_bits(0x080f, 12, 0x0fff, info[..80].iter().copied()) != field_msb(&info, 80, 12)
+        || crc_msb_bits(0x080f, 12, 0x0fff, info[..80].iter().copied()) != field_msb(info, 80, 12)
     {
         return None;
     }
@@ -649,8 +755,44 @@ struct AliasAssembler {
     received: u8,
 }
 
+/// A talker alias as it is shown: its printable characters, trimmed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Alias {
+    bytes: [u8; ALIAS_SEGMENTS * 4],
+    len: usize,
+}
+
+impl Alias {
+    /// The alias `raw` carries up to its first zero, or none where it shows nothing.
+    fn of(raw: &[u8]) -> Option<Self> {
+        let mut bytes = [0; ALIAS_SEGMENTS * 4];
+        let mut len = 0;
+        let shown = raw
+            .iter()
+            .take_while(|&&byte| byte != 0)
+            .filter(|byte| byte.is_ascii_graphic() || **byte == b' ')
+            .skip_while(|&&byte| byte == b' ');
+        for (place, &byte) in bytes.iter_mut().zip(shown) {
+            *place = byte;
+            len += 1;
+        }
+        while len > 0 && bytes[len - 1] == b' ' {
+            len -= 1;
+        }
+        (len > 0).then_some(Self { bytes, len })
+    }
+
+    fn text(&self) -> String {
+        self.bytes[..self.len]
+            .iter()
+            .copied()
+            .map(char::from)
+            .collect()
+    }
+}
+
 impl AliasAssembler {
-    fn push(&mut self, segment: &AliasSegment) -> Option<String> {
+    fn push(&mut self, segment: &AliasSegment) -> Option<Alias> {
         if segment.total != self.total {
             *self = Self {
                 total: segment.total,
@@ -662,14 +804,8 @@ impl AliasAssembler {
         if self.received != (1 << self.total) - 1 {
             return None;
         }
-        let text: String = self.bytes[..self.total * 4 - ALIAS_CRC_BYTES]
-            .iter()
-            .take_while(|&&byte| byte != 0)
-            .map(|&byte| char::from(byte))
-            .filter(|c| c.is_ascii_graphic() || *c == ' ')
-            .collect();
-        let text = text.trim();
-        (!text.is_empty()).then(|| text.to_owned())
+        self.received = 0;
+        Alias::of(&self.bytes[..self.total * 4 - ALIAS_CRC_BYTES])
     }
 }
 
@@ -689,24 +825,21 @@ fn alias_segment(layer3: &[bool]) -> Option<AliasSegment> {
     })
 }
 
-fn apply_call(frame: &mut DvFrame, layer3: &[bool]) {
-    let message_type = field_msb(layer3, 2, 6);
-    frame.kind = match message_type {
-        L3_VOICE_CALL => frame.kind,
-        L3_TX_RELEASE => DvFrameKind::Terminator,
+fn apply_call(frame: &mut DvFrame, texts: &mut Texts, layer3: &[bool]) {
+    (frame.kind, texts.opcode) = match field_msb(layer3, 2, 6) {
+        L3_VOICE_CALL => (frame.kind, Opcode::VoiceCall),
+        L3_TX_RELEASE => (DvFrameKind::Terminator, Opcode::TransmitRelease),
         _ => return,
     };
     frame.group_call = Some(!layer3[16]);
     frame.source = Some(field_msb(layer3, 24, 16));
     frame.destination = Some(field_msb(layer3, 40, 16));
-    frame.opcode = Some(
-        match message_type {
-            L3_VOICE_CALL => "voice call",
-            L3_TX_RELEASE => "transmit release",
-            _ => unreachable!(),
-        }
-        .to_owned(),
-    );
+}
+
+/// The frames a run passed over between two syncs `delta` symbols apart.
+fn frames_missed(delta: u64) -> u32 {
+    u32::try_from(((delta + FRAME_SYMBOLS / 2) / FRAME_SYMBOLS).saturating_sub(1))
+        .unwrap_or(u32::MAX)
 }
 
 fn on_cadence(delta: u64) -> bool {
@@ -766,7 +899,8 @@ pub(crate) fn nxdn_decoder() -> Native<NxdnParams> {
 
 pub(crate) fn nxdn_form() -> Vec<SettingField> {
     with_vocoder(vec![
-        SettingField::new("bandwidth", "Width", Control::choice::<NxdnBandwidth>()).title("Width"),
+        SettingField::new("bandwidth", "BW", Control::choice::<NxdnBandwidth>())
+            .title("Channel bandwidth"),
         keys_field(
             "Key per key ID: up to 4 hex digits scrambler, 16 DES, 64 AES",
             MAX_KEY_ID,
@@ -812,9 +946,7 @@ mod tests {
 
     fn channel(bandwidth: NxdnBandwidth) -> NxdnChannel {
         NxdnChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(
                 ChannelParams::new(
                     "nxdn",
@@ -831,9 +963,7 @@ mod tests {
 
     fn keyed_channel(keys: Vec<VoiceKey>) -> Result<NxdnChannel, ChannelError> {
         NxdnChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(
                 ChannelParams::new(
                     "nxdn",
@@ -1203,7 +1333,7 @@ mod tests {
                 };
                 decoder.window.push(spec_symbol(dibit));
             }
-            let (frame, _, _) = decoder.frame().expect("conformant LICH");
+            let frame = decoder.frame().expect("conformant LICH").handed_out(None);
             assert_eq!(frame.opcode.as_deref(), Some(expected), "{scrambled:#06X}");
         }
     }
@@ -1233,7 +1363,7 @@ mod tests {
         assert_eq!(coded.len(), SACCH_BITS);
         let channel = interleaved(&coded, SPEC_DEPTH);
 
-        let sacch = decode_sacch(&channel, &mut Viterbi5::new()).expect("conformant SACCH");
+        let sacch = decode_sacch(&channel, &mut Fec::new()).expect("conformant SACCH");
         assert_eq!(u32::from(sacch.structure), STRUCTURE);
         assert_eq!(u32::from(sacch.ran), RAN);
         assert_eq!(sacch.data, data);
@@ -1248,7 +1378,7 @@ mod tests {
             ),
             SPEC_DEPTH,
         );
-        assert!(decode_sacch(&broken, &mut Viterbi5::new()).is_none());
+        assert!(decode_sacch(&broken, &mut Fec::new()).is_none());
     }
 
     #[test]
@@ -1272,7 +1402,7 @@ mod tests {
         let channel = interleaved(&coded, SPEC_DEPTH);
 
         assert_eq!(
-            decode_facch(&channel, &mut Viterbi5::new()),
+            decode_facch(&channel, &mut Fec::new()),
             Some(layer3),
             "conformant FACCH1"
         );
@@ -1321,5 +1451,25 @@ mod tests {
     fn noise_decodes_to_nothing() {
         let noise = sdrmm_decoder_test_support::complex_noise(57, 0.5, 400_000);
         assert!(decode(&mut channel(NxdnBandwidth::Narrow), &noise).is_empty());
+    }
+
+    fn alias_segments(alias: [u8; 8]) -> [AliasSegment; 3] {
+        std::array::from_fn(|index| AliasSegment {
+            index,
+            total: 3,
+            bytes: std::array::from_fn(|i| alias.get(index * 4 + i).copied().unwrap_or(0)),
+        })
+    }
+
+    #[test]
+    fn a_new_talkers_alias_never_mixes_with_the_last() {
+        let mut assembler = AliasAssembler::default();
+        let first = alias_segments(*b"ALICE123");
+        let second = alias_segments(*b"BOBBY456");
+        let mut heard = |segment| assembler.push(segment).map(|alias| alias.text());
+        let alice: Vec<_> = first.iter().map(&mut heard).collect();
+        assert_eq!(alice, [None, None, Some("ALICE123".to_owned())]);
+        let bobby: Vec<_> = second.iter().map(&mut heard).collect();
+        assert_eq!(bobby, [None, None, Some("BOBBY456".to_owned())]);
     }
 }

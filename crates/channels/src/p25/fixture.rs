@@ -9,7 +9,7 @@ pub(crate) fn p25_decoder() -> Positive {
         r#""destination":4609"#,
         r#""message_indicator":"0123456789abcdef12""#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {
@@ -35,6 +35,5 @@ pub(crate) fn p25p2_decoder() -> Positive {
                 "../../../../fixtures/p25p2_mmr_idle_48k.sigmf-data"
             )),
         )
-        .heard()
     })
 }

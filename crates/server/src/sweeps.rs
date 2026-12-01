@@ -1,15 +1,19 @@
 use std::{
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use sdrmm_wire::{
-    ControlAck, ControlCommand, ControlVerb, HuntAction, NodeBody, NodeProblem, PatchNode,
-    ProblemSource, ScanAction, StateSnapshot, SweepJob, SweepStatus,
+    ControlAck, ControlCommand, ControlVerb, HuntAction, NodeBody, PatchNode, ProblemSource,
+    ScanAction, StateSnapshot, SweepJob, SweepStatus,
 };
-use tokio::runtime::Handle;
 
-use crate::{AppState, control, rest::AppError};
+use crate::{
+    AppState, control,
+    problems::Refusals,
+    resolved::{Follower, Part, Resolved},
+    rest::AppError,
+};
 
 /// How often a sweep waiting for its decoder is tried again.
 const RECHECK: Duration = Duration::from_secs(2);
@@ -95,58 +99,45 @@ fn kept(body: &mut NodeBody, running: Option<bool>, lockouts: Option<&[f64]>) ->
 
 /// Starts every scan and hunt the patch says runs and stops the rest, whenever the patch moves
 /// and while a decoder it waits for comes up.
-pub(crate) fn follow(state: &AppState) {
-    crate::resolved::follow(state, "sweeps", settle);
-    let Ok(runtime) = Handle::try_current() else {
-        return;
-    };
-    let state = state.clone();
-    runtime.spawn(async move {
-        let mut tick = tokio::time::interval(RECHECK);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tick.tick().await;
-            let app = state.clone();
-            if tokio::task::spawn_blocking(move || settle(&app))
-                .await
-                .is_err()
-            {
-                return;
-            }
-        }
-    });
-}
+pub(crate) const FOLLOWER: Follower = Follower::new(
+    Part {
+        name: "sweeps",
+        source: ProblemSource::Sweep,
+    },
+    |_| Some(Arc::new(settle)),
+)
+.every(RECHECK);
 
-pub(crate) fn settle(state: &AppState) {
+fn settle(state: &AppState, refusals: &mut Refusals) {
     let _held = state.sweeps.hold();
     let resolved = state.resolved.current();
     let live = state.engine.snapshot();
-    let problems: Vec<NodeProblem> = resolved
-        .graph
-        .nodes
-        .iter()
-        .filter_map(|node| {
-            let on = running(&node.body)?;
-            if on == sweeping(&live, node) {
-                return None;
-            }
-            if !control::takes(&resolved.patch, &node.id, ControlVerb::Sweep) {
-                return None;
-            }
-            let command = command(action(&node.body, on)?, &node.body)?;
-            let acks = state
-                .control
-                .deliver(&state.engine, &resolved.patch, &node.id, &command);
-            fault(&acks).map(|text| NodeProblem {
-                node: node.id.clone(),
-                source: ProblemSource::Sweep,
-                text,
-            })
-        })
-        .collect();
-    state
-        .problems
-        .replace(&state.engine, ProblemSource::Sweep, &problems);
+    for node in &resolved.graph.nodes {
+        if let Some(text) = sweep(state, &resolved, &live, node) {
+            refusals.refuse(&node.id, text);
+        }
+    }
+}
+
+/// Brings one scan or hunt in line, and gives the real refusal if its decoder said no.
+fn sweep(
+    state: &AppState,
+    resolved: &Resolved,
+    live: &StateSnapshot,
+    node: &PatchNode,
+) -> Option<String> {
+    let on = running(&node.body)?;
+    if on == sweeping(live, node) {
+        return None;
+    }
+    if !control::takes(&resolved.patch, &node.id, ControlVerb::Sweep) {
+        return None;
+    }
+    let command = command(action(&node.body, on)?, &node.body)?;
+    let acks = state
+        .control
+        .deliver(&state.engine, &resolved.patch, &node.id, &command);
+    fault(&acks)
 }
 
 const fn running(body: &NodeBody) -> Option<bool> {

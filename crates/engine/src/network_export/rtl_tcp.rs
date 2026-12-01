@@ -41,7 +41,7 @@ impl Server {
                 Err(error) => return Err(error),
             };
             if self.clients.len() == MAX_CLIENTS {
-                shared.fail("rtl_tcp client limit reached".to_owned());
+                tracing::warn!(%peer, "rtl_tcp client turned away: {MAX_CLIENTS} already connected");
                 continue;
             }
             stream.set_nonblocking(true)?;
@@ -93,6 +93,7 @@ impl Client {
                     error.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
                 ) => {}
+            Err(error) if left(&error) => return Ok(false),
             Err(error) => return Err(error),
         }
         while self.written < self.pending.len() {
@@ -111,11 +112,22 @@ impl Client {
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if left(&error) => return Ok(false),
                 Err(error) => return Err(error),
             }
         }
         Ok(true)
     }
+}
+
+/// A client that closes its end, as SDR# and GQRX do, is a normal leave and no export fault.
+fn left(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::BrokenPipe
+    )
 }
 
 #[cfg(test)]
@@ -176,6 +188,52 @@ mod tests {
         }
         assert_eq!(shared.bytes(), 8);
         assert!(shared.error().is_none());
+    }
+
+    #[test]
+    fn a_client_that_resets_its_connection_leaves_without_a_fault() {
+        let mut server = Server::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = server.listener.local_addr().unwrap();
+        let shared = NetworkExportShared::new(NetworkSampleFormat::Cu8);
+        let unread = TcpStream::connect(address).unwrap();
+        pump(&mut server, &shared, 1);
+        drop(unread);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !server.clients.is_empty() {
+            assert!(Instant::now() < deadline, "the client never left");
+            server.broadcast(&[1, 2], &shared).unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(shared.clients(), 0);
+        assert_eq!(shared.error(), None);
+    }
+
+    #[test]
+    fn a_client_past_the_limit_is_turned_away_without_a_fault() {
+        let mut server = Server::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = server.listener.local_addr().unwrap();
+        let shared = NetworkExportShared::new(NetworkSampleFormat::Cu8);
+        let _admitted: Vec<TcpStream> = (0..MAX_CLIENTS)
+            .map(|_| TcpStream::connect(address).unwrap())
+            .collect();
+        pump(&mut server, &shared, MAX_CLIENTS);
+        let mut extra = TcpStream::connect(address).unwrap();
+        extra
+            .set_read_timeout(Some(Duration::from_millis(10)))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut byte = [0; 1];
+        loop {
+            server.poll(&shared).unwrap();
+            match extra.read(&mut byte) {
+                Ok(0) => break,
+                Ok(_) => panic!("a client past the limit was served"),
+                Err(error) if left(&error) => break,
+                Err(_) => assert!(Instant::now() < deadline, "the extra client was kept"),
+            }
+        }
+        assert_eq!(shared.clients(), MAX_CLIENTS as u32);
+        assert_eq!(shared.error(), None);
     }
 
     #[test]

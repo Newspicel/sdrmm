@@ -20,10 +20,6 @@ use sdrmm_wire::present::trimmed;
 
 pub const SARSAT_BANDWIDTH_HZ: f64 = 20_000.0;
 
-pub const MIN_SARSAT_BANDWIDTH_HZ: f64 = 4_000.0;
-
-pub const MAX_SARSAT_BANDWIDTH_HZ: f64 = 22_000.0;
-
 fn default_sarsat_bandwidth_hz() -> f64 {
     SARSAT_BANDWIDTH_HZ
 }

@@ -19,7 +19,6 @@ import { HzChip } from "../../components/HzField";
 import { TuneTo } from "../../components/TuneTo";
 import { nodeAction } from "../../lib/api";
 import { reachesOf, useFeeds } from "../../lib/resolved";
-import { toastError } from "../../lib/toasts";
 import type { PatchNode, PatchNodeOf, TransmitAction, TransmitSettings } from "../../lib/types";
 import { useWorkspaceNow, useWorkspaceSelect, type Workspace } from "../context";
 import { nodeOf, patchNode } from "../graph";
@@ -62,7 +61,6 @@ function TransmitNodeFace({ node }: { node: PatchNodeOf<"transmit"> }) {
   const act = useMutation({
     mutationFn: (action: TransmitAction) =>
       nodeAction(node.id, { action: "transmit", with: action }),
-    onError: (error: Error) => toastError(error),
   });
 
   return (
@@ -141,18 +139,16 @@ function TransmitNodeFace({ node }: { node: PatchNodeOf<"transmit"> }) {
         </InspectSection>
       </Inspect>
       <FaceFooter>
-        {status !== null && (
-          <FaceStats>
-            <Stat label="Sent" title="Transmissions since arming">
-              {formatCount(status.bursts)}
+        <FaceStats>
+          <Stat label="Sent" title="Transmissions since arming">
+            {formatCount(status?.bursts ?? 0)}
+          </Stat>
+          {status !== null && status.underruns > 0 && (
+            <Stat label="Stalls" title="Times the source ran dry or overran" tone="warn">
+              {formatCount(status.underruns)}
             </Stat>
-            {status.underruns > 0 && (
-              <Stat label="Drops" title="Times the source ran dry or overran" tone="warn">
-                {formatCount(status.underruns)}
-              </Stat>
-            )}
-          </FaceStats>
-        )}
+          )}
+        </FaceStats>
         {status === null ? (
           <Button
             type="button"
@@ -160,7 +156,7 @@ function TransmitNodeFace({ node }: { node: PatchNodeOf<"transmit"> }) {
             title={
               receiveOnly ? SET_TO_SEND : "From here on, what the source produces goes on the air"
             }
-            disabled={act.isPending || receiveOnly}
+            disabled={act.isPending || receiveOnly || !wired || !fed}
             onClick={() => act.mutate({ do: "arm" })}
           >
             Arm

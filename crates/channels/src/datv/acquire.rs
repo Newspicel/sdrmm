@@ -46,11 +46,6 @@ impl Acquisition {
         }
     }
 
-    pub fn reset(&mut self) {
-        self.phase = 0.0;
-        self.clear();
-    }
-
     fn clear(&mut self) {
         self.bins = array::from_fn(|_| Bin::default());
         self.samples = 0;

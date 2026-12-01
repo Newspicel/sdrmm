@@ -7,16 +7,12 @@ async fn the_time_machine_captures_the_seconds_that_already_went_past() {
     let ds = engine.create_device_set("virtual:band").unwrap();
     let pre_roll_s = 2;
 
-    let armed = engine
-        .arm_pre_roll(ds, "tm".to_owned(), 0, pre_roll_s)
-        .unwrap();
+    let armed = engine.arm_pre_roll(ds, "tm", 0, pre_roll_s).unwrap();
     assert_eq!(armed.capacity_samples, 2 * 2_048_000);
     assert_eq!(armed.pre_roll_s, 2);
     assert!(armed.capture.is_none());
     assert!(
-        engine
-            .arm_pre_roll(ds, "tm2".to_owned(), 0, pre_roll_s)
-            .is_err(),
+        engine.arm_pre_roll(ds, "tm2", 0, pre_roll_s).is_err(),
         "one time machine per radio"
     );
 
@@ -64,14 +60,14 @@ async fn an_armed_time_machine_locks_the_sample_rate_and_refuses_a_window_that_w
     let ds = engine.create_device_set("virtual:band").unwrap();
 
     let too_wide = engine
-        .arm_pre_roll(ds, "tm".to_owned(), 0, MAX_PRE_ROLL_S)
+        .arm_pre_roll(ds, "tm", 0, MAX_PRE_ROLL_S)
         .unwrap_err();
     assert!(
         too_wide.to_string().contains("MiB"),
         "the refusal names the memory it would take: {too_wide}"
     );
 
-    engine.arm_pre_roll(ds, "tm".to_owned(), 0, 1).unwrap();
+    engine.arm_pre_roll(ds, "tm", 0, 1).unwrap();
     let locked = engine
         .patch_device(
             ds,
@@ -100,6 +96,43 @@ async fn an_armed_time_machine_locks_the_sample_rate_and_refuses_a_window_that_w
 }
 
 #[tokio::test]
+async fn an_arm_refused_mid_rate_change_returns_and_frees_its_keeper() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let engine = recording_engine(dir.path());
+    let ds = engine.create_device_set("virtual:band").unwrap();
+    engine
+        .lock()
+        .device_sets
+        .get_mut(&ds)
+        .expect("the set")
+        .rate_patches = 1;
+
+    let arming = {
+        let engine = engine.clone();
+        tokio::task::spawn_blocking(move || engine.arm_pre_roll(ds, "tm", 0, 1))
+    };
+    let refused = tokio::time::timeout(Duration::from_secs(5), arming)
+        .await
+        .expect("a refused arm must not wait on its own keeper")
+        .expect("join")
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("sample-rate change"),
+        "{refused}"
+    );
+    assert!(engine.snapshot().device_sets[0].pre_roll.is_none());
+
+    engine
+        .lock()
+        .device_sets
+        .get_mut(&ds)
+        .expect("the set")
+        .rate_patches = 0;
+    engine.arm_pre_roll(ds, "tm", 0, 1).expect("the retry arms");
+    engine.remove_device_set(ds).unwrap();
+}
+
+#[tokio::test]
 async fn a_time_machine_action_names_the_node_that_owns_the_history() {
     let dir = tempfile::TempDir::new().unwrap();
     let engine = recording_engine(dir.path());
@@ -109,9 +142,7 @@ async fn a_time_machine_action_names_the_node_that_owns_the_history() {
     let idle = engine.start_pre_roll_capture(ds, "tm").unwrap_err();
     assert!(idle.to_string().contains("no time machine"));
 
-    engine
-        .arm_pre_roll(ds, "tm".to_owned(), 0, pre_roll_s)
-        .unwrap();
+    engine.arm_pre_roll(ds, "tm", 0, pre_roll_s).unwrap();
     let stranger = engine.start_pre_roll_capture(ds, "other").unwrap_err();
     assert!(stranger.to_string().contains("belongs to node `tm`"));
 

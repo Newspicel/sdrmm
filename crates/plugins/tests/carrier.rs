@@ -111,12 +111,7 @@ fn a_plugin_channel_reports_a_tone_through_the_host_fft() {
     let decoder = decoder();
     let settings = decoder.descriptor().defaults.clone().expect("defaults");
     let mut channel = decoder
-        .open(
-            ChannelCtx {
-                input_rate: RATE_HZ,
-            },
-            &settings,
-        )
+        .open(ChannelCtx::at(RATE_HZ), &settings)
         .unwrap_or_else(|error| panic!("channel opens: {error}"));
     let mut out = ChannelOutputs::default();
     for block in tone(2_000.0, 8_192).chunks(1_000) {
@@ -140,12 +135,7 @@ fn a_plugin_reports_health_and_view_hints_like_a_built_in() {
     assert_eq!(plugin_kinds(&module())[0].entry.views.len(), 2);
     let settings = decoder.descriptor().defaults.clone().expect("defaults");
     let mut channel = decoder
-        .open(
-            ChannelCtx {
-                input_rate: RATE_HZ,
-            },
-            &settings,
-        )
+        .open(ChannelCtx::at(RATE_HZ), &settings)
         .unwrap_or_else(|error| panic!("channel opens: {error}"));
     let mut out = ChannelOutputs::default();
     channel.process(&tone(-3_000.0, 1_024 * 16), &mut out);
@@ -164,9 +154,7 @@ fn a_plugin_transmits_what_its_own_receiver_hears() {
     };
     assert_eq!(text, b"CQ");
     let settings = decoder.descriptor().defaults.clone().expect("defaults");
-    let ctx = ChannelCtx {
-        input_rate: RATE_HZ,
-    };
+    let ctx = ChannelCtx::at(RATE_HZ);
     let mut tx = encoder
         .open(&EncoderParams::bare(&encoder.descriptor().type_id))
         .unwrap_or_else(|error| panic!("transmitter opens: {error}"));
@@ -196,12 +184,7 @@ fn a_plugin_transmits_what_its_own_receiver_hears() {
 fn a_plugin_refuses_what_it_cannot_run() {
     let decoder = decoder();
     let settings = decoder.descriptor().defaults.clone().expect("defaults");
-    let refused = decoder.open(
-        ChannelCtx {
-            input_rate: 96_000.0,
-        },
-        &settings,
-    );
+    let refused = decoder.open(ChannelCtx::at(96_000.0), &settings);
     let Err(error) = refused else {
         panic!("a 96 kHz feed must be refused");
     };
@@ -213,10 +196,10 @@ fn a_plugin_refuses_what_it_cannot_run() {
 #[test]
 fn a_plugin_layout_and_filter_come_from_its_settings() {
     let decoder = decoder();
-    let params = ChannelParams {
-        type_id: "carrier".to_owned(),
-        settings: serde_json::json!({ "bandwidth_hz": 4_000.0 }),
-    };
+    let params = ChannelParams::holding(
+        "carrier".to_owned(),
+        serde_json::json!({ "bandwidth_hz": 4_000.0 }),
+    );
     let layout = decoder.layout(&params).expect("layout");
     assert_eq!(layout.band, (-2_000.0, 2_000.0));
     assert_eq!(
@@ -265,12 +248,7 @@ fn a_plugin_channel_hears_its_hooks() {
     let decoder = decoder();
     let settings = decoder.descriptor().defaults.clone().expect("defaults");
     let mut channel = decoder
-        .open(
-            ChannelCtx {
-                input_rate: RATE_HZ,
-            },
-            &settings,
-        )
+        .open(ChannelCtx::at(RATE_HZ), &settings)
         .unwrap_or_else(|error| panic!("channel opens: {error}"));
     assert!(
         !channel.needs_gated_input(),

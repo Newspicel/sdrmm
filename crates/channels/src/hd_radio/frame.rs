@@ -4,7 +4,7 @@
 
 use sdrmm_dsp::coding::fec::rs256::{GF256_PRIMITIVE, ReedSolomon};
 
-use super::{id3, layout::P1_BITS};
+use super::{id3, kept::Kept, layout::P1_BITS};
 
 /// Where the control word's 24 bits sit among a P1 frame's bits.
 const PCI_START: usize = P1_BITS - 30_000;
@@ -18,6 +18,8 @@ const HEADER_PARITY: usize = 8;
 const FIXED_HEADER: usize = 14;
 pub const PROGRAMS: usize = 8;
 const MAX_PACKETS: usize = 64;
+/// Packets one frame can complete across all its programs.
+const FRAME_PACKETS: usize = PROGRAMS * MAX_PACKETS;
 /// Packet sequence numbers count modulo 64.
 const SEQUENCES: u8 = 64;
 pub const MAX_PACKET: usize = 1024;
@@ -78,7 +80,8 @@ pub struct Frame {
     psd_open: [bool; PROGRAMS],
     unescaped: Vec<u8>,
     /// What each program's service data last said is playing.
-    pub now_playing: [Option<String>; PROGRAMS],
+    pub now_playing: [Kept; PROGRAMS],
+    playing: String,
     pub packets_ok: u32,
     pub packets_bad: u32,
     /// Packets of each program the last frame lost, to their CRC or to a PDU missing.
@@ -97,14 +100,15 @@ impl Frame {
             halves: (0..PROGRAMS)
                 .map(|_| Vec::with_capacity(MAX_PACKET))
                 .collect(),
-            packets: (0..MAX_PACKETS)
+            packets: (0..FRAME_PACKETS)
                 .map(|_| (0, Vec::with_capacity(MAX_PACKET)))
                 .collect(),
             ready: 0,
             psd: (0..PROGRAMS).map(|_| Vec::with_capacity(MAX_PSD)).collect(),
             psd_open: [false; PROGRAMS],
             unescaped: Vec::with_capacity(MAX_PSD),
-            now_playing: Default::default(),
+            now_playing: std::array::from_fn(|_| Kept::holding(id3::text_room(MAX_PSD))),
+            playing: String::with_capacity(id3::text_room(MAX_PSD)),
             packets_ok: 0,
             packets_bad: 0,
             lost: [0; PROGRAMS],
@@ -122,7 +126,9 @@ impl Frame {
             psd.clear();
         }
         self.psd_open = [false; PROGRAMS];
-        self.now_playing = Default::default();
+        for playing in &mut self.now_playing {
+            playing.forget();
+        }
         self.next_sequence = [None; PROGRAMS];
         self.ready = 0;
         self.content = None;
@@ -360,15 +366,15 @@ impl Frame {
             self.count_lost(program);
             return;
         }
-        self.packets_ok = self.packets_ok.saturating_add(1);
-        if self.ready == MAX_PACKETS {
+        let Some((slot_program, slot)) = self.packets.get_mut(self.ready) else {
+            self.count_lost(program);
             return;
-        }
-        let (slot_program, slot) = &mut self.packets[self.ready];
+        };
         *slot_program = program;
         slot.clear();
         slot.extend_from_slice(&self.halves[program]);
         self.ready += 1;
+        self.packets_ok = self.packets_ok.saturating_add(1);
     }
 
     /// Feeds program service data through its HDLC framing; each whole frame whose FCS holds
@@ -412,15 +418,8 @@ impl Frame {
         let port = u16::from_le_bytes([frame[1], frame[2]]);
         let is_psd = port == PSD_MAIN_PORT || (PSD_PORTS..PSD_PORTS + 8).contains(&port);
         let body = &frame[AAS_HEADER..frame.len() - 2];
-        if let Some(now) = is_psd
-            .then(|| id3::parse(body))
-            .flatten()
-            .and_then(|tags| tags.now_playing())
-        {
-            let slot = &mut self.now_playing[usize::from(port & 7)];
-            if slot.as_deref() != Some(now.as_str()) {
-                *slot = Some(now);
-            }
+        if is_psd && id3::now_playing(body, &mut self.playing) {
+            self.now_playing[usize::from(port & 7)].set_str(&self.playing);
         }
     }
 }

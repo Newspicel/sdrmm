@@ -7,6 +7,7 @@ use crate::passive_radar::{
     CafBackend, CpiJob, CpiStage, CpuCaf, CubeOut, RadarCtx, RadarPlan as StagePlan, RadarPod, plan,
 };
 use num_complex::Complex;
+use sdrmm_modem_test_support::noise::complex_noise;
 use sdrmm_test_support::assert_no_alloc;
 
 use super::*;
@@ -35,25 +36,18 @@ fn stage(method: ClutterMethod, doppler_taps: u32) -> StagePlan {
     plan(&ctx, &params).expect("plan")
 }
 
-fn job(stage: &StagePlan, seed: u64) -> Arc<CpiJob> {
+fn job(stage: &StagePlan, seed: u32) -> Arc<CpiJob> {
     let lanes = stage.front.lanes.len();
     let window = stage.shape.window();
     let mut job = CpiJob::new(lanes, window);
-    let mut state = seed | 1;
-    let mut uniform = move || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        (state >> 40) as f32 / (1u64 << 24) as f32 - 0.5
-    };
-    let reference: Vec<Complex<f32>> = (0..window)
-        .map(|_| Complex::new(uniform(), uniform()))
-        .collect();
+    let stream = |lane: usize| 2 * (16 * seed + lane as u32) + 1;
+    let reference = complex_noise(stream(0), 0.5, window);
     job.lane_mut(0).copy_from_slice(&reference);
     for lane in 1..lanes {
         let gain = Complex::from_polar(0.8, lane as f32);
-        for (sample, direct) in job.lane_mut(lane).iter_mut().zip(&reference) {
-            *sample = direct * gain + Complex::new(uniform(), uniform()) * 0.1;
+        let hiss = complex_noise(stream(lane), 0.05, window);
+        for ((sample, direct), hiss) in job.lane_mut(lane).iter_mut().zip(&reference).zip(hiss) {
+            *sample = direct * gain + hiss;
         }
     }
     job.front_suppression_db = [3.0; 15];
@@ -73,7 +67,7 @@ fn run_both(
     stage: &StagePlan,
     single: &mut CpuCaf,
     crew: &mut CrewCaf,
-    seed: u64,
+    seed: u32,
 ) -> (CubeOut, CubeOut) {
     let job = job(stage, seed);
     let mut want = CubeOut::new(&stage.shape);

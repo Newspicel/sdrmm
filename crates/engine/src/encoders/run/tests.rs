@@ -6,6 +6,7 @@ use super::*;
 use crate::transmit::{TxShared, encoded_for_tests};
 
 const RATE: f64 = 48_000.0;
+const SAMPLE_S: f64 = 1.0 / RATE;
 
 /// A carrier for as many samples as it was handed audio or frame octets.
 #[derive(Default)]
@@ -43,27 +44,30 @@ fn produced(run: &Run) -> f64 {
     run.produced as f64 / RATE
 }
 
-fn ahead(run: &Run) -> f64 {
-    produced(run) - run.started.elapsed().as_secs_f64()
+fn ahead(run: &Run, now: Instant) -> f64 {
+    produced(run) - now.duration_since(run.started).as_secs_f64()
+}
+
+/// Steps `run` at `now` until it has caught up.
+fn settle(run: &mut Run, now: Instant) {
+    while run.step(now) {}
 }
 
 #[test]
 fn an_idle_encoder_keeps_real_time_and_a_message_starts_a_lead_ahead() {
     let mut run = run();
-    std::thread::sleep(Duration::from_millis(30));
-    while run.step() {}
+    let idle = run.started + Duration::from_millis(30);
+    settle(&mut run, idle);
     assert!(
-        (-0.01..=0.01).contains(&ahead(&run)),
+        ahead(&run, idle).abs() <= SAMPLE_S,
         "{} s ahead",
-        ahead(&run)
+        ahead(&run, idle)
     );
-    run.obey(Command::Payload(TxPayload::Frame(vec![0; 48_000])));
-    while run.step() {}
-    let lead = ahead(&run);
-    assert!(
-        (MESSAGE_LEAD_S - 0.03..=MESSAGE_LEAD_S + 0.01).contains(&lead),
-        "{lead} s ahead"
-    );
+    run.obey(Command::Payload(TxPayload::Frame(vec![0; 48_000])), idle);
+    let keyed = idle + TICK;
+    settle(&mut run, keyed);
+    let lead = ahead(&run, keyed);
+    assert!((lead - MESSAGE_LEAD_S).abs() <= SAMPLE_S, "{lead} s ahead");
 }
 
 #[test]
@@ -71,10 +75,10 @@ fn a_recorder_takes_the_stream_whole_and_a_transmitter_only_the_burst() {
     let mut run = run();
     let shared = Arc::new(TxShared::default());
     let (air, mut aired) = encoded_for_tests(RATE, &shared);
-    run.obey(Command::Attach(Sink::Air(air)));
-    run.obey(Command::Payload(TxPayload::Frame(vec![0; 480])));
-    std::thread::sleep(Duration::from_millis(20));
-    while run.step() {}
+    let start = run.started;
+    run.obey(Command::Attach(Sink::Air(air)), start);
+    run.obey(Command::Payload(TxPayload::Frame(vec![0; 480])), start);
+    settle(&mut run, start + Duration::from_millis(20));
     assert!(run.produced > 480, "the stream runs past the burst");
     let (keyed, still_keyed) = aired();
     assert_eq!(keyed, 480);
@@ -84,23 +88,28 @@ fn a_recorder_takes_the_stream_whole_and_a_transmitter_only_the_burst() {
 #[test]
 fn held_audio_waits_for_a_prefill_then_flows() {
     let mut run = run();
+    let now = run.started;
     let short = (PREFILL_S * RATE) as usize / 3;
-    run.obey(Command::Payload(TxPayload::Audio(vec![0.0; short])));
-    run.release_audio();
+    run.obey(Command::Payload(TxPayload::Audio(vec![0.0; short])), now);
+    run.release_audio(now);
     assert!(!run.flowing, "keyed before the prefill");
     for _ in 0..3 {
-        run.obey(Command::Payload(TxPayload::Audio(vec![0.0; short])));
+        run.obey(Command::Payload(TxPayload::Audio(vec![0.0; short])), now);
     }
-    run.release_audio();
+    run.release_audio(now);
     assert!(run.flowing);
 }
 
 #[test]
 fn audio_that_arrives_late_is_bridged_with_silence() {
     let mut run = run();
-    run.obey(Command::Payload(TxPayload::Audio(vec![0.0; 4_800])));
-    run.release_audio();
+    let now = run.started;
+    run.obey(Command::Payload(TxPayload::Audio(vec![0.0; 4_800])), now);
+    run.release_audio(now);
     run.voiced = 0;
-    run.bridge(960);
+    run.bridge(960, now + HANG);
     assert_eq!(run.voiced, 960, "a short gap is covered");
+    run.voiced = 0;
+    run.bridge(960, now + HANG + TICK);
+    assert_eq!(run.voiced, 0, "a gap past the hang time ends the burst");
 }

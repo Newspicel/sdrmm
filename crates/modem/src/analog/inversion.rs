@@ -54,6 +54,15 @@ impl VoiceInverter {
         }
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.cut.reserve(block);
+        self.inphase.reserve(block);
+        self.quadrature.reserve(block);
+        self
+    }
+
     pub fn carrier_hz(&self) -> f64 {
         self.carrier_hz
     }
@@ -90,7 +99,8 @@ impl VoiceInverter {
     }
 }
 
-const DETECT_DECIM: usize = 6;
+/// The slowest rate the detector decimates to: its Nyquist edge clears `BAND_HIGH_HZ`.
+const MIN_DETECT_RATE: f64 = 8_000.0;
 const DETECT_TAPS: usize = 63;
 const DETECT_CUTOFF_HZ: f64 = 3_600.0;
 const FRAME: usize = 512;
@@ -194,19 +204,16 @@ pub struct InversionDetector {
 
 impl InversionDetector {
     pub fn new(rate: f64) -> Self {
-        let detect_rate = rate / DETECT_DECIM as f64;
-        let bin_hz = detect_rate / FRAME as f64;
-        let low_bin = (BAND_LOW_HZ / bin_hz).ceil() as usize;
-        let high_bin = (BAND_HIGH_HZ / bin_hz).floor() as usize;
+        let decim = ((rate / MIN_DETECT_RATE).floor() as usize).max(1);
+        let bin_hz = rate / decim as f64 / FRAME as f64;
+        let high_bin = ((BAND_HIGH_HZ / bin_hz).floor() as usize).min(FRAME / 2 - 1);
+        let low_bin = ((BAND_LOW_HZ / bin_hz).ceil() as usize).min(high_bin);
         let bins = high_bin - low_bin + 1;
         Self {
             bin_hz,
             low_bin,
             highpass: Highpass::new(rate, AUDIO_EDGE_HZ),
-            decim: RealDecimator::new(
-                &design_lowpass(DETECT_TAPS, DETECT_CUTOFF_HZ / rate),
-                DETECT_DECIM,
-            ),
+            decim: RealDecimator::new(&design_lowpass(DETECT_TAPS, DETECT_CUTOFF_HZ / rate), decim),
             filtered: Vec::new(),
             decimated: Vec::new(),
             frame: Vec::with_capacity(FRAME),
@@ -222,6 +229,14 @@ impl InversionDetector {
             misses: 0,
             inversion: Inversion::default(),
         }
+    }
+
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.filtered.reserve(block);
+        self.decimated.reserve(block);
+        self
     }
 
     pub fn reset(&mut self) {
@@ -418,6 +433,24 @@ mod tests {
             assert!(
                 (estimate - carrier_hz).abs() <= LOCK_TOLERANCE_HZ,
                 "scrambled at {carrier_hz} Hz, detected {estimate} Hz"
+            );
+        }
+    }
+
+    #[test]
+    fn the_detector_locks_below_48_khz() {
+        for rate in [44_100.0, 24_000.0] {
+            let mut scrambled = speech_audio(rate, 6 * rate as usize);
+            VoiceInverter::new(rate, CARRIER_HZ).process(&mut scrambled);
+            let mut detector = InversionDetector::new(rate);
+            let mut found = Inversion::default();
+            for block in scrambled.chunks(1_024) {
+                found = detector.process(block);
+            }
+            let estimate = found.carrier_hz.unwrap_or_default();
+            assert!(
+                (estimate - CARRIER_HZ).abs() <= LOCK_TOLERANCE_HZ,
+                "at {rate} Hz, detected {estimate} Hz"
             );
         }
     }

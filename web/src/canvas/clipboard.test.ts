@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_EDGES, MAX_NODES } from "../lib/limits";
 import type { PatchGraph, PatchNode } from "../lib/types";
-import { copyNodes, pasteIds, pasteNodes, pasteRefusal, pasteRuns } from "./clipboard";
+import {
+  clipboardAction,
+  copyNodes,
+  pasteIds,
+  pasteNodes,
+  pasteRefusal,
+  pasteRuns,
+} from "./clipboard";
+import type { Chord } from "./useHotkeys";
 
 function node(id: string, body: Partial<PatchNode> & Pick<PatchNode, "kind">): PatchNode {
   return { id, position: { x: 100, y: 200 }, ...body } as PatchNode;
@@ -18,6 +26,24 @@ const graph: PatchGraph = {
     { from: { node: "ch", port: "audio" }, to: { node: "spk", port: "audio" } },
   ],
 };
+
+function chord(key: string, held: Partial<Chord> = {}): Chord {
+  return { key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...held };
+}
+
+describe("clipboardAction", () => {
+  it("reads copy and paste on both platforms", () => {
+    expect(clipboardAction(chord("c", { ctrlKey: true }), true)).toBe("copy");
+    expect(clipboardAction(chord("V", { metaKey: true }), true)).toBe("paste");
+    expect(clipboardAction(chord("v"), true)).toBeNull();
+    expect(clipboardAction(chord("v", { ctrlKey: true, shiftKey: true }), true)).toBeNull();
+  });
+
+  it("lets a viewer copy but not paste", () => {
+    expect(clipboardAction(chord("c", { metaKey: true }), false)).toBe("copy");
+    expect(clipboardAction(chord("v", { metaKey: true }), false)).toBeNull();
+  });
+});
 
 describe("copyNodes", () => {
   it("takes the named nodes and only the wires with both ends among them", () => {

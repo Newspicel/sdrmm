@@ -6,8 +6,8 @@ use sdrmm_decoder::registry::Native;
 use sdrmm_wire::FilterSpec;
 use sdrmm_wire::{Control, KindSpec, SettingField};
 mod model;
-#[cfg(test)]
-pub(crate) mod synth;
+#[cfg(any(test, feature = "synth"))]
+pub mod synth;
 pub use model::*;
 pub(crate) mod image;
 pub(crate) mod meteor;
@@ -21,11 +21,12 @@ mod tests;
 
 use std::sync::LazyLock;
 
-use image::{Imagery, Placement, Scan};
+use image::{Imagery, MAX_LINES, MAX_WIDTH, Placement, Scan, Stretched};
 use meteor::Pushed;
 use num_complex::Complex;
 use sdrmm_decoder::{
-    Channel, ChannelCtx, ChannelError, ChannelOutputs, DecodedImage, NativeChannel, check_rate,
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, DecodedImage, Look, NativeChannel, Pacing,
+    PictureFeed, VideoPicture, check_rate,
 };
 use sdrmm_modem::{cpm::Mapping, split_phase::SplitPhaseDemod};
 use sdrmm_wire::{
@@ -42,7 +43,11 @@ const CHUNK: usize = 16_384;
 const SIGNAL_LOSS_S: f64 = 2.0;
 const MIN_COMPLETE_LINES: u16 = 32;
 /// A picture redraws each time this many new lines have come in.
-const REDRAW_LINES: u16 = 16;
+const REDRAW: Pacing = Pacing::Lines(16);
+/// The stretch follows from the whole pass, so the live view takes it anew only each time the
+/// pass grew by a sixteenth: a redraw then draws the new lines, and the pass whole where the
+/// stretch moved.
+const LOOK: Pacing = Pacing::Share { min: 16, share: 16 };
 const SOURCE: &str = "hrpt";
 /// One split-phase bit in this many reaches the scope, some fourteen thousand a second.
 const BIT_TAP_EVERY: usize = 48;
@@ -218,7 +223,8 @@ struct Picture {
     seq: u32,
     started: u64,
     last_frame: u64,
-    drawn: u16,
+    feed: PictureFeed,
+    look: Look<Stretched>,
 }
 
 impl Picture {
@@ -231,7 +237,8 @@ impl Picture {
             seq: 0,
             started: 0,
             last_frame: 0,
-            drawn: 0,
+            feed: PictureFeed::new(REDRAW).holding(MAX_WIDTH * MAX_LINES),
+            look: Look::new(LOOK),
         }
     }
 
@@ -239,7 +246,8 @@ impl Picture {
         let (width, line_ms) = Downlink::geometry(self.satellite);
         self.imagery.reset(width, line_ms);
         self.stats = FrameStats::default();
-        self.drawn = 0;
+        self.feed.restart();
+        self.look.restart();
     }
 
     fn add(
@@ -261,10 +269,12 @@ impl Picture {
     }
 
     fn progress(&mut self, picture: HrptPicture, out: &mut ChannelOutputs) {
-        let lines = self.imagery.lines();
-        if lines >= self.drawn.saturating_add(REDRAW_LINES) {
-            self.drawn = lines;
-            out.video.push(self.imagery.snapshot(picture));
+        let lines = usize::from(self.imagery.lines());
+        let look = self
+            .look
+            .at(lines, &mut self.feed, || self.imagery.look(picture));
+        if let Some(shown) = self.feed.extend(out, lines, lines) {
+            self.imagery.draw(look, shown.from, shown.picture);
         }
     }
 
@@ -283,7 +293,8 @@ impl Picture {
         let lines = self.imagery.lines();
         let elapsed = self.last_frame.saturating_sub(self.started);
         let shown = self.imagery.resolve(picture);
-        let snapshot = self.imagery.snapshot(picture);
+        let look = self.imagery.look(picture);
+        let snapshot = VideoPicture::drawn(|drawn| self.imagery.draw(look, 0, drawn));
         out.events.push(DecoderEvent::of(&HrptImage {
             seq: self.seq,
             satellite: self.satellite,
@@ -296,8 +307,7 @@ impl Picture {
             frames: self.stats.frames,
             frames_damaged: self.stats.damaged,
         }));
-        out.video.push(snapshot.clone());
-        out.images.push(DecodedImage {
+        out.publish(DecodedImage {
             source: SOURCE.into(),
             mode: format!("{} HRPT {}", self.satellite.label(), shown.label()),
             complete,
@@ -320,16 +330,13 @@ pub struct HrptChannel {
     levels: Vec<f32>,
     points: Vec<Complex<f32>>,
     samples: u64,
-    closing: bool,
-    /// Frames lost before this link: kept on position alone, or dropped by a link since replaced.
-    lost: u32,
 }
 
 impl HrptChannel {
-    fn restart(&mut self) {
+    fn restart(&mut self, out: &mut ChannelOutputs) {
         self.demod.reset();
         self.downlink.reset();
-        self.closing = true;
+        self.close(out);
     }
 
     /// Closes the picture cut short, then starts the next for the satellite now chosen.
@@ -350,7 +357,7 @@ impl HrptChannel {
             stats.frames = stats.frames.saturating_add(1);
             if framed.flywheel {
                 stats.damaged = stats.damaged.saturating_add(1);
-                self.lost = self.lost.saturating_add(1);
+                out.reject(1);
             }
             self.picture.last_frame = self.samples;
             if pushed.line {
@@ -406,10 +413,12 @@ impl HrptChannel {
     }
 
     fn run_chunk(&mut self, chunk: &[Complex<f32>], out: &mut ChannelOutputs) {
+        let dropped = self.downlink.dropped();
         self.downlink.feed(chunk, &mut self.demod, &mut self.soft);
         self.tap_symbols(out);
         self.samples += chunk.len() as u64;
         self.take_frames(out);
+        out.reject_growth(dropped, self.downlink.dropped());
         self.picture.progress(self.params.picture, out);
         self.check_signal(out);
     }
@@ -427,7 +436,7 @@ impl NativeChannel for HrptChannel {
         Ok(Self {
             params,
             rate,
-            demod: SplitPhaseDemod::new(INPUT_RATE_HZ, BIT_RATE, CARRIER_BW_HZ),
+            demod: SplitPhaseDemod::new(INPUT_RATE_HZ, BIT_RATE, CARRIER_BW_HZ).holding(CHUNK),
             downlink: Downlink::new(params.satellite)?,
             picture: Picture::new(params.satellite),
             scan: Box::new(Scan::new()),
@@ -436,46 +445,40 @@ impl NativeChannel for HrptChannel {
             levels: Vec::with_capacity(CHUNK),
             points: Vec::with_capacity(CHUNK),
             samples: 0,
-            closing: false,
-            lost: 0,
         })
     }
 }
 
 impl Channel for HrptChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         check_rate(
-            ChannelCtx {
-                input_rate: self.rate,
-            },
+            ChannelCtx::at(self.rate),
             &DESCRIPTOR,
             input_rate(params.satellite),
         )?;
-        if params.satellite != self.params.satellite {
-            self.lost = self.lost.saturating_add(self.downlink.dropped());
+        let moved = params.satellite != self.params.satellite;
+        if moved {
             self.downlink = Downlink::new(params.satellite)?;
-            self.restart();
         } else if params.picture != self.params.picture {
-            self.picture.drawn = 0;
+            self.picture.look.restart();
         }
         self.params = params;
+        if moved {
+            self.restart(out);
+        }
         Ok(())
     }
 
-    fn retuned(&mut self) {
-        self.restart();
-    }
-
-    fn rejected(&self) -> u32 {
-        self.lost.saturating_add(self.downlink.dropped())
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        self.close(out);
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
-        if self.closing {
-            self.closing = false;
-            self.close(out);
-        }
         for chunk in iq.chunks(CHUNK) {
             self.run_chunk(chunk, out);
         }

@@ -350,7 +350,7 @@ async fn a_socket_out_of_stream_ids_refuses_the_surface_by_name() {
         state.clone(),
         out,
         crate::auth::Identity::Open,
-        super::super::PeerLink::new(0, String::new()),
+        super::super::PeerLink::new(state.presence.clone(), String::new()),
     );
     session.ports.occupy(MEDIA_ID_BASE..=u16::MAX);
 
@@ -556,5 +556,5 @@ async fn a_lagging_surface_subscriber_is_told() {
         ["surface frames skipped: 18"],
         "the count sums every skip of the stream"
     );
-    task.abort();
+    drop(task);
 }

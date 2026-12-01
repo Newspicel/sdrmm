@@ -27,7 +27,7 @@ use sdrmm_wire::{
     DfAlgorithm, DfReading, EventKind, ProcessorFacets, ProcessorPort, ProcessorType, ViewSpec,
 };
 
-use crate::band::LaneBand;
+use crate::band::{LaneBand, check_band};
 use crate::{
     ArrayBlock, ArrayCtx, ArrayProcessor, CalView, MAX_LANES, MissionShape, Native, Params, Pose,
     ProcessorAction, ProcessorFaults, ProcessorNeeds, ProcessorOutput, Reading, ResetCause,
@@ -149,19 +149,6 @@ const fn refusal(error: DoaError) -> ChannelError {
 
 fn report_samples(rate: f64, report_ms: u32) -> u64 {
     ((rate * f64::from(report_ms) / 1_000.0).round() as u64).max(1)
-}
-
-pub(crate) fn check_band(
-    rate: f64,
-    offset_hz: f64,
-    bandwidth_hz: Option<f64>,
-) -> Result<(), ChannelError> {
-    match bandwidth_hz {
-        Some(bandwidth) if offset_hz.abs() + bandwidth / 2.0 > rate / 2.0 => {
-            Err(ChannelError::Refused("Offset out of range"))
-        }
-        _ => Ok(()),
-    }
 }
 
 pub(crate) fn manifold_of(ctx: &ArrayCtx<'_>) -> Result<Manifold, ChannelError> {

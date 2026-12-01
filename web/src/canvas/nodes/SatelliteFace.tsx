@@ -14,6 +14,7 @@ import { SearchableSelect } from "../../components/SearchableSelect";
 import { TuneTo } from "../../components/TuneTo";
 import { TuningLock } from "../../components/TuningLock";
 import { satellitesQuery, transmittersQuery } from "../../lib/api";
+import { BLANK } from "../../lib/blank";
 import { useSatelliteStore } from "../../lib/satellite";
 import type {
   CatalogSatellite,
@@ -361,7 +362,7 @@ function TrackValue({
         title={title}
         className={`truncate text-right font-mono tabular-nums ${children === null ? "text-ink-faint" : (tone ?? "text-ink")}`}
       >
-        {children ?? "–"}
+        {children ?? BLANK}
       </dd>
     </>
   );

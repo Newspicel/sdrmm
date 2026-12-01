@@ -84,23 +84,24 @@ impl NativeChannel for GsmChannel {
 }
 
 impl Channel for GsmChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         self.monitor.set_params(params(&settings)?);
         if settings.frequency_hz != self.frequency_hz {
             self.frequency_hz = settings.frequency_hz;
-            self.retuned();
+            self.receiver.reset();
+            self.monitor.retune(self.frequency_hz);
         }
         Ok(())
-    }
-
-    fn retuned(&mut self) {
-        self.receiver.reset();
-        self.monitor.retune(self.frequency_hz);
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
         self.receiver.set_tapping(out.symbols.wanted());
         self.receiver.process(iq, &mut self.monitor);
+        out.book(&mut self.monitor.lost);
         if !self.receiver.points().is_empty() {
             out.symbols.linear(
                 self.receiver.points(),
@@ -111,10 +112,6 @@ impl Channel for GsmChannel {
         }
         out.events
             .extend(self.monitor.drain().map(|frame| DecoderEvent::of(&frame)));
-    }
-
-    fn rejected(&self) -> u32 {
-        self.monitor.rejected()
     }
 }
 

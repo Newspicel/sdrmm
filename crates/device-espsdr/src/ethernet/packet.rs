@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use sdrmm_device::{BlockGap, DeviceError};
+use sdrmm_device::{BlockGap, DeviceError, SequenceGap, Sequenced};
 
 pub(crate) const PACKET_BYTES: usize = 1376;
 pub(crate) const HEADER_BYTES: usize = 32;
@@ -81,30 +81,43 @@ pub(crate) enum Placed {
     Stale,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Tracker {
     last: Option<Header>,
+    samples: SequenceGap<u64>,
+}
+
+impl Default for Tracker {
+    fn default() -> Self {
+        Self {
+            last: None,
+            samples: SequenceGap::reordering(),
+        }
+    }
 }
 
 impl Tracker {
     pub(crate) fn place(&mut self, header: Header) -> Placed {
         let Some(last) = self.last else {
+            self.samples.place(header.sample, PACKET_SAMPLES);
             self.last = Some(header);
             return Placed::Next;
         };
         let gap = match header.epoch.cmp(&last.epoch) {
-            Ordering::Equal => {
-                let expected = last.sample + PACKET_SAMPLES;
-                if header.sample < expected {
+            Ordering::Equal => match self.samples.place(header.sample, PACKET_SAMPLES) {
+                Sequenced::Skipped(missing) => BlockGap {
+                    exact: missing,
+                    estimated: 0,
+                },
+                Sequenced::First | Sequenced::Next => BlockGap::default(),
+                Sequenced::Late | Sequenced::Restarted | Sequenced::Wild(_) => {
                     return Placed::Stale;
                 }
-                BlockGap {
-                    exact: header.sample - expected,
-                    estimated: 0,
-                }
-            }
+            },
             Ordering::Less => return Placed::Stale,
             Ordering::Greater => {
+                self.samples = SequenceGap::reordering();
+                self.samples.place(header.sample, PACKET_SAMPLES);
                 let quiet_us = header.time_us.saturating_sub(last.end_us());
                 BlockGap {
                     exact: 0,
@@ -113,7 +126,7 @@ impl Tracker {
             }
         };
         self.last = Some(header);
-        if gap == BlockGap::default() {
+        if gap.is_empty() {
             Placed::Next
         } else {
             Placed::After(gap)

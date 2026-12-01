@@ -1,12 +1,14 @@
 mod fit;
 mod heading;
 mod lag;
+mod pending;
 mod track;
 
 use crate::math::special::norm_deg;
 use fit::{TEMPLATE_POINTS, beam_template};
-use heading::HeadingRing;
+use heading::{HeadingRing, Placed};
 use lag::{PastSweep, START_LAG_S};
+use pending::Pending;
 use track::{LEVEL_CAPACITY, Track};
 
 pub const SWEEP_BINS: usize = 72;
@@ -15,6 +17,8 @@ const LIKELIHOOD_POINTS: usize = 360;
 const FLIP_HOLD_S: f64 = 0.3;
 const MAX_SPAN_DEG: f64 = 390.0;
 const BIN_WIDTH_DEG: f64 = 360.0 / SWEEP_BINS as f64;
+/// How long a level waits for a heading taken after it, which a late delivery still owes.
+const HEADING_WAIT_S: f64 = 1.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SweepConfig {
@@ -83,6 +87,7 @@ pub struct SweepEstimator {
     config: SweepConfig,
     template: [f32; TEMPLATE_POINTS],
     headings: Box<HeadingRing>,
+    pending: Pending,
     track: Box<Track>,
     motion: Motion,
     bins: [f32; SWEEP_BINS],
@@ -167,6 +172,7 @@ impl SweepEstimator {
             config,
             template: [0.0; TEMPLATE_POINTS],
             headings: Box::new(HeadingRing::new()),
+            pending: Pending::new(),
             track: Box::new(Track::new()),
             motion: Motion::Idle,
             bins: [f32::NEG_INFINITY; SWEEP_BINS],
@@ -187,6 +193,7 @@ impl SweepEstimator {
 
     pub fn reset(&mut self) {
         self.headings.clear();
+        self.pending.clear();
         self.track.len = 0;
         self.motion = Motion::Idle;
         self.bins = [f32::NEG_INFINITY; SWEEP_BINS];
@@ -197,29 +204,74 @@ impl SweepEstimator {
         self.headings.push(sample);
     }
 
+    /// Takes a level and places every level whose heading has come in. A level heard after the
+    /// newest heading waits for the one that covers it, so a late pose costs time, not accuracy.
     pub fn push_level(
         &mut self,
         sample: LevelSample,
         out: &mut SweepBearing,
     ) -> Option<Result<(), SweepReject>> {
-        let late = self.track.len > 0 && sample.t_s <= self.track.t[self.track.last()];
+        let newest = self
+            .pending
+            .newest()
+            .map(|level| level.t_s)
+            .or_else(|| (self.track.len > 0).then(|| self.track.t[self.track.last()]));
+        let late = newest.is_some_and(|newest| sample.t_s <= newest);
         if !sample.t_s.is_finite() || !sample.level_db.is_finite() || late {
             self.dropped_levels += 1;
             return None;
         }
-        let Some((heading, sigma)) = self.headings.unwrapped_at(sample.t_s - self.lag_s) else {
-            self.dropped_levels += 1;
-            self.motion = Motion::Idle;
-            self.track.len = 0;
-            return None;
-        };
+        if self.pending.push(sample) {
+            self.lose_level();
+        }
+        self.place_pending(sample.t_s, out)
+    }
+
+    fn place_pending(
+        &mut self,
+        now_s: f64,
+        out: &mut SweepBearing,
+    ) -> Option<Result<(), SweepReject>> {
+        while let Some(level) = self.pending.oldest() {
+            match self.headings.place(level.t_s - self.lag_s) {
+                Placed::At(heading, sigma) => {
+                    self.pending.pop();
+                    let outcome = self.track_level(level, heading, sigma, out);
+                    if outcome.is_some() {
+                        return outcome;
+                    }
+                }
+                Placed::Ahead if now_s - level.t_s <= HEADING_WAIT_S => break,
+                Placed::Ahead | Placed::Never => {
+                    self.pending.pop();
+                    self.lose_level();
+                }
+            }
+        }
+        None
+    }
+
+    fn track_level(
+        &mut self,
+        level: LevelSample,
+        heading: f64,
+        sigma: f32,
+        out: &mut SweepBearing,
+    ) -> Option<Result<(), SweepReject>> {
         let overflow = if self.track.len == LEVEL_CAPACITY {
             self.make_room(out)
         } else {
             None
         };
-        self.track.push(sample.t_s, sample.level_db, heading, sigma);
+        self.track.push(level.t_s, level.level_db, heading, sigma);
         overflow.or_else(|| self.advance(out))
+    }
+
+    /// A level without a heading breaks the sweep it would have been part of.
+    const fn lose_level(&mut self) {
+        self.dropped_levels += 1;
+        self.motion = Motion::Idle;
+        self.track.len = 0;
     }
 
     #[must_use]
@@ -265,13 +317,14 @@ impl SweepEstimator {
 
     #[must_use]
     pub fn heading_at(&self, t_s: f64) -> Option<HeadingSample> {
-        self.headings
-            .unwrapped_at(t_s)
-            .map(|(heading, sigma)| HeadingSample {
+        match self.headings.place(t_s) {
+            Placed::At(heading, sigma) => Some(HeadingSample {
                 t_s,
                 heading_deg: norm_deg(heading),
                 sigma_deg: sigma,
-            })
+            }),
+            Placed::Ahead | Placed::Never => None,
+        }
     }
 
     fn make_room(&mut self, out: &mut SweepBearing) -> Option<Result<(), SweepReject>> {

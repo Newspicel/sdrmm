@@ -10,9 +10,11 @@ use std::{
 use arc_swap::ArcSwapOption;
 use num_complex::Complex;
 use rtrb::{Consumer, Producer, RingBuffer};
-use sdrmm_device::TxStream;
+use sdrmm_device::{Stop, TxStream};
 use sdrmm_dsp::{Duc, EmissionMeter};
 use sdrmm_wire::{TransmitPhase, TransmitSettings, TransmitStatus};
+
+use crate::relay::{Follow, Refeed, Relay, RelayEnded, Spent, relay};
 
 type Sample = Complex<f32>;
 
@@ -37,7 +39,8 @@ pub(crate) struct Band {
 
 pub(crate) enum TxCommand {
     Radio(Band),
-    Feed(Band),
+    /// The lane or channel that feeds the transmitter moved to this centre.
+    Moved(f64),
     Settings(TransmitSettings),
 }
 
@@ -48,6 +51,7 @@ pub(crate) struct TxShared {
     samples: AtomicU64,
     bursts: AtomicU64,
     underruns: AtomicU64,
+    radio_underflows: AtomicU64,
     peak: AtomicU32,
     occupied: AtomicU64,
     channel: AtomicU64,
@@ -72,7 +76,10 @@ impl TxShared {
             settings: settings.clone(),
             samples: self.samples.load(Ordering::Relaxed),
             bursts: self.bursts.load(Ordering::Relaxed),
-            underruns: self.underruns.load(Ordering::Relaxed),
+            underruns: self
+                .underruns
+                .load(Ordering::Relaxed)
+                .saturating_add(self.radio_underflows.load(Ordering::Relaxed)),
             peak_db: (peak > 0.0).then(|| (20.0 * peak.log10()).max(SILENT_DB)),
             occupied_hz: width(&self.occupied),
             channel_hz: width(&self.channel),
@@ -92,6 +99,13 @@ impl TxShared {
     fn fail(&self, reason: String) {
         self.error.store(Some(Arc::new(reason)));
     }
+
+    /// Records a worker that died without closing: off the air, stopped, and why.
+    pub(crate) fn died(&self, reason: String) {
+        self.fail(reason);
+        self.on_air.store(false, Ordering::Release);
+        self.stopped.store(true, Ordering::Release);
+    }
 }
 
 fn width(bits: &AtomicU64) -> Option<f64> {
@@ -101,37 +115,129 @@ fn width(bits: &AtomicU64) -> Option<f64> {
 /// The lane side of a feed: the DSP thread pushes here and never waits.
 pub(crate) struct TxFeedTap {
     samples: Producer<Sample>,
+    rate: f64,
     shared: Arc<TxShared>,
+    orphaned: Arc<AtomicBool>,
+}
+
+impl Drop for TxFeedTap {
+    /// A tap a panic drops was not let go: its lane died, and the engine queues the next feed
+    /// or ends the transmitter once it hears of it.
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.orphaned.store(true, Ordering::Release);
+        }
+    }
 }
 
 impl TxFeedTap {
+    /// Hands over `samples`, taken at `rate`. A feed carries the one rate it was made for, so
+    /// samples at any other are lost on the way to the air until the feed for their rate comes.
     /// False once the transmitter is gone, so the lane lets go of the tap.
     #[must_use]
-    pub(crate) fn push(&mut self, samples: &[Sample]) -> bool {
+    pub(crate) fn push(&mut self, samples: &[Sample], rate: f64) -> bool {
         if self.samples.is_abandoned() {
             return false;
         }
-        if self.samples.push_entire_slice(samples).is_err() {
+        if rate != self.rate || self.samples.push_entire_slice(samples).is_err() {
             self.shared.underruns.fetch_add(1, Ordering::Relaxed);
         }
         true
     }
+
+    /// Counts the stretch its source was gone as an underrun.
+    pub(crate) fn lapsed(&self) {
+        self.shared.underruns.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
-pub(crate) fn feed(band: Band, shared: &Arc<TxShared>) -> (TxFeedTap, Source) {
-    let capacity = ((band.sample_rate * FEED_RING_S) as usize).max(FEED_RING_MIN);
-    let (producer, consumer) = RingBuffer::new(capacity);
+/// One feed into a transmitter: what a lane or channel writes, at the rate it was made for.
+pub(crate) struct TxFeed {
+    ring: Consumer<Sample>,
+    rate: f64,
+    orphaned: Arc<AtomicBool>,
+}
+
+impl Spent for TxFeed {
+    fn spent(&self) -> bool {
+        self.ring.spent()
+    }
+
+    fn orphaned(&self) -> bool {
+        self.orphaned.load(Ordering::Acquire)
+    }
+}
+
+fn tx_feed(rate: f64, shared: &Arc<TxShared>) -> (TxFeedTap, TxFeed) {
+    let capacity = ((rate * FEED_RING_S) as usize).max(FEED_RING_MIN);
+    let (samples, ring) = RingBuffer::new(capacity);
+    let orphaned = Arc::new(AtomicBool::new(false));
     let tap = TxFeedTap {
-        samples: producer,
+        samples,
+        rate,
+        shared: shared.clone(),
+        orphaned: orphaned.clone(),
+    };
+    let feed = TxFeed {
+        ring,
+        rate,
+        orphaned,
+    };
+    (tap, feed)
+}
+
+/// Makes the feeds a fed transmitter moves on to: one for each runtime that takes over its
+/// source, and one for each rate the source changes to.
+pub(crate) struct Feeder {
+    refeed: Option<Refeed<TxFeed>>,
+    shared: Arc<TxShared>,
+}
+
+impl Feeder {
+    /// A tap at `rate`, queued for the transmitter to read once the feed it reads now is spent.
+    pub(crate) fn tap(&self, rate: f64) -> Result<TxFeedTap, RelayEnded> {
+        let refeed = self.refeed.as_ref().ok_or(RelayEnded)?;
+        let (tap, feed) = tx_feed(rate, &self.shared);
+        refeed.queue(feed)?;
+        Ok(tap)
+    }
+
+    /// Queues no more feeds, so the transmitter ends with the last one, even one its lane died
+    /// on.
+    pub(crate) fn close(&mut self) {
+        self.refeed = None;
+    }
+}
+
+pub(crate) fn feed(band: Band, shared: &Arc<TxShared>) -> (TxFeedTap, Source, Feeder) {
+    let (tap, first) = tx_feed(band.sample_rate, shared);
+    let (relay, refeed) = relay(first);
+    let source = Source::Feed {
+        relay,
+        center_hz: band.center_hz,
+    };
+    let feeder = Feeder {
+        refeed: Some(refeed),
         shared: shared.clone(),
     };
-    (
-        tap,
-        Source::Feed {
-            ring: consumer,
-            band,
-        },
-    )
+    (tap, source, feeder)
+}
+
+/// A feed tap at `sample_rate` and a reader of whether a lane still holds it.
+#[cfg(test)]
+pub(crate) fn feed_for_tests(
+    sample_rate: f64,
+    shared: &Arc<TxShared>,
+) -> (TxFeedTap, impl Fn() -> bool) {
+    let band = Band {
+        center_hz: 0.0,
+        sample_rate,
+    };
+    let (tap, source, _) = feed(band, shared);
+    let Source::Feed { relay, .. } = source else {
+        unreachable!("a feed source");
+    };
+    (tap, move || !relay.feed().ring.is_abandoned())
 }
 
 /// The encoder side of a transmitter: the encoder pushes each keyed stretch here, already
@@ -215,8 +321,8 @@ pub(crate) enum Source {
         keyed: Arc<AtomicBool>,
     },
     Feed {
-        ring: Consumer<Sample>,
-        band: Band,
+        relay: Relay<TxFeed>,
+        center_hz: f64,
     },
 }
 
@@ -224,14 +330,24 @@ impl Source {
     fn rate(&self) -> f64 {
         match self {
             Self::Encoded { rate, .. } => *rate,
-            Self::Feed { band, .. } => band.sample_rate,
+            Self::Feed { relay, .. } => relay.feed().rate,
         }
     }
 
-    fn center_hz(&self) -> Option<f64> {
+    /// Moves a fed source on to its next feed once the one it reads is spent. An encoder has no
+    /// next feed, so it ends once it lets go and everything it sent is out.
+    fn follow(&mut self) -> Follow {
+        match self {
+            Self::Encoded { ring, .. } if ring.spent() => Follow::Ended,
+            Self::Encoded { .. } => Follow::Reading,
+            Self::Feed { relay, .. } => relay.follow(),
+        }
+    }
+
+    const fn center_hz(&self) -> Option<f64> {
         match self {
             Self::Encoded { .. } => None,
-            Self::Feed { band, .. } => Some(band.center_hz),
+            Self::Feed { center_hz, .. } => Some(*center_hz),
         }
     }
 
@@ -242,16 +358,17 @@ impl Source {
             Self::Encoded { ring, keyed, .. } => {
                 !keyed.load(Ordering::Acquire) && ring.slots() == 0
             }
-            Self::Feed { ring, .. } => ring.slots() == 0 && fed.elapsed() > HANG,
+            Self::Feed { relay, .. } => relay.feed().ring.slots() == 0 && fed.elapsed() > HANG,
         }
     }
 
     fn fill(&mut self, out: &mut [Sample], on_air: bool) -> usize {
         match self {
             Self::Encoded { ring, .. } => read(ring, out),
-            Self::Feed { ring, band } => {
-                let prefill = (PREFILL_S * band.sample_rate) as usize;
-                if !on_air && ring.slots() < prefill {
+            Self::Feed { relay, .. } => {
+                let TxFeed { ring, rate, .. } = relay.feed_mut();
+                let prefill = (PREFILL_S * *rate) as usize;
+                if !on_air && ring.slots() < prefill && !ring.is_abandoned() {
                     return 0;
                 }
                 read(ring, out)
@@ -318,8 +435,8 @@ impl Worker {
         worker
     }
 
-    pub(crate) fn run(mut self, commands: &mpsc::Receiver<TxCommand>, stop: &AtomicBool) {
-        while !stop.load(Ordering::Acquire) {
+    pub(crate) fn run(mut self, commands: &mpsc::Receiver<TxCommand>, stop: &Stop) {
+        while !stop.requested() {
             if !self.drain(commands) {
                 break;
             }
@@ -362,14 +479,18 @@ impl Worker {
     fn obey(&mut self, command: TxCommand) {
         match command {
             TxCommand::Radio(radio) => {
-                self.radio = radio;
-                self.replan();
-            }
-            TxCommand::Feed(moved) => {
-                if let Source::Feed { band, .. } = &mut self.source {
-                    *band = moved;
+                if radio != self.radio {
+                    self.radio = radio;
+                    self.replan();
                 }
-                self.replan();
+            }
+            TxCommand::Moved(moved) => {
+                if let Source::Feed { center_hz, .. } = &mut self.source
+                    && *center_hz != moved
+                {
+                    *center_hz = moved;
+                    self.replan();
+                }
             }
             TxCommand::Settings(settings) => {
                 let moved = settings.frequency_hz != self.settings.frequency_hz;
@@ -432,6 +553,21 @@ impl Worker {
         reason = "stack scratch keeps the TX loop allocation free"
     )]
     fn step(&mut self) -> Result<bool, String> {
+        let rate = self.source.rate();
+        match self.source.follow() {
+            Follow::Reading | Follow::Waiting => {}
+            Follow::Moved => {
+                if self.source.rate() != rate {
+                    self.replan();
+                }
+            }
+            Follow::Ended => {
+                if self.burst.is_some() {
+                    self.end_burst()?;
+                }
+                return Err("its source stopped".to_owned());
+            }
+        }
         if self.duc.is_none() {
             let mut scrap = [Sample::new(0.0, 0.0); 4_096];
             return Ok(self.source.fill(&mut scrap, true) > 0);
@@ -500,8 +636,6 @@ impl Worker {
         written
     }
 
-    /// Runs the converter's tail out so the key-down ramp reaches the air, then tells the radio
-    /// the burst is over.
     /// Publishes how wide the signal has been since the last measurement.
     fn measure(&mut self) {
         if let Some(occupied) = self.meter.occupied_hz() {
@@ -512,6 +646,8 @@ impl Worker {
         self.meter.reset();
     }
 
+    /// Runs the converter's tail out so the key-down ramp reaches the air, then tells the radio
+    /// the burst is over.
     fn end_burst(&mut self) -> Result<(), String> {
         self.measure();
         self.burst = None;
@@ -547,6 +683,9 @@ fn write_all(
             .map_err(|error| error.to_string())?;
         sent += accepted;
         shared.samples.fetch_add(accepted as u64, Ordering::Relaxed);
+        shared
+            .radio_underflows
+            .store(stream.underflows(), Ordering::Relaxed);
         if sent == samples.len() {
             return Ok(());
         }

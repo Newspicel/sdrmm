@@ -13,10 +13,13 @@ use sdrmm_wire::phone::PHONE_PORT_IN_USE;
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     sync::watch,
-    task::JoinHandle,
 };
 
-use crate::{AppState, auth::ListenerRole};
+use crate::{
+    AppState,
+    auth::ListenerRole,
+    supervise::{self, Owned},
+};
 
 const DRAIN: Duration = Duration::from_secs(2);
 const STOP_WAIT: Duration = Duration::from_secs(3);
@@ -25,7 +28,7 @@ pub(super) struct RunningListener {
     pub(super) port: u16,
     pub(super) pin: String,
     handle: Handle<SocketAddr>,
-    task: JoinHandle<io::Result<()>>,
+    task: Owned<io::Result<()>>,
     cut: watch::Sender<()>,
 }
 
@@ -48,7 +51,9 @@ impl RunningListener {
             .map(|tls| Cutting { inner: tls, uncut })
             .handle(handle.clone());
         let app = crate::app(state, ListenerRole::Phones, true);
-        let task = tokio::spawn(async move { server.serve(app.into_make_service()).await });
+        let task = supervise::spawn("phone listener", async move {
+            server.serve(app.into_make_service()).await
+        });
         tracing::info!(port, "phone listener on");
         Ok(Self {
             port,
@@ -71,7 +76,7 @@ impl RunningListener {
         match tokio::time::timeout(STOP_WAIT, task).await {
             Ok(Ok(Ok(()))) => tracing::info!(port, "phone listener off"),
             Ok(Ok(Err(error))) => tracing::warn!(%error, port, "phone listener ended badly"),
-            Ok(Err(error)) => tracing::warn!(%error, port, "phone listener task failed"),
+            Ok(Err(ended)) => tracing::warn!(%ended, port, "phone listener task failed"),
             Err(_) => tracing::warn!(port, "phone listener did not stop in time"),
         }
         drop(cut);

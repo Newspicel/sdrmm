@@ -70,12 +70,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     sdrmm_channels::builtin::install();
     let args = args()?;
     let channel_rate = input_rate(&args.settings.params);
-    let mut decoder = create(
-        ChannelCtx {
-            input_rate: channel_rate,
-        },
-        &args.settings,
-    )?;
+    let mut decoder = create(ChannelCtx::at(channel_rate), &args.settings)?;
     let mut front = ChannelFront::new(
         &args.settings.params,
         args.rate,

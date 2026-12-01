@@ -1,5 +1,4 @@
 import { nodeAction } from "../lib/api";
-import { pushToast } from "../lib/toasts";
 import type { NetworkExportAction, NetworkExportStatus } from "../lib/types";
 
 export type NetworkExportControl =
@@ -54,12 +53,10 @@ export function deriveNetworkExportControl(
 export function networkExportMutationOptions(
   node: string,
   request: typeof nodeAction = nodeAction,
-  notify: (message: string) => void = pushToast,
 ) {
   return {
     mutationFn: (action: NetworkExportAction) =>
       request(node, { action: "network_export", with: action }),
-    onError: (error: Error) => notify(error.message),
   };
 }
 

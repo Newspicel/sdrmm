@@ -4,9 +4,9 @@ use crate::auth::Identity;
 
 use super::{
     AboutResponse, ApiError, AppError, AppState, AuthInfo, BandPlan, BandRegionMatch,
-    BandRegionsResponse, ClientsResponse, DiagnosticsReport, DoctorReport, IonosondeReport, Json,
-    LicenseTextResponse, LocateQuery, PatchCatalog, Path, Query, ServerStatus, State, ToolRequest,
-    ToolResponse, ToolsResponse, TransportInfo,
+    BandRegionsResponse, ClientsResponse, DiagnosticsReport, DoctorReport, IntoResponse,
+    IonosondeReport, Json, LicenseTextResponse, LocateQuery, PatchCatalog, Path, Query, Response,
+    ServerStatus, State, ToolRequest, ToolResponse, ToolsResponse, TransportInfo, header,
 };
 
 #[utoipa::path(
@@ -52,10 +52,23 @@ pub(super) async fn list_band_regions() -> Json<BandRegionsResponse> {
         (status = 404, description = "No such region", body = ApiError),
     ),
 )]
-pub(super) async fn get_band_plan(Path(region): Path<String>) -> Result<Json<BandPlan>, AppError> {
-    crate::bandplan::plan(&region)
-        .map(Json)
-        .ok_or_else(|| AppError::not_found(format!("no band plan for region {region}")))
+pub(super) async fn get_band_plan(Path(region): Path<String>) -> Result<Response, AppError> {
+    match crate::bandplan::plan_json(&region) {
+        None => Err(AppError::not_found(format!(
+            "no band plan for region {region}"
+        ))),
+        Some(Err(error)) => Err(AppError::internal(format!(
+            "band plan {region} does not serialize: {error}"
+        ))),
+        Some(Ok(json)) => Ok((
+            [
+                (header::CONTENT_TYPE, "application/json"),
+                (header::CACHE_CONTROL, "private, max-age=3600"),
+            ],
+            json.clone(),
+        )
+            .into_response()),
+    }
 }
 
 #[utoipa::path(
@@ -220,6 +233,15 @@ pub(super) async fn get_diagnostics(
         doctor,
         log: log.lines(),
         dropped: log.dropped(),
+        faults: state
+            .supervisor
+            .faults()
+            .into_iter()
+            .map(|fault| sdrmm_wire::PartFault {
+                last: crate::diagnostics::redact_text(&fault.last),
+                ..fault
+            })
+            .collect(),
     }))
 }
 

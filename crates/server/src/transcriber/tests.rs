@@ -196,3 +196,33 @@ fn a_missing_model_and_a_call_without_a_clip_both_show_on_the_face() {
     );
     assert_eq!((status.done, status.dropped), (0, 1));
 }
+
+#[tokio::test]
+async fn events_lost_upstream_are_not_counted_as_dropped_clips() {
+    let state = state_over(Arc::new(Store::open(None).expect("store")));
+    let graph = PatchGraph {
+        nodes: vec![node("tx", "transcriber")],
+        edges: Vec::new(),
+    };
+    let resolved = Resolved::of(graph, &state.engine.snapshot());
+    let (_changes_tx, changes) = watch::channel(Arc::new(resolved));
+    let (jobs, _queue) = mpsc::sync_channel(QUEUE);
+    let feed = Feed {
+        engine: state.engine.clone(),
+        hub: state.transcribers.clone(),
+        calls: state.calls.clone(),
+        jobs,
+        nodes: HashMap::new(),
+    };
+    let (records_tx, records) = broadcast::channel(4);
+    records_tx.send(Decoded::Lost(5)).unwrap();
+    drop(records_tx);
+
+    feed.run(records, changes).await;
+
+    let statuses = locked(&state.transcribers.statuses);
+    assert_eq!(
+        statuses["tx"].dropped, 0,
+        "an ADS-B burst showed as clips this transcriber dropped"
+    );
+}

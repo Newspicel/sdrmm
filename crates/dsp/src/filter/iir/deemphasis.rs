@@ -1,4 +1,4 @@
-use super::one_pole_coeff;
+use super::{flush_denormal, one_pole_coeff};
 
 /// Microseconds to seconds.
 const SECONDS_PER_US: f64 = 1e-6;
@@ -27,6 +27,7 @@ impl Deemphasis {
             self.state += self.coeff * (*s - self.state);
             *s = self.state;
         }
+        self.state = flush_denormal(self.state);
     }
 }
 
@@ -76,6 +77,7 @@ mod tests {
     use std::f32::consts::FRAC_1_SQRT_2;
 
     use super::*;
+    use crate::testutil::{real_tone, rms_r};
 
     fn tone_gain(rate: f64, hz: f64, mut filter: impl FnMut(&mut [f32])) -> f32 {
         let mut audio: Vec<f32> = (0..48_000)
@@ -111,14 +113,27 @@ mod tests {
         lift.process(&mut audio);
         assert!(audio.iter().all(|s| s.is_finite()));
     }
-    use crate::testutil::{real_tone, rms_r};
 
-    fn deemphasis_gain(rate: f64, tau_us: f32, freq_hz: f64) -> f32 {
+    fn measured_gain(rate: f64, tau_us: f32, freq_hz: f64) -> f32 {
         let mut filter = Deemphasis::new(rate, tau_us);
         let n = (rate * 0.2) as usize;
         let mut x = real_tone(freq_hz / rate, n);
         filter.process(&mut x);
         rms_r(&x[n / 2..]) / FRAC_1_SQRT_2
+    }
+
+    #[test]
+    fn the_analytic_gain_matches_the_filter() {
+        for hz in [500.0, 3_000.0, 10_000.0] {
+            let (analytic, measured) = (
+                deemphasis_gain(48_000.0, 50.0, hz),
+                measured_gain(48_000.0, 50.0, hz),
+            );
+            assert!(
+                (analytic / measured - 1.0).abs() < 0.01,
+                "{hz} Hz: {analytic} vs {measured}"
+            );
+        }
     }
 
     #[test]
@@ -128,7 +143,7 @@ mod tests {
         let (mut lo, mut hi) = (1_000.0f64, 10_000.0f64);
         for _ in 0..25 {
             let mid = f64::midpoint(lo, hi);
-            if deemphasis_gain(rate, tau_us, mid) > FRAC_1_SQRT_2 {
+            if measured_gain(rate, tau_us, mid) > FRAC_1_SQRT_2 {
                 lo = mid;
             } else {
                 hi = mid;
@@ -140,6 +155,14 @@ mod tests {
             rel_err < 0.05,
             "-3 dB at {found} Hz, expected {expected} Hz"
         );
+    }
+
+    #[test]
+    fn silence_settles_the_state_at_exactly_zero() {
+        let mut filter = Deemphasis::new(48_000.0, 50.0);
+        filter.process(&mut [1.0; 480]);
+        filter.process(&mut vec![0.0; 4_800]);
+        assert_eq!(filter.state, 0.0);
     }
 
     #[test]

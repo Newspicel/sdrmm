@@ -14,13 +14,9 @@ use sdrmm_wire::present::text_of;
 pub mod codes;
 
 pub mod header;
-pub use header::{MAX_HEADER_LEN, parse};
+pub use header::{MAX_HEADER_LEN, is_whole, parse};
 
 pub const SAME_BANDWIDTH_HZ: f64 = 12_500.0;
-
-pub const MIN_SAME_BANDWIDTH_HZ: f64 = 6_000.0;
-
-pub const MAX_SAME_BANDWIDTH_HZ: f64 = 25_000.0;
 
 pub const SAME_BAUD: f64 = 3_125.0 / 6.0;
 

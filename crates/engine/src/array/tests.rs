@@ -8,6 +8,7 @@ use std::{
 };
 
 use num_complex::Complex;
+use sdrmm_decoder_test_support::complex_noise;
 use sdrmm_device::lock;
 use sdrmm_dsp::math::fft::FftPair;
 use sdrmm_wire::{ArrayCal, ArrayCalSource, ArrayGain, CalPhase, Coherence, SyncState};
@@ -60,6 +61,45 @@ fn an_array_runtime_starts_its_threads_and_joins_them_on_stop() {
     let exit = runtime.stop().expect("the aggregator hands its feeds back");
     assert_eq!(exit.feeds.len(), 2);
     assert!(board.alive());
+}
+
+#[test]
+fn a_correction_stage_that_panics_stops_the_array_with_what_it_said() {
+    let quiet: Arc<dyn ArrayControl> = Arc::new(Quiet);
+    let (setup, _writers, _ports, board) = setup(2, Arc::downgrade(&quiet), ArrayCalSource::Noise);
+    let runtime = ArrayRuntime::start(setup).expect("a running array");
+    runtime
+        .corrector()
+        .expect("a correction stage")
+        .inject_panic();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while board.alive() {
+        assert!(Instant::now() < deadline, "the array never stopped");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let failure = board.control().failure.clone();
+    let Some(ArrayFailure::Stopped { message }) = failure else {
+        panic!("the array shows {failure:?}");
+    };
+    assert!(message.contains("sdrmm-array-correct"), "{message}");
+    assert!(message.contains("panicked"), "{message}");
+    let returned = std::thread::spawn(move || drop(runtime.stop()));
+    while !returned.is_finished() {
+        assert!(
+            Instant::now() < deadline,
+            "the array never joined its threads"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_light_array_still_corrects_on_its_own_thread() {
+    let quiet: Arc<dyn ArrayControl> = Arc::new(Quiet);
+    let (setup, _writers, _ports, _board) = setup(2, Arc::downgrade(&quiet), ArrayCalSource::Noise);
+    let runtime = ArrayRuntime::start(setup).expect("a running array");
+    assert!(runtime.corrector.is_some());
+    let _exit = runtime.stop();
 }
 
 #[derive(Default)]
@@ -175,31 +215,13 @@ fn an_array_dropped_from_its_own_controller_stops_without_a_self_join() {
     }
 }
 
-struct Uniform(u64);
-
-impl Uniform {
-    fn next(&mut self) -> f32 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        ((self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64 - 0.5)
-            as f32
-    }
-
-    fn block(&mut self, len: usize, amplitude: f32) -> Vec<Complex<f32>> {
-        (0..len)
-            .map(|_| Complex::new(self.next(), self.next()) * amplitude)
-            .collect()
-    }
-}
-
 fn through_hardware(
     len: usize,
-    seed: u64,
+    seed: u32,
     amplitude: f32,
     lanes: &[(f64, f64, f64)],
 ) -> Vec<Vec<Complex<f32>>> {
-    let mut source = Uniform(seed).block(len, amplitude);
+    let mut source = complex_noise(seed, 0.5 * amplitude, len);
     let mut fft = FftPair::new(len);
     fft.forward(&mut source);
     lanes
@@ -350,8 +372,9 @@ fn a_noise_burst_calibrates_through_its_threads() {
     let len = 1 << 19;
     let truths = [(0.0, 0.0, 0.0), (37.3, 50.0, -2.0), (-5.6, -100.0, 1.0)];
     let mut noise = through_hardware(len, 5, 0.3, &truths);
-    let mut spread = Uniform(9);
-    let live: Vec<Vec<Complex<f32>>> = (0..3).map(|_| spread.block(len, 0.01)).collect();
+    let live: Vec<Vec<Complex<f32>>> = (0..3)
+        .map(|lane| complex_noise(2 * lane + 9, 0.005, len))
+        .collect();
     for (lane, floor) in noise.iter_mut().zip(&live) {
         for (sample, extra) in lane.iter_mut().zip(floor) {
             *sample += extra;
@@ -406,21 +429,6 @@ fn a_noise_burst_calibrates_through_its_threads() {
     assert!(!bench.on.load(Ordering::SeqCst));
     assert_eq!(bench.flips.load(Ordering::SeqCst), 2);
     drop(runtime.stop());
-}
-
-#[test]
-fn a_panicking_aggregator_stops_the_board_instead_of_vanishing() {
-    let board = StatusBoard::new(2);
-    let aggregator = std::thread::Builder::new()
-        .name("sdrmm-test-aggregator".to_owned())
-        .spawn(|| -> AggregatorExit { panic!("a drop panicked on the way out") })
-        .expect("a test aggregator");
-    assert!(joined_exit(aggregator, &board).is_none());
-    assert!(!board.alive());
-    assert!(matches!(
-        board.control().failure,
-        Some(sdrmm_wire::ArrayFailure::Stopped { .. })
-    ));
 }
 
 fn crosses_threads<T: Send>() {}

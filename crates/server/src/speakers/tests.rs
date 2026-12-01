@@ -164,7 +164,11 @@ async fn a_card_that_is_not_there_shows_on_its_speaker() {
         &engine,
     );
     let mut speakers = Speakers::default();
-    let problems = speakers.settle(&engine, &current, &|| {}, &Handle::current());
+    let board = crate::problems::ProblemBoard::default();
+    board.pass(&engine, FOLLOWER.part.source, |refusals| {
+        speakers.settle(&engine, &current, (&|| {}, &Handle::current()), refusals);
+    });
+    let problems = board.all();
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_eq!(problems[0].node, "card");
     assert_eq!(problems[0].source, ProblemSource::Speaker);

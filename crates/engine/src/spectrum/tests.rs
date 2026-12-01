@@ -94,13 +94,12 @@ fn gpu_selection_only_targets_expensive_workloads() {
 
 #[cfg(feature = "gpu-fft")]
 fn dithered_tone(len: usize) -> Vec<Complex<f32>> {
-    let mut noise = 0x1234_5678_u32;
-    (0..len)
-        .map(|index| {
-            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    sdrmm_decoder_test_support::complex_noise(0x1234_5679, 0.01, len)
+        .into_iter()
+        .enumerate()
+        .map(|(index, dither)| {
             let phase = std::f32::consts::TAU * 117.3 * index as f32 / 1_024.0;
-            let dither = (noise as f32 / u32::MAX as f32 - 0.5) * 0.02;
-            Complex::from_polar(0.75, phase) + Complex::new(dither, -0.5 * dither)
+            Complex::from_polar(0.75, phase) + dither
         })
         .collect()
 }
@@ -141,21 +140,68 @@ fn gpu_matches_cpu_when_a_hardware_adapter_is_available() {
         }
         Err(_) => return,
     };
-    let size = 1_024;
+    let stream = gpu::spectrum::Stream::with_batch(context, STREAMED, 3).expect("GPU stream");
+    frames_as_the_reference_does(stream);
+}
+
+#[cfg(feature = "gpu-fft")]
+const STREAMED: usize = 1_024;
+#[cfg(feature = "gpu-fft")]
+const TUNING: Tuning = Tuning {
+    center_hz: 100e6,
+    span_hz: 2_400_000.0,
+};
+
+#[cfg(feature = "gpu-fft")]
+#[test]
+fn a_stream_frames_its_samples_as_the_reference_does_with_no_adapter() {
+    let stream = gpu::spectrum::Stream::on_cpu_for_tests(STREAMED, 3).expect("stream");
+    frames_as_the_reference_does(stream);
+}
+
+#[cfg(feature = "gpu-fft")]
+#[test]
+fn a_gpu_spectrum_whose_worker_panics_hands_over_to_the_cpu() {
+    let stream = gpu::spectrum::Stream::on_cpu_for_tests(STREAMED, 3).expect("stream");
+    stream.thread().inject_panic();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while stream.thread().alive() {
+        assert!(std::time::Instant::now() < deadline, "the worker lived on");
+        std::thread::yield_now();
+    }
+    let mut analyzer = SpectrumAnalyzer::Gpu {
+        stream: Some(Box::new(stream)),
+        budget: CPU_BUDGET,
+        fallback: CpuSpectrum::new(STREAMED, CPU_BUDGET),
+    };
+    let cadence = Cadence {
+        hop: STREAMED / 2,
+        averages: 2,
+    };
+    let mut frames = 0;
+    let mut publish = |_: SpectrumFrame, _: &[f32]| frames += 1;
+    let samples = dithered_tone(STREAMED * 4);
+    analyzer.push(&samples, 0, TUNING, cadence, &mut publish);
+    assert!(
+        matches!(analyzer, SpectrumAnalyzer::Gpu { stream: None, .. }),
+        "the dead stream is still asked"
+    );
+    assert!(frames > 0, "the samples that found it dead were lost");
+}
+
+#[cfg(feature = "gpu-fft")]
+fn frames_as_the_reference_does(mut stream: gpu::spectrum::Stream) {
+    let size = STREAMED;
+    let tuning = TUNING;
     let cadence = Cadence {
         hop: 300,
         averages: 7,
-    };
-    let tuning = Tuning {
-        center_hz: 100e6,
-        span_hz: 2_400_000.0,
     };
     let origin = 5_000;
     let samples = dithered_tone(300 * 7 * 4 + size + 500);
     let expected = reference_frames(&samples, size, cadence, origin);
     assert_eq!(expected.len(), 5, "four whole frames and a partial one");
 
-    let mut stream = gpu::spectrum::Stream::with_batch(context, size, 3).expect("GPU stream");
     let actual = std::cell::RefCell::new(Vec::new());
     let mut publish = |frame: SpectrumFrame, db: &[f32]| {
         assert_eq!(frame.center_hz, tuning.center_hz);
@@ -170,7 +216,7 @@ fn gpu_matches_cpu_when_a_hardware_adapter_is_available() {
     stream.restart();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while actual.borrow().len() < expected.len() {
-        assert!(std::time::Instant::now() < deadline, "GPU frames missing");
+        assert!(std::time::Instant::now() < deadline, "frames missing");
         stream.idle(&mut publish).expect("GPU spectrum");
         std::thread::sleep(std::time::Duration::from_millis(1));
     }

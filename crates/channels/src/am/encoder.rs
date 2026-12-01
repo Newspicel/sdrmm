@@ -10,7 +10,8 @@ use super::{AUDIO_TAPS, AmParams, BANDWIDTHS_HZ, DESCRIPTOR, MODULATION_DEPTH};
 use sdrmm_decoder::{
     AUDIO_RATE,
     encoder::{
-        EncoderBase, EncoderError, Modulator, NativeEncoder, NativeModulator, TxPayload, tx_limiter,
+        EncoderBase, EncoderError, Modulator, NativeEncoder, NativeModulator, TxPayload,
+        settings_within, tx_limiter,
     },
 };
 
@@ -47,9 +48,10 @@ impl NativeModulator for AmModulator {
     }
 
     fn new(settings: &AmEncoderSettings) -> Result<Self, EncoderError> {
+        settings_within(TYPE_ID, settings, am_encoder_form)?;
         Ok(Self {
             queue: TxQueue::new(TYPE_ID, f64::from(AUDIO_RATE)),
-            audio_lp: audio_lowpass(settings.bandwidth_hz)?,
+            audio_lp: audio_lowpass(settings.bandwidth_hz),
             limiter: tx_limiter(f64::from(AUDIO_RATE)),
             filtered: Vec::new(),
             burst: Burst::new(DESCRIPTOR.input_rate_hz),
@@ -82,16 +84,9 @@ impl Modulator for AmModulator {
     }
 }
 
-fn audio_lowpass(bandwidth_hz: f64) -> Result<RealDecimator, EncoderError> {
-    let rate = DESCRIPTOR.input_rate_hz;
-    if !(bandwidth_hz.is_finite() && bandwidth_hz > 0.0 && bandwidth_hz < rate) {
-        return Err(EncoderError::settings(
-            TYPE_ID,
-            format!("width must be in (0, {rate}) Hz, got {bandwidth_hz}"),
-        ));
-    }
+fn audio_lowpass(bandwidth_hz: f64) -> RealDecimator {
     let cutoff = bandwidth_hz / 2.0 / DESCRIPTOR.input_rate_hz;
-    Ok(RealDecimator::new(&design_lowpass(AUDIO_TAPS, cutoff), 1))
+    RealDecimator::new(&design_lowpass(AUDIO_TAPS, cutoff), 1)
 }
 
 pub(crate) fn am_encoder() -> NativeEncoder<AmEncoderSettings> {
@@ -124,7 +119,7 @@ mod tests {
     const RATE: f64 = 48_000.0;
 
     const fn ctx() -> ChannelCtx {
-        ChannelCtx { input_rate: RATE }
+        ChannelCtx::at(RATE)
     }
 
     fn tx_params() -> ChannelSettings {
@@ -251,10 +246,13 @@ mod tests {
     }
 
     #[test]
-    fn tx_refuses_a_width_past_its_rate() {
-        let built = AmModulator::new(&AmEncoderSettings {
-            bandwidth_hz: 96_000.0,
-        });
-        assert!(matches!(built, Err(EncoderError::Settings { .. })));
+    fn tx_refuses_a_width_off_its_form() {
+        for bandwidth_hz in [96_000.0, 6_000.0, 0.0, f64::NAN] {
+            let built = AmModulator::new(&AmEncoderSettings { bandwidth_hz });
+            assert!(
+                matches!(built, Err(EncoderError::Settings { .. })),
+                "{bandwidth_hz}"
+            );
+        }
     }
 }

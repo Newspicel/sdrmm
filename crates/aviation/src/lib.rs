@@ -4,3 +4,8 @@
 
 pub mod acars;
 pub mod cpdlc;
+
+/// Counts per thread, so the allocation tests stay exact beside the rest.
+#[cfg(test)]
+#[global_allocator]
+static ALLOC: sdrmm_test_support::CountingAlloc = sdrmm_test_support::CountingAlloc::new();

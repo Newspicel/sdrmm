@@ -113,7 +113,7 @@ fn refused(mpdu: &[u8]) -> u32 {
         &mut tracker,
     );
     assert!(found.is_none(), "{found:?}");
-    tracker.rejected()
+    tracker.lost.rejected()
 }
 
 #[test]

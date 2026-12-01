@@ -12,6 +12,7 @@ use crate::lora::LorawanFrame;
 
 use crate::lora::LorawanMessageType;
 
+use self::data::Rollovers;
 use sdrmm_crypto::hex_string as hex;
 use sdrmm_crypto::{self as crypto, Aes};
 
@@ -26,12 +27,32 @@ struct Session {
     dev_addr: u32,
     nwk_s_key: Aes,
     app_s_key: Aes,
+    rollovers: Rollovers,
+}
+
+impl Session {
+    fn new(dev_addr: u32, nwk_s_key: Aes, app_s_key: Aes) -> Self {
+        Self {
+            dev_addr,
+            nwk_s_key,
+            app_s_key,
+            rollovers: Rollovers::default(),
+        }
+    }
+}
+
+struct AppKey {
+    key: Aes,
+    /// `DevNonce` of the join request this key signed, held for its accept, which carries none.
+    dev_nonce: Option<u16>,
+    /// Session derived from the last join accept this key opened.
+    session: Option<Session>,
 }
 
 #[derive(Default)]
 pub(crate) struct Keys {
     sessions: Vec<Session>,
-    app_keys: Vec<Aes>,
+    app_keys: Vec<AppKey>,
 }
 
 impl Keys {
@@ -43,18 +64,28 @@ impl Keys {
                     dev_addr,
                     nwk_s_key,
                     app_s_key,
-                } => parsed.sessions.push(Session {
-                    dev_addr: parse_dev_addr(dev_addr)?,
-                    nwk_s_key: parse_key(nwk_s_key, "NwkSKey")?,
-                    app_s_key: parse_key(app_s_key, "AppSKey")?,
+                } => parsed.sessions.push(Session::new(
+                    parse_dev_addr(dev_addr)?,
+                    parse_key(nwk_s_key, "NwkSKey")?,
+                    parse_key(app_s_key, "AppSKey")?,
+                )),
+                LoraKey::LorawanAppKey { app_key } => parsed.app_keys.push(AppKey {
+                    key: parse_key(app_key, "AppKey")?,
+                    dev_nonce: None,
+                    session: None,
                 }),
-                LoraKey::LorawanAppKey { app_key } => {
-                    parsed.app_keys.push(parse_key(app_key, "AppKey")?);
-                }
                 LoraKey::MeshtasticChannel { .. } | LoraKey::MeshcoreChannel { .. } => {}
             }
         }
         Ok(parsed)
+    }
+
+    fn sessions_mut(&mut self) -> impl Iterator<Item = &mut Session> {
+        self.sessions.iter_mut().chain(
+            self.app_keys
+                .iter_mut()
+                .filter_map(|app_key| app_key.session.as_mut()),
+        )
     }
 }
 
@@ -72,7 +103,7 @@ fn parse_dev_addr(text: &str) -> Result<u32, String> {
         .ok_or_else(|| "LoRaWAN DevAddr needs 8 hex digits".to_owned())
 }
 
-pub(crate) fn decode(payload: &[u8], keys: &Keys) -> Option<LorawanFrame> {
+pub(crate) fn decode(payload: &[u8], keys: &mut Keys) -> Option<LorawanFrame> {
     let mhdr = *payload.first()?;
     let message_type = message_type(mhdr);
     if message_type != LorawanMessageType::Proprietary && mhdr & MHDR_RFU_AND_MAJOR != 0 {

@@ -45,7 +45,8 @@ pub trait Decoder: Send + Sync {
 
     fn filter(&self, params: &ChannelParams) -> Result<FilterSpec, ChannelError>;
 
-    /// `params` with every setting the decoder defaults filled in.
+    /// `params` as the decoder reads them: its defaults filled in and what it shapes written
+    /// back. A host holds these, so a face shows the settings in effect.
     fn normalize(&self, params: &ChannelParams) -> Result<ChannelParams, ChannelError>;
 
     fn kinds(&self) -> Vec<KindSpec> {
@@ -79,6 +80,35 @@ pub trait Decoder: Send + Sync {
     fn recipes(&self) -> &'static [Recipe] {
         &[]
     }
+
+    /// Why this decoder can never tell a lost frame from silence, for an analog or measuring
+    /// decoder that has no frames to check. Every other decoder books what it drops.
+    fn lossless(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// What a running channel of this decoder does when the radio moves under it.
+    fn retune(&self) -> Retune {
+        Retune::Fresh
+    }
+
+    /// What tells this build of the decoder from another that declares the same descriptor,
+    /// for a decoder loaded while the server runs. A host that keeps what the decoder shaped
+    /// shapes it again once the build changes.
+    fn build(&self) -> Option<&str> {
+        None
+    }
+}
+
+/// What a running channel does when the radio moves under it. Either way the channel is told
+/// with [`Channel::retuned`] first, to hand out what the move cuts short.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retune {
+    /// The host swaps in a decoder built at the new frequency off the DSP thread, so nothing
+    /// read before the move outlives it.
+    Fresh,
+    /// The decoder stays and starts over in [`Channel::retuned`], for the reason given.
+    Keeps(&'static str),
 }
 
 /// A channel following one granted call, in `slot` on a protocol whose carriers carry several.
@@ -137,6 +167,9 @@ pub fn announced_placements(frame: &sdrmm_wire::DvFrame) -> Vec<TrunkPlacement> 
 
 type Open = fn(ChannelCtx, ChannelSettings) -> Result<Box<dyn Channel>, ChannelError>;
 
+/// A rule settings keep beyond the bounds their form publishes.
+pub type Rule<S> = fn(&S) -> Result<(), ChannelError>;
+
 /// A decoder compiled into the build, whose settings are the struct `S`.
 pub struct Native<S> {
     base: fn() -> &'static ChannelDescriptor,
@@ -151,11 +184,14 @@ pub struct Native<S> {
     feeds: fn() -> Vec<FeedSpec>,
     trunking: Option<Trunking>,
     settle: fn(&mut S),
+    rule: Option<Rule<S>>,
     signatures: fn() -> Vec<SignalSignature>,
     trial: Option<fn() -> SignalTrial>,
     tune: Option<fn(&IdentSignal, &mut S) -> f64>,
     signals: &'static [Signal],
     recipes: &'static [Recipe],
+    lossless: Option<&'static str>,
+    retune: Retune,
     complete: OnceLock<ChannelDescriptor>,
 }
 
@@ -200,11 +236,14 @@ where
             feeds: no_feeds,
             trunking: None,
             settle: settled::<S>,
+            rule: None,
             signatures: no_signatures,
             trial: None,
             tune: None,
             signals: &[],
             recipes: &[],
+            lossless: None,
+            retune: Retune::Fresh,
             complete: OnceLock::new(),
         }
     }
@@ -253,10 +292,19 @@ where
     }
 
     /// Repairs settings that depend on each other, such as a width a new mode does not allow,
-    /// before anything reads them.
+    /// before anything reads them. The host holds the repaired settings, so they must stay on
+    /// the form and settle to themselves.
     #[must_use]
     pub fn settle(mut self, settle: fn(&mut S)) -> Self {
         self.settle = settle;
+        self
+    }
+
+    /// A rule the settings keep beyond the bounds their form publishes, such as two settings
+    /// given together. It runs after `settle`, wherever the settings are read.
+    #[must_use]
+    pub fn check(mut self, rule: Rule<S>) -> Self {
+        self.rule = Some(rule);
         self
     }
 
@@ -301,6 +349,23 @@ where
         self
     }
 
+    /// Declares that the decoder has no frames to check, and `reason` why.
+    #[must_use]
+    pub fn lossless(mut self, reason: &'static str) -> Self {
+        self.lossless = Some(reason);
+        self
+    }
+
+    /// Keeps the running decoder over a retune instead of a fresh one, for `reason`. Its
+    /// `retuned` must then start it over as fully as a fresh decoder starts.
+    #[must_use]
+    pub fn keeps_state_on_retune(mut self, reason: &'static str) -> Self {
+        self.retune = Retune::Keeps(reason);
+        self
+    }
+
+    /// `params` as `S`, checked against the form and the rule. Every door into the decoder
+    /// reads its settings here, so none can pass a value the form does not offer.
     fn settings(&self, params: &ChannelParams) -> Result<S, ChannelError> {
         let base = (self.base)();
         if params.type_id() != base.type_id {
@@ -310,8 +375,14 @@ where
                 params.type_id()
             )));
         }
+        params
+            .check_form(&self.descriptor().settings)
+            .map_err(ChannelError::InvalidSettings)?;
         let mut settings: S = params.parse().map_err(ChannelError::InvalidSettings)?;
         (self.settle)(&mut settings);
+        if let Some(rule) = self.rule {
+            rule(&settings)?;
+        }
         Ok(settings)
     }
 
@@ -346,8 +417,12 @@ where
         ctx: ChannelCtx,
         settings: &ChannelSettings,
     ) -> Result<Box<dyn Channel>, ChannelError> {
-        self.settings(&settings.params)?;
-        (self.open)(ctx, settings.clone())
+        settings
+            .check_limits(&self.descriptor().settings)
+            .map_err(ChannelError::InvalidSettings)?;
+        let mut settled = settings.clone();
+        settled.params = self.normalize(&settings.params)?;
+        (self.open)(ctx, settled)
     }
 
     fn layout(&self, params: &ChannelParams) -> Result<ChannelLayout, ChannelError> {
@@ -393,6 +468,7 @@ where
         let offset_hz = tune(signal, &mut settings);
         let params = ChannelParams::new(params.type_id(), &settings)
             .map_err(ChannelError::InvalidSettings)?;
+        self.settings(&params)?;
         Ok(Tuned { params, offset_hz })
     }
 
@@ -402,6 +478,14 @@ where
 
     fn recipes(&self) -> &'static [Recipe] {
         self.recipes
+    }
+
+    fn lossless(&self) -> Option<&'static str> {
+        self.lossless
+    }
+
+    fn retune(&self) -> Retune {
+        self.retune
     }
 }
 
@@ -438,6 +522,15 @@ impl Registry {
 
     pub fn iter(&self) -> impl Iterator<Item = &Arc<dyn Decoder>> {
         self.decoders.iter()
+    }
+
+    /// The build of every decoder that names one, beside its type id.
+    #[must_use]
+    pub fn builds(&self) -> Vec<(&str, &str)> {
+        self.decoders
+            .iter()
+            .filter_map(|decoder| Some((decoder.descriptor().type_id.as_str(), decoder.build()?)))
+            .collect()
     }
 
     #[must_use]
@@ -605,6 +698,15 @@ pub fn descriptor(type_id: &str) -> Option<ChannelDescriptor> {
         .map(|decoder| decoder.descriptor().clone())
 }
 
+/// What a channel of `type_id` does when the radio moves under it; an unknown decoder starts
+/// fresh.
+#[must_use]
+pub fn retune_of(type_id: &str) -> Retune {
+    registry()
+        .find(type_id)
+        .map_or(Retune::Fresh, |decoder| decoder.retune())
+}
+
 /// A fresh channel of `type_id`, on its home frequency when it has one.
 #[must_use]
 pub fn default_settings(type_id: &str) -> Option<ChannelSettings> {
@@ -627,6 +729,8 @@ pub fn tune(params: &ChannelParams, signal: &IdentSignal) -> Result<Tuned, Chann
     registry().decoder(params.type_id())?.tune(params, signal)
 }
 
+/// `params` as their decoder reads them. A host holds these, so a face shows the settings in
+/// effect, never ones the decoder shaped out of sight.
 pub fn normalize(params: &ChannelParams) -> Result<ChannelParams, ChannelError> {
     registry().decoder(params.type_id())?.normalize(params)
 }

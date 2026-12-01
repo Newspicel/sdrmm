@@ -897,19 +897,11 @@ fn noise_pin() -> bool {
         .expect("read the noise pin")
 }
 
-fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<&str>()
-        .map(|text| (*text).to_owned())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_default()
-}
-
 fn noise_pin_after(scenario: impl FnOnce() + Send + 'static) -> (bool, Option<String>) {
     let panicked = std::thread::spawn(scenario)
         .join()
         .err()
-        .map(|payload| panic_text(payload.as_ref()));
+        .map(|payload| sdrmm_device::panic_text(payload.as_ref()).to_owned());
     (noise_pin(), panicked)
 }
 

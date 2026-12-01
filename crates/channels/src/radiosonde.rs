@@ -107,6 +107,16 @@ fn params(settings: &ChannelSettings) -> Result<RadiosondeParams, ChannelError> 
     sdrmm_decoder::settings_of::<RadiosondeParams>(settings)
 }
 
+/// No sonde frames faster than this, an M20 the closest.
+const MOST_FRAMES_PER_S: f64 = 20.0;
+const DECODERS: usize = 4;
+
+/// The most frames one block can end, over every decoder.
+fn most_frames(ctx: ChannelCtx) -> usize {
+    let block_s = ctx.largest_block as f64 / ctx.input_rate;
+    DECODERS * (1 + (block_s * MOST_FRAMES_PER_S).ceil() as usize)
+}
+
 fn runs(params: &RadiosondeParams, sonde: SondeType) -> bool {
     params.sonde.is_none_or(|fixed| fixed == sonde)
 }
@@ -146,7 +156,7 @@ impl NativeChannel for RadiosondeChannel {
             meteomodem: Meteomodem::new(accept(&params)),
             imet: Imet::new(),
             flights: Flights::default(),
-            frames: Vec::new(),
+            frames: Vec::with_capacity(most_frames(ctx)),
             heard: None,
             binary: Mapping::natural(2),
         })
@@ -189,7 +199,11 @@ impl RadiosondeChannel {
 }
 
 impl Channel for RadiosondeChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         self.params = params(&settings)?;
         self.meteomodem.set_accept(accept(&self.params));
         Ok(())
@@ -202,16 +216,17 @@ impl Channel for RadiosondeChannel {
         for chunk in iq.chunks(CHUNK) {
             let audio = self.front.demodulate(chunk);
             if runs(&self.params, SondeType::Rs41) {
-                self.rs41.push(audio, &mut self.frames);
+                self.rs41.push(audio, &mut self.frames, out.losses_mut());
             }
             if runs(&self.params, SondeType::Dfm) {
-                self.dfm.push(audio, &mut self.frames);
+                self.dfm.push(audio, &mut self.frames, out.losses_mut());
             }
             if meteomodem {
-                self.meteomodem.push(audio, &mut self.frames);
+                self.meteomodem
+                    .push(audio, &mut self.frames, out.losses_mut());
             }
             if runs(&self.params, SondeType::Imet4) {
-                self.imet.push(audio, &mut self.frames);
+                self.imet.push(audio, &mut self.frames, out.losses_mut());
             }
         }
         for mut frame in self.frames.drain(..) {
@@ -222,16 +237,5 @@ impl Channel for RadiosondeChannel {
         if let Some(sonde) = watched {
             self.tap(sonde, out);
         }
-    }
-
-    fn rejected(&self) -> u32 {
-        [
-            self.rs41.rejected(),
-            self.dfm.rejected(),
-            self.meteomodem.rejected(),
-            self.imet.rejected(),
-        ]
-        .into_iter()
-        .fold(0, u32::saturating_add)
     }
 }

@@ -1,12 +1,18 @@
 //! Transmitters: each one sends what its wire carries, a lane, a channel or a running encoder.
 
+use std::sync::Arc;
+
 use sdrmm_engine::{Engine, TransmitRequest, TransmitSource};
 use sdrmm_wire::{
-    BASEBAND_PORT, IQ_PORT, NodeBody, NodeProblem, ProblemSource, TRANSMIT_PORT, Tap,
-    TransmitStatus,
+    BASEBAND_PORT, IQ_PORT, NodeBody, ProblemSource, TRANSMIT_PORT, Tap, TransmitStatus,
 };
 
-use crate::{AppState, resolved::Resolved, rest::AppError};
+use crate::{
+    AppState,
+    problems::Refusals,
+    resolved::{Follower, Part, Resolved},
+    rest::AppError,
+};
 
 /// The radio a transmitter drives and what the patch wires into it.
 #[derive(Debug, PartialEq)]
@@ -127,13 +133,20 @@ pub(crate) fn disarm(state: &AppState, node: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+pub(crate) const FOLLOWER: Follower = Follower::new(
+    Part {
+        name: "encoders and transmitters",
+        source: ProblemSource::Transmit,
+    },
+    |_| Some(Arc::new(reconcile)),
+);
+
 /// Runs the patch's encoders, then brings every armed transmitter back in line: one whose
 /// wiring is gone comes off the air, one whose source changed is armed again and one whose
 /// settings moved follows.
-pub(crate) fn reconcile(state: &AppState) {
+fn reconcile(state: &AppState, refusals: &mut Refusals) {
     crate::encoders::settle(state);
     let resolved = state.resolved.current();
-    let mut problems = Vec::new();
     for (device_set, armed) in state.engine.transmitters() {
         let followed = match wired(&resolved, &armed.node) {
             Ok(now) if now.device_set == device_set && now.request == armed => Ok(()),
@@ -147,16 +160,7 @@ pub(crate) fn reconcile(state: &AppState) {
                 .map(drop),
             _ => state.engine.disarm_transmitter(device_set, &armed.node),
         };
-        if let Err(error) = followed {
-            problems.push(NodeProblem {
-                node: armed.node,
-                source: ProblemSource::Transmit,
-                text: error.to_string(),
-            });
-        }
+        refusals.outcome([&armed.node], followed);
     }
-    state
-        .problems
-        .replace(&state.engine, ProblemSource::Transmit, &problems);
     state.encoders.tick();
 }

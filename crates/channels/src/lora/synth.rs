@@ -187,7 +187,7 @@ pub fn meshcore_public_text(sender: &str, text: &str) -> Vec<u8> {
 pub fn lorawan_uplink(f_cnt: u16, payload: &[u8]) -> Vec<u8> {
     lorawan::uplink(
         LORAWAN_DEV_ADDR,
-        f_cnt,
+        u32::from(f_cnt),
         1,
         payload,
         &LORAWAN_NWK_S_KEY,

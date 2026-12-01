@@ -13,6 +13,11 @@ pub struct ChannelParams {
     #[serde(default = "empty_object")]
     #[schema(value_type = std::collections::BTreeMap<String, Value>)]
     pub settings: Value,
+    /// The settings as asked, held while the decoder shapes some of them into `settings`, so a
+    /// later change shapes from what was asked. Absent while the two agree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<std::collections::BTreeMap<String, Value>>)]
+    pub asked: Option<Value>,
 }
 
 /// A decoder's typed settings struct, named by the type id it is registered under.
@@ -28,17 +33,45 @@ impl ChannelParams {
     /// Settings left to the decoder's defaults.
     #[must_use]
     pub fn bare(type_id: impl Into<String>) -> Self {
-        Self {
-            type_id: type_id.into(),
-            settings: empty_object(),
-        }
+        Self::holding(type_id, empty_object())
     }
 
     pub fn new(type_id: impl Into<String>, settings: &impl Serialize) -> Result<Self, String> {
-        Ok(Self {
+        serde_json::to_value(settings)
+            .map(|settings| Self::holding(type_id, settings))
+            .map_err(|error| error.to_string())
+    }
+
+    /// `settings` as a decoder's settings object, with nothing asked beyond them.
+    #[must_use]
+    pub fn holding(type_id: impl Into<String>, settings: Value) -> Self {
+        Self {
             type_id: type_id.into(),
-            settings: serde_json::to_value(settings).map_err(|error| error.to_string())?,
-        })
+            settings,
+            asked: None,
+        }
+    }
+
+    /// The settings as asked: `asked` where the decoder shaped them, `settings` otherwise.
+    #[must_use]
+    pub fn wanted(&self) -> &Value {
+        self.asked.as_ref().unwrap_or(&self.settings)
+    }
+
+    /// These params as asked, before any decoder shaped them.
+    #[must_use]
+    pub fn asking(&self) -> Self {
+        Self::holding(&self.type_id, self.wanted().clone())
+    }
+
+    /// These params with what they ask stated outright, so a host takes them whole and not as
+    /// an edit of the ones it holds.
+    #[must_use]
+    pub fn stated(&self) -> Self {
+        Self {
+            asked: Some(self.wanted().clone()),
+            ..self.clone()
+        }
     }
 
     pub fn of<P: DecoderSettings>(settings: &P) -> Result<Self, String> {
@@ -62,6 +95,11 @@ impl ChannelParams {
             settings => P::deserialize(settings),
         };
         parsed.map_err(|error| format!("{} settings: {error}", self.type_id))
+    }
+
+    /// Every setting checked against `form`, the form its decoder publishes.
+    pub fn check_form(&self, form: &[super::SettingField]) -> Result<(), String> {
+        super::form::check(&self.type_id, &self.settings, form)
     }
 
     /// The settings as `P`, refusing settings that belong to another decoder.
@@ -112,6 +150,30 @@ mod tests {
         );
         let back: ChannelParams = serde_json::from_value(json).expect("params parse");
         assert_eq!(back.typed::<Probe>(), Some(Probe { width_hz: 5.0 }));
+    }
+
+    #[test]
+    fn asked_settings_ride_the_wire_only_while_they_differ() {
+        let plain = ChannelParams::of(&Probe { width_hz: 5.0 }).expect("probe serializes");
+        assert_eq!(plain.wanted(), &plain.settings);
+        let json = serde_json::to_value(&plain).expect("params serialize");
+        assert!(json.get("asked").is_none(), "{json}");
+
+        let shaped = ChannelParams {
+            asked: Some(serde_json::json!({"width_hz": 1.0})),
+            ..plain
+        };
+        assert_eq!(shaped.wanted(), &serde_json::json!({"width_hz": 1.0}));
+        let json = serde_json::to_value(&shaped).expect("params serialize");
+        assert_eq!(json["asked"], serde_json::json!({"width_hz": 1.0}));
+        let back: ChannelParams = serde_json::from_value(json).expect("params parse");
+        assert_eq!(back, shaped);
+        assert_eq!(
+            shaped.asking(),
+            ChannelParams::of(&Probe { width_hz: 1.0 }).expect("probe")
+        );
+        assert_eq!(shaped.stated(), shaped);
+        assert_eq!(back.asking().stated().asked, shaped.asked);
     }
 
     #[test]

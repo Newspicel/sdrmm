@@ -74,12 +74,46 @@ export function recordRows(
   return [...rows.values()];
 }
 
-/** A table's rows: the sink's entities while the kind keys by entity, else rows from records. */
-export function tableRows(group: SinkGroup, key: string | null | undefined): ViewRow[] {
-  if (key == null && group.entities.length > 0) {
-    return group.entities.map(entityRow);
+/** Rows keyed by `key` from records and from the entities that carry it, so a row outlives
+ * the records the sink has since let go of. */
+function keyedRows(group: SinkGroup, key: string): ViewRow[] {
+  const rows = new Map(recordRows(group.records, key).map((row) => [row.id, row]));
+  for (const entity of group.entities) {
+    const field = fieldKeyed(entity.view.fields, key);
+    if (field === undefined) {
+      continue;
+    }
+    const id = JSON.stringify(field.value);
+    const held = { ...entityRow(entity), id };
+    const row = rows.get(id);
+    rows.set(
+      id,
+      row === undefined
+        ? held
+        : {
+            ...row,
+            seenMs: Math.max(row.seenMs, held.seenMs),
+            fields: mergeFields(row.fields, held.fields),
+          },
+    );
   }
-  return recordRows(group.records, key);
+  return [...rows.values()];
+}
+
+/** A table's rows: the sink's entities while the kind keys by entity, else one per key value. */
+export function tableRows(group: SinkGroup, key: string | null | undefined): ViewRow[] {
+  if (key != null) {
+    return keyedRows(group, key);
+  }
+  return group.entities.length > 0 ? group.entities.map(entityRow) : recordRows(group.records, key);
+}
+
+/** Every field list a group carries, for naming the columns no row fills yet. */
+export function carriedFields(group: SinkGroup): (readonly Field[])[] {
+  return [
+    ...group.entities.map((entity) => entity.view.fields ?? []),
+    ...group.records.map((record) => record.view?.fields ?? []),
+  ];
 }
 
 type SortValue = number | string | null;

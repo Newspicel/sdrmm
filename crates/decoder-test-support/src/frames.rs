@@ -12,27 +12,15 @@ pub fn decode(chan: &mut dyn Channel, iq: &[Complex<f32>]) -> Vec<DvFrame> {
 pub fn decode_with_audio(chan: &mut dyn Channel, iq: &[Complex<f32>]) -> (Vec<DvFrame>, Vec<f32>) {
     let mut out = ChannelOutputs::default();
     let mut frames = Vec::new();
-    let mut audio = Vec::new();
     let quiet = super::complex_noise(0x1157, 0.01, 4 * RATE_HZ as usize / 10);
     chan.process(&quiet, &mut out);
-    out.reset();
 
-    let mut pos = 0;
-    for len in [997usize, 1, 4_096, 65, 2_048, 7].iter().cycle() {
-        if pos >= iq.len() {
-            break;
+    let (audio, events) = super::run_in_chunks(chan, iq, &[997, 1, 4_096, 65, 2_048, 7]);
+    for event in events {
+        match event.read::<DvFrame>() {
+            Some(frame) => frames.push(frame),
+            None => panic!("unexpected {} event", event.kind),
         }
-        let end = (pos + len).min(iq.len());
-        out.reset();
-        chan.process(&iq[pos..end], &mut out);
-        audio.extend_from_slice(&out.audio_pcm);
-        for event in out.events.drain(..) {
-            match event.read::<DvFrame>() {
-                Some(frame) => frames.push(frame),
-                None => panic!("unexpected {} event", event.kind),
-            }
-        }
-        pos = end;
     }
     (frames, audio)
 }

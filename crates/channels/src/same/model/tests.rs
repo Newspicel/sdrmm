@@ -94,6 +94,17 @@ fn a_header_is_rejected_until_it_is_complete() {
 }
 
 #[test]
+fn a_header_is_whole_exactly_when_it_parses() {
+    let long = "ZCZC-WXR-TOR-048201-048157+0030-1232200-KEC55/NW-";
+    for text in [TORNADO, long, "NNNN", "NNNNN"] {
+        for len in 0..=text.len() {
+            let part = &text[..len];
+            assert_eq!(is_whole(part), parse(part).is_some(), "{part}");
+        }
+    }
+}
+
+#[test]
 fn malformed_headers_are_rejected() {
     for text in [
         "ZCZC-WXR-TOR-048201+0030-1232200-KEC55/NW",

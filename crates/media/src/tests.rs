@@ -1,6 +1,6 @@
 use std::{thread, time::Duration};
 
-use sdrmm_codec::aac::{AudioConfig as DrmAudio, Coding as DrmCoding};
+use sdrmm_codec::aac::{AudioConfig as DrmAudio, AudioMode, Coding as DrmCoding, hdc};
 
 use super::*;
 
@@ -166,7 +166,8 @@ fn drm_pcm(frames: &[u8], config: &DrmAudio) -> Vec<f32> {
     let codec = Codec::fdk(
         &sdrmm_codec::aac::aac_specific_config(config).expect("config"),
         None,
-    );
+    )
+    .expect("codec");
     let raw: Vec<Vec<u8>> = length_prefixed(frames)
         .into_iter()
         .map(|frame| sdrmm_codec::aac::raw_frame(frame, config).expect("frame"))
@@ -228,7 +229,8 @@ fn xhe_aac_with_four_to_one_sbr_and_pvc_matches_the_reference_decoder() {
     let codec = Codec::fdk(
         include_bytes!("../../../fixtures/drm/xhe_4to1_pvc_38k.asc"),
         Some("xHE-AAC"),
-    );
+    )
+    .expect("codec");
     let mut decoder = decoder::Decoder::new(&codec).expect("decoder");
     let mut out = Vec::new();
     for unit in length_prefixed(include_bytes!("../../../fixtures/drm/xhe_4to1_pvc_38k.aus")) {
@@ -277,12 +279,15 @@ fn played(media: &mut Media, done: impl Fn(&Media) -> bool) -> ChannelOutputs {
     out
 }
 
-fn drm_units(config: &DrmAudio) -> (Codec, Vec<Vec<u8>>) {
+const DRM_LC_48K: &[u8] = include_bytes!("../../../fixtures/drm/drm_lc_mono_48k.drm");
+
+fn drm_units(config: &DrmAudio, fixture: &[u8]) -> (Codec, Vec<Vec<u8>>) {
     let codec = Codec::fdk(
         &sdrmm_codec::aac::aac_specific_config(config).expect("config"),
         None,
-    );
-    let units = length_prefixed(include_bytes!("../../../fixtures/drm/drm_lc_mono_48k.drm"))
+    )
+    .expect("codec");
+    let units = length_prefixed(fixture)
         .into_iter()
         .map(|frame| sdrmm_codec::aac::raw_frame(frame, config).expect("frame"))
         .collect();
@@ -290,13 +295,13 @@ fn drm_units(config: &DrmAudio) -> (Codec, Vec<Vec<u8>>) {
 }
 
 #[test]
-fn an_audio_gap_conceals_its_length_and_keeps_the_audio_around_it() {
-    let (codec, units) = drm_units(&drm_config(false, 48_000));
+fn a_lost_unit_conceals_its_length_and_keeps_the_audio_around_it() {
+    let (codec, units) = drm_units(&drm_config(false, 48_000), DRM_LC_48K);
     let pcm = |gap: bool| {
         let mut media = Media::new().expect("worker");
         for (index, unit) in units[..12].iter().enumerate() {
             if gap && index == 6 {
-                media.audio_gap(960, 1, "lost");
+                media.lose(&codec, 1, "lost");
             }
             media.push(&codec, unit, None);
         }
@@ -319,9 +324,9 @@ fn an_audio_gap_conceals_its_length_and_keeps_the_audio_around_it() {
 
 #[test]
 fn a_named_codec_leads_its_errors_with_its_name() {
-    let (_, units) = drm_units(&drm_config(false, 48_000));
+    let (_, units) = drm_units(&drm_config(false, 48_000), DRM_LC_48K);
     let mut media = Media::new().expect("worker");
-    let codec = Codec::fdk(&[0xF8, 0x80], Some("xHE-AAC"));
+    let codec = Codec::fdk(&[0x09, 0x88], Some("xHE-AAC")).expect("codec");
     media.push(&codec, &units[0], None);
     played(&mut media, |media| media.audio_errors > 0);
     let error = media.audio_error.expect("an error");
@@ -331,7 +336,7 @@ fn a_named_codec_leads_its_errors_with_its_name() {
 #[test]
 fn a_unit_too_long_for_one_chunk_is_refused_and_counted() {
     let mut media = Media::new().expect("worker");
-    let codec = Codec::fdk(&[0x11, 0x88], None);
+    let codec = Codec::fdk(&[0x11, 0x88], None).expect("codec");
     media.push(&codec, &[0; CHUNK_BYTES + 1], None);
     assert_eq!(media.audio_errors, 1);
     assert_eq!(
@@ -340,10 +345,306 @@ fn a_unit_too_long_for_one_chunk_is_refused_and_counted() {
     );
 }
 
+const MP2_TONE: &[u8] = include_bytes!("../../../fixtures/broadcast_audio/tone_48k_mono.mp2");
+const MP2_FRAMES: u32 = 20;
+const MP2_FRAME_SAMPLES: usize = 1152;
+
+fn resident(media: &Media) -> usize {
+    media.resident.load(Ordering::Acquire)
+}
+
+#[test]
+fn a_clocked_frame_waits_for_its_presentation_time() {
+    let mut media = Media::new().expect("worker");
+    media.enable_clock();
+    media.push(&Codec::Mp2, MP2_TONE, Some(0));
+    let held = MP2_FRAMES as usize - 1;
+    let out = played(&mut media, |media| media.pending.len() == held);
+    assert_eq!(media.pending.len(), held);
+    assert_eq!(media.audio_frames, 1);
+    assert_eq!(out.audio_pcm.len(), 2 * MP2_FRAME_SAMPLES);
+    media.advance(MP2_FRAME_SAMPLES, 48_000.0);
+    let out = played(&mut media, |media| media.audio_frames == 2);
+    assert_eq!(media.audio_frames, 2);
+    assert_eq!(out.audio_pcm.len(), 2 * MP2_FRAME_SAMPLES);
+    assert_eq!(media.pending.len(), held - 1);
+    assert!(media.spares.slots() < SPARE_SLOTS);
+}
+
+#[test]
+fn a_reset_drops_the_frames_held_and_frees_their_budget() {
+    let mut media = Media::new().expect("worker");
+    media.enable_clock();
+    media.push(&Codec::Mp2, MP2_TONE, Some(0));
+    let held = MP2_FRAMES as usize - 1;
+    played(&mut media, |media| media.pending.len() == held);
+    assert!(resident(&media) > 0);
+    media.reset();
+    assert!(media.pending.is_empty());
+    assert_eq!(resident(&media), 0);
+    assert_eq!(media.audio_frames, 0);
+    assert!(SPARE_SLOTS - media.spares.slots() >= held);
+}
+
+#[test]
+fn an_overflow_drops_the_frames_of_the_stream_before_it() {
+    let mut media = Media::new().expect("worker");
+    media.push(&Codec::Mp2, MP2_TONE, Some(0));
+    media.push(
+        &Codec::fdk(&[0x11, 0x88], None).expect("codec"),
+        &[0; CHUNK_BYTES + 1],
+        None,
+    );
+    assert_eq!(media.audio_errors, 1);
+    media.push(&Codec::Mp2, MP2_TONE, Some(0));
+    played(&mut media, |media| media.audio_frames >= MP2_FRAMES);
+    assert_eq!(media.audio_frames, MP2_FRAMES);
+    assert_eq!(resident(&media), 0);
+}
+
+#[test]
+fn the_worker_refills_a_buffer_the_dsp_thread_gave_back() {
+    let (mut give, mut take) = RingBuffer::new(1);
+    let spare: Vec<f32> = Vec::with_capacity(8);
+    let address = spare.as_ptr();
+    give.push(spare).expect("room");
+    let Payload::Audio(pcm) = recycled(Payload::Audio(vec![0.5, -0.5]), &mut take) else {
+        panic!("audio");
+    };
+    assert_eq!(pcm, [0.5, -0.5]);
+    assert_eq!(pcm.as_ptr(), address);
+}
+
 #[test]
 fn length_prefixed_units_stop_at_a_truncated_one() {
     assert_eq!(
         length_prefixed(&[0, 2, 7, 8, 0, 1, 9, 0, 5, 1]),
         [&[7, 8][..], &[9][..]]
     );
+}
+
+/// A stream of raw units under a config one of the decoders builds.
+struct Framed {
+    name: &'static str,
+    codec: Codec,
+    units: Vec<Vec<u8>>,
+}
+
+fn drm_framed(
+    name: &'static str,
+    fixture: &[u8],
+    sbr: bool,
+    rate_hz: u32,
+    mode: AudioMode,
+) -> Framed {
+    let config = DrmAudio {
+        mode,
+        ..drm_config(sbr, rate_hz)
+    };
+    let (codec, units) = drm_units(&config, fixture);
+    Framed { name, codec, units }
+}
+
+fn fixture_framed(name: &'static str, config: &[u8], units: &[u8]) -> Framed {
+    Framed {
+        name,
+        codec: Codec::fdk(config, None).expect("codec"),
+        units: length_prefixed(units)
+            .into_iter()
+            .map(<[u8]>::to_vec)
+            .collect(),
+    }
+}
+
+fn hdc_framed() -> Framed {
+    let packets = length_prefixed(include_bytes!("../../../fixtures/hd_radio/kut_hd1_hdc.aus"));
+    let stereo = hdc::stereo(packets[0]).expect("block type");
+    let units = packets
+        .into_iter()
+        .map(|packet| {
+            let mut raw = Vec::new();
+            hdc::Rewriter::default()
+                .raw_frame(packet, &mut raw)
+                .expect("frame");
+            raw
+        })
+        .collect();
+    Framed {
+        name: "HDC",
+        codec: Codec::fdk(&hdc::audio_specific_config(stereo), Some("HDC")).expect("codec"),
+        units,
+    }
+}
+
+/// Every kind of raw unit the decoders hand over: DAB+ AAC-LC, HE-AAC and HE-AAC v2, DRM AAC
+/// with and without SBR, xHE-AAC and HDC.
+fn framed_streams() -> Vec<Framed> {
+    vec![
+        fixture_framed(
+            "DAB+ AAC-LC 48 kHz",
+            include_bytes!("../../../fixtures/broadcast_audio/dab_lc_mono_48k.asc"),
+            include_bytes!("../../../fixtures/broadcast_audio/dab_lc_mono_48k.aus"),
+        ),
+        fixture_framed(
+            "DAB+ HE-AAC 48 kHz",
+            include_bytes!("../../../fixtures/broadcast_audio/dab_he_stereo_48k.asc"),
+            include_bytes!("../../../fixtures/broadcast_audio/dab_he_stereo_48k.aus"),
+        ),
+        fixture_framed(
+            "DAB+ HE-AAC v2 32 kHz",
+            include_bytes!("../../../fixtures/broadcast_audio/dab_he_ps_32k.asc"),
+            include_bytes!("../../../fixtures/broadcast_audio/dab_he_ps_32k.aus"),
+        ),
+        drm_framed(
+            "DRM AAC 48 kHz",
+            include_bytes!("../../../fixtures/drm/drm_lc_mono_48k.drm"),
+            false,
+            48_000,
+            AudioMode::Mono,
+        ),
+        drm_framed(
+            "DRM AAC 24 kHz stereo",
+            include_bytes!("../../../fixtures/drm/drm_lc_stereo_24k.drm"),
+            false,
+            24_000,
+            AudioMode::Stereo,
+        ),
+        drm_framed(
+            "DRM HE-AAC 12 kHz",
+            include_bytes!("../../../fixtures/drm/drm_he_mono_24k.drm"),
+            true,
+            12_000,
+            AudioMode::Mono,
+        ),
+        drm_framed(
+            "DRM HE-AAC v2 12 kHz",
+            include_bytes!("../../../fixtures/drm/drm_he_ps_24k.drm"),
+            true,
+            12_000,
+            AudioMode::ParametricStereo,
+        ),
+        Framed {
+            name: "xHE-AAC",
+            codec: Codec::fdk(
+                include_bytes!("../../../fixtures/drm/xhe_4to1_pvc_38k.asc"),
+                Some("xHE-AAC"),
+            )
+            .expect("codec"),
+            units: length_prefixed(include_bytes!("../../../fixtures/drm/xhe_4to1_pvc_38k.aus"))
+                .into_iter()
+                .map(<[u8]>::to_vec)
+                .collect(),
+        },
+        hdc_framed(),
+    ]
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Break {
+    Nothing,
+    Undecodable,
+    Lost,
+}
+
+const GOOD_UNITS: usize = 8;
+/// Output frames a resampler may hold back or drop when its decoder recovers.
+const RESAMPLER_SLACK: usize = 32;
+
+/// Output frames that play from the first `count` units of `stream`, the one in the middle
+/// preceded by a unit broken as `broken` says.
+fn played_frames(stream: &Framed, count: usize, broken: Break) -> usize {
+    let mut media = Media::new().expect("worker");
+    for (index, unit) in stream.units[..count].iter().enumerate() {
+        if index == count / 2 {
+            match broken {
+                Break::Nothing => {}
+                Break::Undecodable => media.push(&stream.codec, &[0xFF; 24], None),
+                Break::Lost => media.lose(&stream.codec, 1, "lost"),
+            }
+        }
+        media.push(&stream.codec, unit, None);
+    }
+    let units = count as u32 + u32::from(!matches!(broken, Break::Nothing));
+    let mut out = played(&mut media, |media| {
+        media.input_idle() && media.audio_frames + media.audio_errors >= units
+    });
+    let mut quiet = 0;
+    while quiet < 20 {
+        let before = out.audio_pcm.len();
+        media.drain(&mut out);
+        quiet = if out.audio_pcm.len() == before {
+            quiet + 1
+        } else {
+            0
+        };
+        thread::sleep(Duration::from_millis(1));
+    }
+    out.audio_pcm.len() / 2
+}
+
+#[test]
+fn every_framed_codec_keeps_the_time_of_a_unit_that_does_not_play() {
+    for stream in framed_streams() {
+        let unit = stream.codec.unit_frames().expect("a unit length");
+        let whole = played_frames(&stream, GOOD_UNITS, Break::Nothing);
+        let half = played_frames(&stream, GOOD_UNITS / 2, Break::Nothing);
+        let measured = whole - half;
+        let expected = unit * (GOOD_UNITS - GOOD_UNITS / 2);
+        assert!(
+            measured.abs_diff(expected) <= RESAMPLER_SLACK,
+            "{}: units play {measured} frames, not {expected}",
+            stream.name
+        );
+        for broken in [Break::Undecodable, Break::Lost] {
+            let frames = played_frames(&stream, GOOD_UNITS, broken);
+            assert!(
+                frames.abs_diff(whole + unit) <= RESAMPLER_SLACK,
+                "{} {broken:?}: {frames} frames, not {whole} + {unit}",
+                stream.name
+            );
+        }
+    }
+}
+
+#[test]
+fn lost_time_fills_its_frames_and_an_unplaced_loss_only_counts() {
+    let mut media = Media::new().expect("worker");
+    media.lose_time(Duration::from_millis(24), 2, "frame lost");
+    media.lose_unplaced(1, "no codec");
+    let mut out = ChannelOutputs::default();
+    for _ in 0..50 {
+        media.drain(&mut out);
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(out.audio_pcm.len(), 2 * 1152);
+    assert_eq!(media.audio_errors, 3);
+    assert_eq!(media.audio_error.as_deref(), Some("no codec"));
+}
+
+static BUILT: AtomicUsize = AtomicUsize::new(0);
+
+fn lc_or_refused(config: [u8; 2]) -> Result<Codec, &'static str> {
+    BUILT.fetch_add(1, Ordering::Relaxed);
+    Codec::fdk(&config, None)
+}
+
+#[test]
+fn a_codec_cache_builds_once_per_config_and_loses_a_refused_one_unplaced() {
+    let mut cache = CodecCache::new(lc_or_refused);
+    let lc = [0x11, 0x88];
+    assert_eq!(cache.codec(lc).map(Codec::unit_frames), Ok(Some(1024)));
+    assert!(cache.codec(lc).is_ok());
+    assert_eq!(BUILT.load(Ordering::Relaxed), 1);
+    let refused = [0x39, 0x88];
+    assert_eq!(cache.codec(refused), Err("Unsupported AAC configuration"));
+    assert_eq!(BUILT.load(Ordering::Relaxed), 2);
+    let long = [0; sdrmm_codec::aac::MAX_SPECIFIC_CONFIG + 1];
+    assert_eq!(
+        Codec::fdk(&long, Some("xHE-AAC")),
+        Err("Unsupported AAC configuration")
+    );
+    let mut media = Media::new().expect("worker");
+    cache.lose(&mut media, refused, 3, "lost");
+    assert_eq!(media.audio_errors, 3);
+    assert!(media.input_idle());
 }

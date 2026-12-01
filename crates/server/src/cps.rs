@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Mutex, MutexGuard, TryLockError,
+        Arc, Mutex, MutexGuard, PoisonError, TryLockError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
@@ -15,7 +15,10 @@ use sdrmm_wire::{
     cps::CpsPort, cps::CpsUser, cps::RadioIdent,
 };
 
-use crate::store::{Store, StoreError};
+use crate::{
+    store::{Store, StoreError},
+    supervise::{self, Panicked, run_job},
+};
 
 const JOB_HISTORY: usize = 32;
 
@@ -35,11 +38,22 @@ pub(crate) enum CpsJobError {
     Unconfirmed,
     #[error("codeplug {0} was not read off a radio, so there is no image to restore")]
     NoStoredImage(i64),
+    #[error("the transfer failed unexpectedly: {0}")]
+    Crashed(#[from] Panicked),
+    #[error("the transfer could not start: {0}")]
+    Unstarted(#[from] std::io::Error),
 }
 
 struct Entry {
     job: Mutex<CpsJob>,
     cancel: AtomicBool,
+}
+
+impl Entry {
+    /// A transfer that died holding the job still leaves it readable and able to finish.
+    fn lock(&self) -> MutexGuard<'_, CpsJob> {
+        self.job.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 struct Control {
@@ -52,11 +66,10 @@ impl TransferControl for Control {
     }
 
     fn report(&self, progress: Progress) {
-        if let Ok(mut job) = self.entry.job.lock() {
-            job.step = progress.step;
-            job.done_bytes = progress.done;
-            job.total_bytes = progress.total;
-        }
+        let mut job = self.entry.lock();
+        job.step = progress.step;
+        job.done_bytes = progress.done;
+        job.total_bytes = progress.total;
     }
 }
 
@@ -107,15 +120,13 @@ impl CpsHub {
 
     pub(crate) fn jobs(&self) -> Vec<CpsJob> {
         let jobs = self.lock();
-        jobs.values()
-            .filter_map(|entry| entry.job.lock().ok().map(|job| job.clone()))
-            .collect()
+        jobs.values().map(|entry| entry.lock().clone()).collect()
     }
 
     pub(crate) fn job(&self, id: u64) -> Result<CpsJob, CpsJobError> {
         let jobs = self.lock();
         jobs.get(&id)
-            .and_then(|entry| entry.job.lock().ok().map(|job| job.clone()))
+            .map(|entry| entry.lock().clone())
             .ok_or(CpsJobError::NotFound(id))
     }
 
@@ -124,7 +135,7 @@ impl CpsHub {
             let jobs = self.lock();
             jobs.get(&id).cloned().ok_or(CpsJobError::NotFound(id))?
         };
-        let finished = entry.job.lock().is_ok_and(|job| job.state.is_final());
+        let finished = entry.lock().state.is_final();
         if finished {
             return Err(CpsJobError::Finished(id));
         }
@@ -160,7 +171,7 @@ impl CpsHub {
         while jobs.len() > JOB_HISTORY {
             let Some(oldest) = jobs
                 .iter()
-                .filter(|(_, entry)| entry.job.lock().is_ok_and(|job| job.state.is_final()))
+                .filter(|(_, entry)| entry.lock().state.is_final())
                 .map(|(id, _)| *id)
                 .next()
             else {
@@ -210,11 +221,10 @@ impl CpsHub {
         let name = name.to_owned();
         let port = port.to_owned();
         let model_id = model_id.to_owned();
-        std::thread::spawn(move || {
-            let outcome = hub.run_read(
+        transfer(entry.clone(), move || {
+            hub.run_read(
                 radio, &store, &port, &name, &model_id, device_id, user_id, &entry,
-            );
-            finish(&entry, outcome);
+            )
         });
         Ok(job)
     }
@@ -238,9 +248,7 @@ impl CpsHub {
             .map_err(CpsError::Transport)?;
         let mut session = radio.open(link)?;
         let ident = session.identify()?;
-        if let Ok(mut job) = entry.job.lock() {
-            job.radio = Some(ident.clone());
-        }
+        entry.lock().radio = Some(ident.clone());
         let control = Control {
             entry: entry.clone(),
         };
@@ -260,9 +268,7 @@ impl CpsHub {
             },
             Some(&image.to_bytes()),
         )?;
-        if let Ok(mut job) = entry.job.lock() {
-            job.codeplug_id = Some(id);
-        }
+        entry.lock().codeplug_id = Some(id);
         Ok(())
     }
 
@@ -303,9 +309,8 @@ impl CpsHub {
         let entry = self.register(&job);
         let hub = self.clone();
         let port = port.to_owned();
-        std::thread::spawn(move || {
-            let outcome = hub.run_write(radio, &port, &codeplug, backup, &entry);
-            finish(&entry, outcome);
+        transfer(entry.clone(), move || {
+            hub.run_write(radio, &port, &codeplug, backup, &entry)
         });
         Ok(job)
     }
@@ -325,16 +330,15 @@ impl CpsHub {
             .map_err(CpsError::Transport)?;
         let mut session = radio.open(link)?;
         let ident = session.identify()?;
-        if let Ok(mut job) = entry.job.lock() {
-            job.radio = Some(ident);
-        }
+        entry.lock().radio = Some(ident);
         let control = Control {
             entry: entry.clone(),
         };
         let before = Transfer::read(radio, session.as_mut(), &control)?;
         let mut after = backup.unwrap_or_else(|| before.clone());
         let report = radio.encode(codeplug, &mut after)?;
-        if let Ok(mut job) = entry.job.lock() {
+        {
+            let mut job = entry.lock();
             job.report = Some(report);
             "writing".clone_into(&mut job.step);
             job.done_bytes = 0;
@@ -349,10 +353,30 @@ impl CpsHub {
     }
 }
 
-fn finish(entry: &Arc<Entry>, outcome: Result<(), CpsJobError>) {
-    let Ok(mut job) = entry.job.lock() else {
-        return;
-    };
+/// Runs a transfer to its end on a thread of its own.
+fn transfer(entry: Arc<Entry>, work: impl FnOnce() -> Result<(), CpsJobError> + Send + 'static) {
+    let unstarted = entry.clone();
+    if let Err(error) = supervise::thread("radio transfer", move || settle(&entry, work)) {
+        finish(&unstarted, Err(error.into()));
+    }
+}
+
+/// A panic in the protocol or codec fails the job instead of leaving it running for good.
+fn settle(entry: &Entry, work: impl FnOnce() -> Result<(), CpsJobError>) {
+    finish(
+        entry,
+        run_job(work).unwrap_or_else(|panicked| Err(panicked.into())),
+    );
+}
+
+fn failed(job: &mut CpsJob, error: String) {
+    job.state = CpsJobState::Failed;
+    "failed".clone_into(&mut job.step);
+    job.error = Some(error);
+}
+
+fn finish(entry: &Entry, outcome: Result<(), CpsJobError>) {
+    let mut job = entry.lock();
     job.finished_at = Some(crate::store::rfc3339_now());
     match outcome {
         Ok(()) => {
@@ -364,11 +388,7 @@ fn finish(entry: &Arc<Entry>, outcome: Result<(), CpsJobError>) {
             job.state = CpsJobState::Cancelled;
             "cancelled".clone_into(&mut job.step);
         }
-        Err(error) => {
-            job.state = CpsJobState::Failed;
-            "failed".clone_into(&mut job.step);
-            job.error = Some(error.to_string());
-        }
+        Err(error) => failed(&mut job, error.to_string()),
     }
 }
 
@@ -426,5 +446,37 @@ mod tests {
         assert!(matches!(hub.hold_port(), Err(CpsJobError::Busy)));
         drop(held);
         drop(hub.hold_port().expect("free again"));
+    }
+
+    #[test]
+    fn a_panicking_transfer_fails_its_job() {
+        let hub = CpsHub::default();
+        let entry = hub.register(&hub.new_job(CpsJobKind::Read, "model", "port"));
+
+        settle(&entry, || panic!("bad image"));
+
+        let job = entry.lock().clone();
+        assert_eq!(job.state, CpsJobState::Failed);
+        assert_eq!(
+            job.error.as_deref(),
+            Some("the transfer failed unexpectedly: bad image")
+        );
+        assert!(job.finished_at.is_some());
+    }
+
+    #[test]
+    fn a_job_poisoned_mid_transfer_still_finishes() {
+        let hub = CpsHub::default();
+        let entry = hub.register(&hub.new_job(CpsJobKind::Write, "model", "port"));
+        let dead = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = entry.job.lock().expect("a fresh job");
+            panic!("a transfer died reporting progress");
+        }));
+        assert!(dead.is_err());
+
+        finish(&entry, Ok(()));
+
+        let id = entry.lock().id;
+        assert_eq!(hub.job(id).expect("job").state, CpsJobState::Done);
     }
 }

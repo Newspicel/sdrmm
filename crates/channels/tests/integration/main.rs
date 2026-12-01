@@ -6,11 +6,14 @@ static ALLOC: CountingAlloc = CountingAlloc::new();
 
 mod channel_perf;
 mod common;
+mod datv_framing;
 mod datv_perf;
 mod dmr_ambe_gain;
 mod dmr_baseline;
 mod dmr_soft_gain;
 mod dvbt2_payload;
+mod first_block;
+mod first_find;
 mod ident;
 mod ident_fixtures;
 mod off_air;

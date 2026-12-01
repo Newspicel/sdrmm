@@ -20,6 +20,7 @@ const NO_OWNERS: ReadonlyMap<number, TrunkChannelOwner> = new Map();
 
 export interface ScopeChannels {
   faces: ReadonlyMap<number, string>;
+  names: ReadonlyMap<number, string>;
   owners: ReadonlyMap<number, TrunkChannelOwner>;
   locked: ReadonlyMap<number, string>;
   heldChannel: (channel: number) => boolean;
@@ -76,9 +77,30 @@ function facesOn(
   return faces;
 }
 
+/** A held channel shows its trunk role, a named decoder its name, any other its mode. */
+export function markerName(
+  channel: ChannelInfo,
+  owner: TrunkChannelOwner | undefined,
+  name: string | undefined,
+): string {
+  return owner?.role.toUpperCase() ?? name ?? channel.settings.params.type.toUpperCase();
+}
+
+function faceNames(workspace: Workspace, faces: ReadonlyMap<number, string>): [number, string][] {
+  const names: [number, string][] = [];
+  for (const [channel, face] of faces) {
+    const label = nodeOf(workspace.graph, face)?.label?.trim();
+    if (label) {
+      names.push([channel, label]);
+    }
+  }
+  return names;
+}
+
 /** Who holds each channel on the stream, as entries so the pick compares by value. */
 interface ChannelHolds {
   faces: [number, string][];
+  names: [number, string][];
   owners: [number, TrunkChannelOwner][];
   locked: [number, string][];
   selected: number | null;
@@ -94,6 +116,7 @@ function channelHolds(
   const locked = lockedChannels(workspace.resolved, faces);
   return {
     faces: [...faces],
+    names: faceNames(workspace, faces),
     owners: [...owners],
     locked: [...locked],
     selected: [...faces].find(([, id]) => id === workspace.selected)?.[0] ?? null,
@@ -119,6 +142,7 @@ export function useScopeChannels(input: {
 
   const owners: ReadonlyMap<number, TrunkChannelOwner> = new Map(holds.owners);
   const faces: ReadonlyMap<number, string> = new Map(holds.faces);
+  const names: ReadonlyMap<number, string> = new Map(holds.names);
   const locked: ReadonlyMap<number, string> = new Map(holds.locked);
   const heldChannel = (channel: number): boolean => owners.has(channel) || locked.has(channel);
   const { centerHeld, tuneCenter } = useLaneTune(node, set, source);
@@ -179,6 +203,7 @@ export function useScopeChannels(input: {
 
   return {
     faces,
+    names,
     owners,
     locked,
     heldChannel,

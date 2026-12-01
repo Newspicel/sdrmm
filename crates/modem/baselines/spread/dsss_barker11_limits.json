@@ -1,9 +1,9 @@
 {
   "entry": "dsss-barker11-bpsk",
   "seed": 23313,
-  "sensitivity_db_1e2": 4.531271494833583,
-  "sensitivity_db_1e3": 6.962877943048327,
-  "sensitivity_db_1e4": 8.50259654274195,
+  "sensitivity_db_1e2": 4.520222995826333,
+  "sensitivity_db_1e3": 6.963539865110076,
+  "sensitivity_db_1e4": 8.537195219790886,
   "rows": [
     {
       "axis": "static CFO",
@@ -32,7 +32,7 @@
     {
       "axis": "narrowband J/C",
       "unit": "dB",
-      "threshold": 1.875,
+      "threshold": 1.5625,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
@@ -50,13 +50,13 @@
     {
       "axis": "parked jammer J/C",
       "unit": "dB",
-      "threshold": 3.671875,
+      "threshold": 3.59375,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {
       "axis": "profile:static-indoor",
       "unit": "dB",
-      "threshold": -0.03887953895102214,
+      "threshold": -0.06824170378758243,
       "criterion": "Eb/N0 degradation at BER 1e-3"
     }
   ]

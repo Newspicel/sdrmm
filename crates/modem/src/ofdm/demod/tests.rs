@@ -244,3 +244,40 @@ fn the_genie_receiver_agrees_with_the_acquiring_one_on_a_clean_frame() {
         .fold(0.0f64, f64::max);
     assert!(worst < 0.1, "worst point disagreement {worst}");
 }
+
+#[test]
+fn a_cut_frame_reads_only_the_symbols_that_fit() {
+    let params = OfdmParams::wifi_like();
+    let (sent, wave) = burst(&params, 7, 0x0c_07);
+    let mut demod = OfdmDemod::new(params.clone());
+    assert!(
+        demod.acquire(&wave, 200).is_some(),
+        "no preamble to acquire"
+    );
+    let cut = &wave[..wave.len() - 128 - params.symbol_samples()];
+    let mut out = Vec::new();
+    assert_eq!(demod.demodulate(cut, SYMBOLS, &mut out), SYMBOLS - 1);
+    assert_eq!(out.len(), (SYMBOLS - 1) * params.data_subcarriers());
+    assert_eq!(errors(&sent[..out.len()], &out), 0);
+}
+
+#[test]
+fn the_default_backoff_stays_inside_a_short_prefix() {
+    let wifi = OfdmParams::wifi_like();
+    let params = OfdmParams::new(
+        2,
+        wifi.map().clone(),
+        wifi.pilot_pattern().clone(),
+        wifi.preamble(),
+        crate::ofdm::Domain::Complex,
+    )
+    .unwrap();
+    let mut demod = OfdmDemod::new(params.clone());
+    demod.genie(
+        0,
+        &vec![Complex::new(1.0, 0.0); params.map().occupied().len()],
+        1.0,
+    );
+    assert_eq!(demod.window_start(0), 0);
+    assert_eq!(demod.window_start(1), params.symbol_samples());
+}

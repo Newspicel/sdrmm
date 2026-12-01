@@ -34,30 +34,23 @@ static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescrip
 #[derive(Clone)]
 pub struct MorseChannel {
     reader: MorseReader,
-    chunks: Vec<MorseChunk>,
+}
+
+/// Hands each chunk the reader finishes out as an event, so no chunk is held between blocks.
+struct Chunks<'a>(&'a mut ChannelOutputs);
+
+impl Extend<MorseChunk> for Chunks<'_> {
+    fn extend<I: IntoIterator<Item = MorseChunk>>(&mut self, chunks: I) {
+        for MorseChunk { text, wpm } in chunks {
+            self.0
+                .events
+                .push(DecoderEvent::of(&MorseText { text, wpm }));
+        }
+    }
 }
 
 fn params(settings: &ChannelSettings) -> Result<MorseParams, ChannelError> {
-    sdrmm_decoder::settings_of::<MorseParams>(settings)
-}
-
-fn check_params(p: &MorseParams) -> Result<(), ChannelError> {
-    let rate = DESCRIPTOR.input_rate_hz;
-    if !(p.bandwidth_hz.is_finite() && p.bandwidth_hz > 0.0 && p.bandwidth_hz < rate / 2.0) {
-        return Err(ChannelError::InvalidSettings(format!(
-            "morse bandwidth must be in (0, {}) Hz, got {}",
-            rate / 2.0,
-            p.bandwidth_hz
-        )));
-    }
-    if let Some(wpm) = p.wpm
-        && !(wpm.is_finite() && wpm > 0.0)
-    {
-        return Err(ChannelError::InvalidSettings(format!(
-            "morse wpm must be positive, got {wpm}"
-        )));
-    }
-    Ok(())
+    sdrmm_decoder::settings_within(settings, morse_form)
 }
 
 pub(crate) fn occupied_band(p: &MorseParams) -> (f64, f64) {
@@ -65,10 +58,9 @@ pub(crate) fn occupied_band(p: &MorseParams) -> (f64, f64) {
     (-half, half)
 }
 
-pub(crate) fn channel_filter(p: &MorseParams) -> Result<FilterSpec, ChannelError> {
-    check_params(p)?;
+pub(crate) fn channel_filter(p: &MorseParams) -> FilterSpec {
     let (_, half) = occupied_band(p);
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, half))
+    FilterSpec::lowpass(CHANNEL_TAPS, half)
 }
 
 impl NativeChannel for MorseChannel {
@@ -78,28 +70,31 @@ impl NativeChannel for MorseChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let p = &params(&settings)?;
-        check_params(p)?;
         Ok(Self {
             reader: MorseReader::new(ctx.input_rate, p.wpm),
-            chunks: Vec::new(),
         })
     }
 }
 
 impl Channel for MorseChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         let p = &params(&settings)?;
-        check_params(p)?;
         self.reader.set_wpm(p.wpm);
         Ok(())
     }
 
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        self.reader.end(&mut Chunks(out));
+    }
+
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
+        let mut chunks = Chunks(out);
         for sample in iq {
-            self.reader.push(sample.norm(), &mut self.chunks);
-        }
-        for MorseChunk { text, wpm } in self.chunks.drain(..) {
-            out.events.push(DecoderEvent::of(&MorseText { text, wpm }));
+            self.reader.push(sample.norm(), &mut chunks);
         }
     }
 }
@@ -118,7 +113,8 @@ fn morse_signatures() -> Vec<SignalSignature> {
 
 pub(crate) fn morse_decoder() -> Native<MorseParams> {
     let decoder = Native::new::<MorseChannel>(occupied_band)
-        .filter(channel_filter)
+        .lossless("its text carries no check")
+        .filter(|p| Ok(channel_filter(p)))
         .signatures(morse_signatures)
         .form(morse_form)
         .kinds(morse_kinds);
@@ -163,7 +159,7 @@ mod tests {
 
     fn channel(wpm: Option<f32>) -> MorseChannel {
         MorseChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(
                 ChannelParams::of(&MorseParams {
                     bandwidth_hz: 400.0,
@@ -219,7 +215,7 @@ mod tests {
     fn decodes_a_call_at_dc_and_at_an_offset() {
         for tone_hz in [0.0, 120.0] {
             let iq = burst(CALL, 20.0, tone_hz);
-            let spec = channel_filter(&MorseParams::default()).expect("default params are valid");
+            let spec = channel_filter(&MorseParams::default());
             let mut filter =
                 sdrmm_decoder_test_support::built_filter(spec, DESCRIPTOR.input_rate_hz);
             let mut filtered = Vec::new();
@@ -359,12 +355,12 @@ mod tests {
     #[test]
     fn mismatched_params_variant_is_rejected() {
         let mut chan = channel(None);
-        let err = chan.apply(settings(ChannelParams::bare("rtty")));
-        assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
-        let built = MorseChannel::new(
-            ChannelCtx { input_rate: RATE },
+        let err = chan.apply(
             settings(ChannelParams::bare("rtty")),
+            &mut ChannelOutputs::default(),
         );
+        assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
+        let built = MorseChannel::new(ChannelCtx::at(RATE), settings(ChannelParams::bare("rtty")));
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
     }
 
@@ -384,8 +380,12 @@ mod tests {
                 wpm: Some(0.0),
             },
         ] {
+            let built = MorseChannel::new(
+                ChannelCtx::at(RATE),
+                settings(ChannelParams::of(&p).expect("morse settings")),
+            );
             assert!(
-                matches!(check_params(&p), Err(ChannelError::InvalidSettings(_))),
+                matches!(built, Err(ChannelError::InvalidSettings(_))),
                 "{p:?} must be rejected"
             );
         }
@@ -394,9 +394,7 @@ mod tests {
     #[test]
     fn wrong_input_rate_is_rejected() {
         let built = MorseChannel::new(
-            ChannelCtx {
-                input_rate: 48_000.0,
-            },
+            ChannelCtx::at(48_000.0),
             settings(ChannelParams::of(&MorseParams::default()).expect("morse settings")),
         );
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));

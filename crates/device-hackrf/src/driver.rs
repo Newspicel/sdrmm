@@ -14,6 +14,8 @@ pub(crate) use config::{
 pub(crate) use discovery::DeviceDescriptor;
 pub(crate) use error::Error;
 pub(crate) use radio::{HackRf, RX_TRANSFER_SIZE};
-pub(crate) use sweep::{BLOCK_SAMPLES as SWEEP_BLOCK_SAMPLES, SweepBlocks};
+pub(crate) use sweep::{
+    BLOCK_BYTES as SWEEP_BLOCK_BYTES, BLOCK_SAMPLES as SWEEP_BLOCK_SAMPLES, SweepBlocks,
+};
 pub use sweep::{SweepPlan, SweepRange, SweepStyle};
 pub(crate) use tx::{BurstQueue, TX_TRANSFER_SIZE};

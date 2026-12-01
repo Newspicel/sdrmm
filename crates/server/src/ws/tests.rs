@@ -386,7 +386,7 @@ async fn a_port_derives_a_spectrum_from_its_own_signal_only_when_asked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_video_port_streams_pictures_and_their_sound_in_the_media_id_space() {
+async fn a_video_port_streams_only_pictures_in_the_media_id_space() {
     let (mut ws, _, _) = bench(graph(
         vec![
             radio("band"),
@@ -400,19 +400,11 @@ async fn a_video_port_streams_pictures_and_their_sound_in_the_media_id_space() {
     ))
     .await;
     subscribe_port(&mut ws, "screen", "video").await;
-    let mut started = [port_stream(&mut ws).await, port_stream(&mut ws).await];
-    started.sort_by_key(|(_, kind, _)| *kind == StreamKind::Audio);
-    let [(video_id, video, from), (audio_id, audio, heard)] = started;
+    let (video_id, video, from) = port_stream(&mut ws).await;
     assert_eq!((video, from.as_str()), (StreamKind::Video, "picture"));
-    assert_eq!((audio, heard.as_str()), (StreamKind::Audio, "picture"));
-    assert!(video_id >= MEDIA_ID_BASE && audio_id >= MEDIA_ID_BASE);
+    assert!(video_id >= MEDIA_ID_BASE);
     unsubscribe_port(&mut ws, "screen", "video").await;
-    let mut ended = [stopped(&mut ws).await, stopped(&mut ws).await];
-    ended.sort_by_key(|(_, kind)| *kind == StreamKind::Audio);
-    assert_eq!(
-        ended,
-        [(video_id, StreamKind::Video), (audio_id, StreamKind::Audio)]
-    );
+    assert_eq!(stopped(&mut ws).await, (video_id, StreamKind::Video));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1500,4 +1492,275 @@ async fn a_reduction_ends_with_its_last_client_and_starts_again_for_the_next() {
     }
     let _again = watch_scope(addr, 64).await;
     assert_eq!(state.spectra.reductions(), 1);
+}
+
+async fn watch_baseband(addr: std::net::SocketAddr, bins: u16) -> WsClient {
+    let mut ws = dial(addr).await;
+    let params = sdrmm_wire::StreamParams {
+        fps: 30,
+        bins,
+        spectrum: true,
+        ..Default::default()
+    };
+    subscribe_with(&mut ws, "voice", "baseband", params).await;
+    while next_frame_header(&mut ws).await.0 != sdrmm_wire::FrameKind::Spectrum as u8 {}
+    ws
+}
+
+async fn baseband_bench() -> (std::net::SocketAddr, AppState) {
+    let (addr, state) = serve_ws(test_engine()).await;
+    workspace_on(
+        &state,
+        graph(
+            vec![radio("band"), channel("voice", "nfm")],
+            vec![wire(("radio", "iq"), ("voice", "iq"))],
+        ),
+    )
+    .await;
+    (addr, state)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clients_asking_for_the_same_derived_spectrum_share_one_reduction() {
+    let (addr, state) = baseband_bench().await;
+    let _first = watch_baseband(addr, 64).await;
+    let _second = watch_baseband(addr, 64).await;
+    assert_eq!(state.spectra.reductions(), 1);
+    let _other_size = watch_baseband(addr, 128).await;
+    assert_eq!(state.spectra.reductions(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_derived_reduction_ends_with_its_last_client_and_starts_again_for_the_next() {
+    let (addr, state) = baseband_bench().await;
+    let first = watch_baseband(addr, 64).await;
+    let second = watch_baseband(addr, 64).await;
+    drop(first);
+    drop(second);
+    let deadline = Instant::now() + WAIT;
+    while state.spectra.reductions() != 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the reduction outlived its clients"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let _again = watch_baseband(addr, 64).await;
+    assert_eq!(state.spectra.reductions(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_socket_that_goes_silent_is_pinged_then_let_go() {
+    let (out, mut output) = outbox::channel();
+    let socket = futures::stream::iter([Ok(Message::Text("hello".into()))])
+        .chain(futures::stream::pending::<Result<Message, axum::Error>>());
+    let mut commands = Box::pin(socket_commands(socket, out));
+    assert_eq!(commands.next().await.as_deref(), Some("hello"));
+    let quiet_since = tokio::time::Instant::now();
+    assert_eq!(
+        commands.next().await,
+        None,
+        "a silent client must be let go"
+    );
+    assert!(quiet_since.elapsed() >= SILENT_LIMIT);
+    assert!(matches!(output.try_recv(), Ok(Message::Ping(_))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_socket_that_answers_its_pings_stays_open() {
+    let (out, _output) = outbox::channel();
+    let (frames, received) = tokio::sync::mpsc::unbounded_channel::<Result<Message, axum::Error>>();
+    let socket = futures::stream::unfold(received, |mut received| async move {
+        received.recv().await.map(|frame| (frame, received))
+    });
+    let mut commands = Box::pin(socket_commands(socket, out));
+    let client = tokio::spawn(async move {
+        for _ in 0..6 {
+            tokio::time::sleep(PING_EVERY).await;
+            frames
+                .send(Ok(Message::Pong(axum::body::Bytes::new())))
+                .expect("pong");
+        }
+        frames
+            .send(Ok(Message::Text("still here".into())))
+            .expect("command");
+        frames
+    });
+    assert_eq!(commands.next().await.as_deref(), Some("still here"));
+    drop(client.await.expect("client"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_slot_is_taken_up_front_and_given_back_on_drop() {
+    let (_, state) = serve_ws(test_engine()).await;
+    let count = || state.clients.load(atomic::Ordering::Relaxed);
+    state
+        .clients
+        .store(MAX_SOCKETS - 1, atomic::Ordering::Relaxed);
+    let last = ClientSlot::reserve(&state).expect("the last place");
+    assert_eq!(count(), MAX_SOCKETS);
+    assert!(ClientSlot::reserve(&state).is_none());
+    drop(last);
+    assert_eq!(count(), MAX_SOCKETS - 1);
+}
+
+async fn answer_as(role: sdrmm_wire::UserRole, command: &ClientCommand) -> Option<String> {
+    let store = Arc::new(crate::Store::open(None).expect("in-memory store"));
+    let state = AppState::new(test_engine(), store);
+    let (out, mut output) = outbox::channel();
+    let user = crate::auth::User {
+        subject: "ada".to_owned(),
+        name: "Ada".to_owned(),
+        email: None,
+        role,
+    };
+    let mut session = Session::new(
+        state.engine.clone(),
+        state.clone(),
+        out,
+        Identity::User(Arc::new(user)),
+        PeerLink::new(state.presence.clone(), String::new()),
+    );
+    session
+        .dispatch(&serde_json::to_string(command).expect("command json"))
+        .await;
+    drop(session);
+    let text = match output.try_recv().ok()? {
+        Message::Text(text) => text,
+        other => panic!("a text event, got {other:?}"),
+    };
+    match serde_json::from_str::<ServerEvent>(text.as_str()).expect("event json") {
+        ServerEvent::Error { message } => Some(message),
+        other => panic!("an error or nothing, got {other:?}"),
+    }
+}
+
+fn speak(pcm: &str) -> ClientCommand {
+    ClientCommand::Speak {
+        node: "mic".to_owned(),
+        pcm: pcm.to_owned(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_operator_speaks_on_the_socket() {
+    use sdrmm_wire::UserRole;
+
+    let frame = sdrmm_wire::encode_microphone_pcm(&[0.25; 960]);
+    let malformed = "AA==";
+    for pcm in [frame.as_str(), malformed] {
+        assert_eq!(
+            answer_as(UserRole::Viewer, &speak(pcm)).await.as_deref(),
+            Some("Needs the operator role")
+        );
+    }
+    assert_eq!(
+        answer_as(UserRole::Operator, &speak(malformed))
+            .await
+            .as_deref(),
+        Some("invalid microphone frame")
+    );
+    assert_eq!(
+        answer_as(UserRole::Operator, &speak(&frame))
+            .await
+            .as_deref(),
+        Some("No microphone mic")
+    );
+}
+
+async fn errors_after(state: &AppState, commands: &[ClientCommand]) -> Vec<String> {
+    let (out, mut output) = outbox::channel();
+    let mut session = Session::new(
+        state.engine.clone(),
+        state.clone(),
+        out,
+        Identity::Open,
+        PeerLink::new(state.presence.clone(), String::new()),
+    );
+    for command in commands {
+        session
+            .dispatch(&serde_json::to_string(command).expect("command json"))
+            .await;
+    }
+    drop(session);
+    let mut errors = Vec::new();
+    while let Ok(Message::Text(text)) = output.try_recv() {
+        if let Ok(ServerEvent::Error { message }) = serde_json::from_str(text.as_str()) {
+            errors.push(message);
+        }
+    }
+    errors
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speaking_into_a_missing_microphone_is_said_once_a_second() {
+    let store = Arc::new(crate::Store::open(None).expect("in-memory store"));
+    let state = AppState::new(test_engine(), store);
+    let frame = sdrmm_wire::encode_microphone_pcm(&[0.25; 960]);
+    assert_eq!(
+        errors_after(&state, &[speak(&frame), speak(&frame)]).await,
+        ["No microphone mic"]
+    );
+    workspace_on(
+        &state,
+        graph(vec![of("mic", sdrmm_wire::NodeKind::Microphone)], vec![]),
+    )
+    .await;
+    assert!(errors_after(&state, &[speak(&frame)]).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_closes_the_users_sockets() {
+    let store = Arc::new(crate::Store::open(None).expect("in-memory store"));
+    let state = AppState::new(test_engine(), store);
+    let user = crate::auth::User {
+        subject: "ada".to_owned(),
+        name: "Ada".to_owned(),
+        email: None,
+        role: sdrmm_wire::UserRole::Operator,
+    };
+    let cookie = state.auth.sessions.open(user, None).expect("session");
+    let user = state.auth.sessions.find(&cookie).expect("signed in");
+    let (out, output) = outbox::channel();
+    let (delivered, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let sink = Box::pin(futures::sink::unfold(
+        delivered,
+        |delivered, message: Message| async move {
+            delivered.send(message).map_err(|_| ())?;
+            Ok::<_, ()>(delivered)
+        },
+    ));
+    let link = Link {
+        out,
+        writer: crate::supervise::spawn("client writer", write_output(sink, output)),
+        commands: Box::pin(futures::stream::pending::<String>()),
+        path: None,
+        slot: ClientSlot::reserve(&state).expect("a place"),
+    };
+    let session = tokio::spawn(serve_session(
+        link,
+        state.clone(),
+        Identity::User(user),
+        String::new(),
+    ));
+    timeout(WAIT, received.recv())
+        .await
+        .expect("hello in time")
+        .expect("hello");
+    state.auth.sessions.close(&cookie).expect("sign out");
+    let code = loop {
+        match timeout(WAIT, received.recv())
+            .await
+            .expect("closed in time")
+        {
+            Some(Message::Close(Some(frame))) => break frame.code,
+            Some(_) => {}
+            None => panic!("the socket ended without a close frame"),
+        }
+    };
+    assert_eq!(code, WS_CLOSE_REVOKED);
+    timeout(WAIT, session)
+        .await
+        .expect("session ends")
+        .expect("session task");
 }

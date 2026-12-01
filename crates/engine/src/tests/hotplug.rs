@@ -115,7 +115,37 @@ async fn probe_disappearance_faults_running_set_after_two_misses() {
         "unplug reason must surface: {:?}",
         snap.device_sets[0].error
     );
+    assert!(snap.device_sets[0].fault.is_some());
     wait_for_deviceset_event(&mut events, ds).await;
+    engine.remove_device_set(ds).unwrap();
+}
+
+#[tokio::test]
+async fn a_returned_radio_runs_without_its_old_fault() {
+    let present = Arc::new(AtomicBool::new(true));
+    let mut registry = DeviceRegistry::new();
+    registry.register(
+        50,
+        Box::new(VanishingDriver {
+            present: present.clone(),
+        }),
+    );
+    let engine = Engine::with_registry(registry, None);
+    let ds = engine.create_device_set("rtlsdr:vanish").unwrap();
+
+    let mut known = None;
+    let mut missing_once = HashSet::new();
+    present.store(false, Ordering::SeqCst);
+    engine.hotplug_tick_for_test(&mut known, &mut missing_once);
+    engine.hotplug_tick_for_test(&mut known, &mut missing_once);
+    assert!(engine.snapshot().device_sets[0].fault.is_some());
+
+    present.store(true, Ordering::SeqCst);
+    engine.hotplug_tick_for_test(&mut known, &mut missing_once);
+    let set = &engine.snapshot().device_sets[0];
+    assert_eq!(set.status, DeviceSetStatus::Running);
+    assert_eq!(set.error, None);
+    assert_eq!(set.fault, None, "a running radio reports no fault");
     engine.remove_device_set(ds).unwrap();
 }
 

@@ -1,6 +1,7 @@
 //! Finds `$` in the demodulated soft bits and tries each payload size behind it, smallest first,
 //! as horusdemodlib does, until one passes its CRC.
 
+use sdrmm_decoder::Tally;
 use sdrmm_dsp::coding::fec::conv::Soft;
 
 use super::layer2::{
@@ -14,6 +15,12 @@ const UNIQUE_WORD_SLACK: u32 = 1;
 const MAX_CANDIDATES: usize = 32;
 const KEPT_BITS: usize = 2 * coded_bits(MAX_PAYLOAD);
 const HISTORY_BITS: usize = 2 * KEPT_BITS;
+
+/// The most frames `bits` soft bits can end: frames never overlap, and none is shorter than
+/// the smallest payload coded.
+pub(crate) const fn most_frames(bits: usize) -> usize {
+    bits / coded_bits(PAYLOAD_SIZES[0]) + 1
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Candidate {
@@ -30,7 +37,7 @@ pub(crate) struct Framer {
     candidates: Vec<Candidate>,
     coded: [Soft; MAX_CODED_BITS],
     payload: [u8; MAX_PAYLOAD],
-    rejected: u32,
+    pub(crate) lost: Tally,
 }
 
 impl Framer {
@@ -43,13 +50,8 @@ impl Framer {
             candidates: Vec::with_capacity(MAX_CANDIDATES),
             coded: [0; MAX_CODED_BITS],
             payload: [0; MAX_PAYLOAD],
-            rejected: 0,
+            lost: Tally::default(),
         }
-    }
-
-    /// Frames whose `$$` came clean but no payload size passed its CRC behind it.
-    pub(crate) fn rejected(&self) -> u32 {
-        self.rejected
     }
 
     /// Takes the next soft bit, positive for a one.
@@ -84,7 +86,7 @@ impl Framer {
             let candidate = self.candidates[index];
             let Some(&size) = PAYLOAD_SIZES.get(candidate.next_size) else {
                 if candidate.exact {
-                    self.rejected = self.rejected.saturating_add(1);
+                    self.lost.reject(1);
                 }
                 self.candidates.remove(index);
                 continue;
@@ -149,7 +151,7 @@ mod tests {
         for &bit in bits {
             framer.push(bit, &mut frames);
         }
-        (frames, framer.rejected())
+        (frames, framer.lost.rejected())
     }
 
     #[test]

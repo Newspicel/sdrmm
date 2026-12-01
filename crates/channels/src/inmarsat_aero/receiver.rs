@@ -1,5 +1,6 @@
 use num_complex::Complex;
-use sdrmm_decoder::SymbolTap;
+use sdrmm_decoder::{SymbolTap, Tally};
+use sdrmm_dsp::Decimator;
 use serde_json::{Value, json};
 
 use super::{
@@ -8,13 +9,12 @@ use super::{
     cchannel::{CChannelDeframer, CChannelEvent, su_type_name},
     decoder::{INPUT_RATE, front_filter},
     oqpsk::{self, OqpskDemod},
-    taps::Fir,
 };
 
 const VOICE_GAP_SECONDS: f64 = 1.0;
 
 pub(super) struct BurstReceiver {
-    front: Fir,
+    front: Decimator,
     channel: Vec<Complex<f32>>,
     decoder: AeroBurstDecoder,
 }
@@ -28,10 +28,19 @@ impl BurstReceiver {
         }
     }
 
-    pub(super) fn process(&mut self, input: &[Complex<f32>]) -> Vec<BurstEvent> {
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub(super) fn hold(&mut self, block: usize) {
+        self.channel.reserve(block);
+    }
+
+    pub(super) fn process(
+        &mut self,
+        input: &[Complex<f32>],
+        losses: &mut Tally,
+    ) -> Vec<BurstEvent> {
         self.channel.clear();
         self.front.process(input, &mut self.channel);
-        self.decoder.process(&self.channel)
+        self.decoder.process(&self.channel, losses)
     }
 
     pub(super) fn tap(&self, tap: &mut SymbolTap, scope: &Scope) {
@@ -71,6 +80,12 @@ impl CircuitReceiver {
             samples: 0,
             last_voice: None,
         }
+    }
+
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub(super) fn hold(&mut self, block: usize) {
+        self.demod.hold(block);
+        self.soft.reserve(block);
     }
 
     pub(super) fn process(&mut self, input: &[Complex<f32>], out: &mut Vec<CircuitEvent>) {

@@ -3,27 +3,27 @@
   "points": [
     {
       "ebn0_db": 15.0,
-      "errors": 2032,
-      "trials": 229376
+      "errors": 34686,
+      "trials": 4014080
     },
     {
       "ebn0_db": 16.0,
-      "errors": 2228,
-      "trials": 516096
+      "errors": 16791,
+      "trials": 4014080
     },
     {
       "ebn0_db": 17.0,
-      "errors": 2077,
-      "trials": 1204224
+      "errors": 6833,
+      "trials": 4014080
     },
     {
       "ebn0_db": 18.0,
-      "errors": 2028,
-      "trials": 3440640
+      "errors": 2341,
+      "trials": 4014080
     },
     {
       "ebn0_db": 19.0,
-      "errors": 566,
+      "errors": 562,
       "trials": 4014080
     }
   ]

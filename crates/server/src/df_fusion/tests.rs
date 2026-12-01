@@ -94,6 +94,7 @@ fn fix_at(at: LatLon) -> PositionFix {
         speed_mps: None,
         track_deg: None,
         time: AT.to_owned(),
+        time_synced: false,
         attitude: sdrmm_wire::Attitude::default(),
     }
 }
@@ -988,13 +989,22 @@ fn triangulation_graph(extent_km: f64) -> PatchGraph {
 async fn a_triangulation_with_bad_settings_stops_fusing() {
     let store = Arc::new(crate::Store::open(None).expect("store"));
     let state = crate::tests::state_over(store);
-    assert!(reconcile(&state, &triangulation_graph(12.8)).is_empty());
+    let settle = |extent_km: f64| {
+        FOLLOWER.part.pass(&state, |refusals| {
+            reconcile(&state, &triangulation_graph(extent_km), refusals);
+        });
+    };
+    settle(12.8);
+    assert!(state.problems.of("cross").is_empty());
     assert!(state.fusion.state("cross").is_some());
     assert!(state.surfaces.subscribe("cross").is_some());
-    let refused = reconcile(&state, &triangulation_graph(500.0));
+    settle(500.0);
     assert_eq!(
-        refused,
-        [("cross".to_owned(), "Extent out of range".to_owned())]
+        state
+            .problems
+            .from(sdrmm_wire::ProblemSource::Triangulation),
+        [("cross".to_owned(), "Extent out of range".to_owned())],
+        "the refusal is on the node"
     );
     assert!(state.fusion.state("cross").is_none());
     assert!(state.surfaces.subscribe("cross").is_none());
@@ -1004,6 +1014,11 @@ async fn a_triangulation_with_bad_settings_stops_fusing() {
             .observe("cross", &aimed("roof", HOME, 45.0, 3.0), 0.0, AT),
         Err(Refusal::Unknown)
     ));
+    settle(12.8);
+    assert!(
+        state.problems.of("cross").is_empty(),
+        "a fixed triangulation still says it is refused"
+    );
 }
 
 #[test]

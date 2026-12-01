@@ -53,6 +53,17 @@ impl PacketReceiver {
         }
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.discriminated.reserve(block);
+        match &mut self.slicer {
+            Slicer::Afsk(afsk) => afsk.hold(block),
+            Slicer::G3ruh(g3ruh) => g3ruh.hold(block),
+        }
+        self
+    }
+
     #[must_use]
     pub fn mode(&self) -> PacketMode {
         self.mode

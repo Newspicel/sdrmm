@@ -18,7 +18,7 @@ fn bss_settings() -> ChannelSettings {
 }
 
 fn channel() -> BssChannel {
-    BssChannel::new(ChannelCtx { input_rate: RATE }, bss_settings()).expect("bss channel")
+    BssChannel::new(ChannelCtx::at(RATE), bss_settings()).expect("bss channel")
 }
 
 fn keyed(body: &[u8]) -> Vec<Complex<f32>> {
@@ -68,9 +68,42 @@ fn heard_soft(frames: &[Vec<u8>], reliability: &[Vec<f32>]) -> (Vec<BssPacket>, 
     let mut rx = channel();
     let mut out = ChannelOutputs::default();
     for (bytes, reliability) in frames.iter().zip(reliability) {
-        rx.listener.hear(SoftFrame { bytes, reliability }, &mut out);
+        let whole = true;
+        rx.listener.hear(
+            SoftFrame {
+                bytes,
+                reliability,
+                whole,
+            },
+            &mut out,
+        );
     }
-    (packets(&out.events), rx.rejected())
+    out.reject(rx.listener.unmended.advance(SETTLE_SAMPLES as usize));
+    (packets(&out.events), out.losses().rejected())
+}
+
+#[test]
+fn a_slipped_frame_counts_once_however_many_lanes_heard_it_and_not_when_one_mended_it() {
+    let frame = with_fcs(&hex_bytes("01 07204E3043414C4C 0624 68656C6C6F"));
+    let reliability = vec![1.0; frame.len() * 8];
+    let slipped = SoftFrame {
+        bytes: &frame,
+        reliability: &reliability,
+        whole: false,
+    };
+    let whole = SoftFrame {
+        whole: true,
+        ..slipped
+    };
+    for (lanes, booked) in [(vec![slipped, slipped], 1), (vec![slipped, whole], 0)] {
+        let mut rx = channel();
+        let mut out = ChannelOutputs::default();
+        for lane in lanes {
+            rx.listener.hear(lane, &mut out);
+        }
+        out.reject(rx.listener.unmended.advance(SETTLE_SAMPLES as usize));
+        assert_eq!(out.losses().rejected(), booked);
+    }
 }
 
 #[test]
@@ -92,7 +125,7 @@ fn reads_a_handheld_frame_off_the_air_once() {
     assert_eq!(packet.speed_kmh, Some(0));
     assert_eq!(packet.heading_deg, Some(90));
     assert!(packet.unknown.is_empty());
-    assert_eq!(rx.rejected(), 0);
+    assert_eq!(out.losses().rejected(), 0);
 }
 
 #[test]
@@ -192,13 +225,20 @@ fn a_frame_with_a_good_fcs_and_broken_fields_is_counted() {
 }
 
 #[test]
-fn ax25_and_corrupt_frames_are_not_ours() {
+fn ax25_frames_are_not_ours() {
     let ax25 = with_fcs(b"\x82\xa0\xa4\xa6\x40\x40\x60\x88\x98\x62\x82\x84\x86\x61\x03\xf0!");
-    let mut corrupt = with_fcs(&hex_bytes("01 07204E3043414C4C 0624 68656C6C6F"));
-    corrupt[3] ^= 0b0110_1000;
-    let (packets, rejected) = heard(&[ax25, corrupt]);
+    let (packets, rejected) = heard(&[ax25]);
     assert!(packets.is_empty());
     assert_eq!(rejected, 0);
+}
+
+#[test]
+fn a_frame_of_ours_no_repair_mends_is_rejected() {
+    let mut corrupt = with_fcs(&hex_bytes("01 07204E3043414C4C 0624 68656C6C6F"));
+    corrupt[3] ^= 0b0110_1000;
+    let (packets, rejected) = heard(&[corrupt]);
+    assert!(packets.is_empty());
+    assert_eq!(rejected, 1);
 }
 
 #[test]
@@ -242,7 +282,7 @@ fn a_bandwidth_past_the_input_rate_is_refused() {
         )
         .expect("bss settings"),
     );
-    assert!(BssChannel::new(ChannelCtx { input_rate: RATE }, wide).is_err());
+    assert!(BssChannel::new(ChannelCtx::at(RATE), wide).is_err());
 }
 
 #[test]
@@ -265,5 +305,5 @@ fn hears_every_frame_of_the_generator_signal() {
     assert!((heard[1].lat.expect("lat") - 52.4009).abs() < 1e-4);
     assert_eq!(heard[1].heading_deg, Some(250));
     assert_eq!(heard[2].call_request.as_deref(), Some("DO2XYZ"));
-    assert_eq!(rx.rejected(), 0);
+    assert_eq!(out.losses().rejected(), 0);
 }

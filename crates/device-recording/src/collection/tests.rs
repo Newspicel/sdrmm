@@ -3,8 +3,11 @@ use std::{
     time::Duration,
 };
 
-use sdrmm_device::{DeviceDriver, GapScope, LaneEvent, SinkItem, SinkRoom, Uncertainty};
-use sdrmm_recorder::{CollectionArray, CollectionWriter, LaneMeta};
+use sdrmm_device::{
+    DeviceDriver, GapScope, LaneEvent, SinkItem, SinkRoom, Uncertainty,
+    testing::assert_push_panic_faults,
+};
+use sdrmm_recorder::{CollectionArray, CollectionWriter, LaneMeta, SigmfWriter};
 use sdrmm_wire::{ArrayGeometry, Coherence, DcArtifact, DeviceInfo, LaneKey};
 use tempfile::TempDir;
 
@@ -129,6 +132,22 @@ fn events_of(seen: &[Seen]) -> Vec<LaneEvent> {
             Seen::Samples { .. } => None,
         })
         .collect()
+}
+
+#[test]
+fn every_recording_faults_its_sinks_when_a_push_panics() {
+    let dir = TempDir::new().unwrap();
+    record(&dir.path().join("bank"), |writer| write(writer, 0, 1_000));
+    let mut single = SigmfWriter::create(&dir.path().join("single"), RATE, 100e6, "test").unwrap();
+    single.write_block(&[value(0, 0); 1_000]).unwrap();
+    single.finalize().unwrap();
+    let driver = RecordingDriver::new(Some(dir.path().to_path_buf()));
+    let infos = driver.probe();
+    assert_eq!(infos.len(), 2);
+    for info in infos {
+        let mut device = driver.open(&info).unwrap();
+        assert_push_panic_faults(&info.key, device.as_mut());
+    }
 }
 
 #[test]
@@ -286,6 +305,36 @@ fn a_recorded_realignment_unsettles_only_the_lanes_it_moved() {
     );
     assert!(events_of(&lanes[0]).is_empty());
     assert!(events_of(&lanes[2]).is_empty());
+}
+
+#[test]
+fn accelerated_playback_hands_over_pieces_a_capture_ring_can_hold() {
+    let dir = TempDir::new().unwrap();
+    let piece = (RATE * BLOCK_SECS) as usize;
+    let stem = dir.path().join("fast");
+    record(&stem, |writer| write(writer, 0, piece * 16));
+    let mut device = CollectionPlayback::open_at_speed(&stem, 8.0).unwrap();
+    let mut receivers = Vec::new();
+    let sinks = (0..LANES)
+        .map(|_| {
+            let (tx, rx) = mpsc::channel();
+            receivers.push(rx);
+            RxSink::new(move |samples: &[Complex<f32>], _| {
+                let _ = tx.send(samples.len());
+            })
+            .with_room(Arc::new(SinkRoom::new(piece * 2)))
+        })
+        .collect();
+    device.rx_start(sinks).unwrap();
+    for rx in &receivers {
+        let mut got = 0;
+        while got < piece * 16 {
+            let len = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(len <= piece, "a real-time piece at a time, got {len}");
+            got += len;
+        }
+    }
+    device.rx_stop();
 }
 
 #[test]

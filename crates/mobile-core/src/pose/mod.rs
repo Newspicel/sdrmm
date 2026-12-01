@@ -4,6 +4,7 @@ use sdrmm_wire::phone::POSE_MIN_INTERVAL_MS;
 use tokio::sync::{mpsc, watch};
 
 use crate::{
+    clock::PhoneClock,
     events::{CoreEvent, EventQueue},
     link::{Activity, Session},
     records::{
@@ -59,6 +60,7 @@ impl PoseHub {
 }
 
 pub(crate) struct PoseWires {
+    pub(crate) clock: PhoneClock,
     pub(crate) events: EventQueue,
     pub(crate) out: watch::Sender<Option<PoseOut>>,
     pub(crate) snapshot: watch::Sender<Option<PoseSnapshot>>,
@@ -75,10 +77,6 @@ pub(crate) fn start(runtime: &CoreRuntime, wires: PoseWires) -> PoseHub {
     };
     runtime.spawn(run(PoseEngine::new(DEFAULT_SETTINGS), inputs, wires));
     hub
-}
-
-pub(crate) fn now_ms() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
 }
 
 fn apply(engine: &mut PoseEngine, input: PoseInput, now: i64) -> PoseStep {
@@ -119,14 +117,15 @@ impl Shown {
 async fn run(mut engine: PoseEngine, mut inputs: mpsc::Receiver<PoseInput>, mut wires: PoseWires) {
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let clock = wires.clock;
     let mut shown = Shown {
-        view: Some(engine.view(now_ms())),
-        at_ms: now_ms(),
+        view: Some(engine.view(clock.now_ms())),
+        at_ms: clock.now_ms(),
     };
     let mut needed_open = true;
     let mut sessions_open = true;
     loop {
-        let now = now_ms();
+        let now = clock.now_ms();
         let step = tokio::select! {
             input = inputs.recv() => match input {
                 Some(input) => apply(&mut engine, input, now),
@@ -211,6 +210,7 @@ mod tests {
         let hub = start(
             &runtime,
             PoseWires {
+                clock: PhoneClock::system(),
                 events: events.clone(),
                 out,
                 snapshot,
@@ -225,7 +225,7 @@ mod tests {
             ..DEFAULT_SETTINGS
         }));
         hub.push(PoseInput::Location(LocationSample {
-            t_unix_ms: now_ms(),
+            t_unix_ms: PhoneClock::system().now_ms(),
             lat: 52.52,
             lon: 13.405,
             alt_m: None,

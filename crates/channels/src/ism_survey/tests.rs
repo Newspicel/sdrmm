@@ -24,8 +24,7 @@ fn report(scene: &Scene) -> IsmSurveyReport {
                 .expect("ism_survey settings"),
         )
     };
-    let mut channel =
-        IsmSurveyChannel::new(ChannelCtx { input_rate: RATE }, tuned).expect("builds");
+    let mut channel = IsmSurveyChannel::new(ChannelCtx::at(RATE), tuned).expect("builds");
     let mut reports: Vec<IsmSurveyReport> = scene
         .run(1.01, &mut channel)
         .events

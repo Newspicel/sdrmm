@@ -125,7 +125,7 @@ function NetworkExportNodeFace({ node }: { node: PatchNodeOf<"network_export"> }
           <Readout label="Rate">
             {active === null ? null : formatSampleRate(active.sample_rate)}
           </Readout>
-          <Readout label="Center">{active === null ? null : formatHz(active.center_hz)}</Readout>
+          <Readout label="Centre">{active === null ? null : formatHz(active.center_hz)}</Readout>
         </Readouts>
         {active?.error != null && <FaceFault message={active.error} />}
         {control.kind === "busy" && (

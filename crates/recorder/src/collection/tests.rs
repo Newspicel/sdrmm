@@ -154,6 +154,33 @@ fn the_collection_names_each_lane_by_its_meta_hash() {
 }
 
 #[test]
+fn a_lane_the_disk_cut_short_cuts_every_lane_to_its_length() {
+    let dir = TempDir::new().unwrap();
+    let stem = dir.path().join("full");
+    let mut writer = CollectionWriter::create(&stem, &lanes(), RATE, array()).unwrap();
+    write(&mut writer, 0, 10);
+    for lane in &mut writer.lanes {
+        std::io::Write::flush(&mut lane.data).unwrap();
+    }
+    let full = File::open(data_path(&lane_stem(&stem, 1))).unwrap();
+    writer.lanes[1].data = std::io::BufWriter::new(full);
+    write(&mut writer, 10, 5);
+
+    assert!(matches!(writer.finalize(), Err(SigmfError::Io(_))));
+
+    let mut reader = CollectionReader::open(&stem).unwrap();
+    assert_eq!(reader.total_samples(), 10);
+    let chunks = read_all(&mut reader);
+    for lane in 0..3 {
+        assert_eq!(
+            lane_samples(&chunks, lane),
+            block(lane, 0, 10),
+            "lane {lane}"
+        );
+    }
+}
+
+#[test]
 fn a_gap_is_a_capture_with_a_global_index() {
     let dir = TempDir::new().unwrap();
     let stem = dir.path().join("gapped");

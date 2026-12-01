@@ -2,11 +2,11 @@ use std::collections::HashMap;
 
 use sdrmm_engine::Engine;
 use sdrmm_wire::{
-    ChannelAddr, IQ_PORT, NodeKind, PortType, PositionFix, ProblemSource, ResolvedNode,
-    ResolvedPatch, StateSnapshot,
+    ChannelAddr, IQ_PORT, NodeKind, PortType, PositionFix, ResolvedNode, ResolvedPatch,
+    StateSnapshot,
 };
 
-use crate::problems::ProblemBoard;
+use crate::problems::Refusals;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PositionTarget {
@@ -47,13 +47,6 @@ impl PositionRoutes {
     pub(crate) fn targets(&self, source: &str) -> &[(String, PositionTarget)] {
         self.by_source.get(source).map_or(&[], Vec::as_slice)
     }
-
-    pub(crate) fn reaches(&self, node: &str) -> bool {
-        self.by_source
-            .values()
-            .flatten()
-            .any(|(target, _)| target == node)
-    }
 }
 
 fn target_of(patch: &ResolvedPatch, node: &ResolvedNode) -> Option<PositionTarget> {
@@ -75,9 +68,10 @@ fn target_of(patch: &ResolvedPatch, node: &ResolvedNode) -> Option<PositionTarge
     })
 }
 
+/// Hands `fix` to every node `source`'s wires reach. A node that cannot take it is refused.
 pub(crate) fn push(
     engine: &Engine,
-    problems: &ProblemBoard,
+    refusals: &mut Refusals,
     routes: &PositionRoutes,
     source: &str,
     fix: Option<&PositionFix>,
@@ -106,11 +100,6 @@ pub(crate) fn push(
             }
             PositionTarget::Sink { .. } => Ok(()),
         };
-        problems.set(
-            engine,
-            ProblemSource::Position,
-            node,
-            result.err().into_iter().collect(),
-        );
+        refusals.outcome([node], result);
     }
 }

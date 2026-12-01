@@ -1,8 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setTextSize, TEXT_SIZE } from "../lib/prefs";
 import type { PatchGraph, PatchNode } from "../lib/types";
-import { nodeSize } from "./graph";
-import { dropPosition, dropSize, type PlacementRect, useNodePlacement } from "./placement";
+import { naturalSize, nodeSize } from "./graph";
+import {
+  dropPosition,
+  dropSize,
+  PanelSlide,
+  type PlacementRect,
+  sameView,
+  uncovered,
+  useNodePlacement,
+} from "./placement";
 
 const flow = vi.hoisted(() => ({
   fitBounds: vi.fn(),
@@ -71,6 +79,13 @@ describe("dropSize", () => {
     setTextSize(150);
     expect(dropSize("channel")).toEqual({ w: natural.w * 1.5, h: natural.h * 1.5 });
     expect(natural.w).toBe(nodeSize("channel").w);
+    setTextSize(TEXT_SIZE.base);
+  });
+
+  it("grows a face the operator can resize, as it draws", () => {
+    setTextSize(150);
+    expect(dropSize("scope")).toEqual(naturalSize("scope", 1.5));
+    expect(dropSize("scope").w).toBeGreaterThan(nodeSize("scope").w);
     setTextSize(TEXT_SIZE.base);
   });
 });
@@ -147,5 +162,100 @@ describe("dropPosition", () => {
     expect(position.x).toBeLessThan(viewport.x + viewport.w + size.w);
     expect(position.y).toBeLessThan(viewport.y + viewport.h + size.h);
     expect(occupied.every((rect) => !overlaps(position, rect))).toBe(true);
+  });
+});
+
+describe("uncovered", () => {
+  const view = { x: 100, y: 50, zoom: 1 };
+  const face = { x: 600, y: 200, w: 480, h: 312 };
+  const MIN_ZOOM = 0.15;
+
+  it("leaves the canvas alone while the pane still shows the whole face", () => {
+    expect(uncovered(view, face, 1280, MIN_ZOOM)).toBe(view);
+    expect(uncovered(view, face, 1204, MIN_ZOOM)).toBe(view);
+  });
+
+  it("slides a covered face left until it clears the edge by the screen gap", () => {
+    const slid = uncovered(view, face, 896, MIN_ZOOM);
+    expect(slid).toEqual({ x: -208, y: 50, zoom: 1 });
+    expect(face.x + slid.x + face.w).toBe(896 - 24);
+  });
+
+  it("measures the face at the zoom it is drawn at", () => {
+    const small = { ...face, x: 100, w: 300 };
+    const slid = uncovered({ x: 100, y: 50, zoom: 2 }, small, 896, MIN_ZOOM);
+    expect(slid).toEqual({ x: 72, y: 50, zoom: 2 });
+    expect((small.x + small.w) * 2 + slid.x).toBe(896 - 24);
+  });
+
+  it("zooms out about the face's corner when the pane is narrower than the face", () => {
+    const wide = { ...face, w: 1060 };
+    const fitted = uncovered(view, wide, 896, MIN_ZOOM);
+    expect(fitted.zoom).toBeCloseTo(0.8);
+    expect(wide.x * fitted.zoom + fitted.x).toBeCloseTo(24);
+    expect((wide.x + wide.w) * fitted.zoom + fitted.x).toBeCloseTo(896 - 24);
+    expect(wide.y * fitted.zoom + fitted.y).toBeCloseTo(wide.y + view.y);
+  });
+
+  it("never zooms out past the canvas limit", () => {
+    expect(uncovered(view, { ...face, w: 100_000 }, 896, MIN_ZOOM).zoom).toBe(MIN_ZOOM);
+  });
+});
+
+describe("sameView", () => {
+  it("tells a canvas that was moved from one that only rounded", () => {
+    const at = { x: -208, y: 50, zoom: 0.8 };
+    expect(sameView(at, { x: -208.2, y: 50.1, zoom: 0.8 })).toBe(true);
+    expect(sameView(at, { ...at, x: -207 })).toBe(false);
+    expect(sameView(at, { ...at, zoom: 0.81 })).toBe(false);
+  });
+});
+
+describe("PanelSlide", () => {
+  const home = { x: 100, y: 50, zoom: 1 };
+  const far = { x: 600, y: 200, w: 480, h: 312 };
+  const near = { x: 0, y: 200, w: 480, h: 312 };
+  const MIN_ZOOM = 0.15;
+
+  it("calls the view the operator's own until it slides", () => {
+    const slide = new PanelSlide();
+    expect(slide.own(home)).toBe(home);
+    expect(slide.settle(home, near, 896, MIN_ZOOM)).toBe(home);
+    expect(slide.own(home)).toBe(home);
+  });
+
+  it("remembers the view it slid from, not where the slide put it", () => {
+    const slide = new PanelSlide();
+    const at = slide.settle(home, far, 896, MIN_ZOOM);
+    expect(at).toEqual({ x: -208, y: 50, zoom: 1 });
+    expect(slide.own(at)).toBe(home);
+    expect(slide.own({ ...at })).toBe(home);
+  });
+
+  it("goes back when the panel lets go, or moves on to a face it does not cover", () => {
+    const slide = new PanelSlide();
+    const at = slide.settle(home, far, 896, MIN_ZOOM);
+    expect(slide.settle(at, near, 896, MIN_ZOOM)).toBe(home);
+    expect(slide.own(at)).toBe(at);
+
+    const again = slide.settle(home, far, 896, MIN_ZOOM);
+    expect(slide.settle(again, null, 1280, MIN_ZOOM)).toBe(home);
+    expect(slide.own(home)).toBe(home);
+  });
+
+  it("slides again from the same view when only the pane width changes", () => {
+    const slide = new PanelSlide();
+    const at = slide.settle(home, far, 896, MIN_ZOOM);
+    const narrower = slide.settle(at, far, 800, MIN_ZOOM);
+    expect(narrower.x).toBe(at.x - 96);
+    expect(slide.own(narrower)).toBe(home);
+  });
+
+  it("takes a view the operator moved as their own", () => {
+    const slide = new PanelSlide();
+    const at = slide.settle(home, far, 896, MIN_ZOOM);
+    const moved = { ...at, x: at.x + 40 };
+    expect(slide.own(moved)).toBe(moved);
+    expect(slide.settle(moved, null, 1280, MIN_ZOOM)).toBe(moved);
   });
 });

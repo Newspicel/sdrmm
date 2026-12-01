@@ -12,22 +12,24 @@ const SEGMENT_NUMBER_MASK: u16 = 0x7fff;
 const SEGMENT_SIZE_MASK: u16 = 0x1fff;
 const MOT_HEADER: u8 = 3;
 const MOT_BODY: u8 = 4;
+const MOT_DIRECTORY: u8 = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Header,
     Body,
+    Directory,
     Unsupported,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SegmentNumber {
+pub(in crate::dab) struct SegmentNumber {
     pub number: u16,
     pub last: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DataGroup<'a> {
+pub(in crate::dab) struct DataGroup<'a> {
     pub kind: Kind,
     pub segment: Option<SegmentNumber>,
     pub transport_id: Option<u16>,
@@ -35,12 +37,13 @@ pub struct DataGroup<'a> {
 }
 
 impl<'a> DataGroup<'a> {
-    pub fn parse(bytes: &'a [u8]) -> Result<Self, &'static str> {
+    /// Reads an MSC data group, the shape EN 300 401 clause 5.3.3 gives X-PAD and packet mode.
+    pub(in crate::dab) fn parse(bytes: &'a [u8]) -> Result<Self, &'static str> {
         let Some((&flags, _)) = bytes.split_first() else {
-            return Err("Empty MOT data group");
+            return Err("Empty DAB data group");
         };
         let fields = checked_fields(bytes, flags & CRC_FLAG != 0)?;
-        let rest = fields.get(2..).ok_or("Truncated MOT data group header")?;
+        let rest = fields.get(2..).ok_or("Truncated DAB data-group header")?;
         let rest = skip_extension(rest, flags & EXTENSION_FLAG != 0)?;
         let (segment, rest) = segment_field(rest, flags & SEGMENT_FLAG != 0)?;
         let (transport_id, data) = user_access(rest, flags & USER_ACCESS_FLAG != 0)?;
@@ -68,6 +71,7 @@ fn kind(value: u8) -> Kind {
     match value {
         MOT_HEADER => Kind::Header,
         MOT_BODY => Kind::Body,
+        MOT_DIRECTORY => Kind::Directory,
         _ => Kind::Unsupported,
     }
 }
@@ -77,7 +81,7 @@ fn checked_fields(bytes: &[u8], has_crc: bool) -> Result<&[u8], &'static str> {
         return Ok(bytes);
     }
     if !crc_ok(bytes) {
-        return Err("MOT data-group CRC failure");
+        return Err("DAB data-group CRC failure");
     }
     Ok(&bytes[..bytes.len() - 2])
 }
@@ -88,7 +92,7 @@ fn skip_extension(bytes: &[u8], present: bool) -> Result<&[u8], &'static str> {
     }
     bytes
         .get(2..)
-        .ok_or("Truncated MOT data group extension field")
+        .ok_or("Truncated DAB data-group extension field")
 }
 
 fn segment_field(
@@ -99,7 +103,7 @@ fn segment_field(
         return Ok((None, bytes));
     }
     let Some((&field, rest)) = bytes.split_first_chunk::<2>() else {
-        return Err("Truncated MOT session header");
+        return Err("Truncated DAB segment header");
     };
     let field = u16::from_be_bytes(field);
     let segment = SegmentNumber {
@@ -114,17 +118,17 @@ fn user_access(bytes: &[u8], present: bool) -> Result<(Option<u16>, &[u8]), &'st
         return Ok((None, bytes));
     }
     let Some((&access, rest)) = bytes.split_first() else {
-        return Err("Truncated MOT user access field");
+        return Err("Truncated DAB user-access field");
     };
     let length = usize::from(access & LENGTH_INDICATOR_MASK);
     let (field, data) = rest
         .split_at_checked(length)
-        .ok_or("Truncated MOT user access field")?;
+        .ok_or("Truncated DAB user-access data")?;
     if access & TRANSPORT_ID_FLAG == 0 {
         return Ok((None, data));
     }
     let Some((&transport_id, _)) = field.split_first_chunk::<2>() else {
-        return Err("MOT TransportId longer than its user access field");
+        return Err("DAB TransportId longer than its user-access field");
     };
     Ok((Some(u16::from_be_bytes(transport_id)), data))
 }
@@ -177,7 +181,11 @@ mod tests {
 
     #[test]
     fn other_group_types_are_unsupported() {
-        for kind in [0x00, 0x05, 0x06, 0x07] {
+        assert_eq!(
+            DataGroup::parse(&[0x06, 0]).map(|group| group.kind),
+            Ok(Kind::Directory)
+        );
+        for kind in [0x00, 0x05, 0x07] {
             assert_eq!(
                 DataGroup::parse(&[kind, 0]).map(|group| group.kind),
                 Ok(Kind::Unsupported)

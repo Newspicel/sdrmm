@@ -20,8 +20,10 @@ use sdrmm_array::passive_radar::{
     CafBackend, CpiJob, CpiStage, CpuCaf, FrontStage, InLanes, JobSink, RadarCtx,
     RadarPlan as StagePlan, RadarPod, plan,
 };
+use sdrmm_decoder_test_support::complex_noise;
 use sdrmm_dsp::array::manifold::{Geometry, Winding};
 use sdrmm_engine::{ArrayEvent, Engine};
+use sdrmm_modem_test_support::ber::rng::Rng;
 use sdrmm_wire::{ArrayGain, ArrayTune, radar::RadarUpdate};
 use tokio::sync::broadcast::{self, error::TryRecvError};
 
@@ -89,16 +91,6 @@ fn targets(dab: bool) -> Option<Targets> {
     }
 }
 
-fn xorshift(seed: u64) -> impl FnMut() -> f64 {
-    let mut state = seed | 1;
-    move || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        ((state >> 11) as f64 + 0.5) / (1u64 << 53) as f64
-    }
-}
-
 struct Keep {
     free: Vec<Arc<CpiJob>>,
     ready: Vec<Arc<CpiJob>>,
@@ -153,12 +145,12 @@ fn kraken_stage(center_hz: f64, params: &PassiveRadarParams) -> StagePlan {
 }
 
 fn fm_reference(len: usize) -> Vec<C32> {
-    let mut uniform = xorshift(17);
+    let mut rng = Rng::new(17);
     let mut phase = 0.0f64;
     let mut drive = 0.0f64;
     (0..len)
         .map(|_| {
-            drive = 0.995 * drive + 0.02 * (uniform() - 0.5);
+            drive = 0.995 * drive + 0.02 * (rng.uniform() - 0.5);
             phase += drive;
             C32::from_polar(1.0, phase as f32)
         })
@@ -180,16 +172,15 @@ fn dab_reference(len: usize) -> Vec<C32> {
 }
 
 fn lanes_from(reference: Vec<C32>) -> Vec<Vec<C32>> {
-    let mut uniform = xorshift(29);
     let mut lanes = Vec::with_capacity(ELEMENTS);
     for element in 1..ELEMENTS {
         let gain = C32::from_polar(0.8, element as f32);
+        let hiss = complex_noise(2 * element as u32 + 29, 0.025, reference.len());
         lanes.push(
             reference
                 .iter()
-                .map(|x| {
-                    x * gain + C32::new((uniform() - 0.5) as f32, (uniform() - 0.5) as f32) * 0.05
-                })
+                .zip(hiss)
+                .map(|(x, hiss)| x * gain + hiss)
                 .collect(),
         );
     }

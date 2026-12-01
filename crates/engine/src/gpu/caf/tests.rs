@@ -78,6 +78,8 @@ mod against_the_cpu {
         CafBackend, ClutterMethod, ClutterParams, CpiJob, CpuCaf, CubeOut, Illuminator,
         PassiveRadarParams, RadarCtx, RadarPlan, ReferenceCleaning, plan,
     };
+    use sdrmm_decoder_test_support::complex_noise;
+    use sdrmm_modem_test_support::ber::rng::Rng;
 
     use super::super::GpuCaf;
 
@@ -113,32 +115,23 @@ mod against_the_cpu {
         plan(&ctx, &params).expect("plan")
     }
 
-    fn uniform(seed: u64) -> impl FnMut() -> f32 {
-        let mut state = seed | 1;
-        move || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state >> 40) as f32 / (1u64 << 24) as f32 - 0.5
-        }
-    }
-
-    fn job(stage: &RadarPlan, seed: u64) -> CpiJob {
+    fn job(stage: &RadarPlan, seed: u32) -> CpiJob {
         let shape = stage.shape;
         let rate = stage.front.radar_rate;
-        let mut next = uniform(seed);
+        let mut rng = Rng::new(u64::from(seed));
         let mut job = CpiJob::new(shape.lanes + 1, shape.window());
         job.front_suppression_db = [7.5; 15];
         let mut phase = 0.0f32;
         let mut drive = 0.0f32;
         for sample in job.lane_mut(0) {
-            drive = 0.995 * drive + 0.1 * next();
+            drive = 0.995 * drive + 0.1 * (rng.uniform() as f32 - 0.5);
             phase += drive;
             *sample = C32::from_polar(1.0, phase);
         }
         let reference = job.lane(0).to_vec();
         for lane in 1..=shape.lanes {
             let gain = C32::from_polar(3.0, lane as f32);
+            let hiss = complex_noise(2 * (16 * seed + lane as u32) + 1, 0.025, reference.len());
             for (n, sample) in job.lane_mut(lane).iter_mut().enumerate() {
                 let delayed = |delay: usize| {
                     n.checked_sub(delay)
@@ -147,7 +140,7 @@ mod against_the_cpu {
                 let turn = (TAU * ECHO_HZ * n as f64 / rate) as f32;
                 let direct = reference[n] * gain + delayed(3) * C32::new(0.4, -0.2);
                 let echo = delayed(ECHO_DELAY) * C32::from_polar(0.03, turn);
-                *sample = direct + echo + C32::new(next(), next()) * 0.05;
+                *sample = direct + echo + hiss[n];
             }
         }
         job

@@ -1,3 +1,4 @@
+import { TRANSMIT_LIMITS } from "../../lib/limits";
 import type { Settings } from "../../lib/settingsForm";
 import type {
   DeviceSet,
@@ -8,8 +9,8 @@ import type {
   VoiceGateSettings,
 } from "../../lib/types";
 
-export const MIN_LEVEL_DB = -60;
-export const MAX_TIMEOUT_S = 3_600;
+export const MIN_LEVEL_DB = TRANSMIT_LIMITS.level_db.min;
+export const MAX_TIMEOUT_S = TRANSMIT_LIMITS.timeout_s.max;
 
 const NO_SETTINGS: Settings = {};
 

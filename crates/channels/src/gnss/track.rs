@@ -3,6 +3,8 @@
 use std::f64::consts::{PI, TAU};
 
 use num_complex::Complex;
+use sdrmm_decoder::Tally;
+use sdrmm_dsp::LockGate;
 
 use super::acquire::{Found, RATE};
 use super::code::{CHIPS, padded_code};
@@ -11,7 +13,8 @@ use super::nav::{Ephemeris, EphemerisCollector, SUBFRAME_BITS, Subframe, decode_
 pub(super) const CHIP_RATE: f64 = 1.023e6;
 pub(super) const L1_HZ: f64 = 1_575.42e6;
 const MS_PER_BIT: u64 = 20;
-const PULL_IN_MS: u64 = 400;
+/// Phase lock over about 64 code periods: it closes near 29 dB-Hz and opens near 25 dB-Hz.
+const LOCK: LockGate = LockGate::new(1.0 / 64.0, 0.3, 0.15);
 const BIT_SYNC_TRANSITIONS: u16 = 40;
 const BIT_SYNC_SHARE: f32 = 0.6;
 const WINDOW_MS: u32 = 200;
@@ -21,7 +24,7 @@ const LOST_WINDOWS: u8 = 3;
 const DAMPING: f64 = std::f64::consts::FRAC_1_SQRT_2;
 const AMPLITUDE_ALPHA: f32 = 0.01;
 
-/// Noise bandwidths in hertz for pull-in and for steady tracking.
+/// Noise bandwidths in hertz while phase lock is open and while it holds.
 #[derive(Clone, Copy)]
 struct Loops {
     frequency: f64,
@@ -80,8 +83,13 @@ pub(super) struct Tracker {
     pub cn0_db_hz: f32,
     moments: Moments,
     sync: BitSync,
+    lock: LockGate,
     bits: [bool; SUBFRAME_BITS],
     bit_count: u64,
+    /// The bit count at which the subframe after the last one read ends.
+    subframe_due: Option<u64>,
+    /// Subframes that failed parity on that grid, and the one a lost lock cut.
+    pub lost: Tally,
     anchor: Option<(u64, f64)>,
     collector: EphemerisCollector,
     pub ephemeris: Option<Ephemeris>,
@@ -103,8 +111,11 @@ impl Tracker {
             cn0_db_hz: found.cn0_db_hz,
             moments: Moments::default(),
             sync: BitSync::default(),
+            lock: LOCK,
             bits: [false; SUBFRAME_BITS],
             bit_count: 0,
+            subframe_due: None,
+            lost: Tally::default(),
             anchor: None,
             collector: EphemerisCollector::default(),
             ephemeris: None,
@@ -153,25 +164,29 @@ impl Tracker {
         let phase = (first - self.period_start) * self.chip_step();
         let count = ((CHIPS as f64 - phase) / self.chip_step()).ceil() as usize;
         let Some(samples) = history.get(offset..offset + count) else {
-            return Step::Lost;
+            return self.lose();
         };
         let lead = TAU * self.carrier_hz * (first - self.period_start) / RATE;
         let [early, prompt, late] = self.correlate(samples, phase, self.carrier_phase + lead);
         self.hold_prompt(prompt);
         let period = self.period_samples();
-        let loops = if self.ms < PULL_IN_MS {
-            PULL_IN
-        } else {
-            STEADY
-        };
+        let loops = if self.lock.locked() { STEADY } else { PULL_IN };
         self.steer_carrier(prompt, period, loops);
         self.steer_code(early, late, loops);
+        self.lock.update(phase_lock(prompt));
         self.period_start += period;
         self.ms += 1;
         if self.measure(prompt) {
-            return Step::Lost;
+            return self.lose();
         }
         self.demodulate(prompt)
+    }
+
+    fn lose(&mut self) -> Step {
+        if self.subframe_due.is_some() {
+            self.lost.skip(1);
+        }
+        Step::Lost
     }
 
     /// The last prompt over its running amplitude: the BPSK nav bits once the PLL holds.
@@ -205,7 +220,7 @@ impl Tracker {
         sums
     }
 
-    /// Costas PLL with an FLL assist while pulling in, both data-insensitive.
+    /// Costas PLL with an FLL assist while phase lock is open, both data-insensitive.
     fn steer_carrier(&mut self, prompt: Complex<f32>, period: f64, loops: Loops) {
         let dt = period / RATE;
         let phase_error = wrap_half(f64::from(prompt.im).atan2(f64::from(prompt.re)));
@@ -271,7 +286,7 @@ impl Tracker {
         let sign = prompt.re > 0.0;
         let sync = &mut self.sync;
         let Some(phase) = sync.phase else {
-            if index > PULL_IN_MS && sign != sync.previous_sign {
+            if self.lock.locked() && sign != sync.previous_sign {
                 sync.transitions[(index % MS_PER_BIT) as usize] += 1;
                 sync.total += 1;
             }
@@ -324,8 +339,13 @@ impl Tracker {
         ordered[..older.len()].copy_from_slice(older);
         ordered[older.len()..].copy_from_slice(newer);
         let Some(subframe) = decode_subframe(&ordered) else {
+            if self.subframe_due == Some(self.bit_count) {
+                self.subframe_due = Some(self.bit_count + SUBFRAME_BITS as u64);
+                self.lost.reject(1);
+            }
             return Step::Nothing;
         };
+        self.subframe_due = Some(self.bit_count + SUBFRAME_BITS as u64);
         let first_bit = self.bit_count - SUBFRAME_BITS as u64;
         let first_ms = self.sync.first_bit_ms.unwrap_or(0) + first_bit * MS_PER_BIT;
         self.anchor = Some((first_ms, f64::from(subframe.start_tow_s())));
@@ -333,6 +353,16 @@ impl Tracker {
             self.ephemeris = Some(ephemeris);
         }
         Step::Subframe(subframe)
+    }
+}
+
+/// Where a prompt lies: one on the data axis, minus one across it, so noise averages zero.
+fn phase_lock(prompt: Complex<f32>) -> f32 {
+    let power = prompt.norm_sqr();
+    if power > 0.0 {
+        (prompt.re * prompt.re - prompt.im * prompt.im) / power
+    } else {
+        0.0
     }
 }
 
@@ -348,34 +378,60 @@ fn wrap_half(phase: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::gnss::acquire::SAMPLES_PER_MS;
+    use crate::gnss::nav::tests::empty_subframe;
+    use crate::gnss::synth::satellite;
+    use crate::gnss::{GnssChannel, GnssParams};
+    use sdrmm_decoder::{Channel, ChannelOutputs};
+    use sdrmm_decoder_test_support::{Tallied, complex_noise};
 
-    fn track(tracker: &mut Tracker, iq: &[Complex<f32>]) {
+    const WINDOW: usize = 3 * SAMPLES_PER_MS;
+
+    fn found(prn: u8, doppler_hz: f64, code_start: f64) -> Found {
+        Found {
+            prn,
+            doppler_hz,
+            code_start,
+            cn0_db_hz: 45.0,
+        }
+    }
+
+    /// Steps `tracker` through `iq`; whether it kept the signal to the end.
+    fn kept(tracker: &mut Tracker, iq: &[Complex<f32>]) -> bool {
         let mut origin = 0;
-        let window = 3 * SAMPLES_PER_MS;
-        while origin + window <= iq.len() {
-            while tracker.needs_until() < (origin + window) as f64 {
-                assert!(!matches!(
-                    tracker.step(&iq[origin..origin + window], origin as u64),
-                    Step::Lost
-                ));
+        while origin + WINDOW <= iq.len() {
+            while tracker.needs_until() < (origin + WINDOW) as f64 {
+                let history = &iq[origin..origin + WINDOW];
+                if matches!(tracker.step(history, origin as u64), Step::Lost) {
+                    return false;
+                }
             }
             origin += SAMPLES_PER_MS;
         }
+        true
+    }
+
+    /// Keys alternating navigation bits onto `iq`, a bit edge `lead` code periods in.
+    fn key_bits(iq: &mut [Complex<f32>], doppler_hz: f64, code_start: f64, lead: i64) {
+        let periods_per_sample = CHIP_RATE * (1.0 + doppler_hz / L1_HZ) / RATE / CHIPS as f64;
+        for (n, sample) in iq.iter_mut().enumerate() {
+            let period = ((n as f64 - code_start) * periods_per_sample).floor() as i64;
+            if (period - lead).div_euclid(MS_PER_BIT as i64) % 2 != 0 {
+                *sample = -*sample;
+            }
+        }
+    }
+
+    fn damaged_subframe(id: u8) -> Vec<bool> {
+        let mut bits = empty_subframe(id);
+        bits[35] = !bits[35];
+        bits
     }
 
     #[test]
     fn pulls_in_from_acquisition_errors_and_follows_code_and_carrier() {
-        let iq = crate::gnss::synth::satellite(13, 2_345.0, 100.3, 1_500);
-        let mut tracker = Tracker::new(
-            Found {
-                prn: 13,
-                doppler_hz: 2_345.0 - 90.0,
-                code_start: 100.3 + 0.4,
-                cn0_db_hz: 50.0,
-            },
-            0,
-        );
-        track(&mut tracker, &iq);
+        let iq = satellite(13, 2_345.0, 100.3, 1_500);
+        let mut tracker = Tracker::new(found(13, 2_345.0 - 90.0, 100.3 + 0.4), 0);
+        assert!(kept(&mut tracker, &iq));
         assert!(
             (tracker.doppler_hz() - 2_345.0).abs() < 1.0,
             "{}",
@@ -391,25 +447,93 @@ mod tests {
 
     #[test]
     fn a_vanished_signal_is_reported_lost() {
-        let noise = sdrmm_decoder_test_support::complex_noise(4, 0.5, 800 * SAMPLES_PER_MS);
-        let mut tracker = Tracker::new(
-            Found {
-                prn: 3,
-                doppler_hz: 0.0,
-                code_start: 0.0,
-                cn0_db_hz: 45.0,
-            },
-            0,
-        );
-        let mut lost = false;
-        let mut origin = 0;
-        while !lost && origin + 3 * SAMPLES_PER_MS <= noise.len() {
-            let history = &noise[origin..origin + 3 * SAMPLES_PER_MS];
-            while tracker.needs_until() < (origin + 3 * SAMPLES_PER_MS) as f64 {
-                lost |= matches!(tracker.step(history, origin as u64), Step::Lost);
-            }
-            origin += SAMPLES_PER_MS;
+        let noise = complex_noise(4, 0.5, 800 * SAMPLES_PER_MS);
+        let mut tracker = Tracker::new(found(3, 0.0, 0.0), 0);
+        assert!(!kept(&mut tracker, &noise));
+        assert!(!tracker.lock.locked(), "noise closed the phase lock");
+        assert!(tracker.lost.is_empty(), "{:?}", tracker.lost);
+    }
+
+    #[test]
+    fn phase_lock_closes_on_a_satellite_at_33_db_hz() {
+        let mut iq = complex_noise(9, 0.5, 1_500 * SAMPLES_PER_MS);
+        for (sample, signal) in iq.iter_mut().zip(satellite(21, -1_200.0, 55.5, 1_500)) {
+            *sample += signal * 0.0128;
         }
-        assert!(lost);
+        let mut tracker = Tracker::new(found(21, -1_200.0 - 40.0, 55.5 + 0.3), 0);
+        assert!(kept(&mut tracker, &iq));
+        assert!(tracker.lock.locked(), "level {}", tracker.lock.level());
+        assert!(
+            (tracker.doppler_hz() + 1_200.0).abs() < 3.0,
+            "{}",
+            tracker.doppler_hz()
+        );
+    }
+
+    #[test]
+    fn a_carrier_step_opens_the_lock_and_is_pulled_back_in() {
+        const STEP_AT: usize = 1_000 * SAMPLES_PER_MS;
+        const STEP_HZ: f64 = 60.0;
+        let mut iq = satellite(13, 2_345.0, 100.3, 2_500);
+        for (n, sample) in iq[STEP_AT..].iter_mut().enumerate() {
+            let turn = TAU * STEP_HZ * n as f64 / RATE;
+            *sample *= Complex::new(turn.cos() as f32, turn.sin() as f32);
+        }
+        let mut tracker = Tracker::new(found(13, 2_345.0, 100.3), 0);
+        assert!(kept(&mut tracker, &iq[..STEP_AT]));
+        assert!(tracker.lock.locked());
+        assert!(kept(&mut tracker, &iq));
+        assert!(tracker.lock.locked());
+        let error = tracker.doppler_hz() - 2_345.0 - STEP_HZ;
+        assert!(error.abs() < 1.0, "carrier off by {error} Hz");
+    }
+
+    #[test]
+    fn navigation_bits_are_read_once_phase_lock_closes() {
+        let (doppler, start) = (2_345.0, 100.3);
+        let mut iq = satellite(13, doppler, start, 2_000);
+        key_bits(&mut iq, doppler, start, 13);
+        let mut tracker = Tracker::new(found(13, doppler - 90.0, start + 0.4), 0);
+        assert!(kept(&mut tracker, &iq));
+        assert!(tracker.lock.locked());
+        assert_eq!(tracker.sync.phase, Some(13));
+        let read = &tracker.bits[..tracker.bit_count as usize];
+        assert!(read.len() >= 40, "{} bits", read.len());
+        assert!(read.windows(2).all(|pair| pair[0] != pair[1]), "{read:?}");
+    }
+
+    #[test]
+    fn a_subframe_that_fails_parity_on_the_grid_is_counted_lost() {
+        let mut tracker = Tracker::new(found(3, 0.0, 0.0), 0);
+        let sent = [
+            vec![false; 137],
+            empty_subframe(1),
+            damaged_subframe(2),
+            empty_subframe(3),
+        ];
+        let read: Vec<u8> = sent
+            .iter()
+            .flatten()
+            .filter_map(|&bit| match tracker.push_bit(bit) {
+                Step::Subframe(subframe) => Some(subframe.id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(read, [1, 3]);
+        assert_eq!(tracker.lost, Tally::new(1, 0));
+    }
+
+    #[test]
+    fn the_channel_books_a_failed_subframe_and_the_one_a_lost_lock_cuts() {
+        let mut tracker = Tracker::new(found(3, 0.0, 0.0), 0);
+        for bit in empty_subframe(1).into_iter().chain(damaged_subframe(2)) {
+            let _ = tracker.push_bit(bit);
+        }
+        let mut channel = Tallied::new(GnssChannel::build(GnssParams::default()));
+        channel.channel.trackers.push(tracker);
+        let silence = vec![Complex::default(); 700 * SAMPLES_PER_MS];
+        channel.process(&silence, &mut ChannelOutputs::default());
+        assert!(channel.channel.trackers.is_empty());
+        assert_eq!(channel.losses(), Tally::new(1, 1));
     }
 }

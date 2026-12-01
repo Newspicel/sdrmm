@@ -6,9 +6,10 @@ use std::{
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
+    clock::PhoneClock,
     events::{CoreEvent, EventQueue},
     link::{Activity, Inbound, Session, Subscriptions, rest::RestError},
-    pose::{PoseSnapshot, now_ms},
+    pose::PoseSnapshot,
     records::Notice,
     runtime::CoreRuntime,
 };
@@ -86,6 +87,7 @@ impl MissionHub {
 }
 
 pub(crate) struct MissionWires {
+    pub(crate) clock: PhoneClock,
     pub(crate) events: EventQueue,
     pub(crate) inbound: mpsc::Receiver<Inbound>,
     pub(crate) pose: watch::Receiver<Option<PoseSnapshot>>,
@@ -183,7 +185,7 @@ impl Loop {
         if matches!(input, Input::Open(_) | Input::Close) {
             self.applied += 1;
         }
-        let effects = self.reducer.handle(input, now_ms());
+        let effects = self.reducer.handle(input, self.wires.clock.now_ms());
         for effect in effects {
             self.perform(effect);
         }

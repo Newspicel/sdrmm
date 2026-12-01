@@ -14,7 +14,21 @@ export interface Sweeper {
   setLive: (live: boolean) => void;
 }
 
-export function useSweeper(request: NanoVnaSweepRequest | null): Sweeper {
+/** Whether the live loop starts another sweep: live, idle, wanted on screen, with a range. */
+export function sweepsAgain(
+  live: boolean,
+  busy: boolean,
+  enabled: boolean,
+  request: NanoVnaSweepRequest | null,
+): request is NanoVnaSweepRequest {
+  return live && !busy && enabled && request !== null;
+}
+
+/**
+ * `enabled` pauses the live loop while its view is hidden, so no sweep queues unseen. Live ends
+ * when the instrument goes away (`request` null) and stays off until turned on again.
+ */
+export function useSweeper(request: NanoVnaSweepRequest | null, enabled = true): Sweeper {
   const [sweep, setSweep] = useState<{ sweep: NanoVnaSweep; at: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [live, setLiveState] = useState(false);
@@ -22,6 +36,10 @@ export function useSweeper(request: NanoVnaSweepRequest | null): Sweeper {
   const [count, setCount] = useState(0);
   const mounted = useRef(true);
   const latest = useRef(request);
+
+  if (live && request === null) {
+    setLiveState(false);
+  }
 
   useEffect(() => {
     latest.current = request;
@@ -60,10 +78,11 @@ export function useSweeper(request: NanoVnaSweepRequest | null): Sweeper {
   }, []);
 
   useEffect(() => {
-    if (live && !busy && latest.current !== null) {
-      void once(latest.current);
+    const next = latest.current;
+    if (sweepsAgain(live, busy, enabled, next)) {
+      void once(next);
     }
-  }, [live, busy, once]);
+  }, [live, busy, enabled, once]);
 
   const setLive = useCallback((next: boolean) => {
     setLiveState(next && latest.current !== null);

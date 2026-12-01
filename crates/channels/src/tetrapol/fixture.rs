@@ -9,7 +9,7 @@ pub(crate) fn tetrapol_decoder() -> Positive {
         r#""country":3"#,
         r#""bs":7"#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

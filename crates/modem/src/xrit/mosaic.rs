@@ -26,6 +26,9 @@ impl ImageSegment<'_> {
     }
 }
 
+/// The longest annotation the LRIT/HRIT global specification allows a file.
+const NAME_ROOM: usize = 64;
+
 /// An image being drawn, scaled down so its longer side fits the mosaic's limit.
 #[derive(Clone, Debug, Default)]
 pub struct Canvas {
@@ -91,11 +94,19 @@ pub struct Mosaic {
 }
 
 impl Mosaic {
+    /// A mosaic of `slots` canvases, each holding room for the largest picture from the
+    /// start: `max_side` square.
     #[must_use]
     pub fn new(slots: usize, max_side: usize) -> Self {
+        let max_side = max_side.max(1);
+        let canvas = || Canvas {
+            name: String::with_capacity(NAME_ROOM),
+            luma: Vec::with_capacity(max_side * max_side),
+            ..Canvas::default()
+        };
         Self {
-            canvases: (0..slots.max(1)).map(|_| Canvas::default()).collect(),
-            max_side: max_side.max(1),
+            canvases: (0..slots.max(1)).map(|_| canvas()).collect(),
+            max_side,
             clock: 0,
         }
     }
@@ -197,6 +208,19 @@ mod tests {
         assert_eq!((canvas.width, canvas.height), (20, 15));
         assert_eq!(&canvas.luma[..3], &[2, 12, 22]);
         assert_eq!(canvas.luma[14 * 20 + 19], 192);
+    }
+
+    #[test]
+    fn a_canvas_opens_in_the_room_it_held() {
+        let pixels = vec![9u8; 400];
+        let mut mosaic = Mosaic::new(1, 20);
+        let room = mosaic.canvas(0).luma.as_ptr();
+        let name = "n".repeat(NAME_ROOM);
+        let named = mosaic.canvas(0).name.as_ptr();
+        mosaic.place(&segment(1, 0, 10, &pixels), &name);
+        let canvas = mosaic.canvas(0);
+        assert_eq!((canvas.width, canvas.height), (20, 15));
+        assert_eq!((canvas.luma.as_ptr(), canvas.name.as_ptr()), (room, named));
     }
 
     #[test]

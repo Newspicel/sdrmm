@@ -44,6 +44,17 @@ impl PowerAverage {
         self.reset();
     }
 
+    /// The mean linear power of each bin since the last take, floored as [`Self::take_db`]
+    /// floors it, then a fresh average.
+    pub fn take_power(&mut self, out: &mut [f32]) {
+        assert_eq!(out.len(), self.sum.len(), "average length mismatch");
+        let scale = 1.0 / self.count.max(1) as f32;
+        for (slot, &power) in out.iter_mut().zip(&self.sum) {
+            *slot = power * scale + POWER_EPSILON;
+        }
+        self.reset();
+    }
+
     pub(super) fn len(&self) -> usize {
         self.sum.len()
     }
@@ -115,6 +126,19 @@ mod tests {
         assert!(calm < raw / 3.0, "spread {calm} dB, raw {raw} dB");
         let mean = out.iter().sum::<f32>() / out.len() as f32;
         assert!((mean - -80.0).abs() < 1.0, "mean read as {mean}");
+    }
+
+    #[test]
+    fn taking_power_gives_the_linear_mean_and_starts_afresh() {
+        let mut average = PowerAverage::new(2);
+        average.add_power(&[Complex::new(1.0, 0.0)], &[Complex::new(0.0, 2.0)], 0.5);
+        average.add_power(&[Complex::new(0.0, 3.0)], &[Complex::new(0.0, 0.0)], 0.5);
+        let mut out = [0.0; 2];
+        average.take_power(&mut out);
+        assert_eq!(out, [2.5, 1.0]);
+        assert_eq!(average.count(), 0);
+        average.take_power(&mut out);
+        assert_eq!(out, [POWER_EPSILON; 2]);
     }
 
     #[test]

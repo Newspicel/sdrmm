@@ -15,6 +15,7 @@ import {
   nanoVnaMeasurementQuery,
   saveNanoVnaMeasurement,
 } from "../../lib/api";
+import { failuresShownTogether, useLatestFailure } from "../../lib/mutations";
 import { toastRejection } from "../../lib/toasts";
 import type { NanoVnaAntenna, NanoVnaMeasurementInfo, NanoVnaPoint } from "../../lib/types";
 import { formatSwr } from "./Readouts";
@@ -53,6 +54,7 @@ export function AntennaLibrary({
   const target = antennas.find((antenna) => antenna.id === selected) ?? antennas[0] ?? null;
 
   const save = useMutation({
+    meta: { errors: "inline" },
     mutationFn: async (recording: Recording) => {
       if (target === null) {
         throw new Error("Add an antenna first");
@@ -133,6 +135,7 @@ function NewAntenna({
 }) {
   const [name, setName] = useState("");
   const create = useMutation({
+    meta: { errors: "inline" },
     mutationFn: async () => createNanoVnaAntenna({ name: name.trim(), notes: "" }),
     onSuccess: async (antenna) => {
       setName("");
@@ -236,15 +239,18 @@ function AntennaGroup({
   onOpen: (info: NanoVnaMeasurementInfo) => Promise<void>;
   onDeleted: (keys: string[]) => void;
 }) {
+  const removals = ["nanovna-removal", antenna.id] as const;
   const removeAntenna = useMutation({
+    ...failuresShownTogether(removals),
     mutationFn: async () => deleteNanoVnaAntenna(antenna.id),
     onSuccess: () => onDeleted(measurements.map((measurement) => storedKey(measurement.id))),
   });
   const removeMeasurement = useMutation({
+    ...failuresShownTogether(removals),
     mutationFn: async (id: number) => deleteNanoVnaMeasurement(id),
     onSuccess: (_, id) => onDeleted([storedKey(id)]),
   });
-  const removal = removeAntenna.error?.message ?? removeMeasurement.error?.message ?? null;
+  const removal = useLatestFailure(removals)?.message ?? null;
   return (
     <li
       className={`rounded-control border ${selected ? "border-accent/60 bg-accent/5" : "border-line"}`}

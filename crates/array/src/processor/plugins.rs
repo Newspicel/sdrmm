@@ -204,18 +204,16 @@ impl Report for PluginReading {
         let mut readouts: Vec<Field> = self
             .readouts
             .iter()
-            .filter_map(|readout| {
-                readout.value.map(|value| {
-                    Field::new(
-                        readout.key.clone(),
-                        readout.label.clone(),
-                        FieldValue::Number {
-                            value,
-                            unit: readout.unit,
-                            digits: readout.digits,
-                        },
-                    )
-                })
+            .map(|readout| {
+                let value = readout.value.map_or_else(
+                    || FieldValue::Text(String::new()),
+                    |value| FieldValue::Number {
+                        value,
+                        unit: readout.unit,
+                        digits: readout.digits,
+                    },
+                );
+                Field::new(readout.key.clone(), readout.label.clone(), value)
             })
             .collect();
         if let Some(error) = &self.error {
@@ -298,12 +296,13 @@ mod tests {
     }
 
     #[test]
-    fn a_reading_shows_only_the_values_it_has() {
+    fn a_reading_keeps_a_row_for_a_value_it_lacks() {
         let mut reading = PluginReading::reserved(&kind("meter"));
         reading.fill([-12.5, f64::NAN]);
         let status = reading.status();
-        assert_eq!(status.readouts.len(), 1);
+        assert_eq!(status.readouts.len(), 2);
         assert_eq!(status.readouts[0].key, "power");
+        assert_eq!(status.readouts[1].value, FieldValue::Text(String::new()));
     }
 
     #[test]

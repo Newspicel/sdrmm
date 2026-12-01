@@ -110,10 +110,6 @@ pub(super) struct BandPlan {
 }
 
 impl BandPlan {
-    pub(super) fn reset(&mut self) {
-        *self = Self::default();
-    }
-
     /// Takes in a channel identifier update, when `payload` is one.
     pub(super) fn learn(&mut self, payload: &[bool; 96]) {
         let opcode = bits_value(&payload[2..8]) as u8;

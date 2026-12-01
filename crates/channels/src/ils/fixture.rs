@@ -4,7 +4,7 @@ use num_complex::Complex;
 use sdrmm_wire::ChannelParams;
 
 pub(crate) fn ils_decoder() -> Positive {
-    reads(&[r#""component":"localizer""#, "+0.160 DDM"]).hearing(|| signal().heard())
+    reads(&[r#""component":"localizer""#, "+0.160 DDM"]).hearing(signal)
 }
 
 fn signal() -> Fixture {

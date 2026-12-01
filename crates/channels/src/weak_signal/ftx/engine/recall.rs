@@ -311,26 +311,8 @@ mod tests {
         *,
     };
 
-    struct Noise(u64);
-
-    impl Noise {
-        fn uniform(&mut self) -> f64 {
-            self.0 = self
-                .0
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            ((self.0 >> 11) as f64 / (1u64 << 53) as f64).max(1e-12)
-        }
-
-        fn gaussian(&mut self) -> f32 {
-            let (u, v) = (self.uniform(), self.uniform());
-            ((-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()) as f32
-        }
-
-        fn below(&mut self, limit: u64) -> u64 {
-            (self.uniform() * limit as f64) as u64 % limit
-        }
-    }
+    use crate::weak_signal::fixture::below;
+    use sdrmm_modem_test_support::ber::rng::Rng;
 
     const CALLS: [&str; 8] = [
         "K1ABC", "W9XYZ", "DL1ABC", "JA1XYZ", "G4ABC", "VK2DEF", "OH8JK", "PA3EPP",
@@ -354,17 +336,17 @@ mod tests {
         }
     }
 
-    fn message(noise: &mut Noise) -> String {
-        let first = CALLS[noise.below(8) as usize];
-        let mut second = CALLS[noise.below(8) as usize];
+    fn message(noise: &mut Rng) -> String {
+        let first = CALLS[below(noise, 8) as usize];
+        let mut second = CALLS[below(noise, 8) as usize];
         while second == first {
-            second = CALLS[noise.below(8) as usize];
+            second = CALLS[below(noise, 8) as usize];
         }
-        match noise.below(4) {
-            0 => format!("CQ {second} {}", GRIDS[noise.below(4) as usize]),
-            1 => format!("{first} {second} {}", GRIDS[noise.below(4) as usize]),
-            2 => format!("{first} {second} -{:02}", noise.below(25)),
-            _ => format!("{first} {second} R-{:02}", noise.below(25)),
+        match below(noise, 4) {
+            0 => format!("CQ {second} {}", GRIDS[below(noise, 4) as usize]),
+            1 => format!("{first} {second} {}", GRIDS[below(noise, 4) as usize]),
+            2 => format!("{first} {second} -{:02}", below(noise, 25)),
+            _ => format!("{first} {second} R-{:02}", below(noise, 25)),
         }
     }
 
@@ -434,7 +416,7 @@ mod tests {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(200);
-        let mut noise = Noise(7);
+        let mut noise = Rng::new(7);
         let mut engine = Engine::new(protocol);
         let cases = std::env::var("CASES").unwrap_or_else(|_| {
             "noise,other -5,other -15,other -20,-20,-22,-24,-26,-28".to_owned()
@@ -443,12 +425,13 @@ mod tests {
             let (mut score, mut margin, mut pass, mut right) = (Vec::new(), Vec::new(), 0, 0);
             for _ in 0..trials {
                 let mut audio: Vec<f32> = (0..protocol.slot_samples)
-                    .map(|_| noise.gaussian())
+                    .map(|_| noise.normal() as f32)
                     .collect();
-                let hz = 300.0 + noise.below(2_400) as f32;
+                let hz = 300.0 + below(&mut noise, 2_400) as f32;
                 let spare = protocol.slot_samples - protocol.symbols * protocol.symbol_samples;
                 let start_s = 0.1
-                    + noise.below((spare as u64 * 100 / 12_000).saturating_sub(30)) as f32 / 100.0;
+                    + below(&mut noise, (spare as u64 * 100 / 12_000).saturating_sub(30)) as f32
+                        / 100.0;
                 let text = message(&mut noise);
                 let expected = expectation(protocol, &text, hz, start_s);
                 let sent = match case {

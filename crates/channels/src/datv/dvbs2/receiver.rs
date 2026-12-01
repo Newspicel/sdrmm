@@ -2,34 +2,86 @@ use num_complex::Complex;
 use sdrmm_dsp::fast_arg;
 
 use super::carrier::{
-    CoarseFrequency, anchored_drift, phase_at, power_order, power_phases, track_power,
+    COARSE_SYMBOLS, CoarseFrequency, POWER_BLOCK, anchored_drift, follow, known_reach, phase_at,
+    power_order, power_phases, power_sums, quartic_reach, quartic_weight, track_power,
 };
 #[cfg(any(test, feature = "synth"))]
 use super::frame::{interleave, modulate};
 use super::{
     bb::{BaseBandFrame, StreamKind},
     bch::Bch,
-    frame::{Constellation, ModCod, Modulation, deinterleave, demodulate},
+    fec::Scratch,
+    frame::{Constellation, ModCod, Modulation, deinterleave},
     gse::{Gse, GseMetrics, GsePdu},
-    ldpc::{Frame, Ldpc, Rate},
+    ldpc::{Code, Frame, Rate},
+    level::Level,
     pl::{self, Scrambler, Signalling},
-    superframe::{Burst, Container, Content, Identity, Settings, Unit, coding::Coding},
-    vlsnr::{self, Carrier, Piece, VlMode, VlSnrCodec},
+    superframe::{
+        Burst, Container, Content, Identity, Settings, Unit,
+        coding::{self, Coding},
+    },
+    vlsnr::{self, Carrier, Glimpse, HeaderSearch, Opening, Piece, VlMode, VlSet, VlSnrCodec},
     xfec::Xfec,
 };
-use sdrmm_modem::dvb::PACKET;
+#[cfg(any(test, feature = "synth"))]
+use sdrmm_modem::dvb::bb::TransportWriter;
+use sdrmm_modem::dvb::{
+    PACKET,
+    bb::{Transport, Unbounded},
+};
 
 const LOCK_COHERENCE: f32 = 0.75;
 const FLYWHEEL_COHERENCE: f32 = 0.3;
+/// The least a start of frame fits before the whole header is matched. Noise passes one
+/// position in sixty, a header 3 dB under the noise four times in five.
+const FAINT_START: f32 = 0.4;
+/// The least a whole header fits to open a frame no flywheel expects. A header 3 dB under
+/// the noise fits 0.58, noise about 0.3.
+const FAINT_HEADER: f32 = 0.5;
+/// The least the header after a faint frame fits to confirm it.
+const FOLLOWING_HEADER: f32 = 0.4;
+/// The least the header one frame before the first found fits for its frame to be read
+/// too, and the header one frame on for its frame to be surveyed with this one. Noise fits
+/// one known header that well three times in ten thousand.
+const PRECEDING_HEADER: f32 = 0.3;
+/// Faint headers kept until the header after their frame confirms one.
+const CANDIDATES: usize = 8;
+/// The noise power, against a signal of one, past which a frame's pilots alone carry its
+/// phase: 3 dB, under which a fourth power over a block no longer holds a QPSK carrier.
+const FAINT_NOISE: f32 = 0.5;
 const FLYWHEEL_SLACK: usize = 2;
+/// Where the phase of a PLHEADER is read: its middle, counted from its first symbol.
+const HEADER_MIDDLE: f32 = (pl::HEADER - 1) as f32 / 2.0;
+/// Symbols from there to the frame's first.
+const HEADER_LEAD: f32 = pl::HEADER as f32 - HEADER_MIDDLE;
+/// Positions past a VL-SNR header candidate searched for a better fit.
+const PEAK_SLACK: usize = 2;
+/// The most the turn a faint frame's known symbols share is off what was taken out before
+/// they were summed, in radians a symbol: under half a turn from one pilot block to the next.
+const WIDEST_DRIFT: f32 = 2e-3;
+/// The same for the fourth power of a frame without pilots, whose turn a transform took out.
+const WIDEST_QUARTIC_DRIFT: f32 = 4e-4;
 const FLYWHEEL_LOCKED: u32 = 2;
+/// The most frames a gap in the stream is counted lost; past it the carrier was gone.
+const MAX_SKIPPED_FRAMES: usize = 4;
 const SETTLE_GAIN: f32 = 0.3;
 const TRACK_GAIN: f32 = 0.02;
-const NOISE: f32 = 0.25;
 const ACQUIRE_GAIN: f32 = 1.0;
-const VLSNR_CONFIDENCE: f32 = 0.5;
 const RESIDUAL_GAIN: f32 = 0.5;
 const TAP_CAPACITY: usize = 8_192;
+/// Transport packets a block of symbols may complete: those of the frames it may end.
+const PACKETS_A_BLOCK: usize = 256;
+/// Datagrams a block of symbols usually completes; more make the list grow.
+const PDUS_A_BLOCK: usize = 64;
+const QUALITY_GAIN: f32 = 0.1;
+const MAX_SNR_DB: f32 = 40.0;
+const MIN_SNR_DB: f32 = -20.0;
+/// Derotation steps a phasor from symbol to symbol and starts it afresh this often, so rounding
+/// cannot pile up over a long frame.
+const TURN_RESEED: usize = 1_024;
+/// Slots of the longest frame, and the symbols kept waiting before the oldest are let go.
+const LONGEST_SLOTS: usize = 360;
+const PENDING_MOST: usize = 4 * (pl::HEADER + LONGEST_SLOTS * pl::SLOT);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Dvbs2Metrics {
@@ -49,6 +101,15 @@ pub struct Dvbs2Output {
 }
 
 impl Dvbs2Output {
+    /// With room for the packets one block of symbols completes.
+    #[must_use]
+    pub fn holding() -> Self {
+        Self {
+            packets: Vec::with_capacity(PACKETS_A_BLOCK),
+            pdus: Vec::with_capacity(PDUS_A_BLOCK),
+        }
+    }
+
     pub fn clear(&mut self) {
         self.packets.clear();
         self.pdus.clear();
@@ -99,6 +160,46 @@ impl Tap {
     }
 }
 
+/// Makes `current` the codec `wanted` picks: kept as it is, taken back from `kept`, or built
+/// where [`Dvbs2Decoder::hold`] did not build it ahead. The one it replaces is kept.
+fn reuse<T>(
+    current: &mut Option<T>,
+    kept: &mut Vec<T>,
+    wanted: impl Fn(&T) -> bool,
+    build: impl FnOnce() -> Option<T>,
+) {
+    if current.as_ref().is_some_and(&wanted) {
+        return;
+    }
+    let found = kept
+        .iter()
+        .position(&wanted)
+        .map(|index| kept.swap_remove(index))
+        .or_else(build);
+    if let Some(previous) = std::mem::replace(current, found) {
+        kept.push(previous);
+    }
+}
+
+/// Builds into `kept` each codec of `keys` that neither it nor `current` holds yet, with room
+/// for `current` to join them.
+fn build_ahead<T, K: Copy>(
+    current: Option<&T>,
+    kept: &mut Vec<T>,
+    keys: impl IntoIterator<Item = K>,
+    is: impl Fn(&T, K) -> bool,
+    build: impl Fn(K) -> Option<T>,
+) {
+    for key in keys {
+        let held =
+            current.is_some_and(|codec| is(codec, key)) || kept.iter().any(|codec| is(codec, key));
+        if !held && let Some(codec) = build(key) {
+            kept.push(codec);
+        }
+    }
+    kept.reserve(1);
+}
+
 fn message_bits(modcod: ModCod, short: bool) -> usize {
     let information = modcod.rate.information(Frame::of(short));
     information.saturating_sub(modcod.correct(short) * if short { 14 } else { 16 })
@@ -107,7 +208,7 @@ fn message_bits(modcod: ModCod, short: bool) -> usize {
 pub struct Codec {
     pub modcod: ModCod,
     pub short: bool,
-    pub ldpc: Ldpc,
+    pub ldpc: Code,
     pub bch: Bch,
     pub baseband: BaseBandFrame,
     pub constellation: Constellation,
@@ -127,7 +228,7 @@ impl Codec {
         Some(Self {
             modcod,
             short,
-            ldpc: Ldpc::new(modcod.rate, Frame::of(short))?,
+            ldpc: Code::new(modcod.rate, Frame::of(short))?,
             bch: Bch::new(Frame::of(short), modcod.correct(short), message),
             baseband: BaseBandFrame::new(message),
             constellation: extended.map_or_else(
@@ -188,23 +289,77 @@ impl Dvbs2Encoder {
         let Some(baseband) = self.codec.baseband.build(packets, &mut self.carry) else {
             return false;
         };
-        self.emit(&baseband, out);
-        true
+        self.emit(&baseband, out)
     }
 
     pub fn generic(&mut self, field: &[u8], isi: Option<u8>, out: &mut Vec<Complex<f32>>) -> bool {
         let Some(baseband) = self.codec.baseband.encapsulate(field, isi) else {
             return false;
         };
-        self.emit(&baseband, out);
-        true
+        self.emit(&baseband, out)
     }
 
-    fn emit(&mut self, baseband: &[bool], out: &mut Vec<Complex<f32>>) {
+    /// [`Self::generic`] with the frame marked high efficiency mode.
+    pub fn generic_high_efficiency(
+        &mut self,
+        field: &[u8],
+        isi: Option<u8>,
+        out: &mut Vec<Complex<f32>>,
+    ) -> bool {
+        self.codec
+            .baseband
+            .encapsulate_high_efficiency(field, isi)
+            .is_some_and(|baseband| self.emit(&baseband, out))
+    }
+
+    /// Sends the next frame of the transport stream `writer` holds, in the framing it was
+    /// built for: normal or high efficiency mode, with null packets deleted, clocks or a
+    /// stream identifier. False when `writer` cannot fill a frame and `flush` is not set.
+    pub fn transport(
+        &mut self,
+        writer: &mut TransportWriter,
+        flush: bool,
+        out: &mut Vec<Complex<f32>>,
+    ) -> bool {
+        writer
+            .frame(&self.codec.baseband, flush)
+            .is_some_and(|baseband| self.emit(&baseband, out))
+    }
+
+    /// Whether `writer` holds enough to fill this encoder's next frame.
+    #[must_use]
+    pub fn fills(&self, writer: &TransportWriter) -> bool {
+        writer.fills(&self.codec.baseband)
+    }
+
+    /// Sends a dummy PLFRAME, as a transmitter does when its stream runs short.
+    pub fn dummy(&mut self, out: &mut Vec<Complex<f32>>) {
+        let signalling = Signalling {
+            modcod: 0,
+            short: false,
+            pilots: false,
+        };
+        pl::header(signalling, out);
+        self.frame.clear();
+        self.frame
+            .resize(pl::DUMMY_FRAME - pl::HEADER, pl::pilot_symbol());
+        self.scrambler.reset();
+        self.scrambler.scramble(&mut self.frame);
+        out.extend_from_slice(&self.frame);
+    }
+
+    fn emit(&mut self, baseband: &[bool], out: &mut Vec<Complex<f32>>) -> bool {
         let mut protected = Vec::new();
         self.codec.bch.encode(baseband, &mut protected);
         self.coded.clear();
-        self.codec.ldpc.encode(&protected, &mut self.coded);
+        if self
+            .codec
+            .ldpc
+            .encode(&protected, &mut self.coded)
+            .is_none()
+        {
+            return false;
+        }
         let interleaved = super::s2x::mode(self.codec.modcod.index).map_or_else(
             || {
                 interleave(
@@ -232,11 +387,77 @@ impl Dvbs2Encoder {
         self.scrambler.scramble(&mut self.frame);
         pl::header(self.codec.signalling(self.pilots), out);
         out.extend_from_slice(&self.frame);
+        true
     }
 }
 
+/// A PLHEADER found in the stream: what it signals and how to turn the frame behind it.
+#[derive(Clone, Copy)]
+struct Detection {
+    signalling: Signalling,
+    /// The phase of the header as a whole, where it was read as one.
+    reference: Complex<f32>,
+    /// `None` when the header was too faint to measure it.
+    rotation: Option<f32>,
+    /// Opened on a whole header no start of frame vouched for.
+    faint: bool,
+    /// What a VL-SNR frame opens with, once read.
+    opening: Option<Opening>,
+    /// The carrier rotation left over the guess that a survey of the frames from this one on
+    /// showed, in radians a symbol.
+    turn: f32,
+}
+
+impl Detection {
+    const fn faint(header: pl::HeaderFit) -> Self {
+        Self {
+            signalling: header.signalling,
+            reference: header.reference,
+            rotation: None,
+            faint: true,
+            opening: None,
+            turn: 0.0,
+        }
+    }
+
+    fn very_low(opening: Opening) -> Self {
+        Self {
+            signalling: opening.mode.set.signalling(),
+            reference: opening.reference,
+            rotation: Some(opening.rotation),
+            faint: false,
+            opening: Some(opening),
+            turn: 0.0,
+        }
+    }
+}
+
+/// What a survey of an unlocked carrier says of the frame it starts at.
+enum Survey {
+    /// Read it, the carrier turning this much more than the guess, in radians a symbol.
+    Read(f32),
+    /// The frames that would show the carrier have not all arrived.
+    Wait,
+}
+
+/// What became of a header found in the stream.
+enum Taken {
+    Frame,
+    /// Its frame has not all arrived.
+    Wait,
+    /// It announces nothing this receiver can size.
+    Nothing,
+}
+
+enum Search {
+    Found(usize, Detection),
+    /// A candidate whose confirmation needs symbols not yet received.
+    Wait,
+    Miss,
+}
+
 pub struct Dvbs2Decoder {
-    transport: super::transport::Transport,
+    transport: Transport,
     #[expect(
         clippy::option_option,
         reason = "None is unselected, Some(None) is a single stream"
@@ -246,29 +467,50 @@ pub struct Dvbs2Decoder {
     contained: Vec<Complex<f32>>,
     content: Content,
     codec: Option<Codec>,
+    codecs: Vec<Codec>,
     scrambler: Scrambler,
     pending: Vec<Complex<f32>>,
+    /// Faint headers not yet confirmed: where in `pending` each starts and what it signals.
+    candidates: Vec<(usize, Signalling)>,
+    /// A VL-SNR opening found where the flywheel expected it, while its frame still arrives.
+    ahead: Option<(usize, Detection)>,
+    sums: Vec<(usize, Complex<f32>)>,
+    turned: Vec<Complex<f32>>,
     window: Vec<Complex<f32>>,
     frame: Vec<Complex<f32>>,
     payload: Vec<Complex<f32>>,
     anchors: Vec<(usize, f32)>,
     block_phases: Vec<f32>,
     coarse: CoarseFrequency,
-    llrs: Vec<f32>,
-    ordered: Vec<f32>,
-    bits: Vec<bool>,
+    /// The pilot blocks of the longest frame as sent.
+    pilots: Vec<Complex<f32>>,
+    header_search: HeaderSearch,
+    scratch: Scratch,
+    /// Whether [`Self::hold`] built the codecs ahead.
+    held: bool,
+    /// Whether a frame decoded since the carrier was last searched for, so its turn is known.
+    tuned: bool,
+    /// Whether the stream ends with what is held, so nothing waits for more.
+    ending: bool,
+    /// The turn a survey added to the guess the frame being read was turned back by.
+    turn: f32,
     searched: usize,
     frequency: f32,
     good: u32,
     flywheel: u32,
+    /// Symbols the last frame held, 0 before the first: what a gap in the stream is counted in.
+    last_span: usize,
     residual: Option<f32>,
     gse: Gse,
     wanted: Option<u8>,
     seen: Vec<u32>,
     very_low: Option<VlSnrCodec>,
+    very_lows: Vec<VlSnrCodec>,
     xfec: Option<Xfec>,
+    xfecs: Vec<Xfec>,
     burst_mode: Option<(Modulation, Rate)>,
     tap: Tap,
+    quality: Option<(f32, f32)>,
     pub metrics: Dvbs2Metrics,
     pub signalling: Option<Signalling>,
     pub stream: Option<StreamKind>,
@@ -279,35 +521,48 @@ impl Dvbs2Decoder {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            transport: super::transport::Transport::new(),
+            transport: Transport::new(),
             transport_isi: None,
             container: None,
             contained: Vec::new(),
             content: Content::Plain,
             codec: None,
+            codecs: Vec::new(),
             scrambler: Scrambler::new(),
             pending: Vec::new(),
+            candidates: Vec::with_capacity(CANDIDATES),
+            ahead: None,
+            sums: Vec::new(),
+            turned: Vec::new(),
             window: Vec::new(),
             frame: Vec::new(),
             payload: Vec::new(),
             anchors: Vec::new(),
             block_phases: Vec::with_capacity(1 << 12),
             coarse: CoarseFrequency::new(),
-            llrs: Vec::new(),
-            ordered: Vec::new(),
-            bits: Vec::new(),
+            pilots: pl::sent_pilots(LONGEST_SLOTS),
+            header_search: HeaderSearch::new(),
+            scratch: Scratch::new(),
+            held: false,
+            tuned: false,
+            ending: false,
+            turn: 0.0,
             searched: 0,
             frequency: 0.0,
             good: 0,
             flywheel: 0,
+            last_span: 0,
             residual: None,
             gse: Gse::new(),
             wanted: None,
             seen: vec![0; 256],
             very_low: None,
+            very_lows: Vec::new(),
             xfec: None,
+            xfecs: Vec::new(),
             burst_mode: None,
             tap: Tap::new(),
+            quality: None,
             metrics: Dvbs2Metrics::default(),
             signalling: None,
             stream: None,
@@ -332,15 +587,17 @@ impl Dvbs2Decoder {
         }
         self.content = Content::Plain;
         self.contained.clear();
-        self.codec = None;
-        self.very_low = None;
+        self.codecs.extend(self.codec.take());
+        self.very_lows.extend(self.very_low.take());
         self.burst_mode = None;
         self.tap.forget();
-        self.pending.clear();
-        self.searched = 0;
+        self.forget_pending();
         self.frequency = 0.0;
+        self.tuned = false;
         self.good = 0;
         self.flywheel = 0;
+        self.last_span = 0;
+        self.quality = None;
         self.gse.reset();
         self.seen.fill(0);
         self.metrics = Dvbs2Metrics::default();
@@ -410,10 +667,35 @@ impl Dvbs2Decoder {
         self.frequency
     }
 
+    /// The SNR the known PLHEADER symbols arrive at, smoothed over frames. Unlike a power
+    /// coherence it holds for every constellation, since the header is always pi/2-BPSK.
+    #[must_use]
+    pub fn snr_db(&self) -> Option<f32> {
+        self.quality.map(|(signal, error)| {
+            (10.0 * (signal.max(f32::MIN_POSITIVE) / error.max(f32::MIN_POSITIVE)).log10())
+                .clamp(MIN_SNR_DB, MAX_SNR_DB)
+        })
+    }
+
+    fn measure(&mut self, signalling: Signalling) {
+        let Some((signal, error)) = pl::header_quality(&self.window, signalling) else {
+            return;
+        };
+        self.quality = Some(self.quality.map_or((signal, error), |(kept, noise)| {
+            (
+                kept + QUALITY_GAIN * (signal - kept),
+                noise + QUALITY_GAIN * (error - noise),
+            )
+        }));
+    }
+
     pub fn superframes(&mut self, enabled: bool) {
         if enabled != self.container.is_some() {
             self.reset();
             self.container = enabled.then(Container::new);
+            if enabled && self.held {
+                self.build_bursts();
+            }
         }
     }
 
@@ -455,8 +737,7 @@ impl Dvbs2Decoder {
                 Unit::Symbols(content) => {
                     if matches!(content, Content::Unsupported(_)) && self.content != content {
                         self.metrics.frames_skipped += 1;
-                        self.pending.clear();
-                        self.searched = 0;
+                        self.forget_pending();
                     }
                     self.content = content;
                     self.push_plain(&contained, out);
@@ -472,14 +753,47 @@ impl Dvbs2Decoder {
         self.contained = contained;
     }
 
-    fn consume_burst(&mut self, burst: Burst, symbols: &[Complex<f32>], out: &mut Dvbs2Output) {
-        if self
-            .xfec
-            .as_ref()
-            .is_none_or(|codec| codec.coding() != burst.coding)
-        {
-            self.xfec = Xfec::new(burst.coding);
+    /// The stream ends with what was pushed. Reads the frames that waited for more to come:
+    /// one whose neighbours would have shown its carrier, and one whose faint header the next
+    /// header would have confirmed.
+    pub fn finish(&mut self, out: &mut Dvbs2Output) {
+        self.ending = true;
+        loop {
+            while self.step(out) {}
+            if !self.take_unconfirmed(out) {
+                break;
+            }
         }
+        self.ending = false;
+    }
+
+    /// Reads the frame of the first faint header kept whose frame has all arrived, as a
+    /// guess. Whether there was one.
+    fn take_unconfirmed(&mut self, out: &mut Dvbs2Output) -> bool {
+        let whole = |&&(start, signalling): &&(usize, Signalling)| {
+            self.span(signalling, self.very_low_set(signalling))
+                .is_some_and(|span| start + span <= self.pending.len())
+        };
+        let Some(&(start, signalling)) = self.candidates.iter().find(whole) else {
+            return false;
+        };
+        self.derotate(start, pl::HEADER, self.frequency, Complex::new(1.0, 0.0));
+        pl::fit_known(&self.window, signalling).is_some_and(|header| {
+            matches!(
+                self.take(start, Detection::faint(header), out),
+                Taken::Frame
+            )
+        })
+    }
+
+    fn consume_burst(&mut self, burst: Burst, symbols: &[Complex<f32>], out: &mut Dvbs2Output) {
+        let coding = burst.coding;
+        reuse(
+            &mut self.xfec,
+            &mut self.xfecs,
+            |codec| codec.coding() == coding,
+            || Xfec::new(coding),
+        );
         let Some(mut codec) = self.xfec.take() else {
             for _ in 0..burst.frames {
                 self.fail();
@@ -493,15 +807,15 @@ impl Dvbs2Decoder {
         }
         self.tap
             .keep(Tapped::Burst(burst.coding), codec.carrier(), &self.payload);
-        codec.soft(&self.payload);
+        codec.soft(&self.payload, &mut self.scratch);
         for index in 0..burst.frames {
-            match codec.decode(index, burst.compact) {
+            match codec.decode(index, burst.compact, &mut self.scratch) {
                 Some(decoded) => {
                     self.metrics.frames_ok += 1;
                     self.metrics.iterations += decoded.iterations as u32;
                     self.metrics.corrected_bits += decoded.corrected as u32;
                     self.good = self.good.saturating_add(1);
-                    self.deliver(&decoded.data, out);
+                    self.deliver(out);
                 }
                 None => self.fail(),
             }
@@ -522,19 +836,96 @@ impl Dvbs2Decoder {
         {
             Some(order) => {
                 let reference = constellation.point(0).powi(order);
-                track_power(&mut self.payload, order, reference, &mut self.block_phases);
+                track_power(
+                    &mut self.payload,
+                    order,
+                    reference,
+                    POWER_BLOCK,
+                    &mut self.block_phases,
+                );
             }
             None => track_decisions(&mut self.payload, constellation),
         }
     }
 
+    /// Makes room for blocks of up to `symbols` symbols and builds the codec of every mode a
+    /// header may announce, so neither the first block nor the first frame of any mode grows
+    /// or builds anything where the symbols are read.
+    pub fn hold(&mut self, symbols: usize) {
+        let longest = pl::frame_symbols(LONGEST_SLOTS, true);
+        let known = longest / POWER_BLOCK + 2;
+        self.pending.reserve(PENDING_MOST + symbols);
+        self.window.reserve(longest);
+        self.frame.reserve(longest);
+        self.payload.reserve(longest);
+        self.sums.reserve(known);
+        self.turned.reserve(known);
+        self.anchors.reserve(known);
+        self.held = true;
+        let modes = (1..=u8::MAX)
+            .filter_map(ModCod::from_index)
+            .flat_map(|modcod| [(modcod, false), (modcod, true)]);
+        build_ahead(
+            self.codec.as_ref(),
+            &mut self.codecs,
+            modes,
+            |codec, (modcod, short)| codec.modcod == modcod && codec.short == short,
+            |(modcod, short)| Codec::new(modcod, short),
+        );
+        build_ahead(
+            self.very_low.as_ref(),
+            &mut self.very_lows,
+            vlsnr::CATALOGUE,
+            |codec, mode| codec.mode == mode,
+            VlSnrCodec::new,
+        );
+        for code in self
+            .codecs
+            .iter()
+            .map(|codec| &codec.ldpc)
+            .chain(self.very_lows.iter().map(|codec| &codec.ldpc))
+        {
+            self.scratch.fit(code);
+        }
+        if self.container.is_some() {
+            self.build_bursts();
+        }
+    }
+
+    /// Builds the codec of every coding a superframe may signal.
+    fn build_bursts(&mut self) {
+        build_ahead(
+            self.xfec.as_ref(),
+            &mut self.xfecs,
+            coding::every(),
+            |codec, coding| codec.coding() == coding,
+            Xfec::new,
+        );
+        for codec in &self.xfecs {
+            self.scratch.fit(codec.code());
+        }
+    }
+
+    fn forget_pending(&mut self) {
+        self.pending.clear();
+        self.candidates.clear();
+        self.ahead = None;
+        self.searched = 0;
+    }
+
     fn push_plain(&mut self, symbols: &[Complex<f32>], out: &mut Dvbs2Output) {
         self.pending.extend_from_slice(symbols);
         while self.step(out) {}
-        if self.pending.len() > 4 * (pl::HEADER + 360 * pl::SLOT) {
-            let excess = self.pending.len() - 2 * (pl::HEADER + 360 * pl::SLOT);
+        if self.pending.len() > PENDING_MOST {
+            let excess = self.pending.len() - PENDING_MOST / 2;
             self.pending.drain(..excess);
+            self.ahead = None;
             self.searched = self.searched.saturating_sub(excess);
+            self.candidates.retain_mut(|(at, _)| {
+                let kept = *at >= excess;
+                *at = at.saturating_sub(excess);
+                kept
+            });
         }
     }
 
@@ -542,119 +933,465 @@ impl Dvbs2Decoder {
         self.window.clear();
         self.window.reserve(span);
         let correction = reference.conj() / reference.norm().max(f32::EPSILON);
+        let step = Complex::from_polar(1.0, -rotation);
+        let mut turn = correction;
         for (index, &symbol) in self.pending[at..at + span].iter().enumerate() {
-            self.window
-                .push(symbol * Complex::from_polar(1.0, -rotation * index as f32) * correction);
+            if index.is_multiple_of(TURN_RESEED) {
+                turn = Complex::from_polar(1.0, -rotation * index as f32) * correction;
+            }
+            self.window.push(symbol * turn);
+            turn *= step;
         }
     }
 
     fn step(&mut self, out: &mut Dvbs2Output) -> bool {
+        if self.searched == 0 && self.expecting() {
+            match self.expected_very_low(out) {
+                Some(Taken::Frame) => return true,
+                Some(Taken::Wait) => return false,
+                Some(Taken::Nothing) | None => {}
+            }
+            if self.pending.len() < FLYWHEEL_SLACK + pl::HEADER {
+                return false;
+            }
+            self.searched = self.align();
+        }
         while self.searched + pl::HEADER <= self.pending.len() {
             let at = self.searched;
-            let guess = self.frequency;
-            self.derotate(at, pl::HEADER, guess, Complex::new(1.0, 0.0));
-            let Some(fit) = pl::correlate_sof(&self.window) else {
-                return false;
-            };
-            let expected =
-                self.flywheel > 0 && at <= FLYWHEEL_SLACK && self.content == Content::Plain;
-            let threshold = if expected {
-                FLYWHEEL_COHERENCE
-            } else {
-                LOCK_COHERENCE
-            };
-            if fit.coherence < threshold {
-                if at >= FLYWHEEL_SLACK {
-                    self.flywheel = 0;
-                }
-                self.searched += 1;
-                continue;
-            }
-            self.derotate(at, pl::HEADER, guess, fit.reference);
-            let Some(signalling) = pl::read_signalling(&self.window) else {
-                self.searched += 1;
-                continue;
-            };
-            if fit.coherence < LOCK_COHERENCE && self.signalling != Some(signalling) {
-                self.searched += 1;
-                continue;
-            }
-            let set = vlsnr::set_of(if self.content == Content::Extended {
-                Signalling {
-                    pilots: true,
-                    ..signalling
-                }
-            } else {
-                signalling
-            });
-            let span = match (set, ModCod::from_index(signalling.modcod)) {
-                (Some(set), _) => {
-                    if self.content == Content::Extended {
-                        vlsnr::superframe_symbols(set)
-                    } else {
-                        vlsnr::frame_symbols(set)
-                    }
-                }
-                (None, Some(modcod)) => pl::frame_symbols(
-                    modcod.slots(signalling.short),
-                    signalling.pilots && self.content == Content::Plain,
-                ),
-                (None, None) => {
-                    if let Some(length) = super::s2x::reserved_symbols(signalling.code()) {
-                        length
-                    } else {
+            let (at, detection) = match self.detect_plain(at) {
+                Some(found) => found,
+                None => match self.detect_very_low(at) {
+                    Search::Found(at, detection) => (at, detection),
+                    Search::Wait => return false,
+                    Search::Miss => {
+                        if at >= FLYWHEEL_SLACK {
+                            self.flywheel = 0;
+                            self.tuned = false;
+                        }
                         self.searched += 1;
                         continue;
                     }
-                }
+                },
             };
-            if at + span > self.pending.len() {
-                return false;
+            match self.take(at, detection, out) {
+                Taken::Frame => return true,
+                Taken::Wait => return false,
+                Taken::Nothing => self.searched += 1,
             }
-            self.signalling = Some(signalling);
-            let anchor = pl::header_phase(&self.window, signalling).unwrap_or(0.0);
-            self.derotate(
-                at,
-                span,
-                guess,
-                fit.reference * Complex::from_polar(1.0, anchor),
-            );
-            match ModCod::from_index(signalling.modcod) {
-                Some(modcod) if set.is_none() => {
-                    let payload_signalling = Signalling {
-                        pilots: signalling.pilots && self.content == Content::Plain,
-                        ..signalling
-                    };
-                    self.consume(
-                        payload_signalling,
-                        modcod,
-                        modcod.slots(signalling.short),
-                        out,
-                    );
-                }
-                _ if set.is_some() => self.consume_very_low(out),
-                _ => {
-                    self.metrics.frames_skipped += 1;
-                }
-            }
-            self.flywheel = self.flywheel.saturating_add(1);
-            let gain = if self.good == 0 {
-                if self.flywheel > FLYWHEEL_LOCKED {
-                    SETTLE_GAIN
-                } else {
-                    ACQUIRE_GAIN
-                }
-            } else if self.residual.is_none() {
-                TRACK_GAIN
-            } else {
-                0.0
-            };
-            self.frequency += gain * fit.rotation;
-            self.pending.drain(..at + span);
-            self.searched = 0;
-            return true;
         }
         false
+    }
+
+    /// Reads the frame behind a header found at `at` once it has all arrived, and moves the
+    /// stream on past it.
+    fn take(&mut self, at: usize, detection: Detection, out: &mut Dvbs2Output) -> Taken {
+        let signalling = detection.signalling;
+        let set = self.very_low_set(signalling);
+        let Some(span) = self.span(signalling, set) else {
+            return Taken::Nothing;
+        };
+        if at + span > self.pending.len() {
+            return Taken::Wait;
+        }
+        let plain = set.is_none() && !signalling.is_dummy();
+        let (at, mut detection) = if self.flywheel == 0 && plain {
+            self.earliest(at, span, detection)
+        } else {
+            (at, detection)
+        };
+        if plain && !self.tuned {
+            match self.survey(at, span, signalling) {
+                Survey::Read(turn) => detection.turn = turn,
+                Survey::Wait => return Taken::Wait,
+            }
+        }
+        let detection = self.opened(at, detection, set);
+        let rotation = detection
+            .opening
+            .map(|opening| opening.rotation)
+            .or(detection.rotation.filter(|_| detection.turn == 0.0))
+            .unwrap_or(detection.turn);
+        self.count_skipped(at);
+        self.last_span = span;
+        if !signalling.is_dummy() {
+            self.open_frame(at, span, detection, set, out);
+        }
+        self.flywheel = self.flywheel.saturating_add(1);
+        let gain = if self.good == 0 {
+            if self.flywheel > FLYWHEEL_LOCKED {
+                SETTLE_GAIN
+            } else {
+                ACQUIRE_GAIN
+            }
+        } else if self.residual.is_none() {
+            TRACK_GAIN
+        } else {
+            0.0
+        };
+        self.frequency += gain * rotation;
+        self.pending.drain(..at + span);
+        self.candidates.clear();
+        self.ahead = None;
+        self.searched = 0;
+        Taken::Frame
+    }
+
+    /// The first of the frames like the one found at `at` that the search passed over. Before
+    /// anything is locked a faint header may fall short of the bars the search sets anywhere
+    /// in the stream, and still stand out a frame's length before a header that cleared them.
+    /// The frame found is read after, where the flywheel then expects it.
+    fn earliest(&mut self, at: usize, span: usize, found: Detection) -> (usize, Detection) {
+        let (mut at, mut detection) = (at, found);
+        while let Some(start) = at.checked_sub(span) {
+            self.derotate(start, pl::HEADER, self.frequency, Complex::new(1.0, 0.0));
+            match pl::fit_known(&self.window, found.signalling)
+                .filter(|header| header.coherence >= PRECEDING_HEADER)
+            {
+                Some(header) => (at, detection) = (start, Detection::faint(header)),
+                None => break,
+            }
+        }
+        (at, detection)
+    }
+
+    /// The turn of a carrier no frame has decoded on yet, read off a power of the frame at `at`
+    /// with its header and pilots and, where that one is too short or too faint to show it
+    /// alone, of the frames like it that follow, as one run. A frame that needs its
+    /// neighbours waits for them.
+    fn survey(&mut self, at: usize, span: usize, signalling: Signalling) -> Survey {
+        let surveyed = ModCod::from_index(signalling.modcod)
+            .filter(|_| self.content == Content::Plain)
+            .and_then(|modcod| Some((modcod, power_order(modcod.modulation)?)));
+        let Some((modcod, order)) = surveyed else {
+            return Survey::Read(0.0);
+        };
+        let slots = modcod.slots(signalling.short);
+        let mut end = at + span;
+        loop {
+            let shown = {
+                let run = &self.pending[at..end.min(at + COARSE_SYMBOLS)];
+                let known = pl::KnownFrames::new(signalling, slots, &self.pilots);
+                let known = known.stretches((end - at) / span);
+                self.coarse.show(run, order, self.frequency, &known)
+            };
+            if let Some(shown) = shown {
+                return Survey::Read(shown - self.frequency);
+            }
+            if end - at >= COARSE_SYMBOLS || end + span > PENDING_MOST {
+                return Survey::Read(0.0);
+            }
+            match self.follows(end, span, signalling) {
+                Some(true) => end += span,
+                Some(false) => return Survey::Read(0.0),
+                None => return Survey::Wait,
+            }
+        }
+    }
+
+    /// Whether a frame like the one before it starts at `start` and has all arrived. None
+    /// while that cannot be told yet; at the end of a stream what is there is all there is.
+    fn follows(&mut self, start: usize, span: usize, signalling: Signalling) -> Option<bool> {
+        if start + pl::HEADER > self.pending.len() {
+            return self.ending.then_some(false);
+        }
+        self.derotate(start, pl::HEADER, self.frequency, Complex::new(1.0, 0.0));
+        if pl::fit_known(&self.window, signalling)
+            .is_none_or(|header| header.coherence < PRECEDING_HEADER)
+        {
+            return Some(false);
+        }
+        if start + span > self.pending.len() {
+            return self.ending.then_some(false);
+        }
+        Some(true)
+    }
+
+    /// The VL-SNR frame the flywheel expects after one, found by its whole opening wherever
+    /// within the slack that fits best: far below the noise neither a start of frame nor a
+    /// PLHEADER says where it is. None when no such frame is expected or none is there.
+    fn expected_very_low(&mut self, out: &mut Dvbs2Output) -> Option<Taken> {
+        let expected = self.signalling?;
+        self.very_low_set(expected)?;
+        if self.ahead.is_none() {
+            if self.pending.len() < FLYWHEEL_SLACK + vlsnr::KNOWN {
+                return Some(Taken::Wait);
+            }
+            self.ahead = self.best_opening(0, FLYWHEEL_SLACK);
+        }
+        let (at, detection) = self.ahead?;
+        Some(self.take(at, detection, out))
+    }
+
+    /// The opening that fits best at `first` or up to `slack` symbols on.
+    fn best_opening(&mut self, first: usize, slack: usize) -> Option<(usize, Detection)> {
+        let pilots = self.content == Content::Plain;
+        let guess = self.frequency;
+        (first..=first + slack)
+            .filter_map(|at| {
+                let opening = self
+                    .header_search
+                    .open(self.pending.get(at..)?, guess, pilots)?;
+                Some((at, opening))
+            })
+            .max_by(|a, b| a.1.coherence.total_cmp(&b.1.coherence))
+            .map(|(at, opening)| (at, Detection::very_low(opening)))
+    }
+
+    /// `detection` with the opening of its frame read, where it is a VL-SNR frame found by
+    /// its PLHEADER alone.
+    fn opened(&mut self, at: usize, detection: Detection, set: Option<VlSet>) -> Detection {
+        if set.is_none() || detection.opening.is_some() {
+            return detection;
+        }
+        let pilots = self.content == Content::Plain;
+        Detection {
+            opening: self
+                .header_search
+                .open(&self.pending[at..], self.frequency, pilots),
+            ..detection
+        }
+    }
+
+    /// Whether the flywheel expects the next header within [`FLYWHEEL_SLACK`] of the stream's start.
+    fn expecting(&self) -> bool {
+        self.flywheel > 0 && self.content == Content::Plain
+    }
+
+    /// Where within the flywheel's slack the header fits best, so a header that slipped a symbol
+    /// is not read one early from a weaker fit at the first place it was looked for. The whole
+    /// header the last frame signalled fits far more surely than its start of frame alone; the
+    /// start of frame still counts for a stream whose mode changes from frame to frame.
+    fn align(&mut self) -> usize {
+        let mut best = (f32::NEG_INFINITY, 0);
+        for at in 0..=FLYWHEEL_SLACK {
+            self.derotate(at, pl::HEADER, self.frequency, Complex::new(1.0, 0.0));
+            let start = pl::correlate_sof(&self.window).map_or(0.0, |fit| fit.coherence);
+            let whole = self
+                .signalling
+                .and_then(|expected| pl::fit_known(&self.window, expected))
+                .map_or(0.0, |header| header.coherence);
+            let fit = start.max(whole);
+            if fit > best.0 {
+                best = (fit, at);
+            }
+        }
+        best.1
+    }
+
+    /// The VL-SNR set a header opens, if any; in a superframe its pilot bit is not sent.
+    fn very_low_set(&self, signalling: Signalling) -> Option<VlSet> {
+        vlsnr::set_of(if self.content == Content::Extended {
+            Signalling {
+                pilots: true,
+                ..signalling
+            }
+        } else {
+            signalling
+        })
+    }
+
+    /// A header found by its 26-symbol start of frame, its signalling read off the rest; one
+    /// too faint for that goes to [`Self::detect_faint`], and a faint VL-SNR header on to
+    /// [`Self::detect_very_low`], which has 900 more symbols to go by.
+    fn detect_plain(&mut self, at: usize) -> Option<(usize, Detection)> {
+        let guess = self.frequency;
+        let fit = self.header_search.start(&self.pending[at..], guess)?;
+        let expected = self.expecting() && at <= FLYWHEEL_SLACK;
+        let awaited = self.awaited(at);
+        if !expected && awaited.is_none() && fit.coherence < FAINT_START {
+            return None;
+        }
+        if let Some(confirmed) = awaited.and_then(|kept| self.confirm(at, kept)) {
+            return Some(confirmed);
+        }
+        let clear = fit.coherence >= LOCK_COHERENCE;
+        if clear || (expected && fit.coherence >= FLYWHEEL_COHERENCE) {
+            self.derotate(at, pl::HEADER, guess, fit.reference);
+            let read = pl::fit_header(&self.window)
+                .map(|header| header.signalling)
+                .filter(|&read| clear || self.signalling == Some(read));
+            if let Some(signalling) = read {
+                let rotation = pl::header_rotation(&self.window, signalling).filter(|_| clear);
+                let anchor = pl::header_phase(&self.window, signalling).unwrap_or(0.0);
+                let detection = Detection {
+                    signalling,
+                    reference: fit.reference * Complex::from_polar(1.0, anchor),
+                    rotation,
+                    faint: false,
+                    opening: None,
+                    turn: 0.0,
+                };
+                return Some((at, detection));
+            }
+        }
+        self.detect_faint(at, expected)
+    }
+
+    /// The faint header whose frame ends where `at` starts, if one is kept.
+    fn awaited(&self, at: usize) -> Option<(usize, Signalling)> {
+        self.candidates
+            .iter()
+            .copied()
+            .find(|&(start, signalling)| {
+                self.span(signalling, self.very_low_set(signalling))
+                    .is_some_and(|span| start + span == at)
+            })
+    }
+
+    /// The header at `at` matched as a whole, turned by the frequency guess alone.
+    fn whole_header(&mut self, at: usize) -> Option<pl::HeaderFit> {
+        self.derotate(at, pl::HEADER, self.frequency, Complex::new(1.0, 0.0));
+        pl::fit_header(&self.window)
+    }
+
+    /// The frame of the faint header `kept`, now that a header follows it at `at`.
+    fn confirm(&mut self, at: usize, kept: (usize, Signalling)) -> Option<(usize, Detection)> {
+        let (start, signalling) = kept;
+        self.whole_header(at)
+            .filter(|header| header.coherence >= FOLLOWING_HEADER)?;
+        self.derotate(start, pl::HEADER, self.frequency, Complex::new(1.0, 0.0));
+        pl::fit_known(&self.window, signalling).map(|first| (start, Detection::faint(first)))
+    }
+
+    /// A header matched as a whole where its start of frame alone says too little: against
+    /// the header the flywheel expects, or against every header there is. One the flywheel
+    /// did not expect is kept until the header after its frame confirms it, and its frame is
+    /// read then.
+    fn detect_faint(&mut self, at: usize, expected: bool) -> Option<(usize, Detection)> {
+        let header = self.whole_header(at)?;
+        let known = self
+            .signalling
+            .filter(|_| expected)
+            .and_then(|signalling| pl::fit_known(&self.window, signalling))
+            .filter(|known| known.coherence >= FLYWHEEL_COHERENCE);
+        let header = known.unwrap_or(header);
+        if self.very_low_set(header.signalling).is_some() {
+            return None;
+        }
+        if known.is_some() || (expected && header.coherence >= FAINT_HEADER) {
+            return Some((at, Detection::faint(header)));
+        }
+        if header.coherence >= FAINT_HEADER {
+            if self.candidates.len() >= CANDIDATES {
+                self.candidates.remove(0);
+            }
+            self.candidates.push((at, header.signalling));
+        }
+        None
+    }
+
+    /// A VL-SNR frame found by its whole known opening, for one too weak for the start of frame.
+    /// The search moves on to the neighbouring position the opening fits best, since a stream
+    /// whose symbol timing still settles can show one a symbol early as well.
+    fn detect_very_low(&mut self, first: usize) -> Search {
+        match self
+            .header_search
+            .glimpse(&self.pending[first..], self.frequency)
+        {
+            Glimpse::Nothing => return Search::Miss,
+            Glimpse::Partial => return Search::Wait,
+            Glimpse::Opening => {}
+        }
+        if first + PEAK_SLACK + vlsnr::KNOWN > self.pending.len() {
+            return Search::Wait;
+        }
+        self.best_opening(first, PEAK_SLACK)
+            .map_or(Search::Miss, |(at, detection)| Search::Found(at, detection))
+    }
+
+    /// Books the frames a stream passed over while no header was found, `gap` symbols since the
+    /// last frame ended. A gap of many frames is a carrier that went and came back, not a loss.
+    fn count_skipped(&mut self, gap: usize) {
+        if self.last_span == 0 {
+            return;
+        }
+        let frames = (gap + self.last_span / 2) / self.last_span;
+        if frames <= MAX_SKIPPED_FRAMES {
+            self.metrics.frames_bad += u32::try_from(frames).unwrap_or(u32::MAX);
+        }
+    }
+
+    /// The symbols of the frame a header announces, or `None` for one this receiver cannot size.
+    fn span(&self, signalling: Signalling, set: Option<VlSet>) -> Option<usize> {
+        if signalling.is_dummy() {
+            return Some(pl::DUMMY_FRAME);
+        }
+        match (set, ModCod::from_index(signalling.modcod)) {
+            (Some(set), _) => Some(if self.content == Content::Extended {
+                vlsnr::superframe_symbols(set)
+            } else {
+                vlsnr::frame_symbols(set)
+            }),
+            (None, Some(modcod)) => Some(pl::frame_symbols(
+                modcod.slots(signalling.short),
+                signalling.pilots && self.content == Content::Plain,
+            )),
+            (None, None) => super::s2x::reserved_symbols(signalling.code()),
+        }
+    }
+
+    /// Reads the frame `detection` opens. One opened on a faint header before anything locked
+    /// is a guess: if it does not decode no frame is booked lost, as none would be had the
+    /// header gone unseen.
+    fn open_frame(
+        &mut self,
+        at: usize,
+        span: usize,
+        detection: Detection,
+        set: Option<VlSet>,
+        out: &mut Dvbs2Output,
+    ) {
+        let guessed = detection.faint && self.good == 0;
+        let lost = self.metrics.frames_bad;
+        self.read_frame(at, span, detection, set, out);
+        if guessed && self.good == 0 {
+            self.metrics.frames_bad = lost;
+        }
+    }
+
+    fn read_frame(
+        &mut self,
+        at: usize,
+        span: usize,
+        detection: Detection,
+        set: Option<VlSet>,
+        out: &mut Dvbs2Output,
+    ) {
+        let signalling = detection.signalling;
+        self.signalling = Some(signalling);
+        if let Some(set) = set {
+            match detection.opening.filter(|opening| opening.mode.set == set) {
+                Some(opening) => {
+                    let turn = self.frequency + opening.rotation;
+                    self.derotate(at, span, turn, opening.reference);
+                    self.measure(signalling);
+                    self.consume_very_low(opening, out);
+                }
+                None => self.fail(),
+            }
+            return;
+        }
+        self.turn = detection.turn;
+        let reference = detection.reference * Complex::from_polar(1.0, -self.turn * HEADER_MIDDLE);
+        self.derotate(at, span, self.frequency + self.turn, reference);
+        self.measure(signalling);
+        match ModCod::from_index(signalling.modcod) {
+            Some(modcod) => {
+                let payload_signalling = Signalling {
+                    pilots: signalling.pilots && self.content == Content::Plain,
+                    ..signalling
+                };
+                self.consume(
+                    payload_signalling,
+                    modcod,
+                    modcod.slots(signalling.short),
+                    out,
+                );
+            }
+            None => {
+                self.metrics.frames_skipped += 1;
+            }
+        }
     }
 
     fn anchor(&mut self, at: usize, len: usize) {
@@ -673,20 +1410,39 @@ impl Dvbs2Decoder {
                 [] => 0.0,
             }
         } else {
-            phase_at(&self.block_phases, position - pl::HEADER)
+            phase_at(&self.block_phases, POWER_BLOCK, position - pl::HEADER)
         };
         let turns = ((phase - predicted) / std::f32::consts::TAU).round();
         self.anchors
             .push((position, phase - turns * std::f32::consts::TAU));
     }
 
-    fn track_phase(&mut self, signalling: Signalling, slots: usize, modulation: Modulation) {
+    /// Turns the frame upright between its header and its pilot blocks. Where a power of the
+    /// payload between them is clear, it says which way round each pilot's phase went. A
+    /// frame at `faint` SNR is read off its pilots alone, summed with their neighbours, and
+    /// the turn they share is returned.
+    fn track_phase(
+        &mut self,
+        signalling: Signalling,
+        slots: usize,
+        modulation: Modulation,
+        faint: Option<f32>,
+    ) -> Option<f32> {
         self.block_phases.clear();
+        if let Some(snr) = faint {
+            return Some(self.follow_pilots(slots, snr));
+        }
         if signalling.pilots
             && let (Some(order), Some(codec)) = (power_order(modulation), &self.codec)
         {
             let reference = codec.constellation.point(0).powi(order);
-            power_phases(&self.frame, order, reference, &mut self.block_phases);
+            power_phases(
+                &self.frame,
+                order,
+                reference,
+                POWER_BLOCK,
+                &mut self.block_phases,
+            );
         }
         self.anchors.clear();
         self.anchors.push((pl::HEADER / 2, 0.0));
@@ -696,6 +1452,62 @@ impl Dvbs2Decoder {
             }
         }
         self.interpolate();
+        None
+    }
+
+    fn follow_pilots(&mut self, slots: usize, snr: f32) -> f32 {
+        let header = self
+            .signalling
+            .map_or(Complex::new(0.0, 0.0), |signalling| {
+                pl::correlate(&self.window, &pl::known_header(signalling)).0
+            });
+        self.sums.clear();
+        self.sums.push((pl::HEADER / 2, header));
+        for block in 1..=pl::pilot_blocks(slots) {
+            let start = pl::pilot_block_start(block);
+            self.sums.push((
+                pl::HEADER + start + pl::PILOT_LENGTH / 2,
+                pl::pilot_sum(&self.frame[start..start + pl::PILOT_LENGTH]),
+            ));
+        }
+        let share =
+            pl::PILOT_LENGTH as f32 / (pl::PILOT_PERIOD * pl::SLOT + pl::PILOT_LENGTH) as f32;
+        self.follow_sums(known_reach(snr, share), WIDEST_DRIFT, 1.0)
+    }
+
+    /// Turns a faint QPSK frame without pilots upright by the fourth power of its symbols,
+    /// each block summed with its neighbours out to `reach`, the header saying which of the
+    /// four ways round it starts.
+    fn follow_quartic(&mut self, reference: Complex<f32>, reach: usize, level: Level) -> f32 {
+        let signal = (level.gain * level.gain).recip();
+        let header = quartic_weight(pl::HEADER, level.noise, signal);
+        self.sums.clear();
+        self.sums.push((pl::HEADER / 2, Complex::new(header, 0.0)));
+        power_sums(&self.frame, 4, reference, pl::HEADER, &mut self.sums);
+        self.follow_sums(reach, WIDEST_QUARTIC_DRIFT, 4.0)
+    }
+
+    /// Turns the frame upright by the phases [`follow`] reads off `self.sums`, which hold
+    /// `order` times the carrier's phase, and returns the turn left in the frame before.
+    fn follow_sums(&mut self, reach: usize, widest: f32, order: f32) -> f32 {
+        let turn = follow(
+            &self.sums,
+            reach,
+            widest,
+            &mut self.turned,
+            &mut self.anchors,
+        ) / order;
+        for anchor in &mut self.anchors {
+            anchor.1 /= order;
+        }
+        let end = pl::HEADER + self.frame.len();
+        if let Some(&(last, phase)) = self.anchors.last()
+            && last < end
+        {
+            self.anchors.push((end, phase + turn * (end - last) as f32));
+        }
+        self.interpolate();
+        turn
     }
 
     fn interpolate(&mut self) {
@@ -716,95 +1528,92 @@ impl Dvbs2Decoder {
         }
     }
 
-    fn consume_very_low(&mut self, out: &mut Dvbs2Output) {
+    /// Reads the VL-SNR frame behind `opening`, turned upright by it and the pilots after.
+    fn consume_very_low(&mut self, opening: Opening, out: &mut Dvbs2Output) {
+        let mode = opening.mode;
+        reuse(
+            &mut self.very_low,
+            &mut self.very_lows,
+            |codec| codec.mode == mode,
+            || VlSnrCodec::new(mode),
+        );
+        let Some(mut codec) = self.very_low.take() else {
+            self.fail();
+            return;
+        };
+        codec.arrange(self.content == Content::Extended);
         self.frame.clear();
         self.frame.extend_from_slice(&self.window[pl::HEADER..]);
-        let Some((index, confidence)) = vlsnr::read_header(&self.frame) else {
-            self.fail();
-            return;
-        };
-        if confidence < VLSNR_CONFIDENCE {
-            self.fail();
-            return;
-        }
-        let Some(mode) = VlMode::from_header(index) else {
-            self.fail();
-            return;
-        };
-        if self
-            .very_low
-            .as_ref()
-            .is_none_or(|codec| codec.mode != mode)
-        {
-            self.very_low = VlSnrCodec::new(mode);
-        }
-        if let Some(codec) = &mut self.very_low {
-            codec.layout = if self.content == Content::Extended {
-                vlsnr::superframe_layout(mode.set)
-            } else {
-                vlsnr::layout(mode.set)
-            };
-        }
-        let Some(codec) = &mut self.very_low else {
-            self.fail();
-            return;
-        };
         vlsnr::scramble(
             &mut self.scrambler,
-            &codec.layout,
+            codec.layout(),
             mode.carrier,
             &mut self.frame,
             false,
         );
-        let layout = codec.layout.clone();
-        self.anchors.clear();
-        self.anchors.push((pl::HEADER / 2, 0.0));
-        let mut at = 0;
-        for piece in &layout {
-            if piece.is_pilot() {
-                self.anchor(at, piece.len());
-            }
-            at += piece.len();
-        }
-        self.interpolate();
-        self.payload.clear();
-        let mut at = 0;
-        for piece in &layout {
-            if let Piece::Payload(len) = piece {
-                self.payload.extend_from_slice(&self.frame[at..at + len]);
-            }
-            at += piece.len();
-        }
+        let drift = self.follow_very_low(codec.layout(), opening);
+        self.residual = Some(opening.rotation + drift);
         self.tap
             .keep(Tapped::VeryLow(mode), mode.carrier, &self.payload);
-        if let Some(codec) = &mut self.very_low {
-            codec.layout = if self.content == Content::Extended {
-                vlsnr::superframe_layout(mode.set)
-            } else {
-                vlsnr::layout(mode.set)
-            };
-        }
-        let Some(codec) = &mut self.very_low else {
-            self.fail();
-            return;
-        };
-        match codec.decode(&self.payload) {
-            Some(data) => {
+        let decoded = codec.decode(&self.payload, &mut self.scratch);
+        self.very_low = Some(codec);
+        match decoded {
+            Some(()) => {
                 self.metrics.frames_ok += 1;
                 self.good = self.good.saturating_add(1);
-                self.deliver(&data, out);
+                self.tuned = true;
+                self.frequency += opening.rotation + drift;
+                self.deliver(out);
             }
             None => self.fail(),
         }
     }
 
+    /// Turns a descrambled VL-SNR frame upright by its opening and its pilot blocks, gathers
+    /// its payload and returns the turn the frame still had.
+    fn follow_very_low(&mut self, layout: &[Piece], opening: Opening) -> f32 {
+        self.block_phases.clear();
+        self.sums.clear();
+        self.sums
+            .push((vlsnr::KNOWN / 2, Complex::new(opening.weight, 0.0)));
+        let (mut at, mut pilots) = (0, 0);
+        for piece in layout {
+            if piece.is_pilot() {
+                self.sums.push((
+                    pl::HEADER + at + piece.len() / 2,
+                    pl::pilot_sum(&self.frame[at..at + piece.len()]),
+                ));
+                pilots += piece.len();
+            }
+            at += piece.len();
+        }
+        let share = pilots as f32 / at.max(1) as f32;
+        let drift = self.follow_sums(known_reach(opening.snr(), share), WIDEST_DRIFT, 1.0);
+        self.payload.clear();
+        let mut at = 0;
+        for piece in layout {
+            if let Piece::Payload(len) = piece {
+                self.payload.extend_from_slice(&self.frame[at..at + len]);
+            }
+            at += piece.len();
+        }
+        drift
+    }
+
+    /// Books a frame lost. A second in a row says the carrier may have moved, so the next is
+    /// surveyed again.
     fn fail(&mut self) {
         self.transport.reset();
         self.metrics.frames_bad += 1;
+        if self.good == 0 {
+            self.tuned = false;
+        }
         self.good = 0;
     }
 
-    fn deliver(&mut self, data: &sdrmm_modem::dvb::bb::BaseBandData, out: &mut Dvbs2Output) {
+    /// Hands on the base band frame last read into the scratch.
+    fn deliver(&mut self, out: &mut Dvbs2Output) {
+        let data = &self.scratch.data;
         self.stream = Some(data.header.kind);
         self.isi = (!data.header.single).then_some(data.header.isi);
         if !data.header.single {
@@ -827,7 +1636,14 @@ impl Dvbs2Decoder {
                 return;
             }
             self.transport_isi = Some(isi);
-            self.metrics.transport_errors += self.transport.push(data, &mut out.packets);
+            let lost = self
+                .transport
+                .push(data, &mut Unbounded(&mut out.packets))
+                .map_or(1, |report| report.errors());
+            self.metrics.transport_errors = self
+                .metrics
+                .transport_errors
+                .saturating_add(u32::try_from(lost).unwrap_or(u32::MAX));
         }
     }
 
@@ -838,13 +1654,13 @@ impl Dvbs2Decoder {
         slots: usize,
         out: &mut Dvbs2Output,
     ) {
-        if self
-            .codec
-            .as_ref()
-            .is_none_or(|codec| codec.modcod != modcod || codec.short != signalling.short)
-        {
-            self.codec = Codec::new(modcod, signalling.short);
-        }
+        let short = signalling.short;
+        reuse(
+            &mut self.codec,
+            &mut self.codecs,
+            |codec| codec.modcod == modcod && codec.short == short,
+            || Codec::new(modcod, short),
+        );
         if self.codec.is_none() {
             self.fail();
             return;
@@ -853,14 +1669,36 @@ impl Dvbs2Decoder {
         self.frame.extend_from_slice(&self.window[pl::HEADER..]);
         self.scrambler.reset();
         self.scrambler.descramble(&mut self.frame);
-        let coarse = match (power_order(modcod.modulation), &self.codec) {
-            (Some(order), Some(codec)) if self.content == Content::Plain => {
-                let reference = codec.constellation.point(0).powi(order);
-                self.coarse.remove(&mut self.frame, order, reference)
+        let widest = if self.tuned || self.turn != 0.0 {
+            WIDEST_DRIFT
+        } else {
+            f32::INFINITY
+        };
+        let coarse = match power_order(modcod.modulation) {
+            Some(order) if self.content == Content::Plain => {
+                self.coarse
+                    .remove(&mut self.frame, order, HEADER_LEAD, widest)
             }
             _ => 0.0,
         };
-        self.track_phase(signalling, slots, modcod.modulation);
+        let Some(level) = self
+            .codec
+            .as_ref()
+            .map(|codec| Level::of_moments(&self.frame, codec.constellation.kurtosis()))
+        else {
+            self.fail();
+            return;
+        };
+        let bare = !signalling.pilots && modcod.modulation == Modulation::Qpsk;
+        let reach = quartic_reach(level.noise).filter(|_| bare);
+        let followed = if let (Some(reach), Some(codec)) = (reach, &self.codec) {
+            let reference = codec.constellation.point(0).powi(4);
+            Some(self.follow_quartic(reference, reach, level))
+        } else {
+            let faint = (signalling.pilots && level.noise > FAINT_NOISE)
+                .then(|| level.noise.max(f32::MIN_POSITIVE).recip());
+            self.track_phase(signalling, slots, modcod.modulation, faint)
+        };
         self.payload.clear();
         let mut cursor = 0;
         for slot in 0..slots {
@@ -875,50 +1713,69 @@ impl Dvbs2Decoder {
             self.fail();
             return;
         };
-        self.residual = if signalling.pilots {
+        self.residual = if let Some(drift) = followed {
+            Some(coarse + drift)
+        } else if signalling.pilots {
             Some(coarse + anchored_drift(&self.anchors))
         } else if let Some(order) = power_order(modcod.modulation) {
             let reference = codec.constellation.point(0).powi(order);
-            Some(coarse + track_power(&mut self.payload, order, reference, &mut self.block_phases))
+            let drift = track_power(
+                &mut self.payload,
+                order,
+                reference,
+                POWER_BLOCK,
+                &mut self.block_phases,
+            );
+            Some(coarse + drift)
         } else {
             track_decisions(&mut self.payload, &codec.constellation);
             None
         };
         self.tap
             .keep(Tapped::Plain(modcod), Carrier::Qpsk, &self.payload);
-        self.llrs.clear();
-        demodulate(&self.payload, &codec.constellation, NOISE, &mut self.llrs);
+        let scratch = &mut self.scratch;
+        scratch.llrs.clear();
+        Carrier::Qpsk.soft(&self.payload, &codec.constellation, &mut scratch.llrs);
         match super::s2x::mode(modcod.index) {
-            Some(mode) => mode.deinterleave(&self.llrs, &mut self.ordered),
+            Some(mode) => mode.deinterleave(&scratch.llrs, &mut scratch.ordered),
             None => deinterleave(
-                &self.llrs,
+                &scratch.llrs,
                 modcod.modulation,
                 modcod.rate,
-                &mut self.ordered,
+                &mut scratch.ordered,
             ),
         }
-        self.bits.clear();
-        let Some(iterations) = codec.ldpc.decode(&self.ordered, &mut self.bits) else {
+        let Some(iterations) = scratch.decode(&codec.ldpc) else {
             self.fail();
             return;
         };
         self.metrics.iterations += iterations as u32;
-        let Some(corrected) = codec.bch.decode(&mut self.bits) else {
+        let Some(corrected) = codec.bch.decode(&mut scratch.bits) else {
             self.fail();
             return;
         };
         self.metrics.corrected_bits += corrected as u32;
-        self.bits.truncate(codec.bch.message());
-        let Some(data) = codec.baseband.read(&self.bits) else {
+        scratch.bits.truncate(codec.bch.message());
+        if codec
+            .baseband
+            .read_into(&mut scratch.bits, &mut scratch.data)
+            .is_none()
+        {
             self.fail();
             return;
-        };
+        }
         self.metrics.frames_ok += 1;
         self.good = self.good.saturating_add(1);
+        self.tuned = true;
         if let Some(residual) = self.residual {
-            self.frequency += RESIDUAL_GAIN * residual;
+            let gain = if self.good == 1 {
+                ACQUIRE_GAIN
+            } else {
+                RESIDUAL_GAIN
+            };
+            self.frequency += self.turn + gain * residual;
         }
-        self.deliver(&data, out);
+        self.deliver(out);
     }
 }
 
@@ -997,6 +1854,7 @@ pub(crate) fn scoped(
 mod tests {
     use super::*;
     use sdrmm_modem::dvb::SYNC;
+    use sdrmm_modem::dvb::bb::{Framing, Iscr};
 
     fn transport(count: usize, seed: u32) -> Vec<[u8; PACKET]> {
         let mut state = seed | 1;
@@ -1049,25 +1907,30 @@ mod tests {
         (sent, received.packets)
     }
 
-    #[test]
-    fn transport_reassembly_handles_partial_packets_and_frames_without_a_sync_byte() {
+    /// Sends `packets` in frames of alternately 73 and 511 field bytes, so packets straddle
+    /// frames and some frames hold no packet start, and returns what the decoder hands on.
+    fn split_across_frames(packets: &[[u8; PACKET]], high_efficiency: bool) -> Dvbs2Decoder {
         use sdrmm_modem::dvb::bb::{self, BaseBandHeader};
         let mode = ModCod::find(Modulation::Qpsk, Rate::R1_2).unwrap();
         let mut encoder = Dvbs2Encoder::new(mode, true, false).unwrap();
-        let packets = transport(11, 63917);
         let mut adapted = Vec::new();
         let mut carry = 0;
-        for packet in &packets {
-            adapted.push(carry);
+        for packet in packets {
+            if !high_efficiency {
+                adapted.push(carry);
+            }
             adapted.extend_from_slice(&packet[1..]);
             carry = bb::crc8(&packet[1..]);
         }
-        adapted.push(carry);
+        if !high_efficiency {
+            adapted.push(carry);
+        }
+        let period = PACKET - usize::from(high_efficiency);
         let mut symbols = Vec::new();
         let mut offset = 0;
         while offset < adapted.len() {
             let count = (if offset % 2 == 0 { 73 } else { 511 }).min(adapted.len() - offset);
-            let distance = (PACKET - offset % PACKET) % PACKET;
+            let distance = (period - offset % period) % period;
             let header = BaseBandHeader {
                 data_field_bits: (count * 8) as u16,
                 sync_distance: if distance < count {
@@ -1075,7 +1938,17 @@ mod tests {
                 } else {
                     u16::MAX
                 },
+                high_efficiency,
                 ..Default::default()
+            };
+            let header = if high_efficiency {
+                BaseBandHeader {
+                    user_packet_bits: 0,
+                    sync: 0,
+                    ..header
+                }
+            } else {
+                header
             };
             let mut frame = Vec::new();
             bb::unpack(&header.bytes(), &mut frame);
@@ -1088,9 +1961,23 @@ mod tests {
         let mut decoder = Dvbs2Decoder::new();
         let mut output = Dvbs2Output::default();
         drive(&symbols, &mut decoder, &mut output);
-        assert_eq!(output.packets, packets);
+        assert_eq!(output.packets, packets, "high efficiency {high_efficiency}");
+        decoder
+    }
+
+    #[test]
+    fn transport_reassembly_handles_partial_packets_and_frames_without_a_sync_byte() {
+        let decoder = split_across_frames(&transport(11, 63917), false);
         assert_eq!(decoder.metrics.transport_errors, 0);
         assert_eq!(decoder.metrics.frames_bad, 0);
+    }
+
+    #[test]
+    fn a_high_efficiency_transport_stream_is_delivered() {
+        let decoder = split_across_frames(&transport(11, 71), true);
+        assert_eq!(decoder.metrics.transport_errors, 0);
+        assert_eq!(decoder.metrics.frames_bad, 0);
+        assert_eq!(decoder.metrics.frames_skipped, 0);
     }
 
     #[test]
@@ -1522,6 +2409,354 @@ mod tests {
         let mut received = Dvbs2Output::default();
         drive(&turned, &mut decoder, &mut received);
         assert_tail(&sent, &received.packets, 2 * encoder.capacity(), "BPSK 1/3");
+    }
+
+    /// Packets with two null packets in every five, ending on two that are not.
+    fn sparse(count: usize, seed: u32) -> Vec<[u8; PACKET]> {
+        let mut packets = transport(count, seed);
+        for (index, packet) in packets.iter_mut().enumerate().take(count - 2) {
+            if index % 5 >= 3 {
+                *packet = sdrmm_modem::mpegts::null_packet();
+            }
+        }
+        packets
+    }
+
+    /// The symbols of `sent` laid end to end into frames by `framing`.
+    fn framed(
+        encoder: &mut Dvbs2Encoder,
+        framing: Framing,
+        sent: &[[u8; PACKET]],
+    ) -> Vec<Complex<f32>> {
+        let mut writer = TransportWriter::new(framing);
+        let mut symbols = Vec::new();
+        for packet in sent {
+            writer.push(packet);
+            while encoder.transport(&mut writer, false, &mut symbols) {}
+        }
+        while encoder.transport(&mut writer, true, &mut symbols) {}
+        symbols
+    }
+
+    const FRAMINGS: [Framing; 5] = [
+        Framing {
+            high_efficiency: false,
+            null_deletion: false,
+            iscr: None,
+            stream: None,
+        },
+        Framing {
+            high_efficiency: false,
+            null_deletion: true,
+            iscr: Some(Iscr {
+                long: false,
+                step: 211,
+            }),
+            stream: None,
+        },
+        Framing {
+            high_efficiency: true,
+            null_deletion: false,
+            iscr: None,
+            stream: None,
+        },
+        Framing {
+            high_efficiency: true,
+            null_deletion: true,
+            iscr: None,
+            stream: None,
+        },
+        Framing {
+            high_efficiency: true,
+            null_deletion: false,
+            iscr: Some(Iscr {
+                long: true,
+                step: 211,
+            }),
+            stream: Some(3),
+        },
+    ];
+
+    #[test]
+    fn every_stream_framing_round_trips_in_short_and_normal_frames() {
+        let modcod = ModCod::find(Modulation::Qpsk, Rate::R1_2).expect("QPSK 1/2");
+        for short in [true, false] {
+            for framing in FRAMINGS {
+                let mut encoder = Dvbs2Encoder::new(modcod, short, !short).expect("an encoder");
+                let sent = sparse(60, 83);
+                let symbols = framed(&mut encoder, framing, &sent);
+                let frames =
+                    (symbols.len() / pl::frame_symbols(modcod.slots(short), !short)) as u32;
+                let mut decoder = Dvbs2Decoder::new();
+                let mut received = Dvbs2Output::default();
+                drive(&symbols, &mut decoder, &mut received);
+                let what = format!("{framing:?} short={short}");
+                assert_eq!(decoder.metrics.frames_ok, frames, "{what}");
+                assert!(
+                    frames >= if short { 8 } else { 2 },
+                    "{what}: {frames} frames"
+                );
+                assert_eq!(decoder.metrics.frames_bad, 0, "{what}");
+                assert_eq!(decoder.metrics.transport_errors, 0, "{what}");
+                assert_eq!(decoder.stream, Some(StreamKind::Transport), "{what}");
+                assert_eq!(decoder.isi, framing.stream, "{what}");
+                let held = usize::from(!framing.high_efficiency);
+                assert_eq!(received.packets, sent[..sent.len() - held], "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_very_low_signal_frame_carries_a_high_efficiency_stream() {
+        use super::super::vlsnr::{VlMode, VlSnrEncoder};
+
+        let mode = VlMode::from_header(9).expect("BPSK 1/5");
+        let mut encoder = VlSnrEncoder::new(mode).expect("an encoder");
+        let framing = Framing {
+            high_efficiency: true,
+            null_deletion: true,
+            ..Framing::default()
+        };
+        let mut writer = TransportWriter::new(framing);
+        let sent = sparse(9, 47);
+        for packet in &sent {
+            writer.push(packet);
+        }
+        let mut symbols = Vec::new();
+        while encoder.transport(&mut writer, true, &mut symbols) {}
+        let mut decoder = Dvbs2Decoder::new();
+        let mut received = Dvbs2Output::default();
+        drive(&symbols, &mut decoder, &mut received);
+        assert_eq!(received.packets, sent);
+        assert_eq!(decoder.metrics.frames_bad, 0);
+        assert!(decoder.metrics.frames_ok >= 3);
+    }
+
+    #[test]
+    fn one_transport_stream_is_picked_from_several() {
+        let modcod = ModCod::find(Modulation::Psk8, Rate::R2_3).expect("8PSK 2/3");
+        let mut encoder = Dvbs2Encoder::new(modcod, true, true).expect("an encoder");
+        let streams = [(5u8, transport(40, 5)), (9u8, transport(40, 9))];
+        let mut writers = streams.clone().map(|(stream, packets)| {
+            let mut writer = TransportWriter::new(Framing {
+                high_efficiency: true,
+                stream: Some(stream),
+                ..Framing::default()
+            });
+            for packet in &packets {
+                writer.push(packet);
+            }
+            writer
+        });
+        let mut symbols = Vec::new();
+        let mut frames = 0;
+        while writers.iter_mut().fold(false, |sent, writer| {
+            encoder.transport(writer, true, &mut symbols) | sent
+        }) {
+            frames += 1;
+        }
+        for (stream, sent) in &streams {
+            let mut decoder = Dvbs2Decoder::new();
+            decoder.select(Some(*stream));
+            let mut received = Dvbs2Output::default();
+            drive(&symbols, &mut decoder, &mut received);
+            assert_eq!(&received.packets, sent, "stream {stream}");
+            assert_eq!(decoder.metrics.frames_skipped, frames, "stream {stream}");
+            assert_eq!(decoder.streams().len(), 2);
+        }
+    }
+
+    #[test]
+    fn a_high_efficiency_generic_stream_hands_over_its_datagrams() {
+        use super::super::gse::GseWriter;
+
+        let modcod = ModCod::find(Modulation::Qpsk, Rate::R3_4).expect("QPSK 3/4");
+        for short in [true, false] {
+            let mut encoder = Dvbs2Encoder::new(modcod, short, false).expect("an encoder");
+            let mut symbols = Vec::new();
+            let sent: Vec<GsePdu> = (0..4u8)
+                .map(|round| datagram(0x0800, &[round, 1, 2], 300, u32::from(round) + 7))
+                .collect();
+            for pdu in &sent {
+                let mut field = Vec::new();
+                GseWriter::whole(pdu, &mut field);
+                GseWriter::pad(&mut field, encoder.field_bytes());
+                assert!(encoder.generic_high_efficiency(&field, None, &mut symbols));
+            }
+            let too_long = vec![0; encoder.field_bytes() + 1];
+            assert!(!encoder.generic_high_efficiency(&too_long, None, &mut symbols));
+            let mut decoder = Dvbs2Decoder::new();
+            let mut received = Dvbs2Output::default();
+            drive(&symbols, &mut decoder, &mut received);
+            assert_eq!(received.pdus, sent, "short={short}");
+            assert_eq!(decoder.stream, Some(StreamKind::HighEfficiency));
+            assert_eq!(decoder.metrics.frames_bad, 0);
+        }
+    }
+
+    #[test]
+    fn dummy_frames_are_stepped_over_without_losing_the_flywheel() {
+        let modcod = ModCod::find(Modulation::Qpsk, Rate::R1_2).expect("QPSK 1/2");
+        let mut encoder = Dvbs2Encoder::new(modcod, true, false).expect("a supported mode");
+        let sent = transport(3 * encoder.capacity(), 71);
+        let mut symbols = Vec::new();
+        for chunk in sent.chunks(encoder.capacity()) {
+            let start = symbols.len();
+            encoder.frame(chunk, &mut symbols);
+            if start > 0 {
+                for index in [1, 5, 9, 13, 17] {
+                    symbols[start + index] = -symbols[start + index];
+                }
+            }
+            let length = symbols.len();
+            encoder.dummy(&mut symbols);
+            assert_eq!(symbols.len() - length, pl::DUMMY_FRAME);
+        }
+        let mut decoder = Dvbs2Decoder::new();
+        let mut received = Dvbs2Output::default();
+        drive(&symbols, &mut decoder, &mut received);
+        assert_eq!(received.packets, sent[..sent.len() - 1]);
+        assert_eq!(decoder.metrics.frames_ok, 3);
+        assert_eq!(decoder.metrics.frames_bad, 0);
+        assert_eq!(decoder.metrics.frames_skipped, 0);
+        assert_eq!(
+            decoder.signalling,
+            Some(Signalling {
+                modcod: modcod.index,
+                short: true,
+                pilots: false
+            })
+        );
+    }
+
+    #[test]
+    fn the_snr_is_read_off_the_header_whatever_the_constellation() {
+        use sdrmm_modem_test_support::ber::{
+            impair::{Awgn, Impairment},
+            rng::Rng,
+        };
+
+        for (modulation, rate, es_n0_db) in [
+            (Modulation::Qpsk, Rate::R3_4, 10.0f32),
+            (Modulation::Apsk16, Rate::R2_3, 14.0),
+            (Modulation::Apsk32, Rate::R3_4, 18.0),
+        ] {
+            let modcod = ModCod::find(modulation, rate).expect("a catalogued mode");
+            let mut encoder = Dvbs2Encoder::new(modcod, false, true).expect("a supported mode");
+            let mut symbols = Vec::new();
+            for chunk in transport(4 * encoder.capacity(), 73).chunks(encoder.capacity()) {
+                encoder.frame(chunk, &mut symbols);
+            }
+            let sigma = (10f64.powf(-f64::from(es_n0_db) / 10.0) / 2.0).sqrt();
+            Awgn::with_sigma(sigma).apply(&mut symbols, &mut Rng::new(9));
+            let mut decoder = Dvbs2Decoder::new();
+            let mut received = Dvbs2Output::default();
+            drive(&symbols, &mut decoder, &mut received);
+            let snr = decoder.snr_db().expect("a header was read");
+            assert!(
+                (snr - es_n0_db).abs() < 2.0,
+                "{modulation:?}: {snr} dB, sent at {es_n0_db} dB"
+            );
+        }
+    }
+
+    #[test]
+    fn derotation_keeps_the_exact_turn_over_a_whole_frame() {
+        let span = vlsnr::superframe_symbols(VlSet::One);
+        let rotation = 0.004f32;
+        let reference = Complex::from_polar(1.0, 0.7);
+        let mut decoder = Dvbs2Decoder::new();
+        decoder.pending = vec![Complex::new(1.0, 0.0); span];
+        decoder.derotate(0, span, rotation, reference);
+        assert_eq!(decoder.window.len(), span);
+        for (index, &symbol) in decoder.window.iter().enumerate() {
+            let angle = -f64::from(rotation) * index as f64 - 0.7;
+            let want = Complex::new(angle.cos() as f32, angle.sin() as f32);
+            assert!(
+                (symbol - want).norm() < 1e-3,
+                "{index}: {symbol} for {want}"
+            );
+        }
+    }
+
+    #[test]
+    fn alternating_modes_build_each_codec_once() {
+        let mut built = 0;
+        let mut current = None;
+        let mut kept = Vec::new();
+        for wanted in [1u8, 2, 1, 2, 3, 1, 3, 2] {
+            reuse(
+                &mut current,
+                &mut kept,
+                |&have| have == wanted,
+                || {
+                    built += 1;
+                    Some(wanted)
+                },
+            );
+            assert_eq!(current, Some(wanted));
+        }
+        assert_eq!(built, 3);
+        assert_eq!(kept, [1, 3]);
+    }
+
+    /// The room a receiver holds: its codecs, and the buffers a frame is read in.
+    fn room(decoder: &Dvbs2Decoder) -> [usize; 12] {
+        [
+            decoder.codecs.len() + usize::from(decoder.codec.is_some()),
+            decoder.very_lows.len() + usize::from(decoder.very_low.is_some()),
+            decoder.xfecs.len() + usize::from(decoder.xfec.is_some()),
+            decoder.codecs.capacity(),
+            decoder.very_lows.capacity(),
+            decoder.pending.capacity(),
+            decoder.window.capacity(),
+            decoder.frame.capacity(),
+            decoder.payload.capacity(),
+            decoder.scratch.llrs.capacity(),
+            decoder.scratch.bits.capacity(),
+            decoder.scratch.data.field.capacity(),
+        ]
+    }
+
+    #[test]
+    fn a_held_receiver_builds_and_grows_nothing_when_frames_of_any_mode_arrive() {
+        use super::super::vlsnr::{CATALOGUE, VlSnrEncoder};
+
+        let mut symbols = Vec::new();
+        for (modulation, rate, short) in [
+            (Modulation::Qpsk, Rate::R1_4, false),
+            (Modulation::Apsk32, Rate::R9_10, false),
+            (Modulation::Psk8, Rate::R3_5, true),
+        ] {
+            let modcod = ModCod::find(modulation, rate).expect("a catalogued mode");
+            let mut encoder = Dvbs2Encoder::new(modcod, short, true).expect("an encoder");
+            for _ in 0..2 {
+                encoder.frame(&transport(encoder.capacity(), 81), &mut symbols);
+            }
+        }
+        let mut very_low = VlSnrEncoder::new(CATALOGUE[0]).expect("an encoder");
+        for _ in 0..2 {
+            very_low.frame(&transport(very_low.capacity(), 83), &mut symbols);
+        }
+        let mut decoder = Dvbs2Decoder::new();
+        decoder.hold(4_096);
+        let held = room(&decoder);
+        assert!(held[0] > 100, "{} codecs", held[0]);
+        assert_eq!(held[1], CATALOGUE.len());
+        assert_eq!(held[2], 0);
+        let mut received = Dvbs2Output::holding();
+        for block in symbols.chunks(4_096) {
+            received.clear();
+            decoder.push(block, &mut received);
+        }
+        assert_eq!(decoder.metrics.frames_ok, 8);
+        assert_eq!(decoder.metrics.frames_bad, 0);
+        assert_eq!(room(&decoder), held);
+        decoder.reset();
+        assert_eq!(room(&decoder), held);
+        decoder.superframes(true);
+        assert_eq!(room(&decoder)[2], coding::every().len());
+        assert_eq!(room(&decoder)[..2], held[..2]);
     }
 
     #[test]

@@ -51,6 +51,40 @@ describe("needsOf", () => {
     });
   });
 
+  it("names a tagged value by its option and spells one without an option out", () => {
+    const mode: SettingField = {
+      key: "mode",
+      label: "Mode",
+      control: {
+        type: "choice",
+        options: [
+          { value: { type: "fm" }, label: "FM" },
+          { value: { type: "am" }, label: "AM" },
+        ],
+      },
+    };
+    const deviation: SettingField = {
+      key: "deviation",
+      label: "Deviation",
+      when: [{ key: "mode", any_of: [{ type: "fm" }, { type: "wfm" }] }],
+      control: { type: "number" },
+    };
+    expect(needsOf([mode, deviation], { mode: { type: "am" } }, deviation)?.hint).toBe(
+      'Set Mode to FM or {"type":"wfm"}',
+    );
+  });
+
+  it("names an on/off value the way its dropdown does", () => {
+    const level: SettingField = {
+      key: "level",
+      label: "Level",
+      when: [{ key: "emphasis", any_of: [true] }],
+      control: { type: "number" },
+    };
+    const form = [FORM[3] as SettingField, level];
+    expect(needsOf(form, { emphasis: false }, level)?.hint).toBe("Set Emphasis to On");
+  });
+
   it("asks for nothing once the field applies", () => {
     expect(needsOf(FORM, { tone: "ctcss" }, FORM[2] as SettingField)).toBeNull();
   });

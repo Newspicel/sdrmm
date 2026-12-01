@@ -22,6 +22,8 @@ const BATCH_OUTPUTS: usize = 128;
 /// The cubic interpolator's reach, in samples at its input rate.
 const CUBIC_SPAN: f64 = 4.0;
 const MIN_FILTERED_UPSAMPLING: f64 = 2.0;
+/// Outputs a block may yield beyond its share, the rate change starting mid-step.
+const OUTPUT_SLACK: usize = 2;
 /// A rate ratio this close to one needs no resampler.
 const UNITY_TOLERANCE: f64 = 1e-12;
 #[cfg(target_arch = "x86_64")]
@@ -62,6 +64,8 @@ pub struct Ddc {
     staged: Vec<Complex<f32>>,
     batch: usize,
     settling: usize,
+    /// Output samples per input sample.
+    ratio: f64,
 }
 
 impl Ddc {
@@ -130,10 +134,12 @@ impl Ddc {
         }
         let ratio = output_rate / rate;
         span += fraction_span(ratio) * input_rate / rate;
+        let mut nco = Nco::new(0.0, 1.0);
+        nco.set_turns(-offset_hz / input_rate);
         Ok(Self {
             settling: (span * output_rate / input_rate).ceil() as usize,
             input_rate,
-            nco: Nco::new((-offset_hz) as f32, input_rate as f32),
+            nco,
             stages,
             fraction: Fraction::for_ratio(ratio, keep),
             mixed: Vec::new(),
@@ -141,6 +147,7 @@ impl Ddc {
             work_out: Vec::new(),
             staged: Vec::new(),
             batch: decimation / first_factor * BATCH_OUTPUTS,
+            ratio: output_rate / input_rate,
         })
     }
 
@@ -160,9 +167,31 @@ impl Ddc {
         self.settling
     }
 
+    /// Makes room for blocks of up to `block` samples, so neither the first block nor the
+    /// first after a move off the centre grows anything.
+    pub fn hold(&mut self, block: usize) {
+        let Some(first) = self.stages.first().map(Decimator::factor) else {
+            self.mixed.reserve(block);
+            return;
+        };
+        let chunk = block.min(CHUNK);
+        let passed = chunk.div_ceil(first) + 1;
+        let batched = (self.batch + passed).min(block.div_ceil(first) + 1);
+        self.mixed.reserve(chunk);
+        self.work_in.reserve(batched);
+        self.work_out.reserve(batched);
+        self.staged
+            .reserve(self.longest_output(batched * first) + self.stages.len());
+    }
+
+    /// The most samples a block of `block` comes out as.
+    #[must_use]
+    pub fn longest_output(&self, block: usize) -> usize {
+        (block as f64 * self.ratio).ceil() as usize + OUTPUT_SLACK
+    }
+
     pub fn set_offset(&mut self, offset_hz: f64) {
-        self.nco
-            .set_freq((-offset_hz) as f32, self.input_rate as f32);
+        self.nco.set_turns(-offset_hz / self.input_rate);
     }
 
     /// Mixes and runs the first stage chunk by chunk, and the later stages as soon as their

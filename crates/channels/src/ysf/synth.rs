@@ -120,6 +120,16 @@ pub(crate) enum Voice<'a> {
     FullRate(&'a [[bool; 144]]),
 }
 
+impl Voice<'_> {
+    fn len(self) -> usize {
+        match self {
+            Self::Vd1(frames) => frames.len(),
+            Self::Vd2(frames) => frames.len(),
+            Self::FullRate(frames) => frames.len(),
+        }
+    }
+}
+
 #[must_use]
 #[allow(dead_code)]
 pub(crate) fn transmission_with_voice(
@@ -139,7 +149,9 @@ fn transmission_inner(
     let mut symbols = dibits(&filler(400, 13));
     let mut voice_at = 0;
     let mut frame_number = 0u8;
-    for frame_type in [fich.frame_type, 1, 1, 1, 2] {
+    let mut kinds = [fich.frame_type, 1, 1, 1].into_iter();
+    let voice_left = |at: usize| voice.is_some_and(|voice| at < voice.len());
+    while let Some(frame_type) = kinds.next().or_else(|| voice_left(voice_at).then_some(1)) {
         let frame_fich = Fich {
             frame_type,
             frame_number: if frame_type == 1 { frame_number } else { 0 },
@@ -152,6 +164,12 @@ fn transmission_inner(
         voice_at += consumed;
         symbols.extend(frame(&frame_fich, &payload));
     }
+    let end = Fich {
+        frame_type: 2,
+        frame_number: 0,
+        ..*fich
+    };
+    symbols.extend(frame(&end, &payload(&end, voice, signalling, voice_at).0));
     symbols.extend(dibits(&filler(200, 17)));
     c4fm(&symbols, rate, BAUD, DEVIATION_HZ, RRC_ALPHA)
 }
@@ -183,7 +201,7 @@ fn payload(
     }
     let needed = match (fich.data_mode, fich.frame_type) {
         (0 | 2, 1) => 5,
-        (3, 0) => 2,
+        (3, 1) if fich.frame_number == 0 && fich.frame_total == 1 => 2,
         (3, 1) => 5,
         _ => 0,
     };
@@ -211,7 +229,7 @@ fn payload(
         }
         Voice::FullRate(frames) => {
             assert_eq!(fich.data_mode, 3);
-            if fich.frame_type == 0 {
+            if needed == 2 {
                 out.extend(dibits(&filler(432, 43)));
             }
             for frame in &frames[at..at + needed] {
@@ -304,6 +322,7 @@ fn communication_callsign_payload(fich: &Fich, call: &Call) -> Option<Vec<u8>> {
     let (first, second) = call_data(call);
     match fich.data_mode {
         0 if fich.frame_number == 0 => Some(vd1_payload(&dch_large(&first))),
+        0 if fich.frame_number == 1 => Some(vd1_payload(&dch_large(&second))),
         1 if fich.frame_number == 0 => Some(callsign_payload(call)),
         2 => {
             let data = match fich.frame_number {

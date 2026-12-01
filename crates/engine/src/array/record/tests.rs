@@ -40,16 +40,14 @@ fn block(len: usize, value: f32) -> Vec<Complex<f32>> {
 fn a_recording_keeps_lanes_gaps_and_noise_windows() {
     let dir = tempfile::TempDir::new().expect("scratch");
     let stem = dir.path().join("array");
-    let (mut tap, reader) = record_tap(2, RATE);
-    let recording = ArrayRecording::start(
+    let (mut tap, recording) = arm(
         "sdrmm-array-rec-test".to_owned(),
-        "array".to_owned(),
-        "now".to_owned(),
+        jiff::Timestamp::now(),
         writer(&stem),
-        &tap,
-        reader,
+        RATE,
     )
-    .expect("recorder");
+    .expect("recorder")
+    .commit();
     let first = block(1_000, 0.25);
     tap.push(&[&first, &first], 10_000, &[]);
     let second = block(1_000, 0.5);
@@ -64,7 +62,7 @@ fn a_recording_keeps_lanes_gaps_and_noise_windows() {
     let third = block(500, 0.75);
     tap.push(&[&third, &third], 12_500, &[]);
     drop(tap);
-    let status = recording.finish();
+    let status = recording.close();
     assert_eq!(status.error, None);
     assert_eq!(status.samples, 2_500);
     assert_eq!(status.dropped, 0);
@@ -131,16 +129,14 @@ fn a_short_lane_keeps_every_lane_on_the_same_sample() {
 fn a_noise_note_behind_the_writer_marks_its_own_sample() {
     let dir = tempfile::TempDir::new().expect("scratch");
     let stem = dir.path().join("late");
-    let (mut tap, reader) = record_tap(2, RATE);
-    let recording = ArrayRecording::start(
+    let (mut tap, recording) = arm(
         "sdrmm-array-rec-late".to_owned(),
-        "late".to_owned(),
-        "now".to_owned(),
+        jiff::Timestamp::now(),
         writer(&stem),
-        &tap,
-        reader,
+        RATE,
     )
-    .expect("recorder");
+    .expect("recorder")
+    .commit();
     let first = block(1_000, 0.25);
     tap.push(&[&first, &first], 0, &[]);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -158,7 +154,7 @@ fn a_noise_note_behind_the_writer_marks_its_own_sample() {
         ],
     );
     drop(tap);
-    assert_eq!(recording.finish().error, None);
+    assert_eq!(recording.close().error, None);
     let mut reader = CollectionReader::open(&stem).expect("read back");
     let mut out = vec![Vec::new(); 2];
     let mut samples = 0;

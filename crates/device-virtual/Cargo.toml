@@ -22,4 +22,5 @@ serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+sdrmm-device = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true

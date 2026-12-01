@@ -1,9 +1,7 @@
 use num_complex::Complex;
 use sdrmm_dsp::fast_arg;
 
-use sdrmm_dsp::design_lowpass_blackman_harris;
-
-use super::taps::Fir;
+use sdrmm_dsp::{Decimator, design_lowpass_blackman_harris};
 
 const FREQ_ALPHA: f32 = 0.0004;
 const TIMING_GAIN: f64 = 0.1;
@@ -13,7 +11,7 @@ const LOWPASS_BIT_RATE_FRACTION: f64 = 0.6;
 
 pub(super) struct MskDemod {
     samples_per_bit: f64,
-    lowpass: Fir,
+    lowpass: Decimator,
     filtered: Vec<Complex<f32>>,
     previous_sample: Complex<f32>,
     previous_discriminator: f32,
@@ -29,8 +27,8 @@ impl MskDemod {
     pub(super) fn new(channel_rate: f64, bit_rate: f64) -> Self {
         Self {
             samples_per_bit: channel_rate / bit_rate,
-            lowpass: Fir::new(
-                design_lowpass_blackman_harris(
+            lowpass: Decimator::new(
+                &design_lowpass_blackman_harris(
                     LOWPASS_TAPS,
                     LOWPASS_BIT_RATE_FRACTION * bit_rate / channel_rate,
                 ),
@@ -49,6 +47,12 @@ impl MskDemod {
     }
 
     /// The last block's integrated discriminator per bit, before any level control.
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub(super) fn hold(&mut self, block: usize) {
+        self.filtered.reserve(block);
+        self.raw.reserve(block);
+    }
+
     pub(super) fn raw(&self) -> &[f32] {
         &self.raw
     }

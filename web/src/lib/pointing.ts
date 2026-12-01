@@ -1,14 +1,14 @@
 import { useMutation } from "@tanstack/react-query";
 import { controlSkyScan } from "./api";
-import { clearAction, failAction } from "./refusals";
-import { statusStore } from "./statusStore";
+import { statusStore } from "./liveStore";
+import { clearAction, flagAction } from "./refusals";
 import type { AimStatus, SkyScanStatus, SurveyAction } from "./types";
 
-export const useAimStore = statusStore<AimStatus>((event) =>
+export const useAimStore = statusStore<AimStatus>("aim", (event) =>
   event.type === "AimUpdate" ? event.data.status : null,
 );
 
-export const useSkyScanStore = statusStore<SkyScanStatus>((event) =>
+export const useSkyScanStore = statusStore<SkyScanStatus>("skyScan", (event) =>
   event.type === "SkyScanUpdate" ? event.data.status : null,
 );
 
@@ -24,7 +24,7 @@ export function useSkyScanControl(node: string): {
       useSkyScanStore.getState().put(status);
       clearAction(node, SKY_SCAN_ACTION);
     },
-    onError: (error) => failAction(node, SKY_SCAN_ACTION, error),
+    onError: (error) => flagAction(node, SKY_SCAN_ACTION, error),
   });
   return { control: (action) => send.mutate(action), pending: send.isPending };
 }

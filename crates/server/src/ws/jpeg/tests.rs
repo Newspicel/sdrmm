@@ -39,12 +39,7 @@ fn gray(width: u16, height: u16) -> VideoPicture {
             })
         })
         .collect();
-    VideoPicture {
-        width,
-        height,
-        luma,
-        rgb: Vec::new(),
-    }
+    VideoPicture::new(width, height, luma, Vec::new())
 }
 
 fn color(width: u16, height: u16) -> VideoPicture {
@@ -59,12 +54,7 @@ fn color(width: u16, height: u16) -> VideoPicture {
             })
         })
         .collect();
-    VideoPicture {
-        width,
-        height,
-        luma: Vec::new(),
-        rgb,
-    }
+    VideoPicture::new(width, height, Vec::new(), rgb)
 }
 
 #[test]
@@ -100,23 +90,23 @@ fn noise_and_extremes_stay_decodable() {
         state ^= state << 5;
         (state >> 24) as u8
     };
-    let noisy = VideoPicture {
-        width: 48,
-        height: 40,
-        luma: Vec::new(),
-        rgb: (0..48 * 40 * 3).map(|_| noise()).collect(),
-    };
+    let noisy = VideoPicture::new(
+        48,
+        40,
+        Vec::new(),
+        (0..48 * 40 * 3).map(|_| noise()).collect(),
+    );
     let (wide, high, _) = decoded(&encode(&noisy).expect("encodes"));
     assert_eq!((wide, high), (48, 40));
 
-    let checker = VideoPicture {
-        width: 32,
-        height: 32,
-        luma: (0..32 * 32)
+    let checker = VideoPicture::new(
+        32,
+        32,
+        (0..32 * 32)
             .map(|at| if (at / 32 + at % 32) % 2 == 0 { 0 } else { 255 })
             .collect(),
-        rgb: Vec::new(),
-    };
+        Vec::new(),
+    );
     let (_, _, pixels) = decoded_gray(&encode(&checker).expect("encodes"));
     assert!(psnr_db(&pixels, &checker.luma) > 20.0);
 }

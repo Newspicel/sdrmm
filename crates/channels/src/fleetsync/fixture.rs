@@ -10,7 +10,7 @@ pub(crate) fn fleetsync_decoder() -> Positive {
         r#""from_unit":1772"#,
         r#""command":128"#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

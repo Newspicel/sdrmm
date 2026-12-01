@@ -63,6 +63,18 @@ fn a_repeat_inside_the_window_is_dropped_and_after_it_passes() {
 }
 
 #[test]
+fn remembering_a_frame_allocates_nothing_and_the_oldest_goes_first() {
+    let mut recent = RecentFrames::new(u64::MAX);
+    sdrmm_test_support::assert_no_alloc("recent frames", || {
+        for frame in 0..200u32 {
+            assert!(recent.first(&frame.to_le_bytes()));
+        }
+    });
+    assert!(!recent.first(&199u32.to_le_bytes()));
+    assert!(recent.first(&0u32.to_le_bytes()), "the oldest is forgotten");
+}
+
+#[test]
 fn a_heard_frame_costs_no_allocation() {
     let iq = afsk(b"\x01\x07\x20N0CALL\x06\x24hello");
     let mut rx = PacketReceiver::new(PacketMode::Afsk1200, RATE, &BYTES);

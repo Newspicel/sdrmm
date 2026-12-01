@@ -1,4 +1,7 @@
-use super::{super::syntax::read_codeword, *};
+use super::{
+    super::syntax::{read_codeword, read_sections},
+    *,
+};
 
 /// Twelve HD1 frames of KUT, two of them in eight short windows.
 const FRAMES: &[u8] = include_bytes!("../../../../../fixtures/hd_radio/kut_hd1_hdc.aus");
@@ -59,7 +62,7 @@ fn read_standard(raw: &[u8]) -> Option<usize> {
     }
     let mut count = reader.read(4)? as usize;
     if count == 15 {
-        count += reader.read(8)? as usize - 1;
+        count = 14 + reader.read(8)? as usize;
     }
     if reader.read(4)? != SBR_EXTENSION {
         return None;
@@ -73,16 +76,37 @@ fn every_frame_rewrites_to_standard_aac_syntax() {
     let frames = frames(FRAMES);
     assert_eq!(frames.len(), 12);
     let mut short = 0;
+    let mut rewriter = Rewriter::default();
     let mut raw = Vec::new();
     for (index, frame) in frames.iter().enumerate() {
-        let parsed = parse(frame).expect("an HDC frame");
+        let parsed = parse(frame, &mut Vec::new()).expect("an HDC frame");
         assert!(parsed.stereo && parsed.sbr.is_some(), "frame {index}");
         short += usize::from(parsed.info.short());
-        raw_frame(frame, &mut raw).expect("a raw data block");
+        rewriter
+            .raw_frame(frame, &mut raw)
+            .expect("a raw data block");
         let read = read_standard(&raw).unwrap_or_else(|| panic!("frame {index} misread"));
         assert_eq!(read.div_ceil(8), raw.len(), "frame {index}");
     }
     assert_eq!(short, 2);
+}
+
+#[test]
+fn a_damaged_frame_leaves_nothing_written_and_the_room_kept() {
+    let frames = frames(FRAMES);
+    let mut rewriter = Rewriter::default();
+    let mut raw = Vec::new();
+    rewriter
+        .raw_frame(frames[0], &mut raw)
+        .expect("a raw data block");
+    let room = raw.capacity();
+    assert!(rewriter.raw_frame(&frames[0][..9], &mut raw).is_err());
+    assert!(rewriter.raw_frame(&[], &mut raw).is_err());
+    rewriter
+        .raw_frame(frames[0], &mut raw)
+        .expect("a raw data block");
+    assert_eq!(raw.capacity(), room);
+    assert!(rewriter.sections.capacity() >= MOST_SECTIONS);
 }
 
 #[test]
@@ -114,4 +138,11 @@ fn the_extra_sbr_bit_follows_the_header_and_data_flag() {
     assert_eq!(sbr_extra_bit(&mut reader), Some(1 + 14 + 2 + 5 + 6 + 1));
     let mut reader = BitReader::new(&[0b0100_0000]);
     assert_eq!(sbr_extra_bit(&mut reader), Some(6));
+}
+
+#[test]
+fn sbr_data_that_ends_before_its_extra_bit_is_damaged() {
+    let reader = BitReader::new(&[0x00]);
+    let mut writer = BitWriter::with_capacity(4);
+    assert_eq!(write_sbr(&mut writer, &reader, 0..2, false), Err(DAMAGED));
 }

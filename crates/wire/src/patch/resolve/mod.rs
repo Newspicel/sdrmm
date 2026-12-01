@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -296,6 +298,10 @@ pub enum ProblemSource {
     VoiceChat,
     Sweep,
     ArrayRecorder,
+    Placement,
+    Triangulation,
+    AudioFx,
+    Survey,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -351,7 +357,13 @@ fn draft(
 
 pub(super) struct Net<'a> {
     graph: &'a PatchGraph,
+    /// Each node id to its first place in `graph.nodes`, so a lookup per wire stays constant.
+    index: HashMap<&'a str, usize>,
     edges: Vec<&'a PatchEdge>,
+    /// The kept wires by the node they land on, in the order they were kept.
+    landing: HashMap<&'a str, Vec<&'a PatchEdge>>,
+    /// The kept wires by the node they leave, in the order they were kept.
+    leaving: HashMap<&'a str, Vec<&'a PatchEdge>>,
     ports: Vec<Vec<PortSpec>>,
     coherence: Vec<Option<Coherence>>,
 }
@@ -367,9 +379,16 @@ impl<'a> Net<'a> {
                 .find(|open| open.id == *set)
                 .map(|open| &open.capabilities)
         };
+        let mut index = HashMap::with_capacity(graph.nodes.len());
+        for (at, node) in graph.nodes.iter().enumerate() {
+            index.entry(node.id.as_str()).or_insert(at);
+        }
         Self {
             graph,
+            index,
             edges: Vec::with_capacity(graph.edges.len()),
+            landing: HashMap::with_capacity(graph.nodes.len()),
+            leaving: HashMap::with_capacity(graph.nodes.len()),
             ports: graph
                 .nodes
                 .iter()
@@ -383,8 +402,45 @@ impl<'a> Net<'a> {
         }
     }
 
+    fn index_of(&self, id: &str) -> Option<usize> {
+        self.index.get(id).copied()
+    }
+
+    fn keep(&mut self, edge: &'a PatchEdge) {
+        self.edges.push(edge);
+        self.landing
+            .entry(edge.to.node.as_str())
+            .or_default()
+            .push(edge);
+        self.leaving
+            .entry(edge.from.node.as_str())
+            .or_default()
+            .push(edge);
+    }
+
+    /// Takes back the wire `keep` added last.
+    fn unkeep(&mut self) {
+        let Some(edge) = self.edges.pop() else {
+            return;
+        };
+        if let Some(landed) = self.landing.get_mut(edge.to.node.as_str()) {
+            landed.pop();
+        }
+        if let Some(left) = self.leaving.get_mut(edge.from.node.as_str()) {
+            left.pop();
+        }
+    }
+
+    fn wires_into(&self, node: &str) -> &[&'a PatchEdge] {
+        self.landing.get(node).map_or(&[], Vec::as_slice)
+    }
+
+    fn wires_from(&self, node: &str) -> &[&'a PatchEdge] {
+        self.leaving.get(node).map_or(&[], Vec::as_slice)
+    }
+
     fn node(&self, id: &str) -> Option<(&'a PatchNode, &[PortSpec])> {
-        let index = self.graph.nodes.iter().position(|node| node.id == id)?;
+        let index = self.index_of(id)?;
         Some((&self.graph.nodes[index], &self.ports[index]))
     }
 

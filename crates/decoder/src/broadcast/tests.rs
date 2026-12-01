@@ -28,7 +28,7 @@ fn a_published_status_is_an_event_and_offers_its_services() {
     };
     let mut out = ChannelOutputs::default();
 
-    publish_status(&mut out, &status, "service_id");
+    publish_status(&mut out, &status, "service_id", &mut LossLedger::default());
 
     assert_eq!(latest_status(&out), Some(status));
     let face = out.status.expect("a channel status");
@@ -67,7 +67,7 @@ fn the_health_footer_shows_snr_and_offset_only_while_locked() {
         ..BroadcastStatus::default()
     };
     let mut out = ChannelOutputs::default();
-    publish_status(&mut out, &locked, "service_id");
+    publish_status(&mut out, &locked, "service_id", &mut LossLedger::default());
     let face = out.status.take().expect("a channel status");
     assert_eq!(
         face.health,
@@ -93,6 +93,7 @@ fn the_health_footer_shows_snr_and_offset_only_while_locked() {
             ..locked
         },
         "service_id",
+        &mut LossLedger::default(),
     );
     let face = out.status.expect("a channel status");
     assert_eq!(face.health, ChannelHealth::default().lock(false));
@@ -112,7 +113,7 @@ fn a_face_shows_how_the_stream_decodes_not_what_it_decoded() {
     };
     let mut out = ChannelOutputs::default();
 
-    publish_status(&mut out, &status, "service_id");
+    publish_status(&mut out, &status, "service_id", &mut LossLedger::default());
     let face = out.status.take().expect("a channel status");
     assert_eq!(
         readout_keys(&face),
@@ -126,6 +127,7 @@ fn a_face_shows_how_the_stream_decodes_not_what_it_decoded() {
             ..status
         },
         "service_id",
+        &mut LossLedger::default(),
     );
     let face = out.status.expect("a channel status");
     assert_eq!(
@@ -148,7 +150,7 @@ fn a_face_names_why_no_audio_plays() {
     };
     let mut out = ChannelOutputs::default();
 
-    publish_status(&mut out, &silent, "service_id");
+    publish_status(&mut out, &silent, "service_id", &mut LossLedger::default());
     let face = out.status.take().expect("a channel status");
     let audio = face
         .readouts
@@ -167,6 +169,7 @@ fn a_face_names_why_no_audio_plays() {
             ..silent
         },
         "service_id",
+        &mut LossLedger::default(),
     );
     let face = out.status.expect("a channel status");
     assert!(!readout_keys(&face).contains(&AUDIO_READOUT));
@@ -175,7 +178,12 @@ fn a_face_names_why_no_audio_plays() {
 #[test]
 fn no_services_found_offers_no_auto_either() {
     let mut out = ChannelOutputs::default();
-    publish_status(&mut out, &BroadcastStatus::default(), "service_id");
+    publish_status(
+        &mut out,
+        &BroadcastStatus::default(),
+        "service_id",
+        &mut LossLedger::default(),
+    );
     let face = out.status.expect("a channel status");
     assert!(face.choices[0].options.is_empty());
 }
@@ -222,7 +230,7 @@ fn the_event_carries_the_choice_id_and_the_face_its_label() {
     assert_eq!(json["system"], "dab_plus");
     assert_eq!(json["transmission_mode"], "dab_plus");
     let mut out = ChannelOutputs::default();
-    publish_status(&mut out, &status, "service_id");
+    publish_status(&mut out, &status, "service_id", &mut LossLedger::default());
     let face = out.status.expect("a channel status");
     for key in [SYSTEM_READOUT, TRANSMISSION_MODE_READOUT] {
         assert_eq!(
@@ -247,4 +255,24 @@ fn a_status_without_labels_shows_its_ids() {
             .map(|field| &field.value),
         Some(&FieldValue::Text("dab".to_owned()))
     );
+}
+
+#[test]
+fn each_status_books_what_its_bad_counts_gained_since_the_last() {
+    let mut ledger = LossLedger::default();
+    let mut out = ChannelOutputs::default();
+    for (audio_frames_bad, frames_bad, booked) in [(1, 2, 3), (1, 2, 0), (1, 5, 3), (0, 1, 1)] {
+        out.reset();
+        let status = BroadcastStatus {
+            audio_frames_bad,
+            frames_bad,
+            ..BroadcastStatus::default()
+        };
+        publish_status(&mut out, &status, "service_id", &mut ledger);
+        assert_eq!(
+            out.losses().rejected(),
+            booked,
+            "{frames_bad} {audio_frames_bad}"
+        );
+    }
 }

@@ -9,7 +9,7 @@ pub(crate) fn ysf_decoder() -> Positive {
         "\"via\":\"DB0XYZ \u{2192} DB0ABC\"",
         r#""destination":7"#,
     ])
-    .hearing(|| signal().heard())
+    .hearing(signal)
 }
 
 fn signal() -> Fixture {

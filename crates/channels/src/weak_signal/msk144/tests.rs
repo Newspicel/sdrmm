@@ -5,27 +5,12 @@ use sdrmm_decoder_test_support::settings;
 use sdrmm_wire::ChannelParams;
 
 use super::*;
-use crate::builtin::fixtures::Heard;
-use crate::weak_signal::fixture::recording;
+use crate::builtin::fixtures::Fixture;
+use crate::weak_signal::fixture::{recording, white};
 use crate::weak_signal::ftx::message::pack;
 
-fn noise(len: usize, sigma: f32, mut state: u64) -> Vec<f32> {
-    let mut uniform = || {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        ((state >> 11) as f64 / (1u64 << 53) as f64).max(1e-12)
-    };
-    (0..len)
-        .map(|_| {
-            let (u, v) = (uniform(), uniform());
-            sigma * ((-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()) as f32
-        })
-        .collect()
-}
-
 fn ping(text: &str, center_hz: f64, frames: usize, at: usize, amplitude: f32) -> Vec<f32> {
-    let mut block = noise(BLOCK, 0.1, 7);
+    let mut block = white(BLOCK, 0.1, 7);
     let wave = waveform(pack(text).expect("packs"), center_hz, frames).expect("encodes");
     for (sample, value) in block[at..].iter_mut().zip(&wave) {
         *sample += amplitude * value;
@@ -67,7 +52,7 @@ fn noise_alone_reads_nothing() {
     for seed in 0..20 {
         assert!(
             decoder
-                .decode(&noise(BLOCK, 0.1, seed), 1_500.0, 200.0)
+                .decode(&white(BLOCK, 0.1, seed), 1_500.0, 200.0)
                 .is_none()
         );
     }
@@ -81,13 +66,7 @@ fn a_signal_outside_the_tolerance_is_not_read() {
 
 fn channel() -> Msk144Channel {
     let params = ChannelParams::of(&Msk144Params::default()).expect("msk144 settings");
-    Msk144Channel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
-        settings(params),
-    )
-    .expect("builds")
+    Msk144Channel::new(ChannelCtx::at(INPUT_RATE_HZ), settings(params)).expect("builds")
 }
 
 /// Feeds `audio` a hop at a time, as a receiver would, and returns what the channel emitted.
@@ -105,7 +84,7 @@ fn hear(audio: &[f32], captured: Option<SystemTime>) -> Vec<WsjtMessage> {
         channel.process(hop, &mut out);
         channel.settle(&mut out);
     }
-    assert_eq!(channel.skipped(), 0);
+    assert_eq!(out.losses().skipped(), 0);
     out.events
         .iter()
         .filter(|event| event.kind == "msk144")
@@ -113,23 +92,36 @@ fn hear(audio: &[f32], captured: Option<SystemTime>) -> Vec<WsjtMessage> {
         .collect()
 }
 
-pub(crate) fn heard() -> Heard {
-    let mut audio = noise(3 * BLOCK, 0.1, 3);
+#[test]
+fn a_transmission_sent_all_period_reads_once() {
+    let second = INPUT_RATE_HZ as usize;
+    let mut audio = white(16 * second, 0.1, 5);
+    let frames = 14 * second / FRAME;
+    let wave = waveform(pack("CQ K1JT FN20").expect("packs"), 1_500.0, frames).expect("encodes");
+    for (sample, value) in audio[second / 2..].iter_mut().zip(&wave) {
+        *sample += 0.3 * value;
+    }
+    let read = hear(&audio, None);
+    assert_eq!(read.len(), 1, "{read:?}");
+    assert_eq!(read[0].text, "CQ K1JT FN20");
+}
+
+/// A ping in hiss, as the decoder's positive fixture.
+pub(crate) fn fixture() -> Fixture {
+    let mut audio = white(3 * BLOCK, 0.1, 3);
     let wave = waveform(pack("CQ K1JT FN20").expect("packs"), 1_500.0, 4).expect("encodes");
     for (sample, value) in audio[BLOCK..].iter_mut().zip(&wave) {
         *sample += 0.3 * value;
     }
-    let mut channel = channel();
-    let mut out = ChannelOutputs::default();
-    let iq: Vec<Complex<f32>> = audio
+    let iq = audio
         .iter()
         .map(|&sample| Complex::new(sample, 0.0))
         .collect();
-    for hop in iq.chunks(BLOCK_STEP) {
-        channel.process(hop, &mut out);
-        channel.settle(&mut out);
-    }
-    Heard::from_events(&out.events)
+    Fixture::new(
+        ChannelParams::of(&Msk144Params::default()).expect("msk144 settings"),
+        iq,
+    )
+    .opened_by(crate::weak_signal::fixture::settling::<Msk144Channel>)
 }
 
 fn at(utc: &str, seconds: f64) -> SystemTime {

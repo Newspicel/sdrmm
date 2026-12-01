@@ -1,6 +1,6 @@
 use sdrmm_dsp::coding::fec::crc16_msb;
 
-use super::rice::{NN, RiceParams};
+use super::rice::{NN, REST_OF_SEGMENT, RiceParams, SEGMENT_BLOCKS};
 use num_complex::Complex;
 
 use crate::ccsds::{Cadu, Precoding, SEQUENCE_MODULO, Segment, coded_bits_with, space_packet};
@@ -103,8 +103,9 @@ impl BitWriter {
     }
 }
 
-/// Rice-codes one line the way [`super::RiceLine`] reads it, choosing per block the cheapest of
-/// split-sample, second extension, a single zero block and raw.
+/// Rice-codes one line the way [`super::RiceLine`] reads it: a run of zero blocks inside a
+/// segment as one zero-block word, any other block as the cheapest of split-sample, second
+/// extension and raw.
 #[must_use]
 pub fn rice_encode(params: RiceParams, line: &[u8]) -> Vec<u8> {
     let block = params.block();
@@ -117,12 +118,60 @@ pub fn rice_encode(params: RiceParams, line: &[u8]) -> Vec<u8> {
     if params.flags & NN != 0 {
         predict(&mut samples, (1 << params.bits_per_pixel) - 1);
     }
+    let preprocessed = params.flags & NN != 0;
+    let blocks = samples.len() / block;
     let mut writer = BitWriter::default();
-    for (index, chunk) in samples.chunks(block).enumerate() {
-        let reference = usize::from(index == 0 && params.flags & NN != 0);
-        encode_block(&mut writer, params, chunk, &raw[index * block..], reference);
+    let mut index = 0;
+    while index < blocks {
+        let reference = usize::from(index == 0 && preprocessed);
+        let end = blocks.min((index / SEGMENT_BLOCKS + 1) * SEGMENT_BLOCKS);
+        let run = (index..end)
+            .take_while(|&at| {
+                let skip = usize::from(at == 0 && preprocessed);
+                samples[at * block + skip..(at + 1) * block]
+                    .iter()
+                    .all(|&value| value == 0)
+            })
+            .count();
+        if run > 0 {
+            let reference_value = (reference == 1).then(|| raw[0]);
+            encode_zero_run(
+                &mut writer,
+                params,
+                reference_value,
+                run,
+                index + run == end,
+            );
+            index += run;
+        } else {
+            let chunk = &samples[index * block..(index + 1) * block];
+            encode_block(&mut writer, params, chunk, &raw[index * block..], reference);
+            index += 1;
+        }
     }
     writer.bytes
+}
+
+/// One zero-block word for `run` blocks; `to_end` when the run closes its segment or the line.
+fn encode_zero_run(
+    writer: &mut BitWriter,
+    params: RiceParams,
+    reference_value: Option<u32>,
+    run: usize,
+    to_end: bool,
+) {
+    writer.put(0, ID_LEN);
+    writer.put(0, 1);
+    if let Some(value) = reference_value {
+        writer.put(value, u32::from(params.bits_per_pixel));
+    }
+    let run = run as u32;
+    let fs = match run {
+        short if short < REST_OF_SEGMENT => short,
+        _ if to_end => REST_OF_SEGMENT,
+        long => long + 1,
+    };
+    writer.fundamental(fs - 1);
 }
 
 fn predict(samples: &mut [u32], max: u32) {
@@ -174,11 +223,7 @@ fn encode_block(
     });
     let raw_cost = u64::from(bits) * chunk.len() as u64;
     let reference_value = (reference == 1).then(|| raw[0]);
-    if coded.iter().all(|&value| value == 0) && reference == 0 {
-        writer.put(0, ID_LEN);
-        writer.put(0, 1);
-        writer.fundamental(0);
-    } else if second_cost < best && second_cost < raw_cost {
+    if second_cost < best && second_cost < raw_cost {
         writer.put(0, ID_LEN);
         writer.put(1, 1);
         if let Some(value) = reference_value {

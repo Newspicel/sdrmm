@@ -1,14 +1,14 @@
 {
   "entry": "msk-discriminator",
   "seed": 25435,
-  "sensitivity_db_1e2": 10.454600596470426,
-  "sensitivity_db_1e3": 12.62252637359614,
-  "sensitivity_db_1e4": 13.948051606761927,
+  "sensitivity_db_1e2": 10.423774792049153,
+  "sensitivity_db_1e3": 12.583401017644235,
+  "sensitivity_db_1e4": 13.934551943591007,
   "rows": [
     {
       "axis": "static CFO",
       "unit": "Hz",
-      "threshold": 2273.4375,
+      "threshold": 2296.875,
       "criterion": "BER <= 1e-2 at sensitivity(1e-3) + 3 dB"
     },
     {

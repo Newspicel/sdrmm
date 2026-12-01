@@ -3,7 +3,7 @@ use crate::builtin::fixtures::{Fixture, Positive, reads};
 use sdrmm_wire::ChannelParams;
 
 pub(crate) fn per_decoder() -> Positive {
-    reads(&[r#""per":0.0"#, r#""missed":0"#, r#""bit_errors":0"#]).hearing(|| signal().heard())
+    reads(&[r#""per":0.0"#, r#""missed":0"#, r#""bit_errors":0"#]).hearing(signal)
 }
 
 fn signal() -> Fixture {

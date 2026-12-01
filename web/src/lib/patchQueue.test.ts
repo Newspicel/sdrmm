@@ -97,6 +97,28 @@ describe("createPatchQueue", () => {
     ]);
   });
 
+  it("shows a held change again after each answer and drains only when empty", async () => {
+    const { send, settle } = recorder();
+    const shown: [string, DeviceSettings][] = [];
+    const drained: string[] = [];
+    const push = createPatchQueue(send, {
+      show: (node, waiting) => shown.push([node, waiting]),
+      drained: (node) => drained.push(node),
+    });
+
+    push("radio1", { center_hz: 100e6 });
+    push("radio1", { center_hz: 101e6 });
+    await settle();
+
+    expect(shown).toEqual([["radio1", { center_hz: 101e6 }]]);
+    expect(drained).toEqual([]);
+
+    await settle();
+
+    expect(shown).toHaveLength(1);
+    expect(drained).toEqual(["radio1"]);
+  });
+
   it("keeps sending after a change a radio refused", async () => {
     const sent: DeviceSettings[] = [];
     const push = createPatchQueue((_node, settings) => {

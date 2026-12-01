@@ -44,6 +44,19 @@ pub struct Received {
     reliability: [f32; 32],
 }
 
+impl Received {
+    pub const EMPTY: Self = Self {
+        raw: 0,
+        reliability: [0.0; 32],
+    };
+
+    /// Sets bit `bit` from its soft value: the sign is the bit, the size how sure it is.
+    pub fn set(&mut self, bit: usize, soft: f32) {
+        self.raw |= u32::from(soft > 0.0) << bit;
+        self.reliability[bit] = soft.abs();
+    }
+}
+
 fn reverse31(word: u32) -> u32 {
     word.reverse_bits() >> 1
 }
@@ -83,17 +96,12 @@ pub fn deinterleave(bits: &[f32]) -> Option<[Received; WORDS]> {
     if bits.len() != PHASE_BITS {
         return None;
     }
-    let mut words = [Received {
-        raw: 0,
-        reliability: [0.0; 32],
-    }; WORDS];
+    let mut words = [Received::EMPTY; WORDS];
     let mut at = 0;
     for block in 0..11 {
         for bit in 0..32 {
             for word in &mut words[block * 8..block * 8 + 8] {
-                let soft = bits[at];
-                word.raw |= u32::from(soft > 0.0) << bit;
-                word.reliability[bit] = soft.abs();
+                word.set(bit, bits[at]);
                 at += 1;
             }
         }

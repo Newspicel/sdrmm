@@ -3,7 +3,11 @@ use std::{
     sync::{Arc, PoisonError},
 };
 
-use sdrmm_wire::{NodeBody, POSITION_PORT, PositionFix, ServerEvent, fusion::DfBearing};
+use sdrmm_wire::{
+    DecodedRecord, FixMethod, NodeBody, POSITION_PORT, PositionFix, ServerEvent,
+    fusion::{BearingSource, DfBearing},
+    present::BearingRay,
+};
 use tokio::sync::broadcast::{self, error::RecvError};
 
 use crate::{
@@ -12,7 +16,11 @@ use crate::{
     df_fusion,
     events::Routed,
     resolved::{self, Resolved},
+    supervise::Restart,
 };
+
+/// The spread a ray that states none is given, the same as a bare DF bearing gets.
+const UNSTATED_SIGMA_DEG: f32 = 10.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Guided {
@@ -30,8 +38,10 @@ impl Table {
     pub(crate) fn of(resolved: &Resolved) -> Self {
         let mut table = Self::default();
         for node in &resolved.graph.nodes {
-            let guided = match node.body {
-                NodeBody::Triangulation(_) => {
+            let guided = match &node.body {
+                NodeBody::Triangulation(triangulation)
+                    if triangulation.settings.method == FixMethod::Grid =>
+                {
                     table.triangulations.insert(node.id.clone());
                     Guided::Triangulation(node.id.clone())
                 }
@@ -85,15 +95,19 @@ pub(crate) fn reconcile(state: &AppState, resolved: &Resolved) {
 }
 
 pub(crate) fn start(state: &AppState) {
-    resolved::follow(state, "bearing routes", |state| {
+    resolved::track(state, "bearing routes", |state| {
         reconcile(state, &state.resolved.current());
     });
-    let records = state.decoded.subscribe();
-    let positions = state.gps.subscribe();
     let routed = state.clone();
-    let _detached = crate::spawn_task("sdrmm-fusion-routes", move || {
-        run(routed, records, positions)
-    });
+    state
+        .supervisor
+        .keep("bearing fusion", Restart::OnPanic, move || {
+            run(
+                routed.clone(),
+                routed.decoded.subscribe(),
+                routed.gps.subscribe(),
+            )
+        });
 }
 
 async fn run(
@@ -123,11 +137,22 @@ async fn run(
 }
 
 fn deliver(state: &AppState, routed: &Routed) {
-    let Some(bearing) = routed.record.event.read::<DfBearing>() else {
+    if routed.record.sinks.is_empty() {
+        return;
+    }
+    let table = table(state);
+    if !routed
+        .record
+        .sinks
+        .iter()
+        .any(|sink| table.is_triangulation(sink))
+    {
+        return;
+    }
+    let Some(bearing) = bearing_of(&routed.record) else {
         return;
     };
     let bearing = &bearing;
-    let table = table(state);
     let now_s = df_fusion::now_s();
     for sink in &routed.record.sinks {
         if table.is_triangulation(sink) {
@@ -140,6 +165,47 @@ fn deliver(state: &AppState, routed: &Routed) {
                 routed.record.at.clone(),
             );
         }
+    }
+}
+
+/// A DF bearing as it came, or any other bearing laid as a plain one from where it was seen.
+fn bearing_of(record: &DecodedRecord) -> Option<DfBearing> {
+    if let Some(bearing) = record.event.read::<DfBearing>() {
+        return Some(bearing);
+    }
+    let (entity, ray) = if let Some(view) = &record.view {
+        (view.entity.clone(), view.bearing)
+    } else {
+        let view = record.event.present();
+        (view.entity, view.bearing)
+    };
+    let node = record
+        .origin
+        .as_ref()
+        .map_or_default(|origin| origin.node.clone());
+    ray.map(|ray| laid_bearing(ray, entity, node))
+}
+
+fn laid_bearing(ray: BearingRay, station_id: Option<String>, node: String) -> DfBearing {
+    DfBearing {
+        bearing_deg: ray.true_deg,
+        confidence: ray.confidence,
+        lat: Some(ray.from.lat),
+        lon: Some(ray.from.lon),
+        station_id,
+        node,
+        sigma_deg: ray.sigma_deg.unwrap_or(UNSTATED_SIGMA_DEG),
+        accuracy_m: None,
+        heading_deg: None,
+        heading_sigma_deg: None,
+        relative_deg: None,
+        mirror_deg: None,
+        freq_hz: None,
+        source: BearingSource::default(),
+        moving: false,
+        others: Vec::new(),
+        likelihood: Vec::new(),
+        snr_db: None,
     }
 }
 

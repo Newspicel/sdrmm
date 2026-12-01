@@ -9,11 +9,21 @@ pub const PNPM: &str = "pnpm.cmd";
 #[cfg(not(windows))]
 pub const PNPM: &str = "pnpm";
 
+/// Installs every time: a no-op when `node_modules` matches the lockfile, and the only way to
+/// pick up a lockfile a pull changed.
 pub fn ensure_web_deps(root: &Path) -> Result<()> {
     for dir in ["web", "site", "codegen"] {
-        if !root.join(dir).join("node_modules").is_dir() {
-            run(PNPM, &["--dir", dir, "install", "--frozen-lockfile"], root)?;
-        }
+        run(
+            PNPM,
+            &[
+                "--dir",
+                dir,
+                "install",
+                "--frozen-lockfile",
+                "--prefer-offline",
+            ],
+            root,
+        )?;
     }
     Ok(())
 }

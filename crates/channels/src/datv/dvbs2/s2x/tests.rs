@@ -15,7 +15,10 @@ fn extended_modes_have_valid_constellations_codes_and_inverse_interleavers() {
             pilots: true,
         };
         pl::header(signal, &mut header);
-        assert_eq!(pl::read_signalling(&header), Some(signal));
+        assert_eq!(
+            pl::fit_header(&header).map(|fit| fit.signalling),
+            Some(signal)
+        );
         let count = mode.points.len();
         assert_eq!(count, 1 << mode.modulation.bits());
         let power = mode.points.iter().map(|&(i, q)| i * i + q * q).sum::<f32>() / count as f32;
@@ -176,7 +179,7 @@ fn grouped_soft_decisions_match_the_exhaustive_bit_metric() {
             .map(|&(i, q)| num_complex::Complex::new(i + 0.023, q - 0.019))
             .collect();
         let mut soft = Vec::new();
-        crate::datv::dvbs2::frame::demodulate(&samples, &constellation, 0.3, &mut soft);
+        crate::datv::dvbs2::frame::demodulate(&samples, &constellation, 1.0, &mut soft);
         for (sample, actual) in samples
             .iter()
             .zip(soft.chunks_exact(mode.modulation.bits()))
@@ -185,8 +188,8 @@ fn grouped_soft_decisions_match_the_exhaustive_bit_metric() {
                 let mut maxima = [f32::NEG_INFINITY; 2];
                 for (label, &(i, q)) in mode.points.iter().enumerate() {
                     let index = (label >> (mode.modulation.bits() - 1 - bit)) & 1;
-                    maxima[index] = maxima[index]
-                        .max(-(*sample - num_complex::Complex::new(i, q)).norm_sqr() / 0.3);
+                    maxima[index] =
+                        maxima[index].max(-(*sample - num_complex::Complex::new(i, q)).norm_sqr());
                 }
                 assert!((value - (maxima[0] - maxima[1])).abs() < 1e-5);
             }

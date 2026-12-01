@@ -45,7 +45,9 @@ pub(super) async fn list_images(
     Query(query): Query<CapturedImagesQuery>,
 ) -> Json<CapturedImagesResponse> {
     Json(CapturedImagesResponse {
-        images: state.images.list(&query.sink),
+        images: state
+            .images
+            .list(&query.sink, state.resolved.current().patch.workspace),
     })
 }
 

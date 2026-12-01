@@ -2,7 +2,7 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { FUSION_KEY, SURVEY_KEY } from "./api";
 import { useArrayStore } from "./arrays";
-import { forgetNodes, resetNodeState } from "./nodeState";
+import { forgetLiveNodes } from "./liveStore";
 import { surfaceHub } from "./surface";
 import type { ArrayStatus, PatchNode } from "./types";
 
@@ -27,6 +27,30 @@ export function goneNodes(drawn: ReadonlySet<string>, nodes: readonly PatchNode[
   return [...drawn].filter((id) => !ids.has(id));
 }
 
+/** The nodes one loaded workspace drew. */
+export interface Drawn {
+  workspace: number | null;
+  ids: ReadonlySet<string>;
+}
+
+export const NOTHING_DRAWN: Drawn = { workspace: null, ids: new Set() };
+
+/**
+ * The nodes that left a workspace's graph, and what it draws now. A graph still loading or a
+ * switch to another workspace removes no node: its state belongs to the switch.
+ */
+export function leftNodes(
+  drawn: Drawn,
+  workspace: number | null,
+  nodes: readonly PatchNode[],
+): { gone: string[]; drawn: Drawn } {
+  if (workspace === null) {
+    return { gone: [], drawn };
+  }
+  const gone = drawn.workspace === workspace ? goneNodes(drawn.ids, nodes) : [];
+  return { gone, drawn: { workspace, ids: new Set(nodes.map((node) => node.id)) } };
+}
+
 export function useNodeStateSync(
   workspace: number | null,
   nodes: readonly PatchNode[],
@@ -36,7 +60,6 @@ export function useNodeStateSync(
   const shown = useRef<number | null>(null);
   useEffect(() => {
     if (switchedWorkspace(shown.current, workspace)) {
-      resetNodeState();
       for (const queryKey of NODE_QUERIES) {
         void queryClient.invalidateQueries({ queryKey });
       }
@@ -47,9 +70,10 @@ export function useNodeStateSync(
     useArrayStore.getState().seed(arrays ?? []);
   }, [workspace, arrays, queryClient]);
 
-  const drawn = useRef<ReadonlySet<string>>(new Set());
+  const drawn = useRef<Drawn>(NOTHING_DRAWN);
   useEffect(() => {
-    forgetNodes(goneNodes(drawn.current, nodes));
-    drawn.current = new Set(nodes.map((node) => node.id));
-  }, [nodes]);
+    const left = leftNodes(drawn.current, workspace, nodes);
+    forgetLiveNodes(left.gone);
+    drawn.current = left.drawn;
+  }, [workspace, nodes]);
 }

@@ -41,6 +41,14 @@ const CHUNK: usize = 8_192;
 /// One decision point in this many reaches the scope, some sixteen thousand a second.
 const TAP_EVERY: usize = 8;
 const SESSIONS: usize = 8;
+/// The longest file taken. KMA documents no limit: a full disk segment is 484 kB before its
+/// JPEG coding and the charts of the additional data run to about 1 MB, so this leaves four
+/// times that.
+const LONGEST_FILE: usize = 4 << 20;
+/// Room held for all files being assembled.
+const FILE_ROOM: usize = 8 << 20;
+/// A full disk segment as it decodes: 2200 columns of 220 lines. A larger one still draws.
+const SEGMENT_PIXELS: usize = 2_200 * 220;
 const CANVASES: usize = 2;
 const MAX_SIDE: usize = 1_100;
 const DES_BLOCK: usize = 8;
@@ -130,6 +138,8 @@ fn link() -> Result<XritLink, ChannelError> {
         basis: Basis::Dual,
         precoding: Precoding::Nrzl,
         sessions: SESSIONS,
+        longest_file: LONGEST_FILE,
+        file_room: FILE_ROOM,
     })
     .map_err(|error| ChannelError::InvalidSettings(error.to_string()))
 }
@@ -165,12 +175,11 @@ fn sniff(file_type: u8, data: &[u8]) -> &'static str {
 /// The AMI channel and segment number of `IMG_FD_047_IR105_20190713_022006_01.lrit`.
 fn image_name(name: &str) -> (Option<&str>, Option<u16>) {
     let stem = name.split('.').next().unwrap_or(name);
-    let parts: Vec<&str> = stem.split('_').collect();
-    let channel = parts
-        .get(3)
-        .copied()
-        .filter(|_| parts.first() == Some(&"IMG"));
-    let segment = parts.last().and_then(|part| part.parse().ok());
+    let channel = stem
+        .split('_')
+        .nth(3)
+        .filter(|_| stem.split('_').next() == Some("IMG"));
+    let segment = stem.rsplit('_').next().and_then(|part| part.parse().ok());
     (channel, segment)
 }
 
@@ -207,17 +216,15 @@ struct Files {
     jpeg: JpegGrey,
     pixels: Vec<u8>,
     seq: u32,
-    undecodable: u32,
 }
 
 impl Files {
     fn new() -> Self {
         Self {
             mosaic: Mosaic::new(CANVASES, MAX_SIDE),
-            jpeg: JpegGrey::new(),
-            pixels: Vec::new(),
+            jpeg: JpegGrey::new().holding(LONGEST_FILE),
+            pixels: Vec::with_capacity(SEGMENT_PIXELS),
             seq: 0,
-            undecodable: 0,
         }
     }
 
@@ -285,7 +292,7 @@ impl Files {
         out: &mut ChannelOutputs,
     ) -> bool {
         let Ok((columns, lines)) = self.jpeg.decode(data, &mut self.pixels) else {
-            self.undecodable = self.undecodable.saturating_add(1);
+            out.reject(1);
             return false;
         };
         let place = Placement::of(headers, name, lines);
@@ -312,12 +319,8 @@ impl Files {
         let canvas = self.mosaic.canvas(index);
         if canvas.complete() {
             self.finish(index, out);
-        } else {
-            out.video.push(VideoPicture::grey(
-                canvas.width as u16,
-                canvas.height as u16,
-                &canvas.luma,
-            ));
+        } else if let Some(shown) = out.show() {
+            shown.draw_grey(canvas.width as u16, canvas.height as u16, &canvas.luma);
         }
         true
     }
@@ -338,8 +341,7 @@ impl Files {
             segments_expected: canvas.expected,
             complete,
         }));
-        out.video.push(picture.clone());
-        out.images.push(DecodedImage {
+        out.publish(DecodedImage {
             source: SOURCE.into(),
             mode: std::iter::once("GK-2A".to_owned())
                 .chain(channel)
@@ -353,8 +355,10 @@ impl Files {
     }
 
     fn close(&mut self, out: &mut ChannelOutputs) {
-        let open: Vec<usize> = self.mosaic.open().collect();
-        for index in open {
+        loop {
+            let Some(index) = self.mosaic.open().next() else {
+                break;
+            };
             self.finish(index, out);
         }
     }
@@ -365,7 +369,6 @@ pub struct Gk2aLritChannel {
     link: XritLink,
     files: Files,
     points: Vec<Complex<f32>>,
-    closing: bool,
 }
 
 impl Gk2aLritChannel {
@@ -394,37 +397,29 @@ impl NativeChannel for Gk2aLritChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         Ok(Self {
             ciphers: ciphers(&params(&settings)?)?,
-            link: link()?,
+            link: link()?.holding(CHUNK),
             files: Files::new(),
             points: Vec::with_capacity(CHUNK),
-            closing: false,
         })
     }
 }
 
 impl Channel for Gk2aLritChannel {
-    fn apply(&mut self, settings: ChannelSettings) -> Result<(), ChannelError> {
+    fn apply(
+        &mut self,
+        settings: ChannelSettings,
+        _out: &mut ChannelOutputs,
+    ) -> Result<(), ChannelError> {
         self.ciphers = ciphers(&params(&settings)?)?;
         Ok(())
     }
 
-    fn retuned(&mut self) {
-        self.link.reset();
-        self.closing = true;
-    }
-
-    fn rejected(&self) -> u32 {
-        self.link
-            .stats()
-            .lost()
-            .saturating_add(self.files.undecodable)
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        self.files.close(out);
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
-        if self.closing {
-            self.closing = false;
-            self.files.close(out);
-        }
+        let lost = self.link.stats().lost();
         for chunk in iq.chunks(CHUNK) {
             let files = &mut self.files;
             let ciphers = &self.ciphers;
@@ -432,5 +427,6 @@ impl Channel for Gk2aLritChannel {
                 .process(chunk, &mut |file| files.take(file, ciphers, out));
             self.tap_symbols(out);
         }
+        out.reject_growth(lost, self.link.stats().lost());
     }
 }
