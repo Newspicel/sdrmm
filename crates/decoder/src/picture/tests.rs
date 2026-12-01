@@ -190,3 +190,163 @@ fn a_grey_picture_carries_its_level_in_every_colour() {
     drawn.planes(2, 1).1[1] = [1, 2, 3];
     assert_eq!((drawn.luma.len(), drawn.rgb), (2, vec![0, 0, 0, 1, 2, 3]));
 }
+
+/// Lines drawn by every redraw of a picture that grows a line at a time to `lines`, each line
+/// settled once drawn, as its viewer hands every picture back.
+fn extended(pacing: Pacing, lines: usize) -> usize {
+    let mut feed = PictureFeed::new(pacing);
+    let mut out = ChannelOutputs::default();
+    let mut total = 0;
+    for line in 1..=lines {
+        if let Some(redraw) = feed.extend(&mut out, line, line) {
+            let drawn = redraw.picture.lines_from(2, line as u16, redraw.from);
+            total += line - drawn.first;
+        }
+        out.reset();
+    }
+    total
+}
+
+#[test]
+fn a_settled_picture_is_drawn_once_however_often_it_redraws() {
+    assert_eq!(extended(Pacing::Lines(1), 6_000), 6_000);
+    assert_eq!(extended(Pacing::Lines(16), 6_008), 6_000);
+    assert_eq!(drawn(Pacing::Lines(16), 6_000), 1_128_000);
+}
+
+fn grow(feed: &mut PictureFeed, out: &mut ChannelOutputs, lines: u16, settled: usize) -> usize {
+    let redraw = feed.extend(out, usize::from(lines), settled).expect("due");
+    let drawn = redraw.picture.lines_from(1, lines, redraw.from);
+    drawn.luma.fill(lines as u8);
+    drawn.first
+}
+
+#[test]
+fn a_redraw_draws_from_the_lines_the_picture_carries_settled() {
+    let mut feed = PictureFeed::new(Pacing::Lines(1));
+    let mut out = ChannelOutputs::default();
+    assert_eq!(grow(&mut feed, &mut out, 2, 1), 0);
+    out.reset();
+    assert_eq!(
+        grow(&mut feed, &mut out, 3, 3),
+        1,
+        "the open line is redrawn"
+    );
+    assert_eq!(out.video()[0].luma, [2, 3, 3]);
+    out.reset();
+    assert_eq!(grow(&mut feed, &mut out, 5, 5), 3);
+    assert_eq!(out.video()[0].luma, [2, 3, 3, 5, 5]);
+}
+
+#[test]
+fn the_spare_that_carries_the_most_is_redrawn() {
+    let mut feed = PictureFeed::new(Pacing::Lines(1));
+    let mut out = ChannelOutputs::default();
+    grow(&mut feed, &mut out, 1, 1);
+    grow(&mut feed, &mut out, 2, 2);
+    grow(&mut feed, &mut out, 4, 4);
+    out.recycle(VideoPicture::grey(1, 9, &[7; 9]));
+    out.reset();
+    assert_eq!(grow(&mut feed, &mut out, 6, 6), 4);
+    assert_eq!(grow(&mut feed, &mut out, 7, 7), 2);
+    assert_eq!(grow(&mut feed, &mut out, 8, 8), 1);
+    assert_eq!(grow(&mut feed, &mut out, 9, 9), 0, "another's picture");
+}
+
+#[test]
+fn a_restart_draws_the_picture_whole() {
+    let mut feed = PictureFeed::new(Pacing::Lines(1));
+    let mut out = ChannelOutputs::default();
+    grow(&mut feed, &mut out, 4, 4);
+    out.reset();
+    feed.restart();
+    assert_eq!(grow(&mut feed, &mut out, 5, 5), 0);
+    out.reset();
+    assert_eq!(grow(&mut feed, &mut out, 6, 6), 5);
+}
+
+#[test]
+fn a_line_rewritten_below_the_settled_ones_restarts_the_picture() {
+    let mut feed = PictureFeed::new(Pacing::Lines(1));
+    let mut out = ChannelOutputs::default();
+    grow(&mut feed, &mut out, 4, 3);
+    out.reset();
+    feed.rewrote(3);
+    assert_eq!(
+        grow(&mut feed, &mut out, 5, 3),
+        3,
+        "an open line may change"
+    );
+    out.reset();
+    feed.rewrote(2);
+    assert_eq!(grow(&mut feed, &mut out, 6, 3), 0);
+}
+
+#[test]
+fn a_picture_carries_nothing_for_another_feed_or_once_shown_anew() {
+    let mut feed = PictureFeed::new(Pacing::Lines(1));
+    let mut other = PictureFeed::new(Pacing::Lines(1));
+    let mut out = ChannelOutputs::default();
+    grow(&mut feed, &mut out, 4, 4);
+    out.reset();
+    assert_eq!(grow(&mut other, &mut out, 4, 4), 0);
+    out.reset();
+    assert_eq!(grow(&mut feed, &mut out, 5, 5), 0);
+    out.reset();
+    assert_eq!(out.show().map(|picture| picture.bytes()), Some(0));
+    out.reset();
+    assert_eq!(grow(&mut feed, &mut out, 6, 6), 0);
+}
+
+#[test]
+fn lines_are_kept_only_at_the_same_width() {
+    let mut picture = VideoPicture::grey(2, 2, &[1, 2, 3, 4]);
+    let lines = picture.lines_from(2, 3, 5);
+    assert_eq!((lines.first, lines.luma.len(), lines.rgb.len()), (2, 2, 2));
+    assert_eq!(picture.luma, [1, 2, 3, 4, 0, 0]);
+    assert_eq!(picture.rgb[6..], [3, 3, 3, 4, 4, 4, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(picture.lines_from(3, 2, 1).first, 0);
+    assert_eq!((picture.luma.len(), picture.rgb.len()), (6, 18));
+    assert!(
+        picture
+            .luma
+            .iter()
+            .chain(&picture.rgb)
+            .all(|&level| level == 0)
+    );
+}
+
+#[test]
+fn pictures_that_show_the_same_are_equal_whatever_drew_them() {
+    let mut feed = PictureFeed::new(Pacing::Lines(1));
+    let mut out = ChannelOutputs::default();
+    grow(&mut feed, &mut out, 2, 2);
+    assert_eq!(
+        out.video()[0],
+        VideoPicture::new(1, 2, vec![2, 2], vec![0; 6])
+    );
+}
+
+#[test]
+fn a_look_is_held_until_due_and_restarts_the_feed_where_it_changed() {
+    let mut feed = PictureFeed::new(Pacing::Lines(4));
+    let mut look = Look::new(Pacing::Share { min: 8, share: 4 });
+    let mut out = ChannelOutputs::default();
+    assert_eq!(look.at(0, &mut feed, || 'a'), 'a');
+    assert_eq!(grow(&mut feed, &mut out, 4, 4), 0);
+    out.reset();
+    assert_eq!(look.at(7, &mut feed, || 'b'), 'a', "not due");
+    assert_eq!(look.at(8, &mut feed, || 'a'), 'a', "taken, the same");
+    assert_eq!(grow(&mut feed, &mut out, 8, 8), 4);
+    out.reset();
+    assert_eq!(look.at(15, &mut feed, || 'b'), 'a', "not due");
+    assert_eq!(look.at(16, &mut feed, || 'b'), 'b');
+    assert_eq!(look.held(), Some('b'));
+    assert_eq!(grow(&mut feed, &mut out, 16, 16), 0, "drawn whole anew");
+    out.reset();
+    assert_eq!(look.at(40, &mut feed, || 'b'), 'b');
+    assert_eq!(look.at(50, &mut feed, || 'c'), 'b', "a fourth of 50 is 12");
+    assert_eq!(look.at(53, &mut feed, || 'c'), 'c');
+    look.restart();
+    assert_eq!(look.at(53, &mut feed, || 'd'), 'd');
+}

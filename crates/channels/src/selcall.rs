@@ -143,8 +143,8 @@ impl NativeChannel for SelcallChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = params(&settings)?;
         Ok(Self {
-            demod: demodulator(),
-            audio: Vec::new(),
+            demod: demodulator().holding(ctx.largest_block),
+            audio: ctx.block(),
             decoder: Decoder::new(params.system),
         })
     }
@@ -494,9 +494,7 @@ mod tests {
         let params = SelcallParams { system };
         let iq = synth::selcall::transmission(system, code, INPUT_RATE_HZ).unwrap();
         let mut channel = SelcallChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(ChannelParams::of(&params).expect("selcall settings")),
         )
         .unwrap();

@@ -156,6 +156,17 @@ impl XritLink {
         self.sessions.reset();
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        let symbols = block.div_ceil(self.sps) + 1;
+        self.coarse.reserve(block);
+        self.demod.hold(block);
+        self.symbols.reserve(symbols);
+        self.soft.reserve(symbols);
+        self
+    }
+
     pub fn process(&mut self, iq: &[Complex<f32>], on_file: &mut impl FnMut(TransportFile<'_>)) {
         self.symbols.clear();
         let tuned = self.coarse.process(iq);

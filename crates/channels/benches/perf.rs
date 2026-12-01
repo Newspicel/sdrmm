@@ -85,9 +85,7 @@ fn adsb_decode(c: &mut Criterion) {
         blanker: Default::default(),
         if_filter: Default::default(),
     };
-    let ctx = ChannelCtx {
-        input_rate: ADSB_RATE,
-    };
+    let ctx = ChannelCtx::at(ADSB_RATE);
     let iq = adsb_sky();
     let mut out = ChannelOutputs::default();
     let mut group = c.benchmark_group("adsb");
@@ -129,7 +127,7 @@ fn wfm_stereo_rds(c: &mut Criterion) {
         blanker: Default::default(),
         if_filter: Default::default(),
     };
-    let ctx = ChannelCtx { input_rate: RATE };
+    let ctx = ChannelCtx::at(RATE);
     let mut channel = WfmChannel::new(ctx, settings).expect("wfm channel");
     let mut out = ChannelOutputs::default();
     let mut group = c.benchmark_group("wfm_stereo_rds");
@@ -161,9 +159,7 @@ fn dvbt_8k(c: &mut Criterion) {
         blanker: Default::default(),
         if_filter: Default::default(),
     };
-    let ctx = ChannelCtx {
-        input_rate: dvbt_params.sample_rate_hz(),
-    };
+    let ctx = ChannelCtx::at(dvbt_params.sample_rate_hz());
     let mut out = ChannelOutputs::default();
     let mut group = c.benchmark_group("dvbt_8k");
     group.throughput(Throughput::Elements(iq.len() as u64));

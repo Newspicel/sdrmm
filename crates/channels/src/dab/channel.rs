@@ -743,12 +743,7 @@ impl Channel for DabChannel {
     ) -> Result<(), ChannelError> {
         let wanted = params(&settings)?;
         if wanted.transmission_mode != self.params.transmission_mode {
-            *self = Self::new(
-                ChannelCtx {
-                    input_rate: INPUT_RATE_HZ,
-                },
-                settings,
-            )?;
+            *self = Self::new(ChannelCtx::at(INPUT_RATE_HZ), settings)?;
             return Ok(());
         }
         let changed =
@@ -816,13 +811,8 @@ mod tests {
     }
 
     fn channel(service_id: Option<u32>) -> DabChannel {
-        DabChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
-            settings(service_id),
-        )
-        .expect("a DAB channel at the descriptor rate")
+        DabChannel::new(ChannelCtx::at(INPUT_RATE_HZ), settings(service_id))
+            .expect("a DAB channel at the descriptor rate")
     }
 
     fn automatic(service_id: Option<u32>) -> DabChannel {
@@ -830,13 +820,7 @@ mod tests {
             transmission_mode: DabTransmissionMode::Auto,
             ..dab_params(service_id)
         });
-        DabChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
-            settings,
-        )
-        .expect("an automatic DAB channel")
+        DabChannel::new(ChannelCtx::at(INPUT_RATE_HZ), settings).expect("an automatic DAB channel")
     }
 
     fn run(channel: &mut DabChannel, iq: &[Complex<f32>]) -> ChannelOutputs {

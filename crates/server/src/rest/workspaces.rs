@@ -271,7 +271,7 @@ fn hold_settings(
         .map(|(node, settings)| {
             (
                 node.clone(),
-                kept_on(&resolved.patch, &live, node, settings),
+                super::nodes::held(kept_on(&resolved.patch, &live, node, settings)),
             )
         })
         .collect();

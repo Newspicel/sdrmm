@@ -165,6 +165,13 @@ impl ChannelDecoder {
         self.bursts = bursts;
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.buf.reserve(block + BurstDetector::REACH);
+        self
+    }
+
     pub fn demodulate(&mut self, input: &[Complex<f32>], out: &mut Vec<DemodBurst>) {
         self.buf.extend_from_slice(input);
         self.windows.clear();
@@ -196,9 +203,7 @@ mod tests {
     fn a_retune_forgets_the_old_noise_floor() {
         let open = || {
             IridiumChannel::new(
-                ChannelCtx {
-                    input_rate: CHANNEL_RATE,
-                },
+                ChannelCtx::at(CHANNEL_RATE),
                 sdrmm_decoder_test_support::settings(
                     ChannelParams::new("iridium", &IridiumParams::default())
                         .expect("iridium settings"),

@@ -12,7 +12,7 @@ pub use channel::{DatvChannel, channel_filter, input_rate_hz, occupied_band};
 
 pub(crate) fn datv_decoder() -> Native<DatvParams> {
     let decoder = Native::new::<DatvChannel>(occupied_band)
-        .filter(channel_filter)
+        .filter(|p| Ok(channel_filter(p)))
         .input_rate(input_rate_hz)
         .audio_channels(|_| 2)
         .form(datv_form)

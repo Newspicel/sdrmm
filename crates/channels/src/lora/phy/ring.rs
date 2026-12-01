@@ -88,7 +88,7 @@ impl Front {
     pub(crate) fn new(wide: usize, narrow: usize) -> Self {
         let mut halfband =
             Decimator::new(&design_halfband(HALFBAND_TAPS, HALFBAND_ATTENUATION_DB), 2);
-        let mut decimated = Vec::new();
+        let mut decimated = Vec::with_capacity(narrow);
         halfband.process(&[ZERO], &mut decimated);
         Self {
             wide: Ring::new(wide),

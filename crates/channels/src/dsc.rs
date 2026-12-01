@@ -380,7 +380,7 @@ mod tests {
         ];
         let iq = modulate::call_iq(&symbols, RATE, 0.0, 0.8);
         let mut channel = DscChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::new("dsc", &DscParams::default()).expect("dsc settings")),
         )
         .expect("channel");
@@ -396,7 +396,7 @@ mod tests {
 
     fn scope_after(iq: &[Complex<f32>]) -> sdrmm_decoder::SymbolTap {
         let mut channel = DscChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::new("dsc", &DscParams::default()).expect("dsc settings")),
         )
         .expect("channel");
@@ -508,7 +508,7 @@ mod tests {
         for (iq, calls, rejected) in [(then_good, 2, 1), (padded(DISTRESS), 1, 0)] {
             let mut channel = sdrmm_decoder_test_support::Tallied::new(
                 DscChannel::new(
-                    ChannelCtx { input_rate: RATE },
+                    ChannelCtx::at(RATE),
                     settings(ChannelParams::new("dsc", &DscParams::default()).expect("dsc")),
                 )
                 .expect("channel"),

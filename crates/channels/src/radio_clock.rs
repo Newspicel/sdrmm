@@ -1168,8 +1168,8 @@ mod tests {
             blanker: Default::default(),
             if_filter: Default::default(),
         };
-        let mut channel = RadioClockChannel::new(ChannelCtx { input_rate: RATE }, settings)
-            .expect("valid fixture channel");
+        let mut channel =
+            RadioClockChannel::new(ChannelCtx::at(RATE), settings).expect("valid fixture channel");
         let mut output = ChannelOutputs::default();
         for chunk in iq.chunks(997) {
             channel.process(chunk, &mut output);

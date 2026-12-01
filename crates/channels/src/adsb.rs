@@ -827,7 +827,9 @@ impl NativeChannel for AdsbChannel {
         check_params(&p)?;
         let receivers = phase_tables(ctx.input_rate);
         let frame_span = receivers.iter().map(|r| r.grid().span()).max().unwrap_or(0);
-        let screen = PreambleScreen::new(&receivers);
+        let mut screen = PreambleScreen::new(&receivers);
+        let carried = ctx.largest_block + frame_span;
+        screen.hold(carried);
         Ok(Self {
             crc_fix: p.crc_fix,
             configured_reference: p.ref_lat.zip(p.ref_lon),
@@ -837,7 +839,7 @@ impl NativeChannel for AdsbChannel {
             frame_span,
             cpr_pair_max_age: (CPR_PAIR_MAX_AGE_S * ctx.input_rate) as u64,
             roll_call_max_age: (ROLL_CALL_MAX_AGE_S * ctx.input_rate) as u64,
-            mag: Vec::new(),
+            mag: Vec::with_capacity(carried),
             stream_pos: 0,
             cpr: Vec::with_capacity(TRACK_CACHE_LEN),
             short_flips: PARITY.bit_overlays(SHORT_BYTES),
@@ -968,13 +970,7 @@ mod tests {
     }
 
     fn channel(p: &AdsbParams) -> AdsbChannel {
-        AdsbChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
-            adsb_params(p),
-        )
-        .unwrap()
+        AdsbChannel::new(ChannelCtx::at(INPUT_RATE_HZ), adsb_params(p)).unwrap()
     }
 
     fn feed(chan: &mut impl Channel, iq: &[Complex<f32>], blocks: &[usize]) -> Vec<AdsbMessage> {
@@ -1268,11 +1264,8 @@ mod tests {
     fn refuses_every_rate_but_its_own() {
         for rate in [1_000_000.0, 2_000_000.0, 2_048_000.0, 4_000_000.0] {
             assert!(
-                AdsbChannel::new(
-                    ChannelCtx { input_rate: rate },
-                    adsb_params(&AdsbParams::default())
-                )
-                .is_err(),
+                AdsbChannel::new(ChannelCtx::at(rate), adsb_params(&AdsbParams::default()))
+                    .is_err(),
                 "{rate} Hz must be refused"
             );
         }
@@ -1886,9 +1879,7 @@ mod tests {
         );
         assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
         let built = AdsbChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(ChannelParams::bare("nfm")),
         );
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
@@ -1897,9 +1888,7 @@ mod tests {
     #[test]
     fn wrong_input_rate_is_rejected() {
         let built = AdsbChannel::new(
-            ChannelCtx {
-                input_rate: 48_000.0,
-            },
+            ChannelCtx::at(48_000.0),
             adsb_params(&AdsbParams::default()),
         );
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
@@ -1929,12 +1918,7 @@ mod tests {
                 ..AdsbParams::default()
             },
         ] {
-            let built = AdsbChannel::new(
-                ChannelCtx {
-                    input_rate: INPUT_RATE_HZ,
-                },
-                adsb_params(&bad),
-            );
+            let built = AdsbChannel::new(ChannelCtx::at(INPUT_RATE_HZ), adsb_params(&bad));
             assert!(
                 matches!(built, Err(ChannelError::InvalidSettings(_))),
                 "{bad:?} must be rejected"

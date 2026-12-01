@@ -169,9 +169,9 @@ impl NativeChannel for NavtexChannel {
             polarity: polarity(p),
             sync: BitSync::new(ctx.input_rate, BAUD),
             decoder: Decoder::new(),
-            demod_buf: Vec::new(),
-            filtered: Vec::new(),
-            soft: Vec::new(),
+            demod_buf: ctx.block(),
+            filtered: ctx.block(),
+            soft: ctx.block(),
             rail: Mapping::natural(2),
         })
     }
@@ -509,7 +509,7 @@ mod tests {
 
     fn channel(p: NavtexParams) -> NavtexChannel {
         NavtexChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(&p).expect("settings")),
         )
         .unwrap()
@@ -820,19 +820,14 @@ mod tests {
             &mut ChannelOutputs::default(),
         );
         assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
-        let built = NavtexChannel::new(
-            ChannelCtx { input_rate: RATE },
-            settings(ChannelParams::bare("nfm")),
-        );
+        let built = NavtexChannel::new(ChannelCtx::at(RATE), settings(ChannelParams::bare("nfm")));
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
     }
 
     #[test]
     fn wrong_input_rate_is_rejected() {
         let built = NavtexChannel::new(
-            ChannelCtx {
-                input_rate: 48_000.0,
-            },
+            ChannelCtx::at(48_000.0),
             settings(
                 ChannelParams::new("navtex", &NavtexParams::default()).expect("navtex settings"),
             ),

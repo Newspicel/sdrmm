@@ -18,7 +18,7 @@ fn bss_settings() -> ChannelSettings {
 }
 
 fn channel() -> BssChannel {
-    BssChannel::new(ChannelCtx { input_rate: RATE }, bss_settings()).expect("bss channel")
+    BssChannel::new(ChannelCtx::at(RATE), bss_settings()).expect("bss channel")
 }
 
 fn keyed(body: &[u8]) -> Vec<Complex<f32>> {
@@ -282,7 +282,7 @@ fn a_bandwidth_past_the_input_rate_is_refused() {
         )
         .expect("bss settings"),
     );
-    assert!(BssChannel::new(ChannelCtx { input_rate: RATE }, wide).is_err());
+    assert!(BssChannel::new(ChannelCtx::at(RATE), wide).is_err());
 }
 
 #[test]

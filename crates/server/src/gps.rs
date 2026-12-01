@@ -22,6 +22,7 @@ use tokio_serial::SerialPortBuilderExt;
 use crate::{
     AppState,
     problems::ProblemBoard,
+    resolved::Part,
     supervise::{self, Owned, Thread},
 };
 
@@ -45,6 +46,12 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const GPSD_MAX_LINE: usize = 16 * 1024;
 const NMEA_MAX_LINE: usize = 512;
 const MAX_ERROR_LEN: usize = 256;
+
+/// The positions, handed to every node a position wire reaches.
+pub(crate) const POSITIONS: Part = Part {
+    name: "positions",
+    source: ProblemSource::Position,
+};
 
 /// What one line from a position source says.
 #[derive(Debug, PartialEq)]
@@ -140,15 +147,7 @@ impl Default for GpsHub {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone();
-                for (node, current) in positions {
-                    routes::push(
-                        &state.engine,
-                        &state.problems,
-                        &table,
-                        &node,
-                        current.fix.as_ref(),
-                    );
-                }
+                route_all(&state, &table, &positions);
             }
         }) {
             Ok(worker) => Some(worker),
@@ -215,9 +214,6 @@ impl GpsHub {
             .routes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = resolved.positions.clone();
-        state.problems.retain(&state.engine, |node, source| {
-            source != ProblemSource::Position || resolved.positions.reaches(node)
-        });
         let (configuration_changed, changed_sources) = {
             let mut current = self
                 .configuration
@@ -439,6 +435,22 @@ fn position_event(node: &str, state: &PositionState) -> ServerEvent {
         error: state.error.clone(),
         waiting: state.waiting.clone(),
     }
+}
+
+/// One pass of the positions: every fix goes down its wires, and what a node could not take
+/// replaces what the last pass said, so a refusal leaves with its wire or its cause.
+fn route_all(
+    state: &RouteState,
+    table: &PositionRoutes,
+    positions: &HashMap<String, PositionState>,
+) {
+    state
+        .problems
+        .pass(&state.engine, POSITIONS.source, |refusals| {
+            for (node, current) in positions {
+                routes::push(&state.engine, refusals, table, node, current.fix.as_ref());
+            }
+        });
 }
 
 fn clear_position_consumers(state: &RouteState) {

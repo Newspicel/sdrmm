@@ -1,4 +1,9 @@
-use std::{io, net::SocketAddr, sync::RwLock, time::Duration};
+use std::{
+    io,
+    net::SocketAddr,
+    sync::{Arc, RwLock},
+    time::Duration,
+};
 
 use axum::{
     body::Body,
@@ -18,7 +23,7 @@ use tokio::task::JoinSet;
 use crate::{
     AppState,
     auth::{AuthGate, Identity as Caller, ListenerRole},
-    supervise::{self, Ended},
+    supervise::{self, Ended, Restart},
     tls,
 };
 
@@ -93,13 +98,24 @@ pub(crate) fn start(state: &AppState, bind: SocketAddr) -> io::Result<()> {
     });
     tracing::info!(port, "WebTransport listening");
     let gate = AuthGate::new(state, ListenerRole::Main, true);
-    let served = run(endpoint, bind, state.clone(), gate, minted.at);
-    state.supervisor.keep_once("WebTransport", served);
+    let (endpoint, kept) = (Arc::new(endpoint), state.clone());
+    state
+        .supervisor
+        .keep("WebTransport", Restart::OnPanic, move || {
+            run(
+                endpoint.clone(),
+                bind,
+                kept.clone(),
+                gate.clone(),
+                minted.at,
+            )
+        });
     Ok(())
 }
 
+/// Takes sessions until the server stops. A run after a panic takes them on the same port.
 async fn run(
-    endpoint: Endpoint<Server>,
+    endpoint: Arc<Endpoint<Server>>,
     bind: SocketAddr,
     state: AppState,
     gate: AuthGate,

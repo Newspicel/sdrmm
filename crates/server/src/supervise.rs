@@ -7,7 +7,7 @@ use std::{
     future::Future,
     panic::AssertUnwindSafe,
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak},
     task::{Context, Poll},
     time::{Duration, Instant},
 };
@@ -57,6 +57,11 @@ impl From<tokio::task::JoinError> for Ended {
 impl Panicked {
     fn from_payload(payload: &(dyn std::any::Any + Send)) -> Self {
         Self(sdrmm_device::worker::panic_text(payload).to_owned())
+    }
+
+    /// What a part shows as its own error once it panicked.
+    pub(crate) fn shown(&self) -> String {
+        format!("Crashed: {self}")
     }
 }
 
@@ -175,6 +180,7 @@ pub(crate) fn detach(name: &'static str, work: impl Future<Output = ()> + Send +
 #[derive(Debug)]
 pub(crate) struct Thread {
     handle: std::thread::JoinHandle<()>,
+    stop: Arc<Stop>,
 }
 
 impl Thread {
@@ -182,18 +188,42 @@ impl Thread {
         self.handle.is_finished()
     }
 
-    /// Waits for the thread to end.
+    /// Waits for the thread to end. One that waits to run again after a panic ends instead.
     pub(crate) fn join(self) {
+        self.stop.ask();
         if self.handle.join().is_err() {
             tracing::error!("a supervised thread unwound past its guard");
         }
     }
 }
 
+/// Whether the owner of a thread waits for it to end.
+#[derive(Debug, Default)]
+struct Stop {
+    asked: Mutex<bool>,
+    told: Condvar,
+}
+
+impl Stop {
+    fn ask(&self) {
+        *lock(&self.asked) = true;
+        self.told.notify_all();
+    }
+
+    /// Waits `time`, or less once asked: true when asked.
+    fn asked_within(&self, time: Duration) -> bool {
+        let (asked, _) = self
+            .told
+            .wait_timeout_while(lock(&self.asked), time, |asked| !*asked)
+            .unwrap_or_else(PoisonError::into_inner);
+        *asked
+    }
+}
+
 /// Runs `work` on a thread named `name`. A panic is logged when it happens.
 pub(crate) fn thread(name: &str, work: impl FnOnce() + Send + 'static) -> std::io::Result<Thread> {
     let part = name.to_owned();
-    start_thread(name, move || {
+    start_thread(name, move |_| {
         if let Err(panicked) = run_job(work) {
             tracing::error!(part, "{part} crashed: {panicked}");
         }
@@ -204,11 +234,13 @@ pub(crate) fn thread(name: &str, work: impl FnOnce() + Send + 'static) -> std::i
     clippy::disallowed_methods,
     reason = "the one place a thread is spawned"
 )]
-fn start_thread(name: &str, body: impl FnOnce() + Send + 'static) -> std::io::Result<Thread> {
+fn start_thread(name: &str, body: impl FnOnce(&Stop) + Send + 'static) -> std::io::Result<Thread> {
+    let stop = Arc::new(Stop::default());
+    let asked = stop.clone();
     let handle = std::thread::Builder::new()
         .name(name.to_owned())
-        .spawn(body)?;
-    Ok(Thread { handle })
+        .spawn(move || body(&asked))?;
+    Ok(Thread { handle, stop })
 }
 
 /// The server's parts and what went wrong with them. A part that panics posts one error naming
@@ -260,15 +292,29 @@ impl Supervisor {
         Fut: Future<Output = ()> + Send + 'static,
     {
         let first = make();
-        self.run_part(name.into(), restart, first, Some(make))
+        self.start(name.into(), move |watcher| {
+            supervise(watcher, restart, first, make)
+        })
     }
 
-    /// [`Supervisor::task`] for work that runs once, such as a scan the operator started.
-    pub(crate) fn task_once<Fut>(&self, name: impl Into<Cow<'static, str>>, work: Fut) -> Owned<()>
+    /// [`Supervisor::task`] for work that runs once, such as a scan the operator started. It
+    /// never runs again, so `crashed` puts right what a panic left behind, such as a status that
+    /// still reads running.
+    pub(crate) fn task_once<Fut, C>(
+        &self,
+        name: impl Into<Cow<'static, str>>,
+        work: Fut,
+        crashed: C,
+    ) -> Owned<()>
     where
         Fut: Future<Output = ()> + Send + 'static,
+        C: FnOnce(&Panicked) + Send + 'static,
     {
-        self.run_part(name.into(), Restart::Never, work, None::<fn() -> Fut>)
+        self.start(name.into(), move |watcher| async move {
+            if let Err(panicked) = watcher.run(work).await {
+                watcher.settle(|| crashed(&panicked));
+            }
+        })
     }
 
     /// [`Supervisor::task`] for a background part the supervisor keeps until it stops.
@@ -279,16 +325,6 @@ impl Supervisor {
     {
         let name = name.into();
         let task = self.task(name.clone(), restart, make);
-        self.hold(name, task);
-    }
-
-    /// [`Supervisor::keep`] for work that runs once, such as a server on a bound port.
-    pub(crate) fn keep_once<Fut>(&self, name: impl Into<Cow<'static, str>>, work: Fut)
-    where
-        Fut: Future<Output = ()> + Send + 'static,
-    {
-        let name = name.into();
-        let task = self.task_once(name.clone(), work);
         self.hold(name, task);
     }
 
@@ -314,37 +350,37 @@ impl Supervisor {
         work: F,
     ) -> std::io::Result<Thread>
     where
-        F: Fn() + Send + 'static,
+        F: FnMut() + Send + 'static,
+    {
+        self.thread_or(name, restart, work, |_| {})
+    }
+
+    /// [`Supervisor::thread`] for a part with a status of its own: `crashed` hears each panic
+    /// once it was told, and shows the part down until it runs again.
+    pub(crate) fn thread_or<F, C>(
+        &self,
+        name: impl Into<Cow<'static, str>>,
+        restart: Restart,
+        mut work: F,
+        crashed: C,
+    ) -> std::io::Result<Thread>
+    where
+        F: FnMut() + Send + 'static,
+        C: Fn(&Panicked) + Send + 'static,
     {
         let watcher = self.watcher(name.into());
         let label = watcher.name.clone();
-        start_thread(&label, move || {
+        start_thread(&label, move |stop| {
             let mut backoff = Backoff::default();
             loop {
                 let began = Instant::now();
-                let Err(panicked) = run_job(&work) else {
+                let Err(panicked) = watcher.job(&mut work) else {
                     return;
                 };
-                watcher.fault(&panicked);
-                if restart == Restart::Never {
+                watcher.settle(|| crashed(&panicked));
+                if restart == Restart::Never || stop.asked_within(backoff.after(began)) {
                     return;
                 }
-                std::thread::sleep(backoff.after(began));
-            }
-        })
-    }
-
-    /// [`Supervisor::thread`] for work that runs once: a panic is told and ends the thread.
-    pub(crate) fn thread_once(
-        &self,
-        name: impl Into<Cow<'static, str>>,
-        work: impl FnOnce() + Send + 'static,
-    ) -> std::io::Result<Thread> {
-        let watcher = self.watcher(name.into());
-        let label = watcher.name.clone();
-        start_thread(&label, move || {
-            if let Err(panicked) = run_job(work) {
-                watcher.fault(&panicked);
             }
         })
     }
@@ -387,15 +423,9 @@ impl Supervisor {
         kept.push(Kept { name, task });
     }
 
-    fn run_part<F, Fut>(
-        &self,
-        name: Cow<'static, str>,
-        restart: Restart,
-        first: Fut,
-        make: Option<F>,
-    ) -> Owned<()>
+    /// Runs what `part` makes of its watcher as the task of the part `name`.
+    fn start<Fut>(&self, name: Cow<'static, str>, part: impl FnOnce(Watcher) -> Fut) -> Owned<()>
     where
-        F: FnMut() -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         let watcher = self.watcher(name);
@@ -404,7 +434,7 @@ impl Supervisor {
             return Owned::unstarted();
         };
         let name = watcher.name.clone();
-        spawn_on(&runtime, name, supervise(watcher, restart, first, make))
+        spawn_on(&runtime, name, part(watcher))
     }
 
     fn watcher(&self, name: Cow<'static, str>) -> Watcher {
@@ -460,6 +490,32 @@ impl Watcher {
             tracing::error!(part = %self.name, "{} crashed: {panicked}", self.name);
         }
     }
+
+    /// Awaits one run of the part's task and tells its panic.
+    async fn run(&self, work: impl Future<Output = ()>) -> Result<(), Panicked> {
+        #[cfg(test)]
+        let work = probe::crashable(&self.probe, work);
+        catch(work)
+            .await
+            .inspect_err(|panicked| self.fault(panicked))
+    }
+
+    /// Runs the part's thread work once and tells its panic.
+    fn job(&self, work: impl FnOnce()) -> Result<(), Panicked> {
+        run_job(|| {
+            #[cfg(test)]
+            self.probe.begin();
+            work();
+        })
+        .inspect_err(|panicked| self.fault(panicked))
+    }
+
+    /// Lets the part put right what its panic left behind. A panic in that is told too.
+    fn settle(&self, crashed: impl FnOnce()) {
+        if let Err(panicked) = run_job(crashed) {
+            self.fault(&panicked);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -495,7 +551,7 @@ where
     }
 }
 
-async fn supervise<F, Fut>(watcher: Watcher, restart: Restart, first: Fut, mut make: Option<F>)
+async fn supervise<F, Fut>(watcher: Watcher, restart: Restart, first: Fut, mut make: F)
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = ()>,
@@ -503,22 +559,17 @@ where
     let mut next = Some(first);
     let mut backoff = Backoff::default();
     loop {
-        let Some(work) = next.take().or_else(|| make.as_mut().map(|make| make())) else {
-            return;
-        };
+        let work = next.take().unwrap_or_else(&mut make);
         let began = Instant::now();
-        #[cfg(test)]
-        let work = probe::crashable(&watcher.probe, work);
-        let Err(panicked) = catch(work).await else {
-            return;
-        };
-        watcher.fault(&panicked);
-        if restart == Restart::Never {
+        if watcher.run(work).await.is_ok() || restart == Restart::Never {
             return;
         }
         tokio::time::sleep(backoff.after(began)).await;
     }
 }
+
+mod burst;
+pub(crate) use burst::Burst;
 
 #[cfg(test)]
 pub(crate) mod probe;

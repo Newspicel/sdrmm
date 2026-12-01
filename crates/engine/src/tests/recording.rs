@@ -199,7 +199,7 @@ async fn rate_patch_is_rejected_while_recording_center_retune_is_captured() {
 }
 
 #[tokio::test]
-async fn device_fault_finalizes_the_recording() {
+async fn a_recording_waits_out_a_device_fault_and_carries_on_at_a_seam() {
     let dir = tempfile::TempDir::new().unwrap();
     let die = Arc::new(AtomicBool::new(false));
     let mut registry = DeviceRegistry::new();
@@ -208,36 +208,39 @@ async fn device_fault_finalizes_the_recording() {
     let ds = engine.create_device_set("rtlsdr:ondemand").unwrap();
 
     engine.start_recording(ds, 0, None).unwrap();
-    let live = wait_for_recorded_samples(&engine, ds, 1).await;
+    wait_for_recorded_samples(&engine, ds, 1).await;
 
     let mut events = engine.subscribe_events();
     die.store(true, Ordering::SeqCst);
-    let mut saw_recordings = false;
-    let mut saw_device_set = false;
-    while !(saw_recordings && saw_device_set) {
-        let ev = tokio::time::timeout(Duration::from_secs(3), events.recv())
-            .await
-            .expect("event within timeout")
-            .expect("event");
-        match ev {
-            ServerEvent::StateChanged {
-                scope: StateScope::Recordings,
-            } => saw_recordings = true,
-            ServerEvent::StateChanged {
-                scope: StateScope::DeviceSet(id),
-            } if id == ds => saw_device_set = true,
-            _ => {}
-        }
+    while engine.snapshot().device_sets[0].status != DeviceSetStatus::Error {
+        wait_for_deviceset_event(&mut events, ds).await;
     }
+    let held = engine.snapshot().device_sets[0]
+        .recording
+        .clone()
+        .expect("the recording waits for the radio");
+    assert_eq!(held.error, None);
 
-    let snap = engine.snapshot();
-    assert_eq!(snap.device_sets[0].status, DeviceSetStatus::Error);
-    assert!(
-        snap.device_sets[0].recording.is_none(),
-        "fault must finalize and clear the recording"
+    die.store(false, Ordering::SeqCst);
+    let mut known = None;
+    let mut missing_once = HashSet::new();
+    engine.hotplug_tick_for_test(&mut known, &mut missing_once);
+    assert_eq!(
+        engine.snapshot().device_sets[0].status,
+        DeviceSetStatus::Running
     );
-    let reader = sdrmm_recorder::SigmfReader::open(&dir.path().join(&live.file)).unwrap();
-    assert!(reader.total_samples() > 0);
+    wait_for_recorded_samples(&engine, ds, held.samples + 10_000).await;
+    let finalized = engine.stop_recording(ds).unwrap();
+
+    assert_eq!(finalized.error, None);
+    assert!(finalized.overruns > 0, "the outage counts as lost samples");
+    let reader = sdrmm_recorder::SigmfReader::open(&finalized.stem).unwrap();
+    let captures = &reader.meta().captures;
+    let seam = captures
+        .iter()
+        .find(|capture| capture.global_index.is_some())
+        .expect("the replug is a capture segment");
+    assert!(seam.sample_start >= held.samples, "{captures:?}");
     engine.remove_device_set(ds).unwrap();
 }
 
@@ -440,5 +443,37 @@ async fn record_start_io_failure_is_a_server_error_not_a_bad_request() {
     let err = engine.start_recording(ds, 0, None).unwrap_err();
     assert!(matches!(err, EngineError::RecordingIo(_)), "got {err}");
     assert!(!err.is_bad_request() && !err.is_not_found());
+    engine.remove_device_set(ds).unwrap();
+}
+
+#[tokio::test]
+async fn a_recording_whose_writer_panics_shows_what_it_said() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let engine = recording_engine(dir.path());
+    let ds = engine.create_device_set("virtual:band").unwrap();
+    engine.start_recording(ds, 0, None).unwrap();
+    wait_for_recorded_samples(&engine, ds, 1).await;
+
+    {
+        let inner = engine.lock();
+        let recording = inner.device_sets[&ds].recording.as_ref().unwrap();
+        recording.take.thread().unwrap().inject_panic();
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let shown = loop {
+        let error = engine.snapshot().device_sets[0]
+            .recording
+            .as_ref()
+            .and_then(|recording| recording.error.clone());
+        if let Some(error) = error {
+            break error;
+        }
+        assert!(Instant::now() < deadline, "the panic never showed");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert!(shown.contains("sdrmm-rec panicked"), "{shown}");
+
+    let finalized = engine.stop_recording(ds).unwrap();
+    assert_eq!(finalized.error, Some(shown));
     engine.remove_device_set(ds).unwrap();
 }

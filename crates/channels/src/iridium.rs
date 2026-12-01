@@ -126,10 +126,15 @@ enum Decoder {
 }
 
 impl Decoder {
-    fn new(span: IridiumSpan) -> Result<Self, ChannelError> {
+    /// A decoder that holds room for blocks of up to `block` samples.
+    fn new(span: IridiumSpan, block: usize) -> Result<Self, ChannelError> {
         match span.sample_rate_hz() {
-            None => Ok(Self::Channel(Box::new(ChannelDecoder::new()))),
-            Some(rate) => Ok(Self::Wide(Box::new(WidebandDecoder::new(rate)?))),
+            None => Ok(Self::Channel(Box::new(
+                ChannelDecoder::new().holding(block),
+            ))),
+            Some(rate) => Ok(Self::Wide(Box::new(
+                WidebandDecoder::new(rate)?.holding(block),
+            ))),
         }
     }
 
@@ -233,7 +238,7 @@ impl NativeChannel for IridiumChannel {
         check_rate(ctx, &DESCRIPTOR, input_rate(params))?;
         Ok(Self {
             span: params.span,
-            decoder: Decoder::new(params.span)?,
+            decoder: Decoder::new(params.span, ctx.largest_block)?,
             frames: Vec::new(),
             qpsk: tables::psk(4)
                 .map_err(|error| ChannelError::InvalidSettings(error.to_string()))?,

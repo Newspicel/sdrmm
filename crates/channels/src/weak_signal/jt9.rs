@@ -258,7 +258,8 @@ pub(crate) fn jt9_decoder() -> Native<WsjtParams> {
     let decoder =
         Native::new::<super::Jt9Channel>(|params| super::search_band(super::wsjt_config(params)))
             .keeps_state_on_retune(super::KEEPS_WORKER)
-            .filter(|params| super::search_filter(super::wsjt_config(params)))
+            .settle(super::wsjt_settle)
+            .filter(|params| Ok(super::search_filter(super::wsjt_config(params))))
             .home(14_078_000.0)
             .form(super::wsjt_form)
             .kinds(|| vec![minute::kind("jt9", "JT9")]);

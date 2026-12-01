@@ -14,7 +14,7 @@ use sdrmm_wire::{
 };
 
 use history::{RecordedSettings, Step};
-use upgraded::{StoredRow, Upgraded, read_row};
+use upgraded::{StoredRow, Upgraded, read_row, read_workspace_state, write_workspace_state};
 
 use crate::events::Routed;
 
@@ -475,6 +475,21 @@ const MIGRATIONS: &[&str] = &[
         UPDATE workspaces SET upgraded = NULL WHERE id = NEW.id;
     END;
     ",
+    "
+    ALTER TABLE workspace_history ADD COLUMN upgraded TEXT;
+    CREATE TRIGGER workspace_history_unmark AFTER UPDATE OF snapshot, state ON workspace_history
+    WHEN NEW.snapshot IS NOT OLD.snapshot OR NEW.state IS NOT OLD.state
+    BEGIN
+        UPDATE workspace_history SET upgraded = NULL
+        WHERE workspace_id = NEW.workspace_id AND seq = NEW.seq;
+    END;
+    ALTER TABLE workspace_state ADD COLUMN upgraded TEXT;
+    CREATE TRIGGER workspace_state_unmark AFTER UPDATE OF state ON workspace_state
+    WHEN NEW.state IS NOT OLD.state
+    BEGIN
+        UPDATE workspace_state SET upgraded = NULL WHERE workspace_id = NEW.workspace_id;
+    END;
+    ",
 ];
 
 const SERVER_ID_KEY: &str = "server_id";
@@ -591,6 +606,9 @@ impl Store {
                 .or_else(|| steps::migrated_generator_device_id(&device.device_id))
             {
                 device.device_id = migrated;
+            }
+            for channel in &mut device.channels {
+                steps::snap_choices(&channel.params.type_id, &mut channel.params.settings);
             }
         }
         Ok(snapshot)
@@ -1111,7 +1129,7 @@ impl Store {
         let recorded = history::record(
             &tx,
             id,
-            &row.json,
+            row.marked(),
             Some(RecordedSettings {
                 node: step.node,
                 before: &before,
@@ -1149,7 +1167,7 @@ impl Store {
         }
         let upgraded = Upgraded::of(&reached.snapshot)?;
         upgraded.write(&tx, id, revision)?;
-        history::record_step(&tx, id, author, step, &reached, &upgraded.json, revision)?;
+        history::record_step(&tx, id, author, step, &reached, upgraded.marked(), revision)?;
         let detail = workspace_detail(&tx, id, Some(author), upgraded.snapshot)?;
         tx.commit()?;
         Ok(SteppedWorkspace {
@@ -1430,23 +1448,6 @@ fn workspace_detail(
     })
 }
 
-fn read_workspace_state(
-    conn: &Connection,
-    workspace_id: i64,
-) -> Result<WorkspaceState, StoreError> {
-    let stored: Option<String> = conn
-        .query_row(
-            "SELECT state FROM workspace_state WHERE workspace_id = ?1",
-            params![workspace_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    match stored {
-        Some(json) => Ok(serde_json::from_str::<WorkspaceState>(&json)?.current()),
-        None => Ok(WorkspaceState::new()),
-    }
-}
-
 fn forget_released_radios(
     conn: &Connection,
     id: i64,
@@ -1462,19 +1463,6 @@ fn forget_released_radios(
         state.forget_device(node);
     }
     write_workspace_state(conn, id, &state)
-}
-
-fn write_workspace_state(
-    conn: &Connection,
-    workspace_id: i64,
-    state: &WorkspaceState,
-) -> Result<(), StoreError> {
-    conn.execute(
-        "INSERT INTO workspace_state (workspace_id, updated_at, state) VALUES (?1, ?2, ?3) \
-         ON CONFLICT(workspace_id) DO UPDATE SET updated_at = ?2, state = ?3",
-        params![workspace_id, now_rfc3339(), serde_json::to_string(state)?],
-    )?;
-    Ok(())
 }
 
 /// A client's snapshot on its way in: checked, and passed through the steps before the store
@@ -1518,7 +1506,7 @@ impl Ours {
         }
         let revision = row.revision.saturating_add(1);
         forget_released_radios(conn, id, &held.graph, &merged.graph)?;
-        history::record(conn, id, &upgraded.json, None, author, revision)?;
+        history::record(conn, id, upgraded.marked(), None, author, revision)?;
         upgraded.write(conn, id, revision)?;
         Ok(upgraded.snapshot)
     }
@@ -1534,7 +1522,6 @@ fn rebase(
 ) -> Result<WorkspaceSnapshot, StoreError> {
     let conflict = || StoreError::WorkspaceConflict { id, sent, current };
     let base = history::snapshot_at(conn, id, sent)?.ok_or_else(conflict)?;
-    let base = parse_workspace_snapshot(&base)?;
     let mut merged = crate::merge::merge_typed(&base, ours, held).map_err(|_| conflict())?;
     merged.drop_dangling();
     merged
@@ -1543,6 +1530,7 @@ fn rebase(
     Ok(merged)
 }
 
+#[cfg(test)]
 fn parse_workspace_snapshot(json: &str) -> Result<WorkspaceSnapshot, serde_json::Error> {
     let mut value: serde_json::Value = serde_json::from_str(json)?;
     steps::upgrade(&mut value);
@@ -1551,7 +1539,12 @@ fn parse_workspace_snapshot(json: &str) -> Result<WorkspaceSnapshot, serde_json:
 
 /// A snapshot the steps already passed, read as this build's type.
 fn typed_snapshot(value: &serde_json::Value) -> Result<WorkspaceSnapshot, serde_json::Error> {
-    current_version(crate::json::from_value(value)?)
+    current_snapshot(&value.to_string())
+}
+
+/// A stored text the steps leave as it is, read as this build's type.
+fn current_snapshot(json: &str) -> Result<WorkspaceSnapshot, serde_json::Error> {
+    current_version(serde_json::from_str(json)?)
 }
 
 fn current_version(snapshot: WorkspaceSnapshot) -> Result<WorkspaceSnapshot, serde_json::Error> {

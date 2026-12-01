@@ -26,6 +26,7 @@ mod channels;
 mod clipping;
 mod device_patch;
 mod discovery;
+mod ended;
 mod front_end;
 #[cfg(all(feature = "rtlsdr", feature = "hackrf", feature = "soapy"))]
 mod hardware;
@@ -35,6 +36,7 @@ mod origin;
 mod placement;
 mod recording;
 mod reopen;
+mod replug;
 mod scanning;
 mod time_machine;
 

@@ -249,3 +249,23 @@ async fn a_session_reports_the_health_of_its_path() {
     assert!(link.rtt_ms > 0.0 && link.rtt_ms < 1000.0, "{link:?}");
     assert_eq!(link.loss, 0.0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_are_taken_again_after_the_listener_crashed() {
+    let state = fresh_state();
+    let info = listening(&state);
+
+    state.supervisor.crash("WebTransport");
+
+    timeout(WAIT, async {
+        while state.supervisor.runs("WebTransport") < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("it runs again");
+    timeout(WAIT, dial_session(&info, WEBTRANSPORT_PATH))
+        .await
+        .expect("an answer in time")
+        .expect("session");
+}

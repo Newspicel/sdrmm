@@ -25,9 +25,7 @@ const CLASS_A_RFPI: u64 = 0x0001_234D_5E6D & ((1 << 40) - 1);
 
 fn channel(params: DectParams) -> DectChannel {
     DectChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(ChannelParams::of(&params).expect("dect settings")),
     )
     .expect("dect channel")

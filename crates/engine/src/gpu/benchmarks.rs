@@ -21,18 +21,7 @@ mod radar;
 mod wideband;
 
 pub(crate) fn samples(size: usize, seed: u32) -> Vec<Complex<f32>> {
-    let mut state = seed;
-    (0..size)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            Complex::new(
-                (state as i32) as f32 / i32::MAX as f32,
-                (state.rotate_left(13) as i32) as f32 / i32::MAX as f32,
-            )
-        })
-        .collect()
+    sdrmm_decoder_test_support::complex_noise(seed, 1.0, size)
 }
 
 pub(crate) fn measure(name: &str, mut run: impl FnMut()) {

@@ -102,8 +102,8 @@ impl NativeChannel for P25p2Channel {
             })
         };
         Ok(Self {
-            demod: Demod::new().map_err(invalid)?,
-            phasors: Vec::new(),
+            demod: Demod::new().map_err(invalid)?.holding(ctx.largest_block),
+            phasors: ctx.block(),
             constellation: demod::constellation().map_err(invalid)?,
             framer: Framer::new(),
             receiver: Receiver {

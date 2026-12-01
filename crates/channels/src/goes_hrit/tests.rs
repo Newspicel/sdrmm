@@ -9,9 +9,7 @@ const BLOCKS: [usize; 4] = [16_384, 1, 7_919, 65_536];
 
 pub(super) fn channel(picture: GoesPicture) -> GoesHritChannel {
     GoesHritChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(
             ChannelParams::new("goes_hrit", &GoesHritParams { picture }).expect("goes settings"),
         ),
@@ -208,13 +206,9 @@ fn pure_noise_emits_nothing() {
 
 #[test]
 fn wrong_params_and_rates_are_rejected() {
-    let ctx = ChannelCtx {
-        input_rate: INPUT_RATE_HZ,
-    };
+    let ctx = ChannelCtx::at(INPUT_RATE_HZ);
     assert!(GoesHritChannel::new(ctx, settings(ChannelParams::bare("nfm"))).is_err());
-    let slow = ChannelCtx {
-        input_rate: 48_000.0,
-    };
+    let slow = ChannelCtx::at(48_000.0);
     let params = ChannelParams::new("goes_hrit", &GoesHritParams::default()).expect("settings");
     assert!(GoesHritChannel::new(slow, settings(params)).is_err());
 }

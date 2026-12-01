@@ -35,9 +35,19 @@ impl Detector {
             level: vec![0.0; size],
             floor: vec![0.0; size],
             masked: vec![false; size],
-            candidates: Vec::new(),
+            candidates: Vec::with_capacity(Self::most_peaks(2 * reach)),
             frames: 0,
         }
+    }
+
+    /// The most bursts `bins` can hold at once, each the peak among its guard on both sides.
+    const fn most_peaks(bins: usize) -> usize {
+        bins / GUARD + 1
+    }
+
+    /// The most bursts one frame can show.
+    pub fn most_found(&self) -> usize {
+        Self::most_peaks(self.high - self.low)
     }
 
     pub fn ready(&self) -> bool {

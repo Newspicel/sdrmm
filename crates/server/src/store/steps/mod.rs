@@ -10,6 +10,7 @@ mod banks;
 mod baseband_recorders;
 mod baseband_scopes;
 mod bearing_fixes;
+mod choices;
 mod clip_wires;
 mod encoders;
 mod filter_kinds;
@@ -98,6 +99,13 @@ const ONCE: &[(&str, Step)] = &[
     ),
 ];
 
+type StateStep = fn(&mut Value);
+
+/// Every read of stored settings not marked current runs these, in order. They are named as
+/// the snapshot steps are, so a changed one takes a new name.
+const STATE_STEPS: &[(&str, StateStep)] =
+    &[("snap_refused_choices", choices::snap_refused_choices)];
+
 /// Installs the built-in decoders and processors first, so a step only drops an event kind no
 /// decoder offers or a wire no processor port takes.
 pub(super) fn run(snapshot: &mut Value) -> Vec<WorkspaceNoticeKind> {
@@ -110,8 +118,18 @@ fn install_built_ins() {
     sdrmm_array::builtin::install();
 }
 
+pub(super) fn upgrade_state(state: &mut Value) {
+    install_built_ins();
+    for (_, step) in STATE_STEPS {
+        step(state);
+    }
+}
+
 fn names() -> Vec<&'static str> {
-    STEPS.iter().map(|(name, _)| *name).collect()
+    let snapshot = STEPS.iter().map(|(name, _)| *name);
+    snapshot
+        .chain(STATE_STEPS.iter().map(|(name, _)| *name))
+        .collect()
 }
 
 pub(super) use mark::{Mark, now as mark};
@@ -119,11 +137,25 @@ pub(super) use mark::{Mark, now as mark};
 /// Whether the steps of now leave `stored` as it is, answered with their mark when they do.
 /// The mark is taken before and after, so a plugin loaded meanwhile stamps nothing.
 pub(super) fn upgrade_marked(stored: &Value) -> Result<(Value, Option<Mark>), StoreError> {
+    marked(stored, |snapshot| {
+        upgrade(snapshot);
+    })
+}
+
+/// What `upgrade_marked` answers for a snapshot, for stored settings.
+pub(super) fn upgrade_state_marked(stored: &Value) -> Result<(Value, Option<Mark>), StoreError> {
+    marked(stored, upgrade_state)
+}
+
+fn marked(
+    stored: &Value,
+    upgrade: impl Fn(&mut Value),
+) -> Result<(Value, Option<Mark>), StoreError> {
     let before = mark()?;
-    let mut snapshot = stored.clone();
-    upgrade(&mut snapshot);
-    let current = snapshot == *stored && mark()? == before;
-    Ok((snapshot, current.then_some(before)))
+    let mut upgraded = stored.clone();
+    upgrade(&mut upgraded);
+    let current = upgraded == *stored && mark()? == before;
+    Ok((upgraded, current.then_some(before)))
 }
 
 /// Marks workspace `id` current for `mark`. Any later change to its text clears the mark: the
@@ -149,6 +181,7 @@ fn upgrade_with(snapshot: &mut Value, once: &[Step]) -> Vec<WorkspaceNoticeKind>
 }
 
 pub(super) use baseband_scopes::RETIRED_BASEBAND_SCOPE;
+pub(super) use choices::snap as snap_choices;
 pub(super) use generators::migrated_generator_device_id;
 
 pub(crate) fn upgrade_import(export: &mut Value) -> Vec<WorkspaceNoticeKind> {
@@ -162,6 +195,9 @@ pub(crate) fn upgrade_import(export: &mut Value) -> Vec<WorkspaceNoticeKind> {
     };
     if let Some(snapshot) = export.get_mut("snapshot") {
         notices.extend(upgrade_with(snapshot, &once));
+    }
+    if let Some(state) = export.get_mut("state") {
+        upgrade_state(state);
     }
     if old && let Some(fields) = export.as_object_mut() {
         fields.insert("version".to_owned(), WORKSPACE_EXPORT_VERSION.into());

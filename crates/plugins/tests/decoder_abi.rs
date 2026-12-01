@@ -116,12 +116,7 @@ fn run_watched(decoder: &WasmDecoder, wanted: bool, watched: bool) -> ChannelOut
         panic!("defaults");
     };
     let mut channel = decoder
-        .open(
-            ChannelCtx {
-                input_rate: 48_000.0,
-            },
-            &settings,
-        )
+        .open(ChannelCtx::at(48_000.0), &settings)
         .unwrap_or_else(|error| panic!("opens: {error}"));
     assert!(
         channel.needs_gated_input(),
@@ -338,12 +333,7 @@ fn what_a_plugin_writes_on_a_retune_comes_out_with_the_retune() {
     let decoder = WasmDecoder::of(&module).unwrap_or_else(|| panic!("a decoder"));
     let settings = decoder.descriptor().defaults.clone().expect("defaults");
     let mut channel = decoder
-        .open(
-            ChannelCtx {
-                input_rate: 48_000.0,
-            },
-            &settings,
-        )
+        .open(ChannelCtx::at(48_000.0), &settings)
         .unwrap_or_else(|error| panic!("opens: {error}"));
     let mut out = ChannelOutputs::default();
     channel.retuned(&mut out);
@@ -351,6 +341,33 @@ fn what_a_plugin_writes_on_a_retune_comes_out_with_the_retune() {
         out.losses(),
         Tally::new(1, 0),
         "the block the retune wrote went out with it"
+    );
+}
+
+#[test]
+fn the_plugin_is_told_its_largest_block() {
+    let rejected_at = HEADER_AT + 4 * 7;
+    let process = format!(
+        "i32.const {rejected_at}\n    local.get 0\n    i32.store\n    i32.const {HEADER_AT}"
+    );
+    let text = common::wat_text(common::ABI, MANIFEST, &process, "");
+    let module = PluginModule::from_bytes("sized".to_owned(), text.as_bytes(), None)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let decoder = WasmDecoder::of(&module).unwrap_or_else(|| panic!("a decoder"));
+    let settings = decoder.descriptor().defaults.clone().expect("defaults");
+    let ctx = ChannelCtx {
+        input_rate: 48_000.0,
+        largest_block: 77,
+    };
+    let mut channel = decoder
+        .open(ctx, &settings)
+        .unwrap_or_else(|error| panic!("opens: {error}"));
+    let mut out = ChannelOutputs::default();
+    channel.process(&[Complex::new(0.0, 0.0); 64], &mut out);
+    assert_eq!(
+        out.losses(),
+        Tally::new(77, 0),
+        "the handle the plugin made of its block comes back as its rejects"
     );
 }
 
@@ -377,12 +394,7 @@ fn a_plugins_losses_add_to_the_hosts_own() {
     let decoder = WasmDecoder::of(&module).unwrap_or_else(|| panic!("a decoder"));
     let settings = decoder.descriptor().defaults.clone().expect("defaults");
     let mut channel = decoder
-        .open(
-            ChannelCtx {
-                input_rate: 48_000.0,
-            },
-            &settings,
-        )
+        .open(ChannelCtx::at(48_000.0), &settings)
         .unwrap_or_else(|error| panic!("opens: {error}"));
     let mut total = Tally::default();
     let mut block = |channel: &mut Box<dyn sdrmm_decoder::Channel>| {

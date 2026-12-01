@@ -26,6 +26,26 @@ async fn settle() {
     }
 }
 
+fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A hook that keeps what a panic showed, and where to read it.
+fn shown() -> (
+    impl Fn(&Panicked) + Send + 'static,
+    std::sync::mpsc::Receiver<String>,
+) {
+    let (said, heard) = std::sync::mpsc::channel();
+    let hook = move |panicked: &Panicked| {
+        let _ = said.send(panicked.shown());
+    };
+    (hook, heard)
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_panicking_task_restarts_after_backoff_and_says_so_once() {
     let engine = Engine::new(None);
@@ -72,6 +92,51 @@ async fn a_part_that_never_restarts_runs_once() {
     tokio::time::sleep(MAX_BACKOFF * 2).await;
     assert_eq!(runs.load(Ordering::Acquire), 1);
     assert_eq!(supervisor.faults()[0].count, 1);
+}
+
+#[tokio::test]
+async fn work_that_runs_once_puts_itself_right_after_a_panic() {
+    let engine = Engine::new(None);
+    let mut events = engine.subscribe_events();
+    let supervisor = Supervisor::new(Arc::downgrade(&engine));
+    let (crashed, heard) = shown();
+    let task = supervisor.task_once("scan", async { panic!("no dish") }, crashed);
+    assert!(task.await.is_ok(), "the supervisor caught the panic");
+    assert_eq!(heard.try_iter().collect::<Vec<_>>(), ["Crashed: no dish"]);
+    assert_eq!(errors(&mut events), ["Scan crashed: no dish"]);
+}
+
+#[tokio::test]
+async fn work_that_runs_once_and_ends_well_has_nothing_to_put_right() {
+    let supervisor = Supervisor::default();
+    let (crashed, heard) = shown();
+    let task = supervisor.task_once("scan", async {}, crashed);
+    assert!(task.await.is_ok());
+    assert_eq!(heard.try_iter().count(), 0);
+    assert!(supervisor.faults().is_empty());
+}
+
+#[tokio::test]
+async fn a_test_can_crash_work_that_runs_once() {
+    let supervisor = Supervisor::default();
+    let (crashed, heard) = shown();
+    let task = supervisor.task_once("scan", std::future::pending(), crashed);
+    supervisor.crash("scan");
+    assert!(task.await.is_ok());
+    assert_eq!(
+        heard.try_iter().collect::<Vec<_>>(),
+        [format!("Crashed: {}", probe::INJECTED)]
+    );
+}
+
+#[tokio::test]
+async fn a_panic_while_putting_right_is_told_too() {
+    let supervisor = Supervisor::default();
+    let crashed = |_: &Panicked| panic!("no status");
+    let task = supervisor.task_once("scan", async { panic!("no dish") }, crashed);
+    assert!(task.await.is_ok());
+    let fault = &supervisor.faults()[0];
+    assert_eq!((fault.count, fault.last.as_str()), (2, "no status"));
 }
 
 #[tokio::test]
@@ -138,9 +203,58 @@ fn a_thread_that_restarts_runs_again_after_its_backoff() {
             assert!(counted.fetch_add(1, Ordering::AcqRel) > 0, "first run");
         })
         .expect("thread");
+    until("its second run", || runs.load(Ordering::Acquire) == 2);
     thread.join();
-    assert_eq!(runs.load(Ordering::Acquire), 2);
+    assert_eq!(supervisor.runs("scanner"), 2);
     assert_eq!(supervisor.faults()[0].count, 1);
+}
+
+#[test]
+fn a_thread_shows_itself_down_before_it_runs_again() {
+    let supervisor = Supervisor::default();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (ran, crashed) = (seen.clone(), seen.clone());
+    let mut runs = 0;
+    let work = move || {
+        runs += 1;
+        lock(&ran).push(format!("run {runs}"));
+        assert!(runs > 1, "no link");
+    };
+    let thread = supervisor
+        .thread_or("driver", Restart::OnPanic, work, move |panicked| {
+            lock(&crashed).push(panicked.shown());
+        })
+        .expect("thread");
+    until("its second run", || lock(&seen).len() == 3);
+    thread.join();
+    assert_eq!(*lock(&seen), ["run 1", "Crashed: no link", "run 2"]);
+}
+
+#[test]
+fn a_thread_waiting_to_run_again_ends_when_its_owner_joins_it() {
+    let supervisor = Supervisor::default();
+    let thread = supervisor
+        .thread("driver", Restart::OnPanic, || panic!("no link"))
+        .expect("thread");
+    thread.join();
+    assert_eq!(supervisor.runs("driver"), 1);
+    assert_eq!(supervisor.faults()[0].count, 1);
+}
+
+#[test]
+fn a_test_can_crash_a_thread_when_its_work_next_starts() {
+    let supervisor = Supervisor::default();
+    supervisor.crash("driver");
+    let (crashed, heard) = shown();
+    let thread = supervisor
+        .thread_or("driver", Restart::OnPanic, || {}, crashed)
+        .expect("thread");
+    until("its second run", || supervisor.runs("driver") == 2);
+    thread.join();
+    assert_eq!(
+        heard.try_iter().collect::<Vec<_>>(),
+        [format!("Crashed: {}", probe::INJECTED)]
+    );
 }
 
 #[test]

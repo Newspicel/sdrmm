@@ -10,7 +10,6 @@ use std::f32::consts::PI;
 use std::sync::LazyLock;
 
 use num_complex::Complex;
-use sdrmm_decoder::ChannelError;
 use sdrmm_decoder::registry::Native;
 use sdrmm_dsp::math::fft::Transform;
 use sdrmm_wire::{
@@ -22,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use super::ftx::Found;
 use super::{
     Decoded, FILTER_TAPS, INPUT_RATE_HZ, Job, MAX_AUDIO_HZ, MIN_AUDIO_HZ, Mode, Msk144Channel,
-    WsjtMessage, descriptor, validate_passband, wsjt_decoded,
+    WsjtMessage, descriptor, wsjt_decoded,
 };
 use frame::{FRAME, FrameDecoder, Message};
 use search::{PING_MASKS, PING_STEP_HZ, PING_TOLERANCE_HZ, Search, Synced, ping_window};
@@ -304,7 +303,7 @@ pub(super) static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| {
 });
 
 /// The carrier search as the slot worker carries it: the tolerance either side of the carrier.
-pub(super) fn search(params: Msk144Params) -> (f32, f32, usize) {
+pub(super) fn search(params: Msk144Params) -> super::Search {
     (
         params.audio_hz - params.tolerance_hz,
         params.audio_hz + params.tolerance_hz,
@@ -321,10 +320,9 @@ fn band(params: Msk144Params) -> (f64, f64) {
     )
 }
 
-fn filter(params: Msk144Params) -> Result<FilterSpec, ChannelError> {
-    validate_passband(search(params))?;
+fn filter(params: Msk144Params) -> FilterSpec {
     let (low, high) = band(params);
-    Ok(FilterSpec::band(FILTER_TAPS, low, high))
+    FilterSpec::band(FILTER_TAPS, low, high)
 }
 
 /// Reads one block of a job and reports the time into the period like WSJT-X.
@@ -364,7 +362,7 @@ fn signatures() -> Vec<SignalSignature> {
     ]
 }
 
-fn form() -> Vec<SettingField> {
+pub(super) fn form() -> Vec<SettingField> {
     vec![
         SettingField::new("audio_hz", "Audio", NumberSpec::hz(1_000.0, 2_000.0, 10.0))
             .title("USB audio frequency of the carrier"),
@@ -391,7 +389,7 @@ fn kinds() -> Vec<KindSpec> {
 pub(crate) fn msk144_decoder() -> Native<Msk144Params> {
     let decoder = Native::new::<Msk144Channel>(|params| band(*params))
         .keeps_state_on_retune(super::KEEPS_WORKER)
-        .filter(|params| filter(*params))
+        .filter(|params| Ok(filter(*params)))
         .home(50_260_000.0)
         .signatures(signatures)
         .form(form)

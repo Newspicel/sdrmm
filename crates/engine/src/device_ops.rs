@@ -12,11 +12,14 @@ use sdrmm_wire::{
 
 use crate::{
     ChannelMedia, DEFAULT_CENTER_HZ, DeviceSetState, Engine, EngineError, FaultGate, Inner,
-    RatePatchGuard, RebuildEntry, dc_block, fault_kind, hotplug, ids_of, lock_runtime,
+    RatePatchGuard, RebuildEntry, dc_block, fault_kind, hotplug, ids_of, lock_runtime, nodes_of,
     planning::{plan_center, validate_streams},
+    reattach::{OTHER_RATE, Takeover},
     refusal,
     runtime::{CaptureRuntime, DeviceRuntime, ring_capacity, spectrum_size},
-    sample_rate_of, teardown_set,
+    sample_rate_of,
+    scanner::sweep::rebuild_channels,
+    transmit::ChannelFeeds,
 };
 
 struct Claim<'a> {
@@ -514,24 +517,19 @@ impl Engine {
                     return;
                 }
             };
-        let cmd_txs = runtime.command_senders();
-        let overruns = runtime.overruns_counters();
-        let stalls = runtime.stall_counters();
-        let clip_meters = runtime.clip_meters();
-        let runtime = Arc::new(DeviceRuntime::new(runtime));
+        let takeover = Takeover::of(runtime);
 
-        let (old_runtime, rebuilds, early_fault) = {
+        let (old_runtime, feeds, early_fault) = {
             let mut inner = self.lock();
-            let Some(state) = inner.device_sets.get_mut(&ds) else {
+            let returning = inner
+                .device_sets
+                .get_mut(&ds)
+                .filter(|state| state.status == DeviceSetStatus::Error);
+            let Some(state) = returning else {
                 drop(inner);
-                lock_runtime(&runtime).stop();
+                takeover.abandon();
                 return;
             };
-            if state.status != DeviceSetStatus::Error {
-                drop(inner);
-                lock_runtime(&runtime).stop();
-                return;
-            }
             let gate_was = std::mem::replace(
                 &mut *gate
                     .lock()
@@ -542,14 +540,8 @@ impl Engine {
                 FaultGate::Pending(slot) => slot,
                 FaultGate::Armed => None,
             };
-            let old_runtime = std::mem::replace(&mut state.runtime, runtime);
-            state.cmd_txs = cmd_txs;
-            state.adopt_overruns(overruns);
-            state.overruns_polled = None;
-            state.loss = None;
-            state.stalls = stalls;
-            state.clip_meters = clip_meters;
-            state.clipping.clear();
+            let rate_kept = sample_rate_of(&settings) == sample_rate_of(&state.settings);
+            let old_runtime = state.adopt(takeover);
             state.info = info;
             state.capabilities = capabilities;
             state.settings = settings;
@@ -558,32 +550,21 @@ impl Engine {
             state.fault = None;
             state.refused = None;
             state.playback = playback;
-            let rebuilds: Vec<RebuildEntry> = state
-                .channels
-                .iter()
-                .filter_map(|c| {
-                    state.media.get(&c.id).map(|m| RebuildEntry {
-                        id: c.id,
-                        stream: c.stream,
-                        settings: c.settings.clone(),
-                        sinks: m.sinks.clone(),
-                    })
-                })
-                .collect();
+            state.count_outage();
+            let feeds = if rate_kept {
+                inner.resume(ds)
+            } else {
+                inner.forfeit(ds, OTHER_RATE);
+                ChannelFeeds::default()
+            };
             inner.revision += 1;
-            (old_runtime, rebuilds, early_fault)
+            (old_runtime, feeds, early_fault)
         };
         lock_runtime(&old_runtime).stop();
         drop(old_runtime);
 
-        let mut dead: Vec<ChannelMedia> = Vec::new();
         self.arrays_after_reconnect(ds);
-        for rebuild in rebuilds {
-            self.rebuild_channel(ds, rebuild, &mut dead, None);
-        }
-        for handle in dead {
-            handle.shutdown();
-        }
+        rebuild_channels(self, ds, feeds);
         if let Some(err) = early_fault {
             tracing::warn!(ds, error = %err, "reconnected capture died immediately");
             self.mark_device_fault(ds, err);
@@ -738,6 +719,7 @@ impl Engine {
                     overruns_seen: 0,
                     overruns_polled: None,
                     loss: None,
+                    down_since: None,
                     stalls,
                     clip_meters,
                     clipping: Vec::new(),
@@ -783,14 +765,16 @@ impl Engine {
         let removed = {
             let mut inner = self.lock();
             let removed = inner.device_sets.remove(&ds);
-            if removed.is_some() {
+            if let Some(set) = &removed {
+                self.forget_faces(nodes_of(&set.channels));
+                inner.forfeit_feeds(ds, None);
                 inner.revision += 1;
             }
             removed
         };
         let removed = removed.ok_or(EngineError::DeviceSetNotFound(ds))?;
         self.arrays_lanes_lost(ds);
-        let finalized = teardown_set(removed);
+        let finalized = self.teardown_set(ds, removed);
         self.emit(ServerEvent::StateChanged {
             scope: StateScope::All,
         });
@@ -804,19 +788,18 @@ impl Engine {
 
     pub fn shutdown(&self) {
         self.shutdown_arrays();
-        let removed: Vec<DeviceSetState> = {
+        let removed: Vec<(u32, DeviceSetState)> = {
             let mut inner = self.lock();
             if inner.device_sets.is_empty() {
                 return;
             }
             inner.revision += 1;
-            std::mem::take(&mut inner.device_sets)
-                .into_values()
-                .collect()
+            self.face_statuses().clear();
+            std::mem::take(&mut inner.device_sets).into_iter().collect()
         };
         let mut finalized = false;
-        for set in removed {
-            finalized |= teardown_set(set);
+        for (ds, set) in removed {
+            finalized |= self.teardown_set(ds, set);
         }
         self.emit(ServerEvent::StateChanged {
             scope: StateScope::All,

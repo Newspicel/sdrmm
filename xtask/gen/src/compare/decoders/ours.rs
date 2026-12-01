@@ -71,12 +71,7 @@ pub fn decode(fixture: &Fixture, signal: &Signal, loops: usize) -> Result<Decode
         fixture.rate,
         front.settings.frequency_hz,
     )?;
-    let mut channel = sdrmm_decoder::create(
-        ChannelCtx {
-            input_rate: front.input_rate,
-        },
-        &front.settings,
-    )?;
+    let mut channel = sdrmm_decoder::create(ChannelCtx::at(front.input_rate), &front.settings)?;
     let mut filtered = Vec::new();
     let mut out = ChannelOutputs::default();
     let mut keys = Vec::new();

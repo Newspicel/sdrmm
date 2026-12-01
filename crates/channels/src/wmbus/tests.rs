@@ -47,7 +47,7 @@ fn receiver() -> Tallied<WmbusChannel> {
         params: ChannelParams::new("wmbus", &WmbusParams::default()).expect("wmbus settings"),
         ..sdrmm_decoder::default_settings("wmbus").unwrap()
     };
-    Tallied::new(WmbusChannel::new(ChannelCtx { input_rate: RATE }, settings).unwrap())
+    Tallied::new(WmbusChannel::new(ChannelCtx::at(RATE), settings).unwrap())
 }
 
 fn feed(rx: &mut impl Channel, iq: &[Complex<f32>]) -> Vec<WmbusMessage> {
@@ -331,7 +331,7 @@ fn a_malformed_key_is_refused() {
         .expect("wmbus settings"),
         ..sdrmm_decoder::default_settings("wmbus").unwrap()
     };
-    assert!(WmbusChannel::new(ChannelCtx { input_rate: RATE }, settings).is_err());
+    assert!(WmbusChannel::new(ChannelCtx::at(RATE), settings).is_err());
 }
 
 #[test]

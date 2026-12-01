@@ -15,9 +15,7 @@ const BLOCKS: [usize; 4] = [4_096, 1, 65_536, 12_289];
 fn channel(satellite: HrptSatellite, picture: HrptPicture) -> HrptChannel {
     let params = HrptParams { satellite, picture };
     HrptChannel::new(
-        ChannelCtx {
-            input_rate: input_rate(satellite),
-        },
+        ChannelCtx::at(input_rate(satellite)),
         settings(ChannelParams::new("hrpt", &params).expect("hrpt settings")),
     )
     .expect("builds")
@@ -604,4 +602,70 @@ fn the_scope_sees_four_tight_metop_qpsk_clusters() {
     assert!(tap.symbols.len() >= 2 * 50, "{} values", tap.symbols.len());
     assert_eq!(tap.symbol_rate, metop::SYMBOL_RATE);
     assert!(tap.evm < 0.1, "EVM {}", tap.evm);
+}
+
+const PASS_LINES: usize = 2_048;
+
+fn steady(line: usize, x: usize) -> u16 {
+    ((x * 7 + line * 13) % 1_000) as u16 + 8
+}
+
+/// A scene that brightens down the pass, so its stretch keeps moving.
+fn brightening(line: usize, x: usize) -> u16 {
+    ((x * 7 + line * 13) % (200 + line / 3)) as u16
+}
+
+/// Takes a NOAA pass of `lines` scan lines into a watched picture, a line a block, and hands
+/// `seen` what each block put out.
+fn watch_pass(
+    lines: usize,
+    level: fn(usize, usize) -> u16,
+    mut seen: impl FnMut(&Picture, &mut ChannelOutputs),
+) {
+    let mut picture = Picture::new(HrptSatellite::Noaa);
+    let mut out = ChannelOutputs::default();
+    let mut scan = Box::new(Scan::new());
+    for line in 0..lines {
+        for plane in &mut scan.planes {
+            for (x, pixel) in plane.iter_mut().enumerate() {
+                *pixel = level(line, x);
+            }
+        }
+        picture.add(&scan, line as u64, HrptPicture::Visible, RATE, &mut out);
+        picture.progress(HrptPicture::Visible, &mut out);
+        seen(&picture, &mut out);
+        out.reset();
+    }
+}
+
+#[test]
+fn a_redraw_of_a_steady_pass_draws_only_its_new_lines() {
+    let mut viewer = sdrmm_decoder_test_support::Viewer::default();
+    watch_pass(PASS_LINES, steady, |_, out| viewer.watch(out));
+    assert_eq!(viewer.redraws, PASS_LINES / 16);
+    assert_eq!(viewer.shown, 16 * 128 * 129 / 2, "what whole redraws drew");
+    assert_eq!(viewer.drawn, PASS_LINES);
+}
+
+#[test]
+fn a_moving_stretch_redraws_the_pass_in_proportion_to_it() {
+    let mut viewer = sdrmm_decoder_test_support::Viewer::default();
+    watch_pass(PASS_LINES, brightening, |_, out| viewer.watch(out));
+    assert!(viewer.shown > 60 * PASS_LINES, "showed {}", viewer.shown);
+    assert!(viewer.drawn <= 20 * PASS_LINES, "drew {}", viewer.drawn);
+}
+
+#[test]
+fn the_live_view_shows_the_pass_as_the_held_stretch_draws_it() {
+    let mut redraws = 0;
+    watch_pass(400, brightening, |picture, out| {
+        let Some(live) = out.video().last() else {
+            return;
+        };
+        let look = picture.look.held().expect("a look once it draws");
+        let whole = VideoPicture::drawn(|drawn| picture.imagery.draw(look, 0, drawn));
+        assert!(*live == whole, "redraw {redraws} at {} lines", live.height);
+        redraws += 1;
+    });
+    assert!(redraws >= 400 / 16, "{redraws} redraws");
 }

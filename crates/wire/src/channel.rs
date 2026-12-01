@@ -160,6 +160,13 @@ impl ChannelDescriptor {
     pub fn has_events(&self) -> bool {
         !self.emits.is_empty() || self.calls.is_some()
     }
+
+    /// Moves every choice in `settings` the form does not offer onto one it does: the nearest
+    /// for a number, else the default. Answers whether anything moved.
+    pub fn snap_choices(&self, settings: &mut serde_json::Value) -> bool {
+        let defaults = self.defaults.as_ref().map(|held| &held.params.settings);
+        form::snap_choices(settings, &self.settings, defaults)
+    }
 }
 
 fn default_has_audio() -> bool {

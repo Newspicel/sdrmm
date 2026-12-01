@@ -47,6 +47,12 @@ impl MskDemod {
     }
 
     /// The last block's integrated discriminator per bit, before any level control.
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub(super) fn hold(&mut self, block: usize) {
+        self.filtered.reserve(block);
+        self.raw.reserve(block);
+    }
+
     pub(super) fn raw(&self) -> &[f32] {
         &self.raw
     }

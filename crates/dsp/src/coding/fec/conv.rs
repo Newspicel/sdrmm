@@ -141,6 +141,14 @@ impl Viterbi5 {
             .unwrap_or(UNREACHED_METRIC)
     }
 
+    /// Holds room for codewords of up to `steps` symbols, so the first one decoded grows
+    /// nothing.
+    #[must_use]
+    pub fn holding(mut self, steps: usize) -> Self {
+        self.decisions.reserve(steps);
+        self
+    }
+
     fn steps(&self, coded: &[Soft]) -> usize {
         assert!(
             coded.len().is_multiple_of(self.outputs),

@@ -41,6 +41,15 @@ impl Matched {
         }
     }
 
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub(super) fn hold(&mut self, block: usize) {
+        let carried = block + SYMBOL - 1;
+        self.fresh.reserve(block);
+        self.norms.reserve(carried);
+        self.energies.reserve(carried);
+        self.power.hold(carried);
+    }
+
     pub(super) fn reset(&mut self) {
         self.filter.reset();
         self.norms.clear();

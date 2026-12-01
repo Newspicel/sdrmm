@@ -44,12 +44,7 @@ fn a_c_plugin_logs_a_burst_once_and_reports_lock() {
         Some(FilterSpec::lowpass(65, 6_000.0))
     );
     let mut channel = decoder
-        .open(
-            ChannelCtx {
-                input_rate: 48_000.0,
-            },
-            &settings,
-        )
+        .open(ChannelCtx::at(48_000.0), &settings)
         .unwrap_or_else(|error| panic!("channel opens: {error}"));
     let mut out = ChannelOutputs::default();
     channel.process(&[Complex::new(0.0, 0.0); 512], &mut out);

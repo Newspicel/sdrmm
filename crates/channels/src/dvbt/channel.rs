@@ -293,7 +293,7 @@ mod tests {
         let iq = sdrmm_modem::synth::resample(&native, input_rate, radio_rate);
         let mut ddc = sdrmm_dsp::Ddc::new(radio_rate, input_rate, 0.0).unwrap();
         let mut filter = sdrmm_decoder::channel_filter(&channel_settings.params).unwrap();
-        let mut receiver = DvbtChannel::new(ChannelCtx { input_rate }, channel_settings).unwrap();
+        let mut receiver = DvbtChannel::new(ChannelCtx::at(input_rate), channel_settings).unwrap();
         let mut baseband = Vec::new();
         let mut filtered = Vec::new();
         let mut out = ChannelOutputs::default();
@@ -317,24 +317,14 @@ mod tests {
             "{bandwidth:?} {}",
             status.frequency_error_hz
         );
-        assert!(
-            DvbtChannel::new(
-                ChannelCtx {
-                    input_rate: INPUT_RATE
-                },
-                settings(bandwidth)
-            )
-            .is_err()
-        );
+        assert!(DvbtChannel::new(ChannelCtx::at(INPUT_RATE), settings(bandwidth)).is_err());
     }
 
     #[test]
     fn the_scope_sees_one_symbol_of_tight_16_qam() {
         let iq = crate::synth::dvbt::waveform(crate::synth::dvbt::defaults(), 180);
         let mut channel = DvbtChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE,
-            },
+            ChannelCtx::at(INPUT_RATE),
             settings(crate::dvbt::DvbtBandwidth::Mhz8),
         )
         .expect("a DVB-T channel");
@@ -372,8 +362,7 @@ mod tests {
                 )
             })
             .collect();
-        let mut channel =
-            DvbtChannel::new(ChannelCtx { input_rate: rate }, config).expect("a T2 channel");
+        let mut channel = DvbtChannel::new(ChannelCtx::at(rate), config).expect("a T2 channel");
         let mut out = ChannelOutputs::default();
         out.symbols.set_wanted(true);
         for block in iq.chunks(1009) {
@@ -407,9 +396,7 @@ mod tests {
     fn changing_bandwidth_discards_decoder_and_media_state() {
         let bandwidth = crate::dvbt::DvbtBandwidth::Mhz1_7;
         let mut receiver = DvbtChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE,
-            },
+            ChannelCtx::at(INPUT_RATE),
             settings(crate::dvbt::DvbtBandwidth::Mhz8),
         )
         .unwrap();
@@ -442,9 +429,7 @@ mod tests {
                 ..Default::default()
             };
             let mut channel = DvbtChannel::new(
-                ChannelCtx {
-                    input_rate: bandwidth.sample_rate_hz(),
-                },
+                ChannelCtx::at(bandwidth.sample_rate_hz()),
                 ChannelSettings {
                     frequency_hz: 0.0,
                     squelch: sdrmm_wire::Squelch::Off,
@@ -493,8 +478,7 @@ mod tests {
         let iq = sdrmm_modem::synth::resample(&native, rate, 2_048_000.0);
         let mut ddc = sdrmm_dsp::Ddc::new(2_048_000.0, rate, 0.0).unwrap();
         let mut filter = sdrmm_decoder_test_support::built_filter(channel_filter(&params), rate);
-        let mut channel =
-            DvbtChannel::new(ChannelCtx { input_rate: rate }, config.clone()).unwrap();
+        let mut channel = DvbtChannel::new(ChannelCtx::at(rate), config.clone()).unwrap();
         let mut baseband = Vec::with_capacity(8192);
         let mut filtered = Vec::with_capacity(8192);
         let mut out = ChannelOutputs::default();
@@ -540,7 +524,7 @@ mod tests {
                 )
             })
             .collect();
-        let mut channel = DvbtChannel::new(ChannelCtx { input_rate: rate }, config).unwrap();
+        let mut channel = DvbtChannel::new(ChannelCtx::at(rate), config).unwrap();
         let mut out = ChannelOutputs::default();
         for block in iq[..iq.len() - 8192 + 32].chunks(1009) {
             channel.process(block, &mut out);
@@ -618,7 +602,7 @@ mod tests {
         let mut config = settings(params.bandwidth);
         config.params = ChannelParams::new("dvbt", &params).expect("dvbt settings");
         let rate = sdrmm_decoder::input_rate(&config.params);
-        let mut channel = DvbtChannel::new(ChannelCtx { input_rate: rate }, config).unwrap();
+        let mut channel = DvbtChannel::new(ChannelCtx::at(rate), config).unwrap();
         let mut out = ChannelOutputs::default();
         for block in iq.chunks(1009) {
             channel.process(block, &mut out);

@@ -1438,6 +1438,37 @@ async fn a_channel_node_holds_its_settings_before_any_radio_carries_it() {
 }
 
 #[tokio::test]
+async fn a_node_shows_the_settings_its_decoder_shaped_held_and_running() {
+    let app = test_router();
+    let snapshot = virtual_snapshot("band", &[("digi", "ft8", "iq")]);
+    let workspace = put_active_workspace(&app, &snapshot).await;
+    let path = "/api/workspaces/active/nodes/digi/channel";
+    let asking = |low_hz: f64, high_hz: f64| {
+        let mut settings = sdrmm_decoder::default_settings("ft8").expect("ft8 is built in");
+        settings.params.settings["audio_low_hz"] = low_hz.into();
+        settings.params.settings["audio_high_hz"] = high_hz.into();
+        serde_json::json!({"settings": settings}).to_string()
+    };
+    let band = |params: &sdrmm_wire::ChannelParams| {
+        let read = |key: &str| params.settings[key].as_f64();
+        (read("audio_low_hz"), read("audio_high_hz"))
+    };
+
+    let (status, _) = request(app.clone(), "PATCH", path, Some(&asking(1_000.0, 1_000.0))).await;
+    assert_eq!(status, 204);
+    let detail = workspace_detail(&app, workspace).await;
+    let held = &detail.state.channel("digi").expect("held").settings;
+    assert_eq!(band(&held.params), (Some(1_000.0), Some(1_050.0)));
+
+    apply(&app, workspace).await;
+    let (status, _) = request(app.clone(), "PATCH", path, Some(&asking(2_000.0, 2_010.0))).await;
+    assert_eq!(status, 204);
+    let live = get_state(&app).await;
+    let running = &live.device_sets[0].channels[0].settings;
+    assert_eq!(band(&running.params), (Some(2_000.0), Some(2_050.0)));
+}
+
+#[tokio::test]
 async fn settings_of_another_channel_type_are_refused() {
     let app = test_router();
     let snapshot = virtual_snapshot("band", &[("voice", "nfm", "iq")]);
@@ -2281,6 +2312,67 @@ async fn a_switch_greets_every_client_again_with_only_the_nodes_it_draws() {
         }
     }
     assert_eq!(greeted, ["kept"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_greets_with_what_schedules_and_aims_say_of_the_workspace_it_opened() {
+    let schedule_in = |zone: &str| {
+        sdrmm_wire::NodeBody::Schedule(sdrmm_wire::ScheduleNode {
+            windows: Vec::new(),
+            zone: Some(zone.to_owned()),
+        })
+    };
+    let aim = || sdrmm_wire::NodeBody::Aim(sdrmm_wire::AimNode::default());
+    let (app, state) = test_router_with_state();
+    let left = state
+        .store
+        .create_workspace(
+            "Left",
+            &drawn(vec![("clock", schedule_in("UTC")), ("aim", aim())]),
+        )
+        .expect("workspace");
+    let opened = state
+        .store
+        .create_workspace(
+            "Opened",
+            &drawn(vec![
+                ("clock", schedule_in("Europe/Berlin")),
+                ("aim", aim()),
+                ("late", aim()),
+            ]),
+        )
+        .expect("workspace");
+    activate_over(&app, left).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while state.schedules.snapshot().is_empty() || state.aims.snapshot().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the schedule and the aim report");
+
+    let mut events = state.engine.subscribe_events();
+    activate_over(&app, opened).await;
+    let mut switched = false;
+    let mut zones = Vec::new();
+    let mut aims = std::collections::BTreeSet::new();
+    while let Ok(event) = events.try_recv() {
+        match event {
+            sdrmm_wire::ServerEvent::WorkspaceSwitched { id, .. } => switched = id == opened,
+            sdrmm_wire::ServerEvent::ScheduleUpdate { status } if switched => {
+                zones.push(status.zone);
+            }
+            sdrmm_wire::ServerEvent::AimUpdate { status } if switched => {
+                aims.insert(status.node);
+            }
+            _ => {}
+        }
+    }
+    assert!(!zones.is_empty(), "the schedule was not greeted");
+    for zone in zones {
+        assert_eq!(zone.as_deref(), Some("Europe/Berlin"), "a left schedule");
+    }
+    assert!(aims.contains("late"), "{aims:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

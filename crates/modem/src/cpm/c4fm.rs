@@ -13,6 +13,8 @@ use crate::{
 
 pub const RRC_SPAN: usize = 8;
 
+/// Bits one dibit carries.
+const DIBIT_BITS: usize = 2;
 /// How long a level anchor holds without a fresh sync, in symbols.
 const ANCHOR_TIMEOUT_SYMBOLS: u32 = 4_800;
 
@@ -60,6 +62,9 @@ pub fn invert_dibits(bits: &mut [bool]) {
     }
 }
 
+/// The dibits of the longest sync pattern a window anchors on, one of 64 bits.
+const LONGEST_ANCHOR: usize = 32;
+
 pub struct DibitWindow {
     soft: VecDeque<f32>,
     register: u64,
@@ -80,9 +85,9 @@ impl DibitWindow {
             capacity,
             mapping: dibit_mapping(),
             levels: KnownSymbols::from_mapping(&dibit_mapping(), ANCHOR_TIMEOUT_SYMBOLS),
-            measured: Vec::new(),
-            pattern: Vec::new(),
-            soft_scratch: Vec::new(),
+            measured: Vec::with_capacity(LONGEST_ANCHOR),
+            pattern: Vec::with_capacity(LONGEST_ANCHOR),
+            soft_scratch: Vec::with_capacity(DIBIT_BITS),
         }
     }
 

@@ -1,10 +1,12 @@
 use std::{
+    f32::consts::FRAC_1_SQRT_2,
     f64::consts::TAU,
     time::{Duration, Instant},
 };
 
 use num_complex::Complex;
 use rtrb::RingBuffer;
+use sdrmm_decoder_test_support::{add_awgn, awgn};
 use sdrmm_dsp::{
     array::array_sync::FastConvolver,
     array::manifold::{Direction, Vec3, steer},
@@ -19,30 +21,18 @@ const RATE: f64 = 2_400_000.0;
 const CENTER: f64 = 433.92e6;
 const BAND: f64 = 0.4;
 
-struct Gaussian(u64);
+/// White noise of `rms` per complex sample.
+fn hiss(len: usize, rms: f32, seed: u64) -> Vec<Complex<f32>> {
+    awgn(len, rms * FRAC_1_SQRT_2, seed)
+}
 
-impl Gaussian {
-    fn new(seed: u64) -> Self {
-        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
-    }
-
-    fn uniform(&mut self) -> f64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        let bits = self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11;
-        (bits as f64 + 1.0) / (1u64 << 53) as f64
-    }
-
-    fn sample(&mut self) -> Complex<f32> {
-        let radius = (-self.uniform().ln()).sqrt();
-        let angle = TAU * self.uniform();
-        Complex::new((radius * angle.cos()) as f32, (radius * angle.sin()) as f32)
-    }
-
-    fn block(&mut self, len: usize, amplitude: f32) -> Vec<Complex<f32>> {
-        (0..len).map(|_| self.sample() * amplitude).collect()
-    }
+/// Adds the noise of lane `lane` alone, apart from every source stream of `seed`.
+fn add_lane_hiss(samples: &mut [Complex<f32>], rms: f32, seed: u64, lane: usize) {
+    add_awgn(
+        samples,
+        rms * FRAC_1_SQRT_2,
+        seed + ((lane as u64 + 1) << 32),
+    );
 }
 
 fn frequency(bin: usize, len: usize) -> f64 {
@@ -95,15 +85,13 @@ fn hardware(truth: Truth) -> impl Fn(f64) -> Complex<f64> {
 }
 
 fn scene(len: usize, lanes: &[Truth], seed: u64) -> Vec<Vec<Complex<f32>>> {
-    let mut noise = Gaussian::new(seed);
-    let source = noise.block(len, 0.1);
+    let source = hiss(len, 0.1, seed);
     lanes
         .iter()
-        .map(|lane| {
-            let mut out = shaped(&source, hardware(*lane));
-            for sample in &mut out {
-                *sample += noise.sample() * 0.000_1;
-            }
+        .enumerate()
+        .map(|(lane, truth)| {
+            let mut out = shaped(&source, hardware(*truth));
+            add_lane_hiss(&mut out, 0.000_1, seed, lane);
             out
         })
         .collect()
@@ -312,8 +300,7 @@ fn a_lightly_clipped_noise_capture_solves_with_a_wider_sigma() {
 
 fn coarse_lanes(lags: &[usize], seed: u64) -> Vec<Vec<Complex<f32>>> {
     let reach = 4_000;
-    let mut noise = Gaussian::new(seed);
-    let common = noise.block(COARSE_CAPTURE + 2 * reach, 1.0);
+    let common = hiss(COARSE_CAPTURE + 2 * reach, 1.0, seed);
     lags.iter()
         .map(|lag| common[*lag..*lag + COARSE_CAPTURE].to_vec())
         .collect()
@@ -348,7 +335,7 @@ fn clocked_lanes(cfo_hz: f64, lag: usize, seed: u64) -> Vec<Vec<Complex<f32>>> {
     let rate = RATE / 64.0;
     let reach = 2_000;
     let len = COARSE_CAPTURE + reach;
-    let mut noise = Gaussian::new(seed);
+    let floor = hiss(len, 0.125, seed);
     let lines = [(-9_000.0, 0.02f32), (2_100.0, 0.02), (11_000.0, 0.02)];
     let common: Vec<Complex<f32>> = (0..len)
         .map(|n| {
@@ -358,7 +345,7 @@ fn clocked_lanes(cfo_hz: f64, lag: usize, seed: u64) -> Vec<Vec<Complex<f32>>> {
                     Complex::from_polar(amplitude, (TAU * (hz / rate * n as f64).fract()) as f32)
                 })
                 .sum();
-            tones + noise.sample() * 0.125
+            tones + floor[n]
         })
         .collect();
     let reference = common[reach..reach + COARSE_CAPTURE].to_vec();
@@ -433,21 +420,19 @@ fn a_carrier_estimate_on_a_shared_clock_leaves_the_phase_unbiased() {
 
 fn pilot_lanes(truths: &[Truth], broadband: f32, seed: u64) -> Vec<Vec<Complex<f32>>> {
     let len = PILOT_CAPTURE;
-    let mut noise = Gaussian::new(seed);
-    let common = noise.block(len, broadband);
+    let common = hiss(len, broadband, seed);
     let pilot = tone(len, 100e3, 0.1, 0.0);
     let emitter_phases = [0.0, 1.1, -2.0, 2.7];
     truths
         .iter()
         .zip(emitter_phases)
-        .map(|(truth, phase)| {
+        .enumerate()
+        .map(|(lane, (truth, phase))| {
             let mut input = common.clone();
             add(&mut input, &pilot);
             add(&mut input, &tone(len, 300e3, 0.3, phase));
             let mut out = shaped(&input, hardware(*truth));
-            for sample in &mut out {
-                *sample += noise.sample() * 0.001;
-            }
+            add_lane_hiss(&mut out, 0.001, seed, lane);
             out
         })
         .collect()
@@ -564,8 +549,7 @@ fn an_emitter_solve_divides_out_the_steering() {
         &mut steering[..4],
     );
     let len = PILOT_CAPTURE;
-    let mut noise = Gaussian::new(17);
-    let common = noise.block(len, 0.01);
+    let common = hiss(len, 0.01, 17);
     let emitter = tone(len, offset_hz, 0.2, 0.0);
     let lanes: Vec<Vec<Complex<f32>>> = truths
         .iter()
@@ -759,7 +743,7 @@ fn the_worker_thread_answers_jobs_and_returns_buffers() {
     let _ = sets_tx.push(Box::new(CorrectionSet::identity(2)));
     let (link, orders, reports) = link();
     let stop = Arc::new(AtomicBool::new(false));
-    let handle = spawn_worker(
+    let mut handle = spawn_worker(
         "sdrmm-array-sync-test".to_owned(),
         WorkerIo {
             lanes: 2,
@@ -772,6 +756,7 @@ fn the_worker_thread_answers_jobs_and_returns_buffers() {
             orders,
             reports,
         },
+        |_| {},
     )
     .expect("a worker");
     let truths = [truth(0.0, 0.0, 0.0), truth(2.4, 45.0, 0.0)];
@@ -783,11 +768,11 @@ fn the_worker_thread_answers_jobs_and_returns_buffers() {
         lanes.clone(),
         1,
     ));
-    handle.thread().unpark();
+    handle.thread().expect("a running worker").unpark();
     let report = wait_for(|| link.reports.try_recv().ok());
     assert!(matches!(report, WorkerReport::Checked(check) if check.id == 30));
     let _ = jobs_tx.push(job(31, CaptureKind::Solve, ArrayCalSource::Noise, lanes, 1));
-    handle.thread().unpark();
+    handle.thread().expect("a running worker").unpark();
     let solution = wait_for(|| solutions_rx.pop().ok());
     assert_eq!(solution.id, 31);
     assert!(solution.outcome.is_ok());
@@ -798,6 +783,7 @@ fn the_worker_thread_answers_jobs_and_returns_buffers() {
     let returned = std::iter::from_fn(|| buffers_rx.pop().ok()).count();
     assert_eq!(returned, 2);
     stop.store(true, Ordering::Release);
-    handle.thread().unpark();
-    handle.join().expect("the worker stops");
+    handle.thread().expect("a running worker").unpark();
+    handle.join();
+    assert_eq!(handle.fault(), None);
 }

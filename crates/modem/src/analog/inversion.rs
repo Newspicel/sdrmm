@@ -54,6 +54,15 @@ impl VoiceInverter {
         }
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.cut.reserve(block);
+        self.inphase.reserve(block);
+        self.quadrature.reserve(block);
+        self
+    }
+
     pub fn carrier_hz(&self) -> f64 {
         self.carrier_hz
     }
@@ -220,6 +229,14 @@ impl InversionDetector {
             misses: 0,
             inversion: Inversion::default(),
         }
+    }
+
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.filtered.reserve(block);
+        self.decimated.reserve(block);
+        self
     }
 
     pub fn reset(&mut self) {

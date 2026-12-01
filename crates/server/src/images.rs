@@ -384,12 +384,12 @@ mod tests {
 
     fn picture(width: u16, height: u16) -> VideoPicture {
         let pixels = usize::from(width) * usize::from(height);
-        VideoPicture {
+        VideoPicture::new(
             width,
             height,
-            luma: vec![128; pixels],
-            rgb: (0..pixels * 3).map(|i| (i % 251) as u8).collect(),
-        }
+            vec![128; pixels],
+            (0..pixels * 3).map(|i| (i % 251) as u8).collect(),
+        )
     }
 
     fn capture(width: u16, height: u16) -> ImageCapture {

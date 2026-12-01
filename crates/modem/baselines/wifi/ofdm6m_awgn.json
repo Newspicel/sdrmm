@@ -18,18 +18,13 @@
     },
     {
       "ebn0_db": 14.0,
-      "errors": 71200,
-      "trials": 3000000
+      "errors": 80000,
+      "trials": 3353600
     },
     {
       "ebn0_db": 15.0,
-      "errors": 25600,
-      "trials": 3000000
-    },
-    {
-      "ebn0_db": 16.0,
-      "errors": 4000,
-      "trials": 3000000
+      "errors": 80000,
+      "trials": 12162400
     }
   ]
 }

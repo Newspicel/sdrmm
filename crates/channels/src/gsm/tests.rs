@@ -33,13 +33,7 @@ const SI5: &str = "0001030349061d9f6d1810800000000000000000000000";
 fn channel(params: GsmParams) -> GsmChannel {
     let mut settings = settings(ChannelParams::of(&params).expect("gsm settings"));
     settings.frequency_hz = ARFCN_725_HZ;
-    GsmChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
-        settings,
-    )
-    .expect("gsm channel")
+    GsmChannel::new(ChannelCtx::at(INPUT_RATE_HZ), settings).expect("gsm channel")
 }
 
 fn frames(events: &[DecoderEvent]) -> Vec<GsmFrame> {

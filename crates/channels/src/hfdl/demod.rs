@@ -4,12 +4,15 @@ use num_complex::Complex;
 use sdrmm_dsp::{SoftViterbi, fast_arg};
 use sdrmm_modem::{
     constellation::{Constellation, ConstellationError, demap::max_log_llrs, tables},
+    linear::{EqualiserError, TrainedEqualiser},
     soft::Llr,
 };
 
 use super::{
-    fec::{self, A, SEGMENT_SYMBOLS, SEQUENCE_LEN, SETTINGS, Setting, T, TRAINING_LEN},
-    lms::{EQ_TAPS, Lms},
+    fec::{
+        self, A, PREAMBLE_SEQUENCE_SYMS, SEGMENT_SYMBOLS, SEQUENCE_LEN, SETTINGS, Setting, T,
+        TRAINING_LEN,
+    },
     pdu,
 };
 
@@ -18,14 +21,14 @@ const CORR_A1: f32 = 0.4;
 const M1_THRESHOLD: f32 = 0.4;
 const M1_CHUNK: usize = 16;
 const PREAMBLE_TRAINING_SEGMENTS: usize = 9;
-const PREAMBLE_SYMS: usize =
-    3 * SEQUENCE_LEN + TRAINING_LEN + PREAMBLE_TRAINING_SEGMENTS * TRAINING_LEN;
+const PREAMBLE_SYMS: usize = PREAMBLE_SEQUENCE_SYMS + PREAMBLE_TRAINING_SEGMENTS * TRAINING_LEN;
 const SEGMENT_TOTAL: usize = SEGMENT_SYMBOLS + TRAINING_LEN;
 const M1_OFFSET_SYMS: f64 = 254.0;
 const M1_END_SYMS: f64 = 384.0;
 const TAIL_SYMS: f64 = 6.0;
-const EQ_LOOKAHEAD: usize = EQ_TAPS / 2;
-const EQ_MU: f32 = 0.10;
+const EQ_SPAN_SYMBOLS: usize = 7;
+const HALF_SYMBOL: f64 = 0.5;
+const EQ_MU: f32 = 0.2;
 const DECISION_MU: f32 = 0.03;
 const NOISE_FLOOR: f32 = 0.01;
 const LOOP_FREQ_GAIN: f32 = 0.002;
@@ -40,13 +43,20 @@ const FIT_MIN_HALF_WIDTH: f64 = 4.0;
 const FIT_HALF_WIDTH_SYMS: f64 = 0.6;
 const MISS_SKIP: f64 = 64.0;
 const KEEP_SYMS: f64 = 4.0;
-const RESCUE_TIMING: [f64; 10] = [-1.0, -0.5, 0.5, 1.0, -1.5, 1.5, -2.0, 2.0, -3.0, 3.0];
-const RESCUE_CARRIER: [f32; 9] = [
-    0.0, -0.007, 0.007, -0.017, 0.017, -0.03, 0.03, -0.045, 0.045,
-];
+/// Carrier steps a rescue retries, in radians a symbol. Timing has none: the half-symbol
+/// spaced equaliser absorbs a timing miss.
+const RESCUE_CARRIER: [f32; 8] = [-0.007, 0.007, -0.017, 0.017, -0.03, 0.03, -0.045, 0.045];
 /// The variance the max-log demapper divides by; each segment's weight then scales the LLRs.
 const LLR_VARIANCE: f64 = 2.0;
 const MAX_BITS_PER_SYMBOL: usize = 3;
+
+#[derive(Debug, thiserror::Error)]
+pub enum DemodError {
+    #[error("PSK table: {0}")]
+    Constellation(#[from] ConstellationError),
+    #[error("equaliser: {0}")]
+    Equaliser(#[from] EqualiserError),
+}
 
 pub struct Burst {
     pub bps: u32,
@@ -82,8 +92,8 @@ struct Carrier {
     gain: f32,
 }
 
-struct Walk {
-    eq: Lms,
+struct Walk<'a> {
+    eq: &'a mut TrainedEqualiser,
     tap_pos: f64,
     loop_phase: f32,
     loop_freq: f32,
@@ -119,40 +129,35 @@ struct Outcome {
     intact: bool,
 }
 
-pub struct HfdlDemod {
+/// The samples being searched and where they start in the stream.
+struct Signal {
     sps: f64,
     buf: Vec<Complex<f32>>,
     start_abs: f64,
+}
+
+pub struct HfdlDemod {
+    signal: Signal,
     cursor: f64,
     noise: f32,
     state: State,
     viterbi: SoftViterbi,
     psk: [Constellation; MAX_BITS_PER_SYMBOL],
+    equaliser: TrainedEqualiser,
     pass: Pass,
 }
 
-impl HfdlDemod {
-    pub fn new(channel_rate: f64) -> Result<Self, ConstellationError> {
-        Ok(Self {
-            sps: channel_rate / SYMBOL_RATE,
-            buf: Vec::new(),
-            start_abs: 0.0,
-            cursor: 0.0,
-            noise: 1e-6,
-            state: State::Hunt,
-            viterbi: SoftViterbi::new(7, 0o133, 0o171),
-            psk: [tables::psk(2)?, tables::psk(4)?, tables::psk(8)?],
-            pass: Pass::default(),
-        })
-    }
+/// The Gray PSK table of a burst with `bits_per_symbol` bits a symbol.
+fn table_of(
+    psk: &[Constellation; MAX_BITS_PER_SYMBOL],
+    bits_per_symbol: u32,
+) -> Option<&Constellation> {
+    (bits_per_symbol as usize)
+        .checked_sub(1)
+        .and_then(|index| psk.get(index))
+}
 
-    /// The Gray PSK table of a burst with `bits_per_symbol` bits a symbol.
-    pub fn constellation(&self, bits_per_symbol: u32) -> Option<&Constellation> {
-        (bits_per_symbol as usize)
-            .checked_sub(1)
-            .and_then(|index| self.psk.get(index))
-    }
-
+impl Signal {
     fn sample(&self, abs_pos: f64) -> Option<Complex<f32>> {
         let rel = abs_pos - self.start_abs;
         if rel < 0.0 {
@@ -258,31 +263,6 @@ impl HfdlDemod {
         Some(weighted_line_fit(&residual, &weight))
     }
 
-    fn hunt(&mut self) -> Option<(f64, f32)> {
-        let span = HUNT_SPAN_SYMS * self.sps;
-        let end_abs = self.start_abs + self.buf.len() as f64 - span - 2.0;
-        while self.cursor < end_abs {
-            let pos = self.cursor;
-            self.cursor += 1.0;
-            let rel = (pos - self.start_abs) as usize;
-            let power = self.buf[rel].norm_sqr();
-            if power < self.noise {
-                self.noise += NOISE_FALL * (power - self.noise);
-            } else {
-                self.noise += NOISE_RISE * (power - self.noise);
-            }
-            if power < self.noise * TRIGGER_OVER_NOISE {
-                continue;
-            }
-            if let Some((metric, theta)) = self.a_diff_correlate(pos)
-                && metric > CORR_A1
-            {
-                return Some(self.refine_trigger(pos, metric, theta));
-            }
-        }
-        None
-    }
-
     fn refine_trigger(&self, pos: f64, metric: f32, theta: f32) -> (f64, f32) {
         let mut best = (metric, pos);
         for step in PEAK_STEPS {
@@ -325,37 +305,45 @@ impl HfdlDemod {
         Some(y * Complex::from_polar(carrier.gain, -carrier.theta * rel - carrier.phase - extra))
     }
 
-    fn start_walk(&self, carrier: &Carrier) -> Option<Walk> {
-        let seg0 = carrier.a1_pos + (3 * SEQUENCE_LEN + TRAINING_LEN) as f64 * self.sps;
+    /// The half-symbol pair the equaliser takes for the walk's next symbol.
+    fn pair(&self, carrier: &Carrier, walk: &Walk<'_>) -> [Option<Complex<f32>>; 2] {
+        [walk.tap_pos - HALF_SYMBOL * self.sps, walk.tap_pos]
+            .map(|pos| self.derotated(carrier, pos, walk.loop_phase))
+    }
+
+    /// A walk whose first output is A1's first symbol. Before the buffer there is silence.
+    fn start_walk<'a>(&self, carrier: &Carrier, eq: &'a mut TrainedEqualiser) -> Walk<'a> {
+        eq.reset();
+        let behind = eq.span_symbols() - 1 - eq.delay_symbols();
         let mut walk = Walk {
-            eq: Lms::new(),
-            tap_pos: seg0 - EQ_LOOKAHEAD as f64 * self.sps,
+            eq,
+            tap_pos: carrier.a1_pos - behind as f64 * self.sps,
             loop_phase: 0.0,
             loop_freq: 0.0,
             signal_power: 0.0,
             error_power: 0.0,
             segment_error: 0.0,
         };
-        for _ in 0..EQ_TAPS {
-            walk.eq
-                .push(self.derotated(carrier, walk.tap_pos, walk.loop_phase)?);
+        for _ in 0..walk.eq.span_symbols() {
+            let [early, on_time] = self.pair(carrier, &walk).map(Option::unwrap_or_default);
+            walk.eq.push(early, on_time);
             walk.tap_pos += self.sps;
         }
-        Some(walk)
+        walk
     }
 
     fn symbol(
         &self,
         carrier: &Carrier,
-        walk: &mut Walk,
+        walk: &mut Walk<'_>,
         step: f32,
         train: Option<u8>,
         measure: bool,
     ) -> Option<Complex<f32>> {
-        let y = walk.eq.exec();
+        let y = walk.eq.output();
         let phase_error = if let Some(bit) = train {
             let d = Complex::new(if bit == 1 { -1.0 } else { 1.0 }, 0.0);
-            walk.eq.step(d, y, EQ_MU);
+            walk.eq.adapt(d, y, EQ_MU);
             walk.segment_error += (y - d).norm_sqr() / TRAINING_LEN as f32;
             if measure {
                 walk.signal_power += f64::from(d.norm_sqr());
@@ -366,18 +354,26 @@ impl HfdlDemod {
             let angle = fast_arg(y);
             let nearest = (angle / step).round() * step;
             walk.eq
-                .step(Complex::from_polar(1.0, nearest), y, DECISION_MU);
+                .adapt(Complex::from_polar(1.0, nearest), y, DECISION_MU);
             angle - nearest
         };
         walk.loop_freq += LOOP_FREQ_GAIN * phase_error;
         walk.loop_phase += walk.loop_freq + LOOP_PHASE_GAIN * phase_error;
-        walk.eq
-            .push(self.derotated(carrier, walk.tap_pos, walk.loop_phase)?);
+        let [Some(early), Some(on_time)] = self.pair(carrier, walk) else {
+            return None;
+        };
+        walk.eq.push(early, on_time);
         walk.tap_pos += self.sps;
         Some(y)
     }
 
-    fn train(&self, carrier: &Carrier, walk: &mut Walk, step: f32, measure: bool) -> Option<()> {
+    fn train(
+        &self,
+        carrier: &Carrier,
+        walk: &mut Walk<'_>,
+        step: f32,
+        measure: bool,
+    ) -> Option<()> {
         walk.segment_error = 0.0;
         for &bit in &T {
             self.symbol(carrier, walk, step, Some(bit), measure)?;
@@ -385,11 +381,22 @@ impl HfdlDemod {
         Some(())
     }
 
-    fn equalize(&self, carrier: &Carrier, setting: &Setting, pass: &mut Pass) -> Option<Tracking> {
-        let table = self.constellation(setting.bits_per_symbol)?;
+    /// Trains on the whole preamble, then walks the data segments into `pass`.
+    fn equalize(
+        &self,
+        carrier: &Carrier,
+        setting: &Setting,
+        table: &Constellation,
+        eq: &mut TrainedEqualiser,
+        pass: &mut Pass,
+    ) -> Option<Tracking> {
         let bits = table.bits_per_symbol();
-        let mut walk = self.start_walk(carrier)?;
+        let mut walk = self.start_walk(carrier, eq);
         let step = TAU / table.len() as f32;
+        for index in 0..PREAMBLE_SEQUENCE_SYMS {
+            let chip = fec::preamble_chip(setting, index);
+            self.symbol(carrier, &mut walk, step, Some(chip), false)?;
+        }
         for _ in 0..PREAMBLE_TRAINING_SEGMENTS {
             self.train(carrier, &mut walk, step, false)?;
         }
@@ -426,17 +433,124 @@ impl HfdlDemod {
         })
     }
 
+    fn detect_setting(&self, a1_pos: f64, theta: f32) -> Detection {
+        if self.sample(a1_pos + M1_END_SYMS * self.sps).is_none() {
+            return Detection::Pending;
+        }
+        let m1_pos = a1_pos + M1_OFFSET_SYMS * self.sps;
+        let mut best: Option<(f32, Setting)> = None;
+        for setting in &SETTINGS {
+            if let Some(metric) = self.m1_metric(m1_pos, setting, theta)
+                && best.is_none_or(|(b, _)| metric > b)
+            {
+                best = Some((metric, *setting));
+            }
+        }
+        match best {
+            Some((metric, setting)) if metric > M1_THRESHOLD => Detection::Found(
+                setting,
+                PREAMBLE_SYMS + setting.data_segments() * SEGMENT_TOTAL,
+            ),
+            _ => Detection::Missed,
+        }
+    }
+}
+
+/// The most coded chips a burst carries, and the most symbols it spans, over every setting.
+fn longest_burst() -> (usize, usize) {
+    let chips = SETTINGS.iter().map(Setting::chips).max().unwrap_or(0);
+    let segments = SETTINGS.iter().map(Setting::data_segments).max();
+    (chips, PREAMBLE_SYMS + segments.unwrap_or(0) * SEGMENT_TOTAL)
+}
+
+impl Pass {
+    /// Buffers with room for the longest burst, so decoding one allocates nothing.
+    fn roomy() -> Self {
+        let (chips, symbols) = longest_burst();
+        Self {
+            soft: Vec::with_capacity(chips),
+            points: Vec::with_capacity(symbols),
+            deleaved: Vec::with_capacity(chips),
+            bits: Vec::with_capacity(chips / 2),
+            recoded: Vec::with_capacity(chips),
+            payload: Vec::with_capacity(chips / 16),
+        }
+    }
+}
+
+impl HfdlDemod {
+    /// Makes room for blocks of up to `block` samples and the longest burst they can add to,
+    /// so neither the first block nor a burst being collected grows anything.
+    pub fn hold(&mut self, block: usize) {
+        let symbols = longest_burst().1 as f64 + KEEP_SYMS + TAIL_SYMS + 1.0;
+        let burst = (symbols * self.signal.sps).ceil() as usize;
+        self.signal.buf.reserve(block + burst);
+    }
+
+    pub fn new(channel_rate: f64) -> Result<Self, DemodError> {
+        fec::prepare();
+        Ok(Self {
+            signal: Signal {
+                sps: channel_rate / SYMBOL_RATE,
+                buf: Vec::new(),
+                start_abs: 0.0,
+            },
+            cursor: 0.0,
+            noise: 1e-6,
+            state: State::Hunt,
+            viterbi: SoftViterbi::new(7, 0o133, 0o171).holding(longest_burst().0 / 2),
+            psk: [tables::psk(2)?, tables::psk(4)?, tables::psk(8)?],
+            equaliser: TrainedEqualiser::new(EQ_SPAN_SYMBOLS)?,
+            pass: Pass::roomy(),
+        })
+    }
+
+    pub fn constellation(&self, bits_per_symbol: u32) -> Option<&Constellation> {
+        table_of(&self.psk, bits_per_symbol)
+    }
+
+    fn hunt(&mut self) -> Option<(f64, f32)> {
+        let span = HUNT_SPAN_SYMS * self.signal.sps;
+        let end_abs = self.signal.start_abs + self.signal.buf.len() as f64 - span - 2.0;
+        while self.cursor < end_abs {
+            let pos = self.cursor;
+            self.cursor += 1.0;
+            let rel = (pos - self.signal.start_abs) as usize;
+            let power = self.signal.buf[rel].norm_sqr();
+            if power < self.noise {
+                self.noise += NOISE_FALL * (power - self.noise);
+            } else {
+                self.noise += NOISE_RISE * (power - self.noise);
+            }
+            if power < self.noise * TRIGGER_OVER_NOISE {
+                continue;
+            }
+            if let Some((metric, theta)) = self.signal.a_diff_correlate(pos)
+                && metric > CORR_A1
+            {
+                return Some(self.signal.refine_trigger(pos, metric, theta));
+            }
+        }
+        None
+    }
+
     /// Runs one pass at the given timing and carrier, leaving its symbols and payload in
     /// `self.pass`.
     fn finish(&mut self, a1_pos: f64, theta0: f32, setting: Setting) -> Option<Outcome> {
-        let carrier = self.acquire(a1_pos, theta0, &setting)?;
-        let mut pass = std::mem::take(&mut self.pass);
-        let tracking = self.equalize(&carrier, &setting, &mut pass);
-        let fec_corrected = tracking
-            .is_some()
-            .then(|| pass.decode(&mut self.viterbi, &setting));
-        self.pass = pass;
-        let (tracking, fec_corrected) = (tracking?, fec_corrected?);
+        let carrier = self.signal.acquire(a1_pos, theta0, &setting)?;
+        self.pass_on(&carrier, setting)
+    }
+
+    fn pass_on(&mut self, carrier: &Carrier, setting: Setting) -> Option<Outcome> {
+        let table = table_of(&self.psk, setting.bits_per_symbol)?;
+        let tracking = self.signal.equalize(
+            carrier,
+            &setting,
+            table,
+            &mut self.equaliser,
+            &mut self.pass,
+        )?;
+        let fec_corrected = self.pass.decode(&mut self.viterbi, &setting);
         let rotation = carrier.theta + tracking.loop_freq;
         let snr_db = (tracking.signal_power > 0.0 && tracking.error_power > 0.0)
             .then(|| 10.0 * (tracking.signal_power / tracking.error_power).log10() as f32);
@@ -461,34 +575,12 @@ impl HfdlDemod {
         }
     }
 
-    fn detect_setting(&self, a1_pos: f64, theta: f32) -> Detection {
-        if self.sample(a1_pos + M1_END_SYMS * self.sps).is_none() {
-            return Detection::Pending;
-        }
-        let m1_pos = a1_pos + M1_OFFSET_SYMS * self.sps;
-        let mut best: Option<(f32, Setting)> = None;
-        for setting in &SETTINGS {
-            if let Some(metric) = self.m1_metric(m1_pos, setting, theta)
-                && best.is_none_or(|(b, _)| metric > b)
-            {
-                best = Some((metric, *setting));
-            }
-        }
-        match best {
-            Some((metric, setting)) if metric > M1_THRESHOLD => Detection::Found(
-                setting,
-                PREAMBLE_SYMS + setting.data_segments() * SEGMENT_TOTAL,
-            ),
-            _ => Detection::Missed,
-        }
-    }
-
-    /// Decodes at the fitted timing and carrier, then at each rescue offset until a pass is
-    /// intact. With none intact it keeps the first pass that decoded at all.
+    /// Decodes at the fitted carrier, then at each rescue step until a pass is intact. With
+    /// none intact it keeps the first pass that decoded at all.
     fn finish_with_rescue(&mut self, a1_pos: f64, theta: f32, setting: Setting) -> Option<Burst> {
         let mut fallback = None;
-        for (dt, dth) in std::iter::once((0.0, 0.0)).chain(rescue_offsets()) {
-            let Some(outcome) = self.finish(a1_pos + dt, theta + dth, setting) else {
+        for step in std::iter::once(0.0).chain(RESCUE_CARRIER) {
+            let Some(outcome) = self.finish(a1_pos, theta + step, setting) else {
                 continue;
             };
             if outcome.intact {
@@ -533,7 +625,7 @@ impl HfdlDemod {
         };
         let (setting, total) = match plan {
             Some(plan) => plan,
-            None => match self.detect_setting(a1_pos, theta) {
+            None => match self.signal.detect_setting(a1_pos, theta) {
                 Detection::Pending => {
                     self.state = pending;
                     return None;
@@ -545,8 +637,8 @@ impl HfdlDemod {
                 Detection::Found(setting, total) => (setting, total),
             },
         };
-        let end = a1_pos + (total as f64 + TAIL_SYMS) * self.sps;
-        if self.sample(end).is_none() {
+        let end = a1_pos + (total as f64 + TAIL_SYMS) * self.signal.sps;
+        if self.signal.sample(end).is_none() {
             self.state = State::Collect {
                 a1_pos,
                 theta,
@@ -560,7 +652,7 @@ impl HfdlDemod {
     }
 
     pub fn process(&mut self, input: &[Complex<f32>], out: &mut Vec<Burst>) {
-        self.buf.extend_from_slice(input);
+        self.signal.buf.extend_from_slice(input);
         loop {
             let state = std::mem::replace(&mut self.state, State::Hunt);
             match self.step_state(state, out) {
@@ -572,24 +664,17 @@ impl HfdlDemod {
     }
 
     fn drop_consumed(&mut self) {
+        let signal = &mut self.signal;
         let active = match &self.state {
-            State::Collect { a1_pos, .. } => *a1_pos - KEEP_SYMS * self.sps,
-            State::Hunt => self.cursor - KEEP_SYMS * self.sps,
+            State::Collect { a1_pos, .. } => *a1_pos - KEEP_SYMS * signal.sps,
+            State::Hunt => self.cursor - KEEP_SYMS * signal.sps,
         };
-        let keep_from = (active - self.start_abs).max(0.0) as usize;
-        if keep_from > 0 && keep_from <= self.buf.len() {
-            self.buf.drain(..keep_from);
-            self.start_abs += keep_from as f64;
+        let keep_from = (active - signal.start_abs).max(0.0) as usize;
+        if keep_from > 0 && keep_from <= signal.buf.len() {
+            signal.buf.drain(..keep_from);
+            signal.start_abs += keep_from as f64;
         }
     }
-}
-
-/// The rescue offsets in trial order: every timing at the fitted carrier first, since a
-/// symbol-spaced equalizer cannot absorb a timing miss but its loop tracks a small carrier one.
-fn rescue_offsets() -> impl Iterator<Item = (f64, f32)> {
-    RESCUE_CARRIER
-        .into_iter()
-        .flat_map(|dth| RESCUE_TIMING.into_iter().map(move |dt| (dt, dth)))
 }
 
 impl Pass {
@@ -657,18 +742,87 @@ fn weighted_line_fit(residual: &[f32], weight: &[f32]) -> Option<(f32, f32)> {
 
 #[cfg(test)]
 mod tests {
+    use sdrmm_decoder_test_support::add_awgn;
+    use sdrmm_modem::synth::spaced;
+
     use super::*;
+    use crate::hfdl::{
+        RATE, Receiver, SUBCARRIER_OFFSET_HZ,
+        modulate::{burst_symbols, modulate},
+        pdu::build::acars_mpdu,
+    };
+
+    const EIGHT_PSK: Setting = SETTINGS[3];
+    const NOISE_SIGMA: f32 = 0.25;
+    const GAP_S: f64 = 0.25;
+
+    /// A receiver that has selected one noisy 8-PSK burst and not yet searched it.
+    fn heard(seed: u64) -> Receiver {
+        let symbols = burst_symbols(&acars_mpdu(), &EIGHT_PSK);
+        let burst = modulate(&symbols, RATE, SUBCARRIER_OFFSET_HZ, 0.5);
+        let mut iq = spaced([burst], GAP_S, RATE);
+        add_awgn(&mut iq, NOISE_SIGMA, seed);
+        let mut receiver = Receiver::new(RATE).expect("receiver");
+        receiver.select(&iq);
+        receiver
+    }
+
+    /// Where the burst `demod` holds starts, and its carrier, as the search fits them.
+    fn found(demod: &mut HfdlDemod) -> (f64, f32) {
+        loop {
+            let (a1_pos, theta) = demod.hunt().expect("a burst");
+            if matches!(
+                demod.signal.detect_setting(a1_pos, theta),
+                Detection::Found(..)
+            ) {
+                return (a1_pos, theta);
+            }
+            demod.cursor = a1_pos + MISS_SKIP;
+        }
+    }
 
     #[test]
-    fn rescue_tries_every_timing_before_moving_the_carrier() {
-        let offsets: Vec<(f64, f32)> = rescue_offsets().collect();
-        assert_eq!(offsets.len(), RESCUE_TIMING.len() * RESCUE_CARRIER.len());
-        let (fitted, moved) = offsets.split_at(RESCUE_TIMING.len());
-        assert_eq!(
-            fitted.iter().map(|&(dt, _)| dt).collect::<Vec<_>>(),
-            RESCUE_TIMING
-        );
-        assert!(fitted.iter().all(|&(_, dth)| dth.abs() < f32::EPSILON));
-        assert!(moved.iter().all(|&(_, dth)| dth.abs() > f32::EPSILON));
+    fn the_longest_burst_is_collected_in_the_room_held_from_the_start() {
+        const BLOCK: usize = 512;
+        let longest = SETTINGS
+            .iter()
+            .max_by_key(|setting| setting.data_segments())
+            .expect("a setting");
+        let symbols = burst_symbols(&acars_mpdu(), longest);
+        let burst = modulate(&symbols, RATE, SUBCARRIER_OFFSET_HZ, 0.5);
+        let iq = spaced([burst], GAP_S, RATE);
+        let mut receiver = Receiver::new(RATE).expect("receiver").holding(BLOCK);
+        let held = receiver.demod.signal.buf.capacity();
+        let (mut events, mut losses) = (Vec::new(), sdrmm_decoder::Tally::default());
+        for block in iq.chunks(BLOCK) {
+            receiver.process(block, &mut events, &mut losses);
+        }
+        assert!(!events.is_empty());
+        assert_eq!(receiver.demod.signal.buf.capacity(), held);
+    }
+
+    #[test]
+    fn a_pass_absorbs_a_timing_miss_of_half_a_symbol() {
+        for seed in 0..6 {
+            let mut receiver = heard(seed);
+            let demod = &mut receiver.demod;
+            demod.signal.buf.extend_from_slice(&receiver.selected);
+            let (a1_pos, theta) = found(demod);
+            let fitted = demod
+                .signal
+                .acquire(a1_pos, theta, &EIGHT_PSK)
+                .expect("a carrier");
+            for miss in [-0.5, 0.0, 0.5] {
+                let carrier = Carrier {
+                    a1_pos: a1_pos + miss * demod.signal.sps,
+                    ..fitted
+                };
+                let outcome = demod.pass_on(&carrier, EIGHT_PSK);
+                assert!(
+                    outcome.is_some_and(|outcome| outcome.intact),
+                    "seed {seed}, {miss} of a symbol off"
+                );
+            }
+        }
     }
 }

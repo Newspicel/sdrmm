@@ -5,10 +5,10 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
     time::{Duration, Instant},
 };
 
+use sdrmm_device::{Claim, DeviceError, Supervised};
 use sdrmm_iqlink::{MAX_LINE_BYTES, Reply, Start};
 
 use crate::{
@@ -24,6 +24,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(200);
 const SEND_CPU: usize = 1;
 const LATE: &str = "no request in time";
+const CONTROL_THREAD: &str = "iqlinkd-control";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
@@ -39,8 +40,10 @@ pub enum SessionError {
     Radio(io::Error),
     #[error("the receiver went away: {0}")]
     Network(io::Error),
-    #[error("the sample reader panicked")]
-    Panicked,
+    #[error("{0}")]
+    Panicked(String),
+    #[error(transparent)]
+    Thread(#[from] DeviceError),
 }
 
 #[expect(
@@ -169,13 +172,14 @@ fn stream(
     sender: Sender,
 ) -> Result<(), SessionError> {
     let stop = Arc::new(AtomicBool::new(false));
-    let watcher = watch(reader, stop.clone());
     let packets = Packetizer::new(buffer.frame_bytes());
     let loss = Loss::new(buffer.queued_chunks());
     if !buffer.mapped() {
         eprintln!("iqlinkd: reading samples with read(), expect a lower ceiling");
     }
     let ring = Ring::start(buffer, &stop)?;
+    let mut watcher = watch(reader, stop.clone())?;
+    let hung_up = Claim::new(|| hang_up(control));
     cpu::pin(SEND_CPU);
     let pumped = pump(ring, sender, packets, loss, &stop);
     stop.store(true, Ordering::Release);
@@ -184,18 +188,31 @@ fn stream(
     {
         eprintln!("iqlinkd: could not tell the receiver why: {said}");
     }
+    drop(hung_up);
+    watcher.join();
+    match watcher.fault() {
+        Some(fault) => Err(SessionError::Panicked(fault.to_owned())),
+        None => pumped,
+    }
+}
+
+/// Wakes the watcher out of its read, so joining it never waits for the receiver to close.
+fn hang_up(control: &TcpStream) {
     if let Err(e) = control.shutdown(Shutdown::Both) {
         eprintln!("iqlinkd: closing the control connection: {e}");
     }
-    watcher.join().map_err(|_| SessionError::Panicked)?;
-    pumped
 }
 
-fn watch(mut reader: BufReader<TcpStream>, stop: Arc<AtomicBool>) -> thread::JoinHandle<()> {
-    thread::spawn(move || {
+/// Stops the session when the receiver closes the control connection, and however else the
+/// watcher ends, a panic included.
+fn watch(
+    mut reader: BufReader<TcpStream>,
+    stop: Arc<AtomicBool>,
+) -> Result<Supervised, DeviceError> {
+    crate::supervised(CONTROL_THREAD, move |_| {
+        let _stopped = Claim::new(|| stop.store(true, Ordering::Release));
         let mut sink = [0u8; 64];
         while matches!(reader.read(&mut sink), Ok(n) if n > 0) {}
-        stop.store(true, Ordering::Release);
     })
 }
 

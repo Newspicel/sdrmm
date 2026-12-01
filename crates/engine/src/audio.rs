@@ -1,9 +1,12 @@
-use std::{sync::Arc, thread::JoinHandle};
+use std::sync::Arc;
 
 use sdrmm_decoder::AUDIO_RATE;
+use sdrmm_device::Latency;
 use tokio::sync::broadcast::{self, error::RecvError};
 
-use crate::{EngineError, runtime::DSP_BLOCK};
+use crate::{EngineError, armed::Writer, runtime::DSP_BLOCK, supervise};
+
+const THREAD: &str = "sdrmm-opus";
 
 pub const OPUS_FRAME_SAMPLES: usize = 960;
 const MONO_BITRATE_BPS: i32 = 64_000;
@@ -68,24 +71,28 @@ impl Encoder {
     }
 }
 
+/// Starts the Opus coder of one PCM stream. A panic is filed and the coder starts over on the
+/// next block; it ends when its PCM does.
 pub(crate) fn spawn_encoder(
     channels: u8,
-    pcm_rx: broadcast::Receiver<PcmBlock>,
+    mut pcm_rx: broadcast::Receiver<PcmBlock>,
     audio_tx: broadcast::Sender<AudioPacket>,
-) -> Result<JoinHandle<()>, EngineError> {
+) -> Result<Writer, EngineError> {
     let mut encoder = Encoder::new(channels)
         .map_err(|e| EngineError::Audio(format!("create opus encoder: {e}")))?;
-    std::thread::Builder::new()
-        .name("sdrmm-opus".to_string())
-        .spawn(move || {
-            sdrmm_device::schedule::claim(sdrmm_device::Latency::Interactive);
-            encode_loop(pcm_rx, &audio_tx, &mut encoder);
-        })
-        .map_err(|e| EngineError::Audio(format!("spawn opus encoder thread: {e}")))
+    Writer::spawn(
+        THREAD,
+        Latency::Interactive,
+        supervise::reported(THREAD),
+        move |_| {
+            while supervise::unit(|| encode_loop(&mut pcm_rx, &audio_tx, &mut encoder)).is_none() {}
+        },
+    )
+    .map_err(|e| EngineError::Audio(format!("spawn opus encoder thread: {e}")))
 }
 
 fn encode_loop(
-    mut pcm_rx: broadcast::Receiver<PcmBlock>,
+    pcm_rx: &mut broadcast::Receiver<PcmBlock>,
     audio_tx: &broadcast::Sender<AudioPacket>,
     encoder: &mut Encoder,
 ) {
@@ -210,7 +217,7 @@ mod tests {
         for (start, frames) in [(0u64, 480usize), (480, 480), (960, 960)] {
             pcm_tx.send(samples(start, 1, frames)).unwrap();
         }
-        let encoder = spawn_encoder(1, pcm_rx, audio_tx).unwrap();
+        let mut encoder = spawn_encoder(1, pcm_rx, audio_tx).unwrap();
 
         let first = audio_rx.blocking_recv().unwrap();
         assert_eq!(first.seq, 0);
@@ -225,7 +232,7 @@ mod tests {
         assert_eq!(second.timestamp, 1_920);
 
         drop(pcm_tx);
-        encoder.join().unwrap();
+        assert!(encoder.finish());
     }
 
     #[test]
@@ -234,14 +241,14 @@ mod tests {
         let (audio_tx, mut audio_rx) = broadcast::channel(8);
         pcm_tx.send(samples(0, 1, 1_440)).unwrap();
         pcm_tx.send(silence(1_440, 1, 480)).unwrap();
-        let encoder = spawn_encoder(1, pcm_rx, audio_tx).unwrap();
+        let mut encoder = spawn_encoder(1, pcm_rx, audio_tx).unwrap();
         drop(pcm_tx);
 
         let first = audio_rx.blocking_recv().unwrap();
         let second = audio_rx.blocking_recv().unwrap();
         assert_eq!((first.seq, first.timestamp), (0, 0));
         assert_eq!((second.seq, second.timestamp), (1, 960));
-        encoder.join().unwrap();
+        assert!(encoder.finish());
     }
 
     #[test]
@@ -250,21 +257,21 @@ mod tests {
         let (audio_tx, mut audio_rx) = broadcast::channel(8);
         pcm_tx.send(samples(0, 2, 1_440)).unwrap();
         pcm_tx.send(silence(1_440, 2, 480)).unwrap();
-        let encoder = spawn_encoder(2, pcm_rx, audio_tx).unwrap();
+        let mut encoder = spawn_encoder(2, pcm_rx, audio_tx).unwrap();
         drop(pcm_tx);
 
         let first = audio_rx.blocking_recv().unwrap();
         let second = audio_rx.blocking_recv().unwrap();
         assert_eq!((first.seq, first.timestamp, first.channels), (0, 0, 2));
         assert_eq!((second.seq, second.timestamp, second.channels), (1, 960, 2));
-        encoder.join().unwrap();
+        assert!(encoder.finish());
     }
 
     #[test]
     fn a_layout_change_swaps_the_encoder_mid_stream() {
         let (pcm_tx, pcm_rx) = broadcast::channel(pcm_channel_cap(2_400_000.0));
         let (audio_tx, mut audio_rx) = broadcast::channel(8);
-        let encoder = spawn_encoder(1, pcm_rx, audio_tx).unwrap();
+        let mut encoder = spawn_encoder(1, pcm_rx, audio_tx).unwrap();
 
         pcm_tx.send(samples(0, 1, 960)).unwrap();
         let mono = audio_rx.blocking_recv().unwrap();
@@ -277,6 +284,6 @@ mod tests {
         assert_eq!(stereo.seq, 1, "seq stays a contiguous packet counter");
 
         drop(pcm_tx);
-        encoder.join().unwrap();
+        assert!(encoder.finish());
     }
 }

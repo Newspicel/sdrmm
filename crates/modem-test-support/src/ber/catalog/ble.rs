@@ -8,15 +8,17 @@ pub const PAYLOAD_BYTES: usize = 37;
 pub const PAYLOAD_BITS: usize = PAYLOAD_BYTES * 8;
 pub const RF_CHANNEL: u8 = 12;
 pub const GUARD_SAMPLES: usize = 2_000;
-pub const FULL_CAP: u64 = 3_000_000;
+/// A guard no point reaches: a lost packet counts every bit, so a point cut short would rest
+/// on a few packets. Each grid ends at its first point under one lost packet in a hundred.
+pub const FULL_CAP: u64 = 20_000_000;
 
-pub const LE1M_GRID: &[f64] = &[10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0];
+pub const LE1M_GRID: &[f64] = &[9.0, 10.0, 11.0];
 pub const LE1M_SEED: u64 = 0xb1e1;
 pub const LE1M_AWGN: &str = "ble/le1m_awgn";
-pub const CODED_S2_GRID: &[f64] = &[9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0];
+pub const CODED_S2_GRID: &[f64] = &[9.0, 10.0, 11.0, 12.0];
 pub const CODED_S2_SEED: u64 = 0xb1e2;
 pub const CODED_S2_AWGN: &str = "ble/coded_s2_awgn";
-pub const CODED_S8_GRID: &[f64] = &[10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0];
+pub const CODED_S8_GRID: &[f64] = &[10.0, 11.0, 12.0, 13.0, 14.0];
 pub const CODED_S8_SEED: u64 = 0xb1e8;
 pub const CODED_S8_AWGN: &str = "ble/coded_s8_awgn";
 

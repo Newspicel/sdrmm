@@ -208,9 +208,7 @@ fn a_native_decoder_lays_out_its_own_settings() {
 fn a_native_decoder_opens_its_channel_with_settled_settings() {
     let decoder = Native::<ToneParams>::new::<WideTone>(|_| (0.0, 0.0))
         .settle(|p| p.width_hz = p.width_hz.max(1_000.0));
-    let ctx = ChannelCtx {
-        input_rate: 48_000.0,
-    };
+    let ctx = ChannelCtx::at(48_000.0);
     assert!(
         decoder
             .open(ctx, &ChannelSettings::new(0.0, tone(10.0)))
@@ -235,9 +233,7 @@ fn at_most_5_khz(p: &ToneParams) -> Result<(), ChannelError> {
 }
 
 fn refused_at_every_door(decoder: &dyn Decoder, params: &ChannelParams) -> bool {
-    let ctx = ChannelCtx {
-        input_rate: 48_000.0,
-    };
+    let ctx = ChannelCtx::at(48_000.0);
     let refused =
         |result: Result<(), ChannelError>| matches!(result, Err(ChannelError::InvalidSettings(_)));
     refused(
@@ -253,9 +249,7 @@ fn refused_at_every_door(decoder: &dyn Decoder, params: &ChannelParams) -> bool 
 fn every_door_of_a_native_decoder_refuses_a_value_off_its_form() {
     let decoder = Native::<ToneParams>::new::<WideTone>(|_| (0.0, 0.0)).form(tone_form);
     assert!(refused_at_every_door(&decoder, &tone(50_000.0)));
-    let ctx = ChannelCtx {
-        input_rate: 48_000.0,
-    };
+    let ctx = ChannelCtx::at(48_000.0);
     assert!(
         decoder
             .open(ctx, &ChannelSettings::new(0.0, tone(20_000.0)))
@@ -270,9 +264,7 @@ fn a_rule_runs_at_every_door_after_the_settings_settle() {
         .settle(|p| p.width_hz = p.width_hz.max(1_000.0))
         .check(at_most_5_khz);
     assert!(refused_at_every_door(&decoder, &tone(6_000.0)));
-    let ctx = ChannelCtx {
-        input_rate: 48_000.0,
-    };
+    let ctx = ChannelCtx::at(48_000.0);
     assert!(
         decoder
             .open(ctx, &ChannelSettings::new(0.0, tone(10.0)))
@@ -305,24 +297,20 @@ fn a_native_decoder_refuses_another_decoders_settings() {
 fn create_opens_a_built_in_at_its_rate_only() {
     installed();
     let settings = ChannelSettings::new(0.0, tone(1_000.0));
-    assert!(
-        create(
-            ChannelCtx {
-                input_rate: 48_000.0
-            },
-            &settings
-        )
-        .is_ok()
-    );
+    assert!(create(ChannelCtx::at(48_000.0), &settings).is_ok());
     assert!(matches!(
-        create(
-            ChannelCtx {
-                input_rate: 96_000.0
-            },
-            &settings
-        ),
+        create(ChannelCtx::at(96_000.0), &settings),
         Err(ChannelError::InvalidSettings(_))
     ));
+}
+
+#[test]
+fn a_native_decoder_hands_back_the_settings_it_settled() {
+    let decoder = Native::<ToneParams>::new::<WideTone>(|_| (0.0, 0.0))
+        .settle(|p| p.width_hz = p.width_hz.max(1_000.0));
+    let settled = decoder.normalize(&tone(10.0)).expect("settles");
+    assert_eq!(settled, tone(1_000.0));
+    assert_eq!(decoder.normalize(&settled).expect("holds"), settled);
 }
 
 #[test]
@@ -341,10 +329,7 @@ fn an_unknown_type_occupies_nothing_and_opens_nothing() {
     assert_eq!(occupied_band(&params), (0.0, 0.0));
     assert!(descriptor("nowhere").is_none());
     assert!(matches!(
-        create(
-            ChannelCtx { input_rate: 0.0 },
-            &ChannelSettings::new(0.0, params)
-        ),
+        create(ChannelCtx::at(0.0), &ChannelSettings::new(0.0, params)),
         Err(ChannelError::UnknownType(_))
     ));
 }
@@ -460,4 +445,83 @@ fn reset_forgets_the_losses_of_the_last_block() {
     assert_eq!(out.losses(), Tally::new(2, 1));
     out.reset();
     assert_eq!(out.losses(), Tally::default());
+}
+
+fn note(text: &str) -> DecoderEvent {
+    DecoderEvent::tagged(sdrmm_wire::EventKind::new("note"), &text)
+}
+
+fn drawn(lines: u16) -> DecodedImage {
+    DecodedImage {
+        source: "probe".into(),
+        mode: "Test".to_owned(),
+        complete: false,
+        lines,
+        picture: VideoPicture::grey(1, lines, &vec![7; usize::from(lines)]),
+    }
+}
+
+/// Outputs holding what a retune handed out: an event, a picture and a reject.
+fn handed_out() -> ChannelOutputs {
+    let mut out = ChannelOutputs::default();
+    out.events.push(note("cut short"));
+    out.publish(drawn(2));
+    out.reject(1);
+    out
+}
+
+#[test]
+fn a_lost_block_takes_only_what_it_wrote() {
+    let mut out = handed_out();
+    let mark = out.mark();
+    out.audio_pcm.extend([0.5; 8]);
+    out.audio_rate = AUDIO_RATE;
+    out.events.push(note("half read"));
+    out.publish(drawn(3));
+    out.frame(VideoPicture::grey(1, 1, &[1]));
+    out.status = Some(ChannelStatus::default());
+    out.symbols.symbols.push(1.0);
+    out.reject(4);
+    out.skip(2);
+
+    out.rewind(&mark);
+    assert!(out.audio_pcm.is_empty());
+    assert_eq!(out.audio_rate, 0);
+    assert_eq!(out.events, [note("cut short")]);
+    assert_eq!(out.images(), [drawn(2)]);
+    assert!(out.video().is_empty());
+    assert!(out.status.is_none());
+    assert!(out.symbols.symbols.is_empty());
+    assert_eq!(out.losses(), Tally::new(1, 0));
+}
+
+#[test]
+fn what_a_channel_leaves_goes_to_the_one_that_takes_over() {
+    let mut old = handed_out();
+    old.audio_pcm.extend([0.5; 8]);
+    old.status = Some(ChannelStatus::default());
+    let mut next = ChannelOutputs::default();
+    next.skip(1);
+
+    old.leave_to(&mut next);
+    assert_eq!(next.events, [note("cut short")]);
+    assert_eq!(next.images(), [drawn(2)]);
+    assert_eq!(next.losses(), Tally::new(1, 1));
+    assert!(next.audio_pcm.is_empty(), "audio is the old channel's");
+    assert!(next.status.is_none(), "so is its status");
+    assert!(old.events.is_empty() && old.images().is_empty());
+    assert_eq!(old.losses(), Tally::default(), "nothing is booked twice");
+}
+
+#[test]
+fn a_context_holds_room_for_its_largest_block_at_any_rate() {
+    let ctx = ChannelCtx {
+        input_rate: 48_000.0,
+        largest_block: 480,
+    };
+    assert!(ctx.block::<f32>().capacity() >= 480);
+    assert_eq!(ctx.largest_block_at(8_000.0), 81);
+    assert!(ctx.block_at::<f32>(96_000.0).capacity() >= 960);
+    assert_eq!(ChannelCtx::at(48_000.0).largest_block_at(8_000.0), 0);
+    assert_eq!(ChannelCtx::at(48_000.0).block::<f32>().capacity(), 0);
 }

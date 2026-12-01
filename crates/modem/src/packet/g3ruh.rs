@@ -57,6 +57,10 @@ impl G3ruh {
         }
     }
 
+    pub(super) fn hold(&mut self, block: usize) {
+        self.filtered.reserve(block);
+    }
+
     pub(super) fn frames(
         &mut self,
         discriminated: &[f32],

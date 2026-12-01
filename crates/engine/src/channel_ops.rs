@@ -4,7 +4,7 @@ use sdrmm_device::DeviceError;
 use sdrmm_wire::{ChannelInfo, ChannelSettings, DeviceSettings, ServerEvent, StateScope};
 
 use crate::{
-    ChannelAudioRecording, ChannelMedia, Engine, EngineError, Inner, RebuildEntry,
+    ChannelAudioRecording, ChannelMedia, Engine, EngineError, Inner, RebuildEntry, nodes_of,
     planning::{descriptor_for, tuner_reaches, validate_channel, validate_streams},
     runtime::{ChannelHost, DspCommand},
     sinks::BasebandSinks,
@@ -72,8 +72,8 @@ impl Engine {
         }
     }
 
-    /// Builds a channel's host again; `feed` is the transmit feed held for it while its runtime
-    /// was replaced.
+    /// Builds a channel's host again and hands it the channel's recordings and export; `feed` is
+    /// the transmit feed held for it while its runtime was replaced.
     pub(crate) fn rebuild_channel(
         &self,
         ds: u32,
@@ -91,7 +91,6 @@ impl Engine {
         let Some(state) = inner.device_sets.get_mut(&ds) else {
             return;
         };
-        let orphaned = state.release_baseband_sinks(id, stream);
         match built {
             Ok(mut host) => {
                 if let Some(media) = state.media.get(&id) {
@@ -109,20 +108,21 @@ impl Engine {
                     },
                 );
                 state.rearm_audio_recording(id, stream);
+                state.rearm_baseband_sinks(id, stream);
                 inner.revision += 1;
-                drop(inner);
-                self.close_baseband_sinks(ds, id, orphaned, "the channel was rebuilt");
             }
             Err(e) => {
                 tracing::error!(ds, channel = id, error = %e, "channel rebuild failed after rate change; removing channel");
+                self.forget_faces(nodes_of(state.channels.iter().filter(|c| c.id == id)));
                 state.channels.retain(|c| c.id != id);
                 dead.extend(state.media.remove(&id));
                 let recordings = state.take_audio_recordings(id);
+                let orphaned = state.release_baseband_sinks(id, stream);
                 state.send_dsp(stream, DspCommand::RemoveChannel { id });
                 inner.revision += 1;
                 drop(inner);
                 for recording in recordings {
-                    recording.join();
+                    self.end_audio(recording);
                 }
                 self.close_baseband_sinks(ds, id, orphaned, "the channel was removed");
             }
@@ -174,6 +174,7 @@ impl Engine {
         node: Option<&str>,
     ) -> Result<u32, EngineError> {
         let descriptor = descriptor_for(&settings.params)?;
+        let settings = descriptor.shaped(settings)?;
         let (mut device_rate, mut center_hz, id) = {
             let mut inner = self.lock();
             let state = inner
@@ -274,6 +275,7 @@ impl Engine {
         settings: ChannelSettings,
     ) -> Result<(), EngineError> {
         let descriptor = descriptor_for(&settings.params)?;
+        let settings = descriptor.shaped(settings)?;
         let (old, sinks, mut device_rate, mut center_hz, node) = {
             let inner = self.lock();
             let state = inner
@@ -350,7 +352,7 @@ impl Engine {
                 if let Some(media) = state.media.get(&ch) {
                     host.position_changed(media.position.as_ref());
                 }
-                if reset_state || rate_moved {
+                if rate_moved {
                     orphaned_baseband = state.release_baseband_sinks(ch, stream);
                 }
                 state.send_dsp(
@@ -361,6 +363,9 @@ impl Engine {
                         reset_state,
                     },
                 );
+                if reset_state && !rate_moved {
+                    state.rearm_baseband_sinks(ch, stream);
+                }
                 if descriptor.has_audio {
                     state.rearm_audio_recording(ch, stream);
                 } else {
@@ -377,7 +382,7 @@ impl Engine {
                 channel = ch,
                 "channel audio recording finished: the channel no longer produces audio"
             );
-            recording.join();
+            self.end_audio(recording);
             self.emit(ServerEvent::StateChanged {
                 scope: StateScope::Recordings,
             });
@@ -418,19 +423,18 @@ impl Engine {
                 .find(|c| c.id == ch)
                 .map(|c| (c.stream, c.node.clone()))
                 .ok_or(EngineError::ChannelNotFound(ch, ds))?;
-            if let Some(node) = node {
-                self.face_statuses().remove(&node);
-            }
+            self.forget_faces(node.as_deref());
             state.channels.retain(|c| c.id != ch);
             let handle = state.media.remove(&ch);
             let recordings = state.take_audio_recordings(ch);
             let baseband = state.release_baseband_sinks(ch, stream);
             state.send_dsp(stream, DspCommand::RemoveChannel { id: ch });
+            inner.forfeit_feeds(ds, Some(ch));
             inner.revision += 1;
             (handle, recordings, baseband)
         };
         for recording in recording {
-            recording.join();
+            self.end_audio(recording);
         }
         self.close_baseband_sinks(ds, ch, baseband, "the channel was removed");
         if let Some(handle) = handle {

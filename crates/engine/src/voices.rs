@@ -4,7 +4,6 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
-    thread::JoinHandle,
 };
 
 use sdrmm_wire::{AudioRecordingStatus, NodeStream, ServerEvent, StateScope};
@@ -14,6 +13,7 @@ use sdrmm_decoder::ClickProfile;
 
 use crate::{
     AudioPacket, EngineError, PcmBlock, PcmPayload,
+    armed::Writer,
     audio::{AUDIO_CHANNEL_CAP, spawn_encoder},
     audio_fx::{Stage, report},
     audio_recording::{self, AudioRecorderTap, AudioRecordingShared, WavTake},
@@ -79,7 +79,7 @@ struct VoiceStream {
     recordings: Vec<VoiceRecording>,
     fx: Option<VoiceFx>,
     /// Ends on its own once `pcm_tx` drops.
-    _encoder: JoinHandle<()>,
+    _encoder: Writer,
 }
 
 impl VoiceStream {

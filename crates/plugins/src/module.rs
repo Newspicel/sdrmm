@@ -303,11 +303,7 @@ impl Guest {
         first: A,
         value: &impl Serialize,
     ) -> Result<i32, String> {
-        let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
-        let (ptr, len) = self.write(&bytes)?;
-        self.store.set_epoch_deadline(CALL_BUDGET);
-        func.call(&mut self.store, (first, ptr, len))
-            .map_err(|error| self.trap(&error))
+        self.call_placing(func, value, |ptr, len| (first, ptr, len))
     }
 
     /// Calls `func(json)` with `value` as JSON in a guest buffer.
@@ -316,10 +312,21 @@ impl Guest {
         func: &TypedFunc<(u32, u32), i32>,
         value: &impl Serialize,
     ) -> Result<i32, String> {
+        self.call_placing(func, value, |ptr, len| (ptr, len))
+    }
+
+    /// Calls `func` with `value` as JSON in a guest buffer, which `placed` puts among its
+    /// arguments.
+    pub(crate) fn call_placing<P: wasmtime::WasmParams>(
+        &mut self,
+        func: &TypedFunc<P, i32>,
+        value: &impl Serialize,
+        placed: impl FnOnce(u32, u32) -> P,
+    ) -> Result<i32, String> {
         let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
         let (ptr, len) = self.write(&bytes)?;
         self.store.set_epoch_deadline(CALL_BUDGET);
-        func.call(&mut self.store, (ptr, len))
+        func.call(&mut self.store, placed(ptr, len))
             .map_err(|error| self.trap(&error))
     }
 

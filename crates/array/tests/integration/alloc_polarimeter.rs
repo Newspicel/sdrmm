@@ -4,6 +4,7 @@ use sdrmm_array::{
     ArrayBlock, ArrayCtx, ArrayProcessor, CalView, CorrectionView, LaneBuffer, OutputSlots, Params,
     Pose, ProcessorOutput, ResetCause, create_processor,
 };
+use sdrmm_modem_test_support::noise::complex_noise;
 use sdrmm_test_support::assert_no_alloc;
 use sdrmm_wire::{ArrayGeometry, ArrayTuningMode, Coherence};
 
@@ -12,16 +13,11 @@ const RATE: f64 = 2_400_000.0;
 const MAX_BLOCK: usize = 16_384;
 const CENTER_HZ: f64 = 433.92e6;
 
-fn noise(len: usize, seed: u32) -> Vec<Complex<f32>> {
-    let mut state = seed;
-    let mut next = move || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        state as f32 / u32::MAX as f32 - 0.5
-    };
-    (0..len)
-        .map(|n| Complex::new(next(), next()) + Complex::from_polar(2.0, 0.05 * n as f32))
+fn tone_in_noise(len: usize, seed: u32) -> Vec<Complex<f32>> {
+    complex_noise(seed, 0.5, len)
+        .into_iter()
+        .enumerate()
+        .map(|(n, hiss)| hiss + Complex::from_polar(2.0, 0.05 * n as f32))
         .collect()
 }
 
@@ -114,7 +110,7 @@ mod polarimeter {
             .capacity;
         let mut processor = create_processor(&ctx(&centers, &geometry), &params).expect("build");
         let owned: Vec<_> = (0..LANES)
-            .map(|lane| noise(MAX_BLOCK, lane as u32 + 3))
+            .map(|lane| tone_in_noise(MAX_BLOCK, 2 * lane as u32 + 3))
             .collect();
         let full: Vec<&[Complex<f32>]> = owned.iter().map(Vec::as_slice).collect();
         let short: Vec<&[Complex<f32>]> = owned.iter().map(|lane| &lane[..2_001]).collect();

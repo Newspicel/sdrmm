@@ -285,9 +285,7 @@ impl Scan {
         if self.settings.mode == ScanMode::All || self.in_sweep || !self.plan_could_fit(rate) {
             return Ok(());
         }
-        let mut rx = engine
-            .subscribe_spectrum(self.ds, self.stream)
-            .map_err(|e| Halt::Failed(e.to_string()))?;
+        let mut rx = self.subscribe(engine, self.stream)?;
         if !self.framed(engine, &mut rx)? {
             return Ok(());
         }

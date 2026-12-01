@@ -45,12 +45,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some((type_id, frequency)) => {
             let settings =
                 sdrmm_decoder::default_settings(type_id).ok_or("unknown decoder type")?;
-            let decoder = create(
-                ChannelCtx {
-                    input_rate: 48_000.0,
-                },
-                &settings,
-            )?;
+            let decoder = create(ChannelCtx::at(48_000.0), &settings)?;
             let filter = channel_filter(&settings.params)?;
             let ddc = Ddc::new(rate, 48_000.0, frequency - center)?;
             Some((ddc, filter, decoder))

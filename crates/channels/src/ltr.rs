@@ -87,12 +87,12 @@ impl NativeChannel for LtrChannel {
         let params = params(&settings)?;
         Ok(Self {
             discriminator: FmDemod::new(INPUT_RATE_HZ, deviation_hz(&params)),
-            detected: Vec::new(),
-            data: NrzReceiver::new(INPUT_RATE_HZ, BAUD),
-            soft: Vec::new(),
+            detected: ctx.block(),
+            data: NrzReceiver::new(INPUT_RATE_HZ, BAUD).holding(ctx.largest_block),
+            soft: ctx.block_at(BAUD),
             rail: Mapping::natural(2),
             framer: Framer::default(),
-            voice: FmVoice::new(INPUT_RATE_HZ),
+            voice: FmVoice::new(INPUT_RATE_HZ).holding(ctx.largest_block),
             call: CallState::default(),
         })
     }

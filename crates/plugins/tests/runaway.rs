@@ -28,12 +28,7 @@ fn a_plugin_stuck_in_a_loop_stops_its_channel_with_a_visible_error() {
         WasmDecoder::of(&module).unwrap_or_else(|| panic!("the plugin declares a decoder"));
     let settings = decoder.descriptor().defaults.clone().expect("defaults");
     let mut channel = decoder
-        .open(
-            ChannelCtx {
-                input_rate: 48_000.0,
-            },
-            &settings,
-        )
+        .open(ChannelCtx::at(48_000.0), &settings)
         .unwrap_or_else(|error| panic!("opens: {error}"));
     let iq = vec![Complex::new(0.0f32, 0.0); 256];
     let mut out = ChannelOutputs::default();

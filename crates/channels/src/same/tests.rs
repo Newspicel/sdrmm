@@ -12,7 +12,7 @@ const TORNADO: &str = "ZCZC-WXR-TOR-048201-048157+0030-1232200-KEC55/NW-";
 
 fn channel() -> SameChannel {
     let params = ChannelParams::new("same", &SameParams::default()).expect("same settings");
-    SameChannel::new(ChannelCtx { input_rate: RATE }, settings(params)).expect("opens")
+    SameChannel::new(ChannelCtx::at(RATE), settings(params)).expect("opens")
 }
 
 fn messages(iq: &[Complex<f32>]) -> (Vec<SameMessage>, u32) {
@@ -141,10 +141,16 @@ fn a_bandwidth_outside_the_channel_is_refused() {
     let params = SameParams {
         bandwidth_hz: 1_000.0,
     };
-    assert!(channel_filter(&params).is_err());
+    assert!(
+        sdrmm_decoder::Decoder::filter(
+            &same_decoder(),
+            &ChannelParams::of(&params).expect("settings")
+        )
+        .is_err()
+    );
     assert!(
         SameChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(&params).expect("settings"))
         )
         .is_err()
@@ -162,5 +168,5 @@ fn the_occupied_band_is_the_bandwidth_around_the_carrier() {
 #[test]
 fn other_params_are_refused() {
     let settings = settings(ChannelParams::bare("nfm"));
-    assert!(SameChannel::new(ChannelCtx { input_rate: RATE }, settings).is_err());
+    assert!(SameChannel::new(ChannelCtx::at(RATE), settings).is_err());
 }

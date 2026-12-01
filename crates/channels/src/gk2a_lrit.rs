@@ -386,7 +386,7 @@ impl NativeChannel for Gk2aLritChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         Ok(Self {
             ciphers: ciphers(&params(&settings)?)?,
-            link: link()?,
+            link: link()?.holding(CHUNK),
             files: Files::new(),
             points: Vec::with_capacity(CHUNK),
         })

@@ -138,6 +138,23 @@ impl Scope {
 }
 
 impl Receiver {
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    fn holding(self, block: usize) -> Self {
+        match self {
+            Self::Forward(decoder, events) => {
+                Self::Forward(Box::new(decoder.holding(block)), events)
+            }
+            Self::Burst(mut receiver) => {
+                receiver.hold(block);
+                Self::Burst(receiver)
+            }
+            Self::Circuit(mut receiver, events) => {
+                receiver.hold(block);
+                Self::Circuit(receiver, events)
+            }
+        }
+    }
+
     fn new(channel: AeroChannel) -> Self {
         match channel {
             AeroChannel::P => Self::Forward(Box::new(AeroChannelDecoder::new()), Vec::new()),
@@ -363,7 +380,7 @@ impl NativeChannel for InmarsatAeroChannel {
         let channel = params(&settings)?.channel;
         Ok(Self {
             channel,
-            receiver: Receiver::new(channel),
+            receiver: Receiver::new(channel).holding(ctx.largest_block),
             scope: Scope::new()?,
         })
     }

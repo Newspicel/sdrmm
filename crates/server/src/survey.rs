@@ -17,7 +17,7 @@ use crate::{
     problems::Refusals,
     resolved::{Follower, Part, Resolved},
     rest::AppError,
-    supervise::Owned,
+    supervise::{Owned, Restart},
 };
 
 pub(crate) mod measure;
@@ -110,8 +110,16 @@ impl SurveySession {
         let spectrum = state
             .engine
             .subscribe_spectrum(radio.device_set, radio.stream)?;
-        let listen = watch(state.clone(), node.to_owned(), spectrum, self.generation);
-        self.task = Some(state.supervisor.task_once("survey", listen));
+        let (app, node, generation) = (state.clone(), node.to_owned(), self.generation);
+        let listen = move || {
+            watch(
+                app.clone(),
+                node.clone(),
+                spectrum.resubscribe(),
+                generation,
+            )
+        };
+        self.task = Some(state.supervisor.task("survey", Restart::OnPanic, listen));
         Ok(())
     }
 

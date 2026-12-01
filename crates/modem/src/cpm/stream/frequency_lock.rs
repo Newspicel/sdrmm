@@ -53,7 +53,7 @@ impl FrequencyLock {
                 &design_lowpass(BAND_TAPS_PER_SYMBOL * sps + 1, BAND_SYMBOLS / sps as f64),
                 1,
             ),
-            banded: Vec::new(),
+            banded: Vec::with_capacity(sps),
             upper: 0.0,
             lower: 0.0,
             level_alpha: (LEVEL_SYMBOLS * sps as f64).recip(),

@@ -320,14 +320,10 @@ pub use remote_id::{
 };
 pub use rtty::{RTTY_BAUDS, RTTY_SHIFTS_HZ, RttyParams, RttyStopBits, RttyText};
 pub use same::{
-    MAX_SAME_BANDWIDTH_HZ, MAX_SAME_LOCATIONS, MIN_SAME_BANDWIDTH_HZ, SAME_BANDWIDTH_HZ, SAME_BAUD,
-    SAME_BURSTS, SAME_MARK_HZ, SAME_SPACE_HZ, SameAlert, SameBody, SameLocation, SameMessage,
-    SameParams,
+    MAX_SAME_LOCATIONS, SAME_BANDWIDTH_HZ, SAME_BAUD, SAME_BURSTS, SAME_MARK_HZ, SAME_SPACE_HZ,
+    SameAlert, SameBody, SameLocation, SameMessage, SameParams,
 };
-pub use sarsat::{
-    MAX_SARSAT_BANDWIDTH_HZ, MIN_SARSAT_BANDWIDTH_HZ, SARSAT_BANDWIDTH_HZ, SarsatBeacon,
-    SarsatMessage, SarsatParams, SarsatProtocol,
-};
+pub use sarsat::{SARSAT_BANDWIDTH_HZ, SarsatBeacon, SarsatMessage, SarsatParams, SarsatProtocol};
 pub use sdrmm_wire::PagerPayload;
 pub use sdrmm_wire::VoiceKey;
 pub use sdrmm_wire::{

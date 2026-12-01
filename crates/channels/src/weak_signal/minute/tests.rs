@@ -74,9 +74,7 @@ fn params(type_id: &str) -> ChannelParams {
 
 macro_rules! heard {
     ($channel:ty, $type_id:expr, $iq:expr) => {{
-        let ctx = ChannelCtx {
-            input_rate: RATE as f64,
-        };
+        let ctx = ChannelCtx::at(RATE as f64);
         let mut channel = <$channel>::new(ctx, settings(params($type_id))).expect("builds");
         let mut out = ChannelOutputs::default();
         for block in $iq.chunks(4_096) {

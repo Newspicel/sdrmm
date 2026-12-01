@@ -200,13 +200,20 @@ fn a_row_from_before_marks_is_marked_at_startup_and_one_with_refused_edges_on_it
             .expect("created");
         plant(&store, current_id, &current().to_string());
         plant(&store, refused_id, &refused().to_string());
+        let marks = MIGRATIONS
+            .iter()
+            .position(|migration| migration.contains("workspaces_unmark"))
+            .expect("the marks migration");
         store
             .lock()
             .execute_batch(&format!(
                 "DROP TRIGGER workspaces_unmark;
                  ALTER TABLE workspaces DROP COLUMN upgraded;
-                 PRAGMA user_version = {};",
-                MIGRATIONS.len() - 1
+                 DROP TRIGGER workspace_history_unmark;
+                 ALTER TABLE workspace_history DROP COLUMN upgraded;
+                 DROP TRIGGER workspace_state_unmark;
+                 ALTER TABLE workspace_state DROP COLUMN upgraded;
+                 PRAGMA user_version = {marks};"
             ))
             .expect("the schema before marks");
         (current_id, refused_id)

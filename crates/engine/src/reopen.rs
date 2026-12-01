@@ -100,7 +100,7 @@ impl Engine {
         inner.revision += 1;
         drop(inner);
         for recording in orphaned {
-            recording.join();
+            self.end_audio(recording);
         }
         tracing::info!(ds, channel = id, decoder = %type_id, "channel reopened on the new decoder");
         self.emit(ServerEvent::StateChanged {

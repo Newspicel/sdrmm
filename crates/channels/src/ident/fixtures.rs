@@ -402,13 +402,8 @@ fn run(fixture: &Fixture, iq: &[Complex<f32>]) -> Vec<IdentReport> {
         blanker: Default::default(),
         if_filter: Default::default(),
     };
-    let mut channel = IdentChannel::new(
-        ChannelCtx {
-            input_rate: RATE_HZ,
-        },
-        settings,
-    )
-    .unwrap_or_else(|e| panic!("ident channel: {e}"));
+    let mut channel = IdentChannel::new(ChannelCtx::at(RATE_HZ), settings)
+        .unwrap_or_else(|e| panic!("ident channel: {e}"));
     let mut out = ChannelOutputs::default();
     let mut reports = Vec::new();
     for block in iq.chunks(BLOCK) {

@@ -12,6 +12,7 @@ publish = false
 workspace = true
 
 [dependencies]
+sdrmm-device.workspace = true
 sdrmm-iqlink.workspace = true
 thiserror.workspace = true
 
@@ -19,4 +20,5 @@ thiserror.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+sdrmm-device = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true

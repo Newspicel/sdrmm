@@ -5,7 +5,7 @@ use super::{
     geometry::{LINE_WORDS, Side, WEDGE_LINES},
     telemetry::{self, Calibration},
 };
-use sdrmm_decoder::{ChannelOutputs, Pacing, PictureFeed, VideoPicture};
+use sdrmm_decoder::{ChannelOutputs, Look, Pacing, PictureFeed, VideoPicture};
 
 pub(crate) const MAX_LINES: usize = 2_400;
 const RAW_SCALE: f32 = 16_384.0;
@@ -14,6 +14,10 @@ const HISTOGRAM_BINS: usize = 1 << (u16::BITS - HISTOGRAM_SHIFT);
 const STRETCH_TAIL: f64 = 0.005;
 const TELEMETRY_MARGIN: usize = 8;
 const REDRAW: Pacing = Pacing::Lines(8);
+/// The calibration follows from the whole pass, so the live view takes it anew only each time
+/// the pass grew by a sixteenth: a redraw then draws the new lines, and the pass whole where
+/// the calibration moved.
+const LOOK: Pacing = Pacing::Share { min: 8, share: 16 };
 
 pub(crate) struct Picture {
     pub(crate) active: bool,
@@ -25,6 +29,7 @@ pub(crate) struct Picture {
     column_b: Vec<f32>,
     histogram: Vec<u32>,
     feed: PictureFeed,
+    look: Look<Calibration>,
     calibration: Option<Calibration>,
     pub(crate) channel_a: Option<AvhrrChannel>,
     pub(crate) channel_b: Option<AvhrrChannel>,
@@ -48,6 +53,7 @@ impl Picture {
             column_b: vec![0.0; MAX_LINES],
             histogram: vec![0; HISTOGRAM_BINS],
             feed: PictureFeed::new(REDRAW).holding(MAX_LINES * LINE_WORDS),
+            look: Look::new(LOOK),
             calibration: None,
             channel_a: None,
             channel_b: None,
@@ -61,6 +67,7 @@ impl Picture {
         self.started = started;
         self.histogram.fill(0);
         self.feed.restart();
+        self.look.restart();
         self.calibration = None;
         self.channel_a = None;
         self.channel_b = None;
@@ -109,35 +116,17 @@ impl Picture {
 
     /// Redraws the live view once it is due.
     pub(crate) fn redraw(&mut self, out: &mut ChannelOutputs) {
-        if let Some(picture) = self.feed.redraw(out, self.lines) {
-            self.draw(self.lines, picture);
+        let (read, histogram) = (self.calibration, &self.histogram);
+        let look = self.look.at(self.lines, &mut self.feed, || {
+            read.unwrap_or_else(|| stretch(histogram)).coarse()
+        });
+        if let Some(shown) = self.feed.extend(out, self.lines, self.lines) {
+            self.paint(look, shown.from, self.lines, shown.picture);
         }
     }
 
     pub(crate) fn calibration(&self) -> Calibration {
-        self.calibration.unwrap_or_else(|| self.stretch())
-    }
-
-    fn stretch(&self) -> Calibration {
-        let total: u64 = self.histogram.iter().map(|&count| u64::from(count)).sum();
-        let tail = (total as f64 * STRETCH_TAIL) as u64;
-        let bin_value = |bin: usize| (bin << HISTOGRAM_SHIFT) as f32;
-        let mut seen = 0u64;
-        let mut black = 0.0;
-        let mut white = f32::from(u16::MAX);
-        let mut black_found = false;
-        for (bin, &count) in self.histogram.iter().enumerate() {
-            seen += u64::from(count);
-            if !black_found && seen > tail {
-                black = bin_value(bin);
-                black_found = true;
-            }
-            if seen >= total.saturating_sub(tail) {
-                white = bin_value(bin + 1);
-                break;
-            }
-        }
-        Calibration { black, white }
+        self.calibration.unwrap_or_else(|| stretch(&self.histogram))
     }
 
     pub(crate) fn mode(&self) -> String {
@@ -149,14 +138,49 @@ impl Picture {
 
     /// Draws its first `lines` on `picture`.
     pub(crate) fn draw(&self, lines: usize, picture: &mut VideoPicture) {
+        self.paint(self.calibration(), 0, lines, picture);
+    }
+
+    /// Draws its first `lines` from line `from` on as `calibration` levels them on `picture`,
+    /// which carries the lines above.
+    fn paint(
+        &self,
+        calibration: Calibration,
+        from: usize,
+        lines: usize,
+        picture: &mut VideoPicture,
+    ) {
         let lines = lines.min(self.lines);
-        let calibration = self.calibration();
-        let (luma, rgb) = picture.planes(LINE_WORDS as u16, lines as u16);
-        for ((value, pixel), &raw) in luma.iter_mut().zip(rgb).zip(&self.raw) {
+        let drawn = picture.lines_from(LINE_WORDS as u16, lines as u16, from);
+        let raw = &self.raw[drawn.first * LINE_WORDS..lines * LINE_WORDS];
+        for ((value, pixel), &raw) in drawn.luma.iter_mut().zip(drawn.rgb).zip(raw) {
             *value = calibration.level(raw);
             *pixel = [*value; 3];
         }
     }
+}
+
+/// The calibration that spreads the levels `histogram` counts, less a tail at each end.
+fn stretch(histogram: &[u32]) -> Calibration {
+    let total: u64 = histogram.iter().map(|&count| u64::from(count)).sum();
+    let tail = (total as f64 * STRETCH_TAIL) as u64;
+    let bin_value = |bin: usize| (bin << HISTOGRAM_SHIFT) as f32;
+    let mut seen = 0u64;
+    let mut black = 0.0;
+    let mut white = f32::from(u16::MAX);
+    let mut black_found = false;
+    for (bin, &count) in histogram.iter().enumerate() {
+        seen += u64::from(count);
+        if !black_found && seen > tail {
+            black = bin_value(bin);
+            black_found = true;
+        }
+        if seen >= total.saturating_sub(tail) {
+            white = bin_value(bin + 1);
+            break;
+        }
+    }
+    Calibration { black, white }
 }
 
 fn column_mean(row: &[u16], side: Side) -> f32 {
@@ -205,5 +229,69 @@ mod tests {
         }
         assert_eq!(picture.lines, MAX_LINES);
         assert!(picture.full());
+    }
+
+    fn track(len: usize) -> SampleHistory {
+        let mut track = SampleHistory::new(crate::apt::TRACK_CAPACITY);
+        for k in 0..len {
+            let rise = 0.3 + 0.7 * k as f32 / len as f32;
+            track.push(0.1 + 0.8 * rise * (k % 7) as f32 / 6.0);
+        }
+        track
+    }
+
+    /// Takes a pass of `lines` lines, each read `drift` samples further down the track, into a
+    /// watched picture, a line a block, and hands `seen` what each block put out.
+    fn watch_pass(lines: usize, drift: f64, mut seen: impl FnMut(&Picture, &mut ChannelOutputs)) {
+        let track = track(60_000);
+        let mut picture = Picture::new();
+        let mut out = ChannelOutputs::default();
+        picture.begin(0.0);
+        for line in 0..lines {
+            picture.store_line(&track, line as f64 * drift, 4_000.0, true);
+            picture.redraw(&mut out);
+            seen(&picture, &mut out);
+            out.reset();
+        }
+    }
+
+    #[test]
+    fn a_redraw_of_a_steady_pass_draws_only_its_new_lines() {
+        let mut viewer = sdrmm_decoder_test_support::Viewer::default();
+        watch_pass(1_600, 0.0, |_, out| viewer.watch(out));
+        assert_eq!(viewer.redraws, 1_600 / 8);
+        assert_eq!(viewer.shown, 8 * 200 * 201 / 2, "what whole redraws drew");
+        assert_eq!(viewer.drawn, 1_600);
+    }
+
+    #[test]
+    fn a_moving_calibration_redraws_the_pass_in_proportion_to_it() {
+        let mut viewer = sdrmm_decoder_test_support::Viewer::default();
+        watch_pass(1_600, 30.0, |_, out| viewer.watch(out));
+        assert!(viewer.shown > 100 * 1_600, "showed {}", viewer.shown);
+        assert!(viewer.drawn <= 20 * 1_600, "drew {}", viewer.drawn);
+    }
+
+    #[test]
+    fn the_live_view_shows_the_pass_as_the_held_calibration_levels_it() {
+        let mut redraws = 0;
+        watch_pass(300, 30.0, |picture, out| {
+            let Some(live) = out.video().last() else {
+                return;
+            };
+            let look = picture.look.held().expect("a look once it draws");
+            let whole = VideoPicture::drawn(|drawn| picture.paint(look, 0, picture.lines, drawn));
+            assert!(*live == whole, "redraw {redraws} at {} lines", live.height);
+            redraws += 1;
+        });
+        assert!(redraws >= 300 / 8, "{redraws} redraws");
+    }
+
+    #[test]
+    fn a_coarse_calibration_holds_through_the_noise_of_a_reading() {
+        let read = |black: f32, white: f32| Calibration { black, white }.coarse();
+        assert_eq!(read(1_000.4, 13_010.0), read(1_010.0, 12_990.0));
+        assert_ne!(read(1_000.0, 13_000.0), read(1_100.0, 13_000.0));
+        assert!((read(1_000.4, 13_010.0).black - 1_000.4).abs() <= 32.0);
     }
 }

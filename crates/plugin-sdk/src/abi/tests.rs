@@ -24,15 +24,24 @@ impl Channel for Cuts {
     fn process(&mut self, _iq: &[Complex<f32>], _out: &mut ChannelOutputs) {}
 }
 
+const BLOCK: usize = 64;
+
 fn opened() -> i32 {
-    store(ChannelSlot {
-        channel: Box::new(Cuts),
-        input: Vec::new(),
-        out: ChannelOutputs::default(),
-        sent: ChannelOutputs::default(),
-        wire: OutputWire::default(),
-        header: [0; OutputHeader::BYTES],
-    })
+    store(ChannelSlot::new(
+        Box::new(Cuts),
+        ChannelCtx {
+            input_rate: 48_000.0,
+            largest_block: BLOCK,
+        },
+    ))
+}
+
+#[test]
+fn the_input_holds_the_largest_block_from_the_start() {
+    let handle = opened();
+    let held = with_channel(handle, |slot| address(&slot.input));
+    assert_eq!(Some(input(handle, BLOCK as u32)), held);
+    close(handle);
 }
 
 fn sent(handle: i32) -> usize {

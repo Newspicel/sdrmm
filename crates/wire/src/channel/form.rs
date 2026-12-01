@@ -5,6 +5,10 @@ use utoipa::ToSchema;
 use super::choices::{ParamOption, SettingChoice, of, option};
 use crate::MAX_POSITION_ENDPOINT_LEN as MAX_SERIAL_PATH_LEN;
 
+mod snap;
+
+pub(crate) use snap::snap_choices;
+
 /// One setting on a decoder's form, keyed by its field in the decoder's settings object. A
 /// dotted key (`header.length`) names a field of a nested object.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]

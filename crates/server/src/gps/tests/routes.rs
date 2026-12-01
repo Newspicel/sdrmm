@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use sdrmm_engine::Engine;
 use sdrmm_wire::{
@@ -8,6 +11,7 @@ use sdrmm_wire::{
 
 use super::super::routes::{PositionTarget, push};
 use super::*;
+use crate::{problems::Refusals, resolved::Resolved};
 use sdrmm_array::passive_radar::PassiveRadarParams;
 
 fn node(id: &str, body: NodeBody) -> PatchNode {
@@ -138,9 +142,9 @@ fn every_position_input_is_a_route_and_only_decoders_and_recorders_are_pushed() 
 fn a_fix_reaches_a_decoder_and_a_recorder_from_the_routes_alone() {
     let (engine, graph, _, _) = bench();
     let routes = PositionRoutes::resolve(&crate::workspace::resolve(&graph, &engine.snapshot()));
-    let problems = ProblemBoard::default();
-    push(&engine, &problems, &routes, "gps", Some(&fix()));
-    assert!(problems.all().is_empty(), "{:?}", problems.all());
+    let mut refusals = Refusals::default();
+    push(&engine, &mut refusals, &routes, "gps", Some(&fix()));
+    assert!(refusals.is_empty(), "{refusals:?}");
 }
 
 #[test]
@@ -148,9 +152,9 @@ fn a_fix_that_cannot_land_is_a_problem_on_its_target() {
     let (engine, graph, set, _) = bench();
     let routes = PositionRoutes::resolve(&crate::workspace::resolve(&graph, &engine.snapshot()));
     engine.remove_device_set(set).expect("close the radio");
-    let problems = ProblemBoard::default();
-    push(&engine, &problems, &routes, "gps", Some(&fix()));
-    assert_eq!(problems.of("planes").len(), 1);
+    let mut refusals = Refusals::default();
+    push(&engine, &mut refusals, &routes, "gps", Some(&fix()));
+    assert!(refusals.refuses("planes"), "{refusals:?}");
 }
 
 #[test]
@@ -173,36 +177,69 @@ fn the_radar_transmitter_reads_the_fix_of_its_wired_position() {
         .expect("the tx input is fed");
     let fix = app.gps.fix(&tx.source).expect("the tx source has a fix");
     assert!((fix.latitude - 52.0).abs() < 1e-9);
-    assert!(resolved.positions.reaches("radar"));
+    let reached = resolved.positions.targets(&tx.source);
+    assert!(reached.iter().any(|(node, _)| node == "radar"));
+}
+
+fn position_problems(problems: &ProblemBoard) -> Vec<(String, String)> {
+    problems.from(sdrmm_wire::ProblemSource::Position)
 }
 
 #[test]
-fn a_position_problem_leaves_with_its_wire() {
-    let (engine, mut graph, _, _) = bench();
-    graph.edges.retain(|edge| edge.to.node != "planes");
-    for node in &mut graph.nodes {
-        if let NodeBody::Gps(gps) = &mut node.body {
-            gps.source = None;
-        }
+fn a_pass_of_the_positions_replaces_what_the_last_one_refused() {
+    let (engine, graph, set, _) = bench();
+    let routes = PositionRoutes::resolve(&crate::workspace::resolve(&graph, &engine.snapshot()));
+    let state = RouteState {
+        engine: engine.clone(),
+        problems: Arc::default(),
+    };
+    let positions = HashMap::from([("gps".to_owned(), PositionState::of(Some(fix()), None))]);
+    engine.remove_device_set(set).expect("close the radio");
+
+    let mut events = engine.subscribe_events();
+    route_all(&state, &routes, &positions);
+    route_all(&state, &routes, &positions);
+    let refused = position_problems(&state.problems);
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0].0, "planes");
+    let told = std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|event| matches!(event, ServerEvent::NodeProblems { .. }))
+        .count();
+    assert_eq!(told, 1, "an unchanged pass announced");
+
+    route_all(&state, &PositionRoutes::default(), &positions);
+    assert!(position_problems(&state.problems).is_empty());
+}
+
+fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(10));
     }
-    let mut snapshot = WorkspaceSnapshot::empty();
-    snapshot.graph = graph;
+}
+
+#[test]
+fn a_position_problem_lands_from_the_routing_pass_and_leaves_with_its_wire() {
+    let (engine, graph, set, _) = bench();
     let store = crate::Store::open(None).expect("store");
-    let id = store
-        .create_workspace("unwired", &snapshot)
-        .expect("workspace");
-    store.activate_workspace(id).expect("activate");
     let app = crate::AppState::new(engine, Arc::new(store));
-    for node in ["planes", "rec"] {
-        app.problems.set(
-            &app.engine,
-            sdrmm_wire::ProblemSource::Position,
-            node,
-            vec!["Busy".to_owned()],
-        );
-    }
-    app.resolve_now();
+    app.resolved
+        .show(Resolved::of(graph.clone(), &app.engine.snapshot()));
+    app.engine.remove_device_set(set).expect("close the radio");
     app.gps.reconcile(&app);
-    assert!(app.problems.of("planes").is_empty());
-    assert_eq!(app.problems.of("rec"), ["Busy"]);
+    until("the fix that could not land was never refused", || {
+        position_problems(&app.problems)
+            .iter()
+            .any(|(node, _)| node == "planes")
+    });
+
+    let mut unwired = graph;
+    unwired.edges.retain(|edge| edge.to.node != "planes");
+    app.resolved
+        .show(Resolved::of(unwired, &app.engine.snapshot()));
+    app.gps.reconcile(&app);
+    until("the refusal outlived its wire", || {
+        position_problems(&app.problems).is_empty()
+    });
 }

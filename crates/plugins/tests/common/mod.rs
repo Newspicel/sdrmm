@@ -32,7 +32,7 @@ pub fn wat_plugin(name: &str, abi: u32, manifest: &str, process: &str, extra: &s
 }
 
 /// The text of a plugin whose `sdrmm_process` is `process` and whose `extra` holds any further
-/// exports.
+/// exports. Its `sdrmm_open` hands back the largest block it was told as the handle.
 pub fn wat_text(abi: u32, manifest: &str, process: &str, extra: &str) -> String {
     let escaped = |text: &str| text.replace('"', "\\\"");
     format!(
@@ -58,7 +58,7 @@ pub fn wat_text(abi: u32, manifest: &str, process: &str, extra: &str) -> String 
   (func (export "sdrmm_present") (param i32 i32) (result i64)
     i64.const {reply_packed})
   (func (export "sdrmm_error") (result i64) i64.const 0)
-  (func (export "sdrmm_open") (param f64 i32 i32) (result i32) i32.const 0)
+  (func (export "sdrmm_open") (param f64 i32 i32 i32) (result i32) local.get 1)
   (func (export "sdrmm_apply") (param i32 i32 i32) (result i32) i32.const 0)
   (func (export "sdrmm_input") (param i32 i32) (result i32) i32.const 16384)
   (func (export "sdrmm_process") (param i32 i32 i32) (result i32)

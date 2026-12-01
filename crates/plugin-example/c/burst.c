@@ -87,7 +87,7 @@ EXPORT int64_t sdrmm_present(uint32_t ptr, uint32_t len) {
     return pack(PRESENTED, sizeof PRESENTED - 1);
 }
 
-EXPORT int32_t sdrmm_open(double rate, uint32_t ptr, uint32_t len) {
+EXPORT int32_t sdrmm_open(double rate, uint32_t block, uint32_t ptr, uint32_t len) {
     loud = 0;
     return 0;
 }

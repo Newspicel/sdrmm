@@ -4,9 +4,11 @@ use super::{DISPERSAL, PACKET, SYNC};
 
 mod clock;
 mod transport;
+mod writer;
 
 pub use clock::{Clock, TimedPacket};
 pub use transport::{Report, Sink, Transport, TransportError, Unbounded};
+pub use writer::{Framing, Iscr, TransportWriter};
 
 pub const HEADER_BYTES: usize = 10;
 pub const HEADER_BITS: usize = HEADER_BYTES * 8;
@@ -251,8 +253,19 @@ impl BaseBandFrame {
         ))
     }
 
+    /// A frame of generic stream encapsulation, `None` when `field` is too long for one.
     #[must_use]
     pub fn encapsulate(&self, field: &[u8], isi: Option<u8>) -> Option<Vec<bool>> {
+        self.encapsulate_as(StreamKind::GenericContinuous, field, isi)
+    }
+
+    /// [`Self::encapsulate`] in high efficiency mode, as EN 302 307-2 signals GSE.
+    #[must_use]
+    pub fn encapsulate_high_efficiency(&self, field: &[u8], isi: Option<u8>) -> Option<Vec<bool>> {
+        self.encapsulate_as(StreamKind::HighEfficiency, field, isi)
+    }
+
+    fn encapsulate_as(&self, kind: StreamKind, field: &[u8], isi: Option<u8>) -> Option<Vec<bool>> {
         if field.len() > self.field_bytes() {
             return None;
         }
@@ -260,7 +273,8 @@ impl BaseBandFrame {
         unpack(field, &mut body);
         Some(self.assemble(
             BaseBandHeader {
-                kind: StreamKind::GenericContinuous,
+                kind,
+                high_efficiency: kind == StreamKind::HighEfficiency,
                 single: isi.is_none(),
                 isi: isi.unwrap_or(0),
                 user_packet_bits: 0,

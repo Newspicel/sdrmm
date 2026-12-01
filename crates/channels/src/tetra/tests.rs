@@ -12,9 +12,7 @@ use sdrmm_decoder_test_support::{
 
 fn channel() -> TetraChannel {
     TetraChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(ChannelParams::new("tetra", &TetraParams::default()).expect("tetra settings")),
     )
     .unwrap()

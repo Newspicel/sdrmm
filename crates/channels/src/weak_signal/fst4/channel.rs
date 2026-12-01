@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use super::model::{Fst4Message, Fst4wSpot, fst4_kind, fst4w_kind};
 use super::{Fst4Decoder, Fst4Found, Fst4Setup, SAMPLE_RATE, narrow, narrowing};
 use crate::weak_signal::{
-    Decoded, Fst4Channel, Fst4wChannel, Job, Mode, descriptor, search_band, search_filter,
-    wsjt_form,
+    Decoded, Fst4Channel, Fst4wChannel, Job, Mode, Search, descriptor, search_band, search_filter,
+    search_of, wsjt_form,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,11 +170,10 @@ impl Fst4Params {
         }
     }
 
-    fn search(&self) -> (f32, f32, usize) {
-        (
-            self.audio_low_hz,
-            self.audio_high_hz,
-            usize::from(self.max_candidates),
+    fn search(&self) -> Search {
+        fitted(
+            self.setup(),
+            search_of(self.audio_low_hz, self.audio_high_hz, self.max_candidates),
         )
     }
 }
@@ -187,11 +186,10 @@ impl Fst4wParams {
         }
     }
 
-    fn search(&self) -> (f32, f32, usize) {
-        (
-            self.audio_low_hz,
-            self.audio_high_hz,
-            usize::from(self.max_candidates),
+    fn search(&self) -> Search {
+        fitted(
+            self.setup(),
+            search_of(self.audio_low_hz, self.audio_high_hz, self.max_candidates),
         )
     }
 }
@@ -239,12 +237,9 @@ pub(crate) fn setup(params: &ChannelParams, wspr: bool) -> Result<Fst4Setup, Cha
     })
 }
 
-/// The search a channel's params ask for, refused when it does not fit the period's stream.
-pub(crate) fn search(
-    params: &ChannelParams,
-    setup: Fst4Setup,
-) -> Result<(f32, f32, usize), ChannelError> {
-    let search = if setup.wspr {
+/// The search a channel's params ask for, as the period's stream holds it.
+pub(crate) fn search(params: &ChannelParams, setup: Fst4Setup) -> Result<Search, ChannelError> {
+    Ok(if setup.wspr {
         params
             .parse::<Fst4wParams>()
             .map_err(ChannelError::InvalidSettings)?
@@ -254,22 +249,26 @@ pub(crate) fn search(
             .parse::<Fst4Params>()
             .map_err(ChannelError::InvalidSettings)?
             .search()
-    };
-    search_fits(setup, search.0, search.1)?;
-    Ok(search)
+    })
 }
 
-/// Whether a search band fits the stream the period is decoded from.
-pub(crate) fn search_fits(setup: Fst4Setup, low_hz: f32, high_hz: f32) -> Result<(), ChannelError> {
+/// A search cut to what the period's stream holds: the long periods decode a narrowed stream,
+/// which carries the middle of a wide search.
+fn fitted(setup: Fst4Setup, (low_hz, high_hz, candidates): Search) -> Search {
     if narrowing(setup.period_s) == 1 {
-        return Ok(());
+        return (low_hz, high_hz, candidates);
     }
-    narrow::fits(setup.stream_rate() as f32, low_hz, high_hz).map_err(|(widest, center)| {
-        ChannelError::InvalidSettings(format!(
-            "at {} s the search spans at most {widest:.0} Hz, centred above {center:.0} Hz",
-            setup.period_s
-        ))
-    })
+    let (low_hz, high_hz) = narrow::fitted(setup.stream_rate() as f32, low_hz, high_hz);
+    (low_hz, high_hz, candidates)
+}
+
+/// Moves the From and the To onto the band the period reads, so the form shows it.
+fn settle(params: &mut Fst4Params) {
+    (params.audio_low_hz, params.audio_high_hz, _) = params.search();
+}
+
+fn settle_beacon(params: &mut Fst4wParams) {
+    (params.audio_low_hz, params.audio_high_hz, _) = params.search();
 }
 
 /// The audio frequency at the stream's 0 Hz for a search from `low_hz` to `high_hz`.
@@ -348,9 +347,11 @@ fn event(job: &Job, mode: Mode, found: Fst4Found) -> Decoded {
     }
 }
 
+const PERIOD_TITLE: &str = "T/R period; from 300 s only the middle of a wide search is read";
+
 fn fst4_form() -> Vec<SettingField> {
     let mut form = vec![
-        SettingField::new("period", "Period", Control::choice::<Fst4Period>()).title("T/R period"),
+        SettingField::new("period", "Period", Control::choice::<Fst4Period>()).title(PERIOD_TITLE),
     ];
     form.extend(wsjt_form());
     form
@@ -358,10 +359,19 @@ fn fst4_form() -> Vec<SettingField> {
 
 fn fst4w_form() -> Vec<SettingField> {
     let mut form = vec![
-        SettingField::new("period", "Period", Control::choice::<Fst4wPeriod>()).title("T/R period"),
+        SettingField::new("period", "Period", Control::choice::<Fst4wPeriod>()).title(PERIOD_TITLE),
     ];
     form.extend(wsjt_form());
     form
+}
+
+/// The form of the decoder a setup belongs to.
+pub(crate) fn form(setup: Fst4Setup) -> Vec<SettingField> {
+    if setup.wspr {
+        fst4w_form()
+    } else {
+        fst4_form()
+    }
 }
 
 fn fst4_kinds() -> Vec<KindSpec> {
@@ -375,7 +385,8 @@ fn fst4w_kinds() -> Vec<KindSpec> {
 pub(crate) fn fst4_decoder() -> Native<Fst4Params> {
     let decoder = Native::new::<Fst4Channel>(|params: &Fst4Params| search_band(params.search()))
         .keeps_state_on_retune(crate::weak_signal::KEEPS_WORKER)
-        .filter(|params| search_filter(params.search()))
+        .settle(settle)
+        .filter(|params| Ok(search_filter(params.search())))
         .home(474_200.0)
         .form(fst4_form)
         .kinds(fst4_kinds);
@@ -388,7 +399,8 @@ pub(crate) fn fst4_decoder() -> Native<Fst4Params> {
 pub(crate) fn fst4w_decoder() -> Native<Fst4wParams> {
     Native::new::<Fst4wChannel>(|params: &Fst4wParams| search_band(params.search()))
         .keeps_state_on_retune(crate::weak_signal::KEEPS_WORKER)
-        .filter(|params| search_filter(params.search()))
+        .settle(settle_beacon)
+        .filter(|params| Ok(search_filter(params.search())))
         .home(474_200.0)
         .form(fst4w_form)
         .kinds(fst4w_kinds)

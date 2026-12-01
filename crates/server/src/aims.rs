@@ -13,7 +13,12 @@ use sdrmm_wire::{
 };
 use tokio::sync::broadcast::{self, error::RecvError};
 
-use crate::{AppState, decoded::Decoded, resolved::Resolved, supervise::Restart};
+use crate::{
+    AppState,
+    decoded::Decoded,
+    resolved::{self, Resolved},
+    supervise::Restart,
+};
 
 #[cfg(test)]
 mod tests;
@@ -227,30 +232,32 @@ fn wirings(resolved: &Resolved) -> Vec<Wiring> {
         .collect()
 }
 
+/// Takes targets from the decoded feed and steers once a second, and at once on a patch
+/// change, so a switched workspace never shows the aims of the one it left.
 pub(crate) fn start(state: &AppState) {
     let fed = state.clone();
-    state.supervisor.keep("aims", Restart::OnPanic, move || {
-        follow(fed.clone(), fed.decoded.subscribe())
-    });
+    state
+        .supervisor
+        .keep("aim targets", Restart::OnPanic, move || {
+            observe(fed.clone(), fed.decoded.subscribe())
+        });
+    resolved::track_every(state, "aims", TICK, |state| state.aims.steer(state));
 }
 
-async fn follow(state: AppState, mut records: broadcast::Receiver<Decoded>) {
-    let mut tick = tokio::time::interval(TICK);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+async fn observe(state: AppState, mut records: broadcast::Receiver<Decoded>) {
     loop {
-        tokio::select! {
-            received = records.recv() => match received {
-                Ok(Decoded::Record(routed)) if !routed.record.sinks.is_empty() => {
-                    let resolved = state.resolved.current();
-                    state.aims.observe(&resolved.graph, &routed.record, Instant::now());
-                }
-                Ok(Decoded::Record(_)) => {}
-                Ok(Decoded::Lost(count)) | Err(RecvError::Lagged(count)) => {
-                    tracing::warn!(count, "aims missed decoded positions");
-                }
-                Err(RecvError::Closed) => break,
-            },
-            _ = tick.tick() => state.aims.steer(&state),
+        match records.recv().await {
+            Ok(Decoded::Record(routed)) if !routed.record.sinks.is_empty() => {
+                let resolved = state.resolved.current();
+                state
+                    .aims
+                    .observe(&resolved.graph, &routed.record, Instant::now());
+            }
+            Ok(Decoded::Record(_)) => {}
+            Ok(Decoded::Lost(count)) | Err(RecvError::Lagged(count)) => {
+                tracing::warn!(count, "aims missed decoded positions");
+            }
+            Err(RecvError::Closed) => break,
         }
     }
 }

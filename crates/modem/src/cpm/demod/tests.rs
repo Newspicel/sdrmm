@@ -397,6 +397,44 @@ fn the_first_burst_is_clean_at_any_timing_phase() {
 }
 
 #[test]
+fn a_burst_shorter_than_the_timing_estimate_comes_out_settled_and_clean() {
+    const ON: usize = ACQUIRE_SYMBOLS * 3 / 4;
+    let params = four_level(1_944.0);
+    let sent = draws(ON, 4, 23);
+    let mut keyed = vec![None; 40];
+    keyed.extend(sent.iter().copied().map(Some));
+    keyed.extend(vec![None; 40]);
+    let burst = CpmMod::new(params.clone()).keyed(&keyed);
+    for delay in 0..SPS as usize {
+        let mut iq = noise(0x99, delay);
+        iq.extend_from_slice(&burst);
+        let floor = noise(0xbeef, iq.len());
+        for (s, n) in iq.iter_mut().zip(floor) {
+            *s += n;
+        }
+        let mut demod = CpmDemod::new(&params, &rx_rrc(), TIMING_BW_BURST);
+        listening(&mut demod, 0x1157);
+        let mut soft = Vec::new();
+        demod.process(&iq, &mut soft);
+        let settled = demod.settled().iter().filter(|&&settled| settled).count();
+        assert!(
+            settled >= ON / 2,
+            "{settled} of {ON} symbols settled at a delay of {delay} samples"
+        );
+        let got: Vec<u8> = soft.iter().map(|&s| params.mapping().slice(s)).collect();
+        let errors = (0..soft.len())
+            .map(|lag| {
+                (1..ON)
+                    .filter(|&i| got.get(i + lag) != Some(&sent[i]))
+                    .count()
+            })
+            .min()
+            .unwrap_or(ON);
+        assert_eq!(errors, 0, "symbol errors at a delay of {delay} samples");
+    }
+}
+
+#[test]
 fn a_continuous_stream_holds_lock_over_twenty_thousand_symbols() {
     let sent = draws(20_000, 4, 0x5eed);
     let params = four_level(1_944.0);

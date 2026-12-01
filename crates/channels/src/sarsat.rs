@@ -136,21 +136,7 @@ pub struct SarsatChannel {
 }
 
 fn params(settings: &ChannelSettings) -> Result<SarsatParams, ChannelError> {
-    sdrmm_decoder::settings_of::<SarsatParams>(settings)
-}
-
-fn check_params(params: &SarsatParams) -> Result<(), ChannelError> {
-    if params.bandwidth_hz.is_finite()
-        && (MIN_SARSAT_BANDWIDTH_HZ..=MAX_SARSAT_BANDWIDTH_HZ).contains(&params.bandwidth_hz)
-    {
-        Ok(())
-    } else {
-        Err(ChannelError::InvalidSettings(format!(
-            "sarsat bandwidth must be in [{MIN_SARSAT_BANDWIDTH_HZ}, {MAX_SARSAT_BANDWIDTH_HZ}] \
-             Hz, got {}",
-            params.bandwidth_hz
-        )))
-    }
+    sdrmm_decoder::settings_within(settings, sarsat_form)
 }
 
 pub(crate) fn occupied_band(params: &SarsatParams) -> (f64, f64) {
@@ -158,9 +144,8 @@ pub(crate) fn occupied_band(params: &SarsatParams) -> (f64, f64) {
     (-half, half)
 }
 
-pub(crate) fn channel_filter(params: &SarsatParams) -> Result<FilterSpec, ChannelError> {
-    check_params(params)?;
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0))
+pub(crate) fn channel_filter(params: &SarsatParams) -> FilterSpec {
+    FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0)
 }
 
 impl SarsatChannel {
@@ -298,7 +283,6 @@ impl NativeChannel for SarsatChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = params(&settings)?;
-        check_params(&params)?;
         message::prepare();
         Ok(Self {
             search: Search::new(params.bandwidth_hz),
@@ -324,7 +308,6 @@ impl Channel for SarsatChannel {
         _out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
-        check_params(&params)?;
         self.search.set_bandwidth(params.bandwidth_hz);
         Ok(())
     }
@@ -368,7 +351,7 @@ fn sarsat_trial() -> sdrmm_wire::SignalTrial {
 
 pub(crate) fn sarsat_decoder() -> Native<SarsatParams> {
     let decoder = Native::new::<SarsatChannel>(occupied_band)
-        .filter(channel_filter)
+        .filter(|params| Ok(channel_filter(params)))
         .home(406_034_000.0)
         .signatures(sarsat_signatures)
         .trial(sarsat_trial)

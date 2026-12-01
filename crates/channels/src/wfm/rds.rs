@@ -11,7 +11,7 @@ use std::f64::consts::FRAC_1_SQRT_2;
 pub(crate) use block::encode_block;
 pub(crate) use block::{RdsOffset, check_block, corrected_word};
 use num_complex::Complex;
-use sdrmm_decoder::SymbolTap;
+use sdrmm_decoder::{SymbolTap, Tally};
 use sdrmm_dsp::{
     ComplexOnePole, Costas, Decimator, Nco, Pll, SymbolSync,
     coding::fec::{Acceptance, chase},
@@ -186,6 +186,25 @@ impl RdsDecoder {
         }
     }
 
+    /// Holds room for blocks of up to `block` composite samples, so the first one grows nothing.
+    #[must_use]
+    pub(crate) fn holding(mut self, block: usize) -> Self {
+        let narrow = block.div_ceil(decimation(self.mpx_rate)) + 1;
+        self.pilot_mix.reserve(block);
+        self.data_mix.reserve(block);
+        for baseband in [
+            &mut self.pilot_bb,
+            &mut self.data_bb,
+            &mut self.carrier_free,
+            &mut self.shaped,
+            &mut self.symbols,
+            &mut self.points,
+        ] {
+            baseband.reserve(narrow);
+        }
+        self
+    }
+
     /// Decodes a block of the composite. `keep_pilot` keeps the front end running for a pilot
     /// listener such as the stereo decoder even while the RDS band holds only noise.
     pub(crate) fn process(&mut self, mpx: &[f32], keep_pilot: bool, out: &mut Vec<DecoderEvent>) {
@@ -272,6 +291,11 @@ impl RdsDecoder {
     pub(crate) fn pilot_turns(&self) -> f64 {
         self.pilot_nco.turns()
     }
+
+    /// Blocks no repair could read, and blocks read but dropped with their group at a sync loss.
+    pub(crate) const fn lost(&mut self) -> &mut Tally {
+        &mut self.frames.lost
+    }
 }
 
 fn decimation(mpx_rate: f64) -> usize {
@@ -323,6 +347,7 @@ struct GroupDecoder {
     blocks_read: u64,
     block_errors: u64,
     reported_errors: u64,
+    lost: Tally,
     /// Station data a partial group brought in before the first whole group, held back so an
     /// update never reports a station no group has confirmed.
     unreported: bool,
@@ -397,10 +422,12 @@ impl GroupDecoder {
         let block = check_slot(self.window, slot, Some(&self.reliability), version_b);
         if block.is_none() {
             self.block_errors = self.block_errors.saturating_add(1);
+            self.lost.reject(1);
         }
         self.store(slot, block);
         let recent = recent_misses(recent, block.is_none());
         if recent.count_ones() > SYNC_WINDOW_LIMIT {
+            self.lost.skip(self.blocks.iter().flatten().count() as u32);
             self.blocks = [None; BLOCKS_PER_GROUP];
             self.sync = BlockSync::Hunt;
             return;
@@ -1084,6 +1111,7 @@ mod tests {
         }
         let (decoder, events) = drive(&bits);
         assert!(decoder.block_errors > 0, "the damage went uncounted");
+        assert_eq!(u64::from(decoder.lost.rejected()), decoder.block_errors);
         assert!(
             decoder.groups >= 50,
             "sync never came back: {} groups",
@@ -1126,6 +1154,20 @@ mod tests {
             "{} blocks read: the hunt for sync was counted too",
             decoder.blocks_read
         );
+    }
+
+    #[test]
+    fn a_block_read_before_sync_drops_is_booked_skipped_with_its_group() {
+        const SYNCED: usize = 2 * BLOCKS_PER_GROUP;
+        let misses = SYNC_WINDOW_LIMIT as usize + 1;
+        let mut blocks = tx_groups(&station(), 40);
+        for block in blocks.iter_mut().skip(SYNCED + 1).step_by(2).take(misses) {
+            *block ^= BLOCK_MASK;
+        }
+        let (decoder, _) = drive(&bits_of(&blocks));
+        assert_eq!(decoder.lost, Tally::new(misses as u32, 1));
+        assert_eq!(decoder.block_errors, misses as u64);
+        assert!(decoder.groups >= 20, "{} groups", decoder.groups);
     }
 
     #[test]
@@ -1352,19 +1394,35 @@ mod tests {
         assert!(!events.is_empty(), "the weak station still decodes");
     }
 
+    fn open() -> crate::wfm::WfmChannel {
+        use sdrmm_decoder::{ChannelCtx, NativeChannel};
+        crate::wfm::WfmChannel::new(
+            ChannelCtx::at(RATE),
+            sdrmm_decoder_test_support::settings(
+                sdrmm_wire::ChannelParams::of(&crate::wfm::WfmParams::default())
+                    .expect("wfm settings"),
+            ),
+        )
+        .expect("channel")
+    }
+
+    #[test]
+    fn the_channel_books_every_block_error_as_a_rejected_frame() {
+        use sdrmm_decoder::{Channel, ChannelOutputs};
+        const DEAD: usize = RATE as usize / 10;
+        let mut iq = crate::synth::rds::transmission(&station(), 4.0, None, RATE);
+        let noise = sdrmm_decoder_test_support::complex_noise(7, 1.0, DEAD);
+        iq[2 * RATE as usize..][..DEAD].copy_from_slice(&noise);
+        let mut channel = sdrmm_decoder_test_support::Tallied::new(open());
+        channel.process(&iq, &mut ChannelOutputs::default());
+        let errors = channel.channel.rds.frames.block_errors;
+        assert!(errors > 0, "the dead patch cost no block");
+        assert_eq!(u64::from(channel.losses().rejected()), errors);
+    }
+
     #[test]
     fn a_retune_forgets_the_station() {
-        use sdrmm_decoder::{ChannelCtx, ChannelOutputs, NativeChannel};
-        let open = || {
-            crate::wfm::WfmChannel::new(
-                ChannelCtx { input_rate: RATE },
-                sdrmm_decoder_test_support::settings(
-                    sdrmm_wire::ChannelParams::of(&crate::wfm::WfmParams::default())
-                        .expect("wfm settings"),
-                ),
-            )
-            .expect("channel")
-        };
+        use sdrmm_decoder::ChannelOutputs;
         let mut channel = open();
         let events = run(&mut channel.rds, &composite(&station(), 3.0, None, RATE));
         assert!(!events.is_empty());

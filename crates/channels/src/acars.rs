@@ -27,7 +27,7 @@ fn acars_trial() -> sdrmm_wire::SignalTrial {
 
 pub(crate) fn acars_decoder() -> Native<AcarsParams> {
     let decoder = Native::new::<AcarsChannel>(occupied_band)
-        .filter(channel_filter)
+        .filter(|p| Ok(channel_filter(p)))
         .home(131_550_000.0)
         .signatures(acars_signatures)
         .trial(acars_trial)
@@ -102,20 +102,7 @@ pub struct AcarsChannel {
 }
 
 fn params(settings: &ChannelSettings) -> Result<AcarsParams, ChannelError> {
-    sdrmm_decoder::settings_of::<AcarsParams>(settings)
-}
-
-fn check_params(p: &AcarsParams) -> Result<(), ChannelError> {
-    let rate = DESCRIPTOR.input_rate_hz;
-    if p.bandwidth_hz.is_finite() && p.bandwidth_hz > 2.0 * BAUD && p.bandwidth_hz < rate {
-        Ok(())
-    } else {
-        Err(ChannelError::InvalidSettings(format!(
-            "acars bandwidth must be in ({}, {rate}) Hz, got {}",
-            2.0 * BAUD,
-            p.bandwidth_hz
-        )))
-    }
+    sdrmm_decoder::settings_within(settings, acars_form)
 }
 
 pub(crate) fn occupied_band(p: &AcarsParams) -> (f64, f64) {
@@ -123,10 +110,9 @@ pub(crate) fn occupied_band(p: &AcarsParams) -> (f64, f64) {
     (-half, half)
 }
 
-pub(crate) fn channel_filter(p: &AcarsParams) -> Result<FilterSpec, ChannelError> {
-    check_params(p)?;
+pub(crate) fn channel_filter(p: &AcarsParams) -> FilterSpec {
     let (_, half) = occupied_band(p);
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, half))
+    FilterSpec::lowpass(CHANNEL_TAPS, half)
 }
 
 impl NativeChannel for AcarsChannel {
@@ -135,11 +121,11 @@ impl NativeChannel for AcarsChannel {
     }
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
-        check_params(&params(&settings)?)?;
+        params(&settings)?;
         Ok(Self {
-            envelope: Vec::new(),
-            bits: Vec::new(),
-            soft: Vec::new(),
+            envelope: ctx.block(),
+            bits: ctx.block(),
+            soft: ctx.block(),
             mapping: Mapping::natural(2),
             dc: DcBlocker::new(),
             detector: MskDetector::new(ctx.input_rate, CENTRE_HZ, BAUD),
@@ -154,7 +140,7 @@ impl Channel for AcarsChannel {
         settings: ChannelSettings,
         _out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
-        check_params(&params(&settings)?)
+        params(&settings).map(drop)
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -401,7 +387,7 @@ mod tests {
 
     fn channel() -> AcarsChannel {
         let mut chan = AcarsChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::new("acars", &AcarsParams::default()).expect("acars settings")),
         )
         .unwrap();
@@ -445,7 +431,7 @@ mod tests {
     fn filtered(iq: &[Complex<f32>]) -> Vec<Complex<f32>> {
         let mut narrow = Vec::new();
         sdrmm_decoder_test_support::built_filter(
-            channel_filter(&AcarsParams::default()).unwrap(),
+            channel_filter(&AcarsParams::default()),
             DESCRIPTOR.input_rate_hz,
         )
         .process(iq, &mut narrow);
@@ -979,12 +965,18 @@ mod tests {
         for bandwidth_hz in [0.0, 3_000.0, f64::NAN, 60_000.0] {
             let p = AcarsParams { bandwidth_hz };
             assert!(
-                matches!(channel_filter(&p), Err(ChannelError::InvalidSettings(_))),
+                matches!(
+                    sdrmm_decoder::Decoder::filter(
+                        &acars_decoder(),
+                        &ChannelParams::of(&p).expect("settings")
+                    ),
+                    Err(ChannelError::InvalidSettings(_))
+                ),
                 "{bandwidth_hz} must be rejected"
             );
             assert!(matches!(
                 AcarsChannel::new(
-                    ChannelCtx { input_rate: RATE },
+                    ChannelCtx::at(RATE),
                     settings(ChannelParams::of(&p).expect("settings")),
                 ),
                 Err(ChannelError::InvalidSettings(_))
@@ -1005,9 +997,7 @@ mod tests {
     #[test]
     fn wrong_input_rate_is_rejected() {
         let built = AcarsChannel::new(
-            ChannelCtx {
-                input_rate: 8_000.0,
-            },
+            ChannelCtx::at(8_000.0),
             settings(ChannelParams::new("acars", &AcarsParams::default()).expect("acars settings")),
         );
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));

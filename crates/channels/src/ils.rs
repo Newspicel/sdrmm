@@ -253,7 +253,7 @@ mod tests {
             ..IlsParams::default()
         };
         let mut channel = IlsChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(&params).expect("ils settings")),
         )
         .expect("channel");
@@ -336,7 +336,7 @@ mod tests {
             })
             .collect();
         let mut channel = IlsChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(&IlsParams::default()).expect("ils settings")),
         )
         .expect("channel");
@@ -354,7 +354,7 @@ mod tests {
     fn silence_never_reports_a_reading() {
         let iq = vec![Complex::new(0.0, 0.0); RATE as usize * 2];
         let mut channel = IlsChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(&IlsParams::default()).expect("ils settings")),
         )
         .expect("channel");
@@ -372,7 +372,7 @@ mod tests {
             })
             .collect();
         let mut channel = IlsChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(&IlsParams::default()).expect("ils settings")),
         )
         .expect("channel");
@@ -396,14 +396,14 @@ mod tests {
             };
             assert!(
                 IlsChannel::new(
-                    ChannelCtx { input_rate: RATE },
+                    ChannelCtx::at(RATE),
                     settings(ChannelParams::of(&params).expect("ils settings")),
                 )
                 .is_err(),
                 "{report_ms}"
             );
             let mut channel = IlsChannel::new(
-                ChannelCtx { input_rate: RATE },
+                ChannelCtx::at(RATE),
                 settings(ChannelParams::of(&IlsParams::default()).expect("ils settings")),
             )
             .expect("channel");
@@ -424,7 +424,7 @@ mod tests {
         let iq = two_tone_am(0.2, 0.2, PERF_SECONDS as usize);
         let elapsed = fastest_seconds(THROUGHPUT_ATTEMPTS, || {
             let mut channel = IlsChannel::new(
-                ChannelCtx { input_rate: RATE },
+                ChannelCtx::at(RATE),
                 settings(ChannelParams::of(&IlsParams::default()).expect("ils settings")),
             )
             .expect("channel");

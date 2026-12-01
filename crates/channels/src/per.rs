@@ -90,6 +90,14 @@ impl Demod {
         }
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    fn holding(mut self, block: usize) -> Self {
+        self.discriminated.reserve(block);
+        self.smoothed.reserve(block);
+        self.soft.reserve(block);
+        self
+    }
+
     /// Hands each decided bit to `bit`, and keeps its soft level in `soft` when `watched`.
     fn bits(&mut self, iq: &[Complex<f32>], watched: bool, mut bit: impl FnMut(bool)) {
         self.fm.process(iq, &mut self.discriminated);
@@ -173,7 +181,7 @@ impl NativeChannel for PerChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = params(&settings)?;
         Ok(Self {
-            demod: Demod::new(params.baud),
+            demod: Demod::new(params.baud).holding(ctx.largest_block),
             deframer: Deframer::new(params.payload_bytes),
             expected: frame::payload(params.payload_bytes),
             params,

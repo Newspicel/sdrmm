@@ -27,9 +27,7 @@ fn frames(params: &LoraParams, iq: &[Complex<f32>]) -> Vec<LoraFrame> {
 
 fn frames_at(params: &LoraParams, carrier_hz: f64, iq: &[Complex<f32>]) -> Vec<LoraFrame> {
     let channel_params = ChannelParams::new("lora", &params.clone()).expect("lora settings");
-    let ctx = ChannelCtx {
-        input_rate: input_rate(params),
-    };
+    let ctx = ChannelCtx::at(input_rate(params));
     let tuned = ChannelSettings {
         frequency_hz: carrier_hz,
         ..settings(channel_params.clone())
@@ -280,17 +278,13 @@ fn malformed_keys_and_layout_changes_are_refused() {
         }],
         ..LoraParams::default()
     };
-    let ctx = ChannelCtx {
-        input_rate: input_rate(&params),
-    };
+    let ctx = ChannelCtx::at(input_rate(&params));
     assert!(matches!(
         LoraChannel::new(ctx, settings(ChannelParams::of(&params).expect("settings"))),
         Err(ChannelError::InvalidSettings(_))
     ));
     let default = LoraParams::default();
-    let ctx = ChannelCtx {
-        input_rate: input_rate(&default),
-    };
+    let ctx = ChannelCtx::at(input_rate(&default));
     let mut channel = LoraChannel::new(
         ctx,
         settings(ChannelParams::new("lora", &default).expect("lora settings")),

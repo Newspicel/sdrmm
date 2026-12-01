@@ -19,9 +19,7 @@ fn test_key() -> Gk2aKey {
 
 pub(super) fn channel(keys: Vec<Gk2aKey>) -> Gk2aLritChannel {
     Gk2aLritChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(ChannelParams::new("gk2a_lrit", &Gk2aLritParams { keys }).expect("settings")),
     )
     .expect("builds")
@@ -170,9 +168,7 @@ fn pure_noise_emits_nothing() {
 
 #[test]
 fn bad_keys_params_and_rates_are_rejected() {
-    let ctx = ChannelCtx {
-        input_rate: INPUT_RATE_HZ,
-    };
+    let ctx = ChannelCtx::at(INPUT_RATE_HZ);
     let short = Gk2aLritParams {
         keys: vec![Gk2aKey {
             index: 1,
@@ -182,9 +178,7 @@ fn bad_keys_params_and_rates_are_rejected() {
     let params = ChannelParams::new("gk2a_lrit", &short).expect("settings");
     assert!(Gk2aLritChannel::new(ctx, settings(params)).is_err());
     assert!(Gk2aLritChannel::new(ctx, settings(ChannelParams::bare("nfm"))).is_err());
-    let slow = ChannelCtx {
-        input_rate: 48_000.0,
-    };
+    let slow = ChannelCtx::at(48_000.0);
     let params = ChannelParams::new("gk2a_lrit", &Gk2aLritParams::default()).expect("settings");
     assert!(Gk2aLritChannel::new(slow, settings(params)).is_err());
 }

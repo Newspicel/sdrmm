@@ -5,7 +5,7 @@ use sdrmm_modem::cpm::{CpmDemod, MlseDetector, TIMING_BW_BURST};
 use sdrmm_modem_test_support::ber::{
     Curve,
     catalog::{
-        self, DRIFT_TOLERANCE_DB, FULL_ERRORS, afsk, framing,
+        self, FULL_ERRORS, afsk, framing,
         framing::{FULL_CAP, RATE},
         gmsk, msk,
     },
@@ -236,54 +236,24 @@ fn afsk_curves_match_committed_baselines() {
 }
 
 #[test]
-fn gmsk_alternating_curves_still_reproduce_the_historical_baselines() {
-    for (bt, grid, seed, stem) in [
-        (
-            0.3,
-            gmsk::BT03_GRID,
-            gmsk::BT03_SEED,
-            gmsk::BT03_AWGN_ALTERNATING,
-        ),
-        (
-            0.5,
-            gmsk::BT05_GRID,
-            gmsk::BT05_SEED,
-            gmsk::BT05_AWGN_ALTERNATING,
-        ),
-    ] {
-        let measured = sweep::sweep_ber(
-            &gmsk::alternating_link(bt),
-            &ChannelSpec::default(),
-            &grid[..3],
-            seed,
-            FULL_ERRORS,
-            FULL_CAP,
-        );
-        let committed = sweep::load_json(&baseline_path(stem)).unwrap();
-        let drift = sweep::worst_penalty_db_vs_curve(&measured, &committed, grid[0], grid[2]);
-        assert!(
-            drift.abs() < DRIFT_TOLERANCE_DB,
-            "{stem} drift vs the historical baseline: {drift} dB"
-        );
-    }
+fn gmsk_alternating_curves_match_committed_baselines() {
+    smoke(gmsk::BT03_AWGN_ALTERNATING);
+    smoke(gmsk::BT05_AWGN_ALTERNATING);
 }
 
 #[test]
 #[ignore = "full sweep; run in release to (re)generate the alternating framing curves"]
 fn write_gmsk_alternating_curves() {
-    for (bt, seed, stem) in [
-        (0.3, gmsk::BT03_SEED, gmsk::BT03_AWGN_ALTERNATING),
-        (0.5, gmsk::BT05_SEED, gmsk::BT05_AWGN_ALTERNATING),
-    ] {
+    for stem in [gmsk::BT03_AWGN_ALTERNATING, gmsk::BT05_AWGN_ALTERNATING] {
+        let m = catalog::measurement(stem).expect("every guarded artifact must be registered");
         let committed = sweep::load_json(&baseline_path(stem)).unwrap();
-        let grid: Vec<f64> = committed.points.iter().map(|p| p.ebn0_db).collect();
         let mut curve = sweep::sweep_ber(
-            &gmsk::alternating_link(bt),
+            &(m.link)(),
             &ChannelSpec::default(),
-            &grid,
-            seed,
-            FULL_ERRORS,
-            FULL_CAP,
+            m.full.grid,
+            m.full.seed,
+            m.full.min_errors,
+            m.full.max_trial_bits,
         );
         curve.label = committed.label;
         sweep::save_json(&curve, &baseline_path(stem)).unwrap();

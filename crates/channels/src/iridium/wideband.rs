@@ -19,6 +19,11 @@ pub const USABLE_FRACTION: f64 = 0.4;
 const LEAD: u64 = 12;
 const POST: u64 = 12;
 const MAX_FRAMES: u64 = 196;
+/// The samples the longest burst collects, its lead-in included.
+const BURST_SAMPLES: usize = (MAX_FRAMES + LEAD + 1) as usize * HOP_OUT;
+/// Bursts whose samples are held from the start, so collecting that many at once allocates
+/// nothing.
+const SPARE_BURSTS: usize = 8;
 
 struct Burst {
     bin: usize,
@@ -61,18 +66,29 @@ impl WidebandDecoder {
     pub fn new(input_rate: f64) -> Result<Self, ChannelError> {
         let channelizer = Channelizer::new(decimation(input_rate)?);
         let usable_bins = (USABLE_FRACTION * input_rate / BIN_HZ) as usize;
+        let detector = Detector::new(channelizer.size(), usable_bins);
+        let most = detector.most_found();
+        let mut spare = Vec::with_capacity(most + SPARE_BURSTS);
+        spare.extend((0..SPARE_BURSTS).map(|_| Vec::with_capacity(BURST_SAMPLES)));
         Ok(Self {
-            detector: Detector::new(channelizer.size(), usable_bins),
+            detector,
             channelizer,
             window: WindowDemod::new(),
             reassembly: Reassembly::new(),
-            active: Vec::new(),
-            spare: Vec::new(),
-            found: Vec::new(),
+            active: Vec::with_capacity(most),
+            spare,
+            found: Vec::with_capacity(most),
             demodulated: Vec::new(),
             lost: Tally::default(),
             shown: Shown::default(),
         })
+    }
+
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.channelizer.hold(block);
+        self
     }
 
     pub fn process(&mut self, input: &[Complex<f32>], out: &mut Vec<IridiumFrame>) {

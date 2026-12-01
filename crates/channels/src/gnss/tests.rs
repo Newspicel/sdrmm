@@ -227,6 +227,7 @@ fn an_open_sky_capture_fixes_within_thirty_metres_of_the_survey() {
     stream(&path, |iq| channel.process(iq, &mut out));
     let fixes: Vec<GnssFix> = events(&out);
     assert!(fixes.len() >= 10, "{} fixes", fixes.len());
+    assert!(out.losses().is_empty(), "{:?}", out.losses());
     for fix in &fixes {
         let (horizontal, up) = off_survey_m(Geodetic {
             lat_deg: fix.lat,

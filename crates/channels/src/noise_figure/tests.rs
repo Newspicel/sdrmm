@@ -17,7 +17,7 @@ fn tuned(enr_db: f32) -> ChannelSettings {
 }
 
 fn channel(enr_db: f32) -> NoiseFigureChannel {
-    NoiseFigureChannel::new(ChannelCtx { input_rate: RATE }, tuned(enr_db)).expect("builds")
+    NoiseFigureChannel::new(ChannelCtx::at(RATE), tuned(enr_db)).expect("builds")
 }
 
 fn noise(seconds: f64, amp: f32, seed: u32) -> Vec<Complex<f32>> {
@@ -137,17 +137,9 @@ fn a_y_factor_beyond_the_enr_has_no_noise_figure() {
 
 #[test]
 fn settings_out_of_range_are_refused() {
-    assert!(NoiseFigureChannel::new(ChannelCtx { input_rate: RATE }, tuned(0.0)).is_err());
-    assert!(NoiseFigureChannel::new(ChannelCtx { input_rate: RATE }, tuned(f32::NAN)).is_err());
-    assert!(
-        NoiseFigureChannel::new(
-            ChannelCtx {
-                input_rate: 48_000.0
-            },
-            tuned(15.0)
-        )
-        .is_err()
-    );
+    assert!(NoiseFigureChannel::new(ChannelCtx::at(RATE), tuned(0.0)).is_err());
+    assert!(NoiseFigureChannel::new(ChannelCtx::at(RATE), tuned(f32::NAN)).is_err());
+    assert!(NoiseFigureChannel::new(ChannelCtx::at(48_000.0), tuned(15.0)).is_err());
     let mut channel = channel(15.0);
     assert!(
         channel

@@ -89,22 +89,33 @@ fn db(power: f64) -> f32 {
 
 struct Lane {
     station: Station,
+    offset_hz: f64,
     bins: Range<usize>,
     tracker: Tracker,
+    /// The receiver's LO artifact sits on the station, so nothing is read from it.
+    hidden: bool,
 }
 
-fn lanes(frequency_hz: f64, artifact_hz: Option<f64>) -> Vec<Lane> {
+impl Lane {
+    /// Starts over with the LO artifact at `artifact_hz`.
+    fn restart(&mut self, artifact_hz: Option<f64>) {
+        self.hidden = artifact_hz
+            .is_some_and(|at| (self.offset_hz - at).abs() <= ARTIFACT_GUARD_HZ + STATION_HALF_HZ);
+        self.tracker.reset();
+    }
+}
+
+fn lanes(frequency_hz: f64) -> Vec<Lane> {
     stations::within(frequency_hz - USABLE_HALF_HZ, frequency_hz + USABLE_HALF_HZ)
-        .filter(|station| {
-            artifact_hz.is_none_or(|at| {
-                (station.frequency_hz - frequency_hz - at).abs()
-                    > ARTIFACT_GUARD_HZ + STATION_HALF_HZ
-            })
-        })
-        .map(|station| Lane {
-            bins: bins_around(station.frequency_hz - frequency_hz, STATION_HALF_HZ),
-            station,
-            tracker: Tracker::default(),
+        .map(|station| {
+            let offset_hz = station.frequency_hz - frequency_hz;
+            Lane {
+                bins: bins_around(offset_hz, STATION_HALF_HZ),
+                offset_hz,
+                station,
+                tracker: Tracker::default(),
+                hidden: false,
+            }
         })
         .collect()
 }
@@ -161,10 +172,20 @@ pub struct SidChannel {
 }
 
 impl SidChannel {
-    fn rebuild(&mut self) {
+    /// Starts every measurement over, which allocates nothing: the LO artifact moves on the
+    /// DSP thread.
+    fn restart(&mut self) {
         self.frames.reset();
         self.window.reset();
-        self.lanes = lanes(self.frequency_hz, self.artifact_hz);
+        let artifact_hz = self.artifact_hz;
+        self.lanes
+            .iter_mut()
+            .for_each(|lane| lane.restart(artifact_hz));
+    }
+
+    fn rebuild(&mut self) {
+        self.lanes = lanes(self.frequency_hz);
+        self.restart();
     }
 }
 
@@ -172,6 +193,7 @@ fn report(params: SidParams, window: &mut Window, lanes: &mut [Lane]) -> SidRepo
     let floor = window.floor();
     let stations = lanes
         .iter_mut()
+        .filter(|lane| !lane.hidden)
         .map(|lane| {
             let power = window.band(lane.bins.clone());
             let noise = floor * lane.bins.len() as f64;
@@ -208,7 +230,7 @@ impl NativeChannel for SidChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         Ok(Self {
             params: params(&settings)?,
-            lanes: lanes(settings.frequency_hz, None),
+            lanes: lanes(settings.frequency_hz),
             frequency_hz: settings.frequency_hz,
             artifact_hz: None,
             frames: PowerFrames::new(FFT_LEN),
@@ -240,7 +262,7 @@ impl Channel for SidChannel {
     fn lo_artifact_at(&mut self, offset_hz: Option<f64>) {
         if offset_hz != self.artifact_hz {
             self.artifact_hz = offset_hz;
-            self.rebuild();
+            self.restart();
         }
     }
 

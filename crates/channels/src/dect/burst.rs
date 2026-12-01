@@ -69,6 +69,13 @@ pub(crate) struct Detector {
 }
 
 impl Detector {
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub fn hold(&mut self, block: usize) {
+        self.freq.reserve(block);
+        self.history.reserve(block + LOOKAHEAD);
+        self.power.reserve(block + LOOKAHEAD);
+    }
+
     pub fn new(accept_rfp: bool, accept_pp: bool, carrier: Option<u8>) -> Self {
         Self {
             demod: FmDemod::new(INPUT_RATE_HZ, DEVIATION_HZ),

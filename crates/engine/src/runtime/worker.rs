@@ -89,11 +89,16 @@ fn release_recording(tap: Option<RecorderTap>, publisher: Option<RecordingPublis
         drop(tap);
         return;
     }
-    let handed = std::thread::Builder::new()
-        .name("sdrmm-iq-retire".to_owned())
-        .spawn(move || drop((publisher, tap)));
-    if let Err(error) = handed {
-        tracing::error!(%error, "recording teardown had no thread and closed here");
+    let handed = crate::supervise::helper(
+        "sdrmm-iq-retire",
+        sdrmm_device::Latency::Ordinary,
+        move |_| drop((publisher, tap)),
+    );
+    match handed {
+        Ok(thread) => thread.detach(),
+        Err(error) => {
+            tracing::error!(%error, "recording teardown had no thread and closed here");
+        }
     }
 }
 
@@ -679,11 +684,11 @@ mod tests {
             let _ = done.send(());
         });
         let released = finished.recv_timeout(Duration::from_millis(500)).is_ok();
-        let handle = spawn_writer(writer, messages, shared.clone()).expect("a writer thread");
+        let mut handle = spawn_writer(writer, messages, shared.clone()).expect("a writer thread");
         retirement.join().expect("retirement");
         drop(tap);
         drop(position);
-        handle.join().expect("the writer finishes");
+        assert!(handle.finish());
         assert!(released, "retirement waited on the stalled writer");
         assert_eq!(shared.error(), None);
         assert_eq!(shared.samples(), ((depth + 1) * DSP_BLOCK) as u64);

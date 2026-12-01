@@ -156,8 +156,9 @@ impl NativeChannel for YsfChannel {
         decoder.full_vocoder =
             MbeDecoder::full_rate().with_chip(open_chip(port.as_deref(), ChipRate::Full)?);
         Ok(Self {
-            demod: c4fm_demod(&c4fm_params(ctx.input_rate, BAUD, DEVIATION_HZ, RRC_ALPHA)),
-            symbols: Vec::new(),
+            demod: c4fm_demod(&c4fm_params(ctx.input_rate, BAUD, DEVIATION_HZ, RRC_ALPHA))
+                .holding(ctx.largest_block),
+            symbols: ctx.block(),
             decoder,
         })
     }
@@ -668,9 +669,7 @@ mod tests {
 
     fn channel() -> YsfChannel {
         YsfChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(ChannelParams::new("ysf", &YsfParams::default()).expect("ysf settings")),
         )
         .expect("ysf channel")

@@ -1,0 +1,132 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Capture } from "../../lib/microphoneCapture";
+import type { SendMode } from "../../lib/types";
+import type { SdrSocket } from "../../lib/ws";
+import { renderHook, update, waitFor } from "../../test/dom";
+import { deferred } from "../../test/fakeServer";
+import { type MicrophoneOptions, useMicrophone } from "./useMicrophone";
+
+type OnFrame = (frame: Float32Array, peak: number) => void;
+
+const startCapture = vi.hoisted(() => vi.fn<(onFrame: OnFrame) => Promise<Capture>>());
+vi.mock("../../lib/microphoneCapture", () => ({ startCapture }));
+
+interface Opened {
+  frame: OnFrame;
+  stop: ReturnType<typeof vi.fn<() => void>>;
+}
+
+/** Lets every open succeed and lists the microphones opened, oldest first. */
+function opens(): Opened[] {
+  const opened: Opened[] = [];
+  startCapture.mockImplementation(async (frame) => {
+    const stop = vi.fn<() => void>();
+    opened.push({ frame, stop });
+    return { stop };
+  });
+  return opened;
+}
+
+function options(send: SendMode, over: Partial<MicrophoneOptions> = {}): MicrophoneOptions {
+  return { send, heard: true, held: false, ...over };
+}
+
+function microphone(initial: MicrophoneOptions) {
+  const send = vi.fn();
+  const socket = { send } as unknown as SdrSocket;
+  return renderHook((held: MicrophoneOptions) => useMicrophone("mic", socket, held), initial).then(
+    (hook) => ({ hook, send }),
+  );
+}
+
+beforeEach(() => {
+  startCapture.mockReset();
+});
+
+describe("useMicrophone", () => {
+  it("stays closed while nothing hears it", async () => {
+    opens();
+    const { hook } = await microphone(options("continuous", { heard: false, held: true }));
+    expect(startCapture).not.toHaveBeenCalled();
+    expect(hook.current.live).toBe(false);
+  });
+
+  it("opens without a key outside push to talk", async () => {
+    const opened = opens();
+    const { hook } = await microphone(options("voice_activity"));
+    expect(opened).toHaveLength(1);
+    expect(hook.current.live).toBe(true);
+    expect(hook.current.keyed).toBe(false);
+  });
+
+  it("opens push to talk on the key and closes it when the key lifts", async () => {
+    const opened = opens();
+    const { hook } = await microphone(options("push_to_talk"));
+    expect(opened).toHaveLength(0);
+    await update(() => hook.current.key());
+    expect(opened).toHaveLength(1);
+    expect(hook.current).toMatchObject({ keyed: true, live: true });
+    await update(() => hook.current.unkey());
+    expect(opened[0]?.stop).toHaveBeenCalledOnce();
+    expect(hook.current).toMatchObject({ keyed: false, live: false });
+  });
+
+  it("opens on the held talk key", async () => {
+    const opened = opens();
+    const { hook } = await microphone(options("push_to_talk"));
+    await hook.rerender(options("push_to_talk", { held: true }));
+    expect(opened).toHaveLength(1);
+    expect(hook.current.keyed).toBe(true);
+    await hook.rerender(options("push_to_talk"));
+    expect(opened[0]?.stop).toHaveBeenCalledOnce();
+  });
+
+  it("sends each frame up the socket and shows the loudest once a tick", async () => {
+    const opened = opens();
+    const { hook, send } = await microphone(options("continuous"));
+    for (const peak of [0.2, 0.5, 0.1]) {
+      opened[0]?.frame(new Float32Array(960), peak);
+    }
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[0]?.[0]).toMatchObject({ type: "Speak", data: { node: "mic" } });
+    expect(hook.current.level).toBe(0);
+    await waitFor(() => expect(hook.current.level).toBe(0.5));
+    await hook.rerender(options("continuous", { heard: false }));
+    expect(hook.current.level).toBe(0);
+  });
+
+  it("says why it did not open, then tries again on the next key press", async () => {
+    startCapture.mockRejectedValue(new Error("Permission denied"));
+    const { hook } = await microphone(options("push_to_talk"));
+    await update(() => hook.current.key());
+    await waitFor(() => expect(hook.current.error).toBe("Permission denied"));
+    expect(hook.current).toMatchObject({ keyed: false, live: false });
+    const opened = opens();
+    await update(() => hook.current.key());
+    expect(opened).toHaveLength(1);
+    expect(hook.current).toMatchObject({ error: null, live: true });
+  });
+
+  it("tries again on a new send mode after a failed open", async () => {
+    startCapture.mockRejectedValue(new Error("Permission denied"));
+    const { hook } = await microphone(options("voice_activity"));
+    await waitFor(() => expect(hook.current.error).toBe("Permission denied"));
+    expect(startCapture).toHaveBeenCalledOnce();
+    const opened = opens();
+    await hook.rerender(options("continuous"));
+    expect(opened).toHaveLength(1);
+    expect(hook.current).toMatchObject({ error: null, live: true });
+  });
+
+  it("stops a microphone that opens after the key lifted", async () => {
+    const late = deferred<Capture>();
+    startCapture.mockReturnValue(late.promise);
+    const { hook } = await microphone(options("push_to_talk"));
+    await update(() => hook.current.key());
+    await update(() => hook.current.unkey());
+    const stop = vi.fn<() => void>();
+    await update(() => late.resolve({ stop }));
+    expect(stop).toHaveBeenCalledOnce();
+    expect(hook.current.error).toBeNull();
+  });
+});

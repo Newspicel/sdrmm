@@ -81,6 +81,14 @@ impl ToneSquelch {
         }
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.stage1_out.reserve(block);
+        self.decimated.reserve(block);
+        self
+    }
+
     pub fn process(&mut self, demodulated: &[f32]) -> Subaudible {
         self.stage1.process(demodulated, &mut self.stage1_out);
         self.stage2.process(&self.stage1_out, &mut self.decimated);

@@ -84,6 +84,14 @@ impl AmDemod {
         }
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.filtered.reserve(block);
+        self.detected.reserve(block);
+        self
+    }
+
     pub fn process(&mut self, iq: &[Complex<f32>], out: &mut Vec<f32>) {
         band_or_copy(self.band.as_mut(), iq, &mut self.filtered);
         let input = &self.filtered;

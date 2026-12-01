@@ -17,7 +17,12 @@ use super::{
     locked,
     plan::{self, Mount, Plan},
 };
-use crate::{AppState, control::Lead, satellites::unix_now, supervise::Thread};
+use crate::{
+    AppState,
+    control::Lead,
+    satellites::unix_now,
+    supervise::{Panicked, Thread},
+};
 
 const POLL: Duration = Duration::from_secs(1);
 const RETRY: Duration = Duration::from_secs(5);
@@ -76,12 +81,32 @@ impl Driver {
         }
     }
 
-    pub(super) fn run(mut self, woken: &mpsc::Receiver<()>) {
+    /// Serves the rotator until its hub lets go of it. A run after a panic opens the link anew.
+    pub(super) fn run(&mut self, woken: &mpsc::Receiver<()>) {
         if let Some(predecessor) = self.predecessor.take() {
             predecessor.join();
         }
-        self.serve(woken);
+        if wait(woken, Duration::ZERO) {
+            self.serve(woken);
+        }
         locked(&self.statuses).remove(&self.node);
+    }
+
+    /// Shows the rotator down with what crashed its driver, until the next run reads it again.
+    pub(super) fn shows_crash(&self) -> impl Fn(&Panicked) + Send + 'static {
+        let (node, statuses, engine) = (
+            self.node.clone(),
+            self.statuses.clone(),
+            self.engine.clone(),
+        );
+        move |panicked| {
+            let status = RotatorStatus {
+                node: node.clone(),
+                error: Some(panicked.shown()),
+                ..RotatorStatus::default()
+            };
+            publish(&statuses, &engine, status);
+        }
     }
 
     fn serve(&mut self, woken: &mpsc::Receiver<()>) {
@@ -189,12 +214,20 @@ impl Driver {
     }
 
     fn publish(&self, status: RotatorStatus) {
-        locked(&self.statuses).insert(self.node.clone(), status.clone());
-        if let Some(engine) = self.engine.upgrade() {
-            engine.emit_event(ServerEvent::RotatorUpdate {
-                status: Box::new(status),
-            });
-        }
+        publish(&self.statuses, &self.engine, status);
+    }
+}
+
+fn publish(
+    statuses: &Mutex<HashMap<String, RotatorStatus>>,
+    engine: &Weak<Engine>,
+    status: RotatorStatus,
+) {
+    locked(statuses).insert(status.node.clone(), status.clone());
+    if let Some(engine) = engine.upgrade() {
+        engine.emit_event(ServerEvent::RotatorUpdate {
+            status: Box::new(status),
+        });
     }
 }
 

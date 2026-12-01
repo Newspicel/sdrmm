@@ -50,6 +50,16 @@ impl SoftViterbi {
         Self::new(K7, K7_G1, K7_G2)
     }
 
+    /// Holds room for frames of up to `steps` coded pairs, so the first one
+    /// [`Self::decode_into`] reads grows nothing.
+    #[must_use]
+    pub fn holding(mut self, steps: usize) -> Self {
+        self.scratch.metric.reserve(self.states);
+        self.scratch.next.reserve(self.states);
+        self.scratch.decisions.reserve(steps);
+        self
+    }
+
     fn next_state(&self, state: usize, bit: usize) -> usize {
         (bit << (self.k - 2)) | (state >> 1)
     }

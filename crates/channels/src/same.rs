@@ -69,6 +69,13 @@ impl Demod {
         }
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    fn holding(mut self, block: usize) -> Self {
+        self.discriminated.reserve(block);
+        self.decimated.reserve(block);
+        self
+    }
+
     /// One soft decision per bit, the tones' contrast: positive for mark, within ±1.
     fn symbols(&mut self, iq: &[Complex<f32>], out: &mut Vec<f32>) {
         self.fm.process(iq, &mut self.discriminated);
@@ -96,20 +103,7 @@ pub struct SameChannel {
 }
 
 fn params(settings: &ChannelSettings) -> Result<SameParams, ChannelError> {
-    sdrmm_decoder::settings_of::<SameParams>(settings)
-}
-
-fn check_params(params: &SameParams) -> Result<(), ChannelError> {
-    if params.bandwidth_hz.is_finite()
-        && (MIN_SAME_BANDWIDTH_HZ..=MAX_SAME_BANDWIDTH_HZ).contains(&params.bandwidth_hz)
-    {
-        Ok(())
-    } else {
-        Err(ChannelError::InvalidSettings(format!(
-            "same bandwidth must be in [{MIN_SAME_BANDWIDTH_HZ}, {MAX_SAME_BANDWIDTH_HZ}] Hz, got {}",
-            params.bandwidth_hz
-        )))
-    }
+    sdrmm_decoder::settings_within(settings, same_form)
 }
 
 pub(crate) fn occupied_band(params: &SameParams) -> (f64, f64) {
@@ -117,9 +111,8 @@ pub(crate) fn occupied_band(params: &SameParams) -> (f64, f64) {
     (-half, half)
 }
 
-pub(crate) fn channel_filter(params: &SameParams) -> Result<FilterSpec, ChannelError> {
-    check_params(params)?;
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0))
+pub(crate) fn channel_filter(params: &SameParams) -> FilterSpec {
+    FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0)
 }
 
 impl NativeChannel for SameChannel {
@@ -128,12 +121,12 @@ impl NativeChannel for SameChannel {
     }
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
-        check_params(&params(&settings)?)?;
+        params(&settings)?;
         Ok(Self {
-            demod: Demod::new(),
+            demod: Demod::new().holding(ctx.largest_block),
             framer: Framer::default(),
             bursts: Bursts::default(),
-            symbols: Vec::new(),
+            symbols: ctx.block(),
             rail: Mapping::natural(2),
             clock: 0,
         })
@@ -146,7 +139,7 @@ impl Channel for SameChannel {
         settings: ChannelSettings,
         _out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
-        check_params(&params(&settings)?)
+        params(&settings).map(drop)
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -189,7 +182,7 @@ fn same_trial() -> sdrmm_wire::SignalTrial {
 
 pub(crate) fn same_decoder() -> Native<SameParams> {
     let decoder = Native::new::<SameChannel>(occupied_band)
-        .filter(channel_filter)
+        .filter(|params| Ok(channel_filter(params)))
         .signatures(same_signatures)
         .trial(same_trial)
         .form(same_form)

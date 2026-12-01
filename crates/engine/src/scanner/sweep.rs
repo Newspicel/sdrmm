@@ -1,11 +1,9 @@
-use std::sync::Arc;
-
 use sdrmm_device::{SdrDevice, SweepBand, SweepPlan};
 
 use crate::{
     CaptureRuntime, DeviceSetStatus, Engine, EngineError, RebuildEntry, dc_block, lock_runtime,
-    reattach::Handover,
-    runtime::{DeviceRuntime, SpectrumTap},
+    reattach::{Handover, Takeover},
+    runtime::SpectrumTap,
     transmit::ChannelFeeds,
 };
 
@@ -174,26 +172,15 @@ pub(crate) fn swap_runtime(
     runtime: CaptureRuntime,
     handover: Handover,
 ) -> Result<ChannelFeeds, EngineError> {
-    let cmd_txs = runtime.command_senders();
-    let overruns = runtime.overruns_counters();
-    let stalls = runtime.stall_counters();
-    let clip_meters = runtime.clip_meters();
-    let runtime = Arc::new(DeviceRuntime::new(runtime));
+    let takeover = Takeover::of(runtime);
     let (replaced, feeds) = {
         let mut inner = engine.lock();
         let Some(state) = inner.device_sets.get_mut(&ds) else {
             drop(inner);
-            lock_runtime(&runtime).stop();
+            takeover.abandon();
             return Err(EngineError::DeviceSetNotFound(ds));
         };
-        state.cmd_txs = cmd_txs;
-        state.adopt_overruns(overruns);
-        state.overruns_polled = None;
-        state.loss = None;
-        state.stalls = stalls;
-        state.clip_meters = clip_meters;
-        state.clipping.clear();
-        let replaced = std::mem::replace(&mut state.runtime, runtime);
+        let replaced = state.adopt(takeover);
         let feeds = state.reattach_iq_sinks(handover);
         inner.revision += 1;
         (replaced, feeds)

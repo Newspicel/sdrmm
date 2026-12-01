@@ -74,6 +74,11 @@ impl Channelizer {
         self.frames.saturating_sub(HISTORY as u64)
     }
 
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub fn hold(&mut self, block: usize) {
+        self.pending.reserve(self.size + block);
+    }
+
     pub fn push(&mut self, input: &[Complex<f32>]) {
         self.pending.extend_from_slice(input);
     }

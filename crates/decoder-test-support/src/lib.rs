@@ -14,9 +14,11 @@ pub mod frames;
 pub mod known_keys;
 pub mod scene;
 mod tallied;
+mod viewer;
 pub mod xng;
 
 pub use tallied::Tallied;
+pub use viewer::Viewer;
 
 use num_complex::Complex;
 use sdrmm_wire::{ChannelParams, ChannelSettings, DecoderEvent};

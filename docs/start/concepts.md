@@ -38,5 +38,5 @@ Double-click or right-click the canvas to add a node at the cursor.
 ## Devices and channels
 
 - **Tune channels, not the radio.** On **Auto**, a Device moves its window to cover as many wired channels as fit while keeping its DC spike clear (`5/5` green, `3/5` yellow, `0/5` red). See [Tuning](../operate/channels.md#auto-and-manual).
-- **Sticky radio identity.** Unplugging keeps the node and wires; replugging reconnects. **Stop** releases hardware to other apps; **Forget radio** frees the node for a different radio.
+- **Sticky radio identity.** Unplugging keeps the node and wires; replugging reconnects. Recordings, network exports, the time machine, scans, hunts and fed transmitters wait for the radio; the gap counts as lost. **Stop** releases hardware to other apps; **Forget radio** frees the node for a different radio.
 - **Live edits.** Changes apply immediately with no Save button. Empty ports indicate missing wires; red errors appear only for real faults.

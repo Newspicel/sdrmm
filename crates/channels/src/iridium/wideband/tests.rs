@@ -136,7 +136,7 @@ fn a_wide_channel_reports_where_the_burst_was() {
     );
     let (placed, iq) = scene(rate, &[-310_000.0], &[0.1], 0.2);
     let mut channel = IridiumChannel::new(
-        ChannelCtx { input_rate: rate },
+        ChannelCtx::at(rate),
         settings(ChannelParams::of(&params).expect("settings")),
     )
     .expect("channel");
@@ -151,9 +151,7 @@ fn a_wide_channel_reports_where_the_burst_was() {
     );
     assert!(
         IridiumChannel::new(
-            ChannelCtx {
-                input_rate: CHANNEL_RATE
-            },
+            ChannelCtx::at(CHANNEL_RATE),
             settings(ChannelParams::of(&params).expect("settings")),
         )
         .is_err()

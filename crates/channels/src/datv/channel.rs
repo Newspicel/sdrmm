@@ -5,9 +5,6 @@ use crate::datv::DatvCodeRate;
 use crate::datv::DatvParams;
 use crate::datv::DatvRollOff;
 use crate::datv::DatvStandard;
-use crate::datv::MAX_DATV_SYMBOL_RATE;
-use crate::datv::MAX_SUPERFRAME_CODE;
-use crate::datv::MIN_DATV_SYMBOL_RATE;
 use crate::datv::{SUPERFRAME_KEY, SuperframeStatus};
 use num_complex::Complex;
 use sdrmm_decoder::broadcast::{
@@ -115,29 +112,7 @@ static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescrip
 });
 
 fn params(settings: &ChannelSettings) -> Result<DatvParams, ChannelError> {
-    checked(
-        settings
-            .params
-            .parse()
-            .map_err(ChannelError::InvalidSettings)?,
-    )
-}
-
-fn checked(p: DatvParams) -> Result<DatvParams, ChannelError> {
-    if p.superframe_reference > MAX_SUPERFRAME_CODE || p.superframe_payload > MAX_SUPERFRAME_CODE {
-        Err(ChannelError::InvalidSettings(format!(
-            "DATV superframe codes must be at most {MAX_SUPERFRAME_CODE}"
-        )))
-    } else if p.symbol_rate.is_finite()
-        && (MIN_DATV_SYMBOL_RATE..=MAX_DATV_SYMBOL_RATE).contains(&p.symbol_rate)
-    {
-        Ok(p)
-    } else {
-        Err(ChannelError::InvalidSettings(format!(
-            "DATV symbol rate must be in [{MIN_DATV_SYMBOL_RATE}, {MAX_DATV_SYMBOL_RATE}] baud, got {}",
-            p.symbol_rate
-        )))
-    }
+    sdrmm_decoder::settings_within(settings, super::datv_form)
 }
 
 pub fn occupied_band(p: &DatvParams) -> (f64, f64) {
@@ -145,15 +120,14 @@ pub fn occupied_band(p: &DatvParams) -> (f64, f64) {
     (-half, half)
 }
 
-pub fn channel_filter(p: &DatvParams) -> Result<FilterSpec, ChannelError> {
-    let p = checked(*p)?;
-    let (_, half) = occupied_band(&p);
-    let rate = input_rate_hz(&p);
-    Ok(FilterSpec::lowpass(
-        127,
-        half.min(flat_bandwidth_hz(rate) / 2.0),
-    ))
+pub fn channel_filter(p: &DatvParams) -> FilterSpec {
+    let (_, half) = occupied_band(p);
+    let rate = input_rate_hz(p);
+    FilterSpec::lowpass(127, half.min(flat_bandwidth_hz(rate) / 2.0))
 }
+
+/// The samples a resampled block may run over its nominal length.
+const RESAMPLER_SLACK: usize = 2;
 
 fn demodulator(standard: DatvStandard, roll_off: DatvRollOff) -> Result<LinearDemod, ChannelError> {
     let constellation = tables::psk_rotated(4, std::f64::consts::FRAC_PI_4)
@@ -566,17 +540,18 @@ impl NativeChannel for DatvChannel {
         let params = params(&settings)?;
         let rate = input_rate_hz(&params);
         check_rate(ctx, &DESCRIPTOR, rate)?;
+        let widest = ctx.largest_block_at(SPS as f64 * params.symbol_rate) + RESAMPLER_SLACK;
         let mut channel = Self {
             params,
             acquisition: Acquisition::new(params.symbol_rate, rate),
             reports: Vec::new(),
             resampler: FracResampler::new(SPS as f64 * params.symbol_rate / rate),
-            demod: demodulator(params.standard, params.roll_off)?,
+            demod: demodulator(params.standard, params.roll_off)?.holding(widest),
             decoder: DvbsDecoder::new(params.code_rate.puncture(), params.symbol_rate),
             second: Dvbs2Decoder::new(),
             demux: TsDemux::new(),
-            resampled: Vec::new(),
-            symbols: Vec::new(),
+            resampled: Vec::with_capacity(widest),
+            symbols: Vec::with_capacity(widest),
             packets: Vec::new(),
             second_out: Dvbs2Output::default(),
             protocols: Vec::new(),
@@ -591,6 +566,9 @@ impl NativeChannel for DatvChannel {
             points: Vec::new(),
             second_table: None,
         };
+        if params.standard == DatvStandard::DvbS2 {
+            channel.second.hold(widest);
+        }
         channel.media.enable_clock();
         channel.demux.select(params.program);
         channel.second.select(params.input_stream);
@@ -706,13 +684,8 @@ mod tests {
     }
 
     fn open(params: DatvParams) -> DatvChannel {
-        DatvChannel::new(
-            ChannelCtx {
-                input_rate: input_rate_hz(&params),
-            },
-            settings_of(params),
-        )
-        .expect("a DATV channel at its own input rate")
+        DatvChannel::new(ChannelCtx::at(input_rate_hz(&params)), settings_of(params))
+            .expect("a DATV channel at its own input rate")
     }
 
     fn channel(program: Option<u16>) -> DatvChannel {
@@ -748,7 +721,7 @@ mod tests {
         assert_eq!(input_rate_hz(&wide), 4_000_000.0);
         assert_eq!(
             input_rate_hz(&DatvParams {
-                symbol_rate: MAX_DATV_SYMBOL_RATE,
+                symbol_rate: crate::datv::MAX_DATV_SYMBOL_RATE,
                 ..DatvParams::default()
             }),
             8_000_000.0

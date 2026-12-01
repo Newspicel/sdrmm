@@ -95,13 +95,13 @@ impl NativeChannel for PskChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = params(&settings)?;
         Ok(Self {
-            demod: demodulator(params.baud.rate())?,
+            demod: demodulator(params.baud.rate())?.holding(ctx.largest_block),
             differential: DifferentialDetector::new(),
             decoder: VaricodeText::default(),
             baud: params.baud,
             invert: params.invert,
-            symbols: Vec::new(),
-            products: Vec::new(),
+            symbols: ctx.block(),
+            products: ctx.block(),
             lock: 0.0,
             symbols_seen: 0,
         })
@@ -185,12 +185,23 @@ fn binary_phase_fit(product: Complex<f32>) -> f32 {
     }
 }
 
-#[derive(Default)]
 struct VaricodeText {
     decoder: VaricodeDecoder,
     text: String,
     zeros: usize,
     locked: bool,
+}
+
+/// Starts with room for a whole line, so its first character grows nothing.
+impl Default for VaricodeText {
+    fn default() -> Self {
+        Self {
+            decoder: VaricodeDecoder::default(),
+            text: String::with_capacity(4 * TEXT_FLUSH_CHARS),
+            zeros: 0,
+            locked: false,
+        }
+    }
 }
 
 impl VaricodeText {
@@ -311,9 +322,7 @@ mod tests {
 
     fn decoded(baud: PskBaud, iq: &[Complex<f32>]) -> Vec<PskText> {
         let mut channel = PskChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(
                 ChannelParams::of(&PskParams {
                     baud,

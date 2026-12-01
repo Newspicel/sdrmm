@@ -59,7 +59,7 @@ pub fn run(args: &Replay) -> Result<()> {
     let mut ddc =
         Ddc::new(device_rate, input_rate, args.offset).map_err(|err| anyhow::anyhow!("{err}"))?;
     let mut filter = sdrmm_decoder::channel_filter(&settings.params)?;
-    let mut channel = sdrmm_decoder::create(ChannelCtx { input_rate }, &settings)?;
+    let mut channel = sdrmm_decoder::create(ChannelCtx::at(input_rate), &settings)?;
 
     let mut block = vec![Complex::default(); BLOCK];
     let mut tuned = Vec::new();

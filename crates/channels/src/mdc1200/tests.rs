@@ -8,7 +8,7 @@ const LEVEL: f32 = 0.7;
 
 fn channel() -> MdcChannel {
     MdcChannel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::of(&MdcParams::default()).expect("mdc settings")),
     )
     .expect("mdc channel")

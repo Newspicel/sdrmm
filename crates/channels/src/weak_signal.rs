@@ -69,6 +69,8 @@ const INPUT_RATE_HZ: f64 = 12_000.0;
 const FILTER_TAPS: usize = 257;
 const MIN_AUDIO_HZ: f32 = 50.0;
 const MAX_AUDIO_HZ: f32 = 5_500.0;
+/// The narrowest search: one FT8 signal's width.
+const MIN_SPAN_HZ: f32 = 50.0;
 const QUEUED_SLOTS: usize = 2;
 const SPARE_SLOTS: usize = 3;
 const WORKER_IDLE: Duration = Duration::from_millis(2);
@@ -211,6 +213,16 @@ impl Mode {
         match self {
             Self::Fst4(setup) => setup.stream_rate(),
             _ => INPUT_RATE_HZ,
+        }
+    }
+
+    /// The form the mode's decoder publishes.
+    fn form(self) -> Vec<SettingField> {
+        match self {
+            Self::Msk144 => msk144::form(),
+            Self::Q65(_) => q65::form(),
+            Self::Fst4(setup) => fst4::form(setup),
+            _ => wsjt_form(),
         }
     }
 
@@ -402,6 +414,16 @@ impl WeakSignal {
             shift_hz: shift_hz.unwrap_or_default(),
             staged: Vec::new(),
         })
+    }
+
+    /// Holds room for blocks of up to `block` samples where the audio is narrowed, so the
+    /// first one grows nothing.
+    fn holding(mut self, block: usize) -> Self {
+        if let Some(narrow) = self.narrow.as_mut() {
+            narrow.hold(block);
+            self.staged.reserve(block);
+        }
+        self
     }
 
     fn apply(&mut self, settings: &ChannelSettings) -> Result<(), ChannelError> {
@@ -773,14 +795,18 @@ fn decode_wspr(job: &Job, decoder: &mut WsprDecoder, mode: Mode) -> Vec<Decoded>
         .collect()
 }
 
-fn configured(mode: Mode, params: &ChannelParams) -> Result<(f32, f32, usize), ChannelError> {
+/// The search `params` ask for, once they pass the mode's form.
+fn configured(mode: Mode, params: &ChannelParams) -> Result<Search, ChannelError> {
     if params.type_id() != mode.type_id() {
         return Err(ChannelError::InvalidSettings(format!(
             "weak-signal channel got {} params",
             params.type_id()
         )));
     }
-    let search = match mode {
+    params
+        .check_form(&mode.form())
+        .map_err(ChannelError::InvalidSettings)?;
+    Ok(match mode {
         Mode::Ft8 | Mode::Ft4 | Mode::Jt65 | Mode::Jt9 | Mode::Js8 => {
             wsjt_config(&params.parse().map_err(ChannelError::InvalidSettings)?)
         }
@@ -788,9 +814,7 @@ fn configured(mode: Mode, params: &ChannelParams) -> Result<(f32, f32, usize), C
         Mode::Msk144 => msk144::search(params.parse().map_err(ChannelError::InvalidSettings)?),
         Mode::Q65(_) => q65::search(&params.parse().map_err(ChannelError::InvalidSettings)?),
         Mode::Fst4(setup) => fst4::search(params, setup)?,
-    };
-    validate_passband(search)?;
-    Ok(search)
+    })
 }
 
 /// The narrowing front end a mode needs for a search from `low_hz` to `high_hz`, and the audio
@@ -808,48 +832,54 @@ fn front_end(mode: Mode, low_hz: f32, high_hz: f32) -> Option<(Narrow, f32)> {
     })
 }
 
-fn wsjt_config(params: &WsjtParams) -> (f32, f32, usize) {
-    (
+/// The lowest and highest audio frequency searched, and the most candidates tried.
+type Search = (f32, f32, usize);
+
+/// The band a From and a To search. A To closer than [`MIN_SPAN_HZ`] to its From moves up to
+/// make room, and the From gives way only at the top of the range.
+fn spanned(low_hz: f32, high_hz: f32) -> (f32, f32) {
+    let high_hz = high_hz.max(low_hz + MIN_SPAN_HZ).min(MAX_AUDIO_HZ);
+    (low_hz.min(high_hz - MIN_SPAN_HZ), high_hz)
+}
+
+/// The search a From, a To and a candidate cap ask for.
+fn search_of(low_hz: f32, high_hz: f32, max_candidates: u16) -> Search {
+    let (low_hz, high_hz) = spanned(low_hz, high_hz);
+    (low_hz, high_hz, usize::from(max_candidates))
+}
+
+fn wsjt_config(params: &WsjtParams) -> Search {
+    search_of(
         params.audio_low_hz,
         params.audio_high_hz,
-        usize::from(params.max_candidates),
+        params.max_candidates,
     )
 }
 
-fn wspr_config(params: &WsprParams) -> (f32, f32, usize) {
-    (
+/// Moves the From and the To onto the band they search, so the form shows what is read.
+fn wsjt_settle(params: &mut WsjtParams) {
+    (params.audio_low_hz, params.audio_high_hz, _) = wsjt_config(params);
+}
+
+fn wspr_config(params: &WsprParams) -> Search {
+    search_of(
         params.audio_low_hz,
         params.audio_high_hz,
-        usize::from(params.max_candidates),
+        params.max_candidates,
     )
 }
 
-fn validate_passband((low, high, candidates): (f32, f32, usize)) -> Result<(), ChannelError> {
-    if !(low.is_finite()
-        && high.is_finite()
-        && (MIN_AUDIO_HZ..high).contains(&low)
-        && high <= MAX_AUDIO_HZ)
-    {
-        return Err(ChannelError::InvalidSettings(format!(
-            "audio search band must satisfy {MIN_AUDIO_HZ} <= low < high <= {MAX_AUDIO_HZ} Hz, got {low}..{high}"
-        )));
-    }
-    if candidates == 0 {
-        return Err(ChannelError::InvalidSettings(
-            "max_candidates must be greater than zero".to_owned(),
-        ));
-    }
-    Ok(())
+fn wspr_settle(params: &mut WsprParams) {
+    (params.audio_low_hz, params.audio_high_hz, _) = wspr_config(params);
 }
 
-fn search_band((low, high, _): (f32, f32, usize)) -> (f64, f64) {
+fn search_band((low, high, _): Search) -> (f64, f64) {
     (f64::from(low), f64::from(high))
 }
 
-fn search_filter(search: (f32, f32, usize)) -> Result<FilterSpec, ChannelError> {
-    validate_passband(search)?;
+fn search_filter(search: Search) -> FilterSpec {
     let (low, high) = search_band(search);
-    Ok(FilterSpec::band(FILTER_TAPS, low, high))
+    FilterSpec::band(FILTER_TAPS, low, high)
 }
 
 /// A channel whose decodes finish on another thread, waited on so a test reads them all.
@@ -868,7 +898,9 @@ macro_rules! channel {
             }
             fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
                 check_input_rate(ctx, &$descriptor)?;
-                Ok(Self(WeakSignal::new($mode, &settings)?))
+                Ok(Self(
+                    WeakSignal::new($mode, &settings)?.holding(ctx.largest_block),
+                ))
             }
         }
 
@@ -966,7 +998,8 @@ pub(crate) const KEEPS_WORKER: &str = "it decodes on one worker thread of its ow
 pub(crate) fn ft8_decoder() -> Native<WsjtParams> {
     let decoder = Native::new::<Ft8Channel>(|params| search_band(wsjt_config(params)))
         .keeps_state_on_retune(KEEPS_WORKER)
-        .filter(|params| search_filter(wsjt_config(params)))
+        .settle(wsjt_settle)
+        .filter(|params| Ok(search_filter(wsjt_config(params))))
         .home(14_074_000.0)
         .signatures(ft8_signatures)
         .form(wsjt_form)
@@ -978,11 +1011,22 @@ pub(crate) fn ft8_decoder() -> Native<WsjtParams> {
 }
 
 pub(crate) fn wsjt_form() -> Vec<SettingField> {
+    let (lowest, highest) = (f64::from(MIN_AUDIO_HZ), f64::from(MAX_AUDIO_HZ));
+    let span = f64::from(MIN_SPAN_HZ);
     vec![
-        SettingField::new("audio_low_hz", "From", NumberSpec::hz(50.0, 5_450.0, 10.0))
-            .title("Lowest USB audio frequency searched"),
-        SettingField::new("audio_high_hz", "To", NumberSpec::hz(100.0, 5_500.0, 10.0))
-            .title("Highest USB audio frequency searched"),
+        SettingField::new(
+            "audio_low_hz",
+            "From",
+            NumberSpec::hz(lowest, highest - span, 10.0),
+        )
+        .title("Lowest USB audio frequency searched")
+        .at_most("audio_high_hz"),
+        SettingField::new(
+            "audio_high_hz",
+            "To",
+            NumberSpec::hz(lowest + span, highest, 10.0),
+        )
+        .title("Highest USB audio frequency searched"),
         SettingField::new(
             "max_candidates",
             "Candidates",
@@ -1023,7 +1067,8 @@ fn ft4_signatures() -> Vec<SignalSignature> {
 pub(crate) fn ft4_decoder() -> Native<WsjtParams> {
     let decoder = Native::new::<Ft4Channel>(|params| search_band(wsjt_config(params)))
         .keeps_state_on_retune(KEEPS_WORKER)
-        .filter(|params| search_filter(wsjt_config(params)))
+        .settle(wsjt_settle)
+        .filter(|params| Ok(search_filter(wsjt_config(params))))
         .home(14_080_000.0)
         .signatures(ft4_signatures)
         .form(wsjt_form)
@@ -1065,7 +1110,8 @@ fn wspr_signatures() -> Vec<SignalSignature> {
 pub(crate) fn wspr_decoder() -> Native<WsprParams> {
     let decoder = Native::new::<WsprChannel>(|params| search_band(wspr_config(params)))
         .keeps_state_on_retune(KEEPS_WORKER)
-        .filter(|params| search_filter(wspr_config(params)))
+        .settle(wspr_settle)
+        .filter(|params| Ok(search_filter(wspr_config(params))))
         .home(14_095_600.0)
         .signatures(wspr_signatures)
         .form(wsjt_form)
@@ -1108,13 +1154,52 @@ mod tests {
         }};
     }
 
+    /// Every decoder whose form searches from a From to a To.
+    fn searchers() -> Vec<Box<dyn sdrmm_decoder::Decoder>> {
+        vec![
+            Box::new(ft8_decoder()),
+            Box::new(ft4_decoder()),
+            Box::new(wspr_decoder()),
+            Box::new(jt65_decoder()),
+            Box::new(jt9_decoder()),
+            Box::new(js8_decoder()),
+            Box::new(q65_decoder()),
+            Box::new(fst4_decoder()),
+            Box::new(fst4w_decoder()),
+        ]
+    }
+
+    /// The From and To `decoder` hands back for a search asked from `low_hz` to `high_hz`.
+    fn shown(decoder: &dyn sdrmm_decoder::Decoder, low_hz: f64, high_hz: f64) -> (f64, f64) {
+        let mut params = ChannelParams::bare(&decoder.descriptor().type_id);
+        params.settings["audio_low_hz"] = low_hz.into();
+        params.settings["audio_high_hz"] = high_hz.into();
+        let shaped = decoder.normalize(&params).expect("the form offers it");
+        let read = |key: &str| shaped.settings[key].as_f64().expect("a frequency");
+        (read("audio_low_hz"), read("audio_high_hz"))
+    }
+
+    #[test]
+    fn a_to_too_close_to_its_from_reads_back_moved_up() {
+        for decoder in searchers() {
+            let type_id = &decoder.descriptor().type_id;
+            for (asked, read) in [
+                ((1_000.0, 1_000.0), (1_000.0, 1_050.0)),
+                ((1_000.0, 1_020.0), (1_000.0, 1_050.0)),
+                ((5_450.0, 5_450.0), (5_450.0, 5_500.0)),
+                ((1_000.0, 1_600.0), (1_000.0, 1_600.0)),
+            ] {
+                let back = shown(decoder.as_ref(), asked.0, asked.1);
+                assert_eq!(back, read, "{type_id} asked {asked:?}");
+            }
+        }
+    }
+
     #[test]
     fn ft8_fixture_decodes_to_its_message_and_measurements() {
         let events = decode!(
             Ft8Channel::new(
-                ChannelCtx {
-                    input_rate: INPUT_RATE_HZ,
-                },
+                ChannelCtx::at(INPUT_RATE_HZ),
                 settings(ChannelParams::new("ft8", &WsjtParams::default()).expect("ft8 settings")),
             )
             .unwrap(),
@@ -1133,9 +1218,7 @@ mod tests {
     fn ft4_fixture_decodes_to_its_message_and_measurements() {
         let events = decode!(
             Ft4Channel::new(
-                ChannelCtx {
-                    input_rate: INPUT_RATE_HZ,
-                },
+                ChannelCtx::at(INPUT_RATE_HZ),
                 settings(ChannelParams::new("ft4", &WsjtParams::default()).expect("ft4 settings")),
             )
             .unwrap(),
@@ -1154,9 +1237,7 @@ mod tests {
     fn wspr_fixture_decodes_to_a_spot() {
         let events = decode!(
             WsprChannel::new(
-                ChannelCtx {
-                    input_rate: INPUT_RATE_HZ,
-                },
+                ChannelCtx::at(INPUT_RATE_HZ),
                 settings(ChannelParams::of(&WsprParams::default()).expect("wspr settings")),
             )
             .unwrap(),
@@ -1181,9 +1262,7 @@ mod tests {
             synth::weak_signal::ft8_slot("W1AW", "FN42", 1_500.0).expect("a synthetic signal"),
         );
         let mut channel = Ft8Channel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(ChannelParams::new("ft8", &WsjtParams::default()).expect("ft8 settings")),
         )
         .unwrap();
@@ -1213,9 +1292,7 @@ mod tests {
         let mut iq = vec![Complex::new(0.0, 0.0); Mode::Ft8.slot_samples() + 20 * hop];
         sdrmm_modem::synth::add_noise(&mut iq, 7, 0.1);
         let mut channel = Ft8Channel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(ChannelParams::new("ft8", &WsjtParams::default()).expect("ft8 settings")),
         )
         .unwrap();
@@ -1257,9 +1334,7 @@ mod tests {
     fn a_slot_decode_never_blocks_the_sample_path() {
         let iq = synth::weak_signal::ft8_slot("W1AW", "FN42", 1_500.0).expect("a synthetic signal");
         let mut channel = Ft8Channel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(ChannelParams::new("ft8", &WsjtParams::default()).expect("ft8 settings")),
         )
         .unwrap();
@@ -1326,9 +1401,7 @@ mod tests {
 
     fn decode_ft8(iq: &[Complex<f32>]) -> Vec<String> {
         let mut channel = Ft8Channel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(ChannelParams::new("ft8", &WsjtParams::default()).expect("ft8 settings")),
         )
         .unwrap();
@@ -1343,22 +1416,12 @@ mod tests {
             .collect()
     }
 
-    fn with_noise(iq: &[Complex<f32>], snr_db: f32, mut state: u64) -> Vec<Complex<f32>> {
+    fn with_noise(iq: &[Complex<f32>], snr_db: f32, seed: u64) -> Vec<Complex<f32>> {
         let power = iq.iter().map(|s| s.re * s.re).sum::<f32>() / iq.len() as f32;
         let sigma = (power / 10f32.powf(snr_db / 10.0)).sqrt();
-        let mut gaussian = || {
-            (0..12)
-                .map(|_| {
-                    state = state
-                        .wrapping_mul(6_364_136_223_846_793_005)
-                        .wrapping_add(1_442_695_040_888_963_407);
-                    (state >> 40) as f32 / (1u64 << 24) as f32
-                })
-                .sum::<f32>()
-                - 6.0
-        };
         iq.iter()
-            .map(|s| Complex::new(s.re + sigma * gaussian(), 0.0))
+            .zip(fixture::white(iq.len(), sigma, seed))
+            .map(|(s, noise)| Complex::new(s.re + noise, 0.0))
             .collect()
     }
 
@@ -1409,9 +1472,7 @@ mod tests {
     #[test]
     fn a_recorded_slot_reads_the_band_the_reference_decoder_published() {
         let mut channel = Ft8Channel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(ChannelParams::new("ft8", &WsjtParams::default()).expect("ft8 settings")),
         )
         .unwrap();
@@ -1455,18 +1516,7 @@ mod tests {
         const RATE: usize = 12_000;
         const SIGMA: f32 = 0.05;
         let lead = RATE;
-        let mut audio = vec![0.0f32; lead + snrs.len() * 30 * RATE + 15 * RATE];
-        let mut state = 0x5eed_u64;
-        let mut uniform = || {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            ((state >> 11) as f64 / (1u64 << 53) as f64).max(1e-12)
-        };
-        for sample in &mut audio {
-            let (u, v) = (uniform(), uniform());
-            *sample = SIGMA * ((-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()) as f32;
-        }
+        let mut audio = fixture::white(lead + snrs.len() * 30 * RATE + 15 * RATE, SIGMA, 0x5eed);
         let wave = ftx_waveform(&FT8, pack_ftx(text).expect("packs"), 1_234.0);
         for (period, snr) in snrs.iter().enumerate() {
             let Some(snr) = snr else { continue };
@@ -1484,9 +1534,7 @@ mod tests {
 
     fn messages(iq: &[Complex<f32>], captured: Option<SystemTime>) -> Vec<WsjtMessage> {
         let mut channel = Ft8Channel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(ChannelParams::new("ft8", &WsjtParams::default()).expect("ft8 settings")),
         )
         .unwrap();
@@ -1566,9 +1614,7 @@ mod tests {
         let iq: Vec<Complex<f32>> = audio.iter().map(|&s| Complex::new(s, 0.0)).collect();
         let events = decode!(
             Ft4Channel::new(
-                ChannelCtx {
-                    input_rate: INPUT_RATE_HZ,
-                },
+                ChannelCtx::at(INPUT_RATE_HZ),
                 settings(ChannelParams::new("ft4", &WsjtParams::default()).expect("ft4 settings")),
             )
             .unwrap(),
@@ -1607,15 +1653,13 @@ mod tests {
         iq.resize(iq.len() + 10 * INPUT_RATE_HZ as usize, Complex::default());
         let mut filtered = Vec::new();
         sdrmm_decoder_test_support::built_filter(
-            search_filter(wspr_config(&WsprParams::default())).expect("wspr filter"),
+            search_filter(wspr_config(&WsprParams::default())),
             INPUT_RATE_HZ,
         )
         .process(&iq, &mut filtered);
         let events = decode!(
             WsprChannel::new(
-                ChannelCtx {
-                    input_rate: INPUT_RATE_HZ,
-                },
+                ChannelCtx::at(INPUT_RATE_HZ),
                 settings(ChannelParams::of(&WsprParams::default()).expect("wspr settings")),
             )
             .unwrap(),

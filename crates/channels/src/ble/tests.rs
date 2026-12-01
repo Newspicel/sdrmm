@@ -202,9 +202,7 @@ fn decode(link: BleLink, frequency_hz: f64, iq: &[Complex<f32>]) -> Vec<BleAdver
 
 fn run(link: BleLink, frequency_hz: f64, iq: &[Complex<f32>]) -> (Vec<BleAdvert>, u32) {
     let channel_params = ChannelParams::new("ble", &BleParams { link }).expect("ble settings");
-    let ctx = ChannelCtx {
-        input_rate: link.input_rate_hz(),
-    };
+    let ctx = ChannelCtx::at(link.input_rate_hz());
     let tuned = ChannelSettings {
         frequency_hz,
         ..settings(channel_params.clone())
@@ -257,7 +255,7 @@ fn the_scope_reads_an_le_1m_advert_as_two_tight_levels() {
         frequency_hz: CHANNEL_38_HZ,
         ..settings(channel_params.clone())
     };
-    let mut channel = BleChannel::new(ChannelCtx { input_rate: rate }, tuned).expect("builds");
+    let mut channel = BleChannel::new(ChannelCtx::at(rate), tuned).expect("builds");
     let mut filtered = Vec::new();
     channel_filter(&channel_params)
         .expect("filter")
@@ -304,7 +302,7 @@ fn scope_of(iq: &[Complex<f32>], rate: f64) -> ChannelOutputs {
         frequency_hz: CHANNEL_38_HZ,
         ..settings(channel_params.clone())
     };
-    let mut channel = BleChannel::new(ChannelCtx { input_rate: rate }, tuned).expect("builds");
+    let mut channel = BleChannel::new(ChannelCtx::at(rate), tuned).expect("builds");
     let mut filtered = Vec::new();
     channel_filter(&channel_params)
         .expect("filter")

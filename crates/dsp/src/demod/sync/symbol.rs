@@ -15,6 +15,8 @@ const FREE_RUN_MEMORY_SYMBOLS: f64 = 1024.0;
 const INV_FREE_RUN_MEMORY: f64 = 1.0 / FREE_RUN_MEMORY_SYMBOLS;
 const INV_TAU: f64 = 1.0 / TAU;
 const SYMMETRY_TOLERANCE: f64 = 0.15;
+/// The most samples the loop keeps between blocks while it tracks.
+const TAIL: usize = 8;
 
 /// A sample the timing loop runs on: complex baseband or one real rail. Each kind keeps its own
 /// buffer so neither pays for the other's width.
@@ -120,8 +122,8 @@ impl SymbolSync {
             pos: 0,
             frac: 0.0,
             consumed: 0,
-            buf: Vec::new(),
-            real_buf: Vec::new(),
+            buf: Vec::with_capacity(TAIL),
+            real_buf: Vec::with_capacity(TAIL),
             at_symbol: true,
             prev_symbol: ZERO,
             mid: ZERO,
@@ -140,11 +142,27 @@ impl SymbolSync {
     }
 
     /// Estimates the timing of each burst from its first `symbols` symbols before tracking it.
-    /// Symbols of a burst come out once that many have arrived.
+    /// Symbols of a burst come out once that many have arrived, or when a held run ends it
+    /// first.
     #[must_use]
     pub fn with_acquisition(mut self, symbols: usize) -> Self {
         self.acquisition = Some(Acquisition::new(symbols, self.nominal_sps));
         self
+    }
+
+    /// Holds room for blocks of up to `block` samples of either kind while a burst is
+    /// acquired, so the first one grows nothing. Call it once the acquisition is set.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.hold(block);
+        self
+    }
+
+    /// [`Self::holding`] on a loop already in place.
+    pub fn hold(&mut self, block: usize) {
+        let waiting = self.acquisition.map_or(0, |a| a.span + a.reach + block);
+        self.buf.reserve(waiting);
+        self.real_buf.reserve(waiting);
     }
 
     pub fn process(&mut self, input: &[Complex<f32>], out: &mut Vec<Complex<f32>>) {
@@ -218,6 +236,7 @@ impl SymbolSync {
         mut on_sample: impl FnMut(T, bool) -> Option<f64>,
     ) {
         if hold {
+            self.acquire_short_burst::<T>();
             self.step_through_buf(false, &mut on_sample);
         }
         if let Some(acquisition) = &mut self.acquisition {
@@ -237,6 +256,15 @@ impl SymbolSync {
         }
         self.step_through_split(input, hold, &mut on_sample);
         self.retain_tail(input);
+    }
+
+    /// Times a burst that ended before the span filled over what arrived of it, so it does not
+    /// come out on the clock the last burst left.
+    fn acquire_short_burst<T: Sample>(&mut self) {
+        let ahead = self.ahead::<T>();
+        if self.acquisition.is_some_and(|a| a.times_short_burst(ahead)) {
+            self.acquire::<T>(ahead);
+        }
     }
 
     fn drain_buf<T: Sample>(&mut self) {

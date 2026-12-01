@@ -125,20 +125,20 @@ impl Run {
         while !stop.requested() {
             loop {
                 match commands.try_recv() {
-                    Ok(command) => self.obey(command),
+                    Ok(command) => self.obey(command, Instant::now()),
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => return,
                 }
             }
-            if !self.step() {
+            if !self.step(Instant::now()) {
                 std::thread::sleep(TICK);
             }
         }
     }
 
-    fn obey(&mut self, command: Command) {
+    fn obey(&mut self, command: Command, now: Instant) {
         match command {
-            Command::Payload(TxPayload::Audio(pcm)) => self.hold_audio(&pcm),
+            Command::Payload(TxPayload::Audio(pcm)) => self.hold_audio(&pcm, now),
             Command::Payload(frame) => self.submit(frame),
             Command::Retune(tx) => self.tx = tx,
             Command::Attach(sink) => {
@@ -158,7 +158,7 @@ impl Run {
         }
     }
 
-    fn hold_audio(&mut self, pcm: &[f32]) {
+    fn hold_audio(&mut self, pcm: &[f32], now: Instant) {
         let limit = (MAX_HELD_AUDIO_S * self.rate) as usize;
         if self.held_audio.len() + pcm.len() > limit {
             self.shared
@@ -167,17 +167,22 @@ impl Run {
             return;
         }
         self.held_audio.extend_from_slice(pcm);
-        self.heard = Instant::now();
+        self.heard = now;
+    }
+
+    /// True once the speaker has been quiet for longer than the hang time.
+    fn hung(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.heard) > HANG
     }
 
     /// Hands held audio to the modulator once enough has gathered to ride out arrival jitter, or
     /// the speaker has already stopped.
-    fn release_audio(&mut self) {
+    fn release_audio(&mut self, now: Instant) {
         if self.held_audio.is_empty() {
             return;
         }
         let prefill = (PREFILL_S * self.rate) as usize;
-        if self.flowing || self.held_audio.len() >= prefill || self.heard.elapsed() > HANG {
+        if self.flowing || self.held_audio.len() >= prefill || self.hung(now) {
             self.flowing = true;
             let pcm = std::mem::take(&mut self.held_audio);
             self.voiced += pcm.len() as i64;
@@ -187,8 +192,8 @@ impl Run {
 
     /// Covers audio that is late by less than the hang time with silence, so a speaker's
     /// jitter leaves a short quiet patch instead of ending the burst.
-    fn bridge(&mut self, want: usize) {
-        if !self.flowing || self.heard.elapsed() > HANG {
+    fn bridge(&mut self, want: usize, now: Instant) {
+        if !self.flowing || self.hung(now) {
             return;
         }
         let short = want as i64 - self.voiced;
@@ -198,15 +203,16 @@ impl Run {
         }
     }
 
-    /// How many samples are due now, skipping past a stall too long to catch up. Silence runs
-    /// at real time; a burst runs its lead ahead, so it starts with that much in hand.
-    fn due(&mut self) -> usize {
+    /// How many samples are due at `now`, skipping past a stall too long to catch up. Silence
+    /// runs at real time; a burst runs its lead ahead, so it starts with that much in hand.
+    fn due(&mut self, now: Instant) -> usize {
         let lead = match (self.on_air, self.flowing) {
             (false, _) => 0.0,
             (true, true) => LEAD_S,
             (true, false) => MESSAGE_LEAD_S,
         };
-        let due = ((self.started.elapsed().as_secs_f64() + lead) * self.rate) as u64;
+        let elapsed = now.saturating_duration_since(self.started).as_secs_f64();
+        let due = ((elapsed + lead) * self.rate) as u64;
         let behind = due.saturating_sub(self.produced);
         if behind as f64 > MAX_BEHIND_S * self.rate {
             let skipped = behind - (lead * self.rate) as u64;
@@ -217,14 +223,14 @@ impl Run {
         (due.saturating_sub(self.produced) as usize).min(4 * block)
     }
 
-    /// Makes what is due and hands it on. True while it is still catching up.
-    fn step(&mut self) -> bool {
-        self.release_audio();
-        let want = self.due();
+    /// Makes what is due at `now` and hands it on. True while it is still catching up.
+    fn step(&mut self, now: Instant) -> bool {
+        self.release_audio(now);
+        let want = self.due(now);
         if want == 0 {
             return false;
         }
-        self.bridge(want);
+        self.bridge(want, now);
         self.block.resize(want, Sample::new(0.0, 0.0));
         let keyed = self.tx.generate(&mut self.block);
         self.block[keyed..].fill(Sample::new(0.0, 0.0));

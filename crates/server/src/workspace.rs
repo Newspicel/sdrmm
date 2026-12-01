@@ -6,16 +6,18 @@ use sdrmm_wire::{
     ResolveCtx, ResolvedPatch, ServerEvent, StateScope, StateSnapshot, WorkspaceChannel,
     WorkspaceDevice, WorkspaceState, patch::resolve,
 };
-use tokio::{sync::broadcast::error::RecvError, time::Instant};
 
 use crate::{
     AppState, array, calibration,
+    rest::lock_gate,
     store::{SettingsStep, Store, StoreError},
-    supervise::Restart,
+    supervise::Burst,
 };
 
-const AUTOSAVE_IDLE: Duration = Duration::from_secs(2);
-const AUTOSAVE_MAX_WAIT: Duration = Duration::from_secs(15);
+const AUTOSAVE: Burst = Burst {
+    idle: Duration::from_secs(2),
+    max_wait: Duration::from_secs(15),
+};
 
 pub(crate) struct DeviceBinding {
     pub node: String,
@@ -417,48 +419,10 @@ pub(crate) fn spawn_autosave(state: &AppState) {
     let kept = state.clone();
     state
         .supervisor
-        .keep("settings autosave", Restart::OnPanic, move || {
-            let mut events = kept.engine.subscribe_events();
-            let state = kept.clone();
-            async move {
-                loop {
-                    match events.recv().await {
-                        Ok(event) if !touches_settings(&event) => continue,
-                        Ok(_) | Err(RecvError::Lagged(_)) => {}
-                        Err(RecvError::Closed) => break,
-                    }
-                    let hard = Instant::now() + AUTOSAVE_MAX_WAIT;
-                    let mut idle = Instant::now() + AUTOSAVE_IDLE;
-                    let mut open = true;
-                    while open {
-                        tokio::select! {
-                            () = tokio::time::sleep_until(idle.min(hard)) => break,
-                            received = events.recv() => match received {
-                                Ok(event) => {
-                                    if touches_settings(&event) {
-                                        idle = Instant::now() + AUTOSAVE_IDLE;
-                                    }
-                                }
-                                Err(RecvError::Lagged(_)) => idle = Instant::now() + AUTOSAVE_IDLE,
-                                Err(RecvError::Closed) => open = false,
-                            },
-                        }
-                    }
-                    let saving = state.clone();
-                    let step = move || {
-                        let _serialized = saving
-                            .apply_gate
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        save_active(&saving)
-                    };
-                    if let Some(Err(err)) = state.supervisor.step("settings autosave", step).await {
-                        tracing::warn!(%err, "could not persist the workspace's settings");
-                    }
-                    if !open {
-                        break;
-                    }
-                }
+        .after_bursts("settings autosave", AUTOSAVE, touches_settings, move || {
+            let _serialized = lock_gate(&kept.apply_gate);
+            if let Err(err) = save_active(&kept) {
+                tracing::warn!(%err, "could not persist the workspace's settings");
             }
         });
 }

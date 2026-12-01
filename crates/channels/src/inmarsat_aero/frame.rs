@@ -7,6 +7,7 @@ pub(super) const CODED_BITS: usize = 1152;
 pub(super) const FRAME_BITS: usize = 32 + HEADER_BITS + CODED_BITS;
 pub(super) const HIGH_RATE_BPS: u32 = 10_500;
 const INTERLEAVER_ROWS: usize = 64;
+const MIN_COLUMNS: usize = 6;
 const ROW_STEP: usize = 27;
 const SCRAMBLER_SEED: [u8; 15] = [1, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1];
 const POLYNOMIALS: [u16; 2] = [0o133, 0o171];
@@ -105,12 +106,18 @@ pub(super) fn pack_lsb_first_into(bits: &[u8], bytes: &mut Vec<u8>) {
     }));
 }
 
-fn columns_for(rate_bps: u32) -> usize {
+const fn columns_for(rate_bps: u32) -> usize {
     match rate_bps {
         HIGH_RATE_BPS => 78,
         rate if rate >= 1200 => 9,
-        _ => 6,
+        _ => MIN_COLUMNS,
     }
+}
+
+/// The coded bits of one interleaver block at `rate_bps`.
+#[cfg(test)]
+pub(super) const fn block_bits_for(rate_bps: u32) -> usize {
+    INTERLEAVER_ROWS * columns_for(rate_bps)
 }
 
 pub(super) fn coded_bits_for(rate_bps: u32) -> usize {
@@ -121,9 +128,9 @@ pub(super) fn coded_bits_for(rate_bps: u32) -> usize {
     }
 }
 
-/// The smallest frame still holds more bits than the decision depth, so the frame after it
-/// always settles its end.
-const _: () = assert!(DECISION_DEPTH < CODED_BITS / 2);
+/// The smallest interleaver block still holds more bits than the decision depth, so the first
+/// block of a frame always settles the end of the frame before it.
+const _: () = assert!(DECISION_DEPTH < INTERLEAVER_ROWS * MIN_COLUMNS / 2);
 
 /// A frame [`FrameDecoder`] let go: its bytes and the coded bits its Viterbi overruled.
 #[derive(Clone, Copy)]
@@ -133,15 +140,19 @@ pub(super) struct FrameBytes<'a> {
     pub fec_corrected: u32,
 }
 
-/// Decodes the P-channel's one unbroken convolutional code a frame behind: each frame waits
-/// for the next, so its last signal unit gets the same decision depth as its first.
+/// Decodes the P-channel's one unbroken convolutional code an interleaver block behind: each
+/// frame waits for the first block of the next, so its last signal unit gets the same decision
+/// depth as its first.
 pub(super) struct FrameDecoder {
     columns: usize,
     info_bits: usize,
     code: ConvCode,
     stream: StreamViterbiK7,
+    /// The frame that ended and waits for the next to settle its last bits.
     held: Option<FrameHeader>,
+    /// The frame arriving, as far as its blocks came.
     incoming: Vec<f32>,
+    /// The held frame.
     received: Vec<f32>,
     quantized: Vec<Soft>,
     settled: Vec<bool>,
@@ -175,41 +186,49 @@ impl FrameDecoder {
         }
     }
 
-    /// Takes the next frame of the stream and lets go the one before it, whose end this frame
-    /// has now settled.
-    pub(super) fn push(
-        &mut self,
-        header: FrameHeader,
-        coded_soft: &[f32],
-    ) -> Option<FrameBytes<'_>> {
-        let block = INTERLEAVER_ROWS * self.columns;
-        self.incoming.clear();
-        for chunk in coded_soft.chunks_exact(block) {
-            deinterleave(chunk, self.columns, &mut self.incoming);
+    /// The coded bits of one interleaver block.
+    pub(super) const fn block_bits(&self) -> usize {
+        INTERLEAVER_ROWS * self.columns
+    }
+
+    /// Takes whole interleaver blocks of the frame arriving. The first lets go the frame
+    /// before, whose end it has now settled.
+    pub(super) fn push(&mut self, blocks: &[f32]) -> Option<FrameBytes<'_>> {
+        let from = self.incoming.len();
+        for block in blocks.chunks_exact(self.block_bits()) {
+            deinterleave(block, self.columns, &mut self.incoming);
         }
         self.quantized.clear();
         self.quantized
-            .extend(self.incoming.iter().map(|&soft| quantize(soft)));
+            .extend(self.incoming[from..].iter().map(|&soft| quantize(soft)));
         self.stream.push(&self.quantized, &mut self.settled);
+        let previous = self.held?;
         self.stream.settle(&mut self.settled);
-        let released = self
-            .held
-            .replace(header)
-            .and_then(|previous| Some((previous, self.release()?)));
+        let fec_corrected = self.release()?;
+        self.held = None;
+        Some(self.bytes_of(previous, fec_corrected))
+    }
+
+    /// Ends the frame arriving, which now waits for the first block of the next.
+    pub(super) fn end(&mut self, header: FrameHeader) {
+        self.held = Some(header);
         std::mem::swap(&mut self.incoming, &mut self.received);
-        released.map(|(previous, fec_corrected)| self.bytes_of(previous, fec_corrected))
+        self.incoming.clear();
     }
 
     /// Lets go the held frame with its end decided at the trellis edge, since no frame came to
-    /// continue it. The next frame starts a new stream.
+    /// continue it, and drops a frame cut short. The next frame starts a new stream.
     pub(super) fn finish(&mut self) -> Option<FrameBytes<'_>> {
-        let header = self.held.take()?;
-        self.stream.flush(&mut self.settled);
+        let held = self.held.take();
+        let fec_corrected = held.and_then(|_| {
+            self.stream.flush(&mut self.settled);
+            self.release()
+        });
         self.stream.reset();
-        let fec_corrected = self.release();
         self.settled.clear();
+        self.incoming.clear();
         self.state = None;
-        Some(self.bytes_of(header, fec_corrected?))
+        Some(self.bytes_of(held?, fec_corrected?))
     }
 
     /// Takes the frame in `received` off the front of the settled bits into `bytes`, returning
@@ -417,6 +436,20 @@ mod tests {
         })
     }
 
+    /// Feeds a whole frame a block at a time, returning the frame its blocks let go.
+    fn pushed(
+        decoder: &mut FrameDecoder,
+        header: FrameHeader,
+        coded: &[f32],
+    ) -> Option<(u8, Vec<u8>, u32)> {
+        let mut let_go = None;
+        for block in coded.chunks_exact(decoder.block_bits()) {
+            let_go = let_go.or(released(decoder.push(block)));
+        }
+        decoder.end(header);
+        let_go
+    }
+
     #[test]
     fn frame_roundtrip_both_rates() {
         for rate in [600u32, 1200] {
@@ -429,9 +462,7 @@ mod tests {
                     .collect();
                 let bits = encoder.encode(&bytes, frame);
                 assert_eq!(bits.len(), FRAME_BITS);
-                got.extend(released(
-                    decoder.push(header(frame), &antipodal(&bits[48..])),
-                ));
+                got.extend(pushed(&mut decoder, header(frame), &antipodal(&bits[48..])));
                 sent.push((frame, bytes, 0));
             }
             got.extend(released(decoder.finish()));
@@ -440,21 +471,35 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_waits_for_the_next_one_until_the_stream_breaks() {
+    fn a_frame_goes_on_the_first_block_of_the_next_or_when_the_stream_breaks() {
+        for rate in [600, 1200] {
+            let mut encoder = FrameEncoder::new(rate);
+            let mut decoder = FrameDecoder::new(rate);
+            let bytes = vec![0x5A; frame_bytes_for(rate)];
+            let mut frame = |counter| antipodal(&encoder.encode(&bytes, counter)[48..]);
+            let (first, second) = (frame(0), frame(1));
+            let (block, rest) = second.split_at(block_bits_for(rate));
+            assert!(pushed(&mut decoder, header(0), &first).is_none());
+            assert_eq!(released(decoder.push(block)), Some((0, bytes.clone(), 0)));
+            assert!(decoder.push(rest).is_none());
+            decoder.end(header(1));
+            assert_eq!(released(decoder.finish()), Some((1, bytes.clone(), 0)));
+            assert!(decoder.finish().is_none());
+            assert!(pushed(&mut decoder, header(2), &frame(2)).is_none());
+            assert_eq!(released(decoder.finish()).map(|frame| frame.1), Some(bytes));
+        }
+    }
+
+    #[test]
+    fn a_frame_cut_short_is_dropped_and_the_next_starts_a_new_stream() {
         let mut encoder = FrameEncoder::new(600);
         let mut decoder = FrameDecoder::new(600);
-        let bytes = vec![0x5A; frame_bytes_for(600)];
-        let mut frame = |counter| antipodal(&encoder.encode(&bytes, counter)[48..]);
-        let (first, second) = (frame(0), frame(1));
-        assert!(decoder.push(header(0), &first).is_none());
-        assert_eq!(
-            released(decoder.push(header(1), &second)),
-            Some((0, bytes.clone(), 0))
-        );
-        assert_eq!(released(decoder.finish()), Some((1, bytes.clone(), 0)));
+        let first = antipodal(&encoder.encode(&[0xC3; 72], 0)[48..]);
+        let second = antipodal(&encoder.encode(&[0x5A; 72], 1)[48..]);
+        assert!(decoder.push(&first[..block_bits_for(600)]).is_none());
         assert!(decoder.finish().is_none());
-        assert!(decoder.push(header(2), &frame(2)).is_none());
-        assert_eq!(released(decoder.finish()).map(|frame| frame.1), Some(bytes));
+        assert!(pushed(&mut decoder, header(1), &second).is_none());
+        assert_eq!(released(decoder.finish()), Some((1, vec![0x5A; 72], 0)));
     }
 
     /// Flips both coded bits of a frame's last pair, which an edge decode takes as the last bit
@@ -486,7 +531,7 @@ mod tests {
         let _ = encoder.encode(&[0xC3; 72], 0);
         let second = antipodal(&encoder.encode(&[0x5A; 72], 1)[48..]);
         let mut decoder = FrameDecoder::new(600);
-        assert!(decoder.push(header(1), &second).is_none());
+        assert!(pushed(&mut decoder, header(1), &second).is_none());
         assert_eq!(released(decoder.finish()), Some((1, vec![0x5A; 72], 0)));
     }
 
@@ -499,13 +544,13 @@ mod tests {
         let first = with_last_pair_flipped(1200, &encoder.encode(&first_bytes, 0)[48..]);
         let second = antipodal(&encoder.encode(&[0x3C; 72], 1)[48..]);
         let mut streamed = FrameDecoder::new(1200);
-        assert!(streamed.push(header(0), &first).is_none());
+        assert!(pushed(&mut streamed, header(0), &first).is_none());
         assert_eq!(
-            released(streamed.push(header(1), &second)).map(|frame| frame.1),
+            pushed(&mut streamed, header(1), &second).map(|frame| frame.1),
             Some(first_bytes.clone())
         );
         let mut edge = FrameDecoder::new(1200);
-        assert!(edge.push(header(0), &first).is_none());
+        assert!(pushed(&mut edge, header(0), &first).is_none());
         let at_edge = released(edge.finish()).map_or_default(|frame| frame.1);
         assert_eq!(at_edge[..71], first_bytes[..71]);
         assert_ne!(at_edge[71], first_bytes[71]);
@@ -538,8 +583,8 @@ mod tests {
             .collect()
     }
 
-    fn count_failures(failures: &mut [u32; 6], sent: &[u8], got: Option<FrameBytes<'_>>) {
-        let got = got.map_or_default(|frame| frame.bytes.to_vec());
+    fn count_failures(failures: &mut [u32; 6], sent: &[u8], got: Option<(u8, Vec<u8>, u32)>) {
+        let got = got.map_or_default(|frame| frame.1);
         for (index, failed) in failures.iter_mut().enumerate() {
             let range = index * 12..index * 12 + 12;
             *failed += u32::from(got.get(range.clone()) != sent.get(range));
@@ -555,7 +600,7 @@ mod tests {
             let previous = index
                 .checked_sub(1)
                 .map(|previous| frames[previous].0.as_slice());
-            let got = streamed.push(header(index as u8), soft);
+            let got = pushed(&mut streamed, header(index as u8), soft);
             if let Some(sent) = previous {
                 count_failures(&mut stream_failures, sent, got);
             }
@@ -563,8 +608,8 @@ mod tests {
         let mut edge = FrameDecoder::new(1200);
         let mut edge_failures = [0u32; 6];
         for (index, (sent, soft)) in frames.iter().enumerate() {
-            let _ = edge.push(header(index as u8), soft);
-            count_failures(&mut edge_failures, sent, edge.finish());
+            let _ = pushed(&mut edge, header(index as u8), soft);
+            count_failures(&mut edge_failures, sent, released(edge.finish()));
         }
         let worst_other = stream_failures[..5].iter().copied().max().unwrap_or(0);
         assert!(
@@ -639,12 +684,12 @@ mod tests {
         let mut encoder = FrameEncoder::new(1200);
         let mut decoder = FrameDecoder::new(1200);
         let bytes: Vec<u8> = (0..72).map(|index| index as u8 ^ 0x5A).collect();
-        assert!(decoder.push(header(0), &[-1.0; CODED_BITS]).is_none());
+        assert!(pushed(&mut decoder, header(0), &[-1.0; CODED_BITS]).is_none());
         let mut soft = antipodal(&encoder.encode(&bytes, 0)[48..]);
         for index in (5..soft.len()).step_by(40) {
             soft[index] = -soft[index];
         }
-        assert!(decoder.push(header(1), &soft).is_some());
+        assert!(pushed(&mut decoder, header(1), &soft).is_some());
         assert_eq!(released(decoder.finish()).map(|frame| frame.1), Some(bytes));
     }
 
@@ -657,14 +702,14 @@ mod tests {
                 .map(|index| (index as u8).wrapping_mul(13) ^ 0xA5)
                 .collect();
             let clean = antipodal(&encoder.encode(&bytes, 0)[48..]);
-            assert!(decoder.push(header(0), &clean).is_none());
+            assert!(pushed(&mut decoder, header(0), &clean).is_none());
             let mut noisy = antipodal(&encoder.encode(&bytes, 1)[48..]);
             let flips: Vec<usize> = (37..coded_bits_for(rate)).step_by(97).collect();
             for &index in &flips {
                 noisy[index] = -noisy[index];
             }
             assert_eq!(
-                released(decoder.push(header(1), &noisy)),
+                pushed(&mut decoder, header(1), &noisy),
                 Some((0, bytes.clone(), 0))
             );
             assert_eq!(

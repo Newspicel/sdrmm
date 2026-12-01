@@ -50,6 +50,15 @@ enum Front {
 }
 
 impl Front {
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    fn holding(mut self, block: usize) -> Self {
+        match &mut self {
+            Self::Carrier(detector) => detector.hold(block),
+            Self::Band(wideband) => wideband.hold(block),
+        }
+        self
+    }
+
     fn new(params: DectParams, frequency_hz: f64) -> Result<Self, ChannelError> {
         let (rfp, pp) = (params.sides.accepts_rfp(), params.sides.accepts_pp());
         Ok(match params.span {
@@ -151,7 +160,7 @@ impl NativeChannel for DectChannel {
         let rate = input_rate(params);
         check_rate(ctx, &DESCRIPTOR, rate)?;
         Ok(Self {
-            front: Front::new(params, settings.frequency_hz)?,
+            front: Front::new(params, settings.frequency_hz)?.holding(ctx.largest_block),
             tracker: station::Tracker::new(params.band),
             playout: voice::Playout::new(rate),
             bursts: Vec::new(),

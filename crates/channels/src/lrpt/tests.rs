@@ -24,7 +24,7 @@ const ROWS: u16 = 3;
 
 fn channel(mode: LrptMode) -> LrptChannel {
     LrptChannel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::new("lrpt", &LrptParams { mode }).expect("lrpt settings")),
     )
     .expect("builds")
@@ -242,18 +242,10 @@ fn a_retune_closes_the_picture_as_partial() {
 
 #[test]
 fn wrong_params_and_rates_are_rejected() {
+    assert!(LrptChannel::new(ChannelCtx::at(RATE), settings(ChannelParams::bare("nfm")),).is_err());
     assert!(
         LrptChannel::new(
-            ChannelCtx { input_rate: RATE },
-            settings(ChannelParams::bare("nfm")),
-        )
-        .is_err()
-    );
-    assert!(
-        LrptChannel::new(
-            ChannelCtx {
-                input_rate: 48_000.0
-            },
+            ChannelCtx::at(48_000.0),
             settings(ChannelParams::new("lrpt", &LrptParams::default()).expect("lrpt settings")),
         )
         .is_err()
@@ -360,7 +352,7 @@ fn a_recorded_meteor_m2_row_decodes_cleanly() {
     );
     assert_eq!(imagery.apids(), vec![64, 65, 68]);
     assert_eq!(imagery.packets_lost(), 0);
-    let drawn = VideoPicture::drawn(|picture| imagery.draw(picture));
+    let drawn = VideoPicture::drawn(|picture| imagery.draw(imagery.look(), 0, picture));
     let row = &drawn.luma[..8 * WIDTH];
     let mean = row.iter().map(|&v| f64::from(v)).sum::<f64>() / row.len() as f64;
     let spread = row
@@ -450,4 +442,77 @@ fn the_scope_sees_four_tight_qpsk_clusters() {
     assert!(tap.symbols.len() >= 2 * 100, "{} values", tap.symbols.len());
     assert_eq!(tap.symbol_rate, 72_000.0);
     assert!(tap.evm < 0.05, "EVM {}", tap.evm);
+}
+
+const PASS_ROWS: u16 = 96;
+
+/// Takes a pass of `rows` rows of blocks into a watched picture, a packet a block, and hands
+/// `seen` what each block put out.
+fn watch_pass(apids: &[u16], rows: u16, mut seen: impl FnMut(&Picture, &mut ChannelOutputs)) {
+    let scene = Scene::new(apids, rows);
+    let mut picture = Picture::new();
+    let mut out = ChannelOutputs::default();
+    for (at, packet) in packets(&scene, QUALITY, 0).iter().enumerate() {
+        picture.place(packet, at as u64, LrptMode::Oqpsk72, &mut out);
+        picture.progress(&mut out);
+        seen(&picture, &mut out);
+        out.reset();
+    }
+}
+
+#[test]
+fn a_redraw_of_a_long_pass_draws_only_the_rows_still_filling() {
+    for apids in [&DEFAULT_APIDS[..], &[66, 67, 68]] {
+        let mut viewer = sdrmm_decoder_test_support::Viewer::default();
+        watch_pass(apids, PASS_ROWS, |_, out| viewer.watch(out));
+        let lines = usize::from(PASS_ROWS) * super::jpeg::MCU_SIDE;
+        assert_eq!(viewer.redraws, usize::from(PASS_ROWS), "{apids:?}");
+        assert!(
+            viewer.shown > 40 * lines,
+            "{apids:?} showed {}",
+            viewer.shown
+        );
+        assert!(viewer.drawn <= 3 * lines, "{apids:?} drew {}", viewer.drawn);
+    }
+}
+
+#[test]
+fn the_live_view_shows_the_pass_as_the_held_channels_draw_it() {
+    let mut redraws = 0;
+    watch_pass(&DEFAULT_APIDS, 24, |picture, out| {
+        let Some(live) = out.video().last() else {
+            return;
+        };
+        let shown = picture.look.held().expect("a look once it draws");
+        let whole = VideoPicture::drawn(|drawn| picture.imagery.draw(shown, 0, drawn));
+        assert!(*live == whole, "redraw {redraws} at {} lines", live.height);
+        redraws += 1;
+    });
+    assert!(redraws >= 24, "{redraws} redraws");
+}
+
+#[test]
+fn a_packet_for_a_row_taken_for_settled_draws_the_pass_whole_again() {
+    let scene = Scene::new(&DEFAULT_APIDS, 4);
+    let packets = packets(&scene, QUALITY, 0);
+    let mut picture = Picture::new();
+    let mut out = ChannelOutputs::default();
+    let mut from = Vec::new();
+    for packet in packets.iter().chain(&packets[..1]).chain(packets.last()) {
+        picture.place(packet, 0, LrptMode::Oqpsk72, &mut out);
+        let rows = picture.imagery.rows();
+        let shown = picture
+            .look
+            .at(rows, &mut picture.feed, || picture.imagery.look());
+        if let Some(redraw) = picture
+            .feed
+            .extend(&mut out, rows, picture.imagery.settled())
+        {
+            from.push(redraw.from);
+            picture.imagery.draw(shown, redraw.from, redraw.picture);
+        }
+        out.reset();
+    }
+    assert_eq!(from.last(), Some(&0), "drew from {from:?}");
+    assert!(from[..from.len() - 1].iter().any(|&line| line > 0));
 }

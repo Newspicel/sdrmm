@@ -242,7 +242,7 @@ export function Canvas() {
         minZoom={MIN_ZOOM}
         maxZoom={MAX_ZOOM}
         proOptions={{ hideAttribution: true }}
-        className="min-h-0 flex-1 bg-bg"
+        className="min-h-0 flex-1 !overflow-clip bg-bg"
       >
         <Background variant={BackgroundVariant.Dots} gap={grid.step} size={1} className="!bg-bg" />
         <PeerLayer nodes={nodes} />

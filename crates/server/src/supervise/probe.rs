@@ -8,9 +8,12 @@ use std::{
     },
 };
 
+use futures::FutureExt;
 use tokio::sync::Notify;
 
 use super::{Inner, Supervisor, lock};
+
+pub(crate) const INJECTED: &str = "a panic injected by a test";
 
 #[derive(Default)]
 pub(crate) struct Probe {
@@ -30,8 +33,16 @@ pub(super) async fn crashable(probe: &Probe, work: impl Future<Output = ()>) {
     probe.runs.fetch_add(1, Ordering::AcqRel);
     tokio::select! {
         biased;
-        () = probe.crash.notified() => panic!("a panic injected by a test"),
+        () = probe.crash.notified() => panic!("{INJECTED}"),
         () = work => {}
+    }
+}
+
+impl Probe {
+    /// Counts a run of a thread's work, and panics if a test crashed the part since its last.
+    pub(super) fn begin(&self) {
+        self.runs.fetch_add(1, Ordering::AcqRel);
+        assert!(self.crash.notified().now_or_never().is_none(), "{INJECTED}");
     }
 }
 
@@ -44,11 +55,10 @@ impl Supervisor {
             .collect()
     }
 
-    /// Makes the running part `name` panic.
+    /// Makes the part `name` panic: a task where it runs or next starts, a thread when its work
+    /// next starts.
     pub(crate) fn crash(&self, name: &str) {
-        if let Some(probe) = lock(&self.inner.probes).get(name) {
-            probe.crash.notify_one();
-        }
+        register(&self.inner, name).crash.notify_one();
     }
 
     /// How often the part `name` started a run.

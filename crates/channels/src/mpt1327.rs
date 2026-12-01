@@ -30,7 +30,6 @@ use framer::Framer;
 const RATE: f64 = 48_000.0;
 pub(crate) const DEVIATION_HZ: f64 = 2_500.0;
 const CHANNEL_TAPS: usize = 65;
-const MIN_BANDWIDTH_HZ: f64 = 6_000.0;
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "mpt1327".to_owned(),
@@ -55,21 +54,7 @@ pub struct Mpt1327Channel {
 }
 
 fn params(settings: &ChannelSettings) -> Result<Mpt1327Params, ChannelError> {
-    sdrmm_decoder::settings_of::<Mpt1327Params>(settings)
-}
-
-fn check_params(params: &Mpt1327Params) -> Result<(), ChannelError> {
-    if params.bandwidth_hz.is_finite()
-        && params.bandwidth_hz >= MIN_BANDWIDTH_HZ
-        && params.bandwidth_hz < RATE
-    {
-        Ok(())
-    } else {
-        Err(ChannelError::InvalidSettings(format!(
-            "mpt1327 bandwidth must be in [{MIN_BANDWIDTH_HZ}, {RATE}) Hz, got {}",
-            params.bandwidth_hz
-        )))
-    }
+    sdrmm_decoder::settings_within(settings, mpt1327_form)
 }
 
 fn occupied_band(params: &Mpt1327Params) -> (f64, f64) {
@@ -77,9 +62,8 @@ fn occupied_band(params: &Mpt1327Params) -> (f64, f64) {
     (-half, half)
 }
 
-fn channel_filter(params: &Mpt1327Params) -> Result<FilterSpec, ChannelError> {
-    check_params(params)?;
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0))
+fn channel_filter(params: &Mpt1327Params) -> FilterSpec {
+    FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0)
 }
 
 impl NativeChannel for Mpt1327Channel {
@@ -89,11 +73,12 @@ impl NativeChannel for Mpt1327Channel {
 
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
-        check_params(&params(&settings)?)?;
+        params(&settings)?;
         Ok(Self {
-            ffsk: FfskDemod::new(RATE, DEVIATION_HZ, FfskTones::CCIR_1200),
+            ffsk: FfskDemod::new(RATE, DEVIATION_HZ, FfskTones::CCIR_1200)
+                .holding(ctx.largest_block),
             framer: Framer::new(),
-            bits: Vec::new(),
+            bits: ctx.block(),
             rail: Mapping::natural(2),
             frames: Vec::new(),
         })
@@ -106,7 +91,7 @@ impl Channel for Mpt1327Channel {
         settings: ChannelSettings,
         _out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
-        check_params(&params(&settings)?)
+        params(&settings).map(drop)
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -145,7 +130,7 @@ fn mpt1327_trial() -> SignalTrial {
 
 pub(crate) fn mpt1327_decoder() -> Native<Mpt1327Params> {
     let decoder = Native::new::<Mpt1327Channel>(occupied_band)
-        .filter(channel_filter)
+        .filter(|params| Ok(channel_filter(params)))
         .signatures(mpt1327_signatures)
         .trial(mpt1327_trial)
         .form(mpt1327_form)

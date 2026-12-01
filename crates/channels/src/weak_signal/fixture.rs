@@ -1,7 +1,19 @@
 use super::*;
 use crate::builtin::fixtures::{Fixture, Positive, reads};
 use sdrmm_decoder::{Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel};
+use sdrmm_modem_test_support::ber::rng::Rng;
 use sdrmm_wire::ChannelParams;
+
+/// `len` samples of white Gaussian audio of `sigma`, repeatable by `seed`.
+pub(crate) fn white(len: usize, sigma: f32, seed: u64) -> Vec<f32> {
+    let mut rng = Rng::new(seed);
+    (0..len).map(|_| sigma * rng.normal() as f32).collect()
+}
+
+/// A whole number under `limit`.
+pub(crate) fn below(rng: &mut Rng, limit: u64) -> u64 {
+    rng.next_u64() % limit
+}
 
 /// A weak-signal channel that waits out its decode thread after every block.
 struct Settling<C>(C);

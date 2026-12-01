@@ -141,3 +141,35 @@ fn an_unchanged_patch_changes_nothing() {
     assert!(hub.apply(HashMap::new()).changed.is_empty());
     assert!(hub.status("sky").is_none());
 }
+
+#[tokio::test]
+async fn a_scan_that_crashes_reads_stopped_and_says_why() {
+    let state = AppState::new(
+        sdrmm_engine::Engine::new(None),
+        std::sync::Arc::new(crate::Store::open(None).expect("store")),
+    );
+    state
+        .sky_scans
+        .apply(HashMap::from([("sky".to_owned(), wiring())]));
+    let Ok(started) = state.sky_scans.act(&state, "sky", SurveyAction::Start) else {
+        panic!("a wired scan starts");
+    };
+    assert!(started.running);
+
+    state.supervisor.crash("sky scan");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        let status = state.sky_scans.status("sky").expect("status");
+        if !status.running {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "it still reads running");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert_eq!(
+        status.error,
+        Some(format!("Crashed: {}", crate::supervise::probe::INJECTED))
+    );
+    assert_eq!(state.supervisor.faults()[0].part, "sky scan");
+}

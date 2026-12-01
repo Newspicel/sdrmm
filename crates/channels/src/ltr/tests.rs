@@ -8,9 +8,7 @@ use crate::synth::ltr as tx;
 
 fn channel() -> LtrChannel {
     LtrChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(ChannelParams::new("ltr", &LtrParams::default()).expect("ltr settings")),
     )
     .expect("ltr channel")

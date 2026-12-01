@@ -13,6 +13,8 @@ use super::interleave;
 const SELECTIVITY_TAPS: usize = 101;
 const SELECTIVITY_CUTOFF: f64 = 0.7 * SYMBOL_RATE;
 const ACARS_FILL: u8 = 0xFF;
+/// Bursts one block may finish without the list of them growing.
+const BURSTS_HELD: usize = 8;
 
 pub struct Vdl2Frame {
     pub avlc: AvlcFrame,
@@ -41,12 +43,20 @@ pub struct Vdl2Decoder {
 }
 
 impl Vdl2Decoder {
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.filtered.reserve(block);
+        self.demod.hold(block);
+        self
+    }
+
     pub fn new(input_rate: f64) -> Self {
         Self {
             selectivity: selectivity(SELECTIVITY_CUTOFF / input_rate),
             filtered: Vec::new(),
             demod: Vdl2Demod::new(input_rate),
-            bursts: Vec::new(),
+            bursts: Vec::with_capacity(BURSTS_HELD),
             rs: interleave::vdl2_rs(),
             reassembly: Reassembly::new(),
             samples_seen: 0,
@@ -65,6 +75,12 @@ impl Vdl2Decoder {
 
     pub fn points(&self) -> &[Complex<f32>] {
         self.demod.points()
+    }
+
+    /// The samples its demodulator holds room for.
+    #[cfg(test)]
+    pub fn room(&self) -> usize {
+        self.demod.room()
     }
 
     pub fn freq_skew_hz(&self) -> f32 {

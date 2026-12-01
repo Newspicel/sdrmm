@@ -396,7 +396,7 @@ mod tests {
     }
 
     fn channel(ais_channel: AisChannel) -> AisChannelRx {
-        AisChannelRx::new(ChannelCtx { input_rate: RATE }, ais_settings(ais_channel)).unwrap()
+        AisChannelRx::new(ChannelCtx::at(RATE), ais_settings(ais_channel)).unwrap()
     }
 
     fn report() -> PositionReport {
@@ -800,10 +800,7 @@ mod tests {
             &mut ChannelOutputs::default(),
         );
         assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
-        let built = AisChannelRx::new(
-            ChannelCtx { input_rate: RATE },
-            settings(ChannelParams::bare("am")),
-        );
+        let built = AisChannelRx::new(ChannelCtx::at(RATE), settings(ChannelParams::bare("am")));
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
     }
 
@@ -889,12 +886,7 @@ mod tests {
 
     #[test]
     fn wrong_input_rate_is_rejected() {
-        let built = AisChannelRx::new(
-            ChannelCtx {
-                input_rate: 240_000.0,
-            },
-            ais_settings(AisChannel::A),
-        );
+        let built = AisChannelRx::new(ChannelCtx::at(240_000.0), ais_settings(AisChannel::A));
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
     }
 

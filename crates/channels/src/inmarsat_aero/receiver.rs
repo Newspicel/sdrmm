@@ -28,6 +28,11 @@ impl BurstReceiver {
         }
     }
 
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub(super) fn hold(&mut self, block: usize) {
+        self.channel.reserve(block);
+    }
+
     pub(super) fn process(
         &mut self,
         input: &[Complex<f32>],
@@ -75,6 +80,12 @@ impl CircuitReceiver {
             samples: 0,
             last_voice: None,
         }
+    }
+
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub(super) fn hold(&mut self, block: usize) {
+        self.demod.hold(block);
+        self.soft.reserve(block);
     }
 
     pub(super) fn process(&mut self, input: &[Complex<f32>], out: &mut Vec<CircuitEvent>) {

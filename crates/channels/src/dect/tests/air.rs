@@ -24,9 +24,7 @@ const HANDSET_TONE_HZ: f64 = 1_700.0;
 
 fn build(params: DectParams, frequency_hz: f64) -> DectChannel {
     DectChannel::new(
-        ChannelCtx {
-            input_rate: input_rate(params),
-        },
+        ChannelCtx::at(input_rate(params)),
         ChannelSettings {
             frequency_hz,
             ..settings(ChannelParams::of(&params).expect("dect settings"))

@@ -312,20 +312,26 @@ impl Picture {
         self.line * self.timing.rows_per_line >= self.height
     }
 
-    fn draw(&self, picture: &mut VideoPicture) {
-        let pixels = usize::from(self.width) * usize::from(self.height);
-        picture.draw_from(
-            self.width,
-            self.height,
-            &self.luma[..pixels],
-            &self.rgb[..pixels * 3],
-        );
+    /// Draws the rows from `from` on, black below those decoded, on `picture`, which carries
+    /// the rows above.
+    fn draw(&self, from: usize, picture: &mut VideoPicture) {
+        let width = usize::from(self.width);
+        let rows = picture.lines_from(self.width, self.height, from);
+        let start = rows.first * width;
+        let decoded = (usize::from(self.decoded_lines) * width).max(start);
+        rows.luma[..decoded - start].copy_from_slice(&self.luma[start..decoded]);
+        rows.rgb.as_flattened_mut()[..(decoded - start) * 3]
+            .copy_from_slice(&self.rgb[start * 3..decoded * 3]);
     }
 
     /// Redraws the live view once the lines scanned so far make it due.
     fn redraw(&mut self, out: &mut ChannelOutputs) {
-        if let Some(shown) = self.feed.redraw(out, usize::from(self.line)) {
-            self.draw(shown);
+        let scanned = usize::from(self.line);
+        if let Some(shown) = self
+            .feed
+            .extend(out, scanned, usize::from(self.decoded_lines))
+        {
+            self.draw(shown.from, shown.picture);
         }
     }
 
@@ -603,7 +609,7 @@ impl SstvChannel {
         self.seq = self.seq.wrapping_add(1);
         let elapsed = self.track.head.saturating_sub(self.picture.started);
         let duration_ms = (elapsed as f64 * 1_000.0 / self.rate) as u32;
-        let picture = VideoPicture::drawn(|picture| self.picture.draw(picture));
+        let picture = VideoPicture::drawn(|picture| self.picture.draw(0, picture));
         out.events.push(DecoderEvent::of(&SstvPicture {
             seq: self.seq,
             mode: self.picture.timing.mode,
@@ -631,10 +637,10 @@ impl NativeChannel for SstvChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let p = params(&settings)?;
         Ok(Self {
-            carrier: Carrier::new(p.modulation, ctx.input_rate),
+            carrier: Carrier::new(p.modulation, ctx.input_rate).holding(ctx.largest_block),
             modulation: p.modulation,
             demod: FmDemod::new(ctx.input_rate, 1.0),
-            freq: Vec::new(),
+            freq: ctx.block(),
             track: Track::new(),
             runs: RunTracker::new(ctx.input_rate),
             rate: ctx.input_rate,
@@ -776,7 +782,7 @@ mod tests {
 
     fn channel(p: SstvParams) -> SstvChannel {
         SstvChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(&p).expect("settings")),
         )
         .expect("builds")
@@ -1238,19 +1244,14 @@ mod tests {
             &mut ChannelOutputs::default(),
         );
         assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
-        let built = SstvChannel::new(
-            ChannelCtx { input_rate: RATE },
-            settings(ChannelParams::bare("other")),
-        );
+        let built = SstvChannel::new(ChannelCtx::at(RATE), settings(ChannelParams::bare("other")));
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
     }
 
     #[test]
     fn wrong_input_rate_is_rejected() {
         let built = SstvChannel::new(
-            ChannelCtx {
-                input_rate: 48_000.0,
-            },
+            ChannelCtx::at(48_000.0),
             settings(ChannelParams::new("sstv", &SstvParams::default()).expect("sstv settings")),
         );
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
@@ -1391,5 +1392,57 @@ mod tests {
         assert!(!chan.picture.active);
         assert_eq!(out.images().len(), 1, "the cut picture was lost");
         assert!(!out.images()[0].complete);
+    }
+
+    #[test]
+    fn a_redraw_copies_only_the_rows_scanned_since() {
+        let mode = SstvMode::MartinM1;
+        let mut iq = transmission(mode, &bars(mode), RATE);
+        iq.extend_from_slice(&tail(2_000.0));
+        let mut chan = channel(SstvParams::default());
+        let mut out = ChannelOutputs::default();
+        let mut viewer = sdrmm_decoder_test_support::Viewer::default();
+        let mut images = Vec::new();
+        for block in iq.chunks(4_096) {
+            out.reset();
+            chan.process(block, &mut out);
+            viewer.watch(&mut out);
+            images.extend(out.drain_images());
+        }
+        let height = usize::from(mode.size().1);
+        assert_eq!(viewer.redraws, height / 8);
+        assert_eq!(viewer.shown, viewer.redraws * height);
+        let copied = viewer.drawn - viewer.black;
+        assert!(copied <= height, "copied {copied} rows of {height}");
+        assert!(images[0].complete);
+    }
+
+    #[test]
+    fn the_live_view_keeps_the_rows_it_carries_as_scanned() {
+        let mode = SstvMode::MartinM1;
+        let mut iq = transmission(mode, &bars(mode), RATE);
+        iq.extend_from_slice(&tail(2_000.0));
+        let mut chan = channel(SstvParams::default());
+        let mut out = ChannelOutputs::default();
+        let mut live = Vec::new();
+        let mut images = Vec::new();
+        for block in iq.chunks(4_096) {
+            out.reset();
+            chan.process(block, &mut out);
+            live.extend(out.video().iter().cloned());
+            images.extend(out.drain_images());
+        }
+        let done = &images[0].picture;
+        let row = 3 * usize::from(done.width);
+        for (redraw, shown) in live.iter().enumerate() {
+            let scanned = 8 * (redraw + 1) * row;
+            assert!(
+                shown.rgb[..scanned] == done.rgb[..scanned],
+                "redraw {redraw}"
+            );
+            assert!(shown.rgb[scanned..].iter().all(|&level| level == 0));
+            assert_eq!(shown.luma.len() * 3, shown.rgb.len());
+        }
+        assert_eq!(live.len(), usize::from(done.height) / 8);
     }
 }

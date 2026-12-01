@@ -5,9 +5,7 @@ use super::*;
 
 fn channel(params: DtmfParams) -> DtmfChannel {
     DtmfChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(ChannelParams::of(&params).expect("dtmf settings")),
     )
     .expect("dtmf channel")

@@ -484,15 +484,11 @@ fn a_failed_retune_puts_back_only_what_it_touched() {
     }
 }
 
-fn noise(lanes: usize, seed: &mut u64) -> Vec<Vec<Complex<f32>>> {
-    let mut next = || {
-        *seed = seed
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        ((*seed >> 40) as f32 / (1u64 << 24) as f32) - 0.5
-    };
+fn noise(lanes: u32, block: u32) -> Vec<Vec<Complex<f32>>> {
     (0..lanes)
-        .map(|_| (0..BLOCK).map(|_| Complex::new(next(), next())).collect())
+        .map(|lane| {
+            sdrmm_decoder_test_support::complex_noise(2 * (lanes * block + lane) + 1, 0.5, BLOCK)
+        })
         .collect()
 }
 
@@ -541,9 +537,8 @@ fn df_yaw_gate_fires_on_derived_rates() {
     let mut report = sdrmm_array::reserved_reading(&params);
     let mut bearings = vec![sdrmm_array::df::reserved_bearing(8); 2];
     let mut readings: Vec<DfReading> = Vec::new();
-    let mut seed = 7;
     for index in 0..200i64 {
-        let rendered = noise(5, &mut seed);
+        let rendered = noise(5, index as u32);
         let views: Vec<&[Complex<f32>]> = rendered.iter().map(Vec::as_slice).collect();
         let capture_ns = host_ns(0) + index * BLOCK_NS;
         let block = ArrayBlock {
@@ -901,6 +896,130 @@ fn replugging_the_anchor_keeps_the_array_and_its_lane_outputs() {
     );
     while log.pop().is_some() {}
     wait_for("a block after the replug", || log.pop());
+    engine.remove_array(ARRAY).expect("the array stops");
+    engine.remove_device_set(ds).expect("closes");
+}
+
+#[cfg(feature = "probe")]
+fn sent_by(engine: &Engine, radio: u32) -> sdrmm_wire::TransmitStatus {
+    engine
+        .snapshot()
+        .device_sets
+        .into_iter()
+        .find(|set| set.id == radio)
+        .and_then(|set| set.transmit)
+        .expect("an armed transmitter")
+}
+
+#[cfg(feature = "probe")]
+fn sends_on(engine: &Engine, radio: u32, what: &str) -> sdrmm_wire::TransmitStatus {
+    let before = sent_by(engine, radio).samples;
+    wait_for(what, || {
+        let now = sent_by(engine, radio);
+        assert_eq!(now.error, None, "{what}");
+        (now.samples > before + 500_000).then_some(now)
+    })
+}
+
+#[cfg(feature = "probe")]
+#[test]
+fn a_transmitter_fed_from_a_lane_output_waits_out_a_replug_of_the_anchor() {
+    use crate::transmit::{TransmitRequest, TransmitSource};
+
+    const SENT_HZ: f64 = 446_000_000.0;
+    let (engine, ds) = bench();
+    engine
+        .apply_array(kraken_spec(ds))
+        .expect("the array starts");
+    let spec = ProcessorSpec {
+        params: probe_params(1),
+        lane_ports: vec!["out".to_owned()],
+        ..probe_spec("probe-feed")
+    };
+    engine.apply_processor(&spec).expect("the probe starts");
+    let lane = engine.snapshot().device_sets[0].virtual_lanes[0].clone();
+    let radio = engine
+        .create_device_set("virtual:halfduplex")
+        .expect("a radio to send from");
+    let tuned = DeviceSettings {
+        center_hz: Some(SENT_HZ),
+        tuning: Some(sdrmm_wire::Tuning::Manual),
+        ..DeviceSettings::default()
+    };
+    engine.patch_device(radio, tuned).expect("tuned");
+    let request = TransmitRequest {
+        node: "tx".to_owned(),
+        source: TransmitSource::Lane {
+            device_set: ds,
+            stream: lane.stream,
+        },
+        settings: sdrmm_wire::TransmitSettings {
+            frequency_hz: Some(SENT_HZ),
+            ..sdrmm_wire::TransmitSettings::default()
+        },
+    };
+    engine.arm_transmitter(radio, &request).expect("armed");
+    let before = sends_on(&engine, radio, "before the replug");
+
+    engine.mark_device_fault(ds, sdrmm_device::DeviceError::Io("pulled".to_owned()));
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        sent_by(&engine, radio).error,
+        None,
+        "the outage ended the transmitter"
+    );
+    engine.reconnect(ds);
+    let after = sends_on(&engine, radio, "after the replug");
+    assert!(
+        after.underruns > before.underruns,
+        "the outage counts as an underrun"
+    );
+
+    engine.remove_array(ARRAY).expect("the array stops");
+    wait_for("the transmitter to hear its lane closed", || {
+        sent_by(&engine, radio)
+            .error
+            .filter(|said| said == "its source stopped")
+    });
+    engine.remove_device_set(radio).expect("closes");
+    engine.remove_device_set(ds).expect("closes");
+}
+
+#[cfg(feature = "probe")]
+#[test]
+fn a_hunt_on_a_lane_output_waits_out_a_replug_of_the_anchor() {
+    let (engine, ds) = bench();
+    engine
+        .apply_array(kraken_spec(ds))
+        .expect("the array starts");
+    let spec = ProcessorSpec {
+        params: probe_params(1),
+        lane_ports: vec!["out".to_owned()],
+        ..probe_spec("probe-hunt")
+    };
+    engine.apply_processor(&spec).expect("the probe starts");
+    let lane = engine.snapshot().device_sets[0].virtual_lanes[0].clone();
+    let channel = engine
+        .add_channel(ds, lane.stream, nfm_at(lane.center_hz))
+        .expect("a channel on the lane output");
+    engine
+        .start_hunt(ds, sdrmm_wire::HuntSettings::for_channel(channel))
+        .expect("hunting");
+    let hunt = |engine: &Engine| engine.snapshot().device_sets[0].hunts[0].clone();
+    let read = wait_for("a reading", || {
+        Some(hunt(&engine).readings).filter(|n| *n > 2)
+    });
+
+    engine.mark_device_fault(ds, sdrmm_device::DeviceError::Io("pulled".to_owned()));
+    assert_eq!(
+        hunt(&engine).error.as_deref(),
+        Some(crate::reattach::AWAITING_RADIO)
+    );
+    engine.reconnect(ds);
+    wait_for("a reading after the replug", || {
+        let now = hunt(&engine);
+        (now.error.is_none() && now.readings > read + 2).then_some(())
+    });
     engine.remove_array(ARRAY).expect("the array stops");
     engine.remove_device_set(ds).expect("closes");
 }

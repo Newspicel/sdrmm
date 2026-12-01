@@ -278,12 +278,7 @@ fn start(
     band: &Band,
 ) -> Result<Live, ChannelError> {
     let front = ChannelFront::new(&settings.params, rate, band.center_hz)?;
-    let channel = create(
-        ChannelCtx {
-            input_rate: descriptor.input_rate_hz,
-        },
-        settings,
-    )?;
+    let channel = create(ChannelCtx::at(descriptor.input_rate_hz), settings)?;
     Ok(Live {
         type_id: descriptor.type_id.clone(),
         center_hz: band.center_hz,

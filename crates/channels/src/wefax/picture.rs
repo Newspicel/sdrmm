@@ -89,18 +89,23 @@ impl Picture {
         format!("IOC {} · {} LPM", self.ioc.value(), self.lpm.value())
     }
 
-    /// Redraws the live view once it is due.
+    /// Redraws the live view once it is due. A scanned line never changes, so the redraw
+    /// draws only the lines the picture it lands on does not carry yet.
     pub(super) fn redraw(&mut self, out: &mut ChannelOutputs) {
-        if let Some(shown) = self.feed.redraw(out, usize::from(self.decoded)) {
-            self.draw(shown);
+        let lines = usize::from(self.decoded);
+        if let Some(shown) = self.feed.extend(out, lines, lines) {
+            self.draw(shown.from, shown.picture);
         }
     }
 
-    pub(super) fn draw(&self, picture: &mut VideoPicture) {
-        picture.draw_grey(
-            self.width(),
-            self.decoded,
-            &self.luma[..self.width * usize::from(self.decoded)],
-        );
+    /// Draws the chart from line `from` on, onto a picture that carries the lines above.
+    pub(super) fn draw(&self, from: usize, picture: &mut VideoPicture) {
+        let lines = picture.lines_from(self.width(), self.decoded, from);
+        let scanned = self.width * usize::from(self.decoded);
+        let grey = &self.luma[lines.first * self.width..scanned];
+        lines.luma.copy_from_slice(grey);
+        for (pixel, &level) in lines.rgb.iter_mut().zip(grey) {
+            *pixel = [level; 3];
+        }
     }
 }

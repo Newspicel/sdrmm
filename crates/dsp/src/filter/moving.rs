@@ -28,6 +28,11 @@ where
         }
     }
 
+    /// Makes room for inputs of up to `input` samples, so the first one grows nothing.
+    pub fn hold(&mut self, input: usize) {
+        self.quads.reserve(input);
+    }
+
     #[must_use]
     pub fn width(&self) -> usize {
         self.width

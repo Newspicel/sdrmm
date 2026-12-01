@@ -1,12 +1,15 @@
 use std::{
     collections::{HashMap, HashSet},
+    fmt::Display,
+    hash::Hash,
     sync::{Arc, Mutex},
 };
 
-use sdrmm_engine::Engine;
+use sdrmm_engine::{EndedTake, Engine, FinalizedRecording, Taken};
 use sdrmm_wire::{
-    AUDIO_PORT, AudioFrom, AudioRoute, BASEBAND_PORT, IQ_PORT, NodeBody, NodeKind, PatchGraph,
-    RecorderNode, ResolvedPatch, StateScope, StateSnapshot,
+    AUDIO_PORT, AudioFrom, AudioRecordingStatus, AudioRoute, BASEBAND_PORT, IQ_PORT, NodeBody,
+    NodeKind, PatchGraph, PatchNode, PreRollStatus, RecorderNode, RecordingStatus, ResolvedPatch,
+    ServerEvent, StateScope, StateSnapshot,
 };
 
 use crate::{
@@ -27,6 +30,10 @@ pub(crate) struct Hooks {
 const ONE_TAKE_PER_CHANNEL: &str = "Records each channel once";
 const ONE_TAKE_PER_RADIO: &str = "Another recorder holds this radio";
 const ONE_HISTORY_PER_RADIO: &str = "Another recorder holds this radio's pre-roll";
+const BASEBAND_TAKE: &str = "Baseband recording";
+const AUDIO_TAKE: &str = "Audio recording";
+const IQ_TAKE: &str = "IQ recording";
+const EXPORT: &str = "Network export";
 
 /// Where a recorder's take comes from: a radio channel, or a voice the server carries.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -65,34 +72,42 @@ struct WantedAudio {
 struct Tick<'a> {
     engine: &'a Arc<Engine>,
     hooks: &'a Hooks,
+    graph: &'a PatchGraph,
     finished: bool,
     moved_iq: bool,
     refusals: &'a mut Refusals,
 }
 
-/// Starts and stops every take the patch's recorders ask for. What the engine refuses lands on
-/// the recorders that asked.
+/// Starts and stops every take the patch's recorders ask for. What the engine refuses, and the
+/// fault a take's file ended in, land on the recorders that asked.
 pub(crate) fn reconcile(
     engine: &Arc<Engine>,
     resolved: &Resolved,
     hooks: &Hooks,
     refusals: &mut Refusals,
 ) {
+    let cut = engine.take_ended();
     let snapshot = engine.snapshot();
     let (graph, patch) = (&resolved.graph, &resolved.patch);
     let audio = wanted_audio(graph, patch, refusals);
     let iq = wanted_iq(graph, patch, refusals);
     let history = wanted_history(graph, patch, refusals);
+    let wired = Wired {
+        encoded: wired_encoded(graph, patch),
+        baseband: wired_baseband(graph, patch),
+    };
     let mut tick = Tick {
         engine,
         hooks,
+        graph,
         finished: false,
         moved_iq: false,
         refusals,
     };
+    tick.cut(cut, &wired);
     tick.audio(&audio, &snapshot);
-    tick.encoded(&wanted_encoded(graph, patch), &snapshot);
-    tick.baseband(&wanted_baseband(graph, patch), &snapshot);
+    tick.encoded(&wired.encoded, &snapshot);
+    tick.baseband(&wired.baseband, &snapshot);
     tick.history(&history, &snapshot);
     tick.iq(&iq, &snapshot);
     tick.finish();
@@ -114,9 +129,7 @@ impl Tick<'_> {
                     .stop_audio_recording(&take.node, *device_set, *channel),
                 Heard::Voice(voice) => self.engine.stop_voice_recording(&take.node, voice),
             };
-            if self.refusals.outcome([&take.node], stopped).is_some() {
-                self.finished = true;
-            }
+            self.ended(AUDIO_TAKE, [&take.node], stopped);
         }
         for (take, want) in wanted {
             if current.get(take) == Some(&want.route.fx) {
@@ -145,47 +158,110 @@ impl Tick<'_> {
         }
     }
 
-    fn baseband(&mut self, wanted: &HashMap<(u32, u32), Vec<String>>, snapshot: &StateSnapshot) {
+    fn baseband(&mut self, wired: &HashMap<(u32, u32), Askers>, snapshot: &StateSnapshot) {
         let current = running_baseband(snapshot);
-        for &(device_set, channel) in current.iter().filter(|key| !wanted.contains_key(*key)) {
-            match self
-                .engine
-                .stop_channel_baseband_recording(device_set, channel)
-            {
-                Ok(_) => self.finished = true,
-                Err(error) => {
-                    tracing::warn!(device_set, channel, %error, "could not stop a baseband recording");
-                }
-            }
+        for key in unasked(&current, wired) {
+            let stopped = self.engine.stop_channel_baseband_recording(key.0, key.1);
+            self.ended(BASEBAND_TAKE, wired_to(wired.get(key)), stopped);
         }
-        let missing = wanted.iter().filter(|(key, _)| !current.contains(*key));
-        for (&(device_set, channel), nodes) in missing {
+        for (&(device_set, channel), askers) in missing(&current, wired) {
             let started = self
                 .engine
                 .start_channel_baseband_recording(device_set, channel);
-            self.refusals.outcome(nodes, started);
+            self.refusals.outcome(&askers.on, started);
         }
     }
 
-    fn encoded(&mut self, wanted: &HashMap<String, Vec<String>>, snapshot: &StateSnapshot) {
+    fn encoded(&mut self, wired: &HashMap<String, Askers>, snapshot: &StateSnapshot) {
         let current = running_encoded(snapshot);
-        for encoder in current
-            .iter()
-            .filter(|encoder| !wanted.contains_key(*encoder))
-        {
-            match self.engine.stop_encoder_baseband_recording(encoder) {
-                Ok(_) => self.finished = true,
-                Err(error) => {
-                    tracing::warn!(encoder, %error, "could not stop an encoder recording");
+        for encoder in unasked(&current, wired) {
+            let stopped = self.engine.stop_encoder_baseband_recording(encoder);
+            self.ended(BASEBAND_TAKE, wired_to(wired.get(encoder)), stopped);
+        }
+        for (encoder, askers) in missing(&current, wired) {
+            let started = self.engine.start_encoder_baseband_recording(encoder);
+            self.refusals.outcome(&askers.on, started);
+        }
+    }
+
+    /// Takes the end of every take and export the engine cut itself since the last pass.
+    fn cut(&mut self, cut: Vec<EndedTake>, wired: &Wired) {
+        for take in cut {
+            match &take.taken {
+                Taken::ChannelBaseband {
+                    device_set,
+                    channel,
+                } => {
+                    let askers = wired.baseband.get(&(*device_set, *channel));
+                    self.closed(BASEBAND_TAKE, wired_to(askers), take.fault);
+                }
+                Taken::EncoderBaseband(encoder) => {
+                    let askers = wired.encoded.get(encoder);
+                    self.closed(BASEBAND_TAKE, wired_to(askers), take.fault);
+                }
+                Taken::Audio { recorder } => self.closed(AUDIO_TAKE, [recorder], take.fault),
+                Taken::Iq { recorder } => self.closed(IQ_TAKE, recorder, take.fault),
+                Taken::NetworkExport { node } => {
+                    if let Some(fault) = &take.fault {
+                        self.faulted(EXPORT, [node], fault);
+                    }
                 }
             }
         }
-        let missing = wanted
-            .iter()
-            .filter(|(encoder, _)| !current.contains(*encoder));
-        for (encoder, nodes) in missing {
-            let started = self.engine.start_encoder_baseband_recording(encoder);
-            self.refusals.outcome(nodes, started);
+    }
+
+    /// Takes the answer to a stop: the engine's refusal, or how the take's file ended. True
+    /// if the take stopped.
+    fn ended(
+        &mut self,
+        kind: &str,
+        nodes: impl IntoIterator<Item = impl AsRef<str>>,
+        stopped: Result<impl Closed, impl Display>,
+    ) -> bool {
+        match stopped {
+            Ok(take) => {
+                self.closed(kind, nodes, take.fault());
+                true
+            }
+            Err(refused) => {
+                self.faulted(kind, nodes, &refused.to_string());
+                false
+            }
+        }
+    }
+
+    /// Takes the end of a take whose file closed, with the fault it closed in.
+    fn closed(
+        &mut self,
+        kind: &str,
+        nodes: impl IntoIterator<Item = impl AsRef<str>>,
+        fault: Option<String>,
+    ) {
+        self.finished = true;
+        if let Some(fault) = fault {
+            self.faulted(kind, nodes, &fault);
+        }
+    }
+
+    /// Puts what went wrong with a take on those of `nodes` in the patch, or tells every
+    /// client when none is.
+    fn faulted(
+        &mut self,
+        kind: &str,
+        nodes: impl IntoIterator<Item = impl AsRef<str>>,
+        fault: &str,
+    ) {
+        let mut landed = false;
+        for node in nodes {
+            if self.graph.node(node.as_ref()).is_some() {
+                self.refusals.refuse(node.as_ref(), fault);
+                landed = true;
+            }
+        }
+        if !landed {
+            self.engine.emit_event(ServerEvent::Error {
+                message: format!("{kind}: {fault}"),
+            });
         }
     }
 
@@ -196,8 +272,10 @@ impl Tick<'_> {
                 continue;
             }
             let dropped = self.engine.drop_pre_roll(device_set, &hold.node);
-            if let Some(status) = self.refusals.outcome([&hold.node], dropped) {
-                self.finished |= status.capture.is_some();
+            if let Some(held) = self.refusals.outcome([&hold.node], dropped)
+                && held.capture.is_some()
+            {
+                self.closed(IQ_TAKE, [&hold.node], held.error);
             }
         }
         for (&device_set, want) in wanted {
@@ -217,17 +295,14 @@ impl Tick<'_> {
             if wanted.get(&device_set) == Some(take) {
                 continue;
             }
-            let stopped = match take.held_by() {
-                Some(node) => self
-                    .engine
-                    .stop_pre_roll_capture(device_set, node)
-                    .map(drop),
-                None => self.engine.stop_recording(device_set).map(drop),
+            let stopped = if let Some(node) = take.held_by() {
+                let stopped = self.engine.stop_pre_roll_capture(device_set, node);
+                self.ended(IQ_TAKE, &take.node, stopped)
+            } else {
+                let stopped = self.engine.stop_recording(device_set);
+                self.ended(IQ_TAKE, &take.node, stopped)
             };
-            if self.refusals.outcome(&take.node, stopped).is_some() {
-                self.finished = true;
-                self.moved_iq = true;
-            }
+            self.moved_iq |= stopped;
         }
         for (&device_set, take) in wanted {
             if current.get(&device_set) == Some(take) {
@@ -277,7 +352,7 @@ fn skips_silence(body: &NodeBody) -> bool {
     matches!(body, NodeBody::AudioRecorder(recorder) if recorder.skip_silence)
 }
 
-fn switched_on(graph: &PatchGraph, kind: NodeKind) -> impl Iterator<Item = &sdrmm_wire::PatchNode> {
+fn switched_on(graph: &PatchGraph, kind: NodeKind) -> impl Iterator<Item = &PatchNode> {
     graph
         .nodes
         .iter()
@@ -364,20 +439,111 @@ fn running_encoded(snapshot: &StateSnapshot) -> HashSet<String> {
         .collect()
 }
 
-/// The encoders a recorder records, each with the recorders that asked for it.
-fn wanted_encoded(graph: &PatchGraph, patch: &ResolvedPatch) -> HashMap<String, Vec<String>> {
-    let mut wanted: HashMap<String, Vec<String>> = HashMap::new();
-    for recorder in switched_on(graph, NodeKind::Recorder) {
+/// The recorders wired to one baseband. Those switched on ask for its take.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Askers {
+    on: Vec<String>,
+    off: Vec<String>,
+}
+
+impl Askers {
+    fn add(&mut self, recorder: &PatchNode) {
+        let side = if recording(&recorder.body) {
+            &mut self.on
+        } else {
+            &mut self.off
+        };
+        side.push(recorder.id.clone());
+    }
+
+    fn wanted(&self) -> bool {
+        !self.on.is_empty()
+    }
+
+    fn all(&self) -> impl Iterator<Item = &String> {
+        self.on.iter().chain(&self.off)
+    }
+}
+
+/// The running takes no recorder asks for.
+fn unasked<'a, K: Eq + Hash>(
+    running: &'a HashSet<K>,
+    wired: &'a HashMap<K, Askers>,
+) -> impl Iterator<Item = &'a K> {
+    running
+        .iter()
+        .filter(|take| !wired.get(*take).is_some_and(Askers::wanted))
+}
+
+/// The takes a recorder asks for that do not run.
+fn missing<'a, K: Eq + Hash>(
+    running: &'a HashSet<K>,
+    wired: &'a HashMap<K, Askers>,
+) -> impl Iterator<Item = (&'a K, &'a Askers)> {
+    wired
+        .iter()
+        .filter(|(take, askers)| askers.wanted() && !running.contains(*take))
+}
+
+/// Every recorder wired to a baseband, asking for its take or not.
+fn wired_to(askers: Option<&Askers>) -> impl Iterator<Item = &String> {
+    askers.into_iter().flat_map(Askers::all)
+}
+
+/// The recorders wired to each baseband the patch offers.
+struct Wired {
+    encoded: HashMap<String, Askers>,
+    baseband: HashMap<(u32, u32), Askers>,
+}
+
+/// A take a stop closed, as the engine answers the stop.
+trait Closed {
+    /// The fault its file ended in.
+    fn fault(self) -> Option<String>;
+}
+
+impl Closed for RecordingStatus {
+    fn fault(self) -> Option<String> {
+        self.error
+    }
+}
+
+impl Closed for AudioRecordingStatus {
+    fn fault(self) -> Option<String> {
+        self.error
+    }
+}
+
+impl Closed for FinalizedRecording {
+    fn fault(self) -> Option<String> {
+        self.error
+    }
+}
+
+impl Closed for PreRollStatus {
+    fn fault(self) -> Option<String> {
+        self.error
+    }
+}
+
+fn recorders(graph: &PatchGraph) -> impl Iterator<Item = &PatchNode> {
+    graph
+        .nodes
+        .iter()
+        .filter(|node| node.body.kind() == NodeKind::Recorder)
+}
+
+/// The encoders a recorder is wired to, each with those recorders.
+fn wired_encoded(graph: &PatchGraph, patch: &ResolvedPatch) -> HashMap<String, Askers> {
+    let mut wired: HashMap<String, Askers> = HashMap::new();
+    for recorder in recorders(graph) {
         for feed in patch.feeds(&recorder.id, BASEBAND_PORT) {
             if let Some(sdrmm_wire::Tap::Node { node, .. }) = &feed.tap {
-                wanted
-                    .entry(node.clone())
-                    .or_default()
-                    .push(recorder.id.clone());
+                wired.entry(node.clone()).or_default().add(recorder);
             }
         }
     }
-    wanted
+    wired
 }
 
 fn running_baseband(snapshot: &StateSnapshot) -> HashSet<(u32, u32)> {
@@ -393,22 +559,22 @@ fn running_baseband(snapshot: &StateSnapshot) -> HashSet<(u32, u32)> {
         .collect()
 }
 
-/// The channels a recorder records, each with the recorders that asked for it.
-fn wanted_baseband(graph: &PatchGraph, patch: &ResolvedPatch) -> HashMap<(u32, u32), Vec<String>> {
-    let mut wanted: HashMap<(u32, u32), Vec<String>> = HashMap::new();
-    for recorder in switched_on(graph, NodeKind::Recorder) {
+/// The channels a recorder is wired to, each with those recorders.
+fn wired_baseband(graph: &PatchGraph, patch: &ResolvedPatch) -> HashMap<(u32, u32), Askers> {
+    let mut wired: HashMap<(u32, u32), Askers> = HashMap::new();
+    for recorder in recorders(graph) {
         let channels = patch
             .feeds(&recorder.id, BASEBAND_PORT)
             .iter()
             .flat_map(|feed| feed.tap.iter().flat_map(sdrmm_wire::Tap::channels));
         for addr in channels {
-            wanted
+            wired
                 .entry((addr.device_set, addr.channel))
                 .or_default()
-                .push(recorder.id.clone());
+                .add(recorder);
         }
     }
-    wanted
+    wired
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -878,6 +1044,372 @@ mod tests {
         tick(&engine, &resolved(None, &engine), &hooks);
         let closed = running(&engine, ch);
         assert!(!closed.iq && !closed.baseband && closed.audio == 0);
+        engine.remove_device_set(ds).expect("close");
+    }
+
+    fn take_status(error: Option<&str>) -> RecordingStatus {
+        RecordingStatus {
+            file: "bb.sigmf-data".to_owned(),
+            stream: 0,
+            node: None,
+            started_at: String::new(),
+            samples: 0,
+            bytes: 0,
+            overruns: 0,
+            error: error.map(str::to_owned),
+        }
+    }
+
+    /// A snapshot showing baseband takes the engine does not hold, so it refuses to stop them.
+    fn phantom_takes(engine: &Engine, ch: u32) -> StateSnapshot {
+        let mut snapshot = engine.snapshot();
+        let channel = snapshot.device_sets[0]
+            .channels
+            .iter_mut()
+            .find(|channel| channel.id == ch)
+            .expect("channel");
+        channel.baseband_recording = Some(take_status(None));
+        snapshot.node_streams.push(sdrmm_wire::NodeStream {
+            node: "enc".to_owned(),
+            baseband_recording: Some(take_status(None)),
+            ..sdrmm_wire::NodeStream::default()
+        });
+        snapshot
+    }
+
+    fn told_to_clients(events: &mut tokio::sync::broadcast::Receiver<ServerEvent>) -> Vec<String> {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                ServerEvent::Error { message } => Some(message),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn audio_status(error: Option<&str>) -> AudioRecordingStatus {
+        AudioRecordingStatus {
+            node: "audio".to_owned(),
+            fx: None,
+            file: "audio.wav".to_owned(),
+            started_at: String::new(),
+            channels: 1,
+            frames: 0,
+            bytes: 0,
+            error: error.map(str::to_owned),
+        }
+    }
+
+    fn iq_status(error: Option<&str>) -> FinalizedRecording {
+        FinalizedRecording {
+            stem: "rec".into(),
+            stream: 0,
+            started_at: String::new(),
+            samples: 0,
+            bytes: 0,
+            overruns: 0,
+            error: error.map(str::to_owned),
+        }
+    }
+
+    fn tick_on<'a>(
+        engine: &'a Arc<Engine>,
+        hooks: &'a Hooks,
+        resolved: &'a Resolved,
+        refusals: &'a mut Refusals,
+    ) -> Tick<'a> {
+        Tick {
+            engine,
+            hooks,
+            graph: &resolved.graph,
+            finished: false,
+            moved_iq: false,
+            refusals,
+        }
+    }
+
+    fn cut(taken: Taken, fault: Option<&str>) -> EndedTake {
+        EndedTake {
+            taken,
+            fault: fault.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_stop_puts_the_fault_its_file_ended_in_on_its_recorder() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let (engine, ds, _) = radio(&dir);
+        let hooks = hooks();
+        let resolved = resolved(Some(patch(false)), &engine);
+        let mut events = engine.subscribe_events();
+        let mut refusals = Refusals::default();
+        let mut tick = tick_on(&engine, &hooks, &resolved, &mut refusals);
+
+        let refused: Result<AudioRecordingStatus, _> = Err("not recording");
+        assert!(!tick.ended(AUDIO_TAKE, ["audio"], refused));
+        assert!(!tick.finished, "a stop that failed finished a file");
+        let clean: Result<_, String> = Ok(audio_status(None));
+        assert!(tick.ended(AUDIO_TAKE, ["audio"], clean));
+        assert!(tick.finished);
+        let broken: Result<_, String> = Ok(audio_status(Some("short write")));
+        assert!(tick.ended(AUDIO_TAKE, ["audio"], broken));
+        let broken: Result<_, String> = Ok(iq_status(Some("disk full")));
+        assert!(tick.ended(IQ_TAKE, Some("iq"), broken));
+
+        assert_eq!(
+            refusals.iter().collect::<Vec<_>>(),
+            [
+                ("audio", "not recording"),
+                ("audio", "short write"),
+                ("iq", "disk full")
+            ]
+        );
+        assert!(told_to_clients(&mut events).is_empty());
+        engine.remove_device_set(ds).expect("close");
+    }
+
+    #[test]
+    fn a_fault_with_no_recorder_on_the_canvas_is_told_to_every_client() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let (engine, ds, _) = radio(&dir);
+        let hooks = hooks();
+        let resolved = resolved(Some(patch(false)), &engine);
+        let mut events = engine.subscribe_events();
+        let mut refusals = Refusals::default();
+        let mut tick = tick_on(&engine, &hooks, &resolved, &mut refusals);
+
+        let deleted: Result<_, String> = Ok(audio_status(Some("short write")));
+        tick.ended(AUDIO_TAKE, ["deleted"], deleted);
+        let unowned: Result<_, String> = Ok(iq_status(Some("disk full")));
+        tick.ended(IQ_TAKE, None::<&str>, unowned);
+
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert_eq!(
+            told_to_clients(&mut events),
+            ["Audio recording: short write", "IQ recording: disk full"]
+        );
+        engine.remove_device_set(ds).expect("close");
+    }
+
+    #[test]
+    fn a_take_the_engine_cut_lands_on_the_recorders_wired_to_it() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let (engine, ds, ch) = radio(&dir);
+        let hooks = hooks();
+        let resolved = resolved(Some(patch(false)), &engine);
+        let wired = Wired {
+            encoded: HashMap::from([(
+                "enc".to_owned(),
+                Askers {
+                    on: vec!["iq".to_owned()],
+                    off: Vec::new(),
+                },
+            )]),
+            baseband: wired_baseband(&resolved.graph, &resolved.patch),
+        };
+        let channel = Taken::ChannelBaseband {
+            device_set: ds,
+            channel: ch,
+        };
+        let recorder = |node: &str| Taken::Audio {
+            recorder: node.to_owned(),
+        };
+        let mut events = engine.subscribe_events();
+        let mut refusals = Refusals::default();
+        let mut tick = tick_on(&engine, &hooks, &resolved, &mut refusals);
+
+        tick.cut(vec![cut(recorder("audio"), None)], &wired);
+        assert!(tick.finished, "a file the engine closed went unindexed");
+        assert!(tick.refusals.is_empty());
+        tick.cut(
+            vec![
+                cut(channel, Some("disk full")),
+                cut(Taken::EncoderBaseband("enc".to_owned()), Some("no room")),
+                cut(recorder("audio"), Some("short write")),
+                cut(Taken::EncoderBaseband("unwired".to_owned()), Some("lost")),
+            ],
+            &wired,
+        );
+
+        assert_eq!(
+            refusals.iter().collect::<Vec<_>>(),
+            [
+                ("audio", "short write"),
+                ("base", "disk full"),
+                ("iq", "no room")
+            ]
+        );
+        assert_eq!(told_to_clients(&mut events), ["Baseband recording: lost"]);
+        engine.remove_device_set(ds).expect("close");
+    }
+
+    #[test]
+    fn a_cut_iq_take_or_export_tells_its_own_node() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let (engine, ds, _) = radio(&dir);
+        let hooks = hooks();
+        let mut graph = patch(false);
+        graph
+            .nodes
+            .push(node("net", NodeBody::default_for(NodeKind::NetworkExport)));
+        let resolved = resolved(Some(graph), &engine);
+        let wired = Wired {
+            encoded: HashMap::new(),
+            baseband: HashMap::new(),
+        };
+        let export = |node: &str| Taken::NetworkExport {
+            node: node.to_owned(),
+        };
+        let iq = |recorder: Option<&str>| Taken::Iq {
+            recorder: recorder.map(str::to_owned),
+        };
+        let mut events = engine.subscribe_events();
+        let mut refusals = Refusals::default();
+        let mut tick = tick_on(&engine, &hooks, &resolved, &mut refusals);
+
+        tick.cut(vec![cut(export("net"), None)], &wired);
+        assert!(!tick.finished, "an export left a file to index");
+        tick.cut(vec![cut(iq(Some("iq")), None)], &wired);
+        assert!(tick.finished, "a file the engine closed went unindexed");
+        assert!(tick.refusals.is_empty());
+        tick.cut(
+            vec![
+                cut(iq(Some("iq")), Some("disk full")),
+                cut(iq(None), Some("lost")),
+                cut(export("net"), Some("peer gone")),
+                cut(export("deleted"), Some("peer gone")),
+            ],
+            &wired,
+        );
+
+        assert_eq!(
+            refusals.iter().collect::<Vec<_>>(),
+            [("iq", "disk full"), ("net", "peer gone")]
+        );
+        assert_eq!(
+            told_to_clients(&mut events),
+            ["IQ recording: lost", "Network export: peer gone"]
+        );
+        engine.remove_device_set(ds).expect("close");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_radio_removed_under_its_takes_says_on_their_recorders_how_they_ended() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let (engine, ds, _) = radio(&dir);
+        let hooks = hooks();
+        tick(&engine, &resolved(Some(patch(true)), &engine), &hooks);
+        std::fs::remove_dir_all(dir.path()).expect("the recordings folder went");
+
+        engine.remove_device_set(ds).expect("removed");
+        let mut events = engine.subscribe_events();
+        tick(&engine, &resolved(Some(patch(true)), &engine), &hooks);
+        let on_recorder = hooks.problems.of("iq");
+        assert_eq!(on_recorder.len(), 1, "{on_recorder:?}");
+        assert!(on_recorder[0].starts_with("recording "), "{on_recorder:?}");
+        let unwired = told_to_clients(&mut events);
+        assert_eq!(unwired.len(), 1, "{unwired:?}");
+        assert!(
+            unwired[0].starts_with("Baseband recording: recording "),
+            "the channel went with its radio, so no wire names a recorder: {unwired:?}"
+        );
+        assert!(engine.take_ended().is_empty());
+    }
+
+    #[test]
+    fn a_pass_takes_what_the_engine_cut_and_starts_what_is_still_asked() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let (engine, ds, ch) = radio(&dir);
+        let hooks = hooks();
+        tick(&engine, &resolved(Some(patch(true)), &engine), &hooks);
+        let waiting = engine.ended_waiting();
+
+        engine.remove_channel(ds, ch).expect("removed");
+        assert!(*waiting.borrow(), "the engine cut takes and told nobody");
+        let settings = sdrmm_decoder::default_settings("nfm").expect("nfm");
+        let again = engine
+            .add_channel_for(ds, 0, settings, Some("ch"))
+            .expect("channel");
+        tick(&engine, &resolved(Some(patch(true)), &engine), &hooks);
+
+        assert!(!*waiting.borrow());
+        assert!(engine.take_ended().is_empty());
+        let restarted = running(&engine, again);
+        assert!(restarted.baseband && restarted.audio == 1);
+        for recorder in ["base", "audio"] {
+            assert!(
+                hooks.problems.of(recorder).is_empty(),
+                "{recorder} shows a fault for a take that closed whole"
+            );
+        }
+        engine.remove_device_set(ds).expect("close");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_take_whose_file_cannot_close_says_so_on_its_recorder() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let (engine, ds, _) = radio(&dir);
+        let hooks = hooks();
+        tick(&engine, &resolved(Some(patch(true)), &engine), &hooks);
+        std::fs::remove_dir_all(dir.path()).expect("the recordings folder went");
+
+        tick(&engine, &resolved(Some(patch(false)), &engine), &hooks);
+        for recorder in ["iq", "base"] {
+            let told = hooks.problems.of(recorder);
+            assert_eq!(told.len(), 1, "{recorder}: {told:?}");
+            assert!(told[0].starts_with("recording "), "{told:?}");
+        }
+        engine.remove_device_set(ds).expect("close");
+    }
+
+    #[test]
+    fn a_baseband_stop_that_fails_lands_on_the_recorders_wired_to_it() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let (engine, ds, ch) = radio(&dir);
+        let hooks = hooks();
+        let resolved = resolved(Some(patch(false)), &engine);
+        let snapshot = phantom_takes(&engine, ch);
+        let encoded = HashMap::from([(
+            "enc".to_owned(),
+            Askers {
+                on: Vec::new(),
+                off: vec!["iq".to_owned()],
+            },
+        )]);
+        let mut events = engine.subscribe_events();
+        let mut refusals = Refusals::default();
+        let mut tick = tick_on(&engine, &hooks, &resolved, &mut refusals);
+        tick.baseband(&wired_baseband(&resolved.graph, &resolved.patch), &snapshot);
+        tick.encoded(&encoded, &snapshot);
+        assert!(!tick.finished, "a stop that failed finished a file");
+        let refused: Vec<&str> = refusals.iter().map(|(node, _)| node).collect();
+        assert_eq!(refused, ["base", "iq"]);
+        assert!(told_to_clients(&mut events).is_empty());
+        engine.remove_device_set(ds).expect("close");
+    }
+
+    #[test]
+    fn a_baseband_stop_that_fails_with_no_recorder_wired_is_told_to_every_client() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let (engine, ds, ch) = radio(&dir);
+        let hooks = hooks();
+        let mut unwired = patch(false);
+        unwired.edges.retain(|edge| edge.to.node != "base");
+        let resolved = resolved(Some(unwired), &engine);
+        let snapshot = phantom_takes(&engine, ch);
+        let mut events = engine.subscribe_events();
+        let mut refusals = Refusals::default();
+        let mut tick = tick_on(&engine, &hooks, &resolved, &mut refusals);
+        tick.baseband(&wired_baseband(&resolved.graph, &resolved.patch), &snapshot);
+        tick.encoded(&HashMap::new(), &snapshot);
+        assert!(refusals.is_empty(), "{refusals:?}");
+        let told = told_to_clients(&mut events);
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert!(
+            told.iter()
+                .all(|message| message.starts_with(BASEBAND_TAKE))
+        );
         engine.remove_device_set(ds).expect("close");
     }
 

@@ -80,10 +80,17 @@ impl CoherentCpmStream {
             turn: 0,
             before: Complex::new(0.0, 0.0),
             previous: Complex::new(0.0, 0.0),
-            chunk: Vec::new(),
-            filtered: Vec::new(),
+            chunk: Vec::with_capacity(sps),
+            filtered: Vec::with_capacity(sps),
             locked: Vec::new(),
         })
+    }
+
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.locked.reserve(block.div_ceil(self.sps) + 1);
+        self
     }
 
     pub fn process(&mut self, iq: &[Complex<f32>], out: &mut Vec<f32>) {

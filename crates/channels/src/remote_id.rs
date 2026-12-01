@@ -80,6 +80,14 @@ impl Front {
         })
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    fn holding(self, block: usize) -> Self {
+        match self {
+            Self::Bluetooth(front) => Self::Bluetooth(front.holding(block)),
+            Self::Wifi(wifi) => Self::Wifi(Box::new(wifi.holding(block))),
+        }
+    }
+
     fn rejected(&self) -> u32 {
         match self {
             Self::Bluetooth(front) => front.rejected(),
@@ -107,7 +115,7 @@ impl NativeChannel for RemoteIdChannel {
         Ok(Self {
             link: params.link,
             frequency_hz: settings.frequency_hz,
-            front: Front::new(params.link, settings.frequency_hz)?,
+            front: Front::new(params.link, settings.frequency_hz)?.holding(ctx.largest_block),
             tracker: Tracker::default(),
             mapping: Mapping::natural(2),
             grids: Grids::new().map_err(invalid)?,

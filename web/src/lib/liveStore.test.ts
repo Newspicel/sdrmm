@@ -10,6 +10,7 @@ import {
   observeLive,
   type RegisteredStore,
 } from "./liveStore";
+import { useRefusalStore } from "./refusals";
 import type { ServerEvent } from "./types";
 
 function event(type: string, data: unknown): ServerEvent {
@@ -60,6 +61,11 @@ const SEEDS: Readonly<Record<string, (node: string) => ServerEvent>> = {
   transcriber: (node) => status("TranscriberUpdate", node),
 };
 
+/** Stores the client fills by itself, seeded by the action that fills them. */
+const MADE: Readonly<Record<string, (node: string) => void>> = {
+  refusals: (node) => useRefusalStore.getState().flag(node, "Tune: held", "action", "Tune"),
+};
+
 const HELLO = event("Hello", { revision: 1, protocol: 1 });
 const SWITCHED = event("WorkspaceSwitched", {
   id: 2,
@@ -81,7 +87,12 @@ function seedEvent(name: string, node: string): ServerEvent {
 }
 
 function seed({ name, store }: RegisteredStore, node: string): void {
-  store.getState().observe(seedEvent(name, node));
+  const make = MADE[name];
+  if (make === undefined) {
+    store.getState().observe(seedEvent(name, node));
+  } else {
+    make(node);
+  }
   vi.runOnlyPendingTimers();
 }
 
@@ -101,7 +112,7 @@ describe("live stores", () => {
   it("each has a seed and a unique name", () => {
     const names = liveStores().map((live) => live.name);
     expect(new Set(names).size).toBe(names.length);
-    expect(names.toSorted()).toEqual(Object.keys(SEEDS).toSorted());
+    expect(names.toSorted()).toEqual([...Object.keys(SEEDS), ...Object.keys(MADE)].toSorted());
   });
 
   for (const [ending, end] of ENDS) {

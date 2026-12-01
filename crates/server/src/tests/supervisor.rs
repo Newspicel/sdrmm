@@ -7,8 +7,7 @@ use sdrmm_wire::ServerEvent;
 use tokio::sync::broadcast::{Receiver, error::TryRecvError};
 
 use super::*;
-
-const INJECTED: &str = "a panic injected by a test";
+use crate::supervise::probe::INJECTED;
 
 fn told(events: &mut Receiver<ServerEvent>, into: &mut BTreeSet<String>) {
     loop {

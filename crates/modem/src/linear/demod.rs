@@ -98,6 +98,19 @@ impl LinearDemod {
         self.stage.equaliser_resets()
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.hold(block);
+        self
+    }
+
+    /// [`Self::holding`] on a demodulator already in place.
+    pub fn hold(&mut self, block: usize) {
+        self.aligned.reserve(block);
+        self.filtered.reserve(block);
+    }
+
     pub fn process(&mut self, iq: &[Complex<f32>], out: &mut Vec<Complex<f32>>) {
         self.stagger.apply(iq, &mut self.aligned);
         self.matched.process(&self.aligned, &mut self.filtered);

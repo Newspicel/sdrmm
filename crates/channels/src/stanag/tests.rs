@@ -21,9 +21,7 @@ const SNR_DB: f64 = 10.0;
 fn channel() -> Tallied<StanagChannel> {
     Tallied::new(
         StanagChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(
                 ChannelParams::new("stanag", &StanagParams::default()).expect("stanag settings"),
             ),
@@ -230,9 +228,7 @@ fn a_modem_that_stops_is_reported_gone() {
 #[test]
 fn the_dial_frequency_places_the_carrier() {
     let mut channel = StanagChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         sdrmm_wire::ChannelSettings {
             frequency_hz: 8_502_000.0,
             ..settings(
@@ -250,9 +246,7 @@ fn the_dial_frequency_places_the_carrier() {
 fn settings_out_of_range_are_refused() {
     for window_s in [1, 13] {
         let refused = StanagChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(
                 ChannelParams::new("stanag", &StanagParams { window_s }).expect("stanag settings"),
             ),
@@ -260,9 +254,7 @@ fn settings_out_of_range_are_refused() {
         assert!(refused.is_err(), "{window_s}");
     }
     let wrong = StanagChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(ChannelParams::bare("other")),
     );
     assert!(wrong.is_err());

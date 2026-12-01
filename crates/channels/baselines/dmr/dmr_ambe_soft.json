@@ -5,7 +5,7 @@
       {
         "ebn0_db": 14.0,
         "errors": 604,
-        "trials": 578808
+        "trials": 589032
       },
       {
         "ebn0_db": 16.0,
@@ -39,8 +39,8 @@
     "points": [
       {
         "ebn0_db": 14.0,
-        "errors": 108,
-        "trials": 24117
+        "errors": 106,
+        "trials": 24543
       },
       {
         "ebn0_db": 16.0,
@@ -74,8 +74,8 @@
     "points": [
       {
         "ebn0_db": 14.0,
-        "errors": 15,
-        "trials": 24117
+        "errors": 17,
+        "trials": 24543
       },
       {
         "ebn0_db": 16.0,

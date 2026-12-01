@@ -134,6 +134,16 @@ pub fn bt03_link() -> Link {
 }
 
 #[must_use]
+pub fn bt03_alternating_link() -> Link {
+    alternating_link(0.3)
+}
+
+#[must_use]
+pub fn bt05_alternating_link() -> Link {
+    alternating_link(0.5)
+}
+
+#[must_use]
 pub fn bt05_link() -> Link {
     link(0.5)
 }
@@ -241,12 +251,12 @@ impl BurstRecipe {
         self.payload_symbols * self.payload_frames
     }
 
+    /// The stream runs on through the dead time behind the last burst: a receiver lets a burst
+    /// out only once it has seen it end.
     fn symbols(&self, payload: &[bool]) -> Vec<u8> {
         let frame = self.frame_symbols();
-        let mut symbols = framing::data_like_symbols(
-            frame * self.payload_frames + self.content(),
-            framing::DATA_LIKE_SEED,
-        );
+        let mut symbols =
+            framing::data_like_symbols(frame * (self.payload_frames + 1), framing::DATA_LIKE_SEED);
         for p in 0..self.payload_frames {
             let base = frame * (p + 1);
             symbols[base..base + UW24.len()].copy_from_slice(&UW24);
@@ -334,6 +344,9 @@ pub const BT03_GRID: &[f64] = &[
     14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0, 25.0, 26.0,
 ];
 pub const BT05_GRID: &[f64] = &[8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0];
+pub const BT03_ALTERNATING_GRID: &[f64] = &[
+    12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0, 25.0, 26.0,
+];
 
 pub const BT03_MLSE_GRID: &[f64] = &[
     8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0,
@@ -417,6 +430,20 @@ pub const MEASUREMENTS: &[Measurement] = &[
         bt05_stream_link,
         STREAM_GRID,
         BT05_STREAM_SEED,
+        framing::FULL_CAP,
+    ),
+    Measurement::committed(
+        BT03_AWGN_ALTERNATING,
+        bt03_alternating_link,
+        BT03_ALTERNATING_GRID,
+        BT03_SEED,
+        framing::FULL_CAP,
+    ),
+    Measurement::committed(
+        BT05_AWGN_ALTERNATING,
+        bt05_alternating_link,
+        BT05_GRID,
+        BT05_SEED,
         framing::FULL_CAP,
     ),
 ];

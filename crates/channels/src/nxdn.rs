@@ -166,8 +166,9 @@ impl NativeChannel for NxdnChannel {
         let p = params(&settings)?;
         let (baud, deviation, _) = shape(p.bandwidth);
         Ok(Self {
-            demod: c4fm_demod(&c4fm_params(ctx.input_rate, baud, deviation, RRC_ALPHA)),
-            symbols: Vec::new(),
+            demod: c4fm_demod(&c4fm_params(ctx.input_rate, baud, deviation, RRC_ALPHA))
+                .holding(ctx.largest_block),
+            symbols: ctx.block(),
             decoder: Decoder::new(
                 cipher_keys(&p.keys)?,
                 MbeDecoder::half_rate().with_chip(open_chip(p.vocoder.as_deref(), ChipRate::Half)?),
@@ -825,9 +826,7 @@ mod tests {
 
     fn channel(bandwidth: NxdnBandwidth) -> NxdnChannel {
         NxdnChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(
                 ChannelParams::new(
                     "nxdn",
@@ -844,9 +843,7 @@ mod tests {
 
     fn keyed_channel(keys: Vec<VoiceKey>) -> Result<NxdnChannel, ChannelError> {
         NxdnChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(
                 ChannelParams::new(
                     "nxdn",

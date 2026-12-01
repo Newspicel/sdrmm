@@ -40,6 +40,23 @@ pub(crate) fn iq_capacity(input_rate: f64, device_rate: f64) -> usize {
         + BLOCK_SLACK
 }
 
+/// What a decoder fed at `input_rate` off a radio at `device_rate` is told of its input.
+pub(crate) fn decoder_ctx(input_rate: f64, device_rate: f64) -> ChannelCtx {
+    ChannelCtx {
+        input_rate,
+        largest_block: iq_capacity(input_rate, device_rate),
+    }
+}
+
+/// Outputs with room for one block of what a channel on `settings` plays and reports, so its
+/// first block grows none.
+pub(crate) fn block_outputs(device_rate: f64, settings: &ChannelSettings) -> ChannelOutputs {
+    reserved_outputs(audio_capacity(
+        device_rate,
+        sdrmm_decoder::audio_channels(&settings.params),
+    ))
+}
+
 fn reserved_outputs(pcm_capacity: usize) -> ChannelOutputs {
     let mut outputs = ChannelOutputs::default();
     outputs.audio_pcm.reserve(pcm_capacity);
@@ -104,7 +121,7 @@ impl ChannelPublisher {
         let (spare, mut maker) = spare(
             Box::new(move |frequency_hz| {
                 tuned.frequency_hz = frequency_hz;
-                sdrmm_decoder::create(ChannelCtx { input_rate: rate }, &tuned)
+                sdrmm_decoder::create(decoder_ctx(rate, device_rate), &tuned)
             }),
             settings.frequency_hz,
         )

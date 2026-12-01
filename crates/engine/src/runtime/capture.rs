@@ -112,7 +112,8 @@ impl Lane {
         }));
     }
 
-    /// Starts the lane's DSP thread. If it panics, the radio faults with what it said.
+    /// Starts the lane's DSP thread. If it panics, the radio faults with what it said, and the
+    /// panic is filed too, so it stays shown once the radio is reattached.
     fn spawn(
         &mut self,
         name: String,
@@ -137,10 +138,14 @@ impl Lane {
         .map_err(|error| DeviceError::Io(format!("start spectrum publisher: {error}")))?;
         let retirement = Reclaimer::new(super::worker::Retired::release)
             .map_err(|error| DeviceError::Io(format!("start retirement worker: {error}")))?;
+        let filed = crate::supervise::reported(&name);
         let thread = Supervised::spawn(
             name,
             Latency::Critical,
-            move |fault| report_fatal(&fatal, DeviceError::Io(fault)),
+            move |fault| {
+                filed(fault.clone());
+                report_fatal(&fatal, DeviceError::Io(fault));
+            },
             move |stop| {
                 let shared = LaneShared {
                     meta,

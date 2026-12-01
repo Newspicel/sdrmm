@@ -204,8 +204,9 @@ impl NativeChannel for MdcChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         sdrmm_decoder::settings_of::<MdcParams>(&settings)?;
         Ok(Self {
-            demod: FfskDemod::new(RATE, DEVIATION_HZ, FfskTones::CCIR_1200),
-            symbols: Vec::new(),
+            demod: FfskDemod::new(RATE, DEVIATION_HZ, FfskTones::CCIR_1200)
+                .holding(ctx.largest_block),
+            symbols: ctx.block(),
             rail: Mapping::natural(2),
             framer: Framer::new(),
         })

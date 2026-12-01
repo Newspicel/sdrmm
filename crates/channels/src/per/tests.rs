@@ -16,7 +16,7 @@ fn tuned(params: PerParams) -> ChannelSettings {
 }
 
 fn channel(params: PerParams) -> Tallied<PerChannel> {
-    Tallied::new(PerChannel::new(ChannelCtx { input_rate: RATE }, tuned(params)).expect("builds"))
+    Tallied::new(PerChannel::new(ChannelCtx::at(RATE), tuned(params)).expect("builds"))
 }
 
 fn run(channel: &mut impl Channel, params: PerParams, iq: &[Complex<f32>]) -> Vec<PerReport> {
@@ -162,21 +162,13 @@ fn a_new_setting_starts_a_new_count() {
 
 #[test]
 fn settings_out_of_range_are_refused() {
-    let ctx = ChannelCtx { input_rate: RATE };
+    let ctx = ChannelCtx::at(RATE);
     let empty = PerParams {
         payload_bytes: 0,
         ..PerParams::default()
     };
     assert!(PerChannel::new(ctx, tuned(empty)).is_err());
-    assert!(
-        PerChannel::new(
-            ChannelCtx {
-                input_rate: 48_000.0
-            },
-            tuned(PerParams::default())
-        )
-        .is_err()
-    );
+    assert!(PerChannel::new(ChannelCtx::at(48_000.0), tuned(PerParams::default())).is_err());
     let mut channel = channel(PerParams::default());
     assert!(
         channel

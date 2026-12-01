@@ -308,7 +308,7 @@ impl NativeChannel for GoesHritChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         Ok(Self {
             params: params(&settings)?,
-            link: link()?,
+            link: link()?.holding(CHUNK),
             pictures: Pictures::new(),
             points: Vec::with_capacity(CHUNK),
         })

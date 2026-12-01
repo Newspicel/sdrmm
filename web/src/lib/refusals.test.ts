@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { connectionLost, forgetLiveNodes, observeLive } from "./liveStore";
 import {
   clearAction,
   flagAction,
@@ -79,6 +80,26 @@ describe("useRefusalStore", () => {
     clearAction("arr", "Calibrate");
     clearAction("other", "Calibrate");
     expect(listOf("arr")?.map((refusal) => refusal.source)).toEqual(["apply"]);
+  });
+
+  it("outlives a lost socket and a greeting, and ends with its workspace", () => {
+    useRefusalStore.getState().flag("arr", "Calibrate failed", "action");
+    connectionLost();
+    observeLive({ type: "Hello", data: { revision: 1, protocol: 1 } });
+    expect(listOf("arr")).toHaveLength(1);
+    observeLive({
+      type: "WorkspaceSwitched",
+      data: { id: 2, report: { bound: [], created: 0, opened: 0 } },
+    });
+    expect(listOf("arr")).toBeUndefined();
+  });
+
+  it("forgets a node that left the graph", () => {
+    const store = useRefusalStore.getState();
+    store.flag("gone", "Calibrate failed", "action");
+    store.flag("kept", "Calibrate failed", "action");
+    forgetLiveNodes(["gone"]);
+    expect(Object.keys(useRefusalStore.getState().byNode)).toEqual(["kept"]);
   });
 
   it("keeps a short list", () => {

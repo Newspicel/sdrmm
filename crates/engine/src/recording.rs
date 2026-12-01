@@ -5,11 +5,11 @@ use std::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc,
     },
-    thread::JoinHandle,
     time::{Duration, SystemTime},
 };
 
 use num_complex::Complex;
+use sdrmm_device::{Latency, Stop};
 use sdrmm_recorder::{SigmfError, SigmfWriter, meta_path, take_files};
 use sdrmm_wire::{PositionFix, RecordingStatus};
 
@@ -17,6 +17,7 @@ use crate::{
     EngineError,
     armed::{Armed, Writer},
     runtime::DSP_BLOCK,
+    supervise::{Received, receive},
 };
 
 const REC_QUEUE_SECONDS: f64 = 0.5;
@@ -242,6 +243,11 @@ impl<S> Take<S> {
     pub(crate) fn is_finished(&self) -> bool {
         self.writer.is_finished()
     }
+
+    #[cfg(test)]
+    pub(crate) const fn thread(&self) -> Option<&sdrmm_device::Supervised> {
+        self.writer.thread()
+    }
 }
 
 impl Take<RecordingShared> {
@@ -380,22 +386,27 @@ pub(crate) fn spawn_writer(
     writer: SigmfWriter,
     messages: mpsc::Receiver<RecMessage>,
     shared: Arc<RecordingShared>,
-) -> Result<JoinHandle<()>, EngineError> {
-    std::thread::Builder::new()
-        .name("sdrmm-rec".to_string())
-        .spawn(move || write_loop(writer, &messages, &shared))
-        .map_err(|e| EngineError::RecordingIo(format!("spawn recording writer thread: {e}")))
+) -> Result<Writer, EngineError> {
+    let failed = shared.clone();
+    Writer::spawn(
+        "sdrmm-rec",
+        Latency::Ordinary,
+        move |fault| failed.fail(fault),
+        move |stop| write_loop(writer, &messages, &shared, &stop),
+    )
+    .map_err(|e| EngineError::RecordingIo(format!("spawn recording writer thread: {e}")))
 }
 
 fn write_loop(
     mut writer: SigmfWriter,
     messages: &mpsc::Receiver<RecMessage>,
     shared: &RecordingShared,
+    stop: &Stop,
 ) {
     let mut center = writer.meta().captures.last().and_then(|c| c.frequency);
     let rate = writer.meta().global.sample_rate.unwrap_or(0.0);
     let mut seen: Option<Seen> = None;
-    while let Ok(message) = messages.recv() {
+    while let Received::Item(message) = receive(stop, messages, None) {
         let block = match message {
             RecMessage::Block(block) => block,
             RecMessage::Position(fix) => {
@@ -531,7 +542,7 @@ mod tests {
         let writer = SigmfWriter::create(&stem, 48_000.0, 100_000_000.0, "hw").unwrap();
         let (tap, messages, shared) = create_tap(48_000.0);
         let position = tap.position();
-        let handle = spawn_writer(writer, messages, shared.clone()).unwrap();
+        let mut handle = spawn_writer(writer, messages, shared.clone()).unwrap();
 
         let samples = block(16);
         assert!(tap.push(&samples, 0, 100_000_000.0));
@@ -539,7 +550,7 @@ mod tests {
         assert!(tap.push(&[], 32, 101_000_000.0), "empty slices are skipped");
         drop(tap);
         drop(position);
-        handle.join().unwrap();
+        assert!(handle.finish());
 
         assert_eq!(shared.samples(), 32);
         assert_eq!(shared.bytes(), 32 * sdrmm_recorder::BYTES_PER_SAMPLE);
@@ -559,7 +570,7 @@ mod tests {
         let writer = SigmfWriter::create(&stem, 48_000.0, 100_000_000.0, "hw").unwrap();
         let (tap, messages, shared) = create_tap(48_000.0);
         let position = tap.position();
-        let handle = spawn_writer(writer, messages, shared).unwrap();
+        let mut handle = spawn_writer(writer, messages, shared).unwrap();
         let resumed = SystemTime::UNIX_EPOCH + Duration::from_hours(500000);
 
         assert!(tap.push(&block(16), 0, 100_000_000.0));
@@ -567,7 +578,7 @@ mod tests {
         assert!(tap.push(&block(16), 56, 100_000_000.0));
         drop(tap);
         drop(position);
-        handle.join().unwrap();
+        assert!(handle.finish());
 
         let reader = SigmfReader::open(&stem).unwrap();
         assert_eq!(reader.total_samples(), 48);
@@ -589,7 +600,7 @@ mod tests {
         let writer = SigmfWriter::create(&stem, 1_000.0, 100_000_000.0, "hw").unwrap();
         let (tap, messages, shared) = create_tap(1_000.0);
         let position = tap.position();
-        let handle = spawn_writer(writer, messages, shared.clone()).unwrap();
+        let mut handle = spawn_writer(writer, messages, shared.clone()).unwrap();
         let origin = SystemTime::UNIX_EPOCH + Duration::from_hours(500000);
 
         assert!(tap.push_waiting(&block(100), 500, 100_000_000.0, Some(origin)));
@@ -599,7 +610,7 @@ mod tests {
         assert!(restarted.push_waiting(&block(100), 100, 101_000_000.0, Some(later)));
         drop(restarted);
         drop(position);
-        handle.join().unwrap();
+        assert!(handle.finish());
 
         let reader = SigmfReader::open(&stem).unwrap();
         assert_eq!(reader.total_samples(), 200);
@@ -619,7 +630,7 @@ mod tests {
         let writer = SigmfWriter::create(&stem, 48_000.0, 100_000_000.0, "hw").unwrap();
         let (tap, messages, shared) = create_tap(48_000.0);
         let position = tap.position();
-        let handle = spawn_writer(writer, messages, shared).unwrap();
+        let mut handle = spawn_writer(writer, messages, shared).unwrap();
         position
             .update(Some(PositionFix {
                 latitude: 52.52,
@@ -635,7 +646,7 @@ mod tests {
         assert!(tap.push(&block(16), 0, 100_000_000.0));
         drop(tap);
         drop(position);
-        handle.join().unwrap();
+        assert!(handle.finish());
 
         let reader = SigmfReader::open(&stem).unwrap();
         let capture = &reader.meta().captures[0];
@@ -652,7 +663,7 @@ mod tests {
         let writer = SigmfWriter::create(&stem, 48_000.0, 100_000_000.0, "hw").unwrap();
         let (tap, messages, shared) = create_tap(48_000.0);
         let position = tap.position();
-        let handle = spawn_writer(writer, messages, shared).unwrap();
+        let mut handle = spawn_writer(writer, messages, shared).unwrap();
         assert!(tap.push(&block(16), 0, 100_000_000.0));
         position
             .update(Some(PositionFix {
@@ -669,7 +680,7 @@ mod tests {
         assert!(tap.push(&block(16), 16, 100_000_000.0));
         drop(tap);
         drop(position);
-        handle.join().unwrap();
+        assert!(handle.finish());
 
         let reader = SigmfReader::open(&stem).unwrap();
         assert_eq!(reader.meta().captures.len(), 2);

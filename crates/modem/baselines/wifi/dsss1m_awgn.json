@@ -2,34 +2,24 @@
   "label": "802.11b dsss 1 mbit/s at 20 MS/s: barker correlation detector, differential dbpsk, long preamble, plcp crc, 100-byte payload with fcs, a missed frame counts every bit, uncoded BER, seed 0x1f11",
   "points": [
     {
+      "ebn0_db": 10.0,
+      "errors": 80000,
+      "trials": 140000
+    },
+    {
       "ebn0_db": 11.0,
       "errors": 80000,
-      "trials": 552800
+      "trials": 628000
     },
     {
       "ebn0_db": 12.0,
-      "errors": 60000,
-      "trials": 3000000
+      "errors": 80000,
+      "trials": 4151200
     },
     {
       "ebn0_db": 13.0,
-      "errors": 3200,
-      "trials": 3000000
-    },
-    {
-      "ebn0_db": 14.0,
-      "errors": 800,
-      "trials": 3000000
-    },
-    {
-      "ebn0_db": 15.0,
-      "errors": 0,
-      "trials": 3000000
-    },
-    {
-      "ebn0_db": 16.0,
-      "errors": 0,
-      "trials": 3000000
+      "errors": 80000,
+      "trials": 32500800
     }
   ]
 }

@@ -16,6 +16,8 @@ use sdrmm_wire::{radar::LIGHT_SPEED_M_S, radar::MAX_RADAR_TRACKS, radar::RadarUp
 #[cfg(test)]
 mod passive_radar {
     use super::*;
+    use sdrmm_decoder_test_support::{add_awgn, awgn};
+    use sdrmm_modem_test_support::ber::rng::Rng;
     use sdrmm_test_support::assert_no_alloc;
 
     type C32 = Complex<f32>;
@@ -62,24 +64,15 @@ mod passive_radar {
         }
     }
 
-    fn uniform(state: &mut u64) -> f64 {
-        *state ^= *state << 13;
-        *state ^= *state >> 7;
-        *state ^= *state << 17;
-        ((*state >> 11) as f64 + 0.5) / (1u64 << 53) as f64
-    }
-
-    fn gaussian(state: &mut u64) -> C32 {
-        let radius = (-uniform(state).ln()).sqrt() as f32;
-        C32::from_polar(radius, (TAU * uniform(state)) as f32)
-    }
+    /// Rail sigma of complex noise at unit power.
+    const UNIT_POWER: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
     fn random_fm(len: usize, seed: u64) -> Vec<C32> {
-        let mut state = seed;
+        let mut rng = Rng::new(seed);
         let (mut phase, mut drive) = (0.0f64, 0.0f64);
         (0..len)
             .map(|_| {
-                drive = 0.995 * drive + 0.1 * (uniform(&mut state) - 0.5);
+                drive = 0.995 * drive + 0.1 * (rng.uniform() - 0.5);
                 phase += drive;
                 C32::from_polar(1.0, phase as f32)
             })
@@ -109,34 +102,30 @@ mod passive_radar {
         let len = x.len();
         let direct = steering(200.0);
         let echo = steering(30.0);
-        let mut state = 99u64;
         (0..elements)
             .map(|element| {
-                (0..len)
+                let mut lane: Vec<C32> = (0..len)
                     .map(|n| {
-                        let mut value = x[n] * direct[element] * 100.0 + gaussian(&mut state);
+                        let mut value = x[n] * direct[element] * 100.0;
                         if target && element > 0 && n >= 35 {
                             let turn = C32::from_polar(1.0, (TAU * 30.0 * n as f64 / rate) as f32);
                             value += x[n - 35] * echo[element] * turn * 0.1;
                         }
                         value
                     })
-                    .collect()
+                    .collect();
+                add_awgn(&mut lane, UNIT_POWER, 99 + element as u64);
+                lane
             })
             .collect()
     }
 
     fn dab_scene(frames: usize) -> Vec<Vec<C32>> {
         let clean = sdrmm_modem_test_support::dab::random_frames(frames);
-        let mut state = 7u64;
-        let reference = clean
-            .iter()
-            .map(|&x| x + gaussian(&mut state) * 0.03)
-            .collect();
-        let surveillance = clean
-            .iter()
-            .map(|&x| x * C32::new(0.6, -0.8) + gaussian(&mut state) * 0.03)
-            .collect();
+        let mut reference = clean.clone();
+        let mut surveillance: Vec<C32> = clean.iter().map(|&x| x * C32::new(0.6, -0.8)).collect();
+        add_awgn(&mut reference, 0.03 * UNIT_POWER, 7);
+        add_awgn(&mut surveillance, 0.03 * UNIT_POWER, 8);
         vec![reference, surveillance]
     }
 
@@ -255,8 +244,7 @@ mod passive_radar {
             },
             ..PassiveRadarParams::default()
         };
-        let mut state = 5u64;
-        let wideband: Vec<C32> = (0..1_020_000).map(|_| gaussian(&mut state)).collect();
+        let wideband = awgn(1_020_000, UNIT_POWER, 5);
         let lanes = scene(&wideband, 5, rate, true);
         let plan = plan(&ctx, &params).unwrap();
         let mut front = FrontStage::new(&plan).unwrap();

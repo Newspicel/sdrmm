@@ -48,19 +48,7 @@ struct Rig {
     frame: LiveFrame,
     index: u64,
     taps: Taps,
-    _stage: StageGuard,
-}
-
-struct StageGuard(Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>);
-
-impl Drop for StageGuard {
-    fn drop(&mut self) {
-        if let Some((stop, handle)) = self.0.take() {
-            stop.store(true, Ordering::Release);
-            handle.thread().unpark();
-            let _ = handle.join();
-        }
-    }
+    _stage: Option<sdrmm_device::Supervised>,
 }
 
 fn rig(lanes: usize, frame: LiveFrame) -> Rig {
@@ -80,16 +68,16 @@ fn rig_with(lanes: usize, frame: LiveFrame, staged: bool) -> Rig {
         ports.push(port);
         writers.push(writer);
     }
-    let stop = Arc::new(AtomicBool::new(false));
     let (stage, handle) = if staged {
         let (stage, worker) = crate::array::correct::correction_stage(
             lanes,
-            stop.clone(),
+            Arc::default(),
             Arc::new(std::sync::OnceLock::new()),
         );
-        let handle = crate::array::correct::spawn_stage("sdrmm-test-stage".to_owned(), worker)
-            .expect("a stage");
-        (Some(stage), Some((stop, handle)))
+        let handle =
+            crate::array::correct::spawn_stage("sdrmm-test-stage".to_owned(), worker, |_| {})
+                .expect("a stage");
+        (Some(stage), Some(handle))
     } else {
         (None, None)
     };
@@ -113,7 +101,7 @@ fn rig_with(lanes: usize, frame: LiveFrame, staged: bool) -> Rig {
         frame,
         index: 0,
         taps: taps(3),
-        _stage: StageGuard(handle),
+        _stage: handle,
     }
 }
 
@@ -982,31 +970,52 @@ fn a_lost_lane_gates_every_host_on_sync() {
     assert_eq!(rig.status().lanes[1].sync, SyncState::Lost);
 }
 
+fn spawned(aggregator: Aggregator, board: &Arc<StatusBoard>) -> AggregatorThread {
+    spawn(
+        "sdrmm-array-test".to_owned(),
+        aggregator,
+        Arc::new(AtomicBool::new(false)),
+        crate::array::stops(board),
+    )
+    .expect("spawn")
+}
+
 #[test]
 fn a_panicking_aggregator_is_reported_as_stopped() {
     let rig = rig(2, frame(2));
-    let board = rig.board.clone();
-    let stop = Arc::new(AtomicBool::new(false));
-    let handle = spawn("sdrmm-array-test".to_owned(), rig.aggregator, stop).expect("spawn");
+    let thread = spawned(rig.aggregator, &rig.board);
     rig.queue
         .send(Command::Hold(Box::new(|| panic!("the aggregator broke"))))
         .expect("queued");
-    handle.thread().unpark();
+    thread.thread().expect("a running thread").unpark();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !handle.is_finished() {
+    while thread.alive() {
         assert!(Instant::now() < deadline, "the aggregator never stopped");
         std::thread::sleep(Duration::from_millis(5));
     }
-    let exit = handle.join().expect("caught");
-    assert!(exit.hosts.is_empty());
+    assert!(
+        thread.stop().is_none(),
+        "a panicked aggregator hands nothing back"
+    );
     let mut status = ArrayStatus::default();
-    board.fill(&mut status);
+    rig.board.fill(&mut status);
     assert_eq!(
         status.failure,
         Some(ArrayFailure::Stopped {
-            message: "the aggregator broke".to_owned()
+            message: "sdrmm-array-test panicked: the aggregator broke".to_owned()
         })
     );
+}
+
+#[test]
+fn a_stopped_aggregator_hands_its_lanes_back() {
+    let rig = rig(2, frame(2));
+    let exit = spawned(rig.aggregator, &rig.board).stop().expect("an exit");
+    assert_eq!(exit.feeds.len(), 2);
+    assert!(exit.feeds.iter().all(Option::is_some));
+    let mut status = ArrayStatus::default();
+    rig.board.fill(&mut status);
+    assert_eq!(status.failure, None);
 }
 
 #[cfg(feature = "probe")]

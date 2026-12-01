@@ -301,6 +301,39 @@ fn real_acquisition_starts_on_the_symbol_centres_at_any_offset() {
 }
 
 #[test]
+fn a_burst_that_ends_before_the_span_fills_is_timed_over_what_arrived() {
+    let syms = symbols(30, 0x1234_5678);
+    for eighth in 0..8 {
+        let real = real_part(&bpsk(&syms, 4.0, f64::from(eighth) / 8.0));
+        let mut sync = SymbolSync::new(4.0, 0.02).with_acquisition(32);
+        let mut out = Vec::new();
+        sync.process_real(&real, &mut out);
+        assert!(out.is_empty(), "symbols came out before any estimate");
+        sync.process_real_held(&[], &mut out);
+        let out: Vec<_> = out.into_iter().map(|v| Complex::new(v, 0.0)).collect();
+        assert!(
+            alignment(&syms, &out, 8).is_some(),
+            "offset {eighth}/8: no alignment from the eighth symbol on"
+        );
+    }
+}
+
+#[test]
+fn a_burst_under_half_the_span_keeps_the_clock_it_found() {
+    let real = real_part(&bpsk(&symbols(30, 0x1234_5678), 4.0, 0.5));
+    let stray = &real[..28];
+    let mut plain = SymbolSync::new(4.0, 0.02);
+    let mut expected = Vec::new();
+    plain.process_real(stray, &mut expected);
+    plain.process_real_held(&[], &mut expected);
+    let mut sync = SymbolSync::new(4.0, 0.02).with_acquisition(32);
+    let mut got = Vec::new();
+    sync.process_real(stray, &mut got);
+    sync.process_real_held(&[], &mut got);
+    assert_eq!(expected, got);
+}
+
+#[test]
 fn real_samples_are_timed_exactly_like_their_complex_twins() {
     let signal = bpsk(&symbols(600, 0x0bad_f00d), 4.0, 0.37);
     let real = real_part(&signal);

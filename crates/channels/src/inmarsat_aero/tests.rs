@@ -8,7 +8,7 @@ use super::{
     InmarsatAeroChannel, acars_block,
     decoder::{AeroChannelDecoder, AeroEvent, INPUT_RATE},
     frame::FrameEncoder,
-    frame::{FRAME_BITS, FrameHeader},
+    frame::{CODED_BITS, FRAME_BITS, FrameHeader, block_bits_for},
     framer::{DecodedFrame, FrameSink, Framer, MergeTiming},
     modulate::modulate,
     oqpsk::{self, HrFramer, hr_frame_bits, modulate_oqpsk},
@@ -18,27 +18,11 @@ use sdrmm_decoder::link::{self, DataLinkMessage, Quality};
 use sdrmm_decoder::{Channel, ChannelCtx, ChannelOutputs, Tally};
 use sdrmm_decoder_test_support::settings;
 use sdrmm_decoder_test_support::xng;
+use sdrmm_decoder_test_support::{add_awgn, awgn};
 
 const ADSC_TEXT: &str =
     "/BOMASAI.ADS.VT-ANB072501A070A988CA73248F0E5DC10200000F5EE1ABC000102B885E0A19F5";
 const CHUNKS: [usize; 7] = [997, 1, 4_096, 65, 2_048, 7, 1_024];
-
-pub(super) struct Noise(pub u64);
-
-impl Noise {
-    pub(super) fn next(&mut self) -> f32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 as f32 / u64::MAX as f32) * 2.0 - 1.0
-    }
-
-    pub(super) fn add(&mut self, iq: &mut [Complex<f32>], amplitude: f32) {
-        for sample in iq {
-            *sample += Complex::new(self.next() * amplitude, self.next() * amplitude);
-        }
-    }
-}
 
 /// Adds white noise `es_n0_db` below a signal of `power` sent at `samples_per_bit`.
 pub(super) fn add_es_n0_noise(
@@ -49,7 +33,7 @@ pub(super) fn add_es_n0_noise(
     seed: u64,
 ) {
     let sigma = (power * samples_per_bit / 10f64.powf(es_n0_db / 10.0) / 2.0).sqrt();
-    sdrmm_decoder_test_support::add_awgn(iq, sigma as f32, seed);
+    add_awgn(iq, sigma as f32, seed);
 }
 
 pub(super) fn acars_user() -> Vec<u8> {
@@ -112,7 +96,7 @@ pub(super) fn high_rate_bits() -> Vec<u8> {
 
 fn msk(bits: &[u8], rate: u32, cfo: f64, noise: f32, seed: u64) -> Vec<Complex<f32>> {
     let mut iq = modulate(bits, f64::from(rate), INPUT_RATE, cfo, 0.5);
-    Noise(seed).add(&mut iq, noise);
+    add_awgn(&mut iq, noise, seed);
     iq
 }
 
@@ -140,9 +124,7 @@ fn chunked(iq: &[Complex<f32>]) -> impl Iterator<Item = &[Complex<f32>]> {
 
 pub(super) fn ours(iq: &[Complex<f32>]) -> Vec<DataLinkMessage> {
     let mut channel = InmarsatAeroChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE,
-        },
+        ChannelCtx::at(INPUT_RATE),
         settings(
             ChannelParams::new("inmarsat_aero", &InmarsatAeroParams::default())
                 .expect("inmarsat_aero settings"),
@@ -521,9 +503,7 @@ fn run(channel: &mut InmarsatAeroChannel, iq: &[Complex<f32>]) -> Vec<DataLinkMe
 fn a_retune_forgets_the_satellite() {
     let open = || {
         InmarsatAeroChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE,
-            },
+            ChannelCtx::at(INPUT_RATE),
             settings(
                 ChannelParams::new("inmarsat_aero", &InmarsatAeroParams::default())
                     .expect("inmarsat_aero settings"),
@@ -562,9 +542,7 @@ fn a_retune_hands_out_the_frame_still_waiting_for_its_successor() {
     bits.truncate(bits.len() - 64 + 12);
     let iq = msk(&bits, 600, 30.0, 0.02, 7);
     let mut channel = InmarsatAeroChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE,
-        },
+        ChannelCtx::at(INPUT_RATE),
         settings(
             ChannelParams::new("inmarsat_aero", &InmarsatAeroParams::default())
                 .expect("inmarsat_aero settings"),
@@ -581,12 +559,112 @@ fn a_retune_hands_out_the_frame_still_waiting_for_its_successor() {
         .filter_map(|event| link::read(event, "inmarsat_aero"))
         .collect();
     assert!(handed.iter().any(acars), "{handed:?}");
+    assert_eq!(out.losses().skipped(), 0);
+}
+
+#[test]
+fn a_retune_books_the_frame_it_cuts() {
+    let mut bits = p_channel_bits(600);
+    bits.truncate(160 + FRAME_BITS / 2);
+    let iq = msk(&bits, 600, 30.0, 0.02, 7);
+    let mut channel = InmarsatAeroChannel::new(
+        ChannelCtx::at(INPUT_RATE),
+        settings(
+            ChannelParams::new("inmarsat_aero", &InmarsatAeroParams::default())
+                .expect("inmarsat_aero settings"),
+        ),
+    )
+    .expect("channel");
+    assert!(run(&mut channel, &iq).is_empty());
+    let mut out = ChannelOutputs::default();
+    channel.retuned(&mut out);
+    assert!(out.events.is_empty());
+    assert_eq!(out.losses(), Tally::new(0, 1));
+    channel.retuned(&mut out);
+    assert_eq!(out.losses(), Tally::new(0, 1));
+}
+
+/// How many bits after its last each frame of `bits` left a framer.
+fn release_delays(rate: u32, bits: &[u8]) -> Vec<u64> {
+    let mut framer = Framer::new(rate, false);
+    bits.iter()
+        .enumerate()
+        .filter_map(|(index, &bit)| {
+            let at = index as u64;
+            let frame = framer.push(if bit == 1 { 1.0 } else { -1.0 }, bit, at)?;
+            Some(at - frame.ended)
+        })
+        .collect()
+}
+
+/// The unique word, the header and one interleaver block of the frame after.
+fn hold_bits(rate: u32) -> usize {
+    FRAME_BITS - CODED_BITS + block_bits_for(rate)
+}
+
+#[test]
+fn a_frame_goes_one_interleaver_block_into_the_next() {
+    for (rate, hold) in [(600, 432), (1200, 624)] {
+        assert_eq!(hold_bits(rate), hold);
+        let delays = release_delays(rate, &continuous_bits(rate, 2));
+        let (edge, followed) = delays.split_last().expect("frames");
+        assert!(followed.len() >= 2, "{delays:?}");
+        assert!(
+            followed.iter().all(|&bits| bits == hold as u64),
+            "{rate} bit/s {delays:?}"
+        );
+        assert_eq!(*edge, 32, "the last goes at its edge");
+    }
+}
+
+/// How many samples the channel had heard when it first gave a whole ACARS block.
+fn acars_heard_after(iq: &[Complex<f32>]) -> Option<usize> {
+    let mut channel = InmarsatAeroChannel::new(
+        ChannelCtx::at(INPUT_RATE),
+        settings(
+            ChannelParams::new("inmarsat_aero", &InmarsatAeroParams::default())
+                .expect("inmarsat_aero settings"),
+        ),
+    )
+    .expect("channel");
+    let mut out = ChannelOutputs::default();
+    let mut heard = 0;
+    iq.chunks(960).find_map(|chunk| {
+        out.reset();
+        channel.process(chunk, &mut out);
+        heard += chunk.len();
+        out.events
+            .iter()
+            .filter_map(|event| link::read(event, "inmarsat_aero"))
+            .any(|message| message.message_type == "acars" && message.crc_ok)
+            .then_some(heard)
+    })
+}
+
+/// A whole frame was the wait before: 1200 bits, two seconds at 600 bit/s.
+#[test]
+fn an_acars_block_is_out_one_interleaver_block_after_its_last_frame() {
+    for rate in [600u32, 1200] {
+        let mut units: Vec<Vec<u8>> = (0..12).map(|_| su::fill_su()).collect();
+        units.extend(su::build_isu_chain(0xA1B2C3, 0x44, 1, 7, &acars_user()));
+        let carrying = units.len().div_ceil(6);
+        let bits = frames_bits(rate, &units, carrying + 2);
+        let samples_per_bit = INPUT_RATE as usize / rate as usize;
+        let last_ended = (160 + carrying * FRAME_BITS) * samples_per_bit;
+        let heard = acars_heard_after(&msk(&bits, rate, 30.0, 0.02, 7)).expect("ACARS");
+        let waited = heard.saturating_sub(last_ended) / samples_per_bit;
+        let hold = hold_bits(rate);
+        assert!(
+            (hold..hold + 60).contains(&waited),
+            "{rate} bit/s waited {waited} bits"
+        );
+    }
 }
 
 #[test]
 fn decodes_acars_at_10500_bps() {
     let mut iq = modulate_oqpsk(&high_rate_bits(), oqpsk::CHANNEL_RATE_HR, 120.0, 0.5);
-    Noise(0xaa55_1234_9999_0001).add(&mut iq, 0.02);
+    add_awgn(&mut iq, 0.02, 0xaa55_1234_9999_0001);
     let events = decoder_events(&iq);
     let event = events
         .iter()
@@ -598,9 +676,7 @@ fn decodes_acars_at_10500_bps() {
 
 fn scope_of(channel: super::AeroChannel, iq: &[Complex<f32>]) -> sdrmm_decoder::SymbolTap {
     let mut channel = InmarsatAeroChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE,
-        },
+        ChannelCtx::at(INPUT_RATE),
         settings(
             ChannelParams::new("inmarsat_aero", &InmarsatAeroParams { channel })
                 .expect("inmarsat_aero settings"),
@@ -693,7 +769,7 @@ fn matches_xng_on_control_units() {
 #[test]
 fn matches_xng_on_high_rate_acars() {
     let mut iq = modulate_oqpsk(&high_rate_bits(), oqpsk::CHANNEL_RATE_HR, 120.0, 0.5);
-    Noise(0xaa55_1234_9999_0001).add(&mut iq, 0.02);
+    add_awgn(&mut iq, 0.02, 0xaa55_1234_9999_0001);
     let messages = assert_equivalent(&iq);
     assert!(
         messages
@@ -722,10 +798,8 @@ pub(super) fn offair() -> Vec<Complex<f32>> {
 /// to follow.
 fn offair_then_quiet() -> Vec<Complex<f32>> {
     let mut iq = offair();
-    let mut quiet =
-        vec![Complex::new(0.0, 0.0); (super::fixture::FRAME_WAIT_S * INPUT_RATE) as usize];
-    Noise(0x7a11).add(&mut quiet, 0.01);
-    iq.extend(quiet);
+    let quiet = (super::fixture::FRAME_WAIT_S * INPUT_RATE) as usize;
+    iq.extend(awgn(quiet, 0.01, 0x7a11));
     iq
 }
 
@@ -742,9 +816,7 @@ fn decodes_the_recorded_600_bps_channel() {
 
 #[test]
 fn matches_xng_on_noise() {
-    let mut iq = vec![Complex::new(0.0, 0.0); 96_000];
-    Noise(99).add(&mut iq, 0.3);
-    assert_equivalent(&iq);
+    assert_equivalent(&awgn(96_000, 0.3, 99));
 }
 
 fn continuous_bits(rate: u32, lead_frames: usize) -> Vec<u8> {
@@ -814,7 +886,7 @@ fn high_rate_acars_decodes_through_the_filter_at_the_pull_in_edge() {
         let mut filtered = through_channel_filter(&iq);
         let kept = energy(&filtered) / energy(&iq);
         assert!(kept > 0.99, "{cfo} Hz keeps {kept}");
-        Noise(0x5eed_0bad_cafe_0001).add(&mut filtered, 0.02);
+        add_awgn(&mut filtered, 0.02, 0x5eed_0bad_cafe_0001);
         let messages = ours(&filtered);
         assert!(
             messages

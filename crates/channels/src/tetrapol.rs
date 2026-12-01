@@ -63,19 +63,7 @@ pub(crate) fn cpm_params(sps: f64) -> CpmParams {
 }
 
 fn params(settings: &ChannelSettings) -> Result<TetrapolParams, ChannelError> {
-    settings
-        .params
-        .parse()
-        .map_err(ChannelError::InvalidSettings)
-}
-
-fn check_params(params: TetrapolParams) -> Result<(), ChannelError> {
-    match params.scrambling {
-        Some(code) if code > MAX_TETRAPOL_SCRAMBLING => Err(ChannelError::InvalidSettings(
-            format!("tetrapol scrambling must be in [0, {MAX_TETRAPOL_SCRAMBLING}], got {code}"),
-        )),
-        _ => Ok(()),
-    }
+    sdrmm_decoder::settings_within(settings, tetrapol_form)
 }
 
 pub(crate) fn occupied_band() -> (f64, f64) {
@@ -127,7 +115,6 @@ impl NativeChannel for TetrapolChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = params(&settings)?;
-        check_params(params)?;
         let sps = ctx.input_rate / BAUD;
         let cpm = cpm_params(sps);
         Ok(Self {
@@ -136,14 +123,15 @@ impl NativeChannel for TetrapolChannel {
                 &pulse::gaussian(sps, MATCHED_BT, MATCHED_SPAN, Norm::Area),
                 TIMING_BW_CONTINUOUS,
             )
-            .continuous(),
+            .continuous()
+            .holding(ctx.largest_block),
             slicer: cpm.mapping().clone(),
             band: params.band,
             framer: Framer::new(),
             scrambling: Scrambling::new(params.scrambling),
             decoder: Decoder::new(),
             link: Link::new(),
-            soft: Vec::new(),
+            soft: ctx.block(),
         })
     }
 }
@@ -155,7 +143,6 @@ impl Channel for TetrapolChannel {
         _out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
-        check_params(params)?;
         if params.band != self.band {
             self.band = params.band;
             self.scrambling.reset();

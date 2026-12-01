@@ -447,11 +447,7 @@ impl Engine {
                 }
                 sample_rate_of(&state.settings)
             };
-            let network_export::Started {
-                armed,
-                refeed,
-                shared,
-            } = network_export::start(settings)?;
+            let network_export::Started { armed, shared } = network_export::start(settings)?;
             let verdict = {
                 let mut inner = self.lock();
                 match inner.device_sets.get_mut(&ds) {
@@ -467,7 +463,7 @@ impl Engine {
                             .for_stream(stream, &state.capabilities.per_stream)
                             .center_hz
                             .unwrap_or(DEFAULT_CENTER_HZ);
-                        let (tap, writer) = armed.commit();
+                        let ((tap, refeed), writer) = armed.commit();
                         let export = NetworkExportState {
                             clients_seen: 0,
                             node: node.to_owned(),

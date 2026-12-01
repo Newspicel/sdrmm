@@ -31,7 +31,7 @@ const BOTH: Accept = Accept {
 
 fn channel(sonde: Option<SondeType>) -> RadiosondeChannel {
     RadiosondeChannel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(
             ChannelParams::new(
                 "radiosonde",
@@ -631,15 +631,10 @@ fn pure_noise_emits_and_rejects_nothing() {
 
 #[test]
 fn wrong_params_and_rate_are_rejected() {
-    let wrong = RadiosondeChannel::new(
-        ChannelCtx { input_rate: RATE },
-        settings(ChannelParams::bare("nfm")),
-    );
+    let wrong = RadiosondeChannel::new(ChannelCtx::at(RATE), settings(ChannelParams::bare("nfm")));
     assert!(matches!(wrong, Err(ChannelError::InvalidSettings(_))));
     let rate = RadiosondeChannel::new(
-        ChannelCtx {
-            input_rate: 96_000.0,
-        },
+        ChannelCtx::at(96_000.0),
         settings(
             ChannelParams::new("radiosonde", &RadiosondeParams::default())
                 .expect("radiosonde settings"),

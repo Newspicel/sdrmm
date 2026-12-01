@@ -289,8 +289,8 @@ mod tests {
     use crate::inmarsat_aero::{
         oqpsk::{CHANNEL_RATE_HR, OqpskDemod, modulate_oqpsk_rate},
         su::su_with_crc,
-        tests::Noise,
     };
+    use sdrmm_decoder_test_support::add_awgn;
 
     fn frame_with(unit: &[u8], voice_byte: u8) -> Vec<u8> {
         let mut bits = vec![0u8; INFO_BITS];
@@ -425,11 +425,9 @@ mod tests {
         let mut encoder = CChannelEncoder::new();
         let bits: Vec<u8> = (0..6).flat_map(|_| encoder.encode(&info)).collect();
         let mut iq = modulate_oqpsk_rate(&bits, 8_400.0, 0.6, CHANNEL_RATE_HR, 90.0, 0.5);
-        Noise(0x0123_4567_89ab_cdef).add(&mut iq, 0.02);
+        add_awgn(&mut iq, 0.02, 0x0123_4567_89ab_cdef);
         let mut channel = crate::inmarsat_aero::InmarsatAeroChannel::new(
-            ChannelCtx {
-                input_rate: CHANNEL_RATE_HR,
-            },
+            ChannelCtx::at(CHANNEL_RATE_HR),
             sdrmm_decoder_test_support::settings(
                 sdrmm_wire::ChannelParams::new(
                     "inmarsat_aero",
@@ -468,7 +466,7 @@ mod tests {
         let mut encoder = CChannelEncoder::new();
         let bits: Vec<u8> = (0..4).flat_map(|_| encoder.encode(&info)).collect();
         let mut iq = modulate_oqpsk_rate(&bits, 8_400.0, 0.6, CHANNEL_RATE_HR, 90.0, 0.5);
-        Noise(0x0123_4567_89ab_cdef).add(&mut iq, 0.02);
+        add_awgn(&mut iq, 0.02, 0x0123_4567_89ab_cdef);
         let mut demod = OqpskDemod::new_c_channel(CHANNEL_RATE_HR);
         let mut deframer = CChannelDeframer::new();
         let mut soft = Vec::new();

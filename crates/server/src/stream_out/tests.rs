@@ -232,3 +232,20 @@ async fn a_stream_whose_outlet_fails_keeps_its_error_until_the_retry_is_due() {
     }
     engine.remove_device_set(ds).expect("close");
 }
+
+#[test]
+fn an_encoder_that_crashes_shows_why_until_its_retry() {
+    let supervisor = Supervisor::default();
+    supervisor.crash("stream out encoder");
+    let run = Running::start("out".to_owned(), wanted_http(), &supervisor);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while run.encoding() {
+        assert!(Instant::now() < deadline, "the encoder still runs");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        run.stream.status(&run.wanted.settings).error,
+        Some(format!("Crashed: {}", crate::supervise::probe::INJECTED))
+    );
+    assert!(!run.retry_due());
+}

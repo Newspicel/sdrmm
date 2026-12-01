@@ -5,6 +5,8 @@ use sdrmm_dsp::{Prbs, PrbsSpec};
 pub const SEQUENCE_LEN: usize = 127;
 pub const TRAINING_LEN: usize = 15;
 pub const SEGMENT_SYMBOLS: usize = 30;
+/// A twice, then M1 run on by one training length: the preamble before its training segments.
+pub const PREAMBLE_SEQUENCE_SYMS: usize = 3 * SEQUENCE_LEN + TRAINING_LEN;
 const INTERLEAVER_ROWS: usize = 40;
 const INTERLEAVER_ROW_STEP: usize = 9;
 const SCRAMBLER_CYCLE: usize = 120;
@@ -51,6 +53,14 @@ pub fn scramble_flip(data_symbol: usize) -> bool {
 
 pub fn m1_chip(setting: &Setting, index: usize) -> u8 {
     M[(setting.m1_shift + index) % SEQUENCE_LEN]
+}
+
+/// The chip `index` symbols into the preamble, for `index` below [`PREAMBLE_SEQUENCE_SYMS`].
+pub fn preamble_chip(setting: &Setting, index: usize) -> u8 {
+    match index.checked_sub(2 * SEQUENCE_LEN) {
+        None => A[index % SEQUENCE_LEN],
+        Some(into_m1) => m1_chip(setting, into_m1),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +162,11 @@ fn pop_indices(chips: usize, cols: usize) -> Vec<usize> {
 /// Each setting's deinterleaver, built once: the received chip each decoded chip comes from.
 static DEINTERLEAVERS: LazyLock<[Vec<usize>; SETTINGS.len()]> =
     LazyLock::new(|| SETTINGS.map(|setting| deinterleaver(&setting)));
+
+/// Builds every setting's deinterleaver now, so the first burst decoded builds none.
+pub fn prepare() {
+    LazyLock::force(&DEINTERLEAVERS);
+}
 
 fn deinterleaver(setting: &Setting) -> Vec<usize> {
     let chips = setting.chips();

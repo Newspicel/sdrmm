@@ -130,10 +130,10 @@ pub struct FleetSyncChannel {
 }
 
 impl FleetSyncChannel {
-    fn lanes() -> [Lane; 2] {
+    fn lanes(block: usize) -> [Lane; 2] {
         LANES.map(|tones| Lane {
             baud: tones.baud,
-            demod: FfskDemod::new(RATE, DEVIATION_HZ, tones),
+            demod: FfskDemod::new(RATE, DEVIATION_HZ, tones).holding(block),
             framer: Framer::new(tones.baud as u32),
         })
     }
@@ -154,8 +154,8 @@ impl NativeChannel for FleetSyncChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         sdrmm_decoder::settings_of::<FleetSyncParams>(&settings)?;
         Ok(Self {
-            lanes: Self::lanes(),
-            symbols: Vec::new(),
+            lanes: Self::lanes(ctx.largest_block),
+            symbols: ctx.block(),
             rail: Mapping::natural(2),
             watched: 0,
         })

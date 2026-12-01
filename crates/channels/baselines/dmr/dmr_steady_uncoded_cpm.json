@@ -3,67 +3,67 @@
   "points": [
     {
       "ebn0_db": 4.0,
-      "errors": 3095,
-      "trials": 12288
+      "errors": 148227,
+      "trials": 614400
     },
     {
       "ebn0_db": 5.0,
-      "errors": 3141,
-      "trials": 20480
+      "errors": 114862,
+      "trials": 614400
     },
     {
       "ebn0_db": 6.0,
-      "errors": 3058,
-      "trials": 16384
+      "errors": 73550,
+      "trials": 614400
     },
     {
       "ebn0_db": 7.0,
-      "errors": 3189,
-      "trials": 49152
+      "errors": 47271,
+      "trials": 614400
     },
     {
       "ebn0_db": 8.0,
-      "errors": 3147,
-      "trials": 98304
+      "errors": 28424,
+      "trials": 614400
     },
     {
       "ebn0_db": 9.0,
-      "errors": 3020,
-      "trials": 212992
+      "errors": 10990,
+      "trials": 614400
     },
     {
       "ebn0_db": 10.0,
-      "errors": 3015,
-      "trials": 585728
+      "errors": 3032,
+      "trials": 614400
     },
     {
       "ebn0_db": 11.0,
-      "errors": 3001,
-      "trials": 1437696
+      "errors": 3009,
+      "trials": 1449984
     },
     {
       "ebn0_db": 12.0,
-      "errors": 4034,
+      "errors": 3978,
       "trials": 3297280
     },
     {
       "ebn0_db": 13.0,
-      "errors": 1756,
+      "errors": 1741,
       "trials": 8003584
     },
     {
       "ebn0_db": 14.0,
-      "errors": 571,
+      "errors": 566,
       "trials": 8003584
     },
     {
       "ebn0_db": 15.0,
-      "errors": 196,
+      "errors": 191,
       "trials": 8003584
     },
     {
       "ebn0_db": 16.0,
-      "errors": 78,
+      "errors": 66,
       "trials": 8003584
     },
     {
@@ -73,7 +73,7 @@
     },
     {
       "ebn0_db": 18.0,
-      "errors": 46,
+      "errors": 47,
       "trials": 8003584
     }
   ]

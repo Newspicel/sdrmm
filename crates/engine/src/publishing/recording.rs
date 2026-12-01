@@ -123,11 +123,11 @@ mod tests {
         });
         let premature = retired.recv_timeout(Duration::from_millis(50)).is_ok();
         let error_while_paused = shared.error();
-        let handle = spawn_writer(writer, messages, shared.clone()).unwrap();
+        let mut handle = spawn_writer(writer, messages, shared.clone()).unwrap();
         retirement.join().unwrap();
         drop(tap);
         drop(position);
-        handle.join().unwrap();
+        assert!(handle.finish());
         assert!(!premature, "publication stopped before the writer resumed");
         assert_eq!(error_while_paused, None);
         assert_eq!(shared.error(), None);
@@ -196,11 +196,11 @@ mod tests {
             assert!(publisher.publish(&tap, &samples[..count], 0, 100_000_000.0, None));
             assert!(publisher.publish(&tap, &samples[count..], count as u64, 101_000_000.0, None));
         });
-        let handle = spawn_writer(writer, messages, shared.clone()).unwrap();
+        let mut handle = spawn_writer(writer, messages, shared.clone()).unwrap();
         drop(publisher);
         drop(tap);
         drop(position);
-        handle.join().unwrap();
+        assert!(handle.finish());
         assert_eq!(shared.error(), None);
         let mut reader = SigmfReader::open(&stem).unwrap();
         assert_eq!(reader.total_samples(), samples.len() as u64);

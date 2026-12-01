@@ -6,7 +6,9 @@ use sdrmm_wire::{
 use crate::{
     DeviceSetState, Engine, EngineError, NetworkExportState,
     armed::{Refused, until_committed},
-    check_export_request, descriptor_for, network_export,
+    check_export_request, descriptor_for,
+    ended::Taken,
+    network_export,
     recording::{self, ArmedTake, IqTake, RecorderTap, RecordingShared, Take},
     runtime::DspCommand,
 };
@@ -47,10 +49,6 @@ impl ChannelBasebandRecording {
         take.finish();
         take.status(stream, None, overruns_now.saturating_sub(overruns_at_start))
     }
-
-    pub(crate) fn join(self) {
-        let _ = self.finish(0);
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,20 +64,13 @@ pub(crate) struct BasebandPlan {
 pub(crate) struct BasebandSinks {
     pub(crate) recording: Option<ChannelBasebandRecording>,
     pub(crate) export: Option<NetworkExportState>,
+    /// The radio's overruns when the sinks were let go.
+    overruns: u64,
 }
 
 impl BasebandSinks {
     pub(crate) fn is_empty(&self) -> bool {
         self.recording.is_none() && self.export.is_none()
-    }
-
-    pub(crate) fn join(self) {
-        if let Some(recording) = self.recording {
-            recording.join();
-        }
-        if let Some(mut export) = self.export {
-            export.join();
-        }
     }
 }
 
@@ -115,7 +106,11 @@ impl DeviceSetState {
         if export.is_some() {
             self.send_dsp(stream, DspCommand::StopBasebandExport { id: ch });
         }
-        BasebandSinks { recording, export }
+        BasebandSinks {
+            recording,
+            export,
+            overruns: self.overruns_total(),
+        }
     }
 }
 
@@ -124,15 +119,31 @@ impl Engine {
         if sinks.is_empty() {
             return;
         }
-        let wrote_file = sinks.recording.is_some();
         tracing::info!(ds, channel = ch, "baseband sinks stopped: {why}");
-        sinks.join();
-        if wrote_file {
-            self.emit(ServerEvent::StateChanged {
-                scope: StateScope::Recordings,
-            });
+        let BasebandSinks {
+            recording,
+            export,
+            overruns,
+        } = sinks;
+        if let Some(export) = export {
+            self.end_export(export);
         }
+        let Some(recording) = recording else {
+            return;
+        };
+        let status = recording.finish(overruns);
+        self.ended(
+            Taken::ChannelBaseband {
+                device_set: ds,
+                channel: ch,
+            },
+            status.error,
+        );
+        self.emit(ServerEvent::StateChanged {
+            scope: StateScope::Recordings,
+        });
     }
+
     fn channel_baseband(&self, ds: u32, ch: u32) -> Result<BasebandPlan, EngineError> {
         let inner = self.lock();
         let state = inner
@@ -275,7 +286,7 @@ impl Engine {
                 ));
             }
         }
-        let network_export::Started { armed, shared, .. } = network_export::start(&settings)?;
+        let network_export::Started { armed, shared } = network_export::start(&settings)?;
         let status = {
             let mut inner = self.lock();
             match inner.device_sets.get_mut(&ds) {
@@ -283,7 +294,7 @@ impl Engine {
                     if !state.channel_exports.contains_key(&ch)
                         && state.baseband_plan(ds, ch).ok().as_ref() == Some(&plan) =>
                 {
-                    let (tap, writer) = armed.commit();
+                    let ((tap, refeed), writer) = armed.commit();
                     let export = NetworkExportState {
                         clients_seen: 0,
                         node,
@@ -292,7 +303,7 @@ impl Engine {
                         sample_rate: plan.sample_rate.round() as u64,
                         center_hz: plan.center_hz.round() as i64,
                         shared,
-                        refeed: None,
+                        refeed: Some(refeed),
                         writer,
                         overruns_at_start: state.overruns_total(),
                         samples_seen: 0,

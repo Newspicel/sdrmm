@@ -14,7 +14,11 @@ use sdrmm_modem_test_support::ber::{
     sweep::{self, Link},
 };
 
-use crate::baselines::{baseline_path, load_curve, sensitivity};
+use crate::baselines::{baseline_path, load_curve, sensitivity_at};
+
+/// Bit error rate a packet curve's sensitivity is read at: a lost packet counts every bit, so
+/// this is one lost packet in a hundred, the lowest rate every curve reaches on full counts.
+const SENSITIVITY_BER: f64 = 1e-2;
 
 type Row = (
     &'static str,
@@ -96,7 +100,28 @@ fn snr_at_sensitivity(link: fn() -> Link, stem: &str) -> f64 {
         .iter()
         .map(|x| f64::from(x.norm_sqr()))
         .sum();
-    sensitivity(stem) - 10.0 * (energy / link.bits_per_trial as f64).log10()
+    sensitivity_at(stem, SENSITIVITY_BER) - 10.0 * (energy / link.bits_per_trial as f64).log10()
+}
+
+#[test]
+fn every_committed_packet_point_ran_to_its_error_target() {
+    for (name, _, _, _, stem, cap) in ROWS {
+        for point in load_curve(stem).points {
+            assert!(
+                point.trials < *cap,
+                "{name} at {} dB was cut by the cap on {} errors",
+                point.ebn0_db,
+                point.errors
+            );
+        }
+    }
+}
+
+#[test]
+fn every_committed_packet_curve_reaches_its_sensitivity() {
+    for (_, _, _, _, stem, _) in ROWS {
+        sensitivity_at(stem, SENSITIVITY_BER);
+    }
 }
 
 #[test]

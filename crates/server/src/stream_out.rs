@@ -128,9 +128,14 @@ impl Running {
         let worker = stream.clone();
         let settings = wanted.settings.clone();
         let with_audio = wanted.audio.is_some();
-        let encoder = supervisor.thread("stream out encoder", Restart::Never, move || {
-            encode::run(&queue, &worker, &settings, with_audio);
-        });
+        let crashed = stream.clone();
+        let encode = move || encode::run(&queue, &worker, &settings, with_audio);
+        let encoder = supervisor.thread_or(
+            "stream out encoder",
+            Restart::Never,
+            encode,
+            move |panicked| crashed.fail(panicked.shown()),
+        );
         let encoder = encoder
             .inspect_err(|error| stream.fail(format!("Encoder thread: {error}")))
             .ok();

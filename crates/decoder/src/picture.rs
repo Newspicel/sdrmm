@@ -1,24 +1,69 @@
 //! Pictures a channel draws: the live view while one is drawn, and the image once it is done.
 //! Every picture leaves a decoder through [`ChannelOutputs`], so none is drawn for nobody, and a
-//! redraw lands in memory a viewer already let go of.
+//! redraw lands in memory a viewer already let go of, on the lines it drew there before.
 
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::ChannelOutputs;
 
 /// Pictures a channel keeps to draw the live view into, handed back once no viewer holds them.
 const SPARES: usize = 4;
 const QUEUED: usize = 2;
+/// Numbers the drawings, so a live picture tells whose lines it carries.
+static DRAWINGS: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The leading lines a live picture carries of a drawing, as its feed left them settled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Carried {
+    drawing: u64,
+    lines: usize,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct VideoPicture {
     pub width: u16,
     pub height: u16,
     pub luma: Vec<u8>,
     pub rgb: Vec<u8>,
+    carried: Carried,
+}
+
+/// Two pictures are equal when they show the same, whatever drawing they came from.
+impl PartialEq for VideoPicture {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && self.luma == other.luma
+            && self.rgb == other.rgb
+    }
+}
+
+impl Eq for VideoPicture {}
+
+/// The lines of a picture still to draw: its planes from line `first` on.
+pub struct Lines<'p> {
+    pub first: usize,
+    pub luma: &'p mut [u8],
+    pub rgb: &'p mut [[u8; 3]],
 }
 
 impl VideoPicture {
+    /// A picture of `width` by `height` from its planes.
+    #[must_use]
+    pub const fn new(width: u16, height: u16, luma: Vec<u8>, rgb: Vec<u8>) -> Self {
+        Self {
+            width,
+            height,
+            luma,
+            rgb,
+            carried: Carried {
+                drawing: 0,
+                lines: 0,
+            },
+        }
+    }
+
     /// A grey picture: each colour channel carries `luma`.
     #[must_use]
     pub fn grey(width: u16, height: u16, luma: &[u8]) -> Self {
@@ -35,14 +80,30 @@ impl VideoPicture {
 
     /// Sizes the picture to `width` by `height` and hands out its planes, black, to draw on.
     pub fn planes(&mut self, width: u16, height: u16) -> (&mut [u8], &mut [[u8; 3]]) {
-        let pixels = usize::from(width) * usize::from(height);
+        let lines = self.lines_from(width, height, 0);
+        (lines.luma, lines.rgb)
+    }
+
+    /// Sizes the picture to `width` by `height` and hands out its lines from `from` on, black,
+    /// to draw on. Those above stay as drawn, as far as it has them at that width.
+    pub fn lines_from(&mut self, width: u16, height: u16, from: usize) -> Lines<'_> {
+        let wide = usize::from(width);
+        let high = usize::from(height);
+        let first = if self.width == width {
+            from.min(usize::from(self.height)).min(high)
+        } else {
+            0
+        };
+        let kept = first * wide;
         self.width = width;
         self.height = height;
-        self.luma.clear();
-        self.luma.resize(pixels, 0);
-        self.rgb.clear();
-        self.rgb.resize(pixels * 3, 0);
-        (&mut self.luma, self.rgb.as_chunks_mut::<3>().0)
+        blacken_from(&mut self.luma, kept, high * wide);
+        blacken_from(&mut self.rgb, kept * 3, high * wide * 3);
+        Lines {
+            first,
+            luma: &mut self.luma[kept..],
+            rgb: &mut self.rgb.as_chunks_mut::<3>().0[kept..],
+        }
     }
 
     /// Redraws it grey: each colour channel carries `luma`.
@@ -82,7 +143,23 @@ impl VideoPicture {
         self.height = 0;
         self.luma.clear();
         self.rgb.clear();
+        self.carried = Carried::default();
     }
+
+    /// The leading lines it carries of `drawing`.
+    fn carried(&self, drawing: u64) -> usize {
+        if self.carried.drawing == drawing {
+            self.carried.lines.min(usize::from(self.height))
+        } else {
+            0
+        }
+    }
+}
+
+/// Makes `plane` `len` long: as it was up to `kept`, black from there on.
+fn blacken_from(plane: &mut Vec<u8>, kept: usize, len: usize) {
+    plane.truncate(kept);
+    plane.resize(len, 0);
 }
 
 fn reserve(plane: &mut Vec<u8>, len: usize) {
@@ -120,7 +197,37 @@ impl Default for Pictures {
     }
 }
 
+/// How many pictures a block held at one moment.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Mark {
+    video: usize,
+    images: usize,
+}
+
 impl Pictures {
+    pub(crate) const fn mark(&self) -> Mark {
+        Mark {
+            video: self.video.len(),
+            images: self.images.len(),
+        }
+    }
+
+    /// Drops the pictures drawn since `mark`. The live ones become spares.
+    pub(crate) fn rewind(&mut self, mark: Mark) {
+        while self.video.len() > mark.video
+            && let Some(picture) = self.video.pop()
+        {
+            self.keep(picture);
+        }
+        self.images.truncate(mark.images);
+    }
+
+    /// Moves the pictures of this block to `next`.
+    pub(crate) fn leave_to(&mut self, next: &mut Self) {
+        next.video.append(&mut self.video);
+        next.images.append(&mut self.images);
+    }
+
     /// Empties the block. Its live pictures become spares, since nobody took them.
     pub(crate) fn reset(&mut self) {
         while let Some(picture) = self.video.pop() {
@@ -156,6 +263,19 @@ impl ChannelOutputs {
         }
         let mut picture = self.pictures.spares.pop().unwrap_or_default();
         picture.clear();
+        self.pictures.video.push(picture);
+        self.pictures.video.last_mut()
+    }
+
+    /// A picture to redraw `drawing` on, only while someone watches: the spare that carries the
+    /// most of it, as it was left.
+    fn resume(&mut self, drawing: u64) -> Option<&mut VideoPicture> {
+        if !self.pictures.watched {
+            return None;
+        }
+        let spares = &mut self.pictures.spares;
+        let most = (0..spares.len()).max_by_key(|&at| spares[at].carried(drawing));
+        let picture = most.map_or_else(VideoPicture::default, |at| spares.swap_remove(at));
         self.pictures.video.push(picture);
         self.pictures.video.last_mut()
     }
@@ -236,6 +356,19 @@ pub enum Pacing {
     Spaced(u64),
 }
 
+impl Pacing {
+    /// Whether a picture last shown at `shown` is due again at `now`.
+    #[must_use]
+    pub fn due(self, shown: Progress, now: Progress) -> bool {
+        let grown = now.lines.saturating_sub(shown.lines);
+        match self {
+            Self::Lines(every) => grown >= every.max(1),
+            Self::Share { min, share } => grown >= min.max(now.lines / share.max(1)).max(1),
+            Self::Spaced(samples) => grown > 0 && now.at.saturating_sub(shown.at) >= samples,
+        }
+    }
+}
+
 /// How far a picture got: its lines, and the input sample it got there at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Progress {
@@ -256,12 +389,20 @@ impl From<usize> for Progress {
     }
 }
 
+/// A live picture to redraw. It carries its lines above `from` already.
+pub struct Redraw<'o> {
+    pub picture: &'o mut VideoPicture,
+    pub from: usize,
+}
+
 /// The live view of a picture being drawn: redrawn at its pacing, only while someone watches.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct PictureFeed {
     pacing: Pacing,
     most: usize,
     shown: Progress,
+    drawing: u64,
+    settled: usize,
 }
 
 impl PictureFeed {
@@ -271,6 +412,8 @@ impl PictureFeed {
             pacing,
             most: 0,
             shown: Progress { lines: 0, at: 0 },
+            drawing: 0,
+            settled: 0,
         }
     }
 
@@ -284,9 +427,20 @@ impl PictureFeed {
         }
     }
 
-    /// A new picture begins, or the one being drawn changed: the next redraw is due at once.
+    /// A new picture begins, or the one being drawn changed: the next redraw is due at once and
+    /// draws it whole.
     pub const fn restart(&mut self) {
         self.shown.lines = 0;
+        self.drawing = 0;
+        self.settled = 0;
+    }
+
+    /// Line `line` changed after it was drawn. Had a redraw taken it for settled, the picture
+    /// restarts.
+    pub const fn rewrote(&mut self, line: usize) {
+        if line < self.settled {
+            self.restart();
+        }
     }
 
     /// The picture to redraw the live view on, once `progress` makes it due and while someone
@@ -296,23 +450,93 @@ impl PictureFeed {
         out: &'o mut ChannelOutputs,
         progress: impl Into<Progress>,
     ) -> Option<&'o mut VideoPicture> {
+        self.extend(out, progress, 0).map(|redraw| redraw.picture)
+    }
+
+    /// Like [`Self::redraw`], for a picture whose first `settled` lines stay as drawn. The
+    /// picture comes with the lines an earlier redraw left settled on it, so this one draws
+    /// from [`Redraw::from`] on and costs what is new.
+    pub fn extend<'o>(
+        &mut self,
+        out: &'o mut ChannelOutputs,
+        progress: impl Into<Progress>,
+        settled: usize,
+    ) -> Option<Redraw<'o>> {
         let progress = progress.into();
-        if !out.video_wanted() || !self.due(progress) {
+        if !out.video_wanted() || !self.pacing.due(self.shown, progress) {
             return None;
         }
         self.shown = progress;
-        let picture = out.show()?;
+        if self.drawing == 0 {
+            self.drawing = DRAWINGS.fetch_add(1, Ordering::Relaxed);
+        }
+        self.settled = self.settled.max(settled);
+        let picture = out.resume(self.drawing)?;
+        let from = picture.carried(self.drawing);
+        if from == 0 {
+            picture.clear();
+        }
+        picture.carried = Carried {
+            drawing: self.drawing,
+            lines: settled,
+        };
         picture.hold(self.most);
-        Some(picture)
+        Some(Redraw { picture, from })
+    }
+}
+
+/// How a picture's lines are drawn where that follows from the whole of it, as a stretch does.
+/// It is held while the picture grows, so drawn lines stay as they are, and taken anew at its
+/// pacing, where a change restarts the feed.
+#[derive(Debug)]
+pub struct Look<L> {
+    pacing: Pacing,
+    taken: Progress,
+    held: Option<L>,
+}
+
+impl<L: Copy + PartialEq> Look<L> {
+    #[must_use]
+    pub const fn new(pacing: Pacing) -> Self {
+        Self {
+            pacing,
+            taken: Progress { lines: 0, at: 0 },
+            held: None,
+        }
     }
 
-    fn due(&self, now: Progress) -> bool {
-        let grown = now.lines.saturating_sub(self.shown.lines);
-        match self.pacing {
-            Pacing::Lines(every) => grown >= every.max(1),
-            Pacing::Share { min, share } => grown >= min.max(now.lines / share.max(1)).max(1),
-            Pacing::Spaced(samples) => grown > 0 && now.at.saturating_sub(self.shown.at) >= samples,
+    /// A new picture begins, or what the look follows from changed: the next is taken anew.
+    pub const fn restart(&mut self) {
+        self.held = None;
+    }
+
+    /// The look held.
+    #[must_use]
+    pub const fn held(&self) -> Option<L> {
+        self.held
+    }
+
+    /// The look to draw with at `progress`: the one held, or `take`n anew once due, which
+    /// restarts `feed` where it differs.
+    pub fn at(
+        &mut self,
+        progress: impl Into<Progress>,
+        feed: &mut PictureFeed,
+        take: impl FnOnce() -> L,
+    ) -> L {
+        let progress = progress.into();
+        if let Some(held) = self.held
+            && !self.pacing.due(self.taken, progress)
+        {
+            return held;
         }
+        let look = take();
+        self.taken = progress;
+        if self.held != Some(look) {
+            self.held = Some(look);
+            feed.restart();
+        }
+        look
     }
 }
 

@@ -68,7 +68,7 @@ impl NativeChannel for UatChannel {
         let p = params(&settings)?;
         Ok(Self {
             fisb: p.fisb,
-            receiver: Receiver::new(),
+            receiver: Receiver::new().holding(ctx.largest_block),
             recent: RecentFrames::new((REPEAT_HOLD_S * INPUT_RATE_HZ) as u64),
             reports: Vec::new(),
             repeat_key: Vec::new(),

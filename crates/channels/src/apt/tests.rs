@@ -18,7 +18,7 @@ const EDGE_GUARD: usize = 12;
 
 fn channel(p: AptParams) -> AptChannel {
     AptChannel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::of(&p).expect("settings")),
     )
     .expect("builds")
@@ -274,19 +274,14 @@ fn mismatched_params_variant_is_rejected() {
         &mut ChannelOutputs::default(),
     );
     assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
-    let built = AptChannel::new(
-        ChannelCtx { input_rate: RATE },
-        settings(ChannelParams::bare("nfm")),
-    );
+    let built = AptChannel::new(ChannelCtx::at(RATE), settings(ChannelParams::bare("nfm")));
     assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
 }
 
 #[test]
 fn wrong_input_rate_is_rejected() {
     let built = AptChannel::new(
-        ChannelCtx {
-            input_rate: 48_000.0,
-        },
+        ChannelCtx::at(48_000.0),
         settings(ChannelParams::new("apt", &AptParams::default()).expect("apt settings")),
     );
     assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));

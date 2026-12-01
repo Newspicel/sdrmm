@@ -206,9 +206,7 @@ fn decodes_a_remodulated_off_air_ring_alert() {
         4_000,
     );
     let mut channel = IridiumChannel::new(
-        ChannelCtx {
-            input_rate: CHANNEL_RATE,
-        },
+        ChannelCtx::at(CHANNEL_RATE),
         settings(
             ChannelParams::new("iridium", &IridiumParams::default()).expect("iridium settings"),
         ),
@@ -240,9 +238,7 @@ fn the_scope_sees_four_tight_qpsk_clusters() {
         4_000,
     );
     let mut channel = IridiumChannel::new(
-        ChannelCtx {
-            input_rate: CHANNEL_RATE,
-        },
+        ChannelCtx::at(CHANNEL_RATE),
         settings(
             ChannelParams::new("iridium", &IridiumParams::default()).expect("iridium settings"),
         ),
@@ -549,9 +545,7 @@ fn a_burst_that_carries_no_frame_is_reported_as_rejected() {
     let iq = modulated_stream(&[idle], 0.02, 17);
     let mut chan = sdrmm_decoder_test_support::Tallied::new(
         IridiumChannel::new(
-            ChannelCtx {
-                input_rate: CHANNEL_RATE,
-            },
+            ChannelCtx::at(CHANNEL_RATE),
             settings(
                 ChannelParams::new("iridium", &IridiumParams::default()).expect("iridium settings"),
             ),

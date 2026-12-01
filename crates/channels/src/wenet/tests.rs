@@ -16,7 +16,7 @@ fn params() -> ChannelParams {
 }
 
 fn channel() -> WenetChannel {
-    WenetChannel::new(ChannelCtx { input_rate: RATE }, settings(params())).expect("builds")
+    WenetChannel::new(ChannelCtx::at(RATE), settings(params())).expect("builds")
 }
 
 #[derive(Default)]

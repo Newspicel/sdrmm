@@ -36,7 +36,7 @@ fn rear() -> synth::eot::Rear {
 
 fn channel() -> EotChannel {
     EotChannel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::new("eot", &EotParams::default()).expect("eot settings")),
     )
     .unwrap()

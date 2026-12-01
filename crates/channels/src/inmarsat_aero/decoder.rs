@@ -157,7 +157,8 @@ impl RateChain {
         ]
     }
 
-    /// Lets every held frame go, as when the stream ends.
+    /// Lets every held frame go, as when the stream ends, and books the frame that end cuts
+    /// short as dropped unread: once, though both detectors were reading it.
     fn finish(&mut self, losses: &mut Tally) {
         let frames = [
             (DISCRIMINATOR, self.discriminator.framer.finish()),
@@ -174,6 +175,13 @@ impl RateChain {
             }
         }
         self.sink.drain(losses);
+        let cut = [
+            self.discriminator.framer.cut(),
+            self.coherent
+                .as_mut()
+                .is_some_and(|coherent| coherent.framer.cut()),
+        ];
+        losses.skip(u32::from(cut.contains(&true)));
     }
 }
 
@@ -286,6 +294,21 @@ impl AeroChannelDecoder {
         }
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub(super) fn holding(mut self, block: usize) -> Self {
+        self.channel.reserve(block);
+        self.bits.reserve(block);
+        for chain in &mut self.chains {
+            chain.discriminator.demod.hold(block);
+            if let Some(coherent) = &mut chain.coherent {
+                coherent.demod.hold(block);
+            }
+        }
+        self.high_rate.demod.hold(block);
+        self
+    }
+
     /// Decodes `input`, booking signal units that failed their CRC in `losses`.
     pub(super) fn process(
         &mut self,
@@ -311,7 +334,8 @@ impl AeroChannelDecoder {
         emit(&mut chain.sink, oqpsk::BIT_RATE, false, out);
     }
 
-    /// Lets every frame still waiting for its successor go, as when the radio moves away.
+    /// Lets every frame still waiting for its successor go, as when the radio moves away, and
+    /// books each frame the move cuts short.
     pub(super) fn finish(&mut self, out: &mut Vec<AeroEvent>, losses: &mut Tally) {
         for chain in &mut self.chains {
             chain.finish(losses);
@@ -320,6 +344,7 @@ impl AeroChannelDecoder {
         let chain = &mut self.high_rate;
         let frame = chain.framer.finish();
         chain.offer(frame, losses);
+        losses.skip(u32::from(chain.framer.cut()));
         emit(&mut chain.sink, oqpsk::BIT_RATE, false, out);
     }
 }

@@ -297,7 +297,8 @@ pub(crate) fn jt65_decoder() -> Native<WsjtParams> {
     let decoder =
         Native::new::<super::Jt65Channel>(|params| super::search_band(super::wsjt_config(params)))
             .keeps_state_on_retune(super::KEEPS_WORKER)
-            .filter(|params| super::search_filter(super::wsjt_config(params)))
+            .settle(super::wsjt_settle)
+            .filter(|params| Ok(super::search_filter(super::wsjt_config(params))))
             .home(14_076_000.0)
             .form(super::wsjt_form)
             .kinds(|| vec![minute::kind("jt65", "JT65")]);

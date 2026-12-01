@@ -124,7 +124,7 @@ mod tests {
     const RATE: f64 = 48_000.0;
 
     const fn ctx() -> ChannelCtx {
-        ChannelCtx { input_rate: RATE }
+        ChannelCtx::at(RATE)
     }
 
     fn tx_params() -> ChannelSettings {

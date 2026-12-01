@@ -39,6 +39,13 @@ impl NoiseFloor {
         }
     }
 
+    /// Holds room for spectra of up to `bins` bins, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, bins: usize) -> Self {
+        self.knots.reserve(bins / self.stride + 2);
+        self
+    }
+
     /// Writes the estimated mean noise power in dB for every bin of `power_db`.
     pub fn estimate(&mut self, power_db: &[f32], out: &mut Vec<f32>) {
         out.clear();

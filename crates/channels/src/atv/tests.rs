@@ -9,9 +9,7 @@ use sdrmm_decoder_test_support::{
 
 fn channel(p: &AtvParams) -> AtvChannel {
     AtvChannel::new(
-        ChannelCtx {
-            input_rate: p.rate_hz,
-        },
+        ChannelCtx::at(p.rate_hz),
         settings(ChannelParams::of(p).expect("atv settings")),
     )
     .unwrap()
@@ -369,15 +367,7 @@ fn colour_needs_a_rate_that_carries_the_subcarrier() {
         color: AtvColor::Pal,
         ..AtvParams::default()
     };
-    assert!(matches!(
-        AtvChannel::new(
-            ChannelCtx {
-                input_rate: p.rate_hz
-            },
-            settings(ChannelParams::of(&p).expect("atv settings")),
-        ),
-        Err(ChannelError::InvalidSettings(_))
-    ));
+    assert_eq!(settled(&p).color, AtvColor::Monochrome);
 }
 
 #[test]
@@ -400,17 +390,28 @@ fn out_of_range_settings_are_rejected() {
             ..AtvParams::default()
         },
         AtvParams {
-            bandwidth_hz: Some(f64::NAN),
-            ..AtvParams::default()
-        },
-        AtvParams {
             rate_hz: 0.0,
             ..AtvParams::default()
         },
+        AtvParams {
+            hue_deg: 181.0,
+            ..AtvParams::default()
+        },
     ] {
+        let params = ChannelParams::of(&p).expect("atv settings");
         assert!(
-            matches!(channel_filter(&p), Err(ChannelError::InvalidSettings(_))),
+            matches!(
+                sdrmm_decoder::Decoder::filter(&atv_decoder(), &params),
+                Err(ChannelError::InvalidSettings(_))
+            ),
             "{p:?} must be rejected"
+        );
+        assert!(
+            matches!(
+                AtvChannel::new(ChannelCtx::at(p.rate_hz), settings(params)),
+                Err(ChannelError::InvalidSettings(_))
+            ),
+            "{p:?} must not open"
         );
     }
 }
@@ -419,9 +420,7 @@ fn out_of_range_settings_are_rejected() {
 fn rejects_a_mismatched_input_rate() {
     assert!(matches!(
         AtvChannel::new(
-            ChannelCtx {
-                input_rate: 48_000.0
-            },
+            ChannelCtx::at(48_000.0),
             settings(ChannelParams::of(&AtvParams::default()).expect("atv settings")),
         ),
         Err(ChannelError::InvalidSettings(_))
@@ -588,16 +587,75 @@ fn decodes_secam_colour_on_am_and_fm() {
     }
 }
 
+fn settled(p: &AtvParams) -> AtvParams {
+    let params = ChannelParams::of(p).expect("atv settings");
+    let made = AtvChannel::new(ChannelCtx::at(p.rate_hz), settings(params.clone()));
+    assert!(made.is_ok(), "{p:?}: {:?}", made.err());
+    sdrmm_decoder::Decoder::normalize(&atv_decoder(), &params)
+        .expect("normalizes")
+        .parse()
+        .expect("atv settings")
+}
+
 #[test]
-fn secam_needs_625_lines() {
+fn secam_off_625_lines_shows_monochrome() {
     let p = coloured(AtvColor::Secam, AtvStandard::Eia525, AtvModulation::Fm);
-    let made = AtvChannel::new(
-        ChannelCtx {
-            input_rate: p.rate_hz,
-        },
-        settings(ChannelParams::of(&p).expect("atv settings")),
-    );
-    assert!(matches!(made, Err(ChannelError::InvalidSettings(_))));
+    assert_eq!(settled(&p).color, AtvColor::Monochrome);
+    let kept = coloured(AtvColor::Secam, AtvStandard::Ccir625, AtvModulation::Fm);
+    assert_eq!(settled(&kept).color, AtvColor::Secam);
+}
+
+#[test]
+fn every_pair_of_offered_choices_opens() {
+    let form = atv_form();
+    let offered = |field: &sdrmm_wire::SettingField| match &field.control {
+        sdrmm_wire::Control::Choice { options } => {
+            options.iter().map(|option| option.value.clone()).collect()
+        }
+        sdrmm_wire::Control::Number(spec) => [spec.min, spec.max]
+            .into_iter()
+            .flatten()
+            .map(serde_json::Value::from)
+            .collect(),
+        _ => Vec::new(),
+    };
+    for (index, first) in form.iter().enumerate() {
+        for second in &form[index + 1..] {
+            for a in offered(first) {
+                for b in offered(second) {
+                    let mut chosen = serde_json::to_value(AtvParams::default()).expect("json");
+                    chosen[&first.key] = a.clone();
+                    chosen[&second.key] = b;
+                    let params = ChannelParams {
+                        type_id: "atv".to_owned(),
+                        settings: chosen,
+                    };
+                    let p: AtvParams = params.parse().expect("atv settings");
+                    let made = AtvChannel::new(ChannelCtx::at(p.rate_hz), settings(params));
+                    assert!(made.is_ok(), "{p:?}: {:?}", made.err());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn colour_and_sound_past_the_nyquist_limit_are_left_out() {
+    let narrow = AtvParams {
+        rate_hz: 2_400_000.0,
+        sound_subcarrier_hz: Some(6_000_000.0),
+        ..coloured(AtvColor::Pal, AtvStandard::Ccir625, AtvModulation::Fm)
+    };
+    let shaped = settled(&narrow);
+    assert_eq!(shaped.color, AtvColor::Monochrome);
+    assert_eq!(shaped.sound_subcarrier_hz, None);
+    let wide = AtvParams {
+        rate_hz: 20_000_000.0,
+        ..narrow
+    };
+    let kept = settled(&wide);
+    assert_eq!(kept.color, AtvColor::Pal);
+    assert_eq!(kept.sound_subcarrier_hz, Some(6_000_000.0));
 }
 
 #[test]
@@ -659,9 +717,7 @@ fn picture_adjustments_out_of_range_are_rejected() {
         },
     ] {
         let made = AtvChannel::new(
-            ChannelCtx {
-                input_rate: p.rate_hz,
-            },
+            ChannelCtx::at(p.rate_hz),
             settings(ChannelParams::of(&p).expect("atv settings")),
         );
         assert!(matches!(made, Err(ChannelError::InvalidSettings(_))));

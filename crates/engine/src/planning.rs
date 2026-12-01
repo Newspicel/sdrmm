@@ -21,6 +21,18 @@ impl Deref for Described {
     }
 }
 
+impl Described {
+    /// `settings` as the decoder reads them. The engine holds these, so a face shows the
+    /// settings in effect, never ones the decoder shaped out of sight.
+    pub(crate) fn shaped(
+        &self,
+        mut settings: ChannelSettings,
+    ) -> Result<ChannelSettings, EngineError> {
+        settings.params = self.0.normalize(&settings.params)?;
+        Ok(settings)
+    }
+}
+
 pub(crate) fn descriptor_for(params: &ChannelParams) -> Result<Described, EngineError> {
     let type_id = params.type_id();
     sdrmm_decoder::registry()

@@ -99,7 +99,7 @@ impl Decoder {
                 .map_err(|e| ChannelError::InvalidSettings(e.to_string()))?,
             filter: channel_filter(&settings.params)?,
             channels: usize::from(audio_channels(&settings.params)),
-            channel: create(ChannelCtx { input_rate }, &settings)?,
+            channel: create(ChannelCtx::at(input_rate), &settings)?,
             tuned: Vec::new(),
             filtered: Vec::new(),
             out: ChannelOutputs::default(),

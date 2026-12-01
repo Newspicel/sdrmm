@@ -9,13 +9,13 @@ use std::{
 use num_complex::Complex;
 use rtrb::{Consumer, Producer, RingBuffer};
 use sdrmm_array::MAX_LANES;
-use sdrmm_device::lock;
+use sdrmm_device::{Latency, Stop, lock};
 use sdrmm_recorder::CollectionWriter;
 use sdrmm_wire::ArrayRecordingStatus;
 
 use crate::{
     EngineError,
-    armed::Armed,
+    armed::{Armed, Writer},
     recording::{ArmedTake, Take},
 };
 
@@ -156,9 +156,7 @@ impl Take<RecordShared> {
 
     /// Waits for the collection to close: call it once the tap is gone.
     pub(crate) fn close(mut self) -> ArrayRecordingStatus {
-        if !self.finish() {
-            *lock(&self.shared.error) = Some("array recorder panicked".to_owned());
-        }
+        self.finish();
         self.status()
     }
 }
@@ -179,12 +177,15 @@ pub(crate) fn arm(
         .to_owned();
     let (tap, reader) = record_tap(writer.lanes(), sample_rate);
     let shared = tap.shared.clone();
-    let writing = shared.clone();
+    let (writing, failed) = (shared.clone(), shared.clone());
     let armed = Armed::writing(tap, files, || {
-        std::thread::Builder::new()
-            .name(thread)
-            .spawn(move || write_loop(writer, reader, &writing))
-            .map_err(|error| EngineError::Recording(format!("start array recorder: {error}")))
+        Writer::spawn(
+            thread,
+            Latency::Ordinary,
+            move |fault| *lock(&failed.error) = Some(fault),
+            move |stop| write_loop(writer, reader, &writing, &stop),
+        )
+        .map_err(|error| EngineError::Recording(format!("start array recorder: {error}")))
     })?;
     Ok(ArmedTake::new(armed, path, file, started_at, shared))
 }
@@ -195,7 +196,12 @@ struct Cursor {
     chunk: Vec<Vec<Complex<f32>>>,
 }
 
-fn write_loop(mut writer: CollectionWriter, mut reader: RecordReader, shared: &RecordShared) {
+fn write_loop(
+    mut writer: CollectionWriter,
+    mut reader: RecordReader,
+    shared: &RecordShared,
+    stop: &Stop,
+) {
     let lanes = reader.lanes.len();
     let mut cursor = Cursor {
         position: None,
@@ -211,10 +217,9 @@ fn write_loop(mut writer: CollectionWriter, mut reader: RecordReader, shared: &R
                 let done = reader.notes.is_abandoned()
                     && reader.notes.is_empty()
                     && reader.lanes.iter().all(Consumer::is_empty);
-                if done {
+                if done || !stop.sleep(IDLE) {
                     break;
                 }
-                std::thread::sleep(IDLE);
             }
             Err(error) => {
                 *lock(&shared.error) = Some(error);

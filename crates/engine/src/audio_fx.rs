@@ -1,10 +1,10 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Weak, mpsc},
-    thread::JoinHandle,
 };
 
 use sdrmm_decoder::{AudioChain, ClickProfile};
+use sdrmm_device::Latency;
 use sdrmm_dsp::audio::noise::NeuralDenoiseError;
 use sdrmm_wire::{AudioProcessing, AudioRoute};
 use tokio::sync::{
@@ -14,10 +14,14 @@ use tokio::sync::{
 
 use crate::{
     EngineError,
+    armed::Writer,
     audio::{self, AudioPacket, PcmBlock, PcmPayload},
     audio_recording::AudioTaps,
     denoise_models::DenoiseModels,
+    supervise,
 };
+
+const THREAD: &str = "sdrmm-audiofx";
 
 pub(crate) enum FxControl {
     Record(Option<AudioTaps>),
@@ -49,7 +53,7 @@ struct FxStream {
     audio_tx: broadcast::WeakSender<AudioPacket>,
     control: mpsc::Sender<FxControl>,
     holds: Arc<()>,
-    worker: JoinHandle<()>,
+    worker: Writer,
 }
 
 impl FxStream {
@@ -207,27 +211,30 @@ fn spawn(
         _hold: Arc::clone(&holds),
     };
     let watched = Arc::downgrade(&holds);
-    let worker = {
-        std::thread::Builder::new()
-            .name("sdrmm-audiofx".to_owned())
-            .spawn(move || {
-                sdrmm_device::schedule::claim(sdrmm_device::Latency::Interactive);
-                Worker {
-                    stage: Stage::new(settings, models),
-                    profile: source.profile,
-                    pcm_tx,
-                    audio_tx,
-                    commands,
-                    holds: watched,
-                    recorder: None,
-                    failed: false,
-                    held: 0,
-                }
-                .run(source.pcm);
-                drop(encoder);
-            })
-            .map_err(|e| EngineError::Audio(format!("spawn audio FX thread: {e}")))?
-    };
+    let worker = Writer::spawn(
+        THREAD,
+        Latency::Interactive,
+        supervise::reported(THREAD),
+        move |_| {
+            let mut pcm = source.pcm;
+            let mut worker = Worker {
+                stage: Stage::new(settings, models),
+                profile: source.profile,
+                pcm_tx,
+                audio_tx,
+                commands,
+                holds: watched,
+                recorder: None,
+                failed: false,
+                held: 0,
+            };
+            while supervise::unit(|| worker.run(&mut pcm)).is_none() {
+                worker.stage.rebuild();
+            }
+            drop(encoder);
+        },
+    )
+    .map_err(|e| EngineError::Audio(format!("spawn audio FX thread: {e}")))?;
     Ok((
         FxStream {
             pcm_tx: weak_pcm,
@@ -300,6 +307,11 @@ impl Stage {
     pub(crate) fn tail(&self) -> usize {
         self.chain.as_ref().map_or(0, AudioChain::tail)
     }
+
+    /// Lets the chain go, so the next block builds a fresh one.
+    pub(crate) fn rebuild(&mut self) {
+        self.chain = None;
+    }
 }
 
 struct Worker {
@@ -317,7 +329,9 @@ struct Worker {
 }
 
 impl Worker {
-    fn run(mut self, mut source: broadcast::Receiver<PcmBlock>) {
+    /// Runs the chain until its stream ends. A panic in it is filed and the worker starts over
+    /// with a fresh chain.
+    fn run(&mut self, source: &mut broadcast::Receiver<PcmBlock>) {
         loop {
             let block = match source.blocking_recv() {
                 Ok(block) => block,

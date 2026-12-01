@@ -2,8 +2,19 @@ use super::HeadingSample;
 use crate::math::special::{norm_deg, wrap_deg};
 
 const HEADING_CAPACITY: usize = 2048;
-/// How far past its nearest heading a level may be placed by extrapolation or interpolation.
+/// How far from its nearest heading a level may be placed between two headings.
 const HEADING_REACH_S: f64 = 0.5;
+
+/// Where a moment falls among the headings held.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Placed {
+    /// The unwrapped heading and its sigma at that moment.
+    At(f64, f32),
+    /// Newer than every heading: the one that covers it may still come in.
+    Ahead,
+    /// No heading lies close enough, and none that comes later can.
+    Never,
+}
 
 /// Recent headings, unwrapped so a turn through north keeps counting instead of jumping back.
 pub(super) struct HeadingRing {
@@ -59,16 +70,20 @@ impl HeadingRing {
         self.len += 1;
     }
 
-    /// The unwrapped heading and its sigma at `t_s`, if a heading lies close enough.
-    pub(super) fn unwrapped_at(&self, t_s: f64) -> Option<(f64, f32)> {
-        let last = self.len.checked_sub(1)?;
+    pub(super) fn place(&self, t_s: f64) -> Placed {
+        let Some(last) = self.len.checked_sub(1) else {
+            return Placed::Never;
+        };
         let (t_first, h_first, s_first) = self.at(0);
-        let (t_last, _, _) = self.at(last);
-        if t_s >= t_last {
-            return self.extrapolate(t_s);
+        if t_s > self.at(last).0 {
+            return Placed::Ahead;
         }
         if t_s <= t_first {
-            return (t_first - t_s <= HEADING_REACH_S).then_some((h_first, s_first));
+            return if t_first - t_s <= HEADING_REACH_S {
+                Placed::At(h_first, s_first)
+            } else {
+                Placed::Never
+            };
         }
         let (mut low, mut high) = (0, last);
         while high - low > 1 {
@@ -82,26 +97,11 @@ impl HeadingRing {
         let (t0, h0, s0) = self.at(low);
         let (t1, h1, s1) = self.at(high);
         if (t_s - t0).min(t1 - t_s) > HEADING_REACH_S {
-            return None;
+            return Placed::Never;
         }
         let weight = (t_s - t0) / (t1 - t0);
         let sigma = f64::from(s0) + weight * (f64::from(s1) - f64::from(s0));
-        Some((h0 + weight * (h1 - h0), sigma as f32))
-    }
-
-    fn extrapolate(&self, t_s: f64) -> Option<(f64, f32)> {
-        let last = self.len.checked_sub(1)?;
-        let (t_last, h_last, s_last) = self.at(last);
-        if t_s - t_last > HEADING_REACH_S {
-            return None;
-        }
-        let rate = match last.checked_sub(1).map(|before| self.at(before)) {
-            Some((t_before, h_before, _)) if t_last > t_before => {
-                (h_last - h_before) / (t_last - t_before)
-            }
-            _ => 0.0,
-        };
-        Some((h_last + rate * (t_s - t_last), s_last))
+        Placed::At(h0 + weight * (h1 - h0), sigma as f32)
     }
 
     fn slot(&self, index: usize) -> usize {

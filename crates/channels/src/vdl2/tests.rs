@@ -178,6 +178,21 @@ fn decodes_burst_at_channel_rate() {
 }
 
 #[test]
+fn a_long_burst_is_collected_in_the_room_held_from_the_start() {
+    const BLOCK: usize = 1_024;
+    let frames = vec![aoa_frame(); 12];
+    let iq = padded(burst_iq(&frames, RATE, 0.0, 0.5), 800);
+    let mut decoder = Vdl2Decoder::new(RATE).holding(BLOCK);
+    let held = decoder.room();
+    let mut read = Vec::new();
+    for block in iq.chunks(BLOCK) {
+        decoder.process(block, &mut read);
+    }
+    assert_eq!(read.len(), frames.len());
+    assert_eq!(decoder.room(), held);
+}
+
+#[test]
 fn freq_skew_tracks_injected_cfo() {
     for cfo in [150.0_f64, -250.0, 400.0] {
         let iq = padded(burst_iq(&[aoa_frame()], 50_000.0, cfo, 0.5), 800);
@@ -207,7 +222,7 @@ fn the_scope_sees_eight_tight_d8psk_clusters() {
         2_000,
     );
     let mut channel = Vdl2Channel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::new("vdl2", &Vdl2Params::default()).expect("vdl2 settings")),
     )
     .expect("channel");
@@ -252,7 +267,7 @@ fn decodes_atn_cpdlc_through_x25() {
 
 fn vdl2_channel() -> Vdl2Channel {
     Vdl2Channel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::new("vdl2", &Vdl2Params::default()).expect("vdl2 settings")),
     )
     .expect("channel")
@@ -314,7 +329,7 @@ fn a_burst_its_fec_cannot_mend_is_counted() {
 fn decodes_an_avlc_supervisory_frame() {
     let iq = padded(burst_iq(&[rr_frame()], RATE, 0.0, 0.5), 800);
     let mut channel = Vdl2Channel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::new("vdl2", &Vdl2Params::default()).expect("vdl2 settings")),
     )
     .expect("channel");

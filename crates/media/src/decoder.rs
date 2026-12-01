@@ -422,12 +422,12 @@ impl AvDecoder {
         for row in rgb_frame.data(0).chunks(rgb_frame.stride(0)).take(height) {
             rgb.extend_from_slice(&row[..width * 3]);
         }
-        Ok(VideoPicture {
-            width: spec.3 as u16,
-            height: spec.2 as u16,
-            luma: Vec::new(),
+        Ok(VideoPicture::new(
+            spec.3 as u16,
+            spec.2 as u16,
+            Vec::new(),
             rgb,
-        })
+        ))
     }
 }
 

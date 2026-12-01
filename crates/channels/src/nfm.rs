@@ -67,6 +67,8 @@ pub struct NfmChannel {
     tone_dropped: bool,
     scrambler: Option<Scrambler>,
     expander: Option<Compander>,
+    /// The most samples one block carries, which a part built on new settings holds room for.
+    block: usize,
 }
 
 fn audio_preemphasis(rate: f64) -> Preemphasis {
@@ -81,24 +83,25 @@ struct Scrambler {
 }
 
 impl Scrambler {
-    fn new(p: &NfmParams) -> Self {
+    fn new(p: &NfmParams, block: usize) -> Self {
         let rate = DESCRIPTOR.input_rate_hz;
         Self {
             mode: p.scrambler_mode,
-            inverter: VoiceInverter::new(rate, p.inversion_hz.unwrap_or(DEFAULT_INVERSION_HZ)),
-            detector: detector_for(p, rate),
+            inverter: VoiceInverter::new(rate, p.inversion_hz.unwrap_or(DEFAULT_INVERSION_HZ))
+                .holding(block),
+            detector: detector_for(p, block),
             reported: ScramblerStatus::default(),
         }
     }
 
-    fn configure(&mut self, p: &NfmParams) {
+    fn configure(&mut self, p: &NfmParams, block: usize) {
         self.mode = p.scrambler_mode;
         if let Some(hz) = p.inversion_hz {
             self.inverter.set_carrier(hz);
         }
         match (&mut self.detector, p.scrambler_mode) {
             (slot @ None, NfmScramblerMode::Auto) => {
-                *slot = detector_for(p, DESCRIPTOR.input_rate_hz);
+                *slot = detector_for(p, block);
             }
             (slot, mode) if mode != NfmScramblerMode::Auto => *slot = None,
             _ => {}
@@ -137,8 +140,11 @@ impl Scrambler {
     }
 }
 
-fn detector_for(p: &NfmParams, rate: f64) -> Option<InversionDetector> {
-    (p.scrambler_mode == NfmScramblerMode::Auto).then(|| InversionDetector::new(rate))
+/// The detector an automatic descrambler listens with, holding room for blocks of up to
+/// `block` samples.
+fn detector_for(p: &NfmParams, block: usize) -> Option<InversionDetector> {
+    (p.scrambler_mode == NfmScramblerMode::Auto)
+        .then(|| InversionDetector::new(DESCRIPTOR.input_rate_hz).holding(block))
 }
 
 struct Tone {
@@ -152,12 +158,12 @@ struct Tone {
 }
 
 impl Tone {
-    fn new(p: &NfmParams) -> Self {
+    fn new(p: &NfmParams, block: usize) -> Self {
         Self {
             mode: p.tone_mode,
             ctcss_hz: p.ctcss_hz,
             dcs_code: p.dcs_code,
-            detector: ToneSquelch::new(),
+            detector: ToneSquelch::new().holding(block),
             reported: ToneSquelchStatus {
                 ctcss_hz: None,
                 dcs_code: None,
@@ -218,20 +224,7 @@ fn params(settings: &ChannelSettings) -> Result<NfmParams, ChannelError> {
     sdrmm_decoder::settings_within(settings, nfm_form)
 }
 
-fn check_bandwidth(p: &NfmParams) -> Result<(), ChannelError> {
-    let rate = DESCRIPTOR.input_rate_hz;
-    if p.bandwidth_hz.is_finite() && p.bandwidth_hz > 0.0 && p.bandwidth_hz < rate {
-        Ok(())
-    } else {
-        Err(ChannelError::InvalidSettings(format!(
-            "nfm bandwidth must be in (0, {rate}) Hz, got {}",
-            p.bandwidth_hz
-        )))
-    }
-}
-
 fn check_params(p: &NfmParams) -> Result<(), ChannelError> {
-    check_bandwidth(p)?;
     match p.tone_mode {
         NfmToneMode::Ctcss if !p.ctcss_hz.is_some_and(is_standard_ctcss) => {
             Err(ChannelError::InvalidSettings(format!(
@@ -278,9 +271,8 @@ fn deviation_hz(p: &NfmParams) -> f64 {
     p.bandwidth_hz / DEVIATION_RATIO
 }
 
-pub(crate) fn channel_filter(p: &NfmParams) -> Result<FilterSpec, ChannelError> {
-    check_bandwidth(p)?;
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, p.bandwidth_hz / 2.0))
+pub(crate) fn channel_filter(p: &NfmParams) -> FilterSpec {
+    FilterSpec::lowpass(CHANNEL_TAPS, p.bandwidth_hz / 2.0)
 }
 
 fn audio_lowpass() -> RealDecimator {
@@ -305,15 +297,17 @@ impl NativeChannel for NfmChannel {
         let p = &params(&settings)?;
         check_params(p)?;
         Ok(Self {
-            demod: discriminator(ctx.input_rate, p),
+            demod: discriminator(ctx.input_rate, p).holding(ctx.largest_block),
             subaudible_cut: SubaudibleCut::new(ctx.input_rate),
             deemphasis: VoiceDeemphasis::new(ctx.input_rate),
             audio_lp: audio_lowpass(),
-            demod_buf: Vec::new(),
-            tone: (p.tone_mode != NfmToneMode::Off).then(|| Tone::new(p)),
+            demod_buf: ctx.block(),
+            tone: (p.tone_mode != NfmToneMode::Off).then(|| Tone::new(p, ctx.largest_block)),
             tone_dropped: false,
-            scrambler: (p.scrambler_mode != NfmScramblerMode::Off).then(|| Scrambler::new(p)),
+            scrambler: (p.scrambler_mode != NfmScramblerMode::Off)
+                .then(|| Scrambler::new(p, ctx.largest_block)),
             expander: p.compander.then(expander),
+            block: ctx.largest_block,
         })
     }
 }
@@ -326,16 +320,17 @@ impl Channel for NfmChannel {
     ) -> Result<(), ChannelError> {
         let p = &params(&settings)?;
         check_params(p)?;
-        self.demod = discriminator(DESCRIPTOR.input_rate_hz, p);
+        let block = self.block;
+        self.demod = discriminator(DESCRIPTOR.input_rate_hz, p).holding(block);
         match (&mut self.tone, p.tone_mode) {
             (_, NfmToneMode::Off) => self.tone_dropped |= self.tone.take().is_some(),
             (Some(tone), _) => tone.configure(p),
-            (none, _) => *none = Some(Tone::new(p)),
+            (none, _) => *none = Some(Tone::new(p, block)),
         }
         match (&mut self.scrambler, p.scrambler_mode) {
             (_, NfmScramblerMode::Off) => self.scrambler = None,
-            (Some(scrambler), _) => scrambler.configure(p),
-            (none, _) => *none = Some(Scrambler::new(p)),
+            (Some(scrambler), _) => scrambler.configure(p, block),
+            (none, _) => *none = Some(Scrambler::new(p, block)),
         }
         match (&mut self.expander, p.compander) {
             (_, false) => self.expander = None,
@@ -419,7 +414,7 @@ pub(crate) fn nfm_decoder() -> Native<NfmParams> {
     let decoder =
         Native::new::<NfmChannel>(|p: &NfmParams| (-p.bandwidth_hz / 2.0, p.bandwidth_hz / 2.0))
             .lossless("analog audio carries no frames")
-            .filter(channel_filter)
+            .filter(|p| Ok(channel_filter(p)))
             .signatures(nfm_signatures)
             .tune(nfm_tune)
             .check(check_params)
@@ -502,7 +497,7 @@ mod tests {
 
     fn channel() -> NfmChannel {
         NfmChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(&NfmParams::default()).expect("nfm settings")),
         )
         .unwrap()
@@ -557,7 +552,7 @@ mod tests {
     fn out_of_range_bandwidth_is_rejected() {
         for bad in [0.0, -1.0, 48_000.0, f64::NAN] {
             let built = NfmChannel::new(
-                ChannelCtx { input_rate: RATE },
+                ChannelCtx::at(RATE),
                 settings(
                     ChannelParams::of(&NfmParams {
                         bandwidth_hz: bad,
@@ -581,19 +576,14 @@ mod tests {
             &mut ChannelOutputs::default(),
         );
         assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
-        let built = NfmChannel::new(
-            ChannelCtx { input_rate: RATE },
-            settings(ChannelParams::bare("am")),
-        );
+        let built = NfmChannel::new(ChannelCtx::at(RATE), settings(ChannelParams::bare("am")));
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
     }
 
     #[test]
     fn wrong_input_rate_is_rejected() {
         let built = NfmChannel::new(
-            ChannelCtx {
-                input_rate: 240_000.0,
-            },
+            ChannelCtx::at(240_000.0),
             settings(ChannelParams::of(&NfmParams::default()).expect("nfm settings")),
         );
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
@@ -1265,7 +1255,7 @@ mod tests {
     }
 
     const fn ctx() -> ChannelCtx {
-        ChannelCtx { input_rate: RATE }
+        ChannelCtx::at(RATE)
     }
 
     fn ramp_len() -> usize {

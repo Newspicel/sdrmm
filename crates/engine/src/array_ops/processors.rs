@@ -771,6 +771,9 @@ impl Engine {
                 Err(error.into())
             }
         };
+        if opened.is_ok() {
+            inner.refeed_lane(ds, stream);
+        }
         inner.revision += 1;
         (opened, retired)
     }
@@ -802,6 +805,7 @@ impl Engine {
                 return;
             }
             let retired = lock_runtime(&state.runtime).remove_virtual_lane(stream);
+            inner.forfeit_lane_feed(ds, stream);
             inner.revision += 1;
             retired
         };

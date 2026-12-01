@@ -11,7 +11,7 @@ use std::{
 };
 
 use sdrmm_decoder::ChannelError;
-use sdrmm_device::{DeviceError, DeviceRegistry, PlaybackShared, Stop, catch_panic};
+use sdrmm_device::{DeviceError, DeviceRegistry, Latency, PlaybackShared, Stop, Supervised};
 use sdrmm_device_recording::RecordingDriver;
 use sdrmm_device_virtual::VirtualDriver;
 pub use sdrmm_device_virtual::synthetic_devices_offered;
@@ -40,6 +40,7 @@ mod device_plugins;
 mod discovery;
 mod doppler;
 pub mod encoders;
+mod ended;
 #[cfg(feature = "gpu-fft")]
 mod gpu;
 mod history;
@@ -77,6 +78,7 @@ pub use audio::{AudioPacket, PcmBlock, PcmPayload};
 pub use denoise_models::DenoiseModels;
 pub use device_plugins::DevicePlugins;
 pub use doppler::Doppler;
+pub use ended::{EndedTake, Taken};
 pub use image::ImageCapture;
 pub use iq::{IQ_BLOCK_SAMPLES, IQ_BLOCKS_PER_SEC, IqBlock};
 pub use placement::{Allocation, Lane, Placeable, Placement};
@@ -134,6 +136,7 @@ const DECODED_QUEUE_CAP: usize = 4096;
 const DECODED_CHANNEL_CAP: usize = 1024;
 /// The longest the decoded pump goes without reporting events the queue dropped.
 const DECODED_IDLE: Duration = Duration::from_millis(100);
+const DISCOVERY: &str = "sdrmm-discovery";
 const DEFAULT_CENTER_HZ: f64 = 100_000_000.0;
 const DEFAULT_SAMPLE_RATE: f64 = 2_048_000.0;
 const TIME_MACHINE_STOP_POLL: Duration = Duration::from_millis(10);
@@ -446,7 +449,7 @@ fn check_export_request(node: &str, settings: &NetworkExportSettings) -> Result<
 struct ChannelMedia {
     sinks: ChannelSinks,
     audio_tx: broadcast::Sender<AudioPacket>,
-    encoder: Option<std::thread::JoinHandle<()>>,
+    encoder: Option<armed::Writer>,
     position: Option<PositionFix>,
     rejected_seen: u32,
     skipped_seen: u32,
@@ -488,10 +491,8 @@ impl ChannelMedia {
     fn shutdown(mut self) {
         let encoder = self.encoder.take();
         drop(self);
-        if let Some(handle) = encoder
-            && handle.join().is_err()
-        {
-            tracing::error!("opus encoder thread panicked");
+        if let Some(mut encoder) = encoder {
+            encoder.finish();
         }
     }
 }
@@ -530,11 +531,11 @@ impl ChannelAudioRecording {
             .status(self.node.clone(), self.route.fx.clone(), self.channels)
     }
 
-    fn join(self) {
+    fn join(self) -> AudioRecordingStatus {
         if let Some(control) = &self.fx_control {
             let _ = control.send(audio_fx::FxControl::Record(None));
         }
-        let _ = self.finish();
+        self.finish()
     }
 
     fn finish(self) -> AudioRecordingStatus {
@@ -602,6 +603,7 @@ impl NetworkExportState {
     }
 
     fn join(&mut self) {
+        self.refeed = None;
         self.writer.finish();
     }
 }
@@ -615,9 +617,11 @@ impl RecordingState {
         )
     }
 
-    fn join(mut self) {
+    /// Closes the file and gives the fault it ended in.
+    fn join(mut self) -> Option<String> {
         drop(self.position.take());
         self.take.finish();
+        self.take.shared.error()
     }
 }
 
@@ -648,6 +652,8 @@ struct DeviceSetState {
     overruns_seen: u64,
     overruns_polled: Option<Instant>,
     loss: Option<f32>,
+    /// When the radio faulted, until it is back.
+    down_since: Option<Instant>,
     stalls: Vec<Arc<AtomicU64>>,
     clip_meters: Vec<Arc<runtime::clip::ClipMeter>>,
     clipping: Vec<u32>,
@@ -998,7 +1004,7 @@ impl DeviceSetState {
     fn send_dsp(&self, stream: u32, cmd: DspCommand) {
         match self.dsp_sender(stream) {
             Ok(cmd_tx) => {
-                if cmd_tx.send(cmd).is_err() {
+                if cmd_tx.send(cmd).is_err() && self.status != DeviceSetStatus::Error {
                     tracing::error!(
                         stream,
                         "dsp command queue closed while its device set is still listed"
@@ -1107,6 +1113,7 @@ pub struct Engine {
     audio_fx: Mutex<audio_fx::AudioFxHub>,
     voices: Mutex<voices::VoiceHub>,
     encoders: Mutex<encoders::EncoderHub>,
+    ended: ended::EndedTakes,
     denoise_models: Arc<DenoiseModels>,
     event_tx: broadcast::Sender<ServerEvent>,
     fault_tx: mpsc::Sender<(u32, DeviceError)>,
@@ -1154,6 +1161,7 @@ impl Engine {
             audio_fx: Mutex::new(audio_fx::AudioFxHub::new(Arc::clone(&denoise_models))),
             voices: Mutex::new(voices::VoiceHub::default()),
             encoders: Mutex::new(encoders::EncoderHub::default()),
+            ended: ended::EndedTakes::default(),
             denoise_models,
             event_tx,
             fault_tx,
@@ -1213,7 +1221,9 @@ impl Engine {
         let event = match raw.out {
             Decoded::Event(event) => event,
             Decoded::Status(status) => {
-                self.tell_face(raw.node.as_deref(), status);
+                if let Some(node) = raw.node.as_deref() {
+                    self.tell_face((raw.device_set, raw.channel), node, status);
+                }
                 return;
             }
         };
@@ -1242,13 +1252,32 @@ impl Engine {
         let _ = self.decoded_tx_out.send(record);
     }
 
-    fn tell_face(&self, node: Option<&str>, status: ChannelStatus) {
-        if let Some(node) = node {
-            self.face_statuses().insert(node.to_owned(), status.clone());
-            self.emit(ServerEvent::ChannelStatus {
-                node: node.to_owned(),
-                status: Box::new(status),
+    /// Shows `status` on the face of `node` while the channel that sent it is still open for
+    /// that node. A status still queued when its channel went would bring its face back.
+    fn tell_face(&self, (ds, ch): (u32, u32), node: &str, status: ChannelStatus) {
+        {
+            let inner = self.lock();
+            let open = inner.device_sets.get(&ds).is_some_and(|set| {
+                set.channels
+                    .iter()
+                    .any(|channel| channel.id == ch && channel.node.as_deref() == Some(node))
             });
+            if !open {
+                return;
+            }
+            self.face_statuses().insert(node.to_owned(), status.clone());
+        }
+        self.emit(ServerEvent::ChannelStatus {
+            node: node.to_owned(),
+            status: Box::new(status),
+        });
+    }
+
+    /// Drops the faces of decoders that went, so a client that greets late never sees them.
+    fn forget_faces<'a>(&self, nodes: impl IntoIterator<Item = &'a str>) {
+        let mut faces = self.face_statuses();
+        for node in nodes {
+            faces.remove(node);
         }
     }
 
@@ -1345,78 +1374,30 @@ impl Engine {
     }
 
     fn mark_device_fault(&self, ds: u32, err: DeviceError) {
+        self.fault_holding(ds, err, reattach::Handover::default());
+    }
+
+    /// Faults the set and stops its runtime and its own transmitter. Its sinks, scans and hunts
+    /// and the transmitters it feeds stay and wait for the radio: the IQ sinks and feeds on the
+    /// ones of `handover` or ones queued here, the channel sinks for their channel's next host.
+    pub(crate) fn fault_holding(&self, ds: u32, err: DeviceError, handover: reattach::Handover) {
         let mut inner = self.lock();
         if let Some(state) = inner.device_sets.get_mut(&ds) {
             state.status = DeviceSetStatus::Error;
             state.error = Some(err.to_string());
             state.fault = Some(fault_kind(&err));
-            let recording = state.recording.take();
-            if let Some(recording) = &recording {
-                state.send_dsp(recording.stream, DspCommand::StopRecording);
-            }
-            let audio_recordings: Vec<ChannelAudioRecording> =
-                state.audio_recordings.drain().map(|(_, rec)| rec).collect();
-            let baseband_recordings: Vec<ChannelBasebandRecording> = state
-                .baseband_recordings
-                .drain()
-                .map(|(_, rec)| rec)
-                .collect();
-            let channel_exports: Vec<NetworkExportState> =
-                state.channel_exports.drain().map(|(_, rec)| rec).collect();
-            let network_export = state.network_export.take();
-            if let Some(export) = &network_export {
-                state.send_dsp(export.stream, DspCommand::StopNetworkExport);
-            }
-            let history = state.pre_roll.take();
-            if let Some(history) = &history {
-                state.send_dsp(history.stream, DspCommand::StopTimeMachine);
-            }
+            state.down_since.get_or_insert_with(Instant::now);
+            state.watchers_wait();
             let transmit = state.transmit.take();
-            let scanners: Vec<ScannerState> = state.scanners.drain().map(|(_, s)| s).collect();
-            let hunts: Vec<HuntState> = state.hunts.drain().map(|(_, h)| h).collect();
             let runtime = state.runtime.clone();
+            inner.park(ds, handover);
             inner.revision += 1;
             drop(inner);
             self.arrays_lanes_lost(ds);
-            for scanner in scanners {
-                scanner.stop_and_join();
-            }
-            for hunt in hunts {
-                hunt.stop_and_join();
-            }
             if let Some(transmit) = transmit {
                 transmit.halt();
             }
             lock_runtime(&runtime).stop();
-            if let Some(recording) = recording {
-                recording.join();
-                self.emit(ServerEvent::StateChanged {
-                    scope: StateScope::Recordings,
-                });
-            }
-            for recording in audio_recordings {
-                recording.join();
-            }
-            let mut wrote_files = false;
-            for recording in baseband_recordings {
-                recording.join();
-                wrote_files = true;
-            }
-            for mut export in channel_exports {
-                export.join();
-            }
-            if let Some(mut export) = network_export {
-                export.join();
-            }
-            if let Some(mut history) = history {
-                wrote_files |= history.capture.is_some();
-                history.keeper.finish();
-            }
-            if wrote_files {
-                self.emit(ServerEvent::StateChanged {
-                    scope: StateScope::Recordings,
-                });
-            }
             self.emit(ServerEvent::StateChanged {
                 scope: StateScope::DeviceSet(ds),
             });
@@ -1532,19 +1513,28 @@ impl Engine {
         if !self.lock_discovery().claim(Instant::now()) {
             return;
         }
-        let weak = Arc::downgrade(self);
-        let spawned = std::thread::Builder::new()
-            .name("sdrmm-discovery".to_string())
-            .spawn(move || {
-                let Some(engine) = weak.upgrade() else { return };
-                if let Err(panic) = catch_panic(|| engine.search_once()) {
-                    tracing::error!(%panic, "the network radio search panicked");
+        let (searching, failed) = (Arc::downgrade(self), Arc::downgrade(self));
+        let spawned = Supervised::spawn(
+            DISCOVERY,
+            Latency::Ordinary,
+            move |fault| {
+                if let Some(engine) = failed.upgrade() {
                     engine.lock_discovery().searched(Vec::new(), Instant::now());
                 }
-            });
-        if let Err(error) = spawned {
-            tracing::warn!("cannot search for network radios: {error}");
-            self.lock_discovery().searched(Vec::new(), Instant::now());
+                supervise::report(DISCOVERY, None, fault);
+            },
+            move |_| {
+                if let Some(engine) = searching.upgrade() {
+                    engine.search_once();
+                }
+            },
+        );
+        match spawned {
+            Ok(search) => search.detach(),
+            Err(error) => {
+                tracing::warn!("cannot search for network radios: {error}");
+                self.lock_discovery().searched(Vec::new(), Instant::now());
+            }
         }
     }
 
@@ -1630,43 +1620,71 @@ impl Engine {
     }
 }
 
+/// The patch nodes `channels` were opened for.
+fn nodes_of<'a>(
+    channels: impl IntoIterator<Item = &'a ChannelInfo>,
+) -> impl Iterator<Item = &'a str> {
+    channels
+        .into_iter()
+        .filter_map(|channel| channel.node.as_deref())
+}
+
 fn lock_runtime(runtime: &DeviceRuntime) -> std::sync::MutexGuard<'_, CaptureRuntime> {
     runtime.lock()
 }
 
-fn teardown_set(mut removed: DeviceSetState) -> bool {
-    for (_, scanner) in removed.scanners.drain() {
-        scanner.stop_and_join();
+impl Engine {
+    /// Stops all the removed set `ds` ran and keeps how each of its takes and exports ended.
+    /// True if it closed a recording.
+    fn teardown_set(&self, ds: u32, mut removed: DeviceSetState) -> bool {
+        for (_, scanner) in removed.scanners.drain() {
+            scanner.stop_and_join();
+        }
+        for (_, hunt) in removed.hunts.drain() {
+            hunt.stop_and_join();
+        }
+        if let Some(transmit) = removed.transmit.take() {
+            transmit.halt();
+        }
+        let overruns = removed.overruns_total();
+        lock_runtime(&removed.runtime).stop();
+        let mut finalized = false;
+        if let Some(recording) = removed.recording.take() {
+            let recorder = recording.node.clone();
+            self.ended(Taken::Iq { recorder }, recording.join());
+            finalized = true;
+        }
+        for (_, recording) in removed.audio_recordings.drain() {
+            self.end_audio(recording);
+        }
+        for (channel, recording) in removed.baseband_recordings.drain() {
+            let taken = Taken::ChannelBaseband {
+                device_set: ds,
+                channel,
+            };
+            self.ended(taken, recording.finish(overruns).error);
+            finalized = true;
+        }
+        for (_, export) in removed.channel_exports.drain() {
+            self.end_export(export);
+        }
+        if let Some(export) = removed.network_export.take() {
+            self.end_export(export);
+        }
+        if let Some(mut history) = removed.pre_roll.take() {
+            let captured = history.capture.is_some();
+            history.finish();
+            if captured {
+                let recorder = Some(history.node.clone());
+                self.ended(Taken::Iq { recorder }, history.handle.shared().error());
+                finalized = true;
+            }
+        }
+        for (_, handle) in removed.media.drain() {
+            handle.shutdown();
+        }
+        finalized
     }
-    for (_, hunt) in removed.hunts.drain() {
-        hunt.stop_and_join();
-    }
-    if let Some(transmit) = removed.transmit.take() {
-        transmit.halt();
-    }
-    lock_runtime(&removed.runtime).stop();
-    let mut finalized = removed.recording.take().map(RecordingState::join).is_some();
-    for (_, recording) in removed.audio_recordings.drain() {
-        recording.join();
-    }
-    for (_, recording) in removed.baseband_recordings.drain() {
-        recording.join();
-        finalized = true;
-    }
-    for (_, mut export) in removed.channel_exports.drain() {
-        export.join();
-    }
-    if let Some(mut export) = removed.network_export.take() {
-        export.join();
-    }
-    if let Some(mut history) = removed.pre_roll.take() {
-        finalized |= history.capture.is_some();
-        history.keeper.finish();
-    }
-    for (_, handle) in removed.media.drain() {
-        handle.shutdown();
-    }
-    finalized
 }
 
 /// Routes every decoded event to its listeners, and reports the ones the queue dropped.

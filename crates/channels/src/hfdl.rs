@@ -7,7 +7,10 @@ pub use model::*;
 mod ac_cache;
 mod demod;
 mod fec;
-mod lms;
+/// Bursts one block may finish, and events they may carry, without their lists growing.
+const BURSTS_HELD: usize = 4;
+const EVENTS_HELD: usize = 16;
+
 const HFDL_BANDS: &[HzRange] = &[HzRange::khz(2_500.0, 22_000.0)];
 
 fn hfdl_signatures() -> Vec<SignalSignature> {
@@ -131,6 +134,14 @@ struct Receiver {
 }
 
 impl Receiver {
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    fn holding(mut self, block: usize) -> Self {
+        self.mixed.reserve(block);
+        self.selected.reserve(block);
+        self.demod.hold(block);
+        self
+    }
+
     fn new(rate: f64) -> Result<Self, ChannelError> {
         Ok(Self {
             mixer: Nco::new(-SUBCARRIER_OFFSET_HZ as f32, rate as f32),
@@ -143,17 +154,22 @@ impl Receiver {
             demod: HfdlDemod::new(rate)
                 .map_err(|error| ChannelError::InvalidSettings(error.to_string()))?,
             parser: PduParser::new(),
-            bursts: Vec::new(),
+            bursts: Vec::with_capacity(BURSTS_HELD),
             shown: None,
             rate,
             samples: 0,
         })
     }
 
-    fn process(&mut self, iq: &[Complex<f32>], events: &mut Vec<HfdlEvent>, losses: &mut Tally) {
+    /// Leaves the subcarrier's band of `iq` in `selected`.
+    fn select(&mut self, iq: &[Complex<f32>]) {
         self.mixed.resize(iq.len(), Complex::default());
         self.mixer.mix_into(iq, &mut self.mixed);
         self.selectivity.process(&self.mixed, &mut self.selected);
+    }
+
+    fn process(&mut self, iq: &[Complex<f32>], events: &mut Vec<HfdlEvent>, losses: &mut Tally) {
+        self.select(iq);
         self.demod.process(&self.selected, &mut self.bursts);
         self.samples += iq.len() as u64;
         let now = self.samples as f64 / self.rate;
@@ -246,8 +262,8 @@ impl NativeChannel for HfdlChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         params(&settings)?;
         Ok(Self {
-            receiver: Receiver::new(ctx.input_rate)?,
-            events: Vec::new(),
+            receiver: Receiver::new(ctx.input_rate)?.holding(ctx.largest_block),
+            events: Vec::with_capacity(EVENTS_HELD),
         })
     }
 }

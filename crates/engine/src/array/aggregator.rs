@@ -2,15 +2,16 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
-    thread::{JoinHandle, Thread},
+    thread::Thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use num_complex::Complex;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use sdrmm_array::{ArrayBlock, CalView, MAX_LANES, Pose, ResetCause};
-use sdrmm_device::{Latency, catch_panic, now_ns, schedule::claim};
+use sdrmm_device::{Latency, Supervised, now_ns};
 use sdrmm_dsp::IqDcBlocker;
 use sdrmm_wire::{ArrayOrientation, CalPhase, ProcessorGate, SyncState};
 
@@ -1247,32 +1248,47 @@ fn offsets_of(offsets: &[i64]) -> [i64; MAX_LANES] {
     held
 }
 
+/// The aggregator's thread and what it hands back when it ends.
+pub(crate) struct AggregatorThread {
+    thread: Supervised,
+    exit: mpsc::Receiver<AggregatorExit>,
+}
+
+impl AggregatorThread {
+    pub(crate) fn alive(&self) -> bool {
+        self.thread.alive()
+    }
+
+    pub(crate) fn thread(&self) -> Option<&Thread> {
+        self.thread.thread()
+    }
+
+    /// Ends the thread and takes its lanes and hosts back. `None` when it panicked.
+    pub(crate) fn stop(mut self) -> Option<AggregatorExit> {
+        self.thread.stop_and_join();
+        self.exit.try_recv().ok()
+    }
+}
+
+/// Starts the aggregator, which runs until `halt` is set or it is stopped. If it panics,
+/// `failed` hears what it said.
 pub(crate) fn spawn(
     name: String,
     mut aggregator: Aggregator,
-    stop: Arc<AtomicBool>,
-) -> Result<JoinHandle<AggregatorExit>, EngineError> {
-    std::thread::Builder::new()
-        .name(name)
-        .spawn(move || {
-            claim(Latency::Critical);
-            let board = aggregator.board.clone();
-            let run = catch_panic(|| {
-                while !stop.load(Ordering::Acquire) {
-                    if aggregator.step() == Step::Idle {
-                        std::thread::park_timeout(PARK);
-                    }
-                }
-            });
-            match run {
-                Ok(()) => aggregator.exit(),
-                Err(text) => {
-                    board.stopped(text);
-                    AggregatorExit::default()
-                }
+    halt: Arc<AtomicBool>,
+    failed: impl FnOnce(String) + Send + 'static,
+) -> Result<AggregatorThread, EngineError> {
+    let (left, exit) = mpsc::sync_channel(1);
+    let thread = Supervised::spawn(name, Latency::Critical, failed, move |stop| {
+        while !(halt.load(Ordering::Acquire) || stop.requested()) {
+            if aggregator.step() == Step::Idle {
+                std::thread::park_timeout(PARK);
             }
-        })
-        .map_err(|error| EngineError::Processor(format!("start array aggregator: {error}")))
+        }
+        let _ = left.send(aggregator.exit());
+    })
+    .map_err(|error| EngineError::Processor(format!("start array aggregator: {error}")))?;
+    Ok(AggregatorThread { thread, exit })
 }
 
 fn park_in_spill(spill: &mut [Option<Retired>; SPILL], item: Retired) -> Option<Retired> {

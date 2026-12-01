@@ -19,6 +19,7 @@ use crate::{
     armed::{Refused, until_committed},
     check_export_request,
     denoise_models::DenoiseModels,
+    ended::Taken,
     network_export,
     recording::{self, ArmedTake, IqTake, RecorderTap, RecordingShared, Take},
     transmit::AirTap,
@@ -75,8 +76,17 @@ struct Running {
     export: Option<NetworkExportState>,
 }
 
+/// Tells clients to look again once a thread of an encoder has panicked.
+fn retold(told: broadcast::Sender<ServerEvent>) -> impl FnOnce(String) + Send + 'static {
+    move |_| {
+        let _ = told.send(ServerEvent::StateChanged {
+            scope: StateScope::All,
+        });
+    }
+}
+
 impl Running {
-    /// Starts the encoder's clock. If it panics, clients are told to look again.
+    /// Starts the encoder's clock and, for audio, its voice chain.
     fn start(
         spec: &EncoderSpec,
         models: &Arc<DenoiseModels>,
@@ -91,19 +101,19 @@ impl Running {
         let tx = found.open(&spec.params)?;
         let (commands, received) = mpsc::channel();
         let voice = (descriptor.input == EncoderInput::Audio)
-            .then(|| Voice::spawn(spec.audio.clone(), Arc::clone(models), commands.clone()))
+            .then(|| {
+                Voice::spawn(
+                    spec.audio.clone(),
+                    Arc::clone(models),
+                    commands.clone(),
+                    retold(told.clone()),
+                )
+            })
             .transpose()?;
         let run = Run::new(tx, band.rate, Arc::new(EncoderShared::default()));
-        let thread = Supervised::spawn(
-            THREAD,
-            Latency::Interactive,
-            move |_| {
-                let _ = told.send(ServerEvent::StateChanged {
-                    scope: StateScope::All,
-                });
-            },
-            move |stop| run.run(&received, &stop),
-        )
+        let thread = Supervised::spawn(THREAD, Latency::Interactive, retold(told), move |stop| {
+            run.run(&received, &stop);
+        })
         .map_err(|error| EngineError::Audio(format!("spawn encoder thread: {error}")))?;
         Ok(Self {
             spec: spec.clone(),
@@ -116,14 +126,29 @@ impl Running {
         })
     }
 
-    /// Runs `spec` on a clock that is still going.
-    fn runs(&self, spec: &EncoderSpec) -> bool {
-        self.thread.alive() && self.spec == *spec
+    /// True while the clock and the voice chain both run.
+    fn alive(&self) -> bool {
+        self.thread.alive()
+            && self
+                .voice
+                .as_ref()
+                .is_none_or(|voice| voice.thread().alive())
     }
 
-    /// Runs `spec`'s mode on a clock that is still going.
+    /// Every thread of the encoder by its name, with what it said if it panicked.
+    fn threads(&self) -> [(&'static str, Option<&str>); 2] {
+        let voice = self.voice.as_ref().and_then(|voice| voice.thread().fault());
+        [(THREAD, self.thread.fault()), (voice::THREAD, voice)]
+    }
+
+    /// Runs `spec` on threads that are still going.
+    fn runs(&self, spec: &EncoderSpec) -> bool {
+        self.alive() && self.spec == *spec
+    }
+
+    /// Runs `spec`'s mode on threads that are still going.
     fn runs_mode(&self, spec: &EncoderSpec) -> bool {
-        self.thread.alive() && self.spec.params.type_id == spec.params.type_id
+        self.alive() && self.spec.params.type_id == spec.params.type_id
     }
 
     fn send(&self, node: &str, command: Command) -> Result<(), EngineError> {
@@ -144,15 +169,12 @@ impl Running {
         })
     }
 
-    /// Stops the clock and lets every sink on it finish.
-    fn halt(mut self) {
+    /// Stops the clock and closes its take. Gives how the take's file ended, if it recorded,
+    /// and the export still to end.
+    fn halt(mut self) -> (Option<RecordingStatus>, Option<NetworkExportState>) {
         self.thread.stop_and_join();
-        if let Some(recording) = self.recording.take() {
-            recording.finish();
-        }
-        if let Some(mut export) = self.export.take() {
-            export.join();
-        }
+        let take = self.recording.take().map(EncodedRecording::finish);
+        (take, self.export.take())
     }
 }
 
@@ -189,16 +211,23 @@ impl EncoderHub {
         self.runs.get(node).map(|running| &running.thread)
     }
 
-    /// Every encoder whose clock panicked, by its node.
+    #[cfg(test)]
+    pub(crate) fn voice_thread(&self, node: &str) -> Option<&Supervised> {
+        self.runs.get(node)?.voice.as_ref().map(Voice::thread)
+    }
+
+    /// Every encoder thread that panicked, by its node.
     pub(crate) fn faults(&self) -> Vec<ThreadFault> {
         self.runs
             .iter()
-            .filter_map(|(node, running)| {
-                Some(ThreadFault {
-                    thread: THREAD.to_owned(),
-                    node: Some(node.clone()),
-                    panics: 1,
-                    error: running.thread.fault()?.to_owned(),
+            .flat_map(|(node, running)| {
+                running.threads().into_iter().filter_map(|(thread, fault)| {
+                    Some(ThreadFault {
+                        thread: thread.to_owned(),
+                        node: Some(node.clone()),
+                        panics: 1,
+                        error: fault?.to_owned(),
+                    })
                 })
             })
             .collect()
@@ -244,15 +273,30 @@ impl Engine {
             }
         };
         if let Some(old) = restarted {
-            old.halt();
+            self.halt_encoder(node, old);
         }
         self.encoder_changed();
         Ok(())
     }
 
+    /// Halts an encoder taken out of the hub and keeps how its take and its export ended.
+    fn halt_encoder(&self, node: &str, running: Running) {
+        let (take, export) = running.halt();
+        if let Some(export) = export {
+            self.end_export(export);
+        }
+        let Some(status) = take else {
+            return;
+        };
+        self.ended(Taken::EncoderBaseband(node.to_owned()), status.error);
+        self.emit(ServerEvent::StateChanged {
+            scope: StateScope::Recordings,
+        });
+    }
+
     /// Stops every encoder but those of `nodes`.
     pub fn retain_encoders(&self, nodes: &HashSet<String>) {
-        let stopped: Vec<Running> = {
+        let stopped: Vec<(String, Running)> = {
             let mut hub = self.encoders();
             let gone: Vec<String> = hub
                 .runs
@@ -261,14 +305,14 @@ impl Engine {
                 .cloned()
                 .collect();
             gone.iter()
-                .filter_map(|node| hub.runs.remove(node))
+                .filter_map(|node| hub.runs.remove_entry(node))
                 .collect()
         };
         if stopped.is_empty() {
             return;
         }
-        for running in stopped {
-            running.halt();
+        for (node, running) in stopped {
+            self.halt_encoder(&node, running);
         }
         self.encoder_changed();
     }
@@ -417,7 +461,7 @@ impl Engine {
     ) -> Result<NetworkExportStatus, EngineError> {
         check_export_request(&export, &settings)?;
         let band = self.encoders().band(node)?;
-        let network_export::Started { armed, shared, .. } = network_export::start(&settings)?;
+        let network_export::Started { armed, shared } = network_export::start(&settings)?;
         let refused = {
             let mut hub = self.encoders();
             let running = hub.running_mut(node)?;
@@ -427,7 +471,7 @@ impl Engine {
                 ));
             }
             let attached =
-                armed.feed(|tap| running.send(node, Command::Attach(Sink::Export(tap))).ok());
+                armed.feed(|(tap, _)| running.send(node, Command::Attach(Sink::Export(tap))).ok());
             match attached {
                 Ok(((), writer)) => {
                     let state = NetworkExportState {

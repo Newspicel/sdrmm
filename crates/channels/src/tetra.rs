@@ -132,9 +132,9 @@ impl NativeChannel for TetraChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         params(&settings)?;
         Ok(Self {
-            demod: Demod::new(),
+            demod: Demod::new().holding(ctx.largest_block),
             receiver: Receiver::new(),
-            dibits: Vec::new(),
+            dibits: ctx.block(),
             symbols: Vec::new(),
             frames: Vec::new(),
             constellation: tables::psk_rotated(4, FRAC_PI_4).ok(),

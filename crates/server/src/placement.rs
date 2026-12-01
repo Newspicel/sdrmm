@@ -5,9 +5,10 @@ use sdrmm_wire::{
     ChannelInfo, DeviceSet, Feed, IQ_PORT, NodeBody, PatchApplyReport, PatchGraph, PatchRefusal,
     ProblemSource, ResolvedPatch, Role, ServerEvent, StateScope, StateSnapshot, WorkspaceState,
 };
-use tokio::{sync::broadcast::error::RecvError, time::Instant};
 
-use crate::{AppState, problems::Refusals, resolved::Part, supervise::Restart, workspace};
+use crate::{
+    AppState, problems::Refusals, resolved::Part, rest::lock_gate, supervise::Burst, workspace,
+};
 
 /// Decoder placement, at apply and whenever a radio moves.
 pub(crate) const PLACEMENT: Part = Part {
@@ -15,8 +16,10 @@ pub(crate) const PLACEMENT: Part = Part {
     source: ProblemSource::Placement,
 };
 
-const SETTLE_IDLE: Duration = Duration::from_millis(150);
-const SETTLE_MAX_WAIT: Duration = Duration::from_secs(1);
+const SETTLE: Burst = Burst {
+    idle: Duration::from_millis(150),
+    max_wait: Duration::from_secs(1),
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Carried {
@@ -386,47 +389,9 @@ pub(crate) fn spawn_settling(state: &AppState) {
     let kept = state.clone();
     state
         .supervisor
-        .keep("decoder placement", Restart::OnPanic, move || {
-            let mut events = kept.engine.subscribe_events();
-            let state = kept.clone();
-            async move {
-                loop {
-                    match events.recv().await {
-                        Ok(event) if !moves_a_radio(&event) => continue,
-                        Ok(_) | Err(RecvError::Lagged(_)) => {}
-                        Err(RecvError::Closed) => break,
-                    }
-                    let hard = Instant::now() + SETTLE_MAX_WAIT;
-                    let mut idle = Instant::now() + SETTLE_IDLE;
-                    let mut open = true;
-                    while open {
-                        tokio::select! {
-                            () = tokio::time::sleep_until(idle.min(hard)) => break,
-                            received = events.recv() => match received {
-                                Ok(event) => {
-                                    if moves_a_radio(&event) {
-                                        idle = Instant::now() + SETTLE_IDLE;
-                                    }
-                                }
-                                Err(RecvError::Lagged(_)) => idle = Instant::now() + SETTLE_IDLE,
-                                Err(RecvError::Closed) => open = false,
-                            },
-                        }
-                    }
-                    let settling = state.clone();
-                    let step = move || {
-                        let _serialized = settling
-                            .apply_gate
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        settle_active(&settling);
-                    };
-                    state.supervisor.step("decoder placement", step).await;
-                    if !open {
-                        break;
-                    }
-                }
-            }
+        .after_bursts(PLACEMENT.name, SETTLE, moves_a_radio, move || {
+            let _serialized = lock_gate(&kept.apply_gate);
+            settle_active(&kept);
         });
 }
 

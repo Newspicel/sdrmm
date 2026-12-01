@@ -129,6 +129,13 @@ impl BpskDemod {
         self.matched.push(lowpassed)
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.points.reserve(block);
+        self
+    }
+
     pub fn process(&mut self, input: &[Complex<f32>], out: &mut Vec<f32>) {
         self.points.clear();
         for &sample in input {

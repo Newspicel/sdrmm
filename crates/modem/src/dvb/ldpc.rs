@@ -58,7 +58,9 @@ impl Shape {
             && parity / self.period < self.punctured
     }
 }
-const MAX_ITERATIONS: usize = 20;
+/// The rate 1/4 codes take about 30 sweeps near their threshold. A word that converges
+/// sooner stops there, so only a failing word pays for the rest.
+const MAX_ITERATIONS: usize = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rate {
@@ -323,6 +325,8 @@ impl Ldpc {
         }
     }
 
+    /// Appends the information bits of a word given as true log-likelihood ratios, positive
+    /// for a 0, and returns the sweeps it took; `None` when it did not converge.
     pub fn decode(&mut self, llrs: &[f32], out: &mut Vec<bool>) -> Option<usize> {
         self.decode_with_iterations(llrs, out, MAX_ITERATIONS)
     }

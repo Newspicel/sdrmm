@@ -24,10 +24,11 @@ impl<T> Spent for Consumer<T> {
 pub(crate) struct Relay<F> {
     feed: F,
     queued: mpsc::Receiver<F>,
+    lasting: bool,
 }
 
-/// Queues the feeds a [`Relay`] moves on to. A feed must be queued before the writer of the one
-/// read now lets go, or the relay may end first.
+/// Queues the feeds a [`Relay`] moves on to. For a relay made by [`relay`], a feed must be
+/// queued before the writer of the one read now lets go, or the relay may end first.
 pub(crate) struct Refeed<F> {
     queue: mpsc::Sender<F>,
 }
@@ -39,7 +40,9 @@ pub(crate) enum Follow {
     Reading,
     /// The feed was spent, and the relay now reads the next one.
     Moved,
-    /// The feed was spent and none was queued.
+    /// The feed was spent with none queued, and the [`Refeed`] may still queue one.
+    Waiting,
+    /// The feed was spent and no other is coming.
     Ended,
 }
 
@@ -47,12 +50,24 @@ pub(crate) enum Follow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RelayEnded;
 
+/// A relay that ends with its feed when none is queued.
 pub(crate) fn relay<F>(first: F) -> (Relay<F>, Refeed<F>) {
+    linked(first, false)
+}
+
+/// A relay that waits for a next feed for as long as its [`Refeed`] lives, so a writer that
+/// died without a word does not end it. Its owner drops the [`Refeed`] to end it.
+pub(crate) fn lasting_relay<F>(first: F) -> (Relay<F>, Refeed<F>) {
+    linked(first, true)
+}
+
+fn linked<F>(first: F, lasting: bool) -> (Relay<F>, Refeed<F>) {
     let (queue, queued) = mpsc::channel();
     (
         Relay {
             feed: first,
             queued,
+            lasting,
         },
         Refeed { queue },
     )
@@ -79,6 +94,7 @@ impl<F: Spent> Relay<F> {
                 self.feed = next;
                 Follow::Moved
             }
+            Err(mpsc::TryRecvError::Empty) if self.lasting => Follow::Waiting,
             Err(_) => Follow::Ended,
         }
     }
@@ -136,6 +152,24 @@ mod tests {
         drop(relay);
         let (_, late) = RingBuffer::<u8>::new(4);
         assert_eq!(refeed.queue(late), Err(RelayEnded));
+    }
+
+    #[test]
+    fn a_lasting_relay_waits_for_a_feed_until_its_refeed_is_gone() {
+        let (writer, ring) = RingBuffer::<u8>::new(4);
+        let (mut relay, refeed) = lasting_relay(ring);
+        drop(writer);
+        assert_eq!(relay.follow(), Follow::Waiting);
+        let (mut late_writer, late) = RingBuffer::<u8>::new(4);
+        refeed.queue(late).expect("queued");
+        assert_eq!(relay.follow(), Follow::Moved);
+        late_writer.push(3).expect("room");
+        drop(late_writer);
+        assert_eq!(relay.follow(), Follow::Reading);
+        assert_eq!(relay.feed_mut().pop(), Ok(3));
+        assert_eq!(relay.follow(), Follow::Waiting);
+        drop(refeed);
+        assert_eq!(relay.follow(), Follow::Ended);
     }
 
     #[test]

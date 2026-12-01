@@ -115,6 +115,23 @@ impl TransmitState {
         Ok(refed)
     }
 
+    /// The feed for a source that was replaced and now sits in `band`: the one kept while it
+    /// was gone, or a new one. A kept feed counts the wait as an underrun.
+    fn take_over(&mut self, band: Band) -> Option<TxFeedTap> {
+        let kept = self.feed.as_mut()?.parked.take();
+        if let Some(tap) = &kept {
+            tap.lapsed();
+        }
+        match self.follow_source(band) {
+            Ok(Some((_, tap))) => Some(tap),
+            Ok(None) => kept.or_else(|| self.feed.as_ref()?.feeder.tap(band.sample_rate).ok()),
+            Err(error) => {
+                tracing::debug!(%error, "a stopped transmitter was not handed its lane");
+                None
+            }
+        }
+    }
+
     fn disarmed(&self) -> EngineError {
         let reason = self
             .status()
@@ -138,6 +155,9 @@ struct Fed {
     from: FeedFrom,
     band: Band,
     feeder: Feeder,
+    /// The feed queued for a source whose radio is gone. The transmitter waits on it for as long
+    /// as it is kept here.
+    parked: Option<TxFeedTap>,
 }
 
 /// The taps for the transmitters a radio's runtime feeds, made while it still runs so each
@@ -161,6 +181,11 @@ impl HeldFeeds {
         }
         (lanes, channels)
     }
+
+    fn take(&mut self, from: FeedFrom) -> Option<TxFeedTap> {
+        let at = self.0.iter().position(|(held, _)| *held == from)?;
+        Some(self.0.swap_remove(at).1)
+    }
 }
 
 /// Transmit feeds held for the channels a new runtime is about to host.
@@ -174,6 +199,14 @@ impl ChannelFeeds {
 }
 
 impl FeedFrom {
+    const fn lane(device_set: u32, stream: u32) -> Self {
+        Self {
+            device_set,
+            stream,
+            channel: None,
+        }
+    }
+
     fn band(self, state: &DeviceSetState) -> Option<Band> {
         match self.channel {
             None => Some(lane_band(state, self.stream)),
@@ -372,6 +405,82 @@ impl Inner {
         HeldFeeds(feeds)
     }
 
+    /// Keeps a queued feed with every transmitter fed from `ds`, for the runtime that next
+    /// writes it: the one `held` brings, or a new one.
+    pub(crate) fn park_feeds(&mut self, ds: u32, mut held: HeldFeeds) {
+        for fed in self.fed_by(ds) {
+            fed.parked = held
+                .take(fed.from)
+                .or_else(|| fed.feeder.tap(fed.band.sample_rate).ok());
+        }
+    }
+
+    /// The feeds kept for the transmitters fed from `ds`, each counting the wait as an underrun.
+    /// A feed from a lane output stays kept until its array opens that lane again.
+    pub(crate) fn unpark_feeds(&mut self, ds: u32) -> HeldFeeds {
+        let physical = self
+            .device_sets
+            .get(&ds)
+            .map_or(0, DeviceSetState::physical_streams);
+        let feeds = self
+            .fed_by(ds)
+            .filter(|fed| fed.from.channel.is_some() || fed.from.stream < physical)
+            .filter_map(|fed| Some((fed.from, fed.parked.take()?)))
+            .inspect(|(_, tap)| tap.lapsed())
+            .collect();
+        HeldFeeds(feeds)
+    }
+
+    /// Lets go of the feeds kept for the transmitters fed from `ds`, or from one channel of it.
+    /// That source is not coming back, so they end with their feeds.
+    pub(crate) fn forfeit_feeds(&mut self, ds: u32, channel: Option<u32>) {
+        let gone = |fed: &&mut Fed| channel.is_none_or(|id| fed.from.channel == Some(id));
+        for fed in self.fed_by(ds).filter(gone) {
+            fed.parked = None;
+        }
+    }
+
+    /// Lets go of the feed kept for the transmitter fed from lane output `stream` of `ds`,
+    /// which closed.
+    pub(crate) fn forfeit_lane_feed(&mut self, ds: u32, stream: u32) {
+        let closed = FeedFrom::lane(ds, stream);
+        for fed in self.fed_by(ds).filter(|fed| fed.from == closed) {
+            fed.parked = None;
+        }
+    }
+
+    /// Hands the transmitter fed from lane output `stream` of `ds` on to the lane just opened
+    /// in its place.
+    pub(crate) fn refeed_lane(&mut self, ds: u32, stream: u32) {
+        let Some(band) = self
+            .device_sets
+            .get(&ds)
+            .map(|lane| lane_band(lane, stream))
+        else {
+            return;
+        };
+        let reopened = FeedFrom::lane(ds, stream);
+        let taps: Vec<TxFeedTap> = self
+            .device_sets
+            .values_mut()
+            .filter_map(|state| state.transmit.as_mut())
+            .filter(|transmit| transmit.fed_from(ds) == Some(reopened))
+            .filter_map(|transmit| transmit.take_over(band))
+            .collect();
+        if let Some(lane) = self.device_sets.get(&ds) {
+            for tap in taps {
+                lane.send_dsp(stream, reopened.start(tap));
+            }
+        }
+    }
+
+    fn fed_by(&mut self, ds: u32) -> impl Iterator<Item = &mut Fed> {
+        self.device_sets
+            .values_mut()
+            .filter_map(|state| state.transmit.as_mut()?.feed.as_mut())
+            .filter(move |fed| fed.from.device_set == ds)
+    }
+
     /// Tells every transmitter that sends from or through `ds` where that radio now sits, and
     /// gives a source that changed its rate the feed for it.
     pub(crate) fn transmitters_follow(&mut self, ds: u32) {
@@ -442,7 +551,12 @@ fn start(plan: Plan, request: &TransmitRequest) -> Result<Started, EngineError> 
         }
         Planned::Feed { from, band } => {
             let (tap, source, feeder) = worker::feed(band, &shared);
-            let fed = Fed { from, band, feeder };
+            let fed = Fed {
+                from,
+                band,
+                feeder,
+                parked: None,
+            };
             (source, Some((from, tap)), None, Some(fed))
         }
     };

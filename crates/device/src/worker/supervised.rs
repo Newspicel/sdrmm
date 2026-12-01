@@ -5,7 +5,7 @@ use std::{
         Arc, OnceLock,
         atomic::{AtomicU8, Ordering},
     },
-    thread::{self, JoinHandle},
+    thread::{self, JoinHandle, Thread},
     time::{Duration, Instant},
 };
 
@@ -131,6 +131,19 @@ impl Supervised {
     #[must_use]
     pub fn fault(&self) -> Option<&str> {
         self.fault.get().map(String::as_str)
+    }
+
+    /// The body's thread, for an owner that wakes it when it parks.
+    #[must_use]
+    pub fn thread(&self) -> Option<&Thread> {
+        self.handle.as_ref().map(JoinHandle::thread)
+    }
+
+    /// Lets go of the thread without stopping it: it runs on until its body returns, and a
+    /// panic in it is still recorded, logged and handed to `on_fault`.
+    pub fn detach(mut self) {
+        self.stop = Stop::default();
+        self.handle = None;
     }
 
     /// Asks the body to end and wakes it if it sleeps on its [`Stop`], without waiting.

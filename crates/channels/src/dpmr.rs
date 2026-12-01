@@ -124,8 +124,9 @@ impl NativeChannel for DpmrChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let chip = open_chip(params(&settings)?.vocoder.as_deref(), ChipRate::Half)?;
         Ok(Self {
-            demod: c4fm_demod(&c4fm_params(ctx.input_rate, BAUD, DEVIATION_HZ, RRC_ALPHA)),
-            symbols: Vec::new(),
+            demod: c4fm_demod(&c4fm_params(ctx.input_rate, BAUD, DEVIATION_HZ, RRC_ALPHA))
+                .holding(ctx.largest_block),
+            symbols: ctx.block(),
             decoder: Decoder::new(MbeDecoder::half_rate().with_chip(chip)),
         })
     }
@@ -645,9 +646,7 @@ mod tests {
 
     fn channel() -> DpmrChannel {
         DpmrChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(ChannelParams::new("dpmr", &DpmrParams::default()).expect("dpmr settings")),
         )
         .expect("dpmr channel")

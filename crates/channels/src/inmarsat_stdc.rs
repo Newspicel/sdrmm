@@ -161,6 +161,13 @@ pub struct StdcDecoder {
 }
 
 impl StdcDecoder {
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.demod = self.demod.holding(block);
+        self
+    }
+
     pub fn new() -> Self {
         Self {
             demod: BpskDemod::new(RATE),
@@ -310,7 +317,7 @@ impl NativeChannel for InmarsatStdcChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         params(&settings)?;
         Ok(Self {
-            decoder: StdcDecoder::new(),
+            decoder: StdcDecoder::new().holding(ctx.largest_block),
             packets: Vec::new(),
             bpsk: tables::bpsk(),
         })
@@ -398,7 +405,7 @@ mod tests {
         bits.extend(&symbols);
         let iq = modulate::modulate(&bits, 1_200.0, RATE, 0.0, 0.5);
         let mut channel = InmarsatStdcChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(
                 ChannelParams::new("inmarsat_stdc", &InmarsatStdcParams::default())
                     .expect("inmarsat_stdc settings"),
@@ -429,7 +436,7 @@ mod tests {
         bits.extend(&symbols);
         let iq = modulate::modulate(&bits, 1_200.0, RATE, 0.0, 0.5);
         let mut channel = InmarsatStdcChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(
                 ChannelParams::new("inmarsat_stdc", &InmarsatStdcParams::default())
                     .expect("inmarsat_stdc settings"),
@@ -487,7 +494,7 @@ mod tests {
         let iq = modulate::modulate(&bits, 1_200.0, RATE, 0.0, 0.5);
         let open = || {
             InmarsatStdcChannel::new(
-                ChannelCtx { input_rate: RATE },
+                ChannelCtx::at(RATE),
                 settings(
                     ChannelParams::new("inmarsat_stdc", &InmarsatStdcParams::default())
                         .expect("inmarsat_stdc settings"),
@@ -543,7 +550,7 @@ mod tests {
     #[test]
     fn the_scope_sees_two_tight_bpsk_clusters_off_air() {
         let mut channel = InmarsatStdcChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(
                 ChannelParams::new("inmarsat_stdc", &InmarsatStdcParams::default())
                     .expect("inmarsat_stdc settings"),

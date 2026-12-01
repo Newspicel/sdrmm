@@ -155,32 +155,6 @@ impl ProblemBoard {
         }
     }
 
-    /// Puts what a watcher of one node finds on it, outside any pass.
-    pub(crate) fn set(
-        &self,
-        engine: &Engine,
-        source: ProblemSource,
-        node: &str,
-        texts: Vec<String>,
-    ) {
-        let changed = {
-            let mut held = self.lock();
-            let key = (node.to_owned(), source);
-            let changed = held
-                .get(&key)
-                .map_or(!texts.is_empty(), |before| *before != texts);
-            if texts.is_empty() {
-                held.remove(&key);
-            } else {
-                held.insert(key, texts);
-            }
-            changed
-        };
-        if changed {
-            self.announce(engine);
-        }
-    }
-
     pub(crate) fn retain(&self, engine: &Engine, keep: impl Fn(&str, ProblemSource) -> bool) {
         let changed = {
             let mut held = self.lock();

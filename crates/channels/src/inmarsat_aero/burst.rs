@@ -425,11 +425,9 @@ fn events(result: BurstResult, bit_rate: u32) -> impl Iterator<Item = BurstEvent
 mod tests {
     use super::*;
     use crate::inmarsat_aero::{
-        frame::interleave,
-        modulate::modulate,
-        su::build_isu_chain,
-        tests::{Noise, acars_user},
+        frame::interleave, modulate::modulate, su::build_isu_chain, tests::acars_user,
     };
+    use sdrmm_decoder_test_support::{add_awgn, awgn};
 
     fn burst_bits(decoded_bytes: &[u8]) -> Vec<u8> {
         let mut bits: Vec<u8> = decoded_bytes
@@ -514,7 +512,7 @@ mod tests {
     #[test]
     fn decodes_t_burst_with_acars() {
         let mut iq = burst_iq(&burst_bits(&t_burst_bytes()), 1200.0, 180.0, 2000, 126.0);
-        Noise(0xfeed_f00d_dead_c0de).add(&mut iq, 0.01);
+        add_awgn(&mut iq, 0.01, 0xfeed_f00d_dead_c0de);
         let events = decode(&iq, &mut AeroBurstDecoder::new());
         let event = events
             .iter()
@@ -536,9 +534,7 @@ mod tests {
     ) -> crate::inmarsat_aero::InmarsatAeroChannel {
         use sdrmm_decoder::{ChannelCtx, NativeChannel};
         crate::inmarsat_aero::InmarsatAeroChannel::new(
-            ChannelCtx {
-                input_rate: crate::inmarsat_aero::decoder::INPUT_RATE,
-            },
+            ChannelCtx::at(crate::inmarsat_aero::decoder::INPUT_RATE),
             sdrmm_decoder_test_support::settings(
                 sdrmm_wire::ChannelParams::new(
                     "inmarsat_aero",
@@ -576,7 +572,7 @@ mod tests {
     #[test]
     fn the_burst_setting_decodes_t_bursts_through_the_channel() {
         let mut iq = burst_iq(&burst_bits(&t_burst_bytes()), 1200.0, 180.0, 2000, 126.0);
-        Noise(0xfeed_f00d_dead_c0de).add(&mut iq, 0.01);
+        add_awgn(&mut iq, 0.01, 0xfeed_f00d_dead_c0de);
         let wide = sdrmm_modem::synth::resample(
             &iq,
             CHANNEL_RATE,
@@ -628,12 +624,11 @@ mod tests {
     #[test]
     fn the_gate_learns_steady_noise_and_stays_shut_on_it() {
         let mut gate = BurstGate::new(10_000);
-        let mut noise = vec![Complex::new(0.0, 0.0); 60_000];
-        Noise(0x5eed).add(&mut noise, 0.01);
+        let noise = awgn(60_000, 0.01, 0x5eed);
         assert_eq!(burst_lengths(&mut gate, &noise).len(), 1);
         let mut tail = vec![Complex::new(0.5, 0.0); 2_400];
         tail.extend(vec![Complex::new(0.0, 0.0); 2_000]);
-        Noise(0xf00d).add(&mut tail, 0.01);
+        add_awgn(&mut tail, 0.01, 0xf00d);
         let bursts = burst_lengths(&mut gate, &tail);
         assert_eq!(bursts.len(), 1);
         assert!(bursts[0] < 4_000, "{}", bursts[0]);
@@ -741,7 +736,7 @@ mod tests {
     #[test]
     fn matches_xng_on_a_t_burst() {
         let mut iq = burst_iq(&burst_bits(&t_burst_bytes()), 1200.0, 180.0, 2000, 126.0);
-        Noise(0xfeed_f00d_dead_c0de).add(&mut iq, 0.01);
+        add_awgn(&mut iq, 0.01, 0xfeed_f00d_dead_c0de);
         let ours: Vec<(Vec<u8>, Option<u32>)> = decode(&iq, &mut AeroBurstDecoder::new())
             .into_iter()
             .filter_map(|event| {

@@ -22,6 +22,8 @@ const BATCH_OUTPUTS: usize = 128;
 /// The cubic interpolator's reach, in samples at its input rate.
 const CUBIC_SPAN: f64 = 4.0;
 const MIN_FILTERED_UPSAMPLING: f64 = 2.0;
+/// Outputs a block may yield beyond its share, the rate change starting mid-step.
+const OUTPUT_SLACK: usize = 2;
 /// A rate ratio this close to one needs no resampler.
 const UNITY_TOLERANCE: f64 = 1e-12;
 #[cfg(target_arch = "x86_64")]
@@ -62,6 +64,8 @@ pub struct Ddc {
     staged: Vec<Complex<f32>>,
     batch: usize,
     settling: usize,
+    /// Output samples per input sample.
+    ratio: f64,
 }
 
 impl Ddc {
@@ -143,6 +147,7 @@ impl Ddc {
             work_out: Vec::new(),
             staged: Vec::new(),
             batch: decimation / first_factor * BATCH_OUTPUTS,
+            ratio: output_rate / input_rate,
         })
     }
 
@@ -160,6 +165,23 @@ impl Ddc {
     #[must_use]
     pub fn settling(&self) -> usize {
         self.settling
+    }
+
+    /// Makes room for blocks of up to `block` samples, so neither the first block nor the
+    /// first after a move off the centre grows anything.
+    pub fn hold(&mut self, block: usize) {
+        let first = self.stages.first().map_or(1, Decimator::factor);
+        let staged = block.div_ceil(first) + 1;
+        self.mixed.reserve(block);
+        self.work_in.reserve(staged);
+        self.work_out.reserve(staged);
+        self.staged.reserve(self.longest_output(block));
+    }
+
+    /// The most samples a block of `block` comes out as.
+    #[must_use]
+    pub fn longest_output(&self, block: usize) -> usize {
+        (block as f64 * self.ratio).ceil() as usize + OUTPUT_SLACK
     }
 
     pub fn set_offset(&mut self, offset_hz: f64) {

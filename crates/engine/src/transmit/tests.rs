@@ -6,7 +6,7 @@ use std::{
 };
 
 use sdrmm_channels::{NfmParams, WfmParams};
-use sdrmm_device::DeviceRegistry;
+use sdrmm_device::{DeviceError, DeviceRegistry};
 use sdrmm_device_virtual::{NFM_CARRIER_OFFSET_HZ, SWEEP_MARKER_HZ, VirtualDriver};
 use sdrmm_wire::{
     ChannelParams, ChannelSettings, DeviceSettings, ScanRange, ScanSettings, Squelch,
@@ -19,6 +19,8 @@ use crate::Engine;
 const HEARD_HZ: f64 = 100_000_000.0;
 const SENT_HZ: f64 = 446_000_000.0;
 const WAIT: Duration = Duration::from_secs(15);
+/// Longer than a transmitter takes to find its feed ended.
+const NOTICED: Duration = Duration::from_millis(400);
 
 fn engine() -> Arc<Engine> {
     let mut registry = DeviceRegistry::new();
@@ -145,6 +147,142 @@ async fn a_channel_fed_transmitter_keeps_sending_across_a_runtime_restart() {
     keeps_sending(&engine, ds, "before the restart").await;
     engine.restart_lanes(source).expect("restarted");
     keeps_sending(&engine, ds, "after the restart").await;
+    engine.remove_device_set(source).expect("source closed");
+    engine.remove_device_set(ds).expect("closed");
+}
+
+/// Pulls the source radio, leaves it gone long enough for an ended feed to show, and plugs it
+/// back in.
+async fn replug(engine: &Engine, source: u32, ds: u32) {
+    engine.mark_device_fault(source, DeviceError::Io("pulled".to_owned()));
+    tokio::time::sleep(NOTICED).await;
+    let waiting = transmitter(engine, ds);
+    assert_eq!(waiting.error, None, "the outage ended the transmitter");
+    engine.reconnect(source);
+}
+
+#[tokio::test]
+async fn a_lane_fed_transmitter_waits_out_a_replug_of_its_source() {
+    let engine = engine();
+    let source = radio(&engine, "virtual:transceiver", HEARD_HZ);
+    let ds = radio(&engine, "virtual:halfduplex", SENT_HZ);
+    arm(
+        &engine,
+        ds,
+        TransmitSource::Lane {
+            device_set: source,
+            stream: 0,
+        },
+    );
+    let before = keeps_sending(&engine, ds, "before the replug").await;
+    replug(&engine, source, ds).await;
+    let after = keeps_sending(&engine, ds, "after the replug").await;
+    assert!(
+        after.underruns > before.underruns,
+        "the outage counts as an underrun"
+    );
+    replug(&engine, source, ds).await;
+    keeps_sending(&engine, ds, "after a second replug").await;
+    engine.remove_device_set(source).expect("source closed");
+    engine.remove_device_set(ds).expect("closed");
+}
+
+#[tokio::test]
+async fn a_channel_fed_transmitter_waits_out_a_replug_of_its_source() {
+    let engine = engine();
+    let source = radio(&engine, "virtual:band", HEARD_HZ);
+    let ds = radio(&engine, "virtual:transceiver", SENT_HZ - 200_000.0);
+    let channel = engine
+        .add_channel(source, 0, listening(nfm()))
+        .expect("the channel that is sent");
+    arm(
+        &engine,
+        ds,
+        TransmitSource::Channel {
+            device_set: source,
+            channel,
+        },
+    );
+    keeps_sending(&engine, ds, "before the replug").await;
+    replug(&engine, source, ds).await;
+    keeps_sending(&engine, ds, "after the replug").await;
+    engine.remove_device_set(source).expect("source closed");
+    engine.remove_device_set(ds).expect("closed");
+}
+
+#[tokio::test]
+async fn a_transmitter_disarmed_while_its_source_is_gone_stays_off() {
+    let engine = engine();
+    let source = radio(&engine, "virtual:transceiver", HEARD_HZ);
+    let ds = radio(&engine, "virtual:halfduplex", SENT_HZ);
+    arm(
+        &engine,
+        ds,
+        TransmitSource::Lane {
+            device_set: source,
+            stream: 0,
+        },
+    );
+    keeps_sending(&engine, ds, "before the replug").await;
+    engine.mark_device_fault(source, DeviceError::Io("pulled".to_owned()));
+    engine.disarm_transmitter(ds, "tx").expect("disarmed");
+    engine.reconnect(source);
+    assert!(engine.transmitters().is_empty());
+    engine.remove_device_set(source).expect("source closed");
+    engine.remove_device_set(ds).expect("closed");
+}
+
+async fn says_its_source_stopped(engine: &Engine, ds: u32) {
+    let deadline = Instant::now() + WAIT;
+    while transmitter(engine, ds).error.as_deref() != Some("its source stopped") {
+        assert!(
+            Instant::now() < deadline,
+            "the transmitter waits for a source that is gone for good"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_transmitter_ends_when_its_faulted_source_is_closed() {
+    let engine = engine();
+    let source = radio(&engine, "virtual:transceiver", HEARD_HZ);
+    let ds = radio(&engine, "virtual:halfduplex", SENT_HZ);
+    arm(
+        &engine,
+        ds,
+        TransmitSource::Lane {
+            device_set: source,
+            stream: 0,
+        },
+    );
+    keeps_sending(&engine, ds, "before the fault").await;
+    engine.mark_device_fault(source, DeviceError::Io("pulled".to_owned()));
+    engine.remove_device_set(source).expect("source closed");
+    says_its_source_stopped(&engine, ds).await;
+    engine.remove_device_set(ds).expect("closed");
+}
+
+#[tokio::test]
+async fn a_transmitter_ends_when_its_channel_is_removed_from_a_faulted_source() {
+    let engine = engine();
+    let source = radio(&engine, "virtual:band", HEARD_HZ);
+    let ds = radio(&engine, "virtual:transceiver", SENT_HZ - 200_000.0);
+    let channel = engine
+        .add_channel(source, 0, listening(nfm()))
+        .expect("the channel that is sent");
+    arm(
+        &engine,
+        ds,
+        TransmitSource::Channel {
+            device_set: source,
+            channel,
+        },
+    );
+    keeps_sending(&engine, ds, "before the fault").await;
+    engine.mark_device_fault(source, DeviceError::Io("pulled".to_owned()));
+    engine.remove_channel(source, channel).expect("removed");
+    says_its_source_stopped(&engine, ds).await;
     engine.remove_device_set(source).expect("source closed");
     engine.remove_device_set(ds).expect("closed");
 }

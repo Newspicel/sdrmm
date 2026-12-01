@@ -44,7 +44,8 @@ pub mod export {
 /// Guest exports of a plugin's decoder, by name. Settings travel as a JSON
 /// [`crate::ChannelSettings`].
 pub mod decoder {
-    /// `(rate: f64, ptr: u32, len: u32) -> handle: i32`
+    /// `(rate: f64, block: u32, ptr: u32, len: u32) -> handle: i32`, `block` the most samples
+    /// one `sdrmm_process` carries, 0 when the host sets none.
     pub const OPEN: &str = "sdrmm_open";
     /// `(handle: i32, ptr: u32, len: u32) -> i32`
     pub const APPLY: &str = "sdrmm_apply";

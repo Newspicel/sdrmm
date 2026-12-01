@@ -20,7 +20,7 @@ fn fix() -> EpirbFix {
 
 fn channel() -> SarsatChannel {
     SarsatChannel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::new("sarsat", &SarsatParams::default()).expect("sarsat settings")),
     )
     .unwrap()
@@ -142,7 +142,7 @@ fn the_bandwidth_is_checked() {
         bandwidth_hz: 30_000.0,
     };
     let built = SarsatChannel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::of(&params).expect("settings")),
     );
     assert!(built.is_err());

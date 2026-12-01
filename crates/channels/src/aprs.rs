@@ -76,19 +76,7 @@ fn receiver(mode: AprsMode) -> PacketReceiver {
 }
 
 fn params(settings: &ChannelSettings) -> Result<AprsParams, ChannelError> {
-    sdrmm_decoder::settings_of::<AprsParams>(settings)
-}
-
-fn check_params(p: &AprsParams) -> Result<(), ChannelError> {
-    let rate = DESCRIPTOR.input_rate_hz;
-    if p.bandwidth_hz.is_finite() && p.bandwidth_hz > 0.0 && p.bandwidth_hz < rate {
-        Ok(())
-    } else {
-        Err(ChannelError::InvalidSettings(format!(
-            "aprs bandwidth must be in (0, {rate}) Hz, got {}",
-            p.bandwidth_hz
-        )))
-    }
+    sdrmm_decoder::settings_within(settings, aprs_form)
 }
 
 pub(crate) fn occupied_band(p: &AprsParams) -> (f64, f64) {
@@ -96,10 +84,9 @@ pub(crate) fn occupied_band(p: &AprsParams) -> (f64, f64) {
     (-half, half)
 }
 
-pub(crate) fn channel_filter(p: &AprsParams) -> Result<FilterSpec, ChannelError> {
-    check_params(p)?;
+pub(crate) fn channel_filter(p: &AprsParams) -> FilterSpec {
     let (_, half) = occupied_band(p);
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, half))
+    FilterSpec::lowpass(CHANNEL_TAPS, half)
 }
 
 impl NativeChannel for AprsChannel {
@@ -109,9 +96,8 @@ impl NativeChannel for AprsChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let p = params(&settings)?;
-        check_params(&p)?;
         Ok(Self {
-            receiver: receiver(p.mode),
+            receiver: receiver(p.mode).holding(ctx.largest_block),
             recent: RecentFrames::new(DEDUP_SAMPLES),
             rejects: Unmended::new(SETTLE_SAMPLES),
             levels: Vec::new(),
@@ -127,7 +113,6 @@ impl Channel for AprsChannel {
         _out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
         let p = params(&settings)?;
-        check_params(&p)?;
         let wanted = receiver(p.mode);
         if wanted.mode() != self.receiver.mode() {
             self.receiver = wanted;
@@ -937,7 +922,7 @@ fn aprs_trial() -> sdrmm_wire::SignalTrial {
 
 pub(crate) fn aprs_decoder() -> Native<AprsParams> {
     let decoder = Native::new::<AprsChannel>(occupied_band)
-        .filter(channel_filter)
+        .filter(|p| Ok(channel_filter(p)))
         .home(144_800_000.0)
         .signatures(aprs_signatures)
         .trial(aprs_trial)
@@ -996,7 +981,7 @@ mod tests {
     }
 
     fn channel(mode: AprsMode) -> AprsChannel {
-        AprsChannel::new(ChannelCtx { input_rate: RATE }, mode_settings(mode)).unwrap()
+        AprsChannel::new(ChannelCtx::at(RATE), mode_settings(mode)).unwrap()
     }
 
     fn transmitter(mode: AprsMode) -> AprsModulator {
@@ -1717,7 +1702,7 @@ mod tests {
                 let frame = AprsModulator::ui_frame("DL1ABC-9", "APRS", &["WIDE1-1"], &info);
                 let iq = twisted_afsk(&frame, twist_db, sigma, 0x51c0 + k);
                 let mut filter = sdrmm_decoder_test_support::built_filter(
-                    channel_filter(&AprsParams::default()).unwrap(),
+                    channel_filter(&AprsParams::default()),
                     DESCRIPTOR.input_rate_hz,
                 );
                 let mut selected = Vec::new();
@@ -1781,7 +1766,7 @@ mod tests {
     fn out_of_range_bandwidth_is_rejected() {
         for bad in [0.0, -1.0, 48_000.0, f64::NAN] {
             let built = AprsChannel::new(
-                ChannelCtx { input_rate: RATE },
+                ChannelCtx::at(RATE),
                 settings(
                     ChannelParams::new(
                         "aprs",
@@ -1808,19 +1793,14 @@ mod tests {
             &mut ChannelOutputs::default(),
         );
         assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
-        let built = AprsChannel::new(
-            ChannelCtx { input_rate: RATE },
-            settings(ChannelParams::bare("nfm")),
-        );
+        let built = AprsChannel::new(ChannelCtx::at(RATE), settings(ChannelParams::bare("nfm")));
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
     }
 
     #[test]
     fn wrong_input_rate_is_rejected() {
         let built = AprsChannel::new(
-            ChannelCtx {
-                input_rate: 240_000.0,
-            },
+            ChannelCtx::at(240_000.0),
             settings(ChannelParams::new("aprs", &AprsParams::default()).expect("aprs settings")),
         );
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));

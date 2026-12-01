@@ -11,6 +11,7 @@ import "./position";
 import "./presence";
 import "./processors";
 import "./readouts";
+import "./refusals";
 import "./rotator";
 import "./satellite";
 import "./scanner";

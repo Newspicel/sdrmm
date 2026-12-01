@@ -5,6 +5,7 @@ use sdrmm_array::{
     Pose, ProcessorOutput, ResetCause, create_processor,
 };
 use sdrmm_dsp::measure::stitch::auto_offsets;
+use sdrmm_modem_test_support::noise::complex_noise;
 use sdrmm_test_support::assert_no_alloc;
 use sdrmm_wire::{ArrayGeometry, ArrayTuningMode, Coherence};
 
@@ -12,17 +13,6 @@ const LANES: usize = 3;
 const RATE: f64 = 8_192.0;
 const MAX_BLOCK: usize = 4_096;
 const CENTER_HZ: f64 = 100e6;
-
-fn noise(len: usize, seed: u32) -> Vec<Complex<f32>> {
-    let mut state = seed;
-    let mut next = move || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        state as f32 / u32::MAX as f32 - 0.5
-    };
-    (0..len).map(|_| Complex::new(next(), next())).collect()
-}
 
 fn ctx<'a>(centers: &'a [f64], geometry: &'a ArrayGeometry) -> ArrayCtx<'a> {
     ArrayCtx {
@@ -102,7 +92,7 @@ mod stitch {
             .capacity;
         let mut processor = create_processor(&ctx(&centers, &geometry), &params).expect("stitch");
         let owned: Vec<_> = (0..LANES)
-            .map(|lane| noise(MAX_BLOCK, lane as u32 + 5))
+            .map(|lane| complex_noise(2 * lane as u32 + 5, 0.5, MAX_BLOCK))
             .collect();
         let full: Vec<&[Complex<f32>]> = owned.iter().map(Vec::as_slice).collect();
         let short: Vec<&[Complex<f32>]> = owned.iter().map(|lane| &lane[..1_001]).collect();

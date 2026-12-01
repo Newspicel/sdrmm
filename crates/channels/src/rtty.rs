@@ -104,8 +104,8 @@ impl NativeChannel for RttyChannel {
             baud: p.baud,
             rail: Mapping::natural(2),
             decoder: Decoder::new(ctx.input_rate, p),
-            demod_buf: Vec::new(),
-            filtered: Vec::new(),
+            demod_buf: ctx.block(),
+            filtered: ctx.block(),
         })
     }
 }
@@ -352,7 +352,7 @@ mod tests {
 
     fn channel(p: &RttyParams) -> RttyChannel {
         RttyChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(p).expect("rtty settings")),
         )
         .unwrap()
@@ -608,7 +608,7 @@ mod tests {
             },
         ] {
             let built = RttyChannel::new(
-                ChannelCtx { input_rate: RATE },
+                ChannelCtx::at(RATE),
                 settings(ChannelParams::of(&p).expect("rtty settings")),
             );
             assert!(
@@ -633,19 +633,14 @@ mod tests {
             &mut ChannelOutputs::default(),
         );
         assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
-        let built = RttyChannel::new(
-            ChannelCtx { input_rate: RATE },
-            settings(ChannelParams::bare("nfm")),
-        );
+        let built = RttyChannel::new(ChannelCtx::at(RATE), settings(ChannelParams::bare("nfm")));
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
     }
 
     #[test]
     fn wrong_input_rate_is_rejected() {
         let built = RttyChannel::new(
-            ChannelCtx {
-                input_rate: 48_000.0,
-            },
+            ChannelCtx::at(48_000.0),
             settings(ChannelParams::of(&RttyParams::default()).expect("rtty settings")),
         );
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));

@@ -337,9 +337,7 @@ mod tests {
     fn noise_never_claims_a_freedv_signal() {
         let noise = sdrmm_decoder_test_support::complex_noise(29, 0.3, 8_000 * 60);
         let mut channel = FreeDvChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(
                 ChannelParams::new("freedv", &FreeDvParams::default()).expect("freedv settings"),
             ),
@@ -359,9 +357,7 @@ mod tests {
         let mut iq = recording();
         iq.extend(std::iter::repeat_n(Complex::new(0.0, 0.0), 32_000));
         let mut channel = FreeDvChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(ChannelParams::of(&params).expect("freedv settings")),
         )
         .expect("freedv channel");
@@ -402,9 +398,7 @@ mod tests {
     fn the_scope_sees_four_dqpsk_clusters_in_the_recording() {
         let params = FreeDvParams::default();
         let mut channel = FreeDvChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(ChannelParams::of(&params).expect("freedv settings")),
         )
         .expect("freedv channel");
@@ -450,9 +444,7 @@ mod tests {
                 ..FreeDvParams::default()
             };
             let mut channel = FreeDvChannel::new(
-                ChannelCtx {
-                    input_rate: INPUT_RATE_HZ,
-                },
+                ChannelCtx::at(INPUT_RATE_HZ),
                 settings(ChannelParams::of(&params).expect("freedv settings")),
             )
             .unwrap();
@@ -493,9 +485,7 @@ mod tests {
     fn noise_never_leaves_the_modem_without_presentable_audio() {
         let params = FreeDvParams::default();
         let mut channel = FreeDvChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(ChannelParams::of(&params).expect("freedv settings")),
         )
         .unwrap();

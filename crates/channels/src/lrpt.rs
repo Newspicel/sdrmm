@@ -40,13 +40,13 @@ mod tests;
 use std::sync::LazyLock;
 
 use demod::Demod;
-use image::{Imagery, MAX_LINES, Placement, WIDTH};
+use image::{Imagery, MAX_LINES, Placement, Shown, WIDTH};
 use num_complex::Complex;
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, DecoderEvent, DecoderFamily, EventKind};
 
 use link::{IDLE_APID, PacketHeader};
 use sdrmm_decoder::{
-    Channel, ChannelCtx, ChannelError, ChannelOutputs, DecodedImage, NativeChannel, Pacing,
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, DecodedImage, Look, NativeChannel, Pacing,
     PictureFeed, VideoPicture, check_input_rate,
 };
 use sdrmm_modem::ccsds::{Deframer, Depacketizer, FrameOutcome};
@@ -60,6 +60,9 @@ const MIN_COMPLETE_LINES: u16 = 16;
 const SOURCE: &str = "lrpt";
 /// A picture redraws with each new row of blocks.
 const REDRAW: Pacing = Pacing::Lines(1);
+/// Which channels it draws follows from the whole pass, so the live view picks them anew only
+/// each time the pass grew by a sixteenth: a redraw then draws the rows still filling.
+const LOOK: Pacing = Pacing::Share { min: 1, share: 16 };
 /// One decision point in this many reaches the scope, some fifteen thousand a second.
 const TAP_EVERY: usize = 5;
 
@@ -116,6 +119,7 @@ struct Picture {
     started: u64,
     last_frame: u64,
     feed: PictureFeed,
+    look: Look<Shown>,
 }
 
 impl Picture {
@@ -127,6 +131,7 @@ impl Picture {
             started: 0,
             last_frame: 0,
             feed: PictureFeed::new(REDRAW).holding(WIDTH * MAX_LINES),
+            look: Look::new(LOOK),
         }
     }
 
@@ -134,6 +139,7 @@ impl Picture {
         self.imagery.reset();
         self.stats = FrameStats::default();
         self.feed.restart();
+        self.look.restart();
     }
 
     fn place(&mut self, packet: &[u8], now: u64, mode: LrptMode, out: &mut ChannelOutputs) {
@@ -149,11 +155,14 @@ impl Picture {
         if was_empty && !self.imagery.is_empty() {
             self.started = now;
         }
+        self.feed.rewrote(self.imagery.settled());
     }
 
     fn progress(&mut self, out: &mut ChannelOutputs) {
-        if let Some(shown) = self.feed.redraw(out, self.imagery.rows()) {
-            self.imagery.draw(shown);
+        let rows = self.imagery.rows();
+        let shown = self.look.at(rows, &mut self.feed, || self.imagery.look());
+        if let Some(redraw) = self.feed.extend(out, rows, self.imagery.settled()) {
+            self.imagery.draw(shown, redraw.from, redraw.picture);
         }
     }
 
@@ -165,7 +174,8 @@ impl Picture {
         self.seq = self.seq.wrapping_add(1);
         let lines = self.imagery.lines();
         let elapsed = self.last_frame.saturating_sub(self.started);
-        let picture = VideoPicture::drawn(|picture| self.imagery.draw(picture));
+        let shown = self.imagery.look();
+        let picture = VideoPicture::drawn(|picture| self.imagery.draw(shown, 0, picture));
         out.events.push(DecoderEvent::of(&LrptImage {
             seq: self.seq,
             mode,

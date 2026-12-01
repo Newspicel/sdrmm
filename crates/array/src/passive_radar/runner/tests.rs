@@ -9,6 +9,7 @@ use std::{
 };
 
 use num_complex::Complex;
+use sdrmm_modem_test_support::{ber::rng::Rng, noise::complex_noise};
 use sdrmm_test_support::assert_no_alloc;
 use sdrmm_wire::{
     ArrayGeometry, ArrayTuningMode, Coherence, DfBearing, RadarUpdate, RangeDopplerOwned,
@@ -83,25 +84,15 @@ fn stage_of(params: &PassiveRadarParams, center_hz: f64) -> StagePlan {
     plan(&ctx, params).expect("plan")
 }
 
-fn xorshift(seed: u64) -> impl FnMut() -> f64 {
-    let mut state = seed | 1;
-    move || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        ((state >> 11) as f64 + 0.5) / (1u64 << 53) as f64
-    }
-}
-
 fn scene() -> &'static [Vec<C32>] {
     static LANES: OnceLock<Vec<Vec<C32>>> = OnceLock::new();
     LANES.get_or_init(|| {
-        let mut uniform = xorshift(3);
+        let mut rng = Rng::new(3);
         let mut phase = 0.0f64;
         let mut drive = 0.0f64;
         let reference: Vec<C32> = (0..SCENE)
             .map(|_| {
-                drive = 0.995 * drive + 0.1 * (uniform() - 0.5);
+                drive = 0.995 * drive + 0.1 * (rng.uniform() - 0.5);
                 phase += drive;
                 C32::from_polar(1.0, phase as f32)
             })
@@ -109,14 +100,14 @@ fn scene() -> &'static [Vec<C32>] {
         let mut lanes = vec![reference.clone()];
         for element in 1..ELEMENTS {
             let gain = C32::from_polar(0.9, element as f32);
+            let hiss = complex_noise(2 * element as u32 + 1, 0.05, SCENE);
             let lane = (0..SCENE)
                 .map(|n| {
                     let turn = (TAU * ECHO_HZ * n as f64 / RATE) as f32;
                     let echo = n.checked_sub(ECHO_DELAY).map_or(C32::default(), |at| {
                         reference[at] * C32::from_polar(0.05, turn)
                     });
-                    let noise = C32::new((uniform() - 0.5) as f32, (uniform() - 0.5) as f32);
-                    reference[n] * gain + echo + noise * 0.1
+                    reference[n] * gain + echo + hiss[n]
                 })
                 .collect();
             lanes.push(lane);

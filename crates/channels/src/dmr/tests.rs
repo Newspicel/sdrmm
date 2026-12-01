@@ -13,9 +13,7 @@ use sdrmm_wire::ChannelParams;
 
 fn channel(slots: DmrSlots) -> DmrChannel {
     DmrChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(
             ChannelParams::new(
                 "dmr",
@@ -920,9 +918,7 @@ fn capacity_plus_fixture() -> Vec<Complex<f32>> {
 
 fn tolerant_channel() -> DmrChannel {
     DmrChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(
             ChannelParams::new(
                 "dmr",
@@ -977,9 +973,7 @@ fn a_live_control_channel_decodes_in_the_blocks_a_radio_delivers() {
 fn decodes_a_recorded_tier_three_control_channel() {
     let iq = tier_three_control_fixture();
     let mut chan = DmrChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(
             ChannelParams::new(
                 "dmr",
@@ -1769,9 +1763,7 @@ fn a_call_that_lifts_the_noise_floor_still_decodes_every_frame() {
 
 fn keyed_channel(keys: Vec<sdrmm_wire::VoiceKey>) -> Result<DmrChannel, ChannelError> {
     DmrChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(
             ChannelParams::new(
                 "dmr",
@@ -1993,9 +1985,7 @@ fn a_vocoder_chip_needs_chip_support_in_the_build() {
         settings
     });
     let error = sdrmm_decoder::create(
-        sdrmm_decoder::ChannelCtx {
-            input_rate: super::INPUT_RATE_HZ,
-        },
+        sdrmm_decoder::ChannelCtx::at(super::INPUT_RATE_HZ),
         &settings.expect("dmr settings"),
     )
     .err()

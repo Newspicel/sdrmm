@@ -93,7 +93,7 @@ impl NativeChannel for BleChannel {
         Ok(Self {
             link: params.link,
             frequency_hz: settings.frequency_hz,
-            front: front(params.link, settings.frequency_hz)?,
+            front: front(params.link, settings.frequency_hz)?.holding(ctx.largest_block),
             repeats: Repeats::new((phy::RATE_HZ * REPEAT_HOLD_S) as u64),
             lost: Tally::default(),
             mapping: Mapping::natural(2),

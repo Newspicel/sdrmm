@@ -16,6 +16,7 @@ use crate::{
     AudioPacket, BackgroundSpectrum, DspCommand, Engine, EngineError, IqBlock, OverlapClaim,
     PcmBlock, SpectrumSnapshot, SymbolBlock, VideoPacket,
     audio_fx::{AudioFxHub, FxSource},
+    ended::Taken,
     hunt, lock_runtime,
     planning::{descriptor_for, plan_center},
     runtime::{ChannelHost, ScanPaceClaim},
@@ -174,7 +175,13 @@ impl Engine {
             return;
         }
         for take in ended {
-            take.finish();
+            let status = take.finish();
+            self.ended(
+                Taken::Audio {
+                    recorder: status.node,
+                },
+                status.error,
+            );
         }
         self.emit(ServerEvent::StateChanged {
             scope: StateScope::Recordings,
@@ -531,25 +538,25 @@ impl Engine {
         ch: u32,
         frequency_hz: f64,
     ) -> Result<bool, EngineError> {
-        let tuned = {
+        let (tuned, device_rate) = {
             let inner = self.lock();
-            let mut settings = inner
+            let state = inner
                 .device_sets
                 .get(&ds)
-                .ok_or(EngineError::DeviceSetNotFound(ds))?
+                .ok_or(EngineError::DeviceSetNotFound(ds))?;
+            let info = state
                 .channels
                 .iter()
                 .find(|c| c.id == ch)
-                .ok_or(EngineError::ChannelNotFound(ch, ds))?
-                .settings
-                .clone();
-            if settings.frequency_hz == frequency_hz {
+                .ok_or(EngineError::ChannelNotFound(ch, ds))?;
+            if info.settings.frequency_hz == frequency_hz {
                 return Ok(false);
             }
+            let mut settings = info.settings.clone();
             settings.frequency_hz = frequency_hz;
-            settings
+            (settings, state.lane_rate(info.stream))
         };
-        let fresh = ChannelHost::retuned_decoder(&tuned).unwrap_or_else(|error| {
+        let fresh = ChannelHost::retuned_decoder(&tuned, device_rate).unwrap_or_else(|error| {
             tracing::warn!(ds, channel = ch, %error, "a retuned decoder failed to build");
             None
         });
@@ -568,8 +575,9 @@ impl Engine {
                 return Ok(false);
             }
             info.settings.frequency_hz = frequency_hz;
-            let fresh = fresh.filter(|_| info.settings == tuned);
             let stream = info.stream;
+            let unchanged = info.settings == tuned;
+            let fresh = fresh.filter(|_| unchanged && state.lane_rate(stream) == device_rate);
             if !state.runtime.sweeping() {
                 state.send_dsp(
                     stream,

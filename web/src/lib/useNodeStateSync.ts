@@ -2,8 +2,7 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { FUSION_KEY, SURVEY_KEY } from "./api";
 import { useArrayStore } from "./arrays";
-import { forgetNodes } from "./nodeState";
-import { useRefusalStore } from "./refusals";
+import { forgetLiveNodes } from "./liveStore";
 import { surfaceHub } from "./surface";
 import type { ArrayStatus, PatchNode } from "./types";
 
@@ -61,7 +60,6 @@ export function useNodeStateSync(
   const shown = useRef<number | null>(null);
   useEffect(() => {
     if (switchedWorkspace(shown.current, workspace)) {
-      useRefusalStore.getState().reset();
       for (const queryKey of NODE_QUERIES) {
         void queryClient.invalidateQueries({ queryKey });
       }
@@ -75,7 +73,7 @@ export function useNodeStateSync(
   const drawn = useRef<Drawn>(NOTHING_DRAWN);
   useEffect(() => {
     const left = leftNodes(drawn.current, workspace, nodes);
-    forgetNodes(left.gone);
+    forgetLiveNodes(left.gone);
     drawn.current = left.drawn;
   }, [workspace, nodes]);
 }

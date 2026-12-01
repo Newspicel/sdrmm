@@ -45,7 +45,7 @@ fn receiver(unknown: bool) -> Tallied<IsmChannel> {
         params: ChannelParams::new("ism", &IsmParams { unknown }).expect("ism settings"),
         ..sdrmm_decoder::default_settings("ism").unwrap()
     };
-    Tallied::new(IsmChannel::new(ChannelCtx { input_rate: RATE }, settings).unwrap())
+    Tallied::new(IsmChannel::new(ChannelCtx::at(RATE), settings).unwrap())
 }
 
 fn feed(rx: &mut impl Channel, iq: &[Complex<f32>]) -> Vec<IsmMessage> {
@@ -299,7 +299,7 @@ fn repeats_within_two_seconds_are_reported_once() {
 fn foreign_params_are_refused() {
     let mut settings = sdrmm_decoder::default_settings("ism").unwrap();
     settings.params = sdrmm_decoder::default_settings("eot").unwrap().params;
-    assert!(IsmChannel::new(ChannelCtx { input_rate: RATE }, settings.clone()).is_err());
+    assert!(IsmChannel::new(ChannelCtx::at(RATE), settings.clone()).is_err());
     let mut rx = receiver(true);
     assert!(rx.apply(settings, &mut ChannelOutputs::default()).is_err());
 }

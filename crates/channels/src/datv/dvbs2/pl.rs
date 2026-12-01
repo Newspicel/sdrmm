@@ -147,7 +147,6 @@ pub fn header(signalling: Signalling, out: &mut Vec<Complex<f32>>) {
 #[derive(Clone, Copy, Debug)]
 pub struct SofFit {
     pub coherence: f32,
-    pub rotation: f32,
     pub reference: Complex<f32>,
 }
 
@@ -162,18 +161,122 @@ pub fn correlate_sof(symbols: &[Complex<f32>]) -> Option<SofFit> {
         stripped[index] = symbols[index] * bpsk(index, bit).conj();
         energy += symbols[index].norm_sqr();
     }
-    let lag = stripped
-        .windows(2)
-        .fold(Complex::new(0.0f32, 0.0), |sum, pair| {
-            sum + pair[1] * pair[0].conj()
-        });
     let sum = stripped
         .iter()
         .fold(Complex::new(0.0f32, 0.0), |sum, &value| sum + value);
     Some(SofFit {
         coherence: sum.norm() / energy.max(1e-12).sqrt() / (SOF.len() as f32).sqrt(),
-        rotation: if lag.norm() > 1e-12 { lag.arg() } else { 0.0 },
         reference: sum / sum.norm().max(1e-12),
+    })
+}
+
+/// A whole PLHEADER matched as one: what it signals, how closely the 90 symbols follow it up
+/// to one common phase, from 0 for noise to 1, and that phase.
+#[derive(Clone, Copy, Debug)]
+pub struct HeaderFit {
+    pub signalling: Signalling,
+    pub coherence: f32,
+    pub reference: Complex<f32>,
+}
+
+const PAIRS: usize = 32;
+
+/// The signalling bits that pick a row of the 32-row Hadamard matrix, from its lowest index
+/// bit up.
+const ROW_BITS: [u8; 5] = [0x40, 0x20, 0x10, 0x08, 0x04];
+
+fn hadamard(values: &mut [Complex<f32>; PAIRS]) {
+    let mut span = 1;
+    while span < PAIRS {
+        for block in values.chunks_exact_mut(2 * span) {
+            let (low, high) = block.split_at_mut(span);
+            for (first, second) in low.iter_mut().zip(high) {
+                (*first, *second) = (*first + *second, *first - *second);
+            }
+        }
+        span *= 2;
+    }
+}
+
+fn row_code(row: usize) -> u8 {
+    ROW_BITS
+        .iter()
+        .enumerate()
+        .filter(|&(bit, _)| row >> bit & 1 == 1)
+        .fold(0, |code, (_, &mask)| code | mask)
+}
+
+/// Reads a PLHEADER by all 90 of its symbols, whatever their common phase: the start of frame
+/// and each of the 256 signalling words are summed coherently, the words by fast Hadamard
+/// transforms. It holds 3 dB under the noise, where [`correlate_sof`] and [`read_signalling`]
+/// taken one after the other do not.
+#[must_use]
+pub fn fit_header(symbols: &[Complex<f32>]) -> Option<HeaderFit> {
+    let symbols = symbols.get(..HEADER)?;
+    let energy: f32 = symbols.iter().map(Complex::norm_sqr).sum();
+    let start = symbols
+        .iter()
+        .zip(SOF)
+        .enumerate()
+        .fold(Complex::new(0.0f32, 0.0), |sum, (index, (&symbol, bit))| {
+            sum + symbol * bpsk(index, bit).conj()
+        });
+    let stripped: [Complex<f32>; 64] = std::array::from_fn(|step| {
+        let index = SOF.len() + step;
+        symbols[index] * bpsk(index, SCRAMBLE[step]).conj()
+    });
+    let mut best = (f32::NEG_INFINITY, 0u8, Complex::new(0.0f32, 0.0));
+    for (pilots, extended) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut rows: [Complex<f32>; PAIRS] = std::array::from_fn(|pair| {
+            let (first, second) = (stripped[2 * pair], stripped[2 * pair + 1]);
+            let joined = if pilots {
+                first - second
+            } else {
+                first + second
+            };
+            let flipped = extended && GENERATORS[0] >> (PAIRS - 1 - pair) & 1 == 1;
+            let turned = if extended {
+                Complex::new(joined.im, -joined.re)
+            } else {
+                joined
+            };
+            if flipped { -turned } else { turned }
+        });
+        hadamard(&mut rows);
+        for (row, &value) in rows.iter().enumerate() {
+            for (inverted, sum) in [(false, start + value), (true, start - value)] {
+                let size = sum.norm_sqr();
+                if size > best.0 {
+                    let code = u8::from(extended) << 7
+                        | row_code(row)
+                        | u8::from(inverted) << 1
+                        | u8::from(pilots);
+                    best = (size, code, sum);
+                }
+            }
+        }
+    }
+    let size = best.0.max(0.0).sqrt();
+    Some(HeaderFit {
+        signalling: Signalling::from_code(best.1),
+        coherence: size / (energy * HEADER as f32).sqrt().max(1e-12),
+        reference: best.2 / size.max(1e-12),
+    })
+}
+
+/// How closely the header in `symbols` follows the one `signalling` names, and at what phase.
+#[must_use]
+pub fn fit_known(symbols: &[Complex<f32>], signalling: Signalling) -> Option<HeaderFit> {
+    let symbols = symbols.get(..HEADER)?;
+    let (sum, energy) = symbols.iter().zip(known_header(signalling)).fold(
+        (Complex::new(0.0f32, 0.0), 0.0f32),
+        |(sum, energy), (&symbol, known)| (sum + symbol * known.conj(), energy + symbol.norm_sqr()),
+    );
+    let size = sum.norm();
+    Some(HeaderFit {
+        signalling,
+        coherence: size / (energy * HEADER as f32).sqrt().max(1e-12),
+        reference: sum / size.max(1e-12),
     })
 }
 
@@ -204,6 +307,32 @@ pub fn header_phase(symbols: &[Complex<f32>], signalling: Signalling) -> Option<
         sum += symbols[SOF.len() + step] * plsc(SOF.len() + step, bit, jump).conj();
     }
     (sum.norm() > 1e-12).then(|| sum.arg())
+}
+
+/// Lags the header's rotation is averaged over: half its length, where the estimate is at its
+/// steadiest and still reads 0.13 radians a symbol either way.
+const ROTATION_LAGS: usize = HEADER / 2;
+
+/// The rotation a header shows over its 90 symbols, in radians a symbol, once `signalling`
+/// names them. Averaged over [`ROTATION_LAGS`] lags it holds to 0.003 at 2 dB, where the
+/// turn from one symbol of the start of frame to the next is 0.2 out.
+#[must_use]
+pub fn header_rotation(symbols: &[Complex<f32>], signalling: Signalling) -> Option<f32> {
+    let symbols = symbols.get(..HEADER)?;
+    let mut stripped = known_header(signalling);
+    for (known, &symbol) in stripped.iter_mut().zip(symbols) {
+        *known = symbol * known.conj();
+    }
+    let sum = (1..=ROTATION_LAGS).fold(Complex::new(0.0f32, 0.0), |sum, lag| {
+        let apart = stripped[lag..]
+            .iter()
+            .zip(&stripped)
+            .fold(Complex::new(0.0f32, 0.0), |sum, (&late, early)| {
+                sum + late * early.conj()
+            });
+        sum + apart / (HEADER - lag) as f32
+    });
+    (sum.norm() > 1e-12).then(|| 2.0 * sum.arg() / (ROTATION_LAGS + 1) as f32)
 }
 
 /// The header's signal power and the power of its error against the symbols `signalling`
@@ -410,6 +539,93 @@ mod tests {
         assert_eq!(read_signalling(&symbols), Some(plain));
     }
 
+    fn hiss(state: &mut u32) -> Complex<f32> {
+        let mut uniform = || {
+            *state ^= *state << 13;
+            *state ^= *state >> 17;
+            *state ^= *state << 5;
+            (*state >> 8) as f32 / (1 << 24) as f32
+        };
+        let size = (-2.0 * uniform().max(1e-9).ln()).sqrt();
+        Complex::from_polar(size, std::f32::consts::TAU * uniform())
+    }
+
+    #[test]
+    fn every_header_is_read_as_one_at_any_phase() {
+        for code in 0..=255u8 {
+            let signalling = Signalling::from_code(code);
+            let turn = Complex::from_polar(0.3, f32::from(code) * 0.71);
+            let symbols = known_header(signalling).map(|symbol| symbol * turn);
+            let fit = fit_header(&symbols).expect("a full header");
+            assert_eq!(fit.signalling, signalling, "code {code}");
+            assert!(fit.coherence > 0.999, "code {code}: {}", fit.coherence);
+            assert!((fit.reference - turn / 0.3).norm() < 1e-3, "code {code}");
+            let known = fit_known(&symbols, signalling).expect("a full header");
+            assert!(
+                (known.coherence - fit.coherence).abs() < 1e-4,
+                "code {code}"
+            );
+            assert!(
+                (known.reference - fit.reference).norm() < 1e-3,
+                "code {code}"
+            );
+        }
+        assert!(fit_header(&[Complex::new(1.0, 0.0); HEADER - 1]).is_none());
+    }
+
+    #[test]
+    fn a_header_three_decibels_under_the_noise_is_still_read() {
+        let mut state = 0x1357_9bdfu32;
+        let mut read = 0;
+        let mut fits = 0.0;
+        for trial in 0..200u8 {
+            let signalling = Signalling::from_code(trial.wrapping_mul(37) | 4);
+            let symbols = known_header(signalling).map(|symbol| symbol + hiss(&mut state));
+            let fit = fit_header(&symbols).expect("a full header");
+            read += u32::from(fit.signalling == signalling);
+            fits += fit.coherence;
+        }
+        assert!(read >= 190, "{read} of 200 read");
+        assert!((fits / 200.0 - 0.58).abs() < 0.05, "{}", fits / 200.0);
+    }
+
+    #[test]
+    fn the_whole_header_measures_a_rotation_through_noise() {
+        let signalling = Signalling {
+            modcod: 4,
+            short: false,
+            pilots: true,
+        };
+        for offset in [-0.1f32, -0.02, -0.003, 0.0, 0.004, 0.05, 0.1] {
+            let mut state = 0x0bad_5eedu32;
+            let mut whole = 0.0f32;
+            for _ in 0..100 {
+                let mut symbols = known_header(signalling);
+                for (index, symbol) in symbols.iter_mut().enumerate() {
+                    *symbol = *symbol * Complex::from_polar(1.0, 0.4 + offset * index as f32)
+                        + hiss(&mut state) * 0.56;
+                }
+                let read = header_rotation(&symbols, signalling).expect("a rotation");
+                whole += (read - offset).powi(2);
+            }
+            let whole = (whole / 100.0).sqrt();
+            assert!(whole < 0.004, "{offset}: {whole}");
+        }
+        assert!(header_rotation(&[Complex::new(0.0, 0.0); HEADER], signalling).is_none());
+    }
+
+    #[test]
+    fn noise_fits_no_header_well() {
+        let mut state = 0x2468_ace1u32;
+        let mut fits = 0;
+        for _ in 0..2_000 {
+            let noise: [Complex<f32>; HEADER] = std::array::from_fn(|_| hiss(&mut state));
+            let fit = fit_header(&noise).expect("a full header");
+            fits += u32::from(fit.coherence >= 0.5);
+        }
+        assert_eq!(fits, 0);
+    }
+
     #[test]
     fn signalling_round_trips_through_its_code() {
         for modcod in 1..32u8 {
@@ -441,7 +657,8 @@ mod tests {
                     assert_eq!(symbols.len(), HEADER);
                     let fit = correlate_sof(&symbols).expect("a full sync word");
                     assert!(fit.coherence > 0.99, "{}", fit.coherence);
-                    assert!(fit.rotation.abs() < 1e-4);
+                    let rotation = header_rotation(&symbols, signalling).expect("a rotation");
+                    assert!(rotation.abs() < 1e-4);
                     assert_eq!(read_signalling(&symbols), Some(signalling));
                 }
             }
@@ -515,7 +732,7 @@ mod tests {
     }
 
     #[test]
-    fn a_carrier_offset_is_measured_off_the_sync_word() {
+    fn a_carrier_offset_is_measured_off_the_header() {
         let signalling = Signalling {
             modcod: 18,
             short: false,
@@ -530,14 +747,15 @@ mod tests {
                 .map(|(index, &value)| value * Complex::from_polar(1.0, offset * index as f32))
                 .collect();
             let fit = correlate_sof(&turned).expect("a full sync word");
-            assert!((fit.rotation - offset).abs() < 1e-4, "{offset}");
+            let rotation = header_rotation(&turned, signalling).expect("a rotation");
+            assert!((rotation - offset).abs() < 1e-4, "{offset}");
             assert!(fit.coherence > 0.95, "{offset}: {}", fit.coherence);
             let aligned: Vec<Complex<f32>> = turned
                 .iter()
                 .enumerate()
                 .map(|(index, &value)| {
                     value
-                        * Complex::from_polar(1.0, -fit.rotation * index as f32)
+                        * Complex::from_polar(1.0, -rotation * index as f32)
                         * fit.reference.conj()
                 })
                 .collect();

@@ -92,6 +92,17 @@ impl Band {
         })
     }
 
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub fn hold(&mut self, block: usize) {
+        let lane_block = self.channelizer.longest_output(block);
+        self.shifted.reserve(block);
+        self.channelizer.hold(block);
+        for (lane, samples) in self.lanes.iter_mut().zip(&mut self.outputs) {
+            samples.reserve(lane_block);
+            lane.hold(lane_block);
+        }
+    }
+
     pub fn reset(&mut self) {
         self.channelizer.reset();
         self.lanes.iter_mut().for_each(Lane::reset);

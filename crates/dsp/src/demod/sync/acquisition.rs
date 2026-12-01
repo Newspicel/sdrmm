@@ -6,6 +6,11 @@ use num_complex::Complex;
 /// offset.
 const IMBALANCE_SPREADS: f32 = 1.0;
 
+/// The share of the span a burst that ended early must have filled to be timed on its own.
+/// Measured on DMR bursts: a piece the gate cut out of a weak burst is shorter, and an estimate
+/// over it is worse than the clock the burst already had.
+const SHORT_BURST_SHARE: usize = 2;
+
 /// A feed-forward timing estimate taken over the opening samples of every burst, so the loop
 /// starts on the symbol centres instead of pulling in from wherever it free-ran to.
 #[derive(Clone, Copy, Debug)]
@@ -24,6 +29,11 @@ impl Acquisition {
             reach: (0.5 * sps).ceil() as usize + 1,
             armed: true,
         }
+    }
+
+    /// Whether a burst that ended with `ahead` samples waiting still gets an estimate.
+    pub(super) fn times_short_burst(&self, ahead: usize) -> bool {
+        self.armed && ahead >= self.span / SHORT_BURST_SHARE
     }
 }
 

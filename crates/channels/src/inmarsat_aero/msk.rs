@@ -78,6 +78,11 @@ impl CoherentMsk {
     }
 
     /// The last block's in-phase decision points over their running level, near plus or minus one.
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub(super) fn hold(&mut self, block: usize) {
+        self.levels.reserve(block);
+    }
+
     pub(super) fn levels(&self) -> &[f32] {
         &self.levels
     }

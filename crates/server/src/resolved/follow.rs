@@ -49,6 +49,8 @@ struct Beats {
     recheck: Option<Duration>,
     /// Again whenever this ticks.
     wake: Option<fn(&AppState) -> watch::Receiver<u64>>,
+    /// Again once this turns true: something waits that only the step takes.
+    waiting: Option<fn(&AppState) -> watch::Receiver<bool>>,
 }
 
 impl Follower {
@@ -59,6 +61,7 @@ impl Follower {
             beats: Beats {
                 recheck: None,
                 wake: None,
+                waiting: None,
             },
         }
     }
@@ -79,6 +82,18 @@ impl Follower {
         Self {
             beats: Beats {
                 wake: Some(wake),
+                ..self.beats
+            },
+            ..self
+        }
+    }
+
+    /// Runs the step again once the watch `waiting` gives turns true, for what waits on the
+    /// step to take it.
+    pub(crate) const fn taking(self, waiting: fn(&AppState) -> watch::Receiver<bool>) -> Self {
+        Self {
+            beats: Beats {
+                waiting: Some(waiting),
                 ..self.beats
             },
             ..self
@@ -121,6 +136,18 @@ where
     keep(state, name, Beats::default(), Arc::new(apply));
 }
 
+/// [`track`] for a part that also runs every `period`, for what no patch change announces.
+pub(crate) fn track_every<F>(state: &AppState, name: &'static str, period: Duration, apply: F)
+where
+    F: Fn(&AppState) + Send + Sync + 'static,
+{
+    let beats = Beats {
+        recheck: Some(period),
+        ..Beats::default()
+    };
+    keep(state, name, beats, Arc::new(apply));
+}
+
 type Run = Arc<dyn Fn(&AppState) + Send + Sync>;
 
 fn keep(state: &AppState, name: &'static str, beats: Beats, run: Run) {
@@ -134,15 +161,26 @@ async fn follow_patch(state: AppState, name: &'static str, beats: Beats, run: Ru
     let mut changes = state.resolved.subscribe();
     let mut clock = beats.recheck.map(clock);
     let mut wake = beats.wake.map(|wake| wake(&state));
+    let mut waiting = beats.waiting.map(|waiting| waiting(&state));
     loop {
         let ran_on = changes.borrow_and_update().clone();
         let (app, step) = (state.clone(), run.clone());
         state.supervisor.step(name, move || step(&app)).await;
         state.resolved.followed(name, ran_on);
-        if !next_beat(&mut changes, clock.as_mut(), wake.as_mut()).await {
+        let woken = Wakes {
+            wake: wake.as_mut(),
+            waiting: waiting.as_mut(),
+        };
+        if !next_beat(&mut changes, clock.as_mut(), woken).await {
             return;
         }
     }
+}
+
+/// The watches that wake a step besides the patch and the clock.
+struct Wakes<'a> {
+    wake: Option<&'a mut watch::Receiver<u64>>,
+    waiting: Option<&'a mut watch::Receiver<bool>>,
 }
 
 fn clock(period: Duration) -> Interval {
@@ -155,12 +193,13 @@ fn clock(period: Duration) -> Interval {
 async fn next_beat(
     changes: &mut watch::Receiver<Arc<Resolved>>,
     clock: Option<&mut Interval>,
-    wake: Option<&mut watch::Receiver<u64>>,
+    wakes: Wakes<'_>,
 ) -> bool {
     tokio::select! {
         changed = changes.changed() => changed.is_ok(),
         () = tick(clock) => true,
-        () = woken(wake) => true,
+        () = woken(wakes.wake) => true,
+        () = owed(wakes.waiting) => true,
     }
 }
 
@@ -178,6 +217,19 @@ async fn woken(wake: Option<&mut watch::Receiver<u64>>) {
         && wake.changed().await.is_ok()
     {
         return;
+    }
+    std::future::pending::<()>().await;
+}
+
+/// Waits for news that something waits. What the last step already took is no news, and what
+/// it left is none either, so a step that takes nothing cannot spin.
+async fn owed(waiting: Option<&mut watch::Receiver<bool>>) {
+    if let Some(waiting) = waiting {
+        while waiting.changed().await.is_ok() {
+            if *waiting.borrow() {
+                return;
+            }
+        }
     }
     std::future::pending::<()>().await;
 }

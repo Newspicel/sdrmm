@@ -25,7 +25,7 @@ fn echoes() -> Vec<(usize, Complex<f32>)> {
     ]
 }
 
-fn smear(wave: &[Complex<f32>], taps: &[(usize, Complex<f32>)]) -> Vec<Complex<f32>> {
+pub(super) fn smear(wave: &[Complex<f32>], taps: &[(usize, Complex<f32>)]) -> Vec<Complex<f32>> {
     let power: f32 = taps.iter().map(|(_, h)| h.norm_sqr()).sum();
     let scale = power.sqrt().recip();
     (0..wave.len())
@@ -38,7 +38,7 @@ fn smear(wave: &[Complex<f32>], taps: &[(usize, Complex<f32>)]) -> Vec<Complex<f
         .collect()
 }
 
-fn add_noise(wave: &mut [Complex<f32>], es_n0_db: f64, seed: u64) {
+pub(super) fn add_noise(wave: &mut [Complex<f32>], es_n0_db: f64, seed: u64) {
     let mut rng = Rng::new(seed);
     let sigma = (0.5 / es_n0_db.db_to_power()).sqrt();
     for s in wave {
@@ -92,7 +92,7 @@ fn block_errors(
         .count()
 }
 
-fn params(table: &Constellation) -> LinearParams {
+pub(super) fn params(table: &Constellation) -> LinearParams {
     LinearParams::new(table.clone(), rrc(), SPS).unwrap()
 }
 

@@ -19,6 +19,8 @@ use crate::passive_radar::{
     ReferenceCleaning,
 };
 use sdrmm_decoder::ChannelError;
+use sdrmm_decoder_test_support::awgn;
+use sdrmm_modem_test_support::ber::rng::Rng;
 
 type C32 = Complex<f32>;
 
@@ -707,37 +709,22 @@ fn phase_unknown_blocks_aoa_only() {
     assert_eq!(last.health.aoa, AoaState::PhaseUnknown);
 }
 
-fn xorshift(seed: u64) -> impl FnMut() -> f64 {
-    let mut state = seed | 1;
-    move || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        ((state >> 11) as f64 + 0.5) / (1u64 << 53) as f64
-    }
-}
-
 fn random_fm(len: usize, seed: u64) -> Vec<C32> {
-    let mut uniform = xorshift(seed);
+    let mut rng = Rng::new(seed);
     let mut phase = 0.0f64;
     let mut drive = 0.0f64;
     (0..len)
         .map(|_| {
-            drive = 0.995 * drive + 0.1 * (uniform() - 0.5);
+            drive = 0.995 * drive + 0.1 * (rng.uniform() - 0.5);
             phase += drive;
             C32::from_polar(1.0, phase as f32)
         })
         .collect()
 }
 
+/// White noise of `sigma` rms per complex sample.
 fn gaussian(len: usize, sigma: f32, seed: u64) -> Vec<C32> {
-    let mut uniform = xorshift(seed);
-    (0..len)
-        .map(|_| {
-            let radius = (-uniform().ln()).sqrt() as f32 * sigma;
-            C32::from_polar(radius, (TAU * uniform()) as f32)
-        })
-        .collect()
+    awgn(len, sigma * std::f32::consts::FRAC_1_SQRT_2, seed)
 }
 
 fn multipath_lanes(len: usize) -> Vec<Vec<C32>> {

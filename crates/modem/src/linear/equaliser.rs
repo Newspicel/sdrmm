@@ -2,6 +2,7 @@ mod blind;
 mod config;
 mod delay_line;
 mod step;
+mod trained;
 
 use num_complex::Complex;
 
@@ -9,6 +10,7 @@ use blind::BlindTarget;
 pub use config::{EqualiserConfig, EqualiserError};
 use delay_line::DelayLine;
 use step::StepControl;
+pub use trained::TrainedEqualiser;
 
 use super::carrier::{CarrierLoop, PhaseDetector};
 use crate::constellation::Constellation;
@@ -122,11 +124,7 @@ impl Equaliser {
     }
 
     pub fn push(&mut self, x: Complex<f32>) {
-        let x = if x.re.is_finite() && x.im.is_finite() {
-            x
-        } else {
-            ZERO
-        };
+        let x = finite(x);
         self.seen = (self.seen + 1.0).min(POWER_MEMORY_SAMPLES);
         self.power += (x.norm_sqr() - self.power) / self.seen;
         let scale = self.power.max(ENERGY_FLOOR).sqrt().recip();
@@ -322,6 +320,15 @@ impl Equaliser {
             self.resets += 1;
             self.reset();
         }
+    }
+}
+
+/// `x`, or nothing where it is not a number, so one bad sample cannot poison the taps.
+fn finite(x: Complex<f32>) -> Complex<f32> {
+    if x.re.is_finite() && x.im.is_finite() {
+        x
+    } else {
+        ZERO
     }
 }
 

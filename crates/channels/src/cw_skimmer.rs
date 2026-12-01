@@ -187,24 +187,7 @@ pub struct CwSkimmerChannel {
 }
 
 fn params(settings: &ChannelSettings) -> Result<CwSkimmerParams, ChannelError> {
-    sdrmm_decoder::settings_of::<CwSkimmerParams>(settings)
-}
-
-fn check_params(params: &CwSkimmerParams) -> Result<(), ChannelError> {
-    let widest = DESCRIPTOR.bandwidth_hz;
-    if !(params.bandwidth_hz.is_finite() && (1_000.0..=widest).contains(&params.bandwidth_hz)) {
-        return Err(ChannelError::InvalidSettings(format!(
-            "cw skimmer bandwidth must be in [1000, {widest}] Hz, got {}",
-            params.bandwidth_hz
-        )));
-    }
-    if !(1..=MAX_SIGNALS).contains(&params.max_signals) {
-        return Err(ChannelError::InvalidSettings(format!(
-            "cw skimmer max signals must be in [1, {MAX_SIGNALS}], got {}",
-            params.max_signals
-        )));
-    }
-    Ok(())
+    sdrmm_decoder::settings_within(settings, cw_skimmer_form)
 }
 
 /// A hard-keyed station's key clicks carry its own keying across kilohertz of band, so a weaker
@@ -241,9 +224,8 @@ pub(crate) fn occupied_band(params: &CwSkimmerParams) -> (f64, f64) {
     (-half, half)
 }
 
-pub(crate) fn channel_filter(params: &CwSkimmerParams) -> Result<FilterSpec, ChannelError> {
-    check_params(params)?;
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0))
+pub(crate) fn channel_filter(params: &CwSkimmerParams) -> FilterSpec {
+    FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0)
 }
 
 impl CwSkimmerChannel {
@@ -451,14 +433,13 @@ impl NativeChannel for CwSkimmerChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = &params(&settings)?;
-        check_params(params)?;
         Ok(Self {
             bandwidth_hz: params.bandwidth_hz,
             threshold_db: params.threshold_db,
             max_signals: params.max_signals,
             prototype: Track::prototype(params.wpm)?,
             analyzer: SpectrumAnalyzer::new(FFT_SIZE),
-            noise: NoiseFloor::new(FLOOR_HALF_BINS, FLOOR_STRIDE_BINS),
+            noise: NoiseFloor::new(FLOOR_HALF_BINS, FLOOR_STRIDE_BINS).holding(FFT_SIZE),
             samples: Vec::with_capacity(FFT_SIZE + FFT_HOP),
             power: vec![0.0; FFT_SIZE],
             floor: Vec::with_capacity(FFT_SIZE),
@@ -481,7 +462,6 @@ impl Channel for CwSkimmerChannel {
         _out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
         let params = &params(&settings)?;
-        check_params(params)?;
         self.configure(params)
     }
 
@@ -508,7 +488,7 @@ impl Channel for CwSkimmerChannel {
 pub(crate) fn cw_skimmer_decoder() -> Native<CwSkimmerParams> {
     let decoder = Native::new::<CwSkimmerChannel>(occupied_band)
         .lossless("its text carries no check")
-        .filter(channel_filter)
+        .filter(|params| Ok(channel_filter(params)))
         .form(cw_skimmer_form)
         .kinds(cw_skimmer_kinds);
     cfg_select! {
@@ -522,7 +502,7 @@ pub(crate) fn cw_skimmer_form() -> Vec<SettingField> {
         SettingField::new(
             "bandwidth_hz",
             "Passband",
-            NumberSpec::hz(1_000.0, 24_000.0, 500.0),
+            NumberSpec::hz(1_000.0, DESCRIPTOR.bandwidth_hz, 500.0),
         )
         .title("CW skimmer passband"),
         SettingField::new(
@@ -531,8 +511,12 @@ pub(crate) fn cw_skimmer_form() -> Vec<SettingField> {
             NumberSpec::new(3.0, 40.0, 1.0).unit("dB SNR"),
         )
         .title("Carrier threshold above the noise floor"),
-        SettingField::new("max_signals", "Signals", NumberSpec::new(1.0, 128.0, 1.0))
-            .title("Maximum simultaneous CW signals"),
+        SettingField::new(
+            "max_signals",
+            "Signals",
+            NumberSpec::new(1.0, f64::from(MAX_SIGNALS), 1.0),
+        )
+        .title("Maximum simultaneous CW signals"),
         SettingField::new(
             "wpm",
             "Speed",
@@ -558,7 +542,7 @@ mod tests {
 
     fn channel(params: &CwSkimmerParams) -> Result<CwSkimmerChannel, ChannelError> {
         CwSkimmerChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(params).expect("cw_skimmer settings")),
         )
     }
@@ -885,7 +869,7 @@ mod tests {
         }
         sdrmm_modem::synth::add_noise(&mut iq, 17, 0.002);
         let mut channel = CwSkimmerChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(
                 ChannelParams::of(&CwSkimmerParams {
                     bandwidth_hz: 16_000.0,

@@ -15,7 +15,10 @@ use sdrmm_dsp::radar::{
     wiener::{GroupPlan, GroupSums, WeightTable, WienerSolver},
 };
 
-use super::{MAX_CREW, worker::Shared};
+use super::{
+    MAX_CREW,
+    worker::{Shared, heard},
+};
 use crate::passive_radar::{
     CafBackend, CafError, CpiJob, CubeOut, GateChunk, RadarPlan as StagePlan, SpectraShard,
     doppler_stage, gather_stage, residual_stage, solve_stage, spectra_stage,
@@ -208,7 +211,7 @@ impl Helper {
                 if let Some(host) = host {
                     host.raise();
                 }
-                helper.run();
+                heard(|| helper.run());
             })
             .map_err(|error| {
                 ChannelError::Unsupported(format!("Radar crew did not start: {error}"))

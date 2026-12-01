@@ -231,6 +231,14 @@ pub(super) mod tests {
         bits
     }
 
+    /// The bits of a subframe `id` with an empty body.
+    pub(in crate::gnss) fn empty_subframe(id: u8) -> Vec<bool> {
+        let mut data = [0_u32; 10];
+        data[0] = u32::from(PREAMBLE) << 16;
+        data[1] = (100 << 7) | (u32::from(id) << 2);
+        encode_subframe(data)
+    }
+
     const GPS_SPS_TABLE_2_14_PARITY_TERMS: [&[u8]; 6] = [
         &[1, 2, 3, 5, 6, 10, 11, 12, 13, 14, 17, 18, 20, 23],
         &[2, 3, 4, 6, 7, 11, 12, 13, 14, 15, 18, 19, 21, 24],

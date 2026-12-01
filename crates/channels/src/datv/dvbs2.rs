@@ -3,6 +3,7 @@ use sdrmm_modem::dvb::{bb, bch, ldpc};
 
 pub mod frame;
 pub mod gse;
+mod level;
 pub mod pl;
 pub mod receiver;
 pub mod vlsnr;

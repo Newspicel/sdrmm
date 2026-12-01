@@ -43,9 +43,7 @@ fn channel(mode: DrmMode, service: Option<u8>) -> DrmChannel {
         100_000.0
     };
     DrmChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(mode, bandwidth, service),
     )
     .expect("a DRM channel")

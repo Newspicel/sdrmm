@@ -8,14 +8,14 @@ use crate::{
     apply::APPLY,
     audio_fx::AUDIO_FX,
     encoders::ENCODERS,
+    gps::POSITIONS,
     placement::PLACEMENT,
     resolved::{Part, Resolved, beat},
 };
 
 /// Sources a watcher or the resolver writes outside any part.
-const OUTSIDE: [ProblemSource; 4] = [
+const OUTSIDE: [ProblemSource; 3] = [
     ProblemSource::Bind,
-    ProblemSource::Position,
     ProblemSource::Monitor,
     ProblemSource::Calls,
 ];
@@ -25,7 +25,7 @@ fn every_part_lands_its_refusals_under_a_source_of_its_own() {
     let parts: Vec<Part> = FOLLOWERS
         .iter()
         .map(|follower| follower.part)
-        .chain([ENCODERS, AUDIO_FX, PLACEMENT, APPLY])
+        .chain([ENCODERS, AUDIO_FX, PLACEMENT, APPLY, POSITIONS])
         .collect();
     let sources: BTreeSet<ProblemSource> = parts.iter().map(|part| part.source).collect();
     assert_eq!(

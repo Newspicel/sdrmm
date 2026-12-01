@@ -126,8 +126,8 @@ macro_rules! export {
             }
 
             #[unsafe(no_mangle)]
-            pub extern "C" fn sdrmm_open(rate: f64, ptr: u32, len: u32) -> i32 {
-                $crate::abi::open(parts(), rate, ptr, len)
+            pub extern "C" fn sdrmm_open(rate: f64, block: u32, ptr: u32, len: u32) -> i32 {
+                $crate::abi::open(parts(), rate, block, ptr, len)
             }
 
             #[unsafe(no_mangle)]

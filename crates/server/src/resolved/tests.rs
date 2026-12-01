@@ -338,6 +338,45 @@ async fn a_follower_refusal_lands_on_its_node_and_clears_on_the_next_clean_pass(
     assert_eq!(told, 0, "an unchanged pass announced problems");
 }
 
+static OWED: std::sync::LazyLock<watch::Sender<bool>> =
+    std::sync::LazyLock::new(|| watch::Sender::new(false));
+static TAKEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+const TAKER: Follower = Follower::new(
+    Part {
+        name: "taker",
+        source: ProblemSource::Speaker,
+    },
+    |_| Some(Arc::new(take)),
+)
+.taking(|_| OWED.subscribe());
+
+/// Makes work of its own, as a step may, and takes all that waits.
+fn take(_: &AppState, _: &mut crate::problems::Refusals) {
+    OWED.send_replace(true);
+    OWED.send_if_modified(|owed| {
+        *owed = false;
+        false
+    });
+    TAKEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follower_runs_again_for_what_waits_and_not_for_what_its_step_took() {
+    let taken = || TAKEN.load(std::sync::atomic::Ordering::Acquire);
+    let settle = std::time::Duration::from_millis(200);
+    let state = crate::tests::state_over(Arc::new(Store::open(None).expect("store")));
+    follow(&state, TAKER);
+    until("the step never ran", || taken() == 1).await;
+    tokio::time::sleep(settle).await;
+    assert_eq!(taken(), 1, "the step woke itself with what it took");
+
+    OWED.send_replace(true);
+    until("the step slept through what waited", || taken() >= 2).await;
+    tokio::time::sleep(settle).await;
+    assert_eq!(taken(), 2, "the step ran again with nothing waiting");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn catching_up_waits_for_a_slow_part_to_run_on_the_new_patch() {
     use std::sync::atomic::{AtomicU32, Ordering};

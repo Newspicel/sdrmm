@@ -69,7 +69,7 @@ impl Playout {
             input_rate: input_rate as u64,
             call: None,
             last_voice: 0,
-            interpolator: RealInterpolator::new(&taps, UPSAMPLE),
+            interpolator: RealInterpolator::new(&taps, UPSAMPLE).holding(RING),
             pending: Vec::with_capacity(RING),
             upsampled: Vec::with_capacity(RING * UPSAMPLE),
         }

@@ -92,6 +92,17 @@ impl RealResampler {
         self.clock.time = (self.clock.half as u64) << FRACTION_BITS;
     }
 
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub fn hold(&mut self, block: usize) {
+        self.pending.reserve(block + self.taps);
+    }
+
+    /// The most samples a block of `block` comes out as.
+    #[must_use]
+    pub fn longest_output(&self, block: usize) -> usize {
+        (((block + self.taps) as u64) << FRACTION_BITS).div_ceil(self.clock.step) as usize + 1
+    }
+
     pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
         out.clear();
         self.pending.extend_from_slice(input);

@@ -133,6 +133,11 @@ impl TxFeedTap {
         }
         true
     }
+
+    /// Counts the stretch its source was gone as an underrun.
+    pub(crate) fn lapsed(&self) {
+        self.shared.underruns.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// One feed into a transmitter: what a lane or channel writes, at the rate it was made for.
@@ -520,7 +525,7 @@ impl Worker {
     fn step(&mut self) -> Result<bool, String> {
         let rate = self.source.rate();
         match self.source.follow() {
-            Follow::Reading => {}
+            Follow::Reading | Follow::Waiting => {}
             Follow::Moved => {
                 if self.source.rate() != rate {
                     self.replan();

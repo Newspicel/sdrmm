@@ -5,17 +5,18 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
-    thread::JoinHandle,
 };
 
+use sdrmm_device::{Latency, Stop};
 use sdrmm_recorder::{AudioWriter, create_unique};
 use sdrmm_wire::AudioRecordingStatus;
 
 use crate::{
     EngineError,
-    armed::Armed,
+    armed::{Armed, Writer},
     audio::{PcmBlock, PcmPayload},
     recording::{ArmedTake, Take, queue_depth, ready_dir},
+    supervise::{Received, receive},
 };
 
 #[derive(Debug, Default)]
@@ -134,20 +135,25 @@ pub(crate) fn spawn_writer(
     writer: AudioWriter,
     blocks: mpsc::Receiver<PcmBlock>,
     shared: Arc<AudioRecordingShared>,
-) -> Result<JoinHandle<()>, EngineError> {
-    std::thread::Builder::new()
-        .name("sdrmm-audiorec".to_string())
-        .spawn(move || write_loop(writer, &blocks, &shared))
-        .map_err(|e| EngineError::RecordingIo(format!("spawn audio recording thread: {e}")))
+) -> Result<Writer, EngineError> {
+    let failed = shared.clone();
+    Writer::spawn(
+        "sdrmm-audiorec",
+        Latency::Ordinary,
+        move |fault| failed.fail(fault),
+        move |stop| write_loop(writer, &blocks, &shared, &stop),
+    )
+    .map_err(|e| EngineError::RecordingIo(format!("spawn audio recording thread: {e}")))
 }
 
 fn write_loop(
     mut writer: AudioWriter,
     blocks: &mpsc::Receiver<PcmBlock>,
     shared: &AudioRecordingShared,
+    stop: &Stop,
 ) {
     let mut next_frame: Option<u64> = None;
-    while let Ok(block) = blocks.recv() {
+    while let Received::Item(block) = receive(stop, blocks, None) {
         if block.channels != writer.channels() {
             shared.fail(format!(
                 "the channel switched to {}-channel audio; a WAV cannot change layout mid-file",
@@ -161,6 +167,7 @@ fn write_loop(
         };
         if let Some(expected) = next_frame
             && block.start_frame > expected
+            && !shared.skips_silence()
         {
             let missing = block.start_frame - expected;
             tracing::warn!(missing, "audio recording padding pcm lost upstream");
@@ -292,12 +299,12 @@ mod tests {
         let path = dir.path().join("rec.wav");
         let writer = AudioWriter::create(&path, RATE, 1).expect("create");
         let (tap, blocks, shared) = create_tap(48_000.0, false);
-        let handle = spawn_writer(writer, blocks, shared.clone()).expect("spawn");
+        let mut handle = spawn_writer(writer, blocks, shared.clone()).expect("spawn");
 
         assert!(tap.push(samples(0, 1, 480)));
         assert!(tap.push(silence(480, 1, 480)));
         drop(tap);
-        handle.join().expect("join");
+        assert!(handle.finish());
 
         assert_eq!(shared.frames(), 960);
         assert_eq!(shared.bytes(), 1_920);
@@ -312,13 +319,13 @@ mod tests {
         let path = dir.path().join("skip.wav");
         let writer = AudioWriter::create(&path, RATE, 1).expect("create");
         let (tap, blocks, shared) = create_tap(48_000.0, true);
-        let handle = spawn_writer(writer, blocks, shared.clone()).expect("spawn");
+        let mut handle = spawn_writer(writer, blocks, shared.clone()).expect("spawn");
 
         assert!(tap.push(samples(0, 1, 480)));
         assert!(tap.push(silence(480, 1, 4_800)));
         assert!(tap.push(samples(5_280, 1, 480)));
         drop(tap);
-        handle.join().expect("join");
+        assert!(handle.finish());
 
         assert_eq!(shared.frames(), 960);
         assert_eq!(shared.error(), None);
@@ -332,12 +339,12 @@ mod tests {
         let path = dir.path().join("layout.wav");
         let writer = AudioWriter::create(&path, RATE, 1).expect("create");
         let (tap, blocks, shared) = create_tap(48_000.0, false);
-        let handle = spawn_writer(writer, blocks, shared.clone()).expect("spawn");
+        let mut handle = spawn_writer(writer, blocks, shared.clone()).expect("spawn");
 
         assert!(tap.push(samples(0, 1, 480)));
         assert!(tap.push(samples(480, 2, 480)));
         drop(tap);
-        handle.join().expect("join");
+        assert!(handle.finish());
 
         assert!(
             shared.error().expect("fault").contains("layout"),
@@ -357,12 +364,12 @@ mod tests {
         let path = dir.path().join("gap.wav");
         let writer = AudioWriter::create(&path, RATE, 1).expect("create");
         let (tap, blocks, shared) = create_tap(48_000.0, false);
-        let handle = spawn_writer(writer, blocks, shared.clone()).expect("spawn");
+        let mut handle = spawn_writer(writer, blocks, shared.clone()).expect("spawn");
 
         assert!(tap.push(samples(0, 1, 480)));
         assert!(tap.push(samples(1_440, 1, 480)));
         drop(tap);
-        handle.join().expect("join");
+        assert!(handle.finish());
 
         assert_eq!(shared.frames(), 1_920);
         assert_eq!(shared.error(), None);

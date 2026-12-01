@@ -8,6 +8,10 @@ pub(super) struct Samples {
 }
 
 impl Samples {
+    pub fn reserve(&mut self, samples: usize) {
+        self.data.reserve(samples);
+    }
+
     pub fn extend(&mut self, samples: &[f32]) {
         self.data.extend_from_slice(samples);
     }

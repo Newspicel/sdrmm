@@ -5,7 +5,9 @@ use std::{
 };
 
 use num_complex::Complex;
-use sdrmm_decoder::{Channel, ChannelError, ChannelOutputs, DecodedImage, VideoPicture};
+use sdrmm_decoder::{
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, DecodedImage, VideoPicture,
+};
 use sdrmm_wire::{
     ChannelSettings, ChannelStatus, DecoderEvent, PositionFix,
     plugin::{OutputHeader, Picture, decoder as export, plane_of, process, read_pictures},
@@ -66,14 +68,17 @@ fn opened(error: String) -> ChannelError {
 impl WasmChannel {
     pub fn open(
         module: Arc<PluginModule>,
-        input_rate: f64,
+        ctx: ChannelCtx,
         settings: &ChannelSettings,
     ) -> Result<Self, ChannelError> {
         let mut guest = module.instantiate().map_err(opened)?;
-        let open: TypedFunc<(f64, u32, u32), i32> =
+        let open: TypedFunc<(f64, u32, u32, u32), i32> =
             typed(&guest.instance, &mut guest.store, export::OPEN).map_err(opened)?;
+        let block = u32::try_from(ctx.largest_block).unwrap_or(u32::MAX);
         let handle = guest
-            .call_json(&open, input_rate, settings)
+            .call_placing(&open, settings, |ptr, len| {
+                (ctx.input_rate, block, ptr, len)
+            })
             .map_err(opened)?;
         if handle < 0 {
             return Err(opened(guest.last_error()));

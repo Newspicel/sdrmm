@@ -21,11 +21,11 @@ mod tests;
 
 use std::sync::LazyLock;
 
-use image::{Imagery, MAX_LINES, MAX_WIDTH, Placement, Scan};
+use image::{Imagery, MAX_LINES, MAX_WIDTH, Placement, Scan, Stretched};
 use meteor::Pushed;
 use num_complex::Complex;
 use sdrmm_decoder::{
-    Channel, ChannelCtx, ChannelError, ChannelOutputs, DecodedImage, NativeChannel, Pacing,
+    Channel, ChannelCtx, ChannelError, ChannelOutputs, DecodedImage, Look, NativeChannel, Pacing,
     PictureFeed, VideoPicture, check_rate,
 };
 use sdrmm_modem::{cpm::Mapping, split_phase::SplitPhaseDemod};
@@ -44,6 +44,10 @@ const SIGNAL_LOSS_S: f64 = 2.0;
 const MIN_COMPLETE_LINES: u16 = 32;
 /// A picture redraws each time this many new lines have come in.
 const REDRAW: Pacing = Pacing::Lines(16);
+/// The stretch follows from the whole pass, so the live view takes it anew only each time the
+/// pass grew by a sixteenth: a redraw then draws the new lines, and the pass whole where the
+/// stretch moved.
+const LOOK: Pacing = Pacing::Share { min: 16, share: 16 };
 const SOURCE: &str = "hrpt";
 /// One split-phase bit in this many reaches the scope, some fourteen thousand a second.
 const BIT_TAP_EVERY: usize = 48;
@@ -220,6 +224,7 @@ struct Picture {
     started: u64,
     last_frame: u64,
     feed: PictureFeed,
+    look: Look<Stretched>,
 }
 
 impl Picture {
@@ -233,6 +238,7 @@ impl Picture {
             started: 0,
             last_frame: 0,
             feed: PictureFeed::new(REDRAW).holding(MAX_WIDTH * MAX_LINES),
+            look: Look::new(LOOK),
         }
     }
 
@@ -241,6 +247,7 @@ impl Picture {
         self.imagery.reset(width, line_ms);
         self.stats = FrameStats::default();
         self.feed.restart();
+        self.look.restart();
     }
 
     fn add(
@@ -262,8 +269,12 @@ impl Picture {
     }
 
     fn progress(&mut self, picture: HrptPicture, out: &mut ChannelOutputs) {
-        if let Some(shown) = self.feed.redraw(out, usize::from(self.imagery.lines())) {
-            self.imagery.draw(picture, shown);
+        let lines = usize::from(self.imagery.lines());
+        let look = self
+            .look
+            .at(lines, &mut self.feed, || self.imagery.look(picture));
+        if let Some(shown) = self.feed.extend(out, lines, lines) {
+            self.imagery.draw(look, shown.from, shown.picture);
         }
     }
 
@@ -282,7 +293,8 @@ impl Picture {
         let lines = self.imagery.lines();
         let elapsed = self.last_frame.saturating_sub(self.started);
         let shown = self.imagery.resolve(picture);
-        let snapshot = VideoPicture::drawn(|drawn| self.imagery.draw(picture, drawn));
+        let look = self.imagery.look(picture);
+        let snapshot = VideoPicture::drawn(|drawn| self.imagery.draw(look, 0, drawn));
         out.events.push(DecoderEvent::of(&HrptImage {
             seq: self.seq,
             satellite: self.satellite,
@@ -424,7 +436,7 @@ impl NativeChannel for HrptChannel {
         Ok(Self {
             params,
             rate,
-            demod: SplitPhaseDemod::new(INPUT_RATE_HZ, BIT_RATE, CARRIER_BW_HZ),
+            demod: SplitPhaseDemod::new(INPUT_RATE_HZ, BIT_RATE, CARRIER_BW_HZ).holding(CHUNK),
             downlink: Downlink::new(params.satellite)?,
             picture: Picture::new(params.satellite),
             scan: Box::new(Scan::new()),
@@ -445,9 +457,7 @@ impl Channel for HrptChannel {
     ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
         check_rate(
-            ChannelCtx {
-                input_rate: self.rate,
-            },
+            ChannelCtx::at(self.rate),
             &DESCRIPTOR,
             input_rate(params.satellite),
         )?;
@@ -455,7 +465,7 @@ impl Channel for HrptChannel {
         if moved {
             self.downlink = Downlink::new(params.satellite)?;
         } else if params.picture != self.params.picture {
-            self.picture.feed.restart();
+            self.picture.look.restart();
         }
         self.params = params;
         if moved {

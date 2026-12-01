@@ -1,29 +1,51 @@
 //! A sink set up but not yet fed, and the one order that takes it down again.
 
-use std::{path::PathBuf, thread::JoinHandle};
+use std::path::PathBuf;
+
+use sdrmm_device::{DeviceError, Latency, Stop, Supervised};
 
 use crate::EngineError;
 
-/// A sink's writer thread, which ends once every tap into it is gone.
+/// A thread that ends once every tap into it is gone. Dropped unfinished, it runs on alone
+/// until then.
 #[derive(Debug, Default)]
-pub(crate) struct Writer(Option<JoinHandle<()>>);
+pub(crate) struct Writer(Option<Supervised>);
 
 impl Writer {
+    /// Starts a writer on a thread named `name`. If it panics, `failed` hears what it said.
+    pub(crate) fn spawn(
+        name: impl Into<String>,
+        latency: Latency,
+        failed: impl FnOnce(String) + Send + 'static,
+        body: impl FnOnce(Stop) + Send + 'static,
+    ) -> Result<Self, DeviceError> {
+        Supervised::spawn(name, latency, failed, body).map(|thread| Self(Some(thread)))
+    }
+
     /// Waits for the thread to end: call it once no tap is left. False if it panicked.
     pub(crate) fn finish(&mut self) -> bool {
-        let Some(thread) = self.0.take() else {
+        let Some(mut thread) = self.0.take() else {
             return true;
         };
-        let name = thread.thread().name().unwrap_or("writer").to_owned();
-        let clean = thread.join().is_ok();
-        if !clean {
-            tracing::error!(thread = %name, "a sink writer panicked");
-        }
-        clean
+        thread.join();
+        thread.fault().is_none()
     }
 
     pub(crate) fn is_finished(&self) -> bool {
-        self.0.as_ref().is_none_or(JoinHandle::is_finished)
+        self.0.as_ref().is_none_or(|thread| !thread.alive())
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn thread(&self) -> Option<&Supervised> {
+        self.0.as_ref()
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        if let Some(thread) = self.0.take() {
+            thread.detach();
+        }
     }
 }
 
@@ -58,11 +80,11 @@ pub(crate) struct Armed<T> {
 
 impl<T> Armed<T> {
     /// A sink whose writer already runs and made no files.
-    pub(crate) fn new(tap: T, writer: JoinHandle<()>) -> Self {
+    pub(crate) fn new(tap: T, writer: Writer) -> Self {
         Self {
             tap,
             unfed: Unfed {
-                writer: Writer(Some(writer)),
+                writer,
                 files: Vec::new(),
             },
         }
@@ -84,13 +106,13 @@ impl<T> Armed<T> {
     pub(crate) fn writing(
         tap: T,
         files: Vec<PathBuf>,
-        spawn: impl FnOnce() -> Result<JoinHandle<()>, EngineError>,
+        spawn: impl FnOnce() -> Result<Writer, EngineError>,
     ) -> Result<Self, EngineError> {
         let mut unfed = Unfed {
             writer: Writer::default(),
             files,
         };
-        unfed.writer = Writer(Some(spawn()?));
+        unfed.writer = spawn()?;
         Ok(Self { tap, unfed })
     }
 
@@ -153,11 +175,15 @@ mod tests {
 
     use super::*;
 
+    fn writer(body: impl FnOnce() + Send + 'static) -> Writer {
+        Writer::spawn("test-writer", Latency::Ordinary, |_| {}, move |_| body()).expect("spawned")
+    }
+
     fn draining(files: Vec<PathBuf>) -> (Armed<mpsc::SyncSender<u8>>, mpsc::Receiver<()>) {
         let (tap, input) = mpsc::sync_channel::<u8>(4);
         let (ended, ends) = mpsc::channel();
         let armed = Armed::writing(tap, files, || {
-            Ok(std::thread::spawn(move || {
+            Ok(writer(move || {
                 while input.recv().is_ok() {}
                 std::thread::sleep(Duration::from_millis(50));
                 let _ = ended.send(());
@@ -279,15 +305,41 @@ mod tests {
     #[test]
     fn a_panicked_writer_reports_it() {
         let (tap, input) = mpsc::sync_channel::<u8>(1);
+        let (heard, faults) = mpsc::channel();
         let armed = Armed::new(
             tap,
-            std::thread::spawn(move || {
-                let _ = input.recv();
-                panic!("writer fault");
-            }),
+            Writer::spawn(
+                "test-writer",
+                Latency::Ordinary,
+                move |fault| {
+                    let _ = heard.send(fault);
+                },
+                move |_| {
+                    let _ = input.recv();
+                    panic!("writer fault");
+                },
+            )
+            .expect("spawned"),
         );
         let (tap, mut writer) = armed.commit();
         drop(tap);
         assert!(!writer.finish());
+        assert_eq!(
+            faults.try_recv().as_deref(),
+            Ok("test-writer panicked: writer fault")
+        );
+    }
+
+    #[test]
+    fn a_writer_dropped_unfinished_writes_on_until_its_tap_is_gone() {
+        let (tap, input) = mpsc::sync_channel::<u8>(1);
+        let (ended, ends) = mpsc::channel();
+        drop(writer(move || {
+            while input.recv().is_ok() {}
+            let _ = ended.send(());
+        }));
+        assert!(ends.recv_timeout(Duration::from_millis(50)).is_err());
+        drop(tap);
+        assert!(ends.recv_timeout(Duration::from_secs(5)).is_ok());
     }
 }

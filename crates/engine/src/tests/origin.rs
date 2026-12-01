@@ -59,23 +59,52 @@ async fn a_channel_publishes_with_the_node_it_was_opened_for() {
 #[tokio::test]
 async fn a_channel_status_reaches_its_own_channel_face() {
     let engine = virtual_engine();
+    let ds = engine.create_device_set("virtual:band").unwrap();
+    let ch = engine
+        .add_channel_for(ds, 0, nfm_settings(0.0), Some("channel:dab"))
+        .unwrap();
     let mut events = engine.subscribe_events();
     let status = ChannelStatus::readouts(vec![Field::new("lock", "Lock", FieldValue::Flag(true))]);
 
     engine
-        .decoded_sink(1, 2, Some("channel:dab"))
+        .decoded_sink(ds, ch, Some("channel:dab"))
         .publish_status(225_648_000.0, status.clone());
 
     let face = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let Ok(ServerEvent::ChannelStatus { node, status }) = events.recv().await {
-                return (node, *status);
+            if let Ok(ServerEvent::ChannelStatus { node, status: told }) = events.recv().await
+                && *told == status
+            {
+                return node;
             }
         }
     })
     .await
     .expect("the face hears its status");
-    assert_eq!(face, ("channel:dab".to_owned(), status));
+    assert_eq!(face, "channel:dab");
+    engine.remove_device_set(ds).unwrap();
+}
+
+#[tokio::test]
+async fn a_status_queued_past_its_channel_reaches_no_face() {
+    let engine = virtual_engine();
+    let ds = engine.create_device_set("virtual:band").unwrap();
+    let ch = engine
+        .add_channel_for(ds, 0, nfm_settings(0.0), Some("voice"))
+        .unwrap();
+    let sink = engine.decoded_sink(ds, ch, Some("voice"));
+    engine.remove_channel(ds, ch).unwrap();
+    let mut decoded = engine.subscribe_decoded();
+
+    sink.publish_status(145_500_000.0, ChannelStatus::default());
+    sink.publish(145_500_000.0, rtty("after"));
+
+    next(&mut decoded).await;
+    assert!(
+        engine.channel_statuses().is_empty(),
+        "a late status came back"
+    );
+    engine.remove_device_set(ds).unwrap();
 }
 
 #[test]

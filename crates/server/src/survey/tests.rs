@@ -539,3 +539,34 @@ async fn unwiring_keeps_the_cells_and_says_why_it_stopped() {
         .apply(&state, HashMap::new(), &mut Refusals::default());
     assert!(state.survey.grid("map").is_none());
 }
+
+#[tokio::test]
+async fn a_survey_that_crashes_listens_again() {
+    let state = state_over(Arc::new(Store::open(None).expect("store")));
+    let device_set = state
+        .engine
+        .create_device_set("virtual:band")
+        .expect("radio");
+    let mut wanted = recording().wiring;
+    wanted.settings.recording = true;
+    wanted.radio = Some(Radio {
+        device_set,
+        stream: 0,
+    });
+    state.survey.apply(
+        &state,
+        HashMap::from([("map".to_owned(), wanted)]),
+        &mut Refusals::default(),
+    );
+
+    state.supervisor.crash("survey");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while state.supervisor.runs("survey") < 2 {
+        assert!(Instant::now() < deadline, "it stays down");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(state.survey.recording("map"));
+    assert!(state.survey.lock()["map"].listening());
+    state.engine.remove_device_set(device_set).expect("close");
+}

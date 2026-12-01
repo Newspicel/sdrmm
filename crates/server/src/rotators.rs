@@ -7,7 +7,11 @@ use sdrmm_wire::{
     CONTROL_PORT, NodeBody, RotatorAxes, RotatorLink, RotatorNode, RotatorStatus, ServerEvent,
 };
 
-use crate::{AppState, resolved::Resolved, supervise::Thread};
+use crate::{
+    AppState,
+    resolved::Resolved,
+    supervise::{Restart, Thread},
+};
 
 mod driver;
 mod gs232;
@@ -116,7 +120,7 @@ impl RotatorHub {
         let (wake, woken) = mpsc::channel();
         let follow = Arc::new(Mutex::new(want.follow));
         let predecessor = locked(&self.retiring).remove(&want.node);
-        let driver = Driver::new(
+        let mut driver = Driver::new(
             want.node.clone(),
             want.connection.clone(),
             follow.clone(),
@@ -124,9 +128,11 @@ impl RotatorHub {
             predecessor,
             state,
         );
+        let crashed = driver.shows_crash();
+        let drive = move || driver.run(&woken);
         match state
             .supervisor
-            .thread_once("rotator", move || driver.run(&woken))
+            .thread_or("rotator", Restart::OnPanic, drive, crashed)
         {
             Ok(handle) => Some(Worker {
                 connection: want.connection,

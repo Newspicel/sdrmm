@@ -73,9 +73,7 @@ fuzz_target!(|data: &[u8]| {
     };
     let tail = data.get(split + 1..).unwrap_or_default();
     let used = steer(&mut settings.params.settings, &descriptor.settings, tail);
-    let ctx = ChannelCtx {
-        input_rate: descriptor.input_rate_hz,
-    };
+    let ctx = ChannelCtx::at(descriptor.input_rate_hz);
     let Ok(mut channel) = sdrmm_decoder::create(ctx, &settings) else {
         return;
     };

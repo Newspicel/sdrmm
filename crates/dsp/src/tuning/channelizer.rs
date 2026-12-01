@@ -100,6 +100,18 @@ impl Channelizer {
         self.outputs
     }
 
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub fn hold(&mut self, block: usize) {
+        self.history.re.reserve(block);
+        self.history.im.reserve(block);
+    }
+
+    /// The most samples a block of `block` puts on each output.
+    #[must_use]
+    pub const fn longest_output(&self, block: usize) -> usize {
+        block.div_ceil(self.decimation)
+    }
+
     pub fn reset(&mut self) {
         self.history.zero(self.span - 1);
         self.until_output = self.decimation;

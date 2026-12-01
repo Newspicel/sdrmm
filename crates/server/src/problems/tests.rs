@@ -30,18 +30,8 @@ fn problems_are_announced_only_when_they_change() {
     );
     assert_eq!(announced(&mut rx), 1);
 
-    board.set(
-        &engine,
-        ProblemSource::Monitor,
-        "mon",
-        vec!["Failed".to_owned()],
-    );
-    board.set(
-        &engine,
-        ProblemSource::Monitor,
-        "mon",
-        vec!["Failed".to_owned()],
-    );
+    board.settle(&engine, ProblemSource::Monitor, &refused("mon", "Failed"));
+    board.settle(&engine, ProblemSource::Monitor, &refused("mon", "Failed"));
     assert_eq!(announced(&mut rx), 1);
     assert_eq!(board.all().len(), 2);
 
@@ -55,18 +45,8 @@ fn problems_are_announced_only_when_they_change() {
 fn problems_of_nodes_that_left_are_dropped_once() {
     let engine = Engine::new(None);
     let board = ProblemBoard::default();
-    board.set(
-        &engine,
-        ProblemSource::Monitor,
-        "mon",
-        vec!["Failed".to_owned()],
-    );
-    board.set(
-        &engine,
-        ProblemSource::Position,
-        "rec",
-        vec!["Busy".to_owned()],
-    );
+    board.settle(&engine, ProblemSource::Monitor, &refused("mon", "Failed"));
+    board.settle(&engine, ProblemSource::Position, &refused("rec", "Busy"));
     let mut rx = engine.subscribe_events();
 
     board.retain(&engine, |node, _| node == "rec");

@@ -54,6 +54,16 @@ impl Front {
         )))
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        match &mut self {
+            Self::Channel(lane) => lane.hold(block),
+            Self::Band(band) => band.hold(block),
+        }
+        self
+    }
+
     pub fn reset(&mut self) {
         match self {
             Self::Channel(lane) => lane.reset(),

@@ -40,6 +40,10 @@ impl BurstDetector {
         }
     }
 
+    /// The most samples a burst keeps waiting in the channel's buffer: its lead, itself and
+    /// its tail.
+    pub const REACH: usize = (PRE_SAMPLES + MAX_BURST_SAMPLES + POST_SAMPLES) as usize;
+
     pub fn earliest_needed(&self) -> u64 {
         let from = self.active.map_or(self.position, |a| a.start);
         from.saturating_sub(PRE_SAMPLES + BLOCK as u64)

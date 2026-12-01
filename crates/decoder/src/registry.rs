@@ -45,7 +45,8 @@ pub trait Decoder: Send + Sync {
 
     fn filter(&self, params: &ChannelParams) -> Result<FilterSpec, ChannelError>;
 
-    /// `params` with every setting the decoder defaults filled in.
+    /// `params` as the decoder reads them: its defaults filled in and what it shapes written
+    /// back. A host holds these, so a face shows the settings in effect.
     fn normalize(&self, params: &ChannelParams) -> Result<ChannelParams, ChannelError>;
 
     fn kinds(&self) -> Vec<KindSpec> {
@@ -284,7 +285,8 @@ where
     }
 
     /// Repairs settings that depend on each other, such as a width a new mode does not allow,
-    /// before anything reads them.
+    /// before anything reads them. The host holds the repaired settings, so they must stay on
+    /// the form and settle to themselves.
     #[must_use]
     pub fn settle(mut self, settle: fn(&mut S)) -> Self {
         self.settle = settle;
@@ -711,6 +713,8 @@ pub fn tune(params: &ChannelParams, signal: &IdentSignal) -> Result<Tuned, Chann
     registry().decoder(params.type_id())?.tune(params, signal)
 }
 
+/// `params` as their decoder reads them. A host holds these, so a face shows the settings in
+/// effect, never ones the decoder shaped out of sight.
 pub fn normalize(params: &ChannelParams) -> Result<ChannelParams, ChannelError> {
     registry().decoder(params.type_id())?.normalize(params)
 }

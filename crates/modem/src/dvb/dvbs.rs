@@ -337,7 +337,7 @@ impl DvbsDecoder {
             depuncturer: Depuncturer::new(puncturing(PunctureRate::Half)),
             prefix: 0,
             trial: Trial::new(),
-            symbols: Vec::new(),
+            symbols: Vec::with_capacity(5 * TRIAL_SYMBOLS),
             received: Vec::new(),
             mother: Vec::new(),
             bits: Vec::new(),

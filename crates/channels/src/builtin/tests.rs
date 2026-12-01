@@ -382,9 +382,7 @@ fn audio_channels_matches_the_frames_each_mode_produces() {
     for d in descriptors().into_iter().filter(|d| d.has_audio) {
         let params = default_params(&d.type_id);
         let channels = usize::from(audio_channels(&params));
-        let ctx = ChannelCtx {
-            input_rate: d.input_rate_hz,
-        };
+        let ctx = ChannelCtx::at(d.input_rate_hz);
         let mut chan = create(ctx, &settings(params)).expect("builds");
         let audio = sdrmm_decoder_test_support::run_ragged(
             chan.as_mut(),
@@ -422,9 +420,7 @@ fn home_settings(type_id: &str) -> ChannelSettings {
 #[test]
 fn create_builds_every_registered_type() {
     for d in descriptors() {
-        let ctx = ChannelCtx {
-            input_rate: d.input_rate_hz,
-        };
+        let ctx = ChannelCtx::at(d.input_rate_hz);
         let built = create(ctx, &home_settings(&d.type_id));
         assert!(built.is_ok(), "{}: {:?}", d.type_id, built.err());
     }
@@ -432,9 +428,7 @@ fn create_builds_every_registered_type() {
 
 #[test]
 fn create_rejects_mismatched_input_rate() {
-    let ctx = ChannelCtx {
-        input_rate: 96_000.0,
-    };
+    let ctx = ChannelCtx::at(96_000.0);
     let err = create(
         ctx,
         &settings(ChannelParams::new("nfm", &NfmParams::default()).expect("nfm settings")),
@@ -909,7 +903,14 @@ fn commit(
         }
     }
     if let Some(ceiling) = &field.at_most {
-        set_at(settings, ceiling, value.clone());
+        let held =
+            sdrmm_wire::channel::lookup(settings, ceiling).and_then(serde_json::Value::as_f64);
+        if held
+            .zip(value.as_f64())
+            .is_some_and(|(held, wanted)| held < wanted)
+        {
+            set_at(settings, ceiling, value.clone());
+        }
     }
     for kept in form
         .iter()
@@ -948,25 +949,6 @@ fn cornered(
     settings
 }
 
-/// `settings` with every other number at the same end of its range as `value` sits in
-/// `field`'s, for a corner only reachable with its neighbours moved along.
-fn with_neighbours_alongside(
-    form: &[sdrmm_wire::SettingField],
-    settings: &ChannelSettings,
-    field: &sdrmm_wire::SettingField,
-    high: bool,
-) -> ChannelSettings {
-    let mut moved = settings.clone();
-    for other in form.iter().filter(|other| other.key != field.key) {
-        if let sdrmm_wire::Control::Number(spec) = &other.control
-            && let Some(end) = if high { spec.max } else { spec.min }
-        {
-            set_at(&mut moved.params.settings, &other.key, number(end));
-        }
-    }
-    moved
-}
-
 /// Opens `settings` and runs a block of noise and one of NaN through it; what went wrong, if
 /// anything did.
 fn open_and_run(
@@ -979,7 +961,7 @@ fn open_and_run(
         Err(error) => return Some(format!("refused: {error}")),
     };
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut channel = decoder.open(ChannelCtx { input_rate }, settings)?;
+        let mut channel = decoder.open(ChannelCtx::at(input_rate), settings)?;
         let mut out = ChannelOutputs::default();
         let noise = sdrmm_decoder_test_support::complex_noise(0xc0de, 0.5, CORNER_BLOCK);
         channel.process(&noise, &mut out);
@@ -997,8 +979,8 @@ fn open_and_run(
     }
 }
 
-/// What went wrong taking `value` into `field`, if anything: a corner refused with its
-/// neighbours at their defaults is tried again with them moved alongside it.
+/// What went wrong taking `value` into `field` with every other setting at its default, if
+/// anything: the face reaches that state in one step, so the decoder has to take it.
 fn take_fault(
     decoder: &dyn sdrmm_decoder::Decoder,
     defaults: &ChannelSettings,
@@ -1006,19 +988,7 @@ fn take_fault(
     value: &serde_json::Value,
 ) -> Option<String> {
     let form = &decoder.descriptor().settings;
-    let settings = cornered(form, defaults, field, value.clone());
-    let fault = open_and_run(decoder, &settings)?;
-    if fault.starts_with("panicked") {
-        return Some(fault);
-    }
-    [false, true]
-        .into_iter()
-        .map(|high| with_neighbours_alongside(form, &settings, field, high))
-        .try_fold(fault, |fault, moved| match open_and_run(decoder, &moved) {
-            None => None,
-            Some(next) if next.starts_with("panicked") => Some(next),
-            Some(_) => Some(fault),
-        })
+    open_and_run(decoder, &cornered(form, defaults, field, value.clone()))
 }
 
 /// Whether opening `settings` at the rate the decoder's defaults run at is refused for them.
@@ -1031,7 +1001,7 @@ fn refuses(
         .layout(&defaults.params)
         .map_or(0.0, |layout| layout.input_rate_hz);
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        decoder.open(ChannelCtx { input_rate }, settings).map(drop)
+        decoder.open(ChannelCtx::at(input_rate), settings).map(drop)
     }));
     matches!(run, Ok(Err(ChannelError::InvalidSettings(_))))
 }
@@ -1075,6 +1045,64 @@ fn every_decoder_takes_its_whole_form_and_nothing_past_it() {
     let faults: Vec<String> = decoders()
         .iter()
         .flat_map(|decoder| corner_faults(decoder.as_ref()))
+        .collect();
+    assert!(
+        faults.is_empty(),
+        "{} faults:\n{}",
+        faults.len(),
+        faults.join("\n")
+    );
+}
+
+/// Why the settings a decoder shapes `settings` into do not hold still, if they do not. A host
+/// stores them and hands them back, so they have to pass the form and shape to themselves.
+fn shape_fault(decoder: &dyn sdrmm_decoder::Decoder, settings: &ChannelSettings) -> Option<String> {
+    let shaped = match decoder.normalize(&settings.params) {
+        Ok(shaped) => shaped,
+        Err(error) => return Some(format!("refused: {error}")),
+    };
+    match decoder.normalize(&shaped) {
+        Ok(again) if again == shaped => None,
+        Ok(again) => Some(format!(
+            "{} shapes on to {}",
+            shaped.settings, again.settings
+        )),
+        Err(error) => Some(format!("{} is refused: {error}", shaped.settings)),
+    }
+}
+
+fn shape_faults(decoder: &dyn sdrmm_decoder::Decoder) -> Vec<String> {
+    let descriptor = decoder.descriptor();
+    let defaults = home_settings(&descriptor.type_id);
+    let form = &descriptor.settings;
+    let mut faults = Vec::new();
+    let fresh = descriptor.defaults.as_ref().map(|held| &held.params);
+    match decoder.normalize(&defaults.params) {
+        Ok(shaped) if Some(&shaped) == fresh => {}
+        shaped => faults.push(format!(
+            "{} opens on {fresh:?} and shapes it to {shaped:?}",
+            descriptor.type_id
+        )),
+    }
+    for field in form {
+        for value in corners(&field.control).taken {
+            let settings = cornered(form, &defaults, field, value.clone());
+            if let Some(fault) = shape_fault(decoder, &settings) {
+                faults.push(format!(
+                    "{} {} = {value}: {fault}",
+                    descriptor.type_id, field.key
+                ));
+            }
+        }
+    }
+    faults
+}
+
+#[test]
+fn every_shaped_setting_stays_on_the_form_and_shapes_to_itself() {
+    let faults: Vec<String> = decoders()
+        .iter()
+        .flat_map(|decoder| shape_faults(decoder.as_ref()))
         .collect();
     assert!(
         faults.is_empty(),

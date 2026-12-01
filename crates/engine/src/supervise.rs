@@ -3,6 +3,7 @@
 //! is counted where the pipeline health reads it instead of ending the service unheard.
 
 use std::{
+    collections::BTreeMap,
     sync::{
         Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
@@ -12,7 +13,7 @@ use std::{
 };
 
 use arc_swap::ArcSwapOption;
-use sdrmm_device::{Latency, Stop, Supervised, catch_panic};
+use sdrmm_device::{DeviceError, Latency, Stop, Supervised, catch_panic};
 use sdrmm_wire::{ServerEvent, StateScope, ThreadFault};
 
 use crate::{Engine, EngineError};
@@ -124,6 +125,72 @@ impl Health {
     }
 }
 
+/// The faults of helper threads by thread and node, each with its count and what it said
+/// last: publishers, reclaimers, coders and the like. They start deep in a runtime, far from
+/// any engine, so the process keeps them.
+static HELPERS: Mutex<BTreeMap<Helper, Filed>> = Mutex::new(BTreeMap::new());
+
+/// A helper thread's name and the node it serves, if any.
+type Helper = (String, Option<String>);
+
+/// How often a helper thread panicked and what it said last.
+type Filed = (u64, String);
+
+/// Files a helper thread's panic where [`Engine::thread_faults`] reads it, under `node` when
+/// the thread serves one.
+pub(crate) fn report(thread: &str, node: Option<&str>, error: String) {
+    let mut faults = HELPERS.lock().unwrap_or_else(PoisonError::into_inner);
+    let (panics, last) = faults
+        .entry((thread.to_owned(), node.map(str::to_owned)))
+        .or_default();
+    *panics += 1;
+    if panics.is_power_of_two() {
+        tracing::error!(panics = *panics, "{error}");
+    }
+    *last = error;
+}
+
+/// What a helper thread named `name` does with its own panic: it files it.
+pub(crate) fn reported(name: &str) -> impl FnOnce(String) + Send + 'static + use<> {
+    let thread = name.to_owned();
+    move |fault| report(&thread, None, fault)
+}
+
+/// Starts a helper thread whose panic is filed by [`report`].
+pub(crate) fn helper(
+    name: &str,
+    latency: Latency,
+    body: impl FnOnce(Stop) + Send + 'static,
+) -> Result<Supervised, DeviceError> {
+    Supervised::spawn(name, latency, reported(name), body)
+}
+
+/// Runs one unit of a helper thread's work. A panic in it is filed and `None` comes back, so
+/// the thread serves on.
+pub(crate) fn unit<T>(work: impl FnOnce() -> T) -> Option<T> {
+    catch_panic(work)
+        .map_err(|text| {
+            let current = std::thread::current();
+            let name = current.name().unwrap_or("helper");
+            report(name, None, format!("{name} panicked: {text}"));
+        })
+        .ok()
+}
+
+pub(crate) fn helper_faults() -> Vec<ThreadFault> {
+    HELPERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(|((thread, node), (panics, error))| ThreadFault {
+            thread: thread.clone(),
+            node: node.clone(),
+            panics: *panics,
+            error: error.clone(),
+        })
+        .collect()
+}
+
 struct Running {
     name: &'static str,
     health: Arc<Health>,
@@ -231,11 +298,12 @@ impl Engine {
         Ok(())
     }
 
-    /// Every engine thread that has panicked, services and encoders alike.
+    /// Every engine thread that has panicked: services, encoders and helpers alike.
     #[must_use]
     pub fn thread_faults(&self) -> Vec<ThreadFault> {
         let mut faults = self.services.faults();
         faults.extend(self.encoders().faults());
+        faults.extend(helper_faults());
         faults
     }
 }

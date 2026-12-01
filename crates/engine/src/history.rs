@@ -14,8 +14,8 @@ use crate::{
     runtime::DspCommand,
     sample_rate_of, time_machine,
     time_machine::{
-        TimeMachineCommand, TimeMachineControl, TimeMachineHandle, TimeMachineShared,
-        TimeMachineTap,
+        TimeMachineCommand, TimeMachineControl, TimeMachineHandle, TimeMachineRefeed,
+        TimeMachineShared, TimeMachineTap,
     },
 };
 
@@ -34,6 +34,10 @@ pub(crate) struct TimeMachineState {
     pub(crate) handle: TimeMachineHandle,
     pub(crate) control: TimeMachineControl,
     pub(crate) keeper: Writer,
+    /// Gone once the keeper is to end.
+    pub(crate) refeed: Option<TimeMachineRefeed>,
+    /// The feed queued for a radio that is gone.
+    pub(crate) parked: Option<TimeMachineTap>,
     pub(crate) capture: Option<TimeMachineCapture>,
     pub(crate) overruns_at_start: u64,
     pub(crate) held_seen: u64,
@@ -65,12 +69,19 @@ impl TimeMachineState {
             error: shared.error(),
         }
     }
+
+    /// Lets go of the keeper's feeds and waits for it to close what it was writing.
+    pub(crate) fn finish(&mut self) {
+        self.parked = None;
+        self.refeed = None;
+        self.keeper.finish();
+    }
 }
 
 /// A history keeper armed for a radio, with what the radio looked like then.
 pub(crate) struct HistoryArm {
     pub(crate) handle: TimeMachineHandle,
-    armed: Armed<TimeMachineTap>,
+    armed: Armed<(TimeMachineTap, TimeMachineRefeed)>,
     stream: u32,
     pre_roll_s: u32,
     rate: f64,
@@ -258,7 +269,7 @@ impl Engine {
             rate,
             center,
         } = armed;
-        let (tap, keeper) = armed.commit();
+        let ((tap, refeed), keeper) = armed.commit();
         let control = handle.control();
         let history = TimeMachineState {
             node: node.to_owned(),
@@ -269,6 +280,8 @@ impl Engine {
             handle,
             control,
             keeper,
+            refeed: Some(refeed),
+            parked: None,
             capture: None,
             overruns_at_start: state.overruns_total(),
             held_seen: 0,
@@ -419,8 +432,8 @@ impl Engine {
             (history, overruns)
         };
         let captured = history.capture.is_some();
+        history.finish();
         let status = history.status(overruns);
-        history.keeper.finish();
         if captured {
             self.emit(ServerEvent::StateChanged {
                 scope: StateScope::Recordings,

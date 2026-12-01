@@ -70,7 +70,7 @@ pub struct WfmChannel {
 }
 
 fn params(settings: &ChannelSettings) -> Result<WfmParams, ChannelError> {
-    sdrmm_decoder::settings_of::<WfmParams>(settings)
+    sdrmm_decoder::settings_within(settings, wfm_form)
 }
 
 /// The channel filter also takes the last halving of the rate: the converter delivers twice
@@ -85,14 +85,8 @@ pub(crate) fn channel_filter() -> FilterSpec {
     }
 }
 
-fn deemphasis(p: &WfmParams) -> Result<Deemphasis, ChannelError> {
-    if !(p.deemphasis_us.is_finite() && p.deemphasis_us > 0.0) {
-        return Err(ChannelError::InvalidSettings(format!(
-            "wfm deemphasis must be positive, got {} µs",
-            p.deemphasis_us
-        )));
-    }
-    Ok(Deemphasis::new(f64::from(AUDIO_RATE), p.deemphasis_us))
+fn deemphasis(p: &WfmParams) -> Deemphasis {
+    Deemphasis::new(f64::from(AUDIO_RATE), p.deemphasis_us)
 }
 
 fn audio_taps(rate: f64) -> Vec<f32> {
@@ -122,16 +116,17 @@ impl NativeChannel for WfmChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let p = params(&settings)?;
-        let deemphasis = deemphasis(&p)?;
-        let rds = RdsDecoder::new(ctx.input_rate);
+        let deemphasis = deemphasis(&p);
+        let block = ctx.largest_block;
+        let rds = RdsDecoder::new(ctx.input_rate).holding(block);
         Ok(Self {
-            demod: discriminator(ctx.input_rate),
+            demod: discriminator(ctx.input_rate).holding(block),
             decim: audio_decimator(ctx.input_rate),
-            demod_buf: Vec::new(),
-            sum: Vec::new(),
+            demod_buf: ctx.block(),
+            sum: ctx.block(),
             stereo: p
                 .stereo
-                .then(|| stereo_demux(ctx.input_rate, &rds, deemphasis.clone())),
+                .then(|| stereo_demux(ctx.input_rate, &rds, deemphasis.clone()).holding(block)),
             deemphasis,
             rds,
         })
@@ -145,7 +140,7 @@ impl Channel for WfmChannel {
         _out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
         let p = params(&settings)?;
-        let deemphasis = deemphasis(&p)?;
+        let deemphasis = deemphasis(&p);
         self.deemphasis = deemphasis.clone();
         let rate = DESCRIPTOR.input_rate_hz;
         if p.stereo != self.stereo.is_some() {
@@ -162,6 +157,7 @@ impl Channel for WfmChannel {
         let stereo = self.stereo.is_some();
         self.rds.watch(out.symbols.wanted());
         self.rds.process(&self.demod_buf, stereo, &mut out.events);
+        out.book(self.rds.lost());
         self.rds.tap(&mut out.symbols);
         match &mut self.stereo {
             None => {
@@ -273,18 +269,14 @@ mod tests {
 
     fn channel(deemphasis_us: f32) -> WfmChannel {
         WfmChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(wfm_params(deemphasis_us, false)),
         )
         .unwrap()
     }
 
     fn stereo_channel() -> WfmChannel {
-        WfmChannel::new(
-            ChannelCtx { input_rate: RATE },
-            settings(wfm_params(50.0, true)),
-        )
-        .unwrap()
+        WfmChannel::new(ChannelCtx::at(RATE), settings(wfm_params(50.0, true))).unwrap()
     }
 
     fn two_tone_station(pilot: bool) -> Vec<Complex<f32>> {
@@ -387,9 +379,7 @@ mod tests {
     #[test]
     fn wrong_input_rate_is_rejected() {
         let built = WfmChannel::new(
-            ChannelCtx {
-                input_rate: 48_000.0,
-            },
+            ChannelCtx::at(48_000.0),
             settings(ChannelParams::of(&WfmParams::default()).expect("wfm settings")),
         );
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));

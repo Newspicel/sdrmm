@@ -8,9 +8,7 @@ use super::*;
 
 fn channel(p: &UatParams) -> UatChannel {
     UatChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(ChannelParams::of(p).expect("settings")),
     )
     .expect("uat channel")
@@ -160,9 +158,7 @@ fn a_burst_the_code_cannot_repair_is_counted() {
 #[test]
 fn refuses_every_rate_but_its_own() {
     let refused = UatChannel::new(
-        ChannelCtx {
-            input_rate: 2_400_000.0,
-        },
+        ChannelCtx::at(2_400_000.0),
         settings(ChannelParams::of(&UatParams::default()).expect("settings")),
     );
     assert!(refused.is_err());

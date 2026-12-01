@@ -181,6 +181,7 @@ impl GnssChannel {
             let mut lost = false;
             while !lost && self.trackers[index].needs_until() <= end {
                 let step = self.trackers[index].step(&self.history, origin);
+                out.book(&mut self.trackers[index].lost);
                 if shown == Some(self.trackers[index].prn) {
                     self.prompts.push(self.trackers[index].prompt());
                 }

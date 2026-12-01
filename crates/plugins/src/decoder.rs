@@ -149,7 +149,7 @@ impl Decoder for WasmDecoder {
         self.check_type(&settings.params)?;
         Ok(Box::new(WasmChannel::open(
             self.module.clone(),
-            ctx.input_rate,
+            ctx,
             settings,
         )?))
     }

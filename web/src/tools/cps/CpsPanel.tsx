@@ -181,6 +181,7 @@ export function CpsPanel() {
         </Button>
         <ConfirmButton
           label="Write to radio"
+          size="md"
           disabled={port === "" || model === "" || selected === null || busy}
           onConfirm={() => write.mutate()}
           title="Reads the radio first, then writes back only the blocks that differ"

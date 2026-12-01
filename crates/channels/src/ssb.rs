@@ -50,22 +50,12 @@ pub struct SsbChannel {
 }
 
 fn params(settings: &ChannelSettings) -> Result<SsbParams, ChannelError> {
-    sdrmm_decoder::settings_of::<SsbParams>(settings)
+    sdrmm_decoder::settings_within(settings, ssb_form)
 }
 
-pub(crate) fn waveform(p: &SsbParams) -> Result<SsbWaveform, ChannelError> {
+pub(crate) fn waveform(p: &SsbParams) -> SsbWaveform {
     let rate = DESCRIPTOR.input_rate_hz;
-    if !(p.bandwidth_hz.is_finite()
-        && p.bandwidth_hz > PASSBAND_LOW_HZ
-        && p.bandwidth_hz < rate / 2.0)
-    {
-        return Err(ChannelError::InvalidSettings(format!(
-            "ssb bandwidth must be in ({PASSBAND_LOW_HZ}, {}) Hz, got {}",
-            rate / 2.0,
-            p.bandwidth_hz
-        )));
-    }
-    Ok(SsbWaveform {
+    SsbWaveform {
         sideband: match p.sideband {
             Sideband::Usb => EngineSideband::Upper,
             Sideband::Lsb => EngineSideband::Lower,
@@ -75,11 +65,11 @@ pub(crate) fn waveform(p: &SsbParams) -> Result<SsbWaveform, ChannelError> {
         bandwidth: p.bandwidth_hz / rate,
         band_taps: FILTER_TAPS,
         audio_taps: FILTER_TAPS,
-    })
+    }
 }
 
-fn demodulator(p: &SsbParams) -> Result<SsbDemod, ChannelError> {
-    Ok(SsbDemod::new(&waveform(p)?, SsbDetector::Filter, false))
+fn demodulator(p: &SsbParams) -> SsbDemod {
+    SsbDemod::new(&waveform(p), SsbDetector::Filter, false)
 }
 
 impl NativeChannel for SsbChannel {
@@ -90,7 +80,7 @@ impl NativeChannel for SsbChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let p = params(&settings)?;
         Ok(Self {
-            demod: demodulator(&p)?,
+            demod: demodulator(&p).holding(ctx.largest_block),
             leveller: voice_leveller(),
         })
     }
@@ -103,7 +93,7 @@ impl Channel for SsbChannel {
         _out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
         let p = params(&settings)?;
-        self.demod = demodulator(&p)?;
+        self.demod = demodulator(&p);
         Ok(())
     }
 
@@ -117,14 +107,10 @@ impl Channel for SsbChannel {
     }
 }
 
-fn channel_filter(p: &SsbParams) -> Result<FilterSpec, ChannelError> {
-    let band = waveform(p)?.band();
+fn channel_filter(p: &SsbParams) -> FilterSpec {
+    let band = waveform(p).band();
     let rate = DESCRIPTOR.input_rate_hz;
-    Ok(FilterSpec::band(
-        band.taps,
-        band.low * rate,
-        band.high * rate,
-    ))
+    FilterSpec::band(band.taps, band.low * rate, band.high * rate)
 }
 
 fn ssb_signatures() -> Vec<SignalSignature> {
@@ -152,7 +138,7 @@ pub(crate) fn ssb_decoder() -> Native<SsbParams> {
         Sideband::Lsb => (-p.bandwidth_hz, -PASSBAND_LOW_HZ),
     })
     .lossless("analog audio carries no frames")
-    .filter(channel_filter)
+    .filter(|p| Ok(channel_filter(p)))
     .signatures(ssb_signatures)
     .tune(ssb_tune)
     .form(ssb_form)
@@ -200,7 +186,7 @@ mod tests {
     }
 
     const fn ctx() -> ChannelCtx {
-        ChannelCtx { input_rate: RATE }
+        ChannelCtx::at(RATE)
     }
 
     fn voice_settings(sideband: Sideband) -> ChannelSettings {

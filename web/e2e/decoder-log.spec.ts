@@ -114,6 +114,25 @@ async function topOf(row: Locator): Promise<number> {
   return row.evaluate((element) => element.getBoundingClientRect().top);
 }
 
+/** How far the row reaches past the canvas edge, so bringing it into view could move the canvas. */
+async function overhang(row: Locator): Promise<number> {
+  return row.evaluate((element) => {
+    const canvas = element.closest(".react-flow");
+    if (canvas === null) throw new Error("no canvas around the row");
+    return element.getBoundingClientRect().right - canvas.getBoundingClientRect().right;
+  });
+}
+
+/** Where the canvas sits right after the row comes into view, before a frame could put it back. */
+async function canvasScrollOnReveal(row: Locator): Promise<number[]> {
+  return row.evaluate((element) => {
+    const canvas = element.closest(".react-flow");
+    if (canvas === null) throw new Error("no canvas around the row");
+    element.scrollIntoView({ block: "center" });
+    return [canvas.scrollLeft, canvas.scrollTop];
+  });
+}
+
 /** The first row whose top shows under the sticky head. */
 async function firstShown(scroller: Locator): Promise<string> {
   return scroller.evaluate((element) => {
@@ -173,14 +192,8 @@ test("windows 5000 log rows and keeps the reader's place", async ({ page }) => {
     await expect(picked).toHaveAttribute("aria-expanded", "true");
     expect(await rows.count()).toBeLessThan(DRAWN_MAX);
     await scrollTo(scroller, 0);
-    await picked.evaluate((row) => {
-      const box = row.closest("div.overflow-auto");
-      if (box instanceof HTMLElement) {
-        const scale = box.getBoundingClientRect().height / box.offsetHeight;
-        const below = row.getBoundingClientRect().top - box.getBoundingClientRect().top;
-        box.scrollTop += below / scale - 40;
-      }
-    });
+    expect(await overhang(picked)).toBeGreaterThan(0);
+    expect(await canvasScrollOnReveal(picked)).toEqual([0, 0]);
     await expect(detail).toBeInViewport();
 
     const head = log.locator("th").nth(1);

@@ -113,23 +113,13 @@ mod tests {
         out.events
             .push(DecoderEvent::tagged(EventKind::named("probe"), &1));
         out.status = Some(ChannelStatus::default());
-        out.frame(VideoPicture {
-            width: 2,
-            height: 1,
-            luma: vec![1, 2],
-            rgb: Vec::new(),
-        });
+        out.frame(VideoPicture::new(2, 1, vec![1, 2], Vec::new()));
         out.publish(DecodedImage {
             source: "probe".into(),
             mode: "Test".to_owned(),
             complete: true,
             lines: 1,
-            picture: VideoPicture {
-                width: 1,
-                height: 1,
-                luma: vec![7],
-                rgb: vec![1, 2, 3],
-            },
+            picture: VideoPicture::new(1, 1, vec![7], vec![1, 2, 3]),
         });
         out.symbols.set_wanted(true);
         out.symbols.levels(

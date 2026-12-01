@@ -17,7 +17,7 @@ use tokio::{
 use crate::{
     AppState, control,
     resolved::{self, Resolved},
-    supervise::Owned,
+    supervise::{Owned, Panicked},
     survey::{Radio, measure::measure_dbfs},
 };
 
@@ -152,8 +152,13 @@ impl SkyScanHub {
                     session.status.waiting = None;
                     session.status.shape(&plan.settings);
                     session.status.running = true;
-                    let scan = run(state.clone(), node.to_owned(), plan, session.generation);
-                    session.task = Some(state.supervisor.task_once("sky scan", scan));
+                    let generation = session.generation;
+                    let scan = run(state.clone(), node.to_owned(), plan, generation);
+                    let (app, crashed) = (state.clone(), node.to_owned());
+                    let crashed = move |panicked: &Panicked| {
+                        end(&app, &crashed, generation, Some(panicked.shown()));
+                    };
+                    session.task = Some(state.supervisor.task_once("sky scan", scan, crashed));
                 }
                 SurveyAction::Stop => session.halt(),
                 SurveyAction::Clear => {
@@ -232,9 +237,15 @@ impl SkyScanHub {
 
 async fn run(state: AppState, node: String, plan: Plan, generation: u64) {
     let error = sweep(&state, &node, &plan, generation).await.err();
-    if let Some(status) = state.sky_scans.finish(&node, generation, error) {
-        release(&state, &node);
-        emit(&state, status);
+    end(&state, &node, generation, error);
+}
+
+/// Ends the run `generation` of a scan: it reads stopped, with `error` if it has one, and
+/// gives up its pointing bid.
+fn end(state: &AppState, node: &str, generation: u64, error: Option<String>) {
+    if let Some(status) = state.sky_scans.finish(node, generation, error) {
+        release(state, node);
+        emit(state, status);
     }
 }
 

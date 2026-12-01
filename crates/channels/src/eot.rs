@@ -30,7 +30,6 @@ const HEAD_TOLERANCE: u32 = 3;
 const DEDUP_SAMPLES: u64 = 2 * RATE as u64;
 const REPEAT_BITS: u64 = 144;
 const HISTORY_BITS: usize = 256;
-const MIN_BANDWIDTH_HZ: f64 = 6_000.0;
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "eot".to_owned(),
@@ -113,21 +112,7 @@ pub struct EotChannel {
 }
 
 fn params(settings: &ChannelSettings) -> Result<EotParams, ChannelError> {
-    sdrmm_decoder::settings_of::<EotParams>(settings)
-}
-
-fn check_params(params: &EotParams) -> Result<(), ChannelError> {
-    if params.bandwidth_hz.is_finite()
-        && params.bandwidth_hz >= MIN_BANDWIDTH_HZ
-        && params.bandwidth_hz < RATE
-    {
-        Ok(())
-    } else {
-        Err(ChannelError::InvalidSettings(format!(
-            "eot bandwidth must be in [{MIN_BANDWIDTH_HZ}, {RATE}) Hz, got {}",
-            params.bandwidth_hz
-        )))
-    }
+    sdrmm_decoder::settings_within(settings, eot_form)
 }
 
 pub(crate) fn occupied_band(params: &EotParams) -> (f64, f64) {
@@ -135,9 +120,8 @@ pub(crate) fn occupied_band(params: &EotParams) -> (f64, f64) {
     (-half, half)
 }
 
-pub(crate) fn channel_filter(params: &EotParams) -> Result<FilterSpec, ChannelError> {
-    check_params(params)?;
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0))
+pub(crate) fn channel_filter(params: &EotParams) -> FilterSpec {
+    FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0)
 }
 
 impl EotChannel {
@@ -253,13 +237,13 @@ impl NativeChannel for EotChannel {
     }
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
-        check_params(&params(&settings)?)?;
+        params(&settings)?;
         frame::prepare();
         Ok(Self {
-            demod: FfskDemod::new(RATE, DEVIATION_HZ, TONES),
+            demod: FfskDemod::new(RATE, DEVIATION_HZ, TONES).holding(ctx.largest_block),
             syncs: Syncs::new(),
             frame: Frame::Search,
-            symbols: Vec::new(),
+            symbols: ctx.block(),
             clock: 0,
             bit_clock: 0,
             history: [0.0; HISTORY_BITS],
@@ -276,7 +260,7 @@ impl Channel for EotChannel {
         settings: ChannelSettings,
         _out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
-        check_params(&params(&settings)?)
+        params(&settings).map(drop)
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -324,7 +308,7 @@ fn eot_trial() -> sdrmm_wire::SignalTrial {
 
 pub(crate) fn eot_decoder() -> Native<EotParams> {
     let decoder = Native::new::<EotChannel>(occupied_band)
-        .filter(channel_filter)
+        .filter(|params| Ok(channel_filter(params)))
         .signatures(eot_signatures)
         .trial(eot_trial)
         .form(eot_form)

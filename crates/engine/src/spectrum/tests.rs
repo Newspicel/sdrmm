@@ -94,13 +94,12 @@ fn gpu_selection_only_targets_expensive_workloads() {
 
 #[cfg(feature = "gpu-fft")]
 fn dithered_tone(len: usize) -> Vec<Complex<f32>> {
-    let mut noise = 0x1234_5678_u32;
-    (0..len)
-        .map(|index| {
-            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    sdrmm_decoder_test_support::complex_noise(0x1234_5679, 0.01, len)
+        .into_iter()
+        .enumerate()
+        .map(|(index, dither)| {
             let phase = std::f32::consts::TAU * 117.3 * index as f32 / 1_024.0;
-            let dither = (noise as f32 / u32::MAX as f32 - 0.5) * 0.02;
-            Complex::from_polar(0.75, phase) + Complex::new(dither, -0.5 * dither)
+            Complex::from_polar(0.75, phase) + dither
         })
         .collect()
 }

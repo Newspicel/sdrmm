@@ -22,7 +22,7 @@ const SHORT: Plan = Plan {
 
 fn channel(p: WefaxParams) -> WefaxChannel {
     WefaxChannel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::of(&p).expect("settings")),
     )
     .expect("builds")
@@ -411,21 +411,68 @@ fn changing_the_line_rate_abandons_the_picture() {
     assert_eq!(cut.mode, "IOC 576 · 240 LPM");
 }
 
-#[test]
-fn progress_on_a_long_chart_thins_out() {
+/// A long chart read with a viewer who hands every live picture back, and its finished picture.
+fn watched_long_chart(lines: u16) -> (sdrmm_decoder_test_support::Viewer, DecodedImage) {
     let ioc = WefaxIoc::Ioc288;
+    let iq = short(ioc, &bars(ioc, lines));
+    let mut chan = channel(fast());
+    let mut out = ChannelOutputs::default();
+    let mut viewer = sdrmm_decoder_test_support::Viewer::default();
+    let mut images = Vec::new();
+    for block in iq.chunks(4_096) {
+        chan.process(block, &mut out);
+        viewer.watch(&mut out);
+        images.extend(out.drain_images());
+        out.reset();
+    }
+    assert_eq!(images.len(), 1, "expected one picture");
+    (viewer, images.remove(0))
+}
+
+#[test]
+fn progress_on_a_long_chart_keeps_its_cadence() {
     let lines = 400;
-    let received = run(
-        &mut channel(fast()),
-        &short(ioc, &bars(ioc, lines)),
-        &BLOCKS,
-    );
+    let (viewer, image) = watched_long_chart(lines);
+    let due = usize::from(image.lines / PROGRESS_LINES);
     assert!(
-        received.progress < usize::from(lines / PROGRESS_LINES) - 10,
-        "{} frames for {lines} lines",
-        received.progress
+        (due - 1..=due).contains(&viewer.redraws),
+        "{} redraws for {} lines",
+        viewer.redraws,
+        image.lines
     );
-    assert!(single(received).complete);
+    assert!(image.complete);
+}
+
+#[test]
+fn a_redraw_draws_only_the_lines_that_came_since_the_last() {
+    let (viewer, image) = watched_long_chart(400);
+    let lines = usize::from(image.lines);
+    let copied = viewer.drawn - viewer.black;
+    assert!(viewer.shown > 8 * lines, "showed {} lines", viewer.shown);
+    assert!(copied <= 2 * lines, "copied {copied} lines of {lines}");
+}
+
+#[test]
+fn the_live_view_carries_the_chart_as_scanned() {
+    let ioc = WefaxIoc::Ioc288;
+    let iq = short(ioc, &bars(ioc, LINES));
+    let mut chan = channel(fast());
+    let mut out = ChannelOutputs::default();
+    let (mut live, mut images) = (Vec::new(), Vec::new());
+    for block in iq.chunks(4_096) {
+        out.reset();
+        chan.process(block, &mut out);
+        live.extend(out.video().iter().cloned());
+        images.extend(out.drain_images());
+    }
+    let done = &images[0].picture;
+    assert!(!live.is_empty());
+    for (redraw, shown) in live.iter().enumerate() {
+        let scanned = shown.luma.len();
+        assert_eq!(shown.width, done.width, "redraw {redraw}");
+        assert_eq!(shown.luma[..], done.luma[..scanned], "redraw {redraw}");
+        assert_eq!(shown.rgb[..], done.rgb[..3 * scanned], "redraw {redraw}");
+    }
 }
 
 #[test]
@@ -451,19 +498,14 @@ fn mismatched_params_variant_is_rejected() {
         &mut ChannelOutputs::default(),
     );
     assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
-    let built = WefaxChannel::new(
-        ChannelCtx { input_rate: RATE },
-        settings(ChannelParams::bare("nfm")),
-    );
+    let built = WefaxChannel::new(ChannelCtx::at(RATE), settings(ChannelParams::bare("nfm")));
     assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
 }
 
 #[test]
 fn wrong_input_rate_is_rejected() {
     let built = WefaxChannel::new(
-        ChannelCtx {
-            input_rate: 48_000.0,
-        },
+        ChannelCtx::at(48_000.0),
         settings(ChannelParams::new("wefax", &WefaxParams::default()).expect("wefax settings")),
     );
     assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));

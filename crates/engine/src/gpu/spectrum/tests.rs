@@ -6,17 +6,12 @@ use sdrmm_dsp::PowerAverage;
 use super::{Batch, Context, Transfer};
 
 fn tone(len: usize) -> Vec<Complex<f32>> {
-    let mut state = 0x2545_F491u32;
-    let mut noise = move || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        state as f32 / u32::MAX as f32 - 0.5
-    };
-    (0..len)
-        .map(|n| {
+    sdrmm_decoder_test_support::complex_noise(0x2545_F491, 0.005, len)
+        .into_iter()
+        .enumerate()
+        .map(|(n, hiss)| {
             let phase = 0.37 * n as f32;
-            Complex::new(phase.cos(), phase.sin()) * 0.5 + Complex::new(noise(), noise()) * 0.01
+            Complex::new(phase.cos(), phase.sin()) * 0.5 + hiss
         })
         .collect()
 }

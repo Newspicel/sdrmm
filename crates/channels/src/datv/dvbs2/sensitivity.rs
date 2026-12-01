@@ -34,7 +34,12 @@ fn packets(count: usize, seed: u32) -> Vec<[u8; PACKET]> {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Sent {
     VeryLow(u8),
-    Plain(Modulation, Rate),
+    Plain {
+        modulation: Modulation,
+        rate: Rate,
+        short: bool,
+        pilots: bool,
+    },
 }
 
 impl Sent {
@@ -44,7 +49,16 @@ impl Sent {
                 || format!("VL {header}"),
                 |mode| format!("VL-SNR {}", mode.label),
             ),
-            Self::Plain(modulation, rate) => format!("{modulation:?} {rate:?}"),
+            Self::Plain {
+                modulation,
+                rate,
+                short,
+                pilots,
+            } => format!(
+                "{modulation:?} {rate:?}{}{}",
+                if short { " short" } else { "" },
+                if pilots { "" } else { " bare" }
+            ),
         }
     }
 
@@ -56,9 +70,14 @@ impl Sent {
                     encoder.frame(chunk, out).then_some(())?;
                 }
             }
-            Self::Plain(modulation, rate) => {
+            Self::Plain {
+                modulation,
+                rate,
+                short,
+                pilots,
+            } => {
                 let modcod = ModCod::find(modulation, rate)?;
-                let mut encoder = Dvbs2Encoder::new(modcod, false, true)?;
+                let mut encoder = Dvbs2Encoder::new(modcod, short, pilots)?;
                 for chunk in packets(frames * encoder.capacity(), seed).chunks(encoder.capacity()) {
                     encoder.frame(chunk, out).then_some(())?;
                 }
@@ -111,6 +130,27 @@ fn very_low_signal_frames_are_found_where_the_start_of_frame_is_lost() {
     }
 }
 
+const fn qpsk(rate: Rate, short: bool, pilots: bool) -> Sent {
+    Sent::Plain {
+        modulation: Modulation::Qpsk,
+        rate,
+        short,
+        pilots,
+    }
+}
+
+#[test]
+fn plain_low_rate_frames_are_found_and_read_near_their_threshold() {
+    for (rate, short, es_n0_db, offset) in [
+        (Rate::R1_4, false, -2.0, 0.003),
+        (Rate::R1_4, true, -1.5, -0.0004),
+        (Rate::R1_2, false, 1.5, -0.01),
+    ] {
+        let found = recovered(qpsk(rate, short, true), es_n0_db, offset, 5, 3);
+        assert!(found >= 4, "{rate:?} at {es_n0_db} dB: {found} of 5");
+    }
+}
+
 fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name)
         .ok()
@@ -128,11 +168,15 @@ fn sensitivity_table() {
         Sent::VeryLow(4),
         Sent::VeryLow(9),
         Sent::VeryLow(0),
-        Sent::Plain(Modulation::Qpsk, Rate::R1_4),
-        Sent::Plain(Modulation::Qpsk, Rate::R1_2),
+        qpsk(Rate::R1_4, false, true),
+        qpsk(Rate::R1_4, true, true),
+        qpsk(Rate::R1_4, false, false),
+        qpsk(Rate::R1_2, false, true),
+        qpsk(Rate::R1_2, true, true),
+        qpsk(Rate::R1_2, false, false),
     ];
     for sent in modes {
-        let mut row = format!("{:>22}", sent.label());
+        let mut row = format!("{:>24}", sent.label());
         let points: String = env_or("DVBS2_POINTS", "-9,-6,-3,0,3".to_owned());
         for es_n0 in points
             .split(',')

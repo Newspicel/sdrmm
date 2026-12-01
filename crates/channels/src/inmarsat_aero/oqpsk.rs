@@ -175,6 +175,11 @@ impl OqpskDemod {
         }
     }
 
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub(super) fn hold(&mut self, block: usize) {
+        self.points.reserve(block);
+    }
+
     /// The last block's symbol pairs after the carrier loop: QPSK at odd multiples of 45 degrees.
     pub(super) fn points(&self) -> &[Complex<f32>] {
         &self.points
@@ -324,7 +329,8 @@ impl HrFramer {
         }
     }
 
-    /// Takes one bit, sampled at `at`, and returns a frame once one is decoded.
+    /// Takes one bit, sampled at `at`, and returns a frame once one is let go. A frame here is
+    /// one interleaver block, so each goes when the next has come whole.
     pub(super) fn push(&mut self, soft: f32, hard: u8, at: u64) -> Option<DecodedFrame> {
         let due = self.stream.tick();
         self.shift = (self.shift << 1) | u64::from(hard);
@@ -342,16 +348,21 @@ impl HrFramer {
         }
         self.inversion = None;
         let header = FrameHeader::from_soft_bits(&self.buffer[..HEADER_BITS]);
-        let frame = self
-            .stream
-            .complete(header, &self.buffer[HR_SKIP_BITS..], at);
+        let let_go = self.stream.blocks(&self.buffer[HR_SKIP_BITS..]);
+        self.stream.complete(header, at);
         self.buffer.clear();
-        frame
+        let_go
     }
 
     /// Lets the frame waiting for its successor go, as when the stream ends.
     pub(super) fn finish(&mut self) -> Option<DecodedFrame> {
         self.stream.finish()
+    }
+
+    /// Drops the frame arriving, as when the stream ends inside it. True when one was.
+    pub(super) fn cut(&mut self) -> bool {
+        self.buffer.clear();
+        self.inversion.take().is_some()
     }
 }
 

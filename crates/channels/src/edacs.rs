@@ -144,20 +144,20 @@ struct Receiver {
 }
 
 impl Receiver {
-    fn new(baud: EdacsBaud) -> Self {
+    fn new(baud: EdacsBaud, block: usize) -> Self {
         Self {
             baud: baud.hz(),
-            demod: data_demod(baud),
+            demod: data_demod(baud).holding(block),
             framer: Framer::new(),
             since_frame: 0,
         }
     }
 }
 
-fn receivers(baud: EdacsBaud) -> Vec<Receiver> {
+fn receivers(baud: EdacsBaud, block: usize) -> Vec<Receiver> {
     baud.rates()
         .iter()
-        .map(|&rate| Receiver::new(rate))
+        .map(|&rate| Receiver::new(rate, block))
         .collect()
 }
 
@@ -172,11 +172,11 @@ impl NativeChannel for EdacsChannel {
         Ok(Self {
             baud: params.baud,
             addressing: params.addressing,
-            receivers: receivers(params.baud),
+            receivers: receivers(params.baud, ctx.largest_block),
             locked: None,
-            symbols: Vec::new(),
+            symbols: ctx.block(),
             mapping: data_mapping(),
-            working: WorkingChannel::new(params.baud),
+            working: WorkingChannel::new(params.baud, ctx.largest_block),
         })
     }
 }
@@ -190,9 +190,10 @@ impl Channel for EdacsChannel {
         let params = params(&settings)?;
         if params.baud != self.baud {
             self.baud = params.baud;
-            self.receivers = receivers(params.baud);
+            let block = self.working.detected.capacity();
+            self.receivers = receivers(params.baud, block);
             self.locked = None;
-            self.working = WorkingChannel::new(params.baud);
+            self.working = WorkingChannel::new(params.baud, block);
         }
         self.addressing = params.addressing;
         Ok(())
@@ -394,12 +395,13 @@ struct WorkingChannel {
 }
 
 impl WorkingChannel {
-    fn new(baud: EdacsBaud) -> Self {
+    /// A working channel with room for blocks of up to `block` samples.
+    fn new(baud: EdacsBaud, block: usize) -> Self {
         Self {
             discriminator: FmDemod::new(INPUT_RATE_HZ, air(baud).voice_deviation_hz),
-            detected: Vec::new(),
+            detected: Vec::with_capacity(block),
             quieting: Quieting::new(INPUT_RATE_HZ),
-            voice: FmVoice::new(INPUT_RATE_HZ),
+            voice: FmVoice::new(INPUT_RATE_HZ).holding(block),
             since_data: 0,
             since_carrier: usize::MAX,
             speaking: false,

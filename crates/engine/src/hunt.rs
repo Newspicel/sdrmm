@@ -1,4 +1,5 @@
 use std::{
+    convert::Infallible,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
@@ -14,7 +15,10 @@ use sdrmm_wire::{
 };
 use tokio::sync::broadcast::error::TryRecvError;
 
-use crate::{DeviceSetStatus, Engine, EngineError};
+use crate::{
+    DeviceSetStatus, Engine, EngineError,
+    reattach::{AWAITING_RADIO, Outage},
+};
 
 const SMOOTHING: f32 = 0.25;
 const SPECTRUM_TIMEOUT: Duration = Duration::from_secs(2);
@@ -135,6 +139,14 @@ impl HuntState {
         }
         drop(status);
         Ok(self.status())
+    }
+
+    /// Shows at once that the hunt waits for its radio; the hunt takes it back when it runs
+    /// again. A hunt that ended keeps what it said.
+    pub(crate) fn radio_down(&self) {
+        lock_status(&self.status)
+            .error
+            .get_or_insert_with(|| AWAITING_RADIO.to_owned());
     }
 
     pub(crate) fn stop_and_join(mut self) -> HuntStatus {
@@ -396,6 +408,7 @@ pub(crate) fn spawn(
         decoder,
         sweep: sweep.clone(),
         smooth: None,
+        outage: Outage::default(),
     };
     let thread = Supervised::spawn(
         format!("sdrmm-hunt-{ds}"),
@@ -454,6 +467,7 @@ struct Hunt {
     decoder: Decoder,
     sweep: SharedSweep,
     smooth: Option<f32>,
+    outage: Outage,
 }
 
 enum Halt {
@@ -463,20 +477,67 @@ enum Halt {
 
 impl Hunt {
     fn run(mut self, stop: &Stop) {
-        if let Err(Halt::Failed(error)) = self.listen(stop) {
-            self.shown.failed(error);
+        loop {
+            let Err(halt) = self.listen(stop);
+            match self.outlast(halt, stop) {
+                Ok(()) => {}
+                Err(Halt::Stopped) => return,
+                Err(Halt::Failed(error)) => return self.shown.failed(error),
+            }
+        }
+    }
+
+    /// Carries the hunt over a radio that went down or restarted under it: shows that it waits,
+    /// waits for the radio, then listens again on the runtime that took over. Hands `halt`
+    /// back when the radio is not why the hunt stopped.
+    fn outlast(&mut self, halt: Halt, stop: &Stop) -> Result<(), Halt> {
+        let failed = matches!(halt, Halt::Failed(_));
+        let waits = lock_status(&self.shown.status).error.as_deref() == Some(AWAITING_RADIO);
+        let (engine, ds) = (&self.shown.engine, self.shown.ds);
+        match self.outage.caused(engine, ds, stop, failed, waits) {
+            None => return Err(Halt::Stopped),
+            Some(false) => return Err(halt),
+            Some(true) => {}
+        }
+        lock_status(&self.shown.status)
+            .error
+            .get_or_insert_with(|| AWAITING_RADIO.to_owned());
+        if let Some(engine) = engine.upgrade() {
+            self.publish(&engine);
+        }
+        if self.outage.wait(engine, ds, stop) {
+            Ok(())
+        } else {
+            Err(Halt::Stopped)
+        }
+    }
+
+    /// Takes back that the hunt waits for its radio, now that it reads it again.
+    fn runs_again(&mut self, engine: &Engine) {
+        self.outage.over();
+        let waited = lock_status(&self.shown.status)
+            .error
+            .take_if(|error| error == AWAITING_RADIO)
+            .is_some();
+        if waited {
+            self.publish(engine);
+            engine.emit(ServerEvent::StateChanged {
+                scope: StateScope::DeviceSet(self.shown.ds),
+            });
         }
     }
 
     /// Holds the engine only per window, so a running hunt never keeps it alive.
-    fn listen(&mut self, stop: &Stop) -> Result<(), Halt> {
-        let mut rx = self
-            .engine()?
+    fn listen(&mut self, stop: &Stop) -> Result<Infallible, Halt> {
+        let engine = self.engine()?;
+        let mut rx = engine
             .subscribe_spectrum(self.shown.ds, self.decoder.stream)
             .map_err(|e| match e {
                 EngineError::DeviceSetNotFound(_) => Halt::Stopped,
                 other => Halt::Failed(other.to_string()),
             })?;
+        self.runs_again(&engine);
+        drop(engine);
 
         let interval = Duration::from_millis(u64::from(self.settings.interval_ms))
             .clamp(MIN_INTERVAL, MAX_INTERVAL);

@@ -122,3 +122,75 @@ fn new_settings_retune_in_place_and_a_new_mode_starts_over() {
     engine.run_encoder("enc", &spec("aprs")).expect("restarted");
     assert!(engine.snapshot().node_streams.is_empty());
 }
+
+fn fail_take(engine: &Engine, fault: &str) {
+    let mut hub = engine.encoders();
+    let running = hub.running_mut("enc").expect("running");
+    let recording = running.recording.as_ref().expect("recording");
+    recording.take.shared.fail(fault.to_owned());
+}
+
+fn ended(fault: &str) -> crate::EndedTake {
+    crate::EndedTake {
+        taken: Taken::EncoderBaseband("enc".to_owned()),
+        fault: Some(fault.to_owned()),
+    }
+}
+
+#[test]
+fn an_encoder_that_halts_tells_how_its_take_ended() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let engine = running(&dir);
+    engine
+        .start_encoder_baseband_recording("enc")
+        .expect("recording");
+    fail_take(&engine, "cut by a new mode");
+    engine.run_encoder("enc", &spec("aprs")).expect("restarted");
+    assert_eq!(engine.take_ended(), [ended("cut by a new mode")]);
+
+    engine
+        .start_encoder_baseband_recording("enc")
+        .expect("recording");
+    fail_take(&engine, "cut by its node going");
+    engine.retain_encoders(&HashSet::new());
+    assert_eq!(engine.take_ended(), [ended("cut by its node going")]);
+
+    engine.run_encoder("enc", &spec("nfm")).expect("encoder");
+    engine.retain_encoders(&HashSet::new());
+    assert!(
+        engine.take_ended().is_empty(),
+        "an encoder with no take told one"
+    );
+}
+
+#[test]
+fn an_encoder_that_halts_tells_how_its_export_ended() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let engine = running(&dir);
+    let receiver = std::net::UdpSocket::bind("127.0.0.1:0").expect("receiver");
+    let settings = NetworkExportSettings {
+        address: receiver.local_addr().expect("address").to_string(),
+        transport: sdrmm_wire::NetworkTransport::Udp,
+        format: sdrmm_wire::NetworkSampleFormat::Cf32Le,
+    };
+    engine
+        .start_encoder_network_export("enc", "net".to_owned(), settings)
+        .expect("exporting");
+    {
+        let mut hub = engine.encoders();
+        let running = hub.running_mut("enc").expect("running");
+        let export = running.export.as_ref().expect("export");
+        export.shared.fail("peer gone".to_owned());
+    }
+
+    engine.retain_encoders(&HashSet::new());
+    assert_eq!(
+        engine.take_ended(),
+        [crate::EndedTake {
+            taken: Taken::NetworkExport {
+                node: "net".to_owned(),
+            },
+            fault: Some("peer gone".to_owned()),
+        }]
+    );
+}

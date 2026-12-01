@@ -34,7 +34,7 @@ fn sample_block() -> DataBlock {
 
 fn channel(params: TetrapolParams) -> TetrapolChannel {
     TetrapolChannel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(ChannelParams::of(&params).expect("tetrapol settings")),
     )
     .unwrap()
@@ -280,7 +280,7 @@ fn noise_alone_stays_silent() {
 #[test]
 fn an_out_of_range_scrambling_code_is_refused() {
     let result = TetrapolChannel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         settings(
             ChannelParams::new(
                 "tetrapol",

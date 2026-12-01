@@ -55,6 +55,14 @@ impl NrzReceiver {
         }
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.stage1_out.reserve(block);
+        self.decimated.reserve(block);
+        self
+    }
+
     pub fn reset(&mut self) {
         self.stage1.reset();
         self.stage2.reset();

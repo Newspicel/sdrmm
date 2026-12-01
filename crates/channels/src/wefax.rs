@@ -67,12 +67,8 @@ pub(crate) const SOURCE: &str = "wefax";
 const WRITE_CHUNK: usize = 1 << 13;
 const FALLBACK_LINES: f64 = 3.0;
 const PROGRESS_LINES: u16 = 8;
-/// A redraw copies the whole chart so far, so on a long chart they come once per sixteenth of
-/// its lines, keeping the copying linear in the chart.
-const REDRAW: Pacing = Pacing::Share {
-    min: PROGRESS_LINES as usize,
-    share: 16,
-};
+/// A chart redraws each time this many new lines have come in.
+const REDRAW: Pacing = Pacing::Lines(PROGRESS_LINES as usize);
 const MIN_KEPT_LINES: u16 = 8;
 const BOUNDARY_SLACK_BLOCKS: f64 = 1.5;
 
@@ -278,7 +274,7 @@ impl WefaxChannel {
         }
         self.seq = self.seq.wrapping_add(1);
         let elapsed = end.saturating_sub(self.picture.started);
-        let picture = VideoPicture::drawn(|picture| self.picture.draw(picture));
+        let picture = VideoPicture::drawn(|picture| self.picture.draw(0, picture));
         out.events.push(DecoderEvent::of(&WefaxPicture {
             seq: self.seq,
             ioc: self.picture.ioc,
@@ -312,7 +308,7 @@ impl NativeChannel for WefaxChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         Ok(Self {
             demod: FmDemod::new(ctx.input_rate, 1.0),
-            freq: Vec::with_capacity(WRITE_CHUNK),
+            freq: Vec::with_capacity(WRITE_CHUNK.max(ctx.largest_block)),
             track: SampleHistory::new(TRACK_CAPACITY),
             tones: ToneDetector::new(ctx.input_rate),
             phasing: Phasing::new(),

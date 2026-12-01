@@ -74,6 +74,16 @@ impl Demod {
         })
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub(crate) fn holding(mut self, block: usize) -> Self {
+        self.centred.reserve(block);
+        self.linear.hold(block);
+        self.symbols.reserve(block);
+        self.products.reserve(block);
+        self
+    }
+
     pub(crate) fn frequency_offset_hz(&self) -> f64 {
         self.coarse_offset_hz()
             + f64::from(self.rotation.arg()) / 4.0 * SYMBOL_RATE / std::f64::consts::TAU

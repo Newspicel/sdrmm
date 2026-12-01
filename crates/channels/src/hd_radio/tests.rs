@@ -72,7 +72,7 @@ fn play(params: HdRadioParams, frames: u32) -> (BroadcastStatus, Vec<f32>) {
     let settings = sdrmm_decoder_test_support::settings(params);
     let rate = input_rate(&settings.params);
     let mut front = ChannelFront::new(&settings.params, rate, 0.0).expect("front");
-    let mut channel = create(ChannelCtx { input_rate: rate }, &settings).expect("builds");
+    let mut channel = create(ChannelCtx::at(rate), &settings).expect("builds");
     let mut filtered = Vec::new();
     let mut out = ChannelOutputs::default();
     let mut pcm = Vec::new();
@@ -104,7 +104,7 @@ fn the_scope_sees_four_qpsk_clusters_off_air() {
     let settings = sdrmm_decoder_test_support::settings(params);
     let rate = input_rate(&settings.params);
     let mut front = ChannelFront::new(&settings.params, rate, 0.0).expect("front");
-    let mut channel = create(ChannelCtx { input_rate: rate }, &settings).expect("builds");
+    let mut channel = create(ChannelCtx::at(rate), &settings).expect("builds");
     let mut filtered = Vec::new();
     let mut out = ChannelOutputs::default();
     out.symbols.set_wanted(true);

@@ -149,6 +149,13 @@ impl CpmDemod<IqFront> {
         Self::build(params, receive_filter, timing_bw, front, window)
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        self.hold(block);
+        self
+    }
+
     pub fn process(&mut self, iq: &[Complex<f32>], out: &mut Vec<f32>) {
         self.carrier_run.clear();
         self.settled_run.clear();
@@ -247,6 +254,17 @@ impl CpmDemod<RealFront> {
         Self::build(params, receive_filter, timing_bw, RealFront(front), extra)
     }
 
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub fn holding(mut self, block: usize) -> Self {
+        if let RealKind::Analytic(analytic) = &mut self.front.0 {
+            analytic.mixed.reserve(block);
+            analytic.baseband.reserve(block);
+        }
+        self.hold(block);
+        self
+    }
+
     pub fn process_real(&mut self, audio: &[f32], out: &mut Vec<f32>) {
         self.carrier_run.clear();
         self.settled_run.clear();
@@ -332,6 +350,27 @@ impl<F> CpmDemod<F> {
             retimed_carrier: Vec::new(),
             retimed_settled: Vec::new(),
         }
+    }
+
+    /// Makes room in every stage behind the front for blocks of up to `block` samples.
+    fn hold(&mut self, block: usize) {
+        for stage in [
+            &mut self.demod_buf,
+            &mut self.filtered,
+            &mut self.centred,
+            &mut self.retimed,
+        ] {
+            stage.reserve(block);
+        }
+        for run in [
+            &mut self.carrier_run,
+            &mut self.settled_run,
+            &mut self.retimed_carrier,
+            &mut self.retimed_settled,
+        ] {
+            run.reserve(block);
+        }
+        self.sync.hold(block);
     }
 
     #[must_use]
@@ -420,6 +459,9 @@ impl<F> CpmDemod<F> {
             {
                 end += 1;
             }
+            if !settled {
+                self.release_burst();
+            }
             let run = &self.centred[start..end];
             if settled {
                 self.sync.process_real(run, &mut self.retimed);
@@ -430,6 +472,15 @@ impl<F> CpmDemod<F> {
             self.retimed_settled.resize(self.retimed.len(), settled);
             start = end;
         }
+    }
+
+    /// A burst shorter than the timing estimate waits in the clock until the gate drops. Its
+    /// symbols are let out here, ahead of the unsettled run, so they keep the settled carrier
+    /// they were sent on and are not scaled by the idle level.
+    fn release_burst(&mut self) {
+        self.sync.process_real_held(&[], &mut self.retimed);
+        self.retimed_carrier.resize(self.retimed.len(), true);
+        self.retimed_settled.resize(self.retimed.len(), true);
     }
 
     fn normalise(&mut self, out: &mut Vec<f32>) {

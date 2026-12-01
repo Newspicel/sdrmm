@@ -62,9 +62,7 @@ fn recorded_call() -> Vec<Complex<f32>> {
 
 fn channel() -> DmrChannel {
     DmrChannel::new(
-        ChannelCtx {
-            input_rate: AIR_RATE_HZ,
-        },
+        ChannelCtx::at(AIR_RATE_HZ),
         ChannelSettings {
             params: ChannelParams::new("dmr", &DmrParams::default()).expect("dmr settings"),
             ..sdrmm_decoder::default_settings("dmr").unwrap()

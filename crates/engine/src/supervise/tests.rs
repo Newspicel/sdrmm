@@ -29,14 +29,18 @@ const SERVICES: [&str; 6] = [
 fn engine() -> Arc<Engine> {
     let mut registry = DeviceRegistry::new();
     registry.register(10, Box::new(VirtualDriver::new()));
-    let engine = Engine::with_registry(registry, None);
+    Engine::with_registry(registry, None)
+}
+
+/// Starts the services a server adds. The prober reattaches a faulted radio that is still
+/// there, so a test that reads a radio's fault starts them after it.
+fn serve(engine: &Arc<Engine>) {
     engine
         .start_hotplug_prober(Duration::from_millis(50))
         .expect("hotplug");
     engine
         .start_level_meter(Duration::from_millis(50))
         .expect("levels");
-    engine
 }
 
 fn until(what: &str, mut done: impl FnMut() -> bool) {
@@ -99,7 +103,7 @@ struct Owner {
     stop: fn(&Arc<Engine>, u32, u32),
 }
 
-const OWNERS: [Owner; 5] = [
+const OWNERS: [Owner; 6] = [
     Owner {
         name: "lane",
         start: |engine| (engine.create_device_set("virtual:band").expect("radio"), 0),
@@ -224,6 +228,26 @@ const OWNERS: [Owner; 5] = [
         },
         stop: |engine, _, _| engine.retain_encoders(&HashSet::new()),
     },
+    Owner {
+        name: "voice",
+        start: |engine| {
+            engine.run_encoder("enc", &spec()).expect("encoder");
+            (0, 0)
+        },
+        inject: |engine, _, _| {
+            if let Some(thread) = engine.encoders().voice_thread("enc") {
+                thread.inject_panic();
+            }
+        },
+        shown: |engine, _, _| {
+            engine.thread_faults().iter().any(|fault| {
+                fault.node.as_deref() == Some("enc")
+                    && fault.thread == "sdrmm-encoder-voice"
+                    && fault.error.contains("panicked")
+            })
+        },
+        stop: |engine, _, _| engine.retain_encoders(&HashSet::new()),
+    },
 ];
 
 #[test]
@@ -241,6 +265,7 @@ fn every_supervised_thread_that_panics_is_shown_and_still_stops() {
             stop(&held, ds, channel);
         });
     }
+    serve(&engine);
     for name in SERVICES {
         services_inject(&engine, name);
         until(&format!("{name} showed its panic"), || {
@@ -268,9 +293,34 @@ fn services_inject(engine: &Engine, name: &str) {
     running.thread.inject_panic();
 }
 
+fn lane_panics(engine: &Engine) -> u64 {
+    engine
+        .thread_faults()
+        .iter()
+        .find(|fault| fault.thread == "sdrmm-dsp-0")
+        .map_or(0, |fault| fault.panics)
+}
+
+#[test]
+fn a_lane_that_panicked_stays_shown_once_its_radio_is_reattached() {
+    let engine = engine();
+    let lane = &OWNERS[0];
+    let (ds, channel) = (lane.start)(&engine);
+    let filed = lane_panics(&engine);
+    (lane.inject)(&engine, ds, channel);
+    until("the lane showed its panic", || {
+        (lane.shown)(&engine, ds, channel)
+    });
+    engine.hotplug_tick_for_test(&mut None, &mut HashSet::new());
+    let set = first_set(&engine);
+    assert_eq!(set.status, DeviceSetStatus::Running, "{:?}", set.error);
+    assert!(lane_panics(&engine) > filed, "{:?}", engine.thread_faults());
+}
+
 #[test]
 fn services_and_hunts_hold_the_engine_only_while_they_tick() {
     let engine = engine();
+    serve(&engine);
     let ds = engine.create_device_set("virtual:band").expect("radio");
     let channel = decoder(&engine, ds);
     let held = Arc::strong_count(&engine);
@@ -312,7 +362,8 @@ fn a_tick_that_panics_is_counted_and_the_service_serves_on() {
         items.send(item).expect("the service listens");
     }
     assert_eq!(heard.recv_timeout(DEADLINE), Ok(2));
-    let faults = engine.thread_faults();
+    let mut faults = engine.thread_faults();
+    faults.retain(|fault| fault.thread == "test-inbox");
     assert_eq!(faults.len(), 1, "{faults:?}");
     assert_eq!(faults[0].thread, "test-inbox");
     assert_eq!(faults[0].panics, 1);
@@ -353,5 +404,34 @@ fn a_service_that_ends_while_the_engine_lives_is_shown() {
             .thread_faults()
             .iter()
             .any(|fault| fault.thread == "test-ended" && fault.error == "test-ended stopped")
+    });
+}
+
+#[test]
+fn a_helper_that_panics_is_filed_where_the_engine_reads_it() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    let filed = |panics: u64, said: &str| {
+        engine.thread_faults().iter().any(|fault| {
+            fault.thread == "test-helper" && fault.panics == panics && fault.error.contains(said)
+        })
+    };
+    let (served, heard) = mpsc::channel();
+    let thread = helper("test-helper", Latency::Ordinary, move |stop| {
+        for item in [1, 2] {
+            let done = unit(|| {
+                assert!(item != 1, "item {item} is bad");
+                item
+            });
+            let _ = served.send(done);
+        }
+        while stop.sleep(Duration::from_millis(5)) {}
+    })
+    .expect("helper");
+    assert_eq!(heard.recv_timeout(DEADLINE), Ok(None));
+    assert_eq!(heard.recv_timeout(DEADLINE), Ok(Some(2)));
+    assert!(filed(1, "item 1 is bad"), "{:?}", engine.thread_faults());
+    thread.inject_panic();
+    until("the helper's own panic showed", || {
+        filed(2, "test-helper panicked")
     });
 }

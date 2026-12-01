@@ -334,7 +334,7 @@ mod tests {
 
     fn last_reading(iq: &[Complex<f32>]) -> VorReading {
         let mut channel = VorChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(&VorParams::default()).expect("vor settings")),
         )
         .expect("channel");
@@ -389,7 +389,7 @@ mod tests {
                 ..VorParams::default()
             };
             let mut channel = VorChannel::new(
-                ChannelCtx { input_rate: RATE },
+                ChannelCtx::at(RATE),
                 settings(ChannelParams::of(&params).expect("vor settings")),
             )
             .expect("channel");
@@ -415,7 +415,7 @@ mod tests {
             ..VorParams::default()
         };
         let mut channel = VorChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(&params).expect("vor settings")),
         )
         .expect("channel");
@@ -441,7 +441,7 @@ mod tests {
                 ..VorParams::default()
             };
             let mut channel = VorChannel::new(
-                ChannelCtx { input_rate: RATE },
+                ChannelCtx::at(RATE),
                 settings(ChannelParams::of(&params).expect("vor settings")),
             )
             .expect("channel");
@@ -465,14 +465,14 @@ mod tests {
             };
             assert!(
                 VorChannel::new(
-                    ChannelCtx { input_rate: RATE },
+                    ChannelCtx::at(RATE),
                     settings(ChannelParams::of(&params).expect("vor settings")),
                 )
                 .is_err(),
                 "{report_ms}"
             );
             let mut channel = VorChannel::new(
-                ChannelCtx { input_rate: RATE },
+                ChannelCtx::at(RATE),
                 settings(ChannelParams::of(&VorParams::default()).expect("vor settings")),
             )
             .expect("channel");
@@ -493,7 +493,7 @@ mod tests {
         let iq = crate::synth::vor::transmission(45.0, PERF_SECONDS as usize);
         let elapsed = fastest_seconds(THROUGHPUT_ATTEMPTS, || {
             let mut channel = VorChannel::new(
-                ChannelCtx { input_rate: RATE },
+                ChannelCtx::at(RATE),
                 settings(ChannelParams::of(&VorParams::default()).expect("vor settings")),
             )
             .expect("channel");

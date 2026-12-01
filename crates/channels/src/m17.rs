@@ -126,8 +126,9 @@ impl NativeChannel for M17Channel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         params(&settings)?;
         Ok(Self {
-            demod: c4fm_demod(&c4fm_params(ctx.input_rate, BAUD, DEVIATION_HZ, RRC_ALPHA)),
-            symbols: Vec::new(),
+            demod: c4fm_demod(&c4fm_params(ctx.input_rate, BAUD, DEVIATION_HZ, RRC_ALPHA))
+                .holding(ctx.largest_block),
+            symbols: ctx.block(),
             decoder: Decoder::new(),
         })
     }
@@ -184,7 +185,7 @@ impl Decoder {
     fn new() -> Self {
         Self {
             window: DibitWindow::new(PAYLOAD_SYMBOLS),
-            viterbi: Viterbi5::new(),
+            viterbi: Viterbi5::new().holding(LSF_CODED_BITS / 2),
             pending: None,
             countdown: 0,
             soft: Vec::with_capacity(PAYLOAD_BITS),
@@ -506,9 +507,7 @@ mod tests {
 
     fn channel() -> M17Channel {
         M17Channel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(ChannelParams::new("m17", &M17Params::default()).expect("m17 settings")),
         )
         .expect("m17 channel")

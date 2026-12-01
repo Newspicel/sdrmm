@@ -7,13 +7,13 @@ use super::{
     bch::Bch,
     frame::{Constellation, Modulation, demodulate},
     ldpc::{Frame, Ldpc, Rate, Shape},
+    level::{Axes, Level},
     pl::{self, Scrambler, Signalling},
 };
 #[cfg(any(test, feature = "synth"))]
-use sdrmm_modem::dvb::PACKET;
+use sdrmm_modem::dvb::{PACKET, bb::TransportWriter};
 
 const CORRECT: usize = 12;
-const NOISE: f32 = 0.25;
 
 pub const HEADER: usize = 900;
 pub const PATTERN_BITS: usize = 896;
@@ -160,30 +160,47 @@ impl Carrier {
         }
     }
 
-    /// Appends one LLR per coded bit, positive for a 0, with the pi/2 turn and the spreading
-    /// undone.
+    /// Appends one true log-likelihood ratio per coded bit, positive for a 0, with the pi/2
+    /// turn and the spreading undone, scaled by the [`Level`] `payload` itself shows.
     pub fn soft(
         self,
         payload: &[Complex<f32>],
         constellation: &Constellation,
         llrs: &mut Vec<f32>,
-    ) {
-        match self {
-            Self::Qpsk => demodulate(payload, constellation, NOISE, llrs),
-            Self::Bpsk => llrs.extend(
-                payload
-                    .iter()
-                    .enumerate()
-                    .map(|(index, &symbol)| (symbol * pl::bpsk(index, false).conj()).re / NOISE),
-            ),
-            Self::BpskSpread => llrs.extend(payload.as_chunks::<2>().0.iter().enumerate().map(
-                |(index, pair)| {
-                    let first = (pair[0] * pl::bpsk(2 * index, false).conj()).re;
-                    let second = (pair[1] * pl::bpsk(2 * index + 1, false).conj()).re;
-                    (first + second) / NOISE
-                },
-            )),
+    ) -> Level {
+        let start = llrs.len();
+        let mut axes = Axes::default();
+        let (level, scale) =
+            match self {
+                Self::Qpsk => {
+                    let level = Level::of_moments(payload, constellation.kurtosis());
+                    let level = level.decided(demodulate(payload, constellation, level.gain, llrs));
+                    (level, level.noise.recip())
+                }
+                Self::Bpsk => {
+                    llrs.extend(
+                        payload.iter().enumerate().map(|(index, &symbol)| {
+                            axes.take(symbol * pl::bpsk(index, false).conj())
+                        }),
+                    );
+                    let level = axes.level();
+                    (level, 4.0 * level.gain / level.noise)
+                }
+                Self::BpskSpread => {
+                    llrs.extend(payload.as_chunks::<2>().0.iter().enumerate().map(
+                        |(index, pair)| {
+                            axes.take(pair[0] * pl::bpsk(2 * index, false).conj())
+                                + axes.take(pair[1] * pl::bpsk(2 * index + 1, false).conj())
+                        },
+                    ));
+                    let level = axes.level();
+                    (level, 4.0 * level.gain / level.noise)
+                }
+            };
+        for llr in &mut llrs[start..] {
+            *llr *= scale;
         }
+        level
     }
 
     #[cfg(any(test, feature = "synth"))]
@@ -834,6 +851,25 @@ impl VlSnrEncoder {
         self.emit(&baseband, out)
     }
 
+    /// Whether `writer` holds enough to fill this encoder's next frame.
+    #[must_use]
+    pub fn fills(&self, writer: &TransportWriter) -> bool {
+        writer.fills(&self.codec.baseband)
+    }
+
+    /// Sends the next frame of the transport stream `writer` holds, in the framing it was
+    /// built for. False when `writer` cannot fill a frame and `flush` is not set.
+    pub fn transport(
+        &mut self,
+        writer: &mut TransportWriter,
+        flush: bool,
+        out: &mut Vec<Complex<f32>>,
+    ) -> bool {
+        writer
+            .frame(&self.codec.baseband, flush)
+            .is_some_and(|baseband| self.emit(&baseband, out))
+    }
+
     fn emit(&mut self, baseband: &[bool], out: &mut Vec<Complex<f32>>) -> bool {
         self.payload.clear();
         if self.codec.encode(baseband, &mut self.payload).is_none() {
@@ -971,11 +1007,20 @@ mod tests {
             carrier.map(&bits, &qpsk, &mut symbols);
             assert_eq!(symbols.len(), carrier.symbols(bits.len()));
             let mut llrs = vec![7.0];
-            carrier.soft(&symbols, &qpsk, &mut llrs);
+            let level = carrier.soft(&symbols, &qpsk, &mut llrs);
+            assert!(
+                (level.snr_db() - 30.0).abs() < 0.1,
+                "{carrier:?}: {level:?}"
+            );
+            assert!((level.gain - 1.0).abs() < 1e-3, "{carrier:?}: {level:?}");
             assert_eq!(llrs.len(), bits.len() + 1, "{carrier:?} appends");
+            assert_eq!(llrs[0], 7.0);
             for (&bit, &llr) in bits.iter().zip(&llrs[1..]) {
-                let want = if bit { -strength } else { strength } / NOISE;
-                assert!((llr - want).abs() < 1e-5, "{carrier:?}: {llr} for {bit}");
+                let want = if bit { -strength } else { strength } * 4.0 / level.noise;
+                assert!(
+                    (llr / want - 1.0).abs() < 1e-3,
+                    "{carrier:?}: {llr} for {bit}"
+                );
             }
         }
     }
@@ -987,10 +1032,16 @@ mod tests {
         let mut symbols = Vec::new();
         Carrier::Qpsk.map(&bits, &qpsk, &mut symbols);
         let mut llrs = Vec::new();
-        Carrier::Qpsk.soft(&symbols, &qpsk, &mut llrs);
+        let level = Carrier::Qpsk.soft(&symbols, &qpsk, &mut llrs);
+        assert!((level.snr_db() - 30.0).abs() < 0.1, "{level:?}");
         let mut want = Vec::new();
-        demodulate(&symbols, &qpsk, NOISE, &mut want);
-        assert_eq!(llrs, want);
+        demodulate(&symbols, &qpsk, 1.0, &mut want);
+        for (llr, want) in llrs.iter().zip(want) {
+            assert!(
+                (llr * level.noise / want - 1.0).abs() < 1e-3,
+                "{llr} for {want}"
+            );
+        }
     }
 
     #[test]

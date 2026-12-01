@@ -122,8 +122,10 @@ impl SweepDf {
         fix.validate()
             .map_err(|problem| ChannelError::InvalidPayload(problem.to_owned()))?;
         let fix_ns = fix_time_ns(&fix.time)?;
-        let mapped_ns = self.clock.map(fix_ns, (received_s * NANOS_PER_S) as i64);
-        let t_s = mapped_ns as f64 / NANOS_PER_S;
+        let taken_ns = self
+            .clock
+            .taken_ns(fix_ns, (received_s * NANOS_PER_S) as i64);
+        let t_s = taken_ns as f64 / NANOS_PER_S;
         self.last_heading = fix.attitude.heading_deg.map(|heading| HeadingSample {
             t_s,
             heading_deg: norm_deg(heading + self.params.mount_offset_deg),
@@ -336,6 +338,7 @@ fn quantized(likelihood: &[f32]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use sdrmm_dsp::math::special::wrap_deg;
+    use sdrmm_modem_test_support::ber::rng::Rng;
     use sdrmm_wire::Attitude;
 
     use super::*;
@@ -345,23 +348,9 @@ mod tests {
     const EPOCH_S: f64 = 1_790_000_000.0;
     const SOURCE_DEG: f64 = 123.0;
     const FREQ_HZ: f64 = 433.92e6;
-
-    struct Rng(u64);
-
-    impl Rng {
-        fn uniform(&mut self) -> f64 {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            (self.0 >> 11) as f64 / (1u64 << 53) as f64
-        }
-
-        fn normal(&mut self) -> f64 {
-            let u = self.uniform().max(1e-300);
-            let v = self.uniform();
-            (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
-        }
-    }
+    const SEEDS: u64 = 200;
+    const DELIVERY_S: f64 = 0.05;
+    const PHONE_BEHIND_S: f64 = 5.0;
 
     struct Walk {
         legs: Vec<(f64, f64)>,
@@ -414,6 +403,14 @@ mod tests {
         (10.0 * power * f64::midpoint(1.0, cosine).log10()).max(-15.0)
     }
 
+    /// Every pose late, each by its own delay.
+    fn late(seed: u64, ticks: usize) -> Vec<f64> {
+        let mut rng = Rng::new(seed);
+        (0..ticks)
+            .map(|_| DELIVERY_S + 0.25 * rng.uniform())
+            .collect()
+    }
+
     fn fix(t_s: f64, heading_deg: Option<f64>) -> PositionFix {
         let stamp = jiff::Timestamp::from_nanosecond(EPOCH_NS + (t_s * 1e9).round() as i128)
             .expect("timestamp");
@@ -440,20 +437,30 @@ mod tests {
     }
 
     fn run(df: &mut SweepDf, walk: &Walk, level_lag_s: f64, delays: &[f64]) -> Vec<DfBearing> {
+        run_with_phone_clock(df, walk, level_lag_s, delays, 0.0)
+    }
+
+    fn run_with_phone_clock(
+        df: &mut SweepDf,
+        walk: &Walk,
+        level_lag_s: f64,
+        delays: &[f64],
+        phone_behind_s: f64,
+    ) -> Vec<DfBearing> {
         let mut received = Vec::with_capacity(delays.len());
         let mut latest = f64::NEG_INFINITY;
         for (tick, delay) in delays.iter().enumerate() {
             latest = latest.max(tick as f64 * TICK_S + delay);
             received.push(latest);
         }
-        let mut rng = Rng(11);
+        let mut rng = Rng::new(11);
         let mut delivered = 0;
         let mut bearings = Vec::new();
         for tick in 0..delays.len() {
             let heard = tick as f64 * TICK_S + TICK_S / 2.0;
             while delivered < delays.len() && received[delivered] <= heard {
                 let t = delivered as f64 * TICK_S;
-                let pose = fix(t, Some(norm_deg(walk.heading(t))));
+                let pose = fix(t - phone_behind_s, Some(norm_deg(walk.heading(t))));
                 df.pose(&pose, EPOCH_S + received[delivered]).unwrap();
                 delivered += 1;
             }
@@ -505,21 +512,37 @@ mod tests {
     #[test]
     fn jittered_pose_delivery_adds_no_heading_noise() {
         let walk = swing();
-        let steady = vec![0.05; walk.ticks()];
-        let mut rng = Rng(5);
-        let jittered: Vec<f64> = (0..walk.ticks())
-            .map(|_| 0.05 + 0.25 * rng.uniform())
-            .collect();
         let mut clean_df = sweeping(&HuntSweepParams::default());
-        let clean = run(&mut clean_df, &walk, 0.15, &steady);
-        let mut noisy_df = sweeping(&HuntSweepParams::default());
-        let noisy = run(&mut noisy_df, &walk, 0.15, &jittered);
+        let clean = run(&mut clean_df, &walk, 0.1, &vec![DELIVERY_S; walk.ticks()]);
         assert_eq!(clean.len(), 1, "{clean:?}");
-        assert_eq!(noisy.len(), 1, "{noisy:?}");
         let clean = f64::from(clean[0].bearing_deg);
-        let noisy = f64::from(noisy[0].bearing_deg);
         assert!(wrap_deg(clean - SOURCE_DEG).abs() < 3.0, "clean {clean}");
-        assert!(wrap_deg(noisy - clean).abs() < 1.0, "{noisy} vs {clean}");
+        for seed in 0..SEEDS {
+            let mut noisy_df = sweeping(&HuntSweepParams::default());
+            let noisy = run(&mut noisy_df, &walk, 0.1, &late(seed, walk.ticks()));
+            assert_eq!(noisy.len(), 1, "seed {seed}: {noisy:?}");
+            let noisy = f64::from(noisy[0].bearing_deg);
+            assert!(
+                wrap_deg(noisy - clean).abs() < 0.01,
+                "seed {seed}: {noisy} vs {clean}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_phone_clock_that_is_off_is_placed_by_its_soonest_delivery() {
+        let walk = swing();
+        let mut df = sweeping(&HuntSweepParams::default());
+        let bearings = run_with_phone_clock(
+            &mut df,
+            &walk,
+            0.1 + DELIVERY_S,
+            &vec![DELIVERY_S; walk.ticks()],
+            PHONE_BEHIND_S,
+        );
+        assert_eq!(bearings.len(), 1, "{bearings:?}");
+        let bearing = f64::from(bearings[0].bearing_deg);
+        assert!(wrap_deg(bearing - SOURCE_DEG).abs() < 3.0, "{bearing}");
     }
 
     #[test]

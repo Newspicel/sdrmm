@@ -28,7 +28,7 @@ pub use encoder::Encoder;
 pub use filter::ChannelFilter;
 pub use front::ChannelFront;
 use picture::Pictures;
-pub use picture::{DecodedImage, Pacing, PictureFeed, Progress, VideoPicture};
+pub use picture::{DecodedImage, Lines, Look, Pacing, PictureFeed, Progress, Redraw, VideoPicture};
 pub use registry::{
     ChannelLayout, Decoder, Follow, Native, Registry, Retune, TrunkGrant, TrunkPlacement, Trunking,
     Tuned, announced_placements, audio_channels, channel_band, channel_filter, check, create,
@@ -116,6 +116,41 @@ pub enum ChannelError {
 #[derive(Clone, Copy, Debug)]
 pub struct ChannelCtx {
     pub input_rate: f64,
+    /// The most samples one `process` call carries. A channel holds room for it from the
+    /// start, so no block grows a buffer on the DSP thread. A longer block still decodes.
+    pub largest_block: usize,
+}
+
+impl ChannelCtx {
+    /// A channel fed at `input_rate` in blocks of no set length, as a file or a test feeds it.
+    #[must_use]
+    pub const fn at(input_rate: f64) -> Self {
+        Self {
+            input_rate,
+            largest_block: 0,
+        }
+    }
+
+    /// An empty buffer with room for one block.
+    #[must_use]
+    pub fn block<T>(&self) -> Vec<T> {
+        Vec::with_capacity(self.largest_block)
+    }
+
+    /// An empty buffer with room for what one block becomes at `rate`.
+    #[must_use]
+    pub fn block_at<T>(&self, rate: f64) -> Vec<T> {
+        Vec::with_capacity(self.largest_block_at(rate))
+    }
+
+    /// The most samples one block becomes at `rate`.
+    #[must_use]
+    pub fn largest_block_at(&self, rate: f64) -> usize {
+        if self.largest_block == 0 || self.input_rate <= 0.0 {
+            return 0;
+        }
+        (self.largest_block as f64 * rate / self.input_rate).ceil() as usize + 1
+    }
 }
 
 #[derive(Default)]
@@ -129,7 +164,54 @@ pub struct ChannelOutputs {
     losses: Tally,
 }
 
+/// What a block's outputs held at one moment, to go back to.
+#[derive(Clone, Copy, Debug)]
+pub struct Mark {
+    audio: usize,
+    audio_rate: u32,
+    events: usize,
+    pictures: picture::Mark,
+    status: bool,
+    losses: Tally,
+}
+
 impl ChannelOutputs {
+    /// What the outputs hold now, for [`Self::rewind`].
+    #[must_use]
+    pub fn mark(&self) -> Mark {
+        Mark {
+            audio: self.audio_pcm.len(),
+            audio_rate: self.audio_rate,
+            events: self.events.len(),
+            pictures: self.pictures.mark(),
+            status: self.status.is_some(),
+            losses: self.losses,
+        }
+    }
+
+    /// Drops what was written since `mark`, for a block that is lost: what a retune or a
+    /// settings change handed out before it stays. A status written over an earlier one stays
+    /// too, the earlier one being gone.
+    pub fn rewind(&mut self, mark: &Mark) {
+        self.audio_pcm.truncate(mark.audio);
+        self.audio_rate = mark.audio_rate;
+        self.events.truncate(mark.events);
+        self.pictures.rewind(mark.pictures);
+        self.symbols.clear();
+        if !mark.status {
+            self.status = None;
+        }
+        self.losses = mark.losses;
+    }
+
+    /// Moves the events, pictures and losses held here to `next`, the outputs of the channel
+    /// that takes over. Audio, symbols and status stay: they are the old channel's own.
+    pub fn leave_to(&mut self, next: &mut Self) {
+        next.events.append(&mut self.events);
+        self.pictures.leave_to(&mut next.pictures);
+        next.losses += std::mem::take(&mut self.losses);
+    }
+
     /// Books `count` frames that failed their checks in this block.
     pub const fn reject(&mut self, count: u32) {
         self.losses.reject(count);
@@ -191,10 +273,11 @@ pub trait Channel: Send {
         out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError>;
 
-    /// The radio moved under the channel. What the move cuts short goes into `out`, which the
-    /// next block hands on, so no decoder holds it back for its next `process`. Unless its
-    /// decoder declares [`Retune::Keeps`], the channel is then dropped for a fresh one, so this
-    /// only hands out and never resets.
+    /// The channel's run of input ends: the radio moved under it, its input jumped, or new
+    /// settings replace it. What that cuts short goes into `out`, which the next block hands
+    /// on, so no decoder holds it back for its next `process`. Only a decoder that declares
+    /// [`Retune::Keeps`] hears more, and only after a move; any other channel is then dropped
+    /// for a fresh one, so this only hands out and never resets.
     fn retuned(&mut self, _out: &mut ChannelOutputs) {}
 
     fn position_changed(&mut self, _fix: Option<&PositionFix>) {}

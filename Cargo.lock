@@ -8814,6 +8814,7 @@ dependencies = [
  "num-complex",
  "rtrb",
  "sdrmm-decoder",
+ "sdrmm-decoder-test-support",
  "sdrmm-dsp",
  "sdrmm-modem",
  "sdrmm-modem-test-support",
@@ -9314,6 +9315,7 @@ dependencies = [
  "sdrmm-array",
  "sdrmm-channels",
  "sdrmm-decoder",
+ "sdrmm-decoder-test-support",
  "sdrmm-device",
  "sdrmm-device-aaronia",
  "sdrmm-device-ad936x",
@@ -9336,6 +9338,7 @@ dependencies = [
  "sdrmm-device-virtual",
  "sdrmm-dsp",
  "sdrmm-modem",
+ "sdrmm-modem-test-support",
  "sdrmm-recorder",
  "sdrmm-test-support",
  "sdrmm-wire",
@@ -9359,6 +9362,7 @@ name = "sdrmm-iqlinkd"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "sdrmm-device",
  "sdrmm-iqlink",
  "tempfile",
  "thiserror 2.0.21",

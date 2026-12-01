@@ -66,16 +66,7 @@ struct Listener {
 }
 
 fn params(settings: &ChannelSettings) -> Result<BssParams, ChannelError> {
-    let p: BssParams = sdrmm_decoder::settings_of(settings)?;
-    let rate = DESCRIPTOR.input_rate_hz;
-    if p.bandwidth_hz.is_finite() && p.bandwidth_hz > 0.0 && p.bandwidth_hz < rate {
-        Ok(p)
-    } else {
-        Err(ChannelError::InvalidSettings(format!(
-            "bss bandwidth must be in (0, {rate}) Hz, got {}",
-            p.bandwidth_hz
-        )))
-    }
+    sdrmm_decoder::settings_within(settings, bss_form)
 }
 
 fn occupied_band(p: &BssParams) -> (f64, f64) {
@@ -155,7 +146,8 @@ impl NativeChannel for BssChannel {
                 PacketMode::Afsk1200,
                 ctx.input_rate,
                 &(MIN_FRAME_BYTES..=MAX_FRAME_BYTES),
-            ),
+            )
+            .holding(ctx.largest_block),
             listener: Listener {
                 recent: RecentFrames::new(DEDUP_SAMPLES),
                 scratch: Vec::with_capacity(MAX_FRAME_BYTES),

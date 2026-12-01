@@ -1,18 +1,15 @@
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread::JoinHandle,
-    time::Duration,
-};
+use std::{thread::Thread, time::Duration};
 
 use rtrb::{Producer, RingBuffer, chunks::WriteChunkUninit};
+use sdrmm_device::{Latency, Supervised};
 
+use crate::supervise;
+
+/// Releases what the DSP thread retires on a thread of its own. A release that panics is
+/// filed and the worker serves on.
 pub(crate) struct Reclaimer<T> {
     queue: Producer<T>,
-    stopped: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
+    worker: Supervised,
 }
 
 pub(crate) const QUEUE: usize = 64;
@@ -20,46 +17,33 @@ pub(crate) const QUEUE: usize = 64;
 impl<T: Send + 'static> Reclaimer<T> {
     pub(crate) fn new(mut release: impl FnMut(T) + Send + 'static) -> std::io::Result<Self> {
         let (queue, mut receiver) = RingBuffer::new(QUEUE);
-        let stopped = Arc::new(AtomicBool::new(false));
-        let stop = stopped.clone();
-        let worker = std::thread::Builder::new()
-            .name("sdrmm-retire".into())
-            .spawn(move || {
-                loop {
-                    while let Ok(value) = receiver.pop() {
-                        release(value);
-                    }
-                    if stop.load(Ordering::Acquire) {
-                        while let Ok(value) = receiver.pop() {
-                            release(value);
-                        }
-                        break;
-                    }
-                    std::thread::park_timeout(Duration::from_millis(20));
+        let worker = supervise::helper("sdrmm-retire", Latency::Ordinary, move |stop| {
+            loop {
+                let last = stop.requested();
+                while let Ok(value) = receiver.pop() {
+                    supervise::unit(|| release(value));
                 }
-            })?;
-        Ok(Self {
-            queue,
-            stopped,
-            worker: Some(worker),
+                if last {
+                    break;
+                }
+                std::thread::park_timeout(Duration::from_millis(20));
+            }
         })
+        .map_err(std::io::Error::other)?;
+        Ok(Self { queue, worker })
     }
 
     pub(crate) fn slot(&mut self) -> Option<Slot<'_, T>> {
-        let worker = self.worker.as_ref()?;
-        if worker.is_finished() {
+        if !self.worker.alive() {
             return None;
         }
+        let worker = self.worker.thread()?;
         let chunk = self.queue.write_chunk_uninit(1).ok()?;
         Some(Slot { chunk, worker })
     }
 
     pub(crate) fn room(&self) -> usize {
-        if self
-            .worker
-            .as_ref()
-            .is_some_and(|worker| !worker.is_finished())
-        {
+        if self.worker.alive() {
             self.queue.slots()
         } else {
             0
@@ -69,26 +53,14 @@ impl<T: Send + 'static> Reclaimer<T> {
 
 pub(crate) struct Slot<'a, T> {
     chunk: WriteChunkUninit<'a, T>,
-    worker: &'a JoinHandle<()>,
+    worker: &'a Thread,
 }
 
 impl<T> Slot<'_, T> {
     pub(crate) fn retire(self, value: T) {
         let Self { chunk, worker } = self;
         chunk.fill_from_iter(std::iter::once(value));
-        worker.thread().unpark();
-    }
-}
-
-impl<T> Drop for Reclaimer<T> {
-    fn drop(&mut self) {
-        self.stopped.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
-            worker.thread().unpark();
-            if worker.join().is_err() {
-                tracing::error!("resource retirement worker panicked");
-            }
-        }
+        worker.unpark();
     }
 }
 
@@ -145,5 +117,26 @@ mod tests {
         assert!(reclaimer.slot().is_none());
         release.send(()).expect("release cleanup");
         drop(reclaimer);
+    }
+
+    #[test]
+    fn a_release_that_panics_is_filed_and_the_next_is_still_released() {
+        let (released, seen) = mpsc::channel();
+        let mut reclaimer = Reclaimer::new(move |value: u32| {
+            assert!(value != 1, "value {value} is bad");
+            released.send(value).expect("released");
+        })
+        .expect("worker");
+        for value in [1, 2] {
+            reclaimer.slot().expect("a free slot").retire(value);
+        }
+        assert_eq!(seen.recv_timeout(Duration::from_secs(5)), Ok(2));
+        assert!(reclaimer.slot().is_some());
+        assert!(
+            supervise::helper_faults()
+                .iter()
+                .any(|fault| fault.thread == "sdrmm-retire"
+                    && fault.error.contains("value 1 is bad"))
+        );
     }
 }

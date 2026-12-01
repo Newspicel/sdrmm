@@ -11,13 +11,14 @@ use std::{
 use arc_swap::ArcSwapOption;
 use num_complex::Complex;
 use rtrb::{Consumer, Producer, RingBuffer};
+use sdrmm_device::{Latency, Stop};
 use sdrmm_recorder::{BYTES_PER_SAMPLE, SigmfError, SigmfWriter};
 use sdrmm_wire::PositionFix;
 
 use crate::{
     EngineError,
-    armed::Armed,
-    relay::{Follow, Refeed, Relay, Spent, relay},
+    armed::{Armed, Writer},
+    relay::{Follow, Refeed, Relay, Spent, lasting_relay},
 };
 
 const FEED_SECONDS: f64 = 0.5;
@@ -117,6 +118,11 @@ impl TimeMachineShared {
 
     pub(crate) fn fail(&self, message: String) {
         self.error.store(Some(Arc::new(message)));
+    }
+
+    /// A faulted feed takes no samples from any later tap, so the keeper stops waiting for one.
+    fn feed_faulted(&self) -> bool {
+        self.feed_fault.load(Ordering::Acquire) >= FeedFault::MarkOverflow as u8
     }
 }
 
@@ -234,7 +240,6 @@ pub(crate) enum TimeMachineCommand {
 #[derive(Clone, Debug)]
 pub(crate) struct TimeMachineControl {
     tx: mpsc::Sender<TimeMachineCommand>,
-    feeds: Refeed<Feed>,
 }
 
 impl TimeMachineControl {
@@ -243,16 +248,21 @@ impl TimeMachineControl {
             .send(command)
             .map_err(|_| EngineError::Recording("the history keeper stopped".to_owned()))
     }
+}
 
-    /// A new feed for a restarted runtime. The keeper drains the old one first, then picks this
-    /// one up and writes the seam down as a gap. It must be queued before the old feed is dropped.
-    /// Its first block always marks its tuning, since the keeper cannot know it.
-    pub(crate) fn refeed(
-        &self,
-        shared: &Arc<TimeMachineShared>,
-        sample_rate: f64,
-    ) -> Result<TimeMachineTap, EngineError> {
-        let (tap, next) = feed(shared, sample_rate, f64::NAN);
+/// Hands the keeper a new feed when the runtime behind it restarts. The keeper waits for one
+/// for as long as this lives.
+pub(crate) struct TimeMachineRefeed {
+    feeds: Refeed<Feed>,
+    shared: Arc<TimeMachineShared>,
+    sample_rate: f64,
+}
+
+impl TimeMachineRefeed {
+    /// The keeper drains the current feed, then picks this one up and writes the seam down as
+    /// a gap. Its first block always marks its tuning, since the keeper cannot know it.
+    pub(crate) fn tap(&self) -> Result<TimeMachineTap, EngineError> {
+        let (tap, next) = feed(&self.shared, self.sample_rate, f64::NAN);
         self.feeds
             .queue(next)
             .map_err(|_| EngineError::Recording("the history keeper stopped".to_owned()))?;
@@ -344,7 +354,8 @@ struct Capture {
 }
 
 /// What reaches a running history keeper: its control, its counters and its size. The keeper
-/// thread itself is the writer of the [`Armed`] sink that [`start`] returns.
+/// thread itself is the writer of the [`Armed`] sink that [`start`] returns, whose first tap
+/// goes with the refeed so rolling back lets go of both before the keeper is joined.
 pub(crate) struct TimeMachineHandle {
     control: TimeMachineControl,
     shared: Arc<TimeMachineShared>,
@@ -369,7 +380,13 @@ pub(crate) fn start(
     capacity: u64,
     sample_rate: f64,
     center_hz: f64,
-) -> Result<(TimeMachineHandle, Armed<TimeMachineTap>), EngineError> {
+) -> Result<
+    (
+        TimeMachineHandle,
+        Armed<(TimeMachineTap, TimeMachineRefeed)>,
+    ),
+    EngineError,
+> {
     let held = usize::try_from(capacity).map_err(|_| {
         EngineError::Recording("the requested history does not fit in this machine".to_owned())
     })?;
@@ -390,11 +407,13 @@ pub(crate) fn start(
     let (control_tx, control_rx) = mpsc::channel();
     let shared = Arc::new(TimeMachineShared::default());
     let (tap, first) = feed(&shared, sample_rate, center_hz);
-    let (first, feeds) = relay(first);
-    let keeper_shared = shared.clone();
-    let keeper = std::thread::Builder::new()
-        .name("sdrmm-timemachine".to_owned())
-        .spawn(move || {
+    let (first, feeds) = lasting_relay(first);
+    let (keeper_shared, failed) = (shared.clone(), shared.clone());
+    let keeper = Writer::spawn(
+        "sdrmm-timemachine",
+        Latency::Ordinary,
+        move |fault| failed.fail(fault),
+        move |stop| {
             Keeper {
                 ring,
                 write: 0,
@@ -412,21 +431,24 @@ pub(crate) fn start(
                 base: 0,
                 seam: false,
             }
-            .run(first, &control_rx);
-        })
-        .map_err(|error| {
-            EngineError::Recording(format!("spawn time machine keeper thread: {error}"))
-        })?;
+            .run(first, &control_rx, &stop);
+        },
+    )
+    .map_err(|error| {
+        EngineError::Recording(format!("spawn time machine keeper thread: {error}"))
+    })?;
+    let refeed = TimeMachineRefeed {
+        feeds,
+        shared: shared.clone(),
+        sample_rate,
+    };
     Ok((
         TimeMachineHandle {
-            control: TimeMachineControl {
-                tx: control_tx,
-                feeds,
-            },
+            control: TimeMachineControl { tx: control_tx },
             shared,
             capacity,
         },
-        Armed::new(tap, keeper),
+        Armed::new((tap, refeed), keeper),
     ))
 }
 
@@ -445,7 +467,12 @@ struct Keeper {
 }
 
 impl Keeper {
-    fn run(mut self, mut relay: Relay<Feed>, control: &mpsc::Receiver<TimeMachineCommand>) {
+    fn run(
+        mut self,
+        mut relay: Relay<Feed>,
+        control: &mpsc::Receiver<TimeMachineCommand>,
+        stop: &Stop,
+    ) {
         loop {
             self.drain_control(control);
             let feed = relay.feed_mut();
@@ -453,8 +480,11 @@ impl Keeper {
                 continue;
             }
             if !feed.spent() {
-                std::thread::sleep(IDLE_SLEEP);
-                continue;
+                if stop.sleep(IDLE_SLEEP) {
+                    continue;
+                }
+                self.close();
+                return;
             }
             self.drain_control(control);
             self.drain_marks(&mut relay.feed_mut().marks);
@@ -464,7 +494,8 @@ impl Keeper {
                     self.base = self.next;
                     self.seam = true;
                 }
-                Follow::Ended => {
+                Follow::Waiting if !self.shared.feed_faulted() && stop.sleep(IDLE_SLEEP) => {}
+                Follow::Waiting | Follow::Ended => {
                     self.close();
                     return;
                 }
@@ -835,11 +866,11 @@ mod tests {
     }
 
     #[test]
-    fn a_refed_keeper_outlives_its_first_feed_and_marks_the_seam() {
+    fn a_keeper_waits_out_a_lost_feed_and_marks_the_seam() {
         let dir = TempDir::new().expect("tempdir");
         let stem = dir.path().join("refed");
         let (handle, armed) = start(1_024, RATE, 100e6).expect("armed");
-        let (mut tap, mut keeper) = armed.commit();
+        let ((mut tap, refeed), mut keeper) = armed.commit();
         let control = handle.control();
         assert!(tap.push(&ramp(0, 256), 0, 100e6));
         settle(&handle, 256);
@@ -849,14 +880,19 @@ mod tests {
             .expect("capture");
         wait_capture(&handle, 256);
 
-        let mut refed = control.refeed(handle.shared(), RATE).expect("refeed");
         drop(tap);
         std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            !keeper.is_finished(),
+            "the keeper took a lost feed for its end"
+        );
+        let mut refed = refeed.tap().expect("refeed");
         assert!(refed.push(&ramp(256, 128), 0, 101e6));
         wait_capture(&handle, 384);
         assert!(handle.shared().capturing(), "the capture survived the swap");
         control.send(TimeMachineCommand::Stop).expect("stop");
         drop(refed);
+        drop(refeed);
         keeper.finish();
 
         let reader = SigmfReader::open(&stem).expect("read back");
@@ -984,7 +1020,7 @@ mod tests {
     #[test]
     fn the_window_keeps_only_the_last_n_samples() {
         let (handle, armed) = start(1_024, RATE, 100e6).expect("armed");
-        let (mut tap, mut keeper) = armed.commit();
+        let ((mut tap, _), mut keeper) = armed.commit();
         assert!(tap.push_on(&ramp(0, 4_096), 100e6));
         settle(&handle, 1_024);
         assert_eq!(handle.shared().held(), 1_024);
@@ -998,7 +1034,7 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let stem = dir.path().join("tm");
         let (handle, armed) = start(1_024, RATE, 100e6).expect("armed");
-        let (mut tap, mut keeper) = armed.commit();
+        let ((mut tap, _), mut keeper) = armed.commit();
         let control = handle.control();
 
         assert!(tap.push_on(&ramp(0, 1_024), 100e6));
@@ -1026,7 +1062,7 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let stem = dir.path().join("retuned");
         let (handle, armed) = start(1_024, RATE, 100e6).expect("armed");
-        let (mut tap, mut keeper) = armed.commit();
+        let ((mut tap, _), mut keeper) = armed.commit();
         let control = handle.control();
 
         assert!(tap.push_on(&ramp(0, 256), 100e6));
@@ -1055,7 +1091,7 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let stem = dir.path().join("stamped");
         let (handle, armed) = start(48_000, RATE, 100e6).expect("armed");
-        let (mut tap, mut keeper) = armed.commit();
+        let ((mut tap, _), mut keeper) = armed.commit();
         let control = handle.control();
         assert!(tap.push_on(&ramp(0, 48_000), 100e6));
         settle(&handle, 48_000);

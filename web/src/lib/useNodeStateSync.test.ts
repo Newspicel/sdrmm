@@ -5,8 +5,7 @@ import { FUSION_KEY, WORKSPACES_KEY } from "./api";
 import { useArrayStore } from "./arrays";
 import { useFusionStore } from "./fusion";
 import { ListenerRegistry } from "./listeners";
-import { liveStores } from "./liveStore";
-import { forgetNodes } from "./nodeState";
+import { forgetLiveNodes, liveStores } from "./liveStore";
 import { usePositionStore } from "./position";
 import { useProcessorStore } from "./processors";
 import { useRefusalStore } from "./refusals";
@@ -57,25 +56,24 @@ afterEach(() => {
   for (const { store } of liveStores()) {
     store.getState().reset();
   }
-  useRefusalStore.getState().reset();
   usePositionStore.getState().clear();
 });
 
-describe("nodeState", () => {
-  it("forgetNodes clears every store for the removed ids and leaves others", () => {
+describe("forgetLiveNodes", () => {
+  it("clears every store for the removed ids and leaves others", () => {
     fill("gone");
     fill("kept");
-    forgetNodes(["gone"]);
+    forgetLiveNodes(["gone"]);
     for (const byNode of STORES) {
       expect(byNode().gone).toBeUndefined();
       expect(byNode().kept).toBeDefined();
     }
   });
 
-  it("forgetNodes drops the fix of a removed position node", () => {
+  it("drops the fix of a removed position node", () => {
     fixAt("gone");
     fixAt("kept");
-    forgetNodes(["gone"]);
+    forgetLiveNodes(["gone"]);
     expect(usePositionStore.getState().sources.gone).toBeUndefined();
     expect(usePositionStore.getState().sources.kept?.fix?.latitude).toBe(52);
   });

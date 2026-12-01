@@ -332,6 +332,19 @@ impl Constellation {
     pub fn point(&self, label: usize) -> Complex<f32> {
         self.points[label & (self.count() - 1)]
     }
+
+    /// The fourth moment of the points over their squared second: 1 for any PSK.
+    #[must_use]
+    pub fn kurtosis(&self) -> f32 {
+        let points = &self.points[..self.count()];
+        let second: f32 = points.iter().map(Complex::norm_sqr).sum();
+        let fourth: f32 = points.iter().map(|point| point.norm_sqr().powi(2)).sum();
+        if second > 0.0 {
+            fourth * points.len() as f32 / (second * second)
+        } else {
+            1.0
+        }
+    }
 }
 
 #[cfg(any(test, feature = "synth"))]
@@ -345,20 +358,27 @@ pub fn modulate(bits: &[bool], constellation: &Constellation, out: &mut Vec<Comp
     }
 }
 
+/// Appends one max-log soft bit per coded bit of `symbols` scaled by `gain`, positive for a 0
+/// and a true log-likelihood ratio once divided by the noise power. Returns the mean squared
+/// distance of the scaled symbols to their nearest points.
 pub fn demodulate(
     symbols: &[Complex<f32>],
     constellation: &Constellation,
-    noise: f32,
+    gain: f32,
     out: &mut Vec<f32>,
-) {
+) -> f32 {
     let width = constellation.bits();
     let count = constellation.count();
-    let scale = 1.0 / noise.max(1e-6);
     let mut metrics = [f32::NEG_INFINITY; MAX_POINTS];
+    let mut error = 0.0f64;
     for &symbol in symbols {
+        let symbol = symbol * gain;
+        let mut nearest = f32::NEG_INFINITY;
         for (label, metric) in metrics.iter_mut().take(count).enumerate() {
-            *metric = -(symbol - constellation.point(label)).norm_sqr() * scale;
+            *metric = -(symbol - constellation.point(label)).norm_sqr();
+            nearest = nearest.max(*metric);
         }
+        error -= f64::from(nearest);
         for bit in 0..width {
             let mut zero = f32::NEG_INFINITY;
             let mut one = f32::NEG_INFINITY;
@@ -370,6 +390,7 @@ pub fn demodulate(
             out.push(zero - one);
         }
     }
+    (error / symbols.len().max(1) as f64) as f32
 }
 
 #[cfg(test)]
@@ -651,9 +672,22 @@ mod tests {
             let mut symbols = Vec::new();
             modulate(&bits, &constellation, &mut symbols);
             let mut llrs = Vec::new();
-            demodulate(&symbols, &constellation, 0.05, &mut llrs);
+            let error = demodulate(&symbols, &constellation, 1.0, &mut llrs);
             let decoded: Vec<bool> = llrs.iter().map(|&value| value < 0.0).collect();
             assert_eq!(decoded, bits, "{modulation:?}");
+            assert!(error < 1e-9, "{modulation:?}: {error}");
+            let halved: Vec<_> = symbols.iter().map(|&symbol| symbol * 0.5).collect();
+            let mut scaled = Vec::new();
+            demodulate(&halved, &constellation, 2.0, &mut scaled);
+            assert_eq!(scaled, llrs, "{modulation:?}");
+            let kurtosis = constellation.kurtosis();
+            let psk = matches!(modulation, Modulation::Qpsk | Modulation::Psk8);
+            assert_eq!(
+                (kurtosis - 1.0).abs() < 1e-5,
+                psk,
+                "{modulation:?}: {kurtosis}"
+            );
+            assert!((1.0..1.6).contains(&(kurtosis + 1e-5)), "{modulation:?}");
         }
     }
 }

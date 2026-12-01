@@ -272,8 +272,9 @@ impl DmrChannel {
                 MbeDecoder::half_rate().with_chip(open_chip(port.as_deref(), ChipRate::Half)?);
         }
         Ok(Self {
-            demod: c4fm_demod(&c4fm_params(ctx.input_rate, BAUD, DEVIATION_HZ, RRC_ALPHA)),
-            symbols: Vec::new(),
+            demod: c4fm_demod(&c4fm_params(ctx.input_rate, BAUD, DEVIATION_HZ, RRC_ALPHA))
+                .holding(ctx.largest_block),
+            symbols: ctx.block(),
             decoder,
         })
     }

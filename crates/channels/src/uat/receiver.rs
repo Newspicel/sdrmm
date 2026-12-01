@@ -107,6 +107,13 @@ impl Receiver {
     }
 
     /// Keeps each heard frame's phase steps for [`Self::soft`].
+    /// Holds room for blocks of up to `block` samples, so the first one grows nothing.
+    #[must_use]
+    pub(crate) fn holding(mut self, block: usize) -> Self {
+        self.fresh.reserve(block);
+        self
+    }
+
     pub(crate) fn set_tapping(&mut self, tapping: bool) {
         self.tapping = tapping;
     }

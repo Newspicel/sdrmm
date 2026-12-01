@@ -84,6 +84,8 @@ pub struct PocsagChannel {
     invert: bool,
     baud: PocsagBaud,
     candidates: Vec<Candidate>,
+    /// The most samples one block carries, for the candidates a baud change builds.
+    block: usize,
     locked: Option<usize>,
     soft: Vec<f32>,
     reader: Reader,
@@ -176,19 +178,7 @@ fn cpm_params(rate: f64, baud: u16) -> CpmParams {
 }
 
 fn params(settings: &ChannelSettings) -> Result<PocsagParams, ChannelError> {
-    sdrmm_decoder::settings_of::<PocsagParams>(settings)
-}
-
-fn check_params(p: &PocsagParams) -> Result<(), ChannelError> {
-    let rate = DESCRIPTOR.input_rate_hz;
-    if p.bandwidth_hz.is_finite() && p.bandwidth_hz > 0.0 && p.bandwidth_hz < rate {
-        Ok(())
-    } else {
-        Err(ChannelError::InvalidSettings(format!(
-            "pocsag bandwidth must be in (0, {rate}) Hz, got {}",
-            p.bandwidth_hz
-        )))
-    }
+    sdrmm_decoder::settings_within(settings, pocsag_form)
 }
 
 pub(crate) fn occupied_band(p: &PocsagParams) -> (f64, f64) {
@@ -196,16 +186,15 @@ pub(crate) fn occupied_band(p: &PocsagParams) -> (f64, f64) {
     (-half, half)
 }
 
-pub(crate) fn channel_filter(p: &PocsagParams) -> Result<FilterSpec, ChannelError> {
-    check_params(p)?;
+pub(crate) fn channel_filter(p: &PocsagParams) -> FilterSpec {
     let (_, half) = occupied_band(p);
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, half))
+    FilterSpec::lowpass(CHANNEL_TAPS, half)
 }
 
-fn candidates(rate: f64, baud: PocsagBaud) -> Vec<Candidate> {
+fn candidates(rate: f64, baud: PocsagBaud, block: usize) -> Vec<Candidate> {
     baud.rates()
         .iter()
-        .map(|&b| Candidate::new(rate, b))
+        .map(|&b| Candidate::new(rate, b, block))
         .collect()
 }
 
@@ -243,10 +232,11 @@ struct Candidate {
 }
 
 impl Candidate {
-    fn new(rate: f64, baud: u16) -> Self {
+    /// A candidate with room for blocks of up to `block` samples.
+    fn new(rate: f64, baud: u16, block: usize) -> Self {
         let params = cpm_params(rate, baud);
         let sps = params.sps();
-        let mut demod = CpmDemod::tones(&params, &[1.0], TIMING_BW_BURST);
+        let mut demod = CpmDemod::tones(&params, &[1.0], TIMING_BW_BURST).holding(block);
         let quiet = vec![Complex::new(0.0, 0.0); (QUIET_SYMBOLS * sps).ceil() as usize];
         demod.process(&quiet, &mut Vec::new());
         Self {
@@ -498,14 +488,14 @@ impl NativeChannel for PocsagChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let p = params(&settings)?;
-        check_params(&p)?;
         Ok(Self {
             slicer: mapping(),
             invert: p.invert,
             baud: p.baud,
-            candidates: candidates(ctx.input_rate, p.baud),
+            candidates: candidates(ctx.input_rate, p.baud, ctx.largest_block),
             locked: None,
-            soft: Vec::new(),
+            soft: ctx.block(),
+            block: ctx.largest_block,
             reader: Reader::of(&p, None)?,
         })
     }
@@ -518,12 +508,11 @@ impl Channel for PocsagChannel {
         _out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
         let p = params(&settings)?;
-        check_params(&p)?;
         self.reader = Reader::of(&p, self.reader.vault.clock)?;
         self.invert = p.invert;
         if p.baud != self.baud {
             self.baud = p.baud;
-            self.candidates = candidates(DESCRIPTOR.input_rate_hz, p.baud);
+            self.candidates = candidates(DESCRIPTOR.input_rate_hz, p.baud, self.block);
             self.locked = None;
         }
         Ok(())
@@ -628,7 +617,7 @@ fn pocsag_trial() -> sdrmm_wire::SignalTrial {
 
 pub(crate) fn pocsag_decoder() -> Native<PocsagParams> {
     let decoder = Native::new::<PocsagChannel>(occupied_band)
-        .filter(channel_filter)
+        .filter(|p| Ok(channel_filter(p)))
         .signatures(pocsag_signatures)
         .trial(pocsag_trial)
         .form(pocsag_form)
@@ -830,7 +819,7 @@ mod tests {
         };
         for params in [keyed_params("zz"), keyed_params("0f1e"), bad_org] {
             let built = PocsagChannel::new(
-                ChannelCtx { input_rate: RATE },
+                ChannelCtx::at(RATE),
                 settings(ChannelParams::of(&params).expect("settings")),
             );
             assert!(
@@ -842,7 +831,7 @@ mod tests {
 
     fn channel_with(params: &PocsagParams) -> PocsagChannel {
         PocsagChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(params).expect("settings")),
         )
         .unwrap()
@@ -1226,10 +1215,7 @@ mod tests {
             &mut ChannelOutputs::default(),
         );
         assert!(matches!(err, Err(ChannelError::InvalidSettings(_))));
-        let built = PocsagChannel::new(
-            ChannelCtx { input_rate: RATE },
-            settings(ChannelParams::bare("nfm")),
-        );
+        let built = PocsagChannel::new(ChannelCtx::at(RATE), settings(ChannelParams::bare("nfm")));
         assert!(matches!(built, Err(ChannelError::InvalidSettings(_))));
     }
 
@@ -1237,7 +1223,7 @@ mod tests {
     fn out_of_range_bandwidth_is_rejected() {
         for bad in [0.0, -1.0, 24_000.0, f64::NAN] {
             let built = PocsagChannel::new(
-                ChannelCtx { input_rate: RATE },
+                ChannelCtx::at(RATE),
                 settings(
                     ChannelParams::new(
                         "pocsag",
@@ -1259,9 +1245,7 @@ mod tests {
     #[test]
     fn wrong_input_rate_is_rejected() {
         let built = PocsagChannel::new(
-            ChannelCtx {
-                input_rate: 240_000.0,
-            },
+            ChannelCtx::at(240_000.0),
             settings(
                 ChannelParams::new("pocsag", &PocsagParams::default()).expect("pocsag settings"),
             ),

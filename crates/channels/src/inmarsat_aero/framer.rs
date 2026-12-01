@@ -183,8 +183,9 @@ impl FrameSink {
     }
 }
 
-/// One detector's run of the P-channel's unbroken code. Each frame waits for the next to settle
-/// its last bits, or goes at its edge once no unique word ended where the next had to begin.
+/// One detector's run of the P-channel's unbroken code. Each frame waits for the first
+/// interleaver block of the next to settle its last bits, or goes at its edge once no unique
+/// word ended where the next had to begin.
 pub(super) struct FrameStream {
     decoder: FrameDecoder,
     word_bits: u32,
@@ -216,20 +217,26 @@ impl FrameStream {
         !held.followed && (self.word_bits - SLIP_BITS..=self.word_bits).contains(&held.age)
     }
 
-    /// Takes a frame whose last bit came at sample `at`, letting go the one it continues.
-    pub(super) fn complete(
-        &mut self,
-        header: FrameHeader,
-        coded: &[f32],
-        at: u64,
-    ) -> Option<DecodedFrame> {
-        let previous = self.held.replace(Held {
+    /// The coded bits of one interleaver block.
+    pub(super) const fn block_bits(&self) -> usize {
+        self.decoder.block_bits()
+    }
+
+    /// Takes whole interleaver blocks of the frame arriving, the first letting go the frame it
+    /// continues.
+    pub(super) fn blocks(&mut self, coded: &[f32]) -> Option<DecodedFrame> {
+        let frame = self.decoder.push(coded)?;
+        Some(DecodedFrame::new(frame, self.held.take()?.ended))
+    }
+
+    /// Ends the frame arriving, whose last bit came at sample `at`.
+    pub(super) fn complete(&mut self, header: FrameHeader, at: u64) {
+        self.decoder.end(header);
+        self.held = Some(Held {
             ended: at,
             age: 0,
             followed: false,
         });
-        let frame = self.decoder.push(header, coded)?;
-        Some(DecodedFrame::new(frame, previous?.ended))
     }
 
     /// Settles a bit spent hunting: a unique word where the next frame was `due` keeps the held
@@ -246,11 +253,10 @@ impl FrameStream {
         None
     }
 
-    /// Lets the held frame go at its edge.
+    /// Lets the held frame go at its edge and drops a frame cut short.
     pub(super) fn finish(&mut self) -> Option<DecodedFrame> {
-        let held = self.held.take()?;
         let frame = self.decoder.finish()?;
-        Some(DecodedFrame::new(frame, held.ended))
+        Some(DecodedFrame::new(frame, self.held.take()?.ended))
     }
 
     /// Where the frame waiting for its successor ended.
@@ -278,7 +284,7 @@ impl Framer {
         }
     }
 
-    /// Takes one bit, sampled at `at`, and returns a frame once one is decoded.
+    /// Takes one bit, sampled at `at`, and returns a frame once one is let go.
     pub(super) fn push(&mut self, soft: f32, hard: u8, at: u64) -> Option<DecodedFrame> {
         let due = self.stream.tick();
         self.shift = (self.shift << 1) | u32::from(hard);
@@ -291,23 +297,35 @@ impl Framer {
         self.stream.hunted(self.collecting, due)
     }
 
+    /// Hands each interleaver block on as it fills, so the frame before goes on the first.
     fn collect(&mut self, soft: f32, at: u64) -> Option<DecodedFrame> {
         self.buffer.push(soft);
-        if self.buffer.len() < HEADER_BITS + CODED_BITS {
+        let coded = self.buffer.len().checked_sub(HEADER_BITS)?;
+        let block = self.stream.block_bits();
+        if coded == 0 || !coded.is_multiple_of(block) {
             return None;
         }
-        self.collecting = false;
-        let header = FrameHeader::from_soft_bits(&self.buffer[..HEADER_BITS]);
-        let frame = self
+        let let_go = self
             .stream
-            .complete(header, &self.buffer[HEADER_BITS..], at);
-        self.buffer.clear();
-        frame
+            .blocks(&self.buffer[self.buffer.len() - block..]);
+        if coded == CODED_BITS {
+            self.collecting = false;
+            let header = FrameHeader::from_soft_bits(&self.buffer[..HEADER_BITS]);
+            self.stream.complete(header, at);
+            self.buffer.clear();
+        }
+        let_go
     }
 
     /// Lets the frame waiting for its successor go, as when the stream ends.
     pub(super) fn finish(&mut self) -> Option<DecodedFrame> {
         self.stream.finish()
+    }
+
+    /// Drops the frame arriving, as when the stream ends inside it. True when one was.
+    pub(super) fn cut(&mut self) -> bool {
+        self.buffer.clear();
+        std::mem::take(&mut self.collecting)
     }
 
     pub(super) fn held_end(&self) -> Option<u64> {

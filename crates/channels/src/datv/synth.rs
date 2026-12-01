@@ -13,6 +13,8 @@ use crate::datv::dvbs2::{
     receiver::Dvbs2Encoder,
     vlsnr::{VlMode, VlSnrEncoder},
 };
+use sdrmm_modem::dvb::bb::TransportWriter;
+pub use sdrmm_modem::dvb::bb::{Framing, Iscr};
 pub use sdrmm_modem::dvb::ldpc::{Frame as LdpcFrame, Ldpc};
 use sdrmm_modem::dvb::{PACKET, PunctureRate, dvbs::DvbsEncoder, ldpc::Rate};
 
@@ -92,6 +94,42 @@ pub fn dvbs2_mode(
             .map(|_| multiplex.packet())
             .collect();
         encoder.frame(&packets, &mut symbols);
+    }
+    Ok(shape(&symbols))
+}
+
+/// Data frames of [`dvbs2_framed`] between two dummy frames.
+const DUMMY_EVERY: usize = 8;
+
+/// A DVB-S2 carrier whose transport stream runs end to end through its frames in `framing`,
+/// a packet spanning two where it must, with a dummy frame after every [`DUMMY_EVERY`].
+pub fn dvbs2_framed(
+    seconds: usize,
+    modulation: Modulation,
+    rate: Rate,
+    short: bool,
+    pilots: bool,
+    framing: Framing,
+) -> Result<Vec<Complex<f32>>, SynthError> {
+    let wanted = seconds * SYMBOL_RATE as usize;
+    let modcod = ModCod::find_for_frame(modulation, rate, short).need("DVB-S2 mode")?;
+    let mut encoder = Dvbs2Encoder::new(modcod, short, pilots).need("DVB-S2 encoder")?;
+    let mut writer = TransportWriter::new(framing);
+    let mut multiplex = Multiplex::new();
+    let mut symbols = Vec::with_capacity(wanted);
+    let mut frames = 0;
+    while symbols.len() < wanted {
+        while !encoder.fills(&writer) {
+            writer.push(&multiplex.packet());
+        }
+        encoder
+            .transport(&mut writer, false, &mut symbols)
+            .then_some(())
+            .need("DVB-S2 frame")?;
+        frames += 1;
+        if frames % DUMMY_EVERY == 0 {
+            encoder.dummy(&mut symbols);
+        }
     }
     Ok(shape(&symbols))
 }
@@ -210,6 +248,22 @@ pub fn datagram(protocol: u16, label: &[u8], len: usize, seed: u32) -> GsePdu {
 }
 
 pub fn dvbs2_generic(seconds: usize, streams: &[u8]) -> Result<Vec<Complex<f32>>, SynthError> {
+    generic(seconds, streams, false)
+}
+
+/// [`dvbs2_generic`] with its frames marked high efficiency mode.
+pub fn dvbs2_generic_high_efficiency(
+    seconds: usize,
+    streams: &[u8],
+) -> Result<Vec<Complex<f32>>, SynthError> {
+    generic(seconds, streams, true)
+}
+
+fn generic(
+    seconds: usize,
+    streams: &[u8],
+    high_efficiency: bool,
+) -> Result<Vec<Complex<f32>>, SynthError> {
     let wanted = seconds * SYMBOL_RATE as usize;
     let modcod = ModCod::find(Modulation::Apsk16, Rate::R3_4).need("16APSK 3/4 mode")?;
     let mut encoder = Dvbs2Encoder::new(modcod, false, true).need("16APSK encoder")?;
@@ -226,9 +280,37 @@ pub fn dvbs2_generic(seconds: usize, streams: &[u8]) -> Result<Vec<Complex<f32>>
                 GseWriter::whole(&pdu, &mut field);
             }
             GseWriter::pad(&mut field, encoder.field_bytes());
-            encoder.generic(&field, Some(isi), &mut symbols);
+            if high_efficiency {
+                encoder.generic_high_efficiency(&field, Some(isi), &mut symbols);
+            } else {
+                encoder.generic(&field, Some(isi), &mut symbols);
+            }
         }
         round += 1;
+    }
+    Ok(shape(&symbols))
+}
+
+/// A VL-SNR carrier whose transport stream runs end to end through its frames in `framing`.
+pub fn dvbs2_very_low_framed(
+    seconds: usize,
+    header: u8,
+    framing: Framing,
+) -> Result<Vec<Complex<f32>>, SynthError> {
+    let wanted = seconds * SYMBOL_RATE as usize;
+    let mode = VlMode::from_header(header).need("VL-SNR mode")?;
+    let mut encoder = VlSnrEncoder::new(mode).need("VL-SNR encoder")?;
+    let mut writer = TransportWriter::new(framing);
+    let mut multiplex = Multiplex::new();
+    let mut symbols = Vec::with_capacity(wanted);
+    while symbols.len() < wanted {
+        while !encoder.fills(&writer) {
+            writer.push(&multiplex.packet());
+        }
+        encoder
+            .transport(&mut writer, false, &mut symbols)
+            .then_some(())
+            .need("VL-SNR frame")?;
     }
     Ok(shape(&symbols))
 }

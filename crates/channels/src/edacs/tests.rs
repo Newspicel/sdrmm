@@ -12,9 +12,7 @@ use crate::synth::edacs as tx;
 
 fn channel(params: EdacsParams) -> EdacsChannel {
     EdacsChannel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(ChannelParams::new("edacs", &params).expect("edacs settings")),
     )
     .expect("edacs channel")

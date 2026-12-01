@@ -345,12 +345,7 @@ mod tests {
             1e6,
             ChannelParams::new(TYPE_ID, settings).expect("settings"),
         );
-        Carrier::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
-            settings,
-        )
+        Carrier::new(ChannelCtx::at(INPUT_RATE_HZ), settings)
     }
 
     fn seen(out: &ChannelOutputs) -> Vec<CarrierSeen> {
@@ -408,7 +403,7 @@ mod tests {
     #[test]
     fn the_wrong_input_rate_is_refused() {
         let settings = ChannelSettings::new(1e6, ChannelParams::bare(TYPE_ID));
-        assert!(Carrier::new(ChannelCtx { input_rate: 96e3 }, settings).is_err());
+        assert!(Carrier::new(ChannelCtx::at(96e3), settings).is_err());
     }
 
     #[test]

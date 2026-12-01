@@ -104,10 +104,11 @@ impl BurstRecipe {
         2 * self.payload_symbols * self.payload_frames
     }
 
+    /// The stream runs on through the dead time behind the last burst: a receiver lets a burst
+    /// out only once it has seen it end.
     fn symbols(&self, payload: &[bool]) -> Vec<u8> {
         let frame = self.frame_symbols();
-        let mut symbols: Vec<u8> =
-            alternating(frame * self.payload_frames + self.content()).collect();
+        let mut symbols: Vec<u8> = alternating(frame * (self.payload_frames + 1)).collect();
         let uw = uw_dibits();
         let dibits = sdrmm_modem::synth::dibits(payload);
         for p in 0..self.payload_frames {
@@ -354,6 +355,22 @@ fn both_chains_round_trip_near_their_floor_at_high_ebn0() {
 }
 
 #[test]
+fn a_trial_loses_no_bit_of_its_last_burst_however_short() {
+    for payload_symbols in [108, 64, 40, 24] {
+        let recipe = BurstRecipe {
+            payload_symbols,
+            ..BurstRecipe::dmr(6)
+        };
+        let link = recipe.link("last-burst probe");
+        let ber = limits::measure_ber(&link, &recipe.channel(), 30.0, 0x0c1e, 1, 1);
+        assert!(
+            ber == 0.0,
+            "{payload_symbols} payload symbols a burst: BER {ber} at 30 dB Eb/N0"
+        );
+    }
+}
+
+#[test]
 fn a_continuous_stream_at_the_continuous_operating_point_beats_the_phase0_floor() {
     let mut rng = Rng::new(0x5eed);
     let sent: Vec<u8> = (0..20_000).map(|_| (rng.next_u64() & 3) as u8).collect();
@@ -500,7 +517,7 @@ fn synthetic_call_decodes_through_an_impaired_channel() {
     channel.apply(&mut wave, &mut Rng::new(0x0e2e));
 
     let mut chan = DmrChannel::new(
-        ChannelCtx { input_rate: RATE },
+        ChannelCtx::at(RATE),
         ChannelSettings {
             frequency_hz: 0.0,
             squelch: sdrmm_wire::Squelch::Off,

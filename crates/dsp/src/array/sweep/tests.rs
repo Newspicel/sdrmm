@@ -50,6 +50,7 @@ struct Run {
     sigma_deg: f32,
     pattern_gain: f64,
     seed: u64,
+    heading_delay_ticks: usize,
 }
 
 impl Default for Run {
@@ -61,6 +62,7 @@ impl Default for Run {
             sigma_deg: 1.0,
             pattern_gain: 1.0,
             seed: 17,
+            heading_delay_ticks: 0,
         }
     }
 }
@@ -91,13 +93,16 @@ fn sweep_with_lags(
     let mut out = SweepBearing::default();
     let mut results = Vec::new();
     let ticks = (walk.duration() / TICK_S).ceil() as usize + 1;
-    for tick in 0..ticks {
+    for tick in 0..ticks + run.heading_delay_ticks {
         let t = tick as f64 * TICK_S;
-        estimator.push_heading(HeadingSample {
-            t_s: t,
-            heading_deg: norm_deg(walk.heading(t)),
-            sigma_deg: run.sigma_deg,
-        });
+        if let Some(taken) = tick.checked_sub(run.heading_delay_ticks) {
+            let taken_s = taken as f64 * TICK_S;
+            estimator.push_heading(HeadingSample {
+                t_s: taken_s,
+                heading_deg: norm_deg(walk.heading(taken_s)),
+                sigma_deg: run.sigma_deg,
+            });
+        }
         let heard = t + TICK_S / 2.0;
         let level = -60.0
             + run.pattern_gain * pattern(walk.heading(heard - run.lag_s) - run.bearing_deg)
@@ -278,8 +283,44 @@ fn levels_without_a_heading_are_dropped() {
     let middle = estimator.heading_at(1.25).unwrap();
     assert!(middle.heading_deg.abs() < 1e-9 || (middle.heading_deg - 360.0).abs() < 1e-9);
     assert!((middle.sigma_deg - 3.0).abs() < 1e-6);
-    assert!(estimator.heading_at(2.1).is_none());
-    assert!((estimator.heading_at(1.7).unwrap().heading_deg - 18.0).abs() < 1e-9);
+    assert!(
+        estimator.heading_at(1.7).is_none(),
+        "no heading is made up past the newest one"
+    );
+}
+
+#[test]
+fn a_level_waits_for_a_late_heading() {
+    let on_time = one_sweep(&Run::default());
+    let late = one_sweep(&Run {
+        heading_delay_ticks: 8,
+        ..Run::default()
+    });
+    assert_eq!(late, on_time);
+}
+
+#[test]
+fn a_level_whose_heading_never_comes_is_dropped() {
+    let mut estimator = SweepEstimator::new(SweepConfig::default());
+    let mut out = SweepBearing::default();
+    estimator.push_heading(HeadingSample {
+        t_s: 0.0,
+        heading_deg: 10.0,
+        sigma_deg: 2.0,
+    });
+    let mut level = |t_s: f64| {
+        let sample = LevelSample {
+            t_s,
+            level_db: -50.0,
+        };
+        assert_eq!(estimator.push_level(sample, &mut out), None);
+        estimator.dropped_levels()
+    };
+    assert_eq!(level(0.05), 0, "a level at the heading is placed");
+    assert_eq!(level(0.5), 0);
+    assert_eq!(level(1.5), 0, "a second is how long a level waits");
+    assert_eq!(level(1.6), 1);
+    assert_eq!(level(3.0), 3);
 }
 
 #[test]

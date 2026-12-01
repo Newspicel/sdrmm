@@ -56,6 +56,11 @@ impl CoarseTune {
         self.searching = false;
     }
 
+    /// Makes room for blocks of up to `block` samples, so the first one grows nothing.
+    pub fn reserve(&mut self, block: usize) {
+        self.mixed.reserve(block);
+    }
+
     /// `iq` with the carrier offset taken out.
     pub fn process(&mut self, iq: &[Complex<f32>]) -> &[Complex<f32>] {
         if self.searching {

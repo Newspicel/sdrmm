@@ -71,8 +71,8 @@ impl NativeChannel for DtmfChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         Ok(Self {
-            demod: demodulator(),
-            audio: Vec::new(),
+            demod: demodulator().holding(ctx.largest_block),
+            audio: ctx.block(),
             decoder: Decoder::new(params(&settings)?, INPUT_RATE_HZ),
         })
     }

@@ -142,21 +142,23 @@ impl NativeChannel for DstarChannel {
         let sps = ctx.input_rate / BAUD;
         let cpm = cpm_params(sps);
         let coherent = CoherentCpmStream::new(&cpm, COHERENT_LOOP_BW, COHERENT_TIMING_BW)
-            .map_err(|e| ChannelError::InvalidSettings(e.to_string()))?;
+            .map_err(|e| ChannelError::InvalidSettings(e.to_string()))?
+            .holding(ctx.largest_block);
         Ok(Self {
             demod: CpmDemod::new(
                 &cpm,
                 &pulse::gaussian(sps, BT, MATCHED_SPAN, Norm::Area),
                 TIMING_BW_BURST,
-            ),
+            )
+            .holding(ctx.largest_block),
             coherent,
             slicer: cpm.mapping().clone(),
             decoder: Decoder::with_vocoder(DstarVocoder::new().with_chip(chip)),
             coherent_decoder: Decoder::new(),
             source: Source::Discriminator,
             unlocked: 0,
-            soft: Vec::new(),
-            coherent_soft: Vec::new(),
+            soft: ctx.block(),
+            coherent_soft: ctx.block(),
             shadow: ChannelOutputs::default(),
         })
     }
@@ -567,9 +569,7 @@ mod tests {
 
     fn channel() -> DstarChannel {
         DstarChannel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(ChannelParams::new("dstar", &DstarParams::default()).expect("dstar settings")),
         )
         .expect("dstar channel")

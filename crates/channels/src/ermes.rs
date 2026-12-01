@@ -98,21 +98,7 @@ fn mapping() -> Mapping {
 }
 
 fn params(settings: &ChannelSettings) -> Result<ErmesParams, ChannelError> {
-    sdrmm_decoder::settings_of::<ErmesParams>(settings)
-}
-
-fn check_params(params: &ErmesParams) -> Result<(), ChannelError> {
-    if params.bandwidth_hz.is_finite()
-        && params.bandwidth_hz >= 10_000.0
-        && params.bandwidth_hz < RATE
-    {
-        Ok(())
-    } else {
-        Err(ChannelError::InvalidSettings(format!(
-            "ermes bandwidth must be in [10000, {RATE}) Hz, got {}",
-            params.bandwidth_hz
-        )))
-    }
+    sdrmm_decoder::settings_within(settings, ermes_form)
 }
 
 pub(crate) fn occupied_band(params: &ErmesParams) -> (f64, f64) {
@@ -120,9 +106,8 @@ pub(crate) fn occupied_band(params: &ErmesParams) -> (f64, f64) {
     (-half, half)
 }
 
-pub(crate) fn channel_filter(params: &ErmesParams) -> Result<FilterSpec, ChannelError> {
-    check_params(params)?;
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0))
+pub(crate) fn channel_filter(params: &ErmesParams) -> FilterSpec {
+    FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0)
 }
 
 impl ErmesChannel {
@@ -131,11 +116,17 @@ impl ErmesChannel {
         self.state = State::Search;
     }
 
+    /// Whether a message was begun that is neither out nor booked.
+    fn message_open(&self) -> bool {
+        matches!(self.state, State::Message { .. })
+            && !self.drop_booked
+            && (self.message_dropped || !self.message.is_empty())
+    }
+
     /// Starts over; a message cut off before its delimiter counts as rejected, unless it was
     /// already booked when it broke.
     fn abandon_message(&mut self, out: &mut ChannelOutputs) {
-        let cut_off = !self.drop_booked && (self.message_dropped || !self.message.is_empty());
-        if cut_off && matches!(self.state, State::Message { .. }) {
+        if self.message_open() {
             out.reject(1);
         }
         self.start_message();
@@ -382,7 +373,6 @@ impl NativeChannel for ErmesChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let configured = params(&settings)?;
-        check_params(&configured)?;
         let mapping = mapping();
         let sps = RATE / BAUD;
         let params = CpmParams::from_deviation(
@@ -395,8 +385,9 @@ impl NativeChannel for ErmesChannel {
         Ok(Self {
             invert: configured.invert,
             mapping,
-            demod: CpmDemod::new(&params, &pulse::rect(sps, Norm::Area), TIMING_BW_CONTINUOUS),
-            soft: Vec::new(),
+            demod: CpmDemod::new(&params, &pulse::rect(sps, Norm::Area), TIMING_BW_CONTINUOUS)
+                .holding(ctx.largest_block),
+            soft: ctx.block(),
             sync: SyncDetector::new(u64::from(SYNC), 30, 2),
             state: State::Search,
             recent: [0.0; WORD_BITS],
@@ -417,9 +408,15 @@ impl Channel for ErmesChannel {
         _out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
-        check_params(&params)?;
         self.invert = params.invert;
         Ok(())
+    }
+
+    /// Books the message the move cuts short as dropped unread.
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        if self.message_open() {
+            out.skip(1);
+        }
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
@@ -459,7 +456,7 @@ fn ermes_trial() -> sdrmm_wire::SignalTrial {
 
 pub(crate) fn ermes_decoder() -> Native<ErmesParams> {
     let decoder = Native::new::<ErmesChannel>(occupied_band)
-        .filter(channel_filter)
+        .filter(|params| Ok(channel_filter(params)))
         .signatures(ermes_signatures)
         .trial(ermes_trial)
         .form(ermes_form)
@@ -487,6 +484,7 @@ pub(crate) mod fixture;
 mod tests {
     use super::*;
     use crate::synth;
+    use sdrmm_decoder::Tally;
     use sdrmm_decoder_test_support::settings;
     use sdrmm_wire::ChannelParams;
 
@@ -501,7 +499,7 @@ mod tests {
         };
         let iq = synth::ermes::transmission(&page, RATE);
         let mut exact = ErmesChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::new("ermes", &ErmesParams::default()).expect("ermes settings")),
         )
         .unwrap();
@@ -517,7 +515,7 @@ mod tests {
             exact.message
         );
         let mut channel = ErmesChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::new("ermes", &ErmesParams::default()).expect("ermes settings")),
         )
         .unwrap();
@@ -550,7 +548,7 @@ mod tests {
 
     fn pages(invert: bool, iq: &[Complex<f32>]) -> Vec<ErmesMessage> {
         let mut channel = ErmesChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(
                 ChannelParams::new(
                     "ermes",
@@ -576,7 +574,7 @@ mod tests {
     #[test]
     fn the_scope_sees_four_clean_levels_at_3125_baud() {
         let mut channel = ErmesChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::new("ermes", &ErmesParams::default()).expect("ermes settings")),
         )
         .unwrap();
@@ -622,7 +620,7 @@ mod tests {
             bits[at] = !bits[at];
         }
         let mut channel = ErmesChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::new("ermes", &ErmesParams::default()).expect("ermes settings")),
         )
         .unwrap();
@@ -642,7 +640,7 @@ mod tests {
 
     fn heard(bits: &[bool], weak: &[usize]) -> Vec<ErmesMessage> {
         let mut channel = ErmesChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::new("ermes", &ErmesParams::default()).expect("ermes settings")),
         )
         .unwrap();
@@ -678,7 +676,7 @@ mod tests {
 
     fn channel() -> ErmesChannel {
         ErmesChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::new("ermes", &ErmesParams::default()).expect("ermes settings")),
         )
         .unwrap()
@@ -711,6 +709,47 @@ mod tests {
         assert_eq!(messages.len(), 1, "{messages:?}");
         assert_eq!(messages[0].text, "ERMES ALPHA PAGE");
         assert_eq!(out.losses().rejected(), 1);
+    }
+
+    const FIRST_BLOCK: usize = 30 * (8 + 1 + 3 + 5);
+
+    fn retuned_after(bits: &[bool]) -> ChannelOutputs {
+        let mut channel = channel();
+        let mut out = ChannelOutputs::default();
+        for &bit in bits {
+            channel.bit(bit, 1.0, &mut out);
+        }
+        channel.retuned(&mut out);
+        out
+    }
+
+    #[test]
+    fn a_retune_books_the_message_it_cuts() {
+        let bits = synth::ermes::bits(&page());
+        let out = retuned_after(&bits[..FIRST_BLOCK + BLOCK_BITS]);
+        assert!(out.events.is_empty(), "{:?}", out.events);
+        assert_eq!(out.losses(), Tally::new(0, 1));
+    }
+
+    #[test]
+    fn a_retune_between_messages_books_nothing() {
+        let bits = synth::ermes::bits(&page());
+        let before = retuned_after(&bits[..FIRST_BLOCK]);
+        assert_eq!(before.losses(), Tally::default());
+        let after = retuned_after(&bits);
+        assert_eq!(after.events.len(), 1, "{:?}", after.events);
+        assert_eq!(after.losses(), Tally::default());
+    }
+
+    #[test]
+    fn a_retune_does_not_book_a_broken_message_twice() {
+        let mut bits = synth::ermes::bits(&page());
+        for bit in 0..6 {
+            let at = FIRST_BLOCK + bit * 9 + 3;
+            bits[at] = !bits[at];
+        }
+        let out = retuned_after(&bits[..FIRST_BLOCK + BLOCK_BITS]);
+        assert_eq!(out.losses(), Tally::new(1, 0));
     }
 
     #[test]

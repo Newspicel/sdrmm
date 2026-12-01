@@ -56,28 +56,14 @@ fn rolloff() -> Deemphasis {
 }
 
 fn params(settings: &ChannelSettings) -> Result<AmParams, ChannelError> {
-    sdrmm_decoder::settings_of::<AmParams>(settings)
+    sdrmm_decoder::settings_within(settings, am_form)
 }
 
-fn check_bandwidth(p: &AmParams) -> Result<(), ChannelError> {
-    let rate = DESCRIPTOR.input_rate_hz;
-    if p.bandwidth_hz.is_finite() && p.bandwidth_hz > 0.0 && p.bandwidth_hz < rate {
-        Ok(())
-    } else {
-        Err(ChannelError::InvalidSettings(format!(
-            "am bandwidth must be in (0, {rate}) Hz, got {}",
-            p.bandwidth_hz
-        )))
-    }
+pub(crate) fn channel_filter(p: &AmParams) -> FilterSpec {
+    FilterSpec::lowpass(CHANNEL_TAPS, p.bandwidth_hz / 2.0)
 }
 
-pub(crate) fn channel_filter(p: &AmParams) -> Result<FilterSpec, ChannelError> {
-    check_bandwidth(p)?;
-    Ok(FilterSpec::lowpass(CHANNEL_TAPS, p.bandwidth_hz / 2.0))
-}
-
-fn waveform(p: &AmParams) -> Result<AmWaveform, ChannelError> {
-    check_bandwidth(p)?;
+fn waveform(p: &AmParams) -> AmWaveform {
     let mut waveform = AmWaveform::new(
         AmMode::FullCarrier {
             depth: f64::from(MODULATION_DEPTH),
@@ -85,10 +71,10 @@ fn waveform(p: &AmParams) -> Result<AmWaveform, ChannelError> {
         p.bandwidth_hz / 2.0 / DESCRIPTOR.input_rate_hz,
     );
     waveform.audio_taps = AUDIO_TAPS;
-    Ok(waveform)
+    waveform
 }
 
-fn demodulator(p: &AmParams) -> Result<AmDemod, ChannelError> {
+fn demodulator(p: &AmParams) -> AmDemod {
     let detector = if p.sync {
         AmDetector::Synchronous {
             loop_bw: SYNC_LOOP_BW,
@@ -96,13 +82,13 @@ fn demodulator(p: &AmParams) -> Result<AmDemod, ChannelError> {
     } else {
         AmDetector::Envelope
     };
-    Ok(AmDemod::new(
-        &waveform(p)?,
+    AmDemod::new(
+        &waveform(p),
         &AmRx {
             predetection: false,
             ..AmRx::new(detector)
         },
-    ))
+    )
 }
 
 impl NativeChannel for AmChannel {
@@ -113,7 +99,7 @@ impl NativeChannel for AmChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let p = params(&settings)?;
         Ok(Self {
-            demod: demodulator(&p)?,
+            demod: demodulator(&p).holding(ctx.largest_block),
             rolloff: rolloff(),
             leveller: voice_leveller(),
         })
@@ -127,7 +113,7 @@ impl Channel for AmChannel {
         _out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
         let p = params(&settings)?;
-        self.demod = demodulator(&p)?;
+        self.demod = demodulator(&p);
         Ok(())
     }
 
@@ -174,7 +160,7 @@ pub(crate) fn am_decoder() -> Native<AmParams> {
     let decoder =
         Native::new::<AmChannel>(|p: &AmParams| (-p.bandwidth_hz / 2.0, p.bandwidth_hz / 2.0))
             .lossless("analog audio carries no frames")
-            .filter(channel_filter)
+            .filter(|p| Ok(channel_filter(p)))
             .signatures(am_signatures)
             .tune(am_tune)
             .form(am_form)
@@ -214,7 +200,7 @@ mod tests {
 
     fn channel(p: &AmParams) -> AmChannel {
         AmChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(p).expect("am settings")),
         )
         .unwrap()
@@ -244,7 +230,7 @@ mod tests {
         chan.apply(
             settings(
                 ChannelParams::of(&AmParams {
-                    bandwidth_hz: 6_000.0,
+                    bandwidth_hz: 8_000.0,
                     ..AmParams::default()
                 })
                 .expect("am settings"),

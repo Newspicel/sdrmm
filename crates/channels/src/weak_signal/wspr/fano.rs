@@ -92,17 +92,8 @@ mod tests {
 
     #[test]
     fn soft_decisions_decode_near_the_sequential_decoding_limit() {
-        let mut seed = 1u64;
-        let mut gaussian = || {
-            let mut total = 0.0;
-            for _ in 0..12 {
-                seed = seed
-                    .wrapping_mul(6_364_136_223_846_793_005)
-                    .wrapping_add(1_442_695_040_888_963_407);
-                total += (seed >> 40) as f32 / (1u64 << 24) as f32;
-            }
-            total - 6.0
-        };
+        let mut rng = sdrmm_modem_test_support::ber::rng::Rng::new(1);
+        let mut gaussian = || rng.normal() as f32;
         let ebn0 = 10f32.powf(0.3);
         let sigma = (1.0 / (2.0 * ebn0 * PAYLOAD_BITS as f32 / CODED_BITS as f32)).sqrt();
         let mut fano = decoder();

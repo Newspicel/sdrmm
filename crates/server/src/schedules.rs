@@ -14,7 +14,7 @@ use sdrmm_wire::{
     ServerEvent, Weekday,
 };
 
-use crate::AppState;
+use crate::{AppState, resolved};
 
 const TICK: Duration = Duration::from_secs(1);
 const LOOK_BACK_DAYS: i64 = 1;
@@ -41,12 +41,10 @@ impl ScheduleHub {
     }
 }
 
-/// Says on or off to every wired radio and recorder once a second.
+/// Says on or off to every wired radio and recorder once a second, and at once on a patch
+/// change, so a switched workspace never shows the schedules of the one it left.
 pub(crate) fn follow(state: &AppState) {
-    let kept = state.clone();
-    state
-        .supervisor
-        .every("schedules", TICK, move || tick(&kept));
+    resolved::track_every(state, "schedules", TICK, tick);
 }
 
 fn tick(state: &AppState) {

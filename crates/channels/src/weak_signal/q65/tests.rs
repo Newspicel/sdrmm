@@ -5,7 +5,7 @@ use sdrmm_decoder_test_support::settings;
 use sdrmm_wire::ChannelParams;
 
 use super::*;
-use crate::weak_signal::fixture::recording;
+use crate::weak_signal::fixture::{recording, white};
 use crate::weak_signal::ftx::message::pack;
 use crate::weak_signal::{INPUT_RATE_HZ, Q65Channel, Q65Params, WsjtMessage};
 
@@ -16,19 +16,8 @@ const Q65_60A: Q65Setup = Q65Setup {
 };
 
 /// White noise of unit power and `signal` added at `snr_db` in 2500 Hz.
-fn in_noise(signal: &[f32], len: usize, offset: usize, snr_db: f32, mut state: u64) -> Vec<f32> {
-    let mut uniform = || {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        ((state >> 11) as f64 / (1u64 << 53) as f64).max(1e-12)
-    };
-    let mut audio: Vec<f32> = (0..len)
-        .map(|_| {
-            let (u, v) = (uniform(), uniform());
-            ((-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()) as f32
-        })
-        .collect();
+fn in_noise(signal: &[f32], len: usize, offset: usize, snr_db: f32, seed: u64) -> Vec<f32> {
+    let mut audio = white(len, 1.0, seed);
     let amplitude = (2.0 * 10f32.powf(snr_db / 10.0) * 2_500.0 / 6_000.0).sqrt();
     for (sample, value) in audio[offset..].iter_mut().zip(signal) {
         *sample += amplitude * value;
@@ -148,9 +137,7 @@ fn an_off_air_eme_period_reads_what_wsjt_x_published() {
 fn the_channel_puts_an_eme_period_on_its_utc_slot() {
     let start: jiff::Timestamp = "2021-01-06T16:21:00Z".parse().expect("a time");
     let mut channel = Q65Channel::new(
-        ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        },
+        ChannelCtx::at(INPUT_RATE_HZ),
         settings(ChannelParams::of(&Q65Params::default()).expect("q65 settings")),
     )
     .expect("builds");

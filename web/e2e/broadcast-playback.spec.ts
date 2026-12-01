@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { WORKSPACE_SNAPSHOT_VERSION } from "../src/lib/limits";
 import type { StateSnapshot, WorkspaceSnapshot } from "../src/lib/types";
-import { nodeUrl } from "./canvas";
+import { fitPatch, nodeUrl } from "./canvas";
 
 for (const system of ["dab", "dvbt", "dvbs", "dvbs2", "dvbs2x", "dvbs2sf"] as const) {
   test(`${system} plays recorded broadcast media`, async ({ page }) => {
@@ -109,6 +109,7 @@ for (const system of ["dab", "dvbt", "dvbs", "dvbs2", "dvbs2x", "dvbs2sf"] as co
       await page.goto("/");
       const speaker = page.locator('.react-flow__node[data-id="speaker"]');
       await speaker.locator("header").click();
+      await fitPatch(page);
       await speaker.getByRole("button", { name: "Play", exact: true }).click();
       await expect
         .poll(

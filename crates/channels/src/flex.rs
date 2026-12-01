@@ -218,22 +218,7 @@ impl Scope {
 }
 
 fn params(settings: &ChannelSettings) -> Result<FlexParams, ChannelError> {
-    sdrmm_decoder::settings_of::<FlexParams>(settings)
-}
-
-fn check_params(params: &FlexParams) -> Result<(), ChannelError> {
-    if params.bandwidth_hz.is_finite()
-        && params.bandwidth_hz >= 10_000.0
-        && params.bandwidth_hz + 2.0 * AFC_PULL_HZ < RATE
-    {
-        Ok(())
-    } else {
-        Err(ChannelError::InvalidSettings(format!(
-            "flex bandwidth must be in [10000, {}) Hz, got {}",
-            RATE - 2.0 * AFC_PULL_HZ,
-            params.bandwidth_hz
-        )))
-    }
+    sdrmm_decoder::settings_within(settings, flex_form)
 }
 
 pub(crate) fn occupied_band(params: &FlexParams) -> (f64, f64) {
@@ -241,12 +226,8 @@ pub(crate) fn occupied_band(params: &FlexParams) -> (f64, f64) {
     (-half, half)
 }
 
-pub(crate) fn channel_filter(params: &FlexParams) -> Result<FilterSpec, ChannelError> {
-    check_params(params)?;
-    Ok(FilterSpec::lowpass(
-        CHANNEL_TAPS,
-        params.bandwidth_hz / 2.0 + AFC_PULL_HZ,
-    ))
+pub(crate) fn channel_filter(params: &FlexParams) -> FilterSpec {
+    FilterSpec::lowpass(CHANNEL_TAPS, params.bandwidth_hz / 2.0 + AFC_PULL_HZ)
 }
 
 fn mode(sync: u16) -> Option<Mode> {
@@ -836,7 +817,6 @@ impl NativeChannel for FlexChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = params(&settings)?;
-        check_params(&params)?;
         Ok(Self {
             invert: params.invert,
             afc: Afc::new(RATE),
@@ -865,7 +845,6 @@ impl Channel for FlexChannel {
         _out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
-        check_params(&params)?;
         self.invert = params.invert;
         Ok(())
     }
@@ -913,7 +892,7 @@ fn flex_trial() -> sdrmm_wire::SignalTrial {
 
 pub(crate) fn flex_decoder() -> Native<FlexParams> {
     let decoder = Native::new::<FlexChannel>(occupied_band)
-        .filter(channel_filter)
+        .filter(|params| Ok(channel_filter(params)))
         .signatures(flex_signatures)
         .trial(flex_trial)
         .form(flex_form)
@@ -951,10 +930,10 @@ mod tests {
         ));
         let params = FlexParams::default();
         let mut filtered = Vec::new();
-        sdrmm_decoder_test_support::built_filter(channel_filter(&params).unwrap(), RATE)
+        sdrmm_decoder_test_support::built_filter(channel_filter(&params), RATE)
             .process(&iq, &mut filtered);
         let mut channel = FlexChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(&params).expect("settings")),
         )
         .unwrap();
@@ -979,7 +958,7 @@ mod tests {
     #[test]
     fn a_retune_hands_out_the_page_waiting_on_its_next_piece() {
         let mut channel = FlexChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::of(&FlexParams::default()).expect("settings")),
         )
         .unwrap();
@@ -1073,7 +1052,7 @@ mod tests {
         ] {
             let iq = synth::flex::transmission_mode(&page, 7, 83, RATE, mode);
             let mut channel = FlexChannel::new(
-                ChannelCtx { input_rate: RATE },
+                ChannelCtx::at(RATE),
                 settings(
                     ChannelParams::new("flex", &FlexParams::default()).expect("flex settings"),
                 ),
@@ -1107,7 +1086,7 @@ mod tests {
         ] {
             let iq = synth::flex::transmission_mode(&page(), 7, 83, RATE, mode);
             let mut channel = FlexChannel::new(
-                ChannelCtx { input_rate: RATE },
+                ChannelCtx::at(RATE),
                 settings(
                     ChannelParams::new("flex", &FlexParams::default()).expect("flex settings"),
                 ),
@@ -1139,14 +1118,12 @@ mod tests {
     }
 
     fn received_with_rejected(iq: &[Complex<f32>]) -> (Vec<FlexMessage>, u32) {
-        let mut filter = sdrmm_decoder_test_support::built_filter(
-            channel_filter(&FlexParams::default()).unwrap(),
-            RATE,
-        );
+        let mut filter =
+            sdrmm_decoder_test_support::built_filter(channel_filter(&FlexParams::default()), RATE);
         let mut filtered = Vec::new();
         filter.process(iq, &mut filtered);
         let mut channel = FlexChannel::new(
-            ChannelCtx { input_rate: RATE },
+            ChannelCtx::at(RATE),
             settings(ChannelParams::new("flex", &FlexParams::default()).expect("flex settings")),
         )
         .unwrap();

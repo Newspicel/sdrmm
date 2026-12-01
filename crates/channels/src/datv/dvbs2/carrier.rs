@@ -3,11 +3,19 @@ use sdrmm_dsp::math::fft::Transform;
 
 use super::frame::Modulation;
 
-const POWER_BLOCK: usize = 128;
+/// Symbols a power of the carrier is summed over for one phase at a clear SNR.
+pub(super) const POWER_BLOCK: usize = 128;
+/// The longest such block: a carrier must hold its phase over it.
+const LONGEST_POWER_BLOCK: usize = 2_048;
+/// The SNR a block's fourth power is summed up to before its phase is read: 9 dB.
+const POWER_SNR: f32 = 8.0;
 const POWER_SPAN: usize = 2;
 const SLOPE_GAIN: f32 = 0.2;
 const COARSE_BLOCK: usize = 16;
 const COARSE_BINS: usize = 4096;
+/// How far the strongest bin must stand above the mean to be a carrier: the strongest of
+/// 4096 bins of noise reaches 13 once in a hundred frames.
+const COARSE_CLEAR: f32 = 13.0;
 
 pub(super) struct CoarseFrequency {
     transform: Transform,
@@ -22,6 +30,8 @@ impl CoarseFrequency {
         }
     }
 
+    /// Takes out the rotation a power of the symbols shows and returns it, in radians a
+    /// symbol; none when no bin stands [`COARSE_CLEAR`] of the noise.
     pub(super) fn remove(
         &mut self,
         symbols: &mut [Complex<f32>],
@@ -41,6 +51,10 @@ impl CoarseFrequency {
         let peak = (0..COARSE_BINS)
             .max_by(|&a, &b| power(a).total_cmp(&power(b)))
             .unwrap_or(0);
+        let mean = self.bins.iter().map(Complex::norm_sqr).sum::<f32>() / COARSE_BINS as f32;
+        if power(peak) < COARSE_CLEAR * mean {
+            return 0.0;
+        }
         let (left, centre, right) = (
             power(peak + COARSE_BINS - 1).sqrt(),
             power(peak).sqrt(),
@@ -84,15 +98,27 @@ pub(super) fn power_order(modulation: Modulation) -> Option<i32> {
     }
 }
 
+/// The block a QPSK carrier's fourth power is summed over at a noise power of `noise` against
+/// a signal of one: [`POWER_BLOCK`] where that is clear enough, longer under about 6 dB, since
+/// the fourth power of a symbol loses 16N + 72N^2 + 96N^3 + 24N^4 to the noise.
+pub(super) fn quartic_block(noise: f32) -> usize {
+    let loss = noise * (16.0 + noise * (72.0 + noise * (96.0 + noise * 24.0)));
+    let wanted = (POWER_SNR * loss).clamp(1.0, LONGEST_POWER_BLOCK as f32) as usize;
+    wanted
+        .next_power_of_two()
+        .clamp(POWER_BLOCK, LONGEST_POWER_BLOCK)
+}
+
 pub(super) fn track_power(
     symbols: &mut [Complex<f32>],
     order: i32,
     reference: Complex<f32>,
+    block: usize,
     phases: &mut Vec<f32>,
 ) -> f32 {
-    let residual = power_phases(symbols, order, reference, phases);
+    let residual = power_phases(symbols, order, reference, block, phases);
     for (index, symbol) in symbols.iter_mut().enumerate() {
-        *symbol *= Complex::from_polar(1.0, -phase_at(phases, index));
+        *symbol *= Complex::from_polar(1.0, -phase_at(phases, block, index));
     }
     residual
 }
@@ -101,13 +127,14 @@ pub(super) fn power_phases(
     symbols: &[Complex<f32>],
     order: i32,
     reference: Complex<f32>,
+    block: usize,
     phases: &mut Vec<f32>,
 ) -> f32 {
     let step = std::f32::consts::TAU / order as f32;
     phases.clear();
     let (mut previous, mut slope) = (0.0f32, 0.0f32);
-    for block in symbols.chunks(POWER_BLOCK) {
-        let sum: Complex<f32> = block.iter().map(|&symbol| mth_power(symbol, order)).sum();
+    for run in symbols.chunks(block) {
+        let sum: Complex<f32> = run.iter().map(|&symbol| mth_power(symbol, order)).sum();
         let raw = (sum * reference.conj()).arg() / order as f32;
         let predicted = previous + slope;
         let phase = raw + ((predicted - raw) / step).round() * step;
@@ -117,7 +144,7 @@ pub(super) fn power_phases(
         phases.push(phase);
         previous = phase;
     }
-    let residual = drift(phases) / POWER_BLOCK as f32;
+    let residual = drift(phases) / block as f32;
     smooth_blocks(phases);
     residual
 }
@@ -239,8 +266,8 @@ fn smooth_blocks(phases: &mut [f32]) {
     }
 }
 
-pub(super) fn phase_at(phases: &[f32], index: usize) -> f32 {
-    let position = (index as f32 + 0.5) / POWER_BLOCK as f32 - 0.5;
+pub(super) fn phase_at(phases: &[f32], block: usize, index: usize) -> f32 {
+    let position = (index as f32 + 0.5) / block as f32 - 0.5;
     let low = (position.floor().max(0.0) as usize).min(phases.len().saturating_sub(1));
     let high = (low + 1).min(phases.len().saturating_sub(1));
     let fraction = (position - low as f32).clamp(0.0, 1.0);
@@ -263,6 +290,56 @@ mod tests {
             .map(|&(position, phase)| (phase - wander(position)).powi(2))
             .sum::<f32>()
             / anchors.len() as f32
+    }
+
+    #[test]
+    fn a_fainter_carrier_is_summed_over_a_longer_block() {
+        assert_eq!(quartic_block(0.0), POWER_BLOCK);
+        assert_eq!(quartic_block(0.2), POWER_BLOCK);
+        assert_eq!(quartic_block(0.5), 512);
+        assert_eq!(quartic_block(0.8), 1_024);
+        assert_eq!(quartic_block(1.7), LONGEST_POWER_BLOCK);
+        assert_eq!(quartic_block(f32::INFINITY), LONGEST_POWER_BLOCK);
+    }
+
+    #[test]
+    fn a_long_block_holds_a_carrier_a_short_one_loses() {
+        let mut state = 0x9e37_79b9u32;
+        let mut uniform = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 8) as f32 / (1 << 24) as f32
+        };
+        let turn = |index: usize| 0.3 + 1.5e-5 * index as f32;
+        let reference = Complex::from_polar(1.0, std::f32::consts::FRAC_PI_4).powi(4);
+        let noisy: Vec<Complex<f32>> = (0..32_400)
+            .map(|index| {
+                let quadrant = (uniform() * 4.0) as i32;
+                let point = Complex::from_polar(
+                    1.0,
+                    std::f32::consts::FRAC_PI_4 + std::f32::consts::FRAC_PI_2 * quadrant as f32,
+                );
+                let size = 0.707 * (-2.0 * uniform().max(1e-9).ln()).sqrt();
+                let hiss = Complex::from_polar(size, std::f32::consts::TAU * uniform());
+                point * Complex::from_polar(1.0, turn(index)) + hiss
+            })
+            .collect();
+        let worst = |block: usize| {
+            let mut phases = Vec::new();
+            power_phases(&noisy, 4, reference, block, &mut phases);
+            (0..noisy.len())
+                .step_by(97)
+                .map(|index| (phase_at(&phases, block, index) - turn(index)).abs())
+                .fold(0.0f32, f32::max)
+        };
+        assert_eq!(quartic_block(1.0), LONGEST_POWER_BLOCK);
+        assert!(
+            worst(LONGEST_POWER_BLOCK) < 0.25,
+            "{}",
+            worst(LONGEST_POWER_BLOCK)
+        );
+        assert!(worst(POWER_BLOCK) > 0.7, "{}", worst(POWER_BLOCK));
     }
 
     #[test]

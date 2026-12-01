@@ -359,8 +359,7 @@ impl Rig {
         Self {
             rate,
             front: ChannelFront::new(&fixture.settings.params, rate, 0.0).expect("front"),
-            channel: (fixture.open)(ChannelCtx { input_rate: rate }, &fixture.settings)
-                .expect("builds"),
+            channel: (fixture.open)(ChannelCtx::at(rate), &fixture.settings).expect("builds"),
             filtered: Vec::new(),
             out: ChannelOutputs::default(),
             open: fixture.open,
@@ -374,13 +373,7 @@ impl Rig {
         self.front.reset();
         self.channel.retuned(&mut self.out);
         if retune_of(self.settings.params.type_id()) == Retune::Fresh {
-            self.channel = (self.open)(
-                ChannelCtx {
-                    input_rate: self.rate,
-                },
-                &self.settings,
-            )
-            .expect("reopens");
+            self.channel = (self.open)(ChannelCtx::at(self.rate), &self.settings).expect("reopens");
         }
     }
 

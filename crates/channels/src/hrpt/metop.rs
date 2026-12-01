@@ -147,7 +147,7 @@ impl Link {
         Ok(Self {
             resampler: FracResampler::new(DEMOD_RATE_HZ / INPUT_RATE_HZ),
             resampled: Vec::with_capacity(2 * super::CHUNK),
-            demod: demodulator()?,
+            demod: demodulator()?.holding(2 * super::CHUNK),
             symbols: Vec::with_capacity(super::CHUNK),
             coder: Coder::new(),
             bits: Vec::with_capacity(2 * MOTHER_CAPACITY),
@@ -245,6 +245,7 @@ impl Link {
         let coded = &mut self.cadu[ASM_BYTES..];
         randomize(coded);
         if self.rs.decode_interleaved(coded, INTERLEAVE).failed > 0 {
+            self.coder.doubt(true);
             return Pushed {
                 cadu: Some(Framed {
                     flywheel: true,
@@ -253,6 +254,7 @@ impl Link {
                 line: false,
             };
         }
+        self.coder.doubt(false);
         self.since_good = 0;
         self.packets
             .load(&self.cadu[ASM_BYTES..ASM_BYTES + VCDU_BYTES]);
@@ -302,7 +304,53 @@ pub fn scan(line: &[u8], out: &mut Scan) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hrpt::synth;
     use sdrmm_modem::ccsds::{PACKET_HEADER, Segment};
+
+    fn pass() -> Vec<Complex<f32>> {
+        let cadus = synth::metop_cadus(6);
+        let mut iq = synth::metop_signal(cadus.as_flattened(), INPUT_RATE_HZ, 12_000.0);
+        sdrmm_decoder_test_support::add_awgn(&mut iq, 0.05, 7);
+        iq
+    }
+
+    /// The units of `iq` that passed, the quarter turns followed, and the fit checks run by
+    /// the last unit that passed.
+    fn heard(iq: &[Complex<f32>]) -> (u32, u32, u32) {
+        let mut link = Link::new().expect("link");
+        let (mut passed, mut checks) = (0, 0);
+        for chunk in iq.chunks(super::super::CHUNK) {
+            link.feed(chunk);
+            while let Some(pushed) = link.next() {
+                if pushed.cadu.is_some_and(|framed| !framed.flywheel) {
+                    passed += 1;
+                    checks = link.coder.checks();
+                }
+            }
+        }
+        (passed, link.coder.turns(), checks)
+    }
+
+    #[test]
+    fn a_steady_pass_is_never_checked_for_a_quarter_turn() {
+        let (passed, turns, checks) = heard(&pass());
+        assert!(passed > 80, "{passed} units");
+        assert_eq!((turns, checks), (0, 0));
+    }
+
+    /// Without the follower the lock is only found again once six units have failed.
+    #[test]
+    fn a_quarter_turn_of_the_carrier_costs_a_few_units() {
+        let steady = heard(&pass()).0;
+        let mut iq = pass();
+        let half = iq.len() / 2;
+        for sample in &mut iq[half..] {
+            *sample *= Complex::new(0.0, 1.0);
+        }
+        let (passed, turns, _) = heard(&iq);
+        assert_eq!(turns, 1);
+        assert!(passed + 4 >= steady, "{passed} of {steady} units");
+    }
 
     fn packet(apid: u16, sequence: u16) -> Vec<u8> {
         let mut bytes = vec![0u8; PACKET_BYTES];

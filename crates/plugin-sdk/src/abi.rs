@@ -13,7 +13,7 @@ use std::{
 };
 
 use num_complex::Complex;
-use sdrmm_decoder::{Channel, ChannelOutputs};
+use sdrmm_decoder::{Channel, ChannelCtx, ChannelOutputs};
 use sdrmm_wire::{
     PositionFix,
     plugin::{
@@ -42,6 +42,20 @@ struct ChannelSlot {
     sent: ChannelOutputs,
     wire: OutputWire,
     header: [u8; OutputHeader::BYTES],
+}
+
+impl ChannelSlot {
+    /// A slot whose input holds `ctx`'s largest block from the start.
+    fn new(channel: Box<dyn Channel>, ctx: ChannelCtx) -> Self {
+        Self {
+            channel,
+            input: ctx.block(),
+            out: ChannelOutputs::default(),
+            sent: ChannelOutputs::default(),
+            wire: OutputWire::default(),
+            header: [0; OutputHeader::BYTES],
+        }
+    }
 }
 
 static PARTS: OnceLock<Parts> = OnceLock::new();
@@ -136,16 +150,13 @@ fn with_channel<R>(handle: i32, f: impl FnOnce(&mut ChannelSlot) -> R) -> Option
     with_stored::<ChannelSlot, R>(handle, f)
 }
 
-pub fn open(parts: &Parts, rate: f64, ptr: u32, len: u32) -> i32 {
-    match parts.open(rate, &take(ptr, len)) {
-        Ok(channel) => store(ChannelSlot {
-            channel,
-            input: Vec::new(),
-            out: ChannelOutputs::default(),
-            sent: ChannelOutputs::default(),
-            wire: OutputWire::default(),
-            header: [0; OutputHeader::BYTES],
-        }),
+pub fn open(parts: &Parts, rate: f64, block: u32, ptr: u32, len: u32) -> i32 {
+    let ctx = ChannelCtx {
+        input_rate: rate,
+        largest_block: block as usize,
+    };
+    match parts.open(ctx, &take(ptr, len)) {
+        Ok(channel) => store(ChannelSlot::new(channel, ctx)),
         Err(error) => fail(&error),
     }
 }

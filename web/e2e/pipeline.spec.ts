@@ -4,7 +4,7 @@ import type { WorkletReport } from "../src/lib/audio/worklet";
 import { decodeAudio } from "../src/lib/frame";
 import { WORKSPACE_SNAPSHOT_VERSION } from "../src/lib/limits";
 import type { ChannelSettings, StateSnapshot, WorkspaceSnapshot } from "../src/lib/types";
-import { nodeUrl } from "./canvas";
+import { fitPatch, nodeUrl } from "./canvas";
 
 test.describe.configure({ retries: 2 });
 
@@ -226,6 +226,7 @@ for (const { fallback, delayOutput, wideband } of [
       expect((await page.request.patch(channelUrl, { data: { settings } })).ok()).toBe(true);
       const speaker = page.locator('.react-flow__node[data-id="speaker"]');
       await speaker.locator("header").click();
+      await fitPatch(page);
       await speaker.getByRole("button", { name: "Play", exact: true }).click();
       await expect(speaker.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
       await expect

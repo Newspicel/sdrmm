@@ -171,38 +171,54 @@ impl Imagery {
         Stretch::of(&self.histograms[plane], self.pixels())
     }
 
-    /// Draws the pass so far as `picture` shows it on `into`.
-    pub fn draw(&self, picture: HrptPicture, into: &mut VideoPicture) {
-        let (luma, rgb) = into.planes(self.width(), self.lines());
+    /// How the pass so far draws `picture`.
+    #[must_use]
+    pub fn look(&self, picture: HrptPicture) -> Stretched {
         if self.resolve(picture) == HrptPicture::Infrared {
-            let stretch = self.stretch(THERMAL);
-            for ((pixel, value), &raw) in rgb
-                .iter_mut()
-                .zip(luma.iter_mut())
-                .zip(self.filled(THERMAL))
-            {
-                *value = 255 - stretch.apply(raw);
-                *pixel = [*value; 3];
-            }
+            Stretched::Infrared(self.stretch(THERMAL))
         } else {
-            let (red, blue) = (self.stretch(RED), self.stretch(BLUE));
-            for (((pixel, value), &r), &b) in rgb
-                .iter_mut()
-                .zip(luma.iter_mut())
-                .zip(self.filled(RED))
-                .zip(self.filled(BLUE))
-            {
-                let (r, b) = (red.apply(r), blue.apply(b));
-                *pixel = [r, r, b];
-                *value = ((u32::from(r) * 886 + u32::from(b) * 114) / 1000) as u8;
+            Stretched::Visible {
+                red: self.stretch(RED),
+                blue: self.stretch(BLUE),
+            }
+        }
+    }
+
+    /// Draws the pass from line `from` on as `look` draws it on `into`, which carries the
+    /// lines above.
+    pub fn draw(&self, look: Stretched, from: usize, into: &mut VideoPicture) {
+        let lines = into.lines_from(self.width(), self.lines(), from);
+        let at = lines.first * self.width;
+        let drawn = lines.rgb.iter_mut().zip(lines.luma.iter_mut());
+        match look {
+            Stretched::Infrared(stretch) => {
+                for ((pixel, value), &raw) in drawn.zip(&self.filled(THERMAL)[at..]) {
+                    *value = 255 - stretch.apply(raw);
+                    *pixel = [*value; 3];
+                }
+            }
+            Stretched::Visible { red, blue } => {
+                let levels = self.filled(RED)[at..].iter().zip(&self.filled(BLUE)[at..]);
+                for ((pixel, value), (&r, &b)) in drawn.zip(levels) {
+                    let (r, b) = (red.apply(r), blue.apply(b));
+                    *pixel = [r, r, b];
+                    *value = ((u32::from(r) * 886 + u32::from(b) * 114) / 1000) as u8;
+                }
             }
         }
     }
 }
 
+/// How a pass is drawn: the picture it shows, and the stretch of each plane that draws it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stretched {
+    Infrared(Stretch),
+    Visible { red: Stretch, blue: Stretch },
+}
+
 /// A linear stretch of a channel's levels from its darkest to its brightest half percent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Stretch {
+pub struct Stretch {
     low: u8,
     high: u8,
 }

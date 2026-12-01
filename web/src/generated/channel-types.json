@@ -4921,7 +4921,7 @@
         {
           "key": "color",
           "label": "Colour",
-          "title": "Composite colour system",
+          "title": "Composite colour system; mono where the lines or the rate cannot carry it",
           "control": {
             "type": "choice",
             "options": [
@@ -5017,7 +5017,7 @@
         {
           "key": "sound_subcarrier_hz",
           "label": "Sound",
-          "title": "FM sound subcarrier, empty for none",
+          "title": "FM sound subcarrier, empty for none; silent past half the rate",
           "control": {
             "type": "number",
             "min": 500000.0,
@@ -9212,7 +9212,8 @@
             "max": 5450.0,
             "step": 10.0,
             "unit": "Hz"
-          }
+          },
+          "at_most": "audio_high_hz"
         },
         {
           "key": "audio_high_hz",
@@ -9403,7 +9404,8 @@
             "max": 5450.0,
             "step": 10.0,
             "unit": "Hz"
-          }
+          },
+          "at_most": "audio_high_hz"
         },
         {
           "key": "audio_high_hz",
@@ -9896,7 +9898,8 @@
             "max": 5450.0,
             "step": 10.0,
             "unit": "Hz"
-          }
+          },
+          "at_most": "audio_high_hz"
         },
         {
           "key": "audio_high_hz",
@@ -10273,7 +10276,8 @@
             "max": 5450.0,
             "step": 10.0,
             "unit": "Hz"
-          }
+          },
+          "at_most": "audio_high_hz"
         },
         {
           "key": "audio_high_hz",
@@ -10412,7 +10416,8 @@
             "max": 5450.0,
             "step": 10.0,
             "unit": "Hz"
-          }
+          },
+          "at_most": "audio_high_hz"
         },
         {
           "key": "audio_high_hz",
@@ -10551,7 +10556,8 @@
             "max": 5450.0,
             "step": 10.0,
             "unit": "Hz"
-          }
+          },
+          "at_most": "audio_high_hz"
         },
         {
           "key": "audio_high_hz",
@@ -10746,7 +10752,8 @@
             "max": 5450.0,
             "step": 10.0,
             "unit": "Hz"
-          }
+          },
+          "at_most": "audio_high_hz"
         },
         {
           "key": "audio_high_hz",
@@ -10879,7 +10886,7 @@
         {
           "key": "period",
           "label": "Period",
-          "title": "T/R period",
+          "title": "T/R period; from 300 s only the middle of a wide search is read",
           "control": {
             "type": "choice",
             "options": [
@@ -10924,7 +10931,8 @@
             "max": 5450.0,
             "step": 10.0,
             "unit": "Hz"
-          }
+          },
+          "at_most": "audio_high_hz"
         },
         {
           "key": "audio_high_hz",
@@ -11057,7 +11065,7 @@
         {
           "key": "period",
           "label": "Period",
-          "title": "T/R period",
+          "title": "T/R period; from 300 s only the middle of a wide search is read",
           "control": {
             "type": "choice",
             "options": [
@@ -11090,7 +11098,8 @@
             "max": 5450.0,
             "step": 10.0,
             "unit": "Hz"
-          }
+          },
+          "at_most": "audio_high_hz"
         },
         {
           "key": "audio_high_hz",

@@ -17,14 +17,15 @@ pub(crate) const AUDIO_FX: Part = Part {
 };
 
 /// Runs the encoders and the audio FX chains, keeps the voices wires listen to, then the
-/// recorders, which record them.
+/// recorders, which record them. Runs again for every take the engine ends itself.
 pub(crate) const FOLLOWER: Follower = Follower::new(
     Part {
         name: "audio FX and recorders",
         source: ProblemSource::Recorder,
     },
     |state| Some(step(state)),
-);
+)
+.taking(|state| state.engine.ended_waiting());
 
 fn step(state: &AppState) -> Step {
     let hooks = Hooks {
@@ -212,5 +213,36 @@ mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_take_the_engine_cuts_wakes_the_recorders() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let mut registry = sdrmm_device::DeviceRegistry::new();
+        registry.register(1, Box::new(sdrmm_device_virtual::VirtualDriver::new()));
+        let engine = Engine::with_registry(registry, Some(dir.path().to_path_buf()));
+        let store = Arc::new(crate::Store::open(None).expect("store"));
+        let state = AppState::new(engine.clone(), store);
+        crate::resolved::follow(&state, FOLLOWER);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        let ds = engine.create_device_set("virtual:band").expect("radio");
+        let settings = sdrmm_decoder::default_settings("nfm").expect("nfm");
+        let ch = engine.add_channel(ds, 0, settings).expect("channel");
+        engine
+            .start_channel_baseband_recording(ds, ch)
+            .expect("recording");
+        engine.remove_channel(ds, ch).expect("removed");
+
+        let waiting = engine.ended_waiting();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while *waiting.borrow() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "nobody took the take the engine cut"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        engine.remove_device_set(ds).expect("close");
     }
 }

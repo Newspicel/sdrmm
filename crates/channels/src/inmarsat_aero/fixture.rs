@@ -6,8 +6,10 @@ pub(crate) fn inmarsat_aero_decoder() -> Positive {
     reads(&[r#""station":"HL8217""#, r#""tail":"HL8217""#]).hearing(signal)
 }
 
-/// A frame waits for the next to settle its last bits: one frame, two seconds at 600 bit/s.
-pub(crate) const FRAME_WAIT_S: f64 = frame::FRAME_BITS as f64 / 600.0 + 1.0;
+/// A frame waits for the first interleaver block of the next to settle its last bits: 432 bits,
+/// 0.72 s at 600 bit/s.
+pub(crate) const FRAME_WAIT_S: f64 =
+    (frame::FRAME_BITS - frame::CODED_BITS + frame::block_bits_for(600)) as f64 / 600.0 + 1.0;
 
 fn signal() -> Fixture {
     Fixture::new(

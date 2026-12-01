@@ -290,7 +290,7 @@ impl AppState {
 }
 
 mod follow;
-pub(crate) use follow::{Follower, Part, Step, follow, track};
+pub(crate) use follow::{Follower, Part, Step, follow, track, track_every};
 #[cfg(test)]
 pub(crate) use follow::{beat, once};
 

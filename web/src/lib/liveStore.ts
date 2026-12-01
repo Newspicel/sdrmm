@@ -4,10 +4,11 @@ import type { ServerEvent } from "./types";
 
 /**
  * What a store's state belongs to, and so what ends it: the socket it came over, the server run
- * that sent it, or the workspace that run has open. The greeting a server sends on Hello and
- * again after a workspace switch refills what ends there.
+ * that sent it, the workspace that run has open, or this client, for what it made of that
+ * workspace. The greeting a server sends on Hello and again after a workspace switch refills what
+ * ends there; nothing refills what a client made, so only a switch ends it.
  */
-export type Lifetime = "connection" | "server" | "workspace";
+export type Lifetime = "connection" | "server" | "workspace" | "client";
 
 export type Ending = "lost" | "hello" | "switched";
 
@@ -15,6 +16,7 @@ const ENDINGS: Readonly<Record<Lifetime, readonly Ending[]>> = {
   connection: ["lost", "hello"],
   server: ["hello"],
   workspace: ["hello", "switched"],
+  client: ["switched"],
 };
 
 export function endsOn(lifetime: Lifetime, ending: Ending): boolean {
@@ -48,8 +50,11 @@ interface SpecBase<S, A> {
   flushMs?: number;
 }
 
-/** A workspace store holds node state, so it must say how to drop a removed node. */
-type WorkspaceSpec<S, A> = SpecBase<S, A> & { lifetime: "workspace"; forgetNodes: Forget<S> };
+/** A store of a workspace's nodes must say how to drop a removed node. */
+type WorkspaceSpec<S, A> = SpecBase<S, A> & {
+  lifetime: "workspace" | "client";
+  forgetNodes: Forget<S>;
+};
 
 export type LiveSpec<S, A> =
   | WorkspaceSpec<S, A>
@@ -74,7 +79,7 @@ export interface RegisteredStore {
 
 const registry = new Map<string, RegisteredStore>();
 
-/** Every store the server feeds. */
+/** Every store that ends with a socket, a server run or a workspace. */
 export function liveStores(): readonly RegisteredStore[] {
   return [...registry.values()];
 }

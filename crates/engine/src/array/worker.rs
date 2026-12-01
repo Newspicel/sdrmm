@@ -5,14 +5,13 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    thread::JoinHandle,
     time::Duration,
 };
 
 use num_complex::Complex;
 use rtrb::{Consumer, Producer, PushError};
 use sdrmm_array::MAX_LANES;
-use sdrmm_device::catch_panic;
+use sdrmm_device::{Latency, Stop, Supervised, catch_panic};
 use sdrmm_dsp::{
     Ddc,
     array::array_sync::{
@@ -147,17 +146,22 @@ pub(crate) struct WorkerIo {
     pub(crate) reports: mpsc::Sender<WorkerReport>,
 }
 
-pub(crate) fn spawn_worker(name: String, io: WorkerIo) -> Result<JoinHandle<()>, EngineError> {
-    std::thread::Builder::new()
-        .name(name)
-        .spawn(move || serve(io))
-        .map_err(|error| EngineError::Processor(format!("start array sync worker: {error}")))
+/// Starts the sync worker. If it panics, `failed` hears what it said.
+pub(crate) fn spawn_worker(
+    name: String,
+    io: WorkerIo,
+    failed: impl FnOnce(String) + Send + 'static,
+) -> Result<Supervised, EngineError> {
+    Supervised::spawn(name, Latency::Ordinary, failed, move |stop| {
+        serve(io, &stop);
+    })
+    .map_err(|error| EngineError::Processor(format!("start array sync worker: {error}")))
 }
 
-fn serve(mut io: WorkerIo) {
+fn serve(mut io: WorkerIo, stop: &Stop) {
     let mut worker = Worker::new(io.lanes, io.sample_rate);
     let mut held: Option<Box<Solution>> = None;
-    while !io.stop.load(Ordering::Acquire) {
+    while !(io.stop.load(Ordering::Acquire) || stop.requested()) {
         let mut worked = false;
         if let Some(solution) = held.take() {
             held = deliver(&mut io.solutions, solution);

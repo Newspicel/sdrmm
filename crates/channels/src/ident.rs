@@ -382,9 +382,7 @@ mod tests {
 
     fn channel(params: IdentParams) -> Result<IdentChannel, sdrmm_decoder::ChannelError> {
         let params = ChannelParams::new("ident", &params).expect("ident settings");
-        let ctx = ChannelCtx {
-            input_rate: INPUT_RATE_HZ,
-        };
+        let ctx = ChannelCtx::at(INPUT_RATE_HZ);
         IdentChannel::new(ctx, settings(params))
     }
 

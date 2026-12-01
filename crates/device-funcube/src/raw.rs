@@ -7,7 +7,7 @@ use sdrmm_device::{Block, BlockGap, BlockPool};
 
 use crate::{convert::Format, protocol::SAMPLE_RATE_HZ};
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
 mod stream;
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]

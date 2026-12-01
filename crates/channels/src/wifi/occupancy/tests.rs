@@ -20,13 +20,7 @@ fn channel(span: AirtimeSpan, frequency_hz: f64) -> WifiOccupancyChannel {
         frequency_hz,
         ..settings(ChannelParams::of(&params).expect("wifi_occupancy settings"))
     };
-    WifiOccupancyChannel::new(
-        ChannelCtx {
-            input_rate: span.sample_rate_hz(),
-        },
-        tuned,
-    )
-    .expect("builds")
+    WifiOccupancyChannel::new(ChannelCtx::at(span.sample_rate_hz()), tuned).expect("builds")
 }
 
 fn reports(scene: &Scene, channel: &mut WifiOccupancyChannel) -> Vec<WifiOccupancyReport> {

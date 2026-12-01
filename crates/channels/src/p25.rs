@@ -158,8 +158,9 @@ impl NativeChannel for P25Channel {
         let vocoder = MbeDecoder::full_rate()
             .with_chip(open_chip(params.vocoder.as_deref(), ChipRate::Full)?);
         Ok(Self {
-            demod: c4fm_demod(&c4fm_params(ctx.input_rate, BAUD, DEVIATION_HZ, RRC_ALPHA)),
-            symbols: Vec::new(),
+            demod: c4fm_demod(&c4fm_params(ctx.input_rate, BAUD, DEVIATION_HZ, RRC_ALPHA))
+                .holding(ctx.largest_block),
+            symbols: ctx.block(),
             decoder: Decoder::new(keys, vocoder),
         })
     }
@@ -936,9 +937,7 @@ mod tests {
 
     fn keyed_channel(keys: Vec<VoiceKey>) -> Result<P25Channel, ChannelError> {
         P25Channel::new(
-            ChannelCtx {
-                input_rate: INPUT_RATE_HZ,
-            },
+            ChannelCtx::at(INPUT_RATE_HZ),
             settings(
                 ChannelParams::new(
                     "p25",

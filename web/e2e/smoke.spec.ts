@@ -1114,6 +1114,7 @@ test.describe("the workspace", () => {
     const channel = page.locator('.react-flow__node[data-id="voice"]');
     await expect(channel.getByTitle("Channel bandwidth")).toHaveText("12.5 kHz");
     await activate(channel);
+    await fitPatch(page);
     await channel.getByRole("button", { name: "Type a frequency to listen on" }).click();
 
     const entry = page.getByRole("textbox", { name: "Frequency to tune to" });

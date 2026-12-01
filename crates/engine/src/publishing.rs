@@ -1,8 +1,9 @@
-use std::{io, sync::Arc, thread::JoinHandle, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
 use rtrb::{Consumer, Producer, RingBuffer};
+use sdrmm_device::{Latency, Supervised};
 
-use crate::metrics::QueueMetrics;
+use crate::{metrics::QueueMetrics, supervise};
 
 pub(crate) mod channel;
 pub(crate) mod recording;
@@ -39,8 +40,7 @@ pub(crate) struct Publisher<T> {
     metrics: Arc<QueueMetrics>,
     free: Consumer<Box<T>>,
     spare: Option<Box<T>>,
-    worker: Option<JoinHandle<()>>,
-    stopped: Arc<std::sync::atomic::AtomicBool>,
+    worker: Supervised,
     completed: Arc<std::sync::atomic::AtomicBool>,
     predecessor: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
@@ -63,6 +63,8 @@ impl<T: Send + 'static> Publisher<T> {
         )
     }
 
+    /// Starts the worker that publishes what the DSP thread submits. A packet whose
+    /// publication panics is counted as dropped, the panic is filed, and the worker serves on.
     pub(crate) fn with_metrics(
         name: &str,
         capacity: usize,
@@ -80,43 +82,42 @@ impl<T: Send + 'static> Publisher<T> {
                 .push(Box::new(make()))
                 .map_err(|_| io::Error::other("publication buffer pool initialization failed"))?;
         }
-        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stop = stopped.clone();
         let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let finished = Completed(completed.clone());
-        let worker = std::thread::Builder::new()
-            .name(name.into())
-            .spawn(move || {
-                let _finished = finished;
-                loop {
-                    poll();
-                    while let Ok(mut packet) = pending.pop() {
-                        packet.wait_for_predecessor();
-                        observed.oldest(packet.queued);
-                        publish(&mut packet.packet);
-                        observed.pop(1);
-                        if recycled.push(packet.packet).is_err() {
-                            return;
-                        }
+        let mut publish = move |packet: &mut Pending<T>| {
+            packet.wait_for_predecessor();
+            observed.oldest(packet.queued);
+            if supervise::unit(|| publish(&mut packet.packet)).is_none() {
+                observed.dropped(1);
+            }
+            observed.pop(1);
+        };
+        let worker = supervise::helper(name, Latency::Ordinary, move |stop| {
+            let _finished = finished;
+            loop {
+                poll();
+                while let Ok(mut packet) = pending.pop() {
+                    publish(&mut packet);
+                    if recycled.push(packet.packet).is_err() {
+                        return;
                     }
-                    if stop.load(std::sync::atomic::Ordering::Acquire) {
-                        while let Ok(mut packet) = pending.pop() {
-                            packet.wait_for_predecessor();
-                            publish(&mut packet.packet);
-                            observed.pop(1);
-                        }
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(1));
                 }
-            })?;
+                if stop.requested() {
+                    while let Ok(mut packet) = pending.pop() {
+                        publish(&mut packet);
+                    }
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
+        .map_err(io::Error::other)?;
         Ok(Self {
             ready,
             metrics,
             free,
             spare: None,
-            worker: Some(worker),
-            stopped,
+            worker,
             completed,
             predecessor: None,
         })
@@ -127,7 +128,7 @@ impl<T: Send + 'static> Publisher<T> {
     }
 
     pub(crate) fn submit(&mut self, fill: impl FnOnce(&mut T)) -> bool {
-        if self.worker.as_ref().is_none_or(JoinHandle::is_finished) {
+        if !self.worker.alive() {
             return false;
         }
         let Some(mut packet) = self.spare.take().or_else(|| self.free.pop().ok()) else {
@@ -174,13 +175,7 @@ impl<T: Send + 'static> Publisher<T> {
 impl<T> Drop for Publisher<T> {
     fn drop(&mut self) {
         wait_for_completion(self.predecessor.as_deref());
-        self.stopped
-            .store(true, std::sync::atomic::Ordering::Release);
-        if let Some(worker) = self.worker.take()
-            && worker.join().is_err()
-        {
-            tracing::error!("publication worker panicked");
-        }
+        self.worker.stop_and_join();
     }
 }
 
@@ -293,6 +288,38 @@ mod tests {
             2
         );
         retirement.join().expect("retirement");
+    }
+
+    #[test]
+    fn a_publication_that_panics_is_counted_and_the_worker_serves_on() {
+        let (sent, received) = mpsc::channel();
+        let metrics = Arc::new(QueueMetrics::default());
+        let mut publisher = Publisher::with_metrics(
+            "test-publish-fault",
+            4,
+            || 0u32,
+            move |value| {
+                assert!(*value != 1, "packet {value} is bad");
+                sent.send(*value).expect("published");
+            },
+            || {},
+            metrics.clone(),
+        )
+        .expect("publisher");
+        for value in [1, 2] {
+            assert!(publisher.submit(|packet| *packet = value));
+        }
+        assert_eq!(received.recv_timeout(Duration::from_secs(5)), Ok(2));
+        drop(publisher);
+        let dropped = metrics.dropped_counter();
+        assert_eq!(dropped.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let faults = supervise::helper_faults();
+        let fault = faults
+            .iter()
+            .find(|fault| fault.thread == "test-publish-fault")
+            .expect("the panic was filed");
+        assert_eq!(fault.panics, 1);
+        assert!(fault.error.contains("packet 1 is bad"), "{}", fault.error);
     }
 
     #[test]
