@@ -2,14 +2,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_EDGES, MAX_NODES } from "../lib/limits";
 import type { PatchGraph, PatchNode } from "../lib/types";
 import {
-  clipboardAction,
+  CLIPBOARD_FORMAT,
+  clipboardText,
   copyNodes,
+  parseClipboard,
   pasteIds,
   pasteNodes,
   pasteRefusal,
   pasteRuns,
 } from "./clipboard";
-import type { Chord } from "./useHotkeys";
 
 function node(id: string, body: Partial<PatchNode> & Pick<PatchNode, "kind">): PatchNode {
   return { id, position: { x: 100, y: 200 }, ...body } as PatchNode;
@@ -27,21 +28,30 @@ const graph: PatchGraph = {
   ],
 };
 
-function chord(key: string, held: Partial<Chord> = {}): Chord {
-  return { key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...held };
-}
-
-describe("clipboardAction", () => {
-  it("reads copy and paste on both platforms", () => {
-    expect(clipboardAction(chord("c", { ctrlKey: true }), true)).toBe("copy");
-    expect(clipboardAction(chord("V", { metaKey: true }), true)).toBe("paste");
-    expect(clipboardAction(chord("v"), true)).toBeNull();
-    expect(clipboardAction(chord("v", { ctrlKey: true, shiftKey: true }), true)).toBeNull();
+describe("parseClipboard", () => {
+  it("reads back what another window copied", () => {
+    const copied = copyNodes(graph, ["dev", "ch"]);
+    expect(copied).not.toBeNull();
+    if (copied !== null) {
+      expect(parseClipboard(clipboardText(copied))).toEqual(copied);
+    }
   });
 
-  it("lets a viewer copy but not paste", () => {
-    expect(clipboardAction(chord("c", { metaKey: true }), false)).toBe("copy");
-    expect(clipboardAction(chord("v", { metaKey: true }), false)).toBeNull();
+  it("ignores text that is not copied nodes", () => {
+    expect(parseClipboard("hello")).toBeNull();
+    expect(parseClipboard(JSON.stringify({ nodes: graph.nodes, edges: [] }))).toBeNull();
+    expect(
+      parseClipboard(JSON.stringify({ format: CLIPBOARD_FORMAT, nodes: [{ id: "a" }], edges: [] })),
+    ).toBeNull();
+  });
+
+  it("ignores a wire to a node it does not carry", () => {
+    const text = JSON.stringify({
+      format: CLIPBOARD_FORMAT,
+      nodes: [graph.nodes[1]],
+      edges: graph.edges,
+    });
+    expect(parseClipboard(text)).toBeNull();
   });
 });
 

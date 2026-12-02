@@ -18,10 +18,11 @@ import { dialId } from "./FrequencyDial";
 
 const WIDE = { min: 0, max: 6e9 };
 
-describe("decoderRange", () => {
-  const pinned = (hz: number) =>
-    ({ freq_ranges: [{ min: hz, max: hz, step: null }] }) as unknown as Capabilities;
+function pinned(hz: number): Capabilities {
+  return { freq_ranges: [{ min: hz, max: hz, step: null }] } as unknown as Capabilities;
+}
 
+describe("decoderRange", () => {
   it("lets a decoder move inside the band a pinned radio hears", () => {
     expect(decoderRange(pinned(100e6), 100e6, 2e6)).toEqual({ min: 99e6, max: 101e6 });
   });

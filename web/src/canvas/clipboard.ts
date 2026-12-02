@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { MAX_EDGES, MAX_NODES } from "../lib/limits";
+import { isRecord } from "../lib/remembered";
 import { pushToast } from "../lib/toasts";
 import type { PatchEdge, PatchGraph, PatchNode, Position } from "../lib/types";
 import type { Workspace } from "./context";
 import { newNodeId, nodeIds, opensDevice } from "./graph";
-import { type Chord, isTyping } from "./useHotkeys";
+import { isTyping } from "./useHotkeys";
 
 export interface Clipboard {
   nodes: readonly PatchNode[];
@@ -12,6 +13,63 @@ export interface Clipboard {
 }
 
 export const PASTE_OFFSET_PX = 32;
+
+/** Tags copied nodes on the system clipboard, so another window or workspace can paste them. */
+export const CLIPBOARD_FORMAT = "sdrmm.nodes";
+
+export function clipboardText(clipboard: Clipboard): string {
+  return JSON.stringify({
+    format: CLIPBOARD_FORMAT,
+    nodes: clipboard.nodes,
+    edges: clipboard.edges,
+  });
+}
+
+/** Nodes copied from any window, or null for text that is not ours. */
+export function parseClipboard(text: string): Clipboard | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || parsed.format !== CLIPBOARD_FORMAT) {
+    return null;
+  }
+  const { nodes, edges } = parsed;
+  if (!Array.isArray(nodes) || !nodes.every(isNode) || !Array.isArray(edges)) {
+    return null;
+  }
+  const ids = new Set(nodes.map((node) => node.id));
+  if (ids.size !== nodes.length || !edges.every((edge) => isEdgeAmong(edge, ids))) {
+    return null;
+  }
+  return { nodes, edges };
+}
+
+function isNode(value: unknown): value is PatchNode {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.kind === "string" &&
+    isRecord(value.position) &&
+    Number.isFinite(value.position.x) &&
+    Number.isFinite(value.position.y)
+  );
+}
+
+function isEdgeAmong(value: unknown, ids: ReadonlySet<string>): value is PatchEdge {
+  return isRecord(value) && isEndAmong(value.from, ids) && isEndAmong(value.to, ids);
+}
+
+function isEndAmong(value: unknown, ids: ReadonlySet<string>): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.port === "string" &&
+    typeof value.node === "string" &&
+    ids.has(value.node)
+  );
+}
 
 export function copyNodes(graph: PatchGraph, ids: readonly string[]): Clipboard | null {
   const wanted = new Set(ids);
@@ -87,21 +145,7 @@ function copyOf(node: PatchNode, id: string, offset: Position): PatchNode {
   return { ...node, id, position };
 }
 
-/** What a chord asks of the clipboard. A viewer may copy, but never paste. */
-export function clipboardAction(event: Chord, canEdit: boolean): "copy" | "paste" | null {
-  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) {
-    return null;
-  }
-  switch (event.key.toLowerCase()) {
-    case "c":
-      return "copy";
-    case "v":
-      return canEdit ? "paste" : null;
-    default:
-      return null;
-  }
-}
-
+/** Copy and paste ride the system clipboard: a viewer may copy, but never paste. */
 export function useClipboard(
   workspace: Workspace,
   selection: readonly string[],
@@ -112,33 +156,34 @@ export function useClipboard(
   useLayoutEffect(() => {
     latest.current = { workspace, selection, onPasted, canEdit };
   });
-  const pastes = useRef(0);
+  const repeat = useRef({ text: "", pastes: 0 });
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const { workspace: active, selection: selected, onPasted: pasted } = latest.current;
-      const action = clipboardAction(event, latest.current.canEdit);
-      if (action === null || isTyping(event.target)) {
+    const onCopy = (event: ClipboardEvent) => {
+      const { workspace: active, selection: selected } = latest.current;
+      if (event.clipboardData === null || isTyping(event.target) || hasTextSelection()) {
         return;
       }
-      if (action === "copy") {
-        if (hasTextSelection()) {
-          return;
-        }
-        const copied = copyNodes(active.graph, selected);
-        if (copied === null) {
-          return;
-        }
-        clipboard = copied;
-        pastes.current = 0;
-        pushToast(
-          copied.nodes.length === 1 ? "Copied 1 node" : `Copied ${copied.nodes.length} nodes`,
-          "info",
-        );
-        event.preventDefault();
+      const copied = copyNodes(active.graph, selected);
+      if (copied === null) {
         return;
       }
-      const held = clipboard;
+      const text = clipboardText(copied);
+      event.clipboardData.setData("text/plain", text);
+      event.preventDefault();
+      repeat.current = { text, pastes: 0 };
+      pushToast(
+        copied.nodes.length === 1 ? "Copied 1 node" : `Copied ${copied.nodes.length} nodes`,
+        "info",
+      );
+    };
+    const onPaste = (event: ClipboardEvent) => {
+      const { workspace: active, onPasted: pasted, canEdit: editable } = latest.current;
+      if (!editable || isTyping(event.target)) {
+        return;
+      }
+      const text = event.clipboardData?.getData("text/plain") ?? "";
+      const held = parseClipboard(text);
       if (held === null) {
         return;
       }
@@ -148,8 +193,9 @@ export function useClipboard(
         pushToast(refusal);
         return;
       }
-      pastes.current += 1;
-      const step = PASTE_OFFSET_PX * pastes.current;
+      const pastes = repeat.current.text === text ? repeat.current.pastes + 1 : 1;
+      repeat.current = { text, pastes };
+      const step = PASTE_OFFSET_PX * pastes;
       const ids = pasteIds(active.graph, held);
       active.edit((snapshot) => ({
         ...snapshot,
@@ -161,12 +207,14 @@ export function useClipboard(
       pasted(ids);
       active.select(ids[0] ?? null);
     };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    document.addEventListener("copy", onCopy);
+    document.addEventListener("paste", onPaste);
+    return () => {
+      document.removeEventListener("copy", onCopy);
+      document.removeEventListener("paste", onPaste);
+    };
   }, []);
 }
-
-let clipboard: Clipboard | null = null;
 
 function hasTextSelection(): boolean {
   const selection = window.getSelection();

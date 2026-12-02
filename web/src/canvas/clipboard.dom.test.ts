@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PatchGraph, WorkspaceSnapshot } from "../lib/types";
 import { renderHook } from "../test/dom";
 import { placed } from "../test/fixtures";
@@ -33,34 +33,43 @@ function bench(initial: Props) {
   ).then((hook) => ({ hook, workspace, pasted, graphAfter }));
 }
 
-function chord(key: string, target: EventTarget = document.body): KeyboardEvent {
-  const event = new KeyboardEvent("keydown", {
-    key,
-    ctrlKey: true,
-    bubbles: true,
-    cancelable: true,
-  });
+/** The system clipboard, shared by every window like the real one. */
+let system = "";
+
+function fire(type: "copy" | "paste", target: EventTarget = document.body): ClipboardEvent {
+  const clipboardData = new DataTransfer();
+  clipboardData.setData("text/plain", system);
+  const event = new ClipboardEvent(type, { clipboardData, bubbles: true, cancelable: true });
   target.dispatchEvent(event);
+  system = clipboardData.getData("text/plain");
   return event;
 }
 
+const copy = (target?: EventTarget) => fire("copy", target);
+const paste = (target?: EventTarget) => fire("paste", target);
+
 describe("useClipboard", () => {
-  it("leaves paste to the browser while nothing was copied", async () => {
+  beforeEach(() => {
+    system = "";
+  });
+
+  it("leaves paste to the browser for text that is not nodes", async () => {
     const { workspace } = await bench({ selection: ["scope1"], canEdit: true });
-    expect(chord("v").defaultPrevented).toBe(false);
+    system = "hello";
+    expect(paste().defaultPrevented).toBe(false);
     expect(workspace.edit).not.toHaveBeenCalled();
   });
 
   it("leaves copy to the browser with no node selected", async () => {
     await bench({ selection: [], canEdit: true });
-    expect(chord("c").defaultPrevented).toBe(false);
+    expect(copy().defaultPrevented).toBe(false);
   });
 
   it("pastes a copy beside the original, each paste a step further", async () => {
     const { workspace, pasted, graphAfter } = await bench({ selection: ["scope1"], canEdit: true });
-    expect(chord("c").defaultPrevented).toBe(true);
-    expect(chord("v").defaultPrevented).toBe(true);
-    chord("v");
+    expect(copy().defaultPrevented).toBe(true);
+    expect(paste().defaultPrevented).toBe(true);
+    paste();
     const ids = pasted.mock.calls.map(([made]) => made[0]);
     expect(new Set([...ids, "scope1", "dev"]).size).toBe(4);
     expect(graphAfter(0)?.nodes.at(-1)).toMatchObject({
@@ -76,23 +85,33 @@ describe("useClipboard", () => {
   it("copies the selection of the latest render and runs a pasted radio", async () => {
     const { hook, workspace, graphAfter } = await bench({ selection: ["scope1"], canEdit: true });
     await hook.rerender({ selection: ["dev"], canEdit: true });
-    chord("c");
-    chord("v");
+    copy();
+    paste();
     expect(graphAfter(0)?.nodes.at(-1)?.kind).toBe("device");
     expect(workspace.apply).toHaveBeenCalledOnce();
   });
 
+  it("pastes what another workspace copied", async () => {
+    const source = await bench({ selection: ["scope1"], canEdit: true });
+    copy();
+    await source.hook.unmount();
+    const { pasted, graphAfter } = await bench({ selection: [], canEdit: true });
+    expect(paste().defaultPrevented).toBe(true);
+    expect(pasted).toHaveBeenCalledOnce();
+    expect(graphAfter(0)?.nodes.at(-1)?.kind).toBe("scope");
+  });
+
   it("lets a viewer copy but not paste", async () => {
     const { workspace } = await bench({ selection: ["scope1"], canEdit: false });
-    expect(chord("c").defaultPrevented).toBe(true);
-    expect(chord("v").defaultPrevented).toBe(false);
+    expect(copy().defaultPrevented).toBe(true);
+    expect(paste().defaultPrevented).toBe(false);
     expect(workspace.edit).not.toHaveBeenCalled();
   });
 
   it("leaves a chord typed in a field to the browser", async () => {
     const { workspace } = await bench({ selection: ["scope1"], canEdit: true });
     const field = document.body.appendChild(document.createElement("input"));
-    expect(chord("v", field).defaultPrevented).toBe(false);
+    expect(paste(field).defaultPrevented).toBe(false);
     field.remove();
     expect(workspace.edit).not.toHaveBeenCalled();
   });
@@ -100,7 +119,7 @@ describe("useClipboard", () => {
   it("stops listening once unmounted", async () => {
     const { hook, workspace } = await bench({ selection: ["scope1"], canEdit: true });
     await hook.unmount();
-    expect(chord("v").defaultPrevented).toBe(false);
+    expect(paste().defaultPrevented).toBe(false);
     expect(workspace.edit).not.toHaveBeenCalled();
   });
 });
