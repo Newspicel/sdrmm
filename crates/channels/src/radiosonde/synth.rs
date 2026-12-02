@@ -411,7 +411,7 @@ fn dfm_conf(flight: &Flight, channel: u8, serial_visit: usize) -> u32 {
 fn dfm_data(flight: &Flight, cycle: u32, id: u8) -> u64 {
     let fix = flight.fix(cycle);
     let stamp = Timestamp::from_second(fix.unix)
-        .map(|s| s.to_zoned(jiff::tz::TimeZone::UTC))
+        .map(|s| s.to_zoned_datetime(jiff::tz::TimeZone::UTC))
         .ok();
     let put = |value: i64, len: u32, start: u32| -> u64 {
         ((value as u64) & ((1u64 << len) - 1)) << (48 - start - len)

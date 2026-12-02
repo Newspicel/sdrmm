@@ -13,7 +13,7 @@ workspace = true
 
 [dependencies]
 sdrmm-wire = { workspace = true, features = ["pin"] }
-uniffi.workspace = true
+uniffi = { workspace = true, features = ["macro-scaffolding"] }
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }

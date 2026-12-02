@@ -87,6 +87,12 @@ impl ResolvedHub {
         self.tx.subscribe()
     }
 
+    /// Whether the part `part` has finished a run and said what it ran on.
+    #[cfg(test)]
+    pub(crate) fn ran(&self, part: &str) -> bool {
+        self.followed.borrow().contains_key(part)
+    }
+
     fn followed(&self, part: &'static str, ran_on: Arc<Resolved>) {
         self.followed.send_modify(|followed| {
             followed.insert(part, ran_on);

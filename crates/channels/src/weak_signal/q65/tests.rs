@@ -1,4 +1,4 @@
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use sdrmm_decoder::{Channel, ChannelCtx, ChannelOutputs, NativeChannel};
 use sdrmm_decoder_test_support::settings;
@@ -141,7 +141,7 @@ fn the_channel_puts_an_eme_period_on_its_utc_slot() {
         settings(ChannelParams::of(&Q65Params::default()).expect("q65 settings")),
     )
     .expect("builds");
-    channel.captured_at(SystemTime::from(start) + Duration::ZERO);
+    channel.captured_at(SystemTime::try_from(start).expect("in range"));
     let mut out = ChannelOutputs::default();
     let mut iq: Vec<Complex<f32>> = off_air()
         .into_iter()

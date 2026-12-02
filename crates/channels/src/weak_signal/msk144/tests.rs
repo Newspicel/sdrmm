@@ -126,7 +126,7 @@ pub(crate) fn fixture() -> Fixture {
 
 fn at(utc: &str, seconds: f64) -> SystemTime {
     let start: jiff::Timestamp = utc.parse().expect("a time");
-    SystemTime::from(start) + Duration::from_secs_f64(seconds)
+    SystemTime::try_from(start).expect("in range") + Duration::from_secs_f64(seconds)
 }
 
 #[test]

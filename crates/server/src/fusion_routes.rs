@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, PoisonError},
+    sync::{Arc, MutexGuard, PoisonError},
 };
 
 use sdrmm_wire::{
@@ -68,17 +68,24 @@ impl Table {
     }
 }
 
-fn table(state: &AppState) -> Arc<Table> {
+fn routes(state: &AppState) -> MutexGuard<'_, Arc<Table>> {
     state
         .fusion
         .routes
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .clone()
 }
 
+fn table(state: &AppState) -> Arc<Table> {
+    routes(state).clone()
+}
+
+/// Installs the table and queues every triangulation's current fix while holding the routes,
+/// so a fix [`follow`] queues for a newer position always lands after these.
 pub(crate) fn reconcile(state: &AppState, resolved: &Resolved) {
-    let table = Table::of(resolved);
+    let table = Arc::new(Table::of(resolved));
+    let mut routes = routes(state);
+    routes.clone_from(&table);
     let now_s = df_fusion::now_s();
     for triangulation in &table.triangulations {
         let fix = resolved
@@ -87,11 +94,6 @@ pub(crate) fn reconcile(state: &AppState, resolved: &Resolved) {
             .and_then(|feed| state.gps.fix(&feed.source));
         df_fusion::guide(state, triangulation, fix, now_s);
     }
-    *state
-        .fusion
-        .routes
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Arc::new(table);
 }
 
 pub(crate) fn start(state: &AppState) {
@@ -128,7 +130,8 @@ async fn run(
                 }
                 Ok(_) => {}
                 Err(RecvError::Lagged(count)) => {
-                    tracing::warn!(count, "positions skipped by bearing routes; the next fix stands in");
+                    tracing::warn!(count, "positions skipped by bearing routes; guides read afresh");
+                    reconcile(&state, &state.resolved.current());
                 }
                 Err(RecvError::Closed) => break,
             },
@@ -218,16 +221,22 @@ fn lost(state: &AppState, count: u64) {
 }
 
 fn follow(state: &AppState, position: &str, fix: Option<&PositionFix>) {
-    let table = table(state);
     let now_s = df_fusion::now_s();
-    for guided in table.guided_by(position) {
-        match guided {
-            Guided::Triangulation(node) => df_fusion::guide(state, node, fix.cloned(), now_s),
-            Guided::Hunt(node) => {
-                if let Some(fix) = fix {
-                    pose_hunt(state, node, fix);
-                }
+    let table = {
+        let routes = routes(state);
+        for guided in routes.guided_by(position) {
+            if let Guided::Triangulation(node) = guided {
+                df_fusion::guide(state, node, fix.cloned(), now_s);
             }
+        }
+        routes.clone()
+    };
+    let Some(fix) = fix else {
+        return;
+    };
+    for guided in table.guided_by(position) {
+        if let Guided::Hunt(node) = guided {
+            pose_hunt(state, node, fix);
         }
     }
 }

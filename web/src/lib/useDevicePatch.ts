@@ -1,5 +1,5 @@
 import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useRef } from "react";
+import { useState } from "react";
 import { followOffset } from "../components/converter";
 import { patchNodeDevice, STATE_KEY } from "./api";
 import { cachedRadio } from "./nodeCache";
@@ -198,15 +198,12 @@ export function useDevicePatch(): {
     meta: { errors: (error) => (refusedByRadio(error) ? "log" : "toast") },
   });
 
-  const mutate = useRef(patchMut.mutateAsync);
-  useLayoutEffect(() => {
-    mutate.current = patchMut.mutateAsync;
-  });
-  const queue = useRef<((node: string, delta: DeviceSettings) => void) | null>(null);
-  queue.current ??= createPatchQueue((node, settings) => mutate.current({ node, settings }), {
-    show: (node, waiting) => showSettings(queryClient, node, waiting),
-    drained: () => void queryClient.invalidateQueries({ queryKey: STATE_KEY }),
-  });
+  const [queue] = useState(() =>
+    createPatchQueue((node, settings) => patchMut.mutateAsync({ node, settings }), {
+      show: (node, waiting) => showSettings(queryClient, node, waiting),
+      drained: () => void queryClient.invalidateQueries({ queryKey: STATE_KEY }),
+    }),
+  );
 
   const applyPatch = (node: string, delta: DeviceSettings): void => {
     const current = cachedRadio(queryClient, node);
@@ -215,7 +212,7 @@ export function useDevicePatch(): {
     }
     const followed = followOffset(current.settings, delta);
     showSettings(queryClient, node, followed);
-    queue.current?.(node, followed);
+    queue(node, followed);
   };
 
   const cachedSettings = (node: string): DeviceSettings | undefined =>

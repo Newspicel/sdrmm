@@ -879,6 +879,25 @@ fn a_reset_forgets_bearings_but_keeps_the_guide() {
 }
 
 #[test]
+fn a_guide_before_the_node_is_configured_is_kept() {
+    let hub = FusionHub::default();
+    assert!(hub.guide("cross", Some(&fix_at(HOME)), 0.0).is_none());
+    hub.configure("cross", &TriangulationParams::default());
+    let seen = hub
+        .observe("cross", &aimed("roof", HOME, 45.0, 3.0), 1.0, AT)
+        .expect("accepted");
+    assert!(!seen.state.no_guide_position);
+    assert!(seen.state.nav.is_some());
+    hub.guide("cross", None, 2.0);
+    hub.forget("cross");
+    hub.configure("cross", &TriangulationParams::default());
+    let unguided = hub
+        .observe("cross", &aimed("roof", HOME, 45.0, 3.0), 3.0, AT)
+        .expect("accepted");
+    assert!(unguided.state.no_guide_position);
+}
+
+#[test]
 fn a_frame_is_sent_at_most_once_a_second_with_the_north_row_first() {
     let target = geo::destination(HOME, 0.0, 4_000.0);
     let east = geo::destination(HOME, 90.0, 4_000.0);

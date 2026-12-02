@@ -129,7 +129,7 @@ repository = "https://github.com/newspicel/sdrmm"
 rust-version = "1.100"
 
 [workspace.dependencies]
-tun-rs = { version = "2.8.18", features = ["async"] }
+tun-rs = { version = "2.8.19", features = ["async"] }
 sdrmm-test-support = { path = "crates/test-support" }
 # Internal crates
 sdrmm-wire = { path = "crates/wire" }
@@ -197,14 +197,14 @@ tower-http = { version = "0.7", features = ["compression-gzip", "cors", "trace"]
 futures = "0.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "multipart", "rustls"] }
 rumqttc = { package = "rumqttc-v4-next", version = "0.34.0", default-features = false, features = ["use-rustls"] }
-url = "2.5.8"
+url = "2.5.9"
 openidconnect = { version = "4.1", default-features = false }
 tokio-postgres = { version = "0.7.18", default-features = false, features = ["runtime"] }
 tokio-postgres-rustls = "0.14"
 rustls-platform-verifier = "0.7"
-rustls-webpki = { version = "0.103.16", default-features = false }
-rustls-pki-types = { version = "1.15.1", default-features = false }
-mdns-sd = "0.21.7"
+rustls-webpki = { version = "0.103.17", default-features = false }
+rustls-pki-types = { version = "1.16.0", default-features = false }
+mdns-sd = "0.22.0"
 gethostname = "1.1.0"
 getrandom = "0.4.3"
 tokio-tungstenite = "0.30"
@@ -213,7 +213,7 @@ serialport = { version = "4.10.1", default-features = false }
 
 # MCP server (, §18): streamable HTTP mounted on the same axum app. `schemars` derives
 # the tool argument schemas and must match the version rmcp itself depends on.
-rmcp = { version = "3.9", features = ["server", "macros", "transport-streamable-http-server"] }
+rmcp = { version = "3.12", features = ["server", "macros", "transport-streamable-http-server"] }
 schemars = "1.2"
 
 # Serde + OpenAPI
@@ -236,10 +236,10 @@ libloading = "0.9"
 # DSP
 num-complex = { version = "0.4", features = ["bytemuck"] }
 rustfft = "6"
-tract-onnx = { version = "0.23.10", default-features = false }
+tract-onnx = { version = "0.23.11", default-features = false }
 realfft = "3"
-earshot = "1.2.2"
-mfsk-core = { version = "0.15.1", default-features = false, features = ["std", "fft-rustfft", "ft8", "ft4", "wspr", "internal-testing"] }
+earshot = "2.0.0"
+mfsk-core = { version = "0.17.0", default-features = false, features = ["std", "fft-rustfft", "ft8", "ft4", "wspr", "internal-testing"] }
 xng-mode-dsc = { git = "https://github.com/airframesio/xng", rev = "096c805278faa0a904de7d98066bf4cf395cb6c2" }
 xng-mode-stdc = { git = "https://github.com/airframesio/xng", rev = "096c805278faa0a904de7d98066bf4cf395cb6c2" }
 xng-mode-aero = { git = "https://github.com/airframesio/xng", rev = "096c805278faa0a904de7d98066bf4cf395cb6c2" }
@@ -255,8 +255,8 @@ wgpu = { version = "30", default-features = false, features = ["std", "parking_l
 
 # Audio (libopus via vendored build, )
 opus = "0.4"
-opusic-sys = "0.7.7"
-blip25-vocoder = { version = "1.0", default-features = false, features = ["decode"] }
+opusic-sys = "0.7.9"
+blip25-vocoder = { version = "1.1", default-features = false, features = ["decode"] }
 codec2 = "0.3.1"
 symphonia-core = "0.6.1"
 symphonia-bundle-mp3 = { version = "0.6.1", default-features = false, features = ["mp2"] }
@@ -284,7 +284,7 @@ base64 = "0.23"
 
 # Persistence
 rusqlite = { version = "0.41", features = ["bundled"] }
-jiff = "0.2"
+jiff = "1.0"
 dirs = "7"
 
 # Static asset embedding
@@ -306,9 +306,9 @@ block2 = { version = "0.6.2", default-features = false, features = ["std"] }
 
 # Windows scheduling: threads there start at the priority of everything else on the machine, and
 # a capture thread that waits its turn loses USB transfers.
-windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_System_Threading"] }
 
-uniffi = { version = "0.32.2", default-features = false }
+uniffi = { version = "0.33.0", default-features = false }
 qrcodegen = "1.8.0"
 
 # Errors / logging / util
@@ -323,7 +323,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 arc-swap = "1"
 clap = { version = "4", features = ["derive", "env"] }
 # Cross-platform file events for `cargo xtask dev`; xtask only.
-notify = "8.2.2"
+notify = "9.0.0"
 # Function spans for the `cargo xtask check` size report; xtask only.
 syn = { version = "3", default-features = false, features = ["full", "parsing", "visit"] }
 proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
@@ -335,7 +335,7 @@ ctor = "1.0.14"
 
 criterion = "0.8"
 
-resvg = { version = "0.49", default-features = false }
+resvg = { version = "0.50", default-features = false }
 
 # PNG encoding for the captured-picture store; the same version resvg already pulls in.
 png = { version = "0.18", default-features = false }

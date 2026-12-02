@@ -83,6 +83,9 @@ pub(crate) struct NoTriangulation(pub(crate) String);
 #[derive(Default)]
 pub(crate) struct FusionHub {
     nodes: Mutex<HashMap<String, NodeFusion>>,
+    /// The last guide position each node was given, kept apart from its fusion so a guide
+    /// that lands before the patch configures the node is still there when it does.
+    guides: Mutex<HashMap<String, PositionFix>>,
     queue: OnceLock<SyncSender<Job>>,
     pub(crate) routes: Mutex<Arc<fusion_routes::Table>>,
 }
@@ -570,10 +573,18 @@ impl FusionHub {
     }
 
     pub(crate) fn configure(&self, node: &str, params: &TriangulationParams) {
-        self.lock()
-            .entry(node.to_owned())
-            .and_modify(|fusion| fusion.configure(params))
-            .or_insert_with(|| NodeFusion::new(params));
+        let mut nodes = self.lock();
+        if let Some(fusion) = nodes.get_mut(node) {
+            fusion.configure(params);
+            return;
+        }
+        let mut fusion = NodeFusion::new(params);
+        fusion.guided = self.held_guides().get(node).cloned();
+        nodes.insert(node.to_owned(), fusion);
+    }
+
+    fn held_guides(&self) -> MutexGuard<'_, HashMap<String, PositionFix>> {
+        self.guides.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn observe(
@@ -595,9 +606,14 @@ impl FusionHub {
         fix: Option<&PositionFix>,
         now_s: f64,
     ) -> Option<FusionOutcome> {
-        self.lock()
-            .get_mut(node)
-            .map(|fusion| fusion.guide(fix, now_s))
+        let mut nodes = self.lock();
+        let mut guides = self.held_guides();
+        match fix {
+            Some(fix) => guides.insert(node.to_owned(), fix.clone()),
+            None => guides.remove(node),
+        };
+        drop(guides);
+        nodes.get_mut(node).map(|fusion| fusion.guide(fix, now_s))
     }
 
     pub(crate) fn state(&self, node: &str) -> Option<DfFusionState> {

@@ -1,4 +1,4 @@
-import { useStore } from "@xyflow/react";
+import { useViewportStore } from "@xyflow/react";
 import { useMemo } from "react";
 
 const BASE_STEP = 24;
@@ -16,6 +16,6 @@ export function gridStep(zoom: number): number {
 }
 
 export function useGridStep(): { step: number; snap: [number, number] } {
-  const step = useStore((state) => gridStep(state.transform[2]));
+  const step = useViewportStore((state) => gridStep(state.transform[2]));
   return useMemo(() => ({ step, snap: [step, step] }), [step]);
 }

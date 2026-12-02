@@ -16,8 +16,9 @@ const DECIMATOR_CUTOFF: f64 = 0.45 / DECIMATION as f64;
 const SPEECH_SCORE: f32 = 0.5;
 const SPEECH_FRAMES: usize = 3;
 
-/// earshot scores its first frames high on any input while its state settles.
-const WARMUP_FRAMES: usize = 8;
+/// earshot 2 scores its first frames high on any input while its recurrent state settles,
+/// about 17 frames on steady noise.
+const WARMUP_FRAMES: usize = 24;
 
 /// Opens on loud, speech-like blocks and closes `hang_ms` after the last one.
 pub struct VoiceGate {
@@ -87,7 +88,8 @@ impl VoiceGate {
         while self.pending.len() - used >= DETECTOR_FRAME {
             let score = self
                 .detector
-                .predict_f32(&self.pending[used..used + DETECTOR_FRAME]);
+                .predict(&self.pending[used..used + DETECTOR_FRAME])
+                .as_f32();
             self.recent[self.next_slot] = score;
             self.next_slot = (self.next_slot + 1) % SPEECH_FRAMES;
             self.frames_seen = self.frames_seen.saturating_add(1);

@@ -145,7 +145,7 @@ fn system_time(at: Option<jiff::Timestamp>) -> [u8; 16] {
     let Some(at) = at else {
         return out;
     };
-    let civil = at.to_zoned(jiff::tz::TimeZone::UTC).datetime();
+    let civil = at.to_zoned_datetime(jiff::tz::TimeZone::UTC).datetime();
     let fields = [
         u16::try_from(civil.year()).unwrap_or(0),
         u16::try_from(civil.month()).unwrap_or(0),

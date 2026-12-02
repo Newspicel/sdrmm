@@ -247,7 +247,7 @@ fn certificate(
     let mut params = rcgen::CertificateParams::new(names.to_vec())?;
     params.distinguished_name = distinguished_name();
     let today = jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
         .date();
     let from = today.saturating_sub(jiff::Span::new().days(1));
     let until = today.saturating_add(jiff::Span::new().days(valid_days));

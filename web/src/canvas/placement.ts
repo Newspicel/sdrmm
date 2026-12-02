@@ -1,4 +1,10 @@
-import { type Node, type Rect, useReactFlow, useStoreApi, type Viewport } from "@xyflow/react";
+import {
+  type Node,
+  type Rect,
+  useReactFlow,
+  useReactFlowStoreApi,
+  type Viewport,
+} from "@xyflow/react";
 import { useCallback } from "react";
 import { uiScale } from "../lib/prefs";
 import type { PatchGraph, Position } from "../lib/types";
@@ -33,7 +39,7 @@ const VIEW_SLACK = 0.5;
 
 export function useNodePlacement(): (graph: PatchGraph, of: Faced) => Position {
   const flow = useReactFlow();
-  const store = useStoreApi();
+  const store = useReactFlowStoreApi().viewportStore;
   const reveal = useReveal();
 
   return useCallback(
@@ -64,7 +70,7 @@ export function useNodePlacement(): (graph: PatchGraph, of: Faced) => Position {
 /** Zooms out just enough that `face`, in flow coordinates, joins what is on screen. */
 export function useReveal(): (face: PlacementRect) => void {
   const flow = useReactFlow();
-  const store = useStoreApi();
+  const store = useReactFlowStoreApi().viewportStore;
 
   return useCallback(
     (face) => {
@@ -132,7 +138,7 @@ export class PanelSlide {
 
 function onScreen(
   flow: ReturnType<typeof useReactFlow>,
-  store: ReturnType<typeof useStoreApi>,
+  store: ReturnType<typeof useReactFlowStoreApi>["viewportStore"],
 ): PlacementRect {
   const { width, height } = store.getState();
   const { x, y, zoom } = flow.getViewport();

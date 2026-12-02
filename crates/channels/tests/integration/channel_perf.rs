@@ -1,12 +1,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::time::{Duration, Instant};
+
 use num_complex::Complex;
 use sdrmm_decoder::{Channel, ChannelCtx, ChannelOutputs, Tally};
 use sdrmm_modem_test_support::ber::perf::{
     CALIBRATION_BENCH, PerfBaseline, REGRESSION_FRACTION, compare_perf, host_id, load_baselines,
     missing_host_baseline, rows_for_host, save_baselines,
 };
-use sdrmm_test_support::{assert_no_alloc, measure_throughput};
+use sdrmm_test_support::{assert_no_alloc, measure_throughput, measure_throughput_over};
 
 use sdrmm_wire::{ChannelParams, ChannelSettings};
 
@@ -33,6 +35,9 @@ const NOISE_AMPLITUDE: f32 = 0.1;
 /// Past this many times real time a timed batch lasts microseconds, so its figure is the
 /// timer's and the scheduler's rather than the channel's. Such rows are printed, not gated.
 const GATED_REALTIME_CEILING: f64 = 100_000.0;
+/// How long a gated row's timed batches run in all, so one burst of a neighbour on a shared
+/// runner cannot slow every batch of a fast row.
+const TIMED_SPAN: Duration = Duration::from_millis(100);
 const RECORD_COMMAND: &str = "cargo test -p sdrmm-channels --release --test integration -- \
      --ignored --exact channel_perf::write_perf_baseline";
 
@@ -88,9 +93,13 @@ fn survey() -> Vec<Row> {
         sdrmm_modem::synth::add_noise(&mut iq, 0x5EED, NOISE_AMPLITUDE);
         let mut outputs = ChannelOutputs::default();
         drive(rx.as_mut(), &iq, &mut outputs);
-        let msamples_per_s = measure_throughput(
+        let start = Instant::now();
+        drive(rx.as_mut(), &iq, &mut outputs);
+        let span = timed_span(seconds, start.elapsed().as_secs_f64());
+        let msamples_per_s = measure_throughput_over(
             if seconds > 1.0 { 1 } else { BATCH_ITERS },
             iq.len() as u64,
+            span,
             || {
                 drive(rx.as_mut(), &iq, &mut outputs);
             },
@@ -103,6 +112,25 @@ fn survey() -> Vec<Row> {
         });
     }
     rows
+}
+
+/// [`TIMED_SPAN`] for a row whose one pass over `seconds` of input runs below the
+/// [`GATED_REALTIME_CEILING`]. A faster row keeps its five short batches, so a weak-signal
+/// channel's batches stay inside one decode slot.
+fn timed_span(seconds: f64, one_pass: f64) -> Duration {
+    if seconds / one_pass < GATED_REALTIME_CEILING {
+        TIMED_SPAN
+    } else {
+        Duration::ZERO
+    }
+}
+
+#[test]
+fn only_a_gated_row_times_over_the_span() {
+    assert_eq!(timed_span(0.1, 40e-6), TIMED_SPAN);
+    assert_eq!(timed_span(4.0, 1e-3), TIMED_SPAN);
+    assert_eq!(timed_span(0.1, 1e-7), Duration::ZERO);
+    assert_eq!(timed_span(0.1, 0.0), Duration::ZERO);
 }
 
 #[test]

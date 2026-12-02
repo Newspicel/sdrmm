@@ -161,7 +161,8 @@ fn a_recorded_slow_period_reads_its_frame_on_the_utc_grid() {
         4,
     );
     let period: jiff::Timestamp = "2026-11-07T15:00:00Z".parse().unwrap();
-    let captured = std::time::SystemTime::from(period) - std::time::Duration::from_secs(4);
+    let captured = std::time::SystemTime::try_from(period).expect("in range")
+        - std::time::Duration::from_secs(4);
     let mut channel = Js8Channel::new(
         ChannelCtx::at(INPUT_RATE_HZ),
         settings(ChannelParams::new("js8", &WsjtParams::default()).expect("js8 settings")),

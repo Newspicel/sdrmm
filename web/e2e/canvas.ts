@@ -155,6 +155,8 @@ export async function dragWire(page: Page, from: Locator, to: Locator): Promise<
   throw new Error("the wire never landed");
 }
 
+/** Right-clicks a whole pixel of the wire: the browser rounds a click, and a pixel off another
+ * wire may lie on top. */
 export async function deleteWire(page: Page, key: string): Promise<void> {
   const edge = page.locator(`.react-flow__edge[data-id="${key}"]`);
   const exposed = await edge
@@ -170,9 +172,11 @@ export async function deleteWire(page: Page, key: string): Promise<void> {
         const offset = (step % 2 === 0 ? 1 : -1) * Math.ceil(step / 2);
         const along = path.getPointAtLength((length * (steps / 2 + offset)) / steps);
         const at = new DOMPoint(along.x, along.y).matrixTransform(screen);
-        const hit = document.elementFromPoint(at.x, at.y);
+        const x = Math.round(at.x);
+        const y = Math.round(at.y);
+        const hit = document.elementFromPoint(x, y);
         if (hit?.closest(".react-flow__edge")?.getAttribute("data-id") === id) {
-          return { x: at.x, y: at.y };
+          return { x, y };
         }
       }
       return null;

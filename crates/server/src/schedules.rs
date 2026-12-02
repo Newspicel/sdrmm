@@ -121,7 +121,7 @@ fn state_at(
     zone: &TimeZone,
     now: Timestamp,
 ) -> (bool, Option<Timestamp>) {
-    let mut stretches = stretches(windows, zone, now.to_zoned(zone.clone()).date());
+    let mut stretches = stretches(windows, zone, now.to_zoned_datetime(zone.clone()).date());
     stretches.sort_unstable();
     let mut end: Option<Timestamp> = None;
     for &(start, stop) in &stretches {
@@ -172,7 +172,7 @@ fn at(day: Date, minute: u16, zone: &TimeZone) -> Option<Timestamp> {
     let hour = i8::try_from(minute / 60).ok()?;
     let minute = i8::try_from(minute % 60).ok()?;
     day.at(hour, minute, 0, 0)
-        .to_zoned(zone.clone())
+        .to_zoned_datetime(zone.clone())
         .ok()
         .map(|zoned| zoned.timestamp())
 }

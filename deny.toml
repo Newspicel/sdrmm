@@ -19,6 +19,7 @@ ignore = [
     { id = "RUSTSEC-2026-0208", reason = "libcrux-sha3 0.0.8 via songbird's DAVE, whose P-256 suite never uses SHAKE-256" },
     { id = "RUSTSEC-2026-0212", reason = "libcrux-secrets 0.0.5 via songbird's DAVE, pinned by hpke-rs 0.6" },
     { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 via elliptic-curve 0.13, pinned by songbird and tsclient-rs" },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1 via ed25519-dalek 2, pinned by songbird and tsclient-rs; its AVX-512 backend needs nightly, and releases build on stable" },
 ]
 
 [licenses]

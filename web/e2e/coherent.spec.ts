@@ -222,7 +222,9 @@ test("refuses a lane already in another array", async ({ page }) => {
   await expect(second).toHaveCount(1);
   await fitPatch(page);
   await dropWire(page, port(face(page, "kraken"), "iq2"), port(second, "lane"));
-  await expect(page.getByText(/that lane is in/i)).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Notifications" }).getByText(/that lane is in/i),
+  ).toBeVisible();
   await expect(
     page.locator(`.react-flow__edge[data-id="kraken.iq2->${await idOf(second)}.lane"]`),
   ).toHaveCount(0);

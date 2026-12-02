@@ -1571,7 +1571,7 @@ mod tests {
     #[test]
     fn a_known_capture_time_puts_decodes_on_the_utc_grid() {
         let first_slot: jiff::Timestamp = "2026-11-07T14:59:45Z".parse().unwrap();
-        let captured = SystemTime::from(first_slot) - Duration::from_secs(1);
+        let captured = SystemTime::try_from(first_slot).expect("in range") - Duration::from_secs(1);
         let iq = fading_station("CQ K1ABC FN42", &[Some(-10.0), Some(-10.0)]);
         let timed = messages(&iq, Some(captured));
         let slots: Vec<&str> = timed.iter().filter_map(|m| m.slot.as_deref()).collect();

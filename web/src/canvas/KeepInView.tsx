@@ -1,9 +1,12 @@
-import { useReactFlow, useStore, useStoreApi } from "@xyflow/react";
+import {
+  type NodesStore,
+  useNodesStore,
+  useReactFlow,
+  useReactFlowStoreApi,
+  useViewportStore,
+} from "@xyflow/react";
 import { useEffect, useLayoutEffect } from "react";
 import { type PanelSlide, type PlacementRect, sameView, useReveal } from "./placement";
-
-type FlowState = Parameters<Parameters<typeof useStore>[0]>[0];
-type FlowStore = ReturnType<typeof useStoreApi>;
 
 const added = new Set<string>();
 
@@ -21,11 +24,11 @@ export function revealWhenInspected(node: string): void {
 export function KeepInView({ node, slide }: { node: string | null; slide: PanelSlide }) {
   const reveal = useReveal();
   const flow = useReactFlow();
-  const store = useStoreApi();
-  const paneWidth = useStore((state) => state.width);
-  const paneHeight = useStore((state) => state.height);
-  const width = useStore((state) => measured(state, node)?.width);
-  const height = useStore((state) => measured(state, node)?.height);
+  const { nodesStore, optionsStore } = useReactFlowStoreApi();
+  const paneWidth = useViewportStore((state) => state.width);
+  const paneHeight = useViewportStore((state) => state.height);
+  const width = useNodesStore((state) => measured(state, node)?.width);
+  const height = useNodesStore((state) => measured(state, node)?.height);
   const sized = width !== undefined && height !== undefined;
 
   useEffect(
@@ -39,32 +42,34 @@ export function KeepInView({ node, slide }: { node: string | null; slide: PanelS
 
   useLayoutEffect(() => {
     const now = flow.getViewport();
-    const face = node === null || !sized || added.has(node) ? null : faceOf(store.getState(), node);
-    const to = slide.settle(now, face, shownWidth(store, paneWidth), store.getState().minZoom);
+    const face =
+      node === null || !sized || added.has(node) ? null : faceOf(nodesStore.getState(), node);
+    const options = optionsStore.getState();
+    const to = slide.settle(now, face, shownWidth(options.domNode, paneWidth), options.minZoom);
     if (!sameView(now, to)) {
       void flow.setViewport(to);
     }
-  }, [node, sized, paneWidth, slide, flow, store]);
+  }, [node, sized, paneWidth, slide, flow, nodesStore, optionsStore]);
 
   useEffect(() => {
     if (node === null || !added.has(node) || paneWidth <= 0 || paneHeight <= 0) {
       return;
     }
-    const at = store.getState().nodeLookup.get(node)?.internals.positionAbsolute;
+    const at = nodesStore.getState().nodeLookup.get(node)?.internals.positionAbsolute;
     if (at === undefined || width === undefined || height === undefined) {
       return;
     }
     reveal({ x: at.x, y: at.y, w: width, h: height });
-  }, [node, paneWidth, paneHeight, width, height, reveal, store]);
+  }, [node, paneWidth, paneHeight, width, height, reveal, nodesStore]);
 
   return null;
 }
 
-function measured(state: FlowState, id: string | null) {
+function measured(state: NodesStore, id: string | null) {
   return id === null ? undefined : state.nodeLookup.get(id)?.measured;
 }
 
-function faceOf(state: FlowState, id: string): PlacementRect | null {
+function faceOf(state: NodesStore, id: string): PlacementRect | null {
   const held = state.nodeLookup.get(id);
   const size = held?.measured;
   if (held === undefined || size?.width === undefined || size.height === undefined) {
@@ -75,6 +80,6 @@ function faceOf(state: FlowState, id: string): PlacementRect | null {
 }
 
 /** The pane as laid out now: the store hears of a new width a frame after the inspector opens. */
-function shownWidth(store: FlowStore, known: number): number {
-  return store.getState().domNode?.getBoundingClientRect().width ?? known;
+function shownWidth(pane: HTMLDivElement | null, known: number): number {
+  return pane?.getBoundingClientRect().width ?? known;
 }

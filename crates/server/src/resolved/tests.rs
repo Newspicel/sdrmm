@@ -389,7 +389,8 @@ async fn catching_up_waits_for_a_slow_part_to_run_on_the_new_patch() {
         std::thread::sleep(std::time::Duration::from_millis(300));
         counted.fetch_add(1, Ordering::AcqRel);
     });
-    until("the part never ran", || steps.load(Ordering::Acquire) == 1).await;
+    until("the part never ran", || state.resolved.ran("slow")).await;
+    assert_eq!(steps.load(Ordering::Acquire), 1);
 
     let workspace = store
         .create_workspace("bench", &snapshot(&["voice"]))

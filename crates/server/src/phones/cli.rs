@@ -69,7 +69,7 @@ fn local_time(at: &str) -> String {
     at.parse::<Timestamp>().map_or_else(
         |_| at.to_owned(),
         |at| {
-            at.to_zoned(TimeZone::system())
+            at.to_zoned_datetime(TimeZone::system())
                 .strftime("%H:%M")
                 .to_string()
         },

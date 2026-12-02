@@ -508,8 +508,7 @@ impl Keeper {
     fn splice(&mut self) {
         let now = jiff::Timestamp::now();
         let lost = (now - self.epoch.instant_of(self.next))
-            .total(jiff::Unit::Second)
-            .unwrap_or(0.0)
+            .as_secs_f64()
             .max(0.0);
         self.marks.push(FeedMark::Gap {
             at: self.next,
@@ -1112,7 +1111,7 @@ mod tests {
             .expect("stamped")
             .parse()
             .expect("a timestamp");
-        let back = (asked - stamp).total(jiff::Unit::Second).expect("seconds");
+        let back = (asked - stamp).as_secs_f64();
         assert!(
             (0.5..2.0).contains(&back),
             "one second of history was stamped {back} s before the press"

@@ -11,7 +11,7 @@ pub mod xng;
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 thread_local! {
@@ -114,19 +114,58 @@ pub fn assert_no_alloc(label: &str, f: impl FnOnce()) {
 pub const TIMED_BATCHES: usize = 5;
 
 #[must_use]
-pub fn measure_throughput(iters: u64, samples_per_iter: u64, mut f: impl FnMut()) -> f64 {
+pub fn measure_throughput(iters: u64, samples_per_iter: u64, f: impl FnMut()) -> f64 {
+    measure_throughput_over(iters, samples_per_iter, Duration::ZERO, f)
+}
+
+/// Like [`measure_throughput`], timing batches until `span` passed, at least [`TIMED_BATCHES`]
+/// of them. Five short batches fit inside one burst of a neighbour on a shared runner; batches
+/// spread over a longer span let the best one miss it.
+#[must_use]
+pub fn measure_throughput_over(
+    iters: u64,
+    samples_per_iter: u64,
+    span: Duration,
+    mut f: impl FnMut(),
+) -> f64 {
     for _ in 0..iters {
         f();
     }
     let samples = (iters as f64) * (samples_per_iter as f64);
     let mut best = 0.0f64;
-    for _ in 0..TIMED_BATCHES {
+    let began = Instant::now();
+    let mut batches = 0;
+    while batches < TIMED_BATCHES || began.elapsed() < span {
         let start = Instant::now();
         for _ in 0..iters {
             f();
         }
         let elapsed = start.elapsed().as_secs_f64().max(1e-9);
         best = best.max(samples / elapsed / 1e6);
+        batches += 1;
     }
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batches_run_on_until_the_span_passed() {
+        let mut calls = 0;
+        let span = Duration::from_millis(20);
+        let began = Instant::now();
+        let rate = measure_throughput_over(2, 1, span, || {
+            calls += 1;
+            std::thread::sleep(Duration::from_millis(1));
+        });
+        assert!(began.elapsed() >= span);
+        assert!(calls > 2 * (TIMED_BATCHES + 1), "{calls}");
+        assert!(rate > 0.0);
+
+        let mut calls = 0;
+        let _ = measure_throughput(3, 1, || calls += 1);
+        assert_eq!(calls, 3 * (TIMED_BATCHES + 1));
+    }
 }

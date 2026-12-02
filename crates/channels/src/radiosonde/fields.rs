@@ -96,12 +96,12 @@ pub(crate) fn civil_time(
     second: i8,
 ) -> Option<String> {
     let civil = DateTime::new(year, month, day, hour, minute, second, 0).ok()?;
-    let stamp = civil.to_zoned(TimeZone::UTC).ok()?.timestamp();
+    let stamp = civil.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp();
     Some(stamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
 pub(crate) fn today_at(hour: u8, minute: u8, second: u8) -> Option<String> {
-    let now = Timestamp::now().to_zoned(TimeZone::UTC);
+    let now = Timestamp::now().to_zoned_datetime(TimeZone::UTC);
     let seconds_now = i64::from(now.hour()) * 3_600 + i64::from(now.minute()) * 60;
     let seconds_then = i64::from(hour) * 3_600 + i64::from(minute) * 60;
     let shift_days = match seconds_then - seconds_now {

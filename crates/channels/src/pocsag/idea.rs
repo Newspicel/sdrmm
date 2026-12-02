@@ -82,7 +82,7 @@ impl Civil {
     pub(crate) fn local(at: SystemTime) -> Self {
         let zoned = jiff::Timestamp::try_from(at)
             .unwrap_or_default()
-            .to_zoned(jiff::tz::TimeZone::system());
+            .to_zoned_datetime(jiff::tz::TimeZone::system());
         let field = |value: i64| u8::try_from(value).unwrap_or(0);
         Self {
             year: field(i64::from(zoned.year()).rem_euclid(100)),

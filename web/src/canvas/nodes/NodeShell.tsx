@@ -1,4 +1,4 @@
-import { Handle, NodeResizer, Position, useStoreApi } from "@xyflow/react";
+import { Handle, NodeResizer, Position, useReactFlowStoreApi } from "@xyflow/react";
 import { CircleAlert, Maximize2, Minimize2, Pin, SlidersHorizontal, X } from "lucide-react";
 import {
   createContext,
@@ -506,7 +506,7 @@ function useHandleRefresh(
   container: RefObject<HTMLDivElement | null>,
   onCanvas: boolean,
 ): void {
-  const store = useStoreApi();
+  const { optionsStore } = useReactFlowStoreApi();
   const handles = handleSignature(ports);
   const placement = Object.entries(anchors)
     .map(([port, top]) => `${port}@${Math.round(top)}`)
@@ -516,10 +516,10 @@ function useHandleRefresh(
     if (!onCanvas || nodeElement == null || (handles === "" && placement === "")) {
       return;
     }
-    store.getState().updateNodeInternals(new Map([[id, { id, nodeElement, force: true }]]), {
+    optionsStore.getState().updateNodeInternals(new Map([[id, { id, nodeElement, force: true }]]), {
       triggerFitView: false,
     });
-  }, [id, handles, placement, container, onCanvas, store]);
+  }, [id, handles, placement, container, onCanvas, optionsStore]);
 }
 
 function useRemoveNode(node: PatchNode): () => void {

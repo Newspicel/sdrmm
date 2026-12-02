@@ -123,6 +123,14 @@ async function overhang(row: Locator): Promise<number> {
   });
 }
 
+/** Pans the canvas so `face` reaches past its right edge, as an operator leaves a face cut off. */
+async function pushPastEdge(page: Page, face: Locator): Promise<void> {
+  const box = await face.boundingBox();
+  if (box === null) throw new Error("no face to push");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height + 30);
+  await page.mouse.wheel(-200, 0);
+}
+
 /** Where the canvas sits right after the row comes into view, before a frame could put it back. */
 async function canvasScrollOnReveal(row: Locator): Promise<number[]> {
   return row.evaluate((element) => {
@@ -192,7 +200,8 @@ test("windows 5000 log rows and keeps the reader's place", async ({ page }) => {
     await expect(picked).toHaveAttribute("aria-expanded", "true");
     expect(await rows.count()).toBeLessThan(DRAWN_MAX);
     await scrollTo(scroller, 0);
-    expect(await overhang(picked)).toBeGreaterThan(0);
+    await pushPastEdge(page, log);
+    await expect.poll(() => overhang(picked)).toBeGreaterThan(0);
     expect(await canvasScrollOnReveal(picked)).toEqual([0, 0]);
     await expect(detail).toBeInViewport();
 

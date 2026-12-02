@@ -312,9 +312,68 @@ fn test(root: &Path, runs: &[TestRun]) -> Result<()> {
         std::env::var(SIMULATOR_ENV).ok().as_deref(),
     ))?;
     for run in runs {
-        run_tests(root, &udid, run, &[])?.require_tests(&run.selection)?;
+        let bundle = result_bundle(root, run.label)?;
+        let counts = match run_tests(root, &udid, run, &bundle, &[]) {
+            Err(error) if run.retry => rerun_failed(root, &udid, &bundle, error)?,
+            outcome => outcome?,
+        };
+        counts.require_tests(&run.selection)?;
     }
     Ok(())
+}
+
+/// xcodebuild retries a failed test but not one whose runner crashed, as when the simulator's
+/// testmanagerd hangs and is killed; a rebooted simulator gives those one more go.
+fn rerun_failed(root: &Path, udid: &str, bundle: &str, error: anyhow::Error) -> Result<Counts> {
+    let tree = match xcresult(bundle, "tests") {
+        Ok(tree) => tree,
+        Err(read) => return Err(error.context(read)),
+    };
+    let failed = failed_tests(&tree)?;
+    if failed.is_empty() {
+        return Err(error);
+    }
+    println!(
+        "{error:#}\nrerunning {} on a rebooted simulator",
+        failed.join(", ")
+    );
+    crate::run("xcrun", &["simctl", "shutdown", udid], root)?;
+    boot(root, udid)?;
+    let rerun = TestRun {
+        label: "ui-rerun",
+        selection: failed,
+        retry: true,
+    };
+    run_tests(root, udid, &rerun, &result_bundle(root, rerun.label)?, &[])
+}
+
+fn failed_tests(tree: &serde_json::Value) -> Result<Vec<String>> {
+    let mut failed = Vec::new();
+    collect_failed(&tree["testNodes"], &mut failed)?;
+    Ok(failed)
+}
+
+fn collect_failed(nodes: &serde_json::Value, failed: &mut Vec<String>) -> Result<()> {
+    for node in nodes.as_array().into_iter().flatten() {
+        if node["nodeType"] == "Test Case" {
+            if node["result"] == "Failed" {
+                failed.push(test_id(node)?);
+            }
+        } else {
+            collect_failed(&node["children"], failed)?;
+        }
+    }
+    Ok(())
+}
+
+/// `test://com.apple.xcode/<project>/<bundle>/<class>/<method>` to the
+/// `<bundle>/<class>/<method>` that `-only-testing` takes.
+fn test_id(node: &serde_json::Value) -> Result<String> {
+    let url = node["nodeIdentifierURL"].as_str().unwrap_or_default();
+    url.strip_prefix("test://com.apple.xcode/")
+        .and_then(|path| path.split_once('/'))
+        .map(|(_, id)| id.to_owned())
+        .with_context(|| format!("failed test without a test id: {node}"))
 }
 
 fn e2e(root: &Path) -> Result<()> {
@@ -333,21 +392,29 @@ fn e2e(root: &Path) -> Result<()> {
         selection: vec![e2e::SELECTION.to_owned()],
         retry: false,
     };
-    let counts = run_tests(root, &udid, &run, &env)?;
+    let counts = run_tests(root, &udid, &run, &result_bundle(root, run.label)?, &env)?;
     drop(server);
     counts.require_passed(&run.selection)
 }
 
-fn run_tests(root: &Path, udid: &str, run: &TestRun, env: &[(&str, &str)]) -> Result<Counts> {
-    let label = run.label;
+fn result_bundle(root: &Path, label: &str) -> Result<String> {
     let results = target_dir(root).join("ios/results");
     std::fs::create_dir_all(&results).with_context(|| format!("create {}", results.display()))?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .context("clock before 1970")?
         .as_secs();
+    Ok(display(&results.join(format!("{label}-{stamp}.xcresult"))))
+}
+
+fn run_tests(
+    root: &Path,
+    udid: &str,
+    run: &TestRun,
+    bundle: &str,
+    env: &[(&str, &str)],
+) -> Result<Counts> {
     let destination = format!("platform=iOS Simulator,id={udid}");
-    let bundle = display(&results.join(format!("{label}-{stamp}.xcresult")));
     let only: Vec<String> = run
         .selection
         .iter()
@@ -357,7 +424,7 @@ fn run_tests(root: &Path, udid: &str, run: &TestRun, env: &[(&str, &str)]) -> Re
         "-destination",
         &destination,
         "-resultBundlePath",
-        &bundle,
+        bundle,
         "-parallel-testing-enabled",
         "NO",
         "-collect-test-diagnostics",
@@ -369,9 +436,9 @@ fn run_tests(root: &Path, udid: &str, run: &TestRun, env: &[(&str, &str)]) -> Re
     args.extend(only.iter().map(String::as_str));
     args.push("test-without-building");
     let ran = xcodebuild(root, &args, env);
-    let counts = results_summary(&bundle);
+    let counts = xcresult(bundle, "summary").and_then(|summary| Counts::from_summary(&summary));
     if let Ok(counts) = &counts {
-        println!("{label}: {counts}");
+        println!("{}: {counts}", run.label);
     }
     ran?;
     counts
@@ -427,13 +494,13 @@ impl std::fmt::Display for Counts {
     }
 }
 
-fn results_summary(bundle: &str) -> Result<Counts> {
+fn xcresult(bundle: &str, report: &str) -> Result<serde_json::Value> {
     let output = Command::new("xcrun")
         .args([
             "xcresulttool",
             "get",
             "test-results",
-            "summary",
+            report,
             "--path",
             bundle,
         ])
@@ -443,9 +510,7 @@ fn results_summary(bundle: &str) -> Result<Counts> {
         output.status.success(),
         "`xcresulttool` could not read {bundle}"
     );
-    let summary: serde_json::Value =
-        serde_json::from_slice(&output.stdout).context("parse `xcresulttool` output")?;
-    Counts::from_summary(&summary)
+    serde_json::from_slice(&output.stdout).context("parse `xcresulttool` output")
 }
 
 fn ensure_simulator(simulator: &Simulator) -> Result<String> {
@@ -637,6 +702,36 @@ mod tests {
         let error =
             Counts::from_summary(&serde_json::json!({"passedTests": 1})).expect_err("missing keys");
         assert!(error.to_string().contains("failedTests"), "{error}");
+    }
+
+    #[test]
+    fn failed_tests_are_named_for_only_testing() {
+        let case = |name: &str, result: &str| {
+            serde_json::json!({
+                "nodeType": "Test Case",
+                "nodeIdentifierURL": format!("test://com.apple.xcode/SDRmm/SDRmmUITests/{name}"),
+                "result": result,
+                "children": [{"nodeType": "Failure Message", "result": "Failed"}]
+            })
+        };
+        let suite = serde_json::json!({
+            "nodeType": "Test Suite",
+            "result": "Failed",
+            "children": [
+                case("DfDriveUITests/testClearAsksConfirmation", "Failed"),
+                case("DfDriveUITests/testRoseAndGuidance", "Passed"),
+                case("EndToEndUITests/testPairAndHuntAgainstServer", "Skipped"),
+            ]
+        });
+        let tree =
+            serde_json::json!({"testNodes": [{"nodeType": "Test Plan", "children": [suite]}]});
+        assert_eq!(
+            failed_tests(&tree).expect("ids"),
+            vec!["SDRmmUITests/DfDriveUITests/testClearAsksConfirmation".to_owned()]
+        );
+        let nameless =
+            serde_json::json!({"testNodes": [{"nodeType": "Test Case", "result": "Failed"}]});
+        failed_tests(&nameless).expect_err("a failure must not be dropped");
     }
 
     #[test]

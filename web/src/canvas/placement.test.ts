@@ -23,7 +23,7 @@ const store = vi.hoisted(() => ({
 
 vi.mock("@xyflow/react", () => ({
   useReactFlow: () => flow,
-  useStoreApi: () => store,
+  useReactFlowStoreApi: () => ({ viewportStore: store }),
 }));
 vi.mock("react", () => ({ useCallback: (callback: unknown) => callback }));
 

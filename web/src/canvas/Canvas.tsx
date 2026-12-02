@@ -67,7 +67,7 @@ export interface FlowData extends Record<string, unknown> {
   node: PatchNode;
 }
 
-const FIT_VIEW = { padding: 0.12, maxZoom: 1 } as const;
+const FIT_VIEW = { padding: "5%", maxZoom: 1 } as const;
 const MIN_ZOOM = 0.15;
 const MAX_ZOOM = 2;
 const IS_ZOOM = within(MIN_ZOOM, MAX_ZOOM);

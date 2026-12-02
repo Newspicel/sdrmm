@@ -23,3 +23,7 @@ minimumReleaseAgeExclude:
 
 allowBuilds:
   '@scarf/scarf': false
+
+permissions:
+  "@ui-sdk/core":
+    skills: false
