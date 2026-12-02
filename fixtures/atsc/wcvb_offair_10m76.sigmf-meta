@@ -1,0 +1,21 @@
+{
+  "global": {
+    "core:datatype": "ci16_le",
+    "core:version": "1.2.6",
+    "core:sample_rate": 10762237.762237763,
+    "core:recorder": "SDRmm",
+    "core:description": "WCVB-TV Boston 8-VSB off air, from the MathWorks ATSC data set"
+  },
+  "captures": [
+    {
+      "core:sample_start": 0
+    }
+  ],
+  "annotations": [
+    {
+      "core:sample_start": 0,
+      "core:sample_count": 3231794,
+      "core:comment": "WCVB_Captured_IQ_int8.dat (sha256 5a77ccd2e5fc2b86efdeaf96c1ea1c485e1154551c0a9826cdf8eba414efcfb9), 0.3 s from 4.0 s, int8 at 12500000 S/s resampled with crates/modem-test-support/scripts/atsc_fixture.py, scaled by 64"
+    }
+  ]
+}

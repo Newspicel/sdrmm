@@ -15,6 +15,15 @@ const NULL_PID: u16 = 0x1FFF;
 const PAT_TABLE: u8 = 0x00;
 const PMT_TABLE: u8 = 0x02;
 const SDT_TABLE: u8 = 0x42;
+/// The ATSC PSIP base PID and its terrestrial and cable virtual channel tables (A/65).
+const PSIP_PID: u16 = 0x1FFB;
+const TVCT_TABLE: u8 = 0xC8;
+const CVCT_TABLE: u8 = 0xC9;
+/// Bytes before a virtual channel table's first channel.
+const VCT_HEADER: usize = 10;
+/// Bytes of one virtual channel before its descriptors.
+const VCT_CHANNEL: usize = 32;
+const SHORT_NAME: usize = 14;
 const MAX_SECTION: usize = 1_024;
 const SECTION_HEADER: usize = 8;
 const SECTION_CRC: usize = 4;
@@ -121,6 +130,13 @@ pub struct ElementaryStream {
     pub language: Option<String>,
 }
 
+/// An ATSC virtual channel number, as `major.minor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VirtualChannel {
+    pub major: u16,
+    pub minor: u16,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Program {
     pub number: u16,
@@ -128,6 +144,8 @@ pub struct Program {
     pub pcr_pid: u16,
     pub name: Option<String>,
     pub provider: Option<String>,
+    /// The channel number PSIP gives it.
+    pub channel: Option<VirtualChannel>,
     pub streams: Vec<ElementaryStream>,
 }
 
@@ -403,6 +421,32 @@ fn set_text(slot: &mut Option<String>, spares: &mut Vec<String>, bytes: &[u8]) {
     }
 }
 
+/// [`set_text`] for big-endian UTF-16 text that ends at its first NUL.
+fn set_utf16(slot: &mut Option<String>, spares: &mut Vec<String>, bytes: &[u8]) {
+    let mut text = slot.take().or_else(|| spares.pop()).unwrap_or_default();
+    text.clear();
+    let units = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| u16::from_be_bytes(pair))
+        .take_while(|&unit| unit != 0);
+    text.extend(
+        char::decode_utf16(units)
+            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .filter(|c| !c.is_control()),
+    );
+    let kept = text.trim_end().len();
+    text.truncate(kept);
+    let lead = kept - text.trim_start().len();
+    text.drain(..lead);
+    if text.is_empty() {
+        spare(spares, text);
+    } else {
+        *slot = Some(text);
+    }
+}
+
 /// Keeps `item` for reuse while `spares` has room for it.
 fn spare<T>(spares: &mut Vec<T>, item: T) {
     if spares.len() < spares.capacity() {
@@ -434,6 +478,8 @@ pub struct TsDemux {
     pub scrambled: u32,
     pub discontinuities: u32,
     pub packets: u64,
+    /// An SDT named the programmes, so PSIP short names stand back.
+    named_by_sdt: bool,
     found: Found,
     idle_programs: Vec<Program>,
     names: Vec<String>,
@@ -525,6 +571,7 @@ impl TsDemux {
             self.retire(program);
         }
         self.continuity.clear();
+        self.named_by_sdt = false;
         self.discontinuities = 0;
         self.dropped = 0;
         self.scrambled = 0;
@@ -695,7 +742,7 @@ impl TsDemux {
     }
 
     fn is_section_pid(&self, pid: u16) -> bool {
-        pid == PAT_PID || pid == SDT_PID || self.is_map_pid(pid)
+        pid == PAT_PID || pid == SDT_PID || pid == PSIP_PID || self.is_map_pid(pid)
     }
 
     fn is_map_pid(&self, pid: u16) -> bool {
@@ -744,6 +791,7 @@ impl TsDemux {
         match (pid, section[0]) {
             (PAT_PID, PAT_TABLE) | (_, PMT_TABLE) => self.assemble(pid, section),
             (SDT_PID, SDT_TABLE) => self.apply_sdt(section),
+            (PSIP_PID, TVCT_TABLE | CVCT_TABLE) => self.apply_vct(section),
             _ => {}
         }
     }
@@ -965,11 +1013,45 @@ impl TsDemux {
             if let Some((provider, name)) = service_descriptor(&section[at + 5..next])
                 && let Ok(listed) = self.listed(number)
             {
+                self.named_by_sdt = true;
                 let program = &mut self.programs[listed];
                 set_text(&mut program.provider, &mut self.names, provider);
                 set_text(&mut program.name, &mut self.names, name);
             }
             at = next;
+        }
+    }
+
+    /// Reads one section of a terrestrial or cable virtual channel table (A/65 6.3.1, 6.3.2):
+    /// each channel gives the programme it carries its major and minor number and, unless an
+    /// SDT names the programmes, its UTF-16 short name.
+    fn apply_vct(&mut self, section: &[u8]) {
+        if section.len() < VCT_HEADER + SECTION_CRC {
+            return;
+        }
+        let end = section.len() - SECTION_CRC;
+        let mut at = VCT_HEADER;
+        for _ in 0..section[VCT_HEADER - 1] {
+            let Some(entry) = section
+                .get(at..at + VCT_CHANNEL)
+                .filter(|_| at + VCT_CHANNEL <= end)
+            else {
+                break;
+            };
+            let channel = VirtualChannel {
+                major: u16::from(entry[14] & 0x0F) << 6 | u16::from(entry[15] >> 2),
+                minor: u16::from(entry[15] & 0x03) << 8 | u16::from(entry[16]),
+            };
+            let number = u16::from_be_bytes([entry[24], entry[25]]);
+            let descriptors = usize::from(u16::from_be_bytes([entry[30] & 0x03, entry[31]]));
+            if let Ok(listed) = self.listed(number) {
+                let program = &mut self.programs[listed];
+                program.channel = Some(channel);
+                if !self.named_by_sdt {
+                    set_utf16(&mut program.name, &mut self.names, &entry[..SHORT_NAME]);
+                }
+            }
+            at += VCT_CHANNEL + descriptors;
         }
     }
 
@@ -1819,5 +1901,89 @@ mod tests {
         demux.push(&null_packet(), &mut units);
         assert_eq!(demux.packets, 0);
         assert!(units.is_empty());
+    }
+
+    /// A terrestrial virtual channel table naming programme [`PROGRAM`] `name` on `major.minor`.
+    fn tvct(name: &str, major: u16, minor: u16) -> Vec<u8> {
+        let mut body = vec![0x00, 0x01];
+        let mut short = [0u8; SHORT_NAME];
+        for (slot, unit) in short
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(name.encode_utf16())
+        {
+            *slot = unit.to_be_bytes();
+        }
+        body.extend_from_slice(&short);
+        let numbers = 0xF0_0000 | u32::from(major) << 10 | u32::from(minor);
+        body.extend_from_slice(&numbers.to_be_bytes()[1..]);
+        body.extend_from_slice(&[0x04, 0, 0, 0, 0, 0x00, 0x01]);
+        body.extend_from_slice(&PROGRAM.to_be_bytes());
+        body.extend_from_slice(&[0x0D, 0xC2, 0x00, 0x01, 0xFC, 0x00, 0xFC, 0x00]);
+        build_section(TVCT_TABLE, 1, 0, &body)
+    }
+
+    #[test]
+    fn psip_names_and_numbers_the_wcvb_programme() {
+        let excerpt = include_bytes!("../../../fixtures/atsc/wcvb_psip.ts");
+        let mut demux = TsDemux::new();
+        let mut units = Vec::new();
+        for packet in excerpt.as_chunks::<PACKET>().0 {
+            demux.push(packet, &mut units);
+        }
+        let program = demux.program().expect("a programme");
+        assert_eq!(program.number, 3);
+        assert_eq!(program.name.as_deref(), Some("WCVB-TV"));
+        assert_eq!(program.channel, Some(VirtualChannel { major: 5, minor: 1 }));
+        assert_eq!(program.streams[0].kind, StreamKind::Mpeg2Video);
+        assert_eq!(program.streams[1].kind, StreamKind::Ac3Audio);
+    }
+
+    #[test]
+    fn an_sdt_name_outranks_the_psip_short_name() {
+        for sdt_first in [true, false] {
+            let mut writer = TsWriter::new();
+            let mut packets = Vec::new();
+            writer.section(PAT_PID, &pat(), &mut packets);
+            if sdt_first {
+                writer.section(SDT_PID, &sdt("BBC", "One"), &mut packets);
+            }
+            writer.section(PSIP_PID, &tvct("KABC", 7, 2), &mut packets);
+            if !sdt_first {
+                writer.section(SDT_PID, &sdt("BBC", "One"), &mut packets);
+            }
+            let mut demux = TsDemux::new();
+            let mut units = Vec::new();
+            for packet in &packets {
+                demux.push(packet, &mut units);
+            }
+            let program = demux.programs().next().expect("a programme");
+            assert_eq!(program.name.as_deref(), Some("One"));
+            assert_eq!(program.channel, Some(VirtualChannel { major: 7, minor: 2 }));
+        }
+    }
+
+    #[test]
+    fn a_psip_short_name_stands_without_an_sdt() {
+        let mut writer = TsWriter::new();
+        let mut packets = Vec::new();
+        writer.section(PAT_PID, &pat(), &mut packets);
+        writer.section(PSIP_PID, &tvct("KÖLN", 1003, 1023), &mut packets);
+        let mut demux = TsDemux::new();
+        let mut units = Vec::new();
+        for packet in &packets {
+            demux.push(packet, &mut units);
+        }
+        let program = demux.programs().next().expect("a programme");
+        assert_eq!(program.name.as_deref(), Some("KÖLN"));
+        assert_eq!(
+            program.channel,
+            Some(VirtualChannel {
+                major: 1003,
+                minor: 1023
+            })
+        );
+        assert_eq!(program.provider, None);
     }
 }

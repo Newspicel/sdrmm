@@ -123,6 +123,10 @@ a SigMF pair; `cargo xtask replay` runs a channel over it.
 | `horus/horus_v2_8k` | 8 k | `horus` unit tests | v2 `000108000C2238...0102030405060708091DBB`: payload 256, sequence 8 |
 | `horus/horus_v3_8k` | 8 k | `horus` unit tests | v3 `4FSKTEST-V2`, sequence 0, four `meowmeow` sensors, `WOOF` custom data |
 | `dvbt/qpsk_2k_reference` | 9.142857 M | `dvbt` @ 0 Hz | 2K QPSK, rate 1/2, guard 1/8, 1750 Hz offset; PID 0x123 packets, TPS cell 0x5a |
+| `atsc3/rf/frame_8k_256qam_6m912` | 6.912 M | `atsc` @ 0 Hz, ATSC 3.0 | 8K, 256QAM 9/15; `atsc3/rf/media_head.ts` bit for bit |
+| `atsc3/rf/cti_16k_qpsk_6m912` | 6.912 M | `atsc` @ 0 Hz, ATSC 3.0 | 16K, QPSK 7/15, CTI |
+| `atsc3/rf/hti_32k_1024qam_6m912` | 6.912 M | `atsc` @ 0 Hz, ATSC 3.0 | 32K, 1024QAM 11/15, HTI |
+| `atsc3/rf/short_16k_16qam_6m912` | 6.912 M | `atsc` @ 0 Hz, ATSC 3.0 | 16K, 16QAM 6/15, short FEC frames |
 | `dab/mode_ii_reference_2m048` | 2.048 M | `dab` @ 0 Hz | Mode II frame: ensemble `0x4a2c`, service `0xc201`, no failed FIB CRCs |
 | `dab/mode_iii_reference_2m048` | 2.048 M | `dab` @ 0 Hz | the same ensemble in Mode III |
 | `dab/mode_iv_reference_2m048` | 2.048 M | `dab` @ 0 Hz | the same ensemble in Mode IV |
@@ -149,6 +153,7 @@ a SigMF pair; `cargo xtask replay` runs a channel over it.
 | `morse_ncdxf_offair_2k` | 2 k | `morse` / `cw_skimmer` @ 0 Hz | NCDXF beacon `OH2B` at 22 wpm, 38.5 s in |
 | `psk31_offair_1k` | 1 k | `psk` @ 0 Hz | `CQ CQ CQ de DK9KW DK9KW DK9KW` |
 | `ft4_ru_12k` | 12 k | `ft4` @ 0 Hz | 15 or more RTTY Roundup exchanges, including `K4SQC VE3RX RR73` |
+| `atsc/wcvb_offair_10m76` | 10.762 M | `atsc` @ 0 Hz, ATSC 1.0 | WCVB-TV Boston 8VSB; `atsc/wcvb_offair_10m76.ts` |
 | `wspr_20m_750` | 750 | `wspr`, audio 1500 Hz at 0 Hz | WD4LHT, ND6P, W3HH, W5BIT and KI7CI |
 
 ## Playback notes
@@ -174,7 +179,7 @@ the waveform a regression test is supposed to preserve.
 
 ## Provenance and regression coverage
 
-### Independent reference waveforms: `dab/`, `dvbs2x/`, `dvbt/`
+### Independent reference waveforms: `atsc3/`, `dab/`, `dvbs2x/`, `dvbt/`
 
 Python and NumPy generators outside the Rust modulators produce these pairs, so a broadcast
 decoder cannot pass by agreeing with a transmitter that shares its mistake. `cargo xtask fixtures`
@@ -182,7 +187,7 @@ does not rebuild them and CI does not run their generators: the tests read them 
 `include_bytes!`, so the pairs are force-added past `.gitignore`. Each directory's README records
 its generator, the standard clauses it follows, and the expected output.
 
-The `dvbt` and `dvbs2x` pairs are `ci16_le` rather than `cf32_le`, because their generators write
+The `atsc3/rf` pairs come from gr-atsc3, an independent C++ transmitter. The `atsc3/rf`, `dvbt` and `dvbs2x` pairs are `ci16_le` rather than `cf32_le`, because their generators write
 what the receivers read. The `dvbs2x` pairs carry one sample per symbol and feed the receiver
 stages directly rather than a device-rate channel, so they have no playback offset.
 

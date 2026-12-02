@@ -1,0 +1,20 @@
+{
+  "global": {
+    "core:datatype": "ci16_le",
+    "core:sample_rate": 6912000,
+    "core:version": "1.2.6",
+    "core:description": "gr-atsc3 ATSC 3.0, 6 MHz: 32K GI 768 SP32_2, PLP 0 1024-QAM 11/15 64K BCH, HTI, FI all symbols",
+    "core:sha512": "e2a1ee540a0f9283d92f4d76e4599a9aa3f3643513df4b81db765db50225b6598e43ee13271020ff6fc862024ef3e5546d01da10b89e29b5d2f96f36acb819b2"
+  },
+  "captures": [
+    {
+      "core:sample_start": 0
+    }
+  ],
+  "annotations": [
+    {
+      "core:sample_start": 0,
+      "core:sample_count": 552960
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 ---
 title: Broadcast and video
-description: Notes for DAB/DAB+, DRM, HD Radio, DVB-T/T2, DATV, ATV, and SSTV.
+description: Notes for DAB/DAB+, DRM, HD Radio, DVB-T/T2, DATV, ATSC, ATV, and SSTV.
 ---
 
 <div class="shots">
@@ -33,6 +33,13 @@ Wire `audio` → **Speaker** and `video` → **Video**.
 - **DVB-T/T2:** set **Standard** and **BW** (`1.7 MHz` fits 2.048 MS/s); optionally pick **Low priority** or **PLP**.
 - **DVB-S/S2:** set **Rate** (100 kBd–4 MBd; radio needs `rate × (1 + roll-off)`). DVB-S auto-detects FEC (0.35 roll-off); DVB-S2 auto-detects MODCOD/VL-SNR (set **Roll-off** and optional multistream **Stream**). GSE feeds [IP data](../network-export.md#ip-data).
 - **Superframes:** DVB-S2X Annex E formats 0–7 (set **Ref/Data code** or enable **Code search**).
+
+## ATSC
+
+Tune the channel centre. Wire `audio` → **Speaker** and `video` → **Video**.
+
+- **ATSC 1.0:** 8VSB at 10.76 MS/s. Plays MPEG-2 transport streams; PSIP names the services.
+- **ATSC 3.0:** OFDM at 6.912 MS/s. Pick a **PLP** or leave it on auto. Transport stream PLPs play; IP PLPs (ROUTE, MMT) leave as [IP data](../network-export.md#ip-data). MIMO, channel bonding and the LDM enhanced layer are not decoded.
 
 ## ATV
 

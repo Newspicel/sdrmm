@@ -7,7 +7,8 @@ use num_complex::Complex;
 use sdrmm_dsp::math::fft::Transform;
 
 pub const TAPS: usize = 8;
-const MAX_SPACING: usize = 24;
+/// The widest pilot spacing a filter is designed for: ATSC 3.0's SP32 and Preamble `D_X` 32.
+pub const MAX_SPACING: usize = 32;
 const PATH_FLOOR: f32 = 1.0 / 16.0;
 const PRECURSOR_SHARE: f32 = 0.1;
 const CLASSES: usize = MAX_SPACING * (TAPS - 1) + 1;
@@ -56,7 +57,13 @@ impl FrequencyFilter {
         }
     }
 
+    /// Designs the filter; a spacing past [`MAX_SPACING`] leaves it without one, so
+    /// [`Self::apply`] gives zeros.
     pub fn prepare(&mut self, design: Design) {
+        if design.spacing == 0 || design.spacing > MAX_SPACING {
+            self.design = None;
+            return;
+        }
         let design = design.quantised();
         if self.design == Some(design) {
             return;
@@ -71,6 +78,28 @@ impl FrequencyFilter {
             }
         }
         self.design = Some(design);
+    }
+
+    /// What share of the noise on a pilot is left in its residual against the filtered
+    /// channel, for an interior pilot on the grid: `|1 - w_c|^2 + sum |w_i|^2` over the other
+    /// taps. Dividing a residual by it gives the pilot noise without the part the filter
+    /// follows. None before a design.
+    #[must_use]
+    pub fn residual_share(&self) -> Option<f32> {
+        let design = self.design?;
+        let centre = TAPS / 2 - 1;
+        let class = centre * design.spacing;
+        let share = (0..TAPS)
+            .map(|i| {
+                let w = Complex::new(self.weights_re[class][i], self.weights_im[class][i]);
+                if i == centre {
+                    (Complex::new(1.0, 0.0) - w).norm_sqr()
+                } else {
+                    w.norm_sqr()
+                }
+            })
+            .sum::<f32>();
+        (share > 0.0).then_some(share)
     }
 
     /// The channel at carrier `k` from `count` pilots, the first at carrier `first`.
@@ -346,6 +375,47 @@ mod tests {
             .take(carriers - 2 * TAPS * spacing)
             .map(|(k, &h)| (h - channel(paths, k, fft)).norm())
             .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn the_residual_share_is_the_noise_a_residual_keeps() {
+        let (fft, spacing, count) = (8192, 12, 4000);
+        let mut filter = FrequencyFilter::new();
+        filter.prepare(Design {
+            spacing,
+            fft,
+            first: -4.0,
+            width: 200.0,
+            noise: 0.1,
+        });
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut uniform = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ((state >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+        };
+        let noise: Vec<Complex<f32>> = (0..count)
+            .map(|_| {
+                let radius = (-uniform().ln()).sqrt();
+                let angle = TAU * uniform();
+                Complex::new((radius * angle.cos()) as f32, (radius * angle.sin()) as f32)
+            })
+            .collect();
+        let mut out = vec![Complex::new(0.0, 0.0); (count - 1) * spacing + 1];
+        filter.apply(|m| noise[m], 0, count, &mut out);
+        let interior = TAPS..count - TAPS;
+        let kept = interior
+            .clone()
+            .map(|m| (noise[m] - out[m * spacing]).norm_sqr())
+            .sum::<f32>()
+            / interior.len() as f32;
+        let share = filter.residual_share().expect("designed");
+        assert!(
+            (kept / share - 1.0).abs() < 0.08,
+            "kept {kept} share {share}"
+        );
+        assert!(share < 1.0);
     }
 
     #[test]

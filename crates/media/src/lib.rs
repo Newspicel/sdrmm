@@ -22,8 +22,10 @@ use sdrmm_modem::mpegts::StreamKind;
 
 mod clock;
 mod decoder;
+mod program;
 mod stream;
 
+pub use program::ProgramPlayer;
 pub use stream::{CLOCK_HZ, TsEncoder};
 
 #[cfg(test)]

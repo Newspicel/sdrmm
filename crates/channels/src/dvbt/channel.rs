@@ -3,18 +3,13 @@ use std::sync::LazyLock;
 
 use crate::dvbt::DvbtParams;
 use num_complex::Complex;
-use sdrmm_decoder::broadcast::{
-    BroadcastService, BroadcastServiceKind, BroadcastStatus, LossLedger, publish_status,
-};
+use sdrmm_decoder::broadcast::{BroadcastStatus, LossLedger, publish_status};
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, ClickProfile, DecoderFamily, EventContract};
 
 use super::frontend::Frontend;
 use sdrmm_decoder::{Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_rate};
-use sdrmm_media::{Codec, Media};
-use sdrmm_modem::{
-    dvb::PACKET,
-    mpegts::{PesUnit, StreamKind, TsDemux},
-};
+use sdrmm_media::ProgramPlayer;
+use sdrmm_modem::dvb::PACKET;
 
 pub const INPUT_RATE: f64 = 64_000_000.0 / 7.0;
 const TAPS_PER_SECOND: f64 = 10.0;
@@ -49,21 +44,11 @@ fn params(settings: &ChannelSettings) -> Result<DvbtParams, ChannelError> {
         .map_err(ChannelError::InvalidSettings)
 }
 
-#[derive(PartialEq, Eq)]
-struct Selection {
-    program: u16,
-    audio: Option<(u16, StreamKind)>,
-    video: Option<(u16, StreamKind)>,
-}
-
 pub struct DvbtChannel {
     params: DvbtParams,
     receiver: Frontend,
     packets: Vec<[u8; PACKET]>,
-    units: Vec<PesUnit>,
-    demux: TsDemux,
-    media: Media,
-    selection: Option<Selection>,
+    player: ProgramPlayer,
     report_samples: usize,
     tap_samples: usize,
     was_locked: bool,
@@ -74,44 +59,10 @@ impl DvbtChannel {
     /// Starts receiving afresh under settings that change what is on the air.
     fn restart(&mut self) {
         self.receiver.reset();
-        self.demux.reset();
-        self.media.reset();
-        self.selection = None;
+        self.player.reset();
         self.report_samples = 0;
         self.tap_samples = 0;
         self.was_locked = false;
-    }
-
-    fn play(&mut self, out: &mut ChannelOutputs) {
-        let selected = self.demux.program().map(|program| Selection {
-            program: program.number,
-            audio: program
-                .streams
-                .iter()
-                .find(|s| s.kind.is_audio())
-                .map(|s| (s.pid, s.kind)),
-            video: program
-                .streams
-                .iter()
-                .find(|s| s.kind.is_video())
-                .map(|s| (s.pid, s.kind)),
-        });
-        if selected != self.selection {
-            self.media.reset();
-            self.selection = selected;
-        }
-        if let Some(selection) = &self.selection {
-            for unit in &self.units {
-                for (pid, kind) in [selection.audio, selection.video].into_iter().flatten() {
-                    if unit.pid == pid
-                        && let Some(codec) = Codec::of_stream(kind)
-                    {
-                        self.media.push(&codec, &unit.payload, unit.pts);
-                    }
-                }
-            }
-        }
-        self.media.drain(out);
     }
 
     /// Shows one symbol's cells ten times a second, enough to read the QAM without flooding
@@ -132,40 +83,8 @@ impl DvbtChannel {
     }
 
     fn report(&mut self, out: &mut ChannelOutputs) {
-        let program = self.demux.program();
         let mut status = self.receiver.status(self.params.sample_rate_hz());
-        let selected = program.map(|p| u32::from(p.number));
-        let services = self
-            .demux
-            .programs()
-            .map(|p| BroadcastService {
-                id: u32::from(p.number),
-                label: p
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| format!("Program {}", p.number)),
-                kind: if p.streams.iter().any(|s| s.kind.is_video()) {
-                    BroadcastServiceKind::Video
-                } else if p.streams.iter().any(|s| s.kind.is_audio()) {
-                    BroadcastServiceKind::Audio
-                } else {
-                    BroadcastServiceKind::Data
-                },
-                selected: selected == Some(u32::from(p.number)),
-                bitrate_kbps: None,
-                language: p.streams.iter().find_map(|s| s.language.clone()),
-            })
-            .collect();
-        status.service_id = selected;
-        status.label = program.and_then(|p| p.name.clone());
-        status.ensemble_label = program.and_then(|p| p.provider.clone());
-        status.audio_frames_ok = self.media.audio_frames;
-        status.audio_frames_bad = self.media.audio_errors;
-        status.audio_error.clone_from(&self.media.audio_error);
-        status.video_frames_ok = self.media.video_frames;
-        status.video_frames_bad = self.media.video_errors;
-        status.video_error.clone_from(&self.media.video_error);
-        status.services = services;
+        self.player.describe(&mut status);
         publish_status(out, &status, "program", &mut self.ledger);
     }
 }
@@ -177,18 +96,11 @@ impl NativeChannel for DvbtChannel {
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
         let params = params(&settings)?;
         check_rate(ctx, &DESCRIPTOR, params.sample_rate_hz())?;
-        let mut demux = TsDemux::holding();
-        demux.select(params.program);
-        let mut media = Media::new()?;
-        media.enable_clock();
         Ok(Self {
             params,
             receiver: Frontend::new(params)?,
             packets: Vec::with_capacity(8192),
-            units: Vec::with_capacity(32),
-            demux,
-            media,
-            selection: None,
+            player: ProgramPlayer::new(params.program)?,
             report_samples: 0,
             tap_samples: 0,
             was_locked: false,
@@ -212,28 +124,23 @@ impl Channel for DvbtChannel {
             self.restart();
         }
         self.receiver.apply(wanted)?;
-        self.demux.select(wanted.program);
+        self.player.select(wanted.program);
         self.params = wanted;
         Ok(())
     }
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
         let input_rate = self.params.sample_rate_hz();
-        self.media.advance(iq.len(), input_rate);
+        self.player.advance(iq.len(), input_rate);
         self.packets.clear();
         self.receiver.push(iq, &mut self.packets);
         self.tap_symbols(iq.len(), out);
         let locked = self.receiver.locked();
         if self.was_locked && !locked {
-            self.demux.reset();
-            self.media.reset();
-            self.selection = None;
+            self.player.reset();
         }
         self.was_locked = locked;
-        self.demux.recycle(&mut self.units);
-        for packet in &self.packets {
-            self.demux.push(packet, &mut self.units);
-        }
-        self.play(out);
+        self.player.push(&self.packets);
+        self.player.drain(out);
         self.report_samples += iq.len();
         if self.report_samples >= (input_rate / 4.0) as usize {
             self.report_samples %= (input_rate / 4.0) as usize;
@@ -305,7 +212,11 @@ mod tests {
         }
         assert!(receiver.receiver.locked(), "{bandwidth:?}");
         assert_eq!(
-            receiver.demux.program().and_then(|p| p.name.as_deref()),
+            receiver
+                .player
+                .demux()
+                .program()
+                .and_then(|p| p.name.as_deref()),
             Some("Rust TV"),
             "{bandwidth:?}"
         );
@@ -408,7 +319,7 @@ mod tests {
             .apply(settings(bandwidth), &mut ChannelOutputs::default())
             .unwrap();
         assert!(!receiver.receiver.locked());
-        assert!(receiver.selection.is_none());
+        assert!(!receiver.player.playing());
         assert_eq!(receiver.report_samples, 0);
         out.reset();
         receiver.process(&iq, &mut out);
@@ -446,7 +357,11 @@ mod tests {
             }
             assert!(channel.receiver.locked(), "{bandwidth:?}");
             assert_eq!(
-                channel.demux.program().and_then(|p| p.name.as_deref()),
+                channel
+                    .player
+                    .demux()
+                    .program()
+                    .and_then(|p| p.name.as_deref()),
                 Some("Rust TV")
             );
         }
@@ -529,28 +444,30 @@ mod tests {
         for block in iq[..iq.len() - 8192 + 32].chunks(1009) {
             channel.process(block, &mut out);
         }
-        assert_eq!(channel.demux.program().map(|p| p.number), Some(1));
+        assert_eq!(channel.player.demux().program().map(|p| p.number), Some(1));
         assert!(channel.receiver.locked());
         for _ in 0..100 {
             std::thread::sleep(std::time::Duration::from_millis(2));
-            channel.media.advance((rate / 50.0) as usize, rate);
-            channel.media.drain(&mut out);
-            if channel.media.audio_frames > 0 && channel.media.video_frames > 0 {
+            channel.player.advance((rate / 50.0) as usize, rate);
+            channel.player.drain(&mut out);
+            if channel.player.media().audio_frames > 0 && channel.player.media().video_frames > 0 {
                 break;
             }
         }
         assert_eq!(
-            channel.media.audio_errors, 0,
+            channel.player.media().audio_errors,
+            0,
             "{:?}",
-            channel.media.audio_error
+            channel.player.media().audio_error
         );
         assert_eq!(
-            channel.media.video_errors, 0,
+            channel.player.media().video_errors,
+            0,
             "{:?}",
-            channel.media.video_error
+            channel.player.media().video_error
         );
-        assert!(channel.media.audio_frames > 0);
-        assert!(channel.media.video_frames > 0);
+        assert!(channel.player.media().audio_frames > 0);
+        assert!(channel.player.media().video_frames > 0);
         assert!(out.audio_pcm.iter().any(|&sample| sample.abs() > 0.01));
     }
 

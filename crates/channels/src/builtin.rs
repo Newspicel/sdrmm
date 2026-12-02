@@ -158,6 +158,7 @@ built_in! {
     sstv::sstv_decoder,
     dab::dab_decoder,
     dvbt::dvbt_decoder,
+    atsc::atsc_decoder,
     datv::datv_decoder,
     drm::drm_decoder,
     hd_radio::hd_radio_decoder,

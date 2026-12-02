@@ -5848,6 +5848,184 @@
       ]
     },
     {
+      "type_id": "atsc",
+      "name": "ATSC",
+      "summary": "ATSC 1.0 and 3.0 digital TV",
+      "family": "broadcast",
+      "verification": "on_air",
+      "bandwidth_hz": 6000000.0,
+      "band": {
+        "low_hz": -3000000.0,
+        "high_hz": 3000000.0
+      },
+      "input_rate_hz": 10762237.762237763,
+      "has_audio": true,
+      "emits": [
+        "broadcast_data",
+        "broadcast"
+      ],
+      "has_video": true,
+      "needs_position": false,
+      "identifiable": false,
+      "defaults": {
+        "frequency_hz": 100000000.0,
+        "squelch": {
+          "mode": "off"
+        },
+        "params": {
+          "type": "atsc",
+          "settings": {
+            "standard": "atsc1"
+          }
+        },
+        "blanker": {
+          "enabled": false,
+          "threshold": 5.0
+        },
+        "if_filter": {
+          "enabled": false,
+          "notches": []
+        }
+      },
+      "settings": [
+        {
+          "key": "standard",
+          "label": "Standard",
+          "title": "ATSC 1.0 (8VSB) or ATSC 3.0 (OFDM)",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "atsc1",
+                "label": "ATSC 1.0"
+              },
+              {
+                "value": "atsc3",
+                "label": "ATSC 3.0"
+              }
+            ]
+          }
+        },
+        {
+          "key": "plp",
+          "label": "PLP",
+          "title": "PLP ID, empty for the first PLP carrying a stream",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 63.0,
+            "step": 1.0,
+            "optional": "auto"
+          },
+          "when": [
+            {
+              "key": "standard",
+              "any_of": [
+                "atsc3"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "program",
+          "label": "Service",
+          "title": "Select a discovered audio, video or data service; Auto chooses the first playable service",
+          "control": {
+            "type": "live",
+            "fallback": {
+              "type": "number",
+              "min": 0.0,
+              "max": 65535.0,
+              "step": 1.0,
+              "optional": "Auto"
+            }
+          }
+        }
+      ],
+      "click": "vocoder",
+      "levels_audio": false,
+      "analog_voice": false,
+      "ports": [
+        {
+          "name": "iq",
+          "port_type": "iq",
+          "direction": "in",
+          "payload": {
+            "type": "iq",
+            "origins": [
+              "radio",
+              "synthetic",
+              "derived"
+            ]
+          },
+          "multi": "many_lanes",
+          "note": "every radio that may carry this decoder; it runs on the one that hears it"
+        },
+        {
+          "name": "control",
+          "port_type": "control",
+          "direction": "in",
+          "payload": {
+            "type": "control",
+            "verbs": [
+              "tune",
+              "doppler",
+              "sweep"
+            ]
+          },
+          "multi": "one",
+          "note": "a scanner, signal hunt or satellite drives this decoder; its radio follows"
+        },
+        {
+          "name": "baseband",
+          "port_type": "baseband",
+          "direction": "out",
+          "payload": {
+            "type": "baseband",
+            "origins": [
+              "channel"
+            ]
+          },
+          "multi": "many"
+        },
+        {
+          "name": "audio",
+          "port_type": "audio",
+          "direction": "out",
+          "payload": {
+            "type": "audio",
+            "origins": [
+              "channel"
+            ]
+          },
+          "multi": "many"
+        },
+        {
+          "name": "events",
+          "port_type": "events",
+          "direction": "out",
+          "payload": {
+            "type": "events",
+            "kinds": [
+              "broadcast",
+              "broadcast_data"
+            ]
+          },
+          "multi": "many",
+          "note": "Decoded messages and calls. Analog calls need squelch"
+        },
+        {
+          "name": "video",
+          "port_type": "video",
+          "direction": "out",
+          "payload": {
+            "type": "video"
+          },
+          "multi": "many"
+        }
+      ]
+    },
+    {
       "type_id": "datv",
       "name": "DATV (DVB-S / S2)",
       "summary": "Digital amateur TV over DVB-S and S2",

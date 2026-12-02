@@ -139,6 +139,7 @@ fn descriptors_are_unique_and_complete() {
             "dab" => (1_536_000.0, 2_048_000.0),
             "datv" => (449_550.0, 2_000_000.0),
             "dvbt" => (8_000_000.0, 64_000_000.0 / 7.0),
+            "atsc" => (6_000_000.0, 4_500_000.0 * 684.0 / 286.0),
             "drm" => (100_000.0, 192_000.0),
             "hd_radio" => (
                 1_092.0 * 1_488_375.0 / 4_096.0,
@@ -211,6 +212,7 @@ fn descriptors_are_unique_and_complete() {
                     | "drm"
                     | "hd_radio"
                     | "dvbt"
+                    | "atsc"
                     | "dmr"
                     | "dstar"
                     | "ysf"
@@ -235,6 +237,7 @@ fn descriptors_are_unique_and_complete() {
                     | "sstv"
                     | "datv"
                     | "dvbt"
+                    | "atsc"
                     | "apt"
                     | "lrpt"
                     | "hrpt"

@@ -163,6 +163,16 @@
       ]
     },
     {
+      "type_id": "atsc",
+      "name": "ATSC",
+      "summary": "ATSC 1.0 and 3.0 digital TV",
+      "family": "broadcast",
+      "verification": "on_air",
+      "input_rate_hz": 10762237.762237763,
+      "bands": [],
+      "doc": "/docs/operate/decoders/broadcast-video#atsc"
+    },
+    {
       "type_id": "atv",
       "name": "ATV",
       "summary": "Analog TV picture and sound",

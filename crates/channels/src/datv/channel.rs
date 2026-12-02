@@ -31,14 +31,11 @@ use super::{
     },
 };
 use sdrmm_decoder::{Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_rate};
-use sdrmm_media::{Codec, Media};
-use sdrmm_modem::{
-    dvb::{
-        PACKET,
-        bb::StreamKind,
-        dvbs::{DvbsDecoder, DvbsMetrics},
-    },
-    mpegts::{PesUnit, StreamKind as ElementaryKind, TsDemux},
+use sdrmm_media::ProgramPlayer;
+use sdrmm_modem::dvb::{
+    PACKET,
+    bb::StreamKind,
+    dvbs::{DvbsDecoder, DvbsMetrics},
 };
 
 const MIN_INPUT_RATE_HZ: f64 = 2_000_000.0;
@@ -133,9 +130,6 @@ const REPORTS_A_BLOCK: usize = 2;
 /// Transport packets a block completes at most: those a DVB-S search releases at once, or
 /// those of the DVB-S2 frames it ends.
 const PACKETS_A_BLOCK: usize = 256;
-/// PES units one packet completes at most: the one its start ends and one it holds whole.
-const UNITS_A_PACKET: usize = 2;
-
 /// The DVB-S receiver, with room to search and follow a carrier where it is the one in use.
 fn first_decoder(params: &DatvParams) -> DvbsDecoder {
     let decoder = DvbsDecoder::new(params.code_rate.puncture(), params.symbol_rate);
@@ -163,13 +157,6 @@ fn demodulator(standard: DatvStandard, roll_off: DatvRollOff) -> Result<LinearDe
     ))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct MediaSelection {
-    program: u16,
-    audio: Option<(u16, ElementaryKind)>,
-    video: Option<(u16, ElementaryKind)>,
-}
-
 pub struct DatvChannel {
     ctx: ChannelCtx,
     params: DatvParams,
@@ -179,20 +166,15 @@ pub struct DatvChannel {
     demod: LinearDemod,
     decoder: DvbsDecoder,
     second: Dvbs2Decoder,
-    demux: TsDemux,
+    player: ProgramPlayer,
     resampled: Vec<Complex<f32>>,
     symbols: Vec<Complex<f32>>,
     packets: Vec<[u8; PACKET]>,
     second_out: Dvbs2Output,
     protocols: Vec<u16>,
-    units: Vec<PesUnit>,
     last: Acquired,
     reported: DvbsMetrics,
     ledger: LossLedger,
-    video_units: u64,
-    audio_units: u64,
-    media: Media,
-    media_selection: Option<MediaSelection>,
     points: Vec<Complex<f32>>,
     second_table: Option<SecondTable>,
 }
@@ -271,9 +253,8 @@ impl DatvChannel {
         self.decoder = first_decoder(&self.params);
         self.second = Dvbs2Decoder::new();
         self.hold_second();
-        self.demux.recycle(&mut self.units);
-        self.demux.reset();
-        self.demux.select(self.params.program);
+        self.player.reset();
+        self.player.select(self.params.program);
         self.second.select(self.params.input_stream);
         self.second.superframes(self.params.superframes);
         self.second
@@ -281,10 +262,6 @@ impl DatvChannel {
         self.protocols.clear();
         self.last = Acquired::default();
         self.reported = DvbsMetrics::default();
-        self.video_units = 0;
-        self.audio_units = 0;
-        self.media.reset();
-        self.media_selection = None;
         Ok(())
     }
 
@@ -311,72 +288,14 @@ impl DatvChannel {
 
     /// Demultiplexes the packets read and plays the programme they carry.
     fn play(&mut self, out: &mut ChannelOutputs) {
-        self.demultiplex();
-        self.media.drain(out);
-    }
-
-    /// Feeds the packets read to the demultiplexer, and each unit a packet completes to the
-    /// player at once, its buffer going straight back. However many units a block completes,
-    /// the demultiplexer lends no more buffers than one packet fills.
-    fn demultiplex(&mut self) {
-        let mut units = std::mem::take(&mut self.units);
-        for index in 0..self.packets.len() {
-            let packet = self.packets[index];
-            self.demux.push(&packet, &mut units);
-            if !units.is_empty() {
-                self.feed(&units);
-                self.demux.recycle(&mut units);
-            }
-        }
-        self.units = units;
+        self.player.push(&self.packets);
+        self.player.drain(out);
     }
 
     fn encapsulated(&self) -> Option<StreamKind> {
         self.second
             .stream
             .filter(|kind| self.params.standard == DatvStandard::DvbS2 && kind.is_encapsulated())
-    }
-
-    /// Hands the units that belong to the selected programme's sound and picture to the player.
-    fn feed(&mut self, units: &[PesUnit]) {
-        let selection = self.demux.program().map(|program| MediaSelection {
-            program: program.number,
-            audio: program
-                .streams
-                .iter()
-                .find(|s| s.kind.is_audio())
-                .map(|s| (s.pid, s.kind)),
-            video: program
-                .streams
-                .iter()
-                .find(|s| s.kind.is_video())
-                .map(|s| (s.pid, s.kind)),
-        });
-        if selection != self.media_selection {
-            self.media.reset();
-            self.media_selection = selection;
-        }
-        let Some(selection) = &self.media_selection else {
-            return;
-        };
-        for unit in units {
-            if let Some((pid, kind)) = selection.audio
-                && unit.pid == pid
-            {
-                self.audio_units += 1;
-                if let Some(codec) = Codec::of_stream(kind) {
-                    self.media.push(&codec, &unit.payload, unit.pts);
-                }
-            }
-            if let Some((pid, kind)) = selection.video
-                && unit.pid == pid
-            {
-                self.video_units += 1;
-                if let Some(codec) = Codec::of_stream(kind) {
-                    self.media.push(&codec, &unit.payload, unit.pts);
-                }
-            }
-        }
     }
 
     fn streams(&self) -> Vec<BroadcastService> {
@@ -398,33 +317,7 @@ impl DatvChannel {
         if self.encapsulated().is_some() {
             return self.streams();
         }
-        let chosen = self.demux.program().map(|program| program.number);
-        self.demux
-            .programs()
-            .map(|program| {
-                let kind = if program.streams.iter().any(|stream| stream.kind.is_video()) {
-                    BroadcastServiceKind::Video
-                } else if program.streams.iter().any(|stream| stream.kind.is_audio()) {
-                    BroadcastServiceKind::Audio
-                } else {
-                    BroadcastServiceKind::Data
-                };
-                BroadcastService {
-                    id: u32::from(program.number),
-                    label: program
-                        .name
-                        .clone()
-                        .unwrap_or_else(|| format!("Program {}", program.number)),
-                    kind,
-                    bitrate_kbps: None,
-                    language: program
-                        .streams
-                        .iter()
-                        .find_map(|stream| stream.language.clone()),
-                    selected: chosen == Some(program.number),
-                }
-            })
-            .collect()
+        self.player.services()
     }
 
     fn text(&self) -> Option<String> {
@@ -440,7 +333,7 @@ impl DatvChannel {
                 format!("{} + {}", kind.label(), parts.join(" + "))
             });
         }
-        let program = self.demux.program()?;
+        let program = self.player.demux().program()?;
         let mut parts: Vec<&'static str> = program
             .streams
             .iter()
@@ -496,8 +389,8 @@ impl DatvChannel {
     fn frames_bad(&self) -> u32 {
         self.frames()
             .1
-            .saturating_add(self.demux.dropped)
-            .saturating_add(self.demux.discontinuities)
+            .saturating_add(self.player.demux().dropped)
+            .saturating_add(self.player.demux().discontinuities)
     }
 
     fn frequency_error_hz(&self, acquired: Acquired) -> f32 {
@@ -552,16 +445,16 @@ impl DatvChannel {
             DatvStandard::DvbS => self.bit_error_rate(),
             DatvStandard::DvbS2 => None,
         };
-        let program = self.demux.program();
+        let program = self.player.demux().program();
         publish_status(
             out,
             &BroadcastStatus {
-                audio_frames_ok: self.media.audio_frames,
-                audio_frames_bad: self.media.audio_errors,
-                audio_error: self.media.audio_error.clone(),
-                video_frames_ok: self.media.video_frames,
-                video_frames_bad: self.media.video_errors,
-                video_error: self.media.video_error.clone(),
+                audio_frames_ok: self.player.media().audio_frames,
+                audio_frames_bad: self.player.media().audio_errors,
+                audio_error: self.player.media().audio_error.clone(),
+                video_frames_ok: self.player.media().video_frames,
+                video_frames_bad: self.player.media().video_errors,
+                video_error: self.player.media().video_error.clone(),
                 locked: match self.params.standard {
                     DatvStandard::DvbS => acquired.locked,
                     DatvStandard::DvbS2 => acquired.locked || self.second.locked(),
@@ -582,7 +475,7 @@ impl DatvChannel {
                     .filter(|format| *format > 7)
                     .map(|format| format!("Unsupported superframe format {format}"))
                     .or_else(|| {
-                        (self.demux.scrambled > 0)
+                        (self.player.demux().scrambled > 0)
                             .then(|| "Selected programme is scrambled".to_owned())
                     }),
                 text: self.text(),
@@ -629,26 +522,19 @@ impl NativeChannel for DatvChannel {
             demod: demodulator(params.standard, params.roll_off)?.holding(widest),
             decoder: first_decoder(&params),
             second: Dvbs2Decoder::new(),
-            demux: TsDemux::holding(),
+            player: ProgramPlayer::new(params.program)?,
             resampled: Vec::with_capacity(widest),
             symbols: Vec::with_capacity(widest),
             packets: Vec::with_capacity(PACKETS_A_BLOCK),
             second_out: Dvbs2Output::default(),
             protocols: Vec::with_capacity(MAX_PROTOCOLS),
-            units: Vec::with_capacity(UNITS_A_PACKET),
             last: Acquired::default(),
             reported: DvbsMetrics::default(),
             ledger: LossLedger::default(),
-            video_units: 0,
-            audio_units: 0,
-            media: Media::new()?,
-            media_selection: None,
             points: Vec::new(),
             second_table: None,
         };
         channel.hold_second();
-        channel.media.enable_clock();
-        channel.demux.select(params.program);
         channel.second.select(params.input_stream);
         channel.second.superframes(params.superframes);
         channel
@@ -673,7 +559,7 @@ impl Channel for DatvChannel {
         if rebuild {
             self.rebuild()?;
         } else {
-            self.demux.select(wanted.program);
+            self.player.select(wanted.program);
             self.second.select(wanted.input_stream);
             self.second.superframes(wanted.superframes);
             self.second
@@ -702,7 +588,7 @@ impl Channel for DatvChannel {
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
-        self.media.advance(iq.len(), input_rate_hz(&self.params));
+        self.player.advance(iq.len(), input_rate_hz(&self.params));
         let mut reports = std::mem::take(&mut self.reports);
         reports.clear();
         self.acquisition.push(iq, &mut reports);
@@ -785,12 +671,13 @@ mod tests {
         let mut channel = channel(None);
         let stream = synth::datv::transport(4_000);
         channel.packets.extend_from_slice(&stream[..2_000]);
-        channel.demultiplex();
-        let before = channel.audio_units + channel.video_units;
+        channel.player.push(&channel.packets);
+        let before = channel.player.audio_units + channel.player.video_units;
         channel.packets.clear();
         channel.packets.extend_from_slice(&stream[2_000..]);
-        let allocations = sdrmm_test_support::measure_allocs(|| channel.demultiplex());
-        let completed = channel.audio_units + channel.video_units - before;
+        let allocations =
+            sdrmm_test_support::measure_allocs(|| channel.player.push(&channel.packets));
+        let completed = channel.player.audio_units + channel.player.video_units - before;
         assert!(completed > 100, "{completed} units in one block");
         assert_eq!(
             allocations, 0,
@@ -851,26 +738,32 @@ mod tests {
         );
         assert_eq!(status.services.len(), 1);
         assert!(status.frames_ok > 20, "{status:?}");
-        assert!(channel.video_units > 0, "no video access unit arrived");
-        assert!(channel.audio_units > 0, "no audio access unit arrived");
+        assert!(
+            channel.player.video_units > 0,
+            "no video access unit arrived"
+        );
+        assert!(
+            channel.player.audio_units > 0,
+            "no audio access unit arrived"
+        );
         let mut out = ChannelOutputs::default();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while channel.media.video_frames == 0 && std::time::Instant::now() < until {
+        while channel.player.media().video_frames == 0 && std::time::Instant::now() < until {
             channel
-                .media
+                .player
                 .advance(16384, input_rate_hz(&synth::datv::params()));
-            channel.media.drain(&mut out);
+            channel.player.drain(&mut out);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert!(
-            channel.media.video_frames > 0,
+            channel.player.media().video_frames > 0,
             "{:?}",
-            channel.media.video_error
+            channel.player.media().video_error
         );
         assert!(
-            channel.media.audio_frames > 0,
+            channel.player.media().audio_frames > 0,
             "{:?}",
-            channel.media.audio_error
+            channel.player.media().audio_error
         );
     }
 
@@ -903,7 +796,10 @@ mod tests {
         assert_eq!(status.label.as_deref(), Some(synth::datv::PROGRAM_NAME));
         assert!(status.frames_ok > 3, "{status:?}");
         assert_eq!(status.frames_bad, 0, "{status:?}");
-        assert!(channel.video_units > 0, "no video access unit arrived");
+        assert!(
+            channel.player.video_units > 0,
+            "no video access unit arrived"
+        );
     }
 
     /// One faint frame in noise at `es_n0_db`, as a recording that ends just after it.
@@ -968,7 +864,7 @@ mod tests {
                 Some(synth::datv::PROGRAM_NAME),
                 "{status:?}"
             );
-            assert!(channel.video_units > 0, "{label} carried no video");
+            assert!(channel.player.video_units > 0, "{label} carried no video");
             assert!(status.snr_db > 15.0, "{label}: {status:?}");
         }
     }
@@ -1096,7 +992,7 @@ mod tests {
                 Some(synth::datv::PROGRAM_NAME),
                 "{status:?}"
             );
-            assert!(channel.video_units > 0, "{label} carried no video");
+            assert!(channel.player.video_units > 0, "{label} carried no video");
         }
     }
 

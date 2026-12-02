@@ -37,6 +37,12 @@
       "keep_partial": true
     }
   },
+  "atsc": {
+    "type": "atsc",
+    "settings": {
+      "standard": "atsc1"
+    }
+  },
   "atv": {
     "type": "atv",
     "settings": {
