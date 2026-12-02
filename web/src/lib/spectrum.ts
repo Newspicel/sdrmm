@@ -303,7 +303,7 @@ export class SpectrumHub {
     if (watched.release !== 0) {
       return;
     }
-    watched.release = window.setTimeout(() => {
+    watched.release = setTimeout(() => {
       this.lanes.delete(key);
       watched.hold?.();
       watched.hold = null;
