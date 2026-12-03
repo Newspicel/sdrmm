@@ -154,6 +154,8 @@ pub struct PesUnit {
     pub pid: u16,
     pub stream_id: u8,
     pub pts: Option<u64>,
+    /// When the unit decodes, given only when it differs from `pts`.
+    pub dts: Option<u64>,
     pub payload: Vec<u8>,
 }
 
@@ -345,6 +347,7 @@ struct PesBuffer {
 struct PesHead {
     stream_id: u8,
     pts: Option<u64>,
+    dts: Option<u64>,
     start: usize,
     end: usize,
 }
@@ -378,22 +381,28 @@ fn parse_pes(data: &[u8]) -> Option<PesHead> {
     if start > end {
         return None;
     }
-    let pts = match data[7] >> 6 {
-        0 => None,
+    let (pts, dts) = match data[7] >> 6 {
+        0 => (None, None),
         flags @ (2 | 3) if header_len >= if flags == 3 { 10 } else { 5 } => {
             if data[9] >> 4 != flags {
                 return None;
             }
-            if flags == 3 && (data[14] >> 4 != 1 || read_timestamp(&data[14..19]).is_none()) {
-                return None;
-            }
-            Some(read_timestamp(&data[9..14])?)
+            let dts = if flags == 3 {
+                if data[14] >> 4 != 1 {
+                    return None;
+                }
+                Some(read_timestamp(&data[14..19])?)
+            } else {
+                None
+            };
+            (Some(read_timestamp(&data[9..14])?), dts)
         }
         _ => return None,
     };
     Some(PesHead {
         stream_id,
         pts,
+        dts,
         start,
         end,
     })
@@ -1123,6 +1132,7 @@ impl TsDemux {
             pid: *pid,
             stream_id: head.stream_id,
             pts: head.pts,
+            dts: head.dts,
             payload,
         });
     }
@@ -1713,6 +1723,17 @@ mod tests {
             bad[7] = flags;
             assert!(parse_pes(&bad).is_none());
         }
+    }
+
+    #[test]
+    fn a_unit_that_decodes_before_it_shows_carries_its_dts() {
+        let both = [
+            0, 0, 1, 0xe0, 0, 13, 0x80, 0xc0, 10, 0x31, 0, 1, 0x1c, 0x21, 0x11, 0, 1, 0x0e, 0x11,
+        ];
+        let head = parse_pes(&both).expect("PTS and DTS");
+        assert_eq!((head.pts, head.dts), (Some(3600), Some(1800)));
+        let only = [0, 0, 1, 0xe0, 0, 8, 0x80, 0x80, 5, 0x21, 0, 1, 0, 1];
+        assert_eq!(parse_pes(&only).expect("PTS").dts, None);
     }
 
     #[test]

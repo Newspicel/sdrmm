@@ -8,12 +8,16 @@ use super::{
 };
 use sdrmm_modem::dvb::{
     PACKET,
-    bb::{Sink, Transport},
+    bb::{Report as Delivery, Sink, Transport},
 };
 
 /// The time interleaving memory EN 302 755 clause 6.5 allows a PLP: 2^19 + 2^15 cells.
 const TIME_CAPACITY: usize = (1 << 19) + (1 << 15);
 const TAP_CELLS: usize = 4096;
+/// A time interleaving block whose first this many FEC blocks all fail is noise or out of
+/// step, as after lost input. The rest of it is counted lost instead of decoded at full
+/// iterations, which would stall the DSP thread for a frame's worth of work.
+const HOPELESS: usize = 4;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Report {
@@ -46,6 +50,10 @@ pub struct Scheduler {
     tap: Vec<Complex<f32>>,
     tapping: bool,
     tapped: Option<Constellation>,
+    queued: usize,
+    next_block: usize,
+    queue_ok: usize,
+    queue_failed: usize,
 }
 
 impl Scheduler {
@@ -98,6 +106,10 @@ impl Scheduler {
             tap: Vec::with_capacity(TAP_CELLS),
             tapping: false,
             tapped: None,
+            queued: 0,
+            next_block: 0,
+            queue_ok: 0,
+            queue_failed: 0,
         })
     }
 
@@ -109,6 +121,15 @@ impl Scheduler {
         self.buffered_gains.clear();
         self.transport.reset();
         self.active = false;
+        self.drop_queue();
+    }
+
+    /// Counts the FEC blocks still queued as lost and forgets them.
+    fn drop_queue(&mut self) {
+        let rest = self.queued - self.next_block;
+        self.report.errors = self.report.errors.saturating_add(rest as u32);
+        self.queued = 0;
+        self.next_block = 0;
     }
 
     /// Asks the next FEC block to keep its first cells for the scope.
@@ -247,6 +268,7 @@ impl Scheduler {
         if gains.len() != cells.len() {
             return Err(DecodeError::Length);
         }
+        self.pace(noise, packets);
         if !self.active || self.slice_length == 0 {
             return Ok(());
         }
@@ -273,7 +295,8 @@ impl Scheduler {
                 self.received += 1;
                 let block_size = self.block_size(plp)?;
                 if self.buffered.len() == block_size * plp.coding.cells() {
-                    self.decode_block(plp, block_size, noise, packets)?;
+                    self.finish(noise, packets);
+                    self.queue(plp, block_size)?;
                     self.buffered.clear();
                     self.buffered_gains.clear();
                     self.time_block += 1;
@@ -293,13 +316,8 @@ impl Scheduler {
         interleave::time_block_size(plp.blocks, plp.time_length, self.time_block)
     }
 
-    fn decode_block<S: Sink>(
-        &mut self,
-        plp: Plp,
-        blocks: usize,
-        noise: f32,
-        packets: &mut S,
-    ) -> Result<(), DecodeError> {
+    /// Deinterleaves the full time interleaving block and queues its FEC blocks to decode.
+    fn queue(&mut self, plp: Plp, blocks: usize) -> Result<(), DecodeError> {
         let count = self.buffered.len();
         if plp.time_length > 0 {
             interleave::time_deinterleave(
@@ -316,49 +334,101 @@ impl Scheduler {
             self.deinterleaved[..count].copy_from_slice(&self.buffered);
             self.deinterleaved_gains[..count].copy_from_slice(&self.buffered_gains);
         }
-        for block in 0..blocks {
-            let first = block * plp.coding.cells();
-            self.keep_tap(plp, first, block);
-            let result = self.decoders[self.decoder].2.decode_weighted(
-                &self.deinterleaved[first..first + plp.coding.cells()],
-                &self.deinterleaved_gains[first..first + plp.coding.cells()],
-                block,
-                noise.max(0.0001),
-                &mut self.word,
-            );
-            let result = match result {
-                Ok(decoded) => {
-                    self.report.blocks = self.report.blocks.saturating_add(1);
-                    self.report.corrected_bits = self
-                        .report
-                        .corrected_bits
-                        .saturating_add(decoded.corrected_bits as u32);
-                    self.transport
-                        .push_bits(&self.word[..decoded.bits], packets)
-                        .map_err(DecodeError::from)
-                }
-                Err(error) => Err(error),
-            };
-            match result {
-                Ok(report) => {
-                    self.report.packets = self.report.packets.saturating_add(report.packets as u32);
-                    self.report.errors = self.report.errors.saturating_add(report.errors() as u32);
-                    if report.crc_errors > 0 {
-                        self.report.last_error = Some(DecodeError::Header);
-                    } else if report.discontinuities > 0 {
-                        self.report.last_error = Some(DecodeError::Discontinuity);
-                    } else {
-                        self.report.last_error = None;
-                    }
-                }
-                Err(error) => {
-                    self.transport.reset();
-                    self.report.errors = self.report.errors.saturating_add(1);
-                    self.report.last_error = Some(error);
-                }
+        self.queued = blocks;
+        self.next_block = 0;
+        self.queue_ok = 0;
+        self.queue_failed = 0;
+        Ok(())
+    }
+
+    /// Decodes queued FEC blocks in step with the cells of the next time interleaving block,
+    /// all of them by the time half of it is in and at least one a call, so no one symbol
+    /// carries a whole block's work.
+    fn pace<S: Sink>(&mut self, noise: f32, packets: &mut S) {
+        let Some(plp) = self.selected else {
+            return;
+        };
+        let filling = self
+            .block_size(plp)
+            .map_or(0, |blocks| blocks * plp.coding.cells());
+        let due = if filling == 0 {
+            self.queued
+        } else {
+            (self.queued * (2 * self.buffered.len()).min(filling)).div_ceil(filling)
+        };
+        let due = due.max(self.next_block + 1).min(self.queued);
+        while self.next_block < due.min(self.queued) {
+            self.decode_queued(plp, noise, packets);
+        }
+    }
+
+    /// Decodes every FEC block still queued, so the stream ends with all it carried.
+    pub fn finish<S: Sink>(&mut self, noise: f32, packets: &mut S) {
+        if let Some(plp) = self.selected {
+            while self.next_block < self.queued {
+                self.decode_queued(plp, noise, packets);
             }
         }
-        Ok(())
+    }
+
+    fn decode_queued<S: Sink>(&mut self, plp: Plp, noise: f32, packets: &mut S) {
+        let block = self.next_block;
+        self.next_block += 1;
+        let cells = block * plp.coding.cells()..(block + 1) * plp.coding.cells();
+        self.keep_tap(plp, cells.start, block);
+        let decoded = self.decoders[self.decoder].2.decode_weighted(
+            &self.deinterleaved[cells.clone()],
+            &self.deinterleaved_gains[cells],
+            block,
+            noise.max(0.0001),
+            &mut self.word,
+        );
+        let result = match decoded {
+            Ok(decoded) => {
+                self.queue_ok += 1;
+                self.report.blocks = self.report.blocks.saturating_add(1);
+                self.report.corrected_bits = self
+                    .report
+                    .corrected_bits
+                    .saturating_add(decoded.corrected_bits as u32);
+                self.transport
+                    .push_bits(&self.word[..decoded.bits], packets)
+                    .map_err(DecodeError::from)
+            }
+            Err(error) => {
+                self.queue_failed += 1;
+                Err(error)
+            }
+        };
+        self.tally(result);
+        self.give_up_if_hopeless();
+    }
+
+    fn tally(&mut self, result: Result<Delivery, DecodeError>) {
+        match result {
+            Ok(report) => {
+                self.report.packets = self.report.packets.saturating_add(report.packets as u32);
+                self.report.errors = self.report.errors.saturating_add(report.errors() as u32);
+                if report.crc_errors > 0 {
+                    self.report.last_error = Some(DecodeError::Header);
+                } else if report.discontinuities > 0 {
+                    self.report.last_error = Some(DecodeError::Discontinuity);
+                } else {
+                    self.report.last_error = None;
+                }
+            }
+            Err(error) => {
+                self.transport.reset();
+                self.report.errors = self.report.errors.saturating_add(1);
+                self.report.last_error = Some(error);
+            }
+        }
+    }
+
+    fn give_up_if_hopeless(&mut self) {
+        if self.queue_ok == 0 && self.queue_failed >= HOPELESS {
+            self.drop_queue();
+        }
     }
 
     /// A block the decoder rejects keeps no tap; its error surfaces from the decode after.

@@ -225,6 +225,22 @@ impl Receiver {
         }
     }
 
+    /// Picks up after `lost` samples that never came. The radio's frequency and clock still
+    /// hold, so only the next frame is searched for, and the frames the gap took count as lost.
+    pub fn skip(&mut self, lost: u64) {
+        self.consume(self.pending.len());
+        self.consumed = self.consumed.saturating_add(lost);
+        self.state = State::Search;
+        self.scheduler.reset();
+    }
+
+    /// Hands out what the FEC still holds queued, as the input ends.
+    pub fn finish(&mut self, packets: &mut Vec<[u8; PACKET]>) {
+        if let Err(error) = self.scheduler.finish(self.equalizer.noise, packets) {
+            self.fail(error);
+        }
+    }
+
     fn fail(&mut self, error: DecodeError) {
         self.errors = self.errors.saturating_add(1);
         self.last_error = Some(error);

@@ -173,6 +173,7 @@ fn both_plps_pass_fec_timing_and_common_packet_reconstruction() {
             .unwrap();
     }
     receiver.end().unwrap();
+    receiver.finish(0.01, &mut output).unwrap();
     assert_eq!(receiver.report().errors, 0);
     assert_eq!(output.len(), 5);
     for (i, p) in output.iter().enumerate() {

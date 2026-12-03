@@ -372,10 +372,12 @@ impl ChannelHost {
         if let Some(next) = self.next_input
             && next != index
         {
-            self.skip_input(index.saturating_sub(next));
-            self.cut_short();
+            let lost = self.skip_input(index.saturating_sub(next));
             self.reset_chain();
-            self.renewing = true;
+            if index < next || !self.bridge(lost) {
+                self.cut_short();
+                self.renewing = true;
+            }
         }
         self.next_input = Some(index.saturating_add(input.len() as u64));
         if selected.is_some() {
@@ -385,7 +387,9 @@ impl ChannelHost {
         }
     }
 
-    fn skip_input(&mut self, count: u64) {
+    /// Books `count` device samples that never came and says how many decoder input samples
+    /// they were.
+    fn skip_input(&mut self, count: u64) -> u64 {
         self.gap_baseband += count as f64 * self.input_rate / self.device_rate;
         let baseband = self.gap_baseband as u64;
         self.gap_baseband -= baseband as f64;
@@ -397,6 +401,23 @@ impl ChannelHost {
         if self.produces_video {
             self.sinks.video_pos.fetch_add(baseband, Ordering::Relaxed);
         }
+        baseband
+    }
+
+    /// Asks the decoder to pick up after `lost` input samples itself. False when it cannot or
+    /// is about to be replaced anyway.
+    fn bridge(&mut self, lost: u64) -> bool {
+        if self.renewing || self.untouched {
+            return false;
+        }
+        let mark = self.outputs.mark();
+        let bridged = catch_unwind(AssertUnwindSafe(|| {
+            self.rx.skipped(lost, &mut self.outputs)
+        }));
+        bridged.unwrap_or_else(|_| {
+            self.lose(&mark);
+            false
+        })
     }
 
     /// When the first sample of the next input was captured, if the source's clock is known.
@@ -1152,6 +1173,36 @@ pub(crate) mod tests {
             }
             _ => panic!("expected decoded PCM"),
         }
+    }
+
+    #[test]
+    fn a_decoder_that_bridges_a_gap_keeps_running() {
+        struct Bridge(Arc<AtomicU64>);
+        impl Channel for Bridge {
+            fn apply(
+                &mut self,
+                _settings: ChannelSettings,
+                _out: &mut ChannelOutputs,
+            ) -> Result<(), ChannelError> {
+                Ok(())
+            }
+
+            fn skipped(&mut self, samples: u64, _out: &mut ChannelOutputs) -> bool {
+                self.0.fetch_add(samples, Ordering::Relaxed);
+                true
+            }
+
+            fn process(&mut self, _iq: &[Complex<f32>], _out: &mut ChannelOutputs) {}
+        }
+        let (mut host, _rx) = host(&nfm_settings(sdrmm_wire::Squelch::Off));
+        let lost = Arc::new(AtomicU64::new(0));
+        host.rx = Box::new(Bridge(lost.clone()));
+        let block = tone(1200.0, 0.5, BLOCK);
+        host.process_at(&block, 0, CENTER);
+        host.process_at(&block, BLOCK as u64 + 4800, CENTER);
+        assert!(!host.renewing, "the decoder carries on");
+        let expected = 4800.0 * host.input_rate / host.device_rate;
+        assert!((lost.load(Ordering::Relaxed) as f64 - expected).abs() <= 1.0);
     }
 
     #[test]

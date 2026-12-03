@@ -138,7 +138,8 @@ impl ProgramPlayer {
                 {
                     *count += 1;
                     if let Some(codec) = Codec::of_stream(kind) {
-                        self.media.push(&codec, &unit.payload, unit.pts);
+                        self.media
+                            .push_at(&codec, &unit.payload, unit.pts, unit.dts);
                     }
                 }
             }

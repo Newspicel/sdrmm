@@ -30,8 +30,10 @@ use crate::{
     spectrum::{SpectrumFrame, SpectrumPlan, cpu_analyzer},
 };
 
-pub(crate) const RING_SECONDS: f64 = 0.1;
-const LIVE_MAX_AGE: Duration = Duration::from_millis(100);
+/// Long enough that a decoder working in bursts, as DVB-T2 does once a frame, never makes a
+/// live radio drop samples.
+pub(crate) const RING_SECONDS: f64 = 0.2;
+const LIVE_MAX_AGE: Duration = Duration::from_millis(200);
 const RING_MIN: usize = 1 << 17;
 const RING_MAX: usize = 1 << 25;
 const SWEEP_FFT_SIZE: usize = 4_096;

@@ -288,6 +288,28 @@ impl Multiplex {
         Ok(())
     }
 
+    /// Decodes what both PLPs still hold queued, so the stream ends with all it carried.
+    pub fn finish(
+        &mut self,
+        noise: f32,
+        output: &mut Vec<[u8; PACKET]>,
+    ) -> Result<(), DecodeError> {
+        let before = output.len();
+        if self.group.is_none() {
+            self.data.finish(noise, output);
+        } else {
+            self.packets.iter_mut().for_each(Vec::clear);
+            self.data.finish(noise, &mut self.packets[0]);
+            self.common.finish(noise, &mut self.packets[1]);
+            for stream in 0..2 {
+                self.merged.append(stream, &self.packets[stream])?;
+            }
+            self.merged.drain(output)?;
+        }
+        self.emitted = self.emitted.saturating_add((output.len() - before) as u32);
+        Ok(())
+    }
+
     pub fn end(&mut self) -> Result<(), DecodeError> {
         self.data.end()?;
         if self.group.is_some() {

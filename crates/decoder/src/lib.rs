@@ -284,6 +284,13 @@ pub trait Channel: Send {
     /// for a fresh one, so this only hands out and never resets.
     fn retuned(&mut self, _out: &mut ChannelOutputs) {}
 
+    /// `samples` of input never came: the radio's stream stalled and its host dropped them.
+    /// True when the decoder picks up after the gap itself, keeping what it learned of the
+    /// signal; false and the host swaps in a fresh one, as it does by default.
+    fn skipped(&mut self, _samples: u64, _out: &mut ChannelOutputs) -> bool {
+        false
+    }
+
     fn position_changed(&mut self, _fix: Option<&PositionFix>) {}
 
     /// When the first sample of the next `process` call was captured, by the wall clock. Called

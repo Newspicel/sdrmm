@@ -38,6 +38,12 @@ const OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 /// Audio buffers on their way back to the worker: more than can be out at once, in the output
 /// ring and held for their time, so a returned one always has room.
 const SPARE_SLOTS: usize = 2 * OUTPUT_SLOTS + 2;
+/// Coded picture chunks held back until they near their decode time: a DVB-T2 HD service sent
+/// 650 ms ahead of its sound peaks at 70.
+const PARKED_SLOTS: usize = 192;
+/// How long before its decode time a picture goes to the worker, on the 90 kHz clock: enough
+/// to decode it, short enough that few decoded pictures wait.
+const DECODE_LEAD: f64 = 9_000.0;
 
 /// The codec a unit is in. It holds no heap, so naming one to the worker allocates nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,6 +265,8 @@ struct Input {
     epoch: u64,
     codec: Option<Codec>,
     pts: Option<i64>,
+    /// When a held picture goes to the worker; `None` for one that follows the chunk before.
+    decode: Option<i64>,
     length: usize,
     frames: usize,
     bytes: [u8; CHUNK_BYTES],
@@ -270,6 +278,7 @@ impl Input {
             epoch,
             codec,
             pts: None,
+            decode: None,
             length: 0,
             frames: 0,
             bytes: [0; CHUNK_BYTES],
@@ -463,6 +472,7 @@ pub struct Media {
     epoch: u64,
     clock: Option<clock::Clock>,
     pending: VecDeque<Output>,
+    parked: VecDeque<Input>,
     pub audio_frames: u32,
     pub video_frames: u32,
     pub audio_errors: u32,
@@ -510,6 +520,7 @@ impl Media {
             epoch: 0,
             clock: None,
             pending: VecDeque::with_capacity(OUTPUT_SLOTS),
+            parked: VecDeque::new(),
             audio_frames: 0,
             video_frames: 0,
             audio_errors: 0,
@@ -526,6 +537,7 @@ impl Media {
     /// Holds each frame back until the samples played reach its presentation time.
     pub fn enable_clock(&mut self) {
         self.clock = Some(clock::Clock::default());
+        self.parked.reserve_exact(PARKED_SLOTS);
     }
 
     pub fn advance(&mut self, samples: usize, rate: f64) {
@@ -537,9 +549,10 @@ impl Media {
     /// Drops whatever is queued and starts the counts over, as for a new stream.
     pub fn reset(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
-        if self.clock.is_some() {
-            self.enable_clock();
+        if let Some(clock) = &mut self.clock {
+            *clock = clock::Clock::default();
         }
+        self.parked.clear();
         while let Some(item) = self.pending.pop_front() {
             self.discard(item);
         }
@@ -555,7 +568,7 @@ impl Media {
     /// Whether the worker has taken every unit queued.
     #[must_use]
     pub fn input_idle(&self) -> bool {
-        self.input.slots() == INPUT_SLOTS
+        self.input.slots() == INPUT_SLOTS && self.parked.is_empty()
     }
 
     /// Counts `units` of `codec` lost for `reason` and fills the time they held with
@@ -634,10 +647,65 @@ impl Media {
         }
     }
 
+    /// Queues one unit as [`Self::push`] does, `dts` when it decodes if not at `pts`. Under
+    /// a clock a picture waits, still coded, until its decode time nears, so a stream sent
+    /// well ahead of its sound keeps no decoded pictures waiting.
+    pub fn push_at(&mut self, codec: &Codec, bytes: &[u8], pts: Option<u64>, dts: Option<u64>) {
+        if !codec.video() || self.clock.is_none() {
+            self.push(codec, bytes, pts);
+            return;
+        }
+        let chunks = bytes.len().div_ceil(CHUNK_BYTES);
+        if PARKED_SLOTS - self.parked.len() < chunks {
+            self.failed(true, "Broadcast media input overflow");
+            self.epoch = self.epoch.wrapping_add(1);
+            self.parked.clear();
+            return;
+        }
+        for (index, chunk) in bytes.chunks(CHUNK_BYTES).enumerate() {
+            let first = index == 0;
+            let mut item = Input {
+                pts: pts.filter(|_| first).map(|v| v as i64),
+                decode: dts.or(pts).filter(|_| first).map(|v| v as i64),
+                length: chunk.len(),
+                ..Input::new(self.epoch, Some(*codec))
+            };
+            item.bytes[..chunk.len()].copy_from_slice(chunk);
+            self.parked.push_back(item);
+        }
+    }
+
+    /// Hands the worker the held pictures whose decode time is near.
+    fn release(&mut self) {
+        while let Some(front) = self.parked.front() {
+            if let (Some(clock), Some(at)) = (&mut self.clock, front.decode)
+                && !clock.ready(at, DECODE_LEAD)
+            {
+                return;
+            }
+            if self.input.slots() == 0 {
+                return;
+            }
+            let Some(item) = self.parked.pop_front() else {
+                return;
+            };
+            if self.input.push(item).is_err() {
+                self.failed(true, "Broadcast media worker stopped");
+                return;
+            }
+        }
+    }
+
     /// Moves what the worker played, once due, into `out`.
     pub fn drain(&mut self, out: &mut ChannelOutputs) {
+        self.release();
         while self.pending.len() < OUTPUT_SLOTS {
             let Ok(item) = self.output.pop() else { break };
+            if let (Some(clock), Some(pts), Payload::Audio(_)) =
+                (&mut self.clock, item.pts, &item.payload)
+            {
+                clock.arrive(pts);
+            }
             self.pending.push_back(item);
         }
         for _ in 0..self.pending.len() {

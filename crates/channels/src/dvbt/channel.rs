@@ -128,6 +128,22 @@ impl Channel for DvbtChannel {
         self.params = wanted;
         Ok(())
     }
+    /// Keeps the programme, its tables and its media decoders over a gap, so the picture and
+    /// sound come back with the next frame instead of a fresh start.
+    fn skipped(&mut self, samples: u64, _out: &mut ChannelOutputs) -> bool {
+        self.receiver.skip(samples);
+        self.player
+            .advance(samples as usize, self.params.sample_rate_hz());
+        true
+    }
+
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        self.packets.clear();
+        self.receiver.finish(&mut self.packets);
+        self.player.push(&self.packets);
+        self.player.drain(out);
+    }
+
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
         let input_rate = self.params.sample_rate_hz();
         self.player.advance(iq.len(), input_rate);
