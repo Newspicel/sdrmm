@@ -119,9 +119,15 @@ Supports **RSA306**, **RSA500** and **RSA600** via the [RSA API](https://www.tek
 
 Supports **BB60A/C/D**, **SP145** and **SM200A/B**, **SM435B** (USB) via the API libraries of [Spike](https://signalhound.com/spike/) (Windows/Linux only; close Spike before opening in SDRmm). On Linux copy `libbb_api.so` (with `libftd2xx.so`), `libsp_api.so` or `libsm_api.so` from the [SDK](https://signalhound.com/software/signal-hound-software-development-kit-sdk/) to `/usr/local/lib` and install its udev rule. Set `SDRMM_SIGNALHOUND_DIR` if they are elsewhere. Each family needs only its own library.
 
-- **GAIN** is inverted reference level (`20 dB` = `-20 dBm` full scale), -20 to 40 dB; the analyser picks attenuator and preamp. **Frequency ref:** internal or external 10 MHz (not on a BB60A).
-- Rates: the top rate and each half below it. BB60: 40 MS/s to 4.88 kS/s (27 MHz wide at 40 MS/s). SP145: 61.44 MS/s. SM: 50 MS/s. Every change restarts the stream (about 40 ms on a BB60D).
-- Tested on a BB60D only. SP145 and SM are written from the API manuals; SM200C and SM435C (10 GbE) are not supported.
+- **GAIN** is inverted reference level (`20 dB` = `-20 dBm` full scale), -20 to 40 dB (to 20 dB on an SP145); the analyser picks attenuator and preamp. **ADC** reads `overload` while the input clips. **Frequency ref:** internal or external 10 MHz (not on a BB60A).
+- Rates: the top rate and each half below it. BB60: 40 MS/s to 4.88 kS/s (27 MHz wide at 40 MS/s). SP145: 61.44 MS/s to 7.5 kS/s. SM: 50 MS/s. A retune, a new rate or a gain change across a 5 dB step restarts the stream (about 40 ms).
+- Tested on a BB60D and an SP145. SM is written from the API manual; SM200C and SM435C (10 GbE) are not supported.
+
+**Generators:** **VSG60A** (30 MHz–6 GHz) and **VSG200** (100 kHz–20 GHz) send only, 12.5 kS/s to 54 MS/s. They need `vsg_api.dll` / `libvsg_api.so` from the SDK: put it next to SDRmm or in `SDRMM_SIGNALHOUND_DIR`.
+
+- **TX** is the output level in dBm at full scale, -120 to 10, -30 at start.
+- A change while sending arrives about half a second later.
+- Tested on a VSG60A; the VSG200 is written from the API manual.
 
 ## Dragon Labs CR-8
 

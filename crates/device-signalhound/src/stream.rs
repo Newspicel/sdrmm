@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     ops::Deref,
     sync::{
         Arc, Mutex,
@@ -28,12 +28,14 @@ pub fn block_pairs(rate: f64) -> usize {
     ((rate / BLOCKS_PER_SECOND) as usize).clamp(MIN_BLOCK_PAIRS, BLOCK_PAIRS)
 }
 
-/// What the capture thread reads from the control side without a lock: the scale that puts the
-/// reference level at full scale, and the rate the stream runs at.
+/// What the capture thread and the control side share without a lock: the scale that puts the
+/// reference level at full scale, the rate the stream runs at, and whether the last block
+/// overdrove the ADC.
 #[derive(Debug, Default)]
 pub struct Gauge {
     scale: AtomicU32,
     rate: AtomicU64,
+    overdriven: AtomicBool,
 }
 
 impl Gauge {
@@ -50,6 +52,16 @@ impl Gauge {
     #[must_use]
     pub fn rate(&self) -> f64 {
         f64::from_bits(self.rate.load(Ordering::Acquire))
+    }
+
+    #[must_use]
+    pub fn overdriven(&self) -> bool {
+        self.overdriven.load(Ordering::Acquire)
+    }
+
+    /// Returns whether the input was fine until now.
+    fn note_overdrive(&self, overdriven: bool) -> bool {
+        !self.overdriven.swap(overdriven, Ordering::AcqRel)
     }
 }
 
@@ -76,6 +88,7 @@ impl CaptureRadio for RxRadio {
 
     fn disarm(&self) {
         self.link.halt();
+        self.gauge.note_overdrive(false);
     }
 
     fn streaming_rate(&self) -> Option<f64> {
@@ -99,7 +112,6 @@ pub struct RxStream {
     gauge: Arc<Gauge>,
     stop: RxStop,
     spares: Spares,
-    overdriven: Cell<bool>,
     failure: RefCell<Option<StreamFailure>>,
 }
 
@@ -110,7 +122,6 @@ impl RxStream {
             gauge,
             stop: RxStop::default(),
             spares: Spares::default(),
-            overdriven: Cell::new(false),
             failure: RefCell::new(None),
         }
     }
@@ -130,10 +141,9 @@ impl RxStream {
     }
 
     fn note_overdrive(&self, overdriven: bool) {
-        if overdriven && !self.overdriven.get() {
+        if self.gauge.note_overdrive(overdriven) && overdriven {
             tracing::warn!("the analyser input is overdriven; lower the gain");
         }
-        self.overdriven.set(overdriven);
     }
 }
 
@@ -270,6 +280,16 @@ mod tests {
         assert_eq!(converter.convert(&bytes), &[Sample::new(0.5, -1.0)]);
         gauge.set(4.0, 1e6);
         assert_eq!(converter.convert(&bytes), &[Sample::new(1.0, -2.0)]);
+    }
+
+    #[test]
+    fn an_overdrive_is_news_only_when_it_starts() {
+        let gauge = Gauge::default();
+        assert!(gauge.note_overdrive(true));
+        assert!(!gauge.note_overdrive(true));
+        assert!(gauge.overdriven());
+        gauge.note_overdrive(false);
+        assert!(!gauge.overdriven());
     }
 
     #[test]

@@ -66,13 +66,36 @@ impl Found {
 
     #[must_use]
     pub fn describe(&self) -> DeviceInfo {
-        DeviceInfo {
-            driver: DRIVER_ID,
-            key: self.key(),
-            label: format!("Signal Hound {} {}", self.model, self.serial),
-            serial: Some(self.serial.to_string()),
-            profile: None,
-        }
+        info(self.key(), &self.model, self.serial)
+    }
+}
+
+fn info(key: String, model: &str, serial: i32) -> DeviceInfo {
+    DeviceInfo {
+        driver: DRIVER_ID,
+        key,
+        label: format!("Signal Hound {model} {serial}"),
+        serial: Some(serial.to_string()),
+        profile: None,
+    }
+}
+
+/// One signal generator the VSG API lists.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Source {
+    pub serial: i32,
+    pub model: String,
+}
+
+impl Source {
+    #[must_use]
+    pub fn key(&self) -> String {
+        format!("vsg-{}", self.serial)
+    }
+
+    #[must_use]
+    pub fn describe(&self) -> DeviceInfo {
+        info(self.key(), &self.model, self.serial)
     }
 }
 
@@ -142,6 +165,17 @@ mod tests {
         assert_eq!(info.key, "bb-23275015");
         assert_eq!(info.label, "Signal Hound BB60D 23275015");
         assert_eq!(info.serial.as_deref(), Some("23275015"));
+    }
+
+    #[test]
+    fn a_generator_is_keyed_apart_from_the_analysers() {
+        let source = Source {
+            serial: 23_041_283,
+            model: "VSG60A".to_string(),
+        };
+        let info = source.describe();
+        assert_eq!(info.key, "vsg-23041283");
+        assert_eq!(info.label, "Signal Hound VSG60A 23041283");
     }
 
     #[test]

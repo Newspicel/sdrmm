@@ -36,7 +36,9 @@ Streams every rate without loss, retunes and changes rate while streaming, check
 cargo test -p sdrmm-device-signalhound -- --ignored --nocapture --test-threads=1
 ```
 
-Same checks as Tektronix, plus IQ orientation: set `SDRMM_SIGNALHOUND_FM_HZ` to a strong FM station.
+Same checks as Tektronix, plus IQ orientation: set `SDRMM_SIGNALHOUND_FM_HZ` to a strong FM station. With several analysers attached, name one in `SDRMM_SIGNALHOUND_KEY` (`bb-<serial>`, `sp-<serial>`).
+
+The `bench_` tests send from a VSG into the analyser: cable them through at least 9 dB. They send at 1 GHz, 0 dBm at most.
 
 ## KrakenSDR
 

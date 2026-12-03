@@ -1,12 +1,12 @@
 use std::{sync::mpsc, time::Duration};
 
 use sdrmm_device::{LaneEvent, Sample, SinkItem};
-use sdrmm_wire::{BandwidthSetting, Duplex};
+use sdrmm_wire::{BandwidthSetting, Duplex, ReadoutValue};
 
 use super::*;
 use crate::{
     caps::REFERENCE,
-    testing::{Call, FakeAdapter, FakeLibrary, VERSION, library},
+    testing::{Call, FakeAdapter, FakeLibrary, VERSION, generator, library, source},
 };
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -410,4 +410,80 @@ fn no_library_at_all_warns_and_says_where_to_get_one() {
             .hint
             .is_some_and(|hint| hint.contains("signalhound.com") && hint.contains(OVERRIDE_VAR))
     );
+}
+
+#[test]
+fn a_generator_is_listed_beside_the_analysers_and_opens_to_send() {
+    let bb = library(Family::Bb);
+    let vsg = generator();
+    let driver = SignalHoundDriver::with_libraries(
+        vec![bb as Arc<dyn Hound>],
+        Some(vsg as Arc<dyn Generator>),
+    );
+    let keys: Vec<String> = driver.probe().into_iter().map(|info| info.key).collect();
+    assert_eq!(keys, vec!["bb-23275015", "vsg-23041283"]);
+    let device = driver.open(&source().describe()).expect("open");
+    assert_eq!(device.capabilities().duplex, Duplex::TxOnly);
+    let check = driver.health().expect("a check");
+    assert!(check.detail.contains("VSG API version 1.2.1"));
+}
+
+#[test]
+fn a_gain_inside_a_level_step_scales_the_samples_and_keeps_the_stream() {
+    let library = library(Family::Bb);
+    let mut device = open(&library);
+    device
+        .rx_start(vec![RxSink::new(|_, _| {})])
+        .expect("start");
+    library.adapter().take_calls();
+    device.apply(&gain(22.0)).expect("gain");
+    assert!(set_ups(library.adapter()).is_empty());
+    assert_eq!(device.settings().gain(GAIN), Some(22.0));
+    device.apply(&gain(26.0)).expect("gain");
+    let levels: Vec<f64> = set_ups(library.adapter())
+        .into_iter()
+        .map(|(setup, _)| setup.level_dbm)
+        .collect();
+    assert_eq!(levels, [-25.0]);
+    device.rx_stop();
+}
+
+fn overloaded(device: &dyn SdrDevice) -> bool {
+    let readouts = device.readouts().expect("readouts");
+    assert_eq!(readouts.len(), 1);
+    matches!(
+        readouts[0].value,
+        ReadoutValue::Flag {
+            on: true,
+            warn_when: Some(true),
+            ..
+        }
+    )
+}
+
+fn wait_for(mut reached: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + WAIT;
+    while std::time::Instant::now() < deadline {
+        if reached() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    false
+}
+
+#[test]
+fn an_adc_overflow_lights_the_readout_until_the_input_is_fine_again() {
+    let library = library(Family::Sp);
+    let mut device = open(&library);
+    assert!(!overloaded(device.as_ref()));
+    device
+        .rx_start(vec![RxSink::new(|_, _| {})])
+        .expect("start");
+    library
+        .adapter()
+        .push(tone(0.1, 64), crate::ffi::SP_ADC_OVERFLOW, false);
+    assert!(wait_for(|| overloaded(device.as_ref())));
+    assert!(wait_for(|| !overloaded(device.as_ref())));
+    device.rx_stop();
 }
