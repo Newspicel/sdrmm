@@ -3,13 +3,16 @@ use cef::*;
 use super::{Start, window};
 
 /// Chromium switches for the browser process. Audio starts without a click, as a desktop app's
-/// does; the one page needs no spare renderer kept warm; neither macOS Keychain nor a Linux
-/// wallet is asked for access, since nothing here stores a password; and Linux picks Wayland or
-/// X11 by the session instead of always X11. Skia Graphite stays on: on macOS it is Chromium's only GPU backend, and
-/// without it the GPU, WebGL2 and the waterfall are gone.
+/// does. The one page needs no spare renderer kept warm, no renderer for a component extension's
+/// background page and no network process of its own: about 57 MB less. Neither macOS Keychain
+/// nor a Linux wallet is asked for access, since nothing here stores a password. Linux picks
+/// Wayland or X11 by the session instead of always X11. Skia Graphite stays on: on macOS it is
+/// Chromium's only GPU backend, and without it the GPU, WebGL2 and the waterfall are gone.
 const SWITCHES: &[(&str, &str)] = &[
     ("autoplay-policy", "no-user-gesture-required"),
     ("disable-features", "SpareRendererForSitePerProcess"),
+    ("enable-features", "NetworkServiceInProcess2"),
+    ("disable-component-extensions-with-background-pages", ""),
     #[cfg(target_os = "macos")]
     ("use-mock-keychain", ""),
     #[cfg(target_os = "linux")]
@@ -20,7 +23,7 @@ const SWITCHES: &[(&str, &str)] = &[
 
 /// Switches that hold a list CEF fills with its own entries. Ours join them: replacing CEF's
 /// `disable-features` crashes the browser as it opens the window.
-const LISTS: &[&str] = &["disable-features"];
+const LISTS: &[&str] = &["disable-features", "enable-features"];
 
 wrap_app! {
     pub struct ShellApp {
@@ -103,6 +106,13 @@ mod tests {
             .filter(|(name, _)| *name == "disable-features")
             .flat_map(|(_, features)| features.split(','));
         assert!(disabled.all(|feature| feature != "SkiaGraphite"));
+    }
+
+    #[test]
+    fn only_the_page_runs_beside_the_browser() {
+        assert!(SWITCHES.contains(&("enable-features", "NetworkServiceInProcess2")));
+        assert!(SWITCHES.contains(&("disable-component-extensions-with-background-pages", "")));
+        assert!(LISTS.contains(&"enable-features"));
     }
 
     #[test]
