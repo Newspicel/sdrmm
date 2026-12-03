@@ -3,7 +3,7 @@ use std::{
     env,
     error::Error,
     fs::File,
-    io::{BufReader, Read},
+    io::{BufReader, Read, Write},
     time::{Duration, Instant},
 };
 
@@ -13,8 +13,8 @@ use sdrmm_dsp::FracResampler;
 
 const PACKET: usize = 188;
 const CHUNK: usize = 1 << 16;
-const USAGE: &str = "usage: dvbt2_iq <cf32_le file> <expected ts> <rate> [snr dB] [offset Hz] [clock ppm] \
-                     [echo samples] [echo gain]";
+const USAGE: &str = "usage: dvbt2_iq [--plp id] [--out ts] <cf32_le file> <expected ts> <rate> [snr dB] [offset Hz] \
+                     [clock ppm] [echo samples] [echo gain]";
 
 /// Channel impairments applied to the recording before the receiver sees it.
 struct Impairments {
@@ -26,6 +26,8 @@ struct Impairments {
 }
 
 struct Args {
+    plp: Option<u8>,
+    out: Option<String>,
     iq: String,
     expected: String,
     rate: f64,
@@ -36,13 +38,31 @@ fn arg(args: &[String], index: usize, default: f64) -> Result<f64, Box<dyn Error
     Ok(args.get(index).map_or(Ok(default), |value| value.parse())?)
 }
 
+fn option(args: &mut Vec<String>, name: &str) -> Result<Option<String>, Box<dyn Error>> {
+    let Some(at) = args.iter().position(|arg| arg == name) else {
+        return Ok(None);
+    };
+    if at + 1 >= args.len() {
+        return Err(USAGE.into());
+    }
+    let value = args.remove(at + 1);
+    args.remove(at);
+    Ok(Some(value))
+}
+
 fn args() -> Result<Args, Box<dyn Error>> {
-    let args: Vec<_> = env::args().collect();
+    let mut args: Vec<_> = env::args().collect();
+    let plp = option(&mut args, "--plp")?
+        .map(|id| id.parse())
+        .transpose()?;
+    let out = option(&mut args, "--out")?;
     if !(4..=9).contains(&args.len()) {
         return Err(USAGE.into());
     }
     let rate: f64 = args[3].parse()?;
     Ok(Args {
+        plp,
+        out,
         iq: args[1].clone(),
         expected: args[2].clone(),
         rate,
@@ -186,7 +206,21 @@ impl Tally {
 fn expected_packets(path: &str) -> Result<Vec<[u8; PACKET]>, Box<dyn Error>> {
     let mut bytes = Vec::new();
     File::open(path)?.read_to_end(&mut bytes)?;
-    Ok(bytes.as_chunks::<PACKET>().0.to_vec())
+    Ok(bytes
+        .as_chunks::<PACKET>()
+        .0
+        .iter()
+        .map(canonical)
+        .collect())
+}
+
+/// A null packet's payload is arbitrary, so every null packet compares as the same one.
+fn canonical(packet: &[u8; PACKET]) -> [u8; PACKET] {
+    let mut packet = *packet;
+    if packet[1] & 0x1f == 0x1f && packet[2] == 0xff {
+        packet[4..].fill(0xff);
+    }
+    packet
 }
 
 fn read_chunk(
@@ -222,9 +256,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut bytes = vec![0u8; CHUNK * 8];
     let mut samples = Vec::with_capacity(2 * CHUNK);
     let mut channel = Channel::new(args.impairments)?;
-    let mut receiver = Receiver::new(None)?;
+    let mut receiver = Receiver::new(args.plp)?;
     let mut packets = Vec::with_capacity(1 << 16);
     let mut tally = Tally::default();
+    let mut dump = args.out.as_deref().map(File::create).transpose()?;
     let (mut busy, mut total, mut first_packet) = (Duration::ZERO, 0usize, None);
     while read_chunk(&mut reader, &mut bytes, &mut samples)? {
         channel.apply(&mut samples);
@@ -235,8 +270,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         if first_packet.is_none() && !packets.is_empty() {
             first_packet = Some(total as f64 / args.rate);
         }
+        if let Some(dump) = &mut dump {
+            dump.write_all(packets.as_flattened())?;
+        }
         for packet in packets.drain(..) {
-            tally.add(&packet, &expected, &index);
+            tally.add(&canonical(&packet), &expected, &index);
         }
     }
     let seconds = total as f64 / args.rate;

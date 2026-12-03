@@ -86,7 +86,14 @@ pub fn crc24_reflected(poly: u32, init: u32, data: &[u8]) -> u32 {
 
 #[must_use]
 pub fn crc32_mpeg(data: &[u8]) -> u32 {
-    crc_msb_bits(CRC32_POLY, 32, CRC32_INIT, msb_first(data))
+    crc32_mpeg_update(CRC32_INIT, data)
+}
+
+/// Carries a CRC-32/MPEG-2 on over more bytes, for a section that arrives in pieces. Start
+/// from `u32::MAX`.
+#[must_use]
+pub fn crc32_mpeg_update(crc: u32, data: &[u8]) -> u32 {
+    crc_msb_bits(CRC32_POLY, 32, crc, msb_first(data))
 }
 
 #[must_use]

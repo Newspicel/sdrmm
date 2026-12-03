@@ -7,7 +7,7 @@ use super::{
 };
 use sdrmm_modem::ofdm::{
     LineFit, PilotFit,
-    wiener::{Design, FrequencyFilter, TAPS, measure_span},
+    wiener::{Design, FrequencyFilter, MAX_SPACING, TAPS, measure_span},
 };
 
 const PROFILE: usize = 16_384;
@@ -93,11 +93,7 @@ impl Equalizer {
         output: &mut [Complex<f32>],
         gains: &mut [f32],
     ) -> Result<(), DecodeError> {
-        let Shape {
-            miso,
-            history,
-            guard,
-        } = shape;
+        let Shape { miso, history, .. } = shape;
         if spectrum.len() != map.fft
             || output.len() < map.data
             || gains.len() < map.data
@@ -116,7 +112,7 @@ impl Equalizer {
             }
         }
         for group in 0..=usize::from(miso) {
-            if !self.smooth(map, group, history, guard) {
+            if !self.smooth(map, group, shape) {
                 self.interpolate(map, group, history)?;
             }
         }
@@ -244,9 +240,20 @@ impl Equalizer {
         }
     }
 
-    fn smooth(&mut self, map: &Mapping, group: usize, history: usize, guard: usize) -> bool {
-        let (grid, start) = (map.grid, map.grid_start);
-        if grid == 0 || start >= map.carriers {
+    /// Wiener-filters one pilot group along its own grid. Under MISO a group holds every other
+    /// pilot, so its grid is twice the pattern's and starts `group` pilots in.
+    fn smooth(&mut self, map: &Mapping, group: usize, shape: Shape) -> bool {
+        let Shape {
+            miso,
+            history,
+            guard,
+        } = shape;
+        let (grid, start) = if miso {
+            (2 * map.grid, map.grid_start + group * map.grid)
+        } else {
+            (map.grid, map.grid_start)
+        };
+        if grid == 0 || grid > MAX_SPACING || start >= map.carriers {
             return false;
         }
         let count = (map.carriers - 1 - start) / grid + 1;
@@ -283,7 +290,37 @@ impl Equalizer {
             count,
             &mut self.estimates[group][..map.carriers],
         );
+        self.bridge_edges(map, group, history, start, start + (count - 1) * grid);
         true
+    }
+
+    /// Bridges the carriers past a group's outermost grid pilots to the band-edge pilot, which
+    /// sits off a MISO group's grid, so the band edges follow the channel instead of holding
+    /// the last grid estimate.
+    fn bridge_edges(
+        &mut self,
+        map: &Mapping,
+        group: usize,
+        history: usize,
+        first: usize,
+        last: usize,
+    ) {
+        let edge = map.carriers - 1;
+        for (from, to) in [(0, first), (edge, last)] {
+            let age = self.ages[group][bin(map, from)];
+            if from == to || age == 0 || self.epoch - age > history {
+                continue;
+            }
+            let pilot = self.observations[group][bin(map, from)];
+            let grid = self.estimates[group][to];
+            let span = from.abs_diff(to) as f32;
+            let low = from.min(to);
+            let stretch = &mut self.estimates[group][low..=from.max(to)];
+            for (k, estimate) in (low..).zip(stretch) {
+                let share = k.abs_diff(from) as f32 / span;
+                *estimate = pilot + (grid - pilot) * share;
+            }
+        }
     }
 
     fn interpolate(

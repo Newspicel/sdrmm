@@ -299,3 +299,99 @@ fn equalizer_recovers_siso_and_miso_through_two_complex_channels() {
         }
     }
 }
+
+/// One MISO symbol through two delayed transmitters, with the cells it should give back.
+fn miso_symbol(map: &Mapping, guard: usize) -> (Vec<Complex<f32>>, Vec<Complex<f32>>) {
+    use super::mapping::Carrier;
+    let fft = map.fft;
+    let channel = |gain: Complex<f32>, delay: f32, k: usize| {
+        gain * Complex::from_polar(1.0, -std::f32::consts::TAU * delay * k as f32 / fft as f32)
+    };
+    let h1 = |k| channel(Complex::new(0.7, 0.3), 0.25 * guard as f32, k);
+    let h2 = |k| channel(Complex::new(-0.2, 0.4), 0.6 * guard as f32, k);
+    let point = |i: usize| Complex::new((i % 7) as f32 / 3.0 - 1.0, (i % 11) as f32 / 5.0 - 1.0);
+    let mut spectrum = vec![Complex::default(); fft];
+    let mut expected = Vec::new();
+    for k in 0..map.carriers {
+        let value = match map.map[k] {
+            Carrier::Pilot { inverted, .. } => {
+                map.pilots[k] * (h1(k) + if inverted { -h2(k) } else { h2(k) })
+            }
+            Carrier::Data => {
+                let index = expected.len();
+                expected.push(point(index));
+                let other = if index % 2 == 0 {
+                    -point(index + 1).conj()
+                } else {
+                    point(index - 1).conj()
+                };
+                h1(k) * point(index) + h2(k) * other
+            }
+            Carrier::Reserved => Complex::default(),
+        };
+        spectrum[(k + fft - map.carriers / 2) % fft] = value;
+    }
+    (spectrum, expected)
+}
+
+/// The largest cell error inside the band and at its edges, where a MISO group's outermost
+/// pilots leave a few carriers to bridge.
+fn worst_miso_error(
+    equalizer: &mut super::equalize::Equalizer,
+    map: &Mapping,
+    history: usize,
+    guard: usize,
+) -> (f32, f32) {
+    let (spectrum, expected) = miso_symbol(map, guard);
+    let mut actual = vec![Complex::default(); map.data];
+    let mut gains = vec![0.0; map.data];
+    let shape = super::equalize::Shape {
+        miso: true,
+        history,
+        guard,
+    };
+    equalizer
+        .decode(&spectrum, map, shape, &mut actual, &mut gains)
+        .unwrap();
+    let margin = 2 * map.grid;
+    let carriers = (0..map.carriers).filter(|&k| map.map[k] == super::mapping::Carrier::Data);
+    let mut worst = (0.0f32, 0.0f32);
+    for ((a, b), k) in actual.iter().zip(&expected).zip(carriers) {
+        let error = (*a - *b).norm();
+        if (margin..map.carriers - margin).contains(&k) {
+            worst.0 = worst.0.max(error);
+        } else {
+            worst.1 = worst.1.max(error);
+        }
+    }
+    worst
+}
+
+#[test]
+fn miso_equalizer_follows_delayed_transmitters_between_their_pilots() {
+    use super::equalize::Equalizer;
+    for fft in [8192, 32768] {
+        let mut map = Mapping::new(fft).unwrap();
+        let mut preamble = pre(fft, 1, true).preamble;
+        preamble.s1 = 1;
+        map.p2(preamble, 0).unwrap();
+        let (inside, edges) = worst_miso_error(&mut Equalizer::default(), &map, 0, fft / 16);
+        assert!(
+            inside < 0.05 && edges < 0.25,
+            "P2 fft={fft} {inside} {edges}"
+        );
+    }
+    for (pilots, guard) in [(2, 2048), (6, 256)] {
+        let mut map = Mapping::new(32768).unwrap();
+        let mut pre = pre(32768, pilots, true);
+        pre.preamble.s1 = 1;
+        let mut equalizer = Equalizer::default();
+        let mut worst = (0.0, 0.0);
+        for symbol in 1..4 {
+            map.data(pre, symbol).unwrap();
+            worst = worst_miso_error(&mut equalizer, &map, 1, guard);
+        }
+        let (inside, edges) = worst;
+        assert!(inside < 0.05 && edges < 0.25, "PP{pilots} {inside} {edges}");
+    }
+}

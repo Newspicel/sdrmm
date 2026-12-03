@@ -1,6 +1,10 @@
+mod eit;
+
 use std::collections::VecDeque;
 
 use num_complex::Complex;
+
+use eit::{EitRestore, Lookahead, lookahead};
 
 use super::{
     DecodeError,
@@ -51,6 +55,7 @@ impl Timing {
 
 struct Merge {
     pending: [VecDeque<(i64, [u8; PACKET])>; 2],
+    eit: EitRestore,
     next: [i64; 2],
     timing: [Timing; 2],
     offset: Option<i64>,
@@ -60,6 +65,7 @@ impl Default for Merge {
     fn default() -> Self {
         Self {
             pending: std::array::from_fn(|_| VecDeque::with_capacity(8192)),
+            eit: EitRestore::default(),
             next: [0; 2],
             timing: [Timing::default(); 2],
             offset: None,
@@ -75,6 +81,7 @@ impl Merge {
         self.next = [0; 2];
         self.timing = [Timing::default(); 2];
         self.offset = None;
+        self.eit.reset();
     }
 
     fn append(&mut self, stream: usize, packets: &[TimedPacket]) -> Result<(), DecodeError> {
@@ -135,7 +142,22 @@ impl Merge {
                         return Err(DecodeError::Capacity);
                     }
                     let null = data[1] & 0x1f == 0x1f && data[2] == 0xff;
-                    output.push(if null { common } else { data });
+                    let mut packet = if null { common } else { data };
+                    let next = if null && self.eit.wants_next(&common) {
+                        match lookahead(common_index, self.pending[1].iter().skip(1)) {
+                            Lookahead::Found(next) => Some(next),
+                            Lookahead::Pending => return Ok(()),
+                            Lookahead::Absent => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if null {
+                        self.eit.restore(&mut packet, next.as_ref());
+                    } else {
+                        self.eit.observe(&packet);
+                    }
+                    output.push(packet);
                     self.pending[0].pop_front();
                     self.pending[1].pop_front();
                 }

@@ -329,7 +329,7 @@ impl Receiver {
                     return Ok(true);
                 }
                 Err(error) => {
-                    last = error;
+                    last = telling(last, error);
                     self.frequency = frequency;
                 }
             }
@@ -710,6 +710,16 @@ pub(super) fn lagged_prefix(
     )
 }
 
+/// The error a failed P2 reports. A shorter guard that also fits inside a long one fails the
+/// L1 check, and must not hide what the right guard found, such as an absent PLP.
+fn telling(last: DecodeError, error: DecodeError) -> DecodeError {
+    if last == DecodeError::Acquisition || error != DecodeError::Signalling {
+        error
+    } else {
+        last
+    }
+}
+
 /// The four PLP grids, indexed by bits per cell over two, less one.
 fn tables() -> Result<Vec<Table>, DecodeError> {
     let mut tables = Vec::with_capacity(4);
@@ -748,5 +758,13 @@ mod tests {
         assert_eq!(symbol_window(guard, length, -7, held), None);
         assert_eq!(symbol_window(guard, length, 16, held), Some((22, held)));
         assert_eq!(symbol_window(guard, length, 17, held), None);
+    }
+
+    #[test]
+    fn a_wrong_guard_does_not_hide_what_the_right_one_found() {
+        use DecodeError::{Acquisition, Plp, Signalling};
+        assert_eq!(telling(telling(Acquisition, Plp), Signalling), Plp);
+        assert_eq!(telling(telling(Acquisition, Signalling), Plp), Plp);
+        assert_eq!(telling(Acquisition, Signalling), Signalling);
     }
 }

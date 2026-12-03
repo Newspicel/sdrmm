@@ -7,8 +7,9 @@ use num_complex::Complex;
 use sdrmm_dsp::math::fft::Transform;
 
 pub const TAPS: usize = 8;
-/// The widest pilot spacing a filter is designed for: ATSC 3.0's SP32 and Preamble `D_X` 32.
-pub const MAX_SPACING: usize = 32;
+/// The widest pilot spacing a filter is designed for: a DVB-T2 MISO pilot group under PP6 or
+/// PP7, which holds every other pilot of a 24 carrier grid.
+pub const MAX_SPACING: usize = 48;
 const PATH_FLOOR: f32 = 1.0 / 16.0;
 const PRECURSOR_SHARE: f32 = 0.1;
 const CLASSES: usize = MAX_SPACING * (TAPS - 1) + 1;
