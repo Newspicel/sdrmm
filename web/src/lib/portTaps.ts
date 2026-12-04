@@ -1,5 +1,6 @@
 import type { Listener, SocketEvents, Unsubscribe } from "./listeners";
 import { type PortHub, portHub, portKey } from "./ports";
+import { later } from "./timer";
 import type { StreamKind } from "./types";
 
 export type TapKind = Extract<StreamKind, "iq" | "symbols">;
@@ -110,7 +111,7 @@ export class PortTaps<K extends TapKind> {
     if (tap.listeners.size > 0 || tap.release !== 0) {
       return;
     }
-    tap.release = setTimeout(() => {
+    tap.release = later(() => {
       this.taps.delete(key);
       tap.hold?.();
       tap.hold = null;
