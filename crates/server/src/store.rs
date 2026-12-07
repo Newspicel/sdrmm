@@ -896,7 +896,28 @@ impl Store {
         filter: &DecoderLogQuery,
     ) -> Result<DecoderLogPredicate, StoreError> {
         let workspace = self.active_workspace_id()?;
-        DecoderLogPredicate::build(filter, workspace, &self.run_start)
+        let named = match (filter.q.as_deref(), workspace) {
+            (Some(q), Some(id)) => self.nodes_named(id, q)?,
+            _ => Vec::new(),
+        };
+        DecoderLogPredicate::build(filter, workspace, &self.run_start, &named)
+    }
+
+    /// Nodes of workspace `id` whose operator-given name holds `q`, ignoring case.
+    fn nodes_named(&self, id: i64, q: &str) -> Result<Vec<String>, StoreError> {
+        let conn = self.lock();
+        let graph = read_row(&conn, id)?.snapshot(&conn, id)?.graph;
+        let q = q.to_lowercase();
+        Ok(graph
+            .nodes
+            .into_iter()
+            .filter(|node| {
+                node.label
+                    .as_deref()
+                    .is_some_and(|label| label.to_lowercase().contains(&q))
+            })
+            .map(|node| node.id)
+            .collect())
     }
 
     pub fn query_decoder_log(
@@ -2168,8 +2189,10 @@ impl DecoderLogPredicate {
         filter: &DecoderLogQuery,
         workspace: Option<i64>,
         run_start: &str,
+        named: &[String],
     ) -> Result<Self, StoreError> {
         let sources_term: String;
+        let search_term: String;
         let mut terms: Vec<&str> = Vec::new();
         let mut params = Vec::new();
         let kinds_term: String;
@@ -2221,15 +2244,10 @@ impl DecoderLogPredicate {
             params.push(Value::Text(normalize_timestamp(until)?));
         }
         if let Some(q) = &filter.q {
-            terms.push(
-                "(decoder_log.station LIKE ? ESCAPE '\\' OR decoder_log.summary LIKE ? ESCAPE '\\' \
-                 OR json_extract(decoder_log.event, '$.data.transcript') LIKE ? ESCAPE '\\')",
-            );
-            let pattern = Value::Text(format!("%{}%", escape_like(q)));
-            params.push(pattern.clone());
-            params.push(pattern.clone());
-            params.push(pattern);
+            search_term = search_clause(q, named, workspace, &mut params);
+            terms.push(&search_term);
         }
+
         let clause = if terms.is_empty() {
             String::new()
         } else {
@@ -2242,6 +2260,30 @@ impl DecoderLogPredicate {
             params,
         })
     }
+}
+
+/// The search term: a row matches on its station, summary or transcript, and a row naming no
+/// station also matches when the operator named the node that heard it after `q`.
+fn search_clause(
+    q: &str,
+    named: &[String],
+    workspace: Option<i64>,
+    params: &mut Vec<Value>,
+) -> String {
+    let pattern = Value::Text(format!("%{}%", escape_like(q)));
+    params.extend([pattern.clone(), pattern.clone(), pattern]);
+    let text = "decoder_log.station LIKE ? ESCAPE '\\' OR decoder_log.summary LIKE ? ESCAPE '\\' \
+                OR json_extract(decoder_log.event, '$.data.transcript') LIKE ? ESCAPE '\\'";
+    let Some(workspace) = workspace.filter(|_| !named.is_empty()) else {
+        return format!("({text})");
+    };
+    params.push(Value::Integer(workspace));
+    params.extend(named.iter().cloned().map(Value::Text));
+    let holes = vec!["?"; named.len()].join(", ");
+    format!(
+        "({text} OR (decoder_log.station IS NULL AND decoder_log.workspace = ? \
+         AND decoder_log.node IN ({holes})))"
+    )
 }
 
 fn scope_clause(

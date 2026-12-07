@@ -18,10 +18,12 @@ import {
   MAX_COLUMN_WIDTH,
   MIN_COLUMN_WIDTH,
   matchesFilter,
+  nodeNames,
   readColumnWidths,
   resizeColumn,
   rowIds,
   rowSignature,
+  stationOf,
   storedRow,
   stripedAt,
   toQuery,
@@ -116,6 +118,28 @@ describe("matchesFilter", () => {
   it("finds what a transcriber heard", () => {
     const heard = record({ view: { ...PLANE_VIEW, text: "Fahrzeug 3 am Einsatzort" } });
     expect(matchesFilter(heard, filter({ q: "einsatzort" }))).toBe(true);
+  });
+});
+
+describe("node names", () => {
+  const names = new Map(
+    nodeNames({ nodes: [{ id: "probe", label: " PMR 1 " }, { id: "x", label: "" }, { id: "y" }] }),
+  );
+  const call = record({ view: { summary: "NFM · 2.6 s" } });
+
+  it("keeps only nodes the operator named", () => {
+    expect([...names]).toEqual([["probe", "PMR 1"]]);
+  });
+
+  it("stands in for a station the decode does not name", () => {
+    expect(stationOf(liveRow(call), names)).toBe("PMR 1");
+    expect(stationOf(liveRow(record()), names)).toBe("3C6444");
+    expect(stationOf(liveRow(call), new Map())).toBeNull();
+  });
+
+  it("finds a call by the name of the node that heard it", () => {
+    expect(matchesFilter(call, filter({ q: "pmr 1" }), names)).toBe(true);
+    expect(matchesFilter(record(), filter({ q: "pmr 1" }), names)).toBe(false);
   });
 });
 

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { useWorkspaceSelect } from "../canvas/context";
 import { Inspect, InspectSection } from "../canvas/inspector";
 import { FaceBody, FaceEmpty, FaceFooter } from "../canvas/nodes/NodeShell";
 import {
@@ -32,9 +33,12 @@ import {
   type LogFilter,
   type LogRow,
   logDownloads,
+  type NodeNames,
+  nodeNames,
   readColumnWidths,
   resizeColumn,
   rowIds,
+  stationOf,
   stripedAt,
   toQuery,
   totalColumnWidth,
@@ -86,6 +90,8 @@ export function DecoderLogPanel({
   const [widths, setWidths] = useState<ColumnWidths>(readColumnWidths);
   const commit = (): void => setWidths(persistWidths);
   const scroller = useRef<HTMLDivElement | null>(null);
+  const named = useWorkspaceSelect((workspace) => nodeNames(workspace.graph));
+  const names = useMemo<NodeNames>(() => new Map(named), [named]);
 
   useEffect(() => {
     if (search === q) {
@@ -102,8 +108,8 @@ export function DecoderLogPanel({
     enabled: group !== null,
   });
   const groups = useMemo(
-    () => (group === null ? [] : groupRows(grouped.data?.groups ?? [], group)),
-    [grouped.data, group],
+    () => (group === null ? [] : groupRows(grouped.data?.groups ?? [], group, names)),
+    [grouped.data, group, names],
   );
   const feed = useSinkFeed(wires.sink);
   const lost = feed.lost;
@@ -111,8 +117,8 @@ export function DecoderLogPanel({
 
   const entries = log.data?.entries;
   const rows = useMemo(
-    () => buildRows(entries ?? [], collectLive(feed.records, filter, clearedAt)),
-    [entries, feed.records, filter, clearedAt],
+    () => buildRows(entries ?? [], collectLive(feed.records, filter, clearedAt, undefined, names)),
+    [entries, feed.records, filter, clearedAt, names],
   );
 
   const clearMut = useMutation({
@@ -178,6 +184,7 @@ export function DecoderLogPanel({
             {group === null ? (
               <LogTable
                 rows={rows}
+                names={names}
                 scroller={scroller}
                 widths={widths}
                 setWidths={setWidths}
@@ -238,12 +245,14 @@ function emptyHint(wires: WireScope, filter: LogFilter, pending: boolean): strin
 
 function LogTable({
   rows,
+  names,
   scroller,
   widths,
   setWidths,
   commit,
 }: {
   rows: readonly LogRow[];
+  names: NodeNames;
   scroller: RefObject<HTMLDivElement | null>;
   widths: ColumnWidths;
   setWidths: (update: (widths: ColumnWidths) => ColumnWidths) => void;
@@ -270,6 +279,7 @@ function LogTable({
             <LogRows
               id={id}
               row={row}
+              station={stationOf(row, names)}
               kind={kindLabel(row.kind)}
               striped={stripedAt(index, rows.length)}
               open={opened === id}
@@ -394,6 +404,7 @@ function ColumnHandle({
 function LogRows({
   id,
   row,
+  station,
   kind,
   striped,
   open,
@@ -401,6 +412,7 @@ function LogRows({
 }: {
   id: string;
   row: LogRow;
+  station: string | null;
   kind: string;
   striped: boolean;
   open: boolean;
@@ -428,10 +440,10 @@ function LogRows({
           {formatMhz(row.freqHz)}
         </td>
         <td
-          className={`${TABLE_CELL} truncate text-ink`}
-          title={row.callsign === null ? (row.station ?? undefined) : callsignTitle(row.callsign)}
+          className={`${TABLE_CELL} truncate ${row.station === null ? "text-ink-dim" : "text-ink"}`}
+          title={row.callsign === null ? (station ?? undefined) : callsignTitle(row.callsign)}
         >
-          {row.station ?? "-"}
+          {station ?? "-"}
           {row.callsign !== null && (
             <span className="ml-1 text-ink-dim">{row.callsign.country}</span>
           )}
