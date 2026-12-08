@@ -129,6 +129,20 @@ describe("highlights", () => {
     expect(highlights([section([narrow, wide])]).map((found) => found.id)).toEqual(["wide"]);
   });
 
+  it("mixes units before repeating one", () => {
+    const fast = (id: string, value: number): Group => ({
+      ...group("higher"),
+      id,
+      results: [
+        { tool: SELF, version: "1", value },
+        { tool: "a", version: "1", value: 1 },
+      ],
+    });
+    const share = { ...fast("share", 2), unit: "% decoded" };
+    const picked = highlights([section([fast("big", 9), fast("bigger", 10), share])], 2);
+    expect(picked.map((found) => found.id)).toEqual(["bigger", "share"]);
+  });
+
   it("skips sections where we trail", () => {
     expect(highlights([section([group("lower")]), section([])])).toEqual([]);
   });

@@ -180,7 +180,7 @@ const current = (href: string) => (isCurrent(href, Astro.url.pathname) ? "page" 
   }
   .menu::backdrop {
     top: 60px;
-    background: oklch(0 0 0 / 0.55);
+    background: var(--scrim);
   }
   .menu li + li {
     border-top: 1px solid var(--line);

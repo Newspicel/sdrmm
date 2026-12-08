@@ -9,6 +9,7 @@
   --ink: oklch(0.93 0.005 240);
   --ink-dim: oklch(0.74 0.008 240);
   --ink-faint: oklch(0.58 0.01 240);
+  --prose: oklch(0.86 0.006 240);
   --accent: oklch(0.78 0.12 210);
   --accent-dim: oklch(0.6 0.1 212);
   --on-accent: oklch(0.17 0.02 220);
@@ -40,4 +41,53 @@
     inset 0 1px 0 oklch(1 0 0 / 0.04), 0 1px 2px oklch(0 0 0 / 0.3), 0 8px 24px oklch(0 0 0 / 0.22);
   --shadow-raised: inset 0 1px 0 oklch(1 0 0 / 0.07), 0 1px 2px oklch(0 0 0 / 0.35);
   --glow: 0 40px 120px -48px color-mix(in oklab, var(--accent) 35%, transparent);
+  --shadow-window: var(--glow), 0 30px 80px -30px oklch(0 0 0);
+  --shadow-dialog: 0 24px 80px oklch(0 0 0 / 0.65);
+  --scrim: oklch(0 0 0 / 0.6);
+  --shadow-node: 0 6px 14px oklch(0 0 0 / 0.3);
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --base: oklch(0.975 0.003 240);
+    --panel: oklch(0.995 0.002 240);
+    --panel-2: oklch(0.945 0.005 240);
+    --panel-3: oklch(0.965 0.004 240);
+    --well: oklch(0.955 0.004 240);
+    --line: oklch(0.885 0.006 240);
+    --line-strong: oklch(0.7 0.01 240);
+    --ink: oklch(0.24 0.012 240);
+    --ink-dim: oklch(0.42 0.012 240);
+    --ink-faint: oklch(0.52 0.012 240);
+    --prose: oklch(0.3 0.012 240);
+    --accent: oklch(0.52 0.12 225);
+    --accent-dim: oklch(0.64 0.1 222);
+    --on-accent: oklch(0.99 0.005 220);
+    --vfo: oklch(0.3 0.06 225);
+    --danger: oklch(0.51 0.19 27);
+    --iq: oklch(0.59 0.11 228);
+    --baseband: oklch(0.56 0.13 262);
+    --audio: oklch(0.58 0.12 158);
+    --events: oklch(0.6 0.11 85);
+    --video: oklch(0.61 0.12 35);
+    --control: oklch(0.6 0.1 300);
+    --position: oklch(0.6 0.11 175);
+    --array: oklch(0.56 0.13 262);
+    --bearing: oklch(0.6 0.11 65);
+    --transmit: oklch(0.51 0.19 27);
+    --cat-source: oklch(0.59 0.07 228);
+    --cat-channel: oklch(0.6 0.07 300);
+    --cat-encoder: oklch(0.6 0.1 345);
+    --cat-tool: oklch(0.6 0.11 65);
+    --cat-output: oklch(0.58 0.1 150);
+    --shadow-face: 0 1px 3px oklch(0 0 0 / 0.08), 0 8px 24px -12px oklch(0 0 0 / 0.12);
+    --shadow-raised: 0 1px 1px oklch(0 0 0 / 0.08);
+    --glow: 0 40px 120px -48px color-mix(in oklab, var(--accent) 25%, transparent);
+    --shadow-window: 0 30px 80px -30px oklch(0 0 0 / 0.25);
+    --shadow-dialog: 0 24px 80px oklch(0 0 0 / 0.2);
+    --scrim: oklch(0 0 0 / 0.3);
+    --shadow-node: 0 4px 10px oklch(0 0 0 / 0.1);
+    color-scheme: light;
+  }
 }

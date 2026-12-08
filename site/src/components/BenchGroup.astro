@@ -7,6 +7,7 @@ interface Props {
 
 const { group } = Astro.props;
 const gap = margin(group, kind(group.unit, [group]));
+const [figure = "", ...rest] = gap.split(" ");
 const rival = best(group)?.tool;
 ---
 
@@ -20,19 +21,19 @@ const rival = best(group)?.tool;
   {
     gap && rival && (
       <p class="gap">
-        <strong>{gap}</strong>
-        <span>vs {rival}</span>
+        <strong>{figure}</strong>
+        <span>{[...rest, "vs", rival].join(" ")}</span>
       </p>
     )
   }
   <ol>
     {
       ranked(group).map((entry) => (
-        <li class:list={{ self: ours(entry) }}>
-          <span class="tool" title={entry.version}>
-            {entry.tool}
+        <li class:list={{ self: ours(entry) }} title={`${entry.tool} ${entry.version}: ${amount(entry.value)} ${group.unit}`}>
+          <span class="tool">{entry.tool}</span>
+          <span class="track">
+            <span class="bar" style={`--w: ${width(entry, group)}`} />
           </span>
-          <span class="bar" style={`--w: ${width(entry, group)}`} />
           <span class="value">{amount(entry.value)}</span>
         </li>
       ))
@@ -44,46 +45,49 @@ const rival = best(group)?.tool;
 <style>
   figure {
     margin: 0;
-    padding: 20px 22px;
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-face);
+    display: flex;
+    flex-direction: column;
   }
   figcaption {
     display: flex;
     justify-content: space-between;
+    align-items: baseline;
     gap: 12px;
-    margin-bottom: 12px;
-    font-weight: 600;
-  }
-  figcaption span { font: 12px var(--mono); color: var(--ink-faint); white-space: nowrap; }
-  .gap { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0 0 18px; }
-  .gap strong {
-    font: 600 clamp(2rem, 4.4vw, 3rem) / 1 var(--mono);
-    letter-spacing: -0.05em;
-    color: var(--accent);
-  }
-  .gap span { font: 13px var(--mono); color: var(--ink-faint); }
-  ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-  li {
-    display: grid;
-    grid-template-columns: 14ch 1fr 6ch;
-    align-items: center;
-    gap: 10px;
-    font: 13px var(--mono);
+    font-weight: 500;
     color: var(--ink-dim);
   }
+  figcaption span { font: 12px var(--mono); color: var(--ink-faint); white-space: nowrap; }
+  .gap { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin: 10px 0 28px; }
+  .gap strong {
+    font: 600 clamp(2.8rem, 5vw, 4.4rem) / 0.95 var(--mono);
+    letter-spacing: -0.06em;
+    color: var(--accent);
+  }
+  .gap span { font: 15px var(--mono); color: var(--ink-dim); }
+  ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  li {
+    display: grid;
+    grid-template-columns: 11ch 1fr 6ch;
+    align-items: center;
+    gap: 14px;
+    padding-block: 5px;
+    font: 13px var(--mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-faint);
+  }
   .tool { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .track { display: block; }
   .bar {
-    height: 10px;
+    display: block;
+    height: 8px;
     width: calc(var(--w) * 100%);
-    min-width: 2px;
+    min-width: 4px;
+    border-radius: 0 4px 4px 0;
     background: var(--line-strong);
-    mask: repeating-linear-gradient(90deg, #000 0 3px, transparent 3px 5px);
   }
   .value { text-align: right; }
   .fine { margin: 12px 0 0; font-size: 13px; color: var(--ink-faint); }
   .self { color: var(--ink); }
   .self .bar { background: var(--accent); }
+  li:hover { color: var(--ink); }
 </style>

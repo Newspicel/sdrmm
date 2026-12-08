@@ -97,7 +97,7 @@ export class VideoHub {
     }
     const next = watched.pending[0];
     watched.timer = next
-      ? setTimeout(() => this.present(watched), Math.max(0, next.due - Date.now()))
+      ? window.setTimeout(() => this.present(watched), Math.max(0, next.due - Date.now()))
       : 0;
   }
 
@@ -191,7 +191,7 @@ export class VideoHub {
     if (watched.listeners.size > 0 || watched.release !== 0) {
       return;
     }
-    watched.release = setTimeout(() => {
+    watched.release = window.setTimeout(() => {
       this.clear(watched);
       this.inputs.delete(key);
       watched.hold?.();

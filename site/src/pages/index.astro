@@ -2,12 +2,10 @@
 import { highlights, SECTIONS } from "../bench";
 import { headline, newest, releases } from "../changelog";
 import BenchGroup from "../components/BenchGroup.astro";
-import Patch from "../components/Patch.astro";
+import InstallTabs from "../components/InstallTabs.astro";
 import Setups from "../components/Setups.astro";
-import Shells from "../components/Shells.astro";
 import Waterfall from "../components/Waterfall.astro";
 import { DEFAULT_SCENE, demoUrl, SCENES } from "../demo/scenes";
-import { INSTALLS } from "../installs";
 import Page from "../layouts/Page.astro";
 import { DISCORD } from "../nav";
 import { REPOSITORY, structuredData } from "../seo";
@@ -19,7 +17,6 @@ const outputs = [
   {
     port: "audio",
     name: "Audio",
-    title: "Voice and music",
     modes: [
       "AM",
       "NFM",
@@ -40,7 +37,6 @@ const outputs = [
   {
     port: "events",
     name: "Events",
-    title: "Messages and positions",
     modes: [
       "ADS-B",
       "ACARS",
@@ -65,13 +61,11 @@ const outputs = [
   {
     port: "video",
     name: "Video",
-    title: "Pictures",
     modes: ["SSTV", "ATV", "DVB-S", "DVB-S2"],
   },
   {
     port: "iq",
     name: "IQ",
-    title: "Samples to keep",
     modes: ["Record", "Replay", "SigMF", "Network IQ", "rtl_tcp"],
   },
 ];
@@ -79,15 +73,15 @@ const outputs = [
 const tools = [
   {
     title: "See the band",
-    text: "Spectrum, waterfall, constellation and map, with decoded messages beside them.",
+    text: "Spectrum, waterfall, constellation and map.",
   },
   {
     title: "Find the signal",
-    text: "Scanning, signal identification, satellites, direction finding and passive radar.",
+    text: "Scanning, signal ID, satellites, direction finding, passive radar.",
   },
   {
     title: "Drive it from elsewhere",
-    text: "REST, WebSocket, MCP and event forwarding to your own tools.",
+    text: "REST, WebSocket, MCP and event forwarding.",
   },
 ];
 
@@ -244,7 +238,7 @@ const copies = [0, 1, 2, 3];
 
 const latest = newest(await releases(), 3);
 
-const fastest = highlights(SECTIONS);
+const fastest = highlights(SECTIONS, 3);
 
 const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
 ---
@@ -259,8 +253,7 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
     <Waterfall />
     <div class="wrap intro">
       <h1>Patch a radio together</h1>
-      <p class="lede">Wire a receiver to a channel, the channel to a speaker, a map or a recorder.
-        On your desk, or on a server at the antenna.</p>
+      <p class="lede">Wire a receiver to a channel, the channel to a speaker, a map or a recorder.</p>
       <div class="actions">
         <a class="btn primary" href="/download">Download</a>
         <a class="btn ghost" href="/docs/start/first-receiver">First receiver guide</a>
@@ -297,32 +290,18 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
           height="1350"
         />
       </div>
-      <p class="caption">The real app, replaying a recorded session. Click in to zoom, press Play on a speaker.</p>
+      <p class="caption">A recorded session. Press Play on a speaker.</p>
     </div>
   </div>
 
-  <section class="band wiring">
-    <div class="wrap">
-      <h2>Every flow is a wire</h2>
-      <p class="section-lede">A Device node feeds channels. Channels feed speakers, maps, logs and
-        recorders. Nothing happens behind your back.</p>
-      <div class="canvas">
-        <Patch />
-        <Patch narrow />
-      </div>
-    </div>
-  </section>
-
   <section class="wrap">
     <h2>Choose what the signal becomes</h2>
-    <p class="section-lede">A channel turns IQ into sound, messages, pictures or a recording.</p>
 
     <ul class="outputs">
       {
         outputs.map((output) => (
           <li class={output.port}>
             <p class="port">{output.name}</p>
-            <h3>{output.title}</h3>
             <ul class="modes">
               {output.modes.map((mode) => <li>{mode}</li>)}
             </ul>
@@ -342,22 +321,22 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
       }
     </div>
 
-    <p class="note">Modes range from tested on air to experimental. The
-      <a href="/docs/operate/decoders#catalog">decoder catalog</a> says which.</p>
+    <p class="note"><a href="/docs/operate/decoders#catalog">Decoder catalog</a></p>
   </section>
 
   {
     fastest.length > 0 && (
       <section class="band bench">
         <div class="wrap">
-          <h2>Measured against the rest</h2>
-          <p class="section-lede">Same machine, same input, release builds.</p>
+          <div class="head">
+            <h2>Measured against the rest</h2>
+            <a class="more" href="/benchmarks">All benchmarks</a>
+          </div>
           <div class="groups">
             {fastest.map((group) => (
               <BenchGroup group={group} />
             ))}
           </div>
-          <a class="more" href="/benchmarks">All benchmarks</a>
         </div>
       </section>
     )
@@ -365,8 +344,24 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
 
   <section class="wrap">
     <h2>Run it where the radio is</h2>
-    <p class="section-lede">The same software on the desk and by the antenna. All of it free.</p>
     <Setups />
+  </section>
+
+  <section class="band fit">
+    <div class="wrap">
+      <h2>The right tool for the job</h2>
+      <dl class="pick">
+        <div>
+          <dt>One radio, one dial, quick listening</dt>
+          <dd>SDR++, SDR#, GQRX</dd>
+        </div>
+        <div class="ours">
+          <dt>Parallel decoders, maps, automation, a receiver at the antenna</dt>
+          <dd>SDRmm</dd>
+        </div>
+      </dl>
+      <p class="note">New to wiring? Open <strong>Learn</strong> in the app. No radio needed.</p>
+    </div>
   </section>
 
   <section class="voices">
@@ -421,36 +416,9 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
         <a class="btn ghost" href={REPOSITORY}>Source on GitHub</a>
       </div>
 
-      <div class="terminal">
-        <div class="tabs" role="tablist" aria-label="Install with">
-          {
-            INSTALLS.map((install, index) => (
-              <button
-                type="button"
-                role="tab"
-                id={`tab-${install.id}`}
-                aria-controls={install.id}
-                aria-selected={index === 0 ? "true" : "false"}
-                tabindex={index === 0 ? undefined : -1}
-              >
-                {install.tab}
-              </button>
-            ))
-          }
-        </div>
-        {
-          INSTALLS.map((install, index) => (
-            <div class="panel" role="tabpanel" id={install.id} aria-labelledby={`tab-${install.id}`} hidden={index > 0}>
-              <Shells shells={install.shells} />
-              {install.more && <a class="more" href={install.more.href}>{install.more.label}</a>}
-            </div>
-          ))
-        }
-      </div>
+      <InstallTabs />
 
-      <p class="note">Then open <code>localhost:8080</code> and pick your radio on a Device node. The
-        server has no auth by default: set <a href="/docs/server/configuration">a token and HTTPS</a>
-        before exposing it.</p>
+      <p class="note">Then open <code>localhost:8080</code>.</p>
       <p class="work">Using it at work? <a href="/business">Talk to us</a>.</p>
     </div>
   </section>
@@ -497,17 +465,23 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
     aspect-ratio: 16 / 10;
     max-height: 82vh;
     width: 100%;
-    box-shadow: var(--glow), 0 30px 80px -30px black;
+    box-shadow: var(--shadow-window);
   }
   .window iframe { display: block; width: 100%; height: 100%; border: 0; }
   .window .still { display: none; width: 100%; height: auto; }
   .caption { margin: 18px 0 0; text-align: center; font-size: 14px; color: var(--ink-faint); }
 
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px 24px;
+  }
   .bench .groups {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
-    gap: 16px;
-    margin-bottom: 20px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 64px clamp(40px, 5vw, 80px);
   }
   .bench .more { font: 13px var(--mono); }
 
@@ -518,7 +492,10 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
       var(--well);
   }
 
-  .wiring .canvas { max-width: 940px; margin-inline: auto; }
+  section h2 { margin-bottom: clamp(28px, 4vw, 44px); }
+  .head h2 { margin-bottom: 0; }
+  .bench .head { margin-bottom: clamp(32px, 5vw, 56px); }
+
 
   .news {
     display: grid;
@@ -554,45 +531,50 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
     margin: 0;
     padding: 0;
     list-style: none;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
+    border-bottom: 1px solid var(--line);
   }
   .outputs > li {
-    padding: 20px 22px 22px;
-    border: 1px solid var(--line);
-    border-top: 2px solid var(--port);
-    border-radius: var(--radius-lg);
-    background:
-      linear-gradient(color-mix(in oklab, var(--port) 7%, transparent), transparent 96px),
-      var(--panel);
-    box-shadow: var(--shadow-face);
+    display: grid;
+    grid-template-columns: minmax(150px, 1fr) 3fr;
+    align-items: baseline;
+    gap: 12px 24px;
+    padding-block: 22px;
+    border-top: 1px solid var(--line);
   }
   .outputs .port {
     display: flex;
     align-items: center;
     gap: 10px;
-    margin: 0 0 10px;
-    font: 500 13px var(--mono);
+    margin: 0;
+    font: 500 15px var(--mono);
     color: var(--port);
   }
   .outputs .port::before {
     content: "";
-    width: 8px;
-    height: 8px;
+    flex: none;
+    width: 10px;
+    height: 10px;
     border-radius: 50%;
     background: var(--port);
-    box-shadow: 0 0 12px var(--port);
+    box-shadow: 0 0 14px var(--port);
   }
-  .outputs h3 { margin: 0 0 16px; font-size: 1.3rem; line-height: 1.2; font-weight: 600; letter-spacing: -0.01em; }
-  .modes { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 5px; }
-  .modes li {
-    font: 12px/1 var(--mono);
-    padding: 6px 8px;
-    border-radius: 3px;
-    color: var(--ink-dim);
-    background: var(--well);
-    border: 1px solid var(--line);
+  .outputs .port::after {
+    content: "";
+    flex: 1;
+    height: 2px;
+    border-radius: 1px;
+    background: linear-gradient(90deg, var(--port), transparent);
+    opacity: 0.6;
+  }
+  .modes {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 22px;
+    font: clamp(15px, 1.6vw, 18px) / 1.5 var(--mono);
+    color: var(--ink);
   }
   .outputs .audio { --port: var(--audio); }
   .outputs .events { --port: var(--events); }
@@ -608,6 +590,27 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
   .tools > div { padding-top: 16px; border-top: 1px solid var(--line); }
   .tools h3 { margin: 0 0 6px; font: 600 14px var(--mono); color: var(--accent); }
   .tools p { margin: 0; color: var(--ink-dim); font-size: 15px; }
+
+  .pick { margin: 0; border-bottom: 1px solid var(--line); }
+  .pick > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 8px 32px;
+    padding-block: 22px;
+    border-top: 1px solid var(--line);
+  }
+  .pick dt { color: var(--ink-faint); font-size: 1.05rem; max-width: 52ch; }
+  .pick dd {
+    margin: 0;
+    font: 600 clamp(1.3rem, 3vw, 2rem) / 1.1 var(--mono);
+    letter-spacing: -0.04em;
+    color: var(--ink-dim);
+    text-align: right;
+  }
+  .pick .ours dt { color: var(--ink); }
+  .pick .ours dd { color: var(--accent); }
+  .fit .note { margin-top: 20px; }
 
   .voices { overflow: hidden; }
   .voices h2 { margin-bottom: 40px; }
@@ -682,25 +685,6 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
   }
   .closing .section-lede { margin: 0 auto 32px; text-align: center; }
   .closing .actions { justify-content: center; margin-bottom: clamp(48px, 7vw, 72px); }
-  .terminal {
-    max-width: 720px;
-    margin-inline: auto;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-lg);
-    background: var(--panel);
-    box-shadow: var(--shadow-face);
-  }
-  .terminal .tabs {
-    margin: 10px 10px 0;
-  }
-  .terminal .panel {
-    padding: 10px;
-  }
-  .terminal .more {
-    display: inline-block;
-    margin: 10px 4px 2px;
-    font-size: 14px;
-  }
   .closing .note { max-width: 720px; margin-inline: auto; text-align: center; }
   .closing .work { margin: 16px 0 0; text-align: center; font-size: 15px; color: var(--ink-faint); }
 
@@ -712,7 +696,10 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
   }
 
   @media (max-width: 720px) {
-    .outputs { grid-template-columns: minmax(0, 1fr); }
+    .outputs > li { grid-template-columns: minmax(0, 1fr); }
+    .pick > div { grid-template-columns: minmax(0, 1fr); }
+    .pick dd { text-align: left; }
+    .bench .groups { grid-template-columns: minmax(0, 1fr); gap: 48px; }
     .news { grid-template-columns: minmax(0, 1fr); }
     .voice { width: 260px; }
   }
@@ -720,13 +707,11 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
 
 <script>
   import { demoUrl } from "../demo/scenes";
-  import { installFor } from "../installs";
   import { tabs } from "../tabs";
 
   const frame = document.querySelector<HTMLIFrameElement>(".window iframe");
   const full = document.querySelector<HTMLAnchorElement>(".scenes .full");
   const scenes = document.querySelector<HTMLElement>(".scenes .tabs");
-  const installs = document.querySelector<HTMLElement>(".terminal .tabs");
 
   if (scenes !== null) {
     tabs(scenes, (tab) => {
@@ -740,15 +725,4 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
     });
   }
 
-  if (installs !== null) {
-    const select = tabs(installs, (tab) => {
-      for (const panel of document.querySelectorAll<HTMLElement>(".terminal [role=tabpanel]")) {
-        panel.hidden = panel.id !== tab.getAttribute("aria-controls");
-      }
-    });
-    const mine = installs.querySelector<HTMLButtonElement>(`[aria-controls="${installFor(navigator.userAgent)}"]`);
-    if (mine !== null) {
-      select(mine);
-    }
-  }
 </script>

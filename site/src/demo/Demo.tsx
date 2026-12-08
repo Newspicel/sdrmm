@@ -10,7 +10,7 @@ if (window.parent !== window) {
   guardWheel(window, document.documentElement);
 }
 initTheme();
-setTheme("dark");
+setTheme("system");
 const client = createQueryClient();
 
 export default function Demo() {
