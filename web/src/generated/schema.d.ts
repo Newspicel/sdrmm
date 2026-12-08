@@ -7369,6 +7369,12 @@ export interface components {
         };
         /** @description Where a speaker plays and how loud each wire is. */
         SpeakerNode: {
+            /**
+             * Format: float
+             * @description The fader over every wire at once, 0 silent to 1 full.
+             * @default 1
+             */
+            master: number;
             /** @default null */
             output: components["schemas"]["SpeakerOutput"] | null;
             /**

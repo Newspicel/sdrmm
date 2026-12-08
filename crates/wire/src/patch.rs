@@ -405,7 +405,7 @@ pub struct AudioRecorderNode {
 pub const MAX_SPEAKER_OUTPUT_LEN: usize = 256;
 
 /// Where a speaker plays and how loud each wire is.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct SpeakerNode {
     /// None for the listener's system default. Devices are kept by name, since a browser salts
@@ -413,6 +413,18 @@ pub struct SpeakerNode {
     pub output: Option<SpeakerOutput>,
     /// Fader position per wired source node, 0 silent to 1 full. A source not listed plays full.
     pub volumes: BTreeMap<String, f32>,
+    /// The fader over every wire at once, 0 silent to 1 full.
+    pub master: f32,
+}
+
+impl Default for SpeakerNode {
+    fn default() -> Self {
+        Self {
+            output: None,
+            volumes: BTreeMap::new(),
+            master: 1.0,
+        }
+    }
 }
 
 /// Decibels a speaker's fader spans from full down to just above silence.
@@ -434,6 +446,7 @@ impl SpeakerNode {
     #[must_use]
     pub fn valid(&self) -> bool {
         self.output_valid()
+            && (0.0..=1.0).contains(&self.master)
             && self.volumes.len() <= MAX_EDGES
             && self.volumes.iter().all(|(source, volume)| {
                 !source.is_empty()
@@ -468,14 +481,16 @@ impl SpeakerNode {
         self.volumes.get(source).copied().unwrap_or(1.0)
     }
 
-    /// The linear gain of the wire from `source`, on the same curve as the browser's fader.
+    /// The linear gain of the wire from `source` under the master, on the same curve as the
+    /// browser's fader. The two faders add in decibels, and either at zero silences the wire.
     #[must_use]
     pub fn gain(&self, source: &str) -> f32 {
-        let position = self.volume(source).clamp(0.0, 1.0);
-        if position <= 0.0 {
+        let wire = self.volume(source).clamp(0.0, 1.0);
+        let master = self.master.clamp(0.0, 1.0);
+        if wire <= 0.0 || master <= 0.0 {
             return 0.0;
         }
-        10f32.powf((position - 1.0) * SPEAKER_VOLUME_RANGE_DB / 20.0)
+        10f32.powf((wire + master - 2.0) * SPEAKER_VOLUME_RANGE_DB / 20.0)
     }
 }
 

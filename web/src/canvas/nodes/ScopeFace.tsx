@@ -414,6 +414,7 @@ function ScopeChrome({
         onOverlap={display.chooseOverlap}
         traces={display.traceModes}
         onTrace={display.toggleTrace}
+        onResetTraces={feed.resetTraces}
         phosphor={display.phosphor}
         onPhosphor={togglePhosphor}
         bands={bands}

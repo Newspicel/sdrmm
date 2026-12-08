@@ -2330,7 +2330,7 @@ fn a_speaker_keeps_its_output_by_name() {
     let json = serde_json::to_string(&body).expect("speaker json");
     assert_eq!(
         json,
-        r#"{"kind":"speaker","data":{"output":"js8","volumes":{}}}"#
+        r#"{"kind":"speaker","data":{"output":"js8","volumes":{},"master":1.0}}"#
     );
     assert_eq!(
         serde_json::from_str::<NodeBody>(&json).expect("speaker"),
@@ -2343,11 +2343,11 @@ fn a_speaker_on_the_server_round_trips() {
     for (server, json) in [
         (
             None,
-            r#"{"kind":"speaker","data":{"output":{"server":null},"volumes":{}}}"#,
+            r#"{"kind":"speaker","data":{"output":{"server":null},"volumes":{},"master":1.0}}"#,
         ),
         (
             Some("hw".to_owned()),
-            r#"{"kind":"speaker","data":{"output":{"server":"hw"},"volumes":{}}}"#,
+            r#"{"kind":"speaker","data":{"output":{"server":"hw"},"volumes":{},"master":1.0}}"#,
         ),
     ] {
         let speaker = speaker(Some(SpeakerOutput::Server { server }));
@@ -2409,7 +2409,7 @@ fn a_speaker_keeps_each_wires_volume() {
     let json = serde_json::to_string(&body).expect("speaker json");
     assert_eq!(
         json,
-        r#"{"kind":"speaker","data":{"output":null,"volumes":{"ch":0.5}}}"#
+        r#"{"kind":"speaker","data":{"output":null,"volumes":{"ch":0.5},"master":1.0}}"#
     );
     assert_eq!(
         serde_json::from_str::<NodeBody>(&json).expect("speaker"),
@@ -2423,6 +2423,22 @@ fn a_speaker_keeps_each_wires_volume() {
     assert_eq!(node.gain("muted"), 0.0);
     node.volumes.insert("loud".to_owned(), 1.5);
     assert!(!node.valid());
+}
+
+#[test]
+fn a_speaker_master_turns_every_wire_down_in_decibels() {
+    let mut node = SpeakerNode::default();
+    node.volumes.insert("ch".to_owned(), 0.5);
+    node.master = 0.75;
+    assert!(node.valid());
+    assert!((node.gain("other") - 10f32.powf(-0.75)).abs() < 1e-6);
+    assert!((node.gain("ch") - 10f32.powf(-2.25)).abs() < 1e-6);
+    node.master = 0.0;
+    assert_eq!(node.gain("other"), 0.0);
+    node.master = 1.5;
+    assert!(!node.valid());
+    let stored: SpeakerNode = serde_json::from_str(r#"{"volumes":{"ch":0.5}}"#).expect("speaker");
+    assert_eq!(stored.master, 1.0);
 }
 
 fn repeater(edges: Vec<PatchEdge>) -> PatchGraph {

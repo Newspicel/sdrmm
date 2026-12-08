@@ -26798,6 +26798,12 @@
         "type": "object",
         "description": "Where a speaker plays and how loud each wire is.",
         "properties": {
+          "master": {
+            "type": "number",
+            "format": "float",
+            "description": "The fader over every wire at once, 0 silent to 1 full.",
+            "default": 1.0
+          },
           "output": {
             "oneOf": [
               {
