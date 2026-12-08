@@ -1,11 +1,11 @@
 use super::{
     ApiError, AppError, AppState, ApplyTemplateRequest, Author, ChannelSettings,
     CreateTestWorkspacesRequest, CreateWorkspaceRequest, CreatedRowId, DeviceInfo, DeviceSettings,
-    ExamplesResponse, IntoResponse, Json, NodeBody, PatchApplyReport, PatchCatalog, PatchGraph,
-    Path, Response, ServerEvent, State, StateScope, StateSnapshot, StatusCode, SteppedWorkspace,
-    Store, StoreError, TemplateInfo, TemplatesResponse, UpdateWorkspaceRequest, WorkspaceDetail,
-    WorkspaceExport, WorkspaceSnapshot, WorkspacesResponse, header, lock_gate, radio_of, rejection,
-    workspace,
+    ExamplesResponse, IntoResponse, Json, LessonsResponse, NodeBody, PatchApplyReport,
+    PatchCatalog, PatchGraph, Path, Response, ServerEvent, State, StateScope, StateSnapshot,
+    StatusCode, SteppedWorkspace, Store, StoreError, TemplateInfo, TemplatesResponse,
+    UpdateWorkspaceRequest, WorkspaceDetail, WorkspaceExport, WorkspaceSnapshot,
+    WorkspacesResponse, header, lock_gate, radio_of, rejection, workspace,
 };
 use crate::apply::{bring_up, bring_up_active};
 use sdrmm_wire::{ResolvedState, WorkspaceState};
@@ -580,6 +580,40 @@ impl From<crate::examples::ExampleError> for AppError {
     }
 }
 
+impl From<crate::lessons::LessonError> for AppError {
+    fn from(err: crate::lessons::LessonError) -> Self {
+        match &err {
+            crate::lessons::LessonError::Unknown(id) => {
+                Self::not_found(format!("lesson {id} not found"))
+            }
+            crate::lessons::LessonError::Malformed { .. } => Self::internal(err.to_string()),
+        }
+    }
+}
+
+async fn import_document(
+    state: AppState,
+    kind: &str,
+    id: &str,
+    mut document: serde_json::Value,
+) -> Result<Json<CreatedRowId>, AppError> {
+    let notices = crate::store::upgrade_import(&mut document);
+    let export: WorkspaceExport = crate::json::from_value(&document).map_err(|err| {
+        AppError::internal(format!(
+            "the {id} {kind} did not read as a workspace: {err}"
+        ))
+    })?;
+    let engine = state.engine.clone();
+    let store = state.store.clone();
+    let row_id = tokio::task::spawn_blocking(move || -> Result<i64, AppError> {
+        let row_id = store.import_workspace(&export, &notices)?;
+        engine.emit_scope(StateScope::Workspaces);
+        Ok(row_id)
+    })
+    .await??;
+    Ok(Json(CreatedRowId { id: row_id }))
+}
+
 #[utoipa::path(
     get, path = "/api/examples",
     responses(
@@ -609,22 +643,41 @@ pub(super) async fn import_example(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<CreatedRowId>, AppError> {
-    let mut document = crate::examples::export(&id)?;
-    let notices = crate::store::upgrade_import(&mut document);
-    let export: WorkspaceExport = crate::json::from_value(&document).map_err(|err| {
-        AppError::internal(format!(
-            "the {id} example did not read as a workspace: {err}"
-        ))
-    })?;
-    let engine = state.engine.clone();
-    let store = state.store.clone();
-    let id = tokio::task::spawn_blocking(move || -> Result<i64, AppError> {
-        let id = store.import_workspace(&export, &notices)?;
-        engine.emit_scope(StateScope::Workspaces);
-        Ok(id)
-    })
-    .await??;
-    Ok(Json(CreatedRowId { id }))
+    let document = crate::examples::export(&id)?;
+    import_document(state, "example", &id, document).await
+}
+
+#[utoipa::path(
+    get, path = "/api/lessons",
+    responses(
+        (
+            status = 200,
+            description = "Built-in interactive lessons with declarative step checks",
+            body = LessonsResponse,
+        ),
+        (status = 500, description = "A shipped lesson is malformed", body = ApiError),
+    ),
+)]
+pub(super) async fn list_lessons() -> Result<Json<LessonsResponse>, AppError> {
+    let lessons = tokio::task::spawn_blocking(crate::lessons::all).await??;
+    Ok(Json(LessonsResponse { lessons }))
+}
+
+#[utoipa::path(
+    post, path = "/api/lessons/{id}/start",
+    params(("id" = String, Path, description = "Lesson id")),
+    responses(
+        (status = 200, description = "Lesson starter workspace created", body = CreatedRowId),
+        (status = 404, description = "No such lesson", body = ApiError),
+        (status = 500, description = "A shipped lesson is malformed", body = ApiError),
+    ),
+)]
+pub(super) async fn start_lesson(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<CreatedRowId>, AppError> {
+    let document = crate::lessons::workspace(&id)?;
+    import_document(state, "lesson", &id, document).await
 }
 
 #[utoipa::path(

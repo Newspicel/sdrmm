@@ -2,6 +2,7 @@ import type { Catalog } from "./en";
 
 export const de: Catalog = {
   "library.section": "Bibliotheksbereich",
+  "library.learn": "Lernen",
   "library.templates": "Vorlagen",
   "library.examples": "Beispiele",
   "library.presets": "Presets",

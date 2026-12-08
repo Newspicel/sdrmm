@@ -109,6 +109,15 @@ export class AudioEngine {
     return entry !== undefined && entry.desired && entry.streamId !== null && this.outputRunning;
   }
 
+  hasListening(): boolean {
+    for (const entry of this.entries.values()) {
+      if (entry.desired) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   isPending(tap: AudioTap): boolean {
     const entry = this.entries.get(tapKey(tap));
     return entry !== undefined && entry.desired && entry.streamId === null && this.outputRunning;

@@ -1,0 +1,149 @@
+{
+  "id": "first-signal",
+  "version": 1,
+  "name": "Your first receiver",
+  "summary": "Hear an FM test station and read its RDS name.",
+  "minutes": 2,
+  "steps": [
+    {
+      "id": "add-wfm",
+      "title": "Add a WFM channel",
+      "instruction": "Add a Broadcast FM channel to the canvas.",
+      "hint": "Click Add in the top bar, or double-click the canvas, and choose Broadcast FM.",
+      "check": {
+        "kind": "has_node",
+        "node_kind": "channel",
+        "channel_type": "wfm",
+        "min_count": 1
+      }
+    },
+    {
+      "id": "wire-iq",
+      "title": "Feed it IQ",
+      "instruction": "Wire Signal generator iq into WFM iq.",
+      "hint": "Drag from the iq dot on the right of Signal generator to the iq dot on the left of WFM.",
+      "check": {
+        "kind": "has_edge",
+        "from_kind": "device",
+        "from_port": "iq",
+        "to_kind": "channel",
+        "to_port": "iq",
+        "to_channel_type": "wfm"
+      }
+    },
+    {
+      "id": "wire-audio",
+      "title": "Send audio to Speaker",
+      "instruction": "Wire WFM audio into Speaker audio.",
+      "hint": "Drag from WFM audio to the Speaker's audio input.",
+      "check": {
+        "kind": "has_edge",
+        "from_kind": "channel",
+        "from_port": "audio",
+        "to_kind": "speaker",
+        "to_port": "audio",
+        "from_channel_type": "wfm"
+      }
+    },
+    {
+      "id": "listen",
+      "title": "Listen",
+      "instruction": "Press play on the WFM row in Speaker.",
+      "hint": "Each wired channel gets its own row with a play button and a fader.",
+      "check": {
+        "kind": "speaker_listening"
+      }
+    },
+    {
+      "id": "wire-rds",
+      "title": "Read the station name",
+      "instruction": "Add a Readout and wire WFM events into it.",
+      "hint": "Add a Readout, then drag WFM events to Readout events. It shows SDR-M4.",
+      "check": {
+        "kind": "has_edge",
+        "from_kind": "channel",
+        "from_port": "events",
+        "to_kind": "readout",
+        "to_port": "events",
+        "from_channel_type": "wfm"
+      }
+    }
+  ],
+  "workspace": {
+    "version": 2,
+    "name": "Lesson: First receiver",
+    "snapshot": {
+      "version": 4,
+      "graph": {
+        "nodes": [
+          {
+            "id": "gen",
+            "kind": "device",
+            "data": {
+              "device": {
+                "backend": "virtual",
+                "key": "gen-first"
+              }
+            },
+            "position": {
+              "x": 0,
+              "y": 0
+            }
+          },
+          {
+            "id": "scope",
+            "kind": "scope",
+            "position": {
+              "x": 460,
+              "y": -60
+            }
+          },
+          {
+            "id": "spk",
+            "kind": "speaker",
+            "data": {
+              "output": null,
+              "volumes": {}
+            },
+            "position": {
+              "x": 920,
+              "y": 260
+            }
+          }
+        ],
+        "edges": [
+          {
+            "from": {
+              "node": "gen",
+              "port": "iq"
+            },
+            "to": {
+              "node": "scope",
+              "port": "iq"
+            }
+          }
+        ]
+      }
+    },
+    "state": {
+      "version": 2,
+      "devices": [
+        {
+          "node": "gen",
+          "settings": {
+            "center_hz": 100000000,
+            "sample_rate": 960000,
+            "tuning": "manual",
+            "extra": [
+              {
+                "name": "signal",
+                "value": "wfm_rds"
+              }
+            ]
+          }
+        }
+      ],
+      "channels": []
+    }
+  }
+}

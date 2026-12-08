@@ -32,6 +32,7 @@ mod devices;
 mod diagnostics;
 mod examples;
 mod fusion;
+mod lessons;
 mod mcp_canvas;
 mod nanovna;
 mod node_actions;

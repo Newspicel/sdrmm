@@ -1,0 +1,178 @@
+{
+  "id": "multi-channel",
+  "version": 1,
+  "name": "One radio, many channels",
+  "summary": "Feed two channels from one radio and mix them in one Speaker.",
+  "minutes": 2,
+  "steps": [
+    {
+      "id": "add-second-channel",
+      "title": "Add a second channel",
+      "instruction": "Add another audio channel, such as AM or WFM.",
+      "hint": "Click Add in the top bar and choose any channel with audio.",
+      "check": {
+        "kind": "has_node",
+        "node_kind": "channel",
+        "min_count": 2
+      }
+    },
+    {
+      "id": "split-iq",
+      "title": "Share the IQ",
+      "instruction": "Wire Signal generator iq into the new channel.",
+      "hint": "One iq output feeds as many channels as fit in its bandwidth.",
+      "check": {
+        "kind": "has_edge",
+        "from_kind": "device",
+        "from_port": "iq",
+        "to_kind": "channel",
+        "to_port": "iq",
+        "min_count": 2
+      }
+    },
+    {
+      "id": "mix-speaker",
+      "title": "Mix into one Speaker",
+      "instruction": "Wire the new channel's audio into the same Speaker.",
+      "hint": "Speaker takes many audio wires and gives each its own row.",
+      "check": {
+        "kind": "has_edge",
+        "from_kind": "channel",
+        "from_port": "audio",
+        "to_kind": "speaker",
+        "to_port": "audio",
+        "min_count": 2
+      }
+    },
+    {
+      "id": "auto-tune",
+      "title": "Let the radio follow",
+      "instruction": "Turn on Auto mode on Signal generator.",
+      "hint": "Click the radar button on Signal generator. It retunes to cover your channels.",
+      "check": {
+        "kind": "device_tuning",
+        "tuning": "auto"
+      }
+    }
+  ],
+  "workspace": {
+    "version": 2,
+    "name": "Lesson: Many channels",
+    "snapshot": {
+      "version": 4,
+      "graph": {
+        "nodes": [
+          {
+            "id": "gen",
+            "kind": "device",
+            "data": {
+              "device": {
+                "backend": "virtual",
+                "key": "gen-multi"
+              }
+            },
+            "position": {
+              "x": 0,
+              "y": 0
+            }
+          },
+          {
+            "id": "scope",
+            "kind": "scope",
+            "position": {
+              "x": 460,
+              "y": -60
+            }
+          },
+          {
+            "id": "ch1",
+            "kind": "channel",
+            "data": {
+              "channel_type": "nfm",
+              "tuning_locked": false
+            },
+            "position": {
+              "x": 460,
+              "y": 300
+            }
+          },
+          {
+            "id": "spk",
+            "kind": "speaker",
+            "data": {
+              "output": null,
+              "volumes": {}
+            },
+            "position": {
+              "x": 920,
+              "y": 300
+            }
+          }
+        ],
+        "edges": [
+          {
+            "from": {
+              "node": "gen",
+              "port": "iq"
+            },
+            "to": {
+              "node": "scope",
+              "port": "iq"
+            }
+          },
+          {
+            "from": {
+              "node": "gen",
+              "port": "iq"
+            },
+            "to": {
+              "node": "ch1",
+              "port": "iq"
+            }
+          },
+          {
+            "from": {
+              "node": "ch1",
+              "port": "audio"
+            },
+            "to": {
+              "node": "spk",
+              "port": "audio"
+            }
+          }
+        ]
+      }
+    },
+    "state": {
+      "version": 2,
+      "devices": [
+        {
+          "node": "gen",
+          "settings": {
+            "center_hz": 145000000,
+            "sample_rate": 240000,
+            "tuning": "manual",
+            "extra": [
+              {
+                "name": "signal",
+                "value": "nfm_voice"
+              }
+            ]
+          }
+        }
+      ],
+      "channels": [
+        {
+          "node": "ch1",
+          "settings": {
+            "frequency_hz": 145000000,
+            "params": {
+              "type": "nfm",
+              "settings": {}
+            }
+          }
+        }
+      ]
+    }
+  }
+}

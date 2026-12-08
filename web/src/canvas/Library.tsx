@@ -4,6 +4,7 @@ import {
   AudioLines,
   Bookmark,
   Disc3,
+  GraduationCap,
   KeyRound,
   LayoutTemplate,
   Settings2,
@@ -18,6 +19,7 @@ import { BandsPanel } from "../components/BandsPanel";
 import { BookmarksPanel } from "../components/BookmarksPanel";
 import { ExamplesPanel } from "../components/ExamplesPanel";
 import { Icon } from "../components/Icon";
+import { LessonsPanel } from "../components/LessonsPanel";
 import { PrefsPanel } from "../components/PrefsPanel";
 import { PresetsPanel } from "../components/PresetsPanel";
 import { RecordingsPanel } from "../components/RecordingsPanel";
@@ -34,6 +36,7 @@ import { PhonesPanel } from "./PhonesPanel";
 import { useNodePlacement } from "./placement";
 
 type SectionId =
+  | "learn"
   | "templates"
   | "examples"
   | "presets"
@@ -54,6 +57,7 @@ interface Section {
 /** Sections in groups; a rule between groups is the only heading they get. */
 const GROUPS: readonly (readonly Section[])[] = [
   [
+    { id: "learn", label: "library.learn", glyph: GraduationCap },
     { id: "templates", label: "library.templates", glyph: LayoutTemplate },
     { id: "examples", label: "library.examples", glyph: Shapes },
     { id: "presets", label: "library.presets", glyph: SlidersHorizontal },
@@ -154,6 +158,7 @@ function useSectionPanes(
   };
 
   return {
+    learn: <LessonsPanel activeWorkspace={workspace.id} onStarted={onActivate} />,
     templates: (
       <TemplatesPanel
         node={active === null ? null : workspace.selected}

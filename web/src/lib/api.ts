@@ -46,6 +46,7 @@ import type {
   ExamplesResponse,
   ExportFormat,
   IonosondeReport,
+  LessonsResponse,
   LicenseTextResponse,
   LogGroupKey,
   MatrixSignInPrompt,
@@ -143,6 +144,7 @@ export const AUDIO_RECORDINGS_KEY = ["get", "/api/audiorecordings"] as const;
 export const DECODER_LOG_KEY = ["get", "/api/decoderlog"] as const;
 export const TEMPLATES_KEY = ["get", "/api/templates"] as const;
 export const EXAMPLES_KEY = ["get", "/api/examples"] as const;
+export const LESSONS_KEY = ["get", "/api/lessons"] as const;
 export const AUTH_KEY = ["get", "/api/auth"] as const;
 export const DOCTOR_KEY = ["get", "/api/doctor"] as const;
 export const DIAGNOSTICS_KEY = ["get", "/api/diagnostics"] as const;
@@ -570,6 +572,18 @@ export function examplesQuery() {
 
 export async function importExample(id: string): Promise<number> {
   return unwrap(await client.POST("/api/examples/{id}/import", { params: { path: { id } } })).id;
+}
+
+export function lessonsQuery() {
+  return queryOptions({
+    queryKey: LESSONS_KEY,
+    queryFn: async (): Promise<LessonsResponse> => unwrap(await client.GET("/api/lessons")),
+    staleTime: 30_000,
+  });
+}
+
+export async function startLesson(id: string): Promise<number> {
+  return unwrap(await client.POST("/api/lessons/{id}/start", { params: { path: { id } } })).id;
 }
 
 export function authQuery() {

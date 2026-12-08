@@ -28,6 +28,7 @@ mod pipeline;
 pub use pipeline::{LinkHealth, PipelineQueue, PipelineStage, QueueHealth, ThreadFault};
 pub mod hunt;
 pub mod labels;
+pub mod lessons;
 pub mod limits;
 pub mod message;
 pub mod mission;
@@ -171,6 +172,7 @@ pub use fusion::{
 };
 pub use geo::LatLon;
 pub use hunt::{HuntAction, HuntSettings, HuntStatus, HuntSweep, HuntSweepParams, SweepState};
+pub use lessons::{LessonCheck, LessonInfo, LessonStep, LessonView, LessonsResponse};
 pub use mission::{
     ChannelTarget, DfMission, HuntMission, Mission, MissionAction, MissionActionResponse,
     MissionBody, MissionControl, MissionProblem, MissionWorkspace, MissionsResponse, PositionLink,

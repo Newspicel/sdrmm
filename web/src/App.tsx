@@ -9,6 +9,10 @@ import { FullFace } from "./canvas/FullFace";
 import { pruneRack } from "./canvas/graph";
 import { InspectorPanel } from "./canvas/InspectorPanel";
 import { InspectorProvider } from "./canvas/inspector";
+import { LessonInvite } from "./canvas/lessons/LessonInvite";
+import { LessonRunner } from "./canvas/lessons/LessonRunner";
+import { lessonToStart, useLessonProgress } from "./canvas/lessons/progress";
+import { useStartLesson } from "./canvas/lessons/useStartLesson";
 import { usePushToTalk } from "./canvas/pushToTalk";
 import { Rack } from "./canvas/Rack";
 import { useSwitchStore } from "./canvas/switches";
@@ -27,7 +31,13 @@ import { SerialDialog } from "./components/SerialDialog";
 import { ServerDown } from "./components/ServerDown";
 import { Toasts } from "./components/Toasts";
 import { ViewOnly } from "./components/ViewOnly";
-import { channelTypesQuery, encoderTypesQuery, patchCatalogQuery, stateQuery } from "./lib/api";
+import {
+  channelTypesQuery,
+  encoderTypesQuery,
+  lessonsQuery,
+  patchCatalogQuery,
+  stateQuery,
+} from "./lib/api";
 import { loadCatalog, useCatalogStore } from "./lib/catalog";
 import { useRefusalStore } from "./lib/refusals";
 import { oneOf, rememberedKey, useRemembered } from "./lib/remembered";
@@ -111,7 +121,12 @@ export function App() {
   const encoderTypes = useQuery(encoderTypesQuery());
   const catalog = useQuery(patchCatalogQuery());
   const resolvedState = useQuery(resolvedQuery());
+  const lessons = useQuery(lessonsQuery());
+  const [lessonProgress] = useLessonProgress();
   const workspace = useWorkspace();
+  const startLessonMut = useStartLesson(workspace.activate);
+  const lesson = lessonToStart(lessons.data?.lessons ?? [], lessonProgress);
+  const startLesson = lesson === null ? undefined : () => startLessonMut.mutate(lesson);
   const activeId = workspace.active?.id ?? null;
   useCatalogLoader(catalog.data);
   const catalogReady = useCatalogStore((held) => held.catalog !== null);
@@ -257,6 +272,8 @@ export function App() {
                 <ViewOnly>
                   <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
                     {view === "patch" ? <Canvas key={activeId} /> : <Rack />}
+                    <LessonRunner view={view} onActivate={workspace.activate} />
+                    <LessonInvite onActivate={workspace.activate} />
                     <FullFace />
                   </div>
                   <InspectorPanel />
@@ -275,12 +292,13 @@ export function App() {
         )}
 
         {unreachable === null && workspace.active === null && !workspace.pending && (
-          <WorkspaceStart onCreate={workspace.create} />
+          <WorkspaceStart onCreate={workspace.create} onStartLesson={startLesson} />
         )}
 
         <HelpPanel
           open={showHelp}
           onOpenChange={setShowHelp}
+          onStartLesson={startLesson}
           onShowAbout={() => setShowAbout(true)}
           onShowReport={() => setShowReport(true)}
         />
