@@ -50,6 +50,10 @@ impl<C: Channel> Channel for Tallied<C> {
         self.tally(out, Channel::retuned);
     }
 
+    fn skipped(&mut self, samples: u64, out: &mut ChannelOutputs) -> bool {
+        self.tally(out, |channel, out| channel.skipped(samples, out))
+    }
+
     fn position_changed(&mut self, fix: Option<&PositionFix>) {
         self.channel.position_changed(fix);
     }

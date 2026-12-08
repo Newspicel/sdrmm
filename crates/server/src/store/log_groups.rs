@@ -14,7 +14,10 @@ const AIRTIME: &str = "SUM(CASE WHEN decoder_log.kind IN ('call', 'transmission'
 fn key_of(by: LogGroupKey) -> &'static str {
     match by {
         LogGroupKey::Frequency => "CAST(ROUND(decoder_log.freq_hz / 100.0) AS INTEGER)",
-        LogGroupKey::Station => "decoder_log.kind || char(31) || COALESCE(decoder_log.station, '')",
+        LogGroupKey::Station => {
+            "decoder_log.kind || char(31) || \
+             COALESCE(decoder_log.station, char(30) || decoder_log.node, '')"
+        }
     }
 }
 

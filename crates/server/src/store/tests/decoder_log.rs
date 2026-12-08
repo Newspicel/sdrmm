@@ -75,6 +75,52 @@ fn the_log_search_finds_what_a_call_said() {
 }
 
 #[test]
+fn the_log_search_finds_a_call_by_the_name_of_the_node_that_heard_it() {
+    let store = Store::open(None).expect("open");
+    let mut snapshot = WorkspaceSnapshot::starter();
+    let scope = snapshot
+        .graph
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == "scope")
+        .expect("the starter has a scope");
+    scope.label = Some("PMR 1".to_owned());
+    let named = store.create_workspace("named", &snapshot).expect("create");
+    store.activate_workspace(named).expect("activate");
+    let call: sdrmm_wire::VoiceCall = serde_json::from_value(serde_json::json!({
+        "id": 1, "node": "scope", "started_at": "2026-08-09T12:00:00Z",
+        "ended_at": "2026-08-09T12:00:04Z", "duration_ms": 4000, "device_set": 0,
+        "channel": 0, "freq_hz": 446_006_250.0, "mode": "nfm", "encrypted": false,
+        "emergency": false,
+    }))
+    .expect("a call");
+    let heard = |node: &str| {
+        bound(
+            named,
+            node,
+            record("2026-08-09T12:00:04Z", 0, DecoderEvent::of(&call)),
+        )
+    };
+    store
+        .insert_decoder_events(&[heard("scope"), heard("speaker")])
+        .expect("insert");
+    let search = |q: &str| {
+        query(
+            &store,
+            &DecoderLogQuery {
+                q: Some(q.to_owned()),
+                ..DecoderLogQuery::default()
+            },
+        )
+    };
+    let (entries, total) = search("pmr 1");
+    assert_eq!(total, 1);
+    assert_eq!(entries[0].station, None);
+    assert_eq!(entries[0].node.as_deref(), Some("scope"));
+    assert_eq!(search("pmr 2").1, 0);
+}
+
+#[test]
 fn decoder_log_filters_compose() {
     let store = Store::open(None).expect("open");
     seed(&store);

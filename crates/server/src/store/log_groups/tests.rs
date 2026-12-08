@@ -121,6 +121,33 @@ fn planes_group_by_their_address() {
 }
 
 #[test]
+fn calls_naming_no_station_group_by_the_node_that_heard_them() {
+    let store = Store::open(None).expect("open");
+    let on = |node: &str, at: &str| Routed {
+        source: Some(node.to_owned()),
+        workspace: None,
+        history: true,
+        ..heard(at, 446_006_250.0, call(446_006_250.0, 1_000))
+    };
+    store
+        .insert_decoder_events(&[
+            on("pmr1", "2026-10-05T10:00:00Z"),
+            on("pmr2", "2026-10-05T10:00:01Z"),
+            on("pmr1", "2026-10-05T10:00:02Z"),
+        ])
+        .expect("insert");
+    let (groups, total) = store
+        .group_decoder_log(&DecoderLogQuery::default(), LogGroupKey::Station)
+        .expect("group");
+    assert_eq!(total, 2);
+    let rows: Vec<(Option<&str>, u64)> = groups
+        .iter()
+        .map(|group| (group.latest.node.as_deref(), group.count))
+        .collect();
+    assert_eq!(rows, vec![(Some("pmr1"), 2), (Some("pmr2"), 1)]);
+}
+
+#[test]
 fn the_limit_bounds_the_rows_but_not_the_total() {
     let filter = DecoderLogQuery {
         limit: Some(1),

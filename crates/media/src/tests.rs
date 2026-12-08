@@ -372,6 +372,39 @@ fn a_clocked_frame_waits_for_its_presentation_time() {
 }
 
 #[test]
+fn a_picture_waits_coded_until_its_decode_time_nears() {
+    let mut media = Media::new().expect("worker");
+    media.enable_clock();
+    let mut out = ChannelOutputs::default();
+    media.push_at(&Codec::H264, &[0; 64], Some(0), None);
+    media.drain(&mut out);
+    assert!(media.parked.is_empty());
+    media.push_at(&Codec::H264, &[0; 64], Some(93_600), Some(90_000));
+    media.drain(&mut out);
+    assert_eq!(media.parked.len(), 1);
+    media.advance(40_000, 48_000.0);
+    media.drain(&mut out);
+    assert_eq!(media.parked.len(), 1);
+    media.advance(4_000, 48_000.0);
+    media.drain(&mut out);
+    assert!(media.parked.is_empty());
+}
+
+#[test]
+fn pictures_beyond_the_hold_are_refused_and_counted() {
+    let mut media = Media::new().expect("worker");
+    media.enable_clock();
+    media.push_at(
+        &Codec::H264,
+        &vec![0; (PARKED_SLOTS + 1) * CHUNK_BYTES],
+        Some(0),
+        None,
+    );
+    assert_eq!(media.video_errors, 1);
+    assert!(media.parked.is_empty());
+}
+
+#[test]
 fn a_reset_drops_the_frames_held_and_frees_their_budget() {
     let mut media = Media::new().expect("worker");
     media.enable_clock();

@@ -22,6 +22,33 @@ export interface LogFilter {
 
 export const DEFAULT_LOG_FILTER: LogFilter = { q: "", limit: 500 };
 
+/** The names an operator gave nodes, by node id. */
+export type NodeNames = ReadonlyMap<string, string>;
+
+export const NO_NAMES: NodeNames = new Map();
+
+/** Named nodes as entries, so a workspace pick compares by value. */
+export function nodeNames(graph: {
+  nodes: readonly { id: string; label?: string | null }[];
+}): [string, string][] {
+  const named: [string, string][] = [];
+  for (const node of graph.nodes) {
+    const label = node.label?.trim();
+    if (label) {
+      named.push([node.id, label]);
+    }
+  }
+  return named;
+}
+
+/** The decoded station, else the name of the node that heard it. */
+export function stationOf(
+  row: Pick<LogRow, "station" | "source">,
+  names: NodeNames,
+): string | null {
+  return row.station ?? names.get(row.source) ?? null;
+}
+
 export interface LogRow {
   key: string;
   at: string;
@@ -140,7 +167,11 @@ export function isFiltered(filter: LogFilter): boolean {
 
 const NO_VIEW: Presentation = { summary: "" };
 
-export function matchesFilter(record: DecodedRecord, filter: LogFilter): boolean {
+export function matchesFilter(
+  record: DecodedRecord,
+  filter: LogFilter,
+  names: NodeNames = NO_NAMES,
+): boolean {
   const q = filter.q.trim().toLowerCase();
   if (q === "") {
     return true;
@@ -149,7 +180,13 @@ export function matchesFilter(record: DecodedRecord, filter: LogFilter): boolean
   return (
     view.summary.toLowerCase().includes(q) ||
     (view.entity != null && view.entity.toLowerCase().includes(q)) ||
-    (view.text != null && view.text.toLowerCase().includes(q))
+    (view.text != null && view.text.toLowerCase().includes(q)) ||
+    (view.entity == null &&
+      (names
+        .get(record.origin?.node ?? "")
+        ?.toLowerCase()
+        .includes(q) ??
+        false))
   );
 }
 
@@ -158,9 +195,10 @@ export function collectLive(
   filter: LogFilter,
   clearedAt: number,
   cap = LIVE_ROW_CAP,
+  names: NodeNames = NO_NAMES,
 ): DecodedRecord[] {
   const kept = records.filter(
-    (record) => timeMs(record.at) > clearedAt && matchesFilter(record, filter),
+    (record) => timeMs(record.at) > clearedAt && matchesFilter(record, filter, names),
   );
   kept.sort((a, b) => timeMs(b.at) - timeMs(a.at));
   return kept.length > cap ? kept.slice(0, cap) : kept;

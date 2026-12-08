@@ -62,6 +62,21 @@ impl Frontend {
         }
     }
 
+    /// Picks up after `lost` samples that never came.
+    pub fn skip(&mut self, lost: u64) {
+        match self {
+            Self::T(r) => r.reset(),
+            Self::T2(r) => r.skip(lost),
+        }
+    }
+
+    /// Hands out what the receiver still holds queued, as the input ends.
+    pub fn finish(&mut self, packets: &mut Vec<[u8; PACKET]>) {
+        if let Self::T2(r) = self {
+            r.finish(packets);
+        }
+    }
+
     pub fn request_tap(&mut self) {
         match self {
             Self::T(r) => r.request_tap(),

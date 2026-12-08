@@ -208,19 +208,45 @@ impl Selection {
         }
     }
 
-    /// An index names a slot rather than a radio, so the network mode rides only on the two
-    /// forms the specification attaches it to.
-    fn command(&self, mode: Option<NetworkMode>) -> Command {
-        let with_mode = |name: &str| match mode {
-            Some(mode) => format!("{name}:{}", mode.name()),
-            None => name.to_string(),
-        };
+    fn plain(&self) -> Command {
         match self {
-            Self::Name(name) => Command::Emit(Event::SelectedDeviceName, with_mode(name)),
-            Self::Serial(serial) => Command::Emit(Event::SelectedDeviceSerial, with_mode(serial)),
+            Self::Name(name) => Command::Emit(Event::SelectedDeviceName, name.clone()),
+            Self::Serial(serial) => Command::Emit(Event::SelectedDeviceSerial, serial.clone()),
             Self::Index(index) => Command::Emit(Event::SelectedDevice, index.to_string()),
         }
     }
+
+    /// The API takes a network mode only as `<serial>:<mode>`; a display name such as
+    /// `RSP1B (240515FD60)` sent with a mode selects nothing, and the server says nothing.
+    fn command(&self, mode: Option<NetworkMode>) -> Result<Command, DeviceError> {
+        let Some(mode) = mode else {
+            return Ok(self.plain());
+        };
+        let serial = match self {
+            Self::Serial(serial) => Some(serial.as_str()),
+            Self::Name(name) => serial_in(name),
+            Self::Index(_) => None,
+        }
+        .ok_or_else(|| {
+            DeviceError::Unsupported(format!(
+                "network mode {}: receiver {} has no serial to send it with",
+                mode.name(),
+                self.label()
+            ))
+        })?;
+        Ok(Command::Emit(
+            Event::SelectedDeviceSerial,
+            format!("{serial}:{}", mode.name()),
+        ))
+    }
+}
+
+/// The serial `SDRconnect` puts in parentheses in a display name.
+fn serial_in(name: &str) -> Option<&str> {
+    let open = name.rfind('(')?;
+    let rest = &name[open + 1..];
+    let serial = rest[..rest.find(')')?].trim();
+    (!serial.is_empty() && serial.chars().all(|c| c.is_ascii_alphanumeric())).then_some(serial)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -233,6 +259,8 @@ pub(crate) struct Remote {
     antenna: Option<String>,
     receiver: Option<Selection>,
     network_mode: Option<NetworkMode>,
+    /// The selection command for `receiver` and `network_mode`, checked when either was set.
+    selection: Option<Command>,
     profile: Option<String>,
     recording: Option<Recording>,
     /// Whether the server was already streaming when `SDRmm` arrived, so stopping leaves the
@@ -242,6 +270,9 @@ pub(crate) struct Remote {
 
 impl Remote {
     pub(crate) fn new(snapshot: &Snapshot) -> Self {
+        let receiver = snapshot
+            .text(Property::ActiveDevice)
+            .map(|name| Selection::Name(name.to_string()));
         Self {
             center_hz: snapshot.count(Property::DeviceCenterFrequency),
             sample_rate: snapshot.number(Property::DeviceSampleRate),
@@ -251,9 +282,8 @@ impl Remote {
             antenna: snapshot
                 .text(Property::ActiveAntenna)
                 .map(ToString::to_string),
-            receiver: snapshot
-                .text(Property::ActiveDevice)
-                .map(|name| Selection::Name(name.to_string())),
+            selection: receiver.as_ref().map(Selection::plain),
+            receiver,
             network_mode: None,
             profile: None,
             recording: None,
@@ -264,9 +294,7 @@ impl Remote {
     /// Everything the server has to be told again on a connection that replaced a lost one.
     pub(crate) fn replay(&self) -> Vec<Command> {
         let mut batch = Vec::new();
-        if let Some(receiver) = &self.receiver {
-            batch.push(receiver.command(self.network_mode));
-        }
+        batch.extend(self.selection.clone());
         if let Some(profile) = &self.profile {
             batch.push(Command::Emit(Event::ApplyDeviceProfile, profile.clone()));
         }
@@ -493,6 +521,11 @@ fn apply_gain(
     Ok(())
 }
 
+fn select(next: &mut Remote, batch: &mut Vec<Command>, command: Command) {
+    batch.push(command.clone());
+    next.selection = Some(command);
+}
+
 fn apply_extra(
     next: &mut Remote,
     batch: &mut Vec<Command>,
@@ -527,7 +560,7 @@ fn apply_extra(
                 return Err(refuse());
             };
             let receiver = Selection::of(asked.value.as_str().ok_or_else(refuse)?, options);
-            batch.push(receiver.command(next.network_mode));
+            select(next, batch, receiver.command(next.network_mode)?);
             next.receiver = Some(receiver);
         }
         NETWORK_MODE => {
@@ -538,7 +571,8 @@ fn apply_extra(
                 Some(NetworkMode::parse(name).ok_or_else(refuse)?)
             };
             if let Some(receiver) = &next.receiver {
-                batch.push(receiver.command(next.network_mode));
+                let command = receiver.command(next.network_mode)?;
+                select(next, batch, command);
             }
         }
         PROFILE => {
@@ -944,26 +978,65 @@ mod tests {
         );
     }
 
+    fn named_like_sdrconnect() -> (Capabilities, Remote) {
+        let mut snapshot = snapshot(true);
+        snapshot.put(
+            Property::ValidDevices,
+            "RSPduo (2105012345),RSP1B (240515FD60)",
+        );
+        snapshot.put(Property::ActiveDevice, "RSP1B (240515FD60)");
+        (capabilities(&snapshot), Remote::new(&snapshot))
+    }
+
     #[test]
-    fn choosing_a_receiver_and_a_network_mode_names_both_in_one_selection() {
-        let (caps, remote) = opened(true);
-        let (next, _) = validate(&extra(RECEIVER, "RSPduo 1234"), &caps, &remote).expect("a radio");
-        let (with_mode, batch) =
-            validate(&extra(NETWORK_MODE, "IQ Lite"), &caps, &next).expect("a mode the API names");
+    fn a_network_mode_rides_on_the_serial_never_on_the_display_name() {
+        let (caps, remote) = named_like_sdrconnect();
+        let (compact, batch) = validate(&extra(NETWORK_MODE, "Compact"), &caps, &remote)
+            .expect("a mode the API names");
+        let by_serial = |value: &str| Command::Emit(Event::SelectedDeviceSerial, value.to_string());
+        assert_eq!(batch, vec![by_serial("240515FD60:Compact")]);
+        assert_eq!(
+            compact.start().first(),
+            Some(&by_serial("240515FD60:Compact")),
+            "starting selects the receiver the same way"
+        );
+        let (duo, batch) =
+            validate(&extra(RECEIVER, "RSPduo (2105012345)"), &caps, &compact).expect("a radio");
+        assert_eq!(batch, vec![by_serial("2105012345:Compact")]);
+        let (_, batch) = validate(&extra(NETWORK_MODE, AUTOMATIC), &caps, &duo).expect("automatic");
         assert_eq!(
             batch,
             vec![Command::Emit(
                 Event::SelectedDeviceName,
-                "RSPduo 1234:IQ Lite".to_string()
+                "RSPduo (2105012345)".to_string()
             )]
         );
-        let (by_index, _) = validate(&extra(RECEIVER, "0"), &caps, &with_mode).expect("a slot");
-        assert_eq!(
-            by_index.replay().first(),
-            Some(&Command::Emit(Event::SelectedDevice, "0".to_string())),
-            "an index names a slot, and carries no mode"
+        assert!(validate(&extra(NETWORK_MODE, "Fast"), &caps, &remote).is_err());
+    }
+
+    #[test]
+    fn a_network_mode_with_no_serial_to_carry_it_is_refused() {
+        let (caps, remote) = opened(true);
+        let refused = validate(&extra(NETWORK_MODE, "IQ Lite"), &caps, &remote)
+            .expect_err("RSP1B 5678 names no serial")
+            .to_string();
+        assert!(refused.contains("IQ Lite"), "{refused}");
+        let (caps, remote) = named_like_sdrconnect();
+        let (with_mode, _) =
+            validate(&extra(NETWORK_MODE, "IQ Lite"), &caps, &remote).expect("a serial");
+        assert!(
+            validate(&extra(RECEIVER, "0"), &caps, &with_mode).is_err(),
+            "an index names a slot, not a serial"
         );
-        assert!(validate(&extra(NETWORK_MODE, "Fast"), &caps, &next).is_err());
+    }
+
+    #[test]
+    fn the_serial_is_the_part_in_parentheses() {
+        assert_eq!(serial_in("RSP1B (240515FD60)"), Some("240515FD60"));
+        assert_eq!(serial_in("RSPdx-R2 ( 2304AB01 )"), Some("2304AB01"));
+        assert_eq!(serial_in("RSP1B 5678"), None);
+        assert_eq!(serial_in("RSP1B ()"), None);
+        assert_eq!(serial_in("RSP1B (a b)"), None);
     }
 
     #[test]

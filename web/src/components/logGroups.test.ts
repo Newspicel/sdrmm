@@ -32,6 +32,10 @@ function group(
   };
 }
 
+function heard(id: number, node: string): DecoderLogGroup {
+  return { ...group(id, 1, 1, ""), latest: { ...entry(id, 1, null), node } };
+}
+
 const groups = [
   group(1, 145_600_000, 2, "2026-10-05T10:00:30Z", 3_000),
   group(2, 145_500_000, 9, "2026-10-05T10:00:10Z"),
@@ -52,6 +56,16 @@ describe("grouped decoder log", () => {
     expect(
       groupRows([{ ...group(4, 1, 1, ""), latest: entry(4, 1, null) }], "station")[0]?.label,
     ).toBe("-");
+  });
+
+  it("labels and keys a group naming no station by the node that heard it", () => {
+    const rows = groupRows(
+      [heard(5, "pmr1"), heard(6, "pmr2")],
+      "station",
+      new Map([["pmr1", "PMR 1"]]),
+    );
+    expect(rows.map((row) => row.label)).toEqual(["PMR 1", "-"]);
+    expect(rows[0]?.key).not.toBe(rows[1]?.key);
   });
 
   it("sorts by frequency, hits or last heard", () => {

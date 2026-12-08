@@ -127,6 +127,7 @@ fn type1_type2_and_interframe_schedules_recover_only_selected_cells() {
             }
             scheduler.end().unwrap();
         }
+        scheduler.finish(0.01, &mut packets);
         assert_eq!(
             packets,
             expected,
@@ -172,4 +173,74 @@ fn time_blocks_fill_the_whole_interleaving_memory() {
             "{blocks} blocks"
         );
     }
+}
+
+fn noise(count: usize) -> Vec<Complex<f32>> {
+    let mut state = 0x2545_f491_u32;
+    (0..count)
+        .map(|_| {
+            let mut next = || {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as f32 / u32::MAX as f32 - 0.5
+            };
+            Complex::new(next(), next())
+        })
+        .collect()
+}
+
+fn one_frame(plp: Plp, cells: &[Complex<f32>]) -> Vec<Complex<f32>> {
+    let mut frame = vec![Complex::default(); plp.start + cells.len()];
+    frame[plp.start..].copy_from_slice(cells);
+    frame
+}
+
+#[test]
+fn a_time_interleaving_block_decodes_across_the_symbols_after_it() {
+    let mut scheduler = Scheduler::new().unwrap();
+    let (pre, mut post, plp) = configuration(1, false, 1);
+    let (signal, expected) = transmitted(plp);
+    let mut packets = Vec::with_capacity(64);
+    let mut arrivals = Vec::new();
+    for frame in 0..2 {
+        post.frame = frame;
+        scheduler.begin(pre, &post, Some(7)).unwrap();
+        let cells = one_frame(plp, &signal);
+        let gains = vec![1.0; 137];
+        for (chunk, data) in cells.chunks(137).enumerate() {
+            let before = packets.len();
+            scheduler
+                .push(chunk * 137, data, &gains[..data.len()], 0.01, &mut packets)
+                .unwrap();
+            arrivals.push(packets.len() - before);
+        }
+        scheduler.end().unwrap();
+    }
+    assert_eq!(packets[..expected.len()], expected[..]);
+    assert!(arrivals.iter().all(|&count| count <= 1), "{arrivals:?}");
+}
+
+#[test]
+fn a_block_of_noise_stops_decoding_after_its_first_failures() {
+    let mut scheduler = Scheduler::new().unwrap();
+    let (pre, mut post, mut plp) = configuration(1, false, 1);
+    plp.blocks = 12;
+    plp.max_blocks = 12;
+    post.plps[0] = Some(plp);
+    scheduler.begin(pre, &post, Some(7)).unwrap();
+    let cells = one_frame(plp, &noise(12 * plp.coding.cells()));
+    let gains = vec![1.0; cells.len()];
+    let mut packets = Vec::new();
+    scheduler
+        .push(0, &cells, &gains, 0.01, &mut packets)
+        .unwrap();
+    assert_eq!(scheduler.queued, 12);
+    for _ in 0..HOPELESS {
+        scheduler.push(0, &[], &[], 0.01, &mut packets).unwrap();
+    }
+    assert_eq!(scheduler.next_block, scheduler.queued);
+    assert_eq!(scheduler.report().blocks, 0);
+    assert_eq!(scheduler.report().errors, 12);
+    assert!(packets.is_empty());
 }
