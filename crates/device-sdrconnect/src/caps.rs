@@ -272,7 +272,9 @@ impl Remote {
     pub(crate) fn new(snapshot: &Snapshot) -> Self {
         let receiver = snapshot
             .text(Property::ActiveDevice)
-            .map(|name| Selection::Name(name.to_string()));
+            .map(ToString::to_string)
+            .or_else(|| snapshot.list(Property::ValidDevices).into_iter().next())
+            .map(Selection::Name);
         Self {
             center_hz: snapshot.count(Property::DeviceCenterFrequency),
             sample_rate: snapshot.number(Property::DeviceSampleRate),
@@ -1027,6 +1029,22 @@ mod tests {
         assert!(
             validate(&extra(RECEIVER, "0"), &caps, &with_mode).is_err(),
             "an index names a slot, not a serial"
+        );
+    }
+
+    #[test]
+    fn a_server_with_no_receiver_open_is_told_to_open_the_one_the_face_shows() {
+        let mut snapshot = snapshot(true);
+        snapshot.put(Property::ActiveDevice, "");
+        let caps = capabilities(&snapshot);
+        let remote = Remote::new(&snapshot);
+        let shown = Command::Emit(Event::SelectedDeviceName, "RSPduo 1234".to_string());
+        assert_eq!(remote.start().first(), Some(&shown));
+        assert!(
+            remote
+                .wire(&caps)
+                .extra
+                .contains(&value(RECEIVER, "RSPduo 1234"))
         );
     }
 
