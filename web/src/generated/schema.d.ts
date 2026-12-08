@@ -7403,7 +7403,7 @@ export interface components {
          */
         SpectrumOverlap: "off" | "auto" | "full";
         /** @enum {string} */
-        SpeechModel: "parakeet-tdt-0.6b-v3" | "parakeet-tdt-0.6b-v3-atc";
+        SpeechModel: "parakeet-tdt-0.6b-v3" | "parakeet-tdt-0.6b-v3-atc" | "cohere-transcribe-2.0-nano" | "cohere-transcribe-2.0";
         SpeechModelsResponse: {
             models: components["schemas"]["SpeechModelStatus"][];
         };

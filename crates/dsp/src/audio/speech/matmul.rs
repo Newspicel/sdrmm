@@ -1,9 +1,19 @@
-use crate::math::{fastmath::madd, neural::f16_to_f32};
+use crate::math::fastmath::madd;
 
 const PANEL_COLS: usize = 64;
 const PANEL_DEPTH: usize = 256;
 const TILE_ROWS: usize = 4;
 const LANES: usize = 16;
+/// 2^112, the gap between the half and single precision exponent biases.
+const REBIAS: f32 = f32::from_bits(0x7780_0000);
+
+/// A finite half float as single precision, without branches so packing vectorises; converted
+/// models hold no infinities or NaNs.
+#[inline(always)]
+pub(super) fn widen(bits: u16) -> f32 {
+    let magnitude = f32::from_bits(u32::from(bits & 0x7fff) << 13) * REBIAS;
+    f32::from_bits(magnitude.to_bits() | (u32::from(bits & 0x8000) << 16))
+}
 
 /// A row-major `depth x cols` matrix of half floats inside the model bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,7 +30,7 @@ impl HalfMatrix {
             .iter_mut()
             .zip(bytes[start..start + 2 * self.cols].as_chunks::<2>().0)
         {
-            *value = f16_to_f32(u16::from_le_bytes(*pair));
+            *value = widen(u16::from_le_bytes(*pair));
         }
     }
 }
@@ -76,6 +86,18 @@ fn columns(
 ) -> Vec<f32> {
     let width = span.len();
     let mut local = vec![0.0; rows * width];
+    if rows < TILE_ROWS {
+        for (row, out) in local.chunks_exact_mut(width).enumerate() {
+            row_product(
+                bytes,
+                matrix,
+                &input[row * matrix.depth..][..matrix.depth],
+                &span,
+                out,
+            );
+        }
+        return local;
+    }
     let mut panel = vec![0.0; PANEL_DEPTH * PANEL_COLS];
     for c0 in span.clone().step_by(PANEL_COLS) {
         let pc = (span.end - c0).min(PANEL_COLS);
@@ -104,6 +126,24 @@ fn columns(
     local
 }
 
+/// One input row times the matrix's `span` of columns, reading the halves where they lie:
+/// packing a panel for a single row would cost as much as the product.
+fn row_product(
+    bytes: &[u8],
+    matrix: &HalfMatrix,
+    input: &[f32],
+    span: &std::ops::Range<usize>,
+    out: &mut [f32],
+) {
+    for (k, &a) in input.iter().enumerate() {
+        let start = matrix.at + 2 * (k * matrix.cols + span.start);
+        let halves = bytes[start..start + 2 * span.len()].as_chunks::<2>().0;
+        for (value, pair) in out.iter_mut().zip(halves) {
+            *value = madd(a, widen(u16::from_le_bytes(*pair)), *value);
+        }
+    }
+}
+
 fn pack(
     bytes: &[u8],
     matrix: &HalfMatrix,
@@ -118,7 +158,7 @@ fn pack(
             .iter_mut()
             .zip(bytes[start..start + 2 * pc].as_chunks::<2>().0)
         {
-            *value = f16_to_f32(u16::from_le_bytes(*pair));
+            *value = widen(u16::from_le_bytes(*pair));
         }
         line[pc..].fill(0.0);
     }

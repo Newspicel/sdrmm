@@ -32,16 +32,29 @@ pub enum SpeechModel {
     /// Parakeet v3 fine-tuned on air traffic control English, MIT on top of CC-BY-4.0.
     #[serde(rename = "parakeet-tdt-0.6b-v3-atc")]
     ParakeetTdtV3Atc,
+    /// Cohere Transcribe 2 Nano, 450M parameters: 14 languages, Apache-2.0.
+    #[serde(rename = "cohere-transcribe-2.0-nano")]
+    CohereTranscribe2Nano,
+    /// Cohere Transcribe 2, 2B parameters: 14 languages, Apache-2.0.
+    #[serde(rename = "cohere-transcribe-2.0")]
+    CohereTranscribe2,
 }
 
 impl SpeechModel {
-    pub const ALL: [Self; 2] = [Self::ParakeetTdtV3, Self::ParakeetTdtV3Atc];
+    pub const ALL: [Self; 4] = [
+        Self::ParakeetTdtV3,
+        Self::ParakeetTdtV3Atc,
+        Self::CohereTranscribe2Nano,
+        Self::CohereTranscribe2,
+    ];
 
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Self::ParakeetTdtV3 => "parakeet-tdt-0.6b-v3",
             Self::ParakeetTdtV3Atc => "parakeet-tdt-0.6b-v3-atc",
+            Self::CohereTranscribe2Nano => "cohere-transcribe-2.0-nano",
+            Self::CohereTranscribe2 => "cohere-transcribe-2.0",
         }
     }
 
@@ -50,6 +63,8 @@ impl SpeechModel {
         match self {
             Self::ParakeetTdtV3 => "Parakeet v3",
             Self::ParakeetTdtV3Atc => "Parakeet v3 ATC",
+            Self::CohereTranscribe2Nano => "Cohere 2 Nano",
+            Self::CohereTranscribe2 => "Cohere 2",
         }
     }
 
@@ -58,6 +73,8 @@ impl SpeechModel {
         match self {
             Self::ParakeetTdtV3 => "25 European languages",
             Self::ParakeetTdtV3Atc => "Air traffic control English",
+            Self::CohereTranscribe2Nano => "14 languages",
+            Self::CohereTranscribe2 => "14 languages, slower, more accurate",
         }
     }
 
@@ -86,6 +103,14 @@ impl SpeechModel {
             Self::ParakeetTdtV3Atc => (
                 1_279_593_429,
                 "00a1a21a242fa78b4c2ba252d87699e607925aa829397d446662d3143ea6c47a",
+            ),
+            Self::CohereTranscribe2Nano => (
+                886_322_645,
+                "f530042700a9e31fcd105387cf726a12483bcae19ed44792bde8b80f3359e1cb",
+            ),
+            Self::CohereTranscribe2 => (
+                4_255_801_212,
+                "62bd3311178d9037b0c1ee8c76cf30624c9e855d49dcac0a0ca8d02187695ec7",
             ),
         };
         ModelArtifact { bytes, sha256 }

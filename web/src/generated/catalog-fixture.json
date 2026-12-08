@@ -2923,6 +2923,16 @@
                 "value": "parakeet-tdt-0.6b-v3-atc",
                 "label": "Parakeet v3 ATC",
                 "title": "Air traffic control English"
+              },
+              {
+                "value": "cohere-transcribe-2.0-nano",
+                "label": "Cohere 2 Nano",
+                "title": "14 languages"
+              },
+              {
+                "value": "cohere-transcribe-2.0",
+                "label": "Cohere 2",
+                "title": "14 languages, slower, more accurate"
               }
             ]
           }

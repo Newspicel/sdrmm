@@ -1,13 +1,30 @@
 use super::{
     matmul::{HalfMatrix, matmul},
     mel::Features,
-    tensor::add_rows,
+    tensor::{add_rows, silu},
 };
+use crate::math::vector::Vector;
+
+/// Values per activation pass, so the scratch copy stays small.
+const ACTIVATION_SPAN: usize = 4_096;
+
+/// The nonlinearity after each subsampling convolution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Activation {
+    Relu,
+    Silu,
+}
 
 /// A 3x3 stride-2 convolution's weights, `[channel][row][col]`, and its bias.
 pub(super) struct Conv3 {
     pub weight: Vec<f32>,
     pub bias: Vec<f32>,
+}
+
+impl Conv3 {
+    fn fits(&self) -> bool {
+        self.weight.len() == 9 * self.bias.len()
+    }
 }
 
 pub(super) struct Stage {
@@ -23,6 +40,7 @@ pub(super) struct Subsampling {
     pub stages: Vec<Stage>,
     pub linear: HalfMatrix,
     pub linear_bias: Vec<f32>,
+    pub activation: Activation,
 }
 
 /// Activations laid out `[time][freq][channel]`.
@@ -42,6 +60,7 @@ impl Subsampling {
     pub fn run(
         &self,
         bytes: &[u8],
+        vector: Vector,
         features: &Features,
         bands: usize,
         threads: usize,
@@ -49,14 +68,14 @@ impl Subsampling {
         let mut valid = halved(features.valid);
         let mut plane = self.first_conv(features, bands);
         plane.mask(valid);
-        plane.relu();
+        plane.activate(self.activation, vector);
         for stage in &self.stages {
             valid = halved(valid);
             plane = plane.depthwise(&stage.depthwise);
             plane.mask(valid);
             plane = plane.pointwise(bytes, &stage.pointwise, &stage.pointwise_bias, threads);
             plane.mask(valid);
-            plane.relu();
+            plane.activate(self.activation, vector);
         }
         let flat = plane.channel_major();
         let width = self.linear.cols;
@@ -65,6 +84,24 @@ impl Subsampling {
         add_rows(&mut out, &self.linear_bias);
         out.truncate(valid * width);
         (out, valid)
+    }
+
+    /// Every size `run` indexes by for `bands` mel bands, so a malformed model fails at load.
+    pub fn fits(&self, bands: usize) -> bool {
+        let mut channels = self.channels;
+        let freq = (0..=self.stages.len()).fold(bands, |freq, _| halved(freq));
+        let stages_fit = self.stages.iter().all(|stage| {
+            let fits = stage.depthwise.fits()
+                && stage.depthwise.bias.len() == channels
+                && stage.pointwise.depth == channels
+                && stage.pointwise_bias.len() == stage.pointwise.cols;
+            channels = stage.pointwise.cols;
+            fits
+        });
+        self.first.fits()
+            && stages_fit
+            && self.linear.depth == channels * freq
+            && self.linear_bias.len() == self.linear.cols
     }
 
     fn first_conv(&self, features: &Features, bands: usize) -> Plane {
@@ -110,9 +147,19 @@ impl Plane {
         }
     }
 
-    fn relu(&mut self) {
-        for value in &mut self.data {
-            *value = value.max(0.0);
+    fn activate(&mut self, activation: Activation, vector: Vector) {
+        match activation {
+            Activation::Relu => {
+                for value in &mut self.data {
+                    *value = value.max(0.0);
+                }
+            }
+            Activation::Silu => {
+                let mut scratch = Vec::with_capacity(ACTIVATION_SPAN);
+                for span in self.data.chunks_mut(ACTIVATION_SPAN) {
+                    silu(vector, span, &mut scratch);
+                }
+            }
         }
     }
 

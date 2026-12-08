@@ -237,10 +237,10 @@ impl Worker {
     }
 
     fn transcribe(&self, model: SpeechModel, wav: &[u8], threads: usize) -> Result<String, String> {
-        let parakeet = self.models.load(model)?;
+        let recogniser = self.models.load(model)?;
         let (rate, pcm) = wav_pcm(wav)?;
         let pcm = to_model_rate(&pcm, rate).map_err(|error| error.to_string())?;
-        parakeet
+        recogniser
             .transcribe(&pcm, threads)
             .map_err(|error| error.to_string())
     }

@@ -1,7 +1,7 @@
 use super::{
     attention::Attention,
     matmul::{HalfMatrix, matmul},
-    tensor::{Norm, add_scaled, silu},
+    tensor::{Norm, add_rows, add_scaled, silu},
 };
 use crate::math::vector::Vector;
 
@@ -13,10 +13,12 @@ pub(super) struct FeedForward {
 /// The convolution module: pointwise to a gated pair, depthwise in time, pointwise back.
 pub(super) struct ConvModule {
     pub expand: HalfMatrix,
+    pub expand_bias: Option<Vec<f32>>,
     pub depthwise: Vec<f32>,
     pub depthwise_bias: Vec<f32>,
     pub kernel: usize,
     pub project: HalfMatrix,
+    pub project_bias: Option<Vec<f32>>,
 }
 
 pub(super) struct Block {
@@ -90,7 +92,7 @@ impl FeedForward {
 }
 
 impl ConvModule {
-    fn run(&self, pass: &Pass<'_>, input: &[f32]) -> Vec<f32> {
+    pub fn run(&self, pass: &Pass<'_>, input: &[f32]) -> Vec<f32> {
         let width = self.project.depth;
         let mut pair = vec![0.0; pass.time * 2 * width];
         matmul(
@@ -101,6 +103,9 @@ impl ConvModule {
             &mut pair,
             pass.threads,
         );
+        if let Some(bias) = &self.expand_bias {
+            add_rows(&mut pair, bias);
+        }
         let mut gated = vec![0.0; pass.time * width];
         let mut gates = Vec::with_capacity(width);
         for (out, both) in gated
@@ -125,7 +130,24 @@ impl ConvModule {
             &mut out,
             pass.threads,
         );
+        if let Some(bias) = &self.project_bias {
+            add_rows(&mut out, bias);
+        }
         out
+    }
+
+    /// Every size `run` indexes by for frames `width` wide.
+    pub fn fits(&self, width: usize) -> bool {
+        let channels = self.project.depth;
+        let bias_fits =
+            |bias: &Option<Vec<f32>>, len: usize| bias.as_ref().is_none_or(|b| b.len() == len);
+        self.expand.depth == width
+            && self.expand.cols == 2 * channels
+            && self.project.cols == width
+            && self.depthwise_bias.len() == channels
+            && self.depthwise.len() == self.kernel * channels
+            && bias_fits(&self.expand_bias, 2 * channels)
+            && bias_fits(&self.project_bias, width)
     }
 
     fn depthwise_time(&self, input: &[f32], time: usize, width: usize) -> Vec<f32> {

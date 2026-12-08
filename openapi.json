@@ -26891,7 +26891,9 @@
         "type": "string",
         "enum": [
           "parakeet-tdt-0.6b-v3",
-          "parakeet-tdt-0.6b-v3-atc"
+          "parakeet-tdt-0.6b-v3-atc",
+          "cohere-transcribe-2.0-nano",
+          "cohere-transcribe-2.0"
         ]
       },
       "SpeechModelStatus": {

@@ -60,34 +60,9 @@ impl Attention {
     }
 
     fn heads_context(&self, vector: Vector, projected: &Projected<'_>, threads: usize) -> Vec<f32> {
-        let (time, width) = (projected.time, projected.width);
-        let head_dim = width / self.heads;
-        let per_worker = self.heads.div_ceil(threads.clamp(1, self.heads));
-        let mut context = vec![0.0; time * width];
-        std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..self.heads)
-                .step_by(per_worker)
-                .map(|first| {
-                    scope.spawn(move || {
-                        (first..(first + per_worker).min(self.heads))
-                            .map(|head| (head, self.head(vector, projected, head)))
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            for worker in workers {
-                let done = match worker.join() {
-                    Ok(done) => done,
-                    Err(panic) => std::panic::resume_unwind(panic),
-                };
-                for (head, out) in done {
-                    for (t, row) in out.chunks_exact(head_dim).enumerate() {
-                        context[t * width + head * head_dim..][..head_dim].copy_from_slice(row);
-                    }
-                }
-            }
-        });
-        context
+        by_head(self.heads, projected.width, threads, |head| {
+            self.head(vector, projected, head)
+        })
     }
 
     fn head(&self, vector: Vector, p: &Projected<'_>, head: usize) -> Vec<f32> {
@@ -157,7 +132,49 @@ impl Attention {
     }
 }
 
-fn transpose(input: &[f32], rows: usize, cols: usize) -> Vec<f32> {
+/// Runs `head` for every head on up to `threads` threads and lays the heads' rows side by side
+/// in rows `width` wide.
+pub(super) fn by_head(
+    heads: usize,
+    width: usize,
+    threads: usize,
+    head: impl Fn(usize) -> Vec<f32> + Sync,
+) -> Vec<f32> {
+    let head_dim = width / heads;
+    let per_worker = heads.div_ceil(threads.clamp(1, heads));
+    let mut done: Vec<(usize, Vec<f32>)> = Vec::with_capacity(heads);
+    std::thread::scope(|scope| {
+        let head = &head;
+        let workers: Vec<_> = (0..heads)
+            .step_by(per_worker)
+            .map(|first| {
+                scope.spawn(move || {
+                    (first..(first + per_worker).min(heads))
+                        .map(|index| (index, head(index)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for worker in workers {
+            match worker.join() {
+                Ok(part) => done.extend(part),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+    });
+    let time = done
+        .first()
+        .map_or(0, |(_, rows)| rows.len() / head_dim.max(1));
+    let mut context = vec![0.0; time * width];
+    for (index, rows) in done {
+        for (t, row) in rows.chunks_exact(head_dim).enumerate() {
+            context[t * width + index * head_dim..][..head_dim].copy_from_slice(row);
+        }
+    }
+    context
+}
+
+pub(super) fn transpose(input: &[f32], rows: usize, cols: usize) -> Vec<f32> {
     let mut out = vec![0.0; rows * cols];
     for r in 0..rows {
         for c in 0..cols {

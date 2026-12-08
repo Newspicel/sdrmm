@@ -8,7 +8,7 @@ use crate::math::neural::{Graph, Weights, f32_to_f16};
 const RATE: f64 = 16_000.0;
 
 /// The second of sweep and tone `scripts/speech-fixture.py` fed the reference model.
-fn fixture_audio() -> Vec<f32> {
+pub(super) fn fixture_audio() -> Vec<f32> {
     (0..RATE as usize)
         .map(|n| {
             let t = n as f64 / RATE;
