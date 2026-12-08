@@ -1,6 +1,6 @@
 //! Cohere Transcribe 2: a conformer encoder and a Transformer decoder that writes the text.
 
-mod chunks;
+pub(super) mod chunks;
 mod decoder;
 mod encoder;
 mod layers;
@@ -40,8 +40,8 @@ pub struct Cohere {
     bytes: Vec<u8>,
     vector: Vector,
     bands: usize,
-    stft: (usize, usize, usize),
-    preemphasis: f32,
+    hop: usize,
+    mel: LogMel,
     encoder: Encoder,
     bridge: Linear,
     decoder: Decoder,
@@ -57,15 +57,21 @@ impl Cohere {
     pub fn load(bytes: Vec<u8>) -> Result<Self, SpeechError> {
         let index = index_of(&bytes, KIND, "Cohere Transcribe")?;
         let tensors = Tensors::new(&bytes, &index)?;
+        let bands = tensors.number("mel_bands")?;
+        let stft = (
+            tensors.number("n_fft")?,
+            tensors.number("win_length")?,
+            tensors.number("hop_length")?,
+        );
+        let preemphasis = tensors.number("preemphasis")?;
+        if stft.0 == 0 || stft.1 == 0 || stft.1 > stft.0 || stft.2 == 0 {
+            return Err(SpeechError::Model("invalid STFT parameters".into()));
+        }
         let model = Self {
             vector: Vector::detect(),
-            bands: tensors.number("mel_bands")?,
-            stft: (
-                tensors.number("n_fft")?,
-                tensors.number("win_length")?,
-                tensors.number("hop_length")?,
-            ),
-            preemphasis: tensors.number("preemphasis")?,
+            bands,
+            hop: stft.2,
+            mel: LogMel::new(SAMPLE_RATE_HZ, bands, stft, preemphasis),
             encoder: tensors.cohere_encoder()?,
             bridge: tensors.bridge()?,
             decoder: tensors.cohere_decoder()?,
@@ -97,7 +103,7 @@ impl Cohere {
             .all(|&token| token < vocab);
         let width = self.bridge.matrix.cols;
         tokens_fit
-            && self.stft.2 > 0
+            && self.hop > 0
             && self.encoder.fits(self.bands)
             && self.bridge.fits(self.encoder.width(), width)
             && self.decoder.fits(width, vocab)
@@ -157,7 +163,7 @@ impl Cohere {
         prompt: &[usize],
         threads: usize,
     ) -> Result<Vec<usize>, SpeechError> {
-        if pcm.len() < 2 * self.stft.2 {
+        if pcm.len() < 2 * self.hop {
             return Ok(Vec::new());
         }
         let (encoded, time) = self.encode(pcm, threads)?;
@@ -173,8 +179,7 @@ impl Cohere {
         pcm: &[f32],
         threads: usize,
     ) -> Result<(Vec<f32>, usize), SpeechError> {
-        let mut mel = LogMel::new(SAMPLE_RATE_HZ, self.bands, self.stft, self.preemphasis);
-        let features = mel.features(pcm)?;
+        let features = self.mel.features(pcm)?;
         Ok(self
             .encoder
             .run(&self.bytes, self.vector, &features, self.bands, threads))

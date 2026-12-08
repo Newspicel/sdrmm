@@ -50,8 +50,11 @@ impl Tensors<'_> {
 
     fn cohere_block(&self, layer: usize, eps: f32, heads: usize) -> Result<Block, SpeechError> {
         let at = |name: &str| format!("layers.{layer}.{name}");
-        let depthwise = self.floats(&at("conv.depthwise.weight"))?;
+        let raw_depthwise = self.floats(&at("conv.depthwise.weight"))?;
         let depthwise_bias = self.floats(&at("conv.depthwise.bias"))?;
+        let channels = depthwise_bias.len();
+        let kernel = raw_depthwise.len() / channels.max(1);
+        let depthwise = ConvModule::transpose_depthwise(&raw_depthwise, channels, kernel);
         let expand = self.linear(&at("conv.expand"))?;
         let project = self.linear(&at("conv.project"))?;
         Ok(Block {
@@ -66,7 +69,7 @@ impl Tensors<'_> {
             conv: ConvModule {
                 expand: expand.matrix,
                 expand_bias: expand.bias,
-                kernel: depthwise.len() / depthwise_bias.len().max(1),
+                kernel,
                 depthwise,
                 depthwise_bias,
                 project: project.matrix,

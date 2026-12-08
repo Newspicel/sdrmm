@@ -1,8 +1,8 @@
 use crate::audio::speech::SAMPLE_RATE_HZ;
 
 const RATE: usize = SAMPLE_RATE_HZ as usize;
-/// The longest stretch the model hears at once.
-const CHUNK: usize = 35 * RATE;
+/// The longest stretch Cohere hears at once.
+const COHERE_CHUNK_SECS: usize = 35;
 /// How far before the limit a cut may fall.
 const SEARCH: usize = 5 * RATE;
 const ENERGY_WINDOW: usize = RATE / 10;
@@ -10,17 +10,25 @@ const ENERGY_WINDOW: usize = RATE / 10;
 /// `pcm` cut into stretches of at most 35 s, each cut at the quietest tenth of a second in
 /// the five seconds before the limit, as the model's own processor cuts long audio.
 pub(super) fn chunks(pcm: &[f32]) -> Vec<&[f32]> {
-    if pcm.len() <= CHUNK {
+    chunks_of(pcm, COHERE_CHUNK_SECS)
+}
+
+/// `pcm` cut into stretches of at most `max_seconds`, each cut at the quietest tenth of a second
+/// in the five seconds before the limit.
+pub(in crate::audio::speech) fn chunks_of(pcm: &[f32], max_seconds: usize) -> Vec<&[f32]> {
+    let limit = max_seconds * RATE;
+    if pcm.len() <= limit {
         return vec![pcm];
     }
+    let search = SEARCH.min(limit / 2);
     let mut out = Vec::new();
     let mut start = 0;
     while start < pcm.len() {
-        if start + CHUNK >= pcm.len() {
+        if start + limit >= pcm.len() {
             out.push(&pcm[start..]);
             break;
         }
-        let cut = quietest(pcm, start + CHUNK - SEARCH, start + CHUNK).max(start + 1);
+        let cut = quietest(pcm, start + limit - search, start + limit).max(start + 1);
         out.push(&pcm[start..cut]);
         start = cut;
     }

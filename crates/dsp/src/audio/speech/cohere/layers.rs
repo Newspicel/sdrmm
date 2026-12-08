@@ -1,8 +1,8 @@
 use crate::audio::speech::{
     matmul::{HalfMatrix, matmul},
-    tensor::{add_rows, silu},
+    tensor::{MutSlice, add_rows},
 };
-use crate::math::vector::Vector;
+use crate::math::{vector::Vector, workers};
 
 /// A dense layer: a half matrix and an optional bias.
 pub(in crate::audio::speech) struct Linear {
@@ -13,11 +13,23 @@ pub(in crate::audio::speech) struct Linear {
 impl Linear {
     pub fn apply(&self, bytes: &[u8], input: &[f32], rows: usize, threads: usize) -> Vec<f32> {
         let mut out = vec![0.0; rows * self.matrix.cols];
-        matmul(bytes, &self.matrix, input, rows, &mut out, threads);
-        if let Some(bias) = &self.bias {
-            add_rows(&mut out, bias);
-        }
+        self.apply_into(bytes, input, rows, threads, &mut out);
         out
+    }
+
+    pub fn apply_into(
+        &self,
+        bytes: &[u8],
+        input: &[f32],
+        rows: usize,
+        threads: usize,
+        out: &mut Vec<f32>,
+    ) {
+        out.resize(rows * self.matrix.cols, 0.0);
+        matmul(bytes, &self.matrix, input, rows, out, threads);
+        if let Some(bias) = &self.bias {
+            add_rows(out, bias);
+        }
     }
 
     /// True when it takes `depth` values to `cols`.
@@ -35,30 +47,42 @@ pub(in crate::audio::speech) struct SwiGlu {
 }
 
 impl SwiGlu {
-    pub fn run(
+    pub fn run_into(
         &self,
         bytes: &[u8],
         vector: Vector,
-        input: &[f32],
-        rows: usize,
+        (input, rows): (&[f32], usize),
         threads: usize,
-    ) -> Vec<f32> {
+        (pairs, gated, out): (&mut Vec<f32>, &mut Vec<f32>, &mut Vec<f32>),
+    ) {
         let inner = self.down.matrix.depth;
-        let pairs = self.gate_up.apply(bytes, input, rows, threads);
-        let mut gated = vec![0.0; rows * inner];
-        let mut scratch = Vec::with_capacity(inner);
-        for (out, pair) in gated
-            .chunks_exact_mut(inner)
-            .zip(pairs.chunks_exact(2 * inner))
-        {
-            let (gate, up) = pair.split_at(inner);
-            out.copy_from_slice(gate);
-            silu(vector, out, &mut scratch);
-            for (value, &u) in out.iter_mut().zip(up) {
-                *value *= u;
+        self.gate_up.apply_into(bytes, input, rows, threads, pairs);
+        gated.resize(rows * inner, 0.0);
+        if rows * inner < 32_768 || threads <= 1 || rows == 1 {
+            for (dst, pair) in gated
+                .chunks_exact_mut(inner)
+                .zip(pairs.chunks_exact(2 * inner))
+            {
+                let (gate, up) = pair.split_at(inner);
+                vector.swiglu(gate, up, dst);
             }
+        } else {
+            let pair_slice = pairs.as_slice();
+            let gated_out = MutSlice::new(gated);
+            let chunks = threads.min(rows);
+            let step = rows.div_ceil(chunks);
+            workers::run(chunks, threads, &|chunk| {
+                let r0 = chunk * step;
+                let r1 = (r0 + step).min(rows);
+                for r in r0..r1 {
+                    let pair = &pair_slice[r * 2 * inner..(r + 1) * 2 * inner];
+                    let (gate, up) = pair.split_at(inner);
+                    let dst = unsafe { gated_out.range(r * inner, inner) };
+                    vector.swiglu(gate, up, dst);
+                }
+            });
         }
-        self.down.apply(bytes, &gated, rows, threads)
+        self.down.apply_into(bytes, gated, rows, threads, out);
     }
 
     pub fn fits(&self, width: usize) -> bool {

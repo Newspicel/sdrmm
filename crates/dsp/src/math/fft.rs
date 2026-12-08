@@ -124,6 +124,20 @@ impl RealTransform {
         self.len / 2 + 1
     }
 
+    #[must_use]
+    pub fn forward_scratch_len(&self) -> usize {
+        self.forward.get_scratch_len()
+    }
+
+    pub fn forward_with_scratch(
+        &self,
+        input: &mut [f32],
+        spectrum: &mut [Complex<f32>],
+        scratch: &mut [Complex<f32>],
+    ) -> Result<(), FftError> {
+        self.forward.process_with_scratch(input, spectrum, scratch)
+    }
+
     pub fn forward(
         &mut self,
         input: &mut [f32],

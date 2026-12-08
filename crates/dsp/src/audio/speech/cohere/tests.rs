@@ -1,6 +1,7 @@
 use super::{
     Cohere, Style,
     chunks::{chunks, join},
+    decoder::repeating_tail,
 };
 use crate::{
     audio::speech::{Recogniser, SAMPLE_RATE_HZ, SpeechError, tests::fixture_audio},
@@ -153,4 +154,18 @@ fn a_model_whose_shapes_do_not_fit_is_refused_at_load() {
         );
     }
     assert!(Cohere::load(include_bytes!("../fixtures/tiny.sdrmmnn").to_vec()).is_err());
+}
+
+#[test]
+fn repetition_guard_catches_degenerate_loops_without_false_positives() {
+    let normal = vec![1, 2, 3, 4, 1, 2, 3, 4];
+    assert_eq!(repeating_tail(&normal), None);
+    let mut stuck_single = vec![5, 6];
+    stuck_single.extend([9; 8]);
+    assert_eq!(repeating_tail(&stuck_single), Some(3));
+    let mut stuck_phrase = vec![10];
+    for _ in 0..5 {
+        stuck_phrase.extend([1, 2, 3]);
+    }
+    assert_eq!(repeating_tail(&stuck_phrase), Some(4));
 }

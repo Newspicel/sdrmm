@@ -14,6 +14,16 @@ const TANH_P: [f32; 7] = [
     4.893_524_6e-3,
 ];
 const TANH_Q: [f32; 4] = [1.198_258_4e-6, 1.185_347e-4, 2.268_434_6e-3, 4.893_525e-3];
+const EXP2_SERIES: [f32; 7] = [
+    1.0,
+    std::f32::consts::LN_2,
+    0.240_226_5,
+    0.055_504_11,
+    0.009_618_129,
+    0.001_333_356,
+    0.000_154_035_3,
+];
+const EXP_MIN: f32 = -88.0;
 
 #[inline(always)]
 fn madd<const FMA: bool>(a: f32, b: f32, sum: f32) -> f32 {
@@ -146,5 +156,66 @@ pub(super) fn tanh<const FMA: bool>(values: &mut [f32]) {
 pub(super) fn sigmoid<const FMA: bool>(values: &mut [f32]) {
     for value in values {
         *value = madd::<FMA>(0.5, tanh_one::<FMA>(0.5 * *value), 0.5);
+    }
+}
+
+#[inline(always)]
+pub(super) fn silu<const FMA: bool>(values: &mut [f32]) {
+    for value in values {
+        let x = *value;
+        *value = x * madd::<FMA>(0.5, tanh_one::<FMA>(0.5 * x), 0.5);
+    }
+}
+
+#[inline(always)]
+pub(super) fn swiglu<const FMA: bool>(gate: &[f32], up: &[f32], out: &mut [f32]) {
+    for ((dst, &g), &u) in out.iter_mut().zip(gate).zip(up) {
+        *dst = g * madd::<FMA>(0.5, tanh_one::<FMA>(0.5 * g), 0.5) * u;
+    }
+}
+
+#[inline(always)]
+pub(super) fn glu<const FMA: bool>(a: &[f32], gate: &[f32], out: &mut [f32]) {
+    for ((dst, &x), &g) in out.iter_mut().zip(a).zip(gate) {
+        *dst = x * madd::<FMA>(0.5, tanh_one::<FMA>(0.5 * g), 0.5);
+    }
+}
+
+#[inline(always)]
+fn exp_nonpos<const FMA: bool>(x: f32) -> f32 {
+    let clamped = x.max(EXP_MIN);
+    let y = clamped * std::f32::consts::LOG2_E;
+    let whole = y.round();
+    let t = y - whole;
+    let [c0, c1, c2, c3, c4, c5, c6] = EXP2_SERIES;
+    let poly = madd::<FMA>(
+        t,
+        madd::<FMA>(
+            t,
+            madd::<FMA>(
+                t,
+                madd::<FMA>(t, madd::<FMA>(t, madd::<FMA>(t, c6, c5), c4), c3),
+                c2,
+            ),
+            c1,
+        ),
+        c0,
+    );
+    let scale = f32::from_bits(((whole as i32 + 127) as u32) << 23);
+    poly * scale
+}
+
+#[inline(always)]
+pub(super) fn softmax<const FMA: bool>(row: &mut [f32]) {
+    let peak = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut sum = 0.0f32;
+    for value in row.iter_mut() {
+        let e = exp_nonpos::<FMA>(*value - peak);
+        *value = e;
+        sum += e;
+    }
+    let scale = sum.recip();
+    for value in row.iter_mut() {
+        *value *= scale;
     }
 }

@@ -63,6 +63,38 @@ impl Vector {
         body::sigmoid::<NATIVE_FMA>(values);
     }
 
+    pub fn silu(self, values: &mut [f32]) {
+        #[cfg(target_arch = "x86_64")]
+        if self.wide {
+            return unsafe { x86::silu(values) };
+        }
+        body::silu::<NATIVE_FMA>(values);
+    }
+
+    pub fn swiglu(self, gate: &[f32], up: &[f32], out: &mut [f32]) {
+        #[cfg(target_arch = "x86_64")]
+        if self.wide {
+            return unsafe { x86::swiglu(gate, up, out) };
+        }
+        body::swiglu::<NATIVE_FMA>(gate, up, out);
+    }
+
+    pub fn glu(self, a: &[f32], gate: &[f32], out: &mut [f32]) {
+        #[cfg(target_arch = "x86_64")]
+        if self.wide {
+            return unsafe { x86::glu(a, gate, out) };
+        }
+        body::glu::<NATIVE_FMA>(a, gate, out);
+    }
+
+    pub fn softmax(self, row: &mut [f32]) {
+        #[cfg(target_arch = "x86_64")]
+        if self.wide {
+            return unsafe { x86::softmax(row) };
+        }
+        body::softmax::<NATIVE_FMA>(row);
+    }
+
     /// `out = lhs * rhs`. A shape the buffers cannot hold is a caller bug: it panics in debug
     /// builds and zeroes `out` in release, so no stale product is read as a result.
     pub fn gemm(self, shape: GemmShape, lhs: &[f32], rhs: &[f32], out: &mut [f32]) {
@@ -114,6 +146,26 @@ mod x86 {
     #[target_feature(enable = "avx2,fma")]
     pub(super) fn sigmoid(values: &mut [f32]) {
         body::sigmoid::<true>(values);
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    pub(super) fn silu(values: &mut [f32]) {
+        body::silu::<true>(values);
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    pub(super) fn swiglu(gate: &[f32], up: &[f32], out: &mut [f32]) {
+        body::swiglu::<true>(gate, up, out);
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    pub(super) fn glu(a: &[f32], gate: &[f32], out: &mut [f32]) {
+        body::glu::<true>(a, gate, out);
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    pub(super) fn softmax(row: &mut [f32]) {
+        body::softmax::<true>(row);
     }
 
     #[target_feature(enable = "avx2,fma")]

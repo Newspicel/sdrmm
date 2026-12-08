@@ -126,10 +126,9 @@ impl<'a> Tensors<'a> {
     }
 
     fn conv3(&self, name: &str) -> Result<Conv3, SpeechError> {
-        Ok(Conv3 {
-            weight: self.floats(&format!("{name}.weight"))?,
-            bias: self.floats(&format!("{name}.bias"))?,
-        })
+        let weight = self.floats(&format!("{name}.weight"))?;
+        let bias = self.floats(&format!("{name}.bias"))?;
+        Ok(Conv3::from_channel_major(&weight, bias))
     }
 
     pub fn subsampling(&self, activation: Activation) -> Result<Subsampling, SpeechError> {

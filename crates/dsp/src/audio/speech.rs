@@ -23,6 +23,9 @@ pub use model::{Parakeet, SAMPLE_RATE_HZ};
 pub use rate::to_model_rate;
 pub use recogniser::Recogniser;
 
+#[cfg(test)]
+pub(crate) use matmul::widen as half_to_single;
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SpeechError {
     #[error("speech model: {0}")]

@@ -1,7 +1,8 @@
 use super::layers::{Linear, SwiGlu};
 use crate::audio::speech::{
-    attention::{by_head, transpose},
-    conformer::{ConvModule, Pass},
+    attention::{by_head_into, extract_head},
+    conformer::{ConvModule, EncoderScratch, Pass},
+    matmul::matmul_f32,
     mel::Features,
     subsample::Subsampling,
     tensor::{Angles, RmsNorm, Rope, add_scaled, softmax},
@@ -57,11 +58,13 @@ impl Encoder {
             time,
             threads,
         };
+        let mut scratch = EncoderScratch::default();
+        let mut pairs = Vec::new();
         for block in &self.blocks {
-            block.run(&pass, &angles, &mut hidden);
+            block.run(&pass, &angles, &mut hidden, &mut scratch, &mut pairs);
         }
         let mut out = vec![0.0; hidden.len()];
-        self.norm.apply(&hidden, &mut out);
+        self.norm.apply(vector, &hidden, &mut out, threads);
         (out, time)
     }
 
@@ -78,23 +81,55 @@ impl Encoder {
 }
 
 impl Block {
-    fn run(&self, pass: &Pass<'_>, angles: &Angles, hidden: &mut [f32]) {
+    fn run(
+        &self,
+        pass: &Pass<'_>,
+        angles: &Angles,
+        hidden: &mut [f32],
+        scratch: &mut EncoderScratch,
+        pairs: &mut Vec<f32>,
+    ) {
         let (bytes, vector, time, threads) = (pass.bytes, pass.vector, pass.time, pass.threads);
-        let mut normed = vec![0.0; hidden.len()];
-        self.norm_feed_forward1.apply(hidden, &mut normed);
-        let fed = self
-            .feed_forward1
-            .run(bytes, vector, &normed, time, threads);
-        add_scaled(hidden, 0.5, &fed);
-        self.norm_attention.apply(hidden, &mut normed);
-        add_scaled(hidden, 1.0, &self.attention.run(pass, angles, &normed));
-        self.norm_conv.apply(hidden, &mut normed);
-        add_scaled(hidden, 1.0, &self.conv.run(pass, &normed));
-        self.norm_feed_forward2.apply(hidden, &mut normed);
-        let fed = self
-            .feed_forward2
-            .run(bytes, vector, &normed, time, threads);
-        add_scaled(hidden, 0.5, &fed);
+        scratch.normed.resize(hidden.len(), 0.0);
+
+        self.norm_feed_forward1
+            .apply(vector, hidden, &mut scratch.normed, threads);
+        self.feed_forward1.run_into(
+            bytes,
+            vector,
+            (&scratch.normed, time),
+            threads,
+            (pairs, &mut scratch.ffn_inner, &mut scratch.ffn_out),
+        );
+        add_scaled(hidden, 0.5, &scratch.ffn_out);
+
+        self.norm_attention
+            .apply(vector, hidden, &mut scratch.normed, threads);
+        let attended = self.attention.run(pass, angles, &scratch.normed, pairs);
+        add_scaled(hidden, 1.0, &attended);
+
+        self.norm_conv
+            .apply(vector, hidden, &mut scratch.normed, threads);
+        self.conv.run_into(
+            pass,
+            &scratch.normed,
+            &mut scratch.conv_pair,
+            &mut scratch.conv_gated,
+            &mut scratch.conv_mixed,
+            &mut scratch.conv_out,
+        );
+        add_scaled(hidden, 1.0, &scratch.conv_out);
+
+        self.norm_feed_forward2
+            .apply(vector, hidden, &mut scratch.normed, threads);
+        self.feed_forward2.run_into(
+            bytes,
+            vector,
+            (&scratch.normed, time),
+            threads,
+            (pairs, &mut scratch.ffn_inner, &mut scratch.ffn_out),
+        );
+        add_scaled(hidden, 0.5, &scratch.ffn_out);
     }
 
     fn fits(&self, width: usize) -> bool {
@@ -115,39 +150,47 @@ impl Block {
 }
 
 impl SelfAttention {
-    fn run(&self, pass: &Pass<'_>, angles: &Angles, input: &[f32]) -> Vec<f32> {
+    fn run(&self, pass: &Pass<'_>, angles: &Angles, input: &[f32], qkv: &mut Vec<f32>) -> Vec<f32> {
         let (time, threads) = (pass.time, pass.threads);
         let width = self.output.matrix.depth;
-        let mut qkv = self.qkv.apply(pass.bytes, input, time, threads);
-        for (t, row) in qkv.chunks_exact_mut(3 * width).enumerate() {
-            let (query, rest) = row.split_at_mut(width);
-            let key = &mut rest[..width];
-            self.q_norm.apply_in_place(query);
-            self.k_norm.apply_in_place(key);
-            angles.rotate(query, t);
-            angles.rotate(key, t);
-        }
-        let context = by_head(self.heads, width, threads, |head| {
-            self.head(pass.vector, &qkv, time, head)
+        self.qkv.apply_into(pass.bytes, input, time, threads, qkv);
+        let context = by_head_into(self.heads, time, width, threads, |head, head_out| {
+            self.head(pass.vector, angles, qkv, time, head, head_out);
         });
         self.output.apply(pass.bytes, &context, time, threads)
     }
 
-    fn head(&self, vector: Vector, qkv: &[f32], time: usize, head: usize) -> Vec<f32> {
+    fn head(
+        &self,
+        vector: Vector,
+        angles: &Angles,
+        qkv: &[f32],
+        time: usize,
+        head: usize,
+        head_out: &mut [f32],
+    ) {
         let width = self.output.matrix.depth;
         let dim = width / self.heads;
-        let column = |part: usize| {
-            let mut out = vec![0.0; time * dim];
-            for (t, row) in out.chunks_exact_mut(dim).enumerate() {
-                row.copy_from_slice(&qkv[t * 3 * width + part * width + head * dim..][..dim]);
+        let stride = 3 * width;
+        let mut query = extract_head(qkv, time, stride, head * dim, dim);
+        self.q_norm.apply_in_place(vector, &mut query);
+        for (t, row) in query.chunks_exact_mut(dim).enumerate() {
+            angles.rotate(row, t);
+        }
+        let mut key_t = vec![0.0; dim * time];
+        let mut key_row = vec![0.0; dim];
+        for t in 0..time {
+            key_row.copy_from_slice(&qkv[t * stride + width + head * dim..][..dim]);
+            self.k_norm.apply_in_place(vector, &mut key_row);
+            angles.rotate(&mut key_row, t);
+            for (d, &v) in key_row.iter().enumerate() {
+                key_t[d * time + t] = v;
             }
-            out
-        };
-        let query = column(0);
-        let key_t = transpose(&column(1), time, dim);
-        let value = column(2);
+        }
+        let value = extract_head(qkv, time, stride, 2 * width + head * dim, dim);
         let mut scores = vec![0.0; time * time];
-        vector.gemm(
+        matmul_f32(
+            vector,
             GemmShape {
                 rows: time,
                 depth: dim,
@@ -162,10 +205,10 @@ impl SelfAttention {
             for score in row.iter_mut() {
                 *score *= scale;
             }
-            softmax(row);
+            softmax(vector, row);
         }
-        let mut out = vec![0.0; time * dim];
-        vector.gemm(
+        matmul_f32(
+            vector,
             GemmShape {
                 rows: time,
                 depth: time,
@@ -173,9 +216,8 @@ impl SelfAttention {
             },
             &scores,
             &value,
-            &mut out,
+            head_out,
         );
-        out
     }
 
     fn fits(&self, width: usize) -> bool {

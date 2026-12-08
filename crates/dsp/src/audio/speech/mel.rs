@@ -48,7 +48,7 @@ impl LogMel {
         }
     }
 
-    pub fn features(&mut self, pcm: &[f32]) -> Result<Features, SpeechError> {
+    pub fn features(&self, pcm: &[f32]) -> Result<Features, SpeechError> {
         let valid = pcm.len() / self.hop;
         if valid < 2 {
             return Err(SpeechError::Audio("clip too short".into()));
@@ -58,6 +58,7 @@ impl LogMel {
         let n_fft = self.window.len();
         let mut frame = vec![0.0; n_fft];
         let mut spectrum = vec![Complex::new(0.0, 0.0); n_fft / 2 + 1];
+        let mut scratch = vec![Complex::new(0.0, 0.0); self.fft.forward_scratch_len()];
         let mut power = vec![0.0; n_fft / 2 + 1];
         let mut frames = vec![0.0; count * self.bands];
         for (index, out) in frames.chunks_exact_mut(self.bands).enumerate() {
@@ -70,7 +71,7 @@ impl LogMel {
                 *dst = x * w;
             }
             self.fft
-                .forward(&mut frame, &mut spectrum)
+                .forward_with_scratch(&mut frame, &mut spectrum, &mut scratch)
                 .map_err(|error| SpeechError::Audio(error.to_string()))?;
             for (p, bin) in power.iter_mut().zip(&spectrum) {
                 *p = bin.norm_sqr();
@@ -105,13 +106,32 @@ impl LogMel {
 }
 
 fn normalise(frames: &mut [f32], bands: usize, valid: usize) {
-    for band in 0..bands {
-        let values = || frames[..valid * bands].iter().skip(band).step_by(bands);
-        let mean = values().sum::<f32>() / valid as f32;
-        let var = values().map(|&x| (x - mean) * (x - mean)).sum::<f32>() / (valid - 1) as f32;
-        let scale = (var.sqrt() + NORM_EPSILON).recip();
-        for value in frames[..valid * bands].iter_mut().skip(band).step_by(bands) {
-            *value = (*value - mean) * scale;
+    let active = &mut frames[..valid * bands];
+    let mut mean = vec![0.0f32; bands];
+    for row in active.chunks_exact(bands) {
+        for (m, &x) in mean.iter_mut().zip(row) {
+            *m += x;
+        }
+    }
+    let inv_valid = (valid as f32).recip();
+    for m in &mut mean {
+        *m *= inv_valid;
+    }
+    let mut var = vec![0.0f32; bands];
+    for row in active.chunks_exact(bands) {
+        for ((v, &x), &m) in var.iter_mut().zip(row).zip(&mean) {
+            let d = x - m;
+            *v += d * d;
+        }
+    }
+    let inv_dof = ((valid - 1) as f32).recip();
+    let mut scale = vec![0.0f32; bands];
+    for (s, &v) in scale.iter_mut().zip(&var) {
+        *s = ((v * inv_dof).sqrt() + NORM_EPSILON).recip();
+    }
+    for row in active.chunks_exact_mut(bands) {
+        for ((x, &m), &s) in row.iter_mut().zip(&mean).zip(&scale) {
+            *x = (*x - m) * s;
         }
     }
     frames[valid * bands..].fill(0.0);
