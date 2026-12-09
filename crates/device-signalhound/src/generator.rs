@@ -36,6 +36,9 @@ const LEAD: Duration = Duration::from_millis(150);
 /// How much is handed over at once. A retune waits for at most one of these.
 const PACKET: Duration = Duration::from_millis(20);
 const PACKET_MIN_PAIRS: usize = 256;
+/// How long the API may hold samples back before they play. Measured on a VSG60A: a level
+/// change lands about this long after it is asked.
+const HELD_BACK: Duration = Duration::from_millis(500);
 
 fn tuning(source: &Source) -> Range {
     let (min, max) = if source.model == "VSG200" {
@@ -264,8 +267,9 @@ struct GeneratorTx {
     pace: Arc<Pace>,
     iq: Vec<f32>,
     mid_burst: bool,
-    /// When everything handed over so far has left the output. The API does not tell how much
-    /// it still holds, so this is counted from what was sent and the rate it plays at.
+    /// When everything handed over so far would have left the output if it played at once.
+    /// The API does not tell how much it still holds, so this is counted from what was sent
+    /// and the rate it plays at.
     played_by: Option<Instant>,
     active: bool,
 }
@@ -279,9 +283,10 @@ impl GeneratorTx {
         Ok(())
     }
 
+    /// How long the output may still be busy with what it was handed.
     fn left(&self) -> Duration {
         self.played_by.map_or(Duration::ZERO, |end| {
-            end.saturating_duration_since(Instant::now())
+            (end + HELD_BACK).saturating_duration_since(Instant::now())
         })
     }
 
@@ -577,7 +582,7 @@ mod tests {
         bench.output().take_sent();
         let started = Instant::now();
         tx.stop().expect("stops");
-        assert!(started.elapsed() >= LEAD);
+        assert!(started.elapsed() >= LEAD + HELD_BACK);
         assert_eq!(
             bench.output().take_sent(),
             vec![Sent::Flush(true), Sent::Abort]
@@ -613,7 +618,8 @@ mod tests {
         tx.submit().expect("sends");
         tx.submit().expect("sends");
         let left = tx.left();
-        assert!(left > Duration::from_millis(1900) && left <= Duration::from_secs(2));
+        let whole = Duration::from_secs(2) + HELD_BACK;
+        assert!(left + Duration::from_millis(100) > whole && left <= whole);
     }
 
     #[test]
