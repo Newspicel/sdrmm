@@ -2,11 +2,11 @@
 //! leaves the output at the set level.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     ffi::c_int,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use sdrmm_device::DeviceError;
@@ -33,8 +33,12 @@ pub trait Generator: Send + Sync {
     fn reference(&self, handle: i32, reference: Reference) -> Result<(), DeviceError>;
     /// Queues interleaved IQ and waits while the generator has no room for it.
     fn submit(&self, handle: i32, iq: &mut [f32]) -> Result<(), DeviceError>;
-    /// Sends what is queued, and with `wait` returns only once it has left the output.
-    fn flush(&self, handle: i32, wait: bool) -> Result<(), DeviceError>;
+    /// Sends what is queued and returns at once. It takes `left` to leave the output, and the
+    /// generator counts as sending that long.
+    fn flush(&self, handle: i32, left: Duration) -> Result<(), DeviceError>;
+    /// Returns once the output is idle. Called after the queue had its time to play, so the
+    /// other generators are held up only for what is left of it.
+    fn settle(&self, handle: i32) -> Result<(), DeviceError>;
     fn abort(&self, handle: i32) -> Result<(), DeviceError>;
 }
 
@@ -64,11 +68,28 @@ pub fn classify(status: ffi::Status, message: String) -> DeviceError {
     }
 }
 
+/// How far a generator is into what it was handed.
+#[derive(Clone, Copy)]
+enum Sending {
+    MidBurst,
+    Until(Instant),
+}
+
 #[derive(Default)]
 struct Session {
     open: BTreeMap<i32, (i32, Source)>,
-    sending: BTreeSet<i32>,
+    sending: BTreeMap<i32, Sending>,
     listed: Vec<Source>,
+}
+
+impl Session {
+    fn quiet(&mut self, now: Instant) -> bool {
+        self.sending.retain(|_, sending| match sending {
+            Sending::MidBurst => true,
+            Sending::Until(end) => *end > now,
+        });
+        self.sending.is_empty()
+    }
 }
 
 pub struct Bench<O> {
@@ -124,7 +145,7 @@ impl<O: Output> Generator for Bench<O> {
     /// bus is left alone while one sends.
     fn devices(&self) -> Result<Vec<Source>, DeviceError> {
         let mut session = self.turns.control();
-        if session.sending.is_empty() {
+        if session.quiet(Instant::now()) {
             session.listed = self
                 .output
                 .list()
@@ -157,7 +178,7 @@ impl<O: Output> Generator for Bench<O> {
 
     fn close(&self, handle: i32) {
         let mut session = self.turns.control();
-        if session.sending.remove(&handle) {
+        if session.sending.remove(&handle).is_some() {
             let status = self.output.abort(handle);
             if status < 0 {
                 tracing::warn!("ending the output: {}", self.describe(status));
@@ -204,13 +225,25 @@ impl<O: Output> Generator for Bench<O> {
 
     fn submit(&self, handle: i32, iq: &mut [f32]) -> Result<(), DeviceError> {
         let mut session = self.turns.stream();
-        session.sending.insert(handle);
+        session.sending.insert(handle, Sending::MidBurst);
         self.check(self.output.submit(handle, iq), "sending IQ data")
     }
 
-    fn flush(&self, handle: i32, wait: bool) -> Result<(), DeviceError> {
-        let _session = self.turns.control();
-        self.check(self.output.flush(handle, wait), "sending what is queued")
+    fn flush(&self, handle: i32, left: Duration) -> Result<(), DeviceError> {
+        let mut session = self.turns.control();
+        if let Some(sending) = session.sending.get_mut(&handle) {
+            *sending = Sending::Until(Instant::now() + left);
+        }
+        self.check(self.output.flush(handle, false), "sending what is queued")
+    }
+
+    fn settle(&self, handle: i32) -> Result<(), DeviceError> {
+        let mut session = self.turns.control();
+        session.sending.remove(&handle);
+        self.check(
+            self.output.flush(handle, true),
+            "waiting for the output to end",
+        )
     }
 
     fn abort(&self, handle: i32) -> Result<(), DeviceError> {
@@ -431,6 +464,46 @@ mod tests {
         let handle = bench.open(&source()).expect("opens");
         assert!(bench.level(handle, 30.0).is_ok());
         assert!(bench.tune(handle, 1.0).is_err());
+    }
+
+    #[test]
+    fn generators_are_listed_again_once_a_burst_has_played() {
+        let bench = bench();
+        let handle = bench.open(&source()).expect("opens");
+        let lists = || {
+            let before = bench.output().lists();
+            bench.devices().expect("lists");
+            bench.output().lists() > before
+        };
+        assert!(lists());
+        let mut iq = [0.0; 8];
+        bench.submit(handle, &mut iq).expect("sends");
+        assert!(!lists());
+        bench
+            .flush(handle, Duration::from_secs(3600))
+            .expect("flushes");
+        assert!(!lists());
+        bench.flush(handle, Duration::ZERO).expect("flushes");
+        assert!(lists());
+        bench.submit(handle, &mut iq).expect("sends");
+        assert!(!lists());
+        bench.settle(handle).expect("settles");
+        assert!(lists());
+    }
+
+    #[test]
+    fn a_flush_never_waits_and_settling_does() {
+        let bench = bench();
+        let handle = bench.open(&source()).expect("opens");
+        bench.output().take_sent();
+        bench
+            .flush(handle, Duration::from_secs(1))
+            .expect("flushes");
+        bench.settle(handle).expect("settles");
+        assert_eq!(
+            bench.output().take_sent(),
+            vec![Sent::Flush(false), Sent::Flush(true)]
+        );
     }
 
     #[test]

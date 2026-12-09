@@ -22,6 +22,19 @@ pub fn validate(
     validate_shared(delta, caps)
 }
 
+/// `delta` with its gain held to the range the analyser has, so a patch saved under a wider
+/// one still applies.
+#[must_use]
+pub fn within(delta: &DeviceSettings, caps: &Capabilities) -> DeviceSettings {
+    let mut held = delta.clone();
+    for gain in &mut held.gains {
+        if let Some(stage) = caps.stage(&gain.stage) {
+            gain.value_db = gain.value_db.clamp(stage.range.min, stage.range.max);
+        }
+    }
+    held
+}
+
 /// What an analyser and a generator refuse alike: everything but the rate.
 pub fn validate_shared(delta: &DeviceSettings, caps: &Capabilities) -> Result<(), DeviceError> {
     check_stream_settings(delta, caps)?;
@@ -207,6 +220,27 @@ mod tests {
             }
         );
         assert_eq!(merged(HELD, &DeviceSettings::default(), Family::Bb), HELD);
+    }
+
+    #[test]
+    fn a_gain_past_the_range_is_held_to_its_end() {
+        let caps = crate::caps::capabilities(&crate::model::Found {
+            family: Family::Sp,
+            serial: 1,
+            model: "SP145".to_string(),
+        });
+        let stage = caps.gains[0].name.clone();
+        let asked = |value_db| DeviceSettings {
+            center_hz: Some(100e6),
+            gains: vec![GainValue {
+                stage: stage.clone(),
+                value_db,
+            }],
+            ..DeviceSettings::default()
+        };
+        assert_eq!(within(&asked(40.0), &caps), asked(20.0));
+        assert_eq!(within(&asked(-30.0), &caps), asked(-20.0));
+        assert_eq!(within(&asked(7.0), &caps), asked(7.0));
     }
 
     #[test]

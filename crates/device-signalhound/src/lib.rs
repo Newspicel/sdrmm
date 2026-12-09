@@ -315,6 +315,7 @@ impl SdrDevice for SignalHoundDevice {
 
     fn apply(&mut self, delta: &DeviceSettings) -> Result<(), DeviceError> {
         let family = self.link.found.family;
+        let delta = &settings::within(delta, &self.capabilities);
         settings::validate(delta, &self.capabilities, family)?;
         let changed = settings::changes(delta, &self.settings);
         if changed == DeviceSettings::default() {

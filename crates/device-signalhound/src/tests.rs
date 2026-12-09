@@ -295,8 +295,6 @@ fn settings_the_analyser_lacks_are_refused() {
             antenna: Some("LNA".to_string()),
             ..DeviceSettings::default()
         },
-        gain(41.0),
-        gain(-21.0),
     ];
     for settings in refused {
         assert!(
@@ -305,6 +303,18 @@ fn settings_the_analyser_lacks_are_refused() {
         );
     }
     assert_eq!(device.capabilities().duplex, Duplex::RxOnly);
+}
+
+#[test]
+fn a_gain_saved_past_the_range_is_held_to_its_end() {
+    let library = library(Family::Sp);
+    let mut device = open(&library);
+    device
+        .apply(&gain(40.0))
+        .expect("a gain from an older patch");
+    assert_eq!(device.settings().gain(GAIN), Some(20.0));
+    device.apply(&gain(-21.0)).expect("a gain below the range");
+    assert_eq!(device.settings().gain(GAIN), Some(-20.0));
 }
 
 #[test]

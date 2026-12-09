@@ -3,7 +3,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use sdrmm_device::{
@@ -129,9 +129,16 @@ impl Pace {
         self.0.store(rate.to_bits(), Ordering::Release);
     }
 
+    fn rate(&self) -> f64 {
+        f64::from_bits(self.0.load(Ordering::Acquire))
+    }
+
     fn pairs_in(&self, span: Duration) -> usize {
-        let rate = f64::from_bits(self.0.load(Ordering::Acquire));
-        (rate * span.as_secs_f64()) as usize
+        (self.rate() * span.as_secs_f64()) as usize
+    }
+
+    fn span_of(&self, pairs: usize) -> Duration {
+        Duration::try_from_secs_f64(pairs as f64 / self.rate()).unwrap_or(Duration::ZERO)
     }
 }
 
@@ -244,6 +251,7 @@ impl SdrDevice for SignalHoundGenerator {
             pace: self.pace.clone(),
             iq: Vec::new(),
             mid_burst: false,
+            played_by: None,
             active: true,
         }))
     }
@@ -255,12 +263,25 @@ struct GeneratorTx {
     pace: Arc<Pace>,
     iq: Vec<f32>,
     mid_burst: bool,
+    /// When everything handed over so far has left the output. The API does not tell how much
+    /// it still holds, so this is counted from what was sent and the rate it plays at.
+    played_by: Option<Instant>,
     active: bool,
 }
 
 impl GeneratorTx {
     fn submit(&mut self) -> Result<(), DeviceError> {
-        self.port.api.submit(self.port.handle, &mut self.iq)
+        self.port.api.submit(self.port.handle, &mut self.iq)?;
+        let now = Instant::now();
+        let from = self.played_by.map_or(now, |end| end.max(now));
+        self.played_by = Some(from + self.pace.span_of(self.iq.len() / 2));
+        Ok(())
+    }
+
+    fn left(&self) -> Duration {
+        self.played_by.map_or(Duration::ZERO, |end| {
+            end.saturating_duration_since(Instant::now())
+        })
     }
 
     fn packet_pairs(&self) -> usize {
@@ -285,7 +306,18 @@ impl GeneratorTx {
             return Ok(());
         }
         self.mid_burst = false;
-        self.port.api.flush(self.port.handle, false)
+        self.port.api.flush(self.port.handle, self.left())
+    }
+
+    /// Lets the queue play out before the output is cut. The wait is slept here, where no
+    /// other generator is held up, and the API then confirms the output is idle.
+    fn play_out(&mut self) -> Result<(), DeviceError> {
+        if self.played_by.is_none() {
+            return Ok(());
+        }
+        self.end_burst()?;
+        std::thread::sleep(self.left());
+        self.port.api.settle(self.port.handle)
     }
 
     fn finish(&mut self, wait: bool) -> Result<(), DeviceError> {
@@ -293,15 +325,10 @@ impl GeneratorTx {
             return Ok(());
         }
         self.active = false;
-        let api = &self.port.api;
-        let flushed = if wait && self.mid_burst {
-            api.flush(self.port.handle, true)
-        } else {
-            Ok(())
-        };
-        let ended = api.abort(self.port.handle);
+        let played = if wait { self.play_out() } else { Ok(()) };
+        let ended = self.port.api.abort(self.port.handle);
         lock(&self.duplex).release(Direction::Tx);
-        flushed.and(ended)
+        played.and(ended)
     }
 }
 
@@ -493,6 +520,7 @@ mod tests {
         assert_eq!(loud, 40_000);
         assert_eq!(sent.first().map(Sent::loud_pairs), Some(0));
         assert_eq!(sent.last(), Some(&Sent::Flush(false)));
+        assert!(!sent.contains(&Sent::Flush(true)));
 
         tx.write(&tone(1_000), WAIT, true).expect("next burst");
         let silent: usize = bench
@@ -517,12 +545,59 @@ mod tests {
         tx.stop().expect("stops");
         assert_eq!(
             bench.output().take_sent(),
-            vec![Sent::Flush(true), Sent::Abort]
+            vec![Sent::Flush(false), Sent::Flush(true), Sent::Abort]
         );
         assert!(tx.write(&tone(1), WAIT, false).is_err());
         drop(tx);
         assert!(bench.output().take_sent().is_empty());
         assert!(device.tx_start().is_ok());
+    }
+
+    #[test]
+    fn stopping_after_a_finished_burst_still_plays_it_out() {
+        let (bench, mut device) = opened();
+        let mut tx = device.tx_start().expect("starts");
+        tx.write(&tone(1_000), WAIT, true).expect("writes");
+        bench.output().take_sent();
+        let started = Instant::now();
+        tx.stop().expect("stops");
+        assert!(started.elapsed() >= LEAD);
+        assert_eq!(
+            bench.output().take_sent(),
+            vec![Sent::Flush(true), Sent::Abort]
+        );
+    }
+
+    #[test]
+    fn stopping_a_stream_that_sent_nothing_only_frees_the_output() {
+        let (bench, mut device) = opened();
+        let mut tx = device.tx_start().expect("starts");
+        bench.output().take_sent();
+        tx.stop().expect("stops");
+        assert_eq!(bench.output().take_sent(), vec![Sent::Abort]);
+    }
+
+    #[test]
+    fn what_is_left_to_play_follows_what_was_handed_over() {
+        let pace = Arc::new(Pace::default());
+        pace.set(1e6);
+        assert_eq!(pace.span_of(250_000), Duration::from_millis(250));
+        let api = generator();
+        let handle = api.open(&source()).expect("opens");
+        let mut tx = GeneratorTx {
+            port: Arc::new(Port { api, handle }),
+            duplex: Arc::new(Mutex::new(DuplexState::new(Duplex::TxOnly))),
+            pace,
+            iq: vec![0.0; 2_000_000],
+            mid_burst: true,
+            played_by: None,
+            active: false,
+        };
+        assert_eq!(tx.left(), Duration::ZERO);
+        tx.submit().expect("sends");
+        tx.submit().expect("sends");
+        let left = tx.left();
+        assert!(left > Duration::from_millis(1900) && left <= Duration::from_secs(2));
     }
 
     #[test]

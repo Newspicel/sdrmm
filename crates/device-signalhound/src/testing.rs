@@ -289,6 +289,7 @@ struct Bus {
     open: bool,
     unplugged: bool,
     sent: Vec<Sent>,
+    lists: usize,
 }
 
 /// The VSG API with a single VSG60A, behaving as its manual says: a level out of range is
@@ -337,6 +338,11 @@ impl FakeOutput {
     pub fn unplug(&self) {
         self.bus().unplugged = true;
     }
+
+    /// How often the bus was asked what is on it.
+    pub fn lists(&self) -> usize {
+        self.bus().lists
+    }
 }
 
 impl Output for FakeOutput {
@@ -349,7 +355,8 @@ impl Output for FakeOutput {
     }
 
     fn list(&self) -> Result<Vec<Source>, ffi::Status> {
-        let bus = self.bus();
+        let mut bus = self.bus();
+        bus.lists += 1;
         let listed = !bus.open && !bus.unplugged;
         Ok(listed.then(source).into_iter().collect())
     }
