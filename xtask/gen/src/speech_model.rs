@@ -1,6 +1,7 @@
-//! Converts NVIDIA's Parakeet TDT checkpoint into the tensor layout `sdrmm_dsp::audio::speech`
-//! reads, so the app downloads one file and needs no Python.
+//! Converts the Parakeet TDT and Cohere Transcribe checkpoints into the tensor layout
+//! `sdrmm_dsp::audio::speech` reads, so the app downloads one file and needs no Python.
 
+mod cohere;
 mod nemo;
 
 use std::{
@@ -41,6 +42,8 @@ const ATC: &str = "https://huggingface.co/qenneth/parakeet-tdt-0.6b-v3-finetuned
 const ATC_FILE: &str = "parakeet-tdt-0.6b-v3-atc.nemo";
 const ATC_SHA256: &str = "423a9cda1fe0d2532a08d75c62b4787adfaec636439fabc3c28873cbb437ff2a";
 const IGNORED_SUFFIX: &str = ".num_batches_tracked";
+/// The prefix `save_pretrained` puts before every tensor of a Hugging Face model.
+const SAVED_PREFIX: &str = "model.";
 const BATCH_NORM_EPS: f32 = 1e-5;
 
 /// Where a model's weights come from and under what licence, kept in the converted file.
@@ -59,6 +62,14 @@ const fn origin(model: SpeechModel) -> Origin {
             source: "qenneth/parakeet-tdt-0.6b-v3-finetuned-for-ATC",
             license: "MIT, from nvidia/parakeet-tdt-0.6b-v3 under CC-BY-4.0",
         },
+        SpeechModel::CohereTranscribe2Nano => Origin {
+            source: "CohereLabs/cohere-transcribe-2.0-nano",
+            license: "Apache-2.0",
+        },
+        SpeechModel::CohereTranscribe2 => Origin {
+            source: "CohereLabs/cohere-transcribe-2.0",
+            license: "Apache-2.0",
+        },
     }
 }
 
@@ -76,10 +87,12 @@ pub(crate) fn run(root: &Path, args: &SpeechModelArgs) -> Result<()> {
     if let Some(dir) = &args.from {
         let checkpoint = Checkpoint::safetensors(&dir.join("model.safetensors"))?;
         let out = args.out.clone().context("--from needs --out")?;
-        write(
-            &out,
-            &convert(dir, checkpoint, &origin(SpeechModel::ParakeetTdtV3))?.encode(),
-        )?;
+        let graph = if cohere::is_cohere(dir)? {
+            cohere::convert(dir, checkpoint, &origin(SpeechModel::CohereTranscribe2Nano))?
+        } else {
+            convert(dir, checkpoint, &origin(SpeechModel::ParakeetTdtV3))?
+        };
+        write(&out, &graph.encode())?;
         return Ok(());
     }
     let scratch = root.join("target/speech-model");
@@ -89,17 +102,24 @@ pub(crate) fn run(root: &Path, args: &SpeechModelArgs) -> Result<()> {
     }
     let mut stale = Vec::new();
     for model in SpeechModel::ALL {
-        let checkpoint = match model {
-            SpeechModel::ParakeetTdtV3 => {
-                Checkpoint::safetensors(&scratch.join("model.safetensors"))?
-            }
+        let graph = match model {
+            SpeechModel::ParakeetTdtV3 => convert(
+                &scratch,
+                Checkpoint::safetensors(&scratch.join("model.safetensors"))?,
+                &origin(model),
+            )?,
             SpeechModel::ParakeetTdtV3Atc => {
                 let archive = scratch.join(ATC_FILE);
                 pinned(ATC, ATC_SHA256, &archive)?;
-                Checkpoint::nemo(&archive)?
+                convert(&scratch, Checkpoint::nemo(&archive)?, &origin(model))?
+            }
+            SpeechModel::CohereTranscribe2Nano | SpeechModel::CohereTranscribe2 => {
+                let dir = cohere::fetch(model, &scratch)?;
+                let checkpoint = Checkpoint::safetensors(&dir.join("model.safetensors"))?;
+                cohere::convert(&dir, checkpoint, &origin(model))?
             }
         };
-        let bytes = convert(&scratch, checkpoint, &origin(model))?.encode();
+        let bytes = graph.encode();
         let digest = write(&scratch.join(model.file_name()), &bytes)?;
         let listed = model.artifact();
         if listed.sha256 != digest || listed.bytes != bytes.len() as u64 {
@@ -169,6 +189,31 @@ fn number(config: &Json, path: &[&str]) -> Result<usize> {
         .with_context(|| format!("config lacks {}", path.join(".")))
 }
 
+/// A safetensors tensor's raw little-endian values as single precision.
+fn floats(name: &str, dtype: &str, raw: &[u8]) -> Result<Vec<f32>> {
+    Ok(match dtype {
+        "F32" => raw
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|quad| f32::from_le_bytes(*quad))
+            .collect(),
+        "BF16" => raw
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| f32::from_bits(u32::from(u16::from_le_bytes(*pair)) << 16))
+            .collect(),
+        "F16" => raw
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| sdrmm_dsp::math::neural::f16_to_f32(u16::from_le_bytes(*pair)))
+            .collect(),
+        other => anyhow::bail!("{name} is {other}, not a float type"),
+    })
+}
+
 /// The checkpoint's tensors, checked off as the layout takes them.
 struct Checkpoint {
     entries: HashMap<String, nemo::Tensor>,
@@ -187,7 +232,6 @@ impl Checkpoint {
             if name == "__metadata__" || name.ends_with(IGNORED_SUFFIX) {
                 continue;
             }
-            ensure!(entry["dtype"] == "F32", "{name} is not F32");
             let shape = entry["shape"]
                 .as_array()
                 .context("shape")?
@@ -200,15 +244,36 @@ impl Checkpoint {
             let raw = bytes
                 .get(base + start..base + end)
                 .with_context(|| format!("{name} runs past the file"))?;
-            let values = raw
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|quad| f32::from_le_bytes([quad[0], quad[1], quad[2], quad[3]]))
-                .collect();
+            let values = floats(&name, entry["dtype"].as_str().unwrap_or_default(), raw)?;
+            let name = name.strip_prefix(SAVED_PREFIX).unwrap_or(&name).to_owned();
             entries.insert(name, (shape, values));
         }
         Ok(Self { entries })
+    }
+
+    /// Drops every tensor whose name starts with `prefix`, parts the app does not use.
+    fn drop_prefixed(&mut self, prefix: &str) {
+        self.entries.retain(|name, _| !name.starts_with(prefix));
+    }
+
+    /// Renames every tensor whose name starts with `from` to start with `to` instead.
+    fn rename_prefix(&mut self, from: &str, to: &str) {
+        let moved: Vec<String> = self
+            .entries
+            .keys()
+            .filter(|name| name.starts_with(from))
+            .cloned()
+            .collect();
+        for name in moved {
+            if let Some(tensor) = self.entries.remove(&name) {
+                self.entries
+                    .insert(format!("{to}{}", &name[from.len()..]), tensor);
+            }
+        }
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.entries.contains_key(name)
     }
 
     /// A `NeMo` archive with its tensors renamed to the Hugging Face layout the converter reads.
@@ -255,13 +320,16 @@ impl Layout {
         self.push(name, vec![len], Weights::F32(data));
     }
 
-    fn matrix(&mut self, name: String, rows: usize, data: &[f32]) {
+    /// A half-precision matrix; the app widens halves assuming none is infinite or NaN.
+    fn matrix(&mut self, name: String, rows: usize, data: &[f32]) -> Result<()> {
         let cols = data.len() / rows;
-        self.push(
-            name,
-            vec![rows, cols],
-            Weights::F16(data.iter().map(|&x| f32_to_f16(x)).collect()),
+        let halves: Vec<u16> = data.iter().map(|&x| f32_to_f16(x)).collect();
+        ensure!(
+            halves.iter().all(|&half| half & 0x7c00 != 0x7c00),
+            "{name} does not fit half precision"
         );
+        self.push(name, vec![rows, cols], Weights::F16(halves));
+        Ok(())
     }
 
     fn full_matrix(&mut self, name: String, rows: usize, data: Vec<f32>) {
@@ -414,7 +482,7 @@ fn subsampling(checkpoint: &mut Checkpoint, layout: &mut Layout, stages: usize) 
         );
         let (shape, weight) = checkpoint.take(&at(pointwise, "weight"))?;
         let (rows, data) = transposed(&shape, &weight);
-        layout.matrix(name("pointwise.weight"), rows, &data);
+        layout.matrix(name("pointwise.weight"), rows, &data)?;
         layout.floats(
             name("pointwise.bias"),
             checkpoint.take(&at(pointwise, "bias"))?.1,
@@ -422,7 +490,7 @@ fn subsampling(checkpoint: &mut Checkpoint, layout: &mut Layout, stages: usize) 
     }
     let (shape, weight) = checkpoint.take("encoder.subsampling.linear.weight")?;
     let (rows, data) = transposed(&shape, &weight);
-    layout.matrix("subsampling.linear.weight".into(), rows, &data);
+    layout.matrix("subsampling.linear.weight".into(), rows, &data)?;
     layout.floats(
         "subsampling.linear.bias".into(),
         checkpoint.take("encoder.subsampling.linear.bias")?.1,
@@ -433,8 +501,7 @@ fn subsampling(checkpoint: &mut Checkpoint, layout: &mut Layout, stages: usize) 
 fn linear(checkpoint: &mut Checkpoint, layout: &mut Layout, from: &str, to: String) -> Result<()> {
     let (shape, weight) = checkpoint.take(from)?;
     let (rows, data) = transposed(&shape, &weight);
-    layout.matrix(to, rows, &data);
-    Ok(())
+    layout.matrix(to, rows, &data)
 }
 
 fn block(checkpoint: &mut Checkpoint, layout: &mut Layout, layer: usize) -> Result<()> {
@@ -459,7 +526,13 @@ fn block(checkpoint: &mut Checkpoint, layout: &mut Layout, layer: usize) -> Resu
         let (_, data) = checkpoint.take(&from(&format!("self_attn.{bias}")))?;
         layout.floats(to(&format!("attention.{bias}")), data);
     }
-    depthwise(checkpoint, layout, &from("conv"), &to("conv.depthwise"))?;
+    depthwise(
+        checkpoint,
+        layout,
+        &from("conv"),
+        "norm",
+        &to("conv.depthwise"),
+    )?;
     for (source, target) in [
         ("norm_feed_forward1", "norm_feed_forward1"),
         ("norm_self_att", "norm_attention"),
@@ -475,22 +548,35 @@ fn block(checkpoint: &mut Checkpoint, layout: &mut Layout, layer: usize) -> Resu
     Ok(())
 }
 
-/// The depthwise convolution with the batch norm after it folded in.
-fn depthwise(checkpoint: &mut Checkpoint, layout: &mut Layout, from: &str, to: &str) -> Result<()> {
+/// The depthwise convolution, with or without a bias, and the batch norm `norm` after it
+/// folded in.
+fn depthwise(
+    checkpoint: &mut Checkpoint,
+    layout: &mut Layout,
+    from: &str,
+    norm: &str,
+    to: &str,
+) -> Result<()> {
     let (shape, mut weight) = checkpoint.take(&format!("{from}.depthwise_conv.weight"))?;
     let channels = shape[0];
     let kernel = weight.len() / channels;
-    let (_, gamma) = checkpoint.take(&format!("{from}.norm.weight"))?;
-    let (_, beta) = checkpoint.take(&format!("{from}.norm.bias"))?;
-    let (_, mean) = checkpoint.take(&format!("{from}.norm.running_mean"))?;
-    let (_, var) = checkpoint.take(&format!("{from}.norm.running_var"))?;
+    let own_bias = format!("{from}.depthwise_conv.bias");
+    let conv_bias = if checkpoint.has(&own_bias) {
+        checkpoint.take(&own_bias)?.1
+    } else {
+        vec![0.0; channels]
+    };
+    let (_, gamma) = checkpoint.take(&format!("{from}.{norm}.weight"))?;
+    let (_, beta) = checkpoint.take(&format!("{from}.{norm}.bias"))?;
+    let (_, mean) = checkpoint.take(&format!("{from}.{norm}.running_mean"))?;
+    let (_, var) = checkpoint.take(&format!("{from}.{norm}.running_var"))?;
     let mut bias = vec![0.0; channels];
     for c in 0..channels {
         let scale = gamma[c] / (var[c] + BATCH_NORM_EPS).sqrt();
         for w in &mut weight[c * kernel..(c + 1) * kernel] {
             *w *= scale;
         }
-        bias[c] = beta[c] - mean[c] * scale;
+        bias[c] = beta[c] + (conv_bias[c] - mean[c]) * scale;
     }
     layout.floats(format!("{to}.weight"), weight);
     layout.floats(format!("{to}.bias"), bias);
@@ -509,7 +595,7 @@ fn transducer(checkpoint: &mut Checkpoint, layout: &mut Layout, layers: usize) -
         checkpoint.take("encoder_projector.bias")?.1,
     );
     let (shape, embedding) = checkpoint.take("decoder.embedding.weight")?;
-    layout.matrix("decoder.embedding".into(), shape[0], &embedding);
+    layout.matrix("decoder.embedding".into(), shape[0], &embedding)?;
     for layer in 0..layers {
         let part = |name: &str| format!("decoder.lstm.{name}_l{layer}");
         let (input_shape, input) = checkpoint.take(&part("weight_ih"))?;

@@ -1,7 +1,136 @@
 ---
-import Shells from "../components/Shells.astro";
-import { INSTALLS } from "../installs";
+import InstallTabs from "../components/InstallTabs.astro";
+import Setups from "../components/Setups.astro";
 import Page from "../layouts/Page.astro";
+
+const LATEST = "https://github.com/Newspicel/sdrmm/releases/latest";
+
+interface File {
+  label: string;
+  file: string;
+  name: string;
+}
+
+interface Platform {
+  os: string;
+  app: File[];
+  server: File[];
+}
+
+const platforms: Platform[] = [
+  {
+    os: "macOS",
+    app: [
+      { label: "Apple silicon", file: "_aarch64.dmg", name: "SDRmm_<version>_aarch64.dmg" },
+      { label: "Intel", file: "_x64.dmg", name: "SDRmm_<version>_x64.dmg" },
+    ],
+    server: [
+      {
+        label: "Apple silicon",
+        file: "-aarch64-apple-darwin.tar.gz",
+        name: "sdrmm-<version>-aarch64-apple-darwin.tar.gz",
+      },
+      {
+        label: "Intel",
+        file: "-x86_64-apple-darwin.tar.gz",
+        name: "sdrmm-<version>-x86_64-apple-darwin.tar.gz",
+      },
+    ],
+  },
+  {
+    os: "Windows",
+    app: [
+      { label: "Installer", file: "_x64-setup.exe", name: "SDRmm_<version>_x64-setup.exe" },
+      { label: "MSI package", file: "_x64_en-US.msi", name: "SDRmm_<version>_x64_en-US.msi" },
+      {
+        label: "Installer, ARM64",
+        file: "_arm64-setup.exe",
+        name: "SDRmm_<version>_arm64-setup.exe",
+      },
+    ],
+    server: [
+      {
+        label: "x86-64",
+        file: "-x86_64-pc-windows-msvc.zip",
+        name: "sdrmm-<version>-x86_64-pc-windows-msvc.zip",
+      },
+      {
+        label: "ARM64",
+        file: "-aarch64-pc-windows-msvc.zip",
+        name: "sdrmm-<version>-aarch64-pc-windows-msvc.zip",
+      },
+    ],
+  },
+  {
+    os: "Linux",
+    app: [
+      { label: "AppImage", file: "_x86_64.AppImage", name: "sdrmm-app_<version>_x86_64.AppImage" },
+      {
+        label: "Debian, Ubuntu",
+        file: "sdrmm-app_*_amd64.deb",
+        name: "sdrmm-app_<version>_amd64.deb",
+      },
+      {
+        label: "Fedora, openSUSE",
+        file: "sdrmm-app-*.x86_64.rpm",
+        name: "sdrmm-app-<version>-1.x86_64.rpm",
+      },
+      {
+        label: "AppImage, ARM64",
+        file: "_aarch64.AppImage",
+        name: "sdrmm-app_<version>_aarch64.AppImage",
+      },
+      {
+        label: "Debian, Ubuntu, ARM64",
+        file: "sdrmm-app_*_arm64.deb",
+        name: "sdrmm-app_<version>_arm64.deb",
+      },
+      {
+        label: "Fedora, openSUSE, ARM64",
+        file: "sdrmm-app-*.aarch64.rpm",
+        name: "sdrmm-app-<version>-1.aarch64.rpm",
+      },
+    ],
+    server: [
+      {
+        label: "x86-64",
+        file: "-x86_64-unknown-linux-gnu.tar.gz",
+        name: "sdrmm-<version>-x86_64-unknown-linux-gnu.tar.gz",
+      },
+      { label: "Debian, Ubuntu", file: "sdrmm_*_amd64.deb", name: "sdrmm_<version>_amd64.deb" },
+      {
+        label: "Fedora, openSUSE",
+        file: "sdrmm-*.x86_64.rpm",
+        name: "sdrmm-<version>-1.x86_64.rpm",
+      },
+      {
+        label: "ARM64, Raspberry Pi",
+        file: "-aarch64-unknown-linux-gnu.tar.gz",
+        name: "sdrmm-<version>-aarch64-unknown-linux-gnu.tar.gz",
+      },
+      {
+        label: "Debian, Ubuntu, ARM64",
+        file: "sdrmm_*_arm64.deb",
+        name: "sdrmm_<version>_arm64.deb",
+      },
+      {
+        label: "Fedora, openSUSE, ARM64",
+        file: "sdrmm-*.aarch64.rpm",
+        name: "sdrmm-<version>-1.aarch64.rpm",
+      },
+    ],
+  },
+];
+
+const extras: File[] = [
+  { label: "Source, builds offline", file: "-src.tar.gz", name: "sdrmm-<version>-src.tar.gz" },
+  { label: "Checksums", file: "SHA256SUMS", name: "SHA256SUMS" },
+];
+
+const columns = [
+  { key: "app", title: "Desktop app" },
+  { key: "server", title: "Server" },
+] as const;
 ---
 
 <Page
@@ -11,255 +140,101 @@ import Page from "../layouts/Page.astro";
 >
 <div class="wrap top">
   <h1>Download SDRmm</h1>
-  <p class="lede">Take the app for the computer your radio plugs into, or the server for a machine
-    by the antenna.</p>
 
   <div class="pick">
     <p class="who" id="pick-who">Latest release</p>
-    <a class="btn primary" id="pick-btn" href="https://github.com/Newspicel/sdrmm/releases/latest">Download SDRmm</a>
+    <a class="btn primary" id="pick-btn" href={LATEST}>Download SDRmm</a>
     <p class="file" id="pick-file">Desktop app for macOS, Windows and Linux.</p>
     <p class="hint" id="pick-hint" hidden></p>
-    <p class="alts" id="pick-alts"><a href="#files">Every file in the release</a><a href="#choose">Not sure which you want?</a></p>
+    <p class="alts" id="pick-alts"><a href="#files">Every file in the release</a><a href="#choose">App or server?</a></p>
   </div>
 </div>
 
 <section class="wrap" id="choose">
   <h2>App or server</h2>
-  <p class="section-lede">It depends on where the radio sits.</p>
-
-  <div class="install">
-    <div class="lane">
-      <h3>Desktop app</h3>
-      <p>The radio plugs into this computer. Installs like any app, nothing else to set up. Take
-        this one if unsure.</p>
-      <p class="foot"><a href="#files">macOS, Windows and Linux installers</a></p>
-    </div>
-
-    <div class="lane">
-      <h3>Portable server</h3>
-      <p>The radio is elsewhere: a Pi in the loft, a box by the antenna. Start <code>sdrmm</code>
-        and open port 8080 from any browser.</p>
-      <p class="foot"><a href="/docs/server/deployment">Run it as a service</a><a href="/docs/server/tunnels">Reach it from anywhere</a></p>
-    </div>
-  </div>
-
-  <p class="note">The server listens on every interface without authentication by default. Set
-    <a href="/docs/server/configuration">a token and HTTPS</a> before it faces a network you do
-    not trust.</p>
+  <Setups links />
 </section>
 
-<section class="wrap" id="files">
-  <h2>Every file</h2>
-  <p class="stamp" id="stamp">Latest stable release · <a href="https://github.com/Newspicel/sdrmm/releases/latest">release notes</a></p>
+<section class="band" id="files">
+  <div class="wrap">
+    <div class="head">
+      <h2>Every file</h2>
+      <p class="stamp" id="stamp">Latest stable release · <a href={LATEST}>release notes</a></p>
+    </div>
 
-  <div class="files">
-    <div class="group">
-      <h3><span class="os">macOS</span>Apple silicon and Intel</h3>
-      <ul>
-        <li><a class="row" data-file="_aarch64.dmg" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Desktop app <em>Apple silicon</em></span>
-          <span class="size"></span>
-          <span class="name">SDRmm_&lt;version&gt;_aarch64.dmg</span>
-        </a></li>
-        <li><a class="row" data-file="_x64.dmg" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Desktop app <em>Intel</em></span>
-          <span class="size"></span>
-          <span class="name">SDRmm_&lt;version&gt;_x64.dmg</span>
-        </a></li>
-        <li><a class="row" data-file="-aarch64-apple-darwin.tar.gz" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Server <em>Apple silicon</em></span>
-          <span class="size"></span>
-          <span class="name">sdrmm-&lt;version&gt;-aarch64-apple-darwin.tar.gz</span>
-        </a></li>
-        <li><a class="row" data-file="-x86_64-apple-darwin.tar.gz" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Server <em>Intel</em></span>
-          <span class="size"></span>
-          <span class="name">sdrmm-&lt;version&gt;-x86_64-apple-darwin.tar.gz</span>
-        </a></li>
+    <div class="matrix">
+      <div class="corner" aria-hidden="true"></div>
+      {columns.map((column) => <p class="column">{column.title}</p>)}
+      {
+        platforms.map((platform) => (
+          <>
+            <h3 class="os">{platform.os}</h3>
+            {columns.map((column) => (
+              <ul data-kind={column.title}>
+                {platform[column.key].map((entry) => (
+                  <li>
+                    <a class="row" data-file={entry.file} href={LATEST}>
+                      <span class="what">{entry.label}</span>
+                      <span class="size" />
+                      <span class="name">{entry.name}</span>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            ))}
+          </>
+        ))
+      }
+      <h3 class="os">Source</h3>
+      <ul class="extras">
+        {
+          extras.map((entry) => (
+            <li>
+              <a class="row" data-file={entry.file} href={LATEST}>
+                <span class="what">{entry.label}</span>
+                <span class="size" />
+                <span class="name">{entry.name}</span>
+              </a>
+            </li>
+          ))
+        }
       </ul>
     </div>
 
-    <div class="group">
-      <h3><span class="os">Windows</span>x86-64 and ARM64</h3>
-      <ul>
-        <li><a class="row" data-file="_x64-setup.exe" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Desktop app <em>installer</em></span>
-          <span class="size"></span>
-          <span class="name">SDRmm_&lt;version&gt;_x64-setup.exe</span>
-        </a></li>
-        <li><a class="row" data-file="_x64_en-US.msi" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Desktop app <em>MSI package</em></span>
-          <span class="size"></span>
-          <span class="name">SDRmm_&lt;version&gt;_x64_en-US.msi</span>
-        </a></li>
-        <li><a class="row" data-file="_arm64-setup.exe" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Desktop app <em>installer, ARM64</em></span>
-          <span class="size"></span>
-          <span class="name">SDRmm_&lt;version&gt;_arm64-setup.exe</span>
-        </a></li>
-        <li><a class="row" data-file="-x86_64-pc-windows-msvc.zip" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Server <em>zip archive, x86-64</em></span>
-          <span class="size"></span>
-          <span class="name">sdrmm-&lt;version&gt;-x86_64-pc-windows-msvc.zip</span>
-        </a></li>
-        <li><a class="row" data-file="-aarch64-pc-windows-msvc.zip" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Server <em>zip archive, ARM64</em></span>
-          <span class="size"></span>
-          <span class="name">sdrmm-&lt;version&gt;-aarch64-pc-windows-msvc.zip</span>
-        </a></li>
-      </ul>
-    </div>
-
-    <div class="group">
-      <h3><span class="os">Linux</span>x86-64 and ARM64</h3>
-      <ul>
-        <li><a class="row" data-file="_amd64.AppImage" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Desktop app <em>AppImage, any distribution</em></span>
-          <span class="size"></span>
-          <span class="name">sdrmm-app_&lt;version&gt;_amd64.AppImage</span>
-        </a></li>
-        <li><a class="row" data-file="sdrmm-app_*_amd64.deb" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Desktop app <em>Debian and Ubuntu</em></span>
-          <span class="size"></span>
-          <span class="name">sdrmm-app_&lt;version&gt;_amd64.deb</span>
-        </a></li>
-        <li><a class="row" data-file="sdrmm-app-*.x86_64.rpm" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Desktop app <em>Fedora and openSUSE</em></span>
-          <span class="size"></span>
-          <span class="name">sdrmm-app-&lt;version&gt;-1.x86_64.rpm</span>
-        </a></li>
-        <li><a class="row" data-file="_aarch64.AppImage" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Desktop app <em>AppImage, ARM64</em></span>
-          <span class="size"></span>
-          <span class="name">sdrmm-app_&lt;version&gt;_aarch64.AppImage</span>
-        </a></li>
-        <li><a class="row" data-file="sdrmm-app_*_arm64.deb" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Desktop app <em>Debian and Ubuntu, ARM64</em></span>
-          <span class="size"></span>
-          <span class="name">sdrmm-app_&lt;version&gt;_arm64.deb</span>
-        </a></li>
-        <li><a class="row" data-file="sdrmm-app-*.aarch64.rpm" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Desktop app <em>Fedora and openSUSE, ARM64</em></span>
-          <span class="size"></span>
-          <span class="name">sdrmm-app-&lt;version&gt;-1.aarch64.rpm</span>
-        </a></li>
-        <li><a class="row" data-file="sdrmm_*_amd64.deb" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Server <em>Debian and Ubuntu</em></span>
-          <span class="size"></span>
-          <span class="name">sdrmm_&lt;version&gt;_amd64.deb</span>
-        </a></li>
-        <li><a class="row" data-file="sdrmm-*.x86_64.rpm" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Server <em>Fedora and openSUSE</em></span>
-          <span class="size"></span>
-          <span class="name">sdrmm-&lt;version&gt;-1.x86_64.rpm</span>
-        </a></li>
-        <li><a class="row" data-file="-x86_64-unknown-linux-gnu.tar.gz" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Server <em>x86-64</em></span>
-          <span class="size"></span>
-          <span class="name">sdrmm-&lt;version&gt;-x86_64-unknown-linux-gnu.tar.gz</span>
-        </a></li>
-        <li><a class="row" data-file="sdrmm_*_arm64.deb" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Server <em>Debian and Ubuntu, ARM64</em></span>
-          <span class="size"></span>
-          <span class="name">sdrmm_&lt;version&gt;_arm64.deb</span>
-        </a></li>
-        <li><a class="row" data-file="sdrmm-*.aarch64.rpm" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Server <em>Fedora and openSUSE, ARM64</em></span>
-          <span class="size"></span>
-          <span class="name">sdrmm-&lt;version&gt;-1.aarch64.rpm</span>
-        </a></li>
-        <li><a class="row" data-file="-aarch64-unknown-linux-gnu.tar.gz" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Server <em>ARM64, Raspberry Pi</em></span>
-          <span class="size"></span>
-          <span class="name">sdrmm-&lt;version&gt;-aarch64-unknown-linux-gnu.tar.gz</span>
-        </a></li>
-      </ul>
-    </div>
-
-    <div class="group">
-      <h3><span class="os">Source</span>Build it yourself</h3>
-      <ul>
-        <li><a class="row" data-file="-src.tar.gz" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Source tarball <em>vendored, builds offline</em></span>
-          <span class="size"></span>
-          <span class="name">sdrmm-&lt;version&gt;-src.tar.gz</span>
-        </a></li>
-        <li><a class="row" data-file="SHA256SUMS" href="https://github.com/Newspicel/sdrmm/releases/latest">
-          <span class="what">Checksums <em>verify what you downloaded</em></span>
-          <span class="size"></span>
-          <span class="name">SHA256SUMS</span>
-        </a></li>
-      </ul>
-    </div>
+    <p class="note">The <a href="https://github.com/Newspicel/sdrmm/releases/tag/nightly">nightly</a> follows <code>main</code> and may change saved data without migrating it.</p>
   </div>
-
-  <p class="note">The rolling
-    <a href="https://github.com/Newspicel/sdrmm/releases/tag/nightly">nightly</a> follows
-    <code>main</code> and can change saved-data formats without migrating them. Use a stable
-    release unless you are testing one.</p>
 </section>
 
 <section class="wrap" id="packages">
-  <h2>Or install it with a package manager</h2>
-  <p class="section-lede">Same releases, updated with the rest of your system.</p>
-
-  <div class="install">
-    {
-      INSTALLS.map((install) => (
-        <div class="lane">
-          <h3>{install.title}</h3>
-          <p>{install.note}</p>
-          <Shells shells={install.shells} />
-          {install.more && <p class="foot"><a href={install.more.href}>{install.more.label}</a></p>}
-        </div>
-      ))
-    }
-  </div>
+  <h2>Or use a package manager</h2>
+  <InstallTabs notes />
 </section>
 
 <section class="wrap">
-  <h2>Once it has downloaded</h2>
+  <h2>Then</h2>
 
   <ol class="steps">
     <li>
-      <div>
-        <h3>Install it</h3>
-        <p>macOS: open the disk image and drag SDRmm to Applications. Windows: run the installer.
-          It is not code-signed yet, so SmartScreen asks first; choose <b>More info</b>, then
-          <b>Run anyway</b>. Linux: <code>chmod +x</code> the AppImage, or
-          <code>sudo apt install ./sdrmm-app_*.deb</code>, or
-          <code>sudo dnf install ./sdrmm-app-*.rpm</code>. Servers: the same with
-          <code>sdrmm_*.deb</code> or <code>sdrmm-*.rpm</code>, then
-          <code>sudo systemctl enable --now sdrmm</code>, or unpack the archive and run
-          <code>./sdrmm</code>.</p>
-      </div>
+      <h3>Install</h3>
+      <p>macOS: drag SDRmm to Applications. Windows: run the installer; SmartScreen asks first, choose <b>More info</b>, then <b>Run anyway</b>. Linux: <code>chmod +x</code> the AppImage or install the package.</p>
     </li>
     <li>
-      <div>
-        <h3>Open it</h3>
-        <p>The app opens its own window. The server prints its address. Reach it at
-          <code>http://localhost:8080</code>, or <code>http://&lt;machine&gt;:8080</code> from
-          another computer on the network.</p>
-      </div>
+      <h3>Open</h3>
+      <p>The app opens a window. The server runs at <code>localhost:8080</code>.</p>
     </li>
     <li>
-      <div>
-        <h3>Patch a receiver</h3>
-        <p>Drop a <b>Device</b> node, select your radio, wire its IQ output into a channel and the
-          channel into a speaker. If the radio is not listed, use <b>Check hardware</b> on the node
-          or run <code>sdrmm --doctor</code>.</p>
-      </div>
+      <h3>Patch</h3>
+      <p>Drop a <b>Device</b> node, pick your radio, wire it to a channel and the channel to a speaker. Radio missing? Run <code>sdrmm --doctor</code>.</p>
     </li>
   </ol>
 
-  <p class="note">Next: <a href="/docs/start/first-receiver">your first receiver</a>,
-    the <a href="/docs/radios">hardware guide</a> for what each radio needs, or
-    <a href="/docs/reference/troubleshooting">troubleshooting</a> when something stays silent.</p>
-
-  <div class="actions next">
-    <a class="btn ghost" href="/docs/start/install">All install methods</a>
-    <a class="btn ghost" href="/docs/develop/building">Build from source</a>
-  </div>
+  <p class="next">
+    <a href="/docs/start/first-receiver">First receiver</a>
+    <a href="/docs/radios">Hardware guide</a>
+    <a href="/docs/reference/troubleshooting">Troubleshooting</a>
+    <a href="/docs/start/install">All install methods</a>
+    <a href="/docs/develop/building">Build from source</a>
+  </p>
 </section>
 </Page>
 
@@ -272,123 +247,170 @@ import Page from "../layouts/Page.astro";
   padding-top: clamp(56px, 9vw, 112px);
   padding-bottom: clamp(24px, 4vw, 40px);
 }
-.top .lede { margin-inline: auto; }
 
 .pick {
-  width: 100%;
-  max-width: 560px;
-  margin-top: 8px;
-  padding: 32px 28px 26px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-lg);
-  background:
-    radial-gradient(100% 80% at 50% 0%, color-mix(in oklab, var(--accent) 12%, transparent), transparent 70%),
-    var(--panel);
-  box-shadow: var(--glow);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
+  margin-top: 12px;
 }
-.pick .who { margin: 0; font-size: 14px; color: var(--ink-dim); }
-.pick .btn.primary { font-size: 16px; padding: 14px 28px; }
-.pick .file { margin: 0; min-height: 1lh; font-family: var(--mono); font-size: 12.5px; color: var(--ink-faint); overflow-wrap: anywhere; }
+.pick .who { margin: 0; font-size: 15px; color: var(--ink-dim); }
+.pick .btn.primary { font-size: 17px; padding: 16px 36px; }
+.pick .file { margin: 0; min-height: 1lh; font: 13px var(--mono); color: var(--ink-faint); overflow-wrap: anywhere; }
 .pick .hint { margin: 0; font-size: 14px; color: var(--ink-dim); max-width: 44ch; }
 .pick .alts {
-  margin: 6px 0 0;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-  align-self: stretch;
+  margin: 16px 0 0;
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 4px 20px;
+  gap: 4px 24px;
   font-size: 14px;
 }
-.pick .alts a { color: var(--ink-dim); text-decoration: none; }
+.pick .alts a { color: var(--ink-dim); }
 .pick .alts a:hover { color: var(--ink); }
 
-.stamp { margin: 0 0 28px; font-size: 14px; color: var(--ink-faint); }
-
-.files {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: color-mix(in oklab, var(--panel) 55%, var(--base));
-  overflow: hidden;
-}
-.group {
+#packages {
   display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
-  gap: 10px 40px;
-  padding: 24px 28px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  align-items: start;
+  gap: 28px clamp(32px, 5vw, 80px);
 }
-.group + .group { border-top: 1px solid var(--line); }
-.group h3 { margin: 0; color: var(--ink-faint); font-weight: 400; font-size: 14px; }
-.group h3 .os {
-  display: block;
-  margin-bottom: 2px;
-  font-family: var(--display);
-  font-size: 1.35rem;
-  letter-spacing: -0.02em;
-  color: var(--ink);
+#packages .terminal { width: 100%; max-width: none; margin: 0; }
+
+#choose h2 { margin-bottom: clamp(28px, 4vw, 44px); }
+
+.band {
+  border-block: 1px solid var(--line);
+  background:
+    radial-gradient(circle, var(--line) 1px, transparent 1px) 0 0 / 20px 20px,
+    var(--well);
 }
-.group ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+#files .head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 24px;
+  margin-bottom: clamp(28px, 4vw, 44px);
+}
+#files .head h2 { margin: 0; }
+.stamp { margin: 0; font: 13px var(--mono); color: var(--ink-faint); }
+
+.matrix {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) 3fr 3fr;
+  column-gap: clamp(24px, 3vw, 48px);
+}
+.matrix .column {
+  margin: 0;
+  padding-bottom: 12px;
+  font: 500 13px var(--mono);
+  color: var(--ink-faint);
+}
+.matrix .os {
+  margin: 0;
+  padding-top: 22px;
+  border-top: 1px solid var(--line);
+  font: 600 1.35rem/1.2 var(--display);
+  letter-spacing: -0.03em;
+}
+.matrix ul {
+  align-content: start;
+  margin: 0;
+  padding: 14px 0 20px;
+  list-style: none;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 2px;
+}
+.matrix .extras {
+  grid-column: span 2;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: clamp(24px, 3vw, 48px);
+}
 
 .row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 2px 16px;
+  gap: 0 16px;
   align-items: baseline;
-  padding: 10px 14px;
-  border: 1px solid transparent;
+  padding: 8px 12px;
+  margin-inline: -12px;
   border-radius: var(--radius);
   text-decoration: none;
   color: var(--ink);
-  transition: background-color 0.15s, border-color 0.15s;
+  transition: background-color 0.15s;
 }
-.row:hover { background: var(--panel-2); border-color: var(--line-strong); }
+.row:hover { background: var(--panel-2); }
 .row .what { font-size: 15px; font-weight: 500; }
-.row .what em { font-style: normal; font-weight: 400; color: var(--ink-faint); }
-.row .size { font-family: var(--mono); font-size: 12px; color: var(--ink-faint); text-align: right; white-space: nowrap; }
-.row .name { grid-column: 1 / -1; font-family: var(--mono); font-size: 12px; color: var(--ink-faint); overflow-wrap: anywhere; }
+.row .size { font: 12px var(--mono); color: var(--ink-faint); text-align: right; white-space: nowrap; }
+.row .name { grid-column: 1 / -1; font: 11.5px var(--mono); color: var(--ink-faint); overflow-wrap: anywhere; }
 
 .steps {
-  margin: 0;
+  margin: clamp(28px, 4vw, 44px) 0 0;
   padding: 0;
   list-style: none;
   counter-reset: step;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 32px clamp(24px, 4vw, 64px);
 }
 .steps li {
   counter-increment: step;
-  padding: 24px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: linear-gradient(180deg, var(--panel), color-mix(in oklab, var(--panel) 40%, var(--base)));
+  position: relative;
 }
 .steps li::before {
   content: counter(step);
+  position: relative;
+  z-index: 1;
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
-  margin-bottom: 16px;
+  width: 32px;
+  height: 32px;
+  margin-bottom: 20px;
   border-radius: var(--radius);
   background: var(--accent);
   color: var(--on-accent);
   font: 600 14px var(--display);
 }
-.steps h3 { margin: 0 0 6px; font-size: 1.08rem; font-weight: 600; }
-.steps p { margin: 0; color: var(--ink-dim); font-size: 15px; }
+.steps li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 15px;
+  left: 32px;
+  right: calc(-1 * clamp(24px, 4vw, 64px));
+  height: 2px;
+  background: linear-gradient(90deg, var(--accent), color-mix(in oklab, var(--accent) 25%, transparent));
+}
+.steps h3 { margin: 0 0 6px; font-size: 1.15rem; font-weight: 600; }
+.steps p { margin: 0; color: var(--ink-dim); font-size: 15px; max-width: 46ch; }
 .steps code { font-family: var(--mono); font-size: 0.88em; color: var(--ink); }
 
-.next { margin-top: 28px; }
+.next {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  margin: 44px 0 0;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+  font-size: 15px;
+}
 
-@media (max-width: 720px) {
-  .group { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 20px 14px; }
-  .group h3 { padding-inline: 14px; }
+@media (max-width: 900px) {
+  .matrix { grid-template-columns: minmax(0, 1fr); }
+  .matrix .corner, .matrix .column { display: none; }
+  .matrix ul { border-top: 0; padding-top: 6px; }
+  .matrix ul[data-kind]::before {
+    content: attr(data-kind);
+    padding: 6px 0 4px;
+    font: 12px var(--mono);
+    color: var(--ink-faint);
+  }
+  .matrix .extras { grid-column: auto; grid-template-columns: minmax(0, 1fr); }
+  .steps { grid-template-columns: minmax(0, 1fr); }
+  #packages { grid-template-columns: minmax(0, 1fr); }
+  .steps li:not(:last-child)::after { display: none; }
 }
 </style>
 
@@ -402,7 +424,7 @@ const PICKS = {
   windows: { who: "Windows · 64-bit", file: "_x64-setup.exe", label: "Download for Windows", alts: ["windows-msi"] },
   "windows-msi": { who: "Windows · MSI package", file: "_x64_en-US.msi", label: "Download for Windows", alts: ["windows"] },
   "windows-arm": { who: "Windows on ARM", file: "_arm64-setup.exe", label: "Download for Windows", alts: [] },
-  linux: { who: "Linux · x86-64", file: "_amd64.AppImage", label: "Download for Linux", alts: ["linux-deb", "linux-rpm"] },
+  linux: { who: "Linux · x86-64", file: "_x86_64.AppImage", label: "Download for Linux", alts: ["linux-deb", "linux-rpm"] },
   "linux-deb": { who: "Linux · Debian and Ubuntu", file: "sdrmm-app_*_amd64.deb", label: "Download for Linux", alts: ["linux", "linux-rpm"] },
   "linux-rpm": { who: "Linux · Fedora and openSUSE", file: "sdrmm-app-*.x86_64.rpm", label: "Download for Linux", alts: ["linux", "linux-deb"] },
   "linux-arm": { who: "Linux · ARM64", file: "_aarch64.AppImage", label: "Download for Linux", alts: ["linux-arm-deb", "linux-arm-rpm", "linux-arm-server"] },

@@ -21,15 +21,16 @@ use sdrmm_wire::{
     CreateWorkspaceRequest, CreatedRowId, DecoderLogEntry, DecoderLogGroupsResponse,
     DecoderLogQuery, DecoderLogResponse, DeletedCount, DeviceInfo, DeviceSettings, DevicesResponse,
     DfFusionView, DiagnosticsReport, DoctorReport, EncoderTypesResponse, ErrorCode,
-    ExamplesResponse, ExportFormat, IonosondeReport, LicenseTextResponse, LocateQuery, LogGroupKey,
-    MAX_RECORDING_UPLOAD_BYTES, MAX_SATELLITE_QUERY_LEN, NodeBody, PRESET_SNAPSHOT_VERSION,
-    PatchApplyReport, PatchCatalog, PatchChannelRequest, PatchGraph, PresetDevice, PresetInfo,
-    PresetSnapshot, RecordingAnnotation, RecordingDownloadQuery, RecordingFormat, RecordingInfo,
-    RecordingUpload, RecordingsResponse, SatelliteCatalogQuery, SatelliteCatalogResponse,
-    SaveRadioRequest, SavedRadio, ScannerStatus, SerialDevicesResponse, ServerEvent, ServerStatus,
-    StateScope, StateSnapshot, TemplateInfo, TemplatesResponse, ToolRequest, ToolResponse,
-    ToolsResponse, TransmittersResponse, TransportInfo, UpdateWorkspaceRequest, WorkspaceDetail,
-    WorkspaceExport, WorkspaceSnapshot, WorkspacesResponse, WriteSerialRequest, WrittenSerial,
+    ExamplesResponse, ExportFormat, IonosondeReport, LessonsResponse, LicenseTextResponse,
+    LocateQuery, LogGroupKey, MAX_RECORDING_UPLOAD_BYTES, MAX_SATELLITE_QUERY_LEN, NodeBody,
+    PRESET_SNAPSHOT_VERSION, PatchApplyReport, PatchCatalog, PatchChannelRequest, PatchGraph,
+    PresetDevice, PresetInfo, PresetSnapshot, RecordingAnnotation, RecordingDownloadQuery,
+    RecordingFormat, RecordingInfo, RecordingUpload, RecordingsResponse, SatelliteCatalogQuery,
+    SatelliteCatalogResponse, SaveRadioRequest, SavedRadio, ScannerStatus, SerialDevicesResponse,
+    ServerEvent, ServerStatus, StateScope, StateSnapshot, TemplateInfo, TemplatesResponse,
+    ToolRequest, ToolResponse, ToolsResponse, TransmittersResponse, TransportInfo,
+    UpdateWorkspaceRequest, WorkspaceDetail, WorkspaceExport, WorkspaceSnapshot,
+    WorkspacesResponse, WriteSerialRequest, WrittenSerial,
 };
 use utoipa::OpenApi;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -131,12 +132,12 @@ use workspaces::{
     __path_create_test_workspaces, __path_create_workspace, __path_delete_workspace,
     __path_dismiss_workspace_notice, __path_export_workspace, __path_get_resolved,
     __path_get_workspace, __path_import_example, __path_import_workspace, __path_list_examples,
-    __path_list_templates, __path_list_workspaces, __path_redo_workspace, __path_undo_workspace,
-    __path_update_workspace, Merge, activate_workspace, apply_template, apply_workspace,
-    create_test_workspaces, create_workspace, delete_workspace, dismiss_workspace_notice,
-    export_workspace, get_resolved, get_workspace, import_example, import_workspace, list_examples,
-    list_templates, list_workspaces, place_merged, redo_workspace, undo_workspace,
-    update_workspace,
+    __path_list_lessons, __path_list_templates, __path_list_workspaces, __path_redo_workspace,
+    __path_start_lesson, __path_undo_workspace, __path_update_workspace, Merge, activate_workspace,
+    apply_template, apply_workspace, create_test_workspaces, create_workspace, delete_workspace,
+    dismiss_workspace_notice, export_workspace, get_resolved, get_workspace, import_example,
+    import_workspace, list_examples, list_lessons, list_templates, list_workspaces, place_merged,
+    redo_workspace, start_lesson, undo_workspace, update_workspace,
 };
 pub(crate) use workspaces::{
     HistoryStep, Switched, active_workspace, check_channel_node, resolve_now, step_history, switch,
@@ -514,6 +515,8 @@ pub(crate) fn openapi_router() -> OpenApiRouter<AppState> {
         .routes(routes!(apply_template))
         .routes(routes!(list_examples))
         .routes(routes!(import_example))
+        .routes(routes!(list_lessons))
+        .routes(routes!(start_lesson))
         .routes(routes!(list_workspaces, create_workspace))
         .routes(routes!(create_test_workspaces))
         .routes(routes!(import_workspace))

@@ -128,10 +128,16 @@ export function lead(group: Group): number {
   return Number.isFinite(ratio) ? ratio : 0;
 }
 
-export function highlights(sections: readonly Section[]): Group[] {
+/** Our biggest wins per section, one per unit first so a row mixes speed, noise and counts. */
+export function highlights(sections: readonly Section[], per = 1): Group[] {
   return measured(sections).flatMap((section) => {
-    const top = section.suite.groups.toSorted((a, b) => lead(b) - lead(a))[0];
-    return top !== undefined && lead(top) > 1 ? [top] : [];
+    const wins = section.suite.groups
+      .filter((group) => lead(group) > 1)
+      .toSorted((a, b) => lead(b) - lead(a));
+    const firsts = wins.filter(
+      (group, index) => wins.findIndex((other) => other.unit === group.unit) === index,
+    );
+    return [...firsts, ...wins.filter((group) => !firsts.includes(group))].slice(0, per);
   });
 }
 

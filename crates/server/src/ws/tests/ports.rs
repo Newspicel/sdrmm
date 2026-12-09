@@ -161,7 +161,7 @@ async fn an_unwired_speaker_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refused_port_subscription_is_not_kept() {
+async fn a_ghost_port_is_refused_on_every_subscribe() {
     let (mut ws, _state, _) = bench(speaker_graph(None)).await;
     let ghost = ServerEvent::PortRefused {
         node: "ghost".to_owned(),
@@ -172,6 +172,55 @@ async fn a_refused_port_subscription_is_not_kept() {
         subscribe_port(&mut ws, "ghost", "audio").await;
         assert_eq!(next_port_event(&mut ws).await, ghost);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_speaker_plays_again_when_its_workspace_returns() {
+    let (mut ws, state, id) = bench(speaker_graph(Some("a"))).await;
+    subscribe_speaker(&mut ws).await;
+    let ServerEvent::PortStream { stream_id, .. } = next_port_event(&mut ws).await else {
+        panic!("the speaker streams channel a");
+    };
+    let mut elsewhere = speaker_graph(None);
+    elsewhere.nodes.retain(|node| node.id != "spk");
+    switch_to(&state, id, elsewhere).await;
+    assert_eq!(
+        next_port_event(&mut ws).await,
+        ServerEvent::StreamStopped {
+            stream_id,
+            kind: StreamKind::Audio,
+        }
+    );
+    assert_eq!(
+        next_port_event(&mut ws).await,
+        ServerEvent::PortRefused {
+            node: "spk".to_owned(),
+            port: "audio".to_owned(),
+            reason: "No such node".to_owned(),
+        }
+    );
+    switch_to(&state, id, speaker_graph(Some("a"))).await;
+    let ServerEvent::PortStream { source, kind, .. } = next_port_event(&mut ws).await else {
+        panic!("the speaker streams channel a again");
+    };
+    assert_eq!((source.as_str(), kind), ("a", StreamKind::Audio));
+}
+
+async fn switch_to(state: &AppState, id: i64, graph: PatchGraph) {
+    let revision = state.store.workspace(id).expect("workspace").info.revision;
+    let request = UpdateWorkspaceRequest {
+        revision,
+        name: None,
+        snapshot: Some(WorkspaceSnapshot::new(
+            graph,
+            sdrmm_wire::RackLayout::default(),
+        )),
+    };
+    state
+        .store
+        .update_workspace(id, &request, None)
+        .expect("switched");
+    apply(state, id).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

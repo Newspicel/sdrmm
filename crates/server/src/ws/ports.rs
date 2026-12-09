@@ -284,6 +284,7 @@ impl Session {
     ) {
         let key = (node.clone(), port.clone());
         let retuned = if let Some(sub) = self.ports.subs.get_mut(&key) {
+            sub.refused = None;
             std::mem::replace(&mut sub.params, params) != params
         } else {
             if self.ports.subs.len() >= MAX_WATCHED {
@@ -388,11 +389,7 @@ impl Session {
                 refusal = Some(reason);
             }
         }
-        let vanished = refusal.as_deref() == Some(NO_NODE);
         self.refuse(&key, refusal);
-        if vanished {
-            self.ports.subs.remove(&key);
-        }
     }
 
     fn refuse(&mut self, key: &(String, String), refusal: Option<String>) {

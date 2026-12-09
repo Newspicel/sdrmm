@@ -2,7 +2,6 @@ import type { VideoFrame } from "./frame";
 import type { Listener, Unsubscribe } from "./listeners";
 import { mediaLatencyMs } from "./mediaLatency";
 import { type PortHub, portHub, producerOf, sourceKey } from "./ports";
-import { later } from "./timer";
 
 export interface VideoSocket {
   on<K extends "video" | "status">(kind: K, listener: Listener<K>): Unsubscribe;
@@ -98,7 +97,7 @@ export class VideoHub {
     }
     const next = watched.pending[0];
     watched.timer = next
-      ? later(() => this.present(watched), Math.max(0, next.due - Date.now()))
+      ? window.setTimeout(() => this.present(watched), Math.max(0, next.due - Date.now()))
       : 0;
   }
 
@@ -192,7 +191,7 @@ export class VideoHub {
     if (watched.listeners.size > 0 || watched.release !== 0) {
       return;
     }
-    watched.release = later(() => {
+    watched.release = window.setTimeout(() => {
       this.clear(watched);
       this.inputs.delete(key);
       watched.hold?.();

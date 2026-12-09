@@ -44,6 +44,15 @@ a:hover {
   background: color-mix(in oklab, var(--accent) 32%, transparent);
 }
 
+.page {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+}
+.page > main {
+  flex: 1;
+}
+
 .skip {
   position: absolute;
   left: -9999px;
@@ -60,7 +69,7 @@ a:hover {
 }
 
 .wrap {
-  max-width: 1180px;
+  max-width: 1600px;
   margin: 0 auto;
   padding-inline: var(--pad);
 }
@@ -112,9 +121,7 @@ h1 {
   border-color: var(--accent);
   color: var(--on-accent);
   font-weight: 600;
-  box-shadow:
-    var(--shadow-raised),
-    0 8px 32px -10px color-mix(in oklab, var(--accent) 50%, transparent);
+  box-shadow: var(--shadow-raised);
 }
 .btn.primary:hover {
   filter: brightness(1.05);

@@ -189,7 +189,7 @@ for (const { fallback, delayOutput, wideband } of [
           {
             id: "speaker",
             kind: "speaker",
-            data: { output: null, volumes: {} },
+            data: { output: null, volumes: {}, master: 1 },
             position: { x: 700, y: 0 },
           },
         ],

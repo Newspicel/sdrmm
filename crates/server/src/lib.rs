@@ -51,6 +51,7 @@ mod gps;
 mod images;
 mod ionosonde;
 mod json;
+mod lessons;
 mod mcp;
 mod merge;
 mod missions;

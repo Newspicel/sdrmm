@@ -10,7 +10,7 @@ use std::{
 };
 
 use reqwest::Client;
-use sdrmm_dsp::audio::speech::Parakeet;
+use sdrmm_dsp::audio::speech::Recogniser;
 use sdrmm_wire::{ModelState, SpeechModel, SpeechModelStatus};
 
 use crate::supervise;
@@ -37,7 +37,7 @@ pub(crate) enum Removal {
 pub(crate) struct SpeechModels {
     dir: RwLock<Option<PathBuf>>,
     active: Mutex<HashMap<SpeechModel, ModelState>>,
-    loaded: Mutex<HashMap<SpeechModel, Arc<Parakeet>>>,
+    loaded: Mutex<HashMap<SpeechModel, Arc<Recogniser>>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -131,7 +131,7 @@ impl SpeechModels {
     }
 
     /// The model ready to run, read from disk the first time. Blocks while it reads.
-    pub(crate) fn load(&self, model: SpeechModel) -> Result<Arc<Parakeet>, String> {
+    pub(crate) fn load(&self, model: SpeechModel) -> Result<Arc<Recogniser>, String> {
         if let Some(loaded) = locked(&self.loaded).get(&model) {
             return Ok(Arc::clone(loaded));
         }
@@ -140,9 +140,9 @@ impl SpeechModels {
             .filter(|path| path.is_file())
             .ok_or_else(|| format!("{} is not downloaded", model.label()))?;
         let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        let parakeet = Arc::new(Parakeet::load(bytes).map_err(|error| error.to_string())?);
-        locked(&self.loaded).insert(model, Arc::clone(&parakeet));
-        Ok(parakeet)
+        let recogniser = Arc::new(Recogniser::load(bytes).map_err(|error| error.to_string())?);
+        locked(&self.loaded).insert(model, Arc::clone(&recogniser));
+        Ok(recogniser)
     }
 
     async fn fetch(&self, model: SpeechModel) -> Result<(), String> {

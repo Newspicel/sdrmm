@@ -34,6 +34,12 @@ function useTapValue<T>(tap: AudioTap, get: (tap: AudioTap) => T): T {
   return useSyncExternalStore(audioEngine.subscribe, read, read);
 }
 
+const readListening = (): boolean => audioEngine.hasListening();
+
+export function useAnySpeakerListening(): boolean {
+  return useSyncExternalStore(audioEngine.subscribe, readListening, readListening);
+}
+
 export function useChannelAudio(socket: SdrSocket | null, tap: AudioTap): ChannelAudio {
   useEffect(() => {
     if (socket) {

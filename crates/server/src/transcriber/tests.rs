@@ -64,16 +64,53 @@ fn a_passed_event_comes_from_the_transcriber() {
     assert!(passed.view.is_none());
 }
 
+fn make_wav(
+    rate: u32,
+    channels: u16,
+    samples: &[i16],
+    extra_chunk: Option<(&[u8; 4], &[u8])>,
+) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(b"WAVE");
+    if let Some((id, payload)) = extra_chunk {
+        body.extend_from_slice(id);
+        body.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        body.extend_from_slice(payload);
+        if payload.len() % 2 == 1 {
+            body.push(0);
+        }
+    }
+    body.extend_from_slice(b"fmt ");
+    body.extend_from_slice(&16u32.to_le_bytes());
+    body.extend_from_slice(&1u16.to_le_bytes());
+    body.extend_from_slice(&channels.to_le_bytes());
+    body.extend_from_slice(&rate.to_le_bytes());
+    let byte_rate = rate * u32::from(channels) * 2;
+    body.extend_from_slice(&byte_rate.to_le_bytes());
+    body.extend_from_slice(&(channels * 2).to_le_bytes());
+    body.extend_from_slice(&16u16.to_le_bytes());
+    body.extend_from_slice(b"data");
+    body.extend_from_slice(&((samples.len() * 2) as u32).to_le_bytes());
+    for &sample in samples {
+        body.extend_from_slice(&sample.to_le_bytes());
+    }
+    let mut wav = Vec::with_capacity(8 + body.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    wav.extend_from_slice(&body);
+    wav
+}
+
 #[test]
 fn a_stored_clip_reads_back_at_its_rate() {
-    let mut wav = vec![0u8; WAV_HEADER];
-    wav[24..28].copy_from_slice(&8_000u32.to_le_bytes());
-    for sample in [0i16, 16_384, -32_768] {
-        wav.extend(sample.to_le_bytes());
-    }
+    let wav = make_wav(8_000, 1, &[0i16, 16_384, -32_768], Some((b"JUNK", b"abc")));
     let (rate, pcm) = wav_pcm(&wav).unwrap();
     assert_eq!(rate, 8_000);
     assert_eq!(pcm, [0.0, 0.5, -1.0]);
+    let stereo = make_wav(16_000, 2, &[16_384, 0, -16_384, 16_384], None);
+    let (rate, pcm) = wav_pcm(&stereo).unwrap();
+    assert_eq!(rate, 16_000);
+    assert_eq!(pcm, [0.25, 0.0]);
     assert!(wav_pcm(&wav[..20]).is_err());
 }
 
@@ -177,7 +214,7 @@ fn a_missing_model_and_a_call_without_a_clip_both_show_on_the_face() {
         models: Arc::new(SpeechModels::default()),
     };
     let (jobs, queue) = mpsc::sync_channel(2);
-    for clip in [Some(Bytes::from_static(&[0; WAV_HEADER])), None] {
+    for clip in [Some(Bytes::from(make_wav(16_000, 1, &[], None))), None] {
         let job = Job {
             node: "tx".to_owned(),
             model: SpeechModel::ParakeetTdtV3,

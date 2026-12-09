@@ -10,7 +10,7 @@ use std::{
 };
 
 use axum::body::Bytes;
-use sdrmm_dsp::audio::speech::to_model_rate;
+use sdrmm_dsp::audio::{downmix::mono_mix, speech::to_model_rate};
 use sdrmm_engine::Engine;
 use sdrmm_wire::{
     DecodedRecord, EventOrigin, NodeBody, PatchGraph, ServerEvent, SpeechModel, TranscriberStatus,
@@ -28,7 +28,6 @@ use crate::{
 
 /// Clips waiting for the model; past this a clip goes on without its text and counts as dropped.
 const QUEUE: usize = 32;
-const WAV_HEADER: usize = 44;
 const MAX_THREADS: usize = 8;
 
 struct Job {
@@ -237,32 +236,66 @@ impl Worker {
     }
 
     fn transcribe(&self, model: SpeechModel, wav: &[u8], threads: usize) -> Result<String, String> {
-        let parakeet = self.models.load(model)?;
+        let recogniser = self.models.load(model)?;
         let (rate, pcm) = wav_pcm(wav)?;
         let pcm = to_model_rate(&pcm, rate).map_err(|error| error.to_string())?;
-        parakeet
+        recogniser
             .transcribe(&pcm, threads)
             .map_err(|error| error.to_string())
     }
 }
 
-/// The mono 16-bit samples and rate of a clip the call store wrote.
+/// The 16-bit PCM samples (downmixed to mono) and rate of a RIFF WAVE clip.
 fn wav_pcm(wav: &[u8]) -> Result<(u32, Vec<f32>), String> {
-    let rate = wav
-        .get(24..28)
-        .and_then(|bytes| bytes.try_into().ok())
-        .map(u32::from_le_bytes)
-        .ok_or_else(|| "clip is not a WAV".to_owned())?;
-    let data = wav
-        .get(WAV_HEADER..)
-        .ok_or_else(|| "clip is not a WAV".to_owned())?;
-    let pcm = data
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| f32::from(i16::from_le_bytes(*pair)) / 32_768.0)
-        .collect();
-    Ok((rate, pcm))
+    if wav.get(..4) != Some(&b"RIFF"[..]) || wav.get(8..12) != Some(&b"WAVE"[..]) {
+        return Err("clip is not a WAV".to_owned());
+    }
+    let mut format = None;
+    let mut at = 12;
+    while at + 8 <= wav.len() {
+        let id = &wav[at..at + 4];
+        let len = u32::from_le_bytes(wav[at + 4..at + 8].try_into().unwrap_or([0; 4])) as usize;
+        let Some(body) = wav.get(at + 8..at + 8 + len) else {
+            return Err("clip WAV is truncated".to_owned());
+        };
+        if id == b"fmt " {
+            let field = |off: usize| {
+                body.get(off..off + 2)
+                    .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            };
+            let tag = field(0).ok_or_else(|| "clip is not a WAV".to_owned())?;
+            let coding = if tag == 0xFFFE { field(24) } else { Some(tag) };
+            if coding != Some(1) || field(14) != Some(16) {
+                return Err("only 16-bit PCM WAV is supported".to_owned());
+            }
+            let channels = usize::from(field(2).ok_or_else(|| "clip is not a WAV".to_owned())?);
+            let rate = body
+                .get(4..8)
+                .and_then(|bytes| bytes.try_into().ok())
+                .map(u32::from_le_bytes)
+                .ok_or_else(|| "clip is not a WAV".to_owned())?;
+            if channels == 0 || rate == 0 {
+                return Err("clip is not a WAV".to_owned());
+            }
+            format = Some((channels, rate));
+        } else if id == b"data" {
+            let (channels, rate) = format.ok_or_else(|| "clip is not a WAV".to_owned())?;
+            let interleaved: Vec<f32> = body
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| f32::from(i16::from_le_bytes(*pair)) / 32_768.0)
+                .collect();
+            let pcm = if channels == 1 {
+                interleaved
+            } else {
+                mono_mix(&interleaved, channels)
+            };
+            return Ok((rate, pcm));
+        }
+        at = at.saturating_add(8 + len + (len & 1));
+    }
+    Err("clip is not a WAV".to_owned())
 }
 
 /// Clip events all carry a `transcript`, so the text goes in without knowing the event's type.

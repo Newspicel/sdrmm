@@ -1,0 +1,187 @@
+{
+  "id": "rack-workflow",
+  "version": 1,
+  "name": "Build a Rack",
+  "summary": "Pin the controls you use daily and hide the wires.",
+  "minutes": 1,
+  "steps": [
+    {
+      "id": "pin-first",
+      "title": "Pin a node",
+      "instruction": "Pin any node to the Rack.",
+      "hint": "Select a node and press p, or click the pin on its header.",
+      "check": {
+        "kind": "pinned_in_rack",
+        "min_count": 1
+      }
+    },
+    {
+      "id": "pin-second",
+      "title": "Pin another",
+      "instruction": "Pin a second node, like Speaker.",
+      "hint": "Select another node and press p.",
+      "check": {
+        "kind": "pinned_in_rack",
+        "min_count": 2
+      }
+    },
+    {
+      "id": "open-rack",
+      "title": "Open the Rack",
+      "instruction": "Switch to Rack view.",
+      "hint": "Click Rack in the top bar, or press v.",
+      "check": {
+        "kind": "view_is",
+        "view": "rack"
+      }
+    },
+    {
+      "id": "back-to-patch",
+      "title": "Back to Patch",
+      "instruction": "Switch back to Patch to rewire.",
+      "hint": "Click Patch in the top bar, or press v.",
+      "check": {
+        "kind": "view_is",
+        "view": "patch"
+      }
+    }
+  ],
+  "workspace": {
+    "version": 2,
+    "name": "Lesson: Rack view",
+    "snapshot": {
+      "version": 4,
+      "graph": {
+        "nodes": [
+          {
+            "id": "gen",
+            "kind": "device",
+            "data": {
+              "device": {
+                "backend": "virtual",
+                "key": "gen-rack"
+              }
+            },
+            "position": {
+              "x": 0,
+              "y": 0
+            }
+          },
+          {
+            "id": "scope",
+            "kind": "scope",
+            "position": {
+              "x": 460,
+              "y": -60
+            }
+          },
+          {
+            "id": "wfm",
+            "kind": "channel",
+            "data": {
+              "channel_type": "wfm",
+              "tuning_locked": false
+            },
+            "position": {
+              "x": 460,
+              "y": 300
+            }
+          },
+          {
+            "id": "spk",
+            "kind": "speaker",
+            "data": {
+              "output": null,
+              "volumes": {}
+            },
+            "position": {
+              "x": 920,
+              "y": 140
+            }
+          },
+          {
+            "id": "rds",
+            "kind": "readout",
+            "position": {
+              "x": 920,
+              "y": 460
+            }
+          }
+        ],
+        "edges": [
+          {
+            "from": {
+              "node": "gen",
+              "port": "iq"
+            },
+            "to": {
+              "node": "scope",
+              "port": "iq"
+            }
+          },
+          {
+            "from": {
+              "node": "gen",
+              "port": "iq"
+            },
+            "to": {
+              "node": "wfm",
+              "port": "iq"
+            }
+          },
+          {
+            "from": {
+              "node": "wfm",
+              "port": "audio"
+            },
+            "to": {
+              "node": "spk",
+              "port": "audio"
+            }
+          },
+          {
+            "from": {
+              "node": "wfm",
+              "port": "events"
+            },
+            "to": {
+              "node": "rds",
+              "port": "events"
+            }
+          }
+        ]
+      }
+    },
+    "state": {
+      "version": 2,
+      "devices": [
+        {
+          "node": "gen",
+          "settings": {
+            "center_hz": 100000000,
+            "sample_rate": 960000,
+            "tuning": "manual",
+            "extra": [
+              {
+                "name": "signal",
+                "value": "wfm_rds"
+              }
+            ]
+          }
+        }
+      ],
+      "channels": [
+        {
+          "node": "wfm",
+          "settings": {
+            "frequency_hz": 100000000,
+            "params": {
+              "type": "wfm",
+              "settings": {}
+            }
+          }
+        }
+      ]
+    }
+  }
+}

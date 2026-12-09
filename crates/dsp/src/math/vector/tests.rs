@@ -104,3 +104,35 @@ fn tanh_and_sigmoid_stay_within_float_rounding() {
         }
     }
 }
+
+#[test]
+fn silu_swiglu_glu_and_softmax_match_reference() {
+    for vector in kernels() {
+        let a = values(65, 7);
+        let b = values(65, 8);
+        let mut silu = a.clone();
+        vector.silu(&mut silu);
+        let mut swiglu = vec![0.0; a.len()];
+        vector.swiglu(&a, &b, &mut swiglu);
+        let mut glu = vec![0.0; a.len()];
+        vector.glu(&a, &b, &mut glu);
+        for i in 0..a.len() {
+            let sig_a = 1.0 / (1.0 + (-a[i]).exp());
+            let sig_b = 1.0 / (1.0 + (-b[i]).exp());
+            assert!((silu[i] - a[i] * sig_a).abs() < 2e-5);
+            assert!((swiglu[i] - a[i] * sig_a * b[i]).abs() < 2e-5);
+            assert!((glu[i] - a[i] * sig_b).abs() < 2e-5);
+        }
+
+        let mut logits = vec![-100.0, -2.5, 0.0, 1.5, 10.0, -50.0, 9.8];
+        let mut got = logits.clone();
+        vector.softmax(&mut got);
+        let peak = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let exps: Vec<f64> = logits.iter().map(|&x| f64::from(x - peak).exp()).collect();
+        let sum: f64 = exps.iter().sum();
+        for (g, e) in got.iter().zip(exps) {
+            assert!((f64::from(*g) - e / sum).abs() < 1e-5, "{g} vs {}", e / sum);
+        }
+        logits.clear();
+    }
+}

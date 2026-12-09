@@ -82,6 +82,9 @@ export class DemoServer {
     if (method === "GET" && path === "/api/workspaces" && this.list !== null) {
       return json(this.list);
     }
+    if (method === "GET" && path === "/api/lessons") {
+      return json({ lessons: [] });
+    }
     if (method === "POST" && path === CHANNEL_BAND_PATH && body !== null) {
       return channelBand(JSON.parse(body) as ChannelParams);
     }

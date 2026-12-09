@@ -2,7 +2,6 @@ import type { SpectrumFrame } from "./frame";
 import { AUDIO_RATE_HZ } from "./limits";
 import type { Listener, Unsubscribe } from "./listeners";
 import { type PortHold, type PortHub, portHub, portKey, sourceKey } from "./ports";
-import { later } from "./timer";
 import type { StreamParams } from "./types";
 
 export type SpectrumOverlap = NonNullable<StreamParams["overlap"]>;
@@ -304,7 +303,7 @@ export class SpectrumHub {
     if (watched.release !== 0) {
       return;
     }
-    watched.release = later(() => {
+    watched.release = window.setTimeout(() => {
       this.lanes.delete(key);
       watched.hold?.();
       watched.hold = null;

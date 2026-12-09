@@ -964,6 +964,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/lessons": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_lessons"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/lessons/{id}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["start_lesson"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me": {
         parameters: {
             query?: never;
@@ -4708,6 +4740,81 @@ export interface components {
             text: string;
             title: string;
         };
+        /**
+         * @description Declarative predicate evaluated against live workspace state so new interactive lessons need
+         *     no custom frontend code.
+         */
+        LessonCheck: {
+            channel_type?: string | null;
+            /** @enum {string} */
+            kind: "has_node";
+            /** Format: int32 */
+            min_count?: number;
+            node_kind: components["schemas"]["NodeKind"];
+        } | {
+            from_channel_type?: string | null;
+            from_kind: components["schemas"]["NodeKind"];
+            from_port: string;
+            /** @enum {string} */
+            kind: "has_edge";
+            /** Format: int32 */
+            min_count?: number;
+            to_channel_type?: string | null;
+            to_kind: components["schemas"]["NodeKind"];
+            to_port: string;
+        } | {
+            has_contains?: boolean | null;
+            has_kind?: components["schemas"]["EventKind"] | null;
+            has_position?: boolean | null;
+            /** @enum {string} */
+            kind: "event_filter_rule";
+            /** Format: int32 */
+            min_rules?: number | null;
+            mode?: components["schemas"]["FilterMode"] | null;
+        } | {
+            /** @enum {string} */
+            kind: "pinned_in_rack";
+            /** Format: int32 */
+            min_count?: number;
+            node_kind?: components["schemas"]["NodeKind"] | null;
+        } | {
+            /** @enum {string} */
+            kind: "view_is";
+            view: components["schemas"]["LessonView"];
+        } | {
+            /** @enum {string} */
+            kind: "inspecting";
+            node_kind?: components["schemas"]["NodeKind"] | null;
+        } | {
+            /** @enum {string} */
+            kind: "device_tuning";
+            tuning: components["schemas"]["Tuning"];
+        } | {
+            /** @enum {string} */
+            kind: "speaker_listening";
+        };
+        LessonInfo: {
+            id: string;
+            /** Format: int32 */
+            minutes: number;
+            name: string;
+            steps: components["schemas"]["LessonStep"][];
+            summary: string;
+            /** Format: int32 */
+            version: number;
+        };
+        LessonsResponse: {
+            lessons: components["schemas"]["LessonInfo"][];
+        };
+        LessonStep: {
+            check: components["schemas"]["LessonCheck"];
+            hint: string;
+            id: string;
+            instruction: string;
+            title: string;
+        };
+        /** @enum {string} */
+        LessonView: "patch" | "rack";
         LicenseTextResponse: {
             id: string;
             text: string;
@@ -7369,6 +7476,12 @@ export interface components {
         };
         /** @description Where a speaker plays and how loud each wire is. */
         SpeakerNode: {
+            /**
+             * Format: float
+             * @description The fader over every wire at once, 0 silent to 1 full.
+             * @default 1
+             */
+            master: number;
             /** @default null */
             output: components["schemas"]["SpeakerOutput"] | null;
             /**
@@ -7403,7 +7516,7 @@ export interface components {
          */
         SpectrumOverlap: "off" | "auto" | "full";
         /** @enum {string} */
-        SpeechModel: "parakeet-tdt-0.6b-v3" | "parakeet-tdt-0.6b-v3-atc";
+        SpeechModel: "parakeet-tdt-0.6b-v3" | "parakeet-tdt-0.6b-v3-atc" | "cohere-transcribe-2.0-nano" | "cohere-transcribe-2.0";
         SpeechModelsResponse: {
             models: components["schemas"]["SpeechModelStatus"][];
         };
@@ -11064,6 +11177,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IonosondeReport"];
+                };
+            };
+        };
+    };
+    list_lessons: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Built-in interactive lessons with declarative step checks */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonsResponse"];
+                };
+            };
+            /** @description A shipped lesson is malformed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    start_lesson: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Lesson id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Lesson starter workspace created */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedRowId"];
+                };
+            };
+            /** @description No such lesson */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A shipped lesson is malformed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

@@ -1,0 +1,86 @@
+---
+import { INSTALLS } from "../installs";
+import Shells from "./Shells.astro";
+
+interface Props {
+  notes?: boolean;
+}
+
+const { notes = false } = Astro.props;
+---
+
+<div class="terminal">
+  <div class="tabs" role="tablist" aria-label="Install with">
+    {
+      INSTALLS.map((install, index) => (
+        <button
+          type="button"
+          role="tab"
+          id={`tab-${install.id}`}
+          aria-controls={install.id}
+          aria-selected={index === 0 ? "true" : "false"}
+          tabindex={index === 0 ? undefined : -1}
+        >
+          {install.tab}
+        </button>
+      ))
+    }
+  </div>
+  {
+    INSTALLS.map((install, index) => (
+      <div class="panel" role="tabpanel" id={install.id} aria-labelledby={`tab-${install.id}`} hidden={index > 0}>
+        {notes && <p class="about">{install.note}</p>}
+        <Shells shells={install.shells} />
+        {install.more && <a class="more" href={install.more.href}>{install.more.label}</a>}
+      </div>
+    ))
+  }
+</div>
+
+<style>
+  .terminal {
+    max-width: 720px;
+    margin-inline: auto;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--panel);
+    box-shadow: var(--shadow-face);
+  }
+  .tabs {
+    margin: 10px 10px 0;
+  }
+  .panel {
+    padding: 10px;
+  }
+  .about {
+    margin: 4px 4px 12px;
+    font-size: 14px;
+    color: var(--ink-faint);
+  }
+  .more {
+    display: inline-block;
+    margin: 10px 4px 2px;
+    font-size: 14px;
+  }
+</style>
+
+<script>
+  import { installFor } from "../installs";
+  import { tabs } from "../tabs";
+
+  for (const terminal of document.querySelectorAll<HTMLElement>(".terminal")) {
+    const list = terminal.querySelector<HTMLElement>("[role=tablist]");
+    if (list === null) {
+      continue;
+    }
+    const select = tabs(list, (tab) => {
+      for (const panel of terminal.querySelectorAll<HTMLElement>("[role=tabpanel]")) {
+        panel.hidden = panel.id !== tab.getAttribute("aria-controls");
+      }
+    });
+    const mine = list.querySelector<HTMLButtonElement>(`[aria-controls="${installFor(navigator.userAgent)}"]`);
+    if (mine !== null) {
+      select(mine);
+    }
+  }
+</script>

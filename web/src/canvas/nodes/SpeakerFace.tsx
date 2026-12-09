@@ -33,8 +33,11 @@ import {
 import {
   listenerOutputOf,
   serverOutputOf,
+  speakerMasterOf,
   speakerOutputOf,
   speakerVolumeOf,
+  underMaster,
+  withSpeakerMaster,
   withSpeakerVolume,
 } from "./speakerOutput";
 
@@ -47,6 +50,7 @@ export function SpeakerFace({ node }: { node: PatchNode }) {
   const output = speakerOutputOf(node);
   const listener = listenerOutputOf(output);
   const onServer = serverOutputOf(output) !== undefined;
+  const master = useFader(node, speakerMasterOf(node), withSpeakerMaster);
   useEffect(() => audioEngine.setOutput(node.id, listener), [node.id, listener]);
   return (
     <NodeShell node={node} title="Speaker" category="output">
@@ -54,6 +58,17 @@ export function SpeakerFace({ node }: { node: PatchNode }) {
         <InspectSection label="Output">
           <Chips inset="none">
             <SpeakerOutputChip node={node} />
+            <SettingRow label="Volume">
+              <GainMeter
+                label="Speaker volume"
+                className="min-w-0 flex-1"
+                min={0}
+                max={1}
+                step={0.01}
+                value={master.volume}
+                onChange={master.change}
+              />
+            </SettingRow>
           </Chips>
         </InspectSection>
       </Inspect>
@@ -68,6 +83,7 @@ export function SpeakerFace({ node }: { node: PatchNode }) {
               input={input}
               port={index === 0 ? "audio" : undefined}
               onServer={onServer}
+              master={master.volume}
             />
           ))
         )}
@@ -117,24 +133,20 @@ function useListening(node: string, source: string) {
   return { listening, listen };
 }
 
-/** The wire's fader, kept in the patch so the server card and every listener share it. */
-function useVolume(speaker: PatchNode, input: Input, setLive: (volume: number) => void) {
+/** A fader kept in the patch so the server card and every listener share it. */
+function useFader(
+  speaker: PatchNode,
+  saved: number,
+  write: (node: PatchNode, volume: number) => PatchNode,
+) {
   const now = useWorkspaceNow();
-  const saved = speakerVolumeOf(speaker, input.node);
   const commit = useDebouncedCommit((volume) =>
     now().edit((snapshot) => ({
       ...snapshot,
-      graph: patchNode(snapshot.graph, speaker.id, (current) =>
-        withSpeakerVolume(current, input.node, volume),
-      ),
+      graph: patchNode(snapshot.graph, speaker.id, (current) => write(current, volume)),
     })),
   );
-  useEffect(() => setLive(saved), [saved, setLive]);
-  const change = (volume: number): void => {
-    setLive(volume);
-    commit.change(volume);
-  };
-  return { volume: commit.pending ?? saved, change };
+  return { volume: commit.pending ?? saved, change: commit.change };
 }
 
 function AudioInput({
@@ -142,11 +154,13 @@ function AudioInput({
   input,
   port,
   onServer,
+  master,
 }: {
   speaker: PatchNode;
   input: Input;
   port?: string;
   onServer: boolean;
+  master: number;
 }) {
   const socket = useWorkspaceSelect((workspace) => workspace.socket);
   const label = useWorkspaceSelect((workspace) => nodeOf(workspace.graph, input.node)?.label);
@@ -155,8 +169,11 @@ function AudioInput({
   const audio = useChannelAudio(socket, tap);
   const active = audio.playing || audio.pending || audio.suspended;
   const { listening, listen } = useListening(node, input.source);
-  const fader = useVolume(speaker, input, audio.setVolume);
-  const { start, stop } = audio;
+  const fader = useFader(speaker, speakerVolumeOf(speaker, input.node), (current, volume) =>
+    withSpeakerVolume(current, input.node, volume),
+  );
+  const { start, stop, setVolume } = audio;
+  useEffect(() => setVolume(underMaster(fader.volume, master)), [fader.volume, master, setVolume]);
   useEffect(() => {
     if (onServer) {
       stop();

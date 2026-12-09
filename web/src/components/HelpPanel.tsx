@@ -13,6 +13,7 @@ import {
   Braces,
   Bug,
   Code,
+  GraduationCap,
   LifeBuoy,
   type LucideIcon,
   MessagesSquare,
@@ -39,11 +40,13 @@ const GROUPS = groupBindings(BINDINGS);
 export function HelpPanel({
   open,
   onOpenChange,
+  onStartLesson,
   onShowAbout,
   onShowReport,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onStartLesson?: () => void;
   onShowAbout: () => void;
   onShowReport: () => void;
 }) {
@@ -70,6 +73,13 @@ export function HelpPanel({
         <div className="grid min-h-0 flex-1 overflow-auto border-y border-line md:grid-cols-[14rem_1fr]">
           <nav aria-label="Help links" className="flex flex-col gap-4 p-2 pt-3">
             <Section title="Learn">
+              {onStartLesson !== undefined && (
+                <ActionRow
+                  glyph={GraduationCap}
+                  label="Start a lesson"
+                  onClick={handOff(onStartLesson)}
+                />
+              )}
               <LinkRow glyph={BookOpen} label="Guide" href={docsPage("")} />
               <LinkRow
                 glyph={Radio}

@@ -3058,6 +3058,81 @@
         }
       }
     },
+    "/api/lessons": {
+      "get": {
+        "operationId": "list_lessons",
+        "responses": {
+          "200": {
+            "description": "Built-in interactive lessons with declarative step checks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LessonsResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A shipped lesson is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lessons/{id}/start": {
+      "post": {
+        "operationId": "start_lesson",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Lesson id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Lesson starter workspace created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedRowId"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such lesson",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A shipped lesson is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/me": {
       "get": {
         "operationId": "get_me",
@@ -16407,6 +16482,330 @@
           }
         }
       },
+      "LessonCheck": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "node_kind",
+              "kind"
+            ],
+            "properties": {
+              "channel_type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "has_node"
+                ]
+              },
+              "min_count": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "node_kind": {
+                "$ref": "#/components/schemas/NodeKind"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "from_kind",
+              "from_port",
+              "to_kind",
+              "to_port",
+              "kind"
+            ],
+            "properties": {
+              "from_channel_type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from_kind": {
+                "$ref": "#/components/schemas/NodeKind"
+              },
+              "from_port": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "has_edge"
+                ]
+              },
+              "min_count": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "to_channel_type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to_kind": {
+                "$ref": "#/components/schemas/NodeKind"
+              },
+              "to_port": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "has_contains": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "has_kind": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/EventKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "has_position": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "event_filter_rule"
+                ]
+              },
+              "min_rules": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "minimum": 0
+              },
+              "mode": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/FilterMode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "pinned_in_rack"
+                ]
+              },
+              "min_count": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "node_kind": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/NodeKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "view",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "view_is"
+                ]
+              },
+              "view": {
+                "$ref": "#/components/schemas/LessonView"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "inspecting"
+                ]
+              },
+              "node_kind": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/NodeKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "tuning",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "device_tuning"
+                ]
+              },
+              "tuning": {
+                "$ref": "#/components/schemas/Tuning"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "speaker_listening"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Declarative predicate evaluated against live workspace state so new interactive lessons need\nno custom frontend code."
+      },
+      "LessonInfo": {
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "name",
+          "summary",
+          "minutes",
+          "steps"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "minutes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LessonStep"
+            }
+          },
+          "summary": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "LessonStep": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "instruction",
+          "hint",
+          "check"
+        ],
+        "properties": {
+          "check": {
+            "$ref": "#/components/schemas/LessonCheck"
+          },
+          "hint": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "instruction": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "LessonView": {
+        "type": "string",
+        "enum": [
+          "patch",
+          "rack"
+        ]
+      },
+      "LessonsResponse": {
+        "type": "object",
+        "required": [
+          "lessons"
+        ],
+        "properties": {
+          "lessons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LessonInfo"
+            }
+          }
+        }
+      },
       "LicenseTextResponse": {
         "type": "object",
         "required": [
@@ -26798,6 +27197,12 @@
         "type": "object",
         "description": "Where a speaker plays and how loud each wire is.",
         "properties": {
+          "master": {
+            "type": "number",
+            "format": "float",
+            "description": "The fader over every wire at once, 0 silent to 1 full.",
+            "default": 1.0
+          },
           "output": {
             "oneOf": [
               {
@@ -26891,7 +27296,9 @@
         "type": "string",
         "enum": [
           "parakeet-tdt-0.6b-v3",
-          "parakeet-tdt-0.6b-v3-atc"
+          "parakeet-tdt-0.6b-v3-atc",
+          "cohere-transcribe-2.0-nano",
+          "cohere-transcribe-2.0"
         ]
       },
       "SpeechModelStatus": {

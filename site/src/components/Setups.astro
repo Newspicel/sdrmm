@@ -1,14 +1,33 @@
 ---
+interface Props {
+  links?: boolean;
+}
+
+const { links: linked = false } = Astro.props;
+
 const setups = [
   {
-    title: "On your desk",
-    text: "The radio plugs into this computer. Install the app.",
+    title: "Desktop app",
     chain: [{ unit: "Radio" }, { link: "usb", unit: "Computer" }],
+    facts: [
+      ["Runs on", "macOS, Windows, Linux"],
+      ["Opens in", "Its own window"],
+      ["Reached from", "This computer"],
+    ],
+    more: [{ href: "#files", label: "Installers" }],
   },
   {
-    title: "By the antenna",
-    text: "A Pi in the loft runs the server. Open it from any browser at home.",
+    title: "Server",
     chain: [{ unit: "Radio" }, { link: "usb", unit: "Pi" }, { link: "net", unit: "Browser" }],
+    facts: [
+      ["Runs on", "Linux, macOS, Windows, a Pi"],
+      ["Opens in", "Any browser"],
+      ["Reached from", "Anywhere on the network"],
+    ],
+    more: [
+      { href: "/docs/server/deployment", label: "Run it as a service" },
+      { href: "/docs/server/tunnels", label: "Reach it from anywhere" },
+    ],
   },
 ];
 
@@ -32,7 +51,21 @@ const links: Record<string, string> = { usb: "USB", net: "Network" };
           ))}
         </div>
         <h3>{setup.title}</h3>
-        <p>{setup.text}</p>
+        <dl>
+          {setup.facts.map(([term, value]) => (
+            <div>
+              <dt>{term}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+        {linked && (
+          <p class="more">
+            {setup.more.map((link) => (
+              <a href={link.href}>{link.label}</a>
+            ))}
+          </p>
+        )}
       </li>
     ))
   }
@@ -45,26 +78,13 @@ const links: Record<string, string> = { usb: "USB", net: "Network" };
     list-style: none;
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
-    gap: 16px;
-  }
-  li {
-    padding: 22px;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-lg);
-    background: var(--panel);
-    box-shadow: var(--shadow-face);
+    gap: 40px clamp(32px, 5vw, 64px);
   }
   .chain {
     display: flex;
     align-items: center;
-    min-height: 112px;
-    margin-bottom: 22px;
-    padding: 20px;
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    background:
-      radial-gradient(circle, var(--line) 1px, transparent 1px) 0 0 / 16px 16px,
-      var(--well);
+    min-height: 96px;
+    margin-bottom: 18px;
     font: 12px var(--mono);
   }
   .unit {
@@ -96,8 +116,27 @@ const links: Record<string, string> = { usb: "USB", net: "Network" };
     --wire: var(--accent);
     background: repeating-linear-gradient(90deg, var(--wire) 0 6px, transparent 6px 11px);
   }
+  dl {
+    margin: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  dl div {
+    display: grid;
+    grid-template-columns: 9rem minmax(0, 1fr);
+    gap: 16px;
+    padding-block: 8px;
+    border-top: 1px solid var(--line);
+    font-size: 15px;
+  }
+  dt {
+    color: var(--ink-faint);
+  }
+  dd {
+    margin: 0;
+    color: var(--ink);
+  }
   h3 {
-    margin: 0 0 6px;
+    margin: 0 0 12px;
     font-size: 1.15rem;
     font-weight: 600;
     letter-spacing: -0.01em;
@@ -108,8 +147,15 @@ const links: Record<string, string> = { usb: "USB", net: "Network" };
     font-size: 15px;
   }
 
+  .more {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 20px;
+    margin-top: 10px;
+    font-size: 14px;
+  }
+
   @media (max-width: 420px) {
-    .chain { padding: 14px; }
     .unit { padding: 8px; }
   }
 </style>

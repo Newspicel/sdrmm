@@ -34,6 +34,22 @@ export function withSpeakerVolume(node: PatchNode, source: string, volume: numbe
   return { ...node, data: { ...node.data, volumes } };
 }
 
+/** Where the fader over every wire sits: 0 silent to 1 full. */
+export function speakerMasterOf(node: PatchNode): number {
+  return node.kind === "speaker" ? (node.data?.master ?? 1) : 1;
+}
+
+export function withSpeakerMaster(node: PatchNode, master: number): PatchNode {
+  return node.kind === "speaker"
+    ? { ...node, data: { ...node.data, master: Math.min(1, Math.max(0, master)) } }
+    : node;
+}
+
+/** One wire's fader under the master, as one fader position: the two add in decibels. */
+export function underMaster(wire: number, master: number): number {
+  return wire <= 0 || master <= 0 ? 0 : wire + master - 1;
+}
+
 /** The device this machine plays on, or null for its default or when the server plays. */
 export function listenerOutputOf(output: SpeakerOutput | null): string | null {
   return typeof output === "string" ? output : null;

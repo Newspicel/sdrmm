@@ -8,6 +8,7 @@ import {
   type FrameMeta,
   metaOf,
   newFeedState,
+  resetTraces,
   SCOPE_PORT,
   spectrumListener,
 } from "./scopeFeed";
@@ -55,5 +56,19 @@ describe("scope feed", () => {
     listen(FRAME);
     listen({ ...FRAME, centerHz: 101_000_000 });
     expect(metas.map((meta) => meta.centerHz)).toEqual([100_000_000, 101_000_000]);
+  });
+
+  it("starts the held traces again after a reset", () => {
+    const live: RefObject<ScopeLive> = {
+      current: { view: FULL_VIEW, modes: ["peak"], range: null, average: 1 },
+    };
+    const state = newFeedState(null);
+    const listen = spectrumListener("scope1", state, live, { current: null }, () => {});
+    listen({ ...FRAME, bins: new Uint8Array(8).fill(255) });
+    expect(state.traces?.peak[0]).toBe(-25);
+    resetTraces(state);
+    expect(state.traces).toBeNull();
+    listen(FRAME);
+    expect(state.traces?.peak[0]).toBe(-95);
   });
 });

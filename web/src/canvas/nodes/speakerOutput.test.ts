@@ -7,8 +7,11 @@ import {
   outputMissing,
   outputOfChoice,
   serverOutputOf,
+  speakerMasterOf,
   speakerOutputOf,
   speakerVolumeOf,
+  underMaster,
+  withSpeakerMaster,
   withSpeakerOutput,
   withSpeakerVolume,
 } from "./speakerOutput";
@@ -16,7 +19,7 @@ import {
 const speaker: PatchNode = {
   id: "s",
   kind: "speaker",
-  data: { output: null, volumes: {} },
+  data: { output: null, volumes: {}, master: 1 },
   position: { x: 0, y: 0 },
 };
 
@@ -33,6 +36,16 @@ describe("speaker output", () => {
     expect(speakerVolumeOf(quiet, "other")).toBe(1);
     expect(speakerOutputOf(quiet)).toBe("js8");
     expect(speakerVolumeOf(withSpeakerVolume(quiet, "ch", 3), "ch")).toBe(1);
+  });
+
+  it("turns every wire down under the master, in decibels", () => {
+    const quiet = withSpeakerMaster(speaker, 0.75);
+    expect(speakerMasterOf(quiet)).toBe(0.75);
+    expect(speakerMasterOf(withSpeakerMaster(quiet, 3))).toBe(1);
+    expect(underMaster(0.5, 1)).toBe(0.5);
+    expect(underMaster(0.5, 0.75)).toBe(0.25);
+    expect(underMaster(0.5, 0)).toBe(0);
+    expect(underMaster(0, 1)).toBe(0);
   });
 
   it("flags a saved output only once the names are known and it is gone", () => {

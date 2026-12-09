@@ -76,6 +76,7 @@ export interface ScopeFeed {
   glError: string | null;
   waterfall: WaterfallBox;
   scheduleReseed: () => void;
+  resetTraces: () => void;
 }
 
 export function newFeedState(seed: SpectrumFrame | null): FeedState {
@@ -94,6 +95,12 @@ export function newFeedState(seed: SpectrumFrame | null): FeedState {
     readout: new ReadoutHold(),
     video: new VideoAverage(),
   };
+}
+
+/// Drops the held peak, min and average, so they start again from the next frame.
+export function resetTraces(state: FeedState): void {
+  state.traces = null;
+  state.loop?.invalidate();
 }
 
 export function metaOf(frame: SpectrumFrame): FrameMeta {
@@ -427,6 +434,7 @@ export function useScopeFeed(input: {
     meta,
     glError,
     waterfall,
+    resetTraces: () => resetTraces(stateRef.current),
     scheduleReseed: () => {
       const state = stateRef.current;
       if (state.reseed !== 0 || setId === null) {

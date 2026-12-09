@@ -368,7 +368,8 @@ fn restart_in_place<R: CaptureRadio, C: SampleConverter>(
             sink.fail(DeviceError::Disconnected(failure.reason));
             break;
         }
-        let Recovery::RetryAfter { attempt, delay } = policy.on_failure(started.elapsed()) else {
+        let delivering = started.elapsed().saturating_sub(quiet);
+        let Recovery::RetryAfter { attempt, delay } = policy.on_failure(delivering) else {
             sink.fail(DeviceError::Io(format!(
                 "device lost after {} restart attempts: {}",
                 policy.attempts() - 1,
@@ -1068,6 +1069,26 @@ mod tests {
             "silence is restarted like any other failure"
         );
         let fault = run.fault.expect("silence eventually faults the device");
+        assert!(fault.contains("no samples for"), "{fault}");
+    }
+
+    #[test]
+    fn a_stream_that_never_delivers_earns_no_fresh_budget_by_staying_silent() {
+        let silence = Duration::from_millis(20);
+        let radio = FakeRadio::with(Vec::new());
+        let run = supervised(
+            &radio,
+            CaptureConfig {
+                silence_timeout: silence,
+                restart: RestartPolicy {
+                    min_healthy: silence,
+                    ..config().restart
+                },
+                ..config()
+            },
+        );
+        assert_eq!(radio.arms(), 4, "the budget is spent, not renewed");
+        let fault = run.fault.expect("a radio that never streams faults");
         assert!(fault.contains("no samples for"), "{fault}");
     }
 

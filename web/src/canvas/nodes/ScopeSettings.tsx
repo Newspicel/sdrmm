@@ -41,6 +41,7 @@ export interface ScopeSettingsProps {
   onOverlap: (overlap: SpectrumOverlap) => void;
   traces: readonly TraceMode[];
   onTrace: (mode: TraceMode) => void;
+  onResetTraces: () => void;
   phosphor: boolean;
   onPhosphor: () => void;
   bands: boolean;
@@ -137,6 +138,14 @@ function Traces(props: ScopeSettingsProps) {
           </TraceSample>
         </TraceToggle>
       ))}
+      <Button
+        type="button"
+        title="Clear the peak, min and average holds"
+        onClick={props.onResetTraces}
+        className={`${KEY} col-span-2`}
+      >
+        reset holds
+      </Button>
       <TraceToggle label="phosphor" on={props.phosphor} onClick={props.onPhosphor}>
         <TraceSample>
           <span

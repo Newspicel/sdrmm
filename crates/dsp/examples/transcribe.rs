@@ -1,31 +1,67 @@
-//! Transcribes a 16-bit PCM WAV at 16 kHz or a whole multiple or divisor of it:
-//! `transcribe <model.sdrmmnn> <clip.wav> [threads]`.
+//! Transcribes 16-bit PCM WAVs at 16 kHz or a whole multiple or divisor of it:
+//! `transcribe <model.sdrmmnn> <clip.wav>... [--threads N] [--language CODE] [--clean]`, the
+//! last two for Cohere models.
 
 use std::{error::Error, time::Instant};
 
 use sdrmm_dsp::audio::{
     downmix::mono_mix,
-    speech::{Parakeet, SAMPLE_RATE_HZ, to_model_rate},
+    speech::{Recogniser, SAMPLE_RATE_HZ, Style, to_model_rate},
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<String> = std::env::args().collect();
-    let [_, model, clip, rest @ ..] = args.as_slice() else {
-        return Err("usage: transcribe <model.sdrmmnn> <clip.wav> [threads]".into());
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let threads = option(&mut args, "--threads")?.map_or(Ok(4), |count| count.parse())?;
+    let language = option(&mut args, "--language")?;
+    let clean = flag(&mut args, "--clean");
+    let style = Style {
+        language: language.as_deref(),
+        clean,
     };
-    let threads = rest.first().map_or(Ok(4), |t| t.parse())?;
+    let [model, clips @ ..] = args.as_slice() else {
+        return Err(
+            "usage: transcribe <model.sdrmmnn> <clip.wav>... [--threads N] [--language CODE] [--clean]"
+                .into(),
+        );
+    };
     let started = Instant::now();
-    let parakeet = Parakeet::load(std::fs::read(model)?)?;
+    let recogniser = Recogniser::load(std::fs::read(model)?)?;
     println!("loaded in {:.2?}", started.elapsed());
-    let pcm = wav_pcm(&std::fs::read(clip)?)?;
-    let started = Instant::now();
-    let text = parakeet.transcribe(&pcm, threads)?;
-    let took = started.elapsed();
-    println!(
-        "{:.1} s of audio in {took:.2?} on {threads} threads: {text}",
-        pcm.len() as f64 / f64::from(SAMPLE_RATE_HZ)
-    );
+    for clip in clips {
+        let pcm = wav_pcm(&std::fs::read(clip)?)?;
+        let started = Instant::now();
+        let text = match &recogniser {
+            Recogniser::Cohere(model) => model.transcribe_as(&pcm, threads, style)?,
+            other @ Recogniser::Parakeet(_) => other.transcribe(&pcm, threads)?,
+        };
+        let took = started.elapsed();
+        println!(
+            "{clip}: {:.1} s of audio in {took:.2?} on {threads} threads: {text}",
+            pcm.len() as f64 / f64::from(SAMPLE_RATE_HZ)
+        );
+    }
     Ok(())
+}
+
+/// The value after `name`, taken out of `args`.
+fn option(args: &mut Vec<String>, name: &str) -> Result<Option<String>, Box<dyn Error>> {
+    let Some(at) = args.iter().position(|arg| arg == name) else {
+        return Ok(None);
+    };
+    let value = args
+        .get(at + 1)
+        .ok_or(format!("{name} needs a value"))?
+        .clone();
+    args.drain(at..at + 2);
+    Ok(Some(value))
+}
+
+fn flag(args: &mut Vec<String>, name: &str) -> bool {
+    let found = args.iter().position(|arg| arg == name);
+    if let Some(at) = found {
+        args.remove(at);
+    }
+    found.is_some()
 }
 
 /// The clip as mono at the model's rate.

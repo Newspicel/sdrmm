@@ -48,7 +48,7 @@ for (const system of ["dab", "dvbt", "dvbs", "dvbs2", "dvbs2x", "dvbs2sf"] as co
           {
             id: "speaker",
             kind: "speaker",
-            data: { output: null, volumes: {} },
+            data: { output: null, volumes: {}, master: 1 },
             position: { x: 800, y: 0 },
           },
           { id: "display", kind: sink, position: { x: 800, y: 300 } },

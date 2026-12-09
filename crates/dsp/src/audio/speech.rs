@@ -1,21 +1,30 @@
-//! Speech to text with a Parakeet TDT transducer, the model handed in as bytes.
+//! Speech to text with a Parakeet TDT transducer or Cohere Transcribe 2, the model handed in
+//! as bytes.
 
 mod attention;
+mod cohere;
 mod conformer;
 mod matmul;
 mod mel;
 mod model;
 mod rate;
+mod recogniser;
 mod subsample;
 mod tensor;
+mod tensors;
 mod transducer;
 mod vocab;
 
 #[cfg(test)]
 mod tests;
 
+pub use cohere::{Cohere, Style};
 pub use model::{Parakeet, SAMPLE_RATE_HZ};
 pub use rate::to_model_rate;
+pub use recogniser::Recogniser;
+
+#[cfg(test)]
+pub(crate) use matmul::widen as half_to_single;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SpeechError {

@@ -1,34 +1,31 @@
-use std::collections::HashMap;
-
 use super::{
     SpeechError,
     attention::{Attention, relative_positions},
-    conformer::{Block, ConvModule, FeedForward, Pass},
+    cohere::chunks::chunks_of,
+    conformer::{Block, ConvModule, EncoderScratch, FeedForward, Pass},
     matmul::{HalfMatrix, matmul},
     mel::LogMel,
-    subsample::{Conv3, Stage, Subsampling},
-    tensor::{Norm, add_rows},
+    subsample::{Activation, Subsampling},
+    tensor::add_rows,
+    tensors::{Tensors, index_of},
     transducer::{Lstm, Transducer},
     vocab::Vocab,
 };
-use crate::math::{
-    neural::{Graph, Index, Stored, f16_to_f32},
-    vector::Vector,
-};
+use crate::math::vector::Vector;
 
 /// The rate a model hears; callers resample clips to it.
 pub const SAMPLE_RATE_HZ: u32 = 16_000;
-const KIND: &str = "parakeet-tdt";
+pub(super) const KIND: &str = "parakeet-tdt";
 /// The longest stretch run through the encoder at once, which keeps attention memory bounded.
-const MAX_CHUNK_SAMPLES: usize = 30 * SAMPLE_RATE_HZ as usize;
+const MAX_CHUNK_SECS: usize = 30;
 
 /// A Parakeet TDT speech recogniser, its large matrices read in place from the model bytes.
 pub struct Parakeet {
     bytes: Vec<u8>,
     vector: Vector,
     bands: usize,
-    stft: (usize, usize, usize),
-    preemphasis: f32,
+    hop: usize,
+    mel: LogMel,
     subsampling: Subsampling,
     blocks: Vec<Block>,
     projector: HalfMatrix,
@@ -37,29 +34,26 @@ pub struct Parakeet {
     vocab: Vocab,
 }
 
-struct Tensors<'a> {
-    bytes: &'a [u8],
-    index: &'a Index,
-    named: HashMap<&'a str, &'a Stored>,
-}
-
 impl Parakeet {
     pub fn load(bytes: Vec<u8>) -> Result<Self, SpeechError> {
-        let index = Graph::index(&bytes)?;
-        if index.meta("model") != Some(KIND) {
-            return Err(SpeechError::Model("not a Parakeet TDT model".into()));
-        }
+        let index = index_of(&bytes, KIND, "Parakeet TDT")?;
         let tensors = Tensors::new(&bytes, &index)?;
+        let bands = tensors.number("mel_bands")?;
+        let stft = (
+            tensors.number("n_fft")?,
+            tensors.number("win_length")?,
+            tensors.number("hop_length")?,
+        );
+        let preemphasis = tensors.number("preemphasis")?;
+        if stft.0 == 0 || stft.1 == 0 || stft.1 > stft.0 || stft.2 == 0 {
+            return Err(SpeechError::Model("invalid STFT parameters".into()));
+        }
         let model = Self {
             vector: Vector::detect(),
-            bands: tensors.number("mel_bands")?,
-            stft: (
-                tensors.number("n_fft")?,
-                tensors.number("win_length")?,
-                tensors.number("hop_length")?,
-            ),
-            preemphasis: tensors.number("preemphasis")?,
-            subsampling: tensors.subsampling()?,
+            bands,
+            hop: stft.2,
+            mel: LogMel::new(SAMPLE_RATE_HZ, bands, stft, preemphasis),
+            subsampling: tensors.subsampling(Activation::Relu)?,
             blocks: (0..tensors.number::<usize>("layers")?)
                 .map(|layer| tensors.block(layer))
                 .collect::<Result<_, _>>()?,
@@ -84,17 +78,18 @@ impl Parakeet {
 
     /// Every size `transcribe` indexes by, checked once so a malformed model fails at load.
     fn shapes_fit(&self) -> bool {
-        subsampling_fits(&self.subsampling)
-            && self.blocks.iter().all(block_fits)
+        let width = self.subsampling.linear.cols;
+        self.subsampling.fits(self.bands)
+            && self.blocks.iter().all(|block| block_fits(block, width))
+            && self.projector.depth == width
+            && self.projector_bias.len() == self.projector.cols
             && transducer_fits(&self.transducer, self.projector.cols)
     }
 
     /// The text spoken in `pcm`, mono at [`SAMPLE_RATE_HZ`], computed on up to `threads` threads.
     pub fn transcribe(&self, pcm: &[f32], threads: usize) -> Result<String, SpeechError> {
-        let chunks = pcm.len().div_ceil(MAX_CHUNK_SAMPLES).max(1);
-        let len = pcm.len().div_ceil(chunks).max(1);
         let mut words = Vec::new();
-        for chunk in pcm.chunks(len) {
+        for chunk in chunks_of(pcm, MAX_CHUNK_SECS) {
             let text = self.transcribe_chunk(chunk, threads)?;
             if !text.is_empty() {
                 words.push(text);
@@ -108,7 +103,7 @@ impl Parakeet {
     }
 
     pub(super) fn tokens(&self, pcm: &[f32], threads: usize) -> Result<Vec<usize>, SpeechError> {
-        if pcm.len() < 2 * self.stft.2 {
+        if pcm.len() < 2 * self.hop {
             return Ok(Vec::new());
         }
         let (encoded, time) = self.encode(pcm, threads)?;
@@ -125,7 +120,7 @@ impl Parakeet {
         add_rows(&mut projected, &self.projector_bias);
         Ok(self
             .transducer
-            .decode(&self.bytes, self.vector, &projected, time))
+            .decode(&self.bytes, self.vector, &projected, time, threads))
     }
 
     /// The encoder's output frames and how many there are.
@@ -134,11 +129,10 @@ impl Parakeet {
         pcm: &[f32],
         threads: usize,
     ) -> Result<(Vec<f32>, usize), SpeechError> {
-        let mut mel = LogMel::new(SAMPLE_RATE_HZ, self.bands, self.stft, self.preemphasis);
-        let features = mel.features(pcm)?;
-        let (mut hidden, time) = self
-            .subsampling
-            .run(&self.bytes, &features, self.bands, threads);
+        let features = self.mel.features(pcm)?;
+        let (mut hidden, time) =
+            self.subsampling
+                .run(&self.bytes, self.vector, &features, self.bands, threads);
         let positions = relative_positions(time, self.subsampling.linear.cols);
         let pass = Pass {
             bytes: &self.bytes,
@@ -147,35 +141,46 @@ impl Parakeet {
             time,
             threads,
         };
+        let mut scratch = EncoderScratch::default();
         for block in &self.blocks {
-            block.run(&pass, &mut hidden);
+            block.run(&pass, &mut hidden, &mut scratch);
         }
         Ok((hidden, time))
     }
 }
 
-fn conv3_fits(conv: &Conv3) -> bool {
-    conv.weight.len() == 9 * conv.bias.len()
-}
-
-fn subsampling_fits(subsampling: &Subsampling) -> bool {
-    let mut channels = subsampling.channels;
-    let stages_fit = subsampling.stages.iter().all(|stage| {
-        let fits = conv3_fits(&stage.depthwise)
-            && stage.depthwise.bias.len() == channels
-            && stage.pointwise.depth == channels;
-        channels = stage.pointwise.cols;
-        fits
-    });
-    conv3_fits(&subsampling.first) && stages_fit
-}
-
-fn block_fits(block: &Block) -> bool {
+fn block_fits(block: &Block, width: usize) -> bool {
     let (attention, conv) = (&block.attention, &block.conv);
-    attention.heads >= 1
-        && attention.query.cols.is_multiple_of(attention.heads)
-        && conv.depthwise_bias.len() == conv.project.depth
-        && conv.depthwise.len() == conv.kernel * conv.depthwise_bias.len()
+    let norms_fit = [
+        &block.norm_feed_forward1,
+        &block.norm_attention,
+        &block.norm_conv,
+        &block.norm_feed_forward2,
+        &block.norm_out,
+    ]
+    .iter()
+    .all(|norm| norm.weight.len() == width && norm.bias.len() == width);
+    let ffn_fits = |ffn: &FeedForward| {
+        ffn.up.depth == width && ffn.down.depth == ffn.up.cols && ffn.down.cols == width
+    };
+    let attn_fits = attention.heads >= 1
+        && width.is_multiple_of(attention.heads)
+        && [
+            attention.query,
+            attention.key,
+            attention.value,
+            attention.output,
+            attention.position,
+        ]
+        .iter()
+        .all(|m| m.depth == width && m.cols == width)
+        && attention.bias_u.len() == width
+        && attention.bias_v.len() == width;
+    norms_fit
+        && ffn_fits(&block.feed_forward1)
+        && ffn_fits(&block.feed_forward2)
+        && attn_fits
+        && conv.fits(width)
 }
 
 fn transducer_fits(transducer: &Transducer, encoded_width: usize) -> bool {
@@ -185,119 +190,16 @@ fn transducer_fits(transducer: &Transducer, encoded_width: usize) -> bool {
         && !transducer.durations.is_empty()
         && encoded_width == hidden
         && transducer.projector.len() == hidden * hidden
+        && transducer.projector_bias.len() == hidden
         && transducer.joint.len() == hidden * outputs
+        && transducer.joint_bias.len() == outputs
         && transducer
             .layers
             .iter()
             .all(|lstm| lstm.weight.len() == 8 * hidden * hidden && lstm.bias.len() == 4 * hidden)
 }
 
-impl<'a> Tensors<'a> {
-    fn new(bytes: &'a [u8], index: &'a Index) -> Result<Self, SpeechError> {
-        let names = index
-            .meta("tensors")
-            .ok_or_else(|| SpeechError::Model("no tensor names".into()))?;
-        let named = names
-            .split('\n')
-            .zip(&index.tensors)
-            .filter_map(|(name, stored)| Some((name, stored.as_ref()?)))
-            .collect();
-        Ok(Self {
-            bytes,
-            index,
-            named,
-        })
-    }
-
-    fn text(&self, key: &str) -> Result<&'a str, SpeechError> {
-        self.index
-            .meta(key)
-            .ok_or_else(|| SpeechError::Model(format!("no {key}")))
-    }
-
-    fn number<T: std::str::FromStr>(&self, key: &str) -> Result<T, SpeechError> {
-        self.text(key)?
-            .trim()
-            .parse()
-            .map_err(|_| SpeechError::Model(format!("{key} is not a number")))
-    }
-
-    fn stored(&self, name: &str) -> Result<&'a Stored, SpeechError> {
-        self.named
-            .get(name)
-            .copied()
-            .ok_or_else(|| SpeechError::Model(format!("no tensor {name}")))
-    }
-
-    fn half(&self, name: &str) -> Result<HalfMatrix, SpeechError> {
-        match self.stored(name)? {
-            Stored {
-                shape,
-                half: true,
-                at,
-                ..
-            } if shape.len() == 2 => Ok(HalfMatrix {
-                at: *at,
-                depth: shape[0],
-                cols: shape[1],
-            }),
-            _ => Err(SpeechError::Model(format!("{name} is not a half matrix"))),
-        }
-    }
-
-    fn floats(&self, name: &str) -> Result<Vec<f32>, SpeechError> {
-        let stored = self.stored(name)?;
-        let width = if stored.half { 2 } else { 4 };
-        let raw = &self.bytes[stored.at..stored.at + stored.len * width];
-        Ok(if stored.half {
-            raw.as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| f16_to_f32(u16::from_le_bytes([pair[0], pair[1]])))
-                .collect()
-        } else {
-            raw.as_chunks::<4>()
-                .0
-                .iter()
-                .map(|quad| f32::from_le_bytes([quad[0], quad[1], quad[2], quad[3]]))
-                .collect()
-        })
-    }
-
-    fn norm(&self, name: &str) -> Result<Norm, SpeechError> {
-        Ok(Norm {
-            weight: self.floats(&format!("{name}.weight"))?,
-            bias: self.floats(&format!("{name}.bias"))?,
-        })
-    }
-
-    fn conv3(&self, name: &str) -> Result<Conv3, SpeechError> {
-        Ok(Conv3 {
-            weight: self.floats(&format!("{name}.weight"))?,
-            bias: self.floats(&format!("{name}.bias"))?,
-        })
-    }
-
-    fn subsampling(&self) -> Result<Subsampling, SpeechError> {
-        let first = self.conv3("subsampling.first")?;
-        let stages = (0..self.number::<usize>("subsampling_stages")?)
-            .map(|stage| {
-                Ok(Stage {
-                    depthwise: self.conv3(&format!("subsampling.{stage}.depthwise"))?,
-                    pointwise: self.half(&format!("subsampling.{stage}.pointwise.weight"))?,
-                    pointwise_bias: self.floats(&format!("subsampling.{stage}.pointwise.bias"))?,
-                })
-            })
-            .collect::<Result<_, SpeechError>>()?;
-        Ok(Subsampling {
-            channels: first.bias.len(),
-            first,
-            stages,
-            linear: self.half("subsampling.linear.weight")?,
-            linear_bias: self.floats("subsampling.linear.bias")?,
-        })
-    }
-
+impl Tensors<'_> {
     fn block(&self, layer: usize) -> Result<Block, SpeechError> {
         let at = |name: &str| format!("layers.{layer}.{name}");
         let feed_forward = |name: &str| -> Result<FeedForward, SpeechError> {
@@ -306,8 +208,11 @@ impl<'a> Tensors<'a> {
                 down: self.half(&at(&format!("{name}.down")))?,
             })
         };
-        let depthwise = self.floats(&at("conv.depthwise.weight"))?;
+        let raw_depthwise = self.floats(&at("conv.depthwise.weight"))?;
         let depthwise_bias = self.floats(&at("conv.depthwise.bias"))?;
+        let channels = depthwise_bias.len();
+        let kernel = raw_depthwise.len() / channels.max(1);
+        let depthwise = ConvModule::transpose_depthwise(&raw_depthwise, channels, kernel);
         Ok(Block {
             feed_forward1: feed_forward("feed_forward1")?,
             attention: Attention {
@@ -322,10 +227,12 @@ impl<'a> Tensors<'a> {
             },
             conv: ConvModule {
                 expand: self.half(&at("conv.expand"))?,
-                kernel: depthwise.len() / depthwise_bias.len().max(1),
+                kernel,
                 depthwise,
                 depthwise_bias,
                 project: self.half(&at("conv.project"))?,
+                expand_bias: None,
+                project_bias: None,
             },
             feed_forward2: feed_forward("feed_forward2")?,
             norm_feed_forward1: self.norm(&at("norm_feed_forward1"))?,
@@ -338,16 +245,7 @@ impl<'a> Tensors<'a> {
 
     fn transducer(&self) -> Result<Transducer, SpeechError> {
         let embedding = self.half("decoder.embedding")?;
-        let durations = self
-            .text("durations")?
-            .split(',')
-            .map(|value| {
-                value
-                    .trim()
-                    .parse()
-                    .map_err(|_| SpeechError::Model("durations are not numbers".into()))
-            })
-            .collect::<Result<_, _>>()?;
+        let durations = self.numbers("durations")?;
         Ok(Transducer {
             layers: (0..self.number::<usize>("decoder_layers")?)
                 .map(|layer| {

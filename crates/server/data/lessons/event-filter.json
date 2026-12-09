@@ -1,0 +1,279 @@
+{
+  "id": "event-filter",
+  "version": 1,
+  "name": "Filter events",
+  "summary": "Split APRS from POCSAG with Keep and Drop rules.",
+  "minutes": 3,
+  "steps": [
+    {
+      "id": "add-filter",
+      "title": "Add an Event filter",
+      "instruction": "Add an Event filter to the canvas.",
+      "hint": "Click Add in the top bar and choose Event filter.",
+      "check": {
+        "kind": "has_node",
+        "node_kind": "event_filter",
+        "min_count": 1
+      }
+    },
+    {
+      "id": "wire-sources",
+      "title": "Feed both decoders in",
+      "instruction": "Wire APRS events and POCSAG events into the filter.",
+      "hint": "Drag from each channel's events output to the Event filter's events input.",
+      "check": {
+        "kind": "has_edge",
+        "from_kind": "channel",
+        "from_port": "events",
+        "to_kind": "event_filter",
+        "to_port": "events",
+        "min_count": 2
+      }
+    },
+    {
+      "id": "wire-log",
+      "title": "Wire the empty log",
+      "instruction": "Wire Event filter events into the empty Decoder log.",
+      "hint": "The empty log sits on the right. Drag from Event filter events to its events input.",
+      "check": {
+        "kind": "has_edge",
+        "from_kind": "event_filter",
+        "from_port": "events",
+        "to_kind": "decoder_log",
+        "to_port": "events",
+        "min_count": 1
+      }
+    },
+    {
+      "id": "inspect-filter",
+      "title": "Open its settings",
+      "instruction": "Open the Event filter in the inspector.",
+      "hint": "Click the sliders button on the Event filter header.",
+      "check": {
+        "kind": "inspecting",
+        "node_kind": "event_filter"
+      }
+    },
+    {
+      "id": "position-rule",
+      "title": "Keep positioned packets",
+      "instruction": "Set Has position to Yes.",
+      "hint": "Only APRS packets carry a position, so POCSAG stops reaching the log.",
+      "check": {
+        "kind": "event_filter_rule",
+        "has_position": true
+      }
+    },
+    {
+      "id": "wire-map",
+      "title": "Plot them on the Map",
+      "instruction": "Wire Event filter events into Map events.",
+      "hint": "One output can feed both the log and the Map.",
+      "check": {
+        "kind": "has_edge",
+        "from_kind": "event_filter",
+        "from_port": "events",
+        "to_kind": "map",
+        "to_port": "events",
+        "min_count": 1
+      }
+    },
+    {
+      "id": "drop-mode",
+      "title": "Invert with Drop",
+      "instruction": "Set Mode to Drop.",
+      "hint": "Drop removes what matches, so now only POCSAG passes.",
+      "check": {
+        "kind": "event_filter_rule",
+        "mode": "drop",
+        "min_rules": 1
+      }
+    }
+  ],
+  "workspace": {
+    "version": 2,
+    "name": "Lesson: Event filter",
+    "snapshot": {
+      "version": 4,
+      "graph": {
+        "nodes": [
+          {
+            "id": "gen_aprs",
+            "kind": "device",
+            "data": {
+              "device": {
+                "backend": "virtual",
+                "key": "gen-lesson-aprs"
+              }
+            },
+            "position": {
+              "x": 0,
+              "y": 0
+            }
+          },
+          {
+            "id": "ch_aprs",
+            "kind": "channel",
+            "data": {
+              "channel_type": "aprs",
+              "tuning_locked": false
+            },
+            "position": {
+              "x": 420,
+              "y": 0
+            }
+          },
+          {
+            "id": "gen_pocsag",
+            "kind": "device",
+            "data": {
+              "device": {
+                "backend": "virtual",
+                "key": "gen-lesson-pocsag"
+              }
+            },
+            "position": {
+              "x": 0,
+              "y": 320
+            }
+          },
+          {
+            "id": "ch_pocsag",
+            "kind": "channel",
+            "data": {
+              "channel_type": "pocsag",
+              "tuning_locked": false
+            },
+            "position": {
+              "x": 420,
+              "y": 320
+            }
+          },
+          {
+            "id": "log_all",
+            "kind": "decoder_log",
+            "data": {},
+            "position": {
+              "x": 860,
+              "y": -260
+            }
+          },
+          {
+            "id": "log_filtered",
+            "kind": "decoder_log",
+            "data": {},
+            "position": {
+              "x": 1280,
+              "y": 180
+            }
+          },
+          {
+            "id": "map",
+            "kind": "map",
+            "position": {
+              "x": 1280,
+              "y": 600
+            }
+          }
+        ],
+        "edges": [
+          {
+            "from": {
+              "node": "gen_aprs",
+              "port": "iq"
+            },
+            "to": {
+              "node": "ch_aprs",
+              "port": "iq"
+            }
+          },
+          {
+            "from": {
+              "node": "gen_pocsag",
+              "port": "iq"
+            },
+            "to": {
+              "node": "ch_pocsag",
+              "port": "iq"
+            }
+          },
+          {
+            "from": {
+              "node": "ch_aprs",
+              "port": "events"
+            },
+            "to": {
+              "node": "log_all",
+              "port": "events"
+            }
+          },
+          {
+            "from": {
+              "node": "ch_pocsag",
+              "port": "events"
+            },
+            "to": {
+              "node": "log_all",
+              "port": "events"
+            }
+          }
+        ]
+      }
+    },
+    "state": {
+      "version": 2,
+      "devices": [
+        {
+          "node": "gen_aprs",
+          "settings": {
+            "center_hz": 144800000,
+            "sample_rate": 240000,
+            "tuning": "manual",
+            "extra": [
+              {
+                "name": "signal",
+                "value": "aprs_weather"
+              }
+            ]
+          }
+        },
+        {
+          "node": "gen_pocsag",
+          "settings": {
+            "center_hz": 152000000,
+            "sample_rate": 240000,
+            "tuning": "manual",
+            "extra": [
+              {
+                "name": "signal",
+                "value": "pocsag"
+              }
+            ]
+          }
+        }
+      ],
+      "channels": [
+        {
+          "node": "ch_aprs",
+          "settings": {
+            "frequency_hz": 144800000,
+            "params": {
+              "type": "aprs",
+              "settings": {}
+            }
+          }
+        },
+        {
+          "node": "ch_pocsag",
+          "settings": {
+            "frequency_hz": 152000000,
+            "params": {
+              "type": "pocsag",
+              "settings": {}
+            }
+          }
+        }
+      ]
+    }
+  }
+}

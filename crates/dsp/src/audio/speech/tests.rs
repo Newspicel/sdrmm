@@ -8,7 +8,7 @@ use crate::math::neural::{Graph, Weights, f32_to_f16};
 const RATE: f64 = 16_000.0;
 
 /// The second of sweep and tone `scripts/speech-fixture.py` fed the reference model.
-fn fixture_audio() -> Vec<f32> {
+pub(super) fn fixture_audio() -> Vec<f32> {
     (0..RATE as usize)
         .map(|n| {
             let t = n as f64 / RATE;
@@ -132,7 +132,18 @@ fn an_8_khz_tone_keeps_its_level_and_place_at_16_khz() {
     }
     assert_eq!(super::to_model_rate(&wide, 16_000).unwrap(), wide);
     assert_eq!(super::to_model_rate(&tone, 48_000).unwrap().len(), 266);
-    assert!(super::to_model_rate(&tone, 11_025).is_err());
+    let tone_24k: Vec<f32> = (0..2_400)
+        .map(|n| (2.0 * std::f32::consts::PI * 500.0 * n as f32 / 24_000.0).sin())
+        .collect();
+    let resampled = super::to_model_rate(&tone_24k, 24_000).unwrap();
+    assert_eq!(resampled.len(), 1_600);
+    for (n, &got) in resampled.iter().enumerate().take(1_400).skip(200) {
+        let want = (2.0 * std::f32::consts::PI * 500.0 * n as f32 / 16_000.0).sin();
+        assert!((got - want).abs() < 0.05, "24k sample {n}: {got} vs {want}");
+    }
+    let tone_44k = super::to_model_rate(&tone_24k, 44_100).unwrap();
+    assert_eq!(tone_44k.len(), 871);
+    assert!(super::to_model_rate(&tone, 0).is_err());
 }
 
 #[test]

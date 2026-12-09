@@ -22,8 +22,9 @@ const image = canonical(SHARE_IMAGE.path);
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#0d0f10" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#0d0f10" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f6f7f8" media="(prefers-color-scheme: light)" />
     <title>{title}</title>
     <meta name="description" content={description} />
     {noindex && <meta name="robots" content="noindex" />}
@@ -43,7 +44,7 @@ const image = canonical(SHARE_IMAGE.path);
     <meta name="twitter:card" content="summary_large_image" />
     {structured !== undefined && <script type="application/ld+json" set:html={jsonLd(structured)} />}
   </head>
-  <body>
+  <body class="page">
     <a class="skip" href="#main">Skip to content</a>
 
     <Header />

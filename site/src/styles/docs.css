@@ -326,7 +326,7 @@
 .prose {
   font-size: 15.5px;
   line-height: 1.62;
-  color: oklch(0.86 0.006 240);
+  color: var(--prose);
 }
 
 .prose > :first-child {
@@ -925,12 +925,12 @@
   border-radius: var(--radius-lg);
   background: var(--panel);
   color: var(--ink);
-  box-shadow: 0 24px 80px oklch(0 0 0 / 0.65);
+  box-shadow: var(--shadow-dialog);
   overflow: hidden;
 }
 
 .docs-search-dialog::backdrop {
-  background: oklch(0 0 0 / 0.65);
+  background: var(--scrim);
   backdrop-filter: blur(4px);
 }
 

@@ -48,6 +48,18 @@ const NATIVE: &[Native] = &[
         files: &[],
     },
     Native {
+        name: "Cohere Transcribe 2 Nano",
+        license: "Apache-2.0",
+        url: "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano",
+        files: &[],
+    },
+    Native {
+        name: "Cohere Transcribe 2",
+        license: "Apache-2.0",
+        url: "https://huggingface.co/CohereLabs/cohere-transcribe-2.0",
+        files: &[],
+    },
+    Native {
         name: "FFmpeg 9.0.2",
         license: "LGPL-2.1-or-later",
         url: "https://ffmpeg.org/",

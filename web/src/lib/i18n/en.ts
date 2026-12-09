@@ -1,6 +1,7 @@
 /** The English text, the source every other language is checked against. */
 export const en = {
   "library.section": "Library section",
+  "library.learn": "Learn",
   "library.templates": "Templates",
   "library.examples": "Examples",
   "library.presets": "Presets",
