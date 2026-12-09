@@ -22,7 +22,7 @@ pub fn validate(
     validate_shared(delta, caps)
 }
 
-/// `delta` with its gain held to the range the analyser has, so a patch saved under a wider
+/// `delta` with its gain held to the range the device has, so a patch saved under a wider
 /// one still applies.
 #[must_use]
 pub fn within(delta: &DeviceSettings, caps: &Capabilities) -> DeviceSettings {

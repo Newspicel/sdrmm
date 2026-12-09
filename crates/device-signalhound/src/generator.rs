@@ -195,6 +195,7 @@ impl SdrDevice for SignalHoundGenerator {
 
     /// The generator takes each setting at once, also while it sends.
     fn apply(&mut self, delta: &DeviceSettings) -> Result<(), DeviceError> {
+        let delta = &settings::within(delta, &self.capabilities);
         self.validate(delta)?;
         let changed = settings::changes(delta, &self.settings);
         let (api, handle) = (self.port.api.clone(), self.port.handle);
@@ -468,7 +469,6 @@ mod tests {
         let (bench, mut device) = opened();
         bench.output().take_sent();
         let refused = [
-            gain(11.0),
             DeviceSettings {
                 center_hz: Some(10e6),
                 ..DeviceSettings::default()
@@ -485,6 +485,22 @@ mod tests {
             ));
         }
         assert!(bench.output().take_sent().is_empty());
+    }
+
+    #[test]
+    fn a_level_past_the_range_is_held_to_its_end() {
+        let (bench, mut device) = opened();
+        bench.output().take_sent();
+        device.apply(&gain(11.0)).expect("a level above the range");
+        assert_eq!(device.settings().gain(LEVEL), Some(LEVEL_MAX_DBM));
+        device
+            .apply(&gain(-130.0))
+            .expect("a level below the range");
+        assert_eq!(device.settings().gain(LEVEL), Some(LEVEL_MIN_DBM));
+        assert_eq!(
+            bench.output().take_sent(),
+            vec![Sent::Level(LEVEL_MAX_DBM), Sent::Level(LEVEL_MIN_DBM)]
+        );
     }
 
     #[test]
