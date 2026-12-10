@@ -136,6 +136,7 @@ fn read(body: &[u8], suffix_idx: usize, crc_ok: bool, parity_errors: u32) -> Aca
     let min = msg_num
         .as_deref()
         .and_then(crate::acars::min::split_downlink);
+    let app = appdec.app_value(downlink);
     AcarsBlock {
         min,
         oooi: appdec.oooi,
@@ -155,7 +156,7 @@ fn read(body: &[u8], suffix_idx: usize, crc_ok: bool, parity_errors: u32) -> Aca
             more_to_come: ch[suffix_idx] == ETB,
             reassembled: false,
             assstat: None,
-            app: appdec.app.and_then(|a| serde_json::to_value(a).ok()),
+            app,
             vdl2_link: None,
         },
         downlink,
@@ -235,9 +236,35 @@ mod tests {
         assert_eq!(b.core.tail.as_deref(), Some("VT-ANB"));
         assert_eq!(b.core.label, "B6");
         assert_eq!(b.core.flight.as_deref(), Some("AI0142"));
+        assert!(b.position.is_some(), "the report's own position");
         let app = b.core.app.expect("ADS-C app should decode");
-        assert_eq!(app["app"], "adsc");
+        assert_eq!(app["app"], "adsc", "the app keeps the position it carries");
         assert_eq!(app["crc_ok"], true);
+    }
+
+    #[test]
+    fn free_text_position_kept_on_downlinks_only() {
+        let text = "POSN43312W123174,EASON,215754,370,EBINY,220601,ELENN,M48,02216,185/TS215754,0921227A40";
+        let down = build(
+            '2',
+            "N123AB",
+            None,
+            "H1",
+            '4',
+            Some("D01A"),
+            Some("AS0123"),
+            text,
+            false,
+        );
+        let app = parse(&down).unwrap().core.app.expect("position decodes");
+        assert!((app["position"]["latitude"].as_f64().unwrap() - 43.52).abs() < 1e-3);
+        assert!((app["position"]["longitude"].as_f64().unwrap() + 123.29).abs() < 1e-3);
+        let up = build('2', "N123AB", None, "H1", 'A', None, None, text, false);
+        let app = parse(&up).unwrap().core.app;
+        assert!(
+            app.as_ref().and_then(|a| a.get("position")).is_none(),
+            "{app:?}"
+        );
     }
 
     #[test]

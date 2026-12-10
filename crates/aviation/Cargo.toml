@@ -21,6 +21,9 @@ serde.workspace = true
 serde_json.workspace = true
 flate2.workspace = true
 
+[build-dependencies]
+serde_json.workspace = true
+
 [dev-dependencies]
 sdrmm-test-support = { workspace = true, features = ["xng"] }
 xng-acars.workspace = true

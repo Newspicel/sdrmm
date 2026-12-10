@@ -40,10 +40,13 @@ impl Options {
     pub(crate) fn fitting(limits: &wgpu::Limits) -> Self {
         let shared = limits.max_compute_workgroup_storage_size as usize / size_of::<[f32; 2]>();
         let threads = MAX_THREADS.min(limits.max_compute_invocations_per_workgroup as usize);
-        let span = prev_power_of_two(shared)
-            .min(MAX_TILE)
-            .min(threads * 16)
-            .max(MIN_SIZE);
+        let largest = prev_power_of_two(shared);
+        let fitting = if shader::padded(largest) > shared {
+            largest / 2
+        } else {
+            largest
+        };
+        let span = fitting.min(MAX_TILE).min(threads * 16).max(MIN_SIZE);
         Self {
             radix: 16,
             span,

@@ -7,6 +7,8 @@ use super::*;
 use sdrmm_decoder_test_support::xng;
 use sdrmm_decoder_test_support::{run_events, settings};
 
+mod traffic;
+
 struct Noise(u64);
 
 impl Noise {
@@ -98,7 +100,7 @@ fn xid_frame() -> Vec<u8> {
 fn cpdlc_clnp() -> Vec<u8> {
     let apdu = sdrmm_aviation::cpdlc::atn::build_downlink_wilco_for_test();
     let mut cotp = vec![0x04, 0xF0, 0x00, 0x01, 0x80];
-    cotp.extend(apdu);
+    cotp.extend(sdrmm_aviation::cpdlc::atn::fully_encoded(&apdu));
     let mut clnp = vec![0x81, 15, 1, 0x3F, 0x1C, 0x00, 0x00, 0x00, 0x00];
     clnp.extend([2, 0x47, 0x01, 2, 0x47, 0x02]);
     clnp.extend(cotp);

@@ -1,0 +1,379 @@
+{
+  "version": 1,
+  "note": "Hand-written, anonymized maintenance report fixtures (round 6, 2026-12-08). Tails, flights and serials are made up; layouts follow production messages. Shared by acars-decoder-typescript lib/utils/testdata, xng crates/xng-acars/tests/fixtures and event-digger pkg/maintenance/testdata: change them together. 'ports' lists the implementations that read the case; expect null means no report. Times are seconds since the epoch (UTC).",
+  "cases": [
+    {
+      "name": "qantas_r86_apu_usage",
+      "description": "Qantas A330 APU usage (R86/A33086) without the digit line; APU USAGE is hours:minutes:seconds since new",
+      "ports": ["ts", "xng", "go"],
+      "text": "R86/A33086,1,1\r\nAPU USAGE\r\nACID    FLT NO   TIME     DATE    FROM TO   FLT CNT SW VER\r\n.VH-XQA QFA99    05:59:09 26DEC08 YMML WSSS 290     C00010\r\nTAT   ASN   ACYC  APU USAGE\r\n20.8  1234  16000 22042:43:55\r\n",
+      "expect": {
+        "family": "airbus_acms",
+        "report": "REP086",
+        "name": "APU Usage Report",
+        "aircraft_type": "A330",
+        "part": 1,
+        "parts": 1,
+        "tail": "VH-XQA",
+        "flight": "QFA99",
+        "departure": "YMML",
+        "arrival": "WSSS",
+        "timestamp": 1796709549,
+        "apu": {
+          "serial": "1234",
+          "cycles": 16000,
+          "hours": 22042
+        }
+      }
+    },
+    {
+      "name": "qantas_r86_apu_usage_cut",
+      "description": "The same report cut before the APU usage value",
+      "ports": ["ts", "xng", "go"],
+      "text": "R86/A33086,1,1\r\nAPU USAGE\r\nACID    FLT NO   TIME     DATE    FROM TO   FLT CNT SW VER\r\n.VH-XQA QFA99    05:59:09 26DEC08 YMML WSSS 290     C00010\r\nTAT   ASN   ACYC  APU USAGE\r\n20.8  1234  16000",
+      "expect": {
+        "family": "airbus_acms",
+        "report": "REP086",
+        "name": "APU Usage Report",
+        "tail": "VH-XQA",
+        "flight": "QFA99",
+        "departure": "YMML",
+        "arrival": "WSSS",
+        "timestamp": 1796709549,
+        "apu": {
+          "serial": "1234",
+          "cycles": 16000
+        }
+      }
+    },
+    {
+      "name": "a330_r02_no_digit_line",
+      "description": "A330 wrapped report sent without its digit line; the C1 line gives tail, time and route",
+      "ports": ["ts", "xng"],
+      "text": "R02/A33002,1,1\r\nC1,.D-AXXA,26DEC08,04.26.25,KATL,EDDF,DLH999 ,5000,898\r\nC2,001,06.0,000000,D1033RR04C0LH09,000,000,000\r\nC3,-41.0,39002,0.798,111,1.11,111,10,0,01,111,1.08,X\r\n",
+      "expect": {
+        "family": "airbus_acms",
+        "report": "REP002",
+        "aircraft_type": "A330",
+        "part": 1,
+        "parts": 1,
+        "tail": "D-AXXA",
+        "departure": "KATL",
+        "arrival": "EDDF",
+        "timestamp": 1796703985
+      }
+    },
+    {
+      "name": "engine_202_takeoff",
+      "description": "Engine report <202>: tail and flight run together, phase, counter, DDMMYY hhmmss, route",
+      "ports": ["ts", "xng", "go"],
+      "text": "<202>JEG 8\r\n A7-XQCQTR99C TI 440081226042419HKJKHKJK18104\r\n 27 5047 30)10)346406 191 1700BSM5970430005\r\n",
+      "expect": {
+        "family": "engine_report",
+        "report": "202",
+        "name": "Engine Report <202>",
+        "tail": "A7-XQC",
+        "flight": "QTR99C",
+        "phase": "TI",
+        "departure": "HKJK",
+        "arrival": "HKJK",
+        "timestamp": 1796703859
+      }
+    },
+    {
+      "name": "engine_301_takeoff",
+      "description": "Engine report <301> with the counter digit on the next line",
+      "ports": ["ts", "xng", "go"],
+      "text": "<301>JER9\r\n1 G-VXXXVIR99F TA 229071226190524FACTEGLL 233 -33968\r\n185992762251VAA5AACMF0014\r\n",
+      "expect": {
+        "family": "engine_report",
+        "report": "301",
+        "name": "Engine Report <301>",
+        "tail": "G-VXXX",
+        "flight": "VIR99F",
+        "phase": "TA",
+        "departure": "FACT",
+        "arrival": "EGLL",
+        "timestamp": 1796670324
+      }
+    },
+    {
+      "name": "engine_340_cruise",
+      "description": "Engine report <340> with a space before the route",
+      "ports": ["ts", "xng", "go"],
+      "text": "<340>NER9\r\n1 G-VXXXVIR99F ER 229071226195325 FACTEGLL 31141VAA5AACMF0014\r\n.....................................\r\nER-30170 18219 32999 -60302 262 -393\r\n",
+      "expect": {
+        "family": "engine_report",
+        "report": "340",
+        "tail": "G-VXXX",
+        "flight": "VIR99F",
+        "phase": "ER",
+        "departure": "FACT",
+        "arrival": "EGLL",
+        "timestamp": 1796673205
+      }
+    },
+    {
+      "name": "engine_310_route_first",
+      "description": "Engine report <310>: route and time first, then the counter and phase",
+      "ports": ["ts", "xng", "go"],
+      "text": "<310>JEG\r\n10 PH-XKOKLM999 HTDAEHAM071226210810 420TO459538\r\n 7 2111088166 290 -6878 39203 452KLM3778ACK038\r\n",
+      "expect": {
+        "family": "engine_report",
+        "report": "310",
+        "tail": "PH-XKO",
+        "flight": "KLM999",
+        "phase": "TO",
+        "departure": "HTDA",
+        "arrival": "EHAM",
+        "timestamp": 1796677690
+      }
+    },
+    {
+      "name": "engine_370_route_first",
+      "description": "Engine report <370> (Boeing 747 freighter)",
+      "ports": ["ts", "xng", "go"],
+      "text": "<370>FEG 9\r\nB-999XDKH9999 ZSPDEGCC081226055544 229DC399247\r\n 17 41421894310 72 53592 -2091 1360DKH46ACMF000841131\r\n",
+      "expect": {
+        "family": "engine_report",
+        "report": "370",
+        "tail": "B-999X",
+        "flight": "DKH9999",
+        "phase": "DC",
+        "departure": "ZSPD",
+        "arrival": "EGCC",
+        "timestamp": 1796709344
+      }
+    },
+    {
+      "name": "emirates_ss0340",
+      "description": "Emirates 777 ACMS SS0340: tail, flight, route, DDMMYY hhmmss, phase",
+      "ports": ["ts", "xng"],
+      "text": "SS0340F_716\r\nA6-XGJ UAE999OMDBFSIA081226055902ER\r\n 28833993831-1038143643168BSM79967A21\r\n7702301404 5501081226 055901\r\n",
+      "expect": {
+        "family": "boeing_acms",
+        "report": "SS0340",
+        "tail": "A6-XGJ",
+        "flight": "UAE999",
+        "phase": "ER",
+        "departure": "OMDB",
+        "arrival": "FSIA",
+        "timestamp": 1796709542
+      }
+    },
+    {
+      "name": "emirates_ss0340_no_date",
+      "description": "SS0340 whose date field is not a date (24/07/46): no timestamp",
+      "ports": ["ts", "xng"],
+      "text": "SS0340G_240\r\nA6-XFY UAE998ZSPDOMDW240746055855DC\r\n 309 9855556 2475474013166BSM79969A21\r\n",
+      "expect": {
+        "family": "boeing_acms",
+        "report": "SS0340",
+        "tail": "A6-XFY",
+        "flight": "UAE998",
+        "phase": "DC",
+        "departure": "ZSPD",
+        "arrival": "OMDW",
+        "timestamp": null
+      }
+    },
+    {
+      "name": "klm_ahm321",
+      "description": "KLM 787 AHM321: counter and tail run together; no readable date",
+      "ports": ["ts", "xng"],
+      "text": "AHM321AA_218PH-XVA KLM9TR 218HKJKEHAM3164BSM79949\r\n 9200688400 5116101\r\n",
+      "expect": {
+        "family": "boeing_acms",
+        "report": "AHM321",
+        "tail": "PH-XVA",
+        "flight": "KLM9TR",
+        "departure": "HKJK",
+        "arrival": "EHAM",
+        "timestamp": null
+      }
+    },
+    {
+      "name": "aircanada_eb0083",
+      "description": "Air Canada 787 EB0083: phase, counter, DD/MM/YY hh:mm:ss",
+      "ports": ["ts", "xng"],
+      "text": "EB0083AA_9 2\r\nC-XGEIACA9999 PO 13908/12/2605:57:350000000022915\r\n -17810) 3)BSM5A7099005411\r\n",
+      "expect": {
+        "family": "boeing_acms",
+        "report": "EB0083",
+        "tail": "C-XGEI",
+        "flight": "ACA9999",
+        "phase": "PO",
+        "timestamp": 1796709455
+      }
+    },
+    {
+      "name": "alaska_b07b",
+      "description": "Alaska 737 ACMS B07B: tail, flight, route, phase, DDMMYY hhmmss, then a table by altitude (not read)",
+      "ports": ["ts", "xng"],
+      "text": "B07B\r\n4N999AK 2517 KFLLKSEADC081226055654\r\n2837315960A82860A073BCG3B-L200-0003(\r\n -3000 1257411 87 8711 303 304 294 282\r\n -2500 1242811 87 8711 304 306 292 282\r\n",
+      "expect": {
+        "family": "boeing_ahm",
+        "report": "B07B",
+        "tail": "N999AK",
+        "flight": "2517",
+        "phase": "DC",
+        "departure": "KFLL",
+        "arrival": "KSEA",
+        "timestamp": 1796709414
+      }
+    },
+    {
+      "name": "swa_b43c_continued",
+      "description": "Second block of a Southwest B43C cruise report (the head block ends inside OFFOFFAUTO...)",
+      "ports": ["ts", "xng"],
+      "text": "FAUTOAUTOCLOSED110001ON ON \r\n 7831 7888 7884 8776 9697 98276023 6280\r\n 6274 6272 6239 6391 298 301014201535\r\n",
+      "expect": {
+        "family": "boeing_ahm",
+        "report": "B43C",
+        "part": 2
+      }
+    },
+    {
+      "name": "swa_b43c_continued_sublabel",
+      "description": "The same block when the head was sent behind #DFB (four characters later)",
+      "ports": ["ts", "xng"],
+      "text": "SED110001ON ON \r\n 7716 7766 7766 8680 9625 98205941 6130\r\n",
+      "expect": {
+        "family": "boeing_ahm",
+        "report": "B43C",
+        "part": 2
+      }
+    },
+    {
+      "name": "a220_r001",
+      "description": "Delta A220 ACMS R001 (CSV): tail, route, time, date, flight",
+      "ports": ["ts", "xng"],
+      "text": "R001V0106,170300,, N999DU,5318410-07,736000,736001,08490,KSLC,KSTL,04:31:17,2026:12:08,2666 ,000010,120114,5000(05:48:11),/Q,0.17,/S,,,,,,,,,20.180,20.531,1431,1431,63848,63848,71c62,71c42,40050,40050,00",
+      "expect": {
+        "family": "a220_acms",
+        "report": "R001",
+        "tail": "N999DU",
+        "flight": "2666",
+        "departure": "KSLC",
+        "arrival": "KSTL",
+        "timestamp": 1796704277
+      }
+    },
+    {
+      "name": "a220_r715",
+      "description": "JetBlue A220 ACMS R715 ending in a position",
+      "ports": ["ts", "xng"],
+      "text": "R715V0102,180302,, N9999J,5318410-07,737000,737001,00622,KDCA,KBOS,05:59:06,2026:12:08,JBU9999 ,000001,040309,/O,0,1,0.00,18.87,0,0,1,1,38.8533,-77.0425,:",
+      "expect": {
+        "family": "a220_acms",
+        "report": "R715",
+        "tail": "N9999J",
+        "flight": "JBU9999",
+        "departure": "KDCA",
+        "arrival": "KBOS",
+        "timestamp": 1796709546,
+        "latitude": 38.8533,
+        "longitude": -77.0425
+      }
+    },
+    {
+      "name": "embraer_mm",
+      "description": "Embraer E-Jet MM report: hhmmss and MMDD (no year), entries not read",
+      "ports": ["ts", "xng"],
+      "text": "MM0559121208ACB\r\n05065502 361 13\r\n05571114 127 30\r\n",
+      "expect": {
+        "family": "embraer_mm",
+        "report": "MM",
+        "time": "055912",
+        "month": 12,
+        "day": 8
+      }
+    },
+    {
+      "name": "embraer_mm_position",
+      "description": "Embraer MM report with a position (decimal degrees) after the date",
+      "ports": ["ts", "xng"],
+      "text": "MM055846120811854.81313/-1.86531\r\n055641152102 13\r\n",
+      "expect": {
+        "family": "embraer_mm",
+        "report": "MM",
+        "time": "055846",
+        "month": 12,
+        "day": 8,
+        "latitude": 54.81313,
+        "longitude": -1.86531
+      }
+    },
+    {
+      "name": "airfrance_datafuel",
+      "description": "Air France OP DATAFUEL: hhmm and altitude, the fuel values are not named",
+      "ports": ["ts", "xng"],
+      "text": "OP DATAFUEL\r\n0558 36994 2.15 0.7 7700 0 8200 15900 0.834 0.814 0.828 48120 48440 TRUE TRUE -17 527 809",
+      "expect": {
+        "family": "fuel_report",
+        "report": "DATAFUEL",
+        "name": "Fuel Data Report",
+        "time": "055800",
+        "altitude_ft": 36994
+      }
+    },
+    {
+      "name": "airfrance_fuelprobes",
+      "description": "Air France OP FUELPROBES: probe readings, not named",
+      "ports": ["ts", "xng"],
+      "text": "OP FUELPROBES\r\n40 74 80 60 61 16 46 0 0 0 0 0 0 0 0 0\r\n21L22L23L24L25L26L27L28L21R22R23R24R25R26R27R28R\r\n 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\r\n",
+      "expect": {
+        "family": "fuel_report",
+        "report": "FUELPROBES",
+        "name": "Fuel Probes Report"
+      }
+    },
+    {
+      "name": "emirates_doors_page",
+      "description": "Emirates REP512B doors page: open and close times (DD,hh:mm:ss) per door; dots are empty slots",
+      "ports": ["ts", "xng"],
+      "text": "<REP512B PRECESION PILOT REPORT - DOORS PAGE>\r\nDATE:08-12-26\r\nL1 DOOR OPEN   :08,05:12:30 ..,..:..:.. ..,..:..:.. ..,..:..:.. ..,..:..:..\r\nL1 DOOR CLOSED :08,05:40:02 ..,..:..:.. ..,..:..:.. ..,..:..:.. ..,..:..:..\r\nL2 DOOR OPEN   :..,..:..:.. ..,..:..:.. ..,..:..:.. ..,..:..:.. ..,..:..:..\r\n",
+      "expect": {
+        "family": "door_report",
+        "report": "REP512B",
+        "name": "Precesion Pilot Report - Doors Page",
+        "doors": [
+          {
+            "door": "L1",
+            "state": "open",
+            "day": 8,
+            "time": "051230"
+          },
+          {
+            "door": "L1",
+            "state": "closed",
+            "day": 8,
+            "time": "054002"
+          }
+        ]
+      }
+    },
+    {
+      "name": "engine_701_unchanged",
+      "description": "Engine report <701> keeps its own reader (position line)",
+      "ports": ["ts", "xng", "go"],
+      "text": "<701>IEG\r\n A7-XCJQTR99M ER 406081226010057OTHHEDDL4058568 C 50\r\n 380032744860-176 288163 448667 -752 1 4749\r\n",
+      "expect": {
+        "family": "engine_report",
+        "report": "701",
+        "tail": "A7-XCJ",
+        "flight": "QTR99M",
+        "departure": "OTHH",
+        "arrival": "EDDL",
+        "timestamp": 1796691657
+      }
+    },
+    {
+      "name": "not_engine_report",
+      "description": "A <nnn> text without the tail/flight line is not an engine report",
+      "ports": ["ts", "xng", "go"],
+      "text": "<202>JEG 8\r\nHELLO WORLD\r\n",
+      "expect": null
+    }
+  ]
+}

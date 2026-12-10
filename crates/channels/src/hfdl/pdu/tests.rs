@@ -6,7 +6,7 @@ use super::{
     *,
 };
 use crate::hfdl::systable::{GroundStation, GsFrequency, build_gs_record, build_systable_hfnpdus};
-use sdrmm_test_support::xng::without_fields_xng_drops;
+use sdrmm_test_support::xng::{without_app_positions, without_fields_xng_drops};
 
 fn parse(parser: &mut PduParser, payload: &[u8], bps: u32) -> Vec<HfdlEvent> {
     parse_counted(parser, payload, bps).0
@@ -203,7 +203,7 @@ fn spdu_slot_assignment_region_is_surfaced_raw() {
 }
 
 #[test]
-fn spdu_neighbour_frequency_bitmaps_keep_their_own_alignment() {
+fn spdu_station_frequency_bitmaps_keep_their_own_alignment() {
     let mut p = vec![0u8; 64];
     p[1] = 4 | 0x80;
     p[54] = 0x30;
@@ -217,9 +217,118 @@ fn spdu_neighbour_frequency_bitmaps_keep_their_own_alignment() {
     let events = parse_fresh(&with_fcs(p));
     let d = &events[0].details;
     assert_eq!(d["freqs_in_use"], 0x9123);
-    assert_eq!(d["neighbor2"]["gs_id"], 9);
-    assert_eq!(d["neighbor2"]["freqs"], 0x5_A3C7);
-    assert_eq!(d["neighbor3_gs_id"], 0x2B);
+    let status = &d["gs_status"];
+    assert_eq!(status[0]["freqs_bitmap"], 0x9123);
+    assert_eq!(status[1]["gs_id"], 9);
+    assert_eq!(status[1]["utc_sync"], true);
+    assert_eq!(status[1]["freqs_bitmap"], 0x5_A3C7);
+    assert_eq!(status[2]["gs_id"], 0x2B);
+    assert_eq!(status[2]["utc_sync"], false);
+}
+
+fn rev(b: u8) -> u8 {
+    b.reverse_bits()
+}
+
+fn logon_resume_with_frequency_data() -> Vec<u8> {
+    let mut hfnpdu = vec![0xFF, 0xD5];
+    hfnpdu.extend_from_slice(b"ETD75F");
+    hfnpdu.extend_from_slice(&[0u8; 7]);
+    push_gs(&mut hfnpdu, 3, 0b100, 0b101);
+    let mut body = vec![0x4F, rev(0x89), rev(0x64), rev(0x06)];
+    body.extend_from_slice(&hfnpdu);
+    mpdu_downlink(3, 0xFF, &[with_fcs(body)])
+}
+
+fn bare_logon_request() -> Vec<u8> {
+    mpdu_downlink(
+        7,
+        0xFF,
+        &[with_fcs(vec![0xBF, rev(0x76), rev(0xCD), rev(0x43)])],
+    )
+}
+
+fn three_station_squitter() -> Vec<u8> {
+    let mut p = spdu(7, 1069, 52);
+    p[1] &= 0x7F;
+    p[54] = (p[54] & 0x0F) | (0b0100 << 4);
+    p[55] = 0;
+    p[56] = 0;
+    p[57] = 0x80 | 0x11;
+    p[58] = 0b101;
+    p[59] = 0;
+    p[60] = 1 << 4;
+    p[61] = 0x08 | (0b0110 << 4);
+    p[62] = 0;
+    p[63] = 0;
+    with_fcs(p[..64].to_vec())
+}
+
+#[test]
+fn frequency_data_rides_inside_a_logon_resume() {
+    let events = parse_fresh(&logon_resume_with_frequency_data());
+    let logon = find(&events, "logon-resume");
+    assert_eq!(logon.details["icao"], "896406");
+    assert_eq!(logon.details["hfnpdu_follows"], true);
+    let fd = &find(&events, "frequency-data").details;
+    assert_eq!(fd["flight"], "ETD75F");
+    assert_eq!(fd["who"]["icao"], "896406");
+    assert_eq!(fd["who"]["lpdu_type"], 0x4F);
+    let gs = &fd["freq_data"][0];
+    assert_eq!(
+        gs["listening_on_freqs"],
+        json!([{ "id": 0, "freq": 17985.0 }, { "id": 2, "freq": 11184.0 }])
+    );
+    assert_eq!(gs["heard_on_freqs"], json!([{ "id": 2, "freq": 11184.0 }]));
+}
+
+#[test]
+fn a_logon_without_a_trailing_hfnpdu_emits_only_the_logon() {
+    let events = parse_fresh(&bare_logon_request());
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, "logon-request");
+    assert!(events[0].details.get("hfnpdu_follows").is_none());
+}
+
+#[test]
+fn a_squitter_names_three_stations_and_their_frequencies() {
+    let events = parse_fresh(&three_station_squitter());
+    let status = find(&events, "squitter").details["gs_status"].clone();
+    assert_eq!(status.as_array().map(Vec::len), Some(3));
+    assert_eq!(status[0]["gs_id"], 7);
+    assert_eq!(status[0]["utc_sync"], false);
+    assert_eq!(status[0]["freqs"], json!([{ "id": 2, "freq": 8942.0 }]));
+    assert_eq!(status[1]["gs_id"], 17);
+    assert_eq!(
+        status[1]["freqs"],
+        json!([{ "id": 0, "freq": 21955.0 }, { "id": 2, "freq": 13303.0 }])
+    );
+    assert_eq!(status[2]["gs_id"], 1);
+    assert_eq!(status[2]["utc_sync"], true);
+    assert_eq!(
+        status[2]["freqs"],
+        json!([{ "id": 1, "freq": 17919.0 }, { "id": 2, "freq": 13276.0 }])
+    );
+}
+
+#[test]
+fn a_newer_table_heard_on_the_air_names_the_frequencies() {
+    let mut parser = PduParser::new();
+    for pdu in build_systable_hfnpdus(77, &build_gs_record(&riverhead()), 2) {
+        parse(
+            &mut parser,
+            &mpdu_downlink(4, 0xC7, &[lpdu_hfnpdu(&pdu)]),
+            300,
+        );
+    }
+    assert_eq!(parser.system_table().version, 77);
+    let events = parse(
+        &mut parser,
+        &mpdu_downlink(4, 0xC7, &[lpdu_hfnpdu(&frequency_record())]),
+        300,
+    );
+    let gs = &find(&events, "frequency-data").details["freq_data"][0];
+    assert_eq!(gs["heard_on_freqs"], json!([{ "id": 0, "freq": 21931.0 }]));
 }
 
 #[test]
@@ -523,12 +632,16 @@ fn equivalence_corpus() -> Vec<Vec<u8>> {
         mpdu_downlink(4, 0xC7, &[lpdu_hfnpdu(&[0x12, 0x34])]),
         mpdu_downlink(4, 0xC7, &[lpdu_acars(b"\x01broken")]),
         mpdu_downlink(4, 0xC7, &[with_fcs(vec![0x77, 1, 2])]),
+        logon_resume_with_frequency_data(),
+        bare_logon_request(),
+        three_station_squitter(),
     ];
     corpus.extend(
         systable
             .iter()
             .map(|pdu| mpdu_downlink(4, 0xC7, &[lpdu_hfnpdu(pdu)])),
     );
+    corpus.push(mpdu_downlink(4, 0xC7, &[lpdu_hfnpdu(&frequency_record())]));
     corpus
 }
 
@@ -544,12 +657,18 @@ fn parser_matches_xng() {
             assert_eq!(a.kind, b.kind);
             assert_eq!(a.details, b.details);
             assert_eq!(a.raw, b.raw);
-            assert_eq!(
-                serde_json::to_value(&a.acars)
-                    .ok()
-                    .map(without_fields_xng_drops),
-                serde_json::to_value(&b.acars).ok()
-            );
+            let ours = serde_json::to_value(&a.acars)
+                .ok()
+                .map(without_fields_xng_drops);
+            let theirs = serde_json::to_value(&b.acars).ok();
+            let (ours, theirs) = match (ours, theirs) {
+                (Some(ours), Some(theirs)) => {
+                    let (ours, theirs) = without_app_positions(ours, theirs);
+                    (Some(ours), Some(theirs))
+                }
+                pair => pair,
+            };
+            assert_eq!(ours, theirs);
         }
     }
 }

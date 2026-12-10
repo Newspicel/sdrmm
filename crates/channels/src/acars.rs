@@ -334,9 +334,10 @@ impl Framer {
             .flatten();
         let mut decoded = decode(&parsed.core.label, &text, parsed.downlink);
         if let Some(pdu) = file {
-            decoded.app = Some(AcarsApp::Miam {
-                frame: miam::MiamFrame::SingleTransfer(pdu),
-            });
+            decoded.app = Some(AcarsApp::miam(
+                miam::MiamFrame::SingleTransfer(pdu),
+                parsed.downlink,
+            ));
         }
         message(&parsed, text, &status, &decoded)
     }

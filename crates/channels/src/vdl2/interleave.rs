@@ -211,7 +211,13 @@ fn correct_row(
     ranked.sort_unstable_by(|&a, &b| confidence[b].total_cmp(&confidence[a]).then(a.cmp(&b)));
     let mend = |row: &mut [u8], extra: usize, soft_assisted: bool| {
         let (columns, count) = erased(checks, ranked, extra);
-        let fixed = rs.decode_with_erasures(row, &columns[..count])?;
+        let mut attempt = [0u8; ROW_OCTETS];
+        attempt.copy_from_slice(row);
+        let fixed = rs.decode_with_erasures(&mut attempt, &columns[..count])?;
+        if attempt[data..ROW_DATA_OCTETS].iter().any(|&o| o != 0) {
+            return None;
+        }
+        row.copy_from_slice(&attempt);
         Some(Fixed {
             corrected: (fixed as usize).saturating_sub(unsent),
             soft_assisted,
@@ -353,5 +359,98 @@ mod tests {
         let l = layout(1992 + 24).unwrap();
         assert_eq!((l.rows(), l.data(0), l.data(1)), (2, 249, 3));
         assert_eq!((l.checks(0), l.checks(1)), (6, 2));
+    }
+
+    fn coded_row(real: &[u8], fill: Option<u8>, rs: &ReedSolomon) -> Vec<u8> {
+        let mut full = vec![0u8; ROW_DATA_OCTETS];
+        full[..real.len()].copy_from_slice(real);
+        if let Some(octet) = fill {
+            full[real.len()] = octet;
+        }
+        let mut coded = Vec::with_capacity(ROW_OCTETS);
+        rs.encode(&full, &mut coded);
+        coded
+    }
+
+    /// One row of `real.len()` data octets, all six checks sent, as bits.
+    fn single_row_tx(real: &[u8], coded: &[u8]) -> Vec<u8> {
+        let mut sent = real.to_vec();
+        sent.extend_from_slice(&coded[ROW_DATA_OCTETS..]);
+        bits_of(&sent, sent.len() * 8).collect()
+    }
+
+    fn xorshift(seed: u64) -> impl FnMut() -> u64 {
+        let mut s = seed;
+        move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        }
+    }
+
+    fn random_passes(n: usize, tries: usize, next: &mut impl FnMut() -> u64) -> usize {
+        let rs = vdl2_rs();
+        let nbits = layout(n * 8).unwrap().total_tx_bits;
+        (0..tries)
+            .filter(|_| {
+                let tx: Vec<u8> = (0..nbits).map(|_| (next() & 1) as u8).collect();
+                deinterleave(&tx, n * 8, &rs).is_some()
+            })
+            .count()
+    }
+
+    #[test]
+    fn rejects_correction_into_virtual_fill() {
+        let rs = vdl2_rs();
+        let n = 100;
+        let real = bits_to_octets(&pattern_bits(n * 8, 7));
+        let coded = coded_row(&real, Some(0x5a), &rs);
+        assert!(deinterleave(&single_row_tx(&real, &coded), n * 8, &rs).is_none());
+        let mut next = xorshift(0x9e37_79b9_7f4a_7c15);
+        let passes: usize = [80, 100, 127]
+            .into_iter()
+            .map(|n| random_passes(n, 1000, &mut next))
+            .sum();
+        assert!(passes * 100 <= 3000 * 3, "random pass rate {passes}/3000");
+        let short = random_passes(30, 1000, &mut next);
+        assert!(short <= 200, "n=30 random pass rate {short}/1000");
+    }
+
+    #[test]
+    fn still_corrects_real_errors() {
+        let rs = vdl2_rs();
+        let n = 100;
+        let want = pattern_bits(n * 8, 11);
+        let real = bits_to_octets(&want);
+        let coded = coded_row(&real, None, &rs);
+        let mut bad = real.clone();
+        for p in [3usize, 40, 99] {
+            bad[p] ^= 0xa5;
+        }
+        let (back, fixed) =
+            deinterleave(&single_row_tx(&bad, &coded), n * 8, &rs).expect("3 errors");
+        assert_eq!((back, fixed), (want.clone(), 3));
+        let mut bad = real;
+        for p in [10usize, 50, 70, 90] {
+            bad[p] ^= 0x3c;
+        }
+        let tx = single_row_tx(&bad, &coded);
+        assert!(deinterleave(&tx, n * 8, &rs).is_none());
+        let mut conf = vec![0.0f32; tx.len() / 3 + 1];
+        for o in [10usize, 50] {
+            conf[(o * 8 + 3) / 3] = 0.5;
+        }
+        let read = Read {
+            tx_bits: &tx,
+            sym_conf: &conf,
+            bit_offset: 0,
+            tl_bits: n * 8,
+        };
+        let mut scratch = Scratch::default();
+        let fixed = deinterleave_soft(&read, &rs, Erasures::Doubtful, &mut scratch)
+            .expect("erasure-assisted");
+        assert_eq!(scratch.bits(), want.as_slice());
+        assert!(fixed.soft_assisted);
     }
 }

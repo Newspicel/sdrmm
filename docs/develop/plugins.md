@@ -9,14 +9,14 @@ Drop a `.wasm` into `--plugins-dir` (default `<data>/sdrmm/plugins`). The folder
 
 ```sh
 cargo install cargo-generate
-cargo generate --git https://github.com/newspicel/sdrmm --tag v2.5.1 crates/plugin-example \
-  --name my-plugin --define sdrmm_tag=v2.5.1
+cargo generate --git https://github.com/newspicel/sdrmm --tag v2.5.2 crates/plugin-example \
+  --name my-plugin --define sdrmm_tag=v2.5.2
 cd my-plugin
 cargo build --target wasm32-unknown-unknown --release
 cp target/wasm32-unknown-unknown/release/my_plugin.wasm ~/Library/Application\ Support/sdrmm/plugins/
 ```
 
-Or add `sdrmm-plugin = { git = "https://github.com/newspicel/sdrmm", tag = "v2.5.1" }` to a `cdylib` crate.
+Or add `sdrmm-plugin = { git = "https://github.com/newspicel/sdrmm", tag = "v2.5.2" }` to a `cdylib` crate.
 
 ## SDK traits
 

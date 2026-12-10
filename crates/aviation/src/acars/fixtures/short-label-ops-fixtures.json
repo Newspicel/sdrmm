@@ -1,0 +1,547 @@
+{
+  "description": "OOOI, door and operations reports on short labels, plus ground clock and request acks. Hand-written from the shapes seen in production on 2026-12-08 (flight numbers, times, fleet numbers and figures changed). Shared by acars-decoder-typescript (lib/plugins/Label_Delta_Header.ts, Label_11Through14_OOOI.ts, Label_10_ETA.ts, Label_20_RST.ts, Label_Finnair_Slash.ts, Label_52.ts, Label_2F_PACE.ts, Label_44_PSO.ts, Label_4R_AC.ts), xng (crates/xng-acars/src/short_ops.rs, tests/fixtures) and microservice-event-digger (pkg/handlers/short_ops.go, testdata). Times are hhmm or hhmmss. 'event' names the time the report carries: out, off, on, in, eta, door, apu_off, clock, or null for a report with no event time. 'rejects' must not decode in any port (TypeScript: not decoded, or decoded by another plugin). 'remaining' is what the TypeScript decoder leaves undecoded (the others may differ). Delta short-label header: <DD><HH><label> <origin> <destination><n> [/FN <flight>] then the body; the meanings of the label 24/32/39/44 bodies are not known and stay in remaining. Delta door codes: first letter P passenger, C cargo, G service (galley); second letter O open, C closed.",
+  "cases": [
+    {
+      "name": "Delta label 39 header with an unknown time and TCI",
+      "label": "39",
+      "text": "070539 KATL EDDF8 /FN 0028 0710 /TCI ",
+      "expected": {
+        "decoder": "label-delta-header",
+        "event": null,
+        "time": null,
+        "flight": "28",
+        "departure": "KATL",
+        "arrival": "EDDF",
+        "day": 7,
+        "remaining": "05,8,0710 /TCI"
+      }
+    },
+    {
+      "name": "Delta label 32 header with a runway-like field",
+      "label": "32",
+      "text": "070532 KBOS EHAM9 /FN 0172 22L ",
+      "expected": {
+        "decoder": "label-delta-header",
+        "event": null,
+        "time": null,
+        "flight": "172",
+        "departure": "KBOS",
+        "arrival": "EHAM",
+        "day": 7,
+        "remaining": "05,9,22L"
+      }
+    },
+    {
+      "name": "Delta label 24 header only",
+      "label": "24",
+      "text": "070524 KSEA KLAX7 /FN 1123",
+      "expected": {
+        "decoder": "label-delta-header",
+        "event": null,
+        "time": null,
+        "flight": "1123",
+        "departure": "KSEA",
+        "arrival": "KLAX",
+        "day": 7,
+        "remaining": "05,7"
+      }
+    },
+    {
+      "name": "Delta label 24 header without a flight number",
+      "label": "24",
+      "text": "070524 KMSP KPHX6",
+      "expected": {
+        "decoder": "label-delta-header",
+        "event": null,
+        "time": null,
+        "flight": null,
+        "departure": "KMSP",
+        "arrival": "KPHX",
+        "day": 7,
+        "remaining": "05,6"
+      }
+    },
+    {
+      "name": "Delta label 44 header with three number groups",
+      "label": "44",
+      "text": "070544 KLAX KCVG9 /FN 0412 006801 377214 448519",
+      "expected": {
+        "decoder": "label-delta-header",
+        "event": null,
+        "time": null,
+        "flight": "412",
+        "departure": "KLAX",
+        "arrival": "KCVG",
+        "day": 7,
+        "remaining": "05,9,006801 377214 448519"
+      }
+    },
+    {
+      "name": "Delta label 30 free text",
+      "label": "30",
+      "text": "070530 KJFK LFPG7 /FN 0264 D CAPT READING LIGHT INOP  ",
+      "expected": {
+        "decoder": "label-delta-header",
+        "event": null,
+        "time": null,
+        "flight": "264",
+        "departure": "KJFK",
+        "arrival": "LFPG",
+        "day": 7,
+        "text": "D CAPT READING LIGHT INOP",
+        "remaining": "05,7"
+      }
+    },
+    {
+      "name": "Endeavor label 39 with IATA airports",
+      "label": "39",
+      "text": "070539 BNA LGA3 0625 N ",
+      "expected": {
+        "decoder": "label-delta-header",
+        "event": null,
+        "time": null,
+        "flight": null,
+        "departure": "BNA",
+        "arrival": "LGA",
+        "day": 7,
+        "remaining": "05,3,0625 N"
+      }
+    },
+    {
+      "name": "Republic label 4J passenger door open",
+      "label": "4J",
+      "text": "08054J KLGA KDSM7 /FN 4410 /L1 DOOR OPEN 055912  ",
+      "expected": {
+        "decoder": "label-delta-header",
+        "event": "door",
+        "time": "055912",
+        "flight": "4410",
+        "departure": "KLGA",
+        "arrival": "KDSM",
+        "day": 8,
+        "door": "L1",
+        "door_state": "OPEN",
+        "remaining": "05,7"
+      }
+    },
+    {
+      "name": "Republic label 4J aft cargo door closed",
+      "label": "4J",
+      "text": "08054J KORD KMSN7 /FN 4501 /ACARG DOOR CLSD 055330",
+      "expected": {
+        "decoder": "label-delta-header",
+        "event": "door",
+        "time": "055330",
+        "flight": "4501",
+        "departure": "KORD",
+        "arrival": "KMSN",
+        "day": 8,
+        "door": "ACARG",
+        "door_state": "CLSD",
+        "remaining": "05,7"
+      }
+    },
+    {
+      "name": "Delta label 4J coded passenger door open",
+      "label": "4J",
+      "text": "07054J KATL KMCO6 0412PO055611 PAX LEFT  ",
+      "expected": {
+        "decoder": "label-delta-header",
+        "event": "door",
+        "time": "055611",
+        "flight": "412",
+        "departure": "KATL",
+        "arrival": "KMCO",
+        "day": 7,
+        "door": "PAX LEFT",
+        "door_state": "OPEN",
+        "remaining": "05,6,P"
+      }
+    },
+    {
+      "name": "Delta label 4J coded door with an all-zero /FN",
+      "label": "4J",
+      "text": "07054J KATL KMCO6 /FN 0000 0412CC055640 FWD CARGO",
+      "expected": {
+        "decoder": "label-delta-header",
+        "event": "door",
+        "time": "055640",
+        "flight": "412",
+        "departure": "KATL",
+        "arrival": "KMCO",
+        "day": 7,
+        "door": "FWD CARGO",
+        "door_state": "CLSD",
+        "remaining": "05,6,C"
+      }
+    },
+    {
+      "name": "Delta label 4J coded service door open, no airports",
+      "label": "4J",
+      "text": "08054J 6 0617GO055802 L AFT   ",
+      "expected": {
+        "decoder": "label-delta-header",
+        "event": "door",
+        "time": "055802",
+        "flight": "617",
+        "departure": null,
+        "arrival": null,
+        "day": 8,
+        "door": "L AFT",
+        "door_state": "OPEN",
+        "remaining": "05,6,G"
+      }
+    },
+    {
+      "name": "Delta label 4J coded cargo door closed, no day or flight",
+      "label": "4J",
+      "text": " 054J 6 CC055701 FWD CARGO",
+      "expected": {
+        "decoder": "label-delta-header",
+        "event": "door",
+        "time": "055701",
+        "flight": null,
+        "departure": null,
+        "arrival": null,
+        "day": null,
+        "door": "FWD CARGO",
+        "door_state": "CLSD",
+        "remaining": "05,6,C"
+      }
+    },
+    {
+      "name": "Delta label 4T in gate time",
+      "label": "4T",
+      "text": "07054T KTPA KBOS7 /FN 0745 GPS IN :054410 BSDO :037 IN TIME :055502 ALT GPS IN :055201",
+      "expected": {
+        "decoder": "label-delta-header",
+        "event": "in",
+        "time": "055502",
+        "flight": "745",
+        "departure": "KTPA",
+        "arrival": "KBOS",
+        "day": 7,
+        "remaining": "05,7,GPS IN :054410 BSDO :037 ALT GPS IN :055201"
+      }
+    },
+    {
+      "name": "Republic label 24 one-line IN report",
+      "label": "24",
+      "text": "INN01YX4410/08080559KLGAKDSM055912 61",
+      "expected": {
+        "decoder": "label-11-14-oooi",
+        "event": "in",
+        "time": "055912",
+        "flight": "YX4410",
+        "departure": "KLGA",
+        "arrival": "KDSM",
+        "day": 8,
+        "remaining": "61"
+      }
+    },
+    {
+      "name": "Republic label 23 one-line ON report",
+      "label": "23",
+      "text": "ONN01YX4501/08080557KORDKMSN055718 35",
+      "expected": {
+        "decoder": "label-11-14-oooi",
+        "event": "on",
+        "time": "055718",
+        "flight": "YX4501",
+        "departure": "KORD",
+        "arrival": "KMSN",
+        "day": 8,
+        "remaining": "35"
+      }
+    },
+    {
+      "name": "Air New Zealand label 14 ON report version 02",
+      "label": "14",
+      "text": "ONN020245/08080554NZQNYSSY 055431 10410,08,",
+      "expected": {
+        "decoder": "label-11-14-oooi",
+        "event": "on",
+        "time": "055431",
+        "flight": "0245",
+        "departure": "NZQN",
+        "arrival": "YSSY",
+        "day": 8,
+        "remaining": "10410,08,"
+      }
+    },
+    {
+      "name": "ANA label 11 IN report with the station only",
+      "label": "11",
+      "text": "INN01A080557120561RJCC0554008208A32N",
+      "expected": {
+        "decoder": "label-11-14-oooi",
+        "event": "in",
+        "time": "0554",
+        "flight": "0561",
+        "departure": null,
+        "arrival": "RJCC",
+        "day": 8,
+        "remaining": "008208A32N"
+      }
+    },
+    {
+      "name": "KLM label 10 ETA with a lettered flight",
+      "label": "10",
+      "text": "ETA53A08055901KLM82C LKPREHAM080648EHAM 35",
+      "expected": {
+        "decoder": "label-10-eta",
+        "event": "eta",
+        "time": "0648",
+        "flight": "KLM82C",
+        "departure": "LKPR",
+        "arrival": "EHAM",
+        "day": 8,
+        "remaining": "53,EHAM 35"
+      }
+    },
+    {
+      "name": "KLM label 20 RST report",
+      "label": "20",
+      "text": "RST31A08055744KLM41X EHAMESSA   ",
+      "expected": {
+        "decoder": "label-20-rst",
+        "event": null,
+        "time": null,
+        "flight": "KLM41X",
+        "departure": "EHAM",
+        "arrival": "ESSA",
+        "day": 8,
+        "remaining": "31"
+      }
+    },
+    {
+      "name": "Finnair label 12 OFF report",
+      "label": "12",
+      "text": "/AY1173/OFF01/081226/EFHK/EPKK//2JK0 0601/71/0151/0000/",
+      "expected": {
+        "decoder": "label-finnair-slash",
+        "event": "off",
+        "time": "0601",
+        "flight": "AY1173",
+        "departure": "EFHK",
+        "arrival": "EPKK",
+        "day": 8,
+        "remaining": "2JK0,71/0151/0000/",
+        "date": "2026-12-08"
+      }
+    },
+    {
+      "name": "Finnair label 2D ETA report",
+      "label": "2D",
+      "text": "/FIN7K/ETA01/081226/ESSA/EFHK /EFHK/2JK0 0633//",
+      "expected": {
+        "decoder": "label-finnair-slash",
+        "event": "eta",
+        "time": "0633",
+        "flight": null,
+        "callsign": "FIN7K",
+        "departure": "ESSA",
+        "arrival": "EFHK",
+        "day": 8,
+        "remaining": "2JK0",
+        "date": "2026-12-08"
+      }
+    },
+    {
+      "name": "Label 52 ground clock",
+      "label": "52",
+      "text": "2612082055931  ",
+      "expected": {
+        "decoder": "label-52",
+        "event": "clock",
+        "time": "055931",
+        "date": "2026-12-08",
+        "day": 8,
+        "remaining": ""
+      }
+    },
+    {
+      "name": "Finnair label 2F position request",
+      "label": "2F",
+      "text": "PACEPOSREQ",
+      "expected": {
+        "decoder": "label-2f-pace",
+        "event": null,
+        "time": null,
+        "remaining": ""
+      }
+    },
+    {
+      "name": "JetBlue label 44 push message",
+      "label": "44",
+      "text": "PSO01,080553,MESSAGE, FLT 0712 OK TO PUSH",
+      "expected": {
+        "decoder": "label-44-pso",
+        "event": null,
+        "time": "0553",
+        "day": 8,
+        "text": "FLT 0712 OK TO PUSH",
+        "remaining": ""
+      }
+    },
+    {
+      "name": "Air Canada label 4R OSAFL status report",
+      "label": "4R",
+      "text": "C32AAA 1OSAFL AC0189/07/08 YYZ YEG 152 0556Z 100/0033/0081 A",
+      "expected": {
+        "decoder": "label-4r-ac",
+        "event": null,
+        "time": "0556",
+        "flight": "AC0189",
+        "departure": "YYZ",
+        "arrival": "YEG",
+        "day": 8,
+        "remaining": "C32AAA 1OSAFL,152,100/0033/0081 A"
+      }
+    },
+    {
+      "name": "Air Canada label 4R APU off",
+      "label": "4R",
+      "text": "C32APF 1APUOF 841 0556Z 08/0075/P12",
+      "expected": {
+        "decoder": "label-4r-ac",
+        "event": "apu_off",
+        "time": "0556",
+        "flight": null,
+        "departure": null,
+        "arrival": null,
+        "day": null,
+        "remaining": "C32APF,841,08/0075/P12"
+      }
+    },
+    {
+      "name": "Delta label 4J door name followed by another field",
+      "label": "4J",
+      "text": "07054J KATL KMCO6 0412PO055611 PAX LEFT 99",
+      "expected": {
+        "decoder": "label-delta-header",
+        "event": "door",
+        "time": "055611",
+        "flight": "412",
+        "departure": "KATL",
+        "arrival": "KMCO",
+        "day": 7,
+        "door": "PAX LEFT",
+        "door_state": "OPEN",
+        "remaining": "05,6,P,99"
+      }
+    },
+    {
+      "name": "Delta label 39 with a mixed ICAO and IATA route",
+      "label": "39",
+      "text": "070539 KATL LGA3 /FN 0028",
+      "expected": {
+        "decoder": "label-delta-header",
+        "event": null,
+        "time": null,
+        "flight": "28",
+        "departure": "KATL",
+        "arrival": "LGA",
+        "day": 7,
+        "remaining": "05,3"
+      }
+    },
+    {
+      "name": "Finnair ETA to a station other than the arrival",
+      "label": "2D",
+      "text": "/FIN7K/ETA01/081226/EFHK/EPKK /EKCH/2JK0 0633//",
+      "expected": {
+        "decoder": "label-finnair-slash",
+        "event": "eta",
+        "time": "0633",
+        "flight": null,
+        "callsign": "FIN7K",
+        "departure": "EFHK",
+        "arrival": "EPKK",
+        "day": 8,
+        "date": "2026-12-08",
+        "remaining": "EKCH,2JK0"
+      }
+    },
+    {
+      "name": "Label 52 ground clock on a leap day",
+      "label": "52",
+      "text": "2402294055931",
+      "expected": {
+        "decoder": "label-52",
+        "event": "clock",
+        "time": "055931",
+        "date": "2024-02-29",
+        "day": 29,
+        "remaining": ""
+      }
+    }
+  ],
+  "rejects": [
+    {
+      "why": "hour 24 is not a clock, and the day may not be left out without spaces",
+      "label": "24",
+      "text": "1524 KATL KLAX7 /FN 1123"
+    },
+    {
+      "why": "same, day 23 hour 24",
+      "label": "24",
+      "text": "2324 KATL KLAX1 /FN 0100"
+    },
+    {
+      "why": "label 30 without a day",
+      "label": "30",
+      "text": "1530 7 NOTE"
+    },
+    {
+      "why": "label in the header is not the message label",
+      "label": "24",
+      "text": "070539 KATL EDDF8 /FN 0028"
+    },
+    {
+      "why": "4J body that is not a door report",
+      "label": "4J",
+      "text": "08054J KLGA KDSM7 /FN 4410 SOMETHING ELSE"
+    },
+    {
+      "why": "weekday does not match the date",
+      "label": "52",
+      "text": "2612083055931"
+    },
+    {
+      "why": "31 April does not exist",
+      "label": "52",
+      "text": "2604315055931"
+    },
+    {
+      "why": "29 February 2026 does not exist",
+      "label": "52",
+      "text": "2602297055931"
+    },
+    {
+      "why": "31 February does not exist",
+      "label": "12",
+      "text": "/AY1173/OFF01/310226/EFHK/EPKK//2JK0 0601/71/0151/0000/"
+    },
+    {
+      "why": "29 February 2026 does not exist",
+      "label": "12",
+      "text": "/AY1173/OFF01/290226/EFHK/EPKK//2JK0 0601/71/0151/0000/"
+    },
+    {
+      "why": "days 99 and 00",
+      "label": "24",
+      "text": "INN01YX4410/99000559KLGAKDSM055912"
+    },
+    {
+      "why": "days 99 and 40",
+      "label": "4R",
+      "text": "C32AAA 1OSAFL AC0189/99/40 YYZ YEG 152 0556Z 100/0033/0081 A"
+    },
+    {
+      "why": "days 00 and 32",
+      "label": "4R",
+      "text": "C32AAA 1OSAFL AC0189/00/32 YYZ YEG 152 0556Z 100/0033/0081 A"
+    }
+  ]
+}

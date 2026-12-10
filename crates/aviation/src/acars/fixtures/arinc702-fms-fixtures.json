@@ -1,0 +1,282 @@
+{
+  "description": "ARINC 702 FMS downlinks and uplinks on H1 that the airframes decoders read element by element: RES responses (/AK acknowledged, /AC accepted, the uplink reference after the comma, /DI times on accepted replies), REQ element lists (REQPOS,DT.PR.RP), the /DT destination (airport, runway, predicted fuel at destination in hundreds of pounds, ETA hhmmss, report stimulus kept as sent; the 9-field form adds the distance to destination in nm), PWI winds (/WD cruise winds per waypoint, /CB climb and /DD descent winds as <FL3><dir3><kt3> groups) and LDI takeoff data (/RW per runway: field 8 OAT, 10 wind, 16 V1/VR/V2; then airport and QNH). Texts are hand-written or carry no personal data; flight numbers are replaced with TST. Every text ends in a valid ARINC 702 CRC. Shared by acars-decoder-typescript (lib/utils/arinc_702_helper.ts), xng (crates/xng-acars/src/arinc702.rs) and microservice-event-digger (pkg/handlers/arinc702_fms.go). full: the TypeScript decoder leaves nothing in remaining. Absent groups are null.",
+  "cases": [
+    {
+      "name": "Response acknowledging a wind uplink",
+      "text": "RESPWI/AK,71/TS055921,0812265023",
+      "expected": {
+        "imi": "RESPWI",
+        "full": true,
+        "response": { "code": "AK", "reference": "71", "times": [] },
+        "requested": null,
+        "destination": null,
+        "cruise_winds": null,
+        "climb_winds": null,
+        "descent_winds": null,
+        "takeoff_runways": null,
+        "airport": null,
+        "qnh": null
+      }
+    },
+    {
+      "name": "Response accepting a wind uplink, with /DI times",
+      "text": "RESPWI/AC,55/TS055917,081226/DI055915,055917,055917F626",
+      "expected": {
+        "imi": "RESPWI",
+        "full": true,
+        "response": {
+          "code": "AC",
+          "reference": "55",
+          "times": ["055915", "055917", "055917"]
+        },
+        "requested": null,
+        "destination": null,
+        "cruise_winds": null,
+        "climb_winds": null,
+        "descent_winds": null,
+        "takeoff_runways": null,
+        "airport": null,
+        "qnh": null
+      }
+    },
+    {
+      "name": "Response to a request, three-digit reference",
+      "text": "RESREQ/AK,1158AF6",
+      "expected": {
+        "imi": "RESREQ",
+        "full": true,
+        "response": { "code": "AK", "reference": "115", "times": [] },
+        "requested": null,
+        "destination": null,
+        "cruise_winds": null,
+        "climb_winds": null,
+        "descent_winds": null,
+        "takeoff_runways": null,
+        "airport": null,
+        "qnh": null
+      }
+    },
+    {
+      "name": "Accepted with a zero-padded reference and nothing else",
+      "text": "RESPWI/AC,0858A2F",
+      "expected": {
+        "imi": "RESPWI",
+        "full": true,
+        "response": { "code": "AC", "reference": "085", "times": [] },
+        "requested": null,
+        "destination": null,
+        "cruise_winds": null,
+        "climb_winds": null,
+        "descent_winds": null,
+        "takeoff_runways": null,
+        "airport": null,
+        "qnh": null
+      }
+    },
+    {
+      "name": "Acknowledgement with an unknown value before the comma",
+      "text": "RESPWI/AK2612083500,710FA9",
+      "expected": {
+        "imi": "RESPWI",
+        "full": false,
+        "response": { "code": "AK", "reference": "71", "times": [] },
+        "requested": null,
+        "destination": null,
+        "cruise_winds": null,
+        "climb_winds": null,
+        "descent_winds": null,
+        "takeoff_runways": null,
+        "airport": null,
+        "qnh": null
+      }
+    },
+    {
+      "name": "Position request naming the elements wanted",
+      "text": "REQPOS,DT.PR.RPC8E5",
+      "expected": {
+        "imi": "REQPOS",
+        "full": true,
+        "response": null,
+        "requested": ["DT", "PR", "RP"],
+        "destination": null,
+        "cruise_winds": null,
+        "climb_winds": null,
+        "descent_winds": null,
+        "takeoff_runways": null,
+        "airport": null,
+        "qnh": null
+      }
+    },
+    {
+      "name": "Progress report with report stimulus and empty /CA",
+      "text": "PRG/DTKLAX,25L,71,062920,042/FNTST710/CA/TS055911,081226795D",
+      "expected": {
+        "imi": "PRG",
+        "full": false,
+        "response": null,
+        "requested": null,
+        "destination": {
+          "airport": "KLAX",
+          "runway": "25L",
+          "fuel_lb": 7100,
+          "eta": "062920",
+          "distance_nm": null,
+          "report_stimulus": "042"
+        },
+        "cruise_winds": null,
+        "climb_winds": null,
+        "descent_winds": null,
+        "takeoff_runways": null,
+        "airport": null,
+        "qnh": null
+      }
+    },
+    {
+      "name": "Progress report with /TS first",
+      "text": "PRG/TS055901,081226/DTEGLL,27L,1215,070001,116/FNTST39JA495",
+      "expected": {
+        "imi": "PRG",
+        "full": true,
+        "response": null,
+        "requested": null,
+        "destination": {
+          "airport": "EGLL",
+          "runway": "27L",
+          "fuel_lb": 121500,
+          "eta": "070001",
+          "distance_nm": null,
+          "report_stimulus": "116"
+        },
+        "cruise_winds": null,
+        "climb_winds": null,
+        "descent_winds": null,
+        "takeoff_runways": null,
+        "airport": null,
+        "qnh": null
+      }
+    },
+    {
+      "name": "Progress report, 9-field destination with distance and position",
+      "text": "PRG/DT,KMDW,31R,62,031854,524,N38584W077333,171,732B3C",
+      "expected": {
+        "imi": "PRG",
+        "full": false,
+        "response": null,
+        "requested": null,
+        "destination": {
+          "airport": "KMDW",
+          "runway": "31R",
+          "fuel_lb": 6200,
+          "eta": "031854",
+          "distance_nm": 524,
+          "report_stimulus": "73"
+        },
+        "cruise_winds": null,
+        "climb_winds": null,
+        "descent_winds": null,
+        "takeoff_runways": null,
+        "airport": null,
+        "qnh": null
+      }
+    },
+    {
+      "name": "Position report with a blank-padded destination fuel",
+      "text": "POSN24449E057076,ASNIB,055916,280,MENSA,060403,LUBAT,M27,26878,321/DTOBBI,30R, 21,070428,/TS055916,081226A742",
+      "expected": {
+        "imi": "POS",
+        "full": true,
+        "response": null,
+        "requested": null,
+        "destination": {
+          "airport": "OBBI",
+          "runway": "30R",
+          "fuel_lb": 2100,
+          "eta": "070428",
+          "distance_nm": null,
+          "report_stimulus": null
+        },
+        "cruise_winds": null,
+        "climb_winds": null,
+        "descent_winds": null,
+        "takeoff_runways": null,
+        "airport": null,
+        "qnh": null
+      }
+    },
+    {
+      "name": "Wind uplink with cruise, descent and climb winds",
+      "text": "PWI/WD350,HECTO,277055,350M45.STILE,269059,350M45/DD300250067.238257052.175260040:,,,,/CB300246040.24024601751A4",
+      "expected": {
+        "imi": "PWI",
+        "full": true,
+        "response": null,
+        "requested": null,
+        "destination": null,
+        "cruise_winds": [
+          {
+            "fl": 350,
+            "waypoint": "HECTO",
+            "direction": 277,
+            "speed": 55,
+            "temperature": -45
+          },
+          {
+            "fl": 350,
+            "waypoint": "STILE",
+            "direction": 269,
+            "speed": 59,
+            "temperature": -45
+          }
+        ],
+        "climb_winds": [
+          { "fl": 300, "direction": 246, "speed": 40 },
+          { "fl": 240, "direction": 246, "speed": 17 }
+        ],
+        "descent_winds": [
+          { "fl": 300, "direction": 250, "speed": 67 },
+          { "fl": 238, "direction": 257, "speed": 52 },
+          { "fl": 175, "direction": 260, "speed": 40 }
+        ],
+        "takeoff_runways": null,
+        "airport": null,
+        "qnh": null
+      }
+    },
+    {
+      "name": "Takeoff data for two runways",
+      "text": "LDI/RW35R,S,P18,,0,,1774,,P6,U03,260017,2,01,0,,,158163168,,,.17R,C,P02,,0,,1774,,P6,D01,260017,2,01,0,,,157163168:CYYC,H1008,,,/CG207A235",
+      "expected": {
+        "imi": "LDI",
+        "full": false,
+        "response": null,
+        "requested": null,
+        "destination": null,
+        "cruise_winds": null,
+        "climb_winds": null,
+        "descent_winds": null,
+        "takeoff_runways": [
+          {
+            "runway": "35R",
+            "oat": 6,
+            "wind_direction": 260,
+            "wind_speed": 17,
+            "v1": 158,
+            "vr": 163,
+            "v2": 168
+          },
+          {
+            "runway": "17R",
+            "oat": 6,
+            "wind_direction": 260,
+            "wind_speed": 17,
+            "v1": 157,
+            "vr": 163,
+            "v2": 168
+          }
+        ],
+        "airport": "CYYC",
+        "qnh": { "value": 1008, "unit": "hPa" }
+      }
+    }
+  ]
+}

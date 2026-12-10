@@ -29,7 +29,39 @@ const GRAY_INV: [(u8, u8, u8); 8] = [
 const CORR_THRESHOLD: f32 = 0.6;
 const FIT_COST_MAX: f32 = 0.25;
 const ENERGY_FACTOR: f32 = 12.0;
+/// The dropout gate's block, in symbols: short enough that a false lock whose tail decays into
+/// silence is caught within a block or two, not at the length its header claims.
+const DROPOUT_BLOCK_SYMS: u32 = 32;
+/// A collection is abandoned once `DROPOUT_BLOCKS` blocks in a row average below this many
+/// times the hunt's noise floor at lock. Real bursts measured at least 29 times it; tail and
+/// noise locks sit within 1 to 2 times it.
+const DROPOUT_RATIO: f32 = 8.0;
+const DROPOUT_BLOCKS: u32 = 2;
 const NOISE_ALPHA: f32 = 1e-4;
+/// Channel samples per noise floor block: a 5 ms gap between bursts holds several.
+const FLOOR_BLOCK: usize = 64;
+/// The floor reads every fourth sample: the channel is oversampled about five times against
+/// its noise bandwidth.
+const FLOOR_STEP: usize = 4;
+/// The window of block means the reference floor is a low percentile of.
+const FLOOR_WINDOW_S: f64 = 1.0;
+/// The reference floor stays on noise while more than this share of the window is idle.
+const FLOOR_PERCENTILE: f64 = 0.05;
+/// The tracking floor's ceiling over the reference: it engages only when bursts have dragged
+/// the tracking floor toward their own power.
+const FLOOR_CEILING_RATIO: f32 = 8.0;
+/// The blocks whose minimum seeds the tracking floor, so a cold start does not hunt noise.
+const FLOOR_SEED_BLOCKS: usize = 8;
+/// A seed this far above the later reference floor was taken on a transmission: the stream
+/// opened on a burst, and is hunted again.
+const STARTUP_SIGNAL_RATIO: f32 = 4.0;
+/// How long the startup samples are kept for that second hunt: past the longest burst a
+/// header may announce.
+const STARTUP_RETAIN_S: f64 = 0.6;
+/// The floor histogram: 0.25 dB bins over -160 to +40 dB.
+const FLOOR_BINS_PER_DB: f32 = 4.0;
+const FLOOR_DB_MIN: f32 = -160.0;
+const FLOOR_BINS: usize = 800;
 const INITIAL_NOISE: f32 = 1e-6;
 const DIFFERENTIAL_GAIN: f32 = 0.1;
 const MAX_TL_BITS: u32 = 16_000;
@@ -72,7 +104,7 @@ const RECOVERY: Strategy = Strategy {
 const XNG: Strategy = Strategy {
     profiles: &[Detector::Differential],
     ladder: &[Erasures::Doubtful],
-    fcs_arbitrates: false,
+    fcs_arbitrates: true,
     header_doubts: 0,
 };
 
@@ -133,6 +165,11 @@ struct Collecting {
     points: Vec<Complex<f32>>,
     scr: Prbs,
     length: Option<BurstLength>,
+    /// The dropout gate: the power of the block so far, its symbols, and the low blocks in a
+    /// row.
+    dropout_energy: f32,
+    dropout_syms: u32,
+    dropout_low_run: u32,
     /// Other readings of the header, the next to try last.
     fallbacks: Vec<BurstLength>,
 }
@@ -144,6 +181,26 @@ struct BurstLength {
 }
 
 impl Collecting {
+    /// Adds one symbol's power to the dropout gate: true once the burst has faded to the
+    /// noise its lock heard for `DROPOUT_BLOCKS` blocks. A real burst holds its power to the
+    /// end; a false lock that passed the header's FEC does not.
+    fn faded(&mut self, s: Complex<f32>) -> bool {
+        self.dropout_energy += s.norm_sqr();
+        self.dropout_syms += 1;
+        if self.dropout_syms < DROPOUT_BLOCK_SYMS {
+            return false;
+        }
+        let mean = self.dropout_energy / DROPOUT_BLOCK_SYMS as f32;
+        self.dropout_low_run = if mean < DROPOUT_RATIO * self.lock.noise {
+            self.dropout_low_run + 1
+        } else {
+            0
+        };
+        self.dropout_energy = 0.0;
+        self.dropout_syms = 0;
+        self.dropout_low_run >= DROPOUT_BLOCKS
+    }
+
     /// Buffers with room for the longest burst, so reading one allocates nothing.
     fn roomy() -> Self {
         let bits = longest_burst().map_or(0, |length| length.total_bits);
@@ -153,6 +210,7 @@ impl Collecting {
                 uw_pos: 0.0,
                 theta: 0.0,
                 phase: 0.0,
+                noise: 0.0,
             },
             profile: 0,
             uw_start: 0.0,
@@ -169,6 +227,9 @@ impl Collecting {
             points: Vec::with_capacity(symbols),
             scr: scrambler(),
             length: None,
+            dropout_energy: 0.0,
+            dropout_syms: 0,
+            dropout_low_run: 0,
             fallbacks: Vec::with_capacity(MOST_READINGS),
         }
     }
@@ -186,6 +247,9 @@ impl Collecting {
         self.points.clear();
         self.scr = scrambler();
         self.length = None;
+        self.dropout_energy = 0.0;
+        self.dropout_syms = 0;
+        self.dropout_low_run = 0;
         self.fallbacks.clear();
     }
 }
@@ -203,12 +267,129 @@ fn longest_burst() -> Option<BurstLength> {
 enum Collected {
     Pending,
     BadHeader,
+    Faded,
     Complete(BurstLength),
 }
 
 enum State {
     Hunt,
     Collect(Box<Collecting>),
+}
+
+/// Whether samples hunted against the floor's startup seed may need hunting again.
+#[derive(Clone, Copy)]
+enum Startup {
+    /// No seed yet: the gate is still open.
+    Seeding,
+    /// Seeded while the hunt stood at `from`: samples from there on are kept until the seed
+    /// proves to be noise, ages out, or proves to be signal and they are hunted again.
+    Watching {
+        seed: f32,
+        from: f64,
+    },
+    Settled,
+}
+
+/// A dip-robust reference noise floor: a low percentile of block mean powers over the last
+/// `FLOOR_WINDOW_S`. Block means drop the deep single-sample dips a minimum would catch, and
+/// the percentile ignores bursts. Means live in a ring and a log histogram, so a block costs
+/// one increment and one decrement. Exactly zero samples, a zero-padded start, are skipped.
+struct NoiseFloor {
+    block_sum: f32,
+    block_len: usize,
+    /// The input position modulo `FLOOR_STEP`, keeping the subsample grid across blocks.
+    phase: usize,
+    /// Each completed block's histogram bin, in arrival order.
+    ring: Box<[u16]>,
+    next: usize,
+    filled: usize,
+    hist: Box<[u32]>,
+    seed_min: f32,
+    /// The tracking floor's seed, until taken.
+    seed: Option<f32>,
+    /// The percentile, in linear power, once `FLOOR_SEED_BLOCKS` blocks are in.
+    value: Option<f32>,
+    /// Exact zero samples read since the seed was taken.
+    silent_samples: usize,
+}
+
+impl NoiseFloor {
+    fn new(channel_rate: f64) -> Self {
+        let blocks = (FLOOR_WINDOW_S * channel_rate / FLOOR_BLOCK as f64)
+            .ceil()
+            .max(1.0) as usize;
+        Self {
+            block_sum: 0.0,
+            block_len: 0,
+            phase: 0,
+            ring: vec![0; blocks].into_boxed_slice(),
+            next: 0,
+            filled: 0,
+            hist: vec![0; FLOOR_BINS].into_boxed_slice(),
+            seed_min: f32::MAX,
+            seed: None,
+            value: None,
+            silent_samples: 0,
+        }
+    }
+
+    fn push(&mut self, input: &[Complex<f32>]) {
+        let start = (FLOOR_STEP - self.phase) % FLOOR_STEP;
+        for x in input.iter().skip(start).step_by(FLOOR_STEP) {
+            let p = x.norm_sqr();
+            if p == 0.0 {
+                if self.filled >= FLOOR_SEED_BLOCKS {
+                    self.silent_samples += 1;
+                }
+                continue;
+            }
+            self.block_sum += p;
+            self.block_len += 1;
+            if self.block_len == FLOOR_BLOCK / FLOOR_STEP {
+                self.complete_block();
+            }
+        }
+        self.phase = (self.phase + input.len()) % FLOOR_STEP;
+        self.refresh();
+    }
+
+    fn complete_block(&mut self) {
+        let mean = self.block_sum / (FLOOR_BLOCK / FLOOR_STEP) as f32;
+        self.block_sum = 0.0;
+        self.block_len = 0;
+        if self.filled < FLOOR_SEED_BLOCKS {
+            self.seed_min = self.seed_min.min(mean);
+            if self.filled + 1 == FLOOR_SEED_BLOCKS {
+                self.seed = Some(self.seed_min);
+            }
+        }
+        let bin = ((10.0 * mean.log10() - FLOOR_DB_MIN) * FLOOR_BINS_PER_DB)
+            .clamp(0.0, (FLOOR_BINS - 1) as f32) as usize;
+        if self.filled == self.ring.len() {
+            self.hist[usize::from(self.ring[self.next])] -= 1;
+        } else {
+            self.filled += 1;
+        }
+        self.ring[self.next] = bin as u16;
+        self.next = (self.next + 1) % self.ring.len();
+        self.hist[bin] += 1;
+    }
+
+    fn refresh(&mut self) {
+        if self.filled < FLOOR_SEED_BLOCKS {
+            return;
+        }
+        let target = ((self.filled - 1) as f64 * FLOOR_PERCENTILE).round() as u32;
+        let mut acc = 0u32;
+        for (b, &n) in self.hist.iter().enumerate() {
+            acc += n;
+            if acc > target {
+                let db = FLOOR_DB_MIN + (b as f32 + 0.5) / FLOOR_BINS_PER_DB;
+                self.value = Some(10f32.powf(db / 10.0));
+                return;
+            }
+        }
+    }
 }
 
 pub struct Vdl2Demod {
@@ -218,6 +399,13 @@ pub struct Vdl2Demod {
     start_abs: f64,
     cursor: f64,
     noise: f32,
+    floor: NoiseFloor,
+    startup: Startup,
+    /// The samples kept for a second hunt of the stream's start.
+    startup_retain: f64,
+    /// The unique word's expected phase steps, conjugated, and its phase ramp.
+    uw_ref_conj: [Complex<f32>; 16],
+    uw_ramp: [f32; 16],
     state: State,
     strategy: &'static Strategy,
     deframer: HdlcDeframer,
@@ -240,6 +428,8 @@ struct Lock {
     uw_pos: f64,
     theta: f32,
     phase: f32,
+    /// The hunt's noise floor when it locked, which the dropout gate compares the burst to.
+    noise: f32,
 }
 
 struct Fit {
@@ -254,17 +444,28 @@ impl Vdl2Demod {
     pub fn hold(&mut self, block: usize) {
         let symbols = longest_burst().map_or(0, |length| length.total_bits.div_ceil(3));
         let burst = ((UW_DELTAS.len() + symbols + KEPT_SYMBOLS) as f64 * self.sps).ceil() as usize;
-        self.buf.reserve(block + burst);
+        self.buf
+            .reserve(block + burst + self.startup_retain.ceil() as usize);
         self.points.reserve(symbols);
     }
 
     pub fn new(channel_rate: f64) -> Self {
+        let uw_ramp = uw_ramp();
+        let mut uw_ref_conj = [Complex::new(0.0f32, 0.0); 16];
+        for (reference, &delta) in uw_ref_conj.iter_mut().zip(&UW_DELTAS).skip(1) {
+            *reference = Complex::from_polar(1.0, f32::from(delta) * PI / 4.0).conj();
+        }
         Self {
             sps: channel_rate / SYMBOL_RATE,
             buf: Vec::new(),
             start_abs: 0.0,
             cursor: 0.0,
             noise: INITIAL_NOISE,
+            floor: NoiseFloor::new(channel_rate),
+            startup: Startup::Seeding,
+            startup_retain: STARTUP_RETAIN_S * channel_rate,
+            uw_ref_conj,
+            uw_ramp,
             state: State::Hunt,
             strategy: &RECOVERY,
             last_rs_fail: f64::NEG_INFINITY,
@@ -321,14 +522,14 @@ impl Vdl2Demod {
         let mut norm = 0.0f32;
         let mut min_d = f32::MAX;
         let mut prev = self.sample(pos)?;
-        for (j, &delta) in UW_DELTAS.iter().enumerate().skip(1) {
+        for (j, &expected_conj) in self.uw_ref_conj.iter().enumerate().skip(1) {
             let s = self.sample(pos + j as f64 * self.sps)?;
             let d = s * prev.conj();
             prev = s;
-            let expected = Complex::from_polar(1.0, f32::from(delta) * PI / 4.0);
-            corr += d * expected.conj();
-            norm += d.norm();
-            min_d = min_d.min(d.norm());
+            corr += d * expected_conj;
+            let dn = d.norm();
+            norm += dn;
+            min_d = min_d.min(dn);
         }
         if norm < 1e-9 {
             return None;
@@ -341,7 +542,7 @@ impl Vdl2Demod {
     }
 
     fn preamble_fit(&self, pos: f64) -> Option<(f64, Fit)> {
-        let ramp = uw_ramp();
+        let ramp = &self.uw_ramp;
         let mut best: Option<(f64, Fit)> = None;
         let half = (0.63 * self.sps).max(3.0);
         let mut t = -half;
@@ -391,7 +592,8 @@ impl Vdl2Demod {
                 return Some(Lock {
                     uw_pos,
                     theta: fit.slope,
-                    phase: fit.intercept + fit.slope * last + uw_ramp()[UW_DELTAS.len() - 1],
+                    phase: fit.intercept + fit.slope * last + self.uw_ramp[UW_DELTAS.len() - 1],
+                    noise: self.noise,
                 });
             }
         }
@@ -416,6 +618,9 @@ impl Vdl2Demod {
             let Some(s) = self.sample(c.next_pos) else {
                 return Collected::Pending;
             };
+            if c.length.is_some() && c.faded(s) {
+                return Collected::Faded;
+            }
             c.next_pos += self.sps;
             let (idx, residual) = c.tracker.step(s);
             c.conf.push(residual.abs());
@@ -526,6 +731,7 @@ impl Vdl2Demod {
     pub fn process(&mut self, input: &[Complex<f32>], rs: &ReedSolomon, out: &mut Vec<Burst>) {
         self.points.clear();
         self.buf.extend_from_slice(input);
+        self.track_floor(input);
         loop {
             match std::mem::replace(&mut self.state, State::Hunt) {
                 State::Hunt => match self.hunt() {
@@ -544,10 +750,18 @@ impl Vdl2Demod {
                     Collected::BadHeader => {
                         self.retry(c);
                     }
+                    Collected::Faded => {
+                        self.last_rs_fail = c.uw_start;
+                        self.cursor = c.uw_start + 1.0;
+                        self.spare = Some(c);
+                    }
                     Collected::Complete(length) => match self.finish(&c, length, rs) {
                         Some(burst) => {
                             out.push(burst);
                             self.spare = Some(c);
+                            if matches!(self.startup, Startup::Watching { .. }) {
+                                self.startup = Startup::Settled;
+                            }
                         }
                         None => self.reject(c),
                     },
@@ -557,10 +771,63 @@ impl Vdl2Demod {
         self.trim();
     }
 
-    fn trim(&mut self) {
-        let active = match &self.state {
+    /// Seeds the hunt's floor from the first blocks, hunts the start again when that seed
+    /// proves to have been a burst, and caps the floor at a multiple of the reference.
+    fn track_floor(&mut self, input: &[Complex<f32>]) {
+        self.floor.push(input);
+        if let Some(seed) = self.floor.seed.take() {
+            self.noise = self.noise.max(seed);
+            self.startup = Startup::Watching {
+                seed,
+                from: self.active(),
+            };
+        }
+        if let Startup::Watching { seed, from } = self.startup {
+            self.watch_startup(seed, from);
+        }
+        if let Some(f) = self.floor.value {
+            self.noise = self.noise.min(f * FLOOR_CEILING_RATIO);
+        }
+    }
+
+    /// While the samples after the seed are kept: when the reference floor has fallen far
+    /// below the seed, the stream opened on a transmission whose preamble the seeded gate may
+    /// have hidden, so the hunt starts again where the seed took effect. Silence of exact
+    /// zeros after the seed, which the reference skips, proves it too: the hunt then starts
+    /// again with the gate open, as before the seed.
+    fn watch_startup(&mut self, seed: f32, from: f64) {
+        let reference = self
+            .floor
+            .value
+            .filter(|&f| seed > f * STARTUP_SIGNAL_RATIO);
+        let silent = (self.floor.silent_samples >= FLOOR_SEED_BLOCKS * FLOOR_BLOCK / FLOOR_STEP)
+            .then_some(INITIAL_NOISE);
+        if let Some(f) = reference.or(silent) {
+            let from = from.min(self.active());
+            if let State::Collect(c) = std::mem::replace(&mut self.state, State::Hunt) {
+                self.spare = Some(c);
+            }
+            self.noise = f;
+            self.cursor = from;
+            self.last_rs_fail = f64::NEG_INFINITY;
+            self.startup = Startup::Settled;
+        } else if self.buf.len() as f64 > self.startup_retain {
+            self.startup = Startup::Settled;
+        }
+    }
+
+    /// The earliest sample still needed: the hunt cursor, or the burst being read.
+    fn active(&self) -> f64 {
+        match &self.state {
             State::Collect(c) => c.uw_start.min(c.next_pos),
             State::Hunt => self.cursor,
+        }
+    }
+
+    fn trim(&mut self) {
+        let active = match self.startup {
+            Startup::Watching { from, .. } => self.active().min(from),
+            Startup::Seeding | Startup::Settled => self.active(),
         };
         let keep_from = (active - self.start_abs - 4.0 * self.sps).max(0.0) as usize;
         if keep_from > 0 && keep_from <= self.buf.len() {

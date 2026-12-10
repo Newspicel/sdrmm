@@ -50,6 +50,7 @@ impl StubIdentity {
     }
 }
 
+#[expect(deprecated, reason = "the stub speaks the phone's ring provider")]
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

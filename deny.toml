@@ -13,7 +13,6 @@ unmaintained = "workspace"
 unused-ignored-advisory = "deny"
 # Pinned by upstream crates already at their newest release. Drop each once they move.
 ignore = [
-    { id = "RUSTSEC-2023-0071", reason = "rsa 0.9 via openidconnect and tsclient-rs, which only verify with public keys" },
     { id = "RUSTSEC-2026-0293", reason = "ringbuf 0.4 via songbird, whose samples cannot panic on drop" },
     { id = "RUSTSEC-2026-0207", reason = "libcrux-sha3 0.0.8 via songbird's DAVE, which never squeezes SHAKE incrementally" },
     { id = "RUSTSEC-2026-0208", reason = "libcrux-sha3 0.0.8 via songbird's DAVE, whose P-256 suite never uses SHAKE-256" },
@@ -65,7 +64,8 @@ deny = [
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# The nine `xng-*` decoders are vendored from one pinned revision, and `rustfft` is patched to one
-# pinned revision of our fork until its planner changes land upstream. Nothing else is fetched
-# from a git host, except matrix-sdk and its ruma until a release uses rusqlite 0.41. A new entry here is a supply-chain decision, not a dependency bump.
-allow-git = ["https://github.com/airframesio/xng", "https://github.com/Newspicel/RustFFT", "https://github.com/matrix-org/matrix-rust-sdk", "https://github.com/ruma/ruma"]
+# The nine `xng-*` decoders are vendored from one pinned revision, `rustfft` is patched to one
+# pinned revision of our fork until its planner changes land upstream, and `openidconnect` is
+# pinned until a release uses rsa 0.10. A new entry here is a supply-chain decision, not a
+# dependency bump.
+allow-git = ["https://github.com/airframesio/xng", "https://github.com/Newspicel/RustFFT", "https://github.com/ramosbugs/openidconnect-rs"]

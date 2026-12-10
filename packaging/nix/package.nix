@@ -33,17 +33,17 @@ let
 
   # The Chromium build `cef-dll-sys` in Cargo.lock was generated for. Nix has no network in the
   # sandbox, so the archive is pinned here by the SHA-1 the CEF index publishes.
-  cefVersion = "158.0.6";
-  cefRevision = "23f1736";
-  chromiumVersion = "158.0.8127.89";
+  cefVersion = "158.0.7";
+  cefRevision = "8900448";
+  chromiumVersion = "158.0.8127.108";
   cefArchive = {
     x86_64-linux = {
       platform = "linux64";
-      hash = "sha1-7FWNa0GNXjHI7mMPU8OYMSjRy+A=";
+      hash = "sha1-glSmjORqbv8Zx2rZZNyrX11QsC0=";
     };
     aarch64-linux = {
       platform = "linuxarm64";
-      hash = "sha1-uilp/suxzTBfXz1TLuYucD6DyM4=";
+      hash = "sha1-NjGSnyUolbWF7QRPpMPuJtHWcn0=";
     };
   };
   # CEF 156 ships no libEGL.so or libGLESv2.so on Linux, which nixpkgs still patches.

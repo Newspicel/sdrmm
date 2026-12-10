@@ -1,4 +1,4 @@
-use sdrmm_dsp::{Parts, PartsId, Pending};
+use sdrmm_dsp::{Parts, PartsId, Pending, crc16_msb, crc32_mpeg};
 use serde::Serialize;
 
 use crate::acars::codec;
@@ -42,6 +42,24 @@ pub struct CorePdu {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
     pub msg_num: Option<u8>,
+    /// Registration without the dots it is padded with (`..B-LXM`), v1 only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tail: Option<String>,
+    /// ACARS label and sublabel of the message inside (ACARS app types).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sublabel: Option<String>,
+    /// CRC of the uncompressed body as sent (CRC-32 ARINC 665 in v1, CRC-16 in v2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crc: Option<u32>,
+    /// Whether the body matches `crc`; `None` when there is no body. A PDU received cut short
+    /// never matches.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crc_ok: Option<bool>,
+    /// False when the v1 header announces more bytes than arrived. What inflated is still what
+    /// was sent, but the last field may be cut.
+    pub complete: bool,
     pub compressed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -204,6 +222,9 @@ impl Default for FileReassembler {
     }
 }
 
+/// Base85 with `!` as the zero digit and `z` for an all-zero word, 5 characters to 4 bytes. A
+/// short last group (a frame received cut short) is completed with `u` and gives one byte less
+/// than its characters (the Adobe rule).
 fn base85_decode(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() / 5 * 4 + 8);
     let b = s.as_bytes();
@@ -214,73 +235,121 @@ fn base85_decode(s: &str) -> Option<Vec<u8>> {
             i += 1;
             continue;
         }
-        if i + 5 > b.len() {
-            return None;
+        let n = (b.len() - i).min(5);
+        if n < 2 {
+            break;
         }
         let mut v: u64 = 0;
         for k in 0..5 {
-            let d = b[i + k];
+            let d = if k < n { b[i + k] } else { b'u' };
             if !(0x21..0x21 + 85).contains(&d) {
                 return None;
             }
             v = v * 85 + u64::from(d - 0x21);
         }
-        out.extend_from_slice(&u32::try_from(v).ok()?.to_be_bytes());
-        i += 5;
+        if n == 5 && v > u64::from(u32::MAX) {
+            return None;
+        }
+        let keep = if n == 5 { 4 } else { n - 1 };
+        let word = u32::try_from(v).unwrap_or(u32::MAX).to_be_bytes();
+        out.extend_from_slice(&word[..keep]);
+        i += n;
     }
     Some(out)
 }
 
-fn core_pdu(text: &str) -> Option<CorePdu> {
-    let b = text.as_bytes();
-    if b.len() < 3 {
-        return None;
-    }
-    let bpad = b[0];
-    let hpad = b[1];
-    if !matches!(bpad, b'0'..=b'3' | b'-' | b'.') || !matches!(hpad, b'0'..=b'3') {
-        return None;
-    }
-    let rest = &text[2..];
-    let (hdr_txt, body_txt) = rest.split_once('|')?;
-    if hdr_txt.is_empty() {
-        return None;
-    }
-    let mut hdr = base85_decode(hdr_txt)?;
-    let hpad = (hpad - b'0') as usize;
-    if hdr.len() < hpad + 1 {
-        return None;
-    }
-    hdr.truncate(hdr.len() - hpad);
+/// CRC-32 of ARINC 665, as MIAM CORE v1 sends it.
+fn crc32_arinc665(data: &[u8]) -> u32 {
+    !crc32_mpeg(data)
+}
 
-    let body: Vec<u8> = match bpad {
-        b'0'..=b'3' => {
-            let mut v = base85_decode(body_txt)?;
-            let p = (bpad - b'0') as usize;
-            if v.len() >= p {
-                v.truncate(v.len() - p);
-            }
-            v
-        }
-        b'-' => body_txt.as_bytes().to_vec(),
-        _ => Vec::new(),
-    };
+/// CRC-16 with the CCITT polynomial from `0xFFFF`, as MIAM CORE v2 sends it.
+fn crc16_arinc(data: &[u8]) -> u16 {
+    crc16_msb(0x1021, 0xFFFF, data)
+}
 
-    let version = hdr[0] & 0xF;
-    let pdu_type_v = (hdr[0] >> 4) & 0xF;
-    let pdu_type = match pdu_type_v {
+fn pdu_type_name(code: u8) -> &'static str {
+    match code {
         0 => "data",
         1 => "ack",
         2 => "aloha",
         3 => "aloha-reply",
         _ => "unknown",
+    }
+}
+
+/// The header and body bytes of a CORE PDU, and how many pad bytes end a whole body.
+struct Frame {
+    hdr: Vec<u8>,
+    body: Vec<u8>,
+    body_pad: usize,
+}
+
+fn frame(text: &str) -> Option<Frame> {
+    let b = text.as_bytes();
+    if b.len() < 3 {
+        return None;
+    }
+    let (bpad, hpad) = (b[0], b[1]);
+    if !matches!(bpad, b'0'..=b'3' | b'-' | b'.') || !matches!(hpad, b'0'..=b'3') {
+        return None;
+    }
+    let (hdr_txt, body_txt) = text.get(2..)?.split_once('|')?;
+    if hdr_txt.is_empty() {
+        return None;
+    }
+    let mut hdr = base85_decode(hdr_txt)?;
+    let hpad = usize::from(hpad - b'0');
+    if hdr.len() < hpad + 1 {
+        return None;
+    }
+    hdr.truncate(hdr.len() - hpad);
+    let (body, body_pad) = match bpad {
+        b'0'..=b'3' => {
+            let v = base85_decode(body_txt)?;
+            let pad = usize::from(bpad - b'0').min(v.len());
+            (v, if whole_groups(body_txt) { pad } else { 0 })
+        }
+        b'-' => (body_txt.as_bytes().to_vec(), 0),
+        _ => (Vec::new(), 0),
     };
+    Some(Frame {
+        hdr,
+        body,
+        body_pad,
+    })
+}
+
+/// Padding sits at the end of a whole body: a frame cut inside its last base85 group never got
+/// there, and one cut on a group boundary is told by the v1 PDU length.
+fn whole_groups(body_txt: &str) -> bool {
+    body_txt
+        .bytes()
+        .filter(|c| *c != b'z' && !c.is_ascii_whitespace())
+        .count()
+        .is_multiple_of(5)
+}
+
+fn core_pdu(text: &str) -> Option<CorePdu> {
+    let Frame {
+        hdr,
+        mut body,
+        body_pad,
+    } = frame(text)?;
+    let version = hdr[0] & 0xF;
+    let pdu_type_v = (hdr[0] >> 4) & 0xF;
     let mut pdu = CorePdu {
         version,
-        pdu_type,
+        pdu_type: pdu_type_name(pdu_type_v),
         aircraft_id: None,
         app_id: None,
         msg_num: None,
+        tail: None,
+        label: None,
+        sublabel: None,
+        crc: None,
+        crc_ok: None,
+        complete: true,
         compressed: false,
         text: None,
         data_len: 0,
@@ -288,52 +357,88 @@ fn core_pdu(text: &str) -> Option<CorePdu> {
     if pdu_type_v != 0 || !(version == 1 || version == 2) {
         return Some(pdu);
     }
-
     let mut h = &hdr[1..];
     if version == 1 {
         if h.len() < 19 {
             return Some(pdu);
         }
-        h = &h[3..];
-        pdu.aircraft_id = Some(String::from_utf8_lossy(&h[..7]).trim().to_owned());
-        h = &h[7..];
-    } else {
-        if h.len() < 6 {
-            return Some(pdu);
-        }
-        h = &h[1..];
+        let pdu_len = (usize::from(h[0]) << 16) | (usize::from(h[1]) << 8) | usize::from(h[2]);
+        pdu.complete = pdu_len <= hdr.len() + body.len() - body_pad;
+        let id = String::from_utf8_lossy(&h[3..10]).trim().to_owned();
+        let tail = id.trim_start_matches('.').trim().to_owned();
+        pdu.tail = (!tail.is_empty()).then_some(tail);
+        pdu.aircraft_id = Some(id);
+        h = &h[10..];
+    } else if h.len() < 6 {
+        return Some(pdu);
     }
+    if pdu.complete {
+        body.truncate(body.len() - body_pad);
+    }
+    let compression = read_message_fields(&mut pdu, h);
+    pdu.compressed = compression == 0x1;
+    let data = if pdu.compressed && !body.is_empty() {
+        match codec::inflate_raw_partial(&body)? {
+            (v, true) => v,
+            (v, false) if !pdu.complete && !v.is_empty() => v,
+            _ => return None,
+        }
+    } else {
+        body
+    };
+    check_and_read(&mut pdu, &data);
+    Some(pdu)
+}
+
+/// Reads the message number, the application id and the CRC that follow the v1 aircraft id
+/// (or open a v2 header); gives the compression code.
+fn read_message_fields(pdu: &mut CorePdu, h: &[u8]) -> u8 {
     pdu.msg_num = Some((h[0] >> 1) & 0x7F);
-    h = &h[1..];
-    let compression = ((h[0] << 2) | ((h[1] >> 6) & 0x3)) & 0x7;
-    let app_type = h[1] & 0xF;
-    h = &h[2..];
+    let compression = ((h[1] << 2) | ((h[2] >> 6) & 0x3)) & 0x7;
+    let app_type = h[2] & 0xF;
+    let h = &h[3..];
     let app_id_len = match app_type {
         0 => 2,
         1 => 4,
         2 | 3 => 6,
-        t if version == 2 && (t & 0x8) != 0 && t != 0xD => (t & 0x7) as usize + 1,
+        t if pdu.version == 2 && (t & 0x8) != 0 && t != 0xD => usize::from(t & 0x7) + 1,
         _ => 0,
     };
+    let crc_len = if pdu.version == 1 { 4 } else { 2 };
     if app_id_len > 0 && h.len() >= app_id_len {
-        pdu.app_id = Some(String::from_utf8_lossy(&h[..app_id_len]).trim().to_owned());
+        let app_id = String::from_utf8_lossy(&h[..app_id_len]).trim().to_owned();
+        if app_type <= 2 {
+            pdu.label = app_id.get(..2).map(str::to_owned);
+            pdu.sublabel = app_id
+                .get(2..4)
+                .map(str::to_owned)
+                .filter(|v| !v.trim().is_empty());
+        }
+        pdu.app_id = Some(app_id);
+        if let Some(c) = h.get(app_id_len..app_id_len + crc_len) {
+            pdu.crc = Some(c.iter().fold(0u32, |a, &b| (a << 8) | u32::from(b)));
+        }
     }
-    pdu.compressed = compression == 0x1;
+    compression
+}
 
-    let data: Vec<u8> = if pdu.compressed && !body.is_empty() {
-        codec::inflate_raw(&body)?
-    } else {
-        body
-    };
+fn check_and_read(pdu: &mut CorePdu, data: &[u8]) {
+    if !data.is_empty() {
+        let check = if pdu.version == 1 {
+            crc32_arinc665(data)
+        } else {
+            u32::from(crc16_arinc(data))
+        };
+        pdu.crc_ok = Some(pdu.complete && pdu.crc == Some(check));
+    }
     pdu.data_len = data.len();
     if !data.is_empty()
         && data
             .iter()
             .all(|&c| c == b'\r' || c == b'\n' || c == b'\t' || (0x20..0x7F).contains(&c))
     {
-        pdu.text = Some(String::from_utf8_lossy(&data).into_owned());
+        pdu.text = Some(String::from_utf8_lossy(data).into_owned());
     }
-    Some(pdu)
 }
 
 #[cfg(any(test, feature = "testing"))]

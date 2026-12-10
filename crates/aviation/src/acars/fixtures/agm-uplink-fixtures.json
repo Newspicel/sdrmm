@@ -1,0 +1,279 @@
+[
+  {
+    "name": "Jetstar D-ATIS (enroute request header, then the ATIS header)",
+    "label": "C1",
+    "text": ".ATISAXS 080558\r\nAGM\r\nAN VH-ZXA/FI JQ0000\r\n-  \r\nYSSY ENR ATIS N\r\n0527Z\r\nATIS YSSY N   080527\r\n  APCH: EXP INDEPENDENT VISUAL APCH.\r\n        DO NOT PASS THRU ASSIGNED RWY CL\r\n  RWY: 34L AND R FOR ARRS AND DEPS\r\n  OPR INFO: INDEPENDENT PARL APPROACHES\r\n            AND DEPS IN PROGRESS\r\n  WIND: 040/20 XW 20KTS\r\n  WX: CAVOK\r\n  TMP: 24\r\n+ QNH: 1014\r\n  SIGWX: CAUTION POSSIBLE TURBULENCE ON\r\nFINAL RUNWAY 34R\r\nEND OF ATIS N",
+    "agm": {
+      "ground_address": "ATISAXS",
+      "sent": "080558",
+      "registration": "VH-ZXA",
+      "flight": "JQ0000"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "YSSY",
+      "type": "enroute",
+      "letter": "N",
+      "time": "0527",
+      "available": true,
+      "text": "APCH: EXP INDEPENDENT VISUAL APCH.\r\n        DO NOT PASS THRU ASSIGNED RWY CL\r\n  RWY: 34L AND R FOR ARRS AND DEPS\r\n  OPR INFO: INDEPENDENT PARL APPROACHES\r\n            AND DEPS IN PROGRESS\r\n  WIND: 040/20 XW 20KTS\r\n  WX: CAVOK\r\n  TMP: 24\r\n+ QNH: 1014\r\n  SIGWX: CAUTION POSSIBLE TURBULENCE ON\r\nFINAL RUNWAY 34R\r\nEND OF ATIS N"
+    },
+    "pdc": null
+  },
+  {
+    "name": "Jetstar D-ATIS without indentation",
+    "label": "C1",
+    "text": ".ATISAXS 080538\r\nAGM\r\nAN VH-ZXB/FI JQ0000\r\n-  \r\nYMHB ENR ATIS N\r\n0531Z\r\nATIS YMHB N 080531\r\nAPCH: EXP INSTR APCH\r\nRWY: 30\r\nSFC COND CODE:\r\nOPR INFO:\r\n+WND: 200-270/7-18KT MAX XW 14KT, OCNL\r\nMAX TW 3KT\r\nVIS: 9999\r\nWX: VCSHRA\r\n+CLD: SCT030 BKN040\r\n+TMP: 14\r\nQNH: 1008\r\nSIGWX:\r\nEND OF ATIS N",
+    "agm": {
+      "ground_address": "ATISAXS",
+      "sent": "080538",
+      "registration": "VH-ZXB",
+      "flight": "JQ0000"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "YMHB",
+      "type": "enroute",
+      "letter": "N",
+      "time": "0531",
+      "available": true,
+      "text": "APCH: EXP INSTR APCH\r\nRWY: 30\r\nSFC COND CODE:\r\nOPR INFO:\r\n+WND: 200-270/7-18KT MAX XW 14KT, OCNL\r\nMAX TW 3KT\r\nVIS: 9999\r\nWX: VCSHRA\r\n+CLD: SCT030 BKN040\r\n+TMP: 14\r\nQNH: 1008\r\nSIGWX:\r\nEND OF ATIS N"
+    },
+    "pdc": null
+  },
+  {
+    "name": "Qantas D-ATIS with the dashed trailer",
+    "label": "C1",
+    "text": ".SYDAXQF 080557\r\nAGM\r\nAN VH-ZXC/FI QF9734/MA 065I\r\n-  ATIS\r\nATIS YPPH S   080532\r\n   APCH: EXP ILS APCH\r\n   RWY: 03\r\n+ OPR INFO: FM TIME 0605 EXPECT RWY 21\r\nFOR DEP, RWY 21 AND RWY 24\r\n FOR ARRIVALS\r\n+ WND: 300/20, MAX XW 20.\r\n   VIS: GREATER THAN 10 KM \r\n   WX: -SH IN AREA.\r\n   CLD: NSC\r\n+ TMP: 31\r\n   QNH: 1014\r\n\r\n\r\n-----END OF MESSAGE-----\r\n",
+    "agm": {
+      "ground_address": "SYDAXQF",
+      "sent": "080557",
+      "registration": "VH-ZXC",
+      "flight": "QF9734",
+      "msn": "065I"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "YPPH",
+      "letter": "S",
+      "time": "0532",
+      "available": true,
+      "text": "APCH: EXP ILS APCH\r\n   RWY: 03\r\n+ OPR INFO: FM TIME 0605 EXPECT RWY 21\r\nFOR DEP, RWY 21 AND RWY 24\r\n FOR ARRIVALS\r\n+ WND: 300/20, MAX XW 20.\r\n   VIS: GREATER THAN 10 KM\r\n   WX: -SH IN AREA.\r\n   CLD: NSC\r\n+ TMP: 31\r\n   QNH: 1014"
+    },
+    "pdc": null
+  },
+  {
+    "name": "Qantas D-ATIS cut at 220 characters",
+    "label": "C1",
+    "text": ".SYDAXQF 080541\r\nAGM\r\nAN VH-ZXD/FI QF9026/MA 225I\r\n-  ATIS\r\nATIS YSSY N   080527\r\nAPCH: EXP INDEPENDENT VISUAL APCH.\r\n      DO NOT PASS THRU ASSIGNED RWY CL\r\nRWY: 34L AND R FOR ARRS AND DEPS\r\nOPR INFO: INDEPENDENT PARL A",
+    "agm": {
+      "ground_address": "SYDAXQF",
+      "sent": "080541",
+      "registration": "VH-ZXD",
+      "flight": "QF9026",
+      "msn": "225I"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "YSSY",
+      "letter": "N",
+      "time": "0527",
+      "available": true,
+      "text": "APCH: EXP INDEPENDENT VISUAL APCH.\r\n      DO NOT PASS THRU ASSIGNED RWY CL\r\nRWY: 34L AND R FOR ARRS AND DEPS\r\nOPR INFO: INDEPENDENT PARL A"
+    },
+    "pdc": null
+  },
+  {
+    "name": "Qantas PDC behind ACTUAL",
+    "label": "C1",
+    "text": ".SYDAXQF 080558\r\nAGM\r\nAN VH-ZXE/FI NWK9646/MA 010I\r\n-          ACTUAL\r\nPDC 080533\r\nNWK9646 A320 YPPH 0615\r\nCLEARED TO YPPD VIA\r\nAVNEX FIVE DEP: AVNEX5\r\nROUTE:AVNEX Y15 ESDEG Y44 PD DCT\r\nCLIMB VIA SID TO: 5000\r\nDEP FREQ: 118.700\r\nSQUAWK 3612\r\n\r\n\r\n-----END OF MESSAGE-----\r\n",
+    "agm": {
+      "ground_address": "SYDAXQF",
+      "sent": "080558",
+      "registration": "VH-ZXE",
+      "flight": "NWK9646",
+      "msn": "010I"
+    },
+    "atis": null,
+    "pdc": {
+      "format": "australia",
+      "issued": "080533",
+      "flight": "NWK9646",
+      "aircraft_type": "A320",
+      "departure": "YPPH",
+      "departure_time": "0615",
+      "end_of_message": true,
+      "text": "ACTUAL\r\nPDC 080533\r\nNWK9646 A320 YPPH 0615\r\nCLEARED TO YPPD VIA\r\nAVNEX FIVE DEP: AVNEX5\r\nROUTE:AVNEX Y15 ESDEG Y44 PD DCT\r\nCLIMB VIA SID TO: 5000\r\nDEP FREQ: 118.700\r\nSQUAWK 3612",
+      "destination": "YPPD",
+      "sid": "AVNEX5",
+      "sid_name": "AVNEX FIVE",
+      "route": "AVNEX Y15 ESDEG Y44 PD DCT",
+      "climb_altitude": "5000",
+      "frequency": "118.700",
+      "squawk": "3612"
+    }
+  },
+  {
+    "name": "Qantas PDC on the dash line",
+    "label": "C1",
+    "text": ".SYDAXQF 080557\r\nAGM\r\nAN VH-ZXF/FI QF9968/MA 018I\r\n-  / PDC 080515\r\nQF9968 A320 YPPH 0600\r\nCLEARED TO YANG VIA\r\nAVNEX FIVE DEP: AVNEX5\r\nROUTE:AVNEX Y15 ESDEG Y60 TUSVA DCT GOKUP DCT\r\nCLIMB VIA SID TO: 5000\r\nDEP FREQ: 118.700\r\nSQUAWK 7215\r\n",
+    "agm": {
+      "ground_address": "SYDAXQF",
+      "sent": "080557",
+      "registration": "VH-ZXF",
+      "flight": "QF9968",
+      "msn": "018I"
+    },
+    "atis": null,
+    "pdc": {
+      "format": "australia",
+      "issued": "080515",
+      "flight": "QF9968",
+      "aircraft_type": "A320",
+      "departure": "YPPH",
+      "departure_time": "0600",
+      "end_of_message": false,
+      "text": "/ PDC 080515\r\nQF9968 A320 YPPH 0600\r\nCLEARED TO YANG VIA\r\nAVNEX FIVE DEP: AVNEX5\r\nROUTE:AVNEX Y15 ESDEG Y60 TUSVA DCT GOKUP DCT\r\nCLIMB VIA SID TO: 5000\r\nDEP FREQ: 118.700\r\nSQUAWK 7215",
+      "destination": "YANG",
+      "sid": "AVNEX5",
+      "sid_name": "AVNEX FIVE",
+      "route": "AVNEX Y15 ESDEG Y60 TUSVA DCT GOKUP DCT",
+      "climb_altitude": "5000",
+      "frequency": "118.700",
+      "squawk": "7215"
+    }
+  },
+  {
+    "name": "Jetstar PDC with runway and SID, DEP: XXX",
+    "label": "C1",
+    "text": ".MELOJJQ 080543 \r\nAGM\r\nAN VH-ZXG/MA 730A\r\n-  /\r\nPDC 080541\r\nJST966 A320 YSSY 0625\r\nCLEARED TO YPAD VIA\r\n34L KADOM2 DEP: XXX\r\nROUTE:DCT KADOM H44 MAXEM Q60 KAKLU DCT\r\nCLIMB VIA SID TO: 5000\r\nDEP FREQ: 129.700\r\nSQUAWK 4031",
+    "agm": {
+      "ground_address": "MELOJJQ",
+      "sent": "080543",
+      "registration": "VH-ZXG",
+      "msn": "730A"
+    },
+    "atis": null,
+    "pdc": {
+      "format": "australia",
+      "issued": "080541",
+      "flight": "JST966",
+      "aircraft_type": "A320",
+      "departure": "YSSY",
+      "departure_time": "0625",
+      "end_of_message": false,
+      "text": "/\r\nPDC 080541\r\nJST966 A320 YSSY 0625\r\nCLEARED TO YPAD VIA\r\n34L KADOM2 DEP: XXX\r\nROUTE:DCT KADOM H44 MAXEM Q60 KAKLU DCT\r\nCLIMB VIA SID TO: 5000\r\nDEP FREQ: 129.700\r\nSQUAWK 4031",
+      "destination": "YPAD",
+      "runway": "34L",
+      "sid": "KADOM2",
+      "route": "DCT KADOM H44 MAXEM Q60 KAKLU DCT",
+      "climb_altitude": "5000",
+      "frequency": "129.700",
+      "squawk": "4031"
+    }
+  },
+  {
+    "name": "Jetstar PDC with spoken SID name",
+    "label": "C1",
+    "text": ".MELOJJQ 080541 \r\nAGM\r\nAN VH-ZXH/MA 724A\r\n-  /\r\nPDC 080540\r\nJST916 A320 YMML 0625\r\nCLEARED TO YBTL VIA\r\nMANGALORE FOUR DEP: MNG4\r\nROUTE:MNG Q76 LAKOT Y80 VOMPA DCT\r\nCLIMB VIA SID TO: 5000\r\nDEP FREQ: 118.900\r\nSQUAWK 1452\r\n\r\n",
+    "agm": {
+      "ground_address": "MELOJJQ",
+      "sent": "080541",
+      "registration": "VH-ZXH",
+      "msn": "724A"
+    },
+    "atis": null,
+    "pdc": {
+      "format": "australia",
+      "issued": "080540",
+      "flight": "JST916",
+      "aircraft_type": "A320",
+      "departure": "YMML",
+      "departure_time": "0625",
+      "end_of_message": false,
+      "text": "/\r\nPDC 080540\r\nJST916 A320 YMML 0625\r\nCLEARED TO YBTL VIA\r\nMANGALORE FOUR DEP: MNG4\r\nROUTE:MNG Q76 LAKOT Y80 VOMPA DCT\r\nCLIMB VIA SID TO: 5000\r\nDEP FREQ: 118.900\r\nSQUAWK 1452",
+      "destination": "YBTL",
+      "sid": "MNG4",
+      "sid_name": "MANGALORE FOUR",
+      "route": "MNG Q76 LAKOT Y80 VOMPA DCT",
+      "climb_altitude": "5000",
+      "frequency": "118.900",
+      "squawk": "1452"
+    }
+  },
+  {
+    "name": "Jazz PDC in the FAA / NAV CANADA layout",
+    "label": "C1",
+    "text": ".ANPOCQK 080542\r\nAGM\r\nAN CFZXJ\r\n-  FLIGHT JZA94/08 CYVR\r\nCYYC\r\nPDC\r\nJZA94 2631 CYVR\r\nM/CRJ9/W P0610\r\n370\r\nDAPED PETLI MENBO Q983\r\nNORET\r\nIGVEP7\r\nEDCT \r\nUSE SID FSR9\r\nDEPARTURE RUNWAY 08R\r\nDESTINATION CYYC\r\nCONTACT CLEARANCE\r\nDELIVERY 121.4 WITH\r\nIDENTIFIER 385V\r\nEND OF MESSAGE\r\n",
+    "agm": {
+      "ground_address": "ANPOCQK",
+      "sent": "080542",
+      "registration": "CFZXJ"
+    },
+    "atis": null,
+    "pdc": {
+      "format": "faa",
+      "flight": "JZA94",
+      "squawk": "2631",
+      "departure": "CYVR",
+      "end_of_message": true,
+      "text": "FLIGHT JZA94/08 CYVR\r\nCYYC\r\nPDC\r\nJZA94 2631 CYVR\r\nM/CRJ9/W P0610\r\n370\r\nDAPED PETLI MENBO Q983\r\nNORET\r\nIGVEP7\r\nEDCT\r\nUSE SID FSR9\r\nDEPARTURE RUNWAY 08R\r\nDESTINATION CYYC\r\nCONTACT CLEARANCE\r\nDELIVERY 121.4 WITH\r\nIDENTIFIER 385V\r\nEND OF MESSAGE",
+      "aircraft_type": "CRJ9",
+      "departure_time": "0610",
+      "filed_altitude": "370",
+      "route": "DAPED PETLI MENBO Q983 NORET IGVEP7",
+      "sid": "FSR9",
+      "runway": "08R",
+      "destination": "CYYC",
+      "clearance_frequency": "121.4",
+      "identifier": "385V"
+    }
+  },
+  {
+    "name": "JACARS notice that mentions D-ATIS (not an ATIS)",
+    "label": "C1",
+    "text": ".MELOJJQ 080558 \r\nAGM\r\nAN VH-ZXK/MA 759A\r\n-  /\r\nYOU ARE CURRENTLY ON JACARS.\r\nPLEASE SELECT SITA IN THE VHF3\r\nDATA MODE PAGE BEFORE REQUESTING ANOTHER D-ATIS.",
+    "agm": {
+      "ground_address": "MELOJJQ",
+      "sent": "080558",
+      "registration": "VH-ZXK",
+      "msn": "759A"
+    },
+    "atis": null,
+    "pdc": null
+  },
+  {
+    "name": "IFDS notice that mentions PDCR (not a clearance)",
+    "label": "C1",
+    "text": ".MELOJJQ 080535 \r\nAGM\r\nAN VH-ZXL/MA 707A\r\n-  /\r\n\r\nJQ IFDS WX REPORT FOR PDCR\r\n-------------------------- \r\nSENT BY JQ IFDS / JACARS PAGN",
+    "agm": {
+      "ground_address": "MELOJJQ",
+      "sent": "080535",
+      "registration": "VH-ZXL",
+      "msn": "707A"
+    },
+    "atis": null,
+    "pdc": null
+  },
+  {
+    "name": "Undelivered D-ATIS uplink",
+    "label": "HX",
+    "text": "/BJSATYA.A9 IV2 /BJSATYA.TI2/ZSSS ARR ATIS T\r\n0530Z EXP ILS APCH\r\nLDG RWY 36R\r\nWIND RWY 36R TDZ 360/7MPS MID 340/7MPS\r\nEND 350/7MPS\r\nVIS RWY 36R TDZ 10000M MID 10000M",
+    "agm": null,
+    "undelivered": {
+      "ground_address": "BJSATYA",
+      "label": "A9",
+      "code": "IV2"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "ZSSS",
+      "type": "arrival",
+      "letter": "T",
+      "time": "0530",
+      "available": true,
+      "text": "0530Z EXP ILS APCH\r\nLDG RWY 36R\r\nWIND RWY 36R TDZ 360/7MPS MID 340/7MPS\r\nEND 350/7MPS\r\nVIS RWY 36R TDZ 10000M MID 10000M"
+    },
+    "pdc": null
+  }
+]

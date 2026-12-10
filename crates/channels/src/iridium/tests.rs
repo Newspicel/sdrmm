@@ -296,6 +296,26 @@ fn demodulates_the_gr_iridium_reference_burst() {
 }
 
 #[test]
+fn a_ring_alert_carrier_offset_is_measured_as_finely_as_xng() {
+    let bits = ira_bits(&ira_payload(99, 7, [500, -900, 1300], &[0x1234_5678]));
+    for cfo in [-9_870.0f64, -2_345.0, 0.0, 1_500.0, 7_321.0] {
+        let iq = place(&[modulate(&bits, 64, CHANNEL_RATE, cfo, 0.5)], 4_000);
+        let mut decoder = ChannelDecoder::new();
+        let mut frames = Vec::new();
+        for chunk in iq.chunks(65_536) {
+            decoder.process(chunk, &mut |frame| frames.push(frame));
+        }
+        let frame = frames.first().expect("burst decodes");
+        assert_eq!(frame.kind, "ring-alert");
+        let measured = frame.offset_hz.map_or(f64::NAN, f64::from);
+        assert!(
+            (measured - cfo).abs() < 20.0,
+            "cfo {cfo} measured {measured}"
+        );
+    }
+}
+
+#[test]
 fn ira_rf_loopback() {
     let bits = ira_bits(&ira_payload(
         99,

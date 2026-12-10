@@ -5,7 +5,7 @@ description: Prerequisites, local dev loop, feature flags, xtask checks, fuzzing
 
 ## Build and run
 
-Needs Rust `1.100.0` (`rust-toolchain.toml`), Node `26`, pnpm `12`, Python 3.12+, C/C++, Clang/libclang, CMake, GNU Make, and NASM (SoapySDR loads at runtime; no dev headers needed):
+Needs Rust `1.100.1` (`rust-toolchain.toml`), Node `26`, pnpm `12`, Python 3.12+, C/C++, Clang/libclang, CMake, GNU Make, and NASM (SoapySDR loads at runtime; no dev headers needed):
 
 ```sh
 sudo apt-get install -y build-essential cmake clang libclang-dev python3 nasm   # Debian / Ubuntu

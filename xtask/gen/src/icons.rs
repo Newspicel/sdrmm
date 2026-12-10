@@ -30,7 +30,7 @@ const IOS_ICON_CONTENTS: &str = "{\"images\":[{\"filename\":\"AppIcon-1024.png\"
 pub fn icons(root: &Path) -> Result<()> {
     let source = root.join(SOURCE);
     let svg = std::fs::read(&source).with_context(|| format!("read {}", source.display()))?;
-    let tree = usvg::Tree::from_data(&svg, &usvg::Options::default())
+    let tree = usvg::Tree::from_data(&svg, &usvg::Options::default(), &usvg::Resolvers::default())
         .with_context(|| format!("parse {}", source.display()))?;
 
     let copies = [
@@ -240,7 +240,8 @@ mod tests {
     fn tree() -> usvg::Tree {
         let root = crate::root().join(SOURCE);
         let svg = std::fs::read(&root).expect("the committed mark");
-        usvg::Tree::from_data(&svg, &usvg::Options::default()).expect("the mark parses")
+        usvg::Tree::from_data(&svg, &usvg::Options::default(), &usvg::Resolvers::default())
+            .expect("the mark parses")
     }
 
     fn be32(bytes: &[u8], at: usize) -> u32 {

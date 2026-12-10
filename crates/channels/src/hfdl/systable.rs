@@ -1,4 +1,10 @@
+//! The HFDL system table: ground stations and their frequencies by ID. Ported from xng
+//! (airframesio/xng, MIT).
+
+use std::sync::LazyLock;
+
 use serde::Serialize;
+use serde_json::{Value, json};
 
 use super::pdu::{coordinate, gs_name};
 
@@ -29,6 +35,213 @@ pub struct GroundStation {
 pub struct SystemTable {
     pub version: u16,
     pub stations: Vec<GroundStation>,
+}
+
+/// The published table, version 52, so squitters and frequency data name frequencies before
+/// a table is heard on the air. Facts from the ARINC table as shipped with dumphfdl.
+static BUILTIN: LazyLock<SystemTable> = LazyLock::new(|| SystemTable {
+    version: BUILTIN_VERSION,
+    stations: BUILTIN_STATIONS
+        .iter()
+        .map(|&(gs_id, lat, lon, freqs)| GroundStation {
+            gs_id,
+            gs_name: gs_name(gs_id).map(str::to_owned),
+            utc_sync: true,
+            lat,
+            lon,
+            spdu_version: 0,
+            frequencies: freqs
+                .iter()
+                .map(|&freq_hz| GsFrequency {
+                    freq_hz,
+                    master_frame_slot: 0,
+                })
+                .collect(),
+        })
+        .collect(),
+});
+
+const BUILTIN_VERSION: u16 = 52;
+
+/// (`gs_id`, lat, lon, frequencies in Hz by frequency ID)
+type BuiltinStation = (u8, f64, f64, &'static [u32]);
+
+const BUILTIN_STATIONS: &[BuiltinStation] = &[
+    (
+        1,
+        38.384587,
+        -121.759647,
+        &[
+            21_934_000, 17_919_000, 13_276_000, 11_327_000, 10_081_000, 8_927_000, 6_559_000,
+            5_508_000,
+        ],
+    ),
+    (
+        2,
+        21.184428,
+        -157.186846,
+        &[
+            21_937_000, 17_919_000, 13_324_000, 13_312_000, 13_276_000, 11_348_000, 11_312_000,
+            10_027_000, 8_936_000, 8_912_000, 6_565_000, 5_514_000,
+        ],
+    ),
+    (
+        3,
+        63.847168,
+        -22.455754,
+        &[
+            17_985_000, 15_025_000, 11_184_000, 8_977_000, 6_712_000, 5_720_000, 3_900_000,
+        ],
+    ),
+    (
+        4,
+        40.881922,
+        -72.63762,
+        &[
+            21_931_000, 17_919_000, 13_276_000, 11_387_000, 8_912_000, 6_661_000, 5_652_000,
+        ],
+    ),
+    (
+        5,
+        -37.015757,
+        174.809637,
+        &[
+            17_916_000, 13_351_000, 10_084_000, 8_921_000, 6_535_000, 5_583_000,
+        ],
+    ),
+    (
+        6,
+        6.937536,
+        100.388451,
+        &[
+            21_949_000, 17_928_000, 13_270_000, 10_066_000, 8_825_000, 6_535_000, 5_655_000,
+        ],
+    ),
+    (
+        7,
+        52.744089,
+        -8.926752,
+        &[
+            11_384_000, 10_081_000, 8_942_000, 8_843_000, 6_532_000, 5_547_000, 3_455_000,
+            2_998_000,
+        ],
+    ),
+    (
+        8,
+        -26.129658,
+        28.206078,
+        &[
+            21_949_000, 17_922_000, 13_321_000, 11_321_000, 8_834_000, 5_529_000, 4_681_000,
+            3_016_000,
+        ],
+    ),
+    (
+        9,
+        71.25849,
+        -156.577447,
+        &[
+            21_937_000, 21_928_000, 17_934_000, 17_919_000, 11_354_000, 10_093_000, 10_027_000,
+            8_936_000, 8_927_000, 6_646_000, 5_544_000, 5_538_000, 5_529_000, 4_687_000, 4_654_000,
+            3_497_000, 3_007_000, 2_992_000, 2_944_000,
+        ],
+    ),
+    (
+        10,
+        35.032377,
+        126.238644,
+        &[
+            21_931_000, 17_958_000, 13_342_000, 10_060_000, 8_939_000, 6_619_000, 5_502_000,
+            2_941_000,
+        ],
+    ),
+    (
+        11,
+        9.084681,
+        -79.373969,
+        &[
+            17_901_000, 13_264_000, 10_063_000, 8_894_000, 6_589_000, 5_589_000,
+        ],
+    ),
+    (
+        13,
+        -17.671199,
+        -63.157088,
+        &[
+            21_997_000, 17_916_000, 13_315_000, 11_318_000, 8_957_000, 6_628_000, 4_660_000,
+        ],
+    ),
+    (
+        14,
+        56.152603,
+        92.583337,
+        &[
+            21_990_000, 17_912_000, 13_321_000, 10_087_000, 8_886_000, 6_596_000, 5_622_000,
+        ],
+    ),
+    (
+        15,
+        26.308529,
+        50.472318,
+        &[
+            21_982_000, 17_967_000, 13_312_000, 10_030_000, 8_885_000, 6_646_000, 5_544_000,
+            2_986_000,
+        ],
+    ),
+    (
+        16,
+        13.488833,
+        144.828233,
+        &[
+            21_928_000, 17_919_000, 13_312_000, 11_306_000, 8_927_000, 6_652_000, 5_451_000,
+        ],
+    ),
+    (
+        17,
+        27.960945,
+        -15.405608,
+        &[
+            21_955_000, 17_928_000, 13_303_000, 11_348_000, 8_948_000, 6_529_000,
+        ],
+    ),
+];
+
+impl SystemTable {
+    pub fn builtin() -> &'static Self {
+        &BUILTIN
+    }
+
+    /// Builds the built-in table now, so the first squitter read on the DSP thread allocates
+    /// nothing.
+    pub fn prepare() {
+        LazyLock::force(&BUILTIN);
+    }
+
+    /// Frequency `freq_id` of ground station `gs_id`, in Hz.
+    pub fn frequency_hz(&self, gs_id: u8, freq_id: usize) -> Option<u32> {
+        self.stations
+            .iter()
+            .find(|s| s.gs_id == gs_id)
+            .and_then(|s| s.frequencies.get(freq_id))
+            .map(|f| f.freq_hz)
+    }
+
+    /// The frequencies set in a 20-bit bitmap (bit i is frequency ID i) as dumphfdl's
+    /// `[{"id": i, "freq": kHz}]`. IDs the table does not know are left out.
+    pub fn frequency_list(&self, gs_id: u8, bitmap: u32) -> Vec<Value> {
+        (0..MAX_FREQS)
+            .filter(|i| bitmap >> i & 1 == 1)
+            .filter_map(|i| {
+                self.frequency_hz(gs_id, i)
+                    .map(|hz| json!({ "id": i, "freq": f64::from(hz) / 1000.0 }))
+            })
+            .collect()
+    }
+}
+
+/// True when 12-bit table version `new` is ahead of `old`, across the wrap.
+pub fn version_is_newer(new: u16, old: u16) -> bool {
+    let ahead = new.wrapping_sub(old) & 0x0FFF;
+    ahead != 0 && ahead < 2048
 }
 
 fn bcd_frequency(b: &[u8]) -> u32 {
@@ -263,6 +476,30 @@ mod tests {
         record[6] |= 0x1F << 3;
         assert!(parse_stations(&record).is_none());
         assert!(parse_stations(&[]).is_none());
+    }
+
+    #[test]
+    fn version_is_newer_wraps() {
+        assert!(version_is_newer(1, 4095));
+        assert!(version_is_newer(53, 52));
+        assert!(!version_is_newer(52, 52));
+        assert!(!version_is_newer(52, 53));
+        assert!(!version_is_newer(4095, 1));
+    }
+
+    #[test]
+    fn builtin_table_matches_xng() {
+        let ours = serde_json::to_value(SystemTable::builtin()).expect("json");
+        let theirs =
+            serde_json::to_value(xng_mode_hfdl::systable::SystemTable::builtin()).expect("json");
+        assert_eq!(ours, theirs);
+        for (gs_id, bitmap) in [(4, 0b1001), (9, 0xF_FFFF), (12, 1), (7, 0)] {
+            assert_eq!(
+                SystemTable::builtin().frequency_list(gs_id, bitmap),
+                xng_mode_hfdl::systable::SystemTable::builtin().frequency_list(gs_id, bitmap),
+                "gs {gs_id}"
+            );
+        }
     }
 
     #[test]

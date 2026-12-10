@@ -41,6 +41,10 @@ pub(crate) struct TlsConfigs {
     pub(crate) ws: Arc<ClientConfig>,
 }
 
+#[expect(
+    deprecated,
+    reason = "phones stay on ring, which rustls marks deprecated for lacking post-quantum key exchange; aws-lc is kept off phones"
+)]
 pub(crate) fn provider() -> Arc<CryptoProvider> {
     static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
     PROVIDER
@@ -115,6 +119,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(deprecated, reason = "the phone provider is ring")]
     fn the_provider_is_ring() {
         let ring = rustls::crypto::ring::default_provider();
         let ours = provider();

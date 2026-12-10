@@ -42,7 +42,10 @@ impl Readback {
             return Err("GPU readback length mismatch".to_owned());
         }
         encoder.copy_buffer_to_buffer(source, 0, &self.buffer, 0, self.bytes);
-        let submission = context.queue.submit([encoder.finish()]);
+        let submission = context
+            .queue
+            .submit([encoder.finish()])
+            .ok_or_else(|| "GPU submission failed".to_owned())?;
         let (sender, receiver) = mpsc::sync_channel(1);
         self.buffer
             .map_async(wgpu::MapMode::Read, .., move |result| {

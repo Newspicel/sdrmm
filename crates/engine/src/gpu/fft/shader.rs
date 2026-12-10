@@ -111,7 +111,7 @@ fn tiles(
     @builtin(num_workgroups) wn: vec3<u32>,
 ) {{
 ",
-            span + (span >> PAD_SHIFT),
+            padded(span),
             layout.threads
         );
         self.line("let g = wid.x + wid.y * wn.x;");
@@ -343,6 +343,11 @@ fn pass{index}(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgr
 const GLOBAL_THREADS: usize = 256;
 /// One padding slot every `2^PAD_SHIFT` values spreads strided shared-memory accesses over banks.
 const PAD_SHIFT: usize = 4;
+
+/// The shared-memory values a tile of `span` takes with its padding slots.
+pub(super) const fn padded(span: usize) -> usize {
+    span + (span >> PAD_SHIFT)
+}
 
 pub(super) const fn global_threads() -> usize {
     GLOBAL_THREADS

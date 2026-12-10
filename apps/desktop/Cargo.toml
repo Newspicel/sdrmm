@@ -48,7 +48,7 @@ sdrmm-engine.workspace = true
 sdrmm-plugins.workspace = true
 sdrmm-device-soapy = { workspace = true, optional = true }
 anyhow.workspace = true
-cef = { version = "158.0.0", default-features = false, features = ["sandbox"] }
+cef = { version = "158.1.0", default-features = false, features = ["sandbox"] }
 cargo-packager-updater = "0.2.3"
 dirs.workspace = true
 notify-rust = "4.19.0"

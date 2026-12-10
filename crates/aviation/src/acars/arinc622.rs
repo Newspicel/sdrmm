@@ -36,6 +36,18 @@ impl Imi {
     }
 }
 
+impl Imi {
+    /// What a CPDLC IMI carries; each carries an ATC up or downlink message, a DR1 maybe none.
+    fn cpdlc_kind(self) -> &'static str {
+        match self {
+            Self::At1 => "message",
+            Self::Cr1 => "connect_request",
+            Self::Cc1 => "connect_confirm",
+            _ => "disconnect",
+        }
+    }
+}
+
 const IMI_TABLE: [(&str, Imi); 6] = [
     (".AT1", Imi::At1),
     (".CR1", Imi::Cr1),
@@ -127,6 +139,7 @@ pub fn parse(text: &str, downlink: bool) -> Option<AcarsApp> {
             envelope,
         },
         Imi::At1 | Imi::Cr1 | Imi::Cc1 | Imi::Dr1 => AcarsApp::Cpdlc {
+            kind: imi.cpdlc_kind(),
             message: cpdlc::decode(body, downlink),
             envelope,
             payload_hex: body.iter().map(|b| format!("{b:02x}")).collect(),
@@ -180,10 +193,57 @@ mod tests {
         assert!(envelope.crc_ok);
         assert_eq!(envelope.imi, Imi::At1);
         let m = message.as_ref().expect("CPDLC body decodes");
-        assert_eq!(m.msg_id, 5);
-        assert_eq!(m.element, "dM0NULL");
+        assert_eq!(m.min, Some(5));
+        assert_eq!(m.elements[0].tag, "dM0NULL");
         assert_eq!(m.text, "WILCO");
-        assert!(!m.more_elements);
+        assert!(m.complete);
+    }
+
+    #[test]
+    fn cpdlc_connect_request_and_disconnect() {
+        let app = parse("/ABJCAYA.CR1.N199512023A268E2499326F934", false).expect("parses");
+        let AcarsApp::Cpdlc {
+            envelope,
+            kind,
+            message,
+            ..
+        } = &app
+        else {
+            panic!("expected CPDLC");
+        };
+        assert!(envelope.crc_ok);
+        assert_eq!(*kind, "connect_request");
+        assert_eq!(message.as_ref().unwrap().text, "DIII LABEL B");
+
+        let app = parse("/USADCXA.DR1.N588AT7270", true).expect("parses");
+        let AcarsApp::Cpdlc {
+            envelope,
+            kind,
+            message,
+            ..
+        } = &app
+        else {
+            panic!("expected CPDLC");
+        };
+        assert!(envelope.crc_ok);
+        assert_eq!(*kind, "disconnect");
+        assert!(message.is_none());
+    }
+
+    #[test]
+    fn parses_like_xng() {
+        for (text, downlink) in [
+            ("/ABJCAYA.CR1.N199512023A268E2499326F934", false),
+            ("/USADCXA.DR1.N588AT7270", true),
+            ("/USADCXA.CC1.N935JB600145D3491002E2", true),
+            ("/NYCODYA.AT1.PH-TFME208239514CB910397203565", false),
+            ("/MSTEC7X.AT1.N123AB0280004A2C:junk", false),
+        ] {
+            let mut ours = serde_json::to_value(parse(text, downlink)).unwrap();
+            sdrmm_test_support::xng::drop_hex_damaged(&mut ours);
+            let theirs = serde_json::to_value(xng_acars::arinc622::parse(text, downlink)).unwrap();
+            assert_eq!(ours, theirs, "{text}");
+        }
     }
 
     #[test]
@@ -213,8 +273,8 @@ mod tests {
         assert!(envelope.crc_ok);
         assert_eq!(envelope.imi, Imi::Cr1);
         let m = message.as_ref().expect("CR1 body decodes");
-        assert_eq!(m.element, "uM163ICAOfacilitydesignationTp4table");
-        assert_eq!(m.text, "KZAK label A");
+        assert_eq!(m.elements[0].tag, "uM163ICAOfacilitydesignationTp4table");
+        assert_eq!(m.text, "KZAK LABEL A");
     }
 
     #[test]

@@ -1,0 +1,1319 @@
+[
+  {
+    "label": "B6",
+    "text": "/DXBEGEK.ADS.A6-ENN0355072530781B2E4004F5339F1D9D",
+    "note": "ack and basic report",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "ack",
+          "contract": 85
+        },
+        {
+          "tag": "report",
+          "kind": "basic",
+          "lat": 52.2974967956543,
+          "lon": 4.777851104736328,
+          "alt_ft": 76,
+          "timestamp_s": 3404.875,
+          "accuracy": 7,
+          "nav_redundancy_ok": true,
+          "tcas_ok": true
+        }
+      ]
+    }
+  },
+  {
+    "label": "B6",
+    "text": "/MLOCAYA.ADS.PH-BVD1424FE582923072A223F9D0D2563381AEAC702C2F3250F502739C6254073A8",
+    "note": "altitude range event with predicted route and earth reference",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "report",
+          "kind": "waypoint_change",
+          "lat": 52.022151947021484,
+          "lon": 7.2310638427734375,
+          "alt_ft": 29344,
+          "timestamp_s": 2191.875,
+          "accuracy": 6,
+          "nav_redundancy_ok": true,
+          "tcas_ok": true
+        },
+        {
+          "tag": "predicted_route",
+          "next_lat": 52.57627487182617,
+          "next_lon": 4.731502532958984,
+          "next_alt_ft": 28716,
+          "next_eta_s": 755,
+          "next_next_lat": 52.11536407470703,
+          "next_next_lon": 6.895122528076172,
+          "next_next_alt_ft": 25172
+        }
+      ]
+    }
+  },
+  {
+    "label": "B6",
+    "text": "/SGNCAYA.ADS.TC-LJR07144141B5994753178B8D0D14DB39ACEF875302F815E7B9AB91C7D000EE1C",
+    "note": "",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "report",
+          "kind": "basic",
+          "lat": 28.483428955078125,
+          "lon": 76.92163467407227,
+          "alt_ft": 30000,
+          "timestamp_s": 1506.875,
+          "accuracy": 6,
+          "nav_redundancy_ok": true,
+          "tcas_ok": false
+        },
+        {
+          "tag": "predicted_route",
+          "next_lat": 29.329204559326172,
+          "next_lon": 75.3988265991211,
+          "next_alt_ft": 30000,
+          "next_eta_s": 760,
+          "next_next_lat": 30.804119110107422,
+          "next_next_lon": 75.15867233276367,
+          "next_next_alt_ft": 32000
+        }
+      ]
+    }
+  },
+  {
+    "label": "B6",
+    "text": "/BNECAYA.ADS.VH-QPK036C92B1",
+    "note": "ack only",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "ack",
+          "contract": 108
+        }
+      ]
+    }
+  },
+  {
+    "label": "B6",
+    "text": "/MLOCAYA.ADS.A6-EGG0710D8F13D8E474CB1C31B0D10DAB93D89074980051147613DE40556800E7F10EA3F1C1410DB513D8D874631DB1B0D1147613DE40556811E1155193DF7850EC0CC1D",
+    "note": "",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "report",
+          "kind": "basic",
+          "lat": 23.691673278808594,
+          "lon": 55.82033157348633,
+          "alt_ft": 29896,
+          "timestamp_s": 3184.75,
+          "accuracy": 5,
+          "nav_redundancy_ok": true,
+          "tcas_ok": true
+        },
+        {
+          "tag": "predicted_route",
+          "next_lat": 23.701457977294922,
+          "next_lon": 55.81672668457031,
+          "next_alt_ft": 29848,
+          "next_eta_s": 5,
+          "next_next_lat": 24.298324584960938,
+          "next_next_lon": 55.87921142578125,
+          "next_next_alt_ft": 21864
+        },
+        {
+          "tag": "earth_ref",
+          "true_track_valid": true,
+          "true_track_deg": 357.36328125,
+          "ground_speed_kt": 468,
+          "vert_speed_fpm": -912
+        },
+        {
+          "tag": "report",
+          "kind": "waypoint_change",
+          "lat": 23.70471954345703,
+          "lon": 55.81981658935547,
+          "alt_ft": 29792,
+          "timestamp_s": 3190.75,
+          "accuracy": 5,
+          "nav_redundancy_ok": true,
+          "tcas_ok": true
+        },
+        {
+          "tag": "predicted_route",
+          "next_lat": 24.298324584960938,
+          "next_lon": 55.87921142578125,
+          "next_alt_ft": 21864,
+          "next_eta_s": 286,
+          "next_next_lat": 24.37368392944336,
+          "next_next_lon": 55.892601013183594,
+          "next_next_alt_ft": 20716
+        }
+      ]
+    }
+  },
+  {
+    "label": "B6",
+    "text": "/BNECAYA.ADS.VH-ZNL13E541B3409D065A74C31FB7F4",
+    "note": "altitude range event",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "report",
+          "kind": "altitude_range",
+          "lat": -37.60791778564453,
+          "lon": 146.35780334472656,
+          "alt_ft": 26020,
+          "timestamp_s": 3376.75,
+          "accuracy": 7,
+          "nav_redundancy_ok": true,
+          "tcas_ok": true
+        }
+      ]
+    }
+  },
+  {
+    "label": "B6",
+    "text": "/MELCAYA.ADS.9V-SKW040506ACB4",
+    "note": "nack",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "nack",
+          "contract": 5,
+          "reason": 6,
+          "reason_text": "Requested contract already exists",
+          "ext": null
+        }
+      ]
+    }
+  },
+  {
+    "label": "B6",
+    "text": "/SKYSWSQ.ADS.9V-SMR07212C187315C98543BC1F0E2B70F28000101B05FE245BCC",
+    "note": "",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "report",
+          "kind": "basic",
+          "lat": 46.64846420288086,
+          "lon": 20.229778289794922,
+          "alt_ft": 38996,
+          "timestamp_s": 239,
+          "accuracy": 7,
+          "nav_redundancy_ok": true,
+          "tcas_ok": true
+        },
+        {
+          "tag": "earth_ref",
+          "true_track_valid": true,
+          "true_track_deg": 122.16796875,
+          "ground_speed_kt": 485,
+          "vert_speed_fpm": 0
+        },
+        {
+          "tag": "meteo",
+          "wind_speed_kt": 27,
+          "wind_dir_valid": true,
+          "wind_dir_deg": 33.046875,
+          "temperature_c": -59.5
+        }
+      ]
+    }
+  },
+  {
+    "label": "B6",
+    "text": "/LIMGWXA.ADS.C-FSBV071B5E3E384689856A459F0C043079CE08200D1BAD4E3869898580B81DF1FE3C7EC759000E00D8FE40000F7D59A40000346B",
+    "note": "",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "report",
+          "kind": "basic",
+          "lat": 38.48630905151367,
+          "lon": -80.10784149169922,
+          "alt_ft": 38996,
+          "timestamp_s": 2705.375,
+          "accuracy": 7,
+          "nav_redundancy_ok": true,
+          "tcas_ok": true
+        },
+        {
+          "tag": "flight_id",
+          "id": "ACA93"
+        },
+        {
+          "tag": "predicted_route",
+          "next_lat": 38.92061233520508,
+          "next_lon": -80.08380889892578,
+          "next_alt_ft": 39000,
+          "next_eta_s": 184,
+          "next_next_lat": 42.11042404174805,
+          "next_next_lon": -79.36609268188477,
+          "next_next_alt_ft": 30096
+        },
+        {
+          "tag": "earth_ref",
+          "true_track_valid": true,
+          "true_track_deg": 2.373046875,
+          "ground_speed_kt": 508.5,
+          "vert_speed_fpm": 0
+        },
+        {
+          "tag": "air_ref",
+          "true_heading_valid": true,
+          "true_heading_deg": 352.529296875,
+          "mach": 0.84,
+          "vert_speed_fpm": 0
+        }
+      ]
+    }
+  },
+  {
+    "label": "B6",
+    "text": "/BNECAYA.ADS.HL762607E8082B5BC98221F7D01F0E3CA08D4000100CA900340DE7F4EB5BE701C78055E7DA235BA9817700387C",
+    "note": "",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "report",
+          "kind": "basic",
+          "lat": -33.705196380615234,
+          "lon": 151.13445281982422,
+          "alt_ft": 8732,
+          "timestamp_s": 3572,
+          "accuracy": 7,
+          "nav_redundancy_ok": true,
+          "tcas_ok": true
+        },
+        {
+          "tag": "earth_ref",
+          "true_track_valid": true,
+          "true_track_deg": 170.5078125,
+          "ground_speed_kt": 282.5,
+          "vert_speed_fpm": 0
+        },
+        {
+          "tag": "meteo",
+          "wind_speed_kt": 12.5,
+          "wind_dir_valid": true,
+          "wind_dir_deg": 230.625,
+          "temperature_c": 6.5
+        },
+        {
+          "tag": "predicted_route",
+          "next_lat": -33.81093978881836,
+          "next_lon": 151.1547088623047,
+          "next_alt_ft": 7288,
+          "next_eta_s": 85,
+          "next_next_lat": -33.95805358886719,
+          "next_next_lon": 151.11248016357422,
+          "next_next_alt_ft": 6000
+        }
+      ]
+    }
+  },
+  {
+    "label": "B6",
+    "text": "/SGNCAYA.ADSB-58502070FB632A9008908CA4C1F0E15390AFFFC0D0FDA92AB1A48C9C09D10376AAB8BC71440CE57",
+    "note": "registration with no leading dot",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "report",
+          "kind": "basic",
+          "lat": 22.09453582763672,
+          "lon": 119.7073745727539,
+          "alt_ft": 37004,
+          "timestamp_s": 659,
+          "accuracy": 7,
+          "nav_redundancy_ok": true,
+          "tcas_ok": true
+        },
+        {
+          "tag": "earth_ref",
+          "true_track_valid": true,
+          "true_track_deg": 59.677734375,
+          "ground_speed_kt": 533.5,
+          "vert_speed_fpm": -16
+        },
+        {
+          "tag": "predicted_route",
+          "next_lat": 22.294349670410156,
+          "next_lon": 120.07661819458008,
+          "next_alt_ft": 35996,
+          "next_eta_s": 157,
+          "next_next_lat": 22.80435562133789,
+          "next_next_lon": 120.1545524597168,
+          "next_next_alt_ft": 28996
+        }
+      ]
+    }
+  },
+  {
+    "label": "B6",
+    "text": "/YULE2YA.DIS.N858NW80E659",
+    "note": "ADS-C disconnect",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "disconnect_reason",
+          "code": 8,
+          "text": "normal disconnect"
+        }
+      ]
+    }
+  },
+  {
+    "label": "B6",
+    "text": "/BNECAYA.ADS.VH-QPC0AE7A7E35BDE80FD303C1F3969",
+    "note": "lateral deviation event",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "report",
+          "kind": "lateral_deviation_change",
+          "lat": -34.23408508300781,
+          "lon": 151.14887237548828,
+          "alt_ft": 4048,
+          "timestamp_s": 3087,
+          "accuracy": 7,
+          "nav_redundancy_ok": true,
+          "tcas_ok": true
+        }
+      ]
+    }
+  },
+  {
+    "label": "B6",
+    "text": "/CGKCDYA.ADS.A6-EET07115E89424485D180601116000A6CF8BB7801801600C66F5888F022A016004D7A88753030401600536AA85FF840801600086A785DB842601711C2C13EF2C2EB021C0C5411774608200E6D78CABFF80F6C09513FF810222B9F7C0D116049422",
+    "note": "CRC failure (two messages run together), decodes up to the unknown group",
+    "expected": {
+      "downlink": true,
+      "crc_ok": false,
+      "err": true,
+      "tags": [
+        {
+          "tag": "report",
+          "kind": "basic",
+          "lat": 24.425525665283203,
+          "lon": 56.648597717285156,
+          "alt_ft": 23832,
+          "timestamp_s": 24,
+          "accuracy": 0,
+          "nav_redundancy_ok": true,
+          "tcas_ok": true
+        },
+        {
+          "tag": "intermediate_projection",
+          "distance_nm": 1.25,
+          "true_track_valid": true,
+          "true_track_deg": 306.474609375,
+          "alt_ft": 23996,
+          "eta_s": 12
+        },
+        {
+          "tag": "intermediate_projection",
+          "distance_nm": 24.75,
+          "true_track_valid": true,
+          "true_track_deg": 313.154296875,
+          "alt_ft": 17528,
+          "eta_s": 277
+        },
+        {
+          "tag": "intermediate_projection",
+          "distance_nm": 9.625,
+          "true_track_valid": true,
+          "true_track_deg": 344.619140625,
+          "alt_ft": 15000,
+          "eta_s": 386
+        },
+        {
+          "tag": "intermediate_projection",
+          "distance_nm": 10.375,
+          "true_track_valid": true,
+          "true_track_deg": 299.970703125,
+          "alt_ft": 12284,
+          "eta_s": 516
+        },
+        {
+          "tag": "intermediate_projection",
+          "distance_nm": 1,
+          "true_track_valid": true,
+          "true_track_deg": 299.443359375,
+          "alt_ft": 11996,
+          "eta_s": 531
+        },
+        {
+          "tag": "fixed_projection",
+          "lat": 24.976043701171875,
+          "lon": 56.065120697021484,
+          "alt_ft": 11952,
+          "eta_s": 540
+        },
+        {
+          "tag": "flight_id",
+          "id": "UAE7Q"
+        },
+        {
+          "tag": "earth_ref",
+          "true_track_valid": true,
+          "true_track_deg": 307.880859375,
+          "ground_speed_kt": 405,
+          "vert_speed_fpm": -32
+        },
+        {
+          "tag": "air_ref",
+          "true_heading_valid": true,
+          "true_heading_deg": 303.837890625,
+          "mach": 0.674,
+          "vert_speed_fpm": -32
+        },
+        {
+          "tag": "meteo",
+          "wind_speed_kt": 34,
+          "wind_dir_valid": true,
+          "wind_dir_deg": 244.6875,
+          "temperature_c": -16.5
+        }
+      ]
+    }
+  },
+  {
+    "label": "B6",
+    "text": "/TASCDYA.ADSVN-A820072308205D76C76F464C1D1FB1",
+    "note": "",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "report",
+          "kind": "basic",
+          "lat": 49.26338195800781,
+          "lon": 16.429195404052734,
+          "alt_ft": 30452,
+          "timestamp_s": 403,
+          "accuracy": 6,
+          "nav_redundancy_ok": true,
+          "tcas_ok": true
+        }
+      ]
+    }
+  },
+  {
+    "label": "B6",
+    "text": "/BNECAYA.ADS.VT-ANV07E789435603050A32659F0DE78CD3567BC46F802AE79F6357C803BA000E1A50B6FE401013AB1F9413E7895B5606050832699FB656",
+    "note": "",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "report",
+          "kind": "basic",
+          "lat": -34.402313232421875,
+          "lon": 150.11924743652344,
+          "alt_ft": 20640,
+          "timestamp_s": 3225.375,
+          "accuracy": 7,
+          "nav_redundancy_ok": true,
+          "tcas_ok": true
+        },
+        {
+          "tag": "predicted_route",
+          "next_lat": -34.38274383544922,
+          "next_lon": 150.2021598815918,
+          "next_alt_ft": 18168,
+          "next_eta_s": 42,
+          "next_next_lat": -34.28077697753906,
+          "next_next_lon": 150.4302978515625,
+          "next_next_alt_ft": 15264
+        },
+        {
+          "tag": "earth_ref",
+          "true_track_valid": true,
+          "true_track_deg": 74.00390625,
+          "ground_speed_kt": 365.5,
+          "vert_speed_fpm": -1792
+        },
+        {
+          "tag": "meteo",
+          "wind_speed_kt": 19.5,
+          "wind_dir_valid": true,
+          "wind_dir_deg": 241.875,
+          "temperature_c": -13.5
+        },
+        {
+          "tag": "report",
+          "kind": "altitude_range",
+          "lat": -34.401798248291016,
+          "lon": 150.12130737304688,
+          "alt_ft": 20608,
+          "timestamp_s": 3226.375,
+          "accuracy": 7,
+          "nav_redundancy_ok": true,
+          "tcas_ok": true
+        }
+      ]
+    }
+  },
+  {
+    "label": "A6",
+    "text": "/MGQCAYA.ADS.A6-EBY072E0B000E010F015CE2\r\n",
+    "note": "demand contract",
+    "expected": {
+      "downlink": false,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "contract_request",
+          "kind": "periodic",
+          "contract": 46,
+          "groups": [
+            {
+              "request": "reporting_interval",
+              "seconds": 0
+            },
+            {
+              "request": "earth_ref_modulus",
+              "every_n": 1
+            },
+            {
+              "request": "air_ref_modulus",
+              "every_n": 1
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "label": "A6",
+    "text": "/BNECAYA.ADS.C-FIUF07120BCA0D010E011001EED8",
+    "note": "periodic contract",
+    "expected": {
+      "downlink": false,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "contract_request",
+          "kind": "periodic",
+          "contract": 18,
+          "groups": [
+            {
+              "request": "reporting_interval",
+              "seconds": 704
+            },
+            {
+              "request": "predicted_route_modulus",
+              "every_n": 1
+            },
+            {
+              "request": "earth_ref_modulus",
+              "every_n": 1
+            },
+            {
+              "request": "meteo_modulus",
+              "every_n": 1
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "label": "A6",
+    "text": "/FUKJJYA.ADS.C-FNOG08020A2813237322DD14BCFE",
+    "note": "event contract",
+    "expected": {
+      "downlink": false,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "contract_request",
+          "kind": "event",
+          "contract": 2,
+          "groups": [
+            {
+              "request": "lateral_deviation_threshold",
+              "nm": 5
+            },
+            {
+              "request": "altitude_range",
+              "ceiling_ft": 36300,
+              "floor_ft": 35700
+            },
+            {
+              "request": "report_waypoint_changes"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "label": "A6",
+    "text": "/TYOWDJL.ADS.JA873J020163A6",
+    "note": "cancel contract",
+    "expected": {
+      "downlink": false,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "cancel_contract",
+          "contract": 1
+        }
+      ]
+    }
+  },
+  {
+    "label": "A6",
+    "text": "/YQXE2YA.ADS.PH-BKO016B29",
+    "note": "cancel all contracts",
+    "expected": {
+      "downlink": false,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "cancel_all_contracts"
+        }
+      ]
+    }
+  },
+  {
+    "label": "A6",
+    "text": "/SGNCAYA.ADSB-1671007530B00969D",
+    "note": "registration with no leading dot",
+    "expected": {
+      "downlink": false,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "contract_request",
+          "kind": "periodic",
+          "contract": 83,
+          "groups": [
+            {
+              "request": "reporting_interval",
+              "seconds": 0
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "label": "A6",
+    "text": "/OAKODYA.ADS.N391HA07000BC80C000D010E0110000F011500010801140A28F071",
+    "note": "periodic and event contracts in one message",
+    "expected": {
+      "downlink": false,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "contract_request",
+          "kind": "periodic",
+          "contract": 0,
+          "groups": [
+            {
+              "request": "reporting_interval",
+              "seconds": 576
+            },
+            {
+              "request": "flight_id_modulus",
+              "every_n": 0
+            },
+            {
+              "request": "predicted_route_modulus",
+              "every_n": 1
+            },
+            {
+              "request": "earth_ref_modulus",
+              "every_n": 1
+            },
+            {
+              "request": "meteo_modulus",
+              "every_n": 0
+            },
+            {
+              "request": "air_ref_modulus",
+              "every_n": 1
+            },
+            {
+              "request": "aircraft_intent",
+              "modulus": 0,
+              "projection_time_min": 1
+            }
+          ]
+        },
+        {
+          "tag": "contract_request",
+          "kind": "event",
+          "contract": 1,
+          "groups": [
+            {
+              "request": "report_waypoint_changes"
+            },
+            {
+              "request": "lateral_deviation_threshold",
+              "nm": 5
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "label": "A6",
+    "text": "/ROBCAYA.ADS.N29907070D0B7B0C010D010E010F011001110115013C080E0A50120313618F09C4144A86",
+    "note": "",
+    "expected": {
+      "downlink": false,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "contract_request",
+          "kind": "periodic",
+          "contract": 13,
+          "groups": [
+            {
+              "request": "reporting_interval",
+              "seconds": 60
+            },
+            {
+              "request": "flight_id_modulus",
+              "every_n": 1
+            },
+            {
+              "request": "predicted_route_modulus",
+              "every_n": 1
+            },
+            {
+              "request": "earth_ref_modulus",
+              "every_n": 1
+            },
+            {
+              "request": "air_ref_modulus",
+              "every_n": 1
+            },
+            {
+              "request": "meteo_modulus",
+              "every_n": 1
+            },
+            {
+              "request": "airframe_id_modulus",
+              "every_n": 1
+            },
+            {
+              "request": "aircraft_intent",
+              "modulus": 1,
+              "projection_time_min": 60
+            }
+          ]
+        },
+        {
+          "tag": "contract_request",
+          "kind": "event",
+          "contract": 14,
+          "groups": [
+            {
+              "request": "lateral_deviation_threshold",
+              "nm": 10
+            },
+            {
+              "request": "vertical_speed_threshold",
+              "fpm": 192
+            },
+            {
+              "request": "altitude_range",
+              "ceiling_ft": 99900,
+              "floor_ft": 10000
+            },
+            {
+              "request": "report_waypoint_changes"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "label": "A6",
+    "text": "/NYCODYA.ADS.PH-AKD07060BC80C000D010E0110000F01150001080713245523EF140A288DB4",
+    "note": "",
+    "expected": {
+      "downlink": false,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "contract_request",
+          "kind": "periodic",
+          "contract": 6,
+          "groups": [
+            {
+              "request": "reporting_interval",
+              "seconds": 576
+            },
+            {
+              "request": "flight_id_modulus",
+              "every_n": 0
+            },
+            {
+              "request": "predicted_route_modulus",
+              "every_n": 1
+            },
+            {
+              "request": "earth_ref_modulus",
+              "every_n": 1
+            },
+            {
+              "request": "meteo_modulus",
+              "every_n": 0
+            },
+            {
+              "request": "air_ref_modulus",
+              "every_n": 1
+            },
+            {
+              "request": "aircraft_intent",
+              "modulus": 0,
+              "projection_time_min": 1
+            }
+          ]
+        },
+        {
+          "tag": "contract_request",
+          "kind": "event",
+          "contract": 7,
+          "groups": [
+            {
+              "request": "altitude_range",
+              "ceiling_ft": 37204,
+              "floor_ft": 36796
+            },
+            {
+              "request": "report_waypoint_changes"
+            },
+            {
+              "request": "lateral_deviation_threshold",
+              "nm": 5
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "label": "A6",
+    "text": "/SINCXYA.ADS.9V-SCF080112B2A6FC",
+    "note": "",
+    "expected": {
+      "downlink": false,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "contract_request",
+          "kind": "event",
+          "contract": 1,
+          "groups": [
+            {
+              "request": "vertical_speed_threshold",
+              "fpm": -4992
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "label": "H1",
+    "text": "MELCAYA.ADS.TF-AKD02119E47",
+    "note": "H1 uplink: cancel contract",
+    "expected": {
+      "downlink": false,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "cancel_contract",
+          "contract": 17
+        }
+      ]
+    }
+  },
+  {
+    "label": "H1",
+    "text": "BNECAYA.ADS.VH-IJR030D46BF",
+    "note": "H1 downlink: ack",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "ack",
+          "contract": 13
+        }
+      ]
+    }
+  },
+  {
+    "label": "H1",
+    "text": "OAKODYA.ADS..N1603071F32354A1788CBC85C1F0D1F250D461388CA41051F1C054371C8CA400E5D50D7C0080F5CD99EC008DC82",
+    "note": "registration padded with two dots",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "report",
+          "kind": "basic",
+          "lat": 43.86943817138672,
+          "lon": -121.9760513305664,
+          "alt_ft": 36028,
+          "timestamp_s": 535,
+          "accuracy": 7,
+          "nav_redundancy_ok": true,
+          "tcas_ok": true
+        },
+        {
+          "tag": "predicted_route",
+          "next_lat": 43.79716873168945,
+          "next_lon": -122.68192291259766,
+          "next_alt_ft": 36004,
+          "next_eta_s": 261,
+          "next_next_lat": 43.74755859375,
+          "next_next_lon": -123.14455032348633,
+          "next_next_alt_ft": 36004
+        },
+        {
+          "tag": "earth_ref",
+          "true_track_valid": true,
+          "true_track_deg": 262.44140625,
+          "ground_speed_kt": 431.5,
+          "vert_speed_fpm": 32
+        },
+        {
+          "tag": "air_ref",
+          "true_heading_valid": true,
+          "true_heading_deg": 261.123046875,
+          "mach": 0.8295,
+          "vert_speed_fpm": 32
+        }
+      ]
+    }
+  },
+  {
+    "label": "H1",
+    "text": "ANCATYA.ADS.B-248607040BC80C000D010E0110000F011500010805140A28966F\r\n",
+    "note": "H1 uplink contracts",
+    "expected": {
+      "downlink": false,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "contract_request",
+          "kind": "periodic",
+          "contract": 4,
+          "groups": [
+            {
+              "request": "reporting_interval",
+              "seconds": 576
+            },
+            {
+              "request": "flight_id_modulus",
+              "every_n": 0
+            },
+            {
+              "request": "predicted_route_modulus",
+              "every_n": 1
+            },
+            {
+              "request": "earth_ref_modulus",
+              "every_n": 1
+            },
+            {
+              "request": "meteo_modulus",
+              "every_n": 0
+            },
+            {
+              "request": "air_ref_modulus",
+              "every_n": 1
+            },
+            {
+              "request": "aircraft_intent",
+              "modulus": 0,
+              "projection_time_min": 1
+            }
+          ]
+        },
+        {
+          "tag": "contract_request",
+          "kind": "event",
+          "contract": 5,
+          "groups": [
+            {
+              "request": "report_waypoint_changes"
+            },
+            {
+              "request": "lateral_deviation_threshold",
+              "nm": 5
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "label": "H1",
+    "text": "TGUACYA.ADS.N848NN0715B635E327494712640F1715C825E2C00947003C0C041333DF88200E74B8C88008EBC9",
+    "note": "H1 report with projections",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "report",
+          "kind": "basic",
+          "lat": 30.53203582763672,
+          "lon": -95.07070541381836,
+          "alt_ft": 38000,
+          "timestamp_s": 1177,
+          "accuracy": 7,
+          "nav_redundancy_ok": true,
+          "tcas_ok": false
+        },
+        {
+          "tag": "fixed_projection",
+          "lat": 30.630569458007812,
+          "lon": -95.1416015625,
+          "alt_ft": 38000,
+          "eta_s": 60
+        },
+        {
+          "tag": "flight_id",
+          "id": "AAL378"
+        },
+        {
+          "tag": "earth_ref",
+          "true_track_valid": true,
+          "true_track_deg": 328.271484375,
+          "ground_speed_kt": 401,
+          "vert_speed_fpm": 32
+        }
+      ]
+    }
+  },
+  {
+    "label": "B6",
+    "text": "/CCUCAYA.ADSB-17889071440C9BC0888C9E9B41F17150501AE1888CA04AD0C156070E758200D1453F9BAB548CA0073148261B77808CA000E69A8D840000F6999A740001037B49E561189913F4161",
+    "note": "every downlink group: report, projections, flight ID, route, earth and air reference, meteo, airframe ID",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "report",
+          "kind": "basic",
+          "lat": 28.480854034423828,
+          "lon": 78.0527114868164,
+          "alt_ft": 35996,
+          "timestamp_s": 2669,
+          "accuracy": 7,
+          "nav_redundancy_ok": true,
+          "tcas_ok": true
+        },
+        {
+          "tag": "fixed_projection",
+          "lat": 29.5587158203125,
+          "lon": 75.6027603149414,
+          "alt_ft": 36000,
+          "eta_s": 1197
+        },
+        {
+          "tag": "flight_id",
+          "id": "EVA095"
+        },
+        {
+          "tag": "predicted_route",
+          "next_lat": 28.586254119873047,
+          "next_lon": 77.81976699829102,
+          "next_alt_ft": 36000,
+          "next_eta_s": 115,
+          "next_next_lat": 28.841171264648438,
+          "next_next_lon": 77.2503662109375,
+          "next_next_alt_ft": 36000
+        },
+        {
+          "tag": "earth_ref",
+          "true_track_valid": true,
+          "true_track_deg": 297.158203125,
+          "ground_speed_kt": 432.5,
+          "vert_speed_fpm": 0
+        },
+        {
+          "tag": "air_ref",
+          "true_heading_valid": true,
+          "true_heading_deg": 296.982421875,
+          "mach": 0.8465,
+          "vert_speed_fpm": 0
+        },
+        {
+          "tag": "meteo",
+          "wind_speed_kt": 55.5,
+          "wind_dir_valid": true,
+          "wind_dir_deg": 295.3125,
+          "temperature_c": -53.25
+        },
+        {
+          "tag": "airframe_id",
+          "icao": "89913F"
+        }
+      ]
+    }
+  },
+  {
+    "label": "B6",
+    "text": "/DELCAYA.ADS.TC-JNJ0714B001BFC3C84D1BFC1D1602B76DF909A05E201600DB767109A07B001715CC11B4FB084D04B00C508674D8D8200E6DF8CEC0000F6D29960000115395D2103EB3BE720D155361B889484D02E5159E29B72C884D003C4D",
+    "note": "two intermediate projections",
+    "expected": {
+      "downlink": true,
+      "crc_ok": true,
+      "err": false,
+      "tags": [
+        {
+          "tag": "report",
+          "kind": "basic",
+          "lat": 29.091796875,
+          "lon": 78.7086296081543,
+          "alt_ft": 34000,
+          "timestamp_s": 1791,
+          "accuracy": 6,
+          "nav_redundancy_ok": true,
+          "tcas_ok": true
+        },
+        {
+          "tag": "intermediate_projection",
+          "distance_nm": 86.875,
+          "true_track_valid": true,
+          "true_track_deg": 309.287109375,
+          "alt_ft": 34000,
+          "eta_s": 753
+        },
+        {
+          "tag": "intermediate_projection",
+          "distance_nm": 27.375,
+          "true_track_valid": true,
+          "true_track_deg": 333.10546875,
+          "alt_ft": 34000,
+          "eta_s": 984
+        },
+        {
+          "tag": "fixed_projection",
+          "lat": 30.652198791503906,
+          "lon": 76.81297302246094,
+          "alt_ft": 34000,
+          "eta_s": 1200
+        },
+        {
+          "tag": "flight_id",
+          "id": "THY46M"
+        },
+        {
+          "tag": "earth_ref",
+          "true_track_valid": true,
+          "true_track_deg": 309.287109375,
+          "ground_speed_kt": 413.5,
+          "vert_speed_fpm": 0
+        },
+        {
+          "tag": "air_ref",
+          "true_heading_valid": true,
+          "true_heading_deg": 307.001953125,
+          "mach": 0.812,
+          "vert_speed_fpm": 0
+        },
+        {
+          "tag": "airframe_id",
+          "icao": "5395D2"
+        },
+        {
+          "tag": "meteo",
+          "wind_speed_kt": 62.5,
+          "wind_dir_valid": true,
+          "wind_dir_deg": 290.390625,
+          "temperature_c": -49.75
+        },
+        {
+          "tag": "predicted_route",
+          "next_lat": 29.989242553710938,
+          "next_lon": 77.43799209594727,
+          "next_alt_ft": 34000,
+          "next_eta_s": 741,
+          "next_next_lat": 30.400028228759766,
+          "next_next_lon": 77.19852447509766,
+          "next_next_alt_ft": 34000
+        }
+      ]
+    }
+  }
+]

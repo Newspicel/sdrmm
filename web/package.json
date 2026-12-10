@@ -3,7 +3,7 @@
   "private": true,
   "license": "AGPL-3.0-or-later",
   "type": "module",
-  "packageManager": "pnpm@12.25.1",
+  "packageManager": "pnpm@12.26.0",
   "scripts": {
     "dev": "vite",
     "build": "pnpm typecheck && vite build",
@@ -17,13 +17,13 @@
     "format": "biome check --write ."
   },
   "dependencies": {
-    "@fontsource-variable/jetbrains-mono": "5.3.0",
-    "@tanstack/react-query": "5.108.4",
-    "@ui-sdk/core": "0.1.0-beta.23",
-    "@ui-sdk/react": "0.1.0-beta.23",
+    "@fontsource-variable/jetbrains-mono": "5.3.1",
+    "@tanstack/react-query": "5.108.6",
+    "@ui-sdk/core": "0.1.0-beta.24",
+    "@ui-sdk/react": "0.1.0-beta.24",
     "@xyflow/react": "^13.0.3",
-    "lucide-react": "1.84.0",
-    "maplibre-gl": "6.20.0",
+    "lucide-react": "1.88.0",
+    "maplibre-gl": "6.21.0",
     "openapi-fetch": "0.17.0",
     "opus-decoder": "0.7.12",
     "react": "19.3.1",
@@ -33,23 +33,23 @@
     "zustand": "5.1.0"
   },
   "devDependencies": {
-    "@babel/core": "^8.1.4",
-    "@biomejs/biome": "2.6.9",
-    "@playwright/test": "^1.65.1",
+    "@babel/core": "^8.1.5",
+    "@biomejs/biome": "2.6.10",
+    "@playwright/test": "^1.65.2",
     "@rolldown/plugin-babel": "^0.3.2",
     "@shadcn/lint": "0.2.5",
     "@tailwindcss/vite": "4.3.5",
     "@types/babel__core": "^7.20.5",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.3.0",
+    "@vitejs/plugin-react": "6.3.1",
     "babel-plugin-react-compiler": "^1.0.0",
     "happy-dom": "21.0.4",
-    "oxlint": "1.96.0",
+    "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
     "tailwindcss": "4.3.5",
     "typescript": "7.0.2",
-    "vite": "8.4.0",
+    "vite": "8.4.1",
     "vitest": "5.1.2"
   }
 }

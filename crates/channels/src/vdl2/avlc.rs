@@ -183,6 +183,19 @@ pub struct XidParam {
     pub freq_mhz: Option<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub freq_support: Vec<FreqSupportEntry>,
+    /// An aircraft (0x84) or ground station (0xC8) location.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<XidLocation>,
+}
+
+/// A position in an XID parameter, in 0.1 degree steps, with the aircraft's altitude in 1000 ft
+/// steps for an aircraft location.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct XidLocation {
+    pub lat: f64,
+    pub lon: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alt_ft: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -258,6 +271,111 @@ fn decode_vdl2_freq(buf: &[u8]) -> Option<(f64, u8)> {
     Some((f64::from(freq_khz) / 1000.0, modulations))
 }
 
+/// One XID parameter, named and with its value read the way dumpvdl2 shows it.
+fn xid_param(group: u8, id: u8, value: &[u8]) -> XidParam {
+    let name = match group {
+        XID_GID_PRIVATE => vdl_param_name(id),
+        XID_GID_PUBLIC => pub_param_name(id),
+        _ => None,
+    };
+    let private = group == XID_GID_PRIVATE;
+    let location = match id {
+        0x84 if private && value.len() >= 4 => decode_xid_location(value),
+        0xC8 if private && value.len() >= 3 => decode_xid_location(&value[..3]),
+        _ => None,
+    };
+    let freq_mhz = if private && id == 0x40 {
+        decode_vdl2_freq(value).map(|(mhz, _)| mhz)
+    } else {
+        None
+    };
+    XidParam {
+        group,
+        id,
+        name,
+        value_hex: value.iter().map(|b| format!("{b:02x}")).collect(),
+        text: if location.is_some() {
+            None
+        } else {
+            xid_text(private, id, value)
+        },
+        value_int: xid_int(name, value),
+        freq_mhz,
+        freq_support: if private && id == 0xC0 {
+            freq_support(value)
+        } else {
+            Vec::new()
+        },
+        location,
+    }
+}
+
+/// A parameter as text: an address list, or a value that prints.
+fn xid_text(private: bool, id: u8, value: &[u8]) -> Option<String> {
+    let is_addr_list = private
+        && matches!(id, 0x41 | 0x48 | 0x82 | 0xC5)
+        && !value.is_empty()
+        && value.len().is_multiple_of(4);
+    if is_addr_list {
+        return Some(
+            value
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| parse_address(c).addr)
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+    let printable = value.len() >= 2 && value.iter().all(|&b| (0x20..0x7F).contains(&b));
+    printable.then(|| String::from_utf8_lossy(value).into_owned())
+}
+
+/// A timer or counter as a number.
+fn xid_int(name: Option<&str>, value: &[u8]) -> Option<u32> {
+    let n = name?;
+    let counted = n.starts_with("timer-") || n.starts_with("counter-");
+    (counted && (1..=4).contains(&value.len()))
+        .then(|| value.iter().fold(0u32, |v, &b| (v << 8) | u32::from(b)))
+}
+
+/// The frequency support list: a frequency and a ground station address per entry.
+fn freq_support(value: &[u8]) -> Vec<FreqSupportEntry> {
+    if value.is_empty() || !value.len().is_multiple_of(6) {
+        return Vec::new();
+    }
+    value
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .filter_map(|c| {
+            let (mhz, _) = decode_vdl2_freq(&c[0..2])?;
+            Some(FreqSupportEntry {
+                gs_addr: parse_address(&c[2..6]).addr,
+                freq_mhz: mhz,
+            })
+        })
+        .collect()
+}
+
+/// A position an XID carries: a 12-bit two's complement latitude then longitude, each in
+/// tenths of a degree, packed in 3 octets (dumpvdl2 `parse_location`). An aircraft location
+/// adds a fourth octet, the altitude in thousands of feet.
+pub fn decode_xid_location(buf: &[u8]) -> Option<XidLocation> {
+    let [a, b, c, rest @ ..] = buf else {
+        return None;
+    };
+    let sign12 = |v: u16| (i32::from(v) << 20) >> 20;
+    let lat = sign12((u16::from(*a) << 4) | (u16::from(*b) >> 4));
+    let lon = sign12((u16::from(*b & 0x0F) << 8) | u16::from(*c));
+    let (lat, lon) = (f64::from(lat) / 10.0, f64::from(lon) / 10.0);
+    if lat.abs() > 90.0 || lon.abs() > 180.0 {
+        return None;
+    }
+    let alt_ft = rest.first().map(|&alt| i32::from(alt) * 1000);
+    Some(XidLocation { lat, lon, alt_ft })
+}
+
 pub fn parse_xid(info: &[u8]) -> Option<Vec<XidParam>> {
     if info.is_empty() {
         return None;
@@ -278,77 +396,7 @@ pub fn parse_xid(info: &[u8]) -> Option<Vec<XidParam>> {
             }
             let value = &info[pos..pos + plen];
             pos += plen;
-            let name = match group {
-                XID_GID_PRIVATE => vdl_param_name(id),
-                XID_GID_PUBLIC => pub_param_name(id),
-                _ => None,
-            };
-            let printable = value.len() >= 2 && value.iter().all(|&b| (0x20..0x7F).contains(&b));
-            let is_addr_list = group == XID_GID_PRIVATE
-                && matches!(id, 0x41 | 0x48 | 0x82 | 0xC5)
-                && !value.is_empty()
-                && value.len().is_multiple_of(4);
-            let text = if is_addr_list {
-                Some(
-                    value
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|c| parse_address(c).addr)
-                        .collect::<Vec<_>>()
-                        .join(","),
-                )
-            } else {
-                printable.then(|| String::from_utf8_lossy(value).into_owned())
-            };
-            let freq_mhz = if group == XID_GID_PRIVATE && id == 0x40 {
-                decode_vdl2_freq(value).map(|(mhz, _)| mhz)
-            } else {
-                None
-            };
-            let freq_support = if group == XID_GID_PRIVATE
-                && id == 0xC0
-                && !value.is_empty()
-                && value.len().is_multiple_of(6)
-            {
-                value
-                    .as_chunks::<6>()
-                    .0
-                    .iter()
-                    .filter_map(|c| {
-                        let (mhz, _) = decode_vdl2_freq(&c[0..2])?;
-                        Some(FreqSupportEntry {
-                            gs_addr: parse_address(&c[2..6]).addr,
-                            freq_mhz: mhz,
-                        })
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let value_int = match name {
-                Some(n)
-                    if (n.starts_with("timer-") || n.starts_with("counter-"))
-                        && (1..=4).contains(&value.len()) =>
-                {
-                    let mut v: u32 = 0;
-                    for &b in value {
-                        v = (v << 8) | u32::from(b);
-                    }
-                    Some(v)
-                }
-                _ => None,
-            };
-            params.push(XidParam {
-                group,
-                id,
-                name,
-                value_hex: value.iter().map(|b| format!("{b:02x}")).collect(),
-                text,
-                value_int,
-                freq_mhz,
-                freq_support,
-            });
+            params.push(xid_param(group, id, value));
         }
         pos = end;
     }
@@ -369,6 +417,15 @@ pub fn scan(deframer: &mut HdlcDeframer, bits: &[u8]) -> Vec<AvlcFrame> {
     bits.iter()
         .filter_map(|&bit| deframer.push(bit == 1).and_then(parse_frame))
         .collect()
+}
+
+/// One frame from its octets, addresses through FCS, as dumpvdl2's raw frame files keep them.
+#[cfg(test)]
+pub fn parse_octets(octets: &[u8]) -> Option<AvlcFrame> {
+    (MIN_FRAME_OCTETS..=MAX_FRAME_OCTETS)
+        .contains(&octets.len())
+        .then(|| parse_frame(octets))
+        .flatten()
 }
 
 fn parse_frame(octets: &[u8]) -> Option<AvlcFrame> {
@@ -782,5 +839,40 @@ mod xid_vdl2_3_tests {
         assert_eq!(decode_vdl2_freq(&[0x0E, 0x57]).unwrap().0, 136.725);
         assert_eq!(decode_vdl2_freq(&[0x0E, 0x4F]).unwrap().0, 136.650);
         assert_eq!(decode_vdl2_freq(&[0xCE, 0x70]).unwrap(), (136.975, 0xC));
+    }
+}
+
+#[cfg(test)]
+mod xid_location_tests {
+    use super::*;
+
+    #[test]
+    fn xid_locations_decode_like_dumpvdl2() {
+        let ac = decode_xid_location(&[0x1F, 0xAF, 0xF1, 28]).expect("aircraft");
+        assert_eq!(
+            ac,
+            XidLocation {
+                lat: 50.6,
+                lon: -1.5,
+                alt_ft: Some(28_000)
+            }
+        );
+        let gs = decode_xid_location(&[0x18, 0xBF, 0xFB]).expect("ground station");
+        assert_eq!(
+            gs,
+            XidLocation {
+                lat: 39.5,
+                lon: -0.5,
+                alt_ft: None
+            }
+        );
+        let south_east = decode_xid_location(&[0xF0, 0x60, 0x96]).expect("south east");
+        assert_eq!((south_east.lat, south_east.lon), (-25.0, 15.0));
+        assert!(decode_xid_location(&[0x01]).is_none());
+        let info = [0x82, 0xF0, 0x00, 0x06, 0x84, 0x04, 0x1F, 0xAF, 0xF1, 28];
+        let p = &parse_xid(&info).expect("XID")[0];
+        assert_eq!(p.name, Some("aircraft-location"));
+        assert_eq!(p.location.as_ref().and_then(|l| l.alt_ft), Some(28_000));
+        assert!(p.text.is_none());
     }
 }

@@ -44,15 +44,25 @@ pub fn base64_decode(input: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-pub fn inflate_raw(input: &[u8]) -> Option<Vec<u8>> {
-    inflate(input, false)
-}
-
 pub fn inflate_zlib(input: &[u8]) -> Option<Vec<u8>> {
     inflate(input, true)
 }
 
 fn inflate(input: &[u8], zlib: bool) -> Option<Vec<u8>> {
+    match inflate_as_far_as(input, zlib)? {
+        (out, true) => Some(out),
+        (_, false) => None,
+    }
+}
+
+/// Inflates a raw deflate stream as far as it goes: the bytes, and whether the stream ended. A
+/// stream cut short or broken gives what came out before the cut; a bomb past the cap gives
+/// nothing.
+pub fn inflate_raw_partial(input: &[u8]) -> Option<(Vec<u8>, bool)> {
+    inflate_as_far_as(input, false)
+}
+
+fn inflate_as_far_as(input: &[u8], zlib: bool) -> Option<(Vec<u8>, bool)> {
     let mut state = Decompress::new(zlib);
     let mut out = Vec::with_capacity(input.len().saturating_mul(2).max(INFLATE_CHUNK));
     loop {
@@ -65,20 +75,19 @@ fn inflate(input: &[u8], zlib: bool) -> Option<Vec<u8>> {
                     .min(MAX_INFLATED + 1 - out.len()),
             );
         }
-        let status = state
-            .decompress_vec(input.get(consumed..)?, &mut out, FlushDecompress::None)
-            .ok()?;
+        let status = state.decompress_vec(input.get(consumed..)?, &mut out, FlushDecompress::None);
         if out.len() > MAX_INFLATED {
             return None;
         }
         match status {
-            Status::StreamEnd => return Some(out),
-            Status::Ok | Status::BufError => {
+            Ok(Status::StreamEnd) => return Some((out, true)),
+            Ok(Status::Ok | Status::BufError) => {
                 let stalled = before == (state.total_in(), state.total_out());
                 if stalled && out.len() < out.capacity() {
-                    return None;
+                    return Some((out, false));
                 }
             }
+            Err(_) => return Some((out, false)),
         }
     }
 }
@@ -132,6 +141,10 @@ mod tests {
         *,
     };
 
+    fn inflate_whole_raw(input: &[u8]) -> Option<Vec<u8>> {
+        inflate(input, false)
+    }
+
     #[test]
     fn base64_roundtrips_every_length() {
         let data: Vec<u8> = (0..=255u8).collect();
@@ -169,20 +182,20 @@ mod tests {
     #[test]
     fn inflate_roundtrips_raw_and_zlib() {
         let data: Vec<u8> = (0..20_000u32).map(|i| (i * 7 % 251) as u8).collect();
-        assert_eq!(inflate_raw(&deflate(&data)).unwrap(), data);
+        assert_eq!(inflate_whole_raw(&deflate(&data)).unwrap(), data);
         assert_eq!(inflate_zlib(&zlib(&data)).unwrap(), data);
-        assert_eq!(inflate_raw(&deflate(b"")).unwrap(), b"");
+        assert_eq!(inflate_whole_raw(&deflate(b"")).unwrap(), b"");
     }
 
     #[test]
     fn inflate_stops_at_its_output_cap() {
         let whole = vec![0u8; MAX_INFLATED];
         assert_eq!(
-            inflate_raw(&deflate(&whole)).map(|out| out.len()),
+            inflate_whole_raw(&deflate(&whole)).map(|out| out.len()),
             Some(MAX_INFLATED)
         );
         let bomb = vec![0u8; MAX_INFLATED + 1];
-        assert!(inflate_raw(&deflate(&bomb)).is_none());
+        assert!(inflate_whole_raw(&deflate(&bomb)).is_none());
     }
 
     #[test]
@@ -191,6 +204,18 @@ mod tests {
         let packed = zlib(&data);
         assert!(inflate_zlib(&packed[..packed.len() / 2]).is_none());
         assert!(inflate_zlib(b"not zlib").is_none());
-        assert!(inflate_raw(&[]).is_none());
+        assert!(inflate_whole_raw(&[]).is_none());
+    }
+
+    #[test]
+    fn a_cut_stream_inflates_up_to_the_cut() {
+        let data = b"the quick brown fox jumps over the lazy dog ".repeat(40);
+        let packed = deflate(&data);
+        let (whole, ended) = inflate_raw_partial(&packed).unwrap();
+        assert!(ended);
+        assert_eq!(whole, data);
+        let (cut, ended) = inflate_raw_partial(&packed[..packed.len() / 2]).unwrap();
+        assert!(!ended);
+        assert!(!cut.is_empty() && data.starts_with(&cut));
     }
 }

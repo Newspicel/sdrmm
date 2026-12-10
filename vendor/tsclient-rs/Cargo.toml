@@ -1,0 +1,130 @@
+[package]
+edition = "2024"
+name = "tsclient-rs"
+version = "0.3.3"
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "TeamSpeak 3/5/6 client protocol library"
+readme = "README.md"
+license = "MIT"
+repository = "https://github.com/dreamhax/tsclient-rs"
+publish = false
+
+[features]
+default = []
+open-protocol = [
+    "dep:serde",
+    "dep:serde_json",
+]
+stream = [
+    "dep:serde",
+    "dep:serde_json",
+]
+
+[lib]
+name = "tsclient_rs"
+path = "src/lib.rs"
+
+[dependencies.aes]
+version = "0.8"
+
+[dependencies.async-trait]
+version = "0.1"
+
+[dependencies.base64]
+version = "0.22"
+
+[dependencies.bytes]
+version = "1"
+
+[dependencies.cipher]
+version = "0.4"
+
+[dependencies.cmac]
+version = "0.7"
+
+[dependencies.ctr]
+version = "0.9"
+
+[dependencies.curve25519-dalek]
+version = "4"
+
+[dependencies.der]
+version = "0.7"
+
+[dependencies.ed25519-dalek]
+version = "2"
+
+[dependencies.hickory-resolver]
+version = "0.26.2"
+
+[dependencies.hkdf]
+version = "0.12"
+
+[dependencies.hmac]
+version = "0.12"
+
+[dependencies.md-5]
+version = "0.10"
+
+[dependencies.num-bigint]
+version = "0.4"
+
+[dependencies.p256]
+version = "0.13"
+features = [
+    "ecdh",
+    "pem",
+    "ecdsa",
+]
+
+[dependencies.rand]
+version = "0.8"
+
+[dependencies.reqwest]
+version = "0.12"
+features = ["rustls-tls"]
+default-features = false
+
+[dependencies.serde]
+version = "1"
+features = ["derive"]
+optional = true
+
+[dependencies.serde_json]
+version = "1"
+optional = true
+
+[dependencies.sha1]
+version = "0.10"
+
+[dependencies.sha2]
+version = "0.10"
+
+[dependencies.thiserror]
+version = "2"
+
+[dependencies.tokio]
+version = "1"
+features = [
+    "net",
+    "time",
+    "rt",
+    "macros",
+    "sync",
+    "signal",
+]
+
+[dependencies.tracing]
+version = "0.1"
+
+[dependencies.x25519-dalek]
+version = "2"
+
+[dependencies.zeroize]
+version = "1"
+features = ["zeroize_derive"]

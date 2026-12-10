@@ -5,7 +5,9 @@ use serde_json::{Value, json};
 
 use sdrmm_aviation::acars::block::{AcarsBlock, parse as parse_acars};
 
-use super::atn::{self, ClnpReassembler, CotpReassembler, X25Reassembler};
+use super::atn::{
+    self, ClnpReassembler, CompressedReassembler, CotpPush, CotpReassembler, X25Reassembler,
+};
 use super::avlc::{AddressType, AvlcFrame, Control, Payload};
 use super::demod::{Burst, SYMBOL_RATE, Vdl2Demod};
 use super::interleave;
@@ -28,7 +30,36 @@ pub struct Vdl2Frame {
 struct Reassembly {
     x25: X25Reassembler,
     clnp: ClnpReassembler,
+    compressed: CompressedReassembler,
     cotp: CotpReassembler,
+}
+
+/// Who sent an ATN frame, `air` true for the aircraft, and the AVLC addresses that key its
+/// reassembly.
+#[derive(Clone, Default)]
+pub(super) struct AtnLink {
+    pub air: Option<bool>,
+    pub src: String,
+    pub dst: String,
+}
+
+impl AtnLink {
+    fn of(frame: &AvlcFrame) -> Self {
+        let air = match frame.src.kind {
+            AddressType::Aircraft => Some(true),
+            AddressType::GroundIcao | AddressType::GroundDelegated => Some(false),
+            _ => None,
+        };
+        Self {
+            air,
+            src: frame.src.addr.clone(),
+            dst: frame.dst.addr.clone(),
+        }
+    }
+
+    fn pair(&self) -> (&str, &str) {
+        (&self.src, &self.dst)
+    }
 }
 
 pub struct Vdl2Decoder {
@@ -113,14 +144,16 @@ impl Reassembly {
         Self {
             x25: X25Reassembler::new(),
             clnp: ClnpReassembler::new(),
+            compressed: CompressedReassembler::new(),
             cotp: CotpReassembler::new(),
         }
     }
 
-    /// What the three layers lost since the last call.
+    /// What the layers lost since the last call.
     fn take_lost(&mut self) -> Tally {
         std::mem::take(&mut self.x25.lost)
             + std::mem::take(&mut self.clnp.lost)
+            + std::mem::take(&mut self.compressed.lost)
             + std::mem::take(&mut self.cotp.lost)
     }
 
@@ -137,7 +170,7 @@ impl Reassembly {
             _ => None,
         };
         let atn = if acars.is_none() && matches!(frame.control, Control::Info { .. }) {
-            self.decode_atn(&frame, now)
+            self.decode_atn(&frame.info, &AtnLink::of(&frame), now)
         } else {
             None
         };
@@ -151,86 +184,97 @@ impl Reassembly {
         }
     }
 
-    fn decode_atn(&mut self, frame: &AvlcFrame, now: f64) -> Option<Value> {
-        let downlink = frame.src.kind == AddressType::Aircraft;
-        let Some(pkt) = atn::parse_x25(&frame.info) else {
-            return decode_network(&frame.info, downlink, &mut self.clnp, &mut self.cotp, now);
+    /// An I-frame's information field as ATN: an ISO 8208 packet on most links, else bare
+    /// CLNP, ES-IS or IDRP.
+    pub(super) fn decode_atn(&mut self, info: &[u8], link: &AtnLink, now: f64) -> Option<Value> {
+        let Some(pkt) = atn::parse_x25(info) else {
+            return self.decode_network(info, link, now);
         };
         let mut v = serde_json::to_value(&pkt).unwrap_or_default();
         v["layer"] = json!("x25");
         if pkt.kind == "data" {
-            if let Some(full) = self.x25.push(&frame.src.addr, &frame.dst.addr, &pkt, now) {
-                if let Some(net) =
-                    decode_network(&full, downlink, &mut self.clnp, &mut self.cotp, now)
-                {
+            if let Some(full) = self.x25.push(&link.src, &link.dst, &pkt, now) {
+                if full.len() != pkt.payload.len() {
+                    v["x25_reassembled"] = json!(true);
+                }
+                if let Some(net) = self.decode_network(&full, link, now) {
                     v["network"] = net;
                 }
             } else {
                 v["reassembling"] = json!(true);
             }
         } else if !pkt.payload.is_empty()
-            && let Some(net) =
-                decode_network(&pkt.payload, downlink, &mut self.clnp, &mut self.cotp, now)
+            && let Some(net) = self.decode_network(&pkt.payload, link, now)
         {
             v["network"] = net;
         }
         Some(v)
     }
-}
 
-pub(super) fn decode_network(
-    b: &[u8],
-    downlink: bool,
-    clnp: &mut ClnpReassembler,
-    cotp: &mut CotpReassembler,
-    now: f64,
-) -> Option<Value> {
-    if b.first() != Some(&0x81) {
-        return atn::parse_network(b, downlink);
-    }
-    if let Some(full) = clnp.push(b, now) {
-        let mut v = atn::parse_network(&full, downlink)?;
-        cotp_reassemble(&full, downlink, &mut v, cotp, now);
+    /// An ATN network payload, segmented CLNP data units (ISO/IEC 8473 6.7), full or
+    /// compressed, put back together first. A segment that does not complete its unit shows
+    /// its own header, marked `reassembling`. Whole data units feed the COTP TSDU reassembler
+    /// (ISO/IEC 8073 6.6).
+    pub(super) fn decode_network(&mut self, b: &[u8], link: &AtnLink, now: f64) -> Option<Value> {
+        let air = link.air;
+        if b.first() == Some(&0x81) {
+            let Some(full) = self.clnp.push(b, now) else {
+                return reassembling(b, air);
+            };
+            let mut v = atn::parse_network(&full, air)?;
+            if let Some(tpdu) = atn::clnp_cotp_tpdu(&full) {
+                self.cotp_reassemble(tpdu, &mut v, link, now);
+            }
+            return Some(v);
+        }
+        if atn::clnp_compressed_segment(b).is_some() {
+            let Some((first, payload)) = self.compressed.push(b, link.pair(), now) else {
+                return reassembling(b, air);
+            };
+            let mut v = atn::parse_clnp_compressed_reassembled(&first, &payload, air)?;
+            self.cotp_reassemble(&payload, &mut v, link, now);
+            return Some(v);
+        }
+        let mut v = atn::parse_network(b, air)?;
+        if let Some(tpdu) = atn::clnp_compressed_cotp_tpdu(b) {
+            self.cotp_reassemble(tpdu, &mut v, link, now);
+        }
         Some(v)
-    } else {
-        let mut v = atn::parse_network(b, downlink)?;
-        v["reassembling"] = json!(true);
-        Some(v)
     }
-}
 
-fn cotp_reassemble(
-    full: &[u8],
-    downlink: bool,
-    v: &mut Value,
-    cotp: &mut CotpReassembler,
-    now: f64,
-) {
-    let Some(tpdu) = atn::clnp_cotp_tpdu(full) else {
-        return;
-    };
-    let Some((_, eot, seq, _)) = atn::cotp_dt_segment(tpdu) else {
-        return;
-    };
-    if seq == 0 && eot {
-        return;
-    }
-    match cotp.push(full, now) {
-        Some(tsdu) => {
-            if let Some(app) = atn::parse_cotp_user_app(&tsdu, downlink)
-                && let Some(c) = v.get_mut("cotp")
-            {
-                c["app"] = app;
+    /// Feeds a whole data unit's COTP TPDU to the TSDU reassembler. When it completes a TSDU of
+    /// several DTs, the application decoded from all of them replaces the last DT's.
+    fn cotp_reassemble(&mut self, tpdu: &[u8], v: &mut Value, link: &AtnLink, now: f64) {
+        let Some(pushed) = self.cotp.push(link.pair(), tpdu, now) else {
+            return;
+        };
+        let Some(c) = v.get_mut("cotp") else {
+            return;
+        };
+        match pushed {
+            CotpPush::Reassembled(tsdu) => {
+                if let Some(m) = c.as_object_mut() {
+                    m.remove("tsdu_segment");
+                }
+                atn::merge_user_app(c, &tsdu, link.air);
                 c["tsdu_reassembled"] = json!(true);
+                c["reasm_status"] = json!("complete");
                 c["tsdu_len"] = json!(tsdu.len());
             }
-        }
-        None => {
-            if let Some(c) = v.get_mut("cotp") {
+            CotpPush::Pending => {
                 c["tsdu_reassembling"] = json!(true);
+                c["reasm_status"] = json!("in progress");
             }
+            CotpPush::Whole => c["reasm_status"] = json!("skipped"),
         }
     }
+}
+
+/// A segment's own header, marked as waiting for the rest of its data unit.
+fn reassembling(b: &[u8], air: Option<bool>) -> Option<Value> {
+    let mut v = atn::parse_network(b, air)?;
+    v["reassembling"] = json!(true);
+    Some(v)
 }
 
 fn selectivity(cutoff: f64) -> Decimator {
@@ -238,52 +282,19 @@ fn selectivity(cutoff: f64) -> Decimator {
 }
 
 #[cfg(test)]
+mod atn_fixtures;
+
+#[cfg(test)]
 mod cotp_pipeline_tests {
-    use super::super::avlc::AvlcAddress;
     use super::*;
     use sdrmm_aviation::cpdlc::atn as cpdlc;
 
-    fn x25_frame(src: AddressType, dst: AddressType, apdu: &[u8]) -> AvlcFrame {
-        let address = |kind, addr: &str| AvlcAddress {
-            kind,
-            addr: addr.to_owned(),
-            status_bit: false,
-        };
-        let mut info = vec![0x10, 0x23, 0x00];
-        info.extend(clnp_dt(&cotp_dt(0x0003, true, 0, apdu)));
-        AvlcFrame {
-            dst: address(dst, "800F5C"),
-            src: address(src, "10A234"),
-            control: Control::Info {
-                ns: 0,
-                nr: 0,
-                poll: false,
-            },
-            payload: Payload::Atn { ipi: 0 },
-            info,
-            raw: Vec::new(),
+    fn link(air: Option<bool>) -> AtnLink {
+        AtnLink {
+            air,
+            src: "A1B2C3".into(),
+            dst: "10ABCD".into(),
         }
-    }
-
-    #[test]
-    fn ground_sent_cpdlc_decodes_as_uplink() {
-        let apdu = cpdlc::build_uplink_unable_for_test();
-        let frame = x25_frame(AddressType::GroundIcao, AddressType::Aircraft, &apdu);
-        let v = Reassembly::new().decode_atn(&frame, 0.0).unwrap();
-        let app = &v["network"]["cotp"]["app"];
-        assert_eq!(app["direction"], "uplink");
-        assert_eq!(app["pdu"], "send");
-        assert_eq!(app["message"]["elements"][0]["element"], "uM0NULL");
-    }
-
-    #[test]
-    fn aircraft_sent_cpdlc_decodes_as_downlink() {
-        let apdu = cpdlc::build_downlink_wilco_for_test();
-        let frame = x25_frame(AddressType::Aircraft, AddressType::GroundIcao, &apdu);
-        let v = Reassembly::new().decode_atn(&frame, 0.0).unwrap();
-        let app = &v["network"]["cotp"]["app"];
-        assert_eq!(app["direction"], "downlink");
-        assert_eq!(app["message"]["elements"][0]["element"], "dM0NULL");
     }
 
     fn clnp_dt(cotp: &[u8]) -> Vec<u8> {
@@ -302,22 +313,58 @@ mod cotp_pipeline_tests {
         b
     }
 
+    fn x25_info(apdu: &[u8]) -> Vec<u8> {
+        let mut info = vec![0x10, 0x23, 0x00];
+        info.extend(clnp_dt(&cotp_dt(
+            0x0003,
+            true,
+            0,
+            &cpdlc::fully_encoded(apdu),
+        )));
+        info
+    }
+
+    #[test]
+    fn ground_sent_cpdlc_decodes_as_uplink() {
+        let info = x25_info(&cpdlc::build_uplink_unable_for_test());
+        let v = Reassembly::new()
+            .decode_atn(&info, &link(Some(false)), 0.0)
+            .expect("ATN");
+        let app = &v["network"]["cotp"]["app"];
+        assert_eq!(app["direction"], "uplink");
+        assert_eq!(app["pdu"], "send");
+        assert_eq!(app["message"]["elements"][0]["element"], "uM0NULL");
+        assert_eq!(v["network"]["cotp"]["reasm_status"], "skipped");
+    }
+
+    #[test]
+    fn aircraft_sent_cpdlc_decodes_as_downlink() {
+        let info = x25_info(&cpdlc::build_downlink_wilco_for_test());
+        let v = Reassembly::new()
+            .decode_atn(&info, &link(Some(true)), 0.0)
+            .expect("ATN");
+        let app = &v["network"]["cotp"]["app"];
+        assert_eq!(app["direction"], "downlink");
+        assert_eq!(app["message"]["elements"][0]["element"], "dM0NULL");
+    }
+
     #[test]
     fn cpdlc_reassembled_across_two_cotp_dt_segments() {
-        let apdu = cpdlc::build_downlink_wilco_for_test();
-        assert!(apdu.len() >= 2, "need at least two octets to split");
+        let apdu = cpdlc::fully_encoded(&cpdlc::build_downlink_wilco_for_test());
         let split = apdu.len() / 2;
         let s0 = cotp_dt(0x0001, false, 0, &apdu[..split]);
         let s1 = cotp_dt(0x0001, true, 1, &apdu[split..]);
-        let mut clnp = ClnpReassembler::new();
-        let mut cotp = CotpReassembler::new();
-        let v0 = decode_network(&clnp_dt(&s0), true, &mut clnp, &mut cotp, 0.0).unwrap();
+        let mut r = Reassembly::new();
+        let link = link(None);
+        let v0 = r.decode_network(&clnp_dt(&s0), &link, 0.0).expect("first");
         assert_eq!(v0["cotp"]["tpdu"], "DT");
         assert_eq!(v0["cotp"]["tsdu_segment"], true);
         assert!(v0["cotp"].get("app").is_none());
         assert_eq!(v0["cotp"]["tsdu_reassembling"], true);
-        let v1 = decode_network(&clnp_dt(&s1), true, &mut clnp, &mut cotp, 1.0).unwrap();
+        assert_eq!(v0["cotp"]["reasm_status"], "in progress");
+        let v1 = r.decode_network(&clnp_dt(&s1), &link, 1.0).expect("last");
         assert_eq!(v1["cotp"]["tsdu_reassembled"], true);
+        assert_eq!(v1["cotp"]["reasm_status"], "complete");
         let app = &v1["cotp"]["app"];
         assert_eq!(app["application"], "CPDLC");
         assert_eq!(app["pdu"], "send");
@@ -326,12 +373,59 @@ mod cotp_pipeline_tests {
 
     #[test]
     fn single_segment_cotp_still_decodes_inline() {
-        let apdu = cpdlc::build_downlink_wilco_for_test();
+        let apdu = cpdlc::fully_encoded(&cpdlc::build_downlink_wilco_for_test());
         let dt = cotp_dt(0x0002, true, 0, &apdu);
-        let mut clnp = ClnpReassembler::new();
-        let mut cotp = CotpReassembler::new();
-        let v = decode_network(&clnp_dt(&dt), true, &mut clnp, &mut cotp, 0.0).unwrap();
+        let v = Reassembly::new()
+            .decode_network(&clnp_dt(&dt), &link(None), 0.0)
+            .expect("CLNP");
         assert_eq!(v["cotp"]["app"]["pdu"], "send");
         assert!(v["cotp"].get("tsdu_reassembled").is_none());
+    }
+
+    #[test]
+    fn compressed_clnp_segments_reassemble() {
+        let user = cpdlc::fully_encoded(&cpdlc::build_downlink_wilco_for_test());
+        let mut payload = cotp_dt(0x0003, true, 0, &[]);
+        payload.extend(&user);
+        let split = 4;
+        let total = payload.len() as u16;
+        let seg = |kind: u8, offset: u16, data: &[u8]| {
+            let mut b = vec![(kind << 4) | 0x0B, 100, 0xC0, 66, 0x12, 0x34];
+            b.extend(offset.to_be_bytes());
+            b.extend(total.to_be_bytes());
+            b.extend(data);
+            b
+        };
+        let link = link(Some(true));
+        let mut r = Reassembly::new();
+        let v0 = r
+            .decode_network(&seg(7, 0, &payload[..split]), &link, 0.0)
+            .expect("first");
+        assert_eq!(v0["reassembling"], true);
+        assert_eq!(v0["segmented"], true);
+        let last = seg(6, split as u16, &payload[split..]);
+        let v1 = r.decode_network(&last, &link, 1.0).expect("last");
+        assert_eq!(v1["reassembled"], true);
+        assert_eq!(v1["pdu_id"], 0x1234);
+        assert_eq!(v1["cotp"]["app"]["pdu"], "send");
+    }
+
+    #[test]
+    fn a_reassembled_x25_packet_says_so() {
+        let info = x25_info(&cpdlc::build_downlink_wilco_for_test());
+        let (head, tail) = info[3..].split_at(10);
+        let mut first = vec![0x10, 0x23, 0x10];
+        first.extend(head);
+        let mut last = vec![0x10, 0x23, 0x02];
+        last.extend(tail);
+        let mut r = Reassembly::new();
+        let link = link(Some(true));
+        assert_eq!(
+            r.decode_atn(&first, &link, 0.0).expect("head")["reassembling"],
+            true
+        );
+        let v = r.decode_atn(&last, &link, 1.0).expect("tail");
+        assert_eq!(v["x25_reassembled"], true);
+        assert_eq!(v["network"]["cotp"]["app"]["application"], "CPDLC");
     }
 }

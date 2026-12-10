@@ -1,0 +1,1026 @@
+[
+  {
+    "label": "B2",
+    "text": "/PIKCLYA.OC1/CLA 1732 261130 EGGX CLRNCE 612\r\nAAL900 CLRD TO KLAX VIA ETILO\r\nRANDOM ROUTE\r\n62N020W 6430N030W 6530N040W 66N050W IKNOG\r\nFM ETILO/1831 MNTN F300 M083\r\nEND OF MESSAGE6812",
+    "envelope": {
+      "ground_address": "PIKCLYA",
+      "imi": "OC1",
+      "crc": 26642,
+      "crc_ok": true,
+      "text": "CLA 1732 261130 EGGX CLRNCE 612\r\nAAL900 CLRD TO KLAX VIA ETILO\r\nRANDOM ROUTE\r\n62N020W 6430N030W 6530N040W 66N050W IKNOG\r\nFM ETILO/1831 MNTN F300 M083\r\nEND OF MESSAGE"
+    },
+    "clearance": {
+      "message_type": "CLA",
+      "timestamp": "2026-11-30T17:32:00Z",
+      "facility": "EGGX",
+      "text": "CLA 1732 261130 EGGX CLRNCE 612\r\nAAL900 CLRD TO KLAX VIA ETILO\r\nRANDOM ROUTE\r\n62N020W 6430N030W 6530N040W 66N050W IKNOG\r\nFM ETILO/1831 MNTN F300 M083\r\nEND OF MESSAGE",
+      "sequence": "612",
+      "flight": "AAL900",
+      "destination": "KLAX",
+      "via": "ETILO",
+      "altitude": "F300",
+      "entry_time": "1831",
+      "mach": "0.83",
+      "route": "62N020W 6430N030W 6530N040W 66N050W IKNOG",
+      "end_of_message": true
+    }
+  },
+  {
+    "label": "B9",
+    "text": "/ATSUAXA.TI2/024KDENA6177",
+    "envelope": {
+      "ground_address": "ATSUAXA",
+      "imi": "TI2",
+      "crc": 24951,
+      "crc_ok": true,
+      "text": "024KDENA"
+    },
+    "atis": {
+      "kind": "request",
+      "code": "024",
+      "airport": "KDEN",
+      "type": "arrival",
+      "type_code": "A"
+    }
+  },
+  {
+    "label": "A0",
+    "text": "/FUKJJYA.AFN/FMHJAL900,.N202XB,ABC002,033056/FCAANCATYA,0010A",
+    "envelope": {
+      "ground_address": "FUKJJYA",
+      "imi": "AFN",
+      "crc": 266,
+      "crc_ok": true,
+      "text": "FMHJAL900,.N202XB,ABC002,033056/FCAANCATYA,0"
+    },
+    "afn": {
+      "type": "contact_advisory",
+      "applications": [],
+      "unknown": [],
+      "flight": "JAL900",
+      "registration": "N202XB",
+      "icao_address": "ABC002",
+      "time": "033056",
+      "next_address": "ANCATYA",
+      "code": "0"
+    }
+  },
+  {
+    "label": "A9",
+    "text": "/ATSCZXA.TI2/YSSY ARR ATIS U\n\t1836Z ATIS YSSY U   301836\n\tRWY: 34L FOR ARRS. RWY 16L FOR DEPS.\n\t     RWY 34L AVBL FOR DEP IF OPERATIONALLY REQD OR AS\n\t     DIRECTED BY ATC\n\tOPR INFO: SIMULTANEOUS OPPOSITE DIRECTION PARL RWY OPS IN\n\t          PROGRESS\n\tWIND: 090/8\n\t      MAX TW 3 KTS RWY 34L\n\tVIS: GT 10KM\n\tCLD: SCT045\n\tTMP: 18\n\tQNH: 10238780",
+    "envelope": {
+      "ground_address": "ATSCZXA",
+      "imi": "TI2",
+      "crc": 34688,
+      "crc_ok": true,
+      "text": "YSSY ARR ATIS U\r\n1836Z ATIS YSSY U   301836\r\nRWY: 34L FOR ARRS. RWY 16L FOR DEPS.\r\n     RWY 34L AVBL FOR DEP IF OPERATIONALLY REQD OR AS\r\n     DIRECTED BY ATC\r\nOPR INFO: SIMULTANEOUS OPPOSITE DIRECTION PARL RWY OPS IN\r\n          PROGRESS\r\nWIND: 090/8\r\n      MAX TW 3 KTS RWY 34L\r\nVIS: GT 10KM\r\nCLD: SCT045\r\nTMP: 18\r\nQNH: 1023"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "YSSY",
+      "type": "arrival",
+      "letter": "U",
+      "time": "1836",
+      "available": true,
+      "text": "1836Z ATIS YSSY U   301836\r\nRWY: 34L FOR ARRS. RWY 16L FOR DEPS.\r\n     RWY 34L AVBL FOR DEP IF OPERATIONALLY REQD OR AS\r\n     DIRECTED BY ATC\r\nOPR INFO: SIMULTANEOUS OPPOSITE DIRECTION PARL RWY OPS IN\r\n          PROGRESS\r\nWIND: 090/8\r\n      MAX TW 3 KTS RWY 34L\r\nVIS: GT 10KM\r\nCLD: SCT045\r\nTMP: 18\r\nQNH: 1023"
+    }
+  },
+  {
+    "label": "A4",
+    "text": "/RIOCGYA.FS1/FSM 0855 261201 SBGR\n\tQTR9002 RCD REJECTED\n\tFLIGHT PLAN NOT HELD\n\tREVERT TO VOICE PROCEDURES\n\t6C36",
+    "envelope": {
+      "ground_address": "RIOCGYA",
+      "imi": "FS1",
+      "crc": 27702,
+      "crc_ok": true,
+      "text": "FSM 0855 261201 SBGR\r\nQTR9002 RCD REJECTED\r\nFLIGHT PLAN NOT HELD\r\nREVERT TO VOICE PROCEDURES\r\n"
+    },
+    "clearance": {
+      "message_type": "FSM",
+      "timestamp": "2026-12-01T08:55:00Z",
+      "facility": "SBGR",
+      "text": "FSM 0855 261201 SBGR\r\nQTR9002 RCD REJECTED\r\nFLIGHT PLAN NOT HELD\r\nREVERT TO VOICE PROCEDURES",
+      "flight": "QTR9002",
+      "subject": "RCD",
+      "status": "REJECTED",
+      "remarks": "FLIGHT PLAN NOT HELD REVERT TO VOICE PROCEDURES"
+    }
+  },
+  {
+    "label": "B9",
+    "text": "/ATSUAXA.TI2/024SFO A658C",
+    "envelope": {
+      "ground_address": "ATSUAXA",
+      "imi": "TI2",
+      "crc": 25996,
+      "crc_ok": true,
+      "text": "024SFO A"
+    },
+    "atis": {
+      "kind": "request",
+      "code": "024",
+      "airport": "SFO",
+      "type": "arrival",
+      "type_code": "A"
+    }
+  },
+  {
+    "label": "A0",
+    "text": "/YQXE2YA.AFN/FMHAAL900,.VH-XXB,,081552/FCAPIKCPYA,0AD32",
+    "envelope": {
+      "ground_address": "YQXE2YA",
+      "imi": "AFN",
+      "crc": 44338,
+      "crc_ok": true,
+      "text": "FMHAAL900,.VH-XXB,,081552/FCAPIKCPYA,0"
+    },
+    "afn": {
+      "type": "contact_advisory",
+      "applications": [],
+      "unknown": [],
+      "flight": "AAL900",
+      "registration": "VH-XXB",
+      "time": "081552",
+      "next_address": "PIKCPYA",
+      "code": "0"
+    }
+  },
+  {
+    "label": "A9",
+    "text": "/HDQGLXH.TI2/KTPA ARR ATIS C\r\nTPA ARR INFO C 2246Z SPECIAL. 01005KT 10SM FEW008 SCT016 OVC130 23/21 A3000 (THREE ZERO ZERO ZERO) RMK AO2 T02280211. ILS APCH RY 1L GPS APCH RY 1R IN USE. TURBOJET ARRIVALS EXP RY 1L FOR NOISE ABATEMENT. NOTAMS... RY 19L, 01R, 28 PAPI OTS, TPA LLWAS OTS. ALL ACFT RQRD TO HAVE TPNDR ON  WHEN OPNG ON TWYS AND RWYS. BIRD ACTIVITY VICINITY ARPT. HAZD WX INFO FOR TPA AREA AVBL FM FSS. RNAV VISUAL APCH RWY 1L NOT AVAILABLE. ...ADVS YOU HAVE INFO C. 99D7",
+    "envelope": {
+      "ground_address": "HDQGLXH",
+      "imi": "TI2",
+      "crc": 39383,
+      "crc_ok": true,
+      "text": "KTPA ARR ATIS C\r\nTPA ARR INFO C 2246Z SPECIAL. 01005KT 10SM FEW008 SCT016 OVC130 23/21 A3000 (THREE ZERO ZERO ZERO) RMK AO2 T02280211. ILS APCH RY 1L GPS APCH RY 1R IN USE. TURBOJET ARRIVALS EXP RY 1L FOR NOISE ABATEMENT. NOTAMS... RY 19L, 01R, 28 PAPI OTS, TPA LLWAS OTS. ALL ACFT RQRD TO HAVE TPNDR ON  WHEN OPNG ON TWYS AND RWYS. BIRD ACTIVITY VICINITY ARPT. HAZD WX INFO FOR TPA AREA AVBL FM FSS. RNAV VISUAL APCH RWY 1L NOT AVAILABLE. ...ADVS YOU HAVE INFO C. "
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "KTPA",
+      "type": "arrival",
+      "letter": "C",
+      "time": "2246",
+      "available": true,
+      "text": "TPA ARR INFO C 2246Z SPECIAL. 01005KT 10SM FEW008 SCT016 OVC130 23/21 A3000 (THREE ZERO ZERO ZERO) RMK AO2 T02280211. ILS APCH RY 1L GPS APCH RY 1R IN USE. TURBOJET ARRIVALS EXP RY 1L FOR NOISE ABATEMENT. NOTAMS... RY 19L, 01R, 28 PAPI OTS, TPA LLWAS OTS. ALL ACFT RQRD TO HAVE TPNDR ON  WHEN OPNG ON TWYS AND RWYS. BIRD ACTIVITY VICINITY ARPT. HAZD WX INFO FOR TPA AREA AVBL FM FSS. RNAV VISUAL APCH RWY 1L NOT AVAILABLE. ...ADVS YOU HAVE INFO C."
+    }
+  },
+  {
+    "label": "A9",
+    "text": "/SOFATYA.TI2/LBSF ATIS J 1300Z\r\nEXP ILS Z APPROACH ARR RWY27 DEP RWY27\r\nRCR\r\nRWY 27 AT TIME 0946\r\nRWYCC 6/6/6\r\nTDZ DRY / MID DRY / END DRY\r\nTRL FL 120 CAUTION. BIRDS IN THE VC OF\r\nTHE RWY, ALT UNKNOWN.   WIND RWY27\r\n060/3KTS VIS RWY27 ABV 10KM SCT 3300FT\r\nTMS3 DPMS7 QNH 1032HPA TREND NOSIG\r\nCONFIRM ATIS J\r\n69C8",
+    "envelope": {
+      "ground_address": "SOFATYA",
+      "imi": "TI2",
+      "crc": 27080,
+      "crc_ok": true,
+      "text": "LBSF ATIS J 1300Z\r\nEXP ILS Z APPROACH ARR RWY27 DEP RWY27\r\nRCR\r\nRWY 27 AT TIME 0946\r\nRWYCC 6/6/6\r\nTDZ DRY / MID DRY / END DRY\r\nTRL FL 120 CAUTION. BIRDS IN THE VC OF\r\nTHE RWY, ALT UNKNOWN.   WIND RWY27\r\n060/3KTS VIS RWY27 ABV 10KM SCT 3300FT\r\nTMS3 DPMS7 QNH 1032HPA TREND NOSIG\r\nCONFIRM ATIS J\r\n"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "LBSF",
+      "letter": "J",
+      "time": "1300",
+      "available": true,
+      "text": "EXP ILS Z APPROACH ARR RWY27 DEP RWY27\r\nRCR\r\nRWY 27 AT TIME 0946\r\nRWYCC 6/6/6\r\nTDZ DRY / MID DRY / END DRY\r\nTRL FL 120 CAUTION. BIRDS IN THE VC OF\r\nTHE RWY, ALT UNKNOWN.   WIND RWY27\r\n060/3KTS VIS RWY27 ABV 10KM SCT 3300FT\r\nTMS3 DPMS7 QNH 1032HPA TREND NOSIG\r\nCONFIRM ATIS J"
+    }
+  },
+  {
+    "label": "A0",
+    "text": "/NANCDYA.AFN/FMHUAL90,.JA01XX,ABC005,165328/FAK0,NFFF/FARADS,0/FARATC,0FEC9",
+    "envelope": {
+      "ground_address": "NANCDYA",
+      "imi": "AFN",
+      "crc": 65225,
+      "crc_ok": true,
+      "text": "FMHUAL90,.JA01XX,ABC005,165328/FAK0,NFFF/FARADS,0/FARATC,0"
+    },
+    "afn": {
+      "type": "acknowledgement",
+      "applications": [
+        {
+          "name": "ADS",
+          "value": "0"
+        },
+        {
+          "name": "ATC",
+          "value": "0"
+        }
+      ],
+      "unknown": [],
+      "flight": "UAL90",
+      "registration": "JA01XX",
+      "icao_address": "ABC005",
+      "time": "165328",
+      "ack_code": "0",
+      "facility": "NFFF"
+    }
+  },
+  {
+    "label": "H1",
+    "text": "BNECAYA.AFN/FMHVOZ900,B-0000X/FCAMELCAYA,0DDFE",
+    "envelope": {
+      "ground_address": "BNECAYA",
+      "imi": "AFN",
+      "crc": 56830,
+      "crc_ok": true,
+      "text": "FMHVOZ900,B-0000X/FCAMELCAYA,0"
+    },
+    "afn": {
+      "type": "contact_advisory",
+      "applications": [],
+      "unknown": [],
+      "flight": "VOZ900",
+      "registration": "B-0000X",
+      "next_address": "MELCAYA",
+      "code": "0"
+    }
+  },
+  {
+    "label": "B0",
+    "text": "/SOUCAYA.AFN/FMHAAL900,.C-FXXA,ABC007,110218/FRP0672B",
+    "envelope": {
+      "ground_address": "SOUCAYA",
+      "imi": "AFN",
+      "crc": 26411,
+      "crc_ok": true,
+      "text": "FMHAAL900,.C-FXXA,ABC007,110218/FRP0"
+    },
+    "afn": {
+      "type": "response",
+      "applications": [],
+      "unknown": [],
+      "flight": "AAL900",
+      "registration": "C-FXXA",
+      "icao_address": "ABC007",
+      "time": "110218",
+      "code": "0"
+    }
+  },
+  {
+    "label": "A9",
+    "text": "/ATSASXA.TI2/KSAN ARR ATIS F\r\n0859Z SAN ATIS INFO F 0859Z\r\nSPECIAL. 13007KT 10SM\r\nBKN009 BKN015 OVC027\r\n18/17 A2979 (TWO NINER\r\nSEVEN NINER). LANDING\r\nRUNWAY 9 RNAV APPROACHES\r\nIN USE. DEPG RWY 9. RWY\r\n09 GLIDE SLOPE OTS",
+    "envelope": {
+      "ground_address": "ATSASXA",
+      "imi": "TI2",
+      "crc_ok": false,
+      "text": "KSAN ARR ATIS F\r\n0859Z SAN ATIS INFO F 0859Z\r\nSPECIAL. 13007KT 10SM\r\nBKN009 BKN015 OVC027\r\n18/17 A2979 (TWO NINER\r\nSEVEN NINER). LANDING\r\nRUNWAY 9 RNAV APPROACHES\r\nIN USE. DEPG RWY 9. RWY\r\n09 GLIDE SLOPE OTS"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "KSAN",
+      "type": "arrival",
+      "letter": "F",
+      "time": "0859",
+      "available": true,
+      "text": "0859Z SAN ATIS INFO F 0859Z\r\nSPECIAL. 13007KT 10SM\r\nBKN009 BKN015 OVC027\r\n18/17 A2979 (TWO NINER\r\nSEVEN NINER). LANDING\r\nRUNWAY 9 RNAV APPROACHES\r\nIN USE. DEPG RWY 9. RWY\r\n09 GLIDE SLOPE OTS"
+    }
+  },
+  {
+    "label": "B0",
+    "text": "/USADCXA.AFN/FMHDAL900,.HL0001,,194035/FRP0D74D",
+    "envelope": {
+      "ground_address": "USADCXA",
+      "imi": "AFN",
+      "crc": 55117,
+      "crc_ok": true,
+      "text": "FMHDAL900,.HL0001,,194035/FRP0"
+    },
+    "afn": {
+      "type": "response",
+      "applications": [],
+      "unknown": [],
+      "flight": "DAL900",
+      "registration": "HL0001",
+      "time": "194035",
+      "code": "0"
+    }
+  },
+  {
+    "label": "H1",
+    "text": "USADCXA.AFN/FMHJBU900,.TC-XXA,,145915/FCPNYCODYA,01853",
+    "envelope": {
+      "ground_address": "USADCXA",
+      "imi": "AFN",
+      "crc": 6227,
+      "crc_ok": true,
+      "text": "FMHJBU900,.TC-XXA,,145915/FCPNYCODYA,0"
+    },
+    "afn": {
+      "type": "complete",
+      "applications": [],
+      "unknown": [],
+      "flight": "JBU900",
+      "registration": "TC-XXA",
+      "time": "145915",
+      "next_address": "NYCODYA",
+      "code": "0"
+    }
+  },
+  {
+    "label": "A4",
+    "text": "/WAWDLYA.FS1/FSM 1803 261130 EPWA\r\nSWR9GD RCD REJECTED\r\nERROR IN MESSAGE\r\nREVERT TO VOICE \r\nPROCEDURES\r\nTOO EARLY SEND REQUEST \r\nAT 18:15  4700",
+    "envelope": {
+      "ground_address": "WAWDLYA",
+      "imi": "FS1",
+      "crc": 18176,
+      "crc_ok": true,
+      "text": "FSM 1803 261130 EPWA\r\nSWR9GD RCD REJECTED\r\nERROR IN MESSAGE\r\nREVERT TO VOICE \r\nPROCEDURES\r\nTOO EARLY SEND REQUEST \r\nAT 18:15  "
+    },
+    "clearance": {
+      "message_type": "FSM",
+      "timestamp": "2026-11-30T18:03:00Z",
+      "facility": "EPWA",
+      "text": "FSM 1803 261130 EPWA\r\nSWR9GD RCD REJECTED\r\nERROR IN MESSAGE\r\nREVERT TO VOICE \r\nPROCEDURES\r\nTOO EARLY SEND REQUEST \r\nAT 18:15",
+      "flight": "SWR9GD",
+      "subject": "RCD",
+      "status": "REJECTED",
+      "remarks": "ERROR IN MESSAGE REVERT TO VOICE PROCEDURES TOO EARLY SEND REQUEST AT 18:15"
+    }
+  },
+  {
+    "label": "H1",
+    "text": "SOUCAYA.AFN/FMHUAL90,.N101XA,,132309/FRP0801E",
+    "envelope": {
+      "ground_address": "SOUCAYA",
+      "imi": "AFN",
+      "crc": 32798,
+      "crc_ok": true,
+      "text": "FMHUAL90,.N101XA,,132309/FRP0"
+    },
+    "afn": {
+      "type": "response",
+      "applications": [],
+      "unknown": [],
+      "flight": "UAL90",
+      "registration": "N101XA",
+      "time": "132309",
+      "code": "0"
+    }
+  },
+  {
+    "label": "H1",
+    "text": "YWGE2YA.AFN/FMHWJA9011,.N202XB,,134539/FPON52020W110599,0/FCOATC,01/FCOADS,01664E",
+    "envelope": {
+      "ground_address": "YWGE2YA",
+      "imi": "AFN",
+      "crc": 26190,
+      "crc_ok": true,
+      "text": "FMHWJA9011,.N202XB,,134539/FPON52020W110599,0/FCOATC,01/FCOADS,01"
+    },
+    "afn": {
+      "type": "contact",
+      "applications": [
+        {
+          "name": "ATC",
+          "value": "01"
+        },
+        {
+          "name": "ADS",
+          "value": "01"
+        }
+      ],
+      "unknown": ["0"],
+      "flight": "WJA9011",
+      "registration": "N202XB",
+      "time": "134539",
+      "position": {
+        "latitude": 52.03333333333333,
+        "longitude": -110.99833333333333
+      }
+    }
+  },
+  {
+    "label": "A0",
+    "text": "/RGNCAYA.AFN/FMHCSN9012,.G-XXAA/FAK4,VYYFBF6D",
+    "envelope": {
+      "ground_address": "RGNCAYA",
+      "imi": "AFN",
+      "crc": 49005,
+      "crc_ok": true,
+      "text": "FMHCSN9012,.G-XXAA/FAK4,VYYF"
+    },
+    "afn": {
+      "type": "acknowledgement",
+      "applications": [],
+      "unknown": [],
+      "flight": "CSN9012",
+      "registration": "G-XXAA",
+      "ack_code": "4",
+      "facility": "VYYF"
+    }
+  },
+  {
+    "label": "A9",
+    "text": "/LONATXA.TI2/EGCC ARR ATIS O 2110Z\r\nARRIVAL RWY 23R\r\nRWY23R RUNWAY CONDITION CODES:5/5/5\r\nWET/WET/WET DEPTH:NR/NR/NR\r\nCOVERAGE:100%/100%/100%\r\n TRANSITION-LEVEL FL 65\r\nSINGLE RWY OPERATIONS.\r\nAUTO 19012KT 9999 OVC017 12/",
+    "envelope": {
+      "ground_address": "LONATXA",
+      "imi": "TI2",
+      "crc_ok": false,
+      "text": "EGCC ARR ATIS O 2110Z\r\nARRIVAL RWY 23R\r\nRWY23R RUNWAY CONDITION CODES:5/5/5\r\nWET/WET/WET DEPTH:NR/NR/NR\r\nCOVERAGE:100%/100%/100%\r\n TRANSITION-LEVEL FL 65\r\nSINGLE RWY OPERATIONS.\r\nAUTO 19012KT 9999 OVC017 12/"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "EGCC",
+      "type": "arrival",
+      "letter": "O",
+      "time": "2110",
+      "available": true,
+      "text": "ARRIVAL RWY 23R\r\nRWY23R RUNWAY CONDITION CODES:5/5/5\r\nWET/WET/WET DEPTH:NR/NR/NR\r\nCOVERAGE:100%/100%/100%\r\n TRANSITION-LEVEL FL 65\r\nSINGLE RWY OPERATIONS.\r\nAUTO 19012KT 9999 OVC017 12/"
+    }
+  },
+  {
+    "label": "B0",
+    "text": "/SOUCAYA.AFN/FMHBAW901,.VH-XXB,ABC014,213248/FCPSNNCPXA,0360F",
+    "envelope": {
+      "ground_address": "SOUCAYA",
+      "imi": "AFN",
+      "crc": 13839,
+      "crc_ok": true,
+      "text": "FMHBAW901,.VH-XXB,ABC014,213248/FCPSNNCPXA,0"
+    },
+    "afn": {
+      "type": "complete",
+      "applications": [],
+      "unknown": [],
+      "flight": "BAW901",
+      "registration": "VH-XXB",
+      "icao_address": "ABC014",
+      "time": "213248",
+      "next_address": "SNNCPXA",
+      "code": "0"
+    }
+  },
+  {
+    "label": "B4",
+    "text": "/GVACLXA.DC1/CDA 1616 261130 LSZH PDC\r\n223\r\nSWR9DE CLRD TO LFPG OFF\r\n28 VIA VEBIT1Y ALT 5000\r\nFT\r\nSQUAWK 1000 ATIS Z\r\nAIRBORNE FREQ 125.955\r\nTSAT 1640\r\nWITHIN TOBT +-5MIN\r\nREPORT READY ON FREQ\r\n121.9300409",
+    "envelope": {
+      "ground_address": "GVACLXA",
+      "imi": "DC1",
+      "crc": 1033,
+      "crc_ok": true,
+      "text": "CDA 1616 261130 LSZH PDC\r\n223\r\nSWR9DE CLRD TO LFPG OFF\r\n28 VIA VEBIT1Y ALT 5000\r\nFT\r\nSQUAWK 1000 ATIS Z\r\nAIRBORNE FREQ 125.955\r\nTSAT 1640\r\nWITHIN TOBT +-5MIN\r\nREPORT READY ON FREQ\r\n121.930"
+    },
+    "clearance": {
+      "message_type": "CDA",
+      "timestamp": "2026-11-30T16:16:00Z",
+      "facility": "LSZH",
+      "text": "CDA 1616 261130 LSZH PDC\r\n223\r\nSWR9DE CLRD TO LFPG OFF\r\n28 VIA VEBIT1Y ALT 5000\r\nFT\r\nSQUAWK 1000 ATIS Z\r\nAIRBORNE FREQ 125.955\r\nTSAT 1640\r\nWITHIN TOBT +-5MIN\r\nREPORT READY ON FREQ\r\n121.930",
+      "sequence": "223",
+      "flight": "SWR9DE",
+      "destination": "LFPG",
+      "runway": "28",
+      "via": "VEBIT1Y",
+      "squawk": "1000",
+      "frequency": "125.955",
+      "atis": "Z",
+      "tsat": "1640",
+      "altitude": "5000 FT"
+    }
+  },
+  {
+    "label": "B0",
+    "text": "/ANCXFXA.AFN/FMHKAL901,B-0000X,ABC016,062544/FPON56147W168119,0/FCOADS,01/FCOATC,014A6D",
+    "envelope": {
+      "ground_address": "ANCXFXA",
+      "imi": "AFN",
+      "crc": 19053,
+      "crc_ok": true,
+      "text": "FMHKAL901,B-0000X,ABC016,062544/FPON56147W168119,0/FCOADS,01/FCOATC,01"
+    },
+    "afn": {
+      "type": "contact",
+      "applications": [
+        {
+          "name": "ADS",
+          "value": "01"
+        },
+        {
+          "name": "ATC",
+          "value": "01"
+        }
+      ],
+      "unknown": ["0"],
+      "flight": "KAL901",
+      "registration": "B-0000X",
+      "icao_address": "ABC016",
+      "time": "062544",
+      "position": {
+        "latitude": 56.245,
+        "longitude": -168.19833333333332
+      }
+    }
+  },
+  {
+    "label": "A3",
+    "text": "/SPLCDYA.DC1/CLD 0642 261201 EHAM PDC\r\n 422\r\nCFE90F CLRD TO EGLC OFF\r\n 18L VIA VALK5E\r\nSQUAWK 6264 NEXT FREQ\r\n 121.655 ATIS P\r\n CLRD FL060\r\nMON. 121.655 REPORT RDY\r\n IN TSAT WINDOW0A8A",
+    "envelope": {
+      "ground_address": "SPLCDYA",
+      "imi": "DC1",
+      "crc": 2698,
+      "crc_ok": true,
+      "text": "CLD 0642 261201 EHAM PDC\r\n 422\r\nCFE90F CLRD TO EGLC OFF\r\n 18L VIA VALK5E\r\nSQUAWK 6264 NEXT FREQ\r\n 121.655 ATIS P\r\n CLRD FL060\r\nMON. 121.655 REPORT RDY\r\n IN TSAT WINDOW"
+    },
+    "clearance": {
+      "message_type": "CLD",
+      "timestamp": "2026-12-01T06:42:00Z",
+      "facility": "EHAM",
+      "text": "CLD 0642 261201 EHAM PDC\r\n 422\r\nCFE90F CLRD TO EGLC OFF\r\n 18L VIA VALK5E\r\nSQUAWK 6264 NEXT FREQ\r\n 121.655 ATIS P\r\n CLRD FL060\r\nMON. 121.655 REPORT RDY\r\n IN TSAT WINDOW",
+      "sequence": "422",
+      "flight": "CFE90F",
+      "destination": "EGLC",
+      "runway": "18L",
+      "via": "VALK5E",
+      "squawk": "6264",
+      "frequency": "121.655",
+      "atis": "P",
+      "altitude": "FL060"
+    }
+  },
+  {
+    "label": "A9",
+    "text": "/BGOATYA.TI2/ENVA DEP ATIS G 0550Z\r\nD-ATIS\r\nEXP ILS, OR, RNP APCH\r\nRWY09 \r\nRSCD 0516Z \r\nRWY WET \r\nRWYCC 5 \r\nTRL FL85 \r\n/FOR CLEARANCE AND\r\nSTART-UP, CONTACT TWR,\r\n1 1 9 ' 4 0 5. CHECK,\r\nVALID, SIGMET AND,\r\nAIRMET.\r\nWIND VRB 03KT\r\nVIS 10KM \r\nCLD FEW3000FT BKN5000FT \r\nT05 DP02 \r\nQNH 1004HPA \r\nWIND 670FT 150/7KT \r\n \r\nCONFIRM ATIS G\r\n4081",
+    "envelope": {
+      "ground_address": "BGOATYA",
+      "imi": "TI2",
+      "crc": 16513,
+      "crc_ok": true,
+      "text": "ENVA DEP ATIS G 0550Z\r\nD-ATIS\r\nEXP ILS, OR, RNP APCH\r\nRWY09 \r\nRSCD 0516Z \r\nRWY WET \r\nRWYCC 5 \r\nTRL FL85 \r\n/FOR CLEARANCE AND\r\nSTART-UP, CONTACT TWR,\r\n1 1 9 ' 4 0 5. CHECK,\r\nVALID, SIGMET AND,\r\nAIRMET.\r\nWIND VRB 03KT\r\nVIS 10KM \r\nCLD FEW3000FT BKN5000FT \r\nT05 DP02 \r\nQNH 1004HPA \r\nWIND 670FT 150/7KT \r\n \r\nCONFIRM ATIS G\r\n"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "ENVA",
+      "type": "departure",
+      "letter": "G",
+      "time": "0550",
+      "available": true,
+      "text": "D-ATIS\r\nEXP ILS, OR, RNP APCH\r\nRWY09 \r\nRSCD 0516Z \r\nRWY WET \r\nRWYCC 5 \r\nTRL FL85 \r\n/FOR CLEARANCE AND\r\nSTART-UP, CONTACT TWR,\r\n1 1 9 ' 4 0 5. CHECK,\r\nVALID, SIGMET AND,\r\nAIRMET.\r\nWIND VRB 03KT\r\nVIS 10KM \r\nCLD FEW3000FT BKN5000FT \r\nT05 DP02 \r\nQNH 1004HPA \r\nWIND 670FT 150/7KT \r\n \r\nCONFIRM ATIS G"
+    }
+  },
+  {
+    "label": "A9",
+    "text": "/SINCAYA.TI2/WSSS ARR ATIS S  2130Z \n\tMETREPORT 2130Z\n\t ILS APCHRWY 02L\n\tRAPID EXIT TWY WHISKEY\n\tTHREE CLOSED.ARRIVALS\n\tON RUNWAY ZERO TWO\n\tLEFT SHALL PLAN TO\n\tVACATE VIA RAPID EXIT\n\tTWY W5 AND ARRIVALS ON\n\tRWY 20R SHALL PLAN TO\n\tVACATE VIA RAPID EXIT\n\tTAXIWAY W7. INFORM ATC\n\t[IF] UNABLE.FOLLOW THE\n\tGREENS IN PROGRESS.\n\tWHEN VACATING THE RWY,\n\tPILOTS TO ADHERE TO\n\tATC VERBAL\n\tINSTRUCTIONS. WHEN ON\n\tTWY, PILOT TO ADHERE\n\tTO FOLLOW THE GREENS\n\tINSTRUCTIONS. WHEN\n\tAPPROACHING [A]\n\tJUNCTION, KEEP [A]\n\tLOOKOUT FOR CONTINUOUS\n\tGREENS. [IF] [A] BREAK\n\tIN THE GREENS IS\n\tOBSERVED, STOP AND\n\tCLARIFY WITH ATC.\n\tWIND 330/ 04KT\n\tVIS 10KM\n\tCLD FEW 1500FT FEW CB\n\t2000FT\n\tT27 DP25\n\tQNH 1012HPA\n\tNOSIG\n\tACK ATIS S\n\t8309",
+    "envelope": {
+      "ground_address": "SINCAYA",
+      "imi": "TI2",
+      "crc": 33545,
+      "crc_ok": true,
+      "text": "WSSS ARR ATIS S  2130Z \r\nMETREPORT 2130Z\r\n ILS APCHRWY 02L\r\nRAPID EXIT TWY WHISKEY\r\nTHREE CLOSED.ARRIVALS\r\nON RUNWAY ZERO TWO\r\nLEFT SHALL PLAN TO\r\nVACATE VIA RAPID EXIT\r\nTWY W5 AND ARRIVALS ON\r\nRWY 20R SHALL PLAN TO\r\nVACATE VIA RAPID EXIT\r\nTAXIWAY W7. INFORM ATC\r\n[IF] UNABLE.FOLLOW THE\r\nGREENS IN PROGRESS.\r\nWHEN VACATING THE RWY,\r\nPILOTS TO ADHERE TO\r\nATC VERBAL\r\nINSTRUCTIONS. WHEN ON\r\nTWY, PILOT TO ADHERE\r\nTO FOLLOW THE GREENS\r\nINSTRUCTIONS. WHEN\r\nAPPROACHING [A]\r\nJUNCTION, KEEP [A]\r\nLOOKOUT FOR CONTINUOUS\r\nGREENS. [IF] [A] BREAK\r\nIN THE GREENS IS\r\nOBSERVED, STOP AND\r\nCLARIFY WITH ATC.\r\nWIND 330/ 04KT\r\nVIS 10KM\r\nCLD FEW 1500FT FEW CB\r\n2000FT\r\nT27 DP25\r\nQNH 1012HPA\r\nNOSIG\r\nACK ATIS S\r\n"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "WSSS",
+      "type": "arrival",
+      "letter": "S",
+      "time": "2130",
+      "available": true,
+      "text": "METREPORT 2130Z\r\n ILS APCHRWY 02L\r\nRAPID EXIT TWY WHISKEY\r\nTHREE CLOSED.ARRIVALS\r\nON RUNWAY ZERO TWO\r\nLEFT SHALL PLAN TO\r\nVACATE VIA RAPID EXIT\r\nTWY W5 AND ARRIVALS ON\r\nRWY 20R SHALL PLAN TO\r\nVACATE VIA RAPID EXIT\r\nTAXIWAY W7. INFORM ATC\r\n[IF] UNABLE.FOLLOW THE\r\nGREENS IN PROGRESS.\r\nWHEN VACATING THE RWY,\r\nPILOTS TO ADHERE TO\r\nATC VERBAL\r\nINSTRUCTIONS. WHEN ON\r\nTWY, PILOT TO ADHERE\r\nTO FOLLOW THE GREENS\r\nINSTRUCTIONS. WHEN\r\nAPPROACHING [A]\r\nJUNCTION, KEEP [A]\r\nLOOKOUT FOR CONTINUOUS\r\nGREENS. [IF] [A] BREAK\r\nIN THE GREENS IS\r\nOBSERVED, STOP AND\r\nCLARIFY WITH ATC.\r\nWIND 330/ 04KT\r\nVIS 10KM\r\nCLD FEW 1500FT FEW CB\r\n2000FT\r\nT27 DP25\r\nQNH 1012HPA\r\nNOSIG\r\nACK ATIS S"
+    }
+  },
+  {
+    "label": "B0",
+    "text": "/YYZE2YA.AFN/FMHDAL901,.HL0001,,182237/FCPUSADCXA,16D85",
+    "envelope": {
+      "ground_address": "YYZE2YA",
+      "imi": "AFN",
+      "crc": 28037,
+      "crc_ok": true,
+      "text": "FMHDAL901,.HL0001,,182237/FCPUSADCXA,1"
+    },
+    "afn": {
+      "type": "complete",
+      "applications": [],
+      "unknown": [],
+      "flight": "DAL901",
+      "registration": "HL0001",
+      "time": "182237",
+      "next_address": "USADCXA",
+      "code": "1"
+    }
+  },
+  {
+    "label": "H1",
+    "text": "USADCXA.AFN/FMHVJT901,.TC-XXA,,223848/FAK1,KUSA/FARATC,1,USADCXA/FARADS,1,USADCXAEAFE",
+    "envelope": {
+      "ground_address": "USADCXA",
+      "imi": "AFN",
+      "crc": 60158,
+      "crc_ok": true,
+      "text": "FMHVJT901,.TC-XXA,,223848/FAK1,KUSA/FARATC,1,USADCXA/FARADS,1,USADCXA"
+    },
+    "afn": {
+      "type": "acknowledgement",
+      "applications": [
+        {
+          "name": "ATC",
+          "value": "1",
+          "address": "USADCXA"
+        },
+        {
+          "name": "ADS",
+          "value": "1",
+          "address": "USADCXA"
+        }
+      ],
+      "unknown": [],
+      "flight": "VJT901",
+      "registration": "TC-XXA",
+      "time": "223848",
+      "ack_code": "1",
+      "facility": "KUSA"
+    }
+  },
+  {
+    "label": "A0",
+    "text": "/YYZE2YA.AFN/FMHTHY9019,.PH-XXA,,103600/FAK0,CZYZ/FARADS,0/FARATC,0,YYZE2YA9381",
+    "envelope": {
+      "ground_address": "YYZE2YA",
+      "imi": "AFN",
+      "crc": 37761,
+      "crc_ok": true,
+      "text": "FMHTHY9019,.PH-XXA,,103600/FAK0,CZYZ/FARADS,0/FARATC,0,YYZE2YA"
+    },
+    "afn": {
+      "type": "acknowledgement",
+      "applications": [
+        {
+          "name": "ADS",
+          "value": "0"
+        },
+        {
+          "name": "ATC",
+          "value": "0",
+          "address": "YYZE2YA"
+        }
+      ],
+      "unknown": [],
+      "flight": "THY9019",
+      "registration": "PH-XXA",
+      "time": "103600",
+      "ack_code": "0",
+      "facility": "CZYZ"
+    }
+  },
+  {
+    "label": "A9",
+    "text": "/ARINCXA.TI2/KTEB ATIS O\r\n2151Z TEB ATIS INFO O\r\n2151Z. 32020G29KT 10SM\r\nFEW049 11/01 A2984 (TWO\r\nNINER EIGHT FOUR) RMK\r\nAO2 PK WND 32029/2151\r\nSLP103 T01110006. R-NAV\r\nRNAV 1 APCH IN USE.\r\nARR/DEP 1. NOTAM. +++FOR\r\nCPDL",
+    "envelope": {
+      "ground_address": "ARINCXA",
+      "imi": "TI2",
+      "crc_ok": false,
+      "text": "KTEB ATIS O\r\n2151Z TEB ATIS INFO O\r\n2151Z. 32020G29KT 10SM\r\nFEW049 11/01 A2984 (TWO\r\nNINER EIGHT FOUR) RMK\r\nAO2 PK WND 32029/2151\r\nSLP103 T01110006. R-NAV\r\nRNAV 1 APCH IN USE.\r\nARR/DEP 1. NOTAM. +++FOR\r\nCPDL"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "KTEB",
+      "letter": "O",
+      "time": "2151",
+      "available": true,
+      "text": "2151Z TEB ATIS INFO O\r\n2151Z. 32020G29KT 10SM\r\nFEW049 11/01 A2984 (TWO\r\nNINER EIGHT FOUR) RMK\r\nAO2 PK WND 32029/2151\r\nSLP103 T01110006. R-NAV\r\nRNAV 1 APCH IN USE.\r\nARR/DEP 1. NOTAM. +++FOR\r\nCPDL"
+    }
+  },
+  {
+    "label": "A9",
+    "text": "/RIOCDYA.TI2/SBBR ARR ATIS Z\n\t1000Z EXPECT ILS T RWY\n\t29R. TAKEOFF RWY 29R.\n\t\n\tEXPECT ILS U RWY 29L.\n\tTAKEOFF RWY 29L.\n\tRSCD\n\tRWY 29R 1529Z\n\tRWYCC:  6/ 6/ 6.\n\tRWY 29L 1554Z\n\tRWYCC:  6/ 6/ 6.\n\tTRL 105.\n\t/ATTN, FLOCK OF BIRDS IN\n\tTHE VICINITY OF THE\n\tAERODROME.\n\t ATTN,\n\tAEROMODELLING AREA\n\tACTIVATED IN THE NORTH\n\tOF THE AERODROME.\n\t\n\tAIRCRAFT COMING TO\n\tMILITARY APRON CONTACT\n\tBRASILIA OPERATION 1 3 5\n\tDECIMAL 8 5.\n\tWIND RWY 29R 120/03KT\n\tVRB BTN100 AND210\n\tVIS RWY 29R 10KM\n\tWIND RWY 29L \n\tVRB/02KT\n\tVIS RWY 29L 10KM\n\tCLD NCD\n\tT23 DP19\n\tQNH 1021HPA\n\tEND OF ATIS Z\n\t\n\t80A1",
+    "envelope": {
+      "ground_address": "RIOCDYA",
+      "imi": "TI2",
+      "crc": 32929,
+      "crc_ok": false,
+      "text": "SBBR ARR ATIS Z\n\t1000Z EXPECT ILS T RWY\n\t29R. TAKEOFF RWY 29R.\n\t\n\tEXPECT ILS U RWY 29L.\n\tTAKEOFF RWY 29L.\n\tRSCD\n\tRWY 29R 1529Z\n\tRWYCC:  6/ 6/ 6.\n\tRWY 29L 1554Z\n\tRWYCC:  6/ 6/ 6.\n\tTRL 105.\n\t/ATTN, FLOCK OF BIRDS IN\n\tTHE VICINITY OF THE\n\tAERODROME.\n\t ATTN,\n\tAEROMODELLING AREA\n\tACTIVATED IN THE NORTH\n\tOF THE AERODROME.\n\t\n\tAIRCRAFT COMING TO\n\tMILITARY APRON CONTACT\n\tBRASILIA OPERATION 1 3 5\n\tDECIMAL 8 5.\n\tWIND RWY 29R 120/03KT\n\tVRB BTN100 AND210\n\tVIS RWY 29R 10KM\n\tWIND RWY 29L \n\tVRB/02KT\n\tVIS RWY 29L 10KM\n\tCLD NCD\n\tT23 DP19\n\tQNH 1021HPA\n\tEND OF ATIS Z\n\t\n\t80A1"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "SBBR",
+      "type": "arrival",
+      "letter": "Z",
+      "time": "1000",
+      "available": true,
+      "text": "1000Z EXPECT ILS T RWY\r\n29R. TAKEOFF RWY 29R.\r\n\r\nEXPECT ILS U RWY 29L.\r\nTAKEOFF RWY 29L.\r\nRSCD\r\nRWY 29R 1529Z\r\nRWYCC:  6/ 6/ 6.\r\nRWY 29L 1554Z\r\nRWYCC:  6/ 6/ 6.\r\nTRL 105.\r\n/ATTN, FLOCK OF BIRDS IN\r\nTHE VICINITY OF THE\r\nAERODROME.\r\n ATTN,\r\nAEROMODELLING AREA\r\nACTIVATED IN THE NORTH\r\nOF THE AERODROME.\r\n\r\nAIRCRAFT COMING TO\r\nMILITARY APRON CONTACT\r\nBRASILIA OPERATION 1 3 5\r\nDECIMAL 8 5.\r\nWIND RWY 29R 120/03KT\r\nVRB BTN100 AND210\r\nVIS RWY 29R 10KM\r\nWIND RWY 29L \r\nVRB/02KT\r\nVIS RWY 29L 10KM\r\nCLD NCD\r\nT23 DP19\r\nQNH 1021HPA\r\nEND OF ATIS Z\r\n\r\n80A1"
+    }
+  },
+  {
+    "label": "B1",
+    "text": "/PIKCLXS.OC1/RCL 040\r\nDAL90-PIKIL/1427 M081F340\r\n-RMK/MAX FL350 RNP 4 CAPABLE4D0D",
+    "envelope": {
+      "ground_address": "PIKCLXS",
+      "imi": "OC1",
+      "crc": 19725,
+      "crc_ok": true,
+      "text": "RCL 040\r\nDAL90-PIKIL/1427 M081F340\r\n-RMK/MAX FL350 RNP 4 CAPABLE"
+    },
+    "clearance": {
+      "message_type": "RCL",
+      "sequence": "040",
+      "flight": "DAL90",
+      "via": "PIKIL",
+      "entry_time": "1427",
+      "mach": "0.81",
+      "altitude": "F340",
+      "remarks": "MAX FL350 RNP 4 CAPABLE",
+      "text": "RCL 040\r\nDAL90-PIKIL/1427 M081F340\r\n-RMK/MAX FL350 RNP 4 CAPABLE"
+    }
+  },
+  {
+    "label": "A3",
+    "text": "/CHCCLYA.DC1/CLD 0921 261201 NZCH PDC 063\n\tCSN902 CLRD TO ZGGG OFF 20 VIA\n\t KADET7Q\n\tSQUAWK 0270 NEXT FREQ 121.900\n\t ATIS M\n\tROUTE:.VANDA FPR5769",
+    "envelope": {
+      "ground_address": "CHCCLYA",
+      "imi": "DC1",
+      "crc": 22377,
+      "crc_ok": true,
+      "text": "CLD 0921 261201 NZCH PDC 063\r\nCSN902 CLRD TO ZGGG OFF 20 VIA\r\n KADET7Q\r\nSQUAWK 0270 NEXT FREQ 121.900\r\n ATIS M\r\nROUTE:.VANDA FPR"
+    },
+    "clearance": {
+      "message_type": "CLD",
+      "timestamp": "2026-12-01T09:21:00Z",
+      "facility": "NZCH",
+      "text": "CLD 0921 261201 NZCH PDC 063\r\nCSN902 CLRD TO ZGGG OFF 20 VIA\r\n KADET7Q\r\nSQUAWK 0270 NEXT FREQ 121.900\r\n ATIS M\r\nROUTE:.VANDA FPR",
+      "sequence": "063",
+      "flight": "CSN902",
+      "destination": "ZGGG",
+      "runway": "20",
+      "via": "KADET7Q",
+      "squawk": "0270",
+      "frequency": "121.900",
+      "atis": "M"
+    }
+  },
+  {
+    "label": "A9",
+    "text": "/HANATXA.TI2/VVNB ARR ATIS L \n\t0001Z VVNB INFO L 0001Z. ILS\n\tX RWY 11L. DPTG RWY 11R AND\n\tARR RWY 11L .. 0001Z. WIND\n\tCALM VIS 1800M BR CLD OVC\n\t1300FT T21 DP19 QNH 1020HPA\n\tTREND TEMPO TL0030 VIS 1400M\n\tFBL RA BR. ADZ ON INITIAL CTC\n\tYOU HAVE INFO L.\n\tF9C0",
+    "envelope": {
+      "ground_address": "HANATXA",
+      "imi": "TI2",
+      "crc": 63936,
+      "crc_ok": true,
+      "text": "VVNB ARR ATIS L \r\n0001Z VVNB INFO L 0001Z. ILS\r\nX RWY 11L. DPTG RWY 11R AND\r\nARR RWY 11L .. 0001Z. WIND\r\nCALM VIS 1800M BR CLD OVC\r\n1300FT T21 DP19 QNH 1020HPA\r\nTREND TEMPO TL0030 VIS 1400M\r\nFBL RA BR. ADZ ON INITIAL CTC\r\nYOU HAVE INFO L.\r\n"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "VVNB",
+      "type": "arrival",
+      "letter": "L",
+      "time": "0001",
+      "available": true,
+      "text": "0001Z VVNB INFO L 0001Z. ILS\r\nX RWY 11L. DPTG RWY 11R AND\r\nARR RWY 11L .. 0001Z. WIND\r\nCALM VIS 1800M BR CLD OVC\r\n1300FT T21 DP19 QNH 1020HPA\r\nTREND TEMPO TL0030 VIS 1400M\r\nFBL RA BR. ADZ ON INITIAL CTC\r\nYOU HAVE INFO L."
+    }
+  },
+  {
+    "label": "A9",
+    "text": "/ATSQKXA.TI2/KLGA ARR ATIS  \r\n1511Z CURRENT KLGA D-ATIS\r\nINFORMATION NOT\r\nAVAILABLEEE81",
+    "envelope": {
+      "ground_address": "ATSQKXA",
+      "imi": "TI2",
+      "crc": 61057,
+      "crc_ok": true,
+      "text": "KLGA ARR ATIS  \r\n1511Z CURRENT KLGA D-ATIS\r\nINFORMATION NOT\r\nAVAILABLE"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "KLGA",
+      "type": "arrival",
+      "time": "1511",
+      "available": false,
+      "text": "1511Z CURRENT KLGA D-ATIS\r\nINFORMATION NOT\r\nAVAILABLE"
+    }
+  },
+  {
+    "label": "A9",
+    "text": "/CGKATYA.TI2/WIII ATIS P 0200Z\n\tEXP STANDARD ILS APPROACH EXP RNP APPROACH ARR RWY07R RWY06 DEP RWY07R TRL FL130 WIND 040/5KTS VRB BTN 330 AND 080 VIS 7KM FEW 2000FT T32 DP25 . QNH 1013HPA . . NOSIG .\n\tC692",
+    "envelope": {
+      "ground_address": "CGKATYA",
+      "imi": "TI2",
+      "crc": 50834,
+      "crc_ok": true,
+      "text": "WIII ATIS P 0200Z\r\nEXP STANDARD ILS APPROACH EXP RNP APPROACH ARR RWY07R RWY06 DEP RWY07R TRL FL130 WIND 040/5KTS VRB BTN 330 AND 080 VIS 7KM FEW 2000FT T32 DP25 . QNH 1013HPA . . NOSIG .\r\n"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "WIII",
+      "letter": "P",
+      "time": "0200",
+      "available": true,
+      "text": "EXP STANDARD ILS APPROACH EXP RNP APPROACH ARR RWY07R RWY06 DEP RWY07R TRL FL130 WIND 040/5KTS VRB BTN 330 AND 080 VIS 7KM FEW 2000FT T32 DP25 . QNH 1013HPA . . NOSIG ."
+    }
+  },
+  {
+    "label": "B2",
+    "text": "/PIKCLYA.OC1/CLA 1336 261201 EGGX CLRNCE 007\r\nACA902 CLRD TO CYYZ VIA ATSIX\r\nRANDOM ROUTE\r\n6230N020W 6330N030W 6330N040W\r\n62N050W SAVRY\r\nFM ATSIX/1434 MNTN F360 M085\r\nATC/CROSS ATSIX AT OR AFTER\r\n1434\r\nRECLEARA",
+    "envelope": {
+      "ground_address": "PIKCLYA",
+      "imi": "OC1",
+      "crc_ok": false,
+      "text": "CLA 1336 261201 EGGX CLRNCE 007\r\nACA902 CLRD TO CYYZ VIA ATSIX\r\nRANDOM ROUTE\r\n6230N020W 6330N030W 6330N040W\r\n62N050W SAVRY\r\nFM ATSIX/1434 MNTN F360 M085\r\nATC/CROSS ATSIX AT OR AFTER\r\n1434\r\nRECLEARA"
+    },
+    "clearance": {
+      "message_type": "CLA",
+      "timestamp": "2026-12-01T13:36:00Z",
+      "facility": "EGGX",
+      "text": "CLA 1336 261201 EGGX CLRNCE 007\r\nACA902 CLRD TO CYYZ VIA ATSIX\r\nRANDOM ROUTE\r\n6230N020W 6330N030W 6330N040W\r\n62N050W SAVRY\r\nFM ATSIX/1434 MNTN F360 M085\r\nATC/CROSS ATSIX AT OR AFTER\r\n1434\r\nRECLEARA",
+      "sequence": "007",
+      "flight": "ACA902",
+      "destination": "CYYZ",
+      "via": "ATSIX",
+      "altitude": "F360",
+      "entry_time": "1434",
+      "mach": "0.85",
+      "route": "6230N020W 6330N030W 6330N040W 62N050W SAVRY",
+      "remarks": "CROSS ATSIX AT OR AFTER 1434 RECLEARA",
+      "end_of_message": false
+    }
+  },
+  {
+    "label": "A9",
+    "text": "/ARINCXA.TI2/ATIS YPPH O  011048  APCH: EXP\n\tILS APCH RWY 21. EXP RNP APCH\n\tRWY 24.  RWY: 21 AND 24 FOR\n\tARR. RWY 21 FOR DEP.  OPR INFO\n\t: TWY C9 NAVBL.  WND: 220/14,\n\tMAX XW 14 KTS, RWY 21  WX:\n\tCAVOK + TMP: 23  QNH: 1013D121",
+    "envelope": {
+      "ground_address": "ARINCXA",
+      "imi": "TI2",
+      "crc": 53537,
+      "crc_ok": true,
+      "text": "ATIS YPPH O  011048  APCH: EXP\r\nILS APCH RWY 21. EXP RNP APCH\r\nRWY 24.  RWY: 21 AND 24 FOR\r\nARR. RWY 21 FOR DEP.  OPR INFO\r\n: TWY C9 NAVBL.  WND: 220/14,\r\nMAX XW 14 KTS, RWY 21  WX:\r\nCAVOK + TMP: 23  QNH: 1013"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "YPPH",
+      "letter": "O",
+      "time": "1048",
+      "available": true,
+      "text": "APCH: EXP\r\nILS APCH RWY 21. EXP RNP APCH\r\nRWY 24.  RWY: 21 AND 24 FOR\r\nARR. RWY 21 FOR DEP.  OPR INFO\r\n: TWY C9 NAVBL.  WND: 220/14,\r\nMAX XW 14 KTS, RWY 21  WX:\r\nCAVOK + TMP: 23  QNH: 1013"
+    }
+  },
+  {
+    "label": "H1",
+    "text": "TGUACYA.AFN/FMHAAL9023,.VH-XXB,,213521/FCADLSMUFH,1E813",
+    "envelope": {
+      "ground_address": "TGUACYA",
+      "imi": "AFN",
+      "crc": 59411,
+      "crc_ok": true,
+      "text": "FMHAAL9023,.VH-XXB,,213521/FCADLSMUFH,1"
+    },
+    "afn": {
+      "type": "contact_advisory",
+      "applications": [],
+      "unknown": [],
+      "flight": "AAL9023",
+      "registration": "VH-XXB",
+      "time": "213521",
+      "next_address": "DLSMUFH",
+      "code": "1"
+    }
+  },
+  {
+    "label": "A9",
+    "text": "/ARINCXA.TI2/EDDN ATIS C\r\n1250Z -ATIS EDDN C METAR\r\n011250 -EXPECT ILS\r\nAPPROACH -RWY 10 -RWY\r\nCOND RWY 10 AT TIME 1132\r\nRWYCC 5 DEPOSIT TOTAL\r\nRWY WET 100 PCT -TRL 60\r\n- -13005KT -9999 -\r\n-OVC014 -T03 DP01\r\n-QNH1029 - -TREND TEMPO\r\nBKN0093F15",
+    "envelope": {
+      "ground_address": "ARINCXA",
+      "imi": "TI2",
+      "crc": 16149,
+      "crc_ok": true,
+      "text": "EDDN ATIS C\r\n1250Z -ATIS EDDN C METAR\r\n011250 -EXPECT ILS\r\nAPPROACH -RWY 10 -RWY\r\nCOND RWY 10 AT TIME 1132\r\nRWYCC 5 DEPOSIT TOTAL\r\nRWY WET 100 PCT -TRL 60\r\n- -13005KT -9999 -\r\n-OVC014 -T03 DP01\r\n-QNH1029 - -TREND TEMPO\r\nBKN009"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "EDDN",
+      "letter": "C",
+      "time": "1250",
+      "available": true,
+      "text": "1250Z -ATIS EDDN C METAR\r\n011250 -EXPECT ILS\r\nAPPROACH -RWY 10 -RWY\r\nCOND RWY 10 AT TIME 1132\r\nRWYCC 5 DEPOSIT TOTAL\r\nRWY WET 100 PCT -TRL 60\r\n- -13005KT -9999 -\r\n-OVC014 -T03 DP01\r\n-QNH1029 - -TREND TEMPO\r\nBKN009"
+    }
+  },
+  {
+    "label": "A9",
+    "text": "/ATISAXS.TI2/YSSY ATIS\r\nCONTRACT TERMINATED\r\n\r\nEND OF FSM\r\nF92B",
+    "envelope": {
+      "ground_address": "ATISAXS",
+      "imi": "TI2",
+      "crc": 63787,
+      "crc_ok": true,
+      "text": "YSSY ATIS\r\nCONTRACT TERMINATED\r\n\r\nEND OF FSM\r\n"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "YSSY",
+      "available": false,
+      "text": "CONTRACT TERMINATED\r\n\r\nEND OF FSM"
+    }
+  },
+  {
+    "label": "A9",
+    "text": "/LONATXA.TI2/METAR EGBB 011350Z\r\n20011KT 180V240 9999\r\nOVC010 15/13 Q1012=\nMETAR EGHH 011350Z\r\n22013G23KT 190V250\r\n4000 -DZ BR OVC006\r\n14/13 Q1017=\nMETAR EGGD 011350Z AUTO\r\n21014KT 9999 BKN007///\r\n//////TCU 13/13 Q1015=",
+    "envelope": {
+      "ground_address": "LONATXA",
+      "imi": "TI2",
+      "crc_ok": false,
+      "text": "METAR EGBB 011350Z\r\n20011KT 180V240 9999\r\nOVC010 15/13 Q1012=\nMETAR EGHH 011350Z\r\n22013G23KT 190V250\r\n4000 -DZ BR OVC006\r\n14/13 Q1017=\nMETAR EGGD 011350Z AUTO\r\n21014KT 9999 BKN007///\r\n//////TCU 13/13 Q1015="
+    },
+    "atis": {
+      "kind": "other",
+      "text": "METAR EGBB 011350Z\r\n20011KT 180V240 9999\r\nOVC010 15/13 Q1012=\nMETAR EGHH 011350Z\r\n22013G23KT 190V250\r\n4000 -DZ BR OVC006\r\n14/13 Q1017=\nMETAR EGGD 011350Z AUTO\r\n21014KT 9999 BKN007///\r\n//////TCU 13/13 Q1015="
+    }
+  },
+  {
+    "label": "A0",
+    "text": "/SOUCAYA.AFN/FMHTFL902,.JA01XX,ABC025,075246/FAK0,EGTT/FARATC,0479E",
+    "envelope": {
+      "ground_address": "SOUCAYA",
+      "imi": "AFN",
+      "crc": 18334,
+      "crc_ok": true,
+      "text": "FMHTFL902,.JA01XX,ABC025,075246/FAK0,EGTT/FARATC,0"
+    },
+    "afn": {
+      "type": "acknowledgement",
+      "applications": [
+        {
+          "name": "ATC",
+          "value": "0"
+        }
+      ],
+      "unknown": [],
+      "flight": "TFL902",
+      "registration": "JA01XX",
+      "icao_address": "ABC025",
+      "time": "075246",
+      "ack_code": "0",
+      "facility": "EGTT"
+    }
+  },
+  {
+    "label": "A9",
+    "text": "/JNBATYA.TI2/FALE ATIS K 1437Z. EXP ZONE VMC ARR RWY06\r\nDEP RWY06 NIL SIDS AND STARS. ATC TRAINING ON\r\nAPPROACH FREQUENCY 1 2 5 DAYSEEMAL 7 5 AND\r\nTOWER FREQUENCY 1 2 1 DAYSEEMAL 6 5 TRL FL070\r\nWIND 090/9KTS VRB BTN 070 AND 130 VIS\r\nABV 10KM SCT 4000FT T26 DP22 QNH 1008HPA\r\nNOSIG\r\nCONFIRM ATIS K\r\n87B2",
+    "envelope": {
+      "ground_address": "JNBATYA",
+      "imi": "TI2",
+      "crc": 34738,
+      "crc_ok": true,
+      "text": "FALE ATIS K 1437Z. EXP ZONE VMC ARR RWY06\r\nDEP RWY06 NIL SIDS AND STARS. ATC TRAINING ON\r\nAPPROACH FREQUENCY 1 2 5 DAYSEEMAL 7 5 AND\r\nTOWER FREQUENCY 1 2 1 DAYSEEMAL 6 5 TRL FL070\r\nWIND 090/9KTS VRB BTN 070 AND 130 VIS\r\nABV 10KM SCT 4000FT T26 DP22 QNH 1008HPA\r\nNOSIG\r\nCONFIRM ATIS K\r\n"
+    },
+    "atis": {
+      "kind": "report",
+      "airport": "FALE",
+      "letter": "K",
+      "time": "1437",
+      "available": true,
+      "text": ". EXP ZONE VMC ARR RWY06\r\nDEP RWY06 NIL SIDS AND STARS. ATC TRAINING ON\r\nAPPROACH FREQUENCY 1 2 5 DAYSEEMAL 7 5 AND\r\nTOWER FREQUENCY 1 2 1 DAYSEEMAL 6 5 TRL FL070\r\nWIND 090/9KTS VRB BTN 070 AND 130 VIS\r\nABV 10KM SCT 4000FT T26 DP22 QNH 1008HPA\r\nNOSIG\r\nCONFIRM ATIS K"
+    }
+  },
+  {
+    "label": "B0",
+    "text": "/YYZE2YA.AFN/FMHNVC902,B-0000X,,193314/FPON45173W076048,1/FCOADS,01/FCOATC,014209",
+    "envelope": {
+      "ground_address": "YYZE2YA",
+      "imi": "AFN",
+      "crc": 16905,
+      "crc_ok": true,
+      "text": "FMHNVC902,B-0000X,,193314/FPON45173W076048,1/FCOADS,01/FCOATC,01"
+    },
+    "afn": {
+      "type": "contact",
+      "applications": [
+        {
+          "name": "ADS",
+          "value": "01"
+        },
+        {
+          "name": "ATC",
+          "value": "01"
+        }
+      ],
+      "unknown": ["1"],
+      "flight": "NVC902",
+      "registration": "B-0000X",
+      "time": "193314",
+      "position": {
+        "latitude": 45.288333333333334,
+        "longitude": -76.08
+      }
+    }
+  },
+  {
+    "label": "A1",
+    "text": "/PIKCLYA.OC1/CLX 1020 261201 EGGX\r\nCLRNCE 775\r\nUAL902 CLRD TO KIAD VIA\r\nGOMUP\r\nRANDOM ROUTE\r\n59N020W 60N030W\r\n5930N040W 57N050W HOIST\r\nFM GOMUP/1134 MNTN F360\r\nM080\r\nEND OF MESSAGE673B",
+    "envelope": {
+      "ground_address": "PIKCLYA",
+      "imi": "OC1",
+      "crc": 26427,
+      "crc_ok": true,
+      "text": "CLX 1020 261201 EGGX\r\nCLRNCE 775\r\nUAL902 CLRD TO KIAD VIA\r\nGOMUP\r\nRANDOM ROUTE\r\n59N020W 60N030W\r\n5930N040W 57N050W HOIST\r\nFM GOMUP/1134 MNTN F360\r\nM080\r\nEND OF MESSAGE"
+    },
+    "clearance": {
+      "message_type": "CLX",
+      "timestamp": "2026-12-01T10:20:00Z",
+      "facility": "EGGX",
+      "text": "CLX 1020 261201 EGGX\r\nCLRNCE 775\r\nUAL902 CLRD TO KIAD VIA\r\nGOMUP\r\nRANDOM ROUTE\r\n59N020W 60N030W\r\n5930N040W 57N050W HOIST\r\nFM GOMUP/1134 MNTN F360\r\nM080\r\nEND OF MESSAGE",
+      "sequence": "775",
+      "flight": "UAL902",
+      "destination": "KIAD",
+      "via": "GOMUP",
+      "altitude": "F360",
+      "entry_time": "1134",
+      "mach": "0.80",
+      "route": "59N020W 60N030W 5930N040W 57N050W HOIST",
+      "end_of_message": true
+    }
+  }
+]

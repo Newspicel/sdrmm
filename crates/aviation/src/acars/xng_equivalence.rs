@@ -5,7 +5,7 @@ use super::{
     reasm::{Reasm, Reassembler},
     summary,
 };
-use sdrmm_test_support::xng::{drop_hex_damaged, without_fields_xng_drops};
+use sdrmm_test_support::xng::{drop_hex_damaged, without_app_positions, without_fields_xng_drops};
 
 const SAMPLES: &[(&str, &str)] = &[
     (
@@ -256,35 +256,16 @@ fn without_position(mut value: Value) -> Value {
     value
 }
 
-const CPDLC_ENVELOPE: [&str; 7] = [
-    "app",
-    "gs_addr",
-    "air_reg",
-    "imi",
-    "crc_ok",
-    "hex_damaged",
-    "payload_hex",
-];
-
-/// xng leaves the CPDLC bodies of CR1, CC1 and DR1 undecoded; `arinc622` tests ours.
-fn drop_connect_bodies(app: Option<&mut Value>) {
-    let Some(object) = app.and_then(Value::as_object_mut) else {
-        return;
-    };
-    if object.get("app").and_then(Value::as_str) == Some("cpdlc")
-        && object.get("imi").and_then(Value::as_str) != Some("at1")
-    {
-        object.retain(|key, _| CPDLC_ENVELOPE.contains(&key.as_str()));
-    }
-}
-
 fn assert_parse_matches(octets: &[u8]) {
-    let ours = block::parse(octets).map(|b| {
-        let mut json = without_fields_xng_drops(to_json(&b));
-        drop_connect_bodies(json.pointer_mut("/core/app"));
-        json
-    });
+    let ours = block::parse(octets).map(|b| without_fields_xng_drops(to_json(&b)));
     let theirs = xng_acars::block::parse(octets).map(|b| to_json(&b));
+    let (ours, theirs) = match (ours, theirs) {
+        (Some(ours), Some(theirs)) => {
+            let (ours, theirs) = without_app_positions(ours, theirs);
+            (Some(ours), Some(theirs))
+        }
+        pair => pair,
+    };
     assert_eq!(ours, theirs, "block {octets:02x?}");
 }
 
@@ -310,12 +291,11 @@ fn blocks_keep_the_decodes_xng_drops() {
 
 /// xng reads a position only out of the free text of an unprefixed label, so the comparison
 /// leaves that field to `decodes_keep_the_positions_xng_drops`.
-fn assert_decode_matches(label: &str, text: &str, downlink: bool) {
+pub(super) fn assert_decode_matches(label: &str, text: &str, downlink: bool) {
     let ours = decode(label, text, downlink);
     let theirs = xng_acars::decode(label, text, downlink);
     let mut ours_json = to_json(&ours);
     drop_hex_damaged(&mut ours_json);
-    drop_connect_bodies(ours_json.get_mut("app"));
     assert_eq!(
         without_position(ours_json),
         without_position(to_json(&theirs)),
@@ -638,5 +618,68 @@ fn reassembly_matches_xng() {
         let b = theirs.push(&xng_core, *now);
         assert_eq!(format!("{a:?}"), format!("{b:?}"), "{core:?}");
         assert_eq!(a.assstat(), b.assstat());
+    }
+}
+
+fn assert_layers_match(text: &str, downlink: bool) {
+    use super::{agm_uplink, arinc622, arinc702, fans_text};
+    let mut ours = to_json(&arinc622::parse(text, downlink));
+    drop_hex_damaged(&mut ours);
+    let theirs = xng_acars::arinc622::parse(text, downlink);
+    if let Some(xng_acars::AcarsApp::Cpdlc { .. }) = theirs {
+        assert_eq!(ours, to_json(&theirs), "arinc622 {text:?}");
+        assert_eq!(
+            arinc622::parse(text, downlink).as_ref().and_then(summary),
+            theirs.as_ref().and_then(xng_acars::summary),
+            "summary {text:?}"
+        );
+    } else {
+        assert_eq!(
+            ours.get("app"),
+            to_json(&theirs).get("app"),
+            "arinc622 {text:?}"
+        );
+    }
+    assert_eq!(
+        to_json(&fans_text::parse(text)),
+        to_json(&xng_acars::fans_text::parse(text)),
+        "fans_text {text:?}"
+    );
+    assert_eq!(
+        to_json(&arinc702::parse(text)),
+        to_json(&xng_acars::arinc702::parse(text)),
+        "arinc702 {text:?}"
+    );
+    assert_eq!(
+        to_json(&agm_uplink::parse(text)),
+        to_json(&xng_acars::agm_uplink::parse(text)),
+        "agm_uplink {text:?}"
+    );
+    assert_eq!(
+        to_json(&agm_uplink::parse_undelivered(text)),
+        to_json(&xng_acars::agm_uplink::parse_undelivered(text)),
+        "undelivered {text:?}"
+    );
+}
+
+/// The ARINC 622, CPDLC, character application, FMS and AGM layers read every sample, and
+/// every cut of one, as xng does, whatever the other layers make of it.
+#[test]
+fn message_layers_parse_like_xng_on_every_sample() {
+    let generated = generated_samples();
+    let samples = SAMPLES.iter().copied().chain(
+        generated
+            .iter()
+            .map(|(label, text)| (*label, text.as_str())),
+    );
+    for (label, text) in samples {
+        for downlink in [true, false] {
+            let (_, _, body) = super::sublabel::extract(text, downlink);
+            for cut in text.char_indices().map(|(i, _)| i).chain([text.len()]) {
+                assert_layers_match(&text[..cut], downlink);
+            }
+            assert_layers_match(body, downlink);
+            let _ = label;
+        }
     }
 }

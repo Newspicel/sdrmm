@@ -287,3 +287,16 @@ fn windowed_loads_match_rustfft_of_windowed_hops() {
         }
     }
 }
+
+#[test]
+fn the_padded_tile_fits_the_workgroup_storage() {
+    for storage in [16_384, 32_768, 65_536] {
+        let limits = wgpu::Limits {
+            max_compute_workgroup_storage_size: storage,
+            ..wgpu::Limits::default()
+        };
+        let span = Options::fitting(&limits).span;
+        let bytes = shader::padded(span) * size_of::<[f32; 2]>();
+        assert!(bytes <= storage as usize, "{storage}: {bytes}");
+    }
+}

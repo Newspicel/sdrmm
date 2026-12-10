@@ -111,11 +111,34 @@ fn decodes_bursts_across_the_span() {
             panic!("missed the burst at {} Hz", burst.offset_hz);
         };
         assert!(
-            (f64::from(*offset) - burst.offset_hz).abs() < 1_000.0,
+            (f64::from(*offset) - burst.offset_hz).abs() < 40.0,
             "burst at {} Hz reported at {offset} Hz",
             burst.offset_hz
         );
     }
+}
+
+#[test]
+fn a_clean_burst_offset_is_as_fine_as_xng_reports() {
+    let rate = 2_000_000.0;
+    let offset_hz = -450_000.0;
+    let Some((sent, bits)) = traffic(1, 7).into_iter().next() else {
+        panic!("no traffic");
+    };
+    let mut iq = vec![Complex::default(); (0.6 * rate) as usize];
+    let at = (0.2 * rate) as usize;
+    for (slot, sample) in iq[at..].iter_mut().zip(upconvert(&bits, rate, offset_hz)) {
+        *slot = sample;
+    }
+    sdrmm_decoder_test_support::add_awgn(&mut iq, 0.003, 5);
+    let found = decode(rate, &iq);
+    let Some((_, offset)) = found.iter().find(|(f, _)| matches(&sent, f)) else {
+        panic!("missed the burst");
+    };
+    assert!(
+        (f64::from(*offset) - offset_hz).abs() < 20.0,
+        "reported at {offset} Hz"
+    );
 }
 
 #[test]
@@ -168,7 +191,7 @@ fn a_wide_channel_reports_where_the_burst_was() {
             .filter_map(|event| sdrmm_decoder::link::read(event, "iridium"))
             .any(|message| message
                 .frequency_error_hz
-                .is_some_and(|hz| (f64::from(hz) - placed[0].offset_hz).abs() < 1_000.0))
+                .is_some_and(|hz| (f64::from(hz) - placed[0].offset_hz).abs() < 20.0))
     );
     assert!(
         IridiumChannel::new(

@@ -165,6 +165,14 @@ fn hfdl_reads_a_squitter_as_dumphfdl_does() {
         ),
         (&2397.into(), &1.into(), &52.into())
     );
+    let own = &details["gs_status"][0];
+    assert_eq!(own["gs_id"], 4);
+    assert!(
+        own["freqs"]
+            .as_array()
+            .is_some_and(|freqs| freqs.iter().any(|f| f["freq"] == 21931.0)),
+        "Riverhead on 21931 kHz: {own}"
+    );
 }
 
 #[test]

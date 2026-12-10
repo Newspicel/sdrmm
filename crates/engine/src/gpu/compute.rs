@@ -152,8 +152,9 @@ impl Readback {
     pub(crate) fn wait(
         &self,
         context: &Context,
-        submission: wgpu::SubmissionIndex,
+        submission: Option<wgpu::SubmissionIndex>,
     ) -> Result<(), String> {
+        let submission = submission.ok_or_else(|| "GPU submission failed".to_owned())?;
         self.state.store(PENDING, Ordering::Release);
         let state = Arc::clone(&self.state);
         self.buffer

@@ -1,0 +1,109 @@
+{
+  "description": "OUT/OFF/ON/IN reports on labels QP, QQ, QR and QS (<dep4><arr4><hhmm><fuel4> then optional fields). American adds an operations station and slash fields: /DC door closed, /DO door opened, /PB parking brake, /CC cargo door closed, /CO cargo door opened, /MO engine start, /MS engine shutdown, /FUL fuel, /APH APU hours. Fuel is in hundreds (pounds at American). APH is HHHHHMM (7 digits) or tenths of an hour (6 digits); 0000000 means not reported. /OPN, /PC and /PO are not understood and stay in remaining. Shared by acars-decoder-typescript (lib/utils/q_series.ts), xng (crates/xng-acars/src/qseries.rs) and microservice-event-digger (pkg/handlers/qseries_tail.go). Expected times are hhmm or hhmmss, null when absent.",
+  "cases": [
+    {
+      "name": "American IN report with door, brake and engine times",
+      "source": "https://app.airframes.io/messages/8366398143",
+      "label": "QS",
+      "text": "KSEAKMSP00100195--OS KMSP /OPN0147/DO 0012/PB 0010/CO ----/PO 0012/MS 0011/APH 0170558",
+      "expected": { "departure": "KSEA", "arrival": "KMSP", "time": "0010", "fuel": 19500, "station": "KMSP", "door_closed": null, "door_open": "0012", "parking_brake": "0010", "cargo_closed": null, "cargo_open": null, "engine_start": null, "engine_stop": "0011", "apu_minutes": 102358, "flight": null, "remaining": "/OPN0147/PO 0012" }
+    },
+    {
+      "name": "American IN report, APU hours in tenths",
+      "label": "QS",
+      "text": "KDFWPHNL01550297  OS PHNL /OPN0140/DO 0157/PB 0155/CO ----/PO 0157/MS 0155/APH047080",
+      "expected": { "departure": "KDFW", "arrival": "PHNL", "time": "0155", "fuel": 29700, "station": "PHNL", "door_closed": null, "door_open": "0157", "parking_brake": "0155", "cargo_closed": null, "cargo_open": null, "engine_start": null, "engine_stop": "0155", "apu_minutes": 282480, "flight": null, "remaining": "/OPN0140/PO 0157" }
+    },
+    {
+      "name": "American IN report with cargo door, engine shutdown not reported",
+      "label": "QS",
+      "text": "KPHLKBOS01000142--OS KBOS /OPN0204/DO 0102/PB 0100/CO 0102/PO 0102/MS ----/APH 0011735",
+      "expected": { "departure": "KPHL", "arrival": "KBOS", "time": "0100", "fuel": 14200, "station": "KBOS", "door_closed": null, "door_open": "0102", "parking_brake": "0100", "cargo_closed": null, "cargo_open": "0102", "engine_start": null, "engine_stop": null, "apu_minutes": 7055, "flight": null, "remaining": "/OPN0204/PO 0102" }
+    },
+    {
+      "name": "American IN report without a time",
+      "label": "QS",
+      "text": "KMIAKSDF      74--OS KSDF/OPN----",
+      "expected": { "departure": "KMIA", "arrival": "KSDF", "time": null, "fuel": 7400, "station": "KSDF", "door_closed": null, "door_open": null, "parking_brake": null, "cargo_closed": null, "cargo_open": null, "engine_start": null, "engine_stop": null, "apu_minutes": null, "flight": null, "remaining": "/OPN----" }
+    },
+    {
+      "name": "American OUT report",
+      "label": "QP",
+      "text": "KPHXKDFW04420186     OS KDFW /DC 0439/PB 0442/CC 0439/PC 0438/APH 0146218",
+      "expected": { "departure": "KPHX", "arrival": "KDFW", "time": "0442", "fuel": 18600, "station": "KDFW", "door_closed": "0439", "door_open": null, "parking_brake": "0442", "cargo_closed": "0439", "cargo_open": null, "engine_start": null, "engine_stop": null, "apu_minutes": 87738, "flight": null, "remaining": "/PC 0438" }
+    },
+    {
+      "name": "OUT report without a station",
+      "source": "https://app.airframes.io/messages/8187562743",
+      "label": "QP",
+      "text": "KMSNKDFW1304 205     /DC 1304/PB 1304/CC 1304/PC 1253",
+      "expected": { "departure": "KMSN", "arrival": "KDFW", "time": "1304", "fuel": 20500, "station": null, "door_closed": "1304", "door_open": null, "parking_brake": "1304", "cargo_closed": "1304", "cargo_open": null, "engine_start": null, "engine_stop": null, "apu_minutes": null, "flight": null, "remaining": "/PC 1253" }
+    },
+    {
+      "name": "OUT report with dashes before the fields",
+      "label": "QP",
+      "text": "KBOSKDCA02160104-----/DC 0213/PB 0216/CC 0213/PC 0213",
+      "expected": { "departure": "KBOS", "arrival": "KDCA", "time": "0216", "fuel": 10400, "station": null, "door_closed": "0213", "door_open": null, "parking_brake": "0216", "cargo_closed": "0213", "cargo_open": null, "engine_start": null, "engine_stop": null, "apu_minutes": null, "flight": null, "remaining": "/PC 0213" }
+    },
+    {
+      "name": "OUT report without a time, fuel only",
+      "label": "QP",
+      "text": "KPHLKBOS     214     ",
+      "expected": { "departure": "KPHL", "arrival": "KBOS", "time": null, "fuel": 21400, "station": null, "door_closed": null, "door_open": null, "parking_brake": null, "cargo_closed": null, "cargo_open": null, "engine_start": null, "engine_stop": null, "apu_minutes": null, "flight": null, "remaining": "" }
+    },
+    {
+      "name": "American OFF report with engine start",
+      "label": "QQ",
+      "text": "KDFWKDSM0417OS KDSM /FUL 146/MO 0400",
+      "expected": { "departure": "KDFW", "arrival": "KDSM", "time": "0417", "fuel": 14600, "station": "KDSM", "door_closed": null, "door_open": null, "parking_brake": null, "cargo_closed": null, "cargo_open": null, "engine_start": "0400", "engine_stop": null, "apu_minutes": null, "flight": null, "remaining": "" }
+    },
+    {
+      "name": "American OFF report, APU hours not reported",
+      "label": "QQ",
+      "text": "KPHXKMCI0324OS KMCI /FUL0169/MO 0308/APH 0000000",
+      "expected": { "departure": "KPHX", "arrival": "KMCI", "time": "0324", "fuel": 16900, "station": "KMCI", "door_closed": null, "door_open": null, "parking_brake": null, "cargo_closed": null, "cargo_open": null, "engine_start": "0308", "engine_stop": null, "apu_minutes": null, "flight": null, "remaining": "" }
+    },
+    {
+      "name": "OFF report with seconds and unknown fields",
+      "label": "QQ",
+      "text": "KSEAKBZN0506/OT 0451/PB 05:04:36/E1 04:54:23/E2 04:55:25",
+      "expected": { "departure": "KSEA", "arrival": "KBZN", "time": "0506", "fuel": null, "station": null, "door_closed": null, "door_open": null, "parking_brake": "050436", "cargo_closed": null, "cargo_open": null, "engine_start": null, "engine_stop": null, "apu_minutes": null, "flight": null, "remaining": "/OT 0451/E1 04:54:23/E2 04:55:25" }
+    },
+    {
+      "name": "Digits after the time that are not a fuel field",
+      "label": "QQ",
+      "text": "YMMLYPAD053205180635080055/VA0233",
+      "expected": { "departure": "YMML", "arrival": "YPAD", "time": "0532", "fuel": null, "station": null, "door_closed": null, "door_open": null, "parking_brake": null, "cargo_closed": null, "cargo_open": null, "engine_start": null, "engine_stop": null, "apu_minutes": null, "flight": null, "remaining": "05180635080055/VA0233" }
+    },
+    {
+      "name": "American ON report",
+      "label": "QR",
+      "text": "KPHLKPHX0334OS KPHX /FUL0092/APH 0146146",
+      "expected": { "departure": "KPHL", "arrival": "KPHX", "time": "0334", "fuel": 9200, "station": "KPHX", "door_closed": null, "door_open": null, "parking_brake": null, "cargo_closed": null, "cargo_open": null, "engine_start": null, "engine_stop": null, "apu_minutes": 87706, "flight": null, "remaining": "" }
+    },
+    {
+      "name": "American ON report, fuel not reported",
+      "label": "QR",
+      "text": "KDFWKPHL0516OS KPHL /FUL----",
+      "expected": { "departure": "KDFW", "arrival": "KPHL", "time": "0516", "fuel": null, "station": "KPHL", "door_closed": null, "door_open": null, "parking_brake": null, "cargo_closed": null, "cargo_open": null, "engine_start": null, "engine_stop": null, "apu_minutes": null, "flight": null, "remaining": "" }
+    },
+    {
+      "name": "IN report with fuel and trailing spaces",
+      "label": "QS",
+      "text": "EGPHEDLV2126  77  ",
+      "expected": { "departure": "EGPH", "arrival": "EDLV", "time": "2126", "fuel": 7700, "station": null, "door_closed": null, "door_open": null, "parking_brake": null, "cargo_closed": null, "cargo_open": null, "engine_start": null, "engine_stop": null, "apu_minutes": null, "flight": null, "remaining": "" }
+    },
+    {
+      "name": "IN report with door time and flight number",
+      "label": "QS",
+      "text": "LCLKLBSF2313  24  0,,,/DO 2314,/FN W619KU",
+      "expected": { "departure": "LCLK", "arrival": "LBSF", "time": "2313", "fuel": 2400, "station": null, "door_closed": null, "door_open": "2314", "parking_brake": null, "cargo_closed": null, "cargo_open": null, "engine_start": null, "engine_stop": null, "apu_minutes": null, "flight": "W619KU", "remaining": "0,,," }
+    },
+    {
+      "name": "IN report with an unknown field",
+      "label": "QS",
+      "text": "CYYZCYYC0425  74  /L1 042756",
+      "expected": { "departure": "CYYZ", "arrival": "CYYC", "time": "0425", "fuel": 7400, "station": null, "door_closed": null, "door_open": null, "parking_brake": null, "cargo_closed": null, "cargo_open": null, "engine_start": null, "engine_stop": null, "apu_minutes": null, "flight": null, "remaining": "/L1 042756" }
+    }
+  ]
+}
