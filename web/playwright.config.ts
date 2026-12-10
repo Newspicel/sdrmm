@@ -51,6 +51,10 @@ export default defineConfig({
   use: {
     baseURL: ORIGIN,
     ignoreHTTPSErrors: TLS,
+    storageState: {
+      cookies: [],
+      origins: [{ origin: ORIGIN, localStorage: [{ name: "sdrmm.lessonInvite", value: "true" }] }],
+    },
     trace: "retain-on-failure",
   },
   projects: [

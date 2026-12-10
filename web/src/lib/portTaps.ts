@@ -110,7 +110,7 @@ export class PortTaps<K extends TapKind> {
     if (tap.listeners.size > 0 || tap.release !== 0) {
       return;
     }
-    tap.release = window.setTimeout(() => {
+    tap.release = setTimeout(() => {
       this.taps.delete(key);
       tap.hold?.();
       tap.hold = null;

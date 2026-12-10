@@ -9,6 +9,8 @@ pub const PROGRAM_NAME: &str = "Rust TV";
 pub const PROVIDER: &str = "SDRmm";
 
 const TABLE_PERIOD: usize = 40;
+/// The programme time one batch covers, on the 90 kHz clock.
+const BATCH_TICKS: u64 = 43_200;
 
 /// A transport stream of one programme, a test pattern with a tone, its tables repeated.
 pub struct Multiplex {
@@ -31,10 +33,22 @@ impl Multiplex {
         }
     }
 
+    /// The next packet, each batch of programme queued as soon as the one before is sent.
     pub fn packet(&mut self) -> [u8; PACKET] {
-        if self.queued.is_empty() {
+        self.next(true)
+    }
+
+    /// The next packet of a stream sent in real time: a batch of programme goes out once
+    /// `seconds` of signal reach its start, nulls fill the time between.
+    pub fn packet_at(&mut self, seconds: f64) -> [u8; PACKET] {
+        let start = (u64::from(self.frame) * BATCH_TICKS) as f64 / 90_000.0;
+        self.next(seconds >= start)
+    }
+
+    fn next(&mut self, due: bool) -> [u8; PACKET] {
+        if self.queued.is_empty() && due {
             let mut batch = Vec::new();
-            let pts = 90_000 + u64::from(self.frame) * 43_200;
+            let pts = 90_000 + u64::from(self.frame) * BATCH_TICKS;
             let video = include_bytes!("../../../../fixtures/broadcast_audio/pattern.m2v");
             let mut starts = Vec::new();
             let mut presentation = Vec::new();

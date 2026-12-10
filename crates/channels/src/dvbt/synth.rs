@@ -9,6 +9,9 @@ use crate::dvbt::{
 };
 use sdrmm_modem::dvb::dvbs::DvbsEncoder;
 
+/// The sample rate of an 8 MHz channel.
+pub const RATE_HZ: f64 = 64_000_000.0 / 7.0;
+
 pub fn defaults() -> Parameters {
     Parameters {
         fft: 2048,
@@ -23,15 +26,22 @@ pub fn defaults() -> Parameters {
     }
 }
 
-pub fn waveform(mut params: Parameters, symbols: usize) -> Vec<Complex<f32>> {
+/// A transmission whose packets follow each other with no gaps, for tests of the receiver.
+pub fn waveform(params: Parameters, symbols: usize) -> Vec<Complex<f32>> {
+    render(params, symbols, false)
+}
+
+/// A transmission sending its programme in real time, as a broadcaster does, so a player
+/// pacing pictures to their timestamps shows them.
+pub fn live(params: Parameters, symbols: usize) -> Vec<Complex<f32>> {
+    render(params, symbols, true)
+}
+
+fn render(mut params: Parameters, symbols: usize, paced: bool) -> Vec<Complex<f32>> {
     let map = Mapping::new(params.fft);
     let mut inverse = Transform::inverse(params.fft);
-    let mut encoder = DvbsEncoder::new(params.high_rate);
-    let mut low_encoder = DvbsEncoder::new(params.low_rate);
-    let mut multiplex = Multiplex::new();
-    let mut low_multiplex = Multiplex::new();
-    let mut high = std::collections::VecDeque::new();
-    let mut low = std::collections::VecDeque::new();
+    let mut high = Stream::new(params.high_rate);
+    let mut low = Stream::new(params.low_rate);
     let mut iq = Vec::with_capacity(symbols * (params.fft + params.guard));
     let mut tps_bits = tps::encode(params);
     let mut tps_phase = 1.0;
@@ -43,15 +53,8 @@ pub fn waveform(mut params: Parameters, symbols: usize) -> Vec<Complex<f32>> {
         } else if tps_bits[symbol % 68] {
             tps_phase = -tps_phase;
         }
-        let words = interleave(
-            &mut high,
-            &mut low,
-            &mut encoder,
-            &mut low_encoder,
-            &mut multiplex,
-            &mut low_multiplex,
-            params,
-        );
+        let seconds = paced.then(|| (symbol * (params.fft + params.guard)) as f64 / RATE_HZ);
+        let words = interleave(seconds, &mut high, &mut low, params);
         let mut spectrum = vec![Complex::new(0.0, 0.0); params.fft];
         let mut symbols = vec![0usize; map.permutation.len()];
         for (i, &p) in map.permutation.iter().enumerate() {
@@ -79,35 +82,48 @@ pub fn waveform(mut params: Parameters, symbols: usize) -> Vec<Complex<f32>> {
     iq
 }
 
-fn fill(
-    bits: &mut std::collections::VecDeque<bool>,
-    encoder: &mut DvbsEncoder,
-    multiplex: &mut Multiplex,
-    count: usize,
-) {
-    let mut symbols = Vec::new();
-    while bits.len() < count {
-        symbols.clear();
-        encoder.packet(&multiplex.packet(), &mut symbols);
-        for point in &symbols {
-            bits.extend([point.re < 0.0, point.im < 0.0]);
+/// One priority's transport stream, coded into the bits its constellation lanes take.
+struct Stream {
+    bits: std::collections::VecDeque<bool>,
+    encoder: DvbsEncoder,
+    multiplex: Multiplex,
+}
+
+impl Stream {
+    fn new(rate: PunctureRate) -> Self {
+        Self {
+            bits: std::collections::VecDeque::new(),
+            encoder: DvbsEncoder::new(rate),
+            multiplex: Multiplex::new(),
+        }
+    }
+
+    fn fill(&mut self, seconds: Option<f64>, count: usize) {
+        let mut symbols = Vec::new();
+        while self.bits.len() < count {
+            symbols.clear();
+            let packet = match seconds {
+                Some(at) => self.multiplex.packet_at(at),
+                None => self.multiplex.packet(),
+            };
+            self.encoder.packet(&packet, &mut symbols);
+            for point in &symbols {
+                self.bits.extend([point.re < 0.0, point.im < 0.0]);
+            }
         }
     }
 }
 
 fn interleave(
-    high: &mut std::collections::VecDeque<bool>,
-    low: &mut std::collections::VecDeque<bool>,
-    encoder: &mut DvbsEncoder,
-    low_encoder: &mut DvbsEncoder,
-    multiplex: &mut Multiplex,
-    low_multiplex: &mut Multiplex,
+    seconds: Option<f64>,
+    high: &mut Stream,
+    low: &mut Stream,
     params: Parameters,
 ) -> Vec<usize> {
     let count = params.fft * 189 / 256;
     let mut words = vec![0usize; count];
-    fill(high, encoder, multiplex, count * params.bits);
-    fill(low, low_encoder, low_multiplex, count * params.bits);
+    high.fill(seconds, count * params.bits);
+    low.fill(seconds, count * params.bits);
     let high_lanes: &[usize] = match (params.bits, params.hierarchical) {
         (_, true) => &[0, 1],
         (2, _) => &[0, 1],
@@ -126,10 +142,10 @@ fn interleave(
         let mut lanes = [[false; 6]; 126];
         for row in &mut lanes {
             for &lane in high_lanes {
-                row[lane] = high.pop_front().unwrap_or(false);
+                row[lane] = high.bits.pop_front().unwrap_or(false);
             }
             for &lane in low_lanes {
-                row[lane] = low.pop_front().unwrap_or(false);
+                row[lane] = low.bits.pop_front().unwrap_or(false);
             }
         }
         for (i, word) in block.iter_mut().enumerate() {
@@ -145,10 +161,10 @@ fn interleave(
 pub(crate) static SIGNALS: &[Signal] = &[Signal {
     id: "dvbt",
     label: "DVB-T",
-    rate_hz: 64_000_000.0 / 7.0,
+    rate_hz: RATE_HZ,
     render: Render::Always(dvbt),
 }];
 
 fn dvbt() -> Vec<Complex<f32>> {
-    waveform(defaults(), 544)
+    live(defaults(), 544)
 }

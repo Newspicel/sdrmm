@@ -237,6 +237,10 @@ export function dropEdges(graph: PatchGraph, drop: (edge: PatchEdge) => boolean)
   return { ...graph, edges: (graph.edges ?? []).filter((edge) => !drop(edge)) };
 }
 
+export function countEdges(graph: PatchGraph, matches: (edge: PatchEdge) => boolean): number {
+  return (graph.edges ?? []).filter(matches).length;
+}
+
 export function patchNode(
   graph: PatchGraph,
   id: string,

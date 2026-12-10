@@ -7,6 +7,7 @@ import type {
   PatchNode,
   RackLayout,
 } from "../../lib/types";
+import { countEdges } from "../graph";
 import { filterMode, ruleCount } from "../nodes/eventFilter";
 import type { View } from "../WorkspaceBar";
 
@@ -72,7 +73,7 @@ export function evaluateCheck(check: LessonCheck, state: LessonEvalState): boole
       return count >= (check.min_count ?? 1);
     }
     case "has_edge": {
-      const count = (state.graph.edges ?? []).filter((edge) => {
+      const count = countEdges(state.graph, (edge) => {
         if (edge.from.port !== check.from_port || edge.to.port !== check.to_port) {
           return false;
         }
@@ -84,7 +85,7 @@ export function evaluateCheck(check: LessonCheck, state: LessonEvalState): boole
           matchesNode(from, check.from_kind, check.from_channel_type) &&
           matchesNode(to, check.to_kind, check.to_channel_type)
         );
-      }).length;
+      });
       return count >= (check.min_count ?? 1);
     }
     case "event_filter_rule":

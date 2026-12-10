@@ -19,6 +19,8 @@ const NAMES_FILE: &str = "self-signed.names";
 const STAGED_EXTENSION: &str = "new";
 const VALID_DAYS: i64 = 397;
 const PINNED_DAYS: i64 = 12;
+/// Browsers take a certificate by hash only when its key is ECDSA P-256.
+const PINNED_KEY: &rcgen::SignatureAlgorithm = &rcgen::PKCS_ECDSA_P256_SHA256;
 const PINNED_NAME: &str = "localhost";
 const RENEW_AFTER: Duration = Duration::from_hours(8760);
 const LOCAL_NAMES: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
@@ -230,7 +232,7 @@ pub(crate) struct Pinned {
 /// A certificate a browser trusts by its hash alone, which it only does for an ECDSA P-256 key
 /// and a validity under two weeks.
 pub(crate) fn pinned() -> Result<Pinned, TlsError> {
-    let key = rcgen::KeyPair::generate()?;
+    let key = rcgen::KeyPair::generate_for(PINNED_KEY)?;
     let certificate = certificate(&[PINNED_NAME.to_owned()], &key, PINNED_DAYS)?;
     Ok(Pinned {
         sha256: sdrmm_wire::phone::hex(&Sha256::digest(certificate.der())),

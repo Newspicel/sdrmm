@@ -131,7 +131,7 @@ async fn dvbt_media_crosses_a_virtual_device_and_reaches_audio_and_video() {
         Box::new(RecordingDriver::new(Some(dir.path().to_path_buf()))),
     );
     let engine = Engine::with_registry(registry, Some(dir.path().to_path_buf()));
-    let iq = sdrmm_channels::synth::dvbt::waveform(sdrmm_channels::synth::dvbt::defaults(), 544);
+    let iq = sdrmm_channels::synth::dvbt::live(sdrmm_channels::synth::dvbt::defaults(), 544);
     let path = dir.path().join("dvbt-video");
     let mut writer =
         SigmfWriter::create(&path, 64_000_000.0 / 7.0, CENTER_HZ, "DVB-T media fixture").unwrap();

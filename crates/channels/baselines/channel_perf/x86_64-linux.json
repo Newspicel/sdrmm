@@ -196,6 +196,13 @@
     "host": "x86_64-linux"
   },
   {
+    "bench": "atsc",
+    "msamples_per_s": 89.22750602140515,
+    "realtime_factor": 8.247260679795371,
+    "config": "noise including deferred decode slots, 10762238 Hz, 2048 sample blocks",
+    "host": "x86_64-linux"
+  },
+  {
     "bench": "datv",
     "msamples_per_s": 16.741228891413485,
     "realtime_factor": 8.370614445706742,
