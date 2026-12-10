@@ -248,7 +248,7 @@ jobs:
           grep -qx "$ROOT/web/dist/index.html" listing
           grep -qx "$ROOT/Cargo.lock" listing
       - name: Version
-        run: tar -xzOf "dist/$ROOT.tar.gz" "$ROOT/Cargo.toml" | grep -qx 'version = "${{ needs.version.outputs.version }}"'
+        run: tar -xzOf "dist/$ROOT.tar.gz" "$ROOT/Cargo.toml" | grep -x 'version = "${{ needs.version.outputs.version }}"' > /dev/null
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdrmm-source
@@ -395,9 +395,13 @@ jobs:
         with:
           target: ${{ matrix.target }}
           cef: true
-      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+      - if: runner.os != 'Windows' || runner.arch != 'ARM64'
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-packager@0.11.8
+      # install-action falls back to cargo-binstall here, which needs an unzip the runner lacks.
+      - if: runner.os == 'Windows' && runner.arch == 'ARM64'
+        run: cargo install --locked cargo-packager@0.11.8
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: version-stamp
