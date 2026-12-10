@@ -15,7 +15,7 @@ interface Watched<F> {
   port: string;
   listeners: Set<(frame: F) => void>;
   latest: F | null;
-  release: number;
+  release: ReturnType<typeof setTimeout> | undefined;
   hold: (() => void) | null;
 }
 
@@ -64,12 +64,12 @@ export class PortTaps<K extends TapKind> {
     const key = portKey(node, port);
     let tap = this.taps.get(key);
     if (tap === undefined) {
-      tap = { node, port, listeners: new Set(), latest: null, release: 0, hold: null };
+      tap = { node, port, listeners: new Set(), latest: null, release: undefined, hold: null };
       this.taps.set(key, tap);
       this.hold(tap);
-    } else if (tap.release !== 0) {
+    } else if (tap.release !== undefined) {
       clearTimeout(tap.release);
-      tap.release = 0;
+      tap.release = undefined;
     }
     tap.listeners.add(listener);
     return () => this.release(key, listener);
@@ -107,7 +107,7 @@ export class PortTaps<K extends TapKind> {
       return;
     }
     tap.listeners.delete(listener);
-    if (tap.listeners.size > 0 || tap.release !== 0) {
+    if (tap.listeners.size > 0 || tap.release !== undefined) {
       return;
     }
     tap.release = setTimeout(() => {

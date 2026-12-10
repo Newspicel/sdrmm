@@ -22,12 +22,12 @@ interface Watched {
   input: VideoInput;
   listeners: Set<(frame: VideoFrame) => void>;
   latest: VideoFrame | null;
-  release: number;
+  release: ReturnType<typeof setTimeout> | undefined;
   hold: (() => void) | null;
   pending: { frame: VideoFrame; due: number }[];
   pendingBytes: number;
   dropped: number;
-  timer: number;
+  timer: ReturnType<typeof setTimeout> | undefined;
 }
 
 function keyOf(input: VideoInput): string {
@@ -98,14 +98,14 @@ export class VideoHub {
     const next = watched.pending[0];
     watched.timer = next
       ? setTimeout(() => this.present(watched), Math.max(0, next.due - Date.now()))
-      : 0;
+      : undefined;
   }
 
   private clear(watched: Watched): void {
     clearTimeout(watched.timer);
     watched.pending = [];
     watched.pendingBytes = 0;
-    watched.timer = 0;
+    watched.timer = undefined;
   }
 
   private readonly onStatus = (): void => {
@@ -138,18 +138,18 @@ export class VideoHub {
         input,
         listeners: new Set(),
         latest: null,
-        release: 0,
+        release: undefined,
         hold: null,
         pending: [],
         pendingBytes: 0,
         dropped: 0,
-        timer: 0,
+        timer: undefined,
       };
       this.inputs.set(key, watched);
       this.hold(watched);
-    } else if (watched.release !== 0) {
+    } else if (watched.release !== undefined) {
       clearTimeout(watched.release);
-      watched.release = 0;
+      watched.release = undefined;
     }
     watched.listeners.add(listener);
     return () => this.release(key, listener);
@@ -188,7 +188,7 @@ export class VideoHub {
       return;
     }
     watched.listeners.delete(listener);
-    if (watched.listeners.size > 0 || watched.release !== 0) {
+    if (watched.listeners.size > 0 || watched.release !== undefined) {
       return;
     }
     watched.release = setTimeout(() => {

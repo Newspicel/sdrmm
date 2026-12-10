@@ -178,7 +178,7 @@ interface Watched {
   lane: Lane;
   listeners: Map<(frame: SpectrumFrame) => void, Want>;
   history: History;
-  release: number;
+  release: ReturnType<typeof setTimeout> | undefined;
   bins: number;
   fps: number;
   overlap: SpectrumOverlap;
@@ -242,7 +242,7 @@ export class SpectrumHub {
         lane: { node, port, ...(source === undefined ? {} : { source }) },
         listeners: new Map([[listener, want]]),
         history: new History(),
-        release: 0,
+        release: undefined,
         bins: resolveBins([want]),
         fps: resolveFps([want]),
         overlap,
@@ -252,9 +252,9 @@ export class SpectrumHub {
       this.send(lane);
       return () => this.release(key, listener);
     }
-    if (lane.release !== 0) {
+    if (lane.release !== undefined) {
       clearTimeout(lane.release);
-      lane.release = 0;
+      lane.release = undefined;
     }
     lane.listeners.set(listener, want);
     this.refresh(lane);
@@ -300,7 +300,7 @@ export class SpectrumHub {
       this.refresh(watched);
       return;
     }
-    if (watched.release !== 0) {
+    if (watched.release !== undefined) {
       return;
     }
     watched.release = setTimeout(() => {
