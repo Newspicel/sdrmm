@@ -65,11 +65,11 @@ impl Link {
     }
 
     /// Takes `setup`. The APIs read a setting only when a stream starts, so a running stream is
-    /// restarted with it, and one the analyser refuses is restarted with what it had. Returns
-    /// the rate of a restarted stream.
+    /// restarted with a new one, and one the analyser refuses is restarted with what it had.
+    /// Returns the rate of a restarted stream.
     pub fn retune(&self, setup: Setup) -> Result<Option<f64>, DeviceError> {
         let mut state = lock(&self.state);
-        if !state.streaming {
+        if !state.streaming || state.setup == setup {
             state.setup = setup;
             return Ok(None);
         }

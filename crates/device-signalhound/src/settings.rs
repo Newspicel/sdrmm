@@ -2,7 +2,7 @@ use sdrmm_device::{DeviceError, check_stream_settings};
 use sdrmm_wire::{Capabilities, DeviceSettings, ExtraSetting, ExtraValue, any_range_holds};
 
 use crate::{
-    caps::{GAIN, INPUT, REFERENCE, halvings_for, level_for_gain},
+    caps::{GAIN, INPUT, REFERENCE, device_level, halvings_for, level_for_gain},
     model::{Family, Reference, Setup},
 };
 
@@ -12,19 +12,37 @@ pub fn validate(
     caps: &Capabilities,
     family: Family,
 ) -> Result<(), DeviceError> {
-    check_stream_settings(delta, caps)?;
-    if let Some(hz) = delta.center_hz
-        && !any_range_holds(&caps.freq_ranges, hz)
-    {
-        return Err(DeviceError::Unsupported(format!(
-            "center_hz {hz} is outside the tuner range"
-        )));
-    }
     if let Some(rate) = delta.sample_rate
         && halvings_for(family, rate).is_none()
     {
         return Err(DeviceError::Unsupported(format!(
             "sample_rate {rate} is not one of the IQ stream's rates"
+        )));
+    }
+    validate_shared(delta, caps)
+}
+
+/// `delta` with its gain held to the range the device has, so a patch saved under a wider
+/// one still applies.
+#[must_use]
+pub fn within(delta: &DeviceSettings, caps: &Capabilities) -> DeviceSettings {
+    let mut held = delta.clone();
+    for gain in &mut held.gains {
+        if let Some(stage) = caps.stage(&gain.stage) {
+            gain.value_db = gain.value_db.clamp(stage.range.min, stage.range.max);
+        }
+    }
+    held
+}
+
+/// What an analyser and a generator refuse alike: everything but the rate.
+pub fn validate_shared(delta: &DeviceSettings, caps: &Capabilities) -> Result<(), DeviceError> {
+    check_stream_settings(delta, caps)?;
+    if let Some(hz) = delta.center_hz
+        && !any_range_holds(&caps.freq_ranges, hz)
+    {
+        return Err(DeviceError::Unsupported(format!(
+            "center_hz {hz} is outside the tuning range"
         )));
     }
     refuse_absent(delta)?;
@@ -53,7 +71,7 @@ pub fn validate(
 fn validate_extra(extra: &ExtraValue, caps: &Capabilities) -> Result<(), DeviceError> {
     let Some(known) = caps.extra.iter().find(|known| known.name() == extra.name) else {
         return Err(DeviceError::Unsupported(format!(
-            "{}: not a setting of this analyser",
+            "{}: not a setting of this device",
             extra.name
         )));
     };
@@ -79,11 +97,11 @@ fn refuse_absent(delta: &DeviceSettings) -> Result<(), DeviceError> {
     let refused = if delta.bandwidth.is_some() {
         Some("bandwidth: the rate sets the filter")
     } else if delta.bias_tee == Some(true) {
-        Some("bias_tee: the analyser has none")
+        Some("bias_tee: the device has none")
     } else if delta.ppm.is_some() {
-        Some("ppm: the analyser corrects its own clock")
+        Some("ppm: the device corrects its own clock")
     } else if delta.agc.as_ref().is_some_and(|agc| agc.on) {
-        Some("agc: the analyser has none")
+        Some("agc: the device has none")
     } else {
         None
     };
@@ -130,7 +148,9 @@ pub fn merged(setup: Setup, delta: &DeviceSettings, family: Family) -> Setup {
             .sample_rate
             .and_then(|rate| halvings_for(family, rate))
             .unwrap_or(setup.halvings),
-        level_dbm: delta.gain(GAIN).map_or(setup.level_dbm, level_for_gain),
+        level_dbm: delta
+            .gain(GAIN)
+            .map_or(setup.level_dbm, |gain| device_level(level_for_gain(gain))),
         reference: reference.unwrap_or(setup.reference),
     }
 }
@@ -200,5 +220,39 @@ mod tests {
             }
         );
         assert_eq!(merged(HELD, &DeviceSettings::default(), Family::Bb), HELD);
+    }
+
+    #[test]
+    fn a_gain_past_the_range_is_held_to_its_end() {
+        let caps = crate::caps::capabilities(&crate::model::Found {
+            family: Family::Sp,
+            serial: 1,
+            model: "SP145".to_string(),
+        });
+        let stage = caps.gains[0].name.clone();
+        let asked = |value_db| DeviceSettings {
+            center_hz: Some(100e6),
+            gains: vec![GainValue {
+                stage: stage.clone(),
+                value_db,
+            }],
+            ..DeviceSettings::default()
+        };
+        assert_eq!(within(&asked(40.0), &caps), asked(20.0));
+        assert_eq!(within(&asked(-30.0), &caps), asked(-20.0));
+        assert_eq!(within(&asked(7.0), &caps), asked(7.0));
+    }
+
+    #[test]
+    fn a_gain_inside_a_level_step_leaves_the_setup_as_it_is() {
+        let gain = |value_db| DeviceSettings {
+            gains: vec![GainValue {
+                stage: GAIN.to_string(),
+                value_db,
+            }],
+            ..DeviceSettings::default()
+        };
+        assert_eq!(merged(HELD, &gain(23.0), Family::Bb), HELD);
+        assert_eq!(merged(HELD, &gain(25.0), Family::Bb).level_dbm, -25.0);
     }
 }

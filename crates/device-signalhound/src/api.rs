@@ -1,25 +1,19 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::{Duration, Instant},
+    sync::{Arc, Mutex, PoisonError},
+    time::Instant,
 };
 
-use sdrmm_device::{DeviceError, lock};
+use sdrmm_device::DeviceError;
 
 use crate::{
     bb::BbAdapter,
     ffi,
+    library::{self, Loader, Turns, YIELD},
     model::{Chunk, Family, Found, Reference, Setup},
     spsm::SpSmAdapter,
 };
-
-pub const OVERRIDE_VAR: &str = "SDRMM_SIGNALHOUND_DIR";
-pub const RETRY_AFTER: Duration = Duration::from_secs(5);
-const YIELD: Duration = Duration::from_millis(1);
 
 /// One loaded API library and the analysers it has open, so tests can stand in for it.
 pub trait Hound: Send + Sync {
@@ -105,34 +99,10 @@ impl Session {
     }
 }
 
-/// The library's lock. A control call announces itself before it waits, and the capture thread
-/// stands back while one is waiting, so a retune is not starved by back-to-back reads.
-#[derive(Default)]
-struct Turns {
-    session: Mutex<Session>,
-    waiting: AtomicUsize,
-}
-
-impl Turns {
-    fn control(&self) -> MutexGuard<'_, Session> {
-        self.waiting.fetch_add(1, Ordering::AcqRel);
-        let session = lock(&self.session);
-        self.waiting.fetch_sub(1, Ordering::AcqRel);
-        session
-    }
-
-    fn stream(&self) -> MutexGuard<'_, Session> {
-        while self.waiting.load(Ordering::Acquire) > 0 {
-            std::thread::sleep(YIELD);
-        }
-        lock(&self.session)
-    }
-}
-
 pub struct Library<A> {
     adapter: A,
     path: PathBuf,
-    turns: Turns,
+    turns: Turns<Session>,
 }
 
 impl<A: Adapter> Library<A> {
@@ -302,104 +272,11 @@ impl<A: Adapter> Hound for Library<A> {
     }
 }
 
-/// Where an API library may be. One named without a folder is left to the system's own
-/// library search.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Install {
-    pub library: PathBuf,
-    pub searched: bool,
-}
-
-impl Install {
-    fn present(&self) -> bool {
-        self.searched || self.library.exists()
-    }
-}
-
-fn file_name(family: Family) -> String {
-    if cfg!(windows) {
-        format!("{}.dll", family.library())
-    } else {
-        format!("lib{}.so", family.library())
-    }
-}
-
-fn in_folder(dir: &Path, family: Family) -> Install {
-    Install {
-        library: dir.join(file_name(family)),
-        searched: false,
-    }
-}
-
-/// Spike installs all three libraries, and `ftd2xx` for `bb_api`, in its own folder.
-#[cfg(windows)]
-fn default_installs(family: Family) -> Vec<Install> {
-    ["ProgramW6432", "ProgramFiles"]
-        .into_iter()
-        .filter_map(std::env::var_os)
-        .map(|programs| {
-            let spike = PathBuf::from(programs).join("Signal Hound").join("Spike");
-            in_folder(&spike, family)
-        })
-        .collect()
-}
-
-#[cfg(target_os = "linux")]
-fn default_installs(family: Family) -> Vec<Install> {
-    vec![
-        in_folder(Path::new("/usr/local/lib"), family),
-        in_folder(Path::new("/usr/lib"), family),
-        Install {
-            library: PathBuf::from(file_name(family)),
-            searched: true,
-        },
-    ]
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-fn default_installs(_family: Family) -> Vec<Install> {
-    Vec::new()
-}
-
-#[must_use]
-pub fn candidates(family: Family) -> Vec<Install> {
-    std::env::var_os(OVERRIDE_VAR)
-        .map(|dir| in_folder(Path::new(&dir), family))
-        .into_iter()
-        .chain(default_installs(family))
-        .collect()
-}
-
-/// Whether this platform has Signal Hound APIs to look for at all; there are none for macOS.
-#[must_use]
-pub fn platform_supported() -> bool {
-    cfg!(any(windows, target_os = "linux")) || std::env::var_os(OVERRIDE_VAR).is_some()
-}
-
-#[cfg(windows)]
-fn load_library(path: &Path) -> Result<libloading::Library, String> {
-    use libloading::os::windows::{
-        LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, Library,
-    };
-    unsafe {
-        Library::load_with_flags(
-            path,
-            LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
-        )
-    }
-    .map(libloading::Library::from)
-    .map_err(|error| format!("{} could not be loaded: {error}", path.display()))
-}
-
-#[cfg(not(windows))]
-fn load_library(path: &Path) -> Result<libloading::Library, String> {
-    unsafe { libloading::Library::new(path) }
-        .map_err(|error| format!("{} could not be loaded: {error}", path.display()))
-}
-
-fn open_install(family: Family, install: &Install) -> Result<Arc<dyn Hound>, String> {
-    let library = load_library(&install.library)?;
-    let path = install.library.clone();
+fn bind(
+    family: Family,
+    library: libloading::Library,
+    path: PathBuf,
+) -> Result<Arc<dyn Hound>, String> {
     Ok(match family {
         Family::Bb => Arc::new(Library::new(BbAdapter::bind(library)?, path)),
         Family::Sp | Family::Sm => {
@@ -409,71 +286,17 @@ fn open_install(family: Family, install: &Install) -> Result<Arc<dyn Hound>, Str
 }
 
 fn load(family: Family) -> Result<Arc<dyn Hound>, String> {
-    let mut failures = Vec::new();
-    for install in candidates(family) {
-        if !install.present() {
-            continue;
-        }
-        match open_install(family, &install) {
-            Ok(api) => {
-                tracing::info!(
-                    path = %api.library_path().display(),
-                    version = %api.version(),
-                    "loaded the Signal Hound {} API",
-                    family.name()
-                );
-                return Ok(api);
-            }
-            Err(error) => failures.push(error),
-        }
-    }
-    Err(if failures.is_empty() {
-        format!("{} is not installed", family.library())
-    } else {
-        failures.join("; ")
-    })
+    let api = library::load(family.library(), |loaded, path| bind(family, loaded, path))?;
+    tracing::info!(
+        path = %api.library_path().display(),
+        version = %api.version(),
+        "loaded the Signal Hound {} API",
+        family.name()
+    );
+    Ok(api)
 }
 
-struct Loader {
-    api: Option<Arc<dyn Hound>>,
-    failure: Option<(String, Instant)>,
-}
-
-impl Loader {
-    const EMPTY: Self = Self {
-        api: None,
-        failure: None,
-    };
-
-    fn resolve_with<T: Clone>(
-        slot: &mut Option<T>,
-        failure: &mut Option<(String, Instant)>,
-        now: Instant,
-        load: impl FnOnce() -> Result<T, String>,
-    ) -> Result<T, String> {
-        if let Some(api) = slot {
-            return Ok(api.clone());
-        }
-        if let Some((error, at)) = failure
-            && now.duration_since(*at) < RETRY_AFTER
-        {
-            return Err(error.clone());
-        }
-        match load() {
-            Ok(api) => {
-                *slot = Some(api.clone());
-                *failure = None;
-                Ok(api)
-            }
-            Err(error) => {
-                *failure = Some((error.clone(), now));
-                Err(error)
-            }
-        }
-    }
-}
-
-static LOADERS: [Mutex<Loader>; 3] = [
+static LOADERS: [Mutex<Loader<Arc<dyn Hound>>>; 3] = [
     Mutex::new(Loader::EMPTY),
     Mutex::new(Loader::EMPTY),
     Mutex::new(Loader::EMPTY),
@@ -482,14 +305,13 @@ static LOADERS: [Mutex<Loader>; 3] = [
 /// The family's library, loaded once. A missing one is normal: it only takes its own family
 /// out of the list.
 pub fn shared(family: Family) -> Result<Arc<dyn Hound>, String> {
-    if !platform_supported() {
+    if !library::platform_supported() {
         return Err("Signal Hound ships no API for this platform".to_string());
     }
     let mut loader = LOADERS[family.slot()]
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    let Loader { api, failure } = &mut *loader;
-    Loader::resolve_with(api, failure, Instant::now(), || load(family))
+    loader.resolve(Instant::now(), || load(family))
 }
 
 #[cfg(test)]
@@ -647,34 +469,5 @@ mod tests {
             vec![Call::Abort, Call::Close]
         );
         library.open(&found).expect("open again");
-    }
-
-    #[test]
-    fn a_library_is_looked_for_under_its_own_name() {
-        let install = in_folder(Path::new("/somewhere"), Family::Sm);
-        assert!(install.library.starts_with("/somewhere"));
-        assert!(!install.searched);
-        let name = install.library.file_name().expect("file name");
-        assert!(name.to_string_lossy().contains("sm_api"));
-    }
-
-    #[test]
-    fn a_failed_load_is_held_briefly_and_then_tried_again() {
-        let attempts = std::cell::Cell::new(0);
-        let mut slot: Option<u8> = None;
-        let mut failure = None;
-        let start = Instant::now();
-        let mut attempt = |now| {
-            let result = Loader::resolve_with(&mut slot, &mut failure, now, || {
-                attempts.set(attempts.get() + 1);
-                Err::<u8, _>("not installed".to_string())
-            });
-            assert!(result.is_err());
-        };
-        attempt(start);
-        attempt(start + RETRY_AFTER / 2);
-        assert_eq!(attempts.get(), 1);
-        attempt(start + RETRY_AFTER);
-        assert_eq!(attempts.get(), 2);
     }
 }

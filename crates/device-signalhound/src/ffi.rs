@@ -1,5 +1,5 @@
-//! The C interface of Signal Hound's BB, SP and SM device APIs, declared from their public API
-//! manuals. Every function returns a status: zero is success, negative an error, positive a
+//! The C interface of Signal Hound's BB, SP, SM and VSG device APIs, declared from their public
+//! API manuals. Every function returns a status: zero is success, negative an error, positive a
 //! warning on a call that was carried out.
 
 use std::ffi::{c_char, c_int, c_void};
@@ -76,6 +76,15 @@ pub type GetIqFn = unsafe extern "C" fn(
     *mut c_int,
     *mut c_int,
 ) -> Status;
+
+pub const VSG_MAX_DEVICES: usize = 8;
+pub const VSG_TYPE_60: c_int = 0;
+pub const VSG_TYPE_200: c_int = 1;
+pub const VSG_USB_TRANSFER_FAILED: Status = -5;
+
+pub type GetDoubleFn = unsafe extern "C" fn(c_int, *mut f64) -> Status;
+pub type VsgListFn = unsafe extern "C" fn(*mut c_int, *mut c_int, *mut c_int) -> Status;
+pub type VsgSubmitFn = unsafe extern "C" fn(c_int, *mut f32, c_int) -> Status;
 
 /// A function the library exports under `name`.
 pub fn entry<T: Copy>(library: &libloading::Library, name: &str) -> Result<T, String> {

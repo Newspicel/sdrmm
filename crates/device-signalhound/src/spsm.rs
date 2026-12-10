@@ -24,7 +24,7 @@ enum Own {
 }
 
 /// The SP API (SP145) and the SM API (SM200A, SM200B and SM435B on USB), which share their
-/// shape. Written from the API manuals; neither has run on an analyser yet.
+/// shape. The SP side runs on an SP145; the SM side is written from its API manual.
 pub struct SpSmAdapter {
     own: Own,
     error_string: ffi::ErrorStringFn,

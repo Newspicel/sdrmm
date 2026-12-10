@@ -11,8 +11,18 @@ pub const REFERENCE: &str = "frequency_reference";
 
 /// The highest reference level the APIs take.
 const LEVEL_MAX_DBM: f64 = 20.0;
-/// Measured on a BB60D: below this the noise floor stops falling and a busy band clips the ADC.
-const LEVEL_MIN_DBM: f64 = -40.0;
+/// The analyser is told its level in steps this wide, and the samples are scaled the rest of
+/// the way, so most gain changes leave the stream running.
+const LEVEL_STEP_DB: f64 = 5.0;
+
+/// Measured on a BB60D and an SP145: below this the noise floor stops falling and a busy band
+/// clips the ADC.
+const fn level_min_dbm(family: Family) -> f64 {
+    match family {
+        Family::Sp => -20.0,
+        Family::Bb | Family::Sm => -40.0,
+    }
+}
 
 const RATE_MATCH_HZ: f64 = 1.0;
 
@@ -35,8 +45,8 @@ pub const fn top_rate(family: Family) -> f64 {
 
 const fn rate_count(family: Family) -> u32 {
     match family {
-        Family::Bb => 14,
-        Family::Sp | Family::Sm => 13,
+        Family::Bb | Family::Sp => 14,
+        Family::Sm => 13,
     }
 }
 
@@ -115,10 +125,16 @@ pub fn rx_scale(level_dbm: f64) -> f32 {
     10f64.powf(-level_dbm / 20.0) as f32
 }
 
-fn gain() -> GainStage {
+/// The level the analyser itself is set to for `level_dbm`: the next step at or above it.
+#[must_use]
+pub fn device_level(level_dbm: f64) -> f64 {
+    ((level_dbm / LEVEL_STEP_DB).ceil() * LEVEL_STEP_DB).min(LEVEL_MAX_DBM)
+}
+
+fn gain(family: Family) -> GainStage {
     let range = Range {
         min: -LEVEL_MAX_DBM,
-        max: -LEVEL_MIN_DBM,
+        max: -level_min_dbm(family),
         step: Some(1.0),
     };
     let mut stage = GainStage::new(GainKind::Tuner, range).with_agc(AgcReach::Never);
@@ -130,6 +146,11 @@ fn extras(found: &Found) -> Vec<ExtraSetting> {
     if !takes_external_reference(found) {
         return Vec::new();
     }
+    vec![reference_setting()]
+}
+
+#[must_use]
+pub fn reference_setting() -> ExtraSetting {
     let sources = [Reference::Internal, Reference::External]
         .into_iter()
         .map(|reference| ArgumentOption {
@@ -137,12 +158,12 @@ fn extras(found: &Found) -> Vec<ExtraSetting> {
             label: Some(reference.label().to_string()),
         })
         .collect();
-    vec![ExtraSetting::choice(
+    ExtraSetting::choice(
         REFERENCE,
         "Frequency ref",
         sources,
         Reference::Internal.name(),
-    )]
+    )
 }
 
 #[must_use]
@@ -151,7 +172,7 @@ pub fn capabilities(found: &Found) -> Capabilities {
         freq_ranges: vec![tuning(found)],
         sample_rates: rates(found.family),
         sample_rate_ranges: Vec::new(),
-        gains: vec![gain()],
+        gains: vec![gain(found.family)],
         antennas: vec![INPUT.to_string()],
         bandwidths: Vec::new(),
         bandwidth_ranges: Vec::new(),
@@ -197,8 +218,9 @@ mod tests {
     }
 
     #[test]
-    fn the_other_families_offer_thirteen_rates_from_their_own_top() {
-        assert_eq!(rates(Family::Sp).len(), 13);
+    fn the_other_families_offer_rates_from_their_own_top() {
+        assert_eq!(rates(Family::Sp).len(), 14);
+        assert_eq!(rates(Family::Sp).first(), Some(&7500.0));
         assert_eq!(rates(Family::Sp).last(), Some(&61.44e6));
         assert_eq!(rates(Family::Sm).len(), 13);
         assert_eq!(rates(Family::Sm).last(), Some(&50e6));
@@ -246,6 +268,18 @@ mod tests {
         let stage = caps.stage(GAIN).expect("gain stage");
         assert_eq!((stage.range.min, stage.range.max), (-20.0, 40.0));
         assert_eq!(level_for_gain(15.0), -15.0);
+        let caps = capabilities(&found(Family::Sp, "SP145"));
+        assert_eq!(caps.stage(GAIN).expect("gain stage").range.max, 20.0);
+    }
+
+    #[test]
+    fn the_analyser_is_set_to_the_next_level_step_up() {
+        assert_eq!(device_level(-20.0), -20.0);
+        assert_eq!(device_level(-21.0), -20.0);
+        assert_eq!(device_level(-24.9), -20.0);
+        assert_eq!(device_level(-25.0), -25.0);
+        assert_eq!(device_level(3.0), 5.0);
+        assert_eq!(device_level(20.0), 20.0);
     }
 
     #[test]

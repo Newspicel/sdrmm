@@ -5,15 +5,17 @@ use sdrmm_device::{
 };
 use sdrmm_wire::{
     BackendReach, BackendSpec, Capabilities, CheckStatus, DeviceBackend, DeviceInfo,
-    DeviceSettings, DoctorCheck, ExtraValue, GainValue, UsbIdentity,
+    DeviceSettings, DoctorCheck, ExtraValue, GainValue, Readout, UsbIdentity,
 };
 
 mod api;
 mod bb;
 mod caps;
 mod ffi;
+mod generator;
 #[cfg(test)]
 mod hardware;
+mod library;
 mod link;
 mod model;
 mod settings;
@@ -23,36 +25,46 @@ mod stream;
 mod testing;
 #[cfg(test)]
 mod tests;
+mod vsg;
 
-pub use api::{Hound, OVERRIDE_VAR, shared};
-use caps::{GAIN, INPUT, halvings_for, level_for_gain, rx_scale};
+pub use api::{Hound, shared};
+use caps::{GAIN, INPUT, device_level, halvings_for, level_for_gain, rx_scale};
+pub use generator::SignalHoundGenerator;
+pub use library::OVERRIDE_VAR;
 use link::Link;
+use model::Source;
 pub use model::{DRIVER_ID, Family};
 use model::{Found, Reference, Setup};
 use stream::{FloatConverter, Gauge, RxRadio};
+pub use vsg::Generator;
 
 const USB_VENDOR: u16 = 0x2817;
+const ADC: &str = "adc";
 const STARTUP_CENTER_HZ: f64 = 100e6;
 const STARTUP_SAMPLE_RATE_HZ: f64 = 1_250_000.0;
 const STARTUP_LEVEL_DBM: f64 = -20.0;
 const DOWNLOAD: &str = "https://signalhound.com/spike/";
 
-/// One family's library as the health check reports it.
+/// One library as the health check reports it.
 #[derive(Clone, Debug)]
 pub struct Loaded {
-    pub family: Family,
+    pub name: &'static str,
     pub version: String,
     pub library: String,
 }
 
-fn loaded(apis: &[Arc<dyn Hound>]) -> Vec<Loaded> {
-    apis.iter()
-        .map(|api| Loaded {
-            family: api.family(),
-            version: api.version(),
-            library: api.library_path().display().to_string(),
-        })
-        .collect()
+fn loaded(apis: &[Arc<dyn Hound>], generators: Option<&Arc<dyn Generator>>) -> Vec<Loaded> {
+    let analysers = apis.iter().map(|api| Loaded {
+        name: api.family().name(),
+        version: api.version(),
+        library: api.library_path().display().to_string(),
+    });
+    let generators = generators.map(|api| Loaded {
+        name: "VSG",
+        version: api.version(),
+        library: api.library_path().display().to_string(),
+    });
+    analysers.chain(generators).collect()
 }
 
 #[must_use]
@@ -63,9 +75,7 @@ pub fn health(loaded: &[Loaded]) -> DoctorCheck {
         .map(|api| {
             format!(
                 "{} API version {}\nlibrary: {}",
-                api.family.name(),
-                api.version,
-                api.library
+                api.name, api.version, api.library
             )
         })
         .collect::<Vec<_>>()
@@ -85,37 +95,76 @@ pub fn health(loaded: &[Loaded]) -> DoctorCheck {
         },
         hint: (!installed).then(|| {
             format!(
-                "Signal Hound analysers need the API libraries that come with Spike from \
-                 {DOWNLOAD}, which are not part of this package. Set {OVERRIDE_VAR} to their \
-                 folder if they are installed elsewhere."
+                "Signal Hound devices need the API libraries that come with Spike and the \
+                 Signal Hound SDK from {DOWNLOAD}, which are not part of this package. Set \
+                 {OVERRIDE_VAR} to their folder if they are installed elsewhere."
             )
         }),
     }
 }
 
+/// Libraries handed to the driver in place of the installed ones.
+struct Given {
+    apis: Vec<Arc<dyn Hound>>,
+    generators: Option<Arc<dyn Generator>>,
+}
+
 #[derive(Default)]
 pub struct SignalHoundDriver {
-    apis: Option<Vec<Arc<dyn Hound>>>,
+    given: Option<Given>,
 }
 
 impl SignalHoundDriver {
     #[must_use]
     pub fn new() -> Self {
-        Self { apis: None }
+        Self { given: None }
     }
 
     #[must_use]
     pub fn with_apis(apis: Vec<Arc<dyn Hound>>) -> Self {
-        Self { apis: Some(apis) }
+        Self::with_libraries(apis, None)
+    }
+
+    #[must_use]
+    pub fn with_libraries(
+        apis: Vec<Arc<dyn Hound>>,
+        generators: Option<Arc<dyn Generator>>,
+    ) -> Self {
+        Self {
+            given: Some(Given { apis, generators }),
+        }
     }
 
     fn apis(&self) -> Vec<Arc<dyn Hound>> {
-        match &self.apis {
-            Some(apis) => apis.clone(),
+        match &self.given {
+            Some(given) => given.apis.clone(),
             None => Family::ALL
                 .into_iter()
                 .filter_map(|family| shared(family).ok())
                 .collect(),
+        }
+    }
+
+    fn generators(&self) -> Option<Arc<dyn Generator>> {
+        match &self.given {
+            Some(given) => given.generators.clone(),
+            None => vsg::shared().ok(),
+        }
+    }
+
+    fn sources(&self) -> Vec<(Arc<dyn Generator>, Source)> {
+        let Some(api) = self.generators() else {
+            return Vec::new();
+        };
+        match api.devices() {
+            Ok(sources) => sources
+                .into_iter()
+                .map(|source| (api.clone(), source))
+                .collect(),
+            Err(error) => {
+                tracing::warn!("Signal Hound generator search failed: {error}");
+                Vec::new()
+            }
         }
     }
 
@@ -150,26 +199,35 @@ impl DeviceDriver for SignalHoundDriver {
     }
 
     fn health(&self) -> Option<DoctorCheck> {
-        if self.apis.is_none() && !api::platform_supported() {
+        if self.given.is_none() && !library::platform_supported() {
             return None;
         }
-        Some(health(&loaded(&self.apis())))
+        Some(health(&loaded(&self.apis(), self.generators().as_ref())))
     }
 
     fn probe(&self) -> Vec<DeviceInfo> {
-        self.list()
-            .iter()
-            .map(|(_, found)| found.describe())
-            .collect()
+        let analysers = self.list().into_iter().map(|(_, found)| found.describe());
+        let generators = self
+            .sources()
+            .into_iter()
+            .map(|(_, source)| source.describe());
+        analysers.chain(generators).collect()
     }
 
     fn open(&self, info: &DeviceInfo) -> Result<Box<dyn SdrDevice>, DeviceError> {
-        let (api, found) = self
+        let analyser = self
             .list()
             .into_iter()
-            .find(|(_, found)| found.key() == info.key)
+            .find(|(_, found)| found.key() == info.key);
+        if let Some((api, found)) = analyser {
+            return Ok(Box::new(SignalHoundDevice::open(api, &found)?));
+        }
+        let (api, source) = self
+            .sources()
+            .into_iter()
+            .find(|(_, source)| source.key() == info.key)
             .ok_or_else(|| DeviceError::NotFound(info.id()))?;
-        Ok(Box::new(SignalHoundDevice::open(api, &found)?))
+        Ok(Box::new(SignalHoundGenerator::open(api, &source)?))
     }
 }
 
@@ -219,7 +277,7 @@ impl SignalHoundDevice {
                 .sample_rate
                 .and_then(|rate| halvings_for(found.family, rate))
                 .unwrap_or(0),
-            level_dbm: STARTUP_LEVEL_DBM,
+            level_dbm: device_level(STARTUP_LEVEL_DBM),
             reference: Reference::Internal,
         };
         let link = Arc::new(Link::connect(api, found, setup)?);
@@ -257,6 +315,7 @@ impl SdrDevice for SignalHoundDevice {
 
     fn apply(&mut self, delta: &DeviceSettings) -> Result<(), DeviceError> {
         let family = self.link.found.family;
+        let delta = &settings::within(delta, &self.capabilities);
         settings::validate(delta, &self.capabilities, family)?;
         let changed = settings::changes(delta, &self.settings);
         if changed == DeviceSettings::default() {
@@ -287,6 +346,14 @@ impl SdrDevice for SignalHoundDevice {
 
     fn rx_stop(&mut self) {
         self.capture.stop();
+    }
+
+    fn readouts(&self) -> Result<Vec<Readout>, DeviceError> {
+        Ok(vec![
+            Readout::flag(ADC, "ADC", self.gauge.overdriven())
+                .words("overload", "ok")
+                .warn_when(true),
+        ])
     }
 }
 
