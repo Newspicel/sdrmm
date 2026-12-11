@@ -46,7 +46,8 @@
     "kind": "speaker",
     "data": {
       "output": null,
-      "volumes": {}
+      "volumes": {},
+      "master": 1.0
     }
   },
   {

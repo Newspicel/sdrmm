@@ -1580,7 +1580,7 @@
     "description": "An ATSC 1.0 or 3.0 TV channel.",
     "explainer": "569 MHz is US UHF channel 30. Retune to a station near you.",
     "center_hz": 569000000.0,
-    "sample_rate": 10762237.762237762,
+    "sample_rate": 10762237.762237763,
     "channels": [
       {
         "frequency_hz": 569000000.0,

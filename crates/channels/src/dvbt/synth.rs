@@ -26,6 +26,10 @@ pub fn defaults() -> Parameters {
     }
 }
 
+/// Symbols of a recording that loops cleanly: whole superframes, so lock holds over the seam,
+/// and one programme batch of [`live`], so the seam cuts no picture.
+pub const LOOP_SYMBOLS: usize = 1904;
+
 /// A transmission whose packets follow each other with no gaps, for tests of the receiver.
 pub fn waveform(params: Parameters, symbols: usize) -> Vec<Complex<f32>> {
     render(params, symbols, false)

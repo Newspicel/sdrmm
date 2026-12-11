@@ -435,6 +435,44 @@ mod tests {
     }
 
     #[test]
+    fn a_looped_live_recording_shows_pictures_from_any_start() {
+        let iq = crate::synth::dvbt::live(
+            crate::synth::dvbt::defaults(),
+            crate::synth::dvbt::LOOP_SYMBOLS,
+        );
+        for start in [0, iq.len() / 3, iq.len() * 2 / 3] {
+            let mut channel = DvbtChannel::new(
+                ChannelCtx::at(INPUT_RATE),
+                settings(crate::dvbt::DvbtBandwidth::Mhz8),
+            )
+            .unwrap();
+            let mut out = ChannelOutputs::default();
+            let looped: Vec<_> = iq[start..]
+                .iter()
+                .chain(iq.iter().cycle().take(2 * iq.len()))
+                .copied()
+                .collect();
+            for block in looped.chunks(65_536) {
+                out.reset();
+                channel.process(block, &mut out);
+            }
+            for _ in 0..100 {
+                if channel.player.media().video_frames > 0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                channel
+                    .player
+                    .advance((INPUT_RATE / 50.0) as usize, INPUT_RATE);
+                channel.player.drain(&mut out);
+            }
+            let media = channel.player.media();
+            assert_eq!(media.video_errors, 0, "{start}: {:?}", media.video_error);
+            assert!(media.video_frames > 0, "{start}");
+        }
+    }
+
+    #[test]
     fn t2_iq_discovers_program_and_delivers_audio_and_video() {
         let params = DvbtParams {
             standard: crate::dvbt::DvbtStandard::DvbT2,

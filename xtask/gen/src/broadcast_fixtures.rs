@@ -16,7 +16,7 @@ pub fn run(out: &Path) -> Result<()> {
         (
             "broadcast-dvbt",
             64_000_000.0 / 7.0,
-            synth::dvbt::waveform(synth::dvbt::defaults(), 2176),
+            synth::dvbt::live(synth::dvbt::defaults(), synth::dvbt::LOOP_SYMBOLS),
         ),
         (
             "broadcast-dvbs2sf",
