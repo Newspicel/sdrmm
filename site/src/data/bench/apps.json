@@ -29,8 +29,8 @@
         },
         {
           "tool": "SDRmm app",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 33.7
+          "version": "2.5.3-10-g6df39f60-dirty",
+          "value": 28.0
         }
       ]
     },
@@ -58,8 +58,8 @@
         },
         {
           "tool": "SDRmm app",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 1020.5
+          "version": "2.5.3-10-g6df39f60-dirty",
+          "value": 1000.7
         }
       ]
     },
@@ -73,7 +73,7 @@
         {
           "tool": "SDR++",
           "version": "1.3.0",
-          "value": 61
+          "value": 61.0
         },
         {
           "tool": "SDRmm headless",
@@ -82,8 +82,8 @@
         },
         {
           "tool": "SDRmm app",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 46.4
+          "version": "2.5.3-10-g6df39f60-dirty",
+          "value": 38.7
         }
       ]
     },
@@ -106,8 +106,8 @@
         },
         {
           "tool": "SDRmm app",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 1149.9
+          "version": "2.5.3-10-g6df39f60-dirty",
+          "value": 1068.4
         }
       ]
     },
@@ -130,8 +130,8 @@
         },
         {
           "tool": "SDRmm app",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 101.7
+          "version": "2.5.3-10-g6df39f60-dirty",
+          "value": 78.4
         }
       ]
     },
@@ -154,8 +154,8 @@
         },
         {
           "tool": "SDRmm app",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 1284.6
+          "version": "2.5.3-10-g6df39f60-dirty",
+          "value": 1134.7
         }
       ]
     }

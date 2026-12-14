@@ -1,5 +1,4 @@
 import type { SpectrumFrame } from "./frame";
-import { AUDIO_RATE_HZ } from "./limits";
 import type { Listener, Unsubscribe } from "./listeners";
 import { type PortHold, type PortHub, portHub, portKey, sourceKey } from "./ports";
 import type { StreamParams } from "./types";
@@ -17,13 +16,6 @@ export const SPECTRUM_BINS = 1024;
 export const SPECTRUM_MAX_BINS = 4096;
 
 export const SPECTRUM_HISTORY_ROWS = 1024;
-
-export const AUDIO_SPECTRUM_BINS = 256;
-export const AUDIO_SPECTRUM_FPS = 15;
-
-export function audioNyquistHz(sampleRate = AUDIO_RATE_HZ): number {
-  return sampleRate / 2;
-}
 
 const RELEASE_GRACE_MS = 5_000;
 const MIN_LANE_BINS = 16;

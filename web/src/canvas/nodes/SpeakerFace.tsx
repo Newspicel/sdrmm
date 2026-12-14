@@ -19,7 +19,6 @@ import { useWorkspaceNow, useWorkspaceSelect } from "../context";
 import { nodeOf, patchNode } from "../graph";
 import { Inspect, InspectSection } from "../inspector";
 import { useNodeRemembered } from "../useNodeRemembered";
-import { AudioSpectrogramView, SpectrogramFrame } from "./AudioSpectrogramView";
 import { FaceBody, FaceFooter, NodeShell } from "./NodeShell";
 import { SpeakerOutputChip } from "./SpeakerOutputChip";
 import { inputKey } from "./sinkInputs";
@@ -107,7 +106,7 @@ export function SpeakerFace({ node }: { node: PatchNode }) {
   );
 }
 
-/** A speaker with nothing wired: an empty level and spectrogram, so the face keeps its shape. */
+/** A speaker with nothing wired: an empty level, so the face keeps its shape. */
 function IdleInput() {
   return (
     <div className="flex flex-col gap-1 p-2">
@@ -117,7 +116,6 @@ function IdleInput() {
         meter={<MeterBar label="Level" value={0} valueText={BLANK} />}
         readout={BLANK}
       />
-      <SpectrogramFrame />
     </div>
   );
 }
@@ -238,12 +236,6 @@ function AudioInput({
           </Chips>
         </InspectSection>
       </Inspect>
-      <AudioSpectrogramView
-        node={node}
-        port="audio"
-        source={input.source}
-        playing={onServer || audio.playing}
-      />
       {audio.error !== null && <FaceFault message={audio.error} />}
     </div>
   );
