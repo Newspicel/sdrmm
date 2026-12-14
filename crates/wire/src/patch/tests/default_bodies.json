@@ -325,6 +325,24 @@
     }
   },
   {
+    "kind": "transmit_array",
+    "data": {
+      "settings": {
+        "geometry": {
+          "kind": "ula",
+          "spacing_m": 0.17,
+          "axis_deg": 90.0
+        },
+        "forward_deg": 0.0,
+        "azimuth_deg": 0.0,
+        "nulls_deg": [],
+        "trim_phase_deg": [],
+        "trim_gain_db": [],
+        "probe_deg": 0.0
+      }
+    }
+  },
+  {
     "kind": "transcriber",
     "data": {
       "settings": {

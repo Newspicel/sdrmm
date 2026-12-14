@@ -46,6 +46,8 @@ pub(crate) struct EncodedBand {
     pub(crate) rate: f64,
     pub(crate) width_hz: f64,
     pub(crate) mask: EmissionMask,
+    /// The streams the encoder makes at once, interleaved a frame at a time.
+    pub(crate) streams: usize,
 }
 
 /// An encoder's baseband take; the encoder's clock holds its tap.
@@ -99,6 +101,7 @@ impl Running {
             rate: descriptor.rate_hz,
             width_hz: found.width_hz(&spec.params)?,
             mask: found.mask(&spec.params)?,
+            streams: descriptor.streams.max(1) as usize,
         };
         let tx = found.open(&spec.params)?;
         let (commands, received) = mpsc::channel();
@@ -112,7 +115,7 @@ impl Running {
                 )
             })
             .transpose()?;
-        let run = Run::new(tx, band.rate, Arc::new(EncoderShared::default()));
+        let run = Run::new(tx, &band, Arc::new(EncoderShared::default()));
         let thread = Supervised::spawn(THREAD, Latency::Interactive, retold(told), move |stop| {
             run.run(&received, &stop);
         })

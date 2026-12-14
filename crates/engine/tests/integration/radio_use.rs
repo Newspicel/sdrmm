@@ -41,6 +41,8 @@ fn nfm_request(engine: &Engine) -> TransmitRequest {
     };
     engine.run_encoder("enc", &spec).expect("encoder");
     TransmitRequest {
+        lanes: vec![0],
+        array: None,
         node: "tx".to_owned(),
         source: TransmitSource::Encoded {
             node: "enc".to_owned(),

@@ -6,8 +6,8 @@ use std::{
 use sdrmm_device::{Latency, Supervised};
 
 use sdrmm_wire::{
-    DeviceSetStatus, Direction, ServerEvent, StateScope, TransmitPhase, TransmitSettings,
-    TransmitStatus, UplinkSteer,
+    DeviceSetStatus, Direction, ServerEvent, StateScope, TransmitArrayParams, TransmitPhase,
+    TransmitSettings, TransmitStatus, UplinkSteer,
 };
 
 use crate::{
@@ -15,8 +15,11 @@ use crate::{
     reattach::SWEEPING, runtime::DspCommand, sample_rate_of,
 };
 
+mod beam;
 mod worker;
 
+pub(crate) use beam::ProbeTap;
+use beam::{Beam, BeamAim, BeamSeen, BeamShared, BeamView};
 pub(crate) use worker::TxShared;
 pub(crate) use worker::{AirTap, TxFeedTap};
 use worker::{Band, Feeder, TxCommand, Worker};
@@ -34,11 +37,25 @@ pub enum TransmitSource {
     Channel { device_set: u32, channel: u32 },
 }
 
+/// The transmit array a transmitter sends through.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransmitBeam {
+    pub node: String,
+    pub params: TransmitArrayParams,
+    /// The direction finder whose bearing the beam follows.
+    pub steer_from: Option<String>,
+    /// The device set and lane that hear the array while it calibrates.
+    pub probe: Option<(u32, u32)>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransmitRequest {
     pub node: String,
     pub source: TransmitSource,
     pub settings: TransmitSettings,
+    /// The radio's transmit lanes it drives, in antenna order.
+    pub lanes: Vec<u32>,
+    pub array: Option<TransmitBeam>,
 }
 
 /// What changed since the state was last published.
@@ -49,6 +66,7 @@ struct Seen {
     failed: bool,
     /// Where it sends, to the hertz, so a face follows an uplink along a pass.
     hz: i64,
+    beam: Option<BeamSeen>,
 }
 
 pub(crate) struct TransmitState {
@@ -56,26 +74,41 @@ pub(crate) struct TransmitState {
     feed: Option<Fed>,
     commands: mpsc::Sender<TxCommand>,
     shared: Arc<TxShared>,
+    beam: Option<BeamView>,
     worker: Supervised,
     seen: Seen,
 }
 
 impl TransmitState {
     pub(crate) fn status(&self) -> TransmitStatus {
-        self.shared
-            .status(&self.request.node, &self.request.settings)
+        let mut status = self
+            .shared
+            .status(&self.request.node, &self.request.settings);
+        status.array = self
+            .beam
+            .as_ref()
+            .map(|beam| beam.status(status.frequency_hz));
+        status
     }
 
-    /// True when the transmitter keyed, unkeyed or failed since the last call.
+    /// True when the transmitter keyed, unkeyed, failed or turned its beam since the last call.
     pub(crate) fn changed(&mut self) -> bool {
-        let status = self.status();
+        let status = self
+            .shared
+            .status(&self.request.node, &self.request.settings);
         let now = Seen {
             phase: status.phase,
             bursts: status.bursts,
             failed: status.error.is_some(),
             hz: status.frequency_hz.round() as i64,
+            beam: self.beam.as_ref().map(BeamView::seen),
         };
         std::mem::replace(&mut self.seen, now) != now
+    }
+
+    /// The direction finder this transmitter's beam follows.
+    pub(crate) fn steered_by(&self) -> Option<&str> {
+        self.request.array.as_ref()?.steer_from.as_deref()
     }
 
     pub(crate) fn halt(mut self) {
@@ -250,6 +283,7 @@ impl FeedFrom {
 struct Plan {
     radio: Band,
     source: Planned,
+    aim: Option<BeamAim>,
     runtime: Arc<crate::runtime::DeviceRuntime>,
     uplink: Option<UplinkSteer>,
 }
@@ -308,6 +342,32 @@ impl Inner {
             .ok_or_else(|| refused("the transmitter is not armed"))
     }
 
+    /// The aim of the request's array, once its lanes and its probe are found to exist.
+    fn fanned(
+        &self,
+        state: &DeviceSetState,
+        request: &TransmitRequest,
+    ) -> Result<Option<BeamAim>, EngineError> {
+        let lanes = &request.lanes;
+        let carried = state.capabilities.tx_streams.max(1);
+        let apart = lanes
+            .iter()
+            .enumerate()
+            .all(|(at, lane)| !lanes[..at].contains(lane));
+        if lanes.is_empty() || !apart || lanes.iter().any(|lane| *lane >= carried) {
+            return Err(refused(format!(
+                "this radio sends on {carried} lanes, each once"
+            )));
+        }
+        let Some(array) = &request.array else {
+            return Ok(None);
+        };
+        if let Some((probe, stream)) = array.probe {
+            self.feeding(probe)?.dsp_sender(stream)?;
+        }
+        BeamAim::of(&array.params, lanes.len()).map(Some)
+    }
+
     fn plan(
         &self,
         ds: u32,
@@ -320,6 +380,15 @@ impl Inner {
         }
         if !state.radio_use.sends() {
             return Err(refused(crate::SET_TO_RECEIVE));
+        }
+        let aim = self.fanned(state, request)?;
+        if let Some(band) = &encoded
+            && band.streams > request.lanes.len()
+        {
+            return Err(refused(format!(
+                "its encoder sends {} streams and needs a transmit array of as many antennas",
+                band.streams
+            )));
         }
         if let Some(held) = state
             .transmit
@@ -377,6 +446,7 @@ impl Inner {
         Ok(Plan {
             radio: radio_band(state, 0),
             source,
+            aim,
             runtime: state.runtime.clone(),
             uplink: self.uplinks.get(&request.node).copied(),
         })
@@ -555,12 +625,16 @@ struct Started {
     air: Option<(String, AirTap)>,
 }
 
-fn start(plan: Plan, request: &TransmitRequest) -> Result<Started, EngineError> {
+fn start(
+    plan: Plan,
+    request: &TransmitRequest,
+    steer: Option<Arc<crate::array::SteerMailbox>>,
+) -> Result<Started, EngineError> {
     let shared = Arc::new(TxShared::default());
     let (source, tap, air, feed, mask) = match plan.source {
         Planned::Encoded { node, band } => {
             shared.declare_channel(band.width_hz);
-            let (air, source) = worker::encoded(band.rate, &shared);
+            let (air, source) = worker::encoded(band.rate, band.streams, &shared);
             (source, None, Some((node, air)), None, Some(band.mask))
         }
         Planned::Feed { from, band } => {
@@ -575,7 +649,15 @@ fn start(plan: Plan, request: &TransmitRequest) -> Result<Started, EngineError> 
         }
     };
     let (commands, received) = mpsc::channel();
-    let stream = plan.runtime.lock().tx_start()?;
+    let stream = plan.runtime.lock().tx_start(&request.lanes)?;
+    let beam = plan
+        .aim
+        .map(|aim| Beam::new(aim, steer, Arc::new(BeamShared::default())));
+    let view = request
+        .array
+        .as_ref()
+        .zip(beam.as_ref())
+        .map(|(array, beam)| beam.view(&array.node, &request.lanes));
     let worker = Worker::new(
         stream,
         source,
@@ -584,6 +666,7 @@ fn start(plan: Plan, request: &TransmitRequest) -> Result<Started, EngineError> 
         shared.clone(),
     )
     .masked(mask)
+    .fanned(request.lanes.len(), beam)
     .steered(plan.uplink);
     let died = shared.clone();
     let worker = Supervised::spawn(
@@ -598,12 +681,14 @@ fn start(plan: Plan, request: &TransmitRequest) -> Result<Started, EngineError> 
         feed,
         commands,
         shared,
+        beam: view,
         worker,
         seen: Seen {
             phase: TransmitPhase::Idle,
             bursts: 0,
             failed: false,
             hz: 0,
+            beam: None,
         },
     };
     Ok(Started { state, tap, air })
@@ -623,10 +708,19 @@ impl Engine {
             TransmitSource::Encoded { node, .. } => Some(self.encoders().band(node)?),
             TransmitSource::Lane { .. } | TransmitSource::Channel { .. } => None,
         };
-        let plan = self.lock().plan(ds, request, encoded)?;
+        let (plan, steer) = {
+            let mut inner = self.lock();
+            let plan = inner.plan(ds, request, encoded)?;
+            let steer = request
+                .array
+                .as_ref()
+                .and_then(|array| array.steer_from.as_ref())
+                .map(|finder| inner.steer_boxes.entry(finder.clone()).or_default().clone());
+            (plan, steer)
+        };
         let planned = plan.uplink;
         self.halt_transmitter(ds);
-        let Started { state, tap, air } = start(plan, request)?;
+        let Started { state, tap, air } = start(plan, request, steer)?;
         if let Some((node, air)) = air
             && let Err(error) = self.encoders().attach_air(&node, air)
         {
@@ -766,6 +860,59 @@ impl Engine {
         {
             tracing::debug!(%error, node, "a stopped transmitter was not steered");
         }
+        Ok(())
+    }
+
+    /// Gives an armed transmitter's array new settings, without taking it off the air.
+    pub fn patch_transmit_array(
+        &self,
+        ds: u32,
+        node: &str,
+        params: TransmitArrayParams,
+    ) -> Result<TransmitStatus, EngineError> {
+        let mut inner = self.lock();
+        inner.transmitter(ds, node)?;
+        let Some(transmit) = inner
+            .device_sets
+            .get_mut(&ds)
+            .and_then(|state| state.transmit.as_mut())
+        else {
+            return Err(refused("the transmitter is not armed"));
+        };
+        let (Some(array), Some(view)) = (&mut transmit.request.array, &mut transmit.beam) else {
+            return Err(refused("the transmitter sends through no array"));
+        };
+        let aim = BeamAim::of(&params, transmit.request.lanes.len())?;
+        view.follow(&aim);
+        array.params = params;
+        transmit.send(TxCommand::Aim(aim))?;
+        let status = transmit.status();
+        inner.revision += 1;
+        drop(inner);
+        self.emit(ServerEvent::StateChanged {
+            scope: StateScope::DeviceSet(ds),
+        });
+        Ok(status)
+    }
+
+    /// Has an armed transmitter measure its array's antenna chains on the probe lane. It sends
+    /// a bare tone while it does.
+    pub fn calibrate_transmit_array(&self, ds: u32, node: &str) -> Result<(), EngineError> {
+        let inner = self.lock();
+        let transmit = inner.transmitter(ds, node)?;
+        let Some((probe, stream)) = transmit
+            .request
+            .array
+            .as_ref()
+            .and_then(|array| array.probe)
+        else {
+            return Err(refused("no lane hears the array"));
+        };
+        let lane = inner.feeding(probe)?;
+        lane.dsp_sender(stream)?;
+        let (tap, feed) = beam::probe(lane_band(lane, stream));
+        transmit.send(TxCommand::Calibrate(feed))?;
+        lane.send_dsp(stream, DspCommand::StartProbe { tap });
         Ok(())
     }
 

@@ -52,3 +52,50 @@ Set Device **Use** to **Send** or **Both** (**Receive** never keys TX). TX gain 
 | NFM, APRS | SM.1541 land mobile 12.5 kHz mask, scaled to the channel |
 | AM, SSB | SM.1541 amateur mask (SSB centred on its sideband) |
 | Others | SM.1541 generic 40 log mask around the width |
+
+## Transmit array
+
+Spreads one Transmitter over the transmit lanes of one radio and steers the beam.
+
+```patch
+[output] Transmitter
+[tool] Direction finder
+[tool] Transmit array : Geometry, azimuth, nulls
+[source] Device : 2 transmit lanes
+
+Transmitter --transmit--> Transmit array
+Direction finder --bearing--> Transmit array
+Transmit array --transmit--> Device
+```
+
+- **Antennas:** one `transmit` output per antenna, in antenna order, each into its own Device `transmit` lane. All lanes sit on one radio, so they share a clock. **Geometry** works as on an [Array](arrays.md#geometry-and-pointing).
+- **Aim:** **Azimuth** from forward. A direction finder wired into `steer` moves the beam to its bearing instead.
+- **Nulls:** up to 3 azimuths to stay silent towards, at most one fewer than the antennas. A null the array cannot keep mutes it.
+- **Calibrate:** wire a receive lane that hears the array into `probe`, set **Probe** to where it stands, arm, press **Calibrate**. Each antenna sends a tone in turn, about 2 s for two antennas, and the measured chain differences leave the drive. A retune drops the measurement. **Phase** and **Gain** trim by hand.
+
+### MIMO link
+
+Two streams at once over two antennas at each end, as text bursts.
+
+```patch
+[tool] Encoder : MIMO link
+[output] Transmitter
+[tool] Transmit array
+[source] Device : 2 transmit lanes
+
+Encoder --baseband--> Transmitter
+Transmitter --transmit--> Transmit array
+Transmit array --transmit--> Device
+```
+
+- **Send:** stream 1 rides the beam, stream 2 lies across it. A two-stream encoder needs a Transmit array of two antennas or more.
+- **Streams:** **Two** sends two streams, 150 kbit/s at QPSK. **One, twice** sends one stream over both antennas at half the rate and survives a path fading out.
+- **Points:** QPSK or 16-QAM. A burst carries up to 1024 bytes in 103 kHz.
+- **Receive:** `Device lanes → Array → MIMO link` on 2 to 4 lanes of one radio. Each burst is an event. **Rank** is the streams the channel carries, **Cond** the strong path over the weak one, and `1 to 2` the gain from stream 1 to lane 2.
+- Two streams need two paths that differ: antennas apart or crossed, and reflections. Two antennas on one cable carry one.
+
+| Radio | Transmit lanes |
+|---|---|
+| ADALM-Pluto (2r2t), AntSDR | 2 |
+| bladeRF 2, USRP B210, LimeSDR (Soapy) | 2 |
+| Virtual Transceiver | 2 |

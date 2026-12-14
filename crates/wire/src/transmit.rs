@@ -241,6 +241,9 @@ pub struct TransmitStatus {
     pub mask: Option<MaskReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The array the transmitter is spread over, when it sends through one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub array: Option<crate::transmit_array::TransmitArrayStatus>,
 }
 
 #[cfg(test)]

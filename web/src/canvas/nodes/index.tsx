@@ -97,6 +97,7 @@ const FACES: Partial<Record<NodeKind, Face>> = {
   microphone: lazyFace(() => import("./MicrophoneFace"), "MicrophoneFace"),
   encoder: lazyFace(() => import("./EncoderFace"), "EncoderFace"),
   transmit: lazyFace(() => import("./TransmitFace"), "TransmitFace"),
+  transmit_array: lazyFace(() => import("./TransmitArrayFace"), "TransmitArrayFace"),
   transcriber: lazyFace(() => import("./TranscriberFace"), "TranscriberFace"),
   note: lazyFace(() => import("./NoteFace"), "NoteFace"),
   voice_chat: lazyFace(() => import("./VoiceChatFace"), "VoiceChatFace"),

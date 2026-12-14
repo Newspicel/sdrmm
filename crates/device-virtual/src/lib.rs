@@ -503,7 +503,7 @@ pub const MARKER_SHAPES: [MarkerShape; 3] = [
             antenna: true,
             agc: false,
         },
-        coherence: Coherence::None,
+        coherence: Coherence::PhaseCoherent,
     },
     MarkerShape {
         key: "halfduplex",
@@ -588,8 +588,8 @@ impl MarkerGen {
         )));
         Self {
             duplex: Arc::new(Mutex::new(DuplexState::new(capabilities.duplex))),
-            antennas: (0..capabilities.rx_streams)
-                .map(|_| air::Antenna::join())
+            antennas: (0..capabilities.rx_streams as usize)
+                .map(air::Antenna::join)
                 .collect(),
             quiet_until: Arc::new(AtomicU64::new(0)),
             capabilities,

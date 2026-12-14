@@ -13,7 +13,10 @@ use std::{
 use num_complex::Complex;
 use sdrmm_decoder::encoder::{Modulator, TxPayload};
 
-use crate::{network_export::NetworkExportTap, recording::RecorderTap, transmit::AirTap};
+use crate::{
+    encoders::EncodedBand, network_export::NetworkExportTap, recording::RecorderTap,
+    transmit::AirTap,
+};
 
 type Sample = Complex<f32>;
 
@@ -31,6 +34,7 @@ pub(crate) const HANG: Duration = Duration::from_millis(120);
 const MAX_HELD_AUDIO_S: f64 = 5.0;
 /// A stall longer than this is skipped rather than caught up, and counted.
 const MAX_BEHIND_S: f64 = 1.0;
+const ONE_STREAM_ONLY: &str = "An encoder of several streams feeds a transmitter only";
 
 pub(crate) enum Command {
     Payload(TxPayload),
@@ -90,6 +94,7 @@ pub(crate) struct EncoderShared {
 pub(crate) struct Run {
     tx: Box<dyn Modulator>,
     rate: f64,
+    streams: usize,
     sinks: Vec<Sink>,
     shared: Arc<EncoderShared>,
     started: Instant,
@@ -104,10 +109,15 @@ pub(crate) struct Run {
 }
 
 impl Run {
-    pub(crate) fn new(tx: Box<dyn Modulator>, rate: f64, shared: Arc<EncoderShared>) -> Self {
+    pub(crate) fn new(
+        tx: Box<dyn Modulator>,
+        band: &EncodedBand,
+        shared: Arc<EncoderShared>,
+    ) -> Self {
         Self {
             tx,
-            rate,
+            rate: band.rate,
+            streams: band.streams.max(1),
             sinks: Vec::new(),
             shared,
             started: Instant::now(),
@@ -143,6 +153,12 @@ impl Run {
             Command::Retune(tx) => self.tx = tx,
             Command::Attach(sink) => {
                 let kind = sink.kind();
+                if self.streams > 1 && kind.is_some() {
+                    self.shared
+                        .error
+                        .store(Some(Arc::new(ONE_STREAM_ONLY.to_owned())));
+                    return;
+                }
                 self.sinks
                     .retain(|held| kind.is_none() || held.kind() != kind);
                 self.sinks.push(sink);
@@ -231,9 +247,10 @@ impl Run {
             return false;
         }
         self.bridge(want, now);
-        self.block.resize(want, Sample::new(0.0, 0.0));
-        let keyed = self.tx.generate(&mut self.block);
-        self.block[keyed..].fill(Sample::new(0.0, 0.0));
+        let streams = self.streams;
+        self.block.resize(want * streams, Sample::new(0.0, 0.0));
+        let keyed = self.tx.generate(&mut self.block) / streams;
+        self.block[keyed * streams..].fill(Sample::new(0.0, 0.0));
         if self.flowing {
             self.voiced -= keyed as i64;
         }
@@ -244,7 +261,8 @@ impl Run {
         let keying = keyed == want && !self.on_air;
         self.on_air = keyed == want;
         let block = &self.block;
-        self.sinks.retain_mut(|sink| sink.push(block, keyed));
+        self.sinks
+            .retain_mut(|sink| sink.push(block, keyed * streams));
         self.produced += want as u64;
         self.shared.produced.store(self.produced, Ordering::Relaxed);
         let full = ((BLOCK_S * self.rate) as usize).max(1) * 4;

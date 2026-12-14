@@ -11,6 +11,7 @@ pub mod correlator;
 pub mod df;
 pub mod hunt_sweep;
 pub mod kernel;
+pub mod mimo_link;
 pub mod passive_radar;
 pub mod polarimeter;
 pub mod pose_clock;

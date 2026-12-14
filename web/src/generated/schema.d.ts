@@ -2937,6 +2937,12 @@ export interface components {
         };
         /** @enum {string} */
         CalPhase: "none" | "waiting" | "measuring" | "solved" | "warm" | "stale" | "failed";
+        CalProgress: {
+            /** Format: int32 */
+            step: number;
+            /** Format: int32 */
+            steps: number;
+        };
         Capabilities: {
             agc?: components["schemas"]["Agc"];
             antennas: string[];
@@ -4097,6 +4103,11 @@ export interface components {
             rate_hz: number;
             /** @description The form an encoder node renders for its settings, in order. */
             settings?: components["schemas"]["SettingField"][];
+            /**
+             * Format: int32
+             * @description The streams it makes at once, each for a transmit lane of its own.
+             */
+            streams?: number;
             summary?: string;
             type_id: string;
         };
@@ -5459,6 +5470,9 @@ export interface components {
             result: "disarmed";
         } | {
             /** @enum {string} */
+            result: "calibrating";
+        } | {
+            /** @enum {string} */
             result: "sent";
         } | {
             /** @enum {string} */
@@ -5500,6 +5514,10 @@ export interface components {
             /** @enum {string} */
             action: "transmit";
             with: components["schemas"]["TransmitAction"];
+        } | {
+            /** @enum {string} */
+            action: "transmit_array";
+            with: components["schemas"]["TransmitArrayAction"];
         } | {
             /** @enum {string} */
             action: "send";
@@ -5658,6 +5676,10 @@ export interface components {
             /** @enum {string} */
             kind: "transmit";
         } | {
+            data: components["schemas"]["TransmitArrayNode"];
+            /** @enum {string} */
+            kind: "transmit_array";
+        } | {
             data: components["schemas"]["TranscriberNode"];
             /** @enum {string} */
             kind: "transcriber";
@@ -5673,7 +5695,7 @@ export interface components {
         /** @enum {string} */
         NodeCategory: "source" | "channel" | "encoder" | "tool" | "output";
         /** @enum {string} */
-        NodeKind: "device" | "gps" | "array" | "channel" | "scope" | "speaker" | "map" | "signal_map" | "propagation" | "readout" | "decoder_log" | "spectrum_monitor" | "trunk" | "event_filter" | "event_output" | "video" | "recorder" | "audio_recorder" | "network_export" | "stream_out" | "export" | "scanner" | "hunt" | "schedule" | "satellite" | "rotator" | "aim" | "sky_scan" | "star_tracker" | "spectrometer" | "sky_map" | "processor" | "triangulation" | "microphone" | "encoder" | "transmit" | "transcriber" | "note" | "voice_chat";
+        NodeKind: "device" | "gps" | "array" | "channel" | "scope" | "speaker" | "map" | "signal_map" | "propagation" | "readout" | "decoder_log" | "spectrum_monitor" | "trunk" | "event_filter" | "event_output" | "video" | "recorder" | "audio_recorder" | "network_export" | "stream_out" | "export" | "scanner" | "hunt" | "schedule" | "satellite" | "rotator" | "aim" | "sky_scan" | "star_tracker" | "spectrometer" | "sky_map" | "processor" | "triangulation" | "microphone" | "encoder" | "transmit" | "transmit_array" | "transcriber" | "note" | "voice_chat";
         NodeProblem: {
             node: string;
             source: components["schemas"]["ProblemSource"];
@@ -6066,7 +6088,7 @@ export interface components {
             port: string;
         };
         /** @enum {string} */
-        PortRepeat: "once" | "per_rx_stream" | "per_lane";
+        PortRepeat: "once" | "per_rx_stream" | "per_tx_stream" | "per_lane";
         PortSpec: {
             coherent?: boolean;
             direct?: boolean;
@@ -8366,6 +8388,69 @@ export interface components {
             /** @enum {string} */
             do: "disarm";
         };
+        TransmitArrayAction: {
+            /** @enum {string} */
+            do: "calibrate";
+        };
+        TransmitArrayNode: {
+            settings?: components["schemas"]["TransmitArrayParams"];
+        };
+        /** @description How one transmitter is spread over an array's antennas. */
+        TransmitArrayParams: {
+            /**
+             * Format: double
+             * @description Where the beam points from forward while no bearing is wired.
+             * @default 0
+             */
+            azimuth_deg: number;
+            /**
+             * Format: double
+             * @description True azimuth the array's forward points at.
+             * @default 0
+             */
+            forward_deg: number;
+            /**
+             * @default {
+             *       "axis_deg": 90,
+             *       "kind": "ula",
+             *       "spacing_m": 0.17
+             *     }
+             */
+            geometry: components["schemas"]["ArrayGeometry"];
+            /**
+             * @description Azimuths from forward the array stays silent towards.
+             * @default []
+             */
+            nulls_deg: number[];
+            /**
+             * Format: double
+             * @description Where the calibration probe stands, from forward.
+             * @default 0
+             */
+            probe_deg: number;
+            /**
+             * @description Gain each element's chain adds against the first, in antenna order.
+             * @default []
+             */
+            trim_gain_db: number[];
+            /**
+             * @description Phase each element's chain adds against the first, in antenna order.
+             * @default []
+             */
+            trim_phase_deg: number[];
+        };
+        TransmitArrayStatus: {
+            /** @description The beam as it is radiated: its pattern, its aim and what each antenna is fed. */
+            beam: components["schemas"]["PatternView"];
+            /** @description Whether the element chains were measured since the transmitter last moved. */
+            calibrated?: boolean;
+            calibrating?: components["schemas"]["CalProgress"] | null;
+            error?: string | null;
+            /** @description The radio's transmit lane each antenna is, in antenna order. */
+            lanes: number[];
+            /** @description The transmit array node the transmitter sends through. */
+            node: string;
+        };
         TransmitNode: components["schemas"]["TransmitSettings"];
         /** @enum {string} */
         TransmitPhase: "idle" | "on_air";
@@ -8391,6 +8476,7 @@ export interface components {
             timeout_s: number;
         };
         TransmitStatus: {
+            array?: components["schemas"]["TransmitArrayStatus"] | null;
             /** Format: int64 */
             bursts: number;
             /**

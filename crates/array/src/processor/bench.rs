@@ -103,6 +103,7 @@ pub(crate) struct Sink {
     pub(crate) surface: Option<SurfaceFrame>,
     pub(crate) bearings_slots: Vec<sdrmm_wire::fusion::DfBearing>,
     pub(crate) lanes: Vec<LaneBuffer>,
+    pub(crate) events: Option<super::EventBytes>,
 }
 
 impl Sink {
@@ -115,6 +116,10 @@ impl Sink {
                 .iter()
                 .map(|capacity| LaneBuffer::new(*capacity))
                 .collect(),
+            events: crate::descriptor(type_id)
+                .map(|descriptor| descriptor.event_bytes())
+                .filter(|room| *room > 0)
+                .map(super::EventBytes::with_capacity),
         }
     }
 
@@ -127,7 +132,8 @@ impl Sink {
             surface: self.surface.as_mut(),
             bearings: &mut self.bearings_slots,
             lanes: &mut self.lanes,
-        });
+        })
+        .with_events(self.events.as_mut());
         work(&mut out);
         out.tally()
     }

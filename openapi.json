@@ -9867,6 +9867,25 @@
           "failed"
         ]
       },
+      "CalProgress": {
+        "type": "object",
+        "required": [
+          "step",
+          "steps"
+        ],
+        "properties": {
+          "step": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "steps": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "CallGate": {
         "type": "string",
         "enum": [
@@ -14207,6 +14226,12 @@
               "$ref": "#/components/schemas/SettingField"
             },
             "description": "The form an encoder node renders for its settings, in order."
+          },
+          "streams": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The streams it makes at once, each for a transmit lane of its own.",
+            "minimum": 0
           },
           "summary": {
             "type": "string"
@@ -19348,6 +19373,20 @@
               "result": {
                 "type": "string",
                 "enum": [
+                  "calibrating"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "result"
+            ],
+            "properties": {
+              "result": {
+                "type": "string",
+                "enum": [
                   "sent"
                 ]
               }
@@ -19526,6 +19565,24 @@
               },
               "with": {
                 "$ref": "#/components/schemas/TransmitAction"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "with",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "transmit_array"
+                ]
+              },
+              "with": {
+                "$ref": "#/components/schemas/TransmitArrayAction"
               }
             }
           },
@@ -20243,6 +20300,24 @@
             ],
             "properties": {
               "data": {
+                "$ref": "#/components/schemas/TransmitArrayNode"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "transmit_array"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "data",
+              "kind"
+            ],
+            "properties": {
+              "data": {
                 "$ref": "#/components/schemas/TranscriberNode"
               },
               "kind": {
@@ -20340,6 +20415,7 @@
           "microphone",
           "encoder",
           "transmit",
+          "transmit_array",
           "transcriber",
           "note",
           "voice_chat"
@@ -21877,6 +21953,7 @@
         "enum": [
           "once",
           "per_rx_stream",
+          "per_tx_stream",
           "per_lane"
         ]
       },
@@ -29984,6 +30061,138 @@
           }
         ]
       },
+      "TransmitArrayAction": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "do"
+            ],
+            "properties": {
+              "do": {
+                "type": "string",
+                "enum": [
+                  "calibrate"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "TransmitArrayNode": {
+        "type": "object",
+        "properties": {
+          "settings": {
+            "$ref": "#/components/schemas/TransmitArrayParams"
+          }
+        }
+      },
+      "TransmitArrayParams": {
+        "type": "object",
+        "description": "How one transmitter is spread over an array's antennas.",
+        "properties": {
+          "azimuth_deg": {
+            "type": "number",
+            "format": "double",
+            "description": "Where the beam points from forward while no bearing is wired.",
+            "default": 0.0
+          },
+          "forward_deg": {
+            "type": "number",
+            "format": "double",
+            "description": "True azimuth the array's forward points at.",
+            "default": 0.0
+          },
+          "geometry": {
+            "$ref": "#/components/schemas/ArrayGeometry",
+            "default": {
+              "axis_deg": 90.0,
+              "kind": "ula",
+              "spacing_m": 0.17
+            }
+          },
+          "nulls_deg": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Azimuths from forward the array stays silent towards.",
+            "default": []
+          },
+          "probe_deg": {
+            "type": "number",
+            "format": "double",
+            "description": "Where the calibration probe stands, from forward.",
+            "default": 0.0
+          },
+          "trim_gain_db": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Gain each element's chain adds against the first, in antenna order.",
+            "default": []
+          },
+          "trim_phase_deg": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Phase each element's chain adds against the first, in antenna order.",
+            "default": []
+          }
+        }
+      },
+      "TransmitArrayStatus": {
+        "type": "object",
+        "required": [
+          "node",
+          "lanes",
+          "beam"
+        ],
+        "properties": {
+          "beam": {
+            "$ref": "#/components/schemas/PatternView",
+            "description": "The beam as it is radiated: its pattern, its aim and what each antenna is fed."
+          },
+          "calibrated": {
+            "type": "boolean",
+            "description": "Whether the element chains were measured since the transmitter last moved."
+          },
+          "calibrating": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CalProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lanes": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The radio's transmit lane each antenna is, in antenna order."
+          },
+          "node": {
+            "type": "string",
+            "description": "The transmit array node the transmitter sends through."
+          }
+        }
+      },
       "TransmitNode": {
         "allOf": [
           {
@@ -30038,6 +30247,17 @@
           "underruns"
         ],
         "properties": {
+          "array": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TransmitArrayStatus",
+                "description": "The array the transmitter is spread over, when it sends through one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "bursts": {
             "type": "integer",
             "format": "int64",

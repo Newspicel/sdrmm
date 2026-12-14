@@ -64,10 +64,14 @@ pub(crate) fn act(
         }
         NodeAction::Transmit(sdrmm_wire::TransmitAction::Arm) => {
             node_of(&state.resolved.current(), node)?;
-            crate::transmit::arm(state, node).map(NodeActed::Armed)
+            crate::transmit::arm(state, node).map(|armed| NodeActed::Armed(Box::new(armed)))
         }
         NodeAction::Transmit(sdrmm_wire::TransmitAction::Disarm) => {
             crate::transmit::disarm(state, node).map(|()| NodeActed::Disarmed)
+        }
+        NodeAction::TransmitArray(sdrmm_wire::TransmitArrayAction::Calibrate) => {
+            node_of(&state.resolved.current(), node)?;
+            crate::transmit::calibrate(state, node).map(|()| NodeActed::Calibrating)
         }
         NodeAction::Send(sent) => {
             crate::encoders::send(state, node, &sent.message).map(|()| NodeActed::Sent)

@@ -36,11 +36,23 @@ struct Heard {
     airs_at_ns: u64,
     ended: bool,
     nco: Nco,
+    path: Sample,
+}
+
+/// The path from transmit lane `from` to receive lane `to`. The second antennas of two radios
+/// reach each other a quarter turn late, so two lanes to two lanes carry two streams.
+fn path(from: usize, to: usize) -> Sample {
+    if from % 2 == 1 && to % 2 == 1 {
+        Complex::new(0.0, 1.0)
+    } else {
+        Complex::new(1.0, 0.0)
+    }
 }
 
 impl Heard {
-    fn new(emission: &Emission<'_>) -> Self {
+    fn new(emission: &Emission<'_>, lane: usize) -> Self {
         Self {
+            path: path(emission.lane, lane),
             carrier: emission.carrier,
             center_hz: emission.drive.center_hz,
             rate: emission.drive.rate,
@@ -88,13 +100,18 @@ impl Heard {
 /// so a receiver catching up after a stall hears a burst whole rather than faster than it aired.
 #[derive(Default)]
 pub(crate) struct Antenna {
+    lane: usize,
     heard: Mutex<Vec<Heard>>,
     scratch: Mutex<(Vec<Sample>, Vec<Sample>)>,
 }
 
 impl Antenna {
-    pub(crate) fn join() -> Arc<Self> {
-        let antenna = Arc::new(Self::default());
+    /// Receive lane `lane` of a radio, listening.
+    pub(crate) fn join(lane: usize) -> Arc<Self> {
+        let antenna = Arc::new(Self {
+            lane,
+            ..Self::default()
+        });
         let mut listeners = lock(&LISTENERS);
         listeners.retain(|listener| listener.strong_count() > 0);
         listeners.push(Arc::downgrade(&antenna));
@@ -121,7 +138,7 @@ impl Antenna {
             mixed.resize(raw.len(), Complex::new(0.0, 0.0));
             carrier.nco.mix_into(raw, mixed);
             for (out, sample) in block[offset..].iter_mut().zip(mixed.iter()) {
-                *out += sample;
+                *out += sample * carrier.path;
             }
         }
         heard.retain(|carrier| !(carrier.ended && carrier.samples.is_empty()));
@@ -133,7 +150,7 @@ impl Antenna {
             .iter()
             .position(|entry| entry.carrier == emission.carrier)
             .unwrap_or_else(|| {
-                heard.push(Heard::new(emission));
+                heard.push(Heard::new(emission, self.lane));
                 heard.len() - 1
             });
         heard[index].queue(emission);
@@ -142,6 +159,8 @@ impl Antenna {
 
 struct Emission<'a> {
     carrier: u64,
+    /// The transmit lane it leaves.
+    lane: usize,
     drive: Drive,
     samples: &'a [Sample],
     /// When the first sample goes on the air, on the bench's shared clock.
@@ -215,9 +234,10 @@ impl VirtualTx {
             return;
         };
         let drive = (self.drive)();
-        for carrier in &self.carriers {
+        for (lane, carrier) in self.carriers.iter().enumerate() {
             let ending = Emission {
                 carrier: *carrier,
+                lane,
                 drive,
                 samples: &[],
                 airs_at_ns: ns_at(self.airs_until),
@@ -281,12 +301,13 @@ impl TxStream for VirtualTx {
         self.airs_until += Duration::from_secs_f64(accepted as f64 / drive.rate);
         self.hold_receiver(ns_at(self.airs_until));
         let ended = end_burst && accepted == len;
-        for (carrier, samples) in self.carriers.iter().zip(channels) {
+        for (lane, (carrier, samples)) in self.carriers.iter().zip(channels).enumerate() {
             self.scaled.clear();
             self.scaled
                 .extend(samples[..accepted].iter().map(|sample| sample * drive.gain));
             let emission = Emission {
                 carrier: *carrier,
+                lane,
                 drive,
                 samples: &self.scaled,
                 airs_at_ns,
@@ -318,9 +339,17 @@ mod tests {
     const BLOCK: usize = 50;
 
     fn burst(airs_at_ns: u64, samples: &[Sample]) -> Antenna {
-        let antenna = Antenna::default();
+        heard_on(0, 0, airs_at_ns, samples)
+    }
+
+    fn heard_on(from: usize, to: usize, airs_at_ns: u64, samples: &[Sample]) -> Antenna {
+        let antenna = Antenna {
+            lane: to,
+            ..Antenna::default()
+        };
         antenna.hear(&Emission {
             carrier: 1,
+            lane: from,
             drive: Drive {
                 center_hz: 0.0,
                 rate: RATE,
@@ -356,6 +385,19 @@ mod tests {
         let next = block(&antenna, SECOND_NS + 30_000_000);
         assert_eq!(next[0], 31.0);
         assert_eq!(next[49], 80.0);
+    }
+
+    #[test]
+    fn two_lanes_reach_two_lanes_over_paths_that_carry_two_streams() {
+        let one = [Complex::new(1.0, 0.0)];
+        let paths = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(from, to)| {
+            let mut block = [Complex::new(0.0, 0.0); 1];
+            heard_on(from, to, SECOND_NS, &one).add_to(&mut block, 0.0, RATE, SECOND_NS);
+            block[0]
+        });
+        let determinant = paths[0] * paths[3] - paths[1] * paths[2];
+        assert!(determinant.norm() > 1.0);
+        assert!(paths.iter().all(|path| (path.norm() - 1.0).abs() < 1e-6));
     }
 
     #[test]

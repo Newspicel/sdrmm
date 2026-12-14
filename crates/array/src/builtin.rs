@@ -15,6 +15,7 @@ pub fn all() -> Vec<Descriptor> {
         Arc::new(crate::correlator::descriptor()),
         Arc::new(crate::polarimeter::descriptor()),
         Arc::new(crate::passive_radar::descriptor()),
+        Arc::new(crate::mimo_link::descriptor()),
     ];
     all.extend(probe());
     all

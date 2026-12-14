@@ -69,6 +69,10 @@ pub(crate) enum DspCommand {
         tap: crate::transmit::TxFeedTap,
     },
     StopTransmitFeed,
+    /// Lets a calibrating transmit array hear this lane until it lets go.
+    StartProbe {
+        tap: crate::transmit::ProbeTap,
+    },
     StartChannelTransmitFeed {
         id: u32,
         tap: crate::transmit::TxFeedTap,

@@ -176,6 +176,24 @@ pub struct PatternView {
     pub weights: Vec<LaneWeight>,
 }
 
+impl PatternView {
+    /// How far below its peak a pattern is drawn.
+    pub const SPAN_DB: f32 = 40.0;
+
+    /// The level a share of the peak power is drawn at.
+    #[must_use]
+    pub fn level(share: f32) -> u8 {
+        let db = if share > 0.0 {
+            10.0 * share.log10()
+        } else {
+            -Self::SPAN_DB
+        };
+        (255.0 * (1.0 + db / Self::SPAN_DB))
+            .round()
+            .clamp(0.0, 255.0) as u8
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct EllipseView {
     pub angle_deg: f32,

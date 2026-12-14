@@ -64,6 +64,34 @@ impl WeightRamp {
         Ok(())
     }
 
+    /// The reverse of `apply`: one signal onto every lane, `lanes[n] = w[n] * signal`.
+    pub fn spread(
+        &mut self,
+        signal: &[Complex<f32>],
+        lanes: &mut [Vec<Complex<f32>>],
+    ) -> Result<(), BeamError> {
+        if lanes.len() != self.current.len() {
+            return Err(BeamError::Lanes(lanes.len()));
+        }
+        for lane in lanes.iter_mut() {
+            lane.clear();
+            lane.resize(signal.len(), ZERO);
+        }
+        let ramped = signal.len().min(self.remaining as usize);
+        for (t, sample) in signal[..ramped].iter().enumerate() {
+            self.step();
+            for (lane, weight) in lanes.iter_mut().zip(self.current.as_slice()) {
+                lane[t] = sample * weight;
+            }
+        }
+        for (lane, &weight) in lanes.iter_mut().zip(self.current.as_slice()) {
+            for (value, sample) in lane[ramped..].iter_mut().zip(&signal[ramped..]) {
+                *value = sample * weight;
+            }
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub const fn current(&self) -> &WeightSet {
         &self.current
@@ -143,5 +171,28 @@ mod tests {
             Err(BeamError::LaneLength)
         );
         assert_eq!(out.len(), 150);
+    }
+
+    #[test]
+    fn spreading_ramps_every_lane_and_holds_the_target() {
+        let target = WeightSet::from_textbook(&[Complex::new(0.0, 1.0), Complex::new(-1.0, 0.0)]);
+        let mut ramp = WeightRamp::new(2);
+        ramp.set_target(&WeightSet::unit(2, 0), 0);
+        ramp.set_target(&target, 4);
+        let signal = vec![Complex::new(2.0f32, 0.0); 6];
+        let mut lanes = vec![Vec::new(), vec![Complex::new(9.0, 9.0); 20]];
+        ramp.spread(&signal, &mut lanes).unwrap();
+        assert!(lanes.iter().all(|lane| lane.len() == 6));
+        assert!((lanes[0][0] - Complex::new(1.5, -0.5)).norm() < 1e-6);
+        assert!((lanes[1][1] - Complex::new(-1.0, 0.0)).norm() < 1e-6);
+        for t in 3..6 {
+            assert!((lanes[0][t] - Complex::new(0.0, -2.0)).norm() < 1e-6);
+            assert!((lanes[1][t] - Complex::new(-2.0, 0.0)).norm() < 1e-6);
+        }
+        assert!(!ramp.ramping());
+        assert_eq!(
+            ramp.spread(&signal, &mut lanes[..1]),
+            Err(BeamError::Lanes(1))
+        );
     }
 }

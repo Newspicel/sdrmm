@@ -63,6 +63,7 @@ pub mod stream_out;
 pub mod survey;
 pub mod tools;
 pub mod transmit;
+pub mod transmit_array;
 pub mod trunk;
 pub use trunk::{
     AUTO_TRUNK_PROTOCOL, DEFAULT_TRUNK_HANG_S, MAX_TRUNK_HANG_S, MAX_TRUNK_TALKGROUPS,
@@ -189,6 +190,7 @@ pub use network::{
 };
 pub use node_action::{NetworkRadioRequest, NodeActed, NodeAction};
 pub use note::{MAX_NOTE_LEN, NoteNode};
+pub use patch::PROBE_PORT;
 pub use patch::{
     ARRAY_LANE_PORT, ARRAY_PORT, AUDIO_PORT, Accept, ArrayOffer, AudioOrigin, AudioRecorderNode,
     BASEBAND_PORT, BEARING_PORT, BasebandOrigin, CONTROL_PORT, ChannelAddr, ChannelNode,
@@ -344,6 +346,10 @@ pub use transmit::{
     MAX_MICROPHONE_FRAME, MAX_TRANSMIT_TIMEOUT_S, MICROPHONE_RATE_HZ, MIN_TRANSMIT_LEVEL_DB,
     MaskReport, MicrophoneNode, TransmitAction, TransmitNode, TransmitPhase, TransmitSettings,
     TransmitStatus, encode_microphone_pcm, microphone_pcm,
+};
+pub use transmit_array::{
+    CalProgress, MAX_TRANSMIT_NULLS, MAX_TRANSMIT_TRIM_DB, TRANSMIT_PATTERN_POINTS,
+    TransmitArrayAction, TransmitArrayNode, TransmitArrayParams, TransmitArrayStatus,
 };
 pub use voice_chat::{
     ChatTalker, DEFAULT_VOX_HANG_MS, DEFAULT_VOX_THRESHOLD_DB, MAX_CHAT_ALLOWED,

@@ -446,11 +446,12 @@
               ],
               "multi": "one",
               "name": "transmit",
-              "note": "The transmitter this radio sends",
+              "note": "The transmitter this lane sends",
               "payload": {
                 "type": "transmit"
               },
               "port_type": "transmit",
+              "stream": 0,
               "uses": [
                 "send",
                 "both"
@@ -559,7 +560,8 @@
               "reaches": [
                 {
                   "port": "transmit",
-                  "sink": "radio"
+                  "sink": "radio",
+                  "stream": 0
                 }
               ]
             }
@@ -853,11 +855,12 @@
               ],
               "multi": "one",
               "name": "transmit",
-              "note": "The transmitter this radio sends",
+              "note": "The transmitter this lane sends",
               "payload": {
                 "type": "transmit"
               },
               "port_type": "transmit",
+              "stream": 0,
               "uses": [
                 "send",
                 "both"
@@ -987,7 +990,8 @@
               "reaches": [
                 {
                   "port": "transmit",
-                  "sink": "radio"
+                  "sink": "radio",
+                  "stream": 0
                 }
               ]
             }
@@ -2253,11 +2257,12 @@
               ],
               "multi": "one",
               "name": "transmit",
-              "note": "The transmitter this radio sends",
+              "note": "The transmitter this lane sends",
               "payload": {
                 "type": "transmit"
               },
               "port_type": "transmit",
+              "stream": 0,
               "uses": [
                 "send",
                 "both"
@@ -2387,7 +2392,8 @@
               "reaches": [
                 {
                   "port": "transmit",
-                  "sink": "radio"
+                  "sink": "radio",
+                  "stream": 0
                 }
               ]
             }

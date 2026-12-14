@@ -56,6 +56,7 @@ Select **Cal source**: **Noise** (built-in), **Pilot** (known carrier Offset/Wid
 | **Correlator** | Array | Pairwise amplitude/phase, **Delay**, and coherence **Coh** |
 | **Polarimeter** | Crossed **H**/**V** lanes | Stokes, **Pol**, **Tilt**, **Ellip**, **Hand**; `beam` **Matched** or **Cross** |
 | [Passive radar](passive-radar.md) | 2+ lanes (Together) | Bistatic range-Doppler & aircraft tracks |
+| [MIMO link](transmit.md#mimo-link) | 2 to 4 lanes of one radio (Together) | Bursts (`events`), **Rank**, **Cond**, per-stream SNR |
 
 ### Beamformer
 

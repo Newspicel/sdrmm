@@ -52,7 +52,8 @@
             "type": "transmit"
           },
           "multi": "one",
-          "note": "The transmitter this radio sends",
+          "repeat": "per_tx_stream",
+          "note": "The transmitter this lane sends",
           "uses": [
             "send",
             "both"
@@ -3465,6 +3466,180 @@
           "timeout_s": 180
         }
       }
+    },
+    {
+      "kind": "transmit_array",
+      "name": "Transmit array",
+      "category": "tool",
+      "summary": "Steers one transmitter across antennas",
+      "role": {
+        "role": "pass",
+        "of": "transmit"
+      },
+      "face": {
+        "width": 380,
+        "dial": false
+      },
+      "ports": [
+        {
+          "name": "transmit",
+          "port_type": "transmit",
+          "direction": "in",
+          "payload": {
+            "type": "transmit"
+          },
+          "multi": "one",
+          "note": "The transmitter to steer"
+        },
+        {
+          "name": "steer",
+          "port_type": "bearing",
+          "direction": "in",
+          "payload": {
+            "type": "bearing"
+          },
+          "multi": "one",
+          "note": "A direction finder to aim at"
+        },
+        {
+          "name": "probe",
+          "port_type": "iq",
+          "direction": "in",
+          "payload": {
+            "type": "iq",
+            "origins": [
+              "radio"
+            ]
+          },
+          "multi": "one",
+          "takes": "a radio lane",
+          "note": "A lane that hears the array, to calibrate it"
+        },
+        {
+          "name": "transmit",
+          "port_type": "transmit",
+          "direction": "out",
+          "payload": {
+            "type": "transmit"
+          },
+          "multi": "one",
+          "repeat": "per_lane",
+          "note": "One transmit lane per antenna, in antenna order"
+        }
+      ],
+      "default_body": {
+        "kind": "transmit_array",
+        "data": {
+          "settings": {
+            "geometry": {
+              "kind": "ula",
+              "spacing_m": 0.17,
+              "axis_deg": 90.0
+            },
+            "forward_deg": 0.0,
+            "azimuth_deg": 0.0,
+            "nulls_deg": [],
+            "trim_phase_deg": [],
+            "trim_gain_db": [],
+            "probe_deg": 0.0
+          }
+        }
+      },
+      "settings": [
+        {
+          "key": "forward_deg",
+          "label": "Forward",
+          "title": "True azimuth the array faces",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 359.9,
+            "step": 0.1,
+            "unit": "°"
+          }
+        },
+        {
+          "key": "azimuth_deg",
+          "label": "Azimuth",
+          "title": "Beam direction from forward, while no bearing is wired",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 359.9,
+            "step": 0.1,
+            "unit": "°"
+          }
+        },
+        {
+          "key": "nulls_deg",
+          "label": "Nulls",
+          "title": "Azimuths from forward to stay silent towards",
+          "control": {
+            "type": "numbers",
+            "spec": {
+              "min": 0.0,
+              "max": 359.9,
+              "step": 0.1,
+              "unit": "°"
+            },
+            "max_len": 3
+          },
+          "quiet": [
+            []
+          ]
+        },
+        {
+          "key": "probe_deg",
+          "label": "Probe",
+          "title": "Where the calibration probe stands, from forward",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 359.9,
+            "step": 0.1,
+            "unit": "°"
+          },
+          "section": "Calibration"
+        },
+        {
+          "key": "trim_phase_deg",
+          "label": "Phase",
+          "title": "Phase each element's chain adds against the first, in antenna order",
+          "control": {
+            "type": "numbers",
+            "spec": {
+              "min": -180.0,
+              "max": 180.0,
+              "step": 0.1,
+              "unit": "°"
+            },
+            "max_len": 16
+          },
+          "quiet": [
+            []
+          ],
+          "section": "Calibration"
+        },
+        {
+          "key": "trim_gain_db",
+          "label": "Gain",
+          "title": "Gain each element's chain adds against the first, in antenna order",
+          "control": {
+            "type": "numbers",
+            "spec": {
+              "min": -20.0,
+              "max": 20.0,
+              "step": 0.1,
+              "unit": "dB"
+            },
+            "max_len": 16
+          },
+          "quiet": [
+            []
+          ],
+          "section": "Calibration"
+        }
+      ]
     },
     {
       "kind": "transcriber",
@@ -8261,6 +8436,93 @@
           },
           "multi": "many",
           "note": "Track events"
+        }
+      ]
+    },
+    {
+      "type_id": "mimo_link",
+      "name": "MIMO link",
+      "summary": "Bursts sent on two streams",
+      "min_lanes": 2,
+      "max_lanes": 4,
+      "needs": {
+        "time": false,
+        "phase": false,
+        "gain": false,
+        "geometry": false
+      },
+      "settings": [
+        {
+          "key": "offset_hz",
+          "label": "Offset",
+          "title": "From the array centre",
+          "control": {
+            "type": "number",
+            "min": -100000000.0,
+            "max": 100000000.0,
+            "step": 100.0,
+            "unit": "kHz",
+            "scale": 1000.0
+          },
+          "quiet": [
+            0.0
+          ]
+        },
+        {
+          "key": "report_ms",
+          "label": "Report",
+          "control": {
+            "type": "number",
+            "min": 50.0,
+            "max": 10000.0,
+            "step": 10.0,
+            "unit": "ms"
+          }
+        }
+      ],
+      "readouts": [],
+      "emits": [
+        "broadcast_data"
+      ],
+      "defaults": {
+        "offset_hz": 0.0,
+        "report_ms": 250
+      },
+      "facets": {
+        "views": [],
+        "actions": []
+      },
+      "face": {
+        "width": 320,
+        "dial": false
+      },
+      "ports": [
+        {
+          "port": "events",
+          "note": null
+        }
+      ],
+      "resolved_ports": [
+        {
+          "name": "array",
+          "port_type": "array",
+          "direction": "in",
+          "payload": {
+            "type": "array"
+          },
+          "multi": "one"
+        },
+        {
+          "name": "events",
+          "port_type": "events",
+          "direction": "out",
+          "payload": {
+            "type": "events",
+            "kinds": [
+              "broadcast_data"
+            ]
+          },
+          "multi": "many"
         }
       ]
     }

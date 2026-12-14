@@ -12,11 +12,16 @@ use num_complex::Complex;
 use rtrb::{Consumer, Producer, RingBuffer};
 use sdrmm_decoder::encoder::mask_meter;
 use sdrmm_device::{Stop, TxStream};
-use sdrmm_dsp::{Duc, EmissionMeter};
+use sdrmm_dsp::{
+    Duc, EmissionMeter,
+    array::beamform::{WeightRamp, WeightSet},
+    math::linalg::MAX_ORDER,
+};
 use sdrmm_wire::{
     EmissionMask, MaskReport, TransmitPhase, TransmitSettings, TransmitStatus, UplinkSteer,
 };
 
+use super::beam::{Beam, BeamAim, ProbeFeed, Rates};
 use crate::{
     doppler::DOPPLER_RAMP_S,
     relay::{Follow, Refeed, Relay, RelayEnded, Spent, relay},
@@ -35,6 +40,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_millis(100);
 const STALL: Duration = Duration::from_secs(3);
 const SILENT_DB: f32 = -120.0;
 const MEASURE_BLOCKS: usize = 16;
+/// How far ahead of real time a calibration pilot is kept, so the radio never runs dry.
+const PILOT_LEAD_S: f64 = 0.04;
 
 /// Where a stream of samples sits: its centre and its rate.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,6 +50,10 @@ pub(crate) struct Band {
     pub(crate) sample_rate: f64,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a boxed aim would be freed on the transmit thread"
+)]
 pub(crate) enum TxCommand {
     Radio(Band),
     /// The lane or channel that feeds the transmitter moved to this centre.
@@ -50,6 +61,8 @@ pub(crate) enum TxCommand {
     Settings(TransmitSettings),
     /// A satellite's uplink to follow, or None to go back to its own frequency.
     Uplink(Option<UplinkSteer>),
+    Aim(BeamAim),
+    Calibrate(ProbeFeed),
 }
 
 /// What the worker reports, read by snapshots without stopping it.
@@ -96,6 +109,7 @@ impl TxShared {
             channel_hz: width(&self.channel),
             mask: self.mask_report(),
             error: self.error.load().as_deref().cloned(),
+            array: None,
         }
     }
 
@@ -289,8 +303,9 @@ impl AirTap {
 }
 
 /// A transmitter fed by an encoder running at `rate`.
-pub(crate) fn encoded(rate: f64, shared: &Arc<TxShared>) -> (AirTap, Source) {
-    let capacity = ((rate * FEED_RING_S) as usize).max(FEED_RING_MIN);
+pub(crate) fn encoded(rate: f64, streams: usize, shared: &Arc<TxShared>) -> (AirTap, Source) {
+    let streams = streams.max(1);
+    let capacity = ((rate * FEED_RING_S) as usize).max(FEED_RING_MIN) * streams;
     let (producer, consumer) = RingBuffer::new(capacity);
     let keyed = Arc::new(AtomicBool::new(false));
     let tap = AirTap {
@@ -304,6 +319,7 @@ pub(crate) fn encoded(rate: f64, shared: &Arc<TxShared>) -> (AirTap, Source) {
             ring: consumer,
             rate,
             keyed,
+            streams,
         },
     )
 }
@@ -315,7 +331,7 @@ pub(crate) fn encoded_for_tests(
     rate: f64,
     shared: &Arc<TxShared>,
 ) -> (AirTap, impl FnMut() -> (usize, bool)) {
-    let (tap, source) = encoded(rate, shared);
+    let (tap, source) = encoded(rate, 1, shared);
     let Source::Encoded {
         mut ring, keyed, ..
     } = source
@@ -338,6 +354,8 @@ pub(crate) enum Source {
         ring: Consumer<Sample>,
         rate: f64,
         keyed: Arc<AtomicBool>,
+        /// The streams the ring carries, a frame of one sample each at a time.
+        streams: usize,
     },
     Feed {
         relay: Relay<TxFeed>,
@@ -350,6 +368,13 @@ impl Source {
         match self {
             Self::Encoded { rate, .. } => *rate,
             Self::Feed { relay, .. } => relay.feed().rate,
+        }
+    }
+
+    const fn streams(&self) -> usize {
+        match self {
+            Self::Encoded { streams, .. } => *streams,
+            Self::Feed { .. } => 1,
         }
     }
 
@@ -383,7 +408,10 @@ impl Source {
 
     fn fill(&mut self, out: &mut [Sample], on_air: bool) -> usize {
         match self {
-            Self::Encoded { ring, .. } => read(ring, out),
+            Self::Encoded { ring, streams, .. } => {
+                let whole = ring.slots().min(out.len()) / *streams * *streams;
+                read(ring, &mut out[..whole])
+            }
             Self::Feed { relay, .. } => {
                 let TxFeed { ring, rate, .. } = relay.feed_mut();
                 let prefill = (PREFILL_S * *rate) as usize;
@@ -396,7 +424,7 @@ impl Source {
     }
 }
 
-fn read(ring: &mut Consumer<Sample>, out: &mut [Sample]) -> usize {
+pub(super) fn read(ring: &mut Consumer<Sample>, out: &mut [Sample]) -> usize {
     let take = ring.slots().min(out.len());
     let Ok(chunk) = ring.read_chunk(take) else {
         return 0;
@@ -415,6 +443,108 @@ struct Burst {
     peak: f32,
 }
 
+/// What the source sends on several of the radio's transmit lanes, each with its own weight.
+struct Fan {
+    ramp: WeightRamp,
+    lanes: Vec<Vec<Sample>>,
+    /// The source's streams past the first.
+    layers: Vec<Layer>,
+}
+
+/// One more stream of the source, converted and weighed beside the first.
+struct Layer {
+    baseband: Vec<Sample>,
+    duc: Option<Duc>,
+    out: Vec<Sample>,
+    ramp: WeightRamp,
+    lanes: Vec<Vec<Sample>>,
+}
+
+impl Fan {
+    /// One stream on every lane alike, or each of several on a lane of its own, until a beam
+    /// says otherwise.
+    fn over(lanes: usize, streams: usize) -> Self {
+        let ramp = |stream: usize| {
+            let mut weights = WeightSet::zeros(lanes);
+            match weights.as_mut_slice().get_mut(stream) {
+                Some(own) if streams > 1 => *own = Sample::new(1.0, 0.0),
+                _ => weights.as_mut_slice().fill(Sample::new(1.0, 0.0)),
+            }
+            let mut ramp = WeightRamp::new(lanes);
+            ramp.set_target(&weights, 0);
+            ramp
+        };
+        Self {
+            ramp: ramp(0),
+            lanes: vec![Vec::new(); lanes],
+            layers: (1..streams)
+                .map(|stream| Layer {
+                    baseband: Vec::new(),
+                    duc: None,
+                    out: Vec::new(),
+                    ramp: ramp(stream),
+                    lanes: vec![Vec::new(); lanes],
+                })
+                .collect(),
+        }
+    }
+
+    /// The lanes with every stream on them, from what each stream's converter made.
+    fn mix(&mut self, first: &[Sample]) -> Result<&[Vec<Sample>], String> {
+        let Self {
+            ramp,
+            lanes,
+            layers,
+        } = self;
+        ramp.spread(first, lanes)
+            .map_err(|error| error.to_string())?;
+        for layer in layers
+            .iter_mut()
+            .filter(|layer| layer.out.len() == first.len())
+        {
+            layer
+                .ramp
+                .spread(&layer.out, &mut layer.lanes)
+                .map_err(|error| error.to_string())?;
+            for (lane, more) in lanes.iter_mut().zip(&layer.lanes) {
+                for (sample, add) in lane.iter_mut().zip(more) {
+                    *sample += add;
+                }
+            }
+        }
+        Ok(lanes.as_slice())
+    }
+}
+
+/// A calibration pilot: how much of it has gone out, and where its tone stands.
+struct Pilot {
+    started: Instant,
+    sent: u64,
+    phasor: Complex<f64>,
+    turn: Complex<f64>,
+}
+
+impl Pilot {
+    fn new(tone_hz: f64, rate: f64) -> Self {
+        let (sin, cos) = (std::f64::consts::TAU * tone_hz / rate).sin_cos();
+        Self {
+            started: Instant::now(),
+            sent: 0,
+            phasor: Complex::new(1.0, 0.0),
+            turn: Complex::new(cos, sin),
+        }
+    }
+
+    fn fill(&mut self, out: &mut [Sample]) {
+        for sample in out.iter_mut() {
+            *sample = Sample::new(self.phasor.re as f32, self.phasor.im as f32);
+            self.phasor *= self.turn;
+        }
+        self.phasor /= self.phasor.norm();
+        self.sent += out.len() as u64;
+    }
+}
+
 pub(crate) struct Worker {
     stream: Box<dyn TxStream>,
     source: Source,
@@ -423,14 +553,20 @@ pub(crate) struct Worker {
     shared: Arc<TxShared>,
     duc: Option<Duc>,
     gain: f32,
+    frequency: f64,
     burst: Option<Burst>,
     baseband: Vec<Sample>,
+    /// What a source of several streams hands over, before it is taken apart.
+    frames: Vec<Sample>,
     out: Vec<Sample>,
     meter: EmissionMeter,
     mask: Option<EmissionMask>,
     uplink: Option<UplinkSteer>,
     /// Source samples the uplink still glides at its Doppler rate.
     ramp_left: u64,
+    fan: Option<Fan>,
+    beam: Option<Beam>,
+    pilot: Option<Pilot>,
 }
 
 impl Worker {
@@ -449,13 +585,18 @@ impl Worker {
             shared,
             duc: None,
             gain: 1.0,
+            frequency: 0.0,
             burst: None,
             baseband: Vec::new(),
+            frames: Vec::new(),
             out: Vec::new(),
             meter: EmissionMeter::new(1.0),
             mask: None,
             uplink: None,
             ramp_left: 0,
+            fan: None,
+            beam: None,
+            pilot: None,
         };
         worker.plan();
         worker
@@ -480,6 +621,15 @@ impl Worker {
         if uplink.is_some() {
             self.steer(uplink);
         }
+        self
+    }
+
+    /// Sends on `lanes` of the radio at once: evenly, or as `beam` weighs them.
+    pub(crate) fn fanned(mut self, lanes: usize, beam: Option<Beam>) -> Self {
+        let lanes = beam.as_ref().map_or(lanes, Beam::elements);
+        self.fan = (lanes > 1).then(|| Fan::over(lanes, self.source.streams()));
+        self.beam = beam.filter(|_| self.fan.is_some());
+        self.plan();
         self
     }
 
@@ -550,7 +700,28 @@ impl Worker {
                 }
             }
             TxCommand::Uplink(uplink) => self.steer(uplink),
+            TxCommand::Aim(aim) => {
+                if let Some(beam) = &mut self.beam {
+                    beam.set(aim);
+                }
+            }
+            TxCommand::Calibrate(probe) => self.calibrate(probe),
         }
+    }
+
+    fn calibrate(&mut self, probe: ProbeFeed) {
+        let (Some(beam), Some(fan)) = (&mut self.beam, &mut self.fan) else {
+            return;
+        };
+        if self.duc.is_none() {
+            beam.refuse();
+            return;
+        }
+        let rates = Rates {
+            source: self.source.rate(),
+            radio: self.radio.sample_rate,
+        };
+        beam.calibrate(probe, self.frequency, rates, &mut fan.ramp);
     }
 
     /// Where it sends: on a satellite's uplink, else its own frequency, else where its source
@@ -599,6 +770,12 @@ impl Worker {
         let reached = reach(frequency, self.radio, self.source.rate());
         if let (Some(duc), Ok(offset)) = (&mut self.duc, reached) {
             duc.set_offset(offset);
+            for layer in self.fan.iter_mut().flat_map(|fan| &mut fan.layers) {
+                if let Some(duc) = &mut layer.duc {
+                    duc.set_offset(offset);
+                }
+            }
+            self.frequency = frequency;
             self.shared
                 .frequency
                 .store(frequency.to_bits(), Ordering::Relaxed);
@@ -613,6 +790,10 @@ impl Worker {
         {
             self.shared.fail(reason);
         }
+        self.pilot = None;
+        if let Some(beam) = &mut self.beam {
+            beam.interrupt();
+        }
         self.plan();
     }
 
@@ -622,6 +803,7 @@ impl Worker {
         let source_rate = self.source.rate();
         let frequency = self.frequency();
         self.gain = gain_of(&self.settings);
+        self.frequency = frequency;
         self.shared
             .frequency
             .store(frequency.to_bits(), Ordering::Relaxed);
@@ -630,6 +812,15 @@ impl Worker {
             .store(self.radio.sample_rate.to_bits(), Ordering::Relaxed);
         self.duc = None;
         self.meter = self.fresh_meter(source_rate);
+        let (streams, lanes) = (
+            self.source.streams(),
+            self.fan.as_ref().map_or(1, |fan| fan.lanes.len()),
+        );
+        if streams > lanes {
+            self.shared
+                .fail(format!("{streams} streams need as many transmit lanes"));
+            return;
+        }
         let offset = match reach(frequency, self.radio, source_rate) {
             Ok(offset) => offset,
             Err(reason) => {
@@ -639,6 +830,9 @@ impl Worker {
         };
         match Duc::new(source_rate, self.radio.sample_rate, offset) {
             Ok(duc) => {
+                for layer in self.fan.iter_mut().flat_map(|fan| &mut fan.layers) {
+                    layer.duc = Some(duc.clone());
+                }
                 self.duc = Some(duc);
                 self.shared.error.store(None);
             }
@@ -670,38 +864,117 @@ impl Worker {
             let mut scrap = [Sample::new(0.0, 0.0); 4_096];
             return Ok(self.source.fill(&mut scrap, true) > 0);
         }
+        if let (Some(beam), Some(fan)) = (&mut self.beam, &mut self.fan)
+            && beam.point(self.frequency, self.radio.sample_rate, &mut fan.ramp)
+        {
+            for (layer, index) in fan.layers.iter_mut().zip(1..) {
+                beam.lay(
+                    self.frequency,
+                    self.radio.sample_rate,
+                    index,
+                    &mut layer.ramp,
+                );
+            }
+        }
+        if self.beam.as_ref().is_some_and(Beam::calibrating) {
+            return self.pilot();
+        }
         let block = ((BLOCK_S * self.source.rate()) as usize).max(1);
         let want = if self.burst.is_some() {
             4 * block
         } else {
             block
         };
-        self.baseband.resize(want, Sample::new(0.0, 0.0));
-        let got = self.source.fill(&mut self.baseband, self.burst.is_some());
+        let got = self.fill(want);
         if got > 0 {
-            self.send(got)?;
+            self.send(got, true)?;
             self.ramp(got);
         }
-        let Some((started, fed)) = self.burst.as_ref().map(|burst| (burst.started, burst.fed))
-        else {
+        let Some(fed) = self.burst.as_ref().map(|burst| burst.fed) else {
             return Ok(false);
         };
         if self.source.over(fed) {
             self.end_burst()?;
             return Ok(true);
         }
+        self.keep_time()?;
+        Ok(got > 0)
+    }
+
+    /// Reads up to `want` samples of every stream: the first into the baseband, the others
+    /// into their layers.
+    fn fill(&mut self, want: usize) -> usize {
+        let on_air = self.burst.is_some();
+        let streams = self.source.streams();
+        if streams == 1 {
+            self.baseband.resize(want, Sample::new(0.0, 0.0));
+            return self.source.fill(&mut self.baseband, on_air);
+        }
+        self.frames.resize(want * streams, Sample::new(0.0, 0.0));
+        let got = self.source.fill(&mut self.frames, on_air) / streams;
+        let frames = &self.frames[..got * streams];
+        self.baseband.clear();
+        self.baseband
+            .extend(frames.chunks_exact(streams).map(|frame| frame[0]));
+        for (layer, stream) in self.fan.iter_mut().flat_map(|fan| &mut fan.layers).zip(1..) {
+            layer.baseband.clear();
+            layer
+                .baseband
+                .extend(frames.chunks_exact(streams).map(|frame| frame[stream]));
+        }
+        got
+    }
+
+    /// Ends a burst that outlasted the timeout, and the transmitter with it.
+    fn keep_time(&mut self) -> Result<(), String> {
         let limit = Duration::from_secs(u64::from(self.settings.timeout_s));
-        if started.elapsed() > limit {
+        if self
+            .burst
+            .as_ref()
+            .is_some_and(|burst| burst.started.elapsed() > limit)
+        {
             self.end_burst()?;
             return Err(format!(
                 "on the air for {} s; disarmed",
                 self.settings.timeout_s
             ));
         }
-        Ok(got > 0)
+        Ok(())
     }
 
-    fn send(&mut self, got: usize) -> Result<(), String> {
+    /// One stretch of a calibration: a bare tone at the set level, paced by the clock, while
+    /// the beam turns the antennas and listens. What the source sends meanwhile is left out.
+    fn pilot(&mut self) -> Result<bool, String> {
+        let mut scrap = [Sample::new(0.0, 0.0); 1_024];
+        while self.source.fill(&mut scrap, true) > 0 {}
+        let (Some(beam), Some(fan)) = (&mut self.beam, &mut self.fan) else {
+            return Ok(false);
+        };
+        if !beam.survey(self.frequency, self.radio.sample_rate, &mut fan.ramp) {
+            self.pilot = None;
+            if self.burst.is_some() {
+                self.end_burst()?;
+            }
+            return Ok(true);
+        }
+        let rate = self.source.rate();
+        let tone_hz = beam.tone_hz().unwrap_or(0.0);
+        let pilot = self.pilot.get_or_insert_with(|| Pilot::new(tone_hz, rate));
+        let due = ((pilot.started.elapsed().as_secs_f64() + PILOT_LEAD_S) * rate) as u64;
+        let block = ((BLOCK_S * rate) as u64).max(1);
+        let owed = due.saturating_sub(pilot.sent).min(4 * block) as usize;
+        if (owed as u64) < block / 2 {
+            return Ok(false);
+        }
+        self.baseband.resize(owed, Sample::new(0.0, 0.0));
+        pilot.fill(&mut self.baseband);
+        self.send(owed, false)?;
+        self.keep_time()?;
+        Ok(true)
+    }
+
+    /// Sends the first `got` samples of the baseband, and with `layered` of every layer too.
+    fn send(&mut self, got: usize, layered: bool) -> Result<(), String> {
         let now = Instant::now();
         let burst = self.burst.get_or_insert_with(|| {
             self.shared.on_air.store(true, Ordering::Release);
@@ -718,6 +991,17 @@ impl Worker {
             *sample *= self.gain;
             burst.peak = burst.peak.max(sample.norm());
         }
+        for layer in self.fan.iter_mut().flat_map(|fan| &mut fan.layers) {
+            layer.out.clear();
+            let (Some(duc), true) = (&mut layer.duc, layered) else {
+                continue;
+            };
+            for sample in &mut layer.baseband[..got] {
+                *sample *= self.gain;
+                burst.peak = burst.peak.max(sample.norm());
+            }
+            duc.process(&layer.baseband[..got], &mut layer.out);
+        }
         self.shared
             .peak
             .store(burst.peak.to_bits(), Ordering::Relaxed);
@@ -728,11 +1012,20 @@ impl Worker {
         if let Some(duc) = &mut self.duc {
             duc.process(&self.baseband[..got], &mut self.out);
         }
-        let written = write_all(self.stream.as_mut(), &self.shared, &self.out, false);
+        let written = self.put(false);
         if let Some(burst) = &mut self.burst {
             burst.fed = Instant::now();
         }
         written
+    }
+
+    /// Hands the radio what the converter made: as it is, or weighed onto every lane.
+    fn put(&mut self, end_burst: bool) -> Result<(), String> {
+        let lanes = match &mut self.fan {
+            None => std::slice::from_ref(&self.out),
+            Some(fan) => fan.mix(&self.out)?,
+        };
+        write_all(self.stream.as_mut(), &self.shared, lanes, end_burst)
     }
 
     /// Publishes how wide the signal has been since the last measurement, and how near its
@@ -768,7 +1061,14 @@ impl Worker {
             duc.process(&self.baseband, &mut self.out);
             duc.reset();
         }
-        let written = write_all(self.stream.as_mut(), &self.shared, &self.out, true);
+        for layer in self.fan.iter_mut().flat_map(|fan| &mut fan.layers) {
+            layer.out.clear();
+            if let Some(duc) = &mut layer.duc {
+                duc.process(&self.baseband, &mut layer.out);
+                duc.reset();
+            }
+        }
+        let written = self.put(true);
         self.shared.on_air.store(false, Ordering::Release);
         written
     }
@@ -791,24 +1091,31 @@ fn gain_of(settings: &TransmitSettings) -> f32 {
     10f64.powf(settings.level_db / 20.0) as f32
 }
 
+/// Writes every lane out whole. The lanes are one signal's copies, all of one length.
 fn write_all(
     stream: &mut dyn TxStream,
     shared: &TxShared,
-    samples: &[Sample],
+    lanes: &[Vec<Sample>],
     end_burst: bool,
 ) -> Result<(), String> {
+    let count = lanes.len().min(MAX_ORDER);
+    let len = lanes.first().map_or(0, Vec::len);
     let mut sent = 0;
     let mut waited = Instant::now();
     loop {
+        let mut rest: [&[Sample]; MAX_ORDER] = [&[]; MAX_ORDER];
+        for (slot, lane) in rest.iter_mut().zip(lanes) {
+            *slot = &lane[sent..];
+        }
         let accepted = stream
-            .write(&samples[sent..], WRITE_TIMEOUT, end_burst)
+            .write_channels(&rest[..count], WRITE_TIMEOUT, end_burst)
             .map_err(|error| error.to_string())?;
         sent += accepted;
         shared.samples.fetch_add(accepted as u64, Ordering::Relaxed);
         shared
             .radio_underflows
             .store(stream.underflows(), Ordering::Relaxed);
-        if sent == samples.len() {
+        if sent == len {
             return Ok(());
         }
         if accepted > 0 {

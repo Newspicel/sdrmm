@@ -51,6 +51,9 @@ pub struct EncoderDescriptor {
     /// The emission mask at the default settings. Absent, a generic one around the width.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask: Option<EmissionMask>,
+    /// The streams it makes at once, each for a transmit lane of its own.
+    #[serde(default = "one_stream")]
+    pub streams: u32,
     #[serde(default)]
     pub input: EncoderInput,
     /// The form of one message, in order. Only a message encoder has one.
@@ -74,12 +77,17 @@ impl Default for EncoderDescriptor {
             rate_hz: 0.0,
             bandwidth_hz: 0.0,
             mask: None,
+            streams: one_stream(),
             input: EncoderInput::default(),
             message: Vec::new(),
             settings: Vec::new(),
             defaults: empty_object(),
         }
     }
+}
+
+const fn one_stream() -> u32 {
+    1
 }
 
 fn empty_object() -> Value {

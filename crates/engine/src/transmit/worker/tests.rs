@@ -67,7 +67,7 @@ impl Rig {
 
     fn masked(settings: TransmitSettings, mask: Option<EmissionMask>) -> Self {
         let shared = Arc::new(TxShared::default());
-        let (air, source) = encoded(RATE, &shared);
+        let (air, source) = encoded(RATE, 1, &shared);
         let aired = Arc::new(Mutex::new(Aired::default()));
         let radio = FakeRadio {
             aired: aired.clone(),
@@ -676,7 +676,7 @@ impl TxStream for LateRadio {
 fn underflows_the_radio_reports_count_as_underruns() {
     let shared = TxShared::default();
     let block = vec![Sample::new(0.25, 0.0); 64];
-    write_all(&mut LateRadio, &shared, &block, true).expect("written");
+    write_all(&mut LateRadio, &shared, &[block], true).expect("written");
     assert_eq!(
         shared.status("tx", &TransmitSettings::default()).underruns,
         3

@@ -14,6 +14,7 @@ pub mod jpeg;
 pub mod k32;
 pub mod keying;
 pub mod linear;
+pub mod mimo;
 pub mod morse;
 pub mod mpegts;
 pub mod multicarrier;

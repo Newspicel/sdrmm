@@ -71,12 +71,18 @@ fn count(repeat: PortRepeat, caps: Option<&Capabilities>, highest: Option<u32>) 
     let wired = highest.map_or(0, |index| index.saturating_add(1));
     match repeat {
         PortRepeat::Once => 1,
-        PortRepeat::PerRxStream => caps
-            .map_or(1, |caps| caps.rx_streams.clamp(1, repeat.limit()))
-            .max(wired)
-            .min(repeat.limit()),
+        PortRepeat::PerRxStream => streams(caps.map(|caps| caps.rx_streams), wired, repeat),
+        PortRepeat::PerTxStream => streams(caps.map(|caps| caps.tx_streams), wired, repeat),
         PortRepeat::PerLane => wired.saturating_add(1).min(repeat.limit()),
     }
+}
+
+/// One port per stream the radio has, and never fewer than one or than its wires still hold.
+fn streams(radio: Option<u32>, wired: u32, repeat: PortRepeat) -> u32 {
+    radio
+        .map_or(1, |streams| streams.clamp(1, repeat.limit()))
+        .max(wired)
+        .min(repeat.limit())
 }
 
 fn highest_wired(graph: &PatchGraph, node: &str, spec: &PortSpec) -> Option<u32> {

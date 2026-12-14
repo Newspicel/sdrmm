@@ -400,6 +400,7 @@ pub enum PortRepeat {
     #[default]
     Once,
     PerRxStream,
+    PerTxStream,
     PerLane,
 }
 
@@ -408,7 +409,7 @@ impl PortRepeat {
     pub const fn limit(self) -> u32 {
         match self {
             Self::Once => 1,
-            Self::PerRxStream => super::MAX_STREAMS,
+            Self::PerRxStream | Self::PerTxStream => super::MAX_STREAMS,
             Self::PerLane => crate::array::MAX_ARRAY_LANES,
         }
     }

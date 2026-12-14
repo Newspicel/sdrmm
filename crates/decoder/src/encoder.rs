@@ -43,7 +43,8 @@ pub trait Modulator: Send {
     fn submit(&mut self, payload: TxPayload) -> Result<(), EncoderError>;
 
     /// Fills `out` with what is queued and returns how many samples it wrote, fewer once the
-    /// queue runs dry.
+    /// queue runs dry. An encoder of several streams writes whole frames, one sample of each
+    /// stream in turn.
     fn generate(&mut self, out: &mut [Complex<f32>]) -> usize;
 }
 
@@ -73,6 +74,12 @@ pub trait NativeModulator: Modulator + Sized + 'static {
 
     /// The baseband rate it produces.
     fn rate_hz() -> f64;
+
+    /// The streams it makes at once, each for a transmit lane of its own.
+    #[must_use]
+    fn streams() -> u32 {
+        1
+    }
 
     fn new(settings: &Self::Settings) -> Result<Self, EncoderError>;
 }
@@ -167,6 +174,7 @@ pub struct EncoderBase {
 pub struct NativeEncoder<S> {
     base: EncoderBase,
     rate_hz: fn() -> f64,
+    streams: fn() -> u32,
     open: Open<S>,
     width: fn(&S) -> f64,
     mask: Option<Mask<S>>,
@@ -193,6 +201,7 @@ where
         Self {
             base,
             rate_hz: M::rate_hz,
+            streams: M::streams,
             open: boxed::<M>,
             width,
             mask: None,
@@ -255,6 +264,7 @@ where
             rate_hz: (self.rate_hz)(),
             bandwidth_hz: (self.width)(&defaults),
             mask: Some(self.mask_of(&defaults)),
+            streams: (self.streams)().max(1),
             input: match self.messages {
                 Some(_) => EncoderInput::Message,
                 None => EncoderInput::Audio,

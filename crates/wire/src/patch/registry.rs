@@ -409,8 +409,9 @@ nodes! {
                 iq_out(RADIO_IQ).repeated(PortRepeat::PerRxStream).on_side(Direction::Rx),
                 run_in("Opens the radio only while a schedule or satellite says so"),
                 input(TRANSMIT_PORT, Payload::Transmit)
+                    .repeated(PortRepeat::PerTxStream)
                     .on_side(Direction::Tx)
-                    .noted("The transmitter this radio sends"),
+                    .noted("The transmitter this lane sends"),
             ]),
             (Gps(GpsNode), "gps", Source, "GPS position", "Your station location, live or fixed",
                 Role::Plain, Face::fit(360), [
@@ -623,6 +624,18 @@ nodes! {
                     .noted("A satellite whose uplink it follows. Arming stays yours"),
                 output(TRANSMIT_PORT, Payload::Transmit).one(),
             ]),
+            (TransmitArray(crate::transmit_array::TransmitArrayNode), "transmit_array", Tool,
+                "Transmit array", "Steers one transmitter across antennas",
+                Role::Pass(P::Transmit), Face::fit(380), [
+                input(TRANSMIT_PORT, Payload::Transmit).noted("The transmitter to steer"),
+                input(super::STEER_PORT, Payload::Bearing).noted("A direction finder to aim at"),
+                input(super::PROBE_PORT, Payload::iq(RADIO_IQ))
+                    .noted("A lane that hears the array, to calibrate it"),
+                output(TRANSMIT_PORT, Payload::Transmit)
+                    .one()
+                    .repeated(PortRepeat::PerLane)
+                    .noted("One transmit lane per antenna, in antenna order"),
+            ]),
             (Transcriber(TranscriberNode), "transcriber", Tool, "Transcriber",
                 "Writes down what calls say", Role::Plain, Face::fit(320), [
                 events_in(Accept::Caps(&[Capability::Clip]))
@@ -651,6 +664,7 @@ impl NodeKind {
             Self::Spectrometer => crate::spectrometer::SpectrometerParams::form(),
             Self::SkyMap => crate::sky_map::SkyMapParams::form(),
             Self::Transcriber => crate::speech::TranscriberParams::form(),
+            Self::TransmitArray => crate::transmit_array::TransmitArrayParams::form(),
             _ => Vec::new(),
         }
     }

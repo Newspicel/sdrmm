@@ -18,6 +18,7 @@ describe("lane weights", () => {
 
   it("titles a weight with lane, level and phase", () => {
     expect(weightTitle(0, { amplitude_db: -1.24, phase_deg: 36.6 })).toBe("L1 -1.2 dB 37°");
+    expect(weightTitle(1, { amplitude_db: Number.NEGATIVE_INFINITY, phase_deg: 0 })).toBe("L2 off");
   });
 });
 

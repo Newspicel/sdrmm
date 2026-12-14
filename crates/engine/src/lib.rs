@@ -87,7 +87,7 @@ pub use radio_use::SET_TO_RECEIVE;
 pub use recording::FinalizedRecording;
 pub use runtime::{BackgroundSpectrum, OverlapClaim, SpectrumSnapshot};
 pub use symbols::{SYMBOL_BLOCKS_PER_SEC, SymbolBlock};
-pub use transmit::{TransmitRequest, TransmitSource};
+pub use transmit::{TransmitBeam, TransmitRequest, TransmitSource};
 pub use trunking::TrunkSystem;
 pub use video::{VideoPacket, VideoPicture};
 

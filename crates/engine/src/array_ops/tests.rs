@@ -973,6 +973,8 @@ fn a_transmitter_fed_from_a_lane_output_waits_out_a_replug_of_the_anchor() {
     };
     engine.patch_device(radio, tuned).expect("tuned");
     let request = TransmitRequest {
+        lanes: vec![0],
+        array: None,
         node: "tx".to_owned(),
         source: TransmitSource::Lane {
             device_set: ds,

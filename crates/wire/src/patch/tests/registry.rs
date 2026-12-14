@@ -40,6 +40,7 @@ const OLD_FACES: &[(&str, Face)] = &[
     ("microphone", Face::fit(300)),
     ("encoder", Face::fit(320).dial()),
     ("transmit", Face::fit(320).dial()),
+    ("transmit_array", Face::fit(380)),
     ("voice_chat", Face::fit(340)),
 ];
 

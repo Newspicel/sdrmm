@@ -190,11 +190,13 @@ fn descriptors_declare_what_the_engine_offers_them() {
     let df = built_in_descriptor("df").expect("df");
     assert!(!df.takes(ProcessorAction::ClearTracks));
     assert_eq!(df.gpu(&Params::new(DfParams::default())), GpuUse::Off);
-    assert!(
-        built_in()
-            .iter()
-            .all(|descriptor| descriptor.event_bytes() == 0)
-    );
+    let all = built_in();
+    let with_events: Vec<&str> = all
+        .iter()
+        .filter(|descriptor| descriptor.event_bytes() > 0)
+        .map(|descriptor| descriptor.type_id())
+        .collect();
+    assert_eq!(with_events, ["mimo_link"]);
 }
 
 #[test]

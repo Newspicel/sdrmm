@@ -117,6 +117,7 @@ fn settings_valid(body: &NodeBody) -> bool {
         NodeBody::VoiceChat(chat) => chat.valid(),
         NodeBody::StreamOut(stream) => stream.valid(),
         NodeBody::Transmit(transmit) => transmit.settings.problem().is_none(),
+        NodeBody::TransmitArray(array) => array.settings.problem().is_none(),
         NodeBody::Encoder(encoder) => encoder.audio.validate().is_ok(),
         body => body.processor_params().is_none_or(|params| params.valid()),
     }

@@ -155,6 +155,12 @@ static EXAMPLES: &[Example] = &[
         body: packed_data!("examples/signal-lab.json"),
     },
     Example {
+        id: "mimo-link",
+        name: "MIMO link",
+        description: "Two streams over two antennas, sent and taken apart again.",
+        body: packed_data!("examples/mimo-link.json"),
+    },
+    Example {
         id: "voice-chat-gateway",
         name: "Voice chat gateway",
         description: "A 2 m FM channel linked to Discord, TeamSpeak or Matrix.",

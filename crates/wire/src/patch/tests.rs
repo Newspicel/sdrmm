@@ -993,7 +993,7 @@ fn a_radio_takes_a_transmitter_and_only_a_transmitter_feeds_it() {
         })
         .map(|entry| entry.kind.as_str())
         .collect();
-    assert_eq!(feeders, ["transmit"]);
+    assert_eq!(feeders, ["transmit", "transmit_array"]);
     let mut retransmit = workspace();
     retransmit
         .nodes

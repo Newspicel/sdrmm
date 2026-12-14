@@ -21,6 +21,7 @@ pub enum NodeAction {
     Playback(PlaybackRequest),
     NetworkExport(NetworkExportAction),
     Transmit(TransmitAction),
+    TransmitArray(crate::transmit_array::TransmitArrayAction),
     Send(EncoderMessage),
     /// One of the actions a processor declares.
     Processor(crate::processor::view::ProcessorAction),
@@ -38,8 +39,9 @@ pub enum NodeActed {
     },
     Playback(PlaybackStatus),
     NetworkExport(NetworkExportStatus),
-    Armed(TransmitStatus),
+    Armed(Box<TransmitStatus>),
     Disarmed,
+    Calibrating,
     Sent,
     Processed,
     /// The node did it and tells the rest in its status.

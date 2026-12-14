@@ -35,7 +35,12 @@ impl Modulator for Carrier {
 fn run() -> Run {
     Run::new(
         Box::new(Carrier::default()),
-        RATE,
+        &crate::encoders::EncodedBand {
+            rate: RATE,
+            width_hz: 0.0,
+            mask: sdrmm_decoder::encoder::generic_mask(1.0),
+            streams: 1,
+        },
         Arc::new(EncoderShared::default()),
     )
 }

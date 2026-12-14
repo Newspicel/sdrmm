@@ -61,6 +61,7 @@ pub(super) enum Retired {
     Recording(Option<RecorderTap>, Option<RecordingPublisher>),
     Network(NetworkExportTap),
     Feed(crate::transmit::TxFeedTap),
+    Probe(crate::transmit::ProbeTap),
     History(TimeMachineTap),
     AudioTaps(Option<AudioTaps>),
     /// The time text of a position fix a channel let go, its one part on the heap.
@@ -77,6 +78,7 @@ impl Retired {
             Self::Recording(tap, publisher) => release_recording(tap, publisher),
             Self::Network(tap) => drop(tap),
             Self::Feed(tap) => drop(tap),
+            Self::Probe(tap) => drop(tap),
             Self::History(tap) => drop(tap),
             Self::AudioTaps(taps) => drop(taps),
             Self::Position(time) => drop(time),
@@ -133,6 +135,7 @@ pub(super) fn dsp_loop(
     let mut recording_publisher: Option<RecordingPublisher> = None;
     let mut network_tap: Option<NetworkExportTap> = None;
     let mut transmit_feed: Option<crate::transmit::TxFeedTap> = None;
+    let mut probe: Option<crate::transmit::ProbeTap> = None;
     let mut history: Option<TimeMachineTap> = None;
     let mut seq: u32 = 0;
     let watching = publisher.watching();
@@ -156,6 +159,7 @@ pub(super) fn dsp_loop(
                 tap: &mut tap,
                 network_tap: &mut network_tap,
                 transmit_feed: &mut transmit_feed,
+                probe: &mut probe,
                 history: &mut history,
                 recording_publisher: &mut recording_publisher,
             },
@@ -208,6 +212,12 @@ pub(super) fn dsp_loop(
             {
                 slot.retire(Retired::Feed(feed));
             }
+            if probe.as_mut().is_some_and(|heard| !heard.push(slice))
+                && let Some(slot) = retirement.slot()
+                && let Some(heard) = probe.take()
+            {
+                slot.retire(Retired::Probe(heard));
+            }
             if history
                 .as_mut()
                 .is_some_and(|keeper| !keeper.push(slice, total, snapshot.center_hz))
@@ -259,6 +269,7 @@ struct CommandSinks<'a> {
     tap: &'a mut Option<RecorderTap>,
     network_tap: &'a mut Option<NetworkExportTap>,
     transmit_feed: &'a mut Option<crate::transmit::TxFeedTap>,
+    probe: &'a mut Option<crate::transmit::ProbeTap>,
     history: &'a mut Option<TimeMachineTap>,
     recording_publisher: &'a mut Option<RecordingPublisher>,
 }
@@ -275,6 +286,7 @@ fn drain_commands(
         tap,
         network_tap,
         transmit_feed,
+        probe,
         history,
         recording_publisher,
     } = sinks;
@@ -417,6 +429,11 @@ fn drain_commands(
                     slot.retire(Retired::Feed(old));
                 }
             }
+            DspCommand::StartProbe { tap: armed } => {
+                if let Some(old) = probe.replace(armed) {
+                    slot.retire(Retired::Probe(old));
+                }
+            }
             DspCommand::StartChannelTransmitFeed { id, tap: armed } => {
                 match channels.iter_mut().find(|(existing, _)| *existing == id) {
                     Some((_, host)) => {
@@ -541,6 +558,7 @@ mod tests {
                     tap: &mut tap,
                     network_tap: &mut network_tap,
                     transmit_feed: &mut None,
+                    probe: &mut None,
                     history: &mut history,
                     recording_publisher: &mut recording_publisher,
                 },
@@ -564,6 +582,7 @@ mod tests {
                 tap: &mut None,
                 network_tap: &mut None,
                 transmit_feed: &mut None,
+                probe: &mut None,
                 history: &mut None,
                 recording_publisher: &mut None,
             },
@@ -604,6 +623,7 @@ mod tests {
                     tap: &mut None,
                     network_tap: &mut None,
                     transmit_feed: &mut None,
+                    probe: &mut None,
                     history: &mut None,
                     recording_publisher: &mut None,
                 },

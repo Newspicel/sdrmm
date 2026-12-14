@@ -128,11 +128,17 @@ fn steer_input(inner: &mut Inner, array: &str, source: Option<&str>) -> SteerInp
 }
 
 pub(super) fn prune_steer_boxes(inner: &mut Inner) {
+    let transmitters = inner
+        .device_sets
+        .values()
+        .filter_map(|state| state.transmit.as_ref()?.steered_by())
+        .map(str::to_owned);
     let referenced: Vec<String> = inner
         .arrays
         .values()
         .flat_map(|state| state.processors.values())
         .filter_map(|record| record.spec.steer_from.clone())
+        .chain(transmitters)
         .collect();
     let Inner {
         steer_boxes,

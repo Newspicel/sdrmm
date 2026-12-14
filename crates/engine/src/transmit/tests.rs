@@ -13,11 +13,14 @@ use sdrmm_wire::{
     TransmitSettings, TransmitStatus, Tuning, UplinkSteer,
 };
 
-use super::{TransmitRequest, TransmitSource};
+use super::{TransmitBeam, TransmitRequest, TransmitSource};
 use crate::Engine;
 
 const HEARD_HZ: f64 = 100_000_000.0;
 const SENT_HZ: f64 = 446_000_000.0;
+/// Where the array test sends. The virtual radios share one ether, and a calibration must not
+/// hear another test's transmitter.
+const BEAMED_HZ: f64 = 433_500_000.0;
 const WAIT: Duration = Duration::from_secs(15);
 /// Longer than a transmitter takes to find its feed ended.
 const NOTICED: Duration = Duration::from_millis(400);
@@ -59,6 +62,8 @@ fn nfm() -> ChannelParams {
 
 fn arm(engine: &Engine, ds: u32, source: TransmitSource) {
     let request = TransmitRequest {
+        lanes: vec![0],
+        array: None,
         node: "tx".to_owned(),
         source,
         settings: TransmitSettings {
@@ -192,6 +197,138 @@ async fn a_transmitter_armed_under_a_satellite_starts_on_its_uplink_and_goes_bac
         ..steer
     };
     assert!(engine.steer_transmitter("tx", Some(nonsense)).is_err());
+    engine.remove_device_set(source).expect("source closed");
+    engine.remove_device_set(ds).expect("closed");
+}
+
+fn array(engine: &Engine, ds: u32) -> sdrmm_wire::TransmitArrayStatus {
+    transmitter(engine, ds).array.expect("an array")
+}
+
+async fn until_array(
+    engine: &Engine,
+    ds: u32,
+    what: &str,
+    done: impl Fn(&sdrmm_wire::TransmitArrayStatus) -> bool,
+) -> sdrmm_wire::TransmitArrayStatus {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let now = array(engine, ds);
+        if done(&now) {
+            return now;
+        }
+        assert!(Instant::now() < deadline, "never {what}: {now:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn an_array_drives_both_lanes_of_a_radio_turns_and_calibrates_on_a_probe() {
+    let engine = engine();
+    let source = radio(&engine, "virtual:band", HEARD_HZ);
+    let ds = radio(&engine, "virtual:transceiver", BEAMED_HZ - 200_000.0);
+    let channel = engine
+        .add_channel(source, 0, listening(nfm()))
+        .expect("the channel that is sent");
+    let request = TransmitRequest {
+        node: "tx".to_owned(),
+        source: TransmitSource::Channel {
+            device_set: source,
+            channel,
+        },
+        settings: TransmitSettings {
+            frequency_hz: Some(BEAMED_HZ),
+            ..TransmitSettings::default()
+        },
+        lanes: vec![1, 0],
+        array: Some(TransmitBeam {
+            node: "beam".to_owned(),
+            params: sdrmm_wire::TransmitArrayParams::default(),
+            steer_from: None,
+            probe: Some((ds, 1)),
+        }),
+    };
+    engine.arm_transmitter(ds, &request).expect("armed");
+    keeps_sending(&engine, ds, "through the array").await;
+    let pointed = until_array(&engine, ds, "pointed", |array| {
+        array.beam.steer_deg.is_some()
+    })
+    .await;
+    assert_eq!(pointed.node, "beam");
+    assert_eq!(pointed.beam.steer_deg, Some(0.0));
+    assert_eq!(pointed.error, None);
+    assert_eq!(
+        pointed.lanes,
+        [1, 0],
+        "antenna order is the order asked for"
+    );
+    assert_eq!(pointed.beam.weights.len(), 2);
+    assert!(!pointed.calibrated);
+
+    let turned = sdrmm_wire::TransmitArrayParams {
+        azimuth_deg: 90.0,
+        ..sdrmm_wire::TransmitArrayParams::default()
+    };
+    let bursts = transmitter(&engine, ds).bursts;
+    engine
+        .patch_transmit_array(ds, "tx", turned)
+        .expect("turned");
+    until_array(&engine, ds, "turned", |array| {
+        array.beam.steer_deg == Some(90.0)
+    })
+    .await;
+    assert_eq!(
+        transmitter(&engine, ds).bursts,
+        bursts,
+        "it stayed on the air"
+    );
+
+    engine.calibrate_transmit_array(ds, "tx").expect("asked");
+    until_array(&engine, ds, "started calibrating", |beam| {
+        beam.calibrating.is_some()
+    })
+    .await;
+    let done = until_array(&engine, ds, "calibrated", |beam| beam.calibrating.is_none()).await;
+    assert_eq!(done.error, None);
+    assert!(done.calibrated);
+    keeps_sending(&engine, ds, "after calibrating").await;
+
+    engine.remove_device_set(source).expect("source closed");
+    engine.remove_device_set(ds).expect("closed");
+}
+
+#[tokio::test]
+async fn lanes_a_radio_does_not_have_and_a_missing_probe_are_refused() {
+    let engine = engine();
+    let ds = radio(&engine, "virtual:transceiver", SENT_HZ);
+    let source = radio(&engine, "virtual:band", HEARD_HZ);
+    let lane = TransmitSource::Lane {
+        device_set: source,
+        stream: 0,
+    };
+    let request = |lanes: Vec<u32>| TransmitRequest {
+        node: "tx".to_owned(),
+        source: lane.clone(),
+        settings: TransmitSettings::default(),
+        lanes,
+        array: None,
+    };
+    for lanes in [vec![], vec![2], vec![0, 0]] {
+        assert!(
+            engine.arm_transmitter(ds, &request(lanes.clone())).is_err(),
+            "{lanes:?}"
+        );
+    }
+    engine
+        .arm_transmitter(ds, &request(vec![0, 1]))
+        .expect("both lanes, evenly");
+    assert_eq!(transmitter(&engine, ds).array, None);
+    assert!(engine.calibrate_transmit_array(ds, "tx").is_err());
+    assert!(
+        engine
+            .patch_transmit_array(ds, "tx", sdrmm_wire::TransmitArrayParams::default())
+            .is_err()
+    );
     engine.remove_device_set(source).expect("source closed");
     engine.remove_device_set(ds).expect("closed");
 }
@@ -584,6 +721,8 @@ fn a_transmitter_will_not_take_its_feed_from_a_radio_sweeping_in_firmware() {
     );
     crate::scanner::sweep::enter(&engine, source, &plan).expect("sweeping");
     let request = TransmitRequest {
+        lanes: vec![0],
+        array: None,
         node: "tx".to_owned(),
         source: TransmitSource::Lane {
             device_set: source,

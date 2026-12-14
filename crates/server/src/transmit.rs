@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use sdrmm_engine::{Engine, TransmitRequest, TransmitSource};
+use sdrmm_engine::{Engine, TransmitBeam, TransmitRequest, TransmitSource};
 use sdrmm_wire::{
-    BASEBAND_PORT, IQ_PORT, NodeBody, ProblemSource, TRANSMIT_PORT, Tap, TransmitStatus,
+    BASEBAND_PORT, IQ_PORT, NodeBody, PROBE_PORT, ProblemSource, Reach, STEER_PORT, TRANSMIT_PORT,
+    Tap, TransmitStatus,
 };
 
 use crate::{
@@ -70,16 +71,68 @@ fn encoded(resolved: &Resolved, encoder: &str) -> Result<TransmitSource, String>
     }
 }
 
+/// The transmit array a transmitter's wire runs through.
+fn array_of(resolved: &Resolved, reaches: &[Reach]) -> Result<Option<String>, String> {
+    let is_array = |id: &String| {
+        matches!(
+            resolved.graph.node(id).map(|found| &found.body),
+            Some(NodeBody::TransmitArray(_))
+        )
+    };
+    let through = |reach: &Reach| reach.via.iter().find(|id| is_array(id)).cloned();
+    let first = reaches.first().and_then(through);
+    if reaches.iter().any(|reach| through(reach) != first) {
+        return Err("Wire it to the radio or to one transmit array, not both".to_owned());
+    }
+    Ok(first)
+}
+
+/// The radio lanes an array's outputs drive, in antenna order.
+fn antennas<'a>(resolved: &'a Resolved, array: &str) -> Vec<&'a Reach> {
+    resolved
+        .patch
+        .node(array)
+        .into_iter()
+        .flat_map(sdrmm_wire::ResolvedNode::outputs)
+        .filter_map(|port| port.reaches.first())
+        .collect()
+}
+
+fn beam(resolved: &Resolved, array: &str) -> Option<TransmitBeam> {
+    let NodeBody::TransmitArray(body) = &resolved.graph.node(array)?.body else {
+        return None;
+    };
+    Some(TransmitBeam {
+        node: array.to_owned(),
+        params: body.settings.clone(),
+        steer_from: wired_into(resolved, array, STEER_PORT).map(str::to_owned),
+        probe: resolved
+            .patch
+            .first_feed(array, PROBE_PORT)
+            .and_then(|feed| feed.tap.as_ref()?.lane()),
+    })
+}
+
 pub(crate) fn wired(resolved: &Resolved, node: &str) -> Result<Wired, String> {
     let Some(NodeBody::Transmit(body)) = resolved.graph.node(node).map(|found| &found.body) else {
         return Err(format!("{node} is not a transmitter"));
     };
-    let radio = resolved
-        .patch
-        .reaches(node, TRANSMIT_PORT)
+    let direct = resolved.patch.reaches(node, TRANSMIT_PORT);
+    let array = array_of(resolved, direct)?;
+    let driven: Vec<&Reach> = match &array {
+        Some(array) => antennas(resolved, array),
+        None => direct.iter().collect(),
+    };
+    let radio = driven
         .first()
         .map(|reach| reach.sink.as_str())
         .ok_or_else(|| "Wire it to a radio's transmit input".to_owned())?;
+    if driven.iter().any(|reach| reach.sink != radio) {
+        return Err("Every transmit lane must be on one radio".to_owned());
+    }
+    if array.is_some() && driven.len() < 2 {
+        return Err("A transmit array needs two transmit lanes".to_owned());
+    }
     let device_set = resolved
         .patch
         .device_set(radio)
@@ -90,8 +143,51 @@ pub(crate) fn wired(resolved: &Resolved, node: &str) -> Result<Wired, String> {
             node: node.to_owned(),
             source: source(resolved, node)?,
             settings: body.settings.clone(),
+            lanes: driven
+                .iter()
+                .map(|reach| reach.stream.unwrap_or(0))
+                .collect(),
+            array: array.and_then(|array| beam(resolved, &array)),
         },
     })
+}
+
+/// Has the transmitter that sends through `array` measure its antenna chains.
+pub(crate) fn calibrate(state: &AppState, array: &str) -> Result<(), AppError> {
+    let resolved = state.resolved.current();
+    let node = wired_into(&resolved, array, TRANSMIT_PORT)
+        .ok_or_else(|| AppError::bad_request("Not armed"))?;
+    let device_set =
+        armed_on(&state.engine, node).ok_or_else(|| AppError::bad_request("Not armed"))?;
+    state.engine.calibrate_transmit_array(device_set, node)?;
+    Ok(())
+}
+
+/// Whether `now` differs from `armed` only in what a running transmitter takes in its stride.
+fn retunes(now: &TransmitRequest, armed: &TransmitRequest) -> bool {
+    let mut settled = now.clone();
+    settled.settings = armed.settings.clone();
+    if let (Some(beam), Some(held)) = (&mut settled.array, &armed.array) {
+        beam.params = held.params.clone();
+    }
+    settled == *armed
+}
+
+fn retune(
+    engine: &Engine,
+    device_set: u32,
+    now: TransmitRequest,
+    armed: &TransmitRequest,
+) -> Result<(), sdrmm_engine::EngineError> {
+    if now.settings != armed.settings {
+        engine.patch_transmitter(device_set, &armed.node, now.settings)?;
+    }
+    if let Some(beam) = now.array
+        && armed.array.as_ref().map(|held| &held.params) != Some(&beam.params)
+    {
+        engine.patch_transmit_array(device_set, &armed.node, beam.params)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn arm(state: &AppState, node: &str) -> Result<TransmitStatus, AppError> {
@@ -150,10 +246,9 @@ fn reconcile(state: &AppState, refusals: &mut Refusals) {
     for (device_set, armed) in state.engine.transmitters() {
         let followed = match wired(&resolved, &armed.node) {
             Ok(now) if now.device_set == device_set && now.request == armed => Ok(()),
-            Ok(now) if now.device_set == device_set && now.request.source == armed.source => state
-                .engine
-                .patch_transmitter(device_set, &armed.node, now.request.settings)
-                .map(drop),
+            Ok(now) if now.device_set == device_set && retunes(&now.request, &armed) => {
+                retune(&state.engine, device_set, now.request, &armed)
+            }
             Ok(now) if now.device_set == device_set => state
                 .engine
                 .arm_transmitter(device_set, &now.request)

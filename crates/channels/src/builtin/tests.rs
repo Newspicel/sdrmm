@@ -653,7 +653,18 @@ fn only_the_modes_with_an_encoder_transmit() {
     assert_eq!(
         types,
         [
-            "nfm", "am", "ssb", "aprs", "rtty", "psk", "morse", "ft8", "ft4", "ism", "waveform"
+            "nfm",
+            "am",
+            "ssb",
+            "aprs",
+            "rtty",
+            "psk",
+            "morse",
+            "ft8",
+            "ft4",
+            "ism",
+            "waveform",
+            "mimo_link"
         ]
     );
 }

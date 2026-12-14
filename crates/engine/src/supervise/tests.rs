@@ -142,6 +142,8 @@ const OWNERS: [Owner; 6] = [
                 .expect("radio");
             engine.run_encoder("enc", &spec()).expect("encoder");
             let request = TransmitRequest {
+                lanes: vec![0],
+                array: None,
                 node: "tx".to_owned(),
                 source: TransmitSource::Encoded {
                     node: "enc".to_owned(),

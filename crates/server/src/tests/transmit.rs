@@ -585,3 +585,208 @@ async fn an_encoder_and_a_microphone_record_with_no_radio_in_the_way() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+/// The bench transceiver with one transmitter spread over both of its lanes, the second
+/// receive lane hearing them.
+fn beamed(array: sdrmm_wire::TransmitArrayParams) -> WorkspaceSnapshot {
+    let mut snapshot = station("aprs");
+    snapshot.graph.edges.retain(|edge| edge.from.node != "tx");
+    snapshot.graph.nodes.push(node(
+        "beam",
+        NodeBody::TransmitArray(sdrmm_wire::TransmitArrayNode { settings: array }),
+    ));
+    snapshot.graph.edges.extend([
+        wire(("tx", "transmit"), ("beam", "transmit")),
+        wire(("beam", "transmit"), ("device", "transmit")),
+        wire(("beam", "transmit2"), ("device", "transmit2")),
+        wire(("device", "iq2"), ("beam", "probe")),
+    ]);
+    snapshot
+}
+
+fn calibrate() -> serde_json::Value {
+    serde_json::json!({"action": "transmit_array", "with": {"do": "calibrate"}})
+}
+
+async fn until_array(
+    app: &Router,
+    what: &str,
+    done: impl Fn(&sdrmm_wire::TransmitArrayStatus) -> bool,
+) -> sdrmm_wire::TransmitArrayStatus {
+    until(app, what, |status| status.array.as_ref().is_some_and(&done))
+        .await
+        .array
+        .expect("an array")
+}
+
+/// Moves the bench radio off the frequency every other test sends on. The virtual radios share
+/// one ether, and a calibration must not hear another test's transmitter.
+async fn on_its_own_frequency(app: &Router, state: &AppState, center_hz: f64) {
+    let radio = get_state(app).await.device_sets[0].id;
+    state
+        .engine
+        .patch_device(
+            radio,
+            sdrmm_wire::DeviceSettings {
+                center_hz: Some(center_hz),
+                tuning: Some(sdrmm_wire::Tuning::Manual),
+                ..sdrmm_wire::DeviceSettings::default()
+            },
+        )
+        .expect("retuned");
+}
+
+#[tokio::test]
+async fn a_transmit_array_spreads_its_transmitter_over_the_lanes_it_is_wired_to() {
+    let (app, state) = test_router_with_state();
+    let (status, body) = act(&app, "beam", calibrate()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    on_the_bench(&app, &beamed(sdrmm_wire::TransmitArrayParams::default())).await;
+    on_its_own_frequency(&app, &state, 437_300_000.0).await;
+    let (status, body) = act(&app, "beam", calibrate()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("Not armed"), "{body}");
+
+    let NodeActed::Armed(armed) = acted(&app, "tx", arm()).await else {
+        panic!("arming answers with the status");
+    };
+    assert_eq!(armed.node, "tx");
+    let pointed = until_array(&app, "pointed", |array| array.beam.steer_deg.is_some()).await;
+    assert_eq!(pointed.node, "beam");
+    assert_eq!(pointed.beam.steer_deg, Some(0.0));
+    assert_eq!(pointed.lanes, [0, 1]);
+
+    let turned = sdrmm_wire::TransmitArrayParams {
+        azimuth_deg: 90.0,
+        ..sdrmm_wire::TransmitArrayParams::default()
+    };
+    on_the_bench(&app, &beamed(turned)).await;
+    until_array(&app, "turned with the patch", |array| {
+        array.beam.steer_deg == Some(90.0)
+    })
+    .await;
+
+    assert_eq!(
+        acted(&app, "beam", calibrate()).await,
+        NodeActed::Calibrating
+    );
+    until_array(&app, "started calibrating", |beam| {
+        beam.calibrating.is_some()
+    })
+    .await;
+    let done = until_array(&app, "calibrated", |beam| beam.calibrating.is_none()).await;
+    assert_eq!(done.error, None);
+    assert!(done.calibrated);
+
+    let mut one_lane = beamed(sdrmm_wire::TransmitArrayParams::default());
+    one_lane
+        .graph
+        .edges
+        .retain(|edge| edge.to.port != "transmit2");
+    on_the_bench(&app, &one_lane).await;
+    assert_eq!(
+        transmitting(&app).await,
+        None,
+        "an array left with one lane comes off the air"
+    );
+}
+
+#[tokio::test]
+async fn a_transmitter_wired_to_a_radios_second_lane_sends_on_it() {
+    let (app, state) = test_router_with_state();
+    let mut snapshot = station("aprs");
+    for edge in &mut snapshot.graph.edges {
+        if edge.from.node == "tx" {
+            edge.to.port = "transmit2".to_owned();
+        }
+    }
+    on_the_bench(&app, &snapshot).await;
+    let wired = crate::transmit::wired(&state.resolved.current(), "tx").expect("wired");
+    assert_eq!(wired.request.lanes, [1]);
+    assert_eq!(wired.request.array, None);
+    let NodeActed::Armed(armed) = acted(&app, "tx", arm()).await else {
+        panic!("arming answers with the status");
+    };
+    assert_eq!(armed.error, None);
+}
+
+/// The bench transceiver sending a MIMO link from both transmit lanes and taking it apart
+/// over both receive lanes.
+fn linked() -> WorkspaceSnapshot {
+    let mut snapshot = beamed(sdrmm_wire::TransmitArrayParams::default());
+    for held in &mut snapshot.graph.nodes {
+        if held.id == "mod" {
+            held.body = encoder("mimo_link");
+        }
+    }
+    snapshot
+        .graph
+        .edges
+        .retain(|edge| edge.to.port != "probe" && edge.from.node != "mic");
+    snapshot.graph.nodes.retain(|held| held.id != "mic");
+    snapshot.graph.nodes.extend([
+        node("ears", NodeBody::Array(sdrmm_wire::ArrayNode::default())),
+        node(
+            "link",
+            processor_node(&sdrmm_array::mimo_link::MimoLinkParams::default()),
+        ),
+    ]);
+    snapshot.graph.edges.extend([
+        wire(("device", "iq"), ("ears", "lane")),
+        wire(("device", "iq2"), ("ears", "lane2")),
+        wire(("ears", "array"), ("link", "array")),
+    ]);
+    snapshot
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_streams_sent_over_two_lanes_come_back_as_the_text_that_went_in() {
+    const TEXT: &str = "two streams, two antennas";
+    let (app, state) = test_router_with_state();
+    on_the_bench(&app, &linked()).await;
+    let (tuned, body) = request(
+        app.clone(),
+        "PATCH",
+        "/api/arrays/ears/tune",
+        Some(r#"{"center_hz":441700000}"#),
+    )
+    .await;
+    assert_eq!(
+        tuned,
+        StatusCode::NO_CONTENT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let mut decoded = state.engine.subscribe_decoded();
+    let NodeActed::Armed(armed) = acted(&app, "tx", arm()).await else {
+        panic!("arming answers with the status");
+    };
+    assert_eq!(armed.error, None);
+    let hello = send(&serde_json::json!({"text": TEXT}));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let burst = 'heard: loop {
+        if Instant::now() >= deadline {
+            let (_, arrays) = request(app.clone(), "GET", "/api/arrays", None).await;
+            panic!(
+                "the link never carried the text: {:?} {}",
+                transmitting(&app).await,
+                String::from_utf8_lossy(&arrays)
+            );
+        }
+        assert_eq!(acted(&app, "mod", hello.clone()).await, NodeActed::Sent);
+        let listen_until = tokio::time::Instant::now() + Duration::from_secs(2);
+        while let Ok(Ok(record)) = tokio::time::timeout_at(listen_until, decoded.recv()).await {
+            let from_link = record.origin.is_some_and(|origin| origin.node == "link");
+            if let Some(data) = record.event.read::<sdrmm_wire::BroadcastData>()
+                && from_link
+            {
+                break 'heard data;
+            }
+        }
+    };
+    assert_eq!(burst.bytes, TEXT.as_bytes());
+    assert_eq!(burst.media_type, "text/plain");
+    let status = transmitting(&app).await.expect("on the air");
+    assert_eq!(status.error, None);
+    assert_eq!(status.array.expect("an array").lanes, [0, 1]);
+}

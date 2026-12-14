@@ -1,0 +1,208 @@
+{
+  "version": 2,
+  "name": "MIMO link",
+  "snapshot": {
+    "version": 4,
+    "graph": {
+      "nodes": [
+        {
+          "id": "dev",
+          "kind": "device",
+          "data": {
+            "radio_use": "both"
+          },
+          "position": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "enc",
+          "kind": "encoder",
+          "data": {
+            "encoder_type": "mimo_link"
+          },
+          "position": {
+            "x": 0,
+            "y": 760
+          }
+        },
+        {
+          "id": "tx",
+          "kind": "transmit",
+          "data": {},
+          "position": {
+            "x": 520,
+            "y": 760
+          }
+        },
+        {
+          "id": "beam",
+          "kind": "transmit_array",
+          "data": {},
+          "position": {
+            "x": 1040,
+            "y": 760
+          }
+        },
+        {
+          "id": "ears",
+          "kind": "array",
+          "data": {
+            "cal": {
+              "source": {
+                "kind": "off"
+              }
+            }
+          },
+          "position": {
+            "x": 520,
+            "y": 0
+          }
+        },
+        {
+          "id": "link",
+          "kind": "processor",
+          "data": {
+            "processor_type": "mimo_link",
+            "settings": {}
+          },
+          "position": {
+            "x": 1040,
+            "y": 0
+          }
+        },
+        {
+          "id": "log",
+          "kind": "decoder_log",
+          "data": {},
+          "position": {
+            "x": 1560,
+            "y": 0
+          }
+        },
+        {
+          "id": "note",
+          "kind": "note",
+          "data": {
+            "text": "## MIMO link\n\nTwo streams at once over two antennas at each end.\n\nWrite a text on the **Encoder** and send it. **Transmit array** puts stream 1 on the beam and stream 2 across it, one antenna per `transmit` lane.\n\n**Array** holds both receive lanes and **MIMO link** takes the streams apart again. `Rank` 2 means the channel carries both. On `Rank` 1 set **Streams** to `One, twice`.\n\nNeeds a radio with two transmit and two receive lanes. A second such radio makes it a real link."
+          },
+          "position": {
+            "x": 0,
+            "y": 1180
+          },
+          "size": {
+            "w": 480,
+            "h": 320
+          }
+        }
+      ],
+      "edges": [
+        {
+          "from": {
+            "node": "enc",
+            "port": "baseband"
+          },
+          "to": {
+            "node": "tx",
+            "port": "baseband"
+          }
+        },
+        {
+          "from": {
+            "node": "tx",
+            "port": "transmit"
+          },
+          "to": {
+            "node": "beam",
+            "port": "transmit"
+          }
+        },
+        {
+          "from": {
+            "node": "beam",
+            "port": "transmit"
+          },
+          "to": {
+            "node": "dev",
+            "port": "transmit"
+          }
+        },
+        {
+          "from": {
+            "node": "beam",
+            "port": "transmit2"
+          },
+          "to": {
+            "node": "dev",
+            "port": "transmit2"
+          }
+        },
+        {
+          "from": {
+            "node": "dev",
+            "port": "iq"
+          },
+          "to": {
+            "node": "ears",
+            "port": "lane"
+          }
+        },
+        {
+          "from": {
+            "node": "dev",
+            "port": "iq2"
+          },
+          "to": {
+            "node": "ears",
+            "port": "lane2"
+          }
+        },
+        {
+          "from": {
+            "node": "ears",
+            "port": "array"
+          },
+          "to": {
+            "node": "link",
+            "port": "array"
+          }
+        },
+        {
+          "from": {
+            "node": "link",
+            "port": "events"
+          },
+          "to": {
+            "node": "log",
+            "port": "events"
+          }
+        }
+      ]
+    },
+    "rack": {
+      "slots": [
+        {
+          "node": "note",
+          "x": 0,
+          "y": 0,
+          "w": 4,
+          "h": 4
+        }
+      ]
+    }
+  },
+  "state": {
+    "version": 2,
+    "devices": [
+      {
+        "node": "dev",
+        "settings": {
+          "center_hz": 433920000,
+          "sample_rate": 1000000
+        }
+      }
+    ],
+    "channels": []
+  }
+}

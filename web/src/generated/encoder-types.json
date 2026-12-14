@@ -32,6 +32,7 @@
           }
         ]
       },
+      "streams": 1,
       "input": "audio",
       "settings": [
         {
@@ -136,6 +137,7 @@
           }
         ]
       },
+      "streams": 1,
       "input": "audio",
       "settings": [
         {
@@ -205,6 +207,7 @@
           }
         ]
       },
+      "streams": 1,
       "input": "audio",
       "settings": [
         {
@@ -275,6 +278,7 @@
           }
         ]
       },
+      "streams": 1,
       "input": "message",
       "message": [
         {
@@ -386,6 +390,7 @@
           }
         ]
       },
+      "streams": 1,
       "input": "message",
       "message": [
         {
@@ -525,6 +530,7 @@
           }
         ]
       },
+      "streams": 1,
       "input": "message",
       "message": [
         {
@@ -630,6 +636,7 @@
           }
         ]
       },
+      "streams": 1,
       "input": "message",
       "message": [
         {
@@ -715,6 +722,7 @@
           }
         ]
       },
+      "streams": 1,
       "input": "message",
       "message": [
         {
@@ -812,6 +820,7 @@
           }
         ]
       },
+      "streams": 1,
       "input": "message",
       "message": [
         {
@@ -909,6 +918,7 @@
           }
         ]
       },
+      "streams": 1,
       "input": "message",
       "message": [
         {
@@ -1299,6 +1309,7 @@
           }
         ]
       },
+      "streams": 1,
       "input": "message",
       "message": [
         {
@@ -1511,6 +1522,106 @@
         "start_hz": -100000.0,
         "stop_hz": 100000.0,
         "sweep_s": 0.01
+      }
+    },
+    {
+      "type_id": "mimo_link",
+      "name": "MIMO link",
+      "summary": "Text bursts on two transmit lanes",
+      "rate_hz": 125000.0,
+      "bandwidth_hz": 103515.625,
+      "mask": {
+        "center_hz": 0.0,
+        "reference_hz": 1035.15625,
+        "points": [
+          {
+            "offset_hz": 0.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 51757.8125,
+            "limit_db": -0.0
+          },
+          {
+            "offset_hz": 77636.71875,
+            "limit_db": -7.0436503622272495
+          },
+          {
+            "offset_hz": 103515.625,
+            "limit_db": -12.041199826559248
+          },
+          {
+            "offset_hz": 155273.4375,
+            "limit_db": -19.084850188786497
+          },
+          {
+            "offset_hz": 207031.25,
+            "limit_db": -24.082399653118497
+          },
+          {
+            "offset_hz": 258789.0625,
+            "limit_db": -27.958800173440753
+          }
+        ]
+      },
+      "streams": 2,
+      "input": "message",
+      "message": [
+        {
+          "key": "text",
+          "label": "Text",
+          "title": "What the burst carries",
+          "control": {
+            "type": "text",
+            "placeholder": "Hello",
+            "optional": false,
+            "secret": false
+          }
+        }
+      ],
+      "settings": [
+        {
+          "key": "streams",
+          "label": "Streams",
+          "title": "What the two transmit lanes carry",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "two",
+                "label": "Two",
+                "title": "Two streams at once: twice the rate"
+              },
+              {
+                "value": "one_twice",
+                "label": "One, twice",
+                "title": "One stream over both antennas: it survives a path fading out"
+              }
+            ]
+          }
+        },
+        {
+          "key": "points",
+          "label": "Points",
+          "title": "Constellation",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "qpsk",
+                "label": "QPSK"
+              },
+              {
+                "value": "qam16",
+                "label": "16-QAM"
+              }
+            ]
+          }
+        }
+      ],
+      "defaults": {
+        "points": "qpsk",
+        "streams": "two"
       }
     }
   ]

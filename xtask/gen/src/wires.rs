@@ -164,6 +164,7 @@ fn wires(port: &PortSpec) -> String {
     let repeat = match port.repeat {
         PortRepeat::Once => "",
         PortRepeat::PerRxStream => ", one per lane",
+        PortRepeat::PerTxStream => ", one per transmit lane",
         PortRepeat::PerLane => ", one per array lane",
     };
     let keeps = if port.keeps.is_empty() {

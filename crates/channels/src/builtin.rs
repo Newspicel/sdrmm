@@ -236,6 +236,7 @@ pub fn encoders() -> Vec<Arc<dyn Encoder>> {
         Arc::new(crate::weak_signal::ft4_encoder()),
         Arc::new(crate::ism::ism_encoder()),
         Arc::new(crate::waveform::waveform_encoder()),
+        Arc::new(crate::mimo_link::mimo_link_encoder()),
     ]
 }
 

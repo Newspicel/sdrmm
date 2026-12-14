@@ -62,6 +62,8 @@ fn listening(frequency_hz: f64, params: ChannelParams) -> ChannelSettings {
 
 fn request(node: &str, source: TransmitSource, frequency_hz: Option<f64>) -> TransmitRequest {
     TransmitRequest {
+        lanes: vec![0],
+        array: None,
         node: node.to_owned(),
         source,
         settings: TransmitSettings {

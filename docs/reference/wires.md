@@ -120,7 +120,7 @@ A radio, a recording or a generator: where a patch starts
 |---|---|---|---|---|
 | `iq` | out | IQ | radio | many, one per lane |
 | `control` | in | Control | run | many. Opens the radio only while a schedule or satellite says so |
-| `transmit` | in | Transmit | What a radio puts on the air | one. The transmitter this radio sends |
+| `transmit` | in | Transmit | What a radio puts on the air | one, one per transmit lane. The transmitter this lane sends |
 
 ### GPS position
 
@@ -304,6 +304,17 @@ Crosses bearings into a position
 | `events` | in | Events | Bearing, VOR | many. Bearings with a known origin |
 | `position` | in | Position | A live fix and the heading it comes with | one. Vehicle to guide on the grid |
 | `events` | out | Events | Bearing fix, Fix, Guidance | many |
+
+### Transmit array
+
+Steers one transmitter across antennas
+
+| Port | Way | Type | Carries | Wires |
+|---|---|---|---|---|
+| `transmit` | in | Transmit | What a radio puts on the air | one. The transmitter to steer |
+| `steer` | in | Bearing | A live bearing that steers an array | one. A direction finder to aim at |
+| `probe` | in | IQ | radio | one. A lane that hears the array, to calibrate it |
+| `transmit` | out | Transmit | What a radio puts on the air | one, one per array lane. One transmit lane per antenna, in antenna order |
 
 ### Transcriber
 
@@ -546,3 +557,12 @@ Aircraft echoes of FM, DAB or DVB-T
 | `tx` | in | Position | A live fix and the heading it comes with | one. GPS node fixed at the transmitter |
 | `truth` | in | Events | ADS-B | many. Tracks with altitude used as truth |
 | `events` | out | Events | Radar, Radar sites | many. Track events |
+
+### MIMO link
+
+Bursts sent on two streams
+
+| Port | Way | Type | Carries | Wires |
+|---|---|---|---|---|
+| `array` | in | Array | One lane per antenna element | one |
+| `events` | out | Events | Broadcast data | many |

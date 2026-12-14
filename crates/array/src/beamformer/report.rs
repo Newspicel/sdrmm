@@ -6,7 +6,6 @@ use super::{BeamMode, BeamformerReading};
 use super::{Beamformer, Path, steered};
 use crate::{ProcessorOutput, stamp_at};
 
-pub const PATTERN_SPAN_DB: f32 = 40.0;
 pub const WEIGHT_FLOOR_DB: f32 = -100.0;
 pub const POWER_FLOOR_DB: f32 = -150.0;
 
@@ -15,14 +14,7 @@ fn db(power: f32) -> f32 {
 }
 
 fn pattern_byte(level: f32) -> u8 {
-    let db = if level > 0.0 {
-        10.0 * level.log10()
-    } else {
-        -PATTERN_SPAN_DB
-    };
-    (255.0 * (1.0 + db / PATTERN_SPAN_DB))
-        .round()
-        .clamp(0.0, 255.0) as u8
+    sdrmm_wire::PatternView::level(level)
 }
 
 impl Beamformer {

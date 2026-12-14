@@ -8,13 +8,12 @@ Already there: a Transmitter node armed by hand, fed by an encoder (NFM, AM, SSB
 Microphone or a channel's audio, APRS, RTTY, PSK and CW text, FT8 and FT4 messages, waveforms,
 ISM pulse trains, plugin encoders), by a channel's baseband or by a lane, on HackRF, AD936x/Pluto,
 Soapy and the virtual radios. Level, timeout, on-air state, occupied width, an emission mask
-readout, a PTT key and VOX included.
+readout, a PTT key and VOX included. A Transmit array steers one transmitter across a
+radio's transmit lanes, with nulls and a probe calibration, and carries the two streams of a
+MIMO link, which an array processor takes apart again.
 
 ### Sources
 - Encoders for the remaining modes, over the frame/bit codec each protocol already owns
-
-### Links
-- Beam-steering CW (TX MIMO)
 
 ### Security research (own DUT, contained link)
 - Rolling-code capture and implementation analysis

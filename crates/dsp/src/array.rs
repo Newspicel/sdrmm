@@ -7,4 +7,5 @@ pub mod doa;
 pub mod manifold;
 pub mod polar;
 pub mod sweep;
+pub mod transmit;
 pub mod xcorr;

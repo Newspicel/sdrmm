@@ -9,6 +9,9 @@ export function amplitudePercent(weights: readonly LaneWeight[]): number[] {
 }
 
 export function weightTitle(lane: number, weight: LaneWeight): string {
+  if (!Number.isFinite(weight.amplitude_db)) {
+    return `L${lane + 1} off`;
+  }
   return `L${lane + 1} ${weight.amplitude_db.toFixed(1)} dB ${Math.round(weight.phase_deg)}°`;
 }
 
