@@ -24,9 +24,10 @@ const TICK: Duration = Duration::from_millis(5);
 const BLOCK_S: f64 = 0.02;
 /// How far live audio runs ahead of real time: its latency, so kept short.
 pub(crate) const LEAD_S: f64 = 0.06;
-/// A message is known whole up front, so it runs further ahead and rides out a scheduler stall
-/// this long without a hole in the burst.
-pub(crate) const MESSAGE_LEAD_S: f64 = 0.2;
+/// A message is known whole up front, so it runs this far ahead. A transmitter holds back a
+/// burst this short until it is whole, and a radio that takes it in one piece sends it without
+/// a hole.
+pub(crate) const MESSAGE_LEAD_S: f64 = 0.5;
 /// Audio held until this much has gathered, so arrival jitter leaves no hole.
 pub(crate) const PREFILL_S: f64 = 0.06;
 /// How long late audio is bridged with silence before the burst ends.
@@ -67,9 +68,9 @@ impl Sink {
     }
 
     /// False once the sink is gone for good.
-    fn push(&mut self, block: &[Sample], keyed: usize) -> bool {
+    fn push(&mut self, block: &[Sample], keyed: usize, lead: usize) -> bool {
         match self {
-            Self::Air(tap) => tap.push(block, keyed),
+            Self::Air(tap) => tap.push(block, keyed, lead),
             Self::Record { tap, at } => {
                 let pushed = tap.push(block, *at, 0.0);
                 *at += block.len() as u64;
@@ -219,14 +220,15 @@ impl Run {
         }
     }
 
+    /// How far a burst of what is being sent runs ahead of real time.
+    const fn lead_s(&self) -> f64 {
+        if self.flowing { LEAD_S } else { MESSAGE_LEAD_S }
+    }
+
     /// How many samples are due at `now`, skipping past a stall too long to catch up. Silence
     /// runs at real time; a burst runs its lead ahead, so it starts with that much in hand.
     fn due(&mut self, now: Instant) -> usize {
-        let lead = match (self.on_air, self.flowing) {
-            (false, _) => 0.0,
-            (true, true) => LEAD_S,
-            (true, false) => MESSAGE_LEAD_S,
-        };
+        let lead = if self.on_air { self.lead_s() } else { 0.0 };
         let elapsed = now.saturating_duration_since(self.started).as_secs_f64();
         let due = ((elapsed + lead) * self.rate) as u64;
         let behind = due.saturating_sub(self.produced);
@@ -251,6 +253,7 @@ impl Run {
         self.block.resize(want * streams, Sample::new(0.0, 0.0));
         let keyed = self.tx.generate(&mut self.block) / streams;
         self.block[keyed * streams..].fill(Sample::new(0.0, 0.0));
+        let lead = (self.lead_s() * self.rate) as usize;
         if self.flowing {
             self.voiced -= keyed as i64;
         }
@@ -262,7 +265,7 @@ impl Run {
         self.on_air = keyed == want;
         let block = &self.block;
         self.sinks
-            .retain_mut(|sink| sink.push(block, keyed * streams));
+            .retain_mut(|sink| sink.push(block, keyed * streams, lead));
         self.produced += want as u64;
         self.shared.produced.store(self.produced, Ordering::Relaxed);
         let full = ((BLOCK_S * self.rate) as usize).max(1) * 4;

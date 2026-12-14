@@ -30,6 +30,7 @@ pub(crate) fn assess(
     center_hz: f64,
     rate: f64,
     gain_db: Option<f64>,
+    trim_db: &[f64],
     keeps_phase: bool,
 ) -> Option<WarmUse> {
     let same_lanes = record.lanes == lanes && record.solution.len() == lanes.len();
@@ -41,7 +42,10 @@ pub(crate) fn assess(
         (None, None) => true,
         _ => false,
     };
-    if !(same_lanes && same_rate && near && same_gain) {
+    let trim = |trims: &[f64], lane: usize| trims.get(lane).copied().unwrap_or(0.0);
+    let same_trim = (0..lanes.len())
+        .all(|lane| (trim(&record.trim_db, lane) - trim(trim_db, lane)).abs() <= WARM_GAIN_DB);
+    if !(same_lanes && same_rate && near && same_gain && same_trim) {
         return None;
     }
     Some(WarmUse {
@@ -58,6 +62,7 @@ pub(crate) fn assess(
 pub(crate) fn record(
     lanes: &[LaneKey],
     band: &Band,
+    trim_db: &[f64],
     source: CalSourceKind,
     solution: &SolveSummary,
     delays: &[f64],
@@ -72,6 +77,7 @@ pub(crate) fn record(
         center_hz: band.center_hz,
         sample_rate: band.sample_rate,
         gain_db: band.gain_db,
+        trim_db: trim_db.to_vec(),
         source,
         keeps_phase: band.keeps_phase,
         solved_at: format!("{:.3}", jiff::Timestamp::now()),
@@ -145,6 +151,7 @@ mod tests {
                 gain_db: Some(30.0),
                 keeps_phase,
             },
+            &[],
             CalSourceKind::Noise,
             &summary(5),
             &delays,
@@ -161,6 +168,7 @@ mod tests {
             434.5e6,
             KRAKEN_RATE,
             Some(30.2),
+            &[],
             false,
         );
         assert_eq!(
@@ -179,6 +187,7 @@ mod tests {
             433.92e6,
             KRAKEN_RATE,
             Some(30.0),
+            &[],
             false,
         );
         assert_eq!(warm.map(|warm| warm.equaliser), Some(false));
@@ -189,24 +198,51 @@ mod tests {
         let stored = solved(868e6, false, true);
         let lanes = keys("kraken:1000", 5);
         assert_eq!(
-            assess(&stored, &lanes, 433.92e6, KRAKEN_RATE, Some(30.0), false),
+            assess(
+                &stored,
+                &lanes,
+                433.92e6,
+                KRAKEN_RATE,
+                Some(30.0),
+                &[],
+                false
+            ),
             None
         );
         assert_eq!(
-            assess(&stored, &lanes, 868e6 + 5e6, KRAKEN_RATE, Some(30.0), false),
+            assess(
+                &stored,
+                &lanes,
+                868e6 + 5e6,
+                KRAKEN_RATE,
+                Some(30.0),
+                &[],
+                false
+            ),
             None
         );
-        assert!(assess(&stored, &lanes, 868e6 + 4e6, KRAKEN_RATE, Some(30.0), false).is_some());
+        assert!(
+            assess(
+                &stored,
+                &lanes,
+                868e6 + 4e6,
+                KRAKEN_RATE,
+                Some(30.0),
+                &[],
+                false
+            )
+            .is_some()
+        );
         assert_eq!(
-            assess(&stored, &lanes, 868e6, 2_048_000.0, Some(30.0), false),
+            assess(&stored, &lanes, 868e6, 2_048_000.0, Some(30.0), &[], false),
             None
         );
         assert_eq!(
-            assess(&stored, &lanes, 868e6, KRAKEN_RATE, Some(31.0), false),
+            assess(&stored, &lanes, 868e6, KRAKEN_RATE, Some(31.0), &[], false),
             None
         );
         assert_eq!(
-            assess(&stored, &lanes, 868e6, KRAKEN_RATE, None, false),
+            assess(&stored, &lanes, 868e6, KRAKEN_RATE, None, &[], false),
             None
         );
         assert_eq!(
@@ -216,6 +252,7 @@ mod tests {
                 868e6,
                 KRAKEN_RATE,
                 Some(30.0),
+                &[],
                 false
             ),
             None
@@ -223,21 +260,66 @@ mod tests {
         let mut swapped = keys("kraken:1000", 5);
         swapped.swap(1, 2);
         assert_eq!(
-            assess(&stored, &swapped, 868e6, KRAKEN_RATE, Some(30.0), false),
+            assess(
+                &stored,
+                &swapped,
+                868e6,
+                KRAKEN_RATE,
+                Some(30.0),
+                &[],
+                false
+            ),
             None
         );
+    }
+
+    #[test]
+    fn a_record_solved_under_other_trims_is_ignored() {
+        let lanes = keys("kraken:1000", 5);
+        let band = Band {
+            center_hz: 100e6,
+            sample_rate: KRAKEN_RATE,
+            gain_db: Some(30.0),
+            keeps_phase: false,
+        };
+        let trimmed = record(
+            &lanes,
+            &band,
+            &[0.0, -12.0],
+            CalSourceKind::Noise,
+            &summary(5),
+            &[0.0; 5],
+            &[],
+        );
+        assert_eq!(trimmed.trim_db, [0.0, -12.0]);
+        let assess = |trim_db: &[f64]| {
+            assess(
+                &trimmed,
+                &lanes,
+                100e6,
+                KRAKEN_RATE,
+                Some(30.0),
+                trim_db,
+                false,
+            )
+            .is_some()
+        };
+        assert!(assess(&[0.0, -12.0]));
+        assert!(assess(&[0.0, -12.0, 0.0]), "no trim is a trim of nothing");
+        assert!(!assess(&[]));
+        assert!(!assess(&[0.0, -12.0, 3.0]));
     }
 
     #[test]
     fn phase_keeping_hardware_warms_phase() {
         let lanes = keys("kraken:1000", 5);
         let keeping = solved(100e6, true, false);
-        let warm = assess(&keeping, &lanes, 100e6, KRAKEN_RATE, Some(30.0), true);
+        let warm = assess(&keeping, &lanes, 100e6, KRAKEN_RATE, Some(30.0), &[], true);
         assert_eq!(warm.map(|warm| warm.phase), Some(true));
-        let warm = assess(&keeping, &lanes, 100e6, KRAKEN_RATE, Some(30.0), false);
+        let warm = assess(&keeping, &lanes, 100e6, KRAKEN_RATE, Some(30.0), &[], false);
         assert_eq!(warm.map(|warm| warm.phase), Some(false));
         let losing = solved(100e6, false, false);
-        let warm = assess(&losing, &lanes, 100e6, KRAKEN_RATE, Some(30.0), true);
+        let warm = assess(&losing, &lanes, 100e6, KRAKEN_RATE, Some(30.0), &[], true);
         assert_eq!(warm.map(|warm| warm.phase), Some(false));
     }
 

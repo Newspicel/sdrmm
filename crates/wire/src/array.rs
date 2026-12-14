@@ -19,6 +19,7 @@ pub const DEFAULT_CAL_BANDWIDTH_HZ: f64 = 20_000.0;
 pub const MAX_CAL_OFFSET_HZ: f64 = 50_000_000.0;
 pub const MIN_ARRAY_GAIN_DB: f64 = -20.0;
 pub const MAX_ARRAY_GAIN_DB: f64 = 80.0;
+pub const MAX_ARRAY_TRIM_DB: f64 = 60.0;
 pub const EQ_POINTS: usize = 64;
 pub const MAX_CAL_RECORDS_PER_ARRAY: usize = 200;
 
@@ -434,18 +435,40 @@ impl ArrayNode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct ArrayTune {
     pub center_hz: f64,
     pub gain: ArrayGain,
+    /// Each lane's gain against `gain`, in lane order. A lane past the end has none. Lanes of
+    /// a radio with one gain for all its lanes take the trim of the first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trim_db: Vec<f64>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+impl ArrayTune {
+    #[must_use]
+    pub fn problem(&self) -> Option<&'static str> {
+        let trimmed = |trim: &f64| (-MAX_ARRAY_TRIM_DB..=MAX_ARRAY_TRIM_DB).contains(trim);
+        self.gain.problem().or_else(|| {
+            (self.trim_db.len() > MAX_ARRAY_LANES as usize || !self.trim_db.iter().all(trimmed))
+                .then_some("Trim out of range")
+        })
+    }
+
+    #[must_use]
+    pub fn trim(&self, lane: usize) -> f64 {
+        self.trim_db.get(lane).copied().unwrap_or(0.0)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct ArrayTuneRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub center_hz: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gain: Option<ArrayGain>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim_db: Option<Vec<f64>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -741,6 +764,8 @@ pub struct ArrayStatus {
     pub sample_rate: f64,
     pub tuning: ArrayTuningMode,
     pub gain: ArrayGain,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trim_db: Vec<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gain_db: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -803,6 +828,8 @@ pub struct ArrayCalRecord {
     pub sample_rate: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gain_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trim_db: Vec<f64>,
     pub source: CalSourceKind,
     pub keeps_phase: bool,
     pub solved_at: String,

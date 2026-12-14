@@ -44,6 +44,9 @@ const RISE: f32 = 4.0;
 const RISE_WINDOW_S: f64 = 0.01;
 const MEASURE_S: f64 = 0.1;
 const DEAF: Duration = Duration::from_secs(2);
+/// How often a calibration is measured before a radio that keeps running dry, or a reading
+/// that keeps moving, ends it.
+const TRIES: u8 = 3;
 const PROBE_RING_S: f64 = 0.5;
 const PROBE_WIDTH_HZ: f64 = 20_000.0;
 /// The source rate over the pilot tone's distance from the carrier.
@@ -68,10 +71,11 @@ enum Fault {
     ProbeLost,
     Interrupted,
     Unsteady,
+    Starved,
 }
 
 impl Fault {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::None,
         Self::Nulls,
         Self::NullInBeam,
@@ -81,6 +85,7 @@ impl Fault {
         Self::ProbeLost,
         Self::Interrupted,
         Self::Unsteady,
+        Self::Starved,
     ];
 
     fn of(code: u8) -> Self {
@@ -101,6 +106,7 @@ impl Fault {
             Self::ProbeLost => Some("The probe lane stopped"),
             Self::Interrupted => Some("Calibration interrupted"),
             Self::Unsteady => Some("The probe's reading was not steady"),
+            Self::Starved => Some("The radio ran out of samples"),
         }
     }
 
@@ -175,6 +181,8 @@ pub(crate) struct BeamShared {
     fault: AtomicU8,
     cal_fault: AtomicU8,
     calibrated: AtomicBool,
+    /// What the last calibration measured of every chain, while `calibrated` holds.
+    chains: [AtomicU64; MAX_ORDER],
     /// The calibration stretch under way, counted from one. Zero while none runs.
     step: AtomicU32,
 }
@@ -188,6 +196,7 @@ impl Default for BeamShared {
             fault: AtomicU8::new(0),
             cal_fault: AtomicU8::new(0),
             calibrated: AtomicBool::new(false),
+            chains: Default::default(),
             step: AtomicU32::new(0),
         }
     }
@@ -219,6 +228,24 @@ fn load(slots: &[AtomicU64], elements: usize) -> WeightSet {
 }
 
 impl BeamShared {
+    fn keep(&self, chains: &[Sample; MAX_ORDER]) {
+        for (slot, chain) in self.chains.iter().zip(chains) {
+            slot.store(pack(*chain), Ordering::Relaxed);
+        }
+        self.calibrated.store(true, Ordering::Release);
+    }
+
+    /// The chains a calibration left here, for the beam that takes this state over.
+    fn kept(&self) -> Option<[Sample; MAX_ORDER]> {
+        self.calibrated.load(Ordering::Acquire).then(|| {
+            let mut chains = [ONE; MAX_ORDER];
+            for (chain, slot) in chains.iter_mut().zip(&self.chains) {
+                *chain = unpack(slot.load(Ordering::Relaxed));
+            }
+            chains
+        })
+    }
+
     fn publish(&self, weights: &WeightSet, drive: &WeightSet, azimuth_deg: f64, fault: Fault) {
         store(&self.weights, weights);
         store(&self.drive, drive);
@@ -237,6 +264,7 @@ pub(crate) struct BeamSeen {
 }
 
 /// The control plane's side of a beam: enough to draw what the worker radiates.
+#[derive(Clone)]
 pub(crate) struct BeamView {
     node: String,
     lanes: Vec<u32>,
@@ -257,6 +285,20 @@ impl BeamView {
     pub(crate) fn follow(&mut self, aim: &BeamAim) {
         self.manifold = aim.manifold.clone();
         self.nulls_deg = aim.nulls_deg();
+    }
+
+    /// What this beam leaves a later one of `node` on the same `lanes` and antennas: the
+    /// chains it measured hold for as long as the layout does. A calibration cut short by the
+    /// disarm is not carried on.
+    pub(crate) fn hand_down(&self, node: &str, lanes: &[u32], aim: &BeamAim) -> Arc<BeamShared> {
+        if self.node != node || self.lanes != lanes || self.manifold != aim.manifold {
+            return Arc::default();
+        }
+        self.shared.step.store(0, Ordering::Relaxed);
+        self.shared
+            .cal_fault
+            .store(Fault::None as u8, Ordering::Relaxed);
+        self.shared.clone()
     }
 
     pub(crate) fn seen(&self) -> BeamSeen {
@@ -385,6 +427,9 @@ struct Calibration {
     /// How long the probe took to follow the array, once the first antenna showed it.
     delay: Option<Duration>,
     powers: [f32; MAX_STEPS],
+    tries: u8,
+    /// How often the radio had run dry when this measurement began.
+    dry: u64,
 }
 
 enum Surveyed {
@@ -395,6 +440,19 @@ enum Surveyed {
 }
 
 impl Calibration {
+    /// Starts the measurement over, the radio having run dry `dry` times by now.
+    fn again(&mut self, dry: u64) {
+        let now = Instant::now();
+        self.tries += 1;
+        self.dry = dry;
+        self.step = 0;
+        self.since = now;
+        self.heard = now;
+        self.delay = None;
+        self.powers = [0.0; MAX_STEPS];
+        self.meter.reset();
+    }
+
     /// How long a stretch runs before the probe is believed. The silent stretch has nothing to
     /// show the delay, so it waits a fixed time; the first antenna then shows it, and every
     /// later stretch waits that out with room to spare.
@@ -490,7 +548,7 @@ impl Beam {
             steer,
             steer_seen: 0,
             heard: None,
-            measured: None,
+            measured: shared.kept(),
             placed: None,
             cal: None,
             shared,
@@ -645,6 +703,7 @@ impl Beam {
         probe: ProbeFeed,
         freq_hz: f64,
         rates: Rates,
+        dry: u64,
         ramp: &mut WeightRamp,
     ) {
         let ProbeFeed { ring, band } = probe;
@@ -679,6 +738,8 @@ impl Beam {
             heard: now,
             delay: None,
             powers: [0.0; MAX_STEPS],
+            tries: 1,
+            dry,
         });
         self.shared.cal_fault.store(0, Ordering::Relaxed);
         self.pilot(rates.radio, ramp);
@@ -714,31 +775,62 @@ impl Beam {
             .store(cal.step as u32 + 1, Ordering::Relaxed);
     }
 
-    /// Takes in what the probe heard. True while the calibration still runs.
-    pub(crate) fn survey(&mut self, freq_hz: f64, radio_rate: f64, ramp: &mut WeightRamp) -> bool {
+    /// Takes in what the probe heard. True while the pilot is still needed on the air.
+    pub(crate) fn survey(&mut self, radio_rate: f64, ramp: &mut WeightRamp) -> bool {
         let steps = rev_steps(self.elements());
         let Some(cal) = &mut self.cal else {
             return false;
         };
+        if cal.step >= steps {
+            return false;
+        }
         match cal.survey(steps) {
             Surveyed::Running => true,
             Surveyed::Next => {
                 self.pilot(radio_rate, ramp);
                 true
             }
-            Surveyed::Done => {
-                let fault = match self.chains(freq_hz) {
-                    Ok(chains) => {
-                        self.measured = Some(chains);
-                        self.shared.calibrated.store(true, Ordering::Relaxed);
-                        Fault::None
-                    }
-                    Err(fault) => fault,
-                };
-                self.end(fault)
-            }
+            Surveyed::Done => false,
             Surveyed::Failed(fault) => self.end(fault),
         }
+    }
+
+    /// Settles a calibration whose stretches are all in, once the pilot is off the air and the
+    /// radio has run dry `dry` times. A hole in the pilot spoils a reading without always
+    /// showing in it, so a calibration the radio ran dry in is measured again, and so is one
+    /// whose readings moved.
+    pub(crate) fn conclude(
+        &mut self,
+        freq_hz: f64,
+        radio_rate: f64,
+        dry: u64,
+        ramp: &mut WeightRamp,
+    ) {
+        let steps = rev_steps(self.elements());
+        let Some(cal) = &mut self.cal else {
+            return;
+        };
+        if cal.step < steps {
+            return;
+        }
+        let (starved, tries) = (dry != cal.dry, cal.tries);
+        let fault = match self.chains(freq_hz) {
+            _ if starved => Fault::Starved,
+            Ok(chains) => {
+                self.measured = Some(chains);
+                self.shared.keep(&chains);
+                Fault::None
+            }
+            Err(fault) => fault,
+        };
+        if let (Fault::Starved | Fault::Unsteady, Some(cal)) = (fault, &mut self.cal)
+            && tries < TRIES
+        {
+            cal.again(dry);
+            self.pilot(radio_rate, ramp);
+            return;
+        }
+        self.end(fault);
     }
 
     fn chains(&self, freq_hz: f64) -> Result<[Sample; MAX_ORDER], Fault> {

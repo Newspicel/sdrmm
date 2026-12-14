@@ -21,6 +21,8 @@ const SENT_HZ: f64 = 446_000_000.0;
 /// Where the array test sends. The virtual radios share one ether, and a calibration must not
 /// hear another test's transmitter.
 const BEAMED_HZ: f64 = 433_500_000.0;
+/// Where the test of a kept calibration sends, clear of the other array test.
+const KEPT_HZ: f64 = 438_500_000.0;
 const WAIT: Duration = Duration::from_secs(15);
 /// Longer than a transmitter takes to find its feed ended.
 const NOTICED: Duration = Duration::from_millis(400);
@@ -292,6 +294,77 @@ async fn an_array_drives_both_lanes_of_a_radio_turns_and_calibrates_on_a_probe()
     assert_eq!(done.error, None);
     assert!(done.calibrated);
     keeps_sending(&engine, ds, "after calibrating").await;
+
+    engine.remove_device_set(source).expect("source closed");
+    engine.remove_device_set(ds).expect("closed");
+}
+
+#[tokio::test]
+async fn a_calibration_outlives_a_disarm_until_the_antennas_are_laid_out_anew() {
+    let engine = engine();
+    let source = radio(&engine, "virtual:band", HEARD_HZ);
+    let ds = radio(&engine, "virtual:transceiver", KEPT_HZ - 200_000.0);
+    let channel = engine
+        .add_channel(source, 0, listening(nfm()))
+        .expect("the channel that is sent");
+    let request = |params: sdrmm_wire::TransmitArrayParams| TransmitRequest {
+        node: "tx".to_owned(),
+        source: TransmitSource::Channel {
+            device_set: source,
+            channel,
+        },
+        settings: TransmitSettings {
+            frequency_hz: Some(KEPT_HZ),
+            ..TransmitSettings::default()
+        },
+        lanes: vec![0, 1],
+        array: Some(TransmitBeam {
+            node: "beam".to_owned(),
+            params,
+            steer_from: None,
+            probe: Some((ds, 1)),
+        }),
+    };
+    let laid_out = sdrmm_wire::TransmitArrayParams::default();
+    engine
+        .arm_transmitter(ds, &request(laid_out.clone()))
+        .expect("armed");
+    keeps_sending(&engine, ds, "through the array").await;
+    engine.calibrate_transmit_array(ds, "tx").expect("asked");
+    until_array(&engine, ds, "started calibrating", |beam| {
+        beam.calibrating.is_some()
+    })
+    .await;
+    let measured = until_array(&engine, ds, "calibrated", |beam| beam.calibrating.is_none()).await;
+    assert!(measured.calibrated, "{measured:?}");
+
+    engine.disarm_transmitter(ds, "tx").expect("disarmed");
+    engine
+        .arm_transmitter(ds, &request(laid_out.clone()))
+        .expect("armed again");
+    let kept = until_array(&engine, ds, "pointed", |array| {
+        array.beam.steer_deg.is_some()
+    })
+    .await;
+    assert!(kept.calibrated, "{kept:?}");
+    assert_eq!(kept.beam.weights, measured.beam.weights);
+
+    engine.disarm_transmitter(ds, "tx").expect("disarmed");
+    let moved = sdrmm_wire::TransmitArrayParams {
+        geometry: sdrmm_wire::ArrayGeometry::Ula {
+            spacing_m: 1.0,
+            axis_deg: 90.0,
+        },
+        ..laid_out
+    };
+    engine
+        .arm_transmitter(ds, &request(moved))
+        .expect("armed on a new layout");
+    let anew = until_array(&engine, ds, "pointed", |array| {
+        array.beam.steer_deg.is_some()
+    })
+    .await;
+    assert!(!anew.calibrated, "{anew:?}");
 
     engine.remove_device_set(source).expect("source closed");
     engine.remove_device_set(ds).expect("closed");

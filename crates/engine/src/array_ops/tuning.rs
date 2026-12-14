@@ -61,14 +61,16 @@ impl Engine {
         let (current, cal) = {
             let inner = self.lock();
             let state = find(&inner, node)?;
-            (state.tune, state.spec.settings.cal)
+            (state.tune.clone(), state.spec.settings.cal)
         };
         let tune = ArrayTune {
             center_hz: request.center_hz.unwrap_or(current.center_hz),
             gain: request.gain.unwrap_or(current.gain),
+            trim_db: request.trim_db.unwrap_or(current.trim_db),
         };
         check_tune(&tune, &cal)?;
-        self.retune(node, tune, tune.gain)
+        let kept = tune.gain;
+        self.retune(node, tune, kept)
     }
 
     pub(crate) fn step_array_gain(&self, node: &str, db: f64) -> Result<(), EngineError> {
@@ -77,13 +79,13 @@ impl Engine {
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(TryLockError::WouldBlock) => return Err(EngineError::Array(ArrayFailure::Busy)),
         };
-        let current = find(&self.lock(), node)?.tune;
+        let current = find(&self.lock(), node)?.tune.clone();
         if current.gain != ArrayGain::Auto {
             return Ok(());
         }
         let step = ArrayTune {
-            center_hz: current.center_hz,
             gain: ArrayGain::Manual { db },
+            ..current
         };
         self.retune(node, step, ArrayGain::Auto)
     }
@@ -107,15 +109,13 @@ impl Engine {
         {
             let mut inner = self.lock();
             let state = find_mut(&mut inner, node)?;
-            state.tune = ArrayTune {
-                center_hz: tune.center_hz,
-                gain: kept,
-            };
+            let center_hz = tune.center_hz;
+            state.tune = ArrayTune { gain: kept, ..tune };
             if let Some(db) = plan.gain_db {
                 state.board.control().gain_db = Some(db);
             }
             let frame = LiveFrame {
-                center_hz: tune.center_hz,
+                center_hz,
                 lane_centers_hz: plan.lane_centers_hz,
                 ..state.frame.clone()
             };

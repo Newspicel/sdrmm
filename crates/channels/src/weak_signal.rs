@@ -193,8 +193,8 @@ impl Mode {
     /// Where a burst starts, ramp included, that reads as on time.
     fn nominal_start_s(self) -> f64 {
         match self {
-            Self::Ft8 => FTX_ON_TIME_S - FT8.lead_s(),
-            Self::Ft4 => FTX_ON_TIME_S - FT4.lead_s(),
+            Self::Ft8 => FTX_ON_TIME_S - ftx::FT8.lead_s(),
+            Self::Ft4 => FTX_ON_TIME_S - ftx::FT4.lead_s(),
             Self::Js8 => 0.5,
             Self::Wspr | Self::Jt65 | Self::Jt9 => 1.0,
             Self::Msk144 => 0.0,

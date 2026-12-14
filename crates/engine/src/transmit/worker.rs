@@ -1,7 +1,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -32,12 +32,14 @@ type Sample = Complex<f32>;
 const TICK: Duration = Duration::from_millis(5);
 const BLOCK_S: f64 = 0.02;
 const PREFILL_S: f64 = 0.06;
-/// What an encoder's burst must have in hand before it starts. An encoder runs its lead ahead
-/// of real time, so this fills at once; without it a start caught between two of its blocks
-/// leaves the radio dry until the next one arrives.
-const KEYED_PREFILL_S: f64 = 0.04;
+/// The share of an encoder's lead a burst must have in hand before it starts, unless it is
+/// already whole. An encoder runs its lead ahead of real time, so this fills at once; without
+/// it a start caught between two of its blocks leaves the radio dry until the next arrives.
+const HELD_SHARE: f64 = 2.0 / 3.0;
 const TAIL_S: f64 = 0.005;
 const FEED_RING_S: f64 = 0.5;
+/// Room for a message's lead and the blocks made while the transmitter still holds it back.
+const ENCODED_RING_S: f64 = 1.0;
 const FEED_RING_MIN: usize = 1 << 16;
 const HANG: Duration = Duration::from_millis(120);
 const WRITE_TIMEOUT: Duration = Duration::from_millis(100);
@@ -282,18 +284,21 @@ pub(crate) fn feed_for_tests(
 pub(crate) struct AirTap {
     samples: Producer<Sample>,
     keyed: Arc<AtomicBool>,
+    lead: Arc<AtomicUsize>,
     shared: Arc<TxShared>,
 }
 
 impl AirTap {
     /// Hands over the first `keyed` samples of `block`; fewer than all of them ends the burst.
-    /// False once the transmitter is gone.
+    /// `lead` is how many samples of each stream the encoder runs this burst ahead of real
+    /// time. False once the transmitter is gone.
     #[must_use]
-    pub(crate) fn push(&mut self, block: &[Sample], keyed: usize) -> bool {
+    pub(crate) fn push(&mut self, block: &[Sample], keyed: usize, lead: usize) -> bool {
         if self.samples.is_abandoned() {
             return false;
         }
         if keyed > 0 {
+            self.lead.store(lead, Ordering::Relaxed);
             self.keyed.store(true, Ordering::Release);
             if self.samples.push_entire_slice(&block[..keyed]).is_err() {
                 self.shared.underruns.fetch_add(1, Ordering::Relaxed);
@@ -309,12 +314,14 @@ impl AirTap {
 /// A transmitter fed by an encoder running at `rate`.
 pub(crate) fn encoded(rate: f64, streams: usize, shared: &Arc<TxShared>) -> (AirTap, Source) {
     let streams = streams.max(1);
-    let capacity = ((rate * FEED_RING_S) as usize).max(FEED_RING_MIN) * streams;
+    let capacity = ((rate * ENCODED_RING_S) as usize).max(FEED_RING_MIN) * streams;
     let (producer, consumer) = RingBuffer::new(capacity);
     let keyed = Arc::new(AtomicBool::new(false));
+    let lead = Arc::new(AtomicUsize::new(0));
     let tap = AirTap {
         samples: producer,
         keyed: keyed.clone(),
+        lead: lead.clone(),
         shared: shared.clone(),
     };
     (
@@ -323,6 +330,7 @@ pub(crate) fn encoded(rate: f64, streams: usize, shared: &Arc<TxShared>) -> (Air
             ring: consumer,
             rate,
             keyed,
+            lead,
             streams,
         },
     )
@@ -358,6 +366,8 @@ pub(crate) enum Source {
         ring: Consumer<Sample>,
         rate: f64,
         keyed: Arc<AtomicBool>,
+        /// How far ahead of real time the encoder runs the burst it keys, in samples a stream.
+        lead: Arc<AtomicUsize>,
         /// The streams the ring carries, a frame of one sample each at a time.
         streams: usize,
     },
@@ -414,12 +424,13 @@ impl Source {
         match self {
             Self::Encoded {
                 ring,
-                rate,
                 keyed,
+                lead,
                 streams,
+                ..
             } => {
-                let prefill = (KEYED_PREFILL_S * *rate) as usize * *streams;
-                let begun = keyed.load(Ordering::Acquire) && ring.slots() < prefill;
+                let held = (lead.load(Ordering::Relaxed) as f64 * HELD_SHARE) as usize * *streams;
+                let begun = keyed.load(Ordering::Acquire) && ring.slots() < held;
                 if !on_air && begun && !ring.is_abandoned() {
                     return 0;
                 }
@@ -452,6 +463,8 @@ pub(super) fn read(ring: &mut Consumer<Sample>, out: &mut [Sample]) -> usize {
 
 struct Burst {
     started: Instant,
+    /// When the radio had the first of it.
+    taken: Option<Instant>,
     produced: u64,
     fed: Instant,
     peak: f32,
@@ -569,6 +582,10 @@ pub(crate) struct Worker {
     gain: f32,
     frequency: f64,
     burst: Option<Burst>,
+    /// Until when the radio still sends what a finished burst handed it.
+    airing: Option<Instant>,
+    /// How many of the source's samples the radio takes in one piece.
+    whole: usize,
     baseband: Vec<Sample>,
     /// What a source of several streams hands over, before it is taken apart.
     frames: Vec<Sample>,
@@ -601,6 +618,8 @@ impl Worker {
             gain: 1.0,
             frequency: 0.0,
             burst: None,
+            airing: None,
+            whole: 0,
             baseband: Vec::new(),
             frames: Vec::new(),
             out: Vec::new(),
@@ -735,7 +754,8 @@ impl Worker {
             source: self.source.rate(),
             radio: self.radio.sample_rate,
         };
-        beam.calibrate(probe, self.frequency, rates, &mut fan.ramp);
+        let dry = self.shared.radio_underflows.load(Ordering::Relaxed);
+        beam.calibrate(probe, self.frequency, rates, dry, &mut fan.ramp);
     }
 
     /// Where it sends: on a satellite's uplink, else its own frequency, else where its source
@@ -826,6 +846,9 @@ impl Worker {
             .store(self.radio.sample_rate.to_bits(), Ordering::Relaxed);
         self.duc = None;
         self.meter = self.fresh_meter(source_rate);
+        self.whole = (self.stream.whole().as_secs_f64() * source_rate) as usize;
+        self.baseband
+            .reserve(self.whole.saturating_sub(self.baseband.len()));
         let (streams, lanes) = (
             self.source.streams(),
             self.fan.as_ref().map_or(1, |fan| fan.lanes.len()),
@@ -890,6 +913,9 @@ impl Worker {
                 );
             }
         }
+        if self.airing() {
+            return Ok(false);
+        }
         if self.beam.as_ref().is_some_and(Beam::calibrating) {
             return self.pilot();
         }
@@ -897,12 +923,16 @@ impl Worker {
         let want = if self.burst.is_some() {
             4 * block
         } else {
-            block
+            block.max(self.whole)
         };
         let got = self.fill(want);
         if got > 0 {
-            self.send(got, true)?;
+            let last = self.source.over(Instant::now());
+            self.send(got, true, last)?;
             self.ramp(got);
+            if last {
+                return Ok(true);
+            }
         }
         let Some(fed) = self.burst.as_ref().map(|burst| burst.fed) else {
             return Ok(false);
@@ -939,6 +969,33 @@ impl Worker {
         got
     }
 
+    /// True while the radio still sends what a finished burst handed it. A burst in hand goes
+    /// to the radio faster than the radio sends it.
+    fn airing(&mut self) -> bool {
+        let Some(until) = self.airing else {
+            return false;
+        };
+        if Instant::now() < until {
+            return true;
+        }
+        self.airing = None;
+        self.shared.on_air.store(false, Ordering::Release);
+        false
+    }
+
+    /// Lets go of the burst the radio has all of: off the air once the radio has sent it.
+    fn hand_over(&mut self) {
+        let rate = self.source.rate().max(1.0);
+        let until = self.burst.take().and_then(|burst| {
+            let length = Duration::from_secs_f64(burst.produced as f64 / rate + TAIL_S);
+            burst.taken.map(|taken| taken + length)
+        });
+        self.airing = until.filter(|until| *until > Instant::now());
+        if self.airing.is_none() {
+            self.shared.on_air.store(false, Ordering::Release);
+        }
+    }
+
     /// Ends a burst that outlasted the timeout, and the transmitter with it.
     fn keep_time(&mut self) -> Result<(), String> {
         let limit = Duration::from_secs(u64::from(self.settings.timeout_s));
@@ -964,10 +1021,14 @@ impl Worker {
         let (Some(beam), Some(fan)) = (&mut self.beam, &mut self.fan) else {
             return Ok(false);
         };
-        if !beam.survey(self.frequency, self.radio.sample_rate, &mut fan.ramp) {
+        if !beam.survey(self.radio.sample_rate, &mut fan.ramp) {
             self.pilot = None;
             if self.burst.is_some() {
                 self.end_burst()?;
+            }
+            let dry = self.shared.radio_underflows.load(Ordering::Relaxed);
+            if let (Some(beam), Some(fan)) = (&mut self.beam, &mut self.fan) {
+                beam.conclude(self.frequency, self.radio.sample_rate, dry, &mut fan.ramp);
             }
             return Ok(true);
         }
@@ -982,19 +1043,22 @@ impl Worker {
         }
         self.baseband.resize(owed, Sample::new(0.0, 0.0));
         pilot.fill(&mut self.baseband);
-        self.send(owed, false)?;
+        self.send(owed, false, false)?;
         self.keep_time()?;
         Ok(true)
     }
 
     /// Sends the first `got` samples of the baseband, and with `layered` of every layer too.
-    fn send(&mut self, got: usize, layered: bool) -> Result<(), String> {
+    /// With `last` they end the burst, and the converter's tail goes out in the same piece.
+    fn send(&mut self, got: usize, layered: bool, last: bool) -> Result<(), String> {
         let now = Instant::now();
+        let span = got + if last { self.tail() } else { 0 };
         let burst = self.burst.get_or_insert_with(|| {
             self.shared.on_air.store(true, Ordering::Release);
             self.shared.bursts.fetch_add(1, Ordering::Relaxed);
             Burst {
                 started: now,
+                taken: None,
                 produced: 0,
                 fed: now,
                 peak: 0.0,
@@ -1014,23 +1078,43 @@ impl Worker {
                 *sample *= self.gain;
                 burst.peak = burst.peak.max(sample.norm());
             }
-            duc.process(&layer.baseband[..got], &mut layer.out);
+            layer.baseband.truncate(got);
+            layer.baseband.resize(span, Sample::new(0.0, 0.0));
+            duc.process(&layer.baseband, &mut layer.out);
+            if last {
+                duc.reset();
+            }
         }
         self.shared
             .peak
             .store(burst.peak.to_bits(), Ordering::Relaxed);
         self.meter.push(&self.baseband[..got]);
-        if self.meter.blocks() >= MEASURE_BLOCKS {
+        if last || self.meter.blocks() >= MEASURE_BLOCKS {
             self.measure();
         }
+        self.baseband.truncate(got);
+        self.baseband.resize(span, Sample::new(0.0, 0.0));
         if let Some(duc) = &mut self.duc {
-            duc.process(&self.baseband[..got], &mut self.out);
+            duc.process(&self.baseband, &mut self.out);
+            if last {
+                duc.reset();
+            }
         }
-        let written = self.put(false);
+        let written = self.put(last);
+        let taken = Instant::now();
         if let Some(burst) = &mut self.burst {
-            burst.fed = Instant::now();
+            burst.fed = taken;
+            burst.taken.get_or_insert(taken);
+        }
+        if last {
+            self.hand_over();
         }
         written
+    }
+
+    /// How many samples of silence run the converter's tail out.
+    fn tail(&self) -> usize {
+        (TAIL_S * self.source.rate()) as usize
     }
 
     /// Hands the radio what the converter made: as it is, or weighed onto every lane.
@@ -1066,8 +1150,7 @@ impl Worker {
     /// the burst is over.
     fn end_burst(&mut self) -> Result<(), String> {
         self.measure();
-        self.burst = None;
-        let tail = (TAIL_S * self.source.rate()) as usize;
+        let tail = self.tail();
         self.baseband.clear();
         self.baseband.resize(tail, Sample::new(0.0, 0.0));
         self.out.clear();
@@ -1083,7 +1166,7 @@ impl Worker {
             }
         }
         let written = self.put(true);
-        self.shared.on_air.store(false, Ordering::Release);
+        self.hand_over();
         written
     }
 }

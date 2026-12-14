@@ -87,6 +87,25 @@ pub(crate) fn set_remote_timeout(link: &mut Link, timeout: Duration) -> Result<(
     .map(drop)
 }
 
+/// Reads a debug attribute of `device` on a link that is not the control link.
+pub(crate) fn read_debug(link: &mut Link, device: &str, attr: &str) -> Result<String, DeviceError> {
+    let what = format!("read {device} debug {attr}");
+    take_attr(link, &proto::read_debug_attr(device, attr), &what)
+}
+
+/// Writes a debug attribute of `device` on a link that is not the control link.
+pub(crate) fn write_debug(
+    link: &mut Link,
+    device: &str,
+    attr: &str,
+    value: &str,
+) -> Result<(), DeviceError> {
+    let what = format!("set {device} debug {attr}");
+    let payload = payload(value);
+    let command = proto::write_debug_attr(device, attr, payload.len());
+    put_attr(link, &command, &payload, &what)
+}
+
 /// The control conversation with one radio: everything that is not a buffer.
 ///
 /// One opened from a `Source` dials again after an exchange breaks its link, so a radio that

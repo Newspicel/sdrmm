@@ -5,7 +5,9 @@ mod proto;
 mod usb;
 mod xml;
 
-pub(crate) use client::{Client, Direction, close_buffer, open_buffer, set_remote_timeout};
+pub(crate) use client::{
+    Client, Direction, close_buffer, open_buffer, read_debug, set_remote_timeout, write_debug,
+};
 #[cfg(test)]
 pub(crate) use link::testing;
 pub(crate) use link::{Link, Stopper, Transport, parse_answer, remaining};

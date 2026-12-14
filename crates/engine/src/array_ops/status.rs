@@ -62,6 +62,7 @@ impl ArrayState {
             sample_rate: self.frame.sample_rate,
             tuning: self.spec.settings.tuning,
             gain: self.tune.gain,
+            trim_db: self.tune.trim_db.clone(),
             gain_range_db: self.gain_menu.as_ref().and_then(GainMenu::range),
             unambiguous_hz: self
                 .spec

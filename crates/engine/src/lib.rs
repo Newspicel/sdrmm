@@ -652,6 +652,8 @@ struct DeviceSetState {
     channel_exports: HashMap<u32, NetworkExportState>,
     network_export: Option<NetworkExportState>,
     transmit: Option<transmit::TransmitState>,
+    /// The beam of the transmit array last disarmed here, for what it measured of its chains.
+    beam_left: Option<transmit::BeamView>,
     pre_roll: Option<TimeMachineState>,
     scanners: HashMap<u32, ScannerState>,
     hunts: HashMap<u32, HuntState>,

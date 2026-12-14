@@ -21,7 +21,7 @@ NFM --audio--> Speaker
 ## Build an array
 
 - **Multi-lane radio or array recording:** click **Make array** on the Device.
-- **Separate Devices (e.g. [KrakenSDR](../radios/usb.md#krakensdr)):** wire each Device `iq` into Array lanes in antenna order and set **Tier** (**Shared clock** or **Shared LO**; hardware banks lock their tier). Tuning and gain move to the Array.
+- **Separate Devices (e.g. [KrakenSDR](../radios/usb.md#krakensdr)):** wire each Device `iq` into Array lanes in antenna order and set **Tier** (**Shared clock** or **Shared LO**; hardware banks lock their tier). Tuning and gain move to the Array; **Trim** in the inspector sets one lane's gain against the rest.
 
 | Hardware | Tier | Noise source |
 |---|---|---|

@@ -133,6 +133,7 @@ describe("ArrayFace", () => {
     const inspected = inspect(wires("kraken", 5), fiveLanes({ cal: "none" }));
     expect(inspected).toContain('aria-label="Auto gain"');
     expect(inspected).toContain('aria-label="Lane tuning"');
+    expect(inspected.match(/aria-label="Lane \d trim"/g)).toHaveLength(5);
     for (const section of ["Gain", "Orientation", "Geometry", "Calibration"]) {
       expect(inspected).toContain(`>${section}</h3>`);
     }

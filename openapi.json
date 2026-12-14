@@ -8842,6 +8842,13 @@
           "tier_capped": {
             "type": "boolean"
           },
+          "trim_db": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            }
+          },
           "tuning": {
             "$ref": "#/components/schemas/ArrayTuningMode"
           },
@@ -8867,6 +8874,14 @@
           },
           "gain": {
             "$ref": "#/components/schemas/ArrayGain"
+          },
+          "trim_db": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Each lane's gain against `gain`, in lane order. A lane past the end has none. Lanes of\na radio with one gain for all its lanes take the trim of the first."
           }
         }
       },
@@ -8889,6 +8904,16 @@
                 "type": "null"
               }
             ]
+          },
+          "trim_db": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number",
+              "format": "double"
+            }
           }
         }
       },

@@ -650,6 +650,7 @@ fn stored(delay_samples: f64, phase_deg: f64, gain_db: f64) -> LaneSolution {
 
 fn record() -> ArrayCalRecord {
     ArrayCalRecord {
+        trim_db: Vec::new(),
         lanes: (0..3)
             .map(|stream| LaneKey {
                 device: "kraken:1000".to_owned(),

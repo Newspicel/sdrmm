@@ -128,6 +128,7 @@ fn config(source: ArrayCalSource, check_s: u32, devices: usize) -> ControlConfig
 
 fn context(lanes: usize) -> SyncContext {
     SyncContext {
+        trim_db: Vec::new(),
         lanes: (0..lanes as u32)
             .map(|stream| LaneKey {
                 device: "kraken:1000".to_owned(),
@@ -769,6 +770,7 @@ fn a_matching_warm_record_is_applied_before_the_first_solve() {
             gain_db: Some(30.0),
             keeps_phase: false,
         },
+        &[],
         CalSourceKind::Noise,
         &summary,
         &delays,

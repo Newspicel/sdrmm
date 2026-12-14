@@ -224,6 +224,7 @@ fn radios_on_different_clocks_report_drift_and_stop_phase_processors() {
     bench.impair(DONGLE2, 0, |lane| lane.ppm = 2.0);
     let mut spec = dongles(&bench);
     spec.tune = Some(ArrayTune {
+        trim_db: Vec::new(),
         center_hz: UHF_HZ,
         gain: ArrayGain::default(),
     });

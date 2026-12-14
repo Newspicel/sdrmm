@@ -220,7 +220,12 @@ fn device_delta(
     gain_db: Option<f64>,
 ) -> Result<DeviceSettings, ArrayFailure> {
     let scope = device.caps.per_stream;
-    let gains = gain_values(main_stage(device.caps), gain_db);
+    let trimmed = |slot: usize| {
+        gain_values(
+            main_stage(device.caps),
+            gain_db.map(|db| db + tune.trim(slot)),
+        )
+    };
     let off = device.caps.agc.offered().then(AgcSetting::off);
     let mut delta = DeviceSettings::default();
     if !scope.tuning {
@@ -234,7 +239,10 @@ fn device_delta(
         delta.tuning = Some(Tuning::Manual);
     }
     if !scope.gain {
-        delta.gains.clone_from(&gains);
+        delta.gains = device
+            .lanes
+            .first()
+            .map_or_default(|(slot, _)| trimmed(*slot));
     }
     if !scope.agc {
         delta.agc.clone_from(&off);
@@ -248,7 +256,7 @@ fn device_delta(
                 center_hz: scope.tuning.then_some(centers[*slot]),
                 tuning: scope.tuning.then_some(Tuning::Manual),
                 gains: if scope.gain {
-                    gains.clone()
+                    trimmed(*slot)
                 } else {
                     Vec::new()
                 },

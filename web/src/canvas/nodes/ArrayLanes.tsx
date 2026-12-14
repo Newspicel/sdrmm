@@ -1,15 +1,18 @@
 import { AutoToggle } from "../../components/AgcAuto";
 import { GainMeter, MeterBar, MeterRow } from "../../components/face/Meter";
+import { NumberField } from "../../components/NumberField";
+import { SettingRow, Settings } from "../../components/Settings";
 import { Unit } from "../../components/Unit";
 import { useDebouncedCommit } from "../../components/useDebouncedCommit";
 import { ARRAY_LIMITS } from "../../lib/limits";
 import type { ArrayStatus } from "../../lib/types";
 import { Inspect, InspectSection } from "../inspector";
-import { useArrayGain } from "./ArraySettings";
-import { type ArrayLaneRow, laneQualityPercent, laneTitle } from "./arrayNode";
+import { useArrayGain, useArrayTrim } from "./ArraySettings";
+import { type ArrayLaneRow, laneQualityPercent, laneTitle, trimmedLane } from "./arrayNode";
 import { FaceEmpty } from "./NodeShell";
 
 const GAIN_DB = ARRAY_LIMITS.gain_db;
+const TRIM_DB = ARRAY_LIMITS.trim_db;
 
 export function ArrayLanes({
   node,
@@ -28,6 +31,7 @@ export function ArrayLanes({
       <Inspect node={node}>
         <InspectSection label="Gain">
           <GainRow node={node} status={status} />
+          <TrimRows node={node} rows={rows} status={status} />
         </InspectSection>
       </Inspect>
       <div role="list" aria-label="Lanes" className="flex flex-col gap-px">
@@ -82,6 +86,41 @@ function GainRow({ node, status }: { node: string; status: ArrayStatus | undefin
         />
       }
     />
+  );
+}
+
+function TrimRows({
+  node,
+  rows,
+  status,
+}: {
+  node: string;
+  rows: readonly ArrayLaneRow[];
+  status: ArrayStatus | undefined;
+}) {
+  const { setTrim, pending } = useArrayTrim(node);
+  const trims = status?.trim_db ?? [];
+  return (
+    <Settings>
+      {rows.map((row) => (
+        <SettingRow
+          key={row.port}
+          label={`L${row.lane} trim`}
+          title="This lane's gain against the array's"
+        >
+          <NumberField
+            label={`Lane ${row.lane} trim`}
+            unit="dB"
+            value={trims[row.lane - 1] ?? 0}
+            min={TRIM_DB.min}
+            max={TRIM_DB.max}
+            step={0.5}
+            disabled={status === undefined || pending}
+            onCommit={(db) => setTrim(trimmedLane(trims, row.lane, db))}
+          />
+        </SettingRow>
+      ))}
+    </Settings>
   );
 }
 

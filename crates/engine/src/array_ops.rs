@@ -188,7 +188,7 @@ fn check_tune(tune: &ArrayTune, cal: &ArrayCal) -> Result<(), EngineError> {
     if !tune.center_hz.is_finite() || tune.center_hz <= 0.0 {
         return Err(ChannelError::Refused("Center out of range").into());
     }
-    if let Some(problem) = tune.gain.problem() {
+    if let Some(problem) = tune.problem() {
         return Err(ChannelError::Refused(problem).into());
     }
     if tune.gain == ArrayGain::Auto && cal.source == ArrayCalSource::Off {
@@ -330,7 +330,7 @@ impl Engine {
 
     fn start_array(self: &Arc<Self>, spec: ArraySpec, carried: Carried) -> Result<(), EngineError> {
         let survey = members::survey(&self.lock(), &spec)?;
-        let tune = spec.tune.unwrap_or_else(|| survey.default_tune());
+        let tune = spec.tune.clone().unwrap_or_else(|| survey.default_tune());
         check_tune(&tune, &spec.settings.cal)?;
         let plan = survey.plan(spec.settings.tuning, &tune)?;
         self.apply_plan(&plan, None)?;
@@ -431,9 +431,9 @@ impl Engine {
         let (old, current_tune) = {
             let inner = self.lock();
             let state = find(&inner, &spec.node)?;
-            (state.spec.clone(), state.tune)
+            (state.spec.clone(), state.tune.clone())
         };
-        let tune = spec.tune.unwrap_or(current_tune);
+        let tune = spec.tune.clone().unwrap_or_else(|| current_tune.clone());
         check_tune(&tune, &spec.settings.cal)?;
         let changed: Vec<usize> = (0..spec.lanes.len())
             .filter(|slot| old.lanes.get(*slot) != spec.lanes.get(*slot))
@@ -468,13 +468,14 @@ impl Engine {
             frame.needs_time = state.frame.needs_time;
             state.spec = spec.clone();
             state.tier = tier;
+            let gain = tune.gain;
             state.tune = tune;
             state.shape = survey.shape(spec);
             state.failure = survey.failure(spec.settings.declared);
             state.gain_menu = survey.gain_menu();
             let config = ControlConfig {
                 cal: spec.settings.cal,
-                gain: tune.gain,
+                gain,
                 tier,
                 sample_rate: frame.sample_rate,
                 ..state.config.clone()

@@ -79,9 +79,73 @@ fn one(device_set: u32, caps: Capabilities) -> BTreeMap<u32, Capabilities> {
 
 fn tune(center_hz: f64, db: f64) -> ArrayTune {
     ArrayTune {
+        trim_db: Vec::new(),
         center_hz,
         gain: ArrayGain::Manual { db },
     }
+}
+
+fn tuner_gains(entry: &[GainValue]) -> Vec<f64> {
+    entry.iter().map(|gain| gain.value_db).collect()
+}
+
+#[test]
+fn a_trim_sets_a_lane_apart_from_the_gain_of_the_rest() {
+    let trimmed = ArrayTune {
+        trim_db: vec![0.0, -20.0, 10.0],
+        ..tune(433.92e6, 29.7)
+    };
+    let bank = one(1, caps(5, BANK, &RTL_STEPS));
+    let planned = plan(
+        &lanes(1, 5),
+        &bank,
+        &BTreeMap::from([(1, rated())]),
+        ArrayTuningMode::Together,
+        &trimmed,
+    )
+    .expect("a bank with a gain a lane");
+    assert_eq!(planned.gain_db, Some(29.7), "the gain of the array stands");
+    let (_, delta) = &planned.deltas[0];
+    assert!(delta.gains.is_empty());
+    let gains: Vec<Vec<f64>> = delta
+        .streams
+        .iter()
+        .map(|entry| tuner_gains(&entry.gains))
+        .collect();
+    assert_eq!(
+        gains,
+        [[29.7], [9.0], [40.2], [29.7], [29.7]],
+        "each on the step nearest its own gain"
+    );
+
+    let dongles = BTreeMap::from([
+        (1, caps(1, StreamScope::default(), &RTL_STEPS)),
+        (2, caps(1, StreamScope::default(), &RTL_STEPS)),
+    ]);
+    let pair = vec![
+        Some(LaneRef {
+            device_set: 1,
+            stream: 0,
+        }),
+        Some(LaneRef {
+            device_set: 2,
+            stream: 0,
+        }),
+    ];
+    let planned = plan(
+        &pair,
+        &dongles,
+        &BTreeMap::from([(1, rated()), (2, rated())]),
+        ArrayTuningMode::Together,
+        &trimmed,
+    )
+    .expect("two radios of one lane");
+    let gains: Vec<Vec<f64>> = planned
+        .deltas
+        .iter()
+        .map(|(_, delta)| tuner_gains(&delta.gains))
+        .collect();
+    assert_eq!(gains, [[29.7], [9.0]]);
 }
 
 #[test]
@@ -278,6 +342,7 @@ fn array_gain_reaches_every_held_lane_with_agc_off() {
         &BTreeMap::new(),
         ArrayTuningMode::Together,
         &ArrayTune {
+            trim_db: Vec::new(),
             center_hz: 100e6,
             gain: ArrayGain::Auto,
         },

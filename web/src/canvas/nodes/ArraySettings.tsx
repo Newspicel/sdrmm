@@ -68,6 +68,18 @@ export function useArrayGain(node: string): {
   return { setGain: (next) => gain.mutate(next), pending: gain.isPending };
 }
 
+export function useArrayTrim(node: string): {
+  setTrim: (trim_db: number[]) => void;
+  pending: boolean;
+} {
+  const trim = useMutation({
+    mutationFn: (trim_db: number[]) => tuneArray(node, { trim_db }),
+    onSuccess: () => clearAction(node, GAIN_ACTION),
+    onError: (error) => flagAction(node, GAIN_ACTION, error),
+  });
+  return { setTrim: (next) => trim.mutate(next), pending: trim.isPending };
+}
+
 const TUNING_OPTIONS: Options<ArrayTuningMode> = [
   { value: "together", label: "Together", title: "Every lane on one frequency" },
   { value: "spread", label: "Spread", title: "Lanes side by side" },

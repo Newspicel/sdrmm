@@ -279,6 +279,16 @@ export function delayLabel(samples: number): string {
   return digits === undefined ? `${(samples / 1_000).toFixed(0)}k` : samples.toFixed(digits[1]);
 }
 
+/** The trims of an array with `lane`, counted from one, set to `db`. */
+export function trimmedLane(trims: readonly number[], lane: number, db: number): number[] {
+  const next = Array.from({ length: Math.max(trims.length, lane) }, (_, at) => trims[at] ?? 0);
+  next[lane - 1] = db;
+  while (next.at(-1) === 0) {
+    next.pop();
+  }
+  return next;
+}
+
 export function laneTitle(row: ArrayLaneRow): string {
   const lane = row.status;
   if (lane === null) {

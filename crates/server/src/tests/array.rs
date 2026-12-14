@@ -626,6 +626,7 @@ async fn a_version_3_workspace_drops_old_array_nodes_with_a_notice() {
 
 fn solution(lanes: &[LaneKey], center_hz: f64, sample_rate: f64) -> ArrayCalRecord {
     ArrayCalRecord {
+        trim_db: Vec::new(),
         lanes: lanes.to_vec(),
         center_hz,
         sample_rate,

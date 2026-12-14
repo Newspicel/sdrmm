@@ -26,6 +26,7 @@ fn record(lanes: Vec<LaneKey>, center_hz: f64) -> ArrayCalRecord {
         })
         .collect();
     ArrayCalRecord {
+        trim_db: Vec::new(),
         lanes,
         center_hz,
         sample_rate: RATE,

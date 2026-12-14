@@ -48,6 +48,7 @@ pub(crate) mod tests {
 
     pub(crate) fn status(node: &str) -> ArrayStatus {
         ArrayStatus {
+            trim_db: Vec::new(),
             node: node.to_owned(),
             lanes: Vec::new(),
             anchor: None,

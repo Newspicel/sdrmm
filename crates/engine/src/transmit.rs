@@ -18,8 +18,8 @@ use crate::{
 mod beam;
 mod worker;
 
-pub(crate) use beam::ProbeTap;
-use beam::{Beam, BeamAim, BeamSeen, BeamShared, BeamView};
+use beam::{Beam, BeamAim, BeamSeen, BeamShared};
+pub(crate) use beam::{BeamView, ProbeTap};
 pub(crate) use worker::TxShared;
 pub(crate) use worker::{AirTap, TxFeedTap};
 use worker::{Band, Feeder, TxCommand, Worker};
@@ -284,6 +284,8 @@ struct Plan {
     radio: Band,
     source: Planned,
     aim: Option<BeamAim>,
+    /// The beam's shared state, with what an earlier arming of the same array measured.
+    beam: Arc<BeamShared>,
     runtime: Arc<crate::runtime::DeviceRuntime>,
     uplink: Option<UplinkSteer>,
 }
@@ -443,10 +445,20 @@ impl Inner {
                 "transmitter {holder} already sends this source"
             )));
         }
+        let beam = state
+            .transmit
+            .as_ref()
+            .and_then(|held| held.beam.as_ref())
+            .or(state.beam_left.as_ref())
+            .zip(request.array.as_ref().zip(aim.as_ref()))
+            .map_or_default(|(left, (array, aim))| {
+                left.hand_down(&array.node, &request.lanes, aim)
+            });
         Ok(Plan {
             radio: radio_band(state, 0),
             source,
             aim,
+            beam,
             runtime: state.runtime.clone(),
             uplink: self.uplinks.get(&request.node).copied(),
         })
@@ -650,9 +662,7 @@ fn start(
     };
     let (commands, received) = mpsc::channel();
     let stream = plan.runtime.lock().tx_start(&request.lanes)?;
-    let beam = plan
-        .aim
-        .map(|aim| Beam::new(aim, steer, Arc::new(BeamShared::default())));
+    let beam = plan.aim.map(|aim| Beam::new(aim, steer, plan.beam));
     let view = request
         .array
         .as_ref()
@@ -775,10 +785,13 @@ impl Engine {
     pub(crate) fn halt_transmitter(&self, ds: u32) {
         let taken = {
             let mut inner = self.lock();
-            let taken = inner
-                .device_sets
-                .get_mut(&ds)
-                .and_then(|state| state.transmit.take());
+            let taken = inner.device_sets.get_mut(&ds).and_then(|state| {
+                let taken = state.transmit.take();
+                if let Some(beam) = taken.as_ref().and_then(|transmit| transmit.beam.as_ref()) {
+                    state.beam_left = Some(beam.clone());
+                }
+                taken
+            });
             if let Some(from) = taken
                 .as_ref()
                 .and_then(|transmit| transmit.feed.as_ref())

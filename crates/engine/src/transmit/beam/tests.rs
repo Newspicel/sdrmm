@@ -17,6 +17,7 @@ const RADIO: Band = Band {
 };
 const SENT_HZ: f64 = RADIO.center_hz + 30_000.0;
 const LANES: [u32; 2] = [0, 1];
+const NEVER: std::ops::Range<usize> = usize::MAX..usize::MAX;
 
 /// Two antennas half a wave apart on an east-west line, facing north.
 fn half_wave() -> TransmitArrayParams {
@@ -152,7 +153,7 @@ fn a_probe_lane_off_the_transmit_frequency_starts_no_calibration() {
         source: RATE,
         radio: RADIO.sample_rate,
     };
-    beam.calibrate(feed, SENT_HZ, rates, &mut ramp);
+    beam.calibrate(feed, SENT_HZ, rates, 0, &mut ramp);
     assert!(!beam.calibrating());
     let status = view.status(SENT_HZ);
     assert_eq!(status.calibrating, None);
@@ -183,7 +184,14 @@ struct Heard {
     aired: Arc<Mutex<Aired>>,
     paths: Vec<Sample>,
     probe: Option<ProbeTap>,
+    written: usize,
+    /// The samples it has none of on the air: it ran dry there, once.
+    dry: std::ops::Range<usize>,
+    /// The samples the probe hears fainter, the radio none the wiser.
+    faded: std::ops::Range<usize>,
 }
+
+const FADE: f32 = 0.85;
 
 impl TxStream for Heard {
     fn write_channels(
@@ -195,13 +203,22 @@ impl TxStream for Heard {
         let len = channels[0].len();
         let mixed: Vec<Sample> = (0..len)
             .map(|at| {
-                channels
+                if self.dry.contains(&(self.written + at)) {
+                    return ZERO;
+                }
+                let heard: Sample = channels
                     .iter()
                     .zip(&self.paths)
                     .map(|(lane, path)| lane[at] * path)
-                    .sum()
+                    .sum();
+                if self.faded.contains(&(self.written + at)) {
+                    heard * FADE
+                } else {
+                    heard
+                }
             })
             .collect();
+        self.written += len;
         if self.probe.as_mut().is_some_and(|tap| !tap.push(&mixed)) {
             self.probe = None;
         }
@@ -216,6 +233,10 @@ impl TxStream for Heard {
 
     fn stop(&mut self) -> Result<(), DeviceError> {
         Ok(())
+    }
+
+    fn underflows(&self) -> u64 {
+        u64::from(self.written > self.dry.start)
     }
 }
 
@@ -244,6 +265,28 @@ impl Rig {
         paths: &[Sample],
         probe: Option<ProbeTap>,
     ) -> Self {
+        Self::starved(streams, params, paths, probe, NEVER)
+    }
+
+    /// A rig whose radio runs dry over the samples in `dry`.
+    fn starved(
+        streams: usize,
+        params: Option<&TransmitArrayParams>,
+        paths: &[Sample],
+        probe: Option<ProbeTap>,
+        dry: std::ops::Range<usize>,
+    ) -> Self {
+        Self::troubled(streams, params, paths, probe, [dry, NEVER])
+    }
+
+    /// A rig whose radio runs dry over the first of `spans` and fades over the second.
+    fn troubled(
+        streams: usize,
+        params: Option<&TransmitArrayParams>,
+        paths: &[Sample],
+        probe: Option<ProbeTap>,
+        [dry, faded]: [std::ops::Range<usize>; 2],
+    ) -> Self {
         let shared = Arc::new(TxShared::default());
         let (air, source) = encoded(RATE, streams, &shared);
         let aired = Arc::new(Mutex::new(Aired::default()));
@@ -251,6 +294,9 @@ impl Rig {
             aired: aired.clone(),
             paths: paths.to_vec(),
             probe,
+            written: 0,
+            dry,
+            faded,
         };
         let (beam, view) = params.map(|params| formed(params, None)).unzip();
         let settings = TransmitSettings {
@@ -284,8 +330,8 @@ impl Rig {
     fn burst_of(&mut self, frame: &[Sample]) {
         let before = self.aired.lock().expect("aired").ends;
         let ones = frame.repeat(4_800);
-        assert!(self.air.push(&ones, ones.len()));
-        assert!(self.air.push(&[ZERO], 0));
+        assert!(self.air.push(&ones, ones.len(), 0));
+        assert!(self.air.push(&[ZERO], 0, 0));
         self.until("ended the burst", |rig| {
             rig.aired.lock().expect("aired").ends > before
         });
@@ -388,6 +434,9 @@ fn more_streams_than_lanes_are_refused() {
         aired: Arc::default(),
         paths: vec![ONE],
         probe: None,
+        written: 0,
+        dry: NEVER,
+        faded: NEVER,
     };
     let _worker = Worker::new(
         Box::new(radio),
@@ -479,4 +528,76 @@ fn calibrating_measures_each_chain_and_takes_it_out_of_the_drive() {
         (radiated - ONE).norm() < 0.02,
         "in step on the air: {radiated}"
     );
+}
+
+#[test]
+fn a_calibration_whose_reading_moved_is_measured_again() {
+    let params = half_wave();
+    let chain = Complex::from_polar(0.8f32, 40f32.to_radians());
+    let paths = [ONE, chain];
+    let (tap, feed) = probe(RADIO);
+    let faded = (0.9 * RADIO.sample_rate) as usize..(1.1 * RADIO.sample_rate) as usize;
+    let rig = Rig::troubled(1, Some(&params), &paths, Some(tap), [NEVER, faded]);
+    rig.until("pointed", |rig| rig.array().beam.steer_deg.is_some());
+    rig.commands
+        .send(TxCommand::Calibrate(feed))
+        .expect("asked");
+    rig.until("started calibrating", |rig| {
+        rig.array().calibrating.is_some()
+    });
+    rig.until("calibrated", |rig| rig.array().calibrating.is_none());
+    let done = rig.array();
+    assert_eq!(done.error, None);
+    assert!(done.calibrated);
+    assert_eq!(
+        rig.aired.lock().expect("aired").ends,
+        2,
+        "the pilot went out twice"
+    );
+}
+
+#[test]
+fn a_calibration_the_radio_ran_dry_in_is_measured_again() {
+    let params = TransmitArrayParams {
+        probe_deg: 60.0,
+        ..half_wave()
+    };
+    let chain = Complex::from_polar(0.8f32, 40f32.to_radians());
+    let aim = BeamAim::of(&params, LANES.len()).expect("an aim");
+    let mut towards = [ZERO; 2];
+    aim.manifold
+        .steer(SENT_HZ, Direction::horizon(60.0), &mut towards);
+    let paths = [towards[0], chain * towards[1]];
+    let (tap, feed) = probe(RADIO);
+    let dry = (0.9 * RADIO.sample_rate) as usize..(1.1 * RADIO.sample_rate) as usize;
+    let rig = Rig::starved(1, Some(&params), &paths, Some(tap), dry);
+    rig.until("pointed", |rig| rig.array().beam.steer_deg.is_some());
+
+    rig.commands
+        .send(TxCommand::Calibrate(feed))
+        .expect("asked");
+    rig.until("started calibrating", |rig| {
+        rig.array().calibrating.is_some()
+    });
+    rig.until("calibrated", |rig| rig.array().calibrating.is_none());
+    let done = rig.array();
+    assert_eq!(done.error, None);
+    assert!(done.calibrated);
+    assert_eq!(
+        rig.aired.lock().expect("aired").ends,
+        2,
+        "the pilot went out twice"
+    );
+    rig.until("fed the measured drive", |rig| {
+        rig.array().beam.weights[1].amplitude_db > -0.01
+    });
+    let [first, second] = rig.array().beam.weights[..] else {
+        panic!("two elements");
+    };
+    assert!(
+        (first.amplitude_db - 20.0 * 0.8f32.log10()).abs() < 0.1,
+        "{first:?}"
+    );
+    let turned = (second.phase_deg - first.phase_deg + 40.0 + 180.0).rem_euclid(360.0) - 180.0;
+    assert!(turned.abs() < 1.0, "{first:?} {second:?}");
 }

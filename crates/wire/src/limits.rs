@@ -4,8 +4,8 @@ use utoipa::ToSchema;
 use crate::{
     array::{
         DEFAULT_CAL_BANDWIDTH_HZ, LIGHT_SPEED_M_S, MAX_ARRAY_EXTENT_M, MAX_ARRAY_GAIN_DB,
-        MAX_ARRAY_LANES, MAX_CAL_BANDWIDTH_HZ, MAX_CAL_OFFSET_HZ, MIN_ARRAY_GAIN_DB,
-        MIN_ARRAY_LANES, MIN_CAL_BANDWIDTH_HZ,
+        MAX_ARRAY_LANES, MAX_ARRAY_TRIM_DB, MAX_CAL_BANDWIDTH_HZ, MAX_CAL_OFFSET_HZ,
+        MIN_ARRAY_GAIN_DB, MIN_ARRAY_LANES, MIN_CAL_BANDWIDTH_HZ,
     },
     fusion::{
         DEFAULT_FUSION_HALF_LIFE_S, FUSION_FIXED_HALF_LIFE_S, FUSION_MOVING_HALF_LIFE_S,
@@ -431,6 +431,7 @@ pub struct ArrayLimits {
     pub lanes: Bounds<u32>,
     pub extent_m: f64,
     pub gain_db: Bounds<f64>,
+    pub trim_db: Bounds<f64>,
     pub cal_offset_hz: Bounds<f64>,
     pub cal_bandwidth_hz: Bounds<f64>,
     pub cal_bandwidth_seed_hz: f64,
@@ -467,6 +468,7 @@ pub const ARRAY_LIMITS: ArrayLimits = ArrayLimits {
     lanes: Bounds::new(MIN_ARRAY_LANES, MAX_ARRAY_LANES),
     extent_m: MAX_ARRAY_EXTENT_M,
     gain_db: Bounds::new(MIN_ARRAY_GAIN_DB, MAX_ARRAY_GAIN_DB),
+    trim_db: Bounds::new(-MAX_ARRAY_TRIM_DB, MAX_ARRAY_TRIM_DB),
     cal_offset_hz: Bounds::new(-MAX_CAL_OFFSET_HZ, MAX_CAL_OFFSET_HZ),
     cal_bandwidth_hz: Bounds::new(MIN_CAL_BANDWIDTH_HZ, MAX_CAL_BANDWIDTH_HZ),
     cal_bandwidth_seed_hz: DEFAULT_CAL_BANDWIDTH_HZ,

@@ -318,18 +318,21 @@ impl Bring<'_> {
             (Some(_), Some(previous))
                 if previous.lanes == lanes && previous.settings == *settings =>
             {
-                (previous.tune, previous.warm.clone())
+                (previous.tune.clone(), previous.warm.clone())
             }
             (Some(status), _) => {
                 let live = ArrayTune {
                     center_hz: status.center_hz,
                     gain: status.gain,
+                    trim_db: status.trim_db.clone(),
                 };
-                (Some(live), self.warm(settings, &lanes, Some(live)))
+                let warm = self.warm(settings, &lanes, Some(&live));
+                (Some(live), warm)
             }
             (None, _) => {
-                let tune = self.saved.array(node).map(|array| array.tune);
-                (tune, self.warm(settings, &lanes, tune))
+                let tune = self.saved.array(node).map(|array| array.tune.clone());
+                let warm = self.warm(settings, &lanes, tune.as_ref());
+                (tune, warm)
             }
         };
         ArraySpec {
@@ -345,7 +348,7 @@ impl Bring<'_> {
         &self,
         settings: &ArrayNode,
         lanes: &[Option<LaneRef>],
-        tune: Option<ArrayTune>,
+        tune: Option<&ArrayTune>,
     ) -> Option<ArrayCalRecord> {
         if !settings.cal.warm_start {
             return None;
@@ -558,6 +561,7 @@ pub(crate) fn capture_tunes(state: &AppState) -> Vec<WorkspaceArray> {
             tune: ArrayTune {
                 center_hz: status.center_hz,
                 gain: status.gain,
+                trim_db: status.trim_db,
             },
         })
         .collect()
@@ -670,6 +674,7 @@ pub(crate) fn restore_tunes(state: &AppState, graph: &PatchGraph, saved: &Worksp
         let live = ArrayTune {
             center_hz: status.center_hz,
             gain: status.gain,
+            trim_db: status.trim_db.clone(),
         };
         if graph.node(&status.node).is_none() || live == held.tune {
             continue;
@@ -677,6 +682,7 @@ pub(crate) fn restore_tunes(state: &AppState, graph: &PatchGraph, saved: &Worksp
         let request = ArrayTuneRequest {
             center_hz: Some(held.tune.center_hz),
             gain: Some(held.tune.gain),
+            trim_db: Some(held.tune.trim_db.clone()),
         };
         if let Err(err) = state.engine.tune_array(&status.node, request) {
             tracing::warn!(%err, node = status.node, "could not step an array back");

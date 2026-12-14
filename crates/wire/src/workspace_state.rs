@@ -683,6 +683,7 @@ mod tests {
         ArrayTune {
             center_hz,
             gain: crate::array::ArrayGain::Manual { db: gain_db },
+            trim_db: Vec::new(),
         }
     }
 

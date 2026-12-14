@@ -2635,6 +2635,7 @@ export interface components {
             sync: components["schemas"]["SyncState"];
             tier: components["schemas"]["Coherence"];
             tier_capped: boolean;
+            trim_db?: number[];
             tuning: components["schemas"]["ArrayTuningMode"];
             /** Format: double */
             unambiguous_hz?: number | null;
@@ -2643,11 +2644,17 @@ export interface components {
             /** Format: double */
             center_hz: number;
             gain: components["schemas"]["ArrayGain"];
+            /**
+             * @description Each lane's gain against `gain`, in lane order. A lane past the end has none. Lanes of
+             *     a radio with one gain for all its lanes take the trim of the first.
+             */
+            trim_db?: number[];
         };
         ArrayTuneRequest: {
             /** Format: double */
             center_hz?: number | null;
             gain?: components["schemas"]["ArrayGain"] | null;
+            trim_db?: number[] | null;
         };
         /** @enum {string} */
         ArrayTuningMode: "together" | "spread";

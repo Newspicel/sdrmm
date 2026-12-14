@@ -89,6 +89,7 @@ pub(crate) struct SyncContext {
     pub(crate) lanes: Vec<LaneKey>,
     pub(crate) center_hz: f64,
     pub(crate) gain_db: Option<f64>,
+    pub(crate) trim_db: Vec<f64>,
     pub(crate) gain_steps_db: Vec<f64>,
     pub(crate) positions: Vec<[f64; 3]>,
     pub(crate) azimuth_deg: Option<f64>,
@@ -541,6 +542,7 @@ impl Controller {
             context.center_hz,
             self.config.sample_rate,
             context.gain_db,
+            &context.trim_db,
             self.config.tier.keeps_phase,
         ) else {
             return;
@@ -1285,6 +1287,7 @@ impl Controller {
         self.record_held = Some(warm::record(
             &context.lanes,
             &band,
+            &context.trim_db,
             source,
             summary,
             &detail.delays[..self.lanes],

@@ -401,6 +401,12 @@ pub trait TxStream: Send {
     fn underflows(&self) -> u64 {
         0
     }
+
+    /// How long a stretch the radio takes in one piece. Written in one call, a stretch this
+    /// long goes out without a hole however late the next call comes.
+    fn whole(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 }
 
 pub trait SdrDevice: Send {

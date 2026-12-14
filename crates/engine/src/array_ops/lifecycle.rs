@@ -180,10 +180,10 @@ impl Engine {
 
     fn follow_rate(&self, node: &str, ds: u32) {
         let spread = self.lock().arrays.get(node).and_then(|state| {
-            (state.spec.settings.tuning == ArrayTuningMode::Spread).then_some(state.tune)
+            (state.spec.settings.tuning == ArrayTuningMode::Spread).then(|| state.tune.clone())
         });
         if let Some(tune) = spread
-            && let Err(error) = self.retune(node, tune, tune.gain)
+            && let Err(error) = self.retune(node, tune.clone(), tune.gain)
         {
             tracing::warn!(array = %node, ds, %error, "a spread array did not follow a rate change");
         }
@@ -314,6 +314,7 @@ impl Engine {
             lanes,
             center_hz: state.tune.center_hz,
             gain_db: state.board.control().gain_db,
+            trim_db: state.tune.trim_db.clone(),
             gain_steps_db: state
                 .gain_menu
                 .as_ref()

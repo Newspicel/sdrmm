@@ -635,16 +635,22 @@ impl SdrDevice for Ad936xDevice {
             self.layout.tx.clone().ok_or_else(|| {
                 DeviceError::Unsupported("this radio does not transmit".to_string())
             })?;
-        let samples = rx::buffer_samples(
-            self.settings.sample_rate.unwrap_or(0.0),
-            stream.sample_bytes(lanes),
-        );
+        let rate = self.settings.sample_rate.unwrap_or(0.0);
+        let bytes = stream.sample_bytes(lanes);
+        let samples = tx::buffer_samples(rate, bytes, rx::buffer_samples(rate, bytes));
         lock(&self.duplex).claim(Direction::Tx)?;
         if let Err(e) = self.execute_resolved(Vec::new(), true) {
             lock(&self.duplex).release(Direction::Tx);
             return Err(e);
         }
-        match Ad936xTx::open(&self.source, &stream, lanes, samples, self.duplex.clone()) {
+        match Ad936xTx::open(
+            &self.source,
+            &stream,
+            lanes,
+            samples,
+            rate,
+            self.duplex.clone(),
+        ) {
             Ok(stream) => Ok(Box::new(stream)),
             Err(e) => {
                 lock(&self.duplex).release(Direction::Tx);

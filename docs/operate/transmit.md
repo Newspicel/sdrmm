@@ -72,7 +72,7 @@ Transmit array --transmit--> Device
 - **Antennas:** wire each `transmit` output in antenna order to a Device `transmit` lane on one radio (shared clock). **Geometry** matches [Array](arrays.md#geometry-and-pointing).
 - **Aim:** set **Azimuth** from forward, or wire a Direction finder to `steer`.
 - **Nulls:** up to 3 null azimuths (at most `antennas - 1`). Unsolvable nulls mute output.
-- **Calibrate:** wire a receive lane hearing the array into `probe`, set **Probe** azimuth, arm, and click **Calibrate**. Each antenna sends a tone (~2 s for two antennas) to remove chain phase/gain offsets (cleared on retune). **Phase** and **Gain** trim manually.
+- **Calibrate:** wire a receive lane hearing the array into `probe`, set **Probe** azimuth, arm, and click **Calibrate**. Each antenna sends a tone (~2 s for two antennas) to remove chain phase/gain offsets. Put the probe antenna well away from the array: one between the antennas calibrates for that spot, not the far field. The calibration stays across disarm until the geometry changes. **Phase** and **Gain** trim manually.
 
 ### MIMO link
 

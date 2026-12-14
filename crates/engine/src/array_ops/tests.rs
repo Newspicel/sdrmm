@@ -177,6 +177,7 @@ fn a_bad_array_is_refused_with_its_failure() {
     );
     let spec = ArraySpec {
         tune: Some(ArrayTune {
+            trim_db: Vec::new(),
             center_hz: 433.92e6,
             gain: ArrayGain::Manual { db: 500.0 },
         }),
@@ -780,6 +781,7 @@ fn tuning_an_array_moves_every_held_lane() {
         .tune_array(
             ARRAY,
             ArrayTuneRequest {
+                trim_db: None,
                 center_hz: Some(433.92e6),
                 gain: Some(ArrayGain::Manual { db: 20.0 }),
             },
@@ -835,6 +837,67 @@ fn tuning_an_array_moves_every_held_lane() {
     engine
         .patch_device(ds, moved)
         .expect("a released radio tunes again");
+    engine.remove_device_set(ds).expect("closes");
+}
+
+fn held_lane_gain(engine: &Engine, ds: u32, stream: u32) -> Option<f64> {
+    let set = engine.snapshot().device_sets.remove(0);
+    assert_eq!(set.id, ds);
+    let stage = crate::array::tuner::main_stage(&set.capabilities)?;
+    set.settings
+        .for_stream(stream, &set.capabilities.per_stream)
+        .gain(&stage.name)
+}
+
+#[test]
+fn a_trim_sets_one_lane_apart_and_stays_through_a_gain_change() {
+    let (engine, ds) = bench();
+    engine
+        .apply_array(kraken_spec(ds))
+        .expect("the array starts");
+    let tune = |request| engine.tune_array(ARRAY, request);
+    tune(ArrayTuneRequest {
+        gain: Some(ArrayGain::Manual { db: 30.0 }),
+        trim_db: Some(vec![0.0, -10.0]),
+        ..ArrayTuneRequest::default()
+    })
+    .expect("the array takes a trim");
+    let gains = || -> Vec<f64> {
+        (0..3)
+            .map(|stream| held_lane_gain(&engine, ds, stream).expect("a gain"))
+            .collect()
+    };
+    let [first, second, third] = gains()[..] else {
+        panic!("three lanes");
+    };
+    assert!((first - second - 10.0).abs() < 1.5, "{first} {second}");
+    assert!(
+        (first - third).abs() < 0.01,
+        "an untrimmed lane has the gain"
+    );
+    let status = engine.array_statuses().remove(0);
+    assert_eq!(status.trim_db, [0.0, -10.0]);
+    assert_eq!(status.gain_db, Some(first));
+
+    tune(ArrayTuneRequest {
+        gain: Some(ArrayGain::Manual { db: 40.0 }),
+        ..ArrayTuneRequest::default()
+    })
+    .expect("the gain moves");
+    let [raised, trimmed, _] = gains()[..] else {
+        panic!("three lanes");
+    };
+    assert!(raised > first + 5.0, "{raised}");
+    assert!((raised - trimmed - 10.0).abs() < 1.5, "{raised} {trimmed}");
+    assert_eq!(engine.array_statuses().remove(0).trim_db, [0.0, -10.0]);
+    assert_eq!(
+        refusal(tune(ArrayTuneRequest {
+            trim_db: Some(vec![90.0]),
+            ..ArrayTuneRequest::default()
+        })),
+        "Trim out of range"
+    );
+    engine.remove_array(ARRAY).expect("the array stops");
     engine.remove_device_set(ds).expect("closes");
 }
 
@@ -1309,6 +1372,7 @@ fn the_controller_reads_the_array_through_its_sync_context() {
     engine
         .apply_array(ArraySpec {
             tune: Some(ArrayTune {
+                trim_db: Vec::new(),
                 center_hz: 433.92e6,
                 gain: ArrayGain::Manual { db: 20.0 },
             }),
@@ -1357,6 +1421,7 @@ fn the_controller_reads_the_array_through_its_sync_context() {
     engine
         .apply_array(ArraySpec {
             tune: Some(ArrayTune {
+                trim_db: Vec::new(),
                 center_hz: 433.92e6,
                 gain: ArrayGain::Auto,
             }),
@@ -1549,6 +1614,7 @@ fn an_auto_gain_step_keeps_the_operators_center_and_waits_its_turn() {
     let (engine, ds) = bench();
     let spec = ArraySpec {
         tune: Some(ArrayTune {
+            trim_db: Vec::new(),
             center_hz: 433.92e6,
             gain: ArrayGain::Auto,
         }),
@@ -1559,6 +1625,7 @@ fn an_auto_gain_step_keeps_the_operators_center_and_waits_its_turn() {
         .tune_array(
             ARRAY,
             ArrayTuneRequest {
+                trim_db: None,
                 center_hz: Some(434.5e6),
                 gain: None,
             },
@@ -1581,6 +1648,7 @@ fn an_auto_gain_step_keeps_the_operators_center_and_waits_its_turn() {
         .tune_array(
             ARRAY,
             ArrayTuneRequest {
+                trim_db: None,
                 center_hz: None,
                 gain: Some(ArrayGain::Manual { db: 30.0 }),
             },
@@ -1773,6 +1841,7 @@ fn a_retune_that_is_undone_marks_its_lanes_again() {
         engine.tune_array(
             ARRAY,
             ArrayTuneRequest {
+                trim_db: None,
                 center_hz: Some(center_hz),
                 gain: None,
             },

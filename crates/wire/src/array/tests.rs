@@ -291,8 +291,42 @@ fn cal_source_offsets_and_bandwidths_are_bounded() {
 }
 
 #[test]
+fn a_tune_trims_the_lanes_it_names_and_refuses_a_trim_out_of_range() {
+    let tune: ArrayTune = serde_json::from_str(
+        r#"{"center_hz":100e6,"gain":{"kind":"manual","db":30.0},"trim_db":[0.0,-12.5]}"#,
+    )
+    .expect("a tune");
+    assert_eq!(tune.problem(), None);
+    assert_eq!(tune.trim(1), -12.5);
+    assert_eq!(tune.trim(2), 0.0, "a lane it does not name has none");
+    let plain: ArrayTune =
+        serde_json::from_str(r#"{"center_hz":100e6,"gain":{"kind":"auto"}}"#).expect("a tune");
+    assert!(
+        plain.trim_db.is_empty(),
+        "a tune stored before trims has none"
+    );
+    assert!(
+        !serde_json::to_string(&plain)
+            .expect("json")
+            .contains("trim")
+    );
+    for trim_db in [
+        vec![MAX_ARRAY_TRIM_DB + 0.5],
+        vec![f64::NAN],
+        vec![0.0; MAX_ARRAY_LANES as usize + 1],
+    ] {
+        let tune = ArrayTune {
+            trim_db,
+            ..plain.clone()
+        };
+        assert_eq!(tune.problem(), Some("Trim out of range"));
+    }
+}
+
+#[test]
 fn array_status_round_trips_through_json() {
     let status = ArrayStatus {
+        trim_db: Vec::new(),
         node: "array-1".to_owned(),
         lanes: vec![ArrayLaneStatus {
             lane: 1,
@@ -478,6 +512,7 @@ fn state_labels_match_the_table() {
 #[test]
 fn cal_records_and_lanes_round_trip() {
     let record = ArrayCalRecord {
+        trim_db: Vec::new(),
         lanes: vec![LaneKey {
             device: "rtlsdr:1000".to_owned(),
             stream: 0,

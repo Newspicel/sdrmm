@@ -10,8 +10,10 @@ const QUARTERS: usize = 4;
 /// How far the first element alone must lift the probe over its silent floor.
 const MIN_RISE: f32 = 4.0;
 /// How far the two halves of a turn may disagree, as a share of their mean. Opposite turns
-/// always sum to the same power, so more than this means the reading moved under the turn.
-const STEADY: f32 = 0.25;
+/// always sum to the same power, so more than this means the reading moved under the turn: a
+/// hole in what was sent, a probe driven too hard, a path that changed. This much bends a
+/// chain by under 3 degrees, which leaves a null 26 dB deep.
+const STEADY: f32 = 0.05;
 
 /// One stretch of a rotating-element calibration: what the array sends while the probe
 /// measures power.
@@ -217,6 +219,34 @@ mod tests {
         late[1] = 1.0;
         let mut chains = [ZERO; 2];
         assert_eq!(rev_chains(&late, &mut chains), Err(RevError::Unsteady));
+    }
+
+    #[test]
+    fn a_dip_that_would_bend_a_chain_is_refused() {
+        let paths = [ONE, Complex::from_polar(0.9, 0.3)];
+        let mut chains = [ZERO; 2];
+        for dipped in [2, 3, 5] {
+            let mut powers = measured(&paths, 0.01);
+            powers[dipped] *= 0.8;
+            assert_eq!(
+                rev_chains(&powers, &mut chains),
+                Err(RevError::Unsteady),
+                "reading {dipped}"
+            );
+        }
+    }
+
+    #[test]
+    fn readings_that_wander_by_a_hundredth_are_taken() {
+        let paths = [ONE, Complex::from_polar(0.9, 0.3)];
+        let mut powers = measured(&paths, 0.25);
+        for (power, wander) in powers.iter_mut().zip([1.0, 0.99, 1.01, 0.99, 1.01, 1.0]) {
+            *power *= wander;
+        }
+        let mut chains = [ZERO; 2];
+        rev_chains(&powers, &mut chains).unwrap();
+        let off = (chains[1] / paths[1]).arg().to_degrees();
+        assert!(off.abs() < 1.5, "{off} degrees off");
     }
 
     #[test]

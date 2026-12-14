@@ -123,6 +123,7 @@ impl Kraken {
                 ..ArrayNode::default()
             },
             tune: Some(ArrayTune {
+                trim_db: Vec::new(),
                 center_hz,
                 gain: ArrayGain::Manual { db: gain_db },
             }),

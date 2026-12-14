@@ -748,6 +748,7 @@ impl Engine {
                     channel_exports: HashMap::new(),
                     network_export: None,
                     transmit: None,
+                    beam_left: None,
                     pre_roll: None,
                     scanners: HashMap::new(),
                     hunts: HashMap::new(),

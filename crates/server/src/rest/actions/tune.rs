@@ -118,7 +118,7 @@ fn tune_array(
 ) -> Result<(), AppError> {
     let request = ArrayTuneRequest {
         center_hz: Some(freq_hz),
-        gain: None,
+        ..ArrayTuneRequest::default()
     };
     array::tune(state, node, request, author)
 }

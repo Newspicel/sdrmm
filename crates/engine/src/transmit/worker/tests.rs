@@ -7,6 +7,8 @@ use sdrmm_wire::{EmissionMask, MaskReport};
 use super::*;
 
 const RATE: f64 = 48_000.0;
+/// The lead of an encoder that sends live audio.
+const LEAD: usize = 2_880;
 const RADIO: Band = Band {
     center_hz: 145_000_000.0,
     sample_rate: 240_000.0,
@@ -15,6 +17,8 @@ const RADIO: Band = Band {
 #[derive(Default)]
 struct Aired {
     samples: Vec<Sample>,
+    /// How much each call was offered, whatever it took.
+    offered: Vec<usize>,
     ends: usize,
     stopped: bool,
 }
@@ -23,6 +27,7 @@ struct FakeRadio {
     aired: Arc<Mutex<Aired>>,
     takes: usize,
     pause: Duration,
+    whole: Duration,
 }
 
 impl TxStream for FakeRadio {
@@ -38,6 +43,7 @@ impl TxStream for FakeRadio {
         }
         let accepted = samples.len().min(self.takes);
         let mut aired = self.aired.lock().expect("aired");
+        aired.offered.push(samples.len());
         aired.samples.extend_from_slice(&samples[..accepted]);
         if end_burst && accepted == samples.len() {
             aired.ends += 1;
@@ -48,6 +54,10 @@ impl TxStream for FakeRadio {
     fn stop(&mut self) -> Result<(), DeviceError> {
         self.aired.lock().expect("aired").stopped = true;
         Ok(())
+    }
+
+    fn whole(&self) -> Duration {
+        self.whole
     }
 }
 
@@ -66,6 +76,15 @@ impl Rig {
     }
 
     fn masked(settings: TransmitSettings, mask: Option<EmissionMask>) -> Self {
+        Self::built(settings, mask, Duration::ZERO)
+    }
+
+    /// A rig whose radio takes a stretch of `whole` in one piece.
+    fn taking_whole(whole: Duration) -> Self {
+        Self::built(TransmitSettings::default(), None, whole)
+    }
+
+    fn built(settings: TransmitSettings, mask: Option<EmissionMask>, whole: Duration) -> Self {
         let shared = Arc::new(TxShared::default());
         let (air, source) = encoded(RATE, 1, &shared);
         let aired = Arc::new(Mutex::new(Aired::default()));
@@ -73,6 +92,7 @@ impl Rig {
             aired: aired.clone(),
             takes: 1_000,
             pause: Duration::ZERO,
+            whole,
         };
         let worker =
             Worker::new(Box::new(radio), source, RADIO, settings, shared.clone()).masked(mask);
@@ -94,15 +114,15 @@ impl Rig {
     fn burst(&mut self, len: usize) {
         let air = self.air.as_mut().expect("an encoder feeds this rig");
         let ones = vec![Sample::new(1.0, 0.0); len];
-        assert!(air.push(&ones, len));
-        assert!(air.push(&[Sample::new(0.0, 0.0)], 0));
+        assert!(air.push(&ones, len, 0));
+        assert!(air.push(&[Sample::new(0.0, 0.0)], 0, 0));
     }
 
     /// Keys `samples` as one burst, then ends it.
     fn send(&mut self, samples: &[Sample]) {
         let air = self.air.as_mut().expect("an encoder feeds this rig");
-        assert!(air.push(samples, samples.len()));
-        assert!(air.push(&[Sample::new(0.0, 0.0)], 0));
+        assert!(air.push(samples, samples.len(), 0));
+        assert!(air.push(&[Sample::new(0.0, 0.0)], 0, 0));
     }
 
     fn status(&self) -> TransmitStatus {
@@ -170,7 +190,7 @@ fn a_burst_that_has_only_begun_waits_until_enough_of_it_is_in_hand() {
     let mut rig = Rig::encoded(TransmitSettings::default());
     let ones = vec![Sample::new(1.0, 0.0); 240];
     let air = rig.air.as_mut().expect("an encoder feeds this rig");
-    assert!(air.push(&ones, ones.len()));
+    assert!(air.push(&ones, ones.len(), LEAD));
     std::thread::sleep(Duration::from_millis(60));
     let waiting = rig.status();
     assert_eq!(
@@ -180,8 +200,8 @@ fn a_burst_that_has_only_begun_waits_until_enough_of_it_is_in_hand() {
     );
     let rest = vec![Sample::new(1.0, 0.0); 4_560];
     let air = rig.air.as_mut().expect("an encoder feeds this rig");
-    assert!(air.push(&rest, rest.len()));
-    assert!(air.push(&[Sample::new(0.0, 0.0)], 0));
+    assert!(air.push(&rest, rest.len(), LEAD));
+    assert!(air.push(&[Sample::new(0.0, 0.0)], 0, 0));
     rig.until("sent the burst whole", |status| {
         status.bursts == 1 && status.phase == TransmitPhase::Idle && status.samples > 0
     });
@@ -190,6 +210,46 @@ fn a_burst_that_has_only_begun_waits_until_enough_of_it_is_in_hand() {
         status.bursts == 2 && status.phase == TransmitPhase::Idle
     });
     assert_eq!(short.underruns, 0);
+}
+
+#[test]
+fn a_burst_in_hand_goes_whole_to_a_radio_that_takes_it_in_one_piece() {
+    let mut rig = Rig::taking_whole(Duration::from_millis(500));
+    let lead = (0.5 * RATE) as usize;
+    let ones = vec![Sample::new(1.0, 0.0); 4_800];
+    let air = rig.air.as_mut().expect("an encoder feeds this rig");
+    assert!(air.push(&ones[..2_400], 2_400, lead));
+    std::thread::sleep(Duration::from_millis(40));
+    assert_eq!(rig.status().bursts, 0, "half a burst is held back");
+    let air = rig.air.as_mut().expect("an encoder feeds this rig");
+    assert!(air.push(&ones[2_400..], 2_400, lead));
+    assert!(air.push(&[Sample::new(0.0, 0.0)], 0, lead));
+    rig.until("sent the burst", |status| {
+        status.bursts == 1 && status.phase == TransmitPhase::Idle
+    });
+    let offered = rig.aired.lock().expect("aired").offered[0];
+    let whole = (4_800.0 * RADIO.sample_rate / RATE) as usize;
+    assert!(
+        offered > whole,
+        "{offered} samples offered at once, the burst is {whole} and its tail"
+    );
+}
+
+#[test]
+fn a_burst_stays_on_the_air_until_the_radio_has_sent_it() {
+    let mut rig = Rig::encoded(TransmitSettings::default());
+    let began = Instant::now();
+    rig.burst(9_600);
+    rig.until("handed the radio all of it", |_| {
+        rig.aired.lock().expect("aired").ends == 1
+    });
+    assert_eq!(rig.status().phase, TransmitPhase::OnAir, "still sending");
+    rig.until("left the air", |status| status.phase == TransmitPhase::Idle);
+    assert!(
+        began.elapsed() >= Duration::from_millis(190),
+        "off the air {:?} into a 200 ms burst",
+        began.elapsed()
+    );
 }
 
 /// A carrier with a tone `spur_db` below it, `spur_hz` off.
@@ -250,7 +310,7 @@ fn a_transmission_past_its_timeout_ends_and_disarms_with_the_reason() {
     let deadline = Instant::now() + Duration::from_secs(10);
     while rig.status().error.is_none() {
         assert!(Instant::now() < deadline, "never tripped");
-        let _ = air.push(&block, block.len());
+        let _ = air.push(&block, block.len(), 0);
         std::thread::sleep(Duration::from_millis(15));
     }
     let tripped = rig.status();
@@ -313,14 +373,14 @@ fn an_uplink_glides_through_one_burst_and_letting_go_returns_to_its_own_frequenc
     let mut air = rig.air.take().expect("an encoder feeds this rig");
     let block = vec![Sample::new(1.0, 0.0); 960];
     for step in 1..=20 {
-        assert!(air.push(&block, block.len()));
+        assert!(air.push(&block, block.len(), 0));
         let along = uplink(40_000.0, -1_000.0 + 10.0 * f64::from(step), 0.0);
         rig.commands
             .send(TxCommand::Uplink(Some(along)))
             .expect("steered");
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(air.push(&[Sample::new(0.0, 0.0)], 0));
+    assert!(air.push(&[Sample::new(0.0, 0.0)], 0, 0));
     let done = rig.until("ended the burst", |status| {
         status.bursts == 1 && status.phase == TransmitPhase::Idle
     });
@@ -386,6 +446,7 @@ fn a_lane_is_sent_as_it_arrives_and_what_does_not_fit_is_counted() {
         aired: aired.clone(),
         takes: 100_000,
         pause: Duration::ZERO,
+        whole: Duration::ZERO,
     };
     let worker = Worker::new(
         Box::new(radio),
@@ -442,6 +503,7 @@ fn a_lane_with_samples_waiting_stays_one_burst_while_the_radio_is_slow_to_take_t
         aired: aired.clone(),
         takes: 100_000,
         pause: HANG + Duration::from_millis(80),
+        whole: Duration::ZERO,
     };
     let worker = Worker::new(
         Box::new(radio),
@@ -476,7 +538,7 @@ fn an_unchanged_radio_told_mid_burst_keeps_the_burst_whole() {
     let mut rig = Rig::encoded(TransmitSettings::default());
     let block = vec![Sample::new(1.0, 0.0); 4_800];
     let air = rig.air.as_mut().expect("an encoder feeds this rig");
-    assert!(air.push(&block, block.len()));
+    assert!(air.push(&block, block.len(), 0));
     rig.until("keyed", |status| status.phase == TransmitPhase::OnAir);
     rig.commands
         .send(TxCommand::Radio(RADIO))
@@ -496,7 +558,7 @@ fn an_encoder_that_lets_go_mid_burst_ends_it_and_disarms_with_the_reason() {
     let mut rig = Rig::encoded(TransmitSettings::default());
     let mut air = rig.air.take().expect("an encoder feeds this rig");
     let block = vec![Sample::new(1.0, 0.0); 2_400];
-    assert!(air.push(&block, block.len()));
+    assert!(air.push(&block, block.len(), 0));
     rig.until("keyed", |status| status.phase == TransmitPhase::OnAir);
     drop(air);
     let stopped = rig.until("disarmed", |status| status.error.is_some());
@@ -517,6 +579,7 @@ fn a_lane_that_lets_go_of_its_feed_disarms_the_transmitter_once_it_is_sent() {
         aired: aired.clone(),
         takes: 100_000,
         pause: Duration::ZERO,
+        whole: Duration::ZERO,
     };
     let worker = Worker::new(
         Box::new(radio),
@@ -560,6 +623,7 @@ fn a_lane_that_lets_go_before_the_prefill_disarms_the_transmitter() {
         aired: Arc::new(Mutex::new(Aired::default())),
         takes: 100_000,
         pause: Duration::ZERO,
+        whole: Duration::ZERO,
     };
     let worker = Worker::new(
         Box::new(radio),
@@ -596,6 +660,7 @@ fn a_fed_transmitter_moves_on_to_its_next_feed_and_its_rate_when_the_lane_lets_g
         aired: aired.clone(),
         takes: 100_000,
         pause: Duration::ZERO,
+        whole: Duration::ZERO,
     };
     let settings = TransmitSettings {
         level_db: 0.0,

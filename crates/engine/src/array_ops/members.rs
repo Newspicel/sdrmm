@@ -250,6 +250,7 @@ impl Survey {
                 .first()
                 .map_or(DEFAULT_CENTER_HZ, Member::center),
             gain,
+            trim_db: Vec::new(),
         }
     }
 

@@ -285,6 +285,7 @@ fn pipeline(dab: bool, gpu: GpuUse) -> Pipeline {
     let ds = bench.open_at(KRAKEN, FULL_RATE);
     let mut spec = kraken_array(ds);
     spec.tune = Some(ArrayTune {
+        trim_db: Vec::new(),
         center_hz: if dab { DAB_HZ } else { FM_HZ },
         gain: ArrayGain::default(),
     });

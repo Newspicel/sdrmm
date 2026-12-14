@@ -29,6 +29,7 @@ import {
   TIER_TEXT,
   tierLabel,
   tierOptions,
+  trimmedLane,
 } from "./arrayNode";
 
 function lane(device: string, stream: number, array = "north", slot = stream): PatchEdge {
@@ -268,5 +269,17 @@ describe("array readouts", () => {
     expect(
       arraySpanHz(resolvedBy(graph), new Map([["kraken", spread]]), "north", undefined),
     ).toBeNull();
+  });
+});
+
+describe("trimmedLane", () => {
+  it("sets one lane and leaves the others where they were", () => {
+    expect(trimmedLane([], 3, -12)).toEqual([0, 0, -12]);
+    expect(trimmedLane([0, 5, -12], 1, 3)).toEqual([3, 5, -12]);
+  });
+
+  it("drops the lanes at the end that have no trim", () => {
+    expect(trimmedLane([0, 0, -12], 3, 0)).toEqual([]);
+    expect(trimmedLane([0, 5, -12], 3, 0)).toEqual([0, 5]);
   });
 });
