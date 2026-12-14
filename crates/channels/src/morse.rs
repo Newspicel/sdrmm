@@ -2,7 +2,10 @@ use sdrmm_decoder::registry::Native;
 use sdrmm_wire::FilterSpec;
 use sdrmm_wire::{EventContract, KindSpec, NumberSpec, SettingField};
 use sdrmm_wire::{HzRange, Modulation, SignalSignature};
+mod encoder;
 mod model;
+pub(crate) use encoder::cw_encoder;
+pub use encoder::{CwEncoderSettings, CwModulator};
 #[cfg(any(test, feature = "synth"))]
 pub mod synth;
 pub use model::*;

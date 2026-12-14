@@ -2,6 +2,9 @@ pub use sdrmm_wire::DopplerSteer as Doppler;
 
 use crate::{Engine, EngineError, runtime::DspCommand};
 
+/// How long a correction glides at its rate past the last update before it holds still.
+pub(crate) const DOPPLER_RAMP_S: f64 = 2.0;
+
 impl Engine {
     pub fn steer_channel(&self, ds: u32, ch: u32, doppler: Doppler) -> Result<(), EngineError> {
         if !doppler.shift_hz.is_finite() || !doppler.rate_hz_s.is_finite() {

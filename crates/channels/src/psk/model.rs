@@ -43,19 +43,55 @@ impl PskBaud {
     }
 }
 
+/// BPSK sends one Varicode bit a symbol; QPSK sends each through a rate 1/2 code, a dibit a
+/// symbol, so the receiver repairs errors at the same rate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PskModulation {
+    #[default]
+    Bpsk,
+    Qpsk,
+}
+
+impl PskModulation {
+    pub const ALL: [Self; 2] = [Self::Bpsk, Self::Qpsk];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Bpsk => "BPSK",
+            Self::Qpsk => "QPSK",
+        }
+    }
+}
+
+/// `invert` flips BPSK bits and reads QPSK as sent on the lower sideband.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PskParams {
     #[serde(default)]
     pub baud: PskBaud,
     #[serde(default)]
+    pub modulation: PskModulation,
+    #[serde(default)]
     pub invert: bool,
 }
 
-named!(PskBaud);
+named!(PskBaud, PskModulation);
+
+/// The mode's on-air name, as PSK31 or QPSK31.
+#[must_use]
+pub fn mode_label(baud: PskBaud, modulation: PskModulation) -> String {
+    match modulation {
+        PskModulation::Bpsk => baud.label().to_owned(),
+        PskModulation::Qpsk => format!("Q{}", baud.label()),
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PskText {
     pub baud: PskBaud,
+    #[serde(default)]
+    pub modulation: PskModulation,
     pub text: String,
 }
 
@@ -63,7 +99,11 @@ impl EventPayload for PskText {
     fn present(&self, _kind: &EventKind) -> Presentation {
         text_pane(
             &self.text,
-            fields(&[("mode", "Mode", text_of(self.baud.label()))]),
+            fields(&[(
+                "mode",
+                "Mode",
+                text_of(mode_label(self.baud, self.modulation)),
+            )]),
         )
     }
 }
@@ -100,10 +140,18 @@ mod model_tests {
     fn psk_adds_its_mode() {
         let psk = PskText {
             baud: PskBaud::Psk63,
+            modulation: PskModulation::Bpsk,
             text: "CQ".to_owned(),
         }
         .present(&PskText::KIND);
         assert_eq!(field(&psk, "Mode"), text_of("PSK63").as_ref());
         assert_eq!(psk.text.as_deref(), Some("CQ"));
+        let qpsk = PskText {
+            baud: PskBaud::Psk31,
+            modulation: PskModulation::Qpsk,
+            text: "CQ".to_owned(),
+        }
+        .present(&PskText::KIND);
+        assert_eq!(field(&qpsk, "Mode"), text_of("QPSK31").as_ref());
     }
 }

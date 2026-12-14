@@ -21,6 +21,7 @@ use crate::{
     Doppler,
     audio::PcmBlock,
     audio_recording::AudioTaps,
+    doppler::DOPPLER_RAMP_S,
     iq::IqBlock,
     network_export::NetworkExportTap,
     publishing::channel::{
@@ -34,7 +35,6 @@ use crate::{
 
 const SQUELCH_HYSTERESIS_DB: f32 = 2.0;
 const SQUELCH_HOLD_S: f32 = 0.1;
-const DOPPLER_RAMP_S: f64 = 2.0;
 
 pub(crate) struct RawDecoded {
     pub(crate) node: Option<Arc<str>>,

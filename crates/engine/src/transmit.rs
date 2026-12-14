@@ -7,7 +7,7 @@ use sdrmm_device::{Latency, Supervised};
 
 use sdrmm_wire::{
     DeviceSetStatus, Direction, ServerEvent, StateScope, TransmitPhase, TransmitSettings,
-    TransmitStatus,
+    TransmitStatus, UplinkSteer,
 };
 
 use crate::{
@@ -47,6 +47,8 @@ struct Seen {
     phase: TransmitPhase,
     bursts: u64,
     failed: bool,
+    /// Where it sends, to the hertz, so a face follows an uplink along a pass.
+    hz: i64,
 }
 
 pub(crate) struct TransmitState {
@@ -71,6 +73,7 @@ impl TransmitState {
             phase: status.phase,
             bursts: status.bursts,
             failed: status.error.is_some(),
+            hz: status.frequency_hz.round() as i64,
         };
         std::mem::replace(&mut self.seen, now) != now
     }
@@ -248,6 +251,7 @@ struct Plan {
     radio: Band,
     source: Planned,
     runtime: Arc<crate::runtime::DeviceRuntime>,
+    uplink: Option<UplinkSteer>,
 }
 
 enum Planned {
@@ -374,6 +378,7 @@ impl Inner {
             radio: radio_band(state, 0),
             source,
             runtime: state.runtime.clone(),
+            uplink: self.uplinks.get(&request.node).copied(),
         })
     }
 
@@ -552,11 +557,11 @@ struct Started {
 
 fn start(plan: Plan, request: &TransmitRequest) -> Result<Started, EngineError> {
     let shared = Arc::new(TxShared::default());
-    let (source, tap, air, feed) = match plan.source {
+    let (source, tap, air, feed, mask) = match plan.source {
         Planned::Encoded { node, band } => {
             shared.declare_channel(band.width_hz);
             let (air, source) = worker::encoded(band.rate, &shared);
-            (source, None, Some((node, air)), None)
+            (source, None, Some((node, air)), None, Some(band.mask))
         }
         Planned::Feed { from, band } => {
             let (tap, source, feeder) = worker::feed(band, &shared);
@@ -566,7 +571,7 @@ fn start(plan: Plan, request: &TransmitRequest) -> Result<Started, EngineError> 
                 feeder,
                 parked: None,
             };
-            (source, Some((from, tap)), None, Some(fed))
+            (source, Some((from, tap)), None, Some(fed), None)
         }
     };
     let (commands, received) = mpsc::channel();
@@ -577,7 +582,9 @@ fn start(plan: Plan, request: &TransmitRequest) -> Result<Started, EngineError> 
         plan.radio,
         request.settings.clone(),
         shared.clone(),
-    );
+    )
+    .masked(mask)
+    .steered(plan.uplink);
     let died = shared.clone();
     let worker = Supervised::spawn(
         "sdrmm-transmit",
@@ -596,6 +603,7 @@ fn start(plan: Plan, request: &TransmitRequest) -> Result<Started, EngineError> 
             phase: TransmitPhase::Idle,
             bursts: 0,
             failed: false,
+            hz: 0,
         },
     };
     Ok(Started { state, tap, air })
@@ -616,6 +624,7 @@ impl Engine {
             TransmitSource::Lane { .. } | TransmitSource::Channel { .. } => None,
         };
         let plan = self.lock().plan(ds, request, encoded)?;
+        let planned = plan.uplink;
         self.halt_transmitter(ds);
         let Started { state, tap, air } = start(plan, request)?;
         if let Some((node, air)) = air
@@ -643,6 +652,12 @@ impl Engine {
             && let Some(lane) = inner.device_sets.get(&from.device_set)
         {
             lane.send_dsp(from.stream, from.start(tap));
+        }
+        let uplink = inner.uplinks.get(&request.node).copied();
+        if uplink != planned
+            && let Err(error) = state.send(TxCommand::Uplink(uplink))
+        {
+            tracing::debug!(%error, "a transmitter stopped as it armed");
         }
         let status = state.status();
         if let Some(radio) = inner.device_sets.get_mut(&ds) {
@@ -718,6 +733,40 @@ impl Engine {
             scope: StateScope::DeviceSet(ds),
         });
         Ok(status)
+    }
+
+    /// Holds the transmitter of `node` on a satellite's uplink, armed now or later, or with None
+    /// hands it back its own frequency. Arming and keying stay the operator's.
+    pub fn steer_transmitter(
+        &self,
+        node: &str,
+        uplink: Option<UplinkSteer>,
+    ) -> Result<(), EngineError> {
+        if let Some(steer) = uplink
+            && !(steer.sent_hz().is_finite()
+                && steer.sent_hz() > 0.0
+                && steer.doppler.rate_hz_s.is_finite())
+        {
+            return Err(refused("an uplink has to be a finite frequency"));
+        }
+        let mut inner = self.lock();
+        let held = match uplink {
+            Some(steer) => inner.uplinks.insert(node.to_owned(), steer),
+            None => inner.uplinks.remove(node),
+        };
+        if held == uplink {
+            return Ok(());
+        }
+        if let Some(transmit) = inner
+            .device_sets
+            .values()
+            .filter_map(|state| state.transmit.as_ref())
+            .find(|transmit| transmit.request.node == node)
+            && let Err(error) = transmit.send(TxCommand::Uplink(uplink))
+        {
+            tracing::debug!(%error, node, "a stopped transmitter was not steered");
+        }
+        Ok(())
     }
 
     /// Every armed transmitter with the radio it drives, as it was asked for.

@@ -10,11 +10,17 @@ use std::{
 use arc_swap::ArcSwapOption;
 use num_complex::Complex;
 use rtrb::{Consumer, Producer, RingBuffer};
+use sdrmm_decoder::encoder::mask_meter;
 use sdrmm_device::{Stop, TxStream};
 use sdrmm_dsp::{Duc, EmissionMeter};
-use sdrmm_wire::{TransmitPhase, TransmitSettings, TransmitStatus};
+use sdrmm_wire::{
+    EmissionMask, MaskReport, TransmitPhase, TransmitSettings, TransmitStatus, UplinkSteer,
+};
 
-use crate::relay::{Follow, Refeed, Relay, RelayEnded, Spent, relay};
+use crate::{
+    doppler::DOPPLER_RAMP_S,
+    relay::{Follow, Refeed, Relay, RelayEnded, Spent, relay},
+};
 
 type Sample = Complex<f32>;
 
@@ -42,6 +48,8 @@ pub(crate) enum TxCommand {
     /// The lane or channel that feeds the transmitter moved to this centre.
     Moved(f64),
     Settings(TransmitSettings),
+    /// A satellite's uplink to follow, or None to go back to its own frequency.
+    Uplink(Option<UplinkSteer>),
 }
 
 /// What the worker reports, read by snapshots without stopping it.
@@ -55,6 +63,9 @@ pub(crate) struct TxShared {
     peak: AtomicU32,
     occupied: AtomicU64,
     channel: AtomicU64,
+    masked: AtomicBool,
+    mask_margin: AtomicU64,
+    mask_offset: AtomicU64,
     frequency: AtomicU64,
     sample_rate: AtomicU64,
     error: ArcSwapOption<String>,
@@ -83,8 +94,16 @@ impl TxShared {
             peak_db: (peak > 0.0).then(|| (20.0 * peak.log10()).max(SILENT_DB)),
             occupied_hz: width(&self.occupied),
             channel_hz: width(&self.channel),
+            mask: self.mask_report(),
             error: self.error.load().as_deref().cloned(),
         }
+    }
+
+    fn mask_report(&self) -> Option<MaskReport> {
+        self.masked.load(Ordering::Acquire).then(|| MaskReport {
+            margin_db: f64::from_bits(self.mask_margin.load(Ordering::Relaxed)),
+            offset_hz: f64::from_bits(self.mask_offset.load(Ordering::Relaxed)),
+        })
     }
 
     /// The width the modulator's mode is meant to stay inside.
@@ -408,6 +427,10 @@ pub(crate) struct Worker {
     baseband: Vec<Sample>,
     out: Vec<Sample>,
     meter: EmissionMeter,
+    mask: Option<EmissionMask>,
+    uplink: Option<UplinkSteer>,
+    /// Source samples the uplink still glides at its Doppler rate.
+    ramp_left: u64,
 }
 
 impl Worker {
@@ -430,9 +453,34 @@ impl Worker {
             baseband: Vec::new(),
             out: Vec::new(),
             meter: EmissionMeter::new(1.0),
+            mask: None,
+            uplink: None,
+            ramp_left: 0,
         };
         worker.plan();
         worker
+    }
+
+    /// Judges what it sends against `mask`, the encoder's, if it has one.
+    #[must_use]
+    pub(crate) fn masked(mut self, mask: Option<EmissionMask>) -> Self {
+        self.mask = mask;
+        self.meter = self.fresh_meter(self.source.rate());
+        self
+    }
+
+    fn fresh_meter(&self, rate: f64) -> EmissionMeter {
+        self.mask
+            .as_ref()
+            .map_or_else(|| EmissionMeter::new(rate), |mask| mask_meter(rate, mask))
+    }
+
+    /// Starts on a satellite's uplink rather than its own frequency.
+    pub(crate) fn steered(mut self, uplink: Option<UplinkSteer>) -> Self {
+        if uplink.is_some() {
+            self.steer(uplink);
+        }
+        self
     }
 
     pub(crate) fn run(mut self, commands: &mpsc::Receiver<TxCommand>, stop: &Stop) {
@@ -493,15 +541,70 @@ impl Worker {
                 }
             }
             TxCommand::Settings(settings) => {
-                let moved = settings.frequency_hz != self.settings.frequency_hz;
+                let was = self.frequency();
                 self.settings = settings;
-                if moved {
-                    self.replan();
-                } else {
+                if self.frequency() == was {
                     self.gain = gain_of(&self.settings);
+                } else {
+                    self.replan();
                 }
             }
+            TxCommand::Uplink(uplink) => self.steer(uplink),
         }
+    }
+
+    /// Where it sends: on a satellite's uplink, else its own frequency, else where its source
+    /// sits, else the radio's centre.
+    fn frequency(&self) -> f64 {
+        self.uplink
+            .as_ref()
+            .map(UplinkSteer::sent_hz)
+            .or(self.settings.frequency_hz)
+            .or_else(|| self.source.center_hz())
+            .unwrap_or(self.radio.center_hz)
+    }
+
+    /// Follows a new uplink update. Along a pass it glides without a break in the burst; taking
+    /// up or letting go of the uplink is a move like any retune.
+    fn steer(&mut self, uplink: Option<UplinkSteer>) {
+        let along = self.uplink.is_some() && uplink.is_some();
+        self.uplink = uplink;
+        self.ramp_left = (DOPPLER_RAMP_S * self.source.rate()) as u64;
+        if along {
+            self.glide();
+        } else {
+            self.replan();
+        }
+    }
+
+    /// Moves the uplink on by the Doppler rate over `samples` just sent.
+    fn ramp(&mut self, samples: usize) {
+        let rate = self.source.rate();
+        let Some(uplink) = &mut self.uplink else {
+            return;
+        };
+        if self.ramp_left == 0 || uplink.doppler.rate_hz_s == 0.0 {
+            return;
+        }
+        let ramped = (samples as u64).min(self.ramp_left);
+        self.ramp_left -= ramped;
+        uplink.doppler.shift_hz += uplink.doppler.rate_hz_s * ramped as f64 / rate;
+        self.glide();
+    }
+
+    /// Shifts the running converter to where it sends now, keeping its phase. One that cannot
+    /// reach it, or a muted one that now could, is planned again.
+    fn glide(&mut self) {
+        let frequency = self.frequency();
+        let reached = reach(frequency, self.radio, self.source.rate());
+        if let (Some(duc), Ok(offset)) = (&mut self.duc, reached) {
+            duc.set_offset(offset);
+            self.shared
+                .frequency
+                .store(frequency.to_bits(), Ordering::Relaxed);
+            return;
+        }
+        self.replan();
     }
 
     fn replan(&mut self) {
@@ -517,13 +620,7 @@ impl Worker {
     /// when it does not fit.
     fn plan(&mut self) {
         let source_rate = self.source.rate();
-        let frequency = self
-            .settings
-            .frequency_hz
-            .or_else(|| self.source.center_hz())
-            .unwrap_or(self.radio.center_hz);
-        let offset = frequency - self.radio.center_hz;
-        let room = (self.radio.sample_rate - source_rate).max(0.0) / 2.0;
+        let frequency = self.frequency();
         self.gain = gain_of(&self.settings);
         self.shared
             .frequency
@@ -532,13 +629,14 @@ impl Worker {
             .sample_rate
             .store(self.radio.sample_rate.to_bits(), Ordering::Relaxed);
         self.duc = None;
-        self.meter = EmissionMeter::new(source_rate);
-        if offset.abs() > room + 1.0 {
-            self.shared.fail(format!(
-                "{frequency} Hz is {offset:+.0} Hz from the radio's centre; it reaches {room:.0} Hz"
-            ));
-            return;
-        }
+        self.meter = self.fresh_meter(source_rate);
+        let offset = match reach(frequency, self.radio, source_rate) {
+            Ok(offset) => offset,
+            Err(reason) => {
+                self.shared.fail(reason);
+                return;
+            }
+        };
         match Duc::new(source_rate, self.radio.sample_rate, offset) {
             Ok(duc) => {
                 self.duc = Some(duc);
@@ -582,6 +680,7 @@ impl Worker {
         let got = self.source.fill(&mut self.baseband, self.burst.is_some());
         if got > 0 {
             self.send(got)?;
+            self.ramp(got);
         }
         let Some((started, fed)) = self.burst.as_ref().map(|burst| (burst.started, burst.fed))
         else {
@@ -636,12 +735,22 @@ impl Worker {
         written
     }
 
-    /// Publishes how wide the signal has been since the last measurement.
+    /// Publishes how wide the signal has been since the last measurement, and how near its
+    /// mask it came.
     fn measure(&mut self) {
         if let Some(occupied) = self.meter.occupied_hz() {
             self.shared
                 .occupied
                 .store(occupied.to_bits(), Ordering::Relaxed);
+        }
+        if let Some(judged) = self.meter.mask_margin() {
+            self.shared
+                .mask_margin
+                .store(judged.margin_db.to_bits(), Ordering::Relaxed);
+            self.shared
+                .mask_offset
+                .store(judged.offset_hz.to_bits(), Ordering::Relaxed);
+            self.shared.masked.store(true, Ordering::Release);
         }
         self.meter.reset();
     }
@@ -663,6 +772,19 @@ impl Worker {
         self.shared.on_air.store(false, Ordering::Release);
         written
     }
+}
+
+/// The offset from the radio's centre that puts a source at `rate` on `frequency`, or why the
+/// radio cannot reach it.
+fn reach(frequency: f64, radio: Band, rate: f64) -> Result<f64, String> {
+    let offset = frequency - radio.center_hz;
+    let room = (radio.sample_rate - rate).max(0.0) / 2.0;
+    if offset.abs() > room + 1.0 {
+        return Err(format!(
+            "{frequency} Hz is {offset:+.0} Hz from the radio's centre; it reaches {room:.0} Hz"
+        ));
+    }
+    Ok(offset)
 }
 
 fn gain_of(settings: &TransmitSettings) -> f32 {

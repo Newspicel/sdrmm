@@ -74,6 +74,7 @@ mod tetrapol;
 mod uat;
 mod vdl2;
 mod vor;
+mod waveform;
 mod weak_signal;
 mod wefax;
 mod wenet;
@@ -202,7 +203,7 @@ pub use ism_survey::IsmSurveyChannel;
 pub use lora::LoraChannel;
 pub use lrpt::LrptChannel;
 pub use m17::M17Channel;
-pub use morse::MorseChannel;
+pub use morse::{CwEncoderSettings, CwModulator, MorseChannel};
 pub use mpt1327::Mpt1327Channel;
 pub use navtex::NavtexChannel;
 pub use nfm::{NfmChannel, NfmEncoderSettings, NfmModulator};
@@ -211,11 +212,11 @@ pub use nxdn::NxdnChannel;
 pub use p25::{P25Channel, P25p2Channel};
 pub use per::PerChannel;
 pub use pocsag::PocsagChannel;
-pub use psk::PskChannel;
+pub use psk::{PskChannel, PskEncoderSettings, PskModulator};
 pub use radio_clock::RadioClockChannel;
 pub use radiosonde::RadiosondeChannel;
 pub use remote_id::RemoteIdChannel;
-pub use rtty::RttyChannel;
+pub use rtty::{RttyChannel, RttyEncoderSettings, RttyModulator};
 pub use same::SameChannel;
 pub use sarsat::SarsatChannel;
 #[cfg(any(test, feature = "synth"))]
@@ -358,8 +359,9 @@ pub use uat::{FisbReport, UatParams};
 pub use vdl2::Vdl2Params;
 pub use vor::{VorParams, VorReading};
 pub use weak_signal::{
-    Fst4Message, Fst4Params, Fst4Period, Fst4wParams, Fst4wPeriod, Fst4wSpot, Js8Message,
-    Msk144Params, Q65Params, Q65Period, Q65Submode, WsjtMessage, WsjtParams, WsprParams, WsprSpot,
+    Fst4Message, Fst4Params, Fst4Period, Fst4wParams, Fst4wPeriod, Fst4wSpot, FtxEncoderSettings,
+    FtxSlot, Js8Message, Msk144Params, Q65Params, Q65Period, Q65Submode, WsjtMessage, WsjtParams,
+    WsprParams, WsprSpot,
 };
 pub use wefax::{WefaxIoc, WefaxLpm, WefaxParams, WefaxPicture};
 pub use wenet::{WenetImage, WenetMode, WenetPacket, WenetParams, WenetTelemetry};

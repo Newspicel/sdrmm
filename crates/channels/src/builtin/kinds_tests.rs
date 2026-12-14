@@ -18,8 +18,8 @@ use crate::navtex::NavtexMessage;
 use crate::nfm::ScramblerStatus;
 use crate::pocsag::PocsagMessage;
 use crate::pocsag::PocsagPayload;
-use crate::psk::PskBaud;
 use crate::psk::PskText;
+use crate::psk::{PskBaud, PskModulation};
 use crate::radio_clock::RadioClockFrame;
 use crate::radio_clock::RadioClockStandard;
 use crate::rtty::RttyText;
@@ -183,6 +183,7 @@ fn every_event_kind() -> Vec<DecoderEvent> {
         ),
         DecoderEvent::of(&PskText {
             baud: PskBaud::Psk31,
+            modulation: PskModulation::Bpsk,
             text: String::new(),
         }),
         DecoderEvent::of(&WsprSpot {

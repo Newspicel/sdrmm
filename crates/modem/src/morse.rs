@@ -1,8 +1,10 @@
 //! International Morse code: the table both ways, and a reader that turns a keyed carrier's
 //! envelope into text while it learns the sender's speed.
 
+mod keyer;
 mod reader;
 
+pub use keyer::{PARIS_DOT_S, Run, Spacing, runs, unsendable};
 pub use reader::{ChunkSink, FIT_MAX, MAX_CHUNK_LEN, MorseChunk, MorseReader};
 
 /// Every character as its dots and dashes. `SK` is the end-of-work prosign.

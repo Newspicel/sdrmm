@@ -2203,6 +2203,44 @@ fn a_rotator_follows_whatever_points_and_nothing_else() {
 }
 
 #[test]
+fn a_transmitter_follows_one_satellite_uplink_and_nothing_else() {
+    let mut graph = PatchGraph {
+        nodes: vec![
+            node("sat", NodeBody::Satellite(crate::SatelliteNode::default())),
+            node(
+                "other",
+                NodeBody::Satellite(crate::SatelliteNode::default()),
+            ),
+            node("scan", NodeBody::Scanner(ScannerNode::default())),
+            node("clock", NodeBody::Schedule(crate::ScheduleNode::default())),
+            node("aim", NodeBody::Aim(crate::AimNode::default())),
+            node("tx", NodeBody::Transmit(crate::TransmitNode::default())),
+        ],
+        edges: vec![edge(("sat", "control"), ("tx", "control"))],
+    };
+    assert_eq!(graph.validate(), Ok(()));
+    let mut second = graph.clone();
+    second
+        .edges
+        .push(edge(("other", "control"), ("tx", "control")));
+    assert!(matches!(
+        second.validate(),
+        Err(PatchError::Refused {
+            refusal: Refusal::OneWire,
+            ..
+        })
+    ));
+    for other in ["scan", "clock", "aim"] {
+        graph.edges = vec![edge((other, "control"), ("tx", "control"))];
+        assert_eq!(
+            graph.validate().map_err(|error| error.to_string()),
+            Err("Transmitter takes uplink".to_owned()),
+            "{other}"
+        );
+    }
+}
+
+#[test]
 fn a_sky_scan_with_nonsense_settings_is_refused() {
     let graph = PatchGraph {
         nodes: vec![node(

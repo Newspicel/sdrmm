@@ -31,6 +31,8 @@ import { radioUseOf } from "./radioUse";
 import {
   MAX_TIMEOUT_S,
   MIN_LEVEL_DB,
+  maskText,
+  overMask,
   tooWide,
   transmitStatusOf,
   withTransmitSettings,
@@ -51,7 +53,9 @@ function TransmitNodeFace({ node }: { node: PatchNodeOf<"transmit"> }) {
   const air = airOf(status);
   const fed = useFeeds(node.id, "iq").length + useFeeds(node.id, "baseband").length > 0;
   const need = transmitNeed(fed, wired, receiveOnly);
-  const frequency = node.data.frequency_hz ?? status?.frequency_hz ?? centerHz;
+  const steered = useFeeds(node.id, "control").length > 0;
+  const own = node.data.frequency_hz ?? status?.frequency_hz ?? centerHz;
+  const frequency = steered ? (status?.frequency_hz ?? own) : own;
   const tune = (frequency_hz: number) => edit({ frequency_hz });
   const edit = (next: Partial<TransmitSettings>): void =>
     now().edit((snapshot) => ({
@@ -96,11 +100,6 @@ function TransmitNodeFace({ node }: { node: PatchNodeOf<"transmit"> }) {
             <NeedRow need={need} />
           )}
         </div>
-        {status !== null && tooWide(status) && status.occupied_hz != null && (
-          <FaceFault
-            message={`${formatHz(status.occupied_hz)} wide, over its ${formatHz(status.channel_hz ?? 0)} channel`}
-          />
-        )}
         {status?.error != null && <FaceFault message={status.error} />}
       </FaceBody>
       <Inspect node={node.id}>
@@ -142,6 +141,20 @@ function TransmitNodeFace({ node }: { node: PatchNodeOf<"transmit"> }) {
         <FaceStats>
           <Stat label="Sent" title="Transmissions since arming">
             {formatCount(status?.bursts ?? 0)}
+          </Stat>
+          <Stat
+            label="Width"
+            title="99% occupied bandwidth of the last burst, against the mode's channel"
+            tone={status !== null && tooWide(status) ? "warn" : undefined}
+          >
+            {status?.occupied_hz == null ? "" : formatHz(status.occupied_hz)}
+          </Stat>
+          <Stat
+            label="Mask"
+            title="Headroom to the mode's emission mask (advisory)"
+            tone={overMask(status) ? "warn" : undefined}
+          >
+            {maskText(status)}
           </Stat>
           {status !== null && status.underruns > 0 && (
             <Stat label="Stalls" title="Times the source ran dry or overran" tone="warn">

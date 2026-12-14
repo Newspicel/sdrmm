@@ -1,3 +1,7 @@
+mod stream;
+
+pub use stream::{ConvEncoder5, STREAM_DEPTH, StreamViterbi5};
+
 pub type Soft = i16;
 
 pub const ERASURE: Soft = 0;

@@ -9,8 +9,8 @@ use sdrmm_channels::{NfmParams, WfmParams};
 use sdrmm_device::{DeviceError, DeviceRegistry};
 use sdrmm_device_virtual::{NFM_CARRIER_OFFSET_HZ, SWEEP_MARKER_HZ, VirtualDriver};
 use sdrmm_wire::{
-    ChannelParams, ChannelSettings, DeviceSettings, ScanRange, ScanSettings, Squelch,
-    TransmitSettings, TransmitStatus, Tuning,
+    ChannelParams, ChannelSettings, DeviceSettings, DopplerSteer, ScanRange, ScanSettings, Squelch,
+    TransmitSettings, TransmitStatus, Tuning, UplinkSteer,
 };
 
 use super::{TransmitRequest, TransmitSource};
@@ -147,6 +147,51 @@ async fn a_channel_fed_transmitter_keeps_sending_across_a_runtime_restart() {
     keeps_sending(&engine, ds, "before the restart").await;
     engine.restart_lanes(source).expect("restarted");
     keeps_sending(&engine, ds, "after the restart").await;
+    engine.remove_device_set(source).expect("source closed");
+    engine.remove_device_set(ds).expect("closed");
+}
+
+#[tokio::test]
+async fn a_transmitter_armed_under_a_satellite_starts_on_its_uplink_and_goes_back_when_let_go() {
+    let engine = engine();
+    let source = radio(&engine, "virtual:band", HEARD_HZ);
+    let ds = radio(&engine, "virtual:transceiver", SENT_HZ - 200_000.0);
+    let channel = engine
+        .add_channel(source, 0, listening(nfm()))
+        .expect("the channel that is sent");
+    let steer = UplinkSteer {
+        freq_hz: SENT_HZ,
+        doppler: DopplerSteer {
+            shift_hz: 3_000.0,
+            rate_hz_s: 0.0,
+        },
+    };
+    engine
+        .steer_transmitter("tx", Some(steer))
+        .expect("held for the arming");
+    arm(
+        &engine,
+        ds,
+        TransmitSource::Channel {
+            device_set: source,
+            channel,
+        },
+    );
+    assert_eq!(transmitter(&engine, ds).frequency_hz, SENT_HZ + 3_000.0);
+    let sending = keeps_sending(&engine, ds, "on the uplink").await;
+    assert_eq!(sending.frequency_hz, SENT_HZ + 3_000.0);
+    engine.steer_transmitter("tx", None).expect("let go");
+    let deadline = Instant::now() + WAIT;
+    while transmitter(&engine, ds).frequency_hz != SENT_HZ {
+        assert!(Instant::now() < deadline, "it never went back");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    keeps_sending(&engine, ds, "on its own frequency").await;
+    let nonsense = UplinkSteer {
+        freq_hz: f64::NAN,
+        ..steer
+    };
+    assert!(engine.steer_transmitter("tx", Some(nonsense)).is_err());
     engine.remove_device_set(source).expect("source closed");
     engine.remove_device_set(ds).expect("closed");
 }

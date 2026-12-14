@@ -2,6 +2,7 @@ use sdrmm_engine::Doppler;
 use sdrmm_orbit::{Observer, OrbitError, Pass, Satellite, Subpoint, downlink_hz, uplink_hz};
 use sdrmm_wire::{
     LatLon, PassPoint, PositionFix, SatelliteGround, SatelliteLook, SatelliteNode, SatellitePass,
+    UplinkSteer,
 };
 
 const TRACK_POINTS: f64 = 180.0;
@@ -14,6 +15,7 @@ const SKY_MIN_STEP_S: f64 = 5.0;
 pub(super) struct Steering {
     pub(super) look: SatelliteLook,
     pub(super) doppler: Option<Doppler>,
+    pub(super) uplink: Option<UplinkSteer>,
     pub(super) uplink_hz: Option<f64>,
     pub(super) downlink_hz: Option<f64>,
 }
@@ -34,13 +36,19 @@ pub(super) fn steer(
 ) -> Result<Steering, OrbitError> {
     let here = satellite.look(observer, now)?;
     let later = satellite.look(observer, now + 1.0)?;
-    let doppler = settings.downlink_hz.map(|carrier| {
-        let shift = |rate| downlink_hz(carrier, rate) - carrier;
-        let shift_hz = shift(here.range_rate_km_s);
+    let shift = |carrier: f64, heard: fn(f64, f64) -> f64| {
+        let shift_hz = heard(carrier, here.range_rate_km_s) - carrier;
         Doppler {
             shift_hz,
-            rate_hz_s: shift(later.range_rate_km_s) - shift_hz,
+            rate_hz_s: heard(carrier, later.range_rate_km_s) - carrier - shift_hz,
         }
+    };
+    let doppler = settings
+        .downlink_hz
+        .map(|carrier| shift(carrier, downlink_hz));
+    let uplink = settings.uplink_hz.map(|freq_hz| UplinkSteer {
+        freq_hz,
+        doppler: shift(freq_hz, uplink_hz),
     });
     Ok(Steering {
         look: SatelliteLook {
@@ -50,9 +58,8 @@ pub(super) fn steer(
             range_rate_km_s: here.range_rate_km_s,
         },
         doppler,
-        uplink_hz: settings
-            .uplink_hz
-            .map(|wanted| uplink_hz(wanted, here.range_rate_km_s)),
+        uplink,
+        uplink_hz: uplink.as_ref().map(UplinkSteer::sent_hz),
         downlink_hz: settings
             .downlink_hz
             .map(|wanted| downlink_hz(wanted, here.range_rate_km_s)),
@@ -170,6 +177,21 @@ mod tests {
             uplink < 145_990_000.0,
             "an approaching satellite is sent low: {uplink}"
         );
+        let steer = rising.uplink.expect("an uplink yields a steer");
+        assert_eq!(steer.freq_hz, 145_990_000.0);
+        assert!((steer.sent_hz() - uplink).abs() < 1e-6);
+        assert!(
+            steer.doppler.shift_hz < 0.0 && steer.doppler.rate_hz_s > 0.0,
+            "an approaching satellite's uplink climbs back up: {steer:?}"
+        );
+        let next = at(pass.aos_unix.expect("rises") + 6.0)
+            .uplink
+            .expect("steers");
+        let glided = steer.doppler.shift_hz + steer.doppler.rate_hz_s;
+        assert!(
+            (glided - next.doppler.shift_hz).abs() < 1.0,
+            "the rate carries it to the next second: {glided} {next:?}"
+        );
         let heard = rising.downlink_hz.expect("a downlink was set");
         assert!(
             (heard - (437_800_000.0 + up.shift_hz)).abs() < 1.0,
@@ -222,6 +244,7 @@ mod tests {
         let steering = steer(&iss, &BERLIN, &SatelliteNode::default(), now).expect("steers");
         assert_eq!(steering.doppler, None);
         assert_eq!(steering.uplink_hz, None);
+        assert_eq!(steering.uplink, None);
         assert!((-90.0..=90.0).contains(&steering.look.elevation_deg));
     }
 }

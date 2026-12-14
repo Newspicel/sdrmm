@@ -1,8 +1,13 @@
 use std::f64::consts::TAU;
 
-use sdrmm_dsp::Scrambler;
+use sdrmm_dsp::{Biquad, Scrambler};
 
-use super::{AFSK_MARK_HZ, AFSK_SPACE_HZ, PacketMode};
+use super::{AFSK_MARK_HZ, AFSK_SPACE_HZ, G3RUH_BAUD, PacketMode};
+
+/// Where the G3RUH level is rounded off, as a share of the baud rate: a hard square on FM
+/// splatters past a 25 kHz channel, so it goes out low-passed the way a G3RUH modem shapes it.
+const G3RUH_SHAPE_SHARE: f64 = 0.75;
+const BUTTERWORTH_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
 /// The line code of a packet bit stream: NRZI, then the G3RUH scrambler for 9600 baud.
 pub struct Line {
@@ -34,18 +39,21 @@ impl Line {
 }
 
 /// The FM modulating audio of a line level: a 1200 or 2200 Hz tone for AFSK, the level itself
-/// for G3RUH.
+/// low-passed for G3RUH.
 pub enum Keyer {
     Afsk { tone_phase: f64 },
-    G3ruh,
+    G3ruh { shaper: Biquad },
 }
 
 impl Keyer {
+    /// A keyer whose audio runs at `rate`.
     #[must_use]
-    pub const fn new(mode: PacketMode) -> Self {
+    pub fn new(mode: PacketMode, rate: f64) -> Self {
         match mode {
             PacketMode::Afsk1200 => Self::Afsk { tone_phase: 0.0 },
-            PacketMode::G3ruh9600 => Self::G3ruh,
+            PacketMode::G3ruh9600 => Self::G3ruh {
+                shaper: Biquad::lowpass(rate, G3RUH_SHAPE_SHARE * G3RUH_BAUD, BUTTERWORTH_Q),
+            },
         }
     }
 
@@ -59,13 +67,7 @@ impl Keyer {
                 }
                 tone_phase.sin() as f32
             }
-            Self::G3ruh => {
-                if level {
-                    1.0
-                } else {
-                    -1.0
-                }
-            }
+            Self::G3ruh { shaper } => shaper.run(if level { 1.0 } else { -1.0 }),
         }
     }
 }
@@ -82,13 +84,19 @@ mod tests {
     }
 
     #[test]
-    fn g3ruh_keys_the_level_and_afsk_a_unit_tone() {
-        let mut keyer = Keyer::new(PacketMode::G3ruh9600);
-        assert_eq!(
-            (keyer.next(true, 48e3), keyer.next(false, 48e3)),
-            (1.0, -1.0)
+    fn g3ruh_keys_the_level_rounded_off_and_afsk_a_unit_tone() {
+        let mut keyer = Keyer::new(PacketMode::G3ruh9600, 48e3);
+        let first = keyer.next(true, 48e3);
+        assert!(
+            (0.0..0.9).contains(&first),
+            "a step rises, not jumps: {first}"
         );
-        let mut keyer = Keyer::new(PacketMode::Afsk1200);
+        let held = (0..50)
+            .map(|_| keyer.next(true, 48e3))
+            .last()
+            .unwrap_or(0.0);
+        assert!((held - 1.0).abs() < 0.01, "a held level settles: {held}");
+        let mut keyer = Keyer::new(PacketMode::Afsk1200, 48e3);
         let peak = (0..480)
             .map(|_| keyer.next(true, 48e3).abs())
             .fold(0.0f32, f32::max);

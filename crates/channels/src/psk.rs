@@ -2,13 +2,18 @@ use sdrmm_decoder::registry::Native;
 use sdrmm_wire::FilterSpec;
 use sdrmm_wire::{Control, EventContract, KindSpec, SettingField};
 use sdrmm_wire::{HzRange, Modulation, SignalSignature};
+mod encoder;
 mod model;
+mod qpsk;
+pub(crate) use encoder::psk_encoder;
+pub use encoder::{PskEncoderSettings, PskModulator};
 #[cfg(any(test, feature = "synth"))]
 pub mod synth;
 pub use model::*;
 use std::sync::LazyLock;
 
 use num_complex::Complex;
+use sdrmm_dsp::coding::fec::conv::{STREAM_DEPTH, StreamViterbi5};
 use sdrmm_modem::{
     constellation::tables,
     linear::{
@@ -31,6 +36,7 @@ const LOCK_RATE: f32 = 0.01;
 const LOCK_MIN: f32 = 0.78;
 const LOCK_SETTLE_SYMBOLS: u32 = 64;
 const IDLE_BITS: usize = 12;
+const LEVEL_RATE: f32 = 0.05;
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "psk".to_owned(),
@@ -49,14 +55,23 @@ fn params(settings: &ChannelSettings) -> Result<PskParams, ChannelError> {
     sdrmm_decoder::settings_of::<PskParams>(settings)
 }
 
-fn demodulator(baud: f64) -> Result<LinearDemod, ChannelError> {
+const fn phases(modulation: PskModulation) -> u32 {
+    match modulation {
+        PskModulation::Bpsk => 2,
+        PskModulation::Qpsk => 4,
+    }
+}
+
+fn demodulator(p: PskParams) -> Result<LinearDemod, ChannelError> {
+    let baud = p.baud.rate();
+    let m = phases(p.modulation);
     let sps = (INPUT_RATE_HZ / baud).round() as usize;
-    let constellation = tables::psk(2)
-        .map_err(|error| ChannelError::InvalidSettings(format!("BPSK table: {error}")))?;
+    let constellation = tables::psk(m)
+        .map_err(|error| ChannelError::InvalidSettings(format!("PSK table: {error}")))?;
     let pulse = pulse::root_raised_cosine(sps as f64, 1.0, 4, Norm::Energy);
     let params = LinearParams::new(constellation, pulse.clone(), sps)
         .map_err(|error| ChannelError::InvalidSettings(format!("PSK waveform: {error}")))?;
-    let carrier = CarrierLoop::new(PhaseDetector::MthPower { m: 2 }, 0.01).with_frequency_aid(0.01);
+    let carrier = CarrierLoop::new(PhaseDetector::MthPower { m }, 0.01).with_frequency_aid(0.01);
     Ok(LinearDemod::new(
         &params,
         &pulse,
@@ -79,8 +94,14 @@ pub struct PskChannel {
     demod: LinearDemod,
     differential: DifferentialDetector,
     decoder: VaricodeText,
+    viterbi: StreamViterbi5,
     baud: PskBaud,
+    modulation: PskModulation,
     invert: bool,
+    /// The mean size of a differential product, where a QPSK soft value is fully sure.
+    level: f32,
+    /// Lock per symbol, newest lowest, so a QPSK bit is judged by the lock of its own symbol.
+    lock_history: u64,
     symbols: Vec<Complex<f32>>,
     products: Vec<Complex<f32>>,
     /// The most samples one block carries, for the demodulator a settings change builds.
@@ -97,11 +118,15 @@ impl NativeChannel for PskChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let params = params(&settings)?;
         Ok(Self {
-            demod: demodulator(params.baud.rate())?.holding(ctx.largest_block),
+            demod: demodulator(params)?.holding(ctx.largest_block),
             differential: DifferentialDetector::new(),
             decoder: VaricodeText::default(),
+            viterbi: StreamViterbi5::new(&qpsk::POLYS),
             baud: params.baud,
+            modulation: params.modulation,
             invert: params.invert,
+            level: 0.0,
+            lock_history: 0,
             symbols: ctx.block(),
             products: ctx.block(),
             block: ctx.largest_block,
@@ -118,8 +143,9 @@ impl Channel for PskChannel {
         out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
-        self.demod = demodulator(params.baud.rate())?.holding(self.block);
+        self.demod = demodulator(params)?.holding(self.block);
         self.baud = params.baud;
+        self.modulation = params.modulation;
         self.invert = params.invert;
         self.restart(out);
         Ok(())
@@ -143,16 +169,14 @@ impl Channel for PskChannel {
         );
         self.products.clear();
         self.differential.process(&self.symbols, &mut self.products);
-        for product in &self.products {
-            self.symbols_seen = self.symbols_seen.saturating_add(1);
-            let rate = LOCK_RATE.max(1.0 / self.symbols_seen as f32);
-            self.lock += rate * (binary_phase_fit(*product) - self.lock);
-            let mut bit = product.re >= 0.0;
-            if self.invert {
-                bit = !bit;
-            }
-            let locked = self.symbols_seen >= LOCK_SETTLE_SYMBOLS && self.lock >= LOCK_MIN;
-            if let Some(text) = self.decoder.feed(bit, locked) {
+        for index in 0..self.products.len() {
+            let product = self.products[index];
+            let locked = self.track_lock(product);
+            let (bit, locked) = match self.modulation {
+                PskModulation::Bpsk => (Some((product.re >= 0.0) != self.invert), locked),
+                PskModulation::Qpsk => (self.qpsk_bit(product), self.delayed_lock(locked)),
+            };
+            if let Some(text) = bit.and_then(|bit| self.decoder.feed(bit, locked)) {
                 self.emit(text, out);
             }
         }
@@ -160,10 +184,40 @@ impl Channel for PskChannel {
 }
 
 impl PskChannel {
+    /// Folds one product's fit to the constellation into the lock, and says whether it holds.
+    fn track_lock(&mut self, product: Complex<f32>) -> bool {
+        self.symbols_seen = self.symbols_seen.saturating_add(1);
+        let rate = LOCK_RATE.max(1.0 / self.symbols_seen as f32);
+        let fit = match self.modulation {
+            PskModulation::Bpsk => binary_phase_fit(product),
+            PskModulation::Qpsk => binary_phase_fit(product * product),
+        };
+        self.lock += rate * (fit - self.lock);
+        self.symbols_seen >= LOCK_SETTLE_SYMBOLS && self.lock >= LOCK_MIN
+    }
+
+    /// The Varicode bit the code releases a fixed depth behind this product; the lower
+    /// sideband turns the other way.
+    fn qpsk_bit(&mut self, product: Complex<f32>) -> Option<bool> {
+        let rate = LEVEL_RATE.max(1.0 / self.symbols_seen.max(1) as f32);
+        self.level += rate * (product.norm() - self.level);
+        let product = if self.invert { product.conj() } else { product };
+        self.viterbi.push(&qpsk::soft_dibit(product, self.level))
+    }
+
+    /// The lock as it stood when the symbol the Viterbi decoder now releases came in.
+    fn delayed_lock(&mut self, locked: bool) -> bool {
+        self.lock_history = self.lock_history << 1 | u64::from(locked);
+        self.lock_history >> (STREAM_DEPTH - 1) & 1 == 1
+    }
+
     /// Starts reading afresh under new settings, handing out the line read so far.
     fn restart(&mut self, out: &mut ChannelOutputs) {
         self.demod.reset();
         self.differential.reset();
+        self.viterbi.reset();
+        self.level = 0.0;
+        self.lock_history = 0;
         self.retuned(out);
         self.symbols.clear();
         self.products.clear();
@@ -174,6 +228,7 @@ impl PskChannel {
     fn emit(&self, text: String, out: &mut ChannelOutputs) {
         out.events.push(DecoderEvent::of(&PskText {
             baud: self.baud,
+            modulation: self.modulation,
             text,
         }));
     }
@@ -294,10 +349,24 @@ pub(crate) fn psk_decoder() -> Native<PskParams> {
     }
 }
 
+fn baud_field() -> SettingField {
+    SettingField::new("baud", "Mode", Control::choice::<PskBaud>()).title("PSK symbol rate")
+}
+
+fn modulation_field() -> SettingField {
+    SettingField::new(
+        "modulation",
+        "Modulation",
+        Control::choice::<PskModulation>(),
+    )
+    .title("BPSK, or QPSK with error correction")
+}
+
 pub(crate) fn psk_form() -> Vec<SettingField> {
     vec![
-        SettingField::new("baud", "Mode", Control::choice::<PskBaud>()).title("PSK symbol rate"),
-        SettingField::invert(),
+        baud_field(),
+        modulation_field(),
+        SettingField::invert().title("BPSK: flip bits. QPSK: lower sideband"),
     ]
 }
 
@@ -329,15 +398,19 @@ mod tests {
     }
 
     fn decoded(baud: PskBaud, iq: &[Complex<f32>]) -> Vec<PskText> {
+        decoded_as(
+            PskParams {
+                baud,
+                ..PskParams::default()
+            },
+            iq,
+        )
+    }
+
+    fn decoded_as(params: PskParams, iq: &[Complex<f32>]) -> Vec<PskText> {
         let mut channel = PskChannel::new(
             ChannelCtx::at(INPUT_RATE_HZ),
-            settings(
-                ChannelParams::of(&PskParams {
-                    baud,
-                    invert: false,
-                })
-                .expect("psk settings"),
-            ),
+            settings(ChannelParams::of(&params).expect("psk settings")),
         )
         .unwrap();
         let mut out = ChannelOutputs::default();
@@ -357,6 +430,21 @@ mod tests {
             sdrmm_modem::synth::add_noise(&mut iq, seed, 0.3);
             assert_eq!(
                 decoded(PskBaud::Psk31, &iq),
+                Vec::new(),
+                "seed {seed:#x} read text out of noise"
+            );
+        }
+    }
+
+    #[test]
+    fn a_quiet_band_decodes_to_nothing_as_qpsk() {
+        let params = PskParams {
+            modulation: PskModulation::Qpsk,
+            ..PskParams::default()
+        };
+        for seed in [0x0c0f_fee1, 0x1234_5678, 0xdead_beef] {
+            assert_eq!(
+                decoded_as(params, &noise(30.0, seed)),
                 Vec::new(),
                 "seed {seed:#x} read text out of noise"
             );
@@ -418,7 +506,7 @@ mod tests {
         for baud in [PskBaud::Psk31, PskBaud::Psk250] {
             let (low, high) = occupied_band(PskParams {
                 baud,
-                invert: false,
+                ..PskParams::default()
             });
             assert!(
                 (high - baud.rate() * BANDWIDTH_FACTOR).abs() < 1e-9,

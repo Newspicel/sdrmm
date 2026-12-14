@@ -5,36 +5,34 @@ use sdrmm_decoder::broadcast::{
     BroadcastService, BroadcastServiceKind, BroadcastStatus, LossLedger, publish_status,
 };
 use sdrmm_decoder::pacer::Pacer;
-use sdrmm_decoder::{
-    Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_input_rate,
-};
+use sdrmm_decoder::{Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_rate};
 use sdrmm_media::Media;
-use sdrmm_modem::constellation::{Constellation, tables};
+use sdrmm_modem::constellation::Constellation;
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, ClickProfile, DecoderFamily, EventContract};
 use serde_json::{Map, Value};
 
 use super::{
     HdRadioParams, OCCUPIED_HZ,
     frame::PROGRAMS,
-    layout::{BLOCK, BLOCKS, DATA_CARRIERS, INPUT_RATE_HZ, MAX_PARTITIONS, SYMBOL},
+    front::{Front, MOST_POINTS},
+    input_rate,
+    layout::INPUT_RATE_HZ,
     model::program_label,
     playout::Playout,
-    receiver::{Block, Receiver},
+    receiver::{Block, Logical},
 };
 
 /// Blocks between status reports, about a third of a second.
 const REPORT_BLOCKS: u32 = 4;
 const SYSTEM: &str = "hd_radio";
 const SYSTEM_LABEL: &str = "HD Radio";
-const CODE_RATE: &str = "2/5";
-const P1_SECONDS: f64 = (SYMBOL * BLOCK * BLOCKS) as f64 / INPUT_RATE_HZ;
 /// Symbols of each block the scope sees, a few thousand points a second.
 const TAP_SYMBOLS: usize = 4;
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "hd_radio".to_owned(),
     name: "HD Radio".to_owned(),
-    summary: "NRSC-5 hybrid FM: station information and HDC audio".to_owned(),
+    summary: "NRSC-5 FM and AM: station information and HDC audio".to_owned(),
     family: DecoderFamily::BROADCAST,
     verification: sdrmm_wire::Verification::OnAir,
     bandwidth_hz: 2.0 * OCCUPIED_HZ,
@@ -47,7 +45,7 @@ static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescrip
 
 pub struct HdRadioChannel {
     params: HdRadioParams,
-    receiver: Receiver,
+    receiver: Front,
     blocks: u32,
     was_locked: bool,
     playout: Playout,
@@ -55,7 +53,9 @@ pub struct HdRadioChannel {
     pacer: Pacer,
     ledger: LossLedger,
     bitrate_kbps: [Option<u32>; PROGRAMS],
-    qpsk: Constellation,
+    scope: Constellation,
+    /// Bytes each program's packets brought in this bit rate window, on every logical channel.
+    heard_bytes: [usize; PROGRAMS],
     points: Vec<Complex<f32>>,
 }
 
@@ -65,8 +65,19 @@ impl HdRadioChannel {
     }
 
     fn take_block(&mut self, block: Block, out: &mut ChannelOutputs) {
+        for (lane, decoded) in block.extended.into_iter().enumerate() {
+            if decoded == Some(true) {
+                self.take_frame(Logical::Lane(lane));
+            }
+        }
+        if block.p2 == Some(true) {
+            self.take_frame(Logical::P2);
+        }
         if block.p1 == Some(true) {
-            self.take_frame();
+            self.take_frame(Logical::P1);
+        }
+        if block.window {
+            self.measure_bitrates();
         }
         self.blocks = self.blocks.wrapping_add(1);
         let locked = self.receiver.locked();
@@ -81,45 +92,49 @@ impl HdRadioChannel {
             return;
         }
         self.points.clear();
-        self.points.extend(self.receiver.points(TAP_SYMBOLS));
-        out.symbols.carriers(
-            &self.points,
-            &self.qpsk,
-            self.receiver.data_carriers() as f64 * INPUT_RATE_HZ / SYMBOL as f64,
-            self.receiver.offset_hz(),
-        );
+        let rate = self.receiver.points(TAP_SYMBOLS, &mut self.points);
+        out.symbols
+            .carriers(&self.points, &self.scope, rate, self.receiver.offset_hz());
     }
 
-    fn take_frame(&mut self) {
-        let frame = &self.receiver.frame;
+    /// Plays the selected program's packets from logical channel `channel`'s last frame.
+    fn take_frame(&mut self, channel: Logical) {
+        let frame = self.receiver.frame(channel);
         let selected = self.selected();
         let lost = frame.lost[selected];
         if lost > 0 {
             self.playout.lose(lost, "HDC packets lost", &mut self.media);
         }
-        let mut bytes = [0usize; PROGRAMS];
         for (program, packet) in frame.packets() {
-            bytes[program] += packet.len();
+            self.heard_bytes[program] += packet.len();
             if program == selected {
                 self.playout.packet(packet, &mut self.media);
             }
         }
-        for (rate, bytes) in self.bitrate_kbps.iter_mut().zip(bytes) {
-            if bytes > 0 {
-                *rate = Some((bytes as f64 * 8.0 / P1_SECONDS / 1000.0).round() as u32);
+    }
+
+    fn measure_bitrates(&mut self) {
+        let seconds = self.receiver.window_seconds();
+        for (rate, bytes) in self.bitrate_kbps.iter_mut().zip(&mut self.heard_bytes) {
+            if *bytes > 0 {
+                *rate = Some((*bytes as f64 * 8.0 / seconds / 1000.0).round() as u32);
             }
+            *bytes = 0;
         }
     }
 
     fn services(&self) -> Vec<BroadcastService> {
-        let station = &self.receiver.station;
-        let heard = &self.receiver.frame.programs;
+        let station = self.receiver.station();
         let selected = self.selected();
         (0..PROGRAMS)
             .filter_map(|program| {
                 let kind = station.programs[program]
                     .map(|listed| listed.kind)
-                    .or_else(|| heard[program].seen.then_some(heard[program].program_type))?;
+                    .or_else(|| {
+                        self.receiver
+                            .program(program)
+                            .map(|heard| heard.program_type)
+                    })?;
                 Some(BroadcastService {
                     id: program as u32,
                     label: program_label(program, kind),
@@ -138,8 +153,10 @@ impl HdRadioChannel {
 
     fn status(&self) -> BroadcastStatus {
         let receiver = &self.receiver;
-        let station = &receiver.station;
+        let station = receiver.station();
         let locked = receiver.locked();
+        let (mode, mode_label) = receiver.mode();
+        let (frames_ok, frames_bad) = receiver.frame_counts();
         let selected = self.selected();
         let services = self.services();
         let label = services
@@ -152,22 +169,23 @@ impl HdRadioChannel {
             locked,
             snr_db: if locked { receiver.mer_db() } else { 0.0 },
             frequency_error_hz: receiver.offset_hz() as f32,
-            symbol_rate: Some(INPUT_RATE_HZ / SYMBOL as f64),
-            transmission_mode: locked.then(|| format!("mp{}", receiver.service_mode())),
-            transmission_mode_label: locked.then(|| format!("MP{}", receiver.service_mode())),
+            symbol_rate: Some(receiver.symbol_rate()),
+            transmission_mode: locked.then_some(mode),
+            transmission_mode_label: locked.then_some(mode_label),
             ensemble_id: station.facility_id,
             ensemble_label: station.display_name().map(str::to_owned),
             service_id: locked.then_some(selected as u32),
             label,
-            code_rate: locked.then(|| CODE_RATE.to_owned()),
+            code_rate: locked.then(|| receiver.code_rate().to_owned()),
             bitrate_kbps: self.bitrate_kbps[selected],
             bit_error_rate: locked.then(|| receiver.bit_error_rate()),
             text: station.slogan.owned().or_else(|| station.long_name.owned()),
-            dynamic_label: receiver.frame.now_playing[selected]
+            dynamic_label: receiver
+                .now_playing(selected)
                 .owned()
                 .or_else(|| station.message.owned()),
-            frames_ok: receiver.p1_ok,
-            frames_bad: receiver.p1_bad,
+            frames_ok,
+            frames_bad,
             data_groups_ok: station.frames_ok,
             data_groups_bad: station.frames_bad,
             audio_frames_ok: self.media.audio_frames,
@@ -179,14 +197,15 @@ impl HdRadioChannel {
                 (self.pacer.dropped_frames > 0).then(|| "Audio buffer overflow".to_owned())
             }),
             services,
-            extra: station_extra(&receiver.station),
+            extra: station_extra(station, receiver.p3_mer_db()),
             ..BroadcastStatus::default()
         }
     }
 }
 
-/// What only HD Radio says about a station, under its own keys.
-fn station_extra(station: &super::sis::Station) -> Map<String, Value> {
+/// What only HD Radio says about a station, and the MER of AM's P3 sidebands, under their own
+/// keys.
+fn station_extra(station: &super::sis::Station, p3_mer_db: Option<f32>) -> Map<String, Value> {
     let mut extra = Map::new();
     let mut put = |key: &str, value: Option<Value>| {
         if let Some(value) = value {
@@ -201,6 +220,7 @@ fn station_extra(station: &super::sis::Station) -> Map<String, Value> {
     put("message", station.message.owned().map(Value::from));
     put("latitude", station.latitude.map(Value::from));
     put("longitude", station.longitude.map(Value::from));
+    put("p3_mer_db", p3_mer_db.map(Value::from));
     extra
 }
 
@@ -210,23 +230,25 @@ impl NativeChannel for HdRadioChannel {
     }
 
     fn new(ctx: ChannelCtx, settings: ChannelSettings) -> Result<Self, ChannelError> {
-        check_input_rate(ctx, &DESCRIPTOR)?;
+        let params: HdRadioParams = settings
+            .params
+            .parse()
+            .map_err(ChannelError::InvalidSettings)?;
+        check_rate(ctx, &DESCRIPTOR, input_rate(params.band))?;
+        let receiver = Front::new(params.band)?;
         Ok(Self {
-            params: settings
-                .params
-                .parse()
-                .map_err(ChannelError::InvalidSettings)?,
-            receiver: Receiver::new(),
+            params,
+            scope: receiver.scope_table()?,
+            pacer: Pacer::new(receiver.input_rate_hz()),
+            receiver,
             blocks: 0,
             was_locked: false,
             playout: Playout::default(),
             media: Media::new()?,
-            pacer: Pacer::new(INPUT_RATE_HZ),
             ledger: LossLedger::default(),
             bitrate_kbps: [None; PROGRAMS],
-            qpsk: tables::psk_rotated(4, std::f64::consts::FRAC_PI_4)
-                .map_err(|error| ChannelError::InvalidSettings(error.to_string()))?,
-            points: Vec::with_capacity(TAP_SYMBOLS * 2 * MAX_PARTITIONS * DATA_CARRIERS),
+            heard_bytes: [0; PROGRAMS],
+            points: Vec::with_capacity(TAP_SYMBOLS * MOST_POINTS),
         })
     }
 }
@@ -241,6 +263,11 @@ impl Channel for HdRadioChannel {
             .params
             .parse()
             .map_err(ChannelError::InvalidSettings)?;
+        if wanted.band != self.params.band {
+            return Err(ChannelError::InvalidSettings(
+                "HD Radio band changes the input rate; rebuild the channel".to_owned(),
+            ));
+        }
         if wanted != self.params {
             self.media.reset();
             self.pacer.reset();

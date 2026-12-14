@@ -2,7 +2,10 @@ use sdrmm_decoder::registry::Native;
 use sdrmm_wire::FilterSpec;
 use sdrmm_wire::{Control, EventContract, KindSpec, NumberSpec, SettingField};
 use sdrmm_wire::{HzRange, Modulation, SignalSignature};
+mod encoder;
 mod model;
+pub(crate) use encoder::rtty_encoder;
+pub use encoder::{RttyEncoderSettings, RttyModulator};
 #[cfg(any(test, feature = "synth"))]
 pub mod synth;
 pub use model::*;
@@ -319,20 +322,28 @@ pub(crate) fn rtty_decoder() -> Native<RttyParams> {
     }
 }
 
+fn baud_field() -> SettingField {
+    SettingField::new(
+        "baud",
+        "Baud",
+        NumberSpec::new(10.0, 1_200.0, 0.05).presets(&RTTY_BAUDS, |baud| format!("{baud}")),
+    )
+    .title("RTTY baud")
+}
+
+fn shift_field() -> SettingField {
+    SettingField::new(
+        "shift_hz",
+        "Shift",
+        NumberSpec::hz(20.0, 2_000.0, 5.0).presets(&RTTY_SHIFTS_HZ, |hz| format!("{hz}")),
+    )
+    .title("RTTY shift")
+}
+
 pub(crate) fn rtty_form() -> Vec<SettingField> {
     vec![
-        SettingField::new(
-            "baud",
-            "Baud",
-            NumberSpec::new(10.0, 1_200.0, 0.05).presets(&RTTY_BAUDS, |baud| format!("{baud}")),
-        )
-        .title("RTTY baud"),
-        SettingField::new(
-            "shift_hz",
-            "Shift",
-            NumberSpec::hz(20.0, 2_000.0, 5.0).presets(&RTTY_SHIFTS_HZ, |hz| format!("{hz}")),
-        )
-        .title("RTTY shift"),
+        baud_field(),
+        shift_field(),
         SettingField::invert(),
         SettingField::new("unshift_on_space", "Unshift", Control::Toggle)
             .title("Drop back to letters after a space, as most stations expect"),

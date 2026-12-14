@@ -125,6 +125,24 @@ struct Tracker {
 }
 
 impl Tracker {
+    /// Steps the carrier loop over a symbol whose phase step is known, as the unique word's
+    /// are. Trained through the unique word, the loop meets the header on the carrier's latest
+    /// phase, not on the preamble fit's line, which a carrier that fades or turns within the
+    /// word leaves behind. Off air, a receiver's AGC does both at a burst's start.
+    fn train(&mut self, s: Complex<f32>, delta: u8) {
+        if let Detector::Coherent {
+            carrier_gain,
+            frequency_gain,
+        } = self.detector
+        {
+            let predicted = self.reference + self.theta;
+            let step = f32::from(delta) * (PI / 4.0);
+            let residual = wrap(fast_arg(s) - predicted - step);
+            self.reference = wrap(predicted + step + carrier_gain * residual);
+            self.theta += frequency_gain * residual;
+        }
+    }
+
     fn step(&mut self, s: Complex<f32>) -> (usize, f32) {
         let (ph, predicted) = match self.detector {
             Detector::Coherent { .. } => {
@@ -588,16 +606,22 @@ impl Vdl2Demod {
             if let Some((uw_pos, fit)) = self.preamble_fit(pos)
                 && fit.cost < FIT_COST_MAX
             {
-                let last = (UW_DELTAS.len() - 1) as f32;
-                return Some(Lock {
-                    uw_pos,
-                    theta: fit.slope,
-                    phase: fit.intercept + fit.slope * last + self.uw_ramp[UW_DELTAS.len() - 1],
-                    noise: self.noise,
-                });
+                return Some(self.lock(uw_pos, &fit));
             }
         }
         None
+    }
+
+    /// The lock a preamble fit at `uw_pos` gives, its phase that of the unique word's last
+    /// symbol.
+    fn lock(&self, uw_pos: f64, fit: &Fit) -> Lock {
+        let last = UW_DELTAS.len() - 1;
+        Lock {
+            uw_pos,
+            theta: fit.slope,
+            phase: fit.intercept + fit.slope * last as f32 + self.uw_ramp[last],
+            noise: self.noise,
+        }
     }
 
     fn collect(&self, c: &mut Collecting) -> Collected {
@@ -654,14 +678,8 @@ impl Vdl2Demod {
             return false;
         };
         let last_uw = lock.uw_pos + 15.0 * self.sps;
-        let Some(prev) = self.sample(last_uw) else {
+        let Some(tracker) = self.tracker(lock, detector) else {
             return false;
-        };
-        let tracker = Tracker {
-            detector,
-            reference: wrap(lock.phase),
-            prev,
-            theta: lock.theta,
         };
         let mut c = self
             .spare
@@ -670,6 +688,32 @@ impl Vdl2Demod {
         c.restart(lock, profile, tracker, last_uw + self.sps);
         self.state = State::Collect(c);
         true
+    }
+
+    /// A tracker for the burst at `lock`, standing on its unique word's last symbol. A
+    /// coherent one starts on the preamble fit's phase at the first symbol and is trained
+    /// through the rest.
+    fn tracker(&self, lock: Lock, detector: Detector) -> Option<Tracker> {
+        let last = UW_DELTAS.len() - 1;
+        let prev = self.sample(lock.uw_pos + last as f64 * self.sps)?;
+        let Detector::Coherent { .. } = detector else {
+            return Some(Tracker {
+                detector,
+                reference: wrap(lock.phase),
+                prev,
+                theta: lock.theta,
+            });
+        };
+        let mut tracker = Tracker {
+            detector,
+            reference: wrap(lock.phase - last as f32 * lock.theta - self.uw_ramp[last]),
+            prev,
+            theta: lock.theta,
+        };
+        for (k, &delta) in UW_DELTAS.iter().enumerate().skip(1) {
+            tracker.train(self.sample(lock.uw_pos + k as f64 * self.sps)?, delta);
+        }
+        Some(tracker)
     }
 
     /// Starts the burst `c` read over with the next detector, if the strategy has one.
@@ -1015,6 +1059,58 @@ mod tests {
         assert!(!lengths(&bits, &mut unread, 0).contains(&want));
         let lengths = lengths(&bits, &mut doubts, 3);
         assert!(lengths.contains(&want), "{lengths:?}");
+    }
+
+    /// A demodulator holding a unique word read at the middle of each symbol, its carrier
+    /// fading from full to `fade` and turning by `turn` radians from symbol `from` on, and
+    /// the lock its preamble fit gives with the carrier's true phase at the last symbol.
+    fn faded_unique_word(fade: f32, turn: f32, from: usize) -> (Vdl2Demod, Lock, f32) {
+        const DRIFT: f32 = 0.03;
+        let mut demod = Vdl2Demod::new(100_000.0);
+        let ramp = demod.uw_ramp;
+        let last = UW_DELTAS.len() - 1;
+        let phase = |k: usize| {
+            let turned = if k >= from { turn } else { 0.0 };
+            ramp[k.min(last)] + DRIFT * k as f32 + turned
+        };
+        let amplitude = |k: usize| 1.0 - (1.0 - fade) * k.min(last) as f32 / last as f32;
+        let samples = ((UW_DELTAS.len() + 2) as f64 * demod.sps) as usize;
+        demod.buf = (0..samples)
+            .map(|n| {
+                let k = (n as f64 / demod.sps) as usize;
+                Complex::from_polar(amplitude(k), phase(k))
+            })
+            .collect();
+        let uw_pos = demod.sps / 2.0;
+        let mut r = [0.0f32; 16];
+        let mut w = [0.0f32; 16];
+        for k in 0..UW_DELTAS.len() {
+            let s = demod.sample(uw_pos + k as f64 * demod.sps).expect("held");
+            r[k] = s.arg() - demod.uw_ramp[k];
+            w[k] = s.norm_sqr();
+        }
+        let fit = line_fit(&mut r, &w).expect("fit");
+        let lock = demod.lock(uw_pos, &fit);
+        (demod, lock, phase(last))
+    }
+
+    const COHERENT: Detector = PROFILES[0];
+
+    #[test]
+    fn a_steady_unique_word_trains_the_tracker_onto_its_carrier() {
+        let (demod, lock, truth) = faded_unique_word(1.0, 0.0, 0);
+        let tracker = demod.tracker(lock, COHERENT).expect("tracker");
+        assert!(wrap(lock.phase - truth).abs() < 0.01);
+        assert!(wrap(tracker.reference - truth).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_tracker_follows_a_carrier_that_turns_as_it_fades() {
+        let (demod, lock, truth) = faded_unique_word(0.1, 0.4, 11);
+        let tracker = demod.tracker(lock, COHERENT).expect("tracker");
+        let (fit, trained) = (wrap(lock.phase - truth), wrap(tracker.reference - truth));
+        assert!(fit.abs() > 0.15, "the fit alone is off by {fit}");
+        assert!(trained.abs() < 0.05, "trained off by {trained}");
     }
 
     #[test]

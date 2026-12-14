@@ -66,7 +66,7 @@ impl Default for RttyParams {
 
 pub const RTTY_BAUDS: [f64; 3] = [45.45, 50.0, 75.0];
 
-pub const RTTY_SHIFTS_HZ: [f64; 3] = [170.0, 450.0, 850.0];
+pub const RTTY_SHIFTS_HZ: [f64; 4] = [170.0, 425.0, 450.0, 850.0];
 
 labelled! {
     RttyStopBits { One => "1", OneAndHalf => "1.5", Two => "2" }

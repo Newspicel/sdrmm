@@ -7,6 +7,7 @@ pub mod ccsds_rs;
 mod chase;
 pub mod conv;
 pub mod conv7;
+pub mod conv9;
 pub mod conv_soft;
 mod crc;
 mod crc_parity;

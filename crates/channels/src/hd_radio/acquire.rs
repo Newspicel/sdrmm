@@ -178,7 +178,7 @@ impl Acquire {
 
 /// The raised-sine edges each symbol is shaped with, so folding the cyclic extension back
 /// onto the symbol sums to one.
-fn shape() -> Vec<f32> {
+pub fn shape() -> Vec<f32> {
     (0..SYMBOL)
         .map(|i| {
             if i < CP {

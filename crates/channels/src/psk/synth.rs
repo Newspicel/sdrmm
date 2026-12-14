@@ -7,7 +7,7 @@ use sdrmm_modem::{
 };
 
 use sdrmm_modem::synth::{Need, SynthError};
-use sdrmm_modem::varicode::VARICODE;
+use sdrmm_modem::varicode;
 
 const RATE: f64 = 8_000.0;
 const PREAMBLE_BITS: usize = 32;
@@ -15,10 +15,7 @@ const POSTAMBLE_BITS: usize = 16;
 
 pub fn transmission(text: &str, baud: f64) -> Result<Vec<Complex<f32>>, SynthError> {
     let mut bits = vec![false; PREAMBLE_BITS];
-    for byte in text.bytes() {
-        bits.extend(VARICODE[usize::from(byte)].bytes().map(|bit| bit == b'1'));
-        bits.extend([false, false]);
-    }
+    varicode::push_text(&mut bits, text);
     bits.extend(std::iter::repeat_n(true, POSTAMBLE_BITS));
 
     let mut state = 0u32;

@@ -1,3 +1,4 @@
+mod encoder;
 mod engine;
 mod expect;
 mod ldpc;
@@ -8,11 +9,13 @@ mod synth;
 #[cfg(test)]
 mod comparison;
 
+pub use encoder::{FtxEncoderSettings, FtxSlot};
+pub(crate) use encoder::{ft4_encoder, ft8_encoder};
 pub(crate) use engine::{Engine, Found, Search};
 pub(crate) use ldpc::{Code, N as LDPC_N};
 #[cfg(test)]
 pub(crate) use ldpc::{Decoder as LdpcDecoder, parity_check};
-pub(crate) use protocol::{FT4, FT8, Protocol};
+pub(crate) use protocol::{FT4, FT8, MAX_BASEBAND_SYMBOL, Protocol};
 
 use expect::History;
 use message::CallBook;

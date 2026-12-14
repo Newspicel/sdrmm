@@ -535,6 +535,20 @@
               "port_type": "baseband"
             },
             {
+              "direction": "in",
+              "multi": "one",
+              "name": "control",
+              "note": "A satellite whose uplink it follows. Arming stays yours",
+              "payload": {
+                "type": "control",
+                "verbs": [
+                  "uplink"
+                ]
+              },
+              "port_type": "control",
+              "takes": "uplink"
+            },
+            {
               "direction": "out",
               "multi": "one",
               "name": "transmit",
@@ -947,6 +961,20 @@
                 "type": "baseband"
               },
               "port_type": "baseband"
+            },
+            {
+              "direction": "in",
+              "multi": "one",
+              "name": "control",
+              "note": "A satellite whose uplink it follows. Arming stays yours",
+              "payload": {
+                "type": "control",
+                "verbs": [
+                  "uplink"
+                ]
+              },
+              "port_type": "control",
+              "takes": "uplink"
             },
             {
               "direction": "out",
@@ -2333,6 +2361,20 @@
                 "type": "baseband"
               },
               "port_type": "baseband"
+            },
+            {
+              "direction": "in",
+              "multi": "one",
+              "name": "control",
+              "note": "A satellite whose uplink it follows. Arming stays yours",
+              "payload": {
+                "type": "control",
+                "verbs": [
+                  "uplink"
+                ]
+              },
+              "port_type": "control",
+              "takes": "uplink"
             },
             {
               "direction": "out",

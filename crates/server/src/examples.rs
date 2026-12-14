@@ -137,6 +137,24 @@ static EXAMPLES: &[Example] = &[
         body: packed_data!("examples/aprs-beacon.json"),
     },
     Example {
+        id: "keyboard-modes",
+        name: "Keyboard modes",
+        description: "RTTY, PSK and CW on 20 m, both ways.",
+        body: packed_data!("examples/keyboard-modes.json"),
+    },
+    Example {
+        id: "ft8-contacts",
+        name: "FT8 contacts",
+        description: "Decode FT8 and FT4 and answer in your slot.",
+        body: packed_data!("examples/ft8-contacts.json"),
+    },
+    Example {
+        id: "signal-lab",
+        name: "Signal lab",
+        description: "Tones, sweeps and ISM codes into a contained link.",
+        body: packed_data!("examples/signal-lab.json"),
+    },
+    Example {
         id: "voice-chat-gateway",
         name: "Voice chat gateway",
         description: "A 2 m FM channel linked to Discord, TeamSpeak or Matrix.",
@@ -285,6 +303,9 @@ mod tests {
         assert_eq!(needs("vor-fix"), (1, 0, 0));
         assert_eq!(needs("fm-transceiver"), (1, 0, 0));
         assert_eq!(needs("aprs-beacon"), (1, 0, 0));
+        assert_eq!(needs("keyboard-modes"), (1, 0, 0));
+        assert_eq!(needs("ft8-contacts"), (1, 0, 0));
+        assert_eq!(needs("signal-lab"), (1, 0, 0));
         assert_eq!(needs("voice-chat-gateway"), (1, 0, 0));
         assert_eq!(needs("weekly-net"), (1, 0, 0));
     }

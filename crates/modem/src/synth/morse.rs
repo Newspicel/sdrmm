@@ -4,7 +4,7 @@ use num_complex::Complex;
 use sdrmm_dsp::math::window::hann;
 
 use super::ook;
-use crate::morse::pattern;
+use crate::morse::{PARIS_DOT_S, Spacing, runs};
 
 const RISE_S: f64 = 5e-3;
 
@@ -12,34 +12,13 @@ const RISE_S: f64 = 5e-3;
 pub fn envelope(text: &str, wpm: f32, rate: f64) -> Vec<f32> {
     assert!(wpm > 0.0 && wpm.is_finite(), "wpm must be positive");
     assert!(rate > 0.0, "sample rate must be positive");
-    let dot = 1.2 * rate / f64::from(wpm);
-
+    let dot = PARIS_DOT_S * rate / f64::from(wpm);
     let mut out = Vec::new();
     let mut t = 0.0f64;
-    let mut run = |out: &mut Vec<f32>, units: f64, level: f32| {
-        t += units * dot;
+    for run in runs(text, Spacing::STANDARD) {
+        t += run.dots * dot;
+        let level = if run.on { 1.0 } else { 0.0 };
         out.resize((t.round() as usize).max(out.len()), level);
-    };
-
-    let mut gap_units = 0.0;
-    for ch in text.chars() {
-        if ch == ' ' {
-            if !out.is_empty() {
-                gap_units = 7.0;
-            }
-            continue;
-        }
-        let Some(pat) = pattern(ch) else { continue };
-        if !out.is_empty() {
-            run(&mut out, gap_units, 0.0);
-        }
-        for (i, e) in pat.chars().enumerate() {
-            if i > 0 {
-                run(&mut out, 1.0, 0.0);
-            }
-            run(&mut out, if e == '-' { 3.0 } else { 1.0 }, 1.0);
-        }
-        gap_units = 3.0;
     }
     out
 }

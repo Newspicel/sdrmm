@@ -11,7 +11,7 @@ use sdrmm_decoder::{
     AUDIO_RATE,
     encoder::{
         EncoderBase, EncoderError, Modulator, NativeEncoder, NativeModulator, TxPayload,
-        settings_within, tx_limiter,
+        amateur_mask, settings_within, tx_limiter,
     },
 };
 
@@ -98,6 +98,7 @@ pub(crate) fn am_encoder() -> NativeEncoder<AmEncoderSettings> {
         },
         |s: &AmEncoderSettings| s.bandwidth_hz,
     )
+    .masked(|s: &AmEncoderSettings| amateur_mask(s.bandwidth_hz, 0.0))
     .form(am_encoder_form)
 }
 
@@ -194,6 +195,19 @@ mod tests {
             "third harmonic {} dB",
             10.0 * harmonic.log10()
         );
+    }
+
+    #[test]
+    fn tx_keeps_a_loud_tone_inside_its_amateur_mask() {
+        let mut tx = transmitter();
+        tx.submit(TxPayload::Audio(tone_audio(1_000.0, 4.0, RATE, 48_000)))
+            .unwrap();
+        let iq = burst(&mut tx);
+        let mask = amateur_mask(AmEncoderSettings::default().bandwidth_hz, 0.0);
+        let mut meter = sdrmm_decoder::encoder::mask_meter(RATE, &mask);
+        meter.push(&iq);
+        let judged = meter.mask_margin().expect("a margin");
+        assert!(judged.margin_db > 0.0, "{judged:?}");
     }
 
     #[test]

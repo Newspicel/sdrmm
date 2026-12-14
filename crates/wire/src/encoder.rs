@@ -15,6 +15,28 @@ pub enum EncoderInput {
     Message,
 }
 
+/// One corner of an emission mask: the most the emission may reach `offset_hz` either side of
+/// the mask's centre, in dB against its strongest stretch of the reference bandwidth (dBsd).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct MaskPoint {
+    pub offset_hz: f64,
+    pub limit_db: f64,
+}
+
+/// How far a mode's emission may spread, after ITU-R SM.1541: a limit in dBsd that runs
+/// straight between corners, holds past the last one, and steps where two share an offset.
+/// Advisory only; it makes no claim of regulatory compliance.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct EmissionMask {
+    /// Where the mask's centre sits from the carrier, off it for a single sideband.
+    #[serde(default)]
+    pub center_hz: f64,
+    /// The width each level, and the in-band reference, is measured over.
+    pub reference_hz: f64,
+    /// Nearest offset first.
+    pub points: Vec<MaskPoint>,
+}
+
 /// One mode the server can transmit, built in or loaded as a plugin.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct EncoderDescriptor {
@@ -26,6 +48,9 @@ pub struct EncoderDescriptor {
     pub rate_hz: f64,
     /// The width the signal stays inside at the default settings.
     pub bandwidth_hz: f64,
+    /// The emission mask at the default settings. Absent, a generic one around the width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<EmissionMask>,
     #[serde(default)]
     pub input: EncoderInput,
     /// The form of one message, in order. Only a message encoder has one.
@@ -48,6 +73,7 @@ impl Default for EncoderDescriptor {
             summary: String::new(),
             rate_hz: 0.0,
             bandwidth_hz: 0.0,
+            mask: None,
             input: EncoderInput::default(),
             message: Vec::new(),
             settings: Vec::new(),
@@ -81,5 +107,20 @@ mod tests {
         assert_eq!(back.input, EncoderInput::Audio);
         assert!(back.message.is_empty());
         assert_eq!(back.defaults, serde_json::json!({}));
+        assert_eq!(back.mask, None);
+    }
+
+    #[test]
+    fn a_mask_round_trips_and_centres_on_the_carrier_by_default() {
+        let back: EmissionMask = serde_json::from_value(serde_json::json!({
+            "reference_hz": 100.0,
+            "points": [{"offset_hz": 0.0, "limit_db": 0.0}, {"offset_hz": 5_000.0, "limit_db": -30.0}],
+        }))
+        .expect("mask");
+        assert_eq!(back.center_hz, 0.0);
+        assert_eq!(back.points[1].limit_db, -30.0);
+        let again: EmissionMask =
+            serde_json::from_value(serde_json::to_value(&back).expect("json")).expect("mask");
+        assert_eq!(again, back);
     }
 }

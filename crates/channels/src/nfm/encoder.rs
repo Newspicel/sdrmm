@@ -16,7 +16,7 @@ use sdrmm_decoder::{
     AUDIO_RATE,
     encoder::{
         EncoderBase, EncoderError, Modulator, NativeEncoder, NativeModulator, TxPayload,
-        settings_within, tx_limiter,
+        land_mobile_mask, settings_within, tx_limiter,
     },
 };
 use sdrmm_modem::analog::inversion::{
@@ -148,6 +148,7 @@ pub(crate) fn nfm_encoder() -> NativeEncoder<NfmEncoderSettings> {
         },
         |s: &NfmEncoderSettings| s.bandwidth_hz,
     )
+    .masked(|s: &NfmEncoderSettings| land_mobile_mask(s.bandwidth_hz))
     .form(nfm_encoder_form)
 }
 
@@ -244,6 +245,26 @@ mod tests {
         ));
         let mut block = [Complex::new(0.0, 0.0); 16];
         assert_eq!(tx.generate(&mut block), 0);
+    }
+
+    #[test]
+    fn tx_keeps_a_full_scale_tone_inside_its_land_mobile_mask() {
+        for bandwidth_hz in [12_500.0, 25_000.0] {
+            let settings = NfmEncoderSettings {
+                bandwidth_hz,
+                ..NfmEncoderSettings::default()
+            };
+            let mut tx = NfmModulator::new(&settings).unwrap();
+            let tone = sdrmm_modem::synth::tone_audio(1_000.0, 1.0, RATE, 48_000);
+            let iq = sdrmm_decoder::encoder::play(&mut tx, TxPayload::Audio(tone)).unwrap();
+            let mut meter = sdrmm_decoder::encoder::mask_meter(
+                RATE,
+                &sdrmm_decoder::encoder::land_mobile_mask(bandwidth_hz),
+            );
+            meter.push(&iq);
+            let judged = meter.mask_margin().expect("a margin");
+            assert!(judged.margin_db > 0.0, "{bandwidth_hz} Hz: {judged:?}");
+        }
     }
 
     #[test]

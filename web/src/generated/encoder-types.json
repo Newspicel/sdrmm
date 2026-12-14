@@ -6,6 +6,32 @@
       "summary": "Narrowband FM voice",
       "rate_hz": 48000.0,
       "bandwidth_hz": 12500.0,
+      "mask": {
+        "center_hz": 0.0,
+        "reference_hz": 125.0,
+        "points": [
+          {
+            "offset_hz": 0.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 6250.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 6250.0,
+            "limit_db": -3.5
+          },
+          {
+            "offset_hz": 9750.0,
+            "limit_db": -29.0
+          },
+          {
+            "offset_hz": 31250.0,
+            "limit_db": -29.0
+          }
+        ]
+      },
       "input": "audio",
       "settings": [
         {
@@ -76,6 +102,40 @@
       "summary": "AM voice",
       "rate_hz": 48000.0,
       "bandwidth_hz": 10000.0,
+      "mask": {
+        "center_hz": 0.0,
+        "reference_hz": 100.0,
+        "points": [
+          {
+            "offset_hz": 0.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 5000.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 5000.0,
+            "limit_db": -10.0
+          },
+          {
+            "offset_hz": 12000.0,
+            "limit_db": -10.0
+          },
+          {
+            "offset_hz": 12000.0,
+            "limit_db": -31.0
+          },
+          {
+            "offset_hz": 22500.0,
+            "limit_db": -31.0
+          },
+          {
+            "offset_hz": 22500.0,
+            "limit_db": -38.0
+          }
+        ]
+      },
       "input": "audio",
       "settings": [
         {
@@ -111,6 +171,40 @@
       "summary": "Single sideband voice",
       "rate_hz": 48000.0,
       "bandwidth_hz": 2700.0,
+      "mask": {
+        "center_hz": 1400.0,
+        "reference_hz": 100.0,
+        "points": [
+          {
+            "offset_hz": 0.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 2000.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 2000.0,
+            "limit_db": -10.0
+          },
+          {
+            "offset_hz": 4800.0,
+            "limit_db": -10.0
+          },
+          {
+            "offset_hz": 4800.0,
+            "limit_db": -31.0
+          },
+          {
+            "offset_hz": 9000.0,
+            "limit_db": -31.0
+          },
+          {
+            "offset_hz": 9000.0,
+            "limit_db": -38.0
+          }
+        ]
+      },
       "input": "audio",
       "settings": [
         {
@@ -155,6 +249,32 @@
       "summary": "APRS packets",
       "rate_hz": 48000.0,
       "bandwidth_hz": 12500.0,
+      "mask": {
+        "center_hz": 0.0,
+        "reference_hz": 125.0,
+        "points": [
+          {
+            "offset_hz": 0.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 6250.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 6250.0,
+            "limit_db": -3.5
+          },
+          {
+            "offset_hz": 9750.0,
+            "limit_db": -29.0
+          },
+          {
+            "offset_hz": 31250.0,
+            "limit_db": -29.0
+          }
+        ]
+      },
       "input": "message",
       "message": [
         {
@@ -224,6 +344,1173 @@
       ],
       "defaults": {
         "mode": "afsk1200"
+      }
+    },
+    {
+      "type_id": "rtty",
+      "name": "RTTY",
+      "summary": "Radioteletype text",
+      "rate_hz": 8000.0,
+      "bandwidth_hz": 351.8,
+      "mask": {
+        "center_hz": 0.0,
+        "reference_hz": 3.5180000000000002,
+        "points": [
+          {
+            "offset_hz": 0.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 175.9,
+            "limit_db": -0.0
+          },
+          {
+            "offset_hz": 263.85,
+            "limit_db": -7.0436503622272495
+          },
+          {
+            "offset_hz": 351.8,
+            "limit_db": -12.041199826559248
+          },
+          {
+            "offset_hz": 527.7,
+            "limit_db": -19.084850188786497
+          },
+          {
+            "offset_hz": 703.6,
+            "limit_db": -24.082399653118497
+          },
+          {
+            "offset_hz": 879.5,
+            "limit_db": -27.958800173440753
+          }
+        ]
+      },
+      "input": "message",
+      "message": [
+        {
+          "key": "text",
+          "label": "Text",
+          "title": "Text to send",
+          "control": {
+            "type": "text",
+            "placeholder": "CQ CQ DE N0CALL K",
+            "optional": false,
+            "secret": false
+          }
+        }
+      ],
+      "settings": [
+        {
+          "key": "baud",
+          "label": "Baud",
+          "title": "RTTY baud",
+          "control": {
+            "type": "number",
+            "min": 10.0,
+            "max": 1200.0,
+            "step": 0.05,
+            "presets": [
+              {
+                "value": 45.45,
+                "label": "45.45"
+              },
+              {
+                "value": 50.0,
+                "label": "50"
+              },
+              {
+                "value": 75.0,
+                "label": "75"
+              }
+            ]
+          }
+        },
+        {
+          "key": "shift_hz",
+          "label": "Shift",
+          "title": "RTTY shift",
+          "control": {
+            "type": "number",
+            "min": 20.0,
+            "max": 2000.0,
+            "step": 5.0,
+            "unit": "Hz",
+            "presets": [
+              {
+                "value": 170.0,
+                "label": "170"
+              },
+              {
+                "value": 425.0,
+                "label": "425"
+              },
+              {
+                "value": 450.0,
+                "label": "450"
+              },
+              {
+                "value": 850.0,
+                "label": "850"
+              }
+            ]
+          }
+        },
+        {
+          "key": "stop_bits",
+          "label": "Stop",
+          "title": "Stop length in bits",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "one",
+                "label": "1"
+              },
+              {
+                "value": "one_and_half",
+                "label": "1.5"
+              },
+              {
+                "value": "two",
+                "label": "2"
+              }
+            ]
+          }
+        }
+      ],
+      "defaults": {
+        "baud": 45.45,
+        "shift_hz": 170.0,
+        "stop_bits": "one_and_half"
+      }
+    },
+    {
+      "type_id": "psk",
+      "name": "PSK",
+      "summary": "PSK31 to PSK250 keyboard chat",
+      "rate_hz": 8000.0,
+      "bandwidth_hz": 81.25,
+      "mask": {
+        "center_hz": 0.0,
+        "reference_hz": 0.8125,
+        "points": [
+          {
+            "offset_hz": 0.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 40.625,
+            "limit_db": -0.0
+          },
+          {
+            "offset_hz": 60.9375,
+            "limit_db": -7.0436503622272495
+          },
+          {
+            "offset_hz": 81.25,
+            "limit_db": -12.041199826559248
+          },
+          {
+            "offset_hz": 121.875,
+            "limit_db": -19.084850188786497
+          },
+          {
+            "offset_hz": 162.5,
+            "limit_db": -24.082399653118497
+          },
+          {
+            "offset_hz": 203.125,
+            "limit_db": -27.958800173440753
+          }
+        ]
+      },
+      "input": "message",
+      "message": [
+        {
+          "key": "text",
+          "label": "Text",
+          "title": "Text to send",
+          "control": {
+            "type": "text",
+            "placeholder": "CQ CQ de N0CALL pse k",
+            "optional": false,
+            "secret": false
+          }
+        }
+      ],
+      "settings": [
+        {
+          "key": "baud",
+          "label": "Mode",
+          "title": "PSK symbol rate",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "psk31",
+                "label": "PSK31"
+              },
+              {
+                "value": "psk63",
+                "label": "PSK63"
+              },
+              {
+                "value": "psk125",
+                "label": "PSK125"
+              },
+              {
+                "value": "psk250",
+                "label": "PSK250"
+              }
+            ]
+          }
+        },
+        {
+          "key": "modulation",
+          "label": "Modulation",
+          "title": "BPSK, or QPSK with error correction",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "bpsk",
+                "label": "BPSK"
+              },
+              {
+                "value": "qpsk",
+                "label": "QPSK"
+              }
+            ]
+          }
+        }
+      ],
+      "defaults": {
+        "baud": "psk31",
+        "modulation": "bpsk"
+      }
+    },
+    {
+      "type_id": "morse",
+      "name": "CW",
+      "summary": "Morse code",
+      "rate_hz": 8000.0,
+      "bandwidth_hz": 123.33333333333334,
+      "mask": {
+        "center_hz": 0.0,
+        "reference_hz": 1.2333333333333334,
+        "points": [
+          {
+            "offset_hz": 0.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 61.66666666666667,
+            "limit_db": -0.0
+          },
+          {
+            "offset_hz": 92.5,
+            "limit_db": -7.0436503622272495
+          },
+          {
+            "offset_hz": 123.33333333333334,
+            "limit_db": -12.041199826559248
+          },
+          {
+            "offset_hz": 185.0,
+            "limit_db": -19.084850188786497
+          },
+          {
+            "offset_hz": 246.66666666666669,
+            "limit_db": -24.082399653118497
+          },
+          {
+            "offset_hz": 308.33333333333337,
+            "limit_db": -27.958800173440753
+          }
+        ]
+      },
+      "input": "message",
+      "message": [
+        {
+          "key": "text",
+          "label": "Text",
+          "title": "Text to send",
+          "control": {
+            "type": "text",
+            "placeholder": "CQ CQ DE N0CALL <AR>",
+            "optional": false,
+            "secret": false
+          }
+        }
+      ],
+      "settings": [
+        {
+          "key": "wpm",
+          "label": "Speed",
+          "title": "Character speed",
+          "control": {
+            "type": "number",
+            "min": 5.0,
+            "max": 60.0,
+            "step": 1.0,
+            "unit": "WPM"
+          }
+        },
+        {
+          "key": "farnsworth_wpm",
+          "label": "Farnsworth",
+          "title": "Overall speed, gaps stretched to reach it; empty for none",
+          "control": {
+            "type": "number",
+            "min": 5.0,
+            "max": 60.0,
+            "step": 1.0,
+            "unit": "WPM",
+            "optional": "off"
+          }
+        }
+      ],
+      "defaults": {
+        "wpm": 20.0
+      }
+    },
+    {
+      "type_id": "ft8",
+      "name": "FT8",
+      "summary": "FT8 messages in 15 s slots",
+      "rate_hz": 12000.0,
+      "bandwidth_hz": 100.0,
+      "mask": {
+        "center_hz": 1521.875,
+        "reference_hz": 100.0,
+        "points": [
+          {
+            "offset_hz": 0.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 2000.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 2000.0,
+            "limit_db": -10.0
+          },
+          {
+            "offset_hz": 4800.0,
+            "limit_db": -10.0
+          },
+          {
+            "offset_hz": 4800.0,
+            "limit_db": -31.0
+          },
+          {
+            "offset_hz": 9000.0,
+            "limit_db": -31.0
+          },
+          {
+            "offset_hz": 9000.0,
+            "limit_db": -38.0
+          }
+        ]
+      },
+      "input": "message",
+      "message": [
+        {
+          "key": "text",
+          "label": "Message",
+          "title": "A standard message or up to 13 characters of free text",
+          "control": {
+            "type": "text",
+            "placeholder": "CQ K1ABC FN42",
+            "optional": false,
+            "secret": false
+          }
+        }
+      ],
+      "settings": [
+        {
+          "key": "slot",
+          "label": "Slot",
+          "title": "UTC periods a message waits for",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "next",
+                "label": "Next"
+              },
+              {
+                "value": "even",
+                "label": "Even",
+                "title": "1st period, :00 and :30 in FT8"
+              },
+              {
+                "value": "odd",
+                "label": "Odd",
+                "title": "2nd period, :15 and :45 in FT8"
+              }
+            ]
+          }
+        },
+        {
+          "key": "audio_hz",
+          "label": "Audio",
+          "title": "Lowest tone above the dial frequency",
+          "control": {
+            "type": "number",
+            "min": 100.0,
+            "max": 3000.0,
+            "step": 1.0,
+            "unit": "Hz"
+          }
+        }
+      ],
+      "defaults": {
+        "audio_hz": 1500.0,
+        "slot": "next"
+      }
+    },
+    {
+      "type_id": "ft4",
+      "name": "FT4",
+      "summary": "FT4 messages in 7.5 s slots",
+      "rate_hz": 12000.0,
+      "bandwidth_hz": 125.0,
+      "mask": {
+        "center_hz": 1531.2500009536743,
+        "reference_hz": 100.0,
+        "points": [
+          {
+            "offset_hz": 0.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 2000.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 2000.0,
+            "limit_db": -10.0
+          },
+          {
+            "offset_hz": 4800.0,
+            "limit_db": -10.0
+          },
+          {
+            "offset_hz": 4800.0,
+            "limit_db": -31.0
+          },
+          {
+            "offset_hz": 9000.0,
+            "limit_db": -31.0
+          },
+          {
+            "offset_hz": 9000.0,
+            "limit_db": -38.0
+          }
+        ]
+      },
+      "input": "message",
+      "message": [
+        {
+          "key": "text",
+          "label": "Message",
+          "title": "A standard message or up to 13 characters of free text",
+          "control": {
+            "type": "text",
+            "placeholder": "CQ K1ABC FN42",
+            "optional": false,
+            "secret": false
+          }
+        }
+      ],
+      "settings": [
+        {
+          "key": "slot",
+          "label": "Slot",
+          "title": "UTC periods a message waits for",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "next",
+                "label": "Next"
+              },
+              {
+                "value": "even",
+                "label": "Even",
+                "title": "1st period, :00 and :30 in FT8"
+              },
+              {
+                "value": "odd",
+                "label": "Odd",
+                "title": "2nd period, :15 and :45 in FT8"
+              }
+            ]
+          }
+        },
+        {
+          "key": "audio_hz",
+          "label": "Audio",
+          "title": "Lowest tone above the dial frequency",
+          "control": {
+            "type": "number",
+            "min": 100.0,
+            "max": 3000.0,
+            "step": 1.0,
+            "unit": "Hz"
+          }
+        }
+      ],
+      "defaults": {
+        "audio_hz": 1500.0,
+        "slot": "next"
+      }
+    },
+    {
+      "type_id": "ism",
+      "name": "ISM pulses",
+      "summary": "OOK and FSK pulse trains, codes and de Bruijn sequences",
+      "rate_hz": 250000.0,
+      "bandwidth_hz": 60000.0,
+      "mask": {
+        "center_hz": 0.0,
+        "reference_hz": 600.0,
+        "points": [
+          {
+            "offset_hz": 0.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 30000.0,
+            "limit_db": -0.0
+          },
+          {
+            "offset_hz": 45000.0,
+            "limit_db": -7.0436503622272495
+          },
+          {
+            "offset_hz": 60000.0,
+            "limit_db": -12.041199826559248
+          },
+          {
+            "offset_hz": 90000.0,
+            "limit_db": -19.084850188786497
+          },
+          {
+            "offset_hz": 120000.0,
+            "limit_db": -24.082399653118497
+          },
+          {
+            "offset_hz": 150000.0,
+            "limit_db": -27.958800173440753
+          }
+        ]
+      },
+      "input": "message",
+      "message": [
+        {
+          "key": "source",
+          "label": "Source",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "code",
+                "label": "Code",
+                "title": "A code as the ISM decoder logs it"
+              },
+              {
+                "value": "timings",
+                "label": "Timings",
+                "title": "Pulse and gap lengths, a pulse first"
+              },
+              {
+                "value": "de_bruijn",
+                "label": "de Bruijn",
+                "title": "Every code of a length once"
+              }
+            ]
+          }
+        },
+        {
+          "key": "raw",
+          "label": "Code",
+          "title": "The code in hex, as the ISM decoder logs it",
+          "control": {
+            "type": "text",
+            "placeholder": "hex",
+            "optional": false,
+            "secret": false
+          },
+          "when": [
+            {
+              "key": "source",
+              "any_of": [
+                "code"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "bits",
+          "label": "Bits",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 4096.0,
+            "step": 1.0,
+            "optional": "all"
+          },
+          "when": [
+            {
+              "key": "source",
+              "any_of": [
+                "code"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "timings",
+          "label": "Timings",
+          "title": "µs, pulse first, then gap, pulse, ...",
+          "control": {
+            "type": "text",
+            "placeholder": "350 1050 1050 350",
+            "optional": false,
+            "secret": false
+          },
+          "when": [
+            {
+              "key": "source",
+              "any_of": [
+                "timings"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "alphabet",
+          "label": "Symbols",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "binary",
+                "label": "Binary"
+              },
+              {
+                "value": "tristate",
+                "label": "Tristate",
+                "title": "0, 1 and floating, as PT2262 keys them"
+              },
+              {
+                "value": "quaternary",
+                "label": "Quaternary"
+              }
+            ]
+          },
+          "when": [
+            {
+              "key": "source",
+              "any_of": [
+                "de_bruijn"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "order",
+          "label": "Length",
+          "title": "Symbols per code",
+          "control": {
+            "type": "number",
+            "min": 1.0,
+            "max": 24.0,
+            "step": 1.0
+          },
+          "when": [
+            {
+              "key": "source",
+              "any_of": [
+                "de_bruijn"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "coding",
+          "label": "Coding",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "pwm",
+                "label": "PWM",
+                "title": "Short pulse for a one, long for a zero"
+              },
+              {
+                "value": "ppm",
+                "label": "PPM",
+                "title": "Short gap for a zero, long for a one"
+              },
+              {
+                "value": "pcm",
+                "label": "NRZ",
+                "title": "One unit on for a one, off for a zero"
+              },
+              {
+                "value": "manchester",
+                "label": "Manchester",
+                "title": "Half bits, a one on then off"
+              }
+            ]
+          },
+          "when": [
+            {
+              "key": "source",
+              "any_of": [
+                "code",
+                "de_bruijn"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "short_us",
+          "label": "Short",
+          "title": "Short pulse or gap; the unit for NRZ, half a bit for Manchester",
+          "control": {
+            "type": "number",
+            "min": 1.0,
+            "max": 1000000.0,
+            "step": 1.0,
+            "unit": "µs"
+          },
+          "when": [
+            {
+              "key": "source",
+              "any_of": [
+                "code",
+                "de_bruijn"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "long_us",
+          "label": "Long",
+          "control": {
+            "type": "number",
+            "min": 1.0,
+            "max": 1000000.0,
+            "step": 1.0,
+            "unit": "µs"
+          },
+          "when": [
+            {
+              "key": "source",
+              "any_of": [
+                "code",
+                "de_bruijn"
+              ]
+            },
+            {
+              "key": "coding",
+              "any_of": [
+                "pwm",
+                "ppm"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "pulse_us",
+          "label": "Pulse",
+          "control": {
+            "type": "number",
+            "min": 1.0,
+            "max": 1000000.0,
+            "step": 1.0,
+            "unit": "µs",
+            "optional": "short"
+          },
+          "when": [
+            {
+              "key": "source",
+              "any_of": [
+                "code",
+                "de_bruijn"
+              ]
+            },
+            {
+              "key": "coding",
+              "any_of": [
+                "ppm"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "preamble",
+          "label": "Preamble",
+          "title": "Short pulses before each row",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 256.0,
+            "step": 1.0
+          }
+        },
+        {
+          "key": "sync_us",
+          "label": "Sync",
+          "title": "Pulse before each row",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 1000000.0,
+            "step": 1.0,
+            "unit": "µs",
+            "optional": "none"
+          }
+        },
+        {
+          "key": "sync_gap_us",
+          "label": "Sync gap",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 1000000.0,
+            "step": 1.0,
+            "unit": "µs",
+            "optional": "none"
+          }
+        },
+        {
+          "key": "gap_us",
+          "label": "Gap",
+          "title": "Gap between rows",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 1000000.0,
+            "step": 1.0,
+            "unit": "µs",
+            "optional": "auto"
+          }
+        },
+        {
+          "key": "repeats",
+          "label": "Repeats",
+          "control": {
+            "type": "number",
+            "min": 1.0,
+            "max": 1000.0,
+            "step": 1.0
+          }
+        }
+      ],
+      "settings": [
+        {
+          "key": "modulation",
+          "label": "Mod",
+          "title": "Keyed carrier or two tones",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "ook",
+                "label": "OOK"
+              },
+              {
+                "value": "fsk",
+                "label": "FSK"
+              }
+            ]
+          }
+        },
+        {
+          "key": "deviation_hz",
+          "label": "Dev",
+          "title": "Mark tone above, space tone below the carrier",
+          "control": {
+            "type": "number",
+            "min": 2000.0,
+            "max": 90000.0,
+            "step": 1000.0,
+            "unit": "Hz"
+          },
+          "when": [
+            {
+              "key": "modulation",
+              "any_of": [
+                "fsk"
+              ]
+            }
+          ]
+        }
+      ],
+      "defaults": {
+        "deviation_hz": 25000.0,
+        "modulation": "ook"
+      }
+    },
+    {
+      "type_id": "waveform",
+      "name": "Waveform",
+      "summary": "Tones, sweeps and noise",
+      "rate_hz": 1000000.0,
+      "bandwidth_hz": 5000.0,
+      "mask": {
+        "center_hz": 10000.0,
+        "reference_hz": 50.0,
+        "points": [
+          {
+            "offset_hz": 0.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 2500.0,
+            "limit_db": -0.0
+          },
+          {
+            "offset_hz": 3750.0,
+            "limit_db": -7.0436503622272495
+          },
+          {
+            "offset_hz": 5000.0,
+            "limit_db": -12.041199826559248
+          },
+          {
+            "offset_hz": 7500.0,
+            "limit_db": -19.084850188786497
+          },
+          {
+            "offset_hz": 10000.0,
+            "limit_db": -24.082399653118497
+          },
+          {
+            "offset_hz": 12500.0,
+            "limit_db": -27.958800173440753
+          }
+        ]
+      },
+      "input": "message",
+      "message": [
+        {
+          "key": "action",
+          "label": "Do",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "play",
+                "label": "Play"
+              },
+              {
+                "value": "stop",
+                "label": "Stop"
+              }
+            ]
+          }
+        }
+      ],
+      "settings": [
+        {
+          "key": "shape",
+          "label": "Shape",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "tone",
+                "label": "Tone"
+              },
+              {
+                "value": "two_tone",
+                "label": "Two tones"
+              },
+              {
+                "value": "sweep",
+                "label": "Sweep",
+                "title": "Linear chirp across the span, then again"
+              },
+              {
+                "value": "noise",
+                "label": "Noise",
+                "title": "White noise in the band"
+              }
+            ]
+          }
+        },
+        {
+          "key": "offset_hz",
+          "label": "Offset",
+          "title": "Tone offset from the transmit frequency",
+          "control": {
+            "type": "number",
+            "min": -450000.0,
+            "max": 450000.0,
+            "step": 100.0,
+            "unit": "kHz",
+            "scale": 1000.0
+          },
+          "when": [
+            {
+              "key": "shape",
+              "any_of": [
+                "tone",
+                "two_tone"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "second_hz",
+          "label": "Second",
+          "control": {
+            "type": "number",
+            "min": -450000.0,
+            "max": 450000.0,
+            "step": 100.0,
+            "unit": "kHz",
+            "scale": 1000.0
+          },
+          "when": [
+            {
+              "key": "shape",
+              "any_of": [
+                "two_tone"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "start_hz",
+          "label": "Start",
+          "title": "Where a sweep starts, or the noise's lower edge",
+          "control": {
+            "type": "number",
+            "min": -450000.0,
+            "max": 450000.0,
+            "step": 100.0,
+            "unit": "kHz",
+            "scale": 1000.0
+          },
+          "when": [
+            {
+              "key": "shape",
+              "any_of": [
+                "sweep",
+                "noise"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "stop_hz",
+          "label": "Stop",
+          "title": "Where a sweep ends, or the noise's upper edge",
+          "control": {
+            "type": "number",
+            "min": -450000.0,
+            "max": 450000.0,
+            "step": 100.0,
+            "unit": "kHz",
+            "scale": 1000.0
+          },
+          "when": [
+            {
+              "key": "shape",
+              "any_of": [
+                "sweep",
+                "noise"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "sweep_s",
+          "label": "Sweep time",
+          "control": {
+            "type": "number",
+            "min": 0.0001,
+            "max": 100.0,
+            "step": 0.001,
+            "unit": "s"
+          },
+          "when": [
+            {
+              "key": "shape",
+              "any_of": [
+                "sweep"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "level_db",
+          "label": "Level",
+          "control": {
+            "type": "number",
+            "min": -60.0,
+            "max": 0.0,
+            "step": 1.0,
+            "unit": "dBFS"
+          }
+        },
+        {
+          "key": "repeat",
+          "label": "Repeat",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "once",
+                "label": "Once"
+              },
+              {
+                "value": "loop",
+                "label": "Loop",
+                "title": "Until Stop is sent"
+              }
+            ]
+          }
+        },
+        {
+          "key": "duration_s",
+          "label": "Time",
+          "control": {
+            "type": "number",
+            "min": 0.001,
+            "max": 3600.0,
+            "step": 0.1,
+            "unit": "s"
+          },
+          "when": [
+            {
+              "key": "repeat",
+              "any_of": [
+                "once"
+              ]
+            }
+          ]
+        }
+      ],
+      "defaults": {
+        "duration_s": 1.0,
+        "level_db": -6.0,
+        "offset_hz": 10000.0,
+        "repeat": "once",
+        "second_hz": 20000.0,
+        "shape": "tone",
+        "start_hz": -100000.0,
+        "stop_hz": 100000.0,
+        "sweep_s": 0.01
       }
     }
   ]

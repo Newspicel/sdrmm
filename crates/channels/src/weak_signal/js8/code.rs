@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use sdrmm_modem::framesync::ToneArray;
 
-use super::super::ftx::{Code, LDPC_N as N, Protocol};
+use super::super::ftx::{Code, LDPC_N as N, MAX_BASEBAND_SYMBOL, Protocol};
 
 const CHECKS: usize = 87;
 const MESSAGE_BITS: usize = 87;
@@ -203,8 +203,13 @@ const IDENTITY: &[u8] = &[0, 1, 2, 3, 4, 5, 6, 7];
 const SQUARE_BT: f32 = 64.0;
 
 /// JS8 Normal: 6.25 baud in a 15-second period.
+///
+/// Every speed sends the same 79 symbols at `12_000 / symbol_samples` baud, one tone apart. Symbol
+/// samples and Costas arrays are `JS8Call`'s `commons.h` and `JS8Submode.cpp`: Normal keeps the
+/// original array, the others the modified one.
 pub(crate) const NORMAL: Protocol = Protocol {
     symbol_samples: 1_920,
+    baseband_symbol: MAX_BASEBAND_SYMBOL,
     tones: 8,
     bits_per_symbol: 3,
     symbols: 79,
@@ -227,6 +232,33 @@ pub(crate) const NORMAL: Protocol = Protocol {
     osd_max_snr_db: f32::INFINITY,
     assume_cq: false,
     code: &Js8Code,
+};
+
+/// JS8 Fast: 10 baud in a 10-second period. It searches the newest 10 seconds of each window,
+/// 24 baseband samples a symbol since 32 does not divide 1200.
+pub(crate) const FAST: Protocol = Protocol {
+    symbol_samples: 1_200,
+    baseband_symbol: 24,
+    sync: ToneArray::new(&[(0, MODIFIED[0]), (36, MODIFIED[1]), (72, MODIFIED[2])]),
+    slot_samples: 120_000,
+    fft_samples: 128_000,
+    earliest_start_s: -1.0,
+    latest_start_s: 2.4,
+    snr_offset_db: -25.0,
+    ..NORMAL
+};
+
+/// JS8 Turbo: 20 baud in a 6-second period, searched in the newest 6 seconds of each window.
+pub(crate) const TURBO: Protocol = Protocol {
+    symbol_samples: 600,
+    baseband_symbol: 24,
+    sync: ToneArray::new(&[(0, MODIFIED[0]), (36, MODIFIED[1]), (72, MODIFIED[2])]),
+    slot_samples: 72_000,
+    fft_samples: 76_800,
+    earliest_start_s: -0.5,
+    latest_start_s: 2.2,
+    snr_offset_db: -22.0,
+    ..NORMAL
 };
 
 /// JS8 Slow: 3.125 baud in a 30-second period. Its window is searched every other hop, so the
@@ -416,5 +448,30 @@ mod tests {
         assert_eq!(&tones[..7], ORIGINAL);
         let slow = SLOW.tones_for(0x1);
         assert_eq!(&slow[36..43], MODIFIED[1]);
+        for fast in [&FAST, &TURBO] {
+            let tones = fast.tones_for(0x1);
+            assert_eq!(&tones[..7], MODIFIED[0]);
+            assert_eq!(&tones[72..79], MODIFIED[2]);
+            assert_eq!(tones[7..72], slow[7..72]);
+        }
+    }
+
+    /// `JS8Call`'s `JS8Submode.cpp`: tone spacing `12_000 / symbol_samples`, the frame inside its
+    /// period.
+    #[test]
+    fn every_speed_has_js8calls_timing() {
+        for (protocol, spacing_hz, period_s) in [
+            (&NORMAL, 6.25, 15.0),
+            (&FAST, 10.0, 10.0),
+            (&TURBO, 20.0, 6.0),
+            (&SLOW, 3.125, 30.0),
+        ] {
+            assert_eq!(protocol.tone_spacing_hz(), spacing_hz);
+            assert_eq!(protocol.slot_samples as f32, period_s * 12_000.0);
+            assert_eq!(protocol.symbol_samples % protocol.baseband_symbol, 0);
+            assert!(protocol.baseband_symbol <= MAX_BASEBAND_SYMBOL);
+            assert_eq!(protocol.fft_samples % protocol.decimation(), 0);
+            assert!(protocol.fft_samples >= protocol.slot_samples);
+        }
     }
 }

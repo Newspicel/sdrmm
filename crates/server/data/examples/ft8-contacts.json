@@ -1,0 +1,210 @@
+{
+  "version": 2,
+  "name": "FT8 contacts",
+  "snapshot": {
+    "version": 4,
+    "graph": {
+      "nodes": [
+        {
+          "id": "dev",
+          "kind": "device",
+          "data": {
+            "radio_use": "both"
+          },
+          "position": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "rx_ft8",
+          "kind": "channel",
+          "data": {
+            "channel_type": "ft8",
+            "tuning_locked": false
+          },
+          "position": {
+            "x": 520,
+            "y": 0
+          }
+        },
+        {
+          "id": "rx_ft4",
+          "kind": "channel",
+          "data": {
+            "channel_type": "ft4",
+            "tuning_locked": false
+          },
+          "position": {
+            "x": 520,
+            "y": 380
+          }
+        },
+        {
+          "id": "log",
+          "kind": "decoder_log",
+          "data": {},
+          "position": {
+            "x": 1040,
+            "y": 0
+          }
+        },
+        {
+          "id": "enc_ft8",
+          "kind": "encoder",
+          "data": {
+            "encoder_type": "ft8"
+          },
+          "position": {
+            "x": 520,
+            "y": 800
+          }
+        },
+        {
+          "id": "enc_ft4",
+          "kind": "encoder",
+          "data": {
+            "encoder_type": "ft4"
+          },
+          "position": {
+            "x": 520,
+            "y": 1180
+          }
+        },
+        {
+          "id": "tx",
+          "kind": "transmit",
+          "data": {
+            "frequency_hz": 14074000
+          },
+          "position": {
+            "x": 1040,
+            "y": 800
+          }
+        },
+        {
+          "id": "note",
+          "kind": "note",
+          "data": {
+            "text": "## FT8 contacts\n\nThe **Channels** decode FT8 and FT4 into the **Decoder log**. Type a reply on an **Encoder**; it waits for its slot.\n\nKeep the server clock on NTP."
+          },
+          "position": {
+            "x": 0,
+            "y": 420
+          },
+          "size": {
+            "w": 440,
+            "h": 260
+          }
+        }
+      ],
+      "edges": [
+        {
+          "from": {
+            "node": "dev",
+            "port": "iq"
+          },
+          "to": {
+            "node": "rx_ft8",
+            "port": "iq"
+          }
+        },
+        {
+          "from": {
+            "node": "rx_ft8",
+            "port": "events"
+          },
+          "to": {
+            "node": "log",
+            "port": "events"
+          }
+        },
+        {
+          "from": {
+            "node": "dev",
+            "port": "iq"
+          },
+          "to": {
+            "node": "rx_ft4",
+            "port": "iq"
+          }
+        },
+        {
+          "from": {
+            "node": "rx_ft4",
+            "port": "events"
+          },
+          "to": {
+            "node": "log",
+            "port": "events"
+          }
+        },
+        {
+          "from": {
+            "node": "enc_ft8",
+            "port": "baseband"
+          },
+          "to": {
+            "node": "tx",
+            "port": "baseband"
+          }
+        },
+        {
+          "from": {
+            "node": "tx",
+            "port": "transmit"
+          },
+          "to": {
+            "node": "dev",
+            "port": "transmit"
+          }
+        }
+      ]
+    },
+    "rack": {
+      "slots": [
+        {
+          "node": "note",
+          "x": 0,
+          "y": 0,
+          "w": 4,
+          "h": 4
+        }
+      ]
+    }
+  },
+  "state": {
+    "version": 2,
+    "devices": [
+      {
+        "node": "dev",
+        "settings": {
+          "center_hz": 14074000,
+          "sample_rate": 1024000
+        }
+      }
+    ],
+    "channels": [
+      {
+        "node": "rx_ft8",
+        "settings": {
+          "frequency_hz": 14074000,
+          "params": {
+            "type": "ft8",
+            "settings": {}
+          }
+        }
+      },
+      {
+        "node": "rx_ft4",
+        "settings": {
+          "frequency_hz": 14080000,
+          "params": {
+            "type": "ft4",
+            "settings": {}
+          }
+        }
+      }
+    ]
+  }
+}

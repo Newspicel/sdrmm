@@ -5,10 +5,14 @@ use super::ldpc::{self, Code};
 pub(crate) const SAMPLE_RATE: f32 = 12_000.0;
 pub(crate) const MAX_SYMBOLS: usize = 103;
 pub(crate) const MAX_TONES: usize = 8;
-pub(crate) const BASEBAND_SYMBOL: usize = 32;
+/// The most baseband samples a symbol spans; a protocol may use fewer.
+pub(crate) const MAX_BASEBAND_SYMBOL: usize = 32;
 
 pub(crate) struct Protocol {
     pub(crate) symbol_samples: usize,
+    /// Baseband samples per symbol, at most [`MAX_BASEBAND_SYMBOL`] and dividing
+    /// `symbol_samples`.
+    pub(crate) baseband_symbol: usize,
     pub(crate) tones: usize,
     pub(crate) bits_per_symbol: usize,
     pub(crate) symbols: usize,
@@ -38,6 +42,7 @@ const FT4_COSTAS: [&[u8]; 4] = [&[0, 1, 3, 2], &[1, 0, 2, 3], &[2, 3, 1, 0], &[3
 
 pub(crate) const FT8: Protocol = Protocol {
     symbol_samples: 1_920,
+    baseband_symbol: MAX_BASEBAND_SYMBOL,
     tones: 8,
     bits_per_symbol: 3,
     symbols: 79,
@@ -64,6 +69,7 @@ pub(crate) const FT8: Protocol = Protocol {
 
 pub(crate) const FT4: Protocol = Protocol {
     symbol_samples: 576,
+    baseband_symbol: MAX_BASEBAND_SYMBOL,
     tones: 4,
     bits_per_symbol: 2,
     symbols: 103,
@@ -98,8 +104,13 @@ impl Protocol {
         SAMPLE_RATE / self.symbol_samples as f32
     }
 
+    /// Seconds of ramp a burst sends before its first symbol.
+    pub(crate) fn lead_s(&self) -> f64 {
+        (self.ramp_symbols * self.symbol_samples) as f64 / f64::from(SAMPLE_RATE)
+    }
+
     pub(crate) fn decimation(&self) -> usize {
-        self.symbol_samples / BASEBAND_SYMBOL
+        self.symbol_samples / self.baseband_symbol
     }
 
     pub(crate) fn baseband_rate(&self) -> f32 {

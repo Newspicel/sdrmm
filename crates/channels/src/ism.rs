@@ -7,6 +7,7 @@ pub use model::*;
 mod bits;
 mod device;
 mod devices;
+mod encoder;
 mod fsk;
 mod pulse;
 mod slicer;
@@ -17,6 +18,7 @@ use std::sync::LazyLock;
 use num_complex::Complex;
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, DecoderEvent, DecoderFamily, EventKind};
 
+pub(crate) use self::encoder::ism_encoder;
 use self::{
     bits::Bits,
     device::{DEVICES, Device, Outcome, Tier},

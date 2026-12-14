@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
@@ -7,7 +7,7 @@ use sdrmm_engine::Engine;
 use sdrmm_wire::{
     CONTROL_PORT, ChannelAddr, ControlAck, ControlCommand, ControlVerb, DopplerSteer, HuntAction,
     HuntSettings, IQ_PORT, Payload, ResolvedPatch, ScanAction, ScanSettings, SweepJob, SweepStatus,
-    WatchedLane,
+    UplinkSteer, WatchedLane,
 };
 use tokio::sync::watch;
 
@@ -39,17 +39,20 @@ pub(crate) trait Rig {
     fn steer(&self, at: ChannelAddr, doppler: DopplerSteer) -> Result<(), String>;
     fn sweep(&self, at: ChannelAddr, sweep: &Sweep<'_>) -> Result<Option<SweepStatus>, String>;
     fn halt(&self, at: ChannelAddr, from: &str) -> Result<(), String>;
+    /// Holds a transmitter node on an uplink, or with None hands it back its own frequency.
+    fn uplink(&self, transmitter: &str, uplink: Option<UplinkSteer>) -> Result<(), String>;
 }
 
 #[derive(Clone, Default)]
 struct Held {
     steered: BTreeMap<String, Option<ChannelAddr>>,
     swept: BTreeMap<String, ChannelAddr>,
+    uplinked: BTreeSet<String>,
 }
 
 impl Held {
     fn is_empty(&self) -> bool {
-        self.steered.is_empty() && self.swept.is_empty()
+        self.steered.is_empty() && self.swept.is_empty() && self.uplinked.is_empty()
     }
 
     fn split_off(&mut self, keep: impl Fn(&str) -> bool) -> Self {
@@ -61,7 +64,15 @@ impl Held {
             .into_iter()
             .partition(|(target, _)| !keep(target));
         self.swept = kept;
-        Self { steered, swept }
+        let (uplinked, kept) = std::mem::take(&mut self.uplinked)
+            .into_iter()
+            .partition(|target| !keep(target));
+        self.uplinked = kept;
+        Self {
+            steered,
+            swept,
+            uplinked,
+        }
     }
 }
 
@@ -171,6 +182,11 @@ impl ControlBus {
                 tracing::debug!(%error, target, from, "could not stop a sweep");
             }
         }
+        for target in held.uplinked {
+            if let Err(error) = rig.uplink(&target, None) {
+                tracing::debug!(%error, target, from, "could not let go of an uplink");
+            }
+        }
     }
 
     fn remember(
@@ -187,7 +203,16 @@ impl ControlBus {
             .filter(|ack| ack.error.is_none())
             .map(|ack| ack.target.clone());
         match command {
-            ControlCommand::Release => held.steered.clear(),
+            ControlCommand::Release => {
+                held.steered.clear();
+                held.uplinked.clear();
+            }
+            ControlCommand::Uplink(Some(_)) => held.uplinked.extend(taken),
+            ControlCommand::Uplink(None) => {
+                for target in taken {
+                    held.uplinked.remove(&target);
+                }
+            }
             ControlCommand::Doppler(_) | ControlCommand::Point(_) => {
                 held.steered.extend(taken.map(|target| {
                     let at = patch.channel(&target);
@@ -237,8 +262,12 @@ impl ControlBus {
             ControlCommand::Release => {
                 self.runs.hold(from, target, false);
                 self.release(rig, patch, from, target, None);
+                if wired.verbs.contains(&ControlVerb::Uplink) {
+                    rig.uplink(target, None)?;
+                }
                 Ok(None)
             }
+            ControlCommand::Uplink(uplink) => rig.uplink(target, *uplink).map(|()| None),
             ControlCommand::Run { on } => {
                 self.runs.hold(from, target, *on);
                 Ok(None)
@@ -296,6 +325,7 @@ const fn retunes(command: &ControlCommand) -> bool {
     match command {
         ControlCommand::Tune { .. } | ControlCommand::Doppler(_) => true,
         ControlCommand::Sweep(job) => matches!(runs(job), Some(true)),
+        ControlCommand::Uplink(uplink) => uplink.is_some(),
         ControlCommand::Point(_) | ControlCommand::Run { .. } | ControlCommand::Release => false,
     }
 }
@@ -409,6 +439,11 @@ impl Rig for Arc<Engine> {
             }
         }
         .map_err(|error| error.to_string())
+    }
+
+    fn uplink(&self, transmitter: &str, uplink: Option<UplinkSteer>) -> Result<(), String> {
+        self.steer_transmitter(transmitter, uplink)
+            .map_err(|error| error.to_string())
     }
 
     fn halt(&self, at: ChannelAddr, from: &str) -> Result<(), String> {

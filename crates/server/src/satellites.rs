@@ -14,6 +14,7 @@ use sdrmm_wire::{
     ControlAck, ControlCommand, ControlVerb, DecodedRecord, DecoderEvent, DopplerSteer,
     EventOrigin, LatLon, NO_CHANNEL, NodeBody, POSITION_PORT, PassPoint, ResolvedPatch,
     SatelliteFix, SatelliteNode, SatellitePass, SatelliteStatus, ServerEvent, SkyTrack,
+    UplinkSteer,
     position::{WAITING_FOR_FIX, WIRE_A_POSITION},
 };
 
@@ -39,6 +40,7 @@ const HORIZON_DEG: f64 = 0.0;
 const RUN_LEAD_S: f64 = 30.0;
 const PICK_A_SATELLITE: &str = "Pick a satellite";
 const SET_A_DOWNLINK: &str = "Set a downlink frequency";
+const SET_AN_UPLINK: &str = "Set an uplink frequency";
 
 /// Why a satellite is not steered: a wait shows faint, a fault red.
 enum Halt {
@@ -388,14 +390,14 @@ impl Tracker {
 
 fn drive(
     control: &ControlBus,
-    engine: &Arc<Engine>,
+    rig: &dyn control::Rig,
     patch: &ResolvedPatch,
     (wiring, steering): (&Wiring, Option<track::Steering>),
     status: &mut SatelliteStatus,
 ) {
     let node = wiring.node.as_str();
     let Some(steering) = steering else {
-        control.deliver(engine, patch, node, &ControlCommand::Release);
+        control.deliver(rig, patch, node, &ControlCommand::Release);
         return;
     };
     let sky = SkyTrack {
@@ -406,10 +408,10 @@ fn drive(
         pass_track: status.pass_track.clone(),
     };
     let due = runs(status, unix_now());
-    let (mut acks, on) = point_and_run(control, engine, patch, node, sky, due);
+    let (mut acks, on) = point_and_run(control, rig, patch, node, sky, due);
     let doppler =
         if let (Some(freq_hz), Some(doppler)) = (wiring.settings.downlink_hz, steering.doppler) {
-            acks.extend(control.deliver(engine, patch, node, &ControlCommand::Tune { freq_hz }));
+            acks.extend(control.deliver(rig, patch, node, &ControlCommand::Tune { freq_hz }));
             doppler
         } else {
             if control::takes(patch, node, ControlVerb::Tune) {
@@ -417,11 +419,32 @@ fn drive(
             }
             DopplerSteer::default()
         };
-    acks.extend(control.deliver(engine, patch, node, &ControlCommand::Doppler(doppler)));
+    acks.extend(control.deliver(rig, patch, node, &ControlCommand::Doppler(doppler)));
+    let worked = on.then_some(steering.uplink).flatten();
+    acks.extend(uplink(control, rig, patch, (wiring, worked), status));
     if !on && control::takes(patch, node, ControlVerb::Run) {
         acks.retain(|ack| ack.error.as_deref() != Some(control::NOT_RUNNING));
     }
     take_acks(status, acks);
+}
+
+/// Holds a wired transmitter on the corrected uplink while the pass is worked, and hands it back
+/// its own frequency once the satellite sets. Never keys it: arming stays the operator's.
+fn uplink(
+    control: &ControlBus,
+    rig: &dyn control::Rig,
+    patch: &ResolvedPatch,
+    (wiring, worked): (&Wiring, Option<UplinkSteer>),
+    status: &mut SatelliteStatus,
+) -> Vec<ControlAck> {
+    let node = wiring.node.as_str();
+    if !control::takes(patch, node, ControlVerb::Uplink) {
+        return Vec::new();
+    }
+    if wiring.settings.uplink_hz.is_none() && status.waiting.is_none() {
+        status.waiting = Some(SET_AN_UPLINK.to_owned());
+    }
+    control.deliver(rig, patch, node, &ControlCommand::Uplink(worked))
 }
 
 /// Points its rotators first: their acks say whether one follows it, and only then may its
@@ -566,6 +589,183 @@ mod tests {
         fn halt(&self, _: sdrmm_wire::ChannelAddr, _: &str) -> Result<(), String> {
             Ok(())
         }
+
+        fn uplink(&self, _: &str, _: Option<UplinkSteer>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// A rig that keeps every uplink it is handed, by transmitter.
+    #[derive(Default)]
+    struct Uplinks(Mutex<Vec<(String, Option<UplinkSteer>)>>);
+
+    impl Uplinks {
+        fn last(&self) -> Option<(String, Option<UplinkSteer>)> {
+            locked(&self.0).last().cloned()
+        }
+    }
+
+    impl control::Rig for Uplinks {
+        fn tune(&self, at: sdrmm_wire::ChannelAddr, freq_hz: f64) -> Result<(), String> {
+            NoRig.tune(at, freq_hz)
+        }
+
+        fn steer(&self, at: sdrmm_wire::ChannelAddr, doppler: DopplerSteer) -> Result<(), String> {
+            NoRig.steer(at, doppler)
+        }
+
+        fn sweep(
+            &self,
+            at: sdrmm_wire::ChannelAddr,
+            sweep: &control::Sweep<'_>,
+        ) -> Result<Option<sdrmm_wire::SweepStatus>, String> {
+            NoRig.sweep(at, sweep)
+        }
+
+        fn halt(&self, at: sdrmm_wire::ChannelAddr, from: &str) -> Result<(), String> {
+            NoRig.halt(at, from)
+        }
+
+        fn uplink(&self, transmitter: &str, uplink: Option<UplinkSteer>) -> Result<(), String> {
+            locked(&self.0).push((transmitter.to_owned(), uplink));
+            Ok(())
+        }
+    }
+
+    const UPLINK_HZ: f64 = 145_990_000.0;
+
+    fn uplinked() -> (Wiring, ResolvedPatch, ResolvedPatch) {
+        let settings = SatelliteNode {
+            uplink_hz: Some(UPLINK_HZ),
+            ..SatelliteNode::default()
+        };
+        let mut graph = PatchGraph {
+            nodes: vec![
+                node("sat", NodeBody::Satellite(settings.clone())),
+                node(
+                    "tx",
+                    NodeBody::Transmit(sdrmm_wire::TransmitNode::default()),
+                ),
+            ],
+            edges: vec![edge(("sat", "control"), ("tx", "control"))],
+        };
+        let wired =
+            sdrmm_wire::patch::resolve::compile(&graph, &Default::default()).expect("compiles");
+        graph.edges.clear();
+        let unwired =
+            sdrmm_wire::patch::resolve::compile(&graph, &Default::default()).expect("compiles");
+        let wiring = Wiring {
+            node: "sat".to_owned(),
+            settings,
+            position: None,
+        };
+        (wiring, wired, unwired)
+    }
+
+    fn steering(uplink: UplinkSteer) -> track::Steering {
+        track::Steering {
+            look: up("sat", 40.0).look,
+            doppler: None,
+            uplink: Some(uplink),
+            uplink_hz: Some(uplink.sent_hz()),
+            downlink_hz: None,
+        }
+    }
+
+    fn in_view() -> SatelliteStatus {
+        SatelliteStatus {
+            node: "sat".to_owned(),
+            visible: true,
+            ..SatelliteStatus::default()
+        }
+    }
+
+    #[test]
+    fn a_satellite_holds_its_transmitter_on_the_uplink_only_while_it_is_up() {
+        let (wiring, patch, unwired) = uplinked();
+        let bus = ControlBus::default();
+        let rig = Uplinks::default();
+        let steer = UplinkSteer {
+            freq_hz: UPLINK_HZ,
+            doppler: DopplerSteer {
+                shift_hz: -3_000.0,
+                rate_hz_s: 40.0,
+            },
+        };
+        let mut status = in_view();
+        drive(
+            &bus,
+            &rig,
+            &patch,
+            (&wiring, Some(steering(steer))),
+            &mut status,
+        );
+        assert_eq!(rig.last(), Some(("tx".to_owned(), Some(steer))));
+        assert_eq!(status.driving, ["tx"]);
+        assert_eq!(status.waiting, None);
+        assert_eq!(status.error, None);
+
+        let mut set = SatelliteStatus {
+            visible: false,
+            ..in_view()
+        };
+        drive(
+            &bus,
+            &rig,
+            &patch,
+            (&wiring, Some(steering(steer))),
+            &mut set,
+        );
+        assert_eq!(
+            rig.last(),
+            Some(("tx".to_owned(), None)),
+            "a set satellite hands the transmitter back"
+        );
+
+        drive(
+            &bus,
+            &rig,
+            &patch,
+            (&wiring, Some(steering(steer))),
+            &mut in_view(),
+        );
+        drive(&bus, &rig, &patch, (&wiring, None), &mut in_view());
+        assert_eq!(
+            rig.last(),
+            Some(("tx".to_owned(), None)),
+            "a lost fix lets go"
+        );
+
+        drive(
+            &bus,
+            &rig,
+            &patch,
+            (&wiring, Some(steering(steer))),
+            &mut in_view(),
+        );
+        let before = locked(&rig.0).len();
+        bus.settle(&rig, &unwired);
+        assert_eq!(rig.last(), Some(("tx".to_owned(), None)), "the wire went");
+        assert_eq!(locked(&rig.0).len(), before + 1);
+    }
+
+    #[test]
+    fn a_satellite_without_an_uplink_waits_for_one_and_keys_nothing() {
+        let (mut wiring, patch, _) = uplinked();
+        wiring.settings.uplink_hz = None;
+        let rig = Uplinks::default();
+        let mut status = in_view();
+        let mut aimed = steering(UplinkSteer::default());
+        aimed.uplink = None;
+        drive(
+            &ControlBus::default(),
+            &rig,
+            &patch,
+            (&wiring, Some(aimed)),
+            &mut status,
+        );
+        assert_eq!(status.waiting.as_deref(), Some(SET_AN_UPLINK));
+        assert_eq!(rig.last(), Some(("tx".to_owned(), None)));
     }
 
     fn up(name: &str, peak_deg: f64) -> SkyTrack {

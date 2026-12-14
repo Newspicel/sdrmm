@@ -244,8 +244,10 @@ const SATELLITE_VERBS: &[ControlVerb] = &[
     ControlVerb::Doppler,
     ControlVerb::Point,
     ControlVerb::Run,
+    ControlVerb::Uplink,
 ];
 const RUN: &[ControlVerb] = &[ControlVerb::Run];
+const UPLINK: &[ControlVerb] = &[ControlVerb::Uplink];
 const POINT: &[ControlVerb] = &[ControlVerb::Point];
 const NETWORK_SOURCE: &str = "source";
 const TRANSMIT_SOURCE: &str = "source";
@@ -551,7 +553,7 @@ nodes! {
                 "Predicts passes and follows Doppler", Role::Plain, Face::fit(320).dial(), [
                 position_in(),
                 output(CONTROL_PORT, Payload::control(SATELLITE_VERBS)).noted(
-                    "decoders to tune and Doppler correct, rotators to point, radios to run",
+                    "decoders to tune, transmitters to uplink, rotators to point, radios to run",
                 ),
                 events_out(kinds!(SATELLITE))
                     .noted("Position and ground track for a Map"),
@@ -617,6 +619,8 @@ nodes! {
                 "Puts an encoder or a lane on the air", Role::Plain, Face::fit(320).dial(), [
                 iq_in().group(TRANSMIT_SOURCE).noted("A lane to send as it is"),
                 input(BASEBAND_PORT, Payload::baseband(ANY_BASEBAND)).group(TRANSMIT_SOURCE),
+                input(CONTROL_PORT, Payload::control(UPLINK))
+                    .noted("A satellite whose uplink it follows. Arming stays yours"),
                 output(TRANSMIT_PORT, Payload::Transmit).one(),
             ]),
             (Transcriber(TranscriberNode), "transcriber", Tool, "Transcriber",

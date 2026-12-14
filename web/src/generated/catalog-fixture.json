@@ -1968,11 +1968,12 @@
               "tune",
               "doppler",
               "point",
-              "run"
+              "run",
+              "uplink"
             ]
           },
           "multi": "many",
-          "note": "decoders to tune and Doppler correct, rotators to point, radios to run"
+          "note": "decoders to tune, transmitters to uplink, rotators to point, radios to run"
         },
         {
           "name": "events",
@@ -3432,6 +3433,20 @@
           },
           "multi": "one",
           "group": "source"
+        },
+        {
+          "name": "control",
+          "port_type": "control",
+          "direction": "in",
+          "payload": {
+            "type": "control",
+            "verbs": [
+              "uplink"
+            ]
+          },
+          "multi": "one",
+          "takes": "uplink",
+          "note": "A satellite whose uplink it follows. Arming stays yours"
         },
         {
           "name": "transmit",

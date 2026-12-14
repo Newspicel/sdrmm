@@ -229,6 +229,13 @@ pub fn encoders() -> Vec<Arc<dyn Encoder>> {
         Arc::new(crate::am::am_encoder()),
         Arc::new(crate::ssb::ssb_encoder()),
         Arc::new(crate::aprs::aprs_encoder()),
+        Arc::new(crate::rtty::rtty_encoder()),
+        Arc::new(crate::psk::psk_encoder()),
+        Arc::new(crate::morse::cw_encoder()),
+        Arc::new(crate::weak_signal::ft8_encoder()),
+        Arc::new(crate::weak_signal::ft4_encoder()),
+        Arc::new(crate::ism::ism_encoder()),
+        Arc::new(crate::waveform::waveform_encoder()),
     ]
 }
 

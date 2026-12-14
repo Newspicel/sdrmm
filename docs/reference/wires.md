@@ -242,7 +242,7 @@ Predicts passes and follows Doppler
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
 | `position` | in | Position | A live fix and the heading it comes with | one |
-| `control` | out | Control | tune, doppler, point, run | many. decoders to tune and Doppler correct, rotators to point, radios to run |
+| `control` | out | Control | tune, doppler, point, run, uplink | many. decoders to tune, transmitters to uplink, rotators to point, radios to run |
 | `events` | out | Events | Satellite | many. Position and ground track for a Map |
 
 ### Aim
@@ -466,6 +466,7 @@ Puts an encoder or a lane on the air
 |---|---|---|---|---|
 | `iq` | in | IQ | radio, synthetic, derived | one. A lane to send as it is |
 | `baseband` | in | Baseband | channel, encoder | one |
+| `control` | in | Control | uplink | one. A satellite whose uplink it follows. Arming stays yours |
 | `transmit` | out | Transmit | What a radio puts on the air | one |
 
 ### Voice chat

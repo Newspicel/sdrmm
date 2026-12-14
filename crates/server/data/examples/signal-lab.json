@@ -1,0 +1,168 @@
+{
+  "version": 2,
+  "name": "Signal lab",
+  "snapshot": {
+    "version": 4,
+    "graph": {
+      "nodes": [
+        {
+          "id": "dev",
+          "kind": "device",
+          "data": {
+            "radio_use": "both"
+          },
+          "position": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "rx_ism",
+          "kind": "channel",
+          "data": {
+            "channel_type": "ism",
+            "tuning_locked": false
+          },
+          "position": {
+            "x": 520,
+            "y": 0
+          }
+        },
+        {
+          "id": "log",
+          "kind": "decoder_log",
+          "data": {},
+          "position": {
+            "x": 1040,
+            "y": 0
+          }
+        },
+        {
+          "id": "enc_waveform",
+          "kind": "encoder",
+          "data": {
+            "encoder_type": "waveform"
+          },
+          "position": {
+            "x": 520,
+            "y": 420
+          }
+        },
+        {
+          "id": "enc_ism",
+          "kind": "encoder",
+          "data": {
+            "encoder_type": "ism"
+          },
+          "position": {
+            "x": 520,
+            "y": 800
+          }
+        },
+        {
+          "id": "tx",
+          "kind": "transmit",
+          "data": {
+            "frequency_hz": 433920000
+          },
+          "position": {
+            "x": 1040,
+            "y": 420
+          }
+        },
+        {
+          "id": "note",
+          "kind": "note",
+          "data": {
+            "text": "## Signal lab\n\nTones, sweeps and noise from **Waveform**, or ISM codes from the **ISM** encoder, for your own devices over a cable or a shielded link.\n\nPaste a code the **Decoder log** shows to replay it."
+          },
+          "position": {
+            "x": 0,
+            "y": 420
+          },
+          "size": {
+            "w": 440,
+            "h": 260
+          }
+        }
+      ],
+      "edges": [
+        {
+          "from": {
+            "node": "dev",
+            "port": "iq"
+          },
+          "to": {
+            "node": "rx_ism",
+            "port": "iq"
+          }
+        },
+        {
+          "from": {
+            "node": "rx_ism",
+            "port": "events"
+          },
+          "to": {
+            "node": "log",
+            "port": "events"
+          }
+        },
+        {
+          "from": {
+            "node": "enc_waveform",
+            "port": "baseband"
+          },
+          "to": {
+            "node": "tx",
+            "port": "baseband"
+          }
+        },
+        {
+          "from": {
+            "node": "tx",
+            "port": "transmit"
+          },
+          "to": {
+            "node": "dev",
+            "port": "transmit"
+          }
+        }
+      ]
+    },
+    "rack": {
+      "slots": [
+        {
+          "node": "note",
+          "x": 0,
+          "y": 0,
+          "w": 4,
+          "h": 4
+        }
+      ]
+    }
+  },
+  "state": {
+    "version": 2,
+    "devices": [
+      {
+        "node": "dev",
+        "settings": {
+          "center_hz": 433920000,
+          "sample_rate": 1024000
+        }
+      }
+    ],
+    "channels": [
+      {
+        "node": "rx_ism",
+        "settings": {
+          "frequency_hz": 433920000,
+          "params": {
+            "type": "ism",
+            "settings": {}
+          }
+        }
+      }
+    ]
+  }
+}

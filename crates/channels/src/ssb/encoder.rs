@@ -12,7 +12,7 @@ use sdrmm_decoder::{
     AUDIO_RATE,
     encoder::{
         EncoderBase, EncoderError, Modulator, NativeEncoder, NativeModulator, TxPayload,
-        settings_within, tx_limiter,
+        amateur_mask, settings_within, tx_limiter,
     },
 };
 
@@ -121,6 +121,16 @@ impl Modulator for SsbModulator {
     }
 }
 
+/// The amateur mask around the sideband's passband, centred on it rather than the carrier.
+fn ssb_mask(s: &SsbEncoderSettings) -> sdrmm_wire::EmissionMask {
+    let center = f64::midpoint(PASSBAND_LOW_HZ, s.bandwidth_hz);
+    let center = match s.sideband {
+        Sideband::Usb => center,
+        Sideband::Lsb => -center,
+    };
+    amateur_mask(s.bandwidth_hz - PASSBAND_LOW_HZ, center)
+}
+
 pub(crate) fn ssb_encoder() -> NativeEncoder<SsbEncoderSettings> {
     NativeEncoder::new::<SsbModulator>(
         EncoderBase {
@@ -130,5 +140,6 @@ pub(crate) fn ssb_encoder() -> NativeEncoder<SsbEncoderSettings> {
         },
         |s: &SsbEncoderSettings| s.bandwidth_hz,
     )
+    .masked(ssb_mask)
     .form(ssb_form)
 }

@@ -9,8 +9,8 @@ use std::{
 use sdrmm_decoder::encoder::{EncoderParams, encoder};
 use sdrmm_device::{Latency, Supervised};
 use sdrmm_wire::{
-    AudioProcessing, EncoderInput, NetworkExportSettings, NetworkExportStatus, NodeStream,
-    RecordingStatus, ServerEvent, StateScope, ThreadFault,
+    AudioProcessing, EmissionMask, EncoderInput, NetworkExportSettings, NetworkExportStatus,
+    NodeStream, RecordingStatus, ServerEvent, StateScope, ThreadFault,
 };
 use tokio::sync::broadcast;
 
@@ -40,11 +40,12 @@ pub struct EncoderSpec {
     pub audio: AudioProcessing,
 }
 
-/// Where an encoder's baseband sits: its rate and the width its mode keeps to.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Where an encoder's baseband sits: its rate, and the width and mask its mode keeps to.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct EncodedBand {
     pub(crate) rate: f64,
     pub(crate) width_hz: f64,
+    pub(crate) mask: EmissionMask,
 }
 
 /// An encoder's baseband take; the encoder's clock holds its tap.
@@ -97,6 +98,7 @@ impl Running {
         let band = EncodedBand {
             rate: descriptor.rate_hz,
             width_hz: found.width_hz(&spec.params)?,
+            mask: found.mask(&spec.params)?,
         };
         let tx = found.open(&spec.params)?;
         let (commands, received) = mpsc::channel();
@@ -198,7 +200,7 @@ impl EncoderHub {
     }
 
     pub(crate) fn band(&self, node: &str) -> Result<EncodedBand, EngineError> {
-        Ok(self.running(node)?.band)
+        Ok(self.running(node)?.band.clone())
     }
 
     pub(crate) fn attach_air(&self, node: &str, tap: AirTap) -> Result<(), EngineError> {
@@ -371,7 +373,7 @@ impl Engine {
     }
 
     pub(crate) fn arm_encoder_recording(&self, node: &str) -> Result<EncodedArm, EngineError> {
-        let band = {
+        let rate = {
             let hub = self.encoders();
             let running = hub.running(node)?;
             if running.recording.is_some() {
@@ -379,17 +381,17 @@ impl Engine {
                     "this encoder is already recording".to_owned(),
                 ));
             }
-            running.band
+            running.band.rate
         };
         recording::arm(
             self.recordings_dir.as_deref(),
             &IqTake {
                 prefix: format!("bb_{node}"),
                 stream: 0,
-                sample_rate: band.rate,
+                sample_rate: rate,
                 center_hz: 0.0,
                 hardware: "encoder",
-                arrival_rate: band.rate,
+                arrival_rate: rate,
             },
         )
     }

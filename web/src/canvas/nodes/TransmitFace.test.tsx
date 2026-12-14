@@ -21,12 +21,13 @@ describe("TransmitFace", () => {
     expect(armButton(html)).toMatch(DISABLED);
   });
 
-  it("keeps its Sent count while disarmed", () => {
+  it("keeps its Sent count and Mask readout while disarmed", () => {
     const html = renderFace(TransmitFace, TX, {
       graph: { nodes: [TX], edges: [] },
       resolved: null,
     });
     expect(html).toContain(">Sent<");
+    expect(html).toContain(">Mask<");
   });
 
   it("asks for a radio set to send and keeps Arm from keying one set to receive", () => {

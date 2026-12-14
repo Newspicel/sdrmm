@@ -14,6 +14,7 @@ pub enum ControlVerb {
     Sweep,
     Point,
     Run,
+    Uplink,
 }
 
 impl ControlVerb {
@@ -25,6 +26,7 @@ impl ControlVerb {
             Self::Sweep => "sweeps",
             Self::Point => "pointing",
             Self::Run => "running",
+            Self::Uplink => "uplink",
         }
     }
 }
@@ -33,6 +35,22 @@ impl ControlVerb {
 pub struct DopplerSteer {
     pub shift_hz: f64,
     pub rate_hz_s: f64,
+}
+
+/// The uplink a satellite should hear on `freq_hz`: the transmitter sends at it plus the shift,
+/// gliding at the rate between updates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct UplinkSteer {
+    pub freq_hz: f64,
+    pub doppler: DopplerSteer,
+}
+
+impl UplinkSteer {
+    /// Where the transmitter sends right now.
+    #[must_use]
+    pub fn sent_hz(&self) -> f64 {
+        self.freq_hz + self.doppler.shift_hz
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -74,6 +92,8 @@ pub enum ControlCommand {
     Run {
         on: bool,
     },
+    /// Holds a transmitter on a satellite's uplink. None hands it back its own frequency.
+    Uplink(Option<UplinkSteer>),
     Release,
 }
 
@@ -86,6 +106,7 @@ impl ControlCommand {
             Self::Sweep(_) => Some(ControlVerb::Sweep),
             Self::Point(_) => Some(ControlVerb::Point),
             Self::Run { .. } => Some(ControlVerb::Run),
+            Self::Uplink(_) => Some(ControlVerb::Uplink),
             Self::Release => None,
         }
     }

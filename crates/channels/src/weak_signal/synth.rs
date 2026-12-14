@@ -27,12 +27,14 @@ pub fn ft8_slot(call: &str, grid: &str, audio_hz: f32) -> Result<Vec<Complex<f32
     ))
 }
 
+/// An FT4 period sending `CQ call grid` with its first symbol 0.5 s in, as WSJT-X's `ft4sim`
+/// places DT 0.
 pub fn ft4_slot(call: &str, grid: &str, audio_hz: f32) -> Result<Vec<Complex<f32>>, SynthError> {
     let payload = pack_ftx(&format!("CQ {call} {grid}")).need("FT4 message")?;
     Ok(slot(
         &ftx_waveform(&FT4, payload, f64::from(audio_hz)),
         15 * RATE / 2,
-        RATE / 2,
+        RATE / 2 - FT4.symbol_samples * FT4.ramp_symbols,
     ))
 }
 

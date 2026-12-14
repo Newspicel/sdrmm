@@ -24,7 +24,47 @@ pub(crate) fn pack(text: &str) -> Option<u128> {
     let words: Vec<&str> = text.split_whitespace().collect();
     pack_standard(&words)
         .or_else(|| pack_nonstandard(&words))
+        .or_else(|| pack_hashing(&words))
         .or_else(|| pack_free_text(text))
+}
+
+/// Two calls written plain where one is too long for 28 bits, hashed as WSJT-X `pack77` (GPL-3)
+/// would: a sign-off or no extra keeps the long call whole and hashes the other, a grid or
+/// report hashes the long call.
+fn pack_hashing(words: &[&str]) -> Option<u128> {
+    let [first, second, extra @ ..] = words else {
+        return None;
+    };
+    let signs_off = matches!(extra, [] | ["RRR" | "RR73" | "73"]);
+    let hashed = |word: &str| format!("<{word}>");
+    let standard = |word: &str| !is_token(word) && pack28(word).is_some();
+    let (first, second) = match (long_call(first), long_call(second)) {
+        (true, false) if standard(second) && signs_off => ((*first).to_owned(), hashed(second)),
+        (true, false) if standard(second) => (hashed(first), (*second).to_owned()),
+        (false, true) if standard(first) && signs_off => (hashed(first), (*second).to_owned()),
+        (false, true) if standard(first) => ((*first).to_owned(), hashed(second)),
+        _ => return None,
+    };
+    let mut written = vec![first.as_str(), second.as_str()];
+    written.extend_from_slice(extra);
+    if signs_off {
+        pack_nonstandard(&written)
+    } else {
+        pack_standard(&written)
+    }
+}
+
+/// A call that fits the 58-bit field but not the 28-bit one, such as `PJ4/K1ABC`.
+fn long_call(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    (3..=11).contains(&bytes.len())
+        && pack28(word).is_none()
+        && bytes
+            .iter()
+            .all(|&byte| index_of(A38, byte).is_some_and(|index| index > 0))
+        && word.split('/').all(|part| !part.is_empty())
+        && bytes.iter().any(u8::is_ascii_digit)
+        && bytes.iter().any(u8::is_ascii_uppercase)
 }
 
 fn pack_standard(words: &[&str]) -> Option<u128> {

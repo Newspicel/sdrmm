@@ -2,7 +2,7 @@ use super::{
     super::{
         expect::Expected,
         message::{MAXGRID4, Standard},
-        protocol::{BASEBAND_SYMBOL, MAX_SYMBOLS, MAX_TONES, SAMPLE_RATE},
+        protocol::{MAX_SYMBOLS, MAX_TONES, SAMPLE_RATE},
         synth,
     },
     Engine, Found,
@@ -245,7 +245,7 @@ impl Engine {
             if protocol.sync_tone(symbol).is_some() {
                 continue;
             }
-            let samples = self.symbol(start + (symbol * BASEBAND_SYMBOL) as isize);
+            let samples = self.symbol(start + (symbol * protocol.baseband_symbol) as isize);
             let mut total = 0.0;
             for (tone, power) in row.iter_mut().enumerate().take(protocol.tones) {
                 *power = samples

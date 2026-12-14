@@ -133,6 +133,24 @@ pub const VARICODE: [&str; 128] = [
     "1110110101",
 ];
 
+/// The first character of `text` outside ASCII, which Varicode has no code for.
+#[must_use]
+pub fn unsendable(text: &str) -> Option<char> {
+    text.chars().find(|ch| !ch.is_ascii())
+}
+
+/// Appends the bits of `text`, each code closed by the `00` gap. A character outside ASCII has
+/// no code and is skipped; [`unsendable`] finds it first.
+pub fn push_text(bits: &mut Vec<bool>, text: &str) {
+    for byte in text.bytes() {
+        let Some(code) = VARICODE.get(usize::from(byte)) else {
+            continue;
+        };
+        bits.extend(code.bytes().map(|bit| bit == b'1'));
+        bits.extend([false, false]);
+    }
+}
+
 /// Turns Varicode bits back into characters.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VaricodeDecoder {
@@ -228,6 +246,20 @@ mod tests {
             }
         }
         assert_eq!(text, "Hi 73\n");
+    }
+
+    #[test]
+    fn pushed_text_decodes_back_and_unsendable_finds_what_it_skips() {
+        let mut bits = Vec::new();
+        push_text(&mut bits, "CQ de DL1ABC\n");
+        let mut decoder = VaricodeDecoder::default();
+        let text: String = bits
+            .into_iter()
+            .filter_map(|bit| decoder.push(bit))
+            .collect();
+        assert_eq!(text, "CQ de DL1ABC\n");
+        assert_eq!(unsendable("73 de ö"), Some('ö'));
+        assert_eq!(unsendable("73"), None);
     }
 
     #[test]

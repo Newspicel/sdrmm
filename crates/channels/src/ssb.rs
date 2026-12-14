@@ -222,6 +222,30 @@ mod tests {
     }
 
     #[test]
+    fn tx_keeps_the_sm1541_test_tones_inside_the_amateur_mask_on_either_sideband() {
+        for sideband in [Sideband::Usb, Sideband::Lsb] {
+            let audio: Vec<f32> = tone_audio(1_100.0, 0.5, RATE, 48_000)
+                .iter()
+                .zip(tone_audio(1_700.0, 0.5, RATE, 48_000))
+                .map(|(low, high)| low + high)
+                .collect();
+            let iq = excite(sideband, audio);
+            let settings = SsbEncoderSettings {
+                sideband,
+                bandwidth_hz: 2_700.0,
+            };
+            let encoder = encoder::ssb_encoder();
+            let params = sdrmm_decoder::encoder::EncoderParams::new("ssb", &settings).unwrap();
+            let mask = sdrmm_decoder::encoder::Encoder::mask(&encoder, &params).unwrap();
+            let mut meter = sdrmm_decoder::encoder::mask_meter(RATE, &mask);
+            meter.push(&iq);
+            let judged = meter.mask_margin().expect("a margin");
+            assert!(judged.margin_db > 0.0, "{sideband:?}: {judged:?}");
+            assert_eq!(mask.center_hz > 0.0, matches!(sideband, Sideband::Usb));
+        }
+    }
+
+    #[test]
     fn usb_demodulates_positive_tone_over_ragged_blocks() {
         let mut chan = channel(Sideband::Usb);
         let audio = run_ragged(&mut chan, &complex_tone(1_000.0 / RATE, 48_000));

@@ -1,0 +1,263 @@
+{
+  "version": 2,
+  "name": "Keyboard modes",
+  "snapshot": {
+    "version": 4,
+    "graph": {
+      "nodes": [
+        {
+          "id": "dev",
+          "kind": "device",
+          "data": {
+            "radio_use": "both"
+          },
+          "position": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "rx_rtty",
+          "kind": "channel",
+          "data": {
+            "channel_type": "rtty",
+            "tuning_locked": false
+          },
+          "position": {
+            "x": 520,
+            "y": 0
+          }
+        },
+        {
+          "id": "rx_psk",
+          "kind": "channel",
+          "data": {
+            "channel_type": "psk",
+            "tuning_locked": false
+          },
+          "position": {
+            "x": 520,
+            "y": 380
+          }
+        },
+        {
+          "id": "rx_morse",
+          "kind": "channel",
+          "data": {
+            "channel_type": "morse",
+            "tuning_locked": false
+          },
+          "position": {
+            "x": 520,
+            "y": 760
+          }
+        },
+        {
+          "id": "log",
+          "kind": "decoder_log",
+          "data": {},
+          "position": {
+            "x": 1040,
+            "y": 0
+          }
+        },
+        {
+          "id": "enc_rtty",
+          "kind": "encoder",
+          "data": {
+            "encoder_type": "rtty"
+          },
+          "position": {
+            "x": 520,
+            "y": 1180
+          }
+        },
+        {
+          "id": "enc_psk",
+          "kind": "encoder",
+          "data": {
+            "encoder_type": "psk"
+          },
+          "position": {
+            "x": 520,
+            "y": 1560
+          }
+        },
+        {
+          "id": "enc_morse",
+          "kind": "encoder",
+          "data": {
+            "encoder_type": "morse"
+          },
+          "position": {
+            "x": 520,
+            "y": 1940
+          }
+        },
+        {
+          "id": "tx",
+          "kind": "transmit",
+          "data": {
+            "frequency_hz": 14080000
+          },
+          "position": {
+            "x": 1040,
+            "y": 1180
+          }
+        },
+        {
+          "id": "note",
+          "kind": "note",
+          "data": {
+            "text": "## Keyboard modes\n\nType on an **Encoder** and send; the **Transmitter** puts it on the air. The **Channels** decode replies into the **Decoder log**.\n\nWire the Encoder you want into the Transmitter and set its frequency."
+          },
+          "position": {
+            "x": 0,
+            "y": 420
+          },
+          "size": {
+            "w": 440,
+            "h": 260
+          }
+        }
+      ],
+      "edges": [
+        {
+          "from": {
+            "node": "dev",
+            "port": "iq"
+          },
+          "to": {
+            "node": "rx_rtty",
+            "port": "iq"
+          }
+        },
+        {
+          "from": {
+            "node": "rx_rtty",
+            "port": "events"
+          },
+          "to": {
+            "node": "log",
+            "port": "events"
+          }
+        },
+        {
+          "from": {
+            "node": "dev",
+            "port": "iq"
+          },
+          "to": {
+            "node": "rx_psk",
+            "port": "iq"
+          }
+        },
+        {
+          "from": {
+            "node": "rx_psk",
+            "port": "events"
+          },
+          "to": {
+            "node": "log",
+            "port": "events"
+          }
+        },
+        {
+          "from": {
+            "node": "dev",
+            "port": "iq"
+          },
+          "to": {
+            "node": "rx_morse",
+            "port": "iq"
+          }
+        },
+        {
+          "from": {
+            "node": "rx_morse",
+            "port": "events"
+          },
+          "to": {
+            "node": "log",
+            "port": "events"
+          }
+        },
+        {
+          "from": {
+            "node": "enc_rtty",
+            "port": "baseband"
+          },
+          "to": {
+            "node": "tx",
+            "port": "baseband"
+          }
+        },
+        {
+          "from": {
+            "node": "tx",
+            "port": "transmit"
+          },
+          "to": {
+            "node": "dev",
+            "port": "transmit"
+          }
+        }
+      ]
+    },
+    "rack": {
+      "slots": [
+        {
+          "node": "note",
+          "x": 0,
+          "y": 0,
+          "w": 4,
+          "h": 4
+        }
+      ]
+    }
+  },
+  "state": {
+    "version": 2,
+    "devices": [
+      {
+        "node": "dev",
+        "settings": {
+          "center_hz": 14050000,
+          "sample_rate": 1024000
+        }
+      }
+    ],
+    "channels": [
+      {
+        "node": "rx_rtty",
+        "settings": {
+          "frequency_hz": 14080000,
+          "params": {
+            "type": "rtty",
+            "settings": {}
+          }
+        }
+      },
+      {
+        "node": "rx_psk",
+        "settings": {
+          "frequency_hz": 14070000,
+          "params": {
+            "type": "psk",
+            "settings": {}
+          }
+        }
+      },
+      {
+        "node": "rx_morse",
+        "settings": {
+          "frequency_hz": 14030000,
+          "params": {
+            "type": "morse",
+            "settings": {}
+          }
+        }
+      }
+    ]
+  }
+}

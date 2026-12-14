@@ -1102,7 +1102,7 @@ async fn psk_text_survives_the_ddc_and_reaches_the_decoded_stream() {
                     "psk",
                     &PskParams {
                         baud,
-                        invert: false,
+                        ..PskParams::default()
                     },
                 )
                 .expect("psk settings"),

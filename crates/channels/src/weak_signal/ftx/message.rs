@@ -1,8 +1,6 @@
 use std::collections::HashMap;
 
-#[cfg(any(test, feature = "synth"))]
 mod pack;
-#[cfg(any(test, feature = "synth"))]
 pub(crate) use pack::pack;
 #[cfg(any(test, feature = "synth"))]
 pub(crate) use pack::pack28;
@@ -514,6 +512,18 @@ mod tests {
             unpack(bits, &mut CallBook::default()).unwrap(),
             "PJ4/W9XYZ <...> 73"
         );
+    }
+
+    #[test]
+    fn a_long_call_written_plain_is_hashed_as_wsjtx_would() {
+        assert_eq!(pack("PJ4/K1ABC W9XYZ RR73"), pack("PJ4/K1ABC <W9XYZ> RR73"));
+        assert_eq!(pack("W9XYZ PJ4/K1ABC"), pack("<W9XYZ> PJ4/K1ABC"));
+        assert_eq!(pack("W9XYZ PJ4/K1ABC -12"), pack("W9XYZ <PJ4/K1ABC> -12"));
+        assert_eq!(
+            pack("PJ4/K1ABC W9XYZ R FN42"),
+            pack("<PJ4/K1ABC> W9XYZ R FN42")
+        );
+        assert_eq!(pack("PSE QSY 7047").map(|bits| bits & 0x3F), Some(0));
     }
 
     #[test]

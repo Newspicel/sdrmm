@@ -1115,6 +1115,8 @@ struct Inner {
     arrays: BTreeMap<String, array_ops::ArrayState>,
     processor_index: BTreeMap<String, String>,
     steer_boxes: BTreeMap<String, Arc<array::SteerMailbox>>,
+    /// The satellite uplink each transmitter node follows, kept for one armed later.
+    uplinks: HashMap<String, sdrmm_wire::UplinkSteer>,
 }
 
 pub struct Engine {

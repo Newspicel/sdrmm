@@ -4,14 +4,14 @@
 
 use sdrmm_dsp::coding::fec::rs256::{GF256_PRIMITIVE, ReedSolomon};
 
-use super::{id3, kept::Kept, layout::P1_BITS};
+use super::{
+    id3,
+    kept::Kept,
+    layout::{Lane, P1_BITS},
+};
 
-/// Where the control word's 24 bits sit among a P1 frame's bits.
-const PCI_START: usize = P1_BITS - 30_000;
-const PCI_SPACING: usize = 1248;
-const PCI_BITS: usize = 24;
 const PCI_MAX_ERRORS: u32 = 4;
-pub const PDU_BYTES: usize = (P1_BITS - PCI_BITS) / 8;
+pub const PDU_BYTES: usize = Shape::P1.pdu_bytes();
 /// The header codeword: 88 data bytes and 8 parity bytes, sent last byte first.
 const HEADER_BYTES: usize = 96;
 const HEADER_PARITY: usize = 8;
@@ -20,6 +20,8 @@ pub const PROGRAMS: usize = 8;
 const MAX_PACKETS: usize = 64;
 /// Packets one frame can complete across all its programs.
 const FRAME_PACKETS: usize = PROGRAMS * MAX_PACKETS;
+/// The fewest bytes a packet takes in a PDU: one of audio and its CRC.
+const MIN_PACKET_BYTES: usize = 2;
 /// Packet sequence numbers count modulo 64.
 const SEQUENCES: u8 = 64;
 pub const MAX_PACKET: usize = 1024;
@@ -48,6 +50,89 @@ const PCI_WORDS: [(u32, Content); 8] = [
     (0x634CE3, Content::Reserved),
 ];
 
+/// A logical channel's frame: its length and where its control word's bits sit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    pub bits: usize,
+    pci_start: usize,
+    pci_spacing: usize,
+    pub pci_bits: usize,
+}
+
+/// Frames this long or longer start their control word 30 000 bits from the end.
+const LONG_FRAME: usize = 72_000;
+
+impl Shape {
+    /// Hybrid FM's P1 frame.
+    pub const P1: Self = Self::sized(P1_BITS);
+    /// AM's P1 frame, one a block, its control word two bits short.
+    pub const AM_P1: Self = Self::sized(3750);
+    pub const MA1_P3: Self = Self::sized(24_000);
+    pub const MA3_P3: Self = Self::sized(30_000);
+
+    /// A frame of `bits`, its control word spread as NRSC-5 1014s table 5-4 lays it out.
+    /// Below 72 000 bits the table's whole byte row reads INT((L - 120) / 24) - 1 bits between
+    /// control bits; nrsc5's `frame_push` (GPL-3, theori-io/nrsc5 src/frame.c), which reads
+    /// stations on air, spaces them INT((L - 120) / 192) * 8 apart, as the table's other rows
+    /// do, and so does this.
+    pub const fn sized(bits: usize) -> Self {
+        let pci_bits = match bits % 8 {
+            0 => 24,
+            7 => 23,
+            _ => 22,
+        };
+        if bits >= LONG_FRAME {
+            let (start, gap) = match bits % 8 {
+                0 => (bits - 30_000, 1247),
+                7 => (bits / 8 * 8 - 29_999, 1303),
+                _ => (bits / 8 * 8 - 29_999, 1359),
+            };
+            return Self::new(bits, start, gap + 1, pci_bits);
+        }
+        let spacing = if bits.is_multiple_of(8) {
+            bits.saturating_sub(120) / (24 * 8) * 8
+        } else {
+            (bits / 8).saturating_sub(14) / pci_bits * 8
+        };
+        Self::new(bits, 120, spacing, pci_bits)
+    }
+
+    const fn new(bits: usize, pci_start: usize, pci_spacing: usize, pci_bits: usize) -> Self {
+        Self {
+            bits,
+            pci_start,
+            pci_spacing,
+            pci_bits,
+        }
+    }
+
+    /// The P3 or P4 frame of an extended lane.
+    pub const fn lane(lane: Lane) -> Self {
+        Self::sized(lane.bits())
+    }
+
+    pub const fn pdu_bytes(self) -> usize {
+        (self.bits - self.pci_bits) / 8
+    }
+
+    /// Packets one frame of this shape can complete.
+    const fn packet_slots(self) -> usize {
+        let fit = self.pdu_bytes() / MIN_PACKET_BYTES;
+        if fit < FRAME_PACKETS {
+            fit
+        } else {
+            FRAME_PACKETS
+        }
+    }
+
+    /// Whether bit `bit` of the frame is one of its control word's, `taken` of them read.
+    pub const fn is_pci(self, bit: usize, taken: usize) -> bool {
+        taken < self.pci_bits
+            && bit >= self.pci_start
+            && (bit - self.pci_start).is_multiple_of(self.pci_spacing)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Content {
     Audio,
@@ -67,8 +152,9 @@ pub struct AudioProgram {
     pub latency: u8,
 }
 
-/// Splits a P1 frame into PDUs and their HDC packets and program service data.
+/// Splits a P1, P3 or P4 frame into PDUs and their HDC packets and program service data.
 pub struct Frame {
+    shape: Shape,
     bytes: Vec<u8>,
     rs: ReedSolomon,
     codeword: [u8; HEADER_BYTES],
@@ -88,11 +174,13 @@ pub struct Frame {
     pub lost: [u32; PROGRAMS],
     next_sequence: [Option<u8>; PROGRAMS],
     pub content: Option<Content>,
+    decoded: bool,
 }
 
 impl Frame {
-    pub fn new() -> Self {
+    pub fn new(shape: Shape) -> Self {
         Self {
+            shape,
             bytes: vec![0; PDU_BYTES],
             rs: ReedSolomon::new(GF256_PRIMITIVE, 1, HEADER_PARITY),
             codeword: [0; HEADER_BYTES],
@@ -100,7 +188,7 @@ impl Frame {
             halves: (0..PROGRAMS)
                 .map(|_| Vec::with_capacity(MAX_PACKET))
                 .collect(),
-            packets: (0..FRAME_PACKETS)
+            packets: (0..shape.packet_slots())
                 .map(|_| (0, Vec::with_capacity(MAX_PACKET)))
                 .collect(),
             ready: 0,
@@ -114,10 +202,23 @@ impl Frame {
             lost: [0; PROGRAMS],
             next_sequence: [None; PROGRAMS],
             content: None,
+            decoded: false,
         }
     }
 
+    pub const fn shape(&self) -> Shape {
+        self.shape
+    }
+
+    /// Reads frames of `shape` from now on, forgetting what the last ones said; a shape
+    /// longer than the one the frame was made for keeps that one's packet room.
+    pub fn reshape(&mut self, shape: Shape) {
+        self.shape = shape;
+        self.reset();
+    }
+
     pub fn reset(&mut self) {
+        self.lost = [0; PROGRAMS];
         self.programs = [AudioProgram::default(); PROGRAMS];
         for half in &mut self.halves {
             half.clear();
@@ -141,39 +242,49 @@ impl Frame {
             .map(|(program, bytes)| (*program, bytes.as_slice()))
     }
 
-    /// Reads one descrambled P1 frame; returns false when its control word is not one NRSC-5
+    /// Reads one descrambled frame of its shape; returns false when its control word is not one NRSC-5
     /// defines, which means the frame was not decoded at all.
     pub fn push(&mut self, bits: &[u8]) -> bool {
         self.ready = 0;
         self.lost = [0; PROGRAMS];
+        self.decoded = false;
         let pci = self.split(bits);
-        let Some(content) = classify(pci) else {
+        let Some(content) = classify(pci, self.shape.pci_bits) else {
             self.content = None;
             return false;
         };
         self.content = Some(content);
         if matches!(content, Content::Audio | Content::AudioFixed) {
-            let end = PDU_BYTES;
-            self.read_pdus(end);
+            self.read_pdus(self.shape.pdu_bytes());
+        } else {
+            self.decoded = true;
         }
         true
     }
 
+    /// Whether the last frame was read: its control word held and, when it carries audio, a
+    /// PDU header was corrected. A control word can hold through four bit errors in a frame
+    /// its code could not correct.
+    pub const fn decoded(&self) -> bool {
+        self.decoded
+    }
+
     /// Separates the control word's bits from the PDU's bytes, undoing the bit order the
-    /// frame was sent in, each byte least significant bit first.
+    /// frame was sent in, each byte least significant bit first; a short last byte is reversed
+    /// within its own bits. A control word shorter than 24 bits fills the top.
     fn split(&mut self, bits: &[u8]) -> u32 {
         let mut header = 0u32;
         let mut taken = 0;
         let mut byte = 0u8;
         let mut filled = 0;
         let mut out = 0;
-        for i in 0..P1_BITS {
+        let length = self.shape.bits.min(bits.len());
+        for i in 0..length {
             let base = i & !7;
-            let bit = bits[base + 7 - (i & 7)];
-            let is_pci =
-                i >= PCI_START && (i - PCI_START).is_multiple_of(PCI_SPACING) && taken < PCI_BITS;
-            if is_pci {
-                header |= u32::from(bit) << (PCI_BITS - 1 - taken);
+            let width = (length - base).min(8);
+            let bit = bits[base + width - 1 - (i & 7)];
+            if self.shape.is_pci(i, taken) {
+                header |= u32::from(bit) << (23 - taken);
                 taken += 1;
                 continue;
             }
@@ -193,7 +304,10 @@ impl Frame {
         let mut offset = 0;
         while offset + HEADER_BYTES < end {
             match self.read_pdu(offset, end) {
-                Some(next) if next > offset => offset = next,
+                Some(next) if next > offset => {
+                    self.decoded = true;
+                    offset = next;
+                }
                 _ => return,
             }
         }
@@ -473,10 +587,11 @@ fn location(bytes: &[u8], bits: usize, index: usize) -> usize {
     }
 }
 
-fn classify(pci: u32) -> Option<Content> {
+/// The content a control word of its top `bits` bits names, through a few bit errors.
+fn classify(pci: u32, bits: usize) -> Option<Content> {
     PCI_WORDS
         .iter()
-        .find(|(word, _)| (pci ^ word).count_ones() <= PCI_MAX_ERRORS)
+        .find(|(word, _)| ((pci ^ word) >> (24 - bits)).count_ones() <= PCI_MAX_ERRORS)
         .map(|&(_, content)| content)
 }
 

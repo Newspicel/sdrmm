@@ -91,6 +91,36 @@ pub fn encode(text: &str, figures_row: &[char; 32], unshift_on_space: bool) -> V
     codes
 }
 
+/// The first character of `text` no row of the alphabet prints, if there is one.
+#[must_use]
+pub fn unprintable(text: &str, figures_row: &[char; 32]) -> Option<char> {
+    text.chars()
+        .find(|&ch| code_for(ch.to_ascii_uppercase(), figures_row).is_none())
+}
+
+/// Stop length in half-bit cells: at least one whole bit, at half-bit resolution.
+#[must_use]
+pub fn stop_cells(stop_bits: f64) -> usize {
+    (stop_bits * 2.0).round().max(2.0) as usize
+}
+
+/// The codes keyed as a teleprinter sends them, in half-bit cells so a 1.5 bit stop fits: a
+/// space start bit, five data bits least significant first, and a mark stop. `true` is mark.
+#[must_use]
+pub fn cells(codes: &[u8], stop_bits: f64) -> Vec<bool> {
+    let stop = stop_cells(stop_bits);
+    let mut cells = Vec::with_capacity(codes.len() * (12 + stop));
+    for &code in codes {
+        cells.extend_from_slice(&[false, false]);
+        for i in 0..5 {
+            let bit = (code >> i) & 1 == 1;
+            cells.extend_from_slice(&[bit, bit]);
+        }
+        cells.extend(std::iter::repeat_n(true, stop));
+    }
+    cells
+}
+
 fn code_for(ch: char, figures_row: &[char; 32]) -> Option<(u8, Option<bool>)> {
     let find = |row: &[char; 32]| {
         (0u8..)
@@ -175,6 +205,31 @@ mod tests {
             encode("a1 2", &FIGURES_US, false),
             [0x03, FIGS, 0x17, SPACE, 0x13]
         );
+    }
+
+    #[test]
+    fn a_letter_frames_as_start_five_data_lsb_first_and_stop() {
+        assert_eq!(
+            cells(&[0x03], 1.0),
+            [
+                false, false, true, true, true, true, false, false, false, false, false, false,
+                true, true
+            ]
+        );
+    }
+
+    #[test]
+    fn stop_length_is_carried_at_half_bit_resolution() {
+        for (stop_bits, len) in [(1.0, 14), (1.5, 15), (2.0, 16)] {
+            assert_eq!(cells(&[0x03], stop_bits).len(), len, "{stop_bits}");
+        }
+    }
+
+    #[test]
+    fn unprintable_names_what_no_row_holds() {
+        assert_eq!(unprintable("cq de dl1abc 599?", &FIGURES_US), None);
+        assert_eq!(unprintable("50%", &FIGURES_US), Some('%'));
+        assert_eq!(unprintable("ä", &FIGURES_US), Some('ä'));
     }
 
     #[test]

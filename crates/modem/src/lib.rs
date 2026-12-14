@@ -5,6 +5,7 @@ pub mod ble;
 pub mod ccsds;
 pub mod constellation;
 pub mod cpm;
+pub mod de_bruijn;
 pub mod dvb;
 pub mod ffsk;
 pub mod framesync;

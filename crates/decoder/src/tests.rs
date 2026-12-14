@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::*;
 use crate::encoder::{
     EncoderBase, EncoderError, EncoderParams, Modulator, NativeEncoder, NativeModulator, TxPayload,
-    encoder, encoder_refusal, encoder_registry, install_encoders,
+    encoder, encoder_refusal, encoder_registry, generic_mask, install_encoders, land_mobile_mask,
 };
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -296,6 +296,46 @@ fn every_door_of_a_native_encoder_refuses_a_value_off_its_form() {
     let fits = tone_params(20_000.0);
     assert!(encoder.open(&fits).is_ok());
     assert_eq!(encoder.width_hz(&fits).ok(), Some(20_000.0));
+}
+
+#[test]
+fn an_encoder_without_a_mask_of_its_own_is_held_to_the_generic_one_around_its_width() {
+    let base = EncoderBase {
+        type_id: "tone",
+        name: "Tone",
+        summary: "A test tone",
+    };
+    let bare = NativeEncoder::new::<ToneModulator>(base, |p| p.width_hz).form(tone_form);
+    let fits = tone_params(20_000.0);
+    assert_eq!(bare.mask(&fits).ok(), Some(generic_mask(20_000.0)));
+    assert_eq!(
+        bare.descriptor().mask,
+        Some(generic_mask(ToneParams::default().width_hz))
+    );
+    let masked = NativeEncoder::new::<ToneModulator>(base, |p| p.width_hz)
+        .form(tone_form)
+        .masked(|p| land_mobile_mask(p.width_hz));
+    assert_eq!(masked.mask(&fits).ok(), Some(land_mobile_mask(20_000.0)));
+    assert!(matches!(
+        masked.mask(&tone_params(50_000.0)),
+        Err(EncoderError::Settings { .. })
+    ));
+
+    let plugin = PluginEncoder(EncoderDescriptor {
+        type_id: "probe".to_owned(),
+        bandwidth_hz: 3_000.0,
+        ..EncoderDescriptor::default()
+    });
+    let params = EncoderParams::bare("probe");
+    assert_eq!(plugin.mask(&params).ok(), Some(generic_mask(3_000.0)));
+    let declared = PluginEncoder(EncoderDescriptor {
+        mask: Some(land_mobile_mask(12_500.0)),
+        ..plugin.0
+    });
+    assert_eq!(
+        declared.mask(&params).ok(),
+        Some(land_mobile_mask(12_500.0))
+    );
 }
 
 #[test]

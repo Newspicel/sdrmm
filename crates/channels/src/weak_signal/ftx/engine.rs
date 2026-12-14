@@ -10,7 +10,7 @@ use super::{
     expect::Expected,
     ldpc,
     message::PAYLOAD_BITS,
-    protocol::{BASEBAND_SYMBOL, MAX_SYMBOLS, MAX_TONES, Protocol, SAMPLE_RATE},
+    protocol::{MAX_BASEBAND_SYMBOL, MAX_SYMBOLS, MAX_TONES, Protocol, SAMPLE_RATE},
     synth,
 };
 
@@ -68,7 +68,7 @@ struct Candidate {
 }
 
 struct Probe {
-    table: [[Complex<f32>; BASEBAND_SYMBOL]; MAX_TONES],
+    table: [[Complex<f32>; MAX_BASEBAND_SYMBOL]; MAX_TONES],
     per_symbol: Complex<f32>,
     coherent: bool,
 }
@@ -95,7 +95,8 @@ pub(crate) struct Engine {
     sliding: Vec<Complex<f32>>,
     presence: Vec<f32>,
     presence_low_bin: usize,
-    twiddles: [[Complex<f32>; BASEBAND_SYMBOL]; MAX_TONES],
+    /// Each tone's DFT row over one symbol, zero past the protocol's baseband symbol.
+    twiddles: [[Complex<f32>; MAX_BASEBAND_SYMBOL]; MAX_TONES],
     combos: Vec<Vec<u16>>,
     ldpc: ldpc::Decoder,
     wave: Vec<Complex<f32>>,
@@ -124,11 +125,7 @@ impl Engine {
             sliding: Vec::new(),
             presence: Vec::new(),
             presence_low_bin: 0,
-            twiddles: std::array::from_fn(|tone| {
-                std::array::from_fn(|n| {
-                    Complex::from_polar(1.0, -TAU * (tone * n) as f32 / BASEBAND_SYMBOL as f32)
-                })
-            }),
+            twiddles: twiddles(protocol.baseband_symbol),
             combos: protocol
                 .coherent_spans
                 .iter()
@@ -445,14 +442,14 @@ impl Engine {
 
     fn probe(&self, offset_hz: f32, coherent: bool) -> Probe {
         let cycles = offset_hz / self.protocol.tone_spacing_hz();
-        let drift =
-            |n: usize| Complex::from_polar(1.0, -TAU * cycles * n as f32 / BASEBAND_SYMBOL as f32);
-        let drifts: [Complex<f32>; BASEBAND_SYMBOL] = std::array::from_fn(drift);
+        let span = self.protocol.baseband_symbol;
+        let drift = |n: usize| Complex::from_polar(1.0, -TAU * cycles * n as f32 / span as f32);
+        let drifts: [Complex<f32>; MAX_BASEBAND_SYMBOL] = std::array::from_fn(drift);
         Probe {
             table: std::array::from_fn(|tone| {
                 std::array::from_fn(|n| self.twiddles[tone][n] * drifts[n])
             }),
-            per_symbol: drift(BASEBAND_SYMBOL),
+            per_symbol: drift(span),
             coherent,
         }
     }
@@ -464,7 +461,7 @@ impl Engine {
     fn sync_score(&self, start: isize, probe: &Probe) -> f32 {
         let coherent = probe.coherent.then_some(probe.per_symbol);
         self.protocol.sync.score(coherent, |symbol, tone| {
-            self.symbol(start + (symbol * BASEBAND_SYMBOL) as isize)
+            self.symbol(start + (symbol * self.protocol.baseband_symbol) as isize)
                 .iter()
                 .zip(&probe.table[usize::from(tone)])
                 .map(|(sample, twiddle)| sample * twiddle)
@@ -472,12 +469,14 @@ impl Engine {
         })
     }
 
-    fn symbol(&self, begin: isize) -> [Complex<f32>; BASEBAND_SYMBOL] {
+    /// The [`MAX_BASEBAND_SYMBOL`] samples from `begin`; those past the protocol's symbol meet
+    /// zero twiddles.
+    fn symbol(&self, begin: isize) -> [Complex<f32>; MAX_BASEBAND_SYMBOL] {
         let length = self.baseband.len() as isize;
-        if begin >= 0 && begin + BASEBAND_SYMBOL as isize <= length {
+        if begin >= 0 && begin + MAX_BASEBAND_SYMBOL as isize <= length {
             let begin = begin as usize;
-            let mut samples = [Complex::default(); BASEBAND_SYMBOL];
-            samples.copy_from_slice(&self.baseband[begin..begin + BASEBAND_SYMBOL]);
+            let mut samples = [Complex::default(); MAX_BASEBAND_SYMBOL];
+            samples.copy_from_slice(&self.baseband[begin..begin + MAX_BASEBAND_SYMBOL]);
             return samples;
         }
         std::array::from_fn(|n| self.at(begin + n as isize))
@@ -553,7 +552,8 @@ impl Engine {
     fn whole_window_peaks(&mut self) -> Vec<(isize, f32)> {
         let protocol = self.protocol;
         let rate = protocol.baseband_rate();
-        let lead = (protocol.ramp_symbols * BASEBAND_SYMBOL) as isize;
+        let span = protocol.baseband_symbol;
+        let lead = (protocol.ramp_symbols * span) as isize;
         let first = (protocol.earliest_start_s * rate) as isize + lead;
         let last = (protocol.latest_start_s * rate) as isize + lead;
         let eighth = protocol.tone_spacing_hz() / 8.0;
@@ -565,8 +565,8 @@ impl Engine {
             let per_symbol = Complex::from_polar(1.0, -TAU * cycles);
             for start in (first..=last).step_by(WHOLE_WINDOW_STEP) {
                 let total = protocol.sync.score(Some(per_symbol), |symbol, tone| {
-                    let at = (start + (symbol * BASEBAND_SYMBOL) as isize)
-                        .rem_euclid(length as isize) as usize;
+                    let at =
+                        (start + (symbol * span) as isize).rem_euclid(length as isize) as usize;
                     self.sliding[usize::from(tone) * length + at]
                 });
                 remember_peak(&mut peaks, (start, steps * eighth, total), eighth);
@@ -581,19 +581,20 @@ impl Engine {
     fn slide(&mut self, cycles: f32) {
         let length = self.baseband.len();
         let tones = self.protocol.tones;
+        let span = self.protocol.baseband_symbol;
         self.sliding.resize(tones * length, Complex::default());
         for tone in 0..tones {
-            let frequency = (tone as f32 + cycles) / BASEBAND_SYMBOL as f32;
+            let frequency = (tone as f32 + cycles) / span as f32;
             let turn = Complex::from_polar(1.0, TAU * frequency);
-            let mut sum: Complex<f32> = (0..BASEBAND_SYMBOL)
+            let mut sum: Complex<f32> = (0..span)
                 .map(|n| self.baseband[n] * Complex::from_polar(1.0, -TAU * frequency * n as f32))
                 .sum();
             let row = &mut self.sliding[tone * length..(tone + 1) * length];
-            let window = Complex::from_polar(1.0, -TAU * frequency * BASEBAND_SYMBOL as f32);
+            let window = Complex::from_polar(1.0, -TAU * frequency * span as f32);
             for (n, slot) in row.iter_mut().enumerate() {
                 *slot = sum;
                 let leaving = self.baseband[n];
-                let entering = self.baseband[(n + BASEBAND_SYMBOL) % length];
+                let entering = self.baseband[(n + span) % length];
                 sum = (sum - leaving + entering * window) * turn;
             }
         }
@@ -631,7 +632,7 @@ impl Engine {
         let protocol = self.protocol;
         let mut spectra = [[Complex::default(); MAX_TONES]; MAX_SYMBOLS];
         for (symbol, bins) in spectra.iter_mut().take(protocol.symbols).enumerate() {
-            let begin = start + (symbol * BASEBAND_SYMBOL) as isize;
+            let begin = start + (symbol * protocol.baseband_symbol) as isize;
             let samples = self.symbol(begin);
             for (tone, bin) in bins.iter_mut().take(protocol.tones).enumerate() {
                 *bin = samples
@@ -1045,6 +1046,19 @@ fn box_average(input: &[Complex<f64>], half: usize, out: &mut Vec<Complex<f64>>)
         let high = (index + half + 1).min(input.len());
         (prefix[high] - prefix[low]) / (high - low) as f64
     }));
+}
+
+/// Each tone's DFT row over `span` baseband samples, zero up to [`MAX_BASEBAND_SYMBOL`].
+fn twiddles(span: usize) -> [[Complex<f32>; MAX_BASEBAND_SYMBOL]; MAX_TONES] {
+    std::array::from_fn(|tone| {
+        std::array::from_fn(|n| {
+            if n < span {
+                Complex::from_polar(1.0, -TAU * (tone * n) as f32 / span as f32)
+            } else {
+                Complex::default()
+            }
+        })
+    })
 }
 
 fn combo_bits(protocol: &Protocol, span: usize) -> Vec<u16> {

@@ -246,7 +246,9 @@
   },
   "hd_radio": {
     "type": "hd_radio",
-    "settings": {}
+    "settings": {
+      "band": "fm"
+    }
   },
   "hfdl": {
     "type": "hfdl",
@@ -436,7 +438,8 @@
     "type": "psk",
     "settings": {
       "baud": "psk31",
-      "invert": false
+      "invert": false,
+      "modulation": "bpsk"
     }
   },
   "q65": {

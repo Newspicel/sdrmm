@@ -7,13 +7,17 @@ use std::sync::{Arc, LazyLock, OnceLock, PoisonError, RwLock};
 
 use num_complex::Complex;
 use sdrmm_dsp::{Limiter, Peak};
-use sdrmm_wire::{EncoderDescriptor, EncoderInput, SettingField};
+use sdrmm_wire::{EmissionMask, EncoderDescriptor, EncoderInput, SettingField};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
 mod error;
+mod mask;
+mod text;
 
 pub use error::{Carries, EncoderError};
+pub use mask::{amateur_mask, generic_mask, land_mobile_mask, mask_meter};
+pub use text::{Unsendable, compose_text, sendable_text, text_field};
 
 /// How far ahead of a peak a voice encoder's limiter starts to pull its gain down.
 const TX_LOOKAHEAD_S: f64 = 1e-3;
@@ -134,10 +138,20 @@ pub trait Encoder: Send + Sync {
 
     /// The width `params` keeps the signal inside.
     fn width_hz(&self, params: &EncoderParams) -> Result<f64, EncoderError>;
+
+    /// The emission mask `params` keep to: the descriptor's, else a generic one around the
+    /// width.
+    fn mask(&self, params: &EncoderParams) -> Result<EmissionMask, EncoderError> {
+        match &self.descriptor().mask {
+            Some(mask) => Ok(mask.clone()),
+            None => Ok(generic_mask(self.width_hz(params)?)),
+        }
+    }
 }
 
 type Compose = fn(&Value) -> Result<TxPayload, EncoderError>;
 type Open<S> = fn(&S) -> Result<Box<dyn Modulator>, EncoderError>;
+type Mask<S> = fn(&S) -> EmissionMask;
 /// A message encoder's form and how one filled form becomes a payload.
 type Messages = (fn() -> Vec<SettingField>, Compose);
 
@@ -155,6 +169,7 @@ pub struct NativeEncoder<S> {
     rate_hz: fn() -> f64,
     open: Open<S>,
     width: fn(&S) -> f64,
+    mask: Option<Mask<S>>,
     form: fn() -> Vec<SettingField>,
     messages: Option<Messages>,
     complete: OnceLock<EncoderDescriptor>,
@@ -180,10 +195,25 @@ where
             rate_hz: M::rate_hz,
             open: boxed::<M>,
             width,
+            mask: None,
             form: no_form,
             messages: None,
             complete: OnceLock::new(),
         }
+    }
+
+    /// Holds the signal to `mask` instead of the generic mask around its width.
+    #[must_use]
+    pub fn masked(mut self, mask: Mask<S>) -> Self {
+        self.mask = Some(mask);
+        self
+    }
+
+    fn mask_of(&self, settings: &S) -> EmissionMask {
+        self.mask.map_or_else(
+            || generic_mask((self.width)(settings)),
+            |mask| mask(settings),
+        )
     }
 
     #[must_use]
@@ -224,6 +254,7 @@ where
             summary: self.base.summary.to_owned(),
             rate_hz: (self.rate_hz)(),
             bandwidth_hz: (self.width)(&defaults),
+            mask: Some(self.mask_of(&defaults)),
             input: match self.messages {
                 Some(_) => EncoderInput::Message,
                 None => EncoderInput::Audio,
@@ -256,6 +287,10 @@ where
 
     fn width_hz(&self, params: &EncoderParams) -> Result<f64, EncoderError> {
         Ok((self.width)(&self.settings(params)?))
+    }
+
+    fn mask(&self, params: &EncoderParams) -> Result<EmissionMask, EncoderError> {
+        Ok(self.mask_of(&self.settings(params)?))
     }
 }
 

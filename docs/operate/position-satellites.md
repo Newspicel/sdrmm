@@ -9,12 +9,14 @@ description: Station GPS/heading sources, satellite pass prediction, automatic D
 [source] Device : Opens 30 s before AOS
 [channel] Meteor LRPT : Doppler-tracked
 [output] Rotator : Track mode
+[output] Transmitter : Follows the uplink
 [output] Map : Footprint & ground track
 
 GPS position --position--> Satellite
 Satellite --control--> Device
 Satellite --control--> Meteor LRPT
 Satellite --control--> Rotator
+Satellite --control--> Transmitter
 Satellite --events--> Map
 ```
 
@@ -39,4 +41,5 @@ Serial and `gpsd` reconnect automatically; lost fixes stop feeding consumers.
 
 - **Pass-gated hardware:** wire Satellite `control` → Device `control` (opens radio 30 s before AOS, closes at LOS; manual **Stop** still wins) and armed Recorder `control`.
 - **Antenna & Map:** wire `control` → [Rotator](rotators.md) (Track mode) and `events` → **Map** (try **Globe**).
+- **Uplink:** wire `control` → [Transmitter](transmit.md) `control`. From 30 s before AOS to LOS it sends on the Doppler-corrected uplink (**Send on**), gliding between updates, then goes back to its own frequency. It never arms or keys. Without an uplink set, the Satellite waits on one.
 - Orbits pull from CelesTrak and transmitters from SatNOGS DB (2 h cache; warns past 7 days old).

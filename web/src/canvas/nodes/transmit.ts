@@ -1,3 +1,4 @@
+import { formatSignedHz } from "../../components/format";
 import { TRANSMIT_LIMITS } from "../../lib/limits";
 import type { Settings } from "../../lib/settingsForm";
 import type {
@@ -53,6 +54,21 @@ export function tooWide(status: Pick<TransmitStatus, "occupied_hz" | "channel_hz
     status.channel_hz != null &&
     status.occupied_hz > status.channel_hz
   );
+}
+
+/** A transmission that reached past its mode's emission mask. */
+export function overMask(status: Pick<TransmitStatus, "mask"> | null): boolean {
+  return status?.mask != null && status.mask.margin_db < 0;
+}
+
+/** Headroom to the mask, and where once it is over; empty before a burst is judged. */
+export function maskText(status: Pick<TransmitStatus, "mask"> | null): string {
+  const mask = status?.mask;
+  if (mask == null) {
+    return "";
+  }
+  const margin = `${mask.margin_db >= 0 ? "+" : ""}${mask.margin_db.toFixed(1)} dB`;
+  return mask.margin_db < 0 ? `${margin} @ ${formatSignedHz(mask.offset_hz)}` : margin;
 }
 
 export function withMicrophone(

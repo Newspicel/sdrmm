@@ -24,7 +24,7 @@ description: Notes for DAB/DAB+, DRM, HD Radio, DVB-T/T2, DATV, ATSC, ATV, and S
 
 ## HD Radio
 
-Hybrid FM primary sidebands at 558 kS/s (HD1–HD8). Decodes SIS metadata, dynamic labels, and HDC/HE-AAC audio (parametric stereo plays mono). Extended sidebands and AM hybrid not yet decoded.
+**Band** picks FM (558 kS/s) or AM (46.5 kS/s); identified signals set it. FM: MP1, MP2, MP3, MP11, MP5 and MP6, programs on P2, P3 and P4 included; in MP5 and MP6 P1 is combined with its delayed copy P1'. AM: hybrid MA1 and all-digital MA3. AM P3 rides on sidebands 15 dB under the primary ones and needs about 10 dB MER there, which the status reports as `p3_mer_db`. BER counts P1, and a frame counts as decoded once a PDU in it does. Plays HD1–HD8. Decodes SIS metadata, dynamic labels, and HDC/HE-AAC audio (parametric stereo plays mono).
 
 ## DVB-T/T2 and DATV
 

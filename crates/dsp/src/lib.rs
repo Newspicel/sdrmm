@@ -30,6 +30,7 @@ pub use coding::fec::{
     conv::{CONFIDENT, ERASURE, Soft, Viterbi5, soft},
     conv_soft::SoftViterbi,
     conv7::{ConvCode, Depuncturer, StreamViterbiK7, ViterbiK7, depuncture, puncture},
+    conv9::{CodeK9, ViterbiK9},
     crc_msb_bits, crc_repair, crc4_msb, crc8_msb, crc8_msb_table, crc8_msb_tabled, crc16_ccitt,
     crc16_genibus, crc16_genibus_ok, crc16_msb, crc16_msb_bits, crc16_x25, crc24_reflected,
     crc32_ieee, crc32_mpeg, crc32_mpeg_update, golay23_correct, golay23_decode_soft,
@@ -74,7 +75,7 @@ pub use hash::{Fnv1a, fnv1a};
 pub use math::db::Decibels;
 pub use math::fastmath::{fast_arg, fast_atan2, madd, phase_diff_into};
 pub use math::window::{blackman_harris, coherent_gain, hann};
-pub use measure::emission::EmissionMeter;
+pub use measure::emission::{EmissionMeter, MaskMargin};
 pub use measure::level::{LEVEL_FLOOR_DB, LevelMeter, power_db};
 pub use measure::spectrum::{
     DbWindowSmoother, NoiseFloor, PowerAverage, SpanFloor, SpectrumAnalyzer, adaptive_db_window,

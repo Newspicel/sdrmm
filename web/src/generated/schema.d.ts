@@ -3496,7 +3496,7 @@ export interface components {
             verb?: components["schemas"]["ControlVerb"] | null;
         };
         /** @enum {string} */
-        ControlVerb: "tune" | "doppler" | "sweep" | "point" | "run";
+        ControlVerb: "tune" | "doppler" | "sweep" | "point" | "run" | "uplink";
         ConversionIssue: {
             field?: string | null;
             item?: string | null;
@@ -4055,6 +4055,25 @@ export interface components {
              */
             v: number;
         };
+        /**
+         * @description How far a mode's emission may spread, after ITU-R SM.1541: a limit in dBsd that runs
+         *     straight between corners, holds past the last one, and steps where two share an offset.
+         *     Advisory only; it makes no claim of regulatory compliance.
+         */
+        EmissionMask: {
+            /**
+             * Format: double
+             * @description Where the mask's centre sits from the carrier, off it for a single sideband.
+             */
+            center_hz?: number;
+            /** @description Nearest offset first. */
+            points: components["schemas"]["MaskPoint"][];
+            /**
+             * Format: double
+             * @description The width each level, and the in-band reference, is measured over.
+             */
+            reference_hz: number;
+        };
         /** @description One mode the server can transmit, built in or loaded as a plugin. */
         EncoderDescriptor: {
             /**
@@ -4067,6 +4086,7 @@ export interface components {
                 [key: string]: unknown;
             };
             input?: components["schemas"]["EncoderInput"];
+            mask?: components["schemas"]["EmissionMask"] | null;
             /** @description The form of one message, in order. Only a message encoder has one. */
             message?: components["schemas"]["SettingField"][];
             name: string;
@@ -4910,6 +4930,29 @@ export interface components {
         };
         /** @enum {string} */
         MarkShape: "dot" | "cross" | "square" | "triangle";
+        /**
+         * @description One corner of an emission mask: the most the emission may reach `offset_hz` either side of
+         *     the mask's centre, in dB against its strongest stretch of the reference bandwidth (dBsd).
+         */
+        MaskPoint: {
+            /** Format: double */
+            limit_db: number;
+            /** Format: double */
+            offset_hz: number;
+        };
+        /** @description The worst the latest transmission came to its mode's emission mask. */
+        MaskReport: {
+            /**
+             * Format: double
+             * @description How far below the mask it stayed; negative once over it.
+             */
+            margin_db: number;
+            /**
+             * Format: double
+             * @description Where, from the carrier.
+             */
+            offset_hz: number;
+        };
         /**
          * @description How a Matrix account signs in. A token only sends events; voice needs a device of its own,
          *     made by a password or an OAuth sign-in.
@@ -8358,6 +8401,7 @@ export interface components {
             error?: string | null;
             /** Format: double */
             frequency_hz: number;
+            mask?: components["schemas"]["MaskReport"] | null;
             node: string;
             /**
              * Format: double

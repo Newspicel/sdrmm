@@ -1,7 +1,23 @@
+use sdrmm_wire::labelled;
 use serde::{Deserialize, Serialize};
+
+/// The broadcast band, which sets the waveform and the input rate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HdBand {
+    #[default]
+    Fm,
+    Am,
+}
+
+labelled! {
+    HdBand { Fm => "FM", Am => "AM" }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HdRadioParams {
+    #[serde(default)]
+    pub band: HdBand,
     /// The audio program to play, 0 for HD1; `None` plays the main program.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<u8>,

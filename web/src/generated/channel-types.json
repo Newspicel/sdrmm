@@ -4062,6 +4062,10 @@
                 "label": "170"
               },
               {
+                "value": 425.0,
+                "label": "425"
+              },
+              {
                 "value": 450.0,
                 "label": "450"
               },
@@ -6649,7 +6653,7 @@
     {
       "type_id": "hd_radio",
       "name": "HD Radio",
-      "summary": "NRSC-5 hybrid FM: station information and HDC audio",
+      "summary": "NRSC-5 FM and AM: station information and HDC audio",
       "family": "broadcast",
       "verification": "on_air",
       "bandwidth_hz": 396803.1005859375,
@@ -6687,6 +6691,28 @@
           ],
           "prior": 1.0,
           "why": "OFDM sidebands either side of an FM station, 2.75 ms useful symbol"
+        },
+        {
+          "name": "HD Radio AM",
+          "modulations": [
+            "ofdm"
+          ],
+          "bandwidth_hz": {
+            "low": 14000.0,
+            "high": 32000.0
+          },
+          "symbol_us": {
+            "low": 5338.869572520366,
+            "high": 5669.108927521626
+          },
+          "frequencies": [
+            {
+              "low": 520000.0,
+              "high": 1710000.0
+            }
+          ],
+          "prior": 1.0,
+          "why": "OFDM either side of an AM carrier, 5.5 ms useful symbol"
         }
       ],
       "defaults": {
@@ -6696,7 +6722,9 @@
         },
         "params": {
           "type": "hd_radio",
-          "settings": {}
+          "settings": {
+            "band": "fm"
+          }
         },
         "blanker": {
           "enabled": false,
@@ -6708,6 +6736,23 @@
         }
       },
       "settings": [
+        {
+          "key": "band",
+          "label": "Band",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "fm",
+                "label": "FM"
+              },
+              {
+                "value": "am",
+                "label": "AM"
+              }
+            ]
+          }
+        },
         {
           "key": "service",
           "label": "Service",
@@ -9862,7 +9907,8 @@
           "type": "psk",
           "settings": {
             "baud": "psk31",
-            "invert": false
+            "invert": false,
+            "modulation": "bpsk"
           }
         },
         "blanker": {
@@ -9902,9 +9948,27 @@
           }
         },
         {
+          "key": "modulation",
+          "label": "Modulation",
+          "title": "BPSK, or QPSK with error correction",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "bpsk",
+                "label": "BPSK"
+              },
+              {
+                "value": "qpsk",
+                "label": "QPSK"
+              }
+            ]
+          }
+        },
+        {
           "key": "invert",
           "label": "Invert",
-          "title": "Flip the signal's polarity; try it when nothing decodes",
+          "title": "BPSK: flip bits. QPSK: lower sideband",
           "control": {
             "type": "toggle"
           }
@@ -10849,7 +10913,7 @@
           ],
           "bandwidth_hz": {
             "low": 20.0,
-            "high": 90.0
+            "high": 170.0
           },
           "frequencies": [
             {
@@ -10894,7 +10958,7 @@
             }
           ],
           "prior": 1.0,
-          "why": "eight tones at 6.25 or 3.125 baud on a JS8 calling frequency"
+          "why": "eight tones at 3.125 to 20 baud on a JS8 calling frequency"
         }
       ],
       "defaults": {

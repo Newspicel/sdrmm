@@ -255,7 +255,14 @@ async fn voice_fed_to_an_nfm_transmitter_comes_back_out_of_the_receiver() {
     }
     let keyed = settled(&engine, ds, |now| now.bursts >= 1);
     assert_eq!(keyed.error, None);
-    let measured = settled(&engine, ds, |now| now.occupied_hz.is_some());
+    let measured = settled(&engine, ds, |now| {
+        now.occupied_hz.is_some() && now.mask.is_some()
+    });
+    let judged = measured.mask.expect("judged against the NFM mask");
+    assert!(
+        judged.margin_db > 0.0,
+        "a voice tone broke its mask: {judged:?}"
+    );
     let (occupied, channel) = (
         measured.occupied_hz.expect("a measured width"),
         measured.channel_hz.expect("the mode's width"),
@@ -367,7 +374,8 @@ async fn a_channels_baseband_is_sent_on_another_frequency() {
         .arm_transmitter(ds, &request("translator", translated, Some(SENT_HZ)))
         .expect("armed");
     assert_eq!(armed.frequency_hz, SENT_HZ);
-    assert_eq!(armed.channel_hz, None, "a channel declares no mask");
+    assert_eq!(armed.channel_hz, None, "a channel declares no width");
+    assert_eq!(armed.mask, None, "a channel declares no mask");
     settled(&engine, ds, |now| now.phase == TransmitPhase::OnAir);
     tokio::time::sleep(Duration::from_millis(900)).await;
     let level = heard_tone(&mut audio);

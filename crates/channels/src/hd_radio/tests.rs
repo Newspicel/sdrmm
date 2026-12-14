@@ -22,6 +22,21 @@ fn receive() -> Receiver {
     receiver
 }
 
+mod diversity;
+mod extended;
+
+/// KUT's recorded HD1 HDC packets.
+fn recorded_packets() -> Vec<Vec<u8>> {
+    let mut rest: &[u8] = include_bytes!("../../../../fixtures/hd_radio/kut_hd1_hdc.aus");
+    let mut packets = Vec::new();
+    while let [high, low, tail @ ..] = rest {
+        let (packet, after) = tail.split_at(usize::from(u16::from_be_bytes([*high, *low])));
+        packets.push(packet.to_vec());
+        rest = after;
+    }
+    packets
+}
+
 #[test]
 fn the_station_names_itself_in_crc_valid_pids_frames() {
     let receiver = receive();
@@ -68,6 +83,14 @@ fn take(out: &mut ChannelOutputs, pcm: &mut Vec<f32>, status: &mut Option<Broadc
 }
 
 fn play(params: HdRadioParams, frames: u32) -> (BroadcastStatus, Vec<f32>) {
+    play_iq(params, &kut(), frames)
+}
+
+fn play_iq(
+    params: HdRadioParams,
+    iq: &[num_complex::Complex<f32>],
+    frames: u32,
+) -> (BroadcastStatus, Vec<f32>) {
     let params = ChannelParams::new("hd_radio", &params).expect("hd radio settings");
     let settings = sdrmm_decoder_test_support::settings(params);
     let rate = input_rate(&settings.params);
@@ -77,7 +100,7 @@ fn play(params: HdRadioParams, frames: u32) -> (BroadcastStatus, Vec<f32>) {
     let mut out = ChannelOutputs::default();
     let mut pcm = Vec::new();
     let mut status = None;
-    for block in kut().chunks(4_096) {
+    for block in iq.chunks(4_096) {
         front.process(block, &mut filtered);
         channel.process(&filtered, &mut out);
         take(&mut out, &mut pcm, &mut status);
@@ -153,7 +176,13 @@ fn hd1_plays_as_aac_through_fdk() {
 
 #[test]
 fn hd2_plays_as_its_own_program() {
-    let (status, pcm) = play(HdRadioParams { service: Some(1) }, 31);
+    let (status, pcm) = play(
+        HdRadioParams {
+            service: Some(1),
+            ..HdRadioParams::default()
+        },
+        31,
+    );
     assert_eq!(status.audio_error, None);
     assert!(
         status.audio_frames_ok >= 31,

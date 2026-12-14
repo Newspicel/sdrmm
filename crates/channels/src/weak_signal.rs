@@ -33,6 +33,8 @@ use fst4::{Fst4Decoder, Fst4Setup, Narrow};
 pub use fst4::{Fst4Message, Fst4Params, Fst4Period, Fst4wParams, Fst4wPeriod, Fst4wSpot};
 pub(crate) use fst4::{fst4_decoder, fst4w_decoder};
 use ftx::FtxDecoder;
+pub use ftx::{FtxEncoderSettings, FtxSlot};
+pub(crate) use ftx::{ft4_encoder, ft8_encoder};
 pub use js8::Js8Message;
 pub(crate) use js8::js8_decoder;
 use js8::{JS8_DESCRIPTOR, Js8Decoder};
@@ -71,6 +73,9 @@ const MIN_AUDIO_HZ: f32 = 50.0;
 const MAX_AUDIO_HZ: f32 = 5_500.0;
 /// The narrowest search: one FT8 signal's width.
 const MIN_SPAN_HZ: f32 = 50.0;
+/// Where WSJT-X reads an FT8 or FT4 DT of 0: the first symbol, after any ramp, 0.5 s into the
+/// period (`xdt` in `ft8_decode.f90` and `ft4_decode.f90`, GPL-3).
+const FTX_ON_TIME_S: f64 = 0.5;
 const QUEUED_SLOTS: usize = 2;
 const SPARE_SLOTS: usize = 3;
 const WORKER_IDLE: Duration = Duration::from_millis(2);
@@ -185,9 +190,12 @@ impl Mode {
         }
     }
 
+    /// Where a burst starts, ramp included, that reads as on time.
     fn nominal_start_s(self) -> f64 {
         match self {
-            Self::Ft8 | Self::Ft4 | Self::Js8 => 0.5,
+            Self::Ft8 => FTX_ON_TIME_S - FT8.lead_s(),
+            Self::Ft4 => FTX_ON_TIME_S - FT4.lead_s(),
+            Self::Js8 => 0.5,
             Self::Wspr | Self::Jt65 | Self::Jt9 => 1.0,
             Self::Msk144 => 0.0,
             Self::Q65(setup) => f64::from(setup.nominal_start_s()),
@@ -1237,7 +1245,41 @@ mod tests {
             .find(|message| message.text.contains("JA1ABC"));
         let message = message.expect("FT4 fixture decode");
         assert!((message.audio_hz - 1_000.0).abs() < 20.0);
-        assert!(message.time_offset_s.abs() < 0.2);
+        assert!(message.time_offset_s.abs() < 0.02, "{message:?}");
+    }
+
+    /// The DT of an FT4 burst keyed `start_s` into its period, ramp included.
+    fn ft4_dt(start_s: f64) -> f32 {
+        let payload = pack_ftx("CQ JA1ABC PM95").expect("packs");
+        let mut iq = vec![Complex::new(0.0, 0.0); FT4.slot_samples];
+        let begin = (start_s * INPUT_RATE_HZ).round() as usize;
+        for (target, sample) in iq[begin..]
+            .iter_mut()
+            .zip(ftx_waveform(&FT4, payload, 1_000.0))
+        {
+            target.re = 0.6 * sample;
+        }
+        let events = decode!(
+            Ft4Channel::new(
+                ChannelCtx::at(INPUT_RATE_HZ),
+                settings(ChannelParams::new("ft4", &WsjtParams::default()).expect("ft4 settings")),
+            )
+            .unwrap(),
+            &iq
+        );
+        events
+            .iter()
+            .find_map(|event| wsjt(event, "ft4"))
+            .expect("FT4 decode")
+            .time_offset_s
+    }
+
+    /// WSJT-X reads DT 0 where `ft4sim` puts it and keys its own FT4 0.3 s in, ramp first.
+    #[test]
+    fn ft4_reads_the_dt_wsjtx_reads() {
+        assert!(ft4_dt(FTX_ON_TIME_S - FT4.lead_s()).abs() < 0.01);
+        let own = ft4_dt(0.3);
+        assert!((own + 0.152).abs() < 0.01, "{own}");
     }
 
     #[test]

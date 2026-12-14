@@ -11,7 +11,7 @@ const HDC: &str = "HDC";
 const RAW_HEADROOM: usize = 16;
 /// A silent mono frame of one band, one scalefactor and one codeword. Rewriting it when the
 /// channel is made has the codec build its Huffman tables then, not at the first packet.
-const PRIMER: [u8; 5] = [0x00, 0x08, 0x00, 0x42, 0x00];
+pub(super) const PRIMER: [u8; 5] = [0x00, 0x08, 0x00, 0x42, 0x00];
 
 /// Plays HDC packets under the codec of their channel layout, both built from the start.
 pub struct Playout {

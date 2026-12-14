@@ -11906,7 +11906,8 @@
           "doppler",
           "sweep",
           "point",
-          "run"
+          "run",
+          "uplink"
         ]
       },
       "ConversionIssue": {
@@ -14121,6 +14122,33 @@
           }
         }
       },
+      "EmissionMask": {
+        "type": "object",
+        "description": "How far a mode's emission may spread, after ITU-R SM.1541: a limit in dBsd that runs\nstraight between corners, holds past the last one, and steps where two share an offset.\nAdvisory only; it makes no claim of regulatory compliance.",
+        "required": [
+          "reference_hz",
+          "points"
+        ],
+        "properties": {
+          "center_hz": {
+            "type": "number",
+            "format": "double",
+            "description": "Where the mask's centre sits from the carrier, off it for a single sideband."
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MaskPoint"
+            },
+            "description": "Nearest offset first."
+          },
+          "reference_hz": {
+            "type": "number",
+            "format": "double",
+            "description": "The width each level, and the in-band reference, is measured over."
+          }
+        }
+      },
       "EncoderDescriptor": {
         "type": "object",
         "description": "One mode the server can transmit, built in or loaded as a plugin.",
@@ -14146,6 +14174,17 @@
           },
           "input": {
             "$ref": "#/components/schemas/EncoderInput"
+          },
+          "mask": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EmissionMask",
+                "description": "The emission mask at the default settings. Absent, a generic one around the width."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "message": {
             "type": "array",
@@ -17118,6 +17157,44 @@
           "square",
           "triangle"
         ]
+      },
+      "MaskPoint": {
+        "type": "object",
+        "description": "One corner of an emission mask: the most the emission may reach `offset_hz` either side of\nthe mask's centre, in dB against its strongest stretch of the reference bandwidth (dBsd).",
+        "required": [
+          "offset_hz",
+          "limit_db"
+        ],
+        "properties": {
+          "limit_db": {
+            "type": "number",
+            "format": "double"
+          },
+          "offset_hz": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "MaskReport": {
+        "type": "object",
+        "description": "The worst the latest transmission came to its mode's emission mask.",
+        "required": [
+          "margin_db",
+          "offset_hz"
+        ],
+        "properties": {
+          "margin_db": {
+            "type": "number",
+            "format": "double",
+            "description": "How far below the mask it stayed; negative once over it."
+          },
+          "offset_hz": {
+            "type": "number",
+            "format": "double",
+            "description": "Where, from the carrier."
+          }
+        }
       },
       "MatrixLogin": {
         "type": "string",
@@ -29983,6 +30060,17 @@
           "frequency_hz": {
             "type": "number",
             "format": "double"
+          },
+          "mask": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MaskReport",
+                "description": "The latest transmission against the encoder's emission mask."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "node": {
             "type": "string"

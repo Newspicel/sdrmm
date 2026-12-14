@@ -8,7 +8,7 @@ const PIDS_DATA: usize = PIDS_BITS - CRC_BITS;
 const CRC_POLY: u16 = 0xD010;
 const CRC_XOR: u16 = 0x955;
 const SIS_BITS: usize = PIDS_DATA - 1;
-const CHARS5: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ ?-*$ ";
+pub(super) const CHARS5: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ ?-*$ ";
 /// Payload bits of each message ID; `None` for the reserved ones.
 const PAYLOAD: [Option<usize>; 16] = [
     Some(32),

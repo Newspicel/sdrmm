@@ -114,6 +114,7 @@ pub use channel::{
 };
 pub use control::{
     ControlAck, ControlCommand, ControlVerb, DopplerSteer, SkyTrack, SweepJob, SweepStatus,
+    UplinkSteer,
 };
 pub use cps::{
     ALL_CALL_NUMBER, Admit, Bandwidth, CODEPLUG_VERSION, ChannelKind, ChannelMode, Codeplug,
@@ -152,7 +153,7 @@ pub use diagnostics::{
     DiagnosticsReport, LogLevel, LogLine, MAX_LOG_LINES, MAX_LOG_MESSAGE_LEN, PartFault,
 };
 pub use doctor::{CheckStatus, DoctorCheck, DoctorReport};
-pub use encoder::{EncoderDescriptor, EncoderInput, EncoderTypesResponse};
+pub use encoder::{EmissionMask, EncoderDescriptor, EncoderInput, EncoderTypesResponse, MaskPoint};
 pub use event_output::{
     DEFAULT_POSTGRES_TABLE, EventOutputNode, EventOutputTarget, MAX_EVENT_FILE_LEN,
     MAX_INFLUX_NAME_LEN, MAX_MATRIX_ROOM_ID_LEN, MAX_MQTT_TOPIC_LEN, MAX_SQL_IDENTIFIER_LEN,
@@ -341,8 +342,8 @@ pub use tools::{
 pub use transmit::{
     DEFAULT_TRANSMIT_LEVEL_DB, DEFAULT_TRANSMIT_TIMEOUT_S, EncoderMessage, EncoderNode,
     MAX_MICROPHONE_FRAME, MAX_TRANSMIT_TIMEOUT_S, MICROPHONE_RATE_HZ, MIN_TRANSMIT_LEVEL_DB,
-    MicrophoneNode, TransmitAction, TransmitNode, TransmitPhase, TransmitSettings, TransmitStatus,
-    encode_microphone_pcm, microphone_pcm,
+    MaskReport, MicrophoneNode, TransmitAction, TransmitNode, TransmitPhase, TransmitSettings,
+    TransmitStatus, encode_microphone_pcm, microphone_pcm,
 };
 pub use voice_chat::{
     ChatTalker, DEFAULT_VOX_HANG_MS, DEFAULT_VOX_THRESHOLD_DB, MAX_CHAT_ALLOWED,

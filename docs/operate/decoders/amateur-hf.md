@@ -1,6 +1,6 @@
 ---
 title: Amateur and HF
-description: Notes for FT8/FT4/WSPR/JT65/JT9, MSK144/Q65/FST4, JS8, APRS weather, BSS, and STANAG.
+description: Notes for FT8/FT4/WSPR/JT65/JT9, MSK144/Q65/FST4, JS8, PSK, APRS weather, BSS, and STANAG.
 ---
 
 <figure>
@@ -10,7 +10,7 @@ description: Notes for FT8/FT4/WSPR/JT65/JT9, MSK144/Q65/FST4, JS8, APRS weather
 
 ## FT8, FT4 and WSPR
 
-Slots time against server NTP clock (or playback time for recordings). Runs a second-pass search (like WSJT-X a7) for weak repeats of recently heard stations. Wire `events` to [Propagation map](../propagation.md) for activity and MUF.
+Slots time against server NTP clock (or playback time for recordings). Runs a second-pass search (like WSJT-X a7) for weak repeats of recently heard stations. **Time offset** reads as WSJT-X's DT: 0 when the first symbol sits 0.5 s in. FT4 keys 0.3 s in with a ramp first, so a WSJT-X or SDRmm FT4 signal reads about -0.15 s before audio latency. Wire `events` to [Propagation map](../propagation.md) for activity and MUF. To answer, see [FT8 / FT4 encoders](../transmit.md#ways-to-feed-a-transmitter).
 
 **JT65 / JT9:** 1-minute slots; on shared dials raise **To** to `4000 Hz` to cover JT65 (< 2.5 kHz) and JT9 (> 2.5 kHz) together.
 
@@ -22,7 +22,11 @@ Slots time against server NTP clock (or playback time for recordings). Runs a se
 
 ## JS8
 
-Decodes Normal (15 s) and Slow (30 s) together; Fast and Turbo not yet decoded. Packed data frames show their raw 12 characters.
+Decodes Normal (15 s), Fast (10 s), Turbo (6 s) and Slow (30 s) together, from a stream's first second; **Speed** shows which. Packed data frames show their raw 12 characters.
+
+## PSK
+
+PSK31 to PSK250. **Modulation** picks BPSK or QPSK (rate 1/2 K=5 code, Viterbi decoded). QPSK depends on sideband: set **Invert** for a lower sideband signal.
 
 ## APRS weather
 

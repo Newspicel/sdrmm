@@ -39,6 +39,14 @@ impl Rig for FakeRig {
         Ok(())
     }
 
+    fn uplink(&self, transmitter: &str, uplink: Option<UplinkSteer>) -> Result<(), String> {
+        locked(&self.calls).push(format!(
+            "uplink {transmitter} {:?}",
+            uplink.map(|steer| steer.sent_hz())
+        ));
+        Ok(())
+    }
+
     fn sweep(&self, at: ChannelAddr, sweep: &Sweep<'_>) -> Result<Option<SweepStatus>, String> {
         locked(&self.lanes).push(sweep.lane);
         if sweep.lane.stream == at.channel {
@@ -429,6 +437,50 @@ fn a_radio_runs_while_its_satellite_says_on_and_rests_on_release() {
     assert!(!resting(&graph));
     bus.deliver(&rig, &patch, "sat", &ControlCommand::Release);
     assert!(resting(&graph));
+}
+
+#[test]
+fn an_uplink_reaches_only_the_transmitter_and_is_let_go_with_its_satellite() {
+    let nodes = || {
+        vec![
+            node("sat", NodeBody::Satellite(SatelliteNode::default())),
+            node(
+                "tx",
+                NodeBody::Transmit(sdrmm_wire::TransmitNode::default()),
+            ),
+            channel("voice"),
+        ]
+    };
+    let edges = vec![
+        wire(("sat", "control"), ("tx", "control")),
+        wire(("sat", "control"), ("voice", "control")),
+    ];
+    let patch = resolve(nodes(), edges);
+    let bus = ControlBus::default();
+    let rig = FakeRig::default();
+    let steer = UplinkSteer {
+        freq_hz: 145_990_000.0,
+        doppler: DopplerSteer {
+            shift_hz: 2_000.0,
+            rate_hz_s: 0.0,
+        },
+    };
+    let acks = bus.deliver(&rig, &patch, "sat", &ControlCommand::Uplink(Some(steer)));
+    assert_eq!(acks.len(), 1, "a decoder takes no uplink");
+    assert_eq!(acks[0].target, "tx");
+    assert_eq!(acks[0].verb, Some(ControlVerb::Uplink));
+    assert_eq!(rig.calls(), ["uplink tx Some(145992000.0)"]);
+    bus.deliver(&rig, &patch, "sat", &ControlCommand::Release);
+    assert!(rig.calls().contains(&"uplink tx None".to_owned()));
+
+    bus.deliver(&rig, &patch, "sat", &ControlCommand::Uplink(Some(steer)));
+    let gone = resolve(nodes().split_off(1), Vec::new());
+    bus.settle(&rig, &gone);
+    assert_eq!(
+        rig.calls().last().map(String::as_str),
+        Some("uplink tx None"),
+        "a removed satellite hands the transmitter back"
+    );
 }
 
 #[test]

@@ -728,11 +728,15 @@
     {
       "type_id": "hd_radio",
       "name": "HD Radio",
-      "summary": "NRSC-5 hybrid FM: station information and HDC audio",
+      "summary": "NRSC-5 FM and AM: station information and HDC audio",
       "family": "broadcast",
       "verification": "on_air",
       "input_rate_hz": 558140.625,
       "bands": [
+        {
+          "low": 520000.0,
+          "high": 1710000.0
+        },
         {
           "low": 87500000.0,
           "high": 108000000.0
@@ -1281,7 +1285,8 @@
           "low": 28117000.0,
           "high": 28123000.0
         }
-      ]
+      ],
+      "doc": "/docs/operate/decoders/amateur-hf#psk"
     },
     {
       "type_id": "q65",

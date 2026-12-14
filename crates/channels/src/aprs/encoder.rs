@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use super::{AprsMode, DESCRIPTOR, MAX_FRAME_BYTES, MIN_FRAME_BYTES, packet_mode};
 use sdrmm_decoder::encoder::{
     EncoderBase, EncoderError, Modulator, NativeEncoder, NativeModulator, TxPayload,
+    land_mobile_mask,
 };
 
 const TYPE_ID: &str = "aprs";
@@ -90,7 +91,7 @@ impl NativeModulator for AprsModulator {
             pending: TxQueue::new(TYPE_ID, baud(mode)),
             staging: Vec::new(),
             line: Line::new(packet_mode(mode)),
-            keyer: Keyer::new(packet_mode(mode)),
+            keyer: Keyer::new(packet_mode(mode), rate),
             remaining: 0,
             samples_per_symbol: (rate / baud(mode)) as usize,
             level: false,
@@ -263,6 +264,7 @@ pub(crate) fn aprs_encoder() -> NativeEncoder<AprsEncoderSettings> {
         },
         |s: &AprsEncoderSettings| channel_width_hz(s.mode),
     )
+    .masked(|s: &AprsEncoderSettings| land_mobile_mask(channel_width_hz(s.mode)))
     .form(aprs_encoder_form)
     .messages(message_form, compose)
 }
@@ -279,5 +281,19 @@ mod tests {
     fn each_mode_is_sent_in_its_own_channel_width() {
         assert_eq!(channel_width_hz(AprsMode::Afsk1200), 12_500.0);
         assert_eq!(channel_width_hz(AprsMode::G3ruh9600), 25_000.0);
+    }
+
+    #[test]
+    fn each_mode_keeps_inside_the_land_mobile_mask_of_its_channel() {
+        let message = serde_json::json!({ "source": "N0CALL-9", "text": "!4903.50N/07201.75W-" });
+        for mode in [AprsMode::Afsk1200, AprsMode::G3ruh9600] {
+            let mut tx = AprsModulator::new(&AprsEncoderSettings { mode }).unwrap();
+            let iq = sdrmm_decoder::encoder::play(&mut tx, compose(&message).unwrap()).unwrap();
+            let mask = land_mobile_mask(channel_width_hz(mode));
+            let mut meter = sdrmm_decoder::encoder::mask_meter(DESCRIPTOR.input_rate_hz, &mask);
+            meter.push(&iq);
+            let judged = meter.mask_margin().expect("a margin");
+            assert!(judged.margin_db > 0.0, "{mode:?}: {judged:?}");
+        }
     }
 }

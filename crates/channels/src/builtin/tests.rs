@@ -650,7 +650,12 @@ fn only_the_modes_with_an_encoder_transmit() {
         .into_iter()
         .map(|d| d.type_id)
         .collect();
-    assert_eq!(types, ["nfm", "am", "ssb", "aprs"]);
+    assert_eq!(
+        types,
+        [
+            "nfm", "am", "ssb", "aprs", "rtty", "psk", "morse", "ft8", "ft4", "ism", "waveform"
+        ]
+    );
 }
 
 #[test]

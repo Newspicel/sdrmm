@@ -2,6 +2,8 @@ use std::sync::Mutex;
 
 use sdrmm_device::DeviceError;
 
+use sdrmm_wire::{EmissionMask, MaskReport};
+
 use super::*;
 
 const RATE: f64 = 48_000.0;
@@ -60,6 +62,10 @@ struct Rig {
 
 impl Rig {
     fn encoded(settings: TransmitSettings) -> Self {
+        Self::masked(settings, None)
+    }
+
+    fn masked(settings: TransmitSettings, mask: Option<EmissionMask>) -> Self {
         let shared = Arc::new(TxShared::default());
         let (air, source) = encoded(RATE, &shared);
         let aired = Arc::new(Mutex::new(Aired::default()));
@@ -68,7 +74,8 @@ impl Rig {
             takes: 1_000,
             pause: Duration::ZERO,
         };
-        let worker = Worker::new(Box::new(radio), source, RADIO, settings, shared.clone());
+        let worker =
+            Worker::new(Box::new(radio), source, RADIO, settings, shared.clone()).masked(mask);
         let (commands, received) = mpsc::channel();
         let stop = sdrmm_device::Stop::default();
         let halt = stop.clone();
@@ -88,6 +95,13 @@ impl Rig {
         let air = self.air.as_mut().expect("an encoder feeds this rig");
         let ones = vec![Sample::new(1.0, 0.0); len];
         assert!(air.push(&ones, len));
+        assert!(air.push(&[Sample::new(0.0, 0.0)], 0));
+    }
+
+    /// Keys `samples` as one burst, then ends it.
+    fn send(&mut self, samples: &[Sample]) {
+        let air = self.air.as_mut().expect("an encoder feeds this rig");
+        assert!(air.push(samples, samples.len()));
         assert!(air.push(&[Sample::new(0.0, 0.0)], 0));
     }
 
@@ -139,6 +153,7 @@ fn a_burst_goes_out_at_the_set_level_and_ends_when_the_encoder_unkeys() {
     let occupied = done.occupied_hz.expect("a measured width");
     assert!(occupied < 500.0, "a bare carrier measured {occupied} Hz");
     assert_eq!(done.channel_hz, None, "no mode declared a width");
+    assert_eq!(done.mask, None, "no mode declared a mask");
     let peak = done.peak_db.expect("a peak");
     assert!((peak - -3.0).abs() < 0.05, "peak {peak} dB");
     rig.finish();
@@ -148,6 +163,52 @@ fn a_burst_goes_out_at_the_set_level_and_ends_when_the_encoder_unkeys() {
     let settled = aired.samples[aired.samples.len() / 2].norm();
     assert!((0.70..0.72).contains(&settled), "aired level {settled}");
     assert!(aired.samples.last().expect("samples").norm() < 1e-3);
+}
+
+/// A carrier with a tone `spur_db` below it, `spur_hz` off.
+fn spurred(len: usize, spur_hz: f64, spur_db: f32) -> Vec<Sample> {
+    let spur = 10f32.powf(spur_db / 20.0);
+    (0..len)
+        .map(|n| {
+            let phase = std::f64::consts::TAU * spur_hz * n as f64 / RATE;
+            Sample::new(1.0, 0.0) + Sample::from_polar(spur, phase as f32)
+        })
+        .collect()
+}
+
+fn judged(mask: &EmissionMask, samples: &[Sample]) -> MaskReport {
+    let mut rig = Rig::masked(TransmitSettings::default(), Some(mask.clone()));
+    rig.send(samples);
+    let done = rig.until("judged the burst", |status| {
+        status.bursts == 1 && status.phase == TransmitPhase::Idle && status.mask.is_some()
+    });
+    done.mask.expect("a mask report")
+}
+
+#[test]
+fn a_burst_is_judged_against_its_mask_and_a_spur_breaks_it_where_it_sits() {
+    let mask = EmissionMask {
+        center_hz: 0.0,
+        reference_hz: 100.0,
+        points: [(0.0, 0.0), (1_000.0, 0.0), (1_000.0, -40.0)]
+            .map(|(offset_hz, limit_db)| sdrmm_wire::MaskPoint {
+                offset_hz,
+                limit_db,
+            })
+            .to_vec(),
+    };
+    let clean = judged(&mask, &spurred(24_000, 6_000.0, -120.0));
+    assert!(clean.margin_db > 0.0, "a bare carrier: {clean:?}");
+    let broken = judged(&mask, &spurred(24_000, 6_000.0, -20.0));
+    assert!(
+        (-25.0..-15.0).contains(&broken.margin_db),
+        "a spur 20 dB down against -40: {broken:?}"
+    );
+    assert!(
+        (broken.offset_hz - 6_000.0).abs() < 100.0,
+        "worst at {} Hz",
+        broken.offset_hz
+    );
 }
 
 #[test]
@@ -196,6 +257,96 @@ fn a_frequency_the_radio_cannot_reach_mutes_the_transmitter_until_it_moves_back(
     rig.burst(2_400);
     let sent = rig.until("sent after the retune", |status| status.bursts == 1);
     assert_eq!(sent.error, None);
+}
+
+fn uplink(offset_hz: f64, shift_hz: f64, rate_hz_s: f64) -> UplinkSteer {
+    UplinkSteer {
+        freq_hz: RADIO.center_hz + offset_hz,
+        doppler: sdrmm_wire::DopplerSteer {
+            shift_hz,
+            rate_hz_s,
+        },
+    }
+}
+
+#[test]
+fn an_uplink_glides_through_one_burst_and_letting_go_returns_to_its_own_frequency() {
+    let own = RADIO.center_hz + 20_000.0;
+    let mut rig = Rig::encoded(TransmitSettings {
+        frequency_hz: Some(own),
+        ..TransmitSettings::default()
+    });
+    let first = uplink(40_000.0, -1_000.0, 0.0);
+    rig.commands
+        .send(TxCommand::Uplink(Some(first)))
+        .expect("steered");
+    rig.until("took the uplink", |status| {
+        status.frequency_hz == first.sent_hz()
+    });
+    let mut air = rig.air.take().expect("an encoder feeds this rig");
+    let block = vec![Sample::new(1.0, 0.0); 960];
+    for step in 1..=20 {
+        assert!(air.push(&block, block.len()));
+        let along = uplink(40_000.0, -1_000.0 + 10.0 * f64::from(step), 0.0);
+        rig.commands
+            .send(TxCommand::Uplink(Some(along)))
+            .expect("steered");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(air.push(&[Sample::new(0.0, 0.0)], 0));
+    let done = rig.until("ended the burst", |status| {
+        status.bursts == 1 && status.phase == TransmitPhase::Idle
+    });
+    assert_eq!(done.error, None);
+    assert_eq!(done.frequency_hz, uplink(40_000.0, -800.0, 0.0).sent_hz());
+    assert_eq!(
+        rig.aired.lock().expect("aired").ends,
+        1,
+        "the updates moved it without a break"
+    );
+    rig.commands.send(TxCommand::Uplink(None)).expect("let go");
+    rig.until("went back", |status| status.frequency_hz == own);
+}
+
+#[test]
+fn an_uplink_glides_at_its_doppler_rate_between_updates() {
+    let mut rig = Rig::encoded(TransmitSettings::default());
+    let steer = uplink(10_000.0, 0.0, 1_000.0);
+    rig.commands
+        .send(TxCommand::Uplink(Some(steer)))
+        .expect("steered");
+    rig.until("took the uplink", |status| {
+        status.frequency_hz == steer.sent_hz()
+    });
+    rig.burst(24_000);
+    let done = rig.until("ended the burst", |status| {
+        status.bursts == 1 && status.phase == TransmitPhase::Idle
+    });
+    let glided = done.frequency_hz - steer.sent_hz();
+    assert!(
+        (glided - 500.0).abs() < 1.0,
+        "half a second at 1 kHz/s moved it {glided} Hz"
+    );
+}
+
+#[test]
+fn an_uplink_past_the_radio_mutes_it_until_the_pass_brings_it_back() {
+    let rig = Rig::encoded(TransmitSettings::default());
+    rig.commands
+        .send(TxCommand::Uplink(Some(uplink(30_000.0, 0.0, 0.0))))
+        .expect("steered");
+    let far = uplink(500_000.0, 0.0, 0.0);
+    rig.commands
+        .send(TxCommand::Uplink(Some(far)))
+        .expect("steered");
+    let muted = rig.until("refused the uplink", |status| status.error.is_some());
+    assert_eq!(muted.frequency_hz, far.sent_hz());
+    let near = uplink(30_000.0, 500.0, 0.0);
+    rig.commands
+        .send(TxCommand::Uplink(Some(near)))
+        .expect("steered");
+    let back = rig.until("came back in reach", |status| status.error.is_none());
+    assert_eq!(back.frequency_hz, near.sent_hz());
 }
 
 #[test]

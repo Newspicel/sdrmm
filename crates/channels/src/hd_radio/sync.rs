@@ -6,13 +6,13 @@ use sdrmm_dsp::Soft;
 use super::{
     acquire::Tracking,
     layout::{
-        BLOCK, CENTRE, CP, DATA_CARRIERS, FFT, LOWER_EDGE, MAIN_BITS, MAIN_PARTITIONS,
-        MAX_PARTITIONS, PARTITION, UPPER_EDGE,
+        BLOCK, CENTRE, CP, DATA_CARRIERS, FFT, LANE_BITS, LANES, LOWER_EDGE, MAIN_BITS,
+        MAIN_PARTITIONS, MAX_PARTITIONS, PARTITION, UPPER_EDGE, lanes, partitions,
     },
 };
 
 /// The reference subcarrier ID of the subcarrier at the middle of the sideband's table.
-const MIDDLE_REFERENCE: usize = 30;
+pub const MIDDLE_REFERENCE: usize = 30;
 const LOOP_BANDWIDTH: f32 = 0.05;
 const DAMPING: f32 = std::f32::consts::FRAC_1_SQRT_2;
 const MAX_LOOP_FREQUENCY: f32 = 0.5;
@@ -28,26 +28,6 @@ const SYNC: [i8; BLOCK] = [
     -1, 1, -1, -1, -1, 1, 1, 0, 1, -1, 0, 0, 0, -1, -1, 0, 0, 0, 0, 0, -1, 1, -1, 0, 0, 0, 0, 0, 0,
     0, 0, -1,
 ];
-
-/// Partitions per sideband for each primary service mode's backwards compatibility class.
-const fn partitions(psmi: u8) -> usize {
-    match compatibility(psmi) {
-        2 => 11,
-        3 => 12,
-        5 | 6 | 11 => 14,
-        _ => MAIN_PARTITIONS,
-    }
-}
-
-/// NRSC-5 table 6-4: the mode an older receiver may treat each service mode as.
-const fn compatibility(psmi: u8) -> u8 {
-    const TABLE: [u8; 16] = [0, 1, 2, 3, 1, 5, 6, 5, 6, 1, 2, 11, 1, 5, 6, 5];
-    if psmi == 0 {
-        0
-    } else {
-        TABLE[(psmi % 16) as usize]
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -82,6 +62,8 @@ pub struct Sync {
     cfo_wait: u8,
     pub mer_db: f32,
     pub soft: Vec<Soft>,
+    /// Each extended lane's soft bits of the block, empty when the mode has no such lane.
+    pub extended: [Vec<Soft>; LANES],
 }
 
 impl Sync {
@@ -101,6 +83,7 @@ impl Sync {
             cfo_wait: 0,
             mer_db: 0.0,
             soft: vec![0; MAIN_BITS],
+            extended: std::array::from_fn(|_| Vec::with_capacity(LANE_BITS)),
         }
     }
 
@@ -332,9 +315,37 @@ impl Sync {
         }
     }
 
-    /// Slices the primary main data subcarriers to soft bits, scaled by each sideband's
-    /// modulation error, in the order the P1 deinterleaver reads them.
+    /// Slices the primary main and extended data subcarriers to soft bits, scaled by each
+    /// sideband's modulation error, in the order their deinterleavers read them.
     fn demodulate(&mut self) {
+        let gains = self.sideband_gains();
+        let mut out = 0;
+        for symbol in 0..BLOCK {
+            for (carrier, upper) in data_carriers(0, MAIN_PARTITIONS) {
+                let c = self.bins[Self::at(carrier, symbol)];
+                let gain = gains[usize::from(upper)];
+                self.soft[out] = soft(c.re, gain);
+                self.soft[out + 1] = soft(c.im, gain);
+                out += 2;
+            }
+        }
+        for (soft_bits, lane) in self.extended.iter_mut().zip(lanes(self.psmi)) {
+            soft_bits.clear();
+            let Some(lane) = lane else { continue };
+            for symbol in 0..BLOCK {
+                for (carrier, upper) in data_carriers(lane.first, lane.partitions) {
+                    let c = self.bins[Self::at(carrier, symbol)];
+                    let gain = gains[usize::from(upper)];
+                    soft_bits.push(soft(c.re, gain));
+                    soft_bits.push(soft(c.im, gain));
+                }
+            }
+        }
+    }
+
+    /// The lower and upper sidebands' soft bit scales from their modulation error, which
+    /// also sets the MER.
+    fn sideband_gains(&mut self) -> [f32; 2] {
         let count = partitions(self.psmi);
         let error = |sync: &Self, start: usize| -> f32 {
             let mut total = 0.0;
@@ -353,25 +364,20 @@ impl Sync {
         let upper_error = error(self, UPPER_EDGE - count * PARTITION);
         let signal = 2.0 * BLOCK as f32 * (count * DATA_CARRIERS) as f32;
         let gain = |error: f32| (signal / error.max(f32::EPSILON) * 10.0).clamp(1.0, MAX_SOFT);
-        let (lower_gain, upper_gain) = (gain(lower_error), gain(upper_error));
         self.mer_db = 10.0 * (2.0 * signal / (lower_error + upper_error).max(f32::EPSILON)).log10();
-        let mut out = 0;
-        for symbol in 0..BLOCK {
-            for (start, gain) in [
-                (LOWER_EDGE, lower_gain),
-                (UPPER_EDGE - MAIN_PARTITIONS * PARTITION, upper_gain),
-            ] {
-                for p in 0..MAIN_PARTITIONS {
-                    for k in 1..PARTITION {
-                        let c = self.bins[Self::at(start + p * PARTITION + k, symbol)];
-                        self.soft[out] = soft(c.re, gain);
-                        self.soft[out + 1] = soft(c.im, gain);
-                        out += 2;
-                    }
-                }
-            }
-        }
+        [gain(lower_error), gain(upper_error)]
     }
+}
+
+/// The data subcarriers of partitions `first..first + count` of both sidebands, lowest
+/// frequency first, each with whether it is in the upper sideband.
+pub fn data_carriers(first: usize, count: usize) -> impl Iterator<Item = (usize, bool)> {
+    let lower = (first..first + count)
+        .flat_map(|p| (1..PARTITION).map(move |k| (LOWER_EDGE + p * PARTITION + k, false)));
+    let upper = (first..first + count)
+        .rev()
+        .flat_map(|p| (1..PARTITION).map(move |k| (UPPER_EDGE - (p + 1) * PARTITION + k, true)));
+    lower.chain(upper)
 }
 
 impl Sync {
@@ -426,7 +432,7 @@ fn half_turn(a: f32, b: f32) -> f32 {
 
 /// The reference block's fixed bits as transmitted, before differential coding; `None`
 /// where the block carries data.
-fn needle(id: usize) -> [Option<u8>; BLOCK] {
+pub fn needle(id: usize) -> [Option<u8>; BLOCK] {
     let id_high = (id >> 1) as u8;
     let id_low = id_high ^ (id & 1) as u8;
     let fixed: [i8; BLOCK] = [
@@ -483,10 +489,14 @@ mod tests {
     }
 
     #[test]
-    fn hybrid_modes_use_ten_partitions_and_extended_ones_more() {
-        assert_eq!(partitions(1), 10);
-        assert_eq!(partitions(2), 11);
-        assert_eq!(partitions(3), 12);
-        assert_eq!(partitions(5), 14);
+    fn data_subcarriers_rise_in_frequency_across_both_sidebands() {
+        let main: Vec<(usize, bool)> = data_carriers(0, MAIN_PARTITIONS).collect();
+        assert_eq!(main.len(), 2 * MAIN_PARTITIONS * DATA_CARRIERS);
+        assert!(main.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert_eq!(main[0], (LOWER_EDGE + 1, false));
+        assert_eq!(main[main.len() - 1], (UPPER_EDGE - 1, true));
+        let extended: Vec<usize> = data_carriers(MAIN_PARTITIONS, 2).map(|(c, _)| c).collect();
+        assert_eq!(extended[0], LOWER_EDGE + MAIN_PARTITIONS * PARTITION + 1);
+        assert_eq!(extended[36], UPPER_EDGE - 12 * PARTITION + 1);
     }
 }

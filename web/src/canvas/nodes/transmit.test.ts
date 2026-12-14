@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { EncoderDescriptor, PatchNode, TransmitStatus } from "../../lib/types";
 import {
   encoderSettings,
+  maskText,
+  overMask,
   tooWide,
   transmitStatusOf,
   withEncoderSettings,
@@ -75,6 +77,20 @@ describe("tooWide", () => {
     expect(tooWide(status("tx", { occupied_hz: 12_500, channel_hz: 12_500 }))).toBe(false);
     expect(tooWide(status("tx", { occupied_hz: 900_000 }))).toBe(false);
     expect(tooWide(status("tx", { channel_hz: 12_500 }))).toBe(false);
+  });
+});
+
+describe("emission mask readout", () => {
+  it("shows headroom, warns and says where once over, and stays empty until judged", () => {
+    const clean = status("tx", { mask: { margin_db: 14.24, offset_hz: 6_300 } });
+    expect(overMask(clean)).toBe(false);
+    expect(maskText(clean)).toBe("+14.2 dB");
+    const over = status("tx", { mask: { margin_db: -3.04, offset_hz: 7_500 } });
+    expect(overMask(over)).toBe(true);
+    expect(maskText(over)).toMatch(/^-3\.0 dB @ \+7\.5/);
+    expect(overMask(status("tx"))).toBe(false);
+    expect(maskText(status("tx"))).toBe("");
+    expect(maskText(null)).toBe("");
   });
 });
 

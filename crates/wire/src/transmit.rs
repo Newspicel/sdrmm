@@ -206,6 +206,15 @@ pub enum TransmitPhase {
     OnAir,
 }
 
+/// The worst the latest transmission came to its mode's emission mask.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct MaskReport {
+    /// How far below the mask it stayed; negative once over it.
+    pub margin_db: f64,
+    /// Where, from the carrier.
+    pub offset_hz: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct TransmitStatus {
     pub node: String,
@@ -227,6 +236,9 @@ pub struct TransmitStatus {
     /// The width the encoder's mode is meant to stay inside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_hz: Option<f64>,
+    /// The latest transmission against the encoder's emission mask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<MaskReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
