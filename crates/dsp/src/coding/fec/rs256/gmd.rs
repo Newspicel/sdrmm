@@ -14,7 +14,8 @@ impl ReedSolomon {
 
     /// [`Self::decode_gmd`] with the symbols at `known` always erased, as punctured ones are, at
     /// most `most` others erased by reliability, and a trial kept only when `accept` takes its
-    /// codeword, as a CRC does. More erasures need a stronger `accept`.
+    /// codeword, as a CRC does. More erasures need a stronger `accept`. Symbols are ranked by
+    /// reliability only once errors alone fail, so a clean word costs one plain decode.
     pub fn decode_gmd_with(
         &self,
         word: &mut [u8],
@@ -27,27 +28,40 @@ impl ReedSolomon {
         if len >= SIZE || reliability.len() < len || known.len() > len {
             return None;
         }
+        let mut trial = [0u8; SIZE];
+        let trial = &mut trial[..len];
+        if known.is_empty()
+            && let Some(count) = self.attempt(word, trial, &[], &mut accept)
+        {
+            return Some(count);
+        }
         let mut erasures = [0usize; SIZE];
         erasures[..known.len()].copy_from_slice(known);
         let weakest = weakest(reliability, len, known, most, &mut erasures[known.len()..]);
-        let mut trial = [0u8; SIZE];
-        let trial = &mut trial[..len];
-        for extra in (0..=weakest).step_by(2) {
-            trial.copy_from_slice(word);
-            let erased = &erasures[..known.len() + extra];
-            let repaired = if erased.is_empty() {
-                self.decode(trial)
-            } else {
-                self.decode_with_erasures(trial, erased)
-            };
-            if let Some(count) = repaired
-                && accept(trial)
-            {
-                word.copy_from_slice(trial);
-                return Some(count);
-            }
-        }
-        None
+        let first = if known.is_empty() { 2 } else { 0 };
+        (first..=weakest).step_by(2).find_map(|extra| {
+            self.attempt(word, trial, &erasures[..known.len() + extra], &mut accept)
+        })
+    }
+
+    /// One trial of `word` with `erased` symbols erased, kept in `word` when `accept` takes it.
+    fn attempt(
+        &self,
+        word: &mut [u8],
+        trial: &mut [u8],
+        erased: &[usize],
+        accept: &mut impl FnMut(&[u8]) -> bool,
+    ) -> Option<u32> {
+        trial.copy_from_slice(word);
+        let count = if erased.is_empty() {
+            self.decode(trial)
+        } else {
+            self.decode_with_erasures(trial, erased)
+        }?;
+        accept(trial).then(|| {
+            word.copy_from_slice(trial);
+            count
+        })
     }
 }
 
@@ -101,6 +115,25 @@ mod tests {
         assert_eq!(code.decode(&mut hard), None);
         assert_eq!(code.decode_gmd(&mut word, &reliability), Some(10));
         assert_eq!(word, clean);
+    }
+
+    #[test]
+    fn errors_alone_come_first_whatever_the_reliability() {
+        let (code, clean) = sent();
+        let mut word = clean.clone();
+        let mut reliability = vec![0.1; word.len()];
+        for at in [3, 19, 44] {
+            word[at] ^= 0x5A;
+            reliability[at] = 1.0;
+        }
+        let mut trials = 0;
+        let fixed = code.decode_gmd_with(&mut word, &reliability, &[], PARITY / 2, |_| {
+            trials += 1;
+            true
+        });
+        assert_eq!(fixed, Some(3));
+        assert_eq!(word, clean);
+        assert_eq!(trials, 1);
     }
 
     #[test]

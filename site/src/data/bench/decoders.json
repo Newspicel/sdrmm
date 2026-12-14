@@ -14,18 +14,18 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 76.83028957336143
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 79.99616018431118
         },
         {
           "tool": "dump1090-fa",
           "version": "11.1",
-          "value": 76.7571633622708
+          "value": 81.71603677221654
         },
         {
           "tool": "readsb",
           "version": "3.16.22",
-          "value": 128.05654977237955
+          "value": 137.00976194553846
         }
       ]
     },
@@ -39,7 +39,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 67.7579365079365
         },
         {
@@ -63,13 +63,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 211.6666960549211
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 226.97613897355492
         },
         {
           "tool": "AIS-catcher",
           "version": "0.70",
-          "value": 148.71284875875278
+          "value": 149.7136650868852
         }
       ]
     },
@@ -83,7 +83,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 54.166666666666664
         },
         {
@@ -102,18 +102,18 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 992.5817558969472
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 1008.7551783199134
         },
         {
           "tool": "Dire Wolf",
           "version": "1.8.1",
-          "value": 33.27870764954813
+          "value": 34.022316782215405
         },
         {
           "tool": "multimon-ng",
           "version": "1.6.2",
-          "value": 6866.3057218137
+          "value": 7304.324932968941
         }
       ]
     },
@@ -127,7 +127,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 81.25
         },
         {
@@ -151,13 +151,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 979.4127663371007
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 1003.6755564624132
         },
         {
           "tool": "multimon-ng",
           "version": "1.6.2",
-          "value": 18210.58647408078
+          "value": 18645.114853234776
         }
       ]
     },
@@ -171,7 +171,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 77.08333333333333
         },
         {
@@ -190,13 +190,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 775.9851925809418
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 802.8229288204276
         },
         {
           "tool": "multimon-ng",
           "version": "1.6.2",
-          "value": 4810.578120573257
+          "value": 4905.842545352054
         }
       ]
     },
@@ -210,7 +210,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 93.75
         },
         {
@@ -229,13 +229,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 446.90007761164674
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 459.8215585805006
         },
         {
           "tool": "multimon-ng",
           "version": "1.6.2",
-          "value": 3496.4627451893048
+          "value": 3936.801217784363
         }
       ]
     },
@@ -249,7 +249,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 70.83333333333333
         },
         {
@@ -268,7 +268,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 2.0
         },
         {
@@ -287,13 +287,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 2722.9804900550766
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 2913.0300156754433
         },
         {
           "tool": "acarsdec",
           "version": "3.7",
-          "value": 4244.205718152651
+          "value": 4260.6037447455155
         }
       ]
     },
@@ -307,13 +307,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 54.166666666666664
         },
         {
           "tool": "acarsdec",
           "version": "3.7",
-          "value": 53.125
+          "value": 31.25
         }
       ]
     },
@@ -327,7 +327,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 21.0
         },
         {
@@ -347,13 +347,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 44.251703690592116
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 46.39194388430459
         },
         {
           "tool": "ft8_lib",
           "version": "9fec6ca",
-          "value": 1262.838861761682
+          "value": 1305.028710631747
         }
       ]
     },
@@ -367,7 +367,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 55.8531746031746
         },
         {
@@ -387,7 +387,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 6.0
         },
         {
@@ -406,13 +406,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 568.8155253178844
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 677.3957895203133
         },
         {
           "tool": "dsd-fme",
           "version": "4fe32db",
-          "value": 32.86156582139416
+          "value": 32.53861834221005
         }
       ]
     },
@@ -426,7 +426,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 90.625
         },
         {
@@ -445,13 +445,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 597.1129510094132
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 747.7702702703812
         },
         {
           "tool": "dsd-fme",
           "version": "4fe32db",
-          "value": 40.91405886607451
+          "value": 40.430807613162195
         }
       ]
     },
@@ -465,7 +465,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 66.66666666666667
         },
         {
@@ -484,13 +484,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 491.24813105900057
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 518.3309019355021
         },
         {
           "tool": "dsd-fme",
           "version": "4fe32db",
-          "value": 51.498855623121344
+          "value": 50.12438361827269
         }
       ]
     },
@@ -504,7 +504,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 83.33333333333333
         },
         {
@@ -523,13 +523,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 544.1051610926155
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 530.0761079705143
         },
         {
           "tool": "dsd-fme",
           "version": "4fe32db",
-          "value": 53.699343177489176
+          "value": 49.53020563936076
         }
       ]
     },
@@ -543,7 +543,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 94.27083333333333
         },
         {
@@ -562,13 +562,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 440.5670561492115
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 586.7391207969374
         },
         {
           "tool": "dsd-fme",
           "version": "4fe32db",
-          "value": 62.379766336795115
+          "value": 61.768992688428426
         }
       ]
     },
@@ -582,7 +582,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 98.4375
         },
         {
@@ -601,13 +601,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 181.21039290240816
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 194.10984057808557
         },
         {
           "tool": "dsd-fme",
           "version": "4fe32db",
-          "value": 59.21430006191614
+          "value": 58.2610418630892
         }
       ]
     },
@@ -621,7 +621,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 96.61458333333333
         },
         {
@@ -640,13 +640,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 585.5152396224909
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 731.5432052530335
         },
         {
           "tool": "dsd-fme",
           "version": "4fe32db",
-          "value": 50.93112855718681
+          "value": 46.089099877937166
         }
       ]
     },
@@ -660,7 +660,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 100.0
         },
         {
@@ -679,13 +679,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 345.0177506634955
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 346.59104680191
         },
         {
           "tool": "multimon-ng",
           "version": "1.6.2",
-          "value": 3538.2693939112446
+          "value": 3595.373784782385
         }
       ]
     },
@@ -699,7 +699,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 66.66666666666667
         },
         {
@@ -718,13 +718,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 95.52933331964546
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 105.66631561410286
         },
         {
           "tool": "dump978-fa",
           "version": "11.1",
-          "value": 85.53181672890099
+          "value": 84.57122718937126
         }
       ]
     },
@@ -738,7 +738,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 61.666666666666664
         },
         {
@@ -757,13 +757,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 3657.163248554318
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 3095.3878808311924
         },
         {
           "tool": "minimodem",
           "version": "0.24",
-          "value": 2068.6361029367567
+          "value": 2061.5699063012094
         }
       ]
     },
@@ -777,7 +777,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 30.833333333333332
         },
         {
@@ -796,13 +796,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 3865.8086135333097
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 4248.409775694995
         },
         {
           "tool": "multimon-ng",
           "version": "1.6.2",
-          "value": 7980.713799067176
+          "value": 7019.452383148532
         }
       ]
     },
@@ -816,7 +816,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 36.458333333333336
         },
         {
@@ -836,13 +836,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 210.65797702511537
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 193.73157279766565
         },
         {
           "tool": "redsea",
           "version": "1.3.1",
-          "value": 334.17224490643076
+          "value": 324.24271593804593
         }
       ]
     },
@@ -856,7 +856,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 71.52777777777777
         },
         {
@@ -875,7 +875,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 20.0
         },
         {
@@ -894,13 +894,13 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
-          "value": 343.1287719829522
+          "version": "2.5.3-6-gbd82c00f-dirty",
+          "value": 360.6138107417165
         },
         {
           "tool": "rtl_433",
           "version": "25.12",
-          "value": 332.64131357923304
+          "value": 333.08485395711085
         }
       ]
     },
@@ -914,7 +914,7 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.5.3-4-gb1efee1e-dirty",
+          "version": "2.5.3-6-gbd82c00f-dirty",
           "value": 62.291666666666664
         },
         {

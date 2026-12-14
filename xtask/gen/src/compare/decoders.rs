@@ -24,7 +24,7 @@ use noise::Tally;
 use ours::FrontEnd;
 use signals::{INPUT, Reference, SIGNALS, Show, Signal};
 
-const RUNS: usize = 3;
+const RUNS: usize = 5;
 
 #[derive(Args)]
 pub struct Scope {
@@ -125,7 +125,7 @@ fn measure(
     );
     let mut decoders = Vec::new();
     let keys = ours::decode(&fixture, signal, 1)?.keys;
-    let cpu = median((0..RUNS).map(|_| Ok(ours::decode(&fixture, signal, loops)?.cpu_seconds)))?;
+    let cpu = fastest((0..RUNS).map(|_| Ok(ours::decode(&fixture, signal, loops)?.cpu_seconds)))?;
     record(
         &mut decodes,
         &mut speed,
@@ -145,7 +145,7 @@ fn measure(
         let ready = programs::prepare(root, reference.program)?;
         let inputs = Inputs::write(work, &fixture, &front, signal, reference, loops)?;
         let keys = invoke(&ready.binary, reference, &inputs.once)?.keys;
-        let cpu = median(
+        let cpu = fastest(
             (0..RUNS).map(|_| Ok(invoke(&ready.binary, reference, &inputs.looped)?.cpu_seconds)),
         )?;
         let name = reference.program.name;
@@ -411,11 +411,15 @@ fn count(signal: &Signal, keys: &[String]) -> usize {
     }
 }
 
-fn median(runs: impl Iterator<Item = Result<f64>>) -> Result<f64> {
-    let mut values = runs.collect::<Result<Vec<_>>>()?;
-    ensure!(!values.is_empty(), "nothing was measured");
-    values.sort_by(f64::total_cmp);
-    let value = values[values.len() / 2];
+/// The run that used the least CPU time. On a chip with performance and efficiency cores a
+/// run lands on either, so its time takes one of two values; a median of few runs flips
+/// between them, the fastest does not.
+fn fastest(runs: impl Iterator<Item = Result<f64>>) -> Result<f64> {
+    let values = runs.collect::<Result<Vec<_>>>()?;
+    let value = values
+        .into_iter()
+        .min_by(f64::total_cmp)
+        .context("nothing was measured")?;
     ensure!(value > 0.0, "a run used no measurable CPU time");
     Ok(value)
 }
@@ -466,9 +470,10 @@ mod tests {
     }
 
     #[test]
-    fn the_median_run_is_reported() {
+    fn the_fastest_run_is_reported() {
         let runs = [3.0, 1.0, 2.0].map(Ok);
-        assert_eq!(median(runs.into_iter()).expect("median"), 2.0);
-        assert!(median([0.0].map(Ok).into_iter()).is_err());
+        assert_eq!(fastest(runs.into_iter()).expect("fastest"), 1.0);
+        assert!(fastest([0.0].map(Ok).into_iter()).is_err());
+        assert!(fastest(std::iter::empty()).is_err());
     }
 }
