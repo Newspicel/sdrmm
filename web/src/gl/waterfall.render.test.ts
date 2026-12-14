@@ -14,9 +14,9 @@ function canvas() {
   return { element: element as unknown as HTMLCanvasElement, context };
 }
 
-function harness() {
+function harness(options: { separateCanvases?: boolean } = {}) {
   const draw = vi.fn();
-  const uniform3fv = vi.fn();
+  const viewport = vi.fn();
   const texSubImage2D = vi.fn();
   const callbacks = new Map<number, FrameRequestCallback>();
   const observers: IntersectionObserverCallback[] = [];
@@ -24,12 +24,14 @@ function harness() {
   const listeners = new Map<string, EventListener>();
   const windowListeners = new Map<string, EventListener>();
   let next = 0;
+  let created = 0;
+  const ringDraws: ReturnType<typeof vi.fn>[] = [];
   const gl = new Proxy(
-    { drawArrays: draw, uniform3fv, texSubImage2D },
+    { drawArrays: draw, viewport, texSubImage2D },
     {
       get(target, name) {
         if (name === "drawArrays") return target.drawArrays;
-        if (name === "uniform3fv") return target.uniform3fv;
+        if (name === "viewport") return target.viewport;
         if (name === "texSubImage2D") return target.texSubImage2D;
         if (name === "getExtension") return () => null;
         if (String(name).toUpperCase() === name) return 1;
@@ -61,7 +63,18 @@ function harness() {
       disconnect() {}
     },
   );
-  vi.stubGlobal("document", { createElement: () => shared });
+  vi.stubGlobal("document", {
+    createElement: () => {
+      created += 1;
+      if (!options.separateCanvases || created === 1) {
+        return shared;
+      }
+      const drawImage = vi.fn();
+      ringDraws.push(drawImage);
+      const ctx = { drawImage };
+      return { width: 0, height: 0, getContext: () => ctx };
+    },
+  });
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
     callbacks.set(++next, callback);
     return next;
@@ -79,8 +92,9 @@ function harness() {
   );
   return {
     draw,
-    uniform3fv,
+    viewport,
     texSubImage2D,
+    ringDraws,
     canvas,
     pendingFrames: () => callbacks.size,
     frame() {
@@ -186,9 +200,70 @@ describe("waterfall repainting", () => {
     view.setColormap([red, red, red, red, red]);
     h.visible(0, true);
     h.frame();
-    expect(Array.from(h.uniform3fv.mock.lastCall?.[1] ?? [])).toEqual([
-      1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0,
-    ]);
+    const lut = h.texSubImage2D.mock.calls
+      .map((call) => call[8])
+      .findLast((data) => data instanceof Uint8Array && data.length === 256 * 4) as Uint8Array;
+    expect([...lut.subarray(0, 8)]).toEqual([255, 0, 0, 255, 255, 0, 0, 255]);
+  });
+
+  it("uploads only dirty rows after the first paint", () => {
+    const h = harness();
+    const view = attachWaterfall(h.canvas().element);
+    views.push(view);
+    h.visible(0, true);
+    view.pushRow(new Uint8Array(8), { signal: 0.1, spanDb: 60, at: 5 });
+    h.frame();
+    h.texSubImage2D.mockClear();
+
+    view.pushRow(new Uint8Array(8), { signal: 0.25, spanDb: 80, at: 10 });
+    h.frame();
+    const rowUpload = h.texSubImage2D.mock.calls.find((call) => call[8] instanceof Float32Array);
+    expect(rowUpload?.[3]).toBe(1);
+    expect(rowUpload?.[5]).toBe(1);
+    const uploaded = rowUpload?.[8] as Float32Array | undefined;
+    expect(uploaded ? [...uploaded] : []).toEqual([0, 0.25, 80, 0]);
+  });
+
+  it("renders only newly pushed rows into the ring cache", () => {
+    const h = harness({ separateCanvases: true });
+    const surface = h.canvas();
+    const view = attachWaterfall(surface.element);
+    views.push(view);
+    h.visible(0, true);
+    view.pushRow(new Uint8Array(8));
+    h.frame();
+    expect(h.viewport).toHaveBeenLastCalledWith(0, 0, 640, 120);
+
+    view.pushRow(new Uint8Array(8));
+    h.frame();
+    expect(h.viewport).toHaveBeenLastCalledWith(0, 0, 640, 1);
+
+    view.pushRow(new Uint8Array(8));
+    view.pushRow(new Uint8Array(8));
+    h.frame();
+    expect(h.viewport).toHaveBeenLastCalledWith(0, 0, 640, 2);
+
+    view.setWindow(0.2, 0.5);
+    h.frame();
+    expect(h.viewport).toHaveBeenLastCalledWith(0, 0, 640, 120);
+
+    view.pushRow(new Uint8Array(8));
+    h.frame();
+    expect(h.viewport).toHaveBeenLastCalledWith(0, 0, 640, 1);
+  });
+
+  it("skips scheduling frames for off-screen pushes", () => {
+    const h = harness();
+    const view = attachWaterfall(h.canvas().element);
+    views.push(view);
+    h.frame();
+    expect(h.pendingFrames()).toBe(0);
+    view.pushRow(new Uint8Array(8));
+    expect(h.pendingFrames()).toBe(0);
+    h.visible(0, true);
+    expect(h.pendingFrames()).toBe(1);
+    h.frame();
+    expect(h.draw).toHaveBeenCalledTimes(1);
   });
 
   it("keeps unchanged plots intact when another plot resizes", () => {

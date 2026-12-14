@@ -251,8 +251,9 @@ export function spectrumListener(
 ): (frame: SpectrumFrame) => void {
   let count = 0;
   return (frame) => {
-    const action = retuneAction(state.key, frameKeyOf(frame));
-    state.key = frameKeyOf(frame);
+    const key = frameKeyOf(frame);
+    const action = retuneAction(state.key, key);
+    state.key = key;
     state.frame = frame;
     const held = live.current.range;
     const window = held ?? frameWindow(frame);
@@ -285,7 +286,12 @@ export function spectrumListener(
       state.row = waterfallRow(frame, db, state.liveDb, held, state.row);
       state.renderer?.pushRow(state.row, rowLevel(window, frame.floorDb, Date.now()));
     }
-    state.traces = accumulateTraces(state.traces, db);
+    const modes = live.current.modes;
+    if (modes.length > 0) {
+      state.traces = accumulateTraces(state.traces, db, modes);
+    } else if (state.traces !== null) {
+      state.traces = null;
+    }
     density.current?.add(db, live.current.view, window);
     state.loop?.invalidate();
     count += 1;

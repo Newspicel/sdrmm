@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  COLORMAP_GLSL,
   COLORMAPS,
   DEFAULT_CUSTOM,
   hexToRgb,
-  paletteIndex,
+  LUT_SIZE,
+  paletteLut,
   rgbToHex,
   sampleColormap,
   samplePalette,
@@ -48,19 +48,32 @@ describe("sampleColormap", () => {
   });
 });
 
-describe("COLORMAP_GLSL", () => {
-  it("branches on each polynomial ramp's index", () => {
-    for (const map of ["magma", "inferno", "plasma", "viridis"] as const) {
-      expect(COLORMAP_GLSL).toContain(`if (uMap == ${COLORMAPS.indexOf(map)}) { return poly(t,`);
+describe("paletteLut", () => {
+  it("fills 256 opaque RGBA entries matching samplePalette", () => {
+    for (const map of COLORMAPS) {
+      const lut = paletteLut(map);
+      expect(lut.length).toBe(LUT_SIZE * 4);
+      for (const index of [0, 64, 128, 255]) {
+        const [r, g, b] = sampleColormap(map, index / (LUT_SIZE - 1));
+        expect([
+          lut[index * 4],
+          lut[index * 4 + 1],
+          lut[index * 4 + 2],
+          lut[index * 4 + 3],
+        ]).toEqual([Math.round(r * 255), Math.round(g * 255), Math.round(b * 255), 255]);
+      }
     }
-    expect(COLORMAP_GLSL).toContain(
-      `if (uMap == ${COLORMAPS.indexOf("gray")}) { return vec3(t); }`,
-    );
   });
 
-  it("declares one array entry per classic stop", () => {
-    expect(COLORMAP_GLSL).toContain("const vec3 CLASSIC[15] = vec3[15](");
-    expect(COLORMAP_GLSL).toContain("vec3(0.00000000, 0.00000000, 0.12549000)");
+  it("writes into a caller buffer and supports custom stops", () => {
+    const out = new Uint8Array(LUT_SIZE * 4);
+    const stops = [
+      [1, 0, 0],
+      [0, 0, 1],
+    ] as const;
+    expect(paletteLut(stops, out)).toBe(out);
+    expect([...out.subarray(0, 4)]).toEqual([255, 0, 0, 255]);
+    expect([...out.subarray((LUT_SIZE - 1) * 4, LUT_SIZE * 4)]).toEqual([0, 0, 255, 255]);
   });
 });
 
@@ -81,10 +94,10 @@ describe("samplePalette", () => {
     expect(samplePalette(stops, 2)).toEqual([1, 1, 1]);
   });
 
-  it("gives custom stops the index after every named ramp", () => {
-    expect(paletteIndex(DEFAULT_CUSTOM)).toBe(COLORMAPS.length);
-    expect(paletteIndex("gray")).toBe(COLORMAPS.indexOf("gray"));
-    expect(COLORMAP_GLSL).toContain(`if (uMap == ${COLORMAPS.length}) { return custom(t); }`);
+  it("produces an opaque LUT for custom stops", () => {
+    const lut = paletteLut(DEFAULT_CUSTOM);
+    expect(lut.length).toBe(LUT_SIZE * 4);
+    expect(lut[3]).toBe(255);
   });
 });
 

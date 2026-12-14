@@ -36,6 +36,8 @@ export function dequantize(frame: SpectrumFrame, out: Float32Array | null): Floa
   return db;
 }
 
+const requantLut = new Uint8Array(256);
+
 export function requantize(
   bins: Uint8Array,
   from: DbWindow,
@@ -50,6 +52,16 @@ export function requantize(
   }
   const step = (from.max - from.min) / 255;
   const scale = 255 / span;
+  if (bins.length >= 256) {
+    for (let b = 0; b < 256; b++) {
+      const db = from.min + b * step;
+      requantLut[b] = Math.min(255, Math.max(0, Math.round((db - to.min) * scale)));
+    }
+    for (let i = 0; i < bins.length; i++) {
+      dst[i] = requantLut[bins[i] ?? 0] ?? 0;
+    }
+    return dst;
+  }
   for (let i = 0; i < bins.length; i++) {
     const db = from.min + (bins[i] ?? 0) * step;
     dst[i] = Math.min(255, Math.max(0, Math.round((db - to.min) * scale)));
@@ -67,6 +79,7 @@ export function requantizeHistory(
   to: DbWindow,
 ): Uint8Array {
   const out = new Uint8Array(history.rows.length);
+  const from: DbWindow = { min: 0, max: 0 };
   for (let row = 0; row < history.count; row++) {
     const meta = history.meta[row];
     const at = row * history.bins;
@@ -75,7 +88,9 @@ export function requantizeHistory(
       out.set(bins, at);
       continue;
     }
-    out.set(requantize(bins, { min: meta.dbMin, max: meta.dbMax }, to, null), at);
+    from.min = meta.dbMin;
+    from.max = meta.dbMax;
+    requantize(bins, from, to, out.subarray(at, at + history.bins));
   }
   return out;
 }
@@ -90,24 +105,43 @@ export function newTraceState(bins: number): TraceState {
   };
 }
 
-export function accumulateTraces(state: TraceState | null, db: Float32Array): TraceState {
+export function accumulateTraces(
+  state: TraceState | null,
+  db: Float32Array,
+  modes: readonly TraceMode[] = TRACE_MODES,
+): TraceState {
   const next = state !== null && state.peak.length === db.length ? state : newTraceState(db.length);
+  const wantPeak = modes.includes("peak");
+  const wantMin = modes.includes("min");
+  const wantAverage = modes.includes("average");
   const first = next.frames === 0;
   const alpha = 1 / Math.min(next.frames + 1, AVERAGE_FRAMES);
-  for (let i = 0; i < db.length; i++) {
-    const level = db[i] ?? Number.NEGATIVE_INFINITY;
-    if (level > (next.peak[i] ?? Number.NEGATIVE_INFINITY)) {
-      next.peak[i] = level;
+  if (wantAverage) {
+    for (let i = 0; i < db.length; i++) {
+      const level = db[i] ?? Number.NEGATIVE_INFINITY;
+      if (wantPeak && level > (next.peak[i] ?? Number.NEGATIVE_INFINITY)) {
+        next.peak[i] = level;
+      }
+      if (wantMin && level < (next.min[i] ?? Number.POSITIVE_INFINITY)) {
+        next.min[i] = level;
+      }
+      const power = 10 ** (level / 10);
+      const held = first
+        ? power
+        : (next.power[i] ?? power) + alpha * (power - (next.power[i] ?? power));
+      next.power[i] = held;
+      next.average[i] = 10 * Math.log10(held);
     }
-    if (level < (next.min[i] ?? Number.POSITIVE_INFINITY)) {
-      next.min[i] = level;
+  } else {
+    for (let i = 0; i < db.length; i++) {
+      const level = db[i] ?? Number.NEGATIVE_INFINITY;
+      if (wantPeak && level > (next.peak[i] ?? Number.NEGATIVE_INFINITY)) {
+        next.peak[i] = level;
+      }
+      if (wantMin && level < (next.min[i] ?? Number.POSITIVE_INFINITY)) {
+        next.min[i] = level;
+      }
     }
-    const power = 10 ** (level / 10);
-    const held = first
-      ? power
-      : (next.power[i] ?? power) + alpha * (power - (next.power[i] ?? power));
-    next.power[i] = held;
-    next.average[i] = 10 * Math.log10(held);
   }
   next.frames += 1;
   return next;

@@ -64,8 +64,22 @@ export function alignHistory(
   held: DbWindow | null,
 ): Uint8Array {
   const { rows, count, bins, meta } = history;
+  if (held === null) {
+    let identity = true;
+    for (let row = 0; row < count; row++) {
+      const key = meta[row];
+      if (key !== undefined && binShift(key, to, bins) !== 0) {
+        identity = false;
+        break;
+      }
+    }
+    if (identity) {
+      return rows.subarray(0, count * bins);
+    }
+  }
   const out = new Uint8Array(count * bins);
   let scratch: Uint8Array | null = null;
+  const from: DbWindow = { min: 0, max: 0 };
   for (let row = 0; row < count; row++) {
     const at = row * bins;
     const source = rows.subarray(at, at + bins);
@@ -80,7 +94,9 @@ export function alignHistory(
     }
     let placed = source;
     if (held !== null) {
-      scratch = requantize(source, { min: key.dbMin, max: key.dbMax }, held, scratch);
+      from.min = key.dbMin;
+      from.max = key.dbMax;
+      scratch = requantize(source, from, held, scratch);
       placed = scratch;
     }
     if (shift >= 0) {

@@ -77,6 +77,15 @@ describe("requantize", () => {
     );
     expect(Array.from(out)).toEqual([0, 0, 0]);
   });
+
+  it("matches scalar rounding across wide rows via its lookup table", () => {
+    const bins = Uint8Array.from({ length: 512 }, (_, i) => i & 255);
+    const out = requantize(bins, { min: -100, max: -20 }, { min: -100, max: 0 }, null);
+    expect(out[0]).toBe(0);
+    expect(out[159]).toBe(127);
+    expect(out[255]).toBe(204);
+    expect(out[256 + 159]).toBe(127);
+  });
 });
 
 describe("requantizeHistory", () => {
@@ -144,6 +153,13 @@ describe("accumulateTraces", () => {
     const wider = accumulateTraces(state, Float32Array.of(-50, -50, -50));
     expect(wider).not.toBe(state);
     expect(wider.frames).toBe(1);
+  });
+
+  it("updates only the requested trace modes", () => {
+    const state = accumulateTraces(null, Float32Array.of(-60, -30), ["peak"]);
+    expect(Array.from(traceOf(state, "peak"))).toEqual([-60, -30]);
+    expect(traceOf(state, "min")[0]).toBe(Number.POSITIVE_INFINITY);
+    expect(traceOf(state, "average")[0]).toBe(0);
   });
 });
 

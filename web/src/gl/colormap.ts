@@ -8,6 +8,7 @@ export type Rgb = readonly [number, number, number];
 export type Palette = Colormap | readonly Rgb[];
 
 export const CUSTOM_STOPS = 5;
+export const LUT_SIZE = 256;
 
 export const DEFAULT_CUSTOM: readonly Rgb[] = [
   [0.0, 0.0, 0.12549],
@@ -74,12 +75,39 @@ const POLYNOMIALS: Readonly<Partial<Record<Colormap, readonly Rgb[]>>> = {
   ],
 };
 
+const LUT_CACHE = new Map<Colormap, Uint8Array>();
+
 export function samplePalette(palette: Palette, t: number): Rgb {
   return typeof palette === "string" ? sampleColormap(palette, t) : sampleStops(palette, unit(t));
 }
 
-export function paletteIndex(palette: Palette): number {
-  return typeof palette === "string" ? COLORMAPS.indexOf(palette) : COLORMAPS.length;
+export function paletteLut(palette: Palette, out?: Uint8Array): Uint8Array {
+  if (typeof palette === "string") {
+    let cached = LUT_CACHE.get(palette);
+    if (cached === undefined) {
+      cached = buildLut(palette, new Uint8Array(LUT_SIZE * 4));
+      LUT_CACHE.set(palette, cached);
+    }
+    if (out !== undefined && out.length === cached.length) {
+      out.set(cached);
+      return out;
+    }
+    return cached;
+  }
+  const dst = out !== undefined && out.length === LUT_SIZE * 4 ? out : new Uint8Array(LUT_SIZE * 4);
+  return buildLut(palette, dst);
+}
+
+function buildLut(palette: Palette, out: Uint8Array): Uint8Array {
+  for (let i = 0; i < LUT_SIZE; i++) {
+    const [r, g, b] = samplePalette(palette, i / (LUT_SIZE - 1));
+    const at = i * 4;
+    out[at] = byte(r);
+    out[at + 1] = byte(g);
+    out[at + 2] = byte(b);
+    out[at + 3] = 255;
+  }
+  return out;
 }
 
 export function sampleColormap(map: Colormap, t: number): Rgb {
@@ -131,47 +159,3 @@ export function rgbToHex(rgb: Rgb): string {
 function byte(channel: number): number {
   return Math.round(unit(channel) * 255);
 }
-
-function glslVec3([r, g, b]: Rgb): string {
-  return `vec3(${r.toFixed(8)}, ${g.toFixed(8)}, ${b.toFixed(8)})`;
-}
-
-function glslPoly(map: Colormap, index: number): string {
-  const poly = POLYNOMIALS[map];
-  if (poly === undefined) {
-    return "";
-  }
-  return `  if (uMap == ${index}) { return poly(t, ${poly.map(glslVec3).join(", ")}); }`;
-}
-
-export const COLORMAP_GLSL = `
-const vec3 CLASSIC[${CLASSIC_STOPS.length}] = vec3[${CLASSIC_STOPS.length}](
-${CLASSIC_STOPS.map((stop) => `  ${glslVec3(stop)}`).join(",\n")}
-);
-
-vec3 poly(float t, vec3 c0, vec3 c1, vec3 c2, vec3 c3, vec3 c4, vec3 c5, vec3 c6) {
-  return clamp(c0 + t * (c1 + t * (c2 + t * (c3 + t * (c4 + t * (c5 + t * c6))))), 0.0, 1.0);
-}
-
-vec3 classic(float t) {
-  float x = t * ${(CLASSIC_STOPS.length - 1).toFixed(1)};
-  int i = min(int(floor(x)), ${CLASSIC_STOPS.length - 2});
-  return mix(CLASSIC[i], CLASSIC[i + 1], x - float(i));
-}
-
-uniform vec3 uCustom[${CUSTOM_STOPS}];
-
-vec3 custom(float t) {
-  float x = t * ${(CUSTOM_STOPS - 1).toFixed(1)};
-  int i = min(int(floor(x)), ${CUSTOM_STOPS - 2});
-  return mix(uCustom[i], uCustom[i + 1], x - float(i));
-}
-
-vec3 colormap(float t) {
-  t = clamp(t, 0.0, 1.0);
-  if (uMap == ${COLORMAPS.length}) { return custom(t); }
-${(["magma", "inferno", "plasma", "viridis"] as const).map((name) => glslPoly(name, COLORMAPS.indexOf(name))).join("\n")}
-  if (uMap == ${COLORMAPS.indexOf("gray")}) { return vec3(t); }
-  return classic(t);
-}
-`;

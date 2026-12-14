@@ -111,6 +111,18 @@ describe("alignHistory", () => {
     const aligned = alignHistory(past, { centerHz: 100e6, spanHz: 2e6 }, null);
     expect([...aligned]).toEqual([9, 9, 9, 9]);
   });
+
+  it("reuses the backing buffer when all rows already align", () => {
+    const past = history(
+      [
+        [1, 2, 3, 4],
+        [5, 6, 7, 8],
+      ],
+      [{}, {}],
+    );
+    const aligned = alignHistory(past, { centerHz: 100e6, spanHz: 2e6 }, null);
+    expect(aligned.buffer).toBe(past.rows.buffer);
+  });
 });
 
 describe("rowLevel", () => {
