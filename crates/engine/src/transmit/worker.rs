@@ -32,6 +32,10 @@ type Sample = Complex<f32>;
 const TICK: Duration = Duration::from_millis(5);
 const BLOCK_S: f64 = 0.02;
 const PREFILL_S: f64 = 0.06;
+/// What an encoder's burst must have in hand before it starts. An encoder runs its lead ahead
+/// of real time, so this fills at once; without it a start caught between two of its blocks
+/// leaves the radio dry until the next one arrives.
+const KEYED_PREFILL_S: f64 = 0.04;
 const TAIL_S: f64 = 0.005;
 const FEED_RING_S: f64 = 0.5;
 const FEED_RING_MIN: usize = 1 << 16;
@@ -290,10 +294,10 @@ impl AirTap {
             return false;
         }
         if keyed > 0 {
+            self.keyed.store(true, Ordering::Release);
             if self.samples.push_entire_slice(&block[..keyed]).is_err() {
                 self.shared.underruns.fetch_add(1, Ordering::Relaxed);
             }
-            self.keyed.store(true, Ordering::Release);
         }
         if keyed < block.len() {
             self.keyed.store(false, Ordering::Release);
@@ -408,7 +412,17 @@ impl Source {
 
     fn fill(&mut self, out: &mut [Sample], on_air: bool) -> usize {
         match self {
-            Self::Encoded { ring, streams, .. } => {
+            Self::Encoded {
+                ring,
+                rate,
+                keyed,
+                streams,
+            } => {
+                let prefill = (KEYED_PREFILL_S * *rate) as usize * *streams;
+                let begun = keyed.load(Ordering::Acquire) && ring.slots() < prefill;
+                if !on_air && begun && !ring.is_abandoned() {
+                    return 0;
+                }
                 let whole = ring.slots().min(out.len()) / *streams * *streams;
                 read(ring, &mut out[..whole])
             }

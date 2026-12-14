@@ -23,8 +23,14 @@ const THRESHOLD: f32 = 0.6;
 const SILENCE: f32 = 1e-12;
 /// How much of a stretch must repeat for it to be short training and not long.
 const STILL_SHORT: f32 = 0.5;
-/// How far past the first sign of a burst its frequency offset is read, to stand inside it.
-const SETTLE: usize = 24;
+/// How much of what is heard where the long training should stand must be that training. A
+/// narrow signal of someone else repeats like a short training and fits the long one hardly.
+const TRAINED: f32 = 0.2;
+/// How far inside the short training its frequency offset is read from, clear of both ends.
+const MARGIN: usize = 8;
+/// The stretches a long training symbol is matched in when its frequency offset is not known
+/// yet: each is short enough that the offset hardly turns it.
+const PART: usize = 16;
 const SEARCH_FROM: usize = 100;
 const SEARCH: usize = 200;
 /// How far into the guard each symbol is read, so a late echo stays inside it.
@@ -235,26 +241,12 @@ impl Demodulator {
         }
     }
 
-    /// How alike the stretch at `at` and the one a short period on are, and the power there.
-    fn sums(&self, at: usize) -> (Complex<f32>, f32) {
-        let mut alike = ZERO;
-        let mut power = 0.0;
-        for lane in &self.buffers {
-            let (now, later) = (&lane[at..at + WINDOW], &lane[at + SHORT_PERIOD..]);
-            for (a, b) in now.iter().zip(later) {
-                alike += a * b.conj();
-                power += b.norm_sqr();
-            }
-        }
-        (alike, power)
-    }
-
     /// Whether the stretch at `at` is still short training. Two paths that cancel leave every
     /// other long training symbol empty, and the long training then fits a symbol early as
     /// well as it fits in place; a symbol early is where the short training still runs.
     fn repeats(&self, at: usize) -> bool {
-        let (alike, power) = self.sums(at);
-        alike.norm() > STILL_SHORT * power
+        let repeat = Repeat::over(&self.buffers, at, WINDOW);
+        repeat.alike().norm() > STILL_SHORT * repeat.power()
     }
 
     /// Where a short training shows from the cursor on, moving the cursor past what holds none.
@@ -265,55 +257,85 @@ impl Demodulator {
             return None;
         }
         let mut at = self.cursor;
-        let (mut alike, mut power) = self.sums(at);
+        let mut repeat = Repeat::over(&self.buffers, at, WINDOW);
         loop {
-            if power > SILENCE && alike.norm() > THRESHOLD * power {
+            let power = repeat.power();
+            if power > SILENCE && repeat.alike().norm() > THRESHOLD * power {
                 return Some(at);
             }
             if at + span >= len {
                 self.cursor = at;
                 return None;
             }
-            for lane in &self.buffers {
-                let (old, new) = (at, at + WINDOW);
-                alike += new_minus_old(lane, new, old);
-                power += lane[new + SHORT_PERIOD].norm_sqr() - lane[old + SHORT_PERIOD].norm_sqr();
-            }
+            repeat.slide(&self.buffers, at);
             at += 1;
         }
     }
 
-    /// How well the long training fits when its first symbol is taken to start at `first`.
-    fn fit(&self, first: usize, reference: &[Complex<f32>; FFT]) -> f32 {
+    /// How well the long training fits when its first symbol is taken to start at `first`,
+    /// matched in stretches of `part`.
+    fn fit(&self, first: usize, reference: &[Complex<f32>; FFT], part: usize) -> f32 {
         let mut total = 0.0;
         for lane in &self.buffers {
             for symbol in 0..LONG_SYMBOLS {
                 let from = first + symbol * SYMBOL;
-                let matched: Complex<f32> = lane[from..from + FFT]
-                    .iter()
-                    .zip(reference)
-                    .map(|(a, b)| a * b)
-                    .sum();
-                total += matched.norm_sqr();
+                for (heard, known) in lane[from..from + FFT]
+                    .chunks(part)
+                    .zip(reference.chunks(part))
+                {
+                    let matched: Complex<f32> = heard.iter().zip(known).map(|(a, b)| a * b).sum();
+                    total += matched.norm_sqr();
+                }
             }
         }
         total
     }
 
+    /// The frequency offset, read off the short training that ends a guard before `first`.
+    /// Where the burst first showed says little: a radio's idle noise repeats now and then,
+    /// and a stretch read there is not the burst's.
+    fn offset(&self, first: usize) -> Option<f64> {
+        let end = first.checked_sub(CP + MARGIN)?;
+        let start = first.saturating_sub(SHORT + CP - MARGIN);
+        let span = end.checked_sub(start + SHORT_PERIOD)?;
+        if span < WINDOW / 2 {
+            return None;
+        }
+        let alike = Repeat::over(&self.buffers, start, span).alike();
+        Some(-f64::from(alike.arg()) / (TAU * SHORT_PERIOD as f64))
+    }
+
+    /// What is heard over the long training whose first symbol starts at `first`.
+    fn heard_over_training(&self, first: usize) -> f32 {
+        self.buffers
+            .iter()
+            .flat_map(|lane| {
+                (0..LONG_SYMBOLS).flat_map(move |symbol| {
+                    let from = first + symbol * SYMBOL;
+                    &lane[from..from + FFT]
+                })
+            })
+            .map(Complex::norm_sqr)
+            .sum()
+    }
+
     /// Reads the training and header of the burst whose short training shows at `origin`.
     fn head(&mut self, origin: usize) -> Option<Pending> {
-        let (alike, _) = self.sums(origin + SETTLE);
-        let offset = -f64::from(alike.arg()) / (TAU * SHORT_PERIOD as f64);
-        let mut reference = [ZERO; FFT];
-        for (index, (slot, sample)) in reference.iter_mut().zip(&self.long_time).enumerate() {
-            *slot = sample.conj() * turn(-offset * index as f64);
-        }
+        let mut reference = self.long_time.map(|sample| sample.conj());
         let from = origin + SEARCH_FROM;
         let first = (from..from + SEARCH)
             .filter(|&first| !self.repeats(first))
-            .map(|first| (first, self.fit(first, &reference)))
+            .map(|first| (first, self.fit(first, &reference, PART)))
             .max_by(|a, b| a.1.total_cmp(&b.1))?
             .0;
+        let offset = self.offset(first)?;
+        for (index, slot) in reference.iter_mut().enumerate() {
+            *slot *= turn(-offset * index as f64);
+        }
+        let known: f32 = reference.iter().map(Complex::norm_sqr).sum();
+        if self.fit(first, &reference, FFT) < TRAINED * known * self.heard_over_training(first) {
+            return None;
+        }
         let found = Pending {
             origin,
             first,
@@ -548,8 +570,65 @@ impl Demodulator {
     }
 }
 
-fn new_minus_old(lane: &[Complex<f32>], new: usize, old: usize) -> Complex<f32> {
-    lane[new] * lane[new + SHORT_PERIOD].conj() - lane[old] * lane[old + SHORT_PERIOD].conj()
+/// How alike a stretch and the one a short period on are, with what stands still taken out of
+/// both. A radio's own carrier leaks in at the centre and repeats like no training does; the
+/// short training has nothing there.
+struct Repeat {
+    span: usize,
+    alike: Complex<f32>,
+    power: f32,
+    now: [Complex<f32>; MAX_ANTENNAS],
+    later: [Complex<f32>; MAX_ANTENNAS],
+}
+
+impl Repeat {
+    fn over(lanes: &[Vec<Complex<f32>>], at: usize, span: usize) -> Self {
+        let mut repeat = Self {
+            span,
+            alike: ZERO,
+            power: 0.0,
+            now: [ZERO; MAX_ANTENNAS],
+            later: [ZERO; MAX_ANTENNAS],
+        };
+        for (index, lane) in lanes.iter().enumerate() {
+            let (now, later) = (&lane[at..at + span], &lane[at + SHORT_PERIOD..]);
+            for (a, b) in now.iter().zip(later) {
+                repeat.alike += a * b.conj();
+                repeat.power += b.norm_sqr();
+                repeat.now[index] += a;
+                repeat.later[index] += b;
+            }
+        }
+        repeat
+    }
+
+    /// Moves the stretch that starts at `at` one sample on.
+    fn slide(&mut self, lanes: &[Vec<Complex<f32>>], at: usize) {
+        for (index, lane) in lanes.iter().enumerate() {
+            let (old, new) = (lane[at], lane[at + self.span]);
+            let (old_later, new_later) =
+                (lane[at + SHORT_PERIOD], lane[at + self.span + SHORT_PERIOD]);
+            self.alike += new * new_later.conj() - old * old_later.conj();
+            self.power += new_later.norm_sqr() - old_later.norm_sqr();
+            self.now[index] += new - old;
+            self.later[index] += new_later - old_later;
+        }
+    }
+
+    fn alike(&self) -> Complex<f32> {
+        let still: Complex<f32> = self
+            .now
+            .iter()
+            .zip(&self.later)
+            .map(|(now, later)| now * later.conj())
+            .sum();
+        self.alike - still / self.span as f32
+    }
+
+    fn power(&self) -> f32 {
+        let still: f32 = self.later.iter().map(Complex::norm_sqr).sum();
+        self.power - still / self.span as f32
+    }
 }
 
 /// How far the separated symbols stand from the points they were taken for.

@@ -65,14 +65,24 @@ fn capabilities(per_stream: StreamScope) -> Capabilities {
         }],
         sample_rates: vec![1_200_000.0, 2_400_000.0],
         sample_rate_ranges: Vec::new(),
-        gains: vec![GainStage::new(
-            GainKind::Tuner,
-            Range {
-                min: 0.0,
-                max: 50.0,
-                step: Some(1.0),
-            },
-        )],
+        gains: vec![
+            GainStage::new(
+                GainKind::Tuner,
+                Range {
+                    min: 0.0,
+                    max: 50.0,
+                    step: Some(1.0),
+                },
+            ),
+            GainStage::new(
+                GainKind::Tx,
+                Range {
+                    min: -60.0,
+                    max: 0.0,
+                    step: Some(1.0),
+                },
+            ),
+        ],
         antennas: Vec::new(),
         bandwidths: Vec::new(),
         bandwidth_ranges: Vec::new(),
@@ -221,6 +231,29 @@ fn a_held_lane_refuses_a_device_retune() {
         }
         .to_string(),
         "Tuned by array-1"
+    );
+    engine.remove_device_set(ds).expect("closes");
+}
+
+#[test]
+fn a_held_lane_still_takes_the_transmit_gain() {
+    let engine = engine();
+    let ds = open(&engine, BANK);
+    hold(&engine, ds, 0);
+    let drive = |gains: Vec<GainValue>| DeviceSettings {
+        gains,
+        ..DeviceSettings::default()
+    };
+    engine
+        .patch_device(ds, drive(vec![GainValue::new(GainKind::Tx, -30.0)]))
+        .expect("how hard a radio sends is not the array's");
+    let both = drive(vec![
+        GainValue::new(GainKind::Tx, -20.0),
+        GainValue::new(GainKind::Tuner, 20.0),
+    ]);
+    assert_eq!(
+        held_by(engine.patch_device(ds, both)),
+        Some(ARRAY.to_owned())
     );
     engine.remove_device_set(ds).expect("closes");
 }

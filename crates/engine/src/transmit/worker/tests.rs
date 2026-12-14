@@ -165,6 +165,33 @@ fn a_burst_goes_out_at_the_set_level_and_ends_when_the_encoder_unkeys() {
     assert!(aired.samples.last().expect("samples").norm() < 1e-3);
 }
 
+#[test]
+fn a_burst_that_has_only_begun_waits_until_enough_of_it_is_in_hand() {
+    let mut rig = Rig::encoded(TransmitSettings::default());
+    let ones = vec![Sample::new(1.0, 0.0); 240];
+    let air = rig.air.as_mut().expect("an encoder feeds this rig");
+    assert!(air.push(&ones, ones.len()));
+    std::thread::sleep(Duration::from_millis(60));
+    let waiting = rig.status();
+    assert_eq!(
+        (waiting.bursts, waiting.samples),
+        (0, 0),
+        "a start the radio would run dry on"
+    );
+    let rest = vec![Sample::new(1.0, 0.0); 4_560];
+    let air = rig.air.as_mut().expect("an encoder feeds this rig");
+    assert!(air.push(&rest, rest.len()));
+    assert!(air.push(&[Sample::new(0.0, 0.0)], 0));
+    rig.until("sent the burst whole", |status| {
+        status.bursts == 1 && status.phase == TransmitPhase::Idle && status.samples > 0
+    });
+    rig.burst(240);
+    let short = rig.until("sent a burst shorter than the wait", |status| {
+        status.bursts == 2 && status.phase == TransmitPhase::Idle
+    });
+    assert_eq!(short.underruns, 0);
+}
+
 /// A carrier with a tone `spur_db` below it, `spur_hz` off.
 fn spurred(len: usize, spur_hz: f64, spur_db: f32) -> Vec<Sample> {
     let spur = 10f32.powf(spur_db / 20.0);
@@ -468,7 +495,7 @@ fn an_unchanged_radio_told_mid_burst_keeps_the_burst_whole() {
 fn an_encoder_that_lets_go_mid_burst_ends_it_and_disarms_with_the_reason() {
     let mut rig = Rig::encoded(TransmitSettings::default());
     let mut air = rig.air.take().expect("an encoder feeds this rig");
-    let block = vec![Sample::new(1.0, 0.0); 960];
+    let block = vec![Sample::new(1.0, 0.0); 2_400];
     assert!(air.push(&block, block.len()));
     rig.until("keyed", |status| status.phase == TransmitPhase::OnAir);
     drop(air);

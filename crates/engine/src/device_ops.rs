@@ -6,8 +6,8 @@ use std::{
 
 use sdrmm_device::DeviceError;
 use sdrmm_wire::{
-    AgcSetting, Capabilities, DeviceSetStatus, DeviceSettings, GainValue, RadioUse, ServerEvent,
-    StateScope, StreamScope, StreamSettings, Tuning,
+    AgcSetting, Capabilities, DeviceSetStatus, DeviceSettings, GainKind, GainValue, RadioUse,
+    ServerEvent, StateScope, StreamScope, StreamSettings, Tuning,
 };
 
 use crate::{
@@ -83,6 +83,23 @@ pub(crate) fn lane_setup(settings: &DeviceSettings, stream: u32, scope: StreamSc
         tuned: (lane.center_hz, lane.tuning),
         front_end: front_end(&lane),
     }
+}
+
+/// The settings without the transmit gain. An array holds what its lanes receive with; how
+/// hard the radio sends stays the operator's.
+fn receive_side(settings: &DeviceSettings, capabilities: &Capabilities) -> DeviceSettings {
+    let sends = |gain: &GainValue| {
+        capabilities
+            .gains
+            .iter()
+            .any(|stage| stage.kind == GainKind::Tx && stage.name == gain.stage)
+    };
+    let mut settings = settings.clone();
+    settings.gains.retain(|gain| !sends(gain));
+    for stream in &mut settings.streams {
+        stream.gains.retain(|gain| !sends(gain));
+    }
+    settings
 }
 
 fn reached(
@@ -919,14 +936,16 @@ impl Engine {
         }
         let mut delta = delta.clone();
         state.settings.carry_offset(&mut delta);
-        let mut after = state.settings.clone();
+        let delta = receive_side(&delta, &state.capabilities);
+        let before = receive_side(&state.settings, &state.capabilities);
+        let mut after = before.clone();
         after.merge_from(&delta);
         let scope = state.capabilities.per_stream;
         let change = |stream: u32| {
-            let now = lane_setup(&state.settings, stream, scope);
+            let now = lane_setup(&before, stream, scope);
             let next = [
                 lane_setup(&after, stream, scope),
-                reached(&state.settings, &delta, stream, scope),
+                reached(&before, &delta, stream, scope),
             ];
             LaneChange {
                 setup: next.iter().any(|lane| *lane != now),

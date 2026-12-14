@@ -252,6 +252,70 @@ fn noise_and_silence_hold_no_burst() {
 }
 
 #[test]
+fn a_narrow_signal_repeats_like_a_training_and_is_no_burst() {
+    let mut dice = Dice(11);
+    let narrow = |dice: &mut Dice| -> Vec<Sample> {
+        let mut held = Sample::new(0.0, 0.0);
+        (0..4_000_000)
+            .map(|_| {
+                held = held * 0.98 + dice.noise(0.1);
+                held + dice.noise(0.02)
+            })
+            .collect()
+    };
+    let lanes = [narrow(&mut dice), narrow(&mut dice)];
+    let (got, tally) = receive(&lanes, 4_096);
+    assert!(tally.detected > 1_000, "{tally:?}");
+    assert!(got.is_empty(), "{} bursts", got.len());
+    assert_eq!(tally.decoded + tally.failed, 0);
+}
+
+#[test]
+fn a_carrier_leak_at_the_centre_is_no_training() {
+    let mut dice = Dice(5);
+    let leak = |dice: &mut Dice| -> Vec<Sample> {
+        (0..30_000)
+            .map(|_| Sample::new(0.04, -0.03) + dice.noise(0.004))
+            .collect()
+    };
+    let (got, tally) = receive(&[leak(&mut dice), leak(&mut dice)], 4_096);
+    assert!(got.is_empty());
+    assert_eq!(tally, Tally::default());
+}
+
+#[test]
+fn a_burst_behind_a_stray_tone_reads_its_own_offset() {
+    const OFFSET_HZ: f64 = 40.0;
+    let payload = message(600);
+    let air = Air {
+        channel: square(),
+        noise: 0.000_2,
+        offset_hz: OFFSET_HZ,
+        lead: 900,
+    };
+    let wander = (300.0, 0.01, 200);
+    let neighbour = (RATE_HZ / 16.0 * 3.0 + 700.0, 0.02, 0);
+    for ((stray_hz, level, into), ahead) in [(wander, 57), (wander, 77), (neighbour, 57)] {
+        let mut lanes = air.carry(&sent(&payload, DIVERSITY));
+        for lane in &mut lanes {
+            let stray = lane.iter_mut().enumerate().take(air.lead + into);
+            for (n, sample) in stray.skip(air.lead - ahead) {
+                let turn = std::f64::consts::TAU * stray_hz / RATE_HZ * n as f64;
+                *sample += Sample::new(turn.cos() as f32, turn.sin() as f32) * level;
+            }
+        }
+        let (got, tally) = receive(&lanes, 4_096);
+        assert_eq!(got.len(), 1, "{stray_hz} Hz, {ahead} ahead: {tally:?}");
+        assert!(
+            (got[0].offset_hz - OFFSET_HZ).abs() < 10.0,
+            "{stray_hz} Hz, {ahead} ahead: read {} Hz",
+            got[0].offset_hz
+        );
+        assert_eq!(got[0].payload.as_deref(), Some(&payload[..]));
+    }
+}
+
+#[test]
 fn a_burst_has_the_length_it_says_and_a_level_that_leaves_headroom() {
     for (mode, len) in [(MULTIPLEX, 1), (DIVERSITY, 77), (MULTIPLEX, MAX_PAYLOAD)] {
         let streams = sent(&message(len), mode);
