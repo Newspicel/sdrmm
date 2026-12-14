@@ -176,6 +176,8 @@ function PortGlyph({ type }: { type: PortType }) {
         <circle cx="6" cy="6" r="4.5" {...common} />
       ) : type === "bearing" ? (
         <path d="M6 1 9.5 11 6 8.5 2.5 11Z" {...common} />
+      ) : type === "pointing" ? (
+        <path d="M4.5 1h3v3.5H11v3H7.5V11h-3V7.5H1v-3h3.5Z" {...common} />
       ) : type === "baseband" ? (
         <path d="M10.5 6 A4.5 4.5 0 0 1 1.5 6 Z" {...common} />
       ) : type === "audio" ? (

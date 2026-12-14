@@ -20,7 +20,7 @@ const WALKERS: [&str; 10] = [
     ".position_source(",
 ];
 
-const KIND_MATCHES: [&str; 8] = [
+const KIND_MATCHES: [&str; 10] = [
     "bearing_fix.rs",
     "calls/bindings.rs",
     "calls/tracker.rs",
@@ -29,6 +29,8 @@ const KIND_MATCHES: [&str; 8] = [
     "fusion_routes.rs",
     "monitor.rs",
     "satellites.rs",
+    "sky_maps.rs",
+    "spectrometers.rs",
 ];
 
 const MIGRATIONS: &str = "store/steps/";

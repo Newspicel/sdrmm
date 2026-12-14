@@ -756,26 +756,28 @@ fn duplicate_wires_and_self_wires_are_refused() {
     );
 }
 
-#[test]
-fn the_only_type_level_cycles_are_the_guarded_transforms() {
-    let catalog = PatchCatalog::build();
-    let reaches = |from: &NodeTypeInfo, to: &NodeTypeInfo| {
-        from.ports
-            .iter()
-            .filter(|port| port.direction == PortDirection::Out)
-            .any(|out| {
-                to.ports.iter().any(|input| {
-                    input.direction == PortDirection::In
-                        && input.port_type != PortType::Transmit
-                        && wire_allowed(from, out, to, input)
-                })
+const GUARDED_TRANSFORMS: [&str; 4] =
+    ["event_filter", "triangulation", "transcriber", "voice_chat"];
+
+fn type_reaches(from: &NodeTypeInfo, to: &NodeTypeInfo) -> bool {
+    from.ports
+        .iter()
+        .filter(|port| port.direction == PortDirection::Out)
+        .any(|out| {
+            to.ports.iter().any(|input| {
+                input.direction == PortDirection::In
+                    && input.port_type != PortType::Transmit
+                    && wire_allowed(from, out, to, input)
             })
-    };
-    let count = catalog.nodes.len();
+        })
+}
+
+fn kinds_on_a_cycle<'a>(nodes: &[&'a NodeTypeInfo]) -> Vec<&'a str> {
+    let count = nodes.len();
     let mut reachable = vec![vec![false; count]; count];
     for (a, row) in reachable.iter_mut().enumerate() {
         for (b, cell) in row.iter_mut().enumerate() {
-            *cell = reaches(&catalog.nodes[a], &catalog.nodes[b]);
+            *cell = type_reaches(nodes[a], nodes[b]);
         }
     }
     for through in 0..count {
@@ -785,13 +787,38 @@ fn the_only_type_level_cycles_are_the_guarded_transforms() {
             }
         }
     }
-    let cycle: Vec<&str> = (0..count)
+    (0..count)
         .filter(|&kind| reachable[kind][kind])
-        .map(|kind| catalog.nodes[kind].kind.as_str())
+        .map(|kind| nodes[kind].kind.as_str())
+        .collect()
+}
+
+#[test]
+fn every_type_level_cycle_runs_through_a_guarded_transform() {
+    let catalog = PatchCatalog::build();
+    let plain: Vec<&NodeTypeInfo> = catalog
+        .nodes
+        .iter()
+        .filter(|node| !GUARDED_TRANSFORMS.contains(&node.kind.as_str()))
         .collect();
+    assert_eq!(kinds_on_a_cycle(&plain), Vec::<&str>::new());
+}
+
+#[test]
+fn a_rotator_closes_a_loop_only_through_an_event_filter() {
+    let catalog = PatchCatalog::build();
+    let all: Vec<&NodeTypeInfo> = catalog.nodes.iter().collect();
     assert_eq!(
-        cycle,
-        vec!["event_filter", "triangulation", "transcriber", "voice_chat"]
+        kinds_on_a_cycle(&all),
+        vec![
+            "event_filter",
+            "rotator",
+            "aim",
+            "spectrometer",
+            "triangulation",
+            "transcriber",
+            "voice_chat"
+        ]
     );
 }
 

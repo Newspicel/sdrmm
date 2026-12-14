@@ -4,6 +4,7 @@ mod observer;
 mod pass;
 mod satellite;
 mod sgp4;
+mod sky;
 mod time;
 mod tle;
 
@@ -13,6 +14,10 @@ pub use observer::{Look, Observer};
 pub use pass::Pass;
 pub use satellite::Satellite;
 pub use sgp4::{Propagator, State};
+pub use sky::{
+    Equatorial, Galactic, Horizontal, horizon_crossing, lsr_correction_km_s, moon,
+    radio_frequency_hz, radio_velocity_km_s, separation_deg, sun,
+};
 pub use time::{julian_date, unix_seconds};
 pub use tle::Tle;
 

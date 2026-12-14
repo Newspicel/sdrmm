@@ -241,6 +241,45 @@
     }
   },
   {
+    "kind": "star_tracker",
+    "data": {
+      "settings": {
+        "target": "sun",
+        "ra_deg": 0.0,
+        "dec_deg": 0.0,
+        "longitude_deg": 0.0,
+        "latitude_deg": 0.0
+      }
+    }
+  },
+  {
+    "kind": "spectrometer",
+    "data": {
+      "settings": {
+        "offset_hz": 0,
+        "rest_hz": 1420405751.768,
+        "window_km_s": 150.0,
+        "integration_s": 60,
+        "baseline_order": 1,
+        "hot_k": 290.0,
+        "cold_k": 10.0,
+        "azimuth_deg": 0.0,
+        "elevation_deg": 90.0
+      },
+      "running": false
+    }
+  },
+  {
+    "kind": "sky_map",
+    "data": {
+      "settings": {
+        "frame": "galactic",
+        "quantity": "integral",
+        "cell_deg": 5.0
+      }
+    }
+  },
+  {
     "kind": "processor",
     "data": {
       "processor_type": "",

@@ -1,5 +1,5 @@
 import { polarPoint, TRUE_MARKS } from "../../components/Rose";
-import type { PassPoint, SatelliteLook } from "../../lib/types";
+import type { PassPoint } from "../../lib/types";
 
 const SIZE = 100;
 const CENTRE = SIZE / 2;
@@ -29,18 +29,28 @@ export function passPath(track: readonly PassPoint[]): string {
     .join(" ");
 }
 
+export interface DomeLook {
+  azimuth_deg: number;
+  elevation_deg: number;
+}
+
+const NO_TRACK: readonly PassPoint[] = [];
+
 /**
  * The sky seen from the ground station: north up, the horizon on the rim, the zenith in the
- * middle. It draws the pass and where the satellite is now; an empty dome keeps its shape.
+ * middle. It draws the pass and where the target is now; an empty dome keeps its shape.
  */
 export function SkyDome({
   look,
-  track,
+  dot,
+  track = NO_TRACK,
   visible,
   quiet = false,
 }: {
-  look: SatelliteLook | null;
-  track: readonly PassPoint[];
+  look: DomeLook | null;
+  /** What the dot is, for its tooltip. */
+  dot: string;
+  track?: readonly PassPoint[];
   visible: boolean;
   /** Only the horizon, leaving the middle to a hint. */
   quiet?: boolean;
@@ -83,7 +93,7 @@ export function SkyDome({
       {path !== "" && <path d={path} fill="none" className="stroke-accent/60" strokeWidth={1.5} />}
       {now !== null && (
         <circle cx={now.x} cy={now.y} r={3} className={visible ? "fill-accent" : "fill-ink-faint"}>
-          <title>Where the satellite is now</title>
+          <title>{dot}</title>
         </circle>
       )}
     </svg>

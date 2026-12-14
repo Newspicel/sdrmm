@@ -16,7 +16,10 @@ import { RotatorFace } from "./RotatorFace";
 import { ScannerFace } from "./ScannerFace";
 import { ScheduleFace } from "./ScheduleFace";
 import { SignalMapFace } from "./SignalMapFace";
+import { SkyMapFace } from "./SkyMapFace";
 import { SkyScanFace } from "./SkyScanFace";
+import { SpectrometerFace } from "./SpectrometerFace";
+import { StarTrackerFace } from "./StarTrackerFace";
 import { TrunkFace } from "./TrunkFace";
 
 const FAULT = 'role="alert"';
@@ -122,6 +125,9 @@ describe("a missing wire is never said in words, nor a fault", () => {
       [AudioRecorderFace, placed("wav", catalogBody("audio_recorder"))],
       [ScheduleFace, placed("clock", catalogBody("schedule"))],
       [DecoderLogFace, placed("log", catalogBody("decoder_log"))],
+      [SpectrometerFace, placed("spec", catalogBody("spectrometer"))],
+      [StarTrackerFace, placed("star", catalogBody("star_tracker"))],
+      [SkyMapFace, placed("sky", catalogBody("sky_map"))],
     ];
     for (const [Face, node] of cases) {
       const html = unwired(Face, node);

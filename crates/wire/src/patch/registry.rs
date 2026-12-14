@@ -4,10 +4,10 @@ use utoipa::ToSchema;
 use super::{
     ARRAY_LANE_PORT, ARRAY_PORT, AUDIO_PORT, Accept, AudioOrigin, AudioRecorderNode, BASEBAND_PORT,
     BasebandOrigin, CONTROL_PORT, ChannelNode, DecoderLogNode, DeviceNode, EVENTS_PORT,
-    EventOutputNode, GpsNode, HuntNode, IQ_PORT, IqOrigin, Keeps, NodeCategory, POSITION_PORT,
-    Payload, PortRepeat, PortSpec, PortType as P, PortTypeInfo, RecorderNode, ScannerNode,
-    SignalMapNode, SpeakerNode, TRANSMIT_PORT, TriangulationNode, TrunkNode, VIDEO_PORT, input,
-    output,
+    EventOutputNode, GpsNode, HuntNode, IQ_PORT, IqOrigin, Keeps, NodeCategory, POINTING_PORT,
+    POSITION_PORT, Payload, PortRepeat, PortSpec, PortType as P, PortTypeInfo, RecorderNode,
+    ScannerNode, SignalMapNode, SpeakerNode, TRANSMIT_PORT, TriangulationNode, TrunkNode,
+    VIDEO_PORT, input, output,
 };
 use crate::{
     aim::AimNode,
@@ -24,8 +24,11 @@ use crate::{
     rotator::RotatorNode,
     satellite::SatelliteNode,
     schedule::ScheduleNode,
+    sky_map::SkyMapNode,
     sky_scan::SkyScanNode,
+    spectrometer::SpectrometerNode,
     speech::TranscriberNode,
+    star_tracker::StarTrackerNode,
     stream_out::StreamOutNode,
     transmit::{EncoderNode, MicrophoneNode, TransmitNode},
     voice_chat::VoiceChatNode,
@@ -557,7 +560,8 @@ nodes! {
                 "Points an antenna", Role::Plain, Face::fit(340), [
                 input(CONTROL_PORT, Payload::control(POINT))
                     .many()
-                    .noted("Satellites, aims or sky scans. The best pass in view wins"),
+                    .noted("Satellites, trackers, aims or sky scans. The best pass in view wins"),
+                output(POINTING_PORT, Payload::Pointing).noted("Where the antenna points"),
             ]),
             (Aim(AimNode), "aim", Tool, "Aim", "Points a rotator at a decoded position",
                 Role::Plain, Face::fit(340), [
@@ -569,6 +573,23 @@ nodes! {
                 "Sweeps a rotator and maps signal level", Role::Plain, Face::fit(400), [
                 iq_in().noted("The lane it measures"),
                 output(CONTROL_PORT, Payload::control(POINT)).one().noted("The rotator to sweep"),
+            ]),
+            (StarTracker(StarTrackerNode), "star_tracker", Tool, "Star tracker",
+                "Points a rotator at the Sun, the Moon or a radio source", Role::Plain,
+                Face::fit(340), [
+                position_in().noted("Where the antenna stands"),
+                output(CONTROL_PORT, Payload::control(POINT)).noted("Rotators to point"),
+            ]),
+            (Spectrometer(SpectrometerNode), "spectrometer", Tool, "Spectrometer",
+                "Integrates a band into a calibrated spectrum", Role::Plain, Face::fit(460), [
+                iq_in().noted("The lane it integrates"),
+                position_in().noted("Where the antenna stands"),
+                input(POINTING_PORT, Payload::Pointing).noted("The rotator that turns the antenna"),
+                events_out(kinds!(SKY)).noted("One reading per integration"),
+            ]),
+            (SkyMap(SkyMapNode), "sky_map", Output, "Sky map",
+                "Maps spectrometer readings across the sky", Role::Plain, Face::fit(520), [
+                events_in(kinds!(SKY)),
             ]),
             (Processor(crate::processor::ProcessorNode), "processor", Tool, "Processor",
                 "Runs an array processor", Role::Processor, Face::fit(400), [
@@ -622,6 +643,9 @@ impl NodeKind {
             Self::Triangulation => crate::fusion::TriangulationParams::form(),
             Self::Aim => crate::aim::AimParams::form(),
             Self::SkyScan => crate::sky_scan::SkyScanParams::form(),
+            Self::StarTracker => crate::star_tracker::StarTrackerParams::form(),
+            Self::Spectrometer => crate::spectrometer::SpectrometerParams::form(),
+            Self::SkyMap => crate::sky_map::SkyMapParams::form(),
             Self::Transcriber => crate::speech::TranscriberParams::form(),
             _ => Vec::new(),
         }

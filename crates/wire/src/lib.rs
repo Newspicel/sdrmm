@@ -52,8 +52,12 @@ pub mod satellite;
 pub mod scan;
 pub mod schedule;
 pub mod sink;
+pub mod sky;
+pub mod sky_map;
 pub mod sky_scan;
+pub mod spectrometer;
 pub mod speech;
+pub mod star_tracker;
 pub mod state;
 pub mod stream_out;
 pub mod survey;
@@ -194,8 +198,8 @@ pub use patch::{
     MAX_SPEAKER_OUTPUT_LEN, MAX_STREAMS, MAX_TRUNK_BAND_SPACING_HZ, MAX_TRUNK_CHANNEL_MAP,
     MAX_TRUNK_PROBES, MAX_TRUNK_SEARCH_CANDIDATES, MAX_TRUNK_SEARCH_RANGES,
     MIN_TRUNK_BAND_SPACING_HZ, MIN_TRUNK_SEARCH_STEP_HZ, Multi, NodeBody, NodeCategory, NodeKind,
-    NodeProblem, NodeTypeInfo, POSITION_PORT, PatchCatalog, PatchEdge, PatchError, PatchGraph,
-    PatchNode, Payload, Picks, PortDirection, PortRef, PortRepeat, PortSpec, PortType,
+    NodeProblem, NodeTypeInfo, POINTING_PORT, POSITION_PORT, PatchCatalog, PatchEdge, PatchError,
+    PatchGraph, PatchNode, Payload, Picks, PortDirection, PortRef, PortRepeat, PortSpec, PortType,
     PortTypeInfo, Position, ProblemSource, RACK_COLS, RACK_ROWS, REFUSALS, RackCell, RackLayout,
     RackSlot, Reach, RecorderNode, Refusal, RefusedEdge, ResolveCtx, ResolvedEdge, ResolvedNode,
     ResolvedPatch, ResolvedPort, ResolvedState, Role, Runs, STEER_PORT, ScannerNode, SignalMapNode,
@@ -287,11 +291,21 @@ pub use sink::{
     Entity, EntityKey, PositionTrack, PropagationCell, PropagationPath, PropagationSummary,
     PropagationView, SinkFeed, SinkUpdate, SurfaceRef,
 };
+pub use sky::{HYDROGEN_LINE_HZ, SkyPointing, SkyUnit};
+pub use sky_map::{
+    MAX_SKY_MAP_READINGS, SkyFrame, SkyMapAction, SkyMapCell, SkyMapNode, SkyMapParams,
+    SkyMapStatus, SkyQuantity,
+};
 pub use sky_scan::{MAX_SKY_CELLS, SkyCell, SkyScanNode, SkyScanParams, SkyScanStatus};
+pub use spectrometer::{
+    MAX_SPECTRUM_POINTS, SkyReading, SkySpectrum, SpectrometerAction, SpectrometerNode,
+    SpectrometerParams, SpectrometerStatus, SpectrumQuery, SpectrumTake,
+};
 pub use speech::{
     SPEECH_MODELS_PREFIX, SPEECH_MODELS_URL, SpeechModel, SpeechModelStatus, SpeechModelsResponse,
     TranscriberNode, TranscriberParams, TranscriberStatus,
 };
+pub use star_tracker::{SkyTarget, StarTrackerNode, StarTrackerParams, StarTrackerStatus};
 pub use state::{
     AudioRecordingStatus, ChannelLevel, DeviceFault, DeviceSet, DeviceSetStatus, HeardTalkgroup,
     LaneLevel, NodeStream, PlaybackStatus, RecordingStatus, SettingsRefused, StateSnapshot,

@@ -20,15 +20,24 @@ describe("SkyDome", () => {
   });
 
   it("keeps its shape with nothing to show", () => {
-    const html = renderToStaticMarkup(<SkyDome look={null} track={[]} visible={false} />);
+    const html = renderToStaticMarkup(<SkyDome look={null} dot="Now" visible={false} />);
     expect(html.match(/<circle/g)).toHaveLength(3);
-    expect(html).not.toContain("Where the satellite is now");
+    expect(html).not.toContain("Now");
+  });
+});
+
+describe("SkyDome mark", () => {
+  it("names the dot it draws over the horizon", () => {
+    const up = { azimuth_deg: 90, elevation_deg: 45 };
+    const html = renderToStaticMarkup(<SkyDome look={up} dot="Now" visible />);
+    expect(html.match(/<circle/g)).toHaveLength(4);
+    expect(html).toContain("<title>Now</title>");
   });
 });
 
 describe("SkyDome quiet", () => {
   it("keeps only the horizon so a hint can sit in the middle", () => {
-    const html = renderToStaticMarkup(<SkyDome look={null} track={[]} visible={false} quiet />);
+    const html = renderToStaticMarkup(<SkyDome look={null} dot="Now" visible={false} quiet />);
     expect(html.match(/<circle/g)).toHaveLength(1);
   });
 });

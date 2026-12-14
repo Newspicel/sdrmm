@@ -75,9 +75,13 @@ mod run_gate;
 mod satellites;
 mod schedules;
 mod sinks;
+mod sky;
+mod sky_maps;
 mod sky_scans;
 mod speakers;
+mod spectrometers;
 mod speech_models;
+mod star_trackers;
 mod store;
 mod stream_out;
 mod supervise;
@@ -143,6 +147,9 @@ pub(crate) struct AppState {
     pub(crate) rotators: Arc<rotators::RotatorHub>,
     pub(crate) aims: Arc<aims::AimHub>,
     pub(crate) sky_scans: Arc<sky_scans::SkyScanHub>,
+    pub(crate) star_trackers: Arc<star_trackers::StarTrackerHub>,
+    pub(crate) spectrometers: Arc<spectrometers::SpectrometerHub>,
+    pub(crate) sky_maps: Arc<sky_maps::SkyMapHub>,
     pub(crate) reference: Arc<reference::Reference>,
     pub(crate) sweeps: Arc<sweeps::SweepGate>,
     pub(crate) cps: Arc<cps::CpsHub>,
@@ -208,6 +215,9 @@ impl AppState {
             rotators: Arc::default(),
             aims: Arc::default(),
             sky_scans: Arc::default(),
+            star_trackers: Arc::default(),
+            spectrometers: Arc::default(),
+            sky_maps: Arc::default(),
             reference: Arc::default(),
             cps: Arc::new(cps::CpsHub::default()),
             sweeps: Arc::default(),
@@ -383,6 +393,9 @@ fn start_runtime(state: &AppState) -> Background {
     reports::start(state);
     aims::start(state);
     sky_scans::follow(state);
+    star_trackers::start(state);
+    spectrometers::follow(state);
+    sky_maps::start(state);
     df_fusion::start(state);
     fusion_routes::start(state);
     bearing_fix::start(state);

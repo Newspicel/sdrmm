@@ -4946,6 +4946,49 @@
         }
       }
     },
+    "/api/sky-map/{node}/map.fits": {
+      "get": {
+        "operationId": "download_sky_map",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "path",
+            "description": "Sky map node id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The map as an all sky FITS image in plate carree",
+            "content": {
+              "application/fits": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No sky map with that id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sky-scan/{node}": {
       "get": {
         "operationId": "get_sky_scan",
@@ -5039,6 +5082,67 @@
           },
           "422": {
             "description": "Malformed request body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/spectrometer/{node}/spectrum.fits": {
+      "get": {
+        "operationId": "download_spectrum",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "path",
+            "description": "Spectrometer node id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "take",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SpectrumTake"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The reduced spectrum as a FITS image on its frequency axis",
+            "content": {
+              "application/fits": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No spectrometer with that id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Nothing integrated yet",
             "content": {
               "application/json": {
                 "schema": {
@@ -19185,6 +19289,21 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "The node did it and tells the rest in its status.",
+            "required": [
+              "result"
+            ],
+            "properties": {
+              "result": {
+                "type": "string",
+                "enum": [
+                  "done"
+                ]
+              }
+            }
           }
         ]
       },
@@ -19368,6 +19487,42 @@
               "with": {
                 "$ref": "#/components/schemas/ProcessorAction",
                 "description": "One of the actions a processor declares."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "with",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "spectrometer"
+                ]
+              },
+              "with": {
+                "$ref": "#/components/schemas/SpectrometerAction"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "with",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "sky_map"
+                ]
+              },
+              "with": {
+                "$ref": "#/components/schemas/SkyMapAction"
               }
             }
           }
@@ -19867,6 +20022,60 @@
             ],
             "properties": {
               "data": {
+                "$ref": "#/components/schemas/StarTrackerNode"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "star_tracker"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "data",
+              "kind"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/SpectrometerNode"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "spectrometer"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "data",
+              "kind"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/SkyMapNode"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "sky_map"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "data",
+              "kind"
+            ],
+            "properties": {
+              "data": {
                 "$ref": "#/components/schemas/ProcessorNode"
               },
               "kind": {
@@ -20046,6 +20255,9 @@
           "rotator",
           "aim",
           "sky_scan",
+          "star_tracker",
+          "spectrometer",
+          "sky_map",
           "processor",
           "triangulation",
           "microphone",
@@ -21030,6 +21242,20 @@
               "type": {
                 "type": "string",
                 "enum": [
+                  "pointing"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
                   "transmit"
                 ]
               }
@@ -21667,6 +21893,7 @@
           "position",
           "array",
           "bearing",
+          "pointing",
           "transmit"
         ]
       },
@@ -25977,6 +26204,84 @@
                 ],
                 "properties": {
                   "status": {
+                    "$ref": "#/components/schemas/StarTrackerStatus"
+                  }
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "StarTrackerUpdate"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "data",
+              "type"
+            ],
+            "properties": {
+              "data": {
+                "type": "object",
+                "required": [
+                  "status"
+                ],
+                "properties": {
+                  "status": {
+                    "$ref": "#/components/schemas/SpectrometerStatus"
+                  }
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "SpectrometerUpdate"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "data",
+              "type"
+            ],
+            "properties": {
+              "data": {
+                "type": "object",
+                "required": [
+                  "status"
+                ],
+                "properties": {
+                  "status": {
+                    "$ref": "#/components/schemas/SkyMapStatus"
+                  }
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "SkyMapUpdate"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "data",
+              "type"
+            ],
+            "properties": {
+              "data": {
+                "type": "object",
+                "required": [
+                  "status"
+                ],
+                "properties": {
+                  "status": {
                     "$ref": "#/components/schemas/ScheduleStatus"
                   }
                 }
@@ -27044,6 +27349,151 @@
           }
         }
       },
+      "SkyFrame": {
+        "type": "string",
+        "description": "The sphere a sky map is laid on.",
+        "enum": [
+          "galactic",
+          "equatorial"
+        ]
+      },
+      "SkyMapAction": {
+        "type": "string",
+        "enum": [
+          "clear"
+        ]
+      },
+      "SkyMapCell": {
+        "type": "object",
+        "description": "One cell of a sky map, at its centre on the map's sphere.",
+        "required": [
+          "longitude_deg",
+          "latitude_deg",
+          "value",
+          "seconds",
+          "readings"
+        ],
+        "properties": {
+          "latitude_deg": {
+            "type": "number",
+            "format": "double"
+          },
+          "longitude_deg": {
+            "type": "number",
+            "format": "double"
+          },
+          "readings": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "seconds": {
+            "type": "number",
+            "format": "double",
+            "description": "Integration time behind the value."
+          },
+          "value": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "SkyMapNode": {
+        "type": "object",
+        "properties": {
+          "settings": {
+            "$ref": "#/components/schemas/SkyMapParams"
+          }
+        }
+      },
+      "SkyMapParams": {
+        "type": "object",
+        "properties": {
+          "cell_deg": {
+            "type": "number",
+            "format": "double",
+            "default": 5.0
+          },
+          "frame": {
+            "$ref": "#/components/schemas/SkyFrame",
+            "default": "galactic"
+          },
+          "quantity": {
+            "$ref": "#/components/schemas/SkyQuantity",
+            "default": "integral"
+          }
+        }
+      },
+      "SkyMapStatus": {
+        "type": "object",
+        "required": [
+          "node",
+          "frame",
+          "quantity",
+          "cell_deg",
+          "unit"
+        ],
+        "properties": {
+          "cell_deg": {
+            "type": "number",
+            "format": "double"
+          },
+          "cells": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkyMapCell"
+            }
+          },
+          "dropped": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "frame": {
+            "$ref": "#/components/schemas/SkyFrame"
+          },
+          "left_out": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "node": {
+            "type": "string"
+          },
+          "quantity": {
+            "$ref": "#/components/schemas/SkyQuantity"
+          },
+          "readings": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Readings held, the oldest dropped past the limit.",
+            "minimum": 0
+          },
+          "readouts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Field"
+            }
+          },
+          "unit": {
+            "type": "string",
+            "description": "What a cell value is counted in."
+          },
+          "waiting": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the node waits for, never a fault: a wire, a setting or data still to come."
+          }
+        }
+      },
       "SkyPoint": {
         "type": "object",
         "required": [
@@ -27057,6 +27507,148 @@
           },
           "elevation_deg": {
             "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "SkyPointing": {
+        "type": "object",
+        "description": "Where an antenna points: over its horizon, on the J2000 sky and in the galaxy.",
+        "required": [
+          "azimuth_deg",
+          "elevation_deg",
+          "ra_deg",
+          "dec_deg",
+          "longitude_deg",
+          "latitude_deg"
+        ],
+        "properties": {
+          "azimuth_deg": {
+            "type": "number",
+            "format": "double"
+          },
+          "dec_deg": {
+            "type": "number",
+            "format": "double"
+          },
+          "elevation_deg": {
+            "type": "number",
+            "format": "double"
+          },
+          "latitude_deg": {
+            "type": "number",
+            "format": "double"
+          },
+          "longitude_deg": {
+            "type": "number",
+            "format": "double"
+          },
+          "ra_deg": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "SkyQuantity": {
+        "type": "string",
+        "description": "What of a reading a sky map shows.",
+        "enum": [
+          "integral",
+          "peak",
+          "continuum",
+          "power"
+        ]
+      },
+      "SkyReading": {
+        "type": "object",
+        "description": "One finished integration: where the antenna pointed and what stood in the band.",
+        "required": [
+          "frequency_hz",
+          "bandwidth_hz",
+          "rest_hz",
+          "integration_s",
+          "unit",
+          "power_dbfs"
+        ],
+        "properties": {
+          "bandwidth_hz": {
+            "type": "number",
+            "format": "double"
+          },
+          "continuum": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Band level over the reference, off the line. Needs a reference."
+          },
+          "frequency_hz": {
+            "type": "number",
+            "format": "double"
+          },
+          "integral": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Area under the line, in its unit times km/s."
+          },
+          "integration_s": {
+            "type": "number",
+            "format": "double"
+          },
+          "lsr": {
+            "type": "boolean"
+          },
+          "noise": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "peak": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "pointing": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SkyPointing"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "power_dbfs": {
+            "type": "number",
+            "format": "float"
+          },
+          "rest_hz": {
+            "type": "number",
+            "format": "double"
+          },
+          "system_k": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/SkyUnit"
+          },
+          "velocity_km_s": {
+            "type": [
+              "number",
+              "null"
+            ],
             "format": "double"
           }
         }
@@ -27179,6 +27771,91 @@
           }
         }
       },
+      "SkySpectrum": {
+        "type": "object",
+        "description": "A flat spectrum on its frequency axis and on the velocity axis of its line.",
+        "required": [
+          "first_hz",
+          "step_hz",
+          "values",
+          "unit",
+          "first_km_s",
+          "step_km_s",
+          "lsr",
+          "line_from",
+          "line_to"
+        ],
+        "properties": {
+          "first_hz": {
+            "type": "number",
+            "format": "double"
+          },
+          "first_km_s": {
+            "type": "number",
+            "format": "double"
+          },
+          "line_from": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Bins the baseline fit left out.",
+            "minimum": 0
+          },
+          "line_to": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "lsr": {
+            "type": "boolean",
+            "description": "Velocities are against the local standard of rest, not against the antenna."
+          },
+          "step_hz": {
+            "type": "number",
+            "format": "double"
+          },
+          "step_km_s": {
+            "type": "number",
+            "format": "double"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/SkyUnit"
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "float"
+            },
+            "description": "A bin nothing measured, such as the radio's own carrier, is empty."
+          }
+        }
+      },
+      "SkyTarget": {
+        "type": "string",
+        "description": "What a star tracker follows.",
+        "enum": [
+          "sun",
+          "moon",
+          "cas_a",
+          "cyg_a",
+          "tau_a",
+          "vir_a",
+          "sgr_a",
+          "equatorial",
+          "galactic"
+        ]
+      },
+      "SkyUnit": {
+        "type": "string",
+        "description": "What a calibrated level is counted in.",
+        "enum": [
+          "kelvin",
+          "ratio"
+        ]
+      },
       "SortKey": {
         "type": "object",
         "required": [
@@ -27249,6 +27926,176 @@
         ],
         "description": "A bare name is a device of the listener's own machine, as a speaker always stored it.\nUnknown fields are refused, so a stray object never falls back to the server's card."
       },
+      "SpectrometerAction": {
+        "type": "string",
+        "enum": [
+          "clear",
+          "reference",
+          "hot",
+          "forget"
+        ]
+      },
+      "SpectrometerNode": {
+        "type": "object",
+        "properties": {
+          "running": {
+            "type": "boolean",
+            "description": "The operator started it; the server keeps it integrating across restarts and switches."
+          },
+          "settings": {
+            "$ref": "#/components/schemas/SpectrometerParams"
+          }
+        }
+      },
+      "SpectrometerParams": {
+        "type": "object",
+        "properties": {
+          "azimuth_deg": {
+            "type": "number",
+            "format": "double",
+            "description": "Where a dish without a rotator points.",
+            "default": 0.0
+          },
+          "bandwidth_hz": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unset integrates the whole lane.",
+            "default": null,
+            "minimum": 0
+          },
+          "baseline_order": {
+            "type": "integer",
+            "format": "int32",
+            "default": 1,
+            "minimum": 0
+          },
+          "cold_k": {
+            "type": "number",
+            "format": "double",
+            "default": 10.0
+          },
+          "elevation_deg": {
+            "type": "number",
+            "format": "double",
+            "default": 90.0
+          },
+          "hot_k": {
+            "type": "number",
+            "format": "double",
+            "default": 290.0
+          },
+          "integration_s": {
+            "type": "integer",
+            "format": "int32",
+            "default": 60,
+            "minimum": 0
+          },
+          "offset_hz": {
+            "type": "integer",
+            "format": "int64",
+            "default": 0
+          },
+          "rest_hz": {
+            "type": "number",
+            "format": "double",
+            "description": "Rest frequency of the line the velocity axis is laid on.",
+            "default": 1420405751.768
+          },
+          "system_k": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Unset measures it from the hot load and the reference.",
+            "default": null
+          },
+          "window_km_s": {
+            "type": "number",
+            "format": "double",
+            "description": "Half width around the line that the baseline fit leaves out.",
+            "default": 150.0
+          }
+        }
+      },
+      "SpectrometerStatus": {
+        "type": "object",
+        "required": [
+          "node",
+          "running"
+        ],
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hot": {
+            "type": "boolean",
+            "description": "A hot load is held."
+          },
+          "lost_frames": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Spectrum frames that arrived faster than they were read.",
+            "minimum": 0
+          },
+          "node": {
+            "type": "string"
+          },
+          "reading": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SkyReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "readings": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Readings finished since it started.",
+            "minimum": 0
+          },
+          "readouts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Field"
+            }
+          },
+          "reference": {
+            "type": "boolean",
+            "description": "An off source reference is held."
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "spectrum": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SkySpectrum",
+                "description": "The running integration, or the last one when stopped."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "waiting": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the node waits for, never a fault: a wire, a setting or data still to come."
+          }
+        }
+      },
       "SpectrumMonitorNode": {
         "type": "object",
         "properties": {
@@ -27290,6 +28137,14 @@
           "off",
           "auto",
           "full"
+        ]
+      },
+      "SpectrumTake": {
+        "type": "string",
+        "description": "Which spectrum of a spectrometer a download takes.",
+        "enum": [
+          "shown",
+          "finished"
         ]
       },
       "SpeechModel": {
@@ -27419,6 +28274,108 @@
           }
         ],
         "description": "How a channel gates what it decodes: not at all, above a level the operator set, or a margin\nabove the noise floor it measures for itself."
+      },
+      "StarTrackerNode": {
+        "type": "object",
+        "properties": {
+          "settings": {
+            "$ref": "#/components/schemas/StarTrackerParams"
+          }
+        }
+      },
+      "StarTrackerParams": {
+        "type": "object",
+        "properties": {
+          "dec_deg": {
+            "type": "number",
+            "format": "double",
+            "default": 0.0
+          },
+          "latitude_deg": {
+            "type": "number",
+            "format": "double",
+            "description": "Galactic latitude.",
+            "default": 0.0
+          },
+          "longitude_deg": {
+            "type": "number",
+            "format": "double",
+            "description": "Galactic longitude.",
+            "default": 0.0
+          },
+          "ra_deg": {
+            "type": "number",
+            "format": "double",
+            "default": 0.0
+          },
+          "target": {
+            "$ref": "#/components/schemas/SkyTarget",
+            "default": "sun"
+          }
+        }
+      },
+      "StarTrackerStatus": {
+        "type": "object",
+        "required": [
+          "node"
+        ],
+        "properties": {
+          "crossing": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it next sets, or rises while it is down. Unset for a target that never crosses."
+          },
+          "driving": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "node": {
+            "type": "string"
+          },
+          "pointing": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SkyPointing"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "readouts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Field"
+            }
+          },
+          "visible": {
+            "type": "boolean",
+            "description": "The target stands over the horizon."
+          },
+          "waiting": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the node waits for, never a fault: a wire, a setting or data still to come."
+          }
+        }
       },
       "StateScope": {
         "oneOf": [
@@ -29871,7 +30828,8 @@
           "dbm",
           "psi",
           "lux",
-          "kelvin"
+          "kelvin",
+          "kilometres_per_second"
         ]
       },
       "UnreachedRadio": {

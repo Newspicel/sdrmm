@@ -24,6 +24,8 @@ pub enum NodeAction {
     Send(EncoderMessage),
     /// One of the actions a processor declares.
     Processor(crate::processor::view::ProcessorAction),
+    Spectrometer(crate::spectrometer::SpectrometerAction),
+    SkyMap(crate::sky_map::SkyMapAction),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -31,13 +33,17 @@ pub enum NodeAction {
 pub enum NodeActed {
     Controlled(Vec<ControlAck>),
     Tuned,
-    Retyped { dropped: Vec<NoticeWire> },
+    Retyped {
+        dropped: Vec<NoticeWire>,
+    },
     Playback(PlaybackStatus),
     NetworkExport(NetworkExportStatus),
     Armed(TransmitStatus),
     Disarmed,
     Sent,
     Processed,
+    /// The node did it and tells the rest in its status.
+    Done,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

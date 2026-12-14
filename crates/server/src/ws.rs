@@ -510,6 +510,9 @@ pub(crate) fn greeting(state: &AppState, phone: bool) -> Vec<ServerEvent> {
         statuses.extend(state.transcribers.snapshot());
         statuses.extend(state.aims.snapshot());
         statuses.extend(state.sky_scans.snapshot());
+        statuses.extend(state.star_trackers.snapshot());
+        statuses.extend(state.spectrometers.snapshot());
+        statuses.extend(state.sky_maps.snapshot());
         statuses.extend(state.schedules.snapshot());
         statuses.extend(state.engine.channel_statuses());
     }
@@ -542,6 +545,9 @@ fn status_node(event: &ServerEvent) -> Option<&str> {
         ServerEvent::TranscriberUpdate { status } => Some(&status.node),
         ServerEvent::AimUpdate { status } => Some(&status.node),
         ServerEvent::SkyScanUpdate { status } => Some(&status.node),
+        ServerEvent::StarTrackerUpdate { status } => Some(&status.node),
+        ServerEvent::SpectrometerUpdate { status } => Some(&status.node),
+        ServerEvent::SkyMapUpdate { status } => Some(&status.node),
         ServerEvent::ScheduleUpdate { status } => Some(&status.node),
         _ => None,
     }

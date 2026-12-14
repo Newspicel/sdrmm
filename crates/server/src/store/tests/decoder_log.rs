@@ -679,7 +679,8 @@ fn a_stored_retired_decoder_event_leaves_the_log() {
              DROP TRIGGER workspaces_unmark; ALTER TABLE workspaces DROP COLUMN upgraded; \
              DROP TRIGGER workspace_history_unmark; DROP TRIGGER workspace_state_unmark; \
              ALTER TABLE workspace_history DROP COLUMN upgraded; \
-             ALTER TABLE workspace_state DROP COLUMN upgraded;",
+             ALTER TABLE workspace_state DROP COLUMN upgraded; \
+             DROP TABLE sky_readings;",
         )
         .expect("drop the later tables");
     }
@@ -721,7 +722,8 @@ fn a_stored_broadcast_status_leaves_the_log() {
              DROP TRIGGER workspaces_unmark; ALTER TABLE workspaces DROP COLUMN upgraded; \
              DROP TRIGGER workspace_history_unmark; DROP TRIGGER workspace_state_unmark; \
              ALTER TABLE workspace_history DROP COLUMN upgraded; \
-             ALTER TABLE workspace_state DROP COLUMN upgraded;",
+             ALTER TABLE workspace_state DROP COLUMN upgraded; \
+             DROP TABLE sky_readings;",
         )
         .expect("undo the later migrations");
     }

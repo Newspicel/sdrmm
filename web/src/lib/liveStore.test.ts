@@ -55,7 +55,10 @@ const SEEDS: Readonly<Record<string, (node: string) => ServerEvent>> = {
       node,
       feed: { entities: [], records: [], tracks: [], surfaces: [], lost: 0 },
     }),
+  skyMap: (node) => status("SkyMapUpdate", node),
   skyScan: (node) => status("SkyScanUpdate", node),
+  spectrometer: (node) => status("SpectrometerUpdate", node),
+  starTracker: (node) => status("StarTrackerUpdate", node),
   survey: (node) =>
     event("SurveyUpdate", { node, update: { cells: 0, recording: true, dropped: 0 } }),
   transcriber: (node) => status("TranscriberUpdate", node),

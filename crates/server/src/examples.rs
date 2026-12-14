@@ -35,6 +35,12 @@ static EXAMPLES: &[Example] = &[
         body: packed_data!("examples/sky-scan.json"),
     },
     Example {
+        id: "hydrogen-line",
+        name: "Hydrogen line",
+        description: "Integrates 1420 MHz, tracks a source and maps the sky.",
+        body: packed_data!("examples/hydrogen-line.json"),
+    },
+    Example {
         id: "record-replay",
         name: "Record and replay",
         description: "Play an IQ file back, keep the channel, hold the last 30 seconds.",
@@ -270,6 +276,7 @@ mod tests {
         assert_eq!(needs("satellite-pass"), (1, 0, 0));
         assert_eq!(needs("radiosonde-track"), (1, 0, 0));
         assert_eq!(needs("sky-scan"), (1, 0, 0));
+        assert_eq!(needs("hydrogen-line"), (1, 0, 0));
         assert_eq!(needs("record-replay"), (0, 1, 0));
         assert_eq!(needs("scanner-sweep"), (1, 0, 0));
         assert_eq!(needs("hf-station"), (1, 0, 0));

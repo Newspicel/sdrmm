@@ -1540,6 +1540,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sky-map/{node}/map.fits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["download_sky_map"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sky-scan/{node}": {
         parameters: {
             query?: never;
@@ -1550,6 +1566,22 @@ export interface paths {
         get: operations["get_sky_scan"];
         put?: never;
         post: operations["control_sky_scan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/spectrometer/{node}/spectrum.fits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["download_spectrum"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -5388,6 +5420,9 @@ export interface components {
         } | {
             /** @enum {string} */
             result: "processed";
+        } | {
+            /** @enum {string} */
+            result: "done";
         };
         NodeAction: {
             /** @enum {string} */
@@ -5431,6 +5466,14 @@ export interface components {
             action: "processor";
             /** @description One of the actions a processor declares. */
             with: components["schemas"]["ProcessorAction"];
+        } | {
+            /** @enum {string} */
+            action: "spectrometer";
+            with: components["schemas"]["SpectrometerAction"];
+        } | {
+            /** @enum {string} */
+            action: "sky_map";
+            with: components["schemas"]["SkyMapAction"];
         };
         NodeBody: {
             data: components["schemas"]["DeviceNode"];
@@ -5540,6 +5583,18 @@ export interface components {
             /** @enum {string} */
             kind: "sky_scan";
         } | {
+            data: components["schemas"]["StarTrackerNode"];
+            /** @enum {string} */
+            kind: "star_tracker";
+        } | {
+            data: components["schemas"]["SpectrometerNode"];
+            /** @enum {string} */
+            kind: "spectrometer";
+        } | {
+            data: components["schemas"]["SkyMapNode"];
+            /** @enum {string} */
+            kind: "sky_map";
+        } | {
             data: components["schemas"]["ProcessorNode"];
             /** @enum {string} */
             kind: "processor";
@@ -5575,7 +5630,7 @@ export interface components {
         /** @enum {string} */
         NodeCategory: "source" | "channel" | "encoder" | "tool" | "output";
         /** @enum {string} */
-        NodeKind: "device" | "gps" | "array" | "channel" | "scope" | "speaker" | "map" | "signal_map" | "propagation" | "readout" | "decoder_log" | "spectrum_monitor" | "trunk" | "event_filter" | "event_output" | "video" | "recorder" | "audio_recorder" | "network_export" | "stream_out" | "export" | "scanner" | "hunt" | "schedule" | "satellite" | "rotator" | "aim" | "sky_scan" | "processor" | "triangulation" | "microphone" | "encoder" | "transmit" | "transcriber" | "note" | "voice_chat";
+        NodeKind: "device" | "gps" | "array" | "channel" | "scope" | "speaker" | "map" | "signal_map" | "propagation" | "readout" | "decoder_log" | "spectrum_monitor" | "trunk" | "event_filter" | "event_output" | "video" | "recorder" | "audio_recorder" | "network_export" | "stream_out" | "export" | "scanner" | "hunt" | "schedule" | "satellite" | "rotator" | "aim" | "sky_scan" | "star_tracker" | "spectrometer" | "sky_map" | "processor" | "triangulation" | "microphone" | "encoder" | "transmit" | "transcriber" | "note" | "voice_chat";
         NodeProblem: {
             node: string;
             source: components["schemas"]["ProblemSource"];
@@ -5817,6 +5872,9 @@ export interface components {
             type: "bearing";
         } | {
             /** @enum {string} */
+            type: "pointing";
+        } | {
+            /** @enum {string} */
             type: "transmit";
         };
         /** @description A bell that lifts one tone, a CW note or a data carrier, out of the rest. */
@@ -5986,7 +6044,7 @@ export interface components {
             uses?: components["schemas"]["RadioUse"][];
         };
         /** @enum {string} */
-        PortType: "iq" | "baseband" | "audio" | "events" | "video" | "control" | "position" | "array" | "bearing" | "transmit";
+        PortType: "iq" | "baseband" | "audio" | "events" | "video" | "control" | "position" | "array" | "bearing" | "pointing" | "transmit";
         PortTypeInfo: {
             hue: components["schemas"]["Hue"];
             name: string;
@@ -7127,6 +7185,24 @@ export interface components {
             type: "SkyScanUpdate";
         } | {
             data: {
+                status: components["schemas"]["StarTrackerStatus"];
+            };
+            /** @enum {string} */
+            type: "StarTrackerUpdate";
+        } | {
+            data: {
+                status: components["schemas"]["SpectrometerStatus"];
+            };
+            /** @enum {string} */
+            type: "SpectrometerUpdate";
+        } | {
+            data: {
+                status: components["schemas"]["SkyMapStatus"];
+            };
+            /** @enum {string} */
+            type: "SkyMapUpdate";
+        } | {
+            data: {
                 status: components["schemas"]["ScheduleStatus"];
             };
             /** @enum {string} */
@@ -7396,11 +7472,125 @@ export interface components {
             /** Format: float */
             level_dbfs: number;
         };
+        /**
+         * @description The sphere a sky map is laid on.
+         * @enum {string}
+         */
+        SkyFrame: "galactic" | "equatorial";
+        /** @enum {string} */
+        SkyMapAction: "clear";
+        /** @description One cell of a sky map, at its centre on the map's sphere. */
+        SkyMapCell: {
+            /** Format: double */
+            latitude_deg: number;
+            /** Format: double */
+            longitude_deg: number;
+            /** Format: int32 */
+            readings: number;
+            /**
+             * Format: double
+             * @description Integration time behind the value.
+             */
+            seconds: number;
+            /** Format: double */
+            value: number;
+        };
+        SkyMapNode: {
+            settings?: components["schemas"]["SkyMapParams"];
+        };
+        SkyMapParams: {
+            /**
+             * Format: double
+             * @default 5
+             */
+            cell_deg: number;
+            /** @default galactic */
+            frame: components["schemas"]["SkyFrame"];
+            /** @default integral */
+            quantity: components["schemas"]["SkyQuantity"];
+        };
+        SkyMapStatus: {
+            /** Format: double */
+            cell_deg: number;
+            cells?: components["schemas"]["SkyMapCell"][];
+            /** Format: int64 */
+            dropped?: number;
+            error?: string | null;
+            frame: components["schemas"]["SkyFrame"];
+            /** Format: int32 */
+            left_out?: number;
+            node: string;
+            quantity: components["schemas"]["SkyQuantity"];
+            /**
+             * Format: int32
+             * @description Readings held, the oldest dropped past the limit.
+             */
+            readings?: number;
+            readouts?: components["schemas"]["Field"][];
+            /** @description What a cell value is counted in. */
+            unit: string;
+            /** @description What the node waits for, never a fault: a wire, a setting or data still to come. */
+            waiting?: string | null;
+        };
         SkyPoint: {
             /** Format: double */
             azimuth_deg: number;
             /** Format: double */
             elevation_deg: number;
+        };
+        /** @description Where an antenna points: over its horizon, on the J2000 sky and in the galaxy. */
+        SkyPointing: {
+            /** Format: double */
+            azimuth_deg: number;
+            /** Format: double */
+            dec_deg: number;
+            /** Format: double */
+            elevation_deg: number;
+            /** Format: double */
+            latitude_deg: number;
+            /** Format: double */
+            longitude_deg: number;
+            /** Format: double */
+            ra_deg: number;
+        };
+        /**
+         * @description What of a reading a sky map shows.
+         * @enum {string}
+         */
+        SkyQuantity: "integral" | "peak" | "continuum" | "power";
+        /** @description One finished integration: where the antenna pointed and what stood in the band. */
+        SkyReading: {
+            /** Format: double */
+            bandwidth_hz: number;
+            /**
+             * Format: double
+             * @description Band level over the reference, off the line. Needs a reference.
+             */
+            continuum?: number | null;
+            /** Format: double */
+            frequency_hz: number;
+            /**
+             * Format: double
+             * @description Area under the line, in its unit times km/s.
+             */
+            integral?: number | null;
+            /** Format: double */
+            integration_s: number;
+            lsr?: boolean;
+            /** Format: double */
+            noise?: number | null;
+            /** Format: double */
+            peak?: number | null;
+            pointing?: components["schemas"]["SkyPointing"] | null;
+            /** Format: float */
+            power_dbfs: number;
+            /** Format: double */
+            rest_hz: number;
+            /** Format: double */
+            system_k?: number | null;
+            unit: components["schemas"]["SkyUnit"];
+            /** Format: double */
+            velocity_km_s?: number | null;
         };
         SkyScanNode: {
             settings?: components["schemas"]["SkyScanParams"];
@@ -7470,6 +7660,39 @@ export interface components {
             /** @description What the node waits for, never a fault: a wire, a setting or data still to come. */
             waiting?: string | null;
         };
+        /** @description A flat spectrum on its frequency axis and on the velocity axis of its line. */
+        SkySpectrum: {
+            /** Format: double */
+            first_hz: number;
+            /** Format: double */
+            first_km_s: number;
+            /**
+             * Format: int32
+             * @description Bins the baseline fit left out.
+             */
+            line_from: number;
+            /** Format: int32 */
+            line_to: number;
+            /** @description Velocities are against the local standard of rest, not against the antenna. */
+            lsr: boolean;
+            /** Format: double */
+            step_hz: number;
+            /** Format: double */
+            step_km_s: number;
+            unit: components["schemas"]["SkyUnit"];
+            /** @description A bin nothing measured, such as the radio's own carrier, is empty. */
+            values: (number | null)[];
+        };
+        /**
+         * @description What a star tracker follows.
+         * @enum {string}
+         */
+        SkyTarget: "sun" | "moon" | "cas_a" | "cyg_a" | "tau_a" | "vir_a" | "sgr_a" | "equatorial" | "galactic";
+        /**
+         * @description What a calibrated level is counted in.
+         * @enum {string}
+         */
+        SkyUnit: "kelvin" | "ratio";
         SortKey: {
             descending?: boolean;
             field: string;
@@ -7499,6 +7722,99 @@ export interface components {
         SpeakerOutput: string | {
             server?: string | null;
         };
+        /** @enum {string} */
+        SpectrometerAction: "clear" | "reference" | "hot" | "forget";
+        SpectrometerNode: {
+            /** @description The operator started it; the server keeps it integrating across restarts and switches. */
+            running?: boolean;
+            settings?: components["schemas"]["SpectrometerParams"];
+        };
+        SpectrometerParams: {
+            /**
+             * Format: double
+             * @description Where a dish without a rotator points.
+             * @default 0
+             */
+            azimuth_deg: number;
+            /**
+             * Format: int64
+             * @description Unset integrates the whole lane.
+             * @default null
+             */
+            bandwidth_hz: number | null;
+            /**
+             * Format: int32
+             * @default 1
+             */
+            baseline_order: number;
+            /**
+             * Format: double
+             * @default 10
+             */
+            cold_k: number;
+            /**
+             * Format: double
+             * @default 90
+             */
+            elevation_deg: number;
+            /**
+             * Format: double
+             * @default 290
+             */
+            hot_k: number;
+            /**
+             * Format: int32
+             * @default 60
+             */
+            integration_s: number;
+            /**
+             * Format: int64
+             * @default 0
+             */
+            offset_hz: number;
+            /**
+             * Format: double
+             * @description Rest frequency of the line the velocity axis is laid on.
+             * @default 1420405751.768
+             */
+            rest_hz: number;
+            /**
+             * Format: double
+             * @description Unset measures it from the hot load and the reference.
+             * @default null
+             */
+            system_k: number | null;
+            /**
+             * Format: double
+             * @description Half width around the line that the baseline fit leaves out.
+             * @default 150
+             */
+            window_km_s: number;
+        };
+        SpectrometerStatus: {
+            error?: string | null;
+            /** @description A hot load is held. */
+            hot?: boolean;
+            /**
+             * Format: int64
+             * @description Spectrum frames that arrived faster than they were read.
+             */
+            lost_frames?: number;
+            node: string;
+            reading?: components["schemas"]["SkyReading"] | null;
+            /**
+             * Format: int64
+             * @description Readings finished since it started.
+             */
+            readings?: number;
+            readouts?: components["schemas"]["Field"][];
+            /** @description An off source reference is held. */
+            reference?: boolean;
+            running: boolean;
+            spectrum?: components["schemas"]["SkySpectrum"] | null;
+            /** @description What the node waits for, never a fault: a wire, a setting or data still to come. */
+            waiting?: string | null;
+        };
         SpectrumMonitorNode: {
             disabled_protocols?: string[];
             /** Format: float */
@@ -7515,6 +7831,11 @@ export interface components {
          * @enum {string}
          */
         SpectrumOverlap: "off" | "auto" | "full";
+        /**
+         * @description Which spectrum of a spectrometer a download takes.
+         * @enum {string}
+         */
+        SpectrumTake: "shown" | "finished";
         /** @enum {string} */
         SpeechModel: "parakeet-tdt-0.6b-v3" | "parakeet-tdt-0.6b-v3-atc" | "cohere-transcribe-2.0-nano" | "cohere-transcribe-2.0";
         SpeechModelsResponse: {
@@ -7549,6 +7870,49 @@ export interface components {
             margin_db: number;
             /** @enum {string} */
             mode: "auto";
+        };
+        StarTrackerNode: {
+            settings?: components["schemas"]["StarTrackerParams"];
+        };
+        StarTrackerParams: {
+            /**
+             * Format: double
+             * @default 0
+             */
+            dec_deg: number;
+            /**
+             * Format: double
+             * @description Galactic latitude.
+             * @default 0
+             */
+            latitude_deg: number;
+            /**
+             * Format: double
+             * @description Galactic longitude.
+             * @default 0
+             */
+            longitude_deg: number;
+            /**
+             * Format: double
+             * @default 0
+             */
+            ra_deg: number;
+            /** @default sun */
+            target: components["schemas"]["SkyTarget"];
+        };
+        StarTrackerStatus: {
+            /** @description When it next sets, or rises while it is down. Unset for a target that never crosses. */
+            crossing?: string | null;
+            driving?: string[];
+            error?: string | null;
+            name?: string | null;
+            node: string;
+            pointing?: components["schemas"]["SkyPointing"] | null;
+            readouts?: components["schemas"]["Field"][];
+            /** @description The target stands over the horizon. */
+            visible?: boolean;
+            /** @description What the node waits for, never a fault: a wire, a setting or data still to come. */
+            waiting?: string | null;
         };
         StateScope: {
             /** @enum {string} */
@@ -8303,7 +8667,7 @@ export interface components {
         /** @enum {string} */
         UnboundReason: "not_wired" | "no_radio" | "radio_absent" | "radio_closed" | "not_placed" | "not_running" | "stopped" | "waiting" | "send_only";
         /** @enum {string} */
-        Unit: "none" | "hz" | "db" | "dbfs" | "degrees" | "feet" | "metres" | "kilometres" | "knots" | "metres_per_second" | "feet_per_minute" | "celsius" | "percent" | "hectopascal" | "seconds" | "baud" | "millimetres" | "volts" | "db_hz" | "kilometres_per_hour" | "watts_per_square_metre" | "chips" | "wpm" | "dbm" | "psi" | "lux" | "kelvin";
+        Unit: "none" | "hz" | "db" | "dbfs" | "degrees" | "feet" | "metres" | "kilometres" | "knots" | "metres_per_second" | "feet_per_minute" | "celsius" | "percent" | "hectopascal" | "seconds" | "baud" | "millimetres" | "volts" | "db_hz" | "kilometres_per_hour" | "watts_per_square_metre" | "chips" | "wpm" | "dbm" | "psi" | "lux" | "kelvin" | "kilometres_per_second";
         /** @description A USB radio on the bus whose driver cannot reach it, with the failing check that says why. */
         UnreachedRadio: {
             backend: components["schemas"]["DeviceBackend"];
@@ -12911,6 +13275,38 @@ export interface operations {
             };
         };
     };
+    download_sky_map: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Sky map node id */
+                node: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The map as an all sky FITS image in plate carree */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/fits": number[];
+                };
+            };
+            /** @description No sky map with that id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     get_sky_scan: {
         parameters: {
             query?: never;
@@ -12988,6 +13384,49 @@ export interface operations {
             };
             /** @description Malformed request body */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    download_spectrum: {
+        parameters: {
+            query?: {
+                take?: components["schemas"]["SpectrumTake"];
+            };
+            header?: never;
+            path: {
+                /** @description Spectrometer node id */
+                node: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The reduced spectrum as a FITS image on its frequency axis */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/fits": number[];
+                };
+            };
+            /** @description No spectrometer with that id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nothing integrated yet */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

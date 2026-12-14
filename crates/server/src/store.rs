@@ -493,6 +493,16 @@ const MIGRATIONS: &[&str] = &[
         UPDATE workspace_state SET upgraded = NULL WHERE workspace_id = NEW.workspace_id;
     END;
     ",
+    "
+    CREATE TABLE sky_readings (
+        id INTEGER PRIMARY KEY,
+        workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        node TEXT NOT NULL,
+        taken_at TEXT NOT NULL,
+        reading TEXT NOT NULL
+    );
+    CREATE INDEX sky_readings_node ON sky_readings (workspace_id, node, id);
+    ",
 ];
 
 const SERVER_ID_KEY: &str = "server_id";
@@ -2404,12 +2414,14 @@ mod nanovna;
 mod phones;
 mod secrets;
 mod sessions;
+mod sky_readings;
 mod steps;
 mod upgraded;
 
 pub(crate) use legacy_logins::LegacyLogins;
 pub(crate) use phones::{OfferFailure, OfferRow, PairWrite, PhoneRow};
 pub(crate) use sessions::SessionRow;
+pub(crate) use sky_readings::SkyRow;
 pub(crate) use steps::upgrade_import;
 
 #[cfg(test)]

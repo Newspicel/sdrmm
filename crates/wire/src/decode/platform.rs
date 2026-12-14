@@ -11,6 +11,7 @@ use crate::{
     radar::{RadarSites, RadarTrackEvent},
     rest::VoiceCall,
     satellite::SatelliteFix,
+    spectrometer::SkyReading,
 };
 use Capability::{Bearing, Clip, Duration, Geo, Log, Station, Voice};
 
@@ -27,6 +28,7 @@ impl EventKind {
     pub const NAV: Self = Self::named("nav");
     pub const SATELLITE: Self = Self::named("satellite");
     pub const IDENT: Self = Self::named("ident");
+    pub const SKY: Self = Self::named("sky");
 }
 
 macro_rules! contract {
@@ -48,6 +50,7 @@ contract! {
     NavGuide => NAV,
     SatelliteFix => SATELLITE,
     IdentReport => IDENT,
+    SkyReading => SKY,
 }
 
 /// The kinds the platform itself raises or that several decoders share as a contract.
@@ -106,6 +109,9 @@ pub fn platform_kinds() -> Vec<KindSpec> {
             .caps(&[Station, Geo])
             .symbol(Symbol::SATELLITE)
             .standing()
+            .build(),
+        KindSpec::of::<SkyReading>("Sky reading", "Readings", Hue::Indigo)
+            .caps(&[Log])
             .build(),
     ]
 }

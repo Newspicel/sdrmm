@@ -1,0 +1,226 @@
+{
+  "version": 2,
+  "name": "Hydrogen line",
+  "snapshot": {
+    "version": 4,
+    "graph": {
+      "nodes": [
+        {
+          "id": "dev",
+          "kind": "device",
+          "data": {},
+          "position": {
+            "x": 0.0,
+            "y": 0.0
+          }
+        },
+        {
+          "id": "scope",
+          "kind": "scope",
+          "position": {
+            "x": 520.0,
+            "y": -40.0
+          }
+        },
+        {
+          "id": "gps",
+          "kind": "gps",
+          "data": {},
+          "position": {
+            "x": 0.0,
+            "y": 380.0
+          }
+        },
+        {
+          "id": "tracker",
+          "kind": "star_tracker",
+          "data": {
+            "settings": {
+              "target": "cas_a",
+              "ra_deg": 0.0,
+              "dec_deg": 0.0,
+              "longitude_deg": 0.0,
+              "latitude_deg": 0.0
+            }
+          },
+          "position": {
+            "x": 0.0,
+            "y": 700.0
+          }
+        },
+        {
+          "id": "rot",
+          "kind": "rotator",
+          "data": {},
+          "position": {
+            "x": 520.0,
+            "y": 700.0
+          }
+        },
+        {
+          "id": "spec",
+          "kind": "spectrometer",
+          "data": {
+            "settings": {
+              "offset_hz": 0,
+              "rest_hz": 1420405751.768,
+              "window_km_s": 150.0,
+              "integration_s": 60,
+              "baseline_order": 1,
+              "hot_k": 290.0,
+              "cold_k": 10.0,
+              "azimuth_deg": 0.0,
+              "elevation_deg": 90.0
+            },
+            "running": false
+          },
+          "position": {
+            "x": 1040.0,
+            "y": 340.0
+          }
+        },
+        {
+          "id": "map",
+          "kind": "sky_map",
+          "data": {
+            "settings": {
+              "frame": "galactic",
+              "quantity": "integral",
+              "cell_deg": 5.0
+            }
+          },
+          "position": {
+            "x": 1600.0,
+            "y": 340.0
+          }
+        },
+        {
+          "id": "log",
+          "kind": "decoder_log",
+          "data": {},
+          "position": {
+            "x": 1600.0,
+            "y": 1000.0
+          }
+        },
+        {
+          "id": "note",
+          "kind": "note",
+          "data": {
+            "text": "## Hydrogen line\n\nThe **Spectrometer** integrates the band around 1420.4 MHz and shows the hydrogen line against velocity. Each integration is one reading on the **Sky map**.\n\nPoint at empty sky and press Reference, at the ground and press Hot, then at the Milky Way. Without a rotator, unwire it and type where the dish points."
+          },
+          "position": {
+            "x": 0.0,
+            "y": 1080.0
+          }
+        }
+      ],
+      "edges": [
+        {
+          "from": {
+            "node": "dev",
+            "port": "iq"
+          },
+          "to": {
+            "node": "scope",
+            "port": "iq"
+          }
+        },
+        {
+          "from": {
+            "node": "dev",
+            "port": "iq"
+          },
+          "to": {
+            "node": "spec",
+            "port": "iq"
+          }
+        },
+        {
+          "from": {
+            "node": "gps",
+            "port": "position"
+          },
+          "to": {
+            "node": "tracker",
+            "port": "position"
+          }
+        },
+        {
+          "from": {
+            "node": "gps",
+            "port": "position"
+          },
+          "to": {
+            "node": "spec",
+            "port": "position"
+          }
+        },
+        {
+          "from": {
+            "node": "tracker",
+            "port": "control"
+          },
+          "to": {
+            "node": "rot",
+            "port": "control"
+          }
+        },
+        {
+          "from": {
+            "node": "rot",
+            "port": "pointing"
+          },
+          "to": {
+            "node": "spec",
+            "port": "pointing"
+          }
+        },
+        {
+          "from": {
+            "node": "spec",
+            "port": "events"
+          },
+          "to": {
+            "node": "map",
+            "port": "events"
+          }
+        },
+        {
+          "from": {
+            "node": "spec",
+            "port": "events"
+          },
+          "to": {
+            "node": "log",
+            "port": "events"
+          }
+        }
+      ]
+    },
+    "rack": {
+      "slots": [
+        {
+          "node": "note",
+          "x": 0,
+          "y": 0,
+          "w": 4,
+          "h": 4
+        }
+      ]
+    }
+  },
+  "state": {
+    "version": 2,
+    "devices": [
+      {
+        "node": "dev",
+        "settings": {
+          "center_hz": 1420400000.0,
+          "sample_rate": 2400000.0
+        }
+      }
+    ],
+    "channels": []
+  }
+}

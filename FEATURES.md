@@ -35,6 +35,3 @@ occupied width, a PTT key and VOX included.
 - AnyTone: transmit shift direction bits are inferred, not measured. Needs a radio read with a
   shifted channel
 - Radtel RT-4D: settings blocks, keys and message templates are read but not modelled
-
-## 3. Measurement
-- Radio astronomy, star tracker, sky map

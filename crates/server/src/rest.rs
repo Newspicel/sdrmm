@@ -57,6 +57,7 @@ mod recordings;
 mod satellites;
 mod sign_in;
 mod sinks;
+mod sky;
 mod sky_scan;
 mod speakers;
 mod speech;
@@ -459,6 +460,7 @@ pub(crate) fn reconcile_recordings(dir: &std::path::Path, store: &Store) -> Resu
         ExportFormat,
         LogGroupKey,
         RecordingFormat,
+        sdrmm_wire::SpectrumTake,
         TemplateInfo,
         ScannerStatus,
         sdrmm_wire::limits::Bounds<f64>,
@@ -581,6 +583,7 @@ pub(crate) fn openapi_router() -> OpenApiRouter<AppState> {
         .merge(phones::routes())
         .merge(missions::routes())
         .merge(sky_scan::routes())
+        .merge(sky::routes())
         .merge(survey::routes())
         .merge(fusion::routes())
         .merge(denoise::routes())

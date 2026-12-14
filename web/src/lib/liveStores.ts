@@ -17,5 +17,6 @@ import "./satellite";
 import "./scanner";
 import "./schedule";
 import "./sinks";
+import "./sky";
 import "./survey";
 import "./transcriber";

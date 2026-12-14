@@ -200,7 +200,8 @@ fn the_author_migration_keeps_the_head_and_drops_the_redo_tail() {
              DROP TRIGGER workspaces_unmark; ALTER TABLE workspaces DROP COLUMN upgraded; \
              DROP TRIGGER workspace_history_unmark; DROP TRIGGER workspace_state_unmark; \
              ALTER TABLE workspace_history DROP COLUMN upgraded; \
-             ALTER TABLE workspace_state DROP COLUMN upgraded;",
+             ALTER TABLE workspace_state DROP COLUMN upgraded; \
+             DROP TABLE sky_readings;",
         )
         .expect("back to the shared history");
         let starter = serde_json::to_string(&WorkspaceSnapshot::starter()).expect("json");

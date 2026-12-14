@@ -3,7 +3,7 @@ use sdrmm_dsp::math::geodesy::{Geodetic, ecef, ecef_vector_to_enu};
 use crate::{State, time::sidereal_angle};
 
 pub(crate) const METRES_PER_KM: f64 = 1_000.0;
-const EARTH_ROTATION_RAD_S: f64 = 7.292_115_146_706_979e-5;
+pub(crate) const EARTH_ROTATION_RAD_S: f64 = 7.292_115_146_706_979e-5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Observer {
@@ -36,7 +36,7 @@ impl Observer {
         }
     }
 
-    fn earth_fixed(&self) -> [f64; 3] {
+    pub(crate) fn earth_fixed(&self) -> [f64; 3] {
         ecef(self.geodetic()).map(|metres| metres / METRES_PER_KM)
     }
 

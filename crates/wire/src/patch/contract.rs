@@ -19,6 +19,7 @@ pub enum PortType {
     Position,
     Array,
     Bearing,
+    Pointing,
     Transmit,
 }
 
@@ -58,6 +59,7 @@ impl PortType {
         Self::Position,
         Self::Array,
         Self::Bearing,
+        Self::Pointing,
         Self::Transmit,
     ];
 
@@ -73,6 +75,7 @@ impl PortType {
             Self::Position => "position",
             Self::Array => "array",
             Self::Bearing => "bearing",
+            Self::Pointing => "pointing",
             Self::Transmit => "transmit",
         }
     }
@@ -89,6 +92,7 @@ impl PortType {
             Self::Position => "Position",
             Self::Array => "Array",
             Self::Bearing => "Bearing",
+            Self::Pointing => "Pointing",
             Self::Transmit => "Transmit",
         }
     }
@@ -104,7 +108,7 @@ impl PortType {
             Self::Control => Hue::Violet,
             Self::Position => Hue::Accent,
             Self::Array => Hue::Indigo,
-            Self::Bearing => Hue::Teal,
+            Self::Bearing | Self::Pointing => Hue::Teal,
             Self::Transmit => Hue::Pink,
         }
     }
@@ -114,6 +118,7 @@ impl PortType {
         match self {
             Self::Iq => Some("One radio lane, retuned by its decoders unless locked"),
             Self::Bearing => Some("A live bearing that steers an array"),
+            Self::Pointing => Some("Where a rotator points its antenna"),
             Self::Audio => Some("Live audio"),
             Self::Events => Some("Decoded events. Calls and transmissions bring their clip"),
             Self::Baseband => Some("One channel, filtered and decimated"),
@@ -186,6 +191,7 @@ pub enum Payload {
     Position,
     Array,
     Bearing,
+    Pointing,
     Transmit,
 }
 
@@ -263,6 +269,7 @@ impl Payload {
             Self::Position => PortType::Position,
             Self::Array => PortType::Array,
             Self::Bearing => PortType::Bearing,
+            Self::Pointing => PortType::Pointing,
             Self::Transmit => PortType::Transmit,
         }
     }
@@ -333,6 +340,7 @@ impl Payload {
             | Self::Position
             | Self::Array
             | Self::Bearing
+            | Self::Pointing
             | Self::Transmit => None,
         }
     }

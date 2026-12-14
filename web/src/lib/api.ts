@@ -82,6 +82,7 @@ import type {
   SerialDevicesResponse,
   ServerOutputsResponse,
   SkyScanStatus,
+  SpectrumTake,
   SpeechModel,
   SpeechModelsResponse,
   StateSnapshot,
@@ -912,6 +913,14 @@ export function diagnosticsQuery(enabled: boolean) {
     gcTime: 0,
     refetchOnWindowFocus: false,
   });
+}
+
+export function spectrumFitsUrl(node: string, take: SpectrumTake): string {
+  return withToken(`/api/spectrometer/${encodeURIComponent(node)}/spectrum.fits?take=${take}`);
+}
+
+export function skyMapFitsUrl(node: string): string {
+  return withToken(`/api/sky-map/${encodeURIComponent(node)}/map.fits`);
 }
 
 export async function nodeAction(node: string, action: NodeAction): Promise<NodeActed> {

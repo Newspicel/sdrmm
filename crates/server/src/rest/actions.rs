@@ -75,6 +75,14 @@ pub(crate) fn act(
         NodeAction::Processor(action) => {
             processor(state, node, action).map(|()| NodeActed::Processed)
         }
+        NodeAction::Spectrometer(action) => {
+            state.spectrometers.act(state, node, action)?;
+            Ok(NodeActed::Done)
+        }
+        NodeAction::SkyMap(action) => {
+            state.sky_maps.act(state, node, action)?;
+            Ok(NodeActed::Done)
+        }
     }
 }
 

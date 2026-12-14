@@ -258,6 +258,15 @@ pub enum ServerEvent {
     SkyScanUpdate {
         status: Box<crate::sky_scan::SkyScanStatus>,
     },
+    StarTrackerUpdate {
+        status: Box<crate::star_tracker::StarTrackerStatus>,
+    },
+    SpectrometerUpdate {
+        status: Box<crate::spectrometer::SpectrometerStatus>,
+    },
+    SkyMapUpdate {
+        status: Box<crate::sky_map::SkyMapStatus>,
+    },
     ScheduleUpdate {
         status: Box<crate::schedule::ScheduleStatus>,
     },

@@ -1,6 +1,7 @@
 mod audio;
 mod collection;
 mod export;
+mod fits;
 mod import;
 mod library;
 mod track;
@@ -22,6 +23,7 @@ pub use collection::{
     RecordingNotes, collection_path, lane_of, lane_stem, scan_collections,
 };
 pub use export::{Export, ExportKind};
+pub use fits::{FitsError, FitsImage};
 pub use import::{
     ARCHIVE_SUFFIX, Datatype, Imported, MAX_IMPORT_NAME_LEN, claim_spool, import_archive,
     import_pair, sweep_spools,

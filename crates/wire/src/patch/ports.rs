@@ -9,6 +9,7 @@ pub const ARRAY_PORT: &str = "array";
 pub const ARRAY_LANE_PORT: &str = "lane";
 pub const BEAM_PORT: &str = "beam";
 pub const BEARING_PORT: &str = "bearing";
+pub const POINTING_PORT: &str = "pointing";
 pub const STITCH_WIDE_PORT: &str = "wide";
 pub const STEER_PORT: &str = "steer";
 pub const RADAR_TX_PORT: &str = "tx";

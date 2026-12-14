@@ -140,6 +140,7 @@ fn carries(port: &PortSpec) -> String {
         | Payload::Position
         | Payload::Array
         | Payload::Bearing
+        | Payload::Pointing
         | Payload::Transmit => port.port_type.note().unwrap_or_default().to_owned(),
     }
 }

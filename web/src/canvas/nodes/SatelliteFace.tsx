@@ -315,6 +315,7 @@ function Track({ status, standing }: { status: SatelliteStatus | null; standing:
       <div className="relative shrink-0">
         <SkyDome
           look={look}
+          dot="Where the satellite is now"
           track={standing === null ? (status?.pass_track ?? NO_TRACK) : NO_TRACK}
           visible={status?.visible === true}
           quiet={standing !== null}

@@ -50,6 +50,7 @@ export const DOCS_NAV: readonly DocSection[] = [
       { slug: "operate/transmit", label: "Transmit" },
       { slug: "operate/position-satellites", label: "Position and satellites" },
       { slug: "operate/rotators", label: "Rotators" },
+      { slug: "operate/radio-astronomy", label: "Radio astronomy" },
       { slug: "operate/propagation", label: "Propagation map" },
       { slug: "operate/arrays", label: "Arrays" },
       { slug: "operate/direction-finding", label: "Direction finding" },

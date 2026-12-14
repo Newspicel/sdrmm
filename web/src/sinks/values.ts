@@ -29,6 +29,7 @@ const SUFFIX: Readonly<Record<Unit, string>> = {
   psi: "psi",
   lux: "lx",
   kelvin: "K",
+  kilometres_per_second: "km/s",
 };
 
 const TIGHT: ReadonlySet<Unit> = new Set<Unit>(["degrees", "percent"]);

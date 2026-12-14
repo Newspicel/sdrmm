@@ -1,6 +1,6 @@
 ---
 title: Rotators
-description: Control GS-232, Winegard, rotctld, or virtual mounts for satellites, radiosondes, and passive sky scans.
+description: Control GS-232, Winegard, rotctld, or virtual mounts for satellites, radiosondes, radio sources, and passive sky scans.
 ---
 
 Set **Rotator** to **Track** mode and wire a controller to its `control` input:
@@ -39,6 +39,10 @@ A satellite runs its radios and recorders only while its rotator follows it, so 
 ## Track targets (Aim)
 
 Wire any position decoder (Radiosonde, ADS-B, APRS) `events` + antenna `GPS position` → **Aim** → **Rotator**. Tracks newest target by default, or enter a serial/ID in **Follow**.
+
+## Sun, Moon and radio sources (Star tracker)
+
+Wire antenna `GPS position` → **Star tracker** → **Rotator** and pick a **Target**. The `pointing` output tells a **Spectrometer** where the antenna looks. See [Radio astronomy](radio-astronomy.md).
 
 ## Passive RF survey (Sky scan)
 

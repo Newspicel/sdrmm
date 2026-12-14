@@ -321,6 +321,7 @@
               "scrambler",
               "selcall",
               "sid",
+              "sky",
               "sstv",
               "stanag",
               "tetrapol",
@@ -711,6 +712,7 @@
               "scrambler",
               "selcall",
               "sid",
+              "sky",
               "sstv",
               "stanag",
               "tetrapol",
@@ -824,6 +826,7 @@
               "scrambler",
               "selcall",
               "sid",
+              "sky",
               "sstv",
               "stanag",
               "tetrapol",
@@ -844,7 +847,7 @@
             "history",
             "clips"
           ],
-          "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
+          "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, Sky reading, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
         }
       ],
       "default_body": {
@@ -956,6 +959,7 @@
               "scrambler",
               "selcall",
               "sid",
+              "sky",
               "sstv",
               "stanag",
               "tetrapol",
@@ -1146,6 +1150,7 @@
               "scrambler",
               "selcall",
               "sid",
+              "sky",
               "sstv",
               "stanag",
               "tetrapol",
@@ -1240,6 +1245,7 @@
               "scrambler",
               "selcall",
               "sid",
+              "sky",
               "sstv",
               "stanag",
               "tetrapol",
@@ -1356,6 +1362,7 @@
               "scrambler",
               "selcall",
               "sid",
+              "sky",
               "sstv",
               "stanag",
               "tetrapol",
@@ -1372,7 +1379,7 @@
             ]
           },
           "multi": "many",
-          "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
+          "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, Sky reading, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
         }
       ],
       "default_body": {
@@ -1728,6 +1735,7 @@
               "scrambler",
               "selcall",
               "sid",
+              "sky",
               "sstv",
               "stanag",
               "tetrapol",
@@ -1747,7 +1755,7 @@
           "keeps": [
             "history"
           ],
-          "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
+          "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, Sky reading, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
         }
       ],
       "default_body": {
@@ -2012,7 +2020,17 @@
           },
           "multi": "many",
           "takes": "pointing",
-          "note": "Satellites, aims or sky scans. The best pass in view wins"
+          "note": "Satellites, trackers, aims or sky scans. The best pass in view wins"
+        },
+        {
+          "name": "pointing",
+          "port_type": "pointing",
+          "direction": "out",
+          "payload": {
+            "type": "pointing"
+          },
+          "multi": "many",
+          "note": "Where the antenna points"
         }
       ],
       "default_body": {
@@ -2296,6 +2314,585 @@
       ]
     },
     {
+      "kind": "star_tracker",
+      "name": "Star tracker",
+      "category": "tool",
+      "summary": "Points a rotator at the Sun, the Moon or a radio source",
+      "role": {
+        "role": "plain"
+      },
+      "face": {
+        "width": 340,
+        "dial": false
+      },
+      "ports": [
+        {
+          "name": "position",
+          "port_type": "position",
+          "direction": "in",
+          "payload": {
+            "type": "position"
+          },
+          "multi": "one",
+          "note": "Where the antenna stands"
+        },
+        {
+          "name": "control",
+          "port_type": "control",
+          "direction": "out",
+          "payload": {
+            "type": "control",
+            "verbs": [
+              "point"
+            ]
+          },
+          "multi": "many",
+          "note": "Rotators to point"
+        }
+      ],
+      "default_body": {
+        "kind": "star_tracker",
+        "data": {
+          "settings": {
+            "target": "sun",
+            "ra_deg": 0.0,
+            "dec_deg": 0.0,
+            "longitude_deg": 0.0,
+            "latitude_deg": 0.0
+          }
+        }
+      },
+      "settings": [
+        {
+          "key": "target",
+          "label": "Target",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "sun",
+                "label": "Sun"
+              },
+              {
+                "value": "moon",
+                "label": "Moon"
+              },
+              {
+                "value": "cas_a",
+                "label": "Cassiopeia A",
+                "title": "Supernova remnant, the brightest source after the Sun"
+              },
+              {
+                "value": "cyg_a",
+                "label": "Cygnus A",
+                "title": "Radio galaxy"
+              },
+              {
+                "value": "tau_a",
+                "label": "Taurus A",
+                "title": "Crab nebula"
+              },
+              {
+                "value": "vir_a",
+                "label": "Virgo A",
+                "title": "Radio galaxy M87"
+              },
+              {
+                "value": "sgr_a",
+                "label": "Sagittarius A",
+                "title": "Centre of the galaxy"
+              },
+              {
+                "value": "equatorial",
+                "label": "RA / Dec",
+                "title": "A J2000 position"
+              },
+              {
+                "value": "galactic",
+                "label": "Galactic",
+                "title": "A galactic longitude and latitude"
+              }
+            ]
+          }
+        },
+        {
+          "key": "ra_deg",
+          "label": "RA",
+          "title": "J2000 right ascension",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 359.85,
+            "step": 0.15,
+            "unit": "h",
+            "scale": 15.0
+          },
+          "when": [
+            {
+              "key": "target",
+              "any_of": [
+                "equatorial"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "dec_deg",
+          "label": "Dec",
+          "title": "J2000 declination",
+          "control": {
+            "type": "number",
+            "min": -90.0,
+            "max": 90.0,
+            "step": 0.1,
+            "unit": "°"
+          },
+          "when": [
+            {
+              "key": "target",
+              "any_of": [
+                "equatorial"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "longitude_deg",
+          "label": "l",
+          "title": "Galactic longitude",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 359.9,
+            "step": 0.1,
+            "unit": "°"
+          },
+          "when": [
+            {
+              "key": "target",
+              "any_of": [
+                "galactic"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "latitude_deg",
+          "label": "b",
+          "title": "Galactic latitude",
+          "control": {
+            "type": "number",
+            "min": -90.0,
+            "max": 90.0,
+            "step": 0.1,
+            "unit": "°"
+          },
+          "when": [
+            {
+              "key": "target",
+              "any_of": [
+                "galactic"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "spectrometer",
+      "name": "Spectrometer",
+      "category": "tool",
+      "summary": "Integrates a band into a calibrated spectrum",
+      "role": {
+        "role": "plain"
+      },
+      "face": {
+        "width": 460,
+        "dial": false
+      },
+      "ports": [
+        {
+          "name": "iq",
+          "port_type": "iq",
+          "direction": "in",
+          "payload": {
+            "type": "iq",
+            "origins": [
+              "radio",
+              "synthetic",
+              "derived"
+            ]
+          },
+          "multi": "one",
+          "note": "The lane it integrates"
+        },
+        {
+          "name": "position",
+          "port_type": "position",
+          "direction": "in",
+          "payload": {
+            "type": "position"
+          },
+          "multi": "one",
+          "note": "Where the antenna stands"
+        },
+        {
+          "name": "pointing",
+          "port_type": "pointing",
+          "direction": "in",
+          "payload": {
+            "type": "pointing"
+          },
+          "multi": "one",
+          "note": "The rotator that turns the antenna"
+        },
+        {
+          "name": "events",
+          "port_type": "events",
+          "direction": "out",
+          "payload": {
+            "type": "events",
+            "kinds": [
+              "sky"
+            ]
+          },
+          "multi": "many",
+          "note": "One reading per integration"
+        }
+      ],
+      "default_body": {
+        "kind": "spectrometer",
+        "data": {
+          "settings": {
+            "offset_hz": 0,
+            "rest_hz": 1420405751.768,
+            "window_km_s": 150.0,
+            "integration_s": 60,
+            "baseline_order": 1,
+            "hot_k": 290.0,
+            "cold_k": 10.0,
+            "azimuth_deg": 0.0,
+            "elevation_deg": 90.0
+          },
+          "running": false
+        }
+      },
+      "settings": [
+        {
+          "key": "offset_hz",
+          "label": "Offset",
+          "title": "From the lane centre",
+          "control": {
+            "type": "number",
+            "min": -1000000000000.0,
+            "max": 1000000000000.0,
+            "step": 100.0,
+            "unit": "kHz",
+            "scale": 1000.0
+          },
+          "quiet": [
+            0
+          ]
+        },
+        {
+          "key": "bandwidth_hz",
+          "label": "Width",
+          "title": "Band it integrates, empty for the whole lane",
+          "control": {
+            "type": "number",
+            "min": 1.0,
+            "max": 100000000.0,
+            "step": 100.0,
+            "unit": "kHz",
+            "scale": 1000.0,
+            "optional": "full"
+          },
+          "quiet": [
+            null
+          ]
+        },
+        {
+          "key": "rest_hz",
+          "label": "Line",
+          "title": "Rest frequency the velocity axis is laid on",
+          "control": {
+            "type": "number",
+            "min": 1000000.0,
+            "max": 300000000000.0,
+            "step": 1.0,
+            "unit": "MHz",
+            "scale": 1000000.0,
+            "presets": [
+              {
+                "value": 1420405751.768,
+                "label": "Hydrogen"
+              },
+              {
+                "value": 1612231000.0,
+                "label": "OH 1612"
+              },
+              {
+                "value": 1665401800.0,
+                "label": "OH 1665"
+              },
+              {
+                "value": 1667359000.0,
+                "label": "OH 1667"
+              },
+              {
+                "value": 1720530000.0,
+                "label": "OH 1721"
+              }
+            ]
+          }
+        },
+        {
+          "key": "window_km_s",
+          "label": "Window",
+          "title": "Half width around the line that the baseline leaves out",
+          "control": {
+            "type": "number",
+            "min": 5.0,
+            "max": 2000.0,
+            "step": 5.0,
+            "unit": "km/s"
+          }
+        },
+        {
+          "key": "integration_s",
+          "label": "Integrate",
+          "title": "Length of one reading",
+          "control": {
+            "type": "number",
+            "min": 1.0,
+            "max": 86400.0,
+            "step": 1.0,
+            "unit": "s"
+          }
+        },
+        {
+          "key": "baseline_order",
+          "label": "Baseline",
+          "title": "Polynomial fitted off the line and removed",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": 0,
+                "label": "Flat"
+              },
+              {
+                "value": 1,
+                "label": "Order 1"
+              },
+              {
+                "value": 2,
+                "label": "Order 2"
+              },
+              {
+                "value": 3,
+                "label": "Order 3"
+              },
+              {
+                "value": 5,
+                "label": "Order 5"
+              },
+              {
+                "value": 7,
+                "label": "Order 7"
+              }
+            ]
+          }
+        },
+        {
+          "key": "hot_k",
+          "label": "Hot",
+          "title": "Temperature of the hot load, such as the ground",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 5000.0,
+            "step": 1.0,
+            "unit": "K"
+          },
+          "section": "Calibration"
+        },
+        {
+          "key": "cold_k",
+          "label": "Cold",
+          "title": "Sky temperature where the reference is taken",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 5000.0,
+            "step": 1.0,
+            "unit": "K"
+          },
+          "section": "Calibration"
+        },
+        {
+          "key": "system_k",
+          "label": "Tsys",
+          "title": "System temperature, empty to measure it from the hot load",
+          "control": {
+            "type": "number",
+            "min": 1.0,
+            "max": 100000.0,
+            "step": 1.0,
+            "unit": "K",
+            "optional": "measured"
+          },
+          "quiet": [
+            null
+          ],
+          "section": "Calibration"
+        },
+        {
+          "key": "azimuth_deg",
+          "label": "Az",
+          "title": "Where a dish without a rotator points",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 359.0,
+            "step": 1.0,
+            "unit": "°"
+          },
+          "section": "Pointing"
+        },
+        {
+          "key": "elevation_deg",
+          "label": "El",
+          "title": "Where a dish without a rotator points",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 90.0,
+            "step": 1.0,
+            "unit": "°"
+          },
+          "section": "Pointing"
+        }
+      ]
+    },
+    {
+      "kind": "sky_map",
+      "name": "Sky map",
+      "category": "output",
+      "summary": "Maps spectrometer readings across the sky",
+      "role": {
+        "role": "plain"
+      },
+      "face": {
+        "width": 520,
+        "dial": false
+      },
+      "ports": [
+        {
+          "name": "events",
+          "port_type": "events",
+          "direction": "in",
+          "payload": {
+            "type": "events",
+            "kinds": [
+              "sky"
+            ]
+          },
+          "multi": "many",
+          "takes": "Sky reading"
+        }
+      ],
+      "default_body": {
+        "kind": "sky_map",
+        "data": {
+          "settings": {
+            "frame": "galactic",
+            "quantity": "integral",
+            "cell_deg": 5.0
+          }
+        }
+      },
+      "settings": [
+        {
+          "key": "frame",
+          "label": "Frame",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "galactic",
+                "label": "Galactic",
+                "title": "Galactic longitude and latitude, the centre in the middle"
+              },
+              {
+                "value": "equatorial",
+                "label": "Equatorial",
+                "title": "J2000 right ascension and declination"
+              }
+            ]
+          }
+        },
+        {
+          "key": "quantity",
+          "label": "Show",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "integral",
+                "label": "Line area",
+                "title": "Area under the line"
+              },
+              {
+                "value": "peak",
+                "label": "Line peak"
+              },
+              {
+                "value": "continuum",
+                "label": "Continuum",
+                "title": "Band level over the reference"
+              },
+              {
+                "value": "power",
+                "label": "Power",
+                "title": "Band power, uncalibrated"
+              }
+            ]
+          }
+        },
+        {
+          "key": "cell_deg",
+          "label": "Cell",
+          "title": "Size of one map cell. Keep it under the beam width",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": 2.0,
+                "label": "2°"
+              },
+              {
+                "value": 3.0,
+                "label": "3°"
+              },
+              {
+                "value": 5.0,
+                "label": "5°"
+              },
+              {
+                "value": 10.0,
+                "label": "10°"
+              },
+              {
+                "value": 15.0,
+                "label": "15°"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
       "kind": "processor",
       "name": "Processor",
       "category": "tool",
@@ -2394,6 +2991,7 @@
               "scrambler",
               "selcall",
               "sid",
+              "sky",
               "sstv",
               "stanag",
               "tetrapol",
@@ -3106,6 +3704,12 @@
       "name": "Bearing",
       "hue": "teal",
       "note": "A live bearing that steers an array"
+    },
+    {
+      "port_type": "pointing",
+      "name": "Pointing",
+      "hue": "teal",
+      "note": "Where a rotator points its antenna"
     },
     {
       "port_type": "transmit",
@@ -4512,6 +5116,19 @@
           "window_s": 3600
         }
       ]
+    },
+    {
+      "kind": "sky",
+      "name": "Sky reading",
+      "noun": "Readings",
+      "caps": [
+        "log"
+      ],
+      "hue": "indigo",
+      "lifetime": {
+        "type": "instant"
+      },
+      "verifies": true
     },
     {
       "kind": "sstv",

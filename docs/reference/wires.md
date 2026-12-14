@@ -18,6 +18,7 @@ Every port has a type and a contract. A wire joins an output to an input of the 
 | Position | A live fix and the heading it comes with |
 | Array | One lane per antenna element |
 | Bearing | A live bearing that steers an array |
+| Pointing | Where a rotator points its antenna |
 | Transmit | What a radio puts on the air |
 
 ## Event kinds
@@ -94,6 +95,7 @@ Every port has a type and a contract. A wire joins an output to an input of the 
 | `scrambler` | Scrambler | Scramblers | log |
 | `selcall` | Selcall | Selcall | log |
 | `sid` | SID | SID | log |
+| `sky` | Sky reading | Readings | log |
 | `sstv` | SSTV | Pictures | log, picture |
 | `stanag` | STANAG | STANAG | log |
 | `tetrapol` | Tetrapol | Radios | log, station |
@@ -262,6 +264,26 @@ Sweeps a rotator and maps signal level
 | `iq` | in | IQ | radio, synthetic, derived | one. The lane it measures |
 | `control` | out | Control | point | one. The rotator to sweep |
 
+### Star tracker
+
+Points a rotator at the Sun, the Moon or a radio source
+
+| Port | Way | Type | Carries | Wires |
+|---|---|---|---|---|
+| `position` | in | Position | A live fix and the heading it comes with | one. Where the antenna stands |
+| `control` | out | Control | point | many. Rotators to point |
+
+### Spectrometer
+
+Integrates a band into a calibrated spectrum
+
+| Port | Way | Type | Carries | Wires |
+|---|---|---|---|---|
+| `iq` | in | IQ | radio, synthetic, derived | one. The lane it integrates |
+| `position` | in | Position | A live fix and the heading it comes with | one. Where the antenna stands |
+| `pointing` | in | Pointing | Where a rotator points its antenna | one. The rotator that turns the antenna |
+| `events` | out | Events | Sky reading | many. One reading per integration |
+
 ### Processor
 
 Runs an array processor
@@ -355,7 +377,7 @@ Every decoded message in a table
 
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
-| `events` | in | Events | 79 kinds | many, keeps history, clips |
+| `events` | in | Events | 80 kinds | many, keeps history, clips |
 
 ### Event output
 
@@ -363,7 +385,7 @@ Sends events out, saves call audio
 
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
-| `events` | in | Events | 79 kinds | many |
+| `events` | in | Events | 80 kinds | many |
 
 ### Video
 
@@ -417,7 +439,7 @@ Saves logged rows as CSV or JSON
 
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
-| `events` | in | Events | 79 kinds | many, keeps history |
+| `events` | in | Events | 80 kinds | many, keeps history |
 
 ### Rotator
 
@@ -425,7 +447,16 @@ Points an antenna
 
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
-| `control` | in | Control | point | many. Satellites, aims or sky scans. The best pass in view wins |
+| `control` | in | Control | point | many. Satellites, trackers, aims or sky scans. The best pass in view wins |
+| `pointing` | out | Pointing | Where a rotator points its antenna | many. Where the antenna points |
+
+### Sky map
+
+Maps spectrometer readings across the sky
+
+| Port | Way | Type | Carries | Wires |
+|---|---|---|---|---|
+| `events` | in | Events | Sky reading | many |
 
 ### Transmitter
 

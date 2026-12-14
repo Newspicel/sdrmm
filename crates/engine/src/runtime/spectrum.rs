@@ -197,6 +197,10 @@ impl BackgroundSpectrum {
     pub fn blocking_recv(&mut self) -> Result<SpectrumSnapshot, broadcast::error::RecvError> {
         self.rx.blocking_recv()
     }
+
+    pub async fn recv(&mut self) -> Result<SpectrumSnapshot, broadcast::error::RecvError> {
+        self.rx.recv().await
+    }
 }
 
 impl Drop for BackgroundSpectrum {

@@ -279,6 +279,7 @@ pub enum Unit {
     Psi,
     Lux,
     Kelvin,
+    KilometresPerSecond,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
