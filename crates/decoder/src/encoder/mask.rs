@@ -38,7 +38,7 @@ pub fn generic_mask(width_hz: f64) -> EmissionMask {
     corners.extend(
         [0.5, 0.75, 1.0, 1.5, 2.0, SPURIOUS_BOUNDARY].map(|share: f64| {
             let percent_past_edge = (share - 0.5) * 100.0;
-            (share, -40.0 * (percent_past_edge / 50.0 + 1.0).log10())
+            (share, 0.0 - 40.0 * (percent_past_edge / 50.0 + 1.0).log10())
         }),
     );
     EmissionMask {
@@ -115,6 +115,7 @@ mod tests {
         let mask = generic_mask(10_000.0);
         assert_eq!(mask.reference_hz, 100.0);
         assert_eq!(limit_at(&mask, 4_000.0), 0.0);
+        assert!(mask.points[1].limit_db.is_sign_positive());
         assert!((limit_at(&mask, 10_000.0) - -12.04).abs() < 0.01);
         assert!((limit_at(&mask, 25_000.0) - -27.96).abs() < 0.01);
     }
