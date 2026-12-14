@@ -1,13 +1,13 @@
 ---
 title: Device plugins
-description: Write a radio driver as a native plugin that loads beside the built-in ones.
+description: Write a native radio driver plugin that loads beside built-in drivers.
 ---
 
-A device plugin is a native library that brings one radio driver. Drop it into `--plugins-dir` (default `<data>/sdrmm/plugins`): `.so` on Linux, `.dylib` on macOS, `.dll` on Windows. Plugins load once at start. Restart to pick up a new build.
+A device plugin is a native dynamic library (`.so`, `.dylib`, `.dll`) placed in `--plugins-dir` (default `<data>/sdrmm/plugins`). Plugins load at startup; restart to reload.
 
 ## Quick start
 
-Copy `crates/device-plugin-example` (a radio that hears one tone), then:
+Copy `crates/device-plugin-example`, then:
 
 ```toml
 [lib]
@@ -28,29 +28,26 @@ cargo build --release
 cp target/release/libmy_radio.so ~/.local/share/sdrmm/plugins/
 ```
 
-## The driver
+## Driver traits
 
-A plugin implements the same `DeviceDriver`, `SdrDevice` and `TxStream` traits as every built-in driver. `sdrmm_device_plugin::device` is `sdrmm-device`, so capture helpers, converters and the USB stream work as they do in-tree.
+Plugins implement `DeviceDriver`, `SdrDevice`, and `TxStream` from `sdrmm_device_plugin::device` (`sdrmm-device`):
 
-- **`id()`** names the backend: 1 to 31 of `a-z`, `0-9`, `_` and `-`. It must not match a built-in or another plugin.
-- **`spec()`** gives its label, reach (`Local`, `Network`), the address hint for network radios, the Soapy module it replaces and its USB identities. The browser, the doctor and USB permission checks read only this.
-- A plugin wins a radio a built-in also sees.
+- **`id()`:** backend ID, 1–31 chars (`a-z`, `0-9`, `_`, `-`), unique across built-ins and plugins.
+- **`spec()`:** label, reach (`Local` / `Network`), address hint, replaced Soapy module, and USB IDs (used by UI, doctor, and permission checks).
+- A plugin overrides a built-in driver when both match the same radio.
 
-## Boundary
+## Boundary and ABI
 
-- Control calls cross as the wire-type JSON the REST API speaks. Samples cross as a pointer and a length, with no copy.
-- Panics are caught at every call and become device errors. A panic in a stream thread fails that stream.
-- `tracing` logs from the plugin land in the server's log.
-- Plugins are native code with the server's rights. Install only code you trust.
+- Control calls pass wire-type JSON; samples pass by pointer and length without copying.
+- Panics are caught at every call and converted to device errors (stream thread panics fail that stream).
+- `tracing` logs forward to the server log.
+- Native plugins run with server privileges; load trusted code only.
+- The device ABI versions independently; plugins only need rebuilding when it changes. `sdrmm --doctor` lists loaded plugins and load errors.
 
-## ABI
-
-The device plugin ABI is versioned on its own. A plugin only needs a rebuild when the version moves; other SDRmm releases load it as is. `sdrmm --doctor` lists every plugin with its backend, ABI and the SDRmm revision it was built from, or why it did not load.
-
-## Check the rate
+## Benchmark throughput
 
 ```sh
 sdrmm device-bench <backend>:<key> --seconds 30
 ```
 
-This streams the radio flat out and prints the rate it reached, the samples it lost and its gaps.
+Streams at full rate and reports throughput, lost samples, and gaps.

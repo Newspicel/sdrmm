@@ -134,32 +134,32 @@ const columns = [
 ---
 
 <Page
-  title="Download SDRmm for macOS, Windows and Linux"
-  description="Installers for macOS, Windows and Linux, portable servers for a machine by the antenna, and the package managers that carry SDRmm."
-  summary="Pick the file for the computer you will run the radio on."
+  title="Download · SDRmm"
+  description="Desktop installers, headless servers, and package managers for macOS, Windows, and Linux."
+  summary="Installers, servers, and packages for macOS, Windows, and Linux."
 >
 <div class="wrap top">
-  <h1>Download SDRmm</h1>
+  <h1>Download</h1>
 
   <div class="pick">
     <p class="who" id="pick-who">Latest release</p>
     <a class="btn primary" id="pick-btn" href={LATEST}>Download SDRmm</a>
-    <p class="file" id="pick-file">Desktop app for macOS, Windows and Linux.</p>
+    <p class="file" id="pick-file">Desktop app for macOS, Windows, Linux.</p>
     <p class="hint" id="pick-hint" hidden></p>
-    <p class="alts" id="pick-alts"><a href="#files">Every file in the release</a><a href="#choose">App or server?</a></p>
+    <p class="alts" id="pick-alts"><a href="#files">All files</a><a href="#choose">App vs server</a></p>
   </div>
 </div>
 
 <section class="wrap" id="choose">
-  <h2>App or server</h2>
-  <Setups links />
+  <h2>App vs server</h2>
+  <Setups />
 </section>
 
 <section class="band" id="files">
   <div class="wrap">
     <div class="head">
-      <h2>Every file</h2>
-      <p class="stamp" id="stamp">Latest stable release · <a href={LATEST}>release notes</a></p>
+      <h2>All files</h2>
+      <p class="stamp" id="stamp">Latest release · <a href={LATEST}>release notes</a></p>
     </div>
 
     <div class="matrix">
@@ -201,41 +201,24 @@ const columns = [
       </ul>
     </div>
 
-    <p class="note">The <a href="https://github.com/Newspicel/sdrmm/releases/tag/nightly">nightly</a> follows <code>main</code> and may change saved data without migrating it.</p>
+    <p class="note"><a href="https://github.com/Newspicel/sdrmm/releases/tag/nightly">Nightly builds</a> follow <code>main</code>.</p>
   </div>
 </section>
 
 <section class="wrap" id="packages">
-  <h2>Or use a package manager</h2>
+  <h2>Package managers</h2>
   <InstallTabs notes />
 </section>
 
-<section class="wrap">
-  <h2>Then</h2>
-
-  <ol class="steps">
-    <li>
-      <h3>Install</h3>
-      <p>macOS: drag SDRmm to Applications. Windows: run the installer; SmartScreen asks first, choose <b>More info</b>, then <b>Run anyway</b>. Linux: <code>chmod +x</code> the AppImage or install the package.</p>
-    </li>
-    <li>
-      <h3>Open</h3>
-      <p>The app opens a window. The server runs at <code>localhost:8080</code>.</p>
-    </li>
-    <li>
-      <h3>Patch</h3>
-      <p>Drop a <b>Device</b> node, pick your radio, wire it to a channel and the channel to a speaker. Radio missing? Run <code>sdrmm --doctor</code>.</p>
-    </li>
-  </ol>
-
+<div class="wrap">
   <p class="next">
     <a href="/docs/start/first-receiver">First receiver</a>
-    <a href="/docs/radios">Hardware guide</a>
+    <a href="/docs/radios">Hardware</a>
     <a href="/docs/reference/troubleshooting">Troubleshooting</a>
-    <a href="/docs/start/install">All install methods</a>
+    <a href="/docs/start/install">Install guide</a>
     <a href="/docs/develop/building">Build from source</a>
   </p>
-</section>
+</div>
 </Page>
 
 <style is:global>
@@ -244,7 +227,7 @@ const columns = [
   flex-direction: column;
   align-items: center;
   text-align: center;
-  padding-top: clamp(56px, 9vw, 112px);
+  padding-top: var(--page-top);
   padding-bottom: clamp(24px, 4vw, 40px);
 }
 
@@ -347,51 +330,11 @@ const columns = [
 .row .size { font: 12px var(--mono); color: var(--ink-faint); text-align: right; white-space: nowrap; }
 .row .name { grid-column: 1 / -1; font: 11.5px var(--mono); color: var(--ink-faint); overflow-wrap: anywhere; }
 
-.steps {
-  margin: clamp(28px, 4vw, 44px) 0 0;
-  padding: 0;
-  list-style: none;
-  counter-reset: step;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 32px clamp(24px, 4vw, 64px);
-}
-.steps li {
-  counter-increment: step;
-  position: relative;
-}
-.steps li::before {
-  content: counter(step);
-  position: relative;
-  z-index: 1;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  margin-bottom: 20px;
-  border-radius: var(--radius);
-  background: var(--accent);
-  color: var(--on-accent);
-  font: 600 14px var(--display);
-}
-.steps li:not(:last-child)::after {
-  content: "";
-  position: absolute;
-  top: 15px;
-  left: 32px;
-  right: calc(-1 * clamp(24px, 4vw, 64px));
-  height: 2px;
-  background: linear-gradient(90deg, var(--accent), color-mix(in oklab, var(--accent) 25%, transparent));
-}
-.steps h3 { margin: 0 0 6px; font-size: 1.15rem; font-weight: 600; }
-.steps p { margin: 0; color: var(--ink-dim); font-size: 15px; max-width: 46ch; }
-.steps code { font-family: var(--mono); font-size: 0.88em; color: var(--ink); }
-
 .next {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 28px;
-  margin: 44px 0 0;
+  margin: 0 0 48px;
   padding-top: 20px;
   border-top: 1px solid var(--line);
   font-size: 15px;
@@ -408,9 +351,7 @@ const columns = [
     color: var(--ink-faint);
   }
   .matrix .extras { grid-column: auto; grid-template-columns: minmax(0, 1fr); }
-  .steps { grid-template-columns: minmax(0, 1fr); }
   #packages { grid-template-columns: minmax(0, 1fr); }
-  .steps li:not(:last-child)::after { display: none; }
 }
 </style>
 
@@ -434,23 +375,23 @@ const PICKS = {
     who: "Linux · ARM64",
     file: "-aarch64-unknown-linux-gnu.tar.gz",
     label: "Download the server",
-    hint: "Run this on the Pi and open port 8080 from any browser on the network.",
+    hint: "Run on the Pi and open port 8080 from any browser.",
     alts: ["linux-arm"],
   },
 };
 
 const ALT_LABELS = {
-  "mac-arm": "Apple silicon Mac instead",
-  "mac-intel": "Intel Mac instead",
-  windows: "Plain installer instead",
-  "windows-msi": "MSI package instead",
-  linux: "AppImage instead",
-  "linux-deb": "Debian package instead",
-  "linux-rpm": "RPM package instead",
-  "linux-arm": "AppImage instead",
-  "linux-arm-deb": "Debian package instead",
-  "linux-arm-rpm": "RPM package instead",
-  "linux-arm-server": "Headless server instead",
+  "mac-arm": "Apple silicon",
+  "mac-intel": "Intel",
+  windows: "Installer",
+  "windows-msi": "MSI",
+  linux: "AppImage",
+  "linux-deb": "Debian package",
+  "linux-rpm": "RPM package",
+  "linux-arm": "AppImage",
+  "linux-arm-deb": "Debian package",
+  "linux-arm-rpm": "RPM package",
+  "linux-arm-server": "Server",
 };
 
 const el = (id) => document.getElementById(id);
@@ -493,14 +434,13 @@ function linuxPick(arm, agent) {
 }
 
 function handheldCard() {
-  el("pick-who").textContent = "Phone or tablet";
-  el("pick-btn").textContent = "See every file";
+  el("pick-who").textContent = "Mobile browser";
+  el("pick-btn").textContent = "All files";
   el("pick-btn").href = "#files";
-  el("pick-file").textContent = "SDRmm runs on a desktop or a server.";
-  el("pick-hint").textContent =
-    "Install it on a computer, then open that machine's address in this browser to operate the receiver from here.";
+  el("pick-file").textContent = "Desktop or server only.";
+  el("pick-hint").textContent = "Install on a computer and open it from this browser.";
   el("pick-hint").hidden = false;
-  el("pick-alts").replaceChildren(link("#choose", "App or server?"));
+  el("pick-alts").replaceChildren(link("#choose", "App vs server"));
 }
 
 function link(href, text, onClick) {
@@ -539,7 +479,7 @@ function show(key, assets) {
   el("pick-hint").hidden = !pick.hint;
 
   const alts = pick.alts.map((other) => link("#files", ALT_LABELS[other], () => show(other, assets)));
-  alts.push(link("#files", "Every file in the release"), link("#choose", "App or server?"));
+  alts.push(link("#files", "All files"), link("#choose", "App vs server"));
   el("pick-alts").replaceChildren(...alts);
 }
 

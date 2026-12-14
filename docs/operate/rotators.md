@@ -1,9 +1,9 @@
 ---
 title: Rotators
-description: Control GS-232, Winegard, rotctld, or virtual mounts for satellites, radiosondes, radio sources, and passive sky scans.
+description: Control GS-232, Winegard, rotctld, or virtual mounts for satellites, targets, radio astronomy, and sky scans.
 ---
 
-Set **Rotator** to **Track** mode and wire a controller to its `control` input:
+Set **Rotator** to **Track** mode and wire one or more controllers to `control`:
 
 ```patch
 [channel] Radiosonde : 403 MHz
@@ -16,9 +16,9 @@ GPS position --position--> Aim
 Aim --control--> Rotator
 ```
 
-## Several controllers
+## Multiple controllers
 
-Wire as many as you like into `control`. The pass that climbs highest leads, since it has the shortest path and the strongest signal, and keeps the dish until it sets. A pass beats an aim or a sky scan. With none in view, the first to rise leads, so the dish waits at its rise. **Following** and **Pass** on the face show which one.
+Wire multiple controllers into one Rotator's `control` port. Among overlapping passes, the highest-elevation pass wins until LOS. Passes override Aim and Sky scan. When no pass is up, the next rising satellite pre-positions the dish. **Following** and **Pass** show the active controller.
 
 ```patch
 [tool] Satellite : NOAA 19
@@ -29,21 +29,21 @@ NOAA 19 --control--> Rotator
 METEOR-M2 3 --control--> Rotator
 ```
 
-A satellite runs its radios and recorders only while its rotator follows it, so a recorder never takes a pass the dish points away from. A **Sky scan** sweeps between passes and pauses while one is up.
+A Satellite gates its wired Devices and Recorders only while the Rotator follows it. **Sky scan** sweeps between passes and pauses during passes.
 
-## Hardware links and settings
+## Hardware and settings
 
 - **Links:** **GS-232** (serial), **Winegard** Trav'ler (57600 baud ODU/MOT/DCM; auto-reads SM/LG motor steps, 445° az / 94° el limits, retries dropped moves), Hamlib **rotctld** (`127.0.0.1:4533`), or **Virtual** (6°/s az, 3°/s el).
-- **Settings:** **Mode** (Track/Manual/Park/Stop), **Axes** (Az+El or Az), **Range** (360°/450°/540° overlap), **Heading** (compass offset of mount 0°), **Flip** (180° elevation zenith flip), **Step** (deadband to spare motors). Passes pre-plan overlap to avoid mid-pass unwinds.
+- **Settings:** **Mode** (Track / Manual / Park / Stop), **Axes** (Az+El or Az), **Range** (360° / 450° / 540° overlap), **Heading** (mount 0° compass offset), **Flip** (180° zenith flip), **Step** (motor deadband). Passes pre-plan overlap to avoid mid-pass unwinds.
 
 ## Track targets (Aim)
 
-Wire any position decoder (Radiosonde, ADS-B, APRS) `events` + antenna `GPS position` → **Aim** → **Rotator**. Tracks newest target by default, or enter a serial/ID in **Follow**.
+Wire any position decoder (Radiosonde, ADS-B, APRS) `events` + antenna `GPS position` → **Aim** → **Rotator**. Tracks the newest target by default, or filter by serial/ID in **Follow**.
 
-## Sun, Moon and radio sources (Star tracker)
+## Radio sources (Star tracker)
 
-Wire antenna `GPS position` → **Star tracker** → **Rotator** and pick a **Target**. The `pointing` output tells a **Spectrometer** where the antenna looks. See [Radio astronomy](radio-astronomy.md).
+Wire antenna `GPS position` → **Star tracker** → **Rotator** and pick a **Target**. The `pointing` output feeds [Spectrometer](radio-astronomy.md).
 
 ## Passive RF survey (Sky scan)
 
-Wire `Device iq` → **Sky scan** → **Rotator**. Set band (**Offset**, **Width**), grid (**Az/El** bounds, **Step**), and **Dwell**. Sweeps alternating rows and plots a sky heat map + peak bearing (editing settings stops and clears).
+Wire `Device iq` → **Sky scan** → **Rotator**. Set band (**Offset**, **Width**), grid (**Az/El** bounds, **Step**), and **Dwell**. Sweeps alternating rows and plots a sky heat map with peak bearing (editing settings stops and clears).

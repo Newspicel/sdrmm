@@ -1,10 +1,12 @@
 ---
 import { getCollection, render } from "astro:content";
 import DecoderCatalog from "../../components/DecoderCatalog.astro";
+import ModeBands from "../../components/ModeBands.astro";
 import RadioCompare from "../../components/RadioCompare.astro";
 import Shells from "../../components/Shells.astro";
 import { INSTALLS } from "../../installs";
 import DocsLayout from "../../layouts/DocsLayout.astro";
+import { CATALOG, familyAnchor } from "../../modes";
 
 export async function getStaticPaths() {
   const entries = await getCollection("docs");
@@ -24,11 +26,19 @@ const editPath = entry.filePath
 const showInstallTabs = entry.id === "start/install";
 const showRadioCompare = entry.id === "radios";
 const showDecoderCatalog = entry.id === "operate/decoders";
+const showModeBands = entry.id === "modes";
+const families = CATALOG.families.map((family) => ({
+  depth: 2,
+  slug: familyAnchor(family.id),
+  text: family.title,
+}));
 const pageHeadings = showRadioCompare
   ? [{ depth: 2, slug: "compare-radios", text: "Compare radios" }, ...headings]
   : showDecoderCatalog
     ? [{ depth: 2, slug: "catalog", text: "Catalog" }, ...headings]
-    : headings;
+    : showModeBands
+      ? [...families, ...headings]
+      : headings;
 ---
 
 <DocsLayout
@@ -37,7 +47,7 @@ const pageHeadings = showRadioCompare
   description={entry.data.description}
   editPath={editPath}
   headings={pageHeadings}
-  wide={showRadioCompare || showDecoderCatalog}
+  wide={showRadioCompare || showDecoderCatalog || showModeBands}
 >
   {
     showRadioCompare && (
@@ -55,6 +65,7 @@ const pageHeadings = showRadioCompare
       </>
     )
   }
+  {showModeBands && <ModeBands />}
   {
     showInstallTabs && (
       <div class="docs-install-tabs">

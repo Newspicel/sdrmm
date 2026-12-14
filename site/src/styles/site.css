@@ -84,6 +84,10 @@ h1 {
   text-wrap: balance;
 }
 
+.page-title {
+  font-size: clamp(2.2rem, 5vw, 3.4rem);
+}
+
 .lede {
   font-size: clamp(1.08rem, 2.2vw, 1.3rem);
   line-height: 1.55;

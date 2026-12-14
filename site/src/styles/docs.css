@@ -1,7 +1,7 @@
 .docs-bar {
   display: none;
   position: sticky;
-  top: 60px;
+  top: var(--header);
   z-index: 4;
   background: color-mix(in oklab, var(--well) 92%, transparent);
   backdrop-filter: blur(12px);
@@ -40,7 +40,7 @@
   grid-template-rows: 1fr auto;
   max-width: 1720px;
   margin: 0 auto;
-  min-height: calc(100dvh - 60px);
+  min-height: calc(100dvh - var(--header));
 }
 
 .docs-shell.docs-wide {
@@ -51,9 +51,9 @@
   grid-column: 1;
   grid-row: 1 / -1;
   position: sticky;
-  top: 60px;
+  top: var(--header);
   align-self: start;
-  height: calc(100dvh - 60px);
+  height: calc(100dvh - var(--header));
   overflow-y: auto;
   padding: 20px 18px 36px var(--pad);
   border-right: 1px solid var(--line);
@@ -211,24 +211,16 @@
 }
 
 .docs-header {
-  margin-bottom: 28px;
-  padding-bottom: 20px;
+  margin-bottom: 24px;
+  padding-bottom: 16px;
   border-bottom: 1px solid var(--line);
 }
 
 .docs-header h1 {
-  margin: 0 0 10px;
+  margin: 0;
   font-size: clamp(1.9rem, 3.6vw, 2.55rem);
   line-height: 1.12;
   letter-spacing: -0.04em;
-}
-
-.docs-desc {
-  margin: 0;
-  color: var(--ink-dim);
-  font-size: 1.05rem;
-  line-height: 1.55;
-  text-wrap: pretty;
 }
 
 .docs-mobile-toc {
@@ -270,10 +262,10 @@
   grid-column: 3;
   grid-row: 1 / -1;
   position: sticky;
-  top: 60px;
+  top: var(--header);
   align-self: start;
   min-width: 0;
-  max-height: calc(100dvh - 60px);
+  max-height: calc(100dvh - var(--header));
   overflow-y: auto;
   overflow-x: hidden;
   padding: 36px 20px 36px 0;
@@ -340,7 +332,7 @@
   font-family: var(--mono);
   font-weight: 600;
   color: var(--ink);
-  scroll-margin-top: 84px;
+  scroll-margin-top: calc(var(--header) + 24px);
 }
 
 .prose h2 {
@@ -479,6 +471,18 @@
   font-size: 13.5px;
   line-height: 1.65;
   font-variant-ligatures: none;
+}
+
+.prose pre,
+.prose pre span {
+  color: var(--shiki-dark);
+}
+
+@media (prefers-color-scheme: light) {
+  .prose pre,
+  .prose pre span {
+    color: var(--shiki-light);
+  }
 }
 
 .prose > pre {
@@ -1051,7 +1055,7 @@
   .docs-sidebar {
     display: none;
     position: fixed;
-    inset: 104px 0 0;
+    inset: calc(var(--header) + 44px) 0 0;
     z-index: 6;
     height: auto;
     padding: 20px var(--pad) 40px;

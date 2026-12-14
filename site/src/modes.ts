@@ -1,4 +1,5 @@
 import data from "./data/modes.json";
+import { MODES } from "./nav";
 
 export interface Band {
   low: number;
@@ -102,6 +103,18 @@ export function counts(
 
 export function levelOf(catalog: Catalog, id: string): Level | undefined {
   return catalog.levels.find((level) => level.id === id);
+}
+
+export function familyAnchor(id: string): string {
+  return `family-${id}`;
+}
+
+export function modeAnchor(typeId: string): string {
+  return `mode-${typeId}`;
+}
+
+export function modeHref(typeId: string): string {
+  return `${MODES.href}#${modeAnchor(typeId)}`;
 }
 
 export function familyTitle(catalog: Catalog, id: string): string {

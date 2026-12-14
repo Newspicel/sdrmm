@@ -27,8 +27,7 @@ const { prev, next } = prevNext(slug);
 const toc = headings.filter((heading) => heading.depth === 2 || heading.depth === 3);
 const url = canonical(docHref(slug));
 const image = canonical(SHARE_IMAGE.path);
-const metaDesc =
-  description ?? `${title} in the ${NAME} documentation. Install, operate, and develop SDRmm.`;
+const metaDesc = description ?? `${title} · ${NAME} documentation`;
 const pageTitle = slug === "" ? `${NAME} Docs` : `${title} · ${NAME} Docs`;
 const editUrl = `${REPOSITORY}/edit/main/${editPath}`;
 ---
@@ -74,7 +73,7 @@ const editUrl = `${REPOSITORY}/edit/main/${editPath}`;
     <div class:list={["docs-shell", { "docs-wide": wide }]}>
       <aside class="docs-sidebar" id="docs-sidebar" aria-label="Documentation">
         <button type="button" class="docs-search-btn" data-open-search>
-          <span>Search docs and modes</span>
+          <span>Search</span>
           <kbd>⌘K</kbd>
         </button>
 
@@ -112,6 +111,20 @@ const editUrl = `${REPOSITORY}/edit/main/${editPath}`;
           ))
         }
       </aside>
+      <script is:inline>
+        (() => {
+          const key = "docs-sidebar-scroll";
+          const sidebar = document.getElementById("docs-sidebar");
+          const saved = sessionStorage.getItem(key);
+          const current = sidebar.querySelector('[aria-current="page"]');
+          if (saved !== null) {
+            sidebar.scrollTop = Number(saved);
+          } else if (current) {
+            sidebar.scrollTop = current.offsetTop - sidebar.clientHeight / 2;
+          }
+          addEventListener("pagehide", () => sessionStorage.setItem(key, String(sidebar.scrollTop)));
+        })();
+      </script>
 
       <main class="docs-main" id="main">
         <article class:list={["docs-article", { wide }]}>
@@ -131,7 +144,6 @@ const editUrl = `${REPOSITORY}/edit/main/${editPath}`;
 
           <header class="docs-header">
             <h1>{title}</h1>
-            {description && <p class="docs-desc">{description}</p>}
           </header>
 
           {
@@ -173,7 +185,7 @@ const editUrl = `${REPOSITORY}/edit/main/${editPath}`;
           }
 
           <p class="docs-edit">
-            <a href={editUrl}>Edit this page on GitHub</a>
+            <a href={editUrl}>Edit on GitHub</a>
           </p>
         </article>
       </main>
@@ -207,7 +219,7 @@ const editUrl = `${REPOSITORY}/edit/main/${editPath}`;
         <input
           type="search"
           id="docs-search-input"
-          placeholder="Search docs, radios, modes..."
+          placeholder="Search docs..."
           autocomplete="off"
         />
         <kbd>Esc</kbd>
@@ -386,10 +398,6 @@ const editUrl = `${REPOSITORY}/edit/main/${editPath}`;
 
         if (terms.length === 0) {
           results.replaceChildren();
-          const hint = document.createElement("li");
-          hint.className = "docs-search-empty";
-          hint.textContent = "Type to search guides, radios, decoders, and API docs.";
-          results.append(hint);
           return;
         }
 
@@ -403,7 +411,7 @@ const editUrl = `${REPOSITORY}/edit/main/${editPath}`;
         if (hits.length === 0) {
           const none = document.createElement("li");
           none.className = "docs-search-empty";
-          none.textContent = "No matching pages.";
+          none.textContent = "No results.";
           results.append(none);
           return;
         }

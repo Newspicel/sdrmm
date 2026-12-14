@@ -1,103 +1,103 @@
 ---
-import Page from "../layouts/Page.astro";
-import { allocations, band, bars, CATALOG, counts, levelOf, RADIO_BANDS, rate, si } from "../modes";
+import {
+  allocations,
+  band,
+  bars,
+  CATALOG,
+  counts,
+  familyAnchor,
+  levelOf,
+  modeAnchor,
+  RADIO_BANDS,
+  rate,
+  si,
+} from "../modes";
 
-const summary = "Every mode SDRmm decodes, and how well each is tested.";
 const tally = counts(CATALOG, "");
 const plotted = bars(CATALOG.modes);
 const lanes = Math.max(0, ...plotted.map((bar) => bar.lane)) + 1;
 const fixed = CATALOG.modes.filter((mode) => mode.bands.length > 0).length;
-const resting = `${fixed} modes on fixed bands, ${CATALOG.modes.length - fixed} tune anywhere`;
+const resting = `${fixed} fixed-band, ${CATALOG.modes.length - fixed} tunable`;
 const percent = (share: number) => `${(share * 100).toFixed(3)}%`;
 ---
 
-<Page title="Modes · SDRmm" description={summary} summary={summary}>
-  <div class="wrap top">
-    <h1>Modes</h1>
-    <p class="lede">{summary}</p>
-
-    <figure class="spectrum">
-      <p class="readout" aria-live="polite" data-resting={resting}>{resting}</p>
-      <div class="plot" style={`--lanes: ${lanes}`}>
-        {
-          plotted.map((bar) => (
-            <a
-              class={`bar ${bar.mode.verification}`}
-              href={`#mode-${bar.mode.type_id}`}
-              data-id={bar.mode.type_id}
-              aria-label={`${bar.mode.name}, ${si(bar.band.low, "Hz")} to ${si(bar.band.high, "Hz")}`}
-              style={`left: ${percent(bar.start)}; width: ${percent(bar.width)}; --lane: ${bar.lane}`}
-            />
-          ))
-        }
-      </div>
-      <ol class="scale">
-        {
-          RADIO_BANDS.map((range) => (
-            <li>
-              <strong>{range.name}</strong>
-              <span>{band([range])}</span>
-            </li>
-          ))
-        }
-      </ol>
-    </figure>
-
-    <div class="filters">
-      <input type="search" placeholder="Search modes" aria-label="Search modes" autocomplete="off" />
-      <div class="levels" role="group" aria-label="Tested">
-        {
-          CATALOG.levels.map((level) => (
-            <button type="button" class={`level ${level.id}`} data-level={level.id} aria-pressed="false" title={level.means}>
-              {level.label}
-            </button>
-          ))
-        }
-      </div>
-    </div>
-
+<figure class="spectrum">
+  <p class="readout" aria-live="polite" data-resting={resting}>{resting}</p>
+  <div class="plot" style={`--lanes: ${lanes}`}>
     {
-      CATALOG.families.map((family) => (
-        <section class="family" data-family={family.id}>
-          <h2>
-            {family.title} <span class="count">{tally.get(family.id) ?? 0}</span>
-          </h2>
-          <div role="table" aria-label={family.title}>
-            {CATALOG.modes
-              .filter((mode) => mode.family === family.id)
-              .map((mode) => {
-                const level = levelOf(CATALOG, mode.verification);
-                return (
-                  <div class="row" role="row" id={`mode-${mode.type_id}`} data-id={mode.type_id}>
-                    <span class="mode" role="cell">
-                      <strong>
-                        {mode.doc ? <a href={mode.doc}>{mode.name}</a> : mode.name}
-                      </strong>
-                      <small>{mode.summary}</small>
-                    </span>
-                    <span role="cell" class="num" title={allocations(mode.bands) || undefined}>
-                      {band(mode.bands) || "Any"}
-                    </span>
-                    <span role="cell" class="num">{rate(mode.input_rate_hz)}</span>
-                    <span role="cell" class={`level ${mode.verification}`} title={level?.means}>
-                      {level?.label ?? mode.verification}
-                    </span>
-                  </div>
-                );
-              })}
-          </div>
-        </section>
+      plotted.map((bar) => (
+        <a
+          class={`bar ${bar.mode.verification}`}
+          href={`#${modeAnchor(bar.mode.type_id)}`}
+          data-id={bar.mode.type_id}
+          aria-label={`${bar.mode.name}, ${si(bar.band.low, "Hz")} to ${si(bar.band.high, "Hz")}`}
+          style={`left: ${percent(bar.start)}; width: ${percent(bar.width)}; --lane: ${bar.lane}`}
+        />
       ))
     }
-    <p class="none" hidden>No mode matches.</p>
-    <p class="note">Details in the <a href="/docs/operate/decoders">decoder docs</a>.</p>
   </div>
-</Page>
+  <ol class="scale">
+    {
+      RADIO_BANDS.map((range) => (
+        <li>
+          <strong>{range.name}</strong>
+          <span>{band([range])}</span>
+        </li>
+      ))
+    }
+  </ol>
+</figure>
+
+<div class="filters">
+  <input type="search" placeholder="Search modes" aria-label="Search modes" autocomplete="off" />
+  <div class="levels" role="group" aria-label="Tested">
+    {
+      CATALOG.levels.map((level) => (
+        <button type="button" class={`level ${level.id}`} data-level={level.id} aria-pressed="false" title={level.means}>
+          {level.label}
+        </button>
+      ))
+    }
+  </div>
+</div>
+
+{
+  CATALOG.families.map((family) => (
+    <section class="family" data-family={family.id}>
+      <h2 id={familyAnchor(family.id)}>
+        {family.title} <span class="count">{tally.get(family.id) ?? 0}</span>
+      </h2>
+      <div role="table" aria-label={family.title}>
+        {CATALOG.modes
+          .filter((mode) => mode.family === family.id)
+          .map((mode) => {
+            const level = levelOf(CATALOG, mode.verification);
+            return (
+              <div class="row" role="row" id={modeAnchor(mode.type_id)} data-id={mode.type_id}>
+                <span class="mode" role="cell">
+                  <strong>
+                    {mode.doc ? <a href={mode.doc}>{mode.name}</a> : mode.name}
+                  </strong>
+                  <small>{mode.summary}</small>
+                </span>
+                <span role="cell" class="num" title={allocations(mode.bands) || undefined}>
+                  {band(mode.bands) || "Any"}
+                </span>
+                <span role="cell" class="num">{rate(mode.input_rate_hz)}</span>
+                <span role="cell" class={`level ${mode.verification}`} title={level?.means}>
+                  {level?.label ?? mode.verification}
+                </span>
+              </div>
+            );
+          })}
+      </div>
+    </section>
+  ))
+}
+<p class="none" hidden>No matching modes.</p>
 
 <style>
-  .top { padding-block: clamp(56px, 9vw, 112px); }
-
-  .spectrum { margin: clamp(32px, 5vw, 56px) 0 0; }
+  .spectrum { margin: 0; }
   .readout {
     margin: 0 0 12px;
     min-height: 1.5em;
@@ -145,7 +145,7 @@ const percent = (share: number) => `${(share * 100).toFixed(3)}%`;
     flex-wrap: wrap;
     align-items: center;
     gap: 12px 24px;
-    margin: 32px 0 0;
+    margin: 28px 0 0;
   }
   .filters input {
     flex: 0 1 280px;
@@ -181,19 +181,12 @@ const percent = (share: number) => `${(share * 100).toFixed(3)}%`;
   .levels button:hover { text-decoration: underline; text-underline-offset: 4px; }
   .levels button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-  .family { margin-top: 40px; padding-block: 0; }
-  .filters + .family { margin-top: 24px; }
+  .family { padding-block: 0; }
   .family[hidden] { display: none; }
   h2 {
     display: flex;
     align-items: baseline;
     gap: 10px;
-    margin: 0;
-    padding-bottom: 10px;
-    border-bottom: 1px solid var(--line-strong);
-    font-size: 20px;
-    letter-spacing: -0.02em;
-    color: var(--ink);
   }
   .count { font: 13px var(--mono); color: var(--ink-faint); }
   .row {
@@ -205,7 +198,7 @@ const percent = (share: number) => `${(share * 100).toFixed(3)}%`;
     border-bottom: 1px solid var(--line);
     font-size: 15px;
     color: var(--ink-dim);
-    scroll-margin-top: 120px;
+    scroll-margin-top: calc(var(--header) + 24px);
   }
   .row[hidden] { display: none; }
   .row:target, .row.hot { background: linear-gradient(to right, var(--panel), transparent); }
@@ -213,12 +206,14 @@ const percent = (share: number) => `${(share * 100).toFixed(3)}%`;
   .mode strong { font-weight: 600; color: var(--ink); }
   .mode small { font-size: 14px; color: var(--ink-faint); }
   .num { font: 13px var(--mono); }
-  .level { font: 13px var(--mono); color: var(--ink-dim); }
-  .level.on_air { color: var(--audio); }
-  .level.reference_fixture { color: var(--accent); }
-  .level.experimental, .level.unverified { color: var(--events); }
+  .level {
+    font: 13px var(--mono);
+    color: color-mix(in oklab, var(--level, var(--ink-dim)) 78%, var(--ink));
+  }
+  .level.on_air { --level: var(--audio); }
+  .level.reference_fixture { --level: var(--accent); }
+  .level.experimental, .level.unverified { --level: var(--events); }
   .none { margin: 24px 0 0; color: var(--ink-faint); }
-  .note { margin-top: 40px; }
 
   @media (max-width: 760px) {
     .scale span { display: none; }

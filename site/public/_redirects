@@ -3,6 +3,7 @@
 /introduction.html /docs/ 301
 /introduction /docs/ 301
 /remote /docs/server/tunnels 301
+/modes /docs/modes 301
 /docs/getting-started/install /docs/start/install 301
 /docs/getting-started/first-receiver /docs/start/first-receiver 301
 /docs/getting-started/workspace /docs/start/concepts 301

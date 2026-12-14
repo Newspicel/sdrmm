@@ -1,9 +1,9 @@
 ---
 title: Radio astronomy
-description: Integrate the hydrogen line, calibrate it, follow a source and map the sky, with FITS out.
+description: Hydrogen-line spectroscopy, hot/cold calibration, celestial tracking, sky mapping, and FITS export.
 ---
 
-The **Hydrogen line** example opens this patch:
+Open **Library → Examples → Hydrogen line** for this patch:
 
 ```patch
 [source] Device : 1420.4 MHz
@@ -23,37 +23,32 @@ Spectrometer --events--> Sky map
 
 ## Spectrometer
 
-Averages the band's power for **Integrate** seconds, then sends one reading and starts over. The plot shows the integration under way against velocity, the **Window** shaded.
+Integrates band power for **Integrate** seconds, emits one reading, and restarts. The plot shows the active integration against radial velocity with **Window** shaded.
 
-- **Offset**, **Width**: the band, empty for the whole lane.
-- **Line**: rest frequency. Presets: Hydrogen and the four OH lines.
-- **Window**: half width around the line that the baseline leaves out.
-- **Baseline**: order of the fit removed outside the window.
-- **Az**, **El**: where a dish without a rotator points.
+- **Offset**, **Width:** observed band (blank = full lane).
+- **Line:** rest frequency (presets: Hydrogen and four OH lines).
+- **Window:** half-width around the line excluded from baseline fitting.
+- **Baseline:** polynomial order subtracted outside the window.
+- **Az**, **El:** fixed pointing when no rotator is wired.
 
-A slew starts the integration over, so a reading belongs to one spot of sky. With a position fix, velocities are against the local standard of rest and readings carry sky coordinates. Without one they are topocentric and have no place on a map.
+Slewing resets the current integration. With a GPS fix, velocities convert to LSR and readings carry sky coordinates; without one, velocities stay topocentric and cannot be mapped.
 
 ### Calibration
 
-1. Point at empty sky, integrate, press **Reference**. Spectra become a ratio over it.
-2. Point at the ground or an absorber, integrate, press **Hot**. With **Hot** and **Cold** set to their temperatures, spectra read in kelvin.
+1. Point at blank sky, integrate, and click **Reference** for ratio spectra.
+2. Point at ground or absorber, integrate, and click **Hot**. Set **Hot** and **Cold** temperatures to read in kelvin.
 
-**Tsys**, when typed, replaces the hot load. **Forget** drops both loads. A load fits only the band it was taken on and does not survive a restart.
-
-**FITS** saves the spectrum as shown, or the last finished reading, with frequency and velocity axes.
+Typing **Tsys** overrides the hot load; **Forget** clears both loads. Calibration applies only to the current band and resets on restart. **FITS** exports the current or last completed spectrum with frequency and velocity axes.
 
 ## Star tracker
 
-Points every **Rotator** on its `control` wire at the **Target**: Sun, Moon, Cassiopeia A, Cygnus A, Taurus A, Virgo A, Sagittarius A, a J2000 **RA / Dec** or a **Galactic** position. It lets go while the target is down and shows when it rises.
+Points wired **Rotators** (`control`) at **Target**: Sun, Moon, Cassiopeia A, Cygnus A, Taurus A, Virgo A, Sagittarius A, J2000 **RA / Dec**, or **Galactic** coordinates. Releases control while below horizon and shows next rise time.
 
 ## Sky map
 
-Bins every reading wired into `events` into **Cell** sized cells, **Galactic** or **Equatorial**, and shows **Line area**, **Line peak**, **Continuum** or **Power**. Cells average by integration time. Readings are kept with the workspace, the newest 20,000 per map. **FITS** saves the map as a plate carrée image.
+Bins incoming `events` into **Cell**-sized **Galactic** or **Equatorial** cells, plotting **Line area**, **Line peak**, **Continuum**, or **Power** (weighted by integration time). Stores the newest 20,000 readings in the workspace. **FITS** exports a plate carrée image.
 
-## Fixed dish
+## Fixed dish and scanning
 
-Leave the rotator out and type **Az** and **El**. The sky drifts through the beam and each reading lands where the dish looked at its middle.
-
-## Scanning
-
-A **Sky scan** steps the rotator through a grid. Set **Integrate** well under its **Dwell** (60 s at most) and the Spectrometer on the same lane sends a reading for each point.
+- **Fixed dish:** omit Rotator and enter **Az** and **El** for drift-scan readings.
+- **Grid scan:** wire **Sky scan** to Rotator and set Spectrometer **Integrate** well below Sky scan **Dwell** (max 60 s).

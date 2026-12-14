@@ -15,7 +15,7 @@ export const DOCS_NAV: readonly DocSection[] = [
     items: [
       { slug: "", label: "Overview" },
       { slug: "start/install", label: "Install" },
-      { slug: "start/first-receiver", label: "Your first receiver" },
+      { slug: "start/first-receiver", label: "First receiver" },
       { slug: "start/concepts", label: "Nodes and wires" },
       { slug: "start/workspaces", label: "Workspaces and presets" },
     ],
@@ -67,14 +67,15 @@ export const DOCS_NAV: readonly DocSection[] = [
       { slug: "server/configuration", label: "Configuration and security" },
       { slug: "server/sign-in", label: "Sign-in and roles" },
       { slug: "server/deployment", label: "Deployment" },
-      { slug: "server/tunnels", label: "HTTPS with a tunnel" },
+      { slug: "server/tunnels", label: "HTTPS tunnels" },
       { slug: "server/api", label: "API and MCP" },
     ],
   },
   {
     title: "Reference",
     items: [
-      { slug: "reference/wires", label: "Wires and what they carry" },
+      { slug: "modes", label: "Modes" },
+      { slug: "reference/wires", label: "Wires" },
       { slug: "reference/keyboard", label: "Keyboard controls" },
       { slug: "reference/troubleshooting", label: "Troubleshooting" },
     ],
@@ -89,7 +90,7 @@ export const DOCS_NAV: readonly DocSection[] = [
         slug: "develop/plugins",
         label: "Plugins",
         children: [
-          { slug: "develop/plugin-abi", label: "Any language ABI" },
+          { slug: "develop/plugin-abi", label: "Plugin ABI" },
           { slug: "develop/device-plugins", label: "Device plugins" },
         ],
       },

@@ -1,32 +1,26 @@
 ---
-interface Props {
-  links?: boolean;
-}
-
-const { links: linked = false } = Astro.props;
-
 const setups = [
   {
     title: "Desktop app",
     chain: [{ unit: "Radio" }, { link: "usb", unit: "Computer" }],
     facts: [
-      ["Runs on", "macOS, Windows, Linux"],
-      ["Opens in", "Its own window"],
-      ["Reached from", "This computer"],
+      ["OS", "macOS, Windows, Linux"],
+      ["UI", "Native window"],
+      ["Access", "This machine"],
     ],
-    more: [{ href: "#files", label: "Installers" }],
+    more: [{ href: "/download#files", label: "Installers" }],
   },
   {
     title: "Server",
     chain: [{ unit: "Radio" }, { link: "usb", unit: "Pi" }, { link: "net", unit: "Browser" }],
     facts: [
-      ["Runs on", "Linux, macOS, Windows, a Pi"],
-      ["Opens in", "Any browser"],
-      ["Reached from", "Anywhere on the network"],
+      ["OS", "Linux, macOS, Windows, Pi"],
+      ["UI", "Any browser"],
+      ["Access", "Local network or tunnel"],
     ],
     more: [
-      { href: "/docs/server/deployment", label: "Run it as a service" },
-      { href: "/docs/server/tunnels", label: "Reach it from anywhere" },
+      { href: "/docs/server/deployment", label: "System service" },
+      { href: "/docs/server/tunnels", label: "HTTPS tunnel" },
     ],
   },
 ];
@@ -59,13 +53,11 @@ const links: Record<string, string> = { usb: "USB", net: "Network" };
             </div>
           ))}
         </dl>
-        {linked && (
-          <p class="more">
-            {setup.more.map((link) => (
-              <a href={link.href}>{link.label}</a>
-            ))}
-          </p>
-        )}
+        <p class="more">
+          {setup.more.map((link) => (
+            <a href={link.href}>{link.label}</a>
+          ))}
+        </p>
       </li>
     ))
   }

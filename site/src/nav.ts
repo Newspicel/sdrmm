@@ -13,7 +13,7 @@ export interface LinkGroup {
 export const DISCORD = "https://discord.gg/dYaRyGwBNw";
 export const DOWNLOAD: Link = { label: "Download", href: "/download" };
 export const BENCHMARKS: Link = { label: "Benchmarks", href: "/benchmarks" };
-export const MODES: Link = { label: "Modes", href: "/modes" };
+export const MODES: Link = { label: "Modes", href: "/docs/modes" };
 export const BUSINESS: Link = { label: "Business", href: "/business" };
 export const CONTACT = `${BUSINESS.href}#contact`;
 
@@ -33,15 +33,15 @@ export const COMMUNITY: Link[] = [
 export const FOOTER: LinkGroup[] = [
   {
     title: "Software",
+    links: [DOWNLOAD, MODES, BENCHMARKS, { label: "Changelog", href: "/changelog" }],
+  },
+  {
+    title: "Guides",
     links: [
-      DOWNLOAD,
       { label: "Docs", href: "/docs/" },
-      MODES,
       { label: "First receiver", href: "/docs/start/first-receiver" },
       { label: "Troubleshooting", href: "/docs/reference/troubleshooting" },
       { label: "Build from source", href: "/docs/develop/building" },
-      BENCHMARKS,
-      { label: "Changelog", href: "/changelog" },
     ],
   },
   {
@@ -60,24 +60,25 @@ function page(path: string): string {
   return path.replace(/\.html$/, "").replace(/\/(index)?$/, "") || "/";
 }
 
+const DOCS_ROOT = "/docs";
+
+/** Docs pages with a header link of their own, which the Docs link then leaves alone. */
+const DOC_SECTIONS = PRIMARY.map((link) => page(link.href)).filter((href) =>
+  href.startsWith(`${DOCS_ROOT}/`),
+);
+
+function within(target: string, current: string): boolean {
+  return current === target || current.startsWith(`${target}/`);
+}
+
 export function isCurrent(href: string, pathname: string): boolean {
   if (!href.startsWith("/")) {
     return false;
   }
   const target = page(href);
   const current = page(pathname);
-  if (target === current) {
-    return true;
+  if (target === DOCS_ROOT) {
+    return within(target, current) && !DOC_SECTIONS.some((section) => within(section, current));
   }
-  if (target === "/docs/radios") {
-    return current.startsWith("/docs/radios/");
-  }
-  if (target === "/docs") {
-    return (
-      current.startsWith("/docs/") &&
-      current !== "/docs/radios" &&
-      !current.startsWith("/docs/radios/")
-    );
-  }
-  return false;
+  return DOC_SECTIONS.includes(target) ? within(target, current) : target === current;
 }

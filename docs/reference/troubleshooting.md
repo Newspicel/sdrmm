@@ -1,19 +1,19 @@
 ---
 title: Troubleshooting
-description: Quick fixes for radios, silent audio, blank windows, drops, tokens, and recordings.
+description: Fixes for radios, silent audio, blank windows, drops, tokens, and recordings.
 ---
 
-First step: click **Check hardware** on an empty Device node, or run `sdrmm --doctor`.
+Run `sdrmm --doctor` or click **Check hardware** on an empty Device.
 
 ## Page does not open or token fails
 
-- Check `SDRmm ready` log port; desktop app is loopback-only (`sdrmm --bind 0.0.0.0:8080` for LAN).
-- Non-loopback binds serve `https://` (accept self-signed warning once). Behind a reverse proxy, mount at `/` (no path prefix).
-- `Host not allowed`: open servers restrict `Host` names; connect by IP or set a [token](../server/configuration.md#token). API callers send `Authorization: Bearer <token>`.
+- Check the `SDRmm ready` port in logs; desktop app is loopback-only (use `sdrmm --bind 0.0.0.0:8080` for LAN).
+- Non-loopback binds serve `https://` (accept the self-signed cert once). Reverse proxies must mount at `/` (no path prefix).
+- `Host not allowed`: open servers restrict `Host` headers; connect by IP or set a [token](../server/configuration.md#token). API clients send `Authorization: Bearer <token>`.
 
-## AppImage prints squashfuse or `(null) compression` errors
+## AppImage squashfuse or `(null) compression` errors
 
-AppImageLauncher 2.x intercepts the AppImage and cannot read its zstd image. Update AppImageLauncher to 3.x, uninstall it, or run:
+AppImageLauncher 2.x cannot read zstd AppImages. Upgrade to 3.x, uninstall it, or run:
 
 ```sh
 ./sdrmm-app_*.AppImage --appimage-extract-and-run
@@ -21,31 +21,31 @@ AppImageLauncher 2.x intercepts the AppImage and cannot read its zstd image. Upd
 
 ## Blank window or missing waterfall
 
-Disable hardware WebGL2 if a graphics driver breaks rendering:
+Disable hardware WebGL2 if a GPU driver breaks rendering:
 
 ```sh
 sdrmm-app --disable-gpu                    # Linux
 open -a SDRmm --args --disable-gpu         # macOS
 ```
 
-Fallback: run the [portable server](../start/install.md#portable-server) on `127.0.0.1:8080` in a regular browser.
+Alternatively, run the [portable server](../start/install.md#portable-server) on `127.0.0.1:8080` in a browser.
 
 ## A radio is missing
 
-1. Verify OS detection (`lsusb` / System Information / Device Manager) and close other SDR apps.
-2. Run `sdrmm --doctor` for missing libraries or Linux udev/`plugdev` permissions (Docker: [`group_add`](../server/deployment.md#usb-devices)).
+1. Confirm OS detection (`lsusb`, System Information, Device Manager) and close other SDR apps.
+2. Run `sdrmm --doctor` to check missing libraries or Linux udev/`plugdev` permissions (Docker: [`group_add`](../server/deployment.md#usb-devices)).
 3. **SoapySDR:** run `SoapySDRUtil --find` and match core 0.8/0.9.
-4. **SDRplay:** install API 3.15+ and run `sdrplay_apiService`. **Aaronia:** close RTSA-Suite PRO; run `setup_udev.sh` on Linux. **Tektronix:** install the RSA API; close SignalVu-PC. **Signal Hound:** install Spike, then close it.
-5. **Stays disconnected:** press **Open radio**, **Start** (if stopped), or **Forget radio** to bind a different unit.
+4. **Vendor APIs:** SDRplay needs API 3.15+ and `sdrplay_apiService`; Aaronia needs RTSA-Suite PRO closed (and `setup_udev.sh` on Linux); Tektronix needs RSA API with SignalVu-PC closed; Signal Hound needs Spike closed.
+5. **Stays disconnected:** click **Open radio**, **Start**, or **Forget radio** to pick another unit.
 
 ## Spectrum works, but audio is silent
 
 - Wire channel `audio` → **Speaker**, press Play, and click **Resume audio** if shown.
-- Drag squelch far left, confirm the channel sits inside the Device span, and check Speaker **Out** / OS mute.
-- Audio stuttering on plain `http://` LAN fixes itself over `https://` or `localhost`.
+- Move squelch far left, verify the channel is inside the Device span, and check Speaker **Out** and OS mute.
+- Audio stuttering over plain `http://` LAN resolves over `https://` or `localhost`.
 
-## Decoder shows nothing, drops, or missing recordings
+## No decodes, drops, or missing recordings
 
-- **No decodes:** verify signal in Scope, wiring (`Decoder log` / `Readout` / `Map`), gain/clipping, and [Catalog](../operate/decoders.md#catalog) verification status.
-- **Drops:** lower sample rate, close unused views, use `--release`, wire Ethernet for network radios, put 20 MS/s HackRF on its own USB bus. On Linux, add `@audio - nice -10` to `/etc/security/limits.conf` and join `audio`.
-- **Missing recordings:** check `--recordings-dir` write permissions (Docker `/data/recordings`), press **Stop** to finalize metadata, and verify `.sigmf-meta` + `.sigmf-data` pairs.
+- **No decodes:** verify signal on Scope, wiring (`Decoder log`, `Readout`, `Map`), gain/clipping, and [Catalog](../operate/decoders.md#catalog) status.
+- **Drops:** lower sample rate, close unused views, build with `--release`, use wired Ethernet for network radios, give 20 MS/s HackRF its own USB bus. On Linux, add `@audio - nice -10` to `/etc/security/limits.conf` and join `audio`.
+- **Missing recordings:** check `--recordings-dir` permissions (Docker `/data/recordings`), click **Stop** to finalize metadata, and confirm `.sigmf-meta` + `.sigmf-data` pairs.

@@ -60,6 +60,9 @@ describe("isCurrent", () => {
     expect(isCurrent("/docs/", "/docs/start/install")).toBe(true);
     expect(isCurrent("/docs/", "/docs/radios")).toBe(false);
     expect(isCurrent("/docs/radios", "/docs/radios/usb")).toBe(true);
+    expect(isCurrent("/docs/modes", "/docs/modes")).toBe(true);
+    expect(isCurrent("/docs/", "/docs/modes")).toBe(false);
+    expect(isCurrent("/docs/radios", "/docs/modes")).toBe(false);
   });
 
   it("never marks other pages or external links", () => {

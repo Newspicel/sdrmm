@@ -1,29 +1,29 @@
 ---
 title: Sign-in and roles
-description: Sign in with an OIDC provider such as Pocket ID, Authelia, Authentik or Keycloak, and map its groups to roles.
+description: Configure OIDC authentication and map provider groups to Viewer, Operator, and Admin roles.
 ---
 
-Each person signs in with their own account. Their groups decide what they may do:
+Map OIDC provider groups (Pocket ID, Authelia, Authentik, Keycloak, etc.) to roles:
 
-| Role | May |
+| Role | Permissions |
 |---|---|
-| **Viewer** | Watch and listen. The canvas is read-only. |
-| **Operator** | Change workspaces, tune, decode, transmit. |
-| **Admin** | Everything, plus phones, chat accounts, secrets and diagnostics. |
+| **Viewer** | Watch and listen (read-only canvas) |
+| **Operator** | Edit workspaces, tune, decode, transmit |
+| **Admin** | All permissions plus phones, accounts, secrets, diagnostics |
 
-The [shared token](configuration.md#token) keeps working beside sign-in and holds the admin role, so scripts, MCP clients and a provider outage never lock you out.
+The [shared token](configuration.md#token) continues working as Admin so scripts, MCP clients, and provider outages never lock you out.
 
-## Set up the provider
+## Provider setup
 
-Create an OIDC client with:
+Create an OIDC client:
 
 - **Redirect URL:** `https://sdr.example.org/api/auth/callback`
 - **Logout URL** (optional): `https://sdr.example.org/`
 - **Scopes:** `openid profile email groups`
 
-A public client works too (PKCE is always used); leave the secret unset.
+Public clients work (PKCE is always enabled); leave client secret unset if unused.
 
-## Start SDRmm
+## Server setup
 
 ```sh
 export SDRMM_OIDC_CLIENT_SECRET='from-the-provider'
@@ -37,19 +37,17 @@ sdrmm --bind 0.0.0.0:8080 \
 
 | Flag | Env var | Purpose |
 |---|---|---|
-| `--public-url` | `SDRMM_PUBLIC_URL` | Address browsers open SDRmm at |
+| `--public-url` | `SDRMM_PUBLIC_URL` | Public browser URL |
 | `--oidc-issuer` | `SDRMM_OIDC_ISSUER` | Provider issuer URL |
 | `--oidc-client-id` | `SDRMM_OIDC_CLIENT_ID` | Client ID |
-| `--oidc-client-secret` | `SDRMM_OIDC_CLIENT_SECRET` | Client secret, if any |
-| `--oidc-admin-group` | `SDRMM_OIDC_ADMIN_GROUPS` | Groups granted admin (repeatable / comma-separated) |
-| `--oidc-operator-group` | `SDRMM_OIDC_OPERATOR_GROUPS` | Groups granted operator |
-| `--oidc-viewer-group` | `SDRMM_OIDC_VIEWER_GROUPS` | Groups granted viewer |
-| `--oidc-default-role` | `SDRMM_OIDC_DEFAULT_ROLE` | Role for users in none of the groups (default: refused) |
-| `--oidc-groups-claim` | `SDRMM_OIDC_GROUPS_CLAIM` | Claim holding the groups (default `groups`) |
+| `--oidc-client-secret` | `SDRMM_OIDC_CLIENT_SECRET` | Client secret (optional) |
+| `--oidc-admin-group` | `SDRMM_OIDC_ADMIN_GROUPS` | Admin groups (repeatable / comma-separated) |
+| `--oidc-operator-group` | `SDRMM_OIDC_OPERATOR_GROUPS` | Operator groups |
+| `--oidc-viewer-group` | `SDRMM_OIDC_VIEWER_GROUPS` | Viewer groups |
+| `--oidc-default-role` | `SDRMM_OIDC_DEFAULT_ROLE` | Fallback role (default: deny) |
+| `--oidc-groups-claim` | `SDRMM_OIDC_GROUPS_CLAIM` | Groups claim name (default `groups`) |
 
-The highest matching group wins. Groups are read from the ID token, or from the userinfo endpoint when the token has none.
-
-Sessions last 12 hours and survive restarts. A role change at the provider applies at the next sign-in. Sign out from the people menu at the top right.
+The highest matching group wins. Groups come from the ID token or userinfo endpoint. Sessions last 12 hours and survive restarts; role changes apply at next sign-in.
 
 > [!NOTE]
-> With Tailscale, run [tsidp](https://github.com/tailscale/tsidp) as the provider to sign in with tailnet identities.
+> On Tailscale, use [tsidp](https://github.com/tailscale/tsidp) to authenticate with tailnet identities.

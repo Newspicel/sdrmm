@@ -1,0 +1,154 @@
+---
+import { rows, VOICES } from "../voices";
+
+const copies = [0, 1, 2, 3];
+---
+
+<section class="voices">
+  <div class="wrap head">
+    <h2>Users</h2>
+    <button type="button" class="pause" aria-label="Pause quotes" hidden>
+      <svg viewBox="0 0 20 20" aria-hidden="true">
+        <path class="bars" d="M7 4v12M13 4v12" />
+        <path class="go" d="M6 4l10 6-10 6Z" />
+      </svg>
+    </button>
+  </div>
+  <div class="rail">
+    {
+      rows(VOICES).map((row) => (
+        <div class="marquee">
+          {copies.map((copy) => (
+            <ul aria-hidden={copy > 0 ? "true" : undefined}>
+              {row.map((voice) => (
+                <li>
+                  <a class="voice" href={voice.href} tabindex={copy > 0 ? -1 : undefined}>
+                    <span class="who">
+                      <span class="handle">{voice.who}</span>
+                      <span class="where">{voice.where}</span>
+                    </span>
+                    <span class="quote">{voice.quote}</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          ))}
+        </div>
+      ))
+    }
+  </div>
+</section>
+
+<style>
+  .voices { overflow: hidden; }
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 40px;
+  }
+  h2 { margin: 0; }
+  .pause {
+    display: none;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    box-shadow: var(--shadow-raised);
+    color: var(--ink-dim);
+    cursor: pointer;
+  }
+  .pause:hover { border-color: var(--line-strong); color: var(--ink); }
+  .pause svg { width: 14px; height: 14px; }
+  .bars { fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; }
+  .go { fill: currentColor; }
+  .paused .bars,
+  .voices:not(.paused) .go { display: none; }
+  .rail {
+    display: grid;
+    gap: 12px;
+    padding-inline: var(--pad);
+    overflow-x: auto;
+  }
+  .marquee {
+    display: flex;
+    width: max-content;
+  }
+  .marquee ul {
+    display: flex;
+    gap: 12px;
+    margin: 0;
+    padding: 0 12px 0 0;
+    list-style: none;
+  }
+  .marquee ul[aria-hidden] { display: none; }
+  .voice {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 300px;
+    height: 100%;
+    padding: 18px 20px 20px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    box-shadow: var(--shadow-face);
+    color: var(--ink);
+    text-decoration: none;
+    transition: border-color 0.15s;
+  }
+  .voice:hover { border-color: var(--line-strong); }
+  .who { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+  .handle {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font: 500 12.5px var(--mono);
+    color: var(--ink-dim);
+  }
+  .where { margin-left: auto; font: 11px var(--mono); color: var(--ink-faint); }
+  .quote { font-size: 15px; line-height: 1.5; }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .pause:not([hidden]) { display: grid; place-items: center; }
+    .rail:not(:has(:focus-visible)) {
+      padding-inline: 0;
+      overflow: hidden;
+      mask-image: linear-gradient(90deg, transparent, black 10%, black 90%, transparent);
+    }
+    .rail:not(:has(:focus-visible)) ul[aria-hidden] { display: flex; }
+    .rail:not(:has(:focus-visible)) .marquee { animation: drift 70s linear infinite; }
+    .rail:not(:has(:focus-visible)) .marquee + .marquee { animation-direction: reverse; }
+    .voices.paused .rail .marquee,
+    .voices .rail .marquee:hover { animation-play-state: paused; }
+  }
+  @keyframes drift {
+    to { transform: translateX(-25%); }
+  }
+
+  @media (max-width: 720px) {
+    .voice { width: 260px; }
+  }
+</style>
+
+<script>
+  const section = document.querySelector<HTMLElement>(".voices");
+  const pause = section?.querySelector<HTMLButtonElement>(".pause");
+
+  if (section && pause) {
+    pause.hidden = false;
+    pause.addEventListener("click", () => {
+      const paused = section.classList.toggle("paused");
+      pause.setAttribute("aria-label", paused ? "Play quotes" : "Pause quotes");
+    });
+  }
+
+  section?.querySelector(".rail")?.addEventListener("focusin", (event) => {
+    if (event.target instanceof HTMLAnchorElement && event.target.matches(":focus-visible")) {
+      event.target.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  });
+</script>

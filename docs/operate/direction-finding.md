@@ -1,6 +1,6 @@
 ---
 title: Direction finding
-description: Compute live bearings from an Array, steer a Beamformer, and triangulate transmitters on the map.
+description: Compute live bearings from an Array, steer a Beamformer, and triangulate emitters on Map.
 ---
 
 ```patch
@@ -27,17 +27,17 @@ Wire a [calibrated Array](arrays.md#calibrate) (with GPS `position`) → **Direc
 - **MUSIC:** resolves close emitters.
 - **Root-MUSIC / ESPRIT:** grid-free (ULA or UCA only).
 
-**Sources** auto-counts emitters or takes a fixed count; **More** adds multipath **Smooth** and **Yaw gate**. Wire `bearing` → [Beamformer](arrays.md#beamformer) `steer` to listen toward the signal.
+**Sources** auto-counts emitters or takes a fixed count; **More** adds multipath **Smooth** and **Yaw gate**. Wire `bearing` → [Beamformer](arrays.md#beamformer) `steer` to listen along the bearing.
 
 <details>
-<summary>Direction finder status chips</summary>
+<summary>Status indicators</summary>
 
-| Chip | Means |
+| Chip | Meaning |
 |---|---|
-| `Squelch` | Peak below Squelch threshold |
+| `Squelch` | Peak below squelch threshold |
 | `No heading` / `No position` | Missing GPS or heading on Array |
 | `Aliased` / `Mode alias` | Element spacing > λ/2 or too high for UCA phase modes |
-| `Mirror` | ULA front/back ambiguity (pick **Side**) |
+| `Mirror` | ULA front/back ambiguity (choose **Side**) |
 | `Rotating` | Exceeded **Yaw gate** (blocks skipped) |
 | `Singular` / `Table off` / `Stale` | Covariance failed, outside cal table, or 3 missed reports |
 
@@ -45,10 +45,9 @@ Wire a [calibrated Array](arrays.md#calibrate) (with GPS `position`) → **Direc
 
 ## Triangulate
 
-Wire `events` from one or more Direction finders (or a [Signal hunt](finding-signals.md#sweep-for-a-bearing) sweep) to **Triangulation**, and wire both to **Map** for rays, heat layer, fix, and 1-sigma ellipse. It takes any bearing with a known origin, such as a VOR radial.
+Wire `events` from one or more Direction finders, a [Signal hunt](finding-signals.md#sweep-for-a-bearing) sweep, or any origin-bearing source (e.g. VOR) to **Triangulation**, and wire both to **Map** for rays, heat layer, fix, and 1-sigma ellipse.
 
-- **Method:** **Grid** lets every bearing vote on a fading grid and finds several emitters; the settings below are its own. **Lines** crosses each station's newest bearing (held 30 s) on the globe, for stations far apart or a fix of your own position from VOR radials.
-
-- **Align:** learns a fixed mount heading offset once a loop/crossing pins it down.
-- **Fade:** ages old bearings (**Auto** picks Fixed/Moving, or **Set** half-life). **Min conf** / **Emitters** filter noise and cap targets.
-- **Guidance:** wire vehicle GPS to `position` (`Drive across` / `Drive at it`; **Guide** Auto/Direct/Off, **Probe** cross distance). In a car with a [phone](phones.md), bearings pause while turning and down-weight sudden fades; cross from a second road angle to defeat multipath.
+- **Method:** **Grid** accumulates bearings on a fading grid for multiple emitters. **Lines** intersects each station's latest bearing (held 30 s) on the globe for distant stations or VOR position fixes.
+- **Align:** estimates a fixed mount heading offset once a loop or crossing constrains it.
+- **Fade:** ages older bearings (**Auto** picks Fixed/Moving, or **Set** half-life). **Min conf** and **Emitters** filter noise and limit targets.
+- **Guidance:** wire vehicle GPS to `position` (`Drive across` / `Drive at it`; **Guide** Auto/Direct/Off, **Probe** cross distance). In a car with a [phone](phones.md), bearings pause during turns and down-weight sudden fades.

@@ -1,34 +1,34 @@
 ---
 title: Install
-description: Desktop app for a local radio, or server for a machine by the antenna. Both run the same engine.
+description: Install the desktop app for a local radio or the server for a remote machine.
 ---
 
 ## Desktop app
 
-Download an installer from the [download page](/download):
+Get an installer on the [download page](/download):
 
 | Platform | Packages |
 |---|---|
-| macOS | `.dmg` (Apple silicon, Intel), or `brew install sdrmm-app` |
+| macOS | `.dmg` (Apple silicon, Intel), `brew install sdrmm-app` |
 | Linux | `.deb`, `.rpm`, `.AppImage` (x86-64, ARM64), APT, DNF, Nix |
 | Windows | `.msi` / `.exe` (x86-64), `.exe` (ARM64) |
 
-The desktop app binds a random loopback port reachable only on this machine.
+The desktop app binds a random loopback port reachable only on the local machine.
 
 ## Portable server
 
-Unpack the `sdrmm` archive from the [download page](/download) (or `brew install sdrmm`) and run `./sdrmm` (`sdrmm.exe` on Windows), then open `http://localhost:8080`. On Debian, Ubuntu and Fedora, install `sdrmm` from APT or DNF to run it as a [service](../server/deployment.md#as-a-system-service).
+Unpack the `sdrmm` archive from the [download page](/download) (or `brew install sdrmm`), run `./sdrmm` (`sdrmm.exe` on Windows), and open `http://localhost:8080`. On Debian, Ubuntu, and Fedora, install `sdrmm` via APT or DNF to run it as a [system service](../server/deployment.md#as-a-system-service).
 
-Pass `--bind 0.0.0.0:8080` to reach it from other machines; `sdrmm` then creates a [token](../server/configuration.md#token) and serves [HTTPS](../server/configuration.md#https-and-webtransport). For Docker USB passthrough and certificates, see [Deployment](../server/deployment.md#docker-compose).
+Pass `--bind 0.0.0.0:8080` for LAN access. SDRmm generates a [token](../server/configuration.md#token) and enables [HTTPS](../server/configuration.md#https-and-webtransport). For Docker setup, see [Deployment](../server/deployment.md#docker-compose).
 
 ## Nix
 
-The flake exports `sdrmm-desktop`, `sdrmm`, and `default` (x86-64 and ARM64 Linux). From a checkout, run `pnpm --dir web build`, then `nix build path:.`.
+The flake exports `sdrmm-desktop`, `sdrmm`, and `default` for x86-64 and ARM64 Linux. From a checkout, run `pnpm --dir web build`, then `nix build path:.`.
 
 <details>
-<summary>NixOS module override (SoapySDR plugins and SDRplay)</summary>
+<summary>NixOS override for SoapySDR plugins and SDRplay</summary>
 
-Pass extra SoapySDR modules via `soapyPlugins`; for SDRplay, enable `services.sdrplayApi` and pass unfree `pkgs.sdrplay` as `sdrplayApi`:
+Pass extra SoapySDR modules in `soapyPlugins`. For SDRplay, enable `services.sdrplayApi` and pass unfree `pkgs.sdrplay` as `sdrplayApi`:
 
 ```nix
 environment.systemPackages = [
@@ -43,9 +43,9 @@ users.users.your-user.extraGroups = [ "plugdev" ];
 
 </details>
 
-## Stable or nightly
+## Stable and nightly
 
-Use stable releases for daily operation (desktop self-updates on macOS, Windows, and Linux AppImage; APT/DNF/Nix update through their package manager). [Nightly builds](https://github.com/Newspicel/sdrmm/releases/tag/nightly) follow `main` and never self-update.
+Use stable releases for daily use. Desktop builds self-update on macOS, Windows, and Linux AppImage; APT, DNF, and Nix update through the package manager. [Nightly builds](https://github.com/Newspicel/sdrmm/releases/tag/nightly) track `main` and do not self-update.
 
 > [!WARNING]
-> Databases opened by a newer build cannot be opened in an older one. Back up `sdrmm.db` before trying nightly builds.
+> Databases opened by a newer build cannot be downgraded. Back up `sdrmm.db` before running nightly builds.

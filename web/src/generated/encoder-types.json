@@ -366,7 +366,7 @@
           },
           {
             "offset_hz": 175.9,
-            "limit_db": -0.0
+            "limit_db": 0.0
           },
           {
             "offset_hz": 263.85,
@@ -506,7 +506,7 @@
           },
           {
             "offset_hz": 40.625,
-            "limit_db": -0.0
+            "limit_db": 0.0
           },
           {
             "offset_hz": 60.9375,
@@ -612,7 +612,7 @@
           },
           {
             "offset_hz": 61.66666666666667,
-            "limit_db": -0.0
+            "limit_db": 0.0
           },
           {
             "offset_hz": 92.5,
@@ -894,7 +894,7 @@
           },
           {
             "offset_hz": 30000.0,
-            "limit_db": -0.0
+            "limit_db": 0.0
           },
           {
             "offset_hz": 45000.0,
@@ -1285,7 +1285,7 @@
           },
           {
             "offset_hz": 2500.0,
-            "limit_db": -0.0
+            "limit_db": 0.0
           },
           {
             "offset_hz": 3750.0,
@@ -1540,7 +1540,7 @@
           },
           {
             "offset_hz": 51757.8125,
-            "limit_db": -0.0
+            "limit_db": 0.0
           },
           {
             "offset_hz": 77636.71875,

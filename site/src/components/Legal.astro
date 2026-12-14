@@ -14,7 +14,7 @@ const summary = `${heading} for ${new URL(SITE).host}.`;
 
 <Page title={`${heading} · SDRmm`} description={summary} summary={summary}>
   <div class="wrap legal">
-    <h1>{heading}</h1>
+    <h1 class="page-title">{heading}</h1>
     {
       entries.map((entry) => (
         <div class="entry">
@@ -29,9 +29,8 @@ const summary = `${heading} for ${new URL(SITE).host}.`;
 <style>
   .legal {
     max-width: calc(var(--measure) + 2 * var(--pad));
-    padding-block: clamp(56px, 9vw, 112px);
+    padding-block: var(--page-top);
   }
-  .legal h1 { font-size: clamp(2rem, 5vw, 3.2rem); }
   .entry + .entry { margin-top: 28px; }
   .entry h2 { margin: 0 0 6px; font-size: 1rem; letter-spacing: 0; }
   .entry p { margin: 0; color: var(--ink-dim); white-space: pre-line; }

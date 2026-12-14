@@ -5,14 +5,14 @@ import BenchRows from "../components/BenchRows.astro";
 import BenchStrips from "../components/BenchStrips.astro";
 import Page from "../layouts/Page.astro";
 
-const summary = "SDRmm measured against other SDR software and libraries on the same machine.";
+const summary = "SDRmm benchmarked against other SDR software and libraries.";
 const sections = measured(SECTIONS);
 ---
 
 <Page title="Benchmarks · SDRmm" description={summary} summary={summary}>
   <div class="wrap top">
-    <h1>Benchmarks</h1>
-    <p class="lede">Same machine, same input, release builds. Run them yourself.</p>
+    <h1 class="page-title">Benchmarks</h1>
+    <p class="lede">Same machine, same input, release builds.</p>
     <p class="key">
       <span class="own">SDRmm</span>
       <span>Others</span>
@@ -48,7 +48,7 @@ const sections = measured(SECTIONS);
 </Page>
 
 <style>
-  .top { padding-top: clamp(56px, 9vw, 112px); }
+  .top { padding-top: var(--page-top); }
   .key { display: flex; gap: 20px; margin: 0 0 20px; font: 13px var(--mono); color: var(--ink-dim); }
   .key span::before {
     content: "";

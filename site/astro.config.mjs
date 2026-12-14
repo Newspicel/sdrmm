@@ -69,7 +69,8 @@ export default defineConfig({
   build: { format: "file" },
   markdown: {
     shikiConfig: {
-      theme: "github-dark-default",
+      themes: { light: "github-light-default", dark: "github-dark-default" },
+      defaultColor: false,
     },
   },
   integrations: [docsMarkdown(), react({ exclude: [/node_modules/], compiler: true })],

@@ -71,7 +71,7 @@ export const privacy: LegalEntry[] = [
   },
   {
     title: "Local storage",
-    body: "The docs remember theme and sidebar (mdbook-theme, mdbook-sidebar). The demo remembers display choices under keys starting with sdrmm. These values stay in your browser, are never sent to a server and contain no personal data. They are strictly necessary for functions you use (§ 25 (2) no. 2 TDDDG). You can clear them in your browser settings at any time.",
+    body: "The docs store sidebar scroll position in sessionStorage (docs-sidebar-scroll). The demo stores display settings in localStorage under keys starting with sdrmm. These values stay in your browser, are never sent to a server, and contain no personal data (§ 25 (2) no. 2 TDDDG). Clear them in your browser settings at any time.",
   },
   {
     title: "Fonts and links",

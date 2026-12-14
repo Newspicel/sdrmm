@@ -1,6 +1,6 @@
 ---
 title: Voice chat
-description: Bridge Discord, TeamSpeak or Matrix voice channels to your radio and back with the Voice chat node.
+description: Bridge Discord, TeamSpeak, or Matrix voice channels to and from radio audio.
 ---
 
 ```patch
@@ -18,42 +18,42 @@ Transmitter --transmit--> Device
 
 ## Accounts
 
-Add accounts in **Library > Accounts**. They are server-wide, and every workspace picks from the same list. A voice chat offers only Discord, TeamSpeak and Matrix accounts.
+Configure accounts in **Library → Accounts** (server-wide, shared across workspaces). Voice chat uses Discord, TeamSpeak, and Matrix accounts:
 
 | Kind | Fields |
 |---|---|
-| **Discord** | Bot token from the Discord developer portal, optional nickname. The bot needs **View Channel**, **Connect** and **Speak**, and **Change Nickname** for a nickname. |
-| **TeamSpeak** | Address, optional password, nickname. The server makes the identity. **Clear** drops a saved password. |
-| **Matrix** | Homeserver, user, login, optional recovery key. See [Matrix](#matrix). |
+| **Discord** | Bot token (needs **View Channel**, **Connect**, **Speak**; **Change Nickname** if nickname set) |
+| **TeamSpeak** | Address, optional password, nickname (server generates identity; **Clear** removes password) |
+| **Matrix** | Homeserver, user, login, optional recovery key ([Matrix](#matrix)) |
 
-A new name or nickname applies live. Other changes reconnect.
+Name and nickname changes apply live; other changes reconnect.
 
 ## Voice chat node
 
 | Setting | Meaning |
 |---|---|
-| **Account** | Which chat account to use |
-| **Channel** | Discord: voice channel id. TeamSpeak: channel name or path, empty for the default channel. Matrix: room id or alias |
-| **Allowed** | Discord: user ids. TeamSpeak: unique ids. Matrix: `@user:server` ids. Empty means anyone. A talker not yet known by id never matches |
-| **From channel** | What the channel sends to the radio |
-| **To channel** | What the radio sends to the channel |
+| **Account** | Chat account to use |
+| **Channel** | Discord voice channel ID, TeamSpeak channel name/path (empty = default), or Matrix room ID/alias |
+| **Allowed** | Allowed speaker IDs (Discord user IDs, TeamSpeak UIDs, Matrix `@user:server`). Empty = anyone; unknown IDs are blocked |
+| **From channel** | Chat audio sent toward radio |
+| **To channel** | Radio audio sent toward chat |
 
-**From channel** and **To channel** each have **Send** (**Voice activity** or **Continuous**), **Level**, and **Hang**. Voice activity opens above the level and stays open for the hang time.
+Both directions support **Send** (**Voice activity** or **Continuous**), **Level**, and **Hang**.
 
 ## Matrix
 
-Use a separate bot account on a homeserver with MatrixRTC and lk-jwt-service.
+Use a dedicated bot account on a homeserver with MatrixRTC and `lk-jwt-service`:
 
-- **Login: Token** serves event output only. **Password** and **OAuth** serve voice only.
-- **OAuth:** press **Sign in** in Accounts and approve the link.
-- **Recovery key:** enter it when the account already has cross-signing.
-- **Channel:** a room id or alias. The bot accepts an invite to the room.
-- Media reaches LiveKit over UDP, or TCP when UDP is blocked. There is no TURN.
+- **Login:** **Token** is for event output only; **Password** and **OAuth** are for voice.
+- **OAuth:** click **Sign in** in Accounts and approve the link.
+- **Recovery key:** required if the account already uses cross-signing.
+- **Channel:** room ID or alias; the bot auto-accepts room invites.
+- Media connects to LiveKit over UDP (TCP fallback, no TURN).
 
 ## Gateway
 
-Wire channel `audio` into Voice chat, and Voice chat `audio` into an Encoder, then a Transmitter. Chat speech goes out on air, and received audio goes to chat.
+Wire channel `audio` → Voice chat, and Voice chat `audio` → Encoder → Transmitter.
 
 - One voice channel per node.
-- The node stays in its channel while it is on the canvas, wired or not.
-- Continuous **From channel** keeps an armed Transmitter keyed.
+- The node stays connected while on the canvas, wired or not.
+- Continuous **From channel** holds an armed Transmitter keyed.

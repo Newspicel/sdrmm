@@ -3,13 +3,13 @@ import { releases } from "../changelog";
 import Page from "../layouts/Page.astro";
 import { REPOSITORY } from "../seo";
 
-const summary = "What changed in each SDRmm release.";
+const summary = "Release history for SDRmm.";
 const all = await releases();
 ---
 
 <Page title="Changelog · SDRmm" description={summary} summary={summary}>
   <div class="wrap changelog">
-    <h1>Changelog</h1>
+    <h1 class="page-title">Changelog</h1>
     {
       all.map((release) => (
         <article id={release.version}>
@@ -30,16 +30,15 @@ const all = await releases();
         </article>
       ))
     }
-    <p class="note">Older releases are on <a href={`${REPOSITORY}/releases`}>GitHub</a>.</p>
+    <p class="note">Older releases on <a href={`${REPOSITORY}/releases`}>GitHub</a>.</p>
   </div>
 </Page>
 
 <style>
   .changelog {
     max-width: calc(var(--measure) + 2 * var(--pad));
-    padding-block: clamp(56px, 9vw, 112px);
+    padding-block: var(--page-top);
   }
-  .changelog h1 { font-size: clamp(2rem, 5vw, 3.2rem); }
   article { padding-block: 28px; border-top: 1px solid var(--line); }
   article h2 {
     display: flex;

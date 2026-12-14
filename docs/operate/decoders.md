@@ -1,9 +1,9 @@
 ---
 title: Decoders
-description: Generated decoder catalog by verification level, plus trunking, voice privacy keys, and DVSI vocoder chips.
+description: Decoder catalog by verification level, trunking, voice privacy keys, and DVSI vocoders.
 ---
 
-Interactive band plot and search: [Modes](/modes). Every mode is a [channel](channels.md).
+Band plot: [Modes](../modes.md).
 
 ## Catalog
 
@@ -29,13 +29,13 @@ Interactive band plot and search: [Modes](/modes). Every mode is a [channel](cha
 | Experimental | Works with the limits below |
 <!-- end generated -->
 
-Source provenance for every test capture: [fixtures/README.md](https://github.com/Newspicel/sdrmm/blob/main/fixtures/README.md).
+Capture provenance: [fixtures/README.md](https://github.com/Newspicel/sdrmm/blob/main/fixtures/README.md).
 
-**Experimental limits:** **DVB-T/T2** misses GSE and multi-RF TFS; **GNSS lab** misses an ionosphere model and feeding the fix back as station position.
+**Experimental limits:** **DVB-T/T2** omits GSE and multi-RF TFS. **GNSS lab** omits an ionosphere model and station-position output.
 
 ## Trunking
 
-Wire `Device iq` → **Trunk system**, enter **Control** (MHz), and pick **Protocol** (or **Auto-detect**) and **Decoder** (DMR, P25 Phase 1, or MPT 1327). Runs server-side with no browser open; voice grants must fit inside the Device's window.
+Wire `Device iq` → **Trunk system**, enter **Control** (MHz), and choose **Protocol** (or **Auto-detect**) and **Decoder** (DMR, P25 Phase 1, or MPT 1327). Runs server-side without a browser; voice grants must fit inside the Device window.
 
 ```patch
 [source] Device : Radio
@@ -50,31 +50,30 @@ Trunk system --events--> Decoder log
 Trunk system --events--> Event output
 ```
 
-| Protocol | Channel plan source |
+| Protocol | Channel plan |
 |---|---|
 | DMR Tier III / Capacity Max, P25 | Control channel broadcasts |
-| DMR Capacity Plus, Hytera XPT | **Search** (carriers following the rest channel) |
-| EDACS, LTR | Manual plan table (LCN or repeater number; LTR takes any repeater under **Control**; EDACS extended/ESK needs a standalone EDACS channel) |
+| DMR Capacity Plus, Hytera XPT | **Search** (carriers following rest channel) |
+| EDACS, LTR | Manual LCN/repeater table (LTR takes any repeater under **Control**; EDACS extended/ESK needs a standalone EDACS channel) |
 | MPT 1327 | **Band** (`Ch 0 + N × spacing`) or plan table |
 
-- **P25 TDMA** grants automatically spawn P25 Phase 2 on the granted slot.
-- **Priority** preempts busy receivers, **Lockout** skips talkgroups, **Only these** restricts to priority list. Control failover is automatic.
-- **Names** label talkgroups on the face and in the call log. Priority and Lockout take names too.
-- Each receiver shows `talkgroup ← source`: green while the call is live, faded once idle.
-- A receiver closes **Hang** seconds after its call's terminator, or after 3 s more of silence if the terminator is missed.
+- **P25 TDMA** grants spawn P25 Phase 2 on the granted slot automatically.
+- **Priority** preempts busy receivers, **Lockout** skips talkgroups, **Only these** restricts to priority talkgroups. Control failover is automatic.
+- **Names** label talkgroups in the UI and log; Priority and Lockout accept names.
+- Active receivers show `talkgroup ← source` (green while live, faded when idle) and close **Hang** seconds after call end (or +3 s silence if terminator is missed).
 
 ## Voice privacy
 
-Enter `key ID` and hex key under **Keys** (on Trunk system: `key ID:hex key`). Key length selects the cipher:
+Enter `key ID` and hex key under **Keys** (`key ID:hex key` on Trunk system). Key length picks the cipher:
 
 | Decoder | Hex digits |
 |---|---|
-| DMR | `10` ARC4, `32` AES-128, `64` AES-256 (Motorola Basic Privacy auto-recovers from first silence frame) |
+| DMR | `10` ARC4, `32` AES-128, `64` AES-256 (Motorola Basic Privacy auto-recovers on first silence frame) |
 | P25 Phase 1 | `10` ADP, `16` DES-OFB, `32` AES-128, `64` AES-256 |
 | NXDN | `<= 4` scrambler, `16` DES-OFB, `64` AES-256 |
 
-Late-entry DMR calls decrypt after two superframes if one key fits. Unmatched encrypted calls stay muted.
+Late-entry DMR decrypts after two superframes when a single key matches. Unmatched encrypted calls stay muted.
 
 ## Vocoder chip
 
-Software voice uses `blip25`. Builds with `--features dvsi` support USB DVSI AMBE-3000 (1 ch) and AMBE-3003 (3 ch) dongles (460800 or 921600 baud): select the serial port under **Vocoder**. Busy or unresponsive chips fall back to `blip25`.
+Software voice uses `blip25`. Builds with `--features dvsi` support USB DVSI AMBE-3000 (1 ch) and AMBE-3003 (3 ch) dongles (460800 or 921600 baud) via **Vocoder**. Busy or unresponsive chips fall back to `blip25`.

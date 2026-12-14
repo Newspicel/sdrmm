@@ -3,22 +3,22 @@ import Page from "../layouts/Page.astro";
 import { LIMITS, MAX_FILE_BYTES, MAX_FILES } from "../recordings";
 
 const outcomes = [
-  { id: "sent", text: "Thank you. Your recording is in." },
-  { id: "invalid", text: "Check the signal, email and files." },
+  { id: "sent", text: "Uploaded." },
+  { id: "invalid", text: "Check signal, email, and files." },
   { id: "busy", text: "Too many uploads. Try again in a minute." },
-  { id: "failed", text: "Upload failed. Try again." },
+  { id: "failed", text: "Upload failed." },
 ];
 ---
 
 <Page
-  title="Donate recordings"
-  description="Upload IQ recordings to help build SDRmm decoders."
-  summary="Upload IQ recordings to help build SDRmm decoders."
+  title="Donate recordings · SDRmm"
+  description="Upload IQ recordings for SDRmm decoder development."
+  summary="Upload IQ recordings for SDRmm decoder development."
   noindex
 >
   <div class="wrap donate">
-    <h1>Donate recordings</h1>
-    <p class="lede">Got a signal SDRmm should decode? Upload it. Recordings stay private.</p>
+    <h1 class="page-title">Donate recordings</h1>
+    <p class="lede">Upload IQ captures for decoder work. Files stay private.</p>
 
     <form id="donate">
       <label>
@@ -143,10 +143,7 @@ const outcomes = [
 <style>
   .donate {
     max-width: 640px;
-    padding-block: clamp(56px, 9vw, 112px);
-  }
-  h1 {
-    font-size: clamp(2.2rem, 5vw, 3.4rem);
+    padding-block: var(--page-top);
   }
   .lede {
     margin-bottom: 36px;

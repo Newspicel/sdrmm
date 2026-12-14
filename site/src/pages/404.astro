@@ -3,17 +3,16 @@ import Page from "../layouts/Page.astro";
 ---
 
 <Page
-  title="Page not found · SDRmm"
-  description="The page you asked for is not here."
-  summary="The page you asked for is not here."
+  title="Not found · SDRmm"
+  description="Page not found."
+  summary="Page not found."
   noindex
 >
   <section class="wrap missing">
     <p class="code">404</p>
-    <h1>Page not found</h1>
-    <p class="lede">The page you asked for moved or does not exist.</p>
+    <h1 class="page-title">Not found</h1>
     <div class="actions">
-      <a class="btn primary" href="/docs/">Open docs</a>
+      <a class="btn primary" href="/docs/">Docs</a>
       <a class="btn ghost" href="/">Home</a>
     </div>
   </section>
@@ -21,7 +20,7 @@ import Page from "../layouts/Page.astro";
 
 <style>
   .missing {
-    padding-block: clamp(72px, 12vw, 140px);
+    padding-block: var(--page-top);
   }
   .code {
     margin: 0 0 12px;

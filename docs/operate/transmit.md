@@ -1,10 +1,10 @@
 ---
 title: Transmit
-description: Arm safely, send APRS, FT8 or FT4, talk over NFM/AM/SSB with PTT, voice activity, or continuous, or relay baseband and lanes.
+description: Transmit voice, digital modes, waveforms, relays, satellite uplinks, transmit arrays, and MIMO links.
 ---
 
 > [!CAUTION]
-> Verify licence, band plan, power, and antenna load before pressing **Arm**. Armed state is never saved across reloads.
+> Verify license, band plan, power, and antenna load before pressing **Arm**. Armed state is never saved across reloads.
 
 ```patch
 [source] Microphone : Send mode
@@ -19,43 +19,44 @@ Transmitter --transmit--> Device
 
 ## Radios that send
 
-Set Device **Use** to **Send** or **Both** (**Receive** never keys TX). TX gain lives on the Device; transmit frequency must lie inside the Device's active window.
+Set Device **Use** to **Send** or **Both** (**Receive** never keys TX). TX gain lives on the Device; transmit frequency must fall inside the Device window.
 
 | Radio | Duplex | Notes |
 |---|---|---|
-| HackRF One | Half | RX pauses per burst; +14 dB Amp shared by RX/TX |
+| HackRF One | Half | RX pauses per burst; +14 dB Amp shared |
 | ADALM-Pluto, AntSDR | Full | Per-lane TX attenuation |
 | Aaronia SPECTRAN V6 | Half | RX pauses while sending |
+| Signal Hound VSG60A / VSG200 | TX only | Output in dBm full scale |
 | bladeRF, LimeSDR, USRP (Soapy) | Per board | Shared `TX` gain elements |
-| Virtual Transceiver / Half-duplex | Full / half | Debug builds; other virtual radios hear it |
+| Virtual Transceiver / Half-duplex | Full / half | Debug builds; other virtual radios receive it |
 
 ## Ways to feed a Transmitter
 
-- **Message (e.g. APRS):** `Encoder baseband → Transmitter → Device transmit`. Set frequency (empty = Device centre), **Arm**, press **Send**.
-- **Text (RTTY / PSK / CW):** as Message; type **Text**, press **Send**. CW keys prosigns written as `<AR>`, `<SK>`, `<BT>`; **Farnsworth** stretches the gaps to a slower overall speed. PSK sends BPSK or QPSK (**Modulation**), upper sideband sense. The frequency is the carrier (CW, PSK) or the centre between mark and space (RTTY).
-- **FT8 / FT4:** a message waits for the next UTC period its **Slot** admits and starts 0.5 s (FT8) or 0.3 s (FT4, ramp first) in, as WSJT-X does. Set the Transmitter to the dial frequency; **Audio** is the lowest tone above it. Calls too long for the standard fields are hashed. Keep the server clock on NTP.
-- **Voice (NFM / AM / SSB):** `Microphone audio → Encoder → Transmitter → Device`. Set **Send** to **Push to talk** (hold key or `Space`), **Voice activity**, or **Continuous**. The mic only opens while it reaches an armed transmitter. See [Voice chat](voice-chat.md) for Discord, TeamSpeak and Matrix. Wiring another channel's `audio` builds a squelch-keyed relay. Voice encoders include the [Audio FX](channels.md#audio-fx) chain plus a hard modulation limiter.
-- **Waveform:** a tone, two tones, a linear sweep or band noise, ramped in and out. **Send** with **Play**; **Stop** ends a loop. To send an IQ recording, wire a Device playing it to the Transmitter.
-- **ISM pulses (own devices, contained link):** OOK or 2-FSK. Replays a code as the ISM decoder logs it (coding, short/long µs, bits, hex), a pulse/gap list in µs, or a de Bruijn sequence holding every code of a length once.
-- **Channel / lane relay:** wire channel `baseband` or `Device iq` directly into Transmitter (always set an offset frequency unless antennas are isolated).
-- **Satellite uplink:** wire Satellite `control` → Transmitter `control`. During a pass it sends on the corrected uplink, then returns to its own frequency. Arming stays manual; an uplink outside the Device window mutes it with the reason. See [Satellites](position-satellites.md#satellites).
+- **Message (e.g. APRS):** `Encoder baseband → Transmitter → Device transmit`. Set frequency (empty = Device centre), **Arm**, click **Send**.
+- **Text (RTTY / PSK / CW):** type **Text** and click **Send**. CW supports `<AR>`, `<SK>`, `<BT>` and **Farnsworth** spacing. PSK sends BPSK or QPSK (USB sense). Frequency is carrier (CW, PSK) or mark/space centre (RTTY).
+- **FT8 / FT4:** waits for the next matching UTC **Slot** and keys 0.5 s (FT8) or 0.3 s (FT4, with ramp) in. Set Transmitter to dial frequency and **Audio** to lowest tone. Long callsigns are hashed. Keep server clock on NTP.
+- **Voice (NFM / AM / SSB):** `Microphone audio → Encoder → Transmitter → Device`. **Send** mode: **Push to talk** (`Space`), **Voice activity**, or **Continuous**. Mic opens only while wired to an armed transmitter. Voice encoders run [Audio FX](channels.md#audio-fx) plus a modulation limiter. Wire another channel's `audio` for a squelch-keyed relay, or see [Voice chat](voice-chat.md).
+- **Waveform:** single tone, two tones, linear sweep, or band noise with ramped edges. Use **Play**/**Stop**. To transmit an IQ file, wire a Recording Device to Transmitter.
+- **ISM pulses (own devices, contained link):** OOK or 2-FSK. Replays logged ISM codes, custom pulse/gap lists (µs), or a de Bruijn sequence.
+- **Channel / lane relay:** wire channel `baseband` or `Device iq` directly into Transmitter (use a frequency offset unless antennas are isolated).
+- **Satellite uplink:** wire Satellite `control` → Transmitter `control` for Doppler-tracked passes ([Satellites](position-satellites.md#satellites)). Arming stays manual.
 
 ## Level, timeout, and width
 
-- **Level:** keep several dB below full scale.
-- **Timeout:** caps single burst duration, disarming if exceeded.
-- **Width:** 99% occupied bandwidth of the last burst; warns amber if wider than the mode's channel (lower level/audio). Rewiring an armed Transmitter takes it off the air.
-- **Mask:** headroom of the last burst to the mode's emission mask, in dB against its in-band peak (dBsd, ITU-R SM.1541). Amber, with the offset, once over. Advisory, not a compliance test.
+- **Level:** stay several dB below full scale.
+- **Timeout:** caps single burst length and disarms if exceeded.
+- **Width:** 99% occupied bandwidth of the last burst; warns amber if wider than the channel. Rewiring disarms the Transmitter.
+- **Mask:** headroom to the ITU-R SM.1541 emission mask in dBsd (advisory, not a compliance test). Warns amber with offset if exceeded.
 
 | Encoder | Mask |
 |---|---|
-| NFM, APRS | SM.1541 land mobile 12.5 kHz mask, scaled to the channel |
-| AM, SSB | SM.1541 amateur mask (SSB centred on its sideband) |
-| Others | SM.1541 generic 40 log mask around the width |
+| NFM, APRS | SM.1541 land mobile 12.5 kHz, scaled to channel |
+| AM, SSB | SM.1541 amateur (SSB centred on sideband) |
+| Others | SM.1541 generic 40 log around occupied width |
 
 ## Transmit array
 
-Spreads one Transmitter over the transmit lanes of one radio and steers the beam.
+Spreads one Transmitter across multiple transmit lanes of a single radio to steer a beam.
 
 ```patch
 [output] Transmitter
@@ -68,14 +69,14 @@ Direction finder --bearing--> Transmit array
 Transmit array --transmit--> Device
 ```
 
-- **Antennas:** one `transmit` output per antenna, in antenna order, each into its own Device `transmit` lane. All lanes sit on one radio, so they share a clock. **Geometry** works as on an [Array](arrays.md#geometry-and-pointing).
-- **Aim:** **Azimuth** from forward. A direction finder wired into `steer` moves the beam to its bearing instead.
-- **Nulls:** up to 3 azimuths to stay silent towards, at most one fewer than the antennas. A null the array cannot keep mutes it.
-- **Calibrate:** wire a receive lane that hears the array into `probe`, set **Probe** to where it stands, arm, press **Calibrate**. Each antenna sends a tone in turn, about 2 s for two antennas, and the measured chain differences leave the drive. A retune drops the measurement. **Phase** and **Gain** trim by hand.
+- **Antennas:** wire each `transmit` output in antenna order to a Device `transmit` lane on one radio (shared clock). **Geometry** matches [Array](arrays.md#geometry-and-pointing).
+- **Aim:** set **Azimuth** from forward, or wire a Direction finder to `steer`.
+- **Nulls:** up to 3 null azimuths (at most `antennas - 1`). Unsolvable nulls mute output.
+- **Calibrate:** wire a receive lane hearing the array into `probe`, set **Probe** azimuth, arm, and click **Calibrate**. Each antenna sends a tone (~2 s for two antennas) to remove chain phase/gain offsets (cleared on retune). **Phase** and **Gain** trim manually.
 
 ### MIMO link
 
-Two streams at once over two antennas at each end, as text bursts.
+Sends two text-burst streams simultaneously over 2+ antennas at each end.
 
 ```patch
 [tool] Encoder : MIMO link
@@ -88,11 +89,10 @@ Transmitter --transmit--> Transmit array
 Transmit array --transmit--> Device
 ```
 
-- **Send:** stream 1 rides the beam, stream 2 lies across it. A two-stream encoder needs a Transmit array of two antennas or more.
-- **Streams:** **Two** sends two streams, 150 kbit/s at QPSK. **One, twice** sends one stream over both antennas at half the rate and survives a path fading out.
-- **Points:** QPSK or 16-QAM. A burst carries up to 1024 bytes in 103 kHz.
-- **Receive:** `Device lanes → Array → MIMO link` on 2 to 4 lanes of one radio. Each burst is an event. **Rank** is the streams the channel carries, **Cond** the strong path over the weak one, and `1 to 2` the gain from stream 1 to lane 2.
-- Two streams need two paths that differ: antennas apart or crossed, and reflections. Two antennas on one cable carry one.
+- **Send:** stream 1 rides the beam; stream 2 is orthogonal. Two-stream mode requires a Transmit array with 2+ antennas.
+- **Streams:** **Two** (150 kbit/s at QPSK) or **One, twice** (diversity over both antennas at half rate).
+- **Points:** QPSK or 16-QAM. Up to 1,024 bytes per burst in 103 kHz.
+- **Receive:** `Device lanes → Array → MIMO link` on 2–4 lanes of one radio. Reports **Rank**, **Cond** (condition number), and cross-path gains. Two streams require independent propagation paths (spaced or cross-polarized antennas with multipath).
 
 | Radio | Transmit lanes |
 |---|---|

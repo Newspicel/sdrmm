@@ -7,39 +7,38 @@ const mail = "hi@jhaag.me";
 const offers = [
   {
     title: "Commercial license",
-    text: "Ship SDRmm in a closed product or service, on terms other than the AGPL.",
+    text: "Ship SDRmm in closed products without AGPL.",
   },
   {
     title: "Custom work",
-    text: "A decoder, a protocol or a node you need, built and tested.",
+    text: "Decoders, protocols, or nodes built to spec.",
   },
   {
-    title: "Radio makers",
-    text: "Get your hardware supported, tested and listed.",
+    title: "Hardware support",
+    text: "Driver integration and testing for radio makers.",
   },
   {
     title: "Deployments",
-    text: "Receivers at remote sites, set up and kept running.",
+    text: "Remote receiver setups and maintenance.",
   },
 ];
 
 const outcomes: { id: ContactOutcome; text: string }[] = [
-  { id: "sent", text: "Sent. We'll get back to you soon." },
-  { id: "invalid", text: "Check your name, email and message." },
-  { id: "busy", text: "Too many messages. Try again in a minute." },
-  { id: "failed", text: "Could not send. Mail us instead:" },
+  { id: "sent", text: "Sent." },
+  { id: "invalid", text: "Check name, email, and message." },
+  { id: "busy", text: "Rate limited. Try again in a minute." },
+  { id: "failed", text: "Send failed. Email:" },
 ];
 ---
 
 <Page
-  title="SDRmm for business"
-  description="Commercial licenses, custom decoders, radio support and deployments for SDRmm."
-  summary="Commercial licenses, custom work and support for SDRmm."
+  title="Business · SDRmm"
+  description="Commercial licenses, custom work, hardware support, and deployments."
+  summary="Commercial licenses, custom work, and hardware support."
 >
   <div class="wrap business">
     <div class="pitch">
-      <h1>SDRmm for business</h1>
-      <p class="lede">Building a product, a monitoring station or a radio? Tell us what you need.</p>
+      <h1 class="page-title">Business</h1>
       <ul class="offers">
         {
           offers.map((offer) => (
@@ -50,12 +49,11 @@ const outcomes: { id: ContactOutcome; text: string }[] = [
           ))
         }
       </ul>
-      <p class="else">Something else? Rough ideas welcome.</p>
     </div>
 
     <section class="contact" id="contact" aria-labelledby="contact-title">
-      <h2 id="contact-title">Get in touch</h2>
-      <p class="who">Your message goes to Julian Haag, who builds SDRmm.</p>
+      <h2 id="contact-title">Contact</h2>
+      <p class="who">To Julian Haag.</p>
       <form method="post" action={CONTACT_PATH}>
         <label>
           <span>Name</span>
@@ -148,13 +146,10 @@ const outcomes: { id: ContactOutcome; text: string }[] = [
     grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
     gap: clamp(40px, 7vw, 96px);
     align-items: start;
-    padding-block: clamp(56px, 9vw, 112px);
+    padding-block: var(--page-top);
   }
-  h1 {
-    font-size: clamp(2.4rem, 5.6vw, 4.2rem);
-  }
-  .lede {
-    margin-bottom: 48px;
+  .pitch h1 {
+    margin-bottom: 32px;
   }
 
   .offers {
@@ -181,15 +176,10 @@ const outcomes: { id: ContactOutcome; text: string }[] = [
     color: var(--ink-dim);
     font-size: 15px;
   }
-  .else {
-    margin: 22px 0 0;
-    color: var(--ink-faint);
-    font-size: 15px;
-  }
 
   .contact {
     position: sticky;
-    top: 84px;
+    top: calc(var(--header) + 24px);
     padding: 28px;
     border: 1px solid var(--line-strong);
     border-radius: var(--radius-lg);

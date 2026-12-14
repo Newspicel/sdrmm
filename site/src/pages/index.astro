@@ -4,14 +4,14 @@ import { headline, newest, releases } from "../changelog";
 import BenchGroup from "../components/BenchGroup.astro";
 import InstallTabs from "../components/InstallTabs.astro";
 import Setups from "../components/Setups.astro";
+import Voices from "../components/Voices.astro";
 import Waterfall from "../components/Waterfall.astro";
 import { DEFAULT_SCENE, demoUrl, SCENES } from "../demo/scenes";
 import Page from "../layouts/Page.astro";
-import { DISCORD } from "../nav";
 import { REPOSITORY, structuredData } from "../seo";
 
 const description =
-  "A software-defined radio application for listening, decoding and recording. Connect a receiver, a channel and a display, on your desk or on a server at the antenna.";
+  "Software-defined radio for listening, decoding, and recording. Runs on desktop or on a server at the antenna.";
 
 const outputs = [
   {
@@ -72,169 +72,21 @@ const outputs = [
 
 const tools = [
   {
-    title: "See the band",
-    text: "Spectrum, waterfall, constellation and map.",
+    title: "Displays",
+    text: "Spectrum, waterfall, constellation, map.",
+    href: "/docs/operate/displays",
   },
   {
-    title: "Find the signal",
-    text: "Scanning, signal ID, satellites, direction finding, passive radar.",
+    title: "Analysis",
+    text: "Scanner, signal ID, satellites, direction finding, passive radar.",
+    href: "/docs/operate/finding-signals",
   },
   {
-    title: "Drive it from elsewhere",
-    text: "REST, WebSocket, MCP and event forwarding.",
+    title: "Automation",
+    text: "REST, WebSocket, MCP, event sinks.",
+    href: "/docs/server/api",
   },
 ];
-
-const voices = [
-  {
-    quote:
-      "The first SDR that works in an intuitive way. I stopped using SDR software because they all failed to work properly.",
-    who: "@david3rd",
-    where: "X",
-    href: "https://x.com/david3rd/status/2100811276473544745",
-  },
-  {
-    quote: "This NEW SDR Software Is AMAZING!",
-    who: "Muhammed Mustaqim",
-    where: "YouTube",
-    href: "https://www.youtube.com/watch?v=v74qFAfc52Y",
-  },
-  {
-    quote: "This is probably the best software so far. Thank you.",
-    who: "YouTube viewer",
-    where: "YouTube",
-    href: "https://www.youtube.com/watch?v=v74qFAfc52Y",
-  },
-  {
-    quote: "So it's what GNU Radio should have been.",
-    who: "YouTube viewer",
-    where: "YouTube",
-    href: "https://www.youtube.com/watch?v=v74qFAfc52Y",
-  },
-  {
-    quote: "Light years more capable and is also flow graph based.",
-    who: "@david3rd",
-    where: "X",
-    href: "https://x.com/david3rd/status/2102255787372630269",
-  },
-  {
-    quote:
-      "This is one of the best SDR tools I've used lately! The node-based canvas is actually pleasant to work in.",
-    who: "@salaheldinaz",
-    where: "X",
-    href: "https://x.com/salaheldinaz/status/2116167878625968543",
-  },
-  {
-    quote:
-      "I'm pretty new to the sdr world and been looking for a main workhorse as far as software goes, and I think this might be it!",
-    who: "j2T-QkTx38_atdg72G",
-    where: "r/sdr",
-    href: "https://www.reddit.com/r/sdr/comments/1whaalq/comment/pa4xaga/",
-  },
-  {
-    quote: "Hell yes this is exactly what I've been wanting!",
-    who: "Reddit user",
-    where: "r/RTLSDR",
-    href: "https://www.reddit.com/r/RTLSDR/comments/1wgfnuz/comment/p9yz53q/",
-  },
-  {
-    quote: "This is really great software, I LOVE it.",
-    who: "phpbg",
-    where: "GitHub",
-    href: "https://github.com/Newspicel/sdrmm/issues/93",
-  },
-  {
-    quote: "Thanks for this great way to use SDRs.",
-    who: "poetajuan",
-    where: "GitHub",
-    href: "https://github.com/Newspicel/sdrmm/issues/110",
-  },
-  {
-    quote: "Fantastic software",
-    who: "pbranly",
-    where: "GitHub",
-    href: "https://github.com/Newspicel/sdrmm/issues/73",
-  },
-  {
-    quote: "Nice application, congratulations.",
-    who: "eb3frn",
-    where: "GitHub",
-    href: "https://github.com/Newspicel/sdrmm/issues/72",
-  },
-  {
-    quote: "This looks amazing! The RTL-SDR driver is in Rust (no FFI)!",
-    who: "switch161",
-    where: "r/RTLSDR",
-    href: "https://www.reddit.com/r/RTLSDR/comments/1wgfnuz/comment/p9wf5fy/",
-  },
-  {
-    quote: "Big fan of this project, it's like if SDRangel was modern and had a friendly UI.",
-    who: "teknogeek",
-    where: "Discord",
-    href: DISCORD,
-  },
-  {
-    quote: "Thank you for the work you're doing! SDRmm is truly fantastic!",
-    who: "datosg",
-    where: "Discord",
-    href: DISCORD,
-  },
-  {
-    quote: "Very impressed with SDRmm",
-    who: "drspock",
-    where: "Discord",
-    href: DISCORD,
-  },
-  {
-    quote: "This is fast becoming my favorite SDR application.",
-    who: "drspock",
-    where: "Discord",
-    href: DISCORD,
-  },
-  {
-    quote:
-      "SDRmm is a fantastic SDR program. Impressed with Scope and its ability to show faint signal.",
-    who: "Colin",
-    where: "Discord",
-    href: DISCORD,
-  },
-  {
-    quote: "This is by far the most useful SDR program I have used. Excellent work!",
-    who: "NedTokyo",
-    where: "Discord",
-    href: DISCORD,
-  },
-  {
-    quote: "The best SDR program out there. Finally something that is intuitive and easy to use.",
-    who: "d3",
-    where: "Discord",
-    href: DISCORD,
-  },
-  {
-    quote: "Finally, something that's easy to use and looks modern.",
-    who: "fejjo",
-    where: "Discord",
-    href: DISCORD,
-  },
-  {
-    quote: "Just got this setup on Ubuntu 24.04 using the RTL-SDR. Pretty neat so far.",
-    who: "Aytrus",
-    where: "Discord",
-    href: DISCORD,
-  },
-  {
-    quote: "I've just discovered this fantastic software.",
-    who: "choupette-change",
-    where: "GitHub",
-    href: "https://github.com/Newspicel/sdrmm/issues/126",
-  },
-];
-
-const half = Math.ceil(voices.length / 2);
-
-const rows = [voices.slice(0, half), voices.slice(half)];
-
-const copies = [0, 1, 2, 3];
 
 const latest = newest(await releases(), 3);
 
@@ -244,21 +96,21 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
 ---
 
 <Page
-  title="SDRmm · Software-defined radio, patched together"
+  title="SDRmm · Software-defined radio"
   description={description}
-  summary="A software-defined radio application for listening, decoding and recording."
+  summary="Software-defined radio for listening, decoding, and recording."
   structured={structuredData(description)}
 >
   <div class="stage">
     <Waterfall />
     <div class="wrap intro">
-      <h1>Patch a radio together</h1>
-      <p class="lede">Wire a receiver to a channel, the channel to a speaker, a map or a recorder.</p>
+      <h1>Open-source SDR</h1>
+      <p class="lede">Node-based radio for listening, decoding, recording, and transmit.</p>
       <div class="actions">
         <a class="btn primary" href="/download">Download</a>
-        <a class="btn ghost" href="/docs/start/first-receiver">First receiver guide</a>
+        <a class="btn ghost" href="/docs/start/first-receiver">Quick start</a>
       </div>
-      <p class="platforms">macOS, Windows, Linux. Free and open source.</p>
+      <p class="platforms">macOS, Windows, Linux</p>
     </div>
 
     <div class="wrap demo" id="demo">
@@ -269,6 +121,8 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
               <button
                 type="button"
                 role="tab"
+                id={`scene-${scene.id}`}
+                aria-controls="replay"
                 data-scene={scene.id}
                 aria-selected={scene.id === DEFAULT_SCENE ? "true" : "false"}
                 tabindex={scene.id === DEFAULT_SCENE ? undefined : -1}
@@ -280,7 +134,7 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
         </div>
         <a class="full" href={demoUrl(DEFAULT_SCENE)}>Full screen</a>
       </div>
-      <div class="window">
+      <div class="window" role="tabpanel" id="replay" aria-labelledby={`scene-${DEFAULT_SCENE}`}>
         <iframe src={demoUrl(DEFAULT_SCENE)} title="SDRmm replaying a recorded session" loading="lazy"></iframe>
         <img
           class="still"
@@ -290,12 +144,15 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
           height="1350"
         />
       </div>
-      <p class="caption">A recorded session. Press Play on a speaker.</p>
+      <p class="caption">Recorded session</p>
     </div>
   </div>
 
   <section class="wrap">
-    <h2>Choose what the signal becomes</h2>
+    <div class="head">
+      <h2>Outputs</h2>
+      <a class="more" href="/docs/operate/decoders#catalog">All decoders</a>
+    </div>
 
     <ul class="outputs">
       {
@@ -314,14 +171,12 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
       {
         tools.map((tool) => (
           <div>
-            <h3>{tool.title}</h3>
+            <h3><a href={tool.href}>{tool.title}</a></h3>
             <p>{tool.text}</p>
           </div>
         ))
       }
     </div>
-
-    <p class="note"><a href="/docs/operate/decoders#catalog">Decoder catalog</a></p>
   </section>
 
   {
@@ -329,7 +184,7 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
       <section class="band bench">
         <div class="wrap">
           <div class="head">
-            <h2>Measured against the rest</h2>
+            <h2>Benchmarks</h2>
             <a class="more" href="/benchmarks">All benchmarks</a>
           </div>
           <div class="groups">
@@ -343,55 +198,14 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
   }
 
   <section class="wrap">
-    <h2>Run it where the radio is</h2>
+    <div class="head">
+      <h2>Desktop or server</h2>
+      <a class="more" href="/docs/radios">Supported hardware</a>
+    </div>
     <Setups />
   </section>
 
-  <section class="band fit">
-    <div class="wrap">
-      <h2>The right tool for the job</h2>
-      <dl class="pick">
-        <div>
-          <dt>One radio, one dial, quick listening</dt>
-          <dd>SDR++, SDR#, GQRX</dd>
-        </div>
-        <div class="ours">
-          <dt>Parallel decoders, maps, automation, a receiver at the antenna</dt>
-          <dd>SDRmm</dd>
-        </div>
-      </dl>
-      <p class="note">New to wiring? Open <strong>Learn</strong> in the app. No radio needed.</p>
-    </div>
-  </section>
-
-  <section class="voices">
-    <div class="wrap">
-      <h2>People like it</h2>
-    </div>
-    <div class="rail">
-      {
-        rows.map((row) => (
-          <div class="marquee">
-            {copies.map((copy) => (
-              <ul aria-hidden={copy > 0 ? "true" : undefined}>
-                {row.map((voice) => (
-                  <li>
-                    <a class="voice" href={voice.href} tabindex={copy > 0 ? -1 : undefined}>
-                      <span class="who">
-                        <span class="handle">{voice.who}</span>
-                        <span class="where">{voice.where}</span>
-                      </span>
-                      <span class="quote">{voice.quote}</span>
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            ))}
-          </div>
-        ))
-      }
-    </div>
-  </section>
+  <Voices />
 
   {
     latest && (
@@ -409,17 +223,13 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
 
   <section class="closing">
     <div class="wrap">
-      <h2>Plug in a radio. Start patching.</h2>
-      <p class="section-lede">One command, or an installer for macOS, Windows and Linux.</p>
+      <h2>Install</h2>
       <div class="actions">
         <a class="btn primary" href="/download">Download</a>
-        <a class="btn ghost" href={REPOSITORY}>Source on GitHub</a>
+        <a class="btn ghost" href={REPOSITORY}>GitHub</a>
       </div>
 
       <InstallTabs />
-
-      <p class="note">Then open <code>localhost:8080</code>.</p>
-      <p class="work">Using it at work? <a href="/business">Talk to us</a>.</p>
     </div>
   </section>
 </Page>
@@ -439,7 +249,7 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
     flex-direction: column;
     align-items: center;
     text-align: center;
-    padding-top: clamp(48px, 8vw, 96px);
+    padding-top: var(--page-top);
     padding-bottom: clamp(36px, 5vw, 56px);
   }
   .intro .lede { margin-inline: auto; }
@@ -483,7 +293,7 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 64px clamp(40px, 5vw, 80px);
   }
-  .bench .more { font: 13px var(--mono); }
+  .head .more { font: 13px var(--mono); }
 
   .band {
     border-block: 1px solid var(--line);
@@ -493,6 +303,7 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
   }
 
   section h2 { margin-bottom: clamp(28px, 4vw, 44px); }
+  .head { margin-bottom: clamp(28px, 4vw, 44px); }
   .head h2 { margin-bottom: 0; }
   .bench .head { margin-bottom: clamp(32px, 5vw, 56px); }
 
@@ -588,105 +399,21 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
     gap: 28px 40px;
   }
   .tools > div { padding-top: 16px; border-top: 1px solid var(--line); }
-  .tools h3 { margin: 0 0 6px; font: 600 14px var(--mono); color: var(--accent); }
+  .tools h3 { margin: 0 0 6px; font: 600 14px var(--mono); }
+  .tools h3 a { text-decoration: none; }
+  .tools h3 a:hover { text-decoration: underline; }
   .tools p { margin: 0; color: var(--ink-dim); font-size: 15px; }
-
-  .pick { margin: 0; border-bottom: 1px solid var(--line); }
-  .pick > div {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: baseline;
-    gap: 8px 32px;
-    padding-block: 22px;
-    border-top: 1px solid var(--line);
-  }
-  .pick dt { color: var(--ink-faint); font-size: 1.05rem; max-width: 52ch; }
-  .pick dd {
-    margin: 0;
-    font: 600 clamp(1.3rem, 3vw, 2rem) / 1.1 var(--mono);
-    letter-spacing: -0.04em;
-    color: var(--ink-dim);
-    text-align: right;
-  }
-  .pick .ours dt { color: var(--ink); }
-  .pick .ours dd { color: var(--accent); }
-  .fit .note { margin-top: 20px; }
-
-  .voices { overflow: hidden; }
-  .voices h2 { margin-bottom: 40px; }
-  .rail {
-    display: grid;
-    gap: 12px;
-    mask-image: linear-gradient(90deg, transparent, black 10%, black 90%, transparent);
-  }
-  .marquee {
-    display: flex;
-    width: max-content;
-  }
-  .marquee ul {
-    display: flex;
-    gap: 12px;
-    margin: 0;
-    padding: 0 12px 0 0;
-    list-style: none;
-  }
-  .voice {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    width: 300px;
-    height: 100%;
-    padding: 18px 20px 20px;
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    background: var(--panel);
-    box-shadow: var(--shadow-face);
-    color: var(--ink);
-    text-decoration: none;
-    transition: border-color 0.15s, background-color 0.15s;
-  }
-  .voice:hover {
-    border-color: var(--line-strong);
-    background: var(--panel);
-  }
-  .who { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
-  .handle {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font: 500 12.5px var(--mono);
-    color: var(--ink-dim);
-  }
-  .where { margin-left: auto; font: 11px var(--mono); color: var(--ink-faint); }
-  .quote { font-size: 15px; line-height: 1.5; }
-
-  @media (prefers-reduced-motion: no-preference) {
-    .marquee { animation: drift 70s linear infinite; }
-    .marquee + .marquee { animation-direction: reverse; }
-    .marquee:hover, .marquee:focus-within { animation-play-state: paused; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .rail { mask-image: none; overflow-x: auto; }
-    .marquee { padding-inline: var(--pad); }
-    .marquee ul[aria-hidden] { display: none; }
-  }
-  @keyframes drift {
-    to { transform: translateX(-25%); }
-  }
 
   .closing {
     background: radial-gradient(50% 45% at 50% 40%, color-mix(in oklab, var(--accent) 8%, transparent), transparent);
   }
   .closing h2 {
-    margin-bottom: 18px;
+    margin-bottom: 24px;
     text-align: center;
     font-size: clamp(2.2rem, 6vw, 4.2rem);
     letter-spacing: -0.05em;
   }
-  .closing .section-lede { margin: 0 auto 32px; text-align: center; }
   .closing .actions { justify-content: center; margin-bottom: clamp(48px, 7vw, 72px); }
-  .closing .note { max-width: 720px; margin-inline: auto; text-align: center; }
-  .closing .work { margin: 16px 0 0; text-align: center; font-size: 15px; color: var(--ink-faint); }
 
   @media (max-width: 900px) {
     .scenes { display: none; }
@@ -697,11 +424,8 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
 
   @media (max-width: 720px) {
     .outputs > li { grid-template-columns: minmax(0, 1fr); }
-    .pick > div { grid-template-columns: minmax(0, 1fr); }
-    .pick dd { text-align: left; }
     .bench .groups { grid-template-columns: minmax(0, 1fr); gap: 48px; }
     .news { grid-template-columns: minmax(0, 1fr); }
-    .voice { width: 260px; }
   }
 </style>
 
@@ -716,13 +440,13 @@ const news = latest?.groups.flatMap((group) => group.items).map(headline) ?? [];
   if (scenes !== null) {
     tabs(scenes, (tab) => {
       const url = demoUrl(tab.dataset.scene ?? "");
-      if (frame !== null) {
+      if (frame !== null && frame.getAttribute("src") !== url) {
         frame.src = url;
       }
+      frame?.parentElement?.setAttribute("aria-labelledby", tab.id);
       if (full !== null) {
         full.href = url;
       }
     });
   }
-
 </script>

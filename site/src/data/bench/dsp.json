@@ -2,7 +2,7 @@
   "machine": {
     "cpu": "Apple M4 Max",
     "os": "macOS 27.2.1",
-    "date": "2026-11-22"
+    "date": "2026-12-14"
   },
   "groups": [
     {
@@ -14,23 +14,23 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.4.4-51-gde5f4012-dirty",
-          "value": 221.22318
+          "version": "2.5.3-4-gb1efee1e-dirty",
+          "value": 219.458706
         },
         {
           "tool": "GNU Radio",
           "version": "3.10.12.0 (VOLK 3.3.0)",
-          "value": 56.02864
+          "value": 55.291518
         },
         {
           "tool": "liquid-dsp",
-          "version": "1.8.3",
-          "value": 56.779532
+          "version": "1.8.4",
+          "value": 57.088662
         },
         {
           "tool": "FutureSDR",
           "version": "futuredsp 0.8.0",
-          "value": 71.459307
+          "value": 70.928105
         }
       ]
     },
@@ -44,23 +44,23 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.4.4-51-gde5f4012-dirty",
-          "value": 179.164637
+          "version": "2.5.3-4-gb1efee1e-dirty",
+          "value": 173.566985
         },
         {
           "tool": "GNU Radio",
           "version": "3.10.12.0 (VOLK 3.3.0)",
-          "value": 92.129983
+          "value": 91.413116
         },
         {
           "tool": "liquid-dsp",
-          "version": "1.8.3",
-          "value": 38.968931
+          "version": "1.8.4",
+          "value": 38.447402
         },
         {
           "tool": "FutureSDR",
           "version": "futuredsp 0.8.0",
-          "value": 10.064413
+          "value": 9.790291
         }
       ]
     },
@@ -73,23 +73,23 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.4.4-51-gde5f4012-dirty",
-          "value": 787.423945
+          "version": "2.5.3-4-gb1efee1e-dirty",
+          "value": 787.579528
         },
         {
           "tool": "GNU Radio",
           "version": "3.10.12.0 (VOLK 3.3.0)",
-          "value": 217.085244
+          "value": 214.855621
         },
         {
           "tool": "liquid-dsp",
-          "version": "1.8.3",
-          "value": 167.30371
+          "version": "1.8.4",
+          "value": 176.394314
         },
         {
           "tool": "FutureSDR",
           "version": "futuredsp 0.8.0",
-          "value": 276.491307
+          "value": 271.975119
         }
       ]
     },
@@ -103,23 +103,23 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.4.4-51-gde5f4012-dirty",
-          "value": 208.316438
+          "version": "2.5.3-4-gb1efee1e-dirty",
+          "value": 213.674862
         },
         {
           "tool": "GNU Radio",
           "version": "3.10.12.0 (VOLK 3.3.0)",
-          "value": 84.047451
+          "value": 87.699243
         },
         {
           "tool": "liquid-dsp",
-          "version": "1.8.3",
-          "value": 87.783675
+          "version": "1.8.4",
+          "value": 86.355858
         },
         {
           "tool": "FutureSDR",
           "version": "futuredsp 0.8.0",
-          "value": 112.62308
+          "value": 112.340785
         }
       ]
     },
@@ -132,23 +132,23 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.4.4-51-gde5f4012-dirty",
-          "value": 4989.637943
+          "version": "2.5.3-4-gb1efee1e-dirty",
+          "value": 4987.899549
         },
         {
           "tool": "GNU Radio",
           "version": "3.10.12.0 (VOLK 3.3.0)",
-          "value": 1624.125461
+          "value": 1641.927577
         },
         {
           "tool": "liquid-dsp",
-          "version": "1.8.3",
-          "value": 492.303647
+          "version": "1.8.4",
+          "value": 469.069701
         },
         {
           "tool": "FutureSDR",
           "version": "futuredsp 0.8.0",
-          "value": 621.377427
+          "value": 574.354834
         }
       ]
     },
@@ -162,23 +162,23 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.4.4-51-gde5f4012-dirty",
-          "value": 1364.970041
+          "version": "2.5.3-4-gb1efee1e-dirty",
+          "value": 1362.229295
         },
         {
           "tool": "GNU Radio",
           "version": "3.10.12.0 (VOLK 3.3.0)",
-          "value": 806.441837
+          "value": 797.851245
         },
         {
           "tool": "liquid-dsp",
-          "version": "1.8.3",
-          "value": 69.017047
+          "version": "1.8.4",
+          "value": 67.844845
         },
         {
           "tool": "FutureSDR",
           "version": "futuredsp 0.8.0",
-          "value": 320.098504
+          "value": 301.263542
         }
       ]
     },
@@ -192,18 +192,18 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.4.4-51-gde5f4012-dirty",
-          "value": 275.076913
+          "version": "2.5.3-4-gb1efee1e-dirty",
+          "value": 274.518415
         },
         {
           "tool": "GNU Radio",
           "version": "3.10.12.0 (VOLK 3.3.0)",
-          "value": 201.23322
+          "value": 202.193598
         },
         {
           "tool": "liquid-dsp",
-          "version": "1.8.3",
-          "value": 83.973412
+          "version": "1.8.4",
+          "value": 82.196128
         }
       ]
     },
@@ -216,23 +216,23 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.4.4-51-gde5f4012-dirty",
-          "value": 589.763238
+          "version": "2.5.3-4-gb1efee1e-dirty",
+          "value": 605.062218
         },
         {
           "tool": "GNU Radio",
           "version": "3.10.12.0 (VOLK 3.3.0)",
-          "value": 355.796242
+          "value": 358.426252
         },
         {
           "tool": "liquid-dsp",
-          "version": "1.8.3",
-          "value": 160.27758
+          "version": "1.8.4",
+          "value": 160.14295
         },
         {
           "tool": "FFTW",
           "version": "3.3.11",
-          "value": 396.343397
+          "value": 379.1804
         }
       ]
     },
@@ -245,23 +245,23 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.4.4-51-gde5f4012-dirty",
-          "value": 414.283784
+          "version": "2.5.3-4-gb1efee1e-dirty",
+          "value": 416.178134
         },
         {
           "tool": "GNU Radio",
           "version": "3.10.12.0 (VOLK 3.3.0)",
-          "value": 248.095587
+          "value": 246.680233
         },
         {
           "tool": "liquid-dsp",
-          "version": "1.8.3",
-          "value": 87.761634
+          "version": "1.8.4",
+          "value": 87.508951
         },
         {
           "tool": "FFTW",
           "version": "3.3.11",
-          "value": 238.604204
+          "value": 246.224075
         }
       ]
     },
@@ -274,23 +274,23 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.4.4-51-gde5f4012-dirty",
-          "value": 304.500959
+          "version": "2.5.3-4-gb1efee1e-dirty",
+          "value": 290.924295
         },
         {
           "tool": "GNU Radio",
           "version": "3.10.12.0 (VOLK 3.3.0)",
-          "value": 154.032464
+          "value": 147.065358
         },
         {
           "tool": "liquid-dsp",
-          "version": "1.8.3",
-          "value": 59.713895
+          "version": "1.8.4",
+          "value": 59.995766
         },
         {
           "tool": "FFTW",
           "version": "3.3.11",
-          "value": 149.759131
+          "value": 155.951069
         }
       ]
     },
@@ -303,18 +303,18 @@
       "results": [
         {
           "tool": "SDRmm",
-          "version": "2.4.4-51-gde5f4012-dirty",
-          "value": 1417.418563
+          "version": "2.5.3-4-gb1efee1e-dirty",
+          "value": 1434.437917
         },
         {
           "tool": "GNU Radio",
           "version": "3.10.12.0 (VOLK 3.3.0)",
-          "value": 285.433598
+          "value": 275.741503
         },
         {
           "tool": "liquid-dsp",
-          "version": "1.8.3",
-          "value": 348.1617
+          "version": "1.8.4",
+          "value": 325.518355
         }
       ]
     }

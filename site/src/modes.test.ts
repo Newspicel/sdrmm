@@ -11,6 +11,8 @@ import {
   levelOf,
   type Mode,
   matches,
+  modeAnchor,
+  modeHref,
   position,
   rate,
   shown,
@@ -113,6 +115,12 @@ describe("the spectrum strip", () => {
   it("draws every allocation of the catalog", () => {
     const allocations = CATALOG.modes.reduce((sum, entry) => sum + entry.bands.length, 0);
     expect(bars(CATALOG.modes)).toHaveLength(allocations);
+  });
+});
+
+describe("links", () => {
+  it("point a mode at its row on the docs page", () => {
+    expect(modeHref("dmr")).toBe(`/docs/modes#${modeAnchor("dmr")}`);
   });
 });
 

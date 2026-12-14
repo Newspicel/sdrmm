@@ -1,15 +1,15 @@
 ---
 title: Built-in decoders
-description: Add a decoder to sdrmm-channels, from module to registration, fixture, and codegen.
+description: Add a built-in decoder module in sdrmm-channels with registration, fixture, and codegen.
 ---
 
-A built-in decoder is one module in `crates/channels/src`. Nothing outside it names the decoder. `dtmf.rs` is a small one to copy.
+A built-in decoder is a single module in `crates/channels/src`. Nothing outside it names the decoder. Use `dtmf.rs` as a template.
 
 ## Steps
 
-1. **Module:** `<name>.rs` plus `mod <name>;` in `lib.rs`. It holds the settings struct (`sdrmm_wire::DecoderSettings` with its `TYPE_ID`), event payloads (`EventPayload`), the `ChannelDescriptor`, the channel (`NativeChannel` and `Channel`), and a constructor `<name>_decoder()` that builds `Native::new::<Channel>(..)` with `.filter`, `.form`, `.kinds`, and `.signatures`.
-2. **Shared code:** what a second decoder could use goes to `sdrmm-dsp` (primitives) or `sdrmm-modem` (sync, FEC, framing).
-3. **Register:** add `<name>::<name>_decoder` to `built_in!` in `builtin.rs`. Its order is the palette order.
-4. **Positive fixture:** `<name>/fixture.rs`, declared `#[cfg(test)] pub(crate) mod fixture;`, with a function named like the constructor that returns a `Positive`: `reads(&[..])` lists text the rendered events must carry, and `.hearing(..)` makes the signal, usually with the module's `synth` and `Fixture::new(params, iq).heard()`. `built_in!` turns it into the test `builtin::positive::<name>_decoder`; tests do not compile without it.
-5. **Codegen:** `cargo xtask codegen` refreshes `openapi.json`, `web/src/generated/`, `docs/operate/decoders.md`, and `site/src/data/modes.json`. Forms and event views come from the registry, so there is no frontend code to write.
+1. **Module:** add `<name>.rs` and `mod <name>;` in `lib.rs` with the settings struct (`sdrmm_wire::DecoderSettings` + `TYPE_ID`), event payloads (`EventPayload`), `ChannelDescriptor`, channel (`NativeChannel` + `Channel`), and `<name>_decoder()` returning `Native::new::<Channel>(..)` with `.filter`, `.form`, `.kinds`, and `.signatures`.
+2. **Shared code:** put reusable primitives in `sdrmm-dsp` and reusable sync/FEC/framing in `sdrmm-modem`.
+3. **Register:** add `<name>::<name>_decoder` to `built_in!` in `builtin.rs` (order sets palette order).
+4. **Fixture:** add `<name>/fixture.rs` (`#[cfg(test)] pub(crate) mod fixture;`) returning a `Positive` (`reads(&[..])` + `.hearing(..)` via `Fixture::new(params, iq).heard()`). `built_in!` generates `builtin::positive::<name>_decoder`.
+5. **Codegen:** run `cargo xtask codegen` to update `openapi.json`, `web/src/generated/`, `docs/operate/decoders.md`, and `site/src/data/modes.json`. Forms and views generate from the registry.
 6. **Test:** `cargo nextest run -p sdrmm-channels <name>`.

@@ -4,7 +4,7 @@ export interface Shell {
   dynamicVersion?: boolean;
 }
 
-export const FALLBACK_VERSION = "2.4.4";
+export const FALLBACK_VERSION = "2.5.3";
 
 export function withVersion(lines: string, version: string): string {
   return lines.replace(/^VERSION=[^\n]+/m, `VERSION=${version}`);
@@ -24,7 +24,7 @@ export const INSTALLS: Install[] = [
     id: "brew",
     tab: "Homebrew",
     title: "Homebrew",
-    note: "The app on macOS. The server on macOS or Linux.",
+    note: "App on macOS. Server on macOS or Linux.",
     shells: [
       { label: "App", lines: "brew install sdrmm-app" },
       { label: "Server", lines: "brew install sdrmm\nbrew services start sdrmm" },
@@ -34,7 +34,7 @@ export const INSTALLS: Install[] = [
     id: "apt",
     tab: "APT",
     title: "Debian and Ubuntu",
-    note: "Signed APT repository for x86-64 and ARM64.",
+    note: "Signed APT repo (x86-64, ARM64).",
     shells: [
       {
         lines: `curl -fsSL https://downloads.sdrmm.com/packages/key.gpg \\
@@ -52,7 +52,7 @@ sudo apt update`,
     id: "dnf",
     tab: "DNF",
     title: "Fedora",
-    note: "Signed RPM repository for x86-64 and ARM64.",
+    note: "Signed RPM repo (x86-64, ARM64).",
     shells: [
       {
         lines: `sudo dnf config-manager addrepo \\
@@ -66,7 +66,7 @@ sudo apt update`,
     id: "nix",
     tab: "Nix",
     title: "Nix",
-    note: "Flake package for x86-64 and ARM64 Linux, with SoapySDR modules selectable.",
+    note: "Linux flake (x86-64, ARM64).",
     shells: [
       {
         dynamicVersion: true,
@@ -76,13 +76,13 @@ nix --extra-experimental-features 'nix-command flakes' profile install \\
 sdrmm-desktop`,
       },
     ],
-    more: { href: "/docs/start/install#nix", label: "NixOS module options" },
+    more: { href: "/docs/start/install#nix", label: "NixOS options" },
   },
   {
     id: "container",
     tab: "Container",
     title: "Container",
-    note: "Keeps its database and recordings in a volume. Pass through the USB group that owns your radio.",
+    note: "Docker Compose with USB passthrough.",
     shells: [
       {
         lines: `git clone https://github.com/Newspicel/sdrmm.git
@@ -91,7 +91,7 @@ docker compose pull
 docker compose up -d`,
       },
     ],
-    more: { href: "/docs/server/deployment", label: "Container setup, auth and HTTPS" },
+    more: { href: "/docs/server/deployment", label: "Docker, auth, and HTTPS" },
   },
 ];
 

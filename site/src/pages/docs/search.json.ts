@@ -1,7 +1,7 @@
 import { getCollection } from "astro:content";
 import type { APIRoute } from "astro";
 import { docHref, findDoc } from "../../docs/nav";
-import { CATALOG, familyTitle } from "../../modes";
+import { CATALOG, familyTitle, modeHref } from "../../modes";
 
 function stripMarkdown(md: string): string {
   return md
@@ -38,7 +38,7 @@ export const GET: APIRoute = async () => {
   const modeItems = CATALOG.modes.map((mode) => ({
     title: mode.name,
     section: `Mode · ${familyTitle(CATALOG, mode.family)}`,
-    href: `/modes#mode-${mode.type_id}`,
+    href: modeHref(mode.type_id),
     headings: [mode.type_id],
     body: mode.summary,
   }));
