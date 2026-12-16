@@ -26,6 +26,7 @@ runs:
       run: |
         retry="$GITHUB_ACTION_PATH/retry.sh"
         apt=(sudo apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=5)
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
         "$retry" 120 "${apt[@]}" update
         "$retry" 300 "${apt[@]}" install -y --no-install-recommends clang libclang-dev nasm python3 make cmake
     - if: runner.os == 'Linux' && inputs.cef == 'true'

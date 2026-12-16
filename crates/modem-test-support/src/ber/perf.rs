@@ -16,7 +16,7 @@ pub const CALIBRATION_BENCH: &str = "__calibration";
 
 pub const BASELINE_DOC: &str = "docs/develop/building.md";
 
-pub const BASELINE_DOC_SECTION: &str = "Updating performance baselines";
+pub const BASELINE_DOC_SECTION: &str = "Performance baselines";
 
 #[must_use]
 pub fn calibrate() -> f64 {

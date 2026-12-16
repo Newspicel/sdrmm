@@ -1336,6 +1336,7 @@ fn a_tuning_mode_change_spreads_the_lanes_and_rebuilds_the_processors() {
     spec.tune = Some(ArrayTune {
         center_hz: 433.92e6,
         gain: ArrayGain::Manual { db: 20.0 },
+        trim_db: Vec::new(),
     });
     engine.apply_array(spec.clone()).expect("the array starts");
     engine

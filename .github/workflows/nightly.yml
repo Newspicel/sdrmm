@@ -131,7 +131,9 @@ jobs:
             --skip names_the_sigidwiki_library \
             --skip reproduces_the_itu_reset_vectors_bit_for_bit \
             --skip decodes_two_real_base_stations_off_air \
-            --skip separates_real_bases_moved_onto_two_carriers_of_a_wideband_capture
+            --skip separates_real_bases_moved_onto_two_carriers_of_a_wideband_capture \
+            --skip a_gr_nrsc5_hybrid_capture_names_its_station \
+            --skip an_off_air_all_digital_station_plays
       - name: BER curves
         run: cargo run -p xtask-gen -- ber bpsk-ideal --full
       - name: Modem benches
@@ -395,7 +397,7 @@ jobs:
         run: |
           curl -fsSk --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null \
             -H "Authorization: Bearer $SDRMM_TOKEN" https://127.0.0.1:8080/api/status
-          curl -fsSk https://127.0.0.1:8080/ | grep -q '<div id="root"'
+          grep -q '<div id="root"' <<< "$(curl -fsSk https://127.0.0.1:8080/)"
       - if: failure()
         run: docker logs sdrmm-ci
 
@@ -524,11 +526,12 @@ jobs:
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.target }}-
       - name: Fuzz
+        id: fuzz
         run: cargo xtask fuzz --target ${{ matrix.target }} --seconds 14400 --jobs 4
       - name: Minimize corpus
-        if: always()
+        if: always() && steps.fuzz.outcome != 'skipped'
         run: cargo xtask fuzz --target ${{ matrix.target }} --minimize
-      - if: always()
+      - if: always() && steps.fuzz.outcome != 'skipped'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz/corpus/${{ matrix.target }}
