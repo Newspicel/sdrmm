@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CONTACT_PATH } from "../src/contact";
+import { CONTACT_EMAIL, CONTACT_PATH } from "../src/contact";
 import worker from "./index";
 
 interface Options {
@@ -10,7 +10,6 @@ interface Options {
 function environment({ allowed = true, failing = false }: Options = {}) {
   const sent: EmailMessageBuilder[] = [];
   const env = {
-    CONTACT_TO: "hi@jhaag.me",
     CONTACT_FROM: "contact@sdrmm.com",
     CONTACT_LIMIT: { limit: async () => ({ success: allowed }) },
     EMAIL: {
@@ -42,14 +41,14 @@ async function send(request: Request, env: Env) {
 }
 
 describe("contact form", () => {
-  it("mails a valid message to the owner, with the visitor as reply-to", async () => {
+  it("mails a valid message to the contact address, with the visitor as reply-to", async () => {
     const { env, sent } = environment();
     const response = await send(post(valid), env);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ outcome: "sent" });
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({
-      to: "hi@jhaag.me",
+      to: CONTACT_EMAIL,
       from: { email: "contact@sdrmm.com" },
       replyTo: { email: "ada@example.org", name: "Ada" },
       subject: "SDRmm: Ada",

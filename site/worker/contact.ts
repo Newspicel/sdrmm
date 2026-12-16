@@ -1,11 +1,12 @@
 import {
+  CONTACT_EMAIL,
   CONTACT_PAGE,
   type ContactMessage,
   type ContactOutcome,
   parseContact,
 } from "../src/contact";
 
-type Mailbox = Pick<Env, "CONTACT_TO" | "CONTACT_FROM">;
+type Mailbox = Pick<Env, "CONTACT_FROM">;
 
 const MAX_BODY = 64 * 1024;
 
@@ -18,7 +19,7 @@ const STATUS: Record<ContactOutcome, number> = {
 
 export function contactEmail(message: ContactMessage, mailbox: Mailbox): EmailMessageBuilder {
   return {
-    to: mailbox.CONTACT_TO,
+    to: CONTACT_EMAIL,
     from: { email: mailbox.CONTACT_FROM, name: "SDRmm contact form" },
     replyTo: { email: message.email, name: message.name },
     subject: `SDRmm: ${message.name}`,

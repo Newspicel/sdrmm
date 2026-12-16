@@ -1,33 +1,37 @@
 ---
-import { CONTACT_PATH, type ContactOutcome, FIELDS, LIMITS } from "../contact";
+import { CONTACT_EMAIL, CONTACT_PATH, type ContactOutcome, FIELDS, LIMITS } from "../contact";
 import Page from "../layouts/Page.astro";
 
-const mail = "hi@jhaag.me";
+const mailto = `mailto:${CONTACT_EMAIL}`;
 
 const offers = [
   {
+    kind: "tool",
     title: "Commercial license",
     text: "Ship SDRmm in closed products without AGPL.",
   },
   {
+    kind: "channel",
     title: "Custom work",
     text: "Decoders, protocols, or nodes built to spec.",
   },
   {
+    kind: "source",
     title: "Hardware support",
     text: "Driver integration and testing for radio makers.",
   },
   {
+    kind: "output",
     title: "Deployments",
     text: "Remote receiver setups and maintenance.",
   },
 ];
 
 const outcomes: { id: ContactOutcome; text: string }[] = [
-  { id: "sent", text: "Sent." },
+  { id: "sent", text: "Message sent." },
   { id: "invalid", text: "Check name, email, and message." },
   { id: "busy", text: "Rate limited. Try again in a minute." },
-  { id: "failed", text: "Send failed. Email:" },
+  { id: "failed", text: "Send failed. Email" },
 ];
 ---
 
@@ -36,63 +40,66 @@ const outcomes: { id: ContactOutcome; text: string }[] = [
   description="Commercial licenses, custom work, hardware support, and deployments."
   summary="Commercial licenses, custom work, and hardware support."
 >
-  <div class="wrap business">
-    <div class="pitch">
-      <h1 class="page-title">Business</h1>
-      <ul class="offers">
-        {
-          offers.map((offer) => (
-            <li>
-              <h2>{offer.title}</h2>
-              <p>{offer.text}</p>
-            </li>
-          ))
-        }
-      </ul>
-    </div>
-
-    <section class="contact" id="contact" aria-labelledby="contact-title">
-      <h2 id="contact-title">Contact</h2>
-      <p class="who">To Julian Haag.</p>
-      <form method="post" action={CONTACT_PATH}>
-        <label>
-          <span>Name</span>
-          <input name={FIELDS.name} autocomplete="name" maxlength={LIMITS.name} required />
-        </label>
-        <label>
-          <span>Email</span>
-          <input
-            type="email"
-            name={FIELDS.email}
-            autocomplete="email"
-            maxlength={LIMITS.email}
-            required
-          />
-        </label>
-        <label class="wide">
-          <span>Message</span>
-          <textarea name={FIELDS.message} rows="7" maxlength={LIMITS.message} required></textarea>
-        </label>
-        <label class="trap" aria-hidden="true">
-          <span>Website</span>
-          <input name={FIELDS.trap} tabindex="-1" autocomplete="off" />
-        </label>
-        <div class="send wide">
-          <button class="btn primary" type="submit">Send</button>
-          <a href="/privacy">Privacy</a>
-        </div>
-        <div class="outcomes wide" role="status" aria-live="polite">
+  <div class="field">
+    <div class="wrap business">
+      <div class="pitch">
+        <h1 class="page-title">Business</h1>
+        <p class="lede">Licenses, custom decoders, and hardware support for SDRmm.</p>
+        <ul class="offers">
           {
-            outcomes.map((outcome) => (
-              <p id={outcome.id} class="outcome" data-outcome={outcome.id} hidden>
-                {outcome.text}
-                {outcome.id === "failed" && <a href={`mailto:${mail}`}>{mail}</a>}
-              </p>
+            offers.map((offer) => (
+              <li class={offer.kind}>
+                <h2>{offer.title}</h2>
+                <p>{offer.text}</p>
+              </li>
             ))
           }
-        </div>
-      </form>
-    </section>
+        </ul>
+      </div>
+
+      <section class="contact" id="contact" aria-labelledby="contact-title">
+        <h2 id="contact-title">Contact</h2>
+        <a class="address" href={mailto}>{CONTACT_EMAIL}</a>
+        <form method="post" action={CONTACT_PATH}>
+          <label>
+            <span>Name</span>
+            <input name={FIELDS.name} autocomplete="name" maxlength={LIMITS.name} required />
+          </label>
+          <label>
+            <span>Email</span>
+            <input
+              type="email"
+              name={FIELDS.email}
+              autocomplete="email"
+              maxlength={LIMITS.email}
+              required
+            />
+          </label>
+          <label class="wide">
+            <span>Message</span>
+            <textarea name={FIELDS.message} rows="7" maxlength={LIMITS.message} required></textarea>
+          </label>
+          <label class="trap" aria-hidden="true">
+            <span>Website</span>
+            <input name={FIELDS.trap} tabindex="-1" autocomplete="off" />
+          </label>
+          <div class="send wide">
+            <button class="btn primary" type="submit">Send message</button>
+            <a href="/privacy">Privacy</a>
+          </div>
+          <div class="outcomes wide" role="status" aria-live="polite">
+            {
+              outcomes.map((outcome) => (
+                <p id={outcome.id} class="outcome" data-outcome={outcome.id} hidden>
+                  {outcome.text}
+                  {outcome.id === "failed" && <a href={mailto}>{CONTACT_EMAIL}</a>}
+                </p>
+              ))
+            }
+          </div>
+        </form>
+      </section>
+    </div>
   </div>
 </Page>
 
@@ -141,59 +148,96 @@ const outcomes: { id: ContactOutcome; text: string }[] = [
 </script>
 
 <style>
+  .field {
+    background:
+      radial-gradient(60% 50% at 80% 30%, color-mix(in oklab, var(--accent) 7%, transparent), transparent),
+      radial-gradient(circle, var(--line) 1px, transparent 1px) 0 0 / 20px 20px;
+    border-bottom: 1px solid var(--line);
+  }
   .business {
     display: grid;
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
-    gap: clamp(40px, 7vw, 96px);
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+    gap: clamp(40px, 6vw, 88px);
     align-items: start;
     padding-block: var(--page-top);
   }
   .pitch h1 {
-    margin-bottom: 32px;
+    margin-bottom: 18px;
+  }
+  .pitch .lede {
+    margin-bottom: clamp(32px, 5vw, 48px);
   }
 
   .offers {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
     margin: 0;
     padding: 0;
     list-style: none;
-    border-top: 1px solid var(--line);
   }
   .offers li {
-    display: grid;
-    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.4fr);
-    gap: 6px 32px;
-    align-items: baseline;
-    padding-block: 22px;
-    border-bottom: 1px solid var(--line);
+    --port: var(--accent);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 18px 20px 20px;
+    border: 1px solid var(--line);
+    border-top: 2px solid var(--port);
+    border-radius: var(--radius-lg);
+    background: var(--panel);
+    box-shadow: var(--shadow-face);
   }
   .offers h2 {
+    display: flex;
+    align-items: center;
+    gap: 10px;
     margin: 0;
-    font: 600 1.1rem/1.4 var(--sans);
+    font: 600 15px/1.4 var(--mono);
     letter-spacing: -0.01em;
+    color: var(--ink);
+  }
+  .offers h2::before {
+    content: "";
+    flex: none;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--port);
+    box-shadow: 0 0 12px var(--port);
   }
   .offers p {
     margin: 0;
     color: var(--ink-dim);
     font-size: 15px;
+    line-height: 1.5;
   }
+  .offers .tool { --port: var(--cat-tool); }
+  .offers .channel { --port: var(--cat-channel); }
+  .offers .source { --port: var(--cat-source); }
+  .offers .output { --port: var(--cat-output); }
 
   .contact {
     position: sticky;
     top: calc(var(--header) + 24px);
-    padding: 28px;
+    padding: clamp(22px, 3vw, 32px);
     border: 1px solid var(--line-strong);
     border-radius: var(--radius-lg);
     background: var(--panel);
-    box-shadow: var(--shadow-face);
+    box-shadow: var(--shadow-window);
   }
   .contact h2 {
-    margin-bottom: 6px;
+    margin-bottom: 4px;
     font-size: 1.6rem;
   }
-  .who {
-    margin: 0 0 24px;
-    color: var(--ink-faint);
-    font-size: 14px;
+  .address {
+    display: inline-block;
+    margin-bottom: 26px;
+    font: 500 clamp(1rem, 1.6vw, 1.15rem) var(--mono);
+    text-decoration: none;
+  }
+  .address:hover {
+    text-decoration: underline;
   }
   form {
     display: grid;
@@ -209,9 +253,9 @@ const outcomes: { id: ContactOutcome; text: string }[] = [
     gap: 6px;
   }
   label span {
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 500;
-    color: var(--ink-dim);
+    color: var(--ink-faint);
   }
   input,
   textarea {
@@ -223,10 +267,11 @@ const outcomes: { id: ContactOutcome; text: string }[] = [
     color: var(--ink);
     font: inherit;
     font-size: 16px;
+    transition: border-color 0.15s;
   }
   textarea {
     resize: vertical;
-    min-height: 140px;
+    min-height: 150px;
   }
   input:hover,
   textarea:hover {
@@ -277,7 +322,7 @@ const outcomes: { id: ContactOutcome; text: string }[] = [
     margin-left: 6px;
   }
 
-  @media (max-width: 900px) {
+  @media (max-width: 960px) {
     .business {
       grid-template-columns: minmax(0, 1fr);
     }
@@ -287,11 +332,8 @@ const outcomes: { id: ContactOutcome; text: string }[] = [
   }
 
   @media (max-width: 560px) {
-    .offers li {
+    .offers {
       grid-template-columns: minmax(0, 1fr);
-    }
-    .contact {
-      padding: 22px 18px;
     }
   }
 </style>

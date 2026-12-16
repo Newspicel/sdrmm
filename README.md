@@ -82,7 +82,7 @@ through it. [Radios](https://sdrmm.com/docs/radios) covers other hardware.
 [AntSDR](https://www.microphase.cn/), [FUNcube Dongle](https://www.funcubedongle.com) and
 [Aaronia](https://aaronia.com) provided hardware for development and testing.
 
-Making a radio? Write to [hi@jhaag.me](mailto:hi@jhaag.me) to get it supported and tested.
+Making a radio? Write to [contact@sdrmm.com](mailto:contact@sdrmm.com) to get it supported and tested.
 
 ## License
 
@@ -90,6 +90,6 @@ Copyright (C) 2026 Julian Haag.
 
 Licensed under the [GNU Affero General Public License, version 3 or later](LICENSE).
 Contributions need a signed [CLA](CLA.md), see [CONTRIBUTING.md](CONTRIBUTING.md).
-Need a commercial license or custom work? Write to [hi@jhaag.me](mailto:hi@jhaag.me).
+Need a commercial license or custom work? Write to [contact@sdrmm.com](mailto:contact@sdrmm.com).
 [Third-party notices](THIRD_PARTY_NOTICES.md) and license texts are also available in the app's
 About panel.

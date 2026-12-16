@@ -1,3 +1,5 @@
+import { CONTACT_EMAIL } from "./contact";
+
 export interface LegalEntry {
   title: string;
   body: string;
@@ -12,7 +14,7 @@ export const imprint: LegalEntry[] = [
   },
   {
     title: "Contact",
-    body: "Email: contact@sdrmm.com",
+    body: `Email: ${CONTACT_EMAIL}`,
   },
   {
     title: "VAT identification number",
@@ -47,7 +49,7 @@ export const privacy: LegalEntry[] = [
   },
   {
     title: "Controller",
-    body: `${operator}\nEmail: contact@sdrmm.com`,
+    body: `${operator}\nEmail: ${CONTACT_EMAIL}`,
   },
   {
     title: "Hosting and server logs",
@@ -83,7 +85,7 @@ export const privacy: LegalEntry[] = [
   },
   {
     title: "Recording donations",
-    body: "Recordings you upload, with the signal description, notes and optional email address you enter, are stored in a private Cloudflare R2 bucket, and I get an email with these details. They are used only to build and test SDRmm decoders and are never published. Legal basis: Art. 6 (1) (a) GDPR (your consent by uploading). Email contact@sdrmm.com to have a donation deleted.",
+    body: `Recordings you upload, with the signal description, notes and optional email address you enter, are stored in a private Cloudflare R2 bucket, and I get an email with these details. They are used only to build and test SDRmm decoders and are never published. Legal basis: Art. 6 (1) (a) GDPR (your consent by uploading). Email ${CONTACT_EMAIL} to have a donation deleted.`,
   },
   {
     title: "iPhone app",
@@ -103,7 +105,7 @@ export const privacy: LegalEntry[] = [
   },
   {
     title: "Your rights",
-    body: "You have the right of access (Art. 15 GDPR), rectification (Art. 16), erasure (Art. 17), restriction of processing (Art. 18), data portability (Art. 20) and objection (Art. 21). An informal email to contact@sdrmm.com is sufficient to exercise these rights.",
+    body: `You have the right of access (Art. 15 GDPR), rectification (Art. 16), erasure (Art. 17), restriction of processing (Art. 18), data portability (Art. 20) and objection (Art. 21). An informal email to ${CONTACT_EMAIL} is sufficient to exercise these rights.`,
   },
   {
     title: "Right to lodge a complaint",
