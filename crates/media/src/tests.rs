@@ -382,10 +382,10 @@ fn a_picture_waits_coded_until_its_decode_time_nears() {
     media.push_at(&Codec::H264, &[0; 64], Some(93_600), Some(90_000));
     media.drain(&mut out);
     assert_eq!(media.parked.len(), 1);
-    media.advance(40_000, 48_000.0);
+    media.advance(36_000, 48_000.0);
     media.drain(&mut out);
     assert_eq!(media.parked.len(), 1);
-    media.advance(4_000, 48_000.0);
+    media.advance(8_000, 48_000.0);
     media.drain(&mut out);
     assert!(media.parked.is_empty());
 }

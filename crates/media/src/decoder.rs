@@ -9,6 +9,8 @@ use super::{Codec, Payload};
 use sdrmm_codec::mp2::{FRAME_SAMPLES, Mp2Stream};
 use sdrmm_decoder::{AUDIO_RATE, VideoPicture};
 
+const MAX_VIDEO_THREADS: usize = 4;
+
 unsafe extern "C" {
     /// `FFmpeg` 9 types the argument as `enum AVCodecID` where earlier releases take an `int`, so
     /// the generated binding changes with the installed library. Both share one C ABI, and the
@@ -432,6 +434,17 @@ impl AvDecoder {
     }
 }
 
+/// Threads a decoder of `medium` runs on. A frame-threaded one hands each picture out a frame
+/// later per extra thread, which the decode lead has to cover.
+fn threads_for(medium: av::media::Type) -> i32 {
+    if medium != av::media::Type::Video {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(MAX_VIDEO_THREADS) as i32
+}
+
 fn open(codec: av::Codec, extradata: &[u8]) -> Result<codec::decoder::Opened, String> {
     let mut context = codec::Context::new_with_codec(codec);
     unsafe {
@@ -449,10 +462,12 @@ fn open(codec: av::Codec, extradata: &[u8]) -> Result<codec::decoder::Opened, St
             (*raw).extradata_size = extradata.len() as i32;
         }
     }
-    context.set_threading(av::threading::Config {
-        count: 1,
-        ..Default::default()
-    });
+    let threads = threads_for(codec.medium());
+    unsafe {
+        let raw = context.as_mut_ptr();
+        (*raw).thread_count = threads;
+        (*raw).thread_type = ffi::FF_THREAD_FRAME | ffi::FF_THREAD_SLICE;
+    }
     context.decoder().open_as(codec).map_err(|e| e.to_string())
 }
 

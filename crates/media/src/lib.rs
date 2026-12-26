@@ -42,8 +42,9 @@ const SPARE_SLOTS: usize = 2 * OUTPUT_SLOTS + 2;
 /// 650 ms ahead of its sound peaks at 70.
 const PARKED_SLOTS: usize = 192;
 /// How long before its decode time a picture goes to the worker, on the 90 kHz clock: enough
-/// to decode it, short enough that few decoded pictures wait.
-const DECODE_LEAD: f64 = 9_000.0;
+/// to decode it and for the three pictures frame threading holds, short enough that few decoded
+/// pictures wait.
+const DECODE_LEAD: f64 = 16_200.0;
 
 /// The codec a unit is in. It holds no heap, so naming one to the worker allocates nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
