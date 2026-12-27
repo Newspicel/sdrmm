@@ -1,5 +1,5 @@
 use blip25_vocoder::{
-    enhancement::{ClassicalConfig, EnhancementMode},
+    enhancement::{ClassicalConfig, Compressor, EnhancementMode},
     fullrate,
     halfrate::{
         self,
@@ -76,6 +76,15 @@ pub fn unpack_full(bytes: &[u8; FULL_RATE_INFO_BYTES]) -> [u16; 8] {
 }
 
 const PRESENTATION_GAIN_DB: f32 = 9.0;
+/// Holds the loudest speech under full scale once the presentation gain is on, so a close
+/// talker rounds off instead of squaring off. Speech below the threshold passes untouched.
+const PRESENTATION_LIMITER: Compressor = Compressor {
+    threshold_db: -18.0,
+    ratio: 50.0,
+    attack_ms: 0.5,
+    release_ms: 120.0,
+    makeup_db: 0.0,
+};
 /// [`PRESENTATION_GAIN_DB`] as a factor, so a chip plays as loud as blip25.
 const PRESENTATION_GAIN: f32 = 2.818_383;
 /// IMBE frame repeat per TIA-102.BABA-A: a damaged first vector and a damaged frame.
@@ -304,6 +313,7 @@ impl MbeDecoder {
     fn new(rate: Rate) -> Self {
         let mut vocoder = Vocoder::new(rate);
         vocoder.set_enhancement(EnhancementMode::Classical(ClassicalConfig {
+            compressor: Some(PRESENTATION_LIMITER),
             output_gain_db: PRESENTATION_GAIN_DB,
             ..ClassicalConfig::default()
         }));
@@ -745,6 +755,35 @@ mod tests {
             difference_db.abs() < 1.0,
             "half rate {difference_db:.1} dB from full rate"
         );
+    }
+
+    /// The same voice at a level a close talker gives a radio.
+    fn loud(frame: usize) -> [i16; 160] {
+        voiced(frame).map(|sample| sample.saturating_mul(6))
+    }
+
+    #[test]
+    fn a_loud_voice_is_held_off_the_rail() {
+        let mut encoder = Vocoder::new(Rate::HalfRate3600x2450);
+        let mut decoder = MbeDecoder::half_rate();
+        let mut out = Out::default();
+        for frame in 0..100 {
+            let info = encoder.encode_info(&loud(frame)).expect("encode voice");
+            decoder.synthesize(&info, FrameStatus::CLEAN, false, &mut out);
+        }
+
+        let railed = out
+            .pcm
+            .iter()
+            .filter(|sample| sample.abs() >= 0.999)
+            .count();
+        let level = 20.0 * rms(&out.pcm[out.pcm.len() / 4..]).log10();
+
+        assert_eq!(
+            railed, 0,
+            "{railed} samples of a loud voice sat on full scale"
+        );
+        assert!(level > -30.0, "a loud voice came out at {level:.1} dBFS");
     }
 
     #[test]
