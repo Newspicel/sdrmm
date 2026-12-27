@@ -114,6 +114,41 @@ async fn until(app: &Router, what: &str, done: impl Fn(&TransmitStatus) -> bool)
 }
 
 #[tokio::test]
+async fn an_audio_file_goes_on_the_air_through_an_encoder() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let library = dir.path().join("audio");
+    std::fs::create_dir_all(&library).expect("library");
+    let tone: Vec<f32> = (0..24_000).map(|n| (n as f32 * 0.13).sin() * 0.5).collect();
+    let mut writer =
+        sdrmm_recorder::AudioWriter::create(&library.join("tone.wav"), 48_000, 1).expect("create");
+    writer.write_frames(&tone).expect("write");
+    writer.finalize().expect("finalize");
+    let app = recording_router(dir.path());
+    let mut snapshot = station("nfm");
+    for held in &mut snapshot.graph.nodes {
+        if held.id == "mic" {
+            held.body = NodeBody::AudioFile(sdrmm_wire::AudioFileNode {
+                file: Some("tone.wav".to_owned()),
+                ..Default::default()
+            });
+        }
+    }
+    on_the_bench(&app, &snapshot).await;
+    acted(&app, "tx", arm()).await;
+    let play = serde_json::json!({"action": "playback", "with": {"action": "play"}});
+    let NodeActed::Playback(playing) = acted(&app, "mic", play).await else {
+        panic!("play answers with the playback");
+    };
+    assert!(!playing.paused);
+    let sent = until(&app, "sent the file", |status| {
+        status.bursts == 1 && status.phase == TransmitPhase::Idle
+    })
+    .await;
+    let seconds = sent.samples as f64 / sent.sample_rate;
+    assert!((0.45..1.5).contains(&seconds), "{seconds} s on the air");
+}
+
+#[tokio::test]
 async fn an_armed_transmitter_sends_the_message_its_encoder_is_handed() {
     let app = test_router();
     on_the_bench(&app, &station("aprs")).await;

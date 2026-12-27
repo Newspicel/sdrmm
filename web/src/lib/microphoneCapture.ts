@@ -1,3 +1,4 @@
+import { inputIdOf } from "./audio/devices";
 import { FrameChunker, peakOf } from "./microphone";
 
 const PROCESSOR_NAME = "sdr-microphone-capture";
@@ -22,15 +23,17 @@ export interface Capture {
 }
 
 /**
- * Opens the microphone and hands back 20 ms frames at the uplink rate until stopped. The context
+ * Opens the microphone named `input`, or the system one, and hands back 20 ms frames at the uplink rate until stopped. The context
  * runs at the device rate, since Firefox refuses a microphone on a context of another rate, and
  * the chunker resamples. Any failure on the way stops the microphone again.
  */
 export async function startCapture(
   onFrame: (frame: Float32Array, peak: number) => void,
+  input: string | null,
 ): Promise<Capture> {
+  const deviceId = input === null ? undefined : { exact: await inputIdOf(input) };
   const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false },
+    audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, deviceId },
   });
   const url = URL.createObjectURL(new Blob([processorSource], { type: "text/javascript" }));
   let context: AudioContext | null = null;

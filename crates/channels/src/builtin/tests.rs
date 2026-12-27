@@ -655,6 +655,7 @@ fn only_the_modes_with_an_encoder_transmit() {
         [
             "nfm",
             "am",
+            "wfm",
             "ssb",
             "aprs",
             "rtty",
@@ -744,8 +745,8 @@ fn an_encoder_refuses_another_encoders_settings_and_an_audio_one_composes_nothin
     ));
     assert_eq!(encoder("aprs").expect("aprs").descriptor().message.len(), 4);
     assert!(matches!(
-        encoder("wfm"),
-        Err(EncoderError::Unknown(id)) if id == "wfm"
+        encoder("adsb"),
+        Err(EncoderError::Unknown(id)) if id == "adsb"
     ));
 }
 

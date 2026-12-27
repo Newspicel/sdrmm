@@ -1,7 +1,12 @@
 use super::{
-    AUDIO_SUFFIX, ApiError, AppError, AppState, AudioRecordingInfo, AudioRecordingsResponse, Body,
-    IntoResponse, Json, Path, Response, State, StateScope, StatusCode, byte_stream, header,
-    read_audio_info, reveal_path, scan_audio,
+    ApiError, AppError, AppState, AudioRecordingInfo, AudioRecordingUpload,
+    AudioRecordingsResponse, Body, IntoResponse, Json, Multipart, Path, Response, State,
+    StateScope, StatusCode, byte_stream, header, read_audio_info, recordings::Spooled, reveal_path,
+    scan_audio,
+};
+use crate::audio_files::{
+    import::{ImportError, import},
+    library_file,
 };
 
 #[utoipa::path(
@@ -62,20 +67,57 @@ pub(super) fn audio_recording_path(
     state: &AppState,
     file: &str,
 ) -> Result<std::path::PathBuf, AppError> {
-    let missing = || AppError::not_found(format!("audio recording `{file}` not found"));
-    let dir = state.engine.audio_recordings_dir().ok_or_else(missing)?;
-    let plain = !file.is_empty()
-        && file.ends_with(AUDIO_SUFFIX)
-        && !file.contains(['/', '\\'])
-        && !file.contains("..");
-    if !plain {
-        return Err(missing());
-    }
-    let path = dir.join(file);
-    if path.is_file() {
-        Ok(path)
-    } else {
-        Err(missing())
+    library_file(&state.engine, file)
+        .ok_or_else(|| AppError::not_found(format!("audio recording `{file}` not found")))
+}
+
+#[utoipa::path(
+    post, path = "/api/audiorecordings",
+    request_body(content = AudioRecordingUpload, content_type = "multipart/form-data"),
+    responses(
+        (status = 201, description = "The uploaded sound, now a WAV of the library", body = AudioRecordingInfo),
+        (status = 400, description = "Not a WAV, MP3 or FLAC file with sound in it", body = ApiError),
+        (status = 413, description = "Larger than a recording may be", body = ApiError),
+        (status = 503, description = "This server keeps no recording library", body = ApiError),
+    ),
+)]
+pub(super) async fn upload_audio_recording(
+    State(state): State<AppState>,
+    mut form: Multipart,
+) -> Result<(StatusCode, Json<AudioRecordingInfo>), AppError> {
+    let unkept = || AppError::unavailable("this server keeps no recording library");
+    let spool = state
+        .engine
+        .recordings_dir()
+        .ok_or_else(unkept)?
+        .to_path_buf();
+    let library = state.engine.audio_recordings_dir().ok_or_else(unkept)?;
+    tokio::fs::create_dir_all(&spool)
+        .await
+        .map_err(|err| AppError::internal(format!("create {}: {err}", spool.display())))?;
+    let mut field = form
+        .next_field()
+        .await
+        .map_err(|err| AppError::bad_request(format!("upload: {err}")))?
+        .ok_or_else(|| AppError::bad_request("the upload carries no file"))?;
+    let name = field.file_name().unwrap_or_default().to_owned();
+    let upload = Spooled::fill(&spool, &mut field).await?;
+    let info = tokio::task::spawn_blocking(move || -> Result<AudioRecordingInfo, AppError> {
+        let file = upload
+            .open()
+            .map_err(|err| AppError::internal(format!("read upload: {err}")))?;
+        let path = import(&library, &name, file).map_err(import_error)?;
+        audio_info(&path).ok_or_else(|| AppError::internal(format!("read back {}", path.display())))
+    })
+    .await??;
+    state.engine.emit_scope(StateScope::Recordings);
+    Ok((StatusCode::CREATED, Json(info)))
+}
+
+fn import_error(error: ImportError) -> AppError {
+    match error {
+        ImportError::Write(error) => AppError::internal(format!("import sound: {error}")),
+        refused => AppError::bad_request(refused.to_string()),
     }
 }
 

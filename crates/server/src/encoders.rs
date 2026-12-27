@@ -162,8 +162,14 @@ pub(crate) fn speak(state: &AppState, microphone: &str, pcm: &[f32]) -> usize {
     if !state.encoders.passes(microphone, node, pcm) {
         return 0;
     }
-    state.engine.speak_voice(microphone, pcm);
-    speak_as(state, microphone, lane_of(microphone), pcm)
+    say(state, microphone, pcm)
+}
+
+/// Carries one 48 kHz frame of the voice `node` speaks, through its Audio FX, to every wire on
+/// its audio out. Returns how many encoders took it.
+pub(crate) fn say(state: &AppState, node: &str, pcm: &[f32]) -> usize {
+    let heard = state.engine.speak_voice(node, pcm);
+    speak_as(state, node, lane_of(node), &heard)
 }
 
 /// Whether `id` names a Microphone node of the patch.

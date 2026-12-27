@@ -6,6 +6,8 @@ import type { SendMode } from "../../lib/types";
 import type { SdrSocket } from "../../lib/ws";
 
 export interface MicrophoneOptions {
+  /** The microphone to open by name, or null for the system one. */
+  input: string | null;
   send: SendMode;
   /** The microphone's audio reaches a listener: an armed transmitter, a speaker, a chat. */
   heard: boolean;
@@ -25,7 +27,7 @@ export interface Microphone {
 }
 
 /** Push to talk opens on the key; the other modes stay open and leave the gate to the server. */
-export function captures(options: MicrophoneOptions, keyed: boolean): boolean {
+export function captures(options: Omit<MicrophoneOptions, "input">, keyed: boolean): boolean {
   return options.heard && (keyed || options.send !== "push_to_talk");
 }
 
@@ -104,6 +106,7 @@ export function useMicrophone(
   const keyed = state.pressed || options.held;
   const capturing = captures(options, keyed);
   const { attempt } = state;
+  const { input } = options;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new attempt is what opens it again
   useEffect(() => {
@@ -116,7 +119,7 @@ export function useMicrophone(
     startCapture((frame, peak) => {
       socket.send({ type: "Speak", data: { node, pcm: encodeMicrophonePcm(frame) } });
       meter.hold(peak);
-    }).then(
+    }, input).then(
       (started) => {
         if (stopped) {
           started.stop();
@@ -138,7 +141,7 @@ export function useMicrophone(
       setLevel(0);
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new attempt is what opens it again
-  }, [capturing, node, socket, attempt]);
+  }, [capturing, node, socket, input, attempt]);
 
   const key = useCallback(() => dispatch({ type: "key" }), []);
   const unkey = useCallback(() => dispatch({ type: "unkey" }), []);

@@ -113,7 +113,14 @@ pub(super) fn playback(
     request: &PlaybackRequest,
 ) -> Result<PlaybackStatus, AppError> {
     let resolved = state.resolved.current();
-    if !plays_a_recording(&node_of(&resolved, node)?.body) {
+    let body = &node_of(&resolved, node)?.body;
+    if matches!(body, NodeBody::AudioFile(_)) {
+        return state
+            .audio_files
+            .act(state, node, request)
+            .map_err(AppError::bad_request);
+    }
+    if !plays_a_recording(body) {
         return Err(takes_no_such_action(node));
     }
     let set = resolved

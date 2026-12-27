@@ -2,6 +2,7 @@ use sdrmm_decoder::registry::Native;
 use sdrmm_wire::FilterSpec;
 use sdrmm_wire::{Control, EventContract, KindSpec, SettingField};
 use sdrmm_wire::{HzRange, Modulation, SignalSignature};
+mod encoder;
 mod model;
 pub(crate) mod rds;
 mod stereo;
@@ -10,6 +11,7 @@ pub mod synth;
 
 #[cfg(test)]
 mod if_offair;
+pub(crate) use encoder::wfm_encoder;
 pub use model::*;
 use std::sync::LazyLock;
 use stereo::StereoDemux;

@@ -184,7 +184,10 @@ impl VoiceChats {
         let air = |node: &str| -> Air {
             let (state, node) = (state.clone(), node.to_owned());
             let lane = lane_of(&node);
-            Arc::new(move |pcm: &[f32]| crate::encoders::speak_as(&state, &node, lane, pcm))
+            Arc::new(move |pcm: &[f32]| {
+                let shaped = state.engine.shape_air(&node, pcm);
+                crate::encoders::speak_as(&state, &node, lane, &shaped)
+            })
         };
         let ctx = Ctx {
             engine,
@@ -509,7 +512,7 @@ impl Joined {
 /// Speaks what the chat says as the node's voice, for the wires on its audio out.
 fn said(engine: &Arc<Engine>, node: &str) -> Said {
     let (engine, node) = (engine.clone(), node.to_owned());
-    Arc::new(move |pcm: &[f32]| engine.speak_voice(&node, pcm))
+    Arc::new(move |pcm: &[f32]| drop(engine.speak_voice(&node, pcm)))
 }
 
 /// The wired audio, or None while its channel is not running yet.

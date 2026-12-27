@@ -863,7 +863,10 @@ fn every_audio_input_takes_a_voice() {
     assert_eq!(into(channel("src", "probe_voice"), chat()), None);
     assert_eq!(into(microphone(), chat()), None);
     assert_eq!(into(node("src", chat()), chat()), None);
+    let file = || node("src", NodeBody::AudioFile(crate::AudioFileNode::default()));
+    assert_eq!(into(file(), chat()), None);
     let encoder = || NodeBody::Encoder(crate::EncoderNode::default());
+    assert_eq!(into(file(), encoder()), None);
     assert_eq!(into(microphone(), encoder()), None);
     assert_eq!(into(node("src", chat()), encoder()), None);
     let speaker = || NodeBody::Speaker(crate::SpeakerNode::default());
@@ -2433,11 +2436,11 @@ fn a_speaker_output_name_is_bounded() {
     let served = |name: String| speaker(Some(SpeakerOutput::Server { server: Some(name) }));
     assert!(SpeakerNode::default().valid());
     assert!(speaker(Some(SpeakerOutput::Server { server: None })).valid());
-    assert!(named("ä".repeat(MAX_SPEAKER_OUTPUT_LEN)).valid());
-    assert!(!named("x".repeat(MAX_SPEAKER_OUTPUT_LEN + 1)).valid());
+    assert!(named("ä".repeat(MAX_AUDIO_DEVICE_LEN)).valid());
+    assert!(!named("x".repeat(MAX_AUDIO_DEVICE_LEN + 1)).valid());
     assert!(!named(String::new()).valid());
     assert!(!served(String::new()).valid());
-    assert!(!served("x".repeat(MAX_SPEAKER_OUTPUT_LEN + 1)).valid());
+    assert!(!served("x".repeat(MAX_AUDIO_DEVICE_LEN + 1)).valid());
 }
 
 #[test]

@@ -84,8 +84,7 @@ impl AudioFxHub {
         }
     }
 
-    /// True when `node`'s chain just came on.
-    pub(crate) fn set(&mut self, node: &str, settings: AudioProcessing) -> bool {
+    pub(crate) fn set(&mut self, node: &str, settings: AudioProcessing) {
         if let Some(tx) = self.settings.get(node) {
             tx.send_if_modified(|current| {
                 let changed = *current != settings;
@@ -94,11 +93,9 @@ impl AudioFxHub {
                 }
                 changed
             });
-            false
         } else {
             self.settings
                 .insert(node.to_owned(), watch::channel(settings).0);
-            true
         }
     }
 

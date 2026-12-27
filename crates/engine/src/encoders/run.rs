@@ -11,7 +11,10 @@ use std::{
 };
 
 use num_complex::Complex;
-use sdrmm_decoder::encoder::{Modulator, TxPayload};
+use sdrmm_decoder::{
+    AUDIO_RATE,
+    encoder::{Modulator, TxPayload},
+};
 
 use crate::{
     encoders::EncodedBand, network_export::NetworkExportTap, recording::RecorderTap,
@@ -105,7 +108,8 @@ pub(crate) struct Run {
     on_air: bool,
     held_audio: Vec<f32>,
     flowing: bool,
-    voiced: i64,
+    /// Baseband samples the audio handed over still has to come out as.
+    voiced: f64,
     heard: Instant,
 }
 
@@ -127,7 +131,7 @@ impl Run {
             on_air: false,
             held_audio: Vec::new(),
             flowing: false,
-            voiced: 0,
+            voiced: 0.0,
             heard: Instant::now(),
         }
     }
@@ -176,7 +180,7 @@ impl Run {
     }
 
     fn hold_audio(&mut self, pcm: &[f32], now: Instant) {
-        let limit = (MAX_HELD_AUDIO_S * self.rate) as usize;
+        let limit = (MAX_HELD_AUDIO_S * f64::from(AUDIO_RATE)) as usize;
         if self.held_audio.len() + pcm.len() > limit {
             self.shared
                 .skipped
@@ -192,17 +196,22 @@ impl Run {
         now.saturating_duration_since(self.heard) > HANG
     }
 
+    /// Baseband samples for each sample of audio.
+    fn raise(&self) -> f64 {
+        self.rate / f64::from(AUDIO_RATE)
+    }
+
     /// Hands held audio to the modulator once enough has gathered to ride out arrival jitter, or
     /// the speaker has already stopped.
     fn release_audio(&mut self, now: Instant) {
         if self.held_audio.is_empty() {
             return;
         }
-        let prefill = (PREFILL_S * self.rate) as usize;
+        let prefill = (PREFILL_S * f64::from(AUDIO_RATE)) as usize;
         if self.flowing || self.held_audio.len() >= prefill || self.hung(now) {
             self.flowing = true;
             let pcm = std::mem::take(&mut self.held_audio);
-            self.voiced += pcm.len() as i64;
+            self.voiced += pcm.len() as f64 * self.raise();
             self.submit(TxPayload::Audio(pcm));
         }
     }
@@ -213,9 +222,9 @@ impl Run {
         if !self.flowing || self.hung(now) {
             return;
         }
-        let short = want as i64 - self.voiced;
-        if short > 0 {
-            self.voiced += short;
+        let short = ((want as f64 - self.voiced) / self.raise()).ceil();
+        if short > 0.0 {
+            self.voiced += short * self.raise();
             self.submit(TxPayload::Audio(vec![0.0; short as usize]));
         }
     }
@@ -255,11 +264,11 @@ impl Run {
         self.block[keyed * streams..].fill(Sample::new(0.0, 0.0));
         let lead = (self.lead_s() * self.rate) as usize;
         if self.flowing {
-            self.voiced -= keyed as i64;
+            self.voiced -= keyed as f64;
         }
         if keyed < want {
             self.flowing = false;
-            self.voiced = 0;
+            self.voiced = 0.0;
         }
         let keying = keyed == want && !self.on_air;
         self.on_air = keyed == want;

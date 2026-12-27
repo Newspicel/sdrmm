@@ -19,7 +19,7 @@ Transmitter --transmit--> Device
 
 ## Radios that send
 
-Set Device **Use** to **Send** or **Both** (**Receive** never keys TX). TX gain lives on the Device; transmit frequency must fall inside the Device window.
+Set Device **Use** to **Send** or **Both** (**Receive** never keys TX). TX gain lives on the Device; transmit frequency must fall inside the Device window. On **Auto** the Device moves to cover an armed Transmitter beside its channels; half-duplex radios send and receive in one window.
 
 | Radio | Duplex | Notes |
 |---|---|---|
@@ -35,7 +35,8 @@ Set Device **Use** to **Send** or **Both** (**Receive** never keys TX). TX gain 
 - **Message (e.g. APRS):** `Encoder baseband → Transmitter → Device transmit`. Set frequency (empty = Device centre), **Arm**, click **Send**.
 - **Text (RTTY / PSK / CW):** type **Text** and click **Send**. CW supports `<AR>`, `<SK>`, `<BT>` and **Farnsworth** spacing. PSK sends BPSK or QPSK (USB sense). Frequency is carrier (CW, PSK) or mark/space centre (RTTY).
 - **FT8 / FT4:** waits for the next matching UTC **Slot** and keys 0.5 s (FT8) or 0.3 s (FT4, with ramp) in. Set Transmitter to dial frequency and **Audio** to lowest tone. Long callsigns are hashed. Keep server clock on NTP.
-- **Voice (NFM / AM / SSB):** `Microphone audio → Encoder → Transmitter → Device`. **Send** mode: **Push to talk** (`Space`), **Voice activity**, or **Continuous**. Mic opens only while wired to an armed transmitter. Voice encoders run [Audio FX](channels.md#audio-fx) plus a modulation limiter. Wire another channel's `audio` for a squelch-keyed relay, or see [Voice chat](voice-chat.md).
+- **Voice (NFM / WFM / AM / SSB):** `Microphone audio → Encoder → Transmitter → Device`. **Send** mode: **Push to talk** (`Space`), **Voice activity**, or **Continuous**. **In** picks the microphone. Mic opens only while wired to an armed transmitter. WFM is mono. Voice encoders run [Audio FX](channels.md#audio-fx) plus a modulation limiter. Wire another channel's `audio` for a squelch-keyed relay, or see [Voice chat](voice-chat.md).
+- **Sound file:** `Audio file audio → Encoder → Transmitter → Device`. Arm, then press **Play**. Raise **Timeout** for files longer than 3 minutes.
 - **Waveform:** single tone, two tones, linear sweep, or band noise with ramped edges. Use **Play**/**Stop**. To transmit an IQ file, wire a Recording Device to Transmitter.
 - **ISM pulses (own devices, contained link):** OOK or 2-FSK. Replays logged ISM codes, custom pulse/gap lists (µs), or a de Bruijn sequence.
 - **Channel / lane relay:** wire channel `baseband` or `Device iq` directly into Transmitter (use a frequency offset unless antennas are isolated).

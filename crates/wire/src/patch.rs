@@ -402,7 +402,7 @@ pub struct AudioRecorderNode {
     pub skip_silence: bool,
 }
 
-pub const MAX_SPEAKER_OUTPUT_LEN: usize = 256;
+pub const MAX_AUDIO_DEVICE_LEN: usize = 256;
 
 /// Where a speaker plays and how loud each wire is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -462,7 +462,7 @@ impl SpeakerNode {
                 name
             }
         };
-        !name.is_empty() && name.chars().count() <= MAX_SPEAKER_OUTPUT_LEN
+        !name.is_empty() && name.chars().count() <= MAX_AUDIO_DEVICE_LEN
     }
 
     /// The server device this speaker plays on, None for the default; absent when it plays on

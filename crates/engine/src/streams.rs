@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::HashSet,
     sync::{Arc, atomic::Ordering},
 };
@@ -21,6 +22,7 @@ use crate::{
     planning::{descriptor_for, plan_center},
     runtime::{ChannelHost, ScanPaceClaim},
     sample_rate_of, scanner,
+    voices::{VoiceFx, VoicePath},
 };
 
 impl Engine {
@@ -94,10 +96,7 @@ impl Engine {
         settings
             .validate()
             .map_err(|reason| EngineError::from(ChannelError::InvalidSettings(reason)))?;
-        if self.fx_hub().set(node, settings) {
-            let stage = self.fx_hub().stage(node);
-            self.voices().attach_fx(node, stage);
-        }
+        self.fx_hub().set(node, settings);
         Ok(())
     }
 
@@ -110,10 +109,7 @@ impl Engine {
         route: &AudioRoute,
     ) -> Result<broadcast::Receiver<AudioPacket>, EngineError> {
         match (&route.from, &route.fx) {
-            (AudioFrom::Voice { node, .. }, None) => {
-                let stage = self.fx_hub().stage(node);
-                self.voices().subscribe_audio(node, stage)
-            }
+            (AudioFrom::Voice { node, .. }, None) => self.voices().subscribe_audio(node),
             (
                 AudioFrom::Channel {
                     device_set,
@@ -134,10 +130,7 @@ impl Engine {
         route: &AudioRoute,
     ) -> Result<broadcast::Receiver<PcmBlock>, EngineError> {
         match (&route.from, &route.fx) {
-            (AudioFrom::Voice { node, .. }, None) => {
-                let stage = self.fx_hub().stage(node);
-                self.voices().subscribe_pcm(node, stage)
-            }
+            (AudioFrom::Voice { node, .. }, None) => self.voices().subscribe_pcm(node),
             (
                 AudioFrom::Channel {
                     device_set,
@@ -153,19 +146,29 @@ impl Engine {
     }
 
     /// Carries one mono 48 kHz frame of the voice `node` speaks to every wire that listens,
-    /// through the node's Audio FX. The chain runs outside the hub's lock.
-    pub fn speak_voice(&self, node: &str, pcm: &[f32]) {
-        let Some(mut fx) = self.voices().take_fx(node) else {
-            self.voices().speak(node, pcm);
-            return;
+    /// through the node's Audio FX, and gives back what they hear, for the encoders.
+    pub fn speak_voice<'a>(&self, node: &str, pcm: &'a [f32]) -> Cow<'a, [f32]> {
+        let shaped = self.shaped(node, VoicePath::Wire, pcm);
+        self.voices().speak(node, &shaped);
+        shaped
+    }
+
+    /// One mono 48 kHz frame a voice chat lets on the air, through its node's Audio FX.
+    pub fn shape_air<'a>(&self, node: &str, pcm: &'a [f32]) -> Cow<'a, [f32]> {
+        self.shaped(node, VoicePath::Air, pcm)
+    }
+
+    /// Runs `node`'s chain for `path` over `pcm`, outside the hub's lock.
+    fn shaped<'a>(&self, node: &str, path: VoicePath, pcm: &'a [f32]) -> Cow<'a, [f32]> {
+        let held = self.voices().take_fx(node, path);
+        let Some(mut fx) = held.or_else(|| self.fx_hub().stage(node).map(VoiceFx::new)) else {
+            return Cow::Borrowed(pcm);
         };
         let mut processed = pcm.to_vec();
-        let kept = fx.run(&mut processed);
-        let mut voices = self.voices();
-        if kept {
-            voices.restore_fx(node, fx);
+        if fx.run(&mut processed) {
+            self.voices().restore_fx(node, path, fx);
         }
-        voices.speak(node, &processed);
+        Cow::Owned(processed)
     }
 
     /// Closes every voice but those of `nodes`, finishing their takes.
@@ -516,7 +519,12 @@ impl Engine {
             .collect();
         channels.extend(state.scan_edges());
         let mut settled = state.settings.clone();
-        if let Some(delta) = plan_center(&state.capabilities, &settled, &channels) {
+        if let Some(delta) = plan_center(
+            &state.capabilities,
+            &settled,
+            &channels,
+            state.sent_span(ds),
+        ) {
             settled.merge_from(&delta);
         }
         Ok(state.hears_with(&settled, channel.stream, &moved.settings))

@@ -1,7 +1,15 @@
 use sdrmm_wire::{BandMiss, StreamSettings};
 
 use super::*;
-use crate::planning::{band_miss, plan_center};
+use crate::planning::band_miss;
+
+fn plan_center(
+    capabilities: &Capabilities,
+    settings: &DeviceSettings,
+    channels: &[ChannelInfo],
+) -> Option<DeviceSettings> {
+    crate::planning::plan_center(capabilities, settings, channels, None)
+}
 
 fn tuned(center_hz: f64) -> DeviceSettings {
     DeviceSettings {
@@ -78,6 +86,30 @@ fn crowded_tuning_plans_do_not_hold_control_for_audio_queue_durations() {
 #[test]
 fn a_radio_with_nothing_wired_to_it_is_left_where_it_was() {
     assert_eq!(plan_center(&tuner_caps(), &tuned(100e6), &[]), None);
+}
+
+#[test]
+fn the_window_covers_the_transmitter_beside_the_decoders() {
+    let wired = [parked(1, 0.0)];
+    let sent_hz = wired[0].settings.frequency_hz + 1.5e6;
+    let sent = Some((sent_hz - 1.1e6, sent_hz + 1.1e6));
+    let center_hz =
+        crate::planning::plan_center(&tuner_caps(), &tuned(sent_hz - 2.5e6), &wired, sent)
+            .and_then(|delta| delta.center_hz)
+            .expect("it moves");
+    assert!(heard(center_hz, &wired[0]));
+    assert!((center_hz - sent_hz).abs() <= 1.1e6, "sent at {center_hz}");
+}
+
+#[test]
+fn a_transmitter_out_of_reach_leaves_the_decoders_their_window() {
+    let wired = [parked(1, 200_000.0)];
+    let settings = tuned(100e6);
+    let sent = Some((430e6, 431e6));
+    let center_hz = crate::planning::plan_center(&tuner_caps(), &settings, &wired, sent)
+        .and_then(|delta| delta.center_hz)
+        .unwrap_or(100e6);
+    assert!(heard(center_hz, &wired[0]));
 }
 
 #[test]

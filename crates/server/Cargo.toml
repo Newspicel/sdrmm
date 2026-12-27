@@ -30,7 +30,7 @@ ad936x = ["sdrmm-engine/ad936x"]
 net-client = ["sdrmm-engine/net-client"]
 gpu-fft = ["sdrmm-engine/gpu-fft"]
 probe = ["sdrmm-engine/probe"]
-dvsi = ["dep:sdrmm-dvsi", "dep:sdrmm-codec", "sdrmm-codec/vocoder-chip"]
+dvsi = ["dep:sdrmm-dvsi", "sdrmm-codec/vocoder-chip"]
 
 [dependencies]
 tun-rs.workspace = true
@@ -51,7 +51,7 @@ sdrmm-recorder.workspace = true
 sdrmm-audio-out.workspace = true
 sdrmm-serial.workspace = true
 sdrmm-dvsi = { workspace = true, optional = true }
-sdrmm-codec = { workspace = true, optional = true }
+sdrmm-codec.workspace = true
 sdrmm-tools.workspace = true
 sdrmm-voicechat.workspace = true
 

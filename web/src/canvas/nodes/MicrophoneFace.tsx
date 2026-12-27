@@ -12,6 +12,7 @@ import { Inspect, InspectSection } from "../inspector";
 import { talkTargets } from "../pushToTalk";
 import { reachesListener } from "./airState";
 import { GateControls } from "./GateControls";
+import { MicrophoneInputChip } from "./MicrophoneInputChip";
 import { FaceBody, NodeShell } from "./NodeShell";
 import { withMicrophoneGate } from "./transmit";
 import { type Microphone, useMicrophone } from "./useMicrophone";
@@ -68,6 +69,7 @@ function MicrophoneNodeFace({ node }: { node: PatchNodeOf<"microphone"> }) {
   const socket = useWorkspaceSelect((workspace) => workspace.socket);
   const keys = node.data.send === "push_to_talk";
   const microphone = useMicrophone(node.id, socket, {
+    input: node.data.input ?? null,
     send: node.data.send,
     heard,
     held,
@@ -136,6 +138,7 @@ function MicrophoneNodeFace({ node }: { node: PatchNodeOf<"microphone"> }) {
       <Inspect node={node.id}>
         <InspectSection>
           <Chips inset="none">
+            <MicrophoneInputChip node={node} />
             <GateControls
               name="Microphone"
               gate={gateOf(node.data)}

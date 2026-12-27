@@ -484,7 +484,7 @@ impl Upload {
     }
 }
 
-struct Spooled {
+pub(super) struct Spooled {
     path: PathBuf,
 }
 
@@ -495,7 +495,10 @@ impl Drop for Spooled {
 }
 
 impl Spooled {
-    async fn fill(dir: &std::path::Path, field: &mut Field<'_>) -> Result<Self, AppError> {
+    pub(super) async fn fill(
+        dir: &std::path::Path,
+        field: &mut Field<'_>,
+    ) -> Result<Self, AppError> {
         let target = dir.to_path_buf();
         let (path, file) = tokio::task::spawn_blocking(move || claim_spool(&target))
             .await?
@@ -521,8 +524,8 @@ impl Spooled {
         Ok(spooled)
     }
 
-    fn open(&self) -> Result<std::fs::File, SigmfError> {
-        Ok(std::fs::File::open(&self.path)?)
+    pub(super) fn open(&self) -> std::io::Result<std::fs::File> {
+        std::fs::File::open(&self.path)
     }
 }
 

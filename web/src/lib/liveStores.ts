@@ -1,6 +1,7 @@
 /** Every live store, loaded with the socket so each is fed from its first event. */
 import "./activity";
 import "./arrays";
+import "./audioFile";
 import "./channelStatus";
 import "./fusion";
 import "./hunt";

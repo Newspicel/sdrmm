@@ -9,6 +9,7 @@ import type {
   ApiError,
   ArrayRecordingStarted,
   ArrayTuneRequest,
+  AudioRecordingInfo,
   AudioRecordingsResponse,
   AuthInfo,
   BandPlan,
@@ -468,6 +469,12 @@ export function audioRecordingsQuery() {
     queryFn: async (): Promise<AudioRecordingsResponse> =>
       unwrap(await client.GET("/api/audiorecordings")),
   });
+}
+
+export async function uploadAudioRecording(file: File): Promise<AudioRecordingInfo> {
+  const body = new FormData();
+  body.append("file", file, file.name);
+  return unwrap(await client.POST("/api/audiorecordings", { body: body as unknown as never }));
 }
 
 export function audioRecordingDownloadUrl(file: string): string {

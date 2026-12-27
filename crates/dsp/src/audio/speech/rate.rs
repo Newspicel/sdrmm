@@ -3,7 +3,6 @@ use crate::{RealDecimator, RealInterpolator, RealResampler, design_lowpass};
 
 const TAPS_PER_FACTOR: usize = 32;
 const CUTOFF_PER_FACTOR: f64 = 0.45;
-const FRAC_STOPBAND_DB: f64 = 60.0;
 
 /// `pcm` at `rate` brought to the model's rate.
 pub fn to_model_rate(pcm: &[f32], rate: u32) -> Result<Vec<f32>, SpeechError> {
@@ -61,8 +60,7 @@ fn fractional(pcm: &[f32], rate: u32, target: u32) -> Vec<f32> {
         return Vec::new();
     }
     let ratio = f64::from(target) / f64::from(rate);
-    let limit = 0.5_f64.min(0.5 * ratio);
-    let mut resampler = RealResampler::new(ratio, 0.8 * limit, 0.95 * limit, FRAC_STOPBAND_DB);
+    let mut resampler = RealResampler::between(rate, target);
     let lead = resampler.delay().round().max(0.0) as usize;
     let tail = lead * 2 + 8;
     let mut padded = Vec::with_capacity(lead + pcm.len() + tail);

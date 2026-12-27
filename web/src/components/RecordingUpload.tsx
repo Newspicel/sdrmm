@@ -1,13 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Upload } from "lucide-react";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { checkUpload, UPLOAD_ACCEPT, UPLOAD_SAID } from "../canvas/nodes/recordingNode";
 import { RECORDINGS_KEY, STATE_KEY, uploadRecording } from "../lib/api";
 import { pushToast } from "../lib/toasts";
 import type { RecordingInfo } from "../lib/types";
-import { Button, Input } from "./BaseControls";
-import { BTN, ICON_BTN } from "./controls";
-import { Icon } from "./Icon";
+import { FilePickButton } from "./FilePickButton";
 
 const TITLE =
   "Add a SigMF recording from this computer: a .sigmf archive, or a .sigmf-meta and .sigmf-data pair";
@@ -20,7 +17,6 @@ export function RecordingUpload({
   onUploaded?: (recording: RecordingInfo) => void;
 }) {
   const queryClient = useQueryClient();
-  const picker = useRef<HTMLInputElement>(null);
   const [said, setSaid] = useState<string | null>(null);
 
   const report = (message: string): void => {
@@ -43,8 +39,7 @@ export function RecordingUpload({
   });
   const shown = said ?? send.error?.message ?? null;
 
-  const offer = (chosen: FileList | null): void => {
-    const files = [...(chosen ?? [])];
+  const offer = (files: readonly File[]): void => {
     const problem = checkUpload(files.map((file) => file.name));
     if (problem === null) {
       setSaid(null);
@@ -55,31 +50,15 @@ export function RecordingUpload({
   };
 
   const control = (
-    <>
-      <Input
-        ref={picker}
-        type="file"
-        aria-label="SigMF files to upload"
-        className="hidden"
-        multiple
-        accept={UPLOAD_ACCEPT}
-        onChange={(event) => {
-          offer(event.target.files);
-          event.target.value = "";
-        }}
-      />
-      <Button
-        type="button"
-        className={compact ? ICON_BTN : BTN}
-        aria-label="Upload SigMF"
-        title={TITLE}
-        disabled={send.isPending}
-        onClick={() => picker.current?.click()}
-      >
-        <Icon glyph={Upload} />
-        {!compact && <span className="ml-1">{send.isPending ? "Uploading…" : "Upload SigMF"}</span>}
-      </Button>
-    </>
+    <FilePickButton
+      label="Upload SigMF"
+      title={TITLE}
+      accept={UPLOAD_ACCEPT}
+      multiple
+      compact={compact}
+      pending={send.isPending}
+      onPick={offer}
+    />
   );
 
   if (compact) {

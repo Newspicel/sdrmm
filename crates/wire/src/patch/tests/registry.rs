@@ -38,6 +38,7 @@ const OLD_FACES: &[(&str, Face)] = &[
     ("transcriber", Face::fit(320)),
     ("note", Face::sized(320, 200).min(200, 120)),
     ("microphone", Face::fit(300)),
+    ("audio_file", Face::fit(320)),
     ("encoder", Face::fit(320).dial()),
     ("transmit", Face::fit(320).dial()),
     ("transmit_array", Face::fit(380)),

@@ -285,6 +285,12 @@ pub struct RecordingUpload {
     pub data: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AudioRecordingUpload {
+    #[schema(value_type = String, format = Binary)]
+    pub file: String,
+}
+
 pub const MAX_RECORDING_TAGS: usize = 32;
 pub const MAX_RECORDING_TAG_LEN: usize = 48;
 pub const MAX_RECORDING_NOTE_LEN: usize = 4_000;

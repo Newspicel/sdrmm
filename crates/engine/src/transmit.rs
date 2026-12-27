@@ -11,7 +11,7 @@ use sdrmm_wire::{
 };
 
 use crate::{
-    DeviceSetState, Engine, EngineError, Inner, center_of, encoders::EncodedBand,
+    DeviceSetState, Engine, EngineError, Inner, center_of, encoders::EncodedBand, planning::Span,
     reattach::SWEEPING, runtime::DspCommand, sample_rate_of,
 };
 
@@ -77,9 +77,32 @@ pub(crate) struct TransmitState {
     beam: Option<BeamView>,
     worker: Supervised,
     seen: Seen,
+    /// The rate of an encoder it sends. A feed carries its own.
+    encoded_rate: Option<f64>,
+    uplink: Option<UplinkSteer>,
+}
+
+/// The centres from which a radio running at `radio_rate` sends a source at `rate` on `hz`.
+fn centres_reaching(hz: f64, rate: f64, radio_rate: f64) -> Option<Span> {
+    let room = (radio_rate - rate) / 2.0;
+    (room >= 0.0).then_some((hz - room, hz + room))
 }
 
 impl TransmitState {
+    /// The centres from which a radio running at `radio_rate` can send this transmitter, or None
+    /// when it sends wherever the radio is, or what radio `ds` itself hears.
+    fn sent_span(&self, ds: u32, radio_rate: f64) -> Option<Span> {
+        let own = self.uplink.map(|uplink| uplink.sent_hz());
+        let hz = own.or(self.request.settings.frequency_hz).or_else(|| {
+            let fed = self.feed.as_ref()?;
+            (fed.from.device_set != ds).then_some(fed.band.center_hz)
+        })?;
+        let rate = self
+            .encoded_rate
+            .or_else(|| self.feed.as_ref().map(|fed| fed.band.sample_rate))?;
+        centres_reaching(hz, rate, radio_rate)
+    }
+
     pub(crate) fn status(&self) -> TransmitStatus {
         let mut status = self
             .shared
@@ -280,6 +303,15 @@ impl FeedFrom {
     }
 }
 
+impl DeviceSetState {
+    /// The centres from which this radio can send its armed transmitter.
+    pub(crate) fn sent_span(&self, ds: u32) -> Option<Span> {
+        self.transmit
+            .as_ref()?
+            .sent_span(ds, sample_rate_of(&self.settings))
+    }
+}
+
 struct Plan {
     radio: Band,
     source: Planned,
@@ -288,6 +320,22 @@ struct Plan {
     beam: Arc<BeamShared>,
     runtime: Arc<crate::runtime::DeviceRuntime>,
     uplink: Option<UplinkSteer>,
+}
+
+impl Plan {
+    /// As `TransmitState::sent_span`, for the transmitter about to start.
+    fn sent_span(&self, ds: u32, settings: &TransmitSettings) -> Option<Span> {
+        let (rate, source_hz) = match &self.source {
+            Planned::Encoded { band, .. } => (band.rate, None),
+            Planned::Feed { from, band } => {
+                let apart = from.device_set != ds;
+                (band.sample_rate, apart.then_some(band.center_hz))
+            }
+        };
+        let own = self.uplink.map(|uplink| uplink.sent_hz());
+        let hz = own.or(settings.frequency_hz).or(source_hz)?;
+        centres_reaching(hz, rate, self.radio.sample_rate)
+    }
 }
 
 enum Planned {
@@ -643,6 +691,10 @@ fn start(
     steer: Option<Arc<crate::array::SteerMailbox>>,
 ) -> Result<Started, EngineError> {
     let shared = Arc::new(TxShared::default());
+    let encoded_rate = match &plan.source {
+        Planned::Encoded { band, .. } => Some(band.rate),
+        Planned::Feed { .. } => None,
+    };
     let (source, tap, air, feed, mask) = match plan.source {
         Planned::Encoded { node, band } => {
             shared.declare_channel(band.width_hz);
@@ -700,6 +752,8 @@ fn start(
             hz: 0,
             beam: None,
         },
+        encoded_rate,
+        uplink: plan.uplink,
     };
     Ok(Started { state, tap, air })
 }
@@ -718,7 +772,7 @@ impl Engine {
             TransmitSource::Encoded { node, .. } => Some(self.encoders().band(node)?),
             TransmitSource::Lane { .. } | TransmitSource::Channel { .. } => None,
         };
-        let (plan, steer) = {
+        let (mut plan, steer) = {
             let mut inner = self.lock();
             let plan = inner.plan(ds, request, encoded)?;
             let steer = request
@@ -730,7 +784,13 @@ impl Engine {
         };
         let planned = plan.uplink;
         self.halt_transmitter(ds);
-        let Started { state, tap, air } = start(plan, request, steer)?;
+        self.settle_tuning_for(ds, plan.sent_span(ds, &request.settings));
+        plan.radio = radio_band(self.lock().running(ds)?, 0);
+        let Started {
+            mut state,
+            tap,
+            air,
+        } = start(plan, request, steer)?;
         if let Some((node, air)) = air
             && let Err(error) = self.encoders().attach_air(&node, air)
         {
@@ -763,12 +823,14 @@ impl Engine {
         {
             tracing::debug!(%error, "a transmitter stopped as it armed");
         }
+        state.uplink = uplink;
         let status = state.status();
         if let Some(radio) = inner.device_sets.get_mut(&ds) {
             radio.transmit = Some(state);
         }
         inner.revision += 1;
         drop(inner);
+        self.settle_tuning(ds);
         self.emit(ServerEvent::StateChanged {
             scope: StateScope::DeviceSet(ds),
         });
@@ -778,6 +840,7 @@ impl Engine {
     pub fn disarm_transmitter(&self, ds: u32, node: &str) -> Result<(), EngineError> {
         self.lock().transmitter(ds, node)?;
         self.halt_transmitter(ds);
+        self.settle_tuning(ds);
         Ok(())
     }
 
@@ -836,6 +899,7 @@ impl Engine {
         let status = transmit.status();
         inner.revision += 1;
         drop(inner);
+        self.settle_tuning(ds);
         self.emit(ServerEvent::StateChanged {
             scope: StateScope::DeviceSet(ds),
         });
@@ -864,14 +928,23 @@ impl Engine {
         if held == uplink {
             return Ok(());
         }
-        if let Some(transmit) = inner
+        let Some((ds, transmit)) = inner
             .device_sets
-            .values()
-            .filter_map(|state| state.transmit.as_ref())
-            .find(|transmit| transmit.request.node == node)
-            && let Err(error) = transmit.send(TxCommand::Uplink(uplink))
-        {
+            .iter_mut()
+            .filter_map(|(id, state)| Some((*id, state.transmit.as_mut()?)))
+            .find(|(_, transmit)| transmit.request.node == node)
+        else {
+            return Ok(());
+        };
+        transmit.uplink = uplink;
+        if let Err(error) = transmit.send(TxCommand::Uplink(uplink)) {
             tracing::debug!(%error, node, "a stopped transmitter was not steered");
+        }
+        drop(inner);
+        if self.settle_tuning(ds) {
+            self.emit(ServerEvent::StateChanged {
+                scope: StateScope::DeviceSet(ds),
+            });
         }
         Ok(())
     }

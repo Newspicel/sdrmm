@@ -138,6 +138,14 @@ Your voice on the air
 |---|---|---|---|---|
 | `audio` | out | Audio | voice | many |
 
+### Audio file
+
+Plays a sound file
+
+| Port | Way | Type | Carries | Wires |
+|---|---|---|---|---|
+| `audio` | out | Audio | voice | many |
+
 ## Channels
 
 ### Channel

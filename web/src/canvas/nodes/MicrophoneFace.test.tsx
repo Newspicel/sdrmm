@@ -27,6 +27,7 @@ describe("MicrophoneFace", () => {
     expect(html).toContain(">Voice activity<");
     expect(html).toContain('aria-label="Microphone voice level"');
     expect(html).not.toContain("VOX");
+    expect(html).toContain(">System<");
   });
 
   it("holds the talk key back while nothing hears it", () => {

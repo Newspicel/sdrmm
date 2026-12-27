@@ -602,6 +602,61 @@
             }
           }
         }
+      },
+      "post": {
+        "operationId": "upload_audio_recording",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/AudioRecordingUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The uploaded sound, now a WAV of the library",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AudioRecordingInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a WAV, MP3 or FLAC file with sound in it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Larger than a recording may be",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This server keeps no recording library",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/audiorecordings/{file}": {
@@ -9021,6 +9076,90 @@
           "fast"
         ]
       },
+      "AudioFileNode": {
+        "type": "object",
+        "description": "Plays a file of the audio library onto its wires.",
+        "properties": {
+          "audio": {
+            "$ref": "#/components/schemas/AudioProcessing",
+            "default": {
+              "agc": "off",
+              "auto_notch": false,
+              "click_removal": {
+                "enabled": false,
+                "threshold": 6.0
+              },
+              "denoise": {
+                "enabled": false,
+                "mode": "spectral",
+                "model": "dpdfnet2_8khz",
+                "strength": 0.5
+              },
+              "filter": {
+                "enabled": false,
+                "high_hz": 3000.0,
+                "low_hz": 300.0
+              },
+              "notches": [],
+              "peak": {
+                "enabled": false,
+                "freq_hz": 700.0,
+                "gain_db": 12.0,
+                "width_hz": 100.0
+              }
+            }
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The file by name, None until one is picked.",
+            "default": null
+          },
+          "looping": {
+            "type": "boolean",
+            "description": "Starts over at the end instead of stopping.",
+            "default": false
+          }
+        }
+      },
+      "AudioFileStatus": {
+        "type": "object",
+        "description": "What an Audio file node plays now.",
+        "required": [
+          "node",
+          "sample_rate"
+        ],
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "node": {
+            "type": "string"
+          },
+          "playback": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlaybackStatus",
+                "description": "Where the open file stands, in its own frames. None while no file is open."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sample_rate": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Frames a second of the open file, 0 while none is open.",
+            "minimum": 0
+          }
+        }
+      },
       "AudioFilterSettings": {
         "type": "object",
         "properties": {
@@ -9177,6 +9316,18 @@
           },
           "started_at": {
             "type": "string"
+          }
+        }
+      },
+      "AudioRecordingUpload": {
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary"
           }
         }
       },
@@ -17453,6 +17604,13 @@
             "description": "How long the voice key stays open after the level falls.",
             "minimum": 0
           },
+          "input": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The microphone by name, None for the system default. A browser salts device ids per\norigin, so a name is what lasts."
+          },
           "send": {
             "$ref": "#/components/schemas/SendMode",
             "description": "What keys the microphone: the key, the voice, or nothing."
@@ -20289,6 +20447,24 @@
             ],
             "properties": {
               "data": {
+                "$ref": "#/components/schemas/AudioFileNode"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "audio_file"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "data",
+              "kind"
+            ],
+            "properties": {
+              "data": {
                 "$ref": "#/components/schemas/EncoderNode"
               },
               "kind": {
@@ -20438,6 +20614,7 @@
           "processor",
           "triangulation",
           "microphone",
+          "audio_file",
           "encoder",
           "transmit",
           "transmit_array",
@@ -26417,6 +26594,32 @@
                 "type": "string",
                 "enum": [
                   "SpectrometerUpdate"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "data",
+              "type"
+            ],
+            "properties": {
+              "data": {
+                "type": "object",
+                "required": [
+                  "status"
+                ],
+                "properties": {
+                  "status": {
+                    "$ref": "#/components/schemas/AudioFileStatus"
+                  }
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "AudioFileUpdate"
                 ]
               }
             }

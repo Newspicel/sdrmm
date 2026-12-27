@@ -192,10 +192,14 @@ fn recording_router_with_shell(dir: &Path) -> (Router, Arc<FakeShell>) {
 /// Serves the API without the background runtime: no recorder reconciler may stop a recording the
 /// test started by hand.
 fn recording_router_without_reconcilers(dir: &Path) -> (Router, Arc<Engine>) {
+    let (router, state) = recording_app_without_reconcilers(dir);
+    (router, state.engine)
+}
+
+pub(crate) fn recording_app_without_reconcilers(dir: &Path) -> (Router, AppState) {
     let mut state = recording_state(dir);
     configure(&mut state, &ServerOptions::default()).expect("configure");
-    let engine = state.engine.clone();
-    (app(&state, auth::ListenerRole::Main, false), engine)
+    (app(&state, auth::ListenerRole::Main, false), state)
 }
 
 pub(crate) fn recording_router_with_state(dir: &Path) -> (Router, AppState) {

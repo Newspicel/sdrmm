@@ -195,6 +195,7 @@ export type SkyScanStatus = components["schemas"]["SkyScanStatus"];
 export type SkyCell = components["schemas"]["SkyCell"];
 export type SkyPointing = components["schemas"]["SkyPointing"];
 export type StarTrackerStatus = components["schemas"]["StarTrackerStatus"];
+export type AudioFileStatus = components["schemas"]["AudioFileStatus"];
 export type SpectrometerStatus = components["schemas"]["SpectrometerStatus"];
 export type SpectrometerAction = components["schemas"]["SpectrometerAction"];
 export type SpectrumTake = components["schemas"]["SpectrumTake"];

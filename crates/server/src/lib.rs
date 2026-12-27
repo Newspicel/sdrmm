@@ -27,6 +27,7 @@ mod aims;
 mod apply;
 mod array;
 mod assets;
+mod audio_files;
 mod audio_fx;
 mod auth;
 mod bandplan;
@@ -160,6 +161,7 @@ pub(crate) struct AppState {
     pub(crate) surfaces: Arc<surfaces::SurfaceHub>,
     pub(crate) survey: Arc<survey::SurveyHub>,
     pub(crate) encoders: Arc<encoders::EncoderLinks>,
+    pub(crate) audio_files: Arc<audio_files::AudioFileHub>,
     pub(crate) phones: Arc<phones::Phones>,
     pub(crate) gate: Arc<phones::gate::PhoneGate>,
     pub(crate) server_id: Arc<str>,
@@ -228,6 +230,7 @@ impl AppState {
             surfaces: Arc::default(),
             survey: Arc::default(),
             encoders: Arc::default(),
+            audio_files: Arc::default(),
             phones,
             gate: Arc::default(),
             server_id,
@@ -395,6 +398,7 @@ fn start_runtime(state: &AppState) -> Background {
     sky_scans::follow(state);
     star_trackers::start(state);
     spectrometers::follow(state);
+    audio_files::follow(state);
     sky_maps::start(state);
     df_fusion::start(state);
     fusion_routes::start(state);

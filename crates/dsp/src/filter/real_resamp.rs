@@ -7,6 +7,7 @@ use crate::filter::fir::{design_lowpass_kaiser, kaiser_taps, reversed_branch};
 const PHASES: usize = 512;
 /// The highest prototype cutoff, kept just inside half the input rate.
 const MAX_CUTOFF: f64 = 0.49;
+const SOUND_STOPBAND_DB: f64 = 60.0;
 const LANES: usize = 4;
 const FRACTION_BITS: u32 = 32;
 const ONE: u64 = 1 << FRACTION_BITS;
@@ -79,6 +80,14 @@ impl RealResampler {
         };
         resampler.reset();
         resampler
+    }
+
+    /// One that takes sound from `from_hz` to `to_hz`, keeping what both rates can carry.
+    #[must_use]
+    pub fn between(from_hz: u32, to_hz: u32) -> Self {
+        let ratio = f64::from(to_hz) / f64::from(from_hz);
+        let limit = 0.5_f64.min(0.5 * ratio);
+        Self::new(ratio, 0.8 * limit, 0.95 * limit, SOUND_STOPBAND_DB)
     }
 
     /// Input samples between an input and the output it lands in.

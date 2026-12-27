@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const AUDIO_SUFFIX: &str = ".wav";
+pub const AUDIO_SUFFIX: &str = sdrmm_wire::AUDIO_FILE_SUFFIX;
 pub const AUDIO_BYTES_PER_SAMPLE: u64 = 2;
 const HEADER_LEN: u64 = 44;
 const RIFF_HEADER_LEN: u64 = 12;
@@ -260,7 +260,79 @@ pub fn scan_audio(dir: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 pub fn read_audio_info(path: &Path) -> io::Result<AudioInfo> {
-    let mut file = File::open(path)?;
+    Ok(locate(&mut File::open(path)?, path)?.0)
+}
+
+/// Reads a library WAV frame by frame, from anywhere in it.
+#[derive(Debug)]
+pub struct AudioReader {
+    file: File,
+    info: AudioInfo,
+    data_at: u64,
+    position: u64,
+    scratch: Vec<u8>,
+}
+
+impl AudioReader {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let mut file = File::open(path)?;
+        let (info, data_at) = locate(&mut file, path)?;
+        file.seek(SeekFrom::Start(data_at))?;
+        Ok(Self {
+            file,
+            info,
+            data_at,
+            position: 0,
+            scratch: Vec::new(),
+        })
+    }
+
+    #[must_use]
+    pub const fn info(&self) -> AudioInfo {
+        self.info
+    }
+
+    /// The frame the next read starts at.
+    #[must_use]
+    pub const fn position(&self) -> u64 {
+        self.position
+    }
+
+    fn frame_bytes(&self) -> u64 {
+        u64::from(self.info.channels) * AUDIO_BYTES_PER_SAMPLE
+    }
+
+    /// Moves to `frame`, or to the end when it lies past it.
+    pub fn seek(&mut self, frame: u64) -> io::Result<()> {
+        let frame = frame.min(self.info.frames);
+        self.file
+            .seek(SeekFrom::Start(self.data_at + frame * self.frame_bytes()))?;
+        self.position = frame;
+        Ok(())
+    }
+
+    /// Fills `out` with up to `frames` interleaved frames and returns how many: none at the end.
+    pub fn read(&mut self, frames: usize, out: &mut Vec<f32>) -> io::Result<usize> {
+        out.clear();
+        let left = self.info.frames - self.position;
+        let frames = (frames as u64).min(left);
+        self.scratch
+            .resize((frames * self.frame_bytes()) as usize, 0);
+        self.file.read_exact(&mut self.scratch)?;
+        self.position += frames;
+        out.extend(
+            self.scratch
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| f32::from(i16::from_le_bytes(*pair)) / f32::from(i16::MAX)),
+        );
+        Ok(frames as usize)
+    }
+}
+
+/// What a WAV holds and where its samples start.
+fn locate(file: &mut File, path: &Path) -> io::Result<(AudioInfo, u64)> {
     let invalid = |what: &str| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -281,12 +353,12 @@ pub fn read_audio_info(path: &Path) -> io::Result<AudioInfo> {
         let declared = u64::from(u32::from_le_bytes([head[4], head[5], head[6], head[7]]));
         let body = at + CHUNK_HEADER_LEN;
         match &head[..4] {
-            b"fmt " => format = read_format(&mut file, declared)?,
+            b"fmt " => format = read_format(file, declared)?,
             b"data" => {
                 let Some(format) = format else {
                     return Err(invalid("only 16-bit PCM audio is read here"));
                 };
-                return Ok(info_of(format, data_bytes(declared, total - body)));
+                return Ok((info_of(format, data_bytes(declared, total - body)), body));
             }
             _ => {}
         }
@@ -499,6 +571,34 @@ mod tests {
         let info = read_audio_info(&path).expect("info");
         assert_eq!((info.channels, info.frames, info.bytes), (2, 2, 8));
         assert_eq!(samples(&path), [i16::MAX, -i16::MAX, 16_384, -16_384]);
+    }
+
+    #[test]
+    fn a_reader_gives_back_what_was_written_from_wherever_it_is_sent() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("read.wav");
+        let mut writer = AudioWriter::create(&path, RATE, 2).expect("create");
+        writer
+            .write_frames(&[1.0, -1.0, 0.5, -0.5, 0.0, 0.25])
+            .expect("write");
+        writer.finalize().expect("finalize");
+
+        let mut reader = AudioReader::open(&path).expect("open");
+        assert_eq!((reader.info().frames, reader.info().channels), (3, 2));
+        let mut out = Vec::new();
+        assert_eq!(reader.read(2, &mut out).expect("read"), 2);
+        assert_eq!(&out[..2], &[1.0, -1.0]);
+        assert!((out[2] - 0.5).abs() < 1e-4 && (out[3] + 0.5).abs() < 1e-4);
+        assert_eq!(reader.read(2, &mut out).expect("read"), 1, "the last frame");
+        assert_eq!(reader.read(2, &mut out).expect("read"), 0, "the end");
+        assert!(out.is_empty());
+
+        reader.seek(1).expect("seek");
+        assert_eq!(reader.read(1, &mut out).expect("read"), 1);
+        assert!((out[0] - 0.5).abs() < 1e-4);
+        assert_eq!(reader.position(), 2);
+        reader.seek(99).expect("seek past the end");
+        assert_eq!(reader.position(), 3);
     }
 
     #[test]

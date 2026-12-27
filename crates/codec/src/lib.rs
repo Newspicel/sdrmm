@@ -1,9 +1,11 @@
 //! Audio codecs the decoders share: AAC and xHE-AAC framing for DRM, D-STAR AMBE, G.726 ADPCM,
-//! MPEG Layer II, and the MBE and Codec 2 vocoders with their optional hardware chip.
+//! MPEG Layer II, WAV, MP3 and FLAC files, and the MBE and Codec 2 vocoders with their optional
+//! hardware chip.
 
 pub mod aac;
 pub mod ambe;
 pub mod codec2;
+pub mod file;
 pub mod g726;
 pub mod mp2;
 pub mod voice;

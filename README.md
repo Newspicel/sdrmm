@@ -47,7 +47,7 @@ through it. [Radios](https://sdrmm.com/docs/radios) covers other hardware.
 - **Displays:** [spectrum, waterfalls, maps, decoded messages, and video](https://sdrmm.com/docs/operate/displays).
 - **Recording:** [device IQ, channel baseband, audio, and each call](https://sdrmm.com/docs/operate/recording),
   with a pre-roll and SigMF playback.
-- **Transmitting:** [NFM, AM and SSB voice, and APRS](https://sdrmm.com/docs/operate/transmit).
+- **Transmitting:** [NFM, WFM, AM and SSB voice, sound files, and APRS](https://sdrmm.com/docs/operate/transmit).
 - **Finding signals:** [scanning, signal identification, band monitoring, and transmitter
   hunting](https://sdrmm.com/docs/operate/finding-signals).
 - **Arrays:** [coherent arrays](https://sdrmm.com/docs/operate/arrays),

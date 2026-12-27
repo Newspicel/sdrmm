@@ -24,6 +24,7 @@ num-complex.workspace = true
 rtrb.workspace = true
 thiserror.workspace = true
 blip25-vocoder.workspace = true
+symphonia.workspace = true
 symphonia-core.workspace = true
 symphonia-bundle-mp3.workspace = true
 

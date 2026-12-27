@@ -27,6 +27,7 @@ const SEEDS: Readonly<Record<string, (node: string) => ServerEvent>> = {
       ports: [{ node, port: "events", emitted: 1, delivered: 1, unrouted: 0, ignored: 0, lost: 0 }],
     }),
   aim: (node) => status("AimUpdate", node),
+  audioFile: (node) => status("AudioFileUpdate", node),
   arrays: (node) => event("ArrayUpdate", { status: arrayStatus(node) }),
   channelStatus: (node) => event("ChannelStatus", { node, status: { readouts: [] } }),
   fusion: (node) => event("DfFusionUpdate", { node, state: { samples: 1 } }),

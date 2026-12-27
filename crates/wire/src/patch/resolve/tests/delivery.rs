@@ -149,13 +149,16 @@ fn every_admitted_wire_carries_its_stream() {
 }
 
 #[test]
-fn a_microphone_and_a_voice_chat_reach_a_speaker_and_each_other() {
+fn every_voice_reaches_what_plays_or_sends_it() {
     for (source, target) in [
         (NodeKind::Microphone, NodeKind::Speaker),
         (NodeKind::VoiceChat, NodeKind::Speaker),
         (NodeKind::Microphone, NodeKind::VoiceChat),
         (NodeKind::VoiceChat, NodeKind::VoiceChat),
         (NodeKind::Microphone, NodeKind::StreamOut),
+        (NodeKind::AudioFile, NodeKind::Speaker),
+        (NodeKind::AudioFile, NodeKind::VoiceChat),
+        (NodeKind::AudioFile, NodeKind::StreamOut),
     ] {
         assert_eq!(
             delivers(source, "audio", target, "audio"),

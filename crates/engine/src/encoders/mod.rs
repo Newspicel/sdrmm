@@ -336,7 +336,7 @@ impl Engine {
             .map(|running| running.spec.clone())
     }
 
-    /// Feeds mono audio at the encoder's rate. Audio from different `lane`s is summed in time.
+    /// Feeds mono 48 kHz audio, whatever rate the encoder makes baseband at. Audio from different `lane`s is summed in time.
     pub fn encoder_audio(&self, node: &str, lane: u64, pcm: Vec<f32>) -> Result<(), EngineError> {
         let hub = self.encoders();
         let running = hub.running(node)?;

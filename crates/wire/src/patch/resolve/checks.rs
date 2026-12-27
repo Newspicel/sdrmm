@@ -114,6 +114,7 @@ fn settings_valid(body: &NodeBody) -> bool {
         NodeBody::Triangulation(triangulation) => triangulation.settings.problem().is_none(),
         NodeBody::Scanner(scanner) => scanner.settings.problem().is_none(),
         NodeBody::Microphone(microphone) => microphone.valid(),
+        NodeBody::AudioFile(file) => file.valid(),
         NodeBody::VoiceChat(chat) => chat.valid(),
         NodeBody::StreamOut(stream) => stream.valid(),
         NodeBody::Transmit(transmit) => transmit.settings.problem().is_none(),

@@ -33,6 +33,7 @@ fn radio(device_set: u32, settings: DeviceSettings) -> Radio {
         settings,
         tunes_freely: true,
         fixed: Vec::new(),
+        sent: None,
     }
 }
 
@@ -62,7 +63,9 @@ fn heard_by(radio: &Radio, carried: &[&Placeable], decoder: &Placeable) -> bool 
         })
         .collect();
     let mut settings = radio.settings.clone();
-    if let Some(delta) = crate::planning::plan_center(&radio.capabilities, &settings, &channels) {
+    if let Some(delta) =
+        crate::planning::plan_center(&radio.capabilities, &settings, &channels, radio.sent)
+    {
         settings.merge_from(&delta);
     }
     crate::planning::hears(&radio.capabilities, &settings, 0, &decoder.settings)

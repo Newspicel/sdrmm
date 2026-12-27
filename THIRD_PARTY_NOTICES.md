@@ -4,7 +4,7 @@
 
 SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 
-## Rust crates (1414)
+## Rust crates (1422)
 
 | Component | Version | License |
 | --- | --- | --- |
@@ -321,6 +321,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [euclid](https://github.com/servo/euclid) | 0.22.14 | MIT OR Apache-2.0 |
 | [event-listener](https://github.com/smol-rs/event-listener) | 5.4.2 | Apache-2.0 OR MIT |
 | [event-listener-strategy](https://github.com/smol-rs/event-listener-strategy) | 0.5.4 | Apache-2.0 OR MIT |
+| [extended](https://github.com/depp/extended-rs) | 0.1.0 | MIT |
 | [eyeball](https://github.com/jplatte/eyeball) | 0.8.8 | MPL-2.0 |
 | [eyeball-im](https://codeberg.org/jplatte/eyeball) | 0.9.1 | MPL-2.0 |
 | [fallible-iterator](https://github.com/sfackler/rust-fallible-iterator) | 0.2.0 | MIT/Apache-2.0 |
@@ -867,6 +868,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [regalloc2](https://github.com/bytecodealliance/regalloc2) | 0.15.4 | Apache-2.0 WITH LLVM-exception |
 | [regex](https://github.com/rust-lang/regex) | 1.13.2 | MIT OR Apache-2.0 |
 | [regex-automata](https://github.com/rust-lang/regex) | 0.4.19 | MIT OR Apache-2.0 |
+| [regex-lite](https://github.com/rust-lang/regex) | 0.1.9 | MIT OR Apache-2.0 |
 | [regex-syntax](https://github.com/rust-lang/regex) | 0.8.12 | MIT OR Apache-2.0 |
 | [renderdoc-sys](https://github.com/ebkalderon/renderdoc-rs) | 1.1.0 | MIT OR Apache-2.0 |
 | [reqwest](https://github.com/seanmonstar/reqwest) | 0.12.28 | MIT OR Apache-2.0 |
@@ -1039,10 +1041,16 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [svgtypes](https://github.com/linebender/svgtypes) | 0.16.2 | Apache-2.0 OR MIT |
 | [swash](https://github.com/dfrg/swash) | 0.2.11 | Apache-2.0 OR MIT |
 | [symphonia](https://github.com/pdeljanov/Symphonia) | 0.5.5 | MPL-2.0 |
+| [symphonia](https://github.com/pdeljanov/Symphonia) | 0.6.1 | MPL-2.0 |
+| [symphonia-bundle-flac](https://github.com/pdeljanov/Symphonia) | 0.6.1 | MPL-2.0 |
 | [symphonia-bundle-mp3](https://github.com/pdeljanov/Symphonia) | 0.6.1 | MPL-2.0 |
+| [symphonia-codec-pcm](https://github.com/pdeljanov/Symphonia) | 0.6.1 | MPL-2.0 |
+| [symphonia-common](https://github.com/pdeljanov/Symphonia) | 0.6.1 | MPL-2.0 |
 | [symphonia-core](https://github.com/pdeljanov/Symphonia) | 0.5.5 | MPL-2.0 |
 | [symphonia-core](https://github.com/pdeljanov/Symphonia) | 0.6.1 | MPL-2.0 |
+| [symphonia-format-riff](https://github.com/pdeljanov/Symphonia) | 0.6.1 | MPL-2.0 |
 | [symphonia-metadata](https://github.com/pdeljanov/Symphonia) | 0.5.5 | MPL-2.0 |
+| [symphonia-metadata](https://github.com/pdeljanov/Symphonia) | 0.6.1 | MPL-2.0 |
 | [syn](https://github.com/dtolnay/syn) | 1.0.109 | MIT OR Apache-2.0 |
 | [syn](https://github.com/dtolnay/syn) | 2.0.119 | MIT OR Apache-2.0 |
 | [syn](https://github.com/dtolnay/syn) | 3.0.10 | MIT OR Apache-2.0 |

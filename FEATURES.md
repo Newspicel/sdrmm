@@ -4,8 +4,8 @@ Remove an item once it ships.
 
 ## 1. Transmit
 
-Already there: a Transmitter node armed by hand, fed by an encoder (NFM, AM, SSB voice from a
-Microphone or a channel's audio, APRS, RTTY, PSK and CW text, FT8 and FT4 messages, waveforms,
+Already there: a Transmitter node armed by hand, fed by an encoder (NFM, WFM, AM, SSB voice from a
+Microphone, an audio file or a channel's audio, APRS, RTTY, PSK and CW text, FT8 and FT4 messages, waveforms,
 ISM pulse trains, plugin encoders), by a channel's baseband or by a lane, on HackRF, AD936x/Pluto,
 Soapy and the virtual radios. Level, timeout, on-air state, occupied width, an emission mask
 readout, a PTT key and VOX included. A Transmit array steers one transmitter across a

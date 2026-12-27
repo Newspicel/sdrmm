@@ -4,7 +4,6 @@ import { choicesOf } from "./SpeakerOutputChip";
 import {
   choiceOf,
   listenerOutputOf,
-  outputMissing,
   outputOfChoice,
   serverOutputOf,
   speakerMasterOf,
@@ -15,6 +14,7 @@ import {
   withSpeakerOutput,
   withSpeakerVolume,
 } from "./speakerOutput";
+import { deviceMissing } from "./useAudioDevices";
 
 const speaker: PatchNode = {
   id: "s",
@@ -49,12 +49,12 @@ describe("speaker output", () => {
   });
 
   it("flags a saved output only once the names are known and it is gone", () => {
-    const listed = { outputs: [{ id: "a", name: "js8" }], named: true };
-    expect(outputMissing("js8", listed)).toBe(false);
-    expect(outputMissing("fldigi", listed)).toBe(true);
-    expect(outputMissing("fldigi", { outputs: [], named: false })).toBe(false);
-    expect(outputMissing("fldigi", null)).toBe(false);
-    expect(outputMissing(null, listed)).toBe(false);
+    const listed = { devices: [{ id: "a", name: "js8" }], named: true };
+    expect(deviceMissing("js8", listed)).toBe(false);
+    expect(deviceMissing("fldigi", listed)).toBe(true);
+    expect(deviceMissing("fldigi", { devices: [], named: false })).toBe(false);
+    expect(deviceMissing("fldigi", null)).toBe(false);
+    expect(deviceMissing(null, listed)).toBe(false);
   });
 
   it("tells the server apart from this machine", () => {

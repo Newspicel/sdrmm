@@ -57,7 +57,24 @@ pub(crate) struct VoiceFx {
     failed: bool,
 }
 
+/// Which of a node's sounds a chain shapes. Each keeps a chain of its own, since a chain
+/// remembers what it heard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum VoicePath {
+    /// What every listener on a wire hears.
+    Wire,
+    /// What a voice chat lets through to an encoder.
+    Air,
+}
+
 impl VoiceFx {
+    pub(crate) const fn new(stage: Stage) -> Self {
+        Self {
+            stage,
+            failed: false,
+        }
+    }
+
     /// False once the node's chain is off.
     pub(crate) fn run(&mut self, pcm: &mut [f32]) -> bool {
         match self.stage.prepare(1, ClickProfile::default()) {
@@ -77,13 +94,12 @@ struct VoiceStream {
     audio_tx: broadcast::Sender<AudioPacket>,
     next_frame: u64,
     recordings: Vec<VoiceRecording>,
-    fx: Option<VoiceFx>,
     /// Ends on its own once `pcm_tx` drops.
     _encoder: Writer,
 }
 
 impl VoiceStream {
-    fn open(stage: Option<Stage>) -> Result<Self, EngineError> {
+    fn open() -> Result<Self, EngineError> {
         let (pcm_tx, pcm_rx) = broadcast::channel(VOICE_QUEUE);
         let (audio_tx, _) = broadcast::channel(AUDIO_CHANNEL_CAP);
         let encoder = spawn_encoder(1, pcm_rx, audio_tx.clone())?;
@@ -92,7 +108,6 @@ impl VoiceStream {
             audio_tx,
             next_frame: 0,
             recordings: Vec::new(),
-            fx: stage.map(voice_fx),
             _encoder: encoder,
         })
     }
@@ -110,25 +125,14 @@ impl VoiceStream {
 #[derive(Default)]
 pub(crate) struct VoiceHub {
     streams: HashMap<String, VoiceStream>,
-}
-
-fn voice_fx(stage: Stage) -> VoiceFx {
-    VoiceFx {
-        stage,
-        failed: false,
-    }
+    fx: HashMap<(String, VoicePath), VoiceFx>,
 }
 
 impl VoiceHub {
-    /// `node`'s stream, opened with `stage` as its Audio FX when it was not running.
-    fn stream(
-        &mut self,
-        node: &str,
-        stage: Option<Stage>,
-    ) -> Result<&mut VoiceStream, EngineError> {
+    /// `node`'s stream, opened when it was not running.
+    fn stream(&mut self, node: &str) -> Result<&mut VoiceStream, EngineError> {
         if !self.streams.contains_key(node) {
-            self.streams
-                .insert(node.to_owned(), VoiceStream::open(stage)?);
+            self.streams.insert(node.to_owned(), VoiceStream::open()?);
         }
         self.streams
             .get_mut(node)
@@ -138,35 +142,24 @@ impl VoiceHub {
     pub(crate) fn subscribe_pcm(
         &mut self,
         node: &str,
-        stage: Option<Stage>,
     ) -> Result<broadcast::Receiver<PcmBlock>, EngineError> {
-        Ok(self.stream(node, stage)?.pcm_tx.subscribe())
+        Ok(self.stream(node)?.pcm_tx.subscribe())
     }
 
     pub(crate) fn subscribe_audio(
         &mut self,
         node: &str,
-        stage: Option<Stage>,
     ) -> Result<broadcast::Receiver<AudioPacket>, EngineError> {
-        Ok(self.stream(node, stage)?.audio_tx.subscribe())
+        Ok(self.stream(node)?.audio_tx.subscribe())
     }
 
-    /// Runs a running voice through the chain its node just switched on.
-    pub(crate) fn attach_fx(&mut self, node: &str, stage: Option<Stage>) {
-        if let (Some(stream), Some(stage)) = (self.streams.get_mut(node), stage) {
-            stream.fx = Some(voice_fx(stage));
-        }
+    pub(crate) fn take_fx(&mut self, node: &str, path: VoicePath) -> Option<VoiceFx> {
+        self.fx.remove(&(node.to_owned(), path))
     }
 
-    pub(crate) fn take_fx(&mut self, node: &str) -> Option<VoiceFx> {
-        self.streams.get_mut(node)?.fx.take()
-    }
-
-    /// Hands back a chain taken to run, unless a newer one came on meanwhile.
-    pub(crate) fn restore_fx(&mut self, node: &str, fx: VoiceFx) {
-        if let Some(stream) = self.streams.get_mut(node) {
-            stream.fx.get_or_insert(fx);
-        }
+    /// Hands back a chain taken to run.
+    pub(crate) fn restore_fx(&mut self, node: &str, path: VoicePath, fx: VoiceFx) {
+        self.fx.insert((node.to_owned(), path), fx);
     }
 
     /// Hands one mono 48 kHz frame to whoever listens to `node`; a voice nobody listens to
@@ -207,7 +200,6 @@ impl VoiceHub {
         voice: &str,
         recorder: &str,
         armed: VoiceArm,
-        stage: Option<Stage>,
     ) -> Result<AudioRecordingStatus, (EngineError, Box<VoiceArm>)> {
         if self.records(voice, recorder) {
             return Err((
@@ -215,7 +207,7 @@ impl VoiceHub {
                 Box::new(armed),
             ));
         }
-        match self.stream(voice, stage) {
+        match self.stream(voice) {
             Ok(stream) => {
                 let (tap, take) = armed.commit();
                 let recording = VoiceRecording {
@@ -256,6 +248,7 @@ impl VoiceHub {
     /// Closes the voices of nodes no longer in the patch; their listeners see the end and their
     /// takes come back to be finished.
     pub(crate) fn retain(&mut self, nodes: &HashSet<String>) -> Vec<VoiceRecording> {
+        self.fx.retain(|(node, _), _| nodes.contains(node));
         let gone: Vec<String> = self
             .streams
             .keys()
@@ -321,8 +314,7 @@ impl crate::Engine {
         voice: &str,
         armed: VoiceArm,
     ) -> Result<AudioRecordingStatus, EngineError> {
-        let stage = self.fx_hub().stage(voice);
-        let recorded = self.voices().record(voice, recorder, armed, stage);
+        let recorded = self.voices().record(voice, recorder, armed);
         recorded.map_err(|(error, _refused)| error)
     }
 
@@ -371,7 +363,7 @@ mod tests {
     #[test]
     fn a_listener_hears_what_the_voice_says_in_order() {
         let mut hub = VoiceHub::default();
-        let mut heard = hub.subscribe_pcm("mic", None).expect("opens");
+        let mut heard = hub.subscribe_pcm("mic").expect("opens");
         hub.speak("mic", &[0.5; 960]);
         hub.speak("mic", &[0.25; 960]);
         let first = heard.try_recv().expect("first frame");
@@ -390,7 +382,7 @@ mod tests {
     #[test]
     fn a_removed_voice_closes_its_listeners() {
         let mut hub = VoiceHub::default();
-        let mut heard = hub.subscribe_pcm("mic", None).expect("opens");
+        let mut heard = hub.subscribe_pcm("mic").expect("opens");
         hub.retain(&HashSet::new());
         assert!(matches!(
             heard.try_recv(),
@@ -522,8 +514,7 @@ mod tests {
     fn a_voice_is_heard_through_its_node_s_audio_fx() {
         let engine = crate::Engine::new(None);
         engine.set_audio_fx("mic", highpass()).expect("valid");
-        let stage = engine.fx_hub().stage("mic");
-        let mut heard = engine.voices().subscribe_pcm("mic", stage).expect("opens");
+        let mut heard = engine.voices().subscribe_pcm("mic").expect("opens");
         assert!(
             heard_hum(&engine, &mut heard) < 0.05,
             "the highpass let the hum through"
@@ -531,9 +522,23 @@ mod tests {
     }
 
     #[test]
+    fn a_voice_only_an_encoder_takes_comes_back_through_its_audio_fx() {
+        let engine = crate::Engine::new(None);
+        engine.set_audio_fx("mic", highpass()).expect("valid");
+        for shape in [crate::Engine::speak_voice, crate::Engine::shape_air] {
+            let mut last = Vec::new();
+            for _ in 0..10 {
+                last = shape(&engine, "mic", &hum()).into_owned();
+            }
+            let level = (last.iter().map(|x| x * x).sum::<f32>() / last.len() as f32).sqrt();
+            assert!(level < 0.05, "the hum came back at {level}");
+        }
+    }
+
+    #[test]
     fn a_running_voice_follows_its_chain_on_and_off() {
         let engine = crate::Engine::new(None);
-        let mut heard = engine.voices().subscribe_pcm("mic", None).expect("opens");
+        let mut heard = engine.voices().subscribe_pcm("mic").expect("opens");
         assert!(heard_hum(&engine, &mut heard) > 0.15);
         engine.set_audio_fx("mic", highpass()).expect("valid");
         assert!(
@@ -550,7 +555,7 @@ mod tests {
     #[test]
     fn a_voice_reaches_the_browser_as_opus() {
         let mut hub = VoiceHub::default();
-        let mut packets = hub.subscribe_audio("chat", None).expect("opens");
+        let mut packets = hub.subscribe_audio("chat").expect("opens");
         hub.speak("chat", &[0.1; 960]);
         let packet = packets.blocking_recv().expect("one opus frame");
         assert_eq!((packet.channels, packet.timestamp), (1, 0));

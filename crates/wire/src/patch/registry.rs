@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     aim::AimNode,
+    audio_file::AudioFileNode,
     channel::{ChannelDescriptor, DecoderFamily, SettingField},
     control::ControlVerb,
     decode::{Capability, EventKind, EventKindEntry, KindSet},
@@ -611,6 +612,10 @@ nodes! {
                 "Your voice on the air", Role::Plain, Face::fit(300), [
                 audio_out(VOICE),
             ]),
+            (AudioFile(AudioFileNode), "audio_file", Source, "Audio file",
+                "Plays a sound file", Role::Plain, Face::fit(320), [
+                audio_out(VOICE),
+            ]),
             (Encoder(EncoderNode), "encoder", Encoder, "Encoder",
                 "Turns audio or a message into a signal", Role::Plain, Face::fit(320).dial(), [
                 audio_in(ANY_AUDIO).noted("Voice for an analog mode"),
@@ -698,6 +703,7 @@ impl NodeBody {
             Self::Channel(node) => Some(&node.audio),
             Self::Trunk(node) => Some(&node.audio),
             Self::Microphone(node) => Some(&node.audio),
+            Self::AudioFile(node) => Some(&node.audio),
             Self::VoiceChat(node) => Some(&node.audio),
             _ => None,
         }

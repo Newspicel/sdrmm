@@ -1,13 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import {
-  type AudioOutputs,
-  listOutputs,
-  onOutputsChanged,
-  outputsSupported,
-} from "../../lib/audio/outputs";
 import type { PatchNode, SpeakerOutput } from "../../lib/types";
 
-export const SYSTEM_OUTPUT = "System";
 export const SERVER_OUTPUT = "Server";
 
 /** The system output as a choice; every other choice is its output as JSON, so never empty. */
@@ -70,35 +62,4 @@ export function outputOfChoice(choice: string): SpeakerOutput | null {
 
 export function serverLabel(name: string | null): string {
   return name === null ? SERVER_OUTPUT : `${SERVER_OUTPUT}: ${name}`;
-}
-
-export function outputMissing(output: string | null, listed: AudioOutputs | null): boolean {
-  return (
-    output !== null &&
-    listed !== null &&
-    listed.named &&
-    !listed.outputs.some((candidate) => candidate.name === output)
-  );
-}
-
-export interface ListedOutputs {
-  readonly listed: AudioOutputs | null;
-  readonly refresh: () => void;
-}
-
-export function useAudioOutputs(): ListedOutputs {
-  const [listed, setListed] = useState<AudioOutputs | null>(null);
-  const refresh = useCallback(() => {
-    if (!outputsSupported()) {
-      return;
-    }
-    listOutputs()
-      .then(setListed)
-      .catch((err: unknown) => console.error("listing audio outputs failed:", err));
-  }, []);
-  useEffect(() => {
-    refresh();
-    return onOutputsChanged(refresh);
-  }, [refresh]);
-  return { listed, refresh };
 }

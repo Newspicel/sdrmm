@@ -1,25 +1,21 @@
 import { useQuery } from "@tanstack/react-query";
-import { Button } from "../../components/BaseControls";
-import { BTN } from "../../components/controls";
 import { ChoiceChip } from "../../components/face/Chips";
-import { SettingRow } from "../../components/Settings";
 import { serverOutputsQuery } from "../../lib/api";
-import { outputsSupported, revealOutputNames } from "../../lib/audio/outputs";
+import { outputsSupported } from "../../lib/audio/devices";
 import type { PatchNode, SpeakerOutput } from "../../lib/types";
 import { useWorkspaceNow } from "../context";
 import { patchNode } from "../graph";
+import { DeviceNamesRow } from "./DeviceNamesRow";
 import {
   choiceOf,
   listenerOutputOf,
-  outputMissing,
   outputOfChoice,
-  SYSTEM_OUTPUT,
   serverLabel,
   serverOutputOf,
   speakerOutputOf,
-  useAudioOutputs,
   withSpeakerOutput,
 } from "./speakerOutput";
+import { deviceMissing, SYSTEM_DEVICE, useAudioDevices } from "./useAudioDevices";
 
 const TITLE = "Where this speaker plays. Server plays on the server's sound card";
 
@@ -35,7 +31,7 @@ export function choicesOf(
   missing: boolean,
 ): Choice[] {
   const choices: Choice[] = [
-    { value: choiceOf(null), label: SYSTEM_OUTPUT },
+    { value: choiceOf(null), label: SYSTEM_DEVICE },
     ...listener.map((name) => ({ value: choiceOf(name), label: name })),
   ];
   if (server !== null) {
@@ -64,14 +60,14 @@ function titleOf(output: SpeakerOutput | null, missing: boolean, serverError: st
 
 export function SpeakerOutputChip({ node }: { node: PatchNode }) {
   const now = useWorkspaceNow();
-  const { listed, refresh } = useAudioOutputs();
+  const { listed, refresh } = useAudioDevices("audiooutput");
   const served = useQuery(serverOutputsQuery());
   const output = speakerOutputOf(node);
   const server = served.data?.outputs ?? null;
   const serverName = serverOutputOf(output);
   const missing =
     serverName === undefined
-      ? outputMissing(listenerOutputOf(output), listed)
+      ? deviceMissing(listenerOutputOf(output), listed)
       : serverName !== null && server !== null && !server.includes(serverName);
   const pick = (next: string) => {
     now().edit((snapshot) => ({
@@ -81,7 +77,7 @@ export function SpeakerOutputChip({ node }: { node: PatchNode }) {
       ),
     }));
   };
-  const names = listed?.outputs.map((candidate) => candidate.name) ?? [];
+  const names = listed?.devices.map((candidate) => candidate.name) ?? [];
   const serverError = served.error === null ? null : served.error.message;
   return (
     <>
@@ -95,22 +91,7 @@ export function SpeakerOutputChip({ node }: { node: PatchNode }) {
         disabled={!outputsSupported() && server === null}
         onChange={pick}
       />
-      {listed !== null && !listed.named && (
-        <SettingRow label="Names">
-          <Button
-            type="button"
-            className={BTN}
-            title="The browser names devices once the page may use the microphone"
-            onClick={() => {
-              revealOutputNames()
-                .then(refresh)
-                .catch((err: unknown) => console.error("naming audio outputs failed:", err));
-            }}
-          >
-            Show
-          </Button>
-        </SettingRow>
-      )}
+      <DeviceNamesRow listed={listed} refresh={refresh} />
     </>
   );
 }

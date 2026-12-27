@@ -10,26 +10,26 @@ use axum::{
 };
 use sdrmm_engine::EngineError;
 use sdrmm_recorder::{
-    AUDIO_SUFFIX, Export, ExportKind, SigmfError, Stored, read_audio_info, scan_audio, scan_library,
+    Export, ExportKind, SigmfError, Stored, read_audio_info, scan_audio, scan_library,
 };
 use sdrmm_tools::ToolError;
 use sdrmm_wire::{
-    AboutResponse, ApiError, ApplyTemplateRequest, AudioRecordingInfo, AudioRecordingsResponse,
-    AuthInfo, BandPlan, BandRegionMatch, BandRegionsResponse, Bookmark, CapturedImagesQuery,
-    CapturedImagesResponse, ChannelSettings, ChannelTypesResponse, ClientCommand, ClientsResponse,
-    CreateBookmarkRequest, CreatePresetRequest, CreateTestWorkspacesRequest,
-    CreateWorkspaceRequest, CreatedRowId, DecoderLogEntry, DecoderLogGroupsResponse,
-    DecoderLogQuery, DecoderLogResponse, DeletedCount, DeviceInfo, DeviceSettings, DevicesResponse,
-    DfFusionView, DiagnosticsReport, DoctorReport, EncoderTypesResponse, ErrorCode,
-    ExamplesResponse, ExportFormat, IonosondeReport, LessonsResponse, LicenseTextResponse,
-    LocateQuery, LogGroupKey, MAX_RECORDING_UPLOAD_BYTES, MAX_SATELLITE_QUERY_LEN, NodeBody,
-    PRESET_SNAPSHOT_VERSION, PatchApplyReport, PatchCatalog, PatchChannelRequest, PatchGraph,
-    PresetDevice, PresetInfo, PresetSnapshot, RecordingAnnotation, RecordingDownloadQuery,
-    RecordingFormat, RecordingInfo, RecordingUpload, RecordingsResponse, SatelliteCatalogQuery,
-    SatelliteCatalogResponse, SaveRadioRequest, SavedRadio, ScannerStatus, SerialDevicesResponse,
-    ServerEvent, ServerStatus, StateScope, StateSnapshot, TemplateInfo, TemplatesResponse,
-    ToolRequest, ToolResponse, ToolsResponse, TransmittersResponse, TransportInfo,
-    UpdateWorkspaceRequest, WorkspaceDetail, WorkspaceExport, WorkspaceSnapshot,
+    AboutResponse, ApiError, ApplyTemplateRequest, AudioRecordingInfo, AudioRecordingUpload,
+    AudioRecordingsResponse, AuthInfo, BandPlan, BandRegionMatch, BandRegionsResponse, Bookmark,
+    CapturedImagesQuery, CapturedImagesResponse, ChannelSettings, ChannelTypesResponse,
+    ClientCommand, ClientsResponse, CreateBookmarkRequest, CreatePresetRequest,
+    CreateTestWorkspacesRequest, CreateWorkspaceRequest, CreatedRowId, DecoderLogEntry,
+    DecoderLogGroupsResponse, DecoderLogQuery, DecoderLogResponse, DeletedCount, DeviceInfo,
+    DeviceSettings, DevicesResponse, DfFusionView, DiagnosticsReport, DoctorReport,
+    EncoderTypesResponse, ErrorCode, ExamplesResponse, ExportFormat, IonosondeReport,
+    LessonsResponse, LicenseTextResponse, LocateQuery, LogGroupKey, MAX_RECORDING_UPLOAD_BYTES,
+    MAX_SATELLITE_QUERY_LEN, NodeBody, PRESET_SNAPSHOT_VERSION, PatchApplyReport, PatchCatalog,
+    PatchChannelRequest, PatchGraph, PresetDevice, PresetInfo, PresetSnapshot, RecordingAnnotation,
+    RecordingDownloadQuery, RecordingFormat, RecordingInfo, RecordingUpload, RecordingsResponse,
+    SatelliteCatalogQuery, SatelliteCatalogResponse, SaveRadioRequest, SavedRadio, ScannerStatus,
+    SerialDevicesResponse, ServerEvent, ServerStatus, StateScope, StateSnapshot, TemplateInfo,
+    TemplatesResponse, ToolRequest, ToolResponse, ToolsResponse, TransmittersResponse,
+    TransportInfo, UpdateWorkspaceRequest, WorkspaceDetail, WorkspaceExport, WorkspaceSnapshot,
     WorkspacesResponse, WriteSerialRequest, WrittenSerial,
 };
 use utoipa::OpenApi;
@@ -67,8 +67,9 @@ mod workspaces;
 pub(crate) use actions::{Tuner, act, controlled, tune_node};
 use audio_recordings::{
     __path_delete_audio_recording, __path_download_audio_recording, __path_list_audio_recordings,
-    __path_play_audio_recording, __path_reveal_audio_recording, delete_audio_recording,
-    download_audio_recording, list_audio_recordings, play_audio_recording, reveal_audio_recording,
+    __path_play_audio_recording, __path_reveal_audio_recording, __path_upload_audio_recording,
+    delete_audio_recording, download_audio_recording, list_audio_recordings, play_audio_recording,
+    reveal_audio_recording, upload_audio_recording,
 };
 use cps::{
     __path_cancel_cps_job, __path_convert_cps_codeplug, __path_create_cps_codeplug,
@@ -494,13 +495,13 @@ pub(crate) fn openapi_router() -> OpenApiRouter<AppState> {
         .routes(routes!(delete_bookmark))
         .routes(routes!(list_saved_radios, save_radio))
         .routes(routes!(delete_saved_radio))
-        .routes(routes!(list_audio_recordings))
         .routes(routes!(download_audio_recording))
         .routes(routes!(play_audio_recording, delete_audio_recording))
         .routes(routes!(reveal_audio_recording))
         .merge(
             OpenApiRouter::new()
                 .routes(routes!(list_recordings, upload_recording))
+                .routes(routes!(list_audio_recordings, upload_audio_recording))
                 .layer(DefaultBodyLimit::max(upload_limit())),
         )
         .routes(routes!(delete_recording))

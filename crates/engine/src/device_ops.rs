@@ -13,7 +13,7 @@ use sdrmm_wire::{
 use crate::{
     ChannelMedia, DEFAULT_CENTER_HZ, DeviceSetState, Engine, EngineError, FaultGate, Inner,
     RatePatchGuard, RebuildEntry, dc_block, fault_kind, hotplug, ids_of, lock_runtime, nodes_of,
-    planning::{plan_center, validate_streams},
+    planning::{Span, plan_center, validate_streams},
     reattach::{OTHER_RATE, Takeover},
     refusal,
     runtime::{CaptureRuntime, DeviceRuntime, ring_capacity, spectrum_size},
@@ -980,7 +980,12 @@ impl Engine {
     }
 
     pub(crate) fn settle_tuning(&self, ds: u32) -> bool {
-        let Some(delta) = self.auto_center(ds) else {
+        self.settle_tuning_for(ds, None)
+    }
+
+    /// Settles the radio with a transmitter about to arm, which sends from `arming`.
+    pub(crate) fn settle_tuning_for(&self, ds: u32, arming: Option<Span>) -> bool {
+        let Some(delta) = self.auto_center(ds, arming) else {
             return false;
         };
         match self.patch_device_from(ds, delta) {
@@ -992,7 +997,7 @@ impl Engine {
         }
     }
 
-    fn auto_center(&self, ds: u32) -> Option<DeviceSettings> {
+    fn auto_center(&self, ds: u32, arming: Option<Span>) -> Option<DeviceSettings> {
         let inner = self.lock();
         let state = inner.device_sets.get(&ds)?;
         if !state.tunes_freely() {
@@ -1000,7 +1005,12 @@ impl Engine {
         }
         let mut channels = state.channels.clone();
         channels.extend(state.scan_edges());
-        plan_center(&state.capabilities, &state.settings, &channels)
+        plan_center(
+            &state.capabilities,
+            &state.settings,
+            &channels,
+            arming.or_else(|| state.sent_span(ds)),
+        )
     }
 
     pub(crate) fn patch_device_from(

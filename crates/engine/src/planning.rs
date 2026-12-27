@@ -222,7 +222,8 @@ pub(crate) fn validate_streams(
 
 const SPAN_EPSILON_HZ: f64 = 1e-6;
 
-type Span = (f64, f64);
+/// The lowest and highest centre that carries a signal.
+pub(crate) type Span = (f64, f64);
 
 fn frequency_key(hz: f64) -> u64 {
     let bits = hz.to_bits();
@@ -374,14 +375,14 @@ fn best_center_hz(
     capabilities: &Capabilities,
     settings: &DeviceSettings,
     stream: u32,
-    channels: &[ChannelInfo],
+    (channels, sent): (&[ChannelInfo], Option<Span>),
     current_hz: f64,
 ) -> Option<f64> {
     best_center_in(
         capabilities,
         settings,
         stream,
-        channels,
+        (channels, sent),
         (current_hz, sample_rate_of(settings)),
     )
 }
@@ -390,12 +391,13 @@ pub(crate) fn best_center_in(
     capabilities: &Capabilities,
     settings: &DeviceSettings,
     stream: u32,
-    channels: &[ChannelInfo],
+    (channels, sent): (&[ChannelInfo], Option<Span>),
     (current_hz, rate): (f64, f64),
 ) -> Option<f64> {
     let spans: Vec<Span> = channels
         .iter()
         .filter_map(|channel| feasible_span(channel, rate))
+        .chain(sent)
         .collect();
     if spans.is_empty() {
         return None;
@@ -440,10 +442,13 @@ pub(crate) fn best_center_in(
         })
 }
 
+/// Where the radio's centre has to move to carry the most of `channels` and, within `sent`, its
+/// transmitter, which sends from the first stream's centre.
 pub(crate) fn plan_center(
     capabilities: &Capabilities,
     settings: &DeviceSettings,
     channels: &[ChannelInfo],
+    sent: Option<Span>,
 ) -> Option<DeviceSettings> {
     let scope = capabilities.per_stream;
     if !scope.tuning {
@@ -451,7 +456,7 @@ pub(crate) fn plan_center(
             return None;
         }
         let current_hz = center_of(settings, 0, scope);
-        let center_hz = best_center_hz(capabilities, settings, 0, channels, current_hz)?;
+        let center_hz = best_center_hz(capabilities, settings, 0, (channels, sent), current_hz)?;
         return (center_hz != current_hz).then(|| DeviceSettings {
             center_hz: Some(center_hz),
             ..DeviceSettings::default()
@@ -468,8 +473,13 @@ pub(crate) fn plan_center(
             .cloned()
             .collect();
         let current_hz = center_of(settings, stream, scope);
-        let Some(center_hz) = best_center_hz(capabilities, settings, stream, &heard, current_hz)
-        else {
+        let Some(center_hz) = best_center_hz(
+            capabilities,
+            settings,
+            stream,
+            (&heard, sent.filter(|_| stream == 0)),
+            current_hz,
+        ) else {
             continue;
         };
         if center_hz != current_hz {

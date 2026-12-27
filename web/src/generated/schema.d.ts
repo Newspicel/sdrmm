@@ -173,7 +173,7 @@ export interface paths {
         };
         get: operations["list_audio_recordings"];
         put?: never;
-        post?: never;
+        post: operations["upload_audio_recording"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2681,6 +2681,59 @@ export interface components {
         };
         /** @enum {string} */
         AudioAgcMode: "off" | "slow" | "medium" | "fast";
+        /** @description Plays a file of the audio library onto its wires. */
+        AudioFileNode: {
+            /**
+             * @default {
+             *       "agc": "off",
+             *       "auto_notch": false,
+             *       "click_removal": {
+             *         "enabled": false,
+             *         "threshold": 6
+             *       },
+             *       "denoise": {
+             *         "enabled": false,
+             *         "mode": "spectral",
+             *         "model": "dpdfnet2_8khz",
+             *         "strength": 0.5
+             *       },
+             *       "filter": {
+             *         "enabled": false,
+             *         "high_hz": 3000,
+             *         "low_hz": 300
+             *       },
+             *       "notches": [],
+             *       "peak": {
+             *         "enabled": false,
+             *         "freq_hz": 700,
+             *         "gain_db": 12,
+             *         "width_hz": 100
+             *       }
+             *     }
+             */
+            audio: components["schemas"]["AudioProcessing"];
+            /**
+             * @description The file by name, None until one is picked.
+             * @default null
+             */
+            file: string | null;
+            /**
+             * @description Starts over at the end instead of stopping.
+             * @default false
+             */
+            looping: boolean;
+        };
+        /** @description What an Audio file node plays now. */
+        AudioFileStatus: {
+            error?: string | null;
+            node: string;
+            playback?: components["schemas"]["PlaybackStatus"] | null;
+            /**
+             * Format: int32
+             * @description Frames a second of the open file, 0 while none is open.
+             */
+            sample_rate: number;
+        };
         AudioFilterSettings: {
             enabled?: boolean;
             /** Format: double */
@@ -2738,6 +2791,10 @@ export interface components {
             fx?: string | null;
             node: string;
             started_at: string;
+        };
+        AudioRecordingUpload: {
+            /** Format: binary */
+            file: string;
         };
         AuthInfo: {
             /** @description The server offers sign-in with an identity provider. */
@@ -5025,6 +5082,11 @@ export interface components {
              * @description How long the voice key stays open after the level falls.
              */
             hang_ms: number;
+            /**
+             * @description The microphone by name, None for the system default. A browser salts device ids per
+             *     origin, so a name is what lasts.
+             */
+            input?: string | null;
             /** @description What keys the microphone: the key, the voice, or nothing. */
             send: components["schemas"]["SendMode"];
             /**
@@ -5675,6 +5737,10 @@ export interface components {
             /** @enum {string} */
             kind: "microphone";
         } | {
+            data: components["schemas"]["AudioFileNode"];
+            /** @enum {string} */
+            kind: "audio_file";
+        } | {
             data: components["schemas"]["EncoderNode"];
             /** @enum {string} */
             kind: "encoder";
@@ -5702,7 +5768,7 @@ export interface components {
         /** @enum {string} */
         NodeCategory: "source" | "channel" | "encoder" | "tool" | "output";
         /** @enum {string} */
-        NodeKind: "device" | "gps" | "array" | "channel" | "scope" | "speaker" | "map" | "signal_map" | "propagation" | "readout" | "decoder_log" | "spectrum_monitor" | "trunk" | "event_filter" | "event_output" | "video" | "recorder" | "audio_recorder" | "network_export" | "stream_out" | "export" | "scanner" | "hunt" | "schedule" | "satellite" | "rotator" | "aim" | "sky_scan" | "star_tracker" | "spectrometer" | "sky_map" | "processor" | "triangulation" | "microphone" | "encoder" | "transmit" | "transmit_array" | "transcriber" | "note" | "voice_chat";
+        NodeKind: "device" | "gps" | "array" | "channel" | "scope" | "speaker" | "map" | "signal_map" | "propagation" | "readout" | "decoder_log" | "spectrum_monitor" | "trunk" | "event_filter" | "event_output" | "video" | "recorder" | "audio_recorder" | "network_export" | "stream_out" | "export" | "scanner" | "hunt" | "schedule" | "satellite" | "rotator" | "aim" | "sky_scan" | "star_tracker" | "spectrometer" | "sky_map" | "processor" | "triangulation" | "microphone" | "audio_file" | "encoder" | "transmit" | "transmit_array" | "transcriber" | "note" | "voice_chat";
         NodeProblem: {
             node: string;
             source: components["schemas"]["ProblemSource"];
@@ -7267,6 +7333,12 @@ export interface components {
             };
             /** @enum {string} */
             type: "SpectrometerUpdate";
+        } | {
+            data: {
+                status: components["schemas"]["AudioFileStatus"];
+            };
+            /** @enum {string} */
+            type: "AudioFileUpdate";
         } | {
             data: {
                 status: components["schemas"]["SkyMapStatus"];
@@ -9726,6 +9798,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AudioRecordingsResponse"];
+                };
+            };
+        };
+    };
+    upload_audio_recording: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["AudioRecordingUpload"];
+            };
+        };
+        responses: {
+            /** @description The uploaded sound, now a WAV of the library */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudioRecordingInfo"];
+                };
+            };
+            /** @description Not a WAV, MP3 or FLAC file with sound in it */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Larger than a recording may be */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description This server keeps no recording library */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

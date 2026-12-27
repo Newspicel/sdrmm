@@ -8,7 +8,9 @@ import { type MicrophoneOptions, useMicrophone } from "./useMicrophone";
 
 type OnFrame = (frame: Float32Array, peak: number) => void;
 
-const startCapture = vi.hoisted(() => vi.fn<(onFrame: OnFrame) => Promise<Capture>>());
+const startCapture = vi.hoisted(() =>
+  vi.fn<(onFrame: OnFrame, input: string | null) => Promise<Capture>>(),
+);
 vi.mock("../../lib/microphoneCapture", () => ({ startCapture }));
 
 interface Opened {
@@ -28,7 +30,7 @@ function opens(): Opened[] {
 }
 
 function options(send: SendMode, over: Partial<MicrophoneOptions> = {}): MicrophoneOptions {
-  return { send, heard: true, held: false, ...over };
+  return { input: null, send, heard: true, held: false, ...over };
 }
 
 function microphone(initial: MicrophoneOptions) {
@@ -116,6 +118,14 @@ describe("useMicrophone", () => {
     await hook.rerender(options("continuous"));
     expect(opened).toHaveLength(1);
     expect(hook.current).toMatchObject({ error: null, live: true });
+  });
+
+  it("opens the other microphone when the picked one changes", async () => {
+    const opened = opens();
+    const { hook } = await microphone(options("continuous"));
+    await hook.rerender(options("continuous", { input: "Headset" }));
+    expect(opened[0]?.stop).toHaveBeenCalledOnce();
+    expect(startCapture.mock.calls.map(([, input]) => input)).toEqual([null, "Headset"]);
   });
 
   it("stops a microphone that opens after the key lifted", async () => {

@@ -82,6 +82,10 @@ pub struct EncoderNode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(from = "MicrophoneSaved")]
 pub struct MicrophoneNode {
+    /// The microphone by name, None for the system default. A browser salts device ids per
+    /// origin, so a name is what lasts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
     /// What keys the microphone: the key, the voice, or nothing.
     pub send: SendMode,
     /// Peak level, in dB below full scale, that opens the voice key.
@@ -112,6 +116,9 @@ impl MicrophoneNode {
     #[must_use]
     pub fn valid(&self) -> bool {
         self.gate().valid()
+            && self.input.as_ref().is_none_or(|name| {
+                !name.is_empty() && name.chars().count() <= crate::MAX_AUDIO_DEVICE_LEN
+            })
     }
 }
 
@@ -119,6 +126,7 @@ impl MicrophoneNode {
 #[derive(Deserialize)]
 #[serde(default)]
 struct MicrophoneSaved {
+    input: Option<String>,
     send: Option<SendMode>,
     vox: Option<bool>,
     threshold_db: f64,
@@ -129,6 +137,7 @@ struct MicrophoneSaved {
 impl Default for MicrophoneSaved {
     fn default() -> Self {
         Self {
+            input: None,
             send: None,
             vox: None,
             threshold_db: DEFAULT_VOX_THRESHOLD_DB,
@@ -145,6 +154,7 @@ impl From<MicrophoneSaved> for MicrophoneNode {
             _ => SendMode::PushToTalk,
         });
         Self {
+            input: saved.input,
             send,
             threshold_db: saved.threshold_db,
             hang_ms: saved.hang_ms,
@@ -329,9 +339,27 @@ mod tests {
                 hang_ms: MAX_VOX_HANG_MS + 1,
                 ..MicrophoneNode::default()
             },
+            MicrophoneNode {
+                input: Some(String::new()),
+                ..MicrophoneNode::default()
+            },
+            MicrophoneNode {
+                input: Some("x".repeat(crate::MAX_AUDIO_DEVICE_LEN + 1)),
+                ..MicrophoneNode::default()
+            },
         ] {
             assert!(!bad.valid(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_microphone_keeps_the_input_it_was_given() {
+        let node: MicrophoneNode =
+            serde_json::from_str(r#"{"input": "USB microphone"}"#).expect("json");
+        assert!(node.valid());
+        assert_eq!(node.input.as_deref(), Some("USB microphone"));
+        let saved = serde_json::to_value(&node).expect("json");
+        assert_eq!(saved["input"], "USB microphone");
     }
 
     #[test]

@@ -4,7 +4,7 @@ use sdrmm_wire::{Capabilities, ChannelInfo, ChannelSettings, DeviceSettings, Pla
 
 use crate::{
     Engine,
-    planning::{hears, plan_center},
+    planning::{Span, hears, plan_center},
 };
 
 mod coverage;
@@ -48,6 +48,8 @@ pub(crate) struct Radio {
     pub settings: DeviceSettings,
     pub tunes_freely: bool,
     pub fixed: Vec<ChannelInfo>,
+    /// The centres its transmitter can send from.
+    pub sent: Option<Span>,
 }
 
 impl Radio {
@@ -58,7 +60,7 @@ impl Radio {
     fn settled(&self, carried: &[ChannelInfo]) -> DeviceSettings {
         let mut settings = self.settings.clone();
         if self.tunes_freely
-            && let Some(delta) = plan_center(&self.capabilities, &settings, carried)
+            && let Some(delta) = plan_center(&self.capabilities, &settings, carried, self.sent)
         {
             settings.merge_from(&delta);
         }
@@ -109,6 +111,7 @@ impl Engine {
                         })
                         .cloned()
                         .collect(),
+                    sent: state.sent_span(*id),
                 })
                 .collect()
         };

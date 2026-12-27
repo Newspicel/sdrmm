@@ -264,6 +264,9 @@ pub enum ServerEvent {
     SpectrometerUpdate {
         status: Box<crate::spectrometer::SpectrometerStatus>,
     },
+    AudioFileUpdate {
+        status: Box<crate::audio_file::AudioFileStatus>,
+    },
     SkyMapUpdate {
         status: Box<crate::sky_map::SkyMapStatus>,
     },

@@ -33,10 +33,14 @@ impl Modulator for Carrier {
 }
 
 fn run() -> Run {
+    run_at(RATE, Carrier::default())
+}
+
+fn run_at(rate: f64, carrier: Carrier) -> Run {
     Run::new(
-        Box::new(Carrier::default()),
+        Box::new(carrier),
         &crate::encoders::EncodedBand {
-            rate: RATE,
+            rate,
             width_hz: 0.0,
             mask: sdrmm_decoder::encoder::generic_mask(1.0),
             streams: 1,
@@ -111,10 +115,37 @@ fn audio_that_arrives_late_is_bridged_with_silence() {
     let now = run.started;
     run.obey(Command::Payload(TxPayload::Audio(vec![0.0; 4_800])), now);
     run.release_audio(now);
-    run.voiced = 0;
+    run.voiced = 0.0;
     run.bridge(960, now + HANG);
-    assert_eq!(run.voiced, 960, "a short gap is covered");
-    run.voiced = 0;
+    assert_eq!(run.voiced as i64, 960, "a short gap is covered");
+    run.voiced = 0.0;
     run.bridge(960, now + HANG + TICK);
-    assert_eq!(run.voiced, 0, "a gap past the hang time ends the burst");
+    assert_eq!(
+        run.voiced as i64, 0,
+        "a gap past the hang time ends the burst"
+    );
+}
+
+#[test]
+fn audio_keeps_its_own_clock_under_a_faster_baseband() {
+    const RAISE: usize = 5;
+    let carrier = Carrier::default();
+    let queued = carrier.left.clone();
+    let mut run = run_at(RATE * RAISE as f64, carrier);
+    let now = run.started;
+    let prefill = (PREFILL_S * RATE) as usize;
+    run.obey(
+        Command::Payload(TxPayload::Audio(vec![0.0; prefill + 1])),
+        now,
+    );
+    run.release_audio(now);
+    assert!(run.flowing, "held past the prefill");
+    assert_eq!(run.voiced as usize, (prefill + 1) * RAISE);
+
+    run.voiced = 0.0;
+    let before = *queued.lock().expect("queue");
+    run.bridge(960 * RAISE, now + HANG);
+    let bridged = *queued.lock().expect("queue") - before;
+    assert_eq!(bridged, 960, "silence is counted in audio samples");
+    assert_eq!(run.voiced as usize, 960 * RAISE);
 }

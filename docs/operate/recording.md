@@ -42,6 +42,10 @@ Press **Rec** on an [Array](arrays.md) to save all lanes into one `.sigmf-collec
 
 Open from **Library → Recordings → Open as source** or **Device → Recording**. Plays IQ (and recorded GPS on `position`) with seek. **Upload SigMF** accepts `.sigmf` archives or meta/data pairs up to 16 GiB.
 
+### Play a sound file
+
+**Audio file** plays a WAV from the audio library into a Speaker or Encoder, once or on **Loop**. Its upload button adds WAV, MP3 and FLAC files.
+
 ### Play an array recording
 
 Opening a collection exposes `iq`–`iqN`. Click **Make array**, match geometry, wire GPS, and attach processors. Calibration replays from recorded noise windows.

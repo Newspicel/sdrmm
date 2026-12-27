@@ -11,7 +11,7 @@ Dial digits accept scroll, arrow keys, or typed frequencies (MHz default; append
 
 ### Auto and manual
 
-- **Auto (default):** Device centers its span to cover the most wired channels while avoiding its DC spike (`2/3` shows covered channels).
+- **Auto (default):** Device centers its span to cover the most wired channels, and an armed Transmitter, while avoiding its DC spike (`2/3` shows covered channels).
 - **Manual:** tuning the Device directly locks it; channels outside its span wait. Click the radar icon to return to Auto.
 - **Multiple radios:** wire one channel to several Devices so Auto splits channels across them. Scanners, hunts, recordings, and IQ exports pin their channel to one radio until stopped.
 
@@ -31,7 +31,7 @@ SDRmm resamples Device IQ automatically. Matching a decoder's native rate avoids
 
 ## Audio FX
 
-Every node with an `audio` output (decoder, trunk, microphone, voice chat) includes **Audio FX** in its inspector (**FX** lights in the header). Voice encoders run the same chain on input. Stages run in order:
+Every node with an `audio` output (decoder, trunk, microphone, audio file, voice chat) includes **Audio FX** in its inspector (**FX** lights in the header). Voice encoders run the same chain on input. Stages run in order:
 
 | Stage | Effect |
 |---|---|

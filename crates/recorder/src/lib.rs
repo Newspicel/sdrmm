@@ -15,8 +15,8 @@ use std::{
 };
 
 pub use audio::{
-    AUDIO_BYTES_PER_SAMPLE, AUDIO_SUFFIX, AudioInfo, AudioWriter, audio_stem, create_unique,
-    read_audio_info, save_unique, scan_audio, source_stem,
+    AUDIO_BYTES_PER_SAMPLE, AUDIO_SUFFIX, AudioInfo, AudioReader, AudioWriter, audio_stem,
+    create_unique, read_audio_info, save_unique, scan_audio, source_stem,
 };
 pub use collection::{
     COLLECTION_SUFFIX, CollectionArray, CollectionReader, CollectionWriter, LaneMeta, ReadChunk,
@@ -26,7 +26,7 @@ pub use export::{Export, ExportKind};
 pub use fits::{FitsError, FitsImage};
 pub use import::{
     ARCHIVE_SUFFIX, Datatype, Imported, MAX_IMPORT_NAME_LEN, claim_spool, import_archive,
-    import_pair, sweep_spools,
+    import_pair, sanitize as import_name, sweep_spools,
 };
 pub use library::{Stored, scan_library};
 use num_complex::Complex;

@@ -3345,6 +3345,40 @@
       }
     },
     {
+      "kind": "audio_file",
+      "name": "Audio file",
+      "category": "source",
+      "summary": "Plays a sound file",
+      "role": {
+        "role": "plain"
+      },
+      "face": {
+        "width": 320,
+        "dial": false
+      },
+      "ports": [
+        {
+          "name": "audio",
+          "port_type": "audio",
+          "direction": "out",
+          "payload": {
+            "type": "audio",
+            "origins": [
+              "voice"
+            ]
+          },
+          "multi": "many"
+        }
+      ],
+      "default_body": {
+        "kind": "audio_file",
+        "data": {
+          "file": null,
+          "looping": false
+        }
+      }
+    },
+    {
       "kind": "encoder",
       "name": "Encoder",
       "category": "encoder",

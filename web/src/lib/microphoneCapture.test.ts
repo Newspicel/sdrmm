@@ -54,7 +54,7 @@ describe("startCapture", () => {
     vi.stubGlobal("AudioContext", FakeContext);
     vi.stubGlobal("AudioWorkletNode", RefusedTap);
 
-    await expect(startCapture(() => undefined)).rejects.toThrow("NotSupportedError");
+    await expect(startCapture(() => undefined, null)).rejects.toThrow("NotSupportedError");
 
     for (const track of tracks) {
       expect(track.stop).toHaveBeenCalled();
@@ -69,7 +69,7 @@ describe("startCapture", () => {
     vi.stubGlobal("AudioContext", FakeContext);
     vi.stubGlobal("AudioWorkletNode", FakeTap);
 
-    const capture = await startCapture(() => undefined);
+    const capture = await startCapture(() => undefined, null);
 
     expect(contexts[0]?.options?.sampleRate).toBeUndefined();
     expect(tracks[0]?.stop).not.toHaveBeenCalled();
@@ -78,5 +78,25 @@ describe("startCapture", () => {
       expect(track.stop).toHaveBeenCalled();
     }
     expect(contexts[0]?.close).toHaveBeenCalled();
+  });
+
+  it("opens the microphone picked by name", async () => {
+    microphone();
+    blobUrls();
+    vi.stubGlobal("AudioContext", FakeContext);
+    vi.stubGlobal("AudioWorkletNode", FakeTap);
+    const devices = [{ kind: "audioinput", deviceId: "mic", label: "Headset" }];
+    const getUserMedia = vi.fn(async () => ({ getTracks: () => [] }));
+    Object.assign(navigator.mediaDevices, {
+      enumerateDevices: async () => devices,
+      getUserMedia,
+    });
+
+    (await startCapture(() => undefined, "Headset")).stop();
+
+    expect(getUserMedia).toHaveBeenCalledExactlyOnceWith({
+      audio: expect.objectContaining({ deviceId: { exact: "mic" } }),
+    });
+    await expect(startCapture(() => undefined, "Desk")).rejects.toThrow("not found");
   });
 });

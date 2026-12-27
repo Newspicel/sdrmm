@@ -1,10 +1,8 @@
 //! The NFM encoder: voice pre-emphasised, optionally compressed or inverted, on an FM carrier.
 
-use std::f64::consts::TAU;
-
 use num_complex::Complex;
 use sdrmm_dsp::{Compander, Limiter, Preemphasis, RealDecimator};
-use sdrmm_modem::keying::{Burst, TxQueue};
+use sdrmm_modem::keying::FmKeyer;
 use sdrmm_wire::{Control, NumberSpec, SettingField};
 use serde::{Deserialize, Serialize};
 
@@ -47,17 +45,13 @@ impl Default for NfmEncoderSettings {
 }
 
 pub struct NfmModulator {
-    rate: f64,
-    deviation_hz: f64,
-    queue: TxQueue<f32>,
+    keyer: FmKeyer,
     audio_lp: RealDecimator,
     compressor: Option<Compander>,
     inverter: Option<VoiceInverter>,
     preemphasis: Preemphasis,
     limiter: Limiter<f32>,
     filtered: Vec<f32>,
-    burst: Burst,
-    phase: f64,
 }
 
 fn tx_compressor(s: &NfmEncoderSettings, rate: f64) -> Option<Compander> {
@@ -85,19 +79,18 @@ impl NativeModulator for NfmModulator {
 
     fn new(settings: &NfmEncoderSettings) -> Result<Self, EncoderError> {
         settings_within(TYPE_ID, settings, nfm_encoder_form)?;
-        let rate = DESCRIPTOR.input_rate_hz;
         Ok(Self {
-            rate,
-            deviation_hz: settings.bandwidth_hz / DEVIATION_RATIO,
-            queue: TxQueue::new(TYPE_ID, f64::from(AUDIO_RATE)),
+            keyer: FmKeyer::new(
+                TYPE_ID,
+                DESCRIPTOR.input_rate_hz,
+                settings.bandwidth_hz / DEVIATION_RATIO,
+            ),
             audio_lp: audio_lowpass(),
             compressor: tx_compressor(settings, f64::from(AUDIO_RATE)),
             inverter: tx_inverter(settings, f64::from(AUDIO_RATE)),
             preemphasis: audio_preemphasis(f64::from(AUDIO_RATE)),
             limiter: tx_limiter(f64::from(AUDIO_RATE)),
             filtered: Vec::new(),
-            burst: Burst::new(rate),
-            phase: 0.0,
         })
     }
 }
@@ -105,7 +98,7 @@ impl NativeModulator for NfmModulator {
 impl Modulator for NfmModulator {
     fn submit(&mut self, payload: TxPayload) -> Result<(), EncoderError> {
         let pcm = payload.audio(TYPE_ID)?;
-        self.queue.accept(pcm.len())?;
+        self.keyer.accept(pcm.len())?;
         self.audio_lp.process(&pcm, &mut self.filtered);
         if let Some(compressor) = &mut self.compressor {
             compressor.process(&mut self.filtered);
@@ -115,27 +108,12 @@ impl Modulator for NfmModulator {
         }
         self.preemphasis.process(&mut self.filtered);
         self.limiter.process(&mut self.filtered);
-        self.queue.extend(self.filtered.iter().copied());
+        self.keyer.extend(&self.filtered);
         Ok(())
     }
 
     fn generate(&mut self, out: &mut [Complex<f32>]) -> usize {
-        let mut written = 0;
-        for slot in out {
-            let Some(envelope) = self.burst.next(!self.queue.is_empty()) else {
-                break;
-            };
-            let audio = self.queue.pop().unwrap_or(0.0);
-            self.phase += TAU * self.deviation_hz * f64::from(audio) / self.rate;
-            if self.phase > TAU {
-                self.phase -= TAU;
-            } else if self.phase < -TAU {
-                self.phase += TAU;
-            }
-            *slot = Complex::from_polar(envelope, self.phase as f32);
-            written += 1;
-        }
-        written
+        self.keyer.generate(out)
     }
 }
 
@@ -174,6 +152,7 @@ mod tests {
     use super::*;
     use sdrmm_decoder::encoder::Carries;
     use sdrmm_decoder::encoder::burst;
+    use sdrmm_modem::keying::Burst;
 
     const RATE: f64 = 48_000.0;
 

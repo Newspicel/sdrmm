@@ -168,6 +168,72 @@
       }
     },
     {
+      "type_id": "wfm",
+      "name": "WFM (broadcast)",
+      "summary": "Mono broadcast FM audio",
+      "rate_hz": 240000.0,
+      "bandwidth_hz": 200000.0,
+      "mask": {
+        "center_hz": 0.0,
+        "reference_hz": 2000.0,
+        "points": [
+          {
+            "offset_hz": 0.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 100000.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 150000.0,
+            "limit_db": -7.0436503622272495
+          },
+          {
+            "offset_hz": 200000.0,
+            "limit_db": -12.041199826559248
+          },
+          {
+            "offset_hz": 300000.0,
+            "limit_db": -19.084850188786497
+          },
+          {
+            "offset_hz": 400000.0,
+            "limit_db": -24.082399653118497
+          },
+          {
+            "offset_hz": 500000.0,
+            "limit_db": -27.958800173440753
+          }
+        ]
+      },
+      "streams": 1,
+      "input": "audio",
+      "settings": [
+        {
+          "key": "preemphasis_us",
+          "label": "Pre-emph",
+          "title": "Pre-emphasis: 50 µs in most of the world, 75 µs in the Americas and South Korea",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": 50.0,
+                "label": "50 µs"
+              },
+              {
+                "value": 75.0,
+                "label": "75 µs"
+              }
+            ]
+          }
+        }
+      ],
+      "defaults": {
+        "preemphasis_us": 50.0
+      }
+    },
+    {
       "type_id": "ssb",
       "name": "SSB",
       "summary": "Single sideband voice",

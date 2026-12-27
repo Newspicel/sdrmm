@@ -94,6 +94,7 @@ const FACES: Partial<Record<NodeKind, Face>> = {
   sky_map: lazyFace(() => import("./SkyMapFace"), "SkyMapFace"),
   triangulation: lazyFace(() => import("./TriangulationFace"), "TriangulationFace"),
   array: lazyFace(() => import("./ArrayFace"), "ArrayFace"),
+  audio_file: lazyFace(() => import("./AudioFileFace"), "AudioFileFace"),
   microphone: lazyFace(() => import("./MicrophoneFace"), "MicrophoneFace"),
   encoder: lazyFace(() => import("./EncoderFace"), "EncoderFace"),
   transmit: lazyFace(() => import("./TransmitFace"), "TransmitFace"),

@@ -814,3 +814,68 @@ fn a_transmitter_will_not_take_its_feed_from_a_radio_sweeping_in_firmware() {
         .arm_transmitter(ds, &request)
         .expect("armed once it receives");
 }
+
+fn lane_source(device_set: u32) -> TransmitSource {
+    TransmitSource::Lane {
+        device_set,
+        stream: 0,
+    }
+}
+
+fn center(engine: &Engine, ds: u32) -> f64 {
+    engine.lock().device_sets[&ds]
+        .settings
+        .center_hz
+        .expect("a tuned radio")
+}
+
+fn follow(engine: &Engine, ds: u32) {
+    let auto = DeviceSettings {
+        tuning: Some(Tuning::Auto),
+        ..DeviceSettings::default()
+    };
+    engine.patch_device(ds, auto).expect("auto");
+}
+
+#[tokio::test]
+async fn an_auto_radio_moves_to_where_its_transmitter_sends() {
+    let engine = engine();
+    let source = radio(&engine, "virtual:transceiver", HEARD_HZ);
+    let ds = radio(&engine, "virtual:halfduplex", SENT_HZ - 50e6);
+    follow(&engine, ds);
+    arm(&engine, ds, lane_source(source));
+    assert_eq!(center(&engine, ds), SENT_HZ);
+    keeps_sending(&engine, ds, "where it was armed").await;
+
+    let moved = TransmitSettings {
+        frequency_hz: Some(SENT_HZ + 9e6),
+        ..TransmitSettings::default()
+    };
+    engine.patch_transmitter(ds, "tx", moved).expect("retuned");
+    assert_eq!(center(&engine, ds), SENT_HZ + 9e6);
+
+    let steer = UplinkSteer {
+        freq_hz: SENT_HZ - 12e6,
+        doppler: DopplerSteer {
+            shift_hz: 0.0,
+            rate_hz_s: 0.0,
+        },
+    };
+    engine
+        .steer_transmitter("tx", Some(steer))
+        .expect("steered");
+    assert_eq!(center(&engine, ds), SENT_HZ - 12e6);
+    engine.remove_device_set(source).expect("source closed");
+    engine.remove_device_set(ds).expect("closed");
+}
+
+#[tokio::test]
+async fn a_radio_tuned_by_hand_stays_when_its_transmitter_arms() {
+    let engine = engine();
+    let source = radio(&engine, "virtual:transceiver", HEARD_HZ);
+    let ds = radio(&engine, "virtual:halfduplex", SENT_HZ - 50e6);
+    arm(&engine, ds, lane_source(source));
+    assert_eq!(center(&engine, ds), SENT_HZ - 50e6);
+    engine.remove_device_set(source).expect("source closed");
+    engine.remove_device_set(ds).expect("closed");
+}

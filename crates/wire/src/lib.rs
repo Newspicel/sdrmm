@@ -5,6 +5,7 @@ pub mod account;
 pub mod aim;
 pub mod array;
 pub mod audio;
+pub mod audio_file;
 pub mod bandplan;
 mod base64;
 pub mod callsign;
@@ -99,6 +100,7 @@ pub use audio::{
     MIN_NOTCH_WIDTH_HZ, MIN_PEAK_GAIN_DB, ModelArtifact, ModelState, NoiseBlankerSettings,
     NotchSettings, PeakSettings, ServerOutputsResponse,
 };
+pub use audio_file::{AUDIO_FILE_SUFFIX, AudioFileNode, AudioFileStatus, audio_file_valid};
 pub use bandplan::{
     BandAllocation, BandBlock, BandChannel, BandLane, BandLayerInfo, BandLayerKind, BandPlan,
     BandProvision, BandRegion, BandRegionMatch, BandRegionsResponse, BandService, ItuRegion,
@@ -196,10 +198,10 @@ pub use patch::{
     BASEBAND_PORT, BEARING_PORT, BasebandOrigin, CONTROL_PORT, ChannelAddr, ChannelNode,
     DEFAULT_SIGNAL_MAP_BANDWIDTH_HZ, DEFAULT_SIGNAL_MAP_OFFSET_HZ, DEFAULT_TRUNK_PROBES,
     DecoderLogNode, DeviceNode, DeviceRef, EVENTS_PORT, Face, FaceSize, FamilyEntry, Feed, Held,
-    Hue, HuntNode, IQ_PORT, IqOrigin, Keeps, LaneWire, MAX_CHANNELS_PER_RADIO, MAX_EDGES,
-    MAX_MONITORS_PER_RADIO, MAX_NODES, MAX_SIGNAL_MAP_BANDWIDTH_HZ, MAX_SIGNAL_MAP_OFFSET_HZ,
-    MAX_SPEAKER_OUTPUT_LEN, MAX_STREAMS, MAX_TRUNK_BAND_SPACING_HZ, MAX_TRUNK_CHANNEL_MAP,
-    MAX_TRUNK_PROBES, MAX_TRUNK_SEARCH_CANDIDATES, MAX_TRUNK_SEARCH_RANGES,
+    Hue, HuntNode, IQ_PORT, IqOrigin, Keeps, LaneWire, MAX_AUDIO_DEVICE_LEN,
+    MAX_CHANNELS_PER_RADIO, MAX_EDGES, MAX_MONITORS_PER_RADIO, MAX_NODES,
+    MAX_SIGNAL_MAP_BANDWIDTH_HZ, MAX_SIGNAL_MAP_OFFSET_HZ, MAX_STREAMS, MAX_TRUNK_BAND_SPACING_HZ,
+    MAX_TRUNK_CHANNEL_MAP, MAX_TRUNK_PROBES, MAX_TRUNK_SEARCH_CANDIDATES, MAX_TRUNK_SEARCH_RANGES,
     MIN_TRUNK_BAND_SPACING_HZ, MIN_TRUNK_SEARCH_STEP_HZ, Multi, NodeBody, NodeCategory, NodeKind,
     NodeProblem, NodeTypeInfo, POINTING_PORT, POSITION_PORT, PatchCatalog, PatchEdge, PatchError,
     PatchGraph, PatchNode, Payload, Picks, PortDirection, PortRef, PortRepeat, PortSpec, PortType,
@@ -254,19 +256,20 @@ pub use radar::{
     ReferenceHealth, ReferenceMode, TrackChange, TrackMatch, TrackState, TrackTruth,
 };
 pub use rest::{
-    AnnotationError, ApiError, ApplyTemplateRequest, AudioRecordingInfo, AudioRecordingsResponse,
-    AuthInfo, Bookmark, CapturedImage, CapturedImagesQuery, CapturedImagesResponse,
-    ChannelTypesResponse, ClientsResponse, CreateBookmarkRequest, CreatePresetRequest,
-    CreatedRowId, DecoderLogEntry, DecoderLogGroup, DecoderLogGroupsResponse, DecoderLogQuery,
-    DecoderLogResponse, DeletedCount, DeviceClaim, DevicesResponse, ErrorCode, EventAudio,
-    EventImage, ExampleInfo, ExampleNeeds, ExamplesResponse, ExportFormat, LogGroupKey, LogScope,
-    MAX_DECODER_LOG_ROWS, MAX_LOG_SOURCES, MAX_RECORDING_NAME_LEN, MAX_RECORDING_NOTE_LEN,
-    MAX_RECORDING_TAG_LEN, MAX_RECORDING_TAGS, MAX_RECORDING_UPLOAD_BYTES, Me,
-    PRESET_SNAPSHOT_VERSION, PatchChannelRequest, PlaybackAction, PlaybackRequest, PresetDevice,
-    PresetInfo, PresetSnapshot, RecordingAnnotation, RecordingDownloadQuery, RecordingFormat,
-    RecordingInfo, RecordingUpload, RecordingsResponse, SaveRadioRequest, SavedRadio, ServerStatus,
-    SignedOut, TemplateInfo, TemplatesResponse, TransportInfo, UnreachedRadio, UserRole, VoiceCall,
-    WebTransportInfo, WriteSerialRequest, WrittenSerial, device_claims, kinds_in,
+    AnnotationError, ApiError, ApplyTemplateRequest, AudioRecordingInfo, AudioRecordingUpload,
+    AudioRecordingsResponse, AuthInfo, Bookmark, CapturedImage, CapturedImagesQuery,
+    CapturedImagesResponse, ChannelTypesResponse, ClientsResponse, CreateBookmarkRequest,
+    CreatePresetRequest, CreatedRowId, DecoderLogEntry, DecoderLogGroup, DecoderLogGroupsResponse,
+    DecoderLogQuery, DecoderLogResponse, DeletedCount, DeviceClaim, DevicesResponse, ErrorCode,
+    EventAudio, EventImage, ExampleInfo, ExampleNeeds, ExamplesResponse, ExportFormat, LogGroupKey,
+    LogScope, MAX_DECODER_LOG_ROWS, MAX_LOG_SOURCES, MAX_RECORDING_NAME_LEN,
+    MAX_RECORDING_NOTE_LEN, MAX_RECORDING_TAG_LEN, MAX_RECORDING_TAGS, MAX_RECORDING_UPLOAD_BYTES,
+    Me, PRESET_SNAPSHOT_VERSION, PatchChannelRequest, PlaybackAction, PlaybackRequest,
+    PresetDevice, PresetInfo, PresetSnapshot, RecordingAnnotation, RecordingDownloadQuery,
+    RecordingFormat, RecordingInfo, RecordingUpload, RecordingsResponse, SaveRadioRequest,
+    SavedRadio, ServerStatus, SignedOut, TemplateInfo, TemplatesResponse, TransportInfo,
+    UnreachedRadio, UserRole, VoiceCall, WebTransportInfo, WriteSerialRequest, WrittenSerial,
+    device_claims, kinds_in,
 };
 pub use rotator::{
     DEFAULT_GS232_BAUD, DEFAULT_ROTATOR_TOLERANCE_DEG, DEFAULT_ROTCTLD_ADDRESS,

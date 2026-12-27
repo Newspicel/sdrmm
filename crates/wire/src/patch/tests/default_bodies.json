@@ -312,6 +312,13 @@
     }
   },
   {
+    "kind": "audio_file",
+    "data": {
+      "file": null,
+      "looping": false
+    }
+  },
+  {
     "kind": "encoder",
     "data": {
       "encoder_type": ""
