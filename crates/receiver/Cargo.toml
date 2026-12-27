@@ -1,0 +1,39 @@
+[package]
+name = "sdrmm-receiver"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Radio drivers, passed through so a build can leave hardware out.
+[features]
+default = ["soapy", "sdrplay", "rtlsdr", "hackrf", "airspy", "airspyhf", "funcube", "espsdr", "ad936x", "net-client"]
+soapy = ["sdrmm-engine/soapy"]
+sdrplay = ["sdrmm-engine/sdrplay"]
+rtlsdr = ["sdrmm-engine/rtlsdr"]
+hackrf = ["sdrmm-engine/hackrf"]
+airspy = ["sdrmm-engine/airspy"]
+airspyhf = ["sdrmm-engine/airspyhf"]
+funcube = ["sdrmm-engine/funcube"]
+espsdr = ["sdrmm-engine/espsdr"]
+ad936x = ["sdrmm-engine/ad936x"]
+net-client = ["sdrmm-engine/net-client"]
+
+[dependencies]
+sdrmm-engine.workspace = true
+sdrmm-wire.workspace = true
+sdrmm-device.workspace = true
+sdrmm-device-virtual.workspace = true
+sdrmm-channels.workspace = true
+sdrmm-array.workspace = true
+sdrmm-audio-out.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["sync"] }

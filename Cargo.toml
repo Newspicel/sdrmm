@@ -58,6 +58,9 @@ members = [
     "apps/sdrmm",
     "apps/iqlinkd",
     "apps/desktop",
+    "crates/receiver",
+    "apps/lite",
+    "apps/tui",
     "xtask",
     "xtask/release",
     "xtask/gen",
@@ -182,6 +185,7 @@ sdrmm-tools = { path = "crates/tools" }
 # default-features = false so binaries opt into `soapy` themselves: a member manifest cannot
 # disable a workspace dep's defaults, only add to them (needed for the minimal build).
 sdrmm-engine = { path = "crates/engine", default-features = false }
+sdrmm-receiver = { path = "crates/receiver" }
 sdrmm-server = { path = "crates/server", default-features = false }
 xtask-release = { path = "xtask/release" }
 
@@ -324,6 +328,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 arc-swap = "1"
 clap = { version = "4", features = ["derive", "env"] }
+zgui = "0.1.0"
+zgui-ui = "0.1.0"
+zgui-ui-tokens = "0.1.0"
+ratatui = "0.30.2"
 # Cross-platform file events for `cargo xtask dev`; xtask only.
 notify = "9.0.0"
 # Function spans for the `cargo xtask check` size report; xtask only.
