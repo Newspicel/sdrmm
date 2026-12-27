@@ -26,9 +26,7 @@ export interface ContactMessage {
 }
 
 export type ParsedContact =
-  | { kind: "message"; message: ContactMessage }
-  | { kind: "invalid" }
-  | { kind: "trapped" };
+  { kind: "message"; message: ContactMessage } | { kind: "invalid" } | { kind: "trapped" };
 
 const EMAIL = /^[^\s@<>"(),;:]+@[^\s@<>"(),;:]+\.[^\s@<>"(),;:]+$/;
 const CONTROL = /\p{Cc}/u;

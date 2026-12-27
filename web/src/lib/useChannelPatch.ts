@@ -6,8 +6,7 @@ import { toastError } from "./toasts";
 import type { ChannelSettings } from "./types";
 
 export type ChannelEdit =
-  | Partial<ChannelSettings>
-  | ((current: ChannelSettings) => Partial<ChannelSettings>);
+  Partial<ChannelSettings> | ((current: ChannelSettings) => Partial<ChannelSettings>);
 
 type Queue = ReturnType<typeof createChannelQueue>;
 

@@ -1,7 +1,5 @@
 export type LossAction =
-  | { kind: "continuous" }
-  | { kind: "gap"; frames: number }
-  | { kind: "reset"; frames: number };
+  { kind: "continuous" } | { kind: "gap"; frames: number } | { kind: "reset"; frames: number };
 
 export class LossTracker {
   private lastTimestamp: bigint | null = null;

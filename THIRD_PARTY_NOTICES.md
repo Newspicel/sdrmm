@@ -4,7 +4,7 @@
 
 SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 
-## Rust crates (1413)
+## Rust crates (1414)
 
 | Component | Version | License |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [aes](https://github.com/RustCrypto/block-ciphers) | 0.9.4 | MIT OR Apache-2.0 |
 | [aes-gcm](https://github.com/RustCrypto/AEADs) | 0.10.3 | Apache-2.0 OR MIT |
 | [aes-gcm](https://github.com/RustCrypto/AEADs) | 0.11.1 | Apache-2.0 OR MIT |
-| [ahash](https://github.com/tkaitchuck/ahash) | 0.8.16 | MIT OR Apache-2.0 |
+| [ahash](https://github.com/tkaitchuck/ahash) | 0.8.17 | MIT OR Apache-2.0 |
 | [aho-corasick](https://github.com/BurntSushi/aho-corasick) | 1.1.5 | Unlicense OR MIT |
 | [allocator-api2](https://github.com/zakarumych/allocator-api2) | 0.2.22 | MIT OR Apache-2.0 |
 | [android-activity](https://github.com/rust-mobile/android-activity) | 0.6.2 | MIT OR Apache-2.0 |
@@ -65,9 +65,9 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [assign](https://github.com/Kelerchian/assign) | 1.1.1 | MIT |
 | [async-broadcast](https://github.com/smol-rs/async-broadcast) | 0.7.2 | MIT OR Apache-2.0 |
 | [async-channel](https://github.com/smol-rs/async-channel) | 2.5.0 | Apache-2.0 OR MIT |
-| [async-compression](https://github.com/Nullus157/async-compression) | 0.4.54 | MIT OR Apache-2.0 |
+| [async-compression](https://github.com/Nullus157/async-compression) | 0.4.55 | MIT OR Apache-2.0 |
 | [async-executor](https://github.com/smol-rs/async-executor) | 1.14.1 | Apache-2.0 OR MIT |
-| [async-io](https://github.com/smol-rs/async-io) | 2.6.0 | Apache-2.0 OR MIT |
+| [async-io](https://github.com/smol-rs/async-io) | 2.7.0 | Apache-2.0 OR MIT |
 | [async-lock](https://github.com/smol-rs/async-lock) | 3.5.0 | Apache-2.0 OR MIT |
 | [async-process](https://github.com/smol-rs/async-process) | 2.6.0 | Apache-2.0 OR MIT |
 | [async-recursion](https://github.com/dcchut/async-recursion) | 1.2.0 | MIT OR Apache-2.0 |
@@ -75,21 +75,21 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [async-stream](https://github.com/tokio-rs/async-stream) | 0.3.6 | MIT |
 | [async-stream-impl](https://github.com/tokio-rs/async-stream) | 0.3.6 | MIT |
 | [async-task](https://github.com/smol-rs/async-task) | 4.8.0 | Apache-2.0 OR MIT |
-| [async-trait](https://github.com/dtolnay/async-trait) | 0.1.92 | MIT OR Apache-2.0 |
-| [async-tungstenite](https://github.com/sdroege/async-tungstenite) | 0.34.1 | MIT |
+| [async-trait](https://github.com/dtolnay/async-trait) | 0.1.95 | MIT OR Apache-2.0 |
+| [async-tungstenite](https://github.com/sdroege/async-tungstenite) | 0.35.0 | MIT |
 | [atomic-waker](https://github.com/smol-rs/atomic-waker) | 1.1.2 | Apache-2.0 OR MIT |
 | [atomic_refcell](https://github.com/mozilla/atomic_refcell) | 0.1.14 | Apache-2.0 OR MIT |
 | [atspi](https://github.com/odilia-app/atspi) | 0.29.0 | Apache-2.0 OR MIT |
 | [atspi-common](https://github.com/odilia-app/atspi) | 0.13.0 | Apache-2.0 OR MIT |
 | [atspi-proxies](https://github.com/odilia-app/atspi) | 0.13.0 | Apache-2.0 OR MIT |
-| [autocfg](https://github.com/cuviper/autocfg) | 1.5.1 | Apache-2.0 OR MIT |
-| [aws-lc-rs](https://github.com/aws/aws-lc-rs) | 1.19.0 | ISC AND (Apache-2.0 OR ISC) |
-| [aws-lc-sys](https://github.com/aws/aws-lc-rs) | 0.47.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) |
+| [autocfg](https://github.com/cuviper/autocfg) | 1.5.2 | Apache-2.0 OR MIT |
+| [aws-lc-rs](https://github.com/aws/aws-lc-rs) | 1.20.0 | ISC AND (Apache-2.0 OR ISC) |
+| [aws-lc-sys](https://github.com/aws/aws-lc-rs) | 0.48.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) |
 | [axum](https://github.com/tokio-rs/axum) | 0.8.9 | MIT |
 | [axum-core](https://github.com/tokio-rs/axum) | 0.5.6 | MIT |
 | [axum-macros](https://github.com/tokio-rs/axum) | 0.5.1 | MIT |
 | [axum-server](https://github.com/programatik29/axum-server) | 0.9.2 | MIT |
-| [backon](https://github.com/Xuanwo/backon) | 1.7.0 | Apache-2.0 |
+| [backon](https://github.com/Xuanwo/backon) | 1.7.1 | Apache-2.0 |
 | [base16ct](https://github.com/RustCrypto/formats/tree/master/base16ct) | 0.2.0 | Apache-2.0 OR MIT |
 | [base16ct](https://github.com/RustCrypto/formats) | 1.0.0 | Apache-2.0 OR MIT |
 | [base64](https://github.com/marshallpierce/rust-base64) | 0.22.1 | MIT OR Apache-2.0 |
@@ -107,9 +107,9 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [bitflags](https://github.com/bitflags/bitflags) | 1.3.2 | MIT/Apache-2.0 |
 | [bitflags](https://github.com/bitflags/bitflags) | 2.13.2 | MIT OR Apache-2.0 |
 | [blake3](https://github.com/BLAKE3-team/BLAKE3) | 1.8.9 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception |
-| [blip25-vocoder](https://github.com/openBLIP25/blip25-vocoder) | 1.1.0 | MIT |
+| [blip25-vocoder](https://github.com/openBLIP25/blip25-vocoder) | 1.3.0 | MIT |
 | [block-buffer](https://github.com/RustCrypto/utils) | 0.10.4 | MIT OR Apache-2.0 |
-| [block-buffer](https://github.com/RustCrypto/utils) | 0.12.2 | MIT OR Apache-2.0 |
+| [block-buffer](https://github.com/RustCrypto/utils) | 0.12.3 | MIT OR Apache-2.0 |
 | [block-padding](https://github.com/RustCrypto/utils) | 0.4.2 | MIT OR Apache-2.0 |
 | [block2](https://github.com/madsmtm/objc2) | 0.5.1 | MIT |
 | [block2](https://github.com/madsmtm/objc2) | 0.6.2 | MIT |
@@ -124,7 +124,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [byteorder](https://github.com/BurntSushi/byteorder) | 1.5.1 | Unlicense OR MIT |
 | [byteorder-lite](https://github.com/image-rs/byteorder-lite) | 0.1.0 | Unlicense OR MIT |
 | [bytes](https://github.com/tokio-rs/bytes) | 1.12.2 | MIT |
-| [bytesize](https://github.com/bytesize-rs/bytesize) | 2.7.0 | Apache-2.0 |
+| [bytesize](https://github.com/bytesize-rs/bytesize) | 2.9.0 | Apache-2.0 |
 | [bzip2](https://github.com/trifectatechfoundation/bzip2-rs) | 0.6.1 | MIT OR Apache-2.0 |
 | [calloop](https://github.com/Smithay/calloop) | 0.13.0 | MIT |
 | [calloop](https://github.com/Smithay/calloop) | 0.14.5 | MIT |
@@ -133,15 +133,15 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [camino](https://github.com/camino-rs/camino) | 1.2.6 | MIT OR Apache-2.0 |
 | [cargo-packager-updater](https://github.com/crabnebula-dev/cargo-packager) | 0.2.3 | Apache-2.0 OR MIT |
 | [cargo-packager-utils](https://github.com/crabnebula-dev/cargo-packager) | 0.1.1 | Apache-2.0 OR MIT |
-| [cargo-platform](https://github.com/rust-lang/cargo) | 0.3.3 | MIT OR Apache-2.0 |
+| [cargo-platform](https://github.com/rust-lang/cargo) | 0.3.5 | MIT OR Apache-2.0 |
 | [cargo_metadata](https://github.com/oli-obk/cargo_metadata) | 0.23.1 | MIT |
 | [cast](https://github.com/japaric/cast.rs) | 0.3.0 | MIT OR Apache-2.0 |
 | [castaway](https://github.com/sagebind/castaway) | 0.2.4 | MIT |
 | [cbc](https://github.com/RustCrypto/block-modes) | 0.2.1 | MIT OR Apache-2.0 |
-| [cc](https://github.com/rust-lang/cc-rs) | 1.13.0 | MIT OR Apache-2.0 |
+| [cc](https://github.com/rust-lang/cc-rs) | 1.16.0 | MIT OR Apache-2.0 |
 | [ccm](https://github.com/RustCrypto/AEADs) | 0.6.1 | Apache-2.0 OR MIT |
-| [cef](https://github.com/tauri-apps/cef-rs) | 158.1.0+158.0.7 | Apache-2.0 OR MIT |
-| [cef-dll-sys](https://github.com/tauri-apps/cef-rs) | 158.1.0+158.0.7 | Apache-2.0 OR MIT |
+| [cef](https://github.com/tauri-apps/cef-rs) | 158.1.1+158.0.7 | Apache-2.0 OR MIT |
+| [cef-dll-sys](https://github.com/tauri-apps/cef-rs) | 158.1.1+158.0.7 | Apache-2.0 OR MIT |
 | [cephal](https://github.com/zortax/cephal) | 0.1.1 | MIT OR Apache-2.0 |
 | [cexpr](https://github.com/jethrogb/rust-cexpr) | 0.6.0 | Apache-2.0/MIT |
 | [cfg-if](https://github.com/rust-lang/cfg-if) | 1.0.5 | MIT OR Apache-2.0 |
@@ -150,16 +150,16 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [chacha20](https://github.com/RustCrypto/stream-ciphers) | 0.9.1 | Apache-2.0 OR MIT |
 | [chacha20poly1305](https://github.com/RustCrypto/AEADs/tree/master/chacha20poly1305) | 0.10.1 | Apache-2.0 OR MIT |
 | [chacha20poly1305](https://github.com/RustCrypto/AEADs) | 0.11.0 | Apache-2.0 OR MIT |
-| [chrono](https://github.com/chronotope/chrono) | 0.4.45 | MIT OR Apache-2.0 |
+| [chrono](https://github.com/chronotope/chrono) | 0.4.46 | MIT OR Apache-2.0 |
 | [cipher](https://github.com/RustCrypto/traits) | 0.4.4 | MIT OR Apache-2.0 |
-| [cipher](https://github.com/RustCrypto/traits) | 0.5.2 | MIT OR Apache-2.0 |
+| [cipher](https://github.com/RustCrypto/traits) | 0.5.3 | MIT OR Apache-2.0 |
 | [clang](https://github.com/KyleMayes/clang-rs) | 2.1.0 | Apache-2.0 |
 | [clang-sys](https://github.com/KyleMayes/clang-sys) | 1.9.1 | Apache-2.0 |
 | [clap](https://github.com/clap-rs/clap) | 4.6.10 | MIT OR Apache-2.0 |
 | [clap_builder](https://github.com/clap-rs/clap) | 4.6.10 | MIT OR Apache-2.0 |
 | [clap_derive](https://github.com/clap-rs/clap) | 4.6.9 | MIT OR Apache-2.0 |
 | [clap_lex](https://github.com/clap-rs/clap) | 1.1.2 | MIT OR Apache-2.0 |
-| [clipboard-win](https://github.com/DoumanAsh/clipboard-win) | 5.5.0 | BSL-1.0 |
+| [clipboard-win](https://github.com/DoumanAsh/clipboard-win) | 5.5.1 | BSL-1.0 |
 | [cmac](https://github.com/RustCrypto/MACs) | 0.7.2 | MIT OR Apache-2.0 |
 | [cmake](https://github.com/rust-lang/cmake-rs) | 0.1.58 | MIT OR Apache-2.0 |
 | [cmov](https://github.com/RustCrypto/utils) | 0.5.4 | Apache-2.0 OR MIT |
@@ -170,7 +170,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [colorchoice](https://github.com/rust-cli/anstyle.git) | 1.0.6 | MIT OR Apache-2.0 |
 | [combine](https://github.com/Marwes/combine) | 4.6.10 | MIT |
 | [compact_str](https://github.com/ParkMyCar/compact_str) | 0.9.1 | MIT |
-| [compression-codecs](https://github.com/Nullus157/async-compression) | 0.4.49 | MIT OR Apache-2.0 |
+| [compression-codecs](https://github.com/Nullus157/async-compression) | 0.4.50 | MIT OR Apache-2.0 |
 | [compression-core](https://github.com/Nullus157/async-compression) | 0.4.34 | MIT OR Apache-2.0 |
 | [concurrent-queue](https://github.com/smol-rs/concurrent-queue) | 2.5.0 | Apache-2.0 OR MIT |
 | [console](https://github.com/console-rs/console) | 0.16.8 | MIT |
@@ -181,7 +181,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [convert_case](https://github.com/rutrum/convert-case) | 0.10.0 | MIT |
 | [convert_case](https://github.com/rutrum/convert-case) | 0.11.0 | MIT |
 | [convert_case](https://github.com/rutrum/convert-case) | 0.4.0 | MIT |
-| [cookie](https://github.com/SergioBenitez/cookie-rs) | 0.18.3 | MIT OR Apache-2.0 |
+| [cookie](https://github.com/SergioBenitez/cookie-rs) | 0.18.4 | MIT OR Apache-2.0 |
 | [cookie_store](https://github.com/pfernie/cookie_store) | 0.22.1 | MIT OR Apache-2.0 |
 | [core-foundation](https://github.com/servo/core-foundation-rs) | 0.10.1 | MIT OR Apache-2.0 |
 | [core-foundation](https://github.com/servo/core-foundation-rs) | 0.9.4 | MIT OR Apache-2.0 |
@@ -194,20 +194,20 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [cpp_demangle](https://github.com/gimli-rs/cpp_demangle) | 0.5.1 | MIT OR Apache-2.0 |
 | [cpubits](https://github.com/RustCrypto/utils) | 0.1.1 | MIT OR Apache-2.0 |
 | [cpufeatures](https://github.com/RustCrypto/utils) | 0.2.17 | MIT OR Apache-2.0 |
-| [cpufeatures](https://github.com/RustCrypto/utils) | 0.3.1 | MIT OR Apache-2.0 |
-| cranelift-assembler-x64 | 0.138.1 | Apache-2.0 WITH LLVM-exception |
-| cranelift-assembler-x64-meta | 0.138.1 | Apache-2.0 WITH LLVM-exception |
-| [cranelift-bforest](https://github.com/bytecodealliance/wasmtime) | 0.138.1 | Apache-2.0 WITH LLVM-exception |
-| [cranelift-bitset](https://github.com/bytecodealliance/wasmtime) | 0.138.1 | Apache-2.0 WITH LLVM-exception |
-| [cranelift-codegen](https://github.com/bytecodealliance/wasmtime) | 0.138.1 | Apache-2.0 WITH LLVM-exception |
-| [cranelift-codegen-meta](https://github.com/bytecodealliance/wasmtime) | 0.138.1 | Apache-2.0 WITH LLVM-exception |
-| [cranelift-codegen-shared](https://github.com/bytecodealliance/wasmtime) | 0.138.1 | Apache-2.0 WITH LLVM-exception |
-| [cranelift-control](https://github.com/bytecodealliance/wasmtime) | 0.138.1 | Apache-2.0 WITH LLVM-exception |
-| [cranelift-entity](https://github.com/bytecodealliance/wasmtime) | 0.138.1 | Apache-2.0 WITH LLVM-exception |
-| [cranelift-frontend](https://github.com/bytecodealliance/wasmtime) | 0.138.1 | Apache-2.0 WITH LLVM-exception |
-| [cranelift-isle](https://github.com/bytecodealliance/wasmtime/tree/main/cranelift/isle) | 0.138.1 | Apache-2.0 WITH LLVM-exception |
-| [cranelift-native](https://github.com/bytecodealliance/wasmtime) | 0.138.1 | Apache-2.0 WITH LLVM-exception |
-| [cranelift-srcgen](https://github.com/bytecodealliance/wasmtime) | 0.138.1 | Apache-2.0 WITH LLVM-exception |
+| [cpufeatures](https://github.com/RustCrypto/utils) | 0.3.2 | MIT OR Apache-2.0 |
+| cranelift-assembler-x64 | 0.139.1 | Apache-2.0 WITH LLVM-exception |
+| cranelift-assembler-x64-meta | 0.139.1 | Apache-2.0 WITH LLVM-exception |
+| [cranelift-bforest](https://github.com/bytecodealliance/wasmtime) | 0.139.1 | Apache-2.0 WITH LLVM-exception |
+| [cranelift-bitset](https://github.com/bytecodealliance/wasmtime) | 0.139.1 | Apache-2.0 WITH LLVM-exception |
+| [cranelift-codegen](https://github.com/bytecodealliance/wasmtime) | 0.139.1 | Apache-2.0 WITH LLVM-exception |
+| [cranelift-codegen-meta](https://github.com/bytecodealliance/wasmtime) | 0.139.1 | Apache-2.0 WITH LLVM-exception |
+| [cranelift-codegen-shared](https://github.com/bytecodealliance/wasmtime) | 0.139.1 | Apache-2.0 WITH LLVM-exception |
+| [cranelift-control](https://github.com/bytecodealliance/wasmtime) | 0.139.1 | Apache-2.0 WITH LLVM-exception |
+| [cranelift-entity](https://github.com/bytecodealliance/wasmtime) | 0.139.1 | Apache-2.0 WITH LLVM-exception |
+| [cranelift-frontend](https://github.com/bytecodealliance/wasmtime) | 0.139.1 | Apache-2.0 WITH LLVM-exception |
+| [cranelift-isle](https://github.com/bytecodealliance/wasmtime/tree/main/cranelift/isle) | 0.139.1 | Apache-2.0 WITH LLVM-exception |
+| [cranelift-native](https://github.com/bytecodealliance/wasmtime) | 0.139.1 | Apache-2.0 WITH LLVM-exception |
+| [cranelift-srcgen](https://github.com/bytecodealliance/wasmtime) | 0.139.1 | Apache-2.0 WITH LLVM-exception |
 | [crc](https://github.com/mrhooray/crc-rs.git) | 3.4.0 | MIT OR Apache-2.0 |
 | [crc-catalog](https://github.com/akhilles/crc-catalog.git) | 2.5.0 | MIT OR Apache-2.0 |
 | [crc32fast](https://github.com/srijs/rust-crc32fast) | 1.5.6 | MIT OR Apache-2.0 |
@@ -228,13 +228,12 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [cssparser](https://github.com/servo/rust-cssparser) | 0.37.0 | MPL-2.0 |
 | [cssparser-macros](https://github.com/servo/rust-cssparser) | 0.7.1 | MPL-2.0 |
 | [ctor](https://github.com/mmastrac/rust-ctor) | 0.2.9 | Apache-2.0 OR MIT |
-| [ctor](https://github.com/mmastrac/linktime) | 1.0.14 | Apache-2.0 OR MIT |
 | [ctr](https://github.com/RustCrypto/block-modes) | 0.10.1 | MIT OR Apache-2.0 |
 | [ctr](https://github.com/RustCrypto/block-modes) | 0.9.2 | MIT OR Apache-2.0 |
 | [ctutils](https://github.com/RustCrypto/utils) | 0.4.9 | Apache-2.0 OR MIT |
 | [cursor-icon](https://github.com/rust-windowing/cursor-icon) | 1.2.0 | MIT OR Apache-2.0 OR Zlib |
-| [curve25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek) | 4.1.3 | BSD-3-Clause |
-| [curve25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek) | 5.1.0 | BSD-3-Clause |
+| [curve25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek) | 4.1.4 | BSD-3-Clause |
+| [curve25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek) | 5.1.1 | BSD-3-Clause |
 | [curve25519-dalek-derive](https://github.com/dalek-cryptography/curve25519-dalek) | 0.1.1 | MIT/Apache-2.0 |
 | [darling](https://github.com/TedDriggs/darling) | 0.10.2 | MIT |
 | [darling](https://github.com/TedDriggs/darling) | 0.20.11 | MIT |
@@ -298,7 +297,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [dyn-clone](https://github.com/dtolnay/dyn-clone) | 1.0.20 | MIT OR Apache-2.0 |
 | [earshot](https://github.com/pykeio/earshot) | 2.0.0 | MIT OR Apache-2.0 |
 | [ecdsa](https://github.com/RustCrypto/signatures/tree/master/ecdsa) | 0.16.9 | Apache-2.0 OR MIT |
-| [ecdsa](https://github.com/RustCrypto/signatures) | 0.17.0 | Apache-2.0 OR MIT |
+| [ecdsa](https://github.com/RustCrypto/signatures) | 0.17.1 | Apache-2.0 OR MIT |
 | [ed25519](https://github.com/RustCrypto/signatures/tree/master/ed25519) | 2.2.3 | Apache-2.0 OR MIT |
 | [ed25519](https://github.com/RustCrypto/signatures) | 3.0.0 | Apache-2.0 OR MIT |
 | [ed25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek) | 2.2.0 | BSD-3-Clause |
@@ -317,7 +316,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [enumflags2_derive](https://github.com/meithecatte/enumflags2) | 0.7.12 | MIT OR Apache-2.0 |
 | [equivalent](https://github.com/indexmap-rs/equivalent) | 1.0.3 | Apache-2.0 OR MIT |
 | [errno](https://github.com/lambda-fairy/rust-errno) | 0.3.15 | MIT OR Apache-2.0 |
-| [error-code](https://github.com/DoumanAsh/error-code) | 3.4.0 | BSL-1.0 |
+| [error-code](https://github.com/DoumanAsh/error-code) | 3.4.1 | BSL-1.0 |
 | [etagere](https://github.com/nical/etagere) | 0.3.1 | MIT OR Apache-2.0 |
 | [euclid](https://github.com/servo/euclid) | 0.22.14 | MIT OR Apache-2.0 |
 | [event-listener](https://github.com/smol-rs/event-listener) | 5.4.2 | Apache-2.0 OR MIT |
@@ -339,7 +338,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [fiat-crypto](https://github.com/mit-plv/fiat-crypto) | 0.3.0 | MIT OR Apache-2.0 OR BSD-1-Clause |
 | [filedescriptor](https://github.com/wezterm/wezterm) | 0.8.3 | MIT |
 | [filetime](https://github.com/alexcrichton/filetime) | 0.2.30 | MIT/Apache-2.0 |
-| [find-msvc-tools](https://github.com/rust-lang/cc-rs) | 0.1.17 | MIT OR Apache-2.0 |
+| [find-msvc-tools](https://github.com/rust-lang/cc-rs) | 0.1.18 | MIT OR Apache-2.0 |
 | [finl_unicode](https://github.com/dahosek/finl_unicode) | 1.5.1 | (MIT OR Apache-2.0) AND Unicode-DFS-2016 |
 | [fixedbitset](https://github.com/petgraph/fixedbitset) | 0.4.2 | MIT/Apache-2.0 |
 | [fixedbitset](https://github.com/petgraph/fixedbitset) | 0.5.9 | MIT OR Apache-2.0 |
@@ -360,8 +359,8 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [foreign-types-shared](https://github.com/sfackler/foreign-types) | 0.3.1 | MIT/Apache-2.0 |
 | [form_urlencoded](https://github.com/servo/rust-url) | 1.2.3 | MIT OR Apache-2.0 |
 | [from_map](https://github.com/Luro02/shorthand) | 0.1.0 | Unlicense OR MIT OR Apache-2.0 |
-| [fs-err](https://github.com/andrewhickman/fs-err) | 3.3.2 | MIT OR Apache-2.0 |
-| [fs_extra](https://github.com/webdesus/fs_extra) | 1.3.0 | MIT |
+| [fs-err](https://github.com/andrewhickman/fs-err) | 3.3.3 | MIT OR Apache-2.0 |
+| [fs4](https://github.com/al8n/fs4) | 1.1.1 | MIT OR Apache-2.0 |
 | [futures](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 |
 | [futures-channel](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 |
 | [futures-core](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 |
@@ -380,7 +379,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [getrandom](https://github.com/rust-random/getrandom) | 0.2.17 | MIT OR Apache-2.0 |
 | [getrandom](https://github.com/rust-random/getrandom) | 0.3.4 | MIT OR Apache-2.0 |
 | [getrandom](https://github.com/rust-random/getrandom) | 0.4.4 | MIT OR Apache-2.0 |
-| [getset](https://github.com/jbaublitz/getset) | 0.1.7 | MIT |
+| [getset](https://github.com/jbaublitz/getset) | 0.1.8 | MIT |
 | [ghash](https://github.com/RustCrypto/universal-hashes) | 0.5.1 | Apache-2.0 OR MIT |
 | [ghash](https://github.com/RustCrypto/universal-hashes) | 0.6.0 | Apache-2.0 OR MIT |
 | [gif](https://github.com/image-rs/image-gif) | 0.14.2 | MIT OR Apache-2.0 |
@@ -409,7 +408,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [hashbrown](https://github.com/rust-lang/hashbrown) | 0.15.5 | MIT OR Apache-2.0 |
 | [hashbrown](https://github.com/rust-lang/hashbrown) | 0.16.1 | MIT OR Apache-2.0 |
 | [hashbrown](https://github.com/rust-lang/hashbrown) | 0.17.2 | MIT OR Apache-2.0 |
-| [hashlink](https://github.com/djc/hashlink) | 0.12.2 | MIT OR Apache-2.0 |
+| [hashlink](https://github.com/djc/hashlink) | 0.12.3 | MIT OR Apache-2.0 |
 | [hashmap_derive](https://github.com/Luro02/shorthand) | 0.1.0 | Unlicense OR MIT OR Apache-2.0 |
 | [hax-lib](https://github.com/hacspec/hax) | 0.3.6 | Apache-2.0 |
 | [hax-lib-macros](https://github.com/hacspec/hax) | 0.3.6 | Apache-2.0 |
@@ -428,7 +427,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [hls_m3u8](https://github.com/sile/hls_m3u8) | 0.4.2 | MIT OR Apache-2.0 |
 | [hmac](https://github.com/RustCrypto/MACs) | 0.12.1 | MIT OR Apache-2.0 |
 | [hmac](https://github.com/RustCrypto/MACs) | 0.13.0 | MIT OR Apache-2.0 |
-| [hpke](https://github.com/rozbb/rust-hpke) | 0.14.1 | MIT/Apache-2.0 |
+| [hpke](https://github.com/rozbb/rust-hpke) | 0.15.3 | MIT/Apache-2.0 |
 | [hpke-rs](https://github.com/cryspen/hpke-rs) | 0.6.1 | MPL-2.0 |
 | [hpke-rs-crypto](https://github.com/cryspen/hpke-rs) | 0.6.1 | MPL-2.0 |
 | [hpke-rs-libcrux](https://github.com/cryspen/hpke-rs) | 0.6.1 | MPL-2.0 |
@@ -440,11 +439,11 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [http-body](https://github.com/hyperium/http-body) | 1.1.0 | MIT |
 | [http-body-util](https://github.com/hyperium/http-body) | 0.1.5 | MIT |
 | [httparse](https://github.com/seanmonstar/httparse) | 1.10.1 | MIT OR Apache-2.0 |
-| [httpdate](https://github.com/pyfisch/httpdate) | 1.0.3 | MIT OR Apache-2.0 |
-| [hybrid-array](https://github.com/RustCrypto/hybrid-array) | 0.4.15 | MIT OR Apache-2.0 |
+| [httpdate](https://github.com/pyfisch/httpdate) | 1.0.4 | MIT OR Apache-2.0 |
+| [hybrid-array](https://github.com/RustCrypto/hybrid-array) | 0.4.16 | MIT OR Apache-2.0 |
 | [hyper](https://github.com/hyperium/hyper) | 1.13.1 | MIT |
-| [hyper-rustls](https://github.com/rustls/hyper-rustls) | 0.27.10 | Apache-2.0 OR ISC OR MIT |
-| [hyper-util](https://github.com/hyperium/hyper-util) | 0.1.21 | MIT |
+| [hyper-rustls](https://github.com/rustls/hyper-rustls) | 0.27.11 | Apache-2.0 OR ISC OR MIT |
+| [hyper-util](https://github.com/hyperium/hyper-util) | 0.1.22 | MIT |
 | [iana-time-zone](https://github.com/strawlab/iana-time-zone) | 0.1.65 | MIT OR Apache-2.0 |
 | [iana-time-zone-haiku](https://github.com/strawlab/iana-time-zone) | 0.1.2 | MIT OR Apache-2.0 |
 | [icu_collections](https://github.com/unicode-org/icu4x) | 2.4.0 | Unicode-3.0 |
@@ -465,11 +464,11 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [image](https://github.com/image-rs/image) | 0.25.10 | MIT OR Apache-2.0 |
 | [image-webp](https://github.com/image-rs/image-webp) | 0.2.5 | MIT OR Apache-2.0 |
 | [imagesize](https://github.com/Roughsketch/imagesize) | 0.14.0 | MIT |
-| [imbl](https://github.com/jneem/imbl) | 7.0.2 | MPL-2.0+ |
+| [imbl](https://github.com/jneem/imbl) | 7.1.0 | MPL-2.0+ |
 | [imbl-sized-chunks](https://github.com/jneem/imbl-sized-chunks) | 0.2.0 | MPL-2.0+ |
 | [impartial-ord](https://github.com/Alorel/impartial-ord-rs) | 2.0.0 | MIT |
 | [indexmap](https://github.com/bluss/indexmap) | 1.9.3 | Apache-2.0 OR MIT |
-| [indexmap](https://github.com/indexmap-rs/indexmap) | 2.14.2 | Apache-2.0 OR MIT |
+| [indexmap](https://github.com/indexmap-rs/indexmap) | 2.15.0 | Apache-2.0 OR MIT |
 | [indicatif](https://github.com/console-rs/indicatif) | 0.18.6 | MIT |
 | [indoc](https://github.com/dtolnay/indoc) | 2.0.9 | MIT OR Apache-2.0 |
 | [inotify](https://github.com/hannobraun/inotify-rs) | 0.11.5 | ISC |
@@ -480,7 +479,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [instant](https://github.com/sebcrozet/instant) | 0.1.13 | BSD-3-Clause |
 | [io-kit-sys](https://github.com/jtakakura/io-kit-rs) | 0.4.1 | MIT / Apache-2.0 |
 | [io-kit-sys](https://github.com/jtakakura/io-kit-rs) | 0.5.0 | MIT OR Apache-2.0 |
-| [ipconfig](https://github.com/liranringel/ipconfig) | 0.3.4 | MIT/Apache-2.0 |
+| [ipconfig](https://github.com/liranringel/ipconfig) | 0.3.5 | MIT OR Apache-2.0 |
 | [ipnet](https://github.com/krisprice/ipnet) | 2.12.3 | MIT OR Apache-2.0 |
 | [is](https://github.com/algesten/str0m) | 0.12.1 | MIT OR Apache-2.0 |
 | [is_terminal_polyfill](https://github.com/polyfill-rs/is_terminal_polyfill) | 1.70.2 | MIT OR Apache-2.0 |
@@ -489,39 +488,39 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [itertools](https://github.com/rust-itertools/itertools) | 0.15.0 | MIT OR Apache-2.0 |
 | [itoa](https://github.com/dtolnay/itoa) | 1.0.19 | MIT OR Apache-2.0 |
 | [jiff](https://github.com/BurntSushi/jiff) | 0.2.46 | Unlicense OR MIT |
-| [jiff](https://github.com/BurntSushi/jiff) | 1.1.0 | Unlicense OR MIT |
+| [jiff](https://github.com/BurntSushi/jiff) | 1.1.1 | Unlicense OR MIT |
 | [jiff-core](https://github.com/BurntSushi/jiff) | 0.1.8 | Unlicense OR MIT |
-| [jiff-core](https://github.com/BurntSushi/jiff) | 1.1.0 | Unlicense OR MIT |
+| [jiff-core](https://github.com/BurntSushi/jiff) | 1.1.1 | Unlicense OR MIT |
 | [jiff-static](https://github.com/BurntSushi/jiff) | 0.2.46 | Unlicense OR MIT |
-| [jiff-static](https://github.com/BurntSushi/jiff) | 1.1.0 | Unlicense OR MIT |
+| [jiff-static](https://github.com/BurntSushi/jiff) | 1.1.1 | Unlicense OR MIT |
 | [jiff-tzdb](https://github.com/BurntSushi/jiff) | 0.1.10 | Unlicense OR MIT |
 | [jiff-tzdb](https://github.com/BurntSushi/jiff) | 1.0.0 | Unlicense OR MIT |
 | [jiff-tzdb-platform](https://github.com/BurntSushi/jiff) | 0.1.3 | Unlicense OR MIT |
 | [jiff-tzdb-platform](https://github.com/BurntSushi/jiff) | 1.0.0 | Unlicense OR MIT |
-| [jni](https://github.com/jni-rs/jni-rs) | 0.22.4 | MIT OR Apache-2.0 |
-| [jni-macros](https://github.com/jni-rs/jni-rs) | 0.22.4 | MIT OR Apache-2.0 |
+| [jni](https://github.com/jni-rs/jni-rs) | 0.22.5 | MIT OR Apache-2.0 |
+| [jni-macros](https://github.com/jni-rs/jni-rs) | 0.22.5 | MIT OR Apache-2.0 |
 | [jni-sys](https://github.com/jni-rs/jni-sys) | 0.3.1 | MIT OR Apache-2.0 |
 | [jni-sys](https://github.com/jni-rs/jni-sys) | 0.4.1 | MIT OR Apache-2.0 |
 | [jni-sys-macros](https://github.com/jni-rs/jni-sys) | 0.4.1 | MIT OR Apache-2.0 |
-| [jobserver](https://github.com/rust-lang/jobserver-rs) | 0.1.35 | MIT OR Apache-2.0 |
-| [js-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys) | 0.3.107 | MIT OR Apache-2.0 |
+| [jobserver](https://github.com/rust-lang/jobserver-rs) | 0.1.36 | MIT OR Apache-2.0 |
+| [js-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys) | 0.3.108 | MIT OR Apache-2.0 |
 | [js_int](https://github.com/ruma/js_int) | 0.2.2 | MIT |
 | [js_option](https://github.com/ruma/js_option) | 0.2.0 | MIT |
 | [k256](https://github.com/RustCrypto/elliptic-curves/tree/master/k256) | 0.13.4 | Apache-2.0 OR MIT |
-| [kasuari](https://github.com/ratatui/kasuari) | 0.4.13 | MIT OR Apache-2.0 |
+| [kasuari](https://github.com/ratatui/kasuari) | 0.4.15 | MIT OR Apache-2.0 |
 | [keyboard-types](https://github.com/rust-windowing/keyboard-types) | 0.8.3 | MIT OR Apache-2.0 |
 | [khronos-egl](https://github.com/timothee-haudebourg/khronos-egl) | 6.0.0 | MIT/Apache-2.0 |
 | [khronos_api](https://github.com/brendanzab/gl-rs/) | 3.1.0 | Apache-2.0 |
 | [konst](https://github.com/rodrimati1992/konst/) | 0.4.3 | Zlib |
 | [kqueue](https://gitlab.com/rust-kqueue/rust-kqueue) | 1.2.1 | MIT |
 | [kqueue-sys](https://gitlab.com/rust-kqueue/rust-kqueue-sys) | 1.1.2 | MIT |
-| [kurbo](https://github.com/linebender/kurbo) | 0.13.1 | Apache-2.0 OR MIT |
+| [kurbo](https://github.com/linebender/kurbo) | 0.13.2 | Apache-2.0 OR MIT |
 | [lab](https://github.com/TooManyBees/lab) | 0.11.0 | MIT |
 | [language-tags](https://github.com/pyfisch/rust-language-tags) | 0.3.2 | MIT/Apache-2.0 |
 | [lazy_static](https://github.com/rust-lang-nursery/lazy-static.rs) | 1.5.1 | MIT OR Apache-2.0 |
 | [leb128fmt](https://github.com/bluk/leb128fmt) | 0.1.0 | MIT OR Apache-2.0 |
-| [libbz2-rs-sys](https://github.com/trifectatechfoundation/libbzip2-rs) | 0.2.7 | bzip2-1.0.6 |
-| [libc](https://github.com/rust-lang/libc) | 0.2.191 | MIT OR Apache-2.0 |
+| [libbz2-rs-sys](https://github.com/trifectatechfoundation/libbzip2-rs) | 0.2.8 | bzip2-1.0.6 |
+| [libc](https://github.com/rust-lang/libc) | 0.2.192 | MIT OR Apache-2.0 |
 | [libcrux-aead](https://github.com/cryspen/libcrux) | 0.0.7 | Apache-2.0 |
 | [libcrux-aesgcm](https://github.com/cryspen/libcrux) | 0.0.7 | Apache-2.0 |
 | [libcrux-chacha20poly1305](https://github.com/cryspen/libcrux) | 0.0.7 | Apache-2.0 |
@@ -545,16 +544,14 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [libloading](https://github.com/nagisa/rust_libloading/) | 0.9.1 | ISC |
 | [libm](https://github.com/rust-lang/compiler-builtins) | 0.2.16 | MIT |
 | [libredox](https://gitlab.redox-os.org/redox-os/libredox.git) | 0.1.25 | MIT |
-| [libsqlite3-sys](https://github.com/rusqlite/rusqlite) | 0.39.1 | MIT |
-| [line-clipping](https://github.com/ratatui/line-clipping) | 0.3.8 | MIT OR Apache-2.0 |
+| [libsqlite3-sys](https://github.com/rusqlite/rusqlite) | 0.40.0 | MIT |
+| [line-clipping](https://github.com/ratatui/line-clipping) | 0.3.9 | MIT OR Apache-2.0 |
 | [linebender_resource_handle](https://github.com/linebender/raw_resource_handle) | 0.1.1 | Apache-2.0 OR MIT |
-| [link-section](https://github.com/mmastrac/linktime) | 0.19.4 | Apache-2.0 OR MIT |
-| [linktime-proc-macro](https://github.com/mmastrac/linktime) | 0.2.3 | Apache-2.0 OR MIT |
 | [linux-raw-sys](https://github.com/sunfishcode/linux-raw-sys) | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | [linux-raw-sys](https://github.com/sunfishcode/linux-raw-sys) | 0.4.15 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | [litemap](https://github.com/unicode-org/icu4x) | 0.8.3 | Unicode-3.0 |
 | [litrs](https://github.com/LukasKalbertodt/litrs) | 1.1.0 | MIT OR Apache-2.0 |
-| [livekit-protocol](https://github.com/livekit/rust-sdks) | 0.11.0 | Apache-2.0 |
+| [livekit-protocol](https://github.com/livekit/rust-sdks) | 0.13.0 | Apache-2.0 |
 | [local-ip-address](https://github.com/LeoBorai/local-ip-address) | 0.6.15 | MIT OR Apache-2.0 |
 | [lock_api](https://github.com/Amanieu/parking_lot) | 0.4.14 | MIT OR Apache-2.0 |
 | [log](https://github.com/rust-lang/log) | 0.4.35 | MIT OR Apache-2.0 |
@@ -583,20 +580,20 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [matchit](https://github.com/ibraheemdev/matchit) | 0.8.4 | MIT AND BSD-3-Clause |
 | [matrix-pickle](https://github.com/matrix-org/matrix-pickle) | 0.2.3 | Apache-2.0 |
 | [matrix-pickle-derive](https://github.com/matrix-org/matrix-pickle) | 0.2.3 | Apache-2.0 |
-| [matrix-sdk](https://github.com/matrix-org/matrix-rust-sdk) | 0.20.0 | Apache-2.0 |
-| [matrix-sdk-base](https://github.com/matrix-org/matrix-rust-sdk) | 0.20.0 | Apache-2.0 |
-| [matrix-sdk-common](https://github.com/matrix-org/matrix-rust-sdk) | 0.20.0 | Apache-2.0 |
-| [matrix-sdk-crypto](https://github.com/matrix-org/matrix-rust-sdk) | 0.20.0 | Apache-2.0 |
-| [matrix-sdk-indexeddb](https://github.com/matrix-org/matrix-rust-sdk) | 0.20.0 | Apache-2.0 |
-| [matrix-sdk-sqlite](https://github.com/matrix-org/matrix-rust-sdk) | 0.20.0 | Apache-2.0 |
-| [matrix-sdk-store-encryption](https://github.com/matrix-org/matrix-rust-sdk) | 0.20.0 | Apache-2.0 |
-| [matrix-sdk-test](https://github.com/matrix-org/matrix-rust-sdk) | 0.20.0 | Apache-2.0 |
-| [matrix-sdk-test-macros](https://github.com/matrix-org/matrix-rust-sdk) | 0.20.0 | Apache-2.0 |
+| [matrix-sdk](https://github.com/matrix-org/matrix-rust-sdk) | 0.21.0 | Apache-2.0 |
+| [matrix-sdk-base](https://github.com/matrix-org/matrix-rust-sdk) | 0.21.0 | Apache-2.0 |
+| [matrix-sdk-common](https://github.com/matrix-org/matrix-rust-sdk) | 0.21.0 | Apache-2.0 |
+| [matrix-sdk-crypto](https://github.com/matrix-org/matrix-rust-sdk) | 0.21.0 | Apache-2.0 |
+| [matrix-sdk-indexeddb](https://github.com/matrix-org/matrix-rust-sdk) | 0.21.0 | Apache-2.0 |
+| [matrix-sdk-sqlite](https://github.com/matrix-org/matrix-rust-sdk) | 0.21.0 | Apache-2.0 |
+| [matrix-sdk-store-encryption](https://github.com/matrix-org/matrix-rust-sdk) | 0.21.0 | Apache-2.0 |
+| [matrix-sdk-test](https://github.com/matrix-org/matrix-rust-sdk) | 0.21.0 | Apache-2.0 |
+| [matrix-sdk-test-macros](https://github.com/matrix-org/matrix-rust-sdk) | 0.21.0 | Apache-2.0 |
 | [matrix_indexed_db_futures](https://github.com/matrix-org/rust-indexed-db) | 0.7.0 | MIT |
 | [matrix_indexed_db_futures_macros_internal](https://github.com/matrix-org/rust-indexed-db) | 1.0.0 | MIT |
 | [md-5](https://github.com/RustCrypto/hashes) | 0.10.6 | MIT OR Apache-2.0 |
 | [md-5](https://github.com/RustCrypto/hashes) | 0.11.0 | MIT OR Apache-2.0 |
-| [mdns-sd](https://github.com/keepsimple1/mdns-sd) | 0.22.1 | Apache-2.0 OR MIT |
+| [mdns-sd](https://github.com/keepsimple1/mdns-sd) | 0.23.1 | Apache-2.0 OR MIT |
 | [memchr](https://github.com/BurntSushi/memchr) | 2.8.4 | Unlicense OR MIT |
 | [memfd](https://github.com/lucab/memfd-rs) | 0.6.6 | MIT OR Apache-2.0 |
 | [memmap2](https://github.com/RazrFalcon/memmap2-rs) | 0.9.12 | MIT OR Apache-2.0 |
@@ -610,11 +607,11 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [minisign-verify](https://github.com/jedisct1/rust-minisign-verify) | 0.2.5 | MIT |
 | [miniz_oxide](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide) | 0.8.9 | MIT OR Zlib OR Apache-2.0 |
 | [miniz_oxide](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide) | 0.9.1 | MIT OR Zlib OR Apache-2.0 |
-| [mio](https://github.com/tokio-rs/mio) | 1.2.5 | MIT |
+| [mio](https://github.com/tokio-rs/mio) | 1.2.6 | MIT |
 | [mio-serial](https://github.com/berkowski/mio-serial) | 5.0.7 | MIT |
 | [moka](https://github.com/moka-rs/moka) | 0.12.16 | (MIT OR Apache-2.0) AND Apache-2.0 |
 | [moxcms](https://github.com/awxkee/moxcms.git) | 0.8.2 | BSD-3-Clause OR Apache-2.0 |
-| [mqttbytes-core-next](https://github.com/thehouseisonfire/rumqtt) | 0.34.0 | Apache-2.0 |
+| [mqttbytes-core-next](https://github.com/thehouseisonfire/rumqtt) | 0.35.0 | Apache-2.0 |
 | [muda](https://github.com/tauri-apps/muda) | 0.21.2 | Apache-2.0 OR MIT |
 | [multer](https://github.com/rwf2/multer) | 3.1.0 | MIT |
 | [multimap](https://github.com/havarnov/multimap) | 0.10.1 | MIT OR Apache-2.0 |
@@ -645,8 +642,8 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [nom](https://github.com/rust-bakery/nom) | 8.0.0 | MIT |
 | [nonmax](https://github.com/LPGhatguy/nonmax) | 0.5.5 | MIT OR Apache-2.0 |
 | [normpath](https://github.com/dylni/normpath) | 1.5.2 | MIT OR Apache-2.0 |
-| [notify](https://github.com/notify-rs/notify.git) | 9.0.0 | CC0-1.0 |
-| [notify-rust](https://github.com/hoodie/notify-rust) | 4.19.0 | MIT OR Apache-2.0 |
+| [notify](https://github.com/notify-rs/notify.git) | 9.0.1 | CC0-1.0 |
+| [notify-rust](https://github.com/hoodie/notify-rust) | 4.19.1 | MIT OR Apache-2.0 |
 | [notify-types](https://github.com/notify-rs/notify.git) | 2.3.1 | MIT OR Apache-2.0 |
 | [nu-ansi-term](https://github.com/nushell/nu-ansi-term) | 0.50.3 | MIT |
 | [num-bigint](https://github.com/rust-num/num-bigint) | 0.4.8 | MIT OR Apache-2.0 |
@@ -659,7 +656,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [num_enum](https://github.com/illicitonion/num_enum) | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 |
 | [num_enum_derive](https://github.com/illicitonion/num_enum) | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 |
 | [num_threads](https://github.com/jhpratt/num_threads) | 0.1.8 | MIT OR Apache-2.0 |
-| [nusb](https://github.com/kevinmehall/nusb) | 0.2.9 | Apache-2.0 OR MIT |
+| [nusb](https://github.com/kevinmehall/nusb) | 0.2.10 | Apache-2.0 OR MIT |
 | [oauth2](https://github.com/ramosbugs/oauth2-rs) | 5.0.0 | MIT OR Apache-2.0 |
 | [oauth2-reqwest](https://github.com/ramosbugs/oauth2-rs) | 0.1.0-alpha.3 | MIT |
 | [objc-sys](https://github.com/madsmtm/objc2) | 0.3.5 | MIT |
@@ -719,7 +716,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [ordered-float](https://github.com/reem/rust-ordered-float) | 2.10.1 | MIT |
 | [ordered-float](https://github.com/reem/rust-ordered-float) | 4.6.0 | MIT |
 | [ordered-float](https://github.com/reem/rust-ordered-float) | 5.5.1 | MIT |
-| [ordered-stream](https://github.com/danieldg/ordered-stream) | 0.2.0 | MIT OR Apache-2.0 |
+| [ordered-stream](https://github.com/z-galaxy/ordered-stream) | 0.2.1 | MIT OR Apache-2.0 |
 | [owned_ttf_parser](https://github.com/alexheretic/owned-ttf-parser) | 0.25.3 | Apache-2.0 |
 | [p256](https://github.com/RustCrypto/elliptic-curves/tree/master/p256) | 0.13.2 | Apache-2.0 OR MIT |
 | [p256](https://github.com/RustCrypto/elliptic-curves) | 0.14.0 | Apache-2.0 OR MIT |
@@ -737,7 +734,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [parley](https://github.com/linebender/parley) | 0.11.1 | Apache-2.0 OR MIT |
 | [parley_data](https://github.com/linebender/parley) | 0.11.1 | Apache-2.0 OR MIT |
 | [paste](https://github.com/dtolnay/paste) | 1.0.15 | MIT OR Apache-2.0 |
-| [pastey](https://github.com/as1100k/pastey) | 0.2.3 | MIT OR Apache-2.0 |
+| [pastey](https://github.com/as1100k/pastey) | 0.2.4 | MIT OR Apache-2.0 |
 | [patricia_tree](https://github.com/sile/patricia_tree) | 0.8.0 | MIT |
 | [pbjson](https://github.com/influxdata/pbjson) | 0.9.0 | MIT |
 | [pbjson-build](https://github.com/influxdata/pbjson) | 0.9.0 | MIT |
@@ -745,7 +742,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [pbkdf2](https://github.com/RustCrypto/password-hashes/tree/master/pbkdf2) | 0.12.2 | MIT OR Apache-2.0 |
 | [pbkdf2](https://github.com/RustCrypto/password-hashes) | 0.13.0 | MIT OR Apache-2.0 |
 | [pem](https://github.com/jcreekmore/pem-rs.git) | 3.0.6 | MIT |
-| [pem](https://github.com/jcreekmore/pem-rs.git) | 4.0.0 | MIT |
+| [pem](https://github.com/jcreekmore/pem-rs.git) | 4.0.1 | MIT |
 | [pem-rfc7468](https://github.com/RustCrypto/formats/tree/master/pem-rfc7468) | 0.7.0 | Apache-2.0 OR MIT |
 | [pem-rfc7468](https://github.com/RustCrypto/formats) | 1.0.0 | Apache-2.0 OR MIT |
 | [peniko](https://github.com/linebender/peniko) | 0.6.1 | Apache-2.0 OR MIT |
@@ -799,7 +796,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [precomputed-hash](https://github.com/emilio/precomputed-hash) | 0.1.1 | MIT |
 | [prefix-trie](https://github.com/tiborschneider/prefix-trie) | 0.10.2 | MIT OR Apache-2.0 |
 | [presser](https://github.com/EmbarkStudios/presser) | 0.3.1 | MIT OR Apache-2.0 |
-| [prettyplease](https://github.com/dtolnay/prettyplease) | 0.3.0 | MIT OR Apache-2.0 |
+| [prettyplease](https://github.com/dtolnay/prettyplease) | 0.3.1 | MIT OR Apache-2.0 |
 | [primal-check](https://github.com/huonw/primal) | 0.3.4 | MIT OR Apache-2.0 |
 | [primefield](https://github.com/RustCrypto/elliptic-curves) | 0.14.0 | Apache-2.0 OR MIT |
 | [primeorder](https://github.com/RustCrypto/elliptic-curves/tree/master/primeorder) | 0.13.6 | Apache-2.0 OR MIT |
@@ -807,16 +804,16 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [proc-macro-crate](https://github.com/bkchr/proc-macro-crate) | 3.5.0 | MIT OR Apache-2.0 |
 | [proc-macro-error-attr2](https://github.com/GnomedDev/proc-macro-error-2) | 2.0.0 | MIT OR Apache-2.0 |
 | [proc-macro-error2](https://github.com/GnomedDev/proc-macro-error-2) | 2.0.1 | MIT OR Apache-2.0 |
-| [proc-macro2](https://github.com/dtolnay/proc-macro2) | 1.0.107 | MIT OR Apache-2.0 |
+| [proc-macro2](https://github.com/dtolnay/proc-macro2) | 1.0.112 | MIT OR Apache-2.0 |
 | [profiling](https://github.com/aclysma/profiling) | 1.0.18 | MIT OR Apache-2.0 |
 | [prost](https://github.com/tokio-rs/prost) | 0.14.6 | Apache-2.0 |
 | [prost-build](https://github.com/tokio-rs/prost) | 0.14.6 | Apache-2.0 |
 | [prost-derive](https://github.com/tokio-rs/prost) | 0.14.6 | Apache-2.0 |
 | [prost-types](https://github.com/tokio-rs/prost) | 0.14.6 | Apache-2.0 |
 | [psm](https://github.com/rust-lang/stacker/) | 0.1.32 | MIT OR Apache-2.0 |
-| [pulley-interpreter](https://github.com/bytecodealliance/wasmtime/tree/main/pulley) | 51.0.1 | Apache-2.0 WITH LLVM-exception |
-| [pulley-macros](https://github.com/bytecodealliance/wasmtime/tree/main/pulley/macros) | 51.0.1 | Apache-2.0 WITH LLVM-exception |
-| [pxfm](https://github.com/awxkee/pxfm) | 0.2.2 | BSD-3-Clause OR Apache-2.0 |
+| [pulley-interpreter](https://github.com/bytecodealliance/wasmtime/tree/main/pulley) | 52.0.1 | Apache-2.0 WITH LLVM-exception |
+| [pulley-macros](https://github.com/bytecodealliance/wasmtime/tree/main/pulley/macros) | 52.0.1 | Apache-2.0 WITH LLVM-exception |
+| [pxfm](https://github.com/awxkee/pxfm) | 0.2.4 | BSD-3-Clause OR Apache-2.0 |
 | [qrcodegen](https://github.com/nayuki/QR-Code-generator) | 1.8.0 | MIT |
 | [quick-error](http://github.com/tailhook/quick-error) | 2.0.1 | MIT/Apache-2.0 |
 | [quick-xml](https://github.com/tafia/quick-xml) | 0.41.0 | MIT |
@@ -826,10 +823,10 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [quote](https://github.com/dtolnay/quote) | 1.0.47 | MIT OR Apache-2.0 |
 | [r-efi](https://github.com/r-efi/r-efi) | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
 | [r-efi](https://github.com/r-efi/r-efi) | 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
-| [rand](https://github.com/rust-random/rand) | 0.10.4 | MIT OR Apache-2.0 |
+| [rand](https://github.com/rust-random/rand) | 0.10.5 | MIT OR Apache-2.0 |
 | [rand](https://github.com/rust-random/rand) | 0.8.8 | MIT OR Apache-2.0 |
 | [rand](https://github.com/rust-random/rand) | 0.9.5 | MIT OR Apache-2.0 |
-| [rand_chacha](https://github.com/rust-random/rand) | 0.10.0 | MIT OR Apache-2.0 |
+| [rand_chacha](https://github.com/rust-random/rngs) | 0.10.1 | MIT OR Apache-2.0 |
 | [rand_chacha](https://github.com/rust-random/rand) | 0.3.1 | MIT OR Apache-2.0 |
 | [rand_chacha](https://github.com/rust-random/rand) | 0.9.0 | MIT OR Apache-2.0 |
 | [rand_core](https://github.com/rust-random/rand_core) | 0.10.1 | MIT OR Apache-2.0 |
@@ -880,12 +877,12 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [rfd](https://github.com/PolyMeilex/rfd) | 0.18.0 | MIT |
 | [ring](https://github.com/briansmith/ring) | 0.17.14 | Apache-2.0 AND ISC |
 | [ringbuf](https://github.com/agerasev/ringbuf.git) | 0.4.8 | MIT/Apache-2.0 |
-| [rmcp](https://github.com/modelcontextprotocol/rust-sdk/) | 3.12.1 | Apache-2.0 |
-| [rmcp-macros](https://github.com/modelcontextprotocol/rust-sdk/) | 3.12.1 | Apache-2.0 |
+| [rmcp](https://github.com/modelcontextprotocol/rust-sdk/) | 3.17.0 | Apache-2.0 |
+| [rmcp-macros](https://github.com/modelcontextprotocol/rust-sdk/) | 3.17.0 | Apache-2.0 |
 | [rmp](https://github.com/3Hren/msgpack-rust) | 0.8.15 | MIT |
 | [rmp-serde](https://github.com/3Hren/msgpack-rust) | 1.3.1 | MIT |
 | [route_manager](https://github.com/tun-rs/route_manager) | 0.2.18 | Apache-2.0 |
-| [roxmltree](https://github.com/RazrFalcon/roxmltree) | 0.21.2 | MIT OR Apache-2.0 |
+| [roxmltree](https://github.com/RazrFalcon/roxmltree) | 0.21.3 | MIT OR Apache-2.0 |
 | [rsa](https://github.com/RustCrypto/RSA) | 0.10.0 | MIT OR Apache-2.0 |
 | [rsqlite-vfs](https://github.com/Spxg/sqlite-wasm-rs) | 0.2.0 | MIT |
 | [rtrb](https://github.com/mgeier/rtrb) | 0.4.1 | MIT OR Apache-2.0 |
@@ -899,19 +896,19 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [ruma-identifiers-validation](https://github.com/ruma/ruma) | 0.14.1 | MIT |
 | [ruma-macros](https://github.com/ruma/ruma) | 0.20.3 | MIT |
 | [ruma-signatures](https://github.com/ruma/ruma) | 0.23.0 | MIT |
-| [rumqttc-core-next](https://github.com/thehouseisonfire/rumqtt) | 0.34.0 | Apache-2.0 |
-| [rumqttc-v4-next](https://github.com/thehouseisonfire/rumqtt) | 0.34.0 | Apache-2.0 |
-| [rusqlite](https://github.com/rusqlite/rusqlite) | 0.41.1 | MIT |
+| [rumqttc-core-next](https://github.com/thehouseisonfire/rumqtt) | 0.35.0 | Apache-2.0 |
+| [rumqttc-v4-next](https://github.com/thehouseisonfire/rumqtt) | 0.35.0 | Apache-2.0 |
+| [rusqlite](https://github.com/rusqlite/rusqlite) | 0.43.0 | MIT |
 | [rustc-demangle](https://github.com/rust-lang/rustc-demangle) | 0.1.28 | MIT/Apache-2.0 |
 | [rustc-hash](https://github.com/rust-lang-nursery/rustc-hash) | 1.1.0 | Apache-2.0/MIT |
-| [rustc-hash](https://github.com/rust-lang/rustc-hash) | 2.1.4 | Apache-2.0 OR MIT |
+| [rustc-hash](https://github.com/rust-lang/rustc-hash) | 2.1.5 | Apache-2.0 OR MIT |
 | [rustc_version](https://github.com/djc/rustc-version-rs) | 0.4.1 | MIT OR Apache-2.0 |
 | [rustfft](https://github.com/ejmahler/RustFFT) | 6.4.1 | MIT OR Apache-2.0 |
 | [rusticata-macros](https://github.com/rusticata/rusticata-macros.git) | 4.1.0 | MIT/Apache-2.0 |
 | [rustix](https://github.com/bytecodealliance/rustix) | 0.38.44 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| [rustix](https://github.com/bytecodealliance/rustix) | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| [rustix](https://github.com/bytecodealliance/rustix) | 1.1.7 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | [rustls](https://github.com/rustls/rustls) | 0.22.4 | Apache-2.0 OR ISC OR MIT |
-| [rustls](https://github.com/rustls/rustls) | 0.23.48 | Apache-2.0 OR ISC OR MIT |
+| [rustls](https://github.com/rustls/rustls) | 0.23.49 | Apache-2.0 OR ISC OR MIT |
 | [rustls-native-certs](https://github.com/rustls/rustls-native-certs) | 0.8.5 | Apache-2.0 OR ISC OR MIT |
 | [rustls-pki-types](https://github.com/rustls/pki-types) | 1.16.0 | MIT OR Apache-2.0 |
 | [rustls-platform-verifier](https://github.com/rustls/rustls-platform-verifier) | 0.7.1 | MIT OR Apache-2.0 |
@@ -945,14 +942,14 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [selectors](https://github.com/servo/stylo) | 0.39.0 | MPL-2.0 |
 | [semver](https://github.com/dtolnay/semver) | 1.0.28 | MIT OR Apache-2.0 |
 | [send_wrapper](https://github.com/thk1/send_wrapper) | 0.6.0 | MIT/Apache-2.0 |
-| [serde](https://github.com/serde-rs/serde) | 1.0.229 | MIT OR Apache-2.0 |
+| [serde](https://github.com/serde-rs/serde) | 1.0.230 | MIT OR Apache-2.0 |
 | [serde-aux](https://github.com/iddm/serde-aux) | 4.7.0 | MIT |
 | [serde-value](https://github.com/arcnmx/serde-value) | 0.7.0 | MIT |
 | [serde-wasm-bindgen](https://github.com/RReverser/serde-wasm-bindgen) | 0.6.5 | MIT |
 | [serde_bytes](https://github.com/serde-rs/bytes) | 0.11.19 | MIT OR Apache-2.0 |
-| [serde_core](https://github.com/serde-rs/serde) | 1.0.229 | MIT OR Apache-2.0 |
+| [serde_core](https://github.com/serde-rs/serde) | 1.0.230 | MIT OR Apache-2.0 |
 | [serde_cow](https://github.com/GnomedDev/serde_cow) | 0.1.2 | MIT |
-| [serde_derive](https://github.com/serde-rs/serde) | 1.0.229 | MIT OR Apache-2.0 |
+| [serde_derive](https://github.com/serde-rs/serde) | 1.0.230 | MIT OR Apache-2.0 |
 | [serde_derive_internals](https://github.com/serde-rs/serde) | 0.30.0 | MIT OR Apache-2.0 |
 | [serde_html_form](https://codeberg.org/jplatte/serde_html_form) | 0.4.2 | MIT |
 | [serde_json](https://github.com/serde-rs/json) | 1.0.157 | MIT OR Apache-2.0 |
@@ -986,14 +983,14 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [simd_cesu8](https://github.com/seancroach/simd_cesu8) | 1.2.1 | Apache-2.0 OR MIT |
 | [simdutf8](https://github.com/rusticstuff/simdutf8) | 0.1.5 | MIT OR Apache-2.0 |
 | [simplecss](https://github.com/linebender/simplecss) | 0.2.2 | Apache-2.0 OR MIT |
-| [siphasher](https://github.com/jedisct1/rust-siphash) | 1.0.4 | MIT OR Apache-2.0 |
+| [siphasher](https://github.com/jedisct1/rust-siphash) | 1.0.6 | MIT OR Apache-2.0 |
 | [skrifa](https://github.com/googlefonts/fontations) | 0.42.1 | MIT OR Apache-2.0 |
 | [skrifa](https://github.com/googlefonts/fontations) | 0.44.0 | MIT OR Apache-2.0 |
 | [skrifa](https://github.com/googlefonts/fontations) | 0.50.0 | MIT OR Apache-2.0 |
 | [slab](https://github.com/tokio-rs/slab) | 0.4.12 | MIT |
 | [slotmap](https://github.com/orlp/slotmap) | 1.1.1 | Zlib |
 | [smallbitvec](https://github.com/servo/smallbitvec) | 2.6.1 | MIT OR Apache-2.0 |
-| [smallvec](https://github.com/smallvec/smallvec) | 1.16.6 | MIT OR Apache-2.0 |
+| [smallvec](https://github.com/smallvec/smallvec) | 1.16.7 | MIT OR Apache-2.0 |
 | [smawk](https://github.com/mgeisler/smawk) | 0.3.3 | MIT |
 | [smithay-client-toolkit](https://github.com/smithay/client-toolkit) | 0.19.2 | MIT |
 | [smithay-client-toolkit](https://github.com/smithay/client-toolkit) | 0.20.0 | MIT |
@@ -1001,7 +998,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [smol_str](https://github.com/rust-analyzer/smol_str) | 0.2.2 | MIT OR Apache-2.0 |
 | [socket-pktinfo](https://github.com/pixsper/socket-pktinfo) | 0.4.3 | MIT |
 | [socket2](https://github.com/rust-lang/socket2) | 0.5.10 | MIT OR Apache-2.0 |
-| [socket2](https://github.com/rust-lang/socket2) | 0.6.5 | MIT OR Apache-2.0 |
+| [socket2](https://github.com/rust-lang/socket2) | 0.6.7 | MIT OR Apache-2.0 |
 | [songbird](https://github.com/serenity-rs/songbird.git) | 0.6.1 | ISC |
 | [spin](https://github.com/mvdnes/spin-rs.git) | 0.9.9 | MIT |
 | [spirv](https://github.com/gfx-rs/rspirv) | 0.4.0+sdk-1.4.341.0 | Apache-2.0 |
@@ -1055,7 +1052,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [system-configuration](https://github.com/mullvad/system-configuration-rs) | 0.8.0 | MIT OR Apache-2.0 |
 | [system-configuration-sys](https://github.com/mullvad/system-configuration-rs) | 0.6.0 | MIT OR Apache-2.0 |
 | [tagptr](https://github.com/oliver-giersch/tagptr.git) | 0.2.0 | MIT/Apache-2.0 |
-| [tar](https://github.com/composefs/tar-rs) | 0.4.46 | MIT OR Apache-2.0 |
+| [tar](https://github.com/composefs/tar-rs) | 0.4.47 | MIT OR Apache-2.0 |
 | [target-lexicon](https://github.com/bytecodealliance/target-lexicon) | 0.13.6 | Apache-2.0 WITH LLVM-exception |
 | [tauri-winrt-notification](https://github.com/tauri-apps/winrt-notification) | 0.8.1 | MIT OR Apache-2.0 |
 | [tempfile](https://github.com/Stebalien/tempfile) | 3.27.0 | MIT OR Apache-2.0 |
@@ -1068,9 +1065,9 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [textwrap](https://github.com/mgeisler/textwrap) | 0.16.4 | MIT |
 | [thin-vec](https://github.com/mozilla/thin-vec) | 0.2.21 | MIT OR Apache-2.0 |
 | [thiserror](https://github.com/dtolnay/thiserror) | 1.0.69 | MIT OR Apache-2.0 |
-| [thiserror](https://github.com/dtolnay/thiserror) | 2.0.21 | MIT OR Apache-2.0 |
+| [thiserror](https://github.com/dtolnay/thiserror) | 2.0.24 | MIT OR Apache-2.0 |
 | [thiserror-impl](https://github.com/dtolnay/thiserror) | 1.0.69 | MIT OR Apache-2.0 |
-| [thiserror-impl](https://github.com/dtolnay/thiserror) | 2.0.21 | MIT OR Apache-2.0 |
+| [thiserror-impl](https://github.com/dtolnay/thiserror) | 2.0.24 | MIT OR Apache-2.0 |
 | [thread_local](https://github.com/Amanieu/thread_local-rs) | 1.1.10 | MIT OR Apache-2.0 |
 | [time](https://github.com/time-rs/time) | 0.3.55 | MIT OR Apache-2.0 |
 | [time-core](https://github.com/time-rs/time) | 0.1.9 | MIT OR Apache-2.0 |
@@ -1083,7 +1080,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [tls_codec_derive](https://github.com/RustCrypto/formats) | 0.4.2 | Apache-2.0 OR MIT |
 | [to_shmem](https://github.com/servo/stylo) | 0.5.0 | MPL-2.0 |
 | [to_shmem_derive](https://github.com/servo/stylo) | 0.1.0 | MPL-2.0 |
-| [tokio](https://github.com/tokio-rs/tokio) | 1.54.1 | MIT |
+| [tokio](https://github.com/tokio-rs/tokio) | 1.55.0 | MIT |
 | [tokio-macros](https://github.com/tokio-rs/tokio) | 2.7.2 | MIT |
 | [tokio-postgres](https://github.com/rust-postgres/rust-postgres) | 0.7.19 | MIT OR Apache-2.0 |
 | [tokio-postgres-rustls](https://github.com/jbg/tokio-postgres-rustls) | 0.14.0 | MIT |
@@ -1097,10 +1094,10 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [tokio-tungstenite](https://github.com/snapview/tokio-tungstenite) | 0.30.0 | MIT |
 | [tokio-util](https://github.com/tokio-rs/tokio) | 0.7.20 | MIT |
 | [tokio-websockets](https://github.com/Gelbpunkt/tokio-websockets/) | 0.11.4 | MIT |
-| [tokio-websockets](https://github.com/Gelbpunkt/tokio-websockets/) | 0.13.3 | MIT |
+| [tokio-websockets](https://github.com/Gelbpunkt/tokio-websockets/) | 0.13.4 | MIT |
 | [toml](https://github.com/toml-rs/toml) | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 |
 | [toml_datetime](https://github.com/toml-rs/toml) | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 |
-| [toml_edit](https://github.com/toml-rs/toml) | 0.25.21+spec-1.1.0 | MIT OR Apache-2.0 |
+| [toml_edit](https://github.com/toml-rs/toml) | 0.25.22+spec-1.1.0 | MIT OR Apache-2.0 |
 | [toml_parser](https://github.com/toml-rs/toml) | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 |
 | [toml_writer](https://github.com/toml-rs/toml) | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 |
 | [tower](https://github.com/tower-rs/tower) | 0.5.3 | MIT |
@@ -1108,17 +1105,17 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [tower-http](https://github.com/tower-rs/tower-http) | 0.7.1 | MIT |
 | [tower-layer](https://github.com/tower-rs/tower) | 0.3.3 | MIT |
 | [tower-service](https://github.com/tower-rs/tower) | 0.3.3 | MIT |
-| [tracing](https://github.com/tokio-rs/tracing) | 0.1.44 | MIT |
-| [tracing-attributes](https://github.com/tokio-rs/tracing) | 0.1.31 | MIT |
-| [tracing-core](https://github.com/tokio-rs/tracing) | 0.1.36 | MIT |
+| [tracing](https://github.com/tokio-rs/tracing) | 0.1.45 | MIT |
+| [tracing-attributes](https://github.com/tokio-rs/tracing) | 0.1.32 | MIT |
+| [tracing-core](https://github.com/tokio-rs/tracing) | 0.1.37 | MIT |
 | [tracing-futures](https://github.com/tokio-rs/tracing) | 0.2.5 | MIT |
 | [tracing-log](https://github.com/tokio-rs/tracing) | 0.2.0 | MIT |
-| [tracing-subscriber](https://github.com/tokio-rs/tracing) | 0.3.23 | MIT |
+| [tracing-subscriber](https://github.com/tokio-rs/tracing) | 0.3.24 | MIT |
 | [transpose](https://github.com/ejmahler/transpose) | 0.2.3 | MIT OR Apache-2.0 |
 | [try-lock](https://github.com/seanmonstar/try-lock) | 0.2.5 | MIT |
 | [tsclient-rs](https://github.com/dreamhax/tsclient-rs) | 0.3.3 | MIT |
 | [ttf-parser](https://github.com/harfbuzz/ttf-parser) | 0.25.1 | MIT OR Apache-2.0 |
-| [tun-rs](https://github.com/tun-rs/tun-rs) | 2.8.20 | Apache-2.0 |
+| [tun-rs](https://github.com/tun-rs/tun-rs) | 2.8.21 | Apache-2.0 |
 | [tungstenite](https://github.com/snapview/tungstenite-rs) | 0.21.0 | MIT OR Apache-2.0 |
 | [tungstenite](https://github.com/snapview/tungstenite-rs) | 0.26.2 | MIT OR Apache-2.0 |
 | [tungstenite](https://github.com/snapview/tungstenite-rs) | 0.29.0 | MIT OR Apache-2.0 |
@@ -1143,7 +1140,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [unicode-ident](https://github.com/dtolnay/unicode-ident) | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | [unicode-normalization](https://github.com/unicode-rs/unicode-normalization) | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | [unicode-properties](https://github.com/unicode-rs/unicode-properties) | 0.1.5 | (MIT OR Apache-2.0) AND Unicode-3.0 |
-| [unicode-segmentation](https://github.com/unicode-rs/unicode-segmentation) | 1.13.3 | MIT OR Apache-2.0 |
+| [unicode-segmentation](https://github.com/unicode-rs/unicode-segmentation) | 1.14.0 | MIT OR Apache-2.0 |
 | [unicode-truncate](https://github.com/Aetf/unicode-truncate) | 2.0.1 | MIT OR Apache-2.0 |
 | [unicode-width](https://github.com/unicode-rs/unicode-width) | 0.2.3 | MIT OR Apache-2.0 |
 | [unicode-xid](https://github.com/unicode-rs/unicode-xid) | 0.2.6 | MIT OR Apache-2.0 |
@@ -1161,8 +1158,8 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [universal-hash](https://github.com/RustCrypto/traits) | 0.6.1 | MIT OR Apache-2.0 |
 | [untrusted](https://github.com/briansmith/untrusted) | 0.7.1 | ISC |
 | [untrusted](https://github.com/briansmith/untrusted) | 0.9.0 | ISC |
-| [ureq](https://github.com/algesten/ureq) | 3.6.0 | MIT OR Apache-2.0 |
-| [ureq-proto](https://github.com/algesten/ureq-proto) | 0.7.2 | MIT OR Apache-2.0 |
+| [ureq](https://github.com/algesten/ureq) | 3.6.1 | MIT OR Apache-2.0 |
+| [ureq-proto](https://github.com/algesten/ureq-proto) | 0.7.3 | MIT OR Apache-2.0 |
 | [url](https://github.com/servo/rust-url) | 2.5.9 | MIT OR Apache-2.0 |
 | [usvg](https://github.com/linebender/resvg) | 0.46.0 | Apache-2.0 OR MIT |
 | [utf-8](https://github.com/SimonSapin/rust-utf8) | 0.7.6 | MIT OR Apache-2.0 |
@@ -1173,14 +1170,15 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [utoipa](https://github.com/juhaku/utoipa) | 6.0.0 | MIT OR Apache-2.0 |
 | [utoipa-axum](https://github.com/juhaku/utoipa) | 0.3.0 | MIT OR Apache-2.0 |
 | [utoipa-gen](https://github.com/juhaku/utoipa) | 6.0.1 | MIT OR Apache-2.0 |
-| [uuid](https://github.com/uuid-rs/uuid) | 1.29.3 | Apache-2.0 OR MIT |
+| [uuid](https://github.com/uuid-rs/uuid) | 1.30.0 | Apache-2.0 OR MIT |
+| [uuid-rng-internal](https://github.com/uuid-rs/uuid) | 1.30.0 | Apache-2.0 OR MIT |
 | [valuable](https://github.com/tokio-rs/valuable) | 0.1.1 | MIT |
 | [vcpkg](https://github.com/mcgoo/vcpkg-rs) | 0.2.15 | MIT/Apache-2.0 |
 | [vello](https://github.com/linebender/vello) | 0.9.0 | Apache-2.0 OR MIT |
 | [vello_encoding](https://github.com/linebender/vello) | 0.9.0 | Apache-2.0 OR MIT |
 | [vello_shaders](https://github.com/linebender/vello) | 0.9.0 | Apache-2.0 OR MIT |
 | [version_check](https://github.com/SergioBenitez/version_check) | 0.9.5 | MIT/Apache-2.0 |
-| [vodozemac](https://github.com/matrix-org/vodozemac) | 0.11.2 | Apache-2.0 |
+| [vodozemac](https://github.com/matrix-org/vodozemac) | 0.12.0 | Apache-2.0 |
 | [void](https://github.com/reem/rust-void.git) | 1.0.2 | MIT |
 | [vtparse](https://github.com/wez/wezterm) | 0.6.2 | MIT |
 | [walkdir](https://github.com/BurntSushi/walkdir) | 2.5.1 | Unlicense/MIT |
@@ -1189,32 +1187,30 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [wasi](https://github.com/bytecodealliance/wasi-rs) | 0.14.7+wasi-0.2.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | [wasip2](https://github.com/bytecodealliance/wasi-rs) | 1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | [wasite](https://github.com/ardaku/wasite) | 1.0.2 | Apache-2.0 OR BSL-1.0 OR MIT |
-| [wasm-bindgen](https://github.com/wasm-bindgen/wasm-bindgen) | 0.2.130 | MIT OR Apache-2.0 |
-| [wasm-bindgen-futures](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures) | 0.4.80 | MIT OR Apache-2.0 |
-| [wasm-bindgen-macro](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro) | 0.2.130 | MIT OR Apache-2.0 |
-| [wasm-bindgen-macro-support](https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support) | 0.2.130 | MIT OR Apache-2.0 |
-| [wasm-bindgen-shared](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared) | 0.2.130 | MIT OR Apache-2.0 |
-| [wasm-bindgen-test](https://github.com/wasm-bindgen/wasm-bindgen) | 0.3.80 | MIT OR Apache-2.0 |
-| [wasm-bindgen-test-macro](https://github.com/wasm-bindgen/wasm-bindgen) | 0.3.80 | MIT OR Apache-2.0 |
-| [wasm-bindgen-test-shared](https://github.com/rustwasm/wasm-bindgen/tree/master/crates/test-shared) | 0.2.130 | MIT OR Apache-2.0 |
-| [wasm-encoder](https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-encoder) | 0.263.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| [wasm-bindgen](https://github.com/wasm-bindgen/wasm-bindgen) | 0.2.131 | MIT OR Apache-2.0 |
+| [wasm-bindgen-futures](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures) | 0.4.81 | MIT OR Apache-2.0 |
+| [wasm-bindgen-macro](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro) | 0.2.131 | MIT OR Apache-2.0 |
+| [wasm-bindgen-macro-support](https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support) | 0.2.131 | MIT OR Apache-2.0 |
+| [wasm-bindgen-shared](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared) | 0.2.131 | MIT OR Apache-2.0 |
+| [wasm-bindgen-test](https://github.com/wasm-bindgen/wasm-bindgen) | 0.3.81 | MIT OR Apache-2.0 |
+| [wasm-bindgen-test-macro](https://github.com/wasm-bindgen/wasm-bindgen) | 0.3.81 | MIT OR Apache-2.0 |
+| [wasm-bindgen-test-shared](https://github.com/rustwasm/wasm-bindgen/tree/master/crates/test-shared) | 0.2.131 | MIT OR Apache-2.0 |
 | [wasm-encoder](https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-encoder) | 0.264.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | [wasm-streams](https://github.com/MattiasBuelens/wasm-streams/) | 0.4.2 | MIT OR Apache-2.0 |
 | [wasm-streams](https://github.com/MattiasBuelens/wasm-streams/) | 0.5.0 | MIT OR Apache-2.0 |
 | [wasm_evt_listener](https://github.com/Alorel/wasm-evt-listener-rs.git) | 0.1.0 | MIT |
-| [wasmparser](https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasmparser) | 0.263.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | [wasmparser](https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasmparser) | 0.264.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| [wasmprinter](https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasmprinter) | 0.263.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| [wasmtime](https://github.com/bytecodealliance/wasmtime) | 51.0.1 | Apache-2.0 WITH LLVM-exception |
-| [wasmtime-environ](https://github.com/bytecodealliance/wasmtime) | 51.0.1 | Apache-2.0 WITH LLVM-exception |
-| [wasmtime-internal-component-util](https://github.com/bytecodealliance/wasmtime) | 51.0.1 | Apache-2.0 WITH LLVM-exception |
-| wasmtime-internal-core | 51.0.1 | Apache-2.0 WITH LLVM-exception |
-| [wasmtime-internal-cranelift](https://github.com/bytecodealliance/wasmtime) | 51.0.1 | Apache-2.0 WITH LLVM-exception |
-| [wasmtime-internal-fiber](https://github.com/bytecodealliance/wasmtime) | 51.0.1 | Apache-2.0 WITH LLVM-exception |
-| [wasmtime-internal-jit-debug](https://github.com/bytecodealliance/wasmtime) | 51.0.1 | Apache-2.0 WITH LLVM-exception |
-| [wasmtime-internal-jit-icache-coherence](https://github.com/bytecodealliance/wasmtime) | 51.0.1 | Apache-2.0 WITH LLVM-exception |
-| [wasmtime-internal-unwinder](https://github.com/bytecodealliance/wasmtime) | 51.0.1 | Apache-2.0 WITH LLVM-exception |
-| [wasmtime-internal-versioned-export-macros](https://github.com/bytecodealliance/wasmtime) | 51.0.1 | Apache-2.0 WITH LLVM-exception |
+| [wasmprinter](https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasmprinter) | 0.264.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| [wasmtime](https://github.com/bytecodealliance/wasmtime) | 52.0.1 | Apache-2.0 WITH LLVM-exception |
+| [wasmtime-environ](https://github.com/bytecodealliance/wasmtime) | 52.0.1 | Apache-2.0 WITH LLVM-exception |
+| [wasmtime-internal-component-util](https://github.com/bytecodealliance/wasmtime) | 52.0.1 | Apache-2.0 WITH LLVM-exception |
+| wasmtime-internal-core | 52.0.1 | Apache-2.0 WITH LLVM-exception |
+| [wasmtime-internal-cranelift](https://github.com/bytecodealliance/wasmtime) | 52.0.1 | Apache-2.0 WITH LLVM-exception |
+| [wasmtime-internal-fiber](https://github.com/bytecodealliance/wasmtime) | 52.0.1 | Apache-2.0 WITH LLVM-exception |
+| [wasmtime-internal-jit-debug](https://github.com/bytecodealliance/wasmtime) | 52.0.1 | Apache-2.0 WITH LLVM-exception |
+| [wasmtime-internal-jit-icache-coherence](https://github.com/bytecodealliance/wasmtime) | 52.0.1 | Apache-2.0 WITH LLVM-exception |
+| [wasmtime-internal-unwinder](https://github.com/bytecodealliance/wasmtime) | 52.0.1 | Apache-2.0 WITH LLVM-exception |
+| [wasmtime-internal-versioned-export-macros](https://github.com/bytecodealliance/wasmtime) | 52.0.1 | Apache-2.0 WITH LLVM-exception |
 | [wast](https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wast) | 264.0.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | [wat](https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wat) | 1.264.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | [wayland-backend](https://github.com/smithay/wayland-rs) | 0.3.17 | MIT |
@@ -1228,7 +1224,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [wayland-protocols-wlr](https://github.com/smithay/wayland-rs) | 0.3.12 | MIT |
 | [wayland-scanner](https://github.com/smithay/wayland-rs) | 0.31.11 | MIT |
 | [wayland-sys](https://github.com/smithay/wayland-rs) | 0.31.11 | MIT |
-| [web-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys) | 0.3.107 | MIT OR Apache-2.0 |
+| [web-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys) | 0.3.108 | MIT OR Apache-2.0 |
 | [web-time](https://github.com/daxpedda/web-time) | 1.1.0 | MIT OR Apache-2.0 |
 | [web_atoms](https://github.com/servo/html5ever) | 0.2.6 | MIT OR Apache-2.0 |
 | [webpki-root-certs](https://github.com/rustls/webpki-roots) | 1.0.12 | CDLA-Permissive-2.0 |
@@ -1280,18 +1276,22 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [windows-implement](https://github.com/microsoft/windows-rs) | 0.60.2 | MIT OR Apache-2.0 |
 | [windows-interface](https://github.com/microsoft/windows-rs) | 0.59.3 | MIT OR Apache-2.0 |
 | [windows-link](https://github.com/microsoft/windows-rs) | 0.1.3 | MIT OR Apache-2.0 |
+| [windows-link](https://github.com/microsoft/windows-rs) | 0.100.0 | MIT OR Apache-2.0 |
 | [windows-link](https://github.com/microsoft/windows-rs) | 0.101.0 | MIT OR Apache-2.0 |
 | [windows-link](https://github.com/microsoft/windows-rs) | 0.2.1 | MIT OR Apache-2.0 |
 | [windows-numerics](https://github.com/microsoft/windows-rs) | 0.2.0 | MIT OR Apache-2.0 |
 | [windows-numerics](https://github.com/microsoft/windows-rs) | 0.3.1 | MIT OR Apache-2.0 |
-| [windows-registry](https://github.com/microsoft/windows-rs) | 0.6.1 | MIT OR Apache-2.0 |
+| [windows-registry](https://github.com/microsoft/windows-rs) | 0.101.0 | MIT OR Apache-2.0 |
+| [windows-result](https://github.com/microsoft/windows-rs) | 0.101.0 | MIT OR Apache-2.0 |
 | [windows-result](https://github.com/microsoft/windows-rs) | 0.3.4 | MIT OR Apache-2.0 |
 | [windows-result](https://github.com/microsoft/windows-rs) | 0.4.1 | MIT OR Apache-2.0 |
+| [windows-strings](https://github.com/microsoft/windows-rs) | 0.101.0 | MIT OR Apache-2.0 |
 | [windows-strings](https://github.com/microsoft/windows-rs) | 0.4.2 | MIT OR Apache-2.0 |
 | [windows-strings](https://github.com/microsoft/windows-rs) | 0.5.1 | MIT OR Apache-2.0 |
 | [windows-sys](https://github.com/microsoft/windows-rs) | 0.101.0 | MIT OR Apache-2.0 |
 | [windows-sys](https://github.com/microsoft/windows-rs) | 0.48.0 | MIT OR Apache-2.0 |
 | [windows-sys](https://github.com/microsoft/windows-rs) | 0.52.0 | MIT OR Apache-2.0 |
+| [windows-sys](https://github.com/microsoft/windows-rs) | 0.59.0 | MIT OR Apache-2.0 |
 | [windows-sys](https://github.com/microsoft/windows-rs) | 0.61.2 | MIT OR Apache-2.0 |
 | [windows-targets](https://github.com/microsoft/windows-rs) | 0.48.5 | MIT OR Apache-2.0 |
 | [windows-targets](https://github.com/microsoft/windows-rs) | 0.52.6 | MIT OR Apache-2.0 |
@@ -1329,7 +1329,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [x25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek) | 2.0.1 | BSD-3-Clause |
 | [x25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek) | 3.0.0 | BSD-3-Clause |
 | [x509-cert](https://github.com/RustCrypto/formats/tree/master/x509-cert) | 0.2.5 | Apache-2.0 OR MIT |
-| [x509-cert](https://github.com/RustCrypto/formats) | 0.3.1 | Apache-2.0 OR MIT |
+| [x509-cert](https://github.com/RustCrypto/formats) | 0.3.2 | Apache-2.0 OR MIT |
 | [x509-parser](https://github.com/rusticata/x509-parser.git) | 0.18.1 | MIT OR Apache-2.0 |
 | [xattr](https://github.com/Stebalien/xattr) | 1.7.0 | MIT OR Apache-2.0 |
 | [xcursor](https://github.com/esposm03/xcursor-rs) | 0.3.12 | MIT |
@@ -1346,11 +1346,11 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [yoke](https://github.com/unicode-org/icu4x) | 0.8.4 | Unicode-3.0 |
 | [yoke-derive](https://github.com/unicode-org/icu4x) | 0.8.4 | Unicode-3.0 |
 | [zbus](https://github.com/z-galaxy/zbus/) | 5.19.0 | MIT |
-| [zbus](https://github.com/z-galaxy/zbus/) | 6.6.0 | MIT |
+| [zbus](https://github.com/z-galaxy/zbus/) | 6.9.0 | MIT |
 | [zbus-lockstep](https://github.com/luukvanderduim/zbus-lockstep) | 0.5.2 | MIT |
 | [zbus-lockstep-macros](https://github.com/luukvanderduim/zbus-lockstep) | 0.5.2 | MIT |
 | [zbus_macros](https://github.com/z-galaxy/zbus/) | 5.19.0 | MIT |
-| [zbus_macros](https://github.com/z-galaxy/zbus/) | 6.6.0 | MIT |
+| [zbus_macros](https://github.com/z-galaxy/zbus/) | 6.9.0 | MIT |
 | [zbus_names](https://github.com/z-galaxy/zbus/) | 4.3.5 | MIT |
 | [zbus_utils](https://github.com/z-galaxy/zbus/) | 6.2.0 | MIT |
 | [zbus_xml](https://github.com/z-galaxy/zbus/) | 5.2.1 | MIT |
@@ -1413,11 +1413,12 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [zgui-vocab](https://github.com/zortax/zgui) | 0.1.0 | Apache-2.0 |
 | [zgui-wgpu](https://github.com/zortax/zgui) | 0.1.0 | Apache-2.0 |
 | [zgui-wgsl](https://github.com/zortax/zgui) | 0.1.0 | Apache-2.0 AND MIT |
-| [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) | 0.6.9 | Zlib |
+| [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) | 0.6.10 | Zlib |
 | [zmij](https://github.com/dtolnay/zmij) | 1.0.23 | MIT |
-| [zruntime](https://github.com/z-galaxy/zruntime) | 0.2.4 | MIT |
-| [zune-core](https://github.com/etemesi254/zune-image) | 0.5.4 | MIT OR Apache-2.0 OR Zlib |
-| [zune-jpeg](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg) | 0.5.15 | MIT OR Apache-2.0 OR Zlib |
+| [zocket](https://github.com/z-galaxy/zocket) | 0.2.2 | MIT |
+| [zruntime](https://github.com/z-galaxy/zruntime) | 0.2.5 | MIT |
+| [zune-core](https://github.com/etemesi254/zune-image) | 0.5.6 | MIT OR Apache-2.0 OR Zlib |
+| [zune-jpeg](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg) | 0.5.19 | MIT OR Apache-2.0 OR Zlib |
 | [zvariant](https://github.com/z-galaxy/zbus/) | 5.15.1 | MIT |
 | [zvariant_derive](https://github.com/z-galaxy/zbus/) | 5.15.1 | MIT |
 | [zvariant_utils](https://github.com/z-galaxy/zbus/) | 4.2.0 | MIT |
@@ -1427,19 +1428,19 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | Component | Version | License |
 | --- | --- | --- |
 | [@eshaz/web-worker](https://github.com/eshaz/web-worker) | 1.2.2 | Apache-2.0 |
-| [@fontsource-variable/jetbrains-mono](https://fontsource.org/fonts/jetbrains-mono) | 5.3.1 | OFL-1.1 |
+| [@fontsource-variable/jetbrains-mono](https://fontsource.org/fonts/jetbrains-mono) | 6.0.0 | OFL-1.1 |
 | [@mapbox/jsonlint-lines-primitives](https://github.com/mapbox/jsonlint#readme) | 2.0.3 | MIT |
 | [@mapbox/point-geometry](https://github.com/mapbox/point-geometry) | 1.1.0 | ISC |
 | [@mapbox/tiny-sdf](https://github.com/mapbox/tiny-sdf#readme) | 2.3.0 | BSD-2-Clause |
 | [@mapbox/unitbezier](https://github.com/mapbox/unitbezier) | 1.0.0 | BSD-2-Clause |
 | [@mapbox/vector-tile](https://github.com/mapbox/vector-tile-js#readme) | 3.0.0 | BSD-3-Clause |
-| [@maplibre/geojson-vt](https://github.com/maplibre/geojson-vt#readme) | 7.0.1 | ISC |
-| [@maplibre/maplibre-gl-style-spec](https://maplibre.org/maplibre-style-spec/) | 27.1.0 | ISC |
-| [@maplibre/mlt](https://github.com/maplibre/maplibre-tile-spec/#readme) | 1.4.0 | (MIT OR Apache-2.0) |
-| [@maplibre/vt-pbf](https://github.com/maplibre/vt-pbf#readme) | 4.3.3 | MIT |
+| [@maplibre/geojson-vt](https://github.com/maplibre/geojson-vt#readme) | 7.1.1 | ISC |
+| [@maplibre/maplibre-gl-style-spec](https://maplibre.org/maplibre-style-spec/) | 27.7.0 | ISC |
+| [@maplibre/mlt](https://github.com/maplibre/maplibre-tile-spec/#readme) | 1.6.1 | (MIT OR Apache-2.0) |
+| [@maplibre/vt-pbf](https://github.com/maplibre/vt-pbf#readme) | 4.3.5 | MIT |
 | [@scarf/scarf](https://github.com/scarf-sh/scarf-js) | 1.4.0 | Apache-2.0 |
-| [@tanstack/query-core](https://tanstack.com/query) | 5.108.6 | MIT |
-| [@tanstack/react-query](https://tanstack.com/query) | 5.108.6 | MIT |
+| [@tanstack/query-core](https://tanstack.com/query) | 5.108.10 | MIT |
+| [@tanstack/react-query](https://tanstack.com/query) | 5.108.10 | MIT |
 | [@types/d3-color](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-color) | 3.1.3 | MIT |
 | [@types/d3-drag](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-drag) | 3.0.7 | MIT |
 | [@types/d3-interpolate](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-interpolate) | 3.0.4 | MIT |
@@ -1447,11 +1448,11 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [@types/d3-transition](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-transition) | 3.0.9 | MIT |
 | [@types/d3-zoom](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/d3-zoom) | 3.0.9 | MIT |
 | [@types/geojson](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/geojson) | 7946.0.16 | MIT |
-| [@ui-sdk/core](https://ui-sdk.dev) | 0.1.0-beta.24 | Apache-2.0 |
-| [@ui-sdk/react](https://ui-sdk.dev) | 0.1.0-beta.24 | Apache-2.0 |
+| [@ui-sdk/core](https://ui-sdk.dev) | 0.1.0-beta.26 | Apache-2.0 |
+| [@ui-sdk/react](https://ui-sdk.dev) | 0.1.0-beta.26 | Apache-2.0 |
 | [@wasm-audio-decoders/common](https://github.com/eshaz/wasm-audio-decoders/tree/master/src/common) | 9.0.7 | MIT |
-| [@xyflow/react](https://reactflow.dev) | 13.0.3 | MIT |
-| [@xyflow/system](https://github.com/xyflow/xyflow#readme) | 1.0.1 | MIT |
+| [@xyflow/react](https://reactflow.dev) | 13.1.0 | MIT |
+| [@xyflow/system](https://github.com/xyflow/xyflow#readme) | 1.0.2 | MIT |
 | [bidi-js](https://github.com/lojjic/bidi-js#readme) | 1.1.0 | MIT |
 | [classcat](https://github.com/jorgebucaran/classcat#readme) | 5.0.5 | MIT |
 | [d3-color](https://d3js.org/d3-color/) | 3.1.1 | ISC |
@@ -1463,12 +1464,12 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [d3-timer](https://d3js.org/d3-timer/) | 3.0.2 | ISC |
 | [d3-transition](https://d3js.org/d3-transition/) | 3.0.2 | ISC |
 | [d3-zoom](https://d3js.org/d3-zoom/) | 3.0.1 | ISC |
-| [earcut](https://github.com/mapbox/earcut#readme) | 3.2.4 | ISC |
+| [earcut](https://github.com/mapbox/earcut#readme) | 3.3.0 | ISC |
 | [gl-matrix](http://glmatrix.net) | 3.4.4 | MIT |
 | [json-stringify-pretty-compact](https://github.com/lydell/json-stringify-pretty-compact#readme) | 4.0.0 | MIT |
 | [kdbush](https://github.com/mourner/kdbush#readme) | 4.1.0 | ISC |
-| [lucide-react](https://lucide.dev) | 1.88.0 | ISC |
-| [maplibre-gl](https://maplibre.org/) | 6.21.0 | BSD-3-Clause |
+| [lucide-react](https://lucide.dev) | 1.96.0 | ISC |
+| [maplibre-gl](https://maplibre.org/) | 6.23.1 | BSD-3-Clause |
 | [minimist](https://github.com/minimistjs/minimist) | 1.2.8 | MIT |
 | [murmurhash-js](https://github.com/mikolalysenko/murmurhash-js#readme) | 1.0.0 | MIT |
 | [openapi-fetch](https://openapi-ts.dev) | 0.17.0 | MIT |
@@ -1487,7 +1488,7 @@ SDRmm is licensed under AGPL-3.0-or-later: see [`LICENSE`](LICENSE).
 | [swagger-ui-dist](https://github.com/swagger-api/swagger-ui#readme) | 5.36.0 | Apache-2.0 |
 | [tinyqueue](https://github.com/mourner/tinyqueue) | 3.0.0 | ISC |
 | [uqr](https://github.com/unjs/uqr#readme) | 0.1.3 | MIT |
-| [zustand](https://github.com/pmndrs/zustand) | 5.1.0 | MIT |
+| [zustand](https://github.com/pmndrs/zustand) | 5.1.1 | MIT |
 
 ## Hardware libraries (32)
 

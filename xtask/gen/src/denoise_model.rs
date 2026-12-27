@@ -342,7 +342,7 @@ fn moved(rank: usize, from: usize, to: usize) -> Vec<usize> {
 }
 
 fn einsum_op(einsum: &EinSum) -> Result<Op> {
-    ensure!(einsum.q_params.is_none(), "quantized einsum");
+    ensure!(!einsum.quantized, "quantized einsum");
     let expression = einsum.axes.to_string();
     let (inputs, out) = expression.split_once("->").context("einsum expression")?;
     let operands: Vec<&str> = inputs.split(',').collect();
@@ -355,7 +355,7 @@ fn einsum_op(einsum: &EinSum) -> Result<Op> {
 }
 
 fn conv_spec(conv: &Conv) -> Result<ConvSpec> {
-    ensure!(conv.q_params.is_none(), "quantized conv");
+    ensure!(!conv.quantized, "quantized conv");
     ensure!(
         matches!(conv.kernel_fmt, KernelFormat::OIHW),
         "kernel format"

@@ -52,9 +52,7 @@ export interface FinishRequest extends Upload {
 }
 
 export type ParsedStart =
-  | { kind: "donation"; donation: Donation }
-  | { kind: "invalid" }
-  | { kind: "trapped" };
+  { kind: "donation"; donation: Donation } | { kind: "invalid" } | { kind: "trapped" };
 
 const EMAIL = /^[^\s@<>"(),;:]+@[^\s@<>"(),;:]+\.[^\s@<>"(),;:]+$/;
 const CONTROL = /\p{Cc}/u;
