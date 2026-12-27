@@ -691,7 +691,12 @@ fn handle_raw_packet(
 
     let (parsed_id, parsed_type_flagged) = super::packet::parse_s2c_header(header);
     let p_type_val = parsed_type_flagged & 0x0f;
-    if p_type_val == PacketType::Init1 as u8 && c.crypt.crypto_init_complete {
+    let Some(p_type) = PacketType::from_u8(p_type_val) else {
+        c.logger
+            .debug("packet of unknown type dropped", &[&p_type_val]);
+        return;
+    };
+    if p_type == PacketType::Init1 && c.crypt.crypto_init_complete {
         return;
     }
 
@@ -713,7 +718,6 @@ fn handle_raw_packet(
     };
     p.data = plaintext;
 
-    let p_type = packet_type(&p);
     advance_receive_generation(c, p_type, p.id);
     let now_ms = c.elapsed_ms(p.received_at);
     c.traffic.record_received(p_type, raw.len(), now_ms);
@@ -780,7 +784,7 @@ fn decrypt_packet_data(
     let unencrypted = is_unencrypted(p);
     let dummy = !c.crypt.crypto_init_complete;
     let dummy_used = dummy;
-    let p_type = packet_type(p);
+    let p_type = packet_type(p)?;
     let p_type_val = p_type as u8;
     let generation = p.generation_id;
 
@@ -841,7 +845,9 @@ fn decrypt_packet_data(
 }
 
 fn handle_command_window_and_ack(c: &mut HandlerCore, p: &Packet, dummy_used: bool) -> bool {
-    let p_type = packet_type(p);
+    let Some(p_type) = packet_type(p) else {
+        return false;
+    };
     if p_type != PacketType::Command && p_type != PacketType::CommandLow {
         return true;
     }
@@ -882,7 +888,9 @@ fn send_pong(c: &mut HandlerCore, p_id: u16, dummy_used: bool) {
 }
 
 fn handle_packet_queue(c: &mut HandlerCore, p: Packet, on_packet: &Arc<Mutex<Option<OnPacket>>>) {
-    let p_type = packet_type(&p);
+    let Some(p_type) = packet_type(&p) else {
+        return;
+    };
     if p_type != PacketType::Command && p_type != PacketType::CommandLow {
         let mut cb = on_packet.lock().unwrap();
         if let Some(ref mut f) = *cb {
@@ -1031,7 +1039,9 @@ fn try_decompress(logger: &Arc<dyn Logger>, packet: &mut Packet) {
 }
 
 fn update_post_receive_state(c: &mut HandlerCore, p: &Packet) {
-    let p_type = packet_type(p);
+    let Some(p_type) = packet_type(p) else {
+        return;
+    };
 
     if (p_type == PacketType::Ack || p_type == PacketType::AckLow) && p.data.len() >= 2 {
         let ack_id = u16::from_be_bytes([p.data[0], p.data[1]]);
@@ -1095,7 +1105,9 @@ fn do_resend_sync(
     let dummy = rp.dummy;
     let unencrypted = (packet_flags(&rp.packet) & PacketFlags::Unencrypted) != 0;
     let header = build_c2s_header(&rp.packet);
-    let p_type = packet_type(&rp.packet);
+    let Some(p_type) = packet_type(&rp.packet) else {
+        return;
+    };
 
     logger.debug(
         "resending packet",
@@ -1241,6 +1253,29 @@ mod tests {
         let rt = handler.round_trip().expect("rtt recorded");
         assert!(rt.mean_ms >= 25.0);
         assert_eq!(rt.deviation_ms, 0.0);
+    }
+
+    #[test]
+    fn packets_of_undefined_types_are_dropped() {
+        let crypt = Crypt::new(crate::crypto::generate_identity(0));
+        let handler = PacketHandler::new(crypt, Arc::new(crate::types::NoopLogger));
+        let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let delivered_cb = Arc::clone(&delivered);
+        let on_packet: Arc<Mutex<Option<OnPacket>>> =
+            Arc::new(Mutex::new(Some(Box::new(move |p| {
+                delivered_cb.lock().unwrap().push(p.type_flagged & 0x0f);
+            }))));
+
+        let mut core = handler.core.lock().unwrap();
+        for nibble in 0..=15u8 {
+            let mut raw = vec![0u8; TAG_SIZE + 3 + 5];
+            raw[..TAG_SIZE].copy_from_slice(&core.crypt.fake_signature);
+            raw[TAG_SIZE + 2] = nibble | PacketFlags::Unencrypted;
+            handle_raw_packet(&mut core, &raw, Instant::now(), &on_packet);
+        }
+        drop(core);
+        assert!(delivered.lock().unwrap().iter().all(|nibble| *nibble <= 8));
+        assert!(delivered.lock().unwrap().contains(&0));
     }
 
     #[test]

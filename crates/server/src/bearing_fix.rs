@@ -267,7 +267,7 @@ async fn run(
                 Ok(Decoded::Lost(count)) | Err(RecvError::Lagged(count)) => {
                     fixes.lost(&engine, count);
                 }
-                Err(RecvError::Closed) => break,
+                Ok(Decoded::End) | Err(RecvError::Closed) => break,
             },
         }
     }

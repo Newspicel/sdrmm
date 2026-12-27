@@ -3,7 +3,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc},
     time::{Duration, Instant},
 };
 
@@ -78,11 +78,11 @@ impl StreamHub {
 
     /// A new viewer of `node`'s HTTP stream and the stream it counts its drops on, or None when
     /// it serves none.
-    fn watch(&self, node: &str) -> Option<(Arc<Stream>, broadcast::Receiver<Bytes>)> {
+    fn watch(&self, node: &str) -> Option<(Weak<Stream>, broadcast::Receiver<Bytes>)> {
         self.lock()
             .get(node)
             .filter(|running| !running.wanted.settings.transport.sends())
-            .map(|running| (running.stream.clone(), running.stream.watch()))
+            .map(|running| (Arc::downgrade(&running.stream), running.stream.watch()))
     }
 
     fn settle(&self, engine: &Engine, current: &Resolved, runtime: &Plant<'_>, sync_fx: &dyn Fn()) {
@@ -331,16 +331,21 @@ pub(crate) async fn serve(
     Ok((headers, body).into_response())
 }
 
-/// A viewer's chunks, counting those it fell too far behind to get as dropped.
+/// A viewer's chunks, counting those it fell too far behind to get as dropped. The stream owns
+/// the sender, so a viewer that kept it alive would never hear it end.
 fn viewer_chunks(
-    stream: Arc<Stream>,
+    stream: Weak<Stream>,
     rx: broadcast::Receiver<Bytes>,
 ) -> impl futures::Stream<Item = Result<Bytes, std::convert::Infallible>> + Send + 'static {
     futures::stream::unfold((stream, rx), |(stream, mut rx)| async move {
         loop {
             match rx.recv().await {
                 Ok(bytes) => return Some((Ok::<_, std::convert::Infallible>(bytes), (stream, rx))),
-                Err(RecvError::Lagged(count)) => stream.dropped(count),
+                Err(RecvError::Lagged(count)) => {
+                    if let Some(stream) = stream.upgrade() {
+                        stream.dropped(count);
+                    }
+                }
                 Err(RecvError::Closed) => return None,
             }
         }

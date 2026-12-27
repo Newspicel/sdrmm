@@ -4,6 +4,7 @@
 //! plugin behaves the same under `cargo test` as inside the server.
 
 use num_complex::Complex;
+use sdrmm_wire::plugin::import::RESAMPLER_RATIOS;
 
 /// Host imports. Every call is sound: only plain values and buffers that live in this module's
 /// memory for the whole call cross the boundary.
@@ -41,6 +42,14 @@ mod host {
         u32::try_from(len).unwrap_or(u32::MAX)
     }
 
+    /// How many samples a kernel wrote, logging a call the host refused.
+    pub fn written(count: i32, what: &str) -> usize {
+        usize::try_from(count).unwrap_or_else(|_| {
+            super::log(&format!("host refused a {what} call"));
+            0
+        })
+    }
+
     pub fn checked(handle: i32, what: &str) -> Result<i32, String> {
         if handle < 0 {
             Err(format!("host refused the {what} kernel"))
@@ -62,8 +71,11 @@ pub struct Fir {
 
 impl Fir {
     pub fn new(taps: &[f32], decimation: usize) -> Result<Self, String> {
-        if taps.is_empty() || decimation == 0 {
-            return Err("a FIR needs taps and a decimation of at least 1".to_owned());
+        if decimation == 0 || decimation > taps.len() {
+            return Err(format!(
+                "a FIR of {} taps cannot decimate by {decimation}",
+                taps.len()
+            ));
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -99,7 +111,7 @@ impl Fir {
                     host::len(out.len()),
                 )
             };
-            out.truncate(usize::try_from(written).unwrap_or(0));
+            out.truncate(host::written(written, "FIR"));
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.inner.process(input, out);
@@ -164,8 +176,10 @@ impl Fft {
         }
         let buf = &mut buf[..self.len];
         #[cfg(target_arch = "wasm32")]
-        unsafe {
-            host::fft_run(self.handle, host::address(buf), host::len(buf.len()));
+        {
+            let ran =
+                unsafe { host::fft_run(self.handle, host::address(buf), host::len(buf.len())) };
+            host::written(ran, "FFT");
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.inner.process(buf);
@@ -184,8 +198,12 @@ pub struct Resampler {
 
 impl Resampler {
     pub fn new(ratio: f64) -> Result<Self, String> {
-        if !(ratio.is_finite() && ratio > 0.0) {
-            return Err(format!("a resampling ratio must be positive, got {ratio}"));
+        if !RESAMPLER_RATIOS.contains(&ratio) {
+            return Err(format!(
+                "a resampling ratio must lie from {} to {}, got {ratio}",
+                RESAMPLER_RATIOS.start(),
+                RESAMPLER_RATIOS.end()
+            ));
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -215,7 +233,7 @@ impl Resampler {
                     host::len(out.len()),
                 )
             };
-            out.truncate(usize::try_from(written).unwrap_or(0));
+            out.truncate(host::written(written, "resampler"));
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.inner.process(input, out);

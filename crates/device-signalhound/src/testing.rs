@@ -51,6 +51,7 @@ struct State {
     setup: Option<Setup>,
     refuse: Option<&'static str>,
     queue: VecDeque<Queued>,
+    idle_status: ffi::Status,
     calls: Vec<Call>,
 }
 
@@ -137,6 +138,11 @@ impl FakeAdapter {
         self.state().queue.push_back(Queued { iq, status, lost });
     }
 
+    /// Every read of an empty queue reports `status` until this is called again.
+    pub fn hold(&self, status: ffi::Status) {
+        self.state().idle_status = status;
+    }
+
     pub fn wait_until_drained(&self, limit: Duration) -> bool {
         let deadline = Instant::now() + limit;
         while Instant::now() < deadline {
@@ -218,7 +224,7 @@ impl Adapter for FakeAdapter {
     }
 
     fn fetch(&self, _handle: i32, out: &mut [f32]) -> Fetched {
-        let queued = {
+        let (queued, idle_status) = {
             let mut state = self.state();
             if state.unplugged {
                 return Fetched {
@@ -226,13 +232,13 @@ impl Adapter for FakeAdapter {
                     lost: false,
                 };
             }
-            state.queue.pop_front()
+            (state.queue.pop_front(), state.idle_status)
         };
         out.fill(0.0);
         let Some(queued) = queued else {
             std::thread::sleep(QUIET);
             return Fetched {
-                status: 0,
+                status: idle_status,
                 lost: false,
             };
         };

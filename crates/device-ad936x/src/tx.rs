@@ -1,9 +1,9 @@
 use std::{
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use sdrmm_device::{DeviceError, Direction, DuplexState, Sample, TxStream, lock};
+use sdrmm_device::{DeviceError, Sample, TxStream};
 
 use crate::{
     chip::REGISTER_ATTR,
@@ -13,6 +13,7 @@ use crate::{
         write_debug,
     },
     layout::Stream,
+    oscillators::Oscillators,
     source::Source,
 };
 
@@ -107,7 +108,7 @@ pub(crate) struct Ad936xTx {
     bytes: Vec<u8>,
     frame: Vec<Sample>,
     underflows: Underflows,
-    duplex: Arc<Mutex<DuplexState>>,
+    oscillators: Arc<Oscillators>,
 }
 
 impl Ad936xTx {
@@ -117,7 +118,7 @@ impl Ad936xTx {
         lanes: usize,
         samples: usize,
         rate: f64,
-        duplex: Arc<Mutex<DuplexState>>,
+        oscillators: Arc<Oscillators>,
     ) -> Result<Self, DeviceError> {
         let mut link = Link::new(source.open()?);
         set_remote_timeout(&mut link, REMOTE_TIMEOUT)?;
@@ -144,7 +145,7 @@ impl Ad936xTx {
             bytes: Vec::new(),
             frame: Vec::new(),
             underflows: Underflows::default(),
-            duplex,
+            oscillators,
         })
     }
 
@@ -170,7 +171,7 @@ impl Ad936xTx {
         };
         close_buffer(&mut link, &self.device);
         link.close();
-        lock(&self.duplex).release(Direction::Tx);
+        self.oscillators.release_tx();
     }
 }
 

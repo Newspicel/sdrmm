@@ -461,8 +461,8 @@ impl Decoder {
     }
 
     fn emit(&mut self, held: &Held, out: &mut ChannelOutputs) {
-        if held.frame.kind == DvFrameKind::Voice
-            && self.last_kind == Some(DvFrameKind::Voice)
+        if matches!(held.frame.kind, DvFrameKind::Voice | DvFrameKind::Control)
+            && self.last_kind == Some(held.frame.kind)
             && held.frame.source.is_none()
             && held.texts.alias.is_none()
         {
@@ -495,9 +495,9 @@ impl Decoder {
         let outbound = information[6];
 
         let kind = match functional {
+            _ if rf_channel == 0 => DvFrameKind::Control,
             0 => DvFrameKind::Header,
             1 => DvFrameKind::Data,
-            _ if rf_channel == 0 => DvFrameKind::Control,
             _ => DvFrameKind::Voice,
         };
         let mut frame = dv_frame(kind);
@@ -509,6 +509,17 @@ impl Decoder {
             iv: None,
             alias: None,
         };
+        if kind == DvFrameKind::Control {
+            return Some(Held {
+                at: self.sync_at,
+                frame,
+                texts,
+                quarter: None,
+                voice: Voice::new(),
+                confirmed: self.in_run,
+                failed: 0,
+            });
+        }
         let option = field_msb(&information, 4, 2);
         let sacch_start = LICH_SYMBOLS * 2;
         let mut quarter = None;
@@ -543,7 +554,7 @@ impl Decoder {
             None => failed += u32::from(!facch_ranges.is_empty()),
         }
         let mut voice = Voice::new();
-        if rf_channel != 0 && matches!(functional, 0 | 2) {
+        if matches!(functional, 0 | 2) {
             let ranges: &[(usize, usize)] = match option {
                 1 => &[(VOICE_START + 72, VOICE_START + 144)],
                 2 => &[(VOICE_START, VOICE_START + 72)],
@@ -1333,8 +1344,17 @@ mod tests {
                 };
                 decoder.window.push(spec_symbol(dibit));
             }
-            let frame = decoder.frame().expect("conformant LICH").handed_out(None);
+            let held = decoder.frame().expect("conformant LICH");
+            let frame = held.handed_out(None);
             assert_eq!(frame.opcode.as_deref(), Some(expected), "{scrambled:#06X}");
+            if expected.starts_with("control channel") {
+                assert_eq!(frame.kind, DvFrameKind::Control, "{scrambled:#06X}");
+                assert_eq!(held.failed, 0, "{scrambled:#06X}");
+                let mut out = ChannelOutputs::default();
+                decoder.emit(&held, &mut out);
+                decoder.emit(&held, &mut out);
+                assert_eq!(out.events.len(), 1, "{scrambled:#06X}");
+            }
         }
     }
 

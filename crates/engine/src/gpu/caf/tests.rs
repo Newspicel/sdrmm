@@ -167,7 +167,7 @@ mod against_the_cpu {
     }
 
     fn on_the_gpu(stage: &RadarPlan) -> GpuCaf {
-        let context = crate::gpu::context().expect("GPU adapter");
+        let context = crate::gpu::test_context().expect("GPU adapter");
         GpuCaf::new(std::sync::Arc::clone(context), &stage.caf()).expect("GPU kernel")
     }
 

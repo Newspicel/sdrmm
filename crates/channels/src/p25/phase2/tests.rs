@@ -6,7 +6,9 @@ use air::{
 use scrambler::Identity;
 use sdrmm_codec::voice::testutil::half_rate_frames;
 use sdrmm_decoder_test_support::cf32_le;
-use sdrmm_decoder_test_support::frames::{assert_tone_audio, decode, decode_with_audio};
+use sdrmm_decoder_test_support::frames::{
+    assert_tone_audio, decode, decode_slot_audio, decode_with_audio,
+};
 use sdrmm_decoder_test_support::settings;
 use sdrmm_modem::linear::{LinearMod, LinearParams};
 use sdrmm_modem::pulse::{self, Norm};
@@ -272,19 +274,27 @@ impl Air {
         }
     }
 
+    /// A call on each logical channel at once, `algorithms` in channel order.
+    fn two_calls(&mut self, algorithms: [u8; 2], voice: &[[bool; 72]]) {
+        let mut frames = [voice.chunks(4), voice.chunks(4)];
+        for superframe in 0..2 {
+            for (slot, &lane) in SLOT_CHANNEL.iter().enumerate() {
+                let lane = usize::from(lane);
+                let algorithm = algorithms[lane];
+                let body = match slot {
+                    0 | 1 if superframe == 0 => self.mac(slot, &ptt(algorithm), &FACCH, DUID_FACCH),
+                    10 | 11 => self.mac(slot, &active(algorithm), &SACCH, DUID_SACCH),
+                    _ => self.voice(slot, frames[lane].next().unwrap_or(&[])),
+                };
+                self.slot(slot, body);
+            }
+        }
+    }
+
     /// A call on logical channel 0: the PTT, two superframes of voice and the end.
     fn call(&mut self, algorithm: u8, voice: &[[bool; 72]]) {
-        let mut ptt = [0u8; 18];
-        ptt[0] = 1 << 5;
-        ptt[1..10].copy_from_slice(&[0x11; 9]);
-        ptt[10] = algorithm;
-        ptt[11..13].copy_from_slice(&0x1234u16.to_be_bytes());
-        ptt[13..16].copy_from_slice(&[0x00, 0x30, 0x39]);
-        ptt[16..18].copy_from_slice(&201u16.to_be_bytes());
-        let mut active = [0u8; 21];
-        active[0] = 4 << 5;
-        let service = if algorithm == 0x80 { 0 } else { 0x40 };
-        active[1..8].copy_from_slice(&[0x01, service, 0x00, 0xC9, 0x00, 0x30, 0x39]);
+        let ptt = ptt(algorithm);
+        let active = active(algorithm);
         let mut frames = voice.chunks(4);
         for superframe in 0..2 {
             for (slot, &lane) in SLOT_CHANNEL.iter().enumerate() {
@@ -337,6 +347,25 @@ impl Air {
             })
             .collect()
     }
+}
+
+fn ptt(algorithm: u8) -> [u8; 18] {
+    let mut ptt = [0u8; 18];
+    ptt[0] = 1 << 5;
+    ptt[1..10].copy_from_slice(&[0x11; 9]);
+    ptt[10] = algorithm;
+    ptt[11..13].copy_from_slice(&0x1234u16.to_be_bytes());
+    ptt[13..16].copy_from_slice(&[0x00, 0x30, 0x39]);
+    ptt[16..18].copy_from_slice(&201u16.to_be_bytes());
+    ptt
+}
+
+fn active(algorithm: u8) -> [u8; 21] {
+    let mut active = [0u8; 21];
+    active[0] = 4 << 5;
+    let service = if algorithm == 0x80 { 0 } else { 0x40 };
+    active[1..8].copy_from_slice(&[0x01, service, 0x00, 0xC9, 0x00, 0x30, 0x39]);
+    active
 }
 
 /// Eight four-frame bursts and a two-frame one: logical channel 0 less the PTT and SACCH.
@@ -393,6 +422,19 @@ fn an_encrypted_call_stays_muted() {
     assert_eq!(ptt.encrypted, Some(true));
     assert_eq!(audio.len(), CALL_FRAMES * 960);
     assert!(audio.iter().all(|&sample| sample == 0.0));
+}
+
+#[test]
+fn a_clear_call_is_heard_over_an_encrypted_one_on_the_other_slot() {
+    let mut air = Air::new(SITE);
+    for _ in 0..2 {
+        air.idle_superframe();
+    }
+    air.two_calls([0x84, 0x80], &half_rate_frames(CALL_FRAMES));
+    air.idle_superframe();
+    let (heard, rest) = decode_slot_audio(&mut channel(P25p2Slots::Both), &air.iq(0.0), 2);
+    assert_tone_audio(&heard, CALL_FRAMES);
+    assert!(rest.iter().all(|&sample| sample == 0.0));
 }
 
 #[test]

@@ -2,12 +2,13 @@ use sdrmm_wire::cps::{
     Admit, Bandwidth, Channel, ChannelMode, DmrChannel, FmChannel, Power, TimeSlot, Tone,
 };
 
-use super::layout::{SlotNames, is_vacant, put_text, text};
+use super::layout::{is_vacant, put_text, text};
 use crate::{
     bits::{
         get_bcd8_le, get_bits, get_u8, get_u16_le, get_u32_le, set_bcd8_le, set_bits, set_u8,
         set_u16_le, set_u32_le,
     },
+    catalog::SlotNames,
     tones::{dcs_from_binary, dcs_to_binary},
 };
 

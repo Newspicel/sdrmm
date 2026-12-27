@@ -281,6 +281,7 @@ fn publish_audio(packet: &ChannelPacket, sinks: &ChannelSinks) {
     let block = PcmBlock {
         start_frame: packet.audio_start,
         channels: packet.channels,
+        slot: packet.outputs.audio_slot,
         payload,
     };
     if let Some(recorder) = &packet.recorder {
@@ -369,6 +370,32 @@ mod tests {
             audio_payload(&heard, 0, 1),
             Some(PcmPayload::Samples(samples)) if samples.len() == 480
         ));
+    }
+
+    #[test]
+    fn published_audio_names_the_slot_it_came_on() {
+        let (pcm_tx, mut heard) = broadcast::channel(4);
+        let sinks = crate::runtime::test_sinks(pcm_tx, Arc::default());
+        let mut outputs = ChannelOutputs::default();
+        outputs.audio_pcm.resize(480, 0.5);
+        outputs.audio_slot = Some(2);
+        let packet = ChannelPacket {
+            outputs,
+            iq: Vec::new(),
+            iq_start: 0,
+            input_len: 0,
+            iq_wanted: false,
+            symbols_wanted: false,
+            audio_start: 0,
+            silence: 0,
+            channels: 1,
+            frequency: 0.0,
+            video_position: 0,
+            recorder: None,
+            baseband_recorder: None,
+        };
+        publish_audio(&packet, &sinks);
+        assert_eq!(heard.try_recv().expect("a block").slot, Some(2));
     }
 
     fn slack_ms(device_rate: f64, depth: usize) -> f64 {

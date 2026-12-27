@@ -25,6 +25,26 @@ pub fn decode_with_audio(chan: &mut dyn Channel, iq: &[Complex<f32>]) -> (Vec<Dv
     (frames, audio)
 }
 
+/// The audio `chan` plays for `iq`: what it names as `slot`'s, and all the rest.
+pub fn decode_slot_audio(
+    chan: &mut dyn Channel,
+    iq: &[Complex<f32>],
+    slot: u8,
+) -> (Vec<f32>, Vec<f32>) {
+    let mut out = ChannelOutputs::default();
+    let (mut own, mut rest) = (Vec::new(), Vec::new());
+    for block in iq.chunks(480) {
+        out.reset();
+        chan.process(block, &mut out);
+        if out.audio_slot == Some(slot) {
+            own.extend_from_slice(&out.audio_pcm);
+        } else {
+            rest.extend_from_slice(&out.audio_pcm);
+        }
+    }
+    (own, rest)
+}
+
 pub fn assert_tone_audio(audio: &[f32], frames: usize) {
     assert!(
         (audio.len() as isize - (frames * 960) as isize).abs() <= 1,

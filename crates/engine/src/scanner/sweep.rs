@@ -60,6 +60,12 @@ pub(crate) fn enter(engine: &Engine, ds: u32, plan: &SweepPlan) -> Result<(), En
         if !state.radio_use.receives() {
             return Err(EngineError::Scan("the radio is set to send".to_string()));
         }
+        let sends = state.transmit.is_some() || inner.armings.on(ds);
+        if sends && !state.capabilities.duplex.simultaneous() {
+            return Err(EngineError::Scan(
+                "a transmitter is armed on this half-duplex radio".to_string(),
+            ));
+        }
         if let Some(array) = state.holder() {
             return Err(EngineError::Held {
                 array: array.to_owned(),

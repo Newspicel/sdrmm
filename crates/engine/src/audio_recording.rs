@@ -281,6 +281,7 @@ mod tests {
         PcmBlock {
             start_frame,
             channels,
+            slot: None,
             payload: PcmPayload::Samples(vec![0.5; frames * usize::from(channels)].into()),
         }
     }
@@ -289,6 +290,7 @@ mod tests {
         PcmBlock {
             start_frame,
             channels,
+            slot: None,
             payload: PcmPayload::Silence(frames),
         }
     }

@@ -22,7 +22,7 @@ Apple M4 Max (40 GPU cores, Metal, `wgpu` 30.0.1, release; 8 warmups + 101 itera
 
 ```sh
 cargo test -p sdrmm-engine --no-default-features --features gpu-fft --release --lib -- --ignored --nocapture --test-threads=1 gpu::benchmarks
-cargo test -p sdrmm-engine --no-default-features --features gpu-fft --release --lib -- --include-ignored --nocapture --test-threads=1 spectrum::tests gpu::caf::tests array::radar::gpu
+cargo test -p sdrmm-engine --no-default-features --features gpu-fft --release --lib -- --include-ignored --nocapture --test-threads=1 spectrum::tests gpu::caf::tests
 node web/scripts/benchmark-gpu.mjs
 ```
 

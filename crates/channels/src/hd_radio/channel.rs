@@ -28,6 +28,8 @@ const SYSTEM: &str = "hd_radio";
 const SYSTEM_LABEL: &str = "HD Radio";
 /// Symbols of each block the scope sees, a few thousand points a second.
 const TAP_SYMBOLS: usize = 4;
+/// What the receiver hears in place of samples that never came.
+static ERASED: [Complex<f32>; 4096] = [Complex::new(0.0, 0.0); 4096];
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "hd_radio".to_owned(),
@@ -62,6 +64,20 @@ pub struct HdRadioChannel {
 impl HdRadioChannel {
     fn selected(&self) -> usize {
         self.params.service.map_or(0, usize::from)
+    }
+
+    fn receive(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
+        let mut rest = iq;
+        while !rest.is_empty() {
+            let (taken, block) = self.receiver.push(rest);
+            rest = &rest[taken..];
+            if let Some(block) = block {
+                if block.pids.is_some() {
+                    self.tap_block(out);
+                }
+                self.take_block(block, out);
+            }
+        }
     }
 
     fn take_block(&mut self, block: Block, out: &mut ChannelOutputs) {
@@ -276,20 +292,89 @@ impl Channel for HdRadioChannel {
         Ok(())
     }
 
-    fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
-        let mut rest = iq;
-        while !rest.is_empty() {
-            let (taken, block) = self.receiver.push(rest);
-            rest = &rest[taken..];
-            if let Some(block) = block {
-                if block.pids.is_some() {
-                    self.tap_block(out);
-                }
-                self.take_block(block, out);
-            }
+    /// Fills the gap with erasures, so the block count holds, the frame's code repairs what it
+    /// can and the station, its audio and the reserve stay.
+    fn skipped(&mut self, samples: u64, out: &mut ChannelOutputs) -> bool {
+        if samples > self.receiver.longest_gap() || !self.receiver.locked() {
+            return false;
+        }
+        let mut left = samples;
+        while left > 0 && self.receiver.locked() {
+            let count = left.min(ERASED.len() as u64);
+            self.receive(&ERASED[..count as usize], out);
+            left -= count;
         }
         self.media.drain(self.pacer.burst());
         self.pacer.queue();
+        self.pacer.skip(samples);
+        true
+    }
+
+    fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {
+        self.receive(iq, out);
+        self.media.drain(self.pacer.burst());
+        self.pacer.queue();
         self.pacer.release(iq.len(), out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sdrmm_wire::ChannelParams;
+
+    use super::*;
+    use crate::hd_radio::fixture::kut;
+
+    /// A gap inside the recording's one whole P1 frame, a tenth of a second long.
+    const GAP_AT: usize = 750_000;
+    const GAP: usize = 60_000;
+
+    fn channel() -> HdRadioChannel {
+        let params =
+            ChannelParams::new("hd_radio", &HdRadioParams::default()).expect("hd radio settings");
+        HdRadioChannel::new(
+            ChannelCtx::at(INPUT_RATE_HZ),
+            sdrmm_decoder_test_support::settings(params),
+        )
+        .expect("builds")
+    }
+
+    fn feed(channel: &mut HdRadioChannel, iq: &[Complex<f32>]) {
+        let mut out = ChannelOutputs::default();
+        for block in iq.chunks(4_096) {
+            out.reset();
+            channel.process(block, &mut out);
+        }
+    }
+
+    #[test]
+    fn a_short_gap_costs_neither_the_station_nor_the_frame_it_falls_in() {
+        let iq = kut();
+        let mut channel = channel();
+        feed(&mut channel, &iq[..GAP_AT]);
+        assert!(channel.receiver.locked());
+        let mut out = ChannelOutputs::default();
+        assert!(channel.skipped(GAP as u64, &mut out));
+        assert!(channel.receiver.locked());
+        feed(&mut channel, &iq[GAP_AT + GAP..]);
+        assert!(channel.receiver.locked());
+        assert_eq!(channel.receiver.frame_counts(), (1, 0));
+        let frame = channel.receiver.frame(Logical::P1);
+        assert_eq!(frame.packets_bad, 0);
+        assert_eq!(
+            frame.packets().filter(|(program, _)| *program == 0).count(),
+            32
+        );
+        assert_eq!(channel.receiver.station().call_sign.as_deref(), Some("KUT"));
+    }
+
+    #[test]
+    fn a_gap_past_a_frame_or_before_the_lock_starts_afresh() {
+        let mut channel = channel();
+        let mut out = ChannelOutputs::default();
+        assert!(!channel.skipped(1, &mut out));
+        feed(&mut channel, &kut()[..GAP_AT]);
+        assert!(channel.receiver.locked());
+        assert!(!channel.skipped(channel.receiver.longest_gap() + 1, &mut out));
     }
 }

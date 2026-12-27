@@ -174,6 +174,19 @@ impl StatusBoard {
         self.set_sync(state);
     }
 
+    /// Locks every searching lane, and the array too unless a lane is lost.
+    pub(crate) fn lock_searching(&self) {
+        let lanes = &self.lanes[..self.lane_count()];
+        for lane in lanes {
+            if lane.sync() == SyncState::Searching {
+                lane.set_sync(SyncState::Locked);
+            }
+        }
+        if lanes.iter().all(|lane| lane.sync() != SyncState::Lost) {
+            self.set_sync(SyncState::Locked);
+        }
+    }
+
     pub(crate) fn cal(&self) -> CalPhase {
         cal_of(self.cal.load(Ordering::Relaxed))
     }

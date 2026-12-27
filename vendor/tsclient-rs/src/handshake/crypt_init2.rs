@@ -35,7 +35,7 @@ pub fn crypto_init2(
     }
 
     let licenses = parse_licenses(&license_bytes)?;
-    let key = licenses.derive_key();
+    let key = licenses.derive_key()?;
 
     let shared_secret = get_shared_secret2(&key, private_key)?;
 

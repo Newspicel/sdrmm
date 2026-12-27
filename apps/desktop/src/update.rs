@@ -187,7 +187,7 @@ fn skip(release: Option<&str>, packaged: bool) -> Option<Skip> {
 
 #[cfg(target_os = "linux")]
 fn packaged() -> bool {
-    std::env::var_os("APPIMAGE").is_none()
+    crate::exit::appimage().is_none()
 }
 
 #[cfg(not(target_os = "linux"))]

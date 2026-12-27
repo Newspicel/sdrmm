@@ -39,7 +39,7 @@ pub(super) async fn sign_in(
                 (header::LOCATION, started.url.to_string()),
                 (
                     header::SET_COOKIE,
-                    set_cookie(LOGIN_COOKIE, &started.state, PENDING_LIFETIME, secure),
+                    set_cookie(LOGIN_COOKIE, &started.cookie, PENDING_LIFETIME, secure),
                 ),
             ]),
         )

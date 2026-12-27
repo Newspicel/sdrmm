@@ -122,7 +122,7 @@ async fn run(
             record = records.recv() => match record {
                 Ok(Decoded::Record(routed)) => deliver(&state, &routed),
                 Ok(Decoded::Lost(count)) | Err(RecvError::Lagged(count)) => lost(&state, count),
-                Err(RecvError::Closed) => break,
+                Ok(Decoded::End) | Err(RecvError::Closed) => break,
             },
             position = positions.recv() => match position {
                 Ok(ServerEvent::PositionChanged { node, fix, .. }) => {

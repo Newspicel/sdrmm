@@ -16,7 +16,8 @@ pub(crate) struct Media {
     keys: Option<MediaKeys>,
     sealer: Sealer,
     encoder: Encoder,
-    decoders: HashMap<String, Decoder>,
+    /// By focus, then identity: one focus cannot disturb what another delivers.
+    decoders: HashMap<String, HashMap<String, Decoder>>,
     ear: Ear,
 }
 
@@ -67,13 +68,18 @@ impl Media {
             .map_err(|error| error.to_string())
     }
 
-    /// A heard frame as samples. One that will not open or decode counts as a drop.
-    pub(crate) fn incoming(&mut self, identity: &str, payload: &[u8]) -> Option<Vec<f32>> {
+    /// A frame heard on `focus` as samples. One that will not open or decode counts as a drop.
+    pub(crate) fn incoming(
+        &mut self,
+        focus: &str,
+        identity: &str,
+        payload: &[u8],
+    ) -> Option<Vec<f32>> {
         let Some(opus) = self.opened(identity, payload) else {
             self.ear.lose("undecryptable");
             return None;
         };
-        let Some(decoder) = self.decoder(identity) else {
+        let Some(decoder) = self.decoder(focus, identity) else {
             self.ear.lose("undecodable");
             return None;
         };
@@ -92,15 +98,29 @@ impl Media {
         open(ring, payload).ok().map(Cow::Owned)
     }
 
-    fn decoder(&mut self, identity: &str) -> Option<&mut Decoder> {
-        if !self.decoders.contains_key(identity) {
-            let decoder = Decoder::new().ok()?;
-            self.decoders.insert(identity.to_owned(), decoder);
+    fn decoder(&mut self, focus: &str, identity: &str) -> Option<&mut Decoder> {
+        if !self.decoders.contains_key(focus) {
+            self.decoders.insert(focus.to_owned(), HashMap::new());
         }
-        self.decoders.get_mut(identity)
+        let decoders = self.decoders.get_mut(focus)?;
+        if !decoders.contains_key(identity) {
+            let decoder = Decoder::new().ok()?;
+            decoders.insert(identity.to_owned(), decoder);
+        }
+        decoders.get_mut(identity)
     }
 
+    /// Drops the state of an identity that left `focus`.
+    pub(crate) fn forget_on(&mut self, focus: &str, identity: &str) {
+        if let Some(decoders) = self.decoders.get_mut(focus) {
+            decoders.remove(identity);
+        }
+    }
+
+    /// Drops the state of an identity that left the call.
     pub(crate) fn forget(&mut self, identity: &str) {
-        self.decoders.remove(identity);
+        for decoders in self.decoders.values_mut() {
+            decoders.remove(identity);
+        }
     }
 }

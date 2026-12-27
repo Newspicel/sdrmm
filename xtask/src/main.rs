@@ -29,6 +29,8 @@ mod site;
 mod size;
 mod sources;
 mod units;
+#[cfg(test)]
+mod workflows;
 
 #[derive(Parser)]
 #[command(name = "xtask", about = "SDRmm workspace tasks")]
@@ -52,9 +54,13 @@ enum Cmd {
     /// Runs the static gates
     Check,
     /// Runs the workspace, web and site tests
+    #[command(args_conflicts_with_subcommands = true)]
     Test {
         #[command(subcommand)]
         step: Option<TestStep>,
+        /// Runs every Rust test even after one fails
+        #[arg(long)]
+        no_fail_fast: bool,
     },
     /// Runs the performance gates
     Perf,
@@ -123,7 +129,7 @@ fn main() -> Result<()> {
         Cmd::Licenses => licenses::run(&root(), PNPM),
         Cmd::Dev { watch } => dev(&root(), watch),
         Cmd::Check => check(&root()),
-        Cmd::Test { step } => test(&root(), step.as_ref()),
+        Cmd::Test { step, no_fail_fast } => test(&root(), step.as_ref(), no_fail_fast),
         Cmd::Perf => perf(&root()),
         Cmd::Sanitize => sanitize(&root()),
         Cmd::Fuzz {
@@ -1560,14 +1566,14 @@ const TEST_TARGETS: [&str; 14] = [
 /// cargo would resolve its features apart from theirs and compile the workspace twice. Benches
 /// stay out rather than arriving with `--all-targets`: a `harness = false` target cannot answer
 /// `--list`, and `cargo xtask check` clippies them.
-fn test(root: &Path, step: Option<&TestStep>) -> Result<()> {
+fn test(root: &Path, step: Option<&TestStep>, no_fail_fast: bool) -> Result<()> {
     match step {
         None => {
             build_tests(root)?;
             with_env(&generator(root), &["fixtures"], root, &test_env(root)?)?;
             let plugins = target_dir(root).join(EXAMPLE_PLUGINS_DIR);
             build_example_plugins(root, &plugins)?;
-            nextest(root, &TEST_TARGETS, &plugins)?;
+            nextest(root, &workspace_run(no_fail_fast), &plugins)?;
             web_tests(root)
         }
         Some(TestStep::Archive { dir }) => archive_tests(root, dir),
@@ -1641,6 +1647,32 @@ fn generator(root: &Path) -> String {
         .join(format!("xtask-gen{}", std::env::consts::EXE_SUFFIX))
         .display()
         .to_string()
+}
+
+fn workspace_run(no_fail_fast: bool) -> Vec<&'static str> {
+    let mut args = TEST_TARGETS.to_vec();
+    if no_fail_fast {
+        args.push("--no-fail-fast");
+    }
+    args
+}
+
+#[cfg(test)]
+mod test_command_tests {
+    use super::*;
+
+    #[test]
+    fn a_run_past_failures_is_asked_for() {
+        let Cmd::Test { no_fail_fast, .. } =
+            Cli::try_parse_from(["xtask", "test", "--no-fail-fast"])
+                .expect("parse test --no-fail-fast")
+                .cmd
+        else {
+            panic!("not the test command");
+        };
+        assert!(workspace_run(no_fail_fast).contains(&"--no-fail-fast"));
+        assert_eq!(workspace_run(false), TEST_TARGETS);
+    }
 }
 
 fn nextest(root: &Path, extra: &[&str], plugins: &Path) -> Result<()> {

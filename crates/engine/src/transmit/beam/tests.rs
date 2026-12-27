@@ -17,7 +17,8 @@ const RADIO: Band = Band {
 };
 const SENT_HZ: f64 = RADIO.center_hz + 30_000.0;
 const LANES: [u32; 2] = [0, 1];
-const NEVER: std::ops::Range<usize> = usize::MAX..usize::MAX;
+/// The calibration stretch trouble falls in, counted from one: the second antenna's first turn.
+const TROUBLED: u32 = 3;
 
 /// Two antennas half a wave apart on an east-west line, facing north.
 fn half_wave() -> TransmitArrayParams {
@@ -184,14 +185,53 @@ struct Heard {
     aired: Arc<Mutex<Aired>>,
     paths: Vec<Sample>,
     probe: Option<ProbeTap>,
-    written: usize,
-    /// The samples it has none of on the air: it ran dry there, once.
-    dry: std::ops::Range<usize>,
-    /// The samples the probe hears fainter, the radio none the wiser.
-    faded: std::ops::Range<usize>,
+    spell: Option<Spell>,
 }
 
 const FADE: f32 = 0.85;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trouble {
+    /// The radio has no samples for the air.
+    Dry,
+    /// The probe hears fainter, the radio none the wiser.
+    Faded,
+}
+
+impl Trouble {
+    const fn gain(self) -> f32 {
+        match self {
+            Self::Dry => 0.0,
+            Self::Faded => FADE,
+        }
+    }
+}
+
+/// Trouble that lasts one calibration stretch and does not come back.
+struct Spell {
+    trouble: Trouble,
+    beam: Arc<BeamShared>,
+    begun: bool,
+    over: bool,
+}
+
+impl Spell {
+    const fn new(trouble: Trouble, beam: Arc<BeamShared>) -> Self {
+        Self {
+            trouble,
+            beam,
+            begun: false,
+            over: false,
+        }
+    }
+
+    fn gain(&mut self) -> f32 {
+        let struck = !self.over && self.beam.step.load(Ordering::Relaxed) == TROUBLED;
+        self.over |= self.begun && !struck;
+        self.begun |= struck;
+        if struck { self.trouble.gain() } else { 1.0 }
+    }
+}
 
 impl TxStream for Heard {
     fn write_channels(
@@ -201,24 +241,17 @@ impl TxStream for Heard {
         end_burst: bool,
     ) -> Result<usize, DeviceError> {
         let len = channels[0].len();
+        let gain = self.spell.as_mut().map_or(1.0, Spell::gain);
         let mixed: Vec<Sample> = (0..len)
             .map(|at| {
-                if self.dry.contains(&(self.written + at)) {
-                    return ZERO;
-                }
                 let heard: Sample = channels
                     .iter()
                     .zip(&self.paths)
                     .map(|(lane, path)| lane[at] * path)
                     .sum();
-                if self.faded.contains(&(self.written + at)) {
-                    heard * FADE
-                } else {
-                    heard
-                }
+                heard * gain
             })
             .collect();
-        self.written += len;
         if self.probe.as_mut().is_some_and(|tap| !tap.push(&mixed)) {
             self.probe = None;
         }
@@ -236,7 +269,8 @@ impl TxStream for Heard {
     }
 
     fn underflows(&self) -> u64 {
-        u64::from(self.written > self.dry.start)
+        let dry = |spell: &Spell| spell.begun && spell.trouble == Trouble::Dry;
+        u64::from(self.spell.as_ref().is_some_and(dry))
     }
 }
 
@@ -265,40 +299,30 @@ impl Rig {
         paths: &[Sample],
         probe: Option<ProbeTap>,
     ) -> Self {
-        Self::starved(streams, params, paths, probe, NEVER)
+        Self::troubled(streams, params, paths, probe, None)
     }
 
-    /// A rig whose radio runs dry over the samples in `dry`.
-    fn starved(
-        streams: usize,
-        params: Option<&TransmitArrayParams>,
-        paths: &[Sample],
-        probe: Option<ProbeTap>,
-        dry: std::ops::Range<usize>,
-    ) -> Self {
-        Self::troubled(streams, params, paths, probe, [dry, NEVER])
-    }
-
-    /// A rig whose radio runs dry over the first of `spans` and fades over the second.
+    /// A rig whose first calibration meets `trouble`.
     fn troubled(
         streams: usize,
         params: Option<&TransmitArrayParams>,
         paths: &[Sample],
         probe: Option<ProbeTap>,
-        [dry, faded]: [std::ops::Range<usize>; 2],
+        trouble: Option<Trouble>,
     ) -> Self {
         let shared = Arc::new(TxShared::default());
         let (air, source) = encoded(RATE, streams, &shared);
         let aired = Arc::new(Mutex::new(Aired::default()));
+        let (beam, view) = params.map(|params| formed(params, None)).unzip();
+        let spell = trouble
+            .zip(view.as_ref())
+            .map(|(trouble, view): (_, &BeamView)| Spell::new(trouble, view.shared.clone()));
         let radio = Heard {
             aired: aired.clone(),
             paths: paths.to_vec(),
             probe,
-            written: 0,
-            dry,
-            faded,
+            spell,
         };
-        let (beam, view) = params.map(|params| formed(params, None)).unzip();
         let settings = TransmitSettings {
             frequency_hz: Some(SENT_HZ),
             level_db: 0.0,
@@ -434,9 +458,7 @@ fn more_streams_than_lanes_are_refused() {
         aired: Arc::default(),
         paths: vec![ONE],
         probe: None,
-        written: 0,
-        dry: NEVER,
-        faded: NEVER,
+        spell: None,
     };
     let _worker = Worker::new(
         Box::new(radio),
@@ -536,8 +558,7 @@ fn a_calibration_whose_reading_moved_is_measured_again() {
     let chain = Complex::from_polar(0.8f32, 40f32.to_radians());
     let paths = [ONE, chain];
     let (tap, feed) = probe(RADIO);
-    let faded = (0.9 * RADIO.sample_rate) as usize..(1.1 * RADIO.sample_rate) as usize;
-    let rig = Rig::troubled(1, Some(&params), &paths, Some(tap), [NEVER, faded]);
+    let rig = Rig::troubled(1, Some(&params), &paths, Some(tap), Some(Trouble::Faded));
     rig.until("pointed", |rig| rig.array().beam.steer_deg.is_some());
     rig.commands
         .send(TxCommand::Calibrate(feed))
@@ -569,8 +590,7 @@ fn a_calibration_the_radio_ran_dry_in_is_measured_again() {
         .steer(SENT_HZ, Direction::horizon(60.0), &mut towards);
     let paths = [towards[0], chain * towards[1]];
     let (tap, feed) = probe(RADIO);
-    let dry = (0.9 * RADIO.sample_rate) as usize..(1.1 * RADIO.sample_rate) as usize;
-    let rig = Rig::starved(1, Some(&params), &paths, Some(tap), dry);
+    let rig = Rig::troubled(1, Some(&params), &paths, Some(tap), Some(Trouble::Dry));
     rig.until("pointed", |rig| rig.array().beam.steer_deg.is_some());
 
     rig.commands

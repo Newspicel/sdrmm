@@ -1,20 +1,24 @@
 #![allow(clippy::expect_used)]
 
 use std::{
-    sync::Arc,
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
 use sdrmm_channels::{NfmParams, WfmParams};
-use sdrmm_device::{DeviceError, DeviceRegistry};
+use sdrmm_device::{
+    DeviceDriver, DeviceError, DeviceRegistry, Direction, RxSink, SdrDevice, SweepBand, SweepPlan,
+    SweepSink, TxStream,
+};
 use sdrmm_device_virtual::{NFM_CARRIER_OFFSET_HZ, SWEEP_MARKER_HZ, VirtualDriver};
 use sdrmm_wire::{
-    ChannelParams, ChannelSettings, DeviceSettings, DopplerSteer, ScanRange, ScanSettings, Squelch,
-    TransmitSettings, TransmitStatus, Tuning, UplinkSteer,
+    Capabilities, ChannelParams, ChannelSettings, DeviceBackend, DeviceInfo, DeviceSetStatus,
+    DeviceSettings, DopplerSteer, RadioUse, ScanRange, ScanSettings, Squelch, TransmitSettings,
+    TransmitStatus, Tuning, UplinkSteer,
 };
 
 use super::{TransmitBeam, TransmitRequest, TransmitSource};
-use crate::Engine;
+use crate::{Engine, EngineError};
 
 const HEARD_HZ: f64 = 100_000_000.0;
 const SENT_HZ: f64 = 446_000_000.0;
@@ -780,6 +784,133 @@ async fn transmitters_fed_by_a_scanned_radio_keep_sending_while_it_scans() {
     }
 }
 
+/// The virtual half-duplex radio with a firmware sweep, which a claimed transmitter keeps it
+/// from starting.
+struct SweepingHalfDuplexDriver(VirtualDriver);
+
+fn half_duplex_sweeper() -> Arc<Engine> {
+    let mut registry = DeviceRegistry::new();
+    registry.register(10, Box::new(SweepingHalfDuplexDriver(VirtualDriver::new())));
+    Engine::with_registry(registry, None)
+}
+
+fn sweep_plan() -> SweepPlan {
+    SweepPlan::new(
+        vec![SweepBand {
+            start_hz: SENT_HZ - 5e6,
+            stop_hz: SENT_HZ + 5e6,
+        }],
+        2_400_000.0,
+    )
+}
+
+#[test]
+fn a_half_duplex_radio_sweeping_in_firmware_refuses_a_transmitter() {
+    let engine = half_duplex_sweeper();
+    let ds = radio(&engine, "virtual:halfduplex", SENT_HZ);
+    let request = encoded_request(&engine);
+    crate::scanner::sweep::enter(&engine, ds, &sweep_plan()).expect("sweeps");
+    let refused = engine.arm_transmitter(ds, &request).expect_err("no room");
+    assert!(refused.to_string().contains("sweep"), "{refused}");
+    assert!(engine.transmitters().is_empty());
+}
+
+impl DeviceDriver for SweepingHalfDuplexDriver {
+    fn id(&self) -> DeviceBackend {
+        self.0.id()
+    }
+
+    fn probe(&self) -> Vec<DeviceInfo> {
+        self.0.probe()
+    }
+
+    fn open(&self, info: &DeviceInfo) -> Result<Box<dyn SdrDevice>, DeviceError> {
+        let inner = self.0.open(info)?;
+        Ok(Box::new(SweepingHalfDuplex {
+            capabilities: Capabilities {
+                hardware_sweep: true,
+                ..inner.capabilities().clone()
+            },
+            inner,
+            claimed: false,
+        }))
+    }
+}
+
+struct SweepingHalfDuplex {
+    inner: Box<dyn SdrDevice>,
+    claimed: bool,
+    capabilities: Capabilities,
+}
+
+impl SdrDevice for SweepingHalfDuplex {
+    fn capabilities(&self) -> &Capabilities {
+        &self.capabilities
+    }
+
+    fn settings(&self) -> &DeviceSettings {
+        self.inner.settings()
+    }
+
+    fn apply(&mut self, settings: &DeviceSettings) -> Result<(), DeviceError> {
+        self.inner.apply(settings)
+    }
+
+    fn rx_start(&mut self, sinks: Vec<RxSink>) -> Result<(), DeviceError> {
+        self.inner.rx_start(sinks)
+    }
+
+    fn rx_stop(&mut self) {
+        self.inner.rx_stop();
+    }
+
+    fn tx_start_channels(&mut self, channels: &[u32]) -> Result<Box<dyn TxStream>, DeviceError> {
+        self.claimed = true;
+        self.inner.tx_start_channels(channels)
+    }
+
+    fn sweep_start(&mut self, _plan: &SweepPlan, _sink: SweepSink) -> Result<(), DeviceError> {
+        if !self.claimed {
+            return Ok(());
+        }
+        Err(DeviceError::DuplexConflict {
+            active: Direction::Tx,
+            requested: Direction::Rx,
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_firmware_sweep_leaves_an_armed_half_duplex_radio_alone() {
+    let engine = half_duplex_sweeper();
+    let source = radio(&engine, "virtual:transceiver", HEARD_HZ);
+    let ds = radio(&engine, "virtual:halfduplex", SENT_HZ);
+    arm(
+        &engine,
+        ds,
+        TransmitSource::Lane {
+            device_set: source,
+            stream: 0,
+        },
+    );
+    keeps_sending(&engine, ds, "before the sweep").await;
+    let refused = crate::scanner::sweep::enter(&engine, ds, &sweep_plan());
+    assert!(
+        matches!(&refused, Err(EngineError::Scan(why)) if why.contains("transmitter")),
+        "{refused:?}"
+    );
+    keeps_sending(&engine, ds, "after the refused sweep").await;
+    let status = engine
+        .snapshot()
+        .device_sets
+        .into_iter()
+        .find(|set| set.id == ds)
+        .map(|set| set.status);
+    assert_eq!(status, Some(DeviceSetStatus::Running));
+    engine.remove_device_set(source).expect("source closed");
+    engine.remove_device_set(ds).expect("closed");
+}
+
 #[test]
 fn a_transmitter_will_not_take_its_feed_from_a_radio_sweeping_in_firmware() {
     let engine = engine();
@@ -878,4 +1009,187 @@ async fn a_radio_tuned_by_hand_stays_when_its_transmitter_arms() {
     assert_eq!(center(&engine, ds), SENT_HZ - 50e6);
     engine.remove_device_set(source).expect("source closed");
     engine.remove_device_set(ds).expect("closed");
+}
+
+/// Virtual radios of which the first opened holds its first transmit stream back until told.
+struct GatedDriver {
+    radios: VirtualDriver,
+    opening: mpsc::Sender<()>,
+    release: Mutex<Option<mpsc::Receiver<()>>>,
+}
+
+impl DeviceDriver for GatedDriver {
+    fn id(&self) -> DeviceBackend {
+        self.radios.id()
+    }
+
+    fn probe(&self) -> Vec<DeviceInfo> {
+        self.radios.probe()
+    }
+
+    fn open(&self, info: &DeviceInfo) -> Result<Box<dyn SdrDevice>, DeviceError> {
+        Ok(Box::new(GatedRadio {
+            radio: self.radios.open(info)?,
+            opening: self.opening.clone(),
+            release: self.release.lock().expect("release").take(),
+        }))
+    }
+}
+
+struct GatedRadio {
+    radio: Box<dyn SdrDevice>,
+    opening: mpsc::Sender<()>,
+    release: Option<mpsc::Receiver<()>>,
+}
+
+impl SdrDevice for GatedRadio {
+    fn capabilities(&self) -> &Capabilities {
+        self.radio.capabilities()
+    }
+
+    fn settings(&self) -> &DeviceSettings {
+        self.radio.settings()
+    }
+
+    fn apply(&mut self, settings: &DeviceSettings) -> Result<(), DeviceError> {
+        self.radio.apply(settings)
+    }
+
+    fn rx_start(&mut self, sinks: Vec<RxSink>) -> Result<(), DeviceError> {
+        self.radio.rx_start(sinks)
+    }
+
+    fn rx_stop(&mut self) {
+        self.radio.rx_stop();
+    }
+
+    fn tx_start_channels(&mut self, channels: &[u32]) -> Result<Box<dyn TxStream>, DeviceError> {
+        if let Some(release) = self.release.take() {
+            let _ = self.opening.send(());
+            let _ = release.recv_timeout(WAIT);
+        }
+        self.radio.tx_start_channels(channels)
+    }
+}
+
+fn encoded_request(engine: &Engine) -> TransmitRequest {
+    let spec = crate::encoders::EncoderSpec {
+        params: sdrmm_decoder::encoder::EncoderParams::bare("nfm"),
+        audio: Default::default(),
+    };
+    engine.run_encoder("enc", &spec).expect("encoder");
+    TransmitRequest {
+        lanes: vec![0],
+        array: None,
+        node: "tx".to_owned(),
+        source: TransmitSource::Encoded {
+            node: "enc".to_owned(),
+            type_id: "nfm".to_owned(),
+        },
+        settings: TransmitSettings::default(),
+    }
+}
+
+/// Runs `meanwhile` while the transmitter of a radio is still arming, which must then not arm.
+fn while_arming(meanwhile: impl FnOnce(&Engine, u32)) -> Arc<Engine> {
+    let (opening, opened) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let mut registry = DeviceRegistry::new();
+    registry.register(
+        10,
+        Box::new(GatedDriver {
+            radios: VirtualDriver::new(),
+            opening,
+            release: Mutex::new(Some(held)),
+        }),
+    );
+    let engine = Engine::with_registry(registry, None);
+    let ds = radio(&engine, "virtual:transceiver", SENT_HZ);
+    let request = encoded_request(&engine);
+    let arming = std::thread::spawn({
+        let engine = engine.clone();
+        move || engine.arm_transmitter(ds, &request)
+    });
+    opened.recv_timeout(WAIT).expect("the stream is opening");
+    assert_eq!(engine.transmitter_radios("tx"), [ds]);
+    meanwhile(&engine, ds);
+    release.send(()).expect("still opening");
+    let armed = arming.join().expect("arming ended");
+    assert!(armed.is_err(), "{armed:?}");
+    engine
+}
+
+/// Takes a radio off the air with `call_off` while its transmitter is still arming.
+fn called_off_while_arming(call_off: impl FnOnce(&Engine, u32)) {
+    let engine = while_arming(call_off);
+    assert!(engine.transmitters().is_empty(), "it armed all the same");
+    assert!(engine.transmitter_radios("tx").is_empty());
+}
+
+#[test]
+fn a_disarm_reaches_a_transmitter_still_arming() {
+    called_off_while_arming(|engine, ds| {
+        engine.disarm_transmitter(ds, "tx").expect("called off");
+        assert!(engine.disarm_transmitter(ds, "tx").is_err());
+    });
+}
+
+#[test]
+fn a_radio_set_to_receive_drops_a_transmitter_still_arming() {
+    called_off_while_arming(|engine, ds| {
+        for radio_use in [RadioUse::Receive, RadioUse::Both] {
+            engine.set_radio_use(ds, radio_use).expect("set");
+        }
+    });
+}
+
+#[test]
+fn a_transmitter_moved_while_arming_ends_on_the_new_radio_alone() {
+    let mut moved_to = 0;
+    let engine = while_arming(|engine, _| {
+        moved_to = radio(engine, "virtual:halfduplex", SENT_HZ);
+        let request = encoded_request(engine);
+        engine.arm_transmitter(moved_to, &request).expect("armed");
+        assert_eq!(engine.transmitter_radios("tx"), [moved_to]);
+    });
+    assert_eq!(engine.transmitter_radios("tx"), [moved_to]);
+    engine.disarm_transmitter(moved_to, "tx").expect("disarmed");
+    assert!(engine.transmitter_radios("tx").is_empty());
+}
+
+#[test]
+fn silenced_transmitters_go_off_and_none_arms_again() {
+    called_off_while_arming(|engine, ds| {
+        engine.silence_transmitters();
+        let request = encoded_request(engine);
+        assert!(engine.arm_transmitter(ds, &request).is_err());
+    });
+
+    let engine = engine();
+    let ds = radio(&engine, "virtual:transceiver", SENT_HZ);
+    let request = encoded_request(&engine);
+    engine.arm_transmitter(ds, &request).expect("armed");
+    engine.silence_transmitters();
+    assert!(engine.transmitters().is_empty());
+    assert!(engine.arm_transmitter(ds, &request).is_err());
+}
+
+#[test]
+fn a_disarmed_transmitter_is_not_armed_again_from_an_old_view() {
+    let engine = engine();
+    let ds = radio(&engine, "virtual:transceiver", SENT_HZ);
+    let held = encoded_request(&engine);
+    let moved = TransmitRequest {
+        lanes: vec![1],
+        ..held.clone()
+    };
+    engine.arm_transmitter(ds, &held).expect("armed");
+    let rearmed = engine
+        .rearm_transmitter(ds, &held, &moved)
+        .expect("rearmed");
+    assert!(rearmed.is_some());
+    engine.disarm_transmitter(ds, "tx").expect("disarmed");
+    let stale = engine.rearm_transmitter(ds, &moved, &held).expect("told");
+    assert!(stale.is_none());
+    assert!(engine.transmitters().is_empty());
 }

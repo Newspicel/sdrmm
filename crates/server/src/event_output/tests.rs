@@ -10,6 +10,7 @@ use axum::{
 };
 use reqwest::StatusCode;
 use sdrmm_channels::RttyText;
+use sdrmm_wire::event_output::EventOutputStatus;
 use sdrmm_wire::{
     AccountService, ChannelNode, DecoderEvent, EventAudio, EventOutputNode, MatrixLogin, PatchEdge,
     PatchGraph, PatchNode, PortRef, Position, RackLayout, Secret, UpdateWorkspaceRequest,
@@ -190,6 +191,9 @@ async fn capture(State(captures): State<Captures>, request: Request) -> AxumResp
         content_type,
         body,
     });
+    if uri == "/restarting" && captures.lock().expect("captures").len() == 1 {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
     if uri.starts_with("/oversized-error") {
         return (
             StatusCode::BAD_REQUEST,
@@ -971,13 +975,112 @@ async fn delivery_outcomes_reach_the_output_status() {
         .expect("queued");
     drop(sender);
 
-    deliver_all(senders(None), receiver, statuses.clone()).await;
+    deliver_queued(senders(None), receiver, &statuses).await;
 
     let good = statuses.get("good").expect("good status");
     assert_eq!((good.delivered, good.failed, good.error), (1, 0, None));
     let bad = statuses.get("bad").expect("bad status");
     assert_eq!((bad.delivered, bad.failed), (0, 1));
     assert!(bad.error.expect("failure").starts_with("Webhook request:"));
+}
+
+/// Delivers what waits in `queue`, for outputs whose destination never changes.
+async fn deliver_queued(
+    senders: Senders,
+    mut queue: mpsc::Receiver<Delivery>,
+    statuses: &status::Statuses,
+) {
+    while let Some(delivery) = queue.recv().await {
+        let (one, waiting) = mpsc::channel(1);
+        let (_destination, now) = watch::channel(Destination::of(&delivery));
+        one.try_send(delivery).expect("room for one");
+        drop(one);
+        deliver_all(senders.clone(), waiting, now, statuses.clone()).await;
+    }
+}
+
+async fn delivered_to(path: &str) -> (EventOutputStatus, usize) {
+    let (base, captures) = server().await;
+    let statuses = status::Statuses::default();
+    statuses.configure(&[binding("hook", json_webhook("hook"))]);
+    let (sender, receiver) = mpsc::channel(DELIVERY_QUEUE);
+    sender
+        .send(webhook_delivery("hook", format!("{base}{path}")))
+        .await
+        .expect("queued");
+    drop(sender);
+
+    deliver_queued(senders(None), receiver, &statuses).await;
+
+    let requests = captures.lock().expect("captures").len();
+    (statuses.get("hook").expect("status"), requests)
+}
+
+#[tokio::test]
+async fn a_brief_outage_loses_no_event() {
+    let (status, requests) = delivered_to("/restarting").await;
+    assert_eq!((status.delivered, status.failed), (1, 0));
+    assert_eq!(requests, 2);
+}
+
+#[tokio::test]
+async fn a_refused_event_is_not_sent_again() {
+    let (status, requests) = delivered_to("/oversized-error").await;
+    assert_eq!((status.delivered, status.failed), (0, 1));
+    assert_eq!(requests, 1);
+}
+
+#[test]
+fn an_outage_is_waited_out_for_half_a_minute() {
+    let outage = DeliveryError::Transient("down".to_owned());
+    let waited: Duration = (1..)
+        .map_while(|attempt| outage.retry_in(attempt, FIRST_OUTAGE_DELAY))
+        .sum();
+    assert_eq!(waited, Duration::from_secs(31));
+}
+
+#[tokio::test]
+async fn the_end_of_the_feed_delivers_what_waits() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let engine = Engine::with_registry(
+        sdrmm_device::DeviceRegistry::new(),
+        Some(dir.path().to_path_buf()),
+    );
+    let graph = PatchGraph {
+        nodes: vec![node(
+            "matched",
+            NodeBody::EventOutput(EventOutputNode {
+                message: String::new(),
+                target: EventOutputTarget::Csv {
+                    file: "log".to_owned(),
+                },
+            }),
+        )],
+        edges: Vec::new(),
+    };
+    let (_patch, patches) = watch::channel(Arc::new(Resolved {
+        graph: Arc::new(graph),
+        ..Resolved::default()
+    }));
+    let feed = crate::decoded::feed();
+    let output = run(
+        feed.subscribe(),
+        Arc::downgrade(&engine),
+        patches,
+        Arc::default(),
+        None,
+        Arc::new(crate::Store::open(None).expect("store")),
+    );
+    let routed = crate::events::Routed::unattributed(decoded());
+    feed.send(Decoded::Record(Box::new(routed))).expect("sent");
+    feed.send(Decoded::End).expect("sent");
+
+    tokio::time::timeout(Duration::from_secs(10), output)
+        .await
+        .expect("the outputs ended");
+
+    let text = std::fs::read_to_string(file::events_dir(dir.path()).join("log.csv")).expect("read");
+    assert_eq!(text.lines().count(), 2, "{text}");
 }
 
 #[tokio::test]
@@ -1023,11 +1126,59 @@ async fn a_stalled_output_holds_up_only_its_own_events() {
     assert!(delivered.is_ok(), "the stalled output held up the good one");
 }
 
+async fn status_until(
+    statuses: &status::Statuses,
+    done: impl Fn(&EventOutputStatus) -> bool,
+) -> EventOutputStatus {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(status) = statuses.get("hook").filter(&done) {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the status in time")
+}
+
+#[tokio::test]
+async fn a_corrected_output_does_not_wait_out_the_old_one() {
+    let (base, _) = server().await;
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test listener");
+    let address = closed.local_addr().expect("local address");
+    drop(closed);
+    let mut output = binding("hook", json_webhook("hook"));
+    let statuses = status::Statuses::default();
+    statuses.configure(std::slice::from_ref(&output));
+    let senders = Senders {
+        first_retry: Duration::from_secs(60),
+        ..senders(None)
+    };
+    let mut workers = Workers::default();
+    for _ in 0..3 {
+        let wrong = webhook_delivery("hook", format!("http://{address}/hook"));
+        workers.enqueue(&senders, &statuses, wrong);
+    }
+    let held_up = status_until(&statuses, |status| status.error.is_some()).await;
+    assert_eq!((held_up.delivered, held_up.failed), (0, 0));
+
+    let right = webhook_delivery("hook", format!("{base}/hook"));
+    output.login = right.login.clone();
+    workers.redirect(&[output]);
+    workers.enqueue(&senders, &statuses, right);
+    let corrected = status_until(&statuses, |status| status.delivered > 0).await;
+    assert_eq!((corrected.failed, corrected.error), (3, None));
+}
+
 fn senders(shell: Option<Arc<dyn NativeShell>>) -> Senders {
     Senders {
         client: Client::new(),
         engine: std::sync::Weak::new(),
         shell,
+        first_retry: Duration::from_millis(1),
     }
 }
 
@@ -1087,7 +1238,7 @@ async fn a_delivery_signs_in_with_its_accounts_credential() {
     sender.send(delivery).await.expect("queued");
     drop(sender);
 
-    deliver_all(senders(None), receiver, statuses.clone()).await;
+    deliver_queued(senders(None), receiver, &statuses).await;
 
     assert_eq!(statuses.get("influx").expect("status").delivered, 1);
     let captured = captures.lock().expect("captures");
@@ -1223,7 +1374,7 @@ async fn a_login_that_does_not_fit_its_output_fails_the_delivery() {
     sender.send(mismatched).await.expect("queued");
     drop(sender);
 
-    deliver_all(senders(None), receiver, statuses.clone()).await;
+    deliver_queued(senders(None), receiver, &statuses).await;
 
     let status = statuses.get("hook").expect("status");
     assert_eq!(status.failed, 1);
@@ -1259,7 +1410,7 @@ async fn notify_once(shell: Option<Arc<dyn NativeShell>>) -> status::Statuses {
         .await
         .expect("queued");
     drop(sender);
-    deliver_all(senders(shell), receiver, statuses.clone()).await;
+    deliver_queued(senders(shell), receiver, &statuses).await;
     statuses
 }
 
@@ -1345,6 +1496,11 @@ struct BrokerLog {
 type Broker = Arc<Mutex<BrokerLog>>;
 
 async fn broker() -> (String, Broker) {
+    broker_answering(0).await
+}
+
+/// A broker that answers every sign-in with `code`.
+async fn broker_answering(code: u8) -> (String, Broker) {
     let log: Broker = Arc::new(Mutex::new(BrokerLog::default()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -1353,18 +1509,18 @@ async fn broker() -> (String, Broker) {
     let served = log.clone();
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(serve_broker(stream, served.clone()));
+            tokio::spawn(serve_broker(stream, served.clone(), code));
         }
     });
     (format!("mqtt://{address}"), log)
 }
 
-async fn serve_broker(mut stream: tokio::net::TcpStream, log: Broker) {
+async fn serve_broker(mut stream: tokio::net::TcpStream, log: Broker, code: u8) {
     while let Some((header, body)) = read_packet(&mut stream).await {
         let reply = match header >> 4 {
             1 => {
                 record_connect(&log, &body);
-                vec![0x20, 0x02, 0x00, 0x00]
+                vec![0x20, 0x02, 0x00, code]
             }
             3 => match record_publish(&log, header, &body) {
                 Some(id) => vec![0x40, 0x02, (id >> 8) as u8, id as u8],
@@ -1564,6 +1720,22 @@ async fn mqtt_connects_anonymously_when_no_username_is_set() {
     let log = log.lock().expect("broker log");
     assert_eq!(log.username, None);
     assert_eq!(log.password, None);
+}
+
+#[tokio::test]
+async fn a_refused_mqtt_sign_in_is_not_tried_again() {
+    let message = message("chat", &decoded());
+    for (code, refused) in [(3, false), (4, true), (5, true)] {
+        let (broker_url, _) = broker_answering(code).await;
+        let error = send_mqtt(anonymous(&broker_url, "sdrmm-chat"), &message)
+            .await
+            .expect_err("no sign-in");
+        assert_eq!(
+            matches!(error, DeliveryError::Failed(_)),
+            refused,
+            "code {code}: {error}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1871,6 +2043,25 @@ fn postgres_rows_hold_the_event_columns_and_full_record() {
     assert_eq!(columns.summary, ["CQ TEST"]);
     let record: serde_json::Value = serde_json::from_str(&columns.record[0]).expect("record");
     assert_eq!(record["event"]["data"]["text"], "CQ TEST");
+}
+
+#[test]
+fn a_nul_off_the_air_never_reaches_postgres() {
+    let mut delivery = delivery_to("archive", postgres_target("sdrmm_events"), &decoded());
+    let facts = &mut delivery.message.facts;
+    facts.station = Some("DL\0AB".to_owned());
+    facts.summary = "CQ\0TEST".to_owned();
+    facts.record = json!({ "a\0b": ["x\0", { "text": "\0y" }], "n": 1 });
+
+    let columns = postgres::columns(&[delivery]);
+
+    assert_eq!(columns.station, [Some("DL\u{fffd}AB".to_owned())]);
+    assert_eq!(columns.summary, ["CQ\u{fffd}TEST"]);
+    let record: serde_json::Value = serde_json::from_str(&columns.record[0]).expect("record");
+    assert_eq!(
+        record,
+        json!({ "a\u{fffd}b": ["x\u{fffd}", { "text": "\u{fffd}y" }], "n": 1 })
+    );
 }
 
 #[test]

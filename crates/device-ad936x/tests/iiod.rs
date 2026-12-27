@@ -1068,6 +1068,89 @@ fn the_transmit_synthesizer_sleeps_until_a_tone_needs_it() {
     assert_eq!(powerdown().as_deref(), Some("1"));
 }
 
+fn steady_tone() -> DeviceSettings {
+    DeviceSettings {
+        extra: [("tone_1", json!(true)), ("tone_1_hz", json!(25_000.0))]
+            .into_iter()
+            .map(|(name, value)| ExtraValue {
+                name: name.to_string(),
+                value,
+            })
+            .collect(),
+        ..DeviceSettings::default()
+    }
+}
+
+fn tx_powerdown(server: &FakeIiod) -> Option<String> {
+    server.attribute("ad9361-phy/OUTPUT/altvoltage1/powerdown")
+}
+
+#[test]
+fn closing_the_radio_takes_a_test_tone_off_the_air() {
+    let server = common::antsdr(2);
+    let mut device = open(&server);
+    device.apply(&steady_tone()).expect("a tone");
+    let scale = |channel: usize| {
+        server
+            .attribute(&format!(
+                "cf-ad9361-dds-core-lpc/OUTPUT/altvoltage{channel}/scale"
+            ))
+            .expect("a scale")
+    };
+    assert_ne!(scale(0), "0.000000");
+    assert_eq!(tx_powerdown(&server).as_deref(), Some("0"));
+    drop(device);
+    for channel in 0..8 {
+        assert_eq!(scale(channel), "0.000000", "altvoltage{channel}");
+    }
+    assert_eq!(tx_powerdown(&server).as_deref(), Some("1"));
+}
+
+#[test]
+fn a_tone_the_radio_will_not_silence_still_loses_its_synthesizer() {
+    let server = common::antsdr(1);
+    let mut device = open(&server);
+    device.apply(&steady_tone()).expect("a tone");
+    server.refuse("WRITE cf-ad9361-dds-core-lpc", -5);
+    drop(device);
+    assert_eq!(tx_powerdown(&server).as_deref(), Some("1"));
+}
+
+#[test]
+fn the_transmit_synthesizer_sleeps_again_once_the_stream_ends() {
+    let server = common::antsdr(1);
+    let mut device = open(&server);
+    for _ in 0..2 {
+        let mut stream = device.tx_start().expect("a transmit stream");
+        assert_eq!(tx_powerdown(&server).as_deref(), Some("0"));
+        stream.stop().expect("stops");
+        assert_eq!(tx_powerdown(&server).as_deref(), Some("1"));
+    }
+}
+
+#[test]
+fn a_transmitter_that_could_not_be_tuned_is_powered_down_again() {
+    let server = common::antsdr(1);
+    let mut device = open(&server);
+    assert_eq!(tx_powerdown(&server).as_deref(), Some("1"));
+    server.refuse("WRITE ad9361-phy OUTPUT altvoltage1 frequency", -5);
+    assert!(device.tx_start().is_err(), "the dial was refused");
+    assert_eq!(tx_powerdown(&server).as_deref(), Some("1"));
+}
+
+#[test]
+fn a_tone_keeps_the_synthesizer_awake_after_a_stream_ends() {
+    let server = common::antsdr(1);
+    let mut device = open(&server);
+    device.apply(&steady_tone()).expect("a tone");
+    drop(device.tx_start().expect("a transmit stream"));
+    assert_eq!(tx_powerdown(&server).as_deref(), Some("0"));
+    device
+        .apply(&one_extra("tone_1", json!(false)))
+        .expect("silence");
+    assert_eq!(tx_powerdown(&server).as_deref(), Some("1"));
+}
+
 #[test]
 fn chip_settings_reach_their_attributes_and_registers() {
     let server = common::antsdr(1);

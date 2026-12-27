@@ -194,3 +194,50 @@ fn an_encoder_that_halts_tells_how_its_export_ended() {
         }]
     );
 }
+
+#[test]
+fn a_message_the_encoder_refuses_shows_as_its_fault() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let engine = Engine::new(Some(dir.path().to_path_buf()));
+    engine.run_encoder("enc", &spec("ft8")).expect("encoder");
+    let told = engine.subscribe_encoder_faults();
+    assert_eq!(engine.encoder_fault("enc"), None);
+    let message = serde_json::json!({"text": "CQ K1ABC FN42"});
+    for _ in 0..7 {
+        engine.encoder_message("enc", &message).expect("queued");
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while engine.encoder_fault("enc").is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the refusal went unsaid"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(told.has_changed().expect("the engine runs"));
+}
+
+#[test]
+fn an_encoder_of_two_streams_refuses_a_take_and_an_export() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let engine = Engine::new(Some(dir.path().to_path_buf()));
+    engine
+        .run_encoder("enc", &spec("mimo_link"))
+        .expect("encoder");
+    let take = engine.start_encoder_baseband_recording("enc");
+    assert!(
+        matches!(&take, Err(EngineError::Recording(why)) if why == ONE_STREAM_ONLY),
+        "{take:?}"
+    );
+    let settings = NetworkExportSettings {
+        address: "127.0.0.1:9".to_owned(),
+        transport: sdrmm_wire::NetworkTransport::Udp,
+        format: sdrmm_wire::NetworkSampleFormat::Cf32Le,
+    };
+    let export = engine.start_encoder_network_export("enc", "net".to_owned(), settings);
+    assert!(
+        matches!(&export, Err(EngineError::NetworkExport(why)) if why == ONE_STREAM_ONLY),
+        "{export:?}"
+    );
+    assert!(engine.snapshot().node_streams.is_empty());
+}

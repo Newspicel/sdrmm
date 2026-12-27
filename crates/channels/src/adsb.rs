@@ -1030,6 +1030,9 @@ mod tests {
                 break;
             }
         }
+        let held = (ddc.settling() as f64 * from_rate / INPUT_RATE_HZ).ceil() as usize;
+        ddc.process(&vec![Complex::new(0.0, 0.0); held], &mut block);
+        out.extend_from_slice(&block);
         out
     }
 
@@ -2008,7 +2011,7 @@ mod tests {
             &[997, 65_536, 4_096, 1],
         );
 
-        assert_eq!(messages.len(), 22, "{messages:?}");
+        assert_eq!(messages.len(), 34, "{messages:?}");
         let seen: std::collections::BTreeSet<&str> =
             messages.iter().map(|m| m.icao.as_str()).collect();
         assert_eq!(
@@ -2022,7 +2025,7 @@ mod tests {
             messages.iter().filter_map(|m| m.df).collect();
         assert_eq!(
             formats,
-            [4, 5, 11, 17, 20, 21].into_iter().collect(),
+            [0, 4, 5, 11, 17, 20, 21].into_iter().collect(),
             "{messages:?}"
         );
 

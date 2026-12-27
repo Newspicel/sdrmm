@@ -10,7 +10,7 @@ use crate::gpu::buffer;
 type C32 = Complex<f32>;
 
 fn gpu() -> Arc<Context> {
-    Arc::clone(crate::gpu::context().expect("GPU adapter"))
+    Arc::clone(crate::gpu::test_context().expect("GPU adapter"))
 }
 
 fn noise(len: usize, seed: u32) -> Vec<C32> {
@@ -195,7 +195,8 @@ fn every_layout_covers_the_size_and_ends_in_data() {
 #[ignore = "requires a GPU adapter"]
 fn every_option_matches_rustfft() {
     let context = gpu();
-    for options in options() {
+    let held = Options::fitting(&context.device.limits()).span;
+    for options in options().into_iter().filter(|o| o.span <= held) {
         for bits in [4, 5, 6, 10, 12, 13, 15, 17, 20] {
             let size = 1usize << bits;
             let batches = 3;

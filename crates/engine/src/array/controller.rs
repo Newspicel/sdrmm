@@ -954,6 +954,7 @@ impl Controller {
                     lane: u32::try_from(lane).unwrap_or(u32::MAX),
                 }));
             }
+            AggregatorEvent::FeedsSwapped => self.feeds_swapped(),
             AggregatorEvent::Ended => self.stream_ended(),
             AggregatorEvent::Resumed => {
                 self.ended = false;
@@ -964,6 +965,15 @@ impl Controller {
             | AggregatorEvent::CaptureRefused { .. }
             | AggregatorEvent::Solved { .. }
             | AggregatorEvent::SolveFailed { .. } => {}
+        }
+    }
+
+    /// Locks lanes whose delay is zero by design again: the swap marks them searching, and it may
+    /// land after the resync that locked them.
+    fn feeds_swapped(&self) {
+        let settled = self.run.is_none() && self.want == Want::Nothing;
+        if self.config.tier.structural_zero_delay && settled && !self.blocked() {
+            self.board.lock_searching();
         }
     }
 
@@ -1257,8 +1267,18 @@ impl Controller {
             && self.run.is_none()
             && !self.blocked()
         {
-            self.want = self.want.max(Want::Check);
+            self.want = self.want.max(self.due_check());
             self.next_check = None;
+        }
+    }
+
+    /// A check compares against an alignment, so without one the array is searched instead.
+    fn due_check(&self) -> Want {
+        let aligned = self.locked() && self.tracker.aligned();
+        if aligned || self.config.tier.structural_zero_delay {
+            Want::Check
+        } else {
+            Want::Coarse
         }
     }
 

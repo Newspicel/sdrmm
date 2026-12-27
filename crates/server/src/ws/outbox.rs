@@ -109,15 +109,14 @@ impl Packet {
 impl Queue {
     fn expire(&mut self, now: Instant) {
         for (queue, age) in [(&mut self.audio, AUDIO_AGE), (&mut self.media, MEDIA_AGE)] {
-            while queue
-                .front()
-                .is_some_and(|p| now.duration_since(p.queued) > age)
-            {
-                if let Some(p) = queue.pop_front() {
+            queue.retain(|p| {
+                let fresh = now.duration_since(p.queued) <= age;
+                if !fresh {
                     self.bytes -= p.len();
                     self.dropped += 1;
                 }
-            }
+                fresh
+            });
         }
     }
 
@@ -154,12 +153,9 @@ impl Queue {
         let audio = packet
             .key
             .is_some_and(|(kind, _)| kind == FrameKind::AudioOpus as u8);
-        if !audio
-            && let Some(index) = self.media.iter().position(|old| old.key == packet.key)
-            && let Some(old) = self.media.remove(index)
-        {
-            self.bytes -= old.len();
-            self.dropped += 1;
+        if !audio && let Some(index) = self.media.iter().position(|old| old.key == packet.key) {
+            self.refresh(index, packet);
+            return Ok(());
         }
         let queue = if audio {
             &mut self.audio
@@ -174,6 +170,20 @@ impl Queue {
         self.bytes += len;
         queue.push_back(packet);
         Ok(())
+    }
+
+    /// Puts a newer frame of a stream where its queued one waits, so a stream that refreshes
+    /// often keeps its turn on a slow link.
+    fn refresh(&mut self, index: usize, packet: Packet) {
+        self.dropped += 1;
+        let Some(held) = self.media.get_mut(index) else {
+            return;
+        };
+        let bytes = self.bytes - held.len() + packet.len();
+        if packet.len() <= FRAME_LIMIT && bytes <= BYTE_LIMIT {
+            self.bytes = bytes;
+            *held = packet;
+        }
     }
 
     fn control_stalled(&self, now: Instant) -> bool {
@@ -390,6 +400,37 @@ mod tests {
         assert_eq!(rx.recv().await, Some(media(FrameKind::AudioOpus, 2, 3)));
         assert_eq!(rx.recv().await, Some(media(FrameKind::Spectrum, 1, 2)));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_stream_that_refreshes_often_keeps_its_turn() {
+        let mut queue = Queue::default();
+        for (id, value) in [(1, 1), (2, 2), (1, 3)] {
+            queue
+                .push(packet(media(FrameKind::Spectrum, id, value)))
+                .expect("queued");
+        }
+        assert_eq!((queue.bytes, queue.dropped), (10, 1));
+        assert_eq!(queue.pop(), Some(media(FrameKind::Spectrum, 1, 3)));
+        assert_eq!(queue.pop(), Some(media(FrameKind::Spectrum, 2, 2)));
+        assert_eq!(queue.bytes, 0);
+    }
+
+    #[test]
+    fn a_stale_frame_behind_a_refreshed_one_still_expires() {
+        let mut queue = Queue::default();
+        for id in [1, 2] {
+            let mut old = packet(media(FrameKind::Spectrum, id, 0));
+            old.queued -= MEDIA_AGE / 2;
+            queue.push(old).expect("queued");
+        }
+        queue
+            .push(packet(media(FrameKind::Spectrum, 1, 1)))
+            .expect("refreshed");
+        queue.expire(Instant::now() + MEDIA_AGE * 3 / 4);
+        assert_eq!(queue.dropped, 2);
+        assert_eq!(queue.media.len(), 1);
+        assert_eq!(queue.bytes, 5);
     }
 
     #[tokio::test]

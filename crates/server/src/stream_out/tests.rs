@@ -192,9 +192,26 @@ async fn a_viewer_that_falls_behind_counts_what_it_missed() {
             .send(Bytes::from_static(&[0x47]))
             .expect("a viewer listens");
     }
-    let mut chunks = std::pin::pin!(viewer_chunks(stream.clone(), rx));
+    let mut chunks = std::pin::pin!(viewer_chunks(Arc::downgrade(&stream), rx));
     assert!(futures::StreamExt::next(&mut chunks).await.is_some());
     assert_eq!(stream.status(&StreamOutNode::default()).dropped, 3);
+}
+
+#[tokio::test]
+async fn a_viewer_ends_with_its_stream() {
+    let hub = StreamHub::default();
+    hub.lock().insert(
+        "out".to_owned(),
+        Running::start("out".to_owned(), wanted_http(), &Supervisor::default()),
+    );
+    let (stream, rx) = hub.watch("out").expect("served");
+    let chunks = viewer_chunks(stream, rx);
+
+    hub.lock().clear();
+
+    let ended =
+        tokio::time::timeout(Duration::from_secs(10), futures::StreamExt::count(chunks)).await;
+    assert_eq!(ended, Ok(0), "the viewer hangs on a stream that is gone");
 }
 
 #[tokio::test]

@@ -11,6 +11,10 @@ use super::{
 };
 use crate::cpdlc::fans as cpdlc;
 
+/// The longest text inside a MIAM transfer that is decoded, well past any report sent. A few
+/// hundred octets inflate to megabytes, and the free-text matchers are not all linear.
+const MOST_INNER: usize = 4 << 10;
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "app", rename_all = "snake_case")]
 pub enum AcarsApp {
@@ -27,6 +31,9 @@ pub enum AcarsApp {
         /// matches, or, for a PDU received cut short, its text up to the last `/`.
         #[serde(skip_serializing_if = "Option::is_none")]
         inner: Option<Box<AppDecode>>,
+        /// The text inside is longer than any report and was not decoded.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        inner_too_long: bool,
     },
     Ohma {
         message: serde_json::Value,
@@ -75,8 +82,16 @@ pub enum AcarsApp {
 impl AcarsApp {
     /// A MIAM frame with the ACARS message inside it decoded.
     pub fn miam(frame: miam::MiamFrame, downlink: bool) -> Self {
-        let inner = miam_inner(&frame, downlink).map(Box::new);
-        Self::Miam { frame, inner }
+        let text = miam_inner_text(&frame);
+        let inner_too_long = text.is_some_and(|(_, text)| text.len() > MOST_INNER);
+        let inner = text
+            .filter(|_| !inner_too_long)
+            .map(|(pdu, text)| Box::new(miam_inner(pdu, text, downlink)));
+        Self::Miam {
+            frame,
+            inner,
+            inner_too_long,
+        }
     }
 
     /// A position the application layer already carries, for labels whose free text holds none.
@@ -280,14 +295,14 @@ fn cfb_or_mdc(text: &str, body: &str) -> Option<AcarsApp> {
     }
 }
 
-/// Decodes the ACARS message inside a MIAM single transfer: the whole text when the CRC
-/// matches, the text up to its last `/` when the PDU arrived cut short (the field after it may
-/// be cut), nothing otherwise.
-fn miam_inner(frame: &miam::MiamFrame, downlink: bool) -> Option<AppDecode> {
+/// What can be trusted of the ACARS message inside a MIAM single transfer: the whole text when
+/// the CRC matches, the text up to its last `/` when the PDU arrived cut short (the field after
+/// it may be cut), nothing otherwise.
+fn miam_inner_text(frame: &miam::MiamFrame) -> Option<(&miam::CorePdu, &str)> {
     let miam::MiamFrame::SingleTransfer(p) = frame else {
         return None;
     };
-    let label = p.label.as_deref().filter(|l| *l != "MA")?;
+    p.label.as_deref().filter(|l| *l != "MA")?;
     let text = p.text.as_deref()?;
     let text = if p.crc_ok == Some(true) {
         text
@@ -296,11 +311,15 @@ fn miam_inner(frame: &miam::MiamFrame, downlink: bool) -> Option<AppDecode> {
     } else {
         text.get(..=text.rfind('/').filter(|&i| i > 0)?)?
     };
-    let mut inner = decode(label, text, downlink);
+    Some((p, text))
+}
+
+fn miam_inner(pdu: &miam::CorePdu, text: &str, downlink: bool) -> AppDecode {
+    let mut inner = decode(pdu.label.as_deref().unwrap_or_default(), text, downlink);
     if inner.sublabel.is_none() {
-        inner.sublabel.clone_from(&p.sublabel);
+        inner.sublabel.clone_from(&pdu.sublabel);
     }
-    Some(inner)
+    inner
 }
 
 #[cfg(test)]
@@ -344,7 +363,7 @@ pub fn summary(app: &AcarsApp) -> Option<String> {
         AcarsApp::Maintenance(m) => Some(m.summary()),
         AcarsApp::WeatherObs(w) => Some(w.summary()),
         AcarsApp::ShortOps(r) => Some(r.summary()),
-        AcarsApp::Miam { frame, inner } => Some(miam_summary(frame, inner.as_deref())),
+        AcarsApp::Miam { frame, inner, .. } => Some(miam_summary(frame, inner.as_deref())),
         AcarsApp::Ohma { message } => Some(format!(
             "OHMA {}",
             message
@@ -398,5 +417,65 @@ fn miam_summary(frame: &miam::MiamFrame, inner: Option<&AppDecode>) -> String {
             "MIAM {}",
             serde_json::json!(f)["frame"].as_str().unwrap_or("frame")
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn transfer(text: String) -> serde_json::Value {
+        let frame = miam::MiamFrame::SingleTransfer(miam::CorePdu {
+            version: 1,
+            pdu_type: "data",
+            aircraft_id: None,
+            app_id: None,
+            msg_num: None,
+            tail: None,
+            label: Some("H1".to_owned()),
+            sublabel: Some("DF".to_owned()),
+            crc: None,
+            crc_ok: Some(true),
+            complete: true,
+            compressed: true,
+            data_len: text.len(),
+            text: Some(text),
+        });
+        serde_json::to_value(AcarsApp::miam(frame, true)).unwrap()
+    }
+
+    #[test]
+    fn a_miam_text_longer_than_any_report_is_marked_not_decoded() {
+        let long = transfer(format!("1-2{}", "\n".repeat(4 << 20)));
+        assert_eq!(long["inner_too_long"], true);
+        assert!(long.get("inner").is_none());
+        let fits = transfer(format!("1-2{}", "\n".repeat(1_000)));
+        assert_eq!(fits["inner"]["sublabel"], "DF");
+        assert!(fits.get("inner_too_long").is_none());
+    }
+
+    #[test]
+    fn a_crafted_text_inside_a_miam_transfer_is_read_quickly() {
+        let filled = |head: &str, repeated: &str| {
+            let room = MOST_INNER - head.len();
+            format!(
+                "{head}{}",
+                &repeated.repeat(room / repeated.len() + 1)[..room]
+            )
+        };
+        for text in [
+            filled("/PIKCLYA.CLA 1042 261201 EGGX ", "VIA A NAT A "),
+            filled("APM", " "),
+            filled("APM", "1 "),
+            filled("B03A", "\n"),
+            filled("B03A", "\r\nAPM "),
+            filled(".SYDAXQF 080557\nAGM\nAN VH-ABC\n-", "CLEARED TO YANG VIA "),
+        ] {
+            let started = std::time::Instant::now();
+            let read = transfer(text.clone());
+            let took = started.elapsed();
+            assert!(read.get("inner").is_some());
+            assert!(took.as_secs() < 3, "{took:?} for {:?}", &text[..40]);
+        }
     }
 }

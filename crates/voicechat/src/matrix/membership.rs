@@ -32,10 +32,11 @@ pub(crate) struct Member {
 /// A room state event as `(type, state key, content)`.
 pub(crate) type StateEntry = (String, String, Value);
 
-/// A call member state event and the `origin_server_ts` the server gave it.
+/// A call member state event, who sent it and the `origin_server_ts` the server gave it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallState {
     pub entry: StateEntry,
+    pub sender: String,
     pub sent_ms: u64,
 }
 
@@ -159,13 +160,19 @@ fn parse_rtc(content: &Value, sent_ms: u64) -> Option<Parsed> {
     })
 }
 
+/// The homeserver vouches only for the sender, so a membership naming another user is a forgery.
 fn parse_entry(state: &CallState, now_ms: u64) -> Option<Parsed> {
     let (kind, state_key, content) = &state.entry;
-    match kind.as_str() {
+    let parsed = match kind.as_str() {
         LEGACY_TYPE => parse_legacy(state_key, content, state.sent_ms, now_ms),
         RTC_TYPE => parse_rtc(content, state.sent_ms),
         _ => None,
+    }?;
+    if parsed.member.user != state.sender {
+        tracing::debug!(sender = state.sender, "membership of another user ignored");
+        return None;
     }
+    Some(parsed)
 }
 
 /// Live members of the call, oldest first, without `skip` (our own user and device).

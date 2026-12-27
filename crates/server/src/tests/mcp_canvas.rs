@@ -102,6 +102,26 @@ async fn mcp_builds_a_receiver_on_the_canvas_and_takes_it_down() {
 }
 
 #[tokio::test]
+async fn mcp_edits_beside_a_decoder_that_is_not_loaded() {
+    let (app, state) = test_router_with_state();
+    let decoder = add(
+        &app,
+        json!({ "kind": "channel", "data": { "channel_type": "nfm" } }),
+    )
+    .await;
+    state
+        .store
+        .hold()
+        .execute(
+            "UPDATE workspaces SET snapshot = replace(snapshot, '\"nfm\"', '\"probe_missing\"')",
+            [],
+        )
+        .expect("the plugin goes");
+    let log = add(&app, json!({ "kind": "decoder_log", "data": {} })).await;
+    wire(&app, "connect", (&decoder, "events"), (&log, "events")).await;
+}
+
+#[tokio::test]
 async fn mcp_settings_wait_on_a_decoder_that_runs_nowhere() {
     let app = test_router();
     let decoder = add(

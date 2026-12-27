@@ -152,16 +152,24 @@ impl Follower {
     ) {
         if let Some(follower) = self.followers.get_mut(&key)
             && follower.freq_hz == grant.freq_hz
+            && follower.calls == carrier.calls
         {
             let now = Instant::now();
             follower.granted = now;
             follower.heard = now;
-            if grant.call.is_some() && follower.call != grant.call {
+            let renamed = grant.call.is_some() && follower.call != grant.call;
+            if renamed {
                 if !same_call(follower.call, grant.call) {
                     follower.ended = None;
                 }
                 follower.call = grant.call;
+            }
+            let recovered = self.problems.remove(&key).is_some();
+            if renamed || recovered {
                 self.publish();
+            }
+            if recovered {
+                engine.emit_scope(StateScope::DeviceSet(carrier.device_set));
             }
             return;
         }
@@ -226,8 +234,10 @@ impl Follower {
                     key,
                     FollowerChannel {
                         device_set: carrier.device_set,
+                        stream: carrier.stream,
                         channel,
                         freq_hz: grant.freq_hz,
+                        calls: carrier.calls.clone(),
                         call: grant.call,
                         granted: Instant::now(),
                         heard: Instant::now(),

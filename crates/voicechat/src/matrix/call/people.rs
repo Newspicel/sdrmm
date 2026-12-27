@@ -160,9 +160,22 @@ impl People {
     }
 
     /// A member's identity is verified once in the room's membership and, when encrypted,
-    /// its key came by Olm from that member's device. Anyone else is a stand-in.
-    pub(crate) fn talker(&self, identity: &str) -> Talker {
-        let Some(member) = self.by_identity.get(identity).map(|&at| &self.members[at]) else {
+    /// its key came by Olm from that member's device. Anyone else is a stand-in, and so is an
+    /// identity heard on a focus that is neither ours nor the one its member names: any member can
+    /// name a focus of their own, whose identities are only that focus's word.
+    pub(crate) fn talker(&self, identity: &str, focus: &str, ours: &str) -> Talker {
+        let member = self
+            .by_identity
+            .get(identity)
+            .map(|&at| &self.members[at])
+            .filter(|member| {
+                focus == ours
+                    || member
+                        .focus
+                        .as_ref()
+                        .is_some_and(|own| own.service_url == focus)
+            });
+        let Some(member) = member else {
             return Talker {
                 id: identity.to_owned(),
                 name: identity.to_owned(),

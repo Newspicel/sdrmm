@@ -179,9 +179,10 @@ pub(super) fn reach(
     let snapshot = if from == to {
         held.clone()
     } else {
-        let mut merged = merge_typed(&current_snapshot(&from)?, &current_snapshot(&to)?, held)?;
+        let wanted = current_snapshot(&to)?;
+        let mut merged = merge_typed(&current_snapshot(&from)?, &wanted, held)?;
         merged.drop_dangling();
-        merged.validate_against(&sdrmm_decoder::descriptors())?;
+        merged.validate_beside(&sdrmm_decoder::descriptors(), &[&held.graph, &wanted.graph])?;
         merged
     };
     let (after_state, before_state) = (settings_at(conn, id, seq)?, settings_at(conn, id, prior)?);

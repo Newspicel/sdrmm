@@ -552,10 +552,8 @@ pub(super) fn route(s: &str) -> Option<&str> {
         let start = c.pos();
         let rest = c.rest();
         let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
-        search(line, |k| {
+        search(line, |mut k| {
             let i = k.pos();
-            let mut k = c;
-            k.lit(&line[..i])?;
             k.lit(" FM ")?;
             k.run(1, usize::MAX, alnum)?;
             k.lit("/")?;

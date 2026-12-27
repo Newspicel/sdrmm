@@ -203,6 +203,15 @@ fn main() -> ExitCode {
     }
 }
 
+/// Makes `dir` for its owner alone, and leaves one that exists as it is.
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
 fn run(mut args: Args) -> anyhow::Result<()> {
     match args.subcommand() {
         Some(Command::Phone(phone)) => return phone::run(phone),
@@ -239,7 +248,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     }
     let tls = resolve_tls(&args, &db_path)?;
     if let Some(parent) = db_path.parent() {
-        std::fs::create_dir_all(parent)
+        create_private_dir(parent)
             .with_context(|| format!("cannot create {}", parent.display()))?;
     }
     let data_dir = db_path.parent().unwrap_or(Path::new("."));
@@ -290,13 +299,23 @@ async fn serve_until_stopped(
         .context("failed to start server")?;
     tracing::info!(url = %format!("{}://{}", handle.scheme, handle.local_addr), "SDRmm ready");
 
-    tokio::select! {
-        res = handle.join() => res.context("server task failed")?,
-        _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
-        () = terminated() => tracing::info!("terminated, shutting down"),
-    }
+    let stopper = handle.stopper();
+    let mut served = Box::pin(handle.join());
+    let ended = tokio::select! {
+        res = &mut served => res.context("server task failed"),
+        _ = tokio::signal::ctrl_c() => {
+            tracing::info!("shutting down");
+            Ok(())
+        }
+        () = terminated() => {
+            tracing::info!("terminated, shutting down");
+            Ok(())
+        }
+    };
+    stopper.stop().await;
+    drop(served);
     engine.shutdown();
-    Ok(())
+    ended
 }
 
 #[cfg(unix)]
@@ -322,6 +341,19 @@ mod tests {
     use clap::CommandFactory;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_data_directory_is_for_its_owner_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("dir");
+        let made = dir.path().join("a/sdrmm");
+        create_private_dir(&made).expect("create");
+        create_private_dir(&made).expect("again");
+        let mode = std::fs::metadata(&made).expect("made").permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
 
     #[test]
     fn default_db_path_is_absolute_and_in_the_data_dir() {

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef } from "react";
 import { Button } from "../../components/BaseControls";
 import { BTN, BTN_DANGER_ARMED } from "../../components/controls";
 import { Chips } from "../../components/face/Chips";
@@ -9,13 +9,13 @@ import type { PatchNode, PatchNodeOf, VoiceGateSettings } from "../../lib/types"
 import { useWorkspaceNow, useWorkspaceSelect } from "../context";
 import { patchNode } from "../graph";
 import { Inspect, InspectSection } from "../inspector";
-import { talkTargets } from "../pushToTalk";
 import { reachesListener } from "./airState";
 import { GateControls } from "./GateControls";
 import { MicrophoneInputChip } from "./MicrophoneInputChip";
+import { microphoneOf, useMicrophoneOf } from "./microphones";
 import { FaceBody, NodeShell } from "./NodeShell";
 import { withMicrophoneGate } from "./transmit";
-import { type Microphone, useMicrophone } from "./useMicrophone";
+import type { Microphone } from "./useMicrophone";
 import { SEND_MODES } from "./voiceChat";
 
 const KEY_HINT = "Hold to talk, or hold Space. Shift-click to latch, click again to release";
@@ -57,34 +57,44 @@ function keyHint(heard: boolean, keys: boolean, error: string | null): string {
   return keys ? KEY_HINT : KEYLESS_HINT;
 }
 
+/** Keys the microphone from one button, and lets go when that button leaves the screen. */
+function useTalkButton(node: string) {
+  const holding = useRef(false);
+  const release = (): void => {
+    if (holding.current) {
+      holding.current = false;
+      microphoneOf(node).release();
+    }
+  };
+  const key = (latch = false): void => {
+    holding.current = true;
+    microphoneOf(node).key(latch);
+  };
+  useEffect(
+    () => () => {
+      if (holding.current) {
+        holding.current = false;
+        microphoneOf(node).release();
+      }
+    },
+    [node],
+  );
+  return { key, release };
+}
+
 function MicrophoneNodeFace({ node }: { node: PatchNodeOf<"microphone"> }) {
   const now = useWorkspaceNow();
-  const held = useWorkspaceSelect(
-    (workspace) =>
-      workspace.talking && talkTargets(workspace.graph, workspace.selected).includes(node.id),
-  );
   const heard = useWorkspaceSelect((workspace) =>
     reachesListener(workspace.resolved, workspace.graph.nodes, workspace.deviceSets, node.id),
   );
-  const socket = useWorkspaceSelect((workspace) => workspace.socket);
   const keys = node.data.send === "push_to_talk";
-  const microphone = useMicrophone(node.id, socket, {
-    input: node.data.input ?? null,
-    send: node.data.send,
-    heard,
-    held,
-  });
-  const [latched, setLatched] = useState(false);
+  const microphone = useMicrophoneOf(node.id);
+  const { key, release } = useTalkButton(node.id);
   const edit = (next: Partial<VoiceGateSettings>): void =>
     now().edit((snapshot) => ({
       ...snapshot,
       graph: patchNode(snapshot.graph, node.id, (current) => withMicrophoneGate(current, next)),
     }));
-  const release = (): void => {
-    if (!latched) {
-      microphone.unkey();
-    }
-  };
 
   return (
     <NodeShell
@@ -102,20 +112,19 @@ function MicrophoneNodeFace({ node }: { node: PatchNodeOf<"microphone"> }) {
             disabled={!heard || !keys}
             title={keyHint(heard, keys, microphone.error)}
             onPointerDown={(event) => {
-              if (latched) {
-                setLatched(false);
+              if (microphone.latched) {
                 microphone.unkey();
-                return;
+              } else {
+                key(event.shiftKey);
               }
-              setLatched(event.shiftKey);
-              microphone.key();
             }}
+            onBlur={release}
             onPointerUp={release}
             onPointerLeave={release}
             onPointerCancel={release}
             onKeyDown={(event) => {
               if (event.key === " " && !event.repeat) {
-                microphone.key();
+                key();
               }
             }}
             onKeyUp={(event) => {
@@ -124,7 +133,7 @@ function MicrophoneNodeFace({ node }: { node: PatchNodeOf<"microphone"> }) {
               }
             }}
           >
-            {latched ? "Latched" : "Talk"}
+            {microphone.latched ? "Latched" : "Talk"}
           </Button>
           <span className="min-w-0 flex-1">
             <MeterBar

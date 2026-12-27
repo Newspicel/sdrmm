@@ -23717,7 +23717,9 @@
           "group_lists",
           "dcs_tones",
           "talkaround",
-          "named_radio_ids"
+          "named_radio_ids",
+          "receive_only",
+          "unicode_names"
         ],
         "properties": {
           "dcs_tones": {
@@ -23735,11 +23737,18 @@
           "per_channel_radio_id": {
             "type": "boolean"
           },
+          "receive_only": {
+            "type": "boolean"
+          },
           "scan_lists": {
             "type": "boolean"
           },
           "talkaround": {
             "type": "boolean"
+          },
+          "unicode_names": {
+            "type": "boolean",
+            "description": "Without it, names hold Latin-1 only."
           }
         }
       },
@@ -32148,6 +32157,35 @@
                 "type": "string",
                 "enum": [
                   "cleared_devices"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "data",
+              "kind"
+            ],
+            "properties": {
+              "data": {
+                "type": "object",
+                "required": [
+                  "nodes"
+                ],
+                "properties": {
+                  "nodes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "cleared_accounts"
                 ]
               }
             }

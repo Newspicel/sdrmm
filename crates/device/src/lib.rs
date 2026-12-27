@@ -21,6 +21,9 @@ pub enum DeviceError {
     Io(String),
     #[error("the radio is no longer attached ({0})")]
     Disconnected(String),
+    /// The far end closed the session on purpose, so nothing dials it again by itself.
+    #[error("the radio ended the session ({0})")]
+    Refused(String),
     #[error("this radio is in use by another program ({0})")]
     InUse(String),
     #[error("this radio may not be opened by this user ({0})")]

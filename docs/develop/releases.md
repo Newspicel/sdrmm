@@ -3,7 +3,7 @@ title: Releases
 description: Changesets, versioning, desktop bundles, auto-updates, mirrors, and CI secrets.
 ---
 
-Nightly builds `:nightly` and the `nightly` tag at 03:07 UTC when `main` changes.
+Nightly builds `:nightly` and the `nightly` tag at 03:07 UTC when `main` changes. Its tests repeat every night until they pass; `nightly-tested` marks the last commit that did.
 
 ## Cut a release
 

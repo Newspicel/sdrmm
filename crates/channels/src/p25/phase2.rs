@@ -6,7 +6,7 @@ use num_complex::Complex;
 use sdrmm_codec::voice::chip::ChipRate;
 use sdrmm_codec::voice::{HALF_RATE_SOFT_BITS, MbeDecoder, half_soft_frame};
 use sdrmm_decoder::registry::Native;
-use sdrmm_decoder::voice::{Speaker, open_chip, with_vocoder};
+use sdrmm_decoder::voice::{Floor, SlotSpeaker, open_chip, with_vocoder};
 use sdrmm_decoder::{
     Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, check_input_rate,
 };
@@ -113,8 +113,7 @@ impl NativeChannel for P25p2Channel {
                 masks: None,
                 seed_misses: 0,
                 lanes: vec![lane()?, lane()?],
-                speaking: None,
-                speaking_hold: 0,
+                floor: Floor::new(SPEAKER_HOLD_SLOTS),
                 bands: BandPlan::default(),
                 frames: Vec::with_capacity(mac::MAX_PDU_BYTES),
                 hard: [0; BODY_DIBITS],
@@ -148,8 +147,11 @@ impl Channel for P25p2Channel {
                 self.receiver.take(self.framer.packet(), out);
             }
         }
-        for lane in &mut self.receiver.lanes {
-            lane.voice.drain(&mut Speaker(out));
+        for (number, lane) in (1..).zip(&mut self.receiver.lanes) {
+            lane.voice.drain(&mut SlotSpeaker {
+                out,
+                slot: Some(number),
+            });
         }
     }
 }
@@ -166,8 +168,7 @@ struct Receiver {
     seed_misses: u32,
     /// One per logical channel.
     lanes: Vec<Lane>,
-    speaking: Option<u8>,
-    speaking_hold: usize,
+    floor: Floor,
     bands: BandPlan,
     frames: Vec<DvFrame>,
     hard: [u8; BODY_DIBITS],
@@ -176,10 +177,7 @@ struct Receiver {
 
 impl Receiver {
     fn take(&mut self, packet: &Packet, out: &mut ChannelOutputs) {
-        self.speaking_hold = self.speaking_hold.saturating_sub(1);
-        if self.speaking_hold == 0 {
-            self.speaking = None;
-        }
+        self.floor.tick();
         match packet.burst() {
             burst @ (Burst::Voice4 | Burst::Voice2) => {
                 self.voice(packet, burst.voice_frames(), out);
@@ -192,31 +190,35 @@ impl Receiver {
         }
     }
 
-    fn take_speaker(&mut self, lane: u8) -> bool {
-        if self.speaking.is_some_and(|speaking| speaking != lane) {
-            return false;
-        }
-        self.speaking = Some(lane);
-        self.speaking_hold = SPEAKER_HOLD_SLOTS;
-        true
-    }
-
     fn voice(&mut self, packet: &Packet, count: usize, out: &mut ChannelOutputs) {
         let lane = packet.channel();
-        if !self.slots.accepts(lane + 1) || !self.take_speaker(lane) {
+        if !self.slots.accepts(lane + 1) {
             return;
         }
+        let state = &mut self.lanes[usize::from(lane)];
+        let masks = self
+            .masks
+            .as_ref()
+            .filter(|_| state.encrypted == Some(false));
+        if !self.floor.take(usize::from(lane), masks.is_some()) {
+            return;
+        }
+        let mut speaker = SlotSpeaker {
+            out,
+            slot: Some(lane + 1),
+        };
+        let Some(masks) = masks else {
+            for _ in 0..count {
+                state.voice.mute(&mut speaker);
+            }
+            return;
+        };
         let body = packet.body();
         for &start in &VOICE_FRAMES[..count] {
             let mut soft = [0i8; HALF_RATE_SOFT_BITS];
             for (offset, pair) in soft.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 *pair = soft_bits(body[start + offset]);
             }
-            let state = &mut self.lanes[usize::from(lane)];
-            let Some(masks) = &self.masks else {
-                state.voice.mute(&mut Speaker(out));
-                continue;
-            };
             let mask = &masks.body(packet.slot)[start..start + VOICE_FRAME_DIBITS];
             for (pair, &scramble) in soft.as_chunks_mut::<2>().0.iter_mut().zip(mask) {
                 if scramble & 2 != 0 {
@@ -226,13 +228,7 @@ impl Receiver {
                     pair[1] = -pair[1];
                 }
             }
-            if state.encrypted == Some(false) {
-                state
-                    .voice
-                    .play_half(&half_soft_frame(&soft), &mut Speaker(out));
-            } else {
-                state.voice.mute(&mut Speaker(out));
-            }
+            state.voice.play_half(&half_soft_frame(&soft), &mut speaker);
         }
     }
 

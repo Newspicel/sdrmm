@@ -31,6 +31,8 @@ const BANDWIDTH_HZ: f64 = 1_300_000.0;
 const HOME_HZ: f64 = 978_000_000.0;
 /// A ground station repeats a report every few minutes; it is passed on once in this window.
 const REPEAT_HOLD_S: f64 = 600.0;
+/// More reports than a ground station cycles through in that window.
+const MOST_REPORTS: usize = 8_192;
 /// The longest repeat key: the product, four length-prefixed parts, and their text. A generic
 /// report cuts all four from one text; a TWGO record adds its place and time.
 const MOST_KEY: usize =
@@ -73,7 +75,7 @@ impl NativeChannel for UatChannel {
         Ok(Self {
             fisb: p.fisb,
             receiver: Receiver::new().holding(ctx.largest_block),
-            recent: RecentFrames::new((REPEAT_HOLD_S * INPUT_RATE_HZ) as u64),
+            recent: RecentFrames::holding((REPEAT_HOLD_S * INPUT_RATE_HZ) as u64, MOST_REPORTS),
             scratch: uplink::Scratch::new(),
             repeat_key: Vec::with_capacity(MOST_KEY),
             mapping: Mapping::natural(2),

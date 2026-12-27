@@ -8,8 +8,8 @@ use axum::body::Bytes;
 use futures::FutureExt;
 use reqwest::{Client, Response, Url, multipart};
 use rumqttc::{
-    AsyncClient, AsyncClientBuilder, Event, EventLoop, MqttOptions, Outgoing, PublishOptions,
-    Transport,
+    AsyncClient, AsyncClientBuilder, ConnectReturnCode, ConnectionError, Event, EventLoop,
+    MqttOptions, Outgoing, PublishOptions, Transport,
 };
 use sdrmm_engine::Engine;
 use sdrmm_recorder::{AUDIO_SUFFIX, audio_stem, save_unique};
@@ -44,11 +44,18 @@ mod status;
 pub(crate) mod text;
 mod tunnel;
 
+pub(crate) const PART: &str = "event outputs";
 const DELIVERY_QUEUE: usize = 64;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ERROR_BODY: usize = 1_024;
 const MAX_MESSAGE_CHARS: usize = 1_900;
 const MAX_DELIVERY_ATTEMPTS: u32 = 4;
+/// With the first delay doubling each time, half a minute: a restarting database or broker.
+const MAX_OUTAGE_ATTEMPTS: u32 = 6;
+const FIRST_OUTAGE_DELAY: Duration = Duration::from_secs(1);
+/// How long an event for a destination its output no longer has may still take, so events for the
+/// new one do not wait out the old one's retries.
+const REPLACED_GRACE: Duration = Duration::from_secs(3);
 const DEFAULT_RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
 const MATRIX_HTML_FORMAT: &str = "org.matrix.custom.html";
@@ -92,6 +99,26 @@ struct Delivery {
     message: OutputMessage,
 }
 
+/// Where an output delivers to now and how it signs in there.
+#[derive(Clone, PartialEq)]
+struct Destination {
+    target: EventOutputTarget,
+    login: Result<Arc<Login>, String>,
+}
+
+impl Destination {
+    fn of(delivery: &Delivery) -> Self {
+        Self {
+            target: delivery.target.clone(),
+            login: delivery.login.clone(),
+        }
+    }
+
+    fn serves(&self, delivery: &Delivery) -> bool {
+        self.target == delivery.target && self.login == delivery.login
+    }
+}
+
 struct OutputMessage {
     body: String,
     html: Option<String>,
@@ -118,14 +145,28 @@ struct EventFacts {
 #[derive(Debug)]
 enum DeliveryError {
     RateLimited(Duration),
+    /// The other end could not be reached or could not answer now.
+    Transient(String),
     Failed(String),
+}
+
+impl DeliveryError {
+    /// How long to wait after `attempt` attempts, None when another is not worth it.
+    fn retry_in(&self, attempt: u32, first: Duration) -> Option<Duration> {
+        match self {
+            Self::RateLimited(wait) => (attempt < MAX_DELIVERY_ATTEMPTS).then_some(*wait),
+            Self::Transient(_) => (attempt < MAX_OUTAGE_ATTEMPTS)
+                .then(|| first.saturating_mul(2_u32.saturating_pow(attempt.saturating_sub(1)))),
+            Self::Failed(_) => None,
+        }
+    }
 }
 
 impl std::fmt::Display for DeliveryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::RateLimited(wait) => write!(f, "rate limited for {} ms", wait.as_millis()),
-            Self::Failed(message) => f.write_str(message),
+            Self::Transient(message) | Self::Failed(message) => f.write_str(message),
         }
     }
 }
@@ -169,13 +210,14 @@ pub(crate) async fn run(
         client,
         engine: engine.clone(),
         shell,
+        first_retry: FIRST_OUTAGE_DELAY,
     };
     let mut workers = Workers::default();
     let mut routing = routing_of(&patch.borrow_and_update());
     let mut tunnels = tunnel::Outputs::new(statuses.clone());
     let mut feeds = feed::Outputs::default();
     configure(&routing, &mut workers, &mut tunnels, &mut feeds, &statuses);
-    resolve_logins(&store, &mut routing.bindings, &statuses).await;
+    sign_in(&store, &mut routing.bindings, &statuses, &workers).await;
     let mut status_tick = tokio::time::interval(Duration::from_secs(1));
     let mut decoded_open = true;
     let mut decoded_sequence = 0_u64;
@@ -192,15 +234,15 @@ pub(crate) async fn run(
                 Ok(()) => {
                     routing = routing_of(&patch.borrow_and_update());
                     configure(&routing, &mut workers, &mut tunnels, &mut feeds, &statuses);
-                    resolve_logins(&store, &mut routing.bindings, &statuses).await;
+                    sign_in(&store, &mut routing.bindings, &statuses, &workers).await;
                 }
                 Err(_) => break,
             },
             Ok(()) = secret_changes.changed() => {
-                resolve_logins(&store, &mut routing.bindings, &statuses).await;
+                sign_in(&store, &mut routing.bindings, &statuses, &workers).await;
             },
             Ok(()) = account_changes.changed() => {
-                resolve_logins(&store, &mut routing.bindings, &statuses).await;
+                sign_in(&store, &mut routing.bindings, &statuses, &workers).await;
             },
             record = decoded.recv(), if decoded_open => match record {
                 Ok(Decoded::Record(routed)) => {
@@ -216,6 +258,7 @@ pub(crate) async fn run(
                     feeds.lost(count);
                     statuses.lost(count);
                 }
+                Ok(Decoded::End) => break,
                 Err(RecvError::Closed) => decoded_open = false,
             },
         }
@@ -232,43 +275,70 @@ struct Workers {
 
 struct Worker {
     deliveries: mpsc::Sender<Delivery>,
+    destination: watch::Sender<Destination>,
     task: Owned<()>,
 }
 
 impl Workers {
-    /// Lets go of the workers of outputs that are gone. Each still delivers what it holds.
+    /// Ends the workers of outputs that are gone, with what they still hold.
     fn configure(&mut self, bindings: &[Binding]) {
         self.running
             .retain(|node, _| bindings.iter().any(|binding| binding.node == *node));
+    }
+
+    /// Tells each worker where its output delivers to now.
+    fn redirect(&self, bindings: &[Binding]) {
+        for binding in bindings {
+            let Some(worker) = self.running.get(&binding.node) else {
+                continue;
+            };
+            let now = Destination {
+                target: binding.target.clone(),
+                login: binding.login.clone(),
+            };
+            worker.destination.send_if_modified(|held| {
+                let changed = *held != now;
+                *held = now;
+                changed
+            });
+        }
     }
 
     fn enqueue(&mut self, senders: &Senders, statuses: &status::Statuses, delivery: Delivery) {
         let worker = self
             .running
             .entry(delivery.node.clone())
-            .or_insert_with(|| spawn_worker(senders, statuses));
+            .or_insert_with(|| spawn_worker(senders, statuses, &delivery));
         if let Some(ended) = (&mut worker.task).now_or_never() {
             worker_ended(&delivery.node, ended, statuses);
-            *worker = spawn_worker(senders, statuses);
+            *worker = spawn_worker(senders, statuses, &delivery);
         }
         enqueue(&worker.deliveries, statuses, delivery);
     }
 
     async fn stop(self) {
-        for Worker { deliveries, task } in self.running.into_values() {
+        for Worker {
+            deliveries, task, ..
+        } in self.running.into_values()
+        {
             drop(deliveries);
             let _ = task.await;
         }
     }
 }
 
-fn spawn_worker(senders: &Senders, statuses: &status::Statuses) -> Worker {
+fn spawn_worker(senders: &Senders, statuses: &status::Statuses, first: &Delivery) -> Worker {
     let (deliveries, receiver) = mpsc::channel(DELIVERY_QUEUE);
+    let (destination, now) = watch::channel(Destination::of(first));
     let task = supervise::spawn(
         "event output delivery",
-        deliver_all(senders.clone(), receiver, statuses.clone()),
+        deliver_all(senders.clone(), receiver, now, statuses.clone()),
     );
-    Worker { deliveries, task }
+    Worker {
+        deliveries,
+        destination,
+        task,
+    }
 }
 
 /// A worker only ends on its own when something escaped the per-batch guard. Its output hears
@@ -293,6 +363,17 @@ fn configure(
     workers.configure(&routing.bindings);
     tunnels.configure(&routing.bindings);
     feeds.configure(&routing.bindings);
+}
+
+/// Reads each output's account again and tells the workers what became of their destination.
+async fn sign_in(
+    store: &Arc<Store>,
+    bindings: &mut [Binding],
+    statuses: &status::Statuses,
+    workers: &Workers,
+) {
+    resolve_logins(store, bindings, statuses).await;
+    workers.redirect(bindings);
 }
 
 /// Reads each output's account again. One that cannot sign in says why before an event finds
@@ -443,13 +524,16 @@ struct Senders {
     client: Client,
     engine: std::sync::Weak<Engine>,
     shell: Option<Arc<dyn NativeShell>>,
+    first_retry: Duration,
 }
 
 async fn deliver_all(
     senders: Senders,
     mut deliveries: mpsc::Receiver<Delivery>,
+    mut destination: watch::Receiver<Destination>,
     statuses: status::Statuses,
 ) {
+    let mut given_up: Option<Destination> = None;
     let mut databases = postgres::Connections::default();
     let mut brokers = MqttSessions::default();
     let mut pending = Vec::with_capacity(DELIVERY_QUEUE);
@@ -461,18 +545,59 @@ async fn deliver_all(
                 brokers: &mut brokers,
                 engine: &senders.engine,
                 shell: senders.shell.as_ref(),
+                first_retry: senders.first_retry,
+                statuses: &statuses,
             };
             let Some(first) = batch.first() else {
                 continue;
             };
-            match guarded(deliver_with_retries(outputs, batch)).await {
+            let replaced = !destination.borrow().serves(first);
+            let outcome = if replaced && given_up.as_ref().is_some_and(|old| old.serves(first)) {
+                Err(replaced_first())
+            } else {
+                let delivery = Box::pin(guarded(deliver_with_retries(outputs, batch)));
+                until_replaced(delivery, first, &mut destination).await
+            };
+            match outcome {
                 Ok(()) => statuses.delivered(&first.node, batch.len()),
-                Err(error) => statuses.failed(&first.node, batch.len(), error.to_string()),
+                Err(error) => {
+                    statuses.failed(&first.node, batch.len(), error.to_string());
+                    given_up = Some(Destination::of(first));
+                }
             }
         }
         pending.clear();
     }
     brokers.close().await;
+}
+
+/// Runs `delivery` of `event`, giving up shortly after its output got another destination.
+async fn until_replaced(
+    delivery: impl std::future::Future<Output = Result<(), DeliveryError>>,
+    event: &Delivery,
+    destination: &mut watch::Receiver<Destination>,
+) -> Result<(), DeliveryError> {
+    let replaced = async {
+        let gone = destination
+            .wait_for(|now| !now.serves(event))
+            .await
+            .is_err();
+        if gone {
+            std::future::pending::<()>().await;
+        }
+        tokio::time::sleep(REPLACED_GRACE).await;
+    };
+    tokio::select! {
+        outcome = delivery => outcome,
+        () = replaced => {
+            tracing::error!(output = %event.node, event = %event.event, "event output changed before it delivered");
+            Err(replaced_first())
+        }
+    }
+}
+
+fn replaced_first() -> DeliveryError {
+    DeliveryError::Failed("Output changed before it delivered".to_owned())
 }
 
 /// A panic while delivering one batch fails that batch and leaves the worker serving the rest.
@@ -495,6 +620,7 @@ fn same_batch(first: &Delivery, next: &Delivery) -> bool {
             | EventOutputTarget::Text { .. }
     ) && first.node == next.node
         && first.target == next.target
+        && first.login == next.login
 }
 
 fn batch_name(batch: &[Delivery]) -> String {
@@ -510,6 +636,8 @@ struct Outputs<'a> {
     brokers: &'a mut MqttSessions,
     engine: &'a std::sync::Weak<Engine>,
     shell: Option<&'a Arc<dyn NativeShell>>,
+    first_retry: Duration,
+    statuses: &'a status::Statuses,
 }
 
 async fn deliver_with_retries(
@@ -521,7 +649,7 @@ async fn deliver_with_retries(
     };
     let mut attempt = 1;
     loop {
-        match deliver(&mut outputs, batch).await {
+        let error = match deliver(&mut outputs, batch).await {
             Ok(()) => {
                 tracing::info!(
                     output = %first.node,
@@ -530,26 +658,47 @@ async fn deliver_with_retries(
                 );
                 return Ok(());
             }
-            Err(DeliveryError::RateLimited(wait)) if attempt < MAX_DELIVERY_ATTEMPTS => {
-                tracing::warn!(
-                    output = %first.node,
-                    event = %batch_name(batch),
-                    wait_ms = wait.as_millis(),
-                    "event output rate limited, waiting before the next attempt"
-                );
-                tokio::time::sleep(wait).await;
-                attempt += 1;
-            }
-            Err(error) => {
-                tracing::error!(
-                    output = %first.node,
-                    event = %batch_name(batch),
-                    %error,
-                    "event output delivery failed"
-                );
-                return Err(error);
-            }
-        }
+            Err(error) => error,
+        };
+        let Some(wait) = error.retry_in(attempt, outputs.first_retry) else {
+            tracing::error!(
+                output = %first.node,
+                event = %batch_name(batch),
+                %error,
+                "event output delivery failed"
+            );
+            return Err(error);
+        };
+        tracing::warn!(
+            output = %first.node,
+            event = %batch_name(batch),
+            %error,
+            wait_ms = wait.as_millis(),
+            "event output held up, waiting before the next attempt"
+        );
+        outputs.statuses.failed(&first.node, 0, error.to_string());
+        tokio::time::sleep(wait).await;
+        attempt += 1;
+    }
+}
+
+/// A request that got no answer. Only one that could never be sent, or an answer that makes no
+/// sense, is not worth another try. The error leaves out the URL, which can hold a credential.
+fn unanswered(what: &str, error: reqwest::Error) -> DeliveryError {
+    let permanent = error.is_builder() || error.is_decode();
+    let message = format!("{what}: {}", error.without_url());
+    if permanent {
+        DeliveryError::Failed(message)
+    } else {
+        DeliveryError::Transient(message)
+    }
+}
+
+fn refused(status: reqwest::StatusCode, message: String) -> DeliveryError {
+    if status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT {
+        DeliveryError::Transient(message)
+    } else {
+        DeliveryError::Failed(message)
     }
 }
 
@@ -725,9 +874,7 @@ async fn send_json(
         .json(&message.payload)
         .send()
         .await
-        .map_err(|error| {
-            DeliveryError::Failed(format!("Webhook request: {}", error.without_url()))
-        })?;
+        .map_err(|error| unanswered("Webhook request", error))?;
     checked("Webhook", response).await
 }
 
@@ -759,7 +906,7 @@ async fn send_discord(
         }
         None => request.json(&payload).send().await,
     }
-    .map_err(|error| DeliveryError::Failed(format!("Discord request: {}", error.without_url())))?;
+    .map_err(|error| unanswered("Discord request", error))?;
     checked("Discord", response).await
 }
 
@@ -796,13 +943,12 @@ async fn send_matrix(
                 .body(audio.bytes.clone())
                 .send()
                 .await
-                .map_err(|error| {
-                    DeliveryError::Failed(format!("Matrix upload: {}", error.without_url()))
-                })?;
+                .map_err(|error| unanswered("Matrix upload", error))?;
             let response = checked_response("Matrix upload", response).await?;
-            let uploaded: MatrixUpload = response.json().await.map_err(|error| {
-                DeliveryError::Failed(format!("Matrix upload response: {}", error.without_url()))
-            })?;
+            let uploaded: MatrixUpload = response
+                .json()
+                .await
+                .map_err(|error| unanswered("Matrix upload response", error))?;
             json!({
                 "msgtype": "m.audio",
                 "body": message.body,
@@ -841,9 +987,7 @@ async fn send_matrix(
         .json(&content)
         .send()
         .await
-        .map_err(|error| {
-            DeliveryError::Failed(format!("Matrix message: {}", error.without_url()))
-        })?;
+        .map_err(|error| unanswered("Matrix message", error))?;
     checked("Matrix message", response).await
 }
 
@@ -918,7 +1062,34 @@ struct MqttSession {
     password: String,
     client_id: String,
     client: AsyncClient,
-    eventloop: Owned<String>,
+    eventloop: Owned<MqttEnd>,
+}
+
+/// Why a broker connection ended.
+struct MqttEnd {
+    reason: String,
+    /// The broker turned our sign-in down, which another try does not change.
+    refused: bool,
+}
+
+impl MqttEnd {
+    fn broken(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            refused: false,
+        }
+    }
+}
+
+impl From<MqttEnd> for DeliveryError {
+    fn from(end: MqttEnd) -> Self {
+        let message = format!("MQTT broker: {}", end.reason);
+        if end.refused {
+            Self::Failed(message)
+        } else {
+            Self::Transient(message)
+        }
+    }
 }
 
 impl MqttSession {
@@ -950,7 +1121,7 @@ impl MqttSession {
                 .client
                 .publish_tracked(topic, payload, PublishOptions::at_least_once())
                 .await
-                .map_err(|error| DeliveryError::Failed(format!("MQTT publish: {error}")))?;
+                .map_err(|error| DeliveryError::Transient(format!("MQTT publish: {error}")))?;
             let ended = tokio::select! {
                 acked = notice.wait_completion_async() => match acked {
                     Ok(()) => return Ok(()),
@@ -958,24 +1129,24 @@ impl MqttSession {
                 },
                 ended = &mut self.eventloop => Some(mqtt_ended(ended)),
             };
-            let reason = match ended {
-                Some(reason) => reason,
+            let end = match ended {
+                Some(end) => end,
                 None => self.ended().await,
             };
-            Err(DeliveryError::Failed(format!("MQTT broker: {reason}")))
+            Err(end.into())
         })
         .await
         .unwrap_or_else(|_| {
-            Err(DeliveryError::Failed(
+            Err(DeliveryError::Transient(
                 "MQTT broker did not acknowledge the publish in time".to_owned(),
             ))
         })
     }
 
-    async fn ended(&mut self) -> String {
+    async fn ended(&mut self) -> MqttEnd {
         match tokio::time::timeout(MQTT_DISCONNECT_TIMEOUT, &mut self.eventloop).await {
             Ok(ended) => mqtt_ended(ended),
-            Err(_) => "the connection dropped the publish".to_owned(),
+            Err(_) => MqttEnd::broken("the connection dropped the publish"),
         }
     }
 
@@ -986,18 +1157,32 @@ impl MqttSession {
     }
 }
 
-fn mqtt_ended(ended: Result<String, Ended>) -> String {
-    ended.unwrap_or_else(|error| error.to_string())
+fn mqtt_ended(ended: Result<MqttEnd, Ended>) -> MqttEnd {
+    ended.unwrap_or_else(|error| MqttEnd::broken(error.to_string()))
 }
 
-async fn drive_mqtt(mut eventloop: EventLoop) -> String {
+async fn drive_mqtt(mut eventloop: EventLoop) -> MqttEnd {
     loop {
         match eventloop.poll().await {
-            Ok(Event::Outgoing(Outgoing::Disconnect)) => return "disconnected".to_owned(),
+            Ok(Event::Outgoing(Outgoing::Disconnect)) => return MqttEnd::broken("disconnected"),
             Ok(_) => {}
-            Err(error) => return error.to_string(),
+            Err(error) => {
+                return MqttEnd {
+                    refused: refuses_sign_in(&error),
+                    reason: error.to_string(),
+                };
+            }
         }
     }
+}
+
+const fn refuses_sign_in(error: &ConnectionError) -> bool {
+    matches!(
+        error,
+        ConnectionError::ConnectionRefused(
+            ConnectReturnCode::BadUserNamePassword | ConnectReturnCode::NotAuthorized
+        )
+    )
 }
 
 fn mqtt_options(target: &MqttTarget<'_>) -> Result<MqttOptions, DeliveryError> {
@@ -1236,10 +1421,13 @@ async fn checked_response(
             Ok(Some(chunk)) => chunk,
             Ok(None) => break,
             Err(error) => {
-                return Err(DeliveryError::Failed(format!(
-                    "{service} returned {status}: unreadable response: {}",
-                    error.without_url()
-                )));
+                return Err(refused(
+                    status,
+                    format!(
+                        "{service} returned {status}: unreadable response: {}",
+                        error.without_url()
+                    ),
+                ));
             }
         };
         let remaining = MAX_ERROR_BODY - body.len();
@@ -1253,9 +1441,10 @@ async fn checked_response(
             .min(MAX_RETRY_DELAY);
         return Err(DeliveryError::RateLimited(delay));
     }
-    Err(DeliveryError::Failed(format!(
-        "{service} returned {status}: {body}"
-    )))
+    Err(refused(
+        status,
+        format!("{service} returned {status}: {body}"),
+    ))
 }
 
 fn retry_after_header(response: &Response) -> Option<Duration> {

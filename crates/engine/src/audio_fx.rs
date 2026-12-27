@@ -349,7 +349,7 @@ impl Worker {
                     self.emit(PcmBlock { payload, ..block });
                 }
                 PcmPayload::Silence(frames) => {
-                    self.silence(block.start_frame, block.channels, frames);
+                    self.silence(block.start_frame, block.channels, block.slot, frames);
                 }
             }
         }
@@ -364,7 +364,7 @@ impl Worker {
 
     /// A closing squelch first pushes out what the chain still holds of the audio before it, so
     /// an over keeps its last words and the next one does not start with them.
-    fn silence(&mut self, start_frame: u64, channels: u8, frames: usize) {
+    fn silence(&mut self, start_frame: u64, channels: u8, slot: Option<u8>, frames: usize) {
         let flushed = self.held.min(frames);
         self.held -= flushed;
         if flushed > 0 {
@@ -373,6 +373,7 @@ impl Worker {
             self.emit(PcmBlock {
                 start_frame,
                 channels,
+                slot,
                 payload,
             });
         }
@@ -380,6 +381,7 @@ impl Worker {
             self.emit(PcmBlock {
                 start_frame: start_frame + flushed as u64,
                 channels,
+                slot,
                 payload: PcmPayload::Silence(frames - flushed),
             });
         }
@@ -482,6 +484,7 @@ mod tests {
         tx.send(PcmBlock {
             start_frame,
             channels: 1,
+            slot: None,
             payload: PcmPayload::Samples(Arc::from(samples)),
         })
         .expect("the worker listens");
@@ -570,6 +573,7 @@ mod tests {
         tx.send(PcmBlock {
             start_frame: 777,
             channels: 1,
+            slot: None,
             payload: PcmPayload::Silence(960),
         })
         .expect("the worker listens");
@@ -605,6 +609,7 @@ mod tests {
         tx.send(PcmBlock {
             start_frame,
             channels: 1,
+            slot: None,
             payload: PcmPayload::Silence(frames),
         })
         .expect("the worker listens");
@@ -737,6 +742,7 @@ mod tests {
             let _ = tx.send(PcmBlock {
                 start_frame: 0,
                 channels: 1,
+                slot: None,
                 payload: PcmPayload::Silence(480),
             });
             std::thread::sleep(std::time::Duration::from_millis(5));

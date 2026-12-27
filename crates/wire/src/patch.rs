@@ -873,11 +873,21 @@ impl PatchGraph {
     }
 
     pub fn validate_against(&self, channels: &[ChannelDescriptor]) -> Result<(), PatchError> {
+        self.validate_beside(channels, &[])
+    }
+
+    /// `validate_against` for an edit of a stored patch: a channel `known` already holds
+    /// passes while its decoder is not loaded.
+    pub fn validate_beside(
+        &self,
+        channels: &[ChannelDescriptor],
+        known: &[&Self],
+    ) -> Result<(), PatchError> {
         let ctx = ResolveCtx {
             descriptors: Some(channels),
             live: None,
         };
-        resolve::compile(self, &ctx).map(drop)
+        resolve::compile_beside(self, &ctx, known).map(drop)
     }
 }
 

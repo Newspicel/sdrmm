@@ -169,3 +169,20 @@ fn a_noise_note_behind_the_writer_marks_its_own_sample() {
     }
     assert_eq!(switches, [(true, 600), (false, 1_500)]);
 }
+
+#[test]
+fn a_take_cut_by_a_write_error_still_opens() {
+    let dir = tempfile::TempDir::new().expect("scratch");
+    let stem = dir.path().join("cut");
+    let mut writer = writer(&stem);
+    let good = block(1_000, 0.25);
+    writer.write(&[&good, &good]).expect("written");
+    let (mut tap, reader) = record_tap(3, RATE);
+    tap.push(&[&good, &good, &good], 0, &[]);
+    let shared = tap.shared.clone();
+    write_loop(writer, reader, &shared, &Stop::default());
+    let error = lock(&shared.error).clone().expect("the write error");
+    assert!(error.contains('3'), "{error}");
+    let reader = CollectionReader::open(&stem).expect("the take is in the library");
+    assert_eq!(reader.total_samples(), 1_000);
+}

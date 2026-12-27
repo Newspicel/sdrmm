@@ -13,6 +13,9 @@ use sdrmm_modem::dvb::PACKET;
 
 pub const INPUT_RATE: f64 = 64_000_000.0 / 7.0;
 const TAPS_PER_SECOND: f64 = 10.0;
+/// How long after a gap the programme waits for a new lock: a second in an 8 MHz channel, and as
+/// many symbols in a narrower one.
+const RELOCK_SAMPLES: usize = INPUT_RATE as usize;
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "dvbt".to_owned(),
     name: "DVB-T/T2".to_owned(),
@@ -52,6 +55,8 @@ pub struct DvbtChannel {
     report_samples: usize,
     tap_samples: usize,
     was_locked: bool,
+    /// Samples left in which a gap's lost lock leaves the programme alone.
+    bridging: usize,
     ledger: LossLedger,
 }
 
@@ -63,6 +68,22 @@ impl DvbtChannel {
         self.report_samples = 0;
         self.tap_samples = 0;
         self.was_locked = false;
+        self.bridging = 0;
+    }
+
+    /// Drops the programme when the lock goes, unless a gap took it less than
+    /// [`RELOCK_SAMPLES`] ago.
+    fn follow_lock(&mut self, samples: usize) {
+        let locked = self.receiver.locked();
+        self.bridging = self.bridging.saturating_sub(samples);
+        if self.bridging > 0 {
+            self.was_locked |= locked;
+            return;
+        }
+        if self.was_locked && !locked {
+            self.player.reset();
+        }
+        self.was_locked = locked;
     }
 
     /// Shows one symbol's cells ten times a second, enough to read the QAM without flooding
@@ -104,6 +125,7 @@ impl NativeChannel for DvbtChannel {
             report_samples: 0,
             tap_samples: 0,
             was_locked: false,
+            bridging: 0,
             ledger: LossLedger::default(),
         })
     }
@@ -132,6 +154,7 @@ impl Channel for DvbtChannel {
     /// sound come back with the next frame instead of a fresh start.
     fn skipped(&mut self, samples: u64, _out: &mut ChannelOutputs) -> bool {
         self.receiver.skip(samples);
+        self.bridging = RELOCK_SAMPLES;
         self.player
             .advance(samples as usize, self.params.sample_rate_hz());
         true
@@ -150,11 +173,7 @@ impl Channel for DvbtChannel {
         self.packets.clear();
         self.receiver.push(iq, &mut self.packets);
         self.tap_symbols(iq.len(), out);
-        let locked = self.receiver.locked();
-        if self.was_locked && !locked {
-            self.player.reset();
-        }
-        self.was_locked = locked;
+        self.follow_lock(iq.len());
         self.player.push(&self.packets);
         self.player.drain(out);
         self.report_samples += iq.len();
@@ -470,6 +489,84 @@ mod tests {
             assert_eq!(media.video_errors, 0, "{start}: {:?}", media.video_error);
             assert!(media.video_frames > 0, "{start}");
         }
+    }
+
+    fn feed(channel: &mut DvbtChannel, iq: &[Complex<f32>], mut check: impl FnMut(&DvbtChannel)) {
+        let mut out = ChannelOutputs::default();
+        for block in iq.chunks(4096) {
+            out.reset();
+            channel.process(block, &mut out);
+            check(channel);
+        }
+    }
+
+    const GAP: usize = 50_000;
+
+    fn assert_programme_survives(
+        channel: &mut DvbtChannel,
+        before: &[Complex<f32>],
+        after: &[Complex<f32>],
+    ) {
+        feed(channel, before, |_| {});
+        assert!(channel.receiver.locked());
+        assert!(channel.player.playing());
+        assert!(channel.skipped(GAP as u64, &mut ChannelOutputs::default()));
+        let mut unlocked = false;
+        feed(channel, after, |channel| {
+            unlocked |= !channel.receiver.locked();
+            assert!(channel.player.playing());
+            assert!(channel.player.demux().program().is_some());
+        });
+        assert!(unlocked);
+        assert!(channel.receiver.locked());
+    }
+
+    #[test]
+    fn a_gap_keeps_the_dvb_t_programme() {
+        let iq = crate::synth::dvbt::waveform(crate::synth::dvbt::defaults(), 480);
+        let (before, after) = iq.split_at(iq.len() / 2);
+        let mut channel = DvbtChannel::new(
+            ChannelCtx::at(INPUT_RATE),
+            settings(crate::dvbt::DvbtBandwidth::Mhz8),
+        )
+        .unwrap();
+        assert_programme_survives(&mut channel, before, &after[GAP..]);
+    }
+
+    #[test]
+    fn a_gap_keeps_the_dvb_t2_programme() {
+        let params = DvbtParams {
+            standard: crate::dvbt::DvbtStandard::DvbT2,
+            ..Default::default()
+        };
+        let mut config = settings(params.bandwidth);
+        config.params = ChannelParams::new("dvbt", &params).expect("dvbt settings");
+        let iq = cells(include_bytes!(
+            "../../../../fixtures/dvbt2/rf_32k_media.f32"
+        ));
+        let frame = &iq[..iq.len() - 8192 + 32];
+        let middle = frame.len() / 2;
+        let after = [&frame[middle..middle + 20_000], frame].concat();
+        let mut channel =
+            DvbtChannel::new(ChannelCtx::at(params.sample_rate_hz()), config).unwrap();
+        assert_programme_survives(&mut channel, frame, &after);
+    }
+
+    #[test]
+    fn a_signal_gone_after_a_gap_drops_the_programme() {
+        let iq = crate::synth::dvbt::waveform(crate::synth::dvbt::defaults(), 180);
+        let mut channel = DvbtChannel::new(
+            ChannelCtx::at(INPUT_RATE),
+            settings(crate::dvbt::DvbtBandwidth::Mhz8),
+        )
+        .unwrap();
+        feed(&mut channel, &iq, |_| {});
+        assert!(channel.player.playing());
+        assert!(channel.skipped(GAP as u64, &mut ChannelOutputs::default()));
+        channel.follow_lock(RELOCK_SAMPLES - 1);
+        assert!(channel.player.playing());
+        channel.follow_lock(1);
+        assert!(!channel.player.playing());
     }
 
     #[test]

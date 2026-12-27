@@ -91,6 +91,10 @@ pub mod import {
     pub const RESAMPLER_NEW: &str = "resampler_new";
     pub const RESAMPLER_PROCESS: &str = "resampler_process";
     pub const KERNEL_DROP: &str = "kernel_drop";
+
+    /// The output to input ratios [`RESAMPLER_NEW`] takes. Further down one filter would fill the
+    /// memory a plugin's kernels may claim.
+    pub const RESAMPLER_RATIOS: std::ops::RangeInclusive<f64> = 1.0 / 1024.0..=1024.0;
 }
 
 /// Control operations of `sdrmm_call(op, ptr, len)`, each with the JSON it takes and returns.

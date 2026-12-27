@@ -7,7 +7,11 @@ use super::{
     UpdateWorkspaceRequest, WorkspaceDetail, WorkspaceExport, WorkspaceSnapshot,
     WorkspacesResponse, header, lock_gate, radio_of, rejection, workspace,
 };
-use crate::apply::{bring_up, bring_up_active};
+use crate::{
+    apply::{bring_up, bring_up_active},
+    auth::Identity,
+};
+use axum::Extension;
 use sdrmm_wire::{ResolvedState, WorkspaceState};
 
 #[utoipa::path(
@@ -547,10 +551,16 @@ pub(super) fn export_filename(name: &str, id: i64) -> String {
 )]
 pub(super) async fn import_workspace(
     State(state): State<AppState>,
+    Extension(identity): Extension<Identity>,
     Json(mut document): Json<serde_json::Value>,
 ) -> Result<Json<CreatedRowId>, AppError> {
     let notices = crate::store::upgrade_import(&mut document);
     let logins = crate::store::LegacyLogins::take(&mut document);
+    let logins = if identity.administers() {
+        logins
+    } else {
+        logins.existing_only()
+    };
     let export: WorkspaceExport = crate::json::from_value(&document).map_err(|err| {
         rejection(
             StatusCode::UNPROCESSABLE_ENTITY,

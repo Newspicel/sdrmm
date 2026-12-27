@@ -139,6 +139,19 @@ impl Tones {
         Ok(())
     }
 
+    /// The writes that switch off whatever tones `settings` has on.
+    pub(crate) fn silence(&self, settings: &DeviceSettings) -> Vec<Write> {
+        let mut writes = Vec::new();
+        for lane in &self.lanes {
+            for (pair, tone) in lane.iter().zip(wanted(settings)) {
+                if tone.on {
+                    self.write(pair, Tone { on: false, ..tone }, &mut writes);
+                }
+            }
+        }
+        writes
+    }
+
     fn write(&self, pair: &Pair, tone: Tone, writes: &mut Vec<Write>) {
         let attr = |channel: &str, attr: &str, value: String| Write::Attr {
             device: self.device.clone(),

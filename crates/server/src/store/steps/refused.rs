@@ -16,7 +16,7 @@ pub(super) fn drop_refused_edges(snapshot: &mut Value) -> Vec<WorkspaceNoticeKin
         descriptors: Some(&sdrmm_decoder::descriptors()),
         live: None,
     };
-    let (_, mut refused) = resolve::compile_draft(&graph, &ctx);
+    let mut refused = resolve::refused(&graph, &ctx);
     if refused.is_empty() {
         return Vec::new();
     }

@@ -3,6 +3,7 @@ use std::{collections::HashMap, net::IpAddr, sync::Arc};
 use rustls::ClientConfig;
 use rustls_platform_verifier::BuilderVerifierExt;
 use sdrmm_wire::valid_sql_identifier;
+use serde_json::Value;
 use tokio_postgres::{
     Client, Config,
     config::{Host, SslMode},
@@ -40,7 +41,7 @@ impl Connections {
             tokio::time::timeout(REQUEST_TIMEOUT, insert_rows(client, settings.table, batch))
                 .await
                 .unwrap_or_else(|_| {
-                    Err(DeliveryError::Failed(
+                    Err(DeliveryError::Transient(
                         "Postgres did not finish the insert in time".to_owned(),
                     ))
                 });
@@ -70,7 +71,7 @@ impl Connections {
             let client = tokio::time::timeout(REQUEST_TIMEOUT, connect(settings))
                 .await
                 .unwrap_or_else(|_| {
-                    Err(DeliveryError::Failed(
+                    Err(DeliveryError::Transient(
                         "Postgres did not answer in time".to_owned(),
                     ))
                 })?;
@@ -89,6 +90,22 @@ impl Connections {
     }
 }
 
+/// The classes of errors a server gives while it is down, full, busy or going away.
+const PASSING: [&str; 5] = ["08", "40", "53", "57", "58"];
+
+/// An error that names no SQL state came from the connection, not from the server.
+fn refused(what: &str, error: &tokio_postgres::Error) -> DeliveryError {
+    let passing = error
+        .code()
+        .is_none_or(|state| PASSING.iter().any(|class| state.code().starts_with(class)));
+    let message = format!("{what}: {error}");
+    if passing {
+        DeliveryError::Transient(message)
+    } else {
+        DeliveryError::Failed(message)
+    }
+}
+
 async fn connect(target: &PostgresTarget<'_>) -> Result<Client, DeliveryError> {
     if !valid_sql_identifier(target.table) {
         return Err(DeliveryError::Failed(format!(
@@ -100,7 +117,7 @@ async fn connect(target: &PostgresTarget<'_>) -> Result<Client, DeliveryError> {
     let (client, connection) = config
         .connect(tls()?)
         .await
-        .map_err(|error| DeliveryError::Failed(format!("Postgres connect: {error}")))?;
+        .map_err(|error| refused("Postgres connect", &error))?;
     crate::supervise::detach("Postgres connection", async move {
         if let Err(error) = connection.await {
             tracing::error!(%error, "Postgres output connection closed");
@@ -109,7 +126,7 @@ async fn connect(target: &PostgresTarget<'_>) -> Result<Client, DeliveryError> {
     client
         .batch_execute(&create_table(target.table))
         .await
-        .map_err(|error| DeliveryError::Failed(format!("Postgres table setup: {error}")))?;
+        .map_err(|error| refused("Postgres table setup", &error))?;
     Ok(client)
 }
 
@@ -197,6 +214,23 @@ pub(super) struct Columns {
     pub record: Vec<String>,
 }
 
+/// Postgres takes no NUL in `text` or `jsonb`, and one off the air would refuse its whole batch.
+fn storable(text: &str) -> String {
+    text.replace('\0', "\u{fffd}")
+}
+
+fn storable_json(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(storable(text)),
+        Value::Array(items) => items.iter().map(storable_json).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, value)| (storable(name), storable_json(value)))
+            .collect(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
+    }
+}
+
 pub(super) fn columns(batch: &[Delivery]) -> Columns {
     let mut columns = Columns::default();
     for delivery in batch {
@@ -207,9 +241,11 @@ pub(super) fn columns(batch: &[Delivery]) -> Columns {
         columns.device_set.push(i64::from(facts.device_set));
         columns.channel.push(i64::from(facts.channel));
         columns.freq_hz.push(facts.freq_hz);
-        columns.station.push(facts.station.clone());
-        columns.summary.push(facts.summary.clone());
-        columns.record.push(facts.record.to_string());
+        columns.station.push(facts.station.as_deref().map(storable));
+        columns.summary.push(storable(&facts.summary));
+        columns
+            .record
+            .push(storable_json(&facts.record).to_string());
     }
     columns
 }
@@ -236,7 +272,7 @@ async fn insert_rows(
             ],
         )
         .await
-        .map_err(|error| DeliveryError::Failed(format!("Postgres insert: {error}")))?;
+        .map_err(|error| refused("Postgres insert", &error))?;
     if inserted == batch.len() as u64 {
         Ok(())
     } else {

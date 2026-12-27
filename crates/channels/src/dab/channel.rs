@@ -8,7 +8,7 @@ use num_complex::Complex;
 use sdrmm_decoder::broadcast::{
     BroadcastService, BroadcastServiceKind, BroadcastStatus, LossLedger, publish_status,
 };
-use sdrmm_dsp::{Nco, Soft};
+use sdrmm_dsp::{ERASURE, Nco, Soft};
 use sdrmm_modem::{
     constellation::{Constellation, tables},
     ofdm::dab::{FrameSync, Mode, SymbolDemod, TransmissionMode},
@@ -257,7 +257,32 @@ impl DabChannel {
         }
         self.tracker.missed(self.mode);
         self.discard(from + span);
+        self.lose_frame();
         false
+    }
+
+    /// Keeps the time deinterleaver and the superframes in step over a frame that never came,
+    /// its bits erased; once the frame timing is gone too, both start over.
+    fn lose_frame(&mut self) {
+        if self.tracker.next().is_none() {
+            self.restart_msc();
+            return;
+        }
+        let bits = self.mode.fic_symbols * self.mode.symbol_bits() + self.mode.cifs * CIF_BITS;
+        self.symbols.clear();
+        self.symbols.resize(bits, ERASURE);
+        self.read_msc();
+    }
+
+    fn restart_msc(&mut self) {
+        let Some(selection) = self.selection else {
+            return;
+        };
+        let protection = selection.subchannel.protection;
+        self.decoder.tune(protection);
+        if selection.superframes {
+            self.assembler.start(protection.frame_bits() / 8);
+        }
     }
 
     fn acquire(&mut self, from: usize, span: usize) -> Option<usize> {
@@ -986,6 +1011,43 @@ mod tests {
             channel.data.error
         );
         assert!(out.audio_pcm.iter().any(|sample| sample.abs() > 0.01));
+    }
+
+    #[test]
+    fn a_missed_frame_costs_at_most_one_superframe() {
+        let superframes = |iq: &[Complex<f32>]| {
+            let mut channel = channel(Some(synth::dab::MUSIC_SERVICE));
+            run(&mut channel, iq);
+            assert!(channel.selection.is_some());
+            channel.superframes
+        };
+        let mut iq = synth::dab::ensemble(30).expect("a synthetic signal");
+        let clean = superframes(&iq);
+        iq[15 * FRAME..16 * FRAME].fill(Complex::new(0.0, 0.0));
+        let faded = superframes(&iq);
+        assert!(faded + 1 >= clean, "{faded} of {clean} superframes");
+    }
+
+    #[test]
+    fn frames_missed_for_good_start_the_interleaver_over() {
+        let mut channel = channel(Some(synth::dab::MUSIC_SERVICE));
+        run(
+            &mut channel,
+            &synth::dab::ensemble(12).expect("a synthetic signal"),
+        );
+        assert!(channel.superframes > 0);
+        channel.tracker.forget();
+        channel.lose_frame();
+        let protection = channel
+            .selection
+            .expect("a selection")
+            .subchannel
+            .protection;
+        let fragment = vec![ERASURE; protection.coded_bits()];
+        assert_eq!(
+            channel.decoder.frame(&fragment, &mut channel.logical),
+            Fragment::Filling
+        );
     }
 
     #[test]

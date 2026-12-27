@@ -422,6 +422,74 @@ fn an_old_stored_workspace_reports_its_refused_wires_at_startup() {
     assert_eq!(detail.snapshot.graph.edges.len(), 1);
 }
 
+#[test]
+fn wires_on_a_processor_whose_plugin_is_missing_survive_a_restart() {
+    let wall = with_wires(
+        json!([
+            at(
+                "wall",
+                "processor",
+                json!({ "processor_type": "probe_wall", "settings": {} })
+            ),
+            at(
+                "df",
+                "processor",
+                json!({ "processor_type": "df", "settings": {} })
+            ),
+            json!({ "id": "scope", "kind": "scope", "position": { "x": 0.0, "y": 0.0 } }),
+        ]),
+        json!([
+            wire(("wall", "echo"), ("scope", "iq")),
+            wire(("df", "bearing"), ("wall", "steer")),
+        ]),
+    );
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let id = {
+        let store = Store::open(Some(file.path())).expect("open");
+        let id = store
+            .active_workspace_id()
+            .expect("active")
+            .expect("seeded");
+        store
+            .lock()
+            .execute(
+                "UPDATE workspaces SET snapshot = ?2 WHERE id = ?1",
+                params![id, wall.to_string()],
+            )
+            .expect("plant the processor");
+        id
+    };
+    let store = Store::open(Some(file.path())).expect("reopen");
+    let detail = store.workspace(id).expect("opens");
+    assert!(detail.notices.is_empty(), "{:?}", detail.notices);
+    assert_eq!(detail.snapshot.graph.edges.len(), 2);
+
+    let mut snapshot = detail.snapshot;
+    snapshot.graph.nodes[2].position.x += 10.0;
+    let request = sdrmm_wire::UpdateWorkspaceRequest {
+        revision: detail.info.revision,
+        name: None,
+        snapshot: Some(snapshot),
+    };
+    let written = store
+        .update_workspace(id, &request, None)
+        .expect("an edit beside it saves");
+    assert_eq!(written.snapshot.graph.edges.len(), 2);
+
+    let mut snapshot = written.snapshot;
+    let mut wire = snapshot.graph.edges[0].clone();
+    wire.from.port = "other".into();
+    snapshot.graph.edges.push(wire);
+    let request = sdrmm_wire::UpdateWorkspaceRequest {
+        revision: written.info.revision,
+        name: None,
+        snapshot: Some(snapshot),
+    };
+    store
+        .update_workspace(id, &request, None)
+        .expect_err("a new wire on it cannot be checked");
+}
+
 fn calling() -> Value {
     with_wires(
         json!([

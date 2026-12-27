@@ -1,8 +1,11 @@
 use rusqlite::params;
-use sdrmm_wire::{PatchEdge, PortRef, UpdateWorkspaceRequest};
+use sdrmm_wire::{
+    PatchEdge, PatchError, PatchGraph, PortRef, UpdateWorkspaceRequest, WorkspaceDetail,
+    WorkspaceError,
+};
 use serde_json::{Value, json};
 
-use super::super::{MIGRATIONS, Store, parse_workspace_snapshot, steps};
+use super::super::{MIGRATIONS, Store, StoreError, parse_workspace_snapshot, steps};
 
 const ME: Option<&str> = Some("me");
 
@@ -229,4 +232,74 @@ fn a_row_from_before_marks_is_marked_at_startup_and_one_with_refused_edges_on_it
     );
     assert_eq!(read_edges(&store, refused_id), 1);
     assert_eq!(stamped(&store, refused_id), Some(now()));
+}
+
+/// Workspace `id` holding the pager on a decoder no plugin brings now.
+fn with_unloaded_decoder(store: &Store, id: i64) -> WorkspaceDetail {
+    let mut snapshot = current();
+    snapshot["graph"]["nodes"][0]["data"]["channel_type"] = json!("probe_missing");
+    plant(store, id, &snapshot.to_string());
+    store.workspace_for(id, ME).expect("opens")
+}
+
+fn save(
+    store: &Store,
+    detail: &WorkspaceDetail,
+    change: impl FnOnce(&mut PatchGraph),
+) -> Result<WorkspaceDetail, StoreError> {
+    let mut snapshot = detail.snapshot.clone();
+    change(&mut snapshot.graph);
+    let request = UpdateWorkspaceRequest {
+        revision: detail.info.revision,
+        name: None,
+        snapshot: Some(snapshot),
+    };
+    store.update_workspace(detail.info.id, &request, ME)
+}
+
+#[test]
+fn an_edit_beside_an_unloaded_decoder_saves_and_undoes() {
+    let (store, id) = store();
+    let before = with_unloaded_decoder(&store, id);
+    let moved = save(&store, &before, |graph| graph.nodes[1].position.x += 10.0).expect("moves");
+    let merged = save(&store, &before, |graph| graph.nodes[2].position.y += 10.0)
+        .expect("an edit from the older revision merges");
+    assert_eq!(
+        merged.snapshot.graph.nodes[1],
+        moved.snapshot.graph.nodes[1]
+    );
+
+    let removed = save(&store, &merged, |graph| {
+        graph.nodes.remove(0);
+        graph.edges.clear();
+    })
+    .expect("removes");
+    assert_eq!(removed.snapshot.graph.nodes.len(), 2);
+    let undone = store.undo_workspace(id, ME).expect("undoes");
+    assert!(undone.detail.snapshot.graph.node("pager").is_some());
+}
+
+#[test]
+fn a_new_node_on_an_unloaded_decoder_is_refused() {
+    let (store, id) = store();
+    let before = with_unloaded_decoder(&store, id);
+    let add = |graph: &mut PatchGraph| {
+        let mut twin = graph.nodes[0].clone();
+        "twin".clone_into(&mut twin.id);
+        graph.nodes.push(twin);
+    };
+    let unknown = |saved: Result<WorkspaceDetail, StoreError>| {
+        matches!(
+            saved,
+            Err(StoreError::WorkspaceLayout(WorkspaceError::Patch(
+                PatchError::ChannelType(_)
+            )))
+        )
+    };
+    assert!(unknown(save(&store, &before, add)));
+    save(&store, &before, |graph| graph.nodes[1].position.x += 10.0).expect("moves");
+    assert!(
+        unknown(save(&store, &before, add)),
+        "from an older revision"
+    );
 }

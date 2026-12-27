@@ -176,12 +176,17 @@ pub fn call_bursts(call: &Call) -> Vec<Vec<bool>> {
 }
 
 fn call_bursts_with_voice(call: &Call, voice: &[[bool; 216]; 6]) -> Vec<Vec<bool>> {
+    lc_bursts(call, &call.link_control(), voice)
+}
+
+/// A call's bursts under link control the caller lays out itself, as the vendors do.
+pub(crate) fn lc_bursts(call: &Call, lc: &[bool], voice: &[[bool; 216]; 6]) -> Vec<Vec<bool>> {
     let mut bursts = vec![data_burst(
         call,
         DT_VOICE_LC_HEADER,
-        &lc_with_parity(call, [0x96, 0x96, 0x96]),
+        &parity_lc(lc.to_vec(), [0x96, 0x96, 0x96]),
     )];
-    let embedded = Bptc128::encode(&embedded_block(call));
+    let embedded = Bptc128::encode(&embedded_lc(lc));
     bursts.push(voice_burst(call, None, &voice[0]));
     for (i, lcss) in [0b01u8, 0b11, 0b11, 0b10].into_iter().enumerate() {
         bursts.push(voice_burst(
@@ -194,7 +199,7 @@ fn call_bursts_with_voice(call: &Call, voice: &[[bool; 216]; 6]) -> Vec<Vec<bool
     bursts.push(data_burst(
         call,
         DT_TERMINATOR_WITH_LC,
-        &lc_with_parity(call, [0x99, 0x99, 0x99]),
+        &parity_lc(lc.to_vec(), [0x99, 0x99, 0x99]),
     ));
     bursts
 }

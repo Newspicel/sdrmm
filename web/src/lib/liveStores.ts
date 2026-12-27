@@ -6,6 +6,7 @@ import "./channelStatus";
 import "./fusion";
 import "./hunt";
 import "./levels";
+import "./messageDrafts";
 import "./pipeline";
 import "./pointing";
 import "./position";

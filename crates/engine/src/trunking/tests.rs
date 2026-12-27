@@ -303,6 +303,60 @@ fn a_followed_call_is_deciphered_with_the_systems_keys() {
 }
 
 #[test]
+fn a_new_key_reaches_receivers_already_open() {
+    let engine = engine();
+    let (device_set, channel, _) = control_channel(&engine);
+    let mut follower = follower(&engine, "capacity_plus", (device_set, channel));
+    let opened: Vec<u32> = traffic_on(&engine, device_set, channel)
+        .iter()
+        .map(|info| info.id)
+        .collect();
+    assert_eq!(opened.len(), 2, "both slots of the repeater");
+
+    let keys = vec![VoiceKey {
+        key_id: 137,
+        key: "58FFA35A8C".to_owned(),
+    }];
+    follower.systems[0].keys = keys.clone();
+    follower.reconcile();
+
+    let after = traffic_on(&engine, device_set, channel);
+    assert_eq!(
+        after.iter().map(|info| info.id).collect::<Vec<_>>(),
+        opened,
+        "patched in place"
+    );
+    for info in after {
+        let params = info.settings.params.parse::<DmrParams>().expect("dmr");
+        assert_eq!(params.keys, keys);
+    }
+}
+
+#[test]
+fn a_refused_key_taken_back_leaves_no_problem() {
+    let engine = engine();
+    let (device_set, channel, _) = control_channel(&engine);
+    let mut follower = follower(&engine, "capacity_plus", (device_set, channel));
+    follower.systems[0].keys = vec![VoiceKey {
+        key_id: 1,
+        key: "123456".to_owned(),
+    }];
+    follower.reconcile();
+    assert_eq!(status(&follower).problems.len(), 2, "both slots");
+
+    follower.systems[0].keys.clear();
+    follower.reconcile();
+    assert_eq!(status(&follower).problems, []);
+    assert_eq!(traffic_on(&engine, device_set, channel).len(), 2);
+}
+
+fn traffic_on(engine: &Engine, device_set: u32, control: u32) -> Vec<sdrmm_wire::ChannelInfo> {
+    let mut channels = channels_on(engine, device_set);
+    channels.retain(|info| info.id != control);
+    channels
+}
+
+#[test]
 fn a_key_the_decoder_refuses_is_reported_as_a_problem() {
     let engine = engine();
     let (device_set, channel, center_hz) = control_channel(&engine);
@@ -1804,21 +1858,52 @@ fn channels_on(engine: &Engine, device_set: u32) -> Vec<sdrmm_wire::ChannelInfo>
         .expect("the radio")
 }
 
+/// Two radios tuned to `center_hz`.
+fn two_radios(engine: &Engine, center_hz: f64) -> [u32; 2] {
+    ["virtual:band", "virtual:transceiver"].map(|device| {
+        let device_set = engine.create_device_set(device).expect("virtual device");
+        engine
+            .patch_device(device_set, manual(center_hz))
+            .expect("tuned");
+        device_set
+    })
+}
+
+#[test]
+fn moving_the_system_to_another_radio_moves_its_traffic_receivers() {
+    const CENTER_HZ: f64 = 100_000_000.0;
+    let engine = engine();
+    let [first, second] = two_radios(&engine, CENTER_HZ);
+    let radio = |device_set| TrunkRadio {
+        device_set,
+        stream: 0,
+        control_hz: CENTER_HZ as u64 + 12_500,
+        ignore_crc: false,
+    };
+    let mut follower = radio_follower(&engine, radio(first));
+    "capacity_plus".clone_into(&mut follower.systems[0].protocol);
+    follower.reconcile();
+    assert_eq!(
+        channels_on(&engine, first).len(),
+        3,
+        "control and two slots"
+    );
+
+    follower.systems[0].radio = Some(radio(second));
+    follower.reconcile();
+
+    assert!(
+        channels_on(&engine, first).is_empty(),
+        "traffic receivers stayed on the old radio"
+    );
+    assert_eq!(channels_on(&engine, second).len(), 3);
+}
+
 #[test]
 fn moving_the_system_to_another_radio_moves_its_control_receiver() {
     const CENTER_HZ: f64 = 100_000_000.0;
     let engine = engine();
-    let first = engine
-        .create_device_set("virtual:band")
-        .expect("virtual device");
-    let second = engine
-        .create_device_set("virtual:transceiver")
-        .expect("virtual device");
-    for device_set in [first, second] {
-        engine
-            .patch_device(device_set, manual(CENTER_HZ))
-            .expect("tuned");
-    }
+    let [first, second] = two_radios(&engine, CENTER_HZ);
     let control_hz = CENTER_HZ as u64 + 12_500;
     let radio = |device_set| TrunkRadio {
         device_set,

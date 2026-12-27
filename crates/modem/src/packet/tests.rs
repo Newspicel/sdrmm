@@ -75,6 +75,19 @@ fn remembering_a_frame_allocates_nothing_and_the_oldest_goes_first() {
 }
 
 #[test]
+fn a_roomier_window_tells_as_many_frames_apart_without_allocating() {
+    let mut recent = RecentFrames::holding(u64::MAX, 500);
+    sdrmm_test_support::assert_no_alloc("roomier recent frames", || {
+        for frame in 0..5_000u32 {
+            assert!(recent.first(&frame.to_le_bytes()));
+        }
+    });
+    for frame in 4_500..5_000u32 {
+        assert!(!recent.first(&frame.to_le_bytes()), "{frame}");
+    }
+}
+
+#[test]
 fn a_heard_frame_costs_no_allocation() {
     let iq = afsk(b"\x01\x07\x20N0CALL\x06\x24hello");
     let mut rx = PacketReceiver::new(PacketMode::Afsk1200, RATE, &BYTES);

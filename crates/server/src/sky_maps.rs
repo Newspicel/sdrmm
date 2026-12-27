@@ -22,6 +22,7 @@ mod fits;
 #[cfg(test)]
 mod tests;
 
+pub(crate) const READINGS_PART: &str = "sky map readings";
 const TICK: Duration = Duration::from_secs(2);
 const MAX_UNSAVED: usize = 4_096;
 const TRIM_EVERY: u64 = 256;
@@ -207,6 +208,15 @@ impl SkyMapHub {
         locked(&self.charts).entry(node.to_owned()).or_insert(chart);
     }
 
+    /// Writes what still waits, for a server about to stop.
+    pub(crate) fn flush(&self, store: &Store) {
+        self.save(store);
+        let count = locked(&self.unsaved).len();
+        if count > 0 {
+            tracing::error!(count, "sky readings lost: the store refused them");
+        }
+    }
+
     /// Writes the readings that came in since the last save. What the store refuses waits for
     /// the next one, up to a limit, and shows on its map.
     fn save(&self, store: &Store) {
@@ -269,7 +279,7 @@ pub(crate) fn start(state: &AppState) {
     let fed = state.clone();
     state
         .supervisor
-        .keep("sky map readings", Restart::OnPanic, move || {
+        .keep(READINGS_PART, Restart::OnPanic, move || {
             observe(fed.clone(), fed.decoded.subscribe())
         });
     resolved::track_every(state, "sky maps", TICK, |state| {
@@ -289,7 +299,7 @@ async fn observe(state: AppState, mut records: broadcast::Receiver<Decoded>) {
             Ok(Decoded::Lost(count)) | Err(RecvError::Lagged(count)) => {
                 tracing::warn!(count, "sky maps missed readings");
             }
-            Err(RecvError::Closed) => break,
+            Ok(Decoded::End) | Err(RecvError::Closed) => break,
         }
     }
 }

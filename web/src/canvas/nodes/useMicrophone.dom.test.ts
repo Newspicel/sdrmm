@@ -73,6 +73,27 @@ describe("useMicrophone", () => {
     expect(hook.current).toMatchObject({ keyed: false, live: false });
   });
 
+  it("lets go when the window loses focus, unless latched", async () => {
+    opens();
+    const { hook } = await microphone(options("push_to_talk"));
+    await update(() => hook.current.key());
+    await update(() => window.dispatchEvent(new Event("blur")));
+    expect(hook.current).toMatchObject({ keyed: false, live: false });
+    await update(() => hook.current.key(true));
+    await update(() => window.dispatchEvent(new Event("blur")));
+    expect(hook.current).toMatchObject({ keyed: true, latched: true, live: true });
+  });
+
+  it("forgets a latch once nothing hears it", async () => {
+    const opened = opens();
+    const { hook } = await microphone(options("push_to_talk"));
+    await update(() => hook.current.key(true));
+    await hook.rerender(options("push_to_talk", { heard: false }));
+    await hook.rerender(options("push_to_talk"));
+    expect(hook.current).toMatchObject({ keyed: false, latched: false, live: false });
+    expect(opened).toHaveLength(1);
+  });
+
   it("opens on the held talk key", async () => {
     const opened = opens();
     const { hook } = await microphone(options("push_to_talk"));

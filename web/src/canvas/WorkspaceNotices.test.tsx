@@ -72,6 +72,20 @@ describe("WorkspaceNotices", () => {
     expect(line.title).toBe("This build no longer has that backend. Pick a radio.");
   });
 
+  it("names the outputs an import left without their account", () => {
+    const line = noticeLine(
+      {
+        id: 12,
+        at: "2026-12-27T12:00:00Z",
+        kind: "cleared_accounts",
+        data: { nodes: ["hook", "bot"] },
+      },
+      CATALOG,
+    );
+    expect(line.text).toBe("Account cleared: hook, bot");
+    expect(line.title).toBe("Only an admin can add accounts. Pick one.");
+  });
+
   it("names a dropped baseband scope", () => {
     const line = noticeLine(dropped(10, [["eye", "baseband_scope"]]), CATALOG);
     expect(line.text).toBe("Removed old nodes: Baseband scope");

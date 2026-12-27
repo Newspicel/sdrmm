@@ -47,7 +47,7 @@ fn used_for(snapshot: &mut WorkspaceSnapshot, radio_use: RadioUse) {
     }
 }
 
-fn station(encoder_type: &str) -> WorkspaceSnapshot {
+pub(super) fn station(encoder_type: &str) -> WorkspaceSnapshot {
     let mut snapshot = virtual_snapshot("transceiver", &[]);
     used_for(&mut snapshot, RadioUse::Both);
     snapshot.graph.nodes.extend([
@@ -63,7 +63,7 @@ fn station(encoder_type: &str) -> WorkspaceSnapshot {
     snapshot
 }
 
-async fn on_the_bench(app: &Router, snapshot: &WorkspaceSnapshot) {
+pub(super) async fn on_the_bench(app: &Router, snapshot: &WorkspaceSnapshot) {
     let workspace = put_active_workspace(app, snapshot).await;
     apply(app, workspace).await;
 }
@@ -74,13 +74,13 @@ async fn act(app: &Router, node: &str, action: serde_json::Value) -> (StatusCode
     (status, String::from_utf8_lossy(&body).into_owned())
 }
 
-async fn acted(app: &Router, node: &str, action: serde_json::Value) -> NodeActed {
+pub(super) async fn acted(app: &Router, node: &str, action: serde_json::Value) -> NodeActed {
     let (status, body) = act(app, node, action).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     serde_json::from_str(&body).expect("json")
 }
 
-fn arm() -> serde_json::Value {
+pub(super) fn arm() -> serde_json::Value {
     serde_json::json!({"action": "transmit", "with": {"do": "arm"}})
 }
 
@@ -184,6 +184,23 @@ async fn an_armed_transmitter_sends_the_message_its_encoder_is_handed() {
     let (status, body) = act(&app, "tx", disarm()).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("Not armed"), "{body}");
+}
+
+#[tokio::test]
+async fn a_message_the_encoder_refuses_shows_on_its_node() {
+    let (app, state) = test_router_with_state();
+    on_the_bench(&app, &station("ft8")).await;
+    let cq = send(&serde_json::json!({"text": "CQ K1ABC FN42"}));
+    for _ in 0..7 {
+        assert_eq!(acted(&app, "mod", cq.clone()).await, NodeActed::Sent);
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while state.problems.of("mod").is_empty() {
+        assert!(Instant::now() < deadline, "the refusal went unsaid");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let told = state.problems.of("mod");
+    assert!(told[0].contains("already wait"), "{told:?}");
 }
 
 #[tokio::test]

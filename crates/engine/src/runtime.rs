@@ -14,6 +14,8 @@ mod worker;
 pub use capture::CaptureRuntime;
 pub(crate) use capture::VirtualLaneSink;
 pub(crate) use capture::ring_capacity;
+#[cfg(test)]
+pub(crate) use channel::tests::sinks as test_sinks;
 pub(crate) use channel::{
     ChannelHost, ChannelSinks, Decoded, DecodedSink, RawDecoded, RawImage, reaches,
 };

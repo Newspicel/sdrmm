@@ -52,6 +52,8 @@ pub enum SessionError {
 )]
 pub fn serve(control: TcpStream, paths: &Paths) -> Result<(), SessionError> {
     let peer = control.peer_addr()?;
+    #[cfg(target_os = "linux")]
+    crate::keepalive::enable(&control)?;
     let mut reader = BufReader::new(control.try_clone()?);
     let start = match read_start(&mut reader, &control) {
         Ok(start) => start,
@@ -372,6 +374,23 @@ mod tests {
             matches!(&read, Err(SessionError::Refused(reason)) if reason == LATE),
             "{read:?}"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_notices_a_receiver_that_vanished() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let paths = fake::radio(root.path(), &[]);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let mut client = TcpStream::connect(addr).expect("connect");
+        client
+            .write_all(start("missing", 9).line().as_bytes())
+            .expect("start");
+        let (control, _) = listener.accept().expect("accept");
+        let kept = control.try_clone().expect("clone");
+        assert!(serve(control, &paths).is_err());
+        crate::keepalive::assert_enabled(&kept);
     }
 
     #[cfg(unix)]

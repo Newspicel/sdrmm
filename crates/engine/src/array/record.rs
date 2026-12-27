@@ -223,12 +223,12 @@ fn write_loop(
             }
             Err(error) => {
                 *lock(&shared.error) = Some(error);
-                return;
+                break;
             }
         }
     }
     if let Err(error) = writer.finalize() {
-        *lock(&shared.error) = Some(error.to_string());
+        lock(&shared.error).get_or_insert_with(|| error.to_string());
     }
 }
 

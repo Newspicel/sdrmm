@@ -257,6 +257,11 @@ pub struct DscMessage {
     pub nature_description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub position: Option<String>,
+    /// Degrees of `position`, kept only from a call whose ECC holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lat: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lon: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -279,6 +284,8 @@ impl DscMessage {
             nature: None,
             nature_description: None,
             position: None,
+            lat: None,
+            lon: None,
             time: None,
             frequency: None,
             eos: EndOfSequence::Unknown,
@@ -287,12 +294,21 @@ impl DscMessage {
         }
     }
 
+    fn at_position(mut self, symbols: &[i32], start: usize) -> Self {
+        self.position = extract_position(symbols, start);
+        (self.lat, self.lon) = extract_degrees(symbols, start).unzip();
+        self
+    }
+
     fn with_tail(mut self, symbols: &[i32]) -> Self {
         let check = check(symbols);
         self.eos = check.eos;
         self.ecc = check.ecc;
         let status = if check.ecc_ok { "OK" } else { "Error" };
         status.clone_into(&mut self.status);
+        if !check.ecc_ok {
+            (self.lat, self.lon) = (None, None);
+        }
         self
     }
 
@@ -375,10 +391,10 @@ fn decode_distress(symbols: &[i32]) -> DscMessage {
         to: Some("ALL SHIPS".to_owned()),
         from: extract_mmsi(symbols, 2),
         nature: at(symbols, 7).map(NatureOfDistress::from_symbol),
-        position: extract_position(symbols, 8),
         time: extract_time(symbols, 13),
         ..DscMessage::blank(symbols, Format::DistressAlert)
     }
+    .at_position(symbols, 8)
     .with_tail(symbols)
 }
 
@@ -411,7 +427,7 @@ fn decode_addressed(symbols: &[i32], format: Format) -> DscMessage {
     let position_request =
         message.tc1 == Some(FirstCommand::ShipPositionOrLocationRegistrationUpdating);
     match at(symbols, 15) {
-        Some(55) => message.position = extract_position(symbols, 16),
+        Some(55) => message = message.at_position(symbols, 16),
         Some(126) if position_request => {
             message.nature_description = Some("Position Requested".to_owned());
         }
@@ -499,6 +515,27 @@ fn extract_position(symbols: &[i32], start: usize) -> Option<String> {
         &digits[5..8],
         &digits[8..10]
     ))
+}
+
+/// The signed degrees of a position, none for one no place on Earth has.
+fn extract_degrees(symbols: &[i32], start: usize) -> Option<(f64, f64)> {
+    let digits = complete_digits(symbols, start)?.ok()?;
+    let (south, west) = match quadrant(&digits) {
+        0 => (false, false),
+        1 => (false, true),
+        2 => (true, false),
+        3 => (true, true),
+        _ => return None,
+    };
+    let lat = signed_degrees(&digits[1..3], &digits[3..5], 90.0, south)?;
+    let lon = signed_degrees(&digits[5..8], &digits[8..10], 180.0, west)?;
+    Some((lat, lon))
+}
+
+fn signed_degrees(degrees: &str, minutes: &str, most: f64, negative: bool) -> Option<f64> {
+    let minutes = minutes.parse::<f64>().ok().filter(|&m| m < 60.0)?;
+    let value = degrees.parse::<f64>().ok()? + minutes / 60.0;
+    (value <= most).then_some(if negative { -value } else { value })
 }
 
 fn extract_geographic_area(symbols: &[i32], start: usize) -> Option<String> {
@@ -720,6 +757,36 @@ mod tests {
         assert_eq!(m.eos, EndOfSequence::AcknowledgeRq);
         assert_eq!(m.ecc, 118);
         assert_eq!(m.status, "OK");
+    }
+
+    #[test]
+    fn degrees_take_the_sign_of_their_quadrant() {
+        let place = |quadrant: i32| extract_degrees(&[10 * quadrant + 3, 33, 1, 51, 30], 0);
+        assert_eq!(place(0), Some((33.5, 151.5)));
+        assert_eq!(place(1), Some((33.5, -151.5)));
+        assert_eq!(place(2), Some((-33.5, 151.5)));
+        assert_eq!(place(3), Some((-33.5, -151.5)));
+        for (symbols, why) in [
+            ([3, 33, 1, 81, 30], "a longitude past 180"),
+            ([9, 13, 1, 51, 30], "a latitude past 90"),
+            ([3, 36, 1, 51, 30], "sixty minutes"),
+            ([99, 99, 99, 99, 99], "no position"),
+            ([3, ERASURE, 1, 51, 30], "a lost symbol"),
+        ] {
+            assert_eq!(extract_degrees(&symbols, 0), None, "{why}");
+        }
+    }
+
+    #[test]
+    fn a_failed_ecc_keeps_the_place_off_the_map() {
+        let mut symbols = [
+            112, 112, 25, 58, 5, 99, 70, 107, 4, 52, 60, 13, 7, 12, 52, 109, 127, 52, 127, 127,
+        ];
+        assert!(decoded(&symbols).lat.is_some());
+        symbols[9] = 53;
+        let damaged = decoded(&symbols);
+        assert!(damaged.position.is_some());
+        assert_eq!((damaged.lat, damaged.lon), (None, None));
     }
 
     #[test]

@@ -145,9 +145,7 @@ impl Sync {
         for symbol in 0..BLOCK {
             let at = Self::at(carrier, symbol);
             let phase = self.loop_phase[carrier];
-            let error = (self.bins[at] * self.bins[at] * Complex::from_polar(1.0, -2.0 * phase))
-                .arg()
-                * 0.5;
+            let error = phase_error(self.bins[at], phase);
             self.phases[at] = phase;
             self.bins[at] *= Complex::from_polar(1.0, -phase);
             let frequency = (self.loop_frequency[carrier] + self.beta * error)
@@ -310,6 +308,9 @@ impl Sync {
             let down = Complex::from_polar(low, self.phases[Self::at(lower, symbol)]);
             for k in 1..PARTITION {
                 let weight = up * k as f32 + down * (width - k as f32);
+                if weight.norm_sqr() == 0.0 {
+                    continue;
+                }
                 self.bins[Self::at(lower + k, symbol)] *= Complex::new(width, width) / weight;
             }
         }
@@ -409,6 +410,15 @@ fn soft(value: f32, gain: f32) -> Soft {
     (value.clamp(-1.0, 1.0) * gain).round() as Soft
 }
 
+/// How far a reference symbol sits from `phase`, to a half turn. One that never came is zero and
+/// says nothing, so the loop coasts over it.
+fn phase_error(symbol: Complex<f32>, phase: f32) -> f32 {
+    if symbol.norm_sqr() == 0.0 {
+        return 0.0;
+    }
+    (symbol * symbol * Complex::from_polar(1.0, -2.0 * phase)).arg() * 0.5
+}
+
 fn wrap(phase: f32) -> f32 {
     if phase > PI {
         phase - TAU
@@ -475,6 +485,18 @@ mod tests {
         assert!(matches(&pattern, &block, 0));
         assert!(matches(&pattern, &rotated, 5));
         assert!(!matches(&needle(1), &block, 0));
+    }
+
+    #[test]
+    fn a_block_that_never_came_coasts_and_erases_its_bits() {
+        let mut sync = Sync::new();
+        sync.state = State::Locked;
+        sync.loop_phase.fill(2.0);
+        sync.soft.fill(1);
+        assert_eq!(sync.process().block, Some(0));
+        assert_eq!(sync.loop_phase[LOWER_EDGE], 2.0);
+        assert!(sync.soft.iter().all(|&bit| bit == 0));
+        assert!(sync.mer_db.is_finite());
     }
 
     #[test]

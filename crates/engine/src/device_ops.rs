@@ -6,8 +6,8 @@ use std::{
 
 use sdrmm_device::DeviceError;
 use sdrmm_wire::{
-    AgcSetting, Capabilities, DeviceSetStatus, DeviceSettings, GainKind, GainValue, RadioUse,
-    ServerEvent, StateScope, StreamScope, StreamSettings, Tuning,
+    AgcSetting, BackendReach, Capabilities, DeviceSetStatus, DeviceSettings, GainKind, GainValue,
+    RadioUse, ServerEvent, StateScope, StreamScope, StreamSettings, Tuning,
 };
 
 use crate::{
@@ -30,6 +30,26 @@ struct Claim<'a> {
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
         self.engine.lock().opening.remove(&self.device_id);
+    }
+}
+
+/// One attempt to open a faulted set again. Another thread that wants the same waits it out, and
+/// nobody opens the radio beside it, even once its set is gone.
+struct Attempt<'a> {
+    engine: &'a Engine,
+    ds: u32,
+    device_id: String,
+    settings: DeviceSettings,
+    receive: bool,
+}
+
+impl Drop for Attempt<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.engine.lock();
+        inner.opening.remove(&self.device_id);
+        if let Some(state) = inner.device_sets.get_mut(&self.ds) {
+            state.reopen.end();
+        }
     }
 }
 
@@ -161,6 +181,20 @@ impl Engine {
         self.report_sinks(self.poll_sinks());
         self.read_readouts();
         self.follow_moved();
+    }
+
+    /// Opens every faulted radio again whose wait is over, whether or not the USB bus changed.
+    pub(crate) fn reopen_tick(&self, now: Instant) {
+        let due: Vec<u32> = self
+            .lock()
+            .device_sets
+            .iter()
+            .filter(|(_, state)| state.status == DeviceSetStatus::Error && state.reopen.is_due(now))
+            .map(|(id, _)| *id)
+            .collect();
+        for ds in due {
+            self.reconnect(ds);
+        }
     }
 
     /// Opens every radio again that a hand that is not ours moved, so its new centre and rate
@@ -433,7 +467,11 @@ impl Engine {
         gate: &mut hotplug::ProbeGate,
         woken: bool,
     ) -> bool {
-        let Some(reason) = gate.should_probe(sdrmm_device::usb::fingerprint(), woken) else {
+        let recheck = (!missing_once.is_empty()).then_some(hotplug::Probe::Recheck);
+        let Some(reason) = gate
+            .should_probe(sdrmm_device::usb::fingerprint(), woken)
+            .or(recheck)
+        else {
             return false;
         };
         if reason == hotplug::Probe::BusChanged {
@@ -461,7 +499,11 @@ impl Engine {
             let returned = inner
                 .device_sets
                 .iter()
-                .filter(|(_, s)| s.status == DeviceSetStatus::Error && ids.contains(&s.info.id()))
+                .filter(|(_, s)| {
+                    s.status == DeviceSetStatus::Error
+                        && !s.reopen.refused()
+                        && ids.contains(&s.info.id())
+                })
                 .map(|(id, _)| *id)
                 .collect();
             (absent, returned)
@@ -496,26 +538,36 @@ impl Engine {
         })
     }
 
+    fn attempt(&self, ds: u32) -> Option<Attempt<'_>> {
+        let mut inner = self.lock();
+        let inner = &mut *inner;
+        let state = inner
+            .device_sets
+            .get_mut(&ds)
+            .filter(|state| state.status == DeviceSetStatus::Error)?;
+        if !state.reopen.begin() {
+            return None;
+        }
+        let device_id = state.info.id();
+        inner.opening.insert(device_id.clone());
+        Some(Attempt {
+            engine: self,
+            ds,
+            device_id,
+            settings: state.settings.clone(),
+            receive: state.radio_use.receives(),
+        })
+    }
+
     pub(crate) fn reconnect(&self, ds: u32) {
-        let stored = {
-            let inner = self.lock();
-            let Some(state) = inner.device_sets.get(&ds) else {
-                return;
-            };
-            if state.status != DeviceSetStatus::Error {
-                return;
-            }
-            (
-                state.info.id(),
-                state.settings.clone(),
-                state.radio_use.receives(),
-            )
+        let Some(attempt) = self.attempt(ds) else {
+            return;
         };
-        let (device_id, stored_settings, receive) = stored;
+        let stored_settings = &attempt.settings;
 
         let opened = self
             .registry
-            .open(&device_id)
+            .open(&attempt.device_id)
             .and_then(|(info, mut device)| {
                 device.apply(&stored_settings.to_hardware())?;
                 Ok((info, device))
@@ -523,7 +575,7 @@ impl Engine {
         let (info, device) = match opened {
             Ok(opened) => opened,
             Err(e) => {
-                self.note_reconnect_failure(ds, &e.to_string());
+                self.note_reconnect_failure(ds, &e);
                 return;
             }
         };
@@ -539,7 +591,7 @@ impl Engine {
         let fault_tx = self.fault_tx.clone();
         let handler_gate = gate.clone();
         let runtime =
-            match CaptureRuntime::start(device, &settings, blocking, receive, move |err| {
+            match CaptureRuntime::start(device, &settings, blocking, attempt.receive, move |err| {
                 let mut gate = handler_gate
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -552,7 +604,7 @@ impl Engine {
             }) {
                 Ok(runtime) => runtime,
                 Err(e) => {
-                    self.note_reconnect_failure(ds, &e.to_string());
+                    self.note_reconnect_failure(ds, &e);
                     return;
                 }
             };
@@ -589,6 +641,7 @@ impl Engine {
             state.fault = None;
             state.refused = None;
             state.playback = playback;
+            state.reopen.returned(Instant::now());
             state.count_outage();
             let feeds = if rate_kept {
                 inner.resume(ds)
@@ -609,20 +662,35 @@ impl Engine {
             self.mark_device_fault(ds, err);
             return;
         }
-        tracing::info!(ds, device = %device_id, "device set reconnected after replug");
+        tracing::info!(ds, device = %attempt.device_id, "device set reconnected");
         self.emit(ServerEvent::StateChanged {
             scope: StateScope::DeviceSet(ds),
         });
     }
 
-    fn note_reconnect_failure(&self, ds: u32, reason: &str) {
-        let message = format!("device present but not reopenable: {reason}");
+    /// Schedules the next attempt and shows why this one failed. A radio that is simply not there
+    /// keeps the fault that took it down, and one on this machine is next tried when the bus
+    /// changes: looking for it wakes vendor modules other radios may be streaming through.
+    fn note_reconnect_failure(&self, ds: u32, error: &DeviceError) {
+        let refused = matches!(error, DeviceError::Refused(_));
+        let absent = matches!(error, DeviceError::NotFound(_));
+        let message = format!("not reopenable: {error}");
         let changed = {
             let mut inner = self.lock();
             let Some(state) = inner.device_sets.get_mut(&ds) else {
                 return;
             };
-            if state.status != DeviceSetStatus::Error || state.error.as_deref() == Some(&message) {
+            let local = self
+                .registry
+                .spec(state.info.driver)
+                .is_some_and(|spec| spec.reach == BackendReach::Local);
+            if absent && local {
+                state.reopen.absent(Instant::now());
+            } else {
+                state.reopen.failed(refused, Instant::now());
+            }
+            let shown = absent || state.error.as_deref() == Some(&message);
+            if state.status != DeviceSetStatus::Error || shown {
                 false
             } else {
                 state.error = Some(message);
@@ -760,6 +828,7 @@ impl Engine {
                     overruns_polled: None,
                     loss: None,
                     down_since: None,
+                    reopen: hotplug::Reopen::default(),
                     stalls,
                     clip_meters,
                     clipping: Vec::new(),

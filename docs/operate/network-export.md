@@ -44,7 +44,7 @@ Wire ADS-B `events` → **Event output → Feed (Beast)** (default `127.0.0.1:30
 
 ## Webhooks, Matrix, and MQTT
 
-Wire `events` → **Event output** (messages truncate at 1,900 chars; rate limits retry 4×):
+Wire `events` → **Event output** (messages truncate at 1,900 chars; rate limits retry 4×, outages for about 30 s):
 
 - **Webhook JSON / Discord:** HTTP POST JSON, or Discord message with call audio.
 - **Matrix:** room message with call audio (requires **Token** login).
@@ -56,6 +56,8 @@ Wire `events` → **Event output** (messages truncate at 1,900 chars; rate limit
 - **PostgreSQL:** creates `sdrmm_events` with `jsonb` payload; non-local hosts require TLS unless `?sslmode=disable`.
 - **InfluxDB v2/v3:** one point per event (measurement = event kind).
 - **CSV / Text file:** appends under `Recordings/events/` (CSV escapes leading formula chars with `'`).
+
+A retry after a lost answer can store or send an event twice (not on InfluxDB or Matrix).
 
 ### Accounts
 

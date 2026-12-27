@@ -234,9 +234,32 @@ impl HackRf {
 
     fn select(&mut self, mode: TransceiverMode) -> Result<()> {
         debug!(?mode, "hackrf transceiver mode");
-        self.control
-            .control_out(&VendorControlRequest::transceiver_mode(mode))
+        enter_mode(mode, self.config.bias_tee_enabled, |request| {
+            self.control.control_out(request)
+        })
     }
+}
+
+/// The firmware cuts antenna power each time it goes idle, so every mode that runs the front end
+/// asks for it again. A radio that will not give it back is idled rather than left running.
+fn enter_mode(
+    mode: TransceiverMode,
+    bias_tee: bool,
+    mut send: impl FnMut(&VendorControlRequest) -> Result<()>,
+) -> Result<()> {
+    send(&VendorControlRequest::transceiver_mode(mode))?;
+    if !bias_tee {
+        return Ok(());
+    }
+    let powered = send(&VendorControlRequest::set_bias_tee(true));
+    if powered.is_err()
+        && let Err(e) = send(&VendorControlRequest::transceiver_mode(
+            TransceiverMode::Off,
+        ))
+    {
+        debug!("hackrf mode off failed: {e}");
+    }
+    powered
 }
 
 impl Drop for HackRf {
@@ -282,4 +305,69 @@ fn read_device_info(control: &Control, usb_api_version: u16) -> Result<DeviceInf
         usb_api_version,
         serial: decode_part_id_serial(&serial)?.serial_u128(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RUNNING: [TransceiverMode; 3] = [
+        TransceiverMode::Receive,
+        TransceiverMode::RxSweep,
+        TransceiverMode::Transmit,
+    ];
+
+    #[test]
+    fn every_running_mode_brings_the_bias_tee_back() {
+        for mode in RUNNING {
+            let mut sent = Vec::new();
+            enter_mode(mode, true, |request| {
+                sent.push(request.clone());
+                Ok(())
+            })
+            .expect("entered");
+            assert_eq!(
+                sent,
+                [
+                    VendorControlRequest::transceiver_mode(mode),
+                    VendorControlRequest::set_bias_tee(true),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_bias_tee_that_is_off_is_not_asked_for() {
+        let mut sent = Vec::new();
+        enter_mode(TransceiverMode::Receive, false, |request| {
+            sent.push(request.clone());
+            Ok(())
+        })
+        .expect("entered");
+        assert_eq!(
+            sent,
+            [VendorControlRequest::transceiver_mode(
+                TransceiverMode::Receive
+            )]
+        );
+    }
+
+    #[test]
+    fn a_refused_bias_tee_idles_the_radio_and_surfaces() {
+        let mut sent = Vec::new();
+        let refused = enter_mode(TransceiverMode::Receive, true, |request| {
+            sent.push(request.clone());
+            if *request == VendorControlRequest::set_bias_tee(true) {
+                return Err(Error::protocol("set bias tee", "refused"));
+            }
+            Ok(())
+        });
+        assert!(refused.is_err());
+        assert_eq!(
+            sent.last(),
+            Some(&VendorControlRequest::transceiver_mode(
+                TransceiverMode::Off
+            ))
+        );
+    }
 }

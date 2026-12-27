@@ -1,5 +1,10 @@
-import { MutationObserver, type MutationObserverOptions } from "@tanstack/react-query";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  MutationObserver,
+  type MutationObserverOptions,
+  onlineManager,
+  QueryObserver,
+} from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clientEvents, resetEvents } from "./lib/diagnostics";
 import { toaster } from "./lib/toasts";
 import { createQueryClient } from "./Root";
@@ -120,6 +125,22 @@ describe("createQueryClient", () => {
     await run({ mutationFn: () => Promise.reject(new Error("lost")), meta });
 
     expect(shown()).toEqual(["lost"]);
+  });
+});
+
+describe("requests while the browser reports no network", () => {
+  beforeEach(() => onlineManager.setOnline(false));
+  afterEach(() => onlineManager.setOnline(true));
+
+  it("still run, since the server may be on this machine", async () => {
+    expect((await run({ mutationFn: async () => "tuned" })).data).toBe("tuned");
+    const observer = new QueryObserver(createQueryClient(), {
+      queryKey: ["state"],
+      queryFn: async () => "read",
+    });
+    const stop = observer.subscribe(() => undefined);
+    await vi.waitFor(() => expect(observer.getCurrentResult().data).toBe("read"));
+    stop();
   });
 });
 

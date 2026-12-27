@@ -399,7 +399,7 @@ async fn feed_tracks(state: AppState, mut records: broadcast::Receiver<Decoded>)
             Ok(Decoded::Lost(count)) | Err(RecvError::Lagged(count)) => {
                 tracing::warn!(count, "processors missed decoded tracks");
             }
-            Err(RecvError::Closed) => break,
+            Ok(Decoded::End) | Err(RecvError::Closed) => break,
         }
     }
 }

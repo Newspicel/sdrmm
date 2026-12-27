@@ -15,6 +15,7 @@ use sdrmm_decoder::{
     AUDIO_RATE,
     encoder::{Modulator, TxPayload},
 };
+use tokio::sync::watch;
 
 use crate::{
     encoders::EncodedBand, network_export::NetworkExportTap, recording::RecorderTap,
@@ -38,7 +39,7 @@ pub(crate) const HANG: Duration = Duration::from_millis(120);
 const MAX_HELD_AUDIO_S: f64 = 5.0;
 /// A stall longer than this is skipped rather than caught up, and counted.
 const MAX_BEHIND_S: f64 = 1.0;
-const ONE_STREAM_ONLY: &str = "An encoder of several streams feeds a transmitter only";
+pub(super) const ONE_STREAM_ONLY: &str = "An encoder of several streams feeds a transmitter only";
 
 pub(crate) enum Command {
     Payload(TxPayload),
@@ -92,7 +93,58 @@ impl Sink {
 pub(crate) struct EncoderShared {
     pub(crate) produced: AtomicU64,
     pub(crate) skipped: AtomicU64,
+    /// What of `skipped` belongs to earlier bursts and takes, and is no fault of this one.
+    forgiven: AtomicU64,
     pub(crate) error: arc_swap::ArcSwapOption<String>,
+    /// Ticks when what [`Self::fault`] says may have changed.
+    told: watch::Sender<u64>,
+}
+
+impl EncoderShared {
+    pub(crate) fn new(told: watch::Sender<u64>) -> Self {
+        Self {
+            told,
+            ..Self::default()
+        }
+    }
+
+    /// The last refusal, until something is taken again, else how much this burst or take lost.
+    pub(crate) fn fault(&self) -> Option<String> {
+        if let Some(error) = self.error.load_full() {
+            return Some(String::clone(&error));
+        }
+        let forgiven = self.forgiven.load(Ordering::Relaxed);
+        let skipped = self
+            .skipped
+            .load(Ordering::Relaxed)
+            .saturating_sub(forgiven);
+        (skipped > 0).then(|| format!("{skipped} samples skipped"))
+    }
+
+    fn outcome(&self, error: Option<String>) {
+        if self.error.load_full().as_deref() == error.as_ref() {
+            return;
+        }
+        self.error.store(error.map(Arc::new));
+        self.tell();
+    }
+
+    fn skip(&self, samples: u64) {
+        self.skipped.fetch_add(samples, Ordering::Relaxed);
+        self.tell();
+    }
+
+    /// Lets go of the first `total` skipped samples.
+    fn forgive(&self, total: u64) {
+        if self.forgiven.swap(total, Ordering::Relaxed) != total {
+            self.tell();
+        }
+    }
+
+    fn tell(&self) {
+        self.told
+            .send_modify(|count| *count = count.wrapping_add(1));
+    }
 }
 
 pub(crate) struct Run {
@@ -159,32 +211,30 @@ impl Run {
             Command::Attach(sink) => {
                 let kind = sink.kind();
                 if self.streams > 1 && kind.is_some() {
-                    self.shared
-                        .error
-                        .store(Some(Arc::new(ONE_STREAM_ONLY.to_owned())));
+                    self.shared.outcome(Some(ONE_STREAM_ONLY.to_owned()));
                     return;
                 }
                 self.sinks
                     .retain(|held| kind.is_none() || held.kind() != kind);
                 self.sinks.push(sink);
+                if kind.is_some() {
+                    self.shared
+                        .forgive(self.shared.skipped.load(Ordering::Relaxed));
+                }
             }
             Command::Detach(kind) => self.sinks.retain(|held| held.kind() != Some(kind)),
         }
     }
 
     fn submit(&mut self, payload: TxPayload) {
-        match self.tx.submit(payload) {
-            Ok(()) => self.shared.error.store(None),
-            Err(error) => self.shared.error.store(Some(Arc::new(error.to_string()))),
-        }
+        let refused = self.tx.submit(payload).err();
+        self.shared.outcome(refused.map(|error| error.to_string()));
     }
 
     fn hold_audio(&mut self, pcm: &[f32], now: Instant) {
         let limit = (MAX_HELD_AUDIO_S * f64::from(AUDIO_RATE)) as usize;
         if self.held_audio.len() + pcm.len() > limit {
-            self.shared
-                .skipped
-                .fetch_add(pcm.len() as u64, Ordering::Relaxed);
+            self.shared.skip(pcm.len() as u64);
             return;
         }
         self.held_audio.extend_from_slice(pcm);
@@ -234,6 +284,11 @@ impl Run {
         if self.flowing { LEAD_S } else { MESSAGE_LEAD_S }
     }
 
+    /// Whether a hole in the stream loses anything: it is on the air, recorded or exported.
+    fn heeded(&self) -> bool {
+        self.on_air || self.sinks.iter().any(|sink| sink.kind().is_some())
+    }
+
     /// How many samples are due at `now`, skipping past a stall too long to catch up. Silence
     /// runs at real time; a burst runs its lead ahead, so it starts with that much in hand.
     fn due(&mut self, now: Instant) -> usize {
@@ -244,7 +299,9 @@ impl Run {
         if behind as f64 > MAX_BEHIND_S * self.rate {
             let skipped = behind - (lead * self.rate) as u64;
             self.produced += skipped;
-            self.shared.skipped.fetch_add(skipped, Ordering::Relaxed);
+            if self.heeded() {
+                self.shared.skip(skipped);
+            }
         }
         let block = ((BLOCK_S * self.rate) as usize).max(1);
         (due.saturating_sub(self.produced) as usize).min(4 * block)
@@ -253,6 +310,7 @@ impl Run {
     /// Makes what is due at `now` and hands it on. True while it is still catching up.
     fn step(&mut self, now: Instant) -> bool {
         self.release_audio(now);
+        let skipped_before = self.shared.skipped.load(Ordering::Relaxed);
         let want = self.due(now);
         if want == 0 {
             return false;
@@ -269,6 +327,9 @@ impl Run {
         if keyed < want {
             self.flowing = false;
             self.voiced = 0.0;
+        }
+        if keyed > 0 && !self.on_air {
+            self.shared.forgive(skipped_before);
         }
         let keying = keyed == want && !self.on_air;
         self.on_air = keyed == want;

@@ -3,7 +3,7 @@ mod prototype;
 
 use clock::{Clock, FREE_PHASES};
 use num_complex::Complex;
-pub(crate) use prototype::{Prototype, taps_per_phase};
+pub(crate) use prototype::{Prototype, taps_per_phase, upsampling_taps};
 
 use crate::filter::fir::{DelayLine, Isa, StreamFir, plane_interpolated, reversed_branch};
 
@@ -56,6 +56,17 @@ impl FracResampler {
     #[must_use]
     pub fn rejecting(ratio: f64, keep: Option<f64>, attenuation_db: f64) -> Self {
         Self::shaped(ratio, keep, Prototype::Kaiser(attenuation_db))
+    }
+
+    /// A resampler to a higher rate that keeps the band to `edge` of the input rate flat and holds
+    /// every image of it `attenuation_db` down.
+    pub(crate) fn upsampling(ratio: f64, edge: f64, attenuation_db: f64) -> Self {
+        assert!(
+            ratio.is_finite() && ratio > 1.0,
+            "ratio must raise the rate"
+        );
+        let prototype = Prototype::Kaiser(attenuation_db);
+        Self::design(ratio, 0.5, upsampling_taps(edge, prototype), prototype)
     }
 
     fn shaped(ratio: f64, keep: Option<f64>, prototype: Prototype) -> Self {

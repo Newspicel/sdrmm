@@ -95,6 +95,31 @@ fn a_recorder_takes_the_stream_whole_and_a_transmitter_only_the_burst() {
 }
 
 #[test]
+fn audio_a_burst_lost_is_told_until_the_next_burst() {
+    let mut run = run();
+    let start = run.started;
+    run.obey(Command::Payload(TxPayload::Frame(vec![0; 96_000])), start);
+    settle(&mut run, start + TICK);
+    assert_eq!(run.shared.fault(), None);
+
+    let stalled = start + Duration::from_secs(4);
+    settle(&mut run, stalled);
+    assert!(run.shared.fault().is_some(), "the stall went unsaid");
+    let ended = stalled + Duration::from_millis(500);
+    settle(&mut run, ended);
+    settle(&mut run, ended + Duration::from_millis(500));
+    settle(&mut run, ended + Duration::from_millis(1_000));
+    assert!(!run.on_air);
+    assert!(run.shared.fault().is_some(), "it stays until something new");
+
+    let again = ended + Duration::from_millis(1_005);
+    run.obey(Command::Payload(TxPayload::Frame(vec![0; 480])), again);
+    settle(&mut run, again + TICK);
+    assert_eq!(run.shared.fault(), None);
+    assert!(run.shared.skipped.load(Ordering::Relaxed) > 0);
+}
+
+#[test]
 fn held_audio_waits_for_a_prefill_then_flows() {
     let mut run = run();
     let now = run.started;

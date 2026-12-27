@@ -133,6 +133,9 @@ pub(crate) fn settle(state: &AppState) {
             if refusals.outcome([&node.id], ran).is_some() {
                 running.insert(node.id.clone());
             }
+            if let Some(fault) = state.engine.encoder_fault(&node.id) {
+                refusals.refuse(&node.id, fault);
+            }
         }
         state.engine.retain_encoders(&running);
         state.encoders.relink(&state.engine, &resolved, refusals);

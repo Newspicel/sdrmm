@@ -20,7 +20,8 @@ use crate::{
     discovery::{Identity, USB_PREFIX},
     iio::{Client, DEFAULT_PORT, Direction as Way, UsbBus},
     layout::{FREQUENCY, HARDWAREGAIN, Layout, RF_PORT_SELECT, TX_LO, available},
-    lo::{Lo, POWERDOWN, Synths},
+    lo::{POWERDOWN, Synths},
+    oscillators::{Oscillators, follow_external},
     pace::LiveRate,
     rx::{RxRadio, fan_out},
     source::Source,
@@ -38,6 +39,7 @@ mod iio;
 mod iqlink;
 mod layout;
 mod lo;
+mod oscillators;
 mod pace;
 mod readouts;
 mod rx;
@@ -267,19 +269,6 @@ fn synths(client: &Client, front: &Front, layout: &Layout, settings: &DeviceSett
     synths
 }
 
-fn follow_external(synths: &mut Synths, settings: &DeviceSettings) {
-    for extra in &settings.extra {
-        let lo = match extra.name.as_str() {
-            chip::RX_LO_EXTERNAL => Lo::Rx,
-            chip::TX_LO_EXTERNAL => Lo::Tx,
-            _ => continue,
-        };
-        if let Some(external) = extra.value.as_bool() {
-            synths.set_external(lo, external);
-        }
-    }
-}
-
 fn lane_only(stream: u32) -> StreamSettings {
     StreamSettings {
         stream,
@@ -306,8 +295,7 @@ pub struct Ad936xDevice {
     duplex: Arc<Mutex<DuplexState>>,
     capture: Capture<RxRadio>,
     rate: LiveRate,
-    synths: Synths,
-    celsius: Mutex<Option<f64>>,
+    oscillators: Arc<Oscillators>,
 }
 
 impl Ad936xDevice {
@@ -336,9 +324,18 @@ impl Ad936xDevice {
             tx = capabilities.tx_streams,
             "opened an AD936x radio"
         );
-        let mut device = Self {
-            duplex: Arc::new(Mutex::new(DuplexState::new(capabilities.duplex))),
-            client: Arc::new(client),
+        let client = Arc::new(client);
+        let duplex = Arc::new(Mutex::new(DuplexState::new(capabilities.duplex)));
+        let oscillators = Arc::new(Oscillators::new(
+            client.clone(),
+            layout.phy.clone(),
+            duplex.clone(),
+            synths,
+        ));
+        oscillators.execute(Vec::new(), tone::any_on(&settings))?;
+        Ok(Self {
+            duplex,
+            client,
             source,
             identity: Identity::of(&context),
             layout,
@@ -347,39 +344,8 @@ impl Ad936xDevice {
             rate: LiveRate::new(settings.sample_rate),
             settings,
             capture: Capture::new(),
-            synths,
-            celsius: Mutex::new(None),
-        };
-        device.settle_tx()?;
-        Ok(device)
-    }
-
-    fn settle_tx(&mut self) -> Result<(), DeviceError> {
-        self.execute_resolved(Vec::new(), self.tx_wanted(&self.settings.clone()))
-    }
-
-    fn tx_wanted(&self, next: &DeviceSettings) -> bool {
-        tone::any_on(next) || lock(&self.duplex).is_active(Direction::Tx)
-    }
-
-    fn execute_resolved(
-        &mut self,
-        planned: Vec<apply::Write>,
-        tx_wanted: bool,
-    ) -> Result<(), DeviceError> {
-        let now = Instant::now();
-        let celsius = *lock(&self.celsius);
-        let resolved = self.synths.resolve(planned, tx_wanted, now, celsius);
-        match apply::execute(&self.client, &self.layout.phy, &resolved.writes) {
-            Ok(()) => {
-                self.synths.commit(&resolved, now, celsius);
-                Ok(())
-            }
-            Err(e) => {
-                self.synths.forget();
-                Err(e)
-            }
-        }
+            oscillators,
+        })
     }
 
     fn apply_all(&mut self, settings: &DeviceSettings) -> Result<(), DeviceError> {
@@ -405,13 +371,9 @@ impl Ad936xDevice {
             &self.layout,
             &self.settings,
         )?;
-        let tx_wanted = self.tx_wanted(&next);
-        match self.execute_resolved(writes, tx_wanted) {
+        match self.oscillators.execute(writes, tone::any_on(&next)) {
             Ok(()) => {
-                if delta.ppm.is_some() {
-                    self.synths.forget();
-                }
-                follow_external(&mut self.synths, delta);
+                self.oscillators.follow(delta);
                 self.settings = next;
                 Ok(())
             }
@@ -425,10 +387,11 @@ impl Ad936xDevice {
     fn reread(&mut self) {
         let mut held =
             apply::read_settings(&self.client, &self.capabilities, &self.front, &self.layout);
-        if let Some(hz) = self.synths.rx_hz() {
+        if let Some(hz) = self.oscillators.rx_hz() {
             held.center_hz = Some(hz as f64);
         }
         self.settings.merge_from(&held);
+        self.oscillators.set_toned(tone::any_on(&self.settings));
     }
 
     fn follow_band(&mut self) {
@@ -566,7 +529,7 @@ impl SdrDevice for Ad936xDevice {
             }
             _ => None,
         }) {
-            *lock(&self.celsius) = Some(celsius);
+            self.oscillators.set_celsius(celsius);
         }
         Ok(readouts)
     }
@@ -639,21 +602,23 @@ impl SdrDevice for Ad936xDevice {
         let bytes = stream.sample_bytes(lanes);
         let samples = tx::buffer_samples(rate, bytes, rx::buffer_samples(rate, bytes));
         lock(&self.duplex).claim(Direction::Tx)?;
-        if let Err(e) = self.execute_resolved(Vec::new(), true) {
-            lock(&self.duplex).release(Direction::Tx);
-            return Err(e);
-        }
-        match Ad936xTx::open(
-            &self.source,
-            &stream,
-            lanes,
-            samples,
-            rate,
-            self.duplex.clone(),
-        ) {
+        let opened = self
+            .oscillators
+            .execute(Vec::new(), tone::any_on(&self.settings))
+            .and_then(|()| {
+                Ad936xTx::open(
+                    &self.source,
+                    &stream,
+                    lanes,
+                    samples,
+                    rate,
+                    self.oscillators.clone(),
+                )
+            });
+        match opened {
             Ok(stream) => Ok(Box::new(stream)),
             Err(e) => {
-                lock(&self.duplex).release(Direction::Tx);
+                self.oscillators.release_tx();
                 Err(e)
             }
         }
@@ -663,6 +628,12 @@ impl SdrDevice for Ad936xDevice {
 impl Drop for Ad936xDevice {
     fn drop(&mut self) {
         self.capture.stop();
+        let silence = self
+            .front
+            .tones
+            .as_ref()
+            .map_or_else(Vec::new, |tones| tones.silence(&self.settings));
+        self.oscillators.shut_down(&silence);
         self.client.close();
     }
 }

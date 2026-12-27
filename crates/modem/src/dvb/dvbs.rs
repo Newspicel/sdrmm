@@ -161,6 +161,7 @@ impl Default for Dispersal {
 struct Derandomizer {
     prbs: Prbs,
     started: bool,
+    position: usize,
 }
 
 impl Derandomizer {
@@ -168,26 +169,45 @@ impl Derandomizer {
         Self {
             prbs: Prbs::new(crate::dvb::DISPERSAL),
             started: false,
+            position: 0,
         }
     }
 
     fn reset(&mut self) {
         self.prbs.reset();
         self.started = false;
+        self.position = 0;
     }
 
     fn apply(&mut self, packet: &mut [u8; PACKET]) -> bool {
         if packet[0] == INVERTED_SYNC {
-            self.prbs.reset();
             self.started = true;
-        } else if self.started {
-            self.prbs.skip_bytes(1);
-        } else {
+            self.position = 0;
+        } else if !self.started {
             return false;
         }
+        self.pass_sync();
         packet[0] = SYNC;
         self.prbs.apply_bytes(&mut packet[1..]);
         true
+    }
+
+    /// Runs past a packet that was lost, so those after it in its group still line up.
+    fn skip(&mut self) {
+        if self.started {
+            self.pass_sync();
+            self.prbs.skip_bytes(PACKET - 1);
+        }
+    }
+
+    /// The first sync byte of a group restarts the sequence; the others clock it.
+    fn pass_sync(&mut self) {
+        if self.position == 0 {
+            self.prbs.reset();
+        } else {
+            self.prbs.skip_bytes(1);
+        }
+        self.position = (self.position + 1) % GROUP;
     }
 }
 
@@ -653,6 +673,7 @@ impl DvbsDecoder {
         } else {
             self.metrics.packets_bad += 1;
             self.losses += 1;
+            self.derandomizer.skip();
         }
     }
 }
@@ -806,6 +827,34 @@ mod tests {
             );
             assert!(derandomizer.apply(&mut scrambled));
             assert_eq!(scrambled, *packet);
+        }
+    }
+
+    #[test]
+    fn a_lost_packet_leaves_every_other_packet_of_its_group_intact() {
+        let sent = transport(3 * GROUP, 5);
+        let reed_solomon = ReedSolomon::new(GF256_PRIMITIVE, 0, CODEWORD - PACKET);
+        for lost in GROUP..2 * GROUP {
+            let mut dispersal = Dispersal::new();
+            let mut decoder = DvbsDecoder::new(Some(PunctureRate::Half), 250_000.0);
+            let mut received = Vec::new();
+            for (index, packet) in sent.iter().enumerate() {
+                let mut scrambled = *packet;
+                dispersal.scramble(&mut scrambled);
+                let mut codeword = Vec::new();
+                reed_solomon.encode(&scrambled, &mut codeword);
+                if index == lost {
+                    for byte in codeword.iter_mut().step_by(5) {
+                        *byte ^= 0x5A;
+                    }
+                }
+                decoder.codeword.copy_from_slice(&codeword);
+                decoder.finish_codeword(&mut received);
+            }
+            assert_eq!(decoder.metrics.packets_bad, 1, "packet {lost}");
+            let mut expected = sent.clone();
+            expected.remove(lost);
+            assert_eq!(received, expected, "packet {lost}");
         }
     }
 

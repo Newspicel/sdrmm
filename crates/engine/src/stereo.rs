@@ -83,6 +83,7 @@ mod tests {
         PcmBlock {
             start_frame: 0,
             channels,
+            slot: None,
             payload: PcmPayload::Samples(Arc::from(samples)),
         }
     }
@@ -114,6 +115,7 @@ mod tests {
         let silent = PcmBlock {
             start_frame: 0,
             channels: 1,
+            slot: None,
             payload: PcmPayload::Silence(3),
         };
         assert_eq!(shaper.shape(&silent, 1.0), [0.0; 6]);

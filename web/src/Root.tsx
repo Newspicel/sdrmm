@@ -3,11 +3,19 @@ import { type ReactNode, StrictMode } from "react";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { reportMutationError } from "./lib/toasts";
 
+/** Requests go out whatever the browser says of the network: the server is often on this machine. */
 export function createQueryClient(): QueryClient {
   return new QueryClient({
     mutationCache: new MutationCache({ onError: reportMutationError }),
     defaultOptions: {
-      queries: { staleTime: Number.POSITIVE_INFINITY, refetchOnWindowFocus: false, retry: 1 },
+      queries: {
+        staleTime: Number.POSITIVE_INFINITY,
+        refetchOnWindowFocus: false,
+        refetchOnReconnect: true,
+        retry: 1,
+        networkMode: "always",
+      },
+      mutations: { networkMode: "always" },
     },
   });
 }

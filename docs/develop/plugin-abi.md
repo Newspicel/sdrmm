@@ -41,6 +41,8 @@ Returned by `sdrmm_process` (`crates/wire/src/plugin/output.rs`; floats as raw I
 
 `log(level, ptr, len)`, `fir_new(taps_ptr, taps_len, dec)`, `fir_process(h, in, in_len, out, cap)`, `fft_new(len, inv)`, `fft_run(h, ptr, len)`, `resampler_new(ratio)`, `resampler_process(h, in, in_len, out, cap)`, `kernel_drop(h)`. Negative return means refusal.
 
+Limits: `dec` ≤ `taps_len` ≤ 65536, FFT ≤ 2^22 points, ratio 1/1024 to 1024, 2^22 samples and 2^30 tap products per call, 64 kernels and 256 MiB of host memory per instance. `cap` must hold every output sample: `ceil(in_len / dec)` or `ceil(in_len * ratio) + 1`.
+
 ## Complete C example
 
 Tested against the live host in `crates/plugins/tests/c_plugin.rs`:

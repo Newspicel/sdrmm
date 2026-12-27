@@ -91,7 +91,8 @@ pub(crate) fn refused(refusal: &Refusal) -> DeviceError {
     match refusal {
         Refusal::Busy(_) | Refusal::Password(5) => DeviceError::InUse(reason),
         Refusal::Password(_) | Refusal::AppsDenied => DeviceError::PermissionDenied(reason),
-        _ => DeviceError::Disconnected(reason),
+        Refusal::Down => DeviceError::Disconnected(reason),
+        _ => DeviceError::Refused(reason),
     }
 }
 
@@ -207,8 +208,9 @@ mod tests {
             refused(&Refusal::Password(1)),
             DeviceError::PermissionDenied(_)
         ));
+        assert!(matches!(refused(&Refusal::Kicked), DeviceError::Refused(_)));
         assert!(matches!(
-            refused(&Refusal::Kicked),
+            refused(&Refusal::Down),
             DeviceError::Disconnected(_)
         ));
     }

@@ -256,6 +256,37 @@ fn an_old_export_brings_its_login_as_one_account() {
 }
 
 #[test]
+fn an_import_without_the_right_to_make_accounts_only_finds_them() {
+    let store = Store::open(None).expect("store");
+    let import = |mut document: Value| {
+        let logins = LegacyLogins::take(&mut document).existing_only();
+        let export: WorkspaceExport = serde_json::from_value(document).expect("typed");
+        let id = store
+            .import_workspace_with(&export, &[], &logins)
+            .expect("imported");
+        store.workspace(id).expect("read")
+    };
+
+    let refused = import(legacy_export(&store, &json!(TOKEN)));
+
+    assert!(store.accounts().expect("list").is_empty());
+    assert_eq!(account_of(&refused.snapshot, "a"), "");
+    assert_eq!(
+        refused.notices[0].notice,
+        sdrmm_wire::WorkspaceNoticeKind::ClearedAccounts {
+            nodes: vec!["a".to_owned(), "b".to_owned()]
+        }
+    );
+
+    self::import(&store, legacy_export(&store, &json!(TOKEN)));
+    let known = import(legacy_export(&store, &json!(TOKEN)));
+
+    let accounts = store.accounts().expect("list");
+    assert_eq!(account_of(&known.snapshot, "a"), accounts[0].id);
+    assert!(known.notices.is_empty());
+}
+
+#[test]
 fn an_import_never_reads_a_secret_it_names_by_id() {
     let store = Store::open(None).expect("store");
     let held = secrets::insert(&store.hold(), "someone-elses").expect("held");

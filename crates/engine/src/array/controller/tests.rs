@@ -508,6 +508,37 @@ fn a_failed_solve_is_visible_and_retried() {
 }
 
 #[test]
+fn a_check_after_every_attempt_failed_searches_instead_of_locking() {
+    const CHECK_S: u32 = 10;
+    let mut rig = rig(2, config(ArrayCalSource::Off, CHECK_S, 1));
+    let quiet = SolveFailure::LowCoherence {
+        lane: 1,
+        coherence: 0.1,
+    };
+    rig.start(0.0);
+    let mut at = 0.0;
+    for delay in RETRY_DELAYS {
+        let coarse = rig.expect_capture(CaptureKind::Coarse);
+        rig.fail(&coarse, quiet, at);
+        at += delay.as_secs_f64();
+        rig.poll(at);
+    }
+    let last = rig.expect_capture(CaptureKind::Coarse);
+    rig.fail(&last, quiet, at);
+    rig.poll(at + 1.0);
+    assert!(rig.capture().is_none(), "the attempts ran out");
+
+    at += f64::from(CHECK_S);
+    rig.poll(at);
+    let coarse = rig.expect_capture(CaptureKind::Coarse);
+    assert_eq!(rig.status().sync, SyncState::Searching);
+    rig.solve(&coarse, &[0.0, 700.0], at);
+    let solve = rig.expect_capture(CaptureKind::Solve);
+    rig.solve(&solve, &[0.0, 700.25], at);
+    assert_eq!(rig.status().sync, SyncState::Locked);
+}
+
+#[test]
 fn a_fine_failure_escalates_to_coarse_within_the_burst() {
     let mut rig = rig(3, config(ArrayCalSource::Noise, 0, 1));
     rig.lock_up(0.0);
@@ -521,6 +552,41 @@ fn a_fine_failure_escalates_to_coarse_within_the_burst() {
     rig.solve(&solve, &[0.0, 12.25, 20.5], 1.0);
     assert_eq!(rig.engine.noise_calls().last(), Some(&false));
     assert_eq!(rig.status().failure, None);
+}
+
+#[test]
+fn a_feed_swap_that_lands_after_the_resync_still_locks() {
+    let mut settings = config(ArrayCalSource::Off, 0, 1);
+    settings.tier = TierDecision {
+        tier: Coherence::PhaseCoherent,
+        devices: 1,
+        keeps_phase: true,
+        structural_zero_delay: true,
+    };
+    let mut rig = rig(2, settings);
+    rig.start(0.0);
+    rig.command(ControlCommand::Resync { coarse: true }, 1.0);
+    rig.board.set_all_lanes(SyncState::Searching);
+    rig.event(AggregatorEvent::FeedsSwapped);
+    rig.poll(1.1);
+    let status = rig.status();
+    assert_eq!(status.sync, SyncState::Locked);
+    assert!(
+        status
+            .lanes
+            .iter()
+            .all(|lane| lane.sync == SyncState::Locked)
+    );
+
+    rig.board.set_all_lanes(SyncState::Searching);
+    rig.board.lanes[1].set_sync(SyncState::Lost);
+    rig.board.set_sync(SyncState::Lost);
+    rig.event(AggregatorEvent::FeedsSwapped);
+    rig.poll(1.2);
+    let status = rig.status();
+    assert_eq!(status.sync, SyncState::Lost);
+    assert_eq!(status.lanes[0].sync, SyncState::Locked);
+    assert_eq!(status.lanes[1].sync, SyncState::Lost);
 }
 
 #[test]

@@ -52,6 +52,7 @@ fn samples(frames: usize) -> PcmBlock {
     PcmBlock {
         start_frame: 0,
         channels: 1,
+        slot: None,
         payload: PcmPayload::Samples(vec![0.25; frames].into()),
     }
 }
@@ -60,6 +61,7 @@ fn silence(frames: usize) -> PcmBlock {
     PcmBlock {
         start_frame: 0,
         channels: 1,
+        slot: None,
         payload: PcmPayload::Silence(frames),
     }
 }
@@ -183,6 +185,92 @@ fn the_two_slots_of_one_channel_are_two_calls() {
         tracker.record(&record(DvFrameKind::Header, slot));
     }
     assert_eq!(tracker.active(), 2, "the slots merged into one call");
+}
+
+fn on_slot(slot: u8, block: PcmBlock) -> PcmBlock {
+    PcmBlock {
+        slot: Some(slot),
+        ..block
+    }
+}
+
+#[test]
+fn each_slots_call_keeps_only_its_own_audio() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    let calls = Arc::new(Calls::default());
+    let mut tracker = Tracker::new(calls.clone(), Arc::downgrade(&engine));
+    tracker.rebind(framed("dmr"));
+    for slot in [1, 2] {
+        tracker.record(&record(DvFrameKind::Header, slot));
+    }
+    tracker.pcm(1, 2, &on_slot(1, samples(300 * MS)));
+    tracker.pcm(1, 2, &silence(100 * MS));
+    for slot in [1, 2] {
+        tracker.record(&record(DvFrameKind::Terminator, slot));
+    }
+
+    let listed = calls.list();
+    let call = |slot| {
+        listed
+            .iter()
+            .find(|call| call.slot == Some(slot))
+            .expect("the slot's call")
+    };
+    assert!(calls.audio(call(1).id).is_some());
+    assert_eq!(call(1).audio_error, None);
+    assert!(calls.audio(call(2).id).is_none());
+    assert_eq!(call(2).audio_error.as_deref(), Some(COVERED));
+}
+
+#[test]
+fn only_its_own_slots_audio_keeps_a_call_from_ending() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    for (heard, kept) in [(1, 1), (2, 0)] {
+        let mut tracker = Tracker::new(Arc::new(Calls::default()), Arc::downgrade(&engine));
+        tracker.rebind(framed("dmr"));
+        tracker.record(&record(DvFrameKind::Header, 1));
+        for call in tracker.active.values_mut() {
+            call.last_activity = Instant::now()
+                .checked_sub(IDLE_TIMEOUT)
+                .expect("up for a second");
+        }
+        tracker.pcm(1, 2, &on_slot(heard, samples(20 * MS)));
+        tracker.expire_idle();
+        assert_eq!(tracker.active(), kept, "slot {heard} heard");
+    }
+}
+
+#[test]
+fn a_call_heard_after_the_other_slot_keeps_its_place_in_time() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    let calls = Arc::new(Calls::default());
+    let mut tracker = Tracker::new(calls.clone(), Arc::downgrade(&engine));
+    tracker.rebind(framed("dmr"));
+    tracker.record(&record(DvFrameKind::Header, 2));
+    tracker.pcm(1, 2, &on_slot(1, samples(300 * MS)));
+    tracker.pcm(1, 2, &on_slot(2, samples(300 * MS)));
+    tracker.record(&record(DvFrameKind::Terminator, 2));
+
+    let listed = calls.list();
+    assert_eq!(listed[0].audio_error.as_deref(), Some(COVERED));
+    let audio = calls.audio(listed[0].id).expect("audio");
+    let (before, after) = audio[44..].split_at(2 * 2_300);
+    assert!(before.iter().all(|&byte| byte == 0));
+    assert!(after.iter().any(|&byte| byte != 0));
+}
+
+#[test]
+fn the_tail_of_the_call_before_is_no_loss() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    let calls = Arc::new(Calls::default());
+    let mut tracker = Tracker::new(calls.clone(), Arc::downgrade(&engine));
+    tracker.rebind(framed("dmr"));
+    tracker.record(&record(DvFrameKind::Header, 2));
+    tracker.pcm(1, 2, &on_slot(1, samples(20 * MS)));
+    tracker.pcm(1, 2, &on_slot(2, samples(300 * MS)));
+    tracker.record(&record(DvFrameKind::Terminator, 2));
+
+    assert_eq!(calls.list()[0].audio_error, None);
 }
 
 #[test]

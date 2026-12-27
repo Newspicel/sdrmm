@@ -83,6 +83,7 @@ mod speakers;
 mod spectrometers;
 mod speech_models;
 mod star_trackers;
+mod stop;
 mod store;
 mod stream_out;
 mod supervise;
@@ -100,6 +101,7 @@ mod workspace;
 mod ws;
 
 pub use auth::OidcOptions;
+pub use stop::Stopper;
 pub use store::{Store, StoreError};
 
 pub trait NativeShell: Send + Sync + std::fmt::Debug {
@@ -463,7 +465,7 @@ fn start_background(state: &AppState) -> Background {
         rebind::run(kept.clone(), rebind::Saved::active(&kept))
     });
     let kept = state.clone();
-    parts.keep("decoder log", Restart::OnPanic, move || {
+    parts.keep(decoderlog::PART, Restart::OnPanic, move || {
         decoderlog::run(
             kept.decoded.subscribe(),
             Arc::downgrade(&kept.engine),
@@ -502,7 +504,7 @@ fn start_background(state: &AppState) -> Background {
         images::run(kept.clone())
     });
     let kept = state.clone();
-    parts.keep("event outputs", Restart::OnPanic, move || {
+    parts.keep(event_output::PART, Restart::OnPanic, move || {
         event_output::run(
             kept.decoded.subscribe(),
             Arc::downgrade(&kept.engine),
@@ -522,11 +524,17 @@ pub struct ServerHandle {
     pub local_addr: SocketAddr,
     pub scheme: &'static str,
     task: supervise::Owned<std::io::Result<()>>,
+    stopper: Stopper,
     _gate: phones::gate::GateGuard,
     _background: Background,
 }
 
 impl ServerHandle {
+    #[must_use]
+    pub fn stopper(&self) -> Stopper {
+        self.stopper.clone()
+    }
+
     pub async fn join(mut self) -> std::io::Result<()> {
         match (&mut self.task).await {
             Ok(res) => res,
@@ -618,6 +626,7 @@ pub async fn serve(config: Config, engine: Arc<Engine>) -> std::io::Result<Serve
         local_addr,
         scheme,
         task,
+        stopper: Stopper::new(&state),
         _gate: gate,
         _background: background,
     })

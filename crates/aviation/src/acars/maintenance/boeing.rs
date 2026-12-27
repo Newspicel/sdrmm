@@ -244,13 +244,18 @@ fn apm_header(text: &str) -> Option<ApmHeader<'_>> {
 /// `APM     N47569          UAL1385 KIADKLAX011226070620,`.
 fn apm_line(mut c: Cursor<'_>) -> Option<ApmHeader<'_>> {
     c.lit("APM")?;
-    c.greedy(1, usize::MAX, char::is_whitespace, |_, t| {
-        t.greedy(0, usize::MAX, digit, |part, t| {
-            t.greedy(1, usize::MAX, char::is_whitespace, |_, t| {
-                apm_fields(part, t)
-            })
+    let gap = c.run(1, usize::MAX, char::is_whitespace)?;
+    let mut numbered = c;
+    numbered
+        .run(1, usize::MAX, digit)
+        .and_then(|part| {
+            numbered.spaces()?;
+            apm_fields(part, numbered)
         })
-    })
+        .or_else(|| {
+            gap.chars().nth(1)?;
+            apm_fields("", c)
+        })
 }
 
 fn apm_fields<'a>(part: &'a str, mut c: Cursor<'a>) -> Option<ApmHeader<'a>> {

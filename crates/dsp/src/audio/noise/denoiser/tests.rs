@@ -181,6 +181,54 @@ fn denoiser_keeps_a_burst_that_sits_close_to_the_noise() {
         "a weak signal was lost: {before} -> {after}"
     );
 }
+
+/// Hiss that `open` lets through sample by sample, zeros elsewhere.
+fn gated_hiss(len: usize, open: impl Fn(usize) -> bool) -> Vec<f32> {
+    let mut rng = XorShift32(0x73D1_0F29);
+    (0..len)
+        .map(|n| {
+            let hiss = rng.next_f32() * 0.1;
+            if open(n) { hiss } else { 0.0 }
+        })
+        .collect()
+}
+
+fn assert_hiss_is_quiet(input: &[f32], from: usize, len: usize) {
+    let mut denoiser = SpectralDenoiser::new(1.0);
+    let output = run_denoiser(&mut denoiser, input, 960);
+    let latency = denoiser.latency();
+    let before = rms_r(&input[from..from + len]);
+    let after = rms_r(&output[from + latency..from + latency + len]);
+    assert!(
+        after < 0.3 * before,
+        "hiss after silence: {before} -> {after}"
+    );
+}
+
+#[test]
+fn denoiser_stays_on_the_noise_through_digital_silence() {
+    for gap in [48_000, 240_077] {
+        let shut = 96_000..96_000 + gap;
+        let input = gated_hiss(shut.end + 24_000, |n| !shut.contains(&n));
+        assert_hiss_is_quiet(&input, shut.end + 4 * SpectralDenoiser::HOP, 4_800);
+    }
+}
+
+#[test]
+fn denoiser_learns_the_noise_only_once_a_leading_silence_ends() {
+    let input = gated_hiss(96_000, |n| n >= 48_077);
+    assert_hiss_is_quiet(&input, 48_077 + 9_600, 19_200);
+}
+
+#[test]
+fn denoiser_holds_over_a_gate_that_opens_and_shuts_mid_frame() {
+    const OVER: usize = 6_001;
+    let input = gated_hiss(288_000, |n| (n / OVER).is_multiple_of(2));
+    for over in [10, 20, 40] {
+        assert_hiss_is_quiet(&input, over * OVER + 4 * SpectralDenoiser::HOP, 3_600);
+    }
+}
+
 #[test]
 fn denoiser_keeps_ahead_of_the_audio_rate() {
     let input = bursts_in_hiss(60 * RATE as usize);

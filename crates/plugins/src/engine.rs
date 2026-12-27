@@ -22,6 +22,10 @@ pub(crate) const CALL_TIME: Duration = Duration::from_millis(TICK.as_millis() as
 /// a leaking or hostile plugin fails its own allocation instead of taking the host down.
 pub(crate) const MEMORY_LIMIT: usize = 256 << 20;
 
+/// Host memory the native kernels of one plugin instance may claim, their sample buffers
+/// included: a second allowance beside [`MEMORY_LIMIT`], which only counts guest memory.
+pub(crate) const KERNEL_LIMIT: usize = 256 << 20;
+
 /// Table entries one instance may hold, far above what a compiled plugin's function table needs.
 const TABLE_LIMIT: usize = 1 << 20;
 

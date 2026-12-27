@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   changed:
-    name: Changed since the last nightly
+    name: Changed since the last green nightly
     runs-on: ubuntu-24.04
     outputs:
       changed: ${{ steps.changed.outputs.changed }}
@@ -23,7 +23,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          previous="$(gh api "repos/$GITHUB_REPOSITORY/commits/nightly" --jq .sha 2>/dev/null || true)"
+          previous="$(gh api "repos/$GITHUB_REPOSITORY/commits/nightly-tested" --jq .sha 2>/dev/null || true)"
           if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$previous" = "$GITHUB_SHA" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
@@ -117,9 +117,10 @@ jobs:
             xng_fixtures:: xng_vdl2:: xng_hfdl::
           cargo test -p sdrmm-channels --release --lib -- --ignored --nocapture \
             names_the_sigidwiki_library \
-            reproduces_the_itu_reset_vectors_bit_for_bit \
             decodes_two_real_base_stations_off_air \
             separates_real_bases_moved_onto_two_carriers_of_a_wideband_capture
+          cargo test -p sdrmm-codec --release --lib -- --ignored --nocapture \
+            reproduces_the_itu_reset_vectors_bit_for_bit
       - name: Channel measurement sweeps
         run: |
           cargo test -p sdrmm-channels --release --test integration -- --ignored --nocapture \
@@ -127,9 +128,7 @@ jobs:
           cargo test -p sdrmm-channels --release --test integration -- --ignored --nocapture \
             dmr_ambe_gain:: dmr_baseline:: dmr_soft_gain::
           cargo test -p sdrmm-channels --release --lib -- --ignored --nocapture \
-            --skip write_drm_frame_fixtures \
             --skip names_the_sigidwiki_library \
-            --skip reproduces_the_itu_reset_vectors_bit_for_bit \
             --skip decodes_two_real_base_stations_off_air \
             --skip separates_real_bases_moved_onto_two_carriers_of_a_wideband_capture \
             --skip a_gr_nrsc5_hybrid_capture_names_its_station \
@@ -174,7 +173,7 @@ jobs:
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-nextest
-      - run: cargo xtask test
+      - run: cargo xtask test --no-fail-fast
 
   mobile:
     name: Mobile core (ubuntu)
@@ -543,3 +542,33 @@ jobs:
           path: fuzz/artifacts
           if-no-files-found: ignore
           retention-days: 14
+
+  tested:
+    name: Mark the commit as tested
+    if: github.event_name == 'schedule'
+    needs:
+      - etsi
+      - measurements
+      - array-realtime
+      - macos-tests
+      - mobile
+      - nix
+      - desktop
+      - ios
+      - android
+      - image
+      - ios-ui
+      - ios-e2e
+      - android-device
+      - sanitizers
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Move nightly-tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          refs="repos/$GITHUB_REPOSITORY/git/refs"
+          gh api --method PATCH "$refs/tags/nightly-tested" -f sha="$GITHUB_SHA" -F force=true ||
+            gh api --method POST "$refs" -f ref=refs/tags/nightly-tested -f sha="$GITHUB_SHA"

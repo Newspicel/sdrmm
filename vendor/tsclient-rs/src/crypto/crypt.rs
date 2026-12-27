@@ -102,7 +102,7 @@ impl Crypt {
             base64_decode(omega).ok_or_else(|| Error::Teamspeak("invalid omega base64".into()))?;
 
         let server_pub = super::identity::import_public_key(&omega_bytes)?;
-        let shared_secret = self.get_shared_secret(&server_pub);
+        let shared_secret = self.get_shared_secret(&server_pub)?;
 
         self.set_shared_secret(&alpha_bytes, &beta_bytes, &shared_secret)?;
         Ok(())
@@ -222,15 +222,17 @@ impl Crypt {
         eax.decrypt(&nonce, header, ciphertext, tag)
     }
 
-    fn get_shared_secret(&self, server_pub: &[u8; 65]) -> Vec<u8> {
+    fn get_shared_secret(&self, server_pub: &[u8; 65]) -> Result<Vec<u8>, Error> {
         use p256::{PublicKey, SecretKey};
 
-        let secret = SecretKey::from_slice(&self.identity.private_key).unwrap();
-        let pub_key = PublicKey::from_sec1_bytes(server_pub).unwrap();
+        let secret = SecretKey::from_slice(&self.identity.private_key)
+            .map_err(|_| Error::CryptoInit("invalid identity key".into()))?;
+        let pub_key = PublicKey::from_sec1_bytes(server_pub)
+            .map_err(|_| Error::CryptoInit("server key is not on the curve".into()))?;
         let shared_point =
             p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), pub_key.as_affine());
         let raw_secret = shared_point.raw_secret_bytes();
-        Sha1::digest(raw_secret).to_vec()
+        Ok(Sha1::digest(raw_secret).to_vec())
     }
 }
 
@@ -274,6 +276,26 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::crypto::generate_identity;
+
+    #[test]
+    fn a_server_key_off_the_curve_is_an_error() {
+        let mut crypt = Crypt::new(generate_identity(0));
+        assert!(crypt.get_shared_secret(&[4u8; 65]).is_err());
+
+        let omega = crate::crypto::identity::ts_public_key_to_base64(&[1u8; 32], &[1u8; 32]);
+        let alpha = "AQEBAQEBAQEBAQ==";
+        assert!(matches!(
+            crypt.init_crypto(alpha, alpha, &omega),
+            Err(Error::CryptoInit(_))
+        ));
+        assert!(!crypt.crypto_init_complete);
+
+        let server = generate_identity(0);
+        crypt
+            .init_crypto(alpha, alpha, server.public_key_base64())
+            .unwrap();
+        assert!(crypt.crypto_init_complete);
+    }
 
     #[test]
     fn set_shared_secret_validates_alpha_and_beta_lengths() {

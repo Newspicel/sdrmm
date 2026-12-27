@@ -161,7 +161,7 @@ impl Feed {
                     Err(RecvError::Lagged(count)) => {
                         tracing::warn!(count, "transcribers fell behind the decoded events");
                     }
-                    Err(RecvError::Closed) => break,
+                    Ok(Decoded::End) | Err(RecvError::Closed) => break,
                 },
             }
         }

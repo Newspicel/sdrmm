@@ -46,6 +46,31 @@ impl NameList {
     }
 }
 
+/// Names by the slot number a radio stores, which gaps keep apart from list positions.
+#[derive(Clone, Debug, Default)]
+pub struct SlotNames(Vec<Option<String>>);
+
+impl SlotNames {
+    pub fn remember(&mut self, slot: usize, name: &str) {
+        if self.0.len() <= slot {
+            self.0.resize(slot + 1, None);
+        }
+        self.0[slot] = Some(name.to_owned());
+    }
+
+    #[must_use]
+    pub fn name(&self, slot: usize) -> Option<String> {
+        self.0.get(slot).cloned().flatten()
+    }
+
+    /// An empty slot gets a name no entry has, so `fit` reports the lost link.
+    #[must_use]
+    pub fn link(&self, slot: usize, kind: &str) -> String {
+        self.name(slot)
+            .unwrap_or_else(|| format!("Missing {kind} {}", slot.saturating_add(1)))
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
     pub contacts: NameList,
@@ -106,6 +131,17 @@ mod tests {
         assert_eq!(list.name_at(0), Some("Local"));
         assert_eq!(list.name_at(9), None);
         assert_eq!(list.index_of("missing"), None);
+    }
+
+    #[test]
+    fn slot_names_keep_gaps() {
+        let mut names = SlotNames::default();
+        names.remember(2, "C");
+        assert_eq!(names.name(2).as_deref(), Some("C"));
+        assert_eq!(names.name(0), None);
+        assert_eq!(names.name(9), None);
+        assert_eq!(names.link(2, "contact"), "C");
+        assert_eq!(names.link(0, "contact"), "Missing contact 1");
     }
 
     #[test]

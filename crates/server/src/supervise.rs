@@ -424,6 +424,18 @@ impl Supervisor {
         }
     }
 
+    /// Waits for the kept parts in `names` to end, once they were told to.
+    pub(crate) async fn finished(&self, names: &[&str]) {
+        let parts: Vec<Kept> = lock(&self.inner.kept)
+            .extract_if(.., |kept| names.contains(&&*kept.name))
+            .collect();
+        for Kept { name, task } in parts {
+            if let Err(error) = task.await {
+                tracing::warn!(part = %name, %error, "ended before it finished");
+            }
+        }
+    }
+
     /// Keeps `task` and lets go of the kept parts that ended.
     fn hold(&self, name: Cow<'static, str>, task: Owned<()>) {
         let mut kept = lock(&self.inner.kept);

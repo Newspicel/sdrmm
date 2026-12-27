@@ -1221,6 +1221,15 @@ impl Rig {
 }
 
 #[test]
+fn a_feed_swap_is_told_once_its_lanes_search() {
+    let mut rig = rig(2, frame(2));
+    rig.board.set_all_lanes(SyncState::Locked);
+    rig.replug();
+    assert_eq!(rig.status().sync, SyncState::Searching);
+    assert!(rig.events().contains(&AggregatorEvent::FeedsSwapped));
+}
+
+#[test]
 fn a_replug_mid_burst_leaves_no_stale_window_behind() {
     let mut rig = rig(2, frame(2));
     for _ in 0..8 {

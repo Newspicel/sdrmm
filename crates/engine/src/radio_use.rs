@@ -20,6 +20,9 @@ impl Engine {
                 return Ok(());
             }
             let was = std::mem::replace(&mut state.radio_use, wanted);
+            if !wanted.sends() {
+                inner.armings.call_off(ds, None);
+            }
             inner.revision += 1;
             (was, wanted)
         };

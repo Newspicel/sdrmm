@@ -123,6 +123,17 @@ impl Pacer {
         self.playing = ready == due;
     }
 
+    /// Lets go of the audio due while `input_samples` were lost, down to the reserve, so a gap
+    /// a decoder bridges does not leave playback that much later.
+    pub fn skip(&mut self, input_samples: u64) {
+        if !self.playing {
+            return;
+        }
+        let due = (input_samples as f64 * self.frames_per_input) as usize;
+        let spare = self.buffered().saturating_sub(RESERVE_FRAMES);
+        self.fifo.drain(..due.min(spare) * CHANNELS);
+    }
+
     /// Whether playback starts now: the reserve is buffered and the hold has passed.
     fn start(&mut self, input_samples: usize) -> bool {
         if self.buffered() < RESERVE_FRAMES {
@@ -271,6 +282,24 @@ mod tests {
         assert_eq!(pacer.fifo.back(), Some(&0.25));
         pacer.reset();
         assert_eq!(pacer.dropped_frames, 0);
+    }
+
+    #[test]
+    fn bridged_gaps_do_not_pile_up_audio() {
+        let mut pacer = Pacer::new(INPUT_RATE);
+        offer(&mut pacer, 2 * RESERVE_FRAMES);
+        for _ in 0..200 {
+            offer(&mut pacer, 10 * BLOCK_FRAMES);
+            for _ in 0..8 {
+                assert!(released(&mut pacer) > 0);
+            }
+            pacer.skip(2 * BLOCK as u64);
+        }
+        assert_eq!(pacer.dropped_frames, 0);
+        assert!(pacer.buffered() < 3 * RESERVE_FRAMES);
+
+        pacer.skip(u64::MAX);
+        assert_eq!(pacer.buffered(), RESERVE_FRAMES);
     }
 
     #[test]

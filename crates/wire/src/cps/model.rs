@@ -36,6 +36,9 @@ pub struct RadioFeatures {
     pub dcs_tones: bool,
     pub talkaround: bool,
     pub named_radio_ids: bool,
+    pub receive_only: bool,
+    /// Without it, names hold Latin-1 only.
+    pub unicode_names: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

@@ -124,8 +124,9 @@ impl Follower {
         }
     }
 
-    pub(super) fn retune_drifted(&mut self, engine: &Engine) {
+    pub(super) fn retune_drifted(&mut self, engine: &Engine) -> bool {
         let state = engine.snapshot();
+        let mut retuned = false;
         let receivers: Vec<(u32, u32, u64)> = self
             .controls
             .values()
@@ -158,6 +159,7 @@ impl Follower {
             };
             match engine.patch_channel(device_set, channel, settings) {
                 Ok(()) => {
+                    retuned = true;
                     self.unreachable.remove(&(device_set, channel));
                 }
                 Err(error) => {
@@ -173,6 +175,7 @@ impl Follower {
                 }
             }
         }
+        retuned
     }
 }
 

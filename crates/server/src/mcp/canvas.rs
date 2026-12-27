@@ -38,7 +38,7 @@ pub(super) fn edit<T>(
         .retain(|slot| graph.node(&slot.node).is_some());
     snapshot
         .graph
-        .validate_against(&state.engine.channel_types())
+        .validate_beside(&state.engine.channel_types(), &[&before])
         .map_err(|err| AppError::bad_request(err.to_string()))?;
     let after = snapshot.graph.clone();
     let update = UpdateWorkspaceRequest {

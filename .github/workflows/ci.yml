@@ -155,6 +155,9 @@ jobs:
         with:
           cache: ubuntu
           save: false
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-nextest
       - name: FFT
         env:
           SDRMM_REQUIRE_GPU_FFT_TEST: "1"
@@ -162,11 +165,11 @@ jobs:
           cargo test -p sdrmm-engine --all-features
           --lib spectrum::tests::gpu_matches_cpu_when_a_hardware_adapter_is_available
           -- --ignored --exact
-      - name: Radar
+      - name: Kernels
         run: >
-          cargo test -p sdrmm-engine --all-features
-          --lib gpu::caf::tests::radar_matches_cpu_across_tiles_and_fractional_doppler
-          -- --ignored --exact
+          cargo nextest run -p sdrmm-engine --all-features
+          --lib --run-ignored only
+          gpu::caf gpu::fft gpu::spectrum
 
   c-plugin:
     name: C plugin (ubuntu)
@@ -190,6 +193,17 @@ jobs:
           tar -xJf "${name}.tar.xz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/${name}" >> "$GITHUB_PATH"
       - run: cargo test -p sdrmm-plugins --test c_plugin -- --ignored
+
+  vendored:
+    name: Vendored TeamSpeak client (ubuntu)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rust
+        with:
+          cache: ubuntu
+          save: false
+      - run: cargo test --manifest-path vendor/tsclient-rs/Cargo.toml
 
   simd:
     name: x86 SIMD kernels under SDE (ubuntu)

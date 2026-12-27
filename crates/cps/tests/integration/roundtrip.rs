@@ -241,6 +241,146 @@ fn the_anytone_report_flags_the_one_field_no_radio_has_confirmed() {
     );
 }
 
+fn erase(image: &mut Image, addr: u32, len: usize) {
+    image.get_mut(addr, len).expect("a written slot").fill(0xff);
+}
+
+#[test]
+fn anytone_links_follow_slots_across_gaps() {
+    let model = models().get("anytone-d890uv").expect("D890UV");
+    let mut source = sample();
+    let ChannelMode::Dmr(dmr) = &mut source.channels[1].mode else {
+        panic!("the second channel is DMR");
+    };
+    dmr.contact = Some("Worldwide".to_owned());
+    let mut second = source.channels[1].clone();
+    second.name = "Second".to_owned();
+    let ChannelMode::Dmr(dmr) = &mut second.mode else {
+        panic!("a clone stays DMR");
+    };
+    dmr.contact = Some("Austria".to_owned());
+    source.channels.push(second);
+    source.channels.swap(0, 1);
+    source.channels.swap(1, 2);
+    source.zones[0].channels_a = vec!["Calling".to_owned(), "Second".to_owned()];
+    source.scan_lists[0].channels = vec!["OE1XUU".to_owned(), "Second".to_owned()];
+    source.scan_lists[0].secondary = Some(ScanTarget::Channel {
+        name: "OE1XUU".to_owned(),
+    });
+    let mut image = model.blank_image();
+    model.encode(&source, &mut image).expect("encode");
+    erase(&mut image, 0x03a0_0000, 0xc8);
+    erase(&mut image, 0x0100_0080, 0x80);
+
+    let decoded = model.decode(&image).expect("decode");
+    let names: Vec<_> = decoded.channels.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["OE1XDS DMR", "OE1XUU", "Second"]);
+    let contact = |index: usize| match &decoded.channels[index].mode {
+        ChannelMode::Dmr(dmr) => dmr.contact.clone(),
+        ChannelMode::Fm(_) => None,
+    };
+    assert_eq!(contact(0).as_deref(), Some("Worldwide"));
+    assert_eq!(contact(2).as_deref(), Some("Missing contact 1"));
+    assert_eq!(
+        decoded.group_lists[0].contacts,
+        ["Missing contact 1", "Worldwide"]
+    );
+    assert_eq!(decoded.zones[0].channels_a, ["Missing channel 2", "Second"]);
+    assert_eq!(decoded.scan_lists[0].channels, ["OE1XUU", "Second"]);
+    assert_eq!(
+        decoded.scan_lists[0].secondary,
+        source.scan_lists[0].secondary
+    );
+
+    let report = model.encode(&decoded, &mut image).expect("re-encode");
+    assert!(report.issues.iter().any(|issue| {
+        issue.item.as_deref() == Some("Second") && issue.field.as_deref() == Some("contact")
+    }));
+    let again = model.decode(&image).expect("decode");
+    assert_eq!(again.group_lists[0].contacts, ["Worldwide"]);
+    assert_eq!(again.zones[0].channels_a, ["Second"]);
+}
+
+#[test]
+fn an_anytone_channel_moved_into_a_gap_keeps_its_unknown_settings() {
+    const UNKNOWN: u32 = 0x30;
+    let model = models().get("anytone-d890uv").expect("D890UV");
+    let mut image = model.blank_image();
+    model.encode(&sample(), &mut image).expect("encode");
+    let at = |index: u32| 0x0100_0000 + index * 0x80 + UNKNOWN;
+    for (index, marker) in [(0, 0x11), (1, 0x22), (2, 0x33)] {
+        image.get_mut(at(index), 1).expect("a channel")[0] = marker;
+    }
+    erase(&mut image, 0x0100_0080, 0x80);
+
+    let mut read = model.decode(&image).expect("decode");
+    let mut added = read.channels[0].clone();
+    added.name = "New".to_owned();
+    read.channels.push(added);
+    model.encode(&read, &mut image).expect("re-encode");
+    let marker = |index: u32| image.get(at(index), 1).expect("a channel")[0];
+    assert_eq!([marker(0), marker(1), marker(2)], [0x11, 0x33, 0]);
+}
+
+#[test]
+fn an_anytone_reads_every_entry_that_points_at_another() {
+    let model = models().get("anytone-d890uv").expect("D890UV");
+    for region in model.regions() {
+        let points = !matches!(region.name, "radio IDs" | "primary radio ID" | "contacts");
+        assert!(
+            !points || region.kind == sdrmm_cps::RegionKind::Fixed,
+            "{}",
+            region.name
+        );
+    }
+}
+
+#[test]
+fn anytone_radio_id_and_list_links_follow_slots_across_gaps() {
+    let model = models().get("anytone-d890uv").expect("D890UV");
+    let mut source = sample();
+    source.radio_ids.push(RadioId {
+        name: "Club".to_owned(),
+        number: 2_628_002,
+    });
+    source.settings.default_radio_id = Some("Club".to_owned());
+    source.group_lists.push(GroupList {
+        name: "Second".to_owned(),
+        contacts: vec!["Austria".to_owned()],
+    });
+    source.scan_lists.push(ScanList {
+        name: "Second scan".to_owned(),
+        ..ScanList::default()
+    });
+    source.channels[1].scan_list = Some("Second scan".to_owned());
+    let ChannelMode::Dmr(dmr) = &mut source.channels[1].mode else {
+        panic!("the second channel is DMR");
+    };
+    dmr.radio_id = Some("Club".to_owned());
+    dmr.group_list = Some("Second".to_owned());
+    let mut image = model.blank_image();
+    model.encode(&source, &mut image).expect("encode");
+    erase(&mut image, 0x0368_0000, 0x40);
+    erase(&mut image, 0x0378_0000, 0x200);
+    erase(&mut image, 0x0210_0000, 0x200);
+
+    let decoded = model.decode(&image).expect("decode");
+    assert_eq!(decoded.radio_ids.len(), 1);
+    assert_eq!(decoded.channels[1], source.channels[1]);
+}
+
+#[test]
+fn a_receive_only_channel_is_reported_when_the_radio_would_unlock_it() {
+    let model = models().get("anytone-d890uv").expect("D890UV");
+    let mut source = sample();
+    source.channels[2].rx_only = true;
+    let mut image = model.blank_image();
+    let report = model.encode(&source, &mut image).expect("encode");
+    assert!(report.issues.iter().any(|issue| {
+        issue.item.as_deref() == Some("Calling") && issue.field.as_deref() == Some("rx_only")
+    }));
+}
+
 #[test]
 fn an_empty_image_decodes_to_an_empty_codeplug_rather_than_failing() {
     for model in models().iter() {

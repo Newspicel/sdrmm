@@ -142,6 +142,10 @@ impl Client {
         }
     }
 
+    pub(crate) fn is_broken(&self) -> bool {
+        lock(&self.link).as_ref().is_none_or(Link::is_broken)
+    }
+
     /// Runs one exchange on a link in step with the radio. A broken link is dropped before the
     /// next one is dialled, so a usb pipe it held is free for its replacement.
     fn exchange<T>(

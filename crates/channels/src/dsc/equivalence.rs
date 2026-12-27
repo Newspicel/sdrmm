@@ -130,6 +130,15 @@ fn modulators_agree() {
     }
 }
 
+/// Drops the numeric place, which xng does not read.
+fn without_place(mut call: serde_json::Value) -> serde_json::Value {
+    if let Some(fields) = call.as_object_mut() {
+        fields.remove("lat");
+        fields.remove("lon");
+    }
+    call
+}
+
 #[test]
 fn symbol_layer_matches_xng() {
     for call in CALLS {
@@ -138,7 +147,9 @@ fn symbol_layer_matches_xng() {
             if let Some(index) = erased {
                 symbols[index] = -1;
             }
-            let ours = serde_json::to_value(super::message::decode(&symbols)).ok();
+            let ours = serde_json::to_value(super::message::decode(&symbols))
+                .ok()
+                .map(without_place);
             let theirs = serde_json::to_value(xng_mode_dsc::decode(&symbols)).ok();
             assert_eq!(ours, theirs, "{symbols:?}");
         }
@@ -147,11 +158,11 @@ fn symbol_layer_matches_xng() {
 
 fn essence(message: &DataLinkMessage) -> serde_json::Value {
     let mut details = message.details.clone();
-    if let Some(inner) = details
-        .get_mut("details")
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        inner.remove("symbols");
+    if let Some(inner) = details.get_mut("details") {
+        *inner = without_place(inner.take());
+        if let Some(fields) = inner.as_object_mut() {
+            fields.remove("symbols");
+        }
     }
     serde_json::json!([
         message.message_type,

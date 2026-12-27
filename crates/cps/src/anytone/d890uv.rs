@@ -1,4 +1,7 @@
-use std::sync::OnceLock;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::OnceLock,
+};
 
 use sdrmm_wire::cps::{
     Bandwidth, ChannelKind, ChannelMode, Codeplug, CodeplugMeta, Contact, ContactKind,
@@ -14,7 +17,7 @@ use crate::{
         get_bcd8_be, get_u8, get_u16_le, is_blank, is_erased, read_utf16, set_bcd8_be, set_u8,
         set_u16_le, write_utf16,
     },
-    catalog::{Catalog, UniqueNames},
+    catalog::{Catalog, SlotNames, UniqueNames},
     convert::fit,
 };
 
@@ -70,6 +73,8 @@ fn channel_address(index: u32) -> u32 {
         + (index % CHANNELS_PER_BANK) * CHANNEL_SIZE
 }
 
+/// Everything that points at another entry by index is read whole: one missed behind a gap would
+/// keep pointing at whatever a write moves into that place.
 fn regions() -> &'static [Region] {
     static ALL: OnceLock<Vec<Region>> = OnceLock::new();
     ALL.get_or_init(|| {
@@ -89,42 +94,24 @@ fn regions() -> &'static [Region] {
                 CONTACT_SIZE,
                 EMPTY_RUN,
             ),
-            Region::sparse(
+            Region::fixed(
                 "group lists",
                 GROUP_LISTS,
                 NUM_GROUP_LISTS * BETWEEN_GROUP_LISTS,
-                BETWEEN_GROUP_LISTS,
-                EMPTY_RUN,
             ),
-            Region::sparse(
-                "zone names",
-                ZONE_NAMES,
-                NUM_ZONES * BETWEEN_ZONE_NAMES,
-                BETWEEN_ZONE_NAMES,
-                EMPTY_RUN,
-            ),
-            Region::sparse(
-                "zone channels",
-                ZONE_CHANNELS,
-                NUM_ZONES * BETWEEN_ZONES,
-                BETWEEN_ZONES,
-                EMPTY_RUN,
-            ),
-            Region::sparse(
+            Region::fixed("zone names", ZONE_NAMES, NUM_ZONES * BETWEEN_ZONE_NAMES),
+            Region::fixed("zone channels", ZONE_CHANNELS, NUM_ZONES * BETWEEN_ZONES),
+            Region::fixed(
                 "scan lists",
                 SCAN_LISTS,
                 NUM_SCAN_LISTS * BETWEEN_SCAN_LISTS,
-                BETWEEN_SCAN_LISTS,
-                EMPTY_RUN,
             ),
         ];
         all.extend((0..NUM_CHANNELS / CHANNELS_PER_BANK).map(|bank| {
-            Region::sparse(
+            Region::fixed(
                 "channels",
                 CHANNEL_BANKS + bank * BETWEEN_CHANNEL_BANKS,
                 CHANNELS_PER_BANK * CHANNEL_SIZE,
-                CHANNEL_SIZE,
-                EMPTY_RUN,
             )
         }));
         all
@@ -168,6 +155,8 @@ pub fn limits() -> RadioLimits {
             dcs_tones: true,
             talkaround: true,
             named_radio_ids: true,
+            receive_only: false,
+            unicode_names: true,
         },
     }
 }
@@ -207,14 +196,18 @@ impl RadioModel for D890Uv {
             source_model: Some(MODEL_ID.to_owned()),
             ..CodeplugMeta::default()
         };
-        decode_radio_ids(image, &mut codeplug);
-        decode_contacts(image, &mut codeplug);
-        decode_group_lists(image, &Catalog::of(&codeplug), &mut codeplug);
-        decode_scan_list_names(image, &mut codeplug);
-        decode_channels(image, &Catalog::of(&codeplug), &mut codeplug);
-        let catalog = Catalog::of(&codeplug);
-        decode_zones(image, &catalog, &mut codeplug);
-        link_scan_lists(image, &catalog, &mut codeplug);
+        let radio_ids = decode_radio_ids(image, &mut codeplug);
+        let contacts = decode_contacts(image, &mut codeplug);
+        let group_lists = decode_group_lists(image, &contacts, &mut codeplug);
+        let links = channel::Links {
+            radio_ids,
+            contacts,
+            group_lists,
+            scan_lists: decode_scan_list_names(image, &mut codeplug),
+        };
+        let channels = decode_channels(image, &links, &mut codeplug);
+        decode_zones(image, &channels, &mut codeplug);
+        link_scan_lists(image, &channels, &mut codeplug);
         Ok(codeplug)
     }
 
@@ -306,8 +299,9 @@ fn slot_mut(image: &mut Image, addr: u32, len: u32) -> Result<&mut [u8], CpsErro
         })
 }
 
-fn decode_radio_ids(image: &Image, codeplug: &mut Codeplug) {
+fn decode_radio_ids(image: &Image, codeplug: &mut Codeplug) -> SlotNames {
     let mut names = UniqueNames::default();
+    let mut slots = SlotNames::default();
     for index in 0..NUM_RADIO_IDS {
         let Some(data) = slot(image, RADIO_IDS + index * RADIO_ID_SIZE, RADIO_ID_SIZE) else {
             break;
@@ -320,11 +314,15 @@ fn decode_radio_ids(image: &Image, codeplug: &mut Codeplug) {
         if number == 0 || number > 0x00ff_ffff || name.is_empty() {
             continue;
         }
-        codeplug.radio_ids.push(RadioId {
-            name: names.claim(&name, "Radio ID"),
-            number,
-        });
+        let name = names.claim(&name, "Radio ID");
+        slots.remember(index as usize, &name);
+        codeplug.radio_ids.push(RadioId { name, number });
     }
+    decode_primary_radio_id(image, &mut names, codeplug);
+    slots
+}
+
+fn decode_primary_radio_id(image: &Image, names: &mut UniqueNames, codeplug: &mut Codeplug) {
     let Some(data) = slot(image, PRIMARY_RADIO_ID, RADIO_ID_SIZE) else {
         return;
     };
@@ -415,8 +413,9 @@ fn contact_raw(kind: ContactKind) -> u8 {
     }
 }
 
-fn decode_contacts(image: &Image, codeplug: &mut Codeplug) {
+fn decode_contacts(image: &Image, codeplug: &mut Codeplug) -> SlotNames {
     let mut names = UniqueNames::default();
+    let mut slots = SlotNames::default();
     for index in 0..NUM_CONTACTS {
         let Some(data) = slot(image, CONTACTS + index * CONTACT_SIZE, CONTACT_SIZE) else {
             break;
@@ -429,13 +428,16 @@ fn decode_contacts(image: &Image, codeplug: &mut Codeplug) {
         if get_u8(data, 0) > 2 || number == 0 || number > 0x00ff_ffff || name.is_empty() {
             continue;
         }
+        let name = names.claim(&name, "Contact");
+        slots.remember(index as usize, &name);
         codeplug.contacts.push(Contact {
-            name: names.claim(&name, "Contact"),
+            name,
             kind: contact_kind(get_u8(data, 0)),
             number,
             ring: get_u8(data, 0x0001) == 2,
         });
     }
+    slots
 }
 
 fn encode_contacts(image: &mut Image, codeplug: &Codeplug) -> Result<(), CpsError> {
@@ -477,8 +479,9 @@ fn group_list_name(data: &[u8]) -> String {
     String::from_utf16_lossy(&units).trim().to_owned()
 }
 
-fn decode_group_lists(image: &Image, catalog: &Catalog, codeplug: &mut Codeplug) {
+fn decode_group_lists(image: &Image, contacts: &SlotNames, codeplug: &mut Codeplug) -> SlotNames {
     let mut names = UniqueNames::default();
+    let mut slots = SlotNames::default();
     for index in 0..NUM_GROUP_LISTS {
         let Some(data) = slot(
             image,
@@ -497,14 +500,13 @@ fn decode_group_lists(image: &Image, catalog: &Catalog, codeplug: &mut Codeplug)
         let contacts = (0..GROUP_LIST_MEMBERS)
             .map(|member| get_u16_le(data, member as usize * 4))
             .filter(|member| *member != NO_INDEX16)
-            .filter_map(|member| catalog.contacts.name_at(u32::from(member)))
-            .map(str::to_owned)
+            .map(|member| contacts.link(usize::from(member), "contact"))
             .collect();
-        codeplug.group_lists.push(GroupList {
-            name: names.claim(&name, "Group list"),
-            contacts,
-        });
+        let name = names.claim(&name, "Group list");
+        slots.remember(index as usize, &name);
+        codeplug.group_lists.push(GroupList { name, contacts });
     }
+    slots
 }
 
 fn encode_group_lists(
@@ -563,7 +565,7 @@ fn encode_group_lists(
     Ok(())
 }
 
-fn decode_zones(image: &Image, catalog: &Catalog, codeplug: &mut Codeplug) {
+fn decode_zones(image: &Image, slots: &SlotNames, codeplug: &mut Codeplug) {
     let mut names = UniqueNames::default();
     for index in 0..NUM_ZONES {
         let Some(name_data) = slot(
@@ -582,8 +584,7 @@ fn decode_zones(image: &Image, catalog: &Catalog, codeplug: &mut Codeplug) {
                 (0..CHANNELS_PER_ZONE)
                     .map(|member| get_u16_le(data, member as usize * 2))
                     .filter(|member| *member != NO_INDEX16)
-                    .filter_map(|member| catalog.channels.name_at(u32::from(member)))
-                    .map(str::to_owned)
+                    .map(|member| slots.link(usize::from(member), "channel"))
                     .collect()
             });
         codeplug.zones.push(Zone {
@@ -661,16 +662,13 @@ fn scan_revert_to(revert: ScanRevert) -> u8 {
     }
 }
 
-fn scan_target(raw: u16, catalog: &Catalog) -> Option<ScanTarget> {
+fn scan_target(raw: u16, channels: &SlotNames) -> Option<ScanTarget> {
     match raw {
         NO_INDEX16 => None,
         0 => Some(ScanTarget::Selected),
-        other => catalog
-            .channels
-            .name_at(u32::from(other - 1))
-            .map(|name| ScanTarget::Channel {
-                name: name.to_owned(),
-            }),
+        other => Some(ScanTarget::Channel {
+            name: channels.link(usize::from(other - 1), "channel"),
+        }),
     }
 }
 
@@ -686,8 +684,9 @@ fn scan_target_raw(target: Option<&ScanTarget>, catalog: &Catalog) -> u16 {
     }
 }
 
-fn decode_scan_list_names(image: &Image, codeplug: &mut Codeplug) {
+fn decode_scan_list_names(image: &Image, codeplug: &mut Codeplug) -> SlotNames {
     let mut names = UniqueNames::default();
+    let mut slots = SlotNames::default();
     for index in 0..NUM_SCAN_LISTS {
         let Some(data) = slot(
             image,
@@ -703,17 +702,20 @@ fn decode_scan_list_names(image: &Image, codeplug: &mut Codeplug) {
         if name.is_empty() {
             continue;
         }
+        let name = names.claim(&name, "Scan list");
+        slots.remember(index as usize, &name);
         codeplug.scan_lists.push(ScanList {
-            name: names.claim(&name, "Scan list"),
+            name,
             revert: scan_revert_from(get_u8(data, SCAN_REVERT_AT)),
             dwell_ms: Some(u32::from(get_u16_le(data, 0x000c)) * 100),
             hang_ms: Some(u32::from(get_u16_le(data, 0x000a)) * 100),
             ..ScanList::default()
         });
     }
+    slots
 }
 
-fn link_scan_lists(image: &Image, catalog: &Catalog, codeplug: &mut Codeplug) {
+fn link_scan_lists(image: &Image, channels: &SlotNames, codeplug: &mut Codeplug) {
     let mut position = 0usize;
     for index in 0..NUM_SCAN_LISTS {
         let Some(data) = slot(
@@ -734,14 +736,13 @@ fn link_scan_lists(image: &Image, catalog: &Catalog, codeplug: &mut Codeplug) {
         list.channels = (0..SCAN_LIST_MEMBERS)
             .map(|member| get_u16_le(data, SCAN_MEMBERS_AT + member as usize * 2))
             .filter(|member| *member != NO_INDEX16)
-            .filter_map(|member| catalog.channels.name_at(u32::from(member)))
-            .map(str::to_owned)
+            .map(|member| channels.link(usize::from(member), "channel"))
             .collect();
         list.primary = (priority == 1 || priority == 3)
-            .then(|| scan_target(get_u16_le(data, 0x0002), catalog))
+            .then(|| scan_target(get_u16_le(data, 0x0002), channels))
             .flatten();
         list.secondary = (priority == 2 || priority == 3)
-            .then(|| scan_target(get_u16_le(data, 0x0004), catalog))
+            .then(|| scan_target(get_u16_le(data, 0x0004), channels))
             .flatten();
     }
 }
@@ -802,14 +803,64 @@ fn encode_scan_lists(
     Ok(())
 }
 
-fn decode_channels(image: &Image, catalog: &Catalog, codeplug: &mut Codeplug) {
+fn decode_channels(image: &Image, links: &channel::Links, codeplug: &mut Codeplug) -> SlotNames {
     let mut names = UniqueNames::default();
+    let mut slots = SlotNames::default();
     for index in 0..NUM_CHANNELS {
         let Some(data) = slot(image, channel_address(index), CHANNEL_SIZE) else {
             continue;
         };
-        if let Some(decoded) = channel::decode(data, catalog, &mut names) {
+        if let Some(decoded) = channel::decode(data, links, &mut names) {
+            slots.remember(index as usize, &decoded.name);
             codeplug.channels.push(decoded);
+        }
+    }
+    slots
+}
+
+/// The channel records a radio holds, by the name each decodes to, so the settings this build
+/// does not know move with their channel when a write closes a gap.
+struct StoredChannels<'a> {
+    records: HashMap<String, Vec<u8>>,
+    names: SlotNames,
+    wanted: HashSet<&'a str>,
+}
+
+impl<'a> StoredChannels<'a> {
+    fn of(image: &Image, codeplug: &'a Codeplug) -> Self {
+        let mut names = UniqueNames::default();
+        let mut stored = Self {
+            records: HashMap::new(),
+            names: SlotNames::default(),
+            wanted: codeplug
+                .channels
+                .iter()
+                .map(|item| item.name.as_str())
+                .collect(),
+        };
+        let links = channel::Links::default();
+        for index in 0..NUM_CHANNELS {
+            let Some(data) = slot(image, channel_address(index), CHANNEL_SIZE) else {
+                continue;
+            };
+            if let Some(decoded) = channel::decode(data, &links, &mut names) {
+                stored.names.remember(index as usize, &decoded.name);
+                stored.records.insert(decoded.name, data.to_vec());
+            }
+        }
+        stored
+    }
+
+    /// Fills `data` with what `name` held before. A new name keeps what the slot at `index`
+    /// holds, unless that belongs to a channel written elsewhere.
+    fn restore(&self, name: &str, index: usize, data: &mut [u8]) {
+        if let Some(record) = self.records.get(name) {
+            data.copy_from_slice(record);
+            return;
+        }
+        let held = self.names.name(index);
+        if held.is_some_and(|held| self.wanted.contains(held.as_str())) {
+            data.fill(0);
         }
     }
 }
@@ -819,6 +870,7 @@ fn encode_channels(
     catalog: &Catalog,
     codeplug: &Codeplug,
 ) -> Result<(), CpsError> {
+    let stored = StoredChannels::of(image, codeplug);
     for index in 0..NUM_CHANNELS {
         let addr = channel_address(index);
         if !touched(
@@ -836,6 +888,7 @@ fn encode_channels(
             clear(data);
             continue;
         };
+        stored.restore(&item.name, index as usize, data);
         prepare(data);
         channel::encode(data, &item, catalog);
     }

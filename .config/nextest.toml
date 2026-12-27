@@ -27,7 +27,7 @@ filter = 'binary_id(sdrmm-engine::integration) & test(/^transmit::/)'
 threads-required = "num-test-threads"
 
 [[profile.default.overrides]]
-filter = '(binary_id(sdrmm-engine::integration) & test(/^array_/)) | (binary_id(sdrmm-engine) & test(=array::radar::tests::push_never_allocates_or_blocks))'
+filter = '(binary_id(sdrmm-engine::integration) & test(/^array_/)) | (binary_id(sdrmm-array) & test(=passive_radar::runner::tests::push_never_allocates_or_blocks))'
 threads-required = "num-test-threads"
 
 [[profile.default.overrides]]

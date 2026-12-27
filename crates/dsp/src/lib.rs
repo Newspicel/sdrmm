@@ -66,7 +66,7 @@ pub use filter::iir::{
     Biquad, ComplexOnePole, DcBlocker, Deemphasis, Highpass, IqDcBlocker, Preemphasis, Svf,
     SvfShape, deemphasis_gain, one_pole_coeff,
 };
-pub use filter::interp::{CubicInterpolator, Interpolator, RealInterpolator};
+pub use filter::interp::{Interpolator, RealInterpolator};
 pub use filter::real_resamp::RealResampler;
 pub use filter::resamp::{FixedRatio, FracResampler};
 pub use filter::sample_fir::SampleFir;

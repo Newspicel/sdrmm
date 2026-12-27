@@ -6,8 +6,8 @@ use std::{
 
 use sdrmm_engine::Engine;
 use sdrmm_wire::{
-    ChannelDescriptor, DeviceInfo, NodeBody, NodeProblem, PatchGraph, ProblemSource, ResolveCtx,
-    ResolvedPatch, ServerEvent, StateScope, StateSnapshot, patch::resolve,
+    ChannelDescriptor, DeviceInfo, NodeBody, NodeProblem, PatchGraph, ProblemSource, RefusedEdge,
+    ResolveCtx, ResolvedPatch, ServerEvent, StateScope, StateSnapshot, patch::resolve,
 };
 use tokio::sync::{
     broadcast::{Receiver, error::TryRecvError},
@@ -55,6 +55,8 @@ pub(crate) struct ResolvedHub {
     followed: watch::Sender<HashMap<&'static str, Arc<Resolved>>>,
     descriptors: Vec<ChannelDescriptor>,
     loaded: Mutex<Option<Loaded>>,
+    /// The refused wires last logged, and the workspace they are in.
+    warned: Mutex<(i64, Vec<RefusedEdge>)>,
     runs: Arc<RunGate>,
 }
 
@@ -71,6 +73,7 @@ impl ResolvedHub {
             followed: watch::channel(HashMap::new()).0,
             descriptors,
             loaded: Mutex::new(None),
+            warned: Mutex::default(),
             runs: Arc::default(),
         }
     }
@@ -157,19 +160,31 @@ impl ResolvedHub {
             live: Some(live),
         };
         let (mut patch, refused) = resolve::compile_draft(graph, &ctx);
-        for wire in &refused {
-            tracing::warn!(
-                from = %wire.edge.from.node,
-                to = %wire.edge.to.node,
-                reason = %wire.reason,
-                workspace = loaded.workspace,
-                "the active workspace holds a refused wire"
-            );
-        }
+        self.warn_once(loaded.workspace, refused);
         let problems = resolve::bind(&mut patch, graph, live, attached);
         patch.workspace = Some(loaded.workspace);
         patch.revision = loaded.revision;
         (patch, problems)
+    }
+
+    /// Logs the refused wires when they differ from the last ones logged. True if they did.
+    fn warn_once(&self, workspace: i64, refused: Vec<RefusedEdge>) -> bool {
+        let mut warned = self.warned.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = (workspace, refused);
+        if *warned == found {
+            return false;
+        }
+        for wire in &found.1 {
+            tracing::warn!(
+                from = %wire.edge.from.node,
+                to = %wire.edge.to.node,
+                reason = %wire.reason,
+                workspace,
+                "the active workspace holds a refused wire"
+            );
+        }
+        *warned = found;
+        true
     }
 
     fn publish(&self, loaded: Option<&Loaded>, engine: &Engine, problems: &ProblemBoard) -> bool {

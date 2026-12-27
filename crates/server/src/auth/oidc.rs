@@ -1,6 +1,6 @@
 use std::{
-    collections::HashMap,
-    sync::{Mutex, MutexGuard, PoisonError},
+    collections::VecDeque,
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -15,7 +15,11 @@ use openidconnect::{
         CoreJwsSigningAlgorithm,
     },
 };
-use sdrmm_wire::UserRole;
+use rustls::{crypto::aws_lc_rs::Ticketer, server::ProducesTickets};
+use sdrmm_wire::{
+    UserRole,
+    phone::{hex, unhex},
+};
 use serde_json::{Map, Value};
 
 use super::sessions::User;
@@ -23,7 +27,9 @@ use super::sessions::User;
 pub(crate) const LOGIN_COOKIE: &str = "sdrmm_login";
 pub(crate) const CALLBACK_PATH: &str = "/api/auth/callback";
 pub(crate) const PENDING_LIFETIME: Duration = Duration::from_mins(10);
-const PENDING_CAP: usize = 256;
+const SPENT_CAP: usize = 256;
+/// Longer return paths would outgrow the 4 KiB a browser gives a cookie.
+const MAX_NEXT_LEN: usize = 768;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const WANTED_SCOPES: [&str; 3] = ["profile", "email", "groups"];
 
@@ -79,6 +85,16 @@ pub(crate) enum SignInError {
     Token(String),
     #[error("{0} is in no group that grants a role")]
     NoRole(String),
+    #[error("the login cookie could not be sealed")]
+    Sealing,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SetupError {
+    #[error(transparent)]
+    Http(#[from] reqwest::Error),
+    #[error("no key for login cookies: {0}")]
+    Key(#[from] rustls::Error),
 }
 
 impl SignInError {
@@ -90,7 +106,8 @@ impl SignInError {
             | Self::Provider(_)
             | Self::Stale
             | Self::Refused(_)
-            | Self::Token(_) => "failed",
+            | Self::Token(_)
+            | Self::Sealing => "failed",
         }
     }
 }
@@ -129,11 +146,16 @@ struct Provider {
     end_session: Option<EndSessionUrl>,
 }
 
+/// A sign-in under way. The browser holds it, sealed, in its login cookie: a server that kept
+/// one for every caller would let anonymous ones fill it and lock everybody out.
+#[derive(serde::Deserialize, serde::Serialize)]
 struct Pending {
-    nonce: Nonce,
-    verifier: PkceCodeVerifier,
+    state: String,
+    nonce: String,
+    verifier: String,
     next: String,
-    at: Instant,
+    /// Seconds since this server made its key.
+    at: u64,
 }
 
 /// What the provider sends the browser back with.
@@ -147,7 +169,7 @@ pub(crate) struct Callback {
 
 pub(crate) struct Started {
     pub(crate) url: url::Url,
-    pub(crate) state: String,
+    pub(crate) cookie: String,
 }
 
 pub(crate) struct Finished {
@@ -161,11 +183,13 @@ pub(crate) struct Finished {
 pub(crate) struct Oidc {
     options: OidcOptions,
     http: reqwest::Client,
-    pending: Mutex<HashMap<String, Pending>>,
+    seal: Arc<dyn ProducesTickets>,
+    since: Instant,
+    spent: Mutex<VecDeque<String>>,
 }
 
 impl Oidc {
-    pub(crate) fn new(options: OidcOptions) -> Result<Self, reqwest::Error> {
+    pub(crate) fn new(options: OidcOptions) -> Result<Self, SetupError> {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(HTTP_TIMEOUT)
@@ -173,7 +197,9 @@ impl Oidc {
         Ok(Self {
             options,
             http,
-            pending: Mutex::new(HashMap::new()),
+            seal: Ticketer::new()?,
+            since: Instant::now(),
+            spent: Mutex::new(VecDeque::new()),
         })
     }
 
@@ -181,7 +207,7 @@ impl Oidc {
         self.options.secure()
     }
 
-    /// Answers where to send the browser, and the state its callback must carry.
+    /// Answers where to send the browser, and the login cookie its callback must carry.
     pub(crate) async fn start(&self, next: Option<&str>) -> Result<Started, SignInError> {
         let provider = self.discover().await?;
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
@@ -194,33 +220,29 @@ impl Oidc {
             request = request.add_scope(Scope::new(scope.clone()));
         }
         let (url, state, nonce) = request.set_pkce_challenge(challenge).url();
-        self.remember(
-            state.secret().clone(),
-            Pending {
-                nonce,
-                verifier,
-                next: safe_next(next),
-                at: Instant::now(),
-            },
-        )?;
-        Ok(Started {
-            url,
+        let cookie = self.sealed(&Pending {
             state: state.secret().clone(),
-        })
+            nonce: nonce.secret().clone(),
+            verifier: verifier.secret().clone(),
+            next: safe_next(next),
+            at: self.since.elapsed().as_secs(),
+        })?;
+        Ok(Started { url, cookie })
     }
 
-    /// Checks the provider's answer and names the user it vouches for. `browser` is the
-    /// state the login cookie holds, so a callback link another person started signs no one in.
+    /// Checks the provider's answer and names the user it vouches for. `browser` is
+    /// the login cookie, so a callback link another person started signs no one in.
     pub(crate) async fn finish(
         &self,
         callback: Callback,
         browser: Option<&str>,
     ) -> Result<Finished, SignInError> {
         let state = callback.state.ok_or(SignInError::Stale)?;
-        if browser.is_none_or(|held| !super::bytes_eq(held.as_bytes(), state.as_bytes())) {
-            return Err(SignInError::Stale);
-        }
-        let pending = self.take(&state).ok_or(SignInError::Stale)?;
+        let pending = browser
+            .and_then(|cookie| self.opened(cookie))
+            .filter(|held| super::bytes_eq(held.state.as_bytes(), state.as_bytes()))
+            .ok_or(SignInError::Stale)?;
+        self.spend(state)?;
         if let Some(error) = callback.error {
             let detail = callback.error_description.unwrap_or_default();
             return Err(SignInError::Refused(
@@ -236,7 +258,7 @@ impl Oidc {
             .client
             .exchange_code(AuthorizationCode::new(code))
             .map_err(|error| SignInError::Provider(error.to_string()))?
-            .set_pkce_verifier(pending.verifier)
+            .set_pkce_verifier(PkceCodeVerifier::new(pending.verifier))
             .request_async(&http)
             .await
             .map_err(|error| SignInError::Refused(error.to_string()))?;
@@ -248,7 +270,12 @@ impl Oidc {
             .parse()
             .map_err(|error: serde_json::Error| SignInError::Token(error.to_string()))?;
         let user = self
-            .verify(&provider, &token, &pending.nonce, response.access_token())
+            .verify(
+                &provider,
+                &token,
+                &Nonce::new(pending.nonce),
+                response.access_token(),
+            )
             .await?;
         Ok(Finished {
             user,
@@ -411,24 +438,33 @@ impl Oidc {
         }
     }
 
-    fn remember(&self, state: String, pending: Pending) -> Result<(), SignInError> {
-        let mut held = self.lock();
-        held.retain(|_, waiting| waiting.at.elapsed() < PENDING_LIFETIME);
-        if held.len() >= PENDING_CAP {
-            return Err(SignInError::Provider("too many sign-ins at once".into()));
+    fn sealed(&self, pending: &Pending) -> Result<String, SignInError> {
+        let plain = serde_json::to_vec(pending).map_err(|_| SignInError::Sealing)?;
+        self.seal
+            .encrypt(&plain)
+            .map(|sealed| hex(&sealed))
+            .ok_or(SignInError::Sealing)
+    }
+
+    fn opened(&self, cookie: &str) -> Option<Pending> {
+        let plain = self.seal.decrypt(&unhex(cookie)?)?;
+        let pending: Pending = serde_json::from_slice(&plain).ok()?;
+        let age = self.since.elapsed().as_secs().checked_sub(pending.at)?;
+        (age < PENDING_LIFETIME.as_secs()).then_some(pending)
+    }
+
+    /// Takes each sign-in once. A flood can push the oldest out, and the provider's code still
+    /// works only once then.
+    fn spend(&self, state: String) -> Result<(), SignInError> {
+        let mut spent = self.spent.lock().unwrap_or_else(PoisonError::into_inner);
+        if spent.contains(&state) {
+            return Err(SignInError::Stale);
         }
-        held.insert(state, pending);
+        if spent.len() >= SPENT_CAP {
+            spent.pop_front();
+        }
+        spent.push_back(state);
         Ok(())
-    }
-
-    fn take(&self, state: &str) -> Option<Pending> {
-        self.lock()
-            .remove(state)
-            .filter(|pending| pending.at.elapsed() < PENDING_LIFETIME)
-    }
-
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Pending>> {
-        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -436,7 +472,8 @@ impl Oidc {
 /// tabs and newlines from a Location, so `/\t/evil.example` would become `//evil.example`.
 fn safe_next(next: Option<&str>) -> String {
     next.filter(|path| {
-        path.starts_with('/')
+        path.len() <= MAX_NEXT_LEN
+            && path.starts_with('/')
             && !path.starts_with("//")
             && !path.contains('\\')
             && !path.chars().any(|c| c.is_control() || c.is_whitespace())

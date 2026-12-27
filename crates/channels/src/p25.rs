@@ -517,8 +517,9 @@ impl Decoder {
         let block = self.next_tsbk;
         self.next_tsbk += 1;
         self.logical_from(end);
-        let last = self.trunking_block(block).is_some_and(|(frame, last)| {
-            out.events.push(DecoderEvent::of(&frame));
+        let last = self.trunking_block(block).is_some_and(|(frames, last)| {
+            out.events
+                .extend(frames.iter().flatten().map(DecoderEvent::of));
             last
         });
         last || self.next_tsbk == TSBKS_PER_TSDU
@@ -528,8 +529,8 @@ impl Decoder {
     fn trunking_blocks(&mut self) -> Vec<DvFrame> {
         let mut frames = Vec::new();
         for block in 0..TSBKS_PER_TSDU {
-            if let Some((frame, last)) = self.trunking_block(block) {
-                frames.push(frame);
+            if let Some((block, last)) = self.trunking_block(block) {
+                frames.extend(block.into_iter().flatten());
                 if last {
                     break;
                 }
@@ -538,16 +539,23 @@ impl Decoder {
         frames
     }
 
-    /// One trunking block and its last-block flag, or `None` when it does not decode.
-    fn trunking_block(&mut self, block: usize) -> Option<(DvFrame, bool)> {
+    /// One trunking block, a frame per call it names, and its last-block flag, or `None` when it
+    /// does not decode.
+    fn trunking_block(&mut self, block: usize) -> Option<([Option<DvFrame>; 2], bool)> {
         let (payload, overturned) = self.checked_block(block)?;
         self.bands.learn(&payload);
-        let mut frame = decode_tsbk(&payload);
-        self.bands.place(&mut frame);
-        trunk::mark(&mut frame);
-        frame.color_code = Some(self.pending_nac);
-        frame.errors_corrected = self.pending_errors + u32::from(overturned);
-        Some((frame, payload[0]))
+        let first = decode_tsbk(&payload);
+        let second = second_call(&payload, &first);
+        let mut corrected = self.pending_errors + u32::from(overturned);
+        let frames = [Some(first), second].map(|frame| {
+            let mut frame = frame?;
+            self.bands.place(&mut frame);
+            trunk::mark(&mut frame);
+            frame.color_code = Some(self.pending_nac);
+            frame.errors_corrected = std::mem::take(&mut corrected);
+            Some(frame)
+        });
+        Some((frames, payload[0]))
     }
 
     /// The 96 bits of the `block`th trellis block after the NID once its CRC holds, and the
@@ -559,12 +567,8 @@ impl Decoder {
             self.reject();
             return None;
         };
-        let bytes: Vec<u8> = payload[..80]
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|byte| bits_value(byte) as u8)
-            .collect();
+        let bytes: [u8; 10] =
+            std::array::from_fn(|at| bits_value(&payload[8 * at..8 * at + 8]) as u8);
         let found = bits_value(&payload[80..96]) as u16;
         if crc16_msb(0x1021, 0, &bytes) ^ 0xFFFF != found {
             self.reject();
@@ -761,11 +765,6 @@ fn decode_tsbk(payload: &[bool; 96]) -> DvFrame {
             frame.group_call = Some(true);
             frame.channel = Some(bits_value(&payload[16..32]) as u16);
             frame.destination = Some(bits_value(&payload[32..48]));
-            frame.data = Some(format!(
-                "second channel {:04X}, TG {}",
-                bits_value(&payload[48..64]),
-                bits_value(&payload[64..80])
-            ));
         }
         3 => {
             frame.group_call = Some(true);
@@ -801,6 +800,23 @@ fn decode_tsbk(payload: &[bool; 96]) -> DvFrame {
         _ => frame.data = Some(hex_bits(&payload[16..80])),
     }
     frame
+}
+
+/// The other call a grant update names. A site with one call to tell of names it twice.
+fn second_call(payload: &[bool; 96], first: &DvFrame) -> Option<DvFrame> {
+    const GRANT_UPDATE: u32 = 2;
+    let standard = bits_value(&payload[8..16]) == 0;
+    if !standard || bits_value(&payload[2..8]) != GRANT_UPDATE {
+        return None;
+    }
+    let channel = Some(bits_value(&payload[48..64]) as u16);
+    let destination = Some(bits_value(&payload[64..80]));
+    let repeated = channel == first.channel && destination == first.destination;
+    (!repeated).then(|| DvFrame {
+        channel,
+        destination,
+        ..first.clone()
+    })
 }
 
 fn tsbk_name(opcode: u8) -> &'static str {
@@ -1378,6 +1394,35 @@ mod tests {
         assert_eq!(grant.opcode.as_deref(), Some("group voice channel grant"));
         assert_eq!(grant.source, Some(0xABCDEF));
         assert_eq!(grant.errors_corrected, 8);
+    }
+
+    fn grant_update(calls: [(u64, u64); 2]) -> Vec<DvFrame> {
+        use sdrmm_modem::synth::bits;
+        let mut payload = bits(2, 2);
+        payload.extend(bits(2, 6));
+        payload.extend(bits(0, 8));
+        for (channel, talkgroup) in calls {
+            payload.extend(bits(channel, 16));
+            payload.extend(bits(talkgroup, 16));
+        }
+        let mut logical = tx::logical_bits(0x4D2, DUID_TSDU, 0x80);
+        tx::insert_block(&mut logical, payload);
+        holding(&logical).trunking_blocks()
+    }
+
+    #[test]
+    fn a_grant_update_grants_each_call_it_names_once() {
+        let grants = |frames: &[DvFrame]| -> Vec<(u16, u32)> {
+            frames
+                .iter()
+                .flat_map(trunk::trunking().grants)
+                .map(|grant| (grant.logical_channel, grant.destination))
+                .collect()
+        };
+        let two = grant_update([(0x1005, 201), (0x1009, 202)]);
+        assert_eq!(grants(&two), [(0x1005, 201), (0x1009, 202)]);
+        let repeated = grant_update([(0x1005, 201), (0x1005, 201)]);
+        assert_eq!(grants(&repeated), [(0x1005, 201)]);
     }
 
     fn play_ldu1(symbols: &[f32]) -> Vec<f32> {

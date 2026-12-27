@@ -16,6 +16,7 @@ use crate::{
 pub(super) fn structure(
     graph: &PatchGraph,
     channels: Option<&[ChannelDescriptor]>,
+    known: &[&PatchGraph],
 ) -> Result<(), PatchError> {
     if graph.nodes.len() > MAX_NODES {
         return Err(PatchError::TooManyNodes);
@@ -39,12 +40,22 @@ pub(super) fn structure(
             return Err(PatchError::Label(node.id.clone()));
         }
         check_geometry(node)?;
-        settings(node, channels)?;
+        settings(node, channels, known)?;
     }
     Ok(())
 }
 
-fn settings(node: &PatchNode, channels: Option<&[ChannelDescriptor]>) -> Result<(), PatchError> {
+fn holds_channel(graph: &PatchGraph, id: &str, channel_type: &str) -> bool {
+    graph.node(id).is_some_and(
+        |node| matches!(&node.body, NodeBody::Channel(held) if held.channel_type == channel_type),
+    )
+}
+
+fn settings(
+    node: &PatchNode,
+    channels: Option<&[ChannelDescriptor]>,
+    known: &[&PatchGraph],
+) -> Result<(), PatchError> {
     let refused = || Err(PatchError::NodeSettings(node.id.clone()));
     if node
         .body
@@ -59,6 +70,9 @@ fn settings(node: &PatchNode, channels: Option<&[ChannelDescriptor]>) -> Result<
                 && !descriptors
                     .iter()
                     .any(|d| d.type_id == channel.channel_type)
+                && !known
+                    .iter()
+                    .any(|graph| holds_channel(graph, &node.id, &channel.channel_type))
             {
                 return Err(PatchError::ChannelType(channel.channel_type.clone()));
             }

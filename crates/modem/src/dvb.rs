@@ -5,6 +5,7 @@ pub mod bb;
 pub mod bch;
 pub mod dvbs;
 pub mod ldpc;
+pub(crate) mod text;
 
 use sdrmm_dsp::PrbsSpec;
 

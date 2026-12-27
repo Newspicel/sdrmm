@@ -28,13 +28,20 @@ fn legacy(user: &str, device: &str, created: u64, expires: u64, url: &str) -> St
     )
 }
 
+/// `entry` sent by the user its state key names.
+fn sent(entry: StateEntry, sent_ms: u64) -> CallState {
+    let sender = entry.1.split('_').find(|part| part.starts_with('@'));
+    CallState {
+        sender: sender.unwrap_or_default().to_owned(),
+        entry,
+        sent_ms,
+    }
+}
+
 fn stamped(states: &[StateEntry]) -> Vec<CallState> {
     states
         .iter()
-        .map(|entry| CallState {
-            entry: entry.clone(),
-            sent_ms: NOW,
-        })
+        .map(|entry| sent(entry.clone(), NOW))
         .collect()
 }
 
@@ -251,16 +258,7 @@ fn a_device_counts_once_at_its_newest_membership() {
         "https://old.example",
     );
     let new = rtc("@a:x.org", "AAA", "member-a", "https://new.example");
-    let states = [
-        CallState {
-            entry: old,
-            sent_ms: NOW - 5000,
-        },
-        CallState {
-            entry: new,
-            sent_ms: NOW - 10,
-        },
-    ];
+    let states = [sent(old, NOW - 5000), sent(new, NOW - 10)];
     let got = members(&states, NOW, ("", ""));
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].membership_id, "member-a");
@@ -275,18 +273,9 @@ fn a_membership_without_created_ts_ages_from_its_origin() {
         entry
     };
     let states = [
-        CallState {
-            entry: bare("@gone:x.org"),
-            sent_ms: NOW - 20_000_000,
-        },
-        CallState {
-            entry: bare("@late:x.org"),
-            sent_ms: NOW - 10,
-        },
-        CallState {
-            entry: bare("@early:x.org"),
-            sent_ms: NOW - 5000,
-        },
+        sent(bare("@gone:x.org"), NOW - 20_000_000),
+        sent(bare("@late:x.org"), NOW - 10),
+        sent(bare("@early:x.org"), NOW - 5000),
     ];
     let got = members(&states, NOW, ("", ""));
     let users: Vec<&str> = got.iter().map(|m| m.user.as_str()).collect();
@@ -300,4 +289,24 @@ fn extending_pushes_the_expiry_out() {
     extend(&mut entry);
     assert_eq!(entry.2["expires"], 28_800_000);
     assert_eq!(entry.2["created_ts"], NOW);
+}
+
+#[test]
+fn a_membership_sent_for_another_user_is_ignored() {
+    let mine = "https://lk.x.org";
+    let evil = "https://evil.example";
+    let real = sent(legacy("@a:x.org", "AAA", NOW - 5000, 14_400_000, mine), NOW);
+    for entry in [
+        legacy("@a:x.org", "AAA", NOW, 14_400_000, evil),
+        rtc("@a:x.org", "AAA", "member-a", evil),
+    ] {
+        let forged = CallState {
+            sender: "@mallory:x.org".into(),
+            ..sent(entry, NOW)
+        };
+        assert!(members(std::slice::from_ref(&forged), NOW, ("", "")).is_empty());
+        let got = members(&[real.clone(), forged], NOW, ("", ""));
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].focus, Some(focus(mine)));
+    }
 }

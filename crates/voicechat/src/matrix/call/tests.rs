@@ -58,6 +58,7 @@ fn member_state(user: &str, device: &str) -> CallState {
                 "foci_preferred": [{"type": "livekit", "livekit_service_url": FOCUS}],
             }),
         ),
+        sender: user.into(),
         sent_ms: now_ms() - 1000,
     }
 }
@@ -460,7 +461,9 @@ async fn an_encrypted_frame_opens_on_the_far_side() {
         .unwrap()
         .receive("@bot:x.org:BOT", index, &material)
         .unwrap();
-    let pcm = alice.incoming("@bot:x.org:BOT", &sent.payload).unwrap();
+    let pcm = alice
+        .incoming(FOCUS, "@bot:x.org:BOT", &sent.payload)
+        .unwrap();
     assert_eq!(pcm.len(), FRAME);
     assert_eq!(alice_link.dropped(), 0);
 }
@@ -787,6 +790,66 @@ fn member_on(user: &str, device: &str, focus: &str) -> CallState {
     let mut state = member_state(user, device);
     state.entry.2["foci_preferred"] = json!([{"type": "livekit", "livekit_service_url": focus}]);
     state
+}
+
+async fn talker_heard(link: &mut Link) -> Talker {
+    timeout(PATIENCE, link.heard.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .talker
+}
+
+#[tokio::test]
+async fn an_identity_on_a_focus_its_member_does_not_name_is_a_stand_in() {
+    let mallory = "@mallory:y.org";
+    let (own, far) = wire();
+    let (theirs, their_far) = wire_down();
+    let (mut link, _server, _sync, _task, _dialer) = start_dialing(
+        Server {
+            states: vec![
+                member_state(ALICE, "ALICE"),
+                member_on(mallory, "EVIL", ELSEWHERE),
+            ],
+            ..Server::default()
+        },
+        vec![Ok(own), Ok(theirs)],
+    );
+    joined(&mut link).await;
+    let opus = Encoder::new().unwrap().encode(&tone()).unwrap();
+
+    their_far.say(ALICE_ID, opus.clone());
+    let forged = talker_heard(&mut link).await;
+    assert_eq!(forged.id, ALICE_ID);
+    assert!(!forged.verified);
+
+    their_far.say("@mallory:y.org:EVIL", opus.clone());
+    let honest = talker_heard(&mut link).await;
+    assert_eq!(honest.id, mallory);
+    assert!(honest.verified);
+
+    far.say(ALICE_ID, opus);
+    let alice = talker_heard(&mut link).await;
+    assert_eq!(alice.id, ALICE);
+    assert!(alice.verified);
+}
+
+#[tokio::test]
+async fn a_member_who_names_another_focus_is_known_on_ours() {
+    let (own, far) = wire();
+    let (theirs, _their_far) = wire_down();
+    let (mut link, _server, _sync, _task, _dialer) = start_dialing(
+        Server {
+            states: vec![member_on(ALICE, "ALICE", ELSEWHERE)],
+            ..Server::default()
+        },
+        vec![Ok(own), Ok(theirs)],
+    );
+    joined(&mut link).await;
+    far.say(ALICE_ID, Encoder::new().unwrap().encode(&tone()).unwrap());
+    let alice = talker_heard(&mut link).await;
+    assert_eq!(alice.id, ALICE);
+    assert!(alice.verified);
 }
 
 #[tokio::test(start_paused = true)]

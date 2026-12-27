@@ -347,6 +347,8 @@ pub(crate) enum AggregatorEvent {
     LaneStopped {
         lane: usize,
     },
+    /// New feeds were taken in and their lanes marked searching.
+    FeedsSwapped,
     Ended,
     Resumed,
 }

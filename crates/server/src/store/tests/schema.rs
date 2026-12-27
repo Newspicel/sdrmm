@@ -69,6 +69,26 @@ fn a_newer_schema_is_refused() {
 }
 
 #[test]
+fn checking_the_schema_refuses_a_newer_one_and_upgrades_nothing() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let version = |conn: &Connection| -> i64 {
+        conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("version")
+    };
+    Store::check_schema(file.path()).expect("an empty database");
+    let conn = Connection::open(file.path()).expect("open");
+    assert_eq!(version(&conn), 0);
+
+    let newer = MIGRATIONS.len() + 1;
+    conn.execute_batch(&format!("PRAGMA user_version = {newer};"))
+        .expect("bump");
+    assert!(matches!(
+        Store::check_schema(file.path()),
+        Err(StoreError::NewerSchema { .. })
+    ));
+}
+
+#[test]
 fn a_fresh_database_is_seeded_with_one_active_workspace() {
     let store = Store::open(None).expect("open");
     let listed = store.list_workspaces().expect("list");

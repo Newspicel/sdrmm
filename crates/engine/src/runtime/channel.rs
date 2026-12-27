@@ -793,7 +793,10 @@ impl ChannelHost {
         }
     }
 
+    /// Points the channel at its frequency and says whether it moved. Coming back on the window
+    /// is a move even to the offset it left: what was heard before the absence ended there.
     fn aim(&mut self) -> bool {
+        let was_in_band = self.in_band;
         let tuned_hz = self.frequency_hz + self.doppler.shift_hz;
         if let Some(stage) = &mut self.if_stage {
             stage.retune(tuned_hz);
@@ -805,7 +808,7 @@ impl ChannelHost {
             self.band_high_hz,
             self.device_rate,
         );
-        if !self.in_band || offset_hz == self.offset_hz {
+        if !self.in_band || (was_in_band && offset_hz == self.offset_hz) {
             return false;
         }
         self.offset_hz = offset_hz;
@@ -923,7 +926,10 @@ pub(crate) mod tests {
         }
     }
 
-    fn sinks(pcm_tx: broadcast::Sender<PcmBlock>, pcm_pos: Arc<AtomicU64>) -> ChannelSinks {
+    pub(crate) fn sinks(
+        pcm_tx: broadcast::Sender<PcmBlock>,
+        pcm_pos: Arc<AtomicU64>,
+    ) -> ChannelSinks {
         ChannelSinks {
             publication: Arc::new(crate::metrics::QueueMetrics::default()),
             pcm_tx,
@@ -2281,6 +2287,37 @@ pub(crate) mod tests {
             rate_hz_s: 0.0,
         });
         assert_eq!(count(), 3, "doppler brought it back on the window");
+    }
+
+    #[test]
+    fn a_radio_back_on_the_same_centre_starts_a_fresh_decoder() {
+        let (decoded, published) = listened();
+        let mut host = cutting_host(decoded);
+        let probe = Probe {
+            cut: Some(cut_short()),
+            ..Probe::default()
+        };
+        let retuned = probe.retuned.clone();
+        host.rx = Box::new(probe);
+        let block = tone(0.0, 0.1, BLOCK);
+        host.process_and_flush(&block, CENTER);
+        host.process_and_flush(&block, CENTER + 1_000_000.0);
+        assert!(!host.in_band);
+        assert!(events(&published).is_empty());
+
+        await_spare(&host);
+        host.process_and_flush(&block, CENTER);
+        assert!(host.in_band);
+        assert_eq!(retuned.load(Ordering::Relaxed), 1);
+        assert!(!host.renewing);
+        assert_eq!(host.sinks.rejected.load(Ordering::Relaxed), 1);
+        assert_eq!(events(&published), vec![cut_short()]);
+        host.process_and_flush(&block, CENTER);
+        assert_eq!(
+            retuned.load(Ordering::Relaxed),
+            1,
+            "standing still is no move"
+        );
     }
 
     #[test]

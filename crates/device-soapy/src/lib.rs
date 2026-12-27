@@ -11,7 +11,7 @@ use sdrmm_device::{
 use sdrmm_wire::{
     AgcSetting, BandwidthSetting, Capabilities, ChannelCapabilities, DeviceBackend, DeviceInfo,
     DeviceSettings, Direction as WireDirection, DirectionalCapabilities, DoctorCheck, GainValue,
-    StreamSettings,
+    StreamSettings, units::sample_rate,
 };
 use soapy::{Direction, ErrorCode};
 
@@ -634,6 +634,78 @@ fn tune_transmitters(
     Ok(())
 }
 
+/// Runs every transmit channel at the receiver's rate, the one the samples to send are made at.
+/// Those that cannot take it get back the rate they had.
+fn rate_transmitters(
+    receiver: impl Fn() -> Result<f64, soapy::Error>,
+    channels: &[usize],
+    read: impl Fn(usize) -> Result<f64, soapy::Error>,
+    mut write: impl FnMut(usize, f64) -> Result<(), soapy::Error>,
+) -> Result<(), DeviceError> {
+    let before: Vec<Option<f64>> = channels.iter().map(|&at| read(at).ok()).collect();
+    let moved = move_transmitters(receiver, channels, &read, &mut write);
+    if moved.is_err() {
+        for (&channel, rate) in channels.iter().zip(before) {
+            let Some(rate) = rate.filter(|rate| caps::rate_is_set(*rate)) else {
+                continue;
+            };
+            if read(channel).is_ok_and(|held| !rate_was_coerced(rate, held)) {
+                continue;
+            }
+            if let Err(error) = write(channel, rate) {
+                tracing::warn!(channel, "failed to restore a Soapy transmit rate: {error}");
+            }
+        }
+    }
+    moved
+}
+
+/// A radio that ties both rates together may move the receiver instead, so it is read again.
+fn move_transmitters(
+    receiver: impl Fn() -> Result<f64, soapy::Error>,
+    channels: &[usize],
+    read: &impl Fn(usize) -> Result<f64, soapy::Error>,
+    write: &mut impl FnMut(usize, f64) -> Result<(), soapy::Error>,
+) -> Result<(), DeviceError> {
+    let rate = receiver().map_err(map_err)?;
+    for &channel in channels {
+        if read(channel).is_ok_and(|held| !rate_was_coerced(rate, held)) {
+            continue;
+        }
+        write(channel, rate).map_err(|error| {
+            DeviceError::Io(format!(
+                "tx channel {channel}: set {}: {error}",
+                sample_rate(rate)
+            ))
+        })?;
+    }
+    for &channel in channels {
+        let held = read(channel).map_err(map_err)?;
+        refuse_other_rate(&format!("tx channel {channel}"), rate, held)?;
+    }
+    refuse_other_rate("the receiver", rate, receiver().map_err(map_err)?)
+}
+
+/// The frequency and rate `delta` replaced, as they were `before`.
+fn tuned_back(delta: &DeviceSettings, before: &DeviceSettings) -> DeviceSettings {
+    DeviceSettings {
+        center_hz: delta.center_hz.and(before.center_hz),
+        sample_rate: delta.sample_rate.and(before.sample_rate),
+        ..DeviceSettings::default()
+    }
+}
+
+fn refuse_other_rate(what: &str, wanted: f64, held: f64) -> Result<(), DeviceError> {
+    if rate_was_coerced(wanted, held) {
+        return Err(DeviceError::Unsupported(format!(
+            "{what} runs at {}, not the {} both directions need",
+            sample_rate(held),
+            sample_rate(wanted)
+        )));
+    }
+    Ok(())
+}
+
 /// Every channel gets a rate written, even one that already reports a rate: some drivers
 /// (`SoapyLMS7`) report the hardware clock but refuse to stream until `setSampleRate` ran.
 fn seed_channel_rates(
@@ -784,11 +856,39 @@ impl SoapyDevice {
     }
 
     fn follow_receiver(&self, channels: &[usize]) -> Result<(), DeviceError> {
+        rate_transmitters(
+            || self.device.sample_rate(Direction::Rx, 0),
+            channels,
+            |channel| self.device.sample_rate(Direction::Tx, channel),
+            |channel, rate| self.device.set_sample_rate(Direction::Tx, channel, rate),
+        )?;
         tune_transmitters(
             self.device.frequency(Direction::Rx, 0),
             channels,
             |channel, hz| self.device.set_frequency(Direction::Tx, channel, hz, ()),
         )
+    }
+
+    /// Has the running transmitters follow what `delta` did to the receiver. When they cannot, the
+    /// receiver goes back to `before`, so both directions keep one rate.
+    fn carry_transmitters(
+        &mut self,
+        delta: &DeviceSettings,
+        before: &DeviceSettings,
+    ) -> Result<(), DeviceError> {
+        let channels: Vec<usize> = (0..self.capabilities.tx_streams as usize).collect();
+        let Err(refused) = self.follow_receiver(&channels) else {
+            return Ok(());
+        };
+        let back = tuned_back(delta, before);
+        let restored = apply_rx_settings(&self.device, &self.capabilities, &back)
+            .and_then(|()| self.follow_receiver(&channels))
+            .and_then(|()| read_settings(&self.device, &self.capabilities));
+        match restored {
+            Ok(actual) => self.settings.merge_from(&actual),
+            Err(error) => tracing::warn!("failed to restore the Soapy receiver: {error}"),
+        }
+        Err(refused)
     }
 
     fn automatic_gain_is_on(&self) -> bool {
@@ -866,13 +966,13 @@ impl SdrDevice for SoapyDevice {
             self.device
                 .set_gain_element(Direction::Tx, channel, element, db)
         })?;
+        let before = self.settings.clone();
         self.settings.merge_from(delta);
         let actual = read_settings(&self.device, &self.capabilities)?;
         warn_coerced_rate(delta.sample_rate, actual.sample_rate);
         self.settings.merge_from(&actual);
         if lock(&self.duplex).is_active(WireDirection::Tx) {
-            let channels: Vec<usize> = (0..self.capabilities.tx_streams as usize).collect();
-            self.follow_receiver(&channels)?;
+            self.carry_transmitters(delta, &before)?;
         }
         Ok(())
     }
@@ -1553,6 +1653,77 @@ mod tests {
             |_, _| Err(error(ErrorCode::Other)),
         );
         assert!(outcome.is_err());
+    }
+
+    #[test]
+    fn transmitters_take_the_receivers_rate_when_the_two_are_independent() {
+        let tx = std::cell::RefCell::new(vec![1e6, 2e6]);
+        let writes = std::cell::Cell::new(0);
+        rate_transmitters(
+            || Ok(2e6),
+            &[0, 1],
+            |channel| Ok(tx.borrow()[channel]),
+            |channel, rate| {
+                writes.set(writes.get() + 1);
+                tx.borrow_mut()[channel] = rate;
+                Ok(())
+            },
+        )
+        .expect("both follow");
+        assert_eq!(*tx.borrow(), [2e6, 2e6]);
+        assert_eq!(writes.get(), 1, "a channel already there is left alone");
+    }
+
+    #[test]
+    fn a_transmitter_that_keeps_another_rate_is_refused() {
+        let tx = std::cell::RefCell::new([1e6, 1.5e6]);
+        let kept = rate_transmitters(
+            || Ok(2e6),
+            &[0, 1],
+            |channel| Ok(tx.borrow()[channel]),
+            |channel, rate| {
+                let takes = channel == 0 || rate < 2e6;
+                tx.borrow_mut()[channel] = if takes { rate } else { 1.8e6 };
+                Ok(())
+            },
+        );
+        assert!(matches!(kept, Err(DeviceError::Unsupported(_))), "{kept:?}");
+        assert_eq!(*tx.borrow(), [1e6, 1.5e6], "each has its own rate back");
+    }
+
+    #[test]
+    fn only_what_a_change_replaced_goes_back() {
+        let before = DeviceSettings {
+            center_hz: Some(100e6),
+            sample_rate: Some(2e6),
+            ..DeviceSettings::default()
+        };
+        let delta = DeviceSettings {
+            sample_rate: Some(4e6),
+            ..DeviceSettings::default()
+        };
+        let back = tuned_back(&delta, &before);
+        assert_eq!((back.center_hz, back.sample_rate), (None, Some(2e6)));
+    }
+
+    #[test]
+    fn a_transmitter_that_drags_the_receiver_along_is_refused() {
+        let rx = std::cell::Cell::new(2e6);
+        let tx = std::cell::Cell::new(1e6);
+        let moved = rate_transmitters(
+            || Ok(rx.get()),
+            &[0],
+            |_| Ok(tx.get()),
+            |_, rate| {
+                tx.set(rate);
+                rx.set(4e6);
+                Ok(())
+            },
+        );
+        assert!(
+            matches!(&moved, Err(DeviceError::Unsupported(message)) if message.contains("receiver")),
+            "{moved:?}"
+        );
     }
 
     #[test]

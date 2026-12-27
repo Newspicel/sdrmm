@@ -333,6 +333,61 @@ fn an_unknown_channel_type_is_refused_only_against_the_registry() {
 }
 
 #[test]
+fn an_unknown_channel_type_passes_where_the_stored_patch_holds_it() {
+    let mut held = workspace();
+    held.nodes[2] = channel("ch", "telefax");
+    let refused: Result<(), PatchError> = Err(PatchError::ChannelType("telefax".to_owned()));
+
+    let mut moved = held.clone();
+    moved.nodes[0].position.x += 10.0;
+    assert_eq!(moved.validate_beside(&descriptors(), &[&held]), Ok(()));
+
+    assert_eq!(
+        held.validate_beside(&descriptors(), &[&workspace()]),
+        refused,
+        "a retype is new"
+    );
+    let mut added = held.clone();
+    added.nodes.push(channel("ch2", "telefax"));
+    assert_eq!(added.validate_beside(&descriptors(), &[&held]), refused);
+}
+
+#[test]
+fn wires_on_an_unloaded_processor_wait_for_its_plugin() {
+    let lane = edge(("wall", "echo"), ("scope", "iq"));
+    let ghost = edge(("wall", "echo"), ("ghost", "iq"));
+    let mut graph = PatchGraph {
+        nodes: vec![
+            node("wall", processors::body("probe_wall")),
+            node("scope", NodeBody::Scope),
+        ],
+        edges: vec![lane.clone()],
+    };
+    assert_eq!(graph.validate(), Ok(()));
+    let (_, drawn) = resolve::compile_draft(&graph, &ResolveCtx::default());
+    assert_eq!(drawn.len(), 1, "it carries nothing meanwhile");
+
+    let mut added = graph.clone();
+    added.edges.push(edge(("wall", "guess"), ("scope", "iq")));
+    assert_eq!(graph.validate_beside(&[], &[&graph]), Ok(()));
+    assert!(matches!(
+        added.validate_beside(&[], &[&graph]),
+        Err(PatchError::UnknownPort(_))
+    ));
+
+    graph.edges.push(ghost.clone());
+    let dropped: Vec<PatchEdge> = resolve::refused(&graph, &ResolveCtx::default())
+        .into_iter()
+        .map(|wire| wire.edge)
+        .collect();
+    assert_eq!(dropped, [ghost]);
+
+    graph.edges = vec![lane];
+    graph.nodes[0].body = processors::body("stitch");
+    assert!(matches!(graph.validate(), Err(PatchError::UnknownPort(_))));
+}
+
+#[test]
 fn a_dmr_trunk_system_takes_its_own_radio_before_a_control_frequency() {
     let wired = |control_hz| {
         PatchGraph {

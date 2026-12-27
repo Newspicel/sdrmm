@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::{collections::HashMap, sync::Mutex};
 
 use axum::{
     Form, Json as AxumJson, Router,
@@ -143,11 +143,20 @@ fn options(issuer: &str) -> OidcOptions {
     }
 }
 
+/// The state the provider sends back with the browser.
+fn state_of(started: &Started) -> String {
+    started
+        .url
+        .query_pairs()
+        .find(|(name, _)| name == "state")
+        .map(|(_, state)| state.into_owned())
+        .expect("a state")
+}
+
 async fn signed_in(idp: &Idp) -> Result<Finished, SignInError> {
     let oidc = Oidc::new(options(&idp.issuer)).expect("client");
     let started = oidc.start(Some("/canvas")).await?;
     let query: HashMap<_, _> = started.url.query_pairs().into_owned().collect();
-    assert_eq!(query.get("state"), Some(&started.state));
     assert!(
         query
             .get("scope")
@@ -155,7 +164,7 @@ async fn signed_in(idp: &Idp) -> Result<Finished, SignInError> {
     );
     assert!(query.contains_key("code_challenge"));
     *idp.nonce.lock().expect("nonce") = query.get("nonce").cloned();
-    oidc.finish(callback(&started.state), Some(&started.state))
+    oidc.finish(callback(&state_of(&started)), Some(&started.cookie))
         .await
 }
 
@@ -213,10 +222,58 @@ async fn a_callback_from_another_browser_or_twice_signs_no_one_in() {
     .await;
     let oidc = Oidc::new(options(&idp.issuer)).expect("client");
     let started = oidc.start(None).await.expect("started");
-    let stranger = oidc.finish(callback(&started.state), Some("other")).await;
+    let stranger = oidc
+        .finish(callback(&state_of(&started)), Some("other"))
+        .await;
     assert!(matches!(stranger, Err(SignInError::Stale)));
-    let missing = oidc.finish(callback(&started.state), None).await;
+    let missing = oidc.finish(callback(&state_of(&started)), None).await;
     assert!(matches!(missing, Err(SignInError::Stale)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_of_anonymous_sign_ins_locks_no_one_out() {
+    let idp = serve_idp(Idp {
+        groups: vec!["radio".into()],
+        ..Idp::default()
+    })
+    .await;
+    let oidc = Oidc::new(options(&idp.issuer)).expect("client");
+    let started = oidc.start(None).await.expect("started");
+    for _ in 0..300 {
+        oidc.start(None).await.expect("still open");
+    }
+    let nonce = started
+        .url
+        .query_pairs()
+        .find(|(name, _)| name == "nonce")
+        .map(|(_, nonce)| nonce.into_owned());
+    *idp.nonce.lock().expect("nonce") = nonce;
+    oidc.finish(callback(&state_of(&started)), Some(&started.cookie))
+        .await
+        .expect("signed in");
+}
+
+#[test]
+fn a_login_cookie_is_sealed_and_runs_out() {
+    let mut oidc = Oidc::new(options("https://idp.example.org")).expect("client");
+    let pending = Pending {
+        state: "state".into(),
+        nonce: "nonce".into(),
+        verifier: "verifier".into(),
+        next: format!("/{}", "\"".repeat(MAX_NEXT_LEN - 1)),
+        at: 0,
+    };
+    let cookie = oidc.sealed(&pending).expect("sealed");
+    assert!(cookie.len() < 4000, "{} bytes", cookie.len());
+    assert!(oidc.opened(&cookie).is_some());
+    let mut forged = cookie.clone();
+    let last = if forged.pop() == Some('0') { '1' } else { '0' };
+    forged.push(last);
+    assert!(oidc.opened(&forged).is_none());
+    oidc.since = Instant::now()
+        .checked_sub(PENDING_LIFETIME)
+        .expect("a past instant");
+    assert!(oidc.opened(&cookie).is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -230,13 +287,13 @@ async fn a_nonce_that_does_not_match_fails() {
     let started = oidc.start(None).await.expect("started");
     *idp.nonce.lock().expect("nonce") = Some("forged".into());
     let forged = oidc
-        .finish(callback(&started.state), Some(&started.state))
+        .finish(callback(&state_of(&started)), Some(&started.cookie))
         .await
         .map(|_| ())
         .expect_err("forged nonce");
     assert!(matches!(forged, SignInError::Token(_)), "{forged}");
     let again = oidc
-        .finish(callback(&started.state), Some(&started.state))
+        .finish(callback(&state_of(&started)), Some(&started.cookie))
         .await;
     assert!(matches!(again, Err(SignInError::Stale)));
 }

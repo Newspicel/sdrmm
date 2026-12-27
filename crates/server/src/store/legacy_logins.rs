@@ -17,6 +17,7 @@ const PLACEHOLDER: &str = "legacy-";
 #[derive(Debug, Default)]
 pub(crate) struct LegacyLogins {
     logins: Vec<AccountService>,
+    existing_only: bool,
 }
 
 impl LegacyLogins {
@@ -33,6 +34,15 @@ impl LegacyLogins {
         taken
     }
 
+    /// Makes no account, for an importer who may not: an output whose login no account holds
+    /// names none.
+    pub(crate) fn existing_only(self) -> Self {
+        Self {
+            existing_only: true,
+            ..self
+        }
+    }
+
     fn placeholder(&mut self, service: AccountService) -> String {
         let index = self
             .logins
@@ -46,18 +56,24 @@ impl LegacyLogins {
     }
 
     /// Points every output that names a placeholder at its account, found or made in `conn`.
+    /// Answers the outputs left without one.
     pub(super) fn settle(
         &self,
         conn: &Connection,
         snapshot: &mut WorkspaceSnapshot,
-    ) -> Result<(), StoreError> {
+    ) -> Result<Vec<String>, StoreError> {
+        let mut cleared = Vec::new();
         if self.logins.is_empty() {
-            return Ok(());
+            return Ok(cleared);
         }
         let mut made = Made::default();
         let mut ids = Vec::with_capacity(self.logins.len());
         for login in &self.logins {
-            ids.push(made.account_for(conn, login.clone())?);
+            ids.push(if self.existing_only {
+                existing(conn, login)?
+            } else {
+                Some(made.account_for(conn, login.clone())?)
+            });
         }
         for node in &mut snapshot.graph.nodes {
             let NodeBody::EventOutput(output) = &mut node.body else {
@@ -66,15 +82,20 @@ impl LegacyLogins {
             let Some(account) = output.target.account_mut() else {
                 continue;
             };
-            if let Some(id) = account
+            match account
                 .strip_prefix(PLACEHOLDER)
                 .and_then(|index| index.parse::<usize>().ok())
                 .and_then(|index| ids.get(index))
             {
-                account.clone_from(id);
+                Some(Some(id)) => account.clone_from(id),
+                Some(None) => {
+                    account.clear();
+                    cleared.push(node.id.clone());
+                }
+                None => {}
             }
         }
-        Ok(())
+        Ok(cleared)
     }
 }
 

@@ -473,6 +473,7 @@ async fn continuous_to_channel_sends_silence() {
     let silent = PcmBlock {
         start_frame: 0,
         channels: 2,
+        slot: None,
         payload: PcmPayload::Silence(FRAME + 100),
     };
     let mono = to_channel::mono(&silent);
@@ -557,6 +558,7 @@ fn stereo_channel_audio_is_mixed_to_mono() {
     let block = PcmBlock {
         start_frame: 0,
         channels: 2,
+        slot: None,
         payload: PcmPayload::Samples(Arc::from([0.5, -0.5, 1.0, 0.0].as_slice())),
     };
     assert_eq!(to_channel::mono(&block), [0.0, 0.5]);

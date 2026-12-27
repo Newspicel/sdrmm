@@ -42,6 +42,11 @@ impl Refusal {
         }
     }
 
+    /// Whether the receiver may admit the same visitor again later without anyone changing a thing.
+    pub(crate) fn passes(&self) -> bool {
+        matches!(self, Self::Busy(_) | Self::Password(5) | Self::Down)
+    }
+
     pub(crate) fn kick_reason(&self) -> String {
         match self {
             Self::Busy(apps) => format!("the KiwiSDR admits {apps} third-party apps at a time"),

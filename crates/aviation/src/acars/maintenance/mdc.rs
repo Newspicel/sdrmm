@@ -6,7 +6,11 @@
 
 use super::text::{alnum_dash, not_newline, not_space, trimmed, word_up_to_spaces};
 use super::{Fault, MaintenanceReport, Parameter, lines, month_number, num, title_case, utc_epoch};
-use crate::acars::scan::{Cursor, digit, search_lines, upper};
+use crate::acars::scan::{Cursor, digit, upper};
+
+/// The longest line read for wide spacing, far past a page's width: finding where the spacing
+/// starts is quadratic in a run of spaces.
+const MOST_LINE: usize = 256;
 
 /// `PAGE 00001`: the page.
 fn mdc_page(line: &str) -> Option<&str> {
@@ -27,11 +31,8 @@ fn mdc_dashed_page(line: &str) -> Option<&str> {
 
 /// Whether a line of the text starts, after whitespace, with the fault table title.
 fn has_fault_table(text: &str) -> bool {
-    search_lines(text, |mut c| {
-        c.skip_spaces();
-        c.lit("ATA/LRU/STATUS")
-    })
-    .is_some()
+    text.split('\n')
+        .any(|line| line.trim_start().starts_with("ATA/LRU/STATUS"))
 }
 
 /// `MDC REPORT: ENGINE TREND`: the title.
@@ -135,11 +136,14 @@ fn mdc_time_token<'a>(c: &mut Cursor<'a>) -> Option<&'a str> {
 }
 
 /// An indented line and what may follow its text after wide spacing: `^\s+(\S.*?)` and then
-/// `tail`.
+/// `tail`. `None` for a line longer than [`MOST_LINE`].
 fn indented<'a, T>(
     line: &'a str,
     mut tail: impl FnMut(Cursor<'a>) -> Option<T>,
 ) -> Option<(&'a str, T)> {
+    if line.len() > MOST_LINE {
+        return None;
+    }
     let mut c = Cursor::new(line);
     c.spaces()?;
     if !c.peek().is_some_and(not_space) {
@@ -676,4 +680,32 @@ fn orphan(faults: &mut Vec<Fault>) -> &mut Fault {
     }
     let last = faults.len() - 1;
     &mut faults[last]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    const RUN: usize = 4 << 20;
+
+    #[test]
+    fn a_fault_table_is_found_past_blank_lines() {
+        assert!(has_fault_table("1-2\r\n\n \n  ATA/LRU/STATUS"));
+        assert!(!has_fault_table("1-2\nNO ATA/LRU/STATUS"));
+    }
+
+    #[test]
+    fn long_runs_of_whitespace_are_read_in_linear_time() {
+        let page = format!("1-2{}", "\n".repeat(RUN));
+        let line = format!("  A{}B", " ".repeat(RUN));
+        let started = Instant::now();
+        assert!(parse_mdc(&page).is_none());
+        assert_eq!(mdc_lru(&line), None);
+        assert_eq!(mdc_fault_lru(&line), None);
+        assert_eq!(mdc_status(&line), None);
+        assert_eq!(mdc_fault_status(&line), None);
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
 }

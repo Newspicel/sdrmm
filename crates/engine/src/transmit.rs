@@ -15,9 +15,11 @@ use crate::{
     reattach::SWEEPING, runtime::DspCommand, sample_rate_of,
 };
 
+mod arming;
 mod beam;
 mod worker;
 
+pub(crate) use arming::Armings;
 use beam::{Beam, BeamAim, BeamSeen, BeamShared};
 pub(crate) use beam::{BeamView, ProbeTap};
 pub(crate) use worker::TxShared;
@@ -310,6 +312,11 @@ impl DeviceSetState {
             .as_ref()?
             .sent_span(ds, sample_rate_of(&self.settings))
     }
+
+    /// Whether a firmware sweep has the radio to itself: a half-duplex one cannot send beside it.
+    fn sweeps_alone(&self) -> bool {
+        self.runtime.sweeping() && !self.capabilities.duplex.simultaneous()
+    }
 }
 
 struct Plan {
@@ -392,6 +399,25 @@ impl Inner {
             .ok_or_else(|| refused("the transmitter is not armed"))
     }
 
+    /// Whether `ds` carries the transmitter just as `request` asked for it.
+    fn carries(&self, ds: u32, request: &TransmitRequest) -> bool {
+        self.transmitter(ds, &request.node)
+            .is_ok_and(|held| held.request == *request)
+    }
+
+    /// Whether `ds` still takes a transmitter that was planned for it, fed from `from`.
+    fn takes(&self, ds: u32, from: Option<FeedFrom>) -> bool {
+        let free = self.running(ds).is_ok_and(|radio| {
+            radio.transmit.is_none() && radio.radio_use.sends() && !radio.sweeps_alone()
+        });
+        free && from.is_none_or(|from| {
+            self.feed_holder(ds, from).is_none()
+                && self.feeding(from.device_set).is_ok_and(|lane| {
+                    from.band(lane).is_some() && lane.dsp_sender(from.stream).is_ok()
+                })
+        })
+    }
+
     /// The aim of the request's array, once its lanes and its probe are found to exist.
     fn fanned(
         &self,
@@ -430,6 +456,9 @@ impl Inner {
         }
         if !state.radio_use.sends() {
             return Err(refused(crate::SET_TO_RECEIVE));
+        }
+        if state.sweeps_alone() {
+            return Err(refused(SWEEPING));
         }
         let aim = self.fanned(state, request)?;
         if let Some(band) = &encoded
@@ -765,6 +794,27 @@ impl Engine {
         ds: u32,
         request: &TransmitRequest,
     ) -> Result<TransmitStatus, EngineError> {
+        self.arm(ds, request, None)?
+            .ok_or_else(|| refused("disarmed while it armed"))
+    }
+
+    /// Arms `request` in place of `held`, or gives None when `held` is off the air by then.
+    pub fn rearm_transmitter(
+        &self,
+        ds: u32,
+        held: &TransmitRequest,
+        request: &TransmitRequest,
+    ) -> Result<Option<TransmitStatus>, EngineError> {
+        self.arm(ds, request, Some(held))
+    }
+
+    /// Arms `request`, only in place of `held` where given. None once it was called off.
+    fn arm(
+        &self,
+        ds: u32,
+        request: &TransmitRequest,
+        held: Option<&TransmitRequest>,
+    ) -> Result<Option<TransmitStatus>, EngineError> {
         if let Some(problem) = request.settings.problem() {
             return Err(refused(problem));
         }
@@ -772,16 +822,42 @@ impl Engine {
             TransmitSource::Encoded { node, .. } => Some(self.encoders().band(node)?),
             TransmitSource::Lane { .. } | TransmitSource::Channel { .. } => None,
         };
-        let (mut plan, steer) = {
+        let (arming, plan, steer) = {
             let mut inner = self.lock();
+            if inner.armings.closed() {
+                return Err(refused("SDRmm is stopping"));
+            }
+            if held.is_some_and(|held| !inner.carries(ds, held)) {
+                return Ok(None);
+            }
             let plan = inner.plan(ds, request, encoded)?;
             let steer = request
                 .array
                 .as_ref()
                 .and_then(|array| array.steer_from.as_ref())
                 .map(|finder| inner.steer_boxes.entry(finder.clone()).or_default().clone());
-            (plan, steer)
+            (inner.armings.begin(ds, &request.node), plan, steer)
         };
+        let armed = self.bring_up(ds, request, arming, plan, steer);
+        self.lock().armings.end(arming);
+        self.settle_tuning(ds);
+        if matches!(armed, Ok(Some(_))) {
+            self.emit(ServerEvent::StateChanged {
+                scope: StateScope::DeviceSet(ds),
+            });
+        }
+        armed
+    }
+
+    /// Opens the planned transmitter and installs it, unless `arming` was called off meanwhile.
+    fn bring_up(
+        &self,
+        ds: u32,
+        request: &TransmitRequest,
+        arming: u64,
+        mut plan: Plan,
+        steer: Option<Arc<crate::array::SteerMailbox>>,
+    ) -> Result<Option<TransmitStatus>, EngineError> {
         let planned = plan.uplink;
         self.halt_transmitter(ds);
         self.settle_tuning_for(ds, plan.sent_span(ds, &request.settings));
@@ -791,26 +867,23 @@ impl Engine {
             tap,
             air,
         } = start(plan, request, steer)?;
+        let mut inner = self.lock();
+        let wanted = inner.armings.holds(arming);
+        if !wanted || !inner.takes(ds, tap.as_ref().map(|(from, _)| *from)) {
+            drop(inner);
+            state.halt();
+            return if wanted {
+                Err(refused("the radio changed while the transmitter armed"))
+            } else {
+                Ok(None)
+            };
+        }
         if let Some((node, air)) = air
             && let Err(error) = self.encoders().attach_air(&node, air)
         {
-            state.halt();
-            return Err(error);
-        }
-        let mut inner = self.lock();
-        let free = inner
-            .running(ds)
-            .is_ok_and(|radio| radio.transmit.is_none());
-        let fed = tap.as_ref().is_none_or(|(from, _)| {
-            inner.feed_holder(ds, *from).is_none()
-                && inner.feeding(from.device_set).is_ok_and(|lane| {
-                    from.band(lane).is_some() && lane.dsp_sender(from.stream).is_ok()
-                })
-        });
-        if !(free && fed) {
             drop(inner);
             state.halt();
-            return Err(refused("the radio changed while the transmitter armed"));
+            return Err(error);
         }
         if let Some((from, tap)) = tap
             && let Some(lane) = inner.device_sets.get(&from.device_set)
@@ -829,19 +902,40 @@ impl Engine {
             radio.transmit = Some(state);
         }
         inner.revision += 1;
-        drop(inner);
-        self.settle_tuning(ds);
-        self.emit(ServerEvent::StateChanged {
-            scope: StateScope::DeviceSet(ds),
-        });
-        Ok(status)
+        Ok(Some(status))
     }
 
+    /// Takes the transmitter of `node` off the air, or calls it off while it still arms.
     pub fn disarm_transmitter(&self, ds: u32, node: &str) -> Result<(), EngineError> {
-        self.lock().transmitter(ds, node)?;
-        self.halt_transmitter(ds);
+        let installed = {
+            let mut inner = self.lock();
+            let called_off = inner.armings.call_off(ds, Some(node));
+            match inner.transmitter(ds, node) {
+                Ok(_) => true,
+                Err(_) if called_off => false,
+                Err(error) => return Err(error),
+            }
+        };
+        if installed {
+            self.halt_transmitter(ds);
+        }
         self.settle_tuning(ds);
         Ok(())
+    }
+
+    /// Takes every transmitter off the air, and lets none arm again.
+    pub fn silence_transmitters(&self) {
+        let sending: Vec<u32> = {
+            let mut inner = self.lock();
+            inner.armings.close();
+            let sets = inner.device_sets.iter();
+            sets.filter(|(_, state)| state.transmit.is_some())
+                .map(|(ds, _)| *ds)
+                .collect()
+        };
+        for ds in sending {
+            self.halt_transmitter(ds);
+        }
     }
 
     /// Takes whatever transmitter the radio carries off the air and waits for it to end.
@@ -1000,6 +1094,25 @@ impl Engine {
         transmit.send(TxCommand::Calibrate(feed))?;
         lane.send_dsp(stream, DspCommand::StartProbe { tap });
         Ok(())
+    }
+
+    /// The radios the transmitter of `node` is armed or arming on: more than one while it moves.
+    #[must_use]
+    pub fn transmitter_radios(&self, node: &str) -> Vec<u32> {
+        let inner = self.lock();
+        let armed = inner.device_sets.iter().filter(|(_, state)| {
+            state
+                .transmit
+                .as_ref()
+                .is_some_and(|transmit| transmit.request.node == node)
+        });
+        let mut radios: Vec<u32> = armed
+            .map(|(ds, _)| *ds)
+            .chain(inner.armings.radios(node))
+            .collect();
+        radios.sort_unstable();
+        radios.dedup();
+        radios
     }
 
     /// Every armed transmitter with the radio it drives, as it was asked for.

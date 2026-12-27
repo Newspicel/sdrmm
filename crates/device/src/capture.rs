@@ -47,6 +47,10 @@ pub trait CaptureStream: Send + 'static {
         Loss::None
     }
     fn failure(&self) -> StreamFailure;
+    /// Whether a stream that is gone was closed on purpose by the far end.
+    fn refused(&self) -> bool {
+        false
+    }
 }
 
 pub trait CaptureRadio: Send + Sync + 'static {
@@ -365,7 +369,11 @@ fn restart_in_place<R: CaptureRadio, C: SampleConverter>(
             continue;
         }
         if failure.gone {
-            sink.fail(DeviceError::Disconnected(failure.reason));
+            sink.fail(if stream.refused() {
+                DeviceError::Refused(failure.reason)
+            } else {
+                DeviceError::Disconnected(failure.reason)
+            });
             break;
         }
         let delivering = started.elapsed().saturating_sub(quiet);
@@ -425,8 +433,8 @@ fn rearm<R: CaptureRadio>(
         }
         let refused = match radio.arm() {
             Ok(fresh) => return Some(fresh),
-            Err(DeviceError::Disconnected(reason)) => {
-                sink.fail(DeviceError::Disconnected(reason));
+            Err(error @ (DeviceError::Disconnected(_) | DeviceError::Refused(_))) => {
+                sink.fail(error);
                 return None;
             }
             Err(e) => e,

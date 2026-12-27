@@ -20,6 +20,8 @@ const SESSION_THREAD: &str = "iqlinkd-session";
 
 mod cpu;
 mod iio;
+#[cfg(target_os = "linux")]
+mod keepalive;
 mod loss;
 #[cfg(target_os = "linux")]
 mod mapped;

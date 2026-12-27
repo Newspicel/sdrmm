@@ -14,6 +14,19 @@ services:
       # Optional, from the shell or a .env file beside this one. Without it the server mints a
       # token on first start, keeps it in /data/access-token and logs a sign-in link.
       SDRMM_TOKEN: ${SDRMM_TOKEN:-}
+      # Reach the container only when set.
+      SDRMM_NO_TLS:
+      SDRMM_TLS_NAMES:
+      SDRMM_NO_AUTH:
+      SDRMM_PUBLIC_URL:
+      SDRMM_OIDC_ISSUER:
+      SDRMM_OIDC_CLIENT_ID:
+      SDRMM_OIDC_CLIENT_SECRET:
+      SDRMM_OIDC_GROUPS_CLAIM:
+      SDRMM_OIDC_ADMIN_GROUPS:
+      SDRMM_OIDC_OPERATOR_GROUPS:
+      SDRMM_OIDC_VIEWER_GROUPS:
+      SDRMM_OIDC_DEFAULT_ROLE:
     # HTTPS uses a self-signed certificate kept in /data/tls. Name the host phones use, or set
     # SDRMM_NO_TLS=1 behind a tunnel or proxy that adds HTTPS.
     # command: ["--bind", "0.0.0.0:8080", "--tls-name", "radio.example"]

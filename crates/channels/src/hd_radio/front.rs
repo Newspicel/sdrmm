@@ -40,6 +40,15 @@ impl Front {
         }
     }
 
+    /// The most lost samples erasures can stand in for with the lock kept: one FM L1 frame. None
+    /// on AM, whose equaliser takes each block's channel from two training symbols alone.
+    pub const fn longest_gap(&self) -> u64 {
+        match self {
+            Self::Fm(_) => (SYMBOL * BLOCK * BLOCKS) as u64,
+            Self::Am(_) => 0,
+        }
+    }
+
     pub fn locked(&self) -> bool {
         match self {
             Self::Fm(receiver) => receiver.locked(),

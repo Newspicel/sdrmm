@@ -9,6 +9,9 @@ use crate::{math::db::Decibels, math::window::hann};
 const BIN_SMOOTHING: [f32; 3] = [0.25, 0.5, 0.25];
 /// Frames of input the pending buffer holds before it must grow.
 const PENDING_FRAMES: usize = 4;
+/// Mean power, -100 dB of full scale, below which a stretch of input is a shut gate and not a
+/// quiet room.
+const SILENCE_POWER: f32 = 1.0e-10;
 
 pub struct SpectralDenoiser {
     fft: RealTransform,
@@ -36,6 +39,8 @@ pub struct SpectralDenoiser {
 impl SpectralDenoiser {
     pub const FRAME: usize = 512;
     pub const HOP: usize = Self::FRAME / 2;
+    /// The stretch of a frame checked for silence at once.
+    const SEGMENT: usize = Self::FRAME / 4;
     const BINS: usize = Self::FRAME / 2 + 1;
     const MAX_ATTENUATION_DB: f32 = 20.0;
     const WARMUP_FRAMES: u32 = 8;
@@ -133,10 +138,11 @@ impl SpectralDenoiser {
 
     fn transform(&mut self, offset: usize) -> Result<(), FftError> {
         let frame = &self.pending[offset..offset + Self::FRAME];
+        let gated = holds_silence(frame);
         for ((dst, &s), &w) in self.frame.iter_mut().zip(frame).zip(&self.window) {
             *dst = s * w;
         }
-        let spectral = self.filter_frame();
+        let spectral = self.filter_frame(gated);
         if spectral.is_err() {
             self.frame.fill(0.0);
         }
@@ -151,19 +157,25 @@ impl SpectralDenoiser {
         spectral
     }
 
-    fn filter_frame(&mut self) -> Result<(), FftError> {
+    fn filter_frame(&mut self, gated: bool) -> Result<(), FftError> {
         self.fft.forward(&mut self.frame, &mut self.spectrum)?;
-        self.shape();
+        self.shape(gated);
         self.fft.inverse(&mut self.spectrum, &mut self.frame)
     }
 
-    fn shape(&mut self) {
+    /// A frame that holds silence teaches the tracker nothing: its floor would read as the noise
+    /// for seconds after the gate opens.
+    fn shape(&mut self, gated: bool) {
         for (slot, bin) in self.power.iter_mut().zip(&self.spectrum) {
             *slot = bin.norm_sqr();
         }
-        self.track_noise();
+        if !gated {
+            self.track_noise();
+        }
         self.update_gains();
-        self.frames = self.frames.saturating_add(1);
+        if !gated {
+            self.frames = self.frames.saturating_add(1);
+        }
         for (bin, &gain) in self.spectrum.iter_mut().zip(&self.gains) {
             *bin *= gain;
         }
@@ -244,6 +256,13 @@ impl SpectralDenoiser {
     fn posterior_snr(&self, bin: usize) -> f32 {
         (self.power[bin] / self.noise[bin].max(f32::MIN_POSITIVE)).clamp(0.0, Self::MAX_POST_SNR)
     }
+}
+
+fn holds_silence(frame: &[f32]) -> bool {
+    frame.chunks(SpectralDenoiser::SEGMENT).any(|segment| {
+        let energy: f32 = segment.iter().map(|s| s * s).sum();
+        energy < SILENCE_POWER * segment.len() as f32
+    })
 }
 
 #[cfg(test)]

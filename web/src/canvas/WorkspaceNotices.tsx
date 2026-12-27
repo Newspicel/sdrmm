@@ -13,6 +13,7 @@ const SHOWN_KINDS = 4;
 
 const CLEARED_GPS_TITLE = "This device is gone. Pick a phone.";
 const CLEARED_DEVICE_TITLE = "This build no longer has that backend. Pick a radio.";
+const CLEARED_ACCOUNT_TITLE = "Only an admin can add accounts. Pick one.";
 const MOVED_CHOICE_TITLE = "The stored value is no longer offered. The nearest took its place.";
 
 export interface KindNames {
@@ -49,6 +50,13 @@ export function noticeLine(notice: WorkspaceNotice, catalog: KindNames): NoticeL
       id: notice.id,
       text: `Radio cleared: ${notice.data.nodes.join(", ")}`,
       title: CLEARED_DEVICE_TITLE,
+    };
+  }
+  if (notice.kind === "cleared_accounts") {
+    return {
+      id: notice.id,
+      text: `Account cleared: ${notice.data.nodes.join(", ")}`,
+      title: CLEARED_ACCOUNT_TITLE,
     };
   }
   if (notice.kind === "dropped_wires" || notice.kind === "added_wires") {

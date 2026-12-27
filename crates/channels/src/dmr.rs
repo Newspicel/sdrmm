@@ -26,7 +26,7 @@ use sdrmm_wire::{
 
 use sdrmm_codec::voice::chip::ChipRate;
 use sdrmm_codec::voice::{HALF_RATE_SOFT_BITS, MbeDecoder, half_soft_frame};
-use sdrmm_decoder::voice::{Speaker, open_chip};
+use sdrmm_decoder::voice::{Floor, SlotSpeaker, open_chip};
 use sdrmm_modem::cpm::c4fm::{DibitWindow, c4fm_demod, c4fm_params};
 pub(crate) mod packet;
 pub(crate) mod privacy;
@@ -256,8 +256,11 @@ impl Channel for DmrChannel {
         }
         out.book(&mut self.decoder.lost);
         out.book(&mut self.decoder.short_lc.lost);
-        for slot in &mut self.decoder.slots {
-            slot.voice.drain(&mut Speaker(out));
+        for (number, slot) in (1..).zip(&mut self.decoder.slots) {
+            slot.voice.drain(&mut SlotSpeaker {
+                out,
+                slot: Some(number),
+            });
         }
     }
 }
@@ -332,8 +335,7 @@ struct Decoder {
     slots: [SlotState; 2],
     short_lc: ShortLc,
     mbc_headers: [Option<MbcHeader>; 2],
-    speaking: Option<usize>,
-    speaking_hold: usize,
+    floor: Floor,
     calls: [Option<Call>; 2],
     tier_three: bool,
     masked_sums: u32,
@@ -397,8 +399,7 @@ impl Decoder {
             slots: std::array::from_fn(|_| SlotState::new()),
             short_lc: ShortLc::default(),
             mbc_headers: std::array::from_fn(|_| None),
-            speaking: None,
-            speaking_hold: 0,
+            floor: Floor::new(SPEAKER_HOLD_SYMBOLS),
             calls: [None; 2],
             tier_three: false,
             masked_sums: 0,
@@ -413,12 +414,7 @@ impl Decoder {
     fn push(&mut self, symbol: f32, out: &mut ChannelOutputs) {
         self.window.push(symbol);
         self.age_calls();
-        if self.speaking_hold > 0 {
-            self.speaking_hold -= 1;
-            if self.speaking_hold == 0 {
-                self.speaking = None;
-            }
-        }
+        self.floor.tick();
         for index in 0..2 {
             if self.follower_countdown[index] > 0 {
                 self.follower_countdown[index] -= 1;
@@ -587,10 +583,7 @@ impl Decoder {
         self.slots[index].encrypted = None;
         self.slots[index].privacy.reset();
         self.slots[index].voice.reset();
-        if self.speaking == Some(index) {
-            self.speaking = None;
-            self.speaking_hold = 0;
-        }
+        self.floor.release(index);
     }
 
     fn cancel_followers(&mut self, index: usize) {
@@ -625,15 +618,6 @@ impl Decoder {
         self.schedule_follower(index);
     }
 
-    fn take_speaker(&mut self, index: usize) -> bool {
-        if self.speaking.is_some_and(|speaking| speaking != index) {
-            return false;
-        }
-        self.speaking = Some(index);
-        self.speaking_hold = SPEAKER_HOLD_SYMBOLS;
-        true
-    }
-
     fn track_encryption(&mut self, index: usize, frame: &DvFrame) {
         if let Some(encrypted) = frame.encrypted {
             let state = &mut self.slots[index];
@@ -650,9 +634,6 @@ impl Decoder {
         out: &mut ChannelOutputs,
     ) {
         if slot.is_some_and(|slot| !self.params.slots.accepts(slot)) {
-            return;
-        }
-        if !self.take_speaker(index) {
             return;
         }
         self.window
@@ -679,10 +660,16 @@ impl Decoder {
                 ),
                 None => false,
             };
+            let lost = decoded.errors[0] == u8::MAX;
+            let heard = playable && (state.encrypted == Some(false) || !lost);
+            if !self.floor.take(index, heard) {
+                continue;
+            }
+            let mut speaker = SlotSpeaker { out, slot };
             if playable {
-                state.voice.play_half(&decoded, &mut Speaker(out));
+                state.voice.play_half(&decoded, &mut speaker);
             } else {
-                state.voice.mute(&mut Speaker(out));
+                state.voice.mute(&mut speaker);
             }
         }
     }
@@ -995,6 +982,8 @@ impl Decoder {
                 frame.opcode = Some("Capacity Plus voice channel user".to_owned());
                 CAPACITY_PLUS.mark(&mut frame);
                 frame.group_call = Some(flco == 4);
+                frame.encrypted = Some(lc[17]);
+                frame.emergency = Some(lc[16]);
                 frame.destination = Some(field_msb(lc, 24, 24));
                 frame.source = Some(field_msb(lc, 56, 16));
                 frame.rest_channel = Some(field_msb(lc, 52, 4) as u16);
@@ -1010,6 +999,7 @@ impl Decoder {
                     .to_owned(),
                 );
                 frame.group_call = Some(lc[1]);
+                frame.encrypted = Some(self.xpt_encrypted(index));
                 frame.destination = Some(field_msb(lc, 32, 16));
                 frame.source = Some(field_msb(lc, 56, 16));
                 frame.channel = Some(field_msb(lc, 16, 4) as u16);
@@ -1028,6 +1018,12 @@ impl Decoder {
             }
         }
         frame
+    }
+
+    /// Hytera XPT link control has a channel number where others flag privacy, so a call is
+    /// clear unless its PI header said otherwise.
+    fn xpt_encrypted(&self, index: usize) -> bool {
+        self.slots[index].encrypted == Some(true)
     }
 
     fn embedded_signalling(&mut self, index: usize, slot: Option<u8>) -> Option<DvFrame> {

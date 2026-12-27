@@ -668,6 +668,7 @@ struct DeviceSetState {
     loss: Option<f32>,
     /// When the radio faulted, until it is back.
     down_since: Option<Instant>,
+    reopen: hotplug::Reopen,
     stalls: Vec<Arc<AtomicU64>>,
     clip_meters: Vec<Arc<runtime::clip::ClipMeter>>,
     clipping: Vec<u32>,
@@ -1121,6 +1122,7 @@ struct Inner {
     steer_boxes: BTreeMap<String, Arc<array::SteerMailbox>>,
     /// The satellite uplink each transmitter node follows, kept for one armed later.
     uplinks: HashMap<String, sdrmm_wire::UplinkSteer>,
+    armings: transmit::Armings,
 }
 
 pub struct Engine {
@@ -1414,6 +1416,8 @@ impl Engine {
             state.error = fault.as_ref().map(ToString::to_string);
             state.fault = fault.as_ref().map(fault_kind);
             state.down_since.get_or_insert_with(Instant::now);
+            let refused = matches!(fault, Some(DeviceError::Refused(_)));
+            state.reopen.faulted(refused, Instant::now());
             state.watchers_wait();
             let transmit = state.transmit.take();
             let runtime = state.runtime.clone();
@@ -1440,7 +1444,18 @@ impl Engine {
 
     pub fn start_hotplug_prober(self: &Arc<Self>, interval: Duration) -> std::io::Result<()> {
         self.spawn_service("sdrmm-hotplug", hotplug::Prober::new(interval))
+            .and_then(|()| self.start_reopener())
             .map_err(std::io::Error::other)
+    }
+
+    /// Runs apart from the prober, so a network radio that is slow to answer holds up nothing.
+    fn start_reopener(self: &Arc<Self>) -> Result<(), EngineError> {
+        self.spawn_service(
+            "sdrmm-reopen",
+            Every(hotplug::REOPEN_POLL, |engine: &Arc<Self>| {
+                engine.reopen_tick(Instant::now());
+            }),
+        )
     }
 
     pub fn start_level_meter(self: &Arc<Self>, interval: Duration) -> std::io::Result<()> {

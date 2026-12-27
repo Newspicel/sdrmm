@@ -7,10 +7,10 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
 use sdrmm_wire::{
     Bookmark, CreateBookmarkRequest, DecoderLogEntry, DecoderLogQuery, DeviceBackend,
-    DeviceSettings, LogScope, NodeKind, PatchGraph, PresetInfo, PresetSnapshot, RecordingInfo,
-    SaveRadioRequest, SavedRadio, UpdateWorkspaceRequest, WORKSPACE_SNAPSHOT_VERSION,
-    WorkspaceDetail, WorkspaceError, WorkspaceExport, WorkspaceInfo, WorkspaceNoticeKind,
-    WorkspaceSnapshot, WorkspaceState, WorkspacesResponse,
+    DeviceSettings, LogScope, NodeKind, PatchError, PatchGraph, PresetInfo, PresetSnapshot,
+    RecordingInfo, SaveRadioRequest, SavedRadio, UpdateWorkspaceRequest,
+    WORKSPACE_SNAPSHOT_VERSION, WorkspaceDetail, WorkspaceError, WorkspaceExport, WorkspaceInfo,
+    WorkspaceNoticeKind, WorkspaceSnapshot, WorkspaceState, WorkspacesResponse,
 };
 
 use history::{RecordedSettings, Step};
@@ -565,9 +565,19 @@ pub struct Store {
 }
 
 impl Store {
+    /// Whether this build can read the database at `path`. It upgrades nothing, so it may run
+    /// before the plugins load.
+    pub fn check_schema(path: &Path) -> Result<(), StoreError> {
+        private::restrict(path);
+        migrations_done(&Connection::open(path)?).map(drop)
+    }
+
     pub fn open(path: Option<&Path>) -> Result<Self, StoreError> {
         let conn = match path {
-            Some(path) => Connection::open(path)?,
+            Some(path) => {
+                private::restrict(path);
+                Connection::open(path)?
+            }
             None => Connection::open_in_memory()?,
         };
         share_with_other_processes(&conn)?;
@@ -1112,7 +1122,7 @@ impl Store {
         let now = now_rfc3339();
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        logins.settle(&tx, &mut document.snapshot)?;
+        let cleared = logins.settle(&tx, &mut document.snapshot)?;
         let json = serde_json::to_string(&document.snapshot)?;
         let name = free_workspace_name(&tx, document.name.trim())?;
         tx.execute(
@@ -1124,6 +1134,10 @@ impl Store {
         let id = tx.last_insert_rowid();
         write_workspace_state(&tx, id, &document.state)?;
         coherent_break::insert_notices(&tx, id, notices)?;
+        if !cleared.is_empty() {
+            let notice = WorkspaceNoticeKind::ClearedAccounts { nodes: cleared };
+            coherent_break::insert_notices(&tx, id, &[notice])?;
+        }
         tx.commit()?;
         Ok(id)
     }
@@ -1537,16 +1551,32 @@ struct Ours {
     snapshot: WorkspaceSnapshot,
     sent: u64,
     upgraded: Upgraded,
+    /// It holds a channel or processor that is not loaded, which only the stored row can allow.
+    unloaded: bool,
+}
+
+/// Whether `snapshot` holds a channel or processor that is not loaded, refusing any other fault.
+fn holds_unloaded(snapshot: &WorkspaceSnapshot) -> Result<bool, StoreError> {
+    match snapshot.validate_against(&sdrmm_decoder::descriptors()) {
+        Ok(()) => Ok(snapshot
+            .graph
+            .nodes
+            .iter()
+            .any(|node| node.body.awaits_processor())),
+        Err(WorkspaceError::Patch(PatchError::ChannelType(_))) => Ok(true),
+        Err(error) => Err(error.into()),
+    }
 }
 
 impl Ours {
     fn prepare(snapshot: WorkspaceSnapshot, sent: u64) -> Result<Self, StoreError> {
-        snapshot.validate_against(&sdrmm_decoder::descriptors())?;
+        let unloaded = holds_unloaded(&snapshot)?;
         let upgraded = Upgraded::of(&snapshot)?;
         Ok(Self {
             snapshot,
             sent,
             upgraded,
+            unloaded,
         })
     }
 
@@ -1561,6 +1591,10 @@ impl Ours {
     ) -> Result<WorkspaceSnapshot, StoreError> {
         let held = row.snapshot(conn, id)?;
         let (merged, upgraded) = if self.sent == row.revision {
+            if self.unloaded {
+                self.snapshot
+                    .validate_beside(&sdrmm_decoder::descriptors(), &[&held.graph])?;
+            }
             (self.snapshot, self.upgraded)
         } else {
             let merged = rebase(conn, id, self.sent, row.revision, &held, &self.snapshot)?;
@@ -1588,10 +1622,12 @@ fn rebase(
 ) -> Result<WorkspaceSnapshot, StoreError> {
     let conflict = || StoreError::WorkspaceConflict { id, sent, current };
     let base = history::snapshot_at(conn, id, sent)?.ok_or_else(conflict)?;
+    let descriptors = sdrmm_decoder::descriptors();
+    ours.validate_beside(&descriptors, &[&base.graph])?;
     let mut merged = crate::merge::merge_typed(&base, ours, held).map_err(|_| conflict())?;
     merged.drop_dangling();
     merged
-        .validate_against(&sdrmm_decoder::descriptors())
+        .validate_beside(&descriptors, &[&held.graph])
         .map_err(|_| conflict())?;
     Ok(merged)
 }
@@ -2363,7 +2399,8 @@ fn share_with_other_processes(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn migrate(conn: &Connection) -> Result<(), StoreError> {
+/// How many migrations the database has run, refusing one a newer build wrote.
+fn migrations_done(conn: &Connection) -> Result<usize, StoreError> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     let done = usize::try_from(version).unwrap_or(0);
     if done > MIGRATIONS.len() {
@@ -2372,6 +2409,11 @@ fn migrate(conn: &Connection) -> Result<(), StoreError> {
             known: MIGRATIONS.len(),
         });
     }
+    Ok(done)
+}
+
+fn migrate(conn: &Connection) -> Result<(), StoreError> {
+    let done = migrations_done(conn)?;
     for (i, migration) in MIGRATIONS.iter().enumerate().skip(done) {
         conn.execute_batch(&format!(
             "BEGIN;\n{migration}\nPRAGMA user_version = {};\nCOMMIT;",
@@ -2412,6 +2454,7 @@ mod legacy_logins;
 mod log_groups;
 mod nanovna;
 mod phones;
+mod private;
 mod secrets;
 mod sessions;
 mod sky_readings;

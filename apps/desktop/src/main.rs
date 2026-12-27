@@ -51,7 +51,7 @@ fn run() -> Result<Exit> {
     std::fs::create_dir_all(&data_dir)?;
     let db = data_dir.join("sdrmm.db");
     if let Err(error @ sdrmm_server::StoreError::NewerSchema { .. }) =
-        sdrmm_server::Store::open(Some(&db))
+        sdrmm_server::Store::check_schema(&db)
     {
         return Ok(newer_db::ask(&db, &error));
     }
@@ -64,13 +64,15 @@ fn run() -> Result<Exit> {
     );
     let engine = Engine::with_registry(registry, Some(recordings));
     let _plugins = watch_plugins(&data_dir, &engine);
-    let url = runtime.block_on(serve(db, Arc::clone(&engine), &data_dir.join("port")))?;
+    let (url, stopper) =
+        runtime.block_on(serve(db, Arc::clone(&engine), &data_dir.join("port")))?;
     update::spawn(runtime.handle());
     let start = shell::Start {
         url,
         runtime: runtime.handle().clone(),
     };
     let shown = shell::run(start, &paths::cache_dir()?);
+    runtime.block_on(stopper.stop());
     engine.shutdown();
     update::install_downloaded();
     shown?;
@@ -92,7 +94,11 @@ fn watch_plugins(data_dir: &Path, engine: &Arc<Engine>) -> Option<Mutex<PluginWa
     }
 }
 
-async fn serve(db: PathBuf, engine: Arc<Engine>, port_file: &Path) -> Result<Url> {
+async fn serve(
+    db: PathBuf,
+    engine: Arc<Engine>,
+    port_file: &Path,
+) -> Result<(Url, sdrmm_server::Stopper)> {
     let config = sdrmm_server::Config {
         bind: SocketAddr::from((Ipv4Addr::LOCALHOST, port::pick(port_file))),
         db_path: Some(db),
@@ -105,11 +111,12 @@ async fn serve(db: PathBuf, engine: Arc<Engine>, port_file: &Path) -> Result<Url
     let handle = sdrmm_server::serve(config, engine).await?;
     port::remember(port_file, handle.local_addr.port());
     let url = Url::parse(&format!("http://{}", handle.local_addr))?;
+    let stopper = handle.stopper();
     tokio::spawn(async move {
         if let Err(error) = handle.join().await {
             tracing::error!(%error, "embedded server exited");
             dialog::tell(format!("Server stopped: {error}")).await;
         }
     });
-    Ok(url)
+    Ok((url, stopper))
 }

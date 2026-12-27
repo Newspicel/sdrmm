@@ -716,6 +716,14 @@ impl NodeBody {
             _ => None,
         }
     }
+
+    /// Whether this node names a processor type that is not loaded, so its own ports are
+    /// unknown.
+    #[must_use]
+    pub fn awaits_processor(&self) -> bool {
+        matches!(self, Self::Processor(node) if !node.processor_type.is_empty()
+            && processor_type(&node.processor_type).is_none())
+    }
 }
 
 impl NodeBody {
@@ -845,8 +853,6 @@ fn narrow_channel(
         .collect()
 }
 
-/// A plugin processor's events port carries the kinds its type declares, and goes when it
-/// declares none. A type not loaded keeps every port, so its wires survive a reload.
 fn monitor_kinds(
     monitor: &SpectrumMonitorNode,
     descriptors: Option<&[ChannelDescriptor]>,

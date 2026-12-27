@@ -13,6 +13,7 @@ import { LessonInvite } from "./canvas/lessons/LessonInvite";
 import { LessonRunner } from "./canvas/lessons/LessonRunner";
 import { lessonToStart, useLessonProgress } from "./canvas/lessons/progress";
 import { useStartLesson } from "./canvas/lessons/useStartLesson";
+import { MicrophoneOwners } from "./canvas/nodes/MicrophoneOwners";
 import { usePushToTalk } from "./canvas/pushToTalk";
 import { Rack } from "./canvas/Rack";
 import { useSwitchStore } from "./canvas/switches";
@@ -210,7 +211,7 @@ export function App() {
   });
 
   return (
-    <AccessGate onToken={() => socket?.retryNow()}>
+    <AccessGate onReachable={retrySocket}>
       <div className="flex h-full flex-col bg-bg text-ink">
         {socket !== null && workspace.active !== null && snapshot !== null && catalogReady && (
           <WorkspaceProvider
@@ -242,6 +243,7 @@ export function App() {
               apply: workspace.apply,
             }}
           >
+            <MicrophoneOwners />
             <ReactFlowProvider>
               <WorkspaceBar
                 view={view}

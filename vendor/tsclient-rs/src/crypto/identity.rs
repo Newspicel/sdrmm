@@ -177,7 +177,7 @@ fn derive_p256_public_key(
 
 // ---- TS3 canonical ASN.1 encoding --------------------------------------------
 
-fn ts_public_key_to_base64(x: &[u8], y: &[u8]) -> String {
+pub(crate) fn ts_public_key_to_base64(x: &[u8], y: &[u8]) -> String {
     // SEQUENCE { BIT_STRING(0x07,0x00), INTEGER(32), INTEGER(x), INTEGER(y) }
     let mut der = vec![0x30];
     let bit_string = vec![0x03, 0x02, 0x07, 0x00];

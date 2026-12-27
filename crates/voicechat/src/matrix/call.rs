@@ -79,6 +79,7 @@ impl SyncEvent {
 struct StateJson {
     #[serde(rename = "type")]
     kind: String,
+    sender: String,
     state_key: String,
     #[serde(default)]
     content: Value,
@@ -91,6 +92,7 @@ fn call_state<T>(raw: &Raw<T>) -> Option<CallState> {
     let event: StateJson = raw.deserialize_as_unchecked().ok()?;
     Some(CallState {
         entry: (event.kind, event.state_key, event.content),
+        sender: event.sender,
         sent_ms: event.origin_server_ts,
     })
 }

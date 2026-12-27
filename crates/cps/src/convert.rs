@@ -43,9 +43,41 @@ impl Renames {
     }
 }
 
+fn is_latin1(c: char) -> bool {
+    matches!(u32::from(c), 0x20..=0xfe)
+}
+
+fn storable(name: &str, max_len: u32, unicode: bool) -> String {
+    let short = truncate(name, max_len);
+    let kept = |c: char| (unicode || is_latin1(c)) && !c.is_whitespace();
+    if !short.chars().any(kept) {
+        return String::new();
+    }
+    if unicode {
+        return short;
+    }
+    short
+        .chars()
+        .map(|c| if is_latin1(c) { c } else { '?' })
+        .collect()
+}
+
+fn kind_name(scope: IssueScope) -> &'static str {
+    match scope {
+        IssueScope::RadioId => "Radio ID",
+        IssueScope::Contact => "Contact",
+        IssueScope::GroupList => "Group list",
+        IssueScope::Channel => "Channel",
+        IssueScope::Zone => "Zone",
+        IssueScope::ScanList => "Scan list",
+        IssueScope::Settings | IssueScope::Extension => "Item",
+    }
+}
+
 fn rename_all(
     names: &[String],
     max_len: u32,
+    unicode: bool,
     scope: IssueScope,
     issues: &mut Issues,
 ) -> (Vec<String>, Renames) {
@@ -53,8 +85,7 @@ fn rename_all(
     let mut mapped = Vec::with_capacity(names.len());
     let mut renames = HashMap::with_capacity(names.len());
     for name in names {
-        let shortened = truncate(name, max_len);
-        let claimed = unique.claim(&shortened, "Item");
+        let claimed = unique.claim(&storable(name, max_len, unicode), kind_name(scope));
         if &claimed != name {
             issues.push(
                 IssueSeverity::Adjusted,
@@ -89,6 +120,52 @@ where
         None,
         format!("{dropped} of them do not fit; this radio holds {limit}"),
     );
+}
+
+fn default_id_name(codeplug: &Codeplug) -> Option<String> {
+    codeplug
+        .settings
+        .default_radio_id
+        .as_ref()
+        .filter(|name| codeplug.radio_ids.iter().any(|id| &id.name == *name))
+        .or_else(|| codeplug.radio_ids.first().map(|id| &id.name))
+        .cloned()
+}
+
+/// A radio without an ID list stores the number in the channel, where its limit does not apply.
+fn keep_radio_ids(out: &mut Codeplug, limits: &RadioLimits, issues: &mut Issues) {
+    let in_channel = limits.features.per_channel_radio_id && !limits.features.named_radio_ids;
+    if !in_channel || out.radio_ids.len() <= limits.radio_ids as usize {
+        keep(
+            &mut out.radio_ids,
+            limits.radio_ids,
+            IssueScope::RadioId,
+            issues,
+            "radio IDs",
+        );
+        return;
+    }
+    let mut used: HashSet<String> = out
+        .channels
+        .iter()
+        .filter_map(|channel| match &channel.mode {
+            ChannelMode::Dmr(dmr) => dmr.radio_id.clone(),
+            ChannelMode::Fm(_) => None,
+        })
+        .collect();
+    used.extend(default_id_name(out));
+    let before = out.radio_ids.len();
+    out.radio_ids.retain(|id| used.contains(&id.name));
+    let dropped = before - out.radio_ids.len();
+    if dropped > 0 {
+        issues.push(
+            IssueSeverity::Dropped,
+            IssueScope::RadioId,
+            "radio IDs",
+            None,
+            format!("{dropped} of them are used by no channel"),
+        );
+    }
 }
 
 fn round_to_step(hz: u64, step: u64) -> u64 {
@@ -136,13 +213,6 @@ struct Renamed {
 
 fn drop_what_does_not_fit(out: &mut Codeplug, limits: &RadioLimits, issues: &mut Issues) {
     keep(
-        &mut out.radio_ids,
-        limits.radio_ids,
-        IssueScope::RadioId,
-        issues,
-        "radio IDs",
-    );
-    keep(
         &mut out.contacts,
         limits.contacts,
         IssueScope::Contact,
@@ -179,42 +249,50 @@ fn drop_what_does_not_fit(out: &mut Codeplug, limits: &RadioLimits, issues: &mut
         issues,
         "channels",
     );
+    keep_radio_ids(out, limits, issues);
 }
 
 fn rename_everything(out: &mut Codeplug, limits: &RadioLimits, issues: &mut Issues) -> Renamed {
+    let unicode = limits.features.unicode_names;
     let (radio_id_names, radio_ids) = rename_all(
         &names_of(out.radio_ids.iter().map(|item| &item.name)),
         limits.radio_id_name_len,
+        unicode,
         IssueScope::RadioId,
         issues,
     );
     let (contact_names, contacts) = rename_all(
         &names_of(out.contacts.iter().map(|item| &item.name)),
         limits.contact_name_len,
+        unicode,
         IssueScope::Contact,
         issues,
     );
     let (group_names, group_lists) = rename_all(
         &names_of(out.group_lists.iter().map(|item| &item.name)),
         limits.group_list_name_len,
+        unicode,
         IssueScope::GroupList,
         issues,
     );
     let (zone_names, _zones) = rename_all(
         &names_of(out.zones.iter().map(|item| &item.name)),
         limits.zone_name_len,
+        unicode,
         IssueScope::Zone,
         issues,
     );
     let (scan_names, scan_lists) = rename_all(
         &names_of(out.scan_lists.iter().map(|item| &item.name)),
         limits.scan_list_name_len,
+        unicode,
         IssueScope::ScanList,
         issues,
     );
     let (channel_names, channels) = rename_all(
         &names_of(out.channels.iter().map(|item| &item.name)),
         limits.channel_name_len,
+        unicode,
         IssueScope::Channel,
         issues,
     );
@@ -363,8 +441,23 @@ fn fit_scan_lists(
                 ),
             );
         }
-        list.primary = resolve_target(list.primary.take(), &renamed.channels);
-        list.secondary = resolve_target(list.secondary.take(), &renamed.channels);
+        for (target, field) in [
+            (&mut list.primary, "primary"),
+            (&mut list.secondary, "secondary"),
+        ] {
+            let wanted = target.take();
+            let had_one = wanted.is_some();
+            *target = resolve_target(wanted, &renamed.channels);
+            if had_one && target.is_none() {
+                issues.push(
+                    IssueSeverity::Dropped,
+                    IssueScope::ScanList,
+                    &list.name,
+                    Some(field),
+                    "its channel is missing".to_owned(),
+                );
+            }
+        }
     }
 }
 
@@ -383,11 +476,58 @@ fn fit_channels(out: &mut Codeplug, limits: &RadioLimits, renamed: &Renamed, iss
                 format!("{wanted:?} is not offered; using {:?}", channel.power),
             );
         }
-        channel.scan_list = channel
-            .scan_list
-            .as_deref()
-            .and_then(|name| renamed.scan_lists.resolve(name).cloned());
+        fit_receive_only(channel, limits, issues);
+        if limits.features.scan_lists {
+            relink(
+                &mut channel.scan_list,
+                &renamed.scan_lists,
+                &channel.name,
+                "scan_list",
+                issues,
+            );
+        } else {
+            channel.scan_list = None;
+        }
         fit_channel_mode(channel, limits, renamed, issues);
+    }
+}
+
+fn fit_receive_only(channel: &mut Channel, limits: &RadioLimits, issues: &mut Issues) {
+    if !channel.rx_only || limits.features.receive_only {
+        return;
+    }
+    channel.rx_only = false;
+    issues.push(
+        IssueSeverity::Dropped,
+        IssueScope::Channel,
+        &channel.name,
+        Some("rx_only"),
+        format!(
+            "receive only is lost; PTT transmits on {} Hz",
+            channel.tx_hz
+        ),
+    );
+}
+
+fn relink(
+    link: &mut Option<String>,
+    names: &Renames,
+    channel: &str,
+    field: &str,
+    issues: &mut Issues,
+) {
+    let Some(wanted) = link.take() else {
+        return;
+    };
+    *link = names.resolve(&wanted).cloned();
+    if link.is_none() {
+        issues.push(
+            IssueSeverity::Dropped,
+            IssueScope::Channel,
+            channel,
+            Some(field),
+            format!("{wanted:?} does not exist on this radio"),
+        );
     }
 }
 
@@ -417,20 +557,40 @@ fn fit_channel_mode(
             }
         }
         ChannelMode::Dmr(dmr) => {
-            dmr.contact = dmr
-                .contact
-                .as_deref()
-                .and_then(|name| renamed.contacts.resolve(name).cloned());
-            dmr.group_list = dmr
-                .group_list
-                .as_deref()
-                .and_then(|name| renamed.group_lists.resolve(name).cloned())
-                .filter(|_| limits.features.group_lists);
-            dmr.radio_id = dmr
-                .radio_id
-                .as_deref()
-                .and_then(|name| renamed.radio_ids.resolve(name).cloned())
-                .filter(|_| limits.features.per_channel_radio_id);
+            relink(
+                &mut dmr.contact,
+                &renamed.contacts,
+                &name,
+                "contact",
+                issues,
+            );
+            if limits.features.group_lists {
+                relink(
+                    &mut dmr.group_list,
+                    &renamed.group_lists,
+                    &name,
+                    "group_list",
+                    issues,
+                );
+            } else {
+                dmr.group_list = None;
+            }
+            relink(
+                &mut dmr.radio_id,
+                &renamed.radio_ids,
+                &name,
+                "radio_id",
+                issues,
+            );
+            if !limits.features.per_channel_radio_id && dmr.radio_id.take().is_some() {
+                issues.push(
+                    IssueSeverity::Dropped,
+                    IssueScope::Channel,
+                    &name,
+                    Some("radio_id"),
+                    "this radio has no ID per channel".to_owned(),
+                );
+            }
         }
     }
 }
@@ -515,7 +675,8 @@ fn retain_channel(channel: &Channel, limits: &RadioLimits, issues: &mut Issues) 
         );
         return false;
     }
-    if !channel.rx_only && !limits.can_transmit(channel.tx_hz) {
+    let locked = channel.rx_only && limits.features.receive_only;
+    if !locked && !limits.can_transmit(channel.tx_hz) {
         issues.push(
             IssueSeverity::Dropped,
             IssueScope::Channel,
@@ -567,6 +728,8 @@ mod tests {
                 dcs_tones: false,
                 talkaround: false,
                 named_radio_ids: true,
+                receive_only: false,
+                unicode_names: false,
             },
         }
     }
@@ -657,6 +820,123 @@ mod tests {
         assert_eq!(fitted.channels[0].name, "Local");
         assert_eq!(fitted.channels[1].name, "Local (2)");
         assert_eq!(fitted.zones[0].channels_a, vec!["Local".to_owned()]);
+    }
+
+    #[test]
+    fn a_receive_only_channel_is_never_unlocked_in_silence() {
+        let locked = |name: &str, tx_hz: u64| Channel {
+            rx_only: true,
+            tx_hz,
+            ..fm(name, 145_500_000)
+        };
+        let mut source = Codeplug::empty();
+        source.channels = vec![locked("Marine", 145_500_000), locked("Far", 160_000_000)];
+        let (fitted, report) = fit(&source, "target", &narrow_limits());
+        assert_eq!(fitted.channels.len(), 1);
+        assert!(!fitted.channels[0].rx_only);
+        let reported = |item: &str, field: &str| {
+            report.issues.iter().any(|issue| {
+                issue.severity == IssueSeverity::Dropped
+                    && issue.item.as_deref() == Some(item)
+                    && issue.field.as_deref() == Some(field)
+            })
+        };
+        assert!(reported("Marine", "rx_only"), "{:?}", report.issues);
+        assert!(reported("Far", "tx_hz"), "{:?}", report.issues);
+
+        let mut limits = narrow_limits();
+        limits.features.receive_only = true;
+        let (fitted, _) = fit(&source, "target", &limits);
+        assert_eq!(fitted.channels.len(), 2);
+        assert!(fitted.channels.iter().all(|channel| channel.rx_only));
+    }
+
+    #[test]
+    fn names_outside_the_character_set_are_replaced_and_reported() {
+        assert_eq!(storable("Grüße", 16, false), "Grüße");
+        assert_eq!(storable("DB0ŁA", 16, false), "DB0?A");
+        assert_eq!(storable("Канал", 16, false), "");
+        assert_eq!(storable("\u{ff}", 16, false), "");
+        assert_eq!(storable("Канал", 16, true), "Канал");
+
+        let mut source = Codeplug::empty();
+        source.channels = vec![fm("Канал", 145_600_000), fm("Город", 145_500_000)];
+        let (fitted, report) = fit(
+            &source,
+            "target",
+            &RadioLimits {
+                channel_name_len: 16,
+                ..narrow_limits()
+            },
+        );
+        assert_eq!(fitted.channels[0].name, "Channel");
+        assert_eq!(fitted.channels[1].name, "Channel (2)");
+        assert_eq!(
+            report
+                .issues
+                .iter()
+                .filter(|issue| issue.field.as_deref() == Some("name"))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_channel_that_loses_its_links_is_named() {
+        let mut limits = narrow_limits();
+        limits.modes.push(ChannelKind::Dmr);
+        let mut source = Codeplug::empty();
+        source.channels = vec![Channel {
+            mode: ChannelMode::Dmr(DmrChannel {
+                contact: Some("Gone".to_owned()),
+                radio_id: Some("Club".to_owned()),
+                ..DmrChannel::default()
+            }),
+            ..fm("TG9", 145_000_000)
+        }];
+        let (_, report) = fit(&source, "target", &limits);
+        for field in ["contact", "radio_id"] {
+            assert!(
+                report.issues.iter().any(|issue| {
+                    issue.item.as_deref() == Some("TG9") && issue.field.as_deref() == Some(field)
+                }),
+                "{field}: {:?}",
+                report.issues
+            );
+        }
+    }
+
+    #[test]
+    fn ids_kept_in_channels_do_not_count_against_the_list() {
+        let mut limits = narrow_limits();
+        limits.modes.push(ChannelKind::Dmr);
+        limits.features.per_channel_radio_id = true;
+        limits.features.named_radio_ids = false;
+        let mut source = Codeplug::empty();
+        source.radio_ids = ["Spare", "Club", "Home"]
+            .into_iter()
+            .zip(1..)
+            .map(|(name, number)| sdrmm_wire::cps::RadioId {
+                name: name.to_owned(),
+                number,
+            })
+            .collect();
+        source.settings.default_radio_id = Some("Home".to_owned());
+        source.channels = vec![Channel {
+            mode: ChannelMode::Dmr(DmrChannel {
+                radio_id: Some("Club".to_owned()),
+                ..DmrChannel::default()
+            }),
+            ..fm("TG9", 145_000_000)
+        }];
+        let (fitted, _) = fit(&source, "target", &limits);
+        let numbers: Vec<u32> = fitted.radio_ids.iter().map(|id| id.number).collect();
+        assert_eq!(numbers, vec![2, 3]);
+        assert_eq!(fitted.settings.default_radio_id.as_deref(), Some("Home"));
+        let ChannelMode::Dmr(dmr) = &fitted.channels[0].mode else {
+            panic!("still a DMR channel");
+        };
+        assert_eq!(dmr.radio_id.as_deref(), Some("Club"));
     }
 
     #[test]

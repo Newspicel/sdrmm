@@ -163,13 +163,11 @@ pub(super) fn au_cleared(s: &str) -> Option<Cleared<'_>> {
 fn sid_after(start: Cursor<'_>) -> Option<(&str, &str)> {
     let rest = start.rest();
     let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
-    search(line, |k| {
-        let i = k.pos();
+    search(line, |mut c| {
+        let i = c.pos();
         if i == 0 {
             return None;
         }
-        let mut c = start;
-        c.lit(&line[..i])?;
         c.lit(" DEP:")?;
         c.eat(" ");
         let designator = c.run(1, usize::MAX, alnum)?;

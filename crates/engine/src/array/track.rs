@@ -155,6 +155,11 @@ impl Tracker {
         self.states[lane] = SyncState::Lost;
     }
 
+    /// Whether every lane has a solved delay to compare against.
+    pub(crate) fn aligned(&self) -> bool {
+        self.held[..self.lanes].iter().skip(1).all(Option::is_some)
+    }
+
     #[cfg(test)]
     fn held(&self, lane: usize) -> Option<Measured> {
         self.held.get(lane).copied().flatten()
@@ -195,6 +200,12 @@ impl Tracker {
         seen: &Observation<'_>,
         verdict: &mut Verdict,
     ) {
+        if self.held[lane].is_none() && !seen.hold {
+            self.states[lane] = SyncState::Searching;
+            verdict.lanes[lane] = SyncState::Searching;
+            verdict.recentre = true;
+            return;
+        }
         let anchor = *self.anchors[lane].get_or_insert(measured.delay);
         self.clocks[lane].push(seen.t_s, measured.delay);
         let residual = self.held[lane].map(|held| Residual {
@@ -223,7 +234,7 @@ impl Tracker {
         }
         self.states[lane] = state;
         verdict.lanes[lane] = state;
-        if seen.hold || self.held[lane].is_none() {
+        if seen.hold {
             self.held[lane] = Some(measured);
         }
     }
@@ -430,6 +441,22 @@ mod tests {
         assert_eq!(verdict.lanes[1], SyncState::Locked);
         assert!(verdict.residuals[1].is_none());
         assert!(tracker.held(1).is_some());
+    }
+
+    #[test]
+    fn a_check_of_a_lane_never_solved_asks_for_a_solve() {
+        let mut tracker = Tracker::new(2);
+        let lanes = at(&[0.0, 700.0]);
+        let verdict = tracker.observe(&Observation {
+            hold: false,
+            ..seen(0.0, &lanes, 1)
+        });
+        assert_eq!(verdict.state, SyncState::Searching);
+        assert!(verdict.recentre);
+        assert!(tracker.held(1).is_none());
+        assert!(!tracker.aligned());
+        tracker.observe(&seen(1.0, &lanes, 1));
+        assert!(tracker.aligned());
     }
 
     #[test]

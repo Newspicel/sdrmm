@@ -132,6 +132,19 @@ fn tuning(c: &mut Criterion) {
             });
         });
     }
+    for (label, input_rate, output_rate) in [
+        ("rise_2000000_to_2048000", 2_000_000.0, 2_048_000.0),
+        ("rise_8000000_to_9142857", 8_000_000.0, 64_000_000.0 / 7.0),
+    ] {
+        let mut ddc = sdrmm_dsp::Ddc::new(input_rate, output_rate, 0.0).expect("rates");
+        ddc.process(&input, &mut out);
+        group.bench_function(label, |b| {
+            b.iter(|| {
+                ddc.process(black_box(&input), &mut out);
+                black_box(&out);
+            });
+        });
+    }
     for channels in [16, 32] {
         let mut downconverters: Vec<_> = (0..channels)
             .map(|index| {

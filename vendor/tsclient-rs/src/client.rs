@@ -1097,6 +1097,17 @@ impl ClientInner {
         self.emit_disconnected(err);
     }
 
+    /// Closes a connection whose handshake cannot finish, so waiters fail at once instead of
+    /// timing out. A live connection keeps its keys and ignores the stray handshake.
+    pub(crate) fn fail_handshake(&mut self, sender: &PacketSender, err: Error) {
+        if self.status != ClientStatus::Connecting {
+            return;
+        }
+        sender.close();
+        self.connected_wakers.clear();
+        self.handle_connection_closed(Some(err));
+    }
+
     pub(crate) fn mark_connected(&mut self) {
         self.status = ClientStatus::Connected;
         for (_, waker) in self.connected_wakers.drain(..) {
@@ -2471,6 +2482,35 @@ mod tests {
             clients: Vec::new(),
             truncated: false,
         }
+    }
+
+    #[tokio::test]
+    async fn a_server_key_off_the_curve_fails_the_connect_at_once() {
+        let client = Client::new(
+            crate::crypto::generate_identity(0),
+            "127.0.0.1:9987".to_string(),
+            "bot".to_string(),
+            ClientOptions::default(),
+        );
+        let omega = crate::crypto::identity::ts_public_key_to_base64(&[1u8; 32], &[1u8; 32]);
+        let params = HashMap::from([
+            ("alpha".to_string(), "AQEBAQEBAQEBAQ==".to_string()),
+            ("beta".to_string(), "AQEBAQEBAQEBAQ==".to_string()),
+            ("omega".to_string(), omega),
+        ]);
+        let sender = client.handler.lock().unwrap().create_packet_sender();
+        let mut waker = {
+            let mut inner = client.inner.lock().unwrap();
+            inner.status = ClientStatus::Connecting;
+            let (_, waker) = inner.register_waker(false);
+            crate::handshake::handle_handshake_init_iv(&mut inner, &sender, &params);
+            waker
+        };
+        assert_eq!(client.status(), ClientStatus::Disconnected);
+        assert_eq!(
+            waker.try_recv().unwrap_err(),
+            oneshot::error::TryRecvError::Closed
+        );
     }
 
     #[tokio::test]

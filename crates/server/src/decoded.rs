@@ -20,6 +20,8 @@ pub(crate) const FEED_CAP: usize = 4096;
 pub(crate) enum Decoded {
     Record(Box<Routed>),
     Lost(u64),
+    /// No record comes after this one: the server stops.
+    End,
 }
 
 pub(crate) type Feed = broadcast::Sender<Decoded>;

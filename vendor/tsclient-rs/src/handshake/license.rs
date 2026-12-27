@@ -32,12 +32,12 @@ impl LicenseChain {
     }
 
     /// Derive the session key by chaining Ed25519 point arithmetic.
-    pub fn derive_key(&self) -> Vec<u8> {
+    pub fn derive_key(&self) -> Result<Vec<u8>, Error> {
         let mut round = LICENSE_ROOT_KEY.to_vec();
         for block in &self.blocks {
-            round = derive_key_from_block(block, &round);
+            round = derive_key_from_block(block, &round)?;
         }
-        round
+        Ok(round)
     }
 }
 
@@ -99,8 +99,8 @@ fn parse_license_block(data: &[u8]) -> Result<(LicenseBlock, usize), Error> {
             _issuer: payload.1,
             _block_type: block_type,
             _server_type: payload.2,
-            not_valid_before: before_raw + unix_offset,
-            not_valid_after: after_raw + unix_offset,
+            not_valid_before: before_raw.wrapping_add(unix_offset),
+            not_valid_after: after_raw.wrapping_add(unix_offset),
         },
         all_len,
     ))
@@ -116,19 +116,19 @@ fn parse_block_payload(
     match block_type {
         0 => {
             // Intermediate
-            let (issuer, read) = read_null_string(&data[46..])?;
+            let (issuer, read) = read_null_string(data.get(46..).ok_or_else(too_short)?)?;
             Ok((BlockPayload(vec![], issuer, 0), 5 + read))
         }
         2 => {
             // Server
-            let server_type = data[42];
-            let (issuer, read) = read_null_string(&data[47..])?;
+            let server_type = *data.get(42).ok_or_else(too_short)?;
+            let (issuer, read) = read_null_string(data.get(47..).ok_or_else(too_short)?)?;
             Ok((BlockPayload(vec![], issuer, server_type), 6 + read))
         }
         8 => {
             // TS5Server
-            let server_type = data[42];
-            let prop_count = data.get(43).copied().unwrap_or(0);
+            let server_type = *data.get(42).ok_or_else(too_short)?;
+            let prop_count = *data.get(43).ok_or_else(too_short)?;
             let mut pos = 44;
             let mut properties = Vec::new();
             for _ in 0..prop_count {
@@ -158,6 +158,17 @@ fn parse_block_payload(
     }
 }
 
+fn too_short() -> Error {
+    Error::Teamspeak("license too short".into())
+}
+
+fn decompress(point: &[u8]) -> Result<curve25519_dalek::EdwardsPoint, Error> {
+    curve25519_dalek::edwards::CompressedEdwardsY::from_slice(point)
+        .ok()
+        .and_then(|point| point.decompress())
+        .ok_or_else(|| Error::CryptoInit("license key is not a curve point".into()))
+}
+
 fn read_null_string(data: &[u8]) -> Result<(String, usize), Error> {
     for i in 0..data.len() {
         if data[i] == 0 {
@@ -168,11 +179,8 @@ fn read_null_string(data: &[u8]) -> Result<(String, usize), Error> {
     Err(Error::Teamspeak("non-null-terminated issuer string".into()))
 }
 
-fn derive_key_from_block(block: &LicenseBlock, parent: &[u8]) -> Vec<u8> {
-    use curve25519_dalek::edwards::CompressedEdwardsY;
-
+fn derive_key_from_block(block: &LicenseBlock, parent: &[u8]) -> Result<Vec<u8>, Error> {
     let hash = &block.hash;
-    let block_key = &block.key;
     let mut scalar_bytes = [0u8; 32];
     scalar_bytes.copy_from_slice(&hash[..32]);
     crate::crypto::primitives::clamp_scalar(&mut scalar_bytes);
@@ -182,25 +190,61 @@ fn derive_key_from_block(block: &LicenseBlock, parent: &[u8]) -> Vec<u8> {
     let n = curve25519_dalek::constants::BASEPOINT_ORDER;
     let n_biguint = num_bigint::BigUint::from_bytes_le(&n.to_bytes());
 
-    let pub_bytes: [u8; 32] = block_key
-        .as_slice()
-        .try_into()
-        .expect("block_key len != 32");
-    let pub_point = CompressedEdwardsY(pub_bytes)
-        .decompress()
-        .expect("invalid edwards point in block_key");
-    let neg_pub = -pub_point;
+    let neg_pub = -decompress(&block.key)?;
 
     let res1 = crate::crypto::primitives::scalar_mult_full(&neg_pub, &raw_scalar, &n_biguint);
 
-    let par_bytes: [u8; 32] = parent.try_into().expect("parent len != 32");
-    let par_point = CompressedEdwardsY(par_bytes)
-        .decompress()
-        .expect("invalid edwards point in parent");
-    let neg_par = -par_point;
+    let neg_par = -decompress(parent)?;
 
     let result = res1 + neg_par;
     let mut raw = result.compress().to_bytes();
     raw[31] ^= 0x80;
-    raw.to_vec()
+    Ok(raw.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(kind: u8, key: [u8; 32], times: [u32; 2], tail: &[u8]) -> Vec<u8> {
+        let mut data = vec![1, 0];
+        data.extend(key);
+        data.push(kind);
+        data.extend(times[0].to_be_bytes());
+        data.extend(times[1].to_be_bytes());
+        data.extend(tail);
+        data
+    }
+
+    #[test]
+    fn a_key_off_the_curve_is_an_error() {
+        let off_curve = (0..=u8::MAX)
+            .map(|first| {
+                let mut key = [0; 32];
+                key[0] = first;
+                key
+            })
+            .find(|key| decompress(key).is_err())
+            .expect("half of all keys are off the curve");
+        let chain = parse_licenses(&block(32, off_curve, [0, 1], &[])).expect("well formed");
+        assert!(matches!(chain.derive_key(), Err(Error::CryptoInit(_))));
+        let chain = parse_licenses(&block(32, LICENSE_ROOT_KEY, [0, 1], &[])).expect("well formed");
+        assert_eq!(chain.derive_key().expect("on the curve").len(), 32);
+    }
+
+    #[test]
+    fn a_block_cut_short_is_an_error() {
+        for kind in [0, 2, 8] {
+            for tail in 0..4 {
+                let data = block(kind, LICENSE_ROOT_KEY, [0, 1], &vec![1; tail]);
+                assert!(parse_licenses(&data).is_err(), "kind {kind}, {tail} more");
+            }
+        }
+    }
+
+    #[test]
+    fn times_past_the_end_of_the_clock_do_not_overflow() {
+        let data = block(32, LICENSE_ROOT_KEY, [u32::MAX, u32::MAX], &[]);
+        assert!(parse_licenses(&data).is_ok());
+    }
 }

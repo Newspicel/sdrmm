@@ -12,7 +12,7 @@ use sdrmm_wire::{
     AudioProcessing, EmissionMask, EncoderInput, NetworkExportSettings, NetworkExportStatus,
     NodeStream, RecordingStatus, ServerEvent, StateScope, ThreadFault,
 };
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 use crate::{
     Engine, EngineError, NetworkExportState,
@@ -30,7 +30,7 @@ mod voice;
 
 const THREAD: &str = "sdrmm-encoder";
 
-use run::{Command, EncoderShared, Run, Sink, SinkKind};
+use run::{Command, EncoderShared, ONE_STREAM_ONLY, Run, Sink, SinkKind};
 use voice::Voice;
 
 /// What an encoder node runs: its mode and settings, and the chain its audio passes through.
@@ -73,6 +73,7 @@ struct Running {
     spec: EncoderSpec,
     band: EncodedBand,
     commands: mpsc::Sender<Command>,
+    shared: Arc<EncoderShared>,
     voice: Option<Voice>,
     thread: Supervised,
     recording: Option<EncodedRecording>,
@@ -94,6 +95,7 @@ impl Running {
         spec: &EncoderSpec,
         models: &Arc<DenoiseModels>,
         told: broadcast::Sender<ServerEvent>,
+        faults: watch::Sender<u64>,
     ) -> Result<Self, EngineError> {
         let found = encoder(&spec.params.type_id)?;
         let descriptor = found.descriptor();
@@ -115,7 +117,8 @@ impl Running {
                 )
             })
             .transpose()?;
-        let run = Run::new(tx, &band, Arc::new(EncoderShared::default()));
+        let shared = Arc::new(EncoderShared::new(faults));
+        let run = Run::new(tx, &band, shared.clone());
         let thread = Supervised::spawn(THREAD, Latency::Interactive, retold(told), move |stop| {
             run.run(&received, &stop);
         })
@@ -124,6 +127,7 @@ impl Running {
             spec: spec.clone(),
             band,
             commands,
+            shared,
             voice,
             thread,
             recording: None,
@@ -138,6 +142,14 @@ impl Running {
                 .voice
                 .as_ref()
                 .is_none_or(|voice| voice.thread().alive())
+    }
+
+    /// Refuses a take or an export of an encoder that makes several streams at once.
+    fn one_stream(&self, refused: fn(String) -> EngineError) -> Result<(), EngineError> {
+        if self.band.streams > 1 {
+            return Err(refused(ONE_STREAM_ONLY.to_owned()));
+        }
+        Ok(())
     }
 
     /// Every thread of the encoder by its name, with what it said if it panicked.
@@ -187,6 +199,8 @@ impl Running {
 #[derive(Default)]
 pub(crate) struct EncoderHub {
     runs: HashMap<String, Running>,
+    /// Ticks when an encoder's fault may have changed.
+    faults: watch::Sender<u64>,
 }
 
 impl EncoderHub {
@@ -271,8 +285,12 @@ impl Engine {
                     return Ok(());
                 }
                 _ => {
-                    let started =
-                        Running::start(spec, &self.denoise_models, self.event_tx.clone())?;
+                    let started = Running::start(
+                        spec,
+                        &self.denoise_models,
+                        self.event_tx.clone(),
+                        hub.faults.clone(),
+                    )?;
                     hub.runs.insert(node.to_owned(), started)
                 }
             }
@@ -327,6 +345,18 @@ impl Engine {
         self.encoders().runs.contains_key(node)
     }
 
+    /// What the encoder `node` last refused, or how much it skipped.
+    #[must_use]
+    pub fn encoder_fault(&self, node: &str) -> Option<String> {
+        self.encoders().runs.get(node)?.shared.fault()
+    }
+
+    /// Ticks whenever what [`Self::encoder_fault`] says may have changed.
+    #[must_use]
+    pub fn subscribe_encoder_faults(&self) -> watch::Receiver<u64> {
+        self.encoders().faults.subscribe()
+    }
+
     /// What the encoder `node` runs, if it runs.
     #[must_use]
     pub fn encoder_spec(&self, node: &str) -> Option<EncoderSpec> {
@@ -379,6 +409,7 @@ impl Engine {
         let rate = {
             let hub = self.encoders();
             let running = hub.running(node)?;
+            running.one_stream(EngineError::Recording)?;
             if running.recording.is_some() {
                 return Err(EngineError::Recording(
                     "this encoder is already recording".to_owned(),
@@ -407,6 +438,7 @@ impl Engine {
         let refused = {
             let mut hub = self.encoders();
             let running = hub.running_mut(node)?;
+            running.one_stream(EngineError::Recording)?;
             if running.recording.is_some() {
                 return Err(
                     EngineError::Recording("this encoder is already recording".to_owned()).into(),
@@ -465,11 +497,14 @@ impl Engine {
         settings: NetworkExportSettings,
     ) -> Result<NetworkExportStatus, EngineError> {
         check_export_request(&export, &settings)?;
-        let band = self.encoders().band(node)?;
+        self.encoders()
+            .running(node)?
+            .one_stream(EngineError::NetworkExport)?;
         let network_export::Started { armed, shared } = network_export::start(&settings)?;
         let refused = {
             let mut hub = self.encoders();
             let running = hub.running_mut(node)?;
+            running.one_stream(EngineError::NetworkExport)?;
             if running.export.is_some() {
                 return Err(EngineError::NetworkExport(
                     "this encoder is already being exported".to_owned(),
@@ -484,7 +519,7 @@ impl Engine {
                         node: export,
                         stream: 0,
                         settings,
-                        sample_rate: band.rate.round() as u64,
+                        sample_rate: running.band.rate.round() as u64,
                         center_hz: 0,
                         shared,
                         refeed: None,

@@ -17,12 +17,13 @@ use super::*;
 use crate::{TransmitRequest, TransmitSource, encoders::EncoderSpec, runtime::DspCommand};
 
 const DEADLINE: Duration = Duration::from_secs(20);
-const SERVICES: [&str; 6] = [
+const SERVICES: [&str; 7] = [
     "sdrmm-fault",
     "sdrmm-decoded",
     "sdrmm-images",
     "sdrmm-trunk",
     "sdrmm-hotplug",
+    "sdrmm-reopen",
     "sdrmm-levels",
 ];
 

@@ -171,6 +171,7 @@ impl VoiceHub {
         let block = PcmBlock {
             start_frame: stream.next_frame,
             channels: 1,
+            slot: None,
             payload: PcmPayload::Samples(Arc::from(pcm)),
         };
         stream.next_frame = stream.next_frame.wrapping_add(pcm.len() as u64);

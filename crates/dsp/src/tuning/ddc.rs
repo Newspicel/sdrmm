@@ -1,14 +1,11 @@
 mod fraction;
 mod plan;
 
-use fraction::Fraction;
+use fraction::{Fraction, fraction_span};
 use num_complex::Complex;
 use plan::{stage_factors, stage_filter};
 
-use crate::{
-    Decimator, Nco,
-    filter::resamp::{Prototype, taps_per_phase},
-};
+use crate::{Decimator, Nco};
 
 /// The flat passband each side of the centre, as a share of the band rate.
 const PASSBAND_FRAC: f64 = 0.4;
@@ -19,9 +16,6 @@ pub(crate) const MIN_STAGE_TAPS: usize = 11;
 const CHUNK: usize = 2048;
 /// Outputs the later stages yield per pass, enough to fill whole kernel groups.
 const BATCH_OUTPUTS: usize = 128;
-/// The cubic interpolator's reach, in samples at its input rate.
-const CUBIC_SPAN: f64 = 4.0;
-const MIN_FILTERED_UPSAMPLING: f64 = 2.0;
 /// Outputs a block may yield beyond its share, the rate change starting mid-step.
 const OUTPUT_SLACK: usize = 2;
 /// A rate ratio this close to one needs no resampler.
@@ -133,7 +127,7 @@ impl Ddc {
             rate /= factor as f64;
         }
         let ratio = output_rate / rate;
-        span += fraction_span(ratio) * input_rate / rate;
+        span += fraction_span(ratio, keep) * input_rate / rate;
         let mut nco = Nco::new(0.0, 1.0);
         nco.set_turns(-offset_hz / input_rate);
         Ok(Self {
@@ -250,17 +244,6 @@ impl Tail<'_> {
 
 fn is_unity(ratio: f64) -> bool {
     (ratio - 1.0).abs() <= UNITY_TOLERANCE
-}
-
-/// The samples, at its input rate, the fractional stage for `ratio` takes to settle.
-fn fraction_span(ratio: f64) -> f64 {
-    if (1.0 + UNITY_TOLERANCE..MIN_FILTERED_UPSAMPLING).contains(&ratio) {
-        CUBIC_SPAN
-    } else if !is_unity(ratio) {
-        taps_per_phase(ratio, Prototype::Kaiser(STOPBAND_DB)) as f64
-    } else {
-        0.0
-    }
 }
 
 /// Asks for the next chunk while this one runs through the stages, so mixing it does not wait on

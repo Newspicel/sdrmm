@@ -3,7 +3,10 @@ use utoipa::ToSchema;
 
 use crate::{
     channel::ChannelDescriptor,
-    patch::{DeviceRef, NodeBody, PatchError, PatchGraph, PatchNode, Position, RackLayout},
+    patch::{
+        DeviceRef, Multi, NodeBody, PatchError, PatchGraph, PatchNode, PortDirection, Position,
+        RackLayout,
+    },
     workspace_state::{WORKSPACE_STATE_VERSION, WorkspaceState},
 };
 
@@ -110,21 +113,31 @@ impl WorkspaceSnapshot {
     }
 
     pub fn validate(&self) -> Result<(), WorkspaceError> {
-        self.check(None)
+        self.check(PatchGraph::validate)
     }
 
     pub fn validate_against(&self, channels: &[ChannelDescriptor]) -> Result<(), WorkspaceError> {
-        self.check(Some(channels))
+        self.validate_beside(channels, &[])
     }
 
-    fn check(&self, channels: Option<&[ChannelDescriptor]>) -> Result<(), WorkspaceError> {
+    /// `validate_against` for an edit of a stored workspace: a channel `known` already holds
+    /// passes while its decoder is not loaded.
+    pub fn validate_beside(
+        &self,
+        channels: &[ChannelDescriptor],
+        known: &[&PatchGraph],
+    ) -> Result<(), WorkspaceError> {
+        self.check(|graph| graph.validate_beside(channels, known))
+    }
+
+    fn check(
+        &self,
+        judge: impl FnOnce(&PatchGraph) -> Result<(), PatchError>,
+    ) -> Result<(), WorkspaceError> {
         if self.version != WORKSPACE_SNAPSHOT_VERSION {
             return Err(WorkspaceError::Version(self.version));
         }
-        match channels {
-            Some(channels) => self.graph.validate_against(channels)?,
-            None => self.graph.validate()?,
-        }
+        judge(&self.graph)?;
         self.rack.validate(&self.graph)?;
         if let Some(region) = &self.settings.band_region
             && (region.is_empty() || region.len() > MAX_REGION_ID_LEN)
@@ -369,12 +382,25 @@ impl Kept {
         for wire in self.wires {
             let ends = graph.node(&wire.from.node).is_some() && graph.node(&wire.to.node).is_some();
             let taken = wire.to.node.starts_with(&self.prefix)
+                && !takes_many(graph, &wire.to)
                 && graph.edges.iter().any(|edge| edge.to == wire.to);
             if ends && !taken && !graph.edges.contains(&wire) {
                 graph.edges.push(wire);
             }
         }
     }
+}
+
+/// Whether the operator's wire fits beside the template's on `input`. An input that takes lanes
+/// does not count, or a template applied on another radio would keep its old one.
+fn takes_many(graph: &PatchGraph, input: &crate::patch::PortRef) -> bool {
+    graph.node(&input.node).is_some_and(|node| {
+        node.body.ports(None).iter().any(|port| {
+            port.direction == PortDirection::In
+                && port.name == input.port
+                && port.multi == Multi::Many
+        })
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -425,6 +451,9 @@ pub enum WorkspaceNoticeKind {
         nodes: Vec<String>,
     },
     ClearedDevices {
+        nodes: Vec<String>,
+    },
+    ClearedAccounts {
         nodes: Vec<String>,
     },
     DroppedFilterKinds {
@@ -964,6 +993,43 @@ mod tests {
             snap.graph.node("template:airband:ch").map(|node| &node.body),
             Some(NodeBody::Channel(channel)) if channel.tuning_locked
         ));
+    }
+
+    #[test]
+    fn re_applying_a_template_keeps_an_outside_decoder_in_its_speaker() {
+        let mut snap = WorkspaceSnapshot::starter();
+        snap.merge_patch(&template(), "template:airband:", Some(&rtlsdr()));
+        snap.graph.nodes.push(PatchNode {
+            id: "mine".to_owned(),
+            ..template().nodes[1].clone()
+        });
+        let heard = wire(("mine", "audio"), ("template:airband:spk", "audio"));
+        snap.graph.edges.push(heard.clone());
+
+        snap.merge_patch(&template(), "template:airband:", Some(&rtlsdr()));
+        snap.validate().expect("valid after the re-apply");
+        assert!(snap.graph.edges.contains(&heard));
+        assert!(snap.graph.edges.contains(&wire(
+            ("template:airband:ch", "audio"),
+            ("template:airband:spk", "audio")
+        )));
+    }
+
+    #[test]
+    fn re_applying_a_template_on_another_radio_leaves_the_first() {
+        let mut snap = WorkspaceSnapshot::starter();
+        let NodeBody::Device(device) = &mut snap.graph.nodes[0].body else {
+            unreachable!("the default workspace opens with a device node")
+        };
+        device.device = Some(rtlsdr());
+        snap.merge_patch(&template(), "template:airband:", Some(&rtlsdr()));
+        let other = DeviceRef {
+            serial: Some("00000002".to_owned()),
+            ..rtlsdr()
+        };
+        snap.merge_patch(&template(), "template:airband:", Some(&other));
+        assert!(channels_on(&snap.graph, "device").is_empty());
+        assert_eq!(channels_on(&snap.graph, "template:airband:dev").len(), 1);
     }
 
     #[test]

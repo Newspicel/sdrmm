@@ -1,4 +1,6 @@
 const TABLE_SIZE: usize = 4096;
+/// Far above any command the server compresses, so a forged size cannot claim gigabytes.
+const MAX_DECOMPRESSED_SIZE: usize = 1 << 20;
 
 struct QlzState {
     control: u32,
@@ -20,6 +22,9 @@ impl Qlz {
 
     pub fn decompress(&mut self, data: &[u8]) -> Result<Vec<u8>, String> {
         let (header_len, decompressed_size, flags) = parse_qlz_header(data)?;
+        if decompressed_size > MAX_DECOMPRESSED_SIZE {
+            return Err(format!("QuickLZ: {decompressed_size} bytes is too large"));
+        }
 
         let mut dest = vec![0u8; decompressed_size];
 
@@ -43,9 +48,7 @@ impl Qlz {
 
         while self.ensure_control(data, &mut state) {
             if state.control & 1 != 0 {
-                if !self.process_reference(data, &mut dest, &mut state) {
-                    break;
-                }
+                self.process_reference(data, &mut dest, &mut state)?;
             } else {
                 if self.process_literal(data, &mut dest, decompressed_size, &mut state) {
                     break;
@@ -53,6 +56,9 @@ impl Qlz {
             }
         }
 
+        if state.dest_pos < decompressed_size {
+            return Err("QuickLZ: data ended early".to_string());
+        }
         Ok(dest)
     }
 
@@ -71,10 +77,15 @@ impl Qlz {
         true
     }
 
-    fn process_reference(&mut self, data: &[u8], dest: &mut [u8], st: &mut QlzState) -> bool {
+    fn process_reference(
+        &mut self,
+        data: &[u8],
+        dest: &mut [u8],
+        st: &mut QlzState,
+    ) -> Result<(), String> {
         st.control >>= 1;
         if st.source_pos + 2 > data.len() {
-            return false;
+            return Err("QuickLZ: reference cut short".to_string());
         }
 
         let b1 = data[st.source_pos];
@@ -87,25 +98,26 @@ impl Qlz {
             matchlen += 2;
         } else {
             if st.source_pos >= data.len() {
-                return false;
+                return Err("QuickLZ: reference cut short".to_string());
             }
             matchlen = data[st.source_pos] as usize;
             st.source_pos += 1;
         }
 
         let offset = self.hashtable[hash] as usize;
+        if offset >= st.dest_pos || st.dest_pos + matchlen > dest.len() {
+            return Err("QuickLZ: reference out of range".to_string());
+        }
         for i in 0..matchlen {
-            if st.dest_pos < dest.len() && offset + i < st.dest_pos {
-                dest[st.dest_pos] = dest[offset + i];
-                st.dest_pos += 1;
-            }
+            dest[st.dest_pos] = dest[offset + i];
+            st.dest_pos += 1;
         }
 
         let end = st.dest_pos + 1 - matchlen;
         self.update_hashtable(dest, st, end);
         st.next_hashed = st.dest_pos;
 
-        true
+        Ok(())
     }
 
     fn process_literal(
@@ -196,4 +208,52 @@ fn parse_qlz_header(data: &[u8]) -> Result<(usize, usize, u8), String> {
     };
 
     Ok((header_len, decompressed_size, flags))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packed(size: u32, control: u32, body: &[u8]) -> Vec<u8> {
+        let mut data = vec![0x07, 0, 0, 0, 0];
+        data.extend_from_slice(&size.to_le_bytes());
+        data.extend_from_slice(&control.to_le_bytes());
+        data.extend_from_slice(body);
+        data
+    }
+
+    #[test]
+    fn literals_and_references_unpack() {
+        let data = packed(16, 0x8000_0008, b"abc\x71\x450123456789");
+        assert_eq!(Qlz::new().decompress(&data).unwrap(), b"abcabc0123456789");
+    }
+
+    #[test]
+    fn a_forged_size_is_refused_before_it_is_allocated() {
+        for size in [MAX_DECOMPRESSED_SIZE as u32 + 1, u32::MAX] {
+            assert!(Qlz::new().decompress(&packed(size, 0, b"a")).is_err());
+        }
+    }
+
+    #[test]
+    fn a_reference_outside_the_output_is_refused() {
+        let before_any_output = packed(32, 0x8000_0001, &[0x01, 0x00]);
+        assert!(Qlz::new().decompress(&before_any_output).is_err());
+        let past_the_end = packed(32, 0x8000_0002, &[b'a', 0x00, 0x00, 200]);
+        assert!(Qlz::new().decompress(&past_the_end).is_err());
+    }
+
+    #[test]
+    fn data_that_ends_early_is_refused() {
+        assert!(
+            Qlz::new()
+                .decompress(&packed(32, 0x8000_0000, b"a"))
+                .is_err()
+        );
+        assert!(
+            Qlz::new()
+                .decompress(&packed(32, 0x8000_0001, &[0x01]))
+                .is_err()
+        );
+    }
 }

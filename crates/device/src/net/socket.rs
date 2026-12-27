@@ -9,6 +9,7 @@ use std::{
 };
 
 use rustls::{ClientConfig, ClientConnection};
+use socket2::{SockRef, TcpKeepalive};
 
 use crate::{
     DeviceError, StopHandle, StreamFailure, lock,
@@ -20,6 +21,22 @@ use crate::{
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const TLS_CHUNK: usize = 8 << 10;
+/// A peer that lost its power or its route says nothing about it. The probes tell it from one
+/// that is only quiet.
+const KEEPALIVE: TcpKeepalive = TcpKeepalive::new()
+    .with_time(Duration::from_secs(10))
+    .with_interval(Duration::from_secs(5))
+    .with_retries(3);
+
+/// Only Windows reports a read that ran out of time as `TimedOut`. Elsewhere it names a peer
+/// the keepalive gave up on.
+const fn is_quiet(kind: ErrorKind) -> bool {
+    match kind {
+        ErrorKind::WouldBlock | ErrorKind::Interrupted => true,
+        ErrorKind::TimedOut => cfg!(windows),
+        _ => false,
+    }
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum Read {
@@ -39,6 +56,9 @@ pub struct Connection {
 impl Connection {
     pub fn new(socket: TcpStream) -> Self {
         let _ = socket.set_write_timeout(Some(WRITE_TIMEOUT));
+        if let Err(e) = SockRef::from(&socket).set_tcp_keepalive(&KEEPALIVE) {
+            tracing::warn!("no keepalive on this connection, a dead peer reads as quiet: {e}");
+        }
         Self {
             socket: Arc::new(socket),
             tls: None,
@@ -133,14 +153,7 @@ impl Connection {
         match (&*self.socket).read(buf) {
             Ok(0) => self.fail("the server closed the connection".to_string()),
             Ok(n) => Read::Got(n),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                ) =>
-            {
-                Read::Idle
-            }
+            Err(e) if is_quiet(e.kind()) => Read::Idle,
             Err(e) => self.fail(e.to_string()),
         }
     }
@@ -285,6 +298,25 @@ mod tests {
         assert_eq!(conn.read(&mut buf, Duration::from_millis(500)), Read::Ended);
         assert!(conn.failure().reason.contains("closed"));
         assert!(!conn.failure().gone, "a remote can always be dialled again");
+    }
+
+    #[test]
+    fn a_connection_probes_a_peer_that_went_quiet() {
+        let (_server, conn) = connected();
+        let socket = SockRef::from(&*conn.socket);
+        assert!(socket.keepalive().expect("keepalive"));
+        #[cfg(unix)]
+        assert_eq!(
+            socket.tcp_keepalive_time().expect("idle time"),
+            Duration::from_secs(10)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_peer_the_keepalive_gave_up_on_is_not_quiet() {
+        assert!(is_quiet(ErrorKind::WouldBlock));
+        assert!(!is_quiet(ErrorKind::TimedOut));
     }
 
     #[test]

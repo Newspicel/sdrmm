@@ -10,6 +10,7 @@ import {
   observeLive,
   type RegisteredStore,
 } from "./liveStore";
+import { useMessageDrafts } from "./messageDrafts";
 import { useRefusalStore } from "./refusals";
 import type { ServerEvent } from "./types";
 
@@ -67,6 +68,7 @@ const SEEDS: Readonly<Record<string, (node: string) => ServerEvent>> = {
 
 /** Stores the client fills by itself, seeded by the action that fills them. */
 const MADE: Readonly<Record<string, (node: string) => void>> = {
+  messageDrafts: (node) => useMessageDrafts.getState().draft(node, { text: "hi" }),
   refusals: (node) => useRefusalStore.getState().flag(node, "Tune: held", "action", "Tune"),
 };
 

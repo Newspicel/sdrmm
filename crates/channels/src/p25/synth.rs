@@ -341,7 +341,7 @@ fn insert_pdu_header(frame: &mut [bool], follow: u8) {
 
 /// Appends the CRC to an 80-bit block and writes it trellis coded as the first block after the
 /// NID.
-fn insert_block(frame: &mut [bool], mut payload: Vec<bool>) {
+pub(crate) fn insert_block(frame: &mut [bool], mut payload: Vec<bool>) {
     let bytes: Vec<u8> = payload
         .as_slice()
         .as_chunks::<8>()

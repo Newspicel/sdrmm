@@ -789,6 +789,7 @@ impl Aggregator {
                 self.board.set_sync(SyncState::Searching);
                 self.bump_generation();
                 self.discontinuity();
+                self.event(AggregatorEvent::FeedsSwapped);
                 self.retire(Retired::Command(Command::SwapFeeds { slots }));
             }
             Command::LanesLost { slots } => {

@@ -18,12 +18,16 @@ export interface MicrophoneOptions {
 export interface Microphone {
   /** Keyed by hand: the button or the talk key. */
   keyed: boolean;
+  /** The button stays keyed after it is let go. */
+  latched: boolean;
   /** The browser microphone is open and every frame goes up the socket. */
   live: boolean;
   level: number;
   error: string | null;
-  key: () => void;
+  key: (latch?: boolean) => void;
   unkey: () => void;
+  /** Lets go of the button, which a latch survives. */
+  release: () => void;
 }
 
 /** Push to talk opens on the key; the other modes stay open and leave the gate to the server. */
@@ -33,6 +37,7 @@ export function captures(options: Omit<MicrophoneOptions, "input">, keyed: boole
 
 export interface MicrophoneState {
   pressed: boolean;
+  latched: boolean;
   error: string | null;
   send: SendMode;
   /** Bumped to open the microphone again after it failed to open. */
@@ -40,29 +45,40 @@ export interface MicrophoneState {
 }
 
 export type MicrophoneEvent =
-  | { type: "key" }
+  | { type: "key"; latch?: boolean }
   | { type: "unkey" }
+  | { type: "release" }
   | { type: "send"; send: SendMode }
   | { type: "opened" }
   | { type: "failed"; error: string };
 
+const LET_GO = { pressed: false, latched: false };
+
 export function microphoneIdle(send: SendMode): MicrophoneState {
-  return { pressed: false, error: null, send, attempt: 0 };
+  return { pressed: false, latched: false, error: null, send, attempt: 0 };
 }
 
 /** A failed open waits for the next key press or send mode, which tries it again. */
 export function microphoneState(state: MicrophoneState, event: MicrophoneEvent): MicrophoneState {
   switch (event.type) {
     case "key":
-      return { ...state, pressed: true, error: null, attempt: retried(state) };
+      return {
+        ...state,
+        pressed: true,
+        latched: state.latched || event.latch === true,
+        error: null,
+        attempt: retried(state),
+      };
     case "unkey":
-      return { ...state, pressed: false };
+      return { ...state, ...LET_GO };
+    case "release":
+      return state.latched ? state : { ...state, pressed: false };
     case "send":
-      return { ...state, send: event.send, error: null, attempt: retried(state) };
+      return { ...state, ...LET_GO, send: event.send, error: null, attempt: retried(state) };
     case "opened":
       return state.error === null ? state : { ...state, error: null };
     case "failed":
-      return { ...state, pressed: false, error: event.error };
+      return { ...state, ...LET_GO, error: event.error };
   }
 }
 
@@ -102,6 +118,9 @@ export function useMicrophone(
   const [level, setLevel] = useState(0);
   if (state.send !== options.send) {
     dispatch({ type: "send", send: options.send });
+  }
+  if (!options.heard && state.pressed) {
+    dispatch({ type: "unkey" });
   }
   const keyed = state.pressed || options.held;
   const capturing = captures(options, keyed);
@@ -143,15 +162,23 @@ export function useMicrophone(
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new attempt is what opens it again
   }, [capturing, node, socket, input, attempt]);
 
-  const key = useCallback(() => dispatch({ type: "key" }), []);
+  const release = useCallback(() => dispatch({ type: "release" }), []);
+  useEffect(() => {
+    window.addEventListener("blur", release);
+    return () => window.removeEventListener("blur", release);
+  }, [release]);
+
+  const key = useCallback((latch = false) => dispatch({ type: "key", latch }), []);
   const unkey = useCallback(() => dispatch({ type: "unkey" }), []);
 
   return {
     keyed,
+    latched: state.latched,
     live: capturing && state.error === null,
     level,
     error: state.error,
     key,
     unkey,
+    release,
   };
 }

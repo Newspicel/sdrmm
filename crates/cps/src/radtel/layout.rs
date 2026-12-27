@@ -115,22 +115,6 @@ pub fn put_text(record: &mut [u8], at: usize, len: usize, value: &str) {
     write_ascii(record, at, value, len, ERASED);
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct SlotNames(Vec<Option<String>>);
-
-impl SlotNames {
-    pub fn remember(&mut self, slot: usize, name: &str) {
-        if self.0.len() <= slot {
-            self.0.resize(slot + 1, None);
-        }
-        self.0[slot] = Some(name.to_owned());
-    }
-
-    pub fn name(&self, slot: usize) -> Option<String> {
-        self.0.get(slot).cloned().flatten()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,14 +138,5 @@ mod tests {
     fn an_unread_table_has_no_records() {
         assert_eq!(CONTACTS.records(&Image::new()).count(), 0);
         assert!(CONTACTS.record(&Image::new(), 0).is_none());
-    }
-
-    #[test]
-    fn slot_names_keep_gaps() {
-        let mut names = SlotNames::default();
-        names.remember(2, "C");
-        assert_eq!(names.name(2).as_deref(), Some("C"));
-        assert_eq!(names.name(0), None);
-        assert_eq!(names.name(9), None);
     }
 }

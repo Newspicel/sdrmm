@@ -55,7 +55,8 @@ pub(crate) struct Synths {
     external: [bool; 2],
     rx_hz: Option<u64>,
     tx_hz: Option<u64>,
-    tx_on: bool,
+    /// None once a write that was to switch it failed, so the next one switches it again.
+    tx_on: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -75,7 +76,7 @@ impl Synths {
             external: [false; 2],
             rx_hz: None,
             tx_hz,
-            tx_on,
+            tx_on: Some(tx_on),
         }
     }
 
@@ -102,7 +103,7 @@ impl Synths {
     ) -> Resolved {
         let mut resolved = Resolved::default();
         let tx_on = !self.abilities.powerdown || tx_wanted;
-        if tx_on && !self.tx_on {
+        if tx_on && self.tx_on != Some(true) {
             resolved.tx_on = Some(true);
             resolved.writes.push(power(true));
             let retuned = planned
@@ -119,7 +120,7 @@ impl Synths {
                 other => resolved.writes.push(other),
             }
         }
-        if !tx_on && self.tx_on {
+        if !tx_on && self.tx_on != Some(false) {
             resolved.tx_on = Some(false);
             resolved.writes.push(power(false));
         }
@@ -178,10 +179,18 @@ impl Synths {
             self.tx_hz = Some(hz);
         }
         if let Some(on) = resolved.tx_on {
-            self.tx_on = on;
+            self.tx_on = Some(on);
             if !on {
                 self.tx.forget();
             }
+        }
+    }
+
+    /// Takes in that `resolved` was cut short, so how much of it the radio holds is unknown.
+    pub(crate) fn failed(&mut self, resolved: &Resolved) {
+        self.forget();
+        if resolved.tx_on.is_some() {
+            self.tx_on = None;
         }
     }
 
@@ -254,7 +263,7 @@ mod tests {
                 channel(TX_LO, POWERDOWN, "1"),
             ]
         );
-        assert!(!synths.tx_on);
+        assert_eq!(synths.tx_on, Some(false));
         assert_eq!(synths.rx_hz(), Some(868_000_000));
     }
 
@@ -271,7 +280,20 @@ mod tests {
                 channel(TX_LO, FASTLOCK_STORE, "0"),
             ]
         );
-        assert!(synths.tx_on);
+        assert_eq!(synths.tx_on, Some(true));
+    }
+
+    #[test]
+    fn a_switch_that_failed_halfway_is_written_again_either_way() {
+        for (wanted, value) in [(false, "1"), (true, "0")] {
+            let mut synths = Synths::new(ABLE, None, false);
+            let cut = synths.resolve(Vec::new(), true, Instant::now(), None);
+            synths.failed(&cut);
+            assert_eq!(
+                run(&mut synths, Vec::new(), wanted),
+                vec![channel(TX_LO, POWERDOWN, value)]
+            );
+        }
     }
 
     #[test]

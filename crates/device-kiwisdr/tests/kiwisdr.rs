@@ -220,7 +220,7 @@ fn a_kick_ends_the_stream_without_reconnecting() {
     device.rx_start(vec![sink]).expect("starts");
     let err = eventually("the kick", || lock(&failure).clone());
     assert!(
-        matches!(&err, DeviceError::Disconnected(m) if m.contains("admin")),
+        matches!(&err, DeviceError::Refused(m) if m.contains("admin")),
         "{err}"
     );
     std::thread::sleep(Duration::from_millis(300));

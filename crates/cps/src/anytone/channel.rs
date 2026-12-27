@@ -7,7 +7,7 @@ use crate::{
         get_bcd8_be, get_bit, get_bits, get_u8, get_u16_le, get_u32_le, is_erased, read_utf16,
         set_bcd8_be, set_bit, set_bits, set_u8, set_u16_le, set_u32_le, write_utf16,
     },
-    catalog::{Catalog, NameList, UniqueNames},
+    catalog::{Catalog, SlotNames, UniqueNames},
     tones::{ctcss_from_index, dcs_from_binary, dcs_to_binary, nearest_ctcss_index},
 };
 
@@ -160,8 +160,16 @@ fn fm_admit_to(admit: Admit) -> u8 {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct Links {
+    pub contacts: SlotNames,
+    pub group_lists: SlotNames,
+    pub scan_lists: SlotNames,
+    pub radio_ids: SlotNames,
+}
+
 #[must_use]
-pub fn decode(data: &[u8], catalog: &Catalog, names: &mut UniqueNames) -> Option<Channel> {
+pub fn decode(data: &[u8], links: &Links, names: &mut UniqueNames) -> Option<Channel> {
     if !is_valid(data) {
         return None;
     }
@@ -175,12 +183,12 @@ pub fn decode(data: &[u8], catalog: &Catalog, names: &mut UniqueNames) -> Option
             } else {
                 TimeSlot::One
             },
-            contact: catalog
-                .contacts
-                .name_at(get_u32_le(data, CONTACT_INDEX))
-                .map(str::to_owned),
-            group_list: index_name(get_u8(data, GROUP_LIST_INDEX), &catalog.group_lists),
-            radio_id: index_name(get_u8(data, RADIO_ID_INDEX), &catalog.radio_ids),
+            contact: match get_u32_le(data, CONTACT_INDEX) {
+                NO_CONTACT => None,
+                raw => Some(links.contacts.link(raw as usize, "contact")),
+            },
+            group_list: linked(data, GROUP_LIST_INDEX, &links.group_lists, "group list"),
+            radio_id: linked(data, RADIO_ID_INDEX, &links.radio_ids, "radio ID"),
             admit: dmr_admit_from(get_bits(data, ADMIT_FLAGS, ADMIT_BIT, 2)),
         })
     } else {
@@ -213,7 +221,7 @@ pub fn decode(data: &[u8], catalog: &Catalog, names: &mut UniqueNames) -> Option
         power: power_from(get_bits(data, MODE_FLAGS, LEVEL_BIT, 2)),
         rx_only: false,
         timeout_s: None,
-        scan_list: index_name(get_u8(data, SCAN_LIST_INDEX), &catalog.scan_lists),
+        scan_list: linked(data, SCAN_LIST_INDEX, &links.scan_lists, "scan list"),
         mode,
     })
 }
@@ -304,11 +312,9 @@ pub fn encode(data: &mut [u8], channel: &Channel, catalog: &Catalog) {
     write_utf16(data, NAME, &channel.name, NAME_UNITS);
 }
 
-fn index_name(raw: u8, list: &NameList) -> Option<String> {
-    (raw != NO_INDEX)
-        .then(|| list.name_at(u32::from(raw)))
-        .flatten()
-        .map(str::to_owned)
+fn linked(data: &[u8], at: usize, slots: &SlotNames, kind: &str) -> Option<String> {
+    let raw = get_u8(data, at);
+    (raw != NO_INDEX).then(|| slots.link(usize::from(raw), kind))
 }
 
 #[cfg(test)]
@@ -350,6 +356,23 @@ mod tests {
         Catalog::of(&codeplug)
     }
 
+    fn slots(names: &[&str]) -> SlotNames {
+        let mut slots = SlotNames::default();
+        for (slot, name) in names.iter().enumerate() {
+            slots.remember(slot, name);
+        }
+        slots
+    }
+
+    fn links() -> Links {
+        Links {
+            contacts: slots(&["Local", "Worldwide"]),
+            group_lists: slots(&["TG list"]),
+            scan_lists: slots(&["Local scan"]),
+            radio_ids: slots(&["Home", "Portable"]),
+        }
+    }
+
     #[test]
     fn an_fm_repeater_channel_round_trips_through_the_element() {
         let channel = Channel {
@@ -373,7 +396,7 @@ mod tests {
         };
         let mut data = [0u8; CHANNEL_SIZE];
         encode(&mut data, &channel, &catalog());
-        let decoded = decode(&data, &catalog(), &mut UniqueNames::default()).expect("valid");
+        let decoded = decode(&data, &links(), &mut UniqueNames::default()).expect("valid");
         assert_eq!(decoded, channel);
     }
 
@@ -398,7 +421,7 @@ mod tests {
         };
         let mut data = [0u8; CHANNEL_SIZE];
         encode(&mut data, &channel, &catalog());
-        let decoded = decode(&data, &catalog(), &mut UniqueNames::default()).expect("valid");
+        let decoded = decode(&data, &links(), &mut UniqueNames::default()).expect("valid");
         assert_eq!(decoded, channel);
     }
 
@@ -418,34 +441,20 @@ mod tests {
         encode(&mut data, &channel, &catalog());
         assert_eq!(get_u8(&data, RADIO_ID_INDEX), 0);
         assert_eq!(get_u32_le(&data, CONTACT_INDEX), NO_CONTACT);
-        let decoded = decode(&data, &catalog(), &mut UniqueNames::default()).expect("valid");
+        let decoded = decode(&data, &links(), &mut UniqueNames::default()).expect("valid");
         assert_eq!(decoded.mode, channel.mode);
 
         channel.mode = ChannelMode::Dmr(DmrChannel::default());
         encode(&mut data, &channel, &catalog());
         assert_eq!(get_u8(&data, RADIO_ID_INDEX), NO_INDEX);
-        let decoded = decode(&data, &catalog(), &mut UniqueNames::default()).expect("valid");
+        let decoded = decode(&data, &links(), &mut UniqueNames::default()).expect("valid");
         assert_eq!(decoded.mode, channel.mode);
     }
 
     #[test]
     fn an_erased_element_is_not_mistaken_for_a_channel() {
-        assert!(
-            decode(
-                &[0xff; CHANNEL_SIZE],
-                &catalog(),
-                &mut UniqueNames::default()
-            )
-            .is_none()
-        );
-        assert!(
-            decode(
-                &[0x00; CHANNEL_SIZE],
-                &catalog(),
-                &mut UniqueNames::default()
-            )
-            .is_none()
-        );
+        assert!(decode(&[0xff; CHANNEL_SIZE], &links(), &mut UniqueNames::default()).is_none());
+        assert!(decode(&[0x00; CHANNEL_SIZE], &links(), &mut UniqueNames::default()).is_none());
     }
 
     #[test]
@@ -476,7 +485,7 @@ mod tests {
         fm[RX_CTCSS] = 0x29;
         write_utf16(&mut fm, NAME, "MT6 FM", NAME_UNITS);
         set_bcd8_be(&mut fm, RX_FREQUENCY, 44_606_875);
-        let decoded = decode(&fm, &catalog(), &mut UniqueNames::default()).expect("valid");
+        let decoded = decode(&fm, &links(), &mut UniqueNames::default()).expect("valid");
         let ChannelMode::Fm(params) = &decoded.mode else {
             panic!("byte 0x08 bit 0 clear means an FM channel");
         };
@@ -488,7 +497,7 @@ mod tests {
         dmr[COLOR_CODE] = 0x01;
         write_utf16(&mut dmr, NAME, "PMR DMR 1", NAME_UNITS);
         set_bcd8_be(&mut dmr, RX_FREQUENCY, 44_600_625);
-        let decoded = decode(&dmr, &catalog(), &mut UniqueNames::default()).expect("valid");
+        let decoded = decode(&dmr, &links(), &mut UniqueNames::default()).expect("valid");
         let ChannelMode::Dmr(params) = &decoded.mode else {
             panic!("byte 0x08 bit 0 set means a DMR channel");
         };

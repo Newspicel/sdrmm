@@ -219,6 +219,15 @@ pub struct RefusedEdge {
     pub reason: String,
 }
 
+impl From<(PatchEdge, PatchError)> for RefusedEdge {
+    fn from((edge, error): (PatchEdge, PatchError)) -> Self {
+        Self {
+            edge,
+            reason: error.to_string(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UnboundReason {
@@ -322,12 +331,51 @@ fn no_kinds(kinds: &KindSet) -> bool {
 }
 
 pub fn compile(graph: &PatchGraph, ctx: &ResolveCtx<'_>) -> Result<ResolvedPatch, PatchError> {
-    checks::structure(graph, ctx.descriptors)?;
+    compile_beside(graph, ctx, &[])
+}
+
+/// `compile`, letting a channel of a type not loaded pass where a graph in `known` already
+/// holds that node on that type: its plugin may load later. A wire on a processor not loaded
+/// passes where a graph in `known` holds it, and anywhere when none is known.
+pub(super) fn compile_beside(
+    graph: &PatchGraph,
+    ctx: &ResolveCtx<'_>,
+    known: &[&PatchGraph],
+) -> Result<ResolvedPatch, PatchError> {
+    checks::structure(graph, ctx.descriptors, known)?;
     let (patch, refused) = draft(graph, ctx);
-    match refused.into_iter().next() {
+    let held = |edge: &PatchEdge| {
+        known.is_empty() || known.iter().any(|before| before.edges.contains(edge))
+    };
+    let passes = |wire: &(PatchEdge, PatchError)| awaits_plugin(graph, wire) && held(&wire.0);
+    match refused.into_iter().find(|wire| !passes(wire)) {
         Some((_, error)) => Err(error),
         None => Ok(patch),
     }
+}
+
+/// The wires to drop from `graph`. A wire on a port of a processor not loaded carries nothing
+/// but is not among them: its plugin may load later.
+#[must_use]
+pub fn refused(graph: &PatchGraph, ctx: &ResolveCtx<'_>) -> Vec<RefusedEdge> {
+    let (_, refused) = draft(graph, ctx);
+    refused
+        .into_iter()
+        .filter(|wire| !awaits_plugin(graph, wire))
+        .map(RefusedEdge::from)
+        .collect()
+}
+
+fn awaits_plugin(graph: &PatchGraph, (edge, error): &(PatchEdge, PatchError)) -> bool {
+    let (PatchError::UnknownPort(port) | PatchError::Direction(port)) = error else {
+        return false;
+    };
+    let drawn = |end: &PortRef| graph.node(&end.node).is_some();
+    drawn(&edge.from)
+        && drawn(&edge.to)
+        && graph
+            .node(&port.node)
+            .is_some_and(|node| node.body.awaits_processor())
 }
 
 #[must_use]
@@ -336,14 +384,7 @@ pub fn compile_draft(
     ctx: &ResolveCtx<'_>,
 ) -> (ResolvedPatch, Vec<RefusedEdge>) {
     let (patch, refused) = draft(graph, ctx);
-    let refused = refused
-        .into_iter()
-        .map(|(edge, error)| RefusedEdge {
-            edge,
-            reason: error.to_string(),
-        })
-        .collect();
-    (patch, refused)
+    (patch, refused.into_iter().map(RefusedEdge::from).collect())
 }
 
 fn draft(

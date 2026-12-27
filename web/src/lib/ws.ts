@@ -40,6 +40,9 @@ import { dialWebTransport, webTransportUsable } from "./wt";
 const RECONNECT_MS = 1000;
 const RECONNECT_MAX_MS = 30_000;
 const STABLE_MS = 10_000;
+const SILENCE_CHECK_MS = 2_500;
+const SILENT_CHECKS_MAX = 4;
+const STALE_MS = 3_000;
 const WEBTRANSPORT_RETRY_MS = 5 * 60_000;
 const REORDER_WINDOW_FRAMES = 48_000n;
 
@@ -82,6 +85,9 @@ export class SdrSocket {
   private backoffMs = RECONNECT_MS;
   private openedAt = 0;
   private webTransportAfter = 0;
+  private silenceTimer: number | null = null;
+  private silentChecks = 0;
+  private heardAt = 0;
   private lateAudio = new LateAudio();
   private readonly path: string;
   private readonly offer: WebTransportOffer | null;
@@ -114,6 +120,9 @@ export class SdrSocket {
   send(command: ClientCommand): void {
     if (this.link?.isOpen()) {
       this.link.send(JSON.stringify(command));
+      if (command.type === "SubscribeDiagnostics") {
+        this.watchSilence(command.data.enabled);
+      }
     }
   }
 
@@ -135,7 +144,46 @@ export class SdrSocket {
     this.detach();
   }
 
+  /**
+   * A server asked for diagnostics speaks every second, so silence means a dead link. Checks are
+   * counted rather than time, so a page that slept reads what queued up before it is judged.
+   */
+  private watchSilence(enabled: boolean): void {
+    if (this.silenceTimer !== null) {
+      window.clearTimeout(this.silenceTimer);
+      this.silenceTimer = null;
+    }
+    if (enabled) {
+      this.heard();
+      this.silenceTimer = window.setTimeout(this.checkSilence, SILENCE_CHECK_MS);
+    }
+  }
+
+  private readonly checkSilence = (): void => {
+    this.silentChecks += 1;
+    if (this.silentChecks > SILENT_CHECKS_MAX) {
+      this.dropSilent();
+      return;
+    }
+    this.silenceTimer = window.setTimeout(this.checkSilence, SILENCE_CHECK_MS);
+  };
+
+  private heard(): void {
+    this.silentChecks = 0;
+    this.heardAt = Date.now();
+  }
+
+  private isStale(): boolean {
+    return this.silenceTimer !== null && Date.now() - this.heardAt >= STALE_MS;
+  }
+
+  private dropSilent(): void {
+    this.detach();
+    this.handleClose({ code: 1006, reason: "silent", wasClean: false });
+  }
+
   private detach(): void {
+    this.watchSilence(false);
     this.dialing += 1;
     this.link?.close();
     this.link = null;
@@ -195,11 +243,13 @@ export class SdrSocket {
       },
       onText: (text) => {
         if (current()) {
+          this.heard();
           this.dispatchText(text);
         }
       },
       onBinary: (buffer, ordered) => {
         if (current()) {
+          this.heard();
           this.dispatchBinary(buffer, ordered);
         }
       },
@@ -217,6 +267,7 @@ export class SdrSocket {
   }
 
   private handleClose(closed: Closed): void {
+    this.watchSilence(false);
     if (this.openedAt !== 0) {
       recordEvent("warn", "socket", describeClose(closed, Date.now() - this.openedAt));
     }
@@ -317,6 +368,9 @@ export class SdrSocket {
   }
 
   retryNow(): void {
+    if (this.isStale()) {
+      this.dropSilent();
+    }
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

@@ -1,5 +1,4 @@
 import { useMutation } from "@tanstack/react-query";
-import { useState } from "react";
 import { AudioControls } from "../../components/AudioControls";
 import { Button } from "../../components/BaseControls";
 import { audioChainActive } from "../../components/channelSettings";
@@ -10,6 +9,7 @@ import { SettingsForm } from "../../components/SettingsForm";
 import { SignalRow } from "../../components/SignalRow";
 import { settingsSummary } from "../../components/settingsSummary";
 import { nodeAction } from "../../lib/api";
+import { useMessageDrafts } from "../../lib/messageDrafts";
 import { clearAction, flagAction } from "../../lib/refusals";
 import type { Settings } from "../../lib/settingsForm";
 import type {
@@ -47,7 +47,8 @@ function EncoderNodeFace({ node }: { node: PatchNodeOf<"encoder"> }) {
     workspace.context.encoderTypes?.find((type) => type.type_id === node.data.encoder_type),
   );
   const settings = encoderSettings(node.data.settings, descriptor);
-  const [message, setMessage] = useState<Settings>(NO_MESSAGE);
+  const message = useMessageDrafts((held) => held.byNode[node.id] ?? NO_MESSAGE);
+  const draft = useMessageDrafts((held) => held.draft);
   const form = descriptor?.message ?? [];
   const audio = node.data.audio ?? {};
   const voice = descriptor !== undefined && (descriptor.input ?? "audio") === "audio";
@@ -121,7 +122,7 @@ function EncoderNodeFace({ node }: { node: PatchNodeOf<"encoder"> }) {
                 form={form}
                 settings={message}
                 choices={NO_CHOICES}
-                onSettings={setMessage}
+                onSettings={(next) => draft(node.id, next)}
               />
             </Chips>
           </InspectSection>

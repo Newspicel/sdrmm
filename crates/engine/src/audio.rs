@@ -36,6 +36,8 @@ pub(crate) fn pcm_channel_cap(device_rate: f64) -> usize {
 pub struct PcmBlock {
     pub start_frame: u64,
     pub channels: u8,
+    /// The timeslot the audio is from, on a carrier that has several.
+    pub slot: Option<u8>,
     pub payload: PcmPayload,
 }
 
@@ -178,6 +180,7 @@ mod tests {
         PcmBlock {
             start_frame,
             channels,
+            slot: None,
             payload: PcmPayload::Samples(vec![0.25; frames * usize::from(channels)].into()),
         }
     }
@@ -186,6 +189,7 @@ mod tests {
         PcmBlock {
             start_frame,
             channels,
+            slot: None,
             payload: PcmPayload::Silence(frames),
         }
     }

@@ -6575,8 +6575,11 @@ export interface components {
             group_lists: boolean;
             named_radio_ids: boolean;
             per_channel_radio_id: boolean;
+            receive_only: boolean;
             scan_lists: boolean;
             talkaround: boolean;
+            /** @description Without it, names hold Latin-1 only. */
+            unicode_names: boolean;
         };
         RadioId: {
             name: string;
@@ -9156,6 +9159,12 @@ export interface components {
             };
             /** @enum {string} */
             kind: "cleared_devices";
+        } | {
+            data: {
+                nodes: string[];
+            };
+            /** @enum {string} */
+            kind: "cleared_accounts";
         } | {
             data: {
                 kinds: string[];

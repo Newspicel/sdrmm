@@ -8,6 +8,16 @@ pub(crate) fn context() -> Result<&'static Arc<Context>, &'static str> {
         .map_err(String::as_str)
 }
 
+/// The adapter the parity tests share, a software one included.
+#[cfg(test)]
+pub(crate) fn test_context() -> Result<&'static Arc<Context>, &'static str> {
+    static CONTEXT: OnceLock<Result<Arc<Context>, String>> = OnceLock::new();
+    CONTEXT
+        .get_or_init(|| Context::new_for_test().map(Arc::new))
+        .as_ref()
+        .map_err(String::as_str)
+}
+
 pub(crate) struct Context {
     device: wgpu::Device,
     queue: wgpu::Queue,

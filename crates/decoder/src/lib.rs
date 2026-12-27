@@ -160,6 +160,8 @@ impl ChannelCtx {
 pub struct ChannelOutputs {
     pub audio_pcm: Vec<f32>,
     pub audio_rate: u32,
+    /// The timeslot the audio is from, on a carrier that has several.
+    pub audio_slot: Option<u8>,
     pub events: Vec<DecoderEvent>,
     pub symbols: SymbolTap,
     pub status: Option<ChannelStatus>,
@@ -172,6 +174,7 @@ pub struct ChannelOutputs {
 pub struct Mark {
     audio: usize,
     audio_rate: u32,
+    audio_slot: Option<u8>,
     events: usize,
     pictures: picture::Mark,
     status: bool,
@@ -185,6 +188,7 @@ impl ChannelOutputs {
         Mark {
             audio: self.audio_pcm.len(),
             audio_rate: self.audio_rate,
+            audio_slot: self.audio_slot,
             events: self.events.len(),
             pictures: self.pictures.mark(),
             status: self.status.is_some(),
@@ -198,6 +202,7 @@ impl ChannelOutputs {
     pub fn rewind(&mut self, mark: &Mark) {
         self.audio_pcm.truncate(mark.audio);
         self.audio_rate = mark.audio_rate;
+        self.audio_slot = mark.audio_slot;
         self.events.truncate(mark.events);
         self.pictures.rewind(mark.pictures);
         self.symbols.clear();
@@ -252,6 +257,7 @@ impl ChannelOutputs {
         self.losses = Tally::default();
         self.audio_pcm.clear();
         self.audio_rate = 0;
+        self.audio_slot = None;
         self.events.clear();
         self.pictures.reset();
         self.symbols.clear();

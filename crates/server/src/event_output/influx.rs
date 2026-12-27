@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use reqwest::{Client, Url};
 
-use super::{Delivery, DeliveryError, EventFacts, checked, endpoint_url};
+use super::{Delivery, DeliveryError, EventFacts, checked, endpoint_url, unanswered};
 
 const MAX_STRING_FIELD: usize = 256;
 const MAX_FIELD_DEPTH: usize = 3;
@@ -46,9 +46,10 @@ pub(super) async fn send(
             format!("Token {}", target.token),
         );
     }
-    let response = request.send().await.map_err(|error| {
-        DeliveryError::Failed(format!("InfluxDB request: {}", error.without_url()))
-    })?;
+    let response = request
+        .send()
+        .await
+        .map_err(|error| unanswered("InfluxDB request", error))?;
     checked("InfluxDB", response).await
 }
 

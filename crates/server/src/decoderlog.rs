@@ -12,6 +12,8 @@ use tokio::{
 
 use crate::{decoded::Decoded, events::Routed, store::Store};
 
+pub(crate) const PART: &str = "decoder log";
+
 const MAX_ROWS: u64 = 1_000_000;
 
 const BATCH_MAX: usize = 256;
@@ -57,7 +59,7 @@ pub(crate) async fn run(
                     dropped.fetch_add(count, Ordering::Relaxed);
                     tracing::warn!(count, "decoder frames lost: log writer behind");
                 }
-                Err(RecvError::Closed) => {
+                Ok(Decoded::End) | Err(RecvError::Closed) => {
                     flush(&store, &mut batch, &dropped).await;
                     return;
                 }

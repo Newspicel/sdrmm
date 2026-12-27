@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use sdrmm_dsp::crc32_mpeg;
 
-use crate::dvb::{PACKET, SYNC};
+use crate::dvb::{PACKET, SYNC, text};
 
 pub const PROGRAM: u16 = 1;
 pub const PMT_PID: u16 = 0x0100;
@@ -46,8 +46,8 @@ const TABLES: usize = PROGRAMS + 1;
 /// Sections a table spans at most, and the bytes of them all.
 const TABLE_SECTIONS: usize = 4;
 const TABLE_BYTES: usize = TABLE_SECTIONS * MAX_SECTION;
-/// UTF-8 bytes of a provider or service name: a descriptor's 255 bytes, two each.
-const NAME_BYTES: usize = 2 * 255;
+/// UTF-8 bytes of a provider or service name: a descriptor's 255 bytes, decoded.
+const NAME_BYTES: usize = text::MAX_EXPANSION * 255;
 /// UTF-8 bytes of a language code: three bytes, two each.
 const LANGUAGE_BYTES: usize = 2 * 3;
 /// Room each PES buffer starts with. A longer unit, up to [`MAX_PES`], grows the buffer it
@@ -419,15 +419,15 @@ fn set_text(slot: &mut Option<String>, spares: &mut Vec<String>, bytes: &[u8]) {
             .filter(|&&byte| byte >= 0x20 && byte != 0x7F)
             .map(|&byte| char::from(byte)),
     );
-    let kept = text.trim_end().len();
-    text.truncate(kept);
-    let lead = kept - text.trim_start().len();
-    text.drain(..lead);
-    if text.is_empty() {
-        spare(spares, text);
-    } else {
-        *slot = Some(text);
-    }
+    settle_text(slot, spares, text);
+}
+
+/// [`set_text`] for the text of a DVB descriptor.
+fn set_dvb_text(slot: &mut Option<String>, spares: &mut Vec<String>, bytes: &[u8]) {
+    let mut decoded = slot.take().or_else(|| spares.pop()).unwrap_or_default();
+    decoded.clear();
+    text::decode(bytes, &mut decoded);
+    settle_text(slot, spares, decoded);
 }
 
 /// [`set_text`] for big-endian UTF-16 text that ends at its first NUL.
@@ -445,6 +445,11 @@ fn set_utf16(slot: &mut Option<String>, spares: &mut Vec<String>, bytes: &[u8]) 
             .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
             .filter(|c| !c.is_control()),
     );
+    settle_text(slot, spares, text);
+}
+
+/// Puts `text`, trimmed, in `slot`, or back among the spares when it is blank.
+fn settle_text(slot: &mut Option<String>, spares: &mut Vec<String>, mut text: String) {
     let kept = text.trim_end().len();
     text.truncate(kept);
     let lead = kept - text.trim_start().len();
@@ -1024,8 +1029,8 @@ impl TsDemux {
             {
                 self.named_by_sdt = true;
                 let program = &mut self.programs[listed];
-                set_text(&mut program.provider, &mut self.names, provider);
-                set_text(&mut program.name, &mut self.names, name);
+                set_dvb_text(&mut program.provider, &mut self.names, provider);
+                set_dvb_text(&mut program.name, &mut self.names, name);
             }
             at = next;
         }
@@ -1357,15 +1362,19 @@ pub fn pmt_of(pcr_pid: u16, streams: &[(u8, u16, &[u8])]) -> Vec<u8> {
 
 #[must_use]
 pub fn sdt(provider: &str, name: &str) -> Vec<u8> {
+    sdt_of(provider.as_bytes(), name.as_bytes())
+}
+
+fn sdt_of(provider: &[u8], name: &[u8]) -> Vec<u8> {
     let mut body = vec![0x00, 0x01, 0xFF];
     body.extend_from_slice(&PROGRAM.to_be_bytes());
     body.push(0x00);
     let descriptor = {
         let mut value = vec![0x48, 0, 0x01];
         value.push(provider.len() as u8);
-        value.extend_from_slice(provider.as_bytes());
+        value.extend_from_slice(provider);
         value.push(name.len() as u8);
-        value.extend_from_slice(name.as_bytes());
+        value.extend_from_slice(name);
         value[1] = (value.len() - 2) as u8;
         value
     };
@@ -1814,6 +1823,16 @@ mod tests {
         let program = demux.program().expect("a program must be discovered");
         assert_eq!(program.name.as_deref(), Some("One"));
         assert_eq!(program.provider.as_deref(), Some("BBC"));
+    }
+
+    #[test]
+    fn service_names_are_read_in_the_table_they_select() {
+        let mut demux = TsDemux::new();
+        demux.apply_section(PAT_PID, &with_crc(&pat()));
+        demux.apply_section(SDT_PID, &with_crc(&sdt_of(b"\xC8Osterreich", b"\x01\xBF")));
+        let program = demux.programs().next().expect("a listed programme");
+        assert_eq!(program.provider.as_deref(), Some("Österreich"));
+        assert_eq!(program.name.as_deref(), Some("П"));
     }
 
     #[test]

@@ -304,7 +304,7 @@ mod tests {
     fn the_service_keeps_its_data_where_systemd_gives_it_a_directory() {
         let unit = std::fs::read_to_string(root().join(PACKAGING).join("sdrmm.service")).unwrap();
         let users = std::fs::read_to_string(root().join(PACKAGING).join("sysusers.conf")).unwrap();
-        assert!(unit.contains("\nStateDirectory=sdrmm\n"));
+        assert!(unit.contains("\nStateDirectory=sdrmm\nStateDirectoryMode=0700\nUMask=0077\n"));
         assert!(unit.contains("\nUser=sdrmm\n"));
         assert!(users.starts_with("u sdrmm - "));
         let exec = unit

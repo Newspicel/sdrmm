@@ -1,19 +1,30 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
-import { authQuery, ME_KEY, meQuery, signInUrl } from "../lib/api";
+import { ApiRequestError, authQuery, ME_KEY, meQuery, signInUrl } from "../lib/api";
 import { adoptSignInResult, onTokenRejected, onUnauthorized, setToken } from "../lib/auth";
 import { RoleContext } from "../lib/role";
 import type { AuthInfo } from "../lib/types";
 import { Button, Form, Input } from "./BaseControls";
 import { BTN, FIELD } from "./controls";
+import { ServerDown } from "./ServerDown";
 
 const SIGN_IN_TEXT: Record<string, string> = {
   denied: "This account has no access.",
   failed: "Sign-in failed.",
 };
 
+function isDenied(error: Error | null | undefined): boolean {
+  return error instanceof ApiRequestError && error.status === 401;
+}
+
 /** Shows the app once the server knows who this is, and asks for sign-in or the token until then. */
-export function AccessGate({ onToken, children }: { onToken: () => void; children: ReactNode }) {
+export function AccessGate({
+  onReachable,
+  children,
+}: {
+  onReachable: () => void;
+  children: ReactNode;
+}) {
   const queryClient = useQueryClient();
   const auth = useQuery(authQuery());
   const me = useQuery({ ...meQuery(), enabled: auth.data !== undefined });
@@ -22,7 +33,8 @@ export function AccessGate({ onToken, children }: { onToken: () => void; childre
 
   useEffect(() => {
     const askAgain = () => {
-      if (queryClient.getQueryState(ME_KEY)?.status === "success") {
+      const held = queryClient.getQueryState(ME_KEY);
+      if (held?.data !== undefined && !isDenied(held.error)) {
         void queryClient.invalidateQueries({ queryKey: ME_KEY });
       }
     };
@@ -35,11 +47,20 @@ export function AccessGate({ onToken, children }: { onToken: () => void; childre
   }, [queryClient]);
 
   const guarded = auth.data?.token_required === true || auth.data?.sign_in === true;
-  if (auth.data === undefined || (guarded && me.status === "pending")) {
+  if (auth.data === undefined) {
+    return auth.errorUpdateCount === 0 ? null : (
+      <ServerDown reason={auth.error?.message ?? ""} onReachable={onReachable} />
+    );
+  }
+  if (guarded && me.status === "pending") {
     return null;
   }
-  if (!guarded || me.status === "success") {
+  const denied = isDenied(me.error);
+  if (!guarded || (me.data !== undefined && !denied)) {
     return <RoleContext value={me.data?.role ?? "admin"}>{children}</RoleContext>;
+  }
+  if (!denied) {
+    return <ServerDown reason={me.error?.message ?? ""} onReachable={onReachable} />;
   }
   return (
     <Gate
@@ -50,7 +71,7 @@ export function AccessGate({ onToken, children }: { onToken: () => void; childre
         setToken(token);
         setRefused(false);
         void queryClient.invalidateQueries();
-        onToken();
+        onReachable();
       }}
     />
   );

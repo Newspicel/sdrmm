@@ -92,7 +92,7 @@ pub(super) fn drop_refused(
         descriptors: Some(descriptors),
         live: None,
     };
-    let (_, refused) = resolve::compile_draft(graph, &ctx);
+    let refused = resolve::refused(graph, &ctx);
     graph
         .edges
         .retain(|edge: &PatchEdge| !refused.iter().any(|wire| wire.edge == *edge));

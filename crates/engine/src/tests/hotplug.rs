@@ -271,3 +271,233 @@ async fn a_radio_its_sender_retunes_is_opened_again_where_it_is_now() {
     assert!(!moved.load(Ordering::SeqCst), "opened once, not again");
     engine.remove_device_set(ds).unwrap();
 }
+
+/// A radio that is always listed and whose second open, the first after a fault, fails.
+struct LateDriver(Arc<AtomicUsize>);
+
+impl DeviceDriver for LateDriver {
+    fn id(&self) -> DeviceBackend {
+        DeviceBackend::RTLSDR
+    }
+
+    fn probe(&self) -> Vec<DeviceInfo> {
+        vec![mock_info("late", None)]
+    }
+
+    fn open(&self, _info: &DeviceInfo) -> Result<Box<dyn SdrDevice>, DeviceError> {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 1 {
+            return Err(DeviceError::Io("connection refused".to_string()));
+        }
+        Ok(Box::new(SilentDevice {
+            capabilities: empty_capabilities(),
+            settings: mock_settings(),
+        }))
+    }
+}
+
+fn late_engine() -> (Arc<Engine>, u32, Arc<AtomicUsize>) {
+    let opens = Arc::new(AtomicUsize::new(0));
+    let mut registry = DeviceRegistry::new();
+    registry.register(50, Box::new(LateDriver(opens.clone())));
+    let engine = Engine::with_registry(registry, None);
+    let ds = engine.create_device_set("rtlsdr:late").unwrap();
+    (engine, ds, opens)
+}
+
+#[tokio::test]
+async fn a_faulted_radio_is_reopened_while_the_bus_stays_quiet() {
+    let (engine, ds, opens) = late_engine();
+    let mut known = None;
+    let mut missing_once = HashSet::new();
+    let mut gate = crate::hotplug::ProbeGate::default();
+    engine.hotplug_tick(&mut known, &mut missing_once, &mut gate, false);
+    engine.mark_device_fault(ds, DeviceError::Io("the server hung up".to_string()));
+    engine.hotplug_tick(&mut known, &mut missing_once, &mut gate, false);
+    engine.reopen_tick(Instant::now());
+    assert_eq!(opens.load(Ordering::SeqCst), 1, "the wait is not over");
+
+    engine.reopen_tick(Instant::now() + Duration::from_secs(2));
+    assert_eq!(opens.load(Ordering::SeqCst), 2);
+    let set = &engine.snapshot().device_sets[0];
+    assert_eq!(set.status, DeviceSetStatus::Error);
+    let reported = set.error.as_deref().unwrap();
+    assert!(reported.contains("connection refused"), "{reported}");
+
+    engine.reopen_tick(Instant::now() + Duration::from_secs(1));
+    assert_eq!(opens.load(Ordering::SeqCst), 2, "the wait doubled");
+    engine.reopen_tick(Instant::now() + Duration::from_secs(3));
+    let set = &engine.snapshot().device_sets[0];
+    assert_eq!(set.status, DeviceSetStatus::Running, "{:?}", set.error);
+    engine.remove_device_set(ds).unwrap();
+}
+
+#[tokio::test]
+async fn a_radio_that_ended_the_session_is_not_dialled_again() {
+    let (engine, ds, opens) = late_engine();
+    engine.mark_device_fault(ds, DeviceError::Refused("kicked".to_string()));
+    engine.reopen_tick(Instant::now() + Duration::from_secs(3600));
+    engine.hotplug_tick_for_test(&mut None, &mut HashSet::new());
+    assert_eq!(opens.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        engine.snapshot().device_sets[0].status,
+        DeviceSetStatus::Error
+    );
+    engine.remove_device_set(ds).unwrap();
+}
+
+#[tokio::test]
+async fn a_vanished_radio_faults_without_a_second_bus_change() {
+    let present = Arc::new(AtomicBool::new(true));
+    let mut registry = DeviceRegistry::new();
+    registry.register(
+        50,
+        Box::new(VanishingDriver {
+            present: present.clone(),
+        }),
+    );
+    let engine = Engine::with_registry(registry, None);
+    let ds = engine.create_device_set("rtlsdr:vanish").unwrap();
+    let mut known = None;
+    let mut missing_once = HashSet::new();
+    let mut gate = crate::hotplug::ProbeGate::default();
+    let mut tick = |woken| {
+        engine.hotplug_tick(&mut known, &mut missing_once, &mut gate, woken);
+        engine.snapshot().device_sets[0].status
+    };
+    tick(false);
+    present.store(false, Ordering::SeqCst);
+    assert_eq!(tick(true), DeviceSetStatus::Running);
+    assert_eq!(tick(false), DeviceSetStatus::Error);
+    engine.remove_device_set(ds).unwrap();
+}
+
+/// A radio on this machine that is gone while `present` is false.
+struct UnpluggedDriver {
+    present: Arc<AtomicBool>,
+    opens: Arc<AtomicUsize>,
+}
+
+impl DeviceDriver for UnpluggedDriver {
+    fn id(&self) -> DeviceBackend {
+        DeviceBackend::RTLSDR
+    }
+
+    fn probe(&self) -> Vec<DeviceInfo> {
+        let present = self.present.load(Ordering::SeqCst);
+        present
+            .then(|| mock_info("unplugged", None))
+            .into_iter()
+            .collect()
+    }
+
+    fn open(&self, info: &DeviceInfo) -> Result<Box<dyn SdrDevice>, DeviceError> {
+        self.opens.fetch_add(1, Ordering::SeqCst);
+        if !self.present.load(Ordering::SeqCst) {
+            return Err(DeviceError::NotFound(info.id()));
+        }
+        Ok(Box::new(SilentDevice {
+            capabilities: empty_capabilities(),
+            settings: mock_settings(),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn an_unplugged_radio_is_left_alone_until_the_bus_changes() {
+    let present = Arc::new(AtomicBool::new(true));
+    let opens = Arc::new(AtomicUsize::new(0));
+    let mut registry = DeviceRegistry::new();
+    registry.register(
+        50,
+        Box::new(UnpluggedDriver {
+            present: present.clone(),
+            opens: opens.clone(),
+        }),
+    );
+    let engine = Engine::with_registry(registry, None);
+    let ds = engine.create_device_set("rtlsdr:unplugged").unwrap();
+    let mut known = None;
+    let mut missing_once = HashSet::new();
+    engine.hotplug_tick_for_test(&mut known, &mut missing_once);
+
+    present.store(false, Ordering::SeqCst);
+    engine.mark_device_fault(ds, DeviceError::Io("unplugged".to_string()));
+    engine.hotplug_tick_for_test(&mut known, &mut missing_once);
+    for minutes in 1..5 {
+        engine.reopen_tick(Instant::now() + Duration::from_secs(60 * minutes));
+    }
+    let tried = opens.load(Ordering::SeqCst);
+    assert!(tried <= 2, "searched {} times for it", tried - 1);
+
+    present.store(true, Ordering::SeqCst);
+    engine.hotplug_tick_for_test(&mut known, &mut missing_once);
+    let set = &engine.snapshot().device_sets[0];
+    assert_eq!(set.status, DeviceSetStatus::Running, "{:?}", set.error);
+    engine.remove_device_set(ds).unwrap();
+}
+
+/// A radio whose second open, the first after a fault, waits until told.
+struct SlowReturnDriver {
+    opens: AtomicUsize,
+    entered: Mutex<std::sync::mpsc::Sender<()>>,
+    released: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl DeviceDriver for SlowReturnDriver {
+    fn id(&self) -> DeviceBackend {
+        DeviceBackend::RTLSDR
+    }
+
+    fn probe(&self) -> Vec<DeviceInfo> {
+        vec![mock_info("slow", None)]
+    }
+
+    fn open(&self, _info: &DeviceInfo) -> Result<Box<dyn SdrDevice>, DeviceError> {
+        if self.opens.fetch_add(1, Ordering::SeqCst) == 1 {
+            let _ = lock(&self.entered).send(());
+            let _ = lock(&self.released).recv_timeout(Duration::from_secs(5));
+        }
+        Ok(Box::new(SilentDevice {
+            capabilities: empty_capabilities(),
+            settings: mock_settings(),
+        }))
+    }
+}
+
+#[test]
+fn a_radio_being_reopened_is_not_opened_beside_it() {
+    let (entered, waiting) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let mut registry = DeviceRegistry::new();
+    registry.register(
+        50,
+        Box::new(SlowReturnDriver {
+            opens: AtomicUsize::new(0),
+            entered: Mutex::new(entered),
+            released: Mutex::new(released),
+        }),
+    );
+    let engine = Engine::with_registry(registry, None);
+    let ds = engine.create_device_set("rtlsdr:slow").unwrap();
+    engine.mark_device_fault(ds, DeviceError::Io("the server hung up".to_string()));
+    let reopening = std::thread::spawn({
+        let engine = engine.clone();
+        move || engine.reopen_tick(Instant::now() + Duration::from_secs(2))
+    });
+    waiting
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the driver is inside open");
+    engine.remove_device_set(ds).unwrap();
+    let refused = engine
+        .create_device_set("rtlsdr:slow")
+        .expect_err("still being opened");
+    assert!(
+        matches!(&refused, EngineError::DeviceOpening(_)),
+        "{refused}"
+    );
+
+    release.send(()).expect("still opening");
+    reopening.join().expect("the attempt ends");
+    let ds = engine.create_device_set("rtlsdr:slow").expect("free again");
+    engine.remove_device_set(ds).unwrap();
+}

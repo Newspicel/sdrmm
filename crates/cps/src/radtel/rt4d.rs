@@ -5,13 +5,13 @@ use sdrmm_wire::cps::{
 
 use super::{
     channel::{self, Decoded, Links, Targets},
-    layout::{CHANNELS, CONTACTS, GROUP_LISTS, REGIONS, SETTINGS, SlotNames, ZONES},
+    layout::{CHANNELS, CONTACTS, GROUP_LISTS, REGIONS, SETTINGS, ZONES},
     protocol::Rt4DSession,
     records::{self, GROUP_LIST_MEMBERS, GROUP_LIST_NAME_LEN, Listing, NAME_LEN, ZONE_MEMBERS},
 };
 use crate::{
     CpsError, Image, RadioModel, RadioSession, Region, SerialLink,
-    catalog::{Catalog, NameList, UniqueNames},
+    catalog::{Catalog, NameList, SlotNames, UniqueNames},
     convert::fit,
 };
 
@@ -50,6 +50,7 @@ pub fn limits() -> RadioLimits {
             per_channel_radio_id: true,
             group_lists: true,
             dcs_tones: true,
+            receive_only: true,
             ..RadioFeatures::default()
         },
     }
@@ -408,6 +409,33 @@ mod tests {
         };
         assert_eq!(first.radio_id.as_deref(), Some("ID 2628999"));
         assert_eq!(decoded.radio_ids.len(), 2);
+
+        let mut written = image.clone();
+        let report = model.encode(&decoded, &mut written).expect("encode");
+        assert!(report.is_clean(), "{:?}", report.issues);
+        let again = model.decode(&written).expect("decode");
+        assert_eq!(again.channels, decoded.channels);
+        assert_eq!(again.radio_ids, decoded.radio_ids);
+    }
+
+    #[test]
+    fn a_name_the_radio_cannot_store_does_not_lose_its_entry() {
+        let model = Rt4D;
+        let mut source = sample();
+        source.channels[1].name = "Канал".to_owned();
+        source.zones[0].channels_a = vec!["Канал".to_owned()];
+        let mut image = model.blank_image();
+        let report = model.encode(&source, &mut image).expect("encode");
+        let decoded = model.decode(&image).expect("decode");
+        assert_eq!(decoded.channels[1].name, "Channel");
+        assert_eq!(decoded.zones[0].channels_a, vec!["Channel".to_owned()]);
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|issue| issue.item.as_deref() == Some("Канал")
+                    && issue.field.as_deref() == Some("name"))
+        );
     }
 
     #[test]

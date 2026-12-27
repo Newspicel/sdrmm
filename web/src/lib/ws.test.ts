@@ -248,6 +248,80 @@ describe("SdrSocket reconnect", () => {
   });
 });
 
+function speak(): void {
+  latest().onmessage?.({ data: '{"type":"Error","data":{"message":"x"}}' } as MessageEvent);
+}
+
+describe("SdrSocket silence", () => {
+  let online: ReturnType<typeof fakeWindow>;
+  let status: boolean[];
+
+  beforeEach(() => {
+    sockets.length = 0;
+    status = [];
+    vi.useFakeTimers();
+    Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: FakeWebSocket });
+    online = fakeWindow();
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  function watched(): SdrSocket {
+    const socket = new SdrSocket();
+    socket.on("status", (up) => status.push(up));
+    socket.connect();
+    latest().accept();
+    socket.send({ type: "SubscribeDiagnostics", data: { enabled: true } });
+    return socket;
+  }
+
+  it("drops an open link that went quiet and dials again", () => {
+    const socket = watched();
+    vi.advanceTimersByTime(10_000);
+    expect(status).toEqual([true]);
+    vi.advanceTimersByTime(2_500);
+    expect(status).toEqual([true, false]);
+    expect(socket.isConnected()).toBe(false);
+    vi.advanceTimersByTime(1_000);
+    expect(sockets).toHaveLength(2);
+    socket.close();
+  });
+
+  it("keeps a link the server speaks on", () => {
+    const socket = watched();
+    for (let second = 0; second < 60; second += 1) {
+      vi.advanceTimersByTime(1_000);
+      speak();
+    }
+    expect(status).toEqual([true]);
+    expect(sockets).toHaveLength(1);
+    socket.close();
+  });
+
+  it("dials at once when the network returns to a quiet link, but not to a live one", () => {
+    const socket = watched();
+    vi.advanceTimersByTime(2_000);
+    online.fire("online");
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(1_000);
+    online.fire("online");
+    expect(status).toEqual([true, false]);
+    expect(sockets).toHaveLength(2);
+    vi.advanceTimersByTime(1_000);
+    expect(sockets).toHaveLength(2);
+    socket.close();
+  });
+
+  it("leaves a link alone that never asked for a steady stream", () => {
+    const socket = new SdrSocket();
+    socket.connect();
+    latest().accept();
+    vi.advanceTimersByTime(60_000);
+    expect(sockets).toHaveLength(1);
+    socket.close();
+  });
+});
+
 describe("SdrSocket messages", () => {
   beforeEach(() => {
     sockets.length = 0;

@@ -657,7 +657,7 @@ async fn run(
                         state.activity.lost(&sink, EVENTS_PORT, count);
                     }
                 }
-                Err(RecvError::Closed) => return,
+                Ok(Decoded::End) | Err(RecvError::Closed) => return,
             },
             position = positions.recv() => match position {
                 Ok(ServerEvent::PositionChanged { node, fix, .. }) => {

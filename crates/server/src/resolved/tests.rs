@@ -128,6 +128,21 @@ fn a_graph_edit_publishes_once() {
 }
 
 #[test]
+fn a_refused_wire_is_logged_once_not_on_every_resolve() {
+    let hub = ResolvedHub::default();
+    let refused = |reason: &str| {
+        vec![RefusedEdge {
+            edge: snapshot(&["voice"]).graph.edges.remove(0),
+            reason: reason.to_owned(),
+        }]
+    };
+    assert!(hub.warn_once(1, refused("no such port")));
+    assert!(!hub.warn_once(1, refused("no such port")));
+    assert!(hub.warn_once(1, refused("a loop")));
+    assert!(hub.warn_once(2, refused("a loop")));
+}
+
+#[test]
 fn opening_a_radio_publishes_once_with_a_rising_epoch() {
     let bench = Bench::new();
     bench.reload();

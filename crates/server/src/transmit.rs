@@ -157,8 +157,7 @@ pub(crate) fn calibrate(state: &AppState, array: &str) -> Result<(), AppError> {
     let resolved = state.resolved.current();
     let node = wired_into(&resolved, array, TRANSMIT_PORT)
         .ok_or_else(|| AppError::bad_request("Not armed"))?;
-    let device_set =
-        armed_on(&state.engine, node).ok_or_else(|| AppError::bad_request("Not armed"))?;
+    let device_set = armed_on(state, node)?;
     state.engine.calibrate_transmit_array(device_set, node)?;
     Ok(())
 }
@@ -203,9 +202,8 @@ pub(crate) fn arm(state: &AppState, node: &str) -> Result<TransmitStatus, AppErr
 }
 
 fn disarm_elsewhere(engine: &Engine, node: &str, keep: u32) {
-    for (device_set, request) in engine.transmitters() {
-        if request.node == node
-            && device_set != keep
+    for device_set in engine.transmitter_radios(node) {
+        if device_set != keep
             && let Err(error) = engine.disarm_transmitter(device_set, node)
         {
             tracing::debug!(%error, node, "a moved transmitter was already off");
@@ -213,17 +211,19 @@ fn disarm_elsewhere(engine: &Engine, node: &str, keep: u32) {
     }
 }
 
-fn armed_on(engine: &Engine, node: &str) -> Option<u32> {
-    engine
-        .transmitters()
-        .into_iter()
-        .find(|(_, request)| request.node == node)
-        .map(|(device_set, _)| device_set)
+/// The radio `node` is armed on, or arming on.
+fn armed_on(state: &AppState, node: &str) -> Result<u32, AppError> {
+    state
+        .engine
+        .transmitter_radios(node)
+        .first()
+        .copied()
+        .ok_or_else(|| AppError::bad_request("Not armed"))
 }
 
 pub(crate) fn disarm(state: &AppState, node: &str) -> Result<(), AppError> {
-    let device_set =
-        armed_on(&state.engine, node).ok_or_else(|| AppError::bad_request("Not armed"))?;
+    let device_set = armed_on(state, node)?;
+    disarm_elsewhere(&state.engine, node, device_set);
     state.engine.disarm_transmitter(device_set, node)?;
     state.encoders.tick();
     Ok(())
@@ -235,7 +235,8 @@ pub(crate) const FOLLOWER: Follower = Follower::new(
         source: ProblemSource::Transmit,
     },
     |_| Some(Arc::new(reconcile)),
-);
+)
+.woken_by(|state| state.engine.subscribe_encoder_faults());
 
 /// Runs the patch's encoders, then brings every armed transmitter back in line: one whose
 /// wiring is gone comes off the air, one whose source changed is armed again and one whose
@@ -251,7 +252,7 @@ fn reconcile(state: &AppState, refusals: &mut Refusals) {
             }
             Ok(now) if now.device_set == device_set => state
                 .engine
-                .arm_transmitter(device_set, &now.request)
+                .rearm_transmitter(device_set, &armed, &now.request)
                 .map(drop),
             _ => state.engine.disarm_transmitter(device_set, &armed.node),
         };

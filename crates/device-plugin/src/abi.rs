@@ -110,6 +110,7 @@ const IN_USE: u32 = 5;
 const PERMISSION_DENIED: u32 = 6;
 const ALREADY_STREAMING: u32 = 7;
 const DUPLEX_CONFLICT: u32 = 8;
+const REFUSED: u32 = 9;
 
 impl Status {
     pub const OK: Self = Self {
@@ -134,6 +135,7 @@ pub fn encode_error(error: &DeviceError) -> (u32, String) {
         DeviceError::Unsupported(text) => (UNSUPPORTED, text.clone()),
         DeviceError::Io(text) => (IO, text.clone()),
         DeviceError::Disconnected(text) => (DISCONNECTED, text.clone()),
+        DeviceError::Refused(text) => (REFUSED, text.clone()),
         DeviceError::InUse(text) => (IN_USE, text.clone()),
         DeviceError::PermissionDenied(text) => (PERMISSION_DENIED, text.clone()),
         DeviceError::AlreadyStreaming => (ALREADY_STREAMING, String::new()),
@@ -150,6 +152,7 @@ pub fn decode_error(code: u32, text: String) -> DeviceError {
         NOT_FOUND => DeviceError::NotFound(text),
         UNSUPPORTED => DeviceError::Unsupported(text),
         DISCONNECTED => DeviceError::Disconnected(text),
+        REFUSED => DeviceError::Refused(text),
         IN_USE => DeviceError::InUse(text),
         PERMISSION_DENIED => DeviceError::PermissionDenied(text),
         ALREADY_STREAMING => DeviceError::AlreadyStreaming,
@@ -444,6 +447,7 @@ mod tests {
             DeviceError::Unsupported("b".into()),
             DeviceError::Io("c".into()),
             DeviceError::Disconnected("d".into()),
+            DeviceError::Refused("r".into()),
             DeviceError::InUse("e".into()),
             DeviceError::PermissionDenied("f".into()),
             DeviceError::AlreadyStreaming,

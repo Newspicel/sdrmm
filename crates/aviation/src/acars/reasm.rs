@@ -119,7 +119,22 @@ fn fragment(core: &AcarsCore) -> Option<Fragment> {
     (frag.seq >= 0).then_some(frag)
 }
 
-/// Whether `seqs`, lowest first, are every block of a message.
+/// The blocks of a message whose final one is `last`, in the order they were sent. Uplink block
+/// ids wrap, so those above `last` were sent before the wrap.
+fn in_send_order(
+    texts: &Parts,
+    parts: PartsId,
+    last: u32,
+    downlink: bool,
+) -> impl Iterator<Item = (u32, &[u8])> {
+    let wrapped = move |seq: u32| !downlink && seq > last;
+    texts
+        .of(parts)
+        .filter(move |(seq, _)| wrapped(*seq))
+        .chain(texts.of(parts).filter(move |(seq, _)| !wrapped(*seq)))
+}
+
+/// Whether `seqs`, in the order sent, are every block of a message.
 fn is_contiguous(mut seqs: impl Iterator<Item = u32>, downlink: bool) -> bool {
     let Some(mut last) = seqs.next() else {
         return !downlink;
@@ -190,8 +205,14 @@ impl Reassembler {
             return Reasm::InProgress;
         }
         let (_, message) = message.take();
-        let contiguous = is_contiguous(texts.of(message.parts).map(|(seq, _)| seq), frag.downlink);
-        let whole = (!message.short && contiguous).then(|| texts.text(message.parts));
+        let filed: &Parts = texts;
+        let blocks = || in_send_order(filed, message.parts, seq, frag.downlink);
+        let contiguous = is_contiguous(blocks().map(|(seq, _)| seq), frag.downlink);
+        let whole = (!message.short && contiguous).then(|| {
+            blocks()
+                .map(|(_, text)| String::from_utf8_lossy(text))
+                .collect::<String>()
+        });
         texts.release(message.parts);
         whole.map_or(Reasm::Incomplete, Reasm::Complete)
     }
@@ -258,6 +279,31 @@ mod tests {
         let b = core("N12345", "H1", 'B', None, "efgh", false);
         assert_eq!(r.push(&a, 0.0), Reasm::InProgress);
         assert_eq!(r.push(&b, 1.0), Reasm::Complete("/O2.OHMAabcdefgh".into()));
+    }
+
+    fn push_uplinks(ids: &str) -> Reasm {
+        let mut r = Reassembler::new(120.0);
+        let last = ids.len() - 1;
+        let mut end = Reasm::Skipped;
+        for (index, id) in ids.chars().enumerate() {
+            let block = core("N12345", "H1", id, None, &id.to_string(), index < last);
+            end = r.push(&block, index as f64);
+        }
+        end
+    }
+
+    #[test]
+    fn uplink_block_ids_wrap_in_send_order() {
+        for ids in ["WA", "VWAB", "UVWA", "XYZ"] {
+            assert_eq!(push_uplinks(ids), Reasm::Complete(ids.into()), "{ids}");
+        }
+    }
+
+    #[test]
+    fn a_gap_across_the_wrap_is_out_of_sequence() {
+        for ids in ["VA", "WB", "UWA", "VWB", "XA"] {
+            assert_eq!(push_uplinks(ids), Reasm::Incomplete, "{ids}");
+        }
     }
 
     #[test]

@@ -162,8 +162,11 @@ impl FollowerKey {
 
 struct FollowerChannel {
     device_set: u32,
+    stream: u32,
     channel: u32,
     freq_hz: u64,
+    /// The call settings it was opened with, as asked for rather than as the engine shaped them.
+    calls: ChannelParams,
     call: Option<TrunkGrant>,
     granted: Instant,
     /// The last grant naming this channel or burst decoded on it.
@@ -173,6 +176,15 @@ struct FollowerChannel {
 }
 
 impl FollowerChannel {
+    /// Whether it runs on the lane its system's control channel is heard on.
+    fn shares_radio(&self, live: &[Carrier], key: &FollowerKey) -> bool {
+        live.iter().any(|source| {
+            source.system_node == key.system_node()
+                && source.device_set == self.device_set
+                && source.stream == self.stream
+        })
+    }
+
     fn idle(&self, now: Instant) -> bool {
         self.ended.is_some() || now.saturating_duration_since(self.granted) >= GRANT_HOLD
     }
@@ -475,13 +487,17 @@ impl Follower {
         self.tune_control_channels(&engine);
         self.carriers = self.resolve_carriers(&engine);
         self.fail_over_silent_controls();
-        self.retune_drifted(&engine);
+        if self.retune_drifted(&engine) {
+            self.carriers = self.resolve_carriers(&engine);
+        }
         let live: Vec<Carrier> = self.carriers.values().cloned().collect();
         let orphaned: Vec<FollowerKey> = self
             .followers
-            .keys()
-            .filter(|key| !self.system_holds(&live, key))
-            .cloned()
+            .iter()
+            .filter(|(key, follower)| {
+                !self.system_holds(&live, key) || !follower.shares_radio(&live, key)
+            })
+            .map(|(key, _)| key.clone())
             .collect();
         for key in orphaned {
             self.drop_follower(&engine, &key);

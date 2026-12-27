@@ -555,6 +555,7 @@ fn a_lost_block_takes_only_what_it_wrote() {
     let mark = out.mark();
     out.audio_pcm.extend([0.5; 8]);
     out.audio_rate = AUDIO_RATE;
+    out.audio_slot = Some(1);
     out.events.push(note("half read"));
     out.publish(drawn(3));
     out.frame(VideoPicture::grey(1, 1, &[1]));
@@ -566,6 +567,7 @@ fn a_lost_block_takes_only_what_it_wrote() {
     out.rewind(&mark);
     assert!(out.audio_pcm.is_empty());
     assert_eq!(out.audio_rate, 0);
+    assert_eq!(out.audio_slot, None);
     assert_eq!(out.events, [note("cut short")]);
     assert_eq!(out.images(), [drawn(2)]);
     assert!(out.video().is_empty());

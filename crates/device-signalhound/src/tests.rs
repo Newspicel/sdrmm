@@ -490,10 +490,9 @@ fn an_adc_overflow_lights_the_readout_until_the_input_is_fine_again() {
     device
         .rx_start(vec![RxSink::new(|_, _| {})])
         .expect("start");
-    library
-        .adapter()
-        .push(tone(0.1, 64), crate::ffi::SP_ADC_OVERFLOW, false);
+    library.adapter().hold(crate::ffi::SP_ADC_OVERFLOW);
     assert!(wait_for(|| overloaded(device.as_ref())));
+    library.adapter().hold(0);
     assert!(wait_for(|| !overloaded(device.as_ref())));
     device.rx_stop();
 }

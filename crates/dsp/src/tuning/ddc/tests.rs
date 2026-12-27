@@ -36,6 +36,7 @@ fn the_start_up_transient_ends_within_the_reported_settling() {
         (2_400_000.0, 48_000.0),
         (1_024_000.0, 37_000.0),
         (48_000.0, 48_000.0),
+        (2_000_000.0, 2_048_000.0),
     ] {
         let mut ddc = Ddc::new(input_rate, output_rate, 0.0).unwrap();
         let mut out = Vec::new();
@@ -152,6 +153,8 @@ fn ragged_and_empty_blocks_preserve_output_across_all_resampling_paths() {
         (240_000.0, 44_100.0),
         (48_000.0, 48_000.0),
         (48_000.0, 96_000.0),
+        (2_000_000.0, 2_048_000.0),
+        (2_048_000.0, 2_400_000.0),
     ] {
         let signal = tone_at_rate(731.0, input_rate, 16_389);
         let mut whole = Ddc::new(input_rate, output_rate, 123.0).expect("rates");
@@ -198,6 +201,33 @@ fn upsampling_leaves_no_image_of_a_tone_near_the_input_edge() {
     for image in [tone_hz - fs_in, tone_hz + fs_in] {
         let below = tone - level(image);
         assert!(below > 60.0, "image at {image} Hz only {below:.1} dB down");
+    }
+}
+
+#[test]
+fn a_small_rise_in_rate_keeps_a_wide_band_flat_and_free_of_images() {
+    for (fs_in, fs_out) in [
+        (2_000_000.0f64, 2_048_000.0f64),
+        (2_048_000.0, 2_400_000.0),
+        (8_000_000.0, 64_000_000.0 / 7.0),
+    ] {
+        for share in [0.2, 0.3, 0.38, -0.38, 0.476] {
+            let tone_hz = share * fs_in;
+            let mut ddc = Ddc::new(fs_in, fs_out, 0.0).unwrap();
+            let collected = run(&mut ddc, &tone_at_rate(tone_hz, fs_in, 40_000));
+            let settled = &collected[ddc.settling()..];
+            let tone = tone_level_db(settled, tone_hz, fs_out);
+            assert!(
+                tone.abs() < 0.01,
+                "{fs_in} to {fs_out}: {share} at {tone} dB"
+            );
+            let power = settled.iter().map(|&s| widen(s).norm_sqr()).sum::<f64>();
+            let rest = power / settled.len() as f64 - tone.db_to_amplitude().powi(2);
+            assert!(
+                rest < 1e-8,
+                "{fs_in} to {fs_out}: {share} leaves {rest} of image power"
+            );
+        }
     }
 }
 

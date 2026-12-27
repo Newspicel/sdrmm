@@ -90,12 +90,14 @@ mod tests {
         let mono = PcmBlock {
             start_frame: 0,
             channels: 1,
+            slot: None,
             payload: PcmPayload::Samples(Arc::from([0.5, -0.25].as_slice())),
         };
         assert_eq!(as_stereo(&mono, &mut stereo), [0.5, 0.5, -0.25, -0.25]);
         let silent = PcmBlock {
             start_frame: 0,
             channels: 2,
+            slot: None,
             payload: PcmPayload::Silence(2),
         };
         assert_eq!(as_stereo(&silent, &mut stereo), [0.0; 4]);

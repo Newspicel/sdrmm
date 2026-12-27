@@ -123,6 +123,25 @@ fn a_repeated_report_is_passed_on_once() {
 }
 
 #[test]
+fn a_long_cycle_of_reports_is_passed_on_once() {
+    let reports: Vec<String> = (0..80)
+        .map(|n| format!("METAR KPAO 241547Z 31008KT 10SM CLR 14/02 A3{n:03}="))
+        .collect();
+    let cycle: Vec<Burst> = reports
+        .chunks(8)
+        .map(|chunk| {
+            let texts: Vec<&str> = chunk.iter().map(String::as_str).collect();
+            Burst::Uplink(text_uplink(&texts))
+        })
+        .collect();
+    let (heard, _) = hear(&transmission(
+        &[cycle.clone(), cycle].concat(),
+        INPUT_RATE_HZ,
+    ));
+    assert_eq!(heard.reports.len(), reports.len());
+}
+
+#[test]
 fn reports_with_the_same_body_from_two_stations_both_pass() {
     let ksql = "METAR KSQL 241547Z 31008KT 10SM CLR 14/02 A3012=";
     let uplink = Burst::Uplink(text_uplink(&[METAR, ksql]));

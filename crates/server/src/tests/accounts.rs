@@ -48,6 +48,72 @@ async fn created_account_keeps_token_out_of_the_body() {
     assert_eq!(listed.accounts, vec![account]);
 }
 
+fn sign_in_only() -> ServerOptions {
+    ServerOptions {
+        oidc: Some(OidcOptions {
+            issuer: "https://id.example".to_owned(),
+            client_id: "sdrmm".to_owned(),
+            client_secret: None,
+            public_url: "https://sdr.example".parse().expect("url"),
+            groups_claim: "groups".to_owned(),
+            admin_groups: Vec::new(),
+            operator_groups: Vec::new(),
+            viewer_groups: Vec::new(),
+            default_role: None,
+        }),
+        ..ServerOptions::default()
+    }
+}
+
+fn old_export(store: &Store) -> String {
+    let active = store.active_workspace().expect("read").expect("seeded");
+    let export = store.export_workspace(active.info.id).expect("export");
+    let mut document = serde_json::to_value(export).expect("json");
+    document["snapshot"]["graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .push(serde_json::json!({
+            "id": "hook",
+            "position": { "x": 0.0, "y": 400.0 },
+            "kind": "event_output",
+            "data": { "target": {
+                "service": "webhook", "url": "https://hook.example/x", "format": "json"
+            }}
+        }));
+    document.to_string()
+}
+
+#[tokio::test]
+async fn only_an_admin_imports_a_login_as_an_account() {
+    let state = state_over(Arc::new(Store::open(None).expect("store")));
+    let (app, background) = router_with_state(state.clone(), &sign_in_only());
+    background.detach();
+    let document = old_export(&state.store);
+    for (role, accounts) in [
+        (sdrmm_wire::UserRole::Operator, 0),
+        (sdrmm_wire::UserRole::Admin, 1),
+    ] {
+        let user = auth::User {
+            subject: "ada".to_owned(),
+            name: "Ada".to_owned(),
+            email: None,
+            role,
+        };
+        let session = state.auth.sessions.open(user, None).expect("session");
+        let cookie = format!("{}={session}", auth::SESSION_COOKIE);
+        let (status, _, body) = request_parts(
+            app.clone(),
+            "POST",
+            "/api/workspaces/import",
+            Some(&document),
+            &[("cookie", &cookie)],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        assert_eq!(state.store.accounts().expect("list").len(), accounts);
+    }
+}
+
 #[tokio::test]
 async fn teamspeak_account_gets_an_identity() {
     let (app, store) = test_router_with_store();

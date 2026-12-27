@@ -17,6 +17,10 @@ use sdrmm_wire::CallGate;
 
 const ANTIALIAS_TAPS: usize = 96;
 const IDLE_TIMEOUT: Duration = Duration::from_millis(900);
+/// How much of the other timeslot a call may get before it counts as covered: what is still in
+/// flight of the call before it is not its own loss.
+const COVERED_FRAMES: usize = 48_000 / 5;
+const COVERED: &str = "the other timeslot was playing";
 pub(super) const SQUELCH_HOLD_FRAMES: usize = 48_000 * 3 / 2;
 
 pub(super) type Bindings = HashMap<(u32, u32), Vec<CallBinding>>;
@@ -43,6 +47,10 @@ impl CallKey {
 
     fn on(&self, device_set: u32, channel: u32) -> bool {
         self.device_set == device_set && self.channel == channel
+    }
+
+    fn hears(&self, slot: Option<u8>) -> bool {
+        self.slot.is_none() || slot.is_none() || self.slot == slot
     }
 }
 
@@ -101,7 +109,10 @@ impl ActiveCall {
     }
 
     fn into_new_call(self, key: &CallKey) -> (NewCall, Option<axum::body::Bytes>) {
-        let audio = (key.keep_audio && !self.encrypted() && !self.audio.samples.is_empty())
+        let keeps = key.keep_audio && !self.encrypted();
+        let covered = keeps && self.audio.covered >= COVERED_FRAMES;
+        let spoke = self.audio.samples.iter().any(|&sample| sample != 0);
+        let audio = (keeps && !self.audio.samples.is_empty() && (spoke || !covered))
             .then(|| wav(&self.audio.samples));
         let duration_ms = self
             .heard_at
@@ -118,7 +129,9 @@ impl ActiveCall {
             freq_hz: self.freq_hz,
             mode: self.mode,
             frame: self.frame,
-            audio_error: self.audio_error,
+            audio_error: self
+                .audio_error
+                .or_else(|| covered.then(|| COVERED.to_owned())),
             talkgroup_name: None,
         };
         (call, audio)
@@ -129,6 +142,8 @@ struct CallAudio {
     decimator: RealDecimator,
     scratch: Vec<f32>,
     samples: Vec<i16>,
+    /// Frames that carried the other timeslot's voice.
+    covered: usize,
 }
 
 impl CallAudio {
@@ -137,12 +152,25 @@ impl CallAudio {
             decimator: RealDecimator::new(taps, DECIMATION),
             scratch: Vec::new(),
             samples: Vec::new(),
+            covered: 0,
         }
     }
 
     fn push_block(&mut self, block: &PcmBlock) {
         match &block.payload {
             PcmPayload::Samples(samples) => self.push_samples(block.channels, samples),
+            PcmPayload::Silence(frames) => self.push_silence(*frames),
+        }
+    }
+
+    /// Keeps the call's clock running over a block that is another timeslot's.
+    fn push_covered(&mut self, block: &PcmBlock) {
+        match &block.payload {
+            PcmPayload::Samples(samples) => {
+                let frames = samples.len() / usize::from(block.channels.max(1));
+                self.covered += frames;
+                self.push_silence(frames);
+            }
             PcmPayload::Silence(frames) => self.push_silence(*frames),
         }
     }
@@ -373,11 +401,18 @@ impl Tracker {
             if !key.on(device_set, channel) || call.frame.is_none() {
                 continue;
             }
-            call.last_activity = Instant::now();
+            let hears = key.hears(block.slot);
+            if hears {
+                call.last_activity = Instant::now();
+            }
             if call.encrypted() {
                 continue;
             }
-            call.audio.push_block(block);
+            if hears {
+                call.audio.push_block(block);
+            } else {
+                call.audio.push_covered(block);
+            }
             if call.audio.full() {
                 full.push(key.clone());
             }

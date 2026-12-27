@@ -67,6 +67,7 @@ pub(crate) struct KiwiStream {
     sequence: Cell<SequenceGap<u32>>,
     overloaded: AtomicBool,
     ended: OnceLock<StreamFailure>,
+    refused: AtomicBool,
 }
 
 impl KiwiStream {
@@ -78,6 +79,7 @@ impl KiwiStream {
             sequence: Cell::new(SequenceGap::ordered()),
             overloaded: AtomicBool::new(false),
             ended: OnceLock::new(),
+            refused: AtomicBool::new(false),
         }
     }
 
@@ -131,6 +133,7 @@ impl KiwiStream {
     fn message(&self, frame: &[u8]) -> Next<Block> {
         for field in fields(frame) {
             if let Field::Refused(refusal) = field {
+                self.refused.store(!refusal.passes(), Ordering::Relaxed);
                 return self.end(refusal.kick_reason());
             }
         }
@@ -166,6 +169,10 @@ impl CaptureStream for KiwiStream {
         let loss = frame_loss(&mut sequence, frame.seq, frame.pairs());
         self.sequence.set(sequence);
         loss
+    }
+
+    fn refused(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
     }
 
     fn failure(&self) -> StreamFailure {

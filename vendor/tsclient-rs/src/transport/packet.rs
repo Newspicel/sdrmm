@@ -52,12 +52,9 @@ pub struct Packet {
     pub received_at: std::time::Instant,
 }
 
-/// 与 JS `(p.typeFlagged & 0x0f) as PacketType` 对应：直接 transmute 保留原值，
-/// 不做 catch-all 映射。
-pub fn packet_type(p: &Packet) -> PacketType {
-    // SAFETY: PacketType 为 #[repr(u8)]，低 4 位值域 0-8 均有对应变体。
-    // TS3 协议保证 type 字段不会超出已定义的变体范围。
-    unsafe { std::mem::transmute(p.type_flagged & 0x0f) }
+/// `None` for a type nibble the protocol does not define, which the far end may still send.
+pub fn packet_type(p: &Packet) -> Option<PacketType> {
+    PacketType::from_u8(p.type_flagged & 0x0f)
 }
 
 pub fn packet_flags(p: &Packet) -> u8 {

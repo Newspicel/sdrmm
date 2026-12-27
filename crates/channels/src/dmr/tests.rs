@@ -7,7 +7,10 @@ use crate::synth::dmr as tx;
 use sdrmm_codec::voice::testutil::{half_rate_frames, natural_half_rate_frames};
 use sdrmm_decoder::voice::Speaker;
 use sdrmm_decoder::{AUDIO_RATE, ChannelOutputs};
-use sdrmm_decoder_test_support::{frames::decode, settings};
+use sdrmm_decoder_test_support::{
+    frames::{decode, decode_slot_audio},
+    settings,
+};
 use sdrmm_modem::synth::filler;
 use sdrmm_wire::ChannelParams;
 
@@ -1536,6 +1539,76 @@ fn a_slot_that_stops_hands_the_speaker_over() {
         "the second call never reached the speaker: {} samples",
         audio.len()
     );
+}
+
+#[test]
+fn a_clear_call_is_heard_over_an_encrypted_one_on_the_other_slot() {
+    let encrypted = tx::Call {
+        encrypted: true,
+        ..tx::Call::default()
+    };
+    let clear = tx::Call::default();
+    let tone = encoded_tone_sockets();
+    let bursts = |call: &tx::Call| tx::lc_bursts(call, &call.link_control(), &tone);
+    let iq = tx::repeater_slots(&bursts(&encrypted), &bursts(&clear), INPUT_RATE_HZ);
+    let (heard, rest) = decode_slot_audio(&mut channel(DmrSlots::Both), &iq, 2);
+    assert!(
+        (heard.len() as isize - 18 * 960).abs() <= 2,
+        "the clear call was cut to {} samples",
+        heard.len()
+    );
+    assert!(sdrmm_decoder_test_support::rms(&heard) > 0.01);
+    assert!(rest.iter().all(|&sample| sample == 0.0));
+}
+
+fn vendor_lc(fid: u64, flco: u64, options: u64) -> Vec<bool> {
+    let mut lc = vec![false; LC_BITS];
+    put(&mut lc, 2, 6, flco);
+    put(&mut lc, 8, 8, fid);
+    put(&mut lc, 16, 8, options);
+    put(&mut lc, 56, 16, 3_728);
+    lc
+}
+
+fn vendor_call(lc: &[bool]) -> (Vec<DvFrame>, Vec<f32>) {
+    let bursts = tx::lc_bursts(&tx::Call::default(), lc, &encoded_tone_sockets());
+    decode_audio(&tx::repeater_slots(&bursts, &[], INPUT_RATE_HZ))
+}
+
+#[test]
+fn clear_capacity_plus_and_xpt_calls_are_heard() {
+    for (fid, flco, options) in [(0x10, 4, 0), (0x10, 7, 0), (0x68, 0, 0x50), (0x68, 3, 0x50)] {
+        let (frames, audio) = vendor_call(&vendor_lc(fid, flco, options));
+        assert!(
+            frames.iter().any(|frame| frame.encrypted == Some(false)),
+            "{fid:#x} {flco}: {frames:?}"
+        );
+        assert!(
+            sdrmm_decoder_test_support::rms(&audio) > 0.01,
+            "{fid:#x} {flco} is silent"
+        );
+    }
+}
+
+#[test]
+fn an_encrypted_capacity_plus_call_is_muted() {
+    let (frames, audio) = vendor_call(&vendor_lc(0x10, 4, 0xC0));
+    let header = frames
+        .iter()
+        .find(|frame| frame.kind == DvFrameKind::Header)
+        .expect("voice LC header");
+    assert_eq!(header.encrypted, Some(true));
+    assert_eq!(header.emergency, Some(true));
+    assert!(audio.iter().all(|&sample| sample == 0.0));
+}
+
+#[test]
+fn xpt_link_control_does_not_clear_what_a_pi_header_enciphered() {
+    let lc = vendor_lc(0x68, 0, 0x10);
+    let mut decoder = Decoder::new(DmrParams::default());
+    assert_eq!(decoder.decode_lc(0, &lc).encrypted, Some(false));
+    decoder.slots[0].encrypted = Some(true);
+    assert_eq!(decoder.decode_lc(0, &lc).encrypted, Some(true));
 }
 
 #[test]

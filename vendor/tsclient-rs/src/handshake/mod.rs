@@ -34,6 +34,7 @@ pub fn handle_handshake_init_iv(
 
     if let Err(e) = inner.crypt.init_crypto(alpha, beta, omega) {
         inner.logger.error(&format!("crypto init failed: {e}"), &[]);
+        inner.fail_handshake(sender, e);
         return;
     }
     inner
@@ -62,6 +63,7 @@ pub fn handle_handshake_expand2(
         inner
             .logger
             .error(&format!("crypto_init2 failed: {e}"), &[]);
+        inner.fail_handshake(sender, e);
         return;
     }
     sender.set_crypt(inner.crypt.clone());

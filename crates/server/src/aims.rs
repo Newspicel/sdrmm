@@ -257,7 +257,7 @@ async fn observe(state: AppState, mut records: broadcast::Receiver<Decoded>) {
             Ok(Decoded::Lost(count)) | Err(RecvError::Lagged(count)) => {
                 tracing::warn!(count, "aims missed decoded positions");
             }
-            Err(RecvError::Closed) => break,
+            Ok(Decoded::End) | Err(RecvError::Closed) => break,
         }
     }
 }

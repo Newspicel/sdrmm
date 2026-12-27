@@ -480,6 +480,8 @@ mod tests {
         assert_eq!(message.station.as_deref(), Some("255805997"));
         assert_eq!(message.details["type"], "dsc");
         assert_eq!(message.details["details"]["position"], "45 26N 013 07E");
+        assert_eq!(message.lat, Some(45.0 + 26.0 / 60.0));
+        assert_eq!(message.lon, Some(13.0 + 7.0 / 60.0));
         assert!(message.raw.is_some());
     }
 

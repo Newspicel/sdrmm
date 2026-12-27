@@ -34,6 +34,81 @@ impl SpeechSink for Speaker<'_> {
     }
 }
 
+/// A decoder's outputs as the place the vocoder of one timeslot speaks.
+pub struct SlotSpeaker<'a> {
+    pub out: &'a mut ChannelOutputs,
+    pub slot: Option<u8>,
+}
+
+impl SpeechSink for SlotSpeaker<'_> {
+    fn speak(&mut self, pcm: &[f32]) {
+        self.out.audio_slot = self.slot;
+        Speaker(self.out).speak(pcm);
+    }
+
+    fn vocoder(&mut self, readout: &str) {
+        Speaker(self.out).vocoder(readout);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Holder {
+    slot: usize,
+    heard: bool,
+}
+
+/// Which timeslot of a carrier has its one audio output. A slot that can be heard takes it from
+/// a muted one; otherwise the first keeps it until it has been quiet for `hold` ticks.
+pub struct Floor {
+    hold: usize,
+    left: usize,
+    holder: Option<Holder>,
+}
+
+impl Floor {
+    #[must_use]
+    pub const fn new(hold: usize) -> Self {
+        Self {
+            hold,
+            left: 0,
+            holder: None,
+        }
+    }
+
+    pub const fn tick(&mut self) {
+        self.left = self.left.saturating_sub(1);
+        if self.left == 0 {
+            self.holder = None;
+        }
+    }
+
+    /// Whether `slot` may hand out a frame now, one that is `heard` or a muted one.
+    pub fn take(&mut self, slot: usize, heard: bool) -> bool {
+        if let Some(holder) = self.holder
+            && holder.heard
+            && !heard
+        {
+            return holder.slot == slot;
+        }
+        if self
+            .holder
+            .is_some_and(|holder| holder.slot != slot && holder.heard == heard)
+        {
+            return false;
+        }
+        self.holder = Some(Holder { slot, heard });
+        self.left = self.hold;
+        true
+    }
+
+    pub fn release(&mut self, slot: usize) {
+        if self.holder.is_some_and(|holder| holder.slot == slot) {
+            self.holder = None;
+            self.left = 0;
+        }
+    }
+}
+
 /// The chip on `port` for `rate`, or none for software synthesis.
 pub fn open_chip(port: Option<&str>, rate: ChipRate) -> Result<Option<ChipLink>, ChannelError> {
     chip::open_chip(port, rate).map_err(|error| match error {
@@ -99,5 +174,38 @@ mod tests {
         Speaker(&mut out).speak(&[0.25; 4]);
         assert_eq!(out.audio_pcm, [0.25; 4]);
         assert_eq!(out.audio_rate, AUDIO_RATE);
+        assert_eq!(out.audio_slot, None);
+        SlotSpeaker {
+            out: &mut out,
+            slot: Some(2),
+        }
+        .speak(&[0.25; 4]);
+        assert_eq!(out.audio_pcm.len(), 8);
+        assert_eq!(out.audio_slot, Some(2));
+    }
+
+    #[test]
+    fn a_heard_slot_takes_the_floor_from_a_muted_one() {
+        let mut floor = Floor::new(3);
+        assert!(floor.take(0, false));
+        assert!(!floor.take(1, false));
+        assert!(floor.take(1, true));
+        assert!(!floor.take(0, false));
+        assert!(!floor.take(0, true));
+    }
+
+    #[test]
+    fn muted_frames_do_not_extend_a_heard_hold() {
+        let mut floor = Floor::new(2);
+        assert!(floor.take(0, true));
+        floor.tick();
+        assert!(floor.take(0, false));
+        assert!(!floor.take(1, true));
+        floor.tick();
+        assert!(floor.take(1, true));
+        floor.release(0);
+        assert!(!floor.take(0, true));
+        floor.release(1);
+        assert!(floor.take(0, true));
     }
 }

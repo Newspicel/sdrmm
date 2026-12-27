@@ -124,9 +124,15 @@ impl WasmChannel {
         self.fault = Some(error);
     }
 
+    /// Why the guest may not be called again: a trap leaves its borrows and heap torn, so every
+    /// later call would only trap anew and hide the first reason.
+    fn halted(&self) -> Option<&str> {
+        self.fault.as_deref().or(self.trapped.as_deref())
+    }
+
     /// Runs a hook; one that traps stops the channel at its next block.
     fn hook<P: wasmtime::WasmParams>(&mut self, hook: Option<TypedFunc<P, ()>>, params: P) {
-        let Some(hook) = hook else {
+        let Some(hook) = hook.filter(|_| self.halted().is_none()) else {
             return;
         };
         self.guest.store.set_epoch_deadline(CALL_BUDGET);
@@ -259,6 +265,11 @@ impl Channel for WasmChannel {
         settings: ChannelSettings,
         _out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
+        if let Some(error) = self.halted() {
+            return Err(ChannelError::Unsupported(format!(
+                "plugin channel stopped: {error}"
+            )));
+        }
         let code = self
             .guest
             .call_json(&self.apply, self.handle, &settings)
@@ -273,7 +284,7 @@ impl Channel for WasmChannel {
     /// The guest writes what a retune cuts into its own next block, read here at once: the host
     /// drops this instance for a fresh one, so it never runs that block.
     fn retuned(&mut self, out: &mut ChannelOutputs) {
-        if self.hooks.retuned.is_none() || self.fault.is_some() {
+        if self.hooks.retuned.is_none() || self.halted().is_some() {
             return;
         }
         self.hook(self.hooks.retuned.clone(), self.handle);
@@ -286,6 +297,9 @@ impl Channel for WasmChannel {
     }
 
     fn position_changed(&mut self, fix: Option<&PositionFix>) {
+        if self.halted().is_some() {
+            return;
+        }
         let Some(position) = self.hooks.position.clone() else {
             return;
         };

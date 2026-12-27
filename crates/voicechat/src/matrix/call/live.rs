@@ -204,13 +204,18 @@ impl<'a, H: Homeserver, D: Dial> Live<'a, H, D> {
                 self.drop_other(&url);
                 self.redial(url, &reason);
             }
-            (_, Ok(WireEvent::Heard { identity, payload })) => {
-                if let Some(pcm) = call.media.incoming(&identity, &payload) {
-                    let talker = call.people.talker(&identity);
+            (from, Ok(WireEvent::Heard { identity, payload })) => {
+                let ours = self.ours.service_url.as_str();
+                let focus = from.as_deref().unwrap_or(ours);
+                if let Some(pcm) = call.media.incoming(focus, &identity, &payload) {
+                    let talker = call.people.talker(&identity, focus, ours);
                     inbox.hear(Heard { talker, pcm });
                 }
             }
-            (_, Ok(WireEvent::Left(identity))) => call.media.forget(&identity),
+            (from, Ok(WireEvent::Left(identity))) => {
+                let focus = from.as_deref().unwrap_or(&self.ours.service_url);
+                call.media.forget_on(focus, &identity);
+            }
             (None, Ok(WireEvent::Up)) => inbox.set(LinkState::Joined),
             (Some(_), Ok(WireEvent::Up)) => {}
         }

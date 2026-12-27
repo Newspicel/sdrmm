@@ -7,6 +7,12 @@ pub(crate) fn taps_per_phase(ratio: f64, prototype: Prototype) -> usize {
     prototype.taps(TRANSITION_SHARE * ratio.min(1.0))
 }
 
+/// Branch length of an upsampler flat to `edge` of its input rate, whose stopband starts where
+/// the image of that edge lands.
+pub(crate) fn upsampling_taps(edge: f64, prototype: Prototype) -> usize {
+    prototype.taps(1.0 - 2.0 * edge)
+}
+
 /// The low-pass a resampler's branches are cut from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Prototype {
