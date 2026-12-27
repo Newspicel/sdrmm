@@ -106,14 +106,20 @@ fn play_iq(
         take(&mut out, &mut pcm, &mut status);
     }
     let silence = vec![num_complex::Complex::default(); 51_840];
+    let decoded = |status: &Option<BroadcastStatus>| {
+        status
+            .as_ref()
+            .is_some_and(|status| status.audio_frames_ok + status.audio_frames_bad >= frames)
+    };
     let started = Instant::now();
     while started.elapsed() < MEDIA_WAIT {
         channel.process(&silence, &mut out);
-        take(&mut out, &mut pcm, &mut status);
-        if status
-            .as_ref()
-            .is_some_and(|status| status.audio_frames_ok + status.audio_frames_bad >= frames)
-        {
+        let mut later = None;
+        take(&mut out, &mut pcm, &mut later);
+        if !decoded(&status) {
+            status = later.or(status);
+        }
+        if decoded(&status) && pcm.len() >= frames as usize * sdrmm_codec::aac::hdc::FRAME_SAMPLES {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));

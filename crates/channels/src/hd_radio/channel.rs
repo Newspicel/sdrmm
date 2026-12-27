@@ -239,7 +239,7 @@ impl NativeChannel for HdRadioChannel {
         Ok(Self {
             params,
             scope: receiver.scope_table()?,
-            pacer: Pacer::new(receiver.input_rate_hz()),
+            pacer: Pacer::for_bursts(receiver.input_rate_hz(), receiver.window_seconds()),
             receiver,
             blocks: 0,
             was_locked: false,

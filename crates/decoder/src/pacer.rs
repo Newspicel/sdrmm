@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use crate::{AUDIO_RATE, ChannelOutputs};
 
 const CHANNELS: usize = 2;
-const TARGET_FRAMES: usize = AUDIO_RATE as usize * 3 / 10;
+const RESERVE_FRAMES: usize = AUDIO_RATE as usize * 3 / 10;
 const CAPACITY_FRAMES: usize = 2 * AUDIO_RATE as usize;
 const MAX_TRIM: f64 = 0.002;
 
@@ -15,17 +15,48 @@ pub struct Pacer {
     burst: ChannelOutputs,
     carry: f64,
     playing: bool,
+    /// The mean level the trim steers to.
+    target_frames: usize,
+    capacity_frames: usize,
+    /// Audio time to wait after the first audio, so a reserve is left when the next burst is due.
+    hold_frames: f64,
+    held: f64,
     pub dropped_frames: u32,
 }
 
 impl Pacer {
     pub fn new(input_rate: f64) -> Self {
+        Self::with_levels(input_rate, RESERVE_FRAMES, CAPACITY_FRAMES, 0.0)
+    }
+
+    /// Paces audio that arrives `burst_seconds` at a time, keeping the reserve beneath each
+    /// burst rather than counting the burst itself as one.
+    pub fn for_bursts(input_rate: f64, burst_seconds: f64) -> Self {
+        let burst = (burst_seconds * f64::from(AUDIO_RATE)).ceil() as usize;
+        Self::with_levels(
+            input_rate,
+            RESERVE_FRAMES + burst / 2,
+            CAPACITY_FRAMES + 2 * burst,
+            RESERVE_FRAMES as f64,
+        )
+    }
+
+    fn with_levels(
+        input_rate: f64,
+        target_frames: usize,
+        capacity_frames: usize,
+        hold_frames: f64,
+    ) -> Self {
         Self {
             frames_per_input: f64::from(AUDIO_RATE) / input_rate,
-            fifo: VecDeque::with_capacity(CAPACITY_FRAMES * CHANNELS),
-            burst: burst_room(),
+            fifo: VecDeque::with_capacity(capacity_frames * CHANNELS),
+            burst: burst_room(capacity_frames),
             carry: 0.0,
             playing: false,
+            target_frames,
+            capacity_frames,
+            hold_frames,
+            held: 0.0,
             dropped_frames: 0,
         }
     }
@@ -34,6 +65,7 @@ impl Pacer {
         self.fifo.clear();
         self.carry = 0.0;
         self.playing = false;
+        self.held = 0.0;
         self.dropped_frames = 0;
     }
 
@@ -46,7 +78,12 @@ impl Pacer {
         let Some(fresh) = out.audio_pcm.get(from..) else {
             return;
         };
-        enqueue(&mut self.fifo, &mut self.dropped_frames, fresh);
+        enqueue(
+            &mut self.fifo,
+            self.capacity_frames,
+            &mut self.dropped_frames,
+            fresh,
+        );
         out.audio_pcm.truncate(from);
     }
 
@@ -61,6 +98,7 @@ impl Pacer {
     pub fn queue(&mut self) {
         enqueue(
             &mut self.fifo,
+            self.capacity_frames,
             &mut self.dropped_frames,
             &self.burst.audio_pcm,
         );
@@ -68,14 +106,11 @@ impl Pacer {
     }
 
     pub fn release(&mut self, input_samples: usize, out: &mut ChannelOutputs) {
-        if !self.playing {
-            if self.buffered() < TARGET_FRAMES {
-                return;
-            }
-            self.playing = true;
-            self.carry = 0.0;
+        if !self.playing && !self.start(input_samples) {
+            return;
         }
-        let level = (self.buffered() as f64 - TARGET_FRAMES as f64) / TARGET_FRAMES as f64;
+        let target = self.target_frames as f64;
+        let level = (self.buffered() as f64 - target) / target;
         let trim = 1.0 + level.clamp(-1.0, 1.0) * MAX_TRIM;
         self.carry += input_samples as f64 * self.frames_per_input * trim;
         let due = self.carry as usize;
@@ -87,12 +122,32 @@ impl Pacer {
         }
         self.playing = ready == due;
     }
+
+    /// Whether playback starts now: the reserve is buffered and the hold has passed.
+    fn start(&mut self, input_samples: usize) -> bool {
+        if self.buffered() < RESERVE_FRAMES {
+            return false;
+        }
+        if self.held < self.hold_frames {
+            self.held += input_samples as f64 * self.frames_per_input;
+            return false;
+        }
+        self.held = 0.0;
+        self.carry = 0.0;
+        self.playing = true;
+        true
+    }
 }
 
 /// Queues `fresh` behind what `fifo` holds, dropping the oldest frames past its capacity.
-fn enqueue(fifo: &mut VecDeque<f32>, dropped_frames: &mut u32, fresh: &[f32]) {
+fn enqueue(
+    fifo: &mut VecDeque<f32>,
+    capacity_frames: usize,
+    dropped_frames: &mut u32,
+    fresh: &[f32],
+) {
     let queued = fifo.len() / CHANNELS;
-    let excess = (queued + fresh.len() / CHANNELS).saturating_sub(CAPACITY_FRAMES);
+    let excess = (queued + fresh.len() / CHANNELS).saturating_sub(capacity_frames);
     let from_queue = excess.min(queued);
     fifo.drain(..from_queue * CHANNELS);
     fifo.extend(&fresh[(excess - from_queue) * CHANNELS..]);
@@ -100,9 +155,9 @@ fn enqueue(fifo: &mut VecDeque<f32>, dropped_frames: &mut u32, fresh: &[f32]) {
 }
 
 /// Empty outputs with room for as much audio as the pacer queues.
-fn burst_room() -> ChannelOutputs {
+fn burst_room(capacity_frames: usize) -> ChannelOutputs {
     let mut burst = ChannelOutputs::default();
-    burst.audio_pcm.reserve(CAPACITY_FRAMES * CHANNELS);
+    burst.audio_pcm.reserve(capacity_frames * CHANNELS);
     burst
 }
 
@@ -152,10 +207,41 @@ mod tests {
         assert_eq!(pacer.dropped_frames, 0);
     }
 
+    /// Blocks after playback starts that came up short, with `units` of audio a burst in turn.
+    fn starved_blocks(pacer: &mut Pacer, burst_seconds: f64, units: &[usize]) -> usize {
+        const UNIT: usize = 2_229;
+        let blocks = (120.0 * INPUT_RATE / BLOCK as f64) as usize;
+        let mut bursts = 0;
+        let mut started = false;
+        let mut starved = 0;
+        for block in 1..=blocks {
+            let seconds = (block * BLOCK) as f64 / INPUT_RATE;
+            if seconds >= (bursts + 1) as f64 * burst_seconds {
+                offer(pacer, units[bursts % units.len()] * UNIT);
+                bursts += 1;
+            }
+            let frames = released(pacer);
+            started |= frames > 0;
+            starved += usize::from(started && frames + 1 < BLOCK_FRAMES);
+        }
+        assert!(started);
+        starved
+    }
+
+    #[test]
+    fn long_bursts_never_run_dry() {
+        const HD_RADIO_FRAME: f64 = 1.486_077;
+        for units in [&[32][..], &[34, 30], &[29, 32, 35]] {
+            let mut pacer = Pacer::for_bursts(INPUT_RATE, HD_RADIO_FRAME);
+            assert_eq!(starved_blocks(&mut pacer, HD_RADIO_FRAME, units), 0);
+            assert_eq!(pacer.dropped_frames, 0);
+        }
+    }
+
     #[test]
     fn nothing_leaves_until_the_target_is_buffered() {
         let mut pacer = Pacer::new(INPUT_RATE);
-        offer(&mut pacer, TARGET_FRAMES - 1);
+        offer(&mut pacer, RESERVE_FRAMES - 1);
         assert_eq!(released(&mut pacer), 0);
         offer(&mut pacer, 1);
         assert!(released(&mut pacer) > 0);
@@ -164,7 +250,7 @@ mod tests {
     #[test]
     fn a_starved_stream_buffers_again_before_resuming() {
         let mut pacer = Pacer::new(INPUT_RATE);
-        offer(&mut pacer, TARGET_FRAMES);
+        offer(&mut pacer, RESERVE_FRAMES);
         released(&mut pacer);
         while pacer.playing {
             released(&mut pacer);
@@ -201,7 +287,7 @@ mod tests {
     #[test]
     fn a_full_buffer_drains_slightly_faster_than_real_time() {
         let mut pacer = Pacer::new(INPUT_RATE);
-        offer(&mut pacer, 2 * TARGET_FRAMES);
+        offer(&mut pacer, 2 * RESERVE_FRAMES);
         let sent: usize = (0..50).map(|_| released(&mut pacer)).sum();
         assert!(sent > 50 * BLOCK_FRAMES);
     }

@@ -25,6 +25,7 @@ use sdrmm_decoder::{
 use sdrmm_media::Media;
 use sdrmm_modem::constellation::{Constellation, tables};
 
+const DRM30_FRAME_SECONDS: f64 = 0.4;
 const DECIMATION: usize = 4;
 const DECIMATOR_TAPS: usize = 63;
 const DECIMATOR_CUTOFF_HZ: f64 = 24_000.0;
@@ -245,7 +246,11 @@ impl DrmChannel {
     }
 
     fn services(receiver: &Receiver) -> Vec<BroadcastService> {
-        let frame_seconds = if receiver.mode.plus() { 0.1 } else { 0.4 };
+        let frame_seconds = if receiver.mode.plus() {
+            0.1
+        } else {
+            DRM30_FRAME_SECONDS
+        };
         let chosen = receiver
             .selection
             .as_ref()
@@ -424,7 +429,7 @@ impl NativeChannel for DrmChannel {
             receiver: Receiver::default(),
             locked: None,
             media: Media::new()?,
-            pacer: Pacer::new(INPUT_RATE_HZ),
+            pacer: Pacer::for_bursts(INPUT_RATE_HZ, DRM30_FRAME_SECONDS),
             ledger: LossLedger::default(),
             silent: 0,
             frames: 0,
