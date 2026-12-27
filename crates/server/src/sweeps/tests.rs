@@ -1,4 +1,4 @@
-use sdrmm_wire::{HuntNode, ScanSettings, ScannerNode};
+use sdrmm_wire::{HuntNode, ScanSettings, ScannerNode, WatchedLane};
 
 use super::*;
 
@@ -53,4 +53,74 @@ fn only_sweeping_nodes_take_a_sweep() {
     assert!(command(start(), &scanner).is_some());
     assert!(command(start(), &NodeBody::Map).is_none());
     assert_eq!(running(&NodeBody::Map), None);
+}
+
+#[test]
+fn a_node_and_an_engine_that_agree_need_no_step() {
+    let body = NodeBody::Scanner(ScannerNode {
+        settings: ScanSettings::default(),
+        running: true,
+    });
+    let live = started(&ScanSettings::default());
+    assert_eq!(steps(&body, true, Some(Sweeping::Scan(&live))), None);
+    assert_eq!(steps(&body, false, None), None);
+}
+
+#[test]
+fn a_scan_the_node_started_or_stopped_takes_one_step() {
+    let body = NodeBody::Scanner(ScannerNode::default());
+    assert_eq!(
+        steps(&body, true, None),
+        Some(vec![NodeAction::Scan(ScanAction::Start)])
+    );
+    let live = started(&ScanSettings::default());
+    assert_eq!(
+        steps(&body, false, Some(Sweeping::Scan(&live))),
+        Some(vec![NodeAction::Scan(ScanAction::Stop)])
+    );
+}
+
+#[test]
+fn an_edited_scan_is_restarted_since_a_scan_reads_its_settings_once() {
+    let asked = ScanSettings {
+        margin_db: 20.0,
+        lockouts: vec![150e6],
+        ..ScanSettings::default()
+    };
+    let body = NodeBody::Scanner(ScannerNode {
+        settings: asked,
+        running: true,
+    });
+    let live = started(&ScanSettings::default());
+    assert_eq!(
+        steps(&body, true, Some(Sweeping::Scan(&live))),
+        Some(vec![
+            NodeAction::Scan(ScanAction::Stop),
+            NodeAction::Scan(ScanAction::Start),
+        ])
+    );
+}
+
+#[test]
+fn what_the_engine_fills_in_is_not_an_edit() {
+    let body = NodeBody::Scanner(ScannerNode {
+        settings: ScanSettings::default(),
+        running: true,
+    });
+    let live = started(&ScanSettings::default());
+    assert!(!edited(&body, &live), "{live:?} came from the same node");
+    assert!(!edited(&NodeBody::Map, &live), "only a scanner is edited");
+}
+
+fn started(settings: &ScanSettings) -> ScanSettings {
+    ScanSettings {
+        channel: 7,
+        lane: Some(WatchedLane {
+            device_set: 1,
+            stream: 0,
+        }),
+        node: Some("scanner:1".to_owned()),
+        measure_bw_hz: Some(12_500.0),
+        ..settings.clone()
+    }
 }

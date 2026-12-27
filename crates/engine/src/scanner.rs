@@ -665,7 +665,7 @@ impl Scan {
     }
 
     fn read_block(&mut self, engine: &Arc<Engine>, snapshot: &SpectrumSnapshot) -> Option<Call> {
-        let floor = self.floor.of(snapshot)?;
+        let floor = self.floor.of(snapshot, self.lane.clean_hz)?;
         let targets = covered(&self.plan.targets, snapshot, self.bw_hz).to_vec();
         let snrs: Vec<f32> = targets
             .iter()
@@ -692,9 +692,9 @@ impl Scan {
     }
 
     fn call_in(&mut self, snapshot: &SpectrumSnapshot) -> Option<Call> {
-        let peak = self
-            .close_call
-            .strongest(snapshot, self.settings.margin_db)?;
+        let peak =
+            self.close_call
+                .strongest(snapshot, self.settings.margin_db, self.lane.clean_hz)?;
         let snr_db = measure_mean(snapshot, peak.hz, self.bw_hz)? - peak.floor_db;
         if snr_db < self.settings.margin_db || self.locked_out(peak.hz) {
             return None;

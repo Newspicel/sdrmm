@@ -230,7 +230,7 @@ impl Scan {
         targets: &[f64],
         snrs: &mut [f32],
     ) {
-        let Some(floor) = self.floor.of(snapshot) else {
+        let Some(floor) = self.floor.of(snapshot, self.lane.clean_hz) else {
             return;
         };
         for (snr, &target) in snrs.iter_mut().zip(targets) {

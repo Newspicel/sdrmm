@@ -333,7 +333,7 @@ impl Scan {
             if !fits(&self.plan.targets, &snapshot, self.bw_hz) {
                 return Ok(());
             }
-            let Some(floor) = self.floor.of(&snapshot) else {
+            let Some(floor) = self.floor.of(&snapshot, self.lane.clean_hz) else {
                 continue;
             };
             for (snr, &hz) in snrs.iter_mut().zip(&self.plan.targets) {

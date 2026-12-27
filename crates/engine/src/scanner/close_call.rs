@@ -20,8 +20,9 @@ impl CloseCall {
         &mut self,
         snapshot: &SpectrumSnapshot,
         margin_db: f32,
+        clean_hz: f64,
     ) -> Option<Peak> {
-        let floor_db = self.floor.of(snapshot)?;
+        let floor_db = self.floor.of(snapshot, clean_hz)?;
         let n = snapshot.db.len();
         let guard = snapshot.lo_guard();
         let (bin, db) = (0..n)
@@ -48,6 +49,9 @@ mod tests {
 
     use super::*;
 
+    /// The test blocks are flat to their edges, so all of one is clean.
+    const CLEAN_HZ: f64 = 1_024_000.0;
+
     fn snapshot(center_hz: f64, db: Vec<f32>) -> SpectrumSnapshot {
         SpectrumSnapshot {
             seq: 1,
@@ -64,7 +68,7 @@ mod tests {
         db[640] = -40.0;
         let snap = snapshot(100e6, db);
         let found = CloseCall::default()
-            .strongest(&snap, 12.0)
+            .strongest(&snap, 12.0, CLEAN_HZ)
             .expect("a carrier 55 dB over the floor");
         assert_eq!(found.db, -40.0);
         assert_eq!(found.floor_db, -95.0);
@@ -78,7 +82,7 @@ mod tests {
     #[test]
     fn an_empty_band_calls_nothing() {
         let snap = snapshot(100e6, vec![-95.0f32; 1024]);
-        assert_eq!(CloseCall::default().strongest(&snap, 12.0), None);
+        assert_eq!(CloseCall::default().strongest(&snap, 12.0, CLEAN_HZ), None);
     }
 
     #[test]
@@ -87,11 +91,15 @@ mod tests {
         db[300] = -89.0;
         let snap = snapshot(100e6, db);
         assert_eq!(
-            CloseCall::default().strongest(&snap, 12.0),
+            CloseCall::default().strongest(&snap, 12.0, CLEAN_HZ),
             None,
             "6 dB is not the 12 dB asked for"
         );
-        assert!(CloseCall::default().strongest(&snap, 4.0).is_some());
+        assert!(
+            CloseCall::default()
+                .strongest(&snap, 4.0, CLEAN_HZ)
+                .is_some()
+        );
     }
 
     #[test]
@@ -100,7 +108,7 @@ mod tests {
         db[512] = 0.0;
         let snap = snapshot(100e6, db);
         assert_eq!(
-            CloseCall::default().strongest(&snap, 12.0),
+            CloseCall::default().strongest(&snap, 12.0, CLEAN_HZ),
             None,
             "the receiver called itself"
         );
@@ -115,7 +123,7 @@ mod tests {
         db[900] = -30.0;
         let snap = snapshot(100e6, db);
         let found = CloseCall::default()
-            .strongest(&snap, 12.0)
+            .strongest(&snap, 12.0, CLEAN_HZ)
             .expect("the strongest of many");
         assert_eq!(found.db, -30.0);
         assert_eq!(found.floor_db, -95.0, "a mean would have hidden the floor");
@@ -124,9 +132,9 @@ mod tests {
     #[test]
     fn a_span_with_nothing_in_it_is_refused_rather_than_guessed() {
         let mut empty = snapshot(100e6, Vec::new());
-        assert_eq!(CloseCall::default().strongest(&empty, 12.0), None);
+        assert_eq!(CloseCall::default().strongest(&empty, 12.0, CLEAN_HZ), None);
         empty = snapshot(100e6, vec![-95.0; 8]);
         empty.span_hz = 0.0;
-        assert_eq!(CloseCall::default().strongest(&empty, 12.0), None);
+        assert_eq!(CloseCall::default().strongest(&empty, 12.0, CLEAN_HZ), None);
     }
 }

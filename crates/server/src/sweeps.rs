@@ -4,8 +4,8 @@ use std::{
 };
 
 use sdrmm_wire::{
-    ControlAck, ControlCommand, ControlVerb, HuntAction, NodeBody, PatchNode, ProblemSource,
-    ScanAction, StateSnapshot, SweepJob, SweepStatus,
+    ControlAck, ControlCommand, ControlVerb, HuntAction, NodeAction, NodeBody, PatchNode,
+    ProblemSource, ScanAction, ScanSettings, StateSnapshot, SweepJob, SweepStatus,
 };
 
 use crate::{
@@ -127,17 +127,49 @@ fn sweep(
     node: &PatchNode,
 ) -> Option<String> {
     let on = running(&node.body)?;
-    if on == sweeping(live, node) {
-        return None;
-    }
+    let steps = steps(&node.body, on, sweeping(live, node))?;
     if !control::takes(&resolved.patch, &node.id, ControlVerb::Sweep) {
         return None;
     }
-    let command = command(action(&node.body, on)?, &node.body)?;
-    let acks = state
-        .control
-        .deliver(&state.engine, &resolved.patch, &node.id, &command);
-    fault(&acks)
+    let mut refusal = None;
+    for step in steps {
+        let command = command(step, &node.body)?;
+        let acks = state
+            .control
+            .deliver(&state.engine, &resolved.patch, &node.id, &command);
+        refusal = refusal.or_else(|| fault(&acks));
+    }
+    refusal
+}
+
+/// What it takes to bring node and engine in line: a start or a stop where one has a sweep and
+/// the other does not, and a stop before the start where a running scan has been edited, since
+/// a scan reads its settings once, when it starts.
+fn steps(body: &NodeBody, on: bool, live: Option<Sweeping<'_>>) -> Option<Vec<NodeAction>> {
+    match (on, live) {
+        (true, None) => Some(vec![action(body, true)?]),
+        (false, Some(_)) => Some(vec![action(body, false)?]),
+        (true, Some(Sweeping::Scan(running))) if edited(body, running) => {
+            Some(vec![action(body, false)?, action(body, true)?])
+        }
+        _ => None,
+    }
+}
+
+/// Whether the operator changed a running scan. The engine fills in the decoder, its lane and
+/// the measurement bandwidth, so only what the node itself carries is compared.
+fn edited(body: &NodeBody, running: &ScanSettings) -> bool {
+    let NodeBody::Scanner(scanner) = body else {
+        return false;
+    };
+    let asked = ScanSettings {
+        channel: running.channel,
+        lane: running.lane,
+        node: running.node.clone(),
+        measure_bw_hz: scanner.settings.measure_bw_hz.or(running.measure_bw_hz),
+        ..scanner.settings.clone()
+    };
+    asked != *running
 }
 
 const fn running(body: &NodeBody) -> Option<bool> {
@@ -159,18 +191,26 @@ const fn action(body: &NodeBody, on: bool) -> Option<sdrmm_wire::NodeAction> {
     }
 }
 
-fn sweeping(live: &StateSnapshot, node: &PatchNode) -> bool {
+/// What the engine runs for a node, and for a scan the settings it started on.
+enum Sweeping<'a> {
+    Scan(&'a ScanSettings),
+    Hunt,
+}
+
+fn sweeping<'a>(live: &'a StateSnapshot, node: &PatchNode) -> Option<Sweeping<'a>> {
     let mine = |from: Option<&String>| from.is_some_and(|from| *from == node.id);
-    live.device_sets.iter().any(|set| match node.body {
+    live.device_sets.iter().find_map(|set| match node.body {
         NodeBody::Scanner(_) => set
             .scanners
             .iter()
-            .any(|scan| mine(scan.settings.node.as_ref())),
+            .find(|scan| mine(scan.settings.node.as_ref()))
+            .map(|scan| Sweeping::Scan(&scan.settings)),
         NodeBody::Hunt(_) => set
             .hunts
             .iter()
-            .any(|hunt| mine(hunt.settings.node.as_ref())),
-        _ => false,
+            .any(|hunt| mine(hunt.settings.node.as_ref()))
+            .then_some(Sweeping::Hunt),
+        _ => None,
     })
 }
 
