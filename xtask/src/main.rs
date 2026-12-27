@@ -581,6 +581,12 @@ fn check(root: &Path) -> Result<()> {
             "--workspace",
             "--exclude",
             "sdrmm-desktop",
+            "--exclude",
+            "sdrmm-receiver",
+            "--exclude",
+            "sdrmm-lite",
+            "--exclude",
+            "sdrmm-tui",
             "--all-targets",
             "--features",
             generators::ALL_FEATURES,
@@ -1529,10 +1535,17 @@ const EXAMPLE_PLUGINS_DIR: &str = "example-plugins";
 const MEDIA_DIR: &str = "media";
 const RECORDINGS_DIR: &str = "recordings";
 /// The desktop app links Chromium, which only `cargo xtask desktop` fetches and tests against.
-const TEST_TARGETS: [&str; 8] = [
+/// The lite receivers stay out until they are published.
+const TEST_TARGETS: [&str; 14] = [
     "--workspace",
     "--exclude",
     "sdrmm-desktop",
+    "--exclude",
+    "sdrmm-receiver",
+    "--exclude",
+    "sdrmm-lite",
+    "--exclude",
+    "sdrmm-tui",
     "--features",
     generators::ALL_FEATURES,
     "--lib",
