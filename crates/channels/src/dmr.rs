@@ -28,6 +28,7 @@ use sdrmm_codec::voice::chip::ChipRate;
 use sdrmm_codec::voice::{HALF_RATE_SOFT_BITS, MbeDecoder, half_soft_frame};
 use sdrmm_decoder::voice::{Speaker, open_chip};
 use sdrmm_modem::cpm::c4fm::{DibitWindow, c4fm_demod, c4fm_params};
+pub(crate) mod packet;
 pub(crate) mod privacy;
 mod trunk;
 use privacy::{CipherKey, Privacy, late_entry_fragment};
@@ -354,6 +355,7 @@ struct MbcHeader {
 }
 
 struct SlotState {
+    packet: packet::Assembly,
     embedded: Vec<Soft>,
     embedded_errors: u32,
     encrypted: Option<bool>,
@@ -365,6 +367,7 @@ struct SlotState {
 impl SlotState {
     fn new() -> Self {
         Self {
+            packet: packet::Assembly::default(),
             embedded: Vec::with_capacity(Bptc128::CODED_BITS),
             embedded_errors: 0,
             encrypted: None,
@@ -708,7 +711,7 @@ impl Decoder {
         if data_type == DT_RATE_THREE_QUARTER_DATA || data_type == DT_RATE_ONE_DATA {
             let (mut frame, payload_errors) = if data_type == DT_RATE_THREE_QUARTER_DATA {
                 let (decoded, errors) = decode_rate_three_quarter(&self.coded)?;
-                (data_block(&decoded, "rate 3/4 data"), errors)
+                (self.block_frame(index, &decoded, "rate 3/4 data"), errors)
             } else {
                 let mut coded = [false; RATE_ONE_CODED_BITS];
                 for (slot, &bit) in coded
@@ -718,7 +721,7 @@ impl Decoder {
                     *slot = bit;
                 }
                 let decoded = decode_rate_one(&coded);
-                (data_block(&decoded, "rate 1 data"), 0)
+                (self.block_frame(index, &decoded, "rate 1 data"), 0)
             };
             frame.slot = slot;
             frame.color_code = Some(colour);
@@ -748,8 +751,8 @@ impl Decoder {
             DT_CSBK => self.csbk(&payload, errors)?,
             DT_MBC_HEADER => self.mbc_header(index, &payload, errors)?,
             DT_MBC_CONTINUATION => self.mbc_continuation(index, &payload, errors)?,
-            DT_DATA_HEADER => self.data_header(&payload, errors)?,
-            DT_RATE_HALF_DATA => data_block(&payload, "rate 1/2 data"),
+            DT_DATA_HEADER => self.data_header(index, &payload, errors)?,
+            DT_RATE_HALF_DATA => self.block_frame(index, &payload, "rate 1/2 data"),
             DT_UNIFIED_SINGLE_BLOCK_DATA => {
                 let mut frame = self.checked_block(&payload, DATA_HEADER_MASK, errors)?;
                 frame.kind = DvFrameKind::Data;
@@ -923,8 +926,11 @@ impl Decoder {
         Some(frame)
     }
 
-    fn data_header(&mut self, payload: &[bool; 96], errors: u32) -> Option<DvFrame> {
+    fn data_header(&mut self, index: usize, payload: &[bool; 96], errors: u32) -> Option<DvFrame> {
         let mut frame = self.checked_block(payload, DATA_HEADER_MASK, errors)?;
+        if let Some(header) = packet::Header::read(payload) {
+            self.slots[index].packet.start(header);
+        }
         let format = field_msb(payload, 4, 4) as u8;
         frame.kind = DvFrameKind::Data;
         frame.group_call = Some(payload[0]);
@@ -937,6 +943,16 @@ impl Decoder {
             field_msb(payload, 65, 7)
         ));
         Some(frame)
+    }
+
+    /// A data block, and the packet it closes where it is the last one its header asked for.
+    fn block_frame(&mut self, index: usize, decoded: &[bool], name: &str) -> DvFrame {
+        let mut frame = data_block(decoded, name);
+        pack_msb_into(decoded, &mut self.bytes);
+        if let Some(packet) = self.slots[index].packet.block(&self.bytes) {
+            packet_frame(&packet, &mut frame);
+        }
+        frame
     }
 
     fn decode_lc(&mut self, index: usize, lc: &[bool]) -> DvFrame {
@@ -1749,6 +1765,16 @@ fn data_format_name(format: u8) -> &'static str {
         15 => "proprietary data header",
         _ => "data header",
     }
+}
+
+/// The packet a finished block closes, read in place of the block's own octets.
+fn packet_frame(packet: &packet::Packet, frame: &mut DvFrame) {
+    frame.kind = DvFrameKind::Data;
+    frame.group_call = Some(packet.header.group);
+    frame.source = Some(packet.header.source);
+    frame.destination = Some(packet.header.destination);
+    frame.crc_verified = Some(packet.whole);
+    packet.content().apply(frame);
 }
 
 fn data_block(payload: &[bool], name: &str) -> DvFrame {
