@@ -1,8 +1,11 @@
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use sdrmm_device::{
     DeviceError,
-    net::{Endpoint, Incoming, WebSocket},
+    net::{Endpoint, Incoming, WebSocket, stopped, while_running},
 };
 
 use crate::proto::{Command, Field, Refusal, fields};
@@ -96,11 +99,14 @@ pub(crate) fn refused(refusal: &Refusal) -> DeviceError {
     }
 }
 
-pub(crate) fn connect(endpoint: &Endpoint) -> Result<WebSocket, DeviceError> {
+pub(crate) fn connect(endpoint: &Endpoint, running: &AtomicBool) -> Result<WebSocket, DeviceError> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis());
-    WebSocket::connect(endpoint, &format!("/kiwi/{stamp}/SND"))
+    let endpoint = endpoint.clone();
+    while_running(running, move || {
+        WebSocket::connect(&endpoint, &format!("/kiwi/{stamp}/SND"))
+    })
 }
 
 pub(crate) fn send(socket: &WebSocket, commands: &[Command]) -> Result<(), DeviceError> {
@@ -109,12 +115,19 @@ pub(crate) fn send(socket: &WebSocket, commands: &[Command]) -> Result<(), Devic
         .try_for_each(|command| socket.send_text(&command.encode()))
 }
 
-pub(crate) fn login(socket: &WebSocket, password: &str) -> Result<Station, DeviceError> {
+pub(crate) fn login(
+    socket: &WebSocket,
+    password: &str,
+    running: &AtomicBool,
+) -> Result<Station, DeviceError> {
     send(socket, &[Command::Login(password.to_string())])?;
     let deadline = Instant::now() + LOGIN_TIMEOUT;
     let mut heard = Heard::default();
     let mut acked = false;
     while Instant::now() < deadline {
+        if !running.load(Ordering::Acquire) {
+            return Err(stopped());
+        }
         let frame = match socket.next(POLL) {
             Incoming::Binary(block) => block.to_vec(),
             Incoming::Text(text) => text.into_bytes(),

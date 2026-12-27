@@ -22,6 +22,9 @@ function bucket() {
       return { partNumber, etag: `e${partNumber}` };
     },
     complete: async () => {
+      if (stored.has(key)) {
+        throw new Error("The specified multipart upload does not exist.");
+      }
       completed.push(key);
       stored.set(key, "");
       return {};
@@ -31,8 +34,16 @@ function bucket() {
     },
   });
   const binding = {
-    put: async (key: string, value: string) => {
+    put: async (key: string, value: string, options?: { onlyIf?: Headers }) => {
+      if (options?.onlyIf?.get("if-none-match") === "*" && stored.has(key)) {
+        return null;
+      }
       stored.set(key, value);
+      return { key };
+    },
+    head: async (key: string) => (stored.has(key) ? { key } : null),
+    delete: async (key: string) => {
+      stored.delete(key);
     },
     createMultipartUpload: async (key: string) => {
       started.push(key);
@@ -173,6 +184,30 @@ describe("recording donations", () => {
     });
     expect(sent[0]?.text).toContain("b.wav (2.5 MB)");
     expect(sent[0]?.text).toContain("Strong");
+  });
+
+  it("accepts a repeated finish without a second mail", async () => {
+    const { env, r2, sent } = environment();
+    const started = await send(post(ROUTES.start, JSON.stringify(donation)), env);
+    const { uploads } = (await started.json()) as { uploads: { key: string; uploadId: string }[] };
+    const body = JSON.stringify({ ...uploads[0], parts: [{ partNumber: 1, etag: "e1" }] });
+    expect((await send(post(ROUTES.finish, body), env)).status).toBe(200);
+    expect((await send(post(ROUTES.finish, body), env)).status).toBe(200);
+    expect(r2.completed).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("reports a finish that stored no file", async () => {
+    const { env } = environment();
+    const failing = {
+      ...env,
+      PRIVATE: {
+        resumeMultipartUpload: () => ({ complete: async () => Promise.reject(new Error("down")) }),
+        head: async () => null,
+      },
+    } as unknown as Env;
+    const body = JSON.stringify({ key, uploadId: "u", parts: [{ partNumber: 1, etag: "e1" }] });
+    expect((await send(post(ROUTES.finish, body), failing)).status).toBe(502);
   });
 
   it("keeps the upload when the mail fails", async () => {

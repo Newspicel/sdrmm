@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Capture } from "../../lib/microphoneCapture";
+import type { Capture, CaptureWatch } from "../../lib/microphoneCapture";
 import type { SendMode } from "../../lib/types";
 import type { SdrSocket } from "../../lib/ws";
 import { renderHook, update, waitFor } from "../../test/dom";
@@ -9,21 +9,29 @@ import { type MicrophoneOptions, useMicrophone } from "./useMicrophone";
 type OnFrame = (frame: Float32Array, peak: number) => void;
 
 const startCapture = vi.hoisted(() =>
-  vi.fn<(onFrame: OnFrame, input: string | null) => Promise<Capture>>(),
+  vi.fn<(onFrame: OnFrame, input: string | null, watch: CaptureWatch) => Promise<Capture>>(),
 );
+const devices = vi.hoisted(() => ({ changed: new Set<() => void>() }));
+vi.mock("../../lib/audio/devices", () => ({
+  onDevicesSettled: (listener: () => void) => {
+    devices.changed.add(listener);
+    return () => devices.changed.delete(listener);
+  },
+}));
 vi.mock("../../lib/microphoneCapture", () => ({ startCapture }));
 
 interface Opened {
   frame: OnFrame;
+  watch: CaptureWatch;
   stop: ReturnType<typeof vi.fn<() => void>>;
 }
 
 /** Lets every open succeed and lists the microphones opened, oldest first. */
 function opens(): Opened[] {
   const opened: Opened[] = [];
-  startCapture.mockImplementation(async (frame) => {
+  startCapture.mockImplementation(async (frame, _input, watch) => {
     const stop = vi.fn<() => void>();
-    opened.push({ frame, stop });
+    opened.push({ frame, watch, stop });
     return { stop };
   });
   return opened;
@@ -139,6 +147,33 @@ describe("useMicrophone", () => {
     await hook.rerender(options("continuous"));
     expect(opened).toHaveLength(1);
     expect(hook.current).toMatchObject({ error: null, live: true });
+  });
+
+  it("goes dead when the open microphone is unplugged and reopens when devices change", async () => {
+    const opened = opens();
+    const { hook } = await microphone(options("continuous"));
+    await update(() => opened[0]?.watch.onEnded(new Error("Microphone disconnected")));
+    expect(hook.current).toMatchObject({ live: false, error: "Microphone disconnected" });
+
+    await update(() => {
+      for (const changed of devices.changed) changed();
+    });
+    expect(opened).toHaveLength(2);
+    expect(hook.current).toMatchObject({ live: true, error: null });
+
+    await update(() => {
+      for (const changed of devices.changed) changed();
+    });
+    expect(opened).toHaveLength(2);
+  });
+
+  it("is not live while the browser withholds the audio", async () => {
+    const opened = opens();
+    const { hook } = await microphone(options("continuous"));
+    await update(() => opened[0]?.watch.onRunning(false));
+    expect(hook.current.live).toBe(false);
+    await update(() => opened[0]?.watch.onRunning(true));
+    expect(hook.current.live).toBe(true);
   });
 
   it("opens the other microphone when the picked one changes", async () => {

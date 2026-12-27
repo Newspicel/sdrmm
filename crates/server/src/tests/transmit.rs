@@ -9,7 +9,7 @@ use sdrmm_wire::{
 
 use super::*;
 
-fn node(id: &str, body: NodeBody) -> PatchNode {
+pub(super) fn node(id: &str, body: NodeBody) -> PatchNode {
     PatchNode {
         id: id.to_owned(),
         body,
@@ -19,7 +19,7 @@ fn node(id: &str, body: NodeBody) -> PatchNode {
     }
 }
 
-fn wire(from: (&str, &str), to: (&str, &str)) -> PatchEdge {
+pub(super) fn wire(from: (&str, &str), to: (&str, &str)) -> PatchEdge {
     let end = |(node, port): (&str, &str)| PortRef {
         node: node.to_owned(),
         port: port.to_owned(),
@@ -68,7 +68,11 @@ pub(super) async fn on_the_bench(app: &Router, snapshot: &WorkspaceSnapshot) {
     apply(app, workspace).await;
 }
 
-async fn act(app: &Router, node: &str, action: serde_json::Value) -> (StatusCode, String) {
+pub(super) async fn act(
+    app: &Router,
+    node: &str,
+    action: serde_json::Value,
+) -> (StatusCode, String) {
     let path = format!("/api/workspaces/active/nodes/{node}/actions");
     let (status, body) = request(app.clone(), "POST", &path, Some(&action.to_string())).await;
     (status, String::from_utf8_lossy(&body).into_owned())
@@ -88,11 +92,11 @@ fn disarm() -> serde_json::Value {
     serde_json::json!({"action": "transmit", "with": {"do": "disarm"}})
 }
 
-fn send(message: &serde_json::Value) -> serde_json::Value {
+pub(super) fn send(message: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({"action": "send", "with": {"message": message}})
 }
 
-async fn transmitting(app: &Router) -> Option<TransmitStatus> {
+pub(super) async fn transmitting(app: &Router) -> Option<TransmitStatus> {
     get_state(app)
         .await
         .device_sets
@@ -191,9 +195,20 @@ async fn a_message_the_encoder_refuses_shows_on_its_node() {
     let (app, state) = test_router_with_state();
     on_the_bench(&app, &station("ft8")).await;
     let cq = send(&serde_json::json!({"text": "CQ K1ABC FN42"}));
+    let mut refused = Vec::new();
     for _ in 0..7 {
-        assert_eq!(acted(&app, "mod", cq.clone()).await, NodeActed::Sent);
+        let (status, body) = act(&app, "mod", cq.clone()).await;
+        if status != StatusCode::OK {
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            refused.push(body);
+        }
     }
+    assert!(
+        refused
+            .first()
+            .is_some_and(|body| body.contains("already wait")),
+        "{refused:?}"
+    );
     let deadline = Instant::now() + Duration::from_secs(20);
     while state.problems.of("mod").is_empty() {
         assert!(Instant::now() < deadline, "the refusal went unsaid");
@@ -841,4 +856,56 @@ async fn two_streams_sent_over_two_lanes_come_back_as_the_text_that_went_in() {
     let status = transmitting(&app).await.expect("on the air");
     assert_eq!(status.error, None);
     assert_eq!(status.array.expect("an array").lanes, [0, 1]);
+}
+
+/// The bench with a channel, rather than the microphone, on the encoder.
+fn relay(encoder_type: &str, audio: &AudioProcessing) -> WorkspaceSnapshot {
+    let mut snapshot = station(encoder_type);
+    snapshot.graph.edges.retain(|edge| edge.from.node != "mic");
+    let voice = NodeBody::Channel(sdrmm_wire::ChannelNode {
+        channel_type: "nfm".to_owned(),
+        tuning_locked: false,
+        audio: audio.clone(),
+    });
+    snapshot.graph.nodes.push(node("voice", voice));
+    snapshot.graph.edges.extend([
+        wire(("device", "iq"), ("voice", "iq")),
+        wire(("voice", "audio"), ("mod", "audio")),
+    ]);
+    snapshot
+}
+
+/// Settles the encoders on `snapshot` once and tells how many channels feed one.
+async fn relayed(app: &Router, state: &AppState, snapshot: &WorkspaceSnapshot) -> usize {
+    on_the_bench(app, snapshot).await;
+    state.resolve_now();
+    crate::encoders::settle(state);
+    assert_eq!(state.problems.of("mod"), Vec::<String>::new());
+    state.encoders.carrying()
+}
+
+#[tokio::test]
+async fn an_encoder_back_in_a_voice_mode_hears_its_channel_again() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let (app, state) = recording_app_without_reconcilers(dir.path());
+    let plain = AudioProcessing::default();
+    for (mode, feeds) in [("nfm", 1), ("aprs", 0), ("nfm", 1)] {
+        let snapshot = relay(mode, &plain);
+        assert_eq!(relayed(&app, &state, &snapshot).await, feeds, "{mode}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[tokio::test]
+async fn audio_fx_turned_on_for_a_channel_keeps_it_on_its_encoder() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let (app, state) = recording_app_without_reconcilers(dir.path());
+    let plain = relay("nfm", &AudioProcessing::default());
+    assert_eq!(relayed(&app, &state, &plain).await, 1);
+    let through_fx = AudioProcessing {
+        auto_notch: true,
+        ..AudioProcessing::default()
+    };
+    let shaped = relay("nfm", &through_fx);
+    assert_eq!(relayed(&app, &state, &shaped).await, 1);
 }

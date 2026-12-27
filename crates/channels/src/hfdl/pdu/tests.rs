@@ -363,6 +363,34 @@ fn mpdu_with_acars_roundtrip() {
 }
 
 #[test]
+fn an_acars_message_over_two_mpdus_is_joined() {
+    const TEXT: &str =
+        "/BOMASAI.ADS.VT-ANB072501A070A988CA73248F0E5DC10200000F5EE1ABC000102B885E0A19F5";
+    let (head, tail) = TEXT.split_at(40);
+    let mpdu = |block_id, msg_num, text, more| {
+        let block = sdrmm_aviation::acars::block::build(
+            '2',
+            "N471XG",
+            None,
+            "B6",
+            block_id,
+            Some(msg_num),
+            Some("UA0042"),
+            text,
+            more,
+        );
+        mpdu_downlink(3, 0xC7, &[lpdu_acars(&block)])
+    };
+    let mut parser = PduParser::new();
+    parse(&mut parser, &mpdu('4', "M11A", head, true), 300);
+    let events = parse(&mut parser, &mpdu('5', "M11B", tail, false), 300);
+    let core = &events[0].acars.as_ref().expect("acars").core;
+    assert_eq!(core.text, TEXT);
+    assert!(core.reassembled);
+    assert_eq!(core.app.as_ref().expect("app")["app"], "adsc");
+}
+
+#[test]
 fn systable_reassembles_across_mpdus() {
     let body = build_gs_record(&riverhead());
     let pdus = build_systable_hfnpdus(77, &body, 2);

@@ -9,7 +9,7 @@ description: Workspaces, collaboration, undo, templates, examples, presets, book
 | Template | Channels and outputs for the selected Device | Fast setup on your radio |
 | Example | Complete built-in workspace with a Note | Learning a patch (**No radio** uses signal generator) |
 | Preset | Open radio settings and channels | Restore radio state without changing nodes |
-| Bookmark | Frequency, label, optional mode | One-click tuning |
+| Bookmark | Frequency, label, optional mode and group | One-click tuning, or a group to copy into a Scanner |
 
 ## Workspaces
 

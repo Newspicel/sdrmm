@@ -263,6 +263,7 @@
               "broadcast_data",
               "bss",
               "call",
+              "contact",
               "cw_skimmer",
               "dect",
               "df",
@@ -654,6 +655,7 @@
               "broadcast_data",
               "bss",
               "call",
+              "contact",
               "cw_skimmer",
               "dect",
               "df",
@@ -771,6 +773,7 @@
               "broadcast_data",
               "bss",
               "call",
+              "contact",
               "cw_skimmer",
               "dect",
               "df",
@@ -848,7 +851,7 @@
             "history",
             "clips"
           ],
-          "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, Sky reading, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
+          "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, Contact, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, Sky reading, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
         }
       ],
       "default_body": {
@@ -901,6 +904,7 @@
               "broadcast_data",
               "bss",
               "call",
+              "contact",
               "cw_skimmer",
               "dect",
               "df",
@@ -1092,6 +1096,7 @@
               "broadcast_data",
               "bss",
               "call",
+              "contact",
               "cw_skimmer",
               "dect",
               "df",
@@ -1187,6 +1192,7 @@
               "broadcast_data",
               "bss",
               "call",
+              "contact",
               "cw_skimmer",
               "dect",
               "df",
@@ -1307,6 +1313,7 @@
               "broadcast_data",
               "bss",
               "call",
+              "contact",
               "cw_skimmer",
               "dect",
               "df",
@@ -1380,7 +1387,7 @@
             ]
           },
           "multi": "many",
-          "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, Sky reading, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
+          "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, Contact, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, Sky reading, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
         }
       ],
       "default_body": {
@@ -1654,7 +1661,7 @@
       "kind": "export",
       "name": "Export",
       "category": "output",
-      "summary": "Saves logged rows as CSV or JSON",
+      "summary": "Saves logged rows as CSV, JSON or ADIF",
       "role": {
         "role": "plain"
       },
@@ -1680,6 +1687,7 @@
               "broadcast_data",
               "bss",
               "call",
+              "contact",
               "cw_skimmer",
               "dect",
               "df",
@@ -1756,7 +1764,7 @@
           "keeps": [
             "history"
           ],
-          "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, Sky reading, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
+          "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, Contact, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, Sky reading, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
         }
       ],
       "default_body": {
@@ -2934,6 +2942,7 @@
               "broadcast_data",
               "bss",
               "call",
+              "contact",
               "cw_skimmer",
               "dect",
               "df",
@@ -3406,6 +3415,21 @@
           "note": "Voice for an analog mode"
         },
         {
+          "name": "events",
+          "port_type": "events",
+          "direction": "in",
+          "payload": {
+            "type": "events",
+            "kinds": [
+              "ft4",
+              "ft8"
+            ]
+          },
+          "multi": "many",
+          "takes": "contact messages",
+          "note": "Decodes to answer"
+        },
+        {
           "name": "baseband",
           "port_type": "baseband",
           "direction": "out",
@@ -3416,6 +3440,19 @@
             ]
           },
           "multi": "many"
+        },
+        {
+          "name": "events",
+          "port_type": "events",
+          "direction": "out",
+          "payload": {
+            "type": "events",
+            "kinds": [
+              "contact"
+            ]
+          },
+          "multi": "many",
+          "note": "Completed contacts"
         }
       ],
       "picks": "encoder",
@@ -4048,7 +4085,7 @@
       "hue": "violet",
       "lifetime": {
         "type": "sighting",
-        "ttl_s": 300
+        "ttl_s": 3600
       },
       "verifies": true,
       "views": [
@@ -4070,8 +4107,7 @@
           "sort": {
             "field": "source",
             "descending": false
-          },
-          "key": "source"
+          }
         }
       ]
     },
@@ -4218,6 +4254,20 @@
       "lifetime": {
         "type": "sighting",
         "ttl_s": 300
+      },
+      "verifies": true
+    },
+    {
+      "kind": "contact",
+      "name": "Contact",
+      "noun": "Contacts",
+      "caps": [
+        "log",
+        "station"
+      ],
+      "hue": "green",
+      "lifetime": {
+        "type": "instant"
       },
       "verifies": true
     },
@@ -4495,7 +4545,8 @@
       "caps": [
         "log",
         "station",
-        "spot"
+        "spot",
+        "exchange"
       ],
       "hue": "muted",
       "lifetime": {
@@ -4511,7 +4562,8 @@
       "caps": [
         "log",
         "station",
-        "spot"
+        "spot",
+        "exchange"
       ],
       "hue": "muted",
       "lifetime": {
@@ -5571,6 +5623,14 @@
       "default_address": "127.0.0.1:30005",
       "kinds": [
         "adsb"
+      ]
+    },
+    {
+      "format": "aivdm",
+      "name": "AIS NMEA",
+      "default_address": "127.0.0.1:10110",
+      "kinds": [
+        "ais"
       ]
     }
   ],

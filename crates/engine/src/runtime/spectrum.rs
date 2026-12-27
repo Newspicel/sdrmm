@@ -91,6 +91,15 @@ impl Default for SpectrumTap {
 }
 
 impl SpectrumTap {
+    /// A tap for the runtime that takes over a lost radio. It keeps the viewers' overlap claims,
+    /// while readers of the old one hear it close and subscribe again.
+    pub(crate) fn renewed(&self) -> Self {
+        Self {
+            claims: self.claims.clone(),
+            ..Self::default()
+        }
+    }
+
     #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<SpectrumSnapshot> {
         self.tx.subscribe()

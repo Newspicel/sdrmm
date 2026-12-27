@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PortHub } from "../ports";
+import { AudioEngine } from "./engine";
 
 const { createDecoder } = vi.hoisted(() => ({ createDecoder: vi.fn() }));
 vi.mock("./decoder", () => ({ createOpusPacketDecoder: createDecoder }));
@@ -90,6 +92,24 @@ async function importSink() {
 }
 
 let deviceListeners: (() => void)[] = [];
+
+function speaker(node: string) {
+  return { node, port: "audio", source: "voice" };
+}
+
+/** Runs the first render of a sink, far enough on for it to count as playing. */
+function render(index: number): void {
+  const context = FakeAudioContext.instances[index];
+  const port = FakeWorkletNode.instances[index]?.port as Partial<MessagePort> | undefined;
+  if (context === undefined || port === undefined) {
+    throw new Error(`no sink ${index}`);
+  }
+  context.currentTime = 10;
+  port.onmessage?.call(
+    port as MessagePort,
+    new MessageEvent("message", { data: { underruns: 0 } }),
+  );
+}
 
 function idleDecoder() {
   return { channels: 2, decode: vi.fn(), reset: vi.fn(), close: vi.fn() };
@@ -473,6 +493,42 @@ describe("createWebAudioSink", () => {
       undefined,
       "dev-js8",
     ]);
+  });
+
+  it("keeps one speaker playing while another output waits to start", async () => {
+    createDecoder.mockImplementation(() => Promise.resolve(idleDecoder()));
+    const sinkModule = await importSink();
+    const holds: string[] = [];
+    const ports = {
+      subscribe: () => () => {},
+      hold: (node: string) => {
+        holds.push(node);
+        return () => holds.splice(holds.indexOf(node), 1);
+      },
+      streamsOf: () => [],
+      refusalOf: () => null,
+    } as unknown as PortHub;
+    const engine = new AudioEngine(sinkModule.createWebAudioSink, ports);
+    sinkModule.onOutputStateChange((running, output) => engine.setOutputRunning(running, output));
+    engine.start(speaker("a"));
+    await vi.waitFor(() => expect(FakeGainNode.instances).toHaveLength(1));
+    render(0);
+    await vi.waitFor(() => expect(holds).toEqual(["a"]));
+
+    FakeAudioContext.initialState = "suspended";
+    engine.setOutput("b", "js8");
+    engine.start(speaker("b"));
+    await vi.waitFor(() => expect(FakeGainNode.instances).toHaveLength(2));
+
+    expect(engine.isSuspended(speaker("a"))).toBe(false);
+    expect(engine.isSuspended(speaker("b"))).toBe(true);
+    expect(holds).toEqual(["a"]);
+    expect(FakeAudioContext.instances[0]?.close).not.toHaveBeenCalled();
+    expect(sinkModule.isOutputRunning()).toBe(true);
+    expect(sinkModule.isOutputRunning("js8")).toBe(false);
+
+    FakeAudioContext.instances[1]?.setState("running");
+    expect(engine.isSuspended(speaker("b"))).toBe(false);
   });
 
   it("refuses an output that is not connected", async () => {

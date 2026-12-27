@@ -33,6 +33,7 @@ use crate::{
 };
 use login::Login;
 
+pub(crate) mod adif;
 pub(crate) mod csv;
 mod feed;
 mod file;

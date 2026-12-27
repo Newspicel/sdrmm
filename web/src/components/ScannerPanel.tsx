@@ -16,14 +16,16 @@ import type {
 } from "../lib/types";
 import { useBandPlan } from "../lib/useBandPlan";
 import { Button } from "./BaseControls";
+import { BookmarkGroupChip } from "./BookmarkGroupChip";
 import { BTN, BTN_SM, FACE_BTN, FACE_BTN_DANGER, listItem } from "./controls";
+import { FrequencyListChip } from "./FrequencyListChip";
 import { ChipField, Chips, ChoiceChip, NumberChip, SettingChip, ToggleChip } from "./face/Chips";
 import { FaceFault } from "./face/Fault";
 import { Readout, Readouts } from "./face/Readouts";
 import { FaceStats, Stat } from "./face/Stats";
 import { MHZ_DIGITS } from "./format";
 import { Icon } from "./Icon";
-import { NumberField, OptionalNumberField } from "./NumberField";
+import { NumberField } from "./NumberField";
 import { rowKeys } from "./rowKeys";
 import {
   applyPreset,
@@ -41,8 +43,6 @@ import {
   stateLabel,
   sweepKind,
   targetCount,
-  withHz,
-  withoutHz,
 } from "./scanner";
 
 const SCAN_MODES = [
@@ -300,7 +300,7 @@ export function ScanStats({
   );
 }
 
-function ScanSetup({
+export function ScanSetup({
   settings,
   onSettings,
   plan,
@@ -332,15 +332,18 @@ function ScanSetup({
               onRemove={() => patch({ ranges: ranges.filter((_, i) => i !== index) })}
             />
           ))}
-          {(settings.frequencies ?? []).length > 0 && (
-            <FrequencyListChip
-              label="Channels"
-              title="Listed channels"
-              values={settings.frequencies ?? []}
-              plan={plan}
-              onChange={(frequencies) => patch({ frequencies })}
-            />
-          )}
+          <FrequencyListChip
+            label="Channels"
+            title="Listed channels"
+            values={settings.frequencies ?? []}
+            plan={plan}
+            addable
+            onChange={(frequencies) => patch({ frequencies })}
+          />
+          <BookmarkGroupChip
+            frequencies={settings.frequencies ?? []}
+            onCopy={(frequencies) => patch({ frequencies })}
+          />
         </Chips>
         <Button
           type="button"
@@ -454,70 +457,6 @@ function BandChip({
               {preset.name}
             </Button>
           ))}
-        </div>
-      )}
-    </SettingChip>
-  );
-}
-
-function FrequencyListChip({
-  label,
-  title,
-  values,
-  plan,
-  addable = false,
-  onChange,
-}: {
-  label: string;
-  title: string;
-  values: readonly number[];
-  plan: BandPlan | null;
-  addable?: boolean;
-  onChange: (next: number[]) => void;
-}) {
-  return (
-    <SettingChip
-      label={label}
-      value={values.length === 0 ? "none" : String(values.length)}
-      quiet={values.length === 0}
-      title={title}
-    >
-      {() => (
-        <div className="flex flex-col gap-1">
-          <ul className="flex max-h-48 flex-col overflow-y-auto font-mono text-xs">
-            {values.map((hz) => (
-              <li key={hz} className="flex items-center justify-between gap-2">
-                <span>
-                  {formatMhz(hz)} {channelName(plan, hz)}
-                </span>
-                <Button
-                  type="button"
-                  className={`${BTN_SM} hover:text-danger`}
-                  aria-label={`Remove ${formatMhz(hz)}`}
-                  onClick={() => onChange(withoutHz(values, hz))}
-                >
-                  <Icon glyph={X} size={12} />
-                </Button>
-              </li>
-            ))}
-          </ul>
-          {addable && (
-            <ChipField label="Add">
-              <OptionalNumberField
-                className="min-w-0 flex-1"
-                label={`Add ${label.toLowerCase()} frequency`}
-                placeholder="MHz"
-                value={null}
-                min={0}
-                step={0.0125}
-                digits={MHZ_DIGITS}
-                unit="MHz"
-                onCommit={(added) =>
-                  added !== null && added > 0 && onChange(withHz(values, Math.round(added * 1e6)))
-                }
-              />
-            </ChipField>
-          )}
         </div>
       )}
     </SettingChip>

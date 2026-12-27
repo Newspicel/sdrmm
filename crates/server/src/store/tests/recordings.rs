@@ -90,6 +90,21 @@ fn recording_index_upsert_list_prune_roundtrip() {
 }
 
 #[test]
+fn a_library_past_the_sql_variable_limit_still_prunes() {
+    let store = Store::open(None).expect("open");
+    for stem in ["take_7", "gone"] {
+        store
+            .upsert_recording(&recording_row(stem, 1))
+            .expect("upsert");
+    }
+    let kept: Vec<String> = (0..40_000).map(|n| format!("take_{n}")).collect();
+    store.prune_recordings(&kept).expect("prune");
+    let listed = store.list_recordings().expect("list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].file, "take_7");
+}
+
+#[test]
 fn an_upserted_recording_carries_the_annotation_disk_last_reported() {
     let store = Store::open(None).expect("open");
     let annotated = RecordingRow {

@@ -56,6 +56,8 @@ const DETAILS_KEPT: usize = 8;
 const STEP_EPSILON_DB: f64 = 0.01;
 const NOISE_WARMUP: u64 = 2 * (BASELINE_SUBS * SUB_BLOCK) as u64 + PRE_GUARD;
 const NOISE_END_TIMEOUT: Duration = Duration::from_secs(1);
+const NOISE_OFF_RETRY: Duration = Duration::from_secs(1);
+const NOISE_OFF_LAST_TRIES: usize = 3;
 const REBUILD_EVERY: Duration = Duration::from_millis(200);
 
 pub(crate) enum ControlCommand {
@@ -210,12 +212,20 @@ impl Run {
     }
 }
 
+/// A noise source that did not switch off, so it may still cover the antennas.
+#[derive(Clone, Copy, Debug)]
+struct StuckNoise {
+    device_set: u32,
+    retry_at: Instant,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct GainClock {
     next_eval: Instant,
     last_up: Option<Instant>,
     last_clip: Option<Instant>,
     clipped: bool,
+    aligned: u64,
 }
 
 pub(crate) struct Controller {
@@ -230,6 +240,7 @@ pub(crate) struct Controller {
     lanes: usize,
     noise: Option<NoiseSwitch>,
     noise_on: bool,
+    noise_stuck: Option<StuckNoise>,
     noise_off_at: Option<Instant>,
     quiet_from: Option<u64>,
     next_id: u32,
@@ -243,6 +254,7 @@ pub(crate) struct Controller {
     checks: VecDeque<Box<CheckDetail>>,
     next_check: Option<Instant>,
     failure: Option<ArrayFailure>,
+    shown: Option<ArrayFailure>,
     clock_failed: bool,
     record_sent: Option<Instant>,
     record_held: Option<ArrayCalRecord>,
@@ -271,6 +283,7 @@ impl Controller {
             lanes,
             noise: None,
             noise_on: false,
+            noise_stuck: None,
             noise_off_at: None,
             quiet_from: Some(0),
             next_id: 0,
@@ -284,6 +297,7 @@ impl Controller {
             checks: VecDeque::with_capacity(DETAILS_KEPT),
             next_check: None,
             failure: None,
+            shown: None,
             clock_failed: false,
             record_sent: None,
             record_held: None,
@@ -292,6 +306,7 @@ impl Controller {
                 last_up: Some(now),
                 last_clip: None,
                 clipped: false,
+                aligned: 0,
             },
             started: now,
             skipped_checks: 0,
@@ -335,6 +350,7 @@ impl Controller {
                 if coarse {
                     self.tracker.reset();
                     self.abort_run();
+                    self.forget_delays();
                     self.trigger(Want::Coarse, now);
                 } else {
                     self.trigger(Want::Solve, now);
@@ -387,8 +403,15 @@ impl Controller {
     }
 
     pub(crate) fn stop(&mut self) {
-        self.noise_off();
+        self.noise_off_for_good();
         self.flush_record(Instant::now(), true);
+    }
+
+    fn forget_delays(&mut self) {
+        let id = self.id();
+        if self.link.orders.send(WorkerOrder::Forget { id }).is_err() {
+            tracing::warn!(node = %self.node, "array delays kept, the sync worker is gone");
+        }
     }
 
     fn idle_cal(&self) -> CalPhase {
@@ -428,7 +451,11 @@ impl Controller {
     }
 
     fn poll_begin(&mut self, now: Instant) {
-        if self.running && self.run.is_none() && self.want != Want::Nothing {
+        if self.running
+            && self.run.is_none()
+            && self.noise_stuck.is_none()
+            && self.want != Want::Nothing
+        {
             self.begin(now);
         }
     }
@@ -645,7 +672,7 @@ impl Controller {
     }
 
     fn start_run(&mut self, mut run: Run, now: Instant) {
-        run.pending = run.switches() && !self.noise_on;
+        run.pending = run.switches() && (!self.noise_on || self.noise_stuck.is_some());
         self.run = Some(run);
         self.launch(now);
     }
@@ -659,7 +686,7 @@ impl Controller {
                 return;
             }
             run.pending = false;
-            if !self.switch_noise(true) {
+            if !self.noise_switch_on() {
                 run.noise = None;
                 run.source = ArrayCalSource::Off;
                 self.problem = Some(ArrayFailure::NoNoiseSource);
@@ -676,6 +703,9 @@ impl Controller {
     }
 
     fn noise_rested(&mut self, now: Instant) -> bool {
+        if self.noise_stuck.is_some() {
+            return false;
+        }
         let aligned = self.board.aligned();
         let overdue = self
             .noise_off_at
@@ -809,41 +839,68 @@ impl Controller {
         Ok(steering)
     }
 
-    fn switch_noise(&mut self, on: bool) -> bool {
-        if on == self.noise_on {
+    fn noise_switch_on(&mut self) -> bool {
+        if self.noise_on {
             return true;
         }
         let (Some(control), Some(device_set)) = (
             self.control.upgrade(),
             self.noise.map(|switch| switch.device_set),
         ) else {
-            self.noise_on = false;
-            return !on;
+            return false;
         };
-        match control.switch_array_noise(&self.node, device_set, on) {
-            Ok(()) => {
-                self.noise_on = on;
-                true
-            }
-            Err(error) => {
-                tracing::warn!(node = %self.node, %error, on, "array noise switch failed");
-                if on && let Err(error) = control.switch_array_noise(&self.node, device_set, false)
-                {
-                    tracing::warn!(node = %self.node, %error, "array noise source may still be on");
-                }
-                self.noise_on = false;
-                false
-            }
+        if let Err(error) = control.switch_array_noise(&self.node, device_set, true) {
+            tracing::warn!(node = %self.node, %error, "array noise source did not switch on");
+            self.release_noise(device_set);
+            return false;
         }
+        self.noise_on = true;
+        true
     }
 
     fn noise_off(&mut self) {
-        if self.noise_on {
-            let _ = self.switch_noise(false);
-            self.noise_on = false;
-            self.noise_off_at = Some(Instant::now());
-            self.quiet_from = None;
+        if self.noise_on
+            && self.noise_stuck.is_none()
+            && let Some(switch) = self.noise
+        {
+            self.release_noise(switch.device_set);
         }
+    }
+
+    /// The timer that retries ends with the controller, so this tries a few times on the spot.
+    fn noise_off_for_good(&mut self) {
+        self.noise_off();
+        for _ in 1..NOISE_OFF_LAST_TRIES {
+            let Some(stuck) = self.noise_stuck else {
+                return;
+            };
+            self.release_noise(stuck.device_set);
+        }
+    }
+
+    /// Switches the source off. One that refuses counts as on, and is tried again on the timer.
+    fn release_noise(&mut self, device_set: u32) {
+        self.quiet_from = None;
+        let released = self.control.upgrade().map_or(Ok(()), |control| {
+            control.switch_array_noise(&self.node, device_set, false)
+        });
+        if let Err(error) = released
+            && !source_gone(&error)
+        {
+            if self.noise_stuck.is_none() {
+                tracing::warn!(node = %self.node, %error, "array noise source may still be on");
+            }
+            self.noise_on = true;
+            self.noise_stuck = Some(StuckNoise {
+                device_set,
+                retry_at: Instant::now() + NOISE_OFF_RETRY,
+            });
+        } else {
+            self.noise_on = false;
+            self.noise_stuck = None;
+            self.noise_off_at = Some(Instant::now());
+        }
+        self.show_failure();
     }
 
     fn abort_run(&mut self) {
@@ -1228,13 +1285,24 @@ impl Controller {
     }
 
     fn set_failure(&mut self, failure: Option<ArrayFailure>) {
+        self.failure = failure;
+        self.show_failure();
+    }
+
+    /// A noise source that stays on hides what else failed until it is off.
+    fn show_failure(&mut self) {
+        let failure = if self.noise_stuck.is_some() {
+            Some(ArrayFailure::NoiseStuck)
+        } else {
+            self.failure.clone()
+        };
         let mut control = self.board.control();
-        let mine = control.failure.is_none() || control.failure == self.failure;
+        let mine = control.failure.is_none() || control.failure == self.shown;
         if mine {
             control.failure.clone_from(&failure);
         }
         drop(control);
-        self.failure = failure;
+        self.shown = failure;
     }
 
     fn schedule_check(&mut self, now: Instant) {
@@ -1244,6 +1312,9 @@ impl Controller {
     }
 
     fn timers(&mut self, now: Instant) {
+        if let Some(stuck) = self.noise_stuck.filter(|stuck| now >= stuck.retry_at) {
+            self.release_noise(stuck.device_set);
+        }
         if let Some(run) = self.run
             && let Some(timeout) = run.timeout
             && now.saturating_duration_since(run.started) >= timeout
@@ -1344,6 +1415,10 @@ impl Controller {
         if self.noise_on || self.run.is_some() {
             return;
         }
+        let aligned = self.board.aligned();
+        if std::mem::replace(&mut self.gain.aligned, aligned) == aligned {
+            return;
+        }
         let mut clipped = std::mem::take(&mut self.gain.clipped);
         let mut levels = [0.0f32; MAX_LANES];
         for (lane, level) in levels.iter_mut().enumerate().take(self.lanes) {
@@ -1386,9 +1461,16 @@ impl Controller {
     }
 }
 
+const fn source_gone(error: &EngineError) -> bool {
+    matches!(
+        error,
+        EngineError::DeviceSetNotFound(_) | EngineError::Array(ArrayFailure::NoNoiseSource)
+    )
+}
+
 impl Drop for Controller {
     fn drop(&mut self) {
-        self.noise_off();
+        self.noise_off_for_good();
     }
 }
 

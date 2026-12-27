@@ -572,6 +572,10 @@ impl CaptureRuntime {
         self.device.as_ref().is_some_and(|device| device.moved())
     }
 
+    pub fn retuned(&self) -> Option<DeviceSettings> {
+        self.device.as_ref().and_then(|device| device.retuned())
+    }
+
     pub fn readouts(&self) -> Result<Vec<sdrmm_wire::Readout>, DeviceError> {
         self.device
             .as_ref()

@@ -2,7 +2,7 @@ use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use super::{
     BroadcastData, Capability, DvFrame, EventCatalog, EventContract, EventKind, FeedSpec,
-    IdentReport, KindSpec, Symbol,
+    IdentReport, KindSpec, RadioContact, Symbol,
 };
 use crate::{
     fusion::{BearingFix, DfBearing, DfEstimate, NavGuide},
@@ -29,6 +29,7 @@ impl EventKind {
     pub const SATELLITE: Self = Self::named("satellite");
     pub const IDENT: Self = Self::named("ident");
     pub const SKY: Self = Self::named("sky");
+    pub const CONTACT: Self = Self::named("contact");
 }
 
 macro_rules! contract {
@@ -51,6 +52,7 @@ contract! {
     SatelliteFix => SATELLITE,
     IdentReport => IDENT,
     SkyReading => SKY,
+    RadioContact => CONTACT,
 }
 
 /// The kinds the platform itself raises or that several decoders share as a contract.
@@ -112,6 +114,9 @@ pub fn platform_kinds() -> Vec<KindSpec> {
             .build(),
         KindSpec::of::<SkyReading>("Sky reading", "Readings", Hue::Indigo)
             .caps(&[Log])
+            .build(),
+        KindSpec::of::<RadioContact>("Contact", "Contacts", Hue::Green)
+            .caps(&[Log, Station])
             .build(),
     ]
 }

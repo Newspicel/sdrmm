@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use sdrmm_device::{DeviceDriver, DeviceError, SdrDevice};
 use sdrmm_recorder::{Stored, scan_library};
-use sdrmm_wire::{DeviceBackend, DeviceInfo, recording_stem_valid};
+use sdrmm_wire::{DeviceBackend, DeviceInfo, Readout, recording_stem_valid};
 
 mod collection;
 mod playback;
@@ -11,6 +11,12 @@ pub use playback::{FilePlayback, LOOP_SETTING};
 
 pub(crate) const DRIVER_ID: DeviceBackend = DeviceBackend::RECORDING;
 pub(crate) const BLOCK_SECS: f64 = 0.025;
+
+/// The center the samples playing now were recorded at. Playback stays on the first one, so
+/// only a recording that retunes shows it.
+pub(crate) fn recorded_center(center_hz: f64) -> Readout {
+    Readout::number("recorded_center", "Recorded center", center_hz / 1e6, "MHz").decimals(4)
+}
 
 pub struct RecordingDriver {
     dir: Option<PathBuf>,

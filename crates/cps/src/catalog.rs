@@ -95,21 +95,36 @@ impl Catalog {
     }
 }
 
+/// Cuts to `max` UTF-16 units, the length a radio counts; one Latin-1 byte is one unit too.
+#[must_use]
+pub fn shorten(name: &str, max: usize) -> &str {
+    let mut units = 0;
+    name.char_indices()
+        .find_map(|(at, c)| {
+            units += c.len_utf16();
+            (units > max).then_some(at)
+        })
+        .and_then(|end| name.get(..end))
+        .map_or(name, str::trim_end)
+}
+
 #[derive(Debug, Default)]
 pub struct UniqueNames {
     seen: HashMap<String, u32>,
 }
 
 impl UniqueNames {
-    pub fn claim(&mut self, wanted: &str, fallback: &str) -> String {
-        let base = if wanted.is_empty() { fallback } else { wanted };
+    pub fn claim(&mut self, wanted: &str, fallback: &str, max: usize) -> String {
+        let base = shorten(if wanted.is_empty() { fallback } else { wanted }, max);
         let mut count = self.seen.get(base).copied().unwrap_or(0);
         loop {
             count += 1;
             let candidate = if count == 1 {
                 base.to_owned()
             } else {
-                format!("{base} ({count})")
+                let suffix = format!(" ({count})");
+                let room = max.saturating_sub(suffix.len());
+                format!("{}{suffix}", shorten(base, room))
             };
             if !self.seen.contains_key(&candidate) {
                 self.seen.insert(base.to_owned(), count);
@@ -147,19 +162,39 @@ mod tests {
     #[test]
     fn duplicate_names_are_made_unique_so_references_stay_resolvable() {
         let mut names = UniqueNames::default();
-        assert_eq!(names.claim("Local", "Channel"), "Local");
-        assert_eq!(names.claim("Local", "Channel"), "Local (2)");
-        assert_eq!(names.claim("", "Channel"), "Channel");
-        assert_eq!(names.claim("", "Channel"), "Channel (2)");
+        assert_eq!(names.claim("Local", "Channel", 16), "Local");
+        assert_eq!(names.claim("Local", "Channel", 16), "Local (2)");
+        assert_eq!(names.claim("", "Channel", 16), "Channel");
+        assert_eq!(names.claim("", "Channel", 16), "Channel (2)");
     }
 
     #[test]
     fn a_generated_name_never_repeats_one_already_handed_out() {
         let mut names = UniqueNames::default();
-        assert_eq!(names.claim("Local (2)", "Channel"), "Local (2)");
-        assert_eq!(names.claim("Local", "Channel"), "Local");
-        assert_eq!(names.claim("Local", "Channel"), "Local (3)");
-        assert_eq!(names.claim("Local (2)", "Channel"), "Local (2) (2)");
-        assert_eq!(names.claim("Local", "Channel"), "Local (4)");
+        assert_eq!(names.claim("Local (2)", "Channel", 16), "Local (2)");
+        assert_eq!(names.claim("Local", "Channel", 16), "Local");
+        assert_eq!(names.claim("Local", "Channel", 16), "Local (3)");
+        assert_eq!(names.claim("Local (2)", "Channel", 16), "Local (2) (2)");
+        assert_eq!(names.claim("Local", "Channel", 16), "Local (4)");
+    }
+
+    #[test]
+    fn a_suffix_stays_within_the_limit_as_the_counter_grows() {
+        let mut names = UniqueNames::default();
+        let claimed: Vec<String> = (0..12)
+            .map(|_| names.claim("Vienna repeater 70cm", "Channel", 16))
+            .collect();
+        assert_eq!(claimed[0], "Vienna repeater");
+        assert_eq!(claimed[1], "Vienna repea (2)");
+        assert_eq!(claimed[11], "Vienna repe (12)");
+        let distinct: std::collections::HashSet<_> = claimed.iter().collect();
+        assert_eq!(distinct.len(), claimed.len());
+    }
+
+    #[test]
+    fn length_counts_the_units_a_radio_stores() {
+        assert_eq!(shorten("Grüße", 5), "Grüße");
+        assert_eq!(shorten("AB\u{1f4fb}", 3), "AB");
+        assert_eq!(shorten("AB\u{1f4fb}", 4), "AB\u{1f4fb}");
     }
 }

@@ -17,6 +17,8 @@ import {
   formatMhz,
   formatRound,
   liveStatus,
+  mergeHz,
+  parseFrequencies,
   presetIn,
   rangeNeed,
   rangeProblem,
@@ -25,7 +27,6 @@ import {
   stateLabel,
   sweepKind,
   targetCount,
-  withHz,
   withoutHz,
 } from "./scanner";
 import { supports, templatesHint } from "./templates";
@@ -48,8 +49,8 @@ describe("rangeProblem", () => {
 });
 
 describe("rangeNeed", () => {
-  it("asks for a range only while there is nothing to sweep", () => {
-    expect(rangeNeed({ ranges: [] })).toBe("Add a range");
+  it("asks for a range or channel only while there is nothing to sweep", () => {
+    expect(rangeNeed({ ranges: [] })).toBe("Add a range or channel");
     expect(rangeNeed(SETTINGS)).toBeNull();
     expect(rangeNeed({ ranges: [], frequencies: [227_360_000] })).toBeNull();
     expect(rangeProblem({ ranges: [] })).toBeNull();
@@ -66,6 +67,10 @@ describe("targetCount", () => {
         frequencies: [300, 400],
       }),
     ).toBe(5);
+  });
+
+  it("counts priority, as the engine does", () => {
+    expect(targetCount({ ranges: [], frequencies: [300], priority: [400, 500] })).toBe(3);
   });
 
   it("counts nothing for a step that cannot advance", () => {
@@ -173,11 +178,30 @@ describe("scanPresets", () => {
 });
 
 describe("frequency lists", () => {
-  it("adds once, in order, and removes", () => {
-    expect(withHz([300, 100], 200)).toEqual([100, 200, 300]);
-    expect(withHz([100], 100)).toEqual([100]);
+  it("adds several once, in order, and removes", () => {
+    expect(mergeHz([300, 100], [200, 100, 200])).toEqual([100, 200, 300]);
+    expect(mergeHz([100], [])).toEqual([100]);
     expect(withoutHz([100, 200], 100)).toEqual([200]);
     expect(withoutHz(undefined, 100)).toEqual([]);
+  });
+});
+
+describe("parseFrequencies", () => {
+  it.each(["145.5 146.52", "145.5, 146.52", "145.5;146.52", "145.5\n146.52", "145.5, 146.52,"])(
+    "reads both of %j",
+    (text) => {
+      expect(parseFrequencies(text)).toEqual([145_500_000, 146_520_000]);
+    },
+  );
+
+  it("reads one, with a decimal comma or units", () => {
+    expect(parseFrequencies("145.5")).toEqual([145_500_000]);
+    expect(parseFrequencies("145,5")).toEqual([145_500_000]);
+    expect(parseFrequencies("7.1 MHz 433800k")).toEqual([7_100_000, 433_800_000]);
+  });
+
+  it.each(["145.5,145.6", "abc", "145.5 abc", "0", ""])("refuses %j", (text) => {
+    expect(parseFrequencies(text)).toBeNull();
   });
 });
 

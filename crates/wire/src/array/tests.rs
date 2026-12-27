@@ -469,7 +469,7 @@ fn failures_render_their_labels_with_one_based_lanes() {
         let json = serde_json::to_value(&failure).expect("serialize");
         assert_eq!(json["kind"], failure.kind());
     }
-    assert_eq!(ARRAY_FAILURE_LABELS.len(), 21);
+    assert_eq!(ARRAY_FAILURE_LABELS.len(), 22);
     assert!(
         ARRAY_FAILURE_LABELS
             .iter()
@@ -555,7 +555,7 @@ fn cal_records_and_lanes_round_trip() {
     assert_eq!(tune.gain, Some(ArrayGain::Manual { db: 12.0 }));
 }
 
-fn every_failure() -> [ArrayFailure; 21] {
+fn every_failure() -> [ArrayFailure; 22] {
     [
         ArrayFailure::Unwired,
         ArrayFailure::LaneGap { lane: 0 },
@@ -572,6 +572,7 @@ fn every_failure() -> [ArrayFailure; 21] {
         ArrayFailure::NoNoiseSource,
         ArrayFailure::NoiseShared,
         ArrayFailure::NoiseNotSeen,
+        ArrayFailure::NoiseStuck,
         ArrayFailure::NoiseClips { lane: 0 },
         ArrayFailure::LowCoherence {
             lane: 0,

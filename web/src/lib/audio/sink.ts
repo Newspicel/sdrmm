@@ -2,7 +2,7 @@ import { registerMediaLatency } from "../mediaLatency";
 import { producerOf } from "../ports";
 import type { OpusPacketDecoder } from "./decoder";
 import { createOpusPacketDecoder } from "./decoder";
-import { outputIdOf } from "./devices";
+import { onDevicesSettled, outputIdOf } from "./devices";
 import type { AudioSink, SinkFactory } from "./engine";
 import { isWatched, publishAudio } from "./monitor";
 import { createPlayback, type Playback } from "./playback";
@@ -11,39 +11,39 @@ import { CHANNELS, SAMPLE_RATE, TARGET_FRAMES } from "./worklet";
 
 const VOLUME_RANGE_DB = 60;
 const VOLUME_RAMP_SECONDS = 0.02;
-const DEVICE_SETTLE_MS = 750;
 
 interface Output {
-  readonly key: string;
+  readonly name: string | null;
   readonly context: AudioContext;
+  readonly onStateChange: () => void;
   sinks: number;
 }
 
+export type OutputStateListener = (running: boolean, output: string | null) => void;
+
 type SinkedOptions = AudioContextOptions & { sinkId?: string };
 
-const SYSTEM = "";
-
-const outputs = new Map<string, Output>();
-const outputListeners = new Set<(running: boolean) => void>();
+const outputs = new Map<string | null, Output>();
+const outputListeners = new Set<OutputStateListener>();
 const rerouteListeners = new Set<() => void>();
 let recoveryArmed = false;
 let watchingDevices = false;
-let rerouteTimer: ReturnType<typeof setTimeout> | undefined;
 
 export function gainForVolume(volume: number): number {
   const position = Math.min(1, Math.max(0, volume));
   return position <= 0 ? 0 : 10 ** ((position - 1) * (VOLUME_RANGE_DB / 20));
 }
 
-export function isOutputRunning(): boolean {
-  return [...outputs.values()].every(running);
+export function isOutputRunning(name: string | null = null): boolean {
+  const output = outputs.get(name);
+  return output === undefined || running(output);
 }
 
 function running({ context }: Output): boolean {
   return context.state === "running";
 }
 
-export function onOutputStateChange(listener: (running: boolean) => void): () => void {
+export function onOutputStateChange(listener: OutputStateListener): () => void {
   outputListeners.add(listener);
   return () => outputListeners.delete(listener);
 }
@@ -65,26 +65,27 @@ function attemptResume(): void {
   }
 }
 
-function handleStateChange(): void {
-  const allRunning = isOutputRunning();
-  if (allRunning) {
+function handleStateChange(output: Output): void {
+  const live = running(output);
+  followRecovery();
+  for (const listener of outputListeners) {
+    listener(live, output.name);
+  }
+  if (output.sinks === 0 && live) {
+    closeOutput(output);
+  }
+}
+
+function followRecovery(): void {
+  if ([...outputs.values()].every(running)) {
     disarmRecovery();
   } else {
     armRecovery();
   }
-  for (const listener of outputListeners) {
-    listener(allRunning);
-  }
-  for (const output of outputs.values()) {
-    if (output.sinks === 0 && running(output)) {
-      closeOutput(output.key);
-    }
-  }
 }
 
 async function acquireOutput(name: string | null): Promise<Output> {
-  const key = name ?? SYSTEM;
-  const held = outputs.get(key);
+  const held = outputs.get(name);
   if (held !== undefined) {
     held.sinks += 1;
     return held;
@@ -93,60 +94,55 @@ async function acquireOutput(name: string | null): Promise<Output> {
   if (name !== null) {
     options.sinkId = await outputIdOf(name);
   }
-  const raced = outputs.get(key);
+  const raced = outputs.get(name);
   if (raced !== undefined) {
     raced.sinks += 1;
     return raced;
   }
   const context = new AudioContext(options);
-  context.addEventListener("statechange", handleStateChange);
+  const output: Output = {
+    name,
+    context,
+    onStateChange: () => handleStateChange(output),
+    sinks: 1,
+  };
+  context.addEventListener("statechange", output.onStateChange);
   watchOutputDevices();
-  const output = { key, context, sinks: 1 };
-  outputs.set(key, output);
+  outputs.set(name, output);
   return output;
 }
 
 function releaseOutput(output: Output): void {
-  if (outputs.get(output.key) !== output) {
+  if (outputs.get(output.name) !== output) {
     return;
   }
   output.sinks -= 1;
   if (output.sinks === 0 && running(output)) {
-    closeOutput(output.key);
+    closeOutput(output);
   }
 }
 
-function closeOutput(key: string): void {
-  const output = outputs.get(key);
-  if (output === undefined) {
-    return;
-  }
-  outputs.delete(key);
-  output.context.removeEventListener("statechange", handleStateChange);
-  if (outputs.size === 0) {
-    disarmRecovery();
-  }
+function closeOutput(output: Output): void {
+  outputs.delete(output.name);
+  output.context.removeEventListener("statechange", output.onStateChange);
+  followRecovery();
   output.context.close().catch(() => {});
 }
 
 function watchOutputDevices(): void {
-  const devices = globalThis.navigator?.mediaDevices;
-  if (watchingDevices || devices === undefined) {
+  if (watchingDevices) {
     return;
   }
   watchingDevices = true;
-  devices.addEventListener("devicechange", () => {
-    clearTimeout(rerouteTimer);
-    rerouteTimer = setTimeout(reroute, DEVICE_SETTLE_MS);
-  });
+  onDevicesSettled(reroute);
 }
 
 function reroute(): void {
   if (![...outputs.values()].some(running)) {
     return;
   }
-  for (const key of outputs.keys()) {
-    closeOutput(key);
+  for (const output of outputs.values()) {
+    closeOutput(output);
   }
   for (const listener of rerouteListeners) {
     listener();
@@ -188,7 +184,7 @@ export const createWebAudioSink: SinkFactory = async (
   const { context } = output;
   if (context.state !== "running") {
     attemptResume();
-    handleStateChange();
+    handleStateChange(output);
   }
   let lastReport: WorkletReport = { underruns: 0 };
   let decoderDroppedFrames = 0;

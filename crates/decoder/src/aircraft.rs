@@ -8,6 +8,10 @@ use sdrmm_wire::present::{
 use sdrmm_wire::{Capability, EventContract, EventKind, Hue, KindSpec, KindView, Symbol};
 use serde::{Deserialize, Serialize};
 
+/// Leads an address ICAO did not assign, as readsb and dump978 mark it, so it never merges with
+/// an aircraft whose ICAO address shares its digits.
+pub const NON_ICAO_MARK: char = '~';
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AdsbMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]

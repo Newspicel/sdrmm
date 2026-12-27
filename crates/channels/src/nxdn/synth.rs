@@ -273,6 +273,23 @@ fn append_crc(info: &mut Vec<bool>, poly: u32, init: u32, width: u32) {
     info.extend((0..width).map(|i| crc >> (width - 1 - i) & 1 != 0));
 }
 
+/// A clear call whose header was missed: superframes of voice, their SACCH naming the call.
+#[cfg(test)]
+pub(crate) fn late_entry(
+    shape: &Shape,
+    ran: u8,
+    voice: &[[bool; 72]],
+    rate: f64,
+) -> Vec<Complex<f32>> {
+    let call = layer3(VOICE_CALL, 1, 100, true);
+    let mut symbols = dibits(&filler(400, 53));
+    for (index, frames) in voice.as_chunks::<VOICE_PER_FRAME>().0.iter().enumerate() {
+        symbols.extend(voice_frame(ran, &call, index % 4, frames));
+    }
+    symbols.extend(dibits(&filler(200, 59)));
+    c4fm(&symbols, rate, shape.baud, shape.deviation_hz, RRC_ALPHA)
+}
+
 #[must_use]
 #[allow(dead_code)]
 pub(crate) fn transmission_with_voice(
@@ -293,6 +310,10 @@ fn transmission_inner(
     rate: f64,
 ) -> Vec<Complex<f32>> {
     let mut symbols = dibits(&filler(400, 53));
+    if voice.is_some() {
+        let call = layer3(VOICE_CALL, 1, 100, true);
+        symbols.extend(addressed_frame(0, 1, &call, None, true));
+    }
     for (index, functional) in [0u8, 2, 2, 2, 0].into_iter().enumerate() {
         symbols.extend(frame(
             rf_channel,

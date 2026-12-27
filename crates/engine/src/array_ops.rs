@@ -63,6 +63,19 @@ impl ArrayState {
         self.runtime()?.send(command)
     }
 
+    /// The tune, with the gain the array runs at in place of Auto.
+    fn tune_now(&self) -> ArrayTune {
+        let running = self.board.control().gain_db;
+        let gain = match (self.tune.gain, running) {
+            (ArrayGain::Auto, Some(db)) => ArrayGain::Manual { db },
+            (gain, _) => gain,
+        };
+        ArrayTune {
+            gain,
+            ..self.tune.clone()
+        }
+    }
+
     fn members(&self) -> BTreeSet<u32> {
         self.spec
             .lanes
@@ -289,10 +302,11 @@ impl Engine {
         }
     }
 
+    /// With Cal off this only searches again after a clock drift, which nothing else would clear.
     pub fn calibrate_array(&self, node: &str) -> Result<(), EngineError> {
         let inner = self.lock();
         let state = find(&inner, node)?;
-        if state.spec.settings.cal.source == ArrayCalSource::Off {
+        if state.spec.settings.cal.source == ArrayCalSource::Off && state.drift.is_none() {
             return Err(EngineError::Processor(CAL_OFF.to_owned()));
         }
         state.tell(ControlCommand::Recalibrate)

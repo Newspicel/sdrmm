@@ -2,8 +2,10 @@ use num_complex::Complex;
 
 use crate::{filter::iir::one_pole_coeff, math::db::Decibels, tuning::ddc::flat_bandwidth_hz};
 
+mod envelope;
 mod guard;
 
+use envelope::EnvelopeMeter;
 use guard::GuardMeter;
 
 const POWER_TAU_S: f64 = 3e-3;
@@ -35,6 +37,7 @@ pub struct Squelch {
     auto_margin_lin: f32,
     guard: Option<GuardMeter>,
     guard_quiet: f32,
+    envelope: Option<EnvelopeMeter>,
 }
 
 impl Squelch {
@@ -64,6 +67,7 @@ impl Squelch {
             auto_margin_lin: 1.0,
             guard: None,
             guard_quiet: 0.0,
+            envelope: None,
         };
         s.recompute_thresholds();
         s
@@ -86,6 +90,14 @@ impl Squelch {
     ) -> Self {
         let edge_hz = flat_bandwidth_hz(self.rate) / 2.0;
         self.guard = GuardMeter::new(wide_rate, edge_hz, band_low_hz, band_high_hz);
+        self
+    }
+
+    /// For a signal of constant envelope, as FM is: with no guard band to watch, an open gate
+    /// that hears only noise relearns its floor, so a floor that steps up cannot hold it open.
+    #[must_use]
+    pub fn with_constant_envelope(mut self) -> Self {
+        self.envelope = self.guard.is_none().then(|| EnvelopeMeter::new(self.rate));
         self
     }
 
@@ -114,6 +126,9 @@ impl Squelch {
         self.guard_quiet = 0.0;
         if let Some(guard) = &mut self.guard {
             guard.reset();
+        }
+        if let Some(envelope) = &mut self.envelope {
+            envelope.reset();
         }
         self.warmup = self.warmup_samples;
         self.quiet = 0;
@@ -150,8 +165,10 @@ impl Squelch {
             guard.process(wide);
         }
         for &x in iq {
-            self.power += self.coeff * (x.norm_sqr() - self.power);
+            let power = x.norm_sqr();
+            self.power += self.coeff * (power - self.power);
             if auto {
+                self.relearn_floor(power);
                 self.track_floor();
             }
             if self.power >= self.open_lin {
@@ -165,6 +182,18 @@ impl Squelch {
             }
         }
         self.open
+    }
+
+    fn relearn_floor(&mut self, power: f32) {
+        let noise = self
+            .envelope
+            .as_mut()
+            .and_then(|envelope| envelope.push(power));
+        if let Some(noise) = noise
+            && self.open
+        {
+            self.floor = noise;
+        }
     }
 
     fn track_floor(&mut self) {

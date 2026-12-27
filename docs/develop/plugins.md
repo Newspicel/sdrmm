@@ -23,7 +23,7 @@ Or depend on `sdrmm-plugin = { git = "https://github.com/newspicel/sdrmm", tag =
 `sdrmm-plugin` re-exports `sdrmm-decoder`. Implement `Plugin` (`decoder()`, `encoder()`, `processor()`, `kinds()`) and call `export!` once:
 
 - **Decoders:** implement `Channel` + `NativeChannel` and declare band, `FilterSpec`, rates, `form()`, `home()`, `kinds()`, `feeds()`, `tune()`, and `signatures()` via `Native`. Frontend UI renders from the manifest (trunking plugins are not supported).
-- **Encoders:** implement `Modulator` + `NativeModulator` + `NativeEncoder` (width, form, composer, optional `masked` emission mask).
+- **Encoders:** implement `Modulator` + `NativeModulator` + `NativeEncoder` (width, form, composer, optional `masked` emission mask). Plugin encoders cannot declare `answers`.
 - **Array processors:** implement `array::ArrayProcessor` + `array::Settings` and call `export_processor!(Plugin, Processor, Settings)` (bearing, steer, lane, surface, action ports supported; position/track refused).
 
 ## ABI, speed, and safety

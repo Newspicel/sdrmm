@@ -8,6 +8,7 @@ use crate::{
 };
 
 mod broadcast;
+mod contact;
 mod file;
 mod ident;
 mod squelch;

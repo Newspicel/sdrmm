@@ -1,5 +1,6 @@
 use sdrmm_wire::cps::{
-    Admit, Bandwidth, Channel, ChannelMode, DmrChannel, FmChannel, Power, TimeSlot, Tone,
+    Admit, Bandwidth, Channel, ChannelMode, ConversionIssue, DmrChannel, FmChannel, IssueScope,
+    IssueSeverity, Power, TimeSlot, Tone,
 };
 
 use crate::{
@@ -8,7 +9,10 @@ use crate::{
         set_bcd8_be, set_bit, set_bits, set_u8, set_u16_le, set_u32_le, write_utf16,
     },
     catalog::{Catalog, SlotNames, UniqueNames},
-    tones::{ctcss_from_index, dcs_from_binary, dcs_to_binary, nearest_ctcss_index},
+    tones::{
+        ctcss_from_index, ctcss_index, dcs_from_binary, dcs_to_binary, describe,
+        nearest_ctcss_index,
+    },
 };
 
 pub const CHANNEL_SIZE: usize = 0x80;
@@ -95,7 +99,11 @@ fn write_tone(data: &mut [u8], tone: Option<Tone>, mode_bit: u8, ctcss_at: usize
         None => set_bits(data, SIGNALING_FLAGS, mode_bit, 2, SIGNALING_NONE),
         Some(Tone::Ctcss { decihertz }) => {
             set_bits(data, SIGNALING_FLAGS, mode_bit, 2, SIGNALING_CTCSS);
-            set_u8(data, ctcss_at, nearest_ctcss_index(decihertz));
+            let index = ctcss_index(decihertz);
+            set_u8(data, ctcss_at, index.unwrap_or(CUSTOM_CTCSS_INDEX));
+            if index.is_none() {
+                set_u16_le(data, CUSTOM_CTCSS, decihertz);
+            }
         }
         Some(Tone::Dcs { code, inverted }) => {
             set_bits(data, SIGNALING_FLAGS, mode_bit, 2, SIGNALING_DCS);
@@ -106,6 +114,39 @@ fn write_tone(data: &mut [u8], tone: Option<Tone>, mode_bit: u8, ctcss_at: usize
             );
         }
     }
+}
+
+fn custom_tone(tone: Option<Tone>) -> Option<u16> {
+    match tone {
+        Some(Tone::Ctcss { decihertz }) if ctcss_index(decihertz).is_none() => Some(decihertz),
+        _ => None,
+    }
+}
+
+/// A record holds one custom tone. Transmit keeps it, since that one opens the repeater.
+pub fn share_custom_tone(channel: &mut Channel) -> Option<ConversionIssue> {
+    let ChannelMode::Fm(fm) = &mut channel.mode else {
+        return None;
+    };
+    let rx = custom_tone(fm.rx_tone)?;
+    if custom_tone(fm.tx_tone)? == rx {
+        return None;
+    }
+    let decihertz = ctcss_from_index(nearest_ctcss_index(rx))?;
+    let nearest = Tone::Ctcss { decihertz };
+    fm.rx_tone = Some(nearest);
+    Some(
+        ConversionIssue::new(
+            IssueSeverity::Adjusted,
+            IssueScope::Channel,
+            format!(
+                "this radio holds one custom tone per channel; using {}",
+                describe(nearest)
+            ),
+        )
+        .item(channel.name.as_str())
+        .field("rx_tone"),
+    )
 }
 
 fn power_from(raw: u8) -> Power {
@@ -215,7 +256,7 @@ pub fn decode(data: &[u8], links: &Links, names: &mut UniqueNames) -> Option<Cha
         })
     };
     Some(Channel {
-        name: names.claim(&raw_name, "Channel"),
+        name: names.claim(&raw_name, "Channel", NAME_UNITS),
         rx_hz: rx_hz(data),
         tx_hz: tx_hz(data),
         power: power_from(get_bits(data, MODE_FLAGS, LEVEL_BIT, 2)),
@@ -398,6 +439,43 @@ mod tests {
         encode(&mut data, &channel, &catalog());
         let decoded = decode(&data, &links(), &mut UniqueNames::default()).expect("valid");
         assert_eq!(decoded, channel);
+    }
+
+    fn toned(rx: u16, tx: u16) -> Channel {
+        let tone = |decihertz| Some(Tone::Ctcss { decihertz });
+        Channel {
+            name: "Custom".to_owned(),
+            rx_hz: 145_600_000,
+            tx_hz: 145_600_000,
+            mode: ChannelMode::Fm(FmChannel {
+                rx_tone: tone(rx),
+                tx_tone: tone(tx),
+                ..FmChannel::default()
+            }),
+            ..Channel::default()
+        }
+    }
+
+    #[test]
+    fn a_custom_tone_survives_beside_a_standard_or_equal_one() {
+        for (rx, tx) in [(1234, 1000), (1000, 1234), (1234, 1234)] {
+            let mut channel = toned(rx, tx);
+            assert!(share_custom_tone(&mut channel).is_none());
+            let mut data = [0u8; CHANNEL_SIZE];
+            encode(&mut data, &channel, &catalog());
+            let decoded = decode(&data, &links(), &mut UniqueNames::default()).expect("valid");
+            assert_eq!(decoded.mode, toned(rx, tx).mode);
+        }
+    }
+
+    #[test]
+    fn a_second_custom_tone_is_snapped_and_reported() {
+        let mut channel = toned(1234, 1500);
+        let issue = share_custom_tone(&mut channel).expect("an issue");
+        assert_eq!(issue.severity, IssueSeverity::Adjusted);
+        assert_eq!(issue.item.as_deref(), Some("Custom"));
+        assert_eq!(issue.field.as_deref(), Some("rx_tone"));
+        assert_eq!(channel.mode, toned(1230, 1500).mode);
     }
 
     #[test]

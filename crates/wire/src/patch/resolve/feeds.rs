@@ -7,8 +7,6 @@ use crate::{
     patch::{Keeps, Payload},
 };
 
-pub const MAX_PASS_DEPTH: usize = 16;
-
 pub(super) fn resolve_port(net: &Net<'_>, node: &str, spec: PortSpec) -> ResolvedPort {
     match spec.direction {
         PortDirection::In => {
@@ -99,7 +97,7 @@ pub(super) fn downstream(net: &Net<'_>, to: &PortRef, port_type: PortType) -> Ve
     inputs
 }
 
-fn passes(net: &Net<'_>, node: &str, port_type: PortType) -> bool {
+pub(super) fn passes(net: &Net<'_>, node: &str, port_type: PortType) -> bool {
     net.node(node)
         .is_some_and(|(found, _)| found.body.role() == Role::Pass(port_type))
 }
@@ -181,7 +179,7 @@ fn back(
             });
             continue;
         }
-        if via.len() >= MAX_PASS_DEPTH || via.iter().any(|seen| seen == source) {
+        if via.iter().any(|seen| seen == source) {
             continue;
         }
         via.push(source.to_owned());
@@ -246,7 +244,7 @@ fn forward(
             });
             continue;
         }
-        if via.len() >= MAX_PASS_DEPTH || via.iter().any(|seen| seen == target) {
+        if via.iter().any(|seen| seen == target) {
             continue;
         }
         let narrowed = through(

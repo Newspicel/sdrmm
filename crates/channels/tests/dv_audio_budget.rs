@@ -74,7 +74,7 @@ fn channel() -> DmrChannel {
 /// The only test in this binary: the counting allocator is global, so a second test running
 /// alongside it would charge its own allocations to this budget.
 #[test]
-fn a_decoded_call_stays_inside_its_real_time_and_allocation_budget() {
+fn a_decoded_call_stays_ahead_of_realtime_and_inside_its_allocation_budget() {
     let iq = recorded_call();
     let seconds = iq.len() as f64 / AIR_RATE_HZ;
     let mut chan = channel();

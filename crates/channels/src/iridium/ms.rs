@@ -232,9 +232,12 @@ fn bcd_content(data: &[u8]) -> Option<MsContent> {
     Some(MsContent::Bcd { digits })
 }
 
-/// The pager address a multi-part message is sent to.
+/// The pager a multi-part message is sent to and the message's number, the same in every part.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Ric(u32);
+struct PageKey {
+    ric: u32,
+    seq: u8,
+}
 
 /// A page that waits for the rest of its parts.
 struct Page {
@@ -246,7 +249,7 @@ struct Page {
 /// refuses the new part and gives its page up: the pages that wait keep what they have. Each
 /// loss is counted.
 pub struct PagerReassembler {
-    pending: Pending<Ric, Page, f64>,
+    pending: Pending<PageKey, Page, f64>,
     texts: Parts,
     /// Messages whose later parts never came, since the decoder last booked them.
     pub(super) lost: Tally,
@@ -284,7 +287,10 @@ impl PagerReassembler {
             parts: texts.open(),
         };
         let mut page = self.pending.entry(
-            Ric(body.ric),
+            PageKey {
+                ric: body.ric,
+                seq: body.seq,
+            },
             time,
             || opened,
             |_, gone, _| {
@@ -454,6 +460,30 @@ mod tests {
         };
         assert_eq!(r.push(&part(0, "HELLO "), 0.0), None);
         assert_eq!(r.push(&part(1, "WORLD"), 1.0), Some("HELLO WORLD".into()));
+    }
+
+    #[test]
+    fn two_pages_to_one_pager_do_not_mix() {
+        let mut r = PagerReassembler::new();
+        let part = |seq: u8, ctr: u8, text: &str| MsBody {
+            ric: 99,
+            format: 5,
+            seq,
+            content: MsContent::Ascii {
+                text: text.into(),
+                ctr,
+                ctr_max: 1,
+                csum_ok: true,
+            },
+        };
+        assert_eq!(r.push(&part(1, 0, "FIRST "), 0.0), None);
+        assert_eq!(r.push(&part(2, 1, "PAGE"), 1.0), None);
+        assert_eq!(
+            r.push(&part(2, 0, "SECOND "), 2.0),
+            Some("SECOND PAGE".into())
+        );
+        assert_eq!(r.push(&part(3, 0, "THIRD "), 70.0), None);
+        assert_eq!(r.lost.rejected(), 1, "the first page never came whole");
     }
 
     #[test]

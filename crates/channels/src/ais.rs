@@ -3,6 +3,7 @@ use sdrmm_wire::FilterSpec;
 use sdrmm_wire::{Control, KindSpec, SettingField};
 use sdrmm_wire::{HzRange, Modulation, SignalSignature};
 mod model;
+mod nmea;
 #[cfg(any(test, feature = "synth"))]
 pub mod synth;
 pub use model::*;
@@ -348,7 +349,8 @@ pub(crate) fn ais_decoder() -> Native<AisParams> {
         .signatures(ais_signatures)
         .trial(ais_trial)
         .form(ais_form)
-        .kinds(ais_kinds);
+        .kinds(ais_kinds)
+        .feeds(nmea::feeds);
     cfg_select! {
         any(test, feature = "synth") => decoder.synth(synth::SIGNALS).recipes(synth::RECIPES),
         _ => decoder,

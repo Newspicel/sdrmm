@@ -2,12 +2,17 @@ use super::{
     ac_cache::AcCache,
     systable::{SystableAssembler, SystemTable, version_is_newer},
 };
-use sdrmm_aviation::acars::block::{AcarsBlock, parse as parse_acars};
+use sdrmm_aviation::acars::{
+    assembler::Assembler,
+    block::{AcarsBlock, parse as parse_acars},
+};
 use sdrmm_crypto::hex_string as hex;
 use sdrmm_decoder::Tally;
 use sdrmm_dsp::crc16_x25;
 use serde_json::{Value, json};
 
+/// HF blocks wait for their slot and for resends, so a message takes minutes.
+const ACARS_TIMEOUT_S: f64 = 600.0;
 const SPDU_LEN: usize = 66;
 const SPDU_BODY: usize = 64;
 const PERFORMANCE_DATA_LEN: usize = 47;
@@ -290,6 +295,7 @@ fn uplink_header(p: &[u8], bps: u32) -> Option<MpduHeader> {
 }
 
 pub struct PduParser {
+    acars: Assembler,
     systable: SystableAssembler,
     ac_cache: AcCache,
     /// The newest complete table heard on the air, when newer than the built-in one.
@@ -302,6 +308,7 @@ impl PduParser {
     pub fn new() -> Self {
         SystemTable::prepare();
         Self {
+            acars: Assembler::new(ACARS_TIMEOUT_S),
             systable: SystableAssembler::default(),
             ac_cache: AcCache::new(),
             learned: None,
@@ -353,6 +360,7 @@ impl PduParser {
             parse_spdu(payload, bps, self.system_table(), out, losses);
         } else {
             self.parse_mpdu(payload, bps, out, losses);
+            losses.reject(self.acars.take_dropped());
         }
     }
 
@@ -515,7 +523,13 @@ impl PduParser {
             return;
         }
         match h[1] {
-            0xFF => out.push(enveloped_acars(h, who, bps)),
+            0xFF => {
+                let mut event = enveloped_acars(h, who, bps);
+                if let Some(block) = &mut event.acars {
+                    self.acars.join(block, self.now);
+                }
+                out.push(event);
+            }
             0xD1 if h.len() >= PERFORMANCE_DATA_LEN => out.push(performance_data(h, who, bps)),
             0xD5 if h.len() >= FREQUENCY_DATA_HEADER => {
                 out.push(frequency_data(h, who, self.system_table()));

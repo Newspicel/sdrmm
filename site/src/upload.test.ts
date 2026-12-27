@@ -35,6 +35,8 @@ function server(respond: (call: Call) => Response | null = () => null) {
   return { calls, fetch };
 }
 
+const wait = async () => {};
+
 function sized(name: string, size: number): File {
   return new File([new Uint8Array(size)], name);
 }
@@ -79,15 +81,39 @@ describe("donate", () => {
     const { calls, fetch } = server((call) =>
       call.path === ROUTES.part && failures-- > 0 ? new Response(null, { status: 502 }) : null,
     );
-    await donate(fields, [sized("a.wav", 10)], "", { fetch, onProgress: () => {} });
+    await donate(fields, [sized("a.wav", 10)], "", { fetch, wait, onProgress: () => {} });
     expect(calls.filter((call) => call.path === ROUTES.part)).toHaveLength(2);
+  });
+
+  it.each([ROUTES.part, ROUTES.finish])("outlasts a minute offline during %s", async (path) => {
+    let now = 0;
+    const { calls, fetch } = server((call) => {
+      if (call.path === path && now < 60_000) {
+        throw new TypeError("offline");
+      }
+      return null;
+    });
+    await donate(fields, [sized("a.wav", 10)], "", {
+      fetch,
+      wait: async (ms) => {
+        now += ms;
+      },
+      onProgress: () => {},
+    });
+    expect(calls.at(-1)?.path).toBe(ROUTES.finish);
+    expect(calls.some((call) => call.path === ROUTES.abort)).toBe(false);
   });
 
   it("aborts the uploads when a part keeps failing", async () => {
     const { calls, fetch } = server((call) =>
       call.path === ROUTES.part ? new Response(null, { status: 502 }) : null,
     );
-    const upload = donate(fields, [sized("a.wav", 10)], "", { fetch, onProgress: () => {} });
+    const upload = donate(fields, [sized("a.wav", 10)], "", {
+      fetch,
+      wait,
+      attempts: 3,
+      onProgress: () => {},
+    });
     await expect(upload).rejects.toEqual(new UploadFailed("failed"));
     expect(calls.filter((call) => call.path === ROUTES.part)).toHaveLength(3);
     expect(calls.at(-1)?.path).toBe(ROUTES.abort);

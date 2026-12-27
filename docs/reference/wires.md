@@ -36,6 +36,7 @@ Every port has a type and a contract. A wire joins an output to an input of the 
 | `broadcast_data` | Broadcast data | Services | log |
 | `bss` | BSS | Stations | log, station, geo |
 | `call` | Call | Calls | log, station, voice, duration, clip |
+| `contact` | Contact | Contacts | log, station |
 | `cw_skimmer` | CW skimmer | CW spots | log |
 | `dect` | DECT | Base stations | log, station |
 | `df` | Bearing | Bearings | log, station, geo, bearing |
@@ -50,8 +51,8 @@ Every port has a type and a contract. A wire joins an output to an input of the 
 | `flex` | FLEX | Pagers | log, station |
 | `fst4` | FST4 | Stations | log, station, spot |
 | `fst4w` | FST4W | Stations | log, station, spot |
-| `ft4` | FT4 | Stations | log, station, spot |
-| `ft8` | FT8 | Stations | log, station, spot |
+| `ft4` | FT4 | Stations | log, station, spot, exchange |
+| `ft8` | FT8 | Stations | log, station, spot, exchange |
 | `gk2a_lrit` | GK-2A LRIT | Pictures | log, picture |
 | `gnss` | GNSS lab | Satellites | log, station |
 | `gnss_fix` | GNSS fix | Fixes | log, station, geo |
@@ -173,7 +174,9 @@ Turns audio or a message into a signal
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
 | `audio` | in | Audio | channel, voice | many. Voice for an analog mode |
+| `events` | in | Events | FT4, FT8 | many. Decodes to answer |
 | `baseband` | out | Baseband | encoder | many |
+| `events` | out | Events | Contact | many. Completed contacts |
 
 ## Tools
 
@@ -396,7 +399,7 @@ Every decoded message in a table
 
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
-| `events` | in | Events | 80 kinds | many, keeps history, clips |
+| `events` | in | Events | 81 kinds | many, keeps history, clips |
 
 ### Event output
 
@@ -404,7 +407,7 @@ Sends events out, saves call audio
 
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
-| `events` | in | Events | 80 kinds | many |
+| `events` | in | Events | 81 kinds | many |
 
 ### Video
 
@@ -454,11 +457,11 @@ Video for VLC, OBS and other players
 
 ### Export
 
-Saves logged rows as CSV or JSON
+Saves logged rows as CSV, JSON or ADIF
 
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
-| `events` | in | Events | 80 kinds | many, keeps history |
+| `events` | in | Events | 81 kinds | many, keeps history |
 
 ### Rotator
 

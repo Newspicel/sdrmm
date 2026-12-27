@@ -1,14 +1,16 @@
 import { QueryClient } from "@tanstack/react-query";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CHANNEL_TYPES_KEY,
+  DECODER_LOG_KEY,
+  decoderLogGroupsQuery,
   PATCH_CATALOG_KEY,
   PHONES_KEY,
   STATE_KEY,
   TOOL_RUN_KEY,
   WORKSPACES_KEY,
 } from "./api";
-import { invalidateReads, invalidateScope } from "./useSdrSocket";
+import { invalidateReads, invalidateScope, LOG_GROUPS_REST_MS } from "./useSdrSocket";
 
 function seeded(): QueryClient {
   const client = new QueryClient();
@@ -58,6 +60,36 @@ describe("invalidateScope", () => {
     expect(client.getQueryState([...WORKSPACES_KEY, 1])?.isInvalidated).toBe(true);
     expect(client.getQueryState([...WORKSPACES_KEY, 2])?.isInvalidated).toBe(false);
     expect(client.getQueryState(WORKSPACES_KEY)?.isInvalidated).toBe(false);
+  });
+});
+
+describe("a growing decoder log", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("rereads the rows at every hint and the groups after a rest", async () => {
+    vi.useFakeTimers();
+    const client = new QueryClient();
+    const rows = [...DECODER_LOG_KEY, {}];
+    const groups = decoderLogGroupsQuery({}, "frequency").queryKey;
+    const fill = () => {
+      client.setQueryData(rows, {});
+      client.setQueryData(groups, { dropped: 0, groups: [], total: 0 });
+    };
+    const stale = () => [rows, groups].map((key) => client.getQueryState(key)?.isInvalidated);
+
+    fill();
+    invalidateScope(client, { scope: "decoder_log" });
+    expect(stale()).toEqual([true, true]);
+
+    await vi.advanceTimersByTimeAsync(10);
+    fill();
+    invalidateScope(client, { scope: "decoder_log" });
+    expect(stale()).toEqual([true, false]);
+
+    await vi.advanceTimersByTimeAsync(LOG_GROUPS_REST_MS);
+    expect(stale()).toEqual([true, true]);
   });
 });
 

@@ -1,5 +1,8 @@
 use super::*;
 
+/// What a sink says that ended at a rate it did not start with.
+const ENDED: &str = "stopped when the radio restarted: it came back at another sample rate";
+
 #[tokio::test]
 async fn device_fault_surfaces_and_removal_completes() {
     let mut registry = DeviceRegistry::new();
@@ -150,6 +153,49 @@ async fn a_returned_radio_runs_without_its_old_fault() {
 }
 
 #[tokio::test]
+async fn a_viewers_overlap_outlives_a_replug() {
+    let present = Arc::new(AtomicBool::new(true));
+    let mut registry = DeviceRegistry::new();
+    registry.register(
+        50,
+        Box::new(VanishingDriver {
+            present: present.clone(),
+        }),
+    );
+    let engine = Engine::with_registry(registry, None);
+    let ds = engine.create_device_set("rtlsdr:vanish").unwrap();
+    let wanted = || {
+        let runtime = engine.lock().device_sets[&ds].runtime.clone();
+        let _viewer = engine.subscribe_spectrum(ds, 0).unwrap();
+        let tap = lock_runtime(&runtime).taps().remove(0);
+        tap.watch()
+    };
+    let full = sdrmm_wire::SpectrumOverlap::Full;
+    let claim = engine.claim_spectrum_overlap(ds, 0, full).unwrap();
+    assert_eq!(wanted(), crate::runtime::Watch::Viewer(full));
+
+    let mut before = engine.subscribe_spectrum(ds, 0).unwrap();
+    engine.mark_device_fault(ds, DeviceError::Io("pulled".to_owned()));
+    engine.hotplug_tick_for_test(&mut None, &mut HashSet::new());
+    assert_eq!(
+        engine.snapshot().device_sets[0].status,
+        DeviceSetStatus::Running
+    );
+    assert_eq!(wanted(), crate::runtime::Watch::Viewer(full));
+    let old = tokio::time::timeout(Duration::from_secs(5), before.recv())
+        .await
+        .expect("readers of the lost radio hear it close");
+    assert!(matches!(old, Err(broadcast::error::RecvError::Closed)));
+
+    drop(claim);
+    assert_eq!(
+        wanted(),
+        crate::runtime::Watch::Viewer(sdrmm_wire::SpectrumOverlap::Auto)
+    );
+    engine.remove_device_set(ds).unwrap();
+}
+
+#[tokio::test]
 async fn a_radio_another_program_holds_is_refused_by_name() {
     let mut registry = DeviceRegistry::new();
     registry.register(50, Box::new(BusyDriver));
@@ -269,6 +315,215 @@ async fn a_radio_its_sender_retunes_is_opened_again_where_it_is_now() {
     );
     assert_eq!(followed.device_sets[0].settings.center_hz, Some(433.92e6));
     assert!(!moved.load(Ordering::SeqCst), "opened once, not again");
+    engine.remove_device_set(ds).unwrap();
+}
+
+/// A radio on a server another client steers: it says where it was put and takes that over with
+/// the next settings applied.
+#[derive(Clone, Default)]
+struct SharedDriver {
+    outside: Arc<Mutex<Option<DeviceSettings>>>,
+    applied: Arc<Mutex<Vec<DeviceSettings>>>,
+    sink: Arc<Mutex<Option<RxSink>>>,
+}
+
+/// A rate the shared radio refuses, after it was told all the same.
+const REFUSED_RATE: f64 = 1e6;
+
+struct SharedDevice {
+    capabilities: Capabilities,
+    settings: DeviceSettings,
+    shared: SharedDriver,
+}
+
+fn shared_radio(recordings: Option<PathBuf>) -> (Arc<Engine>, u32, SharedDriver) {
+    let shared = SharedDriver::default();
+    let mut registry = DeviceRegistry::new();
+    registry.register(50, Box::new(shared.clone()));
+    let engine = Engine::with_registry(registry, recordings);
+    let ds = engine.create_device_set("rtlsdr:shared").unwrap();
+    shared.applied.lock().unwrap().clear();
+    (engine, ds, shared)
+}
+
+fn move_outside(shared: &SharedDriver, center_hz: Option<f64>, sample_rate: Option<f64>) {
+    *shared.outside.lock().unwrap() = Some(DeviceSettings {
+        center_hz,
+        sample_rate,
+        ..DeviceSettings::default()
+    });
+}
+
+impl DeviceDriver for SharedDriver {
+    fn id(&self) -> DeviceBackend {
+        DeviceBackend::RTLSDR
+    }
+
+    fn probe(&self) -> Vec<DeviceInfo> {
+        vec![mock_info("shared", None)]
+    }
+
+    fn open(&self, _info: &DeviceInfo) -> Result<Box<dyn SdrDevice>, DeviceError> {
+        Ok(Box::new(SharedDevice {
+            capabilities: empty_capabilities(),
+            settings: mock_settings(),
+            shared: self.clone(),
+        }))
+    }
+}
+
+impl SdrDevice for SharedDevice {
+    fn capabilities(&self) -> &Capabilities {
+        &self.capabilities
+    }
+
+    fn settings(&self) -> &DeviceSettings {
+        &self.settings
+    }
+
+    fn apply(&mut self, settings: &DeviceSettings) -> Result<(), DeviceError> {
+        let moved = self.shared.outside.lock().unwrap().take();
+        if let Some(moved) = moved {
+            self.settings.merge_from(&moved);
+        }
+        self.shared.applied.lock().unwrap().push(settings.clone());
+        if settings.sample_rate == Some(REFUSED_RATE) {
+            return Err(DeviceError::Unsupported("too fast".to_owned()));
+        }
+        self.settings.merge_from(settings);
+        Ok(())
+    }
+
+    fn rx_start(&mut self, sinks: Vec<RxSink>) -> Result<(), DeviceError> {
+        *self.shared.sink.lock().unwrap() = Some(single_rx_sink(sinks)?);
+        Ok(())
+    }
+
+    fn rx_stop(&mut self) {
+        self.shared.sink.lock().unwrap().take();
+    }
+
+    fn retuned(&self) -> Option<DeviceSettings> {
+        self.shared.outside.lock().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn a_radio_another_client_retunes_is_followed_without_a_retune_of_ours() {
+    let (engine, ds, shared) = shared_radio(None);
+    move_outside(&shared, Some(433.92e6), None);
+
+    engine.hotplug_tick_for_test(&mut None, &mut HashSet::new());
+
+    let followed = engine.snapshot();
+    let set = &followed.device_sets[0];
+    assert_eq!(set.status, DeviceSetStatus::Running);
+    assert_eq!(set.settings.center_hz, Some(433.92e6));
+    assert_eq!(
+        set.settings.tuning,
+        Some(Tuning::Manual),
+        "auto tuning would fight the other client"
+    );
+    assert_eq!(
+        *shared.applied.lock().unwrap(),
+        vec![DeviceSettings::default()],
+        "nothing may go back to the radio"
+    );
+    engine.remove_device_set(ds).unwrap();
+}
+
+#[tokio::test]
+async fn a_patch_that_meets_a_move_by_another_client_follows_the_move_first() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (engine, ds, shared) = shared_radio(Some(dir.path().to_path_buf()));
+    engine.start_recording(ds, 0, None).expect("recording");
+    move_outside(&shared, None, Some(500_000.0));
+
+    engine
+        .patch_device(
+            ds,
+            DeviceSettings {
+                center_hz: Some(144.8e6),
+                ..DeviceSettings::default()
+            },
+        )
+        .expect("patched");
+
+    let set = engine.snapshot().device_sets.remove(0);
+    assert_eq!(set.status, DeviceSetStatus::Running);
+    assert_eq!(set.settings.sample_rate, Some(500_000.0));
+    assert_eq!(set.settings.center_hz, Some(144.8e6));
+    assert_eq!(
+        set.recording.expect("listed").error.as_deref(),
+        Some(ENDED),
+        "two rates in one file"
+    );
+    engine.remove_device_set(ds).unwrap();
+}
+
+#[tokio::test]
+async fn a_refused_patch_still_follows_the_move_it_met() {
+    let (engine, ds, shared) = shared_radio(None);
+    move_outside(&shared, Some(433.92e6), None);
+
+    engine
+        .patch_device(
+            ds,
+            DeviceSettings {
+                sample_rate: Some(REFUSED_RATE),
+                ..DeviceSettings::default()
+            },
+        )
+        .expect_err("refused");
+
+    let set = engine.snapshot().device_sets.remove(0);
+    assert_eq!(set.settings.center_hz, Some(433.92e6));
+    assert_eq!(set.settings.tuning, Some(Tuning::Manual));
+    engine.remove_device_set(ds).unwrap();
+}
+
+#[tokio::test]
+async fn an_export_and_a_time_machine_end_when_another_client_changes_the_rate() {
+    let receiver = std::net::UdpSocket::bind("127.0.0.1:0").expect("receiver");
+    let (engine, ds, shared) = shared_radio(None);
+    engine.arm_pre_roll(ds, "tm", 0, 1).expect("armed");
+    engine
+        .start_network_export(ds, "net", 0, &replug::udp_export(&receiver))
+        .expect("exporting");
+    let push = || {
+        if let Some(sink) = shared.sink.lock().unwrap().as_mut() {
+            sink.push(&[Complex::new(0.1, 0.0); 1024]);
+        }
+    };
+    let sent = || {
+        engine.snapshot().device_sets[0]
+            .network_export
+            .as_ref()
+            .map_or_default(|export| export.samples)
+    };
+    replug::until("the export never sent", || {
+        push();
+        sent() > 0
+    })
+    .await;
+
+    move_outside(&shared, None, Some(500_000.0));
+    engine.hotplug_tick_for_test(&mut None, &mut HashSet::new());
+
+    replug::until("the writers went on at another rate", || {
+        push();
+        replug::writers_run(&engine, ds) == (false, false)
+    })
+    .await;
+    let before = sent();
+    push();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(sent(), before);
+    let set = engine.snapshot().device_sets.remove(0);
+    let export = set.network_export.expect("listed");
+    assert_eq!(export.error.as_deref(), Some(ENDED));
+    let history = set.pre_roll.expect("listed");
+    assert_eq!(history.error.as_deref(), Some(ENDED));
     engine.remove_device_set(ds).unwrap();
 }
 

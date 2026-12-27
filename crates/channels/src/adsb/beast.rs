@@ -143,4 +143,20 @@ mod tests {
         let other = DecoderEvent::tagged(sdrmm_wire::EventKind::named("other"), &1);
         assert!(feed.encoder.encode(&other).is_err());
     }
+
+    #[test]
+    fn an_output_saved_as_beast_still_loads_as_beast() {
+        let old: sdrmm_wire::EventOutputTarget = serde_json::from_str(
+            r#"{"service":"beast","address":"127.0.0.1:30005","enabled":true}"#,
+        )
+        .expect("old beast output");
+        assert_eq!(
+            old,
+            sdrmm_wire::EventOutputTarget::Feed {
+                format: "beast".to_owned(),
+                address: "127.0.0.1:30005".to_owned(),
+                enabled: true,
+            }
+        );
+    }
 }

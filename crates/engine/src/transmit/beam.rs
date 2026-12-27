@@ -33,6 +33,9 @@ const ONE: Sample = Complex::new(1.0, 0.0);
 const ZERO: Sample = Complex::new(0.0, 0.0);
 /// How far the aim moves before the weights are solved again.
 const AIM_STEP_DEG: f64 = 0.1;
+/// How far, as a share of the carrier, the frequency moves before the weights are solved again
+/// or a calibration no longer holds. A low orbit's Doppler stays inside it for a whole pass.
+const FREQUENCY_STEP: f64 = 1e-4;
 const GLIDE_S: f64 = 0.005;
 /// How long a calibration stretch runs before the probe is believed: the radio's transmit
 /// buffer and the probe lane's own delay both lie inside it.
@@ -173,6 +176,17 @@ impl BeamAim {
     }
 }
 
+/// What a calibration measured of every chain, and on which frequency.
+#[derive(Clone, Copy)]
+struct Measured {
+    chains: [Sample; MAX_ORDER],
+    freq_hz: f64,
+}
+
+fn apart(from_hz: f64, to_hz: f64) -> bool {
+    (to_hz - from_hz).abs() > FREQUENCY_STEP * from_hz.abs()
+}
+
 /// What the worker reports about its beam, read by snapshots without stopping it.
 pub(crate) struct BeamShared {
     weights: [AtomicU64; MAX_ORDER],
@@ -183,6 +197,7 @@ pub(crate) struct BeamShared {
     calibrated: AtomicBool,
     /// What the last calibration measured of every chain, while `calibrated` holds.
     chains: [AtomicU64; MAX_ORDER],
+    calibrated_hz: AtomicU64,
     /// The calibration stretch under way, counted from one. Zero while none runs.
     step: AtomicU32,
 }
@@ -197,6 +212,7 @@ impl Default for BeamShared {
             cal_fault: AtomicU8::new(0),
             calibrated: AtomicBool::new(false),
             chains: Default::default(),
+            calibrated_hz: AtomicU64::new(0),
             step: AtomicU32::new(0),
         }
     }
@@ -228,21 +244,26 @@ fn load(slots: &[AtomicU64], elements: usize) -> WeightSet {
 }
 
 impl BeamShared {
-    fn keep(&self, chains: &[Sample; MAX_ORDER]) {
-        for (slot, chain) in self.chains.iter().zip(chains) {
+    fn keep(&self, measured: &Measured) {
+        for (slot, chain) in self.chains.iter().zip(&measured.chains) {
             slot.store(pack(*chain), Ordering::Relaxed);
         }
+        self.calibrated_hz
+            .store(measured.freq_hz.to_bits(), Ordering::Relaxed);
         self.calibrated.store(true, Ordering::Release);
     }
 
-    /// The chains a calibration left here, for the beam that takes this state over.
-    fn kept(&self) -> Option<[Sample; MAX_ORDER]> {
+    /// What a calibration left here, for the beam that takes this state over.
+    fn kept(&self) -> Option<Measured> {
         self.calibrated.load(Ordering::Acquire).then(|| {
             let mut chains = [ONE; MAX_ORDER];
             for (chain, slot) in chains.iter_mut().zip(&self.chains) {
                 *chain = unpack(slot.load(Ordering::Relaxed));
             }
-            chains
+            Measured {
+                chains,
+                freq_hz: f64::from_bits(self.calibrated_hz.load(Ordering::Relaxed)),
+            }
         })
     }
 
@@ -288,7 +309,7 @@ impl BeamView {
     }
 
     /// What this beam leaves a later one of `node` on the same `lanes` and antennas: the
-    /// chains it measured hold for as long as the layout does. A calibration cut short by the
+    /// chains it measured hold for as long as the layout and the frequency do. A calibration cut short by the
     /// disarm is not carried on.
     pub(crate) fn hand_down(&self, node: &str, lanes: &[u32], aim: &BeamAim) -> Arc<BeamShared> {
         if self.node != node || self.lanes != lanes || self.manifold != aim.manifold {
@@ -531,7 +552,7 @@ pub(crate) struct Beam {
     steer_seen: u64,
     /// The last wired bearing: from the finder's own forward, and true when it knew north.
     heard: Option<(f64, Option<f64>)>,
-    measured: Option<[Sample; MAX_ORDER]>,
+    measured: Option<Measured>,
     placed: Option<(f64, f64)>,
     cal: Option<Calibration>,
     shared: Arc<BeamShared>,
@@ -624,13 +645,16 @@ impl Beam {
         }
         self.listen();
         let azimuth = self.azimuth();
-        if let Some((at, on)) = self.placed {
-            if on == freq_hz && (at - azimuth).abs() < AIM_STEP_DEG {
-                return false;
-            }
-            if on != freq_hz {
-                self.forget();
-            }
+        let strayed = self
+            .measured
+            .is_some_and(|measured| apart(measured.freq_hz, freq_hz));
+        if strayed {
+            self.forget();
+        } else if let Some((at, on)) = self.placed
+            && !apart(on, freq_hz)
+            && (at - azimuth).abs() < AIM_STEP_DEG
+        {
+            return false;
         }
         self.placed = Some((azimuth, freq_hz));
         let elements = self.elements();
@@ -689,7 +713,7 @@ impl Beam {
     fn offsets(&self) -> [Complex<f32>; MAX_ORDER] {
         let mut chains = self.aim.trim;
         if let Some(measured) = &self.measured {
-            for (chain, residue) in chains.iter_mut().zip(measured) {
+            for (chain, residue) in chains.iter_mut().zip(&measured.chains) {
                 *chain *= residue;
             }
         }
@@ -817,8 +841,9 @@ impl Beam {
         let fault = match self.chains(freq_hz) {
             _ if starved => Fault::Starved,
             Ok(chains) => {
-                self.measured = Some(chains);
-                self.shared.keep(&chains);
+                let measured = Measured { chains, freq_hz };
+                self.measured = Some(measured);
+                self.shared.keep(&measured);
                 Fault::None
             }
             Err(fault) => fault,

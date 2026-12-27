@@ -5,7 +5,7 @@ use sdrmm_wire::Direction;
 
 /// The version of [`PluginV1`] and of every wire type that crosses it as JSON. A host refuses
 /// a plugin built for another.
-pub const DEVICE_ABI_VERSION: u32 = 3;
+pub const DEVICE_ABI_VERSION: u32 = 4;
 
 /// The one symbol a device plugin exports, as `extern "C" fn(*const HostV1) -> *const PluginV1`.
 pub const ENTRY_SYMBOL: &str = "sdrmm_device_plugin_v1";
@@ -353,6 +353,8 @@ pub struct PluginV1 {
     pub probe: extern "C" fn(driver: Handle, deep: bool, out: *mut Bytes) -> Status,
     pub open: extern "C" fn(driver: Handle, info: Str, device: *mut Handle) -> Status,
     pub resolve: extern "C" fn(driver: Handle, key: Str, out: *mut Bytes) -> Status,
+    pub adopted: extern "C" fn(driver: Handle, out: *mut Bytes) -> Status,
+    pub forget: extern "C" fn(driver: Handle, key: Str, forgotten: *mut bool) -> Status,
     pub health: extern "C" fn(driver: Handle, out: *mut Bytes) -> Status,
     pub write_serial:
         extern "C" fn(driver: Handle, key: Str, serial: Str, out: *mut Bytes) -> Status,
@@ -371,6 +373,8 @@ pub struct PluginV1 {
     ) -> Status,
     pub agc_gains: extern "C" fn(device: Handle, out: *mut Bytes) -> Status,
     pub readouts: extern "C" fn(device: Handle, out: *mut Bytes) -> Status,
+    pub moved: extern "C" fn(device: Handle, moved: *mut bool) -> Status,
+    pub retuned: extern "C" fn(device: Handle, out: *mut Bytes) -> Status,
     pub set_noise_source: extern "C" fn(device: Handle, on: bool) -> Status,
     pub sweep_start:
         extern "C" fn(device: Handle, plan: *const SweepPlanV1, sink: Handle) -> Status,
@@ -385,6 +389,8 @@ pub struct PluginV1 {
         written: *mut usize,
     ) -> Status,
     pub tx_stop: extern "C" fn(tx: Handle) -> Status,
+    pub tx_underflows: extern "C" fn(tx: Handle, count: *mut u64) -> Status,
+    pub tx_whole: extern "C" fn(tx: Handle, ns: *mut u64) -> Status,
     pub tx_drop: extern "C" fn(tx: Handle),
 }
 

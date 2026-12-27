@@ -9,12 +9,14 @@ use std::{
 
 use num_complex::Complex;
 use sdrmm_device::{
-    Block, BlockPool, CaptureStream, Loss, Next, Sample, SampleConverter, SequenceGap, Sequenced,
-    StreamFailure, lock,
+    Block, BlockPool, CaptureStream, Loss, Next, OutsideTuning, Sample, SampleConverter,
+    SequenceGap, Sequenced, StreamFailure, lock,
     net::{Connection, Read, SocketStop},
 };
 
-use crate::proto::{HEADER_LEN, IqFormat, MessageHeader, STREAM_TYPE_IQ};
+use crate::proto::{
+    ClientSync, HEADER_LEN, IqFormat, MSG_CLIENT_SYNC, MessageHeader, STREAM_TYPE_IQ,
+};
 
 const MAX_DIGITAL_GAIN_DB: u16 = 96;
 
@@ -99,6 +101,25 @@ impl SampleConverter for SpyConverter {
     fn reset(&mut self) {}
 }
 
+/// What the server said about this client while it streams.
+#[derive(Debug, Default)]
+pub(crate) struct Heard {
+    pub(crate) outside: OutsideTuning,
+    pub(crate) sync: Option<ClientSync>,
+}
+
+impl Heard {
+    fn note(&mut self, body: &[u8]) {
+        match ClientSync::parse(body) {
+            Ok(sync) => {
+                self.outside.report_center(f64::from(sync.iq_center_hz));
+                self.sync = Some(sync);
+            }
+            Err(error) => tracing::warn!(%error, "skipping a client sync"),
+        }
+    }
+}
+
 #[derive(Debug)]
 enum Phase {
     Header {
@@ -138,10 +159,16 @@ pub(crate) struct SpyStream {
     phase: Mutex<Phase>,
     sequence: Cell<SequenceGap<u32>>,
     skipped: Cell<u64>,
+    heard: Arc<Mutex<Heard>>,
 }
 
 impl SpyStream {
-    pub(crate) fn new(connection: Arc<Connection>, pool: BlockPool, coding: Coding) -> Self {
+    pub(crate) fn new(
+        connection: Arc<Connection>,
+        pool: BlockPool,
+        coding: Coding,
+        heard: Arc<Mutex<Heard>>,
+    ) -> Self {
         Self {
             connection,
             pool,
@@ -150,6 +177,7 @@ impl SpyStream {
             phase: Mutex::new(Phase::header()),
             sequence: Cell::new(SequenceGap::ordered()),
             skipped: Cell::new(0),
+            heard,
         }
     }
 
@@ -215,6 +243,9 @@ impl CaptureStream for SpyStream {
                 }
                 if *got < block.len() {
                     return Next::Idle;
+                }
+                if header.kind == MSG_CLIENT_SYNC {
+                    lock(&self.heard).note(block);
                 }
                 let format = (header.stream_type == STREAM_TYPE_IQ)
                     .then(|| IqFormat::from_message_type(header.kind))

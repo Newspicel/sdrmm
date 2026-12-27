@@ -25,13 +25,49 @@ const BITSTREAMS: [(u8, &str); 9] = [
     (8, "tone_48k_mono.mp2"),
 ];
 
+/// ACARS texts of layouts random bytes seldom reach: a label, then its text.
+const ACARS_TEXTS: [(&str, &str); 7] = [
+    ("4J", "/POS N5043.5E01121.8/OVR 0817\r\n/ALT 270/TFW 1342"),
+    (
+        "20",
+        "POSN38160W077075,,211733,360,OTT,212041,,N42,19689,40,544",
+    ),
+    ("5Z", "/B3 ATLIAD 14 R1C G1273"),
+    (
+        "B6",
+        "/BOMASAI.ADS.VT-ANB072501A070A988CA73248F0E5DC10200000F5EE1ABC000102B885E0A19F5",
+    ),
+    (
+        "H1",
+        "FPN/FNUAL1187/RP:DA:KSFO:AA:KPHX:F:KAYEX,N36292W120569..LOSHN,N35509W120000",
+    ),
+    (
+        "H1",
+        "#M1BPOSN43312W123174,EASON,215754,370,EBINY,220601,ELENN,M48,02216,185",
+    ),
+    ("MA", "F012000345"),
+];
+
 pub fn run(root: &Path) -> Result<()> {
     let corpus = root.join("fuzz/corpus");
+    acars_text(&corpus.join("acars_text"))?;
     dv_voice(&corpus.join("dv_voice"))?;
     channel_chain(&corpus.join("channel_chain"))?;
     channel_settings(&corpus.join("channel_settings"))?;
     cps_image(root, &corpus.join("cps_image"))?;
     media_bitstream(root, &corpus.join("media_bitstream"))
+}
+
+fn acars_text(out: &Path) -> Result<()> {
+    const DOWNLINK: u8 = 1;
+    make(out)?;
+    for (at, (label, text)) in ACARS_TEXTS.iter().enumerate() {
+        let mut seed = vec![DOWNLINK];
+        seed.extend(label.bytes());
+        seed.extend(text.bytes());
+        write(&out.join(format!("{at}-{label}")), &seed)?;
+    }
+    Ok(())
 }
 
 fn cps_image(root: &Path, out: &Path) -> Result<()> {

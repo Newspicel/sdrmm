@@ -3,7 +3,7 @@ use super::{
     DecoderLogResponse, DeletedCount, ExportFormat, IntoResponse, Json, LogGroupKey, Path, Query,
     Response, State, StateScope, header,
 };
-use crate::event_output::{csv::field, text};
+use crate::event_output::{adif, csv::field, text};
 
 #[utoipa::path(
     get, path = "/api/decoderlog",
@@ -106,8 +106,11 @@ pub(super) async fn clear_decoder_log(
 pub(super) async fn export_decoder_log(
     State(state): State<AppState>,
     Path(format): Path<ExportFormat>,
-    Query(filter): Query<DecoderLogQuery>,
+    Query(mut filter): Query<DecoderLogQuery>,
 ) -> Result<Response, AppError> {
+    if matches!(format, ExportFormat::Adif) {
+        adif::contacts_only(&mut filter);
+    }
     let (content_type, body) = tokio::task::spawn_blocking(move || -> Result<_, AppError> {
         let mut entries = state.store.export_decoder_log(&filter)?;
         present(&state, filter.sink.as_deref(), &mut entries);
@@ -118,6 +121,7 @@ pub(super) async fn export_decoder_log(
         ExportFormat::Csv => "csv",
         ExportFormat::Json => "json",
         ExportFormat::Txt => "txt",
+        ExportFormat::Adif => "adi",
     };
     let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ");
     Ok((
@@ -141,6 +145,7 @@ fn encode(
         ExportFormat::Csv => ("text/csv; charset=utf-8", csv_export(entries)),
         ExportFormat::Json => ("application/json", serde_json::to_string(entries)),
         ExportFormat::Txt => ("text/plain; charset=utf-8", Ok(text_export(entries))),
+        ExportFormat::Adif => ("text/plain; charset=utf-8", Ok(adif_export(entries))),
     };
     let body = body
         .map_err(|err| AppError::internal(format!("serializing the decoder-log export: {err}")))?;
@@ -189,6 +194,13 @@ pub(super) fn csv_export(entries: &[DecoderLogEntry]) -> Result<String, serde_js
         out.push_str("\r\n");
     }
     Ok(out)
+}
+
+fn adif_export(entries: &[DecoderLogEntry]) -> String {
+    let contacts = entries
+        .iter()
+        .filter_map(|entry| adif::contact(&entry.event));
+    adif::document(contacts, jiff::Timestamp::now())
 }
 
 pub(super) fn text_export(entries: &[DecoderLogEntry]) -> String {

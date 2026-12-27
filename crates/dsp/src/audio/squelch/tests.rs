@@ -381,3 +381,61 @@ fn a_band_that_fills_the_channel_has_no_guard() {
     assert!(GuardMeter::new(240_000.0, 96_000.0, -100_000.0, 100_000.0).is_none());
     assert!(GuardMeter::new(RATE, flat_bandwidth_hz(RATE) / 2.0, -BAND_HZ, BAND_HZ).is_some());
 }
+
+const WIDE_RATE: f64 = 240_000.0;
+const WIDE_BLOCK: usize = 2_400;
+
+fn unguarded_fm() -> Squelch {
+    let mut sq = Squelch::new(WIDE_RATE, 0.0, HYSTERESIS_DB, HOLD_S)
+        .with_guard_band(-100_000.0, 100_000.0)
+        .with_constant_envelope();
+    sq.set_auto_margin_db(Some(MARGIN_DB));
+    sq
+}
+
+/// Noise near Gaussian, as a receiver's is.
+fn receiver_noise(db: f32, rng: &mut XorShift32) -> Vec<Complex<f32>> {
+    const DRAWS: usize = 12;
+    let scale = (db.db_to_power() / (UNIFORM_POWER * DRAWS as f32)).sqrt();
+    (0..WIDE_BLOCK)
+        .map(|_| {
+            (0..DRAWS)
+                .map(|_| Complex::new(rng.next_f32(), rng.next_f32()))
+                .sum::<Complex<f32>>()
+                * scale
+        })
+        .collect()
+}
+
+#[test]
+fn a_floor_that_steps_up_closes_an_unguarded_fm_gate() {
+    let mut sq = unguarded_fm();
+    let mut rng = XorShift32(0x5eed_0006);
+    for _ in 0..100 {
+        let _ = sq.process_alone(&receiver_noise(-70.0, &mut rng));
+    }
+    let mut open = true;
+    for _ in 0..50 {
+        open = sq.process_alone(&receiver_noise(-50.0, &mut rng));
+    }
+    assert!(!open, "the stepped floor held the gate open");
+    let carrier = tone_at_db(-30.0, WIDE_BLOCK);
+    assert!(sq.process_alone(&carrier), "a carrier no longer opens it");
+}
+
+#[test]
+fn a_long_broadcast_near_the_margin_holds_an_unguarded_fm_gate_open() {
+    let mut sq = unguarded_fm();
+    let mut rng = XorShift32(0x5eed_0007);
+    for _ in 0..100 {
+        let _ = sq.process_alone(&receiver_noise(-60.0, &mut rng));
+    }
+    let carrier = tone_at_db(-49.0, WIDE_BLOCK);
+    for i in 0..1_000 {
+        let mut block = receiver_noise(-60.0, &mut rng);
+        for (x, c) in block.iter_mut().zip(&carrier) {
+            *x += c;
+        }
+        assert!(sq.process_alone(&block), "closed at block {i}");
+    }
+}

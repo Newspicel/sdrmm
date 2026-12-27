@@ -1,6 +1,6 @@
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -8,11 +8,13 @@ use std::{
 
 use num_complex::Complex;
 use sdrmm_device::{
-    Block, CaptureStream, Next, Sample, SampleConverter, StreamFailure,
+    Block, CaptureStream, Next, OutsideTuning, Sample, SampleConverter, StreamFailure, lock,
     net::{Incoming, SocketStop, WebSocket},
 };
 
-use crate::proto::{Event, PAYLOAD_PREFIX, Payload, PayloadKind, Property, Tuner, as_bool, decode};
+use crate::proto::{
+    Event, PAYLOAD_PREFIX, Payload, PayloadKind, Property, Tuner, as_bool, as_f64, decode,
+};
 
 const SCALE: f32 = 1.0 / 32_768.0;
 
@@ -63,16 +65,22 @@ pub(crate) struct SdrConnectStream {
     overloaded: AtomicBool,
     running: AtomicBool,
     noted: Noted,
+    outside: Arc<Mutex<OutsideTuning>>,
 }
 
 impl SdrConnectStream {
-    pub(crate) fn new(socket: Arc<WebSocket>, tuner: Tuner) -> Self {
+    pub(crate) fn new(
+        socket: Arc<WebSocket>,
+        tuner: Tuner,
+        outside: Arc<Mutex<OutsideTuning>>,
+    ) -> Self {
         Self {
             socket,
             tuner,
             overloaded: AtomicBool::new(false),
             running: AtomicBool::new(false),
             noted: Noted::default(),
+            outside,
         }
     }
 
@@ -134,6 +142,18 @@ impl SdrConnectStream {
                     self.socket
                         .fail("SDRconnect stopped the receiver".to_string());
                     return Next::Ended;
+                }
+                Next::Idle
+            }
+            Property::DeviceCenterFrequency => {
+                if let Some(hz) = as_f64(value) {
+                    lock(&self.outside).report_center(hz);
+                }
+                Next::Idle
+            }
+            Property::DeviceSampleRate => {
+                if let Some(rate) = as_f64(value) {
+                    lock(&self.outside).report_rate(rate);
                 }
                 Next::Idle
             }

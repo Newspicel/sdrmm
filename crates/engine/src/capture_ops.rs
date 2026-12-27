@@ -241,6 +241,7 @@ impl Engine {
                 channels: source.channels,
                 arrival_rate: source.device_rate,
                 skip_silence,
+                events: self.event_tx.clone(),
             },
         )?;
         let fx_control = route

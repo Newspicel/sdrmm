@@ -32,6 +32,9 @@ export function MicrophoneFace({ node }: { node: PatchNode }) {
 }
 
 function stateOf(microphone: Microphone, settings: MicrophoneSettings): string | undefined {
+  if (microphone.error !== null) {
+    return "failed";
+  }
   if (!microphone.live) {
     return undefined;
   }

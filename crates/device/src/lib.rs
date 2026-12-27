@@ -457,6 +457,13 @@ pub trait SdrDevice: Send {
         false
     }
 
+    /// Where another client of a shared radio put it since the last [`Self::apply`], holding
+    /// only what moved, and nothing when only the capabilities did. The next `apply` takes it
+    /// over without sending it back.
+    fn retuned(&self) -> Option<DeviceSettings> {
+        None
+    }
+
     fn set_noise_source(&mut self, _on: bool) -> Result<(), DeviceError> {
         Err(DeviceError::Unsupported(
             "this radio carries no calibration noise source".to_string(),
@@ -480,6 +487,7 @@ pub mod duplex;
 mod marks;
 #[cfg(feature = "net")]
 pub mod net;
+mod outside;
 pub mod playback;
 pub mod pool;
 pub mod registry;
@@ -501,6 +509,7 @@ pub use duplex::{DuplexState, TxTurn};
 pub use marks::{
     GapScope, LaneEvent, LaneMark, MARK_SLOTS, MarkPoster, UNKNOWN_ERROR, Uncertainty,
 };
+pub use outside::OutsideTuning;
 pub use playback::PlaybackShared;
 pub use pool::{Block, BlockPool};
 pub use registry::DeviceRegistry;

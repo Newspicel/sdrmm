@@ -397,6 +397,7 @@ impl Scheduler {
             }
             Err(error) => {
                 self.queue_failed += 1;
+                packets.broken();
                 Err(error)
             }
         };

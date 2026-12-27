@@ -326,7 +326,7 @@ fn burst_message(event: &BurstEvent) -> DataLinkMessage {
     };
     if let Some(user) = &event.user {
         let raw = Some(user.data.as_slice());
-        return match su::parse_acars(&user.data) {
+        return match &event.acars {
             Some(block) => link::message(
                 &AcarsBody::Acars(&block.core),
                 &LINK,

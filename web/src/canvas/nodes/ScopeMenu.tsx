@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, Form, Input } from "../../components/BaseControls";
+import { groupName } from "../../components/bookmarks";
 import { BTN_QUIET, FIELD, LABEL, SURFACE } from "../../components/controls";
 import { formatHz } from "../../components/format";
 import { BOOKMARKS_KEY, createBookmark } from "../../lib/api";
@@ -31,6 +32,7 @@ export function ScopeMenu({
   const queryClient = useQueryClient();
   const menuRef = useRef<HTMLDivElement>(null);
   const [label, setLabel] = useState<string | null>(null);
+  const [group, setGroup] = useState("");
   const text = pickText(pick);
 
   const copy = (what: string, value: string): void => {
@@ -51,6 +53,7 @@ export function ScopeMenu({
         label: (label ?? draft.label).trim(),
         freq_hz: pick.hz,
         mode: draft.mode,
+        group: groupName(group),
       }),
     onSuccess: onClose,
     onSettled: () => void queryClient.invalidateQueries({ queryKey: BOOKMARKS_KEY }),
@@ -143,13 +146,22 @@ export function ScopeMenu({
           }}
         >
           <span className={LABEL}>Bookmark{draft.mode !== null && ` · ${draft.mode}`}</span>
-          <Input
-            autoFocus
-            className={`${FIELD} w-full`}
-            aria-label="Bookmark label"
-            value={label}
-            onChange={(event) => setLabel(event.target.value)}
-          />
+          <div className="flex gap-1">
+            <Input
+              autoFocus
+              className={`${FIELD} min-w-0 flex-1`}
+              aria-label="Bookmark label"
+              value={label}
+              onChange={(event) => setLabel(event.target.value)}
+            />
+            <Input
+              className={`${FIELD} w-20`}
+              aria-label="Bookmark group"
+              placeholder="group"
+              value={group}
+              onChange={(event) => setGroup(event.target.value)}
+            />
+          </div>
           <Button
             type="submit"
             className={`${BTN_QUIET} w-full justify-start`}

@@ -10,7 +10,21 @@ use sdrmm_wire::{
 };
 
 use super::{json, sink, status};
-use crate::abi::{Handle, MAX_TX_CHANNELS, PluginV1, SamplesV1, Str, SweepPlanV1};
+use crate::abi::{Handle, MAX_TX_CHANNELS, PluginV1, SamplesV1, Status, Str, SweepPlanV1};
+
+/// Asks a plugin for a plain value, or says that it failed and answers with `fallback`.
+fn asked<T>(
+    table: &PluginV1,
+    what: &'static str,
+    fallback: T,
+    call: impl FnOnce(*mut T) -> Status,
+) -> T {
+    let mut value = fallback;
+    if let Err(error) = status(table, call(&raw mut value)) {
+        tracing::warn!(%error, "device plugin {what} failed");
+    }
+    value
+}
 
 /// A plugin's driver, seen by the registry like any built-in. The last call that failed is kept
 /// for the doctor and logged once, so a plugin that fails on every discovery tick neither hides
@@ -101,6 +115,22 @@ impl DeviceDriver for PluginDriver {
         self.settle("resolve", found, None)
     }
 
+    fn adopted(&self) -> Vec<String> {
+        let table = self.table;
+        let keys = json(table, |out| (table.adopted)(table.driver, out));
+        self.settle("adopted", keys, Vec::new())
+    }
+
+    fn forget(&self, key: &str) -> bool {
+        let table = self.table;
+        let mut forgotten = false;
+        let answer = status(
+            table,
+            (table.forget)(table.driver, Str::of(key.as_bytes()), &raw mut forgotten),
+        );
+        self.settle("forget", answer.map(|()| forgotten), false)
+    }
+
     fn health(&self) -> Option<DoctorCheck> {
         let table = self.table;
         let own = json(table, |out| (table.health)(table.driver, out));
@@ -167,10 +197,7 @@ impl PluginDevice {
         Ok(())
     }
 
-    fn call(
-        &mut self,
-        call: impl FnOnce(&PluginV1, Handle) -> crate::abi::Status,
-    ) -> Result<(), DeviceError> {
+    fn call(&mut self, call: impl FnOnce(&PluginV1, Handle) -> Status) -> Result<(), DeviceError> {
         let result = status(self.table, call(self.table, self.handle));
         let refreshed = self.refresh();
         result?;
@@ -216,17 +243,9 @@ impl SdrDevice for PluginDevice {
     }
 
     fn in_flight_samples(&self) -> u64 {
-        let mut samples = 0;
-        match status(
-            self.table,
-            (self.table.in_flight_samples)(self.handle, &raw mut samples),
-        ) {
-            Ok(()) => samples,
-            Err(error) => {
-                tracing::warn!(%error, "device plugin in-flight count failed");
-                0
-            }
-        }
+        asked(self.table, "in-flight count", 0, |out| {
+            (self.table.in_flight_samples)(self.handle, out)
+        })
     }
 
     fn tx_start_channels(&mut self, channels: &[u32]) -> Result<Box<dyn TxStream>, DeviceError> {
@@ -251,6 +270,20 @@ impl SdrDevice for PluginDevice {
     fn readouts(&self) -> Result<Vec<Readout>, DeviceError> {
         let (table, handle) = (self.table, self.handle);
         json(table, |out| (table.readouts)(handle, out))
+    }
+
+    fn moved(&self) -> bool {
+        asked(self.table, "moved", false, |out| {
+            (self.table.moved)(self.handle, out)
+        })
+    }
+
+    fn retuned(&self) -> Option<DeviceSettings> {
+        let (table, handle) = (self.table, self.handle);
+        json(table, |out| (table.retuned)(handle, out)).unwrap_or_else(|error| {
+            tracing::warn!(%error, "device plugin retuned failed");
+            None
+        })
     }
 
     fn set_noise_source(&mut self, on: bool) -> Result<(), DeviceError> {
@@ -327,6 +360,18 @@ impl TxStream for PluginTx {
 
     fn stop(&mut self) -> Result<(), DeviceError> {
         status(self.table, (self.table.tx_stop)(self.handle))
+    }
+
+    fn underflows(&self) -> u64 {
+        asked(self.table, "underflow count", 0, |out| {
+            (self.table.tx_underflows)(self.handle, out)
+        })
+    }
+
+    fn whole(&self) -> Duration {
+        Duration::from_nanos(asked(self.table, "whole stretch", 0, |out| {
+            (self.table.tx_whole)(self.handle, out)
+        }))
     }
 }
 

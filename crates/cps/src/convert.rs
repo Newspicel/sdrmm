@@ -5,7 +5,7 @@ use sdrmm_wire::cps::{
     RadioLimits, ScanTarget, Tone,
 };
 
-use crate::catalog::UniqueNames;
+use crate::catalog::{UniqueNames, shorten};
 
 #[derive(Default)]
 struct Issues(Vec<ConversionIssue>);
@@ -27,14 +27,6 @@ impl Issues {
     }
 }
 
-fn truncate(name: &str, max: u32) -> String {
-    let max = max.max(1) as usize;
-    if name.chars().count() <= max {
-        return name.to_owned();
-    }
-    name.chars().take(max).collect()
-}
-
 struct Renames(HashMap<String, String>);
 
 impl Renames {
@@ -47,14 +39,14 @@ fn is_latin1(c: char) -> bool {
     matches!(u32::from(c), 0x20..=0xfe)
 }
 
-fn storable(name: &str, max_len: u32, unicode: bool) -> String {
-    let short = truncate(name, max_len);
+fn storable(name: &str, max_len: usize, unicode: bool) -> String {
+    let short = shorten(name, max_len);
     let kept = |c: char| (unicode || is_latin1(c)) && !c.is_whitespace();
     if !short.chars().any(kept) {
         return String::new();
     }
     if unicode {
-        return short;
+        return short.to_owned();
     }
     short
         .chars()
@@ -81,11 +73,12 @@ fn rename_all(
     scope: IssueScope,
     issues: &mut Issues,
 ) -> (Vec<String>, Renames) {
+    let max_len = max_len.max(1) as usize;
     let mut unique = UniqueNames::default();
     let mut mapped = Vec::with_capacity(names.len());
     let mut renames = HashMap::with_capacity(names.len());
     for name in names {
-        let claimed = unique.claim(&storable(name, max_len, unicode), kind_name(scope));
+        let claimed = unique.claim(&storable(name, max_len, unicode), kind_name(scope), max_len);
         if &claimed != name {
             issues.push(
                 IssueSeverity::Adjusted,
@@ -798,12 +791,13 @@ mod tests {
         }];
         let (fitted, report) = fit(&source, "target", &narrow_limits());
         assert_eq!(fitted.channels[0].name, "Vienna");
-        assert_eq!(fitted.channels[1].name, "Vienna (2)");
+        assert_eq!(fitted.channels[1].name, "Vi (2)");
         assert_eq!(
             fitted.zones[0].channels_a,
-            vec!["Vienna".to_owned(), "Vienna (2)".to_owned()]
+            vec!["Vienna".to_owned(), "Vi (2)".to_owned()]
         );
         assert!(fitted.zones[0].channels_b.is_empty());
+        assert!(fitted.channels.iter().all(|c| c.name.len() <= 6));
         assert!(report.adjusted() >= 2);
     }
 
@@ -818,7 +812,7 @@ mod tests {
         }];
         let (fitted, _) = fit(&source, "target", &narrow_limits());
         assert_eq!(fitted.channels[0].name, "Local");
-        assert_eq!(fitted.channels[1].name, "Local (2)");
+        assert_eq!(fitted.channels[1].name, "Lo (2)");
         assert_eq!(fitted.zones[0].channels_a, vec!["Local".to_owned()]);
     }
 

@@ -235,3 +235,76 @@ fn an_oversized_sink_id_is_refused() {
         .expect_err("refused");
     assert!(matches!(err, StoreError::Sources(_)), "{err}");
 }
+
+fn contact(callsign: &str) -> DecodedRecord {
+    let contact = sdrmm_wire::RadioContact {
+        callsign: callsign.to_owned(),
+        ..Default::default()
+    };
+    record("2026-08-09T12:00:00Z", 0, DecoderEvent::of(&contact))
+}
+
+fn at(sink: &str) -> DecoderLogQuery {
+    DecoderLogQuery {
+        sink: Some(sink.to_owned()),
+        ..DecoderLogQuery::default()
+    }
+}
+
+/// A workspace whose graph holds the Decoder logs `logs`.
+fn logging(store: &Store, logs: &[&str]) -> i64 {
+    let mut snapshot = WorkspaceSnapshot::starter();
+    let position = snapshot.graph.nodes[0].position;
+    snapshot
+        .graph
+        .nodes
+        .extend(logs.iter().map(|id| sdrmm_wire::PatchNode {
+            id: (*id).to_owned(),
+            body: sdrmm_wire::NodeBody::DecoderLog(Default::default()),
+            position,
+            size: None,
+            label: None,
+        }));
+    let id = store.create_workspace("logs", &snapshot).expect("create");
+    store.activate_workspace(id).expect("activate");
+    id
+}
+
+#[test]
+fn a_cleared_contact_stays_only_where_another_decoder_log_holds_it() {
+    let store = Store::open(None).expect("open");
+    let workspace = logging(&store, &["contacts", "second"]);
+    store
+        .insert_decoder_events(&[
+            reaching(workspace, &["contacts", "mail"], contact("W9XYZ")),
+            reaching(workspace, &["contacts", "second"], contact("G4ABC")),
+        ])
+        .expect("insert");
+
+    let cleared = store.delete_decoder_log(&at("contacts")).expect("clear");
+    assert_eq!(cleared, 2);
+    let (left, _) = query(&store, &DecoderLogQuery::default());
+    let calls: Vec<_> = left.iter().filter_map(|e| e.station.as_deref()).collect();
+    assert_eq!(calls, ["G4ABC"]);
+
+    store.delete_decoder_log(&at("second")).expect("clear");
+    assert_eq!(query(&store, &DecoderLogQuery::default()).1, 0);
+}
+
+#[test]
+fn a_new_workspace_never_shows_a_deleted_ones_contacts() {
+    let store = Store::open(None).expect("open");
+    let kept = active(&store);
+    let first = logging(&store, &["contacts"]);
+    store
+        .insert_decoder_events(&[
+            reaching(first, &["contacts"], contact("W9XYZ")),
+            reaching(kept, &["contacts"], contact("G4ABC")),
+        ])
+        .expect("insert");
+    assert_eq!(query(&store, &at("contacts")).1, 1);
+    store.delete_workspace(first).expect("delete");
+    assert_eq!(logging(&store, &["contacts"]), first, "the id is reused");
+    assert_eq!(query(&store, &at("contacts")).1, 0);
+    assert_eq!(query(&store, &DecoderLogQuery::default()).1, 1);
+}

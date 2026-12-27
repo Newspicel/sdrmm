@@ -46,10 +46,15 @@ pub(crate) const SYNC_TOLERANCE: u32 = 2;
 const PREAMBLES: [u64; 2] = [0x7777, 0xDDDD];
 
 const PAYLOAD_SYMBOLS: usize = 184;
+const FRAME_SYMBOLS: u64 = 192;
+/// 480 ms without a frame on the 40 ms grid ends a call whose end marker was lost.
+const SILENT_SYMBOLS: u64 = 12 * FRAME_SYMBOLS;
 const PAYLOAD_BITS: usize = 368;
 const LSF_CODED_BITS: usize = 488;
 const LSF_BITS: usize = 240;
 const LSF_BYTES: usize = LSF_BITS / 8;
+/// The destination and the source that open a link setup frame.
+const ADDRESS_BYTES: usize = 12;
 const STREAM_CODED_BITS: usize = 296;
 const STREAM_BITS: usize = 144;
 
@@ -171,7 +176,11 @@ struct Decoder {
     soft: Vec<Soft>,
     coded: Vec<Soft>,
     info: Vec<bool>,
+    clock: u64,
+    last_sync: u64,
+    heard_at: u64,
     in_stream: bool,
+    addresses: [u8; ADDRESS_BYTES],
     stream_type: Option<u16>,
     late_lsf: [bool; LSF_BITS],
     late_chunks: u8,
@@ -191,7 +200,11 @@ impl Decoder {
             soft: Vec::with_capacity(PAYLOAD_BITS),
             coded: Vec::with_capacity(LSF_CODED_BITS),
             info: Vec::with_capacity(LSF_BITS + 4),
+            clock: 0,
+            last_sync: 0,
+            heard_at: 0,
             in_stream: false,
+            addresses: [0; ADDRESS_BYTES],
             stream_type: None,
             late_lsf: [false; LSF_BITS],
             late_chunks: 0,
@@ -204,6 +217,10 @@ impl Decoder {
 
     fn push(&mut self, symbol: f32, out: &mut ChannelOutputs) {
         self.window.push(symbol);
+        self.clock += 1;
+        if self.in_stream && self.clock - self.heard_at > SILENT_SYMBOLS {
+            self.end(out);
+        }
         if self.countdown > 0 {
             self.countdown -= 1;
             if self.countdown == 0
@@ -219,11 +236,7 @@ impl Decoder {
         }
         if self.in_stream && self.window.sync_distance(SYNC_EOT, SYNC_BITS) <= SYNC_TOLERANCE {
             self.window.anchor(SYNC_EOT, SYNC_BITS);
-            self.in_stream = false;
-            self.stream_type = None;
-            self.late_chunks = 0;
-            out.events
-                .push(DecoderEvent::of(&dv_frame(DvFrameKind::Terminator)));
+            self.end(out);
             return;
         }
         for (sync, kind) in [
@@ -235,9 +248,39 @@ impl Decoder {
                 self.window.anchor(sync, SYNC_BITS);
                 self.pending = Some(kind);
                 self.countdown = PAYLOAD_SYMBOLS;
+                self.keep_time();
                 return;
             }
         }
+    }
+
+    /// Noise syncs too, but not a frame length after the last sync, so only that keeps a call.
+    fn keep_time(&mut self) {
+        if (self.clock - self.last_sync).abs_diff(FRAME_SYMBOLS) <= 1 {
+            self.heard_at = self.clock;
+        }
+        self.last_sync = self.clock;
+    }
+
+    fn end(&mut self, out: &mut ChannelOutputs) {
+        self.in_stream = false;
+        self.stream_type = None;
+        self.late_chunks = 0;
+        out.events
+            .push(DecoderEvent::of(&dv_frame(DvFrameKind::Terminator)));
+    }
+
+    /// Takes a link setup that passed its check. True where it opens a call: none was running,
+    /// or another station sends.
+    fn join(&mut self, lsf: &[u8; LSF_BYTES]) -> bool {
+        let addresses: [u8; ADDRESS_BYTES] = std::array::from_fn(|i| lsf[i]);
+        let opens = !self.in_stream || self.addresses != addresses;
+        self.addresses = addresses;
+        self.stream_type = Some(u16::from_be_bytes([lsf[12], lsf[13]]));
+        self.late_chunks = 0;
+        self.in_stream = true;
+        self.heard_at = self.clock;
+        opens
     }
 
     /// A sync counts unless the preamble explains it better: inside the preamble, or a stream or
@@ -259,11 +302,7 @@ impl Decoder {
 
     fn payload(&mut self, kind: FrameType, out: &mut ChannelOutputs) -> Option<DvFrame> {
         match kind {
-            FrameType::LinkSetup => {
-                let frame = self.link_setup();
-                self.in_stream |= frame.is_some();
-                frame
-            }
+            FrameType::LinkSetup => self.link_setup(),
             FrameType::Stream => self.stream(out),
             FrameType::Packet => self.in_stream.then(|| dv_frame(DvFrameKind::Data)),
         }
@@ -308,7 +347,7 @@ impl Decoder {
             return None;
         }
 
-        self.stream_type = Some(u16::from_be_bytes([lsf[12], lsf[13]]));
+        self.join(&lsf);
         Some(frame_from_lsf(&lsf))
     }
 
@@ -395,10 +434,7 @@ impl Decoder {
             self.reject();
             return None;
         }
-        self.stream_type = Some(u16::from_be_bytes([lsf[12], lsf[13]]));
-        let joined_late = !self.in_stream;
-        self.in_stream = true;
-        joined_late.then(|| frame_from_lsf(&lsf))
+        self.join(&lsf).then(|| frame_from_lsf(&lsf))
     }
 }
 
@@ -601,6 +637,38 @@ mod tests {
                 .filter(|frame| frame.kind == DvFrameKind::Header)
                 .count(),
             1
+        );
+    }
+
+    /// A call that stops before its end marker: 200 symbols of filler, the preamble, the link
+    /// setup and three voice frames.
+    fn cut_call(source: &str) -> Vec<Complex<f32>> {
+        const SAMPLES_PER_SYMBOL: usize = 10;
+        let mut iq = tx::transmission("ALL", source, INPUT_RATE_HZ);
+        iq.truncate((200 + 5 * FRAME_SYMBOLS as usize) * SAMPLES_PER_SYMBOL);
+        iq
+    }
+
+    #[test]
+    fn a_call_that_loses_its_end_marker_still_ends() {
+        let mut iq = cut_call("DL1ABC");
+        iq.extend(std::iter::repeat_n(Complex::new(0.5, 0.0), 48_000));
+        let kinds: Vec<DvFrameKind> = decode(&mut channel(), &iq).iter().map(|f| f.kind).collect();
+        assert_eq!(kinds, [DvFrameKind::Header, DvFrameKind::Terminator]);
+    }
+
+    #[test]
+    fn a_new_caller_shows_though_the_last_call_never_ended() {
+        let mut iq = cut_call("DL1ABC");
+        iq.extend(tx::late_entry("ALL", "DL9XYZ", INPUT_RATE_HZ));
+        let callers: Vec<Option<String>> = decode(&mut channel(), &iq)
+            .into_iter()
+            .filter(|frame| frame.kind == DvFrameKind::Header)
+            .map(|frame| frame.source_call)
+            .collect();
+        assert_eq!(
+            callers,
+            [Some("DL1ABC".to_owned()), Some("DL9XYZ".to_owned())]
         );
     }
 

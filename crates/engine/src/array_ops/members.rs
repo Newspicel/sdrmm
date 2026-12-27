@@ -18,7 +18,7 @@ use crate::{
         ArrayShape, ArraySpec, LaneFeed, LaneRef, LiveFrame, NoiseSwitch, TapPort, TierDecision,
         tier, tuner,
     },
-    center_of, lock_runtime, sample_rate_of,
+    center_of, sample_rate_of,
 };
 
 pub(super) struct Member {
@@ -110,15 +110,14 @@ fn member(
         }
         .into());
     }
-    let runtime = lock_runtime(&state.runtime);
     Ok(Member {
         slot,
         lane,
         caps: state.capabilities.clone(),
         settings: state.settings.clone(),
         running: state.status == DeviceSetStatus::Running,
-        port: runtime.tap_ports().get(lane.stream as usize).cloned(),
-        in_flight: runtime.in_flight_samples(),
+        port: state.runtime.tap_port(lane.stream),
+        in_flight: state.runtime.in_flight_samples(),
         streams: state.physical_streams(),
     })
 }

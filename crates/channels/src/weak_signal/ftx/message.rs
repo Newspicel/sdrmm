@@ -2,7 +2,6 @@ use std::collections::HashMap;
 
 mod pack;
 pub(crate) use pack::pack;
-#[cfg(any(test, feature = "synth"))]
 pub(crate) use pack::pack28;
 
 pub(crate) const PAYLOAD_BITS: u32 = 77;
@@ -320,7 +319,7 @@ fn is_token(field: &str) -> bool {
     field == "CQ" || field == "QRZ" || field == "DE" || field.starts_with("CQ ")
 }
 
-fn is_grid4(field: &str) -> bool {
+pub(super) fn is_grid4(field: &str) -> bool {
     let bytes = field.as_bytes();
     bytes.len() == 4
         && (b'A'..=b'R').contains(&bytes[0])

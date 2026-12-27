@@ -85,19 +85,19 @@ impl Sme {
     /// Computes a `rows x cols` strip (`rows <= BLOCK`) of `left * right` where `right` holds
     /// row-major little-endian half floats with byte stride `right_stride`, writing directly into
     /// `out` with float stride `out_stride` in one streaming-mode session.
-    pub fn strip_halves(
+    ///
+    /// # Safety
+    /// `out` must be valid for writes of `cols` floats at each of `rows` rows `out_stride` apart,
+    /// and no other thread may access those cells.
+    pub unsafe fn strip_halves(
         self,
         left: &[f32],
         (right, right_stride): (&[u8], usize),
         depth: usize,
-        (out, out_stride, rows, cols): (&mut [f32], usize, usize, usize),
+        (out, out_stride, rows, cols): (*mut f32, usize, usize, usize),
     ) {
         let rows = rows.min(BLOCK);
         if rows == 0 || cols == 0 {
-            return;
-        }
-        let out_needed = (rows - 1) * out_stride + cols;
-        if out.len() < out_needed {
             return;
         }
         let reach = |runs: usize| (runs - 1) * right_stride + 2 * cols;
@@ -107,7 +107,7 @@ impl Sme {
         }
         if depth == 0 {
             for r in 0..rows {
-                out[r * out_stride..r * out_stride + cols].fill(0.0);
+                unsafe { std::slice::from_raw_parts_mut(out.add(r * out_stride), cols) }.fill(0.0);
             }
             return;
         }
@@ -117,7 +117,7 @@ impl Sme {
                 left.as_ptr(),
                 (right.as_ptr(), right_stride),
                 depth,
-                (out.as_mut_ptr(), out_stride * size_of::<f32>(), rows, cols),
+                (out, out_stride * size_of::<f32>(), rows, cols),
             );
         }
         #[cfg(not(target_arch = "aarch64"))]
@@ -782,12 +782,14 @@ mod tests {
             let bytes: Vec<u8> = weights.iter().flat_map(|w| w.to_le_bytes()).collect();
 
             let mut out_h = vec![f32::NAN; rows * total_cols];
-            sme.strip_halves(
-                &left,
-                (&bytes[2 * col_start..], 2 * total_cols),
-                depth,
-                (&mut out_h[col_start..], total_cols, rows, cols),
-            );
+            unsafe {
+                sme.strip_halves(
+                    &left,
+                    (&bytes[2 * col_start..], 2 * total_cols),
+                    depth,
+                    (out_h[col_start..].as_mut_ptr(), total_cols, rows, cols),
+                );
+            }
             let mut out_f = vec![f32::NAN; rows * total_cols];
             sme.strip_f32(
                 &left,

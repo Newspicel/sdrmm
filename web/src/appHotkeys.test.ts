@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type NodeHotkeys, nodeHotkeys, PICK_A_DECODER, PICK_A_RADIO } from "./appHotkeys";
+import {
+  type NodeHotkeys,
+  nodeHotkeys,
+  PICK_A_DECODER,
+  PICK_A_RADIO,
+  permittedHotkeys,
+} from "./appHotkeys";
 import { type HotkeyActions, onHotkey } from "./canvas/useHotkeys";
 import type { ChannelDescriptor, PatchNode } from "./lib/types";
 
@@ -132,6 +138,26 @@ function every(tune: HotkeyActions["tune"]): HotkeyActions {
     showHelp: vi.fn(),
   };
 }
+
+describe("permitted hotkeys", () => {
+  it("leave a viewer only the keys that edit nothing", () => {
+    const act = every(vi.fn());
+    for (const action of Object.values(permittedHotkeys(act, false))) {
+      action(1);
+    }
+    const ran = Object.entries(act).filter(([, action]) => vi.mocked(action).mock.calls.length > 0);
+    expect(ran.map(([name]) => name).toSorted()).toEqual([
+      "focusDial",
+      "selectChannel",
+      "selectNode",
+      "showHelp",
+      "stepBy",
+      "toggleFull",
+      "toggleView",
+    ]);
+    expect(permittedHotkeys(act, true)).toBe(act);
+  });
+});
 
 describe("global hotkeys", () => {
   afterEach(() => {

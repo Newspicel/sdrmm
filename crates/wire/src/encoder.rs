@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
-use crate::SettingField;
+use crate::{EventKind, SettingField};
 
 /// What an encoder turns into a signal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -59,6 +59,9 @@ pub struct EncoderDescriptor {
     /// The form of one message, in order. Only a message encoder has one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub message: Vec<SettingField>,
+    /// The event kinds it answers with a filled message. Only a message encoder has any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<EventKind>,
     /// The form an encoder node renders for its settings, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<SettingField>,
@@ -80,6 +83,7 @@ impl Default for EncoderDescriptor {
             streams: one_stream(),
             input: EncoderInput::default(),
             message: Vec::new(),
+            answers: Vec::new(),
             settings: Vec::new(),
             defaults: empty_object(),
         }
@@ -114,6 +118,7 @@ mod tests {
         .expect("descriptor");
         assert_eq!(back.input, EncoderInput::Audio);
         assert!(back.message.is_empty());
+        assert!(back.answers.is_empty());
         assert_eq!(back.defaults, serde_json::json!({}));
         assert_eq!(back.mask, None);
     }

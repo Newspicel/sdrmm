@@ -119,6 +119,26 @@ fn a_p3_frame_carries_a_program_and_its_service_data() {
     }
 }
 
+/// Inverts every bit of a frame but its control word's.
+fn damage_pdus(shape: Shape, bits: &mut [u8]) {
+    damage_from(shape, bits, 0);
+}
+
+/// Inverts every bit of a frame's PDUs from byte `from` on.
+fn damage_from(shape: Shape, bits: &mut [u8], from: usize) {
+    let length = bits.len();
+    let mut taken = 0;
+    for i in 0..length {
+        let base = i & !7;
+        let width = (length - base).min(8);
+        if shape.is_pci(i, taken) {
+            taken += 1;
+        } else if (i - taken) / 8 >= from {
+            bits[base + width - 1 - (i & 7)] ^= 1;
+        }
+    }
+}
+
 #[test]
 fn a_frame_whose_control_word_holds_but_whose_pdu_does_not_is_not_decoded() {
     use crate::hd_radio::{
@@ -138,21 +158,110 @@ fn a_frame_whose_control_word_holds_but_whose_pdu_does_not_is_not_decoded() {
     let mut bits = frame(shape, PCI_AUDIO, &[pdu]);
     let mut reader = Frame::new(shape);
     assert!(reader.push(&bits) && reader.decoded());
-    let length = bits.len();
-    let mut pci = vec![false; length];
-    let mut taken = 0;
-    for i in 0..length {
-        let base = i & !7;
-        let width = (length - base).min(8);
-        if shape.is_pci(i, taken) {
-            pci[base + width - 1 - (i & 7)] = true;
-            taken += 1;
-        }
-    }
-    for (bit, pci) in bits.iter_mut().zip(pci) {
-        *bit ^= u8::from(!pci);
-    }
+    damage_pdus(shape, &mut bits);
     assert!(reader.push(&bits));
     assert!(!reader.decoded());
     assert_eq!(reader.packets().count(), 0);
+}
+
+#[test]
+fn whole_frames_lost_in_a_row_count_every_packet_once() {
+    use crate::hd_radio::transmit::layer2::{PCI_AUDIO, Pdu, frame, psd};
+    let packet: Vec<u8> = (0..120u8).collect();
+    let packets = [packet.as_slice(); 32];
+    let psd = psd(0, "Song");
+    let sent = |index: u8, pci: u32| {
+        let pdu = Pdu {
+            program: 0,
+            program_type: 14,
+            sequence: index * 32 % SEQUENCES,
+            psd: &psd,
+            packets: &packets,
+        };
+        frame(Shape::P1, pci, &[pdu])
+    };
+    let mut reader = Frame::new(Shape::P1);
+    assert!(reader.push(&sent(0, PCI_AUDIO)));
+    assert_eq!((reader.lost[0], reader.packets().count()), (0, 32));
+    let mut damaged = sent(1, PCI_AUDIO);
+    damage_pdus(Shape::P1, &mut damaged);
+    assert!(reader.push(&damaged));
+    assert_eq!((reader.lost[0], reader.packets().count()), (32, 0));
+    assert!(!reader.push(&sent(2, 0)));
+    assert_eq!(reader.lost[0], 32);
+    assert!(reader.push(&sent(3, PCI_AUDIO)));
+    assert_eq!((reader.lost[0], reader.packets().count()), (0, 32));
+    assert_eq!(reader.packets_bad, 64);
+}
+
+#[test]
+fn split_packets_lost_with_whole_frames_count_once() {
+    use crate::hd_radio::transmit::layer2::{PCI_AUDIO, Pdu, psd, split_frame};
+    const WHOLE: u8 = 31;
+    let packet: Vec<u8> = (0..120u8).collect();
+    let packets = [packet.as_slice(); 32];
+    let psd = psd(0, "Song");
+    let sent = |index: u8, pci: u32| {
+        let pdu = Pdu {
+            program: 0,
+            program_type: 14,
+            sequence: (index * WHOLE + 1) % SEQUENCES,
+            psd: &psd,
+            packets: &packets,
+        };
+        split_frame(Shape::P1, pci, &[pdu], (true, true))
+    };
+    let mut reader = Frame::new(Shape::P1);
+    assert!(reader.push(&sent(0, PCI_AUDIO)));
+    assert_eq!((reader.lost[0], reader.packets().count()), (0, 30));
+    assert!(reader.push(&sent(1, PCI_AUDIO)));
+    assert_eq!((reader.lost[0], reader.packets().count()), (0, 31));
+    let mut damaged = sent(2, PCI_AUDIO);
+    damage_pdus(Shape::P1, &mut damaged);
+    assert!(reader.push(&damaged));
+    assert_eq!(reader.lost[0], 31);
+    assert!(!reader.push(&sent(3, 0)));
+    assert_eq!(reader.lost[0], 31);
+    assert!(reader.push(&sent(4, PCI_AUDIO)));
+    assert_eq!((reader.lost[0], reader.packets().count()), (1, 30));
+    assert_eq!(reader.packets_bad, 63);
+}
+
+#[test]
+fn a_program_whose_pdu_is_damaged_beside_a_good_one_counts_as_lost() {
+    use crate::hd_radio::transmit::layer2::{PCI_AUDIO, Pdu, frame, psd};
+    let packet: Vec<u8> = (0..120u8).collect();
+    let packets = [packet.as_slice(); 32];
+    let psd = psd(0, "Song");
+    let pdu = |program: u8, index: u8| Pdu {
+        program,
+        program_type: 14,
+        sequence: index % 2 * 32,
+        psd: &psd,
+        packets: &packets,
+    };
+    let both = |index: u8| frame(Shape::P1, PCI_AUDIO, &[pdu(0, index), pdu(1, index)]);
+    let first_pdu = FIXED_HEADER + 2 * 32 + 3 + psd.len() + 32 * 121;
+    let mut reader = Frame::new(Shape::P1);
+    assert!(reader.push(&both(0)));
+    assert_eq!(reader.packets().count(), 64);
+    for index in 1..=2 {
+        let mut damaged = both(index);
+        damage_from(Shape::P1, &mut damaged, first_pdu);
+        assert!(reader.push(&damaged) && reader.decoded());
+        assert_eq!(reader.lost[..2], [0, 32]);
+        assert_eq!(reader.packets().count(), 32);
+    }
+    assert!(reader.push(&both(3)));
+    assert_eq!(reader.lost[..2], [0, 0]);
+    assert_eq!(reader.packets_bad, 64);
+
+    for index in 4..4 + MISSED_FRAMES + 2 {
+        assert!(reader.push(&frame(Shape::P1, PCI_AUDIO, &[pdu(0, index)])));
+        assert_eq!(
+            reader.lost[..2],
+            [0, 0],
+            "a program off the air is not lost"
+        );
+    }
 }

@@ -13,8 +13,65 @@ use super::{
 };
 use sdrmm_modem::dvb::{
     PACKET,
-    bb::{Clock, TimedPacket},
+    bb::{Clock, Sink, TimedPacket, TransportError},
 };
+
+/// The packets one PLP decoded in a call, and where lost ones broke their count.
+struct Arrivals {
+    packets: Vec<TimedPacket>,
+    /// How many packets came before the first loss, and before the last.
+    holes: Option<(usize, usize)>,
+}
+
+impl Arrivals {
+    fn new() -> Self {
+        Self {
+            packets: Vec::with_capacity(8192),
+            holes: None,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.packets.clear();
+        self.holes = None;
+    }
+
+    fn before(&self) -> &[TimedPacket] {
+        &self.packets[..self.holes.map_or(self.packets.len(), |(first, _)| first)]
+    }
+
+    fn between(&self) -> &[TimedPacket] {
+        self.holes
+            .map_or(&[], |(first, last)| &self.packets[first..last])
+    }
+
+    fn after(&self) -> &[TimedPacket] {
+        self.holes.map_or(&[], |(_, last)| &self.packets[last..])
+    }
+}
+
+impl Sink for Arrivals {
+    fn remaining(&self) -> usize {
+        self.packets.remaining()
+    }
+
+    fn packet(&mut self, data: [u8; PACKET], clock: Option<Clock>) -> Result<(), TransportError> {
+        self.packets.packet(data, clock)
+    }
+
+    fn broken(&mut self) {
+        let at = self.packets.len();
+        self.holes = Some((self.holes.map_or(at, |(first, _)| first), at));
+    }
+}
+
+fn emit(output: &mut Vec<[u8; PACKET]>, packet: [u8; PACKET]) -> Result<(), DecodeError> {
+    if output.len() == output.capacity() {
+        return Err(DecodeError::Capacity);
+    }
+    output.push(packet);
+    Ok(())
+}
 
 #[derive(Clone, Copy, Default)]
 struct Timing {
@@ -59,6 +116,8 @@ struct Merge {
     next: [i64; 2],
     timing: [Timing; 2],
     offset: Option<i64>,
+    /// After a loss, data packets go out unmerged until one meets its common packet again.
+    passing: bool,
 }
 
 impl Default for Merge {
@@ -69,25 +128,78 @@ impl Default for Merge {
             next: [0; 2],
             timing: [Timing::default(); 2],
             offset: None,
+            passing: false,
         }
     }
 }
 
 impl Merge {
     fn reset(&mut self) {
+        self.realign();
+        self.eit.reset();
+        self.passing = false;
+    }
+
+    /// Forgets what is queued and how the PLPs line up.
+    fn realign(&mut self) {
         for queue in &mut self.pending {
             queue.clear();
         }
         self.next = [0; 2];
         self.timing = [Timing::default(); 2];
         self.offset = None;
-        self.eit.reset();
+    }
+
+    /// Merges what both PLPs brought. A loss in either breaks the count that pairs them, so
+    /// the data packets queued go out unmerged and the rest line up anew by their clocks.
+    fn take(
+        &mut self,
+        arrivals: &[Arrivals; 2],
+        output: &mut Vec<[u8; PACKET]>,
+    ) -> Result<(), DecodeError> {
+        for (stream, arrived) in arrivals.iter().enumerate() {
+            self.append(stream, arrived.before())?;
+        }
+        self.drain(output)?;
+        if arrivals.iter().all(|arrived| arrived.holes.is_none()) {
+            return Ok(());
+        }
+        self.passing = true;
+        self.pass_queued(output)?;
+        for packet in arrivals[0].between() {
+            self.pass(packet.data, output)?;
+        }
+        self.realign();
+        self.eit.cut();
+        for (stream, arrived) in arrivals.iter().enumerate() {
+            self.append(stream, arrived.after())?;
+        }
+        self.drain(output)
+    }
+
+    fn pass_queued(&mut self, output: &mut Vec<[u8; PACKET]>) -> Result<(), DecodeError> {
+        while let Some((_, packet)) = self.pending[0].pop_front() {
+            self.pass(packet, output)?;
+        }
+        Ok(())
+    }
+
+    fn pass(
+        &mut self,
+        packet: [u8; PACKET],
+        output: &mut Vec<[u8; PACKET]>,
+    ) -> Result<(), DecodeError> {
+        self.eit.observe(&packet);
+        emit(output, packet)
     }
 
     fn append(&mut self, stream: usize, packets: &[TimedPacket]) -> Result<(), DecodeError> {
         for packet in packets {
             if self.pending[stream].len() == self.pending[stream].capacity() {
-                return Err(DecodeError::CommonPlp);
+                if !self.passing || stream == 0 {
+                    return Err(DecodeError::CommonPlp);
+                }
+                self.pending[stream].pop_front();
             }
             let ordinal = self.next[stream];
             self.timing[stream].observe(ordinal, packet.clock);
@@ -125,7 +237,11 @@ impl Merge {
             self.offset = self.align();
         }
         let Some(offset) = self.offset else {
-            return Ok(());
+            return if self.passing {
+                self.pass_queued(output)
+            } else {
+                Ok(())
+            };
         };
         while let (Some(&(data_index, data)), Some(&(common_index, common))) =
             (self.pending[0].front(), self.pending[1].front())
@@ -133,14 +249,14 @@ impl Merge {
             match (data_index + offset).cmp(&common_index) {
                 std::cmp::Ordering::Less => {
                     self.pending[0].pop_front();
+                    if self.passing {
+                        self.pass(data, output)?;
+                    }
                 }
                 std::cmp::Ordering::Greater => {
                     self.pending[1].pop_front();
                 }
                 std::cmp::Ordering::Equal => {
-                    if output.len() == output.capacity() {
-                        return Err(DecodeError::Capacity);
-                    }
                     let null = data[1] & 0x1f == 0x1f && data[2] == 0xff;
                     let mut packet = if null { common } else { data };
                     let next = if null && self.eit.wants_next(&common) {
@@ -157,7 +273,8 @@ impl Merge {
                     } else {
                         self.eit.observe(&packet);
                     }
-                    output.push(packet);
+                    emit(output, packet)?;
+                    self.passing = false;
                     self.pending[0].pop_front();
                     self.pending[1].pop_front();
                 }
@@ -171,7 +288,7 @@ pub(super) struct Multiplex {
     data: Scheduler,
     common: Scheduler,
     merged: Merge,
-    packets: [Vec<TimedPacket>; 2],
+    packets: [Arrivals; 2],
     group: Option<(u8, u8)>,
     emitted: u32,
 }
@@ -182,7 +299,7 @@ impl Multiplex {
             data: Scheduler::new()?,
             common: Scheduler::new()?,
             merged: Merge::default(),
-            packets: std::array::from_fn(|_| Vec::with_capacity(8192)),
+            packets: std::array::from_fn(|_| Arrivals::new()),
             group: None,
             emitted: 0,
         })
@@ -269,20 +386,12 @@ impl Multiplex {
         if self.group.is_none() {
             self.data.push(address, cells, gains, noise, output)?;
         } else {
-            let errors = self.data.report().errors + self.common.report().errors;
-            self.packets.iter_mut().for_each(Vec::clear);
+            self.packets.iter_mut().for_each(Arrivals::clear);
             self.data
                 .push_to(address, cells, gains, noise, &mut self.packets[0])?;
             self.common
                 .push_to(address, cells, gains, noise, &mut self.packets[1])?;
-            if errors != self.data.report().errors + self.common.report().errors {
-                self.merged.reset();
-                return Err(DecodeError::Discontinuity);
-            }
-            for stream in 0..2 {
-                self.merged.append(stream, &self.packets[stream])?;
-            }
-            self.merged.drain(output)?;
+            self.merged.take(&self.packets, output)?;
         }
         self.emitted = self.emitted.saturating_add((output.len() - before) as u32);
         Ok(())
@@ -298,13 +407,10 @@ impl Multiplex {
         if self.group.is_none() {
             self.data.finish(noise, output);
         } else {
-            self.packets.iter_mut().for_each(Vec::clear);
+            self.packets.iter_mut().for_each(Arrivals::clear);
             self.data.finish(noise, &mut self.packets[0]);
             self.common.finish(noise, &mut self.packets[1]);
-            for stream in 0..2 {
-                self.merged.append(stream, &self.packets[stream])?;
-            }
-            self.merged.drain(output)?;
+            self.merged.take(&self.packets, output)?;
         }
         self.emitted = self.emitted.saturating_add((output.len() - before) as u32);
         Ok(())

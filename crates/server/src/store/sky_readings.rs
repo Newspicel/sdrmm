@@ -12,6 +12,8 @@ pub(crate) struct SkyRow {
 }
 
 impl Store {
+    /// Keeps `rows`, but for those of a workspace deleted since they were taken: one such row
+    /// would fail every row beside it.
     pub(crate) fn insert_sky_readings(&self, rows: &[SkyRow]) -> Result<(), StoreError> {
         if rows.is_empty() {
             return Ok(());
@@ -22,7 +24,7 @@ impl Store {
         {
             let mut insert = tx.prepare_cached(
                 "INSERT INTO sky_readings (workspace_id, node, taken_at, reading) \
-                 VALUES (?1, ?2, ?3, ?4)",
+                 SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM workspaces WHERE id = ?1)",
             )?;
             for row in rows {
                 insert.execute(params![
@@ -195,6 +197,19 @@ mod tests {
             .expect("a bad row");
         let (kept, unreadable) = store.sky_readings(workspace, "map", 10).expect("read");
         assert_eq!((kept.len(), unreadable), (1, 1));
+    }
+
+    #[test]
+    fn a_reading_of_a_deleted_workspace_does_not_hold_up_the_others() {
+        let (store, workspace) = store();
+        let gone = workspace + 1;
+        store
+            .insert_sky_readings(&[row(gone, "map", 1.0), row(workspace, "map", 2.0)])
+            .expect("saved");
+        let (kept, _) = store.sky_readings(workspace, "map", 10).expect("read");
+        assert_eq!(kept, vec![reading(2.0)]);
+        let (lost, _) = store.sky_readings(gone, "map", 10).expect("read");
+        assert_eq!(lost, Vec::new());
     }
 
     #[test]

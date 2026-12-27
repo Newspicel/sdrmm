@@ -82,14 +82,14 @@ impl HdRadioChannel {
 
     fn take_block(&mut self, block: Block, out: &mut ChannelOutputs) {
         for (lane, decoded) in block.extended.into_iter().enumerate() {
-            if decoded == Some(true) {
+            if decoded.is_some() {
                 self.take_frame(Logical::Lane(lane));
             }
         }
-        if block.p2 == Some(true) {
+        if block.p2.is_some() {
             self.take_frame(Logical::P2);
         }
-        if block.p1 == Some(true) {
+        if block.p1.is_some() {
             self.take_frame(Logical::P1);
         }
         if block.window {
@@ -113,7 +113,8 @@ impl HdRadioChannel {
             .carriers(&self.points, &self.scope, rate, self.receiver.offset_hz());
     }
 
-    /// Plays the selected program's packets from logical channel `channel`'s last frame.
+    /// Plays the selected program's packets from logical channel `channel`'s last frame, and
+    /// fills what it lost.
     fn take_frame(&mut self, channel: Logical) {
         let frame = self.receiver.frame(channel);
         let selected = self.selected();
@@ -366,6 +367,39 @@ mod tests {
             32
         );
         assert_eq!(channel.receiver.station().call_sign.as_deref(), Some("KUT"));
+    }
+
+    #[test]
+    fn a_lost_frame_fills_the_time_of_its_packets() {
+        use crate::hd_radio::{
+            frame::Shape,
+            transmit::layer2::{PCI_AUDIO, Pdu, frame, psd},
+        };
+        let packet = [0u8; 120];
+        let packet = packet.as_slice();
+        let sent = frame(
+            Shape::P1,
+            PCI_AUDIO,
+            &[Pdu {
+                program: 0,
+                program_type: 14,
+                sequence: 0,
+                psd: &psd(0, "Song"),
+                packets: &[packet; 32],
+            }],
+        );
+        let mut channel = channel();
+        let Front::Fm(receiver) = &mut channel.receiver else {
+            panic!("an FM receiver");
+        };
+        assert!(receiver.frame.push(&sent));
+        assert!(!receiver.frame.push(&vec![0; sent.len()]));
+        let lost = Block {
+            p1: Some(false),
+            ..Block::default()
+        };
+        channel.take_block(lost, &mut ChannelOutputs::default());
+        assert_eq!(channel.media.audio_errors, 32);
     }
 
     #[test]

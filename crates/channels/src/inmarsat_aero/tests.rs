@@ -44,6 +44,37 @@ pub(super) fn acars_user() -> Vec<u8> {
     user
 }
 
+/// The report of [`acars_user`] as a downlink of two blocks.
+pub(super) fn acars_halves() -> [Vec<u8>; 2] {
+    let (head, tail) = ADSC_TEXT.split_at(40);
+    [('4', "M11A", head, true), ('5', "M11B", tail, false)].map(|(id, msg_num, text, more)| {
+        let mut user = vec![0xFF, 0xFF];
+        user.extend(acars_block::build(
+            '2',
+            "VT-ANB",
+            None,
+            "B6",
+            id,
+            Some(msg_num),
+            Some("AI0142"),
+            text,
+            more,
+        ));
+        user
+    })
+}
+
+pub(super) fn assert_joined(messages: impl Iterator<Item = DataLinkMessage>) {
+    let acars: Vec<_> = messages
+        .filter(|message| message.message_type == "acars")
+        .collect();
+    assert_eq!(acars.len(), 2, "{acars:?}");
+    assert_eq!(acars[0].details["assstat"], "in progress");
+    assert_eq!(acars[1].text.as_deref(), Some(ADSC_TEXT));
+    assert_eq!(acars[1].details["reassembled"], true);
+    assert_eq!(acars[1].details["app"]["app"], "adsc");
+}
+
 pub(super) fn frames_bits(rate: u32, units: &[Vec<u8>], frames: usize) -> Vec<u8> {
     let mut encoder = FrameEncoder::new(rate);
     let mut bits: Vec<u8> = (0..160).map(|index| (index % 2) as u8).collect();
@@ -257,6 +288,15 @@ fn channel_reports_acars_as_a_datalink_message() {
     assert_eq!(message.station.as_deref(), Some("VT-ANB"));
     assert_eq!(message.text.as_deref(), Some(ADSC_TEXT));
     assert_eq!(message.fec_corrected, Some(0));
+}
+
+#[test]
+fn an_acars_message_over_two_user_data_units_is_joined() {
+    let [head, tail] = acars_halves();
+    let mut units = su::build_isu_chain(0xA1B2C3, 0x44, 1, 7, &head);
+    units.extend(su::build_isu_chain(0xA1B2C3, 0x44, 1, 8, &tail));
+    let bits = frames_bits(600, &units, 1);
+    assert_joined(ours(&msk(&bits, 600, 30.0, 0.02, 7)).into_iter());
 }
 
 #[test]

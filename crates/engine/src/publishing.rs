@@ -10,6 +10,9 @@ pub(crate) mod recording;
 pub(crate) mod spare;
 pub(crate) mod spectrum;
 
+/// How long a publisher sleeps with nothing queued. A queue that fills up wakes it sooner.
+const IDLE: Duration = Duration::from_millis(5);
+
 struct Pending<T> {
     packet: Box<T>,
     queued: u64,
@@ -108,7 +111,7 @@ impl<T: Send + 'static> Publisher<T> {
                     }
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(1));
+                std::thread::park_timeout(IDLE);
             }
         })
         .map_err(io::Error::other)?;
@@ -149,13 +152,24 @@ impl<T: Send + 'static> Publisher<T> {
             queued: self.metrics.now(),
             predecessor: self.predecessor.clone(),
         }) {
-            Ok(()) => true,
+            Ok(()) => {
+                self.wake_when_filling();
+                true
+            }
             Err(rtrb::PushError::Full(packet)) => {
                 self.metrics.pop(1);
                 self.metrics.dropped(1);
                 self.spare = Some(packet.packet);
                 false
             }
+        }
+    }
+
+    fn wake_when_filling(&self) {
+        if self.ready.slots() <= self.ready.buffer().capacity() / 2
+            && let Some(thread) = self.worker.thread()
+        {
+            thread.unpark();
         }
     }
 
@@ -288,6 +302,40 @@ mod tests {
             2
         );
         retirement.join().expect("retirement");
+    }
+
+    #[test]
+    fn an_idle_publisher_sleeps_between_polls_and_a_filling_queue_wakes_it() {
+        let polls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counted = polls.clone();
+        let started = std::time::Instant::now();
+        let mut publisher = Publisher::new(
+            "test-idle",
+            4,
+            || 0u32,
+            |_| {},
+            move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            },
+        )
+        .expect("publisher");
+        std::thread::sleep(Duration::from_millis(200));
+        let polled = polls.load(std::sync::atomic::Ordering::Relaxed);
+        let most = started.elapsed().as_millis() / IDLE.as_millis() + 2;
+        assert!(u128::from(polled) <= most, "{polled} polls, {most} at most");
+
+        let started = std::time::Instant::now();
+        for round in 0..200 {
+            for _ in 0..2 {
+                assert!(publisher.submit(|packet| *packet = round));
+            }
+            publisher.flush();
+        }
+        assert!(
+            started.elapsed() < 200 * IDLE,
+            "a filling queue waited out the sleep: {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

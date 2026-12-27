@@ -173,6 +173,14 @@ fn a_message_encoder_composes_the_filled_form_itself() {
 }
 
 #[test]
+fn a_plugin_encoder_that_claims_answers_is_listed_with_none() {
+    let claiming = MESSAGE_ENCODER.replacen('{', r#"{"answers":["probe"],"#, 1);
+    let encoder = encoder("tx-answers", &claiming);
+    assert!(encoder.descriptor().answers.is_empty());
+    assert!(encoder.exchange().is_none());
+}
+
+#[test]
 fn an_encoder_width_comes_from_the_plugin() {
     let encoder = answered("tx-width", AUDIO_ENCODER, r#"{"ok":1800.0}"#);
     let width = encoder.width_hz(&EncoderParams::bare("probe_tx"));

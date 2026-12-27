@@ -57,6 +57,10 @@ function rig(start: ChannelSettings) {
   return { sent, shown, failed, drained, edit };
 }
 
+function probe(a: number, b: number, mode: object = { type: "off" }) {
+  return paramsWith("probe", { a, b, mode });
+}
+
 describe("createChannelQueue", () => {
   it("sends the first edit straight away against the cached settings", () => {
     const { sent, shown, edit } = rig(tuned(100));
@@ -103,6 +107,41 @@ describe("createChannelQueue", () => {
     expect(sent[1]?.settings).toEqual(tuned(102));
     expect(sent[1]?.base).toEqual(tuned(100));
     await sent[1]?.ack();
+    expect(drained).toHaveBeenCalledOnce();
+  });
+
+  it("drops a refused decoder field but keeps the field edited after it", async () => {
+    const { sent, shown, edit } = rig({ ...tuned(100), params: probe(1, 1) });
+
+    edit("a", { params: probe(99, 1) });
+    edit("a", { params: probe(99, 2, { type: "on", level: 3 }) });
+    await sent[0]?.refuse();
+
+    const kept = probe(1, 2, { type: "on", level: 3 });
+    expect(sent[1]?.settings.params).toEqual(kept);
+    expect(shown.at(-1)?.params).toEqual(kept);
+  });
+
+  it("keeps a retune made after a refused decoder field", async () => {
+    const start = { ...tuned(100), params: paramsWith("probe", { a: 1 }) };
+    const { sent, edit } = rig(start);
+
+    edit("a", { params: paramsWith("probe", { a: 99 }) });
+    edit("a", { frequency_hz: 105 });
+    await sent[0]?.refuse();
+
+    expect(sent[1]?.settings).toEqual({ ...start, frequency_hz: 105 });
+  });
+
+  it("sends nothing more when the next edit only took the refused one back", async () => {
+    const { sent, shown, drained, edit } = rig(tuned(100));
+
+    edit("a", { frequency_hz: 101 });
+    edit("a", { frequency_hz: 100 });
+    await sent[0]?.refuse();
+
+    expect(sent).toHaveLength(1);
+    expect(shown.at(-1)).toEqual(tuned(100));
     expect(drained).toHaveBeenCalledOnce();
   });
 

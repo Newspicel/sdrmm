@@ -18,6 +18,17 @@ const ADMIN_ROUTES: &[(Method, &str)] = &[
     (Method::GET, "/api/diagnostics"),
 ];
 
+/// Routes that work out an answer from what they are sent and change nothing.
+const VIEWER_ROUTES: &[(Method, &str)] = &[(Method::POST, "/api/channeltypes/band")];
+
+fn listed(routes: &[(Method, &str)], method: &Method, route: Option<&str>) -> bool {
+    route.is_some_and(|path| {
+        routes
+            .iter()
+            .any(|(allowed, listed)| allowed == method && *listed == path)
+    })
+}
+
 /// The least role a request needs: reading is open to viewers, changing anything takes an
 /// operator, and access and credentials take an admin.
 pub(crate) fn needed(method: &Method, matched: Option<&MatchedPath>) -> UserRole {
@@ -25,14 +36,10 @@ pub(crate) fn needed(method: &Method, matched: Option<&MatchedPath>) -> UserRole
 }
 
 pub(super) fn route_needs(method: &Method, route: Option<&str>) -> UserRole {
-    let admin = route.is_some_and(|path| {
-        ADMIN_ROUTES
-            .iter()
-            .any(|(allowed, admin_route)| allowed == method && *admin_route == path)
-    });
-    if admin {
+    let reads = *method == Method::GET || *method == Method::HEAD;
+    if listed(ADMIN_ROUTES, method, route) {
         UserRole::Admin
-    } else if *method == Method::GET || *method == Method::HEAD {
+    } else if reads || listed(VIEWER_ROUTES, method, route) {
         UserRole::Viewer
     } else {
         UserRole::Operator

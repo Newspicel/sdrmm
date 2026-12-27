@@ -144,6 +144,7 @@ export const SAVED_RADIOS_KEY = ["get", "/api/saved-radios"] as const;
 export const RECORDINGS_KEY = ["get", "/api/recordings"] as const;
 export const AUDIO_RECORDINGS_KEY = ["get", "/api/audiorecordings"] as const;
 export const DECODER_LOG_KEY = ["get", "/api/decoderlog"] as const;
+export const DECODER_LOG_GROUPS = "groups";
 export const TEMPLATES_KEY = ["get", "/api/templates"] as const;
 export const EXAMPLES_KEY = ["get", "/api/examples"] as const;
 export const LESSONS_KEY = ["get", "/api/lessons"] as const;
@@ -956,7 +957,7 @@ export function decoderLogQuery(filter: DecoderLogFilter) {
 export function decoderLogGroupsQuery(filter: DecoderLogFilter, by: LogGroupKey) {
   const query = normalizeFilter(filter);
   return queryOptions({
-    queryKey: [...DECODER_LOG_KEY, "groups", by, query] as const,
+    queryKey: [...DECODER_LOG_KEY, DECODER_LOG_GROUPS, by, query] as const,
     queryFn: async (): Promise<DecoderLogGroupsResponse> =>
       unwrap(await client.GET("/api/decoderlog/groups/{by}", { params: { path: { by }, query } })),
   });

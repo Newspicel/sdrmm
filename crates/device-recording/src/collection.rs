@@ -1,9 +1,13 @@
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
+use arc_swap::ArcSwap;
 use num_complex::Complex;
 use sdrmm_device::{
     DeviceError, Faults, GapScope, LaneMark, RxSink, SdrDevice, Uncertainty, Worker,
@@ -11,10 +15,10 @@ use sdrmm_device::{
 };
 use sdrmm_recorder::{CollectionReader, ReadChunk, SigmfError};
 use sdrmm_wire::{
-    Capabilities, DeviceSettings, Duplex, NoiseSource, Range, StreamScope, StreamSettings,
+    Capabilities, DeviceSettings, Duplex, NoiseSource, Range, Readout, StreamScope, StreamSettings,
 };
 
-use crate::{BLOCK_SECS, DRIVER_ID};
+use crate::{BLOCK_SECS, DRIVER_ID, recorded_center};
 
 const ROOM_POLL: Duration = Duration::from_millis(1);
 
@@ -25,6 +29,8 @@ pub struct CollectionPlayback {
     playback_speed: f64,
     capabilities: Capabilities,
     settings: DeviceSettings,
+    /// The recorded center of each lane at the samples playing now, when the recording retunes.
+    playing: Option<Arc<ArcSwap<Vec<f64>>>>,
     worker: Worker,
 }
 
@@ -52,6 +58,9 @@ impl CollectionPlayback {
         Ok(Self {
             stem: stem.to_path_buf(),
             sample_rate,
+            playing: reader
+                .retunes()
+                .then(|| Arc::new(ArcSwap::from_pointee(centers.clone()))),
             centers,
             playback_speed,
             capabilities,
@@ -202,10 +211,27 @@ impl SdrDevice for CollectionPlayback {
             playback_speed: self.playback_speed,
         };
         let faults = Faults::of(&sinks);
+        let playing = self.playing.clone();
+        if let Some(playing) = &playing {
+            playing.store(Arc::new(self.centers.clone()));
+        }
         self.worker
             .start("sdrmm-collection-rx", faults, move |running| {
-                play(&stem, sinks, pace, running);
+                play(&stem, sinks, pace, playing.as_deref(), running);
             })
+    }
+
+    fn readouts(&self) -> Result<Vec<Readout>, DeviceError> {
+        let Some(playing) = &self.playing else {
+            return Ok(Vec::new());
+        };
+        Ok((0..)
+            .zip(playing.load().iter())
+            .map(|(stream, center_hz)| Readout {
+                stream: Some(stream),
+                ..recorded_center(*center_hz)
+            })
+            .collect())
     }
 
     fn rx_stop(&mut self) {
@@ -235,7 +261,13 @@ impl Pace {
     }
 }
 
-fn play(stem: &Path, mut sinks: Vec<RxSink>, pace: Pace, running: &AtomicBool) {
+fn play(
+    stem: &Path,
+    mut sinks: Vec<RxSink>,
+    pace: Pace,
+    playing: Option<&ArcSwap<Vec<f64>>>,
+    running: &AtomicBool,
+) {
     let mut reader = match CollectionReader::open(stem) {
         Ok(reader) => reader,
         Err(err) => return fail_all(&mut sinks, &err),
@@ -257,7 +289,12 @@ fn play(stem: &Path, mut sinks: Vec<RxSink>, pace: Pace, running: &AtomicBool) {
             Ok(ReadChunk::Noise { on }) => {
                 mark_all(&mut sinks, LaneMark::NoiseSource { on, in_flight: 0 });
             }
-            Ok(ReadChunk::Retuned(_)) => mark_all(&mut sinks, LaneMark::Retuned { in_flight: 0 }),
+            Ok(ReadChunk::Retuned(centers)) => {
+                if let Some(playing) = playing {
+                    playing.store(Arc::new(centers));
+                }
+                mark_all(&mut sinks, LaneMark::Retuned { in_flight: 0 });
+            }
             Ok(ReadChunk::Offsets(now)) => realign_moved(&mut sinks, &mut offsets, now),
             Ok(ReadChunk::End) => {
                 mark_all(&mut sinks, LaneMark::Ended);

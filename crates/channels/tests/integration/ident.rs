@@ -476,7 +476,7 @@ fn a_retune_discards_the_half_window_it_was_holding() {
 }
 
 #[test]
-fn one_report_costs_far_less_than_the_signal_it_describes() {
+fn a_report_comes_well_ahead_of_realtime() {
     let iq = on_air(
         &synth::dmr::transmission(&synth::dmr::Call::default(), INPUT_RATE_HZ),
         2.0,

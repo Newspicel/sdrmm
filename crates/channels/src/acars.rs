@@ -47,7 +47,11 @@ fn acars_kinds() -> Vec<KindSpec> {
     vec![crate::acars::acars_kind()]
 }
 
-use sdrmm_aviation::acars::{AcarsApp, AppDecode, block, decode, miam, reasm};
+use sdrmm_aviation::acars::{
+    AppDecode,
+    assembler::{Assembled, Assembler},
+    block, reasm,
+};
 
 use std::sync::LazyLock;
 
@@ -61,8 +65,7 @@ use sdrmm_decoder::{
 };
 
 use block::{AcarsBlock, Framed};
-use miam::FileReassembler;
-use reasm::{Reasm, Reassembler};
+use reasm::Reasm;
 
 const CHANNEL_TAPS: usize = 65;
 
@@ -79,7 +82,6 @@ const MAX_BLOCK_OCTETS: usize = 1 + 240;
 /// shows, then come two of CRC.
 const FRAME_OCTETS: usize = MAX_BLOCK_OCTETS + 3;
 const REASSEMBLY_TIMEOUT_SECS: f64 = 120.0;
-const MIAM_LABEL: &str = "MA";
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "acars".to_owned(),
@@ -190,8 +192,7 @@ struct Framer {
     /// How sure each bit of `octets` is, LSB first as sent.
     reliability: Vec<f32>,
     crc_len: usize,
-    blocks: Reassembler,
-    files: FileReassembler,
+    assembler: Assembler,
 }
 
 impl Framer {
@@ -206,8 +207,7 @@ impl Framer {
             octets: Vec::with_capacity(FRAME_OCTETS),
             reliability: Vec::with_capacity(8 * FRAME_OCTETS),
             crc_len: 0,
-            blocks: Reassembler::new(REASSEMBLY_TIMEOUT_SECS),
-            files: FileReassembler::new(),
+            assembler: Assembler::new(REASSEMBLY_TIMEOUT_SECS),
         }
     }
 
@@ -267,7 +267,7 @@ impl Framer {
                         Some(message) => out.events.push(DecoderEvent::of(&message)),
                         None => out.reject(1),
                     }
-                    out.reject(self.blocks.take_dropped() + self.files.take_dropped());
+                    out.reject(self.assembler.take_dropped());
                     self.restart();
                 }
             }
@@ -323,22 +323,11 @@ impl Framer {
     fn decode(&mut self) -> Option<AcarsMessage> {
         let parsed = self.checked()?;
         let now = self.elapsed_secs();
-        let status = self.blocks.push(&parsed.core, now);
-        let text = match &status {
-            Reasm::Complete(joined) => joined.clone(),
-            _ => parsed.core.text.clone(),
-        };
-        let tail = parsed.core.tail.as_deref().unwrap_or_default();
-        let file = (parsed.core.label == MIAM_LABEL)
-            .then(|| self.files.push(tail, &text, now))
-            .flatten();
-        let mut decoded = decode(&parsed.core.label, &text, parsed.downlink);
-        if let Some(pdu) = file {
-            decoded.app = Some(AcarsApp::miam(
-                miam::MiamFrame::SingleTransfer(pdu),
-                parsed.downlink,
-            ));
-        }
+        let Assembled {
+            status,
+            text,
+            decoded,
+        } = self.assembler.push(&parsed, now);
         message(&parsed, text, &status, &decoded)
     }
 }
@@ -379,6 +368,7 @@ fn message(
 pub(crate) mod fixture;
 #[cfg(test)]
 mod tests {
+    use sdrmm_aviation::acars::miam;
     use sdrmm_decoder::Tally;
     use sdrmm_wire::ChannelParams;
 

@@ -1,13 +1,14 @@
 use std::sync::LazyLock;
 
-use sdrmm_wire::{ChannelParams, EncoderDescriptor};
+use sdrmm_wire::{ChannelParams, EncoderDescriptor, EventKind, RadioContact};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::*;
 use crate::encoder::{
-    EncoderBase, EncoderError, EncoderParams, Modulator, NativeEncoder, NativeModulator, TxPayload,
-    encoder, encoder_refusal, encoder_registry, generic_mask, install_encoders, land_mobile_mask,
+    EncoderBase, EncoderError, EncoderParams, Exchange, Heard, Modulator, NativeEncoder,
+    NativeModulator, TxPayload, encoder, encoder_refusal, encoder_registry, generic_mask,
+    install_encoders, land_mobile_mask,
 };
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -296,6 +297,54 @@ fn every_door_of_a_native_encoder_refuses_a_value_off_its_form() {
     let fits = tone_params(20_000.0);
     assert!(encoder.open(&fits).is_ok());
     assert_eq!(encoder.width_hz(&fits).ok(), Some(20_000.0));
+}
+
+struct Echo;
+
+impl Exchange for Echo {
+    fn set(&mut self, _: &Value) -> Result<(), EncoderError> {
+        Ok(())
+    }
+
+    fn answer(&mut self, heard: &Heard<'_>) -> Result<Option<Value>, EncoderError> {
+        Ok(Some(heard.event.data()))
+    }
+
+    fn heard(&mut self, _: &Heard<'_>) -> Option<RadioContact> {
+        None
+    }
+
+    fn sent(&mut self, _: &Value, _: &str) -> Option<RadioContact> {
+        None
+    }
+}
+
+#[test]
+fn an_encoder_that_answers_lists_its_kinds_and_opens_an_exchange() {
+    let base = EncoderBase {
+        type_id: "tone",
+        name: "Tone",
+        summary: "A test tone",
+    };
+    let silent = NativeEncoder::new::<ToneModulator>(base, |p| p.width_hz);
+    assert!(silent.descriptor().answers.is_empty());
+    assert!(silent.exchange().is_none());
+
+    let probe = || vec![EventKind::named("probe")];
+    let answering =
+        NativeEncoder::new::<ToneModulator>(base, |p| p.width_hz).answers(probe, || Box::new(Echo));
+    assert_eq!(answering.descriptor().answers, probe());
+    let event = sdrmm_wire::DecoderEvent::tagged(EventKind::named("probe"), &"hello");
+    let heard = Heard {
+        event: &event,
+        at: "2026-11-07T15:00:00Z",
+        freq_hz: 14_074_000.0,
+    };
+    let mut exchange = answering.exchange().expect("an exchange");
+    assert_eq!(
+        exchange.answer(&heard).expect("answers"),
+        Some(Value::from("hello"))
+    );
 }
 
 #[test]

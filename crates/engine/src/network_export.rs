@@ -30,6 +30,7 @@ const IDLE_SLEEP: Duration = Duration::from_millis(1);
 enum FeedFault {
     Overflow = 1,
     WriterStopped = 2,
+    Lost = 3,
 }
 
 #[derive(Debug)]
@@ -87,6 +88,13 @@ impl NetworkExportShared {
 
     pub(crate) fn fail(&self, message: String) {
         let _ = self.error.set(message);
+    }
+
+    /// As [`Self::fail`], for a stream that ends here: the tap that feeds it stops too.
+    pub(crate) fn lose(&self, message: String) {
+        self.fail(message);
+        self.feed_fault
+            .store(FeedFault::Lost as u8, Ordering::Release);
     }
 
     /// A faulted feed takes no samples from any later tap, so the writer stops waiting for one.

@@ -1,4 +1,7 @@
-use super::{feeds::MAX_PASS_DEPTH, *};
+use super::{
+    paths::{MAX_PASS_DEPTH, MAX_PATHS},
+    *,
+};
 use crate::{
     CallGate, DeviceBackend, EventKind,
     array::VirtualLane,
@@ -250,9 +253,7 @@ fn a_filter_with_nothing_downstream_reaches_nothing() {
     assert!(patch.feeds("chat", "events").is_empty());
 }
 
-#[test]
-fn a_filter_chain_deeper_than_the_cap_feeds_nothing() {
-    let depth = MAX_PASS_DEPTH + 1;
+fn filter_chain(depth: usize) -> PatchGraph {
     let mut nodes = vec![channel("a", "probe_dv"), log("chat")];
     let mut edges = vec![events("a", "f0")];
     for index in 0..depth {
@@ -262,11 +263,65 @@ fn a_filter_chain_deeper_than_the_cap_feeds_nothing() {
         }
     }
     edges.push(events(&format!("f{}", depth - 1), "chat"));
-    let graph = PatchGraph { nodes, edges };
-    let patch = compiled(&graph);
-    assert!(patch.feeds("chat", "events").is_empty());
-    let shallow = sources(patch.feeds(&format!("f{}", MAX_PASS_DEPTH - 1), "events"));
-    assert_eq!(shallow.len(), 1);
+    PatchGraph { nodes, edges }
+}
+
+#[test]
+fn a_filter_chain_carries_to_the_cap_and_refuses_the_wire_past_it() {
+    let patch = compiled(&filter_chain(MAX_PASS_DEPTH));
+    assert_eq!(patch.feeds("chat", "events").len(), 1);
+
+    let long = filter_chain(MAX_PASS_DEPTH + 1);
+    let (patch, refused) = compile_draft(&long, &ResolveCtx::default());
+    let last = format!("f{MAX_PASS_DEPTH}");
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].edge.to.node, last);
+    assert_eq!(refused[0].reason, crate::Refusal::TooManyBetween.text());
+    assert!(patch.feeds(&last, "events").is_empty());
+}
+
+fn filter_layers(layers: usize, width: usize) -> PatchGraph {
+    let name = |layer: usize, at: usize| format!("f{layer}_{at}");
+    let mut nodes = vec![channel("a", "probe_dv"), log("chat")];
+    let mut edges = Vec::new();
+    for layer in 0..layers {
+        for at in 0..width {
+            let to = name(layer, at);
+            nodes.push(filter(&to, &[]));
+            if layer == 0 {
+                edges.push(events("a", &to));
+            } else {
+                edges.extend((0..width).map(|from| events(&name(layer - 1, from), &to)));
+            }
+        }
+    }
+    edges.extend((0..width).map(|at| events(&name(layers - 1, at), "chat")));
+    PatchGraph { nodes, edges }
+}
+
+#[test]
+fn layered_filters_are_refused_before_their_paths_multiply() {
+    let small = compiled(&filter_layers(3, 4));
+    assert_eq!(small.feeds("chat", "events").len(), 64);
+
+    let mut graph = filter_layers(15, 4);
+    for _ in 0..2 {
+        let (patch, refused) = compile_draft(&graph, &ResolveCtx::default());
+        assert!(!refused.is_empty());
+        assert!(
+            refused
+                .iter()
+                .all(|edge| edge.reason == crate::Refusal::TooManyBetween.text())
+        );
+        assert!(
+            patch
+                .nodes
+                .iter()
+                .flat_map(|node| &node.ports)
+                .all(|port| port.feeds.len() <= MAX_PATHS && port.reaches.len() <= MAX_PATHS)
+        );
+        graph.edges.reverse();
+    }
 }
 
 #[test]

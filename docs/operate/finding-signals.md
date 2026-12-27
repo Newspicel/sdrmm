@@ -23,6 +23,7 @@ NFM --events--> Decoder log
 
 - **Find:** **Listed** (hold first busy until 1.5 s quiet), **Strongest**, or **All** (visit every busy frequency once for **Hold**).
 - **Busy:** signal ≥ **Over noise** (default 12 dB) across channel bandwidth. **Band** scans regional channel rasters (DAB, PMR446, etc.).
+- **Channels:** add your own frequencies, one or many at once. **Bookmark group** copies a group into the list; later bookmark changes do not follow.
 - **Live:** when all targets fit in the Device window, stepping stops. Every target is measured on every frame and only the decoder retunes (**Heard** lists recent busy frequencies; click to hold until 10 s quiet).
 - **Stepping:** wider plans split into minimal passband windows. Each step flushes stale samples, measures one frame, and re-checks before holding. **Round** tracks one full pass.
 - **Skip** adds to **Lockouts**; **Priority** checks every 2 s. **Firmware sweep** (supported radios) pauses other channels and is blocked during IQ recording or export.

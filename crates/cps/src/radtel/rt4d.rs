@@ -140,7 +140,7 @@ fn read_contacts(image: &Image, codeplug: &mut Codeplug) -> SlotNames {
         let Some(mut contact) = records::contact(record) else {
             continue;
         };
-        contact.name = names.claim(&contact.name, "Contact");
+        contact.name = names.claim(&contact.name, "Contact", NAME_LEN);
         slots.remember(slot, &contact.name);
         codeplug.contacts.push(contact);
     }
@@ -154,7 +154,7 @@ fn read_group_lists(image: &Image, contacts: &SlotNames, codeplug: &mut Codeplug
         let Some(listing) = records::group_list(record) else {
             continue;
         };
-        let name = names.claim(&listing.name, "Group list");
+        let name = names.claim(&listing.name, "Group list", GROUP_LIST_NAME_LEN);
         slots.remember(slot, &name);
         codeplug.group_lists.push(sdrmm_wire::cps::GroupList {
             name,
@@ -178,7 +178,7 @@ fn read_channels(image: &Image, links: &Links, codeplug: &mut Codeplug) -> SlotN
         if let ChannelMode::Dmr(dmr) = &mut channel.mode {
             dmr.radio_id = own_id.and_then(|number| own_radio_id(codeplug, number));
         }
-        channel.name = names.claim(&channel.name, "Channel");
+        channel.name = names.claim(&channel.name, "Channel", channel::NAME_LEN);
         slots.remember(slot, &channel.name);
         codeplug.channels.push(channel);
     }
@@ -207,7 +207,7 @@ fn read_zones(image: &Image, channels: &SlotNames, codeplug: &mut Codeplug) {
             continue;
         };
         codeplug.zones.push(sdrmm_wire::cps::Zone {
-            name: names.claim(&listing.name, "Zone"),
+            name: names.claim(&listing.name, "Zone", NAME_LEN),
             channels_a: resolve(&listing.members, channels),
             channels_b: Vec::new(),
         });

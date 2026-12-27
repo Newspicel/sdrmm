@@ -27,10 +27,15 @@ pub struct WasmEncoder {
 }
 
 impl WasmEncoder {
-    /// The encoder `module` declares, if it declares one.
+    /// The encoder `module` declares, if it declares one. The ABI carries no exchange, so it
+    /// answers no decodes whatever it claims.
     #[must_use]
     pub fn of(module: &Arc<PluginModule>) -> Option<Self> {
-        let descriptor = module.manifest.encoder.clone()?;
+        let mut descriptor = module.manifest.encoder.clone()?;
+        if !descriptor.answers.is_empty() {
+            tracing::warn!(plugin = %module.name, "a plugin encoder cannot answer decodes");
+            descriptor.answers.clear();
+        }
         Some(Self {
             module: module.clone(),
             descriptor,

@@ -17,6 +17,7 @@ use crate::exit::Exit;
 mod browser;
 mod dialog;
 mod exit;
+mod instance;
 mod newer_db;
 mod paths;
 mod port;
@@ -49,6 +50,10 @@ fn run() -> Result<Exit> {
     let _library = shell::load()?;
     let data_dir = paths::data_dir()?;
     std::fs::create_dir_all(&data_dir)?;
+    let Some(instance) = instance::claim(&data_dir, instance::PATIENCE)? else {
+        shell::raise_running(&paths::cache_dir()?)?;
+        return Ok(Exit::Quit);
+    };
     let db = data_dir.join("sdrmm.db");
     if let Err(error @ sdrmm_server::StoreError::NewerSchema { .. }) =
         sdrmm_server::Store::check_schema(&db)
@@ -71,7 +76,7 @@ fn run() -> Result<Exit> {
         url,
         runtime: runtime.handle().clone(),
     };
-    let shown = shell::run(start, &paths::cache_dir()?);
+    let shown = shell::run(start, &paths::cache_dir()?, &instance);
     runtime.block_on(stopper.stop());
     engine.shutdown();
     update::install_downloaded();

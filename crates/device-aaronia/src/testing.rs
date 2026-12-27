@@ -48,6 +48,7 @@ struct State {
     sent: Vec<Sent>,
     unplugged: bool,
     busy: bool,
+    skipped_s: f64,
 }
 
 /// An RTSA API that keeps its configuration trees and packet queue in memory.
@@ -141,6 +142,11 @@ impl FakeApi {
 
     pub fn mark_busy(&self) {
         self.state().busy = true;
+    }
+
+    /// Moves the stream clock ahead, as when the host was held up.
+    pub fn skip(&self, seconds: f64) {
+        self.state().skipped_s += seconds;
     }
 
     pub fn unplug(&self) {
@@ -364,7 +370,7 @@ impl Rtsa for FakeApi {
     }
 
     fn stream_time(&self, _dev: DevHandle) -> Result<f64, DeviceError> {
-        Ok(1_000.0 + self.epoch.elapsed().as_secs_f64())
+        Ok(1_000.0 + self.epoch.elapsed().as_secs_f64() + self.state().skipped_s)
     }
 }
 

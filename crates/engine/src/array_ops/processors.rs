@@ -17,7 +17,8 @@ use crate::{
         engine_host,
     },
     lock_runtime,
-    runtime::{VirtualLaneSink, capture::RetiredLane},
+    runtime::{DeviceRuntime, VirtualLaneSink},
+    transmit::{ChannelFeeds, HeldFeeds},
 };
 
 const NO_ACTION: &str = "Not supported here";
@@ -86,6 +87,7 @@ struct Opened {
     out: LaneOut,
     sink: VirtualLaneSink,
     reopened: bool,
+    feeds: ChannelFeeds,
 }
 
 fn wired_ports(
@@ -582,7 +584,7 @@ impl Engine {
                 )
             })
             .collect();
-        let opened = self.open_lanes(spec, view.anchor, view.previous.as_ref(), &formats)?;
+        let mut opened = self.open_lanes(spec, view.anchor, view.previous.as_ref(), &formats)?;
         let needs = descriptor.needs(&params);
         let record = ProcessorRecord {
             spec: spec.clone(),
@@ -595,10 +597,13 @@ impl Engine {
             installed: true,
             error: None,
         };
-        let rebuild: Vec<(u32, u32)> = opened
-            .iter()
+        let rebuild: Vec<(u32, u32, ChannelFeeds)> = opened
+            .iter_mut()
             .filter(|lane| lane.reopened)
-            .map(|lane| (lane.out.device_set, lane.out.stream))
+            .map(|lane| {
+                let feeds = std::mem::take(&mut lane.feeds);
+                (lane.out.device_set, lane.out.stream, feeds)
+            })
             .collect();
         let kept = record.lanes.clone();
         let committed = self.commit_host(spec, built.host, opened, record);
@@ -615,8 +620,8 @@ impl Engine {
             .collect();
         match committed {
             Ok(()) => {
-                for (ds, stream) in rebuild {
-                    self.rebuild_lane_channels(ds, stream);
+                for (ds, stream, feeds) in rebuild {
+                    self.rebuild_lane_channels(ds, stream, feeds);
                 }
                 for (ds, stream) in stale {
                     self.close_lane(ds, stream);
@@ -624,10 +629,11 @@ impl Engine {
                 Ok(())
             }
             Err(error) => {
-                for lane in kept
-                    .iter()
-                    .filter(|lane| !rebuild.contains(&(lane.device_set, lane.stream)))
-                {
+                for lane in kept.iter().filter(|lane| {
+                    !rebuild
+                        .iter()
+                        .any(|(ds, stream, _)| (*ds, *stream) == (lane.device_set, lane.stream))
+                }) {
                     self.close_lane(lane.device_set, lane.stream);
                 }
                 Err(error)
@@ -696,7 +702,9 @@ impl Engine {
                         .find(|lane| lane.name == *name && lane.device_set == anchor)
                 })
                 .map(|lane| lane.stream);
-            match self.open_lane(anchor, reuse, &spec.node, name, *format) {
+            let mut feeds = HeldFeeds::default();
+            let held = Some(&mut feeds);
+            match self.swap_lane(anchor, reuse, &spec.node, name, *format, held) {
                 Ok((stream, sink)) => opened.push(Opened {
                     out: LaneOut {
                         port: *port,
@@ -707,6 +715,7 @@ impl Engine {
                     },
                     sink,
                     reopened: reuse.is_some(),
+                    feeds: feeds.split().1,
                 }),
                 Err(error) => {
                     for lane in opened.iter().filter(|lane| !lane.reopened) {
@@ -727,11 +736,12 @@ impl Engine {
         port: &str,
         format: LaneFormat,
     ) -> Result<(u32, VirtualLaneSink), EngineError> {
-        let (opened, retired) = self.swap_lane(ds, reuse, node, port, format);
-        drop(retired);
-        opened
+        self.swap_lane(ds, reuse, node, port, format, None)
     }
 
+    /// Opens a lane in place of `reuse`. `held` takes a feed for each transmitter fed from the old
+    /// lane or its channels, queued before that lane ends. A transmitter fed from the lane itself
+    /// waits on it until the new lane is listed. After a replug the runtime swap holds them.
     fn swap_lane(
         &self,
         ds: u32,
@@ -739,49 +749,72 @@ impl Engine {
         node: &str,
         port: &str,
         format: LaneFormat,
-    ) -> (
-        Result<(u32, VirtualLaneSink), EngineError>,
-        Option<RetiredLane>,
-    ) {
-        let mut inner = self.lock();
-        let Some(state) = inner.device_sets.get_mut(&ds) else {
-            return (Err(EngineError::DeviceSetNotFound(ds)), None);
-        };
-        let stream = match reuse.map_or_else(|| free_stream(state), Ok) {
-            Ok(stream) => stream,
-            Err(error) => return (Err(error), None),
-        };
-        let (retired, added) = {
-            let mut runtime = lock_runtime(&state.runtime);
-            let retired = runtime.remove_virtual_lane(stream);
-            let added =
-                runtime.add_virtual_lane(stream, format.center_hz, format.sample_rate, false);
-            (retired, added)
-        };
-        let opened = match added {
-            Ok((sink, cmd_tx)) => {
-                state.virtual_lanes.insert(
-                    stream,
-                    VirtualLaneState {
+        mut held: Option<&mut HeldFeeds>,
+    ) -> Result<(u32, VirtualLaneSink), EngineError> {
+        loop {
+            let (runtime, stream) = {
+                let inner = self.lock();
+                let state = inner
+                    .device_sets
+                    .get(&ds)
+                    .ok_or(EngineError::DeviceSetNotFound(ds))?;
+                let stream = reuse.map_or_else(|| free_stream(state), Ok)?;
+                if let Some(held) = held.as_deref_mut() {
+                    *held = inner.hold_stream_feeds(ds, stream);
+                }
+                (state.runtime.clone(), stream)
+            };
+            let (_retired, added) = {
+                let mut runtime = lock_runtime(&runtime);
+                let retired = runtime.remove_virtual_lane(stream);
+                let added =
+                    runtime.add_virtual_lane(stream, format.center_hz, format.sample_rate, false);
+                (retired, added)
+            };
+            let (sink, lane) = match added {
+                Ok((sink, cmd_tx)) => {
+                    let lane = VirtualLaneState {
                         node: node.to_owned(),
                         port: port.to_owned(),
                         center_hz: format.center_hz,
                         sample_rate: format.sample_rate,
                         cmd_tx,
-                    },
-                );
-                Ok((stream, sink))
+                    };
+                    (Ok(sink), Some(lane))
+                }
+                Err(error) => (Err(error), None),
+            };
+            if self.commit_lane(ds, stream, &runtime, lane)? {
+                return Ok((stream, sink?));
             }
-            Err(error) => {
-                state.virtual_lanes.remove(&stream);
-                Err(error.into())
-            }
-        };
-        if opened.is_ok() {
+        }
+    }
+
+    /// Lists the lane that `runtime` now carries on `stream`, or that it carries none. False when
+    /// another runtime took the radio over meanwhile: that one has yet to be given the lane.
+    fn commit_lane(
+        &self,
+        ds: u32,
+        stream: u32,
+        runtime: &Arc<DeviceRuntime>,
+        lane: Option<VirtualLaneState>,
+    ) -> Result<bool, EngineError> {
+        let mut inner = self.lock();
+        let state = inner
+            .device_sets
+            .get_mut(&ds)
+            .ok_or(EngineError::DeviceSetNotFound(ds))?;
+        if !Arc::ptr_eq(&state.runtime, runtime) {
+            return Ok(false);
+        }
+        if let Some(lane) = lane {
+            state.virtual_lanes.insert(stream, lane);
             inner.refeed_lane(ds, stream);
+        } else {
+            state.virtual_lanes.remove(&stream);
         }
         inner.revision += 1;
-        (opened, retired)
+        Ok(true)
     }
 
     pub(super) fn close_lane(&self, ds: u32, stream: u32) {
@@ -802,7 +835,7 @@ impl Engine {
                 tracing::warn!(ds, channel, %error, "a channel on a lane output did not close");
             }
         }
-        let retired = {
+        let runtime = {
             let mut inner = self.lock();
             let Some(state) = inner.device_sets.get_mut(&ds) else {
                 return;
@@ -810,18 +843,19 @@ impl Engine {
             if state.virtual_lanes.remove(&stream).is_none() {
                 return;
             }
-            let retired = lock_runtime(&state.runtime).remove_virtual_lane(stream);
+            let runtime = state.runtime.clone();
             inner.forfeit_lane_feed(ds, stream);
             inner.revision += 1;
-            retired
+            runtime
         };
+        let retired = lock_runtime(&runtime).remove_virtual_lane(stream);
         drop(retired);
         self.emit(ServerEvent::StateChanged {
             scope: StateScope::DeviceSet(ds),
         });
     }
 
-    fn rebuild_lane_channels(&self, ds: u32, stream: u32) {
+    fn rebuild_lane_channels(&self, ds: u32, stream: u32, mut feeds: ChannelFeeds) {
         let rebuilds: Vec<RebuildEntry> =
             self.lock()
                 .device_sets
@@ -843,7 +877,8 @@ impl Engine {
                 });
         let mut dead = Vec::new();
         for rebuild in rebuilds {
-            self.rebuild_channel(ds, rebuild, &mut dead, None);
+            let feed = feeds.take(rebuild.id);
+            self.rebuild_channel(ds, rebuild, &mut dead, feed);
         }
         for media in dead {
             media.shutdown();
@@ -890,19 +925,23 @@ impl Engine {
         }
     }
 
-    fn move_lane(&self, ds: u32, stream: u32, format: LaneFormat) {
-        let mut inner = self.lock();
-        let Some(state) = inner.device_sets.get_mut(&ds) else {
-            return;
+    pub(super) fn move_lane(&self, ds: u32, stream: u32, format: LaneFormat) {
+        let runtime = {
+            let mut inner = self.lock();
+            let Some(state) = inner.device_sets.get_mut(&ds) else {
+                return;
+            };
+            let Some(lane) = state.virtual_lanes.get_mut(&stream) else {
+                return;
+            };
+            lane.center_hz = format.center_hz;
+            lane.sample_rate = format.sample_rate;
+            let runtime = state.runtime.clone();
+            inner.revision += 1;
+            inner.transmitters_follow(ds);
+            runtime
         };
-        let Some(lane) = state.virtual_lanes.get_mut(&stream) else {
-            return;
-        };
-        lane.center_hz = format.center_hz;
-        lane.sample_rate = format.sample_rate;
-        lock_runtime(&state.runtime).set_virtual_meta(stream, format.center_hz, format.sample_rate);
-        inner.revision += 1;
-        inner.transmitters_follow(ds);
+        lock_runtime(&runtime).set_virtual_meta(stream, format.center_hz, format.sample_rate);
     }
 
     pub(super) fn reattach_lanes(&self, array: &str, ds: u32) {

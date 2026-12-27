@@ -13,7 +13,7 @@ use std::{
 use num_complex::Complex;
 use sdrmm_decoder::{
     AUDIO_RATE,
-    encoder::{Modulator, TxPayload},
+    encoder::{EncoderError, Modulator, TxPayload},
 };
 use tokio::sync::watch;
 
@@ -43,6 +43,14 @@ pub(super) const ONE_STREAM_ONLY: &str = "An encoder of several streams feeds a 
 
 pub(crate) enum Command {
     Payload(TxPayload),
+    /// A message whose sender waits for `answer`. Past `by` it has given up, so the message is
+    /// dropped rather than sent unasked.
+    Message {
+        payload: TxPayload,
+        by: Instant,
+        answer: mpsc::SyncSender<Result<(), EncoderError>>,
+    },
+    DropUnsent,
     Retune(Box<dyn Modulator>),
     Attach(Sink),
     Detach(SinkKind),
@@ -206,8 +214,23 @@ impl Run {
     fn obey(&mut self, command: Command, now: Instant) {
         match command {
             Command::Payload(TxPayload::Audio(pcm)) => self.hold_audio(&pcm, now),
-            Command::Payload(frame) => self.submit(frame),
-            Command::Retune(tx) => self.tx = tx,
+            Command::Payload(frame) => {
+                let _shown_as_fault = self.submit(frame);
+            }
+            Command::Message {
+                payload,
+                by,
+                answer,
+            } => {
+                if now <= by {
+                    let _sender_gone = answer.send(self.submit(payload));
+                }
+            }
+            Command::DropUnsent => self.drop_unsent(),
+            Command::Retune(tx) => {
+                self.drop_unsent();
+                self.tx = tx;
+            }
             Command::Attach(sink) => {
                 let kind = sink.kind();
                 if self.streams > 1 && kind.is_some() {
@@ -226,9 +249,19 @@ impl Run {
         }
     }
 
-    fn submit(&mut self, payload: TxPayload) {
-        let refused = self.tx.submit(payload).err();
-        self.shared.outcome(refused.map(|error| error.to_string()));
+    fn submit(&mut self, payload: TxPayload) -> Result<(), EncoderError> {
+        let taken = self.tx.submit(payload);
+        self.shared
+            .outcome(taken.as_ref().err().map(ToString::to_string));
+        taken
+    }
+
+    fn drop_unsent(&mut self) {
+        let dropped = self.tx.drop_unsent();
+        if dropped > 0 {
+            self.shared
+                .outcome(Some(format!("Unsent messages dropped: {dropped}")));
+        }
     }
 
     fn hold_audio(&mut self, pcm: &[f32], now: Instant) {
@@ -262,7 +295,7 @@ impl Run {
             self.flowing = true;
             let pcm = std::mem::take(&mut self.held_audio);
             self.voiced += pcm.len() as f64 * self.raise();
-            self.submit(TxPayload::Audio(pcm));
+            let _shown_as_fault = self.submit(TxPayload::Audio(pcm));
         }
     }
 
@@ -275,7 +308,7 @@ impl Run {
         let short = ((want as f64 - self.voiced) / self.raise()).ceil();
         if short > 0.0 {
             self.voiced += short * self.raise();
-            self.submit(TxPayload::Audio(vec![0.0; short as usize]));
+            let _shown_as_fault = self.submit(TxPayload::Audio(vec![0.0; short as usize]));
         }
     }
 

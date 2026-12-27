@@ -329,6 +329,8 @@ pub enum EngineError {
     NetworkExport(String),
     #[error("transmit: {0}")]
     Transmit(String),
+    #[error("the transmitter stayed off the air: {0}")]
+    NotRearmed(String),
     #[error("encoder {0} is not running")]
     EncoderNotRunning(String),
     #[error("scan: {0}")]
@@ -381,6 +383,7 @@ impl EngineError {
                 | Self::Recording(_)
                 | Self::NetworkExport(_)
                 | Self::Transmit(_)
+                | Self::NotRearmed(_)
                 | Self::Scan(_)
                 | Self::OtherLane
                 | Self::Locked
@@ -656,6 +659,11 @@ struct DeviceSetState {
     transmit: Option<transmit::TransmitState>,
     /// The beam of the transmit array last disarmed here, for what it measured of its chains.
     beam_left: Option<transmit::BeamView>,
+    /// Held while a transmitter opens the radio, and while the lanes of one that receives and
+    /// sends by turns restart. Never take it under the engine lock.
+    front_end: Arc<Mutex<()>>,
+    /// What the arrays on this radio have yet to hear of a move by another client.
+    arrays_owed: device_ops::Patched,
     pre_roll: Option<TimeMachineState>,
     scanners: HashMap<u32, ScannerState>,
     hunts: HashMap<u32, HuntState>,

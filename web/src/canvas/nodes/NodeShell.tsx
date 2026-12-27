@@ -39,11 +39,10 @@ import {
   nodeSize,
   PORT_STEP_PX,
   PORT_TOP_PX,
-  pin,
   portLabel,
-  unpin,
 } from "../graph";
 import { Inspect } from "../inspector";
+import { togglePin } from "../rackPin";
 import { dropNodes } from "../remove";
 import { movesCanvas, wheelStaysOnFace } from "../wheel";
 import { AudioFxInspect, audioFxOf, withAudioFxBadge } from "./AudioFx";
@@ -355,14 +354,7 @@ function FramedShell({
               aria-pressed={pinned}
               title={pinned ? "On the rack: click to take it off" : "Pin to the rack"}
               className={ICON_BTN_SM_FAINT}
-              onClick={() =>
-                now().edit((snapshot) => ({
-                  ...snapshot,
-                  rack: pinned
-                    ? unpin(snapshot.rack ?? {}, node.id)
-                    : pin(snapshot.rack ?? {}, node.id),
-                }))
-              }
+              onClick={() => togglePin(now().rack, node.id, now().edit)}
             >
               <Icon glyph={Pin} size={12} filled={pinned} />
             </Button>

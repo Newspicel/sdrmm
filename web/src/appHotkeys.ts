@@ -1,5 +1,5 @@
-import { isPinned, pin, unpin } from "./canvas/graph";
 import { nextAnalogMode, retypeNode } from "./canvas/nodes/decoderSwap";
+import { togglePin } from "./canvas/rackPin";
 import { type HotkeyActions, useHotkeys } from "./canvas/useHotkeys";
 import type { WorkspaceStore } from "./canvas/useWorkspace";
 import type { View } from "./canvas/WorkspaceBar";
@@ -96,7 +96,23 @@ export function nodeHotkeys(
   };
 }
 
+const NO_EDITS = {
+  tune: () => {},
+  cycleMode: () => {},
+  adjustSquelch: () => {},
+  toggleSquelch: () => {},
+  togglePin: () => {},
+  undo: () => {},
+  redo: () => {},
+} satisfies Partial<HotkeyActions>;
+
+/** A viewer keeps the keys that only change what this browser shows. */
+export function permittedHotkeys(actions: HotkeyActions, canEdit: boolean): HotkeyActions {
+  return canEdit ? actions : { ...actions, ...NO_EDITS };
+}
+
 export interface AppHotkeys extends NodeHotkeys {
+  canEdit: boolean;
   selected: string | null;
   setSelected: (id: string | null) => void;
   channelNodes: readonly PatchNode[];
@@ -109,7 +125,11 @@ export interface AppHotkeys extends NodeHotkeys {
 }
 
 export function useAppHotkeys(b: AppHotkeys) {
-  useHotkeys({
+  useHotkeys(permittedHotkeys(appHotkeys(b), b.canEdit));
+}
+
+function appHotkeys(b: AppHotkeys): HotkeyActions {
+  return {
     ...nodeHotkeys(b),
     stepBy: (direction) => {
       const at = TUNE_STEPS_HZ.indexOf(b.stepHz as (typeof TUNE_STEPS_HZ)[number]);
@@ -131,16 +151,9 @@ export function useAppHotkeys(b: AppHotkeys) {
     },
     selectNode: (index) => b.setSelected(b.graph.nodes[index]?.id ?? null),
     togglePin: () => {
-      const node = b.selectedNode;
-      if (node === null) {
-        return;
+      if (b.selectedNode !== null) {
+        togglePin(b.workspace.active?.snapshot.rack ?? {}, b.selectedNode.id, b.workspace.save);
       }
-      b.workspace.save((current) => ({
-        ...current,
-        rack: isPinned(current.rack ?? {}, node.id)
-          ? unpin(current.rack ?? {}, node.id)
-          : pin(current.rack ?? {}, node.id),
-      }));
     },
     toggleView: () => b.setView((current) => (current === "patch" ? "rack" : "patch")),
     toggleFull: () => {
@@ -150,5 +163,5 @@ export function useAppHotkeys(b: AppHotkeys) {
     undo: b.workspace.undo,
     redo: b.workspace.redo,
     showHelp: () => b.setShowHelp(true),
-  });
+  };
 }

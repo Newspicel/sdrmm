@@ -528,6 +528,7 @@ pub enum ArrayFailure {
     NoNoiseSource,
     NoiseShared,
     NoiseNotSeen,
+    NoiseStuck,
     NoiseClips { lane: u32 },
     LowCoherence { lane: u32, coherence: f32 },
     NoCommonSignal,
@@ -539,7 +540,7 @@ pub enum ArrayFailure {
     Busy,
 }
 
-pub const ARRAY_FAILURE_LABELS: [(&str, &str); 21] = [
+pub const ARRAY_FAILURE_LABELS: [(&str, &str); 22] = [
     ("unwired", "Wire lanes"),
     ("lane_gap", "Lane {n} unwired"),
     ("duplicate_lane", "Lane {n} twice"),
@@ -552,6 +553,7 @@ pub const ARRAY_FAILURE_LABELS: [(&str, &str); 21] = [
     ("no_noise_source", "No noise source"),
     ("noise_shared", "Noise needs all lanes"),
     ("noise_not_seen", "Noise not seen"),
+    ("noise_stuck", "Noise stays on"),
     ("noise_clips", "Noise clips, lower gain"),
     ("low_coherence", "Lane {n} weak"),
     ("no_common_signal", "No common signal"),
@@ -579,6 +581,7 @@ impl ArrayFailure {
             Self::NoNoiseSource => "no_noise_source",
             Self::NoiseShared => "noise_shared",
             Self::NoiseNotSeen => "noise_not_seen",
+            Self::NoiseStuck => "noise_stuck",
             Self::NoiseClips { .. } => "noise_clips",
             Self::LowCoherence { .. } => "low_coherence",
             Self::NoCommonSignal => "no_common_signal",

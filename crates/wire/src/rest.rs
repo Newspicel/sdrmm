@@ -507,6 +507,7 @@ pub enum ExportFormat {
     Csv,
     Json,
     Txt,
+    Adif,
 }
 
 #[derive(

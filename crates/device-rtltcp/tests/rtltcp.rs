@@ -408,3 +408,34 @@ fn a_server_that_went_quiet_is_let_go_of_before_the_next_dial() {
     }
     device.rx_stop();
 }
+
+#[test]
+fn stopping_does_not_wait_out_a_server_that_accepts_and_says_nothing() {
+    let session = rtl_tcp_session(*b"RTL0", 5, 29, FirstClient::HangsUp, Observed::default());
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let server = FakeServer::spawn(move |stream, nth| {
+        if nth == GREETED {
+            session(stream, nth);
+        } else {
+            let _ = lock(&held).recv();
+        }
+    });
+    let driver = RtlTcpDriver::new();
+    let mut device = open(&driver, &server.endpoint()).expect("opens");
+    let (sink, blocks) = blocking_sink();
+    device.rx_start(vec![sink]).expect("streams");
+    blocks.recv_timeout(DEADLINE).expect("samples arrive");
+    eventually("the redial", || {
+        (server.connections() > RECONNECTED).then_some(())
+    });
+
+    let asked = std::time::Instant::now();
+    device.rx_stop();
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "the stop waited for the greeting: {:?}",
+        asked.elapsed()
+    );
+    drop(release);
+}

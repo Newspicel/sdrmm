@@ -266,6 +266,9 @@ pub(crate) struct Remote {
     /// Whether the server was already streaming when `SDRmm` arrived, so stopping leaves the
     /// operator's own session the way they left it.
     streaming: bool,
+    /// Whether another client steers the receiver, so what `SDRmm` last held may be stale and
+    /// is not sent again when the stream is only started again.
+    pub(crate) theirs: bool,
 }
 
 impl Remote {
@@ -290,7 +293,17 @@ impl Remote {
             profile: None,
             recording: None,
             streaming: snapshot.boolean(Property::Started).unwrap_or(false),
+            theirs: false,
         }
+    }
+
+    /// Takes over where another client put the receiver, which the server knows already.
+    pub(crate) fn follow(&mut self, moved: &DeviceSettings) {
+        if let Some(hz) = moved.center_hz {
+            self.center_hz = Some(hz.round() as u64);
+        }
+        self.sample_rate = moved.sample_rate.or(self.sample_rate);
+        self.theirs = true;
     }
 
     /// Everything the server has to be told again on a connection that replaced a lost one.
@@ -326,7 +339,11 @@ impl Remote {
 
     /// Turns the IQ on, and switches off the streams `SDRmm` has nowhere to put.
     pub(crate) fn start(&self) -> Vec<Command> {
-        let mut batch = self.replay();
+        let mut batch = if self.theirs {
+            Vec::new()
+        } else {
+            self.replay()
+        };
         batch.push(Command::Emit(Event::AudioStreamEnable, flag(false)));
         batch.push(Command::Emit(Event::SpectrumEnable, flag(false)));
         batch.push(Command::Emit(Event::DeviceStreamEnable, flag(true)));

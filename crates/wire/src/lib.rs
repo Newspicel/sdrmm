@@ -138,10 +138,10 @@ pub use decode::{
     FeedSpec, FrameSync, HzRange, IdentFeatures, IdentReport, IdentSignal, KindCodec, KindSet,
     KindSpec, KindView, LAND_MOBILE, Lifetime, MAX_AIRTIME_MARGIN_DB, MAX_NAVAID_REPORT_MS,
     MAX_VOICE_KEY_DIGITS, MAX_VOICE_KEYS, MIN_AIRTIME_MARGIN_DB, MIN_NAVAID_REPORT_MS, Modulation,
-    NO_CHANNEL, PagerPayload, ProtocolMatch, Sideband, SignalMeasure, SignalSignature, SignalTrial,
-    SiteNaming, SortKey, Symbol, SyncPulse, ToneSquelchStatus, Vendor, VoiceKey, airtime_form,
-    catalog, check_airtime_margin, default_navaid_report_ms, default_pager_bandwidth_hz,
-    install_catalog, modulation_label, platform_kinds,
+    NO_CHANNEL, PagerPayload, ProtocolMatch, RadioContact, Sideband, SignalMeasure,
+    SignalSignature, SignalTrial, SiteNaming, SortKey, Symbol, SyncPulse, ToneSquelchStatus,
+    Vendor, VoiceKey, airtime_form, catalog, check_airtime_margin, default_navaid_report_ms,
+    default_pager_bandwidth_hz, install_catalog, modulation_label, platform_kinds,
 };
 pub use device::{
     Agc, AgcGain, AgcReach, AgcSetting, ArgumentInfo, ArgumentOption, ArgumentType, BackendReach,

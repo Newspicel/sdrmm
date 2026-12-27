@@ -2419,6 +2419,9 @@ export interface components {
             kind: "noise_not_seen";
         } | {
             /** @enum {string} */
+            kind: "noise_stuck";
+        } | {
+            /** @enum {string} */
             kind: "noise_clips";
             /** Format: int32 */
             lane: number;
@@ -3048,7 +3051,7 @@ export interface components {
             tx_streams?: number;
         };
         /** @enum {string} */
-        Capability: "log" | "station" | "geo" | "bearing" | "spot" | "voice" | "duration" | "text" | "picture" | "clip" | "track";
+        Capability: "log" | "station" | "geo" | "bearing" | "spot" | "voice" | "duration" | "text" | "picture" | "clip" | "track" | "exchange";
         CapturedImage: {
             at: string;
             /** Format: int32 */
@@ -4146,6 +4149,8 @@ export interface components {
         };
         /** @description One mode the server can transmit, built in or loaded as a plugin. */
         EncoderDescriptor: {
+            /** @description The event kinds it answers with a filled message. Only a message encoder has any. */
+            answers?: components["schemas"]["EventKind"][];
             /**
              * Format: double
              * @description The width the signal stays inside at the default settings.
@@ -4364,7 +4369,7 @@ export interface components {
             examples: components["schemas"]["ExampleInfo"][];
         };
         /** @enum {string} */
-        ExportFormat: "csv" | "json" | "txt";
+        ExportFormat: "csv" | "json" | "txt" | "adif";
         ExtraSetting: {
             default: boolean;
             group?: string | null;
@@ -5545,6 +5550,15 @@ export interface components {
             result: "sent";
         } | {
             /** @enum {string} */
+            result: "answered";
+            /** @description The filled message, None once nothing is left to send. */
+            with: {
+                message?: {
+                    [key: string]: unknown;
+                } | null;
+            };
+        } | {
+            /** @enum {string} */
             result: "processed";
         } | {
             /** @enum {string} */
@@ -5591,6 +5605,11 @@ export interface components {
             /** @enum {string} */
             action: "send";
             with: components["schemas"]["EncoderMessage"];
+        } | {
+            /** @enum {string} */
+            action: "answer";
+            /** @description Fills an encoder's message with the reply to a decode on its events wire. Sends nothing. */
+            with: components["schemas"]["DecodedRecord"];
         } | {
             /** @enum {string} */
             action: "processor";

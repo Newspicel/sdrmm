@@ -1,9 +1,9 @@
 use std::{
-    collections::HashMap,
-    sync::{Arc, mpsc},
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex, mpsc},
 };
 
-use sdrmm_device::{Latency, Supervised};
+use sdrmm_device::{Latency, Supervised, lock};
 
 use sdrmm_wire::{
     DeviceSetStatus, Direction, ServerEvent, StateScope, TransmitArrayParams, TransmitPhase,
@@ -37,6 +37,17 @@ pub enum TransmitSource {
     Lane { device_set: u32, stream: u32 },
     /// One channel's filtered baseband, as its decoder sees it.
     Channel { device_set: u32, channel: u32 },
+}
+
+impl TransmitSource {
+    /// The encoder node it is fed by, if one feeds it.
+    #[must_use]
+    pub fn encoder(&self) -> Option<&str> {
+        match self {
+            Self::Encoded { node, .. } => Some(node),
+            Self::Lane { .. } | Self::Channel { .. } => None,
+        }
+    }
 }
 
 /// The transmit array a transmitter sends through.
@@ -319,6 +330,14 @@ impl DeviceSetState {
     }
 }
 
+/// Why a transmitter arms, which decides whether it still may.
+enum Asked<'a> {
+    Now,
+    InPlaceOf(&'a TransmitRequest),
+    /// The paused arming that comes back.
+    Back(u64),
+}
+
 struct Plan {
     radio: Band,
     source: Planned,
@@ -327,6 +346,8 @@ struct Plan {
     beam: Arc<BeamShared>,
     runtime: Arc<crate::runtime::DeviceRuntime>,
     uplink: Option<UplinkSteer>,
+    /// No armed transmitter carries its encoder yet.
+    first: bool,
 }
 
 impl Plan {
@@ -350,8 +371,14 @@ enum Planned {
     Feed { from: FeedFrom, band: Band },
 }
 
+const NO_ARRAY: &str = "the transmitter sends through no array";
+
 fn refused(reason: impl Into<String>) -> EngineError {
     EngineError::Transmit(reason.into())
+}
+
+fn idle_status(request: &TransmitRequest) -> TransmitStatus {
+    TxShared::default().status(&request.node, &request.settings)
 }
 
 fn radio_band(state: &DeviceSetState, stream: u32) -> Band {
@@ -399,10 +426,40 @@ impl Inner {
             .ok_or_else(|| refused("the transmitter is not armed"))
     }
 
+    /// The request the transmitter of `node` comes back to `ds` with after a restart.
+    fn paused(&mut self, ds: u32, node: &str) -> Option<&mut TransmitRequest> {
+        self.armings
+            .paused_on(ds)
+            .filter(|request| request.node == node)
+    }
+
+    fn wants(&self, ds: u32, asked: &Asked<'_>) -> bool {
+        match *asked {
+            Asked::Now => true,
+            Asked::InPlaceOf(held) => self.carries(ds, held),
+            Asked::Back(paused) => self.armings.resumes(paused) && !self.transmits(ds),
+        }
+    }
+
     /// Whether `ds` carries the transmitter just as `request` asked for it.
     fn carries(&self, ds: u32, request: &TransmitRequest) -> bool {
         self.transmitter(ds, &request.node)
             .is_ok_and(|held| held.request == *request)
+    }
+
+    fn transmits(&self, ds: u32) -> bool {
+        self.device_sets
+            .get(&ds)
+            .is_some_and(|state| state.transmit.is_some())
+    }
+
+    /// Whether a transmitter fed by the encoder `node` is armed, or comes back after a restart.
+    fn airs(&self, node: &str) -> bool {
+        self.device_sets
+            .values()
+            .filter_map(|state| Some(&state.transmit.as_ref()?.request))
+            .chain(self.armings.all_paused().map(|(_, request)| request))
+            .any(|request| request.source.encoder() == Some(node))
     }
 
     /// Whether `ds` still takes a transmitter that was planned for it, fed from `from`.
@@ -538,6 +595,10 @@ impl Inner {
             beam,
             runtime: state.runtime.clone(),
             uplink: self.uplinks.get(&request.node).copied(),
+            first: request
+                .source
+                .encoder()
+                .is_some_and(|node| !self.airs(node)),
         })
     }
 
@@ -563,11 +624,20 @@ impl Inner {
     /// A new feed for every transmitter fed from `ds`, queued while the runtime that writes the
     /// current ones still runs.
     pub(crate) fn hold_feeds(&self, ds: u32) -> HeldFeeds {
+        self.hold_feeds_where(|from| from.device_set == ds)
+    }
+
+    /// As [`Inner::hold_feeds`], for stream `stream` of `ds` and the channels on it alone.
+    pub(crate) fn hold_stream_feeds(&self, ds: u32, stream: u32) -> HeldFeeds {
+        self.hold_feeds_where(|from| from.device_set == ds && from.stream == stream)
+    }
+
+    fn hold_feeds_where(&self, wanted: impl Fn(FeedFrom) -> bool) -> HeldFeeds {
         let feeds = self
             .device_sets
             .values()
             .filter_map(|state| state.transmit.as_ref()?.feed.as_ref())
-            .filter(|fed| fed.from.device_set == ds)
+            .filter(|fed| wanted(fed.from))
             .filter_map(|fed| {
                 fed.feeder
                     .tap(fed.band.sample_rate)
@@ -794,26 +864,104 @@ impl Engine {
         ds: u32,
         request: &TransmitRequest,
     ) -> Result<TransmitStatus, EngineError> {
-        self.arm(ds, request, None)?
+        self.arm(ds, request, &Asked::Now)?
             .ok_or_else(|| refused("disarmed while it armed"))
     }
 
-    /// Arms `request` in place of `held`, or gives None when `held` is off the air by then.
+    /// Arms `request` in place of `held`, or gives None when `held` is off the air by then. One
+    /// that is off only while its radio restarts comes back as `request`.
     pub fn rearm_transmitter(
         &self,
         ds: u32,
         held: &TransmitRequest,
         request: &TransmitRequest,
     ) -> Result<Option<TransmitStatus>, EngineError> {
-        self.arm(ds, request, Some(held))
+        if let Some(problem) = request.settings.problem() {
+            return Err(refused(problem));
+        }
+        if let Some(paused) = self.lock().paused(ds, &held.node) {
+            if paused == held {
+                *paused = request.clone();
+            }
+            return Ok(None);
+        }
+        self.arm(ds, request, &Asked::InPlaceOf(held))
     }
 
-    /// Arms `request`, only in place of `held` where given. None once it was called off.
+    /// Runs `change` with the radio's transmitter off the air, then arms it again unless it was
+    /// disarmed or replaced meanwhile. No other transmitter opens the radio during `change`.
+    pub(crate) fn off_air(
+        &self,
+        ds: u32,
+        change: impl FnOnce() -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let front_end = self.front_end_of(ds)?;
+        let (paused, changed) = {
+            let _turn = lock(&front_end);
+            let paused = self.pause_transmitter(ds);
+            if paused.is_some() {
+                self.halt_transmitter(ds);
+            }
+            (paused, change())
+        };
+        let Some(paused) = paused else {
+            return changed;
+        };
+        if changed.is_err() {
+            self.lock().armings.end(paused);
+            return changed;
+        }
+        self.bring_back(ds, paused)
+            .map_err(|error| EngineError::NotRearmed(error.to_string()))
+    }
+
+    fn pause_transmitter(&self, ds: u32) -> Option<u64> {
+        let mut inner = self.lock();
+        let request = inner
+            .device_sets
+            .get(&ds)?
+            .transmit
+            .as_ref()?
+            .request
+            .clone();
+        Some(inner.armings.pause(ds, request))
+    }
+
+    /// Arms paused transmitter `paused` as it is wanted by now. What is asked of it while it
+    /// arms takes its place after.
+    fn bring_back(&self, ds: u32, paused: u64) -> Result<(), EngineError> {
+        let Some(request) = self.lock().armings.paused(paused).cloned() else {
+            return Ok(());
+        };
+        let armed = self.arm(ds, &request, &Asked::Back(paused));
+        let wanted = {
+            let mut inner = self.lock();
+            let wanted = inner.armings.paused(paused).cloned();
+            inner.armings.end(paused);
+            wanted
+        };
+        if armed?.is_some()
+            && let Some(newer) = wanted.filter(|newer| *newer != request)
+        {
+            self.rearm_transmitter(ds, &request, &newer)?;
+        }
+        Ok(())
+    }
+
+    fn front_end_of(&self, ds: u32) -> Result<Arc<Mutex<()>>, EngineError> {
+        self.lock()
+            .device_sets
+            .get(&ds)
+            .map(|state| state.front_end.clone())
+            .ok_or(EngineError::DeviceSetNotFound(ds))
+    }
+
+    /// Arms `request` if what `asked` for it still holds. None once it was called off.
     fn arm(
         &self,
         ds: u32,
         request: &TransmitRequest,
-        held: Option<&TransmitRequest>,
+        asked: &Asked<'_>,
     ) -> Result<Option<TransmitStatus>, EngineError> {
         if let Some(problem) = request.settings.problem() {
             return Err(refused(problem));
@@ -827,7 +975,7 @@ impl Engine {
             if inner.armings.closed() {
                 return Err(refused("SDRmm is stopping"));
             }
-            if held.is_some_and(|held| !inner.carries(ds, held)) {
+            if !inner.wants(ds, asked) {
                 return Ok(None);
             }
             let plan = inner.plan(ds, request, encoded)?;
@@ -859,9 +1007,17 @@ impl Engine {
         steer: Option<Arc<crate::array::SteerMailbox>>,
     ) -> Result<Option<TransmitStatus>, EngineError> {
         let planned = plan.uplink;
+        let first = plan.first;
         self.halt_transmitter(ds);
         self.settle_tuning_for(ds, plan.sent_span(ds, &request.settings));
-        plan.radio = radio_band(self.lock().running(ds)?, 0);
+        let front_end = self.front_end_of(ds)?;
+        let _turn = lock(&front_end);
+        {
+            let inner = self.lock();
+            let radio = inner.running(ds)?;
+            plan.radio = radio_band(radio, 0);
+            plan.runtime = radio.runtime.clone();
+        }
         let Started {
             mut state,
             tap,
@@ -879,7 +1035,7 @@ impl Engine {
             };
         }
         if let Some((node, air)) = air
-            && let Err(error) = self.encoders().attach_air(&node, air)
+            && let Err(error) = self.encoders().attach_air(&node, air, first)
         {
             drop(inner);
             state.halt();
@@ -980,6 +1136,10 @@ impl Engine {
             return Err(refused(problem));
         }
         let mut inner = self.lock();
+        if let Some(paused) = inner.paused(ds, node) {
+            paused.settings = settings;
+            return Ok(idle_status(paused));
+        }
         inner.transmitter(ds, node)?;
         let Some(transmit) = inner
             .device_sets
@@ -1051,6 +1211,14 @@ impl Engine {
         params: TransmitArrayParams,
     ) -> Result<TransmitStatus, EngineError> {
         let mut inner = self.lock();
+        if let Some(paused) = inner.paused(ds, node) {
+            let Some(array) = &mut paused.array else {
+                return Err(refused(NO_ARRAY));
+            };
+            BeamAim::of(&params, paused.lanes.len())?;
+            array.params = params;
+            return Ok(idle_status(paused));
+        }
         inner.transmitter(ds, node)?;
         let Some(transmit) = inner
             .device_sets
@@ -1060,7 +1228,7 @@ impl Engine {
             return Err(refused("the transmitter is not armed"));
         };
         let (Some(array), Some(view)) = (&mut transmit.request.array, &mut transmit.beam) else {
-            return Err(refused("the transmitter sends through no array"));
+            return Err(refused(NO_ARRAY));
         };
         let aim = BeamAim::of(&params, transmit.request.lanes.len())?;
         view.follow(&aim);
@@ -1115,13 +1283,20 @@ impl Engine {
         radios
     }
 
-    /// Every armed transmitter with the radio it drives, as it was asked for.
+    /// Every armed transmitter with the radio it drives, as it was asked for. One off the air
+    /// only while its radio restarts counts as armed.
     #[must_use]
     pub fn transmitters(&self) -> Vec<(u32, TransmitRequest)> {
-        self.lock()
+        let inner = self.lock();
+        let installed = inner
             .device_sets
             .iter()
-            .filter_map(|(ds, state)| Some((*ds, state.transmit.as_ref()?.request.clone())))
+            .filter_map(|(ds, state)| Some((*ds, &state.transmit.as_ref()?.request)));
+        let mut armed: BTreeMap<u32, &TransmitRequest> = installed.collect();
+        armed.extend(inner.armings.all_paused());
+        armed
+            .into_iter()
+            .map(|(ds, request)| (ds, request.clone()))
             .collect()
     }
 }

@@ -13108,7 +13108,7 @@
       "name": "DECT",
       "summary": "DECT cordless phone survey and voice",
       "family": "utility",
-      "verification": "own_modulator",
+      "verification": "on_air",
       "bandwidth_hz": 1728000.0,
       "band": {
         "low_hz": -864000.0,

@@ -47,10 +47,8 @@ import {
   naturalSize,
   nodeOf,
   patchNode,
-  pin,
   removeEdge,
   sameGraph,
-  unpin,
 } from "./graph";
 import { useGridStep } from "./grid";
 import { useConnections, useGraphChanges } from "./handlers";
@@ -60,6 +58,7 @@ import { flowTypeOf, NODE_TYPES } from "./nodes";
 import { ReplaceDecoder } from "./nodes/ReplaceDecoder";
 import { PeerLayer } from "./PeerLayer";
 import { PanelSlide } from "./placement";
+import { togglePin } from "./rackPin";
 import { focusNode } from "./selection";
 import { isTyping } from "./useHotkeys";
 
@@ -201,6 +200,7 @@ export function Canvas() {
           commitGeometry(dragged.map((node) => node.id));
         }}
         nodesDraggable={canEdit}
+        disableKeyboardA11y
         nodesConnectable={canEdit}
         onConnect={onConnect}
         onConnectStart={onConnectStart}
@@ -493,10 +493,7 @@ function ContextMenu({
     );
     items.push(
       item(pinned ? "Unpin from the rack" : "Pin to the rack", () =>
-        workspace.edit((snapshot) => ({
-          ...snapshot,
-          rack: pinned ? unpin(snapshot.rack ?? {}, node.id) : pin(snapshot.rack ?? {}, node.id),
-        })),
+        togglePin(workspace.rack, node.id, workspace.edit),
       ),
     );
     if (node.size != null && isResizable(node)) {

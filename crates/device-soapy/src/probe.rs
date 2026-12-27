@@ -26,7 +26,11 @@ const FARM_PREFIX: &str = "sdrmm-soapy-";
 const ROOT_ENV: &str = "SOAPY_SDR_ROOT";
 const PLUGIN_PATH_ENV: &str = "SOAPY_SDR_PLUGIN_PATH";
 
-static MODULES: OnceLock<Option<PathBuf>> = OnceLock::new();
+/// Drivers whose device search reaches onto the network.
+const NETWORK_DRIVERS: [&str; 2] = ["remote", "uhd"];
+
+static LOCAL_MODULES: OnceLock<Option<PathBuf>> = OnceLock::new();
+static ALL_MODULES: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 fn module_driver(module: &Path) -> Option<String> {
     let name = module.file_name()?.to_str()?.to_ascii_lowercase();
@@ -86,20 +90,26 @@ fn link(module: &Path, at: &Path) -> std::io::Result<()> {
     std::fs::copy(module, at).map(|_| ())
 }
 
-pub(crate) fn allowed_modules(hidden: &[String]) -> Option<&'static Path> {
-    MODULES
+/// The module folder a search of `scope` loads from, or nothing when it may load all of them.
+pub(crate) fn allowed_modules(hidden: &[String], scope: Scope) -> Option<&'static Path> {
+    let folder = match scope {
+        Scope::Fast => &LOCAL_MODULES,
+        Scope::Deep => &ALL_MODULES,
+    };
+    folder
         .get_or_init(|| {
+            let hidden = scope.hides(hidden);
             let modules: Vec<PathBuf> = crate::soapy::list_modules()
                 .into_iter()
                 .map(PathBuf::from)
                 .collect();
             let farm = farm_path().and_then(|dir| {
-                link_allowed(&modules, hidden, &dir).map(|linked| linked.then_some(dir))
+                link_allowed(&modules, &hidden, &dir).map(|linked| linked.then_some(dir))
             });
             match farm {
                 Ok(dir) => dir,
                 Err(error) => {
-                    tracing::warn!(%error, "soapy probe: native radios stay visible to SoapySDR modules");
+                    tracing::warn!(%error, ?scope, "soapy probe: no SoapySDR module could be hidden");
                     None
                 }
             }
@@ -120,7 +130,6 @@ pub fn enable_isolated_probes() {
     if args.next().is_none_or(|flag| flag != PROBE_FLAG) {
         return;
     }
-    let _scope = Scope::from_arg(args.next().unwrap_or_default().to_string_lossy().as_ref());
     let filter = args
         .next()
         .unwrap_or_default()
@@ -139,19 +148,14 @@ pub(crate) enum Scope {
 }
 
 impl Scope {
-    const fn as_arg(self) -> &'static str {
-        match self {
-            Self::Fast => "fast",
-            Self::Deep => "deep",
-        }
-    }
-
-    fn from_arg(arg: &str) -> Self {
-        if arg == Self::Deep.as_arg() {
-            Self::Deep
-        } else {
-            Self::Fast
-        }
+    /// `hidden` and what else a search of this scope leaves out.
+    fn hides(self, hidden: &[String]) -> Vec<String> {
+        let network: &[&str] = match self {
+            Self::Fast => &NETWORK_DRIVERS,
+            Self::Deep => &[],
+        };
+        let network = network.iter().map(|driver| (*driver).to_owned());
+        hidden.iter().cloned().chain(network).collect()
     }
 }
 
@@ -208,14 +212,10 @@ impl Found {
 /// Searches for devices matching `filter`, out of process where the running executable supports it.
 ///
 /// A process that enumerates in-process cannot choose which modules are loaded: the first search
-/// loads them all, so there `scope` has nothing left to decide.
-pub(crate) fn devices(
-    filter: &str,
-    scope: Scope,
-    modules: Option<&Path>,
-) -> Result<Vec<Found>, DeviceError> {
+/// loads them all, so there `modules` has nothing left to decide.
+pub(crate) fn devices(filter: &str, modules: Option<&Path>) -> Result<Vec<Found>, DeviceError> {
     if isolated() {
-        return spawn(filter, scope, modules);
+        return spawn(filter, modules);
     }
     Ok(crate::enumerate_serialized(filter)
         .map_err(|error| DeviceError::Io(format!("soapy enumerate: {error}")))?
@@ -224,28 +224,23 @@ pub(crate) fn devices(
         .collect())
 }
 
-fn spawn(filter: &str, scope: Scope, modules: Option<&Path>) -> Result<Vec<Found>, DeviceError> {
+fn spawn(filter: &str, modules: Option<&Path>) -> Result<Vec<Found>, DeviceError> {
     let exe = std::env::current_exe().map_err(|error| {
         DeviceError::Io(format!(
             "soapy probe: cannot locate this executable: {error}"
         ))
     })?;
-    run(&exe, filter, scope, modules, TIMEOUT)
+    run(&exe, filter, modules, TIMEOUT)
 }
 
 fn run(
     exe: &std::path::Path,
     filter: &str,
-    scope: Scope,
     modules: Option<&Path>,
     timeout: Duration,
 ) -> Result<Vec<Found>, DeviceError> {
     let mut command = Command::new(exe);
-    command
-        .arg(PROBE_FLAG)
-        .arg(scope.as_arg())
-        .arg(filter)
-        .env(CHILD_MARKER, "1");
+    command.arg(PROBE_FLAG).arg(filter).env(CHILD_MARKER, "1");
     if let Some(dir) = modules {
         command
             .env(ROOT_ENV, dir.join("root"))
@@ -356,35 +351,43 @@ mod tests {
 
     #[test]
     fn natively_handled_modules_are_left_out_of_the_probe() {
-        let installed = tempfile::tempdir().expect("tempdir");
-        let modules: Vec<PathBuf> = [
+        let installed = installed(&[
             "librtlsdrSupport.so",
             "libairspySupport.so",
             "libuhdSupport.so",
-        ]
-        .iter()
-        .map(|name| {
-            let path = installed.path().join(name);
-            std::fs::write(&path, b"").expect("module");
-            path
-        })
-        .collect();
+        ]);
+        let hidden = ["rtlsdr".to_owned(), "airspyhf".to_owned()];
+        assert_eq!(
+            loaded(&installed, &hidden),
+            ["libairspySupport.so", "libuhdSupport.so"]
+        );
+    }
+
+    fn installed(names: &[&str]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for name in names {
+            std::fs::write(dir.path().join(name), b"").expect("module");
+        }
+        dir
+    }
+
+    fn files_in(dir: &Path) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+            .expect("dir")
+            .map(|entry| entry.expect("entry").path())
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn loaded(installed: &tempfile::TempDir, hidden: &[String]) -> Vec<String> {
         let probe = tempfile::tempdir().expect("tempdir");
         let dir = probe.path().join("modules");
-        let hidden = vec!["rtlsdr".to_owned(), "airspyhf".to_owned()];
-        assert!(link_allowed(&modules, &hidden, &dir).expect("link"));
-        let mut kept: Vec<String> = std::fs::read_dir(&dir)
-            .expect("dir")
-            .map(|entry| {
-                entry
-                    .expect("entry")
-                    .file_name()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        kept.sort();
-        assert_eq!(kept, ["libairspySupport.so", "libuhdSupport.so"]);
+        assert!(link_allowed(&files_in(installed.path()), hidden, &dir).expect("link"));
+        files_in(&dir)
+            .iter()
+            .filter_map(|module| Some(module.file_name()?.to_string_lossy().into_owned()))
+            .collect()
     }
 
     #[test]
@@ -422,7 +425,7 @@ mod tests {
         let (dir, path) = helper("sleep 30 &\necho $! > \"$0.pid\"\necho '[]'");
         let _grandchild = Reaped(dir.path().join("helper.pid"));
         let start = Instant::now();
-        let error = run(&path, "", Scope::Fast, None, Duration::from_millis(200))
+        let error = run(&path, "", None, Duration::from_millis(200))
             .expect_err("the reply never arrives whole");
         assert!(error.to_string().contains("still held"), "{error}");
         assert!(
@@ -449,32 +452,37 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_survives_the_trip_to_the_helper_and_back() {
-        for scope in [Scope::Fast, Scope::Deep] {
-            assert_eq!(Scope::from_arg(scope.as_arg()), scope);
-        }
-    }
-
-    #[test]
-    fn a_helper_asked_for_nothing_in_particular_searches_only_this_machine() {
-        assert_eq!(Scope::from_arg(""), Scope::Fast);
-        assert_eq!(Scope::from_arg("everything"), Scope::Fast);
+    fn a_fast_search_loads_no_module_that_reaches_the_network() {
+        let installed = installed(&[
+            "libairspySupport.so",
+            "libremoteSupport.so",
+            "librtlsdrSupport.so",
+            "libuhdSupport.so",
+        ]);
+        let native = ["rtlsdr".to_owned()];
+        assert_eq!(
+            loaded(&installed, &Scope::Fast.hides(&native)),
+            ["libairspySupport.so"]
+        );
+        assert_eq!(
+            loaded(&installed, &Scope::Deep.hides(&native)),
+            [
+                "libairspySupport.so",
+                "libremoteSupport.so",
+                "libuhdSupport.so"
+            ]
+        );
     }
 
     #[cfg(unix)]
     #[test]
-    fn the_helper_is_told_which_scope_to_search() {
-        let (_dir, path) = helper("echo \"$2 $3\" >&2\nexit 1");
-        let error = run(
-            &path,
-            "driver=remote",
-            Scope::Deep,
-            None,
-            Duration::from_secs(5),
-        )
-        .expect_err("this helper answers with its arguments and fails");
+    fn the_helper_is_told_what_to_search_for() {
+        let (_dir, path) = helper("echo \"$1 $2\" >&2\nexit 1");
+        let error = run(&path, "driver=remote", None, Duration::from_secs(5))
+            .expect_err("this helper answers with its arguments and fails");
         let message = error.to_string();
-        assert!(message.contains("deep driver=remote"), "{message}");
+        let asked = format!("{PROBE_FLAG} driver=remote");
+        assert!(message.contains(&asked), "{message}");
     }
 
     #[test]
@@ -531,7 +539,7 @@ mod tests {
         }])
         .expect("encode");
         let (_dir, path) = helper(&format!("echo '{reply}'"));
-        let found = run(&path, "", Scope::Fast, None, Duration::from_secs(5)).expect("probe");
+        let found = run(&path, "", None, Duration::from_secs(5)).expect("probe");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].info.key, "00000001");
         assert_eq!(found[0].args, "driver=rtlsdr, serial=00000001");
@@ -554,8 +562,7 @@ mod tests {
     #[test]
     fn a_helper_killed_by_a_vendor_driver_reports_instead_of_taking_us_with_it() {
         let (_dir, path) = helper("echo 'rtlsdr open failed' >&2\nkill -SEGV $$");
-        let error =
-            run(&path, "", Scope::Fast, None, Duration::from_secs(5)).expect_err("probe must fail");
+        let error = run(&path, "", None, Duration::from_secs(5)).expect_err("probe must fail");
         let message = error.to_string();
         assert!(message.contains("probe helper failed"), "{message}");
         assert!(message.contains("rtlsdr open failed"), "{message}");
@@ -566,8 +573,7 @@ mod tests {
     fn a_wedged_helper_is_killed_and_reported() {
         let (_dir, path) = helper("exec sleep 30");
         let start = Instant::now();
-        let error = run(&path, "", Scope::Fast, None, Duration::from_millis(200))
-            .expect_err("probe must fail");
+        let error = run(&path, "", None, Duration::from_millis(200)).expect_err("probe must fail");
         assert!(error.to_string().contains("timed out"), "{error}");
         assert!(
             start.elapsed() < Duration::from_secs(5),
@@ -579,8 +585,7 @@ mod tests {
     #[test]
     fn a_helper_that_answers_with_noise_is_an_error_not_a_panic() {
         let (_dir, path) = helper("echo not-json");
-        let error =
-            run(&path, "", Scope::Fast, None, Duration::from_secs(5)).expect_err("probe must fail");
+        let error = run(&path, "", None, Duration::from_secs(5)).expect_err("probe must fail");
         assert!(error.to_string().contains("unreadable reply"), "{error}");
     }
 

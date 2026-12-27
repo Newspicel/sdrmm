@@ -115,6 +115,26 @@ export function button(container: HTMLElement, label: string): HTMLButtonElement
   return only;
 }
 
+/** The one input whose accessible label is `label`. */
+export function input(container: HTMLElement, label: string): HTMLInputElement {
+  const found = [...container.querySelectorAll("input")].filter(
+    (candidate) => candidate.getAttribute("aria-label") === label,
+  );
+  const [only, ...rest] = found;
+  if (only === undefined || rest.length > 0) {
+    throw new Error(`expected one "${label}" input, found ${found.length}`);
+  }
+  return only;
+}
+
+/** Sets the value the way a browser does, past React's own tracking of it. */
+export async function type(field: HTMLInputElement, text: string): Promise<void> {
+  await update(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, text);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
 export async function click(element: HTMLElement): Promise<void> {
   await update(() => element.click());
 }

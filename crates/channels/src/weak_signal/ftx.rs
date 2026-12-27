@@ -1,5 +1,6 @@
 mod encoder;
 mod engine;
+mod exchange;
 mod expect;
 mod ldpc;
 pub(crate) mod message;

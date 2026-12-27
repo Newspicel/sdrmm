@@ -11,6 +11,8 @@ export interface AudioDevices {
   readonly named: boolean;
 }
 
+const SETTLE_MS = 750;
+
 const SYSTEM_ALIASES = new Set(["", "default", "communications"]);
 
 export function outputsSupported(): boolean {
@@ -76,4 +78,17 @@ export function onDevicesChanged(listener: () => void): () => void {
   const devices = globalThis.navigator?.mediaDevices;
   devices?.addEventListener("devicechange", listener);
   return () => devices?.removeEventListener("devicechange", listener);
+}
+
+/// Calls `listener` once after a burst of device changes, when the browser lists what is left.
+export function onDevicesSettled(listener: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = onDevicesChanged(() => {
+    clearTimeout(timer);
+    timer = setTimeout(listener, SETTLE_MS);
+  });
+  return () => {
+    clearTimeout(timer);
+    stop();
+  };
 }

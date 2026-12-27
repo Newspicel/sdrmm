@@ -2,6 +2,7 @@ import {
   DONATION_FILE,
   type Donation,
   donationFolder,
+  type FinishRequest,
   PART_BYTES,
   parseFinish,
   parsePartNumber,
@@ -80,13 +81,23 @@ async function part(request: Request, env: Env, url: URL): Promise<Response> {
   return Response.json({ ok: true, part: uploaded });
 }
 
+/** Completes an upload. A repeat of a finish whose answer got lost finds the file and succeeds. */
+async function complete({ key, uploadId, parts }: FinishRequest, env: Env): Promise<void> {
+  try {
+    await env.PRIVATE.resumeMultipartUpload(key, uploadId).complete(parts);
+  } catch (error) {
+    if ((await env.PRIVATE.head(key)) === null) {
+      throw error;
+    }
+  }
+}
+
 async function finish(request: Request, env: Env): Promise<Response> {
   const parsed = parseFinish(await json(request));
   if (parsed === null) {
     return fail(400);
   }
-  const multipart = env.PRIVATE.resumeMultipartUpload(parsed.key, parsed.uploadId);
-  await multipart.complete(parsed.parts);
+  await complete(parsed, env);
   await notifyIfDone(parsed.key, env);
   return Response.json({ ok: true });
 }

@@ -26,7 +26,7 @@ export interface ChannelAudio {
 }
 
 export const audioEngine = new AudioEngine(createWebAudioSink);
-onOutputStateChange((running) => audioEngine.setOutputRunning(running));
+onOutputStateChange((running, output) => audioEngine.setOutputRunning(running, output));
 onOutputRerouted(() => audioEngine.rerouteOutput());
 
 function useTapValue<T>(tap: AudioTap, get: (tap: AudioTap) => T): T {

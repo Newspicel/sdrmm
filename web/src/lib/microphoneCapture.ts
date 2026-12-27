@@ -22,6 +22,13 @@ export interface Capture {
   stop(): void;
 }
 
+export interface CaptureWatch {
+  /** The microphone went away by itself; the capture is already closed. */
+  onEnded: (reason: Error) => void;
+  /** Whether the browser lets frames flow, which it may withhold until a gesture. */
+  onRunning: (running: boolean) => void;
+}
+
 /**
  * Opens the microphone named `input`, or the system one, and hands back 20 ms frames at the uplink rate until stopped. The context
  * runs at the device rate, since Firefox refuses a microphone on a context of another rate, and
@@ -30,33 +37,77 @@ export interface Capture {
 export async function startCapture(
   onFrame: (frame: Float32Array, peak: number) => void,
   input: string | null,
+  watch: CaptureWatch,
 ): Promise<Capture> {
   const deviceId = input === null ? undefined : { exact: await inputIdOf(input) };
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, deviceId },
   });
+  const tracks = stream.getTracks();
   const url = URL.createObjectURL(new Blob([processorSource], { type: "text/javascript" }));
-  let context: AudioContext | null = null;
-  const release = (): void => {
-    for (const track of stream.getTracks()) {
-      track.stop();
+  const undo = [() => URL.revokeObjectURL(url), ...tracks.map((track) => (): void => track.stop())];
+  const stop = (): void => {
+    for (const step of undo.splice(0).toReversed()) {
+      step();
     }
-    URL.revokeObjectURL(url);
-    void context?.close();
   };
   try {
-    context = new AudioContext();
-    const untap = await tapStream(context, stream, url, onFrame);
-    return {
-      stop() {
-        untap();
-        release();
-      },
-    };
+    const context = new AudioContext();
+    undo.push(() => void context.close());
+    undo.push(keepRunning(context, watch.onRunning));
+    undo.push(await tapStream(context, stream, url, onFrame));
+    undo.push(
+      watchEnd(tracks, () => {
+        stop();
+        watch.onEnded(disconnected());
+      }),
+    );
+    return { stop };
   } catch (error) {
-    release();
+    stop();
     throw error;
   }
+}
+
+function disconnected(): Error {
+  return new Error("Microphone disconnected");
+}
+
+function watchEnd(tracks: readonly MediaStreamTrack[], ended: () => void): () => void {
+  if (tracks.some((track) => track.readyState === "ended")) {
+    throw disconnected();
+  }
+  for (const track of tracks) {
+    track.addEventListener("ended", ended);
+  }
+  return () => {
+    for (const track of tracks) {
+      track.removeEventListener("ended", ended);
+    }
+  };
+}
+
+const GESTURES = ["pointerdown", "keydown"] as const;
+
+function keepRunning(context: AudioContext, onRunning: (running: boolean) => void): () => void {
+  const resume = (): void => {
+    if (context.state !== "running" && context.state !== "closed") {
+      context.resume().catch(() => {});
+    }
+  };
+  const report = (): void => onRunning(context.state === "running");
+  context.addEventListener("statechange", report);
+  for (const gesture of GESTURES) {
+    document.addEventListener(gesture, resume, true);
+  }
+  report();
+  resume();
+  return () => {
+    context.removeEventListener("statechange", report);
+    for (const gesture of GESTURES) {
+      document.removeEventListener(gesture, resume, true);
+    }
+  };
 }
 
 async function tapStream(

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use axum::{
     body::Body,
     extract::{
@@ -442,11 +444,15 @@ pub(crate) fn reconcile_recordings(dir: &std::path::Path, store: &Store) -> Resu
         .filter_map(|stored| {
             let name = stored.stem().file_name()?.to_str()?;
             match stored {
-                Stored::Recording(stem) => recording_row(stem, name),
+                Stored::Recording(stem) => store
+                    .seen_recordings()
+                    .row(stem, || recording_row(stem, name)),
                 Stored::Collection(stem) => collection_row(stem, name),
             }
         })
         .collect();
+    let listed: HashSet<&std::path::Path> = library.iter().map(Stored::stem).collect();
+    store.seen_recordings().retain(|stem| listed.contains(stem));
     store.sync_recordings(&rows)?;
     Ok(())
 }

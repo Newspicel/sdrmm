@@ -3,6 +3,7 @@ use utoipa::ToSchema;
 
 mod airtime;
 mod broadcast;
+mod contact;
 mod ident;
 mod navaid;
 mod pager;
@@ -16,6 +17,7 @@ mod voice;
 
 pub use airtime::*;
 pub use broadcast::*;
+pub use contact::*;
 pub use ident::*;
 pub use navaid::*;
 pub use pager::*;

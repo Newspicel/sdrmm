@@ -141,5 +141,5 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
 # The data paths belong in ENTRYPOINT, not CMD: `docker run <image> --bind …` replaces CMD
 # wholesale, and the binary's own defaults are dirs::data_dir()-based: /home/sdrmm/.local/share
 # inside a container, outside the volume, so every run would come up with an empty database.
-ENTRYPOINT ["/usr/local/bin/sdrmm", "--db", "/data/sdrmm.db", "--recordings-dir", "/data/recordings"]
+ENTRYPOINT ["/usr/local/bin/sdrmm", "--db", "/data/sdrmm.db", "--recordings-dir", "/data/recordings", "--plugins-dir", "/data/plugins"]
 CMD ["--bind", "0.0.0.0:8080"]

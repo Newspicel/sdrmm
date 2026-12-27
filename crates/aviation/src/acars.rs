@@ -6,6 +6,7 @@ pub mod airline5z;
 mod app;
 pub mod arinc622;
 pub mod arinc702;
+pub mod assembler;
 pub mod block;
 pub mod cfb;
 mod codec;

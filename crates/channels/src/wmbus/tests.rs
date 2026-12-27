@@ -128,7 +128,7 @@ fn a_plain_ell_compact_frame_is_shown_unlocked() {
     assert_eq!(message.device(), "Cold water");
     assert_eq!(message.ci, Some(0x79));
     assert_eq!(message.access, Some(0xC6));
-    assert_eq!(message.security, WmbusSecurity::None);
+    assert_eq!(message.security, WmbusSecurity::Unread);
     assert_eq!(
         message.frame,
         "23442d2c083943741b168d20c643aa8905a8727934dd9a810000980f010092fc0000"
@@ -175,6 +175,7 @@ fn a_techem_allocator_frame_matches_rtl_433() {
     let message = only(&fixture!("techem_hca_t1_868m95_400k"));
     assert_eq!(message.station(), "TCH 30717777");
     assert_eq!((message.device_type, message.ci), (0x80, Some(0xA0)));
+    assert_eq!(message.security, WmbusSecurity::Unread);
     assert_eq!(
         message.frame,
         "32446850777771306980a011de264401e03406003b0839080600000000051009120d0a1123282718161d0f120a040000000000"

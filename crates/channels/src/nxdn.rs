@@ -48,6 +48,8 @@ const FSW_SYMBOLS: usize = FSW_BITS as usize / 2;
 
 const FRAME_SYMBOLS: u64 = 192;
 const HELD_RELEASE_SYMBOLS: u64 = FRAME_SYMBOLS * 3;
+/// Two superframes: a call not heard for this long is over, whether or not its release was heard.
+const CALL_SYMBOLS: u64 = FRAME_SYMBOLS * 8;
 const POST_FSW_SYMBOLS: usize = FRAME_SYMBOLS as usize - FSW_SYMBOLS;
 const SACCH_SYMBOLS: usize = 30;
 const VOICE_START: usize = LICH_SYMBOLS + SACCH_SYMBOLS;
@@ -227,6 +229,8 @@ struct Decoder {
     clock: u64,
     held: Option<Held>,
     sync_at: u64,
+    /// When the last frame that was kept came.
+    kept_at: u64,
     vocoder: MbeDecoder,
     fec: Fec,
     soft: Vec<i16>,
@@ -338,6 +342,7 @@ impl Decoder {
             clock: 0,
             held: None,
             sync_at: 0,
+            kept_at: 0,
             vocoder,
             fec: Fec::new(),
             soft: Vec::with_capacity(POST_FSW_SYMBOLS * 2),
@@ -359,18 +364,27 @@ impl Decoder {
         self.clock = 0;
         self.held = None;
         self.sync_at = 0;
+        self.kept_at = 0;
         self.vocoder.reset();
+        self.forget_call();
+        self.inverted = false;
+        self.in_run = false;
+    }
+
+    /// Forgets what the call said of itself, so the next one stays muted until it says it is clear.
+    fn forget_call(&mut self) {
         self.sacch.reset();
         self.alias = AliasAssembler::default();
         self.privacy.reset();
         self.last_quarter = None;
-        self.inverted = false;
-        self.in_run = false;
     }
 
     fn push(&mut self, symbol: f32, out: &mut ChannelOutputs) {
         self.window.push(symbol);
         self.clock += 1;
+        if self.clock == self.kept_at + CALL_SYMBOLS {
+            self.forget_call();
+        }
         if self.countdown > 0 {
             self.countdown -= 1;
             if self.countdown == 0 {
@@ -424,6 +438,7 @@ impl Decoder {
             out.reject(1);
             return;
         }
+        self.kept_at = held.at;
         out.reject(held.failed);
         self.emit(&held, out);
         if held.voice.frames().is_empty() {
@@ -438,11 +453,11 @@ impl Decoder {
         for &(slot, soft) in held.voice.frames() {
             let mut frame = half_soft_frame(&soft);
             let playable = match (self.privacy.encrypted(), held.quarter) {
-                (None, _) => true,
-                (Some(_), Some(quarter)) => self
+                (Some(false), _) => true,
+                (Some(true), Some(quarter)) => self
                     .privacy
                     .decipher(quarter * VOICE_PER_FRAME + slot, &mut frame),
-                (Some(_), None) => false,
+                (Some(true), None) | (None, _) => false,
             };
             if playable {
                 self.vocoder.play_half(&frame, &mut Speaker(out));
@@ -1056,6 +1071,74 @@ mod tests {
     }
 
     #[test]
+    fn a_keyed_call_joined_late_plays_no_noise() {
+        const HEADER_SYMBOLS: usize = 200 + FRAME_SYMBOLS as usize;
+        const LEAD_SYMBOLS: usize = 20;
+        let iq = tx::keyed_transmission(
+            &tx::Shape::default(),
+            1,
+            KEY_ID,
+            "0001",
+            IV,
+            &half_rate_frames(32),
+            INPUT_RATE_HZ,
+        );
+        let samples_per_symbol = (INPUT_RATE_HZ / 2_400.0) as usize;
+        let late = &iq[(HEADER_SYMBOLS - LEAD_SYMBOLS) * samples_per_symbol..];
+        let (frames, audio) = decode_with_audio(&mut channel(NxdnBandwidth::Narrow), late);
+        assert!(!audio.is_empty());
+        assert!(audio.iter().all(|&sample| sample == 0.0));
+        assert!(frames.iter().any(|frame| frame.encrypted == Some(true)));
+    }
+
+    #[test]
+    fn a_clear_call_joined_late_plays_once_it_says_it_is_clear() {
+        const MUTED_FRAMES: usize = 3 * VOICE_PER_FRAME;
+        let mut iq = tx::late_entry(
+            &tx::Shape::default(),
+            1,
+            &half_rate_frames(32),
+            INPUT_RATE_HZ,
+        );
+        iq.extend(sdrmm_decoder_test_support::complex_noise(
+            0x4E58, 0.01, 48_000,
+        ));
+        let (_, audio) = decode_with_audio(&mut channel(NxdnBandwidth::Narrow), &iq);
+        assert_tone_audio(&audio, 32);
+        let muted = MUTED_FRAMES * 960;
+        assert!(audio[..muted].iter().all(|&sample| sample == 0.0));
+        assert!(audio[muted..].iter().any(|&sample| sample != 0.0));
+    }
+
+    #[test]
+    fn a_keyed_call_after_a_clear_one_whose_release_was_missed_stays_muted() {
+        const FRAME_SAMPLES: usize = FRAME_SYMBOLS as usize * 20;
+        const HEADER_SAMPLES: usize = (200 + FRAME_SYMBOLS as usize) * 20;
+        let voice = half_rate_frames(32);
+        let mut clear = tx::late_entry(&tx::Shape::default(), 1, &voice, INPUT_RATE_HZ);
+        clear.extend(sdrmm_decoder_test_support::complex_noise(
+            0x4E58, 0.01, 48_000,
+        ));
+        let keyed = tx::keyed_transmission(
+            &tx::Shape::default(),
+            1,
+            KEY_ID,
+            "0001",
+            IV,
+            &voice,
+            INPUT_RATE_HZ,
+        );
+        let mut channel = channel(NxdnBandwidth::Narrow);
+        let (_, audio) = decode_with_audio(&mut channel, &clear);
+        assert!(audio.iter().any(|&sample| sample != 0.0));
+        let late = &keyed[HEADER_SAMPLES + FRAME_SAMPLES / 2..];
+        let (frames, audio) = decode_with_audio(&mut channel, late);
+        assert!(!audio.is_empty());
+        assert!(audio.iter().all(|&sample| sample == 0.0));
+        assert!(frames.iter().any(|frame| frame.encrypted == Some(true)));
+    }
+
+    #[test]
     fn a_key_out_of_range_is_refused() {
         for keys in [key(KEY_ID, "123456"), key(64, "0001")] {
             assert!(matches!(
@@ -1130,7 +1213,7 @@ mod tests {
         let clean =
             tx::transmission_with_voice(&tx::Shape::default(), 1, true, &voice, INPUT_RATE_HZ);
         let samples_per_symbol = (INPUT_RATE_HZ / 2_400.0) as usize;
-        let last_sync = (PREAMBLE_SYMBOLS + 4 * FRAME_SYMBOLS as usize) * samples_per_symbol;
+        let last_sync = (PREAMBLE_SYMBOLS + 5 * FRAME_SYMBOLS as usize) * samples_per_symbol;
         let mut jittered = clean[..last_sync].to_vec();
         jittered.extend(sdrmm_decoder_test_support::complex_noise(
             0x9A17,

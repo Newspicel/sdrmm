@@ -34,4 +34,4 @@ Nothing outside `sdrmm-channels` names a decoder ([Built-in decoders](decoders.m
 - **Control vs DSP:** DSP receives settings via lock-free command queues and publishes via bounded snapshots and preallocated SPSC pools. Queues are bounded; drops and faults surface explicitly.
 - **Arrays:** capture blocks carry sample index and timestamp. Arrays wake lane taps, align/calibrate with one filter per lane, and expose processor lane outputs (`beam`, `wide`) as virtual lanes. Arrays never open hardware directly.
 - **Auto placement:** branch-and-bound solver (50 ms / 100k node cap) maximizes covered channels across Devices. Exhaustive check: `cargo test -p sdrmm-engine --lib compares_realistic_sizes -- --ignored --nocapture`.
-- **ETSI tables:** DAB, DVB-S/S2/S2X, DVB-T/T2, GSE, and DRM tables live in `crates/modem` and `crates/channels`, verified against ETSI PDFs by the CI `etsi` job (`crates/modem-test-support/scripts/`).
+- **ETSI tables:** DAB, DVB-S/S2/S2X, DVB-T/T2, GSE, and DRM tables live in `crates/modem` and `crates/channels`. The nightly `etsi` job checks only the DVB-S2/S2X and DVB-T/T2 ones against the ETSI PDFs (`crates/modem-test-support/scripts/`).

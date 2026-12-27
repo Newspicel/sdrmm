@@ -267,11 +267,13 @@ fn takes_pictures(node: &ResolvedNode) -> bool {
 }
 
 fn is_sink(node: &ResolvedNode) -> bool {
-    node.kind.category() == NodeCategory::Output
-        && (takes_pictures(node)
-            || node
-                .inputs()
-                .any(|port| port.spec.port_type == PortType::Events))
+    matches!(
+        node.kind.category(),
+        NodeCategory::Output | NodeCategory::Encoder
+    ) && (takes_pictures(node)
+        || node
+            .inputs()
+            .any(|port| port.spec.port_type == PortType::Events))
 }
 
 pub(crate) struct SinkHub {

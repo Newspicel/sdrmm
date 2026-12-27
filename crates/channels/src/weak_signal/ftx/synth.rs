@@ -65,6 +65,11 @@ impl<'a> Keying<'a> {
         self.sent = 0;
     }
 
+    /// Ends the transmission where it is.
+    pub(crate) const fn stop(&mut self) {
+        self.sent = self.span;
+    }
+
     /// Whether some of the transmission is still to come.
     pub(crate) const fn keying(&self) -> bool {
         self.sent < self.span

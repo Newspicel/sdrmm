@@ -57,6 +57,7 @@ fn satdump_files(dir: &std::path::Path) -> (Received, sdrmm_modem::xrit::LinkSta
 }
 
 #[test]
+#[ignore = "needs GOES_HRIT_DIR=<goes_hrit.cadu and head.cs8>"]
 fn satdumps_cadus_give_every_file_and_picture() {
     let Some(dir) = reference_data::goes_hrit_dir() else {
         return;
@@ -99,6 +100,7 @@ fn satdumps_cadus_give_every_file_and_picture() {
 }
 
 #[test]
+#[ignore = "needs GOES_HRIT_DIR=<goes_hrit.cadu and head.cs8>"]
 fn the_off_air_baseband_decodes_as_satdump_does() {
     let Some(dir) = reference_data::goes_hrit_dir() else {
         return;

@@ -43,10 +43,31 @@ struct Taken {
 }
 
 impl Taken {
+    fn installed() -> Self {
+        Self {
+            decoders: sdrmm_decoder::registry(),
+            processors: sdrmm_wire::processor_types(),
+            kinds: sdrmm_wire::catalog(),
+            mark: Mark(String::new()),
+        }
+    }
+
     fn same_registries(&self, now: &Self) -> bool {
         Arc::ptr_eq(&self.decoders, &now.decoders)
             && Arc::ptr_eq(&self.processors, &now.processors)
             && Arc::ptr_eq(&self.kinds, &now.kinds)
+    }
+
+    fn digested(&self, steps: &[&'static str]) -> Result<Mark, serde_json::Error> {
+        digest(&Inputs {
+            version: WORKSPACE_SNAPSHOT_VERSION,
+            steps,
+            decoders: &self.decoders.descriptors(),
+            builds: &self.decoders.builds(),
+            processors: &self.processors,
+            kinds: &self.kinds.entries(),
+            feeds: &self.kinds.feed_entries(),
+        })
     }
 }
 
@@ -55,28 +76,22 @@ static TAKEN: Mutex<Option<Taken>> = Mutex::new(None);
 /// The mark of the steps over the registries installed now, digested once per install.
 pub(in crate::store) fn now() -> Result<Mark, serde_json::Error> {
     super::install_built_ins();
-    let mut now = Taken {
-        decoders: sdrmm_decoder::registry(),
-        processors: sdrmm_wire::processor_types(),
-        kinds: sdrmm_wire::catalog(),
-        mark: Mark(String::new()),
-    };
+    let mut now = Taken::installed();
     let mut taken = TAKEN.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(taken) = taken.as_ref().filter(|taken| taken.same_registries(&now)) {
         return Ok(taken.mark.clone());
     }
-    now.mark = digest(&Inputs {
-        version: WORKSPACE_SNAPSHOT_VERSION,
-        steps: &super::names(),
-        decoders: &now.decoders.descriptors(),
-        builds: &now.decoders.builds(),
-        processors: &now.processors,
-        kinds: &now.kinds.entries(),
-        feeds: &now.kinds.feed_entries(),
-    })?;
+    now.mark = now.digested(&super::names())?;
     let mark = now.mark.clone();
     *taken = Some(now);
     Ok(mark)
+}
+
+/// The mark a build whose steps went by `steps` left.
+#[cfg(test)]
+pub(super) fn under(steps: &[&'static str]) -> Mark {
+    super::install_built_ins();
+    Taken::installed().digested(steps).expect("digests")
 }
 
 fn digest(inputs: &Inputs<'_>) -> Result<Mark, serde_json::Error> {

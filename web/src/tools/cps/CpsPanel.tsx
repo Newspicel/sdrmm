@@ -68,7 +68,7 @@ export function CpsPanel() {
   const [mergeSource, setMergeSource] = useState(0);
   const [mergeMode, setMergeMode] = useState<MergeMode>("union");
   const [targetModel, setTargetModel] = useState("");
-  const [report, setReport] = useState<ConversionReport | null>(null);
+  const [edited, setEdited] = useState<EditReport | null>(null);
   const [name, setName] = useState("");
   const failure = useLatestFailure(CPS_ACTIONS);
 
@@ -103,6 +103,7 @@ export function CpsPanel() {
         name: name.trim() === "" ? undefined : name.trim(),
         user_id: userId === 0 ? undefined : userId,
       }),
+    onMutate: () => setEdited(null),
     onSuccess: refresh,
     ...failures,
   });
@@ -120,6 +121,7 @@ export function CpsPanel() {
         confirm: true,
       });
     },
+    onMutate: () => setEdited(null),
     onSuccess: refresh,
     ...failures,
   });
@@ -130,7 +132,7 @@ export function CpsPanel() {
     userId,
     mergeSource,
     mergeMode,
-    onReport: setReport,
+    onReport: setEdited,
     refresh,
     refetchCodeplug: codeplug.refetch,
   });
@@ -220,7 +222,7 @@ export function CpsPanel() {
             onMerge={() => mergeIn.mutate()}
           />
 
-          <ReportView report={report ?? job?.report ?? null} />
+          <ReportView report={reportFor(selected, edited, job)} />
 
           {codeplug.error !== null && <p className={ALERT}>{codeplug.error.message}</p>}
           {codeplug.data !== undefined && <CodeplugView codeplug={codeplug.data.codeplug} />}
@@ -235,6 +237,26 @@ export function CpsPanel() {
       </div>
     </div>
   );
+}
+
+interface EditReport {
+  codeplugId: number;
+  report: ConversionReport;
+}
+
+/** A report belongs to the codeplug it was made for, so another one never shows it. */
+function reportFor(
+  selected: number | null,
+  edited: EditReport | null,
+  job: CpsJob | null,
+): ConversionReport | null {
+  if (selected === null) {
+    return null;
+  }
+  if (edited?.codeplugId === selected) {
+    return edited.report;
+  }
+  return job?.codeplug_id === selected ? (job.report ?? null) : null;
 }
 
 /** Polls transfer jobs while one runs, and refreshes the library when one lands. */
@@ -280,7 +302,7 @@ function useCodeplugEdits({
   userId: number;
   mergeSource: number;
   mergeMode: MergeMode;
-  onReport: (report: ConversionReport) => void;
+  onReport: (edited: EditReport) => void;
   refresh: () => Promise<void>;
   refetchCodeplug: () => Promise<unknown>;
 }) {
@@ -289,14 +311,15 @@ function useCodeplugEdits({
       if (selected === null) {
         throw new Error("pick a codeplug first");
       }
-      return convertCpsCodeplug(selected, {
+      const { report } = await convertCpsCodeplug(selected, {
         target_model_id: target,
         user_id: userId === 0 ? undefined : userId,
         store: true,
       });
+      return { codeplugId: selected, report };
     },
-    onSuccess: async (result) => {
-      onReport(result.report);
+    onSuccess: async (edited) => {
+      onReport(edited);
       await refresh();
     },
     ...failures,
@@ -307,10 +330,15 @@ function useCodeplugEdits({
       if (selected === null || mergeSource === 0) {
         throw new Error("pick both codeplugs first");
       }
-      return mergeCpsCodeplug(selected, { source_id: mergeSource, mode: mergeMode, parts: [] });
+      const { report } = await mergeCpsCodeplug(selected, {
+        source_id: mergeSource,
+        mode: mergeMode,
+        parts: [],
+      });
+      return { codeplugId: selected, report };
     },
-    onSuccess: async (result) => {
-      onReport(result.report);
+    onSuccess: async (edited) => {
+      onReport(edited);
       await refresh();
       await refetchCodeplug();
     },

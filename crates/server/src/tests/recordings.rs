@@ -1123,3 +1123,43 @@ async fn a_wired_recording_plays_back_where_it_was_made() {
         Some("2026-08-14T12:00:00Z".to_owned())
     );
 }
+
+#[tokio::test]
+async fn a_take_cut_off_seconds_before_a_restart_reaches_the_library_later() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let state = recording_state(dir.path());
+    let stem = dir.path().join("cut");
+    let mut writer =
+        sdrmm_recorder::SigmfWriter::create(&stem, 48_000.0, 100e6, "test").expect("create");
+    writer
+        .write_block(&[num_complex::Complex::new(0.5f32, 0.0); 480])
+        .expect("write");
+    drop(writer);
+
+    let waiting = tidy_recordings(&state.engine);
+    assert_eq!(waiting, vec![stem.clone()]);
+    std::fs::File::options()
+        .write(true)
+        .open(sdrmm_recorder::data_path(&stem))
+        .expect("open")
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+        .expect("set the time");
+    let mut events = state.engine.subscribe_events();
+
+    take_recovery::retry(&state, &waiting);
+
+    let listed = state.store.list_recordings().expect("list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].file, "cut");
+    assert_eq!(listed[0].samples, 480);
+    let told = events.try_recv().expect("an event");
+    assert!(
+        matches!(
+            told,
+            sdrmm_wire::ServerEvent::StateChanged {
+                scope: sdrmm_wire::StateScope::Recordings
+            }
+        ),
+        "{told:?}"
+    );
+}

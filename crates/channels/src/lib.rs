@@ -245,7 +245,7 @@ pub use acars::{AcarsMessage, AcarsParams};
 pub use adsb::{AdsbMessage, AdsbParams};
 pub use ais::{AisChannel, AisMessage, AisParams};
 pub use am::AmParams;
-pub use aprs::{AprsMode, AprsPacket, AprsParams, AprsWeather};
+pub use aprs::{AprsMode, AprsObject, AprsPacket, AprsParams, AprsWeather};
 pub use apt::{AptImage, AptParams, AvhrrChannel};
 pub use atv::{AtvColor, AtvModulation, AtvPalSplit, AtvParams, AtvStandard};
 pub use ble::{

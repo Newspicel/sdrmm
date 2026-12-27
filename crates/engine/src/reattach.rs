@@ -493,7 +493,7 @@ impl DeviceSetState {
 impl NetworkExportState {
     /// Fails the export for good, so its writer stops waiting for a feed.
     fn lose(&mut self, why: &str) {
-        self.shared.fail(lost(why));
+        self.shared.lose(lost(why));
         self.refeed = None;
     }
 }
@@ -501,7 +501,7 @@ impl NetworkExportState {
 impl TimeMachineState {
     /// Fails the history for good, so its keeper stops waiting for a feed.
     fn lose(&mut self, why: &str) {
-        self.handle.shared().fail(lost(why));
+        self.handle.shared().lose(lost(why));
         self.parked = None;
         self.refeed = None;
     }

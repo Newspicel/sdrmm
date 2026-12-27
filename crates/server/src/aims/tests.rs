@@ -162,3 +162,30 @@ fn a_record_reaches_only_the_aims_it_was_routed_to() {
     assert!(targets.contains_key("aim"));
     assert!(!targets.contains_key("other"));
 }
+
+#[test]
+fn a_removed_target_is_let_go_and_never_taken() {
+    let hub = AimHub::default();
+    let graph = PatchGraph {
+        nodes: vec![node("aim")],
+        edges: Vec::new(),
+    };
+    let observe = |view| hub.observe(&graph, &routed_to("aim", view), Instant::now());
+    let held = || {
+        locked(&hub.targets)
+            .get("aim")
+            .and_then(|target| target.entity.clone())
+    };
+    let removed = |entity| Presentation {
+        gone: true,
+        ..sonde(entity, None)
+    };
+
+    observe(removed("S1"));
+    assert_eq!(held(), None);
+    observe(sonde("S1", None));
+    observe(removed("S2"));
+    assert_eq!(held().as_deref(), Some("S1"));
+    observe(removed("S1"));
+    assert_eq!(held(), None);
+}

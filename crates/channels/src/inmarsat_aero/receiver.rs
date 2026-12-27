@@ -9,6 +9,7 @@ use super::{
     cchannel::{CChannelDeframer, CChannelEvent, su_type_name},
     decoder::{INPUT_RATE, front_filter},
     oqpsk::{self, OqpskDemod},
+    su::AcarsReader,
 };
 
 const VOICE_GAP_SECONDS: f64 = 1.0;
@@ -17,6 +18,7 @@ pub(super) struct BurstReceiver {
     front: Decimator,
     channel: Vec<Complex<f32>>,
     decoder: AeroBurstDecoder,
+    acars: AcarsReader,
 }
 
 impl BurstReceiver {
@@ -25,6 +27,7 @@ impl BurstReceiver {
             front: front_filter(),
             channel: Vec::new(),
             decoder: AeroBurstDecoder::new(),
+            acars: AcarsReader::new(),
         }
     }
 
@@ -38,9 +41,17 @@ impl BurstReceiver {
         input: &[Complex<f32>],
         losses: &mut Tally,
     ) -> Vec<BurstEvent> {
+        self.acars.advance(input.len());
         self.channel.clear();
         self.front.process(input, &mut self.channel);
-        self.decoder.process(&self.channel, losses)
+        let mut events = self.decoder.process(&self.channel, losses);
+        for event in &mut events {
+            event.acars = event
+                .user
+                .as_ref()
+                .and_then(|user| self.acars.read(&user.data, losses));
+        }
+        events
     }
 
     pub(super) fn tap(&self, tap: &mut SymbolTap, scope: &Scope) {

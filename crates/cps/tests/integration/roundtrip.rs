@@ -323,6 +323,81 @@ fn an_anytone_channel_moved_into_a_gap_keeps_its_unknown_settings() {
 }
 
 #[test]
+fn channels_a_radio_names_alike_stay_apart_and_keep_their_settings() {
+    const NAME: u32 = 0x44;
+    const UNKNOWN: u32 = 0x30;
+    let model = models().get("anytone-d890uv").expect("D890UV");
+    let mut source = sample();
+    source.channels[0].name = "Vienna relay 70A".to_owned();
+    source.channels[1].name = "Vienna relay 70B".to_owned();
+    source.zones.clear();
+    source.scan_lists.clear();
+    let mut image = model.blank_image();
+    model.encode(&source, &mut image).expect("encode");
+    let at = |index: u32| 0x0100_0000 + index * 0x80;
+    image.get_mut(at(1) + NAME + 30, 1).expect("a name")[0] = b'A';
+    for (index, marker) in [(0, 0x11), (1, 0x22)] {
+        image.get_mut(at(index) + UNKNOWN, 1).expect("a channel")[0] = marker;
+    }
+
+    let read = model.decode(&image).expect("decode");
+    assert_eq!(read.channels[0].name, "Vienna relay 70A");
+    assert_eq!(read.channels[1].name, "Vienna relay (2)");
+    model.encode(&read, &mut image).expect("re-encode");
+    let marker = |index: u32| image.get(at(index) + UNKNOWN, 1).expect("a channel")[0];
+    assert_eq!([marker(0), marker(1)], [0x11, 0x22]);
+    let again = model.decode(&image).expect("decode");
+    assert_eq!(again.channels, read.channels);
+}
+
+#[test]
+fn a_second_custom_tone_on_an_anytone_channel_is_reported() {
+    let model = models().get("anytone-d890uv").expect("D890UV");
+    let mut source = sample();
+    let ChannelMode::Fm(fm) = &mut source.channels[0].mode else {
+        panic!("the first channel is FM");
+    };
+    fm.rx_tone = Some(Tone::Ctcss { decihertz: 1234 });
+    fm.tx_tone = Some(Tone::Ctcss { decihertz: 1500 });
+    let mut image = model.blank_image();
+    let report = model.encode(&source, &mut image).expect("encode");
+    assert!(report.issues.iter().any(|issue| {
+        issue.item.as_deref() == Some("OE1XUU") && issue.field.as_deref() == Some("rx_tone")
+    }));
+    let decoded = model.decode(&image).expect("decode");
+    let ChannelMode::Fm(fm) = &decoded.channels[0].mode else {
+        panic!("still an FM channel");
+    };
+    assert_eq!(fm.rx_tone, Some(Tone::Ctcss { decihertz: 1230 }));
+    assert_eq!(fm.tx_tone, Some(Tone::Ctcss { decihertz: 1500 }));
+}
+
+#[test]
+fn the_primary_id_keeps_its_own_name_only_while_the_default_id_stays() {
+    const PRIMARY_NAME: u32 = 0x0368_4004;
+    let model = models().get("anytone-d890uv").expect("D890UV");
+    let mut image = model.blank_image();
+    model.encode(&sample(), &mut image).expect("encode");
+    image.get_mut(PRIMARY_NAME, 1).expect("a name")[0] = b'D';
+    let read = model.decode(&image).expect("decode");
+    let written = |codeplug: &Codeplug| {
+        let mut image = image.clone();
+        model.encode(codeplug, &mut image).expect("re-encode");
+        image.get(PRIMARY_NAME, 1).expect("a name")[0]
+    };
+    assert_eq!(written(&read), b'D');
+
+    let mut renumbered = read.clone();
+    renumbered.radio_ids[0].number = 2_628_099;
+    assert_eq!(written(&renumbered), b'H');
+
+    let mut renamed = read;
+    renamed.radio_ids[0].name = "Portable".to_owned();
+    renamed.settings.default_radio_id = Some("Portable".to_owned());
+    assert_eq!(written(&renamed), b'P');
+}
+
+#[test]
 fn an_anytone_reads_every_entry_that_points_at_another() {
     let model = models().get("anytone-d890uv").expect("D890UV");
     for region in model.regions() {

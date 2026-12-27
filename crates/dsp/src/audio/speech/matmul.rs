@@ -52,7 +52,7 @@ unsafe impl Sync for OutGrid {}
 
 impl OutGrid {
     fn new(out: &mut [f32], rows: usize, cols: usize) -> Self {
-        debug_assert!(out.len() >= rows * cols);
+        assert!(out.len() >= rows * cols, "output shorter than its grid");
         Self {
             ptr: out.as_mut_ptr(),
             rows,
@@ -73,25 +73,11 @@ impl OutGrid {
         }
     }
 
-    /// # Safety
-    /// The caller must guarantee disjoint `(row_start..row_start + rows, col_start..col_start + cols)`
-    /// rectangles across concurrent threads.
-    #[expect(
-        clippy::mut_from_ref,
-        reason = "disjoint output rectangles across worker threads"
-    )]
-    unsafe fn rect_slice_mut(
-        &self,
-        row_start: usize,
-        col_start: usize,
-        rows: usize,
-        cols: usize,
-    ) -> &mut [f32] {
-        debug_assert!(row_start + rows <= self.rows && col_start + cols <= self.cols);
-        let len = (rows - 1) * self.cols + cols;
-        unsafe {
-            std::slice::from_raw_parts_mut(self.ptr.add(row_start * self.cols + col_start), len)
-        }
+    /// Where the rectangle at `(row, col)` starts. A pointer, as a slice over its rows would
+    /// also cover the cells other threads write between them.
+    fn rect_ptr(&self, (row, col): (usize, usize), rows: usize, cols: usize) -> *mut f32 {
+        assert!(row + rows <= self.rows && col + cols <= self.cols);
+        unsafe { self.ptr.add(row * self.cols + col) }
     }
 }
 
@@ -373,13 +359,15 @@ fn sme_product_packed(
         let span_cols = (cols - c0).min(per_group * BLOCK);
         let row_start = block * BLOCK;
         let row_count = (rows - row_start).min(BLOCK);
-        let dst = unsafe { grid.rect_slice_mut(row_start, c0, row_count, span_cols) };
-        sme.strip_halves(
-            &packed[block],
-            (&weights[2 * c0..], 2 * cols),
-            depth,
-            (dst, cols, row_count, span_cols),
-        );
+        let dst = grid.rect_ptr((row_start, c0), row_count, span_cols);
+        unsafe {
+            sme.strip_halves(
+                &packed[block],
+                (&weights[2 * c0..], 2 * cols),
+                depth,
+                (dst, cols, row_count, span_cols),
+            );
+        }
     });
 }
 
@@ -635,6 +623,12 @@ mod tests {
                 assert!(worst < 1e-4, "{rows}x{depth}x{cols} on {threads}: {worst}");
             }
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "output shorter than its grid")]
+    fn an_output_shorter_than_its_grid_is_refused() {
+        let _ = OutGrid::new(&mut [0.0; 5], 2, 3);
     }
 
     #[test]

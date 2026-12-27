@@ -16,7 +16,7 @@ use crate::{
     planning::{Span, plan_center, validate_streams},
     reattach::{OTHER_RATE, Takeover},
     refusal,
-    runtime::{CaptureRuntime, DeviceRuntime, ring_capacity, spectrum_size},
+    runtime::{CaptureRuntime, DeviceRuntime, SpectrumTap, ring_capacity, spectrum_size},
     sample_rate_of,
     scanner::sweep::rebuild_channels,
     transmit::ChannelFeeds,
@@ -144,11 +144,16 @@ struct LaneChange {
     tuned: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Patched {
     pub(crate) rate_changed: bool,
     pub(crate) capabilities_changed: bool,
+    /// Why the transmitter stayed off after the restart the patch took.
+    pub(crate) disarmed: Option<String>,
 }
+
+/// How often a patch first follows another client before it goes ahead.
+const FOLLOWS_PER_PATCH: usize = 2;
 
 fn take_the_wheel(mut delta: DeviceSettings) -> DeviceSettings {
     if delta.center_hz.is_some() && delta.tuning.is_none() {
@@ -174,6 +179,7 @@ impl Engine {
         self.read_agc_gains();
         self.read_readouts();
         self.follow_moved();
+        self.follow_retuned();
         self.probe_bus(known, missing_once, gate, woken)
     }
 
@@ -181,6 +187,7 @@ impl Engine {
         self.report_sinks(self.poll_sinks());
         self.read_readouts();
         self.follow_moved();
+        self.follow_retuned();
     }
 
     /// Opens every faulted radio again whose wait is over, whether or not the USB bus changed.
@@ -214,6 +221,96 @@ impl Engine {
             tracing::info!(ds, "the radio moved; opening it again where it is now");
             self.stand_down_moved(ds);
             self.reconnect(ds);
+        }
+    }
+
+    /// Takes over where another client of a shared radio put it, without a word to the radio.
+    fn follow_retuned(&self) {
+        let running: Vec<u32> = self
+            .lock()
+            .device_sets
+            .iter()
+            .filter(|(_, state)| state.status == DeviceSetStatus::Running)
+            .map(|(id, _)| *id)
+            .collect();
+        for ds in running {
+            self.follow_outside(ds);
+            self.tell_arrays_owed(ds);
+        }
+    }
+
+    fn retuned_outside(&self, ds: u32) -> Option<DeviceSettings> {
+        let runtime = self.runtime_of(ds)?;
+        lock_runtime(&runtime).retuned()
+    }
+
+    fn follow_outside(&self, ds: u32) {
+        if self.retuned_outside(ds).is_none() {
+            return;
+        }
+        if let Some(runtime) = self.runtime_of(ds) {
+            let _patching = runtime.patching();
+            self.take_over(ds);
+        }
+    }
+
+    /// Takes over where another client put the radio, with its patches held. True if it did.
+    /// Whoever moved the radio has the wheel, so auto tuning stands back instead of fighting.
+    fn take_over(&self, ds: u32) -> bool {
+        let Some(retuned) = self.retuned_outside(ds) else {
+            return false;
+        };
+        tracing::info!(
+            ds,
+            center_hz = ?retuned.center_hz,
+            sample_rate = ?retuned.sample_rate,
+            "another client moved the radio"
+        );
+        if retuned.sample_rate.is_some() {
+            let mut inner = self.lock();
+            if inner.holds_iq_sinks(ds) {
+                inner.forfeit(ds, OTHER_RATE);
+            }
+        }
+        let delta = DeviceSettings {
+            tuning: retuned.center_hz.map(|_| Tuning::Manual),
+            ..DeviceSettings::default()
+        };
+        match self.patch_held(ds, delta) {
+            Ok(patched) => {
+                if let Some(reason) = &patched.disarmed {
+                    tracing::warn!(ds, %reason, "the transmitter did not follow the moved radio");
+                }
+                if let Some(state) = self.lock().device_sets.get_mut(&ds) {
+                    state.arrays_owed.rate_changed |= patched.rate_changed;
+                    state.arrays_owed.capabilities_changed |= patched.capabilities_changed;
+                }
+                true
+            }
+            Err(error) => {
+                tracing::warn!(ds, %error, "could not follow the radio to where it was moved");
+                false
+            }
+        }
+    }
+
+    /// Tells the arrays what a move by another client changed. An array edit that met the move
+    /// holds the arrays' lock, so they hear of it here, after.
+    fn tell_arrays_owed(&self, ds: u32) {
+        let owed = self
+            .lock()
+            .device_sets
+            .get_mut(&ds)
+            .map_or_default(|state| std::mem::take(&mut state.arrays_owed));
+        self.tell_arrays(ds, &owed);
+    }
+
+    fn tell_arrays(&self, ds: u32, patched: &Patched) {
+        if patched.rate_changed {
+            self.arrays_rate_changed(ds);
+        }
+        if patched.capabilities_changed {
+            self.arrays_capabilities_changed(ds);
         }
     }
 
@@ -559,6 +656,18 @@ impl Engine {
         })
     }
 
+    fn renewed_taps(&self, ds: u32) -> Vec<SpectrumTap> {
+        let lost = self
+            .lock()
+            .device_sets
+            .get(&ds)
+            .map(|state| state.runtime.clone());
+        lost.map_or_default(|runtime| {
+            let taps = lock_runtime(&runtime).taps();
+            taps.iter().map(SpectrumTap::renewed).collect()
+        })
+    }
+
     pub(crate) fn reconnect(&self, ds: u32) {
         let Some(attempt) = self.attempt(ds) else {
             return;
@@ -590,8 +699,13 @@ impl Engine {
         let gate = Arc::new(Mutex::new(FaultGate::Pending(None)));
         let fault_tx = self.fault_tx.clone();
         let handler_gate = gate.clone();
-        let runtime =
-            match CaptureRuntime::start(device, &settings, blocking, attempt.receive, move |err| {
+        let runtime = match CaptureRuntime::start_with_taps(
+            device,
+            &settings,
+            blocking,
+            &self.renewed_taps(ds),
+            attempt.receive,
+            move |err| {
                 let mut gate = handler_gate
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -601,13 +715,14 @@ impl Engine {
                         let _ = fault_tx.send((ds, err));
                     }
                 }
-            }) {
-                Ok(runtime) => runtime,
-                Err(e) => {
-                    self.note_reconnect_failure(ds, &e);
-                    return;
-                }
-            };
+            },
+        ) {
+            Ok(runtime) => runtime,
+            Err(e) => {
+                self.note_reconnect_failure(ds, &e);
+                return;
+            }
+        };
         let takeover = Takeover::of(runtime);
 
         let (old_runtime, feeds, early_fault) = {
@@ -817,6 +932,8 @@ impl Engine {
                     network_export: None,
                     transmit: None,
                     beam_left: None,
+                    front_end: Arc::default(),
+                    arrays_owed: Patched::default(),
                     pre_roll: None,
                     scanners: HashMap::new(),
                     hunts: HashMap::new(),
@@ -1054,6 +1171,10 @@ impl Engine {
 
     /// Settles the radio with a transmitter about to arm, which sends from `arming`.
     pub(crate) fn settle_tuning_for(&self, ds: u32, arming: Option<Span>) -> bool {
+        if self.auto_center(ds, arming).is_none() {
+            return false;
+        }
+        self.follow_outside(ds);
         let Some(delta) = self.auto_center(ds, arming) else {
             return false;
         };
@@ -1087,26 +1208,42 @@ impl Engine {
         ds: u32,
         delta: DeviceSettings,
     ) -> Result<(), EngineError> {
-        let patched = self.patch_device_quietly(ds, delta)?;
-        if patched.rate_changed {
-            self.arrays_rate_changed(ds);
-        }
-        if patched.capabilities_changed {
-            self.arrays_capabilities_changed(ds);
-        }
-        Ok(())
+        let patched = self.patch_device_quietly(ds, delta);
+        self.tell_arrays_owed(ds);
+        let patched = patched?;
+        self.tell_arrays(ds, &patched);
+        patched
+            .disarmed
+            .map_or(Ok(()), |reason| Err(EngineError::NotRearmed(reason)))
     }
 
+    /// Patches the radio from where another client may have put it meanwhile, since the driver
+    /// takes that over with the next settings applied.
     pub(crate) fn patch_device_quietly(
         &self,
         ds: u32,
-        mut delta: DeviceSettings,
+        delta: DeviceSettings,
     ) -> Result<Patched, EngineError> {
-        let serialized = self
+        let mut follows = 0;
+        loop {
+            let runtime = self
+                .runtime_of(ds)
+                .ok_or(EngineError::DeviceSetNotFound(ds))?;
+            let _patching = runtime.patching();
+            if follows == FOLLOWS_PER_PATCH || !self.take_over(ds) {
+                return self.patch_held(ds, delta);
+            }
+            follows += 1;
+        }
+    }
+
+    /// Patches the radio while the caller holds its patches.
+    fn patch_held(&self, ds: u32, mut delta: DeviceSettings) -> Result<Patched, EngineError> {
+        let sweeping = self
             .runtime_of(ds)
-            .ok_or(EngineError::DeviceSetNotFound(ds))?;
-        let _patching = serialized.patching();
-        if serialized.sweeping() {
+            .ok_or(EngineError::DeviceSetNotFound(ds))?
+            .sweeping();
+        if sweeping {
             return Err(EngineError::Scan(
                 "the radio is sweeping in firmware; stop the scan first".to_string(),
             ));
@@ -1135,7 +1272,8 @@ impl Engine {
         let applied = runtime.apply(&hardware);
         self.note_refusal(ds, &hardware, applied.as_ref().err());
         let actual = applied?.map(|actual| DeviceSettings::from_hardware(actual, delta.offset_hz));
-        let (settings, blocking, patched, rebuilds, resized) = {
+        let capabilities = lock_runtime(&runtime).capabilities();
+        let (settings, blocking, mut patched, rebuilds, resized) = {
             let mut inner = self.lock();
             let state = inner
                 .device_sets
@@ -1225,8 +1363,7 @@ impl Engine {
                     .collect()
             };
             let old_capabilities = state.capabilities.clone();
-            let current = lock_runtime(&state.runtime).capabilities();
-            if let Some(current) = current {
+            if let Some(current) = capabilities.filter(|_| Arc::ptr_eq(&state.runtime, &runtime)) {
                 state.capabilities = current.shifted_by(state.settings.offset());
             }
             let settings = state.settings.clone();
@@ -1234,6 +1371,7 @@ impl Engine {
             let patched = Patched {
                 rate_changed: rate != old_rate,
                 capabilities_changed: state.capabilities != old_capabilities,
+                disarmed: None,
             };
             inner.revision += 1;
             inner.transmitters_follow(ds);
@@ -1247,10 +1385,15 @@ impl Engine {
         for handle in dead {
             handle.shutdown();
         }
-        if (resized || self.receivers_of(ds) != receivers_before)
-            && let Err(error) = self.restart_lanes(ds)
-        {
-            tracing::warn!(ds, %error, "lane restart failed");
+        if resized || self.receivers_of(ds) != receivers_before {
+            match self.restart_lanes(ds) {
+                Ok(()) => {}
+                Err(EngineError::NotRearmed(reason)) => {
+                    tracing::warn!(ds, %reason, "the lanes restarted without their transmitter");
+                    patched.disarmed = Some(reason);
+                }
+                Err(error) => tracing::warn!(ds, %error, "the lanes did not restart"),
+            }
         }
         self.emit(ServerEvent::StateChanged {
             scope: StateScope::DeviceSet(ds),

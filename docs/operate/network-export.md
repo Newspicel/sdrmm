@@ -1,6 +1,6 @@
 ---
 title: Network export
-description: Stream raw IQ, rtl_tcp, MPEG-TS video, ADS-B Beast, and forward events to webhooks, Matrix, MQTT, databases, files, or TUN.
+description: Stream raw IQ, rtl_tcp, MPEG-TS video, ADS-B Beast, AIS NMEA, and forward events to webhooks, Matrix, MQTT, databases, files, or TUN.
 ---
 
 > [!WARNING]
@@ -10,7 +10,7 @@ description: Stream raw IQ, rtl_tcp, MPEG-TS video, ADS-B Beast, and forward eve
 [source] Device : Radio
 [output] Network IQ : UDP, TCP, or rtl_tcp
 [channel] ADS-B : 1090 MHz
-[output] Event output : Beast, MQTT, DB, Webhook
+[output] Event output : Beast, AIS NMEA, MQTT, DB, Webhook
 
 Device --iq--> Network IQ
 Device --iq--> ADS-B
@@ -40,7 +40,14 @@ Wire channel `video` (and optional `audio`) → **Stream out**. Outputs MPEG-TS 
 
 ## Feeds
 
-Wire ADS-B `events` → **Event output → Feed (Beast)** (default `127.0.0.1:30005`, max 16 clients, one ADS-B channel per output). Sends Mode-S Beast frames with 12 MHz timestamps.
+Wire `events` → **Event output → Feed**, pick a format, and open the server (TCP, max 16 clients):
+
+| Format | Default | Sends |
+|---|---|---|
+| **Beast** | `127.0.0.1:30005` | Mode S frames with 12 MHz timestamps; one ADS-B channel per output |
+| **AIS NMEA** | `127.0.0.1:10110` | `!AIVDM` sentences; both AIS channels can share one output |
+
+In OpenCPN, add a TCP network connection to that address and port. For a plotter on another machine, listen on `0.0.0.0:10110`.
 
 ## Webhooks, Matrix, and MQTT
 

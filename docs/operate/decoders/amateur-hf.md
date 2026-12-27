@@ -1,6 +1,6 @@
 ---
 title: Amateur and HF
-description: Notes for FT8, FT4, WSPR, JT65, JT9, MSK144, Q65, FST4, JS8, PSK, APRS weather, BSS, and STANAG.
+description: Notes for FT8, FT4, WSPR, JT65, JT9, MSK144, Q65, FST4, JS8, PSK, APRS, BSS, and STANAG.
 ---
 
 <figure>
@@ -26,6 +26,10 @@ Decodes Normal (15 s), Fast (10 s), Turbo (6 s), and Slow (30 s) simultaneously 
 ## PSK
 
 PSK31 through PSK250. **Modulation** selects BPSK or QPSK (rate 1/2 K=5 Viterbi). Enable **Invert** for LSB QPSK.
+
+## APRS
+
+Wire `events` to **Map** to place stations, objects and items. Objects and items show under their own name and leave the map when removed. Packets passed on by a gateway show under their original sender, with the gateway as **Relayed by**.
 
 ## APRS weather
 

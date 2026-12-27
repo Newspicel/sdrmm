@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { FeedEntry } from "../../lib/types";
+import type { Feed, FeedEntry } from "../../lib/types";
 import {
   eventOutputConfigured,
   feedTarget,
+  fittingFeeds,
   insertAt,
   messageShown,
   newOutputTarget,
@@ -118,6 +119,49 @@ describe("event output configuration", () => {
       expect(target.service).toBe(service);
       expect(eventOutputConfigured(target)).toBe(false);
     }
+  });
+});
+
+const source = (...kinds: string[]): Feed => ({
+  source: "src",
+  port: "events",
+  payload: { type: "events", kinds },
+});
+
+describe("feed formats for the wired sources", () => {
+  const first: FeedEntry = {
+    format: "a",
+    name: "Probe A",
+    default_address: "127.0.0.1:30001",
+    kinds: ["probe_a"],
+  };
+  const second: FeedEntry = {
+    format: "b",
+    name: "Probe B",
+    default_address: "127.0.0.1:30002",
+    kinds: ["probe_b"],
+  };
+  const both = [first, second];
+
+  it("are all of them while nothing is wired", () => {
+    expect(fittingFeeds(both, [])).toEqual(both);
+  });
+
+  it("start on the one that takes the source", () => {
+    const fitted = fittingFeeds(both, [source("probe_b")]);
+    expect(fitted).toEqual([second]);
+    expect(newOutputTarget("feed", fitted)).toEqual(feedTarget(second));
+  });
+
+  it("stay open for a source that names no kinds or offers both", () => {
+    expect(fittingFeeds(both, [source()])).toEqual(both);
+    expect(fittingFeeds(both, [source("probe_a", "probe_b")])).toEqual(both);
+  });
+
+  it("are none when no format takes every source", () => {
+    const fitted = fittingFeeds(both, [source("probe_a"), source("probe_b")]);
+    expect(fitted).toEqual([]);
+    expect(has([...fitted])).toBe(false);
   });
 });
 

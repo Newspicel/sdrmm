@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
 
 use crate::{
-    BYTES_PER_SAMPLE, DATA_SUFFIX, META_SUFFIX, SIGMF_VERSION, Settled, SigmfCapture, SigmfError,
-    SigmfExtension, SigmfMeta, SigmfReader, SigmfWriter, StagedMeta, claim_error, data_path,
-    holds_recording, meta_path, readable_meta, recover_take, staged_meta_path, stems_ending,
-    take_files, tmp_meta_path, unfinished, with_suffix,
+    BYTES_PER_SAMPLE, CutOff, DATA_SUFFIX, META_SUFFIX, MetaFile, SIGMF_VERSION, Settled,
+    SigmfCapture, SigmfError, SigmfExtension, SigmfMeta, SigmfReader, SigmfWriter, StagedMeta,
+    claim_error, cut_off, data_path, holds_recording, meta_path, recover_take, stems_ending,
+    take_files, tmp_meta_path, with_suffix,
 };
 
 mod import;
@@ -156,34 +156,34 @@ pub fn scan_collections(dir: &Path) -> Result<Vec<PathBuf>, SigmfError> {
 /// The collections a crash left as their claim, with no collection file published.
 pub(crate) fn unfinished_collections(dir: &Path) -> Result<Vec<PathBuf>, SigmfError> {
     let mut stems = stems_ending(dir, TMP_COLLECTION_SUFFIX)?;
-    stems.retain(|stem| !collection_path(stem).exists());
+    stems.retain(|stem| unfinished(stem));
     Ok(stems)
 }
 
+pub(crate) fn unfinished(stem: &Path) -> bool {
+    tmp_collection_path(stem).exists() && !collection_path(stem).exists()
+}
+
 /// Publishes a collection a crash cut off once every lane can be recovered, each cut to the
-/// shortest so the lanes still line up. Staged final metas are used only when every lane has
-/// one, since lanes that disagree on their captures would not line up either. Every meta is
-/// read before any lane is touched, so a torn one leaves the whole collection as it was.
-pub(crate) fn recover(stem: &Path, settled: SystemTime) -> Result<bool, SigmfError> {
+/// shortest so the lanes still line up. Every lane publishes the same kind of meta, the best
+/// one they agree on. Each is read before any lane is touched, so a torn one leaves the whole
+/// collection as it was.
+pub(crate) fn recover(stem: &Path, settled: SystemTime) -> Result<Option<CutOff>, SigmfError> {
     let tmp = tmp_collection_path(stem);
     let mut file: CollectionFile = serde_json::from_str(&fs::read_to_string(&tmp)?)?;
     let lanes: Vec<PathBuf> = (0..file.collection.array.lanes.len())
         .map(|index| lane_stem(stem, index))
         .collect();
-    if lanes.is_empty() || !lanes.iter().all(|lane| unfinished(lane, settled)) {
-        return Ok(false);
+    let cut: Option<Vec<CutOff>> = lanes.iter().map(|lane| cut_off(lane, settled)).collect();
+    match cut {
+        Some(cut) if cut.contains(&CutOff::Waiting) => return Ok(Some(CutOff::Waiting)),
+        Some(cut) if !cut.is_empty() => {}
+        _ => return Ok(None),
     }
-    let staged_first = lanes
-        .iter()
-        .all(|lane| readable_meta(&staged_meta_path(lane)).is_ok());
-    if !staged_first {
-        for lane in &lanes {
-            readable_meta(&tmp_meta_path(lane))?;
-        }
-    }
+    let from = MetaFile::best(|from| lines_up(&lanes, from))?;
     cut_to_shortest(&lanes)?;
     for lane in &lanes {
-        recover_take(lane, staged_first)?;
+        recover_take(lane, from)?;
     }
     file.collection.streams = lanes
         .iter()
@@ -196,7 +196,40 @@ pub(crate) fn recover(stem: &Path, settled: SystemTime) -> Result<bool, SigmfErr
         .collect::<Result<Vec<_>, SigmfError>>()?;
     write_collection(File::create(&tmp)?, &file)?;
     fs::rename(&tmp, collection_path(stem))?;
-    Ok(true)
+    Ok(Some(CutOff::Settled))
+}
+
+/// Whether every lane holds a readable `from` with its captures at the same samples.
+fn lines_up(lanes: &[PathBuf], from: MetaFile) -> Result<(), SigmfError> {
+    let mut first: Option<Vec<u64>> = None;
+    for lane in lanes {
+        let starts = capture_starts(&from.read(lane)?);
+        if *first.get_or_insert_with(|| starts.clone()) != starts {
+            return Err(SigmfError::Malformed(format!(
+                "`{}` does not line up with the first lane",
+                lane.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn capture_starts(meta: &SigmfMeta) -> Vec<u64> {
+    meta.captures.iter().map(|c| c.sample_start).collect()
+}
+
+/// Has every lane publish the same kind of meta once one could not write its final one.
+fn agree(lanes: &mut [StagedMeta]) {
+    if lanes.iter().all(StagedMeta::is_final) {
+        return;
+    }
+    lanes.iter().for_each(StagedMeta::fit_live);
+    let stems: Vec<PathBuf> = lanes.iter().map(|lane| lane.stem().to_path_buf()).collect();
+    if let Ok(from) = MetaFile::best(|from| lines_up(&stems, from)) {
+        for lane in lanes {
+            lane.publish_from(from);
+        }
+    }
 }
 
 fn cut_to_shortest(lanes: &[PathBuf]) -> Result<(), SigmfError> {
@@ -309,10 +342,18 @@ impl CollectionWriter {
             return Err(SigmfError::LaneLength);
         }
         for (writer, block) in self.lanes.iter_mut().zip(lanes) {
-            writer.write_block(block)?;
+            writer.append(block)?;
         }
         self.samples += len as u64;
+        self.refresh();
         Ok(())
+    }
+
+    /// Every lane copies its meta at once, or their captures would not line up after a crash.
+    fn refresh(&mut self) {
+        if self.lanes.iter().any(SigmfWriter::refresh_due) {
+            self.lanes.iter_mut().for_each(SigmfWriter::refresh);
+        }
     }
 
     pub fn gap(&mut self, missing: u64) -> Result<(), SigmfError> {
@@ -378,7 +419,8 @@ impl CollectionWriter {
                 lane.cut(shortest);
             }
         }
-        let staged: Vec<StagedMeta> = lanes.into_iter().map(Settled::stage).collect();
+        let mut staged: Vec<StagedMeta> = lanes.into_iter().map(Settled::stage).collect();
+        agree(&mut staged);
         let mut fault = write_final(&stem, &staged, record).err();
         if fault.is_some() {
             let _ = fs::remove_file(tmp_collection_path(&stem));
@@ -415,7 +457,7 @@ fn write_final(stem: &Path, lanes: &[StagedMeta], record: ArrayRecord) -> Result
         .map(|lane| {
             Ok(StreamTuple {
                 name: stream_name(lane.stem())?,
-                hash: hash_of(lane.file())?,
+                hash: hash_of(&lane.file())?,
             })
         })
         .collect::<Result<Vec<_>, SigmfError>>()?;
@@ -650,6 +692,14 @@ impl CollectionReader {
         &self.centers
     }
 
+    /// Whether a lane moves off its first center during the recording.
+    #[must_use]
+    pub fn retunes(&self) -> bool {
+        self.events
+            .iter()
+            .any(|(_, event)| matches!(event, Event::Retuned(centers) if *centers != self.centers))
+    }
+
     #[must_use]
     pub fn array(&self) -> &CollectionArray {
         &self.array
@@ -764,12 +814,9 @@ impl Layout {
             .ok_or_else(|| SigmfError::Malformed("lane 0 has no sample rate".to_owned()))?;
         let total = lanes[0].total_samples();
         for (index, (lane, meta)) in lanes.iter().zip(metas).enumerate().skip(1) {
-            let starts = |meta: &SigmfMeta| -> Vec<u64> {
-                meta.captures.iter().map(|c| c.sample_start).collect()
-            };
             let differs = meta.global.sample_rate != Some(sample_rate)
                 || lane.total_samples() != total
-                || starts(meta) != starts(first);
+                || capture_starts(meta) != capture_starts(first);
             if differs {
                 return Err(SigmfError::Malformed(format!(
                     "lane {index} does not line up with lane 0"

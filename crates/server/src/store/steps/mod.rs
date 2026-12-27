@@ -87,7 +87,10 @@ const STEPS: &[(&str, Step)] = &[
         processors::processors_become_processor_nodes,
     ),
     ("audio_fx_joins_decoders", audio_fx::audio_fx_joins_decoders),
-    ("drop_refused_edges", refused::drop_refused_edges),
+    (
+        "drop_refused_and_crowded_edges",
+        refused::drop_refused_edges,
+    ),
 ];
 
 const ONCE: &[(&str, Step)] = &[

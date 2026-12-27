@@ -49,6 +49,7 @@ import {
   channelOwners,
   resolvedQuery,
 } from "./lib/resolved";
+import { useSignedInCanEdit } from "./lib/signedIn";
 import { closeToast, pushToast } from "./lib/toasts";
 import type {
   NodeProblem,
@@ -124,7 +125,8 @@ export function App() {
   const resolvedState = useQuery(resolvedQuery());
   const lessons = useQuery(lessonsQuery());
   const [lessonProgress] = useLessonProgress();
-  const workspace = useWorkspace();
+  const canEdit = useSignedInCanEdit();
+  const workspace = useWorkspace(canEdit);
   const startLessonMut = useStartLesson(workspace.activate);
   const lesson = lessonToStart(lessons.data?.lessons ?? [], lessonProgress);
   const startLesson = lesson === null ? undefined : () => startLessonMut.mutate(lesson);
@@ -193,6 +195,7 @@ export function App() {
 
   const talking = usePushToTalk();
   useAppHotkeys({
+    canEdit,
     selected,
     setSelected,
     selectedNode,

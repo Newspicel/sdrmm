@@ -216,6 +216,16 @@ describe("AudioEngine", () => {
     expect(made[2]?.output).toBe("js8");
   });
 
+  it("reopens a stopped output after a reroute, on the context that replaces it", async () => {
+    engine.start(tap(2));
+    await flush();
+    engine.setOutputRunning(false);
+    engine.rerouteOutput();
+    await flush();
+    expect(engine.isSuspended(tap(2))).toBe(false);
+    expect(sinks).toHaveLength(2);
+  });
+
   it("does not subscribe a cancelled start when delayed output becomes ready", async () => {
     engine.setOutputRunning(false);
     engine.start(tap(2));

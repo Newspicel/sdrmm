@@ -4,8 +4,8 @@ use rusqlite::{Connection, params_from_iter, types::Value};
 use sdrmm_wire::{DecoderLogEntry, DecoderLogGroup, DecoderLogQuery, LogGroupKey};
 
 use super::{
-    DECODER_LOG_LIMIT_DEFAULT, DECODER_LOG_LIMIT_MAX, LOG_COLUMNS, Store, StoreError,
-    read_log_entries,
+    DECODER_LOG_LIMIT_DEFAULT, DECODER_LOG_LIMIT_MAX, DecoderLogPredicate, LOG_COLUMNS, Store,
+    StoreError, read_log_entries,
 };
 
 const AIRTIME: &str = "SUM(CASE WHEN decoder_log.kind IN ('call', 'transmission') \
@@ -40,52 +40,56 @@ impl Store {
             .unwrap_or(DECODER_LOG_LIMIT_DEFAULT)
             .min(DECODER_LOG_LIMIT_MAX);
         let predicate = self.decoder_log_predicate(filter)?;
-        let key = key_of(by);
-        let conn = self.lock();
-        let total: i64 = conn.query_row(
-            &format!(
-                "SELECT COUNT(DISTINCT {key}) FROM {}{}",
-                predicate.from, predicate.clause
-            ),
-            params_from_iter(&predicate.params),
-            |row| row.get(0),
-        )?;
-        let mut stmt = conn.prepare(&format!(
-            "SELECT COUNT(*), MIN(decoder_log.at), MAX(decoder_log.at), MAX(decoder_log.id), \
-             {AIRTIME} FROM {}{} GROUP BY {key} ORDER BY MAX(decoder_log.at) DESC LIMIT ?",
-            predicate.from, predicate.clause
-        ))?;
-        let mut params = predicate.params;
-        params.push(Value::Integer(i64::from(limit)));
-        let tallies = stmt
-            .query_map(params_from_iter(params), |row| {
-                Ok(Tally {
-                    count: row.get(0)?,
-                    first_at: row.get(1)?,
-                    last_at: row.get(2)?,
-                    latest: row.get(3)?,
-                    airtime_ms: row.get(4)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut latest = entries_by_id(&conn, tallies.iter().map(|tally| tally.latest))?;
-        let groups = tallies
-            .into_iter()
-            .map(|tally| {
-                let entry = latest
-                    .remove(&tally.latest)
-                    .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-                Ok(DecoderLogGroup {
-                    count: tally.count.max(0).unsigned_abs(),
-                    first_at: tally.first_at,
-                    last_at: tally.last_at,
-                    airtime_ms: tally.airtime_ms.map(|ms| ms.max(0).unsigned_abs()),
-                    latest: entry,
-                })
-            })
-            .collect::<Result<Vec<_>, StoreError>>()?;
-        Ok((groups, total.max(0).unsigned_abs()))
+        self.read_log(|conn| grouped(conn, predicate, key_of(by), limit))
     }
+}
+
+/// The newest `limit` groups by `key`, and how many there are in all.
+fn grouped(
+    conn: &Connection,
+    predicate: DecoderLogPredicate,
+    key: &str,
+    limit: u32,
+) -> Result<(Vec<DecoderLogGroup>, u64), StoreError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT COUNT(*), MIN(decoder_log.at), MAX(decoder_log.at), MAX(decoder_log.id), \
+         {AIRTIME}, COUNT(*) OVER () FROM {}{} GROUP BY {key} \
+         ORDER BY MAX(decoder_log.at) DESC LIMIT ?",
+        predicate.from, predicate.clause
+    ))?;
+    let mut params = predicate.params;
+    params.push(Value::Integer(i64::from(limit.max(1))));
+    let mut total: i64 = 0;
+    let mut tallies = stmt
+        .query_map(params_from_iter(params), |row| {
+            total = row.get(5)?;
+            Ok(Tally {
+                count: row.get(0)?,
+                first_at: row.get(1)?,
+                last_at: row.get(2)?,
+                latest: row.get(3)?,
+                airtime_ms: row.get(4)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    tallies.truncate(limit as usize);
+    let mut latest = entries_by_id(conn, tallies.iter().map(|tally| tally.latest))?;
+    let groups = tallies
+        .into_iter()
+        .map(|tally| {
+            let entry = latest
+                .remove(&tally.latest)
+                .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+            Ok(DecoderLogGroup {
+                count: tally.count.max(0).unsigned_abs(),
+                first_at: tally.first_at,
+                last_at: tally.last_at,
+                airtime_ms: tally.airtime_ms.map(|ms| ms.max(0).unsigned_abs()),
+                latest: entry,
+            })
+        })
+        .collect::<Result<Vec<_>, StoreError>>()?;
+    Ok((groups, total.max(0).unsigned_abs()))
 }
 
 fn entries_by_id(

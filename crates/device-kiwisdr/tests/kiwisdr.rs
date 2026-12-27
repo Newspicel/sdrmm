@@ -20,6 +20,7 @@ struct Script {
     skip_seq: bool,
     kick_after: Option<u32>,
     hang_up_after: Option<u32>,
+    silent_after: Option<usize>,
     password: Option<&'static str>,
 }
 
@@ -43,6 +44,10 @@ fn kiwi(script: Script, heard: Arc<Mutex<Vec<String>>>) -> FakeServer {
         let wanted = format!("SET auth t=kiwi p={}", script.password.unwrap_or(""));
         let admitted = login == wanted;
         lock(&heard).push(login);
+        if script.silent_after.is_some_and(|served| nth >= served) {
+            while peer.next_message(DEADLINE).is_some() {}
+            return;
+        }
         if !admitted {
             let _ = peer.send_binary(b"MSG badp=1");
             return;
@@ -258,6 +263,30 @@ fn a_dropped_connection_reconnects_and_replays_the_tuning() {
         .count();
     assert_eq!(tunes, 2);
     device.rx_stop();
+}
+
+#[test]
+fn stopping_does_not_wait_out_a_login_nobody_answers() {
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let script = Script {
+        hang_up_after: Some(5),
+        silent_after: Some(1),
+        ..Script::default()
+    };
+    let server = kiwi(script, heard);
+    let mut device = open(&server).expect("opens");
+    let (sink, _rx, _, _) = sink();
+    device.rx_start(vec![sink]).expect("starts");
+    eventually("the second login", || {
+        (server.connections() == 2).then_some(())
+    });
+    let asked = std::time::Instant::now();
+    device.rx_stop();
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "the stop waited for the login: {:?}",
+        asked.elapsed()
+    );
 }
 
 #[test]

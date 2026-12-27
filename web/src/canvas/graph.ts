@@ -259,6 +259,8 @@ export function sameGraph(a: PatchGraph, b: PatchGraph): boolean {
 export const RACK_COLS = 12;
 export const RACK_ROWS = 8;
 export const RACK_DEFAULT = { w: 6, h: 4 } as const;
+/** The smallest cell a pinned face shrinks to when the rack fills up. */
+export const RACK_PIN_MIN = { w: 3, h: 2 } as const;
 
 export interface RackCell {
   x: number;
@@ -273,20 +275,45 @@ export function isPinned(rack: RackLayout, node: string): boolean {
   return (rack.slots ?? []).some((slot) => slot.node === node);
 }
 
-export function pin(rack: RackLayout, node: string, size = RACK_DEFAULT): RackLayout {
+/** Pins into the largest free cell up to the default size, or returns `rack` itself when full. */
+export function pin(rack: RackLayout, node: string): RackLayout {
   if (isPinned(rack, node)) {
     return rack;
   }
   const slots = rack.slots ?? [];
-  for (let y = 0; y + size.h <= RACK_ROWS; y++) {
-    for (let x = 0; x + size.w <= RACK_COLS; x++) {
-      const cell = { x, y, w: size.w, h: size.h };
-      if (!slots.some((slot) => overlaps(slot, cell))) {
-        return { slots: [...slots, { node, ...cell }] };
-      }
+  for (const size of PIN_SIZES) {
+    const cell = freeCell(slots, size);
+    if (cell !== null) {
+      return { slots: [...slots, { node, ...cell }] };
     }
   }
   return rack;
+}
+
+type RackSize = Pick<RackCell, "w" | "h">;
+
+const PIN_SIZES = pinSizes();
+
+function pinSizes(): RackSize[] {
+  const sizes: RackSize[] = [];
+  for (let w: number = RACK_DEFAULT.w; w >= RACK_PIN_MIN.w; w--) {
+    for (let h: number = RACK_DEFAULT.h; h >= RACK_PIN_MIN.h; h--) {
+      sizes.push({ w, h });
+    }
+  }
+  return sizes.toSorted((a, b) => b.w * b.h - a.w * a.h);
+}
+
+function freeCell(slots: readonly RackCell[], { w, h }: RackSize): RackCell | null {
+  for (let y = 0; y + h <= RACK_ROWS; y++) {
+    for (let x = 0; x + w <= RACK_COLS; x++) {
+      const cell = { x, y, w, h };
+      if (!slots.some((slot) => overlaps(slot, cell))) {
+        return cell;
+      }
+    }
+  }
+  return null;
 }
 
 export function unpin(rack: RackLayout, node: string): RackLayout {

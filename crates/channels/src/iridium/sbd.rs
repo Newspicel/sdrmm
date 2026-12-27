@@ -1,4 +1,5 @@
 use super::lcw::DaFrame;
+use sdrmm_aviation::acars::assembler::Assembler;
 use sdrmm_decoder::Tally;
 use sdrmm_dsp::{Parts, PartsId, Pending};
 use serde_json::json;
@@ -6,6 +7,7 @@ use serde_json::json;
 const FREQ_TOL_HZ: f64 = 2000.0;
 const FRAG_GAP_S: f64 = 0.28;
 const SBD_MULTI_EXPIRE_S: f64 = 5.0;
+const ACARS_TIMEOUT_S: f64 = 120.0;
 const MAX_PENDING: usize = 32;
 /// The bytes one fragment carries at most.
 const FRAGMENT: usize = 20;
@@ -107,6 +109,7 @@ pub struct SbdReassembler {
     packet: Vec<u8>,
     /// The message a run of packets joins into.
     whole: Vec<u8>,
+    acars: Assembler,
     /// Messages whose later parts never came, since the decoder last booked them.
     pub(super) lost: Tally,
 }
@@ -127,6 +130,7 @@ impl SbdReassembler {
             bodies: Parts::holding(BODIES_ROOM, BODIES_HELD),
             packet: Vec::with_capacity(FRAGMENTS_HELD * FRAGMENT),
             whole: Vec::with_capacity(BODIES_ROOM),
+            acars: Assembler::new(ACARS_TIMEOUT_S),
             lost: Tally::default(),
         }
     }
@@ -188,6 +192,15 @@ impl SbdReassembler {
     }
 
     fn parse_l2(&mut self, data: &[u8], ul: bool, time: f64, freq: f64) -> Option<SbdMessage> {
+        let mut message = self.read_l2(data, ul, time, freq)?;
+        if let Some(block) = &mut message.acars {
+            self.acars.join(block, time);
+            self.lost.reject(self.acars.take_dropped());
+        }
+        Some(message)
+    }
+
+    fn read_l2(&mut self, data: &[u8], ul: bool, time: f64, freq: f64) -> Option<SbdMessage> {
         if data.len() < 5 {
             return None;
         }
@@ -483,6 +496,38 @@ mod tests {
         assert_eq!(m.details["type"], json!("7608"));
         assert_eq!(m.details["payload_text"], json!("ST_TXT:ID:01"));
         assert!(m.acars.is_none(), "not ACARS (no 0x01 SOH)");
+    }
+
+    #[test]
+    fn an_acars_message_over_two_sbd_messages_is_joined() {
+        let sbd = |block_id, msg_num, text, more| {
+            let mut data = vec![0x76, 0x08, 0x26, 0, 0, 0, 0, 0, 0];
+            data.extend(sdrmm_aviation::acars::block::build(
+                '2',
+                "N321AB",
+                None,
+                "H1",
+                block_id,
+                Some(msg_num),
+                Some("UA1234"),
+                text,
+                more,
+            ));
+            data
+        };
+        let mut r = SbdReassembler::new();
+        let first = r
+            .parse_l2(&sbd('4', "M11A", "FIRST-", true), true, 0.0, 0.0)
+            .and_then(|m| m.acars)
+            .expect("first block");
+        assert_eq!(first.core.assstat.as_deref(), Some("in progress"));
+        let last = r
+            .parse_l2(&sbd('5', "M11B", "SECOND", false), true, 9.0, 40_000.0)
+            .and_then(|m| m.acars)
+            .expect("last block");
+        assert_eq!(last.core.text, "FIRST-SECOND");
+        assert!(last.core.reassembled);
+        assert!(r.lost.is_empty());
     }
 
     #[test]

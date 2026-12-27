@@ -102,6 +102,39 @@ fn a_beam_points_where_it_is_set_until_a_bearing_is_wired() {
 }
 
 #[test]
+fn a_calibration_holds_along_a_pass_and_ends_with_a_retune() {
+    let shared = Arc::new(BeamShared::default());
+    let mut chains = [ONE; MAX_ORDER];
+    chains[1] = Complex::from_polar(0.8, 0.7);
+    shared.keep(&Measured {
+        chains,
+        freq_hz: SENT_HZ,
+    });
+    let aim = BeamAim::of(&half_wave(), LANES.len()).expect("an aim");
+    let mut beam = Beam::new(aim, None, shared.clone());
+    let mut ramp = pointed(&mut beam);
+    let calibrated = load(&shared.drive, LANES.len());
+    let half = SENT_HZ * FREQUENCY_STEP / 2.0;
+    for step in 1..=100 {
+        let glided = SENT_HZ + half * f64::from(step) / 100.0;
+        assert!(!beam.point(glided, RADIO.sample_rate, &mut ramp));
+    }
+    assert!(beam.view("beam", &LANES).status(SENT_HZ).calibrated);
+
+    for step in 1..=10 {
+        let crept = SENT_HZ + half * (1.0 + f64::from(step) / 5.0);
+        beam.point(crept, RADIO.sample_rate, &mut ramp);
+    }
+    assert!(!beam.view("beam", &LANES).status(SENT_HZ).calibrated);
+    let bare = load(&shared.drive, LANES.len());
+    assert_ne!(
+        bare.as_slice(),
+        calibrated.as_slice(),
+        "the old chains are out of the drive"
+    );
+}
+
+#[test]
 fn a_null_the_array_cannot_keep_mutes_it() {
     let params = TransmitArrayParams {
         azimuth_deg: 20.0,

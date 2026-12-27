@@ -81,18 +81,13 @@ jobs:
   test-build:
     name: Build tests (${{ matrix.label }})
     strategy:
-      fail-fast: false
       matrix:
-        include:
-          - label: ubuntu
-            runner: ubuntu-24.04
-          - label: ubuntu-arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+        label: [ubuntu]
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
       CARGO_PROFILE_DEV_OPT_LEVEL: 3
-    steps:
+    steps: &build-tests
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/node
       - uses: ./.github/actions/rust
@@ -103,6 +98,13 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo xtask test archive target/test-archive
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-timings-${{ matrix.label }}
+          path: target/cargo-timings
+          if-no-files-found: ignore
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ matrix.label }}
@@ -110,17 +112,28 @@ jobs:
           compression-level: 0
           retention-days: 1
 
+  test-build-arm64:
+    name: Build tests (${{ matrix.label }})
+    strategy:
+      matrix:
+        label: [ubuntu-arm64]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: 3
+    steps: *build-tests
+
   test:
     name: Tests (${{ matrix.label }} ${{ matrix.shard }}/4)
     needs: test-build
     strategy:
       fail-fast: false
       matrix:
-        label: [ubuntu, ubuntu-arm64]
+        label: [ubuntu]
         shard: [1, 2, 3, 4]
-    runs-on: ${{ matrix.label == 'ubuntu' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
-    steps:
+    steps: &run-tests
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup show
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
@@ -132,6 +145,18 @@ jobs:
           path: target/test-archive
       - run: chmod +x target/test-archive/xtask
       - run: target/test-archive/xtask test shard target/test-archive --partition slice:${{ matrix.shard }}/4
+
+  test-arm64:
+    name: Tests (${{ matrix.label }} ${{ matrix.shard }}/4)
+    needs: test-build-arm64
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [ubuntu-arm64]
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps: *run-tests
 
   web-test:
     name: Web tests (ubuntu)
@@ -211,9 +236,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/rust
-        with:
-          cache: simd
-          save: ${{ env.SAVE_CACHE }}
       - uses: petarpetrovt/setup-sde@6d2773bc0ef3005fd52e0ae0bb91782321793aec # v6.0
       - run: "cargo test -p sdrmm-dsp --release --lib -- fir:: realiq resamp"
         env:

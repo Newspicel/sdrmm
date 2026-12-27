@@ -46,6 +46,7 @@ fn systems(frames: &[DvFrame]) -> Vec<Option<u16>> {
 /// A site's control channel: Alohas, both of its parameter broadcasts and a registration
 /// acknowledgement, all under the system identity its system codewords carry.
 #[test]
+#[ignore = "needs MPT1327_SIGID_DIR=<SigIDWiki MPT 1327 samples as 48 kHz mono f32le>"]
 fn a_control_channel_names_its_system() {
     let Some(dir) = sdrmm_test_support::reference_data::mpt1327_sigid_dir() else {
         return;
@@ -77,6 +78,7 @@ fn a_control_channel_names_its_system() {
 
 /// Another site's control channel, which moves units to channel 38 and asks for a status.
 #[test]
+#[ignore = "needs MPT1327_SIGID_DIR=<SigIDWiki MPT 1327 samples as 48 kHz mono f32le>"]
 fn a_second_control_channel_names_its_own_system() {
     let Some(dir) = sdrmm_test_support::reference_data::mpt1327_sigid_dir() else {
         return;
@@ -95,6 +97,7 @@ fn a_second_control_channel_names_its_own_system() {
 /// and 336 cleared back to control channel 264. No codeword on a traffic channel carries a
 /// system identity, so none is read.
 #[test]
+#[ignore = "needs MPT1327_SIGID_DIR=<SigIDWiki MPT 1327 samples as 48 kHz mono f32le>"]
 fn traffic_channels_name_the_channels_and_no_system() {
     let Some(dir) = sdrmm_test_support::reference_data::mpt1327_sigid_dir() else {
         return;
@@ -126,6 +129,7 @@ fn traffic_channels_name_the_channels_and_no_system() {
 }
 
 #[test]
+#[ignore = "needs MPT1327_SIGID_DIR=<SigIDWiki MPT 1327 samples as 48 kHz mono f32le>"]
 fn a_traffic_channel_moves_a_call() {
     let Some(dir) = sdrmm_test_support::reference_data::mpt1327_sigid_dir() else {
         return;

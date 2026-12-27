@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 use sdrmm_device::{
     Capture, CaptureConfig, CaptureRadio, DeviceDriver, DeviceError, RxSink, SdrDevice, lock,
@@ -103,10 +103,10 @@ impl KiwiSdrRadio {
         }
     }
 
-    fn login(&self) -> Result<WebSocket, DeviceError> {
-        let socket = session::connect(&self.address.endpoint)?;
-        let station =
-            session::login(&socket, &self.address.password).inspect_err(|_| socket.close())?;
+    fn login(&self, running: &AtomicBool) -> Result<WebSocket, DeviceError> {
+        let socket = session::connect(&self.address.endpoint, running)?;
+        let station = session::login(&socket, &self.address.password, running)
+            .inspect_err(|_| socket.close())?;
         if !self.station.same_as(&station) {
             socket.close();
             return Err(DeviceError::Disconnected(
@@ -145,9 +145,13 @@ impl CaptureRadio for KiwiSdrRadio {
     type Stream = KiwiStream;
 
     fn arm(&self) -> Result<KiwiStream, DeviceError> {
+        self.rearm(&AtomicBool::new(true))
+    }
+
+    fn rearm(&self, running: &AtomicBool) -> Result<KiwiStream, DeviceError> {
         armed(
             lock(&self.spare).take(),
-            || self.login(),
+            || self.login(running),
             |socket| self.start(socket),
         )
     }
@@ -169,8 +173,10 @@ pub struct KiwiSdrDevice {
 
 impl KiwiSdrDevice {
     fn open(address: Address) -> Result<Self, DeviceError> {
-        let socket = session::connect(&address.endpoint)?;
-        let station = session::login(&socket, &address.password).inspect_err(|_| socket.close())?;
+        let running = AtomicBool::new(true);
+        let socket = session::connect(&address.endpoint, &running)?;
+        let station =
+            session::login(&socket, &address.password, &running).inspect_err(|_| socket.close())?;
         tracing::info!(
             endpoint = %address.endpoint,
             sample_rate = station.sample_rate,

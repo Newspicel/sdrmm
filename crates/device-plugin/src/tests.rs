@@ -49,6 +49,14 @@ impl DeviceDriver for FakeDriver {
         vec![info("0")]
     }
 
+    fn adopted(&self) -> Vec<String> {
+        vec!["radio.local:1".to_owned()]
+    }
+
+    fn forget(&self, key: &str) -> bool {
+        key == "radio.local:1"
+    }
+
     fn open(&self, info: &DeviceInfo) -> Result<Box<dyn SdrDevice>, DeviceError> {
         match info.key.as_str() {
             "panic" => panic!("boom while opening"),
@@ -135,12 +143,27 @@ impl SdrDevice for FakeDevice {
         Ok(vec![sdrmm_wire::Readout::flag("lock", "Lock", true)])
     }
 
+    fn moved(&self) -> bool {
+        true
+    }
+
+    fn retuned(&self) -> Option<DeviceSettings> {
+        Some(elsewhere())
+    }
+
     fn sweep_start(&mut self, plan: &SweepPlan, mut sink: SweepSink) -> Result<(), DeviceError> {
         for band in &plan.bands {
             sink.push(band.start_hz, &block());
         }
         sink.fail(DeviceError::Io("sweep done".to_owned()));
         Ok(())
+    }
+}
+
+fn elsewhere() -> DeviceSettings {
+    DeviceSettings {
+        center_hz: Some(433.92e6),
+        ..DeviceSettings::default()
     }
 }
 
@@ -161,6 +184,14 @@ impl TxStream for FakeTx {
 
     fn stop(&mut self) -> Result<(), DeviceError> {
         Err(DeviceError::Io("already stopped".to_owned()))
+    }
+
+    fn underflows(&self) -> u64 {
+        3
+    }
+
+    fn whole(&self) -> std::time::Duration {
+        std::time::Duration::from_micros(1_500)
     }
 }
 
@@ -338,6 +369,20 @@ fn tx_writes_cross() {
 }
 
 #[test]
+fn what_a_driver_overrides_is_not_lost_to_the_defaults() {
+    let driver = loaded().driver;
+    assert_eq!(driver.adopted(), vec!["radio.local:1".to_owned()]);
+    assert!(driver.forget("radio.local:1"));
+    assert!(!driver.forget("elsewhere"));
+    let mut device = driver.open(&info("0")).expect("opens");
+    assert!(device.moved());
+    assert_eq!(device.retuned(), Some(elsewhere()));
+    let tx = device.tx_start_channels(&[0]).expect("tx starts");
+    assert_eq!(tx.underflows(), 3);
+    assert_eq!(tx.whole(), std::time::Duration::from_micros(1_500));
+}
+
+#[test]
 fn sweep_blocks_cross() {
     let driver = loaded().driver;
     let mut device = driver.open(&info("0")).expect("opens");
@@ -479,7 +524,7 @@ fn device_abi_types_are_pinned() {
     assert_eq!(
         (crate::abi::DEVICE_ABI_VERSION, hex.as_str()),
         (
-            3,
+            4,
             "25447e4a5fa99918d0ca9ff42cb6534d8a475d3ee4bee65a44911ffc1fc90d28"
         ),
         "a wire type crossing the device plugin boundary changed: bump DEVICE_ABI_VERSION, then this pin"

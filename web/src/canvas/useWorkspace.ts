@@ -41,7 +41,7 @@ export interface WorkspaceStore {
   savedChannels: ReadonlyMap<string, ChannelSettings>;
 }
 
-export function useWorkspace(): WorkspaceStore {
+export function useWorkspace(canEdit: boolean): WorkspaceStore {
   const queryClient = useQueryClient();
   const list = useQuery(workspacesQuery());
   const activeId = list.data?.active ?? null;
@@ -162,11 +162,11 @@ export function useWorkspace(): WorkspaceStore {
   const broughtUp = useRef(false);
   const loaded = active?.id ?? null;
   useEffect(() => {
-    if (loaded !== null && !broughtUp.current) {
+    if (canEdit && loaded !== null && !broughtUp.current) {
       broughtUp.current = true;
       apply();
     }
-  }, [loaded, apply]);
+  }, [canEdit, loaded, apply]);
 
   return {
     workspaces: list.data?.workspaces ?? [],

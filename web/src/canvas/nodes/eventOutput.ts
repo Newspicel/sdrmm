@@ -1,6 +1,6 @@
 import type { AccountKind } from "../../lib/accounts";
 import { EVENT_OUTPUT_LIMITS } from "../../lib/limits";
-import type { EventOutputTarget, FeedEntry } from "../../lib/types";
+import type { EventOutputTarget, Feed, FeedEntry } from "../../lib/types";
 
 export const OUTPUT_SERVICES = [
   { value: "recordings", label: "Recordings" },
@@ -49,6 +49,22 @@ export function feedTarget(feed: FeedEntry | undefined): FeedTarget {
     address: feed?.default_address ?? "",
     enabled: false,
   };
+}
+
+/** The feed formats that take every wired source. A source that names no kinds fits all. */
+export function fittingFeeds(
+  feeds: readonly FeedEntry[],
+  sources: readonly Feed[],
+): readonly FeedEntry[] {
+  return feeds.filter((feed) => sources.every((source) => fits(feed, source.payload)));
+}
+
+function fits(feed: FeedEntry, payload: Feed["payload"]): boolean {
+  return (
+    payload.type !== "events" ||
+    payload.kinds.length === 0 ||
+    payload.kinds.some((kind) => feed.kinds.includes(kind))
+  );
 }
 
 export const WEBHOOK_FORMATS = [

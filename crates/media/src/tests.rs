@@ -405,6 +405,29 @@ fn pictures_beyond_the_hold_are_refused_and_counted() {
 }
 
 #[test]
+fn an_overflow_of_held_pictures_starts_the_clock_over() {
+    let mut media = Media::new().expect("worker");
+    media.enable_clock();
+    let mut out = ChannelOutputs::default();
+    media.push_at(&Codec::H264, &[0; 64], Some(0), None);
+    media.drain(&mut out);
+    let late = Some(450_000);
+    media.push_at(
+        &Codec::H264,
+        &vec![0; PARKED_SLOTS * CHUNK_BYTES],
+        late,
+        None,
+    );
+    media.drain(&mut out);
+    assert_eq!(media.parked.len(), PARKED_SLOTS);
+    media.push_at(&Codec::H264, &[0; 64], late, None);
+    assert_eq!(media.video_errors, 1);
+    media.push_at(&Codec::H264, &[0; 64], late, None);
+    media.drain(&mut out);
+    assert!(media.parked.is_empty());
+}
+
+#[test]
 fn a_reset_drops_the_frames_held_and_frees_their_budget() {
     let mut media = Media::new().expect("worker");
     media.enable_clock();
@@ -433,6 +456,25 @@ fn an_overflow_drops_the_frames_of_the_stream_before_it() {
     played(&mut media, |media| media.audio_frames >= MP2_FRAMES);
     assert_eq!(media.audio_frames, MP2_FRAMES);
     assert_eq!(resident(&media), 0);
+}
+
+#[test]
+fn frames_decoded_before_an_overflow_do_not_set_the_clock_after_it() {
+    let mut media = Media::new().expect("worker");
+    media.enable_clock();
+    let tone_ticks = u64::from(MP2_FRAMES) * MP2_FRAME_SAMPLES as u64 * 90 / 48;
+    for tone in 0..4 {
+        media.push(&Codec::Mp2, MP2_TONE, Some(tone * tone_ticks));
+    }
+    played(&mut media, |media| {
+        media.pending.len() == OUTPUT_SLOTS && media.output.slots() == OUTPUT_SLOTS
+    });
+    assert_eq!(media.output.slots(), OUTPUT_SLOTS);
+    media.overflow(false);
+    let before = media.audio_frames;
+    media.push(&Codec::Mp2, MP2_TONE, Some(600_000));
+    played(&mut media, |media| media.audio_frames > before);
+    assert_eq!(media.audio_frames, before + 1);
 }
 
 #[test]

@@ -23,6 +23,7 @@ use crate::{
     problems::Refusals,
     resolved::{Part, Resolved},
     rest::AppError,
+    supervise::{self, Thread},
 };
 
 /// A channel's audio carried into a running encoder.
@@ -32,10 +33,16 @@ struct Link {
     route: AudioRoute,
 }
 
+/// The thread that carries a link's audio, and what tells it to end.
+struct Forwarder {
+    stop: Arc<AtomicBool>,
+    thread: Thread,
+}
+
 /// What keeps encoders fed: one forwarding thread per wired channel, and each microphone's gate.
 #[derive(Default)]
 pub(crate) struct EncoderLinks {
-    links: Mutex<HashMap<Link, Arc<AtomicBool>>>,
+    links: Mutex<HashMap<Link, Forwarder>>,
     gates: Mutex<HashMap<String, VoiceGate>>,
     changed: watch::Sender<u64>,
 }
@@ -74,26 +81,36 @@ impl EncoderLinks {
     }
 
     /// Starts a forwarder for every channel wired into a running encoder and stops the ones the
-    /// patch no longer asks for.
+    /// patch no longer asks for. One that ended, as when its channel closed, starts again.
     fn relink(&self, engine: &Arc<Engine>, resolved: &Resolved, refusals: &mut Refusals) {
         self.forget_gates_of_gone_microphones(resolved);
         let wanted = wanted_links(engine, resolved);
         let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
-        links.retain(|link, stop| {
+        links.retain(|link, forwarder| {
             let keep = wanted.contains(link);
             if !keep {
-                stop.store(true, Ordering::Release);
+                forwarder.stop.store(true, Ordering::Release);
             }
-            keep
+            keep && !forwarder.thread.is_finished()
         });
         for link in wanted {
             if links.contains_key(&link) {
                 continue;
             }
-            if let Some(stop) = refusals.outcome([&link.encoder], forward(engine, &link)) {
-                links.insert(link, stop);
+            if let Some(forwarder) = refusals.outcome([&link.encoder], forward(engine, &link)) {
+                links.insert(link, forwarder);
             }
         }
+    }
+
+    /// How many links carry audio.
+    #[cfg(test)]
+    pub(crate) fn carrying(&self) -> usize {
+        let links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
+        links
+            .values()
+            .filter(|forwarder| !forwarder.thread.is_finished())
+            .count()
     }
 }
 
@@ -120,8 +137,10 @@ pub(crate) const ENCODERS: Part = Part {
     source: ProblemSource::Encoder,
 };
 
-/// Runs every wired encoder of the patch and stops the rest.
+/// Runs every wired encoder of the patch and stops the rest. The audio FX chains go first, for a
+/// link through one is refused until the engine holds it.
 pub(crate) fn settle(state: &AppState) {
+    crate::audio_fx::sync(state);
     let resolved = state.resolved.current();
     ENCODERS.pass(state, |refusals| {
         let mut running = HashSet::new();
@@ -206,23 +225,28 @@ pub(crate) fn speak_as(state: &AppState, source: &str, lane: u64, pcm: &[f32]) -
         .count()
 }
 
+pub(crate) fn takes_no_such_action(node: &str) -> AppError {
+    AppError::bad_request(format!("{node} takes no such action"))
+}
+
+pub(crate) fn require_encoder(resolved: &Resolved, node: &str) -> Result<(), AppError> {
+    match resolved.graph.node(node).map(|found| &found.body) {
+        Some(NodeBody::Encoder(_)) => Ok(()),
+        Some(_) => Err(takes_no_such_action(node)),
+        None => Err(AppError::not_found(format!("No node {node}"))),
+    }
+}
+
 /// Queues a message on an encoder node.
 pub(crate) fn send(
     state: &AppState,
     node: &str,
     message: &serde_json::Value,
 ) -> Result<(), AppError> {
-    let resolved = state.resolved.current();
-    match resolved.graph.node(node).map(|found| &found.body) {
-        Some(NodeBody::Encoder(_)) => {}
-        Some(_) => {
-            return Err(AppError::bad_request(format!(
-                "{node} takes no such action"
-            )));
-        }
-        None => return Err(AppError::not_found(format!("No node {node}"))),
-    }
-    Ok(state.engine.encoder_message(node, message)?)
+    require_encoder(&state.resolved.current(), node)?;
+    state.engine.encoder_message(node, message)?;
+    crate::exchanges::sent(state, node, message);
+    Ok(())
 }
 
 fn wanted_links(engine: &Engine, resolved: &Resolved) -> Vec<Link> {
@@ -230,7 +254,7 @@ fn wanted_links(engine: &Engine, resolved: &Resolved) -> Vec<Link> {
         .graph
         .nodes
         .iter()
-        .filter(|node| engine.runs_encoder(&node.id))
+        .filter(|node| engine.encoder_takes_audio(&node.id))
         .flat_map(|node| {
             resolved
                 .patch
@@ -268,16 +292,20 @@ pub(crate) fn route_lane(route: &AudioRoute) -> u64 {
     ))
 }
 
-fn forward(engine: &Arc<Engine>, link: &Link) -> Result<Arc<AtomicBool>, String> {
+fn forward(engine: &Arc<Engine>, link: &Link) -> Result<Forwarder, String> {
     let mut audio = engine
         .subscribe_route_pcm(&link.route)
         .map_err(|error| error.to_string())?;
     let stop = Arc::new(AtomicBool::new(false));
     let lane = route_lane(&link.route);
     let (engine, link, halted) = (engine.clone(), link.clone(), stop.clone());
-    crate::supervise::thread("encoder audio", move || {
-        while !halted.load(Ordering::Acquire) {
-            let block = match audio.blocking_recv() {
+    let thread = supervise::thread("encoder audio", move || {
+        loop {
+            let received = audio.blocking_recv();
+            if halted.load(Ordering::Acquire) {
+                return;
+            }
+            let block = match received {
                 Ok(block) => block,
                 Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => return,
@@ -285,11 +313,11 @@ fn forward(engine: &Arc<Engine>, link: &Link) -> Result<Arc<AtomicBool>, String>
             let Some(pcm) = mono(&block) else {
                 continue;
             };
-            if engine.encoder_audio(&link.encoder, lane, pcm).is_err() {
-                return;
+            if let Err(error) = engine.encoder_audio(&link.encoder, lane, pcm) {
+                tracing::debug!(%error, encoder = link.encoder, "an encoder took no audio");
             }
         }
     })
     .map_err(|error| format!("spawn audio forwarder: {error}"))?;
-    Ok(stop)
+    Ok(Forwarder { stop, thread })
 }

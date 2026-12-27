@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// Publisher polls between looks at who reads the tap: about every 20 ms.
-const POLLS_PER_WATCH: u32 = 20;
+const POLLS_PER_WATCH: u32 = 4;
 
 struct SpectrumPacket {
     seq: u32,

@@ -50,7 +50,14 @@ impl Engine {
                 array.map(|array| array.board.clone()),
             )
         };
-        lock_runtime(&runtime).set_noise_source(on)?;
+        let switched = lock_runtime(&runtime).set_noise_source(on);
+        if let Err(error) = switched {
+            let gone = !on && self.radio_up(ds) != Some(true);
+            if !gone {
+                return Err(error.into());
+            }
+            tracing::debug!(ds, %error, "the radio went down with its noise source");
+        }
         if let Some(board) = board {
             mark_noise(&bank, on, &board);
         }
@@ -107,7 +114,7 @@ impl Engine {
             let inner = self.lock();
             let state = find(&inner, node)?;
             members::survey(&inner, &state.spec)?
-                .plan(state.spec.settings.tuning, &state.tune)?
+                .plan(state.spec.settings.tuning, &state.tune_now())?
                 .deltas
                 .into_iter()
                 .find_map(|(planned, delta)| (planned == ds).then_some(delta))

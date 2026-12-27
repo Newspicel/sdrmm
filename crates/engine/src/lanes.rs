@@ -6,9 +6,27 @@ use crate::{
 };
 
 impl Engine {
-    /// Restarts the capture on the same radio. A failure once the radio is released faults the
-    /// set, since nothing holds the radio any more; its sinks then wait for it to come back.
+    /// Restarts the capture on the same radio. A transmitter that shares the front end with the
+    /// receiver steps off the air for it and is armed again after.
     pub(crate) fn restart_lanes(&self, ds: u32) -> Result<(), EngineError> {
+        if self.restart_needs_front_end(ds) {
+            self.off_air(ds, || self.restart_capture(ds))
+        } else {
+            self.restart_capture(ds)
+        }
+    }
+
+    /// Whether a restart stops or starts a receiver that takes turns with the transmitter.
+    fn restart_needs_front_end(&self, ds: u32) -> bool {
+        self.lock().device_sets.get(&ds).is_some_and(|state| {
+            !state.capabilities.duplex.simultaneous()
+                && (state.runtime.receiving() || state.radio_use.receives())
+        })
+    }
+
+    /// A failure once the radio is released faults the set, since nothing holds the radio any
+    /// more; its sinks then wait for it to come back.
+    fn restart_capture(&self, ds: u32) -> Result<(), EngineError> {
         let (runtime, settings, blocking, receive) = {
             let inner = self.lock();
             let state = inner

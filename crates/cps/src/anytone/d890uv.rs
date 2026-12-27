@@ -50,6 +50,8 @@ const RADIO_ID_SIZE: u32 = 0x0000_0040;
 const NUM_RADIO_IDS: u32 = 250;
 const PRIMARY_RADIO_ID: u32 = 0x0368_4000;
 const PRIMARY_NAME_KEY: &str = "primary_radio_id_name";
+const PRIMARY_NUMBER_KEY: &str = "primary_radio_id_number";
+const PRIMARY_LIST_NAME_KEY: &str = "primary_radio_id_list_name";
 
 const GROUP_LISTS: u32 = 0x0378_0000;
 const BETWEEN_GROUP_LISTS: u32 = 0x0000_0200;
@@ -212,7 +214,12 @@ impl RadioModel for D890Uv {
     }
 
     fn encode(&self, codeplug: &Codeplug, image: &mut Image) -> Result<ConversionReport, CpsError> {
-        let (fitted, mut report) = fit(codeplug, MODEL_ID, &limits());
+        let (mut fitted, mut report) = fit(codeplug, MODEL_ID, &limits());
+        let shared_tones = fitted
+            .channels
+            .iter_mut()
+            .filter_map(channel::share_custom_tone);
+        report.issues.extend(shared_tones);
         report.issues.extend(unverified_fields(&fitted));
         let catalog = Catalog::of(&fitted);
         encode_radio_ids(image, &fitted)?;
@@ -314,7 +321,7 @@ fn decode_radio_ids(image: &Image, codeplug: &mut Codeplug) -> SlotNames {
         if number == 0 || number > 0x00ff_ffff || name.is_empty() {
             continue;
         }
-        let name = names.claim(&name, "Radio ID");
+        let name = names.claim(&name, "Radio ID", NAME_UNITS);
         slots.remember(index as usize, &name);
         codeplug.radio_ids.push(RadioId { name, number });
     }
@@ -333,7 +340,7 @@ fn decode_primary_radio_id(image: &Image, names: &mut UniqueNames, codeplug: &mu
     }
     if !codeplug.radio_ids.iter().any(|id| id.number == number) {
         codeplug.radio_ids.push(RadioId {
-            name: names.claim(&name, "Radio ID"),
+            name: names.claim(&name, "Radio ID", NAME_UNITS),
             number,
         });
     }
@@ -345,10 +352,27 @@ fn decode_primary_radio_id(image: &Image, names: &mut UniqueNames, codeplug: &mu
     if matched.as_deref() != Some(name.as_str()) && !name.is_empty() {
         codeplug.extensions.insert(
             MODEL_ID.to_owned(),
-            serde_json::json!({ PRIMARY_NAME_KEY: name }),
+            serde_json::json!({
+                PRIMARY_NAME_KEY: name,
+                PRIMARY_NUMBER_KEY: number,
+                PRIMARY_LIST_NAME_KEY: matched,
+            }),
         );
     }
     codeplug.settings.default_radio_id = matched;
+}
+
+/// The name read off the radio holds only while the default is still the ID it was read with.
+fn primary_name<'a>(codeplug: &'a Codeplug, id: &'a RadioId) -> &'a str {
+    let saved = |key: &str| codeplug.extensions.get(MODEL_ID)?.get(key);
+    let same_number =
+        saved(PRIMARY_NUMBER_KEY).and_then(serde_json::Value::as_u64) == Some(u64::from(id.number));
+    let same_entry =
+        saved(PRIMARY_LIST_NAME_KEY).and_then(serde_json::Value::as_str) == Some(id.name.as_str());
+    saved(PRIMARY_NAME_KEY)
+        .and_then(serde_json::Value::as_str)
+        .filter(|_| same_number && same_entry)
+        .unwrap_or(&id.name)
 }
 
 fn encode_radio_ids(image: &mut Image, codeplug: &Codeplug) -> Result<(), CpsError> {
@@ -387,13 +411,7 @@ fn encode_radio_ids(image: &mut Image, codeplug: &Codeplug) -> Result<(), CpsErr
     };
     prepare(data);
     set_bcd8_be(data, 0, id.number);
-    let name = codeplug
-        .extensions
-        .get(MODEL_ID)
-        .and_then(|extension| extension.get(PRIMARY_NAME_KEY))
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or(id.name.as_str());
-    write_utf16(data, 0x0004, name, NAME_UNITS);
+    write_utf16(data, 0x0004, primary_name(codeplug, &id), NAME_UNITS);
     Ok(())
 }
 
@@ -428,7 +446,7 @@ fn decode_contacts(image: &Image, codeplug: &mut Codeplug) -> SlotNames {
         if get_u8(data, 0) > 2 || number == 0 || number > 0x00ff_ffff || name.is_empty() {
             continue;
         }
-        let name = names.claim(&name, "Contact");
+        let name = names.claim(&name, "Contact", NAME_UNITS);
         slots.remember(index as usize, &name);
         codeplug.contacts.push(Contact {
             name,
@@ -502,7 +520,7 @@ fn decode_group_lists(image: &Image, contacts: &SlotNames, codeplug: &mut Codepl
             .filter(|member| *member != NO_INDEX16)
             .map(|member| contacts.link(usize::from(member), "contact"))
             .collect();
-        let name = names.claim(&name, "Group list");
+        let name = names.claim(&name, "Group list", NAME_UNITS);
         slots.remember(index as usize, &name);
         codeplug.group_lists.push(GroupList { name, contacts });
     }
@@ -588,7 +606,7 @@ fn decode_zones(image: &Image, slots: &SlotNames, codeplug: &mut Codeplug) {
                     .collect()
             });
         codeplug.zones.push(Zone {
-            name: names.claim(&name, "Zone"),
+            name: names.claim(&name, "Zone", NAME_UNITS),
             channels_a: channels,
             channels_b: Vec::new(),
         });
@@ -702,7 +720,7 @@ fn decode_scan_list_names(image: &Image, codeplug: &mut Codeplug) -> SlotNames {
         if name.is_empty() {
             continue;
         }
-        let name = names.claim(&name, "Scan list");
+        let name = names.claim(&name, "Scan list", NAME_UNITS);
         slots.remember(index as usize, &name);
         codeplug.scan_lists.push(ScanList {
             name,

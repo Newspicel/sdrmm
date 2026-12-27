@@ -1,11 +1,14 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use cef::{CefString, LogSeverity, Settings};
 use tokio::runtime::Handle;
 use url::Url;
 
-use crate::exit::{self, Exit};
+use crate::{
+    exit::{self, Exit},
+    instance::Instance,
+};
 
 mod app;
 mod client;
@@ -49,7 +52,35 @@ pub fn load() -> Result<Library> {
 }
 
 /// Runs the window until it closes.
-pub fn run(start: Start, cache: &Path) -> Result<()> {
+pub fn run(start: Start, cache: &Path, instance: &Instance) -> Result<()> {
+    forget_session(&profile(cache))?;
+    ensure!(
+        initialize(cache, Some(start))?,
+        "Chromium did not start: is SDRmm already running?"
+    );
+    instance.set_shown(true);
+    cef::run_message_loop();
+    instance.set_shown(false);
+    cef::shutdown();
+    Ok(())
+}
+
+/// Brings the window of the running app forward: a second Chromium on the same profile hands its
+/// launch to the first and does not start.
+pub fn raise_running(cache: &Path) -> Result<()> {
+    if initialize(cache, None)? {
+        cef::shutdown();
+        bail!("SDRmm is closing");
+    }
+    let notified = cef::sys::cef_resultcode_t::CEF_RESULT_CODE_NORMAL_EXIT_PROCESS_NOTIFIED as i32;
+    ensure!(
+        cef::get_exit_code() == notified,
+        "SDRmm is already running, but its window did not answer"
+    );
+    Ok(())
+}
+
+fn initialize(cache: &Path, start: Option<Start>) -> Result<bool> {
     let args = cef::args::Args::new();
     let settings = settings(cache)?;
     let mut app = app::ShellApp::new(start);
@@ -59,13 +90,7 @@ pub fn run(start: Start, cache: &Path) -> Result<()> {
         Some(&mut app),
         std::ptr::null_mut(),
     );
-    ensure!(
-        started == 1,
-        "Chromium did not start: is SDRmm already running?"
-    );
-    cef::run_message_loop();
-    cef::shutdown();
-    Ok(())
+    Ok(started == 1)
 }
 
 /// Closes the window from any thread; the app exits once Chromium lets go of it.
@@ -76,10 +101,13 @@ pub fn quit(exit: Exit) {
     window::close();
 }
 
+fn profile(cache: &Path) -> PathBuf {
+    cache.join("browser")
+}
+
 fn settings(cache: &Path) -> Result<Settings> {
-    let profile = cache.join("browser");
+    let profile = profile(cache);
     std::fs::create_dir_all(&profile)?;
-    forget_session(&profile)?;
     let settings = Settings {
         no_sandbox: i32::from(!cfg!(target_os = "macos")),
         root_cache_path: path(&profile),

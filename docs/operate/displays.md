@@ -37,10 +37,10 @@ Event filter --events--> Decoder log
 |---|---|---|
 | **Scope** | `iq` | WebGL2 waterfall, draggable channel markers, band-plan ruler, IF passband/notch overlay |
 | **Readout** | `events` | Live state tables (RDS, aircraft, vessels, LoRa, DAB slideshows) |
-| **Decoder log** | `events` | Persistent history grouped by **List**, **Frequency**, or **Station**; plays 8 kHz call clips (kept 24 h) and downloads files (DAB MOT, GOES EMWIN) |
+| **Decoder log** | `events` | Persistent history grouped by **List**, **Frequency**, or **Station**; plays 8 kHz call clips (kept 24 h) and downloads files (DAB MOT, GOES EMWIN). Contacts stay until cleared |
 | **Map** | `events`, `position` | Live tracks, sonde landing forecasts, satellite footprints. Bottom-left gear picks map style, 3D **Globe**, or custom XYZ / MapLibre URL |
 | **Video** | `video` | Live ATV/DVB video (wire `audio` to Speaker) and still gallery (SSTV, WEFAX, satellites, Wenet; PNGs kept 24 h, max 512 / 256 MB) |
-| **Export** | `events` | On-demand CSV or JSON download (for continuous sinks, see [Network export](network-export.md)) |
+| **Export** | `events` | On-demand CSV, JSON or ADIF download (for continuous sinks, see [Network export](network-export.md)) |
 
 ## Event filter
 

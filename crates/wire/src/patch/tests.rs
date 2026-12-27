@@ -871,10 +871,35 @@ fn a_rotator_closes_a_loop_only_through_an_event_filter() {
             "aim",
             "spectrometer",
             "triangulation",
+            "encoder",
             "transcriber",
             "voice_chat"
         ]
     );
+}
+
+#[test]
+fn an_encoder_hears_no_contact_an_encoder_completed() {
+    let encoder = |id: &str| node(id, NodeBody::Encoder(crate::EncoderNode::default()));
+    let graph = PatchGraph {
+        nodes: vec![encoder("a"), encoder("b")],
+        edges: vec![edge(("a", EVENTS_PORT), ("b", EVENTS_PORT))],
+    };
+    assert!(matches!(
+        graph.validate(),
+        Err(PatchError::Refused {
+            refusal: Refusal::Takes { .. },
+            ..
+        })
+    ));
+    let logged = PatchGraph {
+        nodes: vec![
+            encoder("a"),
+            node("log", NodeBody::DecoderLog(Default::default())),
+        ],
+        edges: vec![edge(("a", EVENTS_PORT), ("log", EVENTS_PORT))],
+    };
+    assert_eq!(logged.validate(), Ok(()));
 }
 
 #[test]

@@ -33,7 +33,14 @@ pub(crate) fn fixture() -> crate::builtin::fixtures::Fixture {
     )
 }
 
+const ADSC: &str =
+    "/BOMASAI.ADS.VT-ANB072501A070A988CA73248F0E5DC10200000F5EE1ABC000102B885E0A19F5";
+
 fn aoa_frame() -> Vec<u8> {
+    aoa_block('4', "M11A", ADSC, false)
+}
+
+fn aoa_block(block_id: char, msg_num: &str, text: &str, more: bool) -> Vec<u8> {
     let mut f = Vec::new();
     f.extend(encode_address(
         AddressType::GroundIcao,
@@ -49,11 +56,11 @@ fn aoa_frame() -> Vec<u8> {
         "VT-ANB",
         None,
         "B6",
-        '4',
-        Some("M11A"),
+        block_id,
+        Some(msg_num),
         Some("AI0142"),
-        "/BOMASAI.ADS.VT-ANB072501A070A988CA73248F0E5DC10200000F5EE1ABC000102B885E0A19F5",
-        false,
+        text,
+        more,
     ));
     f
 }
@@ -177,6 +184,29 @@ fn decodes_burst_at_channel_rate() {
     assert_eq!(frames[0].avlc.src.addr, "800F5C");
     assert_eq!(frames[0].avlc.dst.addr, "10A234");
     assert!(frames[1].acars.is_none());
+}
+
+#[test]
+fn an_acars_message_over_two_bursts_is_joined() {
+    let (head, tail) = ADSC.split_at(40);
+    let mut iq = padded(
+        burst_iq(&[aoa_block('4', "M11A", head, true)], RATE, 0.0, 0.5),
+        800,
+    );
+    iq.extend(padded(
+        burst_iq(&[aoa_block('5', "M11B", tail, false)], RATE, 0.0, 0.5),
+        800,
+    ));
+    let frames = decode_ours(RATE, &iq);
+    let blocks: Vec<_> = frames.iter().filter_map(|f| f.acars.as_ref()).collect();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0].core.assstat.as_deref(), Some("in progress"));
+    assert_eq!(blocks[1].core.text, ADSC);
+    assert!(blocks[1].core.reassembled);
+    assert_eq!(
+        blocks[1].core.app.as_ref().expect("ADS-C decodes")["app"],
+        "adsc"
+    );
 }
 
 #[test]

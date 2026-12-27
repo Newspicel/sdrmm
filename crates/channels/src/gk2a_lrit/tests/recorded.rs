@@ -103,6 +103,7 @@ fn frames(iq: &[Complex<f32>]) -> Frames {
 }
 
 #[test]
+#[ignore = "needs GK2A_SIGID_DIR=<gk2a_fulldisk.cf32>"]
 fn the_sigidwiki_full_disk_pass_decodes_to_file_headers() {
     let Some(dir) = reference_data::gk2a_sigid_dir() else {
         return;

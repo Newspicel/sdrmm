@@ -1,5 +1,6 @@
 use sdrmm_channels::AdsbMessage;
 use sdrmm_channels::RttyText;
+use sdrmm_channels::{AprsObject, AprsPacket};
 use sdrmm_wire::{DecoderEvent, EventKind, EventOrigin};
 
 use super::*;
@@ -121,6 +122,33 @@ fn a_sighting_ages_out_after_its_ttl() {
 
     assert_eq!(gone.len(), 1);
     assert!(entities.all().is_empty());
+}
+
+fn object(name: &str, killed: bool) -> DecodedRecord {
+    let packet = AprsPacket {
+        source: "DL1ABC-9".to_owned(),
+        object: Some(AprsObject {
+            name: name.to_owned(),
+            killed,
+        }),
+        ..AprsPacket::default()
+    };
+    from("aprs", DecoderEvent::of(&packet))
+}
+
+#[test]
+fn a_killed_object_leaves_the_others_of_its_sender() {
+    let mut entities = Entities::default();
+    let now = Instant::now();
+    observe(&mut entities, &object("LEADER", false), now);
+    observe(&mut entities, &object("AID #2", false), now);
+    assert_eq!(entities.all().len(), 2);
+
+    let change = observe(&mut entities, &object("LEADER", true), now);
+
+    assert_eq!(change.removed.len(), 1);
+    let left: Vec<String> = entities.all().into_iter().map(|e| e.key.id).collect();
+    assert_eq!(left, ["AID #2"]);
 }
 
 #[test]

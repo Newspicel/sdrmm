@@ -172,6 +172,33 @@ async fn decoder_log_exports_one_text_line_per_frame() {
 }
 
 #[tokio::test]
+async fn an_adif_export_holds_contacts_only() {
+    let (app, store) = test_router_with_store();
+    seed_decoder_log(&store);
+    let contact = sdrmm_wire::RadioContact {
+        callsign: "W9XYZ".to_owned(),
+        mode: "FT8".to_owned(),
+        ..Default::default()
+    };
+    let record = DecodedRecord {
+        event: DecoderEvent::of(&contact),
+        ..awkward_record(&recent(30))
+    };
+    store
+        .insert_decoder_events(&[record].map(crate::events::Routed::unattributed))
+        .expect("insert");
+    for filter in ["", "?kind=adsb", "?kinds=adsb,aprs"] {
+        let path = format!("/api/decoderlog/export/adif{filter}");
+        let (status, body) = request(app.clone(), "GET", &path, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let adif = String::from_utf8(body.to_vec()).expect("utf-8");
+        assert!(adif.starts_with("SDRmm\n<ADIF_VER:5>3.1.5"), "{adif}");
+        assert_eq!(adif.matches("<EOR>").count(), 1, "{adif}");
+        assert!(adif.contains("<CALL:5>W9XYZ"), "{adif}");
+    }
+}
+
+#[tokio::test]
 async fn decoder_log_export_sets_download_headers() {
     let (app, store) = test_router_with_store();
     seed_decoder_log(&store);
@@ -179,6 +206,7 @@ async fn decoder_log_export_sets_download_headers() {
         ("csv", "text/csv; charset=utf-8"),
         ("json", "application/json"),
         ("txt", "text/plain; charset=utf-8"),
+        ("adif", "text/plain; charset=utf-8"),
     ] {
         let response = app
             .clone()
@@ -200,13 +228,14 @@ async fn decoder_log_export_sets_download_headers() {
                 .expect("content-type"),
             content_type
         );
+        let extension = if format == "adif" { "adi" } else { format };
         let disposition = headers
             .get("content-disposition")
             .and_then(|v| v.to_str().ok())
             .expect("content-disposition");
         assert!(
             disposition.starts_with("attachment; filename=\"decoderlog-")
-                && disposition.ends_with(&format!(".{format}\"")),
+                && disposition.ends_with(&format!(".{extension}\"")),
             "unusable download name: {disposition}"
         );
     }

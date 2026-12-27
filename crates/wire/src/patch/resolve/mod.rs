@@ -21,6 +21,7 @@ mod bind;
 mod checks;
 mod feeds;
 mod offer;
+mod paths;
 mod ports;
 mod wiring;
 

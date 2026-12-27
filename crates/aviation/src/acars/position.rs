@@ -49,6 +49,11 @@ pub struct Position {
     pub longitude: f64,
 }
 
+/// Rust reads `1e999`, `-1` and `NaN` as numbers too, so a digit run is checked first.
+fn is_digits(s: &str) -> bool {
+    s.bytes().all(|c| c.is_ascii_digit())
+}
+
 fn dir_sign(c: u8) -> Option<f64> {
     match c {
         b'N' | b'E' => Some(1.0),
@@ -77,6 +82,9 @@ fn split_coord(s: &str) -> Option<(u8, &str, u8, &str)> {
     } else {
         (b[6], s.get(7..13)?)
     };
+    if !is_digits(lat_digits) || !is_digits(lon_digits) {
+        return None;
+    }
     Some((lat_dir, lat_digits, lon_dir, lon_digits))
 }
 
@@ -91,7 +99,7 @@ pub fn decode_scaled(s: &str) -> Option<Position> {
     }
     let lat: f64 = lat_digits.parse().ok()?;
     let lon: f64 = lon_digits.parse().ok()?;
-    Some(Position {
+    valid(Position {
         latitude: (lat / 1000.0) * lat_sign,
         longitude: (lon / 1000.0) * lon_sign,
     })
@@ -113,7 +121,10 @@ pub fn decode_decimal_minutes(s: &str) -> Option<Position> {
     let lat_min = (lat_raw % 1000.0) / 10.0;
     let lon_deg = (lon_raw / 1000.0).trunc();
     let lon_min = (lon_raw % 1000.0) / 10.0;
-    Some(Position {
+    if lat_min >= 60.0 || lon_min >= 60.0 {
+        return None;
+    }
+    valid(Position {
         latitude: (lat_deg + lat_min / 60.0) * lat_sign,
         longitude: (lon_deg + lon_min / 60.0) * lon_sign,
     })
@@ -174,7 +185,7 @@ fn decode_literal_dot(s: &str) -> Option<Position> {
 
     let lat = parse_deg_min(lat_field, 2)?;
     let lon = parse_deg_min(lon_field, 3)?;
-    Some(Position {
+    valid(Position {
         latitude: lat * lat_sign,
         longitude: lon * lon_sign,
     })
@@ -186,8 +197,13 @@ fn parse_deg_min(field: &str, deg_digits: usize) -> Option<f64> {
     if field.len() <= deg_digits {
         return None;
     }
-    let deg: f64 = field.get(..deg_digits)?.parse().ok()?;
-    let min: f64 = field.get(deg_digits..)?.parse().ok()?;
+    let (deg, min) = (field.get(..deg_digits)?, field.get(deg_digits..)?);
+    let (whole, tenths) = min.split_once('.').unwrap_or((min, ""));
+    if ![deg, whole, tenths].into_iter().all(is_digits) {
+        return None;
+    }
+    let deg: f64 = deg.parse().ok()?;
+    let min: f64 = min.parse().ok()?;
     if min >= 60.0 {
         return None;
     }
@@ -1330,6 +1346,22 @@ mod tests {
         let p = decode("12", "ETR01G74403/30010000KCAEKORD0043N39561W085244714").unwrap();
         assert!(close(p.latitude, 39.935) && close(p.longitude, -85.4067));
         assert!(decode("12", "ETR01G74403/30010000KCAEKORD0043N39961W085244714").is_none());
+    }
+
+    #[test]
+    fn a_damaged_coordinate_places_nothing() {
+        for (label, text) in [
+            ("20", "POSN99999W999999"),
+            ("20", "POSN1e999W123174"),
+            ("H1", "POSN43999W123999"),
+            ("H1", "POSN4-312W123174"),
+            ("H1", "POSN95312W123174"),
+            ("4J", "/POSN50NaNE011NaN"),
+            ("4J", "/POSN5043.5E19921.8"),
+            ("4J", "/POSN50-3.5E01121.8"),
+        ] {
+            assert_eq!(decode(label, text), None, "{label} {text}");
+        }
     }
 
     #[test]

@@ -127,6 +127,10 @@ impl Remote {
         }
     }
 
+    pub(crate) const fn follow(&mut self, center_hz: f64) {
+        self.center_hz = center_hz.round() as u32;
+    }
+
     fn sample_rate(self, info: DeviceInfo) -> f64 {
         f64::from(info.max_sample_rate >> self.decimation.min(MAX_DECIMATION_STAGES))
     }

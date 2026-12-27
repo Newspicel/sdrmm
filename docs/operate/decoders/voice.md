@@ -27,6 +27,7 @@ Surveys base stations and plays unencrypted 32 kbit/s G.726 audio (needs a 1.9 G
 - **US:** 1920–1930 MHz (stepping up from 1921.536 MHz; **Band** centre 1924.992 MHz at 10 MS/s).
 - **Span:** **Carrier** (2.304 MS/s) or **Band**. **Side:** Base, Handset, or Both.
 - Encryption shows active after an observed grant; encrypted calls stay muted.
+- The survey is tested on air; voice only against our own modulator.
 
 ## GSM downlink
 

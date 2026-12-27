@@ -16,7 +16,7 @@ pub(crate) const AUDIO_FX: Part = Part {
     source: ProblemSource::AudioFx,
 };
 
-/// Runs the encoders and the audio FX chains, keeps the voices wires listen to, then the
+/// Runs the audio FX chains and the encoders, keeps the voices wires listen to, then the
 /// recorders, which record them. Runs again for every take the engine ends itself.
 pub(crate) const FOLLOWER: Follower = Follower::new(
     Part {
@@ -36,7 +36,6 @@ fn step(state: &AppState) -> Step {
     };
     Arc::new(move |state: &AppState, refusals: &mut Refusals| {
         crate::encoders::settle(state);
-        sync(state);
         let current = state.resolved.current();
         state.engine.retain_voices(&voices(&current.patch));
         recorders::reconcile(&state.engine, &current, &hooks, refusals);

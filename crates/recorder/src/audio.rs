@@ -112,9 +112,15 @@ impl AudioWriter {
         Ok(())
     }
 
-    fn check_frame_capacity(&self, additional: usize) -> io::Result<()> {
+    /// How many more frames the file can hold.
+    #[must_use]
+    pub fn frames_left(&self) -> u64 {
         let max_frames = MAX_DATA_BYTES / (u64::from(self.channels) * AUDIO_BYTES_PER_SAMPLE);
-        if (additional as u64) > max_frames.saturating_sub(self.frames) {
+        max_frames.saturating_sub(self.frames)
+    }
+
+    fn check_frame_capacity(&self, additional: usize) -> io::Result<()> {
+        if (additional as u64) > self.frames_left() {
             return Err(io::Error::new(
                 io::ErrorKind::FileTooLarge,
                 "audio recording reached the RIFF WAV size limit",

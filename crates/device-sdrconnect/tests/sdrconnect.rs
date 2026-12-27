@@ -32,6 +32,7 @@ struct Behaviour {
     push_readouts: bool,
     unsolicited_audio: bool,
     stray_primary: bool,
+    other_client: bool,
 }
 
 impl Default for Behaviour {
@@ -45,6 +46,7 @@ impl Default for Behaviour {
             push_readouts: false,
             unsolicited_audio: false,
             stray_primary: false,
+            other_client: false,
         }
     }
 }
@@ -134,6 +136,7 @@ fn serve(peer: &WebSocketPeer, behaviour: Behaviour, nth: usize, observed: &Obse
 fn exchange(peer: &WebSocketPeer, behaviour: Behaviour, nth: usize, observed: &Observed) {
     let mut values = properties(behaviour);
     let mut streaming = false;
+    let mut steered = false;
     let started = Instant::now();
     loop {
         while let Some(text) = peer.next_message(Duration::from_millis(2)) {
@@ -188,6 +191,20 @@ fn exchange(peer: &WebSocketPeer, behaviour: Behaviour, nth: usize, observed: &O
             }
         }
         if streaming {
+            if behaviour.other_client && !steered {
+                steered = true;
+                for (property, value) in [
+                    ("device_center_frequency", "433920000"),
+                    ("device_sample_rate", "4000000"),
+                ] {
+                    if peer
+                        .send_text(&envelope("property_changed", property, value, "primary"))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            }
             if behaviour.unsolicited_audio
                 && peer.send_binary(&iq_message(1, PRIMARY_SENT)).is_err()
             {
@@ -675,6 +692,105 @@ fn what_the_receiver_reports_back_never_disturbs_the_samples() {
         let block = blocks.recv_timeout(DEADLINE).expect("samples arrive");
         assert_eq!(block.len(), 128, "a readout is not a block");
         assert!((block[0].re - PRIMARY_EXPECTED).abs() < 1e-6);
+    }
+    device.rx_stop();
+}
+
+#[test]
+fn a_retune_by_another_client_is_taken_over_without_sending_it_back() {
+    let (server, observed) = fake_sdrconnect(Behaviour {
+        other_client: true,
+        ..Behaviour::default()
+    });
+    let driver = SdrConnectDriver::new();
+    let mut device = open(&driver, &server.endpoint()).expect("opens");
+    let (sink, blocks) = blocking_sink();
+    device.rx_start(vec![sink]).expect("streams");
+    blocks.recv_timeout(DEADLINE).expect("samples arrive");
+
+    let moved = eventually("the outside retune", || device.retuned());
+    assert_eq!(moved.center_hz, Some(433.92e6));
+    assert_eq!(moved.sample_rate, Some(4e6));
+    device
+        .apply(&DeviceSettings::default())
+        .expect("taken over");
+    assert_eq!(device.settings().center_hz, Some(433.92e6));
+    assert_eq!(device.settings().sample_rate, Some(4e6));
+    assert_eq!(device.retuned(), None);
+    device.rx_stop();
+    eventually("the end of the session", || {
+        saw(
+            &observed,
+            CAPTURING,
+            r#""iq_stream_enable","property":"","value":"false""#,
+        )
+        .then_some(())
+    });
+    assert!(
+        !saw(&observed, CAPTURING, r#""value":"433920000""#),
+        "the other client's tuning went back to the server"
+    );
+}
+
+#[test]
+fn a_restart_after_another_client_took_over_sends_none_of_the_old_setup() {
+    let (server, observed) = fake_sdrconnect(Behaviour {
+        other_client: true,
+        ..Behaviour::default()
+    });
+    let driver = SdrConnectDriver::new();
+    let mut device = open(&driver, &server.endpoint()).expect("opens");
+    let (sink, blocks) = blocking_sink();
+    device.rx_start(vec![sink]).expect("streams");
+    blocks.recv_timeout(DEADLINE).expect("samples arrive");
+    eventually("the outside retune", || device.retuned());
+    device
+        .apply(&DeviceSettings::default())
+        .expect("taken over");
+    device.rx_stop();
+
+    let (sink, blocks) = blocking_sink();
+    device.rx_start(vec![sink]).expect("streams again");
+    blocks.recv_timeout(DEADLINE).expect("samples arrive again");
+    device.rx_stop();
+    let sent = messages(&observed, RECONNECTED);
+    assert!(!sent.is_empty());
+    for property in [
+        "device_center_frequency",
+        "device_sample_rate",
+        "lna_state",
+        "active_antenna",
+        "filter_bandwidth",
+    ] {
+        assert!(
+            !sent.iter().any(|message| {
+                message.contains(r#""set_property""#) && message.contains(property)
+            }),
+            "{property} went back to the server: {sent:?}"
+        );
+    }
+}
+
+#[test]
+fn an_echo_of_our_own_retune_is_not_another_client() {
+    let (server, _) = fake_sdrconnect(Behaviour::default());
+    let driver = SdrConnectDriver::new();
+    let mut device = open(&driver, &server.endpoint()).expect("opens");
+    let (sink, blocks) = blocking_sink();
+    device.rx_start(vec![sink]).expect("streams");
+    blocks.recv_timeout(DEADLINE).expect("samples arrive");
+    for hz in [144.8e6, 145.8e6] {
+        device
+            .apply(&DeviceSettings {
+                center_hz: Some(hz),
+                ..DeviceSettings::default()
+            })
+            .expect("retunes");
+    }
+    let until = Instant::now() + Duration::from_millis(1_300);
+    while Instant::now() < until {
+        assert_eq!(device.retuned(), None);
+        std::thread::sleep(Duration::from_millis(20));
     }
     device.rx_stop();
 }

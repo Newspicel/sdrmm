@@ -6,6 +6,7 @@ use sdrmm_dsp::crc16_x25;
 use serde_json::Value;
 
 use super::{
+    acars_block::AcarsBlock,
     coherent::CoherentMskDemod,
     decoder::CHANNEL_RATE,
     demod::MskDemod,
@@ -303,6 +304,8 @@ impl RateDemods {
 
 pub(super) struct BurstEvent {
     pub user: Option<AeroUserData>,
+    /// The ACARS block in `user`, joined to the ones before it by the receiver.
+    pub acars: Option<AcarsBlock>,
     pub su_event: Option<Value>,
     pub bit_rate: u32,
     pub channel: BurstChannel,
@@ -403,6 +406,7 @@ fn events(result: BurstResult, bit_rate: u32) -> impl Iterator<Item = BurstEvent
     let fec_corrected = result.fec_corrected;
     let event = move |user, su_event| BurstEvent {
         user,
+        acars: None,
         su_event,
         bit_rate,
         channel,
@@ -425,7 +429,10 @@ fn events(result: BurstResult, bit_rate: u32) -> impl Iterator<Item = BurstEvent
 mod tests {
     use super::*;
     use crate::inmarsat_aero::{
-        frame::interleave, modulate::modulate, su::build_isu_chain, tests::acars_user,
+        frame::interleave,
+        modulate::modulate,
+        su::build_isu_chain,
+        tests::{acars_halves, acars_user, assert_joined},
     };
     use sdrmm_decoder_test_support::{add_awgn, awgn};
 
@@ -466,9 +473,13 @@ mod tests {
     }
 
     fn t_burst_bytes() -> Vec<u8> {
+        t_burst_carrying(&acars_user())
+    }
+
+    fn t_burst_carrying(user: &[u8]) -> Vec<u8> {
         let mut bytes = vec![0xA1, 0xB2, 0xC3, 0x44];
         bytes.extend(crc16_x25(&bytes).to_le_bytes());
-        for unit in build_isu_chain(0xA1B2C3, 0x44, 1, 7, &acars_user()) {
+        for unit in build_isu_chain(0xA1B2C3, 0x44, 1, 7, user) {
             bytes.extend(unit);
         }
         while bytes.len() < 20 || !(bytes.len() - 20).is_multiple_of(12) {
@@ -598,6 +609,34 @@ mod tests {
         assert!(
             forward.is_empty(),
             "the P channel must not read bursts: {forward:?}"
+        );
+    }
+
+    #[test]
+    fn an_acars_message_over_two_t_bursts_is_joined() {
+        let mut iq = Vec::new();
+        for user in acars_halves() {
+            iq.extend(sdrmm_modem::synth::resample(
+                &burst_iq(
+                    &burst_bits(&t_burst_carrying(&user)),
+                    1200.0,
+                    180.0,
+                    2000,
+                    126.0,
+                ),
+                CHANNEL_RATE,
+                crate::inmarsat_aero::decoder::INPUT_RATE,
+            ));
+            iq.extend(std::iter::repeat_n(Complex::new(0.0, 0.0), 48_000));
+        }
+        let events = sdrmm_decoder_test_support::run_events(
+            &mut channel(crate::inmarsat_aero::AeroChannel::Burst),
+            &iq,
+        );
+        assert_joined(
+            events
+                .iter()
+                .filter_map(|event| sdrmm_decoder::link::read(event, "inmarsat_aero")),
         );
     }
 

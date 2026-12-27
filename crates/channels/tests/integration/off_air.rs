@@ -111,10 +111,9 @@ fn aprs_reads_packet_traffic_through_a_digipeater() {
     let iq = cf32(include_bytes!(
         "../../../../fixtures/aprs_offair_24k.sigmf-data"
     ));
-    let heard: Vec<String> = read::<AprsPacket>(&decode(&iq, 24_000.0, &tuned("aprs")))
-        .into_iter()
-        .map(|packet| packet.tnc2)
-        .collect();
+    let packets: Vec<AprsPacket> = read(&decode(&iq, 24_000.0, &tuned("aprs")));
+    assert!(packets.iter().all(|packet| packet.object.is_none()));
+    let heard: Vec<String> = packets.into_iter().map(|packet| packet.tnc2).collect();
     assert_eq!(
         heard,
         [

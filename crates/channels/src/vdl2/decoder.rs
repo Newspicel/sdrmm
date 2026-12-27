@@ -3,7 +3,10 @@ use sdrmm_decoder::Tally;
 use sdrmm_dsp::{Decimator, ReedSolomon, design_lowpass_blackman_harris};
 use serde_json::{Value, json};
 
-use sdrmm_aviation::acars::block::{AcarsBlock, parse as parse_acars};
+use sdrmm_aviation::acars::{
+    assembler::Assembler,
+    block::{AcarsBlock, parse as parse_acars},
+};
 
 use super::atn::{
     self, ClnpReassembler, CompressedReassembler, CotpPush, CotpReassembler, X25Reassembler,
@@ -15,6 +18,7 @@ use super::interleave;
 const SELECTIVITY_TAPS: usize = 101;
 const SELECTIVITY_CUTOFF: f64 = 0.7 * SYMBOL_RATE;
 const ACARS_FILL: u8 = 0xFF;
+const ACARS_TIMEOUT_S: f64 = 120.0;
 /// Bursts one block may finish without the list of them growing.
 const BURSTS_HELD: usize = 8;
 
@@ -28,6 +32,7 @@ pub struct Vdl2Frame {
 }
 
 struct Reassembly {
+    acars: Assembler,
     x25: X25Reassembler,
     clnp: ClnpReassembler,
     compressed: CompressedReassembler,
@@ -142,6 +147,7 @@ impl Vdl2Decoder {
 impl Reassembly {
     fn new() -> Self {
         Self {
+            acars: Assembler::new(ACARS_TIMEOUT_S),
             x25: X25Reassembler::new(),
             clnp: ClnpReassembler::new(),
             compressed: CompressedReassembler::new(),
@@ -155,10 +161,11 @@ impl Reassembly {
             + std::mem::take(&mut self.clnp.lost)
             + std::mem::take(&mut self.compressed.lost)
             + std::mem::take(&mut self.cotp.lost)
+            + Tally::new(self.acars.take_dropped(), 0)
     }
 
     fn frame(&mut self, frame: AvlcFrame, burst: &Burst, now: f64) -> Vdl2Frame {
-        let acars = match frame.payload {
+        let mut acars = match frame.payload {
             Payload::Acars => {
                 let start = frame
                     .info
@@ -169,6 +176,9 @@ impl Reassembly {
             }
             _ => None,
         };
+        if let Some(block) = &mut acars {
+            self.acars.join(block, now);
+        }
         let atn = if acars.is_none() && matches!(frame.control, Control::Info { .. }) {
             self.decode_atn(&frame.info, &AtnLink::of(&frame), now)
         } else {

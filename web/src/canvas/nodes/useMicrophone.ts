@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useReducer, useState } from "react";
+import { onDevicesSettled } from "../../lib/audio/devices";
 import { encodeMicrophonePcm } from "../../lib/microphone";
 import { type Capture, startCapture } from "../../lib/microphoneCapture";
 import { messageOf } from "../../lib/refusals";
@@ -50,6 +51,7 @@ export type MicrophoneEvent =
   | { type: "release" }
   | { type: "send"; send: SendMode }
   | { type: "opened" }
+  | { type: "devices" }
   | { type: "failed"; error: string };
 
 const LET_GO = { pressed: false, latched: false };
@@ -58,7 +60,7 @@ export function microphoneIdle(send: SendMode): MicrophoneState {
   return { pressed: false, latched: false, error: null, send, attempt: 0 };
 }
 
-/** A failed open waits for the next key press or send mode, which tries it again. */
+/** A failed open waits for the next key press, send mode or device change, which tries it again. */
 export function microphoneState(state: MicrophoneState, event: MicrophoneEvent): MicrophoneState {
   switch (event.type) {
     case "key":
@@ -77,6 +79,8 @@ export function microphoneState(state: MicrophoneState, event: MicrophoneEvent):
       return { ...state, ...LET_GO, send: event.send, error: null, attempt: retried(state) };
     case "opened":
       return state.error === null ? state : { ...state, error: null };
+    case "devices":
+      return state.error === null ? state : { ...state, attempt: retried(state) };
     case "failed":
       return { ...state, ...LET_GO, error: event.error };
   }
@@ -116,6 +120,7 @@ export function useMicrophone(
 ): Microphone {
   const [state, dispatch] = useReducer(microphoneState, options.send, microphoneIdle);
   const [level, setLevel] = useState(0);
+  const [running, setRunning] = useState(true);
   if (state.send !== options.send) {
     dispatch({ type: "send", send: options.send });
   }
@@ -135,10 +140,25 @@ export function useMicrophone(
     let stopped = false;
     let capture: Capture | null = null;
     const meter = peakTicker(setLevel);
-    startCapture((frame, peak) => {
-      socket.send({ type: "Speak", data: { node, pcm: encodeMicrophonePcm(frame) } });
-      meter.hold(peak);
-    }, input).then(
+    startCapture(
+      (frame, peak) => {
+        socket.send({ type: "Speak", data: { node, pcm: encodeMicrophonePcm(frame) } });
+        meter.hold(peak);
+      },
+      input,
+      {
+        onEnded: (reason) => {
+          if (!stopped) {
+            dispatch({ type: "failed", error: reason.message });
+          }
+        },
+        onRunning: (flowing) => {
+          if (!stopped) {
+            setRunning(flowing);
+          }
+        },
+      },
+    ).then(
       (started) => {
         if (stopped) {
           started.stop();
@@ -158,9 +178,15 @@ export function useMicrophone(
       capture?.stop();
       meter.stop();
       setLevel(0);
+      setRunning(true);
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new attempt is what opens it again
   }, [capturing, node, socket, input, attempt]);
+
+  useEffect(
+    () => (capturing ? onDevicesSettled(() => dispatch({ type: "devices" })) : undefined),
+    [capturing],
+  );
 
   const release = useCallback(() => dispatch({ type: "release" }), []);
   useEffect(() => {
@@ -174,7 +200,7 @@ export function useMicrophone(
   return {
     keyed,
     latched: state.latched,
-    live: capturing && state.error === null,
+    live: capturing && running && state.error === null,
     level,
     error: state.error,
     key,

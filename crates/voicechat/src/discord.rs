@@ -160,7 +160,11 @@ async fn attempt(
     };
     let call = match joined {
         Ok(call) => call,
-        Err(error) => return Ended::Failed(format!("join: {error}")),
+        Err(error) => {
+            let ended = Ended::Failed(format!("join: {error}"));
+            leave(gateway, &songbird, guild, &ends.inbox, &ended).await;
+            return ended;
+        }
     };
     let (news_tx, mut news) = mpsc::unbounded_channel();
     let listener = Listener::new(Arc::clone(gateway), ends.inbox.ear(), news_tx);
@@ -171,12 +175,24 @@ async fn attempt(
     let naming = tokio::spawn(keep_named(Arc::clone(gateway), guild, names.clone()));
     let ended = stream(&track, &frames, &mut news, &mut voice, ends).await;
     naming.abort();
-    if leaves(&gateway.seats, guild, &ends.inbox, &ended).await
+    leave(gateway, &songbird, guild, &ends.inbox, &ended).await;
+    ended
+}
+
+/// Takes the bot out of the server's voice unless another link has the seat. A failed join needs
+/// it too: Discord may show the bot in the channel although the voice connection never came up.
+async fn leave(
+    gateway: &Gateway,
+    songbird: &Songbird,
+    guild: Id<GuildMarker>,
+    inbox: &Inbox,
+    ended: &Ended,
+) {
+    if leaves(&gateway.seats, guild, inbox, ended).await
         && let Err(error) = songbird.remove(guild).await
     {
-        tracing::debug!(%error, "Discord leave");
+        tracing::warn!(%error, "Discord leave");
     }
-    ended
 }
 
 /// Shows the account's nickname in `guild` while a link sits there, following renames. An
@@ -756,6 +772,8 @@ impl MediaSource for Feed {
 
 #[cfg(test)]
 mod tests {
+    use twilight_model::id::marker::UserMarker;
+
     use super::*;
 
     #[test]
@@ -852,6 +870,33 @@ mod tests {
         assert_eq!(seats.claim(GUILD, LOBBY, &old.inbox), None);
         drop(first);
         assert!(leaves(&seats, GUILD, &old.inbox, &Ended::Released).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_join_leaves_the_channel() {
+        install_tls_provider();
+        let shard = Shard::new(ShardId::ONE, String::new(), Intents::GUILDS);
+        let senders = TwilightMap::new(HashMap::from([(ShardId::ONE.number(), shard.sender())]));
+        let songbird = Arc::new(Songbird::twilight_from_config(
+            Arc::new(senders),
+            Id::<UserMarker>::new(5),
+            songbird_config(),
+        ));
+        let (_voice, voice) = watch::channel(Voice::Ready(Arc::clone(&songbird)));
+        let gateway = Arc::new(Gateway {
+            http: twilight_http::Client::new(String::new()),
+            voice,
+            names: Mutex::default(),
+            guilds: Mutex::new(HashMap::from([(LOBBY, GUILD)])),
+            seats: Seats::default(),
+        });
+        let (_link, mut ends) = link::link();
+        let (_names, names) = watch::channel(String::new());
+        let mut backoff = Backoff::new();
+        let ended = attempt(&gateway, LOBBY, &mut ends, &names, &mut backoff).await;
+        assert!(matches!(ended, Ended::Failed(reason) if reason.starts_with("join: ")));
+        assert!(songbird.get(GUILD).is_none());
+        drop(shard);
     }
 
     #[test]

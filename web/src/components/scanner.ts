@@ -7,6 +7,7 @@ import type {
   ScanRange,
   ScanSettings,
 } from "../lib/types";
+import { parseFrequency } from "./dial";
 import { formatMhz as fixedWidthMhz } from "./format";
 
 export const MIN_STEP_KHZ = 0.1;
@@ -21,7 +22,7 @@ export interface ScanPreset {
 
 export function rangeNeed(settings: ScanSettings): string | null {
   const empty = (settings.ranges ?? []).length === 0 && (settings.frequencies ?? []).length === 0;
-  return empty ? "Add a range" : null;
+  return empty ? "Add a range or channel" : null;
 }
 
 export function rangeProblem(settings: ScanSettings): string | null {
@@ -56,16 +57,27 @@ function rangeTargets(range: ScanRange): number {
 
 export function targetCount(settings: ScanSettings): number {
   const swept = (settings.ranges ?? []).reduce((total, r) => total + rangeTargets(r), 0);
-  return swept + (settings.frequencies ?? []).length;
+  return swept + (settings.frequencies ?? []).length + (settings.priority ?? []).length;
 }
 
 export function withoutHz(list: readonly number[] | undefined, hz: number): number[] {
   return (list ?? []).filter((entry) => entry !== hz);
 }
 
-export function withHz(list: readonly number[] | undefined, hz: number): number[] {
-  const current = list ?? [];
-  return current.includes(hz) ? [...current] : [...current, hz].toSorted((a, b) => a - b);
+export function mergeHz(list: readonly number[], added: readonly number[]): number[] {
+  return [...new Set([...list, ...added])].toSorted((a, b) => a - b);
+}
+
+/** Frequencies split by spaces, semicolons or a comma before a space. Null if any part is not one. */
+export function parseFrequencies(text: string): number[] | null {
+  const parts = text
+    .replace(/(\d)\s+(?=[gmk]?hz\b)/gi, "$1")
+    .split(/(?:,(?=\s|$)|[\s;])+/)
+    .filter((part) => part !== "");
+  const hz = parts.map((part) => parseFrequency(part));
+  return hz.length > 0 && hz.every((entry): entry is number => entry !== null && entry > 0)
+    ? hz
+    : null;
 }
 
 function presetOf(name: string, start: number, stop: number, step: number | null | undefined) {

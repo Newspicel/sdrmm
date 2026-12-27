@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { PatchNode } from "../../lib/types";
+import type { PatchNode, SendMode } from "../../lib/types";
 import { renderFace } from "../../test/faceHarness";
 import { MicrophoneFace } from "./MicrophoneFace";
+import { dropMicrophone, microphoneOf, publishMicrophone } from "./microphones";
 
-function microphone(send: "push_to_talk" | "voice_activity"): PatchNode {
+function microphone(send: SendMode): PatchNode {
   return {
     id: "mic",
     kind: "microphone",
@@ -28,6 +29,15 @@ describe("MicrophoneFace", () => {
     expect(html).toContain('aria-label="Microphone voice level"');
     expect(html).not.toContain("VOX");
     expect(html).toContain(">System<");
+  });
+
+  it("says on the face that the microphone failed, and why in the title", () => {
+    publishMicrophone("mic", { ...microphoneOf("mic"), error: "The microphone was unplugged" });
+    const html = render(microphone("continuous"));
+    dropMicrophone("mic");
+    expect(html).toContain(">failed<");
+    expect(html).toContain('title="The microphone was unplugged"');
+    expect(render(microphone("continuous"))).not.toContain(">failed<");
   });
 
   it("holds the talk key back while nothing hears it", () => {

@@ -1,7 +1,7 @@
 //! The UAT ADS-B message data block (DO-282B section 2.2.4.5): header, state vector and mode
 //! status, read into the aircraft report the 1090 MHz decoder emits too.
 
-use sdrmm_decoder::aircraft::AdsbMessage;
+use sdrmm_decoder::aircraft::{AdsbMessage, NON_ICAO_MARK};
 use sdrmm_dsp::bits_be;
 
 const CALLSIGN_ALPHABET: &[u8; 40] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ  ..";
@@ -11,9 +11,6 @@ const ALTITUDE_FLOOR_FT: i32 = -1_000;
 const VERTICAL_RATE_STEP_FPM: i32 = 64;
 const SUPERSONIC_FACTOR: i32 = 4;
 const TRACK_STEPS: f64 = 512.0;
-/// A non-ICAO address is marked as readsb and dump978 mark it, so it never merges with an
-/// aircraft whose ICAO address shares its digits.
-const NON_ICAO_MARK: char = '~';
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AirGround {

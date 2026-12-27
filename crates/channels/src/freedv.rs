@@ -424,61 +424,59 @@ mod tests {
         assert_eq!(tap.symbol_rate, 800.0);
     }
 
+    fn decode_recording(sideband: Sideband) -> (Vec<DecoderEvent>, Vec<f32>) {
+        let params = FreeDvParams {
+            sideband,
+            ..FreeDvParams::default()
+        };
+        let mut channel = FreeDvChannel::new(
+            ChannelCtx::at(INPUT_RATE_HZ),
+            settings(ChannelParams::of(&params).expect("freedv settings")),
+        )
+        .unwrap();
+        let mut filter =
+            sdrmm_decoder_test_support::built_filter(channel_filter(params), INPUT_RATE_HZ);
+        let mut filtered = Vec::new();
+        let mut out = ChannelOutputs::default();
+        let mut events = Vec::new();
+        let mut audio = Vec::new();
+        for block in recording().chunks(997) {
+            filter.process(block, &mut filtered);
+            out.reset();
+            channel.process(&filtered, &mut out);
+            events.append(&mut out.events);
+            audio.extend_from_slice(&out.audio_pcm);
+        }
+        (events, audio)
+    }
+
     #[test]
     fn decodes_the_upstream_receive_recording() {
-        const FIXTURE: &[u8] = include_bytes!("../../../fixtures/freedv_1600_8k.sigmf-data");
-        let iq: Vec<Complex<f32>> = FIXTURE
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|sample| {
-                Complex::new(
-                    f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]),
-                    f32::from_le_bytes([sample[4], sample[5], sample[6], sample[7]]),
-                )
-            })
-            .collect();
         for sideband in [Sideband::Usb, Sideband::Lsb] {
-            let params = FreeDvParams {
-                sideband,
-                ..FreeDvParams::default()
-            };
-            let mut channel = FreeDvChannel::new(
-                ChannelCtx::at(INPUT_RATE_HZ),
-                settings(ChannelParams::of(&params).expect("freedv settings")),
-            )
-            .unwrap();
-            let mut filter =
-                sdrmm_decoder_test_support::built_filter(channel_filter(params), INPUT_RATE_HZ);
-            let mut filtered = Vec::new();
-            let mut out = ChannelOutputs::default();
-            let mut frames = Vec::new();
-            let mut audio = Vec::new();
-            let started = Instant::now();
-            for block in iq.chunks(997) {
-                filter.process(block, &mut filtered);
-                out.reset();
-                channel.process(&filtered, &mut out);
-                frames.append(&mut out.events);
-                audio.extend_from_slice(&out.audio_pcm);
-            }
+            let (events, audio) = decode_recording(sideband);
             assert!(
-                started.elapsed().as_secs_f64() < realtime_budget(2.0),
-                "three seconds of FreeDV must decode faster than real time"
-            );
-            assert!(
-                frames.iter().any(
+                events.iter().any(
                     |event| event.read::<DvFrame>().is_some_and(
                         |frame| frame.mode == "FreeDV" && frame.kind == DvFrameKind::Header
                     )
                 ),
-                "FreeDV modem never acquired {sideband:?} sync: {frames:?}"
+                "FreeDV modem never acquired {sideband:?} sync: {events:?}"
             );
             assert!(
                 audio.iter().any(|sample| sample.abs() > 0.001),
                 "Codec2 produced no {sideband:?} speech audio"
             );
         }
+    }
+
+    #[test]
+    fn the_recording_decodes_ahead_of_realtime() {
+        let started = Instant::now();
+        decode_recording(Sideband::Usb);
+        assert!(
+            started.elapsed().as_secs_f64() < realtime_budget(2.0),
+            "three seconds of FreeDV must decode faster than real time"
+        );
     }
 
     #[test]

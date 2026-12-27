@@ -67,17 +67,18 @@ fn device_info() -> Vec<u8> {
     ])
 }
 
-fn client_sync(can_control: bool) -> Vec<u8> {
+fn client_sync(can_control: bool, center_hz: u32) -> Vec<u8> {
+    let (low, high) = (center_hz - 1_000_000, center_hz + 1_000_000);
     words(&[
         u32::from(can_control),
         12,
-        100_000_000,
-        100_000_000,
-        100_000_000,
-        99_000_000,
-        101_000_000,
-        99_000_000,
-        101_000_000,
+        center_hz,
+        center_hz,
+        center_hz,
+        low,
+        high,
+        low,
+        high,
     ])
 }
 
@@ -87,6 +88,7 @@ struct Behaviour {
     drop_capture: bool,
     split_messages: bool,
     skip_a_message: bool,
+    other_client: bool,
 }
 
 impl Default for Behaviour {
@@ -96,11 +98,13 @@ impl Default for Behaviour {
             drop_capture: false,
             split_messages: false,
             skip_a_message: false,
+            other_client: false,
         }
     }
 }
 
 const SKIPPED_AT: u32 = 2;
+const RETUNED_AT: u32 = 3;
 
 fn fake_spyserver(behaviour: Behaviour) -> (FakeServer, Observed) {
     let observed: Observed = Arc::new(Mutex::new(HashMap::new()));
@@ -133,7 +137,7 @@ fn fake_spyserver(behaviour: Behaviour) -> (FakeServer, Observed) {
                 0,
                 STREAM_TYPE_STATUS,
                 0,
-                &client_sync(behaviour.can_control),
+                &client_sync(behaviour.can_control, 100_000_000),
             ))
             .is_err()
         {
@@ -166,6 +170,13 @@ fn fake_spyserver(behaviour: Behaviour) -> (FakeServer, Observed) {
         let mut sequence = 0u32;
         loop {
             if *lock(&streaming) {
+                if behaviour.other_client && sequence == RETUNED_AT {
+                    let sync = client_sync(behaviour.can_control, 145_000_000);
+                    let sync = message(MSG_CLIENT_SYNC, 0, STREAM_TYPE_STATUS, 0, &sync);
+                    if stream.write_all(&sync).is_err() {
+                        return;
+                    }
+                }
                 if behaviour.skip_a_message && sequence == SKIPPED_AT {
                     sequence += 1;
                 }
@@ -452,4 +463,41 @@ fn stopping_asks_the_server_to_stop_streaming() {
     eventually("the streaming-off setting", || {
         (settings(&observed, HANDSHOOK).contains(&(SETTING_STREAMING_ENABLED, 0))).then_some(())
     });
+}
+
+#[test]
+fn a_retune_by_another_client_is_taken_over_without_sending_it_back() {
+    let (server, observed) = fake_spyserver(Behaviour {
+        can_control: false,
+        other_client: true,
+        ..Behaviour::default()
+    });
+    let driver = SpyServerDriver::new();
+    let mut device = open(&driver, &server.endpoint()).expect("opens");
+    let (sink, blocks) = blocking_sink();
+    device.rx_start(vec![sink]).expect("streams");
+    blocks.recv_timeout(DEADLINE).expect("samples arrive");
+
+    eventually("the outside retune", || {
+        device
+            .retuned()
+            .filter(|moved| moved.center_hz == Some(145e6))
+    });
+    device
+        .apply(&DeviceSettings::default())
+        .expect("taken over");
+    assert_eq!(device.settings().center_hz, Some(145e6));
+    let range = &device.capabilities().freq_ranges[0];
+    assert_eq!((range.min, range.max), (144e6, 146e6), "the window moved");
+    assert_eq!(device.retuned(), None);
+    device.rx_stop();
+    eventually("the end of the session", || {
+        settings(&observed, HANDSHOOK)
+            .contains(&(SETTING_STREAMING_ENABLED, 0))
+            .then_some(())
+    });
+    assert!(
+        !settings(&observed, HANDSHOOK).contains(&(SETTING_IQ_FREQUENCY, 145_000_000)),
+        "the other client's tuning went back to the server"
+    );
 }

@@ -1,12 +1,17 @@
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use sdrmm_device::{
     BlockPool, Capture, CaptureConfig, CaptureRadio, DeviceDriver, DeviceError, RxSink, SdrDevice,
     lock,
-    net::{Adopted, CONNECT_TIMEOUT, Connection, Endpoint, Read},
+    net::{
+        Adopted, CONNECT_TIMEOUT, Connection, Endpoint, Read, STOP_POLL, stopped, while_running,
+    },
     single_rx_sink,
 };
 use sdrmm_wire::{Capabilities, DeviceBackend, DeviceInfo, DeviceSettings};
@@ -90,26 +95,34 @@ impl DeviceDriver for RtlTcpDriver {
     }
 }
 
-fn dial(endpoint: &Endpoint) -> Result<Connection, DeviceError> {
+fn dial(endpoint: &Endpoint, running: &AtomicBool) -> Result<Connection, DeviceError> {
     let deadline = Instant::now() + PATIENCE;
     loop {
-        let unanswered = match endpoint.connect_within(CONNECT_TIMEOUT) {
+        let target = endpoint.clone();
+        let dialled = while_running(running, move || target.connect_within(CONNECT_TIMEOUT));
+        let unanswered = match dialled {
             Ok(socket) => return Ok(Connection::new(socket)),
             Err(unanswered) => unanswered,
         };
-        if Instant::now() + BETWEEN_DIALS >= deadline {
+        if !running.load(Ordering::Acquire) || Instant::now() + BETWEEN_DIALS >= deadline {
             return Err(unanswered);
         }
         std::thread::sleep(BETWEEN_DIALS);
     }
 }
 
-fn connect(endpoint: &Endpoint) -> Result<(Connection, Greeting), DeviceError> {
-    let connection = dial(endpoint)?;
+fn connect(
+    endpoint: &Endpoint,
+    running: &AtomicBool,
+) -> Result<(Connection, Greeting), DeviceError> {
+    let connection = dial(endpoint, running)?;
     let deadline = Instant::now() + PATIENCE;
     let mut bytes = [0u8; GREETING_LEN];
     let mut got = 0;
     while got < GREETING_LEN {
+        if !running.load(Ordering::Acquire) {
+            return Err(stopped());
+        }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(DeviceError::InUse(format!(
@@ -117,7 +130,7 @@ fn connect(endpoint: &Endpoint) -> Result<(Connection, Greeting), DeviceError> {
                  client at a time"
             )));
         }
-        match connection.read(&mut bytes[got..], left.min(CONNECT_TIMEOUT)) {
+        match connection.read(&mut bytes[got..], left.min(STOP_POLL)) {
             Read::Got(n) => got += n,
             Read::Idle => {}
             Read::Ended => {
@@ -158,7 +171,7 @@ impl RtlRadio {
         Ok(())
     }
 
-    fn link(&self) -> Result<Arc<Connection>, DeviceError> {
+    fn link(&self, running: &AtomicBool) -> Result<Arc<Connection>, DeviceError> {
         let stale = lock(&self.connection).take();
         if let Some(stale) = stale {
             stale.close();
@@ -170,7 +183,7 @@ impl RtlRadio {
             }
             greeted.connection.close();
         }
-        Ok(Arc::new(connect(&self.endpoint)?.0))
+        Ok(Arc::new(connect(&self.endpoint, running)?.0))
     }
 }
 
@@ -178,7 +191,11 @@ impl CaptureRadio for RtlRadio {
     type Stream = RtlTcpStream;
 
     fn arm(&self) -> Result<RtlTcpStream, DeviceError> {
-        let connection = self.link()?;
+        self.rearm(&AtomicBool::new(true))
+    }
+
+    fn rearm(&self, running: &AtomicBool) -> Result<RtlTcpStream, DeviceError> {
+        let connection = self.link(running)?;
         let remote = lock(&self.remote);
         for (command, param) in remote.replay() {
             connection.send(&frame(command, param))?;
@@ -211,7 +228,7 @@ pub struct RtlTcpDevice {
 
 impl RtlTcpDevice {
     fn open(endpoint: Endpoint) -> Result<Self, DeviceError> {
-        let (connection, greeting) = connect(&endpoint)?;
+        let (connection, greeting) = connect(&endpoint, &AtomicBool::new(true))?;
         let gain_table = caps::gain_table(greeting.tuner, greeting.gain_steps);
         tracing::info!(
             %endpoint,

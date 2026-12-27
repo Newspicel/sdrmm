@@ -30,7 +30,7 @@ impl fmt::Display for Carries {
 }
 
 /// Why an encoder could not be found, opened, fed or installed.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum EncoderError {
     #[error("no encoder named {0}")]
     Unknown(String),

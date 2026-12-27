@@ -671,3 +671,84 @@ async fn the_gain_an_agc_settled_on_is_read_back_while_it_runs() {
     assert!(engine.snapshot().device_sets[0].agc_gains.is_empty());
     engine.remove_device_set(ds).unwrap();
 }
+
+/// A radio that takes its time to say what it can do once it was told something.
+struct SlowTalker {
+    capabilities: Capabilities,
+    settings: DeviceSettings,
+    told: bool,
+    asked: mpsc::Sender<()>,
+    answer: Arc<Mutex<Option<mpsc::Receiver<()>>>>,
+}
+
+impl SdrDevice for SlowTalker {
+    fn capabilities(&self) -> &Capabilities {
+        if self.told
+            && let Some(answer) = self.answer.lock().unwrap().take()
+        {
+            self.asked.send(()).unwrap();
+            let _ = answer.recv();
+        }
+        &self.capabilities
+    }
+
+    fn settings(&self) -> &DeviceSettings {
+        &self.settings
+    }
+
+    fn apply(&mut self, settings: &DeviceSettings) -> Result<(), DeviceError> {
+        self.told |= settings.center_hz == Some(144.8e6);
+        self.settings.merge_from(settings);
+        Ok(())
+    }
+
+    fn rx_start(&mut self, sinks: Vec<RxSink>) -> Result<(), DeviceError> {
+        single_rx_sink(sinks).map(|_| ())
+    }
+
+    fn rx_stop(&mut self) {}
+}
+
+#[tokio::test]
+async fn a_radio_slow_to_say_what_it_can_do_holds_up_nothing_else() {
+    let engine = virtual_engine();
+    let (asked, was_asked) = mpsc::channel();
+    let (release, answer) = mpsc::channel();
+    let ds = engine
+        .create_opened_set(
+            mock_info("slow", None),
+            Box::new(SlowTalker {
+                capabilities: empty_capabilities(),
+                settings: mock_settings(),
+                told: false,
+                asked,
+                answer: Arc::new(Mutex::new(Some(answer))),
+            }),
+            sdrmm_wire::RadioUse::Receive,
+        )
+        .unwrap();
+    let patching = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            engine.patch_device(
+                ds,
+                DeviceSettings {
+                    center_hz: Some(144.8e6),
+                    ..DeviceSettings::default()
+                },
+            )
+        })
+    };
+    was_asked
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the patch asks what the radio can do");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut free = false;
+    while !free && Instant::now() < deadline {
+        free = engine.inner.try_lock().is_ok();
+    }
+    release.send(()).unwrap();
+    patching.join().unwrap().expect("patched");
+    assert!(free, "the engine waited for the radio");
+    engine.remove_device_set(ds).unwrap();
+}

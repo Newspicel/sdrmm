@@ -1,8 +1,15 @@
+use std::{
+    sync::{Arc, mpsc},
+    time::Duration,
+};
+
 use sdrmm_channels::AdsbMessage;
 use sdrmm_wire::{DecodedRecord, DecoderEvent, VoiceCall};
 
 use super::*;
-use crate::events::Routed;
+use crate::{events::Routed, supervise};
+
+const PATIENCE: Duration = Duration::from_secs(10);
 
 fn call(freq_hz: f64, duration_ms: u64) -> DecoderEvent {
     DecoderEvent::of(&VoiceCall {
@@ -158,4 +165,56 @@ fn the_limit_bounds_the_rows_but_not_the_total() {
         .expect("group");
     assert_eq!(groups.len(), 1);
     assert_eq!(total, 3);
+}
+
+#[test]
+fn no_rows_asked_for_still_tells_the_total() {
+    let filter = DecoderLogQuery {
+        limit: Some(0),
+        ..DecoderLogQuery::default()
+    };
+    let (groups, total) = scanned()
+        .group_decoder_log(&filter, LogGroupKey::Station)
+        .expect("group");
+    assert!(groups.is_empty());
+    assert_eq!(total, 3);
+}
+
+#[test]
+fn a_long_read_of_the_log_holds_up_nothing_else() {
+    let dir = tempfile::tempdir().expect("dir");
+    let store = Arc::new(Store::open(Some(&dir.path().join("sdrmm.db"))).expect("open"));
+    let reading = store.lock_log();
+
+    let (told, written) = mpsc::channel();
+    let writer = store.clone();
+    let writing = supervise::thread("writer", move || {
+        let row = heard("2026-10-05T10:00:00Z", 446e6, call(446e6, 1_000));
+        let _ = told.send(writer.insert_decoder_events(&[row]).map(drop));
+    })
+    .expect("thread");
+    written
+        .recv_timeout(PATIENCE)
+        .expect("a read of the log held up a write")
+        .expect("insert");
+    writing.join();
+
+    let (told, grouped) = mpsc::channel();
+    let reader = store.clone();
+    let grouping = supervise::thread("reader", move || {
+        let filter = DecoderLogQuery::default();
+        let _ = told.send(reader.group_decoder_log(&filter, LogGroupKey::Station));
+    })
+    .expect("thread");
+    assert!(
+        grouped.recv_timeout(Duration::from_millis(100)).is_err(),
+        "the groups were not read on the log's own connection"
+    );
+    drop(reading);
+    let (groups, total) = grouped
+        .recv_timeout(PATIENCE)
+        .expect("the groups came")
+        .expect("group");
+    assert_eq!((groups.len(), total), (1, 1));
+    grouping.join();
 }

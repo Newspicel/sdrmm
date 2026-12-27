@@ -6,7 +6,8 @@ use std::{
 
 use crate::{
     BYTES_PER_SAMPLE, DATA_SUFFIX, DATATYPE_CF32_LE, META_SUFFIX, SIGMF_VERSION, SigmfError,
-    SigmfMeta, data_path, lane_of, meta_path, publish_meta, scan_collections, tmp_meta_path,
+    SigmfMeta, data_path, lane_of, meta_path, publish_meta, refuse_channels, scan_collections,
+    tmp_meta_path,
 };
 
 mod archive;
@@ -85,6 +86,7 @@ impl Upload {
         let datatype = Datatype::parse(&meta.global.datatype)
             .ok_or_else(|| SigmfError::UnsupportedDatatype(meta.global.datatype.clone()))?;
         refuse_padding(&meta)?;
+        refuse_channels(&meta)?;
         Ok(Self {
             name,
             meta,
@@ -305,6 +307,24 @@ mod tests {
         assert_eq!(reader.read_block(&mut block).expect("read"), 2);
         assert!((block[0].re - 0.5).abs() < 1e-3, "{:?}", block[0]);
         assert!((block[0].im + 0.5).abs() < 1e-3, "{:?}", block[0]);
+    }
+
+    #[test]
+    fn an_upload_with_interleaved_channels_is_refused() {
+        let dir = TempDir::new().expect("temp");
+        let mut meta: serde_json::Value =
+            serde_json::from_slice(&meta_json("ci16_le")).expect("json");
+        meta["global"]["core:num_channels"] = 2.into();
+        let data = ci16(&[(1, 1), (2, 2)]);
+        let err = import_pair(
+            dir.path(),
+            "stereo",
+            meta.to_string().as_bytes(),
+            data.as_slice(),
+        )
+        .expect_err("two channels");
+        assert!(err.to_string().contains("channels"), "{err}");
+        assert!(scan_stems_empty(dir.path()));
     }
 
     #[test]

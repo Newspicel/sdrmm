@@ -1090,8 +1090,8 @@ fn encoded_request(engine: &Engine) -> TransmitRequest {
     }
 }
 
-/// Runs `meanwhile` while the transmitter of a radio is still arming, which must then not arm.
-fn while_arming(meanwhile: impl FnOnce(&Engine, u32)) -> Arc<Engine> {
+/// An engine whose first radio opens its transmitter only once released, saying when it began.
+fn gated() -> (Arc<Engine>, mpsc::Receiver<()>, mpsc::Sender<()>) {
     let (opening, opened) = mpsc::channel();
     let (release, held) = mpsc::channel();
     let mut registry = DeviceRegistry::new();
@@ -1103,7 +1103,12 @@ fn while_arming(meanwhile: impl FnOnce(&Engine, u32)) -> Arc<Engine> {
             release: Mutex::new(Some(held)),
         }),
     );
-    let engine = Engine::with_registry(registry, None);
+    (Engine::with_registry(registry, None), opened, release)
+}
+
+/// Runs `meanwhile` while the transmitter of a radio is still arming, which must then not arm.
+fn while_arming(meanwhile: impl FnOnce(&Engine, u32)) -> Arc<Engine> {
+    let (engine, opened, release) = gated();
     let ds = radio(&engine, "virtual:transceiver", SENT_HZ);
     let request = encoded_request(&engine);
     let arming = std::thread::spawn({
@@ -1141,6 +1146,133 @@ fn a_radio_set_to_receive_drops_a_transmitter_still_arming() {
             engine.set_radio_use(ds, radio_use).expect("set");
         }
     });
+}
+
+#[test]
+fn a_half_duplex_restart_arms_its_transmitter_again() {
+    let engine = engine();
+    let ds = radio(&engine, "virtual:halfduplex", SENT_HZ);
+    let request = encoded_request(&engine);
+    engine.arm_transmitter(ds, &request).expect("armed");
+    engine.restart_lanes(ds).expect("restarted");
+    let set = engine.snapshot().device_sets.remove(0);
+    assert_eq!(set.status, DeviceSetStatus::Running, "{:?}", set.error);
+    assert_eq!(engine.transmitters(), [(ds, request)]);
+}
+
+#[test]
+fn a_disarm_during_a_restart_keeps_the_transmitter_off() {
+    let engine = engine();
+    let ds = radio(&engine, "virtual:halfduplex", SENT_HZ);
+    let request = encoded_request(&engine);
+    engine.arm_transmitter(ds, &request).expect("armed");
+    engine
+        .off_air(ds, || {
+            assert_eq!(engine.transmitters(), [(ds, request.clone())]);
+            engine.disarm_transmitter(ds, "tx")?;
+            assert!(engine.transmitters().is_empty(), "still listed");
+            Ok(())
+        })
+        .expect("changed");
+    assert!(engine.transmitters().is_empty(), "it armed all the same");
+    assert!(engine.transmitter_radios("tx").is_empty());
+}
+
+#[test]
+fn what_is_asked_of_a_transmitter_during_a_restart_comes_back_with_it() {
+    let engine = engine();
+    let ds = radio(&engine, "virtual:halfduplex", SENT_HZ);
+    let held = encoded_request(&engine);
+    engine.arm_transmitter(ds, &held).expect("armed");
+    let moved = TransmitRequest {
+        settings: TransmitSettings {
+            frequency_hz: Some(SENT_HZ + 25_000.0),
+            ..TransmitSettings::default()
+        },
+        ..held.clone()
+    };
+    let patched = TransmitSettings {
+        frequency_hz: Some(SENT_HZ + 50_000.0),
+        ..TransmitSettings::default()
+    };
+    engine
+        .off_air(ds, || {
+            assert!(engine.rearm_transmitter(ds, &held, &moved)?.is_none());
+            assert_eq!(engine.transmitters(), [(ds, moved.clone())]);
+            assert!(engine.rearm_transmitter(ds, &held, &held)?.is_none());
+            assert_eq!(engine.transmitters(), [(ds, moved.clone())], "an old view");
+            engine.patch_transmitter(ds, "tx", patched.clone())?;
+            assert!(
+                engine
+                    .patch_transmit_array(ds, "tx", Default::default())
+                    .is_err(),
+                "it sends through no array"
+            );
+            Ok(())
+        })
+        .expect("changed");
+    assert_eq!(
+        engine.transmitters(),
+        [(
+            ds,
+            TransmitRequest {
+                settings: patched,
+                ..held
+            }
+        )]
+    );
+    assert!(engine.snapshot().device_sets[0].transmit.is_some());
+}
+
+#[test]
+fn a_transmitter_that_cannot_come_back_is_said() {
+    let engine = engine();
+    let ds = radio(&engine, "virtual:halfduplex", SENT_HZ);
+    let held = encoded_request(&engine);
+    engine.arm_transmitter(ds, &held).expect("armed");
+    engine.retain_encoders(&std::collections::HashSet::new());
+    let refused = engine.patch_device(
+        ds,
+        DeviceSettings {
+            sample_rate: Some(1_024_000.0),
+            ..DeviceSettings::default()
+        },
+    );
+    assert!(
+        matches!(refused, Err(EngineError::NotRearmed(_))),
+        "{refused:?}"
+    );
+    let set = engine.snapshot().device_sets.remove(0);
+    assert_eq!(set.status, DeviceSetStatus::Running, "{:?}", set.error);
+    assert_eq!(set.settings.sample_rate, Some(1_024_000.0));
+    assert!(set.transmit.is_none());
+}
+
+#[test]
+fn a_restart_waits_for_a_transmitter_still_arming() {
+    let (engine, opened, release) = gated();
+    let ds = radio(&engine, "virtual:halfduplex", SENT_HZ);
+    engine
+        .set_radio_use(ds, RadioUse::Send)
+        .expect("only sends");
+    let request = encoded_request(&engine);
+    let arming = std::thread::spawn({
+        let (engine, request) = (engine.clone(), request.clone());
+        move || engine.arm_transmitter(ds, &request)
+    });
+    opened.recv_timeout(WAIT).expect("the stream is opening");
+    let restart = std::thread::spawn({
+        let engine = engine.clone();
+        move || engine.set_radio_use(ds, RadioUse::Both)
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    release.send(()).expect("still opening");
+    arming.join().expect("arming ended").expect("armed");
+    restart.join().expect("restart ended").expect("restarted");
+    let set = engine.snapshot().device_sets.remove(0);
+    assert_eq!(set.status, DeviceSetStatus::Running, "{:?}", set.error);
+    assert_eq!(engine.transmitters(), [(ds, request)]);
+    assert!(set.transmit.is_some());
 }
 
 #[test]

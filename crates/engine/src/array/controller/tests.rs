@@ -26,6 +26,7 @@ struct Engine {
     context: Mutex<Option<SyncContext>>,
     rebuild_fails: AtomicBool,
     switch_on_fails: AtomicBool,
+    switch_off_fails: AtomicBool,
 }
 
 impl Engine {
@@ -59,7 +60,12 @@ impl ArrayControl for Engine {
         on: bool,
     ) -> Result<(), EngineError> {
         lock(&self.calls).push(Call::Noise { device_set, on });
-        if on && self.switch_on_fails.load(Ordering::Relaxed) {
+        let fails = if on {
+            &self.switch_on_fails
+        } else {
+            &self.switch_off_fails
+        };
+        if fails.load(Ordering::Relaxed) {
             Err(EngineError::Processor("lane marks full".to_owned()))
         } else {
             Ok(())
@@ -1009,6 +1015,112 @@ fn the_controller_steps_the_array_gain_through_the_engine() {
     rig.board.lanes[1].set_level(-2.0, true);
     rig.poll(2.5);
     assert!(rig.engine.calls().contains(&Call::Gain(20.0)));
+}
+
+#[test]
+fn auto_gain_waits_for_new_samples_before_it_steps_again() {
+    let mut settings = config(ArrayCalSource::Noise, 0, 1);
+    settings.gain = ArrayGain::Auto;
+    let mut rig = rig(3, settings);
+    rig.lock_up(0.0);
+    for lane in &rig.board.lanes[..3] {
+        lane.set_level(-40.0, false);
+    }
+    let steps = |rig: &Rig| {
+        let calls = rig.engine.calls();
+        calls
+            .iter()
+            .filter(|call| **call == Call::Gain(40.0))
+            .count()
+    };
+    rig.poll(31.0);
+    assert_eq!(steps(&rig), 1);
+    rig.poll(62.0);
+    rig.poll(93.0);
+    assert_eq!(steps(&rig), 1, "the levels are from before the stall");
+    rig.board.add_aligned(1);
+    rig.poll(124.0);
+    assert_eq!(steps(&rig), 2);
+}
+
+#[test]
+fn a_noise_source_that_stays_on_is_shown_and_switched_off_again() {
+    let mut rig = rig(3, config(ArrayCalSource::Noise, 0, 1));
+    rig.engine.switch_off_fails.store(true, Ordering::Relaxed);
+    rig.lock_up(0.0);
+    assert_eq!(rig.engine.noise_calls(), [true, false]);
+    assert_eq!(rig.status().failure, Some(ArrayFailure::NoiseStuck));
+    rig.command(ControlCommand::Recalibrate, 0.0);
+    assert!(rig.capture().is_none(), "no run while the noise is on");
+    rig.poll(5.0);
+    assert_eq!(rig.engine.noise_calls(), [true, false, false]);
+    assert_eq!(rig.status().failure, Some(ArrayFailure::NoiseStuck));
+
+    rig.engine.switch_off_fails.store(false, Ordering::Relaxed);
+    rig.poll(10.0);
+    assert_eq!(rig.engine.noise_calls(), [true, false, false, false]);
+    assert_eq!(rig.status().failure, None);
+    assert!(rig.capture().is_none(), "the burst has yet to end");
+    rig.rest(10.0);
+    rig.poll(10.0);
+    rig.expect_capture(CaptureKind::Solve);
+    assert_eq!(rig.engine.noise_calls().last(), Some(&true));
+}
+
+#[test]
+fn a_noise_source_on_another_radio_works_once_the_stuck_one_is_gone() {
+    let mut rig = rig(3, config(ArrayCalSource::Noise, 0, 1));
+    rig.engine.switch_off_fails.store(true, Ordering::Relaxed);
+    rig.lock_up(0.0);
+    rig.command(
+        ControlCommand::NoiseSwitch(Some(NoiseSwitch {
+            device_set: 2,
+            kind: NoiseSource::Isolated,
+            all_lanes_held: true,
+        })),
+        0.0,
+    );
+    rig.engine.switch_off_fails.store(false, Ordering::Relaxed);
+    rig.poll(5.0);
+    assert_eq!(rig.status().failure, None);
+    rig.command(ControlCommand::Recalibrate, 6.0);
+    rig.rest(6.0);
+    rig.poll(6.0);
+    let last = rig
+        .engine
+        .calls()
+        .into_iter()
+        .rfind(|call| matches!(call, Call::Noise { .. }));
+    assert_eq!(
+        last,
+        Some(Call::Noise {
+            device_set: 2,
+            on: true
+        })
+    );
+}
+
+#[test]
+fn a_noise_source_that_stays_on_is_not_retried_without_end_at_the_stop() {
+    let mut rig = rig(3, config(ArrayCalSource::Noise, 0, 1));
+    rig.engine.switch_off_fails.store(true, Ordering::Relaxed);
+    rig.lock_up(0.0);
+    let engine = rig.engine.clone();
+    drop(rig);
+    assert_eq!(engine.noise_calls(), [true, false, false, false]);
+}
+
+#[test]
+fn a_lane_swap_makes_the_worker_forget_its_delays() {
+    let mut rig = rig(3, config(ArrayCalSource::Noise, 0, 1));
+    rig.lock_up(0.0);
+    rig.command(ControlCommand::Recalibrate, 1.0);
+    assert!(rig.orders.try_recv().is_err(), "the lanes are the same");
+    rig.command(ControlCommand::Resync { coarse: true }, 2.0);
+    assert!(matches!(
+        rig.orders.try_recv(),
+        Ok(WorkerOrder::Forget { .. })
+    ));
 }
 
 #[test]

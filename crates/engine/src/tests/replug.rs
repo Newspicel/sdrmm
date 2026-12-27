@@ -18,7 +18,7 @@ fn set_of(engine: &Engine, ds: u32) -> sdrmm_wire::DeviceSet {
         .expect("set listed")
 }
 
-async fn until(what: &str, mut done: impl FnMut() -> bool) {
+pub(super) async fn until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done() {
         assert!(Instant::now() < deadline, "{what}");
@@ -33,7 +33,7 @@ async fn promptly<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send
         .expect("join")
 }
 
-fn udp_export(receiver: &std::net::UdpSocket) -> sdrmm_wire::NetworkExportSettings {
+pub(super) fn udp_export(receiver: &std::net::UdpSocket) -> sdrmm_wire::NetworkExportSettings {
     sdrmm_wire::NetworkExportSettings {
         address: receiver.local_addr().expect("address").to_string(),
         transport: sdrmm_wire::NetworkTransport::Udp,
@@ -41,7 +41,7 @@ fn udp_export(receiver: &std::net::UdpSocket) -> sdrmm_wire::NetworkExportSettin
     }
 }
 
-fn writers_run(engine: &Engine, ds: u32) -> (bool, bool) {
+pub(super) fn writers_run(engine: &Engine, ds: u32) -> (bool, bool) {
     let inner = engine.lock();
     let state = &inner.device_sets[&ds];
     (

@@ -8151,6 +8151,20 @@
           {
             "type": "object",
             "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "noise_stuck"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
               "lane",
               "kind"
             ],
@@ -10258,7 +10272,8 @@
           "text",
           "picture",
           "clip",
-          "track"
+          "track",
+          "exchange"
         ]
       },
       "CapturedImage": {
@@ -14354,6 +14369,13 @@
           "bandwidth_hz"
         ],
         "properties": {
+          "answers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EventKind"
+            },
+            "description": "The event kinds it answers with a filled message. Only a message encoder has any."
+          },
           "bandwidth_hz": {
             "type": "number",
             "format": "double",
@@ -15103,7 +15125,8 @@
         "enum": [
           "csv",
           "json",
-          "txt"
+          "txt",
+          "adif"
         ]
       },
       "ExtraSetting": {
@@ -19577,6 +19600,38 @@
           },
           {
             "type": "object",
+            "description": "The filled message, None once nothing is left to send.",
+            "required": [
+              "with",
+              "result"
+            ],
+            "properties": {
+              "result": {
+                "type": "string",
+                "enum": [
+                  "answered"
+                ]
+              },
+              "with": {
+                "type": "object",
+                "description": "The filled message, None once nothing is left to send.",
+                "properties": {
+                  "message": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "additionalProperties": {},
+                    "propertyNames": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
             "required": [
               "result"
             ],
@@ -19784,6 +19839,26 @@
               },
               "with": {
                 "$ref": "#/components/schemas/EncoderMessage"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Fills an encoder's message with the reply to a decode on its events wire. Sends nothing.",
+            "required": [
+              "with",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "answer"
+                ]
+              },
+              "with": {
+                "$ref": "#/components/schemas/DecodedRecord",
+                "description": "Fills an encoder's message with the reply to a decode on its events wire. Sends nothing."
               }
             }
           },

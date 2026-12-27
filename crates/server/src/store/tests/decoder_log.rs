@@ -585,6 +585,29 @@ fn decoder_log_prune_keeps_the_newest_rows() {
 }
 
 #[test]
+fn a_contact_outlives_every_prune_and_goes_with_a_clear() {
+    let store = Store::open(None).expect("open");
+    let contact = sdrmm_wire::RadioContact {
+        callsign: "W9XYZ".to_owned(),
+        ..Default::default()
+    };
+    store
+        .insert_decoder_events(&loose(vec![
+            record("2026-08-09T12:00:00Z", 0, DecoderEvent::of(&contact)),
+            record("2026-08-09T12:00:01Z", 0, adsb("3C6444", "DLH123")),
+        ]))
+        .expect("insert");
+    let cutoff = "2026-08-10T12:00:00Z";
+    assert_eq!(store.prune_decoder_log_before(cutoff).expect("prune"), 1);
+    assert_eq!(store.prune_decoder_log(0).expect("prune"), 0);
+    let (entries, total) = query(&store, &DecoderLogQuery::default());
+    assert_eq!(total, 1);
+    assert_eq!(entries[0].station.as_deref(), Some("W9XYZ"));
+    let cleared = store.delete_decoder_log(&DecoderLogQuery::default());
+    assert_eq!(cleared.expect("clear"), 1);
+}
+
+#[test]
 fn decoder_log_rejects_a_malformed_time_bound() {
     let store = Store::open(None).expect("open");
     seed(&store);

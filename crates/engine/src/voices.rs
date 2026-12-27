@@ -305,6 +305,7 @@ impl crate::Engine {
                 channels: 1,
                 arrival_rate: f64::from(sdrmm_decoder::AUDIO_RATE),
                 skip_silence,
+                events: self.event_tx.clone(),
             },
         )
     }

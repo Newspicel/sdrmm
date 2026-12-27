@@ -1380,7 +1380,7 @@ mod tests {
     }
 
     #[test]
-    fn a_slot_decode_never_blocks_the_sample_path() {
+    fn a_slot_decode_keeps_the_sample_path_ahead_of_realtime() {
         let iq = synth::weak_signal::ft8_slot("W1AW", "FN42", 1_500.0).expect("a synthetic signal");
         let mut channel = Ft8Channel::new(
             ChannelCtx::at(INPUT_RATE_HZ),

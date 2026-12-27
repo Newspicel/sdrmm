@@ -9,7 +9,10 @@ pub mod synth;
 pub(crate) use encoder::aprs_encoder;
 pub use encoder::{AprsEncoderSettings, AprsModulator};
 pub use model::*;
+mod object;
+mod third_party;
 mod weather;
+use third_party::third_party;
 
 use std::sync::LazyLock;
 
@@ -293,7 +296,33 @@ struct Report {
 
 const TIMESTAMP_LEN: usize = 7;
 
-fn apply_aprs(info: &[u8], packet: &mut AprsPacket) {
+/// How many packets inside packets are opened. Past it, or at a header that does not read, the
+/// rest stays as text.
+const MAX_THIRD_PARTY: usize = 3;
+
+fn apply_aprs(mut info: &[u8], packet: &mut AprsPacket) {
+    for _ in 0..MAX_THIRD_PARTY {
+        let Some(inner) = info.strip_prefix(b"}").and_then(third_party) else {
+            break;
+        };
+        let carrier = std::mem::replace(&mut packet.source, inner.source);
+        packet.relay.get_or_insert(carrier);
+        packet.destination = inner.destination;
+        packet.path = inner.path;
+        packet.info = latin1(inner.info);
+        info = inner.info;
+    }
+    apply_report(info, packet);
+}
+
+/// Chat that only starts like an object has no position, so it stays a plain packet.
+fn marked((object, position): (AprsObject, &[u8]), packet: &mut AprsPacket) -> Option<Report> {
+    let report = parse_position(position)?;
+    packet.object = Some(object);
+    Some(report)
+}
+
+fn apply_report(info: &[u8], packet: &mut AprsPacket) {
     let Some((kind, rest)) = info.split_first() else {
         return;
     };
@@ -301,6 +330,8 @@ fn apply_aprs(info: &[u8], packet: &mut AprsPacket) {
         MIC_E_CURRENT | MIC_E_OLD | MIC_E_CURRENT_BETA | MIC_E_OLD_BETA => mic_e(rest, packet),
         b'!' | b'=' => parse_position(rest),
         b'/' | b'@' => rest.get(TIMESTAMP_LEN..).and_then(parse_position),
+        b';' => object::object(rest).and_then(|found| marked(found, packet)),
+        b')' => object::item(rest).and_then(|found| marked(found, packet)),
         b'_' => {
             packet.weather = weather::positionless(rest);
             None
@@ -340,13 +371,20 @@ fn parse_position(body: &[u8]) -> Option<Report> {
 
 const UNCOMPRESSED_LEN: usize = 19;
 
+/// An area object writes its shape where others write course and speed.
+const AREA_SYMBOL: &str = "\\l";
+
 fn uncompressed_position(body: &[u8]) -> Option<Report> {
     let field = body.get(..UNCOMPRESSED_LEN)?;
     let lat = parse_latitude(field.get(..8)?)?;
     let lon = parse_longitude(field.get(9..18)?)?;
     let symbol = symbol(*field.get(8)?, *field.get(18)?)?;
     let rest = body.get(UNCOMPRESSED_LEN..).unwrap_or_default();
-    let (course_deg, speed_kt, rest) = course_speed(rest);
+    let (course_deg, speed_kt, rest) = if symbol == AREA_SYMBOL {
+        (None, None, rest)
+    } else {
+        course_speed(rest)
+    };
     let (comment, altitude_ft) = describe(rest);
     Some(Report {
         lat,
@@ -1259,6 +1297,174 @@ mod tests {
         ));
         assert!((packet.lat.unwrap() - 48.123).abs() < 1e-4);
         assert_eq!(packet.comment.as_deref(), Some("Zulu"));
+    }
+
+    fn read(info: &str) -> AprsPacket {
+        let mut frame = AprsModulator::ui_frame("DL1ABC-9", "APRS", &[], info);
+        frame.extend([0, 0]);
+        parse_frame(&frame).expect("a packet")
+    }
+
+    fn shown(packet: &AprsPacket) -> sdrmm_wire::present::Presentation {
+        DecoderEvent::of(packet).present()
+    }
+
+    fn assert_marks(packet: &AprsPacket, name: &str, killed: bool) {
+        let expected = AprsObject {
+            name: name.to_owned(),
+            killed,
+        };
+        assert_eq!(packet.object, Some(expected));
+        assert_eq!(packet.source, "DL1ABC-9");
+    }
+
+    fn assert_at(packet: &AprsPacket, lat: f64, lon: f64) {
+        let at = (packet.lat.expect("lat"), packet.lon.expect("lon"));
+        assert!((at.0 - lat).abs() < 1e-4, "lat {}", at.0);
+        assert!((at.1 - lon).abs() < 1e-4, "lon {}", at.1);
+    }
+
+    const LEADER: &str = ";LEADER   *092345z4903.50N/07201.75W>088/036";
+
+    #[test]
+    fn an_object_reads_its_name_place_and_course() {
+        let frame = AprsModulator::ui_frame("DL1ABC-9", "APRS", &[], LEADER);
+        let heard = only(decode(
+            AprsMode::Afsk1200,
+            &keyed(AprsMode::Afsk1200, &frame),
+        ));
+        for packet in [read(LEADER), heard] {
+            assert_marks(&packet, "LEADER", false);
+            assert_at(&packet, 49.058_33, -72.029_17);
+            assert_eq!(packet.symbol.as_deref(), Some("/>"));
+            assert_eq!(packet.course_deg, Some(88.0));
+            assert_eq!(packet.speed_kt, Some(36.0));
+            assert!(!shown(&packet).gone);
+        }
+    }
+
+    #[test]
+    fn a_killed_object_is_gone_and_keeps_its_place() {
+        let packet = read(&LEADER.replace('*', "_"));
+        assert_marks(&packet, "LEADER", true);
+        assert_at(&packet, 49.058_33, -72.029_17);
+        let view = shown(&packet);
+        assert!(view.gone);
+        assert!(view.place.is_some());
+    }
+
+    #[test]
+    fn a_compressed_object_reads_its_place() {
+        let packet = read(";LEADER   *092345z/5L!!<*e7>7P[");
+        assert_marks(&packet, "LEADER", false);
+        assert_at(&packet, 49.5, -72.75);
+        assert_eq!(packet.course_deg, Some(88.0));
+    }
+
+    #[test]
+    fn items_read_live_killed_and_compressed() {
+        assert_marks(&read(")AID #2!4903.50N/07201.75WA"), "AID #2", false);
+        assert_marks(&read(")AID #2_4903.50N/07201.75WA"), "AID #2", true);
+        let packet = read(")MOBILE!\\5L!!<*e79 sT");
+        assert_marks(&packet, "MOBILE", false);
+        assert_at(&packet, 49.5, -72.75);
+        assert_eq!(packet.symbol.as_deref(), Some("\\9"));
+        assert_eq!(packet.course_deg, None);
+    }
+
+    #[test]
+    fn a_weather_object_reports_wind_instead_of_course() {
+        let packet = read(&format!(
+            ";{:<9}*092345z4903.50N/07201.75W_220/004g005t077h50b09900",
+            "WX"
+        ));
+        assert_marks(&packet, "WX", false);
+        assert_eq!(packet.course_deg, None);
+        let weather = packet.weather.expect("weather");
+        assert_eq!(weather.wind_dir_deg, Some(220));
+        assert_eq!(weather.humidity_pct, Some(50));
+        let temperature = weather.temperature_c.expect("temperature");
+        assert!((temperature - 25.0).abs() < 0.01, "{temperature}");
+    }
+
+    #[test]
+    fn an_area_shape_is_not_course_and_speed() {
+        let packet = read(&format!(
+            ";{:<9}*092345z4903.50N\\07201.75Wl100/110",
+            "AREA"
+        ));
+        assert_marks(&packet, "AREA", false);
+        assert_eq!(packet.course_deg, None);
+        assert_eq!(packet.speed_kt, None);
+        assert_eq!(packet.comment.as_deref(), Some("100/110"));
+    }
+
+    #[test]
+    fn a_relayed_packet_reads_as_its_original_sender() {
+        let packet = read("}DL2XYZ-7>APRS,TCPIP,DL1ABC-9*:!4807.38N/01131.00E>");
+        assert_eq!(packet.source, "DL2XYZ-7");
+        assert_eq!(packet.path, ["TCPIP", "DL1ABC-9*"]);
+        assert_eq!(packet.relay.as_deref(), Some("DL1ABC-9"));
+        assert_at(&packet, 48.123, 11.516_67);
+        assert_eq!(packet.info, "!4807.38N/01131.00E>");
+        assert!(packet.tnc2.starts_with("DL1ABC-9>APRS:}"));
+    }
+
+    #[test]
+    fn a_relayed_object_keeps_its_name_sender_and_relay() {
+        let packet = read(&format!("}}DL2XYZ-7>APRS,TCPIP*:{LEADER}"));
+        assert_eq!(shown(&packet).entity.as_deref(), Some("LEADER"));
+        assert_eq!(packet.source, "DL2XYZ-7");
+        assert_eq!(packet.relay.as_deref(), Some("DL1ABC-9"));
+    }
+
+    #[test]
+    fn a_relayed_mic_e_report_reads_the_inner_destination() {
+        let report = MicE {
+            lat: 48.123,
+            lon: 11.516_666_7,
+            ..MicE::default()
+        };
+        let packet = read(&format!(
+            "}}DL2XYZ-7>{},TCPIP*:{}",
+            report.destination(),
+            report.info()
+        ));
+        assert_eq!(packet.source, "DL2XYZ-7");
+        assert_at(&packet, 48.123, 11.516_67);
+        assert_eq!(packet.mic_e_message.as_deref(), Some("Emergency"));
+    }
+
+    #[test]
+    fn nested_packets_open_three_deep() {
+        let placed = "!4807.38N/01131.00E>";
+        let three = read(&format!("}}A1A>APRS:}}B1B>APRS:}}C1C>APRS:{placed}"));
+        assert_eq!(three.source, "C1C");
+        assert_eq!(three.relay.as_deref(), Some("DL1ABC-9"));
+        assert_at(&three, 48.123, 11.516_67);
+
+        let four = read(&format!(
+            "}}A1A>APRS:}}B1B>APRS:}}C1C>APRS:}}D1D>APRS:{placed}"
+        ));
+        assert_eq!(four.source, "C1C");
+        assert!(four.info.starts_with('}'));
+        assert_eq!(four.lat, None);
+        assert_eq!(four.relay.as_deref(), Some("DL1ABC-9"));
+
+        assert_eq!(read(&"}".repeat(250)).relay, None);
+    }
+
+    #[test]
+    fn chat_that_starts_like_an_object_stays_a_plain_packet() {
+        for info in [
+            "; K2YYD-10 DE N2RQ-9 (FN30FQ) QTC 0...",
+            ")wow! nice",
+            ";LEADER   *092345z4903.50N/072",
+        ] {
+            let packet = read(info);
+            assert_eq!(packet.object, None, "{info}");
+            assert_eq!(shown(&packet).entity.as_deref(), Some("DL1ABC-9"));
+        }
     }
 
     #[test]

@@ -1569,7 +1569,7 @@ const TEST_TARGETS: [&str; 14] = [
 fn test(root: &Path, step: Option<&TestStep>, no_fail_fast: bool) -> Result<()> {
     match step {
         None => {
-            build_tests(root)?;
+            build_tests(root, false)?;
             with_env(&generator(root), &["fixtures"], root, &test_env(root)?)?;
             let plugins = target_dir(root).join(EXAMPLE_PLUGINS_DIR);
             build_example_plugins(root, &plugins)?;
@@ -1598,11 +1598,19 @@ fn with_env(
     run_with_env(program, args, root, &env)
 }
 
-fn build_tests(root: &Path) -> Result<()> {
+fn build_tests(root: &Path, timings: bool) -> Result<()> {
     ensure_tool("nextest", "cargo-nextest")?;
+    with_env("cargo", &test_build(timings), root, &test_env(root)?)
+}
+
+/// With `timings`, cargo reports in `target/cargo-timings` what each crate cost.
+fn test_build(timings: bool) -> Vec<&'static str> {
     let mut args = vec!["build"];
     args.extend(TEST_TARGETS);
-    with_env("cargo", &args, root, &test_env(root)?)
+    if timings {
+        args.push("--timings");
+    }
+    args
 }
 
 fn target_dir(root: &Path) -> PathBuf {
@@ -1673,6 +1681,12 @@ mod test_command_tests {
         assert!(workspace_run(no_fail_fast).contains(&"--no-fail-fast"));
         assert_eq!(workspace_run(false), TEST_TARGETS);
     }
+
+    #[test]
+    fn only_the_archive_build_is_timed() {
+        assert!(test_build(true).contains(&"--timings"));
+        assert!(!test_build(false).contains(&"--timings"));
+    }
 }
 
 fn nextest(root: &Path, extra: &[&str], plugins: &Path) -> Result<()> {
@@ -1724,7 +1738,7 @@ fn place(file: &Path, dir: &Path) -> Result<()> {
 fn archive_tests(root: &Path, dir: &Path) -> Result<()> {
     ensure_web_deps(root)?;
     run(PNPM, &["--dir", "web", "build"], root)?;
-    build_tests(root)?;
+    build_tests(root, true)?;
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     build_example_plugins(root, &dir.join(EXAMPLE_PLUGINS_DIR))?;
     pack_runtime(root, dir)?;
@@ -1958,9 +1972,11 @@ fn sanitize(root: &Path) -> Result<()> {
     )
 }
 
-const FUZZ_TARGETS: [&str; 9] = [
+const FUZZ_TARGETS: [&str; 11] = [
+    "acars_text",
     "channel_chain",
     "channel_settings",
+    "cpdlc",
     "cps_image",
     "dv_voice",
     "iqlink_header",
@@ -1970,6 +1986,8 @@ const FUZZ_TARGETS: [&str; 9] = [
     "workspace_import",
 ];
 const FUZZ_MEMORY_MB: u32 = 8_192;
+/// Catches a parser whose work outgrows its input, which libFuzzer lets run for 20 minutes.
+const FUZZ_TIMEOUT: &str = "-timeout=120";
 
 fn fuzz_targets(target: Option<&str>) -> Result<Vec<&str>> {
     let Some(name) = target else {
@@ -2026,8 +2044,18 @@ fn fuzz(root: &Path, target: Option<&str>, seconds: u64, jobs: u8, minimize: boo
         with_env(
             "cargo",
             &[
-                NIGHTLY, "fuzz", "run", "--target", &host, "--jobs", &workers, name, "--", &budget,
+                NIGHTLY,
+                "fuzz",
+                "run",
+                "--target",
+                &host,
+                "--jobs",
+                &workers,
+                name,
+                "--",
+                &budget,
                 &rss,
+                FUZZ_TIMEOUT,
             ],
             root,
             &env,

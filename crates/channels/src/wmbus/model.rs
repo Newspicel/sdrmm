@@ -118,6 +118,8 @@ pub enum WmbusSecurity {
     NoKey,
     WrongKey,
     Unsupported,
+    /// The body is of a kind the decoder cannot read, so whether it is encrypted is not known.
+    Unread,
 }
 
 impl WmbusSecurity {
@@ -129,6 +131,7 @@ impl WmbusSecurity {
             Self::NoKey => "encrypted, no key",
             Self::WrongKey => "encrypted, wrong key",
             Self::Unsupported => "encrypted, unsupported mode",
+            Self::Unread => "not read",
         }
     }
 

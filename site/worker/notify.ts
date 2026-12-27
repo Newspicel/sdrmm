@@ -1,5 +1,7 @@
 import { DONATION_FILE, type Donation, parseStart, safeName } from "../src/recordings";
 
+const MAILED_FILE = "_mailed";
+
 type Mailbox = Pick<Env, "RECORDINGS_TO" | "CONTACT_FROM">;
 
 function megabytes(bytes: number): string {
@@ -41,6 +43,23 @@ async function complete(folder: string, donation: Donation, env: Env): Promise<b
   return donation.files.every((file) => keys.has(`${folder}${safeName(file.name)}`));
 }
 
+/** Claims the mail with a marker object first, so a repeated finish sends no second one. */
+async function mailOnce(folder: string, donation: Donation, env: Env): Promise<void> {
+  const marker = `${folder}${MAILED_FILE}`;
+  const claimed = await env.PRIVATE.put(marker, "", {
+    onlyIf: new Headers({ "If-None-Match": "*" }),
+  });
+  if (claimed === null) {
+    return;
+  }
+  try {
+    await env.EMAIL.send(donationEmail(donation, folder, env));
+  } catch (error) {
+    await env.PRIVATE.delete(marker);
+    throw error;
+  }
+}
+
 export async function notifyIfDone(key: string, env: Env): Promise<void> {
   const folder = key.slice(0, key.lastIndexOf("/") + 1);
   try {
@@ -50,7 +69,7 @@ export async function notifyIfDone(key: string, env: Env): Promise<void> {
       return;
     }
     if (await complete(folder, donation, env)) {
-      await env.EMAIL.send(donationEmail(donation, folder, env));
+      await mailOnce(folder, donation, env);
     }
   } catch (error) {
     console.error(`recordings: notifying about ${folder} failed`, error);

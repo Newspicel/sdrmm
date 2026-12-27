@@ -2424,6 +2424,36 @@ async fn activate_over(app: &Router, id: i64) {
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
 }
 
+#[tokio::test]
+async fn a_workspace_that_does_not_read_is_never_made_active() {
+    let (app, state) = test_router_with_state();
+    let working = store_second_workspace(&app, "Working", "am").await;
+    let broken = store_second_workspace(&app, "Broken", "am").await;
+    activate_over(&app, working).await;
+    let mut settings = ChannelSettings::new(145_500_000.0, sdrmm_wire::ChannelParams::bare("am"));
+    settings.blanker.threshold = f32::INFINITY;
+    let mut unreadable = sdrmm_wire::WorkspaceState::new();
+    unreadable.put_channel("other", settings);
+    state
+        .store
+        .put_workspace_state(broken, &unreadable)
+        .expect("plant the stored settings");
+
+    let (status, _) = request(
+        app.clone(),
+        "POST",
+        &format!("/api/workspaces/{broken}/activate"),
+        None,
+    )
+    .await;
+
+    assert_ne!(status, StatusCode::OK);
+    assert_eq!(
+        state.store.active_workspace_id().expect("active"),
+        Some(working)
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_switch_greets_every_client_again_with_only_the_nodes_it_draws() {
     let (app, state) = test_router_with_state();

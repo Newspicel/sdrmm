@@ -522,6 +522,58 @@ fn a_pilot_without_a_delay_solve_is_valid_only_near_the_pilot() {
     );
 }
 
+const NEAR_PILOT: ArrayCalSource = ArrayCalSource::Pilot {
+    offset_hz: 100e3,
+    bandwidth_hz: 10e3,
+};
+
+fn solved_by_noise() -> Worker {
+    let mut worker = Worker::new(4, RATE);
+    let lanes = scene(SOLVE_CAPTURE, &[truth(0.0, 0.0, 0.0); 4], 14);
+    let mut noise = job(40, CaptureKind::Solve, ArrayCalSource::Noise, lanes, 1);
+    outcome(&run(&mut worker, &mut noise)).expect("a noise solve");
+    worker
+}
+
+fn pilot_span_hz(worker: &mut Worker) -> f64 {
+    let lanes = pilot_lanes(&[truth(0.0, 0.0, 0.0); 4], 0.0, 16);
+    let mut pilot = job(41, CaptureKind::Solve, NEAR_PILOT, lanes, 1);
+    let handled = run(worker, &mut pilot);
+    outcome(&handled).expect("a pilot solve");
+    let quality = handled.solution.as_ref().expect("a solution").quality;
+    let (low, high) = quality.valid_hz.expect("a valid band");
+    high - low
+}
+
+#[test]
+fn a_pilot_solve_keeps_the_noise_delays_until_the_lanes_change() {
+    let mut worker = solved_by_noise();
+    assert_close("same lanes", pilot_span_hz(&mut worker), 0.8 * RATE, 1.0);
+
+    let mut worker = solved_by_noise();
+    let lanes = coarse_lanes(&[1_000, 300, 1_250, 700], 11);
+    let mut coarse = job(42, CaptureKind::Coarse, ArrayCalSource::Noise, lanes, 64);
+    outcome(&run(&mut worker, &mut coarse)).expect("a coarse lock");
+    assert_close("coarse", pilot_span_hz(&mut worker), 100e3, 1.0);
+
+    let mut worker = solved_by_noise();
+    let forgot = worker.order(WorkerOrder::Forget { id: 43 }, &mut || {
+        Box::new(CorrectionSet::identity(4))
+    });
+    assert!(forgot.is_none());
+    assert_close("swapped", pilot_span_hz(&mut worker), 100e3, 1.0);
+}
+
+#[test]
+fn a_new_capture_rate_forgets_the_delays_measured_at_the_old_one() {
+    let mut worker = solved_by_noise();
+    let lanes = scene(SOLVE_CAPTURE, &[truth(0.0, 0.0, 0.0); 4], 15);
+    let mut check = job(44, CaptureKind::Check, ArrayCalSource::Off, lanes, 1);
+    check.buffers.sample_rate = RATE / 2.0;
+    run(&mut worker, &mut check);
+    assert_close("rate", pilot_span_hz(&mut worker), 100e3, 1.0);
+}
+
 fn uca(lanes: usize, radius: f64) -> Vec<Vec3> {
     (0..lanes)
         .map(|lane| {

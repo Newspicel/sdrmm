@@ -49,6 +49,11 @@ impl EitRestore {
         *self = Self::default();
     }
 
+    /// Drops the section in progress after lost packets, keeping the TS learned.
+    pub fn cut(&mut self) {
+        self.section = None;
+    }
+
     /// Learns the decoded TS's `transport_stream_id` and `original_network_id` from an SDT
     /// actual section that starts in this data PLP packet.
     pub fn observe(&mut self, packet: &[u8; PACKET]) {

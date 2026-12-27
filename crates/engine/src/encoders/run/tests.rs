@@ -174,3 +174,25 @@ fn audio_keeps_its_own_clock_under_a_faster_baseband() {
     assert_eq!(bridged, 960, "silence is counted in audio samples");
     assert_eq!(run.voiced as usize, 960 * RAISE);
 }
+
+#[test]
+fn a_message_its_sender_gave_up_on_is_never_sent() {
+    let carrier = Carrier::default();
+    let queued = carrier.left.clone();
+    let mut run = run_at(RATE, carrier);
+    let now = run.started;
+    for (at, taken) in [(now, true), (now + TICK, false)] {
+        let (answer, answered) = mpsc::sync_channel(1);
+        let payload = TxPayload::Frame(vec![0; 480]);
+        run.obey(
+            Command::Message {
+                payload,
+                by: now,
+                answer,
+            },
+            at,
+        );
+        assert_eq!(matches!(answered.try_recv(), Ok(Ok(()))), taken);
+        assert_eq!(*queued.lock().expect("queue"), 480);
+    }
+}

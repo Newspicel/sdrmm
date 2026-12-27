@@ -31,7 +31,7 @@ struct Args {
     #[arg(long)]
     recordings_dir: Option<PathBuf>,
     /// WASM plugins directory
-    #[arg(long)]
+    #[arg(long, overrides_with = "plugins_dir")]
     plugins_dir: Option<PathBuf>,
     /// Replay speed of recordings, 1 is real time
     #[arg(long, hide = true, default_value_t = 1.0, value_parser = parse_playback_speed)]
@@ -386,6 +386,14 @@ mod tests {
             "unexpected default {}",
             path.display()
         );
+    }
+
+    #[test]
+    fn a_later_plugins_dir_replaces_the_one_the_image_sets() {
+        let image = ["sdrmm", "--plugins-dir", "/data/plugins"];
+        let args = Args::try_parse_from(image.into_iter().chain(["--plugins-dir", "/mine"]))
+            .expect("parse");
+        assert_eq!(args.plugins_dir, Some(PathBuf::from("/mine")));
     }
 
     #[test]

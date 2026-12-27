@@ -119,4 +119,4 @@ runs:
       with:
         shared-key: ${{ inputs.cache }}
         save-if: ${{ inputs.save }}
-        cache-on-failure: true
+        cache-on-failure: false

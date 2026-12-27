@@ -5,6 +5,7 @@ import {
   AUDIO_RECORDINGS_KEY,
   BOOKMARKS_KEY,
   CHANNEL_TYPES_KEY,
+  DECODER_LOG_GROUPS,
   DECODER_LOG_KEY,
   DEVICES_KEY,
   ENCODER_TYPES_KEY,
@@ -35,6 +36,9 @@ import type { ServerEvent, StateScope, WorkspacesResponse } from "./types";
 import { retryNodeState } from "./useNodeStateSync";
 import { videoHub } from "./video";
 import { SdrSocket } from "./ws";
+
+/** Grouping reads every matching row of the log, so it refreshes less often than the log grows. */
+export const LOG_GROUPS_REST_MS = 5_000;
 
 export function useSdrSocket(queryClient: QueryClient, workspaceError: string | null) {
   const [socket, setSocket] = useState<SdrSocket | null>(null);
@@ -177,7 +181,16 @@ export function invalidateScope(queryClient: QueryClient, scope: StateScope): vo
       refreshKey(queryClient, [...WORKSPACES_KEY, scope.id], true);
       break;
     case "decoder_log":
-      refreshKey(queryClient, DECODER_LOG_KEY);
+      refresh(queryClient, "decoder log", {
+        queryKey: DECODER_LOG_KEY,
+        predicate: (query) => query.queryKey[DECODER_LOG_KEY.length] !== DECODER_LOG_GROUPS,
+      });
+      refresh(
+        queryClient,
+        "decoder log groups",
+        { queryKey: [...DECODER_LOG_KEY, DECODER_LOG_GROUPS] },
+        LOG_GROUPS_REST_MS,
+      );
       break;
     case "images":
       break;

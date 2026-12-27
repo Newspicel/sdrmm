@@ -11,7 +11,7 @@ use super::{
     framer::{DecodedFrame, FrameSink, Framer, MergeTiming},
     msk::CoherentMsk,
     oqpsk::{self, HrFramer, OqpskDemod},
-    su::{self, AeroUserData},
+    su::{AcarsReader, AeroUserData},
 };
 
 pub(crate) const INPUT_RATE: f64 = 48_000.0;
@@ -64,7 +64,13 @@ impl Latched {
     }
 }
 
-fn emit(sink: &mut FrameSink, bit_rate: u32, with_lock: bool, out: &mut Vec<AeroEvent>) {
+fn emit(
+    sink: &mut FrameSink,
+    (bit_rate, with_lock): (u32, bool),
+    acars: &mut AcarsReader,
+    out: &mut Vec<AeroEvent>,
+    losses: &mut Tally,
+) {
     if !sink.has_output() {
         return;
     }
@@ -76,8 +82,8 @@ fn emit(sink: &mut FrameSink, bit_rate: u32, with_lock: bool, out: &mut Vec<Aero
         lock: with_lock.then(|| sink.lock.details_json()),
     };
     for user in sink.users.drain(..) {
-        let acars = su::parse_acars(&user.data);
-        out.push(latched.event(user, acars, None));
+        let block = acars.read(&user.data, losses);
+        out.push(latched.event(user, block, None));
     }
     for event in sink.su_events.drain(..) {
         let user = AeroUserData {
@@ -230,6 +236,7 @@ pub(super) struct AeroChannelDecoder {
     channel: Vec<Complex<f32>>,
     chains: [RateChain; 2],
     high_rate: HighRateChain,
+    acars: AcarsReader,
     bits: Vec<(f32, u8)>,
 }
 
@@ -261,6 +268,7 @@ impl AeroChannelDecoder {
                 sink: FrameSink::new(None),
                 samples: 0,
             },
+            acars: AcarsReader::new(),
             bits: Vec::new(),
         }
     }
@@ -316,11 +324,13 @@ impl AeroChannelDecoder {
         out: &mut Vec<AeroEvent>,
         losses: &mut Tally,
     ) {
+        self.acars.advance(input.len());
         self.channel.clear();
         self.front.process(input, &mut self.channel);
         for chain in &mut self.chains {
             chain.process(&self.channel, &mut self.bits, losses);
-            emit(&mut chain.sink, chain.rate, true, out);
+            let shown = (chain.rate, true);
+            emit(&mut chain.sink, shown, &mut self.acars, out, losses);
         }
         let chain = &mut self.high_rate;
         let span = Span::after(chain.samples, input.len());
@@ -331,7 +341,8 @@ impl AeroChannelDecoder {
             let frame = chain.framer.push(soft, hard, at);
             chain.offer(frame, losses);
         }
-        emit(&mut chain.sink, oqpsk::BIT_RATE, false, out);
+        let shown = (oqpsk::BIT_RATE, false);
+        emit(&mut chain.sink, shown, &mut self.acars, out, losses);
     }
 
     /// Lets every frame still waiting for its successor go, as when the radio moves away, and
@@ -339,12 +350,14 @@ impl AeroChannelDecoder {
     pub(super) fn finish(&mut self, out: &mut Vec<AeroEvent>, losses: &mut Tally) {
         for chain in &mut self.chains {
             chain.finish(losses);
-            emit(&mut chain.sink, chain.rate, true, out);
+            let shown = (chain.rate, true);
+            emit(&mut chain.sink, shown, &mut self.acars, out, losses);
         }
         let chain = &mut self.high_rate;
         let frame = chain.framer.finish();
         chain.offer(frame, losses);
         losses.skip(u32::from(chain.framer.cut()));
-        emit(&mut chain.sink, oqpsk::BIT_RATE, false, out);
+        let shown = (oqpsk::BIT_RATE, false);
+        emit(&mut chain.sink, shown, &mut self.acars, out, losses);
     }
 }

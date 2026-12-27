@@ -81,13 +81,17 @@ pub(crate) enum WorkerOrder {
         id: u32,
         steering: [Complex<f32>; MAX_LANES],
     },
+    /// The lanes were swapped, so the delays measured on the old ones no longer hold.
+    Forget {
+        id: u32,
+    },
 }
 
 impl WorkerOrder {
     const fn id(&self) -> u32 {
         match self {
             Self::Warm(order) => order.id,
-            Self::Steer { id, .. } => *id,
+            Self::Steer { id, .. } | Self::Forget { id } => *id,
         }
     }
 }
@@ -286,6 +290,7 @@ pub(crate) struct Worker {
     cfo_hz: [f64; MAX_LANES],
     noise_frac: [Option<f64>; MAX_LANES],
     live_frac: [Option<f64>; MAX_LANES],
+    frac_rate: f64,
     magnitudes: Vec<f32>,
     steering: Option<(u32, [Complex<f32>; MAX_LANES])>,
     narrow: Vec<Vec<Complex<f32>>>,
@@ -303,6 +308,7 @@ impl Worker {
             cfo_hz: [0.0; MAX_LANES],
             noise_frac: [None; MAX_LANES],
             live_frac: [None; MAX_LANES],
+            frac_rate: sample_rate,
             magnitudes: Vec::with_capacity(2 * FINE_SPAN),
             steering: None,
             narrow: vec![Vec::new(); lanes],
@@ -320,7 +326,16 @@ impl Worker {
                 None
             }
             WorkerOrder::Warm(order) => Some(self.warm(&order, spare())),
+            WorkerOrder::Forget { .. } => {
+                self.forget_fractions();
+                None
+            }
         }
+    }
+
+    const fn forget_fractions(&mut self) {
+        self.noise_frac = [None; MAX_LANES];
+        self.live_frac = [None; MAX_LANES];
     }
 
     pub(crate) fn handle(
@@ -331,6 +346,10 @@ impl Worker {
         let id = job.request.id;
         if job.buffers.lanes.len() != self.lanes {
             return Handled::failed(id, SolveFailure::Short);
+        }
+        if job.buffers.sample_rate != self.frac_rate {
+            self.frac_rate = job.buffers.sample_rate;
+            self.forget_fractions();
         }
         let mut handled = match job.request.kind {
             CaptureKind::Coarse => self.coarse_job(job),
@@ -392,6 +411,7 @@ impl Worker {
         if let Some(ppm) = drift_ppm.filter(|ppm| ppm.abs() > DRIFT_FAIL_PPM) {
             return Handled::failed(id, SolveFailure::Drift { ppm: ppm as f32 });
         }
+        self.forget_fractions();
         let lanes = buffers.lanes.len();
         let mut summary = SolveSummary {
             lanes: lanes as u8,

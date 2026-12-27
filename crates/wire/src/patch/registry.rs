@@ -530,7 +530,7 @@ nodes! {
                 input(VIDEO_PORT, Payload::Video),
                 input(AUDIO_PORT, Payload::audio(ANY_AUDIO)),
             ]),
-            (Export, "export", Output, "Export", "Saves logged rows as CSV or JSON", Role::Plain,
+            (Export, "export", Output, "Export", "Saves logged rows as CSV, JSON or ADIF", Role::Plain,
                 Face::fit(320), [
                 history_in(),
             ]),
@@ -619,7 +619,9 @@ nodes! {
             (Encoder(EncoderNode), "encoder", Encoder, "Encoder",
                 "Turns audio or a message into a signal", Role::Plain, Face::fit(320).dial(), [
                 audio_in(ANY_AUDIO).noted("Voice for an analog mode"),
+                events_in(Accept::Caps(&[Capability::Exchange])).noted("Decodes to answer"),
                 output(BASEBAND_PORT, Payload::baseband(ENCODED)),
+                events_out(kinds!(CONTACT)).noted("Completed contacts"),
             ]),
             (Transmit(TransmitNode), "transmit", Output, "Transmitter",
                 "Puts an encoder or a lane on the air", Role::Plain, Face::fit(320).dial(), [

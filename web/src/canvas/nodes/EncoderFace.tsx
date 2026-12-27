@@ -15,6 +15,7 @@ import type { Settings } from "../../lib/settingsForm";
 import type {
   AudioProcessing,
   EncoderDescriptor,
+  EventKind,
   ParamChoice,
   PatchNode,
   PatchNodeOf,
@@ -23,6 +24,7 @@ import { useWorkspaceNow, useWorkspaceSelect } from "../context";
 import { nodeOf, patchNode } from "../graph";
 import { Inspect, InspectSection } from "../inspector";
 import { AirLabel } from "./AirLabel";
+import { AnswerList } from "./AnswerList";
 import { airOf, transmitterOf } from "./airState";
 import { useBasebandLevel } from "./basebandLevel";
 import { FaceState, StateValue } from "./FaceState";
@@ -31,6 +33,7 @@ import { encoderSettings, transmitStatusOf, withEncoderSettings } from "./transm
 
 const NO_CHOICES: readonly ParamChoice[] = [];
 const NO_MESSAGE: Settings = {};
+const NO_ANSWERS: readonly EventKind[] = [];
 const SEND_ACTION = "Send";
 const WIDTH_KEY = "bandwidth_hz";
 
@@ -50,6 +53,7 @@ function EncoderNodeFace({ node }: { node: PatchNodeOf<"encoder"> }) {
   const message = useMessageDrafts((held) => held.byNode[node.id] ?? NO_MESSAGE);
   const draft = useMessageDrafts((held) => held.draft);
   const form = descriptor?.message ?? [];
+  const answers = descriptor?.answers ?? NO_ANSWERS;
   const audio = node.data.audio ?? {};
   const voice = descriptor !== undefined && (descriptor.input ?? "audio") === "audio";
   const widthHz = encoderWidthHz(settings, descriptor);
@@ -73,6 +77,14 @@ function EncoderNodeFace({ node }: { node: PatchNodeOf<"encoder"> }) {
     onSuccess: () => clearAction(node.id, SEND_ACTION),
     onError: (error: Error) => flagAction(node.id, SEND_ACTION, error),
   });
+  const messageForm = (
+    <SettingsForm
+      form={form}
+      settings={message}
+      choices={NO_CHOICES}
+      onSettings={(next) => draft(node.id, next)}
+    />
+  );
 
   return (
     <NodeShell
@@ -94,6 +106,12 @@ function EncoderNodeFace({ node }: { node: PatchNodeOf<"encoder"> }) {
           settings={settings}
           transmitter={transmitter}
         />
+        {answers.length > 0 && (
+          <div className="flex flex-col gap-2 p-2 pt-0">
+            <AnswerList node={node.id} answers={answers} />
+            <Chips inset="none">{messageForm}</Chips>
+          </div>
+        )}
       </FaceBody>
       <Inspect node={node.id}>
         {descriptor !== undefined && (descriptor.settings ?? []).length > 0 && (
@@ -117,14 +135,7 @@ function EncoderNodeFace({ node }: { node: PatchNodeOf<"encoder"> }) {
         )}
         {form.length > 0 && (
           <InspectSection label="Message">
-            <Chips inset="none">
-              <SettingsForm
-                form={form}
-                settings={message}
-                choices={NO_CHOICES}
-                onSettings={(next) => draft(node.id, next)}
-              />
-            </Chips>
+            <Chips inset="none">{messageForm}</Chips>
           </InspectSection>
         )}
       </Inspect>

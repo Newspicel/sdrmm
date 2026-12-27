@@ -179,9 +179,13 @@ fn a_map_without_a_saved_workspace_lives_in_memory() {
 fn a_store_that_refuses_shows_on_the_map_and_keeps_the_readings_waiting() {
     let (store, workspace) = store();
     let hub = SkyMapHub::default();
-    hub.open(&store, "map", SkyMapParams::default(), Some(workspace + 99));
+    hub.open(&store, "map", SkyMapParams::default(), Some(workspace));
     hub.observe(&record(&reading(120.0, 5.0), &["map"]));
     stale(&hub);
+    store
+        .hold()
+        .pragma_update(None, "query_only", true)
+        .expect("a read-only store");
     hub.save(&store);
     assert!(locked(&hub.charts)["map"].error.is_some());
     assert_eq!(stale(&hub), ["map"]);

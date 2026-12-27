@@ -36,13 +36,19 @@ impl Stream {
     }
 }
 
+/// How many values the eight-wide loops may fill: each step loads twelve samples.
+#[cfg(target_arch = "aarch64")]
+fn wide_len(values: usize, samples: usize) -> usize {
+    values.min(samples.saturating_sub(4)) & !7
+}
+
 fn fill_2(values: &mut [f32], samples: &[f32], w0: f32, w1: f32) {
     #[cfg(target_arch = "aarch64")]
     let done = {
         use std::arch::aarch64::{
             vdupq_n_f32, vextq_f32, vfmaq_f32, vld1q_f32, vmulq_f32, vst1q_f32,
         };
-        let n = values.len() & !7;
+        let n = wide_len(values.len(), samples.len());
         let mut done = 0;
         unsafe {
             let sp = samples.as_ptr();
@@ -162,7 +168,7 @@ fn fill_3(values: &mut [f32], samples: &[f32], w0: f32, w1: f32, w2: f32) {
         use std::arch::aarch64::{
             vdupq_n_f32, vextq_f32, vfmaq_f32, vld1q_f32, vmulq_f32, vst1q_f32,
         };
-        let n = values.len() & !7;
+        let n = wide_len(values.len(), samples.len());
         let mut done = 0;
         unsafe {
             let sp = samples.as_ptr();
@@ -652,6 +658,36 @@ mod tests {
                 screened * 50 < positions,
                 "seed {seed}: {screened} of {positions} kept"
             );
+        }
+    }
+
+    #[test]
+    fn the_fills_match_the_plain_sum_on_exact_slices() {
+        let source: Vec<f32> = (0..34u16).map(|i| f32::from(i * 37 % 17) / 17.0).collect();
+        let [w0, w1, w2] = [0.25, 0.5, 0.75];
+        for len in 1..=32 {
+            let mut two = vec![f32::NAN; len];
+            fill_2(&mut two, &source[..=len], w0, w1);
+            let mut three = vec![f32::NAN; len];
+            fill_3(&mut three, &source[..len + 2], w0, w1, w2);
+            for (x, (two, three)) in source.windows(3).zip(two.iter().zip(&three)) {
+                let pair = w0 * x[0] + w1 * x[1];
+                assert!((two - pair).abs() < 1e-6, "{len}: {two}");
+                assert!((three - pair - w2 * x[2]).abs() < 1e-6, "{len}: {three}");
+            }
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn the_wide_loops_load_no_sample_past_their_slice() {
+        for len in 1..=32 {
+            for weights in [2, 3] {
+                let samples = len + weights - 1;
+                let filled = wide_len(len, samples);
+                assert!(filled <= len);
+                assert!(filled == 0 || filled + 4 <= samples, "{len} by {weights}");
+            }
         }
     }
 

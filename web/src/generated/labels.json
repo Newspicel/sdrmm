@@ -23,6 +23,7 @@
     "noise_clips": "Noise clips, lower gain",
     "noise_not_seen": "Noise not seen",
     "noise_shared": "Noise needs all lanes",
+    "noise_stuck": "Noise stays on",
     "not_coherent": "Lanes not coherent",
     "rates_differ": "Rates differ",
     "slips_repeated": "Lanes keep slipping",
@@ -66,7 +67,8 @@
     "one_wire": "That input takes one wire",
     "radio_full": "That radio holds {held} channels",
     "shared_clock": "This radio's lanes share no clock",
-    "takes": "{node} takes {what}"
+    "takes": "{node} takes {what}",
+    "too_many_between": "Too many nodes in between"
   },
   "surface_refusal": {
     "fit_not_positive": "Fit must be positive",

@@ -31,5 +31,15 @@
         { "from": { "node": "hunt", "port": "control" }, "to": { "node": "voice", "port": "control" } }
       ]
     }
+  },
+  "state": {
+    "version": 2,
+    "devices": [
+      {
+        "node": "radio",
+        "settings": { "center_hz": 100000000, "sample_rate": 1024000 }
+      }
+    ],
+    "channels": []
   }
 }

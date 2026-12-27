@@ -363,6 +363,7 @@ fn local_pass(satellite: HrptSatellite, stem: &str) -> Option<Received> {
 }
 
 #[test]
+#[ignore = "needs HRPT_LOCAL_DIR=<2.6616 MS/s SigMF pairs>"]
 fn a_recorded_noaa_pass_draws_its_avhrr_lines() {
     let Some(received) = local_pass(HrptSatellite::Noaa, "noaa_hrpt_2m66") else {
         return;
@@ -374,6 +375,7 @@ fn a_recorded_noaa_pass_draws_its_avhrr_lines() {
 }
 
 #[test]
+#[ignore = "needs HRPT_LOCAL_DIR=<2.6616 MS/s SigMF pairs>"]
 fn a_second_recorded_meteor_pass_draws_its_msu_mr_lines() {
     let Some(received) = local_pass(HrptSatellite::Meteor, "meteor_hrpt_2m66") else {
         return;
@@ -509,6 +511,7 @@ fn metop_noise_alone_draws_nothing() {
 /// The local-only off-air `MetOp-B` recording `reference_data::metop_ahrpt_sigid` names:
 /// every CADU of it passes Reed-Solomon and every AVHRR line comes through whole.
 #[test]
+#[ignore = "needs METOP_AHRPT_SIGID=<metop_ahrpt_4m.sigmf-data>"]
 fn a_recorded_metop_pass_draws_its_avhrr_lines() {
     let Some(path) = sdrmm_test_support::reference_data::metop_ahrpt_sigid() else {
         return;

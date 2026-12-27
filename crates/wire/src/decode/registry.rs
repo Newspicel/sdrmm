@@ -32,6 +32,8 @@ pub enum Capability {
     Clip,
     /// The view carries an altitude: an aircraft or balloon a radar can be checked against.
     Track,
+    /// A message of a two-way contact, which an encoder may answer.
+    Exchange,
 }
 
 crate::open_name::open_name!(

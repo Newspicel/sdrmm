@@ -46,6 +46,7 @@ mod encoders;
 mod event_output;
 mod events;
 mod examples;
+mod exchanges;
 mod followers;
 mod fusion_routes;
 mod gps;
@@ -90,6 +91,7 @@ mod supervise;
 mod surfaces;
 mod survey;
 mod sweeps;
+mod take_recovery;
 mod templates;
 mod test_workspace;
 pub mod tls;
@@ -174,6 +176,7 @@ pub(crate) struct AppState {
     pub(crate) denoise: Arc<denoise_models::Downloads>,
     pub(crate) speech: Arc<speech_models::SpeechModels>,
     pub(crate) transcribers: Arc<transcriber::TranscriberHub>,
+    pub(crate) exchanges: Arc<exchanges::Exchanges>,
     pub(crate) streams: Arc<stream_out::StreamHub>,
     pub(crate) supervisor: supervise::Supervisor,
     started: std::time::Instant,
@@ -243,6 +246,7 @@ impl AppState {
             denoise: Arc::default(),
             speech: Arc::default(),
             transcribers: Arc::default(),
+            exchanges: Arc::default(),
             streams: Arc::default(),
             supervisor,
             started: std::time::Instant::now(),
@@ -406,6 +410,7 @@ fn start_runtime(state: &AppState) -> Background {
     fusion_routes::start(state);
     bearing_fix::start(state);
     transcriber::start(state);
+    exchanges::start(state);
     sinks::start(state);
     followers::start(state);
     missions::watch::spawn(state);
@@ -552,7 +557,7 @@ pub async fn serve(config: Config, engine: Arc<Engine>) -> std::io::Result<Serve
     engine.start_hotplug_prober(HOTPLUG_INTERVAL)?;
     engine.start_level_meter(LEVEL_INTERVAL)?;
     log_start(&config, &engine);
-    tidy_recordings(&engine);
+    let waiting = tidy_recordings(&engine);
     let store = Store::open(config.db_path.as_deref()).map_err(std::io::Error::other)?;
     workspace::adopt_named_devices(&engine, &store);
     let mut state = AppState::new(engine, Arc::new(store));
@@ -590,6 +595,7 @@ pub async fn serve(config: Config, engine: Arc<Engine>) -> std::io::Result<Serve
         served.as_ref(),
     ));
     let background = start_runtime(&state);
+    take_recovery::retry_later(&state, waiting);
     let reference = state.reference.clone();
     state
         .supervisor
@@ -664,36 +670,13 @@ fn log_start(config: &Config, engine: &Engine) {
     }
 }
 
-fn tidy_recordings(engine: &Engine) {
+/// Hands back the takes a crash cut off too recently to recover yet.
+fn tidy_recordings(engine: &Engine) -> Vec<PathBuf> {
     let Some(dir) = engine.recordings_dir() else {
-        return;
+        return Vec::new();
     };
     sweep_import_spools(dir);
-    recover_unfinished_takes(dir);
-}
-
-fn recover_unfinished_takes(dir: &Path) {
-    match sdrmm_recorder::recover_unfinished(dir) {
-        Ok(recovery) => {
-            for stem in recovery.recovered {
-                tracing::info!(stem = %stem.display(), "recovered a take a crash cut off");
-            }
-            for (stem, error) in recovery.failed {
-                tracing::warn!(
-                    stem = %stem.display(),
-                    %error,
-                    "could not recover a take a crash cut off"
-                );
-            }
-        }
-        Err(error) => {
-            tracing::warn!(
-                dir = %dir.display(),
-                %error,
-                "could not look for takes a crash cut off"
-            );
-        }
-    }
+    take_recovery::sweep(dir)
 }
 
 fn sweep_import_spools(dir: &Path) {

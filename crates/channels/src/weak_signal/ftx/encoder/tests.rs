@@ -10,12 +10,19 @@ const EPOCH_SLOT_S: f64 = 1_800_000_000.0;
 const BLOCK: usize = 60;
 const RATE: f64 = 12_000.0;
 
-fn modulator<M: Slotted>(slot: FtxSlot, audio_hz: f64) -> FtxModulator<M> {
-    FtxModulator::new(&FtxEncoderSettings { slot, audio_hz }).expect("valid settings")
+fn at(audio_hz: f64) -> FtxEncoderSettings {
+    FtxEncoderSettings {
+        audio_hz,
+        ..FtxEncoderSettings::default()
+    }
+}
+
+fn modulator<M: Slotted>(audio_hz: f64) -> FtxModulator<M> {
+    FtxModulator::new(&at(audio_hz)).expect("valid settings")
 }
 
 fn queued<M: Slotted>(text: &str, audio_hz: f64) -> FtxModulator<M> {
-    let mut tx = modulator::<M>(FtxSlot::Next, audio_hz);
+    let mut tx = modulator::<M>(audio_hz);
     let payload = compose_for::<M>(&json!({ "text": text })).expect("composes");
     tx.submit(payload).expect("queues");
     tx
@@ -159,9 +166,9 @@ fn a_burst_waits_for_the_period_its_slot_admits() {
         (FtxSlot::Odd, odd_s + 0.5),
         (FtxSlot::Even, odd_s + 15.5),
     ] {
-        let mut tx = modulator::<Ft8>(slot, 1_000.0);
-        tx.submit(compose_for::<Ft8>(&json!({ "text": "CQ K1ABC FN42" })).unwrap())
-            .unwrap();
+        let mut tx = modulator::<Ft8>(1_000.0);
+        let message = json!({ "text": "CQ K1ABC FN42", "slot": slot });
+        tx.submit(compose_for::<Ft8>(&message).unwrap()).unwrap();
         let from_s = odd_s - 1.0;
         let audio = aired(&mut tx, from_s, 40 * RATE as usize);
         let keyed = first_keyed(&audio, from_s);
@@ -170,6 +177,21 @@ fn a_burst_waits_for_the_period_its_slot_admits() {
             "{slot:?} keyed at {keyed}"
         );
     }
+}
+
+#[test]
+fn queued_messages_each_wait_for_their_own_period() {
+    let mut tx = modulator::<Ft8>(1_000.0);
+    for slot in ["even", "odd", "odd"] {
+        let message = json!({ "text": "CQ K1ABC FN42", "slot": slot });
+        tx.submit(compose_for::<Ft8>(&message).unwrap()).unwrap();
+    }
+    let audio = aired(&mut tx, EPOCH_SLOT_S, 60 * RATE as usize);
+    let keyed: Vec<bool> = audio
+        .chunks(FT8.slot_samples)
+        .map(|period| period.iter().any(|sample| *sample != 0.0))
+        .collect();
+    assert_eq!(keyed, [true, true, false, true]);
 }
 
 #[test]
@@ -217,7 +239,7 @@ fn a_message_too_late_for_its_period_takes_the_next() {
 
 #[test]
 fn queued_messages_go_out_in_consecutive_periods_and_the_queue_is_bounded() {
-    let mut tx = modulator::<Ft4>(FtxSlot::Next, 1_000.0);
+    let mut tx = modulator::<Ft4>(1_000.0);
     for _ in 0..MAX_WAITING {
         tx.submit(compose_for::<Ft4>(&json!({ "text": "CQ K1ABC FN42" })).unwrap())
             .unwrap();
@@ -272,12 +294,17 @@ fn compose_packs_what_the_decoder_reads_and_refuses_the_rest() {
     let TxPayload::Frame(octets) = payload else {
         panic!("a frame");
     };
-    assert_eq!(octets.len(), PAYLOAD_OCTETS);
-    assert_eq!(payload_bits(&octets), message::pack("CQ K1ABC FN42"));
+    assert_eq!(octets.len(), FRAME_OCTETS);
+    let packed = message::pack("CQ K1ABC FN42").unwrap();
+    assert_eq!(read_frame(&octets), Some((packed, FtxSlot::Next)));
+    let odd = json!({ "text": "CQ K1ABC FN42", "slot": "odd" });
+    let odd = compose("ft8", &odd).unwrap().frame("ft8").unwrap();
+    assert_eq!(read_frame(&odd), Some((packed, FtxSlot::Odd)));
     for refused in [
         json!({ "text": "" }),
         json!({ "text": "THIS IS FAR TOO LONG" }),
         json!({}),
+        json!({ "text": "CQ K1ABC FN42", "slot": "never" }),
     ] {
         assert!(
             matches!(compose("ft8", &refused), Err(EncoderError::Message { .. })),
@@ -286,6 +313,32 @@ fn compose_packs_what_the_decoder_reads_and_refuses_the_rest() {
     }
     assert_eq!(payload_bits(&[0; 9]), None);
     assert_eq!(payload_bits(&[0xFF; 10]), None);
+}
+
+#[test]
+fn a_frame_of_another_length_or_slot_is_refused() {
+    let whole = frame_of(message::pack("CQ K1ABC FN42").unwrap(), FtxSlot::Even);
+    let mut bad_slot = whole.clone();
+    bad_slot[PAYLOAD_OCTETS] = 3;
+    for frame in [whole[..PAYLOAD_OCTETS].to_vec(), bad_slot] {
+        let refused = modulator::<Ft8>(1_000.0).submit(TxPayload::Frame(frame));
+        assert!(matches!(refused, Err(EncoderError::Message { .. })));
+    }
+    assert!(
+        modulator::<Ft8>(1_000.0)
+            .submit(TxPayload::Frame(whole))
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_stored_slot_setting_and_a_cleared_call_still_open() {
+    let settings = json!({ "slot": "odd", "my_call": null, "my_grid": null, "audio_hz": 900.0 });
+    let params = EncoderParams {
+        type_id: "ft8".to_owned(),
+        settings,
+    };
+    assert!(ft8_encoder().open(&params).is_ok());
 }
 
 #[test]
@@ -302,16 +355,17 @@ fn the_registered_encoders_open_on_their_defaults_and_send_messages() {
             .expect("composes");
         tx.submit(payload).expect("queues");
         assert_eq!(descriptor.rate_hz, RATE);
-        assert_eq!(descriptor.message.len(), 1);
+        assert_eq!(descriptor.message.len(), 2);
+        assert_eq!(
+            descriptor.answers,
+            [EventKind::new(descriptor.type_id.as_str())]
+        );
+        assert!(encoder.exchange().is_some());
     }
 }
 
 fn assert_inside_mask<M: Slotted>(audio_hz: f64) {
-    let settings = FtxEncoderSettings {
-        slot: FtxSlot::Next,
-        audio_hz,
-    };
-    let mut meter = sdrmm_decoder::encoder::mask_meter(RATE, &mask_of::<M>(&settings));
+    let mut meter = sdrmm_decoder::encoder::mask_meter(RATE, &mask_of::<M>(&at(audio_hz)));
     meter.push(&burst::<M>(audio_hz));
     let judged = meter.mask_margin().expect("a margin");
     assert!(judged.margin_db > 0.0, "{audio_hz} Hz: {judged:?}");
@@ -323,4 +377,34 @@ fn a_burst_keeps_inside_the_mask_centred_on_its_tones() {
         assert_inside_mask::<Ft8>(audio_hz);
         assert_inside_mask::<Ft4>(audio_hz);
     }
+}
+
+#[test]
+fn dropping_the_unsent_ends_the_burst_and_empties_the_queue() {
+    let mut tx = queued::<Ft8>("CQ K1ABC FN42", 1_000.0);
+    let payload = compose_for::<Ft8>(&json!({ "text": "73" })).expect("composes");
+    tx.submit(payload).expect("queues");
+    let begun = aired(&mut tx, EPOCH_SLOT_S, 2 * RATE as usize);
+    assert!(begun.iter().any(|sample| *sample != 0.0));
+
+    assert_eq!(tx.drop_unsent(), 2);
+    let after = aired(&mut tx, EPOCH_SLOT_S + 2.0, 40 * RATE as usize);
+    assert!(after.iter().all(|sample| *sample == 0.0));
+    assert_eq!(tx.drop_unsent(), 0);
+}
+
+#[test]
+fn only_the_tones_make_another_signal() {
+    let encoder = ft8_encoder();
+    let with = |settings| EncoderParams {
+        type_id: "ft8".to_owned(),
+        settings,
+    };
+    let held = with(json!({ "my_call": "K1ABC", "audio_hz": 1_200.0 }));
+    let moved = with(json!({ "my_call": "K1ABC", "audio_hz": 1_300.0 }));
+    let located = with(json!({ "my_call": "K1ABD", "my_grid": "FN42", "audio_hz": 1_200.0 }));
+    let refused = with(json!({ "audio_hz": 9e9 }));
+    assert!(encoder.same_signal(&held, &located));
+    assert!(!encoder.same_signal(&held, &moved));
+    assert!(!encoder.same_signal(&held, &refused));
 }

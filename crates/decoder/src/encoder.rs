@@ -7,15 +7,17 @@ use std::sync::{Arc, LazyLock, OnceLock, PoisonError, RwLock};
 
 use num_complex::Complex;
 use sdrmm_dsp::{Limiter, Peak};
-use sdrmm_wire::{EmissionMask, EncoderDescriptor, EncoderInput, SettingField};
+use sdrmm_wire::{EmissionMask, EncoderDescriptor, EncoderInput, EventKind, SettingField};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
 mod error;
+mod exchange;
 mod mask;
 mod text;
 
 pub use error::{Carries, EncoderError};
+pub use exchange::{Exchange, Heard};
 pub use mask::{amateur_mask, generic_mask, land_mobile_mask, mask_meter};
 pub use text::{Unsendable, compose_text, sendable_text, text_field};
 
@@ -46,6 +48,12 @@ pub trait Modulator: Send {
     /// queue runs dry. An encoder of several streams writes whole frames, one sample of each
     /// stream in turn.
     fn generate(&mut self, out: &mut [Complex<f32>]) -> usize;
+
+    /// Drops every message not yet sent whole and returns how many, for a mode whose messages
+    /// wait for their time.
+    fn drop_unsent(&mut self) -> usize {
+        0
+    }
 }
 
 /// Queues `payload` on `tx` and plays all of it out, as a signal generator renders one pass.
@@ -154,13 +162,26 @@ pub trait Encoder: Send + Sync {
             None => Ok(generic_mask(self.width_hz(params)?)),
         }
     }
+
+    /// Whether `held` and `next` make the same signal, so a running modulator can go on.
+    fn same_signal(&self, held: &EncoderParams, next: &EncoderParams) -> bool {
+        held == next
+    }
+
+    /// Fresh contacts for one encoder node, None when the mode answers no decodes.
+    fn exchange(&self) -> Option<Box<dyn Exchange>> {
+        None
+    }
 }
 
 type Compose = fn(&Value) -> Result<TxPayload, EncoderError>;
 type Open<S> = fn(&S) -> Result<Box<dyn Modulator>, EncoderError>;
 type Mask<S> = fn(&S) -> EmissionMask;
+type SameSignal<S> = fn(&S, &S) -> bool;
 /// A message encoder's form and how one filled form becomes a payload.
 type Messages = (fn() -> Vec<SettingField>, Compose);
+/// The event kinds a message encoder answers and how its contacts open.
+type Answers = (fn() -> Vec<EventKind>, fn() -> Box<dyn Exchange>);
 
 /// What names a built-in encoder.
 #[derive(Clone, Copy, Debug)]
@@ -178,8 +199,10 @@ pub struct NativeEncoder<S> {
     open: Open<S>,
     width: fn(&S) -> f64,
     mask: Option<Mask<S>>,
+    same_signal: Option<SameSignal<S>>,
     form: fn() -> Vec<SettingField>,
     messages: Option<Messages>,
+    answers: Option<Answers>,
     complete: OnceLock<EncoderDescriptor>,
 }
 
@@ -205,8 +228,10 @@ where
             open: boxed::<M>,
             width,
             mask: None,
+            same_signal: None,
             form: no_form,
             messages: None,
+            answers: None,
             complete: OnceLock::new(),
         }
     }
@@ -231,11 +256,29 @@ where
         self
     }
 
+    /// Names the settings that leave the signal alone: `same` is true where only they differ.
+    #[must_use]
+    pub fn unchanged_where(mut self, same: SameSignal<S>) -> Self {
+        self.same_signal = Some(same);
+        self
+    }
+
     /// Sends messages instead of audio: `form` is what the operator fills in and `compose`
     /// turns one filled form into the payload.
     #[must_use]
     pub fn messages(mut self, form: fn() -> Vec<SettingField>, compose: Compose) -> Self {
         self.messages = Some((form, compose));
+        self
+    }
+
+    /// Answers decodes of `kinds` with a filled message, through an exchange `open` starts.
+    #[must_use]
+    pub fn answers(
+        mut self,
+        kinds: fn() -> Vec<EventKind>,
+        open: fn() -> Box<dyn Exchange>,
+    ) -> Self {
+        self.answers = Some((kinds, open));
         self
     }
 
@@ -270,6 +313,7 @@ where
                 None => EncoderInput::Audio,
             },
             message: self.messages.map_or_default(|(form, _)| form()),
+            answers: self.answers.map_or_default(|(kinds, _)| kinds()),
             settings: (self.form)(),
             defaults: serde_json::to_value(&defaults).unwrap_or_else(|_| Value::Object(Map::new())),
         }
@@ -301,6 +345,17 @@ where
 
     fn mask(&self, params: &EncoderParams) -> Result<EmissionMask, EncoderError> {
         Ok(self.mask_of(&self.settings(params)?))
+    }
+
+    fn same_signal(&self, held: &EncoderParams, next: &EncoderParams) -> bool {
+        let Some(same) = self.same_signal else {
+            return held == next;
+        };
+        matches!((self.settings(held), self.settings(next)), (Ok(held), Ok(next)) if same(&held, &next))
+    }
+
+    fn exchange(&self) -> Option<Box<dyn Exchange>> {
+        self.answers.map(|(_, open)| open())
     }
 }
 

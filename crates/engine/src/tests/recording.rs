@@ -68,7 +68,8 @@ async fn active_recording_persists_live_position_in_sigmf_metadata() {
         capture.geolocation.as_ref().unwrap().coordinates,
         vec![13.405, 52.52, 40.0]
     );
-    assert_eq!(capture.datetime.as_deref(), Some("2026-08-14T12:00:00Z"));
+    assert_eq!(capture.fix_time.as_deref(), Some("2026-08-14T12:00:00Z"));
+    assert_ne!(capture.datetime, capture.fix_time);
     engine.remove_device_set(ds).unwrap();
 }
 

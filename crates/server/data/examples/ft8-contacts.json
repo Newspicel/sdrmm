@@ -68,7 +68,7 @@
           },
           "position": {
             "x": 520,
-            "y": 1180
+            "y": 1400
           }
         },
         {
@@ -83,10 +83,20 @@
           }
         },
         {
+          "id": "contacts",
+          "kind": "decoder_log",
+          "data": {},
+          "position": {
+            "x": 1040,
+            "y": 1200
+          },
+          "label": "Contacts"
+        },
+        {
           "id": "note",
           "kind": "note",
           "data": {
-            "text": "## FT8 contacts\n\nThe **Channels** decode FT8 and FT4 into the **Decoder log**. Type a reply on an **Encoder**; it waits for its slot.\n\nKeep the server clock on NTP."
+            "text": "## FT8 contacts\n\nSet **My call** and **My grid** on an **Encoder**, pick a decode, check the reply, press **Send**. **Contacts** downloads as ADIF.\n\nKeep the server clock on NTP."
           },
           "position": {
             "x": 0,
@@ -157,6 +167,46 @@
           "to": {
             "node": "dev",
             "port": "transmit"
+          }
+        },
+        {
+          "from": {
+            "node": "rx_ft8",
+            "port": "events"
+          },
+          "to": {
+            "node": "enc_ft8",
+            "port": "events"
+          }
+        },
+        {
+          "from": {
+            "node": "rx_ft4",
+            "port": "events"
+          },
+          "to": {
+            "node": "enc_ft4",
+            "port": "events"
+          }
+        },
+        {
+          "from": {
+            "node": "enc_ft8",
+            "port": "events"
+          },
+          "to": {
+            "node": "contacts",
+            "port": "events"
+          }
+        },
+        {
+          "from": {
+            "node": "enc_ft4",
+            "port": "events"
+          },
+          "to": {
+            "node": "contacts",
+            "port": "events"
           }
         }
       ]

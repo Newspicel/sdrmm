@@ -255,14 +255,7 @@ fn noise_alone_decodes_nothing() {
 
 #[test]
 fn decodes_the_recorded_cell() {
-    let iq = cf32_le(FIXTURE);
-    let started = std::time::Instant::now();
-    let (frames, rejected) = decode(GsmParams::default(), &iq);
-    let elapsed = started.elapsed().as_secs_f64();
-    assert!(
-        elapsed < realtime_budget(iq.len() as f64 / INPUT_RATE_HZ),
-        "{elapsed} s"
-    );
+    let (frames, rejected) = decode(GsmParams::default(), &cf32_le(FIXTURE));
     assert_eq!(rejected, 0);
     assert_eq!(
         identities(&frames),
@@ -303,6 +296,18 @@ fn decodes_the_recorded_cell() {
         last.frequency_error_hz
     );
     assert!(frames.iter().all(|frame| frame.snr_db > 10.0));
+}
+
+#[test]
+fn a_recorded_cell_decodes_ahead_of_realtime() {
+    let iq = cf32_le(FIXTURE);
+    let started = std::time::Instant::now();
+    decode(GsmParams::default(), &iq);
+    let elapsed = started.elapsed().as_secs_f64();
+    assert!(
+        elapsed < realtime_budget(iq.len() as f64 / INPUT_RATE_HZ),
+        "{elapsed} s"
+    );
 }
 
 #[test]

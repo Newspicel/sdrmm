@@ -27,7 +27,7 @@ const LISTS: &[&str] = &["disable-features", "enable-features"];
 
 wrap_app! {
     pub struct ShellApp {
-        start: Start,
+        start: Option<Start>,
     }
 
     impl App {
@@ -54,7 +54,7 @@ wrap_app! {
         }
 
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
-            Some(ShellProcess::new(self.start.clone()))
+            self.start.clone().map(ShellProcess::new)
         }
     }
 }
@@ -68,6 +68,15 @@ wrap_browser_process_handler! {
         fn on_context_initialized(&self) {
             name_audio_outputs(&self.start);
             window::open(&self.start);
+        }
+
+        fn on_already_running_app_relaunch(
+            &self,
+            _command_line: Option<&mut CommandLine>,
+            _current_directory: Option<&CefString>,
+        ) -> i32 {
+            window::raise();
+            1
         }
     }
 }
@@ -123,6 +132,16 @@ mod tests {
         let switch = ("password-store", "basic");
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         assert!(SWITCHES.contains(&switch));
+    }
+
+    #[test]
+    fn a_second_launch_opens_no_window_of_its_own() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let process = ShellProcess::new(Start {
+            url: url::Url::parse("http://127.0.0.1:1").unwrap(),
+            runtime: runtime.handle().clone(),
+        });
+        assert_eq!(process.on_already_running_app_relaunch(None, None), 1);
     }
 
     #[test]

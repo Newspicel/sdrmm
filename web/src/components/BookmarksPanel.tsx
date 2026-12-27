@@ -7,6 +7,7 @@ import { pushToast } from "../lib/toasts";
 import type { Bookmark, CreateBookmarkRequest } from "../lib/types";
 import { sameMode, useTuner } from "../lib/useTuner";
 import { Button, Form, Input } from "./BaseControls";
+import { bookmarkGroups, groupName, groupTitle } from "./bookmarks";
 import { BTN, CHIP_SM, FIELD } from "./controls";
 import { formatMhz } from "./format";
 import { List, ListRow, Panel, PanelHint, RowAction } from "./ListPanel";
@@ -17,6 +18,7 @@ export function BookmarksPanel({ target }: { target: TuneTarget | null }) {
   const { tune, frequencyHz, channelType, ready } = useTuner(target);
   const [label, setLabel] = useState("");
   const [mode, setMode] = useState("");
+  const [group, setGroup] = useState("");
 
   const invalidate = (): void => {
     void queryClient.invalidateQueries({ queryKey: BOOKMARKS_KEY });
@@ -34,7 +36,7 @@ export function BookmarksPanel({ target }: { target: TuneTarget | null }) {
     onSettled: invalidate,
   });
 
-  const sorted = (bookmarks.data ?? []).toSorted((a, b) => a.freq_hz - b.freq_hz);
+  const groups = bookmarkGroups(bookmarks.data ?? []);
 
   const recall = (bookmark: Bookmark): void => {
     tune(bookmark.freq_hz);
@@ -59,12 +61,13 @@ export function BookmarksPanel({ target }: { target: TuneTarget | null }) {
               freq_hz: frequencyHz,
               label: label.trim(),
               mode: mode.trim() === "" ? null : mode.trim(),
+              group: groupName(group),
             });
           }
         }}
       >
         <Input
-          className={`${FIELD} min-w-0 flex-1`}
+          className={`${FIELD} min-w-40 flex-1`}
           placeholder="Label current frequency"
           value={label}
           onChange={(e) => setLabel(e.target.value)}
@@ -77,6 +80,13 @@ export function BookmarksPanel({ target }: { target: TuneTarget | null }) {
           onChange={(e) => setMode(e.target.value)}
           aria-label="Bookmark mode"
         />
+        <Input
+          className={`${FIELD} w-24`}
+          placeholder="group"
+          value={group}
+          onChange={(e) => setGroup(e.target.value)}
+          aria-label="Bookmark group"
+        />
         <Button
           type="submit"
           className={BTN}
@@ -86,13 +96,10 @@ export function BookmarksPanel({ target }: { target: TuneTarget | null }) {
         </Button>
       </Form>
 
-      {target !== null && !ready && sorted.length > 0 && (
-        <PanelHint>Tuning is locked here.</PanelHint>
-      )}
       {bookmarks.data?.length === 0 && <PanelHint>No bookmarks yet.</PanelHint>}
-      {sorted.length > 0 && (
-        <List>
-          {sorted.map((b) => (
+      {groups.map((entry) => (
+        <List key={entry.name} title={groupTitle(entry.name)}>
+          {entry.bookmarks.map((b) => (
             <ListRow
               key={b.id}
               primary={formatMhz(b.freq_hz)}
@@ -116,7 +123,7 @@ export function BookmarksPanel({ target }: { target: TuneTarget | null }) {
             />
           ))}
         </List>
-      )}
+      ))}
     </Panel>
   );
 }

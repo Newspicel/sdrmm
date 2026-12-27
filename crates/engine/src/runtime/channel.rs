@@ -227,6 +227,15 @@ pub(crate) fn reaches(offset_hz: f64, low_hz: f64, high_hz: f64, device_rate: f6
     offset_hz + low_hz >= -nyquist && offset_hz + high_hz <= nyquist
 }
 
+/// Whether every signal the decoder reads is FM, whose envelope tells it from noise.
+fn constant_envelope(descriptor: &sdrmm_wire::ChannelDescriptor) -> bool {
+    let signatures = &descriptor.signatures;
+    !signatures.is_empty()
+        && signatures
+            .iter()
+            .all(|signature| signature.modulations == [sdrmm_wire::Modulation::Fm])
+}
+
 impl ChannelHost {
     pub(crate) fn build(
         device_rate: f64,
@@ -256,6 +265,9 @@ impl ChannelHost {
             SQUELCH_HOLD_S,
         )
         .with_guard_band_at(wide_rate, band_low_hz, band_high_hz);
+        if constant_envelope(&descriptor) {
+            squelch = squelch.with_constant_envelope();
+        }
         squelch.set_auto_margin_db(settings.squelch.auto_margin_db());
         let publisher =
             ChannelPublisher::new(input_rate, device_rate, settings, sinks.clone(), decoded)
@@ -1397,6 +1409,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_automatic_wfm_squelch_closes_after_the_noise_steps_up() {
+        const DEVICE_RATE: f64 = 960_000.0;
+        let settings = ChannelSettings {
+            frequency_hz: CENTER,
+            squelch: sdrmm_wire::Squelch::Auto { margin_db: 8.0 },
+            params: ChannelParams::new("wfm", &WfmParams::default()).expect("wfm settings"),
+            blanker: Default::default(),
+            if_filter: Default::default(),
+        };
+        let (pcm_tx, mut rx) = broadcast::channel(4096);
+        let mut host = ChannelHost::build(
+            DEVICE_RATE,
+            CENTER,
+            &settings,
+            sinks(pcm_tx, Arc::new(AtomicU64::new(0))),
+            DecodedSink::null(),
+        )
+        .expect("host builds");
+        let quiet = noise(DEVICE_RATE as usize / 2);
+        let _ = run(&mut host, &mut rx, &quiet);
+        let stepped = host.sinks.pcm_pos.load(Ordering::Relaxed);
+        let louder: Vec<Complex<f32>> = noise(DEVICE_RATE as usize)
+            .iter()
+            .map(|sample| sample * 10.0)
+            .collect();
+        let after = run(&mut host, &mut rx, &louder);
+        assert_silence_after_settle(&after, stepped + 28_800, "wfm noise after a step");
+    }
+
+    #[test]
     fn channel_filter_prevents_adjacent_capture() {
         let (mut host, mut rx) = host(&nfm_settings(sdrmm_wire::Squelch::Off));
         let deviation = 2_500.0;
@@ -2434,6 +2476,37 @@ pub(crate) mod tests {
             );
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn a_spare_that_fails_to_build_waits_before_it_is_tried_again() {
+        let builds = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counted = builds.clone();
+        let (mut spare, mut maker) = crate::publishing::spare::spare(
+            Box::new(move |_| {
+                if counted.fetch_add(1, Ordering::Relaxed) == 0 {
+                    return Ok(Box::new(Probe::default()));
+                }
+                Err(sdrmm_decoder::ChannelError::InvalidSettings(
+                    "no room".to_owned(),
+                ))
+            }),
+            CENTER,
+        )
+        .expect("the first spare");
+        let mut running: Box<dyn Channel> = Box::new(Probe::default());
+        assert!(spare.take_over(&mut running));
+        for _ in 0..100 {
+            maker.poll();
+        }
+        assert_eq!(builds.load(Ordering::Relaxed), 2, "one failed build");
+        spare.tune(CENTER + 10_000.0);
+        maker.poll();
+        assert_eq!(
+            builds.load(Ordering::Relaxed),
+            3,
+            "a new frequency is tried at once"
+        );
     }
 
     #[test]

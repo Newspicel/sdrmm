@@ -42,6 +42,8 @@ pub(super) fn table(plugin: &'static str, driver: Handle) -> PluginV1 {
         probe,
         open,
         resolve,
+        adopted,
+        forget,
         health,
         write_serial,
         capabilities,
@@ -54,12 +56,16 @@ pub(super) fn table(plugin: &'static str, driver: Handle) -> PluginV1 {
         tx_start,
         agc_gains,
         readouts,
+        moved,
+        retuned,
         set_noise_source,
         sweep_start,
         sweep_stop,
         device_drop,
         tx_write,
         tx_stop,
+        tx_underflows,
+        tx_whole,
         tx_drop,
     }
 }
@@ -103,6 +109,18 @@ extern "C" fn open(handle: Handle, info: Str, out: *mut Handle) -> Status {
 
 extern "C" fn resolve(handle: Handle, key: Str, out: *mut Bytes) -> Status {
     guard(|| put_json(out, &driver(handle).driver.resolve(&unsafe { key.text() })))
+}
+
+extern "C" fn adopted(handle: Handle, out: *mut Bytes) -> Status {
+    guard(|| put_json(out, &driver(handle).driver.adopted()))
+}
+
+extern "C" fn forget(handle: Handle, key: Str, out: *mut bool) -> Status {
+    guard(|| {
+        let forgotten = driver(handle).driver.forget(&unsafe { key.text() });
+        unsafe { out.write(forgotten) };
+        Ok(())
+    })
 }
 
 extern "C" fn health(handle: Handle, out: *mut Bytes) -> Status {
@@ -184,6 +202,18 @@ extern "C" fn readouts(handle: Handle, out: *mut Bytes) -> Status {
     guard(|| put_json(out, &device(handle).device.readouts()?))
 }
 
+extern "C" fn moved(handle: Handle, out: *mut bool) -> Status {
+    guard(|| {
+        let moved = device(handle).device.moved();
+        unsafe { out.write(moved) };
+        Ok(())
+    })
+}
+
+extern "C" fn retuned(handle: Handle, out: *mut Bytes) -> Status {
+    guard(|| put_json(out, &device(handle).device.retuned()))
+}
+
 extern "C" fn set_noise_source(handle: Handle, on: bool) -> Status {
     guard(|| device(handle).device.set_noise_source(on))
 }
@@ -248,6 +278,22 @@ extern "C" fn tx_write(
 
 extern "C" fn tx_stop(handle: Handle) -> Status {
     guard(|| tx(handle).stop())
+}
+
+extern "C" fn tx_underflows(handle: Handle, out: *mut u64) -> Status {
+    guard(|| {
+        let count = tx(handle).underflows();
+        unsafe { out.write(count) };
+        Ok(())
+    })
+}
+
+extern "C" fn tx_whole(handle: Handle, out: *mut u64) -> Status {
+    guard(|| {
+        let whole = tx(handle).whole().as_nanos();
+        unsafe { out.write(u64::try_from(whole).unwrap_or(u64::MAX)) };
+        Ok(())
+    })
 }
 
 extern "C" fn tx_drop(handle: Handle) {

@@ -4,11 +4,11 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter, types::Value};
 use sdrmm_wire::{
     Bookmark, CreateBookmarkRequest, DecoderLogEntry, DecoderLogQuery, DeviceBackend,
-    DeviceSettings, LogScope, NodeKind, PatchError, PatchGraph, PresetInfo, PresetSnapshot,
-    RecordingInfo, SaveRadioRequest, SavedRadio, UpdateWorkspaceRequest,
+    DeviceSettings, EventKind, LogScope, NodeKind, PatchError, PatchGraph, PresetInfo,
+    PresetSnapshot, RecordingInfo, SaveRadioRequest, SavedRadio, UpdateWorkspaceRequest,
     WORKSPACE_SNAPSHOT_VERSION, WorkspaceDetail, WorkspaceError, WorkspaceExport, WorkspaceInfo,
     WorkspaceNoticeKind, WorkspaceSnapshot, WorkspaceState, WorkspacesResponse,
 };
@@ -79,7 +79,7 @@ pub enum StoreError {
     Corrupt(#[from] serde_json::Error),
     #[error(
         "this database is newer than SDRmm (schema {found}, supported {known}); update SDRmm or \
-         delete the database"
+         move the database away"
     )]
     NewerSchema { found: i64, known: usize },
 }
@@ -542,6 +542,7 @@ pub struct SteppedWorkspace {
     pub settings: Option<WorkspaceState>,
 }
 
+#[derive(Clone)]
 pub struct RecordingRow {
     pub stem: String,
     pub name: Option<String>,
@@ -557,11 +558,16 @@ pub struct RecordingRow {
 }
 
 pub struct Store {
+    /// Reads the decoder log beside `conn`, so a scan of a long log holds up no other call. None
+    /// where a second connection cannot, as in memory. Declared first to close first: `conn` then
+    /// folds the write-ahead log back in.
+    log_reader: Option<Mutex<Connection>>,
     conn: Mutex<Connection>,
     run_start: String,
     server_id: std::sync::Arc<str>,
     secret_changes: tokio::sync::watch::Sender<u64>,
     account_changes: tokio::sync::watch::Sender<u64>,
+    seen_recordings: seen_recordings::SeenRecordings,
 }
 
 impl Store {
@@ -589,11 +595,13 @@ impl Store {
         secrets::collect(&conn)?;
         let server_id = ensure_server_id(&conn)?.into();
         let store = Self {
+            log_reader: open_log_reader(path, &conn)?,
             conn: Mutex::new(conn),
             run_start: now_rfc3339(),
             server_id,
             secret_changes: tokio::sync::watch::Sender::new(0),
             account_changes: tokio::sync::watch::Sender::new(0),
+            seen_recordings: seen_recordings::SeenRecordings::default(),
         };
         store.seed_workspaces()?;
         Ok(store)
@@ -793,6 +801,10 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn seen_recordings(&self) -> &seen_recordings::SeenRecordings {
+        &self.seen_recordings
+    }
+
     #[cfg(test)]
     pub(crate) fn upsert_recording(&self, row: &RecordingRow) -> Result<(), StoreError> {
         upsert_recording_row(&self.lock(), row)
@@ -949,17 +961,18 @@ impl Store {
             .unwrap_or(DECODER_LOG_LIMIT_DEFAULT)
             .min(DECODER_LOG_LIMIT_MAX);
         let predicate = self.decoder_log_predicate(filter)?;
-        let conn = self.lock();
-        let total: i64 = conn.query_row(
-            &format!(
-                "SELECT COUNT(*) FROM {}{}",
-                predicate.from, predicate.clause
-            ),
-            params_from_iter(&predicate.params),
-            |row| row.get(0),
-        )?;
-        let entries = select_decoder_log(&conn, &predicate, limit)?;
-        Ok((entries, total.max(0).unsigned_abs()))
+        self.read_log(|conn| {
+            let total: i64 = conn.query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM {}{}",
+                    predicate.from, predicate.clause
+                ),
+                params_from_iter(&predicate.params),
+                |row| row.get(0),
+            )?;
+            let entries = select_decoder_log(conn, &predicate, limit)?;
+            Ok((entries, total.max(0).unsigned_abs()))
+        })
     }
 
     pub fn export_decoder_log(
@@ -967,8 +980,7 @@ impl Store {
         filter: &DecoderLogQuery,
     ) -> Result<Vec<DecoderLogEntry>, StoreError> {
         let predicate = self.decoder_log_predicate(filter)?;
-        let conn = self.lock();
-        select_decoder_log(&conn, &predicate, DECODER_LOG_EXPORT_MAX)
+        self.read_log(|conn| select_decoder_log(conn, &predicate, DECODER_LOG_EXPORT_MAX))
     }
 
     pub fn delete_decoder_log(&self, filter: &DecoderLogQuery) -> Result<u64, StoreError> {
@@ -987,12 +999,15 @@ impl Store {
         }
     }
 
+    /// Clears `sink`'s rows. A row other sinks hold stays, a contact only while a Decoder log
+    /// does: nothing else could clear it, and no prune takes it.
     fn unmark_decoder_log(
         &self,
         sink: &str,
         predicate: &DecoderLogPredicate,
     ) -> Result<u64, StoreError> {
         let mut conn = self.lock();
+        let logs = serde_json::to_string(&decoder_logs(&conn)?)?;
         let tx = conn.transaction()?;
         tx.execute_batch(
             "CREATE TEMP TABLE IF NOT EXISTS unmarking (id INTEGER PRIMARY KEY); \
@@ -1010,28 +1025,35 @@ impl Store {
              WHERE sink = ?1 AND entry IN (SELECT id FROM temp.unmarking)",
             params![sink],
         )?;
-        tx.execute_batch(
+        tx.execute(
             "DELETE FROM decoder_log WHERE id IN (SELECT id FROM temp.unmarking) AND NOT EXISTS \
-             (SELECT 1 FROM decoder_log_sinks AS m WHERE m.entry = decoder_log.id); \
-             DELETE FROM temp.unmarking;",
+             (SELECT 1 FROM decoder_log_sinks AS m WHERE m.entry = decoder_log.id \
+             AND (decoder_log.kind <> ?1 OR m.sink IN (SELECT value FROM json_each(?2))))",
+            params![EventKind::CONTACT.as_str(), logs],
         )?;
+        tx.execute_batch("DELETE FROM temp.unmarking;")?;
         tx.commit()?;
         Ok(removed as u64)
     }
 
+    /// Contacts stay until cleared: the log is the operator's logbook.
     pub fn prune_decoder_log_before(&self, cutoff: &str) -> Result<u64, StoreError> {
         let dropped = self.lock().execute(
-            "DELETE FROM decoder_log WHERE at < ?1",
-            params![normalize_timestamp(cutoff)?],
+            "DELETE FROM decoder_log WHERE at < ?1 AND kind <> ?2",
+            params![normalize_timestamp(cutoff)?, EventKind::CONTACT.as_str()],
         )?;
         Ok(dropped as u64)
     }
 
+    /// Contacts stay until cleared: the log is the operator's logbook.
     pub fn prune_decoder_log(&self, max_rows: u64) -> Result<u64, StoreError> {
         let dropped = self.lock().execute(
             "DELETE FROM decoder_log WHERE id <= \
-             (SELECT id FROM decoder_log ORDER BY id DESC LIMIT 1 OFFSET ?1)",
-            params![i64::try_from(max_rows).unwrap_or(i64::MAX)],
+             (SELECT id FROM decoder_log ORDER BY id DESC LIMIT 1 OFFSET ?1) AND kind <> ?2",
+            params![
+                i64::try_from(max_rows).unwrap_or(i64::MAX),
+                EventKind::CONTACT.as_str()
+            ],
         )?;
         Ok(dropped as u64)
     }
@@ -1310,6 +1332,7 @@ impl Store {
             "DELETE FROM workspace_notices WHERE workspace_id = ?1",
             params![id],
         )?;
+        tx.execute("DELETE FROM decoder_log WHERE workspace = ?1", params![id])?;
         secrets::collect(&tx)?;
         let active = active_workspace(&tx)?;
         tx.commit()?;
@@ -1375,6 +1398,24 @@ impl Store {
         self.conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn lock_log(&self) -> MutexGuard<'_, Connection> {
+        self.log_reader
+            .as_ref()
+            .unwrap_or(&self.conn)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Reads the decoder log in one transaction, so every query of `read` sees the same rows.
+    fn read_log<T>(
+        &self,
+        read: impl FnOnce(&Connection) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut conn = self.lock_log();
+        let tx = conn.transaction()?;
+        read(&tx)
     }
 
     #[cfg(test)]
@@ -1491,14 +1532,9 @@ fn upsert_recording_row(conn: &Connection, row: &RecordingRow) -> Result<(), Sto
 }
 
 fn prune_recording_rows(conn: &Connection, keep_stems: &[&str]) -> Result<(), StoreError> {
-    if keep_stems.is_empty() {
-        conn.execute("DELETE FROM recordings", [])?;
-        return Ok(());
-    }
-    let placeholders = vec!["?"; keep_stems.len()].join(", ");
     conn.execute(
-        &format!("DELETE FROM recordings WHERE stem NOT IN ({placeholders})"),
-        params_from_iter(keep_stems),
+        "DELETE FROM recordings WHERE stem NOT IN (SELECT value FROM json_each(?1))",
+        params![serde_json::to_string(keep_stems)?],
     )?;
     Ok(())
 }
@@ -2150,6 +2186,20 @@ struct DecoderLogRow {
     event: String,
 }
 
+/// The Decoder log nodes of the active workspace.
+fn decoder_logs(conn: &Connection) -> Result<Vec<String>, StoreError> {
+    let Some(id) = active_workspace(conn)? else {
+        return Ok(Vec::new());
+    };
+    let graph = read_row(conn, id)?.snapshot(conn, id)?.graph;
+    Ok(graph
+        .nodes
+        .into_iter()
+        .filter(|node| matches!(node.body, sdrmm_wire::NodeBody::DecoderLog(_)))
+        .map(|node| node.id)
+        .collect())
+}
+
 const LOG_COLUMNS: &str = "decoder_log.id, decoder_log.at, decoder_log.device_set, \
      decoder_log.channel, decoder_log.node, decoder_log.kind, decoder_log.freq_hz, \
      decoder_log.station, decoder_log.summary, decoder_log.event, decoder_log.origin";
@@ -2399,6 +2449,24 @@ fn share_with_other_processes(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// A read-only connection to the database at `path`, if `conn` keeps the write-ahead log that
+/// lets it read while `conn` writes.
+fn open_log_reader(
+    path: Option<&Path>,
+    conn: &Connection,
+) -> Result<Option<Mutex<Connection>>, StoreError> {
+    let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    let Some(path) = path.filter(|_| journal == "wal") else {
+        return Ok(None);
+    };
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let reader = Connection::open_with_flags(path, flags)?;
+    reader.busy_timeout(BUSY_TIMEOUT)?;
+    Ok(Some(Mutex::new(reader)))
+}
+
 /// How many migrations the database has run, refusing one a newer build wrote.
 fn migrations_done(conn: &Connection) -> Result<usize, StoreError> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -2456,6 +2524,7 @@ mod nanovna;
 mod phones;
 mod private;
 mod secrets;
+mod seen_recordings;
 mod sessions;
 mod sky_readings;
 mod steps;

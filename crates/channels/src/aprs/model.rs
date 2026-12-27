@@ -15,6 +15,7 @@ use sdrmm_wire::present::fields;
 use sdrmm_wire::present::knots_to_kilometres_per_hour;
 use sdrmm_wire::present::lat_lon;
 use sdrmm_wire::present::number;
+use sdrmm_wire::present::overlay_some;
 use sdrmm_wire::present::position;
 use sdrmm_wire::present::text;
 use sdrmm_wire::present::trimmed;
@@ -52,6 +53,14 @@ labelled! {
     AprsMode { Afsk1200 => "AFSK 1200", G3ruh9600 => "G3RUH 9600" }
 }
 
+/// An object or item: a place on the map someone else reports.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AprsObject {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub killed: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AprsPacket {
     pub source: String,
@@ -59,6 +68,11 @@ pub struct AprsPacket {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub path: Vec<String>,
     pub info: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object: Option<AprsObject>,
+    /// The station heard on the air, when it passed on another's packet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lat: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -80,6 +94,14 @@ pub struct AprsPacket {
     pub tnc2: String,
 }
 
+impl AprsPacket {
+    fn station(&self) -> &str {
+        self.object
+            .as_ref()
+            .map_or(&self.source, |object| &object.name)
+    }
+}
+
 impl EventPayload for AprsPacket {
     fn present(&self, _kind: &EventKind) -> Presentation {
         Presentation {
@@ -88,19 +110,39 @@ impl EventPayload for AprsPacket {
                     .heading(bearing(self.course_deg))
                     .altitude(self.altitude_ft.map(|feet| feet_to_metres(feet.into())))
             }),
-            entity: trimmed(Some(&self.source)),
-            callsign: trimmed(Some(&self.source)),
+            entity: trimmed(Some(self.station())),
+            callsign: trimmed(Some(&self.source)).filter(|_| self.object.is_none()),
+            gone: self.object.as_ref().is_some_and(|object| object.killed),
             fields: aprs_fields(self),
             ..Presentation::of(aprs_summary(self))
         }
     }
+
+    /// A station and an object may share a name, and their readings must not mix.
+    fn merge(&mut self, newer: &Self) {
+        if self.object.is_some() != newer.object.is_some() {
+            *self = newer.clone();
+            return;
+        }
+        overlay_some(self, newer);
+        self.relay.clone_from(&newer.relay);
+        self.path.clone_from(&newer.path);
+    }
 }
 
 fn aprs_fields(p: &AprsPacket) -> Vec<Field> {
+    let state = |object: &AprsObject| if object.killed { "Removed" } else { "Live" };
     let mut shown = fields(&[
+        (
+            "object",
+            "Object",
+            text(p.object.as_ref().map(|object| object.name.as_str())),
+        ),
+        ("state", "State", text(p.object.as_ref().map(state))),
         ("source", "Source", text(Some(&p.source))),
         ("destination", "Destination", text(Some(&p.destination))),
         ("path", "Path", text(Some(&p.path.join(" → ")))),
+        ("relay", "Relayed by", text(p.relay.as_deref())),
         ("symbol", "Symbol", text(p.symbol.as_deref())),
         ("position", "Position", position(p.lat, p.lon)),
         ("course", "Course", number(p.course_deg, Unit::Degrees, 0)),
@@ -194,7 +236,7 @@ fn aprs_summary(p: &AprsPacket) -> String {
     let weather = p.weather.as_ref().map(AprsWeather::summary);
     match (&p.mic_e_message, weather) {
         (Some(message), _) => format!("{} · {message}", p.tnc2),
-        (None, Some(weather)) if !weather.is_empty() => format!("{} · {weather}", p.source),
+        (None, Some(weather)) if !weather.is_empty() => format!("{} · {weather}", p.station()),
         _ => p.tnc2.clone(),
     }
 }
@@ -250,11 +292,14 @@ impl AprsWeather {
     }
 }
 
+/// Fixed stations and objects beacon every 10 to 30 minutes, so they stay for an hour.
+const BEACON_TTL_S: u32 = 60 * 60;
+
 pub(crate) fn aprs_kind() -> KindSpec {
     KindSpec::of::<AprsPacket>("APRS", "Stations", Hue::Violet)
         .caps(&[Capability::Log, Capability::Station, Capability::Geo])
         .symbol(Symbol::STATION)
-        .sighting()
+        .sighting_for(BEACON_TTL_S)
         .view(
             KindView::table(&[
                 "source",
@@ -269,8 +314,7 @@ pub(crate) fn aprs_kind() -> KindSpec {
                 "pressure",
                 "rain_1_h",
             ])
-            .sorted("source", false)
-            .keyed("source"),
+            .sorted("source", false),
         )
         .build()
 }
@@ -323,6 +367,80 @@ mod model_tests {
             aprs.present(&EventKind::named("aprs")).callsign.as_deref(),
             Some("DL1ABC-9")
         );
+    }
+
+    fn object(name: &str) -> AprsPacket {
+        AprsPacket {
+            source: "DL1ABC-9".to_owned(),
+            object: Some(AprsObject {
+                name: name.to_owned(),
+                killed: false,
+            }),
+            tnc2: "DL1ABC-9>APRS:;".to_owned(),
+            ..AprsPacket::default()
+        }
+    }
+
+    #[test]
+    fn an_object_shows_under_its_own_name() {
+        let mut packet = object("LEADER");
+        packet.weather = Some(AprsWeather {
+            temperature_c: Some(12.0),
+            ..AprsWeather::default()
+        });
+        let view = packet.present(&EventKind::named("aprs"));
+        assert_eq!(view.entity.as_deref(), Some("LEADER"));
+        assert_eq!(view.callsign, None);
+        assert!(!view.gone);
+        assert_eq!(view.field("Object"), text(Some("LEADER")).as_ref());
+        assert_eq!(view.field("State"), text(Some("Live")).as_ref());
+        assert_eq!(view.field("Source"), text(Some("DL1ABC-9")).as_ref());
+        assert!(view.summary.starts_with("LEADER"), "{}", view.summary);
+    }
+
+    #[test]
+    fn a_relayed_packet_names_its_sender_and_its_relay() {
+        let view = aprs(serde_json::json!({
+            "source": "DL2XYZ-7", "destination": "APRS", "info": ">", "relay": "DL1ABC-9",
+            "tnc2": "DL1ABC-9>APRS:}DL2XYZ-7>APRS:>",
+        }));
+        assert_eq!(view.entity.as_deref(), Some("DL2XYZ-7"));
+        assert_eq!(view.callsign.as_deref(), Some("DL2XYZ-7"));
+        assert_eq!(view.field("Relayed by"), text(Some("DL1ABC-9")).as_ref());
+    }
+
+    #[test]
+    fn a_direct_packet_clears_the_relay_and_keeps_older_readings() {
+        let mut held = AprsPacket {
+            source: "DL2XYZ-7".to_owned(),
+            path: vec!["TCPIP".to_owned()],
+            relay: Some("DL1ABC-9".to_owned()),
+            altitude_ft: Some(120),
+            ..AprsPacket::default()
+        };
+        held.merge(&AprsPacket {
+            source: "DL2XYZ-7".to_owned(),
+            ..AprsPacket::default()
+        });
+        assert_eq!(held.relay, None);
+        assert!(held.path.is_empty());
+        assert_eq!(held.altitude_ft, Some(120));
+    }
+
+    #[test]
+    fn a_station_and_an_object_of_one_name_replace_each_other() {
+        let station = AprsPacket {
+            source: "DL1WX".to_owned(),
+            altitude_ft: Some(120),
+            ..AprsPacket::default()
+        };
+        let mut marker = object("DL1WX");
+        marker.speed_kt = Some(30.0);
+        for (older, newer) in [(&station, &marker), (&marker, &station)] {
+            let mut held = older.clone();
+            held.merge(newer);
+            assert_eq!(held, *newer);
+        }
     }
 
     #[test]
@@ -454,7 +572,11 @@ mod model_tests {
         };
         sdrmm_decoder_test_support::assert_views_hold(
             &aprs_kind(),
-            &[DecoderEvent::of(&tracker), DecoderEvent::of(&weather)],
+            &[
+                DecoderEvent::of(&tracker),
+                DecoderEvent::of(&weather),
+                DecoderEvent::of(&object("LEADER")),
+            ],
         );
     }
 }

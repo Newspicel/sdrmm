@@ -354,6 +354,7 @@ const CAP_NOUNS: &[(Capability, &str)] = &[
     (Capability::Picture, "pictures"),
     (Capability::Text, "text"),
     (Capability::Voice, "voice"),
+    (Capability::Exchange, "contact messages"),
 ];
 
 fn kinds_noun(kinds: &KindSet) -> Option<String> {
@@ -609,9 +610,10 @@ pub enum Refusal {
     Group,
     Takes { node: String, what: String },
     RadioFull { held: usize },
+    TooManyBetween,
 }
 
-pub const REFUSALS: [(&str, &str); 9] = [
+pub const REFUSALS: [(&str, &str); 10] = [
     ("one_wire", "That input takes one wire"),
     ("lanes_only", "Only radio lanes share an input"),
     ("one_target", "That output drives one node"),
@@ -621,6 +623,7 @@ pub const REFUSALS: [(&str, &str); 9] = [
     ("group", "Takes one source"),
     ("takes", "{node} takes {what}"),
     ("radio_full", "That radio holds {held} channels"),
+    ("too_many_between", "Too many nodes in between"),
 ];
 
 impl Refusal {
@@ -636,6 +639,7 @@ impl Refusal {
             Self::Group => "group",
             Self::Takes { .. } => "takes",
             Self::RadioFull { .. } => "radio_full",
+            Self::TooManyBetween => "too_many_between",
         }
     }
 
@@ -654,7 +658,8 @@ impl Refusal {
             | Self::OneTarget
             | Self::SharedClock
             | Self::Direct
-            | Self::Group => template.to_owned(),
+            | Self::Group
+            | Self::TooManyBetween => template.to_owned(),
         }
     }
 }

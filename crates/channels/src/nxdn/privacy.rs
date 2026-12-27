@@ -97,6 +97,7 @@ pub(crate) type CipherKeys = Vec<(u8, CipherKey)>;
 
 /// The NXDN voice privacy of one call: the voice call message names the cipher and key, `VCALL_IV`
 /// the IV of the next two superframes, and each voice frame takes 49 keystream bits by its place.
+/// Until a voice call message was heard, `call` is `None`: the voice may be enciphered.
 pub(super) struct Privacy {
     call: Option<(u8, u8)>,
     pending_iv: Option<u64>,
@@ -125,15 +126,17 @@ impl Privacy {
     /// The cipher and key ID of a voice call message; cipher 0 is a clear call.
     pub(super) fn call(&mut self, cipher: u8, key_id: u8) {
         if cipher == CIPHER_CLEAR {
-            self.reset();
-        } else if self.call != Some((cipher, key_id)) {
+            self.pending_iv = None;
+        }
+        if self.call != Some((cipher, key_id)) {
             self.call = Some((cipher, key_id));
             self.key = None;
         }
     }
 
+    /// `None` while no voice call message told.
     pub(super) fn encrypted(&self) -> Option<bool> {
-        self.call.map(|_| true)
+        self.call.map(|(cipher, _)| cipher != CIPHER_CLEAR)
     }
 
     pub(super) fn iv(&mut self, iv: u64) {
@@ -300,6 +303,17 @@ mod tests {
         privacy.rekeyed(&none);
         assert_eq!(privacy.label(&none), None);
         assert!(!privacy.decipher(0, &mut silent_frame()));
+    }
+
+    #[test]
+    fn a_call_is_clear_only_once_it_said_so() {
+        let mut privacy = Privacy::new();
+        assert_eq!(privacy.encrypted(), None);
+        privacy.call(CIPHER_CLEAR, 0);
+        privacy.superframe(&vec![(0, key("0001"))]);
+        assert_eq!(privacy.encrypted(), Some(false));
+        privacy.reset();
+        assert_eq!(privacy.encrypted(), None);
     }
 
     #[test]

@@ -64,6 +64,22 @@ pub fn closed() {
     quit_message_loop();
 }
 
+/// Brings the window forward. Before it exists there is nothing to do: it opens in front.
+pub fn raise() {
+    let mut browser = BROWSER.with_borrow(Option::clone);
+    let view = browser
+        .as_mut()
+        .and_then(|browser| browser_view_get_for_browser(Some(browser)));
+    let Some(window) = view.and_then(|view| view.window()) else {
+        return;
+    };
+    if window.is_minimized() == 1 {
+        window.restore();
+    }
+    window.show();
+    window.activate();
+}
+
 /// Closes the window from any thread.
 pub fn close() {
     let mut task = CloseWindow::new();

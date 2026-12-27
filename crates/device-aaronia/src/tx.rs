@@ -52,6 +52,7 @@ pub struct AaroniaTx {
     queued_until: f64,
     iq: Vec<f32>,
     active: bool,
+    underflows: u64,
 }
 
 impl AaroniaTx {
@@ -71,6 +72,7 @@ impl AaroniaTx {
             queued_until: 0.0,
             iq: Vec::with_capacity(2 * PACKET_SAMPLES),
             active: true,
+            underflows: 0,
         }
     }
 
@@ -117,6 +119,21 @@ impl AaroniaTx {
             },
         )?;
         Ok(end)
+    }
+
+    /// Lets go of a burst whose next packet was due before `now`: the air already has a hole.
+    fn note_gap(&mut self, now: f64) {
+        if self.next.is_none_or(|next| next >= now) {
+            return;
+        }
+        self.next = None;
+        self.underflows += 1;
+        if self.underflows.is_power_of_two() {
+            tracing::warn!(
+                underflows = self.underflows,
+                "the SPECTRAN was fed too late; the burst has a gap"
+            );
+        }
     }
 
     fn drain(&self) {
@@ -166,9 +183,10 @@ impl TxStream for AaroniaTx {
             return Ok(0);
         }
         let now = self.now()?;
+        self.note_gap(now);
         let (mut start, mut flags) = match self.next {
-            Some(next) if next >= now => (next, 0),
-            _ => (
+            Some(next) => (next, 0),
+            None => (
                 now + LEAD.as_secs_f64(),
                 ffi::PACKET_STREAM_START | ffi::PACKET_SEGMENT_START,
             ),
@@ -194,6 +212,10 @@ impl TxStream for AaroniaTx {
             self.drain();
         }
         self.finish()
+    }
+
+    fn underflows(&self) -> u64 {
+        self.underflows
     }
 }
 

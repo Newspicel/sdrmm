@@ -51,7 +51,11 @@ impl RecordedTrack {
             .any(|capture| capture.geolocation.is_some())
         {
             for capture in &meta.captures {
-                let time = capture.datetime.as_deref().or(started);
+                let time = capture
+                    .fix_time
+                    .as_deref()
+                    .or(capture.datetime.as_deref())
+                    .or(started);
                 track.push(capture.sample_start, capture.geolocation.as_ref(), time);
             }
         }

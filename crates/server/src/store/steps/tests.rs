@@ -1030,3 +1030,52 @@ fn an_audio_fx_chain_with_nowhere_to_go_is_dropped_and_said() {
         }]
     );
 }
+
+#[test]
+fn a_mark_from_before_long_chains_were_refused_does_not_hide_one() {
+    const FILTERS: usize = 17;
+    let mut nodes = vec![decoder("ch", "pocsag"), at("log", "decoder_log", json!({}))];
+    let mut edges = vec![wire(("ch", "events"), ("f0", "events"))];
+    for index in 0..FILTERS {
+        let id = format!("f{index}");
+        nodes.push(at(
+            &id,
+            "event_filter",
+            json!({ "mode": "keep", "kinds": [] }),
+        ));
+        let next = if index + 1 == FILTERS {
+            "log".to_owned()
+        } else {
+            format!("f{}", index + 1)
+        };
+        edges.push(wire((&id, "events"), (&next, "events")));
+    }
+    let (file, id) = plant(&with_wires(json!(nodes), json!(edges)));
+    let before: Vec<&'static str> = names()
+        .into_iter()
+        .map(|name| match name {
+            "drop_refused_and_crowded_edges" => "drop_refused_edges",
+            name => name,
+        })
+        .collect();
+    let old = mark::under(&before);
+    rusqlite::Connection::open(file.path())
+        .expect("open the file")
+        .execute(
+            "UPDATE workspaces SET upgraded = ?2 WHERE id = ?1",
+            params![id, old.as_str()],
+        )
+        .expect("stamp the old mark");
+
+    let store = Store::open(Some(file.path())).expect("reopen");
+    let detail = store.workspace(id).expect("opens");
+    assert_eq!(detail.snapshot.graph.edges.len(), FILTERS);
+    assert!(
+        detail.notices.iter().any(|notice| matches!(
+            &notice.notice,
+            WorkspaceNoticeKind::DroppedWires { wires } if wires.len() == 1
+        )),
+        "{:?}",
+        detail.notices
+    );
+}

@@ -65,7 +65,7 @@ export class AudioEngine {
   private readonly entries = new Map<string, ChannelEntry>();
   private readonly outputs = new Map<string, string | null>();
   private readonly storeListeners = new Set<() => void>();
-  private outputRunning = true;
+  private readonly stoppedOutputs = new Set<string | null>();
   private socket: AudioSocket | null = null;
   private unsubscribes: Unsubscribe[] = [];
 
@@ -106,7 +106,7 @@ export class AudioEngine {
 
   isPlaying(tap: AudioTap): boolean {
     const entry = this.entries.get(tapKey(tap));
-    return entry !== undefined && entry.desired && entry.streamId !== null && this.outputRunning;
+    return entry !== undefined && entry.desired && entry.streamId !== null && this.audible(entry);
   }
 
   hasListening(): boolean {
@@ -120,12 +120,12 @@ export class AudioEngine {
 
   isPending(tap: AudioTap): boolean {
     const entry = this.entries.get(tapKey(tap));
-    return entry !== undefined && entry.desired && entry.streamId === null && this.outputRunning;
+    return entry !== undefined && entry.desired && entry.streamId === null && this.audible(entry);
   }
 
   isSuspended(tap: AudioTap): boolean {
     const entry = this.entries.get(tapKey(tap));
-    return entry !== undefined && entry.desired && !this.outputRunning;
+    return entry !== undefined && entry.desired && !this.audible(entry);
   }
 
   getError(tap: AudioTap): string | null {
@@ -152,13 +152,21 @@ export class AudioEngine {
     return this.entries.get(tapKey(tap))?.underruns ?? 0;
   }
 
-  setOutputRunning(running: boolean): void {
-    if (this.outputRunning === running) {
+  private audible(entry: ChannelEntry): boolean {
+    return !this.stoppedOutputs.has(this.getOutput(entry.tap.node));
+  }
+
+  setOutputRunning(running: boolean, output: string | null = null): void {
+    if (this.stoppedOutputs.has(output) !== running) {
       return;
     }
-    this.outputRunning = running;
+    if (running) {
+      this.stoppedOutputs.delete(output);
+    } else {
+      this.stoppedOutputs.add(output);
+    }
     for (const entry of this.entries.values()) {
-      if (!entry.desired) continue;
+      if (!entry.desired || this.getOutput(entry.tap.node) !== output) continue;
       if (running) {
         if (entry.hold === null) this.ensureSink(entry);
       } else if (entry.hold !== null || entry.sinkReady) {
@@ -170,7 +178,9 @@ export class AudioEngine {
     this.notify();
   }
 
+  /** Every output reopens on a fresh context, which reports its own state. */
   rerouteOutput(): void {
+    this.stoppedOutputs.clear();
     this.rerouteWhere(() => true);
   }
 
@@ -192,7 +202,7 @@ export class AudioEngine {
       entry.generation += 1;
       this.releaseSubscription(entry);
       this.teardown(entry);
-      if (this.outputRunning) this.ensureSink(entry);
+      if (this.audible(entry)) this.ensureSink(entry);
     }
     this.notify();
   }
@@ -313,7 +323,7 @@ export class AudioEngine {
   private readonly handleStatus = (connected: boolean): void => {
     if (connected) {
       for (const entry of this.entries.values()) {
-        if (entry.desired && this.outputRunning) {
+        if (entry.desired && this.audible(entry)) {
           this.ensureSink(entry);
         }
       }
@@ -450,7 +460,7 @@ export class AudioEngine {
   }
 
   private sendSubscribe(entry: ChannelEntry): void {
-    if (!entry.desired || entry.hold !== null || !entry.sinkReady || !this.outputRunning) {
+    if (!entry.desired || entry.hold !== null || !entry.sinkReady || !this.audible(entry)) {
       return;
     }
     entry.hold = this.ports.hold(entry.tap.node, entry.tap.port);

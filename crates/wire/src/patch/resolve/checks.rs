@@ -5,7 +5,7 @@ use super::{
         PatchEdge, PatchError, PatchGraph, PatchNode, Payload, PortDirection, PortRef, PortSpec,
         PortType, Refusal, check_geometry, valid_host_port, validate_gps_source,
     },
-    Net, feeds, ports,
+    Net, feeds, paths, ports,
 };
 use std::collections::HashSet;
 
@@ -192,7 +192,10 @@ pub(super) fn refusal<'a>(net: &mut Net<'a>, edge: &'a PatchEdge) -> Option<Patc
         return Some(PatchError::Cycle(edge.to.node.clone()));
     }
     net.keep(edge);
-    let found = admission(net, edge, &input).or_else(|| room(net, edge, &input));
+    let found = paths::crowded(net, edge, input.port_type)
+        .then_some(Refusal::TooManyBetween)
+        .or_else(|| admission(net, edge, &input))
+        .or_else(|| room(net, edge, &input));
     net.unkeep();
     found.and_then(refused)
 }

@@ -552,9 +552,9 @@ pub(super) fn export_filename(name: &str, id: i64) -> String {
 pub(super) async fn import_workspace(
     State(state): State<AppState>,
     Extension(identity): Extension<Identity>,
-    Json(mut document): Json<serde_json::Value>,
+    Json(document): Json<serde_json::Value>,
 ) -> Result<Json<CreatedRowId>, AppError> {
-    let notices = crate::store::upgrade_import(&mut document);
+    let (mut document, notices) = upgraded(document).await?;
     let logins = crate::store::LegacyLogins::take(&mut document);
     let logins = if identity.administers() {
         logins
@@ -601,13 +601,24 @@ impl From<crate::lessons::LessonError> for AppError {
     }
 }
 
+/// Upgrades an import off the async workers: it compiles the whole patch.
+async fn upgraded(
+    mut document: serde_json::Value,
+) -> Result<(serde_json::Value, Vec<sdrmm_wire::WorkspaceNoticeKind>), AppError> {
+    Ok(tokio::task::spawn_blocking(move || {
+        let notices = crate::store::upgrade_import(&mut document);
+        (document, notices)
+    })
+    .await?)
+}
+
 async fn import_document(
     state: AppState,
     kind: &str,
     id: &str,
-    mut document: serde_json::Value,
+    document: serde_json::Value,
 ) -> Result<Json<CreatedRowId>, AppError> {
-    let notices = crate::store::upgrade_import(&mut document);
+    let (document, notices) = upgraded(document).await?;
     let export: WorkspaceExport = crate::json::from_value(&document).map_err(|err| {
         AppError::internal(format!(
             "the {id} {kind} did not read as a workspace: {err}"
@@ -885,9 +896,9 @@ pub(crate) fn activate(state: &AppState, id: i64) -> Result<(), AppError> {
     if let Err(err) = workspace::save_active(state) {
         tracing::warn!(%err, "could not save the outgoing workspace before the switch");
     }
-    state.store.activate_workspace(id)?;
     let detail = state.store.workspace(id)?;
     let saved = state.store.workspace_state(id)?;
+    state.store.activate_workspace(id)?;
     let report = workspace::reconcile(state, &detail.snapshot.graph, &saved);
     tracing::info!(
         workspace = id,

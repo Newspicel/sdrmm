@@ -36,6 +36,8 @@ impl std::error::Error for TransportError {}
 pub trait Sink {
     fn remaining(&self) -> usize;
     fn packet(&mut self, data: [u8; PACKET], clock: Option<Clock>) -> Result<(), TransportError>;
+    /// Packets were lost here, so those that follow cannot be counted on from those before.
+    fn broken(&mut self) {}
 }
 
 fn bounded<T>(output: &mut Vec<T>, item: T) -> Result<(), TransportError> {
@@ -263,6 +265,7 @@ impl Transport {
     ) -> Result<Report, TransportError> {
         let Some(header) = Self::header(bits) else {
             self.reset();
+            output.broken();
             return Err(TransportError::Header);
         };
         self.guarded(&header, Field::Bits(&bits[HEADER_BITS..]), output)
@@ -289,6 +292,7 @@ impl Transport {
             Layout::of(header, field.bits()).and_then(|layout| self.read(layout, field, output));
         if result.is_err() {
             self.reset();
+            output.broken();
         }
         result
     }
@@ -302,12 +306,14 @@ impl Transport {
         let mut report = Report::default();
         if self.layout.is_some_and(|old| !old.continues(&layout)) {
             self.reset();
+            output.broken();
             report.discontinuities += 1;
         }
         self.layout = Some(layout);
         if self.synchronized && !self.agrees(layout) {
             self.reset();
             self.layout = Some(layout);
+            output.broken();
             report.discontinuities += 1;
         }
         let start = if self.synchronized {
@@ -391,6 +397,7 @@ impl Transport {
             if crc8(&self.packet[1..self.filled]) == self.byte {
                 self.emit(layout, output, report)?;
             } else {
+                output.broken();
                 report.crc_errors += 1;
             }
             self.filled = 0;

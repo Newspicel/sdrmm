@@ -1380,6 +1380,7 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "num-complex",
+ "sdrmm-aviation",
  "sdrmm-channels",
  "sdrmm-cps",
  "sdrmm-decoder",

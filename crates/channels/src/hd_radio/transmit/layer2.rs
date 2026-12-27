@@ -26,7 +26,8 @@ pub struct Pdu<'a> {
 }
 
 impl Pdu<'_> {
-    fn bytes(&self) -> Vec<u8> {
+    /// Its bytes, the first and the last packet marked as halves as `split` says.
+    fn bytes(&self, split: (bool, bool)) -> Vec<u8> {
         let count = self.packets.len();
         let extension = [
             0x90 | self.program << 1,
@@ -39,7 +40,7 @@ impl Pdu<'_> {
             0,
             0,
             0,
-            (self.sequence & 0x1f) << 3,
+            (self.sequence & 0x1f) << 3 | u8::from(split.1) << 2 | u8::from(split.0) << 1,
             (self.sequence >> 5) & 1 | (count as u8) << 1 | 0x80,
             u8::try_from(psd_end).expect("PSD ends in the first 256 bytes"),
         ]);
@@ -84,10 +85,15 @@ fn crc8_check(packet: &[u8]) -> u8 {
 /// A logical channel frame of `shape` carrying `pdus` back to back, zero after them, as the
 /// decoder hands it over.
 pub fn frame(shape: Shape, pci: u32, pdus: &[Pdu<'_>]) -> Vec<u8> {
+    split_frame(shape, pci, pdus, (false, false))
+}
+
+/// As [`frame`], the first and the last packet of every PDU halves as `split` says.
+pub fn split_frame(shape: Shape, pci: u32, pdus: &[Pdu<'_>], split: (bool, bool)) -> Vec<u8> {
     let mut bytes = Vec::new();
     for pdu in pdus {
         let start = bytes.len();
-        bytes.extend(pdu.bytes());
+        bytes.extend(pdu.bytes(split));
         assert!(
             bytes.len() - start >= HEADER_BYTES,
             "a PDU fills its header codeword"

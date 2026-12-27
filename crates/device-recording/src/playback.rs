@@ -13,12 +13,13 @@ use sdrmm_device::{
     DeviceError, Faults, LaneMark, PlaybackShared, RxSink, SdrDevice, Worker,
     check_stream_settings, single_rx_sink,
 };
-use sdrmm_recorder::{SigmfError, SigmfReader};
+use sdrmm_recorder::{SigmfCapture, SigmfError, SigmfReader};
 use sdrmm_wire::{
-    Capabilities, DcArtifact, DeviceSettings, Duplex, ExtraSetting, ExtraValue, Range, StreamScope,
+    Capabilities, DcArtifact, DeviceSettings, Duplex, ExtraSetting, ExtraValue, Range, Readout,
+    StreamScope,
 };
 
-use crate::{BLOCK_SECS, DRIVER_ID};
+use crate::{BLOCK_SECS, DRIVER_ID, recorded_center};
 
 pub const LOOP_SETTING: &str = "loop";
 
@@ -37,7 +38,18 @@ pub struct FilePlayback {
     settings: DeviceSettings,
     shared: Arc<ArcSwap<PlaybackParams>>,
     transport: Arc<PlaybackShared>,
+    centers: Vec<(u64, f64)>,
     worker: Worker,
+}
+
+/// Where the recording moves to a new center, first one included.
+fn recorded_centers(captures: &[SigmfCapture]) -> Vec<(u64, f64)> {
+    let mut centers: Vec<(u64, f64)> = captures
+        .iter()
+        .filter_map(|capture| Some((capture.sample_start, capture.frequency?)))
+        .collect();
+    centers.dedup_by_key(|(_, center_hz)| *center_hz);
+    centers
 }
 
 impl FilePlayback {
@@ -108,6 +120,7 @@ impl FilePlayback {
             }],
             ..DeviceSettings::default()
         };
+        let centers = recorded_centers(&meta.captures);
         Ok(Self {
             stem: stem.to_path_buf(),
             sample_rate,
@@ -116,6 +129,7 @@ impl FilePlayback {
             settings,
             shared: Arc::new(ArcSwap::from_pointee(PlaybackParams { looping: true })),
             transport: Arc::new(PlaybackShared::new(reader.total_samples())),
+            centers,
             worker: Worker::new(),
         })
     }
@@ -337,6 +351,15 @@ impl SdrDevice for FilePlayback {
 
     fn playback(&self) -> Option<Arc<PlaybackShared>> {
         Some(self.transport.clone())
+    }
+
+    fn readouts(&self) -> Result<Vec<Readout>, DeviceError> {
+        if self.centers.len() < 2 {
+            return Ok(Vec::new());
+        }
+        let played = self.transport.status().position_samples.max(1);
+        let past = self.centers.partition_point(|(at, _)| *at < played);
+        Ok(vec![recorded_center(self.centers[past.max(1) - 1].1)])
     }
 }
 
@@ -825,6 +848,31 @@ mod tests {
                 "{name} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn a_retuned_recording_shows_the_center_in_force() {
+        let dir = TempDir::new().unwrap();
+        let stem = dir.path().join("retuned");
+        let mut writer = SigmfWriter::create(&stem, 250_000.0, 100e6, "test").unwrap();
+        writer.write_block(&tone(100)).unwrap();
+        writer.add_capture(88.5e6);
+        writer.write_block(&tone(100)).unwrap();
+        writer.finalize().unwrap();
+
+        let dev = FilePlayback::open(&stem).unwrap();
+        let control = dev.playback().unwrap();
+        for (at, center_hz) in [(0, 100e6), (100, 100e6), (101, 88.5e6), (200, 88.5e6)] {
+            control.control(&transport(PlaybackAction::Seek, Some(at)));
+            assert_eq!(
+                dev.readouts().unwrap(),
+                [recorded_center(center_hz)],
+                "{at}"
+            );
+        }
+
+        let still = FilePlayback::open(&record(dir.path(), "still", &tone(10))).unwrap();
+        assert!(still.readouts().unwrap().is_empty());
     }
 
     #[test]

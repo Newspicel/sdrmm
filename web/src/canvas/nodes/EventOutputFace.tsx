@@ -23,6 +23,7 @@ import { patchNode } from "../graph";
 import { Inspect, InspectSection } from "../inspector";
 import {
   feedTarget,
+  fittingFeeds,
   newOutputTarget,
   outputServices,
   placeOf,
@@ -52,8 +53,10 @@ function EventOutputNodeFace({ node }: { node: PatchNodeOf<"event_output"> }) {
   const notify = useQuery(aboutQuery(true)).data?.notify === true;
   const accounts = useQuery(accountsQuery()).data ?? NO_ACCOUNTS;
   const target = node.data.target;
-  const feeds = useWorkspaceSelect((workspace) => workspace.context.catalog.feeds) ?? NO_FEEDS;
-  const inputs = useFeeds(node.id, "events").length;
+  const offered = useWorkspaceSelect((workspace) => workspace.context.catalog.feeds) ?? NO_FEEDS;
+  const sources = useFeeds(node.id, "events");
+  const feeds = fittingFeeds(offered, sources);
+  const inputs = sources.length;
   const editOutput = (next: Partial<PatchNodeOf<"event_output">["data"]>) => {
     now().edit((snapshot) => ({
       ...snapshot,

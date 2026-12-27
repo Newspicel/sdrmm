@@ -9,7 +9,7 @@ description: Record IQ with pre-roll, channel baseband, audio, per-call WAVs, sc
 | Audio recorder | Post-squelch/FX audio (**Skip silence** optional) | Channel `audio` | 48 kHz 16-bit WAV |
 | Event output (Recordings) | One WAV per call | Channel `events` | 8 kHz 16-bit WAV |
 
-**Record** state persists with the workspace across browser closes and restarts. Clean shutdown finalizes open files.
+**Record** state persists with the workspace across browser closes and restarts. Clean shutdown finalizes open files; a take a crash cut off is recovered seconds after the next start. An audio take that reaches 4 GB goes on in a new file.
 
 ```patch
 [tool] Schedule : Time windows
@@ -40,7 +40,7 @@ Press **Rec** on an [Array](arrays.md) to save all lanes into one `.sigmf-collec
 
 ## Play a recording
 
-Open from **Library → Recordings → Open as source** or **Device → Recording**. Plays IQ (and recorded GPS on `position`) with seek. **Upload SigMF** accepts `.sigmf` archives or meta/data pairs up to 16 GiB.
+Open from **Library → Recordings → Open as source** or **Device → Recording**. Plays IQ (and recorded GPS on `position`) with seek. A recording that was retuned plays at its first frequency; **Recorded center** shows the real one. **Upload SigMF** accepts `.sigmf` archives or meta/data pairs up to 16 GiB.
 
 ### Play a sound file
 

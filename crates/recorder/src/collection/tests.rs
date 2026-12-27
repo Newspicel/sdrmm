@@ -181,6 +181,41 @@ fn a_lane_the_disk_cut_short_cuts_every_lane_to_its_length() {
 }
 
 #[test]
+fn lanes_that_fall_back_to_their_live_metas_keep_no_capture_past_the_data() {
+    let dir = TempDir::new().unwrap();
+    let stem = dir.path().join("full");
+    let mut writer = CollectionWriter::create(&stem, &lanes(), RATE, array()).unwrap();
+    write(&mut writer, 0, 10);
+    writer
+        .retuned(&[145e6, 145.1e6, 145.2e6], "2026-09-28T12:00:00Z")
+        .unwrap();
+    write(&mut writer, 10, 5);
+    for lane in &mut writer.lanes {
+        std::io::Write::flush(&mut lane.data).unwrap();
+    }
+    let cut = lane_stem(&stem, 1);
+    writer.lanes[1].data = std::io::BufWriter::new(File::open(data_path(&cut)).unwrap());
+    write(&mut writer, 15, 5);
+    writer
+        .retuned(&[146e6, 146.1e6, 146.2e6], "2026-09-28T12:00:01Z")
+        .unwrap();
+    for lane in &mut writer.lanes {
+        lane.refresh();
+    }
+    fs::create_dir(crate::staged_meta_path(&cut)).unwrap();
+
+    assert!(matches!(writer.finalize(), Err(SigmfError::Io(_))));
+
+    let reader = CollectionReader::open(&stem).unwrap();
+    assert_eq!(reader.total_samples(), 15);
+    assert!(reader.retunes(), "the retune on disk was lost");
+    for lane in 0..3 {
+        let meta = read_meta(&lane_stem(&stem, lane)).unwrap();
+        assert_eq!(meta.captures.len(), 2, "lane {lane}");
+    }
+}
+
+#[test]
 fn a_gap_is_a_capture_with_a_global_index() {
     let dir = TempDir::new().unwrap();
     let stem = dir.path().join("gapped");
@@ -430,4 +465,50 @@ fn lane_stems_are_told_apart_from_other_recordings() {
         lane_of(&collection, &dir.join("sub").join("bank-lane0")),
         None
     );
+}
+
+fn crashed(stem: &Path) {
+    let mut writer = CollectionWriter::create(stem, &lanes(), RATE, array()).unwrap();
+    write(&mut writer, 0, 10);
+    for lane in &mut writer.lanes {
+        lane.refresh.due = std::time::Instant::now();
+    }
+    writer
+        .retuned(&[145e6, 145.1e6, 145.2e6], "2026-09-28T12:00:00Z")
+        .unwrap();
+    write(&mut writer, 10, 10);
+}
+
+fn later() -> SystemTime {
+    SystemTime::now() + std::time::Duration::from_secs(60)
+}
+
+#[test]
+fn a_collection_a_crash_cut_off_keeps_its_retune() {
+    let dir = TempDir::new().unwrap();
+    let stem = dir.path().join("bank");
+    crashed(&stem);
+
+    assert_eq!(recover(&stem, later()).unwrap(), Some(CutOff::Settled));
+
+    let mut reader = CollectionReader::open(&stem).unwrap();
+    assert!(reader.retunes());
+    assert!(
+        kinds(&read_all(&mut reader)).contains(&ReadChunk::Retuned(vec![145e6, 145.1e6, 145.2e6]))
+    );
+}
+
+#[test]
+fn lanes_whose_live_metas_disagree_fall_back_to_the_ones_they_share() {
+    let dir = TempDir::new().unwrap();
+    let stem = dir.path().join("bank");
+    crashed(&stem);
+    let lane = lane_stem(&stem, 1);
+    fs::copy(tmp_meta_path(&lane), MetaFile::Live.at(&lane)).unwrap();
+
+    assert_eq!(recover(&stem, later()).unwrap(), Some(CutOff::Settled));
+
+    let reader = CollectionReader::open(&stem).unwrap();
+    assert_eq!(reader.total_samples(), 20);
+    assert!(!reader.retunes());
 }

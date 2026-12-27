@@ -12,6 +12,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 num-complex = "0.4"
 serde_json = "1"
+sdrmm-aviation = { path = "../crates/aviation" }
 sdrmm-channels = { path = "../crates/channels", features = ["synth"] }
 sdrmm-media = { path = "../crates/media", features = ["fuzzing"] }
 sdrmm-decoder = { path = "../crates/decoder" }
@@ -30,6 +31,13 @@ unwrap_used = "warn"
 expect_used = "warn"
 
 [[bin]]
+name = "acars_text"
+path = "fuzz_targets/acars_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "channel_chain"
 path = "fuzz_targets/channel_chain.rs"
 test = false
@@ -39,6 +47,13 @@ bench = false
 [[bin]]
 name = "channel_settings"
 path = "fuzz_targets/channel_settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cpdlc"
+path = "fuzz_targets/cpdlc.rs"
 test = false
 doc = false
 bench = false

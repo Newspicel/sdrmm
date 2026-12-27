@@ -1,4 +1,5 @@
 use std::{
+    io,
     path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
@@ -7,9 +8,11 @@ use std::{
     },
 };
 
+use arc_swap::ArcSwapOption;
 use sdrmm_device::{Latency, Stop};
 use sdrmm_recorder::{AudioWriter, create_unique};
-use sdrmm_wire::AudioRecordingStatus;
+use sdrmm_wire::{AudioRecordingStatus, ServerEvent, StateScope};
+use tokio::sync::broadcast;
 
 use crate::{
     EngineError,
@@ -26,6 +29,8 @@ pub(crate) struct AudioRecordingShared {
     error: OnceLock<String>,
     publication_failed: AtomicBool,
     skip_silence: AtomicBool,
+    /// The file the take went on in once its first one was full.
+    part: ArcSwapOption<String>,
 }
 
 impl AudioRecordingShared {
@@ -132,7 +137,7 @@ pub(crate) fn create_tap(
 }
 
 pub(crate) fn spawn_writer(
-    writer: AudioWriter,
+    parts: Parts,
     blocks: mpsc::Receiver<PcmBlock>,
     shared: Arc<AudioRecordingShared>,
 ) -> Result<Writer, EngineError> {
@@ -141,20 +146,107 @@ pub(crate) fn spawn_writer(
         "sdrmm-audiorec",
         Latency::Ordinary,
         move |fault| failed.fail(fault),
-        move |stop| write_loop(writer, &blocks, &shared, &stop),
+        move |stop| write_loop(parts, &blocks, &shared, &stop),
     )
     .map_err(|e| EngineError::RecordingIo(format!("spawn audio recording thread: {e}")))
 }
 
+/// The files one take fills, each up to what a WAV holds. `stem` names them all, and `events`
+/// hears when the library gained one.
+pub(crate) struct Parts {
+    writer: AudioWriter,
+    stem: String,
+    events: broadcast::Sender<ServerEvent>,
+    max_frames: u64,
+}
+
+impl Parts {
+    fn new(writer: AudioWriter, stem: String, events: broadcast::Sender<ServerEvent>) -> Self {
+        Self {
+            max_frames: writer.frames_left(),
+            writer,
+            stem,
+            events,
+        }
+    }
+
+    fn write(&mut self, payload: &PcmPayload, shared: &AudioRecordingShared) -> io::Result<()> {
+        match payload {
+            PcmPayload::Samples(samples) => self.write_frames(samples, shared),
+            PcmPayload::Silence(frames) => self.write_silence(*frames, shared),
+        }
+    }
+
+    fn write_frames(&mut self, mut pcm: &[f32], shared: &AudioRecordingShared) -> io::Result<()> {
+        let channels = usize::from(self.writer.channels());
+        while !pcm.is_empty() {
+            let room = self.room(shared)?.saturating_mul(channels);
+            let (now, rest) = pcm.split_at(room.min(pcm.len()));
+            self.writer.write_frames(now)?;
+            pcm = rest;
+        }
+        Ok(())
+    }
+
+    fn write_silence(
+        &mut self,
+        mut frames: usize,
+        shared: &AudioRecordingShared,
+    ) -> io::Result<()> {
+        while frames > 0 {
+            let now = self.room(shared)?.min(frames);
+            self.writer.write_silence(now)?;
+            frames -= now;
+        }
+        Ok(())
+    }
+
+    /// The frames the current file still takes, after moving on to the next when it is full.
+    fn room(&mut self, shared: &AudioRecordingShared) -> io::Result<usize> {
+        if self.frames_left() == 0 {
+            self.roll(shared)?;
+        }
+        Ok(usize::try_from(self.frames_left()).unwrap_or(usize::MAX))
+    }
+
+    fn frames_left(&self) -> u64 {
+        self.max_frames.saturating_sub(self.writer.frames_written())
+    }
+
+    fn roll(&mut self, shared: &AudioRecordingShared) -> io::Result<()> {
+        let dir = self.writer.path().parent().unwrap_or_else(|| Path::new(""));
+        let next = open_wav(dir, &self.stem, self.writer.channels())?;
+        shared.part.store(Some(Arc::new(file_name(next.path()))));
+        std::mem::replace(&mut self.writer, next).finalize()?;
+        let _ = self.events.send(ServerEvent::StateChanged {
+            scope: StateScope::Recordings,
+        });
+        Ok(())
+    }
+}
+
+fn open_wav(dir: &Path, stem: &str, channels: u8) -> io::Result<AudioWriter> {
+    create_unique(dir, stem, |path| {
+        AudioWriter::create(path, sdrmm_decoder::AUDIO_RATE, channels)
+    })
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
 fn write_loop(
-    mut writer: AudioWriter,
+    mut parts: Parts,
     blocks: &mpsc::Receiver<PcmBlock>,
     shared: &AudioRecordingShared,
     stop: &Stop,
 ) {
     let mut next_frame: Option<u64> = None;
     while let Received::Item(block) = receive(stop, blocks, None) {
-        if block.channels != writer.channels() {
+        if block.channels != parts.writer.channels() {
             shared.fail(format!(
                 "the channel switched to {}-channel audio; a WAV cannot change layout mid-file",
                 block.channels
@@ -171,7 +263,7 @@ fn write_loop(
         {
             let missing = block.start_frame - expected;
             tracing::warn!(missing, "audio recording padding pcm lost upstream");
-            if let Err(e) = writer.write_silence(missing as usize) {
+            if let Err(e) = parts.write_silence(missing as usize, shared) {
                 shared.fail(format!("audio recording write failed: {e}"));
                 break;
             }
@@ -180,22 +272,18 @@ fn write_loop(
         if shared.skips_silence() && matches!(block.payload, PcmPayload::Silence(_)) {
             continue;
         }
-        let written = match &block.payload {
-            PcmPayload::Samples(samples) => writer.write_frames(samples),
-            PcmPayload::Silence(frames) => writer.write_silence(*frames),
-        };
-        if let Err(e) = written {
+        if let Err(e) = parts.write(&block.payload, shared) {
             shared.fail(format!("audio recording write failed: {e}"));
             break;
         }
         shared
             .frames
-            .store(writer.frames_written(), Ordering::Relaxed);
+            .store(parts.writer.frames_written(), Ordering::Relaxed);
         shared
             .bytes
-            .store(writer.bytes_written(), Ordering::Relaxed);
+            .store(parts.writer.bytes_written(), Ordering::Relaxed);
     }
-    if let Err(e) = writer.finalize() {
+    if let Err(e) = parts.writer.finalize() {
         shared.fail(format!("audio recording finalize failed: {e}"));
     }
 }
@@ -215,7 +303,13 @@ impl Take<AudioRecordingShared> {
         AudioRecordingStatus {
             node,
             fx,
-            file: self.file.clone(),
+            file: self
+                .shared
+                .part
+                .load()
+                .as_deref()
+                .unwrap_or(&self.file)
+                .clone(),
             started_at: self.started_at.clone(),
             channels,
             frames: self.shared.frames(),
@@ -233,6 +327,8 @@ pub(crate) struct WavTake {
     /// The rate its blocks arrive at, which sizes the queue.
     pub(crate) arrival_rate: f64,
     pub(crate) skip_silence: bool,
+    /// Hears when the take goes on in another file.
+    pub(crate) events: broadcast::Sender<ServerEvent>,
 }
 
 /// Creates an audio take's WAV and starts its writer.
@@ -241,31 +337,21 @@ pub(crate) fn arm(
     take: &WavTake,
 ) -> Result<ArmedTake<AudioRecorderTap, AudioRecordingShared>, EngineError> {
     let dir = ready_dir(recordings_dir.map(audio_dir).as_deref())?.to_path_buf();
-    let writer = create_writer(&dir, &take.stem, sdrmm_decoder::AUDIO_RATE, take.channels)?;
+    let writer = create_writer(&dir, &take.stem, take.channels)?;
     let path = writer.path().to_path_buf();
-    let file = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default()
-        .to_owned();
+    let file = file_name(&path);
+    let parts = Parts::new(writer, take.stem.clone(), take.events.clone());
     let (tap, blocks, shared) = create_tap(take.arrival_rate, take.skip_silence);
     let writing = shared.clone();
     let armed = Armed::writing(tap, vec![path.clone()], || {
-        spawn_writer(writer, blocks, writing)
+        spawn_writer(parts, blocks, writing)
     })?;
     Ok(ArmedTake::new(armed, path, file, take.started_at, shared))
 }
 
-pub(crate) fn create_writer(
-    dir: &Path,
-    stem: &str,
-    sample_rate: u32,
-    channels: u8,
-) -> Result<AudioWriter, EngineError> {
-    create_unique(dir, stem, |path| {
-        AudioWriter::create(path, sample_rate, channels)
-    })
-    .map_err(|e| EngineError::RecordingIo(format!("create {stem} in {}: {e}", dir.display())))
+fn create_writer(dir: &Path, stem: &str, channels: u8) -> Result<AudioWriter, EngineError> {
+    open_wav(dir, stem, channels)
+        .map_err(|e| EngineError::RecordingIo(format!("create {stem} in {}: {e}", dir.display())))
 }
 
 #[cfg(test)]
@@ -276,6 +362,46 @@ mod tests {
     use super::*;
 
     const RATE: u32 = 48_000;
+
+    fn parts(writer: AudioWriter) -> Parts {
+        let stem = writer.path().file_stem().and_then(|stem| stem.to_str());
+        let stem = stem.expect("stem").to_owned();
+        Parts::new(writer, stem, broadcast::channel(4).0)
+    }
+
+    #[test]
+    fn a_full_file_goes_on_in_the_next_without_losing_a_frame() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("night.wav");
+        let writer = AudioWriter::create(&path, RATE, 2).expect("create");
+        let mut parts = parts(writer);
+        parts.max_frames = 100;
+        let mut library = parts.events.subscribe();
+        let (tap, blocks, shared) = create_tap(48_000.0, false);
+        let mut handle = spawn_writer(parts, blocks, shared.clone()).expect("spawn");
+
+        assert!(tap.push(samples(0, 2, 150)));
+        assert!(tap.push(silence(150, 2, 120)));
+        drop(tap);
+        assert!(handle.finish());
+
+        assert_eq!(shared.error(), None);
+        assert_eq!(shared.frames(), 70);
+        assert_eq!(
+            shared.part.load().as_deref().map(String::as_str),
+            Some("night-3.wav")
+        );
+        for (file, frames) in [("night", 100), ("night-2", 100), ("night-3", 70)] {
+            let info = read_audio_info(&dir.path().join(file).with_extension("wav"));
+            assert_eq!(info.expect("info").frames, frames, "{file}");
+        }
+        assert!(matches!(
+            library.try_recv(),
+            Ok(ServerEvent::StateChanged {
+                scope: StateScope::Recordings
+            })
+        ));
+    }
 
     fn samples(start_frame: u64, channels: u8, frames: usize) -> PcmBlock {
         PcmBlock {
@@ -301,7 +427,7 @@ mod tests {
         let path = dir.path().join("rec.wav");
         let writer = AudioWriter::create(&path, RATE, 1).expect("create");
         let (tap, blocks, shared) = create_tap(48_000.0, false);
-        let mut handle = spawn_writer(writer, blocks, shared.clone()).expect("spawn");
+        let mut handle = spawn_writer(parts(writer), blocks, shared.clone()).expect("spawn");
 
         assert!(tap.push(samples(0, 1, 480)));
         assert!(tap.push(silence(480, 1, 480)));
@@ -321,7 +447,7 @@ mod tests {
         let path = dir.path().join("skip.wav");
         let writer = AudioWriter::create(&path, RATE, 1).expect("create");
         let (tap, blocks, shared) = create_tap(48_000.0, true);
-        let mut handle = spawn_writer(writer, blocks, shared.clone()).expect("spawn");
+        let mut handle = spawn_writer(parts(writer), blocks, shared.clone()).expect("spawn");
 
         assert!(tap.push(samples(0, 1, 480)));
         assert!(tap.push(silence(480, 1, 4_800)));
@@ -341,7 +467,7 @@ mod tests {
         let path = dir.path().join("layout.wav");
         let writer = AudioWriter::create(&path, RATE, 1).expect("create");
         let (tap, blocks, shared) = create_tap(48_000.0, false);
-        let mut handle = spawn_writer(writer, blocks, shared.clone()).expect("spawn");
+        let mut handle = spawn_writer(parts(writer), blocks, shared.clone()).expect("spawn");
 
         assert!(tap.push(samples(0, 1, 480)));
         assert!(tap.push(samples(480, 2, 480)));
@@ -366,7 +492,7 @@ mod tests {
         let path = dir.path().join("gap.wav");
         let writer = AudioWriter::create(&path, RATE, 1).expect("create");
         let (tap, blocks, shared) = create_tap(48_000.0, false);
-        let mut handle = spawn_writer(writer, blocks, shared.clone()).expect("spawn");
+        let mut handle = spawn_writer(parts(writer), blocks, shared.clone()).expect("spawn");
 
         assert!(tap.push(samples(0, 1, 480)));
         assert!(tap.push(samples(1_440, 1, 480)));
@@ -405,6 +531,7 @@ mod tests {
             channels: 1,
             arrival_rate: 48_000.0,
             skip_silence: false,
+            events: broadcast::channel(4).0,
         }
     }
 
@@ -437,7 +564,7 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let names: Vec<String> = (0..3)
             .map(|_| {
-                let writer = create_writer(dir.path(), "rec", RATE, 1).expect("create");
+                let writer = create_writer(dir.path(), "rec", 1).expect("create");
                 let name = writer
                     .path()
                     .file_name()

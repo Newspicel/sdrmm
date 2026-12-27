@@ -104,13 +104,50 @@ jobs:
           else
             echo "::warning::itu.int did not serve the G.726 Appendix II software, so the vector cross-check skips"
           fi
-      - name: Reference data no runner can fetch
+      - name: Fetch the SigIDWiki audio samples
+        run: |
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          fetch() {
+            variable="$1"
+            shift
+            dir="$RUNNER_TEMP/reference/$variable"
+            mkdir -p "$dir"
+            for path in "$@"; do
+              sample="$dir/${path##*/}"
+              if ! curl -fsSL --retry 3 -o "$sample" "https://www.sigidwiki.com/images/$path"; then
+                echo "::warning::sigidwiki.com did not serve $path, so the $variable cross-check skips"
+                return
+              fi
+              env -u LD_LIBRARY_PATH ffmpeg -nostdin -loglevel error -i "$sample" \
+                -ac 1 -ar 48000 -f f32le "${sample%.*}.f32"
+            done
+            echo "$variable=$dir" >> "$GITHUB_ENV"
+          }
+          fetch MPT1327_SIGID_DIR 1/19/Pitlaptop2.wav 5/55/MPT1327_423.6_1.mp3 3/3a/MPT1327_423.6_2.mp3 \
+            f/fb/MPT1327_442MHz.mp3 d/db/MPT1327_Sound.mp3
+          fetch DTMF_SIGID_DIR a/af/Dtmf.mp3 e/e9/Dtmf-genave-superfast-20-05-1646347904.mp3 \
+            f/fe/Dtmf-genave-superfast-20-20-1646347904.mp3 4/44/Motorola_Rate_250ms_1646347904.mp3 \
+            b/b1/Dtmf-whelen-40-20-461PPPP333.mp3 6/6a/Dtmf-page-normal-50-50-S00P0501P99.mp3
+          fetch EDACS_SIGID_DIR a/a8/EDACS96_Sound.mp3 3/31/EDACS_96.mp3 5/57/Edacs48.mp3
+          fetch LTR_SIGID_DIR 3/3d/Ltrtx.mp3
+      - name: Fetch the known-key voice samples
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tylerwatt12/known-key-mbe-samples
+          ref: 2e15b86e305b7a3c71d52873518e2908747f6e09
+          path: target/reference/known-key-mbe-samples
+          persist-credentials: false
+      - run: echo "KNOWN_KEY_SAMPLES=$GITHUB_WORKSPACE/target/reference/known-key-mbe-samples" >> "$GITHUB_ENV"
+      - name: Reference data this job leaves out
         run: |
           echo 'STANAG_SIGID_DIR stays unset: all 48 LIBRARY stems of crates/channels/src/stanag/tests/air.rs'
           echo 'as 9.6 kHz mono f32le <stem>.f32. Nine source URLs sit in fixtures/stanag/*.sigmf-meta;'
           echo 'sigidwiki publishes no manifest for the rest, so an operator caches the set once.'
           echo 'FT8_CORPUS stays unset: WSJT-X sample wavs, each beside its published-decode .txt. The wavs'
           echo 'ship inside WSJT-X (save/samples) and the .txt is what jt9 prints, so nothing is downloadable.'
+          echo 'HRPT_LOCAL_DIR, METOP_AHRPT_SIGID, GK2A_SIGID_DIR and WENET_CU8 stay unset: unlicensed recordings'
+          echo 'on no direct link. GOES_HRIT_DIR and GPS_L1_OPEN_SKY stay unset: gigabytes per run. Their tests'
+          echo 'skip and still count as passed; crates/test-support/src/reference_data.rs says how to get each.'
       - name: Channel reference cross-checks
         run: |
           cargo test -p sdrmm-channels --release --test integration -- --ignored --nocapture \
@@ -174,6 +211,26 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo xtask test --no-fail-fast
+
+  windows-tests:
+    name: Tests (windows)
+    needs: changed
+    if: needs.changed.outputs.changed == 'true'
+    runs-on: windows-2025
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: 3
+      SDRMM_SOAPY_LIBRARY: /nonexistent/libSoapySDR
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rust
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-nextest
+      - name: Server, recorder, plugin and driver tests
+        shell: bash
+        run: >
+          cargo nextest run --no-fail-fast
+          -p sdrmm-recorder -p sdrmm-server -p sdrmm-plugins -p 'sdrmm-device*'
 
   mobile:
     name: Mobile core (ubuntu)
@@ -498,13 +555,18 @@ jobs:
   fuzz:
     name: Fuzz ${{ matrix.target }}
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
     timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:
         target:
+          - acars_text
           - channel_chain
           - channel_settings
+          - cpdlc
           - cps_image
           - dv_voice
           - iqlink_header
@@ -519,11 +581,23 @@ jobs:
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-fuzz
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: fuzz/corpus/${{ matrix.target }}
-          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
-          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Restore corpus
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: fuzz-corpus-${{ matrix.target }}
+          CORPUS: fuzz/corpus/${{ matrix.target }}
+        run: |
+          artifacts="repos/$GITHUB_REPOSITORY/actions/artifacts"
+          newest='[.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "main"
+            and .workflow_run.head_repository_id == .workflow_run.repository_id)] | max_by(.created_at) | .id // empty'
+          id="$(gh api "$artifacts?name=$NAME&per_page=100" --jq "$newest")"
+          if [ -z "$id" ]; then
+            echo "::warning::no saved $NAME, so this run starts from the seeds"
+            exit 0
+          fi
+          gh api "$artifacts/$id/zip" > "$RUNNER_TEMP/corpus.zip"
+          mkdir -p "$CORPUS"
+          unzip -oq "$RUNNER_TEMP/corpus.zip" -d "$CORPUS"
       - name: Fuzz
         id: fuzz
         run: cargo xtask fuzz --target ${{ matrix.target }} --seconds 14400 --jobs 4
@@ -531,10 +605,12 @@ jobs:
         if: always() && steps.fuzz.outcome != 'skipped'
         run: cargo xtask fuzz --target ${{ matrix.target }} --minimize
       - if: always() && steps.fuzz.outcome != 'skipped'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: fuzz-corpus-${{ matrix.target }}
           path: fuzz/corpus/${{ matrix.target }}
-          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          overwrite: true
+          retention-days: 90
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -551,6 +627,7 @@ jobs:
       - measurements
       - array-realtime
       - macos-tests
+      - windows-tests
       - mobile
       - nix
       - desktop

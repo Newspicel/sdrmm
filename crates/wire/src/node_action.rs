@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use utoipa::ToSchema;
 
 use crate::{
-    ControlAck, HuntAction, NetworkExportAction, NetworkExportStatus, NoticeWire, PlaybackRequest,
-    PlaybackStatus, ScanAction,
+    ControlAck, DecodedRecord, HuntAction, NetworkExportAction, NetworkExportStatus, NoticeWire,
+    PlaybackRequest, PlaybackStatus, ScanAction,
     transmit::{EncoderMessage, TransmitAction, TransmitStatus},
 };
 
@@ -23,6 +24,8 @@ pub enum NodeAction {
     Transmit(TransmitAction),
     TransmitArray(crate::transmit_array::TransmitArrayAction),
     Send(EncoderMessage),
+    /// Fills an encoder's message with the reply to a decode on its events wire. Sends nothing.
+    Answer(Box<DecodedRecord>),
     /// One of the actions a processor declares.
     Processor(crate::processor::view::ProcessorAction),
     Spectrometer(crate::spectrometer::SpectrometerAction),
@@ -43,6 +46,12 @@ pub enum NodeActed {
     Disarmed,
     Calibrating,
     Sent,
+    /// The filled message, None once nothing is left to send.
+    Answered {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(value_type = Option<std::collections::BTreeMap<String, Value>>)]
+        message: Option<Value>,
+    },
     Processed,
     /// The node did it and tells the rest in its status.
     Done,
@@ -76,5 +85,42 @@ mod tests {
         );
         let tuned = serde_json::to_value(NodeActed::Tuned).expect("json");
         assert_eq!(tuned, serde_json::json!({"result": "tuned"}));
+    }
+
+    #[test]
+    fn an_answer_carries_the_decode_out_and_the_filled_message_back() {
+        let record = serde_json::json!({
+            "device_set": 1, "channel": 2, "at": "2026-11-07T15:00:00Z", "freq_hz": 14_074_000.0,
+            "event": {"kind": "probe", "data": {"text": "CQ K1ABC FN42"}},
+        });
+        let action: NodeAction =
+            serde_json::from_value(serde_json::json!({"action": "answer", "with": record}))
+                .expect("parsed");
+        let NodeAction::Answer(heard) = &action else {
+            panic!("an answer, got {action:?}");
+        };
+        assert_eq!(heard.event.kind.as_str(), "probe");
+        assert_eq!(
+            serde_json::to_value(&action).expect("json"),
+            serde_json::json!({"action": "answer", "with": record})
+        );
+        for (message, with) in [
+            (
+                Some(serde_json::json!({"text": "K1ABC W9XYZ EN37"})),
+                serde_json::json!({"message": {"text": "K1ABC W9XYZ EN37"}}),
+            ),
+            (None, serde_json::json!({})),
+        ] {
+            let acted = NodeActed::Answered { message };
+            let json = serde_json::to_value(&acted).expect("json");
+            assert_eq!(
+                json,
+                serde_json::json!({"result": "answered", "with": with})
+            );
+            assert_eq!(
+                serde_json::from_value::<NodeActed>(json).expect("acted"),
+                acted
+            );
+        }
     }
 }

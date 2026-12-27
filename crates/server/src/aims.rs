@@ -72,9 +72,12 @@ impl AimHub {
         };
         let mut targets = locked(&self.targets);
         for sink in &record.sinks {
-            if let Some(NodeBody::Aim(aim)) = graph.node(sink).map(|node| &node.body)
-                && let Some(target) = target_of(&aim.settings, view, now)
-            {
+            let Some(NodeBody::Aim(aim)) = graph.node(sink).map(|node| &node.body) else {
+                continue;
+            };
+            if view.gone {
+                targets.retain(|node, target| node != sink || target.entity != view.entity);
+            } else if let Some(target) = target_of(&aim.settings, view, now) {
                 targets.insert(sink.clone(), target);
             }
         }

@@ -29,7 +29,7 @@ Subcommand: `sdrmm phone [--name <label>] [--db <path>] [--plain]` prints a pair
 
 Set `SDRMM_TOKEN` or let a network bind generate `access-token` beside `sdrmm.db`. API callers pass `Authorization: Bearer <token>` (WS and downloads also accept `?token=...`). Open servers (`--no-auth`) reject unknown `Host` headers (only IPs, `localhost`, `--tls-name`, and `<host>.local` pass).
 
-Every route requires a token or [signed-in session](sign-in.md) except the UI shell, `/api/auth/*`, `/api/status`, `/api/about`, `/api/openapi.json`, and `/api/docs`.
+Every route requires a token or [signed-in session](sign-in.md) except the UI shell, `/api/auth/*`, `/api/status`, `/api/about`, `/api/openapi.json`, `/api/docs`, and, over HTTPS only, `/api/phones/pair`.
 
 ## HTTPS and WebTransport
 

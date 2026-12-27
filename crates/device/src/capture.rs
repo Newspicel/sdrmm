@@ -58,6 +58,11 @@ pub trait CaptureRadio: Send + Sync + 'static {
 
     fn arm(&self) -> Result<Self::Stream, DeviceError>;
 
+    /// Arms again from the capture thread. A radio that dials gives up once `running` clears.
+    fn rearm(&self, _running: &AtomicBool) -> Result<Self::Stream, DeviceError> {
+        self.arm()
+    }
+
     fn disarm(&self) {}
 
     /// The rate the radio streams at now, for a radio whose rate can change while it streams.
@@ -431,8 +436,9 @@ fn rearm<R: CaptureRadio>(
         if !running.load(Ordering::Acquire) {
             return None;
         }
-        let refused = match radio.arm() {
+        let refused = match radio.rearm(running) {
             Ok(fresh) => return Some(fresh),
+            Err(_) if !running.load(Ordering::Acquire) => return None,
             Err(error @ (DeviceError::Disconnected(_) | DeviceError::Refused(_))) => {
                 sink.fail(error);
                 return None;

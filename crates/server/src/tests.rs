@@ -25,6 +25,7 @@ mod auth_mcp;
 mod calls;
 mod catalog;
 mod channel_capture;
+mod contacts;
 mod contracts;
 mod cps;
 mod decoderlog;

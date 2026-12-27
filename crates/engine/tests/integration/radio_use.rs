@@ -127,6 +127,29 @@ fn a_radio_set_to_send_runs_no_receiver_until_it_is_told_to() {
 }
 
 #[test]
+fn an_armed_transmitter_stays_armed_as_receiving_starts_and_stops() {
+    let engine = engine();
+    let ds = engine
+        .open_device_set(HALF_DUPLEX, RadioUse::Send)
+        .expect("radio");
+    let channel = listener(&engine, ds);
+    engine
+        .arm_transmitter(ds, &nfm_request(&engine))
+        .expect("armed");
+
+    engine.set_radio_use(ds, RadioUse::Both).expect("both");
+    let both = set(&engine, ds);
+    assert_eq!(both.activity, RadioActivity::Receiving, "{:?}", both.error);
+    assert!(both.transmit.is_some(), "it was disarmed");
+    assert!(hears(&engine, ds, channel));
+
+    engine.set_radio_use(ds, RadioUse::Send).expect("send");
+    let send = set(&engine, ds);
+    assert_eq!(send.activity, RadioActivity::Idle, "{:?}", send.error);
+    assert!(send.transmit.is_some(), "it was disarmed");
+}
+
+#[test]
 fn a_receive_only_radio_stays_receive_only() {
     let engine = engine();
     let ds = engine

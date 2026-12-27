@@ -12,7 +12,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Open `https://<host>:8080`. Read the generated token with `docker compose exec sdrmm cat /data/access-token`. Back up the `sdrmm-data` volume (`/data`). Images: `ghcr.io/newspicel/sdrmm` (`:latest`, `:<major>.<minor>`, `:nightly`).
+Open `https://<host>:8080`. Read the generated token with `docker compose exec sdrmm cat /data/access-token`. Back up the `sdrmm-data` volume (`/data`). [Plugins](../develop/plugins.md) go in `/data/plugins`. Images: `ghcr.io/newspicel/sdrmm` (`:latest`, `:<major>.<minor>`, `:nightly`).
 
 - **Token and tunnel:** set `SDRMM_TOKEN=...` (and `SDRMM_NO_TLS=1` behind a [tunnel](tunnels.md)) in `.env`.
 - **TLS and WebTransport:** pass `--tls-name <host>` or mount PEM certs readable by UID `10001`; publish `8080:8080/udp` for WebTransport.

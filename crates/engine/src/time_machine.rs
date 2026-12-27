@@ -36,6 +36,7 @@ enum FeedFault {
     Overflow = 1,
     MarkOverflow = 2,
     KeeperStopped = 3,
+    Lost = 4,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -118,6 +119,13 @@ impl TimeMachineShared {
 
     pub(crate) fn fail(&self, message: String) {
         self.error.store(Some(Arc::new(message)));
+    }
+
+    /// As [`Self::fail`], for a history that ends here: the tap that feeds it stops too.
+    pub(crate) fn lose(&self, message: String) {
+        self.fail(message);
+        self.feed_fault
+            .store(FeedFault::Lost as u8, Ordering::Release);
     }
 
     /// A faulted feed takes no samples from any later tap, so the keeper stops waiting for one.
@@ -1095,6 +1103,20 @@ mod tests {
         assert!(tap.push_on(&ramp(0, 48_000), 100e6));
         settle(&handle, 48_000);
         let asked = jiff::Timestamp::now();
+        let fix = PositionFix {
+            latitude: 52.52,
+            longitude: 13.405,
+            altitude_m: None,
+            accuracy_m: None,
+            speed_mps: None,
+            track_deg: None,
+            time: "2026-08-14T12:00:00Z".to_owned(),
+            time_synced: false,
+            attitude: sdrmm_wire::Attitude::default(),
+        };
+        control
+            .send(TimeMachineCommand::Position(Some(Box::new(fix))))
+            .expect("position");
         let writer = SigmfWriter::create(&stem, RATE, 100e6, "test").expect("writer");
         control
             .send(TimeMachineCommand::Capture(Box::new(writer)))
@@ -1105,6 +1127,7 @@ mod tests {
         keeper.finish();
 
         let reader = SigmfReader::open(&stem).expect("read back");
+        assert!(reader.meta().captures[0].geolocation.is_some());
         let stamp: jiff::Timestamp = reader.meta().captures[0]
             .datetime
             .as_deref()

@@ -285,6 +285,63 @@ fn snapshot_lists_virtual_lanes_and_held_lanes() {
     engine.remove_device_set(ds).expect("closes");
 }
 
+/// Runs `edit` while the radio's driver is busy, and checks that the engine serves others.
+fn edited_beside_a_busy_radio(
+    engine: &Arc<Engine>,
+    ds: u32,
+    what: &str,
+    edit: impl FnOnce() + Send,
+) {
+    let runtime = engine.lock().device_sets[&ds].runtime.clone();
+    let busy = runtime.lock();
+    std::thread::scope(|scope| {
+        let editing = scope.spawn(edit);
+        std::thread::sleep(Duration::from_millis(100));
+        let served = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            engine.inner.try_lock().is_ok()
+        });
+        drop(busy);
+        editing.join().expect("the edit ends");
+        assert!(served, "{what} held up every radio");
+    });
+}
+
+#[test]
+fn an_array_edit_never_holds_the_engine_while_a_radio_is_busy() {
+    let (engine, ds) = bench();
+    let format = LaneFormat {
+        center_hz: 433.92e6,
+        sample_rate: 240_000.0,
+        capacity: 4_096,
+    };
+    edited_beside_a_busy_radio(&engine, ds, "opening a lane", || {
+        engine
+            .open_lane(ds, None, "beam", "beam", format)
+            .expect("a lane output opens");
+    });
+    let moved = LaneFormat {
+        center_hz: 434.0e6,
+        ..format
+    };
+    edited_beside_a_busy_radio(&engine, ds, "moving a lane", || {
+        engine.move_lane(ds, 5, moved);
+    });
+    let lane = engine.snapshot().device_sets[0].virtual_lanes[0].clone();
+    assert_eq!((lane.stream, lane.center_hz), (5, 434.0e6));
+    edited_beside_a_busy_radio(&engine, ds, "closing a lane", || {
+        engine.close_lane(ds, 5);
+    });
+    assert!(engine.snapshot().device_sets[0].virtual_lanes.is_empty());
+    edited_beside_a_busy_radio(&engine, ds, "starting an array", || {
+        engine
+            .apply_array(kraken_spec(ds))
+            .expect("the array starts");
+    });
+    engine.remove_array(ARRAY).expect("the array stops");
+    engine.remove_device_set(ds).expect("closes");
+}
+
 #[test]
 fn a_pose_without_a_yaw_rate_takes_one_from_its_headings() {
     let mut track = PoseTrack::default();
@@ -1077,6 +1134,75 @@ fn a_transmitter_fed_from_a_lane_output_waits_out_a_replug_of_the_anchor() {
 
 #[cfg(feature = "probe")]
 #[test]
+fn a_rebuilt_processor_keeps_the_transmitters_its_lane_feeds() {
+    use crate::transmit::{TransmitRequest, TransmitSource};
+
+    const SENT_HZ: f64 = 446_000_000.0;
+    let (engine, ds) = bench();
+    engine
+        .apply_array(kraken_spec(ds))
+        .expect("the array starts");
+    let spec = ProcessorSpec {
+        params: probe_params(1),
+        lane_ports: vec!["out".to_owned()],
+        ..probe_spec("probe-refeed")
+    };
+    engine.apply_processor(&spec).expect("the probe starts");
+    let lane = engine.snapshot().device_sets[0].virtual_lanes[0].clone();
+    let channel = engine
+        .add_channel(ds, lane.stream, nfm_at(lane.center_hz))
+        .expect("a channel on the lane output");
+    let fed_by_lane = TransmitSource::Lane {
+        device_set: ds,
+        stream: lane.stream,
+    };
+    let fed_by_channel = TransmitSource::Channel {
+        device_set: ds,
+        channel,
+    };
+    let senders = [
+        ("virtual:halfduplex", SENT_HZ, fed_by_lane),
+        ("virtual:transceiver", SENT_HZ - 200_000.0, fed_by_channel),
+    ];
+    let radios = senders.map(|(id, center_hz, source)| {
+        let radio = engine.create_device_set(id).expect("a radio to send from");
+        let tuned = DeviceSettings {
+            center_hz: Some(center_hz),
+            tuning: Some(sdrmm_wire::Tuning::Manual),
+            ..DeviceSettings::default()
+        };
+        engine.patch_device(radio, tuned).expect("tuned");
+        let request = TransmitRequest {
+            lanes: vec![0],
+            array: None,
+            node: format!("tx-{radio}"),
+            source,
+            settings: sdrmm_wire::TransmitSettings {
+                frequency_hz: Some(SENT_HZ),
+                ..sdrmm_wire::TransmitSettings::default()
+            },
+        };
+        engine.arm_transmitter(radio, &request).expect("armed");
+        radio
+    });
+    for radio in radios {
+        sends_on(&engine, radio, "before the rebuild");
+    }
+    for _ in 0..3 {
+        engine.reinstall_all(ARRAY, |_| true);
+        for radio in radios {
+            sends_on(&engine, radio, "after the rebuild");
+        }
+    }
+    for radio in radios {
+        engine.remove_device_set(radio).expect("closes");
+    }
+    engine.remove_array(ARRAY).expect("the array stops");
+    engine.remove_device_set(ds).expect("closes");
+}
+
+#[cfg(feature = "probe")]
+#[test]
 fn a_hunt_on_a_lane_output_waits_out_a_replug_of_the_anchor() {
     let (engine, ds) = bench();
     engine
@@ -1611,6 +1737,17 @@ fn removing_an_array_during_a_noise_burst_switches_the_source_off() {
 }
 
 #[test]
+fn a_radio_that_went_down_counts_as_switched_off() {
+    let (engine, ds) = bench();
+    assert!(engine.switch_array_noise(ARRAY, ds, false).is_ok());
+    engine.mark_device_fault(ds, sdrmm_device::DeviceError::Io("unplugged".to_owned()));
+    engine
+        .switch_array_noise(ARRAY, ds, false)
+        .expect("nothing is left to switch off");
+    assert!(engine.switch_array_noise(ARRAY, ds, true).is_err());
+}
+
+#[test]
 fn an_auto_gain_step_keeps_the_operators_center_and_waits_its_turn() {
     let (engine, ds) = bench();
     let spec = ArraySpec {
@@ -1659,6 +1796,46 @@ fn an_auto_gain_step_keeps_the_operators_center_and_waits_its_turn() {
         .step_array_gain(ARRAY, 10.0)
         .expect("a late step is dropped");
     assert_eq!(engine.array_statuses()[0].gain_db, Some(30.0));
+    engine.remove_array(ARRAY).expect("the array stops");
+    engine.remove_device_set(ds).expect("closes");
+}
+
+#[test]
+fn a_returning_radio_takes_the_gain_auto_moved_to_while_it_was_gone() {
+    let (engine, ds) = bench();
+    let spec = ArraySpec {
+        tune: Some(ArrayTune {
+            trim_db: Vec::new(),
+            center_hz: 433.92e6,
+            gain: ArrayGain::Auto,
+        }),
+        ..kraken_spec(ds)
+    };
+    engine.apply_array(spec).expect("the array starts");
+    engine.step_array_gain(ARRAY, 20.0).expect("a gain step");
+    engine.mark_device_fault(ds, sdrmm_device::DeviceError::Io("pulled".to_owned()));
+    engine.lock().arrays[ARRAY].board.control().gain_db = Some(30.0);
+    engine.reconnect(ds);
+    let gain = held_lane_gain(&engine, ds, 0).expect("a gain");
+    assert!((gain - 30.0).abs() < 1.0, "{gain}");
+    assert_eq!(engine.array_statuses()[0].gain, ArrayGain::Auto);
+    engine.remove_array(ARRAY).expect("the array stops");
+    engine.remove_device_set(ds).expect("closes");
+}
+
+#[test]
+fn a_clock_drift_can_be_cleared_with_cal_off() {
+    let (engine, ds) = bench();
+    let mut spec = kraken_spec(ds);
+    spec.settings.cal.source = ArrayCalSource::Off;
+    engine.apply_array(spec).expect("the array starts");
+    assert_eq!(refusal(engine.calibrate_array(ARRAY)), CAL_OFF);
+    engine
+        .clock_drift(ARRAY, Some(2.0))
+        .expect("drift reaches the tier");
+    engine
+        .calibrate_array(ARRAY)
+        .expect("the array searches again");
     engine.remove_array(ARRAY).expect("the array stops");
     engine.remove_device_set(ds).expect("closes");
 }

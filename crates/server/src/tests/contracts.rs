@@ -20,17 +20,20 @@ const WALKERS: [&str; 10] = [
     ".position_source(",
 ];
 
-const KIND_MATCHES: [&str; 10] = [
+const KIND_MATCHES: [&str; 13] = [
     "bearing_fix.rs",
     "calls/bindings.rs",
     "calls/tracker.rs",
     "df_fusion/worker.rs",
+    "event_output/adif.rs",
     "event_output/tunnel.rs",
+    "exchanges.rs",
     "fusion_routes.rs",
     "monitor.rs",
     "satellites.rs",
     "sky_maps.rs",
     "spectrometers.rs",
+    "store.rs",
 ];
 
 const MIGRATIONS: &str = "store/steps/";

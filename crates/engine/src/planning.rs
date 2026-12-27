@@ -394,21 +394,21 @@ pub(crate) fn best_center_in(
     (channels, sent): (&[ChannelInfo], Option<Span>),
     (current_hz, rate): (f64, f64),
 ) -> Option<f64> {
-    let spans: Vec<Span> = channels
+    let (channels, mut spans): (Vec<ChannelInfo>, Vec<Span>) = channels
         .iter()
-        .filter_map(|channel| feasible_span(channel, rate))
-        .chain(sent)
-        .collect();
+        .filter_map(|channel| Some((channel.clone(), feasible_span(channel, rate)?)))
+        .unzip();
+    spans.extend(sent);
     if spans.is_empty() {
         return None;
     }
-    let keep_outs = keep_outs(channels);
+    let keep_outs = keep_outs(&channels);
     let rank = |center_hz: f64| {
         let clear = artifact_is_clear(
             capabilities,
             settings,
             (stream, center_hz),
-            channels,
+            &channels,
             &keep_outs,
         );
         let stays = (center_hz - current_hz).abs() <= SPAN_EPSILON_HZ;
@@ -416,7 +416,7 @@ pub(crate) fn best_center_in(
         let room = if clear {
             0.0
         } else {
-            nearest_carrier_hz(channels, center_hz).min(margin)
+            nearest_carrier_hz(&channels, center_hz).min(margin)
         };
         (
             covered_count(&spans, center_hz),
@@ -426,7 +426,7 @@ pub(crate) fn best_center_in(
             margin,
         )
     };
-    candidate_centers(&spans, channels, &keep_outs, current_hz)
+    candidate_centers(&spans, &channels, &keep_outs, current_hz)
         .into_iter()
         .chain(
             capabilities

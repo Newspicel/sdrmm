@@ -646,6 +646,33 @@ fn a_record_its_station_let_through_survives_a_rewire() {
     assert_eq!(bench.feed("readout").records.len(), 2);
 }
 
+#[test]
+fn an_encoder_with_decodes_wired_in_is_watchable() {
+    let bench = Bench::over(PatchGraph {
+        nodes: vec![
+            channel("ft8", "ft8"),
+            node(
+                "enc",
+                NodeBody::Encoder(sdrmm_wire::EncoderNode {
+                    encoder_type: "ft8".to_owned(),
+                    ..sdrmm_wire::EncoderNode::default()
+                }),
+            ),
+        ],
+        edges: vec![events("ft8", "enc")],
+    });
+    assert!(bench.hub.subscribe("enc").is_some());
+    let message = serde_json::json!({
+        "text": "CQ W9XYZ EN37", "snr_db": -7.0, "audio_hz": 1_200.0, "time_offset_s": 0.1,
+        "hard_errors": 0,
+    });
+    bench.send(from(
+        "ft8",
+        DecoderEvent::tagged(sdrmm_wire::EventKind::named("ft8"), &message),
+    ));
+    assert_eq!(bench.feed("enc").records.len(), 1);
+}
+
 fn picture(sinks: &[&str]) -> CapturedImage {
     CapturedImage {
         id: 3,

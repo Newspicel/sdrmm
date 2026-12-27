@@ -379,6 +379,14 @@ describe("the rack", () => {
     expect(pin(rack, "scope")).toBe(rack);
   });
 
+  it("shrinks a pin into the room left and returns a full rack as it is", () => {
+    const four = ["a", "b", "c", "d"].reduce(pin, { slots: [] });
+    expect(pin(four, "e")).toBe(four);
+
+    const gap = placeSlot(four, "d", { x: 6, y: 6, w: 6, h: 2 });
+    expect(pin(gap, "e").slots?.at(-1)).toEqual({ node: "e", x: 6, y: 4, w: 6, h: 2 });
+  });
+
   it("refuses a placement that overlaps or leaves the grid", () => {
     const rack = pin(pin({ slots: [] }, "a"), "b");
     expect(placeSlot(rack, "b", { x: 0, y: 0, w: 6, h: 4 })).toBe(rack);

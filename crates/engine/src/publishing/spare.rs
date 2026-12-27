@@ -1,13 +1,19 @@
 //! A decoder built ahead on the publisher thread, so the DSP thread swaps decoders, after a crash
 //! or a retune, without building or dropping one itself.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use rtrb::{Consumer, Producer, RingBuffer};
 use sdrmm_decoder::{Channel, ChannelError};
+
+/// How long a frequency no decoder would build at is left alone.
+const REBUILD_PAUSE: Duration = Duration::from_secs(1);
 
 /// Builds a decoder for the frequency it is given.
 pub(crate) type Make = Box<dyn FnMut(f64) -> Result<Box<dyn Channel>, ChannelError> + Send>;
@@ -33,7 +39,19 @@ pub(crate) struct SpareMaker {
     ready: Producer<Built>,
     retired: Consumer<Box<dyn Channel>>,
     due: bool,
-    failing: bool,
+    failed: Option<Failed>,
+}
+
+/// The last build that failed.
+struct Failed {
+    frequency_bits: u64,
+    at: Instant,
+}
+
+impl Failed {
+    fn holds_off(&self, frequency_bits: u64) -> bool {
+        self.frequency_bits == frequency_bits && self.at.elapsed() < REBUILD_PAUSE
+    }
 }
 
 /// A spare built now for `frequency_hz`, and the maker that builds each one after it.
@@ -65,7 +83,7 @@ pub(crate) fn spare(
         ready: fresh,
         retired: old,
         due: false,
-        failing: false,
+        failed: None,
     };
     Ok((spare, maker))
 }
@@ -133,16 +151,26 @@ impl SpareMaker {
             return;
         }
         let frequency_bits = self.tuning.load(Ordering::Relaxed);
+        if self
+            .failed
+            .as_ref()
+            .is_some_and(|failed| failed.holds_off(frequency_bits))
+        {
+            return;
+        }
         match (self.make)(f64::from_bits(frequency_bits)) {
             Ok(rx) => {
-                self.failing = false;
+                self.failed = None;
                 self.due = self.ready.push(Built { rx, frequency_bits }).is_err();
             }
             Err(error) => {
-                if !self.failing {
+                if self.failed.is_none() {
                     tracing::error!(%error, "a spare decoder failed to build");
                 }
-                self.failing = true;
+                self.failed = Some(Failed {
+                    frequency_bits,
+                    at: Instant::now(),
+                });
             }
         }
     }

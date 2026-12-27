@@ -603,6 +603,38 @@ fn spaced_pos(text: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(char::is_whitespace))
 }
 
+/// A coordinate with a sign or point among its digits, 60 or more minutes, or off the globe:
+/// xng reads a position out of it, we read none.
+fn damaged_coordinate(text: &str) -> bool {
+    text.split([',', '/']).any(|part| {
+        let part = part.strip_prefix("POS").unwrap_or(part);
+        let part = part.strip_prefix("PS").unwrap_or(part).trim();
+        let numbers: Vec<&str> = part
+            .split_inclusive(['N', 'S', 'E', 'W'])
+            .skip(1)
+            .map(|field| field.trim_end_matches(['N', 'S', 'E', 'W', ' ']))
+            .collect();
+        part.starts_with(['N', 'S', 'E', 'W']) && !numbers.iter().zip([90.0, 180.0]).all(sound)
+    })
+}
+
+/// `43312`, `5043.5` or `123174`: degrees below `most`, then minutes and their tenths.
+fn sound((&number, most): (&&str, f64)) -> bool {
+    let (whole, tenths) = number.split_once('.').unwrap_or((number, ""));
+    let digits = whole
+        .bytes()
+        .chain(tenths.bytes())
+        .all(|c| c.is_ascii_digit());
+    let degrees = if most > 90.0 { 3 } else { 2 };
+    let minutes = whole.get(degrees..degrees + 2).unwrap_or("0");
+    digits
+        && whole
+            .get(..degrees)
+            .and_then(|d| d.parse().ok())
+            .is_some_and(|d: f64| d < most)
+        && minutes.parse().is_ok_and(|m: f64| m < 60.0)
+}
+
 /// xng's answer, or `None` where xng panics (it slices some texts inside a character).
 fn xng<T>(read: impl FnOnce() -> T + std::panic::UnwindSafe) -> Option<T> {
     std::panic::catch_unwind(read).ok()
@@ -617,6 +649,7 @@ fn assert_same(label: &str, text: &str) {
     if let Some(theirs) =
         xng(|| xng_acars::position::decode(label, text).map(|p| (p.latitude, p.longitude)))
         && !spaced_pos(text)
+        && (ours == theirs || !damaged_coordinate(text))
     {
         assert_eq!(ours, theirs, "position {label} {text:?}");
     }

@@ -5,7 +5,21 @@ use syn::Item;
 use super::{root, sources};
 
 const WORKFLOWS: &str = ".github/workflows";
+const CI: &str = ".github/workflows/ci.yml";
 const NIGHTLY: &str = ".github/workflows/nightly.yml";
+const RUST_ACTION: &str = ".github/actions/rust/action.yml";
+const REFERENCE_DATA: &str = "crates/test-support/src/reference_data.rs";
+const NEXTEST: &str = ".config/nextest.toml";
+/// What a test that compares wall-clock time with a budget has in its name, so that nextest runs
+/// it alone.
+const TIMED: [&str; 4] = [
+    "_ahead_of_the_channel_rate",
+    "_ahead_of_realtime",
+    "_ahead_of_the_audio_rate",
+    "bounded_cost",
+];
+const TIMED_FILTER: &str =
+    "test(/_ahead_of_(the_channel_rate|realtime|the_audio_rate)|bounded_cost/)";
 const RUNNERS: [&str; 2] = ["cargo test ", "cargo nextest run "];
 const VALUE_FLAGS: [&str; 5] = [
     "--features",
@@ -283,10 +297,193 @@ fn every_test_a_workflow_or_the_docs_name_exists() {
 #[test]
 fn every_test_the_nextest_config_names_exists() {
     let root = root();
-    let rules = nextest_rules(&read(&root.join(".config/nextest.toml")));
+    let rules = nextest_rules(&read(&root.join(NEXTEST)));
     assert!(!rules.is_empty());
     for rule in rules {
         assert_eq!(rule.stale(&root), Vec::<String>::new());
+    }
+}
+
+/// One function of a source file as text: its attributes, its name and what follows up to the
+/// next function.
+struct Function<'a> {
+    attributes: Vec<&'a str>,
+    name: &'a str,
+    body: String,
+}
+
+impl Function<'_> {
+    fn has(&self, attribute: &str) -> bool {
+        self.attributes
+            .iter()
+            .any(|line| line.starts_with(attribute))
+    }
+
+    fn calls(&self, name: &str) -> bool {
+        self.body.match_indices(name).any(|(at, _)| {
+            let before = self.body[..at].chars().next_back();
+            self.body[at + name.len()..].starts_with('(')
+                && !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+        })
+    }
+}
+
+fn functions(source: &str) -> Vec<Function<'_>> {
+    let mut found: Vec<Function<'_>> = Vec::new();
+    let mut attributes = Vec::new();
+    for line in source.lines().map(str::trim) {
+        if line.starts_with("#[") {
+            attributes.push(line);
+            continue;
+        }
+        let signature = line.trim_start_matches("pub ").strip_prefix("fn ");
+        if let Some((name, _)) = signature.and_then(|rest| rest.split_once(['(', '<'])) {
+            found.push(Function {
+                attributes: std::mem::take(&mut attributes),
+                name,
+                body: String::new(),
+            });
+            continue;
+        }
+        if line.starts_with("///") {
+            continue;
+        }
+        attributes.clear();
+        if let Some(function) = found.last_mut() {
+            function.body.push_str(line);
+            function.body.push('\n');
+        }
+    }
+    found
+}
+
+/// The tests of one file that read reference data, themselves or through a helper beside them,
+/// and are not ignored.
+fn ungated(source: &str) -> Vec<String> {
+    let functions = functions(source);
+    let mut readers: Vec<&str> = functions
+        .iter()
+        .filter(|function| function.body.contains("reference_data::"))
+        .map(|function| function.name)
+        .collect();
+    loop {
+        let more: Vec<&str> = functions
+            .iter()
+            .filter(|function| !readers.contains(&function.name))
+            .filter(|function| readers.iter().any(|reader| function.calls(reader)))
+            .map(|function| function.name)
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        readers.extend(more);
+    }
+    functions
+        .iter()
+        .filter(|function| readers.contains(&function.name))
+        .filter(|function| function.has("#[test]") && !function.has("#[ignore"))
+        .map(|function| function.name.to_owned())
+        .collect()
+}
+
+#[test]
+fn a_test_that_needs_reference_data_is_ignored() {
+    let helper = "fn read() {\n    reference_data::x();\n}\n#[test]\nfn a() {\n    read();\n}\n";
+    assert_eq!(ungated(helper), ["a"]);
+    let root = root();
+    let mut found = Vec::new();
+    for file in sources::files(&root.join("crates"), &["rs"]).expect("sources") {
+        let source = read(&file);
+        if source.contains("reference_data::") {
+            for test in ungated(&source) {
+                found.push(format!("{}: {test}", file.display()));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "passes without its data:\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn nightly_fetches_or_names_every_reference_data_set() {
+    let root = root();
+    let source = read(&root.join(REFERENCE_DATA));
+    let nightly = read(&root.join(NIGHTLY));
+    let variables: Vec<&str> = source
+        .split('"')
+        .filter(|text| text.contains('_'))
+        .filter(|text| {
+            text.chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        })
+        .collect();
+    assert!(variables.contains(&"KNOWN_KEY_SAMPLES"));
+    for variable in variables {
+        assert!(nightly.contains(variable), "nightly leaves out {variable}");
+    }
+}
+
+#[test]
+fn a_test_against_the_clock_runs_alone() {
+    let root = root();
+    assert!(read(&root.join(NEXTEST)).contains(TIMED_FILTER));
+    let mut shared = Vec::new();
+    for file in sources::files(&root.join("crates"), &["rs"]).expect("sources") {
+        for function in functions(&read(&file)) {
+            if function.has("#[test]")
+                && function.calls("realtime_budget")
+                && !TIMED.iter().any(|name| function.name.contains(name))
+            {
+                shared.push(format!("{}: {}", file.display(), function.name));
+            }
+        }
+    }
+    assert!(
+        shared.is_empty(),
+        "timed beside others:\n{}",
+        shared.join("\n")
+    );
+}
+
+#[test]
+fn a_failed_run_saves_no_partial_cache() {
+    assert!(read(&root().join(RUST_ACTION)).contains("cache-on-failure: false"));
+}
+
+#[test]
+fn fuzz_corpora_outlive_the_actions_cache() {
+    let nightly = read(&root().join(NIGHTLY));
+    let jobs = jobs(&nightly);
+    let (_, fuzz) = jobs
+        .iter()
+        .find(|(name, _)| *name == "fuzz")
+        .expect("a fuzz job");
+    assert!(!fuzz.iter().any(|line| line.contains("actions/cache")));
+    let corpus = "name: fuzz-corpus-${{ matrix.target }}";
+    assert!(fuzz.contains(&corpus));
+    assert!(fuzz.contains(&"retention-days: 90"));
+}
+
+#[test]
+fn a_shard_waits_only_for_its_own_architecture() {
+    let ci = read(&root().join(CI));
+    let jobs = jobs(&ci);
+    for (test, build, label) in [
+        ("test", "test-build", "label: [ubuntu]"),
+        ("test-arm64", "test-build-arm64", "label: [ubuntu-arm64]"),
+    ] {
+        let lines = |wanted: &str| {
+            let (_, lines) = jobs
+                .iter()
+                .find(|(name, _)| *name == wanted)
+                .unwrap_or_else(|| panic!("no {wanted} job"));
+            lines
+        };
+        assert!(lines(test).contains(&format!("needs: {build}").as_str()));
+        assert!(lines(test).contains(&label) && lines(build).contains(&label));
     }
 }
 

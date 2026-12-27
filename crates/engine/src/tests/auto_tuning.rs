@@ -480,6 +480,29 @@ async fn switching_one_lane_to_auto_leaves_the_others_alone() {
 }
 
 #[test]
+fn a_decoder_wider_than_the_window_does_not_park_the_centre_on_another() {
+    let wide = ChannelInfo {
+        settings: ChannelSettings {
+            frequency_hz: 200e6,
+            ..sdrmm_decoder::default_settings("dab").expect("dab")
+        },
+        ..parked(1, 0.0)
+    };
+    let narrow = parked(2, 0.0);
+    let settings = DeviceSettings {
+        sample_rate: Some(1_024_000.0),
+        ..tuned(150e6)
+    };
+    let center_hz = settled(&managed_caps(), &settings, &[wide, narrow.clone()]);
+    let offset_hz = (center_hz - narrow.settings.frequency_hz).abs();
+    assert!(offset_hz < 512_000.0, "{center_hz} does not cover it");
+    assert!(
+        clears(&managed_caps(), &tuned(center_hz), &[narrow]),
+        "the centre sits on the narrow decoder at {center_hz}"
+    );
+}
+
+#[test]
 fn a_decoder_wider_than_the_window_names_the_width_it_needs() {
     let capabilities = Capabilities {
         sample_rates: vec![250_000.0, 2_400_000.0],

@@ -5,7 +5,7 @@ use ffmpeg_the_third::{
     util::format::{Pixel, Sample, sample::Type},
 };
 
-use super::{Codec, Payload};
+use super::{Codec, Payload, resampler::Resampler};
 use sdrmm_codec::mp2::{FRAME_SAMPLES, Mp2Stream};
 use sdrmm_decoder::{AUDIO_RATE, VideoPicture};
 
@@ -125,7 +125,7 @@ pub struct AvDecoder {
     pending_bytes: usize,
     parser: Option<NonNull<ffi::AVCodecParserContext>>,
     codec: codec::decoder::Opened,
-    resampler: Option<software::resampling::Context>,
+    resampler: Option<Resampler>,
     scaler: Option<software::scaling::Context>,
     audio_spec: Option<(Sample, u32, Option<av::ChannelLayoutMask>)>,
     video_spec: Option<(Pixel, u32, u32, u32)>,
@@ -346,17 +346,7 @@ impl AvDecoder {
             return Err("Unsupported broadcast audio geometry".to_owned());
         }
         if self.audio_spec != Some(spec) {
-            self.resampler = Some(
-                software::resampling::Context::get2(
-                    frame.format(),
-                    frame.ch_layout(),
-                    frame.rate(),
-                    Sample::F32(Type::Packed),
-                    av::ChannelLayout::STEREO,
-                    AUDIO_RATE,
-                )
-                .map_err(|e| e.to_string())?,
-            );
+            self.resampler = Some(Resampler::new(frame)?);
             self.audio_spec = Some(spec);
         }
         let capacity = (frame.samples() * AUDIO_RATE as usize / frame.rate() as usize) + 256;
@@ -369,9 +359,7 @@ impl AvDecoder {
         let Some(resampler) = &mut self.resampler else {
             return Err("Audio resampler missing".to_owned());
         };
-        resampler
-            .run(frame, &mut converted)
-            .map_err(|e| e.to_string())?;
+        resampler.run(frame, &mut converted)?;
         let mut pcm = Vec::with_capacity(converted.samples() * 2);
         for &(left, right) in converted.plane::<(f32, f32)>(0) {
             if !left.is_finite() || !right.is_finite() {

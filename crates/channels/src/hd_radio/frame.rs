@@ -22,6 +22,8 @@ const MAX_PACKETS: usize = 64;
 const FRAME_PACKETS: usize = PROGRAMS * MAX_PACKETS;
 /// The fewest bytes a packet takes in a PDU: one of audio and its CRC.
 const MIN_PACKET_BYTES: usize = 2;
+/// Frames in a row that lack a program before it counts as gone rather than lost.
+const MISSED_FRAMES: u8 = 8;
 /// Packet sequence numbers count modulo 64.
 const SEQUENCES: u8 = 64;
 pub const MAX_PACKET: usize = 1024;
@@ -170,11 +172,19 @@ pub struct Frame {
     playing: String,
     pub packets_ok: u32,
     pub packets_bad: u32,
-    /// Packets of each program the last frame lost, to their CRC or to a PDU missing.
+    /// Packets of each program the last frame lost, to their CRC, a PDU missing or the whole frame.
     pub lost: [u32; PROGRAMS],
     next_sequence: [Option<u8>; PROGRAMS],
+    /// Packets each program had in the last frame that was read.
+    carried: [u8; PROGRAMS],
+    /// Programs the last frame had a PDU of.
+    heard: [bool; PROGRAMS],
+    /// Frames in a row that were read without a PDU of each program.
+    missed: [u8; PROGRAMS],
     pub content: Option<Content>,
     decoded: bool,
+    /// Whether the last frame broke off at a PDU that could not be read.
+    cut: bool,
 }
 
 impl Frame {
@@ -201,8 +211,12 @@ impl Frame {
             packets_bad: 0,
             lost: [0; PROGRAMS],
             next_sequence: [None; PROGRAMS],
+            carried: [0; PROGRAMS],
+            heard: [false; PROGRAMS],
+            missed: [0; PROGRAMS],
             content: None,
             decoded: false,
+            cut: false,
         }
     }
 
@@ -231,6 +245,8 @@ impl Frame {
             playing.forget();
         }
         self.next_sequence = [None; PROGRAMS];
+        self.carried = [0; PROGRAMS];
+        self.missed = [0; PROGRAMS];
         self.ready = 0;
         self.content = None;
     }
@@ -245,6 +261,47 @@ impl Frame {
     /// Reads one descrambled frame of its shape; returns false when its control word is not one NRSC-5
     /// defines, which means the frame was not decoded at all.
     pub fn push(&mut self, bits: &[u8]) -> bool {
+        let carried = std::mem::take(&mut self.carried);
+        let held = self.read(bits);
+        if !self.decoded || self.cut {
+            self.lose_unheard(carried);
+        }
+        held
+    }
+
+    /// Books the packets the last frame read had of each program this one had no PDU of as lost,
+    /// since their own count is gone. The sequence moves on with them, so a gap of a whole count
+    /// of 64 is not missed and the next frame books only the difference.
+    fn lose_unheard(&mut self, carried: [u8; PROGRAMS]) {
+        for (program, carried) in carried.into_iter().enumerate() {
+            if self.heard[program] || (self.decoded && self.gone(program)) {
+                continue;
+            }
+            self.carried[program] = carried;
+            let Some(next) = &mut self.next_sequence[program] else {
+                continue;
+            };
+            *next = (*next + carried) % SEQUENCES;
+            self.halves[program].clear();
+            self.packets_bad = self.packets_bad.saturating_add(u32::from(carried));
+            self.lost[program] = u32::from(carried);
+        }
+    }
+
+    /// Counts a frame that was read without `program`. True once the station dropped it.
+    fn gone(&mut self, program: usize) -> bool {
+        self.missed[program] = self.missed[program].saturating_add(1);
+        let gone = self.missed[program] > MISSED_FRAMES;
+        if gone {
+            self.next_sequence[program] = None;
+            self.halves[program].clear();
+        }
+        gone
+    }
+
+    fn read(&mut self, bits: &[u8]) -> bool {
+        self.heard = [false; PROGRAMS];
+        self.cut = false;
         self.ready = 0;
         self.lost = [0; PROGRAMS];
         self.decoded = false;
@@ -308,7 +365,11 @@ impl Frame {
                     self.decoded = true;
                     offset = next;
                 }
-                _ => return,
+                _ => {
+                    let header = &self.bytes[offset..offset + HEADER_BYTES];
+                    self.cut = header.iter().any(|&byte| byte != 0);
+                    return;
+                }
             }
         }
     }
@@ -361,7 +422,10 @@ impl Frame {
         if header.extended {
             offset += self.read_extension(offset, psd_end + 1, &mut program, header);
         }
-        self.follow_sequence(program, header);
+        let followed = self.follow_sequence(program, header);
+        if followed && header.first_partial && self.halves[program].is_empty() {
+            self.count_lost(program);
+        }
         self.read_psd(program, offset, psd_end + 1);
         offset = psd_end + 1;
         for (j, &location) in locations[..usize::from(header.packets)].iter().enumerate() {
@@ -418,22 +482,31 @@ impl Frame {
     }
 
     /// Counts the packets lost between this PDU and the program's last one, from the packet
-    /// sequence numbers, so a PDU whose header failed still shows as lost audio.
-    fn follow_sequence(&mut self, program: usize, header: Header) {
+    /// sequence numbers, so a PDU whose header failed still shows as lost audio. False for the
+    /// first PDU of a program, which has nothing to follow.
+    fn follow_sequence(&mut self, program: usize, header: Header) -> bool {
+        self.heard[program] = true;
+        self.missed[program] = 0;
         let first = header.sequence.wrapping_sub(u8::from(header.first_partial)) % SEQUENCES;
-        if let Some(expected) = self.next_sequence[program] {
+        let expected = self.next_sequence[program];
+        if let Some(expected) = expected {
             let missing = (first + SEQUENCES - expected) % SEQUENCES;
+            if missing > 0 {
+                self.halves[program].clear();
+            }
             if missing > 0 && missing < SEQUENCES / 2 {
                 self.packets_bad = self.packets_bad.saturating_add(u32::from(missing));
                 self.lost[program] = self.lost[program].saturating_add(u32::from(missing));
             }
         }
-        let next = first
-            .wrapping_add(header.packets)
-            .wrapping_sub(u8::from(header.last_partial));
-        self.next_sequence[program] = Some(next % SEQUENCES);
+        let whole = header.packets.saturating_sub(u8::from(header.last_partial));
+        self.carried[program] = (self.carried[program] + whole) % SEQUENCES;
+        self.next_sequence[program] = Some((first + whole) % SEQUENCES);
+        expected.is_some()
     }
 
+    /// Takes one packet or half of one. A half that is lost counts once, with the half that
+    /// follows it.
     fn take_packet(
         &mut self,
         program: usize,
@@ -460,7 +533,9 @@ impl Frame {
         }
         half.clear();
         if !ok {
-            self.count_lost(program);
+            if !last_half {
+                self.count_lost(program);
+            }
             return;
         }
         half.extend_from_slice(&bytes[..count.min(MAX_PACKET)]);

@@ -359,5 +359,6 @@ export function logDownloads(filter: DecoderLogFilter): DownloadChoice[] {
     { label: "CSV", href: decoderLogExportUrl("csv", filter), hint: "One row per decoded frame" },
     { label: "JSON", href: decoderLogExportUrl("json", filter), hint: "Every field of every row" },
     { label: "TXT", href: decoderLogExportUrl("txt", filter), hint: "One line per decoded frame" },
+    { label: "ADIF", href: decoderLogExportUrl("adif", filter), hint: "Completed contacts" },
   ];
 }

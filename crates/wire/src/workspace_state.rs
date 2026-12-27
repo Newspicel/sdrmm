@@ -103,7 +103,8 @@ impl WorkspaceState {
     }
 
     /// What a patch would accept of the same data: no more entries than a patch has nodes, each
-    /// under a node id a patch takes, and trunk plans and channel settings their nodes take.
+    /// under a node id a patch takes, and trunk plans, channel settings and array
+    /// tunes their nodes take.
     pub fn validate(&self) -> Result<(), String> {
         self.check_counts()?;
         if let Some(node) = self
@@ -120,8 +121,14 @@ impl WorkspaceState {
                 .settings
                 .squelch
                 .validate()
+                .and_then(|()| channel.settings.blanker.validate())
                 .and_then(|()| channel.settings.if_filter.validate())
                 .map_err(|reason| format!("channel {}: {reason}", channel.node))?;
+        }
+        for array in &self.arrays {
+            if let Some(problem) = array.tune.problem() {
+                return Err(format!("array {}: {problem}", array.node));
+            }
         }
         Ok(())
     }
@@ -480,6 +487,28 @@ mod tests {
             level_db: f32::INFINITY,
         };
         assert!(squelched.validate().is_err());
+    }
+
+    #[test]
+    fn validate_refuses_a_blanker_threshold_that_would_not_read_back() {
+        let mut state = WorkspaceState::new();
+        state.merge_channels(vec![channel("voice", 145_500_000.0)]);
+        let mut document = serde_json::to_value(&state).expect("json");
+        document["channels"][0]["settings"]["blanker"] = serde_json::json!({"threshold": 1e300});
+
+        let read: WorkspaceState = serde_json::from_value(document).expect("state");
+
+        assert!(read.validate().is_err());
+    }
+
+    #[test]
+    fn validate_refuses_an_array_tune_its_node_refuses() {
+        let mut state = WorkspaceState::new();
+        state.put_array("array", tune(100_000_000.0, 10.0));
+        assert_eq!(state.validate(), Ok(()));
+
+        state.put_array("array", tune(100_000_000.0, 1e6));
+        assert!(state.validate().is_err());
     }
 
     #[test]

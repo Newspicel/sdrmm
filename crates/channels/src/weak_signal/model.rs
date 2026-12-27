@@ -202,7 +202,7 @@ fn wsjt_sender(text: &str) -> Option<&str> {
 
 /// A callsign with the angle brackets of a hashed call removed; `None` for a hash
 /// the receiver never heard in full.
-fn station(word: &str) -> Option<&str> {
+pub(super) fn station(word: &str) -> Option<&str> {
     let call = word
         .strip_prefix('<')
         .and_then(|inner| inner.strip_suffix('>'))
@@ -244,14 +244,24 @@ fn spot(grid: &str, callsign: String, snr_db: f32) -> Option<Spot> {
 
 pub(crate) fn ft8_kind() -> KindSpec {
     KindSpec::tagged::<WsjtMessage>(EventKind::named("ft8"), "FT8", "Stations", Hue::Muted)
-        .caps(&[Capability::Log, Capability::Station, Capability::Spot])
+        .caps(&[
+            Capability::Log,
+            Capability::Station,
+            Capability::Spot,
+            Capability::Exchange,
+        ])
         .sighting()
         .build()
 }
 
 pub(crate) fn ft4_kind() -> KindSpec {
     KindSpec::tagged::<WsjtMessage>(EventKind::named("ft4"), "FT4", "Stations", Hue::Muted)
-        .caps(&[Capability::Log, Capability::Station, Capability::Spot])
+        .caps(&[
+            Capability::Log,
+            Capability::Station,
+            Capability::Spot,
+            Capability::Exchange,
+        ])
         .sighting()
         .build()
 }

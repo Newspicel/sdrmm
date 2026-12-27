@@ -1,5 +1,5 @@
 //! Reference captures a test reads from a path an environment variable names, skipping when it
-//! is unset.
+//! is unset. A variable that names nothing readable fails the test instead.
 
 use std::path::{Path, PathBuf};
 
@@ -88,7 +88,7 @@ pub fn mpt1327_sigid_dir() -> Option<PathBuf> {
 ///   --out "$PWD/captures/gps_l1_opensky_2m048" --hw "NSL Stereo" \
 ///   --description "GPS L1 open sky" --source "FGI OSNMA datasets, CC BY 4.0"
 /// GPS_L1_OPEN_SKY=$PWD/captures/gps_l1_opensky_2m048.sigmf-data \
-///   cargo test -p sdrmm-channels --release open_sky_capture
+///   cargo test -p sdrmm-channels --release open_sky_capture -- --ignored
 /// ```
 pub fn gps_l1_open_sky() -> Option<PathBuf> {
     file(
@@ -119,7 +119,7 @@ pub fn hrpt_local_dir() -> Option<PathBuf> {
 /// base=https://sat-archive.metislair.com/L-band/GOES-R/HRIT/GOES-19/2025-06-26_22-31_goes-r-hrit_Patrick-Cunningham
 /// curl -sO $base/goes_hrit.cadu
 /// curl -s $base/2025-06-26_22-31-51_3000000SPS_1694100000Hz.cs8.zst | zstd -dc | head -c 600000000 > head.cs8
-/// GOES_HRIT_DIR=$PWD cargo test -p sdrmm-channels --release goes_hrit::tests::recorded
+/// GOES_HRIT_DIR=$PWD cargo test -p sdrmm-channels --release goes_hrit::tests::recorded -- --ignored
 /// ```
 pub fn goes_hrit_dir() -> Option<PathBuf> {
     directory(
@@ -136,7 +136,7 @@ pub fn goes_hrit_dir() -> Option<PathBuf> {
 /// ```text
 /// python3 -c "import numpy as n; r=n.fromfile('LRIT GK-2A FULL_DISK IQ.wav','<i4',offset=44)/2**31; \
 ///   (r[0::2]+1j*r[1::2]).astype(n.complex64).tofile('gk2a_fulldisk.cf32')"
-/// GK2A_SIGID_DIR=$PWD cargo test -p sdrmm-channels --release gk2a_lrit::tests::recorded
+/// GK2A_SIGID_DIR=$PWD cargo test -p sdrmm-channels --release gk2a_lrit::tests::recorded -- --ignored
 /// ```
 pub fn gk2a_sigid_dir() -> Option<PathBuf> {
     directory(
@@ -184,26 +184,22 @@ pub fn ft8_corpus() -> Option<PathBuf> {
 
 pub fn directory(var: &str, needs: &str) -> Option<PathBuf> {
     let path = provided(var, needs)?;
-    if path.is_dir() {
-        return Some(path);
-    }
-    eprintln!(
-        "skipping: {var}={} is not a directory; it needs {needs}",
+    assert!(
+        path.is_dir(),
+        "{var}={} is not a directory; it needs {needs}",
         path.display()
     );
-    None
+    Some(path)
 }
 
 pub fn file(var: &str, needs: &str) -> Option<PathBuf> {
     let path = provided(var, needs)?;
-    if path.is_file() {
-        return Some(path);
-    }
-    eprintln!(
-        "skipping: {var}={} is not a file; it needs {needs}",
+    assert!(
+        path.is_file(),
+        "{var}={} is not a file; it needs {needs}",
         path.display()
     );
-    None
+    Some(path)
 }
 
 fn provided(var: &str, needs: &str) -> Option<PathBuf> {
@@ -237,3 +233,6 @@ pub fn bytes(root: &Path, name: &str) -> Vec<u8> {
 pub fn text(root: &Path, name: &str) -> String {
     read_text(&root.join(name))
 }
+
+#[cfg(test)]
+mod tests;

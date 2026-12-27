@@ -1,8 +1,12 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex, atomic::AtomicBool},
+    time::Instant,
+};
 
 use sdrmm_device::{
-    Capture, CaptureConfig, CaptureRadio, DeviceDriver, DeviceError, RxSink, SdrDevice, lock,
-    net::{Adopted, WebSocket},
+    Capture, CaptureConfig, CaptureRadio, DeviceDriver, DeviceError, OutsideTuning, RxSink,
+    SdrDevice, lock,
+    net::{Adopted, WebSocket, while_running},
     single_rx_sink,
 };
 use sdrmm_wire::{Capabilities, DeviceBackend, DeviceInfo as WireDeviceInfo, DeviceSettings};
@@ -10,6 +14,7 @@ use sdrmm_wire::{Capabilities, DeviceBackend, DeviceInfo as WireDeviceInfo, Devi
 use crate::{
     caps::Remote,
     proto::{Address, Command, Property},
+    session::Snapshot,
     stream::{IqConverter, SdrConnectStream},
 };
 
@@ -89,12 +94,17 @@ struct SdrConnectRadio {
     address: Address,
     socket: Mutex<Option<Arc<WebSocket>>>,
     remote: Mutex<Remote>,
+    outside: Arc<Mutex<OutsideTuning>>,
 }
 
 impl SdrConnectRadio {
+    /// Sends `batch` now, or leaves it to the replay when the stream starts next.
     fn send(&self, batch: &[Command]) -> Result<(), DeviceError> {
         let socket = lock(&self.socket).clone();
         let Some(socket) = socket else {
+            if !batch.is_empty() {
+                lock(&self.remote).theirs = false;
+            }
             return Ok(());
         };
         session::send(&socket, batch, self.address.tuner)
@@ -105,16 +115,13 @@ impl CaptureRadio for SdrConnectRadio {
     type Stream = SdrConnectStream;
 
     fn arm(&self) -> Result<SdrConnectStream, DeviceError> {
-        let tuner = self.address.tuner;
-        let socket = Arc::new(session::connect(&self.address)?);
-        session::send(&socket, &session::focus(tuner), tuner)?;
-        let mut held = lock(&self.socket);
-        let start = lock(&self.remote).start();
-        session::send(&socket, &start, tuner)?;
-        *held = Some(socket.clone());
-        drop(held);
-        tracing::debug!(address = %self.address, "SDRconnect stream armed");
-        Ok(SdrConnectStream::new(socket, tuner))
+        self.stream(&AtomicBool::new(true))
+    }
+
+    /// A link that broke may mean a server that started over, so everything is told again.
+    fn rearm(&self, running: &AtomicBool) -> Result<SdrConnectStream, DeviceError> {
+        lock(&self.remote).theirs = false;
+        self.stream(running)
     }
 
     fn disarm(&self) {
@@ -127,8 +134,26 @@ impl CaptureRadio for SdrConnectRadio {
     }
 }
 
+impl SdrConnectRadio {
+    fn stream(&self, running: &AtomicBool) -> Result<SdrConnectStream, DeviceError> {
+        let tuner = self.address.tuner;
+        let address = self.address.clone();
+        let socket = Arc::new(while_running(running, move || session::connect(&address))?);
+        session::send(&socket, &session::focus(tuner), tuner)?;
+        let mut held = lock(&self.socket);
+        let start = lock(&self.remote).start();
+        *lock(&self.outside) = OutsideTuning::asked_all(Instant::now());
+        session::send(&socket, &start, tuner)?;
+        *held = Some(socket.clone());
+        drop(held);
+        tracing::debug!(address = %self.address, "SDRconnect stream armed");
+        Ok(SdrConnectStream::new(socket, tuner, self.outside.clone()))
+    }
+}
+
 pub struct SdrConnectDevice {
     radio: Arc<SdrConnectRadio>,
+    snapshot: Snapshot,
     capabilities: Capabilities,
     settings: DeviceSettings,
     capture: Capture<SdrConnectRadio>,
@@ -155,9 +180,29 @@ impl SdrConnectDevice {
                 address,
                 socket: Mutex::new(None),
                 remote: Mutex::new(remote),
+                outside: Arc::default(),
             }),
+            snapshot,
             capture: Capture::new(),
         })
+    }
+
+    fn follow(&mut self) {
+        let Some(moved) = self.retuned() else {
+            return;
+        };
+        if let Some(hz) = moved.center_hz {
+            self.snapshot
+                .put(Property::DeviceCenterFrequency, hz.to_string());
+        }
+        if let Some(rate) = moved.sample_rate {
+            self.snapshot
+                .put(Property::DeviceSampleRate, rate.to_string());
+        }
+        self.capabilities = caps::capabilities(&self.snapshot);
+        let mut remote = lock(&self.radio.remote);
+        remote.follow(&moved);
+        self.settings = remote.wire(&self.capabilities);
     }
 }
 
@@ -171,12 +216,18 @@ impl SdrDevice for SdrConnectDevice {
     }
 
     fn apply(&mut self, settings: &DeviceSettings) -> Result<(), DeviceError> {
+        self.follow();
         let mut remote = lock(&self.radio.remote);
         let (next, batch) = caps::validate(settings, &self.capabilities, &remote)?;
         *remote = next;
         self.settings = remote.wire(&self.capabilities);
         drop(remote);
+        lock(&self.radio.outside).ask(settings, Instant::now());
         self.radio.send(&batch)
+    }
+
+    fn retuned(&self) -> Option<DeviceSettings> {
+        lock(&self.radio.outside).beyond(&self.settings, Instant::now())
     }
 
     fn rx_start(&mut self, sinks: Vec<RxSink>) -> Result<(), DeviceError> {

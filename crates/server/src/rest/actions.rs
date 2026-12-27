@@ -3,6 +3,7 @@ use sdrmm_engine::EngineError;
 use sdrmm_wire::{ControlAck, NodeActed, NodeAction, ProcessorAction};
 
 use super::{ApiError, AppError, AppState, Author, Json, Path, State};
+use crate::encoders::takes_no_such_action;
 
 mod capture;
 mod retype;
@@ -76,6 +77,8 @@ pub(crate) fn act(
         NodeAction::Send(sent) => {
             crate::encoders::send(state, node, &sent.message).map(|()| NodeActed::Sent)
         }
+        NodeAction::Answer(record) => crate::exchanges::answer(state, node, &record)
+            .map(|message| NodeActed::Answered { message }),
         NodeAction::Processor(action) => {
             processor(state, node, action).map(|()| NodeActed::Processed)
         }
@@ -139,10 +142,6 @@ fn node_of<'a>(
         .graph
         .node(node)
         .ok_or_else(|| AppError::not_found(format!("No node {node}")))
-}
-
-fn takes_no_such_action(node: &str) -> AppError {
-    AppError::bad_request(format!("{node} takes no such action"))
 }
 
 pub(crate) fn controlled(acted: NodeActed) -> Result<Vec<ControlAck>, AppError> {

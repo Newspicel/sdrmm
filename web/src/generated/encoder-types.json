@@ -794,20 +794,18 @@
         {
           "key": "text",
           "label": "Message",
-          "title": "A standard message or up to 13 characters of free text",
+          "title": "A standard message, such as CQ K1ABC FN42, or up to 13 characters of free text",
           "control": {
             "type": "text",
-            "placeholder": "CQ K1ABC FN42",
+            "placeholder": "none",
             "optional": false,
             "secret": false
           }
-        }
-      ],
-      "settings": [
+        },
         {
           "key": "slot",
           "label": "Slot",
-          "title": "UTC periods a message waits for",
+          "title": "UTC periods this message waits for",
           "control": {
             "type": "choice",
             "options": [
@@ -826,6 +824,34 @@
                 "title": "2nd period, :15 and :45 in FT8"
               }
             ]
+          },
+          "fallback": "next"
+        }
+      ],
+      "answers": [
+        "ft8"
+      ],
+      "settings": [
+        {
+          "key": "my_call",
+          "label": "My call",
+          "title": "Your callsign, for replies",
+          "control": {
+            "type": "text",
+            "placeholder": "K1ABC",
+            "optional": true,
+            "secret": false
+          }
+        },
+        {
+          "key": "my_grid",
+          "label": "My grid",
+          "title": "Your locator, for replies and the log",
+          "control": {
+            "type": "text",
+            "placeholder": "FN42",
+            "optional": true,
+            "secret": false
           }
         },
         {
@@ -843,7 +869,8 @@
       ],
       "defaults": {
         "audio_hz": 1500.0,
-        "slot": "next"
+        "my_call": null,
+        "my_grid": null
       }
     },
     {
@@ -892,20 +919,18 @@
         {
           "key": "text",
           "label": "Message",
-          "title": "A standard message or up to 13 characters of free text",
+          "title": "A standard message, such as CQ K1ABC FN42, or up to 13 characters of free text",
           "control": {
             "type": "text",
-            "placeholder": "CQ K1ABC FN42",
+            "placeholder": "none",
             "optional": false,
             "secret": false
           }
-        }
-      ],
-      "settings": [
+        },
         {
           "key": "slot",
           "label": "Slot",
-          "title": "UTC periods a message waits for",
+          "title": "UTC periods this message waits for",
           "control": {
             "type": "choice",
             "options": [
@@ -924,6 +949,34 @@
                 "title": "2nd period, :15 and :45 in FT8"
               }
             ]
+          },
+          "fallback": "next"
+        }
+      ],
+      "answers": [
+        "ft4"
+      ],
+      "settings": [
+        {
+          "key": "my_call",
+          "label": "My call",
+          "title": "Your callsign, for replies",
+          "control": {
+            "type": "text",
+            "placeholder": "K1ABC",
+            "optional": true,
+            "secret": false
+          }
+        },
+        {
+          "key": "my_grid",
+          "label": "My grid",
+          "title": "Your locator, for replies and the log",
+          "control": {
+            "type": "text",
+            "placeholder": "FN42",
+            "optional": true,
+            "secret": false
           }
         },
         {
@@ -941,7 +994,8 @@
       ],
       "defaults": {
         "audio_hz": 1500.0,
-        "slot": "next"
+        "my_call": null,
+        "my_grid": null
       }
     },
     {

@@ -203,18 +203,59 @@ fn a_message_the_encoder_refuses_shows_as_its_fault() {
     let told = engine.subscribe_encoder_faults();
     assert_eq!(engine.encoder_fault("enc"), None);
     let message = serde_json::json!({"text": "CQ K1ABC FN42"});
-    for _ in 0..7 {
+    let refused = (0..7)
+        .find_map(|_| engine.encoder_message("enc", &message).err())
+        .expect("a full queue refuses");
+    assert!(refused.to_string().contains("already wait"), "{refused}");
+    let fault = engine.encoder_fault("enc").expect("shown as a fault");
+    assert!(fault.contains("already wait"), "{fault}");
+    assert!(told.has_changed().expect("the engine runs"));
+}
+
+/// An FT8 message for a period at least 13 s away.
+fn later() -> serde_json::Value {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after 1970")
+        .as_secs_f64();
+    let period = (now / 15.0) as u64;
+    let far = period + u64::from(now % 15.0 < 2.0);
+    let slot = if far.is_multiple_of(2) { "even" } else { "odd" };
+    serde_json::json!({"text": "CQ K1ABC FN42", "slot": slot})
+}
+
+#[test]
+fn waiting_messages_outlast_an_edit_that_leaves_the_signal_alone() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let engine = Engine::new(Some(dir.path().to_path_buf()));
+    let set = |settings| EncoderSpec {
+        params: EncoderParams {
+            type_id: "ft8".to_owned(),
+            settings,
+        },
+        audio: AudioProcessing::default(),
+    };
+    engine.run_encoder("enc", &spec("ft8")).expect("encoder");
+    let message = later();
+    for _ in 0..4 {
         engine.encoder_message("enc", &message).expect("queued");
     }
+    let located = set(serde_json::json!({"my_grid": "FN42"}));
+    engine.run_encoder("enc", &located).expect("followed");
+    assert_eq!(engine.encoder_spec("enc"), Some(located));
+    assert!(
+        engine.encoder_message("enc", &message).is_err(),
+        "the queue is still full"
+    );
+
+    let moved = set(serde_json::json!({"my_grid": "FN42", "audio_hz": 900.0}));
+    engine.run_encoder("enc", &moved).expect("retuned");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while engine.encoder_fault("enc").is_none() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the refusal went unsaid"
-        );
+    while engine.encoder_fault("enc").as_deref() != Some("Unsent messages dropped: 4") {
+        assert!(std::time::Instant::now() < deadline, "the loss went unsaid");
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(told.has_changed().expect("the engine runs"));
+    engine.encoder_message("enc", &message).expect("queued");
 }
 
 #[test]

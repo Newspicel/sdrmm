@@ -871,6 +871,24 @@ fn every_account_and_phone_admin_route_needs_an_admin() {
 }
 
 #[test]
+fn a_viewer_may_ask_for_a_band_but_not_run_a_tool() {
+    use axum::http::Method;
+
+    let spec = serde_json::to_value(crate::openapi()).expect("OpenAPI");
+    for (path, needed) in [
+        ("/api/channeltypes/band", UserRole::Viewer),
+        ("/api/tools/run", UserRole::Operator),
+    ] {
+        assert!(spec["paths"][path]["post"].is_object(), "no POST {path}");
+        assert_eq!(
+            super::roles::route_needs(&Method::POST, Some(path)),
+            needed,
+            "{path}"
+        );
+    }
+}
+
+#[test]
 fn speaking_needs_an_operator() {
     let speak = sdrmm_wire::ClientCommand::Speak {
         node: "mic".to_owned(),

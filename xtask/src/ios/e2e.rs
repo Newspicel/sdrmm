@@ -305,5 +305,12 @@ mod tests {
         assert!(matches!(body("hunt"), Some(NodeBody::Hunt(_))));
         assert!(wired("radio", "voice") && wired("hunt", "voice"));
         assert!(wired("radio", "hunt"), "the hunt watches the radio lane");
+        let rate = export
+            .state
+            .devices
+            .iter()
+            .find(|device| device.node == "radio")
+            .and_then(|device| device.settings.sample_rate);
+        assert_eq!(rate, Some(1_024_000.0), "light enough for a shared runner");
     }
 }

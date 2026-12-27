@@ -23,6 +23,7 @@ use sdrmm_modem::mpegts::StreamKind;
 mod clock;
 mod decoder;
 mod program;
+mod resampler;
 mod stream;
 
 pub use program::ProgramPlayer;
@@ -550,10 +551,7 @@ impl Media {
     /// Drops whatever is queued and starts the counts over, as for a new stream.
     pub fn reset(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
-        if let Some(clock) = &mut self.clock {
-            *clock = clock::Clock::default();
-        }
-        self.parked.clear();
+        self.restart_clock();
         while let Some(item) = self.pending.pop_front() {
             self.discard(item);
         }
@@ -564,6 +562,22 @@ impl Media {
         let [audio_room, video_room] = &mut self.error_room;
         forget_error(&mut self.audio_error, audio_room);
         forget_error(&mut self.video_error, video_room);
+    }
+
+    /// Drops the pictures held and anchors the clock on what comes next.
+    fn restart_clock(&mut self) {
+        if let Some(clock) = &mut self.clock {
+            *clock = clock::Clock::default();
+        }
+        self.parked.clear();
+    }
+
+    /// Drops everything queued, as a queue ran over. The clock starts over too: playout that
+    /// fell so far behind would fill the queue again.
+    fn overflow(&mut self, video: bool) {
+        self.failed(video, "Broadcast media input overflow");
+        self.epoch = self.epoch.wrapping_add(1);
+        self.restart_clock();
     }
 
     /// Whether the worker has taken every unit queued.
@@ -630,8 +644,7 @@ impl Media {
         if self.input.slots() < bytes.len().div_ceil(CHUNK_BYTES)
             || (framed && bytes.len() > CHUNK_BYTES)
         {
-            self.failed(codec.video(), "Broadcast media input overflow");
-            self.epoch = self.epoch.wrapping_add(1);
+            self.overflow(codec.video());
             return;
         }
         for (index, chunk) in bytes.chunks(CHUNK_BYTES).enumerate() {
@@ -658,9 +671,7 @@ impl Media {
         }
         let chunks = bytes.len().div_ceil(CHUNK_BYTES);
         if PARKED_SLOTS - self.parked.len() < chunks {
-            self.failed(true, "Broadcast media input overflow");
-            self.epoch = self.epoch.wrapping_add(1);
-            self.parked.clear();
+            self.overflow(true);
             return;
         }
         for (index, chunk) in bytes.chunks(CHUNK_BYTES).enumerate() {
@@ -702,6 +713,10 @@ impl Media {
         self.release();
         while self.pending.len() < OUTPUT_SLOTS {
             let Ok(item) = self.output.pop() else { break };
+            if item.epoch != self.epoch {
+                self.discard(item);
+                continue;
+            }
             if let (Some(clock), Some(pts), Payload::Audio(_)) =
                 (&mut self.clock, item.pts, &item.payload)
             {

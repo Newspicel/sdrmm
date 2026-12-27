@@ -126,7 +126,12 @@ pub(super) fn read(payload: &[u8], keys: &Keys) -> Option<Reading> {
                 reading.records = records::parse(&body[1..]);
                 None
             }
-            _ => None,
+            _ => {
+                if reading.security == WmbusSecurity::None {
+                    reading.security = WmbusSecurity::Unread;
+                }
+                None
+            }
         };
         match next {
             Some(rest) => body = rest,
@@ -287,6 +292,36 @@ mod tests {
         assert_eq!(reading.meter.device_type, 0x07);
         assert_eq!(reading.access, Some(0x9A));
         assert_eq!(reading.security, WmbusSecurity::NoKey);
+    }
+
+    #[test]
+    fn a_body_the_decoder_cannot_read_is_not_called_plain() {
+        for ci in ["90", "A0", "79", "8E"] {
+            let payload = bytes(&format!("1844AE4C445522336807{ci}0F002C2574030000"));
+            let reading = read(&payload, &Keys::new(&[])).unwrap();
+            assert_eq!(reading.security, WmbusSecurity::Unread, "{ci}");
+            assert!(!reading.security.locked());
+        }
+    }
+
+    #[test]
+    fn an_opened_ell_stays_decrypted_over_a_body_it_cannot_read() {
+        let mut inner = bytes("79AABBCCDD");
+        let mut sealed = crc(&inner).to_le_bytes().to_vec();
+        sealed.append(&mut inner);
+        let mut payload = bytes("1844AE4C4455223368078D208200000020");
+        let session = [0x00, 0x00, 0x00, 0x20];
+        let link = Address::read(&payload[LINK_ADDRESS..]).unwrap();
+        let mut iv = [0u8; BLOCK];
+        iv[..8].copy_from_slice(&link.wire());
+        iv[8] = 0x20;
+        iv[9..13].copy_from_slice(&session);
+        let aes = Aes::new(&bytes(KAMSTRUP_KEY)).unwrap();
+        crypto::ctr(&aes, &iv, &mut sealed);
+        payload.extend(sealed);
+        let reading = read(&payload, &keys("33225544", KAMSTRUP_KEY)).unwrap();
+        assert_eq!(reading.ci, Some(0x79));
+        assert_eq!(reading.security, WmbusSecurity::Decrypted);
     }
 
     #[test]

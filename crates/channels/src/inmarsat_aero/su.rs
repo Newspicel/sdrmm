@@ -1,13 +1,19 @@
+use sdrmm_aviation::acars::assembler::Assembler;
 use sdrmm_decoder::Tally;
 use sdrmm_dsp::{Pending, crc16_x25};
 use serde_json::{Value, json};
 
-use super::acars_block::{self, AcarsBlock};
+use super::{
+    acars_block::{self, AcarsBlock},
+    decoder::INPUT_RATE,
+};
 
 pub(super) const SU_LEN: usize = 12;
 /// Signal units an ISU waits for its next SSU before it counts as lost.
 const PENDING_MAX_AGE: u64 = 9;
 const MAX_PENDING: usize = 16;
+/// Satellite blocks wait for resends, so a message takes minutes.
+const ACARS_TIMEOUT_S: f64 = 600.0;
 const ISU: u8 = 0x71;
 const SSU_MASK: u8 = 0xC0;
 const RECEIVE_BASE_MHZ: f64 = 1510.0;
@@ -139,6 +145,34 @@ impl Reassembler {
 pub(super) fn parse_acars(data: &[u8]) -> Option<AcarsBlock> {
     let start = data.iter().position(|&byte| byte != 0xFF)?;
     acars_block::parse(&data[start..])
+}
+
+/// Reads the ACARS blocks of one channel and joins the messages split over them.
+pub(super) struct AcarsReader {
+    assembler: Assembler,
+    samples: u64,
+}
+
+impl AcarsReader {
+    pub(super) fn new() -> Self {
+        Self {
+            assembler: Assembler::new(ACARS_TIMEOUT_S),
+            samples: 0,
+        }
+    }
+
+    /// Moves the clock on by `samples` of channel input.
+    pub(super) fn advance(&mut self, samples: usize) {
+        self.samples += samples as u64;
+    }
+
+    pub(super) fn read(&mut self, data: &[u8], losses: &mut Tally) -> Option<AcarsBlock> {
+        let mut block = parse_acars(data)?;
+        self.assembler
+            .join(&mut block, self.samples as f64 / INPUT_RATE);
+        losses.reject(self.assembler.take_dropped());
+        Some(block)
+    }
 }
 
 pub(super) fn parse_p_su(su: &[u8]) -> Option<Value> {

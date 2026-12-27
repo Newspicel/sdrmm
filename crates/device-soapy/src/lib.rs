@@ -121,8 +121,8 @@ impl ProbeIdentity {
     }
 
     fn is_present(&self) -> Result<bool, DeviceError> {
-        let modules = probe::allowed_modules(&self.hidden);
-        Ok(probe::devices(&self.filter, probe::Scope::Deep, modules)?
+        let modules = probe::allowed_modules(&self.hidden, probe::Scope::Deep);
+        Ok(probe::devices(&self.filter, modules)?
             .iter()
             .any(|found| found.info.key == self.key))
     }
@@ -152,7 +152,7 @@ impl SoapyDriver {
 
     fn visible(&self, scope: probe::Scope) -> Result<Vec<probe::Found>, DeviceError> {
         Ok(
-            probe::devices("", scope, probe::allowed_modules(&self.excluded))?
+            probe::devices("", probe::allowed_modules(&self.excluded, scope))?
                 .into_iter()
                 .filter(|found| !self.hides(found))
                 .collect(),

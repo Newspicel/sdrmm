@@ -218,6 +218,7 @@ fn an_open_sky_excerpt_acquires_and_tracks_five_satellites() {
 
 /// Runs the whole open-sky capture, about 54 s, and checks every fix against the survey.
 #[test]
+#[ignore = "needs GPS_L1_OPEN_SKY=<2.048 MS/s cf32 capture>"]
 fn an_open_sky_capture_fixes_within_thirty_metres_of_the_survey() {
     let Some(path) = sdrmm_test_support::reference_data::gps_l1_open_sky() else {
         return;

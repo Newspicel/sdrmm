@@ -377,3 +377,36 @@ fn every_lane_waits_for_the_fullest_sink() {
     );
     device.rx_stop();
 }
+
+#[test]
+fn a_retuned_collection_shows_each_lane_at_the_center_in_force() {
+    let dir = TempDir::new().unwrap();
+    record(&dir.path().join("bank"), |writer| {
+        write(writer, 0, 100);
+        writer
+            .retuned(&[88e6, 88.1e6, 88.2e6], "2026-09-28T12:00:00Z")
+            .unwrap();
+        write(writer, 100, 100);
+    });
+    let mut device = open(dir.path(), "bank");
+    let shown = |device: &dyn SdrDevice| -> Vec<(Option<u32>, sdrmm_wire::ReadoutValue)> {
+        device
+            .readouts()
+            .unwrap()
+            .into_iter()
+            .map(|readout| (readout.stream, readout.value))
+            .collect()
+    };
+    let at = |stream: u32, center_hz: f64| (Some(stream), recorded_center(center_hz).value);
+    assert_eq!(
+        shown(device.as_ref()),
+        [at(0, 100e6), at(1, 100.001e6), at(2, 100.002e6)]
+    );
+
+    play(device.as_mut(), 200);
+
+    assert_eq!(
+        shown(device.as_ref()),
+        [at(0, 88e6), at(1, 88.1e6), at(2, 88.2e6)]
+    );
+}

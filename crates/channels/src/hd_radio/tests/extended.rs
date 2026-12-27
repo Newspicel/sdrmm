@@ -167,6 +167,10 @@ fn mp11_carries_p3_and_p4() {
     check_lanes(11);
 }
 
+/// What the frames cut off by the end of the station say, if a status still counts them. No
+/// packet is lost before: `check_lanes` holds the lanes to that.
+const OFF_AIR: &str = "HDC packets lost";
+
 #[test]
 fn a_program_on_p3_plays_and_is_listed() {
     let iq = on_air(&station(3));
@@ -182,7 +186,11 @@ fn a_program_on_p3_plays_and_is_listed() {
     assert_eq!(status.label.as_deref(), Some("HD3 Jazz"));
     assert_eq!(status.dynamic_label.as_deref(), Some(TITLES[0]));
     assert!(status.services.iter().any(|service| service.label == "HD1"));
-    assert_eq!(status.audio_error, None);
+    assert!(
+        matches!(status.audio_error.as_deref(), None | Some(OFF_AIR)),
+        "{:?}",
+        status.audio_error
+    );
     assert!(
         status.audio_frames_ok >= 6,
         "{} frames",

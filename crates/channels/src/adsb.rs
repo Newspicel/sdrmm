@@ -12,6 +12,7 @@ mod screen;
 use std::sync::LazyLock;
 
 use num_complex::Complex;
+use sdrmm_decoder::aircraft::NON_ICAO_MARK;
 use sdrmm_dsp::{CrcParity, bits_be};
 use sdrmm_modem::{
     constellation::tables::gray_inverse,
@@ -20,7 +21,8 @@ use sdrmm_modem::{
     soft::argmax,
 };
 use sdrmm_wire::{
-    ChannelDescriptor, ChannelSettings, DecoderEvent, DecoderFamily, EventKind, PositionFix,
+    ChannelDescriptor, ChannelSettings, DecoderEvent, DecoderFamily, EventKind, LatLon,
+    PositionFix, geo::distance_m,
 };
 
 use screen::{Phases, PreambleScreen};
@@ -62,6 +64,10 @@ const ICAO_OFFSET_BITS: usize = 8;
 const ME_OFFSET_BITS: usize = 32;
 
 const CAPABILITY_OFFSET_BITS: usize = 5;
+const CONTROL_FIELD_OFFSET_BITS: usize = 5;
+/// Set above the 24 bits of an address ICAO did not assign, so it never meets the aircraft that
+/// owns the same digits.
+const NON_ICAO: u32 = 1 << 24;
 const FLIGHT_STATUS_OFFSET_BITS: usize = 5;
 const VERTICAL_STATUS_OFFSET_BITS: usize = 5;
 const REPLY_FIELD_OFFSET_BITS: usize = 19;
@@ -82,6 +88,17 @@ const CPR_SCALE: f64 = 131_072.0;
 
 const TRACK_CACHE_LEN: usize = 512;
 const CPR_PAIR_MAX_AGE_S: f64 = 10.0;
+/// How long a fix places the aircraft's next single frame. Well inside the time an airliner
+/// needs for half a zone, 180 NM.
+const PLACED_MAX_AGE_S: f64 = 600.0;
+
+const METRES_PER_NM: f64 = 1_852.0;
+/// How far apart the places one airborne frame can mean lie, at the least.
+const ZONE_NM: f64 = 360.0;
+/// The radio horizon in NM of an aircraft one foot up, growing with the root of its height.
+const HORIZON_NM_PER_ROOT_FT: f64 = 1.23;
+/// What the receiving antenna's own height may add to the horizon.
+const ANTENNA_HORIZON_NM: f64 = 40.0;
 
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "adsb".to_owned(),
@@ -104,12 +121,19 @@ struct CprFix {
     at: u64,
 }
 
+struct Placed {
+    lat: f64,
+    lon: f64,
+    at: u64,
+}
+
 struct Aircraft {
     icao: u32,
     even: Option<CprFix>,
     odd: Option<CprFix>,
     last: u64,
     proven: Option<u64>,
+    placed: Option<Placed>,
 }
 
 impl Aircraft {
@@ -120,6 +144,7 @@ impl Aircraft {
             odd: None,
             last: at,
             proven: None,
+            placed: None,
         }
     }
 }
@@ -132,6 +157,7 @@ pub struct AdsbChannel {
     screen: PreambleScreen,
     frame_span: usize,
     cpr_pair_max_age: u64,
+    placed_max_age: u64,
     roll_call_max_age: u64,
     mag: Vec<f32>,
     stream_pos: u64,
@@ -506,8 +532,61 @@ fn cpr_local(fix: &CprFix, odd: bool, ref_lat: f64, ref_lon: f64, zone: f64) -> 
     Some((lat, lon))
 }
 
+/// Whether a receiver at `here` can tell `solved` from the same frame one zone over: the
+/// aircraft would be below its horizon there.
+fn unambiguous(here: (f64, f64), solved: (f64, f64), altitude_ft: i32) -> bool {
+    let point = |(lat, lon)| LatLon { lat, lon };
+    let away = distance_m(point(here), point(solved)) / METRES_PER_NM;
+    let horizon =
+        HORIZON_NM_PER_ROOT_FT * f64::from(altitude_ft.max(0)).sqrt() + ANTENNA_HORIZON_NM;
+    away < ZONE_NM - horizon
+}
+
 fn clear_address(frame: &[u8]) -> u32 {
     bits_be(frame, ICAO_OFFSET_BITS, 24) as u32
+}
+
+/// The control field of a DF18 squitter, else `None`.
+fn control_field(frame: &[u8]) -> Option<u64> {
+    (frame[0] >> 3 == 18).then(|| bits_be(frame, CONTROL_FIELD_OFFSET_BITS, 3))
+}
+
+/// Coarse TIS-B, its management messages and the reserved format carry no squitter in the ME
+/// field.
+fn is_foreign_layout(frame: &[u8]) -> bool {
+    matches!(control_field(frame), Some(3 | 4 | 7))
+}
+
+/// The ICAO/Mode A flag of a rebroadcast squitter, which each type code keeps elsewhere.
+fn non_icao_flag(frame: &[u8]) -> bool {
+    let bit = match bits_be(frame, ME_OFFSET_BITS, 5) {
+        5..=8 => 20,
+        9..=18 | 20..=22 => 7,
+        19 => 8,
+        29 => 50,
+        28 | 31 => 55,
+        _ => return false,
+    };
+    bits_be(frame, ME_OFFSET_BITS + bit, 1) == 1
+}
+
+/// The address of an extended squitter, marked [`NON_ICAO`] when ICAO did not assign it.
+fn squitter_address(frame: &[u8]) -> u32 {
+    let assigned = match control_field(frame) {
+        Some(1 | 5) => false,
+        Some(2 | 6) => !non_icao_flag(frame),
+        _ => true,
+    };
+    clear_address(frame) | if assigned { 0 } else { NON_ICAO }
+}
+
+fn address_text(address: u32) -> String {
+    let digits = address & !NON_ICAO;
+    if address & NON_ICAO == 0 {
+        format!("{digits:06X}")
+    } else {
+        format!("{NON_ICAO_MARK}{digits:06X}")
+    }
 }
 
 fn surveillance_reply(frame: &[u8], df: u8, msg: &mut AdsbMessage) {
@@ -552,6 +631,7 @@ impl AdsbChannel {
     fn expire_tracks(&mut self, at: u64) {
         let pair_age = self.cpr_pair_max_age;
         let proof_age = self.roll_call_max_age;
+        let placed_age = self.placed_max_age;
         for entry in &mut self.cpr {
             if at.saturating_sub(entry.last) > pair_age {
                 entry.even = None;
@@ -562,6 +642,9 @@ impl AdsbChannel {
             at.saturating_sub(a.last) <= pair_age
                 || a.proven
                     .is_some_and(|proved| at.saturating_sub(proved) <= proof_age)
+                || a.placed
+                    .as_ref()
+                    .is_some_and(|placed| at.saturating_sub(placed.at) <= placed_age)
         });
     }
 
@@ -599,15 +682,39 @@ impl AdsbChannel {
         let global = (zone == AIRBORNE_ZONE_DEG)
             .then(|| self.pair(icao, fix, odd, lost))
             .flatten();
-        let solved = global.or_else(|| {
-            self.live_reference
-                .or(self.configured_reference)
-                .and_then(|(lat, lon)| cpr_local(&fix, odd, lat, lon, zone))
-        });
+        let solved = global.or_else(|| self.place(icao, &fix, odd, zone, msg.altitude_ft));
         if let Some((lat, lon)) = solved {
             msg.lat = Some(lat);
             msg.lon = Some(lon);
+            if let Some(entry) = self.cpr.iter_mut().find(|a| a.icao == icao) {
+                entry.placed = Some(Placed { lat, lon, at });
+            }
         }
+    }
+
+    /// Solves one frame against the aircraft's last fix, else against the receiver when that
+    /// can mean one place only.
+    fn place(
+        &self,
+        icao: u32,
+        fix: &CprFix,
+        odd: bool,
+        zone: f64,
+        altitude_ft: Option<i32>,
+    ) -> Option<(f64, f64)> {
+        let max_age = self.placed_max_age as f64 * zone / AIRBORNE_ZONE_DEG;
+        let last = self
+            .cpr
+            .iter()
+            .find(|a| a.icao == icao)
+            .and_then(|a| a.placed.as_ref())
+            .filter(|placed| fix.at.abs_diff(placed.at) as f64 <= max_age);
+        if let Some(placed) = last {
+            return cpr_local(fix, odd, placed.lat, placed.lon, zone);
+        }
+        let here = self.live_reference.or(self.configured_reference)?;
+        let solved = cpr_local(fix, odd, here.0, here.1, zone)?;
+        (zone == SURFACE_ZONE_DEG || unambiguous(here, solved, altitude_ft?)).then_some(solved)
     }
 
     fn observe(&mut self, icao: u32, at: u64, proved: bool, lost: &mut Tally) {
@@ -637,7 +744,7 @@ impl AdsbChannel {
         lost: &mut Tally,
     ) -> AdsbMessage {
         let mut msg = AdsbMessage {
-            icao: format!("{icao:06X}"),
+            icao: address_text(icao),
             df: Some(df),
             raw: hex_upper(frame),
             ..AdsbMessage::default()
@@ -690,7 +797,7 @@ impl AdsbChannel {
                 if overlay(frame)? != 0 && (!self.crc_fix || fix_single_bit(frame).is_none()) {
                     return None;
                 }
-                Some((clear_address(frame), true))
+                Some((squitter_address(frame), true))
             }
             11 => (overlay(frame)? <= ALL_CALL_PI_MAX).then(|| (clear_address(frame), true)),
             0 | 4 | 5 | 16 | 20 | 21 => {
@@ -728,7 +835,7 @@ impl AdsbChannel {
                 frame[bit / 8] ^= 0x80 >> (bit % 8);
             }
             let icao = match df {
-                17 | 18 if overlay == 0 => clear_address(&frame),
+                17 | 18 if overlay == 0 && !is_foreign_layout(&frame) => squitter_address(&frame),
                 17 | 18 => continue,
                 _ => overlay,
             };
@@ -804,6 +911,10 @@ impl AdsbChannel {
             .grid()
             .start(PREAMBLE_CHIPS + len * 8 * 2);
         self.tap_chips(at, index, len, out);
+        if is_foreign_layout(&frame) {
+            out.losses_mut().skip(1);
+            return Some(consumed);
+        }
         self.observe(icao, stamp, proved, out.losses_mut());
         let mut message = self.message(frame.get(..len)?, df, icao, stamp, out.losses_mut());
         message.timestamp_12mhz = Some(stamp.wrapping_mul(5) & 0xFFFF_FFFF_FFFF);
@@ -838,6 +949,7 @@ impl NativeChannel for AdsbChannel {
             screen,
             frame_span,
             cpr_pair_max_age: (CPR_PAIR_MAX_AGE_S * ctx.input_rate) as u64,
+            placed_max_age: (PLACED_MAX_AGE_S * ctx.input_rate) as u64,
             roll_call_max_age: (ROLL_CALL_MAX_AGE_S * ctx.input_rate) as u64,
             mag: Vec::with_capacity(carried),
             stream_pos: 0,
@@ -1358,6 +1470,121 @@ mod tests {
             assert!((lat - LAT).abs() < 0.01, "odd {odd}: lat {lat}");
             assert!((lon - LON).abs() < 0.01, "odd {odd}: lon {lon}");
         }
+    }
+
+    #[test]
+    fn a_frame_from_beyond_half_a_zone_waits_for_a_pair() {
+        let icao = 0x3C_6444;
+        let far = LON + 220.0 / 60.0 / LAT.to_radians().cos();
+        let mut chan = channel(&AdsbParams {
+            ref_lat: Some(LAT),
+            ref_lon: Some(LON),
+            ..AdsbParams::default()
+        });
+        let mut heard = |lon: f64, odd: bool, at: u64| {
+            let frame = squitter(icao, me_airborne_position(38_000, LAT, lon, odd));
+            let msg = chan.message(&frame, 17, icao, at, &mut Tally::default());
+            msg.lat.zip(msg.lon)
+        };
+        assert_eq!(heard(far, false, 0), None, "one zone over is in range too");
+        let (lat, lon) = heard(far, true, 1).expect("the pair solves");
+        assert!((lat - LAT).abs() < 0.01 && (lon - far).abs() < 0.01);
+        let later = (30.0 * INPUT_RATE_HZ) as u64;
+        let (lat, lon) = heard(far + 0.1, false, later).expect("placed against the last fix");
+        assert!((lat - LAT).abs() < 0.01 && (lon - far - 0.1).abs() < 0.01);
+        let stale = later + (PLACED_MAX_AGE_S * INPUT_RATE_HZ) as u64 + 1;
+        assert_eq!(heard(far, false, stale), None);
+    }
+
+    #[test]
+    fn a_last_fix_outlives_the_roll_call_while_others_are_heard() {
+        let mut chan = channel(&AdsbParams::default());
+        let mut heard = |icao: u32, odd: bool, at: u64| {
+            let frame = squitter(icao, me_airborne_position(38_000, LAT, LON, odd));
+            let msg = chan.message(&frame, 17, icao, at, &mut Tally::default());
+            msg.lat.zip(msg.lon)
+        };
+        heard(0x3C_6444, false, 0);
+        assert!(heard(0x3C_6444, true, 1).is_some(), "the pair solves");
+        let seconds = |s: f64| (s * INPUT_RATE_HZ) as u64;
+        heard(0x40_0001, false, seconds(ROLL_CALL_MAX_AGE_S + 5.0));
+        assert!(
+            heard(0x3C_6444, false, seconds(ROLL_CALL_MAX_AGE_S + 10.0)).is_some(),
+            "the last fix was forgotten"
+        );
+    }
+
+    fn rebroadcast(control: u8, icao: u32, me: [u8; 7]) -> Vec<u8> {
+        let mut frame = vec![18 << 3 | control];
+        frame.extend_from_slice(&icao.to_be_bytes()[1..]);
+        frame.extend_from_slice(&me);
+        PARITY.append(&mut frame, 0);
+        frame
+    }
+
+    fn flagged(mut me: [u8; 7], bit: usize) -> [u8; 7] {
+        me[bit / 8] |= 0x80 >> (bit % 8);
+        me
+    }
+
+    #[test]
+    fn each_df18_control_field_names_its_own_address_space() {
+        let position = me_airborne_position(9_000, LAT, LON, false);
+        for (control, me, icao) in [
+            (0, position, Some("3C6444")),
+            (1, position, Some("~3C6444")),
+            (2, position, Some("3C6444")),
+            (2, flagged(position, 7), Some("~3C6444")),
+            (3, position, None),
+            (4, position, None),
+            (5, position, Some("~3C6444")),
+            (6, position, Some("3C6444")),
+            (6, flagged(me_velocity(450.0, 275.0, 0), 8), Some("~3C6444")),
+            (
+                6,
+                flagged(me_surface_position(LAT, LON, false), 20),
+                Some("~3C6444"),
+            ),
+            (7, position, None),
+        ] {
+            let iq = transmission(
+                &[rebroadcast(control, 0x3C_6444, me)],
+                GAP_US,
+                LEVEL,
+                INPUT_RATE_HZ,
+            );
+            let mut chan =
+                sdrmm_decoder_test_support::Tallied::new(channel(&AdsbParams::default()));
+            let heard: Vec<String> = feed(&mut chan, &iq, &[4_096])
+                .into_iter()
+                .map(|m| m.icao)
+                .collect();
+            assert_eq!(
+                heard,
+                icao.into_iter().collect::<Vec<_>>(),
+                "control {control}"
+            );
+            assert_eq!(
+                chan.losses().skipped(),
+                u32::from(icao.is_none()),
+                "control {control}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_address_icao_did_not_assign_never_meets_its_owner() {
+        let icao = 0x3C_6444;
+        let messages = decode_replies(
+            &AdsbParams::default(),
+            &[
+                rebroadcast(1, icao, me_airborne_position(9_000, LAT, LON, false)),
+                altitude_reply(icao, 36_000, 0),
+                squitter(icao, me_airborne_position(36_000, LAT, LON, true)),
+            ],
+        );
+        let heard: Vec<_> = messages.iter().map(|m| (m.icao.as_str(), m.lat)).collect();
+        assert_eq!(heard, [("~3C6444", None), ("3C6444", None)]);
     }
 
     #[test]

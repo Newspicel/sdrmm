@@ -4,6 +4,7 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, MutexGuard, PoisonError, mpsc},
+    time::{Duration, Instant},
 };
 
 use sdrmm_decoder::encoder::{EncoderParams, encoder};
@@ -29,6 +30,8 @@ mod run;
 mod voice;
 
 const THREAD: &str = "sdrmm-encoder";
+/// How long an encoder has to take a message. A plugin's call may run half a second.
+const TAKEN_WITHIN: Duration = Duration::from_secs(1);
 
 use run::{Command, EncoderShared, ONE_STREAM_ONLY, Run, Sink, SinkKind};
 use voice::Voice;
@@ -220,9 +223,18 @@ impl EncoderHub {
         Ok(self.running(node)?.band.clone())
     }
 
-    pub(crate) fn attach_air(&self, node: &str, tap: AirTap) -> Result<(), EngineError> {
-        self.running(node)?
-            .send(node, Command::Attach(Sink::Air(tap)))
+    /// Puts `node` on the air. Its `first` transmitter takes no message sent before it armed.
+    pub(crate) fn attach_air(
+        &self,
+        node: &str,
+        tap: AirTap,
+        first: bool,
+    ) -> Result<(), EngineError> {
+        let running = self.running(node)?;
+        if first {
+            running.send(node, Command::DropUnsent)?;
+        }
+        running.send(node, Command::Attach(Sink::Air(tap)))
     }
 
     #[cfg(test)]
@@ -274,9 +286,9 @@ impl Engine {
             match hub.runs.get_mut(node) {
                 Some(running) if running.runs(spec) => return Ok(()),
                 Some(running) if running.runs_mode(spec) => {
-                    if running.spec.params != spec.params {
-                        let tx = encoder(&spec.params.type_id)?.open(&spec.params)?;
-                        running.send(node, Command::Retune(tx))?;
+                    let found = encoder(&spec.params.type_id)?;
+                    if !found.same_signal(&running.spec.params, &spec.params) {
+                        running.send(node, Command::Retune(found.open(&spec.params)?))?;
                     }
                     if let Some(voice) = &running.voice {
                         voice.set(spec.audio.clone());
@@ -345,6 +357,15 @@ impl Engine {
         self.encoders().runs.contains_key(node)
     }
 
+    /// Whether the encoder `node` runs in a mode that sends audio rather than messages.
+    #[must_use]
+    pub fn encoder_takes_audio(&self, node: &str) -> bool {
+        self.encoders()
+            .runs
+            .get(node)
+            .is_some_and(|running| running.voice.is_some())
+    }
+
     /// What the encoder `node` last refused, or how much it skipped.
     #[must_use]
     pub fn encoder_fault(&self, node: &str) -> Option<String> {
@@ -381,16 +402,32 @@ impl Engine {
         }
     }
 
-    /// Queues one message, shaped by the form its encoder declares.
+    /// Queues one message, shaped by the form its encoder declares. Waits until the encoder took
+    /// or refused it.
     pub fn encoder_message(
         &self,
         node: &str,
         message: &serde_json::Value,
     ) -> Result<(), EngineError> {
-        let hub = self.encoders();
-        let running = hub.running(node)?;
-        let payload = encoder(&running.spec.params.type_id)?.compose(message)?;
-        running.send(node, Command::Payload(payload))
+        let (answer, answered) = mpsc::sync_channel(1);
+        {
+            let hub = self.encoders();
+            let running = hub.running(node)?;
+            let payload = encoder(&running.spec.params.type_id)?.compose(message)?;
+            let by = Instant::now() + TAKEN_WITHIN;
+            running.send(
+                node,
+                Command::Message {
+                    payload,
+                    by,
+                    answer,
+                },
+            )?;
+        }
+        let taken = answered
+            .recv_timeout(2 * TAKEN_WITHIN)
+            .map_err(|_| EngineError::Transmit("the encoder did not take the message".into()))?;
+        Ok(taken?)
     }
 
     pub fn start_encoder_baseband_recording(

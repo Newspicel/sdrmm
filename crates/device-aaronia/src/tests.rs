@@ -328,6 +328,24 @@ fn a_burst_is_sent_centred_on_the_tuning_and_the_receiver_comes_back_after() {
 }
 
 #[test]
+fn a_burst_fed_too_late_counts_an_underflow() {
+    let api = Arc::new(FakeApi::v6());
+    let mut device = open(&api);
+    let mut stream = device.tx_start().expect("transmit");
+    let samples = vec![Sample::new(1.0, 0.0); 100];
+    stream.write(&samples, WAIT, false).expect("written");
+    assert_eq!(stream.underflows(), 0);
+    api.skip(1.0);
+    stream.write(&samples, WAIT, true).expect("written late");
+    assert_eq!(stream.underflows(), 1);
+    assert_eq!(api.sent()[1].flags, SEGMENT | SEGMENT_END);
+    api.skip(1.0);
+    stream.write(&samples, WAIT, true).expect("a new burst");
+    assert_eq!(stream.underflows(), 1, "a pause between bursts is no gap");
+    stream.stop().expect("stop");
+}
+
+#[test]
 fn a_rate_wider_than_the_transmitter_is_refused_mid_burst() {
     let api = Arc::new(FakeApi::v6());
     let mut device = open(&api);

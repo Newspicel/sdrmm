@@ -78,8 +78,8 @@ fn issy_timestamp_and_tto_fields_decode_at_the_frame_origin() {
     assert_eq!(Clock::parse(&[0xe0, 0, 0], 0), None);
 }
 
-#[test]
-fn both_plps_pass_fec_timing_and_common_packet_reconstruction() {
+/// What a data and a common PLP of five one-packet blocks deliver, noise in place of one block.
+fn receive_group(lost: Option<(bool, usize)>) -> (Multiplex, Vec<[u8; PACKET]>) {
     use crate::dvbt::t2::{Coding, Constellation, Frame, Rate, rf_tests, tests::encode};
     use sdrmm_modem::dvb::bb::crc8;
     let coding = Coding {
@@ -155,7 +155,11 @@ fn both_plps_pass_fec_timing_and_common_packet_reconstruction() {
                 .flat_map(|&byte| (0..8).rev().map(move |i| byte >> i & 1 != 0))
                 .collect();
             word.resize(coding.message(), false);
-            coded.extend(encode(coding, &word, block));
+            let mut cells = encode(coding, &word, block);
+            if lost == Some((common, block)) {
+                sdrmm_modem::synth::add_noise(&mut cells, 7, 10.0);
+            }
+            coded.extend(cells);
         }
         for row in 0..1620 {
             for column in 0..25 {
@@ -174,9 +178,78 @@ fn both_plps_pass_fec_timing_and_common_packet_reconstruction() {
     }
     receiver.end().unwrap();
     receiver.finish(0.01, &mut output).unwrap();
+    (receiver, output)
+}
+
+#[test]
+fn both_plps_pass_fec_timing_and_common_packet_reconstruction() {
+    let (receiver, output) = receive_group(None);
     assert_eq!(receiver.report().errors, 0);
     assert_eq!(output.len(), 5);
     for (i, p) in output.iter().enumerate() {
         assert_eq!(*p, packet(if i % 2 == 0 { 0x12 } else { 0x123 }, i as u8));
+    }
+}
+
+#[test]
+fn a_lost_block_in_either_plp_keeps_the_receiver_running() {
+    let (receiver, output) = receive_group(Some((false, 1)));
+    assert_eq!(receiver.report().errors, 1);
+    assert_eq!(receiver.selected().map(|plp| plp.id), Some(7));
+    let sent = [(0x12, 0), (0x1fff, 2), (0x123, 3), (0x1fff, 4)];
+    assert_eq!(output, sent.map(|(pid, id)| packet(pid, id)));
+
+    let (receiver, output) = receive_group(Some((true, 1)));
+    assert_eq!(receiver.report().errors, 1);
+    assert_eq!(receiver.selected().map(|plp| plp.id), Some(7));
+    let sent = [(0x1fff, 0), (0x123, 1), (0x12, 2), (0x123, 3), (0x12, 4)];
+    assert_eq!(output, sent.map(|(pid, id)| packet(pid, id)));
+}
+
+/// The packets of `slots` a PLP delivers, `lost` missing.
+fn arrivals(common: bool, slots: std::ops::Range<u8>, lost: Option<u8>) -> Arrivals {
+    let mut arrivals = Arrivals::new();
+    for slot in slots {
+        if lost == Some(slot) {
+            arrivals.broken();
+            continue;
+        }
+        let pid = match (common, slot % 2) {
+            (true, _) => 0x12,
+            (false, 0) => 0x1fff,
+            _ => 0x123,
+        };
+        let clock = Clock::Counter {
+            value: (32_000 + 50 * u32::from(slot)) & 0x7fff,
+            bits: 15,
+        };
+        arrivals
+            .packet(packet(pid, slot), Some(clock))
+            .expect("room");
+    }
+    arrivals
+}
+
+#[test]
+fn a_loss_in_either_plp_passes_data_on_until_the_clocks_line_up_again() {
+    for common_lost in [false, true] {
+        let mut merge = Merge::default();
+        let mut output = Vec::with_capacity(32);
+        for (slots, lost) in [(0..4, None), (4..12, Some(7)), (12..20, None)] {
+            let call = [
+                arrivals(false, slots.clone(), lost.filter(|_| !common_lost)),
+                arrivals(true, slots, lost.filter(|_| common_lost)),
+            ];
+            merge.take(&call, &mut output).expect("room");
+        }
+        let expected: Vec<_> = (0..20)
+            .filter(|&slot| common_lost || slot != 7)
+            .map(|slot| match (slot % 2, slot) {
+                (0, 8 | 10) => packet(0x1fff, slot),
+                (0, _) => packet(0x12, slot),
+                _ => packet(0x123, slot),
+            })
+            .collect();
+        assert_eq!(output, expected, "common lost: {common_lost}");
     }
 }
