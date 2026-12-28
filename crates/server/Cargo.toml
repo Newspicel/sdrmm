@@ -73,10 +73,13 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "ti
 tokio-serial.workspace = true
 
 rmcp.workspace = true
+base64.workspace = true
+tower = { workspace = true, features = ["util"] }
 schemars.workspace = true
 
 serde.workspace = true
 serde_json.workspace = true
+serde_path_to_error.workspace = true
 utoipa.workspace = true
 utoipa-axum.workspace = true
 
@@ -108,7 +111,6 @@ libc.workspace = true
 [dev-dependencies]
 ctor.workspace = true
 sdrmm-wire = { workspace = true, features = ["pin", "testing"] }
-tower = { workspace = true, features = ["util"] }
 http-body-util = "0.1"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "net", "test-util"] }
 # Hermetic test engine: tests must never enumerate live Soapy modules.

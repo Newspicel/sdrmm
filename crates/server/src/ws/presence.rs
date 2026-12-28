@@ -1,6 +1,8 @@
 use std::{sync::Arc, time::Instant};
 
-use sdrmm_wire::{POINTER_BURST, POINTER_RATE_HZ, Pointer, ServerEvent, valid_author};
+use sdrmm_wire::{
+    DrawnFace, MAX_NODES, POINTER_BURST, POINTER_RATE_HZ, Pointer, ServerEvent, valid_author,
+};
 use tokio::sync::broadcast;
 
 use super::{LIMIT_ERROR_EVERY, Outbox, Session, phone::RateBudget, text_event};
@@ -12,6 +14,7 @@ use crate::{
 const BAD_AUTHOR: &str = "Present needs a short author key";
 const NOT_PRESENT: &str = "Send Present before Point";
 const POINTER_TOO_BIG: &str = "Pointer names too many nodes";
+const TOO_MANY_FACES: &str = "Too many drawn nodes in one report";
 const POINTER_TOO_FAST: &str = "Pointer updates are limited to 30 Hz";
 pub(super) const PRESENT_TOO_FAST: &str = "Present is limited to 1 Hz";
 const PRESENT_BURST: f64 = 4.0;
@@ -94,6 +97,17 @@ impl Session {
         }
         presence.present(self.peer.id, author, name, &self.peer.fallback);
         self.peer.presented = Some((author.to_owned(), name.to_owned()));
+    }
+
+    pub(super) fn drawn_faces(&self, workspace: i64, faces: Vec<DrawnFace>) {
+        if faces.len() > MAX_NODES {
+            self.send_error(TOO_MANY_FACES);
+            return;
+        }
+        let resolved = self.state.resolved.current();
+        if resolved.events.workspace == Some(workspace) {
+            self.state.faces.report(workspace, &resolved.graph, faces);
+        }
     }
 
     pub(super) fn point(&mut self, pointer: Pointer) {

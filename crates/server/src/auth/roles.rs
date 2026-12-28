@@ -60,7 +60,8 @@ pub(crate) const fn command_needs(command: &ClientCommand) -> UserRole {
         | ClientCommand::PublishPose { .. }
         | ClientCommand::SyncClock { .. }
         | ClientCommand::Present { .. }
-        | ClientCommand::Point(_) => UserRole::Viewer,
+        | ClientCommand::Point(_)
+        | ClientCommand::DrawnFaces { .. } => UserRole::Viewer,
     }
 }
 

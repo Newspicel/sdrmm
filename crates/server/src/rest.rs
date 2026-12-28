@@ -114,7 +114,9 @@ use media::{
     list_images,
 };
 pub(crate) use media::{call_audio_path, captured_image_path};
-pub(crate) use nodes::{channel_settings, edit_channel, radio_of, set_channel, set_device};
+pub(crate) use nodes::{
+    channel_settings, edit_channel, hold_channel, radio_of, set_channel, set_device,
+};
 use presets::{
     __path_apply_preset, __path_create_bookmark, __path_create_preset, __path_delete_bookmark,
     __path_delete_preset, __path_list_bookmarks, __path_list_presets, apply_preset,

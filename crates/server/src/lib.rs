@@ -48,6 +48,7 @@ mod event_output;
 mod events;
 mod examples;
 mod exchanges;
+mod faces;
 mod followers;
 mod fusion_routes;
 mod gps;
@@ -143,6 +144,7 @@ pub(crate) struct AppState {
     pub(crate) resolved: Arc<resolved::ResolvedHub>,
     pub(crate) problems: Arc<problems::ProblemBoard>,
     pub(crate) presence: Arc<presence::Presence>,
+    pub(crate) faces: Arc<faces::Faces>,
     pub(crate) webtransport: Arc<ws::webtransport::Advert>,
     pub(crate) pictures: Arc<ws::jpeg::Memo>,
     pub(crate) spectra: Arc<ws::spectrum::SpectrumShare>,
@@ -214,6 +216,7 @@ impl AppState {
             resolved: Arc::new(resolved::ResolvedHub::default().gated_by(runs.clone())),
             problems: Arc::default(),
             presence: Arc::default(),
+            faces: Arc::default(),
             webtransport: Arc::default(),
             pictures: Arc::default(),
             spectra: Arc::default(),

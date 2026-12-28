@@ -153,6 +153,7 @@ export type ServerEvent = components["schemas"]["ServerEvent"];
 export type StreamKind = components["schemas"]["StreamKind"];
 export type StreamParams = components["schemas"]["StreamParams"];
 export type ClientCommand = components["schemas"]["ClientCommand"];
+export type DrawnFace = components["schemas"]["DrawnFace"];
 export type ApiError = components["schemas"]["ApiError"];
 export type ErrorCode = components["schemas"]["ErrorCode"];
 export type AuthInfo = components["schemas"]["AuthInfo"];

@@ -154,7 +154,7 @@ fn live_channel<'a>(live: &'a StateSnapshot, node: &str) -> Option<(u32, &'a Cha
     })
 }
 
-fn hold_channel(
+pub(crate) fn hold_channel(
     state: &AppState,
     id: i64,
     node: &str,

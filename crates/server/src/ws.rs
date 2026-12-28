@@ -243,6 +243,7 @@ impl Session {
             ClientCommand::SyncClock { sent_us } => self.sync_clock(sent_us),
             ClientCommand::Present { author, name } => self.present(&author, &name),
             ClientCommand::Point(pointer) => self.point(pointer),
+            ClientCommand::DrawnFaces { workspace, faces } => self.drawn_faces(workspace, faces),
             ClientCommand::Speak { node, pcm } => self.speak(node, &pcm).await,
         }
     }

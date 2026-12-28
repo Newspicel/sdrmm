@@ -321,7 +321,6 @@ pub(crate) const DEFAULT_REGION: &str = "itu-r1";
 
 const ALLOCATION_LANE: &str = "allocation";
 
-#[cfg(test)]
 static PLANS: LazyLock<Vec<BandPlan>> = LazyLock::new(|| REGIONS.iter().map(build).collect());
 
 pub(crate) fn regions() -> BandRegionsResponse {
@@ -354,7 +353,6 @@ fn pack(def: &RegionDef) -> std::io::Result<Served> {
     })
 }
 
-#[cfg(test)]
 pub(crate) fn plan(region: &str) -> Option<&'static BandPlan> {
     PLANS.iter().find(|plan| plan.region.id == region)
 }

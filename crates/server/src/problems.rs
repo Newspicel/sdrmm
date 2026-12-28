@@ -180,7 +180,6 @@ impl ProblemBoard {
             .collect()
     }
 
-    #[cfg(test)]
     pub(crate) fn of(&self, node: &str) -> Vec<String> {
         self.lock()
             .iter()

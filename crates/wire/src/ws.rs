@@ -400,11 +400,31 @@ pub enum ClientCommand {
         name: String,
     },
     Point(Pointer),
+    /// How big the canvas draws these nodes. Only a browser knows, and whoever places a node
+    /// for the operator needs it to keep clear of the others.
+    DrawnFaces {
+        workspace: i64,
+        faces: Vec<DrawnFace>,
+    },
     /// One frame of a keyed Microphone node: base64 of mono 16-bit little-endian PCM at 48 kHz.
     Speak {
         node: String,
         pcm: String,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct DrawnFace {
+    pub node: String,
+    pub size: crate::patch::Size,
+}
+
+impl DrawnFace {
+    #[must_use]
+    pub fn fits(&self) -> bool {
+        let side = |length: f32| length > 0.0 && length <= crate::patch::MAX_NODE_SIZE;
+        self.node.len() <= crate::patch::MAX_NODE_ID_LEN && side(self.size.w) && side(self.size.h)
+    }
 }
 
 #[cfg(test)]

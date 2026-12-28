@@ -1,7 +1,7 @@
 use std::{net::IpAddr, sync::Arc};
 
 mod oidc;
-mod roles;
+pub(crate) mod roles;
 mod sessions;
 
 pub use oidc::OidcOptions;

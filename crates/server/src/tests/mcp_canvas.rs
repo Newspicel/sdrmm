@@ -2,28 +2,51 @@ use serde_json::{Value, json};
 
 use super::*;
 
+const VIRTUAL: &str = "virtual";
+
 async fn answer(app: &Router, tool: &str, arguments: Value) -> Value {
     let answer = mcp_call(app, tool, arguments).await;
+    assert_ne!(
+        answer["result"]["isError"], true,
+        "{tool} refused: {answer}"
+    );
     let content = &answer["result"]["structuredContent"];
-    assert!(content.is_object(), "{tool} refused: {answer}");
+    assert!(content.is_object(), "{tool}: {answer}");
     content.clone()
 }
 
-async fn add(app: &Router, body: Value) -> String {
-    let added = answer(app, "put_node", json!({ "body": body })).await;
-    added["node"]
+async fn refusal(app: &Router, tool: &str, arguments: Value) -> String {
+    let answer = mcp_call(app, tool, arguments).await;
+    assert_eq!(answer["result"]["isError"], true, "not refused: {answer}");
+    answer["result"]["content"][0]["text"]
         .as_str()
-        .unwrap_or_else(|| panic!("no node in {added}"))
+        .unwrap_or_else(|| panic!("no text in {answer}"))
         .to_owned()
 }
 
-fn port(node: &str, port: &str) -> Value {
-    json!({ "node": node, "port": port })
+async fn edit(app: &Router, ops: Value) -> Value {
+    answer(app, "edit_canvas", json!({ "ops": ops })).await
 }
 
-async fn wire(app: &Router, tool: &str, from: (&str, &str), to: (&str, &str)) -> Value {
-    let arguments = json!({ "from": port(from.0, from.1), "to": port(to.0, to.1) });
-    answer(app, tool, arguments).await
+fn radio_op() -> Value {
+    json!({ "op": "add", "name": "radio", "kind": "device",
+        "data": { "device": { "backend": VIRTUAL, "key": "band" } } })
+}
+
+/// A radio at 100 MHz with a decoder on it, and their ids.
+async fn receiver(app: &Router) -> (String, String) {
+    let built = edit(
+        app,
+        json!([
+            radio_op(),
+            { "op": "add", "name": "nfm", "kind": "channel", "type": "nfm",
+              "channel": { "frequency_hz": 100_025_000.0 } },
+            { "op": "connect", "from": "radio", "to": "nfm" },
+        ]),
+    )
+    .await;
+    let id = |name: &str| built["ids"][name].as_str().expect("an id").to_owned();
+    (id("radio"), id("nfm"))
 }
 
 async fn decoders(app: &Router) -> Vec<sdrmm_wire::ChannelInfo> {
@@ -35,78 +58,181 @@ async fn decoders(app: &Router) -> Vec<sdrmm_wire::ChannelInfo> {
         .collect()
 }
 
-async fn running(app: &Router) -> Vec<String> {
-    let view = answer(app, "get_workspace", json!({})).await;
-    serde_json::from_value(view["running"].clone()).expect("running nodes")
+fn boxes(overview: &Value) -> Vec<[f64; 4]> {
+    overview["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .map(|node| serde_json::from_value(node["box"].clone()).expect("a box"))
+        .collect()
 }
 
 #[tokio::test]
-async fn mcp_builds_a_receiver_on_the_canvas_and_takes_it_down() {
+async fn one_edit_builds_a_receiver_and_another_takes_it_down() {
     let app = test_router();
-    let radio = add(
-        &app,
-        json!({ "kind": "device", "data": { "device": { "backend": "virtual", "key": "band" } } }),
-    )
-    .await;
-    assert_eq!(get_state(&app).await.device_sets.len(), 1);
-
-    let decoder = add(
-        &app,
-        json!({ "kind": "channel", "data": { "channel_type": "nfm" } }),
-    )
-    .await;
-    assert!(
-        decoders(&app).await.is_empty(),
-        "an unwired decoder runs nowhere"
-    );
-    wire(&app, "connect", (&radio, "iq"), (&decoder, "iq")).await;
-    assert_eq!(decoders(&app).await.len(), 1);
-    assert!(running(&app).await.contains(&decoder));
-
-    let set = answer(
-        &app,
-        "set_channel",
-        json!({ "node": decoder, "settings": nfm_at(25_000.0) }),
-    )
-    .await;
-    assert_eq!(set["live"], true);
-    assert!((decoders(&app).await[0].settings.frequency_hz - 100_025_000.0).abs() < 1.0);
+    let (radio, decoder) = receiver(&app).await;
+    let running = decoders(&app).await;
+    assert_eq!(running.len(), 1);
+    assert!((running[0].settings.frequency_hz - 100_025_000.0).abs() < 1.0);
 
     let tuned = answer(
         &app,
-        "tune_radio",
-        json!({ "node": radio, "settings": { "center_hz": 100_100_000.0 } }),
+        "tune",
+        json!({ "node": radio, "freq_hz": 100_100_000.0 }),
     )
     .await;
-    assert_eq!(tuned["center_hz"], 100_100_000.0);
+    assert_eq!(tuned["radio"]["center_hz"], 100_100_000.0, "{tuned}");
+    let set = answer(
+        &app,
+        "tune",
+        json!({ "node": decoder, "freq_hz": 100_050_000.0, "settings": { "nonsense": 1 } }),
+    )
+    .await;
+    assert_eq!(set["live"], true, "{set}");
+    assert_eq!(set["ignored"], json!(["nonsense"]));
 
-    let viewed = answer(&app, "get_node", json!({ "node": decoder })).await;
+    let seen = answer(&app, "inspect", json!({ "nodes": [decoder] })).await;
+    let node = &seen["nodes"][0];
+    assert_eq!(node["state"], "running", "{seen}");
     assert_eq!(
-        viewed["decoder"]["settings"]["params"]["type"], "nfm",
-        "{viewed}"
+        node["channel"]["settings"]["params"]["type"], "nfm",
+        "{seen}"
     );
 
-    wire(&app, "disconnect", (&radio, "iq"), (&decoder, "iq")).await;
+    let cut = json!([{ "op": "disconnect", "from": radio, "to": decoder }]);
+    edit(&app, cut).await;
     assert!(
         decoders(&app).await.is_empty(),
         "a cut wire closes the decoder"
     );
-
-    answer(&app, "remove_node", json!({ "node": radio })).await;
+    edit(&app, json!([{ "op": "remove", "node": radio }])).await;
     assert!(get_state(&app).await.device_sets.is_empty());
-    let view = answer(&app, "get_workspace", json!({})).await;
-    let nodes = view["snapshot"]["graph"]["nodes"]
-        .as_array()
-        .expect("nodes");
-    assert!(nodes.iter().all(|node| node["id"] != radio.as_str()));
 }
 
 #[tokio::test]
-async fn mcp_edits_beside_a_decoder_that_is_not_loaded() {
-    let (app, state) = test_router_with_state();
-    let decoder = add(
+async fn many_new_nodes_never_land_on_each_other() {
+    let app = test_router();
+    let mut ops = vec![radio_op()];
+    for at in 0..8 {
+        let name = format!("ch{at}");
+        ops.push(json!({ "op": "add", "name": name, "kind": "channel", "type": "nfm" }));
+        ops.push(json!({ "op": "connect", "from": "radio", "to": name }));
+    }
+    ops.push(json!({ "op": "add", "name": "log", "kind": "decoder_log",
+        "position": { "x": 0.0, "y": 0.0 } }));
+    ops.push(json!({ "op": "connect", "from": "ch0.events", "to": "log" }));
+    edit(&app, Value::Array(ops)).await;
+    edit(
         &app,
-        json!({ "kind": "channel", "data": { "channel_type": "nfm" } }),
+        json!([{ "op": "add", "kind": "readout" }, { "op": "add", "kind": "map" }]),
+    )
+    .await;
+
+    let seen = answer(&app, "overview", json!({})).await;
+    assert_eq!(seen["overlap_count"], 0, "{}", seen["overlaps"]);
+    let boxes = boxes(&seen);
+    for (at, a) in boxes.iter().enumerate() {
+        for b in &boxes[at + 1..] {
+            let apart = a[0] + a[2] <= b[0]
+                || b[0] + b[2] <= a[0]
+                || a[1] + a[3] <= b[1]
+                || b[1] + b[3] <= a[1];
+            assert!(apart, "{a:?} on {b:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn arrange_untangles_a_pile_and_undo_brings_it_back() {
+    let app = test_router();
+    let (radio, decoder) = receiver(&app).await;
+    let before = boxes(&answer(&app, "overview", json!({})).await);
+    let arranged = answer(&app, "arrange", json!({})).await;
+    assert!(arranged["moved"].as_u64().is_some(), "{arranged}");
+    let after = answer(&app, "overview", json!({})).await;
+    assert_eq!(after["overlap_count"], 0);
+    let steps = arranged["undo_steps"].as_u64().expect("steps");
+    if steps > 0 {
+        answer(&app, "history", json!({ "action": "undo", "steps": steps })).await;
+    }
+    assert_eq!(boxes(&answer(&app, "overview", json!({})).await), before);
+    let one = answer(&app, "arrange", json!({ "nodes": [radio, decoder] })).await;
+    assert_eq!(one["placed"].as_array().map(Vec::len), Some(2));
+}
+
+#[tokio::test]
+async fn a_refused_edit_changes_nothing_and_names_its_step() {
+    let app = test_router();
+    let before = answer(&app, "overview", json!({})).await["node_count"].clone();
+    for (ops, step, word) in [
+        (
+            json!([{ "op": "add", "kind": "readout" }, { "op": "remove", "node": "nope" }]),
+            1,
+            "nope",
+        ),
+        (json!([{ "op": "add", "kind": "channel" }]), 0, "type"),
+        (
+            json!([{ "op": "add", "kind": "scope", "data": { "x": 1 } }]),
+            0,
+            "no settings",
+        ),
+        (json!([{ "op": "add", "kind": "readouts" }]), 0, "readouts"),
+        (
+            json!([
+                { "op": "add", "name": "a", "kind": "readout" },
+                { "op": "add", "name": "b", "kind": "map" },
+                { "op": "connect", "from": "a", "to": "b" },
+            ]),
+            2,
+            "inputs",
+        ),
+        (
+            json!([
+                { "op": "add", "name": "n", "kind": "channel", "type": "nfm" },
+                { "op": "add", "name": "p", "kind": "propagation" },
+                { "op": "disconnect", "from": "n", "to": "p" },
+            ]),
+            2,
+            "no wire",
+        ),
+    ] {
+        let said = refusal(&app, "edit_canvas", json!({ "ops": ops })).await;
+        assert!(said.contains(&format!("ops[{step}]")), "{said}");
+        assert!(said.contains(word), "{said}");
+    }
+    let typo = json!({ "ops": [{ "op": "add", "kind": "channel", "type": "nfmx" }] });
+    assert!(refusal(&app, "edit_canvas", typo).await.contains("nfmx"));
+    let unread = refusal(&app, "edit_canvas", json!({ "ops": [{ "op": "explode" }] })).await;
+    assert!(unread.contains("explode"), "{unread}");
+    assert_eq!(
+        answer(&app, "overview", json!({})).await["node_count"],
+        before
+    );
+}
+
+#[tokio::test]
+async fn a_dry_run_checks_without_changing() {
+    let app = test_router();
+    let before = answer(&app, "overview", json!({})).await["node_count"].clone();
+    let tried = answer(
+        &app,
+        "edit_canvas",
+        json!({ "dry_run": true, "ops": [{ "op": "add", "name": "x", "kind": "readout" }] }),
+    )
+    .await;
+    assert!(tried["ids"]["x"].is_string(), "{tried}");
+    assert_eq!(
+        answer(&app, "overview", json!({})).await["node_count"],
+        before
+    );
+}
+
+#[tokio::test]
+async fn edits_go_on_beside_a_decoder_that_is_not_loaded() {
+    let (app, state) = test_router_with_state();
+    let built = edit(
+        &app,
+        json!([{ "op": "add", "name": "n", "kind": "channel", "type": "nfm" }]),
     )
     .await;
     state
@@ -117,134 +243,202 @@ async fn mcp_edits_beside_a_decoder_that_is_not_loaded() {
             [],
         )
         .expect("the plugin goes");
-    let log = add(&app, json!({ "kind": "decoder_log", "data": {} })).await;
-    wire(&app, "connect", (&decoder, "events"), (&log, "events")).await;
+    let from = format!("{}.events", built["ids"]["n"].as_str().expect("an id"));
+    edit(
+        &app,
+        json!([
+            { "op": "add", "name": "log", "kind": "decoder_log" },
+            { "op": "connect", "from": from, "to": "log.events" },
+        ]),
+    )
+    .await;
 }
 
 #[tokio::test]
-async fn mcp_settings_wait_on_a_decoder_that_runs_nowhere() {
+async fn settings_wait_on_a_decoder_that_runs_nowhere() {
     let app = test_router();
-    let decoder = add(
+    let built = edit(
         &app,
-        json!({ "kind": "channel", "data": { "channel_type": "nfm" } }),
+        json!([{ "op": "add", "name": "n", "kind": "channel", "type": "nfm" }]),
     )
     .await;
+    let node = built["ids"]["n"].clone();
     let set = answer(
         &app,
-        "set_channel",
-        json!({ "node": decoder, "settings": nfm_at(5_000.0) }),
+        "tune",
+        json!({ "node": node, "freq_hz": 100_005_000.0 }),
     )
     .await;
     assert_eq!(set["live"], false);
-    let viewed = answer(&app, "get_node", json!({ "node": decoder })).await;
-    assert_eq!(viewed["saved"]["frequency_hz"], 100_005_000.0, "{viewed}");
+    let seen = answer(&app, "inspect", json!({ "nodes": [node] })).await;
+    let saved = &seen["nodes"][0]["saved_channel"];
+    assert_eq!(saved["frequency_hz"], 100_005_000.0, "{seen}");
 }
 
 #[tokio::test]
-async fn mcp_scans_through_the_scanner_node() {
+async fn a_scan_is_started_and_stopped_through_its_node() {
     let app = test_router();
-    let radio = add(
+    let (radio, decoder) = receiver(&app).await;
+    let built = edit(
         &app,
-        json!({ "kind": "device", "data": { "device": { "backend": "virtual", "key": "band" } } }),
-    )
-    .await;
-    let decoder = add(
-        &app,
-        json!({ "kind": "channel", "data": { "channel_type": "nfm" } }),
-    )
-    .await;
-    wire(&app, "connect", (&radio, "iq"), (&decoder, "iq")).await;
-    let scanner = add(
-        &app,
-        json!({ "kind": "scanner", "data": { "settings": {
+        json!([{ "op": "add", "name": "scan", "kind": "scanner", "data": { "settings": {
             "ranges": [{ "start_hz": 99_000_000.0, "stop_hz": 101_000_000.0, "step_hz": 100_000.0 }],
             "margin_db": 200.0,
             "hardware_sweep": false,
-        } } }),
+        } } }]),
     )
     .await;
+    let scanner = built["ids"]["scan"].clone();
+    let start = json!({ "node": scanner, "action": "scan", "with": "start" });
+    let unwired = refusal(&app, "control", start.clone()).await;
+    assert!(unwired.contains("control"), "{unwired}");
 
-    let unwired = mcp_call(&app, "scan", json!({ "node": scanner, "action": "start" })).await;
-    assert!(
-        unwired["error"]["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("control")),
-        "{unwired}"
-    );
-
-    wire(
+    edit(
         &app,
-        "connect",
-        (&scanner, "control"),
-        (&decoder, "control"),
+        json!([
+            { "op": "connect", "from": scanner, "to": decoder },
+            { "op": "connect", "from": radio, "to": scanner },
+        ]),
     )
     .await;
-    let blind = mcp_call(&app, "scan", json!({ "node": scanner, "action": "start" })).await;
-    assert!(
-        blind["error"]["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("lane")),
-        "{blind}"
-    );
-    wire(&app, "connect", (&radio, "iq"), (&scanner, "iq")).await;
-    let started = answer(&app, "scan", json!({ "node": scanner, "action": "start" })).await;
-    assert_eq!(started["targets"], 21, "{started}");
-    let viewed = answer(&app, "get_node", json!({ "node": scanner })).await;
-    assert_eq!(viewed["scan"]["targets"], 21, "{viewed}");
-    answer(&app, "scan", json!({ "node": scanner, "action": "stop" })).await;
+    answer(&app, "control", start).await;
+    let seen = answer(&app, "inspect", json!({ "nodes": [scanner] })).await;
+    assert_eq!(seen["nodes"][0]["scan"]["targets"], 21, "{seen}");
+    let stop = json!({ "node": scanner, "action": "scan", "with": "stop" });
+    answer(&app, "control", stop).await;
     assert!(get_state(&app).await.device_sets[0].scanners.is_empty());
 }
 
 #[tokio::test]
-async fn mcp_canvas_refusals_name_what_was_wrong() {
+async fn transmitting_goes_through_its_own_tool() {
     let app = test_router();
-    let refused = |answer: Value| {
-        answer["error"]["message"]
-            .as_str()
-            .unwrap_or_else(|| panic!("not refused: {answer}"))
-            .to_owned()
-    };
-
-    let missing = mcp_call(&app, "remove_node", json!({ "node": "nope" })).await;
-    assert!(refused(missing).contains("nope"));
-
-    let typo = mcp_call(
+    let said = refusal(
         &app,
-        "put_node",
-        json!({ "body": { "kind": "channel", "data": { "channel_type": "nfmx" } } }),
+        "control",
+        json!({ "node": "device", "action": "transmit", "with": "arm" }),
     )
     .await;
-    assert!(refused(typo).contains("nfmx"));
-
-    let crossed = mcp_call(
+    assert!(said.contains("transmit"), "{said}");
+    let empty = refusal(
         &app,
-        "connect",
-        json!({ "from": port("scope", "iq"), "to": port("device", "iq") }),
+        "transmit",
+        json!({ "node": "device", "step": "send" }),
     )
     .await;
-    assert!(!refused(crossed).is_empty());
-
-    let not_a_radio = mcp_call(
-        &app,
-        "tune_radio",
-        json!({ "node": "scope", "settings": { "center_hz": 1.0 } }),
-    )
-    .await;
-    assert!(refused(not_a_radio).contains("not a radio"));
+    assert!(empty.contains("message"), "{empty}");
 }
 
 #[tokio::test]
-async fn mcp_undo_steps_the_canvas_back() {
+async fn history_steps_the_canvas_back_and_forth() {
     let app = test_router();
-    let readout = add(&app, json!({ "kind": "readout" })).await;
-    let undone = answer(&app, "undo", json!({})).await;
-    let nodes = undone["snapshot"]["graph"]["nodes"]
-        .as_array()
-        .expect("nodes");
-    assert!(nodes.iter().all(|node| node["id"] != readout.as_str()));
-    let redone = answer(&app, "redo", json!({})).await;
-    let nodes = redone["snapshot"]["graph"]["nodes"]
-        .as_array()
-        .expect("nodes");
-    assert!(nodes.iter().any(|node| node["id"] == readout.as_str()));
+    let count = async || answer(&app, "overview", json!({})).await["node_count"].as_u64();
+    let before = count().await;
+    edit(&app, json!([{ "op": "add", "kind": "readout" }])).await;
+    let built = count().await;
+    assert_ne!(before, built);
+    answer(&app, "history", json!({ "action": "undo" })).await;
+    assert_eq!(count().await, before);
+    answer(&app, "history", json!({ "action": "redo" })).await;
+    assert_eq!(count().await, built);
+}
+
+#[tokio::test]
+async fn one_undo_takes_back_a_whole_build() {
+    let app = test_router();
+    let before = answer(&app, "overview", json!({})).await["node_count"].clone();
+    receiver(&app).await;
+    answer(&app, "history", json!({ "action": "undo" })).await;
+    let after = answer(&app, "overview", json!({})).await;
+    assert_eq!(after["node_count"], before);
+    assert_eq!(after["can_undo"], false);
+    let idle = edit(
+        &app,
+        json!([{ "op": "set", "node": "speaker", "data": { "nonsense": 1 } }]),
+    )
+    .await;
+    assert_eq!(idle["undo_steps"], 0, "{idle}");
+    let nothing = refusal(&app, "history", json!({ "action": "undo" })).await;
+    assert!(!nothing.is_empty());
+}
+
+#[tokio::test]
+async fn a_new_workspace_and_an_example_open_for_everyone() {
+    let app = test_router();
+    let opened = answer(&app, "open_workspace", json!({ "create": "Bench" })).await;
+    let seen = answer(&app, "overview", json!({})).await;
+    assert_eq!(seen["workspace"]["id"], opened["workspace"]);
+    assert_eq!(seen["workspace"]["name"], "Bench");
+    let two = refusal(&app, "open_workspace", json!({ "id": 1, "create": "x" })).await;
+    assert!(two.contains("exactly one"), "{two}");
+
+    let found = answer(&app, "search", json!({ "scopes": ["example"] })).await;
+    let example = found["hits"][0]["ref"].as_str().expect("an example");
+    let id = example.trim_start_matches("example:");
+    answer(&app, "open_workspace", json!({ "example": id })).await;
+}
+
+#[tokio::test]
+async fn a_screenshot_is_a_picture() {
+    let app = test_router();
+    let shot = mcp_call(&app, "screenshot", json!({})).await;
+    let content = &shot["result"]["content"][0];
+    assert_eq!(content["type"], "image", "{shot}");
+    assert_eq!(content["mimeType"], "image/png");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_spectrum_shows_the_signals_of_the_virtual_band() {
+    let app = test_router();
+    let (radio, decoder) = receiver(&app).await;
+    let read = mcp_call(
+        &app,
+        "spectrum",
+        json!({ "node": radio, "image": true, "bins": 64 }),
+    )
+    .await;
+    let seen = &read["result"]["structuredContent"];
+    assert!(seen["floor_db"].is_number(), "{read}");
+    assert!(seen["signal_count"].as_u64() > Some(0), "{seen}");
+    assert_eq!(seen["bins_db"].as_array().map(Vec::len), Some(64));
+    assert_eq!(read["result"]["content"][1]["type"], "image");
+    let slice = answer(&app, "spectrum", json!({ "node": decoder })).await;
+    assert!(
+        slice["from_hz"].as_f64() > seen["from_hz"].as_f64(),
+        "{slice}"
+    );
+    let outside = json!({ "node": radio, "from_hz": 1.0e6, "to_hz": 2.0e6 });
+    assert!(
+        refusal(&app, "spectrum", outside)
+            .await
+            .contains("find_signals")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_finds_signals_and_puts_the_radio_back() {
+    let app = test_router();
+    let (radio, _) = receiver(&app).await;
+    let tuning = async || {
+        let state = get_state(&app).await;
+        let settings = &state.device_sets[0].settings;
+        (settings.center_hz, settings.tuning)
+    };
+    let before = tuning().await;
+    let found = answer(
+        &app,
+        "find_signals",
+        json!({ "node": radio, "from_hz": 97e6, "to_hz": 103e6, "dwell_ms": 100 }),
+    )
+    .await;
+    assert!(found["steps"].as_u64() > Some(1), "{found}");
+    assert!(found["signal_count"].as_u64() > Some(0), "{found}");
+    let after = tuning().await;
+    assert_eq!(after.0, before.0);
+    assert_eq!(after.1.unwrap_or_default(), before.1.unwrap_or_default());
+    let upside_down = json!({ "node": radio, "from_hz": 2e6, "to_hz": 1e6 });
+    assert!(
+        refusal(&app, "find_signals", upside_down)
+            .await
+            .contains("from_hz")
+    );
 }

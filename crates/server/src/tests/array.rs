@@ -1151,14 +1151,14 @@ async fn an_array_tuned_over_mcp_is_mcps_to_undo() {
 
     let tuned = mcp_call(
         &app,
-        "tune_array",
-        serde_json::json!({ "node": ARRAY, "tune": { "center_hz": 868_000_000.0 } }),
+        "tune",
+        serde_json::json!({ "node": ARRAY, "freq_hz": 868_000_000.0 }),
     )
     .await;
-    let tuned = &tuned["result"]["structuredContent"];
+    let tuned = &tuned["result"]["structuredContent"]["array"];
     assert_eq!(tuned["center_hz"], 868_000_000.0, "{tuned}");
 
-    let undone = mcp_call(&app, "undo", serde_json::json!({})).await;
+    let undone = mcp_call(&app, "history", serde_json::json!({ "action": "undo" })).await;
     assert!(
         undone["result"]["structuredContent"].is_object(),
         "{undone}"

@@ -39,6 +39,7 @@ import type { ClientCommand, PatchGraph, PatchNode, Pointer } from "../lib/types
 import { CanvasPalette, type ScreenPoint } from "./CanvasPalette";
 import { useClipboard } from "./clipboard";
 import { useWorkspaceContext } from "./context";
+import { useDrawnFaces } from "./drawnFaces";
 import { keptEdges, toFlowEdges } from "./flowEdges";
 import { movedGeometry, withGeometry } from "./geometry";
 import {
@@ -136,6 +137,7 @@ export function Canvas() {
   const publish = usePointer(workspace.socket);
   usePublishSelection(publish, selection.length > 0 ? selection : [workspace.selected ?? ""]);
   usePeerDrags(setNodes);
+  useDrawnFaces(workspace.socket, workspace.id, nodes);
 
   const { handleNodesChange, handleEdgesChange } = useGraphChanges(
     workspace,

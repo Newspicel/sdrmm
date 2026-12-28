@@ -11510,6 +11510,42 @@
           },
           {
             "type": "object",
+            "description": "How big the canvas draws these nodes. Only a browser knows, and whoever places a node\nfor the operator needs it to keep clear of the others.",
+            "required": [
+              "data",
+              "type"
+            ],
+            "properties": {
+              "data": {
+                "type": "object",
+                "description": "How big the canvas draws these nodes. Only a browser knows, and whoever places a node\nfor the operator needs it to keep clear of the others.",
+                "required": [
+                  "workspace",
+                  "faces"
+                ],
+                "properties": {
+                  "faces": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/DrawnFace"
+                    }
+                  },
+                  "workspace": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "DrawnFaces"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "One frame of a keyed Microphone node: base64 of mono 16-bit little-endian PCM at 48 kHz.",
             "required": [
               "data",
@@ -14289,6 +14325,21 @@
           },
           "position": {
             "$ref": "#/components/schemas/Position"
+          }
+        }
+      },
+      "DrawnFace": {
+        "type": "object",
+        "required": [
+          "node",
+          "size"
+        ],
+        "properties": {
+          "node": {
+            "type": "string"
+          },
+          "size": {
+            "$ref": "#/components/schemas/Size"
           }
         }
       },

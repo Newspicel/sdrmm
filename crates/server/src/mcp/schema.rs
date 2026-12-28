@@ -12,17 +12,21 @@ use utoipa::{
     openapi::{RefOr, schema::Schema},
 };
 
+use super::Refused;
+
 const OPENAPI_REFS: &str = "#/components/schemas/";
 const JSON_SCHEMA_REFS: &str = "#/$defs/";
 
-pub(super) struct Args<T>(pub T);
+/// A tool's arguments, or why they are unusable. The tool answers that itself, so the model
+/// reads it and tries again.
+pub(super) struct Args<T>(pub Result<T, Refused>);
 
 impl<S, T: DeserializeOwned> FromContextPart<ToolCallContext<'_, S>> for Args<T> {
     fn from_context_part(context: &mut ToolCallContext<'_, S>) -> Result<Self, ErrorData> {
         let arguments = Value::Object(context.arguments.take().unwrap_or_default());
-        crate::json::from_value(&arguments)
-            .map(Self)
-            .map_err(|err| ErrorData::invalid_params(format!("unusable arguments: {err}"), None))
+        Ok(Self(super::parse(&arguments).map_err(|err| {
+            Refused::new(format!("unusable arguments: {err}"))
+        })))
     }
 }
 

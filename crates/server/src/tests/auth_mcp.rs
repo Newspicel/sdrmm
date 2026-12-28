@@ -73,113 +73,171 @@ async fn mcp_is_mounted_and_shares_the_token_gate() {
         .as_array()
         .unwrap_or_else(|| panic!("no tools in {json}"));
     assert!(
-        tools.iter().any(|t| t["name"] == "get_workspace"),
-        "get_workspace missing from the tool list"
+        tools.iter().any(|t| t["name"] == "overview"),
+        "overview missing from the tool list"
     );
 }
 
-#[tokio::test]
-async fn mcp_serves_the_tool_bench_beside_the_receiver() {
-    let app = test_router();
-
-    let listed = mcp_call(&app, "list_tools", serde_json::json!({})).await;
-    let tools = listed["result"]["structuredContent"]["tools"]
-        .as_array()
-        .unwrap_or_else(|| panic!("no tool bench in {listed}"));
-    assert!(tools.iter().any(|tool| tool["id"] == "antenna"));
-    assert!(tools.iter().any(|tool| tool["id"] == "nanovna"));
-
-    let found = mcp_call(
-        &app,
-        "run_tool",
-        serde_json::json!({ "tool": "nanovna", "request": { "action": "list_devices" } }),
-    )
-    .await;
-    let result = &found["result"]["structuredContent"]["result"];
-    assert_eq!(result["kind"], "devices", "{found}");
-    assert_eq!(result["devices"][0]["port"], "fixture-port");
-    assert_eq!(result["ignored_ports"][0], "fixture-gnss");
-
-    let cut = mcp_call(
-        &app,
-        "run_tool",
-        serde_json::json!({
-            "tool": "antenna",
-            "request": {
-                "frequency_hz": 145_500_000.0,
-                "design": { "type": "yagi", "settings": { "directors": 3 } },
-            },
-        }),
-    )
-    .await;
-    let report = &cut["result"]["structuredContent"]["result"];
-    assert_eq!(report["design"]["type"], "yagi", "{cut}");
-    assert_eq!(report["design"]["settings"]["directors"], 3);
-    let parts = report["parts"]
-        .as_array()
-        .unwrap_or_else(|| panic!("no parts in {cut}"));
-    assert!(parts.iter().any(|part| part["name"] == "Director 3"));
+fn structured(answer: &serde_json::Value) -> &serde_json::Value {
+    let content = &answer["result"]["structuredContent"];
+    assert!(content.is_object(), "refused: {answer}");
+    content
 }
 
 fn refusal(answer: &serde_json::Value) -> &str {
-    answer["error"]["message"]
+    assert_eq!(answer["result"]["isError"], true, "not refused: {answer}");
+    answer["result"]["content"][0]["text"]
         .as_str()
-        .unwrap_or_else(|| panic!("not refused: {answer}"))
+        .unwrap_or_else(|| panic!("no text in {answer}"))
+}
+
+async fn run_tool(app: &Router, tool: &str, body: serde_json::Value) -> serde_json::Value {
+    let call = serde_json::json!({
+        "method": "POST",
+        "path": "/api/tools/run",
+        "body": { "tool": tool, "request": body },
+    });
+    mcp_call(app, "call_api", call).await
 }
 
 #[tokio::test]
-async fn mcp_tool_bench_refusals_name_what_was_wrong() {
+async fn mcp_finds_and_runs_the_bench_tools() {
     let app = test_router();
-    let antenna = |design: serde_json::Value, frequency_hz: f64| {
-        serde_json::json!({
-            "tool": "antenna",
-            "request": { "frequency_hz": frequency_hz, "design": design },
-        })
-    };
-
-    let unknown = mcp_call(
+    let listed = mcp_call(&app, "search", serde_json::json!({ "scopes": ["tool"] })).await;
+    let hits = structured(&listed)["hits"].as_array().expect("hits");
+    for tool in ["tool:antenna", "tool:nanovna"] {
+        assert!(
+            hits.iter().any(|hit| hit["ref"] == tool),
+            "{tool} in {listed}"
+        );
+    }
+    let found = run_tool(
         &app,
-        "run_tool",
-        antenna(serde_json::json!({ "type": "helix" }), 145_500_000.0),
+        "nanovna",
+        serde_json::json!({ "action": "list_devices" }),
+    )
+    .await;
+    assert!(found.to_string().contains("fixture-port"), "{found}");
+    let unknown = run_tool(
+        &app,
+        "antenna",
+        serde_json::json!({ "frequency_hz": 145_500_000.0, "design": { "type": "helix" } }),
     )
     .await;
     assert!(refusal(&unknown).contains("helix"), "{unknown}");
+}
 
-    let refused = mcp_call(
+#[tokio::test]
+async fn mcp_search_reads_words_frequencies_and_guides() {
+    let app = test_router();
+    let find = async |arguments| {
+        let found = mcp_call(&app, "search", arguments).await;
+        structured(&found)["hits"].as_array().expect("hits").clone()
+    };
+    let decoders = find(serde_json::json!({ "query": "nfm", "scopes": ["decoder"] })).await;
+    assert_eq!(decoders[0]["ref"], "decoder:nfm");
+    let bands = find(serde_json::json!({ "query": "145.5 MHz", "scopes": ["band"] })).await;
+    assert!(!bands.is_empty());
+    let radios = find(serde_json::json!({ "scopes": ["device"] })).await;
+    assert!(
+        radios
+            .iter()
+            .any(|hit| hit["device"]["backend"] == "virtual")
+    );
+    let calls = find(serde_json::json!({ "query": "bookmarks", "scopes": ["api"] })).await;
+    assert!(
+        calls
+            .iter()
+            .any(|hit| hit["ref"] == "api:GET /api/bookmarks"),
+        "{calls:?}"
+    );
+
+    let refs = [
+        "decoder:nfm",
+        "node_type:scanner",
+        "guide:build",
+        "api:POST /api/bookmarks",
+    ];
+    let told = mcp_call(&app, "describe", serde_json::json!({ "refs": refs })).await;
+    for reference in refs {
+        assert!(
+            structured(&told)[reference].is_object(),
+            "{reference} in {told}"
+        );
+    }
+    let nothing = mcp_call(
         &app,
-        "run_tool",
-        antenna(serde_json::json!({ "type": "dipole" }), 0.0),
+        "describe",
+        serde_json::json!({ "refs": ["decoder:x"] }),
     )
     .await;
-    assert!(refusal(&refused).contains("frequency_hz"), "{refused}");
+    assert!(refusal(&nothing).contains("decoder:x"));
+}
 
-    let too_many = mcp_call(
+#[tokio::test]
+async fn mcp_reads_and_calls_the_api() {
+    let app = test_router();
+    let mark = serde_json::json!({ "label": "Calling", "freq_hz": 145_500_000.0, "mode": "nfm" });
+    let kept = mcp_call(
         &app,
-        "run_tool",
-        serde_json::json!({
-            "tool": "nanovna",
-            "request": {
-                "action": "sweep",
-                "port": "fixture-port",
-                "start_hz": 1_000_000,
-                "stop_hz": 30_000_000,
-                "points": 10_001,
-            },
-        }),
+        "call_api",
+        serde_json::json!({ "method": "POST", "path": "/api/bookmarks", "body": mark }),
     )
     .await;
-    assert!(refusal(&too_many).contains("401 points"), "{too_many}");
+    assert_ne!(kept["result"]["isError"], true, "{kept}");
+    let read = serde_json::json!({ "path": "/api/bookmarks" });
+    let listed = mcp_call(&app, "read_api", read).await;
+    assert!(listed.to_string().contains("Calling"), "{listed}");
+    let missing = serde_json::json!({ "path": "/api/no_such_thing" });
+    let missing = mcp_call(&app, "read_api", missing).await;
+    assert!(!refusal(&missing).is_empty());
+}
 
-    let no_slot = mcp_call(
-        &app,
-        "run_tool",
-        serde_json::json!({
-            "tool": "nanovna",
-            "request": { "action": "calibrate", "port": "fixture-port", "step": "save" },
-        }),
-    )
-    .await;
-    assert!(refusal(&no_slot).contains("slot"), "{no_slot}");
+#[tokio::test]
+async fn mcp_reads_the_log() {
+    let (app, state) = test_router_with_state();
+    seed_decoder_log(&state.store);
+    let all = mcp_call(&app, "query_log", serde_json::json!({ "since": "1h" })).await;
+    assert_eq!(structured(&all)["total"], 3, "{all}");
+    let one = mcp_call(&app, "query_log", serde_json::json!({ "query": "DLH123" })).await;
+    assert_eq!(structured(&one)["total"], 1, "{one}");
+    let when = mcp_call(&app, "query_log", serde_json::json!({ "since": "soon" })).await;
+    assert!(refusal(&when).contains("soon"));
+    let quiet = mcp_call(&app, "listen", serde_json::json!({ "seconds": 1 })).await;
+    assert_eq!(structured(&quiet)["count"], 0);
+}
+
+#[tokio::test]
+async fn mcp_serves_its_guides_as_prompts() {
+    let app = test_router();
+    let ask = async |method: &str, params: serde_json::Value| {
+        let call = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
+        });
+        let (_, _, body) = request_parts(
+            app.clone(),
+            "POST",
+            "/mcp",
+            Some(&call.to_string()),
+            &[
+                ("accept", "application/json, text/event-stream"),
+                ("host", "192.168.1.20:8080"),
+            ],
+        )
+        .await;
+        serde_json::from_slice::<serde_json::Value>(&body).expect("json-rpc body")
+    };
+    let listed = ask("prompts/list", serde_json::json!({})).await;
+    let prompts = listed["result"]["prompts"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no prompts in {listed}"));
+    assert!(prompts.iter().any(|prompt| prompt["name"] == "build"));
+    let build = ask("prompts/get", serde_json::json!({ "name": "build" })).await;
+    let text = build["result"]["messages"][0]["content"]["text"].as_str();
+    assert!(
+        text.is_some_and(|text| text.contains("edit_canvas")),
+        "{build}"
+    );
 }
 
 #[tokio::test]

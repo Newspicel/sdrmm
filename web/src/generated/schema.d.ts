@@ -3407,6 +3407,18 @@ export interface components {
             /** @enum {string} */
             type: "Point";
         } | {
+            /**
+             * @description How big the canvas draws these nodes. Only a browser knows, and whoever places a node
+             *     for the operator needs it to keep clear of the others.
+             */
+            data: {
+                faces: components["schemas"]["DrawnFace"][];
+                /** Format: int64 */
+                workspace: number;
+            };
+            /** @enum {string} */
+            type: "DrawnFaces";
+        } | {
             /** @description One frame of a keyed Microphone node: base64 of mono 16-bit little-endian PCM at 48 kHz. */
             data: {
                 node: string;
@@ -4117,6 +4129,10 @@ export interface components {
         DraggedNode: {
             node: string;
             position: components["schemas"]["Position"];
+        };
+        DrawnFace: {
+            node: string;
+            size: components["schemas"]["Size"];
         };
         DroppedNode: {
             id: string;

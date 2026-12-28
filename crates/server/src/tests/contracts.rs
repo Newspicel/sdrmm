@@ -7,6 +7,9 @@ const EDITORS: [&str; 4] = [
     "rest/workspaces.rs",
 ];
 
+/// These draw or list the wires as they are. What a wire carries stays the resolver's to say.
+const DRAWERS: [&str; 4] = ["faces.rs", "mcp/draw.rs", "mcp/layout.rs", "mcp/look.rs"];
+
 const WALKERS: [&str; 10] = [
     ".lanes_of(",
     ".sources_of(",
@@ -127,7 +130,8 @@ fn no_server_code_walks_the_graph_for_meaning() {
                 offenders.push(format!("{name} calls {walker}"));
             }
         }
-        if !EDITORS.contains(&name.as_str()) && code.contains(".edges") {
+        let shown = EDITORS.contains(&name.as_str()) || DRAWERS.contains(&name.as_str());
+        if !shown && code.contains(".edges") {
             offenders.push(format!("{name} reads .edges"));
         }
     }

@@ -8,7 +8,7 @@ description: Control the live engine via REST, WebSocket, WebTransport, and MCP.
 | `/api/docs`, `/api/openapi.json` | Swagger UI and OpenAPI schema (committed: [`openapi.json`](https://github.com/Newspicel/sdrmm/blob/main/openapi.json)) |
 | `/api/ws` | WebSocket streams and JSON events |
 | `/api/wt` | [WebTransport](#websocket-and-webtransport) over QUIC |
-| `/mcp` | MCP over streamable HTTP (edits canvas, reads logs/spectrum, runs Tools) |
+| `/mcp` | [MCP](#mcp) over streamable HTTP |
 
 Send `Authorization: Bearer $SDRMM_TOKEN` when a [token](configuration.md#token) is enabled.
 
@@ -26,5 +26,26 @@ Errors return `{ error, detail?, code? }`. Workspace `PUT` merges older revision
 
 ## WebSocket and WebTransport
 
-- **WebSocket (`/api/ws`):** streams decoded records, node status, invalidations (refetch durable state via REST), collaboration (`Present`/`Point`), `PipelineHealth`, and binary spectrum/audio/video/IQ/symbol/surface frames (`ClientCommand` / `ServerEvent` in OpenAPI; see `web/src`).
+- **WebSocket (`/api/ws`):** streams decoded records, node status, invalidations (refetch durable state via REST), collaboration (`Present`/`Point`/`DrawnFaces`), `PipelineHealth`, and binary spectrum/audio/video/IQ/symbol/surface frames (`ClientCommand` / `ServerEvent` in OpenAPI; see `web/src`).
 - **WebTransport (`/api/wt`):** query `GET /api/transport` before connecting for UDP port and rotating `serverCertificateHashes`. Uses little-endian `u32` framing: bidirectional stream for JSON, unreliable datagrams for audio, server unidirectional streams per stream ID for binary frames.
+
+## MCP
+
+```bash
+claude mcp add --transport http sdrmm http://localhost:8080/mcp --header "Authorization: Bearer $SDRMM_TOKEN"
+```
+
+| Job | Tools |
+|---|---|
+| Look | `overview`, `inspect`, `screenshot` |
+| Find | `search` (nodes, decoders, radios, bands, recordings, satellites, API calls), `describe` |
+| Build | `edit_canvas`, `arrange`, `history`, `open_workspace` |
+| Operate | `tune`, `control`, `transmit` |
+| Analyse | `spectrum`, `find_signals`, `query_log`, `listen` |
+| Everything else | `read_api`, `call_api` reach the whole REST API |
+
+- Needs the Operator role. `call_api` has the rights of the sign-in.
+- `edit_canvas` applies all its steps or none, as one undo step. Nodes without a position land beside what they are wired to.
+- `find_signals` retunes the radio while it sweeps, then puts it back.
+- `transmit` radiates. Have your client ask before it runs.
+- How-to guides are prompts, and `guide:` refs in `describe`.
