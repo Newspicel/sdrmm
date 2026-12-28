@@ -23,6 +23,7 @@ pub mod registry;
 pub mod signal_id;
 pub mod symbols;
 mod tally;
+pub mod trim;
 pub mod voice;
 
 pub use asked::{reshape, shaped};

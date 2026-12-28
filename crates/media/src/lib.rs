@@ -17,7 +17,7 @@ use std::{
 use ffmpeg_the_third::codec::Id;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use sdrmm_codec::aac::SpecificConfig;
-use sdrmm_decoder::{AUDIO_RATE, ChannelError, ChannelOutputs, VideoPicture};
+use sdrmm_decoder::{AUDIO_RATE, ChannelError, ChannelOutputs, VideoPicture, trim::Trim};
 use sdrmm_modem::mpegts::StreamKind;
 
 mod clock;
@@ -473,6 +473,8 @@ pub struct Media {
     spares: Producer<Vec<f32>>,
     epoch: u64,
     clock: Option<clock::Clock>,
+    /// Plays clocked sound at the speed of the clock.
+    trim: Option<Trim>,
     pending: VecDeque<Output>,
     parked: VecDeque<Input>,
     pub audio_frames: u32,
@@ -521,6 +523,7 @@ impl Media {
             spares,
             epoch: 0,
             clock: None,
+            trim: None,
             pending: VecDeque::with_capacity(OUTPUT_SLOTS),
             parked: VecDeque::new(),
             audio_frames: 0,
@@ -539,6 +542,7 @@ impl Media {
     /// Holds each frame back until the samples played reach its presentation time.
     pub fn enable_clock(&mut self) {
         self.clock = Some(clock::Clock::default());
+        self.trim = Some(Trim::new());
         self.parked.reserve_exact(PARKED_SLOTS);
     }
 
@@ -568,6 +572,9 @@ impl Media {
     fn restart_clock(&mut self) {
         if let Some(clock) = &mut self.clock {
             *clock = clock::Clock::default();
+        }
+        if let Some(trim) = &mut self.trim {
+            trim.reset();
         }
         self.parked.clear();
     }
@@ -674,6 +681,9 @@ impl Media {
             self.overflow(true);
             return;
         }
+        if let (Some(clock), Some(at)) = (&mut self.clock, dts.or(pts)) {
+            clock.expect_picture(at as i64);
+        }
         for (index, chunk) in bytes.chunks(CHUNK_BYTES).enumerate() {
             let first = index == 0;
             let mut item = Input {
@@ -756,11 +766,23 @@ impl Media {
         let _ = self.spares.push(pcm);
     }
 
+    /// Appends `pcm` to `out`, at the speed of the clock if there is one.
+    fn play(&mut self, pcm: &[f32], out: &mut Vec<f32>) {
+        let (Some(clock), Some(trim)) = (&self.clock, &mut self.trim) else {
+            out.extend_from_slice(pcm);
+            return;
+        };
+        if trim.play(pcm, clock.speed(), out).is_err() {
+            out.extend_from_slice(pcm);
+            self.failed(false, "Broadcast sound speed refused");
+        }
+    }
+
     fn deliver(&mut self, payload: Payload, out: &mut ChannelOutputs) {
         match payload {
             Payload::Audio(pcm) => {
                 out.audio_rate = AUDIO_RATE;
-                out.audio_pcm.extend_from_slice(&pcm);
+                self.play(&pcm, &mut out.audio_pcm);
                 self.audio_frames = self.audio_frames.saturating_add(1);
                 self.recycle(pcm);
             }

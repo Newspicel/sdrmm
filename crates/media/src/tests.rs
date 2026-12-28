@@ -366,7 +366,7 @@ fn a_clocked_frame_waits_for_its_presentation_time() {
     media.advance(MP2_FRAME_SAMPLES, 48_000.0);
     let out = played(&mut media, |media| media.audio_frames == 2);
     assert_eq!(media.audio_frames, 2);
-    assert_eq!(out.audio_pcm.len(), 2 * MP2_FRAME_SAMPLES);
+    assert!((out.audio_pcm.len() / 2).abs_diff(MP2_FRAME_SAMPLES) <= 3);
     assert_eq!(media.pending.len(), held - 1);
     assert!(media.spares.slots() < SPARE_SLOTS);
 }
@@ -475,6 +475,125 @@ fn frames_decoded_before_an_overflow_do_not_set_the_clock_after_it() {
     media.push(&Codec::Mp2, MP2_TONE, Some(600_000));
     played(&mut media, |media| media.audio_frames > before);
     assert_eq!(media.audio_frames, before + 1);
+}
+
+/// A clocked player whose decoded frames the test sends itself.
+fn hand_fed() -> (Media, Producer<Output>) {
+    let mut media = Media::new().expect("worker");
+    media.enable_clock();
+    let (output, decoded) = RingBuffer::new(OUTPUT_SLOTS);
+    media.output = decoded;
+    (media, output)
+}
+
+fn send(media: &Media, output: &mut Producer<Output>, pts: i64, payload: Payload) {
+    let value = Output {
+        epoch: media.epoch,
+        pts: Some(pts),
+        payload,
+    };
+    assert!(output.slots() > 0);
+    assert!(publish(output, &media.resident, value));
+}
+
+fn level(value: f32) -> Payload {
+    Payload::Audio(vec![value; 2 * MP2_FRAME_SAMPLES])
+}
+
+#[test]
+fn sound_and_pictures_ease_back_together_after_a_late_frame() {
+    const BLOCK: usize = 480;
+    const LATE: usize = 100;
+    const HOLD: usize = 10;
+    let ticks = (MP2_FRAME_SAMPLES * 90 / 48) as i64;
+    let (mut media, mut output) = hand_fed();
+    let mut out = ChannelOutputs::default();
+    let (mut next, mut played, mut resumed, mut fastest) = (0, 0, None, 1.0_f64);
+    for block in 1..=36_000 {
+        media.advance(BLOCK, 48_000.0);
+        let now = block * BLOCK;
+        let held = (LATE..LATE + HOLD).contains(&(now / MP2_FRAME_SAMPLES));
+        while !held && next * MP2_FRAME_SAMPLES <= now && output.slots() > 1 {
+            send(&media, &mut output, next as i64 * ticks, level(0.5));
+            let picture = VideoPicture::default();
+            send(
+                &media,
+                &mut output,
+                next as i64 * ticks,
+                Payload::Video(picture),
+            );
+            next += 1;
+        }
+        media.drain(&mut out);
+        assert_eq!(media.audio_frames, media.video_frames);
+        fastest = fastest.max(media.clock.as_ref().expect("clock").speed());
+        played += out.audio_pcm.len() / 2;
+        out.reset();
+        if now / MP2_FRAME_SAMPLES == LATE + HOLD + 20 {
+            resumed.get_or_insert((now, played));
+        }
+    }
+    let (from, before) = resumed.expect("sound after the gap");
+    let elapsed = 36_000 * BLOCK - from;
+    assert!((played - before).abs_diff(elapsed) <= 2 * MP2_FRAME_SAMPLES);
+    assert!(fastest > 1.001);
+    assert_eq!(media.audio_errors, 0);
+    let waiting = next - media.audio_frames as usize;
+    assert!(waiting <= 4, "{waiting} frames behind");
+}
+
+#[test]
+fn sound_after_an_overflow_carries_nothing_from_before_it() {
+    let (mut media, mut output) = hand_fed();
+    let mut out = ChannelOutputs::default();
+    send(&media, &mut output, 0, level(0.7));
+    media.drain(&mut out);
+    assert!(out.audio_pcm.iter().any(|&sample| sample > 0.5));
+    media.overflow(false);
+    out.reset();
+    send(&media, &mut output, 600_000, level(0.0));
+    media.drain(&mut out);
+    assert_eq!(out.audio_pcm.len(), 2 * MP2_FRAME_SAMPLES);
+    assert!(out.audio_pcm.iter().all(|&sample| sample == 0.0));
+}
+
+#[test]
+fn a_picture_near_its_time_slows_the_easing() {
+    const NOW: u64 = 61 * 90_000 + 18_000;
+    let speed = |picture: bool| {
+        let (mut media, mut output) = hand_fed();
+        let mut out = ChannelOutputs::default();
+        send(&media, &mut output, 0, level(0.0));
+        media.drain(&mut out);
+        media.advance(9_600, 48_000.0);
+        send(&media, &mut output, 0, level(0.0));
+        media.drain(&mut out);
+        media.advance(61 * 48_000, 48_000.0);
+        send(&media, &mut output, NOW as i64, level(0.0));
+        media.drain(&mut out);
+        if picture {
+            media.push_at(&Codec::H264, &[0; 64], Some(NOW + 1_800), Some(NOW - 1_800));
+        }
+        media.advance(480, 48_000.0);
+        media.clock.as_ref().expect("clock").speed()
+    };
+    assert!(speed(true) > 1.0);
+    assert!(speed(true) < speed(false));
+}
+
+#[test]
+fn a_refused_picture_is_not_timed() {
+    let (mut media, mut output) = hand_fed();
+    send(&media, &mut output, 0, level(0.0));
+    media.drain(&mut ChannelOutputs::default());
+    media.push_at(
+        &Codec::H264,
+        &vec![0; (PARKED_SLOTS + 1) * CHUNK_BYTES],
+        Some(0),
+        None,
+    );
+    assert_eq!(media.video_errors, 1);
+    assert!(!media.clock.as_ref().expect("clock").has_pictures());
 }
 
 #[test]
