@@ -239,7 +239,7 @@ export function radioEntries(radios: readonly RadioName[] | undefined): Settings
   return (radios ?? []).map(({ id, name }) => ({ id, name }));
 }
 
-/** List entries back as radio names, dropping any without a number or a name. */
+/** List entries back as radio names, dropping any without a number; a name may still be blank. */
 export function radiosFrom(entries: readonly Settings[]): RadioName[] {
   return entries
     .flatMap(({ id, name }) =>
@@ -247,7 +247,6 @@ export function radiosFrom(entries: readonly Settings[]): RadioName[] {
         ? [{ id, name: typeof name === "string" ? name.trim().slice(0, MAX_RADIO_NAME_LEN) : "" }]
         : [],
     )
-    .filter((entry) => entry.name !== "")
     .slice(0, MAX_RADIOS);
 }
 

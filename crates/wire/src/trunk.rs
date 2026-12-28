@@ -86,11 +86,12 @@ pub struct TalkgroupName {
 impl TalkgroupName {
     #[must_use]
     pub fn valid(&self) -> bool {
-        named_well(&self.name, MAX_TALKGROUP_NAME_LEN)
+        name_fits(&self.name, MAX_TALKGROUP_NAME_LEN)
     }
 }
 
-/// A name the operator gave a radio, by the id it sends.
+/// A name the operator gave a radio, by the id it sends. A blank name is a radio on the list
+/// that has no name yet, and calls from it read as the bare id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RadioName {
     pub id: u32,
@@ -100,7 +101,7 @@ pub struct RadioName {
 impl RadioName {
     #[must_use]
     pub fn valid(&self) -> bool {
-        named_well(&self.name, MAX_RADIO_NAME_LEN)
+        name_fits(&self.name, MAX_RADIO_NAME_LEN)
     }
 }
 
@@ -118,11 +119,11 @@ pub fn name_of_radio(names: &[RadioName], radio: u32) -> Option<&str> {
         .rev()
         .find(|entry| entry.id == radio)
         .map(|entry| entry.name.trim())
+        .filter(|name| !name.is_empty())
 }
 
-fn named_well(name: &str, max_len: usize) -> bool {
-    let name = name.trim();
-    !name.is_empty() && name.chars().count() <= max_len
+fn name_fits(name: &str, max_len: usize) -> bool {
+    name.trim().chars().count() <= max_len
 }
 
 /// Which talkgroups a trunk node follows, which win a traffic channel when all are busy, and
@@ -166,6 +167,7 @@ impl TrunkTalkgroups {
             .rev()
             .find(|entry| entry.id == talkgroup)
             .map(|entry| entry.name.trim())
+            .filter(|name| !name.is_empty())
     }
 
     #[must_use]
@@ -246,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn a_blank_or_overlong_name_is_refused() {
+    fn a_blank_name_keeps_its_row_and_names_nothing() {
         let named = |name: &str| TrunkTalkgroups {
             names: vec![TalkgroupName {
                 id: 1,
@@ -255,8 +257,27 @@ mod tests {
             ..TrunkTalkgroups::default()
         };
         assert!(named("Fire").valid());
-        assert!(!named("  ").valid());
+        assert!(named("  ").valid());
+        assert_eq!(named("  ").name_of(1), None);
         assert!(!named(&"x".repeat(MAX_TALKGROUP_NAME_LEN + 1)).valid());
+    }
+
+    #[test]
+    fn a_radio_on_the_list_without_a_name_is_not_named() {
+        let names = vec![
+            RadioName {
+                id: 1001,
+                name: "Truck 7".to_owned(),
+            },
+            RadioName {
+                id: 1002,
+                name: String::new(),
+            },
+        ];
+        assert!(names_fit(&names));
+        assert_eq!(name_of_radio(&names, 1001), Some("Truck 7"));
+        assert_eq!(name_of_radio(&names, 1002), None);
+        assert_eq!(name_of_radio(&names, 1003), None);
     }
 
     #[test]

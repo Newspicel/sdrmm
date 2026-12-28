@@ -61,14 +61,17 @@ const NXDN_TRUNKING: TrunkSpec = {
 };
 
 describe("radio names", () => {
-  it("keeps a named radio and drops one without a name or a number", () => {
+  it("keeps a row being filled in, and drops one without a number", () => {
     expect(
       radiosFrom([
         { id: 1001, name: " Truck 7 " },
         { id: 1002, name: "  " },
         { id: null, name: "Nobody" },
       ]),
-    ).toEqual([{ id: 1001, name: "Truck 7" }]);
+    ).toEqual([
+      { id: 1001, name: "Truck 7" },
+      { id: 1002, name: "" },
+    ]);
   });
 
   it("lists the names it holds", () => {

@@ -24204,7 +24204,7 @@
       },
       "RadioName": {
         "type": "object",
-        "description": "A name the operator gave a radio, by the id it sends.",
+        "description": "A name the operator gave a radio, by the id it sends. A blank name is a radio on the list\nthat has no name yet, and calls from it read as the bare id.",
         "required": [
           "id",
           "name"

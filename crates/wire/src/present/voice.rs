@@ -315,7 +315,7 @@ fn call_summary(c: &VoiceCall) -> String {
     if let Some(id) = c.destination {
         parts.push(
             match (c.group_call, &c.talkgroup_name, &c.destination_name) {
-                (Some(false), _, Some(name)) => format!("radio {name}"),
+                (Some(false), _, Some(name)) => format!("radio {name} ({id})"),
                 (Some(false), _, None) => format!("radio {id}"),
                 (_, Some(name), _) => name.clone(),
                 (Some(true), None, _) => format!("talkgroup {id}"),
@@ -324,7 +324,7 @@ fn call_summary(c: &VoiceCall) -> String {
         );
     }
     parts.extend(c.source.map(|id| match &c.source_name {
-        Some(name) => format!("from {name}"),
+        Some(name) => format!("from {name} ({id})"),
         None => format!("from {id}"),
     }));
     parts.extend(c.slot.map(|slot| format!("TS{slot}")));
@@ -585,7 +585,12 @@ mod tests {
             view.field("Destination"),
             text_of("Base (radio 2002)").as_ref()
         );
-        assert!(view.summary.contains("radio Base · from Truck 7"));
+        assert!(
+            view.summary
+                .contains("radio Base (2002) · from Truck 7 (1001)"),
+            "{}",
+            view.summary
+        );
     }
 
     #[test]

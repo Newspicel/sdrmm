@@ -6731,7 +6731,10 @@ export interface components {
         RadioModelsResponse: {
             models: components["schemas"]["RadioModelDescriptor"][];
         };
-        /** @description A name the operator gave a radio, by the id it sends. */
+        /**
+         * @description A name the operator gave a radio, by the id it sends. A blank name is a radio on the list
+         *     that has no name yet, and calls from it read as the bare id.
+         */
         RadioName: {
             /** Format: int32 */
             id: number;
