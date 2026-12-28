@@ -62,9 +62,42 @@ pub fn clamp_full_scale(pcm: &mut [f32]) {
     }
 }
 
+/// Where a sample starts to round off rather than run on towards the rail.
+const SOFT_KNEE: f32 = 0.6;
+/// The loudest a softened sample gets, under [`FULL_SCALE`] so nothing reads as clipped.
+const SOFT_CEILING: f32 = 0.97;
+
+/// Rounds a loud sample off under the rails instead of squaring it off on them. A sample below
+/// the knee passes untouched, so ordinary speech keeps its shape and only peaks are shaped.
+pub fn soften_full_scale(pcm: &mut [f32]) {
+    let room = SOFT_CEILING - SOFT_KNEE;
+    for s in pcm {
+        let over = s.abs() - SOFT_KNEE;
+        if over > 0.0 {
+            *s = s.signum() * (SOFT_KNEE + room * (over / room).tanh());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loud_sample_rounds_off_under_the_rails_and_a_quiet_one_is_untouched() {
+        let mut pcm = [0.2, -0.59, 0.95, -3.0, 0.6];
+        soften_full_scale(&mut pcm);
+        assert_eq!(pcm[0], 0.2);
+        assert_eq!(pcm[1], -0.59);
+        assert_eq!(pcm[4], 0.6, "the knee itself passes");
+        assert!(
+            pcm[2] > 0.6 && pcm[2] < 0.95,
+            "a loud sample is held back: {}",
+            pcm[2]
+        );
+        assert!(pcm[3] > -FULL_SCALE, "nothing reaches the rail: {}", pcm[3]);
+        assert!(pcm[3] < -0.9, "a very loud sample stays loud: {}", pcm[3]);
+    }
 
     #[test]
     fn full_scale_clamping_stops_at_the_rails_and_keeps_the_rest() {

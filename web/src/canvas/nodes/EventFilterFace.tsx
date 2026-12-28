@@ -28,7 +28,7 @@ import {
 } from "./eventFilter";
 import { FaceBody, NodeShell } from "./NodeShell";
 
-type TriKey = "has_position" | "encrypted" | "emergency";
+type TriKey = "has_position" | "has_text" | "encrypted" | "emergency";
 
 const TRI_STATES = [
   { value: "any", label: "Any" },
@@ -181,6 +181,8 @@ function Predicate({
       );
     case "has_position":
       return tri("Has position", settings.has_position, "has_position");
+    case "has_text":
+      return tri("Has text", settings.has_text, "has_text");
     case "talkgroups":
       return (
         <TextChip

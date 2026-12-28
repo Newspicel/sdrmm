@@ -4244,6 +4244,8 @@ export interface components {
             emergency?: boolean | null;
             encrypted?: boolean | null;
             has_position?: boolean | null;
+            /** @description Whether an event must carry a message of its own, as a text call or a page does. */
+            has_text?: boolean | null;
             kinds?: components["schemas"]["EventKind"][];
             /** Format: int32 */
             min_duration_ms?: number;

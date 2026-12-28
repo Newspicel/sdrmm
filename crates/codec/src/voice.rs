@@ -1,5 +1,5 @@
 use blip25_vocoder::{
-    enhancement::{ClassicalConfig, Compressor, EnhancementMode},
+    enhancement::{ClassicalConfig, EnhancementMode},
     fullrate,
     halfrate::{
         self,
@@ -8,7 +8,7 @@ use blip25_vocoder::{
     vocoder::{FrameStatus, Rate, Vocoder},
 };
 use num_complex::Complex;
-use sdrmm_dsp::audio::clip::clamp_full_scale;
+use sdrmm_dsp::audio::clip::soften_full_scale;
 use sdrmm_dsp::{FracResampler, Soft};
 
 use crate::{
@@ -76,15 +76,6 @@ pub fn unpack_full(bytes: &[u8; FULL_RATE_INFO_BYTES]) -> [u16; 8] {
 }
 
 const PRESENTATION_GAIN_DB: f32 = 9.0;
-/// Holds the loudest speech under full scale once the presentation gain is on, so a close
-/// talker rounds off instead of squaring off. Speech below the threshold passes untouched.
-const PRESENTATION_LIMITER: Compressor = Compressor {
-    threshold_db: -15.0,
-    ratio: 50.0,
-    attack_ms: 0.5,
-    release_ms: 120.0,
-    makeup_db: 0.0,
-};
 /// [`PRESENTATION_GAIN_DB`] as a factor, so a chip plays as loud as blip25.
 const PRESENTATION_GAIN: f32 = 2.818_383;
 /// IMBE frame repeat per TIA-102.BABA-A: a damaged first vector and a damaged frame.
@@ -188,7 +179,7 @@ impl PcmOutput {
         self.speech.clear();
         self.speech
             .extend(self.pcm_48k.iter().map(|sample| sample.re));
-        clamp_full_scale(&mut self.speech);
+        soften_full_scale(&mut self.speech);
         if !self.speech.is_empty() {
             out.speak(&self.speech);
         }
@@ -313,7 +304,6 @@ impl MbeDecoder {
     fn new(rate: Rate) -> Self {
         let mut vocoder = Vocoder::new(rate);
         vocoder.set_enhancement(EnhancementMode::Classical(ClassicalConfig {
-            compressor: Some(PRESENTATION_LIMITER),
             output_gain_db: PRESENTATION_GAIN_DB,
             ..ClassicalConfig::default()
         }));

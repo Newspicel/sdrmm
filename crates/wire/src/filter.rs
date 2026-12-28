@@ -31,6 +31,9 @@ pub struct EventFilterNode {
     pub contains: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_position: Option<bool>,
+    /// Whether an event must carry a message of its own, as a text call or a page does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_text: Option<bool>,
     #[serde(default)]
     pub talkgroups: Vec<u32>,
     #[serde(default)]
@@ -88,6 +91,7 @@ impl EventFilterNode {
         self.stations.is_empty()
             && self.contains.as_deref().is_none_or(str::is_empty)
             && self.has_position.is_none()
+            && self.has_text.is_none()
             && self.talkgroups.is_empty()
             && self.radios.is_empty()
             && self.encrypted.is_none()
@@ -116,13 +120,14 @@ impl EventFilterNode {
         }
     }
 
-    fn verdicts(&self, kind: &EventKind, view: &Presentation) -> [Verdict; 9] {
+    fn verdicts(&self, kind: &EventKind, view: &Presentation) -> [Verdict; 10] {
         let voice = view.voice.as_ref();
         [
             self.kind_verdict(kind),
             self.station_verdict(view),
             self.text_verdict(view),
             self.position_verdict(kind, view),
+            self.message_verdict(kind, view),
             list_verdict(&self.talkgroups, voice, |v| v.destination),
             list_verdict(&self.radios, voice, |v| v.source),
             flag_verdict(self.encrypted, voice, |v| v.encrypted),
@@ -171,6 +176,16 @@ impl EventFilterNode {
             return Verdict::Unjudged;
         }
         Verdict::of(view.place.is_some() == want)
+    }
+
+    fn message_verdict(&self, kind: &EventKind, view: &Presentation) -> Verdict {
+        let Some(want) = self.has_text else {
+            return Verdict::Unjudged;
+        };
+        if !kind.has(Capability::Text) {
+            return Verdict::Unjudged;
+        }
+        Verdict::of(view.text.is_some() == want)
     }
 
     fn duration_verdict(&self, view: &Presentation) -> Verdict {
@@ -450,6 +465,24 @@ mod tests {
         assert!(fixed.passes(&station("3C6444", None, true)));
         assert!(!fixed.passes(&station("3C6444", None, false)));
         assert!(fixed.passes(&text()), "a teleprinter has no fix to judge");
+    }
+
+    #[test]
+    fn a_message_rule_keeps_what_was_written_and_leaves_other_kinds_alone() {
+        let written = EventFilterNode {
+            has_text: Some(true),
+            ..EventFilterNode::default()
+        };
+        assert!(written.passes(&text()));
+        assert!(
+            written.passes(&of_call(&call())),
+            "a kind that never writes is not judged on it"
+        );
+        let silent = EventFilterNode {
+            has_text: Some(false),
+            ..EventFilterNode::default()
+        };
+        assert!(!silent.passes(&text()));
     }
 
     #[test]

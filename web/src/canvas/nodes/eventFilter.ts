@@ -118,6 +118,7 @@ export function ruleCount(filter: EventFilterNode): number {
     (filter.stations ?? []).length > 0,
     (filter.contains ?? "") !== "",
     filter.has_position != null,
+    filter.has_text != null,
     (filter.talkgroups ?? []).length > 0,
     (filter.radios ?? []).length > 0,
     filter.encrypted != null,
@@ -131,6 +132,7 @@ export type PredicateKey =
   | "stations"
   | "contains"
   | "has_position"
+  | "has_text"
   | "talkgroups"
   | "radios"
   | "encrypted"
@@ -146,6 +148,9 @@ export function predicatesFor(
   const shown: PredicateKey[] = ["stations", "contains"];
   if (touches("geo")) {
     shown.push("has_position");
+  }
+  if (touches("text")) {
+    shown.push("has_text");
   }
   if (touches("voice")) {
     shown.push("talkgroups", "radios", "encrypted", "emergency");
@@ -187,6 +192,15 @@ export function sectionsFor(
       title: "Position",
       applies: scope("geo"),
       predicates: position,
+    });
+  }
+  const message = pick(["has_text"]);
+  if (message.length > 0) {
+    sections.push({
+      key: "message",
+      title: "Message",
+      applies: scope("text"),
+      predicates: message,
     });
   }
   const voice = pick(["talkgroups", "radios", "encrypted", "emergency", "min_duration_ms"]);

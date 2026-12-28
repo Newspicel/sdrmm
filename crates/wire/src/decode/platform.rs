@@ -13,7 +13,7 @@ use crate::{
     satellite::SatelliteFix,
     spectrometer::SkyReading,
 };
-use Capability::{Bearing, Clip, Duration, Geo, Log, Station, Voice};
+use Capability::{Bearing, Clip, Duration, Geo, Log, Station, Text, Voice};
 
 impl EventKind {
     pub const TRANSMISSION: Self = Self::named("transmission");
@@ -63,7 +63,7 @@ pub fn platform_kinds() -> Vec<KindSpec> {
             .caps(&[Log, Duration, Clip])
             .build(),
         KindSpec::of::<DvFrame>("Digital voice", "Radios", Hue::Blue)
-            .caps(&[Log, Station, Geo, Voice])
+            .caps(&[Log, Station, Geo, Voice, Text])
             .symbol(Symbol::PERSON)
             .sighting()
             .build(),

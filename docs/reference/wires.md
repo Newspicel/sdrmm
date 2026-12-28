@@ -43,7 +43,7 @@ Every port has a type and a contract. A wire joins an output to an input of the 
 | `df_fix` | Fix | Fixes | log, station, geo |
 | `dsc` | DSC | Vessels | log, station, geo |
 | `dtmf` | DTMF | DTMF | log |
-| `dv` | Digital voice | Radios | log, station, geo, voice |
+| `dv` | Digital voice | Radios | log, station, geo, voice, text |
 | `eot` | End-of-Train | Trains | log, station |
 | `ermes` | ERMES | Pagers | log, station |
 | `fisb` | FIS-B | Reports | log, text |

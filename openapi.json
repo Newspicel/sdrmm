@@ -14649,6 +14649,13 @@
               "null"
             ]
           },
+          "has_text": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether an event must carry a message of its own, as a text call or a page does."
+          },
           "kinds": {
             "type": "array",
             "items": {
