@@ -212,3 +212,62 @@ fn evicting_audio_keeps_the_call_and_says_why() {
     let inner = calls.lock();
     assert!(inner.audio_bytes <= MAX_STORED_AUDIO_BYTES);
 }
+
+#[test]
+fn a_clip_outlives_the_store_that_heard_it() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let kept = clips_dir(dir.path());
+    let heard = Calls::keeping(Some(kept.clone()));
+    let (call, _) = heard.push(
+        new_call(false),
+        Some(Bytes::from_static(b"RIFFclip")),
+        RETENTION,
+    );
+    drop(heard);
+
+    let later = Calls::keeping(Some(kept));
+    assert_eq!(later.audio(call.id).as_deref(), Some(&b"RIFFclip"[..]));
+}
+
+#[test]
+fn a_new_call_takes_no_id_a_kept_clip_holds() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let kept = clips_dir(dir.path());
+    let heard = Calls::keeping(Some(kept.clone()));
+    let (first, _) = heard.push(new_call(false), Some(Bytes::from_static(b"one")), RETENTION);
+    drop(heard);
+
+    let later = Calls::keeping(Some(kept));
+    let (next, _) = later.push(new_call(false), Some(Bytes::from_static(b"two")), RETENTION);
+
+    assert!(next.id > first.id, "the new call took the clip's id");
+    assert_eq!(later.audio(first.id).as_deref(), Some(&b"one"[..]));
+}
+
+#[test]
+fn a_clip_past_its_day_leaves_the_directory() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let kept = clips_dir(dir.path());
+    let calls = Calls::keeping(Some(kept.clone()));
+    let (call, _) = calls.push(new_call(false), Some(Bytes::from_static(b"old")), RETENTION);
+    let mut inner = calls.lock();
+    for clip in &mut inner.kept {
+        clip.at = SystemTime::now() - RETENTION * 2;
+    }
+    drop(inner);
+    calls.expire();
+
+    assert!(!kept.join(format!("{}.wav", call.id)).exists());
+}
+
+#[test]
+fn a_store_with_no_directory_keeps_its_clips_in_memory() {
+    let calls = Calls::keeping(None);
+    let (call, _) = calls.push(
+        new_call(false),
+        Some(Bytes::from_static(b"here")),
+        RETENTION,
+    );
+
+    assert_eq!(calls.audio(call.id).as_deref(), Some(&b"here"[..]));
+}

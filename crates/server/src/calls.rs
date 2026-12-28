@@ -1,7 +1,8 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use axum::body::Bytes;
@@ -38,9 +39,21 @@ const MAX_STORED_CALLS: usize = 10_000;
 
 const MAX_STORED_AUDIO_BYTES: usize = 64 * 1024 * 1024;
 
+/// Where a clip lies under the recordings directory.
+const CLIPS_DIR: &str = "calls";
+
+/// The most disk the kept clips may take before the oldest give way.
+const MAX_CLIP_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Where the clips of the calls a server hears are kept.
+pub(crate) fn clips_dir(recordings_dir: &Path) -> PathBuf {
+    recordings_dir.join(CLIPS_DIR)
+}
+
 #[derive(Default)]
 pub(crate) struct Calls {
     inner: Mutex<StoredCalls>,
+    dir: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -49,6 +62,15 @@ struct StoredCalls {
     calls: VecDeque<StoredCall>,
     audio_bytes: usize,
     clips: VecDeque<(u64, Bytes, Instant)>,
+    kept: VecDeque<Kept>,
+    kept_bytes: u64,
+}
+
+/// A clip lying in the clips directory.
+struct Kept {
+    id: u64,
+    bytes: u64,
+    at: SystemTime,
 }
 
 struct StoredCall {
@@ -72,6 +94,26 @@ pub(crate) struct NewCall {
 }
 
 impl Calls {
+    /// Keeps each clip in `dir`, so a call stays playable after the server that heard it ends.
+    /// Ids carry on above the clips already lying there, so a link the log wrote before still
+    /// points at the call that made it.
+    pub(crate) fn keeping(dir: Option<PathBuf>) -> Self {
+        let Some(dir) = dir else {
+            return Self::default();
+        };
+        let kept = kept_clips(&dir);
+        let calls = Self {
+            inner: Mutex::default(),
+            dir: Some(dir),
+        };
+        let mut inner = calls.lock();
+        inner.next_id = kept.iter().map(|clip| clip.id).max().unwrap_or(0);
+        inner.kept_bytes = kept.iter().map(|clip| clip.bytes).sum();
+        inner.kept = kept.into();
+        drop(inner);
+        calls
+    }
+
     #[cfg(test)]
     pub(crate) fn list(&self) -> Vec<VoiceCall> {
         let mut inner = self.lock();
@@ -82,7 +124,7 @@ impl Calls {
     pub(crate) fn audio(&self, id: u64) -> Option<Bytes> {
         let mut inner = self.lock();
         prune(&mut inner);
-        inner
+        let held = inner
             .calls
             .iter()
             .find(|item| item.call.id == id)
@@ -93,7 +135,53 @@ impl Calls {
                     .iter()
                     .find(|(key, _, _)| *key == id)
                     .map(|(_, bytes, _)| bytes.clone())
-            })
+            });
+        drop(inner);
+        held.or_else(|| self.kept_clip(id))
+    }
+
+    /// Lays a clip down beside the recordings. It is in memory either way, so a directory that
+    /// cannot be written costs the clip no more than the life of this server.
+    fn keep_clip(&self, id: u64, audio: &Bytes) {
+        let Some(dir) = &self.dir else {
+            return;
+        };
+        let path = dir.join(format!("{id}.wav"));
+        if let Err(e) = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, audio)) {
+            tracing::warn!(path = %path.display(), %e, "a call clip stayed in memory only");
+            return;
+        }
+        let bytes = audio.len() as u64;
+        let mut inner = self.lock();
+        inner.kept_bytes += bytes;
+        inner.kept.push_back(Kept {
+            id,
+            bytes,
+            at: SystemTime::now(),
+        });
+        let due = clips_due(&mut inner);
+        drop(inner);
+        self.drop_clips(&due);
+    }
+
+    /// The clip kept for this call, where one outlived the server that heard it.
+    fn kept_clip(&self, id: u64) -> Option<Bytes> {
+        let dir = self.dir.as_ref()?;
+        std::fs::read(dir.join(format!("{id}.wav")))
+            .ok()
+            .map(Bytes::from)
+    }
+
+    fn drop_clips(&self, ids: &[u64]) {
+        let Some(dir) = &self.dir else {
+            return;
+        };
+        for id in ids {
+            let path = dir.join(format!("{id}.wav"));
+            if let Err(e) = std::fs::remove_file(&path) {
+                tracing::warn!(path = %path.display(), %e, "a clip past its day stayed on disk");
+            }
+        }
     }
 
     pub(crate) fn store_clip(&self, samples: &[i16]) -> (EventAudio, bool) {
@@ -105,8 +193,10 @@ impl Calls {
         inner.audio_bytes += audio.len();
         inner
             .clips
-            .push_back((id, audio, Instant::now() + RETENTION));
+            .push_back((id, audio.clone(), Instant::now() + RETENTION));
         let evicted = evict_audio(&mut inner);
+        drop(inner);
+        self.keep_clip(id, &audio);
         (
             EventAudio {
                 url: crate::rest::call_audio_path(id),
@@ -127,7 +217,11 @@ impl Calls {
     }
 
     fn expire(&self) {
-        prune(&mut self.lock());
+        let mut inner = self.lock();
+        prune(&mut inner);
+        let due = clips_due(&mut inner);
+        drop(inner);
+        self.drop_clips(&due);
     }
 
     fn push(&self, new: NewCall, audio: Option<Bytes>, retention: Duration) -> (VoiceCall, bool) {
@@ -163,6 +257,7 @@ impl Calls {
             transcript: None,
         };
         inner.audio_bytes += audio.as_ref().map_or(0, Bytes::len);
+        let clip = audio.clone();
         inner.calls.push_back(StoredCall {
             call: call.clone(),
             audio,
@@ -176,6 +271,10 @@ impl Calls {
                 .map_or(0, Bytes::len);
         }
         let evicted = evict_audio(&mut inner);
+        drop(inner);
+        if let Some(audio) = clip {
+            self.keep_clip(call.id, &audio);
+        }
         (call, evicted)
     }
 
@@ -184,6 +283,48 @@ impl Calls {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+}
+
+/// The clips already lying in the directory, oldest first.
+fn kept_clips(dir: &Path) -> Vec<Kept> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut kept: Vec<Kept> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension()? != "wav" {
+                return None;
+            }
+            let about = entry.metadata().ok()?;
+            Some(Kept {
+                id: path.file_stem()?.to_str()?.parse().ok()?,
+                bytes: about.len(),
+                at: about.modified().ok()?,
+            })
+        })
+        .collect();
+    kept.sort_unstable_by_key(|clip| clip.id);
+    kept
+}
+
+/// The clips that have outlived their day or the room set aside for them, oldest first.
+fn clips_due(inner: &mut StoredCalls) -> Vec<u64> {
+    let cutoff = SystemTime::now().checked_sub(RETENTION);
+    let mut due = Vec::new();
+    while let Some(oldest) = inner.kept.front() {
+        let past = cutoff.is_some_and(|cutoff| oldest.at < cutoff);
+        if !past && inner.kept_bytes <= MAX_CLIP_BYTES && inner.kept.len() <= MAX_STORED_CALLS {
+            break;
+        }
+        let Some(gone) = inner.kept.pop_front() else {
+            break;
+        };
+        inner.kept_bytes = inner.kept_bytes.saturating_sub(gone.bytes);
+        due.push(gone.id);
+    }
+    due
 }
 
 fn prune(inner: &mut StoredCalls) {

@@ -185,6 +185,7 @@ pub(crate) struct AppState {
 impl AppState {
     fn new(engine: Arc<Engine>, store: Arc<Store>) -> Self {
         let server_id = store.server_id();
+        let clips = engine.recordings_dir().map(calls::clips_dir);
         let phones = Arc::new(phones::Phones::new(store.clone()));
         let runs = Arc::new(run_gate::RunGate::default());
         let sessions = Arc::new(auth::Sessions::new(store.clone()));
@@ -201,7 +202,7 @@ impl AppState {
             decoded: decoded::feed(),
             activity: Arc::default(),
             sinks: Arc::default(),
-            calls: Arc::new(calls::Calls::default()),
+            calls: Arc::new(calls::Calls::keeping(clips)),
             images: Arc::new(images::Images::default()),
             ionosonde: Arc::new(ionosonde::Ionosonde::default()),
             clients: Arc::new(std::sync::atomic::AtomicU32::new(0)),
