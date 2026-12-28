@@ -1,11 +1,8 @@
 use std::sync::Arc;
 
-use sdrmm_wire::{AccountKind, AccountService, EventOutputTarget, MatrixLogin, Secret};
+use sdrmm_wire::{Account, AccountKind, AccountService, EventOutputTarget, Secret};
 
 use crate::Store;
-
-/// A voice login's session refreshes its token, which a sent event cannot follow.
-const TOKEN_LOGIN: &str = "Event output needs a token login";
 
 /// What an output signs in with: its account's settings with the credential read back from this
 /// server's store. Read again whenever the patch, the accounts or the secrets change.
@@ -15,9 +12,10 @@ pub(super) enum Login {
     Webhook {
         url: String,
     },
+    /// Matrix posts go through the account's own session, which signs in once for every node
+    /// on it and encrypts where the room does.
     Matrix {
-        homeserver_url: String,
-        access_token: String,
+        account: Box<Account>,
     },
     Mqtt {
         broker_url: String,
@@ -76,20 +74,9 @@ fn read(store: &Store, id: &str, kind: AccountKind) -> Result<Login, String> {
         AccountService::Webhook { url } => Login::Webhook {
             url: required(url, "Webhook URL")?,
         },
-        AccountService::Matrix {
-            homeserver_url,
-            login,
-            access_token,
-            ..
-        } => {
-            if *login != MatrixLogin::Token {
-                return Err(TOKEN_LOGIN.to_owned());
-            }
-            Login::Matrix {
-                homeserver_url: homeserver_url.clone(),
-                access_token: required(access_token, "Matrix token")?,
-            }
-        }
+        AccountService::Matrix { .. } => Login::Matrix {
+            account: Box::new(account.clone()),
+        },
         AccountService::Mqtt {
             broker_url,
             username,

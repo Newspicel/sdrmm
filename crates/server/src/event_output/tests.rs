@@ -727,93 +727,44 @@ async fn discord_request_errors_do_not_expose_the_webhook_url() {
     assert!(!error.contains(secret));
 }
 
-#[tokio::test]
-async fn matrix_creates_one_audio_event_after_uploading_the_wav() {
-    let (base, captures) = server().await;
+#[test]
+fn a_clip_posts_as_audio_with_the_line_as_its_caption() {
     let message = clip_message("chat", Bytes::from_static(b"RIFF-wave"));
-    send_matrix(
-        &Client::new(),
-        MatrixTarget {
-            homeserver_url: &format!("{base}/matrix/"),
-            room_id: "!radio:matrix.test",
-            access_token: "matrix-secret",
-        },
-        &message,
-    )
-    .await
-    .expect("Matrix delivery");
-    let captured = captures.lock().expect("captures");
-    assert_eq!(captured.len(), 2);
-    assert_eq!(captured[0].method, Method::POST);
+
+    let post = post_of(&message);
+
+    let clip = post.clip.expect("clip");
+    assert_eq!(clip.filename, "20260815T100000Z_DMR_451.125MHz_TG91.wav");
+    assert_eq!(clip.wav, b"RIFF-wave");
+    assert_eq!(clip.duration, Some(Duration::from_millis(1_200)));
     assert!(
-        captured[0]
-            .uri
-            .starts_with("/matrix/_matrix/media/v3/upload?filename=")
+        post.body.contains("talkgroup 91") && post.body != clip.filename,
+        "the line is the caption, not the file name"
     );
-    assert_eq!(
-        captured[0].authorization.as_deref(),
-        Some("Bearer matrix-secret")
-    );
-    assert_eq!(captured[0].content_type.as_deref(), Some("audio/wav"));
-    assert_eq!(captured[0].body, Bytes::from_static(b"RIFF-wave"));
-    assert_eq!(captured[1].method, Method::PUT);
-    assert!(captured[1].uri.contains("/matrix/_matrix/client/v3/rooms/"));
-    assert!(captured[1].uri.contains("/send/m.room.message/"));
-    let event: serde_json::Value = serde_json::from_slice(&captured[1].body).expect("event JSON");
-    assert_eq!(event["msgtype"], "m.audio");
-    assert_eq!(event["url"], "mxc://matrix.test/audio7");
-    assert_eq!(event["info"]["duration"], 1_200);
-    assert_eq!(
-        event["filename"],
-        "20260815T100000Z_DMR_451.125MHz_TG91.wav"
-    );
-    assert_eq!(event["format"], MATRIX_HTML_FORMAT);
     assert!(
-        event["formatted_body"]
-            .as_str()
+        post.html
             .is_some_and(|html| html.starts_with("<strong>DMR call</strong>"))
-    );
-    assert!(
-        event["body"]
-            .as_str()
-            .is_some_and(|body| body.contains("talkgroup 91")
-                && body != "20260815T100000Z_DMR_451.125MHz_TG91.wav"),
-        "body must differ from filename so clients treat it as a caption"
     );
 }
 
-#[tokio::test]
-async fn matrix_sends_one_text_event_without_audio() {
-    let (base, captures) = server().await;
-    let homeserver_url = format!("{base}/matrix");
+#[test]
+fn a_post_without_audio_carries_only_its_line() {
     let message = message("chat", &decoded());
-    send_matrix(
-        &Client::new(),
-        MatrixTarget {
-            homeserver_url: &homeserver_url,
-            room_id: "!radio:matrix.test",
-            access_token: "matrix-secret",
-        },
-        &message,
-    )
-    .await
-    .expect("Matrix delivery");
-    let captured = captures.lock().expect("captures");
-    assert_eq!(captured.len(), 1);
-    assert_eq!(captured[0].method, Method::PUT);
-    assert!(captured[0].uri.contains("/matrix/_matrix/client/v3/rooms/"));
+
+    let post = post_of(&message);
+
+    assert!(post.clip.is_none());
+    assert!(post.body.contains("RTTY decode"));
+}
+
+#[test]
+fn a_posts_key_is_the_messages_transaction_so_a_retry_leaves_one_message() {
+    let message = message("chat", &decoded());
+
     assert_eq!(
-        captured[0].authorization.as_deref(),
-        Some("Bearer matrix-secret")
+        post_of(&message).once.as_deref(),
+        Some(&*message.transaction)
     );
-    let event: serde_json::Value = serde_json::from_slice(&captured[0].body).expect("event JSON");
-    assert_eq!(event["msgtype"], "m.text");
-    assert!(
-        event["body"]
-            .as_str()
-            .is_some_and(|body| body.contains("RTTY decode"))
-    );
-    assert!(event.get("url").is_none());
 }
 
 #[test]
@@ -1069,6 +1020,7 @@ async fn the_end_of_the_feed_delivers_what_waits() {
         patches,
         Arc::default(),
         None,
+        None,
         Arc::new(crate::Store::open(None).expect("store")),
     );
     let routed = crate::events::Routed::unattributed(decoded());
@@ -1179,8 +1131,108 @@ fn senders(shell: Option<Arc<dyn NativeShell>>) -> Senders {
         client: Client::new(),
         engine: std::sync::Weak::new(),
         shell,
+        chats: None,
         first_retry: Duration::from_millis(1),
     }
+}
+
+/// A chat hub that keeps what was posted instead of signing in.
+#[derive(Default)]
+struct FakeChats {
+    posts: std::sync::Mutex<Vec<(String, String, Post)>>,
+    waiting: bool,
+}
+
+impl crate::chat::Links for FakeChats {
+    fn join(
+        &self,
+        _account: &sdrmm_wire::Account,
+        _channel: &str,
+    ) -> Result<sdrmm_voicechat::Link, Unjoined> {
+        Err(Unjoined::Fault("no voice here".to_owned()))
+    }
+
+    fn post(
+        &self,
+        account: &sdrmm_wire::Account,
+        channel: &str,
+        post: Post,
+    ) -> Result<sdrmm_voicechat::Posting, Unjoined> {
+        if self.waiting {
+            return Err(Unjoined::Waiting);
+        }
+        self.posts
+            .lock()
+            .expect("posts")
+            .push((account.id.clone(), channel.to_owned(), post));
+        Ok(sdrmm_voicechat::Posting::settled(Ok(())))
+    }
+
+    fn settle(&self, _used: &[sdrmm_wire::Account]) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn fault(&self, _account: &str) -> Option<String> {
+        None
+    }
+}
+
+#[tokio::test]
+async fn a_matrix_output_posts_through_its_accounts_own_session() {
+    let fake = Arc::new(FakeChats::default());
+    let chats: Arc<dyn crate::chat::Links> = fake.clone();
+    let account = sdrmm_wire::Account {
+        id: "roger".to_owned(),
+        name: "Roger".to_owned(),
+        service: sdrmm_wire::AccountService::Matrix {
+            homeserver_url: "https://mt6.dev".to_owned(),
+            login: sdrmm_wire::MatrixLogin::Oauth,
+            user: "@roger:mt6.dev".to_owned(),
+            access_token: Secret::default(),
+            password: Secret::default(),
+            nickname: String::new(),
+            recovery_key: Secret::default(),
+            session: Secret::default(),
+            store_key: Secret::default(),
+        },
+    };
+    let message = clip_message("chat", Bytes::from_static(b"RIFF-wave"));
+
+    post_chat(Some(&chats), &account, "!calls:mt6.dev", &message)
+        .await
+        .expect("posted");
+
+    let posts = fake.posts.lock().expect("posts");
+    let (posted_account, room, post) = &posts[0];
+    assert_eq!(posted_account, "roger");
+    assert_eq!(room, "!calls:mt6.dev");
+    assert!(post.clip.is_some());
+}
+
+#[tokio::test]
+async fn an_output_whose_account_is_signing_in_tries_again() {
+    let chats: Arc<dyn crate::chat::Links> = Arc::new(FakeChats {
+        waiting: true,
+        ..FakeChats::default()
+    });
+    let account = sdrmm_wire::Account {
+        id: "roger".to_owned(),
+        name: "Roger".to_owned(),
+        service: sdrmm_wire::AccountService::Webhook {
+            url: Secret::default(),
+        },
+    };
+
+    let error = post_chat(
+        Some(&chats),
+        &account,
+        "!calls:mt6.dev",
+        &message("chat", &decoded()),
+    )
+    .await
+    .expect_err("signing in");
+
+    assert!(matches!(error, DeliveryError::Transient(_)), "{error}");
 }
 
 fn account(store: &crate::Store, name: &str, service: AccountService) -> String {
@@ -1303,45 +1355,22 @@ fn matrix_room(account: String) -> EventOutputTarget {
 }
 
 #[tokio::test]
-async fn a_matrix_account_without_its_token_cannot_send() {
+async fn a_matrix_account_posts_whatever_it_signed_in_with() {
     let store = Arc::new(crate::Store::open(None).expect("store"));
-    let room = account(
-        &store,
-        "Room",
-        matrix_bot(MatrixLogin::Token, Secret::Inline("tok".to_owned())),
-    );
-    store
-        .hold()
-        .execute("UPDATE secrets SET value = ''", [])
-        .expect("emptied");
-    assert_eq!(
-        problem_of(&store, matrix_room(room)).await.as_deref(),
-        Some("Matrix token is not set")
-    );
-}
-
-#[tokio::test]
-async fn a_voice_matrix_account_cannot_send_events() {
-    let store = Arc::new(crate::Store::open(None).expect("store"));
-    for login in [MatrixLogin::Password, MatrixLogin::Oauth] {
-        let mut service = matrix_bot(login, Secret::default());
+    for login in [
+        MatrixLogin::Token,
+        MatrixLogin::Password,
+        MatrixLogin::Oauth,
+    ] {
+        let mut service = matrix_bot(login, Secret::Inline("tok".to_owned()));
         if let AccountService::Matrix { password, .. } = &mut service {
             *password = Secret::Inline("pw".to_owned());
         }
         let bot = account(&store, "Bot", service);
-        store
-            .set_account_session(
-                &bot,
-                r#"{"kind":"oauth","client_id":"c","user_id":"@bot:matrix.example","device_id":"D","access_token":"session-token"}"#,
-            )
-            .expect("signed in");
-        assert_eq!(
-            problem_of(&store, matrix_room(bot)).await.as_deref(),
-            Some("Event output needs a token login")
-        );
+
+        assert_eq!(problem_of(&store, matrix_room(bot)).await, None);
     }
 }
-
 #[tokio::test]
 async fn a_stored_webhook_url_still_has_to_be_https() {
     let store = Arc::new(crate::Store::open(None).expect("store"));

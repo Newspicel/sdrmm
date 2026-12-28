@@ -13,8 +13,8 @@ use sdrmm_dsp::audio::mix::lane_of;
 use sdrmm_engine::Engine;
 use sdrmm_voicechat::{FRAME, Hold, Link, LinkState, RATE_HZ};
 use sdrmm_wire::{
-    AUDIO_PORT, Account, AccountService, AudioRoute, NodeBody, PatchGraph, ProblemSource,
-    ResolvedPatch, ServerEvent, VoiceChatNode, audio::AUDIO_RATE_HZ,
+    AUDIO_PORT, Account, AccountKind, AccountService, AudioRoute, NodeBody, PatchGraph,
+    ProblemSource, ResolvedPatch, ServerEvent, VoiceChatNode, audio::AUDIO_RATE_HZ,
 };
 use tokio::{
     runtime::Handle,
@@ -30,13 +30,11 @@ use crate::{
 
 mod from_channel;
 mod gate;
-mod hub;
 mod status;
 mod to_channel;
 
+use crate::chat::{Links, Unjoined};
 use from_channel::{Air, Said};
-use hub::{Links, Unjoined};
-pub(crate) use hub::{Sessions, SignInError};
 use status::Meters;
 use to_channel::Feed;
 
@@ -212,7 +210,7 @@ impl VoiceChats {
         self.joined.retain(|node, joined| {
             wanted.get(node).is_some_and(|want| joined.serves(want)) && !joined.spent()
         });
-        self.settle_sessions(&wanted);
+        self.settle_sessions(&wanted, &current.graph);
         let mut nodes: Vec<&String> = wanted.keys().collect();
         nodes.sort();
         self.waiting.clear();
@@ -298,10 +296,11 @@ impl VoiceChats {
 
     /// Hands the hub the accounts in use when they or their settings changed; links on a
     /// session it closed are gone and join again.
-    fn settle_sessions(&mut self, wanted: &HashMap<String, Want>) {
+    fn settle_sessions(&mut self, wanted: &HashMap<String, Want>, graph: &PatchGraph) {
         let used: BTreeSet<String> = wanted
             .values()
             .map(|want| want.account.id.clone())
+            .chain(posting_accounts(graph))
             .collect();
         if !self.accounts_changed && used == self.used {
             return;
@@ -532,6 +531,19 @@ fn subscribe(
 
 /// A `TeamSpeak` server seats a client that names no channel in its default one; Discord has
 /// no such channel.
+/// The chat accounts the patch posts messages with, beside the channels its nodes sit in: a
+/// session an output needs stays open whether or not a voice chat shares it.
+fn posting_accounts(graph: &PatchGraph) -> impl Iterator<Item = String> + '_ {
+    graph.nodes.iter().filter_map(|node| match &node.body {
+        NodeBody::EventOutput(output) => output
+            .target
+            .account()
+            .filter(|(_, kind)| *kind == AccountKind::Matrix)
+            .map(|(id, _)| id.to_owned()),
+        _ => None,
+    })
+}
+
 fn has_default_channel(service: &AccountService) -> bool {
     matches!(service, AccountService::Teamspeak { .. })
 }

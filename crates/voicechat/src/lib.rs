@@ -1,5 +1,6 @@
 //! Discord, `TeamSpeak` and Matrix voice links: an account opens a [`Session`], a joined
-//! channel is a [`Link`] of plain channels carrying 20 ms mono frames at 48 kHz.
+//! channel is a [`Link`] of plain channels carrying 20 ms mono frames at 48 kHz. A session also
+//! posts messages into a channel of its service, where the service carries text.
 
 mod discord;
 mod link;
@@ -133,6 +134,56 @@ pub enum VoiceChatError {
     NoRuntime,
     #[error("cannot start: {0}")]
     Start(String),
+    #[error("{0} carries no messages")]
+    NoPosting(&'static str),
+    #[error("cannot post: {0}")]
+    Post(String),
+}
+
+/// A message for a chat channel: the line to read, and the clip it was heard on.
+#[derive(Clone, Debug, Default)]
+pub struct Post {
+    pub body: String,
+    /// The same words as `body` marked up, for the services that show markup.
+    pub html: Option<String>,
+    pub clip: Option<PostClip>,
+    /// What makes a repeat of this post the same post, where the service knows such a key:
+    /// a retry after an answer went missing leaves one message, not two.
+    pub once: Option<String>,
+}
+
+/// A clip that goes with a post, as a WAV file.
+#[derive(Clone, Debug)]
+pub struct PostClip {
+    pub filename: String,
+    pub wav: Vec<u8>,
+    pub duration: Option<std::time::Duration>,
+}
+
+/// A message on its way to a channel. Await [`Posting::sent`] for what the service answered.
+pub struct Posting(tokio::sync::oneshot::Receiver<Result<(), String>>);
+
+impl Posting {
+    pub(crate) const fn new(answered: tokio::sync::oneshot::Receiver<Result<(), String>>) -> Self {
+        Self(answered)
+    }
+
+    /// A post that is already done with, for the callers that answer without a service.
+    #[must_use]
+    pub fn settled(answer: Result<(), String>) -> Self {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = tx.send(answer);
+        Self(rx)
+    }
+
+    /// What the service answered: the message is in the channel, or why it is not.
+    pub async fn sent(self) -> Result<(), VoiceChatError> {
+        match self.0.await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(reason)) => Err(VoiceChatError::Post(reason)),
+            Err(_) => Err(VoiceChatError::Post("account closed".to_owned())),
+        }
+    }
 }
 
 /// One live account. It connects on the first join and goes offline when dropped.
@@ -209,6 +260,16 @@ impl Session {
             Backend::Discord(discord) => discord.join(&runtime()?, channel),
             Backend::TeamSpeak(teamspeak) => teamspeak.join(channel),
             Backend::Matrix(matrix) => matrix.join(&runtime()?, channel),
+        }
+    }
+
+    /// Posts a message into `channel`, a Matrix room id or alias. The services that carry
+    /// only voice hand it back.
+    pub fn post(&self, channel: &str, post: Post) -> Result<Posting, VoiceChatError> {
+        match &self.backend {
+            Backend::Matrix(matrix) => matrix.post(&runtime()?, channel, post),
+            Backend::Discord(_) => Err(VoiceChatError::NoPosting("Discord")),
+            Backend::TeamSpeak(_) => Err(VoiceChatError::NoPosting("TeamSpeak")),
         }
     }
 

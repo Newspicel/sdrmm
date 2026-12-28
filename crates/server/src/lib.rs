@@ -34,6 +34,7 @@ mod bandplan;
 mod bearing_fix;
 mod calibration;
 mod calls;
+pub(crate) mod chat;
 mod control;
 pub(crate) mod cps;
 mod decoded;
@@ -172,7 +173,7 @@ pub(crate) struct AppState {
     pub(crate) server_name: Arc<str>,
     pub(crate) dev_cors: bool,
     pub(crate) data_dir: Option<PathBuf>,
-    pub(crate) chat_sessions: Arc<voice_chat::Sessions>,
+    pub(crate) chat_sessions: Arc<chat::Sessions>,
     pub(crate) denoise: Arc<denoise_models::Downloads>,
     pub(crate) speech: Arc<speech_models::SpeechModels>,
     pub(crate) transcribers: Arc<transcriber::TranscriberHub>,
@@ -189,7 +190,7 @@ impl AppState {
         let phones = Arc::new(phones::Phones::new(store.clone()));
         let runs = Arc::new(run_gate::RunGate::default());
         let sessions = Arc::new(auth::Sessions::new(store.clone()));
-        let chat_sessions = Arc::new(voice_chat::Sessions::new(store.clone(), None));
+        let chat_sessions = Arc::new(chat::Sessions::new(store.clone(), None));
         let supervisor = supervise::Supervisor::new(Arc::downgrade(&engine));
         Self {
             engine,
@@ -517,6 +518,7 @@ fn start_background(state: &AppState) -> Background {
             kept.resolved.subscribe(),
             kept.calls.clone(),
             kept.shell.clone(),
+            Some(kept.chat_sessions.clone()),
             kept.store.clone(),
         )
     });
@@ -569,7 +571,7 @@ pub async fn serve(config: Config, engine: Arc<Engine>) -> std::io::Result<Serve
         .as_deref()
         .and_then(Path::parent)
         .map(Path::to_path_buf);
-    state.chat_sessions = Arc::new(voice_chat::Sessions::new(
+    state.chat_sessions = Arc::new(chat::Sessions::new(
         state.store.clone(),
         state.data_dir.clone(),
     ));

@@ -1,6 +1,7 @@
 //! A Matrix account: one client and one sync per session, one call per joined room.
 
 pub(super) mod connect;
+mod post;
 pub(super) mod sync;
 
 use std::collections::HashMap;
@@ -9,12 +10,12 @@ use std::sync::{Arc, Mutex};
 use matrix_sdk::ruma::{OwnedRoomId, RoomAliasId, RoomId, RoomOrAliasId};
 use matrix_sdk::{Client, Room, RoomState};
 use tokio::runtime::Handle;
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use super::MatrixAccount;
 use super::call::{self, CallContext, Ended, SyncEvent};
 use crate::link::{self, Backoff, Ends, Inbox, Seat};
-use crate::{Link, LinkState, VoiceChatError, lock};
+use crate::{Link, LinkState, Post, Posting, VoiceChatError, lock};
 
 const ROOM_NOT_FOUND: &str = "Room not found";
 
@@ -95,6 +96,31 @@ impl Matrix {
         };
         runtime.spawn(job.run(ends));
         Ok(link)
+    }
+
+    /// Posts into `room`, signing the account in if no link has yet.
+    pub(crate) fn post(
+        &self,
+        runtime: &Handle,
+        room: &str,
+        post: Post,
+    ) -> Result<Posting, VoiceChatError> {
+        let room = room.trim();
+        if room.is_empty() {
+            return Err(VoiceChatError::NoChannel);
+        }
+        if !room.starts_with(['!', '#']) {
+            return Err(VoiceChatError::BadChannel(room.to_owned()));
+        }
+        let (answer, answered) = oneshot::channel();
+        runtime.spawn(post::run(
+            self.status(runtime),
+            self.alive.clone(),
+            room.to_owned(),
+            post,
+            answer,
+        ));
+        Ok(Posting::new(answered))
     }
 
     /// The account's status, its client started by the first join.
@@ -222,6 +248,23 @@ impl Job {
             device: device.to_string(),
             events,
         })
+    }
+}
+
+/// The signed-in client of an account, once its sync runs: what a post needs, where a link also
+/// needs the sync's own feed.
+async fn ready_client(status: &mut watch::Receiver<Status>) -> Result<Client, String> {
+    loop {
+        let current = status.borrow_and_update().clone();
+        match current {
+            Status::Ready(ready) => return Ok(ready.client.clone()),
+            Status::Failed(reason) => return Err(reason),
+            Status::Starting => {}
+        }
+        status
+            .changed()
+            .await
+            .map_err(|_| connect::NOT_SIGNED_IN.to_owned())?;
     }
 }
 

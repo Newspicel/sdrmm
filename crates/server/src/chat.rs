@@ -2,7 +2,7 @@ use std::collections::{HashMap, hash_map::Entry};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::AtomicU64};
 
-use sdrmm_voicechat::{Link, MatrixAccount, MatrixStore, Service, Session};
+use sdrmm_voicechat::{Link, MatrixAccount, MatrixStore, Post, Posting, Service, Session};
 use sdrmm_wire::{Account, AccountService, MatrixLogin, MatrixSignInState, Secret};
 use tokio::sync::watch;
 
@@ -39,6 +39,10 @@ impl From<String> for Unjoined {
 /// Where voice channels come from: the chat services, or a fake in tests.
 pub(crate) trait Links: Send + Sync {
     fn join(&self, account: &Account, channel: &str) -> Result<Link, Unjoined>;
+
+    /// Hands a message to the account's session for `channel`; what the service answered comes
+    /// back through the posting.
+    fn post(&self, account: &Account, channel: &str, post: Post) -> Result<Posting, Unjoined>;
 
     /// Keeps a session only for the accounts in `used`, as they read now. Answers the accounts
     /// whose session it closed, so every link joined through one of them is gone.
@@ -250,22 +254,17 @@ impl Links for Sessions {
     /// between the check and the open.
     fn join(&self, account: &Account, channel: &str) -> Result<Link, Unjoined> {
         let mut held = self.lock();
-        if self.signing_in(&account.id) {
-            return Err(Unjoined::Waiting);
-        }
-        let service = self.service(account)?;
-        let live = match held.entry(account.id.clone()) {
-            Entry::Occupied(found) => {
-                let live = found.into_mut();
-                if let Err(service) = live.session.update(service) {
-                    *live = self.open(&account.id, service);
-                }
-                live
-            }
-            Entry::Vacant(free) => free.insert(self.open(&account.id, service)),
-        };
-        live.session
+        self.live(&mut held, account)?
+            .session
             .join(channel)
+            .map_err(|error| Unjoined::Fault(error.to_string()))
+    }
+
+    fn post(&self, account: &Account, channel: &str, post: Post) -> Result<Posting, Unjoined> {
+        let mut held = self.lock();
+        self.live(&mut held, account)?
+            .session
+            .post(channel, post)
             .map_err(|error| Unjoined::Fault(error.to_string()))
     }
 
@@ -294,6 +293,28 @@ impl Links for Sessions {
 }
 
 impl Sessions {
+    /// The account's live session, opened or reopened for the settings it reads now.
+    fn live<'a>(
+        &self,
+        held: &'a mut HashMap<String, Held>,
+        account: &Account,
+    ) -> Result<&'a mut Held, Unjoined> {
+        if self.signing_in(&account.id) {
+            return Err(Unjoined::Waiting);
+        }
+        let service = self.service(account)?;
+        Ok(match held.entry(account.id.clone()) {
+            Entry::Occupied(found) => {
+                let live = found.into_mut();
+                if let Err(service) = live.session.update(service) {
+                    *live = self.open(&account.id, service);
+                }
+                live
+            }
+            Entry::Vacant(free) => free.insert(self.open(&account.id, service)),
+        })
+    }
+
     /// Where the account's OAuth sign-in stands.
     pub(crate) fn sign_in_state(&self, account: &str) -> MatrixSignInState {
         lock(&self.sign_ins)

@@ -1,7 +1,7 @@
 use sdrmm_wire::{Account, AccountsResponse, MatrixSignInPrompt, MatrixSignInState};
 
 use super::{ApiError, AppError, AppState, Json, OpenApiRouter, Path, State, StatusCode, routes};
-use crate::voice_chat::SignInError;
+use crate::chat::SignInError;
 
 pub(super) fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()

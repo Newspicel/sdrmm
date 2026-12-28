@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use sdrmm_engine::{PcmBlock, PcmPayload};
-use sdrmm_voicechat::{Heard, Talker};
+use sdrmm_voicechat::{Heard, Post, Posting, Talker};
 use sdrmm_wire::{
     AccountService, EncoderNode, PatchEdge, PatchNode, PortRef, Position, Secret, SendMode,
     VoiceChatState, VoiceGateSettings,
@@ -26,6 +26,8 @@ struct FakeLinks {
     ends: Mutex<Vec<FarEnd>>,
     signing_in: std::sync::atomic::AtomicBool,
     fault: Mutex<Option<String>>,
+    posts: Mutex<Vec<(String, String, Post)>>,
+    settled: Mutex<Vec<Vec<String>>>,
 }
 
 impl FakeLinks {
@@ -36,6 +38,11 @@ impl FakeLinks {
 
     fn heard(&self) -> mpsc::Sender<Heard> {
         self.ends.lock().expect("ends")[0].heard.clone()
+    }
+
+    /// The accounts the hub was told are in use, oldest settling first.
+    fn settled(&self) -> Vec<Vec<String>> {
+        self.settled.lock().expect("settled").clone()
     }
 }
 
@@ -62,7 +69,22 @@ impl Links for FakeLinks {
         })
     }
 
-    fn settle(&self, _used: &[Account]) -> Vec<String> {
+    fn post(&self, account: &Account, channel: &str, post: Post) -> Result<Posting, Unjoined> {
+        if self.signing_in.load(Ordering::Relaxed) {
+            return Err(Unjoined::Waiting);
+        }
+        self.posts
+            .lock()
+            .expect("posts")
+            .push((account.id.clone(), channel.to_owned(), post));
+        Ok(Posting::settled(Ok(())))
+    }
+
+    fn settle(&self, used: &[Account]) -> Vec<String> {
+        self.settled
+            .lock()
+            .expect("settled")
+            .push(used.iter().map(|account| account.id.clone()).collect());
         Vec::new()
     }
 
@@ -137,6 +159,36 @@ fn resolved(graph: PatchGraph, engine: &Engine) -> Resolved {
         graph: Arc::new(graph),
         ..Resolved::default()
     }
+}
+
+#[tokio::test]
+async fn an_output_that_posts_keeps_its_accounts_session() {
+    let engine = Engine::new(None);
+    let links = Arc::new(FakeLinks::default());
+    let mut chats = chats(&links);
+    let (air, _) = on_air();
+
+    let problems = settle(
+        &mut chats,
+        &engine,
+        graph(vec![("post", posting_output())], false),
+        false,
+        &air,
+    );
+
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(links.settled(), [vec![ACCOUNT.to_owned()]]);
+}
+
+/// An event output posting into a Matrix room on the test account.
+fn posting_output() -> NodeBody {
+    NodeBody::EventOutput(sdrmm_wire::EventOutputNode {
+        message: String::new(),
+        target: sdrmm_wire::EventOutputTarget::Matrix {
+            account: ACCOUNT.to_owned(),
+            room_id: "!calls:matrix.test".to_owned(),
+        },
+    })
 }
 
 fn chats(links: &Arc<FakeLinks>) -> VoiceChats {
@@ -579,7 +631,7 @@ fn an_edited_account_reopens_its_session() {
             },
         })
         .expect("create");
-    let sessions = Sessions::new(store.clone(), None);
+    let sessions = crate::chat::Sessions::new(store.clone(), None);
     let link = sessions.join(&club, CHANNEL).expect("join");
     assert!(sessions.settle(std::slice::from_ref(&club)).is_empty());
     let mut moved = club.clone();
@@ -616,7 +668,7 @@ fn a_token_login_cannot_join_voice() {
             },
         })
         .expect("create");
-    let sessions = Sessions::new(store, None);
+    let sessions = crate::chat::Sessions::new(store, None);
     assert_eq!(
         sessions.join(&room, "!room:matrix.example").err(),
         Some(Unjoined::Fault(
@@ -640,7 +692,7 @@ fn a_renamed_account_keeps_its_session() {
             },
         })
         .expect("create");
-    let sessions = Sessions::new(store.clone(), None);
+    let sessions = crate::chat::Sessions::new(store.clone(), None);
     let _lobby = sessions.join(&club, CHANNEL).expect("join");
     let mut renamed = club.clone();
     "Net".clone_into(&mut renamed.name);

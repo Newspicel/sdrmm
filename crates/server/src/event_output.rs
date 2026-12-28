@@ -13,11 +13,11 @@ use rumqttc::{
 };
 use sdrmm_engine::Engine;
 use sdrmm_recorder::{AUDIO_SUFFIX, audio_stem, save_unique};
+use sdrmm_voicechat::{Post, PostClip};
 use sdrmm_wire::{
-    DecodedRecord, EVENTS_PORT, EventOutputTarget, NodeBody, StateScope, WebhookFormat,
+    Account, DecodedRecord, EVENTS_PORT, EventOutputTarget, NodeBody, StateScope, WebhookFormat,
     present::Presentation,
 };
-use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::{
     broadcast::{Receiver, error::RecvError},
@@ -27,6 +27,7 @@ use tokio::sync::{
 use crate::{
     NativeShell, Store,
     calls::Calls,
+    chat::{Links, Unjoined},
     decoded::Decoded,
     resolved::Resolved,
     supervise::{self, Ended, Owned},
@@ -59,7 +60,6 @@ const FIRST_OUTAGE_DELAY: Duration = Duration::from_secs(1);
 const REPLACED_GRACE: Duration = Duration::from_secs(3);
 const DEFAULT_RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
-const MATRIX_HTML_FORMAT: &str = "org.matrix.custom.html";
 const MQTT_CAPACITY: usize = 8;
 const MQTT_KEEP_ALIVE_SECS: u16 = 30;
 const MQTT_DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -190,6 +190,7 @@ pub(crate) async fn run(
     mut patch: watch::Receiver<Arc<Resolved>>,
     calls: Arc<Calls>,
     shell: Option<Arc<dyn NativeShell>>,
+    chats: Option<Arc<dyn Links>>,
     store: Arc<Store>,
 ) {
     let mut secret_changes = store.subscribe_secrets();
@@ -211,6 +212,7 @@ pub(crate) async fn run(
         client,
         engine: engine.clone(),
         shell,
+        chats,
         first_retry: FIRST_OUTAGE_DELAY,
     };
     let mut workers = Workers::default();
@@ -525,6 +527,8 @@ struct Senders {
     client: Client,
     engine: std::sync::Weak<Engine>,
     shell: Option<Arc<dyn NativeShell>>,
+    /// The chat accounts of this server, shared with the voice chats.
+    chats: Option<Arc<dyn Links>>,
     first_retry: Duration,
 }
 
@@ -542,6 +546,7 @@ async fn deliver_all(
         for batch in pending.chunk_by(same_batch) {
             let outputs = Outputs {
                 client: &senders.client,
+                chats: senders.chats.as_ref(),
                 databases: &mut databases,
                 brokers: &mut brokers,
                 engine: &senders.engine,
@@ -633,6 +638,7 @@ fn batch_name(batch: &[Delivery]) -> String {
 
 struct Outputs<'a> {
     client: &'a Client,
+    chats: Option<&'a Arc<dyn Links>>,
     databases: &'a mut postgres::Connections,
     brokers: &'a mut MqttSessions,
     engine: &'a std::sync::Weak<Engine>,
@@ -738,19 +744,8 @@ async fn sign_in_and_deliver(
         (EventOutputTarget::Webhook { format, .. }, Login::Webhook { url }) => {
             send_webhook(client, url, *format, &delivery.message).await
         }
-        (
-            EventOutputTarget::Matrix { room_id, .. },
-            Login::Matrix {
-                homeserver_url,
-                access_token,
-            },
-        ) => {
-            let target = MatrixTarget {
-                homeserver_url,
-                room_id,
-                access_token,
-            };
-            send_matrix(client, target, &delivery.message).await
+        (EventOutputTarget::Matrix { room_id, .. }, Login::Matrix { account }) => {
+            post_chat(outputs.chats, account, room_id, &delivery.message).await
         }
         (
             EventOutputTarget::Mqtt { topic, .. },
@@ -911,85 +906,40 @@ async fn send_discord(
     checked("Discord", response).await
 }
 
-#[derive(Deserialize)]
-struct MatrixUpload {
-    content_uri: String,
-}
-
-#[derive(Clone, Copy)]
-struct MatrixTarget<'a> {
-    homeserver_url: &'a str,
-    room_id: &'a str,
-    access_token: &'a str,
-}
-
-async fn send_matrix(
-    client: &Client,
-    target: MatrixTarget<'_>,
+/// Posts through the account's own chat session, so a voice chat and an output share one
+/// sign-in and a room that encrypts its messages gets them encrypted.
+async fn post_chat(
+    chats: Option<&Arc<dyn Links>>,
+    account: &Account,
+    room: &str,
     message: &OutputMessage,
 ) -> Result<(), DeliveryError> {
-    let base = Url::parse(target.homeserver_url)
-        .map_err(|error| DeliveryError::Failed(format!("Matrix homeserver URL: {error}")))?;
-    let mut content = match &message.audio {
-        Some(audio) => {
-            let mut upload_url = endpoint_url(&base, &["_matrix", "media", "v3", "upload"])
-                .map_err(|error| DeliveryError::Failed(format!("Matrix upload URL: {error}")))?;
-            upload_url
-                .query_pairs_mut()
-                .append_pair("filename", &audio.filename());
-            let response = client
-                .post(upload_url)
-                .bearer_auth(target.access_token)
-                .header(reqwest::header::CONTENT_TYPE, "audio/wav")
-                .body(audio.bytes.clone())
-                .send()
-                .await
-                .map_err(|error| unanswered("Matrix upload", error))?;
-            let response = checked_response("Matrix upload", response).await?;
-            let uploaded: MatrixUpload = response
-                .json()
-                .await
-                .map_err(|error| unanswered("Matrix upload response", error))?;
-            json!({
-                "msgtype": "m.audio",
-                "body": message.body,
-                "filename": audio.filename(),
-                "url": uploaded.content_uri,
-                "info": {
-                    "duration": audio.duration_ms,
-                    "mimetype": "audio/wav",
-                    "size": audio.bytes.len(),
-                },
-            })
-        }
-        None => json!({ "msgtype": "m.text", "body": message.body }),
-    };
-    if let Some(html) = &message.html {
-        content["format"] = json!(MATRIX_HTML_FORMAT);
-        content["formatted_body"] = json!(html);
-    }
-    let send_url = endpoint_url(
-        &base,
-        &[
-            "_matrix",
-            "client",
-            "v3",
-            "rooms",
-            target.room_id,
-            "send",
-            "m.room.message",
-            &message.transaction,
-        ],
-    )
-    .map_err(|error| DeliveryError::Failed(format!("Matrix message URL: {error}")))?;
-    let response = client
-        .put(send_url)
-        .bearer_auth(target.access_token)
-        .json(&content)
-        .send()
+    let chats = chats.ok_or_else(|| DeliveryError::Failed("No chat sessions here".to_owned()))?;
+    let posting =
+        chats
+            .post(account, room, post_of(message))
+            .map_err(|unjoined| match unjoined {
+                Unjoined::Waiting => DeliveryError::Transient("Account is signing in".to_owned()),
+                Unjoined::Fault(reason) => DeliveryError::Failed(reason),
+            })?;
+    posting
+        .sent()
         .await
-        .map_err(|error| unanswered("Matrix message", error))?;
-    checked("Matrix message", response).await
+        .map_err(|error| DeliveryError::Transient(error.to_string()))
+}
+
+/// The message as a chat post: its line, and the call's audio where the output keeps clips.
+fn post_of(message: &OutputMessage) -> Post {
+    Post {
+        body: message.body.clone(),
+        html: message.html.clone(),
+        once: Some(message.transaction.clone()),
+        clip: message.audio.as_ref().map(|audio| PostClip {
+            filename: audio.filename(),
+            wav: audio.bytes.to_vec(),
+            duration: Some(Duration::from_millis(audio.duration_ms)),
+        }),
+    }
 }
 
 fn endpoint_url(base: &Url, segments: &[&str]) -> Result<Url, String> {

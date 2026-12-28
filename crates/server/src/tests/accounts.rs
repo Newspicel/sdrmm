@@ -241,7 +241,7 @@ async fn deleting_removes_the_store_folder() {
     let dir = tempfile::tempdir().expect("data dir");
     let store = Arc::new(Store::open(None).expect("store"));
     let mut state = state_over(store.clone());
-    state.chat_sessions = Arc::new(crate::voice_chat::Sessions::new(
+    state.chat_sessions = Arc::new(crate::chat::Sessions::new(
         store.clone(),
         Some(dir.path().to_path_buf()),
     ));

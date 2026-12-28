@@ -11534,6 +11534,7 @@ dependencies = [
  "livekit-protocol",
  "matrix-sdk",
  "matrix-sdk-sqlite",
+ "mime",
  "opus",
  "prost",
  "reqwest 0.13.5",
