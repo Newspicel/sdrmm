@@ -15,6 +15,25 @@ const OCCUPIED_MARGIN_DB: f32 = 10.0;
 /// The narrowest run of loud bins that can still be a channel rather than a spur.
 const MIN_CARRIER_HZ: f64 = 2_000.0;
 
+/// The widest run of loud bins that can still be one channel. Power spread wider than this is no
+/// channel a trunked system could grant, and the middle of it is no frequency: it wanders by a
+/// step or two from one spectrum to the next, which would spend every probe the search has on a
+/// different piece of the same wideband signal.
+const MAX_CARRIER_HZ: f64 = 50_000.0;
+
+/// Bins a spectrum too coarse to resolve a channel may still spend on one, so a wide bin never
+/// makes every carrier in the band look wider than a channel.
+const COARSE_BINS: f64 = 3.0;
+
+/// How far a carrier has to stand above the band either side of it. A transmitter rises out of
+/// what surrounds it. The ripple along a wideband signal does not: it crosses the threshold here
+/// and there, lands somewhere else on the next spectrum, and would spend the whole search on
+/// something no decoder can hold.
+const PROMINENCE_DB: f32 = 10.0;
+
+/// Bins either side of a run that a carrier is held against.
+const SHOULDER_BINS: usize = 4;
+
 /// How long a watch sleeps when no spectrum is waiting.
 const POLL: Duration = Duration::from_millis(20);
 
@@ -108,7 +127,8 @@ fn occupied(snapshot: &SpectrumSnapshot) -> Vec<Heard> {
     let guard = snapshot.lo_guard();
     let bin_hz = f64::from(snapshot.span_hz) / bins as f64;
     let first_hz = snapshot.center_hz - f64::from(snapshot.span_hz) / 2.0;
-    let widest = (MIN_CARRIER_HZ / bin_hz).ceil() as usize;
+    let narrowest = (MIN_CARRIER_HZ / bin_hz).ceil() as usize;
+    let widest = (MAX_CARRIER_HZ.max(COARSE_BINS * bin_hz) / bin_hz).floor() as usize;
     let mut busy: Vec<Heard> = Vec::new();
     let mut run: Vec<(usize, f64)> = Vec::new();
     for index in 0..=bins {
@@ -120,7 +140,8 @@ fn occupied(snapshot: &SpectrumSnapshot) -> Vec<Heard> {
             run.push((index, f64::from(snapshot.db[index] - floor)));
             continue;
         }
-        if run.len() >= widest.max(1)
+        if (narrowest.max(1)..=widest.max(1)).contains(&run.len())
+            && stands_out(&snapshot.db, run[0].0, run[run.len() - 1].0)
             && let Some(heard) = carrier(&run, first_hz, bin_hz)
         {
             busy.push(heard);
@@ -130,6 +151,34 @@ fn occupied(snapshot: &SpectrumSnapshot) -> Vec<Heard> {
     busy.sort_unstable_by_key(|heard| heard.freq_hz);
     busy.dedup_by_key(|heard| heard.freq_hz);
     busy
+}
+
+/// Whether the run from `first` to `last` rises out of the band around it.
+fn stands_out(db: &[f32], first: usize, last: usize) -> bool {
+    let peak = db[first..=last]
+        .iter()
+        .copied()
+        .filter(|level| level.is_finite())
+        .reduce(f32::max);
+    let before = first.saturating_sub(SHOULDER_BINS + 1)..first.saturating_sub(1);
+    let after = (last + 2)..(last + 2 + SHOULDER_BINS);
+    let shoulder = [before, after]
+        .into_iter()
+        .filter_map(|bins| quietest(db, bins))
+        .reduce(f32::min);
+    match (peak, shoulder) {
+        (Some(peak), Some(shoulder)) => peak - shoulder >= PROMINENCE_DB,
+        _ => true,
+    }
+}
+
+fn quietest(db: &[f32], bins: std::ops::Range<usize>) -> Option<f32> {
+    let end = bins.end.min(db.len());
+    db.get(bins.start..end)?
+        .iter()
+        .copied()
+        .filter(|level| level.is_finite())
+        .reduce(f32::min)
 }
 
 fn carrier(run: &[(usize, f64)], first_hz: f64, bin_hz: f64) -> Option<Heard> {
@@ -212,6 +261,38 @@ mod tests {
         assert!(
             occupied(&snapshot(db)).is_empty(),
             "the receiver's own DC term was reported as traffic"
+        );
+    }
+
+    #[test]
+    fn a_signal_wider_than_a_channel_is_never_called_a_carrier() {
+        let mut db = vec![-100.0f32; 1024];
+        for level in &mut db[300..700] {
+            *level = -40.0;
+        }
+
+        assert!(
+            occupied(&snapshot(db)).is_empty(),
+            "a signal far wider than a channel was reported as one"
+        );
+    }
+
+    #[test]
+    fn the_ripple_along_a_wideband_signal_is_not_a_run_of_carriers() {
+        let mut db = vec![-100.0f32; 1024];
+        for (index, level) in db[300..700].iter_mut().enumerate() {
+            *level = if index % 4 < 2 { -89.0 } else { -91.0 };
+        }
+
+        let busy = occupied(&snapshot(db));
+
+        let inside = |heard: &Heard| {
+            let bin = (heard.freq_hz as f64 - (451_000_000.0 - 512_000.0)) / 1_000.0;
+            (320.0..680.0).contains(&bin)
+        };
+        assert!(
+            !busy.iter().any(inside),
+            "the ripple inside a wideband signal was reported as carriers: {busy:?}"
         );
     }
 
