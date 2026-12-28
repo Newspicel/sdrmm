@@ -1330,6 +1330,13 @@ mod tests {
         assert_eq!(told_to_clients(&mut events), ["Network export: peer gone"]);
     }
 
+    /// A take may put a file in the folder while it is being emptied, so once is not enough.
+    #[cfg(unix)]
+    fn remove_under_writers(dir: &std::path::Path) {
+        let gone = (0..100).any(|_| std::fs::remove_dir_all(dir).is_ok() || !dir.exists());
+        assert!(gone, "the recordings folder stayed");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_radio_removed_under_its_takes_says_on_their_recorders_how_they_ended() {
@@ -1337,7 +1344,7 @@ mod tests {
         let (engine, ds, _) = radio(&dir);
         let hooks = hooks();
         tick(&engine, &resolved(Some(patch(true)), &engine), &hooks);
-        std::fs::remove_dir_all(dir.path()).expect("the recordings folder went");
+        remove_under_writers(dir.path());
 
         engine.remove_device_set(ds).expect("removed");
         let mut events = engine.subscribe_events();
@@ -1390,7 +1397,7 @@ mod tests {
         let (engine, ds, _) = radio(&dir);
         let hooks = hooks();
         tick(&engine, &resolved(Some(patch(true)), &engine), &hooks);
-        std::fs::remove_dir_all(dir.path()).expect("the recordings folder went");
+        remove_under_writers(dir.path());
 
         tick(&engine, &resolved(Some(patch(false)), &engine), &hooks);
         for recorder in ["iq", "base"] {
