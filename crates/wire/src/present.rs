@@ -519,6 +519,69 @@ pub fn picture_fields(
     shown
 }
 
+/// A field value as text, with its unit.
+#[must_use]
+pub fn value_text(value: &FieldValue) -> String {
+    match value {
+        FieldValue::Text(text) | FieldValue::Time(text) => text.trim().to_owned(),
+        FieldValue::Number {
+            value,
+            unit: Unit::Hz,
+            digits,
+        } => {
+            let scale = 10_f64.powi(i32::from(*digits));
+            crate::units::hertz((value * scale).round() / scale)
+        }
+        FieldValue::Number {
+            value,
+            unit,
+            digits,
+        } => {
+            let number = format!("{value:.*}", usize::from(*digits));
+            match unit_symbol(*unit) {
+                "" => number,
+                "%" => format!("{number}%"),
+                symbol => format!("{number} {symbol}"),
+            }
+        }
+        FieldValue::Flag(on) => if *on { "yes" } else { "no" }.to_owned(),
+        FieldValue::Position(at) => format!("{:.4}, {:.4}", at.lat, at.lon),
+    }
+}
+
+const fn unit_symbol(unit: Unit) -> &'static str {
+    match unit {
+        Unit::None => "",
+        Unit::Hz => "Hz",
+        Unit::Db => "dB",
+        Unit::Dbfs => "dBFS",
+        Unit::Degrees => "°",
+        Unit::Feet => "ft",
+        Unit::Metres => "m",
+        Unit::Kilometres => "km",
+        Unit::Knots => "kn",
+        Unit::MetresPerSecond => "m/s",
+        Unit::FeetPerMinute => "ft/min",
+        Unit::Celsius => "°C",
+        Unit::Percent => "%",
+        Unit::Hectopascal => "hPa",
+        Unit::Seconds => "s",
+        Unit::Baud => "Bd",
+        Unit::Millimetres => "mm",
+        Unit::Volts => "V",
+        Unit::DbHz => "dB-Hz",
+        Unit::KilometresPerHour => "km/h",
+        Unit::WattsPerSquareMetre => "W/m²",
+        Unit::Chips => "chips",
+        Unit::Wpm => "wpm",
+        Unit::Dbm => "dBm",
+        Unit::Psi => "psi",
+        Unit::Lux => "lx",
+        Unit::Kelvin => "K",
+        Unit::KilometresPerSecond => "km/s",
+    }
+}
+
 pub fn text_pane(text: &str, fields: Vec<Field>) -> Presentation {
     Presentation {
         text: Some(text.to_owned()),

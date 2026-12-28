@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use sdrmm_engine::ImageCapture;
 use sdrmm_wire::{
     ChannelStatus, DecodedRecord, ServerEvent,
-    present::{FieldValue, Presentation, Unit},
+    present::{Presentation, value_text},
 };
 use tokio::sync::broadcast::{self, error::TryRecvError};
 
@@ -252,65 +252,13 @@ fn drain<T: Clone>(
     }
 }
 
-/// A field value as text, with its unit.
-#[must_use]
-pub fn value_text(value: &FieldValue) -> String {
-    match value {
-        FieldValue::Text(text) | FieldValue::Time(text) => text.trim().to_owned(),
-        FieldValue::Number {
-            value,
-            unit,
-            digits,
-        } => {
-            let number = format!("{value:.*}", usize::from(*digits));
-            match unit_symbol(*unit) {
-                "" => number,
-                "%" => format!("{number}%"),
-                symbol => format!("{number} {symbol}"),
-            }
-        }
-        FieldValue::Flag(on) => if *on { "yes" } else { "no" }.to_owned(),
-        FieldValue::Position(at) => format!("{:.4}, {:.4}", at.lat, at.lon),
-    }
-}
-
-const fn unit_symbol(unit: Unit) -> &'static str {
-    match unit {
-        Unit::None => "",
-        Unit::Hz => "Hz",
-        Unit::Db => "dB",
-        Unit::Dbfs => "dBFS",
-        Unit::Degrees => "°",
-        Unit::Feet => "ft",
-        Unit::Metres => "m",
-        Unit::Kilometres => "km",
-        Unit::Knots => "kn",
-        Unit::MetresPerSecond => "m/s",
-        Unit::FeetPerMinute => "ft/min",
-        Unit::Celsius => "°C",
-        Unit::Percent => "%",
-        Unit::Hectopascal => "hPa",
-        Unit::Seconds => "s",
-        Unit::Baud => "Bd",
-        Unit::Millimetres => "mm",
-        Unit::Volts => "V",
-        Unit::DbHz => "dB-Hz",
-        Unit::KilometresPerHour => "km/h",
-        Unit::WattsPerSquareMetre => "W/m²",
-        Unit::Chips => "chips",
-        Unit::Wpm => "wpm",
-        Unit::Dbm => "dBm",
-        Unit::Psi => "psi",
-        Unit::Lux => "lx",
-        Unit::Kelvin => "K",
-        Unit::KilometresPerSecond => "km/s",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sdrmm_wire::{ChannelHealth, present::Field};
+    use sdrmm_wire::{
+        ChannelHealth,
+        present::{Field, FieldValue, Unit},
+    };
 
     #[test]
     fn numbers_carry_their_unit() {

@@ -32,9 +32,11 @@ use crate::{
     resolved::Resolved,
     supervise::{self, Ended, Owned},
 };
+use card::Card;
 use login::Login;
 
 pub(crate) mod adif;
+mod card;
 pub(crate) mod csv;
 mod feed;
 mod file;
@@ -123,6 +125,8 @@ impl Destination {
 struct OutputMessage {
     body: String,
     html: Option<String>,
+    /// The same message as a Discord embed, None where the operator laid it out.
+    embed: Option<serde_json::Value>,
     payload: serde_json::Value,
     transaction: String,
     audio: Option<OutputAudio>,
@@ -874,6 +878,15 @@ async fn send_json(
     checked("Webhook", response).await
 }
 
+fn discord_payload(message: &OutputMessage) -> serde_json::Value {
+    let mut payload = json!({ "allowed_mentions": { "parse": [] } });
+    match &message.embed {
+        Some(embed) => payload["embeds"] = json!([embed]),
+        None => payload["content"] = json!(message.body),
+    }
+    payload
+}
+
 async fn send_discord(
     client: &Client,
     webhook_url: &str,
@@ -882,10 +895,7 @@ async fn send_discord(
     let mut url = Url::parse(webhook_url)
         .map_err(|error| DeliveryError::Failed(format!("Discord webhook URL: {error}")))?;
     set_query(&mut url, "wait", "true");
-    let payload = json!({
-        "content": message.body,
-        "allowed_mentions": { "parse": [] },
-    });
+    let payload = discord_payload(message);
     let request = client.post(url);
     let response = match &message.audio {
         Some(audio) => {
@@ -1262,18 +1272,6 @@ fn message_lines(record: &DecodedRecord, view: &Presentation) -> Vec<String> {
     lines
 }
 
-fn format_html(lines: &[String]) -> String {
-    let (title, rest) = lines
-        .split_first()
-        .map_or(("", &[][..]), |(title, rest)| (title.as_str(), rest));
-    let mut html = format!("<strong>{}</strong>", escape_html(title));
-    for line in rest {
-        html.push_str("<br/>");
-        html.push_str(&escape_html(line));
-    }
-    html
-}
-
 fn encoded_record(record: &DecodedRecord) -> serde_json::Value {
     serde_json::to_value(record).unwrap_or_else(|error| {
         tracing::error!(%error, "could not encode a decoded record for an event output");
@@ -1322,17 +1320,18 @@ fn decoded_message(
 ) -> OutputMessage {
     let encoded = encoded_record(record);
     let laid_out = !layout.trim().is_empty();
-    let (body, html) = if laid_out {
+    let (body, html, embed) = if laid_out {
         let body = layout::written(layout, record, &view, &encoded);
-        (bounded_message(body), None)
+        (bounded_message(body), None, None)
     } else {
-        let lines = message_lines(record, &view);
-        let html = bounded_message(format_html(&lines));
-        (bounded_message(lines.join("\n")), Some(html))
+        let body = bounded_message(message_lines(record, &view).join("\n"));
+        let card = Card::of(record, &view);
+        (body, Some(card.html()), Some(card.embed()))
     };
     OutputMessage {
         payload: event_payload(output_node, record, &body, &encoded),
         html,
+        embed,
         body,
         transaction: decoded_transaction(output_node, record, sequence),
         audio,

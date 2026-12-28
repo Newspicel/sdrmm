@@ -53,8 +53,8 @@ In OpenCPN, add a TCP network connection to that address and port. For a plotter
 
 Wire `events` → **Event output** (messages truncate at 1,900 chars; rate limits retry 4×, outages for about 30 s):
 
-- **Webhook JSON / Discord:** HTTP POST JSON, or Discord message with call audio.
-- **Matrix:** room message with call audio (requires **Token** login).
+- **Webhook JSON / Discord:** HTTP POST JSON, or Discord embed with call audio.
+- **Matrix:** quoted card with call audio (requires **Token** login).
 - **MQTT:** QoS 1 JSON to `mqtt://` or `mqtts://`.
 - **Notification:** desktop OS alert.
 

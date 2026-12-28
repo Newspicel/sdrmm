@@ -258,6 +258,133 @@ fn a_call_message_leads_with_its_mode_and_holds_the_call_facts() {
 }
 
 #[test]
+fn a_call_card_says_each_thing_once() {
+    let html = call_text(&VoiceCall {
+        transcript: Some("Ja, <korrekt>.\nEnde".to_owned()),
+        ..call()
+    })
+    .html
+    .expect("html");
+    assert_eq!(
+        html,
+        "<blockquote><strong>DMR call</strong><br/>Ja, &lt;korrekt&gt;.<br/>Ende<br/>\
+         talkgroup 91 · from 1001 · TS2 · CC 3 · 1.2 s<br/>\
+         <sub>451.125 MHz · 10:00:02 UTC</sub></blockquote>"
+    );
+    assert_eq!(
+        message("chat", &decoded()).html.expect("html"),
+        "<blockquote><strong>RTTY decode</strong><br/>CQ TEST<br/>\
+         <sub>14.08 MHz · 10:00:02 UTC</sub></blockquote>"
+    );
+}
+
+fn embed_of(call: &VoiceCall) -> serde_json::Value {
+    call_text(call).embed.expect("embed")
+}
+
+#[test]
+fn a_call_embed_holds_the_transcript_and_the_call_fields() {
+    let embed = embed_of(&VoiceCall {
+        transcript: Some("[Ja](http://x) *klar*".to_owned()),
+        ..call()
+    });
+    assert_eq!(embed["title"], json!("DMR call"));
+    assert_eq!(embed["description"], json!(r"\[Ja\](http://x) \*klar\*"));
+    assert_eq!(embed["timestamp"], json!("2026-08-15T10:00:02Z"));
+    let fields: Vec<_> = embed["fields"]
+        .as_array()
+        .expect("fields")
+        .iter()
+        .map(|field| (field["name"].as_str(), field["value"].as_str()))
+        .collect();
+    let expected = [
+        ("Destination", "talkgroup 91"),
+        ("Source", "1001"),
+        ("Timeslot", "2"),
+        ("Colour code", "3"),
+        ("Duration", "1.2 s"),
+        ("Frequency", "451.125 MHz"),
+    ]
+    .map(|(name, value)| (Some(name), Some(value)));
+    assert_eq!(fields, expected);
+    assert!(embed_of(&call()).get("description").is_none());
+}
+
+#[test]
+fn an_embed_colours_emergency_over_encrypted_over_plain() {
+    let colour = |emergency, encrypted| {
+        embed_of(&VoiceCall {
+            emergency,
+            encrypted,
+            ..call()
+        })["color"]
+            .clone()
+    };
+    assert_eq!(colour(true, true), json!(0xef_44_44));
+    assert_eq!(colour(false, true), json!(0x6b_72_80));
+    assert_eq!(colour(false, false), json!(0x3b_82_f6));
+}
+
+#[test]
+fn an_embed_names_a_lost_clip_once_on_its_own_row() {
+    let embed = embed_of(&VoiceCall {
+        audio_error: Some("lost blocks".to_owned()),
+        ..call()
+    });
+    let audio: Vec<_> = embed["fields"]
+        .as_array()
+        .expect("fields")
+        .iter()
+        .filter(|field| field["name"] == "Audio")
+        .collect();
+    assert_eq!(
+        audio,
+        [&json!({ "name": "Audio", "value": "lost blocks", "inline": false })]
+    );
+}
+
+#[test]
+fn an_embed_stays_within_discords_limits_and_counts_what_it_drops() {
+    let record = decoded();
+    let view = Presentation {
+        text: Some("*".repeat(5_000)),
+        fields: (0..40)
+            .map(|n| {
+                sdrmm_wire::present::Field::new(
+                    format!("f{n}"),
+                    format!("Field {n}"),
+                    sdrmm_wire::present::FieldValue::Text("_".repeat(600)),
+                )
+            })
+            .collect(),
+        ..view_of(&record)
+    };
+    let embed = decoded_message("chat", &record, 1, view, None, "")
+        .embed
+        .expect("embed");
+    let length = |value: &serde_json::Value| value.as_str().map_or(0, |text| text.chars().count());
+    let fields = embed["fields"].as_array().expect("fields");
+    let total = length(&embed["title"])
+        + length(&embed["description"])
+        + length(&embed["footer"]["text"])
+        + fields
+            .iter()
+            .map(|field| length(&field["name"]) + length(&field["value"]))
+            .sum::<usize>();
+    assert!(total <= 6_000, "{total}");
+    assert!(length(&embed["description"]) <= 4_096);
+    assert!(fields.iter().all(|field| length(&field["value"]) <= 1_024));
+    assert_eq!(
+        fields.last().expect("frequency")["name"],
+        json!("Frequency")
+    );
+    assert_eq!(
+        embed["footer"]["text"],
+        json!(format!("Fields left out: {}", 41 - fields.len()))
+    );
+}
+
+#[test]
 fn an_emergency_encrypted_call_names_both_flags() {
     let body = call_text(&VoiceCall {
         emergency: true,
@@ -278,9 +405,8 @@ fn the_html_caption_escapes_the_audio_error() {
         ..call()
     });
     let html = message.html.expect("html");
-    assert!(html.starts_with("<strong>DMR call</strong><br/>"), "{html}");
     assert!(
-        html.ends_with("<br/>Audio: lost &lt;2&gt; blocks &amp; counting"),
+        html.contains("<br/>Audio: lost &lt;2&gt; blocks &amp; counting<br/>"),
         "{html}"
     );
     assert_eq!(
@@ -697,11 +823,9 @@ async fn discord_sends_decoder_events_as_json() {
             .is_some_and(|value| value.starts_with("application/json"))
     );
     let body: serde_json::Value = serde_json::from_slice(&captured[0].body).expect("Discord JSON");
-    assert!(
-        body["content"]
-            .as_str()
-            .is_some_and(|content| content.contains("RTTY decode") && content.contains("CQ TEST"))
-    );
+    assert_eq!(body["embeds"][0]["title"], json!("RTTY decode"));
+    assert_eq!(body["embeds"][0]["description"], json!("CQ TEST"));
+    assert!(body.get("content").is_none());
     assert_eq!(body["allowed_mentions"]["parse"], json!([]));
 }
 
@@ -744,7 +868,7 @@ fn a_clip_posts_as_audio_with_the_line_as_its_caption() {
     );
     assert!(
         post.html
-            .is_some_and(|html| html.starts_with("<strong>DMR call</strong>"))
+            .is_some_and(|html| html.starts_with("<blockquote><strong>DMR call</strong>"))
     );
 }
 
@@ -2349,6 +2473,8 @@ fn a_layout_writes_the_message_the_operator_asked_for() {
     let message = decoded_message("chat", &record, 1, view_of(&record), None, layout);
     assert_eq!(message.body, "**RTTY decode** on 14.08 MHz ch 2");
     assert!(message.html.is_none());
+    assert_eq!(discord_payload(&message)["content"], json!(message.body));
+    assert!(discord_payload(&message).get("embeds").is_none());
     assert!(message.laid_out);
     assert_eq!(message.payload["text"], json!(message.body));
 }
