@@ -21,7 +21,7 @@ AppImageLauncher 2.x cannot read zstd AppImages. Upgrade to 3.x, uninstall it, o
 
 ## Blank window or missing waterfall
 
-Disable hardware WebGL2 if a GPU driver breaks rendering:
+Disable the GPU if its driver breaks rendering; the waterfall then draws on the CPU:
 
 ```sh
 sdrmm-app --disable-gpu                    # Linux
@@ -47,5 +47,5 @@ Alternatively, run the [portable server](../start/install.md#portable-server) on
 ## No decodes, drops, or missing recordings
 
 - **No decodes:** verify signal on Scope, wiring (`Decoder log`, `Readout`, `Map`), gain/clipping, and [Catalog](../operate/decoders.md#catalog) status.
-- **Drops:** lower sample rate, close unused views, build with `--release`, use wired Ethernet for network radios, give 20 MS/s HackRF its own USB bus. On Linux, add `@audio - nice -10` to `/etc/security/limits.conf` and join `audio`.
+- **Drops:** lower sample rate, close unused views, build with `--release`, use wired Ethernet for network radios, give 20 MS/s HackRF its own USB bus. On Linux from a shell, add `@audio - nice -10` to `/etc/security/limits.conf` and join `audio`; that file does not reach a service or container, where `LimitNICE=-10` or `--ulimit nice=30` does (the shipped unit and Compose file set them).
 - **Missing recordings:** check `--recordings-dir` permissions (Docker `/data/recordings`), click **Stop** to finalize metadata, and confirm `.sigmf-meta` + `.sigmf-data` pairs.

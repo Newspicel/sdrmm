@@ -4,8 +4,18 @@ use sdrmm_dsp::Ddc;
 use crate::{ArrayBlock, ArrayCtx, CorrectionView, LaneFormat, MAX_LANES};
 use sdrmm_decoder::ChannelError;
 
+mod trim;
+
+use trim::BandTrim;
+
 pub const PASSBAND_FRACTION: f64 = 0.8;
 pub const BAND_MARGIN: usize = 64;
+/// The widest band, as a share of the array rate, that one phase factor at its centre corrects:
+/// the sub-sample delay it leaves bends the phase by at most about 2 degrees at the band edges.
+pub const FLAT_SHARE: f64 = 0.025;
+/// The widest band, as a share of the array rate, that a [`LaneBand`] corrects by itself. Above
+/// it a filter at the full rate costs less.
+pub const TRIMMED_SHARE: f64 = 0.1;
 
 const WARM_BLOCKS: usize = 3;
 const ONE: Complex<f32> = Complex::new(1.0, 0.0);
@@ -70,6 +80,7 @@ pub struct LaneBand {
     bandwidth_hz: Option<f64>,
     factors: [Complex<f32>; MAX_LANES],
     factors_for: Option<u32>,
+    trim: Option<BandTrim>,
 }
 
 impl LaneBand {
@@ -122,6 +133,12 @@ impl LaneBand {
                 .collect::<Result<Vec<_>, _>>()?,
             None => Vec::new(),
         };
+        let trim = bandwidth_hz
+            .filter(|bandwidth| {
+                *bandwidth > FLAT_SHARE * input_rate && *bandwidth <= TRIMMED_SHARE * input_rate
+            })
+            .map(|_| BandTrim::new(lanes, max_block + BAND_MARGIN))
+            .transpose()?;
         let mut band = Self {
             lanes,
             inputs,
@@ -136,6 +153,7 @@ impl LaneBand {
             bandwidth_hz,
             factors: [ONE; MAX_LANES],
             factors_for: None,
+            trim,
         };
         band.warm(max_block);
         Ok(band)
@@ -182,6 +200,9 @@ impl LaneBand {
         for buffer in &mut self.buffers {
             buffer.clear();
         }
+        if let Some(trim) = &mut self.trim {
+            trim.reset();
+        }
         self.factors_for = None;
     }
 
@@ -221,7 +242,12 @@ impl LaneBand {
                 buffer.clear();
                 buffer.extend_from_slice(input);
             }
-            if correct {
+            if !correct {
+                continue;
+            }
+            if let Some(trim) = &mut self.trim {
+                trim.apply(lane, buffer);
+            } else {
                 let factor = self.factors[lane];
                 for sample in buffer.iter_mut() {
                     *sample *= factor;
@@ -235,7 +261,11 @@ impl LaneBand {
             return;
         }
         let at = self.center_offset_hz();
-        for (factor, &pick) in self.factors.iter_mut().zip(&self.picks[..self.lanes]) {
+        let picks = &self.picks[..self.lanes];
+        if let Some(trim) = &mut self.trim {
+            trim.design(correction, picks, (at, self.output_rate), self.input_rate);
+        }
+        for (factor, &pick) in self.factors.iter_mut().zip(picks) {
             *factor = correction.response(pick, at);
         }
         self.factors_for = Some(correction.generation);

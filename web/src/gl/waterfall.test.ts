@@ -14,10 +14,45 @@ describe("COLORMAPS", () => {
 describe("attachWaterfall", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("names the missing context where the system grants no WebGL2", () => {
-    vi.stubGlobal("window", { clearTimeout: vi.fn() });
-    vi.stubGlobal("document", { createElement: () => ({ getContext: () => null }) });
+  it("draws without a graphics context where the system grants none", () => {
+    vi.stubGlobal("window", {
+      clearTimeout: vi.fn(),
+      setTimeout: vi.fn(),
+      addEventListener: vi.fn(),
+      matchMedia: () => ({ addEventListener: vi.fn(), removeEventListener: vi.fn() }),
+    });
+    vi.stubGlobal(
+      "requestAnimationFrame",
+      vi.fn(() => 1),
+    );
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const asked = vi.fn(() => null);
+    vi.stubGlobal("document", { createElement: () => ({ getContext: asked }) });
+    const observer = { observe: vi.fn(), disconnect: vi.fn(), unobserve: vi.fn() };
+    vi.stubGlobal(
+      "IntersectionObserver",
+      vi.fn(function IntersectionObserver() {
+        return observer;
+      }),
+    );
+    vi.stubGlobal(
+      "ResizeObserver",
+      vi.fn(function ResizeObserver() {
+        return observer;
+      }),
+    );
+    const said = vi.fn();
+    const canvas = { getContext: () => null } as unknown as HTMLCanvasElement;
 
-    expect(() => attachWaterfall({} as HTMLCanvasElement)).toThrow("no WebGL2 context");
+    const plot = attachWaterfall(canvas, said);
+    plot.pushRow(new Uint8Array(16));
+
+    expect(asked).toHaveBeenCalledWith(
+      "webgl2",
+      expect.objectContaining({ failIfMajorPerformanceCaveat: true }),
+    );
+    expect(said.mock.calls).toEqual([[null]]);
+    attachWaterfall(canvas, said);
+    expect(asked).toHaveBeenCalledOnce();
   });
 });

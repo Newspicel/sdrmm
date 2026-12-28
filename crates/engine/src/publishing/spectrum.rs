@@ -9,9 +9,6 @@ use crate::{
     spectrum::SpectrumFrame,
 };
 
-/// Publisher polls between looks at who reads the tap: about every 20 ms.
-const POLLS_PER_WATCH: u32 = 4;
-
 struct SpectrumPacket {
     seq: u32,
     frame: SpectrumFrame,
@@ -40,7 +37,6 @@ impl SpectrumPublisher {
         let watching = Watching::default();
         let watched = watching.clone();
         let readers = tap.clone();
-        let mut polls = 0u32;
         let queue = Publisher::with_metrics(
             "sdrmm-spectrum-publish",
             8,
@@ -63,10 +59,7 @@ impl SpectrumPublisher {
                 });
             },
             move || {
-                if polls == 0 {
-                    watched.set(readers.watch());
-                }
-                polls = (polls + 1) % POLLS_PER_WATCH;
+                watched.set(readers.watch());
                 let now = count.load(Ordering::Relaxed);
                 if now != seen {
                     tracing::warn!(

@@ -34,6 +34,9 @@ pub struct PipelineQueue {
     pub channel: Option<u32>,
     pub stage: PipelineStage,
     pub health: QueueHealth,
+    /// The stage averages less than its viewers ask, so the decoders on its thread keep up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub eased: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

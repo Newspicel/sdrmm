@@ -6,6 +6,7 @@ use std::thread;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 use sdrmm_decoder::{ChannelError, ChannelOutputs};
+use sdrmm_dsp::math::workers::Waker;
 
 use super::packet::Config as PacketConfig;
 
@@ -29,13 +30,15 @@ pub struct ServiceData {
     pub groups: u32,
     pub errors: u32,
     pub error: Option<String>,
+    /// Last, so the worker wakes to an abandoned input.
+    worker: Waker,
 }
 
 impl ServiceData {
     pub fn new() -> Result<Self, ChannelError> {
         let (input, incoming) = RingBuffer::new(INPUT_SLOTS);
         let (outgoing, output) = RingBuffer::new(OUTPUT_SLOTS);
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("dab-data".to_owned())
             .spawn(move || worker::run(incoming, outgoing))
             .map_err(|error| ChannelError::InvalidSettings(format!("DAB data worker: {error}")))?;
@@ -49,6 +52,7 @@ impl ServiceData {
             groups: 0,
             errors: 0,
             error: None,
+            worker: Waker::new(worker.thread().clone()),
         })
     }
 
@@ -104,6 +108,7 @@ impl ServiceData {
         if self.input.push(chunk).is_err() {
             self.failed("DAB data input overflow".to_owned());
         }
+        self.worker.wake();
     }
 
     /// Moves what the worker read into the status counters, and objects into `out` as events.

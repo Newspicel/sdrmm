@@ -8,6 +8,7 @@ use sdrmm_dsp::{LoopFilter, math::special::wrap_rad};
 
 use aid::FrequencyAid;
 pub use detector::PhaseDetector;
+use detector::Reference;
 
 use super::rotation::phasor;
 use crate::constellation::Constellation;
@@ -23,6 +24,7 @@ pub struct CarrierLoop {
     loop_bw: f64,
     phase: f64,
     aid: Option<FrequencyAid>,
+    reference: Reference,
 }
 
 impl CarrierLoop {
@@ -37,6 +39,7 @@ impl CarrierLoop {
             loop_bw,
             phase: 0.0,
             aid: None,
+            reference: Reference::default(),
         }
     }
 
@@ -73,7 +76,8 @@ impl CarrierLoop {
 
     #[must_use]
     pub fn rotation(&self) -> Complex<f32> {
-        phasor(-self.phase)
+        let (sin, cos) = (self.phase as f32).sin_cos();
+        Complex::new(cos, -sin)
     }
 
     pub fn steer(&mut self, out: Complex<f32>, table: &Constellation) {
@@ -86,9 +90,17 @@ impl CarrierLoop {
         out: Complex<f32>,
         table: &Constellation,
     ) {
-        let error = detector.error(out, table);
+        let stripped = match detector {
+            PhaseDetector::MthPower { m } => Some(self.reference.strip(out, m, table)),
+            PhaseDetector::DecisionDirected => None,
+        };
+        let error = stripped.map_or_else(|| detector.error(out, table), detector::Stripped::error);
         if let Some(aid) = &mut self.aid {
-            aid.steer(&mut self.filter, out, table);
+            let stripped = match stripped {
+                Some(symbol) if symbol.order == aid.order() => symbol,
+                _ => self.reference.strip(out, aid.order(), table),
+            };
+            aid.steer(&mut self.filter, stripped);
         }
         let inc = self.filter.advance(error);
         self.phase = wrap_rad(self.phase + inc);
@@ -314,6 +326,36 @@ mod tests {
         assert!(
             (PhaseDetector::DecisionDirected.error(Complex::new(0.0, 0.0), &table)).abs() < 1e-18
         );
+    }
+
+    #[test]
+    fn a_new_table_brings_its_own_reference() {
+        let tables = [
+            tables::psk(4).unwrap(),
+            tables::psk_rotated(4, std::f64::consts::FRAC_PI_4).unwrap(),
+        ];
+        let mut loop_ = CarrierLoop::new(PhaseDetector::MthPower { m: 4 }, 0.01);
+        for table in tables.iter().cycle().take(6) {
+            loop_.reset();
+            loop_.steer(table.points()[1], table);
+            assert!(loop_.freq_cycles_per_symbol().abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn vanishing_symbols_leave_the_loop_sound() {
+        let table = tables::psk(4).unwrap();
+        let mut loop_ =
+            CarrierLoop::new(PhaseDetector::MthPower { m: 4 }, 0.01).with_frequency_aid(0.01);
+        for level in [0.0, 1e-30, 1e-22, 1e-19, f32::MIN_POSITIVE] {
+            let out = loop_.advance(Complex::new(level, -level), &table);
+            assert!(out.is_finite());
+            assert!(loop_.freq_cycles_per_symbol().is_finite());
+        }
+        let mut wave = points(&table, 4_000, 0xca47);
+        rotate(&mut wave, 1e-3, 0.7);
+        let out: Vec<Complex<f32>> = wave.iter().map(|&y| loop_.advance(y, &table)).collect();
+        assert!(worst_residual_turns(&out, &table) < 0.02);
     }
 
     #[test]

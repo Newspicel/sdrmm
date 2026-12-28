@@ -28,7 +28,7 @@ GPS position --position--> Recorder
 - **IQ:** wire `Device iq` (and optional `GPS position`) to **Recorder**. Sample rate locks while recording; drops or restarts open a new SigMF segment.
 - **Channels:** wire one or more Channel `baseband` outputs to **Recorder** instead; each writes its own SigMF pair. A Recorder takes either a radio or channels, not both; pre-roll applies to radio IQ only.
 - **Schedules and passes:** wire `Schedule` or [Satellite](position-satellites.md#satellites) `control` to Recorder `control` (and Device `control` to sleep hardware between windows), then arm **Record**.
-- **Pre-roll:** enable **Pre-roll** (1–120 s, `seconds × rate × 8` bytes, max 1 GiB) to buffer recent IQ in RAM and prepend it when recording starts.
+- **Pre-roll:** enable **Pre-roll** (1–120 s, `seconds × rate × 8` bytes, max 1 GiB each and a quarter of the RAM in all) to buffer recent IQ in RAM and prepend it when recording starts.
 
 ## Record each call
 

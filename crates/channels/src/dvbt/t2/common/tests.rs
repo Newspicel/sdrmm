@@ -167,7 +167,7 @@ fn receive_group(lost: Option<(bool, usize)>) -> (Multiplex, Vec<[u8; PACKET]>) 
             }
         }
     }
-    let mut receiver = Multiplex::new().unwrap();
+    let mut receiver = Multiplex::new(false).unwrap();
     let mut output = Vec::with_capacity(20);
     receiver.begin(pre, &post, Some(7), 0).unwrap();
     for (i, chunk) in signal.chunks(997).enumerate() {

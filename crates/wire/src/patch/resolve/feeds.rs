@@ -57,7 +57,7 @@ fn delivers_kept(reach: &Reach, keeps: Keeps) -> bool {
             .kinds
             .intersection(&KindSet::with_cap(Capability::Clip))
             .is_empty(),
-        Keeps::History | Keeps::Pictures => true,
+        Keeps::History | Keeps::Records | Keeps::Pictures => true,
     }
 }
 

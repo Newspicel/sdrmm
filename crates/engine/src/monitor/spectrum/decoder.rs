@@ -13,6 +13,8 @@ const MIN_ANALOG_SCORE: f32 = 0.7;
 pub(super) struct Decoder {
     pub(super) kind: String,
     pub(super) verified: bool,
+    /// The next sample it reads.
+    pub(super) at: u64,
     ddc: Ddc,
     tuning_offset_hz: f64,
     filter: ChannelFilter,
@@ -78,6 +80,7 @@ impl Decoder {
         kind: &str,
         rate: f64,
         signal: &IdentSignal,
+        at: u64,
         record: bool,
         catalog: &Catalog,
     ) -> Result<Self, ChannelError> {
@@ -94,6 +97,7 @@ impl Decoder {
         Ok(Self {
             kind: kind.to_owned(),
             verified: false,
+            at,
             tuning_offset_hz: offset - signal.center_offset_hz,
             ddc: Ddc::new(rate, input_rate, offset)
                 .map_err(|e| ChannelError::InvalidSettings(e.to_string()))?,

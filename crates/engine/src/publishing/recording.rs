@@ -43,7 +43,7 @@ impl RecordingPublisher {
             },
             || {},
         )
-        .map(Self)
+        .map(|publisher| Self(publisher.in_batches()))
     }
 
     /// `captured` is the wall-clock time of the first sample. Only the first block carries it: the

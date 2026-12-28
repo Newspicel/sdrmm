@@ -109,7 +109,7 @@ export function useSdrSocket(queryClient: QueryClient, workspaceError: string | 
     audioEngine.attach(s);
     const followVisibility = () => {
       const visible = document.visibilityState === "visible";
-      for (const hub of [spectrumHub, iqHub, symbolHub, videoHub, surfaceHub]) {
+      for (const hub of [spectrumHub, iqHub, symbolHub, videoHub, surfaceHub, sinkHub]) {
         hub.setVisible(visible);
       }
     };

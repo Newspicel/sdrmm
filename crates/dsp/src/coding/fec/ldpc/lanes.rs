@@ -1,7 +1,6 @@
 use std::ops::Range;
 
 const LIMIT: i16 = 16_383;
-const WIDEST: usize = 64;
 const SHALLOW: f32 = 0.4;
 
 /// The curve ln(1 + e^-x) on a decoder's fixed-point scale: the largest of zero, a line of
@@ -57,14 +56,14 @@ impl Kernel {
     /// Updates one layer: `gathered` holds each circulant's totals row by row and comes back
     /// as the change to them, `messages` the layer's check messages. Each message is the sum,
     /// through `correction`, of the three weakest other inputs of its check, which is every
-    /// other input of a check of up to four. Returns the checks the totals left unsatisfied.
+    /// other input of a check of up to four.
     pub(super) fn update(
         self,
         stride: usize,
         correction: Correction,
         gathered: &mut [i16],
         messages: &mut [i16],
-    ) -> u32 {
+    ) {
         let rows = messages.len() - messages.len() % stride;
         let layer = Layer {
             stride,
@@ -103,15 +102,6 @@ trait Lanes: Copy {
     fn sign(self) -> Self;
     /// `then` in each lane that equals `other`'s, `otherwise` in the rest.
     fn pick(self, other: Self, then: Self, otherwise: Self) -> Self;
-
-    fn sum(self) -> u32 {
-        let mut lanes = [0i16; WIDEST];
-        unsafe { self.store(lanes.as_mut_ptr()) };
-        lanes[..Self::WIDTH]
-            .iter()
-            .map(|&lane| u32::from(lane.unsigned_abs()))
-            .sum()
-    }
 }
 
 impl Lanes for i16 {
@@ -656,24 +646,21 @@ struct Layer {
 }
 
 impl Layer {
-    /// Updates the checks of `lanes` a whole `V` at a time and returns how many the totals
-    /// left unsatisfied. Lanes past the last whole `V` are left alone.
+    /// Updates the checks of `lanes` a whole `V` at a time. Lanes past the last whole `V` are
+    /// left alone.
     #[inline(always)]
-    unsafe fn checks<V: Lanes>(self, lanes: Range<usize>) -> u32 {
+    unsafe fn checks<V: Lanes>(self, lanes: Range<usize>) {
         let curve = Curve::<V>::new(self.correction);
-        let mut unsatisfied = curve.zero;
         let mut lane = lanes.start;
         while lane + V::WIDTH <= lanes.end {
             let mut first = V::splat(i16::MAX);
             let mut second = first;
             let mut third = first;
             let mut sign = curve.zero;
-            let mut parity = curve.zero;
             for at in (lane..self.rows).step_by(self.stride) {
-                let total = unsafe { V::load(self.gathered.add(at)) };
-                let value = total.minus_saturating(unsafe { V::load(self.messages.add(at)) });
+                let value = unsafe { V::load(self.gathered.add(at)) }
+                    .minus_saturating(unsafe { V::load(self.messages.add(at)) });
                 sign = sign.xor(value);
-                parity = parity.xor(total);
                 let magnitude = value.magnitude();
                 let above_first = first.most(magnitude);
                 first = first.least(magnitude);
@@ -681,7 +668,6 @@ impl Layer {
                 second = second.least(above_first);
                 third = third.least(above_second);
             }
-            unsatisfied = unsatisfied.minus(parity.sign());
             let pair = curve.join(first, second);
             let without_first = curve.join(second, third).least(curve.limit);
             let without_second = curve.join(first, third).least(curve.limit);
@@ -711,60 +697,65 @@ impl Layer {
             }
             lane += V::WIDTH;
         }
-        unsatisfied.sum()
     }
 
     /// Lanes `from..self.stride` split where the last whole run of `width` ends.
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     fn split(self, from: usize, width: usize) -> (Range<usize>, Range<usize>) {
         let whole = self.stride - (self.stride - from) % width;
         (from..whole, whole..self.stride)
     }
 
     #[cfg(target_arch = "aarch64")]
-    fn vector(self) -> u32 {
+    fn vector(self) {
         use std::arch::aarch64::int16x8_t;
         let (pairs, rest) = self.split(0, 16);
         let (single, loose) = self.split(rest.start, 8);
         unsafe {
-            self.checks::<[int16x8_t; 2]>(pairs)
-                + self.checks::<int16x8_t>(single)
-                + self.checks::<i16>(loose)
+            self.checks::<[int16x8_t; 2]>(pairs);
+            self.checks::<int16x8_t>(single);
+            self.checks::<i16>(loose);
         }
     }
 
     #[cfg(target_arch = "x86_64")]
-    fn vector(self) -> u32 {
+    fn vector(self) {
         use std::arch::x86_64::__m128i;
         let (whole, loose) = self.split(0, 8);
-        unsafe { self.checks::<__m128i>(whole) + self.checks::<i16>(loose) }
+        unsafe {
+            self.checks::<__m128i>(whole);
+            self.checks::<i16>(loose);
+        }
     }
 
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-    fn vector(self) -> u32 {
-        unsafe { self.checks::<i16>(0..self.stride) }
+    fn vector(self) {
+        unsafe { self.checks::<i16>(0..self.stride) };
     }
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2")]
-    unsafe fn wide(self) -> u32 {
+    unsafe fn wide(self) {
         use std::arch::x86_64::__m256i;
         let (pairs, rest) = self.split(0, 32);
         let (single, loose) = self.split(rest.start, 16);
         unsafe {
-            self.checks::<[__m256i; 2]>(pairs)
-                + self.checks::<__m256i>(single)
-                + self.checks::<i16>(loose)
+            self.checks::<[__m256i; 2]>(pairs);
+            self.checks::<__m256i>(single);
+            self.checks::<i16>(loose);
         }
     }
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx512bw,avx2")]
-    unsafe fn wide512(self) -> u32 {
+    unsafe fn wide512(self) {
         use std::arch::x86_64::{__m256i, __m512i};
         let (whole, rest) = self.split(0, 32);
         let (half, loose) = self.split(rest.start, 16);
         unsafe {
-            self.checks::<__m512i>(whole) + self.checks::<__m256i>(half) + self.checks::<i16>(loose)
+            self.checks::<__m512i>(whole);
+            self.checks::<__m256i>(half);
+            self.checks::<i16>(loose);
         }
     }
 }

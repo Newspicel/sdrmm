@@ -9,7 +9,7 @@ pub use decimator::SubbandDecimator;
 use crate::filter::fir::{blackman_taps, design_lowpass};
 
 /// The lowest input rate a subband plan accepts.
-const MIN_INPUT_RATE_HZ: f64 = 5_000_000.0;
+const MIN_INPUT_RATE_HZ: f64 = 2_000_000.0;
 const FACTOR: usize = 5;
 const PASSBAND: f64 = 0.3;
 const MIXER_PERIOD: usize = 25;
@@ -117,7 +117,12 @@ mod tests {
         ] {
             assert!(plan.select(offset, bandwidth).is_none());
         }
-        assert!(SubbandPlan::new(3_200_000.0).is_none());
+        for rate in [2_048_000.0, 2_400_000.0] {
+            let plan = SubbandPlan::new(rate).unwrap();
+            assert_eq!(plan.select(0.0, 12_500.0), Some(HALF_BANDS));
+            assert!(plan.select(0.0, 300_000.0).is_none());
+        }
+        assert!(SubbandPlan::new(1_920_000.0).is_none());
         assert!(SubbandPlan::new(f64::INFINITY).is_none());
     }
 

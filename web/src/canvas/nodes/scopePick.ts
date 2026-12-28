@@ -9,7 +9,7 @@ import {
   viewToSpan,
   viewWidth,
 } from "../../components/spectrumView";
-import { heardHz, type SetLevels } from "../../lib/levels";
+import type { ChannelShifts } from "../../lib/levels";
 import type { BandPlan, ChannelInfo, ChannelParams } from "../../lib/types";
 
 export function streamChannels(
@@ -89,7 +89,7 @@ export function takeCreationTune(node: string): number | undefined {
 
 export function markerAt(
   channels: readonly ChannelInfo[],
-  levels: SetLevels | undefined,
+  shifts: ChannelShifts,
   view: SpectrumView,
   centerHz: number,
   spanHz: number,
@@ -99,7 +99,7 @@ export function markerAt(
   let best: ChannelInfo | null = null;
   let bestDistance = tolerance;
   for (const channel of channels) {
-    const offsetHz = heardHz(channelFrequencyHz(channel.settings), levels?.[channel.id]) - centerHz;
+    const offsetHz = channelFrequencyHz(channel.settings) + (shifts[channel.id] ?? 0) - centerHz;
     const position = spanToView(view, offsetToSpan(offsetHz, spanHz));
     const distance = Math.abs(position - at);
     if (distance <= bestDistance) {

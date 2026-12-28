@@ -196,11 +196,11 @@ describe("markerAt", () => {
   const listed = [tuned(1, 99_500_000), tuned(2, 100_500_000)];
 
   it("grabs the nearest marker inside the grab width", () => {
-    expect(markerAt(listed, undefined, FULL_VIEW, 100e6, 2e6, 0.25, 0.05)?.id).toBe(1);
-    expect(markerAt(listed, undefined, FULL_VIEW, 100e6, 2e6, 0.75, 0.05)?.id).toBe(2);
+    expect(markerAt(listed, {}, FULL_VIEW, 100e6, 2e6, 0.25, 0.05)?.id).toBe(1);
+    expect(markerAt(listed, {}, FULL_VIEW, 100e6, 2e6, 0.75, 0.05)?.id).toBe(2);
   });
 
   it("grabs nothing from the empty space between markers", () => {
-    expect(markerAt(listed, undefined, FULL_VIEW, 100e6, 2e6, 0.5, 0.05)).toBeNull();
+    expect(markerAt(listed, {}, FULL_VIEW, 100e6, 2e6, 0.5, 0.05)).toBeNull();
   });
 });

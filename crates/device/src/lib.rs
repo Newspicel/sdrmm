@@ -485,6 +485,7 @@ mod clock;
 pub mod convert;
 pub mod duplex;
 mod marks;
+pub mod memory;
 #[cfg(feature = "net")]
 pub mod net;
 mod outside;

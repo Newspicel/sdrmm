@@ -49,6 +49,10 @@ services:
     # installed the node stays root:root 0664, so add "0" as well. `stat -c '%g %G %a'
     # /dev/bus/usb/*/*` on the host names the group to use, and so does Check hardware.
     group_add: ["46"]
+    # Lets the radio threads run at nice -10. Rootless Docker or Podman may refuse to start with
+    # it: remove it there.
+    ulimits:
+      nice: 30
     restart: unless-stopped
 
 volumes:

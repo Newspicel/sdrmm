@@ -29,6 +29,12 @@ export function queueSummary(health: Health | null, deviceSet: number): QueueSum
   return summarize(health?.queues.filter((queue) => queue.device_set === deviceSet) ?? []);
 }
 
+export function spectrumEased(health: Health | null, deviceSet: number): boolean {
+  return (
+    health?.queues.some((queue) => queue.device_set === deviceSet && queue.eased === true) ?? false
+  );
+}
+
 export function channelQueueSummary(
   health: Health | null,
   deviceSet: number,

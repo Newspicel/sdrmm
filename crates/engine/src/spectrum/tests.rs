@@ -160,36 +160,6 @@ fn a_stream_frames_its_samples_as_the_reference_does_with_no_adapter() {
 }
 
 #[cfg(feature = "gpu-fft")]
-#[test]
-fn a_gpu_spectrum_whose_worker_panics_hands_over_to_the_cpu() {
-    let stream = gpu::spectrum::Stream::on_cpu_for_tests(STREAMED, 3).expect("stream");
-    stream.thread().inject_panic();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while stream.thread().alive() {
-        assert!(std::time::Instant::now() < deadline, "the worker lived on");
-        std::thread::yield_now();
-    }
-    let mut analyzer = SpectrumAnalyzer::Gpu {
-        stream: Some(Box::new(stream)),
-        budget: CPU_BUDGET,
-        fallback: CpuSpectrum::new(STREAMED, CPU_BUDGET),
-    };
-    let cadence = Cadence {
-        hop: STREAMED / 2,
-        averages: 2,
-    };
-    let mut frames = 0;
-    let mut publish = |_: SpectrumFrame, _: &[f32]| frames += 1;
-    let samples = dithered_tone(STREAMED * 4);
-    analyzer.push(&samples, 0, TUNING, cadence, &mut publish);
-    assert!(
-        matches!(analyzer, SpectrumAnalyzer::Gpu { stream: None, .. }),
-        "the dead stream is still asked"
-    );
-    assert!(frames > 0, "the samples that found it dead were lost");
-}
-
-#[cfg(feature = "gpu-fft")]
 fn frames_as_the_reference_does(mut stream: gpu::spectrum::Stream) {
     let size = STREAMED;
     let tuning = TUNING;
@@ -257,6 +227,14 @@ fn a_viewer_picks_how_far_the_cpu_overlaps() {
     let rate = 2_400_000.0;
     let size = spectrum_size(rate);
     let slow = SpectrumAnalyzer::Cpu(CpuSpectrum::new(size, unlapped_budget(size)));
+    let slower = SpectrumAnalyzer::Cpu(CpuSpectrum::new(size, lean_budget(size)));
+    let lean = |watch| slower.cadence(rate, size, watch);
+    let auto = lean(Watch::Viewer(SpectrumOverlap::Auto));
+    assert_eq!(auto.averages, LEAN_AVERAGES);
+    assert_eq!(lean(Watch::Viewer(SpectrumOverlap::Off)), auto);
+    for steady in [Watch::Background, Watch::Shared(SpectrumOverlap::Auto)] {
+        assert_eq!(lean(steady).averages, UNLAPPED_AVERAGES, "{steady:?}");
+    }
     let at = |overlap| slow.cadence(rate, size, Watch::Viewer(overlap));
     let off = at(SpectrumOverlap::Off);
     assert!(off.hop >= size, "hop {}", off.hop);

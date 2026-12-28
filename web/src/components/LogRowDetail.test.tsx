@@ -7,6 +7,8 @@ function row(over: Partial<LogRow> = {}): LogRow {
   return {
     key: "live:1",
     at: "2026-09-21T10:00:00Z",
+    atMs: 0,
+    signature: "1",
     kind: "call",
     station: "2620001",
     callsign: null,
@@ -14,6 +16,8 @@ function row(over: Partial<LogRow> = {}): LogRow {
     freqHz: 439_000_000,
     source: "digital",
     live: true,
+    repeats: 1,
+    ambient: false,
     fields: [
       { key: "talkgroup", label: "Talkgroup", value: { type: "text", value: "9" } },
       {

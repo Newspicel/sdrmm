@@ -30,6 +30,8 @@ const NOISE_CELLS: usize = 65_536;
 const HIT_CAPACITY: usize = 4 * MAX_RADAR_DETECTIONS;
 const MIN_RIDGE_ROWS: usize = 3;
 const CORRELATION_RUN: usize = 128;
+/// Gates combined at a time, so each written row stays within a cache line or two.
+const STRIP: usize = 16;
 const NANOS_PER_SECOND: f64 = 1e9;
 const EVENT_REPEAT_NS: u64 = RADAR_TRACK_EVENT_REPEAT_S * 1_000_000_000;
 const POWER_FLOOR: f32 = 1e-30;
@@ -143,6 +145,7 @@ pub struct CpiStage {
     backend: Box<dyn CafBackend>,
     cube: CubeOut,
     power: Vec<f32>,
+    strip: Vec<f32>,
     noise: [f32; MAX_SURVEILLANCE],
     scratch: Vec<f32>,
     coherence: LaneCoherence,
@@ -190,6 +193,7 @@ impl CpiStage {
             backend,
             cube: CubeOut::new(&shape),
             power: vec![0.0; cells],
+            strip: vec![0.0; STRIP * shape.batches],
             noise: [1.0; MAX_SURVEILLANCE],
             scratch: Vec::with_capacity(NOISE_CELLS + 1),
             coherence: LaneCoherence::new(shape.lanes).map_err(refused)?,
@@ -231,6 +235,11 @@ impl CpiStage {
     #[must_use]
     pub fn power(&self) -> &[f32] {
         &self.power
+    }
+
+    #[cfg(test)]
+    pub(super) const fn lane_noise(&self) -> &[f32] {
+        &self.noise
     }
 
     #[must_use]
@@ -493,15 +502,21 @@ impl CpiStage {
     fn combine(&mut self) {
         let shape = self.geometry.shape;
         let (rows, gates, lanes) = (shape.batches, shape.gates, shape.lanes);
-        self.power.fill(0.0);
         let scale = 1.0 / lanes as f32;
-        for lane in 0..lanes {
-            let weight = scale / self.noise[lane];
-            for gate in 0..gates {
-                let start = self.geometry.cell(lane, gate, 0);
-                let series = &self.cube.cube[start..start + rows];
-                for (row, value) in series.iter().enumerate() {
-                    self.power[row * gates + gate] += value.norm_sqr() * weight;
+        for near in (0..gates).step_by(STRIP) {
+            let width = STRIP.min(gates - near);
+            self.strip.fill(0.0);
+            for lane in 0..lanes {
+                let weight = scale / self.noise[lane];
+                let start = self.geometry.cell(lane, near, 0);
+                let series = &self.cube.cube[start..start + width * rows];
+                for (power, value) in self.strip.iter_mut().zip(series) {
+                    *power += value.norm_sqr() * weight;
+                }
+            }
+            for (row, out) in self.power.chunks_exact_mut(gates).enumerate() {
+                for (gate, power) in out[near..near + width].iter_mut().enumerate() {
+                    *power = self.strip[gate * rows + row];
                 }
             }
         }

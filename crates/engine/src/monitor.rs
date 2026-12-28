@@ -1,36 +1,39 @@
+mod feed;
 mod spectrum;
 
 pub use spectrum::{MonitorOutput, SpectrumMonitor};
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering},
-    mpsc,
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
+    },
+    time::Duration,
 };
 
 use num_complex::Complex;
+use sdrmm_device::{Latency, Stop, Supervised};
 use sdrmm_wire::{SpectrumMonitorNode, TransmissionState};
+
+use feed::{FeedReader, FeedWriter, Run, feed};
 
 use crate::{
     DspCommand, Engine, EngineError,
-    publishing::Publisher,
     runtime::{DspMeta, MAX_DSP_BLOCK},
+    supervise,
 };
+
+const IDLE: Duration = Duration::from_millis(10);
 
 static NEXT_MONITOR: AtomicU64 = AtomicU64::new(1);
 
 type Output = Box<dyn FnMut(MonitorOutput) + Send>;
 
-struct Packet {
-    samples: Vec<Complex<f32>>,
-    start: u64,
-    meta: DspMeta,
-    captured_at: std::time::SystemTime,
-}
-
 pub(crate) struct MonitorTap {
-    publisher: Publisher<Packet>,
+    feed: FeedWriter,
     dropped: Arc<AtomicU64>,
+    _worker: Supervised,
 }
 
 pub struct MonitorHandle {
@@ -104,32 +107,48 @@ impl Worker {
         }
     }
 
-    fn process(&mut self, packet: &mut Packet) {
+    fn process(&mut self, run: &Run<'_>, room: bool) {
         if self.meta.is_none_or(|meta| {
-            meta.center_hz != packet.meta.center_hz || meta.sample_rate != packet.meta.sample_rate
+            meta.center_hz != run.meta.center_hz || meta.sample_rate != run.meta.sample_rate
         }) {
             self.finish("source tuning changed");
             self.id_base = NEXT_MONITOR.fetch_add(1, Ordering::Relaxed) << 32;
-            self.meta = Some(packet.meta);
-            self.anchor = Some((packet.start, packet.captured_at));
+            self.meta = Some(run.meta);
+            self.anchor = Some(run.anchor);
             match SpectrumMonitor::new(
-                packet.meta.sample_rate,
-                packet.meta.center_hz,
+                run.meta.sample_rate,
+                run.meta.center_hz,
                 self.settings.clone(),
             ) {
                 Ok(monitor) => self.monitor = Some(monitor),
                 Err(error) => {
                     self.monitor = None;
-                    self.problem(packet.start, error.to_string());
+                    self.problem(run.start, error.to_string());
                 }
             }
         }
         self.dropped.store(0, Ordering::Relaxed);
         if let Some(monitor) = &mut self.monitor {
-            let outputs = monitor.process(&packet.samples, packet.start);
+            let outputs = monitor.process_queued(run.samples, run.start, room);
             self.deliver(outputs);
         }
-        packet.samples.clear();
+    }
+
+    /// Reads until the source lets go, then what it still left queued.
+    fn run(mut self, mut feed: FeedReader, stop: &Stop) {
+        loop {
+            let stopping = stop.requested();
+            let room = feed.has_room();
+            if feed.read(|run| {
+                supervise::unit(|| self.process(&run, room));
+            }) {
+                continue;
+            }
+            if stopping {
+                return;
+            }
+            let _slept = stop.sleep(IDLE);
+        }
     }
 
     fn problem(&mut self, at: u64, error: String) {
@@ -181,7 +200,7 @@ impl MonitorTap {
         alive: Arc<AtomicBool>,
     ) -> Result<Self, EngineError> {
         let dropped = Arc::new(AtomicU64::new(0));
-        let mut worker = Worker {
+        let worker = Worker {
             monitor: None,
             meta: None,
             settings,
@@ -191,39 +210,39 @@ impl MonitorTap {
             anchor: None,
             alive,
         };
-        let capacity = ((rate * 0.5 / MAX_DSP_BLOCK as f64).ceil() as usize).clamp(16, 1024);
-        let publisher = Publisher::new(
-            "sdrmm-monitor",
-            capacity,
-            || Packet {
-                samples: Vec::with_capacity(MAX_DSP_BLOCK),
-                start: 0,
-                captured_at: std::time::SystemTime::UNIX_EPOCH,
-                meta: DspMeta {
-                    center_hz: 0.0,
-                    sample_rate: rate,
-                    dc_block: false,
-                },
-            },
-            move |packet| worker.process(packet),
-            || {},
-        )
+        let (feed, queued) = feed(rate);
+        let worker = supervise::helper("sdrmm-monitor", Latency::Ordinary, move |stop| {
+            worker.run(queued, &stop);
+        })
         .map_err(|error| EngineError::Monitor(error.to_string()))?;
-        Ok(Self { publisher, dropped })
+        Ok(Self {
+            feed,
+            dropped,
+            _worker: worker,
+        })
     }
 
     pub(crate) fn push(&mut self, samples: &[Complex<f32>], start: u64, meta: DspMeta) {
         for (index, chunk) in samples.chunks(MAX_DSP_BLOCK).enumerate() {
-            if !self.publisher.submit(|packet| {
-                packet.samples.clear();
-                packet.samples.extend_from_slice(chunk);
-                packet.start = start + (index * MAX_DSP_BLOCK) as u64;
-                packet.meta = meta;
-                packet.captured_at = std::time::SystemTime::now();
-            }) {
+            if !self
+                .feed
+                .push(chunk, start + (index * MAX_DSP_BLOCK) as u64, meta)
+            {
                 self.dropped
                     .fetch_add(chunk.len() as u64, Ordering::Relaxed);
             }
+        }
+    }
+
+    #[cfg(test)]
+    fn flush(&self) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !self.feed.drained() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "monitor did not drain"
+            );
+            std::thread::yield_now();
         }
     }
 }
@@ -300,7 +319,7 @@ mod tests {
             dc_block: false,
         };
         assert_no_alloc("monitor capture", || tap.push(&samples, 0, meta));
-        tap.publisher.flush();
+        tap.flush();
         drop(tap);
         assert!(!alive.load(Ordering::Acquire));
         let seen = seen.lock().unwrap();
@@ -346,7 +365,7 @@ mod tests {
                     dc_block: false,
                 },
             );
-            tap.publisher.flush();
+            tap.flush();
         }
         drop(tap);
         let seen = seen.lock().unwrap();

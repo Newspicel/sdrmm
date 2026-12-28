@@ -137,12 +137,17 @@ impl ReedSolomon {
         out[start..start + data.len()].copy_from_slice(data);
     }
 
+    /// Each root is a chain of dependent lookups, so four go side by side.
     fn syndromes(&self, codeword: &[u8]) -> [u8; SIZE] {
         let mut result = [0u8; SIZE];
-        for (syndrome, table) in result.iter_mut().zip(&self.root_multiples) {
-            *syndrome = codeword
-                .iter()
-                .fold(0u8, |value, &symbol| table[usize::from(value)] ^ symbol);
+        let (fours, rest) = self.root_multiples.as_chunks::<4>();
+        let (slots, _) = result.as_chunks_mut::<4>();
+        for (slot, tables) in slots.iter_mut().zip(fours) {
+            *slot = horner(tables, codeword);
+        }
+        let single = &mut result[4 * fours.len()..];
+        for (slot, table) in single.iter_mut().zip(rest) {
+            [*slot] = horner(std::array::from_ref(table), codeword);
         }
         result
     }
@@ -289,6 +294,17 @@ impl ReedSolomon {
     }
 }
 
+/// `codeword` at each root whose multiples `tables` holds.
+fn horner<const N: usize>(tables: &[[u8; SIZE]; N], codeword: &[u8]) -> [u8; N] {
+    let mut values = [0u8; N];
+    for &symbol in codeword {
+        for (value, table) in values.iter_mut().zip(tables) {
+            *value = table[usize::from(*value)] ^ symbol;
+        }
+    }
+    values
+}
+
 fn apply(codeword: &mut [u8], positions: &[usize], magnitudes: &[u8]) {
     let last = codeword.len() - 1;
     for (&position, &magnitude) in positions.iter().zip(magnitudes) {
@@ -383,6 +399,21 @@ mod tests {
                 let root = code.power(u32::from(code.first_root) + index as u32);
                 assert_eq!(code.evaluate(&ascending, root), 0, "root {index}");
             }
+        }
+    }
+
+    #[test]
+    fn the_syndromes_are_the_word_at_each_root() {
+        for parity in [1, 3, 10, 16, 20, 31] {
+            let code = ReedSolomon::new(GF256_PRIMITIVE, 1, parity);
+            let word = payload(204, parity as u64);
+            let ascending: Vec<u8> = word.iter().rev().copied().collect();
+            let syndromes = code.syndromes(&word);
+            for (index, &syndrome) in syndromes[..parity].iter().enumerate() {
+                let root = code.power(1 + index as u32);
+                assert_eq!(syndrome, code.evaluate(&ascending, root), "root {index}");
+            }
+            assert!(syndromes[parity..].iter().all(|&value| value == 0));
         }
     }
 

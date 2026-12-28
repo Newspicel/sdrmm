@@ -6,6 +6,7 @@ use sdrmm_wire::FilterSpec;
 use sdrmm_wire::{EventContract, KindSpec, NumberSpec, SettingField};
 mod acquire;
 mod code;
+mod duty;
 mod model;
 mod nav;
 mod solve;
@@ -25,6 +26,7 @@ use sdrmm_modem::constellation::{Constellation, tables};
 
 use acquire::{Found, RATE, SAMPLES_PER_MS, Search};
 use code::CHIPS;
+use duty::Duty;
 use nav::Subframe;
 use solve::{MAX_SATELLITES, Measurement, SPEED_OF_LIGHT, Solution, solve};
 use track::{Step, Tracker};
@@ -32,6 +34,8 @@ use track::{Step, Tracker};
 const HISTORY_MS: usize = 3;
 const HISTORY: usize = HISTORY_MS * SAMPLES_PER_MS;
 const FIX_EVERY_MS: u64 = 1_000;
+/// Satellites with an ephemeris a position takes.
+const FIX_SATELLITES: usize = 4;
 /// Weeks before the ten-bit broadcast week number's latest rollover, 7 April 2019.
 const WEEK_ROLLOVER: u16 = 2_048;
 const HEALTHY: u8 = 0;
@@ -56,6 +60,7 @@ pub struct GnssChannel {
     history: Vec<Complex<f32>>,
     blocks: u64,
     search: Search,
+    duty: Duty,
     trackers: Vec<Tracker>,
     prompts: Vec<Complex<f32>>,
     bpsk: Constellation,
@@ -121,6 +126,7 @@ impl GnssChannel {
             history: vec![Complex::default(); HISTORY],
             blocks: 0,
             search: Search::new(params.doppler_hz, params.threshold),
+            duty: Duty::default(),
             trackers: Vec::with_capacity(MAX_SATELLITES),
             prompts: Vec::new(),
             bpsk: tables::bpsk(),
@@ -161,7 +167,7 @@ impl GnssChannel {
             return;
         }
         self.track(out);
-        if self.trackers.len() < MAX_SATELLITES {
+        if self.trackers.len() < MAX_SATELLITES && self.duty.due() {
             self.search(out);
         }
         if self.blocks.is_multiple_of(FIX_EVERY_MS) {
@@ -196,6 +202,7 @@ impl GnssChannel {
             }
             if lost {
                 self.trackers.swap_remove(index);
+                self.duty.wake();
             } else {
                 index += 1;
             }
@@ -207,9 +214,15 @@ impl GnssChannel {
         let block = &self.history[HISTORY - SAMPLES_PER_MS..];
         let trackers = &self.trackers;
         let tracked = |prn: u8| trackers.iter().any(|t| t.prn == prn);
-        let Some(found) = self.search.feed(block, start, tracked) else {
+        let found = self.search.feed(block, start, tracked);
+        if self.search.take_swept() {
+            let fixed = self.measurements(self.end() as f64).1 >= FIX_SATELLITES;
+            self.duty.swept(fixed, self.trackers.is_empty());
+        }
+        let Some(found) = found else {
             return;
         };
+        self.duty.wake();
         let tracker = Tracker::new(found, self.origin());
         out.events
             .push(DecoderEvent::of(&self.acquired(&tracker, found)));
@@ -267,7 +280,7 @@ impl GnssChannel {
 
     fn fix(&self, out: &mut ChannelOutputs) {
         let (measurements, count) = self.measurements(self.end() as f64);
-        if count < 4 {
+        if count < FIX_SATELLITES {
             return;
         }
         let Some(solution) = solve(&measurements[..count]) else {

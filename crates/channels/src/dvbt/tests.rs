@@ -57,7 +57,7 @@ fn every_constellation_and_rate_delivers_transport_packets() {
             ..synth::dvbt::defaults()
         };
         let iq = synth::dvbt::waveform(params, 160);
-        let mut decoder = receiver::Receiver::new(false).expect("a DVB-T receiver");
+        let mut decoder = receiver::Receiver::new(false, false).expect("a DVB-T receiver");
         let mut packets = Vec::new();
         for block in iq.chunks(1009) {
             decoder.push(block, &mut packets);
@@ -68,7 +68,7 @@ fn every_constellation_and_rate_delivers_transport_packets() {
             decoder.parameters,
             decoder.metrics().packets_ok,
             decoder.metrics().packets_bad,
-            decoder.bad_symbols
+            decoder.bad_symbols()
         );
         assert!(packets.len() > 20, "{bits} {rate:?}: {}", packets.len());
         let mut demux = sdrmm_modem::mpegts::TsDemux::new();
@@ -100,7 +100,7 @@ fn eight_kilocarriers_and_all_guards_survive_carrier_offset_and_echoes() {
         }
         sdrmm_modem::synth::shift(&mut iq, 1234.0, 64_000_000.0 / 7.0);
         sdrmm_modem::synth::add_noise(&mut iq, 0x92a1, 0.03);
-        let mut decoder = receiver::Receiver::new(false).expect("a DVB-T receiver");
+        let mut decoder = receiver::Receiver::new(false, false).expect("a DVB-T receiver");
         let mut packets = Vec::new();
         for block in iq.chunks(8191) {
             decoder.push(block, &mut packets);
@@ -111,7 +111,7 @@ fn eight_kilocarriers_and_all_guards_survive_carrier_offset_and_echoes() {
             decoder.parameters,
             packets.len(),
             decoder.metrics().packets_bad,
-            decoder.bad_symbols
+            decoder.bad_symbols()
         );
         assert!(packets.len() > 20);
     }
@@ -128,7 +128,7 @@ fn hierarchical_streams_select_high_and_low_priority() {
         };
         let iq = synth::dvbt::waveform(params, 150);
         for low in [false, true] {
-            let mut decoder = receiver::Receiver::new(low).expect("a DVB-T receiver");
+            let mut decoder = receiver::Receiver::new(low, false).expect("a DVB-T receiver");
             let mut packets = Vec::new();
             decoder.push(&iq, &mut packets);
             assert!(decoder.locked(), "alpha {alpha} low {low}");
@@ -151,7 +151,7 @@ fn independent_recorded_iq_recovers_exact_transport_payloads() {
             )
         })
         .collect();
-    let mut receiver = receiver::Receiver::new(false).expect("a DVB-T receiver");
+    let mut receiver = receiver::Receiver::new(false, false).expect("a DVB-T receiver");
     let mut packets = Vec::new();
     for block in iq.chunks(997) {
         receiver.push(block, &mut packets);
@@ -162,7 +162,7 @@ fn independent_recorded_iq_recovers_exact_transport_payloads() {
         receiver.parameters,
         packets.len(),
         receiver.metrics(),
-        receiver.bad_symbols
+        receiver.bad_symbols()
     );
     assert_eq!(receiver.parameters.map(|p| p.cell), Some(0x5a));
     assert!(packets.len() > 30);
@@ -190,7 +190,7 @@ fn highest_order_terrestrial_demodulation_has_bounded_cost() {
         ..synth::dvbt::defaults()
     };
     let iq = synth::dvbt::waveform(params, 340);
-    let mut receiver = receiver::Receiver::new(false).expect("a DVB-T receiver");
+    let mut receiver = receiver::Receiver::new(false, false).expect("a DVB-T receiver");
     let mut packets = Vec::new();
     let start = std::time::Instant::now();
     for block in iq.chunks(8192) {
@@ -235,7 +235,7 @@ fn decoded_share(paths: &[(usize, f32, f32, f32)], snr_db: f32) -> f32 {
         0x5a5a,
         (power / 10f32.powf(snr_db / 10.0) * 1.5).sqrt(),
     );
-    let mut decoder = receiver::Receiver::new(false).expect("a DVB-T receiver");
+    let mut decoder = receiver::Receiver::new(false, false).expect("a DVB-T receiver");
     let mut packets = Vec::new();
     for block in iq.chunks(8191) {
         decoder.push(block, &mut packets);
@@ -278,4 +278,27 @@ fn a_fading_channel_with_doppler_keeps_decoding() {
     ];
     let share = decoded_share(&paths, 15.0);
     assert!(share > 0.9, "{share} of the packets decoded");
+}
+
+/// Clean, then a gap that costs the lock, then noise the decoder loses packets in.
+#[test]
+fn a_decoder_thread_gives_the_same_packets_in_the_same_order() {
+    let mut iq = synth::dvbt::waveform(synth::dvbt::defaults(), 180);
+    let mut noisy = iq.clone();
+    sdrmm_modem::synth::add_noise(&mut noisy, 0x51, 0.35);
+    iq.resize(iq.len() + 60_000, num_complex::Complex::default());
+    iq.extend(noisy);
+    let decode = |beside: bool| {
+        let mut receiver = receiver::Receiver::new(false, beside).expect("a DVB-T receiver");
+        let mut packets = Vec::new();
+        for block in iq.chunks(8191) {
+            receiver.push(block, &mut packets);
+        }
+        receiver.finish(&mut packets);
+        let metrics = receiver.metrics();
+        (packets, metrics.packets_ok, metrics.packets_bad)
+    };
+    let here = decode(false);
+    assert!(here.0.len() > 100, "{} packets", here.0.len());
+    assert_eq!(decode(true), here);
 }

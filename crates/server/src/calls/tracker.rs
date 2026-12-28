@@ -257,6 +257,11 @@ impl Tracker {
             .collect()
     }
 
+    /// Whether a call is open.
+    pub(super) fn open(&self) -> bool {
+        !self.active.is_empty()
+    }
+
     pub(super) fn rename(&mut self, names: TalkgroupNames) {
         self.names = names;
     }

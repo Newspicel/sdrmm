@@ -4,10 +4,10 @@ import {
   FLUSH_MS,
   formatLevel,
   gateDb,
-  heardHz,
   LEVEL_FLOOR_DB,
   levelOf,
   levelUnit,
+  shiftsOf,
   useLevelStore,
 } from "./levels";
 import type { ChannelLevel, ServerEvent } from "./types";
@@ -178,12 +178,12 @@ describe("formatLevel", () => {
   });
 });
 
-describe("heardHz", () => {
-  it("adds the live shift a controller steers the decoder by", () => {
+describe("shiftsOf", () => {
+  it("names the channels a controller steers, in whole hertz", () => {
     const level: ChannelLevel = { channel: 1, level_db: -40, peak_db: -30, shift_hz: 8_200.4 };
-    expect(heardHz(437_800_000, level)).toBe(437_808_200);
-    expect(heardHz(437_800_000, { ...level, shift_hz: null })).toBe(437_800_000);
-    expect(heardHz(437_800_000, undefined)).toBe(437_800_000);
+    const still = { ...level, channel: 2, shift_hz: null };
+    expect(shiftsOf({ 1: level, 2: still })).toEqual({ 1: 8_200 });
+    expect(shiftsOf({ 2: still })).toBe(shiftsOf(undefined));
   });
 });
 

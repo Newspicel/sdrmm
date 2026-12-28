@@ -4,6 +4,7 @@ mod common;
 mod demap;
 mod en302755;
 pub mod equalize;
+mod fec;
 pub mod interleave;
 pub mod mapping;
 pub mod receiver;
@@ -41,6 +42,8 @@ pub enum DecodeError {
     Capacity,
     #[error("DVB-T2 stream format is unsupported")]
     Stream,
+    #[error("DVB-T2 decoder crashed")]
+    Worker,
 }
 
 impl From<TransportError> for DecodeError {

@@ -2,6 +2,8 @@ use std::f64::consts::TAU;
 
 use num_complex::Complex;
 
+use sdrmm_dsp::array::array_sync::{FastConvolver, design_correction};
+
 use super::*;
 use crate::bench::{Bench, block, noise};
 
@@ -280,4 +282,100 @@ fn a_band_must_end_inside_nyquist() {
     assert_eq!(refused(-1.15e6, Some(200e3)), past);
     assert_eq!(refused(1.1e6, Some(200e3)), None);
     assert_eq!(refused(1.15e6, None), None);
+}
+
+fn edge_to_edge(seed: u32, center_hz: f64, width_hz: f64) -> Vec<Complex<f32>> {
+    (0..BLOCK * 4)
+        .map(|n| {
+            (0..=24)
+                .map(|k| {
+                    let hz = center_hz + (f64::from(k) / 24.0 - 0.5) * width_hz;
+                    let phase = f64::from(k * k + 3 * seed as i32);
+                    Complex::from_polar(0.02, (TAU * hz * n as f64 / RATE + phase) % TAU)
+                })
+                .sum::<Complex<f64>>()
+        })
+        .map(|sample| Complex::new(sample.re as f32, sample.im as f32))
+        .collect()
+}
+
+fn banded(
+    band: &mut LaneBand,
+    lanes: &[Vec<Complex<f32>>],
+    correction: Option<CorrectionView<'_>>,
+) -> Vec<Vec<Complex<f32>>> {
+    let mut heard = vec![Vec::new(); lanes.len()];
+    for at in (0..lanes[0].len()).step_by(5_000) {
+        let views: Vec<&[Complex<f32>]> = lanes
+            .iter()
+            .map(|lane| &lane[at..(at + 5_000).min(lane.len())])
+            .collect();
+        let mut input = block(&views, 0);
+        if let Some(correction) = correction {
+            input.corrected = false;
+            input.correction = correction;
+        }
+        let mut out: [&[Complex<f32>]; MAX_LANES] = [&[]; MAX_LANES];
+        let len = band.process(&input, &mut out);
+        for (heard, view) in heard.iter_mut().zip(&out) {
+            heard.extend_from_slice(&view[..len]);
+        }
+    }
+    heard
+}
+
+/// The offset turns whole cycles in the group delay of the full rate filter, and the delay is a
+/// whole number of output samples, so both ways line up without interpolation.
+#[test]
+fn correcting_after_the_ddc_equals_correcting_at_the_full_rate() {
+    const WIDTH_HZ: f64 = 240_000.0;
+    const CENTER_HZ: f64 = 150_000.0;
+    let ripple: Vec<Complex<f32>> = (0..33)
+        .map(|k| Complex::new(1.0, 0.0) + Complex::from_polar(0.05, 0.9 * k as f32))
+        .collect();
+    let weight = Complex::from_polar(0.8, 1.1);
+    let one = Complex::new(1.0, 0.0);
+    let designs = [
+        (0.0, one, None),
+        (0.5, weight, None),
+        (-0.5, weight, Some(ripple.as_slice())),
+    ];
+    let spectra: Vec<Vec<Complex<f32>>> = designs
+        .into_iter()
+        .map(|(delay, weight, ripple)| {
+            let mut spectrum = Vec::new();
+            design_correction(BINS, 129, 8.0, delay, weight, ripple, &mut spectrum);
+            spectrum
+        })
+        .collect();
+    let raw: Vec<_> = (0..3)
+        .map(|seed| edge_to_edge(seed, CENTER_HZ, WIDTH_HZ))
+        .collect();
+    let full: Vec<Vec<Complex<f32>>> = raw
+        .iter()
+        .zip(&spectra)
+        .map(|(lane, spectrum)| {
+            let mut convolver = FastConvolver::new(BINS, 129);
+            convolver.set_response(spectrum).expect("spectrum");
+            let mut out = Vec::new();
+            convolver.push(lane, &mut out);
+            out
+        })
+        .collect();
+    let new = || LaneBand::new(3, RATE, CENTER_HZ, Some(WIDTH_HZ), BLOCK).expect("band");
+    let want = banded(&mut new(), &full, None);
+    let got = banded(
+        &mut new(),
+        &raw,
+        Some(CorrectionView::new(1, RATE, &spectra)),
+    );
+    let (ahead, late) = (64 / 8, trim::TAPS / 2);
+    for (lane, (want, got)) in want.iter().zip(&got).enumerate() {
+        let pairs = || want[400 + ahead..].iter().zip(&got[400 + late..]);
+        assert!(pairs().count() > 5_000);
+        let error: f32 = pairs().map(|(a, b)| (a - b).norm_sqr()).sum();
+        let power: f32 = pairs().map(|(a, _)| a.norm_sqr()).sum();
+        let db = 10.0 * (error / power).log10();
+        assert!(db < -95.0, "lane {lane}: {db} dB");
+    }
 }

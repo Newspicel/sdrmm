@@ -20,7 +20,10 @@ use sdrmm_wire::{
 };
 use tokio::{
     runtime::Handle,
-    sync::broadcast::{self, error::RecvError},
+    sync::{
+        Notify,
+        broadcast::{self, error::RecvError},
+    },
 };
 
 use crate::{
@@ -69,6 +72,7 @@ struct Running {
 #[derive(Default)]
 pub(crate) struct StreamHub {
     running: Mutex<HashMap<String, Running>>,
+    started: Arc<Notify>,
 }
 
 impl StreamHub {
@@ -99,6 +103,9 @@ impl StreamHub {
             if run.encoding() {
                 run.plug(engine, runtime.runtime, sync_fx);
             }
+        }
+        if !running.is_empty() {
+            self.started.notify_one();
         }
     }
 
@@ -160,9 +167,17 @@ impl Running {
         !self.encoding() && self.started.elapsed() >= RETRY
     }
 
-    /// Subscribes the wires whose channel runs now and were not subscribed yet.
+    /// Whether anything takes the stream now: always when it is sent, a viewer when it is served.
+    fn watched(&self) -> bool {
+        self.wanted.settings.transport.sends() || self.stream.viewers().receiver_count() > 0
+    }
+
+    /// Subscribes the wires whose channel runs now and were not subscribed yet. The picture wire
+    /// is held only while someone watches, as a channel decodes pictures for whoever holds one.
     fn plug(&mut self, engine: &Engine, runtime: &Handle, sync_fx: &dyn Fn()) {
-        if self.video.as_ref().is_none_or(Owned::is_finished) {
+        if !self.watched() {
+            self.video = None;
+        } else if self.video.as_ref().is_none_or(Owned::is_finished) {
             let at = self.wanted.video;
             self.video = match engine.subscribe_video(at.device_set, at.channel) {
                 Ok(rx) => {
@@ -287,12 +302,17 @@ pub(crate) fn follow(state: &AppState) {
         settle(state, &handle);
     });
     let kept = state.clone();
-    state
-        .supervisor
-        .every("stream out status", RECHECK, move || {
+    let streams = state.streams.clone();
+    state.supervisor.every_while(
+        "stream out status",
+        RECHECK,
+        state.streams.started.clone(),
+        move || !streams.lock().is_empty(),
+        move || {
             settle(&kept, &runtime);
             kept.streams.report(&kept.engine);
-        });
+        },
+    );
 }
 
 fn settle(state: &AppState, runtime: &Handle) {
@@ -323,6 +343,11 @@ pub(crate) async fn serve(
         .streams
         .watch(&node)
         .ok_or_else(|| AppError::not_found(format!("{node} serves no stream")))?;
+    let (plugged, runtime) = (state.clone(), Handle::current());
+    state
+        .supervisor
+        .step("stream out status", move || settle(&plugged, &runtime))
+        .await;
     let body = Body::from_stream(viewer_chunks(stream, rx));
     let headers = [
         (header::CONTENT_TYPE, "video/mp2t"),

@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Pause, Play, RotateCcw, Square } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useLayoutEffect, useState } from "react";
 import { nodeAction, STATE_KEY } from "../lib/api";
 import type { DeviceSet, PlaybackAction, PlaybackStatus } from "../lib/types";
 import { useDevicePatch } from "../lib/useDevicePatch";
@@ -11,9 +11,7 @@ import {
   formatClock,
   isLooping,
   LOOP_SETTING,
-  type PlaybackAnchor,
   playbackPositionAt,
-  reanchor,
   samplesToSeconds,
 } from "./playback";
 import { Slider } from "./Slider";
@@ -70,7 +68,6 @@ export function Transport({
   children?: ReactNode;
 }) {
   const queryClient = useQueryClient();
-  const [scrub, setScrub] = useState<number | null>(null);
 
   const drive = useMutation({
     mutationFn: ({ action, position }: { action: PlaybackAction; position?: number }) =>
@@ -80,9 +77,6 @@ export function Transport({
       }),
     onSettled: () => void queryClient.invalidateQueries({ queryKey: STATE_KEY }),
   });
-
-  const live = useLivePosition(status, sampleRate, looping);
-  const position = scrub ?? live;
 
   return (
     <div className="flex items-center gap-2 border-b border-line p-2">
@@ -108,6 +102,36 @@ export function Transport({
         <Icon glyph={Square} />
       </Button>
       {children}
+      <Playhead
+        status={status}
+        sampleRate={sampleRate}
+        looping={looping}
+        disabled={disabled}
+        onSeek={(position) => drive.mutate({ action: "seek", position })}
+      />
+    </div>
+  );
+}
+
+/** The slider and the clock, apart from the buttons so only they redraw as the file plays. */
+export function Playhead({
+  status,
+  sampleRate,
+  looping,
+  disabled,
+  onSeek,
+}: {
+  status: PlaybackStatus;
+  sampleRate: number;
+  looping: boolean;
+  disabled: boolean;
+  onSeek: (position: number) => void;
+}) {
+  const [scrub, setScrub] = useState<number | null>(null);
+  const live = useLivePosition(status, sampleRate, looping);
+  const position = scrub ?? live;
+  return (
+    <>
       <Slider
         label="Playback position"
         disabled={disabled}
@@ -118,7 +142,7 @@ export function Transport({
         onChange={setScrub}
         onCommit={(target) => {
           setScrub(null);
-          drive.mutate({ action: "seek", position: target });
+          onSeek(target);
         }}
       />
       <span className="shrink-0 font-mono text-2xs tabular-nums text-ink-dim">
@@ -126,33 +150,34 @@ export function Transport({
         {" / "}
         {formatClock(samplesToSeconds(status.total_samples, sampleRate))}
       </span>
-    </div>
+    </>
   );
 }
 
-/** The clock ticks while paused too, so a resume anchors at most one tick late. */
+/** Counts on from each reported position. No timer runs while paused, nor a tick while hidden. */
 function useLivePosition(status: PlaybackStatus, sampleRate: number, looping: boolean): number {
   const { position_samples: position, paused } = status;
-  const [anchor, setAnchor] = useState<PlaybackAnchor>(() => ({
-    position,
-    paused,
-    at: Date.now(),
-  }));
-  const [now, setNow] = useState(() => Date.now());
-  const current = reanchor(anchor, position, paused, now);
-  if (current !== anchor) {
-    setAnchor(current);
-  }
+  const [clock, setClock] = useState({ position, elapsedMs: 0 });
 
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), TICK_MS);
-    return () => clearInterval(timer);
-  }, []);
+  useLayoutEffect(() => {
+    const since = Date.now();
+    const tick = (): void => {
+      if (!document.hidden) {
+        setClock({ position, elapsedMs: Date.now() - since });
+      }
+    };
+    tick();
+    if (paused) {
+      return;
+    }
+    const timer = setInterval(tick, TICK_MS);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [position, paused]);
 
-  return playbackPositionAt(
-    { ...status, position_samples: current.position },
-    now - current.at,
-    sampleRate,
-    looping,
-  );
+  const elapsedMs = clock.position === position ? clock.elapsedMs : 0;
+  return playbackPositionAt(status, elapsedMs, sampleRate, looping);
 }

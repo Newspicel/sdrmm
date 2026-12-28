@@ -174,7 +174,7 @@ Turns audio or a message into a signal
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
 | `audio` | in | Audio | channel, voice | many. Voice for an analog mode |
-| `events` | in | Events | FT4, FT8 | many. Decodes to answer |
+| `events` | in | Events | FT4, FT8 | many, keeps records. Decodes to answer |
 | `baseband` | out | Baseband | encoder | many |
 | `events` | out | Events | Contact | many. Completed contacts |
 
@@ -391,7 +391,7 @@ Current decoder state
 
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
-| `events` | in | Events | any kind | many |
+| `events` | in | Events | any kind | many, keeps records |
 
 ### Decoder log
 
@@ -399,7 +399,7 @@ Every decoded message in a table
 
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
-| `events` | in | Events | 81 kinds | many, keeps history, clips |
+| `events` | in | Events | 81 kinds | many, keeps history, records, clips |
 
 ### Event output
 

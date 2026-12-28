@@ -1,4 +1,4 @@
-use super::{Cohere, Parakeet, SpeechError, cohere, model};
+use super::{Cohere, Parakeet, SpeechError, Weights, cohere, model};
 use crate::math::neural::Graph;
 
 /// A speech model of either family, picked by what its file says it holds.
@@ -8,7 +8,8 @@ pub enum Recogniser {
 }
 
 impl Recogniser {
-    pub fn load(bytes: Vec<u8>) -> Result<Self, SpeechError> {
+    pub fn load(bytes: impl Into<Weights>) -> Result<Self, SpeechError> {
+        let bytes = bytes.into();
         let kind = Graph::index(&bytes)?.meta("model").map(str::to_owned);
         match kind.as_deref() {
             Some(model::KIND) => Parakeet::load(bytes).map(|model| Self::Parakeet(Box::new(model))),

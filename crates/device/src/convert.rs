@@ -20,8 +20,10 @@ impl ByteCoding {
     #[must_use]
     pub fn level(self, code: u8) -> f32 {
         match self {
-            Self::TwosComplement { full_scale } => twos_complement(code, full_scale),
-            Self::OffsetBinary { offset, full_scale } => offset_binary(code, offset, full_scale),
+            Self::TwosComplement { full_scale } => twos_complement(code, full_scale.recip()),
+            Self::OffsetBinary { offset, full_scale } => {
+                offset_binary(code, offset, full_scale.recip())
+            }
         }
     }
 
@@ -29,19 +31,21 @@ impl ByteCoding {
         Sample::new(self.level(i), self.level(q))
     }
 
+    /// Multiplies by the reciprocal, because a small core divides several times slower.
     fn extend(self, pairs: &[[u8; 2]], out: &mut Vec<Sample>) {
         match self {
-            Self::TwosComplement { full_scale } => out.extend(pairs.iter().map(|&[i, q]| {
-                Sample::new(
-                    twos_complement(i, full_scale),
-                    twos_complement(q, full_scale),
-                )
-            })),
+            Self::TwosComplement { full_scale } => {
+                let scale = full_scale.recip();
+                out.extend(pairs.iter().map(|&[i, q]| {
+                    Sample::new(twos_complement(i, scale), twos_complement(q, scale))
+                }));
+            }
             Self::OffsetBinary { offset, full_scale } => {
+                let scale = full_scale.recip();
                 out.extend(pairs.iter().map(|&[i, q]| {
                     Sample::new(
-                        offset_binary(i, offset, full_scale),
-                        offset_binary(q, offset, full_scale),
+                        offset_binary(i, offset, scale),
+                        offset_binary(q, offset, scale),
                     )
                 }));
             }
@@ -50,13 +54,13 @@ impl ByteCoding {
 }
 
 #[inline(always)]
-fn twos_complement(code: u8, full_scale: f32) -> f32 {
-    f32::from(code.cast_signed()) / full_scale
+fn twos_complement(code: u8, scale: f32) -> f32 {
+    f32::from(code.cast_signed()) * scale
 }
 
 #[inline(always)]
-fn offset_binary(code: u8, offset: f32, full_scale: f32) -> f32 {
-    (f32::from(code) - offset) / full_scale
+fn offset_binary(code: u8, offset: f32, scale: f32) -> f32 {
+    (f32::from(code) - offset) * scale
 }
 
 #[derive(Debug)]
@@ -131,7 +135,7 @@ mod tests {
         let mut table = [0.0f32; 256];
         let mut code = 0usize;
         while code < table.len() {
-            table[code] = (code as f32 - 127.4) / 127.5;
+            table[code] = (code as f32 - 127.4) * (1.0 / 127.5);
             code += 1;
         }
         table
@@ -179,6 +183,17 @@ mod tests {
                 let got = ByteConverter::new(coding, 256).convert(bytes).to_vec();
                 assert_eq!(bits(&got), bits(&by_table(bytes, table)), "{coding:?}");
             }
+        }
+    }
+
+    #[test]
+    fn the_reciprocal_stays_within_a_millionth_of_the_quotient() {
+        for code in 0..=255u8 {
+            let quotient = (f64::from(code) - 127.4) / 127.5;
+            let off = (f64::from(OFFSET.level(code)) - quotient).abs();
+            assert!(off < 1e-6, "code {code} is {off} off");
+            let signed = f32::from(code.cast_signed()) / 128.0;
+            assert_eq!(SIGNED.level(code).to_bits(), signed.to_bits());
         }
     }
 

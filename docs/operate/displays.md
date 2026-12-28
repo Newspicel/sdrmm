@@ -35,7 +35,7 @@ Event filter --events--> Decoder log
 
 | Node | Input | Behavior |
 |---|---|---|
-| **Scope** | `iq` | WebGL2 waterfall, draggable channel markers, band-plan ruler, IF passband/notch overlay |
+| **Scope** | `iq` | Waterfall (WebGL2, or the CPU where there is no GPU), draggable channel markers, band-plan ruler, IF passband/notch overlay |
 | **Readout** | `events` | Live state tables (RDS, aircraft, vessels, LoRa, DAB slideshows) |
 | **Decoder log** | `events` | Persistent history grouped by **List**, **Frequency**, or **Station**; plays 8 kHz call clips (kept 24 h) and downloads files (DAB MOT, GOES EMWIN). Contacts stay until cleared |
 | **Map** | `events`, `position` | Live tracks, sonde landing forecasts, satellite footprints. Bottom-left gear picks map style, 3D **Globe**, or custom XYZ / MapLibre URL |

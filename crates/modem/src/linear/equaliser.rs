@@ -5,6 +5,7 @@ mod step;
 mod trained;
 
 use num_complex::Complex;
+use sdrmm_dsp::math::complex::{dot, sum_norm_sqr as energy};
 
 use blind::BlindTarget;
 pub use config::{EqualiserConfig, EqualiserError};
@@ -330,14 +331,6 @@ fn finite(x: Complex<f32>) -> Complex<f32> {
     } else {
         ZERO
     }
-}
-
-fn dot(taps: &[Complex<f32>], window: &[Complex<f32>]) -> Complex<f32> {
-    taps.iter().zip(window).map(|(w, x)| w * x).sum()
-}
-
-fn energy(window: &[Complex<f32>]) -> f32 {
-    window.iter().map(Complex::norm_sqr).sum()
 }
 
 #[cfg(test)]

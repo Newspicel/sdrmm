@@ -14,6 +14,7 @@ use super::{
     clock::SampleClock,
     dsp_block_len,
     frontend::Frontend,
+    relief::{Relief, Turn},
     retire::{Reclaimer, Slot},
     shift::LaneShift,
     subbands::Subbands,
@@ -21,6 +22,7 @@ use super::{
 use crate::{
     audio_recording::AudioTaps,
     capture_ring::CaptureConsumer,
+    metrics::QueueMetrics,
     network_export::NetworkExportTap,
     publishing::{recording::RecordingPublisher, spectrum::SpectrumPublisher},
     recording::RecorderTap,
@@ -29,6 +31,9 @@ use crate::{
 };
 
 const IDLE_PARK: Duration = Duration::from_millis(20);
+/// How long blocks may gather before their publishers are woken. A USB radio runs the loop dry
+/// after every transfer, about 300 times a second.
+const PUBLISH_EVERY: Duration = Duration::from_millis(5);
 
 #[derive(Default)]
 pub(crate) struct Waker(OnceLock<std::thread::Thread>);
@@ -53,6 +58,7 @@ pub(super) struct LaneShared {
     pub(super) waker: Arc<Waker>,
     pub(super) max_age: Duration,
     pub(super) spectrum_size: usize,
+    pub(super) spectrum_metrics: Arc<QueueMetrics>,
 }
 
 pub(super) enum Retired {
@@ -129,6 +135,7 @@ pub(super) fn dsp_loop(
         shift,
         max_age,
         spectrum_size,
+        spectrum_metrics,
         ..
     } = lane;
     let size = *spectrum_size;
@@ -149,9 +156,12 @@ pub(super) fn dsp_loop(
     let mut next_input = None;
     let mut clock = SampleClock::new();
     let mut served = Instant::now();
+    let mut published = Instant::now();
     let mut frontend = Frontend::new(*meta.load_full());
     let mut subbands = Box::new(Subbands::new(meta.load().sample_rate));
     let mut shift_hz = 0.0;
+    let live = *max_age < Duration::MAX;
+    let mut relief = Relief::default();
 
     while !stop.requested() {
         drain_commands(
@@ -177,7 +187,11 @@ pub(super) fn dsp_loop(
         }
         snapshot.center_hz += shift_hz;
         let watch = watching.get();
-        let cadence = analyzer.cadence(snapshot.sample_rate, size, watch);
+        let mut cadence = analyzer.cadence(snapshot.sample_rate, size, watch);
+        if live && analyzer.on_cpu() {
+            cadence = relief.cadence(cadence, snapshot.sample_rate, size, watch);
+        }
+        spectrum_metrics.ease(live && analyzer.on_cpu() && relief.eases(watch));
         let tuning = Tuning {
             center_hz: snapshot.center_hz,
             span_hz: snapshot.sample_rate as f32,
@@ -185,6 +199,8 @@ pub(super) fn dsp_loop(
         frontend.follow(snapshot);
         subbands.prepare(&mut channels, snapshot.center_hz, snapshot.sample_rate);
         let block_len = waiting.map_or(0, |_| dsp_block_len(snapshot.sample_rate));
+        let started = Instant::now();
+        let mut display = Duration::ZERO;
         let consumed = consumer.consume_fresh(block_len, *max_age, |raw, total| {
             record_stall(stalled_us, &mut served);
             if next_input.is_some_and(|next| next != total) {
@@ -248,20 +264,42 @@ pub(super) fn dsp_loop(
                 }
             }
             if watch != Watch::Nobody {
+                let shown = Instant::now();
                 analyzer.push(slice, total, tuning, cadence, &mut publish);
+                display += shown.elapsed();
             }
         });
+        analyzer.follow(
+            watch != Watch::Nobody,
+            consumed,
+            snapshot.sample_rate,
+            &mut publish,
+        );
         if let Some(arrival) = consumer.arrival() {
             clock.observe(arrival, snapshot.sample_rate);
         }
         if consumer.take_ended() {
             for (_, host) in &mut channels {
                 host.ended();
+                host.wake_publisher();
             }
         }
         if consumed == 0 {
             analyzer.idle(cadence, &mut publish);
+            if published.elapsed() >= PUBLISH_EVERY {
+                published = Instant::now();
+                for (_, host) in &mut channels {
+                    host.wake_publisher();
+                }
+            }
             std::thread::park_timeout(IDLE_PARK);
+        } else if live {
+            relief.observe(Turn {
+                span: consumed as f64 / snapshot.sample_rate,
+                busy: started.elapsed().as_secs_f64(),
+                display: display.as_secs_f64(),
+                age: consumer.age(),
+            });
         }
     }
     release_recording(tap.take(), recording_publisher.take());

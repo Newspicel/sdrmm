@@ -131,7 +131,12 @@ export interface SinkSocket {
   on<K extends "status" | "event">(kind: K, listener: Listener<K>): Unsubscribe;
 }
 
+/** How long a hidden tab keeps its feeds, so a quick look away costs no fresh snapshots. */
+export const SINK_HIDE_MS = 5_000;
+
 export class SinkHub {
+  private hidden = false;
+  private hiding: ReturnType<typeof setTimeout> | null = null;
   private socket: SinkSocket | null = null;
   private unsubscribes: Unsubscribe[] = [];
   private readonly watchers = new Map<string, number>();
@@ -178,6 +183,29 @@ export class SinkHub {
     };
   }
 
+  /** Lets go of every feed once the tab has been hidden a while. The snapshot each one starts
+   * from on return replaces what the store kept. */
+  setVisible(visible: boolean): void {
+    if (this.hiding !== null) {
+      clearTimeout(this.hiding);
+      this.hiding = null;
+    }
+    if (!visible) {
+      this.hiding = setTimeout(() => this.hide(), SINK_HIDE_MS);
+    } else if (this.hidden) {
+      this.hidden = false;
+      this.resubscribe();
+    }
+  }
+
+  private hide(): void {
+    this.hiding = null;
+    for (const node of this.watchers.keys()) {
+      this.send({ type: "UnsubscribeSink", data: { node } });
+    }
+    this.hidden = true;
+  }
+
   watched(): string[] {
     return [...this.watchers.keys()];
   }
@@ -189,7 +217,7 @@ export class SinkHub {
   }
 
   private send(command: ClientCommand): void {
-    if (this.socket?.isConnected() === true) {
+    if (!this.hidden && this.socket?.isConnected() === true) {
       this.socket.send(command);
     }
   }

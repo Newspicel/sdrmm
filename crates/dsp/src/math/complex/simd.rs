@@ -333,41 +333,52 @@ mod scalar {
     use super::{FOLD_CHUNK, widen};
     use crate::math::fastmath::madd;
 
+    const LANES: usize = 8;
+
+    /// Sums of re*re, im*im, re*im and im*re, in lanes so that no pair waits for the last.
+    #[allow(dead_code)]
+    fn products(left: &[Complex<f32>], right: &[Complex<f32>]) -> [f32; 4] {
+        let (a_blocks, a_tail) = left.as_chunks::<LANES>();
+        let (b_blocks, b_tail) = right.as_chunks::<LANES>();
+        let mut sums = [[0.0f32; LANES]; 4];
+        for (a, b) in a_blocks.iter().zip(b_blocks) {
+            for k in 0..LANES {
+                sums[0][k] = madd(a[k].re, b[k].re, sums[0][k]);
+                sums[1][k] = madd(a[k].im, b[k].im, sums[1][k]);
+                sums[2][k] = madd(a[k].re, b[k].im, sums[2][k]);
+                sums[3][k] = madd(a[k].im, b[k].re, sums[3][k]);
+            }
+        }
+        let mut out = sums.map(|lanes| lanes.iter().sum::<f32>());
+        for (a, b) in a_tail.iter().zip(b_tail) {
+            out[0] = madd(a.re, b.re, out[0]);
+            out[1] = madd(a.im, b.im, out[1]);
+            out[2] = madd(a.re, b.im, out[2]);
+            out[3] = madd(a.im, b.re, out[3]);
+        }
+        out
+    }
+
     #[allow(dead_code)]
     pub(super) fn cross_sum(left: &[Complex<f32>], right: &[Complex<f32>]) -> Complex<f64> {
         let mut total = Complex::new(0.0f64, 0.0);
         for (a_chunk, b_chunk) in left.chunks(FOLD_CHUNK).zip(right.chunks(FOLD_CHUNK)) {
-            let mut re = 0.0f32;
-            let mut im = 0.0f32;
-            for (a, b) in a_chunk.iter().zip(b_chunk) {
-                re = madd(a.im, b.im, madd(a.re, b.re, re));
-                im = madd(-a.re, b.im, madd(a.im, b.re, im));
-            }
-            total += Complex::new(f64::from(re), f64::from(im));
+            let [rr, ii, ri, ir] = products(a_chunk, b_chunk);
+            total += widen(Complex::new(rr + ii, ir - ri));
         }
         total
     }
 
     #[allow(dead_code)]
     pub(super) fn conj_dot(left: &[Complex<f32>], right: &[Complex<f32>]) -> Complex<f32> {
-        let mut re = 0.0f32;
-        let mut im = 0.0f32;
-        for (a, b) in left.iter().zip(right) {
-            re = madd(a.im, b.im, madd(a.re, b.re, re));
-            im = madd(-a.im, b.re, madd(a.re, b.im, im));
-        }
-        Complex::new(re, im)
+        let [rr, ii, ri, ir] = products(left, right);
+        Complex::new(rr + ii, ri - ir)
     }
 
     #[allow(dead_code)]
     pub(super) fn dot(left: &[Complex<f32>], right: &[Complex<f32>]) -> Complex<f32> {
-        let mut re = 0.0f32;
-        let mut im = 0.0f32;
-        for (a, b) in left.iter().zip(right) {
-            re = madd(-a.im, b.im, madd(a.re, b.re, re));
-            im = madd(a.im, b.re, madd(a.re, b.im, im));
-        }
-        Complex::new(re, im)
+        let [rr, ii, ri, ir] = products(left, right);
+        Complex::new(rr - ii, ri + ir)
     }
 
     #[allow(dead_code)]
@@ -482,7 +493,14 @@ mod scalar {
 
     #[allow(dead_code)]
     pub(super) fn sum_norm_sqr(samples: &[Complex<f32>]) -> f32 {
-        samples.iter().map(Complex::norm_sqr).sum()
+        let (blocks, tail) = samples.as_chunks::<LANES>();
+        let mut sums = [0.0f32; LANES];
+        for block in blocks {
+            for (sum, x) in sums.iter_mut().zip(block) {
+                *sum += x.norm_sqr();
+            }
+        }
+        sums.iter().sum::<f32>() + tail.iter().map(Complex::norm_sqr).sum::<f32>()
     }
 
     #[allow(dead_code)]
@@ -1018,7 +1036,7 @@ mod tests {
 
     #[test]
     fn complex_simd_primitives_match_scalar() {
-        for len in [0, 1, 3, 4, 7, 8, 15, 31, 137] {
+        for len in [0, 1, 2, 3, 4, 7, 8, 12, 15, 31, 137, 4_103] {
             let a = sample_vec(len, 1);
             let b = sample_vec(len, 2);
             let w: Vec<f32> = (0..len).map(|i| (i as f32 * 0.13).cos()).collect();

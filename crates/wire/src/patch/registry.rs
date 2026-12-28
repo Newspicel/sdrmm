@@ -469,12 +469,12 @@ nodes! {
             ]),
             (Readout, "readout", Output, "Readout", "Current decoder state", Role::Plain,
                 Face::sized(560, 320).min(300, 160), [
-                events_in(Accept::Any),
+                events_in(Accept::Any).keeps(Keeps::Records),
             ]),
             (DecoderLog(DecoderLogNode), "decoder_log", Output, "Decoder log",
                 "Every decoded message in a table", Role::Plain,
                 Face::sized(720, 380).min(360, 200), [
-                history_in().keeps(Keeps::Clips),
+                history_in().keeps(Keeps::Records).keeps(Keeps::Clips),
             ]),
             (SpectrumMonitor(SpectrumMonitorNode), "spectrum_monitor", Tool,
                 "Spectrum monitor", "Catches and decodes everything in view", Role::Plain,
@@ -619,7 +619,9 @@ nodes! {
             (Encoder(EncoderNode), "encoder", Encoder, "Encoder",
                 "Turns audio or a message into a signal", Role::Plain, Face::fit(320).dial(), [
                 audio_in(ANY_AUDIO).noted("Voice for an analog mode"),
-                events_in(Accept::Caps(&[Capability::Exchange])).noted("Decodes to answer"),
+                events_in(Accept::Caps(&[Capability::Exchange]))
+                    .keeps(Keeps::Records)
+                    .noted("Decodes to answer"),
                 output(BASEBAND_PORT, Payload::baseband(ENCODED)),
                 events_out(kinds!(CONTACT)).noted("Completed contacts"),
             ]),

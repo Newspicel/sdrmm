@@ -49,6 +49,7 @@ pub(crate) struct CaptureConsumer {
     ended: bool,
     room: Arc<SinkRoom>,
     arrival: Option<Arrival>,
+    age: Duration,
     pub(crate) metrics: Arc<QueueMetrics>,
 }
 
@@ -77,6 +78,7 @@ pub(crate) fn capture_ring(capacity: usize) -> (CaptureProducer, CaptureConsumer
             ended: false,
             room,
             arrival: None,
+            age: Duration::ZERO,
             metrics,
         },
     )
@@ -155,6 +157,11 @@ impl CaptureConsumer {
         self.arrival
     }
 
+    /// How long the samples consumed last had waited.
+    pub(crate) const fn age(&self) -> Duration {
+        self.age
+    }
+
     /// Whether the source ended where the samples consumed so far end. True once for each end.
     pub(crate) fn take_ended(&mut self) -> bool {
         std::mem::take(&mut self.ended)
@@ -211,7 +218,8 @@ impl CaptureConsumer {
             at: span.arrived,
         });
         self.metrics.oldest(span.queued);
-        let age = u128::from(now.saturating_sub(span.queued));
+        self.age = Duration::from_micros(now.saturating_sub(span.queued));
+        let age = self.age.as_micros();
         let max_age = max_age.as_micros();
         if age > max_age {
             self.recovering |= self.fresh_since_stale

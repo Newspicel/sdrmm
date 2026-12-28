@@ -59,6 +59,7 @@ pub fn descriptor() -> Native {
         },
         needs,
         band: |params| settings(params).and_then(band),
+        corrects_share: crate::band::TRIMMED_SHARE,
         tuning: |_| TuningNeed::Together,
         lane_format,
         execution,

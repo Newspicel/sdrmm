@@ -83,6 +83,7 @@ utoipa-axum.workspace = true
 mdns-sd.workspace = true
 getrandom.workspace = true
 gethostname.workspace = true
+memmap2.workspace = true
 
 rusqlite.workspace = true
 jiff.workspace = true

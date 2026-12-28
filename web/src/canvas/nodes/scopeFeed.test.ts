@@ -11,6 +11,7 @@ import {
   resetTraces,
   SCOPE_PORT,
   spectrumListener,
+  steadyMeta,
 } from "./scopeFeed";
 
 const FRAME = {
@@ -38,6 +39,21 @@ describe("scope feed", () => {
     });
     expect(displayWindow(meta, null)).toEqual({ min: -95, max: -25 });
     expect(displayWindow(meta, { min: -80, max: -40 })).toEqual({ min: -80, max: -40 });
+  });
+
+  it("holds still until a level moves a whole step or the band changes", () => {
+    const held = metaOf(FRAME);
+    const drift = { ...held, floorDb: held.floorDb + 0.9, dbMax: held.dbMax - 0.9 };
+    expect(steadyMeta(held, drift)).toBe(held);
+    for (const moved of [
+      { ...held, floorDb: held.floorDb - 1 },
+      { ...held, dbMin: held.dbMin + 1 },
+      { ...held, centerHz: held.centerHz + 1 },
+      { ...held, spanHz: held.spanHz / 2 },
+    ]) {
+      expect(steadyMeta(held, moved)).toBe(moved);
+    }
+    expect(steadyMeta(null, held)).toBe(held);
   });
 
   it("falls back to a readable range before the first frame", () => {

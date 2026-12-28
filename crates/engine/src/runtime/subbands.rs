@@ -4,7 +4,6 @@ use sdrmm_dsp::tuning::subband::{SUBBANDS, SubbandDecimator, SubbandFilterBank, 
 use super::{ChannelHost, dsp_block_len};
 
 const MIN_SHARED_CHANNELS: usize = 2;
-const MIN_BANK_BANDS: usize = 8;
 
 struct Band {
     decimator: SubbandDecimator,
@@ -85,7 +84,7 @@ impl Subbands {
         let skip = (self.history.len() + self.alignment - (index % self.alignment as u64) as usize)
             % self.alignment;
         let warm = &self.history[skip..];
-        self.use_bank = self.counts.iter().filter(|&&count| count > 0).count() >= MIN_BANK_BANDS;
+        self.use_bank = self.bank_pays();
         if self.use_bank {
             if let Some(bank) = &mut self.bank {
                 if self.bank_next != Some(index) {
@@ -110,6 +109,23 @@ impl Subbands {
             }
         }
         self.remember(input);
+    }
+
+    fn bank_pays(&self) -> bool {
+        let shared = self
+            .counts
+            .iter()
+            .filter(|&&count| count >= MIN_SHARED_CHANNELS)
+            .count();
+        let used = self.counts.iter().filter(|&&count| count > 0).count();
+        self.bank
+            .as_ref()
+            .is_some_and(|bank| bank.pays_for(used - shared, shared))
+    }
+
+    #[cfg(test)]
+    pub(super) fn uses_bank(&self) -> bool {
+        self.use_bank
     }
 
     fn remember(&mut self, input: &[Complex<f32>]) {
@@ -170,7 +186,12 @@ mod tests {
 
     #[test]
     fn switching_filter_paths_preserves_history_phase_and_sample_count_without_allocating() {
-        let rate = 20_000_000.0;
+        for rate in [2_048_000.0, 2_400_000.0, 20_000_000.0] {
+            switch_filter_paths(rate);
+        }
+    }
+
+    fn switch_filter_paths(rate: f64) {
         let plan = SubbandPlan::new(rate).unwrap();
         let input: Vec<_> = (0..MAX_DSP_BLOCK)
             .map(|index| {
@@ -186,12 +207,12 @@ mod tests {
             .collect();
         let mut expected = Vec::with_capacity(MAX_DSP_BLOCK);
         let mut index = 0;
-        for active in [1, 7, 8, 7, 13, 8, 1] {
-            let dense = active >= 8;
+        for active in [1, 4, 11, 4, 13, 11, 1] {
+            let dense = active >= 11;
             bank.counts.fill(0);
-            bank.counts[..active].fill(1);
-            bank.counts[0] = 2;
-            for size in [MAX_DSP_BLOCK, DSP_BLOCK, 17, 0, 3, 255]
+            bank.counts[..active].fill(2);
+            bank.counts[1] = usize::from(active > 1);
+            for size in [dsp_block_len(rate), DSP_BLOCK, 17, 0, 3, 255]
                 .into_iter()
                 .cycle()
                 .take(24)
@@ -203,7 +224,7 @@ mod tests {
                 for (band, reference) in references.iter_mut().enumerate() {
                     reference.process(&input[..size], &mut expected);
                     let actual = bank.samples(band);
-                    assert_eq!(actual.is_some(), band < active && (dense || band == 0));
+                    assert_eq!(actual.is_some(), band < active && (dense || band != 1));
                     if let Some(actual) = actual {
                         assert_eq!(actual.len(), expected.len());
                         for (actual, expected) in actual.iter().zip(&expected) {

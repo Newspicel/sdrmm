@@ -18,6 +18,7 @@ import {
   seedPlacement,
   zoomOf,
 } from "./raster";
+import { RowPainter, type RowStyle } from "./rowPainter";
 import { timeTicks } from "./timeTicks";
 
 export { COLORMAPS, type Colormap, DEFAULT_COLORMAP, type Palette } from "./colormap";
@@ -25,6 +26,8 @@ export { COLORMAPS, type Colormap, DEFAULT_COLORMAP, type Palette } from "./colo
 const HISTORY_ROWS = 1024;
 const ROW_MASK = HISTORY_ROWS - 1;
 const SHRINK_DELAY = 16;
+/** What a frame spends on drawing rows without a GPU before it lets the page go on. */
+const ROW_BUDGET_MS = 5;
 
 const VERT = `#version 300 es
 in vec2 aPos;
@@ -131,10 +134,8 @@ export type WaterfallStatus = (error: string | null) => void;
 
 const CONTEXT_LOST = "graphics context lost, waiting for it back";
 
-const NO_WEBGL2 = "no WebGL2 context";
-
 export const GRAPHICS_HELP =
-  "This system refused a WebGL2 context. On Linux it is usually the WebKitGTK renderer: start SDRmm with SDRMM_LINUX_GRAPHICS=safe, or run the sdrmm server and open it in a browser. See Troubleshooting in the documentation.";
+  "The system took the graphics context away. If it does not come back, reload the page. On Linux, start SDRmm with SDRMM_LINUX_GRAPHICS=safe. See Troubleshooting in the documentation.";
 
 export function attachWaterfall(
   canvas: HTMLCanvasElement,
@@ -142,7 +143,9 @@ export function attachWaterfall(
 ): WaterfallView {
   const context = recovering === null ? acquire() : null;
   const plot = new Plot(canvas, onStatus);
-  if (context === null) {
+  if (withoutGpu) {
+    plot.drawAlone();
+  } else if (context === null) {
     onStatus(CONTEXT_LOST);
   } else {
     plot.attach(context);
@@ -172,6 +175,8 @@ interface Shared {
 }
 
 let shared: Shared | null = null;
+/** Set once the browser has no WebGL2, or only one that draws on the processor itself. */
+let withoutGpu = false;
 const plots = new Set<Plot>();
 let frame = 0;
 let teardown = 0;
@@ -190,6 +195,10 @@ class Plot implements WaterfallView {
   private readonly ctx: CanvasRenderingContext2D | null;
   private readonly unwatch: () => void;
   private live: Attachment | null = null;
+  private painter: RowPainter | null = null;
+  /** Rows of the ring that hold the current window and colours, counted from the newest. */
+  private drawnRows = 0;
+  private readonly style: RowStyle = { shift: 0, signal: 0, spanDb: 0 };
   private bins = 0;
   private writeRow = 0;
   private filledRows = 0;
@@ -204,6 +213,7 @@ class Plot implements WaterfallView {
   private palette: Palette = DEFAULT_COLORMAP;
   private readonly custom = new Float32Array(CUSTOM_STOPS * 3);
   private readonly lut = new Uint8Array(LUT_SIZE * 4);
+  private readonly colors = new Uint32Array(this.lut.buffer);
   private lutDirty = true;
   private ratio = 1;
   private onScreen = false;
@@ -282,6 +292,17 @@ class Plot implements WaterfallView {
     this.onStatus(null);
   }
 
+  /** Draws on the processor from here on. */
+  drawAlone(): void {
+    if (this.painter !== null) {
+      return;
+    }
+    this.live = null;
+    this.painter = new RowPainter();
+    this.allocate(1024);
+    this.onStatus(null);
+  }
+
   detach(): void {
     this.live = null;
     this.bins = 0;
@@ -297,28 +318,14 @@ class Plot implements WaterfallView {
   }
 
   pushRow(bins: Uint8Array, level: RowLevel = PLAIN_ROW): void {
-    const live = this.live;
-    if (live === null || bins.length === 0) {
+    if (!this.canStore() || bins.length === 0) {
       return;
     }
     if (bins.length !== this.bins) {
       this.allocate(bins.length);
     }
     this.storeRow(this.writeRow, level);
-    const gl = live.context.gl;
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, live.texture);
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
-      0,
-      0,
-      this.writeRow,
-      this.bins,
-      1,
-      gl.RED,
-      gl.UNSIGNED_BYTE,
-      bins,
-    );
+    this.storeLevels(this.writeRow, 1, bins);
     this.writeRow = advanceRing(this.writeRow, HISTORY_ROWS);
     if (this.filledRows < HISTORY_ROWS) {
       this.filledRows += 1;
@@ -330,8 +337,7 @@ class Plot implements WaterfallView {
   }
 
   seed(rows: Uint8Array, count: number, bins: number, levels: readonly RowLevel[] = []): void {
-    const live = this.live;
-    if (live === null || bins === 0) {
+    if (!this.canStore() || bins === 0) {
       return;
     }
     const place = seedPlacement(count, HISTORY_ROWS);
@@ -342,18 +348,9 @@ class Plot implements WaterfallView {
     for (let row = 0; row < place.rows; row++) {
       this.storeRow(row, levels[place.skip + row] ?? PLAIN_ROW);
     }
-    const gl = live.context.gl;
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, live.texture);
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
+    this.storeLevels(
       0,
-      0,
-      0,
-      bins,
       place.rows,
-      gl.RED,
-      gl.UNSIGNED_BYTE,
       rows.subarray(place.skip * bins, (place.skip + place.rows) * bins),
     );
     this.writeRow = place.write;
@@ -371,6 +368,22 @@ class Plot implements WaterfallView {
     this.markAllRowsDirty();
     this.ringValid = false;
     this.invalidate();
+  }
+
+  private canStore(): boolean {
+    return this.live !== null || this.painter !== null;
+  }
+
+  private storeLevels(row: number, count: number, levels: Uint8Array): void {
+    this.painter?.store(row, levels);
+    const live = this.live;
+    if (live === null) {
+      return;
+    }
+    const gl = live.context.gl;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, live.texture);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, row, this.bins, count, gl.RED, gl.UNSIGNED_BYTE, levels);
   }
 
   private storeRow(row: number, level: RowLevel): void {
@@ -454,6 +467,7 @@ class Plot implements WaterfallView {
       live.context.gl.deleteTexture(live.lutTexture);
       this.live = null;
     }
+    this.painter = null;
     this.ring = null;
     this.ringCtx = null;
     this.ringWidth = 0;
@@ -477,7 +491,7 @@ class Plot implements WaterfallView {
   private ensureRing(
     w: number,
     rows: number,
-    sharedCanvas: HTMLCanvasElement,
+    sharedCanvas: HTMLCanvasElement | null,
   ): CanvasRenderingContext2D | null {
     if (this.ringUnavailable) {
       return null;
@@ -488,7 +502,10 @@ class Plot implements WaterfallView {
         this.ringUnavailable = true;
         return null;
       }
-      const ctx = canvas.getContext("2d", { alpha: false });
+      const ctx = canvas.getContext("2d", {
+        alpha: false,
+        willReadFrequently: this.painter !== null,
+      });
       if (ctx === null || typeof ctx.drawImage !== "function") {
         this.ringUnavailable = true;
         return null;
@@ -507,8 +524,8 @@ class Plot implements WaterfallView {
     return this.ringCtx;
   }
 
-  /// Sizes the backing store and reports whether this plot has something new to paint.
-  measure(sharedCanvas: HTMLCanvasElement): boolean {
+  /// Sizes the backing store to the layout. False while there is nothing on screen to paint.
+  private fit(): boolean {
     if (!(this.dirty && this.onScreen)) {
       return false;
     }
@@ -535,7 +552,12 @@ class Plot implements WaterfallView {
       this.rows = rowsForHeight(h, ratio, HISTORY_ROWS);
       this.sizeDirty = false;
     }
-    if (this.width === 0 || this.height === 0) {
+    return this.width > 0 && this.height > 0;
+  }
+
+  /// Reports whether this plot has something new to paint, and how.
+  measure(sharedCanvas: HTMLCanvasElement): boolean {
+    if (!this.fit()) {
       return false;
     }
     const renderH = Math.min(this.height, this.rows);
@@ -662,6 +684,54 @@ class Plot implements WaterfallView {
     this.dirty = false;
   }
 
+  /** Paints the new rows, then old ones a window or colour change left stale, until `until`. */
+  paintAlone(until: number): void {
+    const painter = this.painter;
+    if (painter === null || !this.fit()) {
+      return;
+    }
+    const ctx = this.ensureRing(this.width, this.rows, null);
+    if (ctx === null) {
+      return;
+    }
+    if (!this.ringValid) {
+      this.drawnRows = 0;
+      this.pendingRows = 0;
+      this.ringValid = true;
+    }
+    const fresh = Math.min(this.pendingRows, this.rows);
+    this.ringTop = (this.ringTop - fresh + this.rows) % this.rows;
+    this.drawnRows = Math.min(this.rows, this.drawnRows + fresh);
+    this.pendingRows = 0;
+    const run = {
+      history: HISTORY_ROWS,
+      writeRow: this.writeRow,
+      rows: this.rows,
+      top: this.ringTop,
+    };
+    const view = { start: this.windowStart, width: this.windowWidth };
+    const paint = (from: number, to: number, limit: number): number =>
+      painter.paint(ctx, run, from, to, this.styleOf, view, this.colors, limit);
+    paint(0, fresh, Number.POSITIVE_INFINITY);
+    if (this.drawnRows < this.rows) {
+      this.drawnRows = paint(this.drawnRows, this.rows, until);
+    }
+    this.blitRing();
+    this.drawTimeTicks(this.width, this.height);
+    this.dirty = this.drawnRows < this.rows;
+    if (this.dirty) {
+      requestDraw();
+    }
+  }
+
+  private readonly styleOf = (row: number): RowStyle => {
+    const at = row * ROW_FIELDS;
+    this.style.shift = this.rowData[at] ?? 0;
+    this.style.signal = this.rowData[at + 1] ?? 0;
+    this.style.spanDb = this.rowData[at + 2] ?? 0;
+    return this.style;
+  };
+
   private drawTimeTicks(w: number, h: number): void {
     const ctx = this.ctx;
     if (ctx === null || !this.hasTimes || this.filledRows < 2) {
@@ -695,11 +765,9 @@ class Plot implements WaterfallView {
   }
 
   private allocate(bins: number): void {
-    const live = this.live;
-    if (live === null) {
+    if (!this.canStore()) {
       return;
     }
-    const gl = live.context.gl;
     this.bins = Math.max(1, bins);
     this.writeRow = 0;
     this.filledRows = 0;
@@ -710,6 +778,12 @@ class Plot implements WaterfallView {
     this.pendingRows = 0;
     this.markAllRowsDirty();
     this.invalidate();
+    this.painter?.allocate(this.bins, HISTORY_ROWS);
+    const live = this.live;
+    if (live === null) {
+      return;
+    }
+    const gl = live.context.gl;
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, live.texture);
     gl.texImage2D(
@@ -736,6 +810,13 @@ function requestDraw(): void {
 
 function draw(): void {
   frame = 0;
+  if (withoutGpu) {
+    const until = performance.now() + ROW_BUDGET_MS;
+    for (const plot of plots) {
+      plot.paintAlone(until);
+    }
+    return;
+  }
   const context = shared;
   if (context === null) {
     return;
@@ -782,10 +863,13 @@ function draw(): void {
   pending.length = 0;
 }
 
-function acquire(): Shared {
+function acquire(): Shared | null {
   window.clearTimeout(teardown);
   teardown = 0;
-  shared ??= create();
+  if (shared === null && !withoutGpu) {
+    shared = create();
+    withoutGpu = shared === null;
+  }
   return shared;
 }
 
@@ -807,25 +891,46 @@ function release(): void {
   }, 0);
 }
 
-function create(): Shared {
+/** Whether the driver draws on the processor. Browsers may hide its name, so this only adds to
+ * what they say themselves. */
+function drawsOnProcessor(gl: WebGL2RenderingContext): boolean {
+  const info = gl.getExtension("WEBGL_debug_renderer_info");
+  const name: unknown = gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
+  return (
+    typeof name === "string" && /swiftshader|llvmpipe|softpipe|software|basic render/i.test(name)
+  );
+}
+
+/** The one context every waterfall draws with, or null where the processor draws faster alone. */
+function create(): Shared | null {
   const canvas = document.createElement("canvas");
   const gl = canvas.getContext("webgl2", {
     alpha: false,
     antialias: false,
     depth: false,
     stencil: false,
+    failIfMajorPerformanceCaveat: true,
   });
   if (!gl) {
-    throw new Error(NO_WEBGL2);
+    return null;
+  }
+  const refuse = (): null => {
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return null;
+  };
+  if (drawsOnProcessor(gl)) {
+    return refuse();
+  }
+  let context: Shared;
+  try {
+    context = build(canvas, gl);
+  } catch (error) {
+    console.error("waterfall draws without the GPU", error);
+    return refuse();
   }
   canvas.addEventListener("webglcontextlost", onContextLost);
   canvas.addEventListener("webglcontextrestored", onContextRestored);
-  try {
-    return build(canvas, gl);
-  } catch (error) {
-    gl.getExtension("WEBGL_lose_context")?.loseContext();
-    throw error;
-  }
+  return context;
 }
 
 function build(canvas: HTMLCanvasElement, gl: WebGL2RenderingContext): Shared {
@@ -878,9 +983,10 @@ function onContextRestored(event: Event): void {
     shared = build(context.canvas, context.gl);
     requestDraw();
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    console.error("waterfall draws without the GPU", error);
+    withoutGpu = true;
     for (const plot of plots) {
-      plot.report(message);
+      plot.drawAlone();
     }
   }
 }

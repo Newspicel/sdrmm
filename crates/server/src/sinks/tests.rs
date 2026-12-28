@@ -111,7 +111,7 @@ fn route_to(hub: &SinkHub, resolved: &Resolved, mut record: DecodedRecord) -> Ro
         workspace: resolved.events.workspace,
         ..Routed::unattributed(record)
     };
-    hub.deliver(&routed, Instant::now());
+    hub.deliver(&Arc::new(routed), Instant::now());
     outcome
 }
 
@@ -191,7 +191,52 @@ fn a_map_holds_only_entities_its_wires_and_filters_pass() {
         ]
     );
     assert_eq!(bench.feed("readout").entities.len(), 1);
-    assert_eq!(bench.feed("map").records.len(), 2);
+}
+
+fn sent(updates: &mut broadcast::Receiver<Utf8Bytes>) -> SinkUpdate {
+    let text = updates.try_recv().expect("an update went out");
+    match serde_json::from_str(text.as_str()).expect("event json") {
+        ServerEvent::SinkUpdate { update, .. } => *update,
+        other => panic!("expected an update, got {other:?}"),
+    }
+}
+
+#[test]
+fn only_a_sink_that_lists_records_holds_and_sends_them() {
+    let bench = Bench::over(two_decoders_one_map());
+    let (_, mut map) = bench.hub.subscribe("map").expect("map is a sink");
+    let (_, mut readout) = bench.hub.subscribe("readout").expect("readout is a sink");
+
+    bench.send(from("north", aircraft("3c6444", "DLH123")));
+    bench.hub.flush(&SurfaceHub::default());
+
+    let update = sent(&mut map);
+    assert_eq!((update.upserts.len(), update.records.len()), (1, 0));
+    let update = sent(&mut readout);
+    assert_eq!((update.upserts.len(), update.records.len()), (1, 1));
+    assert!(bench.feed("map").records.is_empty());
+    assert_eq!(bench.feed("readout").records.len(), 1);
+}
+
+#[test]
+fn a_watcher_that_joins_late_sees_each_record_once() {
+    let bench = Bench::over(two_decoders_one_map());
+    let surfaces = SurfaceHub::default();
+    bench.send(from("north", aircraft("3c6444", "DLH123")));
+    bench.hub.flush(&surfaces);
+    bench.send(from("north", aircraft("abc123", "EZY456")));
+
+    let (snapshot, mut updates) = bench.hub.subscribe("readout").expect("a sink");
+    let ServerEvent::SinkSnapshot { feed, .. } =
+        serde_json::from_str(snapshot.as_str()).expect("snapshot json")
+    else {
+        panic!("a subscription opens with a snapshot");
+    };
+    assert_eq!((feed.records.len(), feed.entities.len()), (2, 2));
+
+    bench.send(from("north", aircraft("4ca2d4", "RYR9AB")));
+    bench.hub.flush(&surfaces);
+    assert_eq!(sent(&mut updates).records.len(), 1);
 }
 
 #[test]
@@ -242,13 +287,8 @@ fn removing_a_wire_drops_what_it_brought() {
         .map(|entity| entity.key.source)
         .collect();
     assert_eq!(sources, ["south"]);
-    assert!(
-        bench
-            .feed("map")
-            .records
-            .iter()
-            .all(|record| record.origin.as_ref().is_some_and(|o| o.node == "south"))
-    );
+    let kept = bench.feed("readout");
+    assert!(kept.records.is_empty() && kept.entities.is_empty());
 }
 
 fn decoder_and_readout(channel_type: &str) -> PatchGraph {
@@ -562,8 +602,17 @@ fn a_propagation_node_turns_wired_spots_into_cells_from_its_receiver() {
     assert_eq!(view.cells.len(), 2, "two hops, two reflection squares");
     let (_, mut updates) = bench.hub.subscribe("prop").expect("prop is a sink");
     bench.hub.flush(&SurfaceHub::default());
-    let update = updates.try_recv().expect("the model went out");
-    assert!(update.as_str().contains("\"propagation\""));
+    assert!(sent(&mut updates).propagation.is_some());
+    assert!(!quiet_for(&bench, PROPAGATION_EVERY), "nothing new to draw");
+    assert!(quiet_for(&bench, PROPAGATION_DECAY_EVERY), "spots fade");
+}
+
+/// Whether the map is drawn again when it heard nothing for `since`.
+fn quiet_for(bench: &Bench, since: Duration) -> bool {
+    let mut sinks = bench.hub.lock();
+    let sink = sinks.get_mut("prop").expect("a sink");
+    let drawn = sink.propagation_at.expect("it was drawn");
+    sink.propagation_due(drawn + since).is_some()
 }
 
 #[test]
@@ -637,7 +686,7 @@ fn a_record_its_station_let_through_survives_a_rewire() {
         bench.resolved.events.route(&mut record, &mut stations);
         bench
             .hub
-            .deliver(&Routed::unattributed(record), Instant::now());
+            .deliver(&Arc::new(Routed::unattributed(record)), Instant::now());
     }
     assert_eq!(bench.feed("readout").records.len(), 2);
 

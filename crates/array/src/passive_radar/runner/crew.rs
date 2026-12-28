@@ -27,7 +27,7 @@ use crate::passive_radar::{
 const MAX_PARTS: usize = MAX_CREW + 1;
 const TASK_SLOTS: usize = 2;
 const WAIT: Duration = Duration::from_millis(1);
-const IDLE: Duration = Duration::from_millis(10);
+const IDLE: Duration = Duration::from_millis(100);
 
 enum Task {
     Spectra {

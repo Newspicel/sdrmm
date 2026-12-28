@@ -2,6 +2,7 @@ use std::{thread, time::Duration};
 
 use rtrb::{Consumer, Producer, PushError};
 use sdrmm_codec::mp2::Header as Mp2Header;
+use sdrmm_dsp::math::workers::IDLE_PARK;
 use sdrmm_wire::DecoderEvent;
 
 use crate::dab::{
@@ -137,7 +138,7 @@ pub fn run(mut input: Consumer<Chunk>, mut output: Producer<Read>) {
             Ok(chunk) => chunk,
             Err(_) if input.is_abandoned() => return,
             Err(_) => {
-                thread::sleep(Duration::from_millis(1));
+                thread::park_timeout(IDLE_PARK);
                 continue;
             }
         };

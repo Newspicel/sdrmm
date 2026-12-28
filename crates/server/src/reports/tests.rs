@@ -580,7 +580,7 @@ async fn adsb_truth_pairs_and_lifts_the_fix_to_its_altitude() {
         bench
             .state
             .decoded
-            .send(Decoded::Record(Box::new(Routed::unattributed(record))))
+            .send(Decoded::Record(Arc::new(Routed::unattributed(record))))
             .expect("the truth feed listens");
     }
     let seen = wait_for("the aircraft to be seen", || {

@@ -304,8 +304,8 @@ async fn bearings_wired_in_come_out_as_a_fix_on_the_wire() {
         let found = loop {
             match tokio::time::timeout_at(next.min(deadline), decoded.recv()).await {
                 Ok(Ok(Decoded::Record(routed))) if routed.record.event.kind == BearingFix::KIND => {
-                    let origin = routed.record.origin.map(|origin| origin.node);
-                    assert_eq!(origin.as_deref(), Some("fix"));
+                    let origin = routed.record.origin.as_ref();
+                    assert_eq!(origin.map(|origin| origin.node.as_str()), Some("fix"));
                     break routed.record.event.read::<BearingFix>();
                 }
                 Ok(Ok(_) | Err(broadcast::error::RecvError::Lagged(_))) => {}

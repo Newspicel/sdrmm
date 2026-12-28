@@ -21,6 +21,10 @@ Open `https://<host>:8080`. Read the generated token with `docker compose exec s
 
 Default `docker-compose.yml` passes `/dev/bus/usb` and hotplug cgroup rules (`c 189:* rmw`). Match `group_add` to your host USB GID (`stat -c '%g %G %a' /dev/bus/usb/*/*`; typically `46` for `plugdev`, or `"0"` without udev rules).
 
+### Thread priority
+
+`ulimits: nice: 30` (`--ulimit nice=30` with `docker run`) lets the radio threads run ahead of the rest. Rootless Docker or Podman may refuse to start with it: remove it there.
+
 <details>
 <summary>Extra SoapySDR modules in Docker</summary>
 
@@ -46,6 +50,16 @@ volumes:
 ipc: host
 ```
 
+## Small machines
+
+Measured on an Apple M4 Max; on a small machine read the ratios, not the totals.
+
+- **Sample rate:** a radio at 20 MS/s costs three times one at 2.4 MS/s, and the CPU also does the spectrum where there is no GPU.
+- **Scope:** a watched Scope costs about nine times the bare radio. Close views you do not need; decoders and recordings go on.
+- **Channels:** one WFM channel costs about as much as two NFM or DMR channels.
+- **Memory:** 48 MiB idle, about 70 MiB with one radio and 100 MiB with eight channels. A loaded speech model adds about 250 MiB, plus 1.3 GB of file cache the system can take back.
+- **Own builds:** [leave out](../develop/building.md#build-and-run) the radios you do not have: `cargo build --release -p sdrmm --no-default-features --features rtlsdr`.
+
 ## As a system service
 
 The APT and DNF `sdrmm` packages ship a systemd unit:
@@ -56,7 +70,7 @@ sudo systemctl enable --now sdrmm
 sudo cat /var/lib/sdrmm/access-token
 ```
 
-Serves `https://<host>:8080` as user `sdrmm` (groups `plugdev`, `dialout`, `render`) with data in `/var/lib/sdrmm`. Customize flags with `sudo systemctl edit sdrmm`.
+The unit sets `LimitNICE=-10` so the radio threads can run ahead of the rest. Serves `https://<host>:8080` as user `sdrmm` (groups `plugdev`, `dialout`, `render`) with data in `/var/lib/sdrmm`. Customize flags with `sudo systemctl edit sdrmm`.
 
 On other systems, run under a non-root user with USB group access and absolute paths, stopping with `SIGTERM` so recordings finalize:
 

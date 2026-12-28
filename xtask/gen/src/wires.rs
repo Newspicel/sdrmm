@@ -242,7 +242,7 @@ mod tests {
         }
         assert!(!page.contains('\u{2014}'), "no em dash");
         assert!(
-            page.contains("keeps history, clips"),
+            page.contains("keeps history, records, clips"),
             "the decoder log keeps clips"
         );
     }

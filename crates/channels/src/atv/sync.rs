@@ -133,6 +133,8 @@ const NOISE_SPAN: f32 = 4.0;
 const AREA_LANES: usize = 8;
 const LINE_TOLERANCE: f64 = 0.03;
 const PULSE_WIDTH: (f64, f64) = (0.5, 1.6);
+/// Samples the edge search moves by where its boxcar spans at least four times as many.
+const STRIDE: usize = 4;
 const TIP_ATTACK: f32 = 0.1;
 const TIP_RELEASE: f32 = 1e-5;
 const MEAN_TRACK: f32 = 2e-5;
@@ -165,6 +167,17 @@ const PORCH_TOLERANCE: f32 = 0.15;
 /// Edge windows span whole subcarrier cycles of four samples, so burst ringing sums to nothing.
 const CYCLE: f64 = 4.0;
 
+/// How far the tip falls toward a lower mean in `samples` samples.
+const fn fall_share(samples: usize) -> f32 {
+    let mut kept = 1.0;
+    let mut k = 0;
+    while k < samples {
+        kept *= 1.0 - TIP_ATTACK;
+        k += 1;
+    }
+    1.0 - kept
+}
+
 /// Looks for a run of evenly spaced line syncs to lock onto.
 #[derive(Clone, Debug)]
 struct Acquire {
@@ -182,27 +195,64 @@ struct Acquire {
 }
 
 impl Acquire {
-    /// Feeds one boxcar mean centred on sample `at`; returns where the line sync that
+    /// Searches the samples not yet looked at, `N` at a time.
+    fn scan<const N: usize>(
+        &mut self,
+        samples: &Samples,
+        g: &Geometry,
+        width: usize,
+    ) -> Option<(f64, Levels)> {
+        let held = samples.span(self.scan.saturating_sub(width as u64), samples.end());
+        let mut next = self.scan.min(width as u64) as usize;
+        if self.seen == 0 {
+            self.sum = held[..next].iter().copied().map(f64::from).sum();
+        }
+        while let Some(coming) = held[next..].first_chunk::<N>() {
+            let going = &held[next.saturating_sub(width)..(next + N).saturating_sub(width)];
+            let left: f32 = match going.first_chunk::<N>() {
+                Some(going) => going.iter().sum(),
+                None => going.iter().sum(),
+            };
+            self.sum += f64::from(coming.iter().sum::<f32>()) - f64::from(left);
+            next += N;
+            self.scan += N as u64;
+            let at = self.scan as f64 - f64::midpoint(width as f64, 1.0);
+            let found = self.step::<N>((self.sum / width as f64) as f32, at, g, width);
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
+    /// Feeds the boxcar mean centred on sample `at`, a stride after the last; returns where the line sync that
     /// completes a run of evenly spaced ones starts, with rough levels.
-    fn step(&mut self, s: f32, at: f64, g: &Geometry, width: usize) -> Option<(f64, Levels)> {
-        self.seen += 1;
+    fn step<const N: usize>(
+        &mut self,
+        s: f32,
+        at: f64,
+        g: &Geometry,
+        width: usize,
+    ) -> Option<(f64, Levels)> {
+        let stride = N as f32;
+        self.seen += N as u64;
         if self.seen <= width as u64 {
             (self.tip, self.mean, self.previous) = (s, s, s);
             return None;
         }
         let attack = if s < self.tip {
-            TIP_ATTACK
+            const { fall_share(N) }
         } else {
-            TIP_RELEASE
+            TIP_RELEASE * stride
         };
         self.tip += attack * (s - self.tip);
-        self.mean += MEAN_TRACK.max(1.0 / self.seen as f32) * (s - self.mean);
+        self.mean += (MEAN_TRACK * stride).max(stride / self.seen as f32) * (s - self.mean);
         let slice = self.tip + SLICE * (self.mean - self.tip);
         let previous = std::mem::replace(&mut self.previous, s);
         if (self.seen as f64) < g.line {
             return None;
         }
-        let crossing = at - 1.0 + f64::from((previous - slice) / (previous - s));
+        let crossing = at - f64::from(stride * (s - slice) / (s - previous));
         if previous >= slice && s < slice {
             self.fall = Some(crossing);
             return None;
@@ -287,9 +337,10 @@ impl LineSync {
     }
 
     fn in_room(g: Geometry, folds: [Vec<f32>; 2]) -> Self {
+        let boxcar = (g.us(1.0).round() as usize).max(1);
         Self {
             g,
-            boxcar: (g.us(1.0).round() as usize).max(1),
+            boxcar,
             window: ((g.us(0.6) / CYCLE).round() * CYCLE).max(CYCLE) as usize,
             mode: Mode::Acquire(Acquire::new(0)),
             phase: 0.0,
@@ -353,22 +404,12 @@ impl LineSync {
         let Mode::Acquire(a) = &mut self.mode else {
             return;
         };
-        let width = self.boxcar;
-        let held = samples.span(a.scan.saturating_sub(width as u64), samples.end());
-        let offset = a.scan.min(width as u64) as usize;
-        let mut found = None;
-        for k in offset..held.len() {
-            a.sum += f64::from(held[k]);
-            if k >= width {
-                a.sum -= f64::from(held[k - width]);
-            }
-            let at = a.scan as f64 - (width as f64 - 1.0) / 2.0;
-            a.scan += 1;
-            found = a.step((a.sum / width as f64) as f32, at, &self.g, width);
-            if found.is_some() {
-                break;
-            }
-        }
+        let (g, width) = (&self.g, self.boxcar);
+        let found = if width + 2 >= 4 * STRIDE {
+            a.scan::<STRIDE>(samples, g, width)
+        } else {
+            a.scan::<1>(samples, g, width)
+        };
         let (found, folded) = match found {
             Some(found) => (Some(found), false),
             None => (self.fold_held(samples), true),

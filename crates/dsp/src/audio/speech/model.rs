@@ -1,5 +1,5 @@
 use super::{
-    SpeechError,
+    SpeechError, Weights,
     attention::{Attention, relative_positions},
     cohere::chunks::chunks_of,
     conformer::{Block, ConvModule, EncoderScratch, FeedForward, Pass},
@@ -21,7 +21,7 @@ const MAX_CHUNK_SECS: usize = 30;
 
 /// A Parakeet TDT speech recogniser, its large matrices read in place from the model bytes.
 pub struct Parakeet {
-    bytes: Vec<u8>,
+    bytes: Weights,
     vector: Vector,
     bands: usize,
     hop: usize,
@@ -35,7 +35,8 @@ pub struct Parakeet {
 }
 
 impl Parakeet {
-    pub fn load(bytes: Vec<u8>) -> Result<Self, SpeechError> {
+    pub fn load(bytes: impl Into<Weights>) -> Result<Self, SpeechError> {
+        let bytes = bytes.into();
         let index = index_of(&bytes, KIND, "Parakeet TDT")?;
         let tensors = Tensors::new(&bytes, &index)?;
         let bands = tensors.number("mel_bands")?;
@@ -61,7 +62,7 @@ impl Parakeet {
             projector_bias: tensors.floats("encoder_projector.bias")?,
             transducer: tensors.transducer()?,
             vocab: Vocab::parse(tensors.text("vocab")?),
-            bytes: Vec::new(),
+            bytes: Vec::new().into(),
         };
         if !model.shapes_fit() {
             return Err(SpeechError::Model(

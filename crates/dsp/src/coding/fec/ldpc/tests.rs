@@ -198,6 +198,23 @@ fn quasi_cyclic_decoding_repairs_a_weak_error() {
 }
 
 #[test]
+fn decoding_stops_at_the_first_sweep_that_leaves_a_codeword() {
+    let layout = layout();
+    let code = layout.parity_check();
+    let word = codeword(&code, 11);
+    let received = damaged(&word, 40);
+    let mut decoder = QuasiCyclic::new(layout);
+    decoder.load(&received, |bit| bit);
+    let sweeps = decoder.run(10).expect("a weak error is repaired");
+    decoder.load(&received, |bit| bit);
+    assert_eq!(decoder.run(sweeps - 1), Some(sweeps));
+    if let Some(short) = sweeps.checked_sub(2) {
+        decoder.load(&received, |bit| bit);
+        assert_eq!(decoder.run(short), None);
+    }
+}
+
+#[test]
 fn noise_does_not_converge() {
     let mut decoder = QuasiCyclic::new(layout());
     let mut state = 0x1357_9bdf;
@@ -252,8 +269,8 @@ fn every_kernel_updates_a_layer_bit_exactly() {
             .map(|kernel| {
                 let mut gathered = gathered.clone();
                 let mut messages = messages.clone();
-                let unsatisfied = kernel.update(stride, correction, &mut gathered, &mut messages);
-                (unsatisfied, gathered, messages)
+                kernel.update(stride, correction, &mut gathered, &mut messages);
+                (gathered, messages)
             })
             .collect();
         for outcome in &outcomes[1..] {
@@ -347,8 +364,7 @@ fn a_zero_correction_leaves_plain_min_sum() {
     assert_ne!(Correction::new(512.0), Correction::new(256.0));
     let mut gathered = [500i16, -700, 600, 900];
     let mut messages = [0; 4];
-    let unsatisfied = Kernel::Scalar.update(1, Correction::default(), &mut gathered, &mut messages);
-    assert_eq!(unsatisfied, 1);
+    Kernel::Scalar.update(1, Correction::default(), &mut gathered, &mut messages);
     assert_eq!(messages, [-600, 500, -500, -500]);
     assert_eq!(gathered, messages);
 }

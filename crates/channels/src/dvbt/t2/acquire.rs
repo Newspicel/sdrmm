@@ -60,6 +60,8 @@ const STRONG_P1: f32 = 0.3;
 /// signalling decodes with [`WEAK_P1_CONFIDENCE`].
 const WEAK_P1: f32 = 0.15;
 const WEAK_P1_CONFIDENCE: f32 = 0.75;
+/// The square of a quality just under [`WEAK_P1`], met before the root is worth taking.
+const GATE: f32 = 0.99 * WEAK_P1 * WEAK_P1;
 
 pub struct Acquisition {
     fft: Transform,
@@ -68,6 +70,40 @@ pub struct Acquisition {
     spectrum: Vec<Complex<f32>>,
     phase: [Complex<f32>; 1024],
     signs: [f32; 384],
+    lagged: Lagged,
+}
+
+/// Starts looked at in one go.
+const STRIDE: usize = 1024;
+
+/// The terms the sliding sums take in and let go, for one stride of starts.
+struct Lagged {
+    c: Vec<Complex<f32>>,
+    b: Vec<Complex<f32>>,
+    power: Vec<f32>,
+}
+
+impl Lagged {
+    /// Fills the terms of the starts from `at`, a multiple of the stride, so the phase table is
+    /// read from its first entry on.
+    fn fill(&mut self, iq: &[Complex<f32>], at: usize, phase: &[Complex<f32>; 1024]) {
+        let held = iq.len() - at;
+        let turns = phase.iter().cycle();
+        let c = iq[at..].iter().zip(&iq[at + 542..]).zip(turns.clone());
+        for (out, ((a, b), turn)) in self.c.iter_mut().zip(c) {
+            *out = b * a.conj() * turn;
+        }
+        let b = iq[at + 1084..]
+            .iter()
+            .zip(&iq[at + 1566..])
+            .zip(turns.skip(1566 % 1024));
+        for (out, ((a, b), turn)) in self.b.iter_mut().zip(b) {
+            *out = b * a.conj() * turn.conj();
+        }
+        for (out, sample) in self.power.iter_mut().zip(&iq[at..at + held]) {
+            *out = sample.norm_sqr();
+        }
+    }
 }
 
 impl Default for Acquisition {
@@ -84,6 +120,11 @@ impl Default for Acquisition {
                 state = (state >> 1) | (bit << 14);
                 if bit == 0 { 1.0 } else { -1.0 }
             }),
+            lagged: Lagged {
+                c: vec![Complex::default(); STRIDE + 542],
+                b: vec![Complex::default(); STRIDE + 482],
+                power: vec![0.0; STRIDE + 2048],
+            },
         }
     }
 }
@@ -108,14 +149,17 @@ impl Acquisition {
         }
         let mut peak = (0, 0.0_f32, 0.0_f32);
         for at in 0..=iq.len() - 2048 {
+            let k = at % STRIDE;
+            if k == 0 {
+                self.lagged.fill(iq, at, &self.phase);
+            }
             let denominator = power.iter().product::<f32>();
-            let quality = if denominator > 1e-20 {
-                (c.norm_sqr() * b.norm_sqr() / denominator).sqrt()
-            } else {
-                0.0
-            };
-            if quality > WEAK_P1 && quality > peak.1 {
-                peak = (at, quality, (c * b).arg() / 1024.0);
+            let numerator = c.norm_sqr() * b.norm_sqr();
+            if denominator > 1e-20 && numerator > GATE * denominator {
+                let quality = (numerator / denominator).sqrt();
+                if quality > WEAK_P1 && quality > peak.1 {
+                    peak = (at, quality, (c * b).arg() / 1024.0);
+                }
             }
             if peak.1 > 0.0 && (at >= peak.0 + 24 || at == iq.len() - 2048) {
                 if let Some(mut detected) = self.decode(&iq[peak.0..peak.0 + 2048], peak.2)
@@ -127,15 +171,15 @@ impl Acquisition {
                 peak.1 = 0.0;
             }
             if at + 2048 < iq.len() {
-                c += self.correlation_c(iq, at + 542) - self.correlation_c(iq, at);
-                b += self.correlation_b(iq, at + 482) - self.correlation_b(iq, at);
-                for (p, (first, last)) in power.iter_mut().zip([
-                    (at, at + 542),
-                    (at + 542, at + 1084),
-                    (at + 1084, at + 1566),
-                    (at + 1566, at + 2048),
-                ]) {
-                    *p += iq[last].norm_sqr() - iq[first].norm_sqr();
+                let terms = &self.lagged;
+                c += terms.c[k + 542] - terms.c[k];
+                b += terms.b[k + 482] - terms.b[k];
+                for (p, (first, last)) in
+                    power
+                        .iter_mut()
+                        .zip([(0, 542), (542, 1084), (1084, 1566), (1566, 2048)])
+                {
+                    *p += terms.power[k + last] - terms.power[k + first];
                 }
             }
         }

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { FaceStats, Stat } from "../../components/face/Stats";
 import { DROPS_HINT, formatCount } from "../../components/format";
-import { queueLagging, queueSummary, usePipelineHealth } from "../../lib/pipeline";
+import { queueLagging, queueSummary, spectrumEased, usePipelineHealth } from "../../lib/pipeline";
 import type { DeviceSet } from "../../lib/types";
 
 export function SourceHealth({ set, children }: { set: DeviceSet; children?: ReactNode }) {
@@ -13,6 +13,11 @@ export function SourceHealth({ set, children }: { set: DeviceSet; children?: Rea
       {queueLagging(summary) && (
         <Stat label="Queue" title={summary.detail} tone="warn">
           {summary.oldestMs.toFixed(0)} ms
+        </Stat>
+      )}
+      {spectrumEased(health, set.id) && (
+        <Stat label="Spectrum" title="Averages less while the processor is behind">
+          eased
         </Stat>
       )}
       {overruns > 0 && (

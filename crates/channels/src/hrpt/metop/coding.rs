@@ -13,6 +13,12 @@ const TRACEBACK: usize = 96;
 pub const TRIAL_SYMBOLS: usize = 12_288;
 /// Symbols the hypotheses are ranked on before the best are decoded in full.
 const RANK_SYMBOLS: usize = 2_048;
+/// Trials in a row without a lock, some 170 ms, before the search first rests, so a signal
+/// whose carrier is still settling loses nothing.
+const EAGER_TRIALS: usize = 64;
+/// Symbols let go by between later trials, some 21 ms: trying every window would take five
+/// times the work of decoding the link.
+const REST_SYMBOLS: usize = 4 * TRIAL_SYMBOLS;
 /// Symbols between checks that the carrier has not jumped a quarter turn.
 const CHECK_SYMBOLS: usize = 1_024;
 /// How much better a quarter turn must fit before the lock follows it.
@@ -102,6 +108,10 @@ pub struct Coder {
     trial: ViterbiK7,
     /// Symbols awaiting a lock, or once locked the latest ones the fit is checked on.
     window: Vec<[Soft; 2]>,
+    /// Symbols still to let go by before the next trial.
+    resting: usize,
+    /// Trials in a row that found no lock.
+    misses: usize,
     /// The lock as it stood when the checked symbols began.
     window_lock: Option<Lock>,
     mother: Vec<Soft>,
@@ -123,6 +133,8 @@ impl Coder {
             stream: StreamViterbiK7::new(code.clone(), TRACEBACK),
             trial: ViterbiK7::with_capacity(code, MOTHER_CAPACITY / 2),
             window: Vec::with_capacity(TRIAL_SYMBOLS),
+            resting: 0,
+            misses: 0,
             window_lock: None,
             mother: Vec::with_capacity(MOTHER_CAPACITY),
             scratch: Vec::with_capacity(MOTHER_CAPACITY),
@@ -163,6 +175,8 @@ impl Coder {
     /// Drops the lock; the next symbols are searched afresh.
     pub fn unlock(&mut self) {
         self.lock = None;
+        self.resting = 0;
+        self.misses = 0;
         self.window.clear();
     }
 
@@ -187,6 +201,10 @@ impl Coder {
         for &symbol in symbols {
             let soft = self.soften(symbol);
             let Some(mut lock) = self.lock else {
+                if self.resting > 0 {
+                    self.resting -= 1;
+                    continue;
+                }
                 self.window.push(soft);
                 if self.window.len() == TRIAL_SYMBOLS {
                     self.acquire(bits);
@@ -262,7 +280,8 @@ impl Coder {
     }
 
     /// Tries every hypothesis on the window; a lock decodes the window from its start, and a
-    /// miss keeps the later half, where a marker cut off at the end may now pair up.
+    /// miss keeps the later half, where a marker cut off at the end may now pair up. After many
+    /// misses it rests and then fills a whole window, which is long enough to hold two markers.
     fn acquire(&mut self, bits: &mut Vec<bool>) {
         let mut ranked = HYPOTHESES.map(|lock| (0.0f32, lock));
         for (slot, lock) in ranked.iter_mut().zip(HYPOTHESES) {
@@ -275,7 +294,13 @@ impl Coder {
             .map(|(_, lock)| lock)
             .find(|&lock| self.verified(lock));
         let Some(lock) = found else {
-            self.window.drain(..TRIAL_SYMBOLS / 2);
+            self.misses += 1;
+            if self.misses < EAGER_TRIALS {
+                self.window.drain(..TRIAL_SYMBOLS / 2);
+            } else {
+                self.window.clear();
+                self.resting = REST_SYMBOLS;
+            }
             return;
         };
         self.stream.reset();
@@ -389,9 +414,59 @@ mod tests {
         );
     }
 
+    /// Symbols of `symbols` taken before a lock.
+    fn symbols_to_lock(coder: &mut Coder, symbols: &[Complex<f32>]) -> Option<usize> {
+        let mut bits = Vec::new();
+        symbols
+            .chunks(64)
+            .position(|chunk| {
+                coder.push(chunk, &mut bits);
+                coder.locked()
+            })
+            .map(|chunk| 64 * (chunk + 1))
+    }
+
+    #[test]
+    fn a_pass_rising_from_noise_locks_within_one_rest() {
+        let sent = encode(&frames(20));
+        let eager = (EAGER_TRIALS + 1) * TRIAL_SYMBOLS / 2;
+        for (lead, longest) in [
+            (0, 2 * TRIAL_SYMBOLS),
+            (5_000, 2 * TRIAL_SYMBOLS),
+            (TRIAL_SYMBOLS + 7_000, 2 * TRIAL_SYMBOLS),
+            (eager, REST_SYMBOLS + 2 * TRIAL_SYMBOLS),
+            (eager + 7_000, REST_SYMBOLS + 2 * TRIAL_SYMBOLS),
+        ] {
+            let mut coder = Coder::new();
+            let noise = sdrmm_decoder_test_support::complex_noise(9, 1.0, lead);
+            coder.push(&noise, &mut Vec::new());
+            let mut signal = sent.clone();
+            sdrmm_decoder_test_support::add_awgn(&mut signal, 0.6, 11);
+            let took = symbols_to_lock(&mut coder, &signal).expect("a lock");
+            assert!(took <= longest + 64, "{lead} symbols of noise: {took}");
+        }
+    }
+
+    #[test]
+    fn a_dropped_lock_is_searched_for_at_once() {
+        let sent = encode(&frames(8));
+        let mut coder = Coder::new();
+        let noise = sdrmm_decoder_test_support::complex_noise(
+            9,
+            1.0,
+            (EAGER_TRIALS + 1) * TRIAL_SYMBOLS / 2,
+        );
+        coder.push(&noise, &mut Vec::new());
+        assert_eq!(coder.resting, REST_SYMBOLS);
+        coder.unlock();
+        let took = symbols_to_lock(&mut coder, &sent).expect("a lock");
+        assert!(took <= TRIAL_SYMBOLS + 64, "{took}");
+    }
+
     #[test]
     fn noise_never_locks() {
-        let noise = sdrmm_decoder_test_support::complex_noise(5, 1.0, 3 * TRIAL_SYMBOLS);
+        let noise =
+            sdrmm_decoder_test_support::complex_noise(5, 1.0, 3 * (TRIAL_SYMBOLS + REST_SYMBOLS));
         let mut coder = Coder::new();
         let mut bits = Vec::new();
         coder.push(&noise, &mut bits);

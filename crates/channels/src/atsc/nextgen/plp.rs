@@ -3,6 +3,7 @@
 //! and then transport stream packets.
 
 mod decode;
+mod fec;
 mod output;
 mod time;
 
@@ -51,21 +52,32 @@ pub struct PlpPath {
 }
 
 impl PlpPath {
-    pub fn new(selected: Option<u8>) -> Result<Self, DecodeError> {
+    pub fn new(selected: Option<u8>, beside: bool) -> Result<Self, DecodeError> {
         Ok(Self {
             selected,
             id: None,
             picks: Vec::with_capacity(MAX_SUBFRAMES),
             deinterleave: Deinterleave::new(),
-            decode: Decode::new()?,
+            decode: Decode::new(beside)?,
         })
     }
 
     pub fn select(&mut self, selected: Option<u8>) {
         if self.selected != selected {
             self.selected = selected;
-            self.reset();
+            self.restart();
         }
+    }
+
+    /// Resets for another signal, dropping what the last one still had in decoding.
+    pub fn restart(&mut self) -> u32 {
+        self.reset();
+        self.decode.restart()
+    }
+
+    /// Waits for the FEC blocks still being decoded, as the input ends.
+    pub fn finish(&mut self) {
+        self.decode.finish();
     }
 
     pub fn reset(&mut self) {
@@ -82,7 +94,8 @@ impl PlpPath {
             .or_else(|| first_core(detail))
             .ok_or(DecodeError::Unsupported("frame without a core PLP"))?;
         if self.id != Some(id) {
-            self.reset();
+            let lost = self.restart();
+            self.decode.count_lost(lost);
             self.id = Some(id);
         }
         self.picks.clear();

@@ -14,7 +14,7 @@ import {
   spanToOffset,
   viewToSpan,
 } from "../../components/spectrumView";
-import type { SetLevels } from "../../lib/levels";
+import type { ChannelShifts } from "../../lib/levels";
 import type { ChannelInfo } from "../../lib/types";
 import type { ScopeChannels } from "./scopeChannels";
 import type { ScopeDisplay } from "./scopeDisplay";
@@ -215,13 +215,13 @@ export function useScopeGesture(input: {
   active: boolean;
   meta: FrameMeta | null;
   channels: readonly ChannelInfo[];
-  levels: SetLevels | undefined;
+  shifts: ChannelShifts;
   display: ScopeDisplay;
   hoverRef: RefObject<number | null>;
   tuning: ScopeChannels;
   onHold: (clientX: number, clientY: number) => void;
 }): ScopeGesture {
-  const { plotRef, active, meta, channels, levels, display, hoverRef, tuning, onHold } = input;
+  const { plotRef, active, meta, channels, shifts, display, hoverRef, tuning, onHold } = input;
   const gestureRef = useRef<Gesture | null>(null);
   const [preview, setPreview] = useState<ScopePreview | null>(null);
   const [panning, setPanning] = useState(false);
@@ -260,7 +260,7 @@ export function useScopeGesture(input: {
     const at = pointerFraction(event.clientX);
     const grabbed =
       markerFrom(event.target, channels) ??
-      markerAt(channels, levels, display.view, meta.centerHz, spanHz, at, GRAB_PX / rect.width);
+      markerAt(channels, shifts, display.view, meta.centerHz, spanHz, at, GRAB_PX / rect.width);
     if (grabbed !== null) {
       tuning.selectChannel(grabbed.id);
     }

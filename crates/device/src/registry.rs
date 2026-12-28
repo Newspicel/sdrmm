@@ -230,6 +230,7 @@ impl DeviceRegistry {
             .write_serial(key, serial)
     }
 
+    /// The cheap listing first: a deep search costs seconds, and an attached radio needs none.
     fn find(&self, device_id: &str) -> Option<(&dyn DeviceDriver, DeviceInfo)> {
         let (driver_id, key) = split_device_id(device_id)?;
         let matching = || {
@@ -238,14 +239,14 @@ impl DeviceRegistry {
                 .filter(move |(_, driver)| driver.id() == driver_id)
                 .map(|(_, driver)| &**driver)
         };
-        matching()
-            .find_map(|driver| {
-                driver
-                    .probe_deep()
-                    .into_iter()
-                    .find(|d| d.key == key)
-                    .map(|info| (driver, info))
+        let listed = |search: fn(&dyn DeviceDriver) -> Vec<DeviceInfo>| {
+            matching().find_map(|driver| {
+                let info = search(driver).into_iter().find(|d| d.key == key)?;
+                Some((driver, info))
             })
+        };
+        listed(|driver| driver.probe())
+            .or_else(|| listed(|driver| driver.probe_deep()))
             .or_else(|| matching().find_map(|driver| Some((driver, driver.resolve(key)?))))
     }
 }
@@ -268,7 +269,10 @@ fn split_device_id(device_id: &str) -> Option<(DeviceBackend, &str)> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     use sdrmm_wire::{Capabilities, DcArtifact, DeviceSettings, Duplex, StreamScope};
 
@@ -398,6 +402,46 @@ mod tests {
             serial: Some(serial.to_string()),
             ..info(driver, key)
         }
+    }
+
+    struct Searching {
+        near: Fake,
+        far: DeviceInfo,
+        searches: Arc<AtomicUsize>,
+    }
+
+    impl DeviceDriver for Searching {
+        fn id(&self) -> DeviceBackend {
+            self.near.id
+        }
+
+        fn probe(&self) -> Vec<DeviceInfo> {
+            self.near.probe()
+        }
+
+        fn probe_deep(&self) -> Vec<DeviceInfo> {
+            self.searches.fetch_add(1, Ordering::Relaxed);
+            vec![self.far.clone()]
+        }
+
+        fn open(&self, info: &DeviceInfo) -> Result<Box<dyn SdrDevice>, DeviceError> {
+            self.near.open(info)
+        }
+    }
+
+    #[test]
+    fn only_a_radio_the_cheap_listing_misses_costs_a_deep_search() {
+        let id = DeviceBackend::RTLSDR;
+        let searches = Arc::new(AtomicUsize::new(0));
+        let registry = registry([Searching {
+            near: Fake::new(id, &["near"]),
+            far: info(id, "far"),
+            searches: searches.clone(),
+        }]);
+        registry.open("rtlsdr:near").unwrap();
+        assert_eq!(searches.load(Ordering::Relaxed), 0);
+        registry.open("rtlsdr:far").unwrap();
+        assert_eq!(searches.load(Ordering::Relaxed), 1);
     }
 
     #[test]

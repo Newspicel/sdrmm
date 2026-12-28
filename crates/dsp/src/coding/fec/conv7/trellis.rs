@@ -1,6 +1,7 @@
 use super::{
     ConvCode, MEMORY, STATE_MASK, STATES,
     butterfly::{self, Signs},
+    narrow::{Lanes, SETTLE},
 };
 use crate::coding::fec::conv::Soft;
 
@@ -102,52 +103,61 @@ impl Trellis {
 
     pub(super) fn push_steps(&mut self, code: &ConvCode, coded: &[Soft], decisions: &mut Vec<u64>) {
         let outputs = code.outputs();
-        let total_steps = coded.len() / outputs;
-        let mut done = 0;
-        while done < total_steps {
+        let mut rest = &coded[..coded.len() / outputs * outputs];
+        while !rest.is_empty() {
             let until_norm = usize::from(NORMALIZE_EVERY - self.normalization_steps);
-            let run = (total_steps - done).min(until_norm);
-            let slice = &coded[done * outputs..(done + run) * outputs];
-            match (&code.signs, outputs) {
-                (Some(signs), 2) => {
-                    butterfly::run_steps::<2>(
-                        &mut self.survivors,
-                        &mut self.front,
-                        signs,
-                        slice,
-                        decisions,
-                    );
-                }
-                (Some(signs), 3) => {
-                    butterfly::run_steps::<3>(
-                        &mut self.survivors,
-                        &mut self.front,
-                        signs,
-                        slice,
-                        decisions,
-                    );
-                }
-                (Some(signs), 4) => {
-                    butterfly::run_steps::<4>(
-                        &mut self.survivors,
-                        &mut self.front,
-                        signs,
-                        slice,
-                        decisions,
-                    );
-                }
-                _ => {
-                    for symbol in slice.chunks_exact(outputs) {
-                        let word = self.step(code, symbol);
-                        decisions.push(word);
-                    }
-                }
-            }
-            done += run;
-            self.normalization_steps += run as u16;
+            let (now, later) = rest.split_at(rest.len().min(until_norm * outputs));
+            self.run(code, now, decisions);
+            rest = later;
+            self.normalization_steps += (now.len() / outputs) as u16;
             if self.normalization_steps >= NORMALIZE_EVERY {
                 self.normalization_steps = 0;
                 self.rescale_if_high();
+            }
+        }
+    }
+
+    /// Metrics too far apart for 16 bits, as at a restart or after louder values, close up
+    /// within [`SETTLE`] steps.
+    fn run(&mut self, code: &ConvCode, coded: &[Soft], decisions: &mut Vec<u64>) {
+        let Some((lanes, swing)) = code
+            .lanes
+            .as_ref()
+            .and_then(|lanes| Some((lanes, lanes.swing(coded)?)))
+        else {
+            self.run_wide(code, coded, decisions);
+            return;
+        };
+        let mut rest = coded;
+        if !Lanes::holds(self.metrics(), swing) {
+            let (settling, settled) = coded.split_at(coded.len().min(SETTLE * code.outputs()));
+            self.run_wide(code, settling, decisions);
+            rest = settled;
+        }
+        if Lanes::holds(self.metrics(), swing) {
+            lanes.run(&mut self.survivors[self.front], rest, decisions);
+        } else {
+            self.run_wide(code, rest, decisions);
+        }
+    }
+
+    fn run_wide(&mut self, code: &ConvCode, coded: &[Soft], decisions: &mut Vec<u64>) {
+        let (survivors, front) = (&mut self.survivors, &mut self.front);
+        match (&code.signs, code.outputs()) {
+            (Some(signs), 2) => {
+                butterfly::run_steps::<2>(survivors, front, signs, coded, decisions);
+            }
+            (Some(signs), 3) => {
+                butterfly::run_steps::<3>(survivors, front, signs, coded, decisions);
+            }
+            (Some(signs), 4) => {
+                butterfly::run_steps::<4>(survivors, front, signs, coded, decisions);
+            }
+            (_, outputs) => {
+                for symbol in coded.chunks_exact(outputs) {
+                    let word = self.step(code, symbol);
+                    decisions.push(word);
+                }
             }
         }
     }

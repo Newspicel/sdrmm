@@ -43,9 +43,11 @@ impl SampleConverter for AirspyConverter {
             rest = tail;
         }
         let (pairs, remainder) = rest.as_chunks::<2>();
-        for pair in pairs {
-            self.real.push(code_to_f32(u16::from_le_bytes(*pair)));
-        }
+        self.real.extend(
+            pairs
+                .iter()
+                .map(|pair| code_to_f32(u16::from_le_bytes(*pair))),
+        );
         self.carry = remainder.first().copied();
 
         self.dc.process(&mut self.real);

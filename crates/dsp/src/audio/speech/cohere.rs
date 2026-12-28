@@ -16,7 +16,7 @@ use self::{
     layers::Linear,
 };
 use super::{
-    SpeechError,
+    SpeechError, Weights,
     mel::LogMel,
     model::SAMPLE_RATE_HZ,
     tensors::{Tensors, index_of},
@@ -37,7 +37,7 @@ pub struct Style<'a> {
 
 /// A Cohere Transcribe 2 recogniser, its large matrices read in place from the model bytes.
 pub struct Cohere {
-    bytes: Vec<u8>,
+    bytes: Weights,
     vector: Vector,
     bands: usize,
     hop: usize,
@@ -54,7 +54,8 @@ pub struct Cohere {
 }
 
 impl Cohere {
-    pub fn load(bytes: Vec<u8>) -> Result<Self, SpeechError> {
+    pub fn load(bytes: impl Into<Weights>) -> Result<Self, SpeechError> {
+        let bytes = bytes.into();
         let index = index_of(&bytes, KIND, "Cohere Transcribe")?;
         let tensors = Tensors::new(&bytes, &index)?;
         let bands = tensors.number("mel_bands")?;
@@ -81,7 +82,7 @@ impl Cohere {
             any_language: tensors.number("any_language")?,
             languages: languages(tensors.text("languages")?)?,
             vocab: Vocab::parse(tensors.text("vocab")?),
-            bytes: Vec::new(),
+            bytes: Vec::new().into(),
         };
         if !model.shapes_fit() {
             return Err(SpeechError::Model(

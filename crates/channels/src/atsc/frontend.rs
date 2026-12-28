@@ -12,30 +12,39 @@ pub enum Frontend {
 }
 
 impl Frontend {
-    pub fn new(params: AtscParams) -> Result<Self, ChannelError> {
+    /// `beside` runs ATSC 3.0's error correction on a thread of its own.
+    pub fn new(params: AtscParams, beside: bool) -> Result<Self, ChannelError> {
         Ok(match params.standard {
             AtscStandard::Atsc1 => Self::Vsb(Box::default()),
             AtscStandard::Atsc3 => Self::NextGen(Box::new(
-                nextgen::Receiver::new(params.plp)
+                nextgen::Receiver::new(params.plp, beside)
                     .map_err(|error| ChannelError::Unsupported(error.to_string()))?,
             )),
         })
     }
 
     /// Takes on `params`, building the other standard's receiver when it changed.
-    pub fn apply(&mut self, params: AtscParams) -> Result<(), ChannelError> {
+    pub fn apply(&mut self, params: AtscParams, beside: bool) -> Result<(), ChannelError> {
         match (self, params.standard) {
             (Self::NextGen(receiver), AtscStandard::Atsc3) => receiver.select(params.plp),
             (Self::Vsb(_), AtscStandard::Atsc1) => {}
-            (this, _) => *this = Self::new(params)?,
+            (this, _) => *this = Self::new(params, beside)?,
         }
         Ok(())
     }
 
-    pub fn reset(&mut self) {
+    /// Starts afresh for another signal.
+    pub fn restart(&mut self) {
         match self {
             Self::Vsb(receiver) => receiver.reset(),
-            Self::NextGen(receiver) => receiver.reset(),
+            Self::NextGen(receiver) => receiver.restart(),
+        }
+    }
+
+    /// Hands out what the receiver still holds queued, as the input ends.
+    pub fn finish(&mut self, packets: &mut Vec<[u8; PACKET]>) {
+        if let Self::NextGen(receiver) = self {
+            receiver.finish(packets);
         }
     }
 

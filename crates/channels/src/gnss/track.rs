@@ -23,6 +23,7 @@ const LOCKED: f64 = 0.25;
 const LOST_WINDOWS: u8 = 3;
 const DAMPING: f64 = std::f64::consts::FRAC_1_SQRT_2;
 const AMPLITUDE_ALPHA: f32 = 0.01;
+const LANES: usize = 8;
 
 /// Noise bandwidths in hertz while phase lock is open and while it holds.
 #[derive(Clone, Copy)]
@@ -204,20 +205,43 @@ impl Tracker {
         self.prompt = prompt / self.amplitude.max(f32::MIN_POSITIVE);
     }
 
+    /// The carrier turns in lanes a block apart, and each block's chips are looked up before
+    /// they multiply, so all but the look-up runs in vectors.
     fn correlate(&self, samples: &[Complex<f32>], phase: f64, carrier: f64) -> [Complex<f32>; 3] {
         let step = self.chip_step();
-        let turn = Complex::from_polar(1.0f32, (-TAU * self.carrier_hz / RATE) as f32);
-        let mut rotor = Complex::from_polar(1.0f32, -carrier as f32);
-        let mut sums = [Complex::<f32>::default(); 3];
-        for (k, &sample) in samples.iter().enumerate() {
-            let chip = phase + k as f64 * step;
-            let base = sample * rotor;
-            rotor *= turn;
-            sums[0] += base * self.code[(chip + 1.5) as usize];
-            sums[1] += base * self.code[(chip + 1.0) as usize];
-            sums[2] += base * self.code[(chip + 0.5) as usize];
+        let turn = -TAU * self.carrier_hz / RATE;
+        let lane = |k: usize| {
+            let (sin, cos) = (turn * k as f64 - carrier).sin_cos();
+            (cos as f32, sin as f32)
+        };
+        let mut cos: [f32; LANES] = std::array::from_fn(|k| lane(k).0);
+        let mut sin: [f32; LANES] = std::array::from_fn(|k| lane(k).1);
+        let (block_sin, block_cos) = (turn * LANES as f64).sin_cos();
+        let (block_cos, block_sin) = (block_cos as f32, block_sin as f32);
+        let mut sums = [[[0.0f32; LANES]; 2]; 3];
+        for (block, samples) in samples.chunks(LANES).enumerate() {
+            let (mut re, mut im) = ([0.0f32; LANES], [0.0f32; LANES]);
+            for (k, sample) in samples.iter().enumerate() {
+                re[k] = sample.re * cos[k] - sample.im * sin[k];
+                im[k] = sample.re * sin[k] + sample.im * cos[k];
+            }
+            let start = phase + (block * LANES) as f64 * step;
+            let halves: [usize; LANES] =
+                std::array::from_fn(|k| (2.0 * (start + k as f64 * step)) as usize);
+            for (tap, sums) in sums.iter_mut().enumerate() {
+                let chips = halves.map(|half| self.code[((half + 3 - tap) / 2).min(CHIPS + 1)]);
+                for k in 0..LANES {
+                    sums[0][k] += re[k] * chips[k];
+                    sums[1][k] += im[k] * chips[k];
+                }
+            }
+            for k in 0..LANES {
+                let turned = cos[k] * block_cos - sin[k] * block_sin;
+                sin[k] = cos[k] * block_sin + sin[k] * block_cos;
+                cos[k] = turned;
+            }
         }
-        sums
+        sums.map(|[re, im]| Complex::new(re.iter().sum(), im.iter().sum()))
     }
 
     /// Costas PLL with an FLL assist while phase lock is open, both data-insensitive.
@@ -417,6 +441,31 @@ mod tests {
             let period = ((n as f64 - code_start) * periods_per_sample).floor() as i64;
             if (period - lead).div_euclid(MS_PER_BIT as i64) % 2 != 0 {
                 *sample = -*sample;
+            }
+        }
+    }
+
+    #[test]
+    fn the_correlators_match_a_sample_by_sample_sum() {
+        let mut tracker = Tracker::new(found(21, -3_456.7, 11.6), 0);
+        tracker.carrier_phase = 1.3;
+        for (seed, phase) in [0.0, 0.31, 0.4999].into_iter().enumerate() {
+            let count = ((CHIPS as f64 - phase) / tracker.chip_step()).ceil() as usize;
+            let iq = complex_noise(seed as u32 + 1, 0.5, count);
+            let mut want = [Complex::<f64>::default(); 3];
+            for (k, sample) in iq.iter().enumerate() {
+                let chip = phase + k as f64 * tracker.chip_step();
+                let angle = -1.3 - TAU * tracker.carrier_hz / RATE * k as f64;
+                let base =
+                    sdrmm_dsp::math::complex::widen(*sample) * Complex::from_polar(1.0, angle);
+                for (sum, lead) in want.iter_mut().zip([1.5, 1.0, 0.5]) {
+                    *sum += base * f64::from(tracker.code[(chip + lead) as usize]);
+                }
+            }
+            let got = tracker.correlate(&iq, phase, tracker.carrier_phase);
+            for (got, want) in got.into_iter().zip(want) {
+                let error = (sdrmm_dsp::math::complex::widen(got) - want).norm();
+                assert!(error < 2e-3, "{got} is not {want}");
             }
         }
     }

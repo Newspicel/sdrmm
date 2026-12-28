@@ -1027,7 +1027,7 @@ fn deliver(state: &AppState, record: sdrmm_wire::DecodedRecord) {
     };
     state
         .decoded
-        .send(crate::decoded::Decoded::Record(Box::new(routed)))
+        .send(crate::decoded::Decoded::Record(Arc::new(routed)))
         .expect("the sink task listens");
 }
 
@@ -1119,7 +1119,7 @@ async fn a_late_watcher_gets_what_the_sink_holds() {
     let feed = snapshot_of(&mut ws, "map").await;
 
     assert_eq!(feed.entities.len(), 1);
-    assert_eq!(feed.records.len(), 1);
+    assert!(feed.records.is_empty(), "a map lists no records");
 }
 
 #[tokio::test(flavor = "multi_thread")]

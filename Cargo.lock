@@ -11143,6 +11143,7 @@ version = "0.0.0"
 dependencies = [
  "criterion",
  "earshot",
+ "memmap2",
  "num-complex",
  "realfft",
  "rustfft",
@@ -11421,6 +11422,7 @@ dependencies = [
  "libc",
  "local-ip-address",
  "mdns-sd",
+ "memmap2",
  "mime_guess",
  "num-complex",
  "openidconnect",

@@ -10,8 +10,9 @@ import {
   decoderLogQuery,
 } from "../lib/api";
 import { useKindLabel } from "../lib/eventKinds";
+import { refreshKey } from "../lib/refresh";
 import { useSinkFeed } from "../lib/sinks";
-import type { LogGroupKey } from "../lib/types";
+import type { DecodedRecord, LogGroupKey } from "../lib/types";
 import { Input } from "./BaseControls";
 import { ConfirmButton } from "./ConfirmButton";
 import { FIELD_SM, TABLE_CELL, TABLE_HEAD, TABLE_TEXT, tableRow } from "./controls";
@@ -26,12 +27,14 @@ import {
   collectLive,
   DEFAULT_LOG_FILTER,
   droppedNotice,
+  extendTail,
   FLEX_COLUMN,
   isFiltered,
   LIMIT_OPTIONS,
   LOG_COLUMNS,
   type LogFilter,
   type LogRow,
+  liveTail,
   logDownloads,
   type NodeNames,
   nodeNames,
@@ -59,6 +62,21 @@ const SEARCH_DEBOUNCE_MS = 250;
 function newestMs(records: readonly { at: string }[]): number {
   const at = Date.parse(records[0]?.at ?? "");
   return Number.isNaN(at) ? 0 : at;
+}
+
+/** The feed's frames since the face opened. A feed that starts over has the stored page reread. */
+function useLiveTail(feed: readonly DecodedRecord[], cap: number): readonly DecodedRecord[] {
+  const queryClient = useQueryClient();
+  const [tail, setTail] = useState(() => liveTail(feed));
+  if (tail.feed !== feed) {
+    setTail(extendTail(tail, feed, cap));
+  }
+  useEffect(() => {
+    if (tail.gaps > 0) {
+      refreshKey(queryClient, DECODER_LOG_KEY);
+    }
+  }, [tail.gaps, queryClient]);
+  return tail.records;
 }
 
 /** Saves the widths as the state holds them, not as the last render read them. */
@@ -115,10 +133,11 @@ export function DecoderLogPanel({
   const lost = feed.lost;
   const [clearedAt, setClearedAt] = useState(0);
 
+  const live = useLiveTail(feed.records, limit);
   const entries = log.data?.entries;
   const rows = useMemo(
-    () => buildRows(entries ?? [], collectLive(feed.records, filter, clearedAt, undefined, names)),
-    [entries, feed.records, filter, clearedAt, names],
+    () => buildRows(entries ?? [], collectLive(live, filter, clearedAt, names), limit),
+    [entries, live, filter, clearedAt, names, limit],
   );
 
   const clearMut = useMutation({

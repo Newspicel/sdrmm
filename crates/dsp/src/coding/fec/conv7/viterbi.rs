@@ -54,11 +54,14 @@ impl ViterbiK7 {
         self.decisions.clear();
         self.decisions.reserve(steps + 2 * wrap);
         self.trellis.open();
-        for index in 0..steps + 2 * wrap {
-            let at = (index + steps - wrap) % steps * outputs;
-            let word = self.trellis.step(&self.code, &coded[at..at + outputs]);
-            self.decisions.push(word);
-            self.trellis.normalize();
+        let block = &coded[..steps * outputs];
+        for run in [
+            &block[(steps - wrap) * outputs..],
+            block,
+            &block[..wrap * outputs],
+        ] {
+            self.trellis
+                .push_steps(&self.code, run, &mut self.decisions);
         }
         let state = self.trellis.best_state();
         let metric = self.trellis.metrics()[state];

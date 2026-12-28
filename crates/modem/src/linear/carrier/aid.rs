@@ -1,8 +1,7 @@
 use num_complex::Complex;
 use sdrmm_dsp::{LockGate, LoopFilter, fast_arg};
 
-use super::detector::unit_power;
-use crate::constellation::Constellation;
+use super::detector::Stripped;
 
 /// The stripped fit, averaged over a few hundred symbols, that the loop must hold before the
 /// aid lets go, and the fit below which it takes over again.
@@ -29,29 +28,22 @@ impl FrequencyAid {
         }
     }
 
-    /// Reads the lock off the derotated symbol `y` and, while the loop slips, pulls
-    /// `filter` by the turn since the last symbol.
-    pub(super) fn steer(
-        &mut self,
-        filter: &mut LoopFilter,
-        y: Complex<f32>,
-        table: &Constellation,
-    ) {
-        let stripped = unit_power(y, self.order);
-        if stripped.norm_sqr() <= 0.0 {
+    pub(super) const fn order(&self) -> u32 {
+        self.order
+    }
+
+    /// Reads the lock off a derotated symbol stripped to [`Self::order`] and, while the loop
+    /// slips, pulls `filter` by the turn since the last symbol.
+    pub(super) fn steer(&mut self, filter: &mut LoopFilter, stripped: Stripped) {
+        let symbol = stripped.symbol;
+        if symbol.norm_sqr() <= 0.0 {
             return;
         }
-        let reference = table
-            .points()
-            .first()
-            .map_or(Complex::new(1.0, 0.0), |&point| {
-                unit_power(point, self.order)
-            });
-        let locked = self.gate.update((stripped * reference.conj()).re);
-        if let Some(previous) = self.last.replace(stripped)
+        let locked = self.gate.update(stripped.against.re);
+        if let Some(previous) = self.last.replace(symbol)
             && !locked
         {
-            let turn = f64::from(fast_arg(stripped * previous.conj())) / f64::from(self.order);
+            let turn = f64::from(fast_arg(symbol * previous.conj())) / f64::from(self.order);
             filter.pull(self.gain * turn);
         }
     }

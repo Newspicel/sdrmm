@@ -1,10 +1,11 @@
 use std::{
     f64::consts::TAU,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
+    thread::Thread,
     time::Duration,
 };
 
@@ -47,7 +48,7 @@ const PEAK_TO_FLOOR_DB: f32 = 20.0;
 const PILOT_SETTLE_FRACTION: usize = 8;
 const CLIP_LEVEL: f32 = 0.999;
 const CLIPPED_PHASE_SIGMA_DEG: f64 = 2.0;
-const WORKER_PARK: Duration = Duration::from_millis(5);
+const WORKER_PARK: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Thresholds {
@@ -119,6 +120,18 @@ pub(crate) enum WorkerReport {
 pub(crate) struct SyncLink {
     pub(crate) orders: mpsc::Sender<WorkerOrder>,
     pub(crate) reports: mpsc::Receiver<WorkerReport>,
+    pub(crate) worker: Arc<OnceLock<Thread>>,
+}
+
+impl SyncLink {
+    /// Hands the worker an order and wakes it. False when the worker is gone.
+    pub(crate) fn order(&self, order: WorkerOrder) -> bool {
+        let sent = self.orders.send(order).is_ok();
+        if let Some(worker) = self.worker.get() {
+            worker.unpark();
+        }
+        sent
+    }
 }
 
 pub(crate) fn link() -> (
@@ -132,6 +145,7 @@ pub(crate) fn link() -> (
         SyncLink {
             orders: orders_tx,
             reports: reports_rx,
+            worker: Arc::default(),
         },
         orders_rx,
         reports_tx,
@@ -148,6 +162,7 @@ pub(crate) struct WorkerIo {
     pub(crate) stop: Arc<AtomicBool>,
     pub(crate) orders: mpsc::Receiver<WorkerOrder>,
     pub(crate) reports: mpsc::Sender<WorkerReport>,
+    pub(crate) awake: Arc<OnceLock<Thread>>,
 }
 
 /// Starts the sync worker. If it panics, `failed` hears what it said.
@@ -163,6 +178,7 @@ pub(crate) fn spawn_worker(
 }
 
 fn serve(mut io: WorkerIo, stop: &Stop) {
+    let _ = io.awake.set(std::thread::current());
     let mut worker = Worker::new(io.lanes, io.sample_rate);
     let mut held: Option<Box<Solution>> = None;
     while !(io.stop.load(Ordering::Acquire) || stop.requested()) {

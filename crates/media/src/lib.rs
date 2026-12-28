@@ -8,7 +8,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::Duration,
@@ -17,7 +17,9 @@ use std::{
 use ffmpeg_the_third::codec::Id;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use sdrmm_codec::aac::SpecificConfig;
-use sdrmm_decoder::{AUDIO_RATE, ChannelError, ChannelOutputs, VideoPicture, trim::Trim};
+use sdrmm_decoder::{
+    AUDIO_RATE, ChannelError, ChannelOutputs, IDLE_PARK, VideoPicture, Waker, trim::Trim,
+};
 use sdrmm_modem::mpegts::StreamKind;
 
 mod clock;
@@ -25,6 +27,7 @@ mod decoder;
 mod program;
 mod resampler;
 mod stream;
+mod viewing;
 
 pub use program::ProgramPlayer;
 pub use stream::{CLOCK_HZ, TsEncoder};
@@ -39,6 +42,8 @@ const OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 /// Audio buffers on their way back to the worker: more than can be out at once, in the output
 /// ring and held for their time, so a returned one always has room.
 const SPARE_SLOTS: usize = 2 * OUTPUT_SLOTS + 2;
+/// Picture buffers on their way back to the worker. More are freed, as each holds megabytes.
+const PICTURE_SLOTS: usize = 4;
 /// Coded picture chunks held back until they near their decode time: a DVB-T2 HD service sent
 /// 650 ms ahead of its sound peaks at 70.
 const PARKED_SLOTS: usize = 192;
@@ -292,7 +297,12 @@ enum Payload {
     Audio(Vec<f32>),
     Silence(usize),
     Video(VideoPicture),
-    Error { video: bool, message: String },
+    /// A picture nobody watches, counted and not drawn.
+    Unseen,
+    Error {
+        video: bool,
+        message: String,
+    },
 }
 
 struct Output {
@@ -306,7 +316,7 @@ impl Output {
         std::mem::size_of::<Self>()
             + match &self.payload {
                 Payload::Audio(pcm) => pcm.capacity() * 4,
-                Payload::Silence(_) => 0,
+                Payload::Silence(_) | Payload::Unseen => 0,
                 Payload::Video(picture) => picture.rgb.capacity() + picture.luma.capacity(),
                 Payload::Error { message, .. } => message.capacity(),
             }
@@ -345,6 +355,7 @@ impl Open {
         codec: &Codec,
         bytes: &[u8],
         pts: Option<i64>,
+        viewer: &mut Viewer,
         frames: &mut Vec<(Option<i64>, Payload)>,
     ) -> Result<(), String> {
         let state = if codec.video() {
@@ -358,6 +369,12 @@ impl Open {
         let Some((_, decoder)) = state else {
             return Err("Broadcast decoder missing".to_owned());
         };
+        if codec.video() {
+            decoder.watch(viewer.wanted.load(Ordering::Relaxed));
+            while let Ok(rgb) = viewer.pictures.pop() {
+                decoder.lend(rgb);
+            }
+        }
         let result = decoder.push(bytes, pts, frames);
         if let Err(mut message) = result {
             if let Err(error) = decoder.recover() {
@@ -368,6 +385,12 @@ impl Open {
         }
         Ok(())
     }
+}
+
+/// What the DSP thread tells and gives back to the worker for its pictures.
+struct Viewer {
+    wanted: Arc<AtomicBool>,
+    pictures: Consumer<Vec<u8>>,
 }
 
 /// `payload` with its PCM moved into a buffer the DSP thread gave back, so that thread only
@@ -400,6 +423,7 @@ fn run(
     mut input: Consumer<Input>,
     mut output: Producer<Output>,
     mut spares: Consumer<Vec<f32>>,
+    mut viewer: Viewer,
     resident: &AtomicUsize,
 ) {
     let mut epoch = 0;
@@ -413,7 +437,7 @@ fn run(
             Ok(item) => item,
             Err(_) if input.is_abandoned() => return,
             Err(_) => {
-                thread::sleep(Duration::from_millis(1));
+                thread::park_timeout(IDLE_PARK);
                 continue;
             }
         };
@@ -428,7 +452,13 @@ fn run(
             continue;
         };
         let result = open
-            .decode(codec, &item.bytes[..item.length], item.pts, &mut frames)
+            .decode(
+                codec,
+                &item.bytes[..item.length],
+                item.pts,
+                &mut viewer,
+                &mut frames,
+            )
             .map_err(|message| codec.error(message));
         for (pts, payload) in frames.drain(..) {
             if !publish(
@@ -471,6 +501,8 @@ pub struct Media {
     resident: Arc<AtomicUsize>,
     output: Consumer<Output>,
     spares: Producer<Vec<f32>>,
+    pictures: Producer<Vec<u8>>,
+    watched: Arc<AtomicBool>,
     epoch: u64,
     clock: Option<clock::Clock>,
     /// Plays clocked sound at the speed of the clock.
@@ -485,6 +517,8 @@ pub struct Media {
     pub video_error: Option<String>,
     /// Room for the next audio and video error text, so naming one allocates nothing.
     error_room: [String; 2],
+    /// Last, so the worker wakes to an abandoned input.
+    worker: Waker,
 }
 
 /// The longest error text this side writes itself.
@@ -510,17 +544,25 @@ impl Media {
         let (input, incoming) = RingBuffer::new(INPUT_SLOTS);
         let (outgoing, output) = RingBuffer::new(OUTPUT_SLOTS);
         let (spares, returned) = RingBuffer::new(SPARE_SLOTS);
+        let (pictures, drawable) = RingBuffer::new(PICTURE_SLOTS);
+        let watched = Arc::new(AtomicBool::new(true));
+        let viewer = Viewer {
+            wanted: watched.clone(),
+            pictures: drawable,
+        };
         let resident = Arc::new(AtomicUsize::new(0));
         let worker_resident = resident.clone();
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("broadcast-media".to_owned())
-            .spawn(move || run(incoming, outgoing, returned, &worker_resident))
+            .spawn(move || run(incoming, outgoing, returned, viewer, &worker_resident))
             .map_err(|error| ChannelError::InvalidSettings(format!("Media worker: {error}")))?;
         Ok(Self {
             input,
             resident,
             output,
             spares,
+            pictures,
+            watched,
             epoch: 0,
             clock: None,
             trim: None,
@@ -536,6 +578,7 @@ impl Media {
                 String::with_capacity(ERROR_ROOM),
                 String::with_capacity(ERROR_ROOM),
             ],
+            worker: Waker::new(worker.thread().clone()),
         })
     }
 
@@ -631,6 +674,7 @@ impl Media {
         if self.input.slots() == 0 || self.input.push(item).is_err() {
             self.failed(false, "Broadcast media input overflow");
         }
+        self.worker.wake();
     }
 
     fn failed(&mut self, video: bool, error: &str) {
@@ -666,6 +710,7 @@ impl Media {
                 return;
             }
         }
+        self.worker.wake();
     }
 
     /// Queues one unit as [`Self::push`] does, `dts` when it decodes if not at `pts`. Under
@@ -699,6 +744,14 @@ impl Media {
 
     /// Hands the worker the held pictures whose decode time is near.
     fn release(&mut self) {
+        let held = self.parked.len();
+        self.release_due();
+        if self.parked.len() < held {
+            self.worker.wake();
+        }
+    }
+
+    fn release_due(&mut self) {
         while let Some(front) = self.parked.front() {
             if let (Some(clock), Some(at)) = (&mut self.clock, front.decode)
                 && !clock.ready(at, DECODE_LEAD)
@@ -720,6 +773,14 @@ impl Media {
 
     /// Moves what the worker played, once due, into `out`.
     pub fn drain(&mut self, out: &mut ChannelOutputs) {
+        self.watched.store(out.video_wanted(), Ordering::Relaxed);
+        if self.video_frames > 0 {
+            while !self.pictures.is_full()
+                && let Some(picture) = out.take_spare()
+            {
+                self.give_back(picture);
+            }
+        }
         self.release();
         while self.pending.len() < OUTPUT_SLOTS {
             let Ok(item) = self.output.pop() else { break };
@@ -755,9 +816,15 @@ impl Media {
 
     fn discard(&mut self, item: Output) {
         self.resident.fetch_sub(item.bytes(), Ordering::AcqRel);
-        if let Payload::Audio(pcm) = item.payload {
-            self.recycle(pcm);
+        match item.payload {
+            Payload::Audio(pcm) => self.recycle(pcm),
+            Payload::Video(picture) => self.give_back(picture),
+            Payload::Silence(_) | Payload::Unseen | Payload::Error { .. } => {}
         }
+    }
+
+    fn give_back(&mut self, picture: VideoPicture) {
+        let _ = self.pictures.push(picture.rgb);
     }
 
     /// Hands `pcm` back to the worker to refill. The ring has room for every buffer in play, so
@@ -791,9 +858,14 @@ impl Media {
                 out.audio_pcm.resize(out.audio_pcm.len() + frames * 2, 0.0);
             }
             Payload::Video(picture) => {
-                out.frame(picture);
+                if out.video_wanted() {
+                    out.frame(picture);
+                } else {
+                    self.give_back(picture);
+                }
                 self.video_frames = self.video_frames.saturating_add(1);
             }
+            Payload::Unseen => self.video_frames = self.video_frames.saturating_add(1),
             Payload::Error { video, message } => self.failed(video, &message),
         }
     }

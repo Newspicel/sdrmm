@@ -893,6 +893,9 @@
             },
             {
               "direction": "in",
+              "keeps": [
+                "records"
+              ],
               "multi": "many",
               "name": "events",
               "note": "Decodes to answer",
@@ -2325,6 +2328,9 @@
             },
             {
               "direction": "in",
+              "keeps": [
+                "records"
+              ],
               "multi": "many",
               "name": "events",
               "note": "Decodes to answer",

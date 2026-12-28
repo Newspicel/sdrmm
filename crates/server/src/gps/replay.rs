@@ -133,6 +133,9 @@ impl GpsHub {
                 .entry(node.clone())
                 .or_insert_with(|| Replay::load(state, stem));
         }
+        if !replays.is_empty() {
+            self.replaying.notify_one();
+        }
         replays.keys().cloned().collect()
     }
 
@@ -140,13 +143,22 @@ impl GpsHub {
         let hub = Arc::downgrade(self);
         let route = RouteState::from(state);
         let resolved = state.resolved.subscribe();
-        state
-            .supervisor
-            .every("position replay", REPLAY_EVERY, move || {
+        let loaded = hub.clone();
+        state.supervisor.every_while(
+            "position replay",
+            REPLAY_EVERY,
+            self.replaying.clone(),
+            move || {
+                loaded
+                    .upgrade()
+                    .is_some_and(|hub| !locked(&hub.replays).is_empty())
+            },
+            move || {
                 if let Some(hub) = hub.upgrade() {
                     hub.step_replays(&route, &resolved);
                 }
-            });
+            },
+        );
     }
 
     fn step_replays(&self, route: &RouteState, resolved: &watch::Receiver<Arc<Resolved>>) {

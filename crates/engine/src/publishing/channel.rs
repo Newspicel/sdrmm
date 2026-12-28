@@ -7,7 +7,7 @@ use std::{
 };
 
 use num_complex::Complex;
-use sdrmm_decoder::{AUDIO_RATE, ChannelCtx, ChannelOutputs, VideoPicture};
+use sdrmm_decoder::{AUDIO_RATE, Channel, ChannelCtx, ChannelOutputs, VideoPicture};
 use sdrmm_wire::ChannelSettings;
 use tokio::sync::broadcast;
 
@@ -217,7 +217,8 @@ impl ChannelPublisher {
                 maker.poll();
             },
             metrics,
-        )?;
+        )?
+        .in_batches();
         Ok(Self {
             queue,
             wanted,
@@ -227,6 +228,19 @@ impl ChannelPublisher {
 
     pub(crate) fn wanted(&self) -> u8 {
         self.wanted.load(Ordering::Relaxed)
+    }
+
+    /// Swaps `rx` for the spare and wakes the publisher to build the next one.
+    pub(crate) fn take_over(&mut self, rx: &mut Box<dyn Channel>) -> bool {
+        let taken = self.spare.take_over(rx);
+        self.queue.rouse();
+        taken
+    }
+
+    /// Has the publisher build spares at `frequency_hz` from now on.
+    pub(crate) fn tune(&mut self, frequency_hz: f64) {
+        self.spare.tune(frequency_hz);
+        self.queue.rouse();
     }
 }
 

@@ -30,7 +30,10 @@ fn seed(store: &Store) {
 #[test]
 fn decoder_log_insert_and_query_newest_first() {
     let store = Store::open(None).expect("open");
-    assert_eq!(store.insert_decoder_events(&[]).expect("empty"), 0);
+    assert_eq!(
+        store.insert_decoder_events(&loose(vec![])).expect("empty"),
+        0
+    );
     seed(&store);
 
     let (entries, total) = query(&store, &DecoderLogQuery::default());
@@ -690,6 +693,52 @@ fn a_contact_outlives_every_prune_and_goes_with_a_clear() {
     assert_eq!(entries[0].station.as_deref(), Some("W9XYZ"));
     let cleared = store.delete_decoder_log(&DecoderLogQuery::default());
     assert_eq!(cleared.expect("clear"), 1);
+}
+
+#[test]
+fn a_prune_counts_the_ids_a_clear_left_empty() {
+    let store = Store::open(None).expect("open");
+    store
+        .insert_decoder_events(&loose(
+            (0..10)
+                .map(|i| {
+                    let event = if (4..8).contains(&i) {
+                        aprs(&format!("DL{i}ABC-9"), &format!("DL{i}ABC-9>APRS:hi"))
+                    } else {
+                        adsb(&format!("00000{i}"), "X")
+                    };
+                    record(&format!("2026-08-09T12:00:{i:02}Z"), 0, event)
+                })
+                .collect(),
+        ))
+        .expect("insert");
+    let aprs_only = DecoderLogQuery {
+        kind: Some("aprs".to_owned()),
+        ..DecoderLogQuery::default()
+    };
+    assert_eq!(store.delete_decoder_log(&aprs_only).expect("clear"), 4);
+
+    assert_eq!(store.prune_decoder_log(5).expect("prune"), 4);
+    let (entries, _) = query(&store, &DecoderLogQuery::default());
+    let left: Vec<_> = entries.iter().map(|e| e.station.as_deref()).collect();
+    assert_eq!(left, [Some("000009"), Some("000008")]);
+}
+
+#[test]
+fn log_writes_give_the_full_commit_back() {
+    let store = Store::open(None).expect("open");
+    let level = || -> i64 {
+        store
+            .hold()
+            .query_row("PRAGMA synchronous", [], |row| row.get(0))
+            .expect("pragma")
+    };
+    assert_eq!(level(), 2);
+    seed(&store);
+    let refused = record("not a time", 0, adsb("4CA2D4", "RYR9AB"));
+    assert!(store.insert_decoder_events(&loose(vec![refused])).is_err());
+    store.prune_decoder_log(1).expect("prune");
+    assert_eq!(level(), 2);
 }
 
 #[test]

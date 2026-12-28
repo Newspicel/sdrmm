@@ -60,6 +60,7 @@ impl GpsHub {
             return;
         }
         online.insert(phone.to_owned());
+        self.phone_joined.notify_one();
         for node in self.bound_to(phone) {
             let stale = locked(&self.latest).get(&node).is_some_and(|current| {
                 current.fix.is_none()
@@ -135,13 +136,22 @@ impl GpsHub {
     pub(crate) fn spawn_watchdog(self: &Arc<Self>, state: &AppState) {
         let hub = Arc::downgrade(self);
         let route = RouteState::from(state);
-        state
-            .supervisor
-            .every("silent phones", WATCH_EVERY, move || {
+        let joined = hub.clone();
+        state.supervisor.every_while(
+            "silent phones",
+            WATCH_EVERY,
+            self.phone_joined.clone(),
+            move || {
+                joined
+                    .upgrade()
+                    .is_some_and(|hub| !locked(&hub.online).is_empty())
+            },
+            move || {
                 if let Some(hub) = hub.upgrade() {
                     hub.report_silent(&route, Instant::now());
                 }
-            });
+            },
+        );
     }
 
     fn report_silent(&self, route: &RouteState, now: Instant) {

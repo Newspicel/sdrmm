@@ -1,6 +1,12 @@
-use axum::Extension;
+use axum::{
+    Extension,
+    http::{HeaderMap, StatusCode},
+};
 
-use crate::auth::Identity;
+use crate::{
+    auth::Identity,
+    packed::{accepts_gzip, inflate},
+};
 
 use super::{
     AboutResponse, ApiError, AppError, AppState, AuthInfo, BandPlan, BandRegionMatch,
@@ -52,23 +58,46 @@ pub(super) async fn list_band_regions() -> Json<BandRegionsResponse> {
         (status = 404, description = "No such region", body = ApiError),
     ),
 )]
-pub(super) async fn get_band_plan(Path(region): Path<String>) -> Result<Response, AppError> {
-    match crate::bandplan::plan_json(&region) {
-        None => Err(AppError::not_found(format!(
-            "no band plan for region {region}"
-        ))),
-        Some(Err(error)) => Err(AppError::internal(format!(
-            "band plan {region} does not serialize: {error}"
-        ))),
-        Some(Ok(json)) => Ok((
-            [
-                (header::CONTENT_TYPE, "application/json"),
-                (header::CACHE_CONTROL, "private, max-age=3600"),
-            ],
-            json.clone(),
-        )
-            .into_response()),
+pub(super) async fn get_band_plan(
+    Path(region): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let packed = tokio::task::spawn_blocking({
+        let region = region.clone();
+        move || crate::bandplan::served(&region)
+    })
+    .await?
+    .ok_or_else(|| AppError::not_found(format!("no band plan for region {region}")))?;
+    let unread = |error: &std::io::Error| {
+        AppError::internal(format!("band plan {region} does not serialize: {error}"))
+    };
+    let plan = packed.as_ref().map_err(unread)?;
+    let about = [
+        (header::CACHE_CONTROL, "private, max-age=3600"),
+        (header::VARY, "accept-encoding"),
+        (header::ETAG, plan.etag.as_str()),
+    ];
+    if holds(&headers, &plan.etag) {
+        return Ok((StatusCode::NOT_MODIFIED, about).into_response());
     }
+    let json = [(header::CONTENT_TYPE, "application/json")];
+    if accepts_gzip(&headers) {
+        let gzip = [(header::CONTENT_ENCODING, "gzip")];
+        return Ok((about, json, gzip, plan.gzipped.clone()).into_response());
+    }
+    let raw = inflate(&plan.gzipped).map_err(|error| unread(&error))?;
+    Ok((about, json, raw).into_response())
+}
+
+/// Whether the client says it still holds the body `etag` names.
+fn holds(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|tag| tag.trim().trim_start_matches("W/"))
+        .any(|tag| tag == etag || tag == "*")
 }
 
 #[utoipa::path(

@@ -31,6 +31,13 @@ interface Measured {
 interface Layout {
   keys: readonly string[];
   offsets: Float64Array;
+  heights: ReadonlyMap<string, number>;
+}
+
+/** The bodies whose height is watched, so one that grows without a new key is measured again. */
+interface Watched {
+  observer: ResizeObserver;
+  bodies: WeakSet<Element>;
 }
 
 interface Sizer {
@@ -65,18 +72,41 @@ function viewportOf(table: HTMLTableElement, scroller: HTMLElement): Viewport {
   };
 }
 
-/** The height each drawn row has on screen; rows the browser has not laid out are left out. */
-function drawnHeights(table: HTMLTableElement): Map<string, number> {
+/**
+ * The height each drawn row has: a known one as it was last measured, unless `resized` names its
+ * body. Rows the browser has not laid out are left out.
+ */
+function drawnHeights(
+  table: HTMLTableElement,
+  known: ReadonlyMap<string, number>,
+  resized: ReadonlySet<Element>,
+): Map<string, number> {
   const drawn = new Map<string, number>();
-  const scale = scaleOf(table);
+  let scale: number | null = null;
   for (const body of table.tBodies) {
     const key = body.getAttribute("data-row");
-    const px = body.getBoundingClientRect().height / scale;
-    if (key !== null && px > 0) {
+    if (key === null) {
+      continue;
+    }
+    let px = resized.has(body) ? undefined : known.get(key);
+    if (px === undefined) {
+      scale ??= scaleOf(table);
+      px = body.getBoundingClientRect().height / scale;
+    }
+    if (px > 0) {
       drawn.set(key, px);
     }
   }
   return drawn;
+}
+
+function watchBodies(table: HTMLTableElement, watched: Watched): void {
+  for (const body of table.tBodies) {
+    if (body.hasAttribute("data-row") && !watched.bodies.has(body)) {
+      watched.bodies.add(body);
+      watched.observer.observe(body);
+    }
+  }
 }
 
 function settleRange(sizer: Sizer): void {
@@ -90,13 +120,15 @@ function settleRange(sizer: Sizer): void {
   sizer.setRange((range) => (sameRange(range, next) ? range : next));
 }
 
-function settle(sizer: Sizer): void {
+const NONE_RESIZED: ReadonlySet<Element> = new Set();
+
+function settle(sizer: Sizer, resized = NONE_RESIZED): void {
   const table = sizer.table.current;
   const layout = sizer.layout.current;
   if (table === null || layout === null) {
     return;
   }
-  const drawn = drawnHeights(table);
+  const drawn = drawnHeights(table, layout.heights, resized);
   sizer.setMeasured((measured) => {
     const heights = mergeHeights(measured.heights, drawn, layout.keys);
     const shortest = Math.min(...drawn.values());
@@ -134,6 +166,7 @@ function holdAnchor(
 }
 
 function useSettleOnChange(sizer: Sizer): void {
+  const watched = useRef<Watched | null>(null);
   useEffect(() => {
     const scroller = sizer.scroller.current;
     const table = sizer.table.current;
@@ -141,15 +174,26 @@ function useSettleOnChange(sizer: Sizer): void {
       return;
     }
     const onScroll = (): void => settleRange(sizer);
-    const observer = new ResizeObserver(() => settle(sizer));
+    const observer = new ResizeObserver((changes) =>
+      settle(sizer, new Set(changes.map((change) => change.target))),
+    );
+    const held = { observer, bodies: new WeakSet<Element>() };
+    watched.current = held;
     scroller.addEventListener("scroll", onScroll, { passive: true });
     observer.observe(scroller);
     observer.observe(table);
+    watchBodies(table, held);
     return () => {
+      watched.current = null;
       scroller.removeEventListener("scroll", onScroll);
       observer.disconnect();
     };
   }, [sizer]);
+  useEffect(() => {
+    if (sizer.table.current !== null && watched.current !== null) {
+      watchBodies(sizer.table.current, watched.current);
+    }
+  });
 }
 
 /**
@@ -184,11 +228,17 @@ export function WindowedTable({
   const [range, setRange] = useState(() =>
     windowRange(offsets, { top: 0, height: 0 }, OVERSCAN_PX),
   );
-  const [sizer] = useState<Sizer>(() => ({ scroller, table, layout, setMeasured, setRange }));
+  const [sizer] = useState<Sizer>(() => ({
+    scroller,
+    table,
+    layout,
+    setMeasured,
+    setRange,
+  }));
 
   useLayoutEffect(() => {
     const element = scroller.current;
-    const next = { keys, offsets };
+    const next = { keys, offsets, heights: measured.heights };
     if (element !== null && table.current !== null) {
       holdAnchor(element, table.current, layout.current, next, pinned);
     }

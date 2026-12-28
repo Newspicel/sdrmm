@@ -1,15 +1,23 @@
 use std::ptr::NonNull;
 
 use ffmpeg_the_third::{
-    self as av, codec, ffi, frame, software,
+    self as av, codec, ffi, frame,
+    packet::Mut,
+    software,
     util::format::{Pixel, Sample, sample::Type},
 };
 
-use super::{Codec, Payload, resampler::Resampler};
+use super::{
+    Codec, Payload,
+    resampler::Resampler,
+    viewing::{Fate, Viewing},
+};
 use sdrmm_codec::mp2::{FRAME_SAMPLES, Mp2Stream};
 use sdrmm_decoder::{AUDIO_RATE, VideoPicture};
 
 const MAX_VIDEO_THREADS: usize = 4;
+/// Length of a picture whose stream names no rate, on the 90 kHz clock.
+const PICTURE_TICKS: i64 = 3600;
 
 unsafe extern "C" {
     /// `FFmpeg` 9 types the argument as `enum AVCodecID` where earlier releases take an `int`, so
@@ -57,6 +65,20 @@ impl Decoder {
         match self {
             Self::Mp2(audio) => audio.push(bytes, pts, out),
             Self::Av(decoder) => decoder.push(bytes, pts, out),
+        }
+    }
+
+    /// Whether someone watches the pictures. Unwatched, only keyframes are decoded.
+    pub fn watch(&mut self, wanted: bool) {
+        if let Self::Av(decoder) = self {
+            decoder.viewing.wanted = wanted;
+        }
+    }
+
+    /// Takes a buffer to draw a later picture into.
+    pub fn lend(&mut self, rgb: Vec<u8>) {
+        if let Self::Av(decoder) = self {
+            decoder.spares.push(rgb);
         }
     }
 
@@ -129,6 +151,10 @@ pub struct AvDecoder {
     scaler: Option<software::scaling::Context>,
     audio_spec: Option<(Sample, u32, Option<av::ChannelLayoutMask>)>,
     video_spec: Option<(Pixel, u32, u32, u32)>,
+    rgb: frame::Video,
+    spares: Vec<Vec<u8>>,
+    viewing: Viewing,
+    fields: u32,
 }
 
 /// A decoder handed noise complains to stderr about every frame it cannot make sense of, which
@@ -193,6 +219,10 @@ impl AvDecoder {
             scaler: None,
             audio_spec: None,
             video_spec: None,
+            rgb: frame::Video::empty(),
+            spares: Vec::new(),
+            viewing: Viewing::default(),
+            fields: 0,
         }
     }
 
@@ -248,10 +278,19 @@ impl AvDecoder {
                 let mut packet = av::Packet::copy(unsafe {
                     std::slice::from_raw_parts(packet_data, packet_size as usize)
                 });
-                let parsed_pts = unsafe { parser.as_ref().pts };
-                packet.set_pts((parsed_pts != ffi::AV_NOPTS_VALUE).then_some(parsed_pts));
+                let parsed = unsafe { parser.as_ref() };
+                let pts = (parsed.pts != ffi::AV_NOPTS_VALUE).then_some(parsed.pts);
+                packet.set_pts(pts);
+                if self.stream.video() {
+                    self.number(&mut packet, starts_clean(parsed));
+                }
                 self.codec.send_packet(&packet).map_err(|e| e.to_string())?;
                 self.receive(out)?;
+                if self.stream.video() && self.viewing.skipping() && self.ends_picture(parsed) {
+                    let pts = pts.or(self.next_pts);
+                    self.next_pts = pts.map(|pts| pts + self.picture_ticks());
+                    out.push((pts, Payload::Unseen));
+                }
             }
             used += consumed as usize;
         }
@@ -278,13 +317,51 @@ impl AvDecoder {
             }
         }
         if length > 0 {
-            let packet =
+            let mut packet =
                 av::Packet::copy(unsafe { std::slice::from_raw_parts(data, length as usize) });
+            if let Some(parser) = self.parser
+                && self.stream.video()
+            {
+                self.number(&mut packet, starts_clean(unsafe { parser.as_ref() }));
+            }
             self.codec.send_packet(&packet).map_err(|e| e.to_string())?;
             self.receive(out)?;
         }
         self.codec.send_eof().map_err(|e| e.to_string())?;
         self.receive(out)
+    }
+
+    /// Numbers a coded picture. The number is no address: it rides in the packet's opaque
+    /// pointer, which the decoder copies to the picture.
+    fn number(&mut self, packet: &mut av::Packet, keyframe: bool) {
+        let (number, discard) = self.viewing.coded(keyframe);
+        unsafe {
+            (*packet.as_mut_ptr()).opaque = std::ptr::without_provenance_mut(number);
+            if let Some(discard) = discard {
+                (*self.codec.as_mut_ptr()).skip_frame = discard.into();
+            }
+        }
+    }
+
+    /// Whether the packet parsed ends a picture: every one but the first field of two.
+    fn ends_picture(&mut self, parsed: &ffi::AVCodecParserContext) -> bool {
+        let field = [
+            ffi::AVPictureStructure::TOP_FIELD,
+            ffi::AVPictureStructure::BOTTOM_FIELD,
+        ]
+        .contains(&parsed.picture_structure);
+        self.fields = if field { self.fields + 1 } else { 0 };
+        self.fields.is_multiple_of(2)
+    }
+
+    fn picture_ticks(&self) -> i64 {
+        self.codec
+            .frame_rate()
+            .filter(|rate| rate.numerator() > 0 && rate.denominator() > 0)
+            .map_or(PICTURE_TICKS, |rate| {
+                90000 * i64::from(rate.denominator()) / i64::from(rate.numerator())
+            })
+            .max(1)
     }
 
     fn receive(&mut self, out: &mut Vec<(Option<i64>, Payload)>) -> Result<(), String> {
@@ -293,16 +370,18 @@ impl AvDecoder {
                 let mut frame = frame::Video::empty();
                 match self.codec.receive_frame(&mut frame) {
                     Ok(()) => {
-                        let rate = self
-                            .codec
-                            .frame_rate()
-                            .filter(|rate| rate.numerator() > 0 && rate.denominator() > 0);
-                        let duration = rate.map_or(3600, |rate| {
-                            90000 * i64::from(rate.denominator()) / i64::from(rate.numerator())
-                        });
+                        let fate = self.viewing.decoded(number_of(&frame));
+                        if fate == Fate::Counted {
+                            continue;
+                        }
                         let pts = frame.pts().or(self.next_pts);
-                        self.next_pts = pts.map(|pts| pts + duration.max(1));
-                        out.push((pts, Payload::Video(self.picture(&frame)?)));
+                        self.next_pts = pts.map(|pts| pts + self.picture_ticks());
+                        let payload = if fate == Fate::Shown {
+                            Payload::Video(self.picture(&frame)?)
+                        } else {
+                            Payload::Unseen
+                        };
+                        out.push((pts, payload));
                     }
                     Err(av::Error::Eof) => return Ok(()),
                     Err(av::Error::Other { errno })
@@ -398,19 +477,21 @@ impl AvDecoder {
                 )
                 .map_err(|e| e.to_string())?,
             );
+            self.rgb = frame::Video::empty();
             self.video_spec = Some(spec);
         }
         let Some(scaler) = &mut self.scaler else {
             return Err("Video scaler missing".to_owned());
         };
-        let mut rgb_frame = frame::Video::empty();
         scaler
-            .run(frame, &mut rgb_frame)
+            .run(frame, &mut self.rgb)
             .map_err(|e| e.to_string())?;
         let width = spec.3 as usize;
         let height = spec.2 as usize;
-        let mut rgb = Vec::with_capacity(width * height * 3);
-        for row in rgb_frame.data(0).chunks(rgb_frame.stride(0)).take(height) {
+        let mut rgb = self.spares.pop().unwrap_or_default();
+        rgb.clear();
+        rgb.reserve_exact(width * height * 3);
+        for row in self.rgb.data(0).chunks(self.rgb.stride(0)).take(height) {
             rgb.extend_from_slice(&row[..width * 3]);
         }
         Ok(VideoPicture::new(
@@ -420,6 +501,17 @@ impl AvDecoder {
             rgb,
         ))
     }
+}
+
+fn number_of(frame: &frame::Video) -> usize {
+    unsafe { (*frame.as_ptr()).opaque }.addr()
+}
+
+/// Whether decoding can start at the picture parsed. A parser that marks no keyframes, as the
+/// one for MPEG-2, still names the picture type.
+fn starts_clean(parsed: &ffi::AVCodecParserContext) -> bool {
+    parsed.key_frame == 1
+        || (parsed.key_frame < 0 && parsed.pict_type == ffi::AVPictureType::I.0 as i32)
 }
 
 /// Threads a decoder of `medium` runs on. A frame-threaded one hands each picture out a frame
@@ -455,6 +547,7 @@ fn open(codec: av::Codec, extradata: &[u8]) -> Result<codec::decoder::Opened, St
         let raw = context.as_mut_ptr();
         (*raw).thread_count = threads;
         (*raw).thread_type = ffi::FF_THREAD_FRAME | ffi::FF_THREAD_SLICE;
+        (*raw).flags |= ffi::AV_CODEC_FLAG_COPY_OPAQUE as i32;
     }
     context.decoder().open_as(codec).map_err(|e| e.to_string())
 }

@@ -117,13 +117,15 @@ fn benchmark_spectrum_stream() {
         (61_440_000.0, 65_536),
         (245_760_000.0, 262_144),
     ] {
-        let budget = super::spectrum::budget(context.clone(), size).expect("GPU wins");
+        let budget = super::spectrum::budget(context.clone(), size)
+            .expect("timing")
+            .expect("GPU wins");
         let cadence = Cadence::new(rate, size, budget);
         let tuning = Tuning {
             center_hz: 1e9,
             span_hz: rate as f32,
         };
-        let mut stream = Stream::new(context.clone(), size).unwrap();
+        let mut stream = Stream::new(context.clone(), size, rate).unwrap();
         let block = samples(1 << 17, 0x1234567);
         let blocks = (rate / block.len() as f64) as usize;
         let mut frames = 0;

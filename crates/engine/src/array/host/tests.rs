@@ -42,6 +42,7 @@ fn talker_native() -> Native {
         reading: || Some(Reading::new("df", DfReading::reserved())),
         needs: |_| ProcessorNeeds::default(),
         band: |_| None,
+        corrects_share: sdrmm_array::band::FLAT_SHARE,
         tuning: |_| TuningNeed::Any,
         lane_format: no_lane_format,
         execution: |_, _| Execution::Inline,
@@ -63,6 +64,16 @@ pub(crate) fn banded() -> Descriptor {
     Arc::new(Native {
         needs: |_| ProcessorNeeds::TIME,
         band: |_| Some((0.0, 1_000.0)),
+        ..talker_native()
+    })
+}
+
+/// A banded talker that corrects a tenth of the array rate by itself.
+pub(crate) fn trimmed() -> Descriptor {
+    Arc::new(Native {
+        needs: |_| ProcessorNeeds::TIME,
+        band: |_| Some((0.0, 1_000.0)),
+        corrects_share: sdrmm_array::band::TRIMMED_SHARE,
         ..talker_native()
     })
 }

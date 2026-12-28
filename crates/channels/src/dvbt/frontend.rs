@@ -13,18 +13,19 @@ pub enum Frontend {
 }
 
 impl Frontend {
-    pub fn new(params: DvbtParams) -> Result<Self, ChannelError> {
+    /// `beside` runs the error correction on a thread of its own.
+    pub fn new(params: DvbtParams, beside: bool) -> Result<Self, ChannelError> {
         match params.standard {
-            DvbtStandard::DvbT => Receiver::new(params.low_priority)
+            DvbtStandard::DvbT => Receiver::new(params.low_priority, beside)
                 .map(|r| Self::T(Box::new(r)))
                 .map_err(|error| ChannelError::InvalidSettings(error.to_string())),
-            DvbtStandard::DvbT2 => t2::receiver::Receiver::new(params.plp)
+            DvbtStandard::DvbT2 => t2::receiver::Receiver::with_fec(params.plp, beside)
                 .map(|r| Self::T2(Box::new(r)))
                 .map_err(|error| ChannelError::InvalidSettings(error.to_string())),
         }
     }
 
-    pub fn apply(&mut self, params: DvbtParams) -> Result<(), ChannelError> {
+    pub fn apply(&mut self, params: DvbtParams, beside: bool) -> Result<(), ChannelError> {
         match (self, params.standard) {
             (Self::T(r), DvbtStandard::DvbT) => {
                 r.low_priority = params.low_priority;
@@ -35,15 +36,16 @@ impl Frontend {
                 Ok(())
             }
             (this, _) => {
-                *this = Self::new(params)?;
+                *this = Self::new(params, beside)?;
                 Ok(())
             }
         }
     }
 
-    pub fn reset(&mut self) {
+    /// Starts afresh for another signal.
+    pub fn restart(&mut self) {
         match self {
-            Self::T(r) => r.reset(),
+            Self::T(r) => r.restart(),
             Self::T2(r) => r.reset(),
         }
     }
@@ -72,8 +74,9 @@ impl Frontend {
 
     /// Hands out what the receiver still holds queued, as the input ends.
     pub fn finish(&mut self, packets: &mut Vec<[u8; PACKET]>) {
-        if let Self::T2(r) = self {
-            r.finish(packets);
+        match self {
+            Self::T(r) => r.finish(packets),
+            Self::T2(r) => r.finish(packets),
         }
     }
 
@@ -118,7 +121,7 @@ impl Frontend {
                         )
                     }),
                     frames_ok: metrics.packets_ok,
-                    frames_bad: metrics.packets_bad.saturating_add(r.bad_symbols),
+                    frames_bad: metrics.packets_bad.saturating_add(r.bad_symbols()),
                     bit_error_rate: metrics.byte_error_rate(),
                     ..BroadcastStatus::default()
                 }

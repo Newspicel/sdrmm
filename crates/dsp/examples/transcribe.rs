@@ -6,7 +6,7 @@ use std::{error::Error, time::Instant};
 
 use sdrmm_dsp::audio::{
     downmix::mono_mix,
-    speech::{Recogniser, SAMPLE_RATE_HZ, Style, to_model_rate},
+    speech::{Recogniser, SAMPLE_RATE_HZ, Style, Weights, to_model_rate},
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
     };
     let started = Instant::now();
-    let recogniser = Recogniser::load(std::fs::read(model)?)?;
+    let recogniser = Recogniser::load(mapped(model)?)?;
     println!("loaded in {:.2?}", started.elapsed());
     for clip in clips {
         let pcm = wav_pcm(&std::fs::read(clip)?)?;
@@ -41,6 +41,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
     }
     Ok(())
+}
+
+fn mapped(path: &str) -> std::io::Result<Weights> {
+    let file = std::fs::File::open(path)?;
+    Ok(Weights::new(unsafe { memmap2::Mmap::map(&file) }?))
 }
 
 /// The value after `name`, taken out of `args`.

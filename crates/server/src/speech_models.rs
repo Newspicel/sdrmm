@@ -1,16 +1,18 @@
-//! Speech models: downloaded once into the data directory, loaded on first use and kept.
+//! Speech models: downloaded once into the data directory, mapped on first use and kept while a
+//! Transcriber names them.
 
 mod download;
 
 use std::{
-    collections::HashMap,
-    path::PathBuf,
+    collections::{HashMap, HashSet},
+    fs::File,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock},
     time::Duration,
 };
 
 use reqwest::Client;
-use sdrmm_dsp::audio::speech::Recogniser;
+use sdrmm_dsp::audio::speech::{Recogniser, Weights};
 use sdrmm_wire::{ModelState, SpeechModel, SpeechModelStatus};
 
 use crate::supervise;
@@ -139,10 +141,15 @@ impl SpeechModels {
             .path(model)
             .filter(|path| path.is_file())
             .ok_or_else(|| format!("{} is not downloaded", model.label()))?;
-        let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        let recogniser = Arc::new(Recogniser::load(bytes).map_err(|error| error.to_string())?);
+        let weights = map(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let recogniser = Arc::new(Recogniser::load(weights).map_err(|error| error.to_string())?);
         locked(&self.loaded).insert(model, Arc::clone(&recogniser));
         Ok(recogniser)
+    }
+
+    /// Lets go of every loaded model not `named`. A clip being read keeps its own hold.
+    pub(crate) fn keep_only(&self, named: &HashSet<SpeechModel>) {
+        locked(&self.loaded).retain(|model, _| named.contains(model));
     }
 
     async fn fetch(&self, model: SpeechModel) -> Result<(), String> {
@@ -177,9 +184,35 @@ impl SpeechModels {
     }
 }
 
+/// Maps a model file, so its weights are pages the system can drop and read again when memory
+/// runs short, not heap.
+///
+/// SAFETY: a model is checked and renamed into place whole, and nothing here writes it after.
+fn map(path: &Path) -> std::io::Result<Weights> {
+    let file = File::open(path)?;
+    let mapping = unsafe { memmap2::Mmap::map(&file) }?;
+    Ok(Weights::new(mapping))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TINY: &[u8] = include_bytes!("../../dsp/src/audio/speech/fixtures/tiny.sdrmmnn");
+
+    #[test]
+    fn a_model_no_transcriber_names_is_let_go() {
+        let models = SpeechModels::default();
+        let dir = tempfile::tempdir().unwrap();
+        models.set_dir(dir.path().to_path_buf());
+        let model = SpeechModel::ParakeetTdtV3;
+        std::fs::write(models.path(model).unwrap(), TINY).unwrap();
+        let loaded = models.load(model).map_err(drop).unwrap();
+        models.keep_only(&HashSet::from([model]));
+        assert_eq!(Arc::strong_count(&loaded), 2);
+        models.keep_only(&HashSet::new());
+        assert_eq!(Arc::strong_count(&loaded), 1);
+    }
 
     #[test]
     fn every_model_starts_missing_without_a_data_directory() {

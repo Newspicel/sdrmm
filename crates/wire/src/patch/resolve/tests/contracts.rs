@@ -358,9 +358,12 @@ fn outputs_know_what_their_sinks_keep() {
     assert!(refused.is_empty());
     assert_eq!(
         kept(&patch, "voice", "events"),
-        [Keeps::History, Keeps::Clips]
+        [Keeps::History, Keeps::Records, Keeps::Clips]
     );
-    assert_eq!(kept(&patch, "pager", "events"), [Keeps::History]);
+    assert_eq!(
+        kept(&patch, "pager", "events"),
+        [Keeps::History, Keeps::Records]
+    );
     assert_eq!(kept(&patch, "tv", "video"), [Keeps::Pictures]);
     assert!(patch.takes_kept("log", "events", Keeps::Clips));
     assert!(!patch.takes_kept("log", "events", Keeps::Pictures));
@@ -378,7 +381,10 @@ fn a_filter_that_drops_calls_keeps_no_clips() {
     };
     let (patch, refused) = draft(&graph);
     assert!(refused.is_empty());
-    assert_eq!(kept(&patch, "voice", "events"), [Keeps::History]);
+    assert_eq!(
+        kept(&patch, "voice", "events"),
+        [Keeps::History, Keeps::Records]
+    );
 }
 
 #[test]

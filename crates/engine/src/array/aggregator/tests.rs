@@ -1,6 +1,6 @@
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -24,11 +24,12 @@ use super::*;
 use crate::array::{
     CommandQueue, LiveFrame,
     capture::{CaptureKind, CaptureRequest, CaptureStart, SolveSummary},
+    correct::{StageWorker, correction_stage, spawn_stage},
     host::{
-        ProcessorHost,
+        ProcessorHost, ProcessorStats,
         tests::{
             Heard, Talk, Talker, Taps, banded, deep_laned, frame, plan, talker_descriptor,
-            talker_host, taps, wide,
+            talker_host, taps, trimmed, wide,
         },
     },
     tap::{TapPort, TapWriter},
@@ -48,7 +49,7 @@ struct Rig {
     frame: LiveFrame,
     index: u64,
     taps: Taps,
-    _stage: Option<sdrmm_device::Supervised>,
+    stage: Option<Supervised>,
 }
 
 fn rig(lanes: usize, frame: LiveFrame) -> Rig {
@@ -56,6 +57,16 @@ fn rig(lanes: usize, frame: LiveFrame) -> Rig {
 }
 
 fn rig_with(lanes: usize, frame: LiveFrame, staged: bool) -> Rig {
+    let (mut rig, worker) = rig_before_stage(lanes, frame);
+    if staged {
+        rig.start_stage(worker);
+    } else {
+        rig.aggregator.stage = None;
+    }
+    rig
+}
+
+fn rig_before_stage(lanes: usize, frame: LiveFrame) -> (Rig, StageWorker) {
     let (queue, commands) = CommandQueue::new();
     let board = Arc::new(StatusBoard::new(lanes));
     let wiring = wire(lanes, frame.sample_rate, Arc::new(AtomicBool::new(false))).expect("wire");
@@ -68,19 +79,8 @@ fn rig_with(lanes: usize, frame: LiveFrame, staged: bool) -> Rig {
         ports.push(port);
         writers.push(writer);
     }
-    let (stage, handle) = if staged {
-        let (stage, worker) = crate::array::correct::correction_stage(
-            lanes,
-            Arc::default(),
-            Arc::new(std::sync::OnceLock::new()),
-        );
-        let handle =
-            crate::array::correct::spawn_stage("sdrmm-test-stage".to_owned(), worker, |_| {})
-                .expect("a stage");
-        (Some(stage), Some(handle))
-    } else {
-        (None, None)
-    };
+    let (stage, stage_worker) =
+        correction_stage(lanes, Arc::default(), Arc::new(std::sync::OnceLock::new()));
     let aggregator = Aggregator::new(
         feeds,
         Box::new(frame.clone()),
@@ -88,9 +88,9 @@ fn rig_with(lanes: usize, frame: LiveFrame, staged: bool) -> Rig {
         commands,
         wiring.aggregator,
         None,
-        stage,
+        Some(stage),
     );
-    Rig {
+    let rig = Rig {
         _ports: ports,
         writers,
         aggregator,
@@ -101,11 +101,59 @@ fn rig_with(lanes: usize, frame: LiveFrame, staged: bool) -> Rig {
         frame,
         index: 0,
         taps: taps(3),
-        _stage: handle,
-    }
+        stage: None,
+    };
+    (rig, stage_worker)
 }
 
 impl Rig {
+    fn start_stage(&mut self, worker: StageWorker) {
+        let stage = spawn_stage("sdrmm-test-stage".to_owned(), worker, |_| {}).expect("a stage");
+        self.stage = Some(stage);
+    }
+
+    fn batched(
+        &mut self,
+        node: &str,
+        descriptor: sdrmm_array::Descriptor,
+        pause: Arc<Mutex<()>>,
+    ) -> (Consumer<Heard>, Arc<ProcessorStats>) {
+        let (talker, log) = Talker::paused(Talk::default(), pause);
+        let host = ProcessorHost::batched(
+            plan(
+                node,
+                Params::new(DfParams::default()),
+                &self.taps.sinks,
+                self.frame.lanes(),
+            ),
+            &self.frame,
+            descriptor,
+            talker,
+            HOST_BLOCK,
+        )
+        .expect("host");
+        let stats = host.stats().clone();
+        self.send(Command::ReplaceHost { host });
+        (log, stats)
+    }
+
+    /// Feeds blocks at once, stepping between them as a live aggregator would.
+    fn feed(&mut self, blocks: usize) {
+        for _ in 0..blocks {
+            self.noise(BLOCK);
+            self.settle();
+        }
+    }
+
+    fn settle_until(&mut self, what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            self.settle();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn write(&mut self, len: usize, sample: impl Fn(usize, u64) -> Complex<f32>) {
         for (lane, writer) in self.writers.iter_mut().enumerate() {
             let block: Vec<Complex<f32>> = (0..len as u64)
@@ -382,12 +430,16 @@ fn a_band_wide_against_the_rate_takes_the_corrector() {
     let taps = taps(0);
     let mut slow = frame(2);
     slow.sample_rate = RATE / 4.0;
-    for (rated, corrects) in [(frame(2), false), (slow, true)] {
+    for (rated, descriptor, corrects) in [
+        (frame(2), banded(), false),
+        (slow.clone(), banded(), true),
+        (slow, trimmed(), false),
+    ] {
         let (talker, _log) = Talker::new(Talk::default());
         let host = ProcessorHost::with_processor(
             plan("band", Params::new(DfParams::default()), &taps.sinks, 2),
             &rated,
-            banded(),
+            descriptor,
             talker,
         )
         .expect("host");
@@ -1567,4 +1619,77 @@ fn an_array_take_keeps_the_sample_its_lanes_shifted_at() {
         })
         .collect();
     assert_eq!(captures, [(0, 100e6), (at, 102e6)]);
+}
+
+fn fast_frame() -> LiveFrame {
+    LiveFrame {
+        sample_rate: 2_400_000.0,
+        ..frame(2)
+    }
+}
+
+/// About 100 ms of blocks at the fast rate: more than every queue behind the rings holds.
+const STALL_BLOCKS: usize = 15;
+
+#[test]
+fn a_short_stall_of_a_batch_worker_waits_in_the_rings() {
+    for descriptor in [talker_descriptor(), wide()] {
+        let mut rig = rig_with(2, fast_frame(), true);
+        rig.board.set_sync(SyncState::Locked);
+        let pause = Arc::new(Mutex::new(()));
+        let (mut log, stats) = rig.batched("df", descriptor, pause.clone());
+        let held = pause.lock().unwrap_or_else(PoisonError::into_inner);
+        rig.feed(STALL_BLOCKS);
+        drop(held);
+        let mut heard = 0;
+        rig.settle_until("the held samples", || {
+            heard += drain(&mut log).iter().map(|block| block.len).sum::<usize>();
+            heard > (STALL_BLOCKS - 2) * BLOCK
+        });
+        assert_eq!(stats.dropped_samples.load(Ordering::Relaxed), 0);
+        assert_eq!(rig.status().dropped_samples, 0);
+    }
+}
+
+#[test]
+fn a_short_stall_of_the_correction_stage_waits_in_the_rings() {
+    let (mut rig, worker) = rig_before_stage(2, fast_frame());
+    rig.board.set_sync(SyncState::Locked);
+    let mut log = rig.talker("wide", Talk::default(), wide());
+    rig.feed(STALL_BLOCKS);
+    rig.start_stage(worker);
+    let mut heard = 0;
+    rig.settle_until("the held samples", || {
+        heard += drain(&mut log).iter().map(|block| block.len).sum::<usize>();
+        heard > (STALL_BLOCKS - 1) * BLOCK
+    });
+    assert_eq!(rig.status().dropped_samples, 0);
+}
+
+#[test]
+fn a_stuck_processor_drops_its_own_samples_and_no_one_elses() {
+    let mut rig = rig_with(2, fast_frame(), true);
+    rig.board.set_sync(SyncState::Locked);
+    let pause = Arc::new(Mutex::new(()));
+    let (_stuck_log, stuck) = rig.batched("stuck", wide(), pause.clone());
+    let mut log = rig.talker("free", Talk::default(), wide());
+    let held = pause.lock().unwrap_or_else(PoisonError::into_inner);
+    let ring_blocks = crate::array::tap::tap_capacity(2_400_000.0) / BLOCK;
+    let blocks = 2 * ring_blocks;
+    for _ in 0..blocks {
+        rig.noise(BLOCK);
+        rig.settle();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut heard = 0;
+    let floor = (blocks - ring_blocks / 2 - 3) * BLOCK;
+    rig.settle_until("the free processor", || {
+        heard += drain(&mut log).iter().map(|block| block.len).sum::<usize>();
+        heard >= floor
+    });
+    assert!(stuck.dropped_samples.load(Ordering::Relaxed) > 0);
+    let status = rig.status();
+    assert_eq!(status.dropped_samples, 0);
+    assert!(status.lanes.iter().all(|lane| lane.gap_samples == 0));
+    drop(held);
 }

@@ -436,7 +436,8 @@ pub(crate) async fn run(watch: CallWatch) {
                 Ok(ServerEvent::StateChanged {
                     scope: StateScope::All | StateScope::DeviceSet(_) | StateScope::Workspaces,
                 }) => rebind = true,
-                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Ok(_) => {}
+                Err(RecvError::Lagged(_)) => rebind = true,
                 Err(RecvError::Closed) => break,
             },
             changed = resolved.changed() => match changed {
@@ -454,7 +455,7 @@ pub(crate) async fn run(watch: CallWatch) {
                 rebind = true;
                 calls.expire();
             }
-            _ = idle_tick.tick() => tracker.expire_idle(),
+            _ = idle_tick.tick(), if tracker.open() => tracker.expire_idle(),
         }
     }
     drop(audio_tasks);

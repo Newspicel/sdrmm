@@ -157,7 +157,8 @@ pub struct Receiver {
 }
 
 impl Receiver {
-    pub fn new(plp: Option<u8>) -> Result<Self, DecodeError> {
+    /// `beside` runs the error correction on a thread of its own.
+    pub fn new(plp: Option<u8>, beside: bool) -> Result<Self, DecodeError> {
         let size = |fft: FftSize| Size {
             transform: Transform::forward(fft.points()),
             interleaver: FrequencyInterleaver::new(fft),
@@ -176,7 +177,7 @@ impl Receiver {
             first_symbol: PreambleLayout::reserved(),
             preamble: PreambleLayout::reserved(),
             plan: Plan::new(),
-            plp: PlpPath::new(plp)?,
+            plp: PlpPath::new(plp, beside)?,
             state: State::Search,
             locked: false,
             frames: 0,
@@ -198,6 +199,18 @@ impl Receiver {
         self.locked = false;
     }
 
+    /// Resets for another signal, dropping what the last one still had in decoding.
+    pub fn restart(&mut self) {
+        self.reset();
+        self.plp.restart();
+    }
+
+    /// Hands out what is still in decoding, as the input ends.
+    pub fn finish(&mut self, packets: &mut Vec<[u8; PACKET]>) {
+        self.plp.finish();
+        self.plp.drain(packets);
+    }
+
     #[must_use]
     pub const fn locked(&self) -> bool {
         self.locked
@@ -209,6 +222,7 @@ impl Receiver {
             self.reset();
             return;
         }
+        self.plp.drain(packets);
         let mut rest = iq;
         while !rest.is_empty() {
             let taken = self.stream.extend(rest);

@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use num_complex::Complex;
 use sdrmm_dsp::array::manifold::{Direction, Geometry, Vec3};
+use sdrmm_dsp::radar::batch::BatchShape;
 use sdrmm_dsp::scene::{ArrayScene, SceneEcho, SceneSignal, SceneSource};
 use sdrmm_wire::radar::MAX_RADAR_TRACKS;
 use sdrmm_wire::{ArrayGeometry, ArrayTuningMode, Coherence, Winding};
@@ -1205,4 +1206,88 @@ fn a_job_still_in_use_goes_back_to_the_pool() {
     assert!(Arc::ptr_eq(&pool.free[0], &busy));
     drop(busy);
     assert!(Arc::get_mut(&mut pool.free[0]).is_some());
+}
+
+#[test]
+fn gathering_in_tiles_equals_gathering_gate_by_gate() {
+    let mut rng = Rng::new(17);
+    for (batches, gates, lanes) in [(64, 37, 3), (50, 16, 1), (33, 5, 2)] {
+        let shape = BatchShape::new(batches, 64, gates, 0, 0, lanes).expect("shape");
+        let split = batches / 3;
+        let shards = [0..split, split..batches].map(|part| {
+            let mut shard = SpectraShard::new(&shape, part);
+            for value in &mut shard.gates {
+                *value = C32::new(rng.uniform() as f32, rng.uniform() as f32);
+            }
+            shard
+        });
+        for picked in [0..gates, 2..gates - 1] {
+            let width = picked.len();
+            let mut got = vec![C32::default(); lanes * width * batches];
+            gather_stage(&[&shards[0], &shards[1]], &shape, picked.clone(), &mut got)
+                .expect("gathered");
+            for (at, value) in got.iter().enumerate() {
+                let (line, batch) = (at / batches, at % batches);
+                let (lane, gate) = (line / width, picked.start + line % width);
+                let shard = &shards[usize::from(batch >= split)];
+                let local = batch - shard.first_batch;
+                let want = shard.gates[(lane * shard.batches + local) * gates + gate];
+                assert_eq!(*value, want, "lane {lane} gate {gate} batch {batch}");
+            }
+        }
+    }
+}
+
+/// A CAF that answers with a cube of its own.
+struct Canned(Vec<C32>);
+
+impl CafBackend for Canned {
+    fn run(&mut self, _: &CpiJob, out: &mut CubeOut) -> Result<(), CafError> {
+        out.cube.copy_from_slice(&self.0);
+        Ok(())
+    }
+
+    fn gpu(&self) -> bool {
+        false
+    }
+
+    fn threads(&self) -> u32 {
+        0
+    }
+}
+
+#[test]
+fn combining_in_strips_sums_every_lane_of_a_cell_in_order() {
+    let plan = plan(&kraken_ctx(CENTER_HZ), &PassiveRadarParams::default()).expect("plan");
+    let shape = plan.shape;
+    assert_ne!(shape.gates % 16, 0, "the last strip is a short one");
+    let cells = shape.gates * shape.batches;
+    let mut rng = Rng::new(23);
+    let cube: Vec<C32> = (0..shape.lanes * cells)
+        .map(|_| C32::new(rng.uniform() as f32 - 0.5, rng.uniform() as f32 - 0.5))
+        .collect();
+    let mut stage = CpiStage::new(&plan, Box::new(Canned(cube.clone()))).expect("stage");
+    let mut pod = RadarPod::new(&plan);
+    let job = CpiJob::new(shape.lanes + 1, shape.window());
+    assert!(stage.run(&job, &mut pod).failed.is_none());
+    let noise = stage.lane_noise();
+    for (row, gate) in [
+        (0, 0),
+        (1, 15),
+        (1, 16),
+        (shape.batches - 1, shape.gates - 1),
+    ]
+    .into_iter()
+    .chain((0..200).map(|at| (at * 7 % shape.batches, at * 5 % shape.gates)))
+    {
+        let want = (0..shape.lanes).fold(0.0f32, |sum, lane| {
+            let value = cube[(lane * shape.gates + gate) * shape.batches + row];
+            sum + value.norm_sqr() * (1.0 / shape.lanes as f32 / noise[lane])
+        });
+        assert_eq!(
+            stage.power()[row * shape.gates + gate],
+            want,
+            "{row} {gate}"
+        );
+    }
 }

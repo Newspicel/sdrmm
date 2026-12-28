@@ -250,7 +250,8 @@ fn the_correction_stage_matches_inline_correction() {
     for block in 0..4usize {
         let span = block * ALIGN_BLOCK..(block + 1) * ALIGN_BLOCK;
         let raw = [&source[span.clone()], &lane[span]];
-        let index = (block * ALIGN_BLOCK) as u64;
+        let jump = if block < 2 { 0 } else { 7_000 };
+        let index = (block * ALIGN_BLOCK + jump) as u64;
         inline.push(&raw, index);
         let first = inline.with_corrected(|lanes, first| {
             for (out, lane) in expected.iter_mut().zip(lanes) {

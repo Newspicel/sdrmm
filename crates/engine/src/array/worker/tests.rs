@@ -783,7 +783,7 @@ fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> T {
             return found;
         }
         assert!(Instant::now() < deadline, "the worker never answered");
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -808,6 +808,7 @@ fn the_worker_thread_answers_jobs_and_returns_buffers() {
             stop: stop.clone(),
             orders,
             reports,
+            awake: link.worker.clone(),
         },
         |_| {},
     )
@@ -835,6 +836,18 @@ fn the_worker_thread_answers_jobs_and_returns_buffers() {
     ));
     let returned = std::iter::from_fn(|| buffers_rx.pop().ok()).count();
     assert_eq!(returned, 2);
+    std::thread::sleep(Duration::from_millis(5));
+    let asked = Instant::now();
+    let mut answers = 0;
+    while answers < 10 {
+        assert!(link.order(warm_order(false)));
+        wait_for(|| solutions_rx.pop().ok());
+        answers += 1;
+    }
+    assert!(
+        asked.elapsed() < 5 * WORKER_PARK,
+        "an order wakes the parked worker"
+    );
     stop.store(true, Ordering::Release);
     handle.thread().expect("a running worker").unpark();
     handle.join();

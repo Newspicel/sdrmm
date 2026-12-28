@@ -1,4 +1,4 @@
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use num_complex::Complex;
@@ -10,6 +10,8 @@ const BLOCK_RATE_HZ: f64 = 160_000.0;
 const FREQ_LIMIT: f64 = 0.45;
 const FLL_GAIN: f64 = 0.1;
 const LOCK: LockGate = LockGate::new(1.0 / 64.0, 0.8, 0.5);
+/// Phasors turned side by side, so none waits for the one before it.
+const LANES: usize = 4;
 
 /// Holds the residual carrier of a phase-modulated downlink at zero phase. The split-phase
 /// data has no power near the carrier, so each block's mean is the carrier alone: its angle
@@ -22,6 +24,7 @@ pub struct ResidualCarrier {
     previous: Complex<f32>,
     phase: f32,
     step: f32,
+    turns: Turns,
     lock: LockGate,
     sample_rate: f64,
 }
@@ -39,6 +42,7 @@ impl ResidualCarrier {
             previous: Complex::default(),
             phase: 0.0,
             step: 0.0,
+            turns: Turns::new(0.0, 0.0),
             lock: LOCK,
             sample_rate,
         }
@@ -51,6 +55,7 @@ impl ResidualCarrier {
         self.previous = Complex::default();
         self.phase = 0.0;
         self.step = 0.0;
+        self.turns = Turns::new(0.0, 0.0);
         self.lock.reset();
     }
 
@@ -67,18 +72,14 @@ impl ResidualCarrier {
 
     /// `sample` turned so the carrier lies on the positive real axis.
     pub fn derotate(&mut self, sample: Complex<f32>) -> Complex<f32> {
-        let (sin, cos) = self.phase.sin_cos();
-        let turned = sample * Complex::new(cos, -sin);
-        self.phase += self.step;
-        if self.phase >= PI {
-            self.phase -= TAU;
-        } else if self.phase < -PI {
-            self.phase += TAU;
-        }
+        let turned = sample * self.turns.next(self.filled);
         self.sum += turned;
         self.filled += 1;
         if self.filled == self.block {
+            let turned = self.phase + self.step * self.block as f32;
+            self.phase = turned - TAU * (turned / TAU).round();
             self.update();
+            self.turns = Turns::new(self.phase, self.step);
         }
         turned
     }
@@ -99,5 +100,54 @@ impl ResidualCarrier {
         self.previous = mean;
         let per_block = self.filter.advance(f64::from(error));
         self.step = (per_block / self.block as f64) as f32;
+    }
+}
+
+/// The phasors that undo a phase advancing by a constant step, for one block at a time: each
+/// starts again from the exact phase, so none drifts.
+struct Turns {
+    lanes: [Complex<f32>; LANES],
+    stride: Complex<f32>,
+}
+
+impl Turns {
+    fn new(phase: f32, step: f32) -> Self {
+        let undo = |phase: f32| {
+            let (sin, cos) = phase.sin_cos();
+            Complex::new(cos, -sin)
+        };
+        let (first, one) = (undo(phase), undo(step));
+        let two = one * one;
+        Self {
+            lanes: [first, first * one, first * two, first * two * one],
+            stride: two * two,
+        }
+    }
+
+    /// The phasor of sample `at` of the block, which are taken in order.
+    fn next(&mut self, at: usize) -> Complex<f32> {
+        let lane = &mut self.lanes[at % LANES];
+        let turn = *lane;
+        *lane *= self.stride;
+        turn
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_turns_of_a_block_follow_the_exact_phase() {
+        for (phase, step) in [(0.0, 0.0), (2.1, 0.03), (-3.0, -1.4), (0.4, 2.8)] {
+            let mut turns = Turns::new(phase, step);
+            for at in 0..128 {
+                let exact = f64::from(phase) + f64::from(step) * at as f64;
+                let got = turns.next(at);
+                let error = f64::from(got.re) - exact.cos();
+                let quadrature = f64::from(got.im) + exact.sin();
+                assert!(error.hypot(quadrature) < 2e-5, "{phase} {step} at {at}");
+            }
+        }
     }
 }

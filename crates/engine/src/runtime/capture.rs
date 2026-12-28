@@ -136,6 +136,7 @@ impl Lane {
             self.waker.clone(),
         );
         let spectrum_size = plan.size();
+        let spectrum_metrics = self.spectrum_metrics.clone();
         let publisher = SpectrumPublisher::with_metrics(
             self.spectrum_tx.clone(),
             plan.size(),
@@ -161,6 +162,7 @@ impl Lane {
                     waker,
                     max_age,
                     spectrum_size,
+                    spectrum_metrics,
                 };
                 shared.waker.adopt_current();
                 dsp_loop(
@@ -273,6 +275,7 @@ impl CaptureRuntime {
                     channel: None,
                     stage,
                     health: metrics.snapshot(),
+                    eased: metrics.eased(),
                 })
             })
             .collect()

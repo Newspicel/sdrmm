@@ -139,6 +139,11 @@ pub fn residual_stage(
     Ok(())
 }
 
+/// Gates and batches moved per tile, small enough that a tile of both sides stays in the
+/// first-level cache.
+const TILE: usize = 16;
+
+/// Turns the shards' rows of gates into one Doppler line per gate, tile by tile.
 pub fn gather_stage(
     shards: &[&SpectraShard],
     shape: &BatchShape,
@@ -154,12 +159,22 @@ pub fn gather_stage(
             return Err(CafError::Shape);
         }
         for lane in 0..lanes {
-            for local in 0..shard.batches {
-                let batch = shard.first_batch + local;
-                let row = (lane * shard.batches + local) * shape.gates;
-                let source = &shard.gates[row + gates.start..row + gates.end];
-                for (offset, value) in source.iter().enumerate() {
-                    series[(lane * width + offset) * batches + batch] = *value;
+            let rows = &shard.gates[lane * shard.batches * shape.gates..];
+            let lines = &mut series[lane * width * batches..(lane + 1) * width * batches];
+            for near in (0..width).step_by(TILE) {
+                let far = (near + TILE).min(width);
+                for early in (0..shard.batches).step_by(TILE) {
+                    let late = (early + TILE).min(shard.batches);
+                    for offset in near..far {
+                        let line = offset * batches + shard.first_batch;
+                        let source = rows[early * shape.gates + gates.start + offset..]
+                            .iter()
+                            .step_by(shape.gates);
+                        for (slot, value) in lines[line + early..line + late].iter_mut().zip(source)
+                        {
+                            *slot = *value;
+                        }
+                    }
                 }
             }
         }

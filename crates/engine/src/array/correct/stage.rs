@@ -19,7 +19,7 @@ use crate::{
 };
 
 pub(crate) const STAGE_JOBS: usize = 4;
-const IDLE: Duration = Duration::from_millis(2);
+const IDLE: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Label {
@@ -39,6 +39,7 @@ pub(crate) struct StageJob {
     load: bool,
     spectra: Box<CorrectionSet>,
     out: Vec<Vec<Complex<f32>>>,
+    lead: usize,
     ready: usize,
     first_index: u64,
     transient: usize,
@@ -59,6 +60,7 @@ impl StageJob {
             out: (0..lanes)
                 .map(|_| Vec::with_capacity(ALIGN_BLOCK + CORR_FFT))
                 .collect(),
+            lead: 0,
             ready: 0,
             first_index: 0,
             transient: 0,
@@ -85,7 +87,7 @@ impl StageJob {
     pub(crate) fn with_lanes<R>(&self, f: impl FnOnce(&[&[Complex<f32>]]) -> R) -> R {
         let mut view: [&[Complex<f32>]; MAX_LANES] = [&[]; MAX_LANES];
         for (slot, lane) in view.iter_mut().zip(&self.out) {
-            *slot = &lane[..self.ready.min(lane.len())];
+            *slot = &lane[self.lead..self.lead + self.ready];
         }
         f(&view[..self.out.len()])
     }
@@ -114,15 +116,9 @@ impl StageJob {
         corrector.push(&view[..self.raw.len()], self.index);
         self.first_index = corrector.first_index();
         self.transient = corrector.transient();
-        let out = &mut self.out;
-        self.ready = corrector.with_corrected(|lanes, _| {
-            for (target, lane) in out.iter_mut().zip(lanes) {
-                target.clear();
-                target.extend_from_slice(lane);
-            }
-            lanes.first().map_or(0, |lane| lane.len())
-        });
-        corrector.consume();
+        self.lead = corrector.lead();
+        self.ready = corrector.ready() - self.lead;
+        corrector.hand_over(&mut self.out);
     }
 }
 
@@ -174,6 +170,15 @@ impl CorrectionStage {
                 false
             }
         }
+    }
+
+    pub(crate) fn room(&self) -> bool {
+        self.idle.iter().any(Option::is_some)
+    }
+
+    /// Samples the next finished job holds, when there is one.
+    pub(crate) fn next_ready(&self) -> Option<usize> {
+        self.from_worker.peek().ok().map(|job| job.ready())
     }
 
     pub(crate) fn finished(&mut self) -> Option<Box<StageJob>> {

@@ -1,6 +1,8 @@
 use super::POWER_EPSILON;
 use crate::math::fastmath::{fast_db_to_power, fast_power_db};
 
+const LANES: usize = 4;
+
 /// Shrinks a dB spectrum to `out.len()` bins. A group holding a signal keeps its peak so a
 /// carrier survives; a group of noise keeps its mean power so the floor stays where it was.
 pub fn decimate_signal(db: &[f32], signal_db: f32, out: &mut [f32]) {
@@ -25,17 +27,41 @@ pub fn decimate_signal(db: &[f32], signal_db: f32, out: &mut [f32]) {
 }
 
 fn group_level(group: &[f32], signal_db: f32) -> f32 {
-    let mut peak = f32::NEG_INFINITY;
-    let mut power = 0.0f32;
-    for &v in group {
-        peak = peak.max(v);
-        power += fast_db_to_power(v);
-    }
+    let (peak, power) = if group.len() < LANES {
+        peak_and_power(group)
+    } else {
+        let peak = group.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        if peak >= signal_db {
+            return peak;
+        }
+        (peak, summed_power(group))
+    };
     if peak >= signal_db {
         peak
     } else {
         fast_power_db(power / group.len() as f32 + POWER_EPSILON)
     }
+}
+
+fn peak_and_power(group: &[f32]) -> (f32, f32) {
+    group
+        .iter()
+        .fold((f32::NEG_INFINITY, 0.0), |(peak, power), &level| {
+            (peak.max(level), power + fast_db_to_power(level))
+        })
+}
+
+/// Sums in lanes, which vectorises where one running sum cannot.
+fn summed_power(group: &[f32]) -> f32 {
+    let (blocks, rest) = group.as_chunks::<LANES>();
+    let mut lanes = [0.0f32; LANES];
+    for block in blocks {
+        for (lane, &level) in lanes.iter_mut().zip(block) {
+            *lane += fast_db_to_power(level);
+        }
+    }
+    let tail: f32 = rest.iter().map(|&level| fast_db_to_power(level)).sum();
+    lanes.iter().sum::<f32>() + tail
 }
 
 #[cfg(test)]

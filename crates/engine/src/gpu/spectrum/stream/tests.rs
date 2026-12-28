@@ -47,12 +47,13 @@ impl Stream {
     /// A stream that needs no adapter: its worker transforms `transforms` windows of `size` a
     /// batch on the CPU.
     pub(crate) fn on_cpu_for_tests(size: usize, transforms: usize) -> Result<Self, String> {
-        Self::over(CpuBatch {
+        let batch = CpuBatch {
             size,
             chunk: transforms,
             analyzer: crate::spectrum::cpu_analyzer(size),
             average: PowerAverage::new(size),
-        })
+        };
+        Self::over(batch, MAX_RING_BATCHES)
     }
 
     pub(crate) const fn thread(&self) -> &Supervised {

@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::{TryReserveError, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
@@ -403,14 +403,12 @@ pub(crate) fn start(
             "a history of no samples holds nothing to capture".to_owned(),
         ));
     }
-    let mut ring: Vec<Complex<f32>> = Vec::new();
-    ring.try_reserve_exact(held).map_err(|_| {
+    let ring = Ring::new(held).map_err(|_| {
         EngineError::Recording(format!(
             "cannot hold {} MiB of history: the allocation was refused",
             capacity * BYTES_PER_SAMPLE / (1 << 20)
         ))
     })?;
-    ring.resize(held, Complex::new(0.0, 0.0));
 
     let (control_tx, control_rx) = mpsc::channel();
     let shared = Arc::new(TimeMachineShared::default());
@@ -424,8 +422,6 @@ pub(crate) fn start(
         move |stop| {
             Keeper {
                 ring,
-                write: 0,
-                filled: 0,
                 next: 0,
                 marks: Marks::new(center_hz),
                 epoch: Epoch {
@@ -460,10 +456,53 @@ pub(crate) fn start(
     ))
 }
 
-struct Keeper {
-    ring: Vec<Complex<f32>>,
+/// The newest `capacity` samples. Its memory is only asked for when made and is taken as samples
+/// come in, so a history costs what it holds.
+struct Ring {
+    samples: Vec<Complex<f32>>,
+    capacity: usize,
     write: usize,
-    filled: usize,
+}
+
+impl Ring {
+    fn new(capacity: usize) -> Result<Self, TryReserveError> {
+        let mut samples = Vec::new();
+        samples.try_reserve_exact(capacity)?;
+        Ok(Self {
+            samples,
+            capacity,
+            write: 0,
+        })
+    }
+
+    const fn held(&self) -> usize {
+        self.samples.len()
+    }
+
+    fn append(&mut self, samples: &[Complex<f32>]) {
+        let newest = &samples[samples.len().saturating_sub(self.capacity)..];
+        let (grown, rest) = newest.split_at(newest.len().min(self.capacity - self.held()));
+        self.samples.extend_from_slice(grown);
+        self.write = (self.write + grown.len()) % self.capacity;
+        let (first, second) = rest.split_at(rest.len().min(self.capacity - self.write));
+        self.samples[self.write..][..first.len()].copy_from_slice(first);
+        self.samples[..second.len()].copy_from_slice(second);
+        self.write = (self.write + rest.len()) % self.capacity;
+    }
+
+    /// What it holds, oldest first.
+    fn window(&self) -> (&[Complex<f32>], &[Complex<f32>]) {
+        if self.held() < self.capacity {
+            (&self.samples, &[])
+        } else {
+            let (newer, older) = self.samples.split_at(self.write);
+            (older, newer)
+        }
+    }
+}
+
+struct Keeper {
+    ring: Ring,
     next: u64,
     marks: Marks,
     epoch: Epoch,
@@ -570,26 +609,21 @@ impl Keeper {
                 continue;
             }
             let at = self.next;
-            append(
-                &mut self.ring,
-                &mut self.write,
-                &mut self.filled,
-                &mut self.next,
-                slice,
-            );
+            self.ring.append(slice);
+            self.next += slice.len() as u64;
             if written.is_ok()
                 && let Some(capture) = self.capture.as_mut()
             {
                 written = emit(capture, &self.marks, &self.epoch, at, slice);
             }
-            self.marks.trim(self.next - self.filled as u64);
+            self.marks.trim(self.next - self.ring.held() as u64);
         }
         chunk.commit_all();
         self.epoch.at = self.next;
         self.epoch.time = jiff::Timestamp::now();
         self.shared
             .held
-            .store(self.filled as u64, Ordering::Relaxed);
+            .store(self.ring.held() as u64, Ordering::Relaxed);
         if let Some(capture) = self.capture.as_ref() {
             self.shared
                 .captured
@@ -603,13 +637,13 @@ impl Keeper {
 
     fn begin(&mut self, writer: SigmfWriter) {
         self.close();
-        let first = self.next - self.filled as u64;
+        let first = self.next - self.ring.held() as u64;
         let center_hz = self.marks.center_at(first);
         let mut capture = Capture { writer, center_hz };
         capture.writer.add_capture(center_hz);
         capture.writer.stamp_capture(&self.epoch.time_of(first));
         capture.writer.set_position(self.position.as_ref());
-        let (head, tail) = window(&self.ring, self.write, self.filled);
+        let (head, tail) = self.ring.window();
         let written = emit(&mut capture, &self.marks, &self.epoch, first, head).and_then(|()| {
             emit(
                 &mut capture,
@@ -644,38 +678,6 @@ impl Keeper {
                 .fail(format!("time machine capture finalize failed: {error}"));
         }
         self.shared.capturing.store(false, Ordering::Release);
-    }
-}
-
-fn append(
-    ring: &mut [Complex<f32>],
-    write: &mut usize,
-    filled: &mut usize,
-    next: &mut u64,
-    samples: &[Complex<f32>],
-) {
-    let capacity = ring.len();
-    let tail = &samples[samples.len().saturating_sub(capacity)..];
-    let first = tail.len().min(capacity - *write);
-    ring[*write..*write + first].copy_from_slice(&tail[..first]);
-    ring[..tail.len() - first].copy_from_slice(&tail[first..]);
-    *write = (*write + tail.len()) % capacity;
-    *filled = (*filled + tail.len()).min(capacity);
-    *next += samples.len() as u64;
-}
-
-fn window(
-    ring: &[Complex<f32>],
-    write: usize,
-    filled: usize,
-) -> (&[Complex<f32>], &[Complex<f32>]) {
-    let capacity = ring.len();
-    let start = (write + capacity - filled) % capacity;
-    if start + filled <= capacity {
-        (&ring[start..start + filled], &[])
-    } else {
-        let head = capacity - start;
-        (&ring[start..], &ring[..filled - head])
     }
 }
 
@@ -747,9 +749,7 @@ mod tests {
 
     fn keeper(capacity: usize, shared: Arc<TimeMachineShared>) -> Keeper {
         Keeper {
-            ring: vec![Complex::new(0.0, 0.0); capacity],
-            write: 0,
-            filled: 0,
+            ring: Ring::new(capacity).expect("a small ring"),
             next: 0,
             marks: Marks::new(100e6),
             epoch: Epoch {
@@ -958,11 +958,10 @@ mod tests {
 
     #[test]
     fn history_ring_copy_reuses_storage_and_meets_radio_rate() {
-        let mut ring = vec![Complex::new(0.0, 0.0); 2_000_003];
+        let mut ring = Ring::new(2_000_003).expect("a ring");
         let samples = ramp(0, 8192);
-        let (mut write, mut filled, mut next) = (0, 0, 0);
         let mut transfer = || {
-            append(&mut ring, &mut write, &mut filled, &mut next, &samples);
+            ring.append(&samples);
             std::hint::black_box(&ring);
         };
         assert_no_alloc("history ring", &mut transfer);
@@ -974,8 +973,8 @@ mod tests {
     #[test]
     fn ragged_history_windows_match_a_sample_queue() {
         for capacity in [1, 2, 7, 32, 127] {
-            let mut ring = vec![Complex::new(0.0, 0.0); capacity];
-            let (mut write, mut filled, mut next) = (0, 0, 0);
+            let mut ring = Ring::new(capacity).expect("a ring");
+            let mut next = 0;
             let mut expected = VecDeque::new();
             for len in [0, 1, 3, 7, 31, 256, 0, 2, 127, 4, 17] {
                 let samples = ramp(next, len);
@@ -983,10 +982,12 @@ mod tests {
                 while expected.len() > capacity {
                     expected.pop_front();
                 }
-                append(&mut ring, &mut write, &mut filled, &mut next, &samples);
-                let (first, second) = window(&ring, write, filled);
+                ring.append(&samples);
+                next += len as u64;
+                let (first, second) = ring.window();
                 assert!(first.iter().chain(second).eq(expected.iter()));
-                assert_eq!(filled, expected.len());
+                assert_eq!(ring.held(), expected.len());
+                assert_eq!(ring.samples.capacity(), capacity);
             }
         }
     }
@@ -1142,11 +1143,10 @@ mod tests {
 
     #[test]
     fn a_window_wider_than_the_buffer_keeps_the_newest_samples() {
-        let mut ring = vec![Complex::new(0.0, 0.0); 4];
-        let (mut write, mut filled, mut next) = (0usize, 0usize, 0u64);
-        append(&mut ring, &mut write, &mut filled, &mut next, &ramp(0, 10));
-        assert_eq!((filled, next), (4, 10));
-        let (head, tail) = window(&ring, write, filled);
+        let mut ring = Ring::new(4).expect("a ring");
+        ring.append(&ramp(0, 10));
+        assert_eq!(ring.held(), 4);
+        let (head, tail) = ring.window();
         let held: Vec<f32> = head.iter().chain(tail).map(|sample| sample.re).collect();
         assert_eq!(held, vec![6.0, 7.0, 8.0, 9.0]);
     }

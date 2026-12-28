@@ -28,7 +28,7 @@ const MAX_BATCH: usize = 64;
 const GPU_SHARE: f64 = 0.25;
 const CPU_PROBE: u32 = 8;
 /// Staging buffers in flight, so filling one never waits on the GPU reading another.
-const UPLOADS: usize = 3;
+const UPLOADS: usize = 2;
 const AVERAGED_WORD: u64 = 8;
 /// One complex value ahead of the samples carries the hop and transform count, as floats.
 const HEADER: usize = 1;
@@ -272,26 +272,19 @@ impl Batch {
 /// Times a frame of [`MAX_BATCH`] transforms both ways. When the GPU wins clearly, returns
 /// the transformed samples per second it can take within [`GPU_SHARE`], so a slower adapter
 /// averages fewer transforms instead of falling behind.
-pub(crate) fn budget(context: Arc<Context>, size: usize) -> Option<f64> {
-    match measure(context, size) {
-        Ok((cpu, gpu)) => {
-            let faster = gpu.as_secs_f64() * 1.2 < cpu.as_secs_f64();
-            let budget = GPU_SHARE * (MAX_BATCH * size) as f64 / gpu.as_secs_f64().max(1e-9);
-            tracing::info!(
-                size,
-                cpu_us = cpu.as_micros(),
-                gpu_us = gpu.as_micros(),
-                faster,
-                budget,
-                "spectrum backend timing per frame"
-            );
-            faster.then_some(budget)
-        }
-        Err(error) => {
-            tracing::warn!(%error, "GPU spectrum timing failed; using CPU");
-            None
-        }
-    }
+pub(crate) fn budget(context: Arc<Context>, size: usize) -> Result<Option<f64>, String> {
+    let (cpu, gpu) = measure(context, size)?;
+    let faster = gpu.as_secs_f64() * 1.2 < cpu.as_secs_f64();
+    let budget = GPU_SHARE * (MAX_BATCH * size) as f64 / gpu.as_secs_f64().max(1e-9);
+    tracing::info!(
+        size,
+        cpu_us = cpu.as_micros(),
+        gpu_us = gpu.as_micros(),
+        faster,
+        budget,
+        "spectrum backend timing per frame"
+    );
+    Ok(faster.then_some(budget))
 }
 
 fn measure(context: Arc<Context>, size: usize) -> Result<(Duration, Duration), String> {

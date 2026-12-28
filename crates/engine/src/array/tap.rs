@@ -429,6 +429,10 @@ impl LaneFeed {
         self.end_at.is_some()
     }
 
+    pub(crate) fn over_half(&self) -> bool {
+        self.samples.slots() > self.samples.buffer().capacity() / 2
+    }
+
     pub(crate) fn ready(&self) -> usize {
         let Some(read) = self.read_index else {
             return 0;

@@ -1,10 +1,12 @@
 mod butterfly;
+mod narrow;
 mod puncture;
 mod stream;
 mod trellis;
 mod viterbi;
 
 use butterfly::Signs;
+use narrow::Lanes;
 pub use puncture::{Depuncturer, depuncture, puncture};
 pub use stream::StreamViterbiK7;
 pub use viterbi::ViterbiK7;
@@ -22,6 +24,7 @@ pub struct ConvCode {
     outputs: usize,
     branch: [u8; REGISTERS],
     signs: Option<Signs>,
+    lanes: Option<Lanes>,
 }
 
 impl ConvCode {
@@ -57,6 +60,7 @@ impl ConvCode {
             });
         Self {
             outputs: polys.len(),
+            lanes: signs.as_ref().and_then(|_| Lanes::new(polys)),
             signs,
             branch,
         }
@@ -115,6 +119,7 @@ mod tests {
     fn assert_butterflies_match_scalar(polys: &[u16]) {
         let mut scalar_code = ConvCode::new(polys);
         scalar_code.signs = None;
+        scalar_code.lanes = None;
         let fast_code = ConvCode::new(polys);
         assert!(fast_code.signs.is_some());
         let mut fast = Trellis::new();
@@ -142,6 +147,99 @@ mod tests {
         assert_butterflies_match_scalar(&DVB_S);
         assert_butterflies_match_scalar(&[0o133, 0o171, 0o165]);
         assert_butterflies_match_scalar(&DAB);
+    }
+
+    /// Runs `coded` in pieces of `pieces` steps against the scalar trellis, from a known start.
+    fn assert_runs_match_scalar(polys: &[u16], coded: &[Soft], pieces: &[usize]) {
+        let mut scalar_code = ConvCode::new(polys);
+        scalar_code.signs = None;
+        scalar_code.lanes = None;
+        let fast_code = ConvCode::new(polys);
+        assert!(fast_code.lanes.is_some());
+        let (mut fast, mut scalar) = (Trellis::new(), Trellis::new());
+        fast.restart();
+        scalar.restart();
+        let (mut got, mut expected) = (Vec::new(), Vec::new());
+        let mut rest = coded;
+        for &piece in pieces.iter().cycle() {
+            let (now, later) = rest.split_at(rest.len().min(piece * polys.len()));
+            fast.push_steps(&fast_code, now, &mut got);
+            for symbol in now.chunks_exact(polys.len()) {
+                expected.push(scalar.step(&scalar_code, symbol));
+                scalar.normalize();
+            }
+            assert_eq!(got, expected, "{polys:?}");
+            assert_eq!(fast.metrics(), scalar.metrics(), "{polys:?}");
+            got.clear();
+            expected.clear();
+            rest = later;
+            if rest.is_empty() {
+                break;
+            }
+        }
+    }
+
+    const DRM: [u16; 6] = [0o133, 0o171, 0o145, 0o133, 0o171, 0o145];
+    const VECTORED: [&[u16]; 4] = [&DVB_S, &[0o133, 0o171, 0o165], &DAB, &DRM];
+
+    /// The largest soft value the 16-bit metrics take from a code of `outputs` bits a step.
+    fn narrow_limit(outputs: usize) -> i64 {
+        1_023 / outputs as i64
+    }
+
+    #[test]
+    fn narrow_metrics_match_scalar_survivors_up_to_their_limit() {
+        let mut rng = Rng::mixed(0x1d6b);
+        for polys in VECTORED {
+            let limit = narrow_limit(polys.len());
+            for amplitude in [1, 64, 127, limit, limit + 1] {
+                let random: Vec<Soft> = (0..3_000 * polys.len())
+                    .map(|_| ((rng.bits() % (2 * amplitude as u64 + 1)) as i64 - amplitude) as Soft)
+                    .collect();
+                assert_runs_match_scalar(polys, &random, &[1, 5, 700, 37, 256]);
+                let saturated: Vec<Soft> = (0..3_000 * polys.len())
+                    .map(|_| match rng.bits() % 5 {
+                        0 => ERASURE,
+                        1 | 2 => amplitude as Soft,
+                        _ => -amplitude as Soft,
+                    })
+                    .collect();
+                assert_runs_match_scalar(polys, &saturated, &[2_000, 3]);
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_metrics_hold_a_path_that_never_errs() {
+        for polys in VECTORED {
+            let limit = narrow_limit(polys.len()) as Soft;
+            let mut coded = Vec::new();
+            ConvCode::new(polys).encode(&message(4_000, 3), &mut coded);
+            let received: Vec<Soft> = coded
+                .iter()
+                .map(|&bit| if bit { limit } else { -limit })
+                .collect();
+            assert_runs_match_scalar(polys, &received, &[4_000]);
+        }
+    }
+
+    #[test]
+    fn metrics_that_loud_values_drove_apart_close_up_again() {
+        let mut rng = Rng::mixed(0x10d5);
+        for polys in VECTORED {
+            let mixed: Vec<Soft> = (0..4_096 * polys.len())
+                .map(|index| {
+                    let value = rng.bits() as Soft;
+                    if index / (300 * polys.len()) % 2 == 0 {
+                        value
+                    } else {
+                        value % 65
+                    }
+                })
+                .collect();
+            assert_runs_match_scalar(polys, &mixed, &[300, 1, 299, 300]);
+            assert_runs_match_scalar(polys, &mixed, &[4_096]);
+        }
     }
 
     #[test]

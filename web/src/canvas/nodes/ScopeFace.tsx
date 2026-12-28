@@ -26,7 +26,7 @@ import {
 } from "../../components/spectrumView";
 import { GRAPHICS_HELP } from "../../gl/waterfall";
 import { bookmarksQuery } from "../../lib/api";
-import { heardHz, type SetLevels, useLevelStore } from "../../lib/levels";
+import { type ChannelShifts, useChannelShifts } from "../../lib/levels";
 import type { Bookmark, ChannelInfo, DeviceSet, PatchNode } from "../../lib/types";
 import { useBandPlan } from "../../lib/useBandPlan";
 import { useWorkspaceSelect } from "../context";
@@ -95,7 +95,7 @@ function Spectrum({
   const families = useWorkspaceSelect((workspace) => workspace.context.catalog.families);
   const setId = set?.id ?? null;
   const stream = source?.stream ?? 0;
-  const levels = useLevelStore((state) => (setId === null ? undefined : state.byDeviceSet[setId]));
+  const shifts = useChannelShifts(setId);
   const channels = useMemo(
     () => streamChannels(set?.channels ?? NO_CHANNELS, stream),
     [set?.channels, stream],
@@ -134,7 +134,7 @@ function Spectrum({
     active,
     meta: feed.meta,
     channels,
-    levels,
+    shifts,
     display,
     hoverRef,
     tuning,
@@ -226,7 +226,7 @@ function Spectrum({
         view={view}
         bookmarks={bookmarks.data ?? []}
         channels={channels}
-        levels={levels}
+        shifts={shifts}
         tuning={tuning}
         preview={gesture.preview}
         labelTop={rulerH + LABEL_TOP_PX}
@@ -314,7 +314,7 @@ function ScopeOverlays({
   view,
   bookmarks,
   channels,
-  levels,
+  shifts,
   tuning,
   preview,
   labelTop,
@@ -324,7 +324,7 @@ function ScopeOverlays({
   view: SpectrumView;
   bookmarks: readonly Bookmark[];
   channels: readonly ChannelInfo[];
-  levels: SetLevels | undefined;
+  shifts: ChannelShifts;
   tuning: ScopeChannels;
   preview: ScopePreview | null;
   labelTop: number;
@@ -345,7 +345,7 @@ function ScopeOverlays({
       />
       <Markers
         channels={channels}
-        levels={levels}
+        shifts={shifts}
         view={view}
         centerHz={meta.centerHz}
         spanHz={meta.spanHz}
@@ -387,7 +387,7 @@ function ScopeChrome({
   const view = display.view;
   const togglePhosphor = (): void => {
     if (!display.phosphor && display.range === null) {
-      onRange(clampWindow(displayWindow(meta, null)));
+      onRange(clampWindow(feed.liveWindow()));
     }
     display.setPhosphor(!display.phosphor);
   };
@@ -498,7 +498,7 @@ function Divider({
 
 function Markers({
   channels,
-  levels,
+  shifts,
   view,
   centerHz,
   spanHz,
@@ -512,7 +512,7 @@ function Markers({
   widthPx,
 }: {
   channels: readonly ChannelInfo[];
-  levels: SetLevels | undefined;
+  shifts: ChannelShifts;
   view: SpectrumView;
   centerHz: number;
   spanHz: number;
@@ -532,7 +532,7 @@ function Markers({
       const offsetHz =
         preview?.channel === channel.id
           ? preview.offsetHz
-          : heardHz(channelFrequencyHz(channel.settings), levels?.[channel.id]) - centerHz;
+          : channelFrequencyHz(channel.settings) + (shifts[channel.id] ?? 0) - centerHz;
       return {
         channel,
         hz: centerHz + offsetHz,

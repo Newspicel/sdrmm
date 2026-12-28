@@ -27,7 +27,7 @@ const set: DeviceSet = {
   overruns: 0,
 };
 
-function queued(oldest_ms: number): string {
+function queued(oldest_ms: number, eased = false): string {
   usePipelineHealth.getState().observe({
     type: "PipelineHealth",
     data: {
@@ -38,6 +38,7 @@ function queued(oldest_ms: number): string {
           channel: null,
           stage: "capture",
           health: { queued: 1, capacity: 16, oldest_ms, dropped: 0 },
+          eased,
         },
       ],
       websocket: { queued: 0, capacity: 16, oldest_ms: 0, dropped: 0 },
@@ -48,6 +49,11 @@ function queued(oldest_ms: number): string {
 
 it("hides a healthy queue", () => {
   expect(queued(QUEUE_LAG_MS - 1)).not.toContain("Queue");
+});
+
+it("tells when the spectrum averages less", () => {
+  expect(queued(0)).not.toContain("Spectrum");
+  expect(queued(0, true)).toContain("Spectrum");
 });
 
 it("shows a lagging queue", () => {

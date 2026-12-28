@@ -36,12 +36,33 @@ fn short_16k() -> Vec<Complex32> {
 }
 
 fn decode(iq: &[Complex32]) -> (Receiver, Vec<[u8; PACKET]>) {
-    let mut receiver = Receiver::new(None).expect("tables");
+    let mut receiver = Receiver::new(None, false).expect("tables");
     let mut packets = Vec::new();
     for block in iq.chunks(BLOCK) {
         receiver.push(block, &mut packets);
     }
     (receiver, packets)
+}
+
+/// Decoded on a thread of its own, what every vector gives and how it is counted stays the same.
+#[test]
+fn a_decoder_thread_gives_the_same_packets_in_the_same_order() {
+    for iq in [frame_8k(), cti_16k(), hti_32k(), short_16k()] {
+        let iq = [&iq[..], &iq[iq.len() / 3..], &iq[..]].concat();
+        let (here, expected) = decode(&iq);
+        let mut beside = Receiver::new(None, true).expect("tables");
+        let mut packets = Vec::new();
+        for block in iq.chunks(4_096) {
+            beside.push(block, &mut packets);
+        }
+        beside.finish(&mut packets);
+        let (here, beside) = (here.status(RATE), beside.status(RATE));
+        assert_eq!(packets, expected);
+        assert_eq!(
+            (beside.frames_ok, beside.frames_bad),
+            (here.frames_ok, here.frames_bad)
+        );
+    }
 }
 
 fn null(packet: &[u8]) -> bool {

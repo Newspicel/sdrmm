@@ -44,6 +44,7 @@ pub(super) struct Search {
     prn: u8,
     searched: u8,
     job: usize,
+    swept: bool,
 }
 
 impl Search {
@@ -64,6 +65,7 @@ impl Search {
             prn: PRNS,
             searched: 0,
             job: 0,
+            swept: false,
         }
     }
 
@@ -71,6 +73,11 @@ impl Search {
         self.filled_ms = 0;
         self.searched = 0;
         self.job = 0;
+    }
+
+    /// Whether a sweep of every PRN ended since last asked.
+    pub fn take_swept(&mut self) -> bool {
+        std::mem::take(&mut self.swept)
     }
 
     fn rows(&self) -> usize {
@@ -131,6 +138,7 @@ impl Search {
         loop {
             if self.searched >= PRNS {
                 self.reset();
+                self.swept = true;
                 return;
             }
             self.searched += 1;

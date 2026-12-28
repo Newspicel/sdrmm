@@ -1,3 +1,5 @@
+mod sse2;
+
 use std::arch::x86_64::{
     __m128, __m256, __m256d, _mm_add_ps, _mm_cvtss_f32, _mm_loadu_ps, _mm_movehdup_ps,
     _mm_movehl_ps, _mm_unpackhi_ps, _mm_unpacklo_ps, _mm256_add_pd, _mm256_add_ps,
@@ -54,7 +56,7 @@ pub(super) fn cross_sum(left: &[Complex<f32>], right: &[Complex<f32>]) -> Comple
     if has_avx2_fma() {
         return unsafe { cross_sum_avx2(left, right) };
     }
-    scalar::cross_sum(left, right)
+    unsafe { sse2::cross_sum(left, right) }
 }
 
 #[target_feature(enable = "avx2,fma")]
@@ -108,7 +110,7 @@ pub(super) fn conj_dot(left: &[Complex<f32>], right: &[Complex<f32>]) -> Complex
     if has_avx2_fma() {
         return unsafe { conj_dot_avx2(left, right) };
     }
-    scalar::conj_dot(left, right)
+    unsafe { sse2::conj_dot(left, right) }
 }
 
 #[target_feature(enable = "avx2,fma")]
@@ -151,7 +153,7 @@ pub(super) fn dot(left: &[Complex<f32>], right: &[Complex<f32>]) -> Complex<f32>
     if has_avx2_fma() {
         return unsafe { dot_avx2(left, right) };
     }
-    scalar::dot(left, right)
+    unsafe { sse2::dot(left, right) }
 }
 
 #[target_feature(enable = "avx2,fma")]
@@ -194,7 +196,7 @@ pub(super) fn dot_f64(left: &[Complex<f32>], right: &[Complex<f32>]) -> Complex<
     if has_avx2_fma() {
         return unsafe { dot_f64_avx2(left, right) };
     }
-    scalar::dot_f64(left, right)
+    unsafe { sse2::dot_f64(left, right) }
 }
 
 #[target_feature(enable = "avx2,fma")]
@@ -397,7 +399,7 @@ pub(super) fn axpy_norm_sqr(
     if has_avx2_fma() {
         return unsafe { axpy_norm_sqr_avx2(target, source, gain) };
     }
-    scalar::axpy_norm_sqr(target, source, gain)
+    unsafe { sse2::axpy_norm_sqr(target, source, gain) }
 }
 
 #[target_feature(enable = "avx2,fma")]
@@ -557,7 +559,7 @@ pub(super) fn sum_norm_sqr(samples: &[Complex<f32>]) -> f32 {
     if has_avx2_fma() {
         return unsafe { sum_norm_sqr_avx2(samples) };
     }
-    scalar::sum_norm_sqr(samples)
+    unsafe { sse2::sum_norm_sqr(samples) }
 }
 
 #[target_feature(enable = "avx2,fma")]

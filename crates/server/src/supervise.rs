@@ -15,7 +15,7 @@ use std::{
 use futures::FutureExt;
 use sdrmm_engine::Engine;
 use sdrmm_wire::{ServerEvent, diagnostics::PartFault};
-use tokio::{runtime::Handle, task::JoinHandle};
+use tokio::{runtime::Handle, sync::Notify, task::JoinHandle};
 
 /// The first wait before a part that panicked runs again. It doubles with each panic in a row.
 const FIRST_BACKOFF: Duration = Duration::from_millis(500);
@@ -349,6 +349,39 @@ impl Supervisor {
         });
     }
 
+    /// [`Supervisor::every`] for a part with work only at times. While `busy` says it has none,
+    /// no timer runs: the part waits for `wake`, which whoever brings work gives.
+    pub(crate) fn every_while<B, F>(
+        &self,
+        name: &'static str,
+        period: Duration,
+        wake: Arc<Notify>,
+        busy: B,
+        step: F,
+    ) where
+        B: Fn() -> bool + Send + Sync + 'static,
+        F: Fn() + Send + Sync + 'static,
+    {
+        let gate = Arc::new((wake, busy));
+        let step = Arc::new(step);
+        let inner = Arc::downgrade(&self.inner);
+        self.keep(name, Restart::OnPanic, move || {
+            let (gate, inner, step) = (gate.clone(), inner.clone(), step.clone());
+            async move {
+                let (wake, busy) = &*gate;
+                let mut tick = ticker(period);
+                loop {
+                    while !busy() {
+                        wake.notified().await;
+                    }
+                    if !tick_step(&mut tick, &inner, name, &step).await {
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
     /// Runs `work` on a thread named `name` as the part `name`, again after a panic when
     /// `restart` says so. The panic is told on the thread when it happens.
     pub(crate) fn thread<F>(
@@ -559,16 +592,33 @@ async fn ticks<F>(inner: Weak<Inner>, name: &'static str, period: Duration, step
 where
     F: Fn() + Send + Sync + 'static,
 {
+    let mut tick = ticker(period);
+    while tick_step(&mut tick, &inner, name, &step).await {}
+}
+
+fn ticker(period: Duration) -> tokio::time::Interval {
     let mut tick = tokio::time::interval(period);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        tick.tick().await;
-        let Some(inner) = inner.upgrade() else {
-            return;
-        };
-        let step = step.clone();
-        Supervisor { inner }.step(name, move || step()).await;
-    }
+    tick
+}
+
+/// Runs `step` at the next tick; false once the supervisor is gone.
+async fn tick_step<F>(
+    tick: &mut tokio::time::Interval,
+    inner: &Weak<Inner>,
+    name: &'static str,
+    step: &Arc<F>,
+) -> bool
+where
+    F: Fn() + Send + Sync + 'static,
+{
+    tick.tick().await;
+    let Some(inner) = inner.upgrade() else {
+        return false;
+    };
+    let step = step.clone();
+    Supervisor { inner }.step(name, move || step()).await;
+    true
 }
 
 async fn supervise<F, Fut>(watcher: Watcher, restart: Restart, first: Fut, mut make: F)

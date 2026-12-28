@@ -1072,7 +1072,8 @@ async fn the_end_of_the_feed_delivers_what_waits() {
         Arc::new(crate::Store::open(None).expect("store")),
     );
     let routed = crate::events::Routed::unattributed(decoded());
-    feed.send(Decoded::Record(Box::new(routed))).expect("sent");
+    feed.send(Decoded::Record(std::sync::Arc::new(routed)))
+        .expect("sent");
     feed.send(Decoded::End).expect("sent");
 
     tokio::time::timeout(Duration::from_secs(10), output)

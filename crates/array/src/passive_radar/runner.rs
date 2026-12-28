@@ -8,11 +8,15 @@ mod publish;
 mod tests;
 mod worker;
 
-use std::{num::NonZeroUsize, sync::Arc};
+use std::{num::NonZeroUsize, sync::Arc, time::Instant};
 
+use num_complex::Complex;
 use sdrmm_decoder::ChannelError;
+use sdrmm_dsp::math::rng::Rng;
 
-use super::{CafBackend, CpuCaf, PlanChange, RadarPlan as StagePlan, change, plan_for};
+use super::{
+    CafBackend, CpiJob, CpuCaf, CubeOut, PlanChange, RadarPlan as StagePlan, change, plan_for,
+};
 use crate::{ArrayCtx, Built, DedicatedPlan, GpuUse, Params, Prepared, RunnerHost};
 
 pub use worker::RadarWorker;
@@ -20,6 +24,12 @@ use worker::Shared;
 
 const MAX_CREW: usize = 3;
 const RESERVED_CORES: usize = 2;
+/// The share of the time between two CPIs one core may spend on the CAF before a crew helps.
+const CREW_ABOVE: f64 = 0.1;
+/// The share from which an accelerator is worth its memory and its wakeups.
+const ACCELERATOR_ABOVE: f64 = 0.4;
+const TRIALS: usize = 3;
+const TRIAL_SEED: u64 = 0x5241_4441_5221;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CafBackendKind {
@@ -131,14 +141,57 @@ fn select_backend(
     gpu: GpuUse,
     shared: &Arc<Shared>,
 ) -> Result<(Box<dyn CafBackend>, CafBackendKind), ChannelError> {
+    let lone = lone_share(stage)?;
+    backend_for(lone, stage, gpu, shared)
+}
+
+fn backend_for(
+    lone: f64,
+    stage: &StagePlan,
+    gpu: GpuUse,
+    shared: &Arc<Shared>,
+) -> Result<(Box<dyn CafBackend>, CafBackendKind), ChannelError> {
+    if lone < CREW_ABOVE {
+        tracing::info!(lone, "radar CAF runs on one thread");
+        return Ok((Box::new(CpuCaf::new(stage)?), CafBackendKind::Cpu));
+    }
     let (cpu, kind) = cpu_backend(stage, shared)?;
-    if gpu != GpuUse::Auto || stage.params.gpu != GpuUse::Auto {
+    if lone < ACCELERATOR_ABOVE || gpu != GpuUse::Auto || stage.params.gpu != GpuUse::Auto {
+        tracing::info!(lone, ?kind, "radar CAF runs on the CPU");
         return Ok((cpu, kind));
     }
     Ok(match accelerated::offer(stage, cpu, shared) {
         accelerated::Offer::Accelerated(backend) => (backend, CafBackendKind::Gpu),
         accelerated::Offer::Cpu(cpu) => (cpu, kind),
     })
+}
+
+/// The share of the time between two CPIs one thread spends on the CAF, at its best.
+fn lone_share(stage: &StagePlan) -> Result<f64, ChannelError> {
+    let mut caf = CpuCaf::new(stage)?;
+    let job = trial_job(stage);
+    let mut out = CubeOut::new(&stage.shape);
+    let mut best = f64::INFINITY;
+    for _ in 0..TRIALS {
+        let started = Instant::now();
+        caf.run(&job, &mut out)
+            .map_err(|_| ChannelError::Refused("CPI does not match the plan"))?;
+        best = best.min(started.elapsed().as_secs_f64() / stage.hop_s());
+        if best < CREW_ABOVE {
+            break;
+        }
+    }
+    Ok(best)
+}
+
+/// A CPI of noise, so a trial solves the clutter filter as a live CPI does.
+fn trial_job(stage: &StagePlan) -> CpiJob {
+    let mut job = CpiJob::new(stage.shape.lanes + 1, stage.shape.window());
+    let mut rng = Rng::mixed(TRIAL_SEED);
+    for sample in &mut job.samples {
+        *sample = Complex::new(rng.uniform() as f32 - 0.5, rng.uniform() as f32 - 0.5);
+    }
+    job
 }
 
 fn cpu_backend(

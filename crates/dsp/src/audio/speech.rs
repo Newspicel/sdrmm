@@ -26,6 +26,31 @@ pub use recogniser::Recogniser;
 #[cfg(test)]
 pub(crate) use matmul::widen as half_to_single;
 
+/// The bytes of a model file. The large matrices are read in place, so a file mapping leaves
+/// them on disk until they are used, and to the system to drop when memory runs short.
+pub struct Weights(Box<dyn AsRef<[u8]> + Send + Sync>);
+
+impl Weights {
+    #[must_use]
+    pub fn new(bytes: impl AsRef<[u8]> + Send + Sync + 'static) -> Self {
+        Self(Box::new(bytes))
+    }
+}
+
+impl From<Vec<u8>> for Weights {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::new(bytes)
+    }
+}
+
+impl std::ops::Deref for Weights {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        (*self.0).as_ref()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SpeechError {
     #[error("speech model: {0}")]

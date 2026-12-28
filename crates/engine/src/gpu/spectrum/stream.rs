@@ -14,13 +14,20 @@ use crate::{
     supervise,
 };
 
-/// Batches of samples the ring holds while the GPU works on earlier ones.
-const RING_BATCHES: usize = 4;
+/// Time the ring holds while the GPU works on earlier samples, and the batches that may take.
+const RING_SECONDS: f64 = 0.1;
+const MIN_RING_BATCHES: usize = 2;
+const MAX_RING_BATCHES: usize = 4;
+/// Pushes wake the worker this many times a batch.
+const WAKES_PER_BATCH: usize = 8;
 const MARKERS: usize = 64;
 /// Finished frames waiting for the DSP thread. The GPU can finish a backlog in one burst,
 /// so a few frames of slack keep a briefly late consumer from losing any.
 const FRAMES: usize = 8;
-const IDLE: Duration = Duration::from_millis(1);
+/// Every push that leaves work and every stop wakes the worker, so this only bounds a lost wake.
+const IDLE: Duration = Duration::from_millis(100);
+/// Nothing wakes the worker when room for its last word comes free.
+const FAILURE_POLL: Duration = Duration::from_millis(1);
 const DROP_LOG_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug)]
@@ -128,6 +135,8 @@ pub(crate) struct Stream {
     spare: Producer<Vec<f32>>,
     worker: Supervised,
     written: u64,
+    woken: u64,
+    wake_every: u64,
     next_index: Option<u64>,
     segment: Option<(Tuning, Cadence)>,
     open: bool,
@@ -136,22 +145,26 @@ pub(crate) struct Stream {
 }
 
 impl Stream {
-    pub(crate) fn new(context: Arc<Context>, size: usize) -> Result<Self, String> {
-        Self::with_batch(context, size, batch_for(size))
+    pub(crate) fn new(context: Arc<Context>, size: usize, rate: f64) -> Result<Self, String> {
+        let batch = Batch::new(context, size, batch_for(size))?;
+        let held = (rate * RING_SECONDS / batch.capacity() as f64).ceil() as usize;
+        Self::over(batch, held.clamp(MIN_RING_BATCHES, MAX_RING_BATCHES))
     }
 
+    #[cfg(test)]
     pub(crate) fn with_batch(
         context: Arc<Context>,
         size: usize,
         transforms: usize,
     ) -> Result<Self, String> {
-        Self::over(Batch::new(context, size, transforms)?)
+        Self::over(Batch::new(context, size, transforms)?, MAX_RING_BATCHES)
     }
 
-    /// A stream whose worker feeds `batch`.
-    fn over(batch: impl Backend) -> Result<Self, String> {
+    /// A stream whose worker feeds `batch` from a ring of `held` batches.
+    fn over(batch: impl Backend, held: usize) -> Result<Self, String> {
         let size = batch.size();
-        let (samples, sample_rx) = RingBuffer::new(batch.capacity() * RING_BATCHES);
+        let capacity = batch.capacity();
+        let (samples, sample_rx) = RingBuffer::new(capacity * held);
         let (markers, marker_rx) = RingBuffer::new(MARKERS);
         let (completion_tx, completions) = RingBuffer::new(FRAMES);
         let (mut spare, spare_rx) = RingBuffer::new(FRAMES);
@@ -172,6 +185,8 @@ impl Stream {
             spare,
             worker,
             written: 0,
+            woken: 0,
+            wake_every: (capacity / WAKES_PER_BATCH) as u64,
             next_index: None,
             segment: None,
             open: false,
@@ -203,7 +218,9 @@ impl Stream {
             self.dropped.record((samples.len() - len) as u64);
             self.restart();
         }
-        self.wake();
+        if self.written - self.woken >= self.wake_every {
+            self.wake();
+        }
         Ok(())
     }
 
@@ -224,6 +241,8 @@ impl Stream {
         self.deliver(publish)?;
         if self.open && !self.settled && self.announce(Marker::Settle { at: self.written }) {
             self.settled = true;
+            self.wake();
+        } else if self.woken != self.written {
             self.wake();
         }
         Ok(())
@@ -274,7 +293,8 @@ impl Stream {
         Ok(())
     }
 
-    fn wake(&self) {
+    fn wake(&mut self) {
+        self.woken = self.written;
         if let Some(worker) = self.worker.thread() {
             worker.unpark();
         }
@@ -345,7 +365,7 @@ impl<B: Backend> Worker<B> {
                 return;
             }
             failure = returned;
-            thread::park_timeout(IDLE);
+            thread::park_timeout(FAILURE_POLL);
         }
     }
 

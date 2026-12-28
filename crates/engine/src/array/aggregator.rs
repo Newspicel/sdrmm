@@ -25,7 +25,7 @@ use super::{
         FillContext, Filled, Solution, SolveFailure, SolveSummary,
     },
     correct::{CorrectionSet, CorrectionStage, Corrector, Label, StageJob},
-    host::{GateInputs, HostList, ProcessorHost},
+    host::{GateInputs, HOST_BLOCK, HostList, ProcessorHost},
     record::{RecordNote, RecordTap},
     tap::LaneFeed,
     window::{BlankCause, Observation, Windows},
@@ -198,6 +198,7 @@ pub(crate) fn wire(
             stop,
             orders,
             reports,
+            awake: link.worker.clone(),
         },
         events: events_rx,
         link,
@@ -372,7 +373,14 @@ impl Aggregator {
         if self.priors != 0 {
             self.seed_offsets();
         }
-        let step = if let Some(count) = self.aligner.next(&mut self.notes) {
+        let pressed = self.aligner.pressed();
+        let drained = self.drain_stage(pressed);
+        let count = if pressed || self.has_room() {
+            self.aligner.next(&mut self.notes)
+        } else {
+            None
+        };
+        let step = if let Some(count) = count {
             self.block(count);
             Step::Worked
         } else {
@@ -380,16 +388,21 @@ impl Aggregator {
                 self.hosts.hold(ProcessorGate::Sync, 0);
             }
             self.tell_end();
-            if self.drain_stage() {
-                Step::Worked
-            } else {
-                Step::Idle
-            }
+            if drained { Step::Worked } else { Step::Idle }
         };
         self.hosts.poll(self.heard.center_hz);
         self.reclaim_sinks();
         self.counters();
         step
+    }
+
+    /// Whether the next block goes on without a drop. If not, it waits in the tap rings, which
+    /// hold far more than the queues behind them, until those rings are pressed themselves.
+    fn has_room(&self) -> bool {
+        match &self.stage {
+            Some(stage) if self.hosts.needs_corrector() => stage.room(),
+            _ => self.hosts.room(HOST_BLOCK),
+        }
     }
 
     fn reclaim_sinks(&mut self) {
@@ -755,12 +768,15 @@ impl Aggregator {
             self.stage_dropped += count as u64;
             self.discontinuity();
         }
-        self.drain_stage();
     }
 
-    fn drain_stage(&mut self) -> bool {
+    fn drain_stage(&mut self, pressed: bool) -> bool {
         let mut worked = false;
-        while let Some(job) = self.stage.as_mut().and_then(CorrectionStage::finished) {
+        while let Some(stage) = self.stage.as_mut()
+            && let Some(ready) = stage.next_ready()
+            && (pressed || !self.correcting || self.hosts.room(ready))
+            && let Some(job) = stage.finished()
+        {
             if self.correcting {
                 self.run_job(&job);
             } else {
@@ -1010,6 +1026,9 @@ impl Aggregator {
             let Ok(mut solution) = self.io.solutions.pop() else {
                 return;
             };
+            if let Some(worker) = &self.worker {
+                worker.unpark();
+            }
             let fresh = solution
                 .generation
                 .is_none_or(|generation| generation == self.generation && !self.windows.blanking());

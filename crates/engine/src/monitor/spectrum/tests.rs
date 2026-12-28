@@ -234,6 +234,131 @@ fn buffered_pager_decodes_the_first_message_and_retains_its_origin() {
     );
 }
 
+fn carriers(iq: &mut [Complex<f32>], offsets: impl Iterator<Item = f64>) {
+    for offset in offsets {
+        for (i, sample) in iq.iter_mut().enumerate() {
+            let t = i as f64 / RATE;
+            let swing = 2.0 * (std::f64::consts::TAU * 900.0 * t).sin();
+            *sample += Complex::from_polar(
+                0.02,
+                (std::f64::consts::TAU * offset * t + swing).rem_euclid(std::f64::consts::TAU)
+                    as f32,
+            );
+        }
+    }
+}
+
+#[test]
+fn signals_that_start_together_catch_up_in_shares() {
+    let mut iq = noise(2.0, 60);
+    let quiet = (RATE * 0.5) as usize;
+    carriers(
+        &mut iq[quiet..],
+        (0..8).map(|i| -400_000.0 + f64::from(i) * 90_000.0),
+    );
+    let mut monitor = SpectrumMonitor::new(
+        RATE,
+        CENTER,
+        SpectrumMonitorNode {
+            min_confidence: 0.0,
+            ..keeping()
+        },
+    )
+    .unwrap();
+    let mut fell_behind = false;
+    for (index, block) in iq.chunks(2_048).enumerate() {
+        let before: Vec<_> = monitor
+            .tracks
+            .iter()
+            .flat_map(|track| &track.decoders)
+            .map(|decoder| decoder.at)
+            .collect();
+        monitor.process(block, (index * 2_048) as u64);
+        let end = monitor.next.unwrap();
+        fell_behind |= monitor.tracks.iter().any(|track| track.behind(end) > 0);
+        let read: u64 = monitor
+            .tracks
+            .iter()
+            .flat_map(|track| &track.decoders)
+            .zip(&before)
+            .map(|(decoder, before)| decoder.at - before)
+            .sum();
+        let share = (before.len() + CATCH_UP) * 2_048;
+        assert!(read <= share as u64, "one block read {read} samples");
+    }
+    assert!(fell_behind);
+    let end = monitor.next.unwrap();
+    assert!(!monitor.tracks.is_empty());
+    assert_eq!(
+        monitor.tracks.iter().map(|t| t.behind(end)).sum::<usize>(),
+        0
+    );
+}
+
+#[test]
+fn a_queue_with_no_room_puts_off_what_can_wait() {
+    let mut iq = noise(0.3, 61);
+    carriers(
+        &mut iq,
+        (0..4).map(|i| -300_000.0 + f64::from(i) * 150_000.0),
+    );
+    let mut monitor = SpectrumMonitor::new(
+        RATE,
+        CENTER,
+        SpectrumMonitorNode {
+            min_confidence: 0.0,
+            ..keeping()
+        },
+    )
+    .unwrap();
+    let mut at = 0;
+    for block in iq.chunks(2_048) {
+        monitor.process_queued(block, at, false);
+        at += block.len() as u64;
+    }
+    assert!(monitor.tracks.is_empty());
+    let waiting = monitor.waiting.len();
+    assert!(waiting >= 4, "{waiting} bands wait");
+    for left in (0..waiting).rev() {
+        monitor.process_queued(&iq[..64], at, true);
+        at += 64;
+        assert_eq!(monitor.waiting.len(), left);
+    }
+    assert!(monitor.tracks.len() >= 4);
+    assert!(monitor.tracks.iter().all(|track| track.segment == 0));
+}
+
+#[test]
+fn a_pager_among_many_new_signals_is_decoded_from_its_start() {
+    let pages = [synth::pocsag::Page {
+        address: 1_234_567,
+        function: 3,
+        text: "STILL HEARD".to_owned(),
+        numeric: false,
+        seal: None,
+    }];
+    let mut iq = synth::pocsag::transmission(&pages, 1200, 4500.0, RATE);
+    sdrmm_modem::synth::scale(&mut iq, 0.5);
+    sdrmm_modem::synth::shift(&mut iq, 300_000.0, RATE);
+    sdrmm_modem::synth::add_noise(&mut iq, 44, 0.002);
+    carriers(
+        &mut iq,
+        (0..8).map(|i| -450_000.0 + f64::from(i) * 80_000.0),
+    );
+    let mut monitor = monitor();
+    let mut output = run(&mut monitor, &iq, 0);
+    output.extend(monitor.finish(TransmissionState::Completed, None));
+    assert!(
+        output.iter().any(|out| {
+            out.event
+                .read::<PocsagMessage>()
+                .is_some_and(|page| page.text.contains("STILL HEARD"))
+        }),
+        "{:?}",
+        transmissions(&output)
+    );
+}
+
 #[test]
 fn a_disabled_protocol_is_neither_decoded_nor_reported() {
     let pages = [synth::pocsag::Page {

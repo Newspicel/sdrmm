@@ -1122,14 +1122,10 @@ impl ProcessorHost {
     }
 }
 
-/// The widest band, as a share of the array rate, that one phase factor at its centre corrects:
-/// the sub-sample delay it leaves bends the phase by at most about 2 degrees at the band edges.
-const NARROW_BAND_SHARE: f64 = 0.025;
-
 fn narrow_band(descriptor: &Descriptor, params: &Params, sample_rate: f64) -> bool {
     descriptor
         .band(params)
-        .is_some_and(|(_, width_hz)| width_hz <= NARROW_BAND_SHARE * sample_rate)
+        .is_some_and(|(_, width_hz)| width_hz <= descriptor.corrects_share() * sample_rate)
 }
 
 fn publisher_error(error: &io::Error) -> EngineError {
@@ -1148,6 +1144,14 @@ impl HostList {
             hosts: Vec::with_capacity(MAX_HOSTS),
             steers: [None; MAX_HOSTS],
         }
+    }
+
+    /// Whether every host takes `samples` more without a drop.
+    pub(crate) fn room(&self, samples: usize) -> bool {
+        self.hosts.iter().all(|host| match &host.runner {
+            Runner::Batched(batch) => batch.room(samples),
+            Runner::Inline(_) | Runner::Dedicated(_) => true,
+        })
     }
 
     pub(crate) fn needs_corrector(&self) -> bool {

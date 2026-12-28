@@ -19,7 +19,6 @@ struct Refusal {
     refused: bool,
     writer_gone: bool,
     files: Vec<PathBuf>,
-    kept: Vec<PathBuf>,
 }
 
 fn gone<S>(counters: &Weak<S>) -> bool {
@@ -66,7 +65,6 @@ fn iq(engine: &Arc<Engine>) -> Refusal {
         refused: refused(&engine.commit_recording(ds, None, armed)),
         writer_gone: gone(&watch),
         files,
-        kept: Vec::new(),
     }
 }
 
@@ -82,7 +80,6 @@ fn channel_baseband(engine: &Arc<Engine>) -> Refusal {
         refused: refused(&engine.commit_channel_baseband(ds, ch, armed)),
         writer_gone: gone(&watch),
         files,
-        kept: Vec::new(),
     }
 }
 
@@ -105,7 +102,6 @@ fn channel_audio(engine: &Arc<Engine>) -> Refusal {
         refused: refused(&engine.commit_audio(&take, ds, &route, armed)),
         writer_gone: gone(&watch),
         files,
-        kept: Vec::new(),
     }
 }
 
@@ -116,7 +112,6 @@ fn voice(engine: &Arc<Engine>) -> Refusal {
     let winner = engine
         .arm_voice_recording("rec", "mic", false)
         .expect("armed");
-    let kept = winner.take().path.clone();
     let (watch, files) = (counters(&armed), take_files(&armed));
     engine
         .commit_voice_recording("rec", "mic", winner)
@@ -127,7 +122,6 @@ fn voice(engine: &Arc<Engine>) -> Refusal {
         refused: refusal.is_err(),
         writer_gone: gone(&watch),
         files,
-        kept: vec![kept],
     }
 }
 
@@ -144,7 +138,6 @@ fn encoder(engine: &Arc<Engine>) -> Refusal {
         refused: refused(&engine.commit_encoder_recording("enc", armed)),
         writer_gone: gone(&watch),
         files,
-        kept: Vec::new(),
     }
 }
 
@@ -157,7 +150,6 @@ fn time_machine(engine: &Arc<Engine>) -> Refusal {
         refused: refused(&engine.commit_time_machine(ds, "tm", armed)),
         writer_gone: gone(&watch),
         files: Vec::new(),
-        kept: Vec::new(),
     }
 }
 
@@ -199,7 +191,6 @@ fn array(engine: &Arc<Engine>) -> Refusal {
         refused: refused(&refusal),
         writer_gone: gone(&watch),
         files,
-        kept: Vec::new(),
     }
 }
 
@@ -231,8 +222,8 @@ fn a_refused_commit_rolls_back_every_armed_take() {
         }
         assert_eq!(
             files_under(dir.path()),
-            refusal.kept,
-            "{site}: the recordings dir holds more than the committed takes"
+            Vec::<PathBuf>::new(),
+            "{site}: the recordings dir still holds a take"
         );
     }
 }

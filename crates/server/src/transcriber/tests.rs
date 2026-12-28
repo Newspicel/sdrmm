@@ -250,6 +250,7 @@ async fn events_lost_upstream_are_not_counted_as_dropped_clips() {
         calls: state.calls.clone(),
         jobs,
         nodes: HashMap::new(),
+        models: state.speech.clone(),
     };
     let (records_tx, records) = broadcast::channel(4);
     records_tx.send(Decoded::Lost(5)).unwrap();

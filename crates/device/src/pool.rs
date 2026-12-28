@@ -14,13 +14,17 @@ pub struct BlockPool {
 }
 
 impl BlockPool {
+    /// A block of `len` bytes that still holds what an earlier one left in it: the caller fills
+    /// all of it, or truncates to what it filled, before handing it on.
     #[must_use]
     pub fn take(&self, len: usize) -> Block {
         let mut bytes = lock(&self.free).pop().unwrap_or_default();
-        bytes.clear();
-        bytes.resize(len, 0);
+        if bytes.len() < len {
+            bytes.resize(len, 0);
+        }
         Block {
             bytes,
+            len,
             pool: self.clone(),
         }
     }
@@ -29,16 +33,17 @@ impl BlockPool {
 #[derive(Debug)]
 pub struct Block {
     bytes: Vec<u8>,
+    len: usize,
     pool: BlockPool,
 }
 
 impl Block {
     pub fn truncate(&mut self, len: usize) {
-        self.bytes.truncate(len);
+        self.len = self.len.min(len);
     }
 
     pub fn bytes_mut(&mut self) -> &mut [u8] {
-        &mut self.bytes
+        &mut self.bytes[..self.len]
     }
 }
 
@@ -46,7 +51,7 @@ impl Deref for Block {
     type Target = [u8];
 
     fn deref(&self) -> &[u8] {
-        &self.bytes
+        &self.bytes[..self.len]
     }
 }
 
@@ -80,6 +85,8 @@ mod tests {
             "the capture path must not allocate"
         );
         assert_eq!(block.len(), 64, "a reused block is resized back to full");
+        drop(block);
+        assert_eq!(pool.take(16).len(), 16, "and down to what is asked");
     }
 
     #[test]

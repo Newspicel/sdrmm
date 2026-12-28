@@ -75,6 +75,8 @@ export interface ScopeFeed {
   meta: FrameMeta | null;
   glError: string | null;
   waterfall: WaterfallBox;
+  /** The window the newest frame draws in, which `meta` may trail by a step. */
+  liveWindow: () => DbWindow;
   scheduleReseed: () => void;
   resetTraces: () => void;
 }
@@ -111,6 +113,25 @@ export function metaOf(frame: SpectrumFrame): FrameMeta {
     dbMax: frame.dbMax,
     floorDb: frame.floorDb,
   };
+}
+
+/** Levels a reading has to move before the face redraws for it, so a noisy floor holds still. */
+const META_STEP_DB = 1;
+
+function still(from: number, to: number): boolean {
+  return Math.abs(from - to) < META_STEP_DB;
+}
+
+/** `held`, unless `next` shows another span or a level that moved. */
+export function steadyMeta(held: FrameMeta | null, next: FrameMeta): FrameMeta {
+  if (held === null || held.centerHz !== next.centerHz || held.spanHz !== next.spanHz) {
+    return next;
+  }
+  return still(held.floorDb, next.floorDb) &&
+    still(held.dbMin, next.dbMin) &&
+    still(held.dbMax, next.dbMax)
+    ? held
+    : next;
 }
 
 export function displayWindow(meta: FrameMeta | null, held: DbWindow | null): DbWindow {
@@ -342,14 +363,7 @@ export function useScopeFeed(input: {
     if (canvas === null) {
       return;
     }
-    let renderer: WaterfallView;
-    try {
-      renderer = attachWaterfall(canvas, setGlError);
-    } catch (error) {
-      // oxlint-disable-next-line react/set-state-in-effect -- the WebGL context is the external system this effect attaches, and its refusal has to reach the face
-      setGlError(error instanceof Error ? error.message : String(error));
-      return;
-    }
+    const renderer = attachWaterfall(canvas, setGlError);
     state.renderer = renderer;
     return () => {
       if (state.reseed !== 0) {
@@ -379,7 +393,9 @@ export function useScopeFeed(input: {
     return spectrumHub.subscribe(
       node,
       SCOPE_PORT,
-      spectrumListener(node, state, live, densityRef, setMeta),
+      spectrumListener(node, state, live, densityRef, (next) =>
+        setMeta((held) => steadyMeta(held, next)),
+      ),
       { bins: SPECTRUM_MAX_BINS, overlap: display.overlap },
     );
   }, [setId, node, live, densityRef, display.overlap]);
@@ -441,6 +457,10 @@ export function useScopeFeed(input: {
     glError,
     waterfall,
     resetTraces: () => resetTraces(stateRef.current),
+    liveWindow: () => {
+      const { frame } = stateRef.current;
+      return displayWindow(frame === null ? null : metaOf(frame), null);
+    },
     scheduleReseed: () => {
       const state = stateRef.current;
       if (state.reseed !== 0 || setId === null) {

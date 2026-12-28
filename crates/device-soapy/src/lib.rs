@@ -131,6 +131,8 @@ impl ProbeIdentity {
 #[derive(Default)]
 pub struct SoapyDriver {
     excluded: Vec<String>,
+    /// How each radio the last searches found reopens, by key.
+    reopens: Mutex<BTreeMap<String, String>>,
 }
 
 impl SoapyDriver {
@@ -143,6 +145,7 @@ impl SoapyDriver {
     pub fn excluding<S: Into<String>>(drivers: impl IntoIterator<Item = S>) -> Self {
         Self {
             excluded: drivers.into_iter().map(Into::into).collect(),
+            ..Self::default()
         }
     }
 
@@ -151,12 +154,25 @@ impl SoapyDriver {
     }
 
     fn visible(&self, scope: probe::Scope) -> Result<Vec<probe::Found>, DeviceError> {
-        Ok(
+        let found: Vec<probe::Found> =
             probe::devices("", probe::allowed_modules(&self.excluded, scope))?
                 .into_iter()
                 .filter(|found| !self.hides(found))
-                .collect(),
-        )
+                .collect();
+        let mut reopens = lock(&self.reopens);
+        if scope == probe::Scope::Deep {
+            reopens.clear();
+        }
+        reopens.extend(
+            found
+                .iter()
+                .map(|found| (found.info.key.clone(), found.args.clone())),
+        );
+        Ok(found)
+    }
+
+    fn known(&self, key: &str) -> Option<String> {
+        lock(&self.reopens).get(key).cloned()
     }
 
     fn listed(&self, scope: probe::Scope) -> Vec<DeviceInfo> {
@@ -197,16 +213,41 @@ impl DeviceDriver for SoapyDriver {
     }
 
     fn open(&self, info: &DeviceInfo) -> Result<Box<dyn SdrDevice>, DeviceError> {
-        let found = self
-            .visible(probe::Scope::Deep)?
-            .into_iter()
-            .find(|found| found.info.key == info.key)
-            .ok_or_else(|| DeviceError::NotFound(info.id()))?;
-        let args = soapy::Args::from(found.args.as_str());
-        let identity = ProbeIdentity::from_args(&args, &self.excluded);
-        let device = soapy::Device::new(args).map_err(map_err)?;
+        let search = || {
+            self.visible(probe::Scope::Deep)?;
+            Ok(self.known(&info.key))
+        };
+        let (device, args) = reopen(self.known(&info.key), search, |args| {
+            soapy::Device::new(soapy::Args::from(args)).map_err(map_err)
+        })?
+        .ok_or_else(|| DeviceError::NotFound(info.id()))?;
+        let identity = ProbeIdentity::from_args(&soapy::Args::from(args.as_str()), &self.excluded);
         Ok(Box::new(SoapyDevice::from_device(device, identity)?))
     }
+}
+
+/// Opens by the arguments of the last search and searches again only where there are none or they
+/// went stale. A radio in use or out of bounds would not open by a fresh search either.
+fn reopen<T>(
+    known: Option<String>,
+    search: impl FnOnce() -> Result<Option<String>, DeviceError>,
+    open: impl Fn(&str) -> Result<T, DeviceError>,
+) -> Result<Option<(T, String)>, DeviceError> {
+    if let Some(args) = known {
+        match open(&args) {
+            Ok(opened) => return Ok(Some((opened, args))),
+            Err(error @ (DeviceError::InUse(_) | DeviceError::PermissionDenied(_))) => {
+                return Err(error);
+            }
+            Err(error) => {
+                tracing::debug!("soapy: searching again, the last arguments fail: {error}");
+            }
+        }
+    }
+    let Some(args) = search()? else {
+        return Ok(None);
+    };
+    open(&args).map(|opened| Some((opened, args)))
 }
 
 fn args_map(args: &soapy::Args) -> BTreeMap<String, String> {
@@ -1216,6 +1257,38 @@ mod tests {
     use sdrmm_wire::Duplex;
 
     use super::*;
+
+    #[test]
+    fn a_listed_radio_opens_without_another_search() {
+        let opened = reopen(
+            Some("driver=lime".to_string()),
+            || panic!("the arguments are known"),
+            |args| Ok(args.len()),
+        );
+        assert_eq!(opened.unwrap(), Some((11, "driver=lime".to_string())));
+    }
+
+    #[test]
+    fn stale_arguments_cost_one_search_and_a_busy_radio_none() {
+        let fresh = || Ok(Some("driver=lime,serial=2".to_string()));
+        let open = |args: &str| {
+            args.contains("serial=2")
+                .then_some(())
+                .ok_or_else(|| failed("no such device"))
+        };
+        for known in [None, Some("driver=lime,serial=1".to_string())] {
+            let ((), args) = reopen(known, fresh, open).unwrap().unwrap();
+            assert_eq!(args, "driver=lime,serial=2");
+        }
+        let gone = reopen(Some("serial=1".to_string()), || Ok(None), open);
+        assert!(gone.unwrap().is_none());
+        let busy = reopen(
+            Some("serial=2".to_string()),
+            || panic!("a search does not free it"),
+            |_| Err::<(), _>(failed("device busy")),
+        );
+        assert!(matches!(busy, Err(DeviceError::InUse(_))));
+    }
 
     struct MockTx {
         writes: VecDeque<Result<usize, soapy::Error>>,

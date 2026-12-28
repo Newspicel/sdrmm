@@ -52,6 +52,7 @@ fn params(settings: &ChannelSettings) -> Result<AtscParams, ChannelError> {
 
 pub struct AtscChannel {
     params: AtscParams,
+    beside: bool,
     receiver: Frontend,
     packets: Vec<[u8; PACKET]>,
     player: ProgramPlayer,
@@ -65,7 +66,7 @@ pub struct AtscChannel {
 impl AtscChannel {
     /// Starts receiving afresh under settings that change what is on the air.
     fn restart(&mut self) {
-        self.receiver.reset();
+        self.receiver.restart();
         self.player.reset();
         self.report_samples = 0;
         self.tap_samples = 0;
@@ -121,7 +122,8 @@ impl NativeChannel for AtscChannel {
         check_rate(ctx, &DESCRIPTOR, params.sample_rate_hz())?;
         Ok(Self {
             params,
-            receiver: Frontend::new(params)?,
+            beside: ctx.beside(),
+            receiver: Frontend::new(params, ctx.beside())?,
             packets: Vec::with_capacity(8192),
             player: ProgramPlayer::new(params.program)?,
             report_samples: 0,
@@ -141,12 +143,20 @@ impl Channel for AtscChannel {
     ) -> Result<(), ChannelError> {
         let wanted = params(&settings)?;
         if wanted.standard != self.params.standard || wanted.plp != self.params.plp {
-            self.receiver.apply(wanted)?;
+            self.receiver.apply(wanted, self.beside)?;
             self.restart();
         }
         self.player.select(wanted.program);
         self.params = wanted;
         Ok(())
+    }
+
+    fn retuned(&mut self, out: &mut ChannelOutputs) {
+        self.packets.clear();
+        self.receiver.finish(&mut self.packets);
+        self.player.push(&self.packets);
+        self.player.drain(out);
+        self.hand_on_datagrams(out);
     }
 
     fn process(&mut self, iq: &[Complex<f32>], out: &mut ChannelOutputs) {

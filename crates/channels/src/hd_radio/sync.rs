@@ -22,6 +22,14 @@ const MIN_CFO_VOTES: usize = 3;
 /// Blocks to wait after moving the carriers before measuring again.
 const CFO_WAIT: u8 = 8;
 const MAX_SOFT: f32 = 127.0;
+/// Whole subcarriers either way the search looks.
+const CFO_REACH: usize = 2 * PARTITION;
+/// Subcarriers of one sideband the search reads.
+const CFO_SPAN: usize = MAIN_PARTITIONS * PARTITION + 2 * CFO_REACH;
+/// The likeliest offsets, tested with a loop on every reference.
+const CFO_LIKELY: usize = 4;
+/// How well a reference must agree with the sync pattern to speak for an offset at all.
+const CFO_AGREEMENT: f32 = 0.5;
 
 /// The differentially coded sync and parity pattern every reference block opens with.
 const SYNC: [i8; BLOCK] = [
@@ -60,6 +68,10 @@ pub struct Sync {
     pub block: usize,
     pub tracking: Option<Tracking>,
     cfo_wait: u8,
+    /// How each subcarrier the search reads turned from symbol to symbol, over its mean power.
+    turns: Vec<[Complex<f32>; BLOCK]>,
+    /// The turn each reference's sync pattern asks for, 1 or -1, 0 where it carries data.
+    patterns: [[f32; BLOCK]; 4],
     pub mer_db: f32,
     pub soft: Vec<Soft>,
     /// Each extended lane's soft bits of the block, empty when the mode has no such lane.
@@ -81,6 +93,8 @@ impl Sync {
             block: 0,
             tracking: None,
             cfo_wait: 0,
+            turns: vec![[Complex::default(); BLOCK]; 2 * CFO_SPAN],
+            patterns: std::array::from_fn(turn_pattern),
             mer_db: 0.0,
             soft: vec![0; MAIN_BITS],
             extended: std::array::from_fn(|_| Vec::with_capacity(LANE_BITS)),
@@ -110,6 +124,10 @@ impl Sync {
 
     /// Processes the block now in `bins`.
     pub fn process(&mut self) -> Outcome {
+        self.process_with(Self::detect_cfo)
+    }
+
+    fn process_with(&mut self, detect: fn(&mut Self) -> Option<(i32, usize)>) -> Outcome {
         let mut outcome = Outcome::default();
         for (carrier, _) in self.references() {
             self.track_reference(carrier, 0);
@@ -118,7 +136,7 @@ impl Sync {
             if self.find_control() {
                 self.state = State::Locked;
             } else if self.cfo_wait == 0 {
-                outcome.shift = self.detect_cfo();
+                outcome.shift = detect(self);
             } else {
                 self.cfo_wait -= 1;
             }
@@ -141,7 +159,7 @@ impl Sync {
     /// A Costas loop along one reference subcarrier's block, then the half turn its sync
     /// pattern resolves.
     fn track_reference(&mut self, carrier: usize, cfo: i32) {
-        let step = TAU * cfo as f32 * CP as f32 / FFT as f32;
+        let step = symbol_turn(cfo);
         for symbol in 0..BLOCK {
             let at = Self::at(carrier, symbol);
             let phase = self.loop_phase[carrier];
@@ -209,25 +227,24 @@ impl Sync {
         }
     }
 
-    /// Tries each whole-subcarrier offset until enough references show the sync pattern at
-    /// one shared position, which is also where the block starts.
+    /// Finds the whole-subcarrier offset at which enough references show the sync pattern at
+    /// one shared position, which is also where the block starts. The turns from symbol to
+    /// symbol rank the offsets; only the likeliest are tracked to be sure.
     fn detect_cfo(&mut self) -> Option<(i32, usize)> {
-        let reach = 2 * PARTITION as i32;
-        for cfo in -reach..reach {
+        for (carrier, _) in self.references() {
+            self.untrack_reference(carrier);
+        }
+        self.measure_turns();
+        for cfo in self.likely_offsets() {
             let mut votes = [0usize; BLOCK];
-            for i in 0..=MAIN_PARTITIONS {
-                let id = (MIDDLE_REFERENCE - i) & 3;
-                for edge in [
-                    LOWER_EDGE as i32 + (i * PARTITION) as i32,
-                    UPPER_EDGE as i32 - (i * PARTITION) as i32,
-                ] {
-                    let carrier = (edge + cfo) as usize;
-                    self.track_reference(carrier, cfo);
-                    if let Some(offset) = self.find_reference(carrier, id) {
-                        votes[offset] += 1;
-                    }
-                    self.untrack_reference(carrier);
+            for (edge, id) in main_references() {
+                let carrier = (edge as i32 + cfo) as usize;
+                self.aim(carrier, cfo);
+                self.track_reference(carrier, cfo);
+                if let Some(offset) = self.find_reference(carrier, id) {
+                    votes[offset] += 1;
                 }
+                self.untrack_reference(carrier);
             }
             let (offset, &count) = votes
                 .iter()
@@ -239,6 +256,73 @@ impl Sync {
             }
         }
         None
+    }
+
+    fn measure_turns(&mut self) {
+        let bases = [
+            LOWER_EDGE - CFO_REACH,
+            UPPER_EDGE - MAIN_PARTITIONS * PARTITION - CFO_REACH,
+        ];
+        for (side, base) in bases.into_iter().enumerate() {
+            for (k, turns) in self.turns[side * CFO_SPAN..][..CFO_SPAN]
+                .iter_mut()
+                .enumerate()
+            {
+                let symbols = &self.bins[Self::at(base + k, 0)..][..BLOCK];
+                let power: f32 = symbols.iter().map(Complex::norm_sqr).sum();
+                let scale = BLOCK as f32 / power.max(f32::MIN_POSITIVE);
+                for (turn, pair) in turns[1..].iter_mut().zip(symbols.windows(2)) {
+                    *turn = pair[1] * pair[0].conj() * scale;
+                }
+            }
+        }
+    }
+
+    /// The offsets whose references agree best with their sync patterns, best first. Each
+    /// reference counts by the fourth power of its agreement, so three clean ones among
+    /// many drowned stand out from chance.
+    fn likely_offsets(&self) -> [i32; CFO_LIKELY] {
+        let mut best = [(f32::NEG_INFINITY, 0); CFO_LIKELY];
+        for shift in 0..2 * CFO_REACH {
+            let cfo = shift as i32 - CFO_REACH as i32;
+            let back = Complex::from_polar(1.0, -symbol_turn(cfo));
+            let mut scores = [0.0f32; BLOCK];
+            for (index, (_, id)) in main_references().enumerate() {
+                let (i, side) = (index / 2, index % 2);
+                let k = if side == 0 {
+                    i * PARTITION
+                } else {
+                    (MAIN_PARTITIONS - i) * PARTITION
+                };
+                let turns = &self.turns[side * CFO_SPAN + k + shift];
+                let agreements = agreements(turns, back, &self.patterns[id]);
+                for (score, agreement) in scores.iter_mut().zip(agreements) {
+                    if agreement > CFO_AGREEMENT {
+                        *score += agreement.powi(4);
+                    }
+                }
+            }
+            let score = scores.into_iter().fold(0.0, f32::max);
+            if let Some(place) = best.iter().position(|&(held, _)| score > held) {
+                best[place..].rotate_right(1);
+                best[place] = (score, cfo);
+            }
+        }
+        best.map(|(_, cfo)| cfo)
+    }
+
+    /// Sets a reference's loop on the phase its whole block shows, so it holds from the first
+    /// symbol.
+    fn aim(&mut self, carrier: usize, cfo: i32) {
+        let back = Complex::from_polar(1.0, -2.0 * symbol_turn(cfo));
+        let mut turn = Complex::new(1.0, 0.0);
+        let mut sum = Complex::<f32>::default();
+        for symbol in &self.bins[Self::at(carrier, 0)..][..BLOCK] {
+            sum += symbol * symbol * turn;
+            turn *= back;
+        }
+        self.loop_phase[carrier] = 0.5 * sum.arg();
+        self.loop_frequency[carrier] = 0.0;
     }
 
     fn find_reference(&self, carrier: usize, id: usize) -> Option<usize> {
@@ -406,6 +490,57 @@ impl Sync {
     }
 }
 
+/// How far a subcarrier `cfo` places off turns over one symbol, by the cyclic prefix.
+fn symbol_turn(cfo: i32) -> f32 {
+    TAU * (cfo * CP as i32 % FFT as i32) as f32 / FFT as f32
+}
+
+/// The reference subcarriers of both main sidebands with their IDs, lower and upper in turn.
+fn main_references() -> impl Iterator<Item = (usize, usize)> {
+    (0..=MAIN_PARTITIONS).flat_map(|i| {
+        let id = (MIDDLE_REFERENCE - i) & 3;
+        [
+            (LOWER_EDGE + i * PARTITION, id),
+            (UPPER_EDGE - i * PARTITION, id),
+        ]
+    })
+}
+
+/// Whether each fixed bit of reference `id` repeats the one before it, as 1 or -1.
+fn turn_pattern(id: usize) -> [f32; BLOCK] {
+    let bits = needle(id);
+    std::array::from_fn(|i| match (bits[(i + BLOCK - 1) % BLOCK], bits[i]) {
+        (Some(before), Some(bit)) if before == bit => 1.0,
+        (Some(_), Some(_)) => -1.0,
+        _ => 0.0,
+    })
+}
+
+/// How well one reference's turns fit `pattern` at each place its block may start: 1 for a
+/// clean match, about 0 for noise.
+fn agreements(
+    turns: &[Complex<f32>; BLOCK],
+    back: Complex<f32>,
+    pattern: &[f32; BLOCK],
+) -> [f32; BLOCK] {
+    let mut twice = [0.0f32; 2 * BLOCK];
+    for (i, turn) in turns.iter().enumerate() {
+        let real = turn.re * back.re - turn.im * back.im;
+        (twice[i], twice[i + BLOCK]) = (real, real);
+    }
+    let mut sums = [0.0f32; BLOCK];
+    let mut known = 0.0;
+    for (i, &want) in pattern.iter().enumerate() {
+        if want != 0.0 {
+            known += 1.0;
+            for (sum, &turn) in sums.iter_mut().zip(&twice[i..]) {
+                *sum += want * turn;
+            }
+        }
+    }
+    sums.map(|sum| sum / known)
+}
+
 fn soft(value: f32, gain: f32) -> Soft {
     (value.clamp(-1.0, 1.0) * gain).round() as Soft
 }
@@ -476,6 +611,82 @@ fn differential(bits: &[u8; BLOCK]) -> [u8; BLOCK] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hd_radio::{acquire::Acquire, fixture::kut};
+
+    /// The search as it was written first: a loop on every reference at every offset.
+    fn exhaustive(sync: &mut Sync) -> Option<(i32, usize)> {
+        let reach = CFO_REACH as i32;
+        for cfo in -reach..reach {
+            let mut votes = [0usize; BLOCK];
+            for (edge, id) in main_references() {
+                let carrier = (edge as i32 + cfo) as usize;
+                sync.track_reference(carrier, cfo);
+                if let Some(offset) = sync.find_reference(carrier, id) {
+                    votes[offset] += 1;
+                }
+                sync.untrack_reference(carrier);
+            }
+            let (offset, &count) = votes
+                .iter()
+                .enumerate()
+                .max_by_key(|&(offset, &count)| (count, std::cmp::Reverse(offset)))?;
+            if count >= MIN_CFO_VOTES {
+                sync.cfo_wait = CFO_WAIT;
+                return Some((cfo, (BLOCK - offset) % BLOCK));
+            }
+        }
+        None
+    }
+
+    /// Blocks until the references lock, or `None` within the recording.
+    fn blocks_to_lock(
+        iq: &[Complex<f32>],
+        detect: fn(&mut Sync) -> Option<(i32, usize)>,
+    ) -> Option<usize> {
+        let (mut acquire, mut sync) = (Acquire::new(), Sync::new());
+        let (mut rest, mut blocks) = (iq, 0);
+        while !rest.is_empty() {
+            rest = &rest[acquire.push(rest)..];
+            if !acquire.full() {
+                break;
+            }
+            let step = acquire.process(None, &mut sync.bins);
+            sync.retime(step);
+            sync.state = State::Coarse;
+            let outcome = sync.process_with(detect);
+            if let Some((bins, symbols)) = outcome.shift {
+                acquire.shift_carriers(bins);
+                acquire.delay(symbols);
+            }
+            blocks += 1;
+            if sync.state == State::Locked {
+                return Some(blocks);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn ranked_offsets_lock_as_soon_as_trying_every_one() {
+        const NEVER: usize = 30;
+        let clean = kut();
+        let power = clean.iter().map(Complex::norm_sqr).sum::<f32>() / clean.len() as f32;
+        let (mut ranked, mut all) = (0, 0);
+        for (seed, snr_db) in [40.0f32, 18.0, 16.0, 15.0].into_iter().enumerate() {
+            for (shift_hz, start) in [(0.0, 0), (5_123.0, 31_007), (-9_400.0, 70_001)] {
+                let mut iq = clean[start..].to_vec();
+                let rate = crate::hd_radio::layout::INPUT_RATE_HZ;
+                sdrmm_modem::synth::shift(&mut iq, shift_hz, rate);
+                let sigma = (power / 10f32.powf(snr_db / 10.0) * 1.5).sqrt();
+                sdrmm_modem::synth::add_noise(&mut iq, seed as u32 + 3, sigma);
+                let new = blocks_to_lock(&iq, Sync::detect_cfo).unwrap_or(NEVER);
+                assert!(new < NEVER, "{snr_db} dB, {shift_hz} Hz off: no lock");
+                ranked += new;
+                all += blocks_to_lock(&iq, exhaustive).unwrap_or(NEVER);
+            }
+        }
+        assert!(ranked <= all, "{ranked} blocks to lock, {all} the long way");
+    }
 
     #[test]
     fn a_reference_block_is_found_at_its_rotation() {

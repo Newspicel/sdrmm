@@ -16638,6 +16638,7 @@
         "type": "string",
         "enum": [
           "history",
+          "records",
           "clips",
           "pictures"
         ]
@@ -22044,6 +22045,10 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "eased": {
+            "type": "boolean",
+            "description": "The stage averages less than its viewers ask, so the decoders on its thread keep up."
           },
           "health": {
             "$ref": "#/components/schemas/QueueHealth"

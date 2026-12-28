@@ -214,6 +214,8 @@ fn real_to_iq(c: &mut Criterion) {
 
 fn shared_tuning(c: &mut Criterion) {
     shared_tuning_at_rate(c, 20_000_000.0, 2048, "shared_tuning");
+    shared_tuning_at_rate(c, 2_048_000.0, 2048, "shared_tuning_2msps048");
+    shared_tuning_at_rate(c, 2_400_000.0, 2048, "shared_tuning_2msps4");
     shared_tuning_at_rate(c, 5_000_000.0, 4096, "shared_tuning_5msps");
     shared_tuning_at_rate(c, 6_000_000.0, 4096, "shared_tuning_6msps");
     shared_tuning_at_rate(c, 10_000_000.0, 8192, "shared_tuning_10msps");

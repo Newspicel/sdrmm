@@ -34,6 +34,8 @@ pub(crate) const PICTURES_PER_SINK: usize = 64;
 pub(crate) const UPDATE_EVERY: Duration = Duration::from_millis(500);
 pub(crate) const AGE_OUT_EVERY: Duration = Duration::from_secs(15);
 pub(crate) const PROPAGATION_EVERY: Duration = Duration::from_secs(2);
+/// How often a map that heard nothing new is drawn again, for its spots to fade.
+pub(crate) const PROPAGATION_DECAY_EVERY: Duration = Duration::from_secs(30);
 pub(crate) const PROPAGATION_HISTORY: Duration = Duration::from_hours(6);
 const SINK_BACKLOG: usize = 16;
 pub(crate) const SINK_WAIT: Duration = Duration::from_secs(10);
@@ -50,7 +52,7 @@ enum Lookup {
 struct Pending {
     upserts: BTreeSet<EntityKey>,
     removed: BTreeSet<EntityKey>,
-    records: VecDeque<DecodedRecord>,
+    records: VecDeque<Arc<Routed>>,
     pictures: bool,
     tracks: bool,
     surfaces: bool,
@@ -59,12 +61,13 @@ struct Pending {
 
 struct Sink {
     entities: Entities,
-    records: VecDeque<DecodedRecord>,
+    records: VecDeque<Arc<Routed>>,
     pictures: VecDeque<CapturedImage>,
     takes_pictures: bool,
     tracks: BTreeMap<String, PositionTrack>,
     surfaces: Vec<SurfaceRef>,
     lost: u64,
+    keeps_records: bool,
     keeps_clips: bool,
     positions_from: HashSet<String>,
     events_from: HashSet<String>,
@@ -92,6 +95,7 @@ impl Sink {
             tracks: BTreeMap::new(),
             surfaces: Vec::new(),
             lost: 0,
+            keeps_records: false,
             keeps_clips: false,
             positions_from: HashSet::new(),
             events_from: HashSet::new(),
@@ -119,7 +123,7 @@ impl Sink {
     fn feed(&self) -> SinkFeed {
         SinkFeed {
             entities: self.entities.all(),
-            records: self.records.iter().cloned().collect(),
+            records: records_of(&self.records),
             tracks: self.tracks.values().cloned().collect(),
             surfaces: self.surfaces.clone(),
             pictures: self.pictures.iter().cloned().collect(),
@@ -130,10 +134,15 @@ impl Sink {
 
     fn propagation_due(&mut self, now: Instant) -> Option<PropagationView> {
         let model = self.propagation.as_mut()?;
-        let quiet = self
+        let every = match (model.changed, model.holds_any()) {
+            (true, _) => PROPAGATION_EVERY,
+            (false, true) => PROPAGATION_DECAY_EVERY,
+            (false, false) => return None,
+        };
+        if self
             .propagation_at
-            .is_some_and(|at| now.duration_since(at) < PROPAGATION_EVERY);
-        if quiet || !model.changed && !model.holds_any() {
+            .is_some_and(|at| now.duration_since(at) < every)
+        {
             return None;
         }
         model.changed = false;
@@ -152,7 +161,7 @@ impl Sink {
                 .filter_map(|key| self.entities.get(key).cloned())
                 .collect(),
             removed: pending.removed.into_iter().collect(),
-            records: pending.records.into(),
+            records: records_of(&pending.records),
             tracks: pending
                 .tracks
                 .then(|| self.tracks.values().cloned().collect()),
@@ -166,33 +175,36 @@ impl Sink {
         (!update.is_empty() || pending.lost).then_some(update)
     }
 
-    fn take(&mut self, record: DecodedRecord, now: Instant) -> u64 {
-        let mut record = record;
+    fn is_watched(&self) -> bool {
+        self.out.receiver_count() > 0
+    }
+
+    fn take(&mut self, routed: &Arc<Routed>, now: Instant) -> u64 {
+        let mut routed = routed.clone();
         if !self.keeps_clips {
-            strip_clip(&mut record);
+            strip_clip(&mut routed);
         }
-        let Some(view) = record.view.clone() else {
+        let record = &routed.record;
+        let Some(view) = &record.view else {
             return 0;
         };
         if let (Some(model), Some(spot)) = (self.propagation.as_mut(), view.spot.as_ref())
-            && let Some(heard) = heard_of(&record, spot)
+            && let Some(heard) = heard_of(record, spot)
         {
             model.hear(heard);
         }
-        let change = self.entities.observe(&record, &view, now);
+        let change = self.entities.observe(record, view, now);
         if let Some(key) = change.upserted {
             self.pending.removed.remove(&key);
             self.pending.upserts.insert(key);
         }
         self.pending.removed.extend(change.removed);
-        if self.records.len() == RECORDS_PER_SINK {
-            self.records.pop_front();
+        if self.keeps_records {
+            hold(&mut self.records, routed.clone());
+            if self.is_watched() {
+                hold(&mut self.pending.records, routed);
+            }
         }
-        self.records.push_back(record.clone());
-        if self.pending.records.len() == RECORDS_PER_SINK {
-            self.pending.records.pop_front();
-        }
-        self.pending.records.push_back(record);
         self.count_lost(change.evicted)
     }
 
@@ -243,7 +255,24 @@ impl Sink {
     }
 }
 
-fn strip_clip(record: &mut DecodedRecord) {
+fn hold(records: &mut VecDeque<Arc<Routed>>, routed: Arc<Routed>) {
+    if records.len() == RECORDS_PER_SINK {
+        records.pop_front();
+    }
+    records.push_back(routed);
+}
+
+fn records_of(held: &VecDeque<Arc<Routed>>) -> Vec<DecodedRecord> {
+    held.iter().map(|routed| routed.record.clone()).collect()
+}
+
+/// Copies the record only when it has a clip to lose.
+fn strip_clip(routed: &mut Arc<Routed>) {
+    let view = routed.record.view.as_ref();
+    if view.is_none_or(|view| view.clip.is_none()) {
+        return;
+    }
+    let record = &mut Arc::make_mut(routed).record;
     record.event.strip_clip();
     if let Some(view) = &mut record.view {
         view.clip = None;
@@ -333,6 +362,7 @@ impl SinkHub {
                 sink.start_over();
             }
             sink.takes_pictures = takes_pictures(node);
+            sink.keeps_records = keeps(node, Keeps::Records);
             sink.keeps_clips = keeps(node, Keeps::Clips);
             sink.events_from = sources_on(node, PortType::Events);
             sink.positions_from = sources_on(node, PortType::Position);
@@ -398,18 +428,18 @@ impl SinkHub {
     /// Hands a record to the sinks it was routed to and says which lost one for it. A record
     /// routed in a workspace that has since given way reaches none: its sinks are gone, and the
     /// decoder log keeps it.
-    pub(crate) fn deliver(&self, routed: &Routed, now: Instant) -> Vec<(String, u64)> {
+    pub(crate) fn deliver(&self, routed: &Arc<Routed>, now: Instant) -> Vec<(String, u64)> {
         let mut sinks = self.lock();
         if routed.workspace != *self.workspace() {
             return Vec::new();
         }
-        let record = &routed.record;
-        record
+        routed
+            .record
             .sinks
             .iter()
             .filter_map(|id| {
                 let sink = sinks.get_mut(id)?;
-                Some((id.clone(), sink.take(record.clone(), now)))
+                Some((id.clone(), sink.take(routed, now)))
             })
             .filter(|(_, lost)| *lost > 0)
             .collect()
@@ -464,6 +494,8 @@ impl SinkHub {
         }
     }
 
+    /// Sends each sink's changes to its watchers. An unwatched sink forgets them: the snapshot a
+    /// watcher starts from holds them already.
     pub(crate) fn flush(&self, surfaces: &SurfaceHub) {
         let now = Instant::now();
         let mut sinks = self.lock();
@@ -481,6 +513,10 @@ impl SinkHub {
             if geo != sink.surfaces {
                 sink.surfaces = geo;
                 sink.pending.surfaces = true;
+            }
+            if !sink.is_watched() {
+                sink.pending = Pending::default();
+                continue;
             }
             if let Some(update) = sink.take_update(now) {
                 let event = ServerEvent::SinkUpdate {
@@ -587,14 +623,16 @@ fn sorted(mut surfaces: Vec<SurfaceRef>) -> Vec<SurfaceRef> {
 fn prune(sink: &mut Sink, node: &str, resolved: &Resolved) {
     let routes = &resolved.events;
     let entities = &sink.entities;
-    sink.records.retain(|record| {
+    let keeps_records = sink.keeps_records;
+    sink.records.retain(|routed| {
+        let record = &routed.record;
         let source = record.origin.as_ref().map(|origin| origin.node.as_str());
         match (source, &record.view) {
             (Some(source), Some(view)) => {
                 let judged = entities::key_of(record, view)
                     .and_then(|key| entities.get(&key))
                     .map_or(view, |entity| &entity.view);
-                routes.admits(source, node, &record.event.kind, judged)
+                keeps_records && routes.admits(source, node, &record.event.kind, judged)
             }
             _ => false,
         }

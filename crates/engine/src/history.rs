@@ -1,3 +1,4 @@
+use sdrmm_device::memory::{self, Memory};
 use sdrmm_wire::{
     DeviceSetStatus, MAX_PRE_ROLL_BYTES, MAX_PRE_ROLL_S, MIN_PRE_ROLL_S, PreRollStatus,
     RecordingStatus, ServerEvent, StateScope, pre_roll_capacity_samples,
@@ -6,7 +7,7 @@ use sdrmm_wire::{
 use sdrmm_recorder::take_files;
 
 use crate::{
-    DeviceSetState, Engine, EngineError, TIME_MACHINE_STOP_POLL, TIME_MACHINE_STOP_POLLS,
+    DeviceSetState, Engine, EngineError, Inner, TIME_MACHINE_STOP_POLL, TIME_MACHINE_STOP_POLLS,
     armed::{Armed, Refused, Writer, until_committed},
     reattach::SWEEPING,
     recording,
@@ -17,6 +18,48 @@ use crate::{
         TimeMachineShared, TimeMachineTap,
     },
 };
+
+/// What pre-rolls leave to everything else on a machine that tells what it has left.
+const MEMORY_RESERVE: u64 = 256 << 20;
+
+/// Memory the armed pre-rolls take: all of it once full, and what they hold so far.
+#[derive(Clone, Copy, Debug, Default)]
+struct Taken {
+    full: u64,
+    now: u64,
+}
+
+/// The most bytes another pre-roll may take: all of them share a quarter of the memory and stay
+/// within what is left.
+fn room(memory: Option<Memory>, taken: Taken) -> u64 {
+    let Some(memory) = memory else {
+        return MAX_PRE_ROLL_BYTES;
+    };
+    let promised = taken.full.saturating_sub(taken.now) + MEMORY_RESERVE;
+    let left = memory
+        .available
+        .map_or(u64::MAX, |available| available.saturating_sub(promised));
+    (memory.total / 4)
+        .saturating_sub(taken.full)
+        .min(left)
+        .min(MAX_PRE_ROLL_BYTES)
+}
+
+fn fits(pre_roll_s: u32, rate: f64, room: u64) -> Result<u64, EngineError> {
+    let capacity = pre_roll_capacity_samples(pre_roll_s, rate);
+    let bytes = capacity * sdrmm_recorder::BYTES_PER_SAMPLE;
+    if bytes > room {
+        return Err(EngineError::Recording(format!(
+            "{pre_roll_s} s at {:.3} MS/s needs {} MiB of memory, above the {} MiB a pre-roll \
+             may take: this radio's rate leaves room for {:.0} s",
+            rate / 1e6,
+            bytes.div_ceil(1 << 20),
+            room >> 20,
+            (room as f64 / (rate * sdrmm_recorder::BYTES_PER_SAMPLE as f64)).floor(),
+        )));
+    }
+    Ok(capacity)
+}
 
 pub(crate) struct TimeMachineCapture {
     pub(crate) file: String,
@@ -69,6 +112,13 @@ impl TimeMachineState {
         }
     }
 
+    fn taken(&self) -> Taken {
+        Taken {
+            full: self.handle.capacity() * sdrmm_recorder::BYTES_PER_SAMPLE,
+            now: self.handle.shared().held() * sdrmm_recorder::BYTES_PER_SAMPLE,
+        }
+    }
+
     /// Lets go of the keeper's feeds and waits for it to close what it was writing.
     pub(crate) fn finish(&mut self) {
         self.parked = None;
@@ -85,6 +135,19 @@ pub(crate) struct HistoryArm {
     pre_roll_s: u32,
     rate: f64,
     center: f64,
+    memory: Option<Memory>,
+}
+
+fn taken(inner: &Inner) -> Taken {
+    inner
+        .device_sets
+        .values()
+        .filter_map(|state| state.pre_roll.as_ref())
+        .map(TimeMachineState::taken)
+        .fold(Taken::default(), |sum, held| Taken {
+            full: sum.full + held.full,
+            now: sum.now + held.now,
+        })
 }
 
 fn await_finalized(shared: &TimeMachineShared, node: &str) {
@@ -188,7 +251,8 @@ impl Engine {
                 "a pre-roll of {pre_roll_s} s is outside {MIN_PRE_ROLL_S}..={MAX_PRE_ROLL_S} s"
             )));
         }
-        let (rate, center) = {
+        let memory = memory::read();
+        let (rate, center, room) = {
             let inner = self.lock();
             let state = inner
                 .device_sets
@@ -206,21 +270,14 @@ impl Engine {
                     "device set is not running".to_owned(),
                 ));
             }
-            (sample_rate_of(&state.settings), state.lane_center(stream))
+            let room = room(memory, taken(&inner));
+            (
+                sample_rate_of(&state.settings),
+                state.lane_center(stream),
+                room,
+            )
         };
-        let capacity = pre_roll_capacity_samples(pre_roll_s, rate);
-        let bytes = capacity * sdrmm_recorder::BYTES_PER_SAMPLE;
-        if bytes > MAX_PRE_ROLL_BYTES {
-            let fits = MAX_PRE_ROLL_BYTES as f64 / (rate * sdrmm_recorder::BYTES_PER_SAMPLE as f64);
-            return Err(EngineError::Recording(format!(
-                "{pre_roll_s} s at {:.3} MS/s needs {} MiB of memory, above the {} MiB a pre-roll \
-                 may take: this radio's rate leaves room for {:.0} s",
-                rate / 1e6,
-                bytes / (1 << 20),
-                MAX_PRE_ROLL_BYTES / (1 << 20),
-                fits.floor().max(0.0),
-            )));
-        }
+        let capacity = fits(pre_roll_s, rate, room)?;
         let (handle, armed) = time_machine::start(capacity, rate, center)?;
         Ok(HistoryArm {
             handle,
@@ -229,6 +286,7 @@ impl Engine {
             pre_roll_s,
             rate,
             center,
+            memory,
         })
     }
 
@@ -239,6 +297,7 @@ impl Engine {
         armed: HistoryArm,
     ) -> Result<PreRollStatus, Refused> {
         let mut inner = self.lock();
+        let room = room(armed.memory, taken(&inner));
         let state = inner.device_sets.get_mut(&ds).ok_or_else(radio_stopped)?;
         if state.rate_patches > 0 {
             return Err(EngineError::Recording(
@@ -249,6 +308,7 @@ impl Engine {
         if state.pre_roll.is_some() {
             return Err(held().into());
         }
+        fits(armed.pre_roll_s, armed.rate, room)?;
         if state.status != DeviceSetStatus::Running
             || state.check_physical(armed.stream).is_err()
             || sample_rate_of(&state.settings) != armed.rate
@@ -262,6 +322,7 @@ impl Engine {
             pre_roll_s,
             rate,
             center,
+            memory: _,
         } = armed;
         let ((tap, refeed), keeper) = armed.commit();
         let control = handle.control();
@@ -451,5 +512,75 @@ impl Engine {
                 history.node
             )))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GIB: u64 = 1 << 30;
+
+    #[test]
+    fn pre_rolls_share_a_quarter_of_the_memory() {
+        for (total, expected) in [
+            (GIB, 256),
+            (2 * GIB, 512),
+            (4 * GIB, 1024),
+            (16 * GIB, 1024),
+        ] {
+            assert_eq!(
+                room(
+                    Some(Memory {
+                        total,
+                        available: None
+                    }),
+                    Taken::default()
+                ) >> 20,
+                expected
+            );
+        }
+        assert_eq!(room(None, Taken::default()), MAX_PRE_ROLL_BYTES);
+        let one = Taken {
+            full: 300 << 20,
+            now: 0,
+        };
+        assert_eq!(
+            room(
+                Some(Memory {
+                    total: 2 * GIB,
+                    available: None
+                }),
+                one
+            ) >> 20,
+            212
+        );
+        assert!(fits(10, 2_400_000.0, 212 << 20).is_ok());
+        let refused = fits(10, 2_400_000.0, 100 << 20).unwrap_err().to_string();
+        assert!(refused.contains("leaves room for 5 s"), "{refused}");
+    }
+
+    #[test]
+    fn a_pre_roll_stays_within_what_is_left() {
+        let left = Some(Memory {
+            total: 16 * GIB,
+            available: Some(GIB),
+        });
+        assert_eq!(room(left, Taken::default()) >> 20, 768);
+        let filling = Taken {
+            full: 400 << 20,
+            now: 100 << 20,
+        };
+        assert_eq!(room(left, filling) >> 20, 468, "the rest is still to come");
+        assert_eq!(
+            room(
+                Some(Memory {
+                    total: 16 * GIB,
+                    available: Some(1 << 20)
+                }),
+                Taken::default()
+            ),
+            0
+        );
     }
 }

@@ -374,7 +374,10 @@ fn kinds_noun(kinds: &KindSet) -> Option<String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Keeps {
+    /// Rows in the decoder log's store.
     History,
+    /// The latest rows, shown on the node's face. Any other sink sends its watchers none.
+    Records,
     Clips,
     Pictures,
 }

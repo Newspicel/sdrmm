@@ -4812,7 +4812,7 @@ export interface components {
         /** @enum {string} */
         ItuRegion: "r1" | "r2" | "r3";
         /** @enum {string} */
-        Keeps: "history" | "clips" | "pictures";
+        Keeps: "history" | "records" | "clips" | "pictures";
         KindSet: string[];
         /**
          * @description How the frontend lays out a kind's events beyond the plain log. Each names fields by
@@ -6134,6 +6134,8 @@ export interface components {
             channel?: number | null;
             /** Format: int32 */
             device_set: number;
+            /** @description The stage averages less than its viewers ask, so the decoders on its thread keep up. */
+            eased?: boolean;
             health: components["schemas"]["QueueHealth"];
             stage: components["schemas"]["PipelineStage"];
             /** Format: int32 */

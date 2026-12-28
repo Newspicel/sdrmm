@@ -1,7 +1,7 @@
 //! Transcriber nodes: each call or transmission they hear goes on with what was said in it.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         mpsc::{self, Receiver, SyncSender, TrySendError},
@@ -10,6 +10,7 @@ use std::{
 };
 
 use axum::body::Bytes;
+use sdrmm_device::schedule::{self, Latency};
 use sdrmm_dsp::audio::{downmix::mono_mix, speech::to_model_rate};
 use sdrmm_engine::Engine;
 use sdrmm_wire::{
@@ -90,6 +91,14 @@ impl TranscriberHub {
         nodes
     }
 
+    /// The models the transcriber nodes name now.
+    fn models(&self) -> HashSet<SpeechModel> {
+        locked(&self.statuses)
+            .values()
+            .map(|status| status.model)
+            .collect()
+    }
+
     fn update(&self, engine: &Engine, node: &str, change: impl FnOnce(&mut TranscriberStatus)) {
         let mut statuses = locked(&self.statuses);
         if let Some(status) = statuses.get_mut(node) {
@@ -121,6 +130,7 @@ pub(crate) fn start(state: &AppState) {
             let feed = Feed {
                 engine: fed.engine.clone(),
                 hub: fed.transcribers.clone(),
+                models: fed.speech.clone(),
                 calls: fed.calls.clone(),
                 jobs: jobs.clone(),
                 nodes: HashMap::new(),
@@ -132,6 +142,7 @@ pub(crate) fn start(state: &AppState) {
 struct Feed {
     engine: Arc<Engine>,
     hub: Arc<TranscriberHub>,
+    models: Arc<SpeechModels>,
     calls: Arc<Calls>,
     jobs: SyncSender<Job>,
     nodes: HashMap<String, SpeechModel>,
@@ -154,6 +165,7 @@ impl Feed {
                     }
                     let resolved = changes.borrow_and_update().clone();
                     self.nodes = self.hub.follow(&self.engine, &resolved.graph);
+                    self.models.keep_only(&self.hub.models());
                 }
                 record = records.recv() => match record {
                     Ok(Decoded::Record(routed)) => self.hear(&routed.record),
@@ -207,7 +219,10 @@ struct Worker {
 }
 
 impl Worker {
+    /// Runs below the radio's threads. The shared pool of the matrix work starts from this
+    /// thread, so on Linux it runs there too.
     fn run(&self, queue: &Receiver<Job>) {
+        schedule::claim(Latency::Background);
         let threads = std::thread::available_parallelism()
             .map_or(1, |cores| cores.get() / 2)
             .clamp(1, MAX_THREADS);
@@ -232,6 +247,7 @@ impl Worker {
                     None => status.dropped += 1,
                 }
             });
+            self.models.keep_only(&self.hub.models());
         }
     }
 

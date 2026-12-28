@@ -12,14 +12,18 @@ pub enum Latency {
     Interactive,
     /// Housekeeping that can wait its turn: the thread keeps the class it was born with.
     Ordinary,
+    /// Seconds of batch work, such as speech to text, that gives way to every other class.
+    Background,
 }
 
+/// `Background` keeps its class here: the lower one moves the work to the slow cores, and the
+/// radio's threads already rank above it.
 #[cfg(target_os = "macos")]
 pub fn claim(latency: Latency) {
     let class = match latency {
         Latency::Critical => libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE,
         Latency::Interactive => libc::qos_class_t::QOS_CLASS_USER_INITIATED,
-        Latency::Ordinary => return,
+        Latency::Ordinary | Latency::Background => return,
     };
     let code = unsafe { libc::pthread_set_qos_class_self_np(class, 0) };
     if code != 0 {
@@ -37,23 +41,26 @@ pub fn claim(latency: Latency) {
 #[cfg(target_os = "windows")]
 pub fn claim(latency: Latency) {
     use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST,
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+        THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_HIGHEST,
     };
 
     let priority = match latency {
         Latency::Critical => THREAD_PRIORITY_HIGHEST,
         Latency::Interactive => THREAD_PRIORITY_ABOVE_NORMAL,
+        Latency::Background => THREAD_PRIORITY_BELOW_NORMAL,
         Latency::Ordinary => return,
     };
     if unsafe { SetThreadPriority(GetCurrentThread(), priority) } == 0 {
         tracing::warn!(
             ?latency,
             thread = std::thread::current().name().unwrap_or("unnamed"),
-            "could not raise the thread's scheduling class; audio may stutter under load"
+            "could not set the thread's scheduling class; audio may stutter under load"
         );
     }
 }
 
+/// Threads started from one that claimed `Background` start at its nice value.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn claim(latency: Latency) {
     use rustix::{process, thread};
@@ -62,6 +69,10 @@ pub fn claim(latency: Latency) {
         Latency::Critical => -10,
         Latency::Interactive => -5,
         Latency::Ordinary => return,
+        Latency::Background => {
+            yield_to_others();
+            return;
+        }
     };
     let tid = Some(thread::gettid());
     let current = process::getpriority_process(tid).unwrap_or(0);
@@ -73,6 +84,23 @@ pub fn claim(latency: Latency) {
     });
     if reached != Some(wanted) {
         warn_once(latency, reached);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const BACKGROUND_NICE: i32 = 10;
+
+/// Lowers this thread, which needs no privilege.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn yield_to_others() {
+    use rustix::{process, thread};
+
+    let tid = Some(thread::gettid());
+    if process::getpriority_process(tid).unwrap_or(0) >= BACKGROUND_NICE {
+        return;
+    }
+    if let Err(error) = process::setpriority_process(tid, BACKGROUND_NICE) {
+        tracing::warn!(%error, "could not lower the priority of background work");
     }
 }
 
@@ -228,6 +256,22 @@ mod tests {
             if nice_floor() <= -10 {
                 assert_eq!(after, -10);
             }
+        })
+        .join()
+        .expect("thread panicked");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn background_work_and_the_threads_it_starts_yield() {
+        use rustix::{process, thread};
+
+        let nice = || process::getpriority_process(Some(thread::gettid())).expect("getpriority");
+        std::thread::spawn(move || {
+            claim(Latency::Background);
+            assert!(nice() >= BACKGROUND_NICE);
+            let child = std::thread::spawn(nice).join().expect("child");
+            assert!(child >= BACKGROUND_NICE);
         })
         .join()
         .expect("thread panicked");

@@ -6,6 +6,8 @@ use super::align::ALIGN_BLOCK;
 
 mod stage;
 
+#[cfg(test)]
+pub(crate) use stage::StageWorker;
 pub(crate) use stage::{CorrectionStage, Label, StageJob, correction_stage, spawn_stage};
 
 pub(crate) const CORR_FFT: usize = 4_096;
@@ -197,12 +199,25 @@ impl Corrector {
     }
 
     pub(crate) fn consume(&mut self) {
-        let count = self.ready();
-        self.produced += count as u64;
-        self.transient = self.transient.saturating_sub(count);
+        self.advance();
         for lane in &mut self.out {
             lane.clear();
         }
+    }
+
+    /// Consumes the corrected lanes by swapping them for the buffers in `out`.
+    fn hand_over(&mut self, out: &mut [Vec<Complex<f32>>]) {
+        self.advance();
+        for (lane, taken) in self.out.iter_mut().zip(out) {
+            taken.clear();
+            std::mem::swap(lane, taken);
+        }
+    }
+
+    fn advance(&mut self) {
+        let count = self.ready();
+        self.produced += count as u64;
+        self.transient = self.transient.saturating_sub(count);
     }
 }
 

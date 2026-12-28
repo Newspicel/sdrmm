@@ -2,6 +2,8 @@ use std::{thread, time::Duration};
 
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
+use sdrmm_dsp::math::workers::{IDLE_PARK, Waker};
+
 use super::{FRAME_BYTES, Framed, Framer, Header, Mp2Decoder, PCM_SAMPLES};
 
 const QUEUE_FRAMES: usize = 32;
@@ -35,7 +37,7 @@ fn run(mut decoder: Mp2Decoder, mut input: Consumer<Encoded>, mut output: Produc
             Ok(encoded) => encoded,
             Err(_) if input.is_abandoned() => return,
             Err(_) => {
-                thread::sleep(Duration::from_millis(1));
+                thread::park_timeout(IDLE_PARK);
                 continue;
             }
         };
@@ -80,6 +82,8 @@ pub struct LayerTwoAudio {
     pub frames_ok: u32,
     pub frames_bad: u32,
     pub error: Option<&'static str>,
+    /// Last, so the worker wakes to an abandoned input.
+    worker: Waker,
 }
 
 impl LayerTwoAudio {
@@ -87,7 +91,7 @@ impl LayerTwoAudio {
         let decoder = Mp2Decoder::new()?;
         let (input, incoming) = RingBuffer::new(QUEUE_FRAMES);
         let (outgoing, output) = RingBuffer::new(QUEUE_FRAMES);
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("broadcast-audio".to_owned())
             .spawn(move || run(decoder, incoming, outgoing))
             .map_err(|error| format!("Broadcast audio worker: {error}"))?;
@@ -101,6 +105,7 @@ impl LayerTwoAudio {
             frames_ok: 0,
             frames_bad: 0,
             error: None,
+            worker: Waker::new(worker.thread().clone()),
         })
     }
 
@@ -153,6 +158,7 @@ impl LayerTwoAudio {
         } else {
             self.discontinuity = false;
         }
+        self.worker.wake();
     }
 
     /// Appends the audio decoded since, lost frames as silence; whether any was appended.

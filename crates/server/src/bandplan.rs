@@ -1,4 +1,4 @@
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use axum::body::Bytes;
 use sdrmm_wire::{
@@ -7,8 +7,9 @@ use sdrmm_wire::{
     ItuRegion,
 };
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
-use crate::packed::{inflate, packed_data};
+use crate::packed::{deflate, inflate, packed_data};
 
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Entry {
@@ -320,38 +321,47 @@ pub(crate) const DEFAULT_REGION: &str = "itu-r1";
 
 const ALLOCATION_LANE: &str = "allocation";
 
+#[cfg(test)]
 static PLANS: LazyLock<Vec<BandPlan>> = LazyLock::new(|| REGIONS.iter().map(build).collect());
 
 pub(crate) fn regions() -> BandRegionsResponse {
     BandRegionsResponse {
-        regions: PLANS.iter().map(|plan| plan.region.clone()).collect(),
+        regions: REGIONS.iter().map(region_of).collect(),
         default_region: DEFAULT_REGION.to_string(),
     }
 }
 
-/// Each plan serialized once, since the tables are fixed for the life of the process.
-static PLAN_JSON: LazyLock<Vec<(&'static str, serde_json::Result<Bytes>)>> = LazyLock::new(|| {
-    PLANS
-        .iter()
-        .map(|plan| {
-            (
-                plan.region.id.as_str(),
-                serde_json::to_vec(plan).map(Bytes::from),
-            )
-        })
-        .collect()
-});
+/// One region's plan as it is served.
+pub(crate) struct Served {
+    pub gzipped: Bytes,
+    pub etag: String,
+}
+
+/// Each plan packed when first asked for, since the tables are fixed for the life of the
+/// process and a client reads one region.
+static SERVED: LazyLock<Vec<OnceLock<std::io::Result<Served>>>> =
+    LazyLock::new(|| REGIONS.iter().map(|_| OnceLock::new()).collect());
+
+fn pack(def: &RegionDef) -> std::io::Result<Served> {
+    let json = serde_json::to_vec(&build(def))?;
+    let etag = format!(
+        "\"{}\"",
+        sdrmm_wire::phone::hex(&Sha256::digest(&json)[..16])
+    );
+    Ok(Served {
+        gzipped: deflate(&json)?.into(),
+        etag,
+    })
+}
 
 #[cfg(test)]
 pub(crate) fn plan(region: &str) -> Option<&'static BandPlan> {
     PLANS.iter().find(|plan| plan.region.id == region)
 }
 
-pub(crate) fn plan_json(region: &str) -> Option<&'static serde_json::Result<Bytes>> {
-    PLAN_JSON
-        .iter()
-        .find(|(id, _)| *id == region)
-        .map(|(_, json)| json)
+pub(crate) fn served(region: &str) -> Option<&'static std::io::Result<Served>> {
+    let at = REGIONS.iter().position(|def| def.id == region)?;
+    Some(SERVED.get(at)?.get_or_init(|| pack(&REGIONS[at])))
 }
 
 pub(crate) fn locate(lat: f64, lon: f64) -> BandRegionMatch {
@@ -400,6 +410,17 @@ fn itu_region_of(lat: f64, lon: f64) -> ItuRegion {
         ItuRegion::R3
     } else {
         ItuRegion::R1
+    }
+}
+
+fn region_of(def: &RegionDef) -> BandRegion {
+    BandRegion {
+        id: def.id.to_string(),
+        name: def.name.to_string(),
+        country: def.country.map(str::to_string),
+        itu_region: def.itu,
+        layers: def.layers.iter().map(|id| (*id).to_string()).collect(),
+        overlays: def.overlays.iter().map(|id| (*id).to_string()).collect(),
     }
 }
 
@@ -453,14 +474,7 @@ fn build(def: &RegionDef) -> BandPlan {
 
     let provisions = cited(&layers);
     BandPlan {
-        region: BandRegion {
-            id: def.id.to_string(),
-            name: def.name.to_string(),
-            country: def.country.map(str::to_string),
-            itu_region: def.itu,
-            layers: def.layers.iter().map(|id| (*id).to_string()).collect(),
-            overlays: def.overlays.iter().map(|id| (*id).to_string()).collect(),
-        },
+        region: region_of(def),
         layers,
         allocations: pool.allocations,
         lanes,
@@ -1123,16 +1137,17 @@ mod tests {
     fn unknown_regions_are_none() {
         assert!(plan("nope").is_none());
         assert!(plan("").is_none());
-        assert!(plan_json("nope").is_none());
+        assert!(served("nope").is_none());
     }
 
     #[test]
     fn the_served_json_is_the_plan() {
         for plan in PLANS.iter() {
-            let Some(Ok(json)) = plan_json(&plan.region.id) else {
+            let Some(Ok(packed)) = served(&plan.region.id) else {
                 panic!("{} has no json", plan.region.id);
             };
-            let served: BandPlan = serde_json::from_slice(json).expect("json");
+            let json = inflate(&packed.gzipped).expect("inflate");
+            let served: BandPlan = serde_json::from_slice(&json).expect("json");
             assert_eq!(&served, plan);
         }
     }

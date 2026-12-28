@@ -36,6 +36,8 @@ pub(crate) enum Watch {
     /// Only readers keeping statistics, which need every sample once but no overlap.
     Background,
     Viewer(SpectrumOverlap),
+    /// Viewers beside readers keeping statistics.
+    Shared(SpectrumOverlap),
     /// Viewers among them a scan stepping the radio, which wants frames as often as they come
     /// cheap so it can leave each window as soon as it has read it.
     Scan(SpectrumOverlap),
@@ -50,6 +52,7 @@ impl Watch {
             Self::Background => 1,
             Self::Viewer(overlap) => 2 + overlap as u8,
             Self::Scan(overlap) => 2 + OVERLAPS + overlap as u8,
+            Self::Shared(overlap) => 2 + 2 * OVERLAPS + overlap as u8,
         }
     }
 
@@ -63,6 +66,7 @@ impl Watch {
         match code {
             0 => Self::Nobody,
             1 => Self::Background,
+            _ if code >= 2 + 2 * OVERLAPS => Self::Shared(overlap(code - 2 - 2 * OVERLAPS)),
             _ if code >= 2 + OVERLAPS => Self::Scan(overlap(code - 2 - OVERLAPS)),
             _ => Self::Viewer(overlap(code - 2)),
         }
@@ -138,10 +142,13 @@ impl SpectrumTap {
     /// Takes the broadcast's lock, so it belongs on the publishing thread, never the DSP one.
     pub(crate) fn watch(&self) -> Watch {
         let readers = self.tx.receiver_count();
-        if readers > self.background.load(Ordering::Relaxed) {
+        let background = self.background.load(Ordering::Relaxed);
+        if readers > background {
             let overlap = self.claims.wanted();
             if self.scans.load(Ordering::Relaxed) > 0 {
                 Watch::Scan(overlap)
+            } else if background > 0 {
+                Watch::Shared(overlap)
             } else {
                 Watch::Viewer(overlap)
             }
@@ -210,6 +217,20 @@ impl BackgroundSpectrum {
     pub async fn recv(&mut self) -> Result<SpectrumSnapshot, broadcast::error::RecvError> {
         self.rx.recv().await
     }
+
+    pub fn try_recv(&mut self) -> Result<SpectrumSnapshot, broadcast::error::TryRecvError> {
+        self.rx.try_recv()
+    }
+
+    /// Another reader of the same lane, from the next frame on.
+    #[must_use]
+    pub fn resubscribe(&self) -> Self {
+        self.background.fetch_add(1, Ordering::Relaxed);
+        Self {
+            rx: self.rx.resubscribe(),
+            background: self.background.clone(),
+        }
+    }
 }
 
 impl Drop for BackgroundSpectrum {
@@ -268,10 +289,14 @@ mod tests {
         let statistics = tap.subscribe_background();
         assert_eq!(tap.watch(), Watch::Background);
         let viewer = tap.subscribe();
-        assert_eq!(tap.watch(), Watch::Viewer(SpectrumOverlap::Auto));
+        assert_eq!(tap.watch(), Watch::Shared(SpectrumOverlap::Auto));
         drop(viewer);
         assert_eq!(tap.watch(), Watch::Background);
+        let again = statistics.resubscribe();
+        assert_eq!(tap.watch(), Watch::Background);
         drop(statistics);
+        assert_eq!(tap.watch(), Watch::Background);
+        drop(again);
         assert_eq!(tap.watch(), Watch::Nobody);
     }
 
@@ -281,10 +306,12 @@ mod tests {
         assert_eq!(watching.get(), Watch::Viewer(SpectrumOverlap::Auto));
         let viewers = SpectrumOverlap::ALL.map(Watch::Viewer);
         let scans = SpectrumOverlap::ALL.map(Watch::Scan);
+        let shared = SpectrumOverlap::ALL.map(Watch::Shared);
         for watch in [Watch::Nobody, Watch::Background]
             .into_iter()
             .chain(viewers)
             .chain(scans)
+            .chain(shared)
         {
             watching.set(watch);
             assert_eq!(watching.clone().get(), watch);

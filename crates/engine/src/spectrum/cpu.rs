@@ -1,16 +1,22 @@
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use num_complex::Complex;
 use sdrmm_dsp::{PowerAverage, SpectrumAnalyzer};
 
 use super::{
-    CPU_BUDGET, Cadence, SpectrumFrame, Tuning, cpu_analyzer, history::SpectrumHistory,
-    unlapped_budget,
+    CPU_BUDGET, Cadence, SpectrumFrame, Timed, Tuning, cpu_analyzer, history::SpectrumHistory,
+    lean_budget, timed,
 };
 
 /// Share of one core the display's transforms may take, so a slow core overlaps less.
 const CPU_SHARE: f64 = 0.05;
-const PROBE_RUNS: usize = 5;
+/// How long the probe warms up, so it does not time a core still raising its clock.
+const PROBE_WARM_UP: Duration = Duration::from_millis(2);
+const PROBE_RUNS: usize = 15;
 
 /// Averages overlapping transforms on the calling thread, in linear power.
 pub(crate) struct CpuSpectrum {
@@ -39,6 +45,11 @@ impl CpuSpectrum {
     /// Transformed samples per second this spectrum may spend on the display.
     pub(crate) const fn budget(&self) -> f64 {
         self.budget
+    }
+
+    #[cfg(feature = "gpu-fft")]
+    pub(crate) const fn size(&self) -> usize {
+        self.db.len()
     }
 
     pub(crate) fn push(
@@ -102,21 +113,25 @@ impl CpuSpectrum {
 
 /// Times this core's transform of `size` and returns the display budget it affords.
 pub(crate) fn cpu_budget(size: usize) -> f64 {
-    let transform = transform_time(size);
-    let budget = budget_for(size, transform);
-    tracing::info!(
-        size,
-        transform_us = transform.as_secs_f64() * 1e6,
-        budget,
-        "CPU spectrum budget"
-    );
-    budget
+    static BUDGETS: Timed<f64> = Mutex::new(BTreeMap::new());
+    timed(&BUDGETS, size, || {
+        let transform = transform_time(size);
+        let budget = budget_for(size, transform);
+        tracing::info!(
+            size,
+            transform_us = transform.as_secs_f64() * 1e6,
+            budget,
+            "CPU spectrum budget"
+        );
+        Some(budget)
+    })
+    .unwrap_or_else(|| lean_budget(size))
 }
 
 /// What [`CPU_SHARE`] of a core takes at `transform` each, within [`CPU_BUDGET`] and never
-/// below the unlapped cadence.
+/// below the lean cadence.
 fn budget_for(size: usize, transform: Duration) -> f64 {
-    let floor = unlapped_budget(size);
+    let floor = lean_budget(size);
     let affordable = CPU_SHARE * size as f64 / transform.as_secs_f64().max(1e-9);
     affordable.min(CPU_BUDGET).max(floor)
 }
@@ -127,15 +142,17 @@ fn transform_time(size: usize) -> Duration {
     let window: Vec<_> = (0..size)
         .map(|index| Complex::new((index % 127) as f32 / 127.0, (index % 257) as f32 / 257.0))
         .collect();
-    analyzer.accumulate(&window, &mut average);
-    let mut times = [Duration::ZERO; PROBE_RUNS];
-    for time in &mut times {
+    let mut time = || {
         let start = Instant::now();
         analyzer.accumulate(std::hint::black_box(&window), &mut average);
-        *time = start.elapsed();
+        start.elapsed()
+    };
+    let started = Instant::now();
+    let mut fastest = time();
+    while started.elapsed() < PROBE_WARM_UP {
+        fastest = fastest.min(time());
     }
-    times.sort_unstable();
-    times[PROBE_RUNS / 2]
+    (0..PROBE_RUNS).fold(fastest, |fastest, _| fastest.min(time()))
 }
 
 #[cfg(test)]
@@ -243,12 +260,19 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_core_keeps_the_cadence_from_before_overlap() {
-        let size = 4_096;
-        let budget = budget_for(size, Duration::from_micros(200));
-        let cadence = Cadence::new(2_400_000.0, size, budget);
-        assert_eq!(cadence.averages, crate::spectrum::UNLAPPED_AVERAGES);
-        assert_eq!(cadence.hop, 5_000);
+    fn a_slow_core_stays_within_its_share_down_to_the_lean_cadence() {
+        let size = 32_768;
+        let rate = 20e6;
+        let share = |transform: Duration| {
+            let cadence = Cadence::new(rate, size, budget_for(size, transform));
+            let share = rate / cadence.hop as f64 * transform.as_secs_f64();
+            (cadence.averages, share)
+        };
+        let (averages, taken) = share(Duration::from_micros(150));
+        assert!((8..16).contains(&averages), "{averages} averages");
+        assert!(taken <= CPU_SHARE * 1.001, "{taken}");
+        let (averages, _) = share(Duration::from_millis(5));
+        assert_eq!(averages, crate::spectrum::LEAN_AVERAGES);
     }
 
     #[test]
@@ -263,7 +287,8 @@ mod tests {
     fn the_budget_lies_between_the_floor_and_the_cap() {
         let size = 4_096;
         let budget = cpu_budget(size);
-        let floor = unlapped_budget(size);
+        let floor = lean_budget(size);
+        assert_eq!(budget, cpu_budget(size), "timed once");
         assert!((floor..=CPU_BUDGET).contains(&budget), "{budget}");
     }
 }

@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{cpu_backend, worker::Shared};
+use super::{cpu_backend, trial_job, worker::Shared};
 use crate::kernel::{CafBackend, CafError, CafKernel, CpiJob, CubeOut};
 use crate::passive_radar::RadarPlan as StagePlan;
 
@@ -86,7 +86,7 @@ impl Accelerated {
     }
 
     fn race(&mut self, stage: &StagePlan) -> Result<(Duration, Duration), String> {
-        let job = Arc::new(CpiJob::new(stage.shape.lanes + 1, stage.shape.window()));
+        let job = Arc::new(trial_job(stage));
         let mut out = CubeOut::new(&stage.shape);
         let kernel = self
             .kernel

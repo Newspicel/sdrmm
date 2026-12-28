@@ -8,6 +8,7 @@ mod acquire;
 mod channel;
 mod en300744;
 mod estimate;
+mod fec;
 mod frontend;
 pub mod mapping;
 pub mod receiver;

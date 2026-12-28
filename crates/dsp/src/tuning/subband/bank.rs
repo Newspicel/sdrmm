@@ -38,6 +38,30 @@ const ROT_SRC: [[usize; MIXER_PERIOD]; ROTATION_PHASES] = {
     table
 };
 
+/// Costs in hundredths of one band decimator, measured on Apple cores and, for the narrow path,
+/// x86 without AVX2.
+const BAND_DECIMATOR_COST: usize = 100;
+/// What a channel saves by reading a band instead of tuning the full rate itself.
+const DIRECT_TUNING_SAVING: usize = 63;
+const WIDE_BANK_COST: usize = 500;
+const NARROW_BANK_COST: usize = 980;
+
+/// Whether the bank transforms several frames at once.
+fn is_wide() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        true
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        false
+    }
+}
+
 pub struct SubbandFilterBank {
     padded_len: usize,
     #[cfg(target_arch = "aarch64")]
@@ -103,6 +127,18 @@ impl SubbandFilterBank {
         }
     }
 
+    /// Whether one pass of the bank costs less than what it replaces: `direct` channels tuned
+    /// from the full rate and `shared` bands with a decimator each.
+    #[must_use]
+    pub fn pays_for(&self, direct: usize, shared: usize) -> bool {
+        let cost = if is_wide() {
+            WIDE_BANK_COST
+        } else {
+            NARROW_BANK_COST
+        };
+        direct * DIRECT_TUNING_SAVING + shared * BAND_DECIMATOR_COST > cost
+    }
+
     pub fn reset(&mut self) {
         self.input.clear();
         self.input
@@ -147,9 +183,7 @@ impl SubbandFilterBank {
         }
         #[cfg(target_arch = "x86_64")]
         {
-            if std::arch::is_x86_feature_detected!("avx2")
-                && std::arch::is_x86_feature_detected!("fma")
-            {
+            if is_wide() {
                 while frame + 8 <= frames {
                     unsafe { self.process_eight(frame) };
                     frame += 8;
@@ -381,6 +415,18 @@ impl SubbandFilterBank {
 mod tests {
     use super::*;
     use crate::{math::rng::Rng, tuning::subband::SubbandPlan};
+
+    #[test]
+    fn the_bank_pays_only_for_enough_of_the_work_it_replaces() {
+        let bank = SubbandPlan::new(20_000_000.0).unwrap().filter_bank(2048);
+        assert!(!bank.pays_for(0, 0));
+        assert!(!bank.pays_for(7, 0));
+        assert!(!bank.pays_for(0, 4));
+        assert!(bank.pays_for(0, 10));
+        assert_eq!(bank.pays_for(8, 0), is_wide());
+        assert_eq!(bank.pays_for(SUBBANDS, 0), is_wide());
+        assert_eq!(bank.pays_for(2, 4), is_wide());
+    }
 
     #[test]
     fn all_bands_match_independent_filters_across_ragged_blocks_and_reset() {

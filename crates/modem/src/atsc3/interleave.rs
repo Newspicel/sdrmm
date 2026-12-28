@@ -130,6 +130,15 @@ impl BitInterleaver {
         Ok(())
     }
 
+    /// Whether [`Self::rebuild`] knows this code and constellation together.
+    pub fn known(
+        frame: FecFrame,
+        rate: CodeRate,
+        modulation: Modulation,
+    ) -> Result<(), InterleaveError> {
+        slot(frame, rate, modulation).map(drop)
+    }
+
     fn fill(&mut self, frame: FecFrame, rate: CodeRate, modulation: Modulation) {
         let layout = Layout::new(frame, rate, modulation);
         self.sources.clear();

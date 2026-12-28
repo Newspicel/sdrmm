@@ -294,10 +294,10 @@ pub(super) struct Multiplex {
 }
 
 impl Multiplex {
-    pub fn new() -> Result<Self, DecodeError> {
+    pub fn new(beside: bool) -> Result<Self, DecodeError> {
         Ok(Self {
-            data: Scheduler::new()?,
-            common: Scheduler::new()?,
+            data: Scheduler::new(beside)?,
+            common: Scheduler::new(beside)?,
             merged: Merge::default(),
             packets: std::array::from_fn(|_| Arrivals::new()),
             group: None,

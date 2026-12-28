@@ -85,6 +85,20 @@ fn several_satellites_are_tracked_at_once() {
 }
 
 #[test]
+fn a_satellite_that_rises_after_an_empty_sky_is_found_in_the_next_sweep() {
+    let mut channel = GnssChannel::build(GnssParams::default());
+    let mut out = ChannelOutputs::default();
+    let empty = complex_noise(5, 0.5, 1_000 * SAMPLES_PER_MS);
+    for _ in 0..12 {
+        channel.process(&empty, &mut out);
+    }
+    assert!(channel.trackers.is_empty());
+    channel.process(&sky(&[(22, 4_000.0, 777.2)], 0.5, 5_500), &mut out);
+    let prns: Vec<u8> = channel.trackers.iter().map(|t| t.prn).collect();
+    assert_eq!(prns, [22]);
+}
+
+#[test]
 fn the_scope_sees_the_strongest_satellites_bpsk_prompts() {
     let iq = sky(&[(13, 2_345.0, 100.3)], 0.02, 1_200);
     let mut channel = GnssChannel::build(GnssParams::default());

@@ -84,17 +84,16 @@ impl CoarseTune {
 
     fn estimate(&mut self) {
         self.transform.process(&mut self.squared);
-        let mean = self.squared.iter().map(|bin| bin.norm()).sum::<f32>() / SEARCH_LEN as f32;
-        let Some((peak, power)) = self
-            .squared
-            .iter()
-            .enumerate()
-            .map(|(index, bin)| (index, bin.norm()))
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-        else {
-            return;
-        };
-        if power < MIN_PEAK_OVER_MEAN * mean {
+        let mut sum = 0.0;
+        let (mut peak, mut highest) = (0, 0.0);
+        for (index, bin) in self.squared.iter().enumerate() {
+            let level = bin.norm_sqr().sqrt();
+            sum += level;
+            if level >= highest {
+                (peak, highest) = (index, level);
+            }
+        }
+        if highest < MIN_PEAK_OVER_MEAN * sum / SEARCH_LEN as f32 {
             return;
         }
         let signed = if peak > SEARCH_LEN / 2 {

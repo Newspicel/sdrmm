@@ -1,51 +1,31 @@
-//! FEC blocks of cells to transport stream packets: demapping with the bit deinterleaver
-//! folded in, LDPC and outer decoding, descrambling, the baseband deframer and the ALP demux.
+//! FEC blocks of cells to transport stream packets: gathered here, decoded beside the DSP
+//! thread, then through the baseband deframer and the ALP demux in their order.
 
 use std::{fmt, sync::Arc};
 
 use num_complex::Complex32;
-use sdrmm_decoder::SymbolTap;
+use sdrmm_decoder::{SymbolTap, offload::Offload};
 use sdrmm_modem::{
     atsc3::{
-        CodeRate, FecFrame, FecType, Modulation,
         alp::{AlpError, Demux, NullPackets},
-        baseband::{BasebandError, Deframer, LONGEST, scramble},
+        baseband::{BasebandError, Deframer},
         constellation::Constellation,
-        fec::PlpFec,
-        interleave::BitInterleaver,
-        ldpc::{Code, Order},
     },
     constellation::Constellation as Table,
     dvb::PACKET,
 };
 
-use super::{Pick, PlpReport, output::Output};
+use super::{
+    Pick, PlpReport,
+    fec::{BLOCKS, Before, Block, BlockDecoder, MOST_CELLS, Shape},
+    output::Output,
+};
 use crate::atsc::nextgen::DecodeError;
 
-/// Cells of the largest FEC block: 64800 bits as QPSK.
-const MOST_CELLS: usize = FecFrame::Long.bits() / 2;
 /// Cells kept for the constellation view.
 const TAP_CELLS: usize = 2_048;
-/// Every this many cells one is sliced for the MER.
-const MER_STRIDE: usize = 7;
 /// Weight of each block's MER in the running figure.
 const MER_GAIN: f32 = 0.1;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Shape {
-    fec: FecType,
-    rate: CodeRate,
-    modulation: Modulation,
-}
-
-const MODULATIONS: [Modulation; 6] = [
-    Modulation::Qpsk,
-    Modulation::Qam16,
-    Modulation::Qam64,
-    Modulation::Qam256,
-    Modulation::Qam1024,
-    Modulation::Qam4096,
-];
 
 /// The PLP's code as configured: its shape, the cells of a FEC block and its constellation.
 struct Current {
@@ -62,6 +42,8 @@ enum Fault {
     Alp(AlpError),
     /// Packets that found the output full.
     Overflow,
+    /// A block the decoder's thread crashed on.
+    Crashed,
 }
 
 impl fmt::Display for Fault {
@@ -71,24 +53,28 @@ impl fmt::Display for Fault {
             Self::Baseband(error) => write!(f, "baseband: {error}"),
             Self::Alp(error) => write!(f, "ALP: {error}"),
             Self::Overflow => f.write_str("packets dropped: output full"),
+            Self::Crashed => f.write_str("decoder crashed"),
         }
     }
 }
 
 pub struct Decode {
     code: Option<Current>,
-    interleaver: BitInterleaver,
     /// The scope's table, built when a viewer first watches a constellation.
     table: Option<(Shape, Table)>,
-    fec: PlpFec,
+    line: Offload<BlockDecoder>,
     carry: Vec<Complex32>,
     carry_csi: Vec<f32>,
     scratch: Vec<Complex32>,
     scratch_csi: Vec<f32>,
     skip: usize,
     synced: bool,
-    llrs: Vec<f32>,
-    packet: Vec<u8>,
+    before: Before,
+    delivery: Delivery,
+}
+
+/// What decoded blocks become, one after the other.
+struct Delivery {
     deframer: Deframer,
     demux: Demux,
     output: Output,
@@ -100,35 +86,9 @@ pub struct Decode {
     fault: Option<Fault>,
 }
 
-impl Decode {
-    /// Builds every code and constellation a PLP may use up front, so meeting a new PLP on
-    /// the DSP path allocates nothing.
-    pub fn new() -> Result<Self, DecodeError> {
-        for rate in CodeRate::ALL {
-            for frame in [FecFrame::Short, FecFrame::Long] {
-                Code::shared(rate, frame).ok_or(DecodeError::Tables)?;
-            }
-            for modulation in MODULATIONS {
-                drop(Constellation::shared(modulation, rate));
-            }
-        }
-        let fec = FecType {
-            outer: sdrmm_modem::atsc3::OuterCode::Bch,
-            frame: FecFrame::Long,
-        };
-        Ok(Self {
-            code: None,
-            interleaver: BitInterleaver::reserved(),
-            table: None,
-            fec: PlpFec::new(fec, CodeRate::R9_15).ok_or(DecodeError::Tables)?,
-            carry: Vec::with_capacity(MOST_CELLS),
-            carry_csi: Vec::with_capacity(MOST_CELLS),
-            scratch: vec![Complex32::ZERO; 4_096],
-            scratch_csi: vec![0.0; 4_096],
-            skip: 0,
-            synced: false,
-            llrs: vec![0.0; FecFrame::Long.bits()],
-            packet: vec![0; LONGEST],
+impl Delivery {
+    fn new() -> Self {
+        Self {
             deframer: Deframer::new(),
             demux: Demux::new(NullPackets::Restore),
             output: Output::new(),
@@ -138,17 +98,124 @@ impl Decode {
             bad: 0,
             mer: None,
             fault: None,
+        }
+    }
+
+    fn take(&mut self, block: Option<&mut Block>) {
+        let Some(block) = block else {
+            self.fault = Some(Fault::Crashed);
+            self.bad = self.bad.wrapping_add(1);
+            self.gap(1);
+            return;
+        };
+        if block.before.reset {
+            self.deframer.reset();
+            self.demux.reset();
+        }
+        if block.before.lost > 0 {
+            self.gap(block.before.lost);
+        }
+        match block.result {
+            Ok(true) => {
+                self.ok = self.ok.wrapping_add(1);
+                self.deliver(block);
+            }
+            Ok(false) => {
+                self.bad = self.bad.wrapping_add(1);
+                self.gap(1);
+            }
+            Err(error) => {
+                self.fault = Some(Fault::Decode(error));
+                self.bad = self.bad.wrapping_add(1);
+                self.gap(1);
+            }
+        }
+    }
+
+    fn gap(&mut self, blocks: u16) {
+        self.deframer.lost(blocks);
+        self.demux.reset();
+    }
+
+    fn deliver(&mut self, block: &Block) {
+        if let Some(mer) = block.mer_db {
+            self.mer = Some(self.mer.map_or(mer, |old| old + MER_GAIN * (mer - old)));
+        }
+        if self.tap_wanted {
+            self.tap.clear();
+            self.tap.extend(block.cells.iter().take(TAP_CELLS).copied());
+            self.tap_wanted = false;
+        }
+        let (demux, output) = (&mut self.demux, &mut self.output);
+        let mut fault = None;
+        let delivered = self.deframer.push(&block.packet, &mut |alp| {
+            if let Err(error) = demux.push(alp, output) {
+                fault = Some(Fault::Alp(error));
+            }
+        });
+        if let Err(error) = delivered {
+            fault = Some(Fault::Baseband(error));
+        }
+        if self.output.overflowed() {
+            fault = Some(Fault::Overflow);
+        }
+        if fault.is_some() {
+            self.fault = fault;
+        }
+    }
+}
+
+impl Decode {
+    /// `beside` decodes on a thread of its own.
+    pub fn new(beside: bool) -> Result<Self, DecodeError> {
+        Ok(Self {
+            code: None,
+            table: None,
+            line: Offload::new(
+                "atsc3-fec",
+                beside,
+                BlockDecoder::new()?,
+                BLOCKS,
+                Block::new,
+            ),
+            carry: Vec::with_capacity(MOST_CELLS),
+            carry_csi: Vec::with_capacity(MOST_CELLS),
+            scratch: vec![Complex32::ZERO; 4_096],
+            scratch_csi: vec![0.0; 4_096],
+            skip: 0,
+            synced: false,
+            before: Before::default(),
+            delivery: Delivery::new(),
         })
     }
 
+    /// Breaks the stream off here. Blocks already gathered still decode.
     pub fn reset(&mut self) {
         self.carry.clear();
         self.carry_csi.clear();
         self.synced = false;
         self.skip = 0;
-        self.deframer.reset();
-        self.demux.reset();
-        self.mer = None;
+        self.before = Before {
+            reset: true,
+            lost: 0,
+        };
+        self.delivery.mer = None;
+    }
+
+    /// Breaks the stream off and forgets the blocks still being decoded, returning how many.
+    pub fn restart(&mut self) -> u32 {
+        self.reset();
+        self.line.discard() as u32
+    }
+
+    /// Counts blocks that will not come.
+    pub fn count_lost(&mut self, blocks: u32) {
+        self.delivery.bad = self.delivery.bad.wrapping_add(blocks);
+    }
+
+    /// Waits for the blocks still being decoded, as the input ends.
+    pub fn finish(&mut self) {
+        self.line.finish(|block| self.delivery.take(block));
     }
 
     /// Sets up the code of the PLP's FEC blocks; a change starts the stream afresh.
@@ -163,12 +230,7 @@ impl Decode {
             return Ok(());
         }
         self.code = None;
-        self.interleaver
-            .rebuild(shape.fec.frame, shape.rate, shape.modulation)
-            .map_err(|_| DecodeError::Unsupported("PLP constellation and code"))?;
-        self.fec
-            .configure(shape.fec, shape.rate)
-            .ok_or(DecodeError::Tables)?;
+        shape.check()?;
         self.code = Some(Current {
             shape,
             cells: plp.fec_block_cells(),
@@ -198,9 +260,8 @@ impl Decode {
     }
 
     fn lost(&mut self) {
-        self.bad = self.bad.wrapping_add(1);
-        self.deframer.lost(1);
-        self.demux.reset();
+        self.count_lost(1);
+        self.before.lost = self.before.lost.saturating_add(1);
     }
 
     pub fn scratch(&mut self, count: usize) -> (&mut [Complex32], &mut [f32]) {
@@ -261,101 +322,35 @@ impl Decode {
     }
 
     fn decode_carry(&mut self, pick: &Pick) {
-        let outcome = self.decode_block(pick);
-        self.carry.clear();
-        self.carry_csi.clear();
-        match outcome {
-            Ok(true) => self.ok = self.ok.wrapping_add(1),
-            Ok(false) => self.lost(),
-            Err(error) => {
-                self.fault = Some(Fault::Decode(error));
-                self.lost();
-            }
-        }
-    }
-
-    fn decode_block(&mut self, pick: &Pick) -> Result<bool, DecodeError> {
-        let code = self.code.as_ref().ok_or(DecodeError::Length)?;
-        if let Some(level) = pick.ldm {
-            level.to_core(&mut self.carry);
-            for precision in &mut self.carry_csi {
-                *precision = level.core_precision(*precision);
-            }
-        }
-        let bits = self.interleaver.len();
-        code.constellation
-            .soft_frame_weighted(
-                &self.carry,
-                &self.carry_csi,
-                &self.interleaver,
-                &mut self.llrs[..bits],
-            )
-            .map_err(|_| DecodeError::Length)?;
-        let bytes = self.fec.payload_bits() / 8;
-        let report = self
-            .fec
-            .decode(
-                &self.llrs[..bits],
-                Order::Codeword,
-                &mut self.packet[..bytes],
-            )
-            .map_err(|_| DecodeError::Length)?;
-        if !report.is_valid() {
-            return Ok(false);
-        }
-        self.measure();
-        let packet = &mut self.packet[..bytes];
-        scramble(packet);
-        let (demux, output) = (&mut self.demux, &mut self.output);
-        let mut fault = None;
-        let delivered = self.deframer.push(packet, &mut |alp| {
-            if let Err(error) = demux.push(alp, output) {
-                fault = Some(Fault::Alp(error));
-            }
-        });
-        if let Err(error) = delivered {
-            fault = Some(Fault::Baseband(error));
-        }
-        if self.output.overflowed() {
-            fault = Some(Fault::Overflow);
-        }
-        if fault.is_some() {
-            self.fault = fault;
-        }
-        Ok(true)
-    }
-
-    /// The MER of a block that decoded, from a slice of its cells against their decisions.
-    fn measure(&mut self) {
-        let Some(code) = self.code.as_ref() else {
+        let Some(shape) = self.code.as_ref().map(|code| code.shape) else {
             return;
         };
-        let (mut error, mut count) = (0.0f32, 0usize);
-        for &cell in self.carry.iter().step_by(MER_STRIDE) {
-            error += (cell - code.constellation.nearest_point(cell)).norm_sqr();
-            count += 1;
-        }
-        if count > 0 && error > 0.0 {
-            let mer = -10.0 * (error / count as f32).log10();
-            self.mer = Some(self.mer.map_or(mer, |old| old + MER_GAIN * (mer - old)));
-        }
-        if self.tap_wanted {
-            self.tap.clear();
-            self.tap.extend(self.carry.iter().take(TAP_CELLS).copied());
-            self.tap_wanted = false;
-        }
+        let before = std::mem::take(&mut self.before);
+        self.line.submit(
+            |block| {
+                std::mem::swap(&mut block.cells, &mut self.carry);
+                std::mem::swap(&mut block.csi, &mut self.carry_csi);
+                block.shape = shape;
+                block.ldm = pick.ldm;
+                block.before = before;
+            },
+            |block| self.delivery.take(block),
+        );
+        self.carry.clear();
+        self.carry_csi.clear();
     }
 
     pub fn drain(&mut self, packets: &mut Vec<[u8; PACKET]>) {
-        self.output.drain_packets(packets);
+        self.line.collect(|block| self.delivery.take(block));
+        self.delivery.output.drain_packets(packets);
     }
 
     pub fn drain_datagrams(&mut self, each: impl FnMut(&[u8])) {
-        self.output.drain_datagrams(each);
+        self.delivery.output.drain_datagrams(each);
     }
 
     pub fn request_tap(&mut self) {
-        self.tap_wanted = true;
+        self.delivery.tap_wanted = true;
     }
 
     /// Shows the cells kept for the scope. Only a viewer calls it, so the table a new
@@ -364,7 +359,7 @@ impl Decode {
         let Some(code) = self.code.as_ref() else {
             return;
         };
-        if self.tap.is_empty() {
+        if self.delivery.tap.is_empty() {
             return;
         }
         if self
@@ -378,22 +373,22 @@ impl Decode {
                 .map(|table| (code.shape, table));
         }
         if let Some((_, table)) = &self.table {
-            out.carriers(&self.tap, table, rate, frequency_error_hz);
+            out.carriers(&self.delivery.tap, table, rate, frequency_error_hz);
         }
-        self.tap.clear();
+        self.delivery.tap.clear();
     }
 
     pub const fn mer_db(&self) -> Option<f32> {
-        self.mer
+        self.delivery.mer
     }
 
     pub fn report(&self) -> PlpReport {
         PlpReport {
-            ok: self.ok,
-            bad: self.bad,
+            ok: self.delivery.ok,
+            bad: self.delivery.bad,
             label: None,
             bit_error_rate: None,
-            error: self.fault.map(|fault| fault.to_string()),
+            error: self.delivery.fault.map(|fault| fault.to_string()),
         }
     }
 }

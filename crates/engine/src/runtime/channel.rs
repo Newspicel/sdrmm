@@ -628,10 +628,15 @@ impl ChannelHost {
         self.publish(self.publisher.wanted(), 0, self.baseband_pos, 0, video_pos);
     }
 
+    /// Has the publisher send what it has not heard of, once no block is left to follow it.
+    pub(super) fn wake_publisher(&mut self) {
+        self.publisher.queue.wake();
+    }
+
     /// Swaps the decoder for the spare built at the channel's frequency. False while no such
     /// spare is ready; the block then goes out as silence, booked as skipped.
     fn renew(&mut self) -> bool {
-        if !self.publisher.spare.take_over(&mut self.rx) {
+        if !self.publisher.take_over(&mut self.rx) {
             return false;
         }
         self.took_over();
@@ -761,7 +766,7 @@ impl ChannelHost {
             return fresh;
         }
         self.frequency_hz = frequency_hz;
-        self.publisher.spare.tune(frequency_hz);
+        self.publisher.tune(frequency_hz);
         let old = fresh.map(|fresh| self.hand_over(fresh));
         self.place();
         old
@@ -1225,11 +1230,17 @@ pub(crate) mod tests {
 
     #[test]
     fn shared_bands_keep_pcm_continuous_across_membership_and_tuning_changes() {
+        for rate in [2_048_000.0, 2_400_000.0, 20_000_000.0] {
+            keep_shared_pcm_continuous(rate);
+        }
+    }
+
+    fn keep_shared_pcm_continuous(rate: f64) {
         use super::super::subbands::Subbands;
 
-        let rate = 20_000_000.0;
+        let near = 0.005 * rate;
         let mut settings = nfm_settings(sdrmm_wire::Squelch::Off);
-        settings.frequency_hz = CENTER + 100_000.0;
+        settings.frequency_hz = CENTER + near;
         let (pcm_tx, mut pcm_rx) = broadcast::channel(4096);
         let mut channels = vec![(
             1,
@@ -1264,13 +1275,13 @@ pub(crate) mod tests {
                 ));
             }
             let center = CENTER + stage as f64 * 1000.0;
-            let offset = if stage >= 2 { 1_700_000.0 } else { 100_000.0 };
+            let offset = if stage >= 2 { 0.085 * rate } else { near };
             let plan = sdrmm_dsp::tuning::subband::SubbandPlan::new(rate).unwrap();
             let target = plan.select(offset, 48_000.0).unwrap();
             for (index, (_, host)) in channels.iter_mut().enumerate() {
                 let offset = if count >= 7 && index > 0 {
                     let band = index - 1 + usize::from(index > target);
-                    plan.center(band) + 100_000.0
+                    plan.center(band) + near
                 } else {
                     offset
                 };
@@ -1286,7 +1297,7 @@ pub(crate) mod tests {
                     let selected = host
                         .subband(center, rate)
                         .and_then(|band| bank.samples(band));
-                    assert_eq!(selected.is_some(), count == 2 || count >= 8);
+                    assert_eq!(selected.is_some(), count == 2 || bank.uses_bank());
                     host.process_shared_at(&input, index, center, selected);
                     host.publisher.queue.flush();
                 }
@@ -1306,7 +1317,7 @@ pub(crate) mod tests {
             (expected as f64 - nominal).abs() < 16.0,
             "frames={expected} nominal={nominal}"
         );
-        index += 200_000;
+        index += (rate / 100.0) as u64;
         let center = CENTER + 3000.0;
         bank.process(&input, index);
         let host = &mut channels[0].1;

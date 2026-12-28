@@ -4,15 +4,13 @@ use sdrmm_dsp::{Nco, Soft, math::fft::Transform};
 use sdrmm_modem::constellation::{Constellation, ConstellationError};
 
 use super::{
-    acquire::{self, Timing},
+    acquire::{self, Acquisition, Timing},
     estimate::{ChannelEstimator, Symbol},
+    fec::Fec,
     mapping::{self, Mapping},
     tps::{Parameters, Tps},
 };
-use sdrmm_modem::dvb::{
-    PACKET,
-    dvbs::{DvbsDecoder, DvbsMetrics},
-};
+use sdrmm_modem::dvb::{PACKET, dvbs::DvbsMetrics};
 
 const LLR_SCALE: f32 = 4.0;
 const UNKNOWN_NOISE: f32 = 0.05;
@@ -35,28 +33,29 @@ pub struct Receiver {
     previous_tps: Vec<Complex<f32>>,
     words: Vec<[Soft; 6]>,
     reordered: Vec<[Soft; 6]>,
-    soft: Vec<Soft>,
     tables: Vec<Constellation>,
     tap: Vec<Complex<f32>>,
     tapping: bool,
     tap_table: usize,
     tap_period: usize,
     tps: Tps,
+    acquisition: Acquisition,
     timing: Option<Timing>,
     integer_offset: Option<isize>,
     symbol: usize,
     since_tps: usize,
     losses: usize,
-    fec: DvbsDecoder,
+    fec: Fec,
     pub parameters: Option<Parameters>,
     pub low_priority: bool,
     pub snr: f32,
     pub frequency: f32,
-    pub bad_symbols: u32,
+    bad_symbols: u32,
 }
 
 impl Receiver {
-    pub fn new(low_priority: bool) -> Result<Self, ConstellationError> {
+    /// `beside` decodes on a thread of its own.
+    pub fn new(low_priority: bool, beside: bool) -> Result<Self, ConstellationError> {
         Ok(Self {
             maps: [Mapping::new(2048), Mapping::new(8192)],
             transforms: [Transform::forward(2048), Transform::forward(8192)],
@@ -72,19 +71,19 @@ impl Receiver {
             previous_tps: vec![Complex::new(0.0, 0.0); 68],
             words: vec![[0; 6]; 6048],
             reordered: vec![[0; 6]; 6048],
-            soft: Vec::with_capacity(6048 * 6),
             tables: tables()?,
             tap: Vec::with_capacity(6048),
             tapping: false,
             tap_table: 0,
             tap_period: 1,
             tps: Tps::default(),
+            acquisition: Acquisition::new(),
             timing: None,
             integer_offset: None,
             symbol: 0,
             since_tps: 0,
             losses: 0,
-            fec: DvbsDecoder::new(None, 1_000_000.0).holding_soft(6048 * 6),
+            fec: Fec::new(beside),
             parameters: None,
             low_priority,
             snr: 0.0,
@@ -113,6 +112,17 @@ impl Receiver {
         }
         self.tap.clear();
         self.tapping = false;
+    }
+
+    /// Resets for another signal, dropping what the last one still had in decoding.
+    pub fn restart(&mut self) {
+        self.reset();
+        self.fec.restart();
+    }
+
+    /// Hands out what is still in decoding, as the input ends.
+    pub fn finish(&mut self, packets: &mut Vec<[u8; PACKET]>) {
+        self.fec.finish(packets);
     }
 
     /// Asks the next decoded symbol to keep its equalised data carriers for the scope.
@@ -155,7 +165,13 @@ impl Receiver {
         self.parameters.is_some() && self.fec.running() && self.since_tps < 136
     }
 
+    /// Symbols that brought nothing: out of step, or lost in the decoder.
+    pub const fn bad_symbols(&self) -> u32 {
+        self.bad_symbols.saturating_add(self.fec.lost())
+    }
+
     pub fn push(&mut self, iq: &[Complex<f32>], packets: &mut Vec<[u8; PACKET]>) {
+        self.fec.collect(packets);
         for block in iq.chunks(4096) {
             if self.pending_start >= 65_536
                 || (self.pending_start > 0
@@ -168,7 +184,10 @@ impl Receiver {
                 if self.pending_slice().len() < 51200 {
                     continue;
                 }
-                if let Some(timing) = acquire::acquire(self.pending_slice()) {
+                if let Some(timing) = self
+                    .acquisition
+                    .acquire(&self.pending[self.pending_start..])
+                {
                     if timing.at >= 16 {
                         self.pending_start += timing.at - 16;
                     } else {
@@ -409,19 +428,18 @@ impl Receiver {
                 self.reordered[p] = self.words[i];
             }
         }
-        mapping::deinterleave(
-            &self.reordered[..map.permutation.len()],
-            params.bits,
-            params.hierarchical,
-            self.low_priority,
-            &mut self.soft,
-        );
         let rate = if params.hierarchical && self.low_priority {
             params.low_rate
         } else {
             params.high_rate
         };
-        self.fec.push_soft(&self.soft, rate, packets);
+        let words = &self.reordered[..map.permutation.len()];
+        let low = self.low_priority;
+        self.fec.push(
+            rate,
+            |soft| mapping::deinterleave(words, params.bits, params.hierarchical, low, soft),
+            packets,
+        );
     }
 }
 

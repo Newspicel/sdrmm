@@ -1,3 +1,8 @@
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, PoisonError},
+};
+
 #[cfg(feature = "gpu-fft")]
 use std::sync::Arc;
 
@@ -12,6 +17,8 @@ use cpu::cpu_budget;
 
 mod cpu;
 mod history;
+#[cfg(feature = "gpu-fft")]
+mod offload;
 
 #[cfg(any(feature = "gpu-fft", test))]
 const GPU_MIN_FFT_SIZE: usize = 32_768;
@@ -25,6 +32,9 @@ const SCAN_BINS_PER_SECOND: f64 = 8_388_608.0;
 const MAX_AVERAGES: u32 = 64;
 /// Averages a frame without overlap, the cadence from before transforms overlapped.
 const UNLAPPED_AVERAGES: u32 = 16;
+/// Fewest averages a frame a viewer gets when more would exceed the display's share of a core.
+/// Statistics and scans keep [`UNLAPPED_AVERAGES`].
+const LEAN_AVERAGES: u32 = 4;
 /// Most transformed samples per second the DSP thread spends on the display, however fast the
 /// core. At 245.76 MS/s this keeps the 16 averages a frame the CPU path always had.
 const CPU_BUDGET: f64 = 128e6;
@@ -95,6 +105,28 @@ impl Cadence {
             averages: averages.clamp(1, MAX_AVERAGES),
         }
     }
+
+    /// One transform a frame: the least that still shows something.
+    pub(crate) fn single(self, sample_rate: f64, size: usize) -> Self {
+        let per_frame = (sample_rate / TARGET_FPS).max(1.0) as usize;
+        Self {
+            hop: self.hop.max(size).max(per_frame),
+            averages: 1,
+        }
+    }
+}
+
+/// What a backend may spend on transforms of each size, timed once for the life of the process.
+type Timed<T> = Mutex<BTreeMap<usize, T>>;
+
+fn timed<T: Copy>(known: &Timed<T>, size: usize, time: impl FnOnce() -> Option<T>) -> Option<T> {
+    let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(value) = known.get(&size) {
+        return Some(*value);
+    }
+    let value = time()?;
+    known.insert(size, value);
+    Some(value)
 }
 
 pub(crate) struct SpectrumPlan {
@@ -135,18 +167,11 @@ impl SpectrumPlan {
     pub(crate) fn analyzer(&self) -> SpectrumAnalyzer {
         #[cfg(feature = "gpu-fft")]
         if let Some((context, budget)) = &self.gpu {
-            match gpu::spectrum::Stream::new(context.clone(), self.size) {
-                Ok(stream) => {
-                    return SpectrumAnalyzer::Gpu {
-                        stream: Some(Box::new(stream)),
-                        budget: *budget,
-                        fallback: CpuSpectrum::new(self.size, self.cpu_budget),
-                    };
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "could not start the GPU spectrum; using CPU");
-                }
-            }
+            return SpectrumAnalyzer::Gpu(offload::Offload::new(
+                context.clone(),
+                *budget,
+                CpuSpectrum::new(self.size, self.cpu_budget),
+            ));
         }
 
         SpectrumAnalyzer::Cpu(CpuSpectrum::new(self.size, self.cpu_budget))
@@ -154,11 +179,19 @@ impl SpectrumPlan {
 }
 
 #[cfg(feature = "gpu-fft")]
+static GPU_BUDGETS: Timed<Option<f64>> = Mutex::new(BTreeMap::new());
+
+#[cfg(feature = "gpu-fft")]
 fn gpu_context(size: usize, lanes: usize) -> Option<(Arc<gpu::Context>, f64)> {
     let context = gpu::context()
         .inspect_err(|error| tracing::warn!(%error, "GPU spectrum unavailable; using CPU"))
         .ok()?;
-    let budget = gpu::spectrum::budget(context.clone(), size)?;
+    let budget = timed(&GPU_BUDGETS, size, || {
+        gpu::spectrum::budget(context.clone(), size)
+            .inspect_err(|error| tracing::warn!(%error, "GPU spectrum timing failed; using CPU"))
+            .ok()
+    })
+    .flatten()?;
     tracing::info!(
         adapter = context.adapter_name(),
         fft_size = size,
@@ -171,27 +204,27 @@ fn gpu_context(size: usize, lanes: usize) -> Option<(Arc<gpu::Context>, f64)> {
 pub(crate) enum SpectrumAnalyzer {
     Cpu(CpuSpectrum),
     #[cfg(feature = "gpu-fft")]
-    Gpu {
-        stream: Option<Box<gpu::spectrum::Stream>>,
-        budget: f64,
-        fallback: CpuSpectrum,
-    },
+    Gpu(offload::Offload),
 }
 
 impl SpectrumAnalyzer {
     /// The cadence its viewers ask for; without a viewer the same, but never overlapped.
     pub(crate) fn cadence(&self, sample_rate: f64, size: usize, watch: Watch) -> Cadence {
+        let steady = unlapped_budget(size);
         match watch {
             Watch::Viewer(overlap) => Cadence::new(sample_rate, size, self.budget(size, overlap)),
+            Watch::Shared(overlap) => {
+                Cadence::new(sample_rate, size, self.budget(size, overlap).max(steady))
+            }
             Watch::Scan(overlap) => Cadence::paced(
                 sample_rate,
                 size,
-                self.budget(size, overlap),
+                self.budget(size, overlap).max(steady),
                 scan_fps(size),
             ),
             Watch::Nobody | Watch::Background => {
-                Cadence::new(sample_rate, size, self.budget(size, SpectrumOverlap::Auto))
-                    .unlapped(sample_rate, size)
+                let budget = self.budget(size, SpectrumOverlap::Auto).max(steady);
+                Cadence::new(sample_rate, size, budget).unlapped(sample_rate, size)
             }
         }
     }
@@ -201,18 +234,38 @@ impl SpectrumAnalyzer {
         let (auto, most) = match self {
             Self::Cpu(spectrum) => (spectrum.budget(), CPU_BUDGET),
             #[cfg(feature = "gpu-fft")]
-            Self::Gpu {
-                stream: Some(_),
-                budget,
-                ..
-            } => (*budget, *budget),
-            #[cfg(feature = "gpu-fft")]
-            Self::Gpu { fallback, .. } => (fallback.budget(), CPU_BUDGET),
+            Self::Gpu(offload) => offload.budgets(),
         };
         match overlap {
-            SpectrumOverlap::Off => unlapped_budget(size),
+            SpectrumOverlap::Off => unlapped_budget(size).min(auto),
             SpectrumOverlap::Auto => auto,
             SpectrumOverlap::Full => most.max(auto),
+        }
+    }
+
+    /// Whether the calling thread pays for the transforms.
+    pub(crate) const fn on_cpu(&self) -> bool {
+        match self {
+            Self::Cpu(_) => true,
+            #[cfg(feature = "gpu-fft")]
+            Self::Gpu(offload) => offload.on_cpu(),
+        }
+    }
+
+    /// Learns whether someone watched the last `samples`, so a GPU is held only then.
+    pub(crate) fn follow(
+        &mut self,
+        watched: bool,
+        samples: usize,
+        rate: f64,
+        publish: &mut impl FnMut(SpectrumFrame, &[f32]),
+    ) {
+        match self {
+            Self::Cpu(_) => {
+                let _ = (watched, samples, rate, publish);
+            }
+            #[cfg(feature = "gpu-fft")]
+            Self::Gpu(offload) => offload.follow(watched, samples, rate, publish),
         }
     }
 
@@ -227,18 +280,7 @@ impl SpectrumAnalyzer {
         match self {
             Self::Cpu(spectrum) => spectrum.push(samples, index, tuning, cadence, publish),
             #[cfg(feature = "gpu-fft")]
-            Self::Gpu {
-                stream, fallback, ..
-            } => {
-                let Some(gpu) = stream else {
-                    return fallback.push(samples, index, tuning, cadence, publish);
-                };
-                if let Err(error) = gpu.push(samples, index, tuning, cadence, publish) {
-                    tracing::error!(%error, "GPU spectrum failed; switching to CPU");
-                    *stream = None;
-                    fallback.push(samples, index, tuning, cadence, publish);
-                }
-            }
+            Self::Gpu(offload) => offload.push(samples, index, tuning, cadence, publish),
         }
     }
 
@@ -246,12 +288,7 @@ impl SpectrumAnalyzer {
         match self {
             Self::Cpu(spectrum) => spectrum.restart(publish),
             #[cfg(feature = "gpu-fft")]
-            Self::Gpu {
-                stream, fallback, ..
-            } => match stream {
-                Some(gpu) => gpu.restart(),
-                None => fallback.restart(publish),
-            },
+            Self::Gpu(offload) => offload.restart(publish),
         }
     }
 
@@ -263,17 +300,7 @@ impl SpectrumAnalyzer {
         match self {
             Self::Cpu(spectrum) => spectrum.idle(cadence, publish),
             #[cfg(feature = "gpu-fft")]
-            Self::Gpu {
-                stream, fallback, ..
-            } => {
-                let Some(gpu) = stream else {
-                    return fallback.idle(cadence, publish);
-                };
-                if let Err(error) = gpu.idle(publish) {
-                    tracing::error!(%error, "GPU spectrum failed; switching to CPU");
-                    *stream = None;
-                }
-            }
+            Self::Gpu(offload) => offload.idle(cadence, publish),
         }
     }
 }
@@ -286,6 +313,10 @@ fn scan_fps(size: usize) -> f64 {
 /// all but the slowest rates.
 fn unlapped_budget(size: usize) -> f64 {
     TARGET_FPS * f64::from(UNLAPPED_AVERAGES) * size as f64
+}
+
+fn lean_budget(size: usize) -> f64 {
+    TARGET_FPS * f64::from(LEAN_AVERAGES) * size as f64
 }
 
 pub(crate) fn display_window(size: usize) -> Vec<f32> {

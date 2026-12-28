@@ -1,4 +1,5 @@
 use std::{
+    borrow::{Borrow, Cow},
     collections::{HashMap, HashSet},
     path::Path,
     sync::{Mutex, MutexGuard},
@@ -881,12 +882,16 @@ impl Store {
         prune_recording_rows(&self.lock(), &kept)
     }
 
-    pub(crate) fn insert_decoder_events(&self, records: &[Routed]) -> Result<usize, StoreError> {
+    pub(crate) fn insert_decoder_events(
+        &self,
+        records: &[impl Borrow<Routed>],
+    ) -> Result<usize, StoreError> {
         if records.is_empty() {
             return Ok(0);
         }
-        let mut conn = self.lock();
-        let tx = conn.transaction()?;
+        let conn = self.lock();
+        let conn = Relaxed::over(&conn)?;
+        let tx = conn.unchecked_transaction()?;
         {
             let mut stmt = tx.prepare_cached(
                 "INSERT INTO decoder_log (at, device_set, channel, workspace, node, kind, \
@@ -906,9 +911,13 @@ impl Store {
             )?;
             let mut unmark = tx.prepare_cached("DELETE FROM decoder_log_sinks WHERE entry = ?1")?;
             for routed in records {
+                let routed = routed.borrow();
                 let record = &routed.record;
                 let at = normalize_timestamp(&record.at)?;
-                let view = record.event.present();
+                let view = record
+                    .view
+                    .as_ref()
+                    .map_or_else(|| Cow::Owned(record.event.present()), Cow::Borrowed);
                 let kind = record.event.kind();
                 let kind = kind.as_str();
                 let event = serde_json::to_string(&record.event)?;
@@ -1071,18 +1080,22 @@ impl Store {
 
     /// Contacts stay until cleared: the log is the operator's logbook.
     pub fn prune_decoder_log_before(&self, cutoff: &str) -> Result<u64, StoreError> {
-        let dropped = self.lock().execute(
+        let conn = self.lock();
+        let dropped = Relaxed::over(&conn)?.execute(
             "DELETE FROM decoder_log WHERE at < ?1 AND kind <> ?2",
             params![normalize_timestamp(cutoff)?, EventKind::CONTACT.as_str()],
         )?;
         Ok(dropped as u64)
     }
 
+    /// Drops the oldest rows over the budget, counted by id so no row is read to find the cut.
+    /// Ids a clear left empty count as rows, so it may keep fewer than `max_rows`, never more.
     /// Contacts stay until cleared: the log is the operator's logbook.
     pub fn prune_decoder_log(&self, max_rows: u64) -> Result<u64, StoreError> {
-        let dropped = self.lock().execute(
-            "DELETE FROM decoder_log WHERE id <= \
-             (SELECT id FROM decoder_log ORDER BY id DESC LIMIT 1 OFFSET ?1) AND kind <> ?2",
+        let conn = self.lock();
+        let dropped = Relaxed::over(&conn)?.execute(
+            "DELETE FROM decoder_log WHERE id <= (SELECT max(id) FROM decoder_log) - ?1 \
+             AND kind <> ?2",
             params![
                 i64::try_from(max_rows).unwrap_or(i64::MAX),
                 EventKind::CONTACT.as_str()
@@ -2481,6 +2494,35 @@ fn normalize_timestamp(at: &str) -> Result<String, StoreError> {
 
 pub(crate) fn rfc3339(ts: jiff::Timestamp) -> String {
     format!("{ts:.9}")
+}
+
+/// The connection while it writes the decoder log: its commits reach the disk with the next
+/// checkpoint or full commit, not each on its own. A power cut can cost the last rows, never a
+/// workspace or an account, which commit in full.
+struct Relaxed<'c>(&'c Connection);
+
+impl<'c> Relaxed<'c> {
+    fn over(conn: &'c Connection) -> Result<Self, StoreError> {
+        let relaxed = Self(conn);
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        Ok(relaxed)
+    }
+}
+
+impl std::ops::Deref for Relaxed<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        self.0
+    }
+}
+
+impl Drop for Relaxed<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.pragma_update(None, "synchronous", "FULL") {
+            tracing::error!(%error, "store commits stay relaxed");
+        }
+    }
 }
 
 fn share_with_other_processes(conn: &Connection) -> Result<(), StoreError> {

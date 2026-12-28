@@ -47,6 +47,7 @@ pub fn descriptor() -> Native {
         },
         needs: |_| ProcessorNeeds::CALIBRATED,
         band: |params| settings(params).map(|polar| (polar.offset_hz, polar.bandwidth_hz)),
+        corrects_share: crate::band::TRIMMED_SHARE,
         tuning: |_| TuningNeed::Together,
         lane_format,
         execution: |_, ctx| banded_execution(ctx),

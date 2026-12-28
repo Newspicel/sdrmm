@@ -1,7 +1,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Instant,
 };
@@ -14,6 +14,7 @@ pub(crate) struct QueueMetrics {
     capacity: AtomicU64,
     oldest: AtomicU64,
     dropped: Arc<AtomicU64>,
+    eased: AtomicBool,
 }
 
 impl Default for QueueMetrics {
@@ -24,6 +25,7 @@ impl Default for QueueMetrics {
             capacity: AtomicU64::new(0),
             oldest: AtomicU64::new(0),
             dropped: Arc::new(AtomicU64::new(0)),
+            eased: AtomicBool::new(false),
         }
     }
 }
@@ -54,6 +56,13 @@ impl QueueMetrics {
     }
     pub(crate) fn dropped_counter(&self) -> Arc<AtomicU64> {
         self.dropped.clone()
+    }
+    /// Notes whether what feeds this queue does less than it was asked to.
+    pub(crate) fn ease(&self, eased: bool) {
+        self.eased.store(eased, Ordering::Relaxed);
+    }
+    pub(crate) fn eased(&self) -> bool {
+        self.eased.load(Ordering::Relaxed)
     }
     pub(crate) fn snapshot(&self) -> QueueHealth {
         let queued = self.queued.load(Ordering::Relaxed);

@@ -90,6 +90,11 @@ pub struct Receiver {
 
 impl Receiver {
     pub fn new(selected: Option<u8>) -> Result<Self, DecodeError> {
+        Self::with_fec(selected, false)
+    }
+
+    /// `beside` runs the error correction on threads of its own.
+    pub fn with_fec(selected: Option<u8>, beside: bool) -> Result<Self, DecodeError> {
         let mut modes = Vec::with_capacity(6);
         for size in [1024, 2048, 4096, 8192, 16384, 32768] {
             modes.push(Mode {
@@ -102,7 +107,7 @@ impl Receiver {
             acquisition: Acquisition::default(),
             equalizer: Equalizer::default(),
             signalling: Signalling::new()?,
-            scheduler: Multiplex::new()?,
+            scheduler: Multiplex::new(beside)?,
             pending: Vec::with_capacity(131072),
             spectrum: vec![Complex::default(); 32768],
             equalized: vec![Complex::default(); 27841],

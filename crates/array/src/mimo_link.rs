@@ -156,6 +156,7 @@ pub fn descriptor() -> Native {
         },
         needs: |_| ProcessorNeeds::TIME,
         band: |params| settings(params).map(|link| (link.offset_hz, WIDTH_HZ)),
+        corrects_share: crate::band::FLAT_SHARE,
         tuning: |_| TuningNeed::Together,
         lane_format: no_lane_format,
         execution: |_, ctx| banded_execution(ctx),

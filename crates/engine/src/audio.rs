@@ -18,11 +18,11 @@ const PCM_CHANNEL_MAX: usize = 8192;
 pub(crate) const AUDIO_CHANNEL_CAP: usize = 64;
 
 /// One block reaches the encoder per DSP block of capture, so a slot count buys a slack that
-/// shrinks as the radio speeds up: thirty-two slots are twenty-six milliseconds at 2.4 MS/s, less
-/// than one scheduling hiccup on a busy machine, and a block the encoder never sees resyncs the
-/// frame clock mid-word. A slot is a stamp and an `Arc`, so the same half second at every rate
-/// costs almost nothing. The floor keeps that slack usable for a channel whose radio is sped up
-/// under it, since the queue is sized once and outlives a rate change.
+/// shrinks as the radio speeds up, and a block the encoder never sees resyncs the frame clock
+/// mid-word. Sized for the smallest DSP block, the queue holds half a second or more at every
+/// rate. A slot is a stamp and an `Arc`, so that costs almost nothing. The floor keeps the slack
+/// usable for a channel whose radio is sped up under it, since the queue is sized once and
+/// outlives a rate change.
 pub(crate) fn pcm_channel_cap(device_rate: f64) -> usize {
     let blocks = (device_rate * PCM_QUEUE_SECONDS / DSP_BLOCK as f64).ceil();
     if blocks.is_finite() {
@@ -103,6 +103,7 @@ fn encode_loop(
     let mut packet = [0u8; MAX_PACKET_BYTES];
     let mut seq: u32 = 0;
     let mut rejected: Option<u8> = None;
+    let mut unheard = false;
     loop {
         match pcm_rx.blocking_recv() {
             Ok(block) => {
@@ -139,6 +140,16 @@ fn encode_loop(
                         pending.resize(pending.len() + frames * channels, 0.0);
                     }
                 }
+                if audio_tx.receiver_count() == 0 {
+                    pending_start += skip_frames(&mut pending, frame_samples);
+                    unheard = true;
+                    continue;
+                }
+                if std::mem::take(&mut unheard)
+                    && let Err(e) = encoder.opus.reset_state()
+                {
+                    tracing::error!(error = %e, "opus encoder reset failed; it codes on from old audio");
+                }
                 while pending.len() >= frame_samples {
                     match encoder
                         .opus
@@ -172,9 +183,54 @@ fn encode_loop(
     }
 }
 
+/// Drops the whole frames nobody hears and counts their samples, so a later listener starts on
+/// the same frame grid.
+fn skip_frames(pending: &mut Vec<f32>, frame_samples: usize) -> u64 {
+    let whole = pending.len() / frame_samples;
+    pending.drain(..whole * frame_samples);
+    (whole * OPUS_FRAME_SAMPLES) as u64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn taken(pcm: &broadcast::Sender<PcmBlock>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !pcm.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "the encoder stopped");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_late_listener_joins_the_running_frame_clock_with_a_fresh_encoder() {
+        let (pcm_tx, pcm_rx) = broadcast::channel(16);
+        let (audio_tx, mut early) = broadcast::channel(8);
+        let mut encoder = spawn_encoder(1, pcm_rx, audio_tx.clone()).unwrap();
+        pcm_tx.send(samples(0, 1, 960)).unwrap();
+        assert_eq!(early.blocking_recv().unwrap().timestamp, 0);
+        drop(early);
+
+        pcm_tx.send(samples(960, 1, 1_440)).unwrap();
+        pcm_tx.send(samples(2_400, 1, 1)).unwrap();
+        taken(&pcm_tx);
+        let mut late = audio_tx.subscribe();
+        drop(audio_tx);
+        pcm_tx.send(samples(2_401, 1, 479)).unwrap();
+        let packet = late.blocking_recv().unwrap();
+        assert_eq!((packet.seq, packet.timestamp), (1, 1_920));
+
+        let mut expected = [0u8; MAX_PACKET_BYTES];
+        let len = Encoder::new(1)
+            .unwrap()
+            .opus
+            .encode_float(&[0.25; OPUS_FRAME_SAMPLES], &mut expected)
+            .unwrap();
+        assert_eq!(*packet.opus, expected[..len]);
+        drop(pcm_tx);
+        assert!(encoder.finish());
+    }
 
     fn samples(start_frame: u64, channels: u8, frames: usize) -> PcmBlock {
         PcmBlock {

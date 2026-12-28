@@ -1,5 +1,6 @@
 use std::{
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, OnceLock, atomic::Ordering},
+    thread::Thread,
     time::Duration,
 };
 
@@ -23,7 +24,7 @@ use crate::{EngineError, runtime::VirtualLaneSink, supervise};
 const THREAD: &str = "sdrmm-array-batch";
 pub(crate) const BATCH_JOBS: usize = 3;
 const CONTROL_SLOTS: usize = 16;
-const IDLE: Duration = Duration::from_millis(2);
+const IDLE: Duration = Duration::from_millis(100);
 
 pub(crate) struct BatchJob {
     lanes: Vec<Vec<Complex<f32>>>,
@@ -146,6 +147,7 @@ struct WorkerEnds {
     ready: Consumer<Box<BatchJob>>,
     control: Consumer<BatchControl>,
     returned: Producer<VirtualLaneSink>,
+    feeder: Arc<OnceLock<Thread>>,
 }
 
 pub(crate) struct BatchRunner {
@@ -159,6 +161,7 @@ pub(crate) struct BatchRunner {
     pending_retune: Option<RetuneFrame>,
     gap: bool,
     stats: Arc<ProcessorStats>,
+    feeder: Arc<OnceLock<Thread>>,
     worker: Supervised,
 }
 
@@ -194,6 +197,7 @@ impl BatchRunner {
         let (ready_tx, ready_rx) = RingBuffer::new(BATCH_JOBS);
         let (control_tx, control_rx) = RingBuffer::new(CONTROL_SLOTS);
         let (returned_tx, returned_rx) = RingBuffer::new(CONTROL_SLOTS);
+        let feeder = Arc::new(OnceLock::new());
         let (served, failed) = (node.clone(), stats.clone());
         let worker = Worker {
             node,
@@ -206,6 +210,7 @@ impl BatchRunner {
                 ready: ready_rx,
                 control: control_rx,
                 returned: returned_tx,
+                feeder: feeder.clone(),
             },
             stats: stats.clone(),
             base: stats.faults(),
@@ -232,8 +237,20 @@ impl BatchRunner {
             pending_retune: None,
             gap: false,
             stats,
+            feeder,
             worker,
         })
+    }
+
+    /// Whether a block of `samples` goes in without a drop. A block longer than the pool asks
+    /// only for what an idle worker leaves free, or it would wait forever.
+    pub(crate) fn room(&self, samples: usize) -> bool {
+        let filling = self
+            .filling
+            .as_ref()
+            .map_or(0, |job| self.batch - job.count);
+        let most = self.batch * (BATCH_JOBS - 1);
+        !self.alive() || self.free.slots() * self.batch + filling >= samples.min(most)
     }
 
     fn alive(&self) -> bool {
@@ -259,6 +276,7 @@ impl BatchRunner {
         sample_rate: f64,
     ) {
         let len = block.len();
+        self.feeder.get_or_init(std::thread::current);
         if !self.alive() {
             self.watch();
             self.drop_samples(len);
@@ -427,6 +445,9 @@ impl Worker {
             if let Ok(job) = self.ends.ready.pop() {
                 self.job(&job);
                 let _ = self.ends.free.push(job);
+                if let Some(feeder) = self.ends.feeder.get() {
+                    feeder.unpark();
+                }
                 continue;
             }
             let freq_hz = self.frame.center_hz;

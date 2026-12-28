@@ -18,7 +18,7 @@ pub(crate) const FEED_CAP: usize = 4096;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Decoded {
-    Record(Box<Routed>),
+    Record(Arc<Routed>),
     Lost(u64),
     /// No record comes after this one: the server stops.
     End,
@@ -63,7 +63,7 @@ pub(crate) async fn run(router: Router) {
                 Ok(record) => {
                     let seen = (reference.as_ref(), activity.as_ref());
                     if let Some(routed) = route(&routes, record, &mut stations, seen) {
-                        let _ = feed.send(Decoded::Record(Box::new(routed)));
+                        let _ = feed.send(Decoded::Record(Arc::new(routed)));
                     }
                 }
                 Err(RecvError::Lagged(count)) => {
@@ -237,9 +237,9 @@ mod tests {
         (engine, store, set, channel)
     }
 
-    async fn next(rx: &mut broadcast::Receiver<Decoded>) -> Routed {
+    async fn next(rx: &mut broadcast::Receiver<Decoded>) -> Arc<Routed> {
         match timeout(Duration::from_secs(5), rx.recv()).await {
-            Ok(Ok(Decoded::Record(routed))) => *routed,
+            Ok(Ok(Decoded::Record(routed))) => routed,
             other => panic!("expected a routed record, got {other:?}"),
         }
     }

@@ -18,9 +18,11 @@ const MAX_ROWS: u64 = 1_000_000;
 
 const BATCH_MAX: usize = 256;
 
-const FLUSH_INTERVAL: Duration = Duration::from_millis(500);
+const FLUSH_INTERVAL: Duration = Duration::from_secs(2);
 
-const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(2);
+/// How often readers hear that rows were added. A log face shows them live from its wires, so
+/// only its total and groups wait for this.
+const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(15);
 
 const PRUNE_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -34,7 +36,7 @@ pub(crate) async fn run(
     store: Arc<Store>,
     dropped: Arc<AtomicU64>,
 ) {
-    let mut batch: Vec<Routed> = Vec::with_capacity(BATCH_MAX);
+    let mut batch: Vec<Arc<Routed>> = Vec::with_capacity(BATCH_MAX);
     let mut flush_tick = ticker(FLUSH_INTERVAL);
     let mut announce_tick = ticker(ANNOUNCE_INTERVAL);
     let mut prune_tick = ticker(PRUNE_INTERVAL);
@@ -45,7 +47,7 @@ pub(crate) async fn run(
         tokio::select! {
             received = records.recv() => match received {
                 Ok(Decoded::Record(routed)) if routed.history => {
-                    batch.push(*routed);
+                    batch.push(routed);
                     if full(batch.len(), retrying) {
                         unannounced |= flush(&store, &mut batch, &dropped).await;
                         retrying = batch.len();
@@ -99,7 +101,7 @@ fn announce(engine: &Weak<Engine>) {
     }
 }
 
-async fn flush(store: &Arc<Store>, batch: &mut Vec<Routed>, dropped: &AtomicU64) -> bool {
+async fn flush(store: &Arc<Store>, batch: &mut Vec<Arc<Routed>>, dropped: &AtomicU64) -> bool {
     if batch.is_empty() {
         return false;
     }
@@ -188,7 +190,7 @@ mod tests {
     }
 
     fn loose(record: DecodedRecord) -> Decoded {
-        Decoded::Record(Box::new(Routed::unattributed(record)))
+        Decoded::Record(Arc::new(Routed::unattributed(record)))
     }
 
     fn record(icao: &str) -> DecodedRecord {
@@ -262,7 +264,7 @@ mod tests {
 
         let mut unkept = Routed::unattributed(record("3C6444"));
         unkept.history = false;
-        tx.send(Decoded::Record(Box::new(unkept))).expect("send");
+        tx.send(Decoded::Record(Arc::new(unkept))).expect("send");
         tx.send(loose(record("4CA2D4"))).expect("send");
         wait_for_rows(&store, 1).await;
         drop(tx);
@@ -353,12 +355,12 @@ mod tests {
             ..record("3C6444")
         };
         routes.route(&mut record, &mut crate::events::Stations::default());
-        let mut batch = vec![Routed {
+        let mut batch = vec![Arc::new(Routed {
             source: Some("channel:adsb".to_owned()),
             record,
             workspace: routes.workspace,
             history: true,
-        }];
+        })];
         flush(&store, &mut batch, &AtomicU64::new(0)).await;
 
         let entries = store
@@ -431,8 +433,8 @@ mod tests {
         let mut events = engine.subscribe_events();
 
         let store = Arc::new(Store::open(None).expect("store"));
-        let records: Vec<Routed> = (0..3)
-            .map(|i| Routed::unattributed(record(&format!("00000{i}"))))
+        let records: Vec<Arc<Routed>> = (0..3)
+            .map(|i| Arc::new(Routed::unattributed(record(&format!("00000{i}")))))
             .collect();
         store.insert_decoder_events(&records).expect("insert");
 

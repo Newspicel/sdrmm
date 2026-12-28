@@ -326,6 +326,11 @@ impl ChannelOutputs {
         self.pictures.images.drain(..)
     }
 
+    /// A picture a viewer let go of, for a source that draws its frames elsewhere.
+    pub fn take_spare(&mut self) -> Option<VideoPicture> {
+        self.pictures.spares.pop()
+    }
+
     /// Takes back a live picture every viewer let go of, to draw a later one into.
     pub fn recycle(&mut self, picture: VideoPicture) {
         self.pictures.keep(picture);

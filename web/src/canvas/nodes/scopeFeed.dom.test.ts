@@ -300,17 +300,6 @@ describe("useScopeFeed", () => {
     expect(renderer.setWindow).toHaveBeenLastCalledWith(0.25, 0.5);
   });
 
-  it("names the context a system refused and keeps the rest of the face", async () => {
-    attachWaterfall.mockImplementation(() => {
-      throw new Error("no WebGL2 context");
-    });
-    const { hook, push } = await scope();
-    expect(hook.current.glError).toBe("no WebGL2 context");
-
-    await push();
-    expect(hook.current.meta?.centerHz).toBe(TUNED.centerHz);
-  });
-
   it("follows a context that is lost and comes back", async () => {
     const { hook, status } = await scope();
     expect(hook.current.glError).toBeNull();

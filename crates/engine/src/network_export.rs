@@ -17,6 +17,7 @@ use crate::{
     EngineError,
     armed::{Armed, Writer},
     relay::{Follow, Refeed, Relay, lasting_relay},
+    runtime::Waker,
 };
 
 mod rtl_tcp;
@@ -24,7 +25,10 @@ mod rtl_tcp;
 const NETWORK_RING_CAPACITY: usize = 1 << 20;
 const UDP_PAYLOAD_BYTES: usize = 1_400;
 const NETWORK_IO_TIMEOUT: Duration = Duration::from_secs(3);
-const IDLE_SLEEP: Duration = Duration::from_millis(1);
+/// How long the writer waits before it looks for a new feed or an `rtl_tcp` client on its own.
+const IDLE_PARK: Duration = Duration::from_millis(10);
+/// Samples that wake the writer: few enough that a datagram burst fits a receiver's buffer.
+const WAKE_SAMPLES: usize = 8_192;
 
 #[repr(u8)]
 enum FeedFault {
@@ -33,7 +37,6 @@ enum FeedFault {
     Lost = 3,
 }
 
-#[derive(Debug)]
 pub(crate) struct NetworkExportShared {
     bytes_per_sample: u64,
     bytes: AtomicU64,
@@ -41,6 +44,7 @@ pub(crate) struct NetworkExportShared {
     clients: std::sync::atomic::AtomicU32,
     error: OnceLock<String>,
     feed_fault: AtomicU8,
+    writer: Waker,
 }
 
 impl NetworkExportShared {
@@ -52,6 +56,7 @@ impl NetworkExportShared {
             clients: std::sync::atomic::AtomicU32::new(0),
             error: OnceLock::new(),
             feed_fault: AtomicU8::new(0),
+            writer: Waker::default(),
         }
     }
 
@@ -128,6 +133,10 @@ impl NetworkExportTap {
             return true;
         }
         if let Ok(()) = self.samples.push_entire_slice(samples) {
+            let queued = self.samples.buffer().capacity() - self.samples.slots();
+            if queued >= WAKE_SAMPLES {
+                self.shared.writer.wake();
+            }
             true
         } else {
             self.shared
@@ -295,6 +304,7 @@ fn write_loop(
     stop: &Stop,
 ) {
     let mut encoded = Vec::new();
+    shared.writer.adopt_current();
     loop {
         if let Connection::RtlTcp(server) = &mut connection
             && let Err(error) = server.poll(shared)
@@ -306,8 +316,8 @@ fn write_loop(
         if available == 0 {
             match samples.follow() {
                 Follow::Moved => {}
-                Follow::Reading if stop.sleep(IDLE_SLEEP) => {}
-                Follow::Waiting if !shared.feed_faulted() && stop.sleep(IDLE_SLEEP) => {}
+                Follow::Reading if park(stop) => {}
+                Follow::Waiting if !shared.feed_faulted() && park(stop) => {}
                 Follow::Reading | Follow::Waiting | Follow::Ended => return,
             }
             continue;
@@ -333,6 +343,15 @@ fn write_loop(
         }
         chunk.commit_all();
     }
+}
+
+/// Waits for samples. False once a stop is asked for.
+fn park(stop: &Stop) -> bool {
+    if stop.requested() {
+        return false;
+    }
+    std::thread::park_timeout(IDLE_PARK);
+    !stop.requested()
 }
 
 fn write_udp(
@@ -521,6 +540,41 @@ mod tests {
         drop(refed);
         drop(refeed);
         assert!(writer.finish(), "the writer ends with its last feed");
+        assert_eq!(shared.error(), None);
+    }
+
+    #[test]
+    fn a_full_block_wakes_the_writer_and_a_smaller_one_waits_for_its_poll() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").expect("receiver");
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        let settings = NetworkExportSettings {
+            address: receiver.local_addr().expect("address").to_string(),
+            transport: NetworkTransport::Udp,
+            format: NetworkSampleFormat::Cu8,
+        };
+        let Started { armed, shared } = start(&settings).expect("export");
+        let ((mut tap, refeed), mut writer) = armed.commit();
+        let mut packet = [0u8; UDP_PAYLOAD_BYTES];
+        let mut delivered = |samples: &[Complex<f32>]| {
+            sdrmm_test_support::assert_no_alloc("feeding an export", || {
+                assert!(tap.push(samples));
+            });
+            let mut left = samples.len() * 2;
+            while left > 0 {
+                left -= receiver.recv(&mut packet).expect("a packet");
+            }
+        };
+        delivered(&VECTOR);
+        let block = vec![VECTOR[0]; WAKE_SAMPLES];
+        let started = std::time::Instant::now();
+        for _ in 0..60 {
+            delivered(&block);
+        }
+        assert!(started.elapsed() < IDLE_PARK * 30, "the writer slept on");
+        drop((tap, refeed));
+        assert!(writer.finish());
         assert_eq!(shared.error(), None);
     }
 

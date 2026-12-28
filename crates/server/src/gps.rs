@@ -15,7 +15,7 @@ use sdrmm_wire::{
 };
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader},
-    sync::broadcast,
+    sync::{Notify, broadcast},
 };
 use tokio_serial::SerialPortBuilderExt;
 
@@ -123,6 +123,8 @@ pub(crate) struct GpsHub {
     pose_seen: Mutex<HashMap<String, tokio::time::Instant>>,
     online: Mutex<HashSet<String>>,
     replays: Mutex<HashMap<String, replay::Replay>>,
+    replaying: Arc<Notify>,
+    phone_joined: Arc<Notify>,
 }
 
 impl Default for GpsHub {
@@ -168,6 +170,8 @@ impl Default for GpsHub {
             pose_seen: Mutex::new(HashMap::new()),
             online: Mutex::new(HashSet::new()),
             replays: Mutex::new(HashMap::new()),
+            replaying: Arc::default(),
+            phone_joined: Arc::default(),
         }
     }
 }

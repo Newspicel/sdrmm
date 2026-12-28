@@ -840,3 +840,50 @@ fn fm_finds_its_own_polarity() {
     let picture = run(&mut channel(&p), &iq).pop().expect("a picture");
     assert_bars_ascend(&picture, "inverted FM, invert off");
 }
+
+/// Lines of syncs, porches and a busy picture in noise, from `offset` samples in.
+fn noisy_lines(g: &Geometry, offset: usize, noise: f32) -> Vec<f32> {
+    let len = (120.0 * g.line) as usize;
+    sdrmm_decoder_test_support::complex_noise(offset as u32, noise, len)
+        .iter()
+        .enumerate()
+        .map(|(k, noise)| {
+            let line = (k + offset) as f64 / g.line;
+            let x = line.fract() * g.line;
+            let level = if x < g.sync {
+                0.0
+            } else if x < g.active.0 || x > g.line - g.front_porch {
+                0.3
+            } else {
+                0.3 + 0.1 * ((line.fract() * 12.0) as u32 * 5 % 8) as f32
+            };
+            level + noise.re
+        })
+        .collect()
+}
+
+#[test]
+fn the_first_lock_lands_on_the_sync_edge_at_every_rate() {
+    for (standard, color, rate) in [
+        (AtvStandard::Ccir625, AtvColor::Pal, 20e6),
+        (AtvStandard::Eia525, AtvColor::Ntsc, 20e6),
+        (AtvStandard::SystemA405, AtvColor::Monochrome, 6e6),
+    ] {
+        let g = Geometry::new(standard, video_rate_hz(standard, color, rate));
+        for offset in [137, 548, 901] {
+            let mut sync = LineSync::new(g);
+            let mut held = Samples::default();
+            let lock = noisy_lines(&g, offset, 0.05)
+                .chunks(1_400)
+                .find_map(|block| {
+                    held.extend(block);
+                    let line = sync.next(&held);
+                    held.forget_before(sync.keep_from());
+                    line
+                });
+            let at = (lock.expect("locks").zero_h + offset as f64) / g.line;
+            let off = (at - at.round()).abs() * g.line;
+            assert!(off < 3.0, "{standard:?} from {offset}: {off} samples off");
+        }
+    }
+}

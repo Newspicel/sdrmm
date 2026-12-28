@@ -250,6 +250,30 @@ async fn a_stream_whose_outlet_fails_keeps_its_error_until_the_retry_is_due() {
     engine.remove_device_set(ds).expect("close");
 }
 
+#[tokio::test]
+async fn a_served_stream_holds_the_picture_wire_only_while_watched() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let (engine, ds, _) = radio(&dir);
+    let current = resolved(patch(&[VIDEO_PORT]), &engine);
+    let hub = StreamHub::default();
+    let runtime = Handle::current();
+    let supervisor = Supervisor::default();
+    let plant = Plant {
+        runtime: &runtime,
+        supervisor: &supervisor,
+    };
+    let holds = || {
+        hub.settle(&engine, &current, &plant, &|| {});
+        hub.lock()["out"].video.is_some()
+    };
+    assert!(!holds());
+    let viewer = hub.watch("out").expect("served");
+    assert!(holds());
+    drop(viewer);
+    assert!(!holds());
+    engine.remove_device_set(ds).expect("close");
+}
+
 #[test]
 fn an_encoder_that_crashes_shows_why_until_its_retry() {
     let supervisor = Supervisor::default();

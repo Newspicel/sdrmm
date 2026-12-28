@@ -55,6 +55,7 @@ pub fn descriptor() -> Native {
         reading: || None,
         needs,
         band: |_| None,
+        corrects_share: crate::band::FLAT_SHARE,
         tuning,
         lane_format,
         execution: |_, _| Execution::Inline,

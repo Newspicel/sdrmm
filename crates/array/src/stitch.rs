@@ -41,6 +41,7 @@ pub fn descriptor() -> Native {
         },
         needs: |_| ProcessorNeeds::TIME,
         band: |_| None,
+        corrects_share: crate::band::FLAT_SHARE,
         tuning: |_| TuningNeed::Spread,
         lane_format,
         execution: |_, ctx| Execution::Worker {

@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { sinkEntity, sinkRecord } from "../test/sinks";
 import {
   EMPTY_SINK,
   groupsOf,
+  SINK_HIDE_MS,
   SINK_RECORDS,
   SinkHub,
   type SinkSocket,
@@ -128,6 +129,38 @@ describe("sink feeds", () => {
     expect(sent).toEqual([{ type: "SubscribeSink", data: { node: "map" } }]);
     second();
     expect(sent.at(-1)).toEqual({ type: "UnsubscribeSink", data: { node: "map" } });
+  });
+
+  it("lets go of every feed of a tab hidden for a while and takes them back", () => {
+    vi.useFakeTimers();
+    const sent: ClientCommand[] = [];
+    const hub = new SinkHub();
+    hub.attach({
+      send: (command) => sent.push(command),
+      isConnected: () => true,
+      on: () => () => {},
+    });
+    hub.watch("map");
+    sent.length = 0;
+
+    hub.setVisible(false);
+    vi.advanceTimersByTime(SINK_HIDE_MS - 1);
+    hub.setVisible(true);
+    vi.advanceTimersByTime(SINK_HIDE_MS);
+    expect(sent).toEqual([]);
+
+    hub.setVisible(false);
+    vi.advanceTimersByTime(SINK_HIDE_MS);
+    expect(sent).toEqual([{ type: "UnsubscribeSink", data: { node: "map" } }]);
+    hub.watch("log");
+    expect(sent).toHaveLength(1);
+
+    hub.setVisible(true);
+    expect(sent.slice(1)).toEqual([
+      { type: "SubscribeSink", data: { node: "map" } },
+      { type: "SubscribeSink", data: { node: "log" } },
+    ]);
+    vi.useRealTimers();
   });
 
   it("stores snapshots and updates per node", () => {

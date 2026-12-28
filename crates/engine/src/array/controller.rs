@@ -589,7 +589,7 @@ impl Controller {
             usage,
             offsets,
         }));
-        if self.link.orders.send(order).is_err() {
+        if !self.link.order(order) {
             tracing::warn!(node = %self.node, "array warm start skipped, the sync worker is gone");
             return;
         }
@@ -750,12 +750,7 @@ impl Controller {
         {
             match self.steering(offset_hz, bearing_deg) {
                 Ok(steering) => {
-                    if self
-                        .link
-                        .orders
-                        .send(WorkerOrder::Steer { id, steering })
-                        .is_err()
-                    {
+                    if !self.link.order(WorkerOrder::Steer { id, steering }) {
                         self.run = Some(run);
                         self.retry(ArrayFailure::Busy, now);
                         return;

@@ -10,7 +10,34 @@ use std::{
         Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
+    thread::Thread,
+    time::Duration,
 };
+
+/// How long a worker parks on an empty queue before it looks again without a wake.
+pub const IDLE_PARK: Duration = Duration::from_millis(200);
+
+/// Wakes a worker that parks while its queue is empty: a system call only while it sleeps, and
+/// never a lost wake. Dropped, it wakes the worker once more, so a field declared after the
+/// queue's end lets the worker find the queue abandoned at once.
+pub struct Waker(Thread);
+
+impl Waker {
+    #[must_use]
+    pub const fn new(worker: Thread) -> Self {
+        Self(worker)
+    }
+
+    pub fn wake(&self) {
+        self.0.unpark();
+    }
+}
+
+impl Drop for Waker {
+    fn drop(&mut self) {
+        self.wake();
+    }
+}
 
 type Task = dyn Fn(usize) + Sync;
 
@@ -424,6 +451,15 @@ mod tests {
         let data: Vec<u64> = (0..4096).collect();
         let sums = map(16, 8, |part| data[part * 256..][..256].iter().sum::<u64>());
         assert_eq!(sums.iter().sum::<u64>(), data.iter().sum::<u64>());
+    }
+
+    #[test]
+    fn a_dropped_waker_ends_the_park_of_its_worker() {
+        let worker = std::thread::spawn(|| std::thread::park_timeout(Duration::from_secs(30)));
+        let started = std::time::Instant::now();
+        drop(Waker::new(worker.thread().clone()));
+        worker.join().expect("worker");
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

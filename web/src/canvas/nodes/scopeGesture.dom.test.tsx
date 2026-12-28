@@ -88,7 +88,7 @@ async function plotWith(over: Partial<Scene> & { view?: SpectrumView } = {}) {
     active: true,
     meta: META,
     channels: [],
-    levels: undefined,
+    shifts: {},
     display: { view, setView } as unknown as ScopeDisplay,
     onHold,
     ...rest,

@@ -13,8 +13,6 @@ import type { DownloadChoice } from "./DownloadMenu";
 
 export const LIMIT_OPTIONS = [100, 500, 2000, DECODER_LOG_ROWS];
 
-export const LIVE_ROW_CAP = 200;
-
 export interface LogFilter {
   q: string;
   limit: number;
@@ -52,6 +50,9 @@ export function stationOf(
 export interface LogRow {
   key: string;
   at: string;
+  atMs: number;
+  /** What a live frame and its stored copy share. */
+  signature: string;
   kind: string;
   station: string | null;
   callsign: Callsign | null;
@@ -200,18 +201,47 @@ export function matchesFilter(
   );
 }
 
+/** The live frames heard since a log face opened, newest first. */
+export interface LiveTail {
+  /** The feed's list this tail was last joined with. */
+  feed: readonly DecodedRecord[];
+  records: readonly DecodedRecord[];
+  /** How often the feed started over, leaving frames only the stored page holds. */
+  gaps: number;
+}
+
+export function liveTail(feed: readonly DecodedRecord[]): LiveTail {
+  return { feed, records: feed, gaps: 0 };
+}
+
+/** Joins the frames `feed` gained since `tail`, keeping the newest `cap`. */
+export function extendTail(tail: LiveTail, feed: readonly DecodedRecord[], cap: number): LiveTail {
+  const newest = tail.feed[0];
+  const added = newest === undefined ? feed.length : feed.indexOf(newest);
+  if (added < 0) {
+    return { feed, records: feed, gaps: tail.gaps + 1 };
+  }
+  return {
+    feed,
+    records: feed.slice(0, added).concat(tail.records).slice(0, cap),
+    gaps: tail.gaps,
+  };
+}
+
 export function collectLive(
   records: readonly DecodedRecord[],
   filter: LogFilter,
   clearedAt: number,
-  cap = LIVE_ROW_CAP,
   names: NodeNames = NO_NAMES,
-): DecodedRecord[] {
-  const kept = records.filter(
-    (record) => timeMs(record.at) > clearedAt && matchesFilter(record, filter, names),
-  );
-  kept.sort((a, b) => timeMs(b.at) - timeMs(a.at));
-  return kept.length > cap ? kept.slice(0, cap) : kept;
+): LogRow[] {
+  const rows: LogRow[] = [];
+  for (const record of records) {
+    const row = cachedRow(LIVE_ROWS, record, liveRow);
+    if (row.atMs > clearedAt && matchesFilter(record, filter, names)) {
+      rows.push(row);
+    }
+  }
+  return rows;
 }
 
 const STORED_ROWS = new WeakMap<DecoderLogEntry, LogRow>();
@@ -232,24 +262,23 @@ function cachedRow<T extends object>(
   return row;
 }
 
+/** The stored page and the live rows it does not hold yet, newest first, at most `limit`. */
 export function buildRows(
   entries: readonly DecoderLogEntry[],
-  live: readonly DecodedRecord[],
+  live: readonly LogRow[],
+  limit = Number.POSITIVE_INFINITY,
 ): LogRow[] {
-  const stored = entries.map((entry) => cachedRow(STORED_ROWS, entry, storedRow));
-  const seen = new Set(stored.map(rowSignature));
-  const rows: LogRow[] = [];
-  for (const record of live) {
-    const row = cachedRow(LIVE_ROWS, record, liveRow);
-    const key = rowSignature(row);
-    if (!seen.has(key)) {
-      seen.add(key);
+  const rows = entries.map((entry) => cachedRow(STORED_ROWS, entry, storedRow));
+  const seen = new Set(rows.map((row) => row.signature));
+  for (const row of live) {
+    if (!seen.has(row.signature)) {
+      seen.add(row.signature);
       rows.push(row);
     }
   }
-  rows.push(...stored);
-  rows.sort((a, b) => timeMs(b.at) - timeMs(a.at));
-  return foldRepeats(rows);
+  rows.sort((a, b) => b.atMs - a.atMs);
+  const folded = foldRepeats(rows);
+  return folded.length > limit ? folded.slice(0, limit) : folded;
 }
 
 function lineOf(row: LogRow): string {
@@ -258,11 +287,13 @@ function lineOf(row: LogRow): string {
 
 /**
  * Lines a node repeats, as a site's beacons do, keep the newest row and count the rest. A line
- * that holds time of its own, a call with a length or a clip to play, always keeps its row.
+ * that holds time of its own, a call with a length or a clip to play, always keeps its row. A
+ * stored row already counts the live ones before it.
  */
 export function foldRepeats(rows: readonly LogRow[]): LogRow[] {
   const folded: LogRow[] = [];
   const kept = new Map<string, number>();
+  const counted = new Set<string>();
   for (const row of rows) {
     const line = lineOf(row);
     const at = kept.get(line);
@@ -272,10 +303,20 @@ export function foldRepeats(rows: readonly LogRow[]): LogRow[] {
       newer !== undefined &&
       row.ambient &&
       newer.ambient &&
-      timeMs(newer.at) - timeMs(row.at) < REPEAT_WINDOW_MS
+      newer.atMs - row.atMs < REPEAT_WINDOW_MS
     ) {
-      folded[at] = { ...newer, repeats: newer.repeats + row.repeats };
+      if (!row.live || !counted.has(line)) {
+        folded[at] = { ...newer, repeats: newer.repeats + row.repeats };
+      }
+      if (!row.live) {
+        counted.add(line);
+      }
       continue;
+    }
+    if (row.live) {
+      counted.delete(line);
+    } else {
+      counted.add(line);
     }
     kept.set(line, folded.length);
     folded.push(row);
@@ -290,12 +331,15 @@ function rowOf(
   freqHz: number,
   source: string,
   callsign: Callsign | null,
-): Omit<LogRow, "key" | "live"> {
+): Omit<LogRow, "key" | "live" | "repeats"> {
+  const station = view.entity ?? null;
   return {
     at,
+    atMs: timeMs(at),
+    signature: `${at}|${kind}|${source}|${station ?? ""}|${view.summary}`,
     kind,
     ambient: view.duration_ms == null && view.clip == null,
-    station: view.entity ?? null,
+    station,
     callsign,
     summary: view.summary,
     freqHz,
@@ -323,21 +367,15 @@ export function storedRow(entry: DecoderLogEntry): LogRow {
 }
 
 export function liveRow(record: DecodedRecord): LogRow {
-  const row: LogRow = {
-    key: "",
-    live: true,
-    repeats: 1,
-    ...rowOf(
-      record.at,
-      record.event.kind,
-      record.view ?? NO_VIEW,
-      record.freq_hz,
-      record.origin?.node ?? "",
-      record.callsign ?? null,
-    ),
-  };
-  row.key = `live:${rowSignature(row)}`;
-  return row;
+  const row = rowOf(
+    record.at,
+    record.event.kind,
+    record.view ?? NO_VIEW,
+    record.freq_hz,
+    record.origin?.node ?? "",
+    record.callsign ?? null,
+  );
+  return { key: `live:${row.signature}`, live: true, repeats: 1, ...row };
 }
 
 export function callsignTitle(callsign: Callsign): string {
@@ -345,11 +383,11 @@ export function callsignTitle(callsign: Callsign): string {
 }
 
 /**
- * Rows a clear removed: the server's count plus the live rows it never stored. Only the list view
- * knows which live rows are stored, so the grouped view counts the server alone.
+ * Rows a clear removed: the server's count, or the rows the list showed when the newest of them
+ * were not stored yet.
  */
 export function clearedCount(deleted: number, rows: readonly LogRow[], listed: boolean): number {
-  return listed ? deleted + rows.filter((row) => row.live).length : deleted;
+  return listed ? Math.max(deleted, rows.length) : deleted;
 }
 
 /** Stripes counted from the oldest row, so a row arriving on top leaves every stripe in place. */
@@ -375,18 +413,13 @@ function frameWord(n: number): string {
   return n === 1 ? "frame" : "frames";
 }
 
-export function rowSignature(row: LogRow): string {
-  return `${row.at}|${row.kind}|${row.source}|${row.station ?? ""}|${row.summary}`;
-}
-
 /**
  * One id per row that a live frame keeps once the log stores it, so an opened or anchored row
  * holds across a refetch. Rows that look the same get a count, keeping every id unique.
  */
 export function rowIds(rows: readonly LogRow[]): string[] {
   const seen = new Map<string, number>();
-  return rows.map((row) => {
-    const signature = rowSignature(row);
+  return rows.map(({ signature }) => {
     const repeat = seen.get(signature) ?? 0;
     seen.set(signature, repeat + 1);
     return repeat === 0 ? signature : `${signature}#${repeat}`;

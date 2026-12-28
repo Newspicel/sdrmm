@@ -122,50 +122,58 @@ mod tests {
 
     #[test]
     fn shared_conversion_preserves_frequency_level_and_sample_count() {
-        let plan = SubbandPlan::new(20_000_000.0).unwrap();
+        let wide = [-9_400_000.0, -731_250.0, 187_500.0, 8_100_000.0];
         for (output_rate, band_rate) in [
             (48_000.0, 48_000.0),
             (240_000.0, 240_000.0),
             (480_000.0, 240_000.0),
         ] {
-            for offset in [-9_400_000.0, -731_250.0, 187_500.0, 8_100_000.0] {
-                let mut ddc =
-                    Downconverter::new(20_000_000.0, output_rate, band_rate, offset).unwrap();
-                let band = ddc.band().unwrap();
-                let mut coarse = plan.decimator(band, DSP_BLOCK);
-                let mut carrier = Nco::new((offset + 1000.0) as f32, 20_000_000.0);
-                let input: Vec<_> = (0..262_149).map(|_| carrier.next_sample()).collect();
-                let mut selected = Vec::new();
-                let mut block = Vec::new();
-                let mut output = Vec::new();
-                ddc.select_shared(true);
-                for chunk in input.chunks(2047) {
-                    coarse.process(chunk, &mut selected);
-                    ddc.process(chunk, Some(&selected), &mut block);
-                    output.extend_from_slice(&block);
-                }
-                let expected = input.len() as f64 * output_rate / 20_000_000.0;
-                assert!((output.len() as f64 - expected).abs() < 2.0);
-                let settled = &output[256..];
-                let power = settled
-                    .iter()
-                    .map(num_complex::Complex::norm_sqr)
-                    .sum::<f32>()
-                    / settled.len() as f32;
-                assert!(
-                    (0.98..1.02).contains(&power),
-                    "offset={offset} rate={output_rate} power={power}"
-                );
-                let rotation: Complex<f32> = settled
-                    .windows(2)
-                    .map(|pair| pair[1] * pair[0].conj())
-                    .sum();
-                let frequency = f64::from(rotation.arg()) * output_rate / std::f64::consts::TAU;
-                assert!(
-                    (frequency - 1000.0).abs() < 2.0,
-                    "offset={offset} rate={output_rate} frequency={frequency}"
-                );
+            check_shared_conversion(20_000_000.0, output_rate, band_rate, &wide);
+        }
+        for input_rate in [2_048_000.0, 2_400_000.0] {
+            let narrow = [-971_250.0, -12_500.0, 187_500.0, 550_000.0];
+            check_shared_conversion(input_rate, 48_000.0, 12_500.0, &narrow);
+        }
+    }
+
+    fn check_shared_conversion(input_rate: f64, output_rate: f64, band_rate: f64, offsets: &[f64]) {
+        let plan = SubbandPlan::new(input_rate).unwrap();
+        for &offset in offsets {
+            let mut ddc = Downconverter::new(input_rate, output_rate, band_rate, offset).unwrap();
+            let band = ddc.band().unwrap();
+            let mut coarse = plan.decimator(band, DSP_BLOCK);
+            let mut carrier = Nco::new((offset + 1000.0) as f32, input_rate as f32);
+            let input: Vec<_> = (0..262_149).map(|_| carrier.next_sample()).collect();
+            let mut selected = Vec::new();
+            let mut block = Vec::new();
+            let mut output = Vec::new();
+            ddc.select_shared(true);
+            for chunk in input.chunks(2047) {
+                coarse.process(chunk, &mut selected);
+                ddc.process(chunk, Some(&selected), &mut block);
+                output.extend_from_slice(&block);
             }
+            let expected = input.len() as f64 * output_rate / input_rate;
+            assert!((output.len() as f64 - expected).abs() < 2.0);
+            let settled = &output[256..];
+            let power = settled
+                .iter()
+                .map(num_complex::Complex::norm_sqr)
+                .sum::<f32>()
+                / settled.len() as f32;
+            assert!(
+                (0.98..1.02).contains(&power),
+                "input={input_rate} offset={offset} rate={output_rate} power={power}"
+            );
+            let rotation: Complex<f32> = settled
+                .windows(2)
+                .map(|pair| pair[1] * pair[0].conj())
+                .sum();
+            let frequency = f64::from(rotation.arg()) * output_rate / std::f64::consts::TAU;
+            assert!(
+                (frequency - 1000.0).abs() < 2.0,
+                "input={input_rate} offset={offset} rate={output_rate} frequency={frequency}"
+            );
         }
     }
 

@@ -848,6 +848,47 @@ fn prepare_sorts_changes_into_same_live_and_rebuild() {
     Box::new(runner).retire().join().expect("radar stopped");
 }
 
+struct AskedHost(AtomicUsize);
+
+impl RunnerHost for AskedHost {
+    fn raise(&self) {}
+
+    fn caf(
+        &self,
+        _: &crate::kernel::CafPlan<'_>,
+    ) -> Result<Box<dyn crate::kernel::CafKernel>, String> {
+        self.0.fetch_add(1, Ordering::AcqRel);
+        Err("no accelerator".to_owned())
+    }
+}
+
+#[test]
+fn a_small_caf_takes_neither_crew_nor_accelerator() {
+    let auto = PassiveRadarParams {
+        gpu: GpuUse::Auto,
+        ..params()
+    };
+    let stage = stage_of(&auto, CENTER_HZ);
+    for (lone, crewed, asked) in [(0.05, false, 0), (0.2, true, 0), (0.6, true, 1)] {
+        let host = Arc::new(AskedHost(AtomicUsize::new(0)));
+        let shared = Arc::new(Shared {
+            host: Some(host.clone()),
+            ..Shared::default()
+        });
+        let (backend, kind) = backend_for(lone, &stage, GpuUse::Auto, &shared).expect("backend");
+        let helpers = if crewed { crew_helpers() } else { 0 };
+        assert_eq!(backend.threads() as usize, helpers, "at {lone}");
+        assert_eq!(kind == CafBackendKind::Cpu, helpers == 0, "at {lone}");
+        assert_eq!(host.0.load(Ordering::Acquire), asked, "at {lone}");
+    }
+}
+
+#[test]
+fn a_trial_measures_a_share_of_the_hop() {
+    let share = lone_share(&stage_of(&params(), CENTER_HZ)).expect("a share");
+    assert!(share.is_finite() && share > 0.0, "{share}");
+}
+
 #[test]
 fn gpu_off_keeps_the_caf_on_the_cpu() {
     let shared = Arc::new(Shared::default());

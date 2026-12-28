@@ -59,6 +59,7 @@ pub fn descriptor() -> Native {
         reading: || Some(Reading::new(DfParams::TYPE_ID, DfReading::reserved())),
         needs: |_| ProcessorNeeds::ALL,
         band: |params| settings(params).map(|df| (df.offset_hz, df.bandwidth_hz)),
+        corrects_share: crate::band::TRIMMED_SHARE,
         tuning: |_| TuningNeed::Together,
         lane_format: no_lane_format,
         execution: |_, ctx| banded_execution(ctx),

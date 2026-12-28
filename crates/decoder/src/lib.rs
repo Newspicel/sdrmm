@@ -1,7 +1,7 @@
 //! The one decoder API: what a decoder declares, how a channel runs, and the registries that
 //! open both. Built-in decoders and plugins implement the same traits.
 
-use std::sync::Arc;
+use std::{sync::Arc, thread};
 
 use num_complex::Complex;
 use sdrmm_wire::{ChannelDescriptor, ChannelSettings, ChannelStatus, DecoderEvent, PositionFix};
@@ -17,6 +17,7 @@ mod front;
 pub mod helper;
 pub mod if_stage;
 pub mod link;
+pub mod offload;
 pub mod pacer;
 mod picture;
 pub mod registry;
@@ -40,6 +41,8 @@ pub use registry::{
     layout, normalize, occupied_band, plugin_refusal, recipe, recipes, registry, retune_of,
     signal_catalog, trunking, tune,
 };
+/// How a decoder's own worker thread is woken, for one that keeps its own.
+pub use sdrmm_dsp::math::workers::{IDLE_PARK, Waker};
 pub use symbols::SymbolTap;
 pub use tally::Tally;
 
@@ -133,6 +136,13 @@ impl ChannelCtx {
             input_rate,
             largest_block: 0,
         }
+    }
+
+    /// Whether heavy work gains from a thread beside the DSP thread: on a live path, with a
+    /// core to spare. A file or a test takes its results in the call that made them.
+    #[must_use]
+    pub fn beside(&self) -> bool {
+        self.largest_block > 0 && thread::available_parallelism().is_ok_and(|cores| cores.get() > 1)
     }
 
     /// An empty buffer with room for one block.

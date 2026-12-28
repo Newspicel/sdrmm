@@ -52,6 +52,28 @@ async fn the_band_plan_is_json_a_client_may_cache() {
 }
 
 #[tokio::test]
+async fn a_client_that_holds_the_band_plan_gets_no_body() {
+    let get = async |headers: &[(&str, &str)]| {
+        let path = "/api/bandplan/regions/gb";
+        request_parts(test_router(), "GET", path, None, headers).await
+    };
+    let (_, plain, raw) = get(&[]).await;
+    assert!(!plain.contains_key("content-encoding"));
+    let (_, packed, body) = get(&[("accept-encoding", "gzip")]).await;
+    assert_eq!(packed["content-encoding"], "gzip");
+    assert_eq!(packed["etag"], plain["etag"]);
+    assert_eq!(crate::packed::inflate(&body).expect("gzip"), raw);
+
+    let etag = plain["etag"].to_str().expect("a tag");
+    let weak = format!("\"other\", W/{etag}");
+    let (status, _, body) = get(&[("if-none-match", &weak)]).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(body.is_empty());
+    let (status, ..) = get(&[("if-none-match", "\"other\"")]).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn locating_a_region_validates_its_coordinate() {
     let app = test_router();
     let (status, body) = request(

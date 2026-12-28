@@ -162,6 +162,11 @@ impl Aligner {
         }
     }
 
+    /// Whether a lane's ring fills up, so its samples must move on or be lost there.
+    pub(crate) fn pressed(&self) -> bool {
+        self.feeds.iter().flatten().any(LaneFeed::over_half)
+    }
+
     pub(crate) fn has_lost_lane(&self) -> bool {
         self.feeds.iter().any(Option::is_none)
     }

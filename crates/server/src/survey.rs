@@ -4,13 +4,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use sdrmm_engine::{EngineError, SpectrumSnapshot};
+use sdrmm_engine::{BackgroundSpectrum, EngineError, SpectrumSnapshot};
 pub(crate) use sdrmm_wire::IQ_PORT;
 use sdrmm_wire::{
     NodeBody, POSITION_PORT, PositionFix, ProblemSource, ServerEvent, SignalMapNode, SurveyAction,
     SurveyCell, SurveyGrid, SurveyStop, SurveyUpdate, survey::SURVEY_LEVEL_INTERVAL_MS,
 };
-use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
     AppState,
@@ -109,7 +109,7 @@ impl SurveySession {
         };
         let spectrum = state
             .engine
-            .subscribe_spectrum(radio.device_set, radio.stream)?;
+            .subscribe_spectrum_background(radio.device_set, radio.stream)?;
         let (app, node, generation) = (state.clone(), node.to_owned(), self.generation);
         let listen = move || {
             watch(
@@ -336,12 +336,7 @@ fn emit(state: &AppState, node: &str, update: SurveyUpdate) {
     });
 }
 
-async fn watch(
-    state: AppState,
-    node: String,
-    mut spectrum: broadcast::Receiver<SpectrumSnapshot>,
-    generation: u64,
-) {
+async fn watch(state: AppState, node: String, mut spectrum: BackgroundSpectrum, generation: u64) {
     loop {
         match spectrum.recv().await {
             Ok(snapshot) => {

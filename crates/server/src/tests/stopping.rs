@@ -15,7 +15,7 @@ async fn a_stop_right_after_a_change_keeps_it() {
     let routed = Routed::unattributed(record);
     state
         .decoded
-        .send(Decoded::Record(Box::new(routed)))
+        .send(Decoded::Record(std::sync::Arc::new(routed)))
         .expect("the log listens");
 
     Stopper::new(&state).stop().await;

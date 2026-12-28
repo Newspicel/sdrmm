@@ -15,6 +15,7 @@ use super::{
     ArrayCtx, ArrayProcessor, Built, DedicatedFn, Execution, LaneFormat, MakeEnricher, Params,
     ProcessorAction, ProcessorNeeds, Reading, RunnerHost, Settings, TuningNeed,
 };
+use crate::band::FLAT_SHARE;
 
 const DEFAULT_FACE_WIDTH: u16 = 400;
 
@@ -58,6 +59,11 @@ pub trait ProcessorDescriptor: Send + Sync {
 
     /// The band it listens to, as an offset and width around the array centre.
     fn band(&self, params: &Params) -> Option<(f64, f64)>;
+
+    /// The widest band, as a share of the array rate, it corrects by itself.
+    fn corrects_share(&self) -> f64 {
+        FLAT_SHARE
+    }
 
     fn tuning(&self, params: &Params) -> TuningNeed;
 
@@ -139,6 +145,7 @@ pub struct Native {
     pub reading: fn() -> Option<Reading>,
     pub needs: fn(&Params) -> ProcessorNeeds,
     pub band: fn(&Params) -> Option<(f64, f64)>,
+    pub corrects_share: f64,
     pub tuning: fn(&Params) -> TuningNeed,
     pub lane_format: fn(&Params, &ArrayCtx<'_>, usize) -> LaneFormat,
     pub execution: fn(&Params, &ArrayCtx<'_>) -> Execution,
@@ -170,6 +177,10 @@ impl ProcessorDescriptor for Native {
 
     fn band(&self, params: &Params) -> Option<(f64, f64)> {
         (self.band)(params)
+    }
+
+    fn corrects_share(&self) -> f64 {
+        self.corrects_share
     }
 
     fn tuning(&self, params: &Params) -> TuningNeed {

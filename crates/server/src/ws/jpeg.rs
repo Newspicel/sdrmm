@@ -152,33 +152,56 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| Tables {
 
 struct BitWriter {
     out: Vec<u8>,
-    held: u32,
+    held: u64,
     count: u32,
 }
 
 impl BitWriter {
+    /// Takes at most 32 bits, and writes out four bytes whenever it holds them.
     fn put(&mut self, bits: u32, count: u32) {
-        self.held = (self.held << count) | (bits & ((1 << count) - 1));
+        self.held = (self.held << count) | (u64::from(bits) & ((1 << count) - 1));
         self.count += count;
-        while self.count >= 8 {
-            self.count -= 8;
-            let byte = (self.held >> self.count) as u8;
-            self.out.push(byte);
-            if byte == 0xff {
-                self.out.push(0);
+        if self.count >= u32::BITS {
+            self.count -= u32::BITS;
+            let word = ((self.held >> self.count) as u32).to_be_bytes();
+            if word.contains(&0xff) {
+                for byte in word {
+                    self.stuffed(byte);
+                }
+            } else {
+                self.out.extend_from_slice(&word);
             }
         }
     }
 
+    /// A zero follows each 0xff, which would start a marker.
+    fn stuffed(&mut self, byte: u8) {
+        self.out.push(byte);
+        if byte == 0xff {
+            self.out.push(0);
+        }
+    }
+
     fn coded(&mut self, table: &Huffman, symbol: u8) {
+        self.valued(table, symbol, 0, 0);
+    }
+
+    /// A symbol and the `size` bits of the value it announces.
+    fn valued(&mut self, table: &Huffman, symbol: u8, bits: u32, size: u32) {
         let symbol = usize::from(symbol);
-        self.put(u32::from(table.code[symbol]), u32::from(table.size[symbol]));
+        let value = bits & ((1 << size) - 1);
+        self.put(
+            u32::from(table.code[symbol]) << size | value,
+            u32::from(table.size[symbol]) + size,
+        );
     }
 
     fn finish(mut self) -> Vec<u8> {
-        if self.count > 0 {
-            let pad = 8 - self.count;
-            self.put((1 << pad) - 1, pad);
+        let pad = self.count.wrapping_neg() % 8;
+        self.put((1 << pad) - 1, pad);
+        while self.count >= 8 {
+            self.count -= 8;
+            self.stuffed((self.held >> self.count) as u8);
         }
         self.out
     }
@@ -192,69 +215,111 @@ fn magnitude(value: i32) -> (u32, u32) {
     (size, bits as u32)
 }
 
-fn transform_line(cells: &mut [f32; CELLS], start: usize, step: usize) {
-    let at = |index: usize| start + index * step;
-    let (sum07, diff07) = (cells[at(0)] + cells[at(7)], cells[at(0)] - cells[at(7)]);
-    let (sum16, diff16) = (cells[at(1)] + cells[at(6)], cells[at(1)] - cells[at(6)]);
-    let (sum25, diff25) = (cells[at(2)] + cells[at(5)], cells[at(2)] - cells[at(5)]);
-    let (sum34, diff34) = (cells[at(3)] + cells[at(4)], cells[at(3)] - cells[at(4)]);
+type Lanes = [f32; BLOCK];
 
-    let (outer, outer_diff) = (sum07 + sum34, sum07 - sum34);
-    let (inner, inner_diff) = (sum16 + sum25, sum16 - sum25);
-    cells[at(0)] = outer + inner;
-    cells[at(4)] = outer - inner;
-    let rotated = (inner_diff + outer_diff) * std::f32::consts::FRAC_1_SQRT_2;
-    cells[at(2)] = outer_diff + rotated;
-    cells[at(6)] = outer_diff - rotated;
+fn lanes(op: impl Fn(usize) -> f32) -> Lanes {
+    std::array::from_fn(op)
+}
 
-    let (low, mid, high) = (diff34 + diff25, diff25 + diff16, diff16 + diff07);
-    let shared = (low - high) * 0.382_683_43;
-    let low = 0.541_196_1 * low + shared;
-    let high = 1.306_563 * high + shared;
-    let mid = mid * std::f32::consts::FRAC_1_SQRT_2;
-    let (plus, minus) = (diff07 + mid, diff07 - mid);
-    cells[at(5)] = minus + low;
-    cells[at(3)] = minus - low;
-    cells[at(1)] = plus + high;
-    cells[at(7)] = plus - high;
+fn add(a: &Lanes, b: &Lanes) -> Lanes {
+    lanes(|lane| a[lane] + b[lane])
+}
+
+fn sub(a: &Lanes, b: &Lanes) -> Lanes {
+    lanes(|lane| a[lane] - b[lane])
+}
+
+fn scale(a: &Lanes, by: f32) -> Lanes {
+    lanes(|lane| a[lane] * by)
+}
+
+/// Transforms every column at once, a lane each.
+fn transform_columns(rows: &mut [Lanes; BLOCK]) {
+    let (sum07, diff07) = (add(&rows[0], &rows[7]), sub(&rows[0], &rows[7]));
+    let (sum16, diff16) = (add(&rows[1], &rows[6]), sub(&rows[1], &rows[6]));
+    let (sum25, diff25) = (add(&rows[2], &rows[5]), sub(&rows[2], &rows[5]));
+    let (sum34, diff34) = (add(&rows[3], &rows[4]), sub(&rows[3], &rows[4]));
+
+    let (outer, outer_diff) = (add(&sum07, &sum34), sub(&sum07, &sum34));
+    let (inner, inner_diff) = (add(&sum16, &sum25), sub(&sum16, &sum25));
+    rows[0] = add(&outer, &inner);
+    rows[4] = sub(&outer, &inner);
+    let rotated = scale(
+        &add(&inner_diff, &outer_diff),
+        std::f32::consts::FRAC_1_SQRT_2,
+    );
+    rows[2] = add(&outer_diff, &rotated);
+    rows[6] = sub(&outer_diff, &rotated);
+
+    let (low, mid, high) = (
+        add(&diff34, &diff25),
+        add(&diff25, &diff16),
+        add(&diff16, &diff07),
+    );
+    let shared = scale(&sub(&low, &high), 0.382_683_43);
+    let low = add(&scale(&low, 0.541_196_1), &shared);
+    let high = add(&scale(&high, 1.306_563), &shared);
+    let mid = scale(&mid, std::f32::consts::FRAC_1_SQRT_2);
+    let (plus, minus) = (add(&diff07, &mid), sub(&diff07, &mid));
+    rows[5] = add(&minus, &low);
+    rows[3] = sub(&minus, &low);
+    rows[1] = add(&plus, &high);
+    rows[7] = sub(&plus, &high);
+}
+
+fn transposed(rows: &[Lanes; BLOCK]) -> [Lanes; BLOCK] {
+    std::array::from_fn(|column| lanes(|row| rows[row][column]))
 }
 
 fn transform(cells: &mut [f32; CELLS]) {
-    for row in 0..BLOCK {
-        transform_line(cells, row * BLOCK, 1);
-    }
-    for column in 0..BLOCK {
-        transform_line(cells, column, BLOCK);
-    }
+    let (rows, _) = cells.as_chunks::<BLOCK>();
+    let mut across = [[0.0; BLOCK]; BLOCK];
+    across.copy_from_slice(rows);
+    let mut across = transposed(&across);
+    transform_columns(&mut across);
+    let mut down = transposed(&across);
+    transform_columns(&mut down);
+    cells.copy_from_slice(down.as_flattened());
+}
+
+/// The float below one half: added away from zero before the cut, it rounds as `round` does,
+/// with no library call where the processor has no rounding instruction.
+const HALF: f32 = 0.5f32.next_down();
+
+/// Every level of a block, divided and rounded in one pass.
+fn quantized(cells: &[f32; CELLS], divide: &[f32; CELLS]) -> [i32; CELLS] {
+    std::array::from_fn(|cell| {
+        let level = cells[cell] * divide[cell];
+        (level + HALF.copysign(level)) as i32
+    })
 }
 
 fn write_block(writer: &mut BitWriter, cells: &mut [f32; CELLS], plane: &Plane, dc: &mut i32) {
     transform(cells);
-    let level =
-        |zigzag: usize| (cells[ZIGZAG[zigzag]] * plane.quantizer.divide[ZIGZAG[zigzag]]).round();
-    let now = level(0) as i32;
-    let (size, bits) = magnitude(now - *dc);
-    *dc = now;
-    writer.coded(&plane.dc, size as u8);
-    writer.put(bits, size);
+    let levels = quantized(cells, &plane.quantizer.divide);
+    let (size, bits) = magnitude(levels[0] - *dc);
+    *dc = levels[0];
+    writer.valued(&plane.dc, size as u8, bits, size);
 
-    let mut zeros = 0u8;
-    for zigzag in 1..CELLS {
-        let value = (level(zigzag) as i32).clamp(-AC_LIMIT, AC_LIMIT);
-        if value == 0 {
-            zeros += 1;
-            continue;
-        }
+    let mut left = 0u64;
+    for (zigzag, &cell) in ZIGZAG.iter().enumerate().skip(1) {
+        left |= u64::from(levels[cell] != 0) << zigzag;
+    }
+    let mut last = 0;
+    while left != 0 {
+        let zigzag = left.trailing_zeros();
+        left &= left - 1;
+        let mut zeros = zigzag - last - 1;
+        last = zigzag;
         while zeros > 15 {
             writer.coded(&plane.ac, ZERO_RUN);
             zeros -= 16;
         }
-        let (size, bits) = magnitude(value);
-        writer.coded(&plane.ac, (zeros << 4) | size as u8);
-        writer.put(bits, size);
-        zeros = 0;
+        let level = levels[ZIGZAG[zigzag as usize]].clamp(-AC_LIMIT, AC_LIMIT);
+        let (size, bits) = magnitude(level);
+        writer.valued(&plane.ac, (zeros << 4) as u8 | size as u8, bits, size);
     }
-    if zeros > 0 {
+    if last < CELLS as u32 - 1 {
         writer.coded(&plane.ac, END_OF_BLOCK);
     }
 }
@@ -333,27 +398,56 @@ impl ColorMcu {
         self.blue = [0.0; CELLS];
         self.red = [0.0; CELLS];
         for y in 0..COLOR_MCU {
-            let row = (top + y).min(height - 1) * width;
-            for x in 0..COLOR_MCU {
-                let at = (row + (left + x).min(width - 1)) * 3;
-                let (r, g, b) = (
-                    f32::from(rgb[at]),
-                    f32::from(rgb[at + 1]),
-                    f32::from(rgb[at + 2]),
-                );
-                self.luma[y * COLOR_MCU + x] = 0.299 * r + 0.587 * g + 0.114 * b - 128.0;
-                let chroma = (y / 2) * BLOCK + x / 2;
-                self.blue[chroma] += (-0.168_736 * r - 0.331_264 * g + 0.5 * b) * 0.25;
-                self.red[chroma] += (0.5 * r - 0.418_688 * g - 0.081_312 * b) * 0.25;
+            let row = &rgb[(top + y).min(height - 1) * width * 3..][..width * 3];
+            let mut edge = [[0; 3]; COLOR_MCU];
+            let (pixels, _) = row[left * 3..].as_chunks::<3>();
+            let pixels = pixels.first_chunk().unwrap_or_else(|| {
+                edge = std::array::from_fn(|x| pixels[x.min(pixels.len() - 1)]);
+                &edge
+            });
+            self.load_row(y, pixels);
+        }
+    }
+
+    fn load_row(&mut self, y: usize, pixels: &[[u8; 3]; COLOR_MCU]) {
+        let mut parts = [[0.0f32; COLOR_MCU]; 3];
+        let [r, g, b] = &mut parts;
+        for (x, pixel) in pixels.iter().enumerate() {
+            r[x] = f32::from(pixel[0]);
+            g[x] = f32::from(pixel[1]);
+            b[x] = f32::from(pixel[2]);
+        }
+        let mix = |red: f32, green: f32, blue: f32| {
+            let mut mixed = [0.0f32; COLOR_MCU];
+            for (x, out) in mixed.iter_mut().enumerate() {
+                *out = red * r[x] + green * g[x] + blue * b[x];
+            }
+            mixed
+        };
+        let luma = mix(0.299, 0.587, 0.114);
+        for (out, luma) in self.luma[y * COLOR_MCU..].iter_mut().zip(luma) {
+            *out = luma - 128.0;
+        }
+        let sums = [
+            (&mut self.blue, mix(-0.168_736, -0.331_264, 0.5)),
+            (&mut self.red, mix(0.5, -0.418_688, -0.081_312)),
+        ];
+        for (plane, fine) in sums {
+            let (pairs, _) = fine.as_chunks::<2>();
+            for (out, [a, b]) in plane[(y / 2) * BLOCK..].iter_mut().zip(pairs) {
+                *out = *out + a * 0.25 + b * 0.25;
             }
         }
     }
 
     fn luma_block(&self, quarter: usize) -> [f32; CELLS] {
         let (left, top) = ((quarter % 2) * BLOCK, (quarter / 2) * BLOCK);
-        std::array::from_fn(|cell| {
-            self.luma[(top + cell / BLOCK) * COLOR_MCU + left + cell % BLOCK]
-        })
+        let mut cells = [0.0; CELLS];
+        let (rows, _) = cells.as_chunks_mut::<BLOCK>();
+        for (y, row) in rows.iter_mut().enumerate() {
+            row.copy_from_slice(&self.luma[(top + y) * COLOR_MCU + left..][..BLOCK]);
+        }
+        cells
     }
 }
 

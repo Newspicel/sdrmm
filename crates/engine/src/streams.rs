@@ -46,6 +46,7 @@ impl Engine {
                             channel: Some(channel.id),
                             stage: sdrmm_wire::PipelineStage::Channel,
                             health: media.sinks.publication.snapshot(),
+                            eased: false,
                         })
                     })
                 })

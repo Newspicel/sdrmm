@@ -10,8 +10,8 @@ pub(crate) mod recording;
 pub(crate) mod spare;
 pub(crate) mod spectrum;
 
-/// How long a publisher sleeps with nothing queued. A queue that fills up wakes it sooner.
-const IDLE: Duration = Duration::from_millis(5);
+/// How long an idle worker waits before it polls on its own.
+const POLL_EVERY: Duration = Duration::from_millis(20);
 
 struct Pending<T> {
     packet: Box<T>,
@@ -43,6 +43,9 @@ pub(crate) struct Publisher<T> {
     metrics: Arc<QueueMetrics>,
     free: Consumer<Box<T>>,
     spare: Option<Box<T>>,
+    /// Packets submitted since the worker was last woken.
+    unheard: usize,
+    wake_after: usize,
     worker: Supervised,
     completed: Arc<std::sync::atomic::AtomicBool>,
     predecessor: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -111,7 +114,7 @@ impl<T: Send + 'static> Publisher<T> {
                     }
                     break;
                 }
-                std::thread::park_timeout(IDLE);
+                std::thread::park_timeout(POLL_EVERY);
             }
         })
         .map_err(io::Error::other)?;
@@ -120,10 +123,35 @@ impl<T: Send + 'static> Publisher<T> {
             metrics,
             free,
             spare: None,
+            unheard: 0,
+            wake_after: 1,
             worker,
             completed,
             predecessor: None,
         })
+    }
+
+    /// Wakes the worker once a quarter of the queue waits instead of on every packet, for an
+    /// owner that submits hundreds a second. Fewer go out within the worker's own poll, or on
+    /// [`Self::wake`].
+    pub(crate) fn in_batches(mut self) -> Self {
+        self.wake_after = (self.ready.buffer().capacity() / 4).max(1);
+        self
+    }
+
+    /// Wakes the worker if it has not heard of every packet.
+    pub(crate) fn wake(&mut self) {
+        if self.unheard > 0 {
+            self.unheard = 0;
+            self.rouse();
+        }
+    }
+
+    /// Wakes the worker to poll, with or without a packet.
+    pub(crate) fn rouse(&self) {
+        if let Some(thread) = self.worker.thread() {
+            thread.unpark();
+        }
     }
 
     pub(crate) fn follow(&mut self, previous: &Self) {
@@ -153,7 +181,10 @@ impl<T: Send + 'static> Publisher<T> {
             predecessor: self.predecessor.clone(),
         }) {
             Ok(()) => {
-                self.wake_when_filling();
+                self.unheard += 1;
+                if self.unheard >= self.wake_after {
+                    self.wake();
+                }
                 true
             }
             Err(rtrb::PushError::Full(packet)) => {
@@ -165,16 +196,9 @@ impl<T: Send + 'static> Publisher<T> {
         }
     }
 
-    fn wake_when_filling(&self) {
-        if self.ready.slots() <= self.ready.buffer().capacity() / 2
-            && let Some(thread) = self.worker.thread()
-        {
-            thread.unpark();
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn flush(&self) {
+        self.rouse();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while self.free.slots() != self.free.buffer().capacity() {
             assert!(
@@ -195,7 +219,14 @@ impl<T> Drop for Publisher<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex, mpsc};
+    use std::{
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+        time::Instant,
+    };
 
     use sdrmm_test_support::{CountingAlloc, assert_no_alloc};
 
@@ -321,7 +352,7 @@ mod tests {
         .expect("publisher");
         std::thread::sleep(Duration::from_millis(200));
         let polled = polls.load(std::sync::atomic::Ordering::Relaxed);
-        let most = started.elapsed().as_millis() / IDLE.as_millis() + 2;
+        let most = started.elapsed().as_millis() / POLL_EVERY.as_millis() + 2;
         assert!(u128::from(polled) <= most, "{polled} polls, {most} at most");
 
         let started = std::time::Instant::now();
@@ -332,7 +363,7 @@ mod tests {
             publisher.flush();
         }
         assert!(
-            started.elapsed() < 200 * IDLE,
+            started.elapsed() < 200 * POLL_EVERY,
             "a filling queue waited out the sleep: {:?}",
             started.elapsed()
         );
@@ -368,6 +399,66 @@ mod tests {
             .expect("the panic was filed");
         assert_eq!(fault.panics, 1);
         assert!(fault.error.contains("packet 1 is bad"), "{}", fault.error);
+    }
+
+    fn polled(every: impl Fn(Publisher<u32>, &AtomicUsize)) {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let counted = polls.clone();
+        let publisher = Publisher::new(
+            "test-poll",
+            64,
+            || 0u32,
+            |_| {},
+            move || {
+                counted.fetch_add(1, Ordering::Relaxed);
+            },
+        )
+        .expect("publisher");
+        every(publisher, &polls);
+    }
+
+    #[test]
+    fn an_idle_worker_parks_between_polls() {
+        polled(|_publisher, polls| {
+            std::thread::sleep(Duration::from_millis(200));
+            assert!((1..=30).contains(&polls.load(Ordering::Relaxed)));
+        });
+    }
+
+    #[test]
+    fn a_rouse_and_a_packet_reach_a_parked_worker_before_its_poll() {
+        polled(|mut publisher, polls| {
+            let started = Instant::now();
+            for round in 0..60 {
+                std::thread::sleep(Duration::from_micros(500));
+                let seen = polls.load(Ordering::Relaxed);
+                if round % 2 == 0 {
+                    publisher.rouse();
+                } else {
+                    assert!(publisher.submit(|_| {}));
+                }
+                while polls.load(Ordering::Relaxed) == seen {
+                    std::thread::yield_now();
+                }
+            }
+            assert!(started.elapsed() < POLL_EVERY * 30, "the worker slept on");
+        });
+    }
+
+    #[test]
+    fn a_batching_publisher_wakes_at_a_quarter_or_when_told() {
+        polled(|publisher, _| {
+            let mut publisher = publisher.in_batches();
+            for waiting in 1..16 {
+                assert!(publisher.submit(|_| {}));
+                assert_eq!(publisher.unheard, waiting);
+            }
+            assert!(publisher.submit(|_| {}));
+            assert_eq!(publisher.unheard, 0);
+            assert!(publisher.submit(|_| {}));
+            assert_no_alloc("waking a publisher", || publisher.wake());
+            assert_eq!(publisher.unheard, 0);
+        });
     }
 
     #[test]

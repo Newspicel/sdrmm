@@ -313,6 +313,31 @@ async fn a_step_that_panics_is_told_and_gives_nothing() {
     assert_eq!(errors(&mut events), ["Speakers crashed: no device"]);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_part_without_work_waits_for_its_wake_and_not_for_its_period() {
+    let supervisor = Supervisor::default();
+    let (wake, busy) = (Arc::new(Notify::new()), Arc::new(AtomicU32::new(0)));
+    let (left, steps) = (busy.clone(), Arc::new(AtomicU32::new(0)));
+    let (asked, counted) = (left.clone(), steps.clone());
+    supervisor.every_while(
+        "sampler",
+        Duration::from_millis(100),
+        wake.clone(),
+        move || asked.load(Ordering::Acquire) > 0,
+        move || {
+            counted.fetch_add(1, Ordering::AcqRel);
+            left.fetch_sub(1, Ordering::AcqRel);
+        },
+    );
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(steps.load(Ordering::Acquire), 0);
+
+    busy.store(3, Ordering::Release);
+    wake.notify_one();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(steps.load(Ordering::Acquire), 3);
+}
+
 #[tokio::test]
 async fn stopping_ends_every_kept_part() {
     let supervisor = Supervisor::default();

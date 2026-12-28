@@ -69,10 +69,11 @@ impl FrequencyFilter {
         if self.design == Some(design) {
             return;
         }
-        let gram = gram(design);
+        let correlation = Correlation::new(design);
+        let inverse = invert(&correlation.gram(design));
         let max_class = design.spacing * (TAPS - 1);
         for class in 0..=max_class.min(CLASSES - 1) {
-            let w = unbiased(design, class, solve(&gram, &rhs(design, class)));
+            let w = correlation.weights(&inverse, class, design.spacing);
             for i in 0..TAPS {
                 self.weights_re[class][i] = w[i].re;
                 self.weights_im[class][i] = w[i].im;
@@ -262,85 +263,123 @@ pub fn measure_span(
     Some((delay(first), delay(last).max(delay(first))))
 }
 
-fn correlation(design: Design, distance: f64) -> Complex<f64> {
-    let width = f64::from(design.width.max(1.0));
-    let centre = f64::from(design.first) + width / 2.0;
-    let fft = design.fft as f64;
-    let x = distance * width / fft;
-    let sinc = if x.abs() < 1e-9 {
-        1.0
-    } else {
-        (PI * x).sin() / (PI * x)
-    };
-    Complex::from_polar(sinc, -TAU * distance * centre / fft)
+type Matrix = [[Complex<f64>; TAPS]; TAPS];
+
+/// How a carrier relates to one `distance` carriers above it, for every distance two taps or a
+/// tap and a carrier can stand apart. Below it the relation is the conjugate.
+struct Correlation {
+    turns: [Complex<f64>; CLASSES],
+    shares: [f64; CLASSES],
 }
 
-fn gram(design: Design) -> [[Complex<f64>; TAPS]; TAPS] {
-    let spacing = design.spacing as f64;
-    std::array::from_fn(|row| {
-        std::array::from_fn(|col| {
-            let value = correlation(design, (col as f64 - row as f64) * spacing);
-            if row == col {
-                value + f64::from(design.noise)
-            } else {
-                value
+impl Correlation {
+    fn new(design: Design) -> Self {
+        let width = f64::from(design.width.max(1.0));
+        let centre = f64::from(design.first) + width / 2.0;
+        let fft = design.fft as f64;
+        let used = design.spacing * (TAPS - 1) + 1;
+        let mut turns = [Complex::new(1.0, 0.0); CLASSES];
+        let mut shares = [1.0; CLASSES];
+        for (distance, (turn, share)) in turns.iter_mut().zip(&mut shares).enumerate().take(used) {
+            let distance = distance as f64;
+            *turn = Complex::from_polar(1.0, -TAU * distance * centre / fft);
+            let x = PI * distance * width / fft;
+            if x > 1e-9 {
+                *share = x.sin() / x;
             }
-        })
-    })
-}
-
-fn rhs(design: Design, class: usize) -> [Complex<f64>; TAPS] {
-    std::array::from_fn(|i| correlation(design, class as f64 - (i * design.spacing) as f64))
-}
-
-fn unbiased(design: Design, class: usize, weights: [Complex<f32>; TAPS]) -> [Complex<f32>; TAPS] {
-    let centre = f64::from(design.first) + f64::from(design.width.max(1.0)) / 2.0;
-    let response: Complex<f64> = weights
-        .iter()
-        .enumerate()
-        .map(|(i, w)| {
-            let distance = class as f64 - (i * design.spacing) as f64;
-            Complex::new(f64::from(w.re), f64::from(w.im))
-                * Complex::from_polar(1.0, TAU * distance * centre / design.fft as f64)
-        })
-        .sum();
-    if response.norm() < 0.5 {
-        return weights;
+        }
+        Self { turns, shares }
     }
-    let gain = response.inv();
-    weights.map(|w| {
-        let scaled = Complex::new(f64::from(w.re), f64::from(w.im)) * gain;
-        Complex::new(scaled.re as f32, scaled.im as f32)
-    })
+
+    /// The turn the channel's centre delay gives over `from` to `to`, and how much of the
+    /// channel is still alike.
+    fn between(&self, from: usize, to: usize) -> (Complex<f64>, f64) {
+        let distance = from.abs_diff(to);
+        let turn = self.turns[distance];
+        let turn = if to < from { turn.conj() } else { turn };
+        (turn, self.shares[distance])
+    }
+
+    fn gram(&self, design: Design) -> Matrix {
+        std::array::from_fn(|row| {
+            std::array::from_fn(|col| {
+                let (turn, share) = self.between(row * design.spacing, col * design.spacing);
+                let noise = if row == col {
+                    f64::from(design.noise)
+                } else {
+                    0.0
+                };
+                turn * share + noise
+            })
+        })
+    }
+
+    /// The taps for the carrier `class` above the first pilot, scaled so a channel at the
+    /// centre delay comes through at its own level.
+    fn weights(&self, inverse: &Matrix, class: usize, spacing: usize) -> [Complex<f32>; TAPS] {
+        let paths: [(Complex<f64>, f64); TAPS] =
+            std::array::from_fn(|tap| self.between(tap * spacing, class));
+        let weights: [Complex<f64>; TAPS] = std::array::from_fn(|row| {
+            inverse[row]
+                .iter()
+                .zip(&paths)
+                .map(|(entry, (turn, share))| entry * turn * share)
+                .sum()
+        });
+        let response: Complex<f64> = weights
+            .iter()
+            .zip(&paths)
+            .map(|(weight, (turn, _))| weight * turn.conj())
+            .sum();
+        let gain = if response.norm_sqr() < 0.25 {
+            Complex::new(1.0, 0.0)
+        } else {
+            response.inv()
+        };
+        weights.map(|weight| {
+            let scaled = weight * gain;
+            Complex::new(scaled.re as f32, scaled.im as f32)
+        })
+    }
 }
 
-fn solve(gram: &[[Complex<f64>; TAPS]; TAPS], rhs: &[Complex<f64>; TAPS]) -> [Complex<f32>; TAPS] {
-    let mut a: [[Complex<f64>; TAPS + 1]; TAPS] = std::array::from_fn(|row| {
-        std::array::from_fn(|col| if col < TAPS { gram[row][col] } else { rhs[row] })
+/// All zeros for a singular matrix, which leaves the filter silent.
+fn invert(matrix: &Matrix) -> Matrix {
+    let zero = Complex::new(0.0, 0.0);
+    let mut left = *matrix;
+    let mut right: Matrix = std::array::from_fn(|row| {
+        std::array::from_fn(|col| Complex::new(f64::from(u8::from(row == col)), 0.0))
     });
     for pivot in 0..TAPS {
         let best = (pivot..TAPS)
-            .max_by(|&x, &y| a[x][pivot].norm_sqr().total_cmp(&a[y][pivot].norm_sqr()))
+            .max_by(|&x, &y| {
+                left[x][pivot]
+                    .norm_sqr()
+                    .total_cmp(&left[y][pivot].norm_sqr())
+            })
             .unwrap_or(pivot);
-        a.swap(pivot, best);
-        let lead = a[pivot][pivot];
+        left.swap(pivot, best);
+        right.swap(pivot, best);
+        let lead = left[pivot][pivot];
         if lead.norm_sqr() < 1e-300 {
-            return [Complex::new(0.0, 0.0); TAPS];
+            return [[zero; TAPS]; TAPS];
         }
-        for value in &mut a[pivot][pivot..] {
-            *value /= lead;
+        let scale = lead.inv();
+        for value in left[pivot].iter_mut().chain(&mut right[pivot]) {
+            *value *= scale;
         }
-        let lead_row = a[pivot];
-        for (row, values) in a.iter_mut().enumerate() {
-            if row != pivot {
-                let factor = values[pivot];
-                for (value, &lead) in values[pivot..].iter_mut().zip(&lead_row[pivot..]) {
-                    *value -= factor * lead;
-                }
+        let (lead_left, lead_right) = (left[pivot], right[pivot]);
+        for row in (0..TAPS).filter(|&row| row != pivot) {
+            let factor = left[row][pivot];
+            for (value, lead) in left[row].iter_mut().zip(&lead_left) {
+                *value -= factor * lead;
+            }
+            for (value, lead) in right[row].iter_mut().zip(&lead_right) {
+                *value -= factor * lead;
             }
         }
     }
-    std::array::from_fn(|i| Complex::new(a[i][TAPS].re as f32, a[i][TAPS].im as f32))
+    right
 }
 
 #[cfg(test)]
@@ -417,6 +456,39 @@ mod tests {
             "kept {kept} share {share}"
         );
         assert!(share < 1.0);
+    }
+
+    #[test]
+    fn the_inverse_undoes_the_pilot_correlation() {
+        for (spacing, noise) in [(3, 1e-6), (12, 0.01), (48, 1.0)] {
+            let design = Design {
+                spacing,
+                fft: 8192,
+                first: -8.0,
+                width: 120.0,
+                noise,
+            };
+            let gram = Correlation::new(design).gram(design);
+            let inverse = invert(&gram);
+            for (row, weights) in gram.iter().enumerate() {
+                for col in 0..TAPS {
+                    let value: Complex<f64> = weights
+                        .iter()
+                        .zip(&inverse)
+                        .map(|(weight, line)| weight * line[col])
+                        .sum();
+                    let expected = f64::from(u8::from(row == col));
+                    assert!((value - expected).norm() < 1e-7, "{spacing} {row} {col}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_singular_design_gives_a_silent_filter() {
+        let zero = Complex::new(0.0, 0.0);
+        let inverse = invert(&[[zero; TAPS]; TAPS]);
+        assert!(inverse.as_flattened().iter().all(|&value| value == zero));
     }
 
     #[test]

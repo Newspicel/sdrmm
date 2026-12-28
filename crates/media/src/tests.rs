@@ -125,6 +125,98 @@ fn mpeg2_h264_and_hevc_decode_reordered_color_pictures_across_pes_boundaries() {
     }
 }
 
+const PATTERNS: [(Codec, &[u8]); 3] = [
+    (
+        Codec::Mpeg2,
+        include_bytes!("../../../fixtures/broadcast_audio/pattern.m2v"),
+    ),
+    (
+        Codec::H264,
+        include_bytes!("../../../fixtures/broadcast_audio/pattern.h264"),
+    ),
+    (
+        Codec::H265,
+        include_bytes!("../../../fixtures/broadcast_audio/pattern.hevc"),
+    ),
+];
+
+fn pictures(out: Vec<(Option<i64>, Payload)>) -> (Vec<VideoPicture>, usize) {
+    let mut unseen = 0;
+    let shown = out
+        .into_iter()
+        .filter_map(|(_, payload)| match payload {
+            Payload::Video(picture) => Some(picture),
+            Payload::Unseen => {
+                unseen += 1;
+                None
+            }
+            _ => panic!("video"),
+        })
+        .collect();
+    (shown, unseen)
+}
+
+#[test]
+fn a_viewer_who_joins_sees_only_whole_pictures_from_the_next_keyframe_on() {
+    for (kind, pattern) in PATTERNS {
+        let data = pattern.repeat(3);
+        let (reference, _) = pictures(decode(&kind, &data, 173));
+        let mut decoder = decoder::Decoder::new(&kind).expect("decoder");
+        let mut out = Vec::new();
+        for (at, block) in data.chunks(173).enumerate() {
+            decoder.watch(at * 173 > data.len() / 2);
+            decoder.push(block, None, &mut out).expect("decode");
+        }
+        decoder.finish(&mut out).expect("flush");
+        let (shown, unseen) = pictures(out);
+        assert!(shown.len() >= 9, "{kind:?}: {}", shown.len());
+        assert!(
+            shown == reference[reference.len() - shown.len()..],
+            "{kind:?}"
+        );
+        assert!(
+            (shown.len() + unseen).abs_diff(reference.len()) <= 2,
+            "{kind:?}: {} shown, {unseen} unseen of {}",
+            shown.len(),
+            reference.len()
+        );
+    }
+}
+
+#[test]
+fn an_unwatched_stream_counts_its_pictures_and_draws_none() {
+    let mut media = Media::new().expect("worker");
+    let mut out = ChannelOutputs::default();
+    out.set_video_wanted(false);
+    media.drain(&mut out);
+    let (codec, pattern) = PATTERNS[1];
+    media.push(&codec, &pattern.repeat(2), None);
+    for _ in 0..2000 {
+        media.drain(&mut out);
+        if media.video_frames >= 19 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(media.video_frames >= 19, "{}", media.video_frames);
+    assert!(out.video().is_empty());
+    assert_eq!(media.video_errors, 0);
+}
+
+#[test]
+fn a_picture_a_viewer_let_go_of_is_drawn_into_again() {
+    let (codec, pattern) = PATTERNS[1];
+    let mut decoder = decoder::Decoder::new(&codec).expect("decoder");
+    let spare = Vec::with_capacity(160 * 96 * 3);
+    let address = spare.as_ptr();
+    decoder.lend(spare);
+    let mut out = Vec::new();
+    decoder.push(pattern, None, &mut out).expect("decode");
+    decoder.finish(&mut out).expect("flush");
+    let (shown, _) = pictures(out);
+    assert_eq!(shown[0].rgb.as_ptr(), address);
+}
+
 #[test]
 fn resetting_a_fragmented_parser_recovers_at_the_next_complete_stream() {
     let bytes = include_bytes!("../../../fixtures/broadcast_audio/tone.aac");

@@ -1,3 +1,4 @@
+import { useShallow } from "zustand/react/shallow";
 import { defineLiveStore, type LiveState } from "./liveStore";
 import type { ChannelLevel } from "./types";
 
@@ -94,8 +95,30 @@ export function gateDb(
   return level?.squelch_db ?? settingDb ?? null;
 }
 
-export function heardHz(frequencyHz: number, level: ChannelLevel | undefined): number {
-  return frequencyHz + Math.round(level?.shift_hz ?? 0);
+/** How far off its tuning each channel hears, in whole hertz, for those that hear off it. */
+export type ChannelShifts = Readonly<Record<number, number>>;
+
+const NO_SHIFTS: ChannelShifts = {};
+
+export function shiftsOf(levels: SetLevels | undefined): ChannelShifts {
+  let shifts: Record<number, number> | null = null;
+  for (const level of Object.values(levels ?? {})) {
+    const shiftHz = Math.round(level.shift_hz ?? 0);
+    if (shiftHz !== 0) {
+      shifts ??= {};
+      shifts[level.channel] = shiftHz;
+    }
+  }
+  return shifts ?? NO_SHIFTS;
+}
+
+/** The shifts on one radio, so a plot redraws only when a channel moves and not at every level. */
+export function useChannelShifts(deviceSet: number | null): ChannelShifts {
+  return useLevelStore(
+    useShallow((state) =>
+      deviceSet === null ? NO_SHIFTS : shiftsOf(state.byDeviceSet[deviceSet]),
+    ),
+  );
 }
 
 export function formatLevel(db: number | undefined): string {

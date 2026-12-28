@@ -4,10 +4,10 @@ use std::{
 };
 
 use sdrmm_device::{Latency, Stop, Supervised};
-use tokio::sync::broadcast::{self, error::TryRecvError};
+use tokio::sync::broadcast::error::TryRecvError;
 
 use super::{Heard, TrunkInput};
-use crate::{Engine, runtime::SpectrumSnapshot};
+use crate::{BackgroundSpectrum, Engine, runtime::SpectrumSnapshot};
 
 /// How far above the noise floor a bin must stand to count as carrying a signal.
 const OCCUPIED_MARGIN_DB: f32 = 10.0;
@@ -36,7 +36,9 @@ impl Watch {
         device_set: u32,
         stream: u32,
     ) -> Option<Self> {
-        let rx = engine.subscribe_spectrum(device_set, stream).ok()?;
+        let rx = engine
+            .subscribe_spectrum_background(device_set, stream)
+            .ok()?;
         let weak = Arc::downgrade(engine);
         let spawned = Supervised::spawn(
             format!("sdrmm-trunk-carriers-{device_set}"),
@@ -63,7 +65,7 @@ impl Watch {
 fn run(
     engine: &Weak<Engine>,
     stop: &Stop,
-    mut rx: broadcast::Receiver<SpectrumSnapshot>,
+    mut rx: BackgroundSpectrum,
     tx: &mpsc::SyncSender<TrunkInput>,
     device_set: u32,
 ) {

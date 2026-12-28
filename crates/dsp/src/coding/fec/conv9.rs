@@ -1,11 +1,14 @@
 //! Soft Viterbi decoding of rate 1/n convolutional codes of constraint length 9, such as
 //! the HD Radio AM codes (NRSC-5 1012s section 9.1), for long tail-biting frames.
 
-use crate::coding::fec::conv::Soft;
+use crate::coding::fec::conv::{Soft, pack_flags};
 
 const MEMORY: u32 = 8;
 const STATES: usize = 1 << MEMORY;
+const PAIRS: usize = STATES / 2;
 const REGISTERS: usize = 2 * STATES;
+/// The butterfly holds only for generators tapping both ends of the register.
+const OUTER_TAPS: u16 = 1 << MEMORY | 1;
 const MAX_OUTPUTS: usize = 4;
 /// Steps between metric renormalisations, far inside what an `i32` holds.
 const NORMALIZE_EVERY: usize = 1024;
@@ -13,12 +16,17 @@ const NORMALIZE_EVERY: usize = 1024;
 /// One survivor bit per state: whether it came from the odd predecessor.
 type Decisions = [u64; STATES / 64];
 
+/// One row a generator: `-1` where that output bit is clear for the even state of a pair, so
+/// `(value ^ sign) - sign` turns a received soft value into its correlation.
+type Signs = [[i32; PAIRS]; MAX_OUTPUTS];
+
 /// A K=9 code: the shift register holds the newest input bit highest, output bit `j` of a
 /// step is the parity of the register masked by generator `j`.
 #[derive(Clone, Debug)]
 pub struct CodeK9 {
     outputs: usize,
     branch: [u8; REGISTERS],
+    signs: Option<Signs>,
 }
 
 impl CodeK9 {
@@ -38,9 +46,18 @@ impl CodeK9 {
                 }
             }
         }
+        let signs = polys
+            .iter()
+            .all(|poly| poly & OUTER_TAPS == OUTER_TAPS)
+            .then(|| {
+                std::array::from_fn(|bit| {
+                    std::array::from_fn(|pair| -i32::from(branch[2 * pair] >> bit & 1 == 0))
+                })
+            });
         Self {
             outputs: polys.len(),
             branch,
+            signs,
         }
     }
 
@@ -152,6 +169,15 @@ impl ViterbiK9 {
     /// One add-compare-select per state: state `s` is reached from `2(s mod 128)` and the odd
     /// state after it, the input bit being `s`'s highest.
     fn step(&mut self, symbol: &[Soft]) {
+        let decisions = match &self.code.signs {
+            Some(signs) => butterfly(&self.metrics, &mut self.next, signs, symbol),
+            None => self.scalar_step(symbol),
+        };
+        std::mem::swap(&mut self.metrics, &mut self.next);
+        self.decisions.push(decisions);
+    }
+
+    fn scalar_step(&mut self, symbol: &[Soft]) -> Decisions {
         let mut decisions = [0u64; STATES / 64];
         for target in 0..STATES {
             let even = (target << 1) & (STATES - 1);
@@ -165,8 +191,7 @@ impl ViterbiK9 {
                 self.next[target] = from_even;
             }
         }
-        std::mem::swap(&mut self.metrics, &mut self.next);
-        self.decisions.push(decisions);
+        decisions
     }
 
     fn normalize(&mut self) {
@@ -187,6 +212,52 @@ impl ViterbiK9 {
     }
 }
 
+/// The two branches into a state pair carry opposite correlations when every generator taps
+/// both ends of the register, so one sum serves four paths. Plain loops over whole arrays,
+/// which the compiler turns into vectors.
+fn butterfly(
+    metrics: &[i32; STATES],
+    next: &mut [i32; STATES],
+    signs: &Signs,
+    symbol: &[Soft],
+) -> Decisions {
+    let mut branch = [0i32; PAIRS];
+    for (row, &value) in signs.iter().zip(symbol) {
+        let value = i32::from(value);
+        for (sum, &sign) in branch.iter_mut().zip(row) {
+            *sum += (value ^ sign) - sign;
+        }
+    }
+    let mut even = [0i32; PAIRS];
+    let mut odd = [0i32; PAIRS];
+    for (pair, &[from_even, from_odd]) in metrics.as_chunks::<2>().0.iter().enumerate() {
+        even[pair] = from_even;
+        odd[pair] = from_odd;
+    }
+    let mut taken = [0u8; STATES];
+    let (low, high) = next.split_at_mut(PAIRS);
+    let (taken_low, taken_high) = taken.split_at_mut(PAIRS);
+    for pair in 0..PAIRS {
+        let (a, b) = (even[pair] + branch[pair], odd[pair] - branch[pair]);
+        low[pair] = a.max(b);
+        taken_low[pair] = u8::from(b > a);
+    }
+    for pair in 0..PAIRS {
+        let (c, d) = (even[pair] - branch[pair], odd[pair] + branch[pair]);
+        high[pair] = c.max(d);
+        taken_high[pair] = u8::from(d > c);
+    }
+    let mut decisions = [0u64; STATES / 64];
+    for (word, flags) in decisions.iter_mut().zip(taken.as_chunks::<64>().0) {
+        let mut bytes = [0u8; 8];
+        for (byte, &flags) in bytes.iter_mut().zip(flags.as_chunks::<8>().0) {
+            *byte = pack_flags(flags);
+        }
+        *word = u64::from_le_bytes(bytes);
+    }
+    decisions
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -196,6 +267,7 @@ mod tests {
         },
         *,
     };
+    use crate::math::rng::Rng;
 
     /// The HD Radio AM codes E1 and E2 (NRSC-5 1012s table 9-2).
     const E1: [u16; 3] = [0o561, 0o657, 0o711];
@@ -217,6 +289,44 @@ mod tests {
             let expected: Vec<bool> = (0..9).map(|delay| poly >> (8 - delay) & 1 == 1).collect();
             assert_eq!(response, expected, "generator {poly:o}");
         }
+    }
+
+    #[test]
+    fn the_butterfly_takes_the_scalar_decisions() {
+        let mut rng = Rng::mixed(0x0909);
+        for polys in [E1, E2] {
+            let code = CodeK9::new(&polys);
+            assert!(code.signs.is_some());
+            let mut scalar_code = code.clone();
+            scalar_code.signs = None;
+            let mut fast = ViterbiK9::new(code);
+            let mut scalar = ViterbiK9::new(scalar_code);
+            for (steps, span) in [(1_500, 5), (400, 129), (1_500, 65_536)] {
+                let received: Vec<Soft> = (0..3 * steps)
+                    .map(|_| ((rng.bits() % span) as i64 - span as i64 / 2) as Soft)
+                    .collect();
+                let (mut got, mut expected) = (Vec::new(), Vec::new());
+                assert_eq!(
+                    fast.decode_tail_biting(&received, 64, &mut got),
+                    scalar.decode_tail_biting(&received, 64, &mut expected)
+                );
+                assert_eq!(got, expected);
+                assert_eq!(fast.decisions, scalar.decisions);
+                assert_eq!(fast.metrics, scalar.metrics);
+            }
+        }
+    }
+
+    #[test]
+    fn a_generator_off_the_ends_of_the_register_still_decodes() {
+        let code = CodeK9::new(&[0o561, 0o752, 0o711]);
+        assert!(code.signs.is_none());
+        let bits = random_bits(300, 6);
+        let mut coded = Vec::new();
+        code.encode_tail_biting(&bits, &mut coded);
+        let mut out = Vec::new();
+        ViterbiK9::new(code).decode_tail_biting(&softs(&coded), 64, &mut out);
+        assert_eq!(out, bits);
     }
 
     #[test]

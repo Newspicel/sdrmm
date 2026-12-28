@@ -9,11 +9,13 @@ import {
   DEFAULT_LOG_FILTER,
   defaultColumnWidths,
   droppedNotice,
+  extendTail,
   FLEX_COLUMN,
   isFiltered,
   LOG_COLUMNS,
   type LogFilter,
   liveRow,
+  liveTail,
   logDownloads,
   MAX_COLUMN_WIDTH,
   MIN_COLUMN_WIDTH,
@@ -22,7 +24,6 @@ import {
   readColumnWidths,
   resizeColumn,
   rowIds,
-  rowSignature,
   stationOf,
   storedRow,
   stripedAt,
@@ -150,26 +151,49 @@ describe("collectLive", () => {
     record({ at: "2026-08-09T12:00:02Z", event: ship, view: SHIP_VIEW }),
   ];
 
-  it("lists the feed newest first", () => {
-    expect(collectLive(records, filter(), 0).map((r) => r.at)).toEqual([
+  it("is listed newest first", () => {
+    expect(buildRows([], collectLive(records, filter(), 0)).map((r) => r.at)).toEqual([
       "2026-08-09T12:00:03Z",
       "2026-08-09T12:00:02Z",
-      "2026-08-09T12:00:01Z",
     ]);
   });
 
-  it("honours the filter, the cap and the last clear", () => {
+  it("honours the filter and the last clear", () => {
     expect(collectLive(records, filter({ q: "nordlicht" }), 0)).toHaveLength(1);
-    expect(collectLive(records, filter(), 0, 2)).toHaveLength(2);
     expect(collectLive(records, filter(), Date.parse("2026-08-09T12:00:02Z"))).toHaveLength(1);
   });
 });
 
 describe("clearedCount", () => {
-  it("adds the unstored live rows in the list view only", () => {
-    const rows = buildRows([entry()], [record()]);
-    expect(clearedCount(3, rows, true)).toBe(4);
-    expect(clearedCount(3, buildRows([], [record()]), false)).toBe(3);
+  it("counts the listed rows the log had not stored, in the list view only", () => {
+    const rows = buildRows([entry()], [liveRow(record())]);
+    expect(clearedCount(1, rows, true)).toBe(2);
+    expect(clearedCount(900, rows, true)).toBe(900);
+    expect(clearedCount(1, rows, false)).toBe(1);
+  });
+});
+
+describe("live tail", () => {
+  const [a, b, c, d] = ["01", "02", "03", "04"].map((s) =>
+    record({ at: `2026-08-09T12:00:${s}Z` }),
+  ) as [DecodedRecord, DecodedRecord, DecodedRecord, DecodedRecord];
+
+  it("keeps frames the capped feed let go", () => {
+    const tail = extendTail(liveTail([b, a]), [d, c], 10);
+    expect(tail.gaps).toBe(1);
+    const joined = extendTail(extendTail(liveTail([b, a]), [c, b], 10), [d, c], 10);
+    expect(joined.records).toEqual([d, c, b, a]);
+    expect(joined.gaps).toBe(0);
+  });
+
+  it("holds no more than the cap", () => {
+    expect(extendTail(liveTail([b, a]), [c, b, a], 2).records).toEqual([c, b]);
+  });
+
+  it("starts over with a feed that starts over", () => {
+    const emptied = extendTail(liveTail([b, a]), [], 10);
+    expect(emptied).toEqual({ feed: [], records: [], gaps: 1 });
+    expect(extendTail(emptied, [c], 10)).toEqual({ feed: [c], records: [c], gaps: 1 });
   });
 });
 
@@ -178,9 +202,9 @@ describe("buildRows", () => {
     const rows = buildRows(
       [],
       [
-        record({ at: "2026-08-09T12:00:00Z" }),
-        record({ at: "2026-08-09T12:00:01Z" }),
-        record({ at: "2026-08-09T12:00:02Z" }),
+        liveRow(record({ at: "2026-08-09T12:00:00Z" })),
+        liveRow(record({ at: "2026-08-09T12:00:01Z" })),
+        liveRow(record({ at: "2026-08-09T12:00:02Z" })),
       ],
     );
     expect(rows).toHaveLength(1);
@@ -192,9 +216,9 @@ describe("buildRows", () => {
     const rows = buildRows(
       [],
       [
-        record({ at: "2026-08-09T12:00:00Z" }),
-        record({ at: "2026-08-09T12:00:01Z", event: ship, view: SHIP_VIEW }),
-        record({ at: "2026-08-09T12:00:02Z" }),
+        liveRow(record({ at: "2026-08-09T12:00:00Z" })),
+        liveRow(record({ at: "2026-08-09T12:00:01Z", event: ship, view: SHIP_VIEW })),
+        liveRow(record({ at: "2026-08-09T12:00:02Z" })),
       ],
     );
     expect(rows.map((row) => row.repeats)).toEqual([2, 1]);
@@ -204,8 +228,8 @@ describe("buildRows", () => {
     const rows = buildRows(
       [],
       [
-        record({ at: "2026-08-09T12:00:00Z" }),
-        record({ at: "2026-08-09T12:00:01Z", event: ship, view: SHIP_VIEW }),
+        liveRow(record({ at: "2026-08-09T12:00:00Z" })),
+        liveRow(record({ at: "2026-08-09T12:00:01Z", event: ship, view: SHIP_VIEW })),
       ],
     );
     expect(rows.map((row) => row.repeats)).toEqual([1, 1]);
@@ -214,13 +238,28 @@ describe("buildRows", () => {
   it("starts a row again once the repeat window has passed", () => {
     const rows = buildRows(
       [],
-      [record({ at: "2026-08-09T12:00:00Z" }), record({ at: "2026-08-09T12:10:00Z" })],
+      [
+        liveRow(record({ at: "2026-08-09T12:00:00Z" })),
+        liveRow(record({ at: "2026-08-09T12:10:00Z" })),
+      ],
     );
     expect(rows).toHaveLength(2);
   });
 
+  it("does not count again what a stored row already counts", () => {
+    const rows = buildRows(
+      [entry({ at: "2026-08-09T12:00:02Z", view: PLANE_VIEW, repeats: 3 })],
+      [
+        liveRow(record({ at: "2026-08-09T12:00:00Z" })),
+        liveRow(record({ at: "2026-08-09T12:00:01Z" })),
+        liveRow(record({ at: "2026-08-09T12:00:03Z" })),
+      ],
+    );
+    expect(rows.map((row) => row.repeats)).toEqual([4]);
+  });
+
   it("puts live rows above the stored page and marks them", () => {
-    const rows = buildRows([entry()], [record()]);
+    const rows = buildRows([entry()], [liveRow(record())]);
     expect(rows.map((r) => r.live)).toEqual([true, false]);
     expect(rows[0]?.summary).toBe("3C6444 · DLH123 · 35000 ft");
   });
@@ -232,8 +271,8 @@ describe("buildRows", () => {
         entry({ at: "2026-08-09T12:00:00Z", summary: "two" }),
       ],
       [
-        record({ at: "2026-08-09T12:00:05Z" }),
-        record({ at: "2026-08-09T12:00:02Z", event: ship, view: SHIP_VIEW }),
+        liveRow(record({ at: "2026-08-09T12:00:05Z" })),
+        liveRow(record({ at: "2026-08-09T12:00:02Z", event: ship, view: SHIP_VIEW })),
       ],
     );
     expect(rows.map((r) => r.at)).toEqual([
@@ -246,20 +285,28 @@ describe("buildRows", () => {
 
   it("drops a live frame the stored page already carries", () => {
     const stored = entry({ at: "2026-08-09T12:00:01Z", view: PLANE_VIEW });
-    expect(buildRows([stored], [record()])).toHaveLength(1);
-    expect(buildRows([stored], [record()])[0]?.live).toBe(false);
+    const rows = buildRows([stored], [liveRow(record())]);
+    expect(rows.map((r) => r.live)).toEqual([false]);
+  });
+
+  it("keeps the newest rows within the limit", () => {
+    const live = [liveRow(record({ at: "2026-08-09T12:00:05Z" }))];
+    expect(buildRows([entry(), entry({ id: 2 })], live, 2).map((r) => r.live)).toEqual([
+      true,
+      false,
+    ]);
   });
 
   it("gives a live frame and its stored copy the same signature", () => {
     const stored = storedRow(entry({ at: "2026-08-09T12:00:01Z", view: PLANE_VIEW }));
-    expect(rowSignature(stored)).toBe(rowSignature(liveRow(record())));
+    expect(stored.signature).toBe(liveRow(record()).signature);
   });
 
   it("hands back the same row objects for the same entries and records", () => {
     const entries = [entry({ at: "2026-08-09T12:00:00Z" })];
-    const live = [record({ at: "2026-08-09T12:00:05Z" })];
-    const first = buildRows(entries, live);
-    const again = buildRows(entries, live);
+    const records = [record({ at: "2026-08-09T12:00:05Z" })];
+    const first = buildRows(entries, collectLive(records, filter(), 0));
+    const again = buildRows(entries, collectLive(records, filter(), 0));
     expect(again[0]).toBe(first[0]);
     expect(again[1]).toBe(first[1]);
   });
@@ -273,7 +320,8 @@ describe("buildRows", () => {
   });
 
   it("keys rows uniquely even when two identical frames arrive at the same instant", () => {
-    const rows = buildRows([entry(), entry({ id: 2 })], [record(), record()]);
+    const twins = [liveRow(record()), liveRow(record())];
+    const rows = buildRows([entry(), entry({ id: 2 })], twins);
     expect(new Set(rows.map((r) => r.key)).size).toBe(rows.length);
   });
 });

@@ -5,7 +5,7 @@ use axum::{
 };
 use sdrmm_wire::ApiError;
 
-use crate::packed::inflate;
+use crate::packed::{accepts_gzip, inflate};
 
 struct Asset {
     path: &'static str,
@@ -106,25 +106,6 @@ fn respond(asset: &'static Asset, headers: &HeaderMap) -> Response {
     }
 }
 
-fn accepts_gzip(headers: &HeaderMap) -> bool {
-    headers
-        .get_all(header::ACCEPT_ENCODING)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .any(|coding| {
-            let mut parts = coding.split(';').map(str::trim);
-            let name = parts.next().unwrap_or_default();
-            let refused = parts.any(|param| {
-                param
-                    .strip_prefix("q=")
-                    .and_then(|q| q.parse::<f32>().ok())
-                    .is_some_and(|q| q == 0.0)
-            });
-            (name.eq_ignore_ascii_case("gzip") || name == "*") && !refused
-        })
-}
-
 const NOT_BUILT: &str = "<!doctype html><meta charset=utf-8><title>SDRmm</title>\
 <body style=\"font-family:system-ui;background:#0b0e14;color:#c8d3e0;padding:3rem\">\
 <h1>SDRmm server is running</h1>\
@@ -134,22 +115,6 @@ or <code>cargo xtask codegen &amp;&amp; pnpm -C web build</code> to embed it.</p
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn with_accept(value: &'static str) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(value));
-        headers
-    }
-
-    #[test]
-    fn gzip_is_accepted_only_when_offered() {
-        assert!(accepts_gzip(&with_accept("gzip, deflate, br")));
-        assert!(accepts_gzip(&with_accept("br;q=1.0, GZIP;q=0.5")));
-        assert!(accepts_gzip(&with_accept("*")));
-        assert!(!accepts_gzip(&with_accept("br, deflate")));
-        assert!(!accepts_gzip(&with_accept("gzip;q=0")));
-        assert!(!accepts_gzip(&HeaderMap::new()));
-    }
 
     #[test]
     fn the_asset_table_says_what_the_build_found() {

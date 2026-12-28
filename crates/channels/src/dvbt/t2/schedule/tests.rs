@@ -1,5 +1,5 @@
 use super::*;
-use crate::dvbt::t2::{rf_tests, tests::encode};
+use crate::dvbt::t2::{Coding, Frame, Rate, rf_tests, tests::encode};
 use sdrmm_modem::dvb::bb::crc8;
 
 fn payload(coding: Coding, index: usize) -> (Vec<bool>, [u8; PACKET]) {
@@ -91,7 +91,7 @@ fn transmitted(plp: Plp) -> (Vec<Complex<f32>>, Vec<[u8; PACKET]>) {
 
 #[test]
 fn type1_type2_and_interframe_schedules_recover_only_selected_cells() {
-    let mut scheduler = Scheduler::new().unwrap();
+    let mut scheduler = Scheduler::new(false).unwrap();
     for (length, across, kind) in [
         (0, false, 1),
         (1, false, 1),
@@ -139,7 +139,7 @@ fn type1_type2_and_interframe_schedules_recover_only_selected_cells() {
 
 #[test]
 fn missing_slices_and_missing_interleaving_frames_are_reported() {
-    let mut scheduler = Scheduler::new().unwrap();
+    let mut scheduler = Scheduler::new(false).unwrap();
     let (pre, mut post, _) = configuration(2, true, 2);
     post.frame = 1;
     assert_eq!(
@@ -154,7 +154,7 @@ fn missing_slices_and_missing_interleaving_frames_are_reported() {
 
 #[test]
 fn time_blocks_fill_the_whole_interleaving_memory() {
-    let mut scheduler = Scheduler::new().unwrap();
+    let mut scheduler = Scheduler::new(false).unwrap();
     let (pre, mut post, mut plp) = configuration(1, false, 1);
     plp.coding = Coding {
         frame: Frame::Normal,
@@ -198,7 +198,7 @@ fn one_frame(plp: Plp, cells: &[Complex<f32>]) -> Vec<Complex<f32>> {
 
 #[test]
 fn a_time_interleaving_block_decodes_across_the_symbols_after_it() {
-    let mut scheduler = Scheduler::new().unwrap();
+    let mut scheduler = Scheduler::new(false).unwrap();
     let (pre, mut post, plp) = configuration(1, false, 1);
     let (signal, expected) = transmitted(plp);
     let mut packets = Vec::with_capacity(64);
@@ -223,7 +223,7 @@ fn a_time_interleaving_block_decodes_across_the_symbols_after_it() {
 
 #[test]
 fn a_block_of_noise_stops_decoding_after_its_first_failures() {
-    let mut scheduler = Scheduler::new().unwrap();
+    let mut scheduler = Scheduler::new(false).unwrap();
     let (pre, mut post, mut plp) = configuration(1, false, 1);
     plp.blocks = 12;
     plp.max_blocks = 12;

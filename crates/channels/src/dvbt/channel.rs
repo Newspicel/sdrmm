@@ -16,6 +16,8 @@ const TAPS_PER_SECOND: f64 = 10.0;
 /// How long after a gap the programme waits for a new lock: a second in an 8 MHz channel, and as
 /// many symbols in a narrower one.
 const RELOCK_SAMPLES: usize = INPUT_RATE as usize;
+/// Packets one block hands out at most, a T2 time interleaving block released at once included.
+const BLOCK_PACKETS: usize = 4096;
 static DESCRIPTOR: LazyLock<ChannelDescriptor> = LazyLock::new(|| ChannelDescriptor {
     type_id: "dvbt".to_owned(),
     name: "DVB-T/T2".to_owned(),
@@ -49,6 +51,7 @@ fn params(settings: &ChannelSettings) -> Result<DvbtParams, ChannelError> {
 
 pub struct DvbtChannel {
     params: DvbtParams,
+    beside: bool,
     receiver: Frontend,
     packets: Vec<[u8; PACKET]>,
     player: ProgramPlayer,
@@ -63,7 +66,7 @@ pub struct DvbtChannel {
 impl DvbtChannel {
     /// Starts receiving afresh under settings that change what is on the air.
     fn restart(&mut self) {
-        self.receiver.reset();
+        self.receiver.restart();
         self.player.reset();
         self.report_samples = 0;
         self.tap_samples = 0;
@@ -119,8 +122,9 @@ impl NativeChannel for DvbtChannel {
         check_rate(ctx, &DESCRIPTOR, params.sample_rate_hz())?;
         Ok(Self {
             params,
-            receiver: Frontend::new(params)?,
-            packets: Vec::with_capacity(8192),
+            beside: ctx.beside(),
+            receiver: Frontend::new(params, ctx.beside())?,
+            packets: Vec::with_capacity(BLOCK_PACKETS),
             player: ProgramPlayer::new(params.program)?,
             report_samples: 0,
             tap_samples: 0,
@@ -145,7 +149,7 @@ impl Channel for DvbtChannel {
         {
             self.restart();
         }
-        self.receiver.apply(wanted)?;
+        self.receiver.apply(wanted, self.beside)?;
         self.player.select(wanted.program);
         self.params = wanted;
         Ok(())
@@ -690,6 +694,24 @@ mod tests {
     }
 
     const T2_FRAME: usize = 63_488;
+
+    #[test]
+    fn t2_decoder_threads_give_the_same_packets_in_the_same_order() {
+        let decode = |beside: bool| {
+            let mut receiver =
+                crate::dvbt::t2::receiver::Receiver::with_fec(None, beside).expect("a T2 receiver");
+            let mut packets = Vec::with_capacity(4096);
+            for chunk in t2_broadcast(16).chunks(997) {
+                receiver.push(chunk, &mut packets);
+            }
+            receiver.finish(&mut packets);
+            let report = receiver.report();
+            (packets, report.packets, report.errors, receiver.errors)
+        };
+        let here = decode(false);
+        assert_eq!(here.0.len(), 32);
+        assert_eq!(decode(true), here);
+    }
 
     #[test]
     fn t2_follows_a_receiver_clock_far_off_the_transmitters() {
