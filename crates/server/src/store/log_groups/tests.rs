@@ -33,6 +33,8 @@ fn call(freq_hz: f64, duration_ms: u64) -> DecoderEvent {
         audio_error: None,
         talker_alias: None,
         talkgroup_name: None,
+        source_name: None,
+        destination_name: None,
         key_id: None,
         transcript: None,
         voice_ms: None,

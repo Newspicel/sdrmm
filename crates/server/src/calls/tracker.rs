@@ -11,7 +11,7 @@ use sdrmm_wire::{
     StateSnapshot, TrunkSystemStatus,
 };
 
-use super::{CallBinding, bindings::TalkgroupNames};
+use super::{CallBinding, bindings::CallNames};
 use super::{Calls, DECIMATION, MAX_CALL_SAMPLES, NewCall, RETENTION, STORED_RATE_HZ, wav};
 use sdrmm_wire::CallGate;
 
@@ -147,6 +147,8 @@ impl ActiveCall {
                 .audio_error
                 .or_else(|| covered.then(|| COVERED.to_owned())),
             talkgroup_name: None,
+            source_name: None,
+            destination_name: None,
             voice_ms,
         };
         (call, audio)
@@ -244,7 +246,7 @@ pub(super) struct Tracker {
     engine: Weak<Engine>,
     taps: Vec<f32>,
     bindings: Bindings,
-    names: TalkgroupNames,
+    names: CallNames,
     tunings: HashMap<(u32, u32), f64>,
     active: HashMap<CallKey, ActiveCall>,
 }
@@ -290,8 +292,17 @@ impl Tracker {
         !self.active.is_empty()
     }
 
-    pub(super) fn rename(&mut self, names: TalkgroupNames) {
+    pub(super) fn rename(&mut self, names: CallNames) {
         self.names = names;
+    }
+
+    /// The name the call's trunk node gives one of its radios, picked from the call's frame.
+    fn named_party(
+        &self,
+        call: &NewCall,
+        party: impl Fn(&DvFrame) -> Option<u32>,
+    ) -> Option<String> {
+        self.radio_name(&call.node, party(call.frame.as_ref()?)?)
     }
 
     /// The name the call's trunk node gives the talkgroup it went to.
@@ -301,7 +312,19 @@ impl Tracker {
             return None;
         }
         let talkgroup = frame.destination?;
-        Some(self.names.get(&call.node)?.name_of(talkgroup)?.to_owned())
+        Some(
+            self.names
+                .get(&call.node)?
+                .talkgroups
+                .name_of(talkgroup)?
+                .to_owned(),
+        )
+    }
+
+    /// The name the call's trunk node gives a radio that was heard on it.
+    fn radio_name(&self, node: &str, radio: u32) -> Option<String> {
+        let names = &self.names.get(node)?.radios;
+        Some(sdrmm_wire::trunk::name_of_radio(names, radio)?.to_owned())
     }
 
     pub(super) fn rebind(&mut self, bindings: Bindings) {
@@ -608,6 +631,12 @@ impl Tracker {
         };
         let (mut new, audio) = call.into_new_call(key);
         new.talkgroup_name = self.talkgroup_name(&new);
+        new.source_name = self.named_party(&new, |frame| frame.source);
+        new.destination_name = self.named_party(&new, |frame| {
+            frame
+                .destination
+                .filter(|_| frame.group_call == Some(false))
+        });
         let (call, _) = self.calls.push(new, audio, RETENTION);
         engine.publish_decoded(DecodedRecord {
             origin: Some(EventOrigin {

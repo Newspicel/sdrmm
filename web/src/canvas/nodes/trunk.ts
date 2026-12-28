@@ -4,6 +4,7 @@ import type { Form, Settings } from "../../lib/settingsForm";
 import type {
   ChannelDescriptor,
   HeardTalkgroup,
+  RadioName,
   SettingField,
   TalkgroupName,
   TrunkBand,
@@ -26,6 +27,8 @@ export const MIN_SEARCH_STEP_HZ = TRUNK_LIMITS.min_search_step_hz;
 export const MAX_CHANNEL_MAP = TRUNK_LIMITS.channel_map;
 export const MAX_TALKGROUPS = TRUNK_LIMITS.talkgroups;
 export const MAX_TALKGROUP_NAME_LEN = TRUNK_LIMITS.talkgroup_name_len;
+export const MAX_RADIOS = TRUNK_LIMITS.radios;
+export const MAX_RADIO_NAME_LEN = TRUNK_LIMITS.radio_name_len;
 export const AUTO_PROTOCOL = TRUNK_LIMITS.auto_protocol;
 export const DEFAULT_BAND_SPACING_HZ = TRUNK_LIMITS.band_spacing_seed_hz;
 export const MIN_BAND_SPACING_HZ = TRUNK_LIMITS.band_spacing_hz.min;
@@ -89,6 +92,7 @@ export function planLabel(scheme: TrunkScheme | null): string {
 
 /** Talkgroups typed by number or by name, comma separated; unknown names drop out. */
 const MAX_TALKGROUP_ID = 0xffff_ffff;
+const MAX_RADIO_ID = 0xffff_ffff;
 
 export type TalkgroupFollow = "normal" | "priority" | "lockout";
 
@@ -214,6 +218,37 @@ export function talkgroupsFrom(
     priority: following("priority"),
     lockout: following("lockout"),
   };
+}
+
+/** One radio per entry: the id it sends and the name shown on its calls. */
+export const RADIO_ITEM: Form = [
+  {
+    key: "id",
+    label: "Radio",
+    control: { type: "number", min: 0, max: MAX_RADIO_ID, step: 1 },
+  },
+  {
+    key: "name",
+    label: "Name",
+    control: { type: "text", placeholder: "Name", optional: true, max_len: MAX_RADIO_NAME_LEN },
+  },
+];
+
+/** The named radios as list entries. */
+export function radioEntries(radios: readonly RadioName[] | undefined): Settings[] {
+  return (radios ?? []).map(({ id, name }) => ({ id, name }));
+}
+
+/** List entries back as radio names, dropping any without a number or a name. */
+export function radiosFrom(entries: readonly Settings[]): RadioName[] {
+  return entries
+    .flatMap(({ id, name }) =>
+      typeof id === "number" && Number.isSafeInteger(id) && id >= 0 && id <= MAX_RADIO_ID
+        ? [{ id, name: typeof name === "string" ? name.trim().slice(0, MAX_RADIO_NAME_LEN) : "" }]
+        : [],
+    )
+    .filter((entry) => entry.name !== "")
+    .slice(0, MAX_RADIOS);
 }
 
 const CHANNEL_KIND = { key: "kind", any_of: ["channel"] };

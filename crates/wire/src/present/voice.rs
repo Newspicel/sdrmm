@@ -267,17 +267,23 @@ impl EventPayload for VoiceCall {
 }
 
 fn call_fields(c: &VoiceCall) -> Vec<Field> {
-    let destination = c
-        .destination
-        .map(|id| match (c.group_call, &c.talkgroup_name) {
-            (Some(false), _) => format!("radio {id}"),
-            (_, Some(name)) => format!("{name} (talkgroup {id})"),
-            (_, None) => format!("talkgroup {id}"),
-        });
+    let destination =
+        c.destination.map(
+            |id| match (c.group_call, &c.talkgroup_name, &c.destination_name) {
+                (Some(false), _, Some(name)) => format!("{name} (radio {id})"),
+                (Some(false), _, None) => format!("radio {id}"),
+                (_, Some(name), _) => format!("{name} (talkgroup {id})"),
+                (_, None, _) => format!("talkgroup {id}"),
+            },
+        );
+    let source = c.source.map(|id| match &c.source_name {
+        Some(name) => format!("{name} ({id})"),
+        None => id.to_string(),
+    });
     fields(&[
         ("mode", "Mode", text_of(c.mode_label())),
         ("destination", "Destination", text(destination.as_deref())),
-        ("source", "Source", c.source.and_then(text_of)),
+        ("source", "Source", text(source.as_deref())),
         ("talker_alias", "Alias", text(c.talker_alias.as_deref())),
         ("timeslot", "Timeslot", count(c.slot)),
         ("colour_code", "Colour code", count(c.color_code)),
@@ -307,14 +313,20 @@ fn seconds(ms: u64, digits: u8) -> Option<FieldValue> {
 fn call_summary(c: &VoiceCall) -> String {
     let mut parts = vec![c.mode_label()];
     if let Some(id) = c.destination {
-        parts.push(match (c.group_call, &c.talkgroup_name) {
-            (Some(false), _) => format!("radio {id}"),
-            (_, Some(name)) => name.clone(),
-            (Some(true), None) => format!("talkgroup {id}"),
-            (None, None) => format!("to {id}"),
-        });
+        parts.push(
+            match (c.group_call, &c.talkgroup_name, &c.destination_name) {
+                (Some(false), _, Some(name)) => format!("radio {name}"),
+                (Some(false), _, None) => format!("radio {id}"),
+                (_, Some(name), _) => name.clone(),
+                (Some(true), None, _) => format!("talkgroup {id}"),
+                (None, None, _) => format!("to {id}"),
+            },
+        );
     }
-    parts.extend(c.source.map(|id| format!("from {id}")));
+    parts.extend(c.source.map(|id| match &c.source_name {
+        Some(name) => format!("from {name}"),
+        None => format!("from {id}"),
+    }));
     parts.extend(c.slot.map(|slot| format!("TS{slot}")));
     parts.extend(c.color_code.map(|cc| format!("CC {cc}")));
     parts.push(format!("{:.1} s", c.duration_ms as f64 / 1_000.0));
@@ -555,6 +567,25 @@ mod tests {
         );
         assert!(view.summary.contains("Fire"));
         assert!(!view.summary.contains("talkgroup 9"));
+    }
+
+    #[test]
+    fn a_named_radio_is_shown_by_its_name() {
+        let view = serde_json::from_value::<VoiceCall>(serde_json::json!({
+            "id": 1, "node": "n", "started_at": "2026-01-01T00:00:00Z",
+            "ended_at": "2026-01-01T00:00:04Z", "duration_ms": 4200, "device_set": 0,
+            "channel": 0, "freq_hz": 851e6, "mode": "P25", "source": 1001,
+            "destination": 2002, "group_call": false, "source_name": "Truck 7",
+            "destination_name": "Base", "encrypted": false, "emergency": false,
+        }))
+        .unwrap()
+        .present(&EventKind::CALL);
+        assert_eq!(view.field("Source"), text_of("Truck 7 (1001)").as_ref());
+        assert_eq!(
+            view.field("Destination"),
+            text_of("Base (radio 2002)").as_ref()
+        );
+        assert!(view.summary.contains("radio Base · from Truck 7"));
     }
 
     #[test]

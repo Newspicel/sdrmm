@@ -25,6 +25,8 @@ import {
   parseSearchRanges,
   planLabel,
   planSummary,
+  radioEntries,
+  radiosFrom,
   searchCandidates,
   searchSummary,
   siteLabel,
@@ -57,6 +59,23 @@ const NXDN_TRUNKING: TrunkSpec = {
   slots: 1,
   schemes: [{ id: "type_c", label: "Type-C", kind: "grants" }],
 };
+
+describe("radio names", () => {
+  it("keeps a named radio and drops one without a name or a number", () => {
+    expect(
+      radiosFrom([
+        { id: 1001, name: " Truck 7 " },
+        { id: 1002, name: "  " },
+        { id: null, name: "Nobody" },
+      ]),
+    ).toEqual([{ id: 1001, name: "Truck 7" }]);
+  });
+
+  it("lists the names it holds", () => {
+    expect(radioEntries([{ id: 7, name: "Base" }])).toEqual([{ id: 7, name: "Base" }]);
+    expect(radioEntries(undefined)).toEqual([]);
+  });
+});
 
 describe("trunk decoders", () => {
   const types: ChannelDescriptor[] = [

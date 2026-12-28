@@ -6,6 +6,8 @@ pub const AUTO_TRUNK_PROTOCOL: &str = "auto";
 
 pub const MAX_TRUNK_TALKGROUPS: usize = 256;
 pub const MAX_TALKGROUP_NAME_LEN: usize = 48;
+pub const MAX_TRUNK_RADIOS: usize = 512;
+pub const MAX_RADIO_NAME_LEN: usize = 48;
 pub const DEFAULT_TRUNK_HANG_S: u32 = 2;
 pub const MAX_TRUNK_HANG_S: u32 = 60;
 
@@ -84,9 +86,43 @@ pub struct TalkgroupName {
 impl TalkgroupName {
     #[must_use]
     pub fn valid(&self) -> bool {
-        let name = self.name.trim();
-        !name.is_empty() && name.chars().count() <= MAX_TALKGROUP_NAME_LEN
+        named_well(&self.name, MAX_TALKGROUP_NAME_LEN)
     }
+}
+
+/// A name the operator gave a radio, by the id it sends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RadioName {
+    pub id: u32,
+    pub name: String,
+}
+
+impl RadioName {
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        named_well(&self.name, MAX_RADIO_NAME_LEN)
+    }
+}
+
+/// Whether a list of radio names is one a node may hold.
+#[must_use]
+pub fn names_fit(names: &[RadioName]) -> bool {
+    names.len() <= MAX_TRUNK_RADIOS && names.iter().all(RadioName::valid)
+}
+
+/// The operator's name for `radio`; the last entry wins when one is named twice.
+#[must_use]
+pub fn name_of_radio(names: &[RadioName], radio: u32) -> Option<&str> {
+    names
+        .iter()
+        .rev()
+        .find(|entry| entry.id == radio)
+        .map(|entry| entry.name.trim())
+}
+
+fn named_well(name: &str, max_len: usize) -> bool {
+    let name = name.trim();
+    !name.is_empty() && name.chars().count() <= max_len
 }
 
 /// Which talkgroups a trunk node follows, which win a traffic channel when all are busy, and

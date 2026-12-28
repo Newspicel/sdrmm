@@ -2,13 +2,20 @@ use std::collections::{HashMap, HashSet};
 
 use sdrmm_wire::{
     AudioProcessing, CallGate, ChannelAddr, EVENTS_PORT, EventKind, Keeps, NodeBody, NodeProblem,
-    PatchGraph, ProblemSource, ResolvedPatch, Runs, StateSnapshot, TrunkTalkgroups,
+    PatchGraph, ProblemSource, RadioName, ResolvedPatch, Runs, StateSnapshot, TrunkTalkgroups,
 };
 
 use super::tracker::Bindings;
 
-/// The talkgroups of each trunk node that names any, by node id.
-pub(crate) type TalkgroupNames = HashMap<String, TrunkTalkgroups>;
+/// What each trunk node calls the talkgroups and radios it hears, by node id.
+pub(crate) type CallNames = HashMap<String, NodeNames>;
+
+/// The names one node gives, as the operator wrote them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct NodeNames {
+    pub talkgroups: TrunkTalkgroups,
+    pub radios: Vec<RadioName>,
+}
 
 const SQUELCH_OFF: &str = "Squelch off, no calls";
 
@@ -86,13 +93,21 @@ fn shaping(graph: &PatchGraph) -> HashSet<String> {
         .collect()
 }
 
-pub(crate) fn talkgroup_names(graph: &PatchGraph) -> TalkgroupNames {
+pub(crate) fn call_names(graph: &PatchGraph) -> CallNames {
     graph
         .nodes
         .iter()
         .filter_map(|node| match &node.body {
-            NodeBody::Trunk(trunk) if !trunk.talkgroups.names.is_empty() => {
-                Some((node.id.clone(), trunk.talkgroups.clone()))
+            NodeBody::Trunk(trunk)
+                if !trunk.talkgroups.names.is_empty() || !trunk.radios.is_empty() =>
+            {
+                Some((
+                    node.id.clone(),
+                    NodeNames {
+                        talkgroups: trunk.talkgroups.clone(),
+                        radios: trunk.radios.clone(),
+                    },
+                ))
             }
             _ => None,
         })

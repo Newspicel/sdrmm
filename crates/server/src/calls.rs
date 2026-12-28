@@ -93,6 +93,8 @@ pub(crate) struct NewCall {
     pub frame: Option<DvFrame>,
     pub audio_error: Option<String>,
     pub talkgroup_name: Option<String>,
+    pub source_name: Option<String>,
+    pub destination_name: Option<String>,
     pub voice_ms: Option<u64>,
 }
 
@@ -256,6 +258,8 @@ impl Calls {
             audio_error: new.audio_error,
             talker_alias: frame.talker_alias,
             talkgroup_name: new.talkgroup_name,
+            source_name: new.source_name,
+            destination_name: new.destination_name,
             key_id: frame.key_id,
             transcript: None,
             voice_ms: new.voice_ms,
@@ -425,7 +429,7 @@ pub(crate) async fn run(watch: CallWatch) {
             );
             tracker.rebind(bound);
             tracker.follow_tuning(&live);
-            tracker.rename(bindings::talkgroup_names(&current.graph));
+            tracker.rename(bindings::call_names(&current.graph));
             reconcile_audio(&strong, &input_tx, &tracker.sources(), &mut audio_tasks);
         }
         tokio::select! {

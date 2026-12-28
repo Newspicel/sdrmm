@@ -337,6 +337,9 @@ pub struct TrunkNode {
     pub ignore_crc: bool,
     #[serde(default, skip_serializing_if = "crate::TrunkTalkgroups::is_empty")]
     pub talkgroups: crate::TrunkTalkgroups,
+    /// What the operator calls the radios heard on this system.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub radios: Vec<crate::RadioName>,
     /// Voice privacy keys the followed calls are deciphered with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<crate::VoiceKey>,
@@ -363,6 +366,7 @@ impl TrunkNode {
     pub fn valid(&self) -> bool {
         self.discovery.valid()
             && self.talkgroups.valid()
+            && crate::trunk::names_fit(&self.radios)
             && self.keys.len() <= crate::MAX_VOICE_KEYS
             && self.keys.iter().all(crate::VoiceKey::valid)
             && self.channel_map.len() <= MAX_TRUNK_CHANNEL_MAP
@@ -524,6 +528,7 @@ impl Default for TrunkNode {
             control_hz: None,
             ignore_crc: false,
             talkgroups: crate::TrunkTalkgroups::default(),
+            radios: Vec::new(),
             keys: Vec::new(),
             vocoder: None,
             hang_s: default_hang_s(),

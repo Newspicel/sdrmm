@@ -68,6 +68,8 @@ fn binding(node: &str, target: EventOutputTarget) -> Binding {
 fn call() -> VoiceCall {
     VoiceCall {
         talkgroup_name: None,
+        source_name: None,
+        destination_name: None,
         id: 7,
         node: "trunk".to_owned(),
         started_at: "2026-08-15T10:00:00Z".to_owned(),

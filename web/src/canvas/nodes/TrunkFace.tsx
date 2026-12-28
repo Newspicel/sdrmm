@@ -18,6 +18,7 @@ import type {
   HeardTalkgroup,
   PatchNode,
   PatchNodeOf,
+  RadioName,
   SettingField,
   TalkgroupName,
   TrunkSpec,
@@ -53,6 +54,9 @@ import {
   otherControlLabel,
   parseSearchRanges,
   planLabel,
+  RADIO_ITEM,
+  radioEntries,
+  radiosFrom,
   searchSummary,
   siteLabel,
   slotLabel,
@@ -167,9 +171,11 @@ export function TrunkFace({ node }: { node: PatchNode }) {
         <InspectSection label="Calls">
           <CallChips
             talkgroups={talkgroups}
+            radios={node.data.radios ?? []}
             heard={status?.heard}
             hangS={node.data.hang_s ?? DEFAULT_HANG_S}
             onChange={(next) => edit({ talkgroups: withTalkgroups(talkgroups, next) })}
+            onRadios={(radios) => edit({ radios })}
             onHang={(hang_s) => edit({ hang_s })}
           />
         </InspectSection>
@@ -300,15 +306,19 @@ function SystemChips({
 
 function CallChips({
   talkgroups,
+  radios,
   heard,
   hangS,
   onChange,
+  onRadios,
   onHang,
 }: {
   talkgroups: TrunkTalkgroups;
+  radios: readonly RadioName[];
   heard: readonly HeardTalkgroup[] | undefined;
   hangS: number;
   onChange: (next: Partial<TrunkTalkgroups>) => void;
+  onRadios: (radios: RadioName[]) => void;
   onHang: (hangS: number) => void;
 }) {
   const listed = talkgroupEntries(talkgroups);
@@ -322,6 +332,14 @@ function CallChips({
         entries={entries}
         quiet={listed.length === 0}
         onChange={(next) => onChange(talkgroupsFrom(next))}
+      />
+      <ListChip
+        label="Radios"
+        title="Names shown on the calls of the radios that send these ids"
+        item={RADIO_ITEM}
+        entries={radioEntries(radios)}
+        quiet={radios.length === 0}
+        onChange={(next) => onRadios(radiosFrom(next))}
       />
       {(talkgroups.priority.length > 0 || talkgroups.listed_only) && (
         <ToggleChip

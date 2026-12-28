@@ -59,7 +59,7 @@ Trunk system --events--> Event output
 
 - **P25 TDMA** grants spawn P25 Phase 2 on the granted slot automatically.
 - **Priority** preempts busy receivers, **Lockout** skips talkgroups, **Only these** restricts to priority talkgroups. Control failover is automatic.
-- **Names** label talkgroups in the UI and log; Priority and Lockout accept names.
+- **Names** label talkgroups in the UI and log; Priority and Lockout accept names. **Radios** names the ids radios send, so calls read `Truck 7` wherever they go: log, Discord, Matrix, recordings.
 - Active receivers show `talkgroup ← source` (green while live, faded when idle) and close **Hang** seconds after call end (or +3 s silence if terminator is missed).
 
 ## Voice privacy

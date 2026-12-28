@@ -24202,6 +24202,24 @@
           }
         }
       },
+      "RadioName": {
+        "type": "object",
+        "description": "A name the operator gave a radio, by the id it sends.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "RadioUse": {
         "type": "string",
         "description": "What the operator uses a radio for. Receive keeps a transmitter off it; Send runs no\nreceive stream, so a half-duplex radio never has to stop listening for a burst.",
@@ -31239,6 +31257,13 @@
           "protocol": {
             "type": "string",
             "description": "A protocol id the decoder declares, or [`crate::AUTO_TRUNK_PROTOCOL`]."
+          },
+          "radios": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RadioName"
+            },
+            "description": "What the operator calls the radios heard on this system."
           },
           "talkgroups": {
             "$ref": "#/components/schemas/TrunkTalkgroups"

@@ -6731,6 +6731,12 @@ export interface components {
         RadioModelsResponse: {
             models: components["schemas"]["RadioModelDescriptor"][];
         };
+        /** @description A name the operator gave a radio, by the id it sends. */
+        RadioName: {
+            /** Format: int32 */
+            id: number;
+            name: string;
+        };
         /**
          * @description What the operator uses a radio for. Receive keeps a transmitter off it; Send runs no
          *     receive stream, so a half-duplex radio never has to stop listening for a burst.
@@ -8854,6 +8860,8 @@ export interface components {
             keys?: components["schemas"]["VoiceKey"][];
             /** @description A protocol id the decoder declares, or [`crate::AUTO_TRUNK_PROTOCOL`]. */
             protocol?: string;
+            /** @description What the operator calls the radios heard on this system. */
+            radios?: components["schemas"]["RadioName"][];
             talkgroups?: components["schemas"]["TrunkTalkgroups"];
             /** @description The serial port of a DVSI vocoder chip the followed calls play through; unset is blip25. */
             vocoder?: string | null;

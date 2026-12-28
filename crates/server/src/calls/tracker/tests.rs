@@ -2,6 +2,7 @@ use sdrmm_device::DeviceRegistry;
 use sdrmm_wire::{ChannelParams, ChannelSettings, Squelch, VoiceCall};
 
 use super::*;
+use crate::calls::bindings::NodeNames;
 
 const MS: usize = 48;
 
@@ -192,12 +193,15 @@ fn a_call_to_a_named_talkgroup_carries_its_name() {
     tracker.rebind(framed("dmr"));
     tracker.rename(HashMap::from([(
         "dmr".to_owned(),
-        sdrmm_wire::TrunkTalkgroups {
-            names: vec![sdrmm_wire::TalkgroupName {
-                id: 91,
-                name: "Fire Dispatch".to_owned(),
-            }],
-            ..sdrmm_wire::TrunkTalkgroups::default()
+        NodeNames {
+            talkgroups: sdrmm_wire::TrunkTalkgroups {
+                names: vec![sdrmm_wire::TalkgroupName {
+                    id: 91,
+                    name: "Fire Dispatch".to_owned(),
+                }],
+                ..sdrmm_wire::TrunkTalkgroups::default()
+            },
+            ..NodeNames::default()
         },
     )]));
     tracker.record(&record(DvFrameKind::Header, 1));
@@ -208,6 +212,34 @@ fn a_call_to_a_named_talkgroup_carries_its_name() {
     assert_eq!(
         announced[0].talkgroup_name.as_deref(),
         Some("Fire Dispatch")
+    );
+}
+
+#[test]
+fn a_call_from_a_named_radio_carries_its_name() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    let mut decoded = engine.subscribe_decoded();
+    let mut tracker = Tracker::new(Arc::new(Calls::default()), Arc::downgrade(&engine));
+    tracker.rebind(framed("dmr"));
+    tracker.rename(HashMap::from([(
+        "dmr".to_owned(),
+        NodeNames {
+            radios: vec![sdrmm_wire::RadioName {
+                id: 1001,
+                name: "Truck 7".to_owned(),
+            }],
+            ..NodeNames::default()
+        },
+    )]));
+    tracker.record(&record(DvFrameKind::Header, 1));
+    tracker.record(&record(DvFrameKind::Voice, 1));
+    tracker.record(&record(DvFrameKind::Terminator, 1));
+
+    let announced = completed(&mut decoded);
+    assert_eq!(announced[0].source_name.as_deref(), Some("Truck 7"));
+    assert_eq!(
+        announced[0].destination_name, None,
+        "a group call, not a radio"
     );
 }
 

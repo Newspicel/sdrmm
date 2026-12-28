@@ -45,6 +45,12 @@ pub struct VoiceCall {
     /// The name the trunk node gives the called talkgroup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub talkgroup_name: Option<String>,
+    /// The name the trunk node gives the calling radio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_name: Option<String>,
+    /// The name the trunk node gives the called radio, on a call to one radio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_id: Option<u16>,
     /// What a transcriber heard in the clip.
