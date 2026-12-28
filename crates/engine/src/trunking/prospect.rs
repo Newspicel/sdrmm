@@ -38,6 +38,10 @@ const CARRIER_SNAP_HZ: u64 = 2_500;
 
 const RASTER_HZ: u64 = 12_500;
 
+/// Raster steps a search keeps either side of the control channel together, one short of the
+/// candidates it may hold because the control channel's own step takes the first place.
+const SPAN_STEPS: u64 = sdrmm_wire::MAX_TRUNK_SEARCH_CANDIDATES as u64 - 1;
+
 const FIT_MINIMUM_POINTS: usize = 3;
 
 const FIT_STEP_GRANULARITY_HZ: i64 = 1_250;
@@ -227,33 +231,43 @@ impl Prospector {
         candidates.sort_unstable();
         candidates.dedup();
         if !self.spanning {
-            self.adopt_candidates(candidates);
+            self.adopt_candidates(candidates, None);
         }
         self.refit();
     }
 
     /// A search the operator turned on without naming a band covers everything the radio can
-    /// already hear, stepped off the control channel the site itself transmits on.
+    /// already hear, stepped off the control channel the site itself transmits on. A radio
+    /// hearing more raster steps than one search may hold keeps the steps nearest that control
+    /// channel, which is where the rest of the system transmits.
     pub(crate) fn cover(&mut self, control_hz: u64, reach: &std::ops::RangeInclusive<u64>) {
         if !self.spanning {
             return;
         }
-        let below = control_hz.saturating_sub(*reach.start()) / RASTER_HZ;
-        let above = reach.end().saturating_sub(control_hz) / RASTER_HZ;
+        let (below, above) = shared(
+            control_hz.saturating_sub(*reach.start()) / RASTER_HZ,
+            reach.end().saturating_sub(control_hz) / RASTER_HZ,
+            SPAN_STEPS,
+        );
         let first = control_hz.saturating_sub(below * RASTER_HZ);
         let candidates: Vec<u64> = (0..=below + above)
             .map(|step| first + step * RASTER_HZ)
             .filter(|freq_hz| reach.contains(freq_hz))
-            .take(sdrmm_wire::MAX_TRUNK_SEARCH_CANDIDATES)
             .collect();
-        self.adopt_candidates(candidates);
+        self.adopt_candidates(candidates, Some(control_hz));
     }
 
-    fn adopt_candidates(&mut self, candidates: Vec<u64>) {
-        if candidates != self.candidates {
-            self.candidates = candidates;
-            self.cursor = 0;
+    /// Takes a new list of candidates, with the frequency the blind sweep starts at where there
+    /// is one: a system transmits beside its control channel, so that end of the band is worth
+    /// hearing before the other.
+    fn adopt_candidates(&mut self, candidates: Vec<u64>, from_hz: Option<u64>) {
+        if candidates == self.candidates {
+            return;
         }
+        self.cursor = from_hz.map_or(0, |freq_hz| {
+            candidates.partition_point(|candidate| *candidate < freq_hz)
+        });
+        self.candidates = candidates;
     }
 
     fn refit(&mut self) {
@@ -799,6 +813,17 @@ impl Prospector {
     }
 }
 
+/// Splits the steps a search may hold between the two sides of the control channel, so a band
+/// wider than the search keeps that channel in the middle and gives the side with less band to
+/// cover what it cannot use to the other.
+fn shared(below: u64, above: u64, budget: u64) -> (u64, u64) {
+    if below + above <= budget {
+        return (below, above);
+    }
+    let kept = below.min(budget - above.min(budget / 2));
+    (kept, above.min(budget - kept))
+}
+
 /// Whether the burst belongs to the call the grant handed the channel out for: the call itself,
 /// addressed to the party that was called, or the answer coming back the other way.
 fn answers(grant: &PendingGrant, frame: &DvFrame, destination: u32) -> bool {
@@ -1028,6 +1053,58 @@ mod tests {
                 .iter()
                 .all(|freq_hz| (459_612_500..=461_012_500).contains(freq_hz)),
             "the search reached past what the radio can hear"
+        );
+    }
+
+    #[test]
+    fn a_band_wider_than_the_search_keeps_the_control_channel_in_the_middle() {
+        let mut prospector = Prospector::new(
+            &TrunkDiscovery {
+                enabled: true,
+                ranges: Vec::new(),
+                max_probes: 8,
+            },
+            &[],
+            None,
+        );
+        let control_hz = 467_068_750;
+
+        prospector.cover(control_hz, &(458_626_250..=468_613_750));
+
+        assert!(
+            prospector.candidates.contains(&(control_hz + RASTER_HZ))
+                && prospector.candidates.contains(&(control_hz - RASTER_HZ)),
+            "the steps either side of the control channel were left out"
+        );
+        assert!(
+            prospector.candidates.len() <= sdrmm_wire::MAX_TRUNK_SEARCH_CANDIDATES,
+            "the search holds more candidates than it may"
+        );
+    }
+
+    #[test]
+    fn the_blind_sweep_starts_beside_the_control_channel() {
+        let mut prospector = Prospector::new(
+            &TrunkDiscovery {
+                enabled: true,
+                ranges: Vec::new(),
+                max_probes: 2,
+            },
+            &[],
+            None,
+        );
+        let control_hz = 467_068_750;
+        let now = Instant::now();
+        prospector.cover(control_hz, &(458_626_250..=468_613_750));
+        prospector.note_grant(LCN, Some(1), 91, Some(4001), now);
+
+        let chosen = prospector.schedule(now, &[], |_| true);
+
+        assert!(
+            chosen
+                .iter()
+                .all(|freq_hz| freq_hz.abs_diff(control_hz) <= 2 * RASTER_HZ),
+            "the sweep started away from the control channel: {chosen:?}"
         );
     }
 
