@@ -611,3 +611,43 @@ fn a_talker_heard_again_after_the_hold_starts_a_call_of_their_own() {
 
     assert_eq!(tracker.active(), 1, "a later call is the talker's own");
 }
+
+fn with_ids(source: Option<u32>, destination: Option<u32>, kind: DvFrameKind) -> DecodedRecord {
+    DecodedRecord {
+        event: DecoderEvent::of(&DvFrame {
+            slot: Some(1),
+            color_code: Some(3),
+            source,
+            destination,
+            group_call: Some(true),
+            encrypted: Some(false),
+            ..DvFrame::new("DMR", kind)
+        }),
+        ..record(kind, 1)
+    }
+}
+
+#[test]
+fn a_call_that_opens_before_its_link_control_decoded_stays_one_call() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    let calls = Arc::new(Calls::default());
+    let mut tracker = Tracker::new(calls.clone(), Arc::downgrade(&engine));
+    tracker.rebind(framed("dmr"));
+    tracker.record(&with_ids(Some(0), Some(91), DvFrameKind::Voice));
+    tracker.record(&record(DvFrameKind::Voice, 1));
+    tracker.record(&record(DvFrameKind::Terminator, 1));
+
+    let listed = calls.list();
+    assert_eq!(listed.len(), 1, "the head of the call was split off");
+    assert_eq!(listed[0].source, Some(1001));
+}
+
+#[test]
+fn a_frame_that_names_only_radio_zero_starts_no_call() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    let mut tracker = Tracker::new(Arc::new(Calls::default()), Arc::downgrade(&engine));
+    tracker.rebind(framed("dmr"));
+    tracker.record(&with_ids(Some(0), None, DvFrameKind::Header));
+
+    assert_eq!(tracker.active(), 0, "radio zero is no radio");
+}

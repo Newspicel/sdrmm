@@ -325,6 +325,8 @@ impl Tracker {
             .collect();
         let named = self.named_by_grant(&keys, &origin.node, record, frame);
         let frame = named.as_ref().unwrap_or(frame);
+        let scrubbed = zeroless(frame);
+        let frame = scrubbed.as_ref().unwrap_or(frame);
         for key in keys {
             match frame.kind {
                 DvFrameKind::Header | DvFrameKind::Voice
@@ -585,6 +587,16 @@ impl Tracker {
     fn active(&self) -> usize {
         self.active.len()
     }
+}
+
+/// The frame without its null ids, where it carries one. Radio zero is no radio: a frame that
+/// arrives before its link control decoded names nobody, rather than naming a radio of its own.
+fn zeroless(frame: &DvFrame) -> Option<DvFrame> {
+    (frame.source == Some(0) || frame.destination == Some(0)).then(|| DvFrame {
+        source: frame.source.filter(|&id| id != 0),
+        destination: frame.destination.filter(|&id| id != 0),
+        ..frame.clone()
+    })
 }
 
 /// Who is talking to whom, as one node hears them.
