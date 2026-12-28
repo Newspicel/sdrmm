@@ -52,6 +52,9 @@ pub struct Presentation {
     pub voice: Option<VoiceFacts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// How much speech the clip carries, where one was kept and measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

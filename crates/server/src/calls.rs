@@ -91,6 +91,7 @@ pub(crate) struct NewCall {
     pub frame: Option<DvFrame>,
     pub audio_error: Option<String>,
     pub talkgroup_name: Option<String>,
+    pub voice_ms: Option<u64>,
 }
 
 impl Calls {
@@ -255,6 +256,7 @@ impl Calls {
             talkgroup_name: new.talkgroup_name,
             key_id: frame.key_id,
             transcript: None,
+            voice_ms: new.voice_ms,
         };
         inner.audio_bytes += audio.as_ref().map_or(0, Bytes::len);
         let clip = audio.clone();

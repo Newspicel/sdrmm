@@ -14667,6 +14667,12 @@
             "format": "int32",
             "minimum": 0
           },
+          "min_voice_ms": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How much speech a call's clip must carry for the call to pass.",
+            "minimum": 0
+          },
           "mode": {
             "$ref": "#/components/schemas/FilterMode"
           },
@@ -22850,6 +22856,15 @@
                 "type": "null"
               }
             ]
+          },
+          "voice_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How much speech the clip carries, where one was kept and measured.",
+            "minimum": 0
           }
         }
       },

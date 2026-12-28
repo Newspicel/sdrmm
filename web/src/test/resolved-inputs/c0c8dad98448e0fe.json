@@ -1,5 +1,5 @@
 {
-  "name": "e6361ccb55e76858",
+  "name": "c0c8dad98448e0fe",
   "test": "TriangulationFace > shows the estimate, guidance, stations and lost bearings",
   "graph": {
     "nodes": [
@@ -63,7 +63,8 @@
           "stations": [],
           "talkgroups": [],
           "radios": [],
-          "min_duration_ms": 0
+          "min_duration_ms": 0,
+          "min_voice_ms": 0
         }
       },
       {

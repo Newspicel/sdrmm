@@ -1283,7 +1283,8 @@
           "stations": [],
           "talkgroups": [],
           "radios": [],
-          "min_duration_ms": 0
+          "min_duration_ms": 0,
+          "min_voice_ms": 0
         }
       }
     },

@@ -35,6 +35,7 @@ fn call(freq_hz: f64, duration_ms: u64) -> DecoderEvent {
         talkgroup_name: None,
         key_id: None,
         transcript: None,
+        voice_ms: None,
     })
 }
 

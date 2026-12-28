@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use sdrmm_dsp::{filter::decim::RealDecimator, filter::fir::design_lowpass};
+use sdrmm_dsp::{audio::voice_time, filter::decim::RealDecimator, filter::fir::design_lowpass};
 use sdrmm_engine::{Engine, PcmBlock, PcmPayload};
 use sdrmm_wire::{
     DecodedRecord, DecoderEvent, DvFrame, DvFrameKind, EventOrigin, StateSnapshot,
@@ -12,7 +12,7 @@ use sdrmm_wire::{
 };
 
 use super::{CallBinding, bindings::TalkgroupNames};
-use super::{Calls, DECIMATION, MAX_CALL_SAMPLES, NewCall, RETENTION, wav};
+use super::{Calls, DECIMATION, MAX_CALL_SAMPLES, NewCall, RETENTION, STORED_RATE_HZ, wav};
 use sdrmm_wire::CallGate;
 
 const ANTIALIAS_TAPS: usize = 96;
@@ -127,6 +127,7 @@ impl ActiveCall {
         let spoke = self.audio.samples.iter().any(|&sample| sample != 0);
         let audio = (keeps && !self.audio.samples.is_empty() && (spoke || !covered))
             .then(|| wav(&self.audio.samples));
+        let voice_ms = audio.as_ref().and_then(|_| voice_in(&self.audio.samples));
         let duration_ms = self
             .heard_at
             .duration_since(self.started_at)
@@ -146,8 +147,25 @@ impl ActiveCall {
                 .audio_error
                 .or_else(|| covered.then(|| COVERED.to_owned())),
             talkgroup_name: None,
+            voice_ms,
         };
         (call, audio)
+    }
+}
+
+/// How much speech a kept clip carries. A clip nobody could measure carries no answer, so the
+/// call goes out unjudged rather than as one of no voice at all.
+fn voice_in(samples: &[i16]) -> Option<u64> {
+    let pcm: Vec<f32> = samples
+        .iter()
+        .map(|&sample| f32::from(sample) / 32_768.0)
+        .collect();
+    match voice_time::voice_ms(&pcm, STORED_RATE_HZ) {
+        Ok(spoken) => Some(spoken),
+        Err(error) => {
+            tracing::warn!(%error, "a clip went unmeasured for speech");
+            None
+        }
     }
 }
 

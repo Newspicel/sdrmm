@@ -4249,6 +4249,11 @@ export interface components {
             kinds?: components["schemas"]["EventKind"][];
             /** Format: int32 */
             min_duration_ms?: number;
+            /**
+             * Format: int32
+             * @description How much speech a call's clip must carry for the call to pass.
+             */
+            min_voice_ms?: number;
             mode?: components["schemas"]["FilterMode"];
             radios?: number[];
             stations?: string[];
@@ -6335,6 +6340,11 @@ export interface components {
              */
             verified?: boolean | null;
             voice?: components["schemas"]["VoiceFacts"] | null;
+            /**
+             * Format: int64
+             * @description How much speech the clip carries, where one was kept and measured.
+             */
+            voice_ms?: number | null;
         };
         /** @description A file an event carried, inlined as a data URL so any view can show or save it. */
         PresentedFile: {

@@ -199,6 +199,7 @@ fn a_kind_the_sink_does_not_accept_is_not_stamped_and_counts_as_ignored() {
         talkgroup_name: None,
         key_id: None,
         transcript: None,
+        voice_ms: None,
     });
 
     assert_eq!(

@@ -292,6 +292,24 @@ fn a_framed_call_keeps_its_audio() {
 }
 
 #[test]
+fn a_kept_clip_says_how_much_of_it_is_voice() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    let calls = Arc::new(Calls::default());
+    let mut tracker = Tracker::new(calls.clone(), Arc::downgrade(&engine));
+    tracker.rebind(framed("dmr"));
+    tracker.record(&record(DvFrameKind::Header, 1));
+    tracker.pcm(1, 2, &samples(2_000 * MS));
+    tracker.record(&record(DvFrameKind::Terminator, 1));
+
+    let listed = calls.list();
+    assert_eq!(
+        listed[0].voice_ms,
+        Some(0),
+        "a clip of one steady level is nobody talking"
+    );
+}
+
+#[test]
 fn a_call_without_its_audio_wire_keeps_no_clip_and_hears_no_audio() {
     let engine = Engine::with_registry(DeviceRegistry::new(), None);
     let calls = Arc::new(Calls::default());

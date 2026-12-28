@@ -50,6 +50,9 @@ pub struct VoiceCall {
     /// What a transcriber heard in the clip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<String>,
+    /// How much speech the kept clip carries, as the voice detector hears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_ms: Option<u64>,
 }
 
 impl VoiceCall {

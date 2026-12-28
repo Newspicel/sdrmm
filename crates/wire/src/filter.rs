@@ -44,6 +44,9 @@ pub struct EventFilterNode {
     pub emergency: Option<bool>,
     #[serde(default)]
     pub min_duration_ms: u32,
+    /// How much speech a call's clip must carry for the call to pass.
+    #[serde(default)]
+    pub min_voice_ms: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,6 +70,7 @@ impl EventFilterNode {
             && self.talkgroups.len() <= MAX_FILTER_IDS
             && self.radios.len() <= MAX_FILTER_IDS
             && self.min_duration_ms <= MAX_FILTER_DURATION_MS
+            && self.min_voice_ms <= MAX_FILTER_DURATION_MS
             && self
                 .contains
                 .as_ref()
@@ -97,6 +101,7 @@ impl EventFilterNode {
             && self.encrypted.is_none()
             && self.emergency.is_none()
             && self.min_duration_ms == 0
+            && self.min_voice_ms == 0
     }
 
     #[must_use]
@@ -120,7 +125,7 @@ impl EventFilterNode {
         }
     }
 
-    fn verdicts(&self, kind: &EventKind, view: &Presentation) -> [Verdict; 10] {
+    fn verdicts(&self, kind: &EventKind, view: &Presentation) -> [Verdict; 11] {
         let voice = view.voice.as_ref();
         [
             self.kind_verdict(kind),
@@ -133,6 +138,7 @@ impl EventFilterNode {
             flag_verdict(self.encrypted, voice, |v| v.encrypted),
             flag_verdict(self.emergency, voice, |v| v.emergency),
             self.duration_verdict(view),
+            self.voice_verdict(view),
         ]
     }
 
@@ -195,6 +201,17 @@ impl EventFilterNode {
         match view.duration_ms {
             None => Verdict::Unjudged,
             Some(held) => Verdict::of(held >= u64::from(self.min_duration_ms)),
+        }
+    }
+
+    /// Keeps a call whose clip carries speech, so an empty one of noise alone is left behind.
+    fn voice_verdict(&self, view: &Presentation) -> Verdict {
+        if self.min_voice_ms == 0 {
+            return Verdict::Unjudged;
+        }
+        match view.voice_ms {
+            None => Verdict::Unjudged,
+            Some(spoken) => Verdict::of(spoken >= u64::from(self.min_voice_ms)),
         }
     }
 }
@@ -261,6 +278,7 @@ mod tests {
             talkgroup_name: None,
             key_id: None,
             transcript: None,
+            voice_ms: None,
         }
     }
 
@@ -422,6 +440,26 @@ mod tests {
         assert!(
             filter.passes(&voice_frame()),
             "a raw frame has no duration to judge"
+        );
+    }
+
+    #[test]
+    fn a_minimum_of_voice_only_judges_a_clip_that_was_measured() {
+        let filter = EventFilterNode {
+            min_voice_ms: 300,
+            ..EventFilterNode::default()
+        };
+        assert!(filter.passes(&of_call(&VoiceCall {
+            voice_ms: Some(900),
+            ..call()
+        })));
+        assert!(!filter.passes(&of_call(&VoiceCall {
+            voice_ms: Some(80),
+            ..call()
+        })));
+        assert!(
+            filter.passes(&of_call(&call())),
+            "a call with no clip to measure has no voice time to judge"
         );
     }
 

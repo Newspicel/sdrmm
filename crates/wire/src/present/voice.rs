@@ -242,6 +242,7 @@ impl EventPayload for VoiceCall {
                 emergency: Some(self.emergency),
             }),
             duration_ms: Some(self.duration_ms),
+            voice_ms: self.voice_ms,
             headline: Some(format!("{} call", self.mode_label())),
             clip: self.audio.clone(),
             clip_name: Some(ClipName {
@@ -281,6 +282,7 @@ fn call_fields(c: &VoiceCall) -> Vec<Field> {
         ("timeslot", "Timeslot", count(c.slot)),
         ("colour_code", "Colour code", count(c.color_code)),
         ("duration", "Duration", seconds(c.duration_ms, 1)),
+        ("voice", "Voice", c.voice_ms.and_then(|ms| seconds(ms, 1))),
         (
             "started",
             "Started",

@@ -112,6 +112,7 @@ describe("predicatesFor", () => {
       "encrypted",
       "emergency",
       "min_duration_ms",
+      "min_voice_ms",
     ]);
   });
 
@@ -169,6 +170,7 @@ describe("sectionsFor", () => {
       "encrypted",
       "emergency",
       "min_duration_ms",
+      "min_voice_ms",
     ]);
   });
 
@@ -211,5 +213,6 @@ describe("ruleCount", () => {
     expect(ruleCount({})).toBe(0);
     expect(ruleCount({ mode: "drop", min_duration_ms: 0, stations: [] })).toBe(0);
     expect(ruleCount({ contains: "x", encrypted: false, talkgroups: [1] })).toBe(3);
+    expect(ruleCount({ min_voice_ms: 300 })).toBe(1);
   });
 });

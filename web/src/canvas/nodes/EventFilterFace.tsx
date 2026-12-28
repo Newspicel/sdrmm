@@ -221,5 +221,19 @@ function Predicate({
           onCommit={(next) => edit({ min_duration_ms: Math.round(next * 1000) })}
         />
       );
+    case "min_voice_ms":
+      return (
+        <NumberChip
+          label="Voice over"
+          title={appliesTo("Voice over", applies)}
+          value={(settings.min_voice_ms ?? 0) / 1000}
+          unit="s"
+          min={0}
+          max={MAX_FILTER_DURATION_MS / 1000}
+          step={0.1}
+          quiet={(settings.min_voice_ms ?? 0) === 0}
+          onCommit={(next) => edit({ min_voice_ms: Math.round(next * 1000) })}
+        />
+      );
   }
 }

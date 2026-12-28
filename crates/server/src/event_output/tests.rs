@@ -92,6 +92,7 @@ fn call() -> VoiceCall {
         talker_alias: None,
         key_id: None,
         transcript: None,
+        voice_ms: None,
     }
 }
 

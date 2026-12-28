@@ -8,3 +8,4 @@ pub mod noise;
 pub mod speech;
 pub mod squelch;
 pub mod voice_gate;
+pub mod voice_time;

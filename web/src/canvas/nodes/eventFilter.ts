@@ -124,6 +124,7 @@ export function ruleCount(filter: EventFilterNode): number {
     filter.encrypted != null,
     filter.emergency != null,
     (filter.min_duration_ms ?? 0) > 0,
+    (filter.min_voice_ms ?? 0) > 0,
   ];
   return set.filter(Boolean).length;
 }
@@ -137,7 +138,8 @@ export type PredicateKey =
   | "radios"
   | "encrypted"
   | "emergency"
-  | "min_duration_ms";
+  | "min_duration_ms"
+  | "min_voice_ms";
 
 export function predicatesFor(
   kinds: readonly string[],
@@ -157,6 +159,9 @@ export function predicatesFor(
   }
   if (touches("duration")) {
     shown.push("min_duration_ms");
+  }
+  if (touches("clip")) {
+    shown.push("min_voice_ms");
   }
   return shown;
 }
@@ -203,7 +208,14 @@ export function sectionsFor(
       predicates: message,
     });
   }
-  const voice = pick(["talkgroups", "radios", "encrypted", "emergency", "min_duration_ms"]);
+  const voice = pick([
+    "talkgroups",
+    "radios",
+    "encrypted",
+    "emergency",
+    "min_duration_ms",
+    "min_voice_ms",
+  ]);
   if (voice.length > 0) {
     sections.push({
       key: "voice",
