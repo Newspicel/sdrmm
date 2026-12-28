@@ -385,8 +385,42 @@ impl Tracker {
         if call.encrypted() {
             call.audio.samples.clear();
         }
-        if let Some(talker) = call.frame.as_ref().and_then(|frame| talker_of(&key, frame)) {
-            self.talkers.insert(talker, (key, Instant::now()));
+        let Some(talker) = call.frame.as_ref().and_then(|frame| talker_of(&key, frame)) else {
+            return;
+        };
+        if self.hands_over(&talker, &key) {
+            return;
+        }
+        self.talkers.insert(talker, (key, Instant::now()));
+    }
+
+    /// Leaves a call to the channel that heard it first, where two channels of one node both
+    /// opened one before its link control named the talker. The other is one call's second
+    /// telling, so it is dropped rather than announced. Says whether this call was the one to go.
+    fn hands_over(&mut self, talker: &Talker, key: &CallKey) -> bool {
+        let Some((followed, heard)) = self.talkers.get(talker).cloned() else {
+            return false;
+        };
+        if (followed.device_set, followed.channel) == (key.device_set, key.channel)
+            || !(self.follows(talker, &followed) || heard.elapsed() < ECHO_HOLD)
+        {
+            return false;
+        }
+        if self.heard_first(&followed, key) {
+            self.active.remove(key);
+            return true;
+        }
+        self.active.remove(&followed);
+        false
+    }
+
+    /// Whether the call open on `one` started no later than the call open on `other`. A call
+    /// whose key holds no open call was announced already, so it was there first.
+    fn heard_first(&self, one: &CallKey, other: &CallKey) -> bool {
+        match (self.active.get(one), self.active.get(other)) {
+            (Some(one), Some(other)) => one.started_at <= other.started_at,
+            (None, Some(_)) => true,
+            _ => false,
         }
     }
 

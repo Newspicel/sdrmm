@@ -651,3 +651,37 @@ fn a_frame_that_names_only_radio_zero_starts_no_call() {
 
     assert_eq!(tracker.active(), 0, "radio zero is no radio");
 }
+
+fn anonymous_on(channel: u32, slot: u8) -> DecodedRecord {
+    DecodedRecord {
+        channel,
+        event: DecoderEvent::of(&DvFrame {
+            slot: Some(slot),
+            color_code: Some(3),
+            destination: Some(91),
+            group_call: Some(true),
+            ..DvFrame::new("DMR", DvFrameKind::Voice)
+        }),
+        ..record(DvFrameKind::Voice, slot)
+    }
+}
+
+#[test]
+fn twin_channels_that_name_the_talker_late_keep_one_call() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    let mut decoded = engine.subscribe_decoded();
+    let calls = Arc::new(Calls::default());
+    let mut tracker = Tracker::new(calls.clone(), Arc::downgrade(&engine));
+    tracker.rebind(framed_on("dmr", [2, 3]));
+    tracker.record(&anonymous_on(2, 1));
+    tracker.record(&anonymous_on(3, 2));
+    assert_eq!(tracker.active(), 2, "neither channel knows the talker yet");
+
+    tracker.record(&record_on(2, DvFrameKind::Voice, 1));
+    tracker.record(&record_on(3, DvFrameKind::Voice, 2));
+    assert_eq!(tracker.active(), 1, "the twins turned out to be one call");
+
+    tracker.record(&record_on(2, DvFrameKind::Terminator, 1));
+    assert_eq!(completed(&mut decoded).len(), 1);
+    assert_eq!(calls.list().len(), 1);
+}
