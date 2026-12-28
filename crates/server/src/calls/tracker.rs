@@ -61,6 +61,8 @@ struct ActiveCall {
     mode: String,
     freq_hz: f64,
     frame: Option<DvFrame>,
+    /// Whether voice of this call was heard here, rather than only a header naming its talker.
+    voiced: bool,
     started_at: jiff::Timestamp,
     heard_at: jiff::Timestamp,
     last_activity: Instant,
@@ -81,6 +83,7 @@ impl ActiveCall {
             mode,
             freq_hz,
             frame,
+            voiced: false,
             started_at,
             heard_at: started_at,
             last_activity: Instant::now(),
@@ -91,13 +94,23 @@ impl ActiveCall {
     }
 
     fn continued(&self, taps: &[f32]) -> Self {
-        Self::new(
-            self.mode.clone(),
-            self.freq_hz,
-            self.frame.clone(),
-            jiff::Timestamp::now(),
-            taps,
-        )
+        Self {
+            voiced: self.voiced,
+            ..Self::new(
+                self.mode.clone(),
+                self.freq_hz,
+                self.frame.clone(),
+                jiff::Timestamp::now(),
+                taps,
+            )
+        }
+    }
+
+    /// Whether this channel only heard the call announced. A trunked system tells every channel
+    /// who is talking and where, so a header alone is news of a call, not a call of one's own:
+    /// voice heard here, or audio, makes it this channel's.
+    fn announced_only(&self) -> bool {
+        self.frame.is_some() && !self.voiced && !self.encrypted() && self.audio.samples.is_empty()
     }
 
     fn encrypted(&self) -> bool {
@@ -381,6 +394,7 @@ impl Tracker {
         if let Some(current) = &mut call.frame {
             merge_frame(current, frame);
         }
+        call.voiced |= frame.kind == DvFrameKind::Voice;
         call.heard();
         if call.encrypted() {
             call.audio.samples.clear();
@@ -595,6 +609,9 @@ impl Tracker {
         let Some(call) = self.active.remove(key) else {
             return;
         };
+        if call.announced_only() {
+            return;
+        }
         let Some(engine) = self.engine.upgrade() else {
             return;
         };

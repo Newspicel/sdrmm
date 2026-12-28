@@ -167,6 +167,7 @@ fn a_call_to_a_named_talkgroup_carries_its_name() {
         },
     )]));
     tracker.record(&record(DvFrameKind::Header, 1));
+    tracker.record(&record(DvFrameKind::Voice, 1));
     tracker.record(&record(DvFrameKind::Terminator, 1));
 
     let announced = completed(&mut decoded);
@@ -684,4 +685,34 @@ fn twin_channels_that_name_the_talker_late_keep_one_call() {
     tracker.record(&record_on(2, DvFrameKind::Terminator, 1));
     assert_eq!(completed(&mut decoded).len(), 1);
     assert_eq!(calls.list().len(), 1);
+}
+
+#[test]
+fn a_call_this_channel_only_heard_announced_is_not_one_of_its_own() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    let mut decoded = engine.subscribe_decoded();
+    let calls = Arc::new(Calls::default());
+    let mut tracker = Tracker::new(calls.clone(), Arc::downgrade(&engine));
+    tracker.rebind(framed("dmr"));
+    tracker.record(&record(DvFrameKind::Header, 1));
+    tracker.record(&record(DvFrameKind::Terminator, 1));
+
+    assert!(
+        completed(&mut decoded).is_empty(),
+        "an announcement is no call"
+    );
+    assert!(calls.list().is_empty());
+}
+
+#[test]
+fn a_call_whose_voice_was_heard_is_announced_without_any_audio() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    let mut decoded = engine.subscribe_decoded();
+    let mut tracker = Tracker::new(Arc::new(Calls::default()), Arc::downgrade(&engine));
+    tracker.rebind(framed("dmr"));
+    tracker.record(&record(DvFrameKind::Header, 1));
+    tracker.record(&record(DvFrameKind::Voice, 1));
+    tracker.record(&record(DvFrameKind::Terminator, 1));
+
+    assert_eq!(completed(&mut decoded).len(), 1);
 }
