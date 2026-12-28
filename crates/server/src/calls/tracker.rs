@@ -21,9 +21,6 @@ const IDLE_TIMEOUT: Duration = Duration::from_millis(900);
 /// flight of the call before it is not its own loss.
 const COVERED_FRAMES: usize = 48_000 / 5;
 const COVERED: &str = "the other timeslot was playing";
-/// How long after a call was last heard another channel of the same node may still be repeating
-/// it, so the tail of a call that ended opens no call of its own.
-const ECHO_HOLD: Duration = Duration::from_millis(400);
 pub(super) const SQUELCH_HOLD_FRAMES: usize = 48_000 * 3 / 2;
 
 pub(super) type Bindings = HashMap<(u32, u32), Vec<CallBinding>>;
@@ -232,7 +229,6 @@ pub(super) struct Tracker {
     names: TalkgroupNames,
     tunings: HashMap<(u32, u32), f64>,
     active: HashMap<CallKey, ActiveCall>,
-    talkers: HashMap<Talker, (CallKey, Instant)>,
 }
 
 impl Tracker {
@@ -245,7 +241,6 @@ impl Tracker {
             names: HashMap::new(),
             tunings: HashMap::new(),
             active: HashMap::new(),
-            talkers: HashMap::new(),
         }
     }
 
@@ -350,7 +345,7 @@ impl Tracker {
                 DvFrameKind::Header | DvFrameKind::Voice
                     if frame.source.is_some() || frame.destination.is_some() =>
                 {
-                    self.frame(key, record, frame);
+                    self.frame(&key, record, frame);
                 }
                 DvFrameKind::Terminator => self.finish(&key),
                 _ => {}
@@ -375,16 +370,17 @@ impl Tracker {
         granted(&engine.trunk_systems(), node, record, frame)
     }
 
-    fn frame(&mut self, key: CallKey, record: &DecodedRecord, frame: &DvFrame) {
-        if self.repeated_elsewhere(&key, frame) {
+    fn frame(&mut self, key: &CallKey, record: &DecodedRecord, frame: &DvFrame) {
+        if self.repeating(key) {
+            self.active.remove(key);
             return;
         }
-        if self.active.get(&key).is_some_and(|call| {
+        if self.active.get(key).is_some_and(|call| {
             call.frame
                 .as_ref()
                 .is_some_and(|current| !same_call(current, frame))
         }) {
-            self.finish(&key);
+            self.finish(key);
         }
         let taps = &self.taps;
         let call = self.active.entry(key.clone()).or_insert_with(|| {
@@ -404,69 +400,17 @@ impl Tracker {
         if call.encrypted() {
             call.audio.samples.clear();
         }
-        let Some(talker) = call.frame.as_ref().and_then(|frame| talker_of(&key, frame)) else {
-            return;
-        };
-        if self.hands_over(&talker, &key) {
-            return;
-        }
-        self.talkers.insert(talker, (key, Instant::now()));
     }
 
-    /// Leaves a call to the channel that heard it first, where two channels of one node both
-    /// opened one before its link control named the talker. The other is one call's second
-    /// telling, so it is dropped rather than announced. Says whether this call was the one to go.
-    fn hands_over(&mut self, talker: &Talker, key: &CallKey) -> bool {
-        let Some((followed, heard)) = self.talkers.get(talker).cloned() else {
-            return false;
-        };
-        if (followed.device_set, followed.channel) == (key.device_set, key.channel)
-            || !(self.follows(talker, &followed) || heard.elapsed() < ECHO_HOLD)
-        {
-            return false;
-        }
-        if self.heard_first(&followed, key) {
-            self.active.remove(key);
-            return true;
-        }
-        self.active.remove(&followed);
-        false
-    }
-
-    /// Whether the call open on `one` started no later than the call open on `other`. A call
-    /// whose key holds no open call was announced already, so it was there first.
-    fn heard_first(&self, one: &CallKey, other: &CallKey) -> bool {
-        match (self.active.get(one), self.active.get(other)) {
-            (Some(one), Some(other)) => one.started_at <= other.started_at,
-            (None, Some(_)) => true,
-            _ => false,
-        }
-    }
-
-    /// Whether another channel of the same node is already following this call. A trunked system
-    /// repeats a call on as many channels as its radios reach, and that is one call. The two
-    /// timeslots of one channel each carry a call of their own.
-    fn repeated_elsewhere(&self, key: &CallKey, frame: &DvFrame) -> bool {
-        if self.active.contains_key(key) {
-            return false;
-        }
-        let Some(talker) = talker_of(key, frame) else {
-            return false;
-        };
-        self.talkers.get(&talker).is_some_and(|(followed, heard)| {
-            (followed.device_set, followed.channel) != (key.device_set, key.channel)
-                && (self.follows(&talker, followed) || heard.elapsed() < ECHO_HOLD)
+    /// Whether the trunk that owns this channel hears the same call on another of its channels.
+    /// The trunk picks which channel carries a repeated call and hushes the rest, so a call
+    /// belongs to one channel however many repeaters put it on the air.
+    fn repeating(&self, key: &CallKey) -> bool {
+        self.engine.upgrade().is_some_and(|engine| {
+            engine
+                .repeating_channels()
+                .contains(&(key.device_set, key.channel))
         })
-    }
-
-    /// Whether the call open on `key` is still the one this talker is making.
-    fn follows(&self, talker: &Talker, key: &CallKey) -> bool {
-        self.active
-            .get(key)
-            .and_then(|call| call.frame.as_ref())
-            .and_then(|frame| talker_of(key, frame))
-            .as_ref()
-            == Some(talker)
     }
 
     pub(super) fn pcm(&mut self, device_set: u32, channel: u32, block: &PcmBlock) {
@@ -580,9 +524,6 @@ impl Tracker {
     }
 
     pub(super) fn expire_idle(&mut self) {
-        let active = &self.active;
-        self.talkers
-            .retain(|_, (key, heard)| heard.elapsed() < ECHO_HOLD || active.contains_key(key));
         let idle: Vec<CallKey> = self
             .active
             .iter()
@@ -614,7 +555,7 @@ impl Tracker {
         let Some(call) = self.active.remove(key) else {
             return;
         };
-        if call.announced_only() {
+        if call.announced_only() || self.repeating(key) {
             return;
         }
         let Some(engine) = self.engine.upgrade() else {
@@ -652,25 +593,6 @@ fn zeroless(frame: &DvFrame) -> Option<DvFrame> {
         source: frame.source.filter(|&id| id != 0),
         destination: frame.destination.filter(|&id| id != 0),
         ..frame.clone()
-    })
-}
-
-/// Who is talking to whom, as one node hears them.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Talker {
-    node: String,
-    keep_audio: bool,
-    source: u32,
-    destination: u32,
-}
-
-/// The talker a frame names, where it names both ends of the call.
-fn talker_of(key: &CallKey, frame: &DvFrame) -> Option<Talker> {
-    Some(Talker {
-        node: key.node.clone(),
-        keep_audio: key.keep_audio,
-        source: frame.source?,
-        destination: frame.destination?,
     })
 }
 

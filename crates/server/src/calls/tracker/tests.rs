@@ -555,26 +555,6 @@ fn record_on(channel: u32, kind: DvFrameKind, slot: u8) -> DecodedRecord {
 }
 
 #[test]
-fn a_call_repeated_on_another_channel_of_one_node_is_one_call() {
-    let engine = Engine::with_registry(DeviceRegistry::new(), None);
-    let mut decoded = engine.subscribe_decoded();
-    let calls = Arc::new(Calls::default());
-    let mut tracker = Tracker::new(calls.clone(), Arc::downgrade(&engine));
-    tracker.rebind(framed_on("dmr", [2, 3]));
-    for kind in [DvFrameKind::Header, DvFrameKind::Voice] {
-        tracker.record(&record_on(2, kind, 1));
-        tracker.record(&record_on(3, kind, 2));
-    }
-    assert_eq!(tracker.active(), 1, "the second channel repeats the call");
-    tracker.record(&record_on(2, DvFrameKind::Terminator, 1));
-    tracker.record(&record_on(3, DvFrameKind::Terminator, 2));
-
-    assert_eq!(tracker.active(), 0);
-    assert_eq!(completed(&mut decoded).len(), 1);
-    assert_eq!(calls.list().len(), 1);
-}
-
-#[test]
 fn another_node_hearing_the_same_call_keeps_a_call_of_its_own() {
     let engine = Engine::with_registry(DeviceRegistry::new(), None);
     let mut tracker = Tracker::new(Arc::new(Calls::default()), Arc::downgrade(&engine));
@@ -594,23 +574,6 @@ fn another_node_hearing_the_same_call_keeps_a_call_of_its_own() {
     tracker.record(&record_from("other", 3, DvFrameKind::Header, 1));
 
     assert_eq!(tracker.active(), 2);
-}
-
-#[test]
-fn a_talker_heard_again_after_the_hold_starts_a_call_of_their_own() {
-    let engine = Engine::with_registry(DeviceRegistry::new(), None);
-    let mut tracker = Tracker::new(Arc::new(Calls::default()), Arc::downgrade(&engine));
-    tracker.rebind(framed_on("dmr", [2, 3]));
-    tracker.record(&record_on(2, DvFrameKind::Header, 1));
-    tracker.record(&record_on(2, DvFrameKind::Terminator, 1));
-    for (_, heard) in tracker.talkers.values_mut() {
-        *heard = Instant::now()
-            .checked_sub(ECHO_HOLD)
-            .expect("up for a second");
-    }
-    tracker.record(&record_on(3, DvFrameKind::Header, 2));
-
-    assert_eq!(tracker.active(), 1, "a later call is the talker's own");
 }
 
 fn with_ids(source: Option<u32>, destination: Option<u32>, kind: DvFrameKind) -> DecodedRecord {
@@ -653,40 +616,6 @@ fn a_frame_that_names_only_radio_zero_starts_no_call() {
     assert_eq!(tracker.active(), 0, "radio zero is no radio");
 }
 
-fn anonymous_on(channel: u32, slot: u8) -> DecodedRecord {
-    DecodedRecord {
-        channel,
-        event: DecoderEvent::of(&DvFrame {
-            slot: Some(slot),
-            color_code: Some(3),
-            destination: Some(91),
-            group_call: Some(true),
-            ..DvFrame::new("DMR", DvFrameKind::Voice)
-        }),
-        ..record(DvFrameKind::Voice, slot)
-    }
-}
-
-#[test]
-fn twin_channels_that_name_the_talker_late_keep_one_call() {
-    let engine = Engine::with_registry(DeviceRegistry::new(), None);
-    let mut decoded = engine.subscribe_decoded();
-    let calls = Arc::new(Calls::default());
-    let mut tracker = Tracker::new(calls.clone(), Arc::downgrade(&engine));
-    tracker.rebind(framed_on("dmr", [2, 3]));
-    tracker.record(&anonymous_on(2, 1));
-    tracker.record(&anonymous_on(3, 2));
-    assert_eq!(tracker.active(), 2, "neither channel knows the talker yet");
-
-    tracker.record(&record_on(2, DvFrameKind::Voice, 1));
-    tracker.record(&record_on(3, DvFrameKind::Voice, 2));
-    assert_eq!(tracker.active(), 1, "the twins turned out to be one call");
-
-    tracker.record(&record_on(2, DvFrameKind::Terminator, 1));
-    assert_eq!(completed(&mut decoded).len(), 1);
-    assert_eq!(calls.list().len(), 1);
-}
-
 #[test]
 fn a_call_this_channel_only_heard_announced_is_not_one_of_its_own() {
     let engine = Engine::with_registry(DeviceRegistry::new(), None);
@@ -715,4 +644,35 @@ fn a_call_whose_voice_was_heard_is_announced_without_any_audio() {
     tracker.record(&record(DvFrameKind::Terminator, 1));
 
     assert_eq!(completed(&mut decoded).len(), 1);
+}
+
+#[test]
+fn a_channel_the_trunk_hushed_opens_no_call_of_its_own() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    let mut tracker = Tracker::new(Arc::new(Calls::default()), Arc::downgrade(&engine));
+    tracker.rebind(framed_on("dmr", [2, 3]));
+    let _ = engine.hush_channel(1, 3, true);
+
+    tracker.record(&record_on(2, DvFrameKind::Header, 1));
+    tracker.record(&record_on(3, DvFrameKind::Header, 1));
+
+    assert_eq!(
+        tracker.active(),
+        1,
+        "the repeat belongs to the other channel"
+    );
+}
+
+#[test]
+fn a_call_on_a_channel_that_turns_out_to_repeat_is_let_go() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    let mut tracker = Tracker::new(Arc::new(Calls::default()), Arc::downgrade(&engine));
+    tracker.rebind(framed_on("dmr", [2, 3]));
+    tracker.record(&record_on(3, DvFrameKind::Header, 1));
+    assert_eq!(tracker.active(), 1);
+
+    let _ = engine.hush_channel(1, 3, true);
+    tracker.record(&record_on(3, DvFrameKind::Voice, 1));
+
+    assert_eq!(tracker.active(), 0, "the call is the carrying channel's");
 }

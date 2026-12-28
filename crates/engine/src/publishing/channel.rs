@@ -292,6 +292,11 @@ fn publish_audio(packet: &ChannelPacket, sinks: &ChannelSinks) {
     else {
         return;
     };
+    let payload = if sinks.hushed.load(Ordering::Relaxed) {
+        PcmPayload::Silence(frames_of(&payload, packet.channels))
+    } else {
+        payload
+    };
     let block = PcmBlock {
         start_frame: packet.audio_start,
         channels: packet.channels,
@@ -302,6 +307,15 @@ fn publish_audio(packet: &ChannelPacket, sinks: &ChannelSinks) {
         recorder.push(&block);
     }
     let _ = sinks.pcm_tx.send(block);
+}
+
+/// How many frames a payload carries, however it carries them: a hushed channel sends silence of
+/// the same length, so a listener's clock keeps running while the call it repeats is heard once.
+fn frames_of(payload: &PcmPayload, channels: u8) -> usize {
+    match payload {
+        PcmPayload::Silence(frames) => *frames,
+        PcmPayload::Samples(samples) => samples.len() / usize::from(channels.max(1)),
+    }
 }
 
 /// A decoder's own mute (a tone squelch, a call without its key) leaves exact zeros. They travel
@@ -410,6 +424,37 @@ mod tests {
         };
         publish_audio(&packet, &sinks);
         assert_eq!(heard.try_recv().expect("a block").slot, Some(2));
+    }
+
+    #[test]
+    fn a_hushed_channel_sends_silence_of_the_same_length() {
+        let (pcm_tx, mut heard) = broadcast::channel(4);
+        let sinks = crate::runtime::test_sinks(pcm_tx, Arc::default());
+        sinks.hushed.store(true, Ordering::Relaxed);
+        let mut outputs = ChannelOutputs::default();
+        outputs.audio_pcm.resize(480, 0.5);
+        let packet = ChannelPacket {
+            outputs,
+            iq: Vec::new(),
+            iq_start: 0,
+            input_len: 0,
+            iq_wanted: false,
+            symbols_wanted: false,
+            audio_start: 0,
+            silence: 0,
+            channels: 1,
+            frequency: 0.0,
+            video_position: 0,
+            recorder: None,
+            baseband_recorder: None,
+        };
+
+        publish_audio(&packet, &sinks);
+
+        assert!(matches!(
+            heard.try_recv().expect("a block").payload,
+            PcmPayload::Silence(480)
+        ));
     }
 
     fn slack_ms(device_rate: f64, depth: usize) -> f64 {

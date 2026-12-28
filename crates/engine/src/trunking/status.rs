@@ -9,7 +9,7 @@ use super::{Follower, HeardTalkgroups, TrunkSystem, prospect::Prospector};
 
 impl Follower {
     pub(super) fn publish(&self) {
-        let statuses = self
+        let statuses: Vec<TrunkSystemStatus> = self
             .systems
             .iter()
             .map(|system| self.status_of(system))
@@ -48,6 +48,7 @@ impl Follower {
                     destination: follower.call.map(|call| call.destination),
                     source: follower.call.and_then(|call| call.source),
                     group_call: follower.call.and_then(|call| call.group_call),
+                    repeating: follower.repeating,
                     active: follower.active(now),
                 })
                 .collect(),

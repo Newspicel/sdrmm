@@ -182,6 +182,12 @@ describe("talkgroups", () => {
     expect(followerPlace(FOLLOWER)).toBe(`${formatHz(451_012_500)} · LCN 17`);
   });
 
+  it("says when a traffic channel only repeats another", () => {
+    expect(followerPlace({ ...FOLLOWER, repeating: true })).toBe(
+      `${formatHz(451_012_500)} · LCN 17 · repeat of another channel`,
+    );
+  });
+
   it("labels a talkgroup without a name by number", () => {
     expect(talkgroupLabel(5, NAMES)).toBe("TG 5");
   });

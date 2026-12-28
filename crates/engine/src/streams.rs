@@ -93,6 +93,27 @@ impl Engine {
         Ok(handle.sinks.pcm_tx.subscribe())
     }
 
+    /// Silences a channel's audio while another channel carries the same call, so one copy of a
+    /// repeated transmission is heard. Its blocks keep coming: only their samples go, and
+    /// [`Engine::repeating_channels`] names it for as long as it lasts.
+    pub fn hush_channel(&self, ds: u32, ch: u32, hushed: bool) -> Result<(), EngineError> {
+        self.note_repeating(ds, ch, hushed);
+        let inner = self.lock();
+        let state = inner
+            .device_sets
+            .get(&ds)
+            .ok_or(EngineError::DeviceSetNotFound(ds))?;
+        let handle = state
+            .media
+            .get(&ch)
+            .ok_or(EngineError::ChannelNotFound(ch, ds))?;
+        handle
+            .sinks
+            .hushed
+            .store(hushed, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
     pub fn set_audio_fx(&self, node: &str, settings: AudioProcessing) -> Result<(), EngineError> {
         settings
             .validate()

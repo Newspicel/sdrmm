@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use sdrmm_decoder::TrunkGrant;
@@ -242,6 +243,8 @@ impl Follower {
                         granted: Instant::now(),
                         heard: Instant::now(),
                         ended: None,
+                        voicing: None,
+                        repeating: false,
                     },
                 );
                 self.publish();
@@ -292,7 +295,13 @@ impl Follower {
 
     /// Keeps a traffic channel open while bursts decode on it, ends its call on a terminator, and
     /// notes the talkgroup they call. Reports whether the record came from one.
-    pub(super) fn note_traffic(&mut self, device_set: u32, channel: u32, frame: &DvFrame) -> bool {
+    pub(super) fn note_traffic(
+        &mut self,
+        engine: &Engine,
+        device_set: u32,
+        channel: u32,
+        frame: &DvFrame,
+    ) -> bool {
         let Some((key, follower)) = self
             .followers
             .iter_mut()
@@ -313,15 +322,62 @@ impl Follower {
                 DvFrameKind::Control => {}
             }
         }
+        follower.note_voice(frame, now);
+        let system_node = key.system_node().to_owned();
         if let Some(talkgroup) = talkgroups::called_group(frame) {
-            talkgroups::hear(
-                &mut self.heard_talkgroups,
-                key.system_node(),
-                talkgroup,
-                now,
-            );
+            talkgroups::hear(&mut self.heard_talkgroups, &system_node, talkgroup, now);
         }
+        self.settle_repeats(engine, &system_node, now);
         true
+    }
+
+    /// Hushes the audio of every channel repeating a call another channel of its system already
+    /// carries, so one copy of it is heard. The channel that opened the call keeps the floor.
+    pub(super) fn settle_repeats(&mut self, engine: &Engine, system_node: &str, now: Instant) {
+        let mut floor: HashMap<(u32, u32), (FollowerKey, Instant, u32, u32)> = HashMap::new();
+        for (key, follower) in &self.followers {
+            if key.system_node() != system_node {
+                continue;
+            }
+            let Some(voicing) = follower.voicing(now) else {
+                continue;
+            };
+            let rank = (voicing.since, follower.device_set, follower.channel);
+            let talker = (voicing.source, voicing.destination);
+            let keeps = floor
+                .get(&talker)
+                .is_none_or(|(_, since, set, channel)| rank < (*since, *set, *channel));
+            if keeps {
+                floor.insert(
+                    talker,
+                    (key.clone(), rank.0, follower.device_set, follower.channel),
+                );
+            }
+        }
+        let mut changed = false;
+        for (key, follower) in &mut self.followers {
+            if key.system_node() != system_node {
+                continue;
+            }
+            let repeating = follower.voicing(now).is_some_and(|voicing| {
+                floor
+                    .get(&(voicing.source, voicing.destination))
+                    .is_some_and(|(holder, ..)| holder != key)
+            });
+            if repeating == follower.repeating {
+                continue;
+            }
+            follower.repeating = repeating;
+            changed = true;
+            if let Err(error) =
+                engine.hush_channel(follower.device_set, follower.channel, repeating)
+            {
+                tracing::debug!(%error, channel = follower.channel, "could not hush a repeat");
+            }
+        }
+        if changed {
+            self.publish();
+        }
     }
 
     /// Closes granted traffic channels whose call ended its system's hang ago. Known carriers
@@ -347,6 +403,11 @@ impl Follower {
             return;
         };
         let (device_set, channel) = (follower.device_set, follower.channel);
+        if follower.repeating
+            && let Err(error) = engine.hush_channel(device_set, channel, false)
+        {
+            tracing::debug!(%error, channel, "could not let a repeat be heard again");
+        }
         match engine.remove_channel(device_set, channel) {
             Ok(()) => {}
             Err(error) if error.is_not_found() => {}

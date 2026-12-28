@@ -43,6 +43,10 @@ const RETRY_MAX: Duration = Duration::from_secs(300);
 /// another call may take its receiver.
 const GRANT_HOLD: Duration = Duration::from_secs(3);
 
+/// How long a channel counts as carrying the call its last voice burst named. A superframe of
+/// DMR carries its link control once every 360 ms, so a hold of a second rides over a lost one.
+const VOICE_HOLD: Duration = Duration::from_secs(1);
+
 /// How long a call may go without a grant or burst before it counts as over, when its
 /// terminator was missed.
 const CALL_FADE: Duration = Duration::from_secs(3);
@@ -173,6 +177,19 @@ struct FollowerChannel {
     heard: Instant,
     /// When a terminator ended the call, until a new call starts on the channel.
     ended: Option<Instant>,
+    /// The call coming through here, as its voice bursts name it.
+    voicing: Option<Voicing>,
+    /// Another channel of this system carries the same call, so this one's audio is hushed.
+    repeating: bool,
+}
+
+/// A call as one channel hears it: who is talking to whom, since when.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Voicing {
+    source: u32,
+    destination: u32,
+    since: Instant,
+    heard: Instant,
 }
 
 impl FollowerChannel {
@@ -183,6 +200,46 @@ impl FollowerChannel {
                 && source.device_set == self.device_set
                 && source.stream == self.stream
         })
+    }
+
+    /// Follows the call its voice bursts name. A header alone says nothing: on a system that
+    /// repeats a call on every repeater, each channel announces it.
+    fn note_voice(&mut self, frame: &DvFrame, now: Instant) {
+        if frame.kind == DvFrameKind::Terminator {
+            self.voicing = None;
+            return;
+        }
+        if !matches!(frame.kind, DvFrameKind::Header | DvFrameKind::Voice) {
+            return;
+        }
+        let (Some(source), Some(destination)) = (
+            frame.source.filter(|&id| id != 0),
+            frame.destination.filter(|&id| id != 0),
+        ) else {
+            if let Some(voicing) = &mut self.voicing {
+                voicing.heard = now;
+            }
+            return;
+        };
+        match &mut self.voicing {
+            Some(voicing) if voicing.source == source && voicing.destination == destination => {
+                voicing.heard = now;
+            }
+            _ => {
+                self.voicing = Some(Voicing {
+                    source,
+                    destination,
+                    since: now,
+                    heard: now,
+                });
+            }
+        }
+    }
+
+    /// The call coming through here, while its bursts keep decoding.
+    fn voicing(&self, now: Instant) -> Option<Voicing> {
+        self.voicing
+            .filter(|voicing| now.saturating_duration_since(voicing.heard) < VOICE_HOLD)
     }
 
     fn idle(&self, now: Instant) -> bool {
@@ -419,7 +476,7 @@ impl Follower {
             return false;
         };
         let frame = &frame;
-        if self.note_traffic(record.device_set, record.channel, frame) {
+        if self.note_traffic(&engine, record.device_set, record.channel, frame) {
             return false;
         }
         if let Some(probe) = self.probes.get(&(record.device_set, record.channel)) {
@@ -503,6 +560,15 @@ impl Follower {
             self.drop_follower(&engine, &key);
         }
         self.retire_ended(&engine);
+        let systems: Vec<String> = self
+            .systems
+            .iter()
+            .map(|system| system.node.clone())
+            .collect();
+        let now = Instant::now();
+        for system in &systems {
+            self.settle_repeats(&engine, system, now);
+        }
         let nodes: Vec<&str> = self
             .systems
             .iter()

@@ -491,6 +491,7 @@ impl ChannelMedia {
                 peak_db: Arc::new(AtomicU32::new(sdrmm_dsp::LEVEL_FLOOR_DB.to_bits())),
                 squelch_db: Arc::new(AtomicU32::new(f32::NAN.to_bits())),
                 audio_open: Arc::new(AtomicBool::new(false)),
+                hushed: Arc::new(AtomicBool::new(false)),
                 shift_hz: Arc::new(AtomicU64::new(0.0_f64.to_bits())),
                 rejected: Arc::new(AtomicU32::new(0)),
                 skipped: Arc::new(AtomicU32::new(0)),
@@ -1235,6 +1236,9 @@ pub struct Engine {
     trunk_dropped: Arc<AtomicU64>,
     trunk_nodes: Mutex<HashSet<String>>,
     trunk_status: Arc<Mutex<Vec<TrunkSystemStatus>>>,
+    /// The channels whose audio a trunk hushed, because another of its channels carries the same
+    /// call. Read on the path of every decoded record, so it is swapped rather than locked.
+    trunk_repeating: Arc<arc_swap::ArcSwap<HashSet<(u32, u32)>>>,
     /// The newest status each decoder showed on its face, for a client that greets late.
     face_statuses: Mutex<HashMap<String, ChannelStatus>>,
     discovery: Mutex<discovery::Discovery>,
@@ -1263,6 +1267,7 @@ impl Engine {
         let (trunk_tx, trunk_rx) = mpsc::sync_channel(trunking::INPUT_DEPTH);
         let trunk_dropped = Arc::new(AtomicU64::new(0));
         let trunk_status = Arc::new(Mutex::new(Vec::new()));
+        let trunk_repeating = Arc::new(arc_swap::ArcSwap::default());
         let denoise_models = Arc::new(DenoiseModels::default());
         let engine = Arc::new(Self {
             registry,
@@ -1283,6 +1288,7 @@ impl Engine {
             trunk_dropped: trunk_dropped.clone(),
             trunk_nodes: Mutex::new(HashSet::new()),
             trunk_status: trunk_status.clone(),
+            trunk_repeating,
             face_statuses: Mutex::new(HashMap::new()),
             discovery: Mutex::new(discovery::Discovery::default()),
             recordings_dir,
@@ -1738,6 +1744,25 @@ impl Engine {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// The channels a trunk is hearing a call on that another of its channels already carries.
+    /// Their audio is silent and their call belongs to the channel that opened it.
+    #[must_use]
+    pub fn repeating_channels(&self) -> Arc<HashSet<(u32, u32)>> {
+        self.trunk_repeating.load_full()
+    }
+
+    fn note_repeating(&self, device_set: u32, channel: u32, repeating: bool) {
+        self.trunk_repeating.rcu(|held| {
+            let mut next = HashSet::clone(held);
+            if repeating {
+                next.insert((device_set, channel));
+            } else {
+                next.remove(&(device_set, channel));
+            }
+            next
+        });
     }
 
     pub fn emit_event(&self, event: ServerEvent) {

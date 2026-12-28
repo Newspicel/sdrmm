@@ -370,6 +370,9 @@ export function followerPlace(follower: TrunkFollower): string {
   if (follower.logical_channel != null) {
     parts.push(`LCN ${follower.logical_channel}`);
   }
+  if (follower.repeating === true) {
+    parts.push("repeat of another channel");
+  }
   return parts.join(" · ");
 }
 

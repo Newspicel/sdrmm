@@ -192,6 +192,10 @@ pub struct TrunkFollower {
     pub source: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_call: Option<bool>,
+    /// Another channel of this system carries the call heard here, so this one's audio stays
+    /// quiet and the call is the other channel's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeating: bool,
     /// The control channel still grants this call, or its bursts still decode.
     #[serde(default)]
     pub active: bool,

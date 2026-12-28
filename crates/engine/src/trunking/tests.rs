@@ -2039,3 +2039,58 @@ fn a_new_decoder_reopens_the_control_receiver_with_it() {
     assert_ne!(channels[0].id, channel);
     assert_eq!(channels[0].settings.params.type_id(), "mpt1327");
 }
+
+#[test]
+fn a_call_two_repeaters_announce_is_heard_on_one_of_them() {
+    let engine = engine();
+    let (device_set, channel, center_hz) = control_channel(&engine);
+    let carrier = (device_set, channel);
+    let second = center_hz as u64 + 25_000;
+    let mut follower = searching_follower(
+        &engine,
+        "capacity_plus",
+        carrier,
+        TrunkDiscovery::default(),
+        vec![TrunkChannelEntry {
+            lcn: 2,
+            freq_hz: second,
+        }],
+    );
+    follower.observe(&record(
+        carrier,
+        &DvFrame {
+            trunk_protocol: Some("capacity_plus".to_owned()),
+            crc_verified: Some(true),
+            ..DvFrame::new("DMR", DvFrameKind::Control)
+        },
+    ));
+    let carried: Vec<(u32, u32)> = status(&follower)
+        .followers
+        .iter()
+        .map(|follower| (follower.device_set, follower.channel))
+        .collect();
+    let header = DvFrame {
+        slot: Some(1),
+        destination: Some(105),
+        source: Some(24031),
+        ..DvFrame::new("DMR", DvFrameKind::Header)
+    };
+    let burst = DvFrame {
+        slot: Some(1),
+        ..DvFrame::new("DMR", DvFrameKind::Voice)
+    };
+
+    for (set, channel) in carried.iter().take(2) {
+        follower.note_traffic(&engine, *set, *channel, &header);
+        follower.note_traffic(&engine, *set, *channel, &burst);
+    }
+
+    let repeating = engine.repeating_channels();
+    assert_eq!(
+        repeating.len(),
+        1,
+        "one channel keeps the call, the other repeats it"
+    );
+    assert!(repeating.contains(&carried[1]), "{repeating:?}");
+    assert!(!repeating.contains(&carried[0]));
+}

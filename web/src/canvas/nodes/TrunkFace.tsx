@@ -424,8 +424,8 @@ function TrunkActivity({
           key={`${follower.freq_hz}-${follower.slot}`}
           label={slotLabel(follower.slot, slots)}
           title={followerPlace(follower)}
-          tone={follower.active === true ? "ok" : undefined}
-          faint={follower.active !== true}
+          tone={follower.active === true && follower.repeating !== true ? "ok" : undefined}
+          faint={follower.active !== true || follower.repeating === true}
         >
           {followerCall(follower, names)}
         </Readout>
