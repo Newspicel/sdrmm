@@ -79,7 +79,7 @@ const PRESENTATION_GAIN_DB: f32 = 9.0;
 /// Holds the loudest speech under full scale once the presentation gain is on, so a close
 /// talker rounds off instead of squaring off. Speech below the threshold passes untouched.
 const PRESENTATION_LIMITER: Compressor = Compressor {
-    threshold_db: -18.0,
+    threshold_db: -15.0,
     ratio: 50.0,
     attack_ms: 0.5,
     release_ms: 120.0,
