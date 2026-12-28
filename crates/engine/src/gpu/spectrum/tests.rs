@@ -27,6 +27,19 @@ fn cpu_db(samples: &[Complex<f32>], size: usize, hop: usize, count: usize) -> Ve
     db
 }
 
+/// Within 0.1 dB, or within what `f32` rounding of the full-scale tone leaves in an empty bin.
+fn agree(gpu: f32, cpu: f32) -> bool {
+    let amplitude = |db: f32| 10f32.powf(db / 20.0);
+    (gpu - cpu).abs() < 0.1 || (amplitude(gpu) - amplitude(cpu)).abs() < f32::EPSILON / 2.0
+}
+
+#[test]
+fn only_a_bin_at_the_rounding_floor_may_differ_by_more() {
+    assert!(agree(-117.075_806, -117.207_59));
+    assert!(!agree(-90.0, -90.2));
+    assert!(!agree(-6.0, -6.2));
+}
+
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn staged_and_direct_uploads_match_the_cpu() {
@@ -50,7 +63,7 @@ fn staged_and_direct_uploads_match_the_cpu() {
             let want = cpu_db(&samples, size, hop, count);
             for (bin, (gpu, cpu)) in db.iter().zip(&want).enumerate() {
                 assert!(
-                    (gpu - cpu).abs() < 0.1,
+                    agree(*gpu, *cpu),
                     "{transfer:?} {size} bin {bin}: GPU {gpu} dB, CPU {cpu} dB"
                 );
             }

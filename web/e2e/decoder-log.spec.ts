@@ -1,8 +1,9 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { WORKSPACE_SNAPSHOT_VERSION } from "../src/lib/limits";
+import { DECODER_LOG_ROWS, WORKSPACE_SNAPSHOT_VERSION } from "../src/lib/limits";
 import type { DecoderLogEntry, DecoderLogGroup, WorkspaceSnapshot } from "../src/lib/types";
 
-const STORED = 5000;
+/** Room below the row limit, so landing live rows still count up. */
+const STORED = DECODER_LOG_ROWS - 500;
 const GROUPS = 3000;
 const DRAWN_MAX = 200;
 const ROW_PX = 24;
@@ -151,11 +152,11 @@ async function firstShown(scroller: Locator): Promise<string> {
   });
 }
 
-test("windows 5000 log rows and keeps the reader's place", async ({ page }) => {
+test("windows thousands of log rows and keeps the reader's place", async ({ page }) => {
   test.setTimeout(120_000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  const { ids, restore } = await stageLog(page, {});
+  const { ids, restore } = await stageLog(page, { limit: DECODER_LOG_ROWS });
   const entries = storedEntries(ids.monitor);
   await page.route(/\/api\/decoderlog\?/, (route) =>
     route.fulfill({ json: { entries, total: entries.length, dropped: 0 } }),
