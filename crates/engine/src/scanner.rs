@@ -33,7 +33,7 @@ use close_call::CloseCall;
 use floor::NoiseFloor;
 pub(crate) use plan::ScanPlan;
 use settle::Settle;
-use window::tile_end;
+use window::window_at;
 pub(crate) use window::{ScanLane, Window};
 
 const USABLE_SPAN_FRACTION: f64 = 0.8;
@@ -433,13 +433,15 @@ impl Scan {
     }
 
     /// One round over every target, a window at a time. Each window opens at the first target
-    /// not yet read and spans as much of the radio's clean passband as the plan fills.
+    /// not yet read and spans as much of the radio's clean passband as the plan fills. A call
+    /// leaves its window open, so the rest of it is read without moving the radio.
     fn pass(&mut self, engine: &Arc<Engine>) -> Result<(), Halt> {
         let mut rx = self.subscribe(engine, self.stream)?;
         let _pace = engine
             .claim_scan_pace(self.ds, self.stream)
             .map_err(|e| Halt::Failed(e.to_string()))?;
         let mut from = 0;
+        let mut open = None;
         while from < self.plan.targets.len() {
             self.check_stop()?;
             if let Some(hz) = self.take_jump() {
@@ -448,15 +450,23 @@ impl Scan {
             if self.priority_due() {
                 self.check_priority(engine, &mut rx)?;
             }
-            let end = tile_end(&self.plan.targets, from, self.lane.clean_hz, self.bw_hz);
+            let (first, end) = window_at(
+                open,
+                &self.plan.targets,
+                from,
+                self.lane.clean_hz,
+                self.bw_hz,
+            );
             self.window
-                .set(self.plan.targets[from], self.plan.targets[end]);
+                .set(self.plan.targets[first], self.plan.targets[end]);
             let Some(frame) = self.park(engine, &mut rx, self.plan.targets[from])? else {
                 from += 1;
                 continue;
             };
             let reach = leading_within(&self.plan.targets[from..=end], &frame, self.bw_hz);
-            from += self.examine(engine, &mut rx, (from, reach), &frame)?;
+            let read = self.examine(engine, &mut rx, (from, reach), &frame)?;
+            from += read;
+            open = (read < reach).then_some((first, end));
         }
         self.window.clear();
         Ok(())

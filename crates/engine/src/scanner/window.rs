@@ -37,6 +37,19 @@ pub(super) fn tile_end(targets: &[f64], from: usize, clean_hz: f64, bw_hz: f64) 
     past.saturating_sub(1).max(from)
 }
 
+/// The first and last target of the window `from` is read in: the open one while it still
+/// holds `from`, so a call inside a window leaves the radio where it is, else the next tile.
+pub(super) fn window_at(
+    open: Option<(usize, usize)>,
+    targets: &[f64],
+    from: usize,
+    clean_hz: f64,
+    bw_hz: f64,
+) -> (usize, usize) {
+    open.filter(|&(first, end)| (first..=end).contains(&from))
+        .unwrap_or_else(|| (from, tile_end(targets, from, clean_hz, bw_hz)))
+}
+
 /// The stretch of targets a stepping scan reads at once. Auto tuning frames it the way it
 /// frames a decoder's band.
 #[derive(Debug, Default)]
@@ -102,6 +115,25 @@ mod tests {
         let targets = [100e6, 100.01e6, 100.5e6, 103e6, 103.001e6, 110e6];
         let windows = tiles(&targets, 1e6, 12_500.0);
         assert_eq!(windows, vec![(0, 2), (3, 4), (5, 5)]);
+    }
+
+    #[test]
+    fn a_window_stays_open_until_its_last_target_is_read() {
+        let targets = raster(100e6, 25_000.0, 21);
+        let first = window_at(None, &targets, 0, 192_000.0, 12_500.0);
+        assert_eq!(first, (0, 7));
+        assert_eq!(
+            window_at(Some(first), &targets, 5, 192_000.0, 12_500.0),
+            first
+        );
+        assert_eq!(
+            window_at(Some(first), &targets, 7, 192_000.0, 12_500.0),
+            first
+        );
+        assert_eq!(
+            window_at(Some(first), &targets, 8, 192_000.0, 12_500.0),
+            (8, 15)
+        );
     }
 
     #[test]

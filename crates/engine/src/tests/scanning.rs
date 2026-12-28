@@ -1106,6 +1106,85 @@ async fn a_plan_wider_than_the_radio_steps_window_by_window_and_times_each_round
     engine.remove_device_set(ds).unwrap();
 }
 
+fn window_low(engine: &Engine, ds: u32) -> Option<f64> {
+    let inner = engine.lock();
+    let edges = inner.device_sets.get(&ds)?.scan_edges();
+    edges.first().map(|edge| edge.settings.frequency_hz)
+}
+
+#[tokio::test]
+async fn a_call_leaves_the_rest_of_its_window_read_where_the_radio_is() {
+    let mut registry = DeviceRegistry::new();
+    registry.register(50, Box::new(SignalDriver));
+    let engine = Engine::with_registry(registry, None);
+    let ds = engine.create_device_set("rtlsdr:signal").unwrap();
+    let ch = nfm_decoder(&engine, ds, TEST_CENTER_HZ);
+    engine
+        .start_scan(
+            ds,
+            sdrmm_wire::ScanSettings {
+                ranges: vec![sdrmm_wire::ScanRange {
+                    start_hz: TEST_CENTER_HZ,
+                    stop_hz: TEST_CENTER_HZ + 500_000.0,
+                    step_hz: 25_000.0,
+                }],
+                resume_ms: 60_000,
+                hardware_sweep: false,
+                ..sdrmm_wire::ScanSettings::for_channel(ch)
+            },
+        )
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let scanner = engine.snapshot().device_sets[0]
+            .scanners
+            .first()
+            .cloned()
+            .expect("scan listed");
+        assert_eq!(scanner.error, None, "scan failed");
+        if scanner.state == ScanState::Holding {
+            break;
+        }
+        assert!(Instant::now() < deadline, "scan never found the carrier");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        window_low(&engine, ds),
+        Some(TEST_CENTER_HZ),
+        "the carrier sits inside the first window"
+    );
+    engine.skip_scan(ds, ch).unwrap();
+
+    let mut opened = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(low) = window_low(&engine, ds)
+            && opened.last() != Some(&low)
+        {
+            opened.push(low);
+        }
+        let scanner = engine.snapshot().device_sets[0]
+            .scanners
+            .first()
+            .cloned()
+            .expect("scan listed");
+        assert_eq!(scanner.error, None, "scan failed");
+        if scanner.sweeps >= 1 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the round never finished");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(opened.first(), Some(&TEST_CENTER_HZ), "{opened:?}");
+    assert!(
+        !opened.contains(&(SIGNAL_HZ + 25_000.0)),
+        "a window opened right behind the call: {opened:?}"
+    );
+    engine.stop_scan(ds, ch).unwrap();
+    engine.remove_device_set(ds).unwrap();
+}
+
 #[tokio::test]
 async fn stopping_mid_sweep_hands_the_radio_back() {
     let engine = virtual_engine();
