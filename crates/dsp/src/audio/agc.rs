@@ -1,17 +1,30 @@
 use crate::filter::iir::one_pole_coeff;
 
-const ENV_TAU_MIN_S: f64 = 4e-4;
-const ENV_TAU_MAX_S: f64 = 8e-3;
-/// How many times faster the level detector settles than the quicker of attack and release.
-const ENV_SPEEDUP: f64 = 4.0;
+/// How long the level detector averages over. A low voice carries a pitch period of about ten
+/// milliseconds, so a detector quicker than that follows the waveform itself and the gain bends
+/// every glottal pulse out of shape instead of following the talker.
+const ENV_TAU_S: f64 = 1.2e-2;
+
+/// How far under the target a level may fall before there is nothing left to level. Below it the
+/// gain holds: the quiet between two words is the noise the receiver always carries, and lifting
+/// it only swells the hiss and slams the next word shut.
+const QUIET_RATIO: f32 = 0.01;
+
+/// How long the level a word was spoken at stands after the word. A talker pauses for a breath,
+/// not for a quieter voice, so the gain that suited the last syllable is the gain the next one
+/// wants.
+const LEVEL_FALL_S: f64 = 0.25;
 
 #[derive(Clone, Debug)]
 pub struct Agc {
     target: f32,
+    floor: f32,
     max_gain: f32,
     gain: f32,
     env: f32,
+    level: f32,
     env_coeff: f32,
+    fall_coeff: f32,
     attack_coeff: f32,
     release_coeff: f32,
 }
@@ -23,14 +36,15 @@ impl Agc {
             rate > 0.0 && target_rms > 0.0 && attack_s > 0.0 && release_s > 0.0 && max_gain > 0.0,
             "agc parameters must be positive"
         );
-        let env_tau =
-            f64::from(attack_s.min(release_s)).clamp(ENV_TAU_MIN_S, ENV_TAU_MAX_S) / ENV_SPEEDUP;
         Self {
             target: target_rms,
+            floor: target_rms * QUIET_RATIO,
             max_gain,
             gain: 1.0,
             env: 0.0,
-            env_coeff: one_pole_coeff(rate, env_tau),
+            level: 0.0,
+            env_coeff: one_pole_coeff(rate, ENV_TAU_S),
+            fall_coeff: one_pole_coeff(rate, LEVEL_FALL_S),
             attack_coeff: one_pole_coeff(rate, f64::from(attack_s)),
             release_coeff: one_pole_coeff(rate, f64::from(release_s)),
         }
@@ -45,6 +59,9 @@ impl Agc {
         if !self.env.is_finite() {
             self.env = 0.0;
         }
+        if !self.level.is_finite() {
+            self.level = 0.0;
+        }
         if !self.gain.is_finite() {
             self.gain = 1.0;
         }
@@ -53,18 +70,17 @@ impl Agc {
                 *s = 0.0;
             }
             self.env += self.env_coeff * (*s * *s - self.env);
-            let rms = self.env.max(0.0).sqrt();
-            let desired = if rms > f32::MIN_POSITIVE {
-                (self.target / rms).min(self.max_gain)
-            } else {
-                self.max_gain
-            };
-            let coeff = if desired < self.gain {
-                self.attack_coeff
-            } else {
-                self.release_coeff
-            };
-            self.gain += coeff * (desired - self.gain);
+            let heard = self.env.max(0.0).sqrt();
+            self.level = heard.max(self.level + self.fall_coeff * (heard - self.level));
+            if heard > self.floor {
+                let desired = (self.target / self.level.max(self.floor)).min(self.max_gain);
+                let coeff = if desired < self.gain {
+                    self.attack_coeff
+                } else {
+                    self.release_coeff
+                };
+                self.gain += coeff * (desired - self.gain);
+            }
             *s *= self.gain;
         }
     }
@@ -153,16 +169,37 @@ mod tests {
     }
 
     #[test]
-    fn silence_stays_silent_and_gain_clamps() {
+    fn silence_stays_silent_and_the_gain_holds() {
         let mut agc = agc();
-        let mut x = vec![0.0f32; 20_000];
-        agc.process(&mut x);
-        assert!(x.iter().all(|v| *v == 0.0), "silence must stay silent");
-        assert!(agc.gain().is_finite());
+        let mut loud = tone(0.5, 24_000);
+        agc.process(&mut loud);
+        let settled = agc.gain();
+
+        let mut quiet = vec![0.0f32; 48_000];
+        agc.process(&mut quiet);
+
+        assert!(quiet.iter().all(|v| *v == 0.0), "silence must stay silent");
+        let drift = (agc.gain() / settled).max(settled / agc.gain());
         assert!(
-            (0.99 * MAX_GAIN..=MAX_GAIN).contains(&agc.gain()),
-            "gain {} not clamped at max",
+            drift < 1.5,
+            "gain went from {settled} to {} with nothing to hear",
             agc.gain()
+        );
+    }
+
+    #[test]
+    fn the_hiss_between_two_words_is_never_brought_up_to_the_target() {
+        let mut agc = agc();
+        let mut speech = tone(0.3, 24_000);
+        agc.process(&mut speech);
+
+        let mut hiss = tone(0.001, 48_000);
+        agc.process(&mut hiss);
+
+        let lifted = rms_r(&hiss[24_000..]);
+        assert!(
+            lifted < TARGET / 10.0,
+            "the quiet between two words was lifted to {lifted}"
         );
     }
 }
