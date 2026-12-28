@@ -143,6 +143,10 @@ pub struct AudioLimits {
     pub notch_freq_seed_hz: f64,
     pub notch_width_seed_hz: f64,
     pub denoise_strength_seed: f32,
+    pub compressor_threshold_db: Bounds<f32>,
+    pub compressor_threshold_seed_db: f32,
+    pub compressor_ratio: Bounds<f32>,
+    pub compressor_ratio_seed: f32,
     pub filter_low_seed_hz: f64,
     pub filter_high_seed_hz: f64,
     pub peak_gain_db: Bounds<f64>,
@@ -180,6 +184,16 @@ pub const AUDIO_LIMITS: AudioLimits = AudioLimits {
     notch_freq_seed_hz: crate::audio::DEFAULT_NOTCH_FREQ_HZ,
     notch_width_seed_hz: crate::audio::DEFAULT_NOTCH_WIDTH_HZ,
     denoise_strength_seed: crate::audio::DEFAULT_DENOISE_STRENGTH,
+    compressor_threshold_db: Bounds::new(
+        crate::audio::MIN_COMPRESSOR_THRESHOLD_DB,
+        crate::audio::MAX_COMPRESSOR_THRESHOLD_DB,
+    ),
+    compressor_threshold_seed_db: crate::audio::DEFAULT_COMPRESSOR_THRESHOLD_DB,
+    compressor_ratio: Bounds::new(
+        crate::audio::MIN_COMPRESSOR_RATIO,
+        crate::audio::MAX_COMPRESSOR_RATIO,
+    ),
+    compressor_ratio_seed: crate::audio::DEFAULT_COMPRESSOR_RATIO,
     filter_low_seed_hz: crate::audio::DEFAULT_FILTER_LOW_HZ,
     filter_high_seed_hz: crate::audio::DEFAULT_FILTER_HIGH_HZ,
     peak_gain_db: Bounds::new(

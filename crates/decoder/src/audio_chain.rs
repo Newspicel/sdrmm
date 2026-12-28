@@ -1,15 +1,16 @@
-//! The listening chain after a decoder: AGC, filters, notches, click removal and denoising.
+//! The listening chain after a decoder: click removal, filters, notches, denoising, the
+//! compressor and the AGC, in that order, and a limiter that keeps what leaves in range.
 
 use sdrmm_dsp::{
-    Agc, AutoNotch, ClickRemover, SpectralDenoiser, Svf, SvfShape,
+    Agc, AutoNotch, ClickRemover, Compressor, Limiter, SpectralDenoiser, Svf, SvfShape,
     audio::noise::{NeuralDenoiseError, NeuralDenoiser},
     math::neural::Net,
 };
 use std::sync::Arc;
 
 use sdrmm_wire::{
-    AudioProcessing, ChannelParams, DenoiseMode, DenoiseModel, DenoiseSettings, NotchSettings,
-    PeakSettings,
+    AudioProcessing, ChannelParams, CompressorSettings, DenoiseMode, DenoiseModel, DenoiseSettings,
+    NotchSettings, PeakSettings,
 };
 
 use crate::AUDIO_RATE;
@@ -24,6 +25,15 @@ pub trait DenoiseNets: Send + Sync {
 
 const AGC_TARGET_RMS: f32 = 0.25;
 const AGC_MAX_GAIN: f32 = 100.0;
+/// The loudest sample the chain hands back, a hair under full scale: a peak filter, a
+/// compressor and an AGC all give gain, and what they lift still has to fit in a sample.
+const CEILING: f32 = 0.97;
+/// How far ahead the limiter sees a peak coming, so it takes the gain down over that time
+/// instead of cutting the top off the peak.
+const LOOKAHEAD_S: f64 = 2e-3;
+/// How long the limiter holds the gain it took, so one loud word is not followed by a pumping
+/// quiet one.
+const LIMITER_RELEASE_S: f64 = 100e-3;
 const BUTTERWORTH_Q: [f64; 2] = [0.541_196_1, 1.306_562_9];
 
 pub use sdrmm_wire::ClickProfile;
@@ -219,7 +229,9 @@ struct Plane {
     peak: Option<Svf>,
     auto_notch: Option<AutoNotch>,
     denoise: Option<Denoiser>,
+    compressor: Option<Compressor>,
     agc: Option<Agc>,
+    limiter: Option<Limiter<f32>>,
 }
 
 impl Plane {
@@ -270,6 +282,7 @@ impl Plane {
         }
 
         let denoised = self.configure_denoise(settings.denoise, nets);
+        self.configure_compressor(settings.compressor);
 
         match settings.agc.time_constants_s() {
             Some((attack_s, release_s)) if agc_changed || self.agc.is_none() => {
@@ -284,6 +297,13 @@ impl Plane {
             Some(_) => {}
             None => self.agc = None,
         }
+        match (&mut self.limiter, lifts(settings)) {
+            (Some(_), true) => {}
+            (slot, true) => {
+                *slot = Some(Limiter::new(rate, CEILING, LOOKAHEAD_S, LIMITER_RELEASE_S));
+            }
+            (slot, false) => *slot = None,
+        }
         denoised
     }
 
@@ -297,6 +317,20 @@ impl Plane {
         match &mut self.peak {
             Some(section) => section.retune(shape, rate, freq_hz, q),
             slot => *slot = Some(Svf::new(shape, rate, freq_hz, q)),
+        }
+    }
+
+    fn configure_compressor(&mut self, settings: CompressorSettings) {
+        match (&mut self.compressor, settings.enabled) {
+            (Some(compressor), true) => compressor.set_curve(settings.threshold_db, settings.ratio),
+            (slot, true) => {
+                *slot = Some(Compressor::new(
+                    f64::from(AUDIO_RATE),
+                    settings.threshold_db,
+                    settings.ratio,
+                ));
+            }
+            (slot, false) => *slot = None,
         }
     }
 
@@ -325,6 +359,7 @@ impl Plane {
     fn tail(&self) -> usize {
         self.clicks.as_ref().map_or(0, ClickRemover::latency)
             + self.denoise.as_ref().map_or(0, Denoiser::tail)
+            + self.limiter.as_ref().map_or(0, Limiter::delay)
     }
 
     fn reset(&mut self) {
@@ -342,6 +377,12 @@ impl Plane {
         }
         if let Some(denoise) = &mut self.denoise {
             denoise.reset();
+        }
+        if let Some(compressor) = &mut self.compressor {
+            compressor.reset();
+        }
+        if let Some(limiter) = &mut self.limiter {
+            limiter.reset();
         }
     }
 
@@ -361,11 +402,23 @@ impl Plane {
         if let Some(denoise) = &mut self.denoise {
             denoise.process(pcm)?;
         }
+        if let Some(compressor) = &mut self.compressor {
+            compressor.process(pcm);
+        }
         if let Some(agc) = &mut self.agc {
             agc.process(pcm);
         }
+        if let Some(limiter) = &mut self.limiter {
+            limiter.process(pcm);
+        }
         Ok(())
     }
+}
+
+/// Whether a chain can hand back more than it was given: a peak filter and an AGC both give
+/// gain, where every other stage only ever takes away.
+fn lifts(settings: &AudioProcessing) -> bool {
+    settings.peak.enabled || settings.agc.time_constants_s().is_some()
 }
 
 /// A section's shape, centre and Q.

@@ -93,12 +93,12 @@ pub use array::{
 };
 pub use audio::{
     AudioAgcMode, AudioFilterSettings, AudioFrom, AudioProcessing, AudioRoute,
-    ClickRemovalSettings, DENOISE_MODELS_PREFIX, DENOISE_MODELS_URL, DenoiseMode, DenoiseModel,
-    DenoiseModelStatus, DenoiseModelsResponse, DenoiseSettings, MAX_AUDIO_NOTCHES,
-    MAX_AUDIO_TONE_HZ, MAX_BLANKER_THRESHOLD, MAX_CLICK_THRESHOLD, MAX_NOTCH_WIDTH_HZ,
-    MAX_PEAK_GAIN_DB, MIN_AUDIO_TONE_HZ, MIN_BLANKER_THRESHOLD, MIN_CLICK_THRESHOLD,
-    MIN_NOTCH_WIDTH_HZ, MIN_PEAK_GAIN_DB, ModelArtifact, ModelState, NoiseBlankerSettings,
-    NotchSettings, PeakSettings, ServerOutputsResponse,
+    ClickRemovalSettings, CompressorSettings, DENOISE_MODELS_PREFIX, DENOISE_MODELS_URL,
+    DenoiseMode, DenoiseModel, DenoiseModelStatus, DenoiseModelsResponse, DenoiseSettings,
+    MAX_AUDIO_NOTCHES, MAX_AUDIO_TONE_HZ, MAX_BLANKER_THRESHOLD, MAX_CLICK_THRESHOLD,
+    MAX_NOTCH_WIDTH_HZ, MAX_PEAK_GAIN_DB, MIN_AUDIO_TONE_HZ, MIN_BLANKER_THRESHOLD,
+    MIN_CLICK_THRESHOLD, MIN_NOTCH_WIDTH_HZ, MIN_PEAK_GAIN_DB, ModelArtifact, ModelState,
+    NoiseBlankerSettings, NotchSettings, PeakSettings, ServerOutputsResponse,
 };
 pub use audio_file::{AUDIO_FILE_SUFFIX, AudioFileNode, AudioFileStatus, audio_file_valid};
 pub use bandplan::{

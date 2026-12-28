@@ -90,6 +90,7 @@ export function AudioControls({
       />
       <DeclickChip audio={audio} edit={edit} />
       <DenoiseChip audio={audio} edit={edit} />
+      <CompressorChip audio={audio} edit={edit} />
       <ToggleChip
         label="Auto notch"
         title="Finds and removes steady carriers"
@@ -228,6 +229,66 @@ function DenoiseChip({ audio, edit }: { audio: AudioProcessing; edit: Edit }) {
                   <span className="text-ink-faint">%</span>
                 </>
               }
+            />
+          </ChipField>
+        </>
+      )}
+    </SettingChip>
+  );
+}
+
+function CompressorChip({ audio, edit }: { audio: AudioProcessing; edit: Edit }) {
+  const compressor = audio.compressor ?? {};
+  const enabled = compressor.enabled ?? false;
+  const thresholdDb = compressor.threshold_db ?? AUDIO_DEFAULTS.compressorThresholdDb;
+  const ratio = compressor.ratio ?? AUDIO_DEFAULTS.compressorRatio;
+  const slider = useDebouncedCommit((next: number) =>
+    edit({ compressor: { ...compressor, threshold_db: next } }),
+  );
+  const shown = slider.pending ?? thresholdDb;
+  return (
+    <SettingChip
+      label="Compressor"
+      value={enabled ? `${ratio.toFixed(1)}:1` : "off"}
+      quiet={!enabled}
+      title="Holds the loud parts of a talker back"
+    >
+      {() => (
+        <>
+          <ChipField label="Compressor">
+            <YesNo
+              label="Compressor"
+              on={enabled}
+              onChange={(next) => edit({ compressor: { ...compressor, enabled: next } })}
+            />
+          </ChipField>
+          <ChipField label="Threshold">
+            <SliderField
+              label="Compressor threshold"
+              disabled={!enabled}
+              min={AUDIO_LIMITS.compressorThresholdDb.min}
+              max={AUDIO_LIMITS.compressorThresholdDb.max}
+              step={1}
+              value={shown}
+              onChange={slider.change}
+              readout={
+                <>
+                  {Math.round(shown)}
+                  <span className="text-ink-faint">dB</span>
+                </>
+              }
+            />
+          </ChipField>
+          <ChipField label="Ratio">
+            <NumberField
+              label="Compressor ratio"
+              value={ratio}
+              min={AUDIO_LIMITS.compressorRatio.min}
+              max={AUDIO_LIMITS.compressorRatio.max}
+              step={0.5}
+              disabled={!enabled}
+              className="w-16"
+              onCommit={(next) => edit({ compressor: { ...compressor, ratio: next } })}
             />
           </ChipField>
         </>

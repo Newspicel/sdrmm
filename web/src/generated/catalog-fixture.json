@@ -3984,6 +3984,11 @@
               "model": "dpdfnet2_8khz",
               "strength": 0.5
             },
+            "compressor": {
+              "enabled": false,
+              "threshold_db": -24.0,
+              "ratio": 3.0
+            },
             "agc": "off"
           }
         }

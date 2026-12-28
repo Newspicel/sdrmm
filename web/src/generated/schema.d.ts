@@ -2694,6 +2694,11 @@ export interface components {
              *         "enabled": false,
              *         "threshold": 6
              *       },
+             *       "compressor": {
+             *         "enabled": false,
+             *         "ratio": 3,
+             *         "threshold_db": -24
+             *       },
              *       "denoise": {
              *         "enabled": false,
              *         "mode": "spectral",
@@ -2754,6 +2759,7 @@ export interface components {
             agc?: components["schemas"]["AudioAgcMode"];
             auto_notch?: boolean;
             click_removal?: components["schemas"]["ClickRemovalSettings"];
+            compressor?: components["schemas"]["CompressorSettings"];
             denoise?: components["schemas"]["DenoiseSettings"];
             filter?: components["schemas"]["AudioFilterSettings"];
             notches?: components["schemas"]["NotchSettings"][];
@@ -3503,6 +3509,23 @@ export interface components {
         Coherence: "none" | "time_sync" | "phase_coherent";
         /** @enum {string} */
         ComponentSource: "rust" | "web" | "native";
+        /**
+         * @description Brings the peaks of a talker down so the whole of what they say carries, instead of the
+         *     loudest word alone.
+         */
+        CompressorSettings: {
+            enabled?: boolean;
+            /**
+             * Format: float
+             * @description How much of what rises over the threshold is kept: 4 lets a quarter of it through.
+             */
+            ratio?: number;
+            /**
+             * Format: float
+             * @description The level the ratio starts working above.
+             */
+            threshold_db?: number;
+        };
         /**
          * @description Shows a field only while another field holds one of these values; with none listed, while
          *     that field is set at all.
@@ -9049,6 +9072,11 @@ export interface components {
              *       "click_removal": {
              *         "enabled": false,
              *         "threshold": 6
+             *       },
+             *       "compressor": {
+             *         "enabled": false,
+             *         "ratio": 3,
+             *         "threshold_db": -24
              *       },
              *       "denoise": {
              *         "enabled": false,

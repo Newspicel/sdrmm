@@ -78,6 +78,10 @@ fn every_stage_returns_exactly_what_it_was_given() {
             strength: 0.8,
             ..DenoiseSettings::default()
         },
+        compressor: CompressorSettings {
+            enabled: true,
+            ..CompressorSettings::default()
+        },
         agc: AudioAgcMode::Medium,
     };
     let input = tone(1_000.0, 0.3, 48_000);
@@ -173,6 +177,25 @@ fn the_auto_notch_finds_a_carrier_nobody_pointed_at_it() {
 }
 
 #[test]
+fn a_lifted_signal_leaves_the_chain_inside_full_scale() {
+    let settings = AudioProcessing {
+        peak: PeakSettings {
+            enabled: true,
+            freq_hz: 1_000.0,
+            gain_db: 12.0,
+            width_hz: 200.0,
+        },
+        ..AudioProcessing::default()
+    };
+    let output = run(&mut chain(&settings), &tone(1_000.0, 0.5, 48_000));
+    let loudest = output.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
+    assert!(
+        (0.9..=1.0).contains(&loudest),
+        "left the chain at {loudest}"
+    );
+}
+
+#[test]
 fn the_agc_lifts_a_quiet_signal_to_its_target() {
     let settings = AudioProcessing {
         agc: AudioAgcMode::Fast,
@@ -181,6 +204,31 @@ fn the_agc_lifts_a_quiet_signal_to_its_target() {
     let output = run(&mut chain(&settings), &tone(1_000.0, 0.01, 96_000));
     let level = rms(&output[72_000..]);
     assert!((0.2..0.3).contains(&level), "levelled to {level}");
+}
+
+#[test]
+fn the_compressor_brings_a_loud_talker_closer_to_a_quiet_one() {
+    let settings = AudioProcessing {
+        compressor: CompressorSettings {
+            enabled: true,
+            threshold_db: -30.0,
+            ratio: 4.0,
+        },
+        ..AudioProcessing::default()
+    };
+    let quiet = run(&mut chain(&settings), &tone(1_000.0, 0.02, 48_000));
+    let loud = run(&mut chain(&settings), &tone(1_000.0, 0.5, 48_000));
+
+    let apart = rms(&loud[24_000..]) / rms(&quiet[24_000..]);
+    assert!(
+        apart < 25.0 / 4.0,
+        "two talkers 25x apart came out {apart}x apart"
+    );
+    let left_alone = rms(&quiet[24_000..]) / rms(&tone(1_000.0, 0.02, 24_000));
+    assert!(
+        (0.95..1.05).contains(&left_alone),
+        "the quiet talker was changed by {left_alone}x"
+    );
 }
 
 #[test]

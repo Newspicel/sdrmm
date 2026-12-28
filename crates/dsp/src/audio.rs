@@ -1,6 +1,7 @@
 pub mod agc;
 pub mod clip;
 pub mod compander;
+pub mod compressor;
 pub mod downmix;
 pub mod limiter;
 pub mod mix;

@@ -168,6 +168,16 @@
     "notch_freq_seed_hz": 1000.0,
     "notch_width_seed_hz": 100.0,
     "denoise_strength_seed": 0.5,
+    "compressor_threshold_db": {
+      "min": -60.0,
+      "max": 0.0
+    },
+    "compressor_threshold_seed_db": -24.0,
+    "compressor_ratio": {
+      "min": 1.0,
+      "max": 20.0
+    },
+    "compressor_ratio_seed": 3.0,
     "filter_low_seed_hz": 300.0,
     "filter_high_seed_hz": 3000.0,
     "peak_gain_db": {

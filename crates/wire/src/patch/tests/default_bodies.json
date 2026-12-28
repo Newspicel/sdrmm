@@ -390,6 +390,11 @@
           "enabled": false,
           "threshold": 6.0
         },
+        "compressor": {
+          "enabled": false,
+          "ratio": 3.0,
+          "threshold_db": -24.0
+        },
         "denoise": {
           "enabled": false,
           "mode": "spectral",

@@ -9103,6 +9103,11 @@
                 "enabled": false,
                 "threshold": 6.0
               },
+              "compressor": {
+                "enabled": false,
+                "ratio": 3.0,
+                "threshold_db": -24.0
+              },
               "denoise": {
                 "enabled": false,
                 "mode": "spectral",
@@ -9209,6 +9214,9 @@
           },
           "click_removal": {
             "$ref": "#/components/schemas/ClickRemovalSettings"
+          },
+          "compressor": {
+            "$ref": "#/components/schemas/CompressorSettings"
           },
           "denoise": {
             "$ref": "#/components/schemas/DenoiseSettings"
@@ -11817,6 +11825,25 @@
           "web",
           "native"
         ]
+      },
+      "CompressorSettings": {
+        "type": "object",
+        "description": "Brings the peaks of a talker down so the whole of what they say carries, instead of the\nloudest word alone.",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "ratio": {
+            "type": "number",
+            "format": "float",
+            "description": "How much of what rises over the threshold is kept: 4 lets a quarter of it through."
+          },
+          "threshold_db": {
+            "type": "number",
+            "format": "float",
+            "description": "The level the ratio starts working above."
+          }
+        }
       },
       "Condition": {
         "type": "object",
@@ -31860,6 +31887,11 @@
               "click_removal": {
                 "enabled": false,
                 "threshold": 6.0
+              },
+              "compressor": {
+                "enabled": false,
+                "ratio": 3.0,
+                "threshold_db": -24.0
               },
               "denoise": {
                 "enabled": false,

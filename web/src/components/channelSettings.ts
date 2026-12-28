@@ -191,6 +191,8 @@ export const AUDIO_DEFAULTS = {
   clickThreshold: AUDIO.click_threshold_seed,
   squelchAutoMarginDb: AUDIO.squelch_auto_margin_seed_db,
   denoiseStrength: AUDIO.denoise_strength_seed,
+  compressorThresholdDb: AUDIO.compressor_threshold_seed_db,
+  compressorRatio: AUDIO.compressor_ratio_seed,
   filterLowHz: AUDIO.filter_low_seed_hz,
   filterHighHz: AUDIO.filter_high_seed_hz,
   notchFreqHz: AUDIO.notch_freq_seed_hz,
@@ -205,6 +207,8 @@ export const AUDIO_LIMITS = {
   blankerThreshold: AUDIO.blanker_threshold,
   clickThreshold: AUDIO.click_threshold,
   squelchAutoMarginDb: AUDIO.squelch_auto_margin_db,
+  compressorThresholdDb: AUDIO.compressor_threshold_db,
+  compressorRatio: AUDIO.compressor_ratio,
   toneHz: AUDIO.tone_hz,
   notchWidthHz: AUDIO.notch_width_hz,
   peakGainDb: AUDIO.peak_gain_db,
@@ -250,6 +254,7 @@ export function audioChainActive(audio: AudioProcessing | undefined): boolean {
     (audio.peak?.enabled ?? false) ||
     (audio.auto_notch ?? false) ||
     (audio.denoise?.enabled ?? false) ||
+    (audio.compressor?.enabled ?? false) ||
     (audio.agc ?? "off") !== "off"
   );
 }

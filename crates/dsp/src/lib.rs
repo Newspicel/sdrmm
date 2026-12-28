@@ -15,6 +15,7 @@ mod testutil;
 
 pub use audio::agc::Agc;
 pub use audio::compander::Compander;
+pub use audio::compressor::Compressor;
 pub use audio::limiter::{Limiter, Peak};
 pub use audio::noise::{AutoNotch, ClickRemover, NoiseBlanker, SpectralDenoiser};
 pub use audio::squelch::Squelch;

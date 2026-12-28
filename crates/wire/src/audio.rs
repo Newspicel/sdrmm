@@ -23,6 +23,12 @@ pub const DEFAULT_FILTER_LOW_HZ: f64 = 300.0;
 pub const DEFAULT_FILTER_HIGH_HZ: f64 = 3_000.0;
 pub const DEFAULT_NOTCH_WIDTH_HZ: f64 = 100.0;
 pub const DEFAULT_NOTCH_FREQ_HZ: f64 = 1_000.0;
+pub const MIN_COMPRESSOR_THRESHOLD_DB: f32 = -60.0;
+pub const MAX_COMPRESSOR_THRESHOLD_DB: f32 = 0.0;
+pub const MIN_COMPRESSOR_RATIO: f32 = 1.0;
+pub const MAX_COMPRESSOR_RATIO: f32 = 20.0;
+pub const DEFAULT_COMPRESSOR_THRESHOLD_DB: f32 = -24.0;
+pub const DEFAULT_COMPRESSOR_RATIO: f32 = 3.0;
 pub const MIN_PEAK_GAIN_DB: f64 = 1.0;
 pub const MAX_PEAK_GAIN_DB: f64 = 24.0;
 pub const DEFAULT_PEAK_FREQ_HZ: f64 = 700.0;
@@ -55,6 +61,14 @@ const fn default_notch_width_hz() -> f64 {
 
 const fn default_notch_freq_hz() -> f64 {
     DEFAULT_NOTCH_FREQ_HZ
+}
+
+const fn default_compressor_threshold_db() -> f32 {
+    DEFAULT_COMPRESSOR_THRESHOLD_DB
+}
+
+const fn default_compressor_ratio() -> f32 {
+    DEFAULT_COMPRESSOR_RATIO
 }
 
 const fn default_peak_freq_hz() -> f64 {
@@ -259,6 +273,53 @@ impl Default for NotchSettings {
     }
 }
 
+/// Brings the peaks of a talker down so the whole of what they say carries, instead of the
+/// loudest word alone.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct CompressorSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    /// The level the ratio starts working above.
+    #[serde(default = "default_compressor_threshold_db")]
+    pub threshold_db: f32,
+    /// How much of what rises over the threshold is kept: 4 lets a quarter of it through.
+    #[serde(default = "default_compressor_ratio")]
+    pub ratio: f32,
+}
+
+impl Default for CompressorSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            threshold_db: default_compressor_threshold_db(),
+            ratio: default_compressor_ratio(),
+        }
+    }
+}
+
+impl CompressorSettings {
+    fn validate(&self) -> Result<(), String> {
+        if !self.threshold_db.is_finite()
+            || !(MIN_COMPRESSOR_THRESHOLD_DB..=MAX_COMPRESSOR_THRESHOLD_DB)
+                .contains(&self.threshold_db)
+        {
+            return Err(format!(
+                "compressor threshold must be in {MIN_COMPRESSOR_THRESHOLD_DB}..={MAX_COMPRESSOR_THRESHOLD_DB} dB, got {}",
+                self.threshold_db
+            ));
+        }
+        if !self.ratio.is_finite()
+            || !(MIN_COMPRESSOR_RATIO..=MAX_COMPRESSOR_RATIO).contains(&self.ratio)
+        {
+            return Err(format!(
+                "compressor ratio must be in {MIN_COMPRESSOR_RATIO}..={MAX_COMPRESSOR_RATIO}, got {}",
+                self.ratio
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// A bell that lifts one tone, a CW note or a data carrier, out of the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct PeakSettings {
@@ -356,6 +417,8 @@ pub struct AudioProcessing {
     #[serde(default)]
     pub denoise: DenoiseSettings,
     #[serde(default)]
+    pub compressor: CompressorSettings,
+    #[serde(default)]
     pub agc: AudioAgcMode,
 }
 
@@ -373,6 +436,7 @@ impl AudioProcessing {
             || self.peak.enabled
             || self.auto_notch
             || self.denoise.enabled
+            || self.compressor.enabled
             || self.agc != AudioAgcMode::Off
     }
 
@@ -409,6 +473,7 @@ impl AudioProcessing {
             check_tone_hz("notch frequency", notch.freq_hz)?;
             check_width_hz("notch width", notch.width_hz)?;
         }
+        self.compressor.validate()?;
         self.peak.validate()
     }
 }

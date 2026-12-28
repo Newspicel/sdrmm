@@ -40,7 +40,10 @@ Every node with an `audio` output (decoder, trunk, microphone, audio file, voice
 | Peak | Boosts one tone up to +24 dB (useful for CW) |
 | Auto notch | Tracks and cancels steady tones |
 | Denoise | **Spectral** (lightweight, up to 20 dB) or **DPDFNet** (8 kHz neural speech model downloaded on demand: `2` light, `8` strong; off for music/CW/data) |
+| Compressor | Evens one talker out: holds back what rises over the threshold, by the ratio |
 | AGC | Slow / Med / Fast volume leveling (AM/SSB level themselves) |
+
+A chain that gives gain (Peak, AGC) ends in a limiter, so what leaves it still fits in a sample. A kept call clip passes the chain of the node that keeps it, so clip and transcript carry what the operator hears.
 
 ## Speaker output
 
