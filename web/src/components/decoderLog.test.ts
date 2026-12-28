@@ -174,6 +174,51 @@ describe("clearedCount", () => {
 });
 
 describe("buildRows", () => {
+  it("counts a line a node repeats instead of listing it again", () => {
+    const rows = buildRows(
+      [],
+      [
+        record({ at: "2026-08-09T12:00:00Z" }),
+        record({ at: "2026-08-09T12:00:01Z" }),
+        record({ at: "2026-08-09T12:00:02Z" }),
+      ],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.repeats).toBe(3);
+    expect(rows[0]?.at).toBe("2026-08-09T12:00:02Z");
+  });
+
+  it("counts a line that comes back between other lines", () => {
+    const rows = buildRows(
+      [],
+      [
+        record({ at: "2026-08-09T12:00:00Z" }),
+        record({ at: "2026-08-09T12:00:01Z", event: ship, view: SHIP_VIEW }),
+        record({ at: "2026-08-09T12:00:02Z" }),
+      ],
+    );
+    expect(rows.map((row) => row.repeats)).toEqual([2, 1]);
+  });
+
+  it("keeps a row of its own for a line that says something else", () => {
+    const rows = buildRows(
+      [],
+      [
+        record({ at: "2026-08-09T12:00:00Z" }),
+        record({ at: "2026-08-09T12:00:01Z", event: ship, view: SHIP_VIEW }),
+      ],
+    );
+    expect(rows.map((row) => row.repeats)).toEqual([1, 1]);
+  });
+
+  it("starts a row again once the repeat window has passed", () => {
+    const rows = buildRows(
+      [],
+      [record({ at: "2026-08-09T12:00:00Z" }), record({ at: "2026-08-09T12:10:00Z" })],
+    );
+    expect(rows).toHaveLength(2);
+  });
+
   it("puts live rows above the stored page and marks them", () => {
     const rows = buildRows([entry()], [record()]);
     expect(rows.map((r) => r.live)).toEqual([true, false]);
@@ -182,8 +227,14 @@ describe("buildRows", () => {
 
   it("orders the tail and the stored page as one table", () => {
     const rows = buildRows(
-      [entry({ id: 2, at: "2026-08-09T12:00:04Z" }), entry({ at: "2026-08-09T12:00:00Z" })],
-      [record({ at: "2026-08-09T12:00:05Z" }), record({ at: "2026-08-09T12:00:02Z" })],
+      [
+        entry({ id: 2, at: "2026-08-09T12:00:04Z", summary: "one" }),
+        entry({ at: "2026-08-09T12:00:00Z", summary: "two" }),
+      ],
+      [
+        record({ at: "2026-08-09T12:00:05Z" }),
+        record({ at: "2026-08-09T12:00:02Z", event: ship, view: SHIP_VIEW }),
+      ],
     );
     expect(rows.map((r) => r.at)).toEqual([
       "2026-08-09T12:00:05Z",

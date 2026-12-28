@@ -450,6 +450,7 @@ function LogRows({
         </td>
         <td className={`${TABLE_TEXT} truncate text-ink`} title={row.summary}>
           {row.summary}
+          {row.repeats > 1 && <span className="ml-1 text-ink-dim">{`x${row.repeats}`}</span>}
         </td>
       </tr>
       {open && (

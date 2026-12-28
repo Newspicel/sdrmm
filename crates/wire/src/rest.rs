@@ -458,11 +458,30 @@ pub struct DecoderLogEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub station: Option<String>,
     pub summary: String,
+    /// How many times in a row the same line arrived from the same node, so a site that
+    /// announces itself several times a second keeps one row.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub repeats: u32,
     pub event: DecoderEvent,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<crate::present::Presentation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub callsign: Option<crate::Callsign>,
+}
+
+const fn one() -> u32 {
+    1
+}
+
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde skip_serializing_if takes a reference"
+    )
+)]
+const fn is_one(count: &u32) -> bool {
+    *count == 1
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]

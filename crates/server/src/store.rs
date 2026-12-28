@@ -503,6 +503,10 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX sky_readings_node ON sky_readings (workspace_id, node, id);
     ",
+    "
+    ALTER TABLE decoder_log ADD COLUMN repeats INTEGER NOT NULL DEFAULT 1;
+    CREATE INDEX decoder_log_node ON decoder_log (node, id);
+    ",
 ];
 
 const SERVER_ID_KEY: &str = "server_id";
@@ -892,28 +896,57 @@ impl Store {
             let mut mark = tx.prepare_cached(
                 "INSERT INTO decoder_log_sinks (sink, at, entry) VALUES (?1, ?2, ?3)",
             )?;
+            let mut newest = tx.prepare_cached(
+                "SELECT id, (julianday(?5) - julianday(at)) * 86400.0 FROM decoder_log \
+                 WHERE node IS ?1 AND kind = ?2 AND summary = ?3 AND freq_hz = ?4 \
+                 ORDER BY id DESC LIMIT 1",
+            )?;
+            let mut again = tx.prepare_cached(
+                "UPDATE decoder_log SET at = ?1, event = ?2, repeats = repeats + 1 WHERE id = ?3",
+            )?;
+            let mut unmark = tx.prepare_cached("DELETE FROM decoder_log_sinks WHERE entry = ?1")?;
             for routed in records {
                 let record = &routed.record;
                 let at = normalize_timestamp(&record.at)?;
                 let view = record.event.present();
-                stmt.execute(params![
-                    at,
-                    record.device_set,
-                    record.channel,
-                    routed.workspace,
-                    routed.source,
-                    record.event.kind().as_str(),
-                    record.freq_hz,
-                    view.entity,
-                    view.summary,
-                    serde_json::to_string(&record.event)?,
-                    record
-                        .origin
-                        .as_ref()
-                        .map(serde_json::to_string)
-                        .transpose()?,
-                ])?;
-                let entry = tx.last_insert_rowid();
+                let kind = record.event.kind();
+                let kind = kind.as_str();
+                let event = serde_json::to_string(&record.event)?;
+                let ambient = view.duration_ms.is_none() && view.clip.is_none();
+                let said_again = newest
+                    .query_row(
+                        params![routed.source, kind, view.summary, record.freq_hz, at],
+                        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<f64>>(1)?)),
+                    )
+                    .optional()?
+                    .filter(|(_, age)| {
+                        ambient && age.is_some_and(|age| (0.0..LOG_REPEAT_WINDOW_S).contains(&age))
+                    })
+                    .map(|(id, _)| id);
+                let entry = if let Some(id) = said_again {
+                    again.execute(params![at, event, id])?;
+                    unmark.execute(params![id])?;
+                    id
+                } else {
+                    stmt.execute(params![
+                        at,
+                        record.device_set,
+                        record.channel,
+                        routed.workspace,
+                        routed.source,
+                        kind,
+                        record.freq_hz,
+                        view.entity,
+                        view.summary,
+                        event,
+                        record
+                            .origin
+                            .as_ref()
+                            .map(serde_json::to_string)
+                            .transpose()?,
+                    ])?;
+                    tx.last_insert_rowid()
+                };
                 for sink in &record.sinks {
                     mark.execute(params![sink, at, entry])?;
                 }
@@ -2172,6 +2205,10 @@ fn name_taken(err: rusqlite::Error, name: &str) -> StoreError {
     }
 }
 
+/// Seconds within which the same line from the same node folds into the row above instead of
+/// starting one of its own, so a site that announces itself twice a second keeps the log readable.
+const LOG_REPEAT_WINDOW_S: f64 = 300.0;
+
 struct DecoderLogRow {
     origin: Option<String>,
     id: i64,
@@ -2184,6 +2221,7 @@ struct DecoderLogRow {
     station: Option<String>,
     summary: String,
     event: String,
+    repeats: u32,
 }
 
 /// The Decoder log nodes of the active workspace.
@@ -2202,7 +2240,8 @@ fn decoder_logs(conn: &Connection) -> Result<Vec<String>, StoreError> {
 
 const LOG_COLUMNS: &str = "decoder_log.id, decoder_log.at, decoder_log.device_set, \
      decoder_log.channel, decoder_log.node, decoder_log.kind, decoder_log.freq_hz, \
-     decoder_log.station, decoder_log.summary, decoder_log.event, decoder_log.origin";
+     decoder_log.station, decoder_log.summary, decoder_log.event, decoder_log.origin, \
+     decoder_log.repeats";
 
 fn select_decoder_log(
     conn: &Connection,
@@ -2237,6 +2276,7 @@ fn read_log_entries(
             summary: row.get(8)?,
             event: row.get(9)?,
             origin: row.get(10)?,
+            repeats: row.get(11)?,
         })
     })?;
     let mut entries = Vec::new();
@@ -2257,6 +2297,7 @@ fn read_log_entries(
             freq_hz: row.freq_hz,
             station: row.station,
             summary: row.summary,
+            repeats: row.repeats,
             event: serde_json::from_str(&row.event)?,
             view: None,
             callsign: None,

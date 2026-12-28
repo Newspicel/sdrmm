@@ -48,6 +48,91 @@ fn decoder_log_insert_and_query_newest_first() {
 }
 
 #[test]
+fn a_node_saying_the_same_thing_again_keeps_one_row() {
+    let store = Store::open(None).expect("open");
+    let beacon = |at: &str| bound(1, "trunk:1", record(at, 0, adsb("3C6444", "DLH123")));
+    store
+        .insert_decoder_events(&[
+            beacon("2026-08-09T12:00:00Z"),
+            beacon("2026-08-09T12:00:01Z"),
+            beacon("2026-08-09T12:00:02Z"),
+        ])
+        .expect("insert");
+
+    let (entries, total) = query(&store, &DecoderLogQuery::default());
+    assert_eq!(total, 1);
+    assert_eq!(entries[0].repeats, 3);
+    assert_eq!(entries[0].at, "2026-08-09T12:00:02.000000000Z");
+
+    store
+        .insert_decoder_events(&[bound(
+            1,
+            "trunk:1",
+            record("2026-08-09T12:00:03Z", 0, adsb("4CA2D4", "RYR9AB")),
+        )])
+        .expect("insert");
+    let (entries, total) = query(&store, &DecoderLogQuery::default());
+    assert_eq!(total, 2, "a line that says something else starts a row");
+    assert_eq!(entries[0].repeats, 1);
+}
+
+#[test]
+fn two_calls_that_read_alike_each_keep_a_row() {
+    let store = Store::open(None).expect("open");
+    let call = |at: &str| {
+        let voice: sdrmm_wire::VoiceCall = serde_json::from_value(serde_json::json!({
+            "id": 1, "node": "trunk:1", "started_at": at, "ended_at": at,
+            "duration_ms": 4000, "device_set": 0, "channel": 0, "freq_hz": 467_068_750.0,
+            "mode": "dmr", "encrypted": false, "emergency": false,
+        }))
+        .expect("a call");
+        bound(1, "trunk:1", record(at, 0, DecoderEvent::of(&voice)))
+    };
+    store
+        .insert_decoder_events(&[call("2026-08-09T12:00:00Z"), call("2026-08-09T12:00:10Z")])
+        .expect("insert");
+
+    let (entries, total) = query(&store, &DecoderLogQuery::default());
+    assert_eq!(total, 2);
+    assert_eq!(entries[0].repeats, 1);
+}
+
+#[test]
+fn a_line_that_comes_back_between_others_folds_into_its_own_row() {
+    let store = Store::open(None).expect("open");
+    let beacon = |at: &str| bound(1, "trunk:1", record(at, 0, adsb("3C6444", "DLH123")));
+    let other = |at: &str| bound(1, "trunk:1", record(at, 0, adsb("4CA2D4", "RYR9AB")));
+    store
+        .insert_decoder_events(&[
+            beacon("2026-08-09T12:00:00Z"),
+            other("2026-08-09T12:00:01Z"),
+            beacon("2026-08-09T12:00:02Z"),
+        ])
+        .expect("insert");
+
+    let (entries, total) = query(&store, &DecoderLogQuery::default());
+    assert_eq!(total, 2);
+    assert_eq!(entries[0].summary, "3C6444 · DLH123");
+    assert_eq!(entries[0].repeats, 2);
+}
+
+#[test]
+fn a_line_repeated_after_the_window_starts_a_row() {
+    let store = Store::open(None).expect("open");
+    let beacon = |at: &str| bound(1, "trunk:1", record(at, 0, adsb("3C6444", "DLH123")));
+    store
+        .insert_decoder_events(&[
+            beacon("2026-08-09T12:00:00Z"),
+            beacon("2026-08-09T12:10:00Z"),
+        ])
+        .expect("insert");
+
+    let (entries, total) = query(&store, &DecoderLogQuery::default());
+    assert_eq!(total, 2);
+    assert_eq!(entries[0].repeats, 1);
+}
+
+#[test]
 fn the_log_search_finds_what_a_call_said() {
     let store = Store::open(None).expect("open");
     let call: sdrmm_wire::VoiceCall = serde_json::from_value(serde_json::json!({
@@ -703,7 +788,8 @@ fn a_stored_retired_decoder_event_leaves_the_log() {
              DROP TRIGGER workspace_history_unmark; DROP TRIGGER workspace_state_unmark; \
              ALTER TABLE workspace_history DROP COLUMN upgraded; \
              ALTER TABLE workspace_state DROP COLUMN upgraded; \
-             DROP TABLE sky_readings;",
+             DROP TABLE sky_readings; DROP INDEX decoder_log_node; \
+             ALTER TABLE decoder_log DROP COLUMN repeats;",
         )
         .expect("drop the later tables");
     }
@@ -746,7 +832,8 @@ fn a_stored_broadcast_status_leaves_the_log() {
              DROP TRIGGER workspace_history_unmark; DROP TRIGGER workspace_state_unmark; \
              ALTER TABLE workspace_history DROP COLUMN upgraded; \
              ALTER TABLE workspace_state DROP COLUMN upgraded; \
-             DROP TABLE sky_readings;",
+             DROP TABLE sky_readings; DROP INDEX decoder_log_node; \
+             ALTER TABLE decoder_log DROP COLUMN repeats;",
         )
         .expect("undo the later migrations");
     }

@@ -82,6 +82,11 @@ impl Assembly {
         self.header = (header.blocks > 0).then_some(header);
     }
 
+    /// Whether a header has asked for blocks that have not all arrived.
+    pub(crate) fn assembling(&self) -> bool {
+        self.header.is_some()
+    }
+
     /// Takes one data block; hands back the packet once its last block is in.
     pub(crate) fn block(&mut self, block: &[u8]) -> Option<Packet> {
         let header = self.header.as_ref()?;

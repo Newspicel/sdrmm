@@ -3818,6 +3818,12 @@ export interface components {
             kind: string;
             node?: string | null;
             origin?: components["schemas"]["EventOrigin"] | null;
+            /**
+             * Format: int32
+             * @description How many times in a row the same line arrived from the same node, so a site that
+             *     announces itself several times a second keeps one row.
+             */
+            repeats?: number;
             station?: string | null;
             summary: string;
             view?: components["schemas"]["Presentation"] | null;

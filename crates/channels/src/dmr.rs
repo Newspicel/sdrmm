@@ -698,7 +698,7 @@ impl Decoder {
         if data_type == DT_RATE_THREE_QUARTER_DATA || data_type == DT_RATE_ONE_DATA {
             let (mut frame, payload_errors) = if data_type == DT_RATE_THREE_QUARTER_DATA {
                 let (decoded, errors) = decode_rate_three_quarter(&self.coded)?;
-                (self.block_frame(index, &decoded, "rate 3/4 data"), errors)
+                (self.block_frame(index, &decoded, "rate 3/4 data")?, errors)
             } else {
                 let mut coded = [false; RATE_ONE_CODED_BITS];
                 for (slot, &bit) in coded
@@ -708,7 +708,7 @@ impl Decoder {
                     *slot = bit;
                 }
                 let decoded = decode_rate_one(&coded);
-                (self.block_frame(index, &decoded, "rate 1 data"), 0)
+                (self.block_frame(index, &decoded, "rate 1 data")?, 0)
             };
             frame.slot = slot;
             frame.color_code = Some(colour);
@@ -739,7 +739,7 @@ impl Decoder {
             DT_MBC_HEADER => self.mbc_header(index, &payload, errors)?,
             DT_MBC_CONTINUATION => self.mbc_continuation(index, &payload, errors)?,
             DT_DATA_HEADER => self.data_header(index, &payload, errors)?,
-            DT_RATE_HALF_DATA => self.block_frame(index, &payload, "rate 1/2 data"),
+            DT_RATE_HALF_DATA => self.block_frame(index, &payload, "rate 1/2 data")?,
             DT_UNIFIED_SINGLE_BLOCK_DATA => {
                 let mut frame = self.checked_block(&payload, DATA_HEADER_MASK, errors)?;
                 frame.kind = DvFrameKind::Data;
@@ -932,14 +932,17 @@ impl Decoder {
         Some(frame)
     }
 
-    /// A data block, and the packet it closes where it is the last one its header asked for.
-    fn block_frame(&mut self, index: usize, decoded: &[bool], name: &str) -> DvFrame {
-        let mut frame = data_block(decoded, name);
+    /// The packet a block closes, where it is the last its header asked for. A block on its way
+    /// to one is no news of its own; a block no header announced is reported as it stands.
+    fn block_frame(&mut self, index: usize, decoded: &[bool], name: &str) -> Option<DvFrame> {
         pack_msb_into(decoded, &mut self.bytes);
-        if let Some(packet) = self.slots[index].packet.block(&self.bytes) {
-            packet_frame(&packet, &mut frame);
+        if !self.slots[index].packet.assembling() {
+            return Some(data_block(decoded, name));
         }
-        frame
+        let packet = self.slots[index].packet.block(&self.bytes)?;
+        let mut frame = dv_frame(DvFrameKind::Data);
+        packet_frame(&packet, &mut frame);
+        Some(frame)
     }
 
     fn decode_lc(&mut self, index: usize, lc: &[bool]) -> DvFrame {

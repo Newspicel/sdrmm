@@ -212,6 +212,19 @@ fn a_port_nobody_decodes_is_still_reported() {
 }
 
 #[test]
+fn a_packet_under_way_says_so_until_its_last_block() {
+    let mut assembly = Assembly::default();
+    assert!(!assembly.assembling(), "nothing is under way yet");
+    assembly.start(header(SAP_IP_PACKET_DATA, 3, 20, true));
+    assert!(assembly.assembling());
+    assembly.block(&bytes(REGISTRATION[0]));
+    assert!(assembly.assembling(), "two blocks are still to come");
+    assembly.block(&bytes(REGISTRATION[1]));
+    assembly.block(&bytes(REGISTRATION[2]));
+    assert!(!assembly.assembling(), "the last block closed it");
+}
+
+#[test]
 fn a_header_reads_its_blocks_padding_and_service() {
     let mut payload = [false; 96];
     for (at, width, value) in [(4, 4, 3u64), (8, 4, 4), (12, 4, 4), (65, 7, 3)] {

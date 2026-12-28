@@ -283,8 +283,14 @@ fn write_loop(
             .bytes
             .store(parts.writer.bytes_written(), Ordering::Relaxed);
     }
+    let path = parts.writer.path().to_path_buf();
+    let empty = parts.writer.frames_written() == 0;
     if let Err(e) = parts.writer.finalize() {
         shared.fail(format!("audio recording finalize failed: {e}"));
+        return;
+    }
+    if empty && let Err(e) = std::fs::remove_file(&path) {
+        tracing::warn!(path = %path.display(), %e, "audio recording could not drop its empty take");
     }
 }
 
@@ -459,6 +465,23 @@ mod tests {
         assert_eq!(shared.error(), None);
         let info = read_audio_info(&path).expect("info");
         assert_eq!(info.frames, 960);
+    }
+
+    #[test]
+    fn a_take_that_caught_no_audio_leaves_no_file_behind() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("empty.wav");
+        let writer = AudioWriter::create(&path, RATE, 1).expect("create");
+        let (tap, blocks, shared) = create_tap(48_000.0, true);
+        let mut handle = spawn_writer(writer, blocks, shared.clone()).expect("spawn");
+
+        assert!(tap.push(silence(0, 1, 4_800)));
+        drop(tap);
+        assert!(handle.finish());
+
+        assert_eq!(shared.frames(), 0);
+        assert_eq!(shared.error(), None);
+        assert!(!path.exists(), "the empty take is gone");
     }
 
     #[test]

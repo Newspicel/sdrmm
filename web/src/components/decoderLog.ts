@@ -59,9 +59,19 @@ export interface LogRow {
   freqHz: number;
   source: string;
   live: boolean;
+  /** How many times in a row the same line arrived from this node. */
+  repeats: number;
+  /** Whether the line holds no time of its own, so a repeat of it folds into the row above. */
+  ambient: boolean;
   fields: readonly Field[];
   clip: EventAudio | null;
 }
+
+/**
+ * Five minutes: a line repeating what the one above it said folds into it for this long, so a
+ * site announcing itself twice a second keeps one row.
+ */
+export const REPEAT_WINDOW_MS = 300_000;
 
 export const LOG_COLUMNS = [
   { key: "at", label: "Time", width: 84 },
@@ -239,7 +249,38 @@ export function buildRows(
   }
   rows.push(...stored);
   rows.sort((a, b) => timeMs(b.at) - timeMs(a.at));
-  return rows;
+  return foldRepeats(rows);
+}
+
+function lineOf(row: LogRow): string {
+  return `${row.source}|${row.kind}|${row.freqHz}|${row.summary}`;
+}
+
+/**
+ * Lines a node repeats, as a site's beacons do, keep the newest row and count the rest. A line
+ * that holds time of its own, a call with a length or a clip to play, always keeps its row.
+ */
+export function foldRepeats(rows: readonly LogRow[]): LogRow[] {
+  const folded: LogRow[] = [];
+  const kept = new Map<string, number>();
+  for (const row of rows) {
+    const line = lineOf(row);
+    const at = kept.get(line);
+    const newer = at === undefined ? undefined : folded[at];
+    if (
+      at !== undefined &&
+      newer !== undefined &&
+      row.ambient &&
+      newer.ambient &&
+      timeMs(newer.at) - timeMs(row.at) < REPEAT_WINDOW_MS
+    ) {
+      folded[at] = { ...newer, repeats: newer.repeats + row.repeats };
+      continue;
+    }
+    kept.set(line, folded.length);
+    folded.push(row);
+  }
+  return folded;
 }
 
 function rowOf(
@@ -253,6 +294,7 @@ function rowOf(
   return {
     at,
     kind,
+    ambient: view.duration_ms == null && view.clip == null,
     station: view.entity ?? null,
     callsign,
     summary: view.summary,
@@ -268,6 +310,7 @@ export function storedRow(entry: DecoderLogEntry): LogRow {
   return {
     key: `stored:${entry.id}`,
     live: false,
+    repeats: entry.repeats ?? 1,
     ...rowOf(
       entry.at,
       entry.kind,
@@ -283,6 +326,7 @@ export function liveRow(record: DecodedRecord): LogRow {
   const row: LogRow = {
     key: "",
     live: true,
+    repeats: 1,
     ...rowOf(
       record.at,
       record.event.kind,

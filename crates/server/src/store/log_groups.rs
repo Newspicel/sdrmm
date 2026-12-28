@@ -52,7 +52,8 @@ fn grouped(
     limit: u32,
 ) -> Result<(Vec<DecoderLogGroup>, u64), StoreError> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT COUNT(*), MIN(decoder_log.at), MAX(decoder_log.at), MAX(decoder_log.id), \
+        "SELECT SUM(decoder_log.repeats), MIN(decoder_log.at), MAX(decoder_log.at), \
+         MAX(decoder_log.id), \
          {AIRTIME}, COUNT(*) OVER () FROM {}{} GROUP BY {key} \
          ORDER BY MAX(decoder_log.at) DESC LIMIT ?",
         predicate.from, predicate.clause

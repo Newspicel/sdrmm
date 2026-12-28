@@ -217,6 +217,8 @@ fn a_row_from_before_marks_is_marked_at_startup_and_one_with_refused_edges_on_it
                  DROP TRIGGER workspace_state_unmark;
                  ALTER TABLE workspace_state DROP COLUMN upgraded;
                  DROP TABLE sky_readings;
+                 DROP INDEX decoder_log_node;
+                 ALTER TABLE decoder_log DROP COLUMN repeats;
                  PRAGMA user_version = {marks};"
             ))
             .expect("the schema before marks");

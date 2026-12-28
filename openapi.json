@@ -13109,6 +13109,12 @@
               }
             ]
           },
+          "repeats": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many times in a row the same line arrived from the same node, so a site that\nannounces itself several times a second keeps one row.",
+            "minimum": 0
+          },
           "station": {
             "type": [
               "string",
