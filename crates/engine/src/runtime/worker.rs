@@ -15,6 +15,7 @@ use super::{
     dsp_block_len,
     frontend::Frontend,
     retire::{Reclaimer, Slot},
+    shift::LaneShift,
     subbands::Subbands,
 };
 use crate::{
@@ -48,6 +49,7 @@ pub(super) struct LaneShared {
     pub(super) meta: Arc<ArcSwap<DspMeta>>,
     pub(super) stop: sdrmm_device::Stop,
     pub(super) stalled_us: Arc<AtomicU64>,
+    pub(super) shift: Arc<LaneShift>,
     pub(super) waker: Arc<Waker>,
     pub(super) max_age: Duration,
     pub(super) spectrum_size: usize,
@@ -124,6 +126,7 @@ pub(super) fn dsp_loop(
         meta,
         stop,
         stalled_us,
+        shift,
         max_age,
         spectrum_size,
         ..
@@ -148,6 +151,7 @@ pub(super) fn dsp_loop(
     let mut served = Instant::now();
     let mut frontend = Frontend::new(*meta.load_full());
     let mut subbands = Box::new(Subbands::new(meta.load().sample_rate));
+    let mut shift_hz = 0.0;
 
     while !stop.requested() {
         drain_commands(
@@ -165,7 +169,13 @@ pub(super) fn dsp_loop(
             },
             &mut retirement,
         );
-        let snapshot = *meta.load_full();
+        let mut snapshot = *meta.load_full();
+        let waiting = consumer.front();
+        if let Some(by_hz) = waiting.filter(|by_hz| *by_hz != shift_hz) {
+            shift_hz = by_hz;
+            shift.set(by_hz);
+        }
+        snapshot.center_hz += shift_hz;
         let watch = watching.get();
         let cadence = analyzer.cadence(snapshot.sample_rate, size, watch);
         let tuning = Tuning {
@@ -174,7 +184,7 @@ pub(super) fn dsp_loop(
         };
         frontend.follow(snapshot);
         subbands.prepare(&mut channels, snapshot.center_hz, snapshot.sample_rate);
-        let block_len = dsp_block_len(snapshot.sample_rate);
+        let block_len = waiting.map_or(0, |_| dsp_block_len(snapshot.sample_rate));
         let consumed = consumer.consume_fresh(block_len, *max_age, |raw, total| {
             record_stall(stalled_us, &mut served);
             if next_input.is_some_and(|next| next != total) {

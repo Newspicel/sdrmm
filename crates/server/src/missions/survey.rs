@@ -54,17 +54,8 @@ pub(super) fn survey(scene: &Scene<'_>, node: &str, settings: &SignalMapNode) ->
 }
 
 fn center_of(live: &StateSnapshot, radio: Radio) -> Option<f64> {
-    let set = live
-        .device_sets
+    live.device_sets
         .iter()
-        .find(|set| set.id == radio.device_set)?;
-    set.virtual_lanes
-        .iter()
-        .find(|lane| lane.stream == radio.stream)
-        .map(|lane| lane.center_hz)
-        .or_else(|| {
-            set.settings
-                .for_stream(radio.stream, &set.capabilities.per_stream)
-                .center_hz
-        })
+        .find(|set| set.id == radio.device_set)?
+        .heard_center_hz(radio.stream)
 }

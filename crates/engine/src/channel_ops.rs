@@ -28,7 +28,7 @@ impl Engine {
             mut settings,
             sinks,
         } = rebuild;
-        let (mut built_rate, mut built_center, node) = {
+        let (mut place, node) = {
             let inner = self.lock();
             let state = inner.device_sets.get(&ds)?;
             let node = state
@@ -36,15 +36,15 @@ impl Engine {
                 .iter()
                 .find(|c| c.id == id)
                 .and_then(|c| c.node.clone());
-            (state.lane_rate(stream), state.lane_center(stream), node)
+            (state.lane_place(stream), node)
         };
         loop {
             let built = descriptor_for(&settings.params)
                 .and_then(|d| validate_channel(&d, &settings))
                 .and_then(|()| {
                     ChannelHost::build(
-                        built_rate,
-                        built_center,
+                        place.rate,
+                        place.center_hz,
                         &settings,
                         sinks.clone(),
                         self.decoded_sink(ds, id, node.as_deref()),
@@ -53,13 +53,9 @@ impl Engine {
                 });
             let inner = self.lock();
             let state = inner.device_sets.get(&ds)?;
-            let current_rate = state.lane_rate(stream);
-            let current_center = state.lane_center(stream);
+            let current = state.lane_place(stream);
             let info = state.channels.iter().find(|c| c.id == id)?;
-            if current_rate == built_rate
-                && current_center == built_center
-                && info.settings == settings
-            {
+            if place.stands(&current) && info.settings == settings {
                 return Some(Settled {
                     inner,
                     built,
@@ -67,8 +63,7 @@ impl Engine {
                 });
             }
             settings = info.settings.clone();
-            built_rate = current_rate;
-            built_center = current_center;
+            place = current;
         }
     }
 
@@ -177,7 +172,7 @@ impl Engine {
     ) -> Result<u32, EngineError> {
         let descriptor = descriptor_for(&settings.params)?;
         let settings = descriptor.shaped(None, settings)?;
-        let (mut device_rate, mut center_hz, id) = {
+        let (mut place, id) = {
             let mut inner = self.lock();
             let state = inner
                 .device_sets
@@ -187,18 +182,18 @@ impl Engine {
             state.check_room(stream)?;
             let id = state.next_channel_id;
             state.next_channel_id += 1;
-            (state.lane_rate(stream), state.lane_center(stream), id)
+            (state.lane_place(stream), id)
         };
         let created =
-            ChannelMedia::new(sdrmm_decoder::audio_channels(&settings.params), device_rate)?;
+            ChannelMedia::new(sdrmm_decoder::audio_channels(&settings.params), place.rate)?;
         let sinks = created.sinks.clone();
         let mut media = Some(created);
 
         let staged = loop {
             let built = validate_channel(&descriptor, &settings).and_then(|()| {
                 ChannelHost::build(
-                    device_rate,
-                    center_hz,
+                    place.rate,
+                    place.center_hz,
                     &settings,
                     sinks.clone(),
                     self.decoded_sink(ds, id, node),
@@ -219,11 +214,9 @@ impl Engine {
             {
                 break Err(e);
             }
-            let current_rate = state.lane_rate(stream);
-            let current_center = state.lane_center(stream);
-            if current_rate != device_rate || current_center != center_hz {
-                device_rate = current_rate;
-                center_hz = current_center;
+            let current = state.lane_place(stream);
+            if !place.stands(&current) {
+                place = current;
                 continue;
             }
             state.channels.push(ChannelInfo {
@@ -277,7 +270,7 @@ impl Engine {
         settings: ChannelSettings,
     ) -> Result<(), EngineError> {
         let descriptor = descriptor_for(&settings.params)?;
-        let (old, sinks, mut device_rate, mut center_hz, node) = {
+        let (old, sinks, mut place, node) = {
             let inner = self.lock();
             let state = inner
                 .device_sets
@@ -295,8 +288,7 @@ impl Engine {
             (
                 info.settings.clone(),
                 handle.sinks.clone(),
-                state.lane_rate(info.stream),
-                state.lane_center(info.stream),
+                state.lane_place(info.stream),
                 info.node.clone(),
             )
         };
@@ -309,8 +301,8 @@ impl Engine {
             }
             let host = if need_host {
                 match ChannelHost::build(
-                    device_rate,
-                    center_hz,
+                    place.rate,
+                    place.center_hz,
                     &settings,
                     sinks.clone(),
                     self.decoded_sink(ds, ch, node.as_deref()),
@@ -330,11 +322,9 @@ impl Engine {
                 .iter()
                 .find(|c| c.id == ch)
                 .map_or(0, |c| c.stream);
-            let current_rate = state.lane_rate(stream);
-            let current_center = state.lane_center(stream);
-            if current_rate != device_rate || current_center != center_hz {
-                device_rate = current_rate;
-                center_hz = current_center;
+            let current = state.lane_place(stream);
+            if !place.stands(&current) {
+                place = current;
                 continue;
             }
             let Some(info) = state.channels.iter_mut().find(|c| c.id == ch) else {

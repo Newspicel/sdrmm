@@ -124,6 +124,9 @@ pub(crate) struct Heard {
     pub(crate) steered: Option<Steer>,
     pub(crate) heading: Option<f64>,
     pub(crate) first: [Complex<f32>; 4],
+    pub(crate) center_hz: f64,
+    /// The centre it was last retuned to, if it ever was.
+    pub(crate) tuned_hz: Option<f64>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -143,6 +146,7 @@ pub(crate) struct Talker {
     heard: Producer<Heard>,
     steered: Option<Steer>,
     pause: Option<Arc<Mutex<()>>>,
+    tuned_hz: Option<f64>,
 }
 
 impl Talker {
@@ -155,6 +159,7 @@ impl Talker {
                 heard,
                 steered: None,
                 pause: None,
+                tuned_hz: None,
             }),
             log,
         )
@@ -228,7 +233,8 @@ impl ArrayProcessor for Talker {
         Ok(())
     }
 
-    fn retune(&mut self, _ctx: &ArrayCtx<'_>) -> Result<(), ChannelError> {
+    fn retune(&mut self, ctx: &ArrayCtx<'_>) -> Result<(), ChannelError> {
+        self.tuned_hz = Some(ctx.center_hz);
         if self.talk.refuse_retune {
             Err(ChannelError::Refused("Array changed"))
         } else {
@@ -265,6 +271,8 @@ impl ArrayProcessor for Talker {
             steered: self.steered,
             heading: block.pose.heading_deg,
             first,
+            center_hz: block.centers_hz[0],
+            tuned_hz: self.tuned_hz,
         });
         self.fill(block, out);
     }
@@ -279,6 +287,7 @@ pub(crate) fn frame(lanes: usize) -> LiveFrame {
         sample_rate: RATE,
         center_hz: 100e6,
         lane_centers_hz: vec![100e6; lanes],
+        shift_hz: 0.0,
         orientation: ArrayOrientation::Fixed { azimuth_deg: 0.0 },
         tier: Coherence::TimeSync,
         keeps_phase: false,
@@ -897,4 +906,159 @@ fn a_batch_the_worker_had_no_room_for_is_skipped_on_its_lane() {
     });
     let last = wait_for(|| pushed_at(&mut ring).last().copied());
     assert_eq!(last, 1_000, "{starts:?}");
+}
+
+fn shifted(by_hz: f64) -> LiveFrame {
+    let mut shifts = [0.0; sdrmm_array::MAX_LANES];
+    shifts[..LANES].fill(by_hz);
+    frame(LANES).shifted(&shifts)
+}
+
+fn block_heard(frame: &LiveFrame, first_index: u64, run: impl FnOnce(&ArrayBlock<'_>)) {
+    let samples = [Complex::new(0.2, 0.0); 100];
+    block_at(first_index, &samples, |block| {
+        run(&ArrayBlock {
+            centers_hz: &frame.lane_centers_hz,
+            lanes: block.lanes,
+            correction: CorrectionView::identity(),
+            ..*block
+        });
+    });
+}
+
+fn shifts_at(ring: &mut crate::capture_ring::CaptureConsumer) -> Vec<(u64, f64)> {
+    let mut spans = Vec::new();
+    while let Some(shift_hz) = ring.front() {
+        ring.consume(usize::MAX, |_, index| spans.push((index, shift_hz)));
+    }
+    spans
+}
+
+#[test]
+fn a_shifted_frame_moves_every_centre_and_keeps_the_rest() {
+    let moved = shifted(2e6);
+    assert_eq!((moved.center_hz, moved.shift_hz), (102e6, 2e6));
+    assert_eq!(moved.lane_centers_hz, [102e6; LANES]);
+    assert_eq!(shifted(0.0), frame(LANES));
+    assert_eq!(crate::array::array_shift(&[1e6, 3e6]), 2e6);
+    assert_eq!(crate::array::array_shift(&[0.3; 3]), 0.3);
+}
+
+#[test]
+fn a_batch_worker_retunes_between_the_jobs_the_retune_fell_between() {
+    let taps = taps(0);
+    let (sink, mut ring) = VirtualLaneSink::detached(1 << 16);
+    let pause = Arc::new(Mutex::new(()));
+    let talk = Talk {
+        lanes: true,
+        ..Talk::default()
+    };
+    let (talker, mut log) = Talker::paused(talk, pause.clone());
+    let held = pause.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut host = ProcessorHost::batched(
+        laned_plan("retuned", &taps.sinks, sink),
+        &frame(LANES),
+        laned(),
+        talker,
+        250,
+    )
+    .expect("host");
+    let identity = CorrectionSet::identity(LANES);
+    let moved = shifted(2e6);
+    for first_index in [0, 100] {
+        block_heard(&frame(LANES), first_index, |block| {
+            host.process(block, &open(), &identity);
+        });
+    }
+    host.retune(&moved);
+    for first_index in [200, 300, 400] {
+        block_heard(&moved, first_index, |block| {
+            host.process(block, &open(), &identity);
+        });
+    }
+    drop(held);
+    let first = wait_for(|| log.pop().ok());
+    let second = wait_for(|| log.pop().ok());
+    assert_eq!((first.first_index, first.len), (0, 200));
+    assert_eq!((first.center_hz, first.tuned_hz), (100e6, None));
+    assert_eq!((second.first_index, second.len), (200, 250));
+    assert_eq!((second.center_hz, second.tuned_hz), (102e6, Some(102e6)));
+    let mut spans = Vec::new();
+    wait_for(|| {
+        spans.extend(shifts_at(&mut ring));
+        (spans.len() == 2).then_some(())
+    });
+    assert_eq!(spans, [(0, 0.0), (200, 2e6)]);
+}
+
+#[test]
+fn a_dropped_job_hands_its_retune_to_the_next() {
+    let taps = taps(0);
+    let pause = Arc::new(Mutex::new(()));
+    let (talker, mut log) = Talker::paused(Talk::default(), pause.clone());
+    let held = pause.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut host = ProcessorHost::batched(
+        plan("late", talk_params(), &taps.sinks, LANES),
+        &frame(LANES),
+        talker_descriptor(),
+        talker,
+        100,
+    )
+    .expect("host");
+    let identity = CorrectionSet::identity(LANES);
+    for block in 0..10 {
+        block_heard(&frame(LANES), block * 100, |block| {
+            host.process(block, &open(), &identity);
+        });
+    }
+    let moved = shifted(2e6);
+    host.retune(&moved);
+    for block in 10..14 {
+        block_heard(&moved, block * 100, |block| {
+            host.process(block, &open(), &identity);
+        });
+    }
+    drop(held);
+    let mut first_index = 1_400;
+    let heard = wait_for(|| {
+        block_heard(&moved, first_index, |block| {
+            host.process(block, &open(), &identity);
+        });
+        first_index += 100;
+        std::iter::from_fn(|| log.pop().ok()).find(|heard| heard.center_hz == 102e6)
+    });
+    assert_eq!(heard.tuned_hz, Some(102e6));
+}
+
+#[test]
+fn a_host_built_before_a_retune_takes_it_when_it_is_installed() {
+    let taps = taps(0);
+    let (sink, mut ring) = VirtualLaneSink::detached(1 << 16);
+    let talk = Talk {
+        lanes: true,
+        ..Talk::default()
+    };
+    let (talker, mut log) = Talker::new(talk);
+    let mut host = ProcessorHost::with_processor(
+        laned_plan("stale", &taps.sinks, sink),
+        &frame(LANES),
+        laned(),
+        talker,
+    )
+    .expect("host");
+    let (fresh, mut fresh_ring) = VirtualLaneSink::detached(1 << 16);
+    let moved = shifted(2e6);
+    host.follow(&frame(LANES));
+    host.follow(&moved);
+    let identity = CorrectionSet::identity(LANES);
+    block_heard(&moved, 0, |block| {
+        host.process(block, &open(), &identity);
+    });
+    assert_eq!(log.pop().expect("a block").tuned_hz, Some(102e6));
+    assert_eq!(shifts_at(&mut ring), [(0, 2e6)]);
+    host.set_sink(0, fresh).expect("the old sink");
+    block_heard(&moved, 100, |block| {
+        host.process(block, &open(), &identity);
+    });
+    assert_eq!(shifts_at(&mut fresh_ring)[0].1, 2e6);
 }

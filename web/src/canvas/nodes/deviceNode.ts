@@ -130,7 +130,12 @@ function virtualLane(set: DeviceSet, stream: number): VirtualLane | undefined {
   return (set.virtual_lanes ?? []).find((lane) => lane.stream === stream);
 }
 
+/** Where the lane is heard now, which a recording that retuned plays away from its dial. */
 export function laneCenterHz(set: DeviceSet, stream: number): number | null {
+  const heard = (set.heard ?? []).find((lane) => lane.stream === stream);
+  if (heard !== undefined) {
+    return heard.center_hz;
+  }
   const virtual = virtualLane(set, stream);
   if (virtual !== undefined) {
     return virtual.center_hz;

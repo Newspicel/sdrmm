@@ -6,7 +6,7 @@ use super::*;
 
 const RATE: f64 = 48_000.0;
 
-fn writer(stem: &std::path::Path) -> CollectionWriter {
+pub(crate) fn writer(stem: &std::path::Path) -> CollectionWriter {
     let lanes: Vec<LaneMeta> = (0..2)
         .map(|stream| LaneMeta {
             lane: LaneKey {

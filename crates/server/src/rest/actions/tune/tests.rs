@@ -71,6 +71,12 @@ fn a_lane_reaches_what_fits_inside_its_span_minus_the_channel() {
     });
     assert!(reaches(&live, 3, ChannelBand::default(), 433.4e6));
     assert!(!reaches(&live, 3, ChannelBand::default(), 100e6));
+    live.heard = vec![sdrmm_wire::LaneCenter {
+        stream: 0,
+        center_hz: 88.5e6,
+    }];
+    assert!(reaches(&live, 0, wfm, 88.7e6));
+    assert!(!reaches(&live, 0, wfm, 100.8e6));
 }
 
 #[test]

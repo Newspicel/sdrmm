@@ -90,6 +90,8 @@ pub(crate) struct NoiseSwitch {
 pub(crate) struct SyncContext {
     pub(crate) lanes: Vec<LaneKey>,
     pub(crate) center_hz: f64,
+    /// How far above its centre the array is heard, while a recording that retuned plays.
+    pub(crate) shift_hz: f64,
     pub(crate) gain_db: Option<f64>,
     pub(crate) trim_db: Vec<f64>,
     pub(crate) gain_steps_db: Vec<f64>,
@@ -566,7 +568,7 @@ impl Controller {
         let Some(usage) = warm::assess(
             &record,
             &context.lanes,
-            context.center_hz,
+            context.center_hz + context.shift_hz,
             self.config.sample_rate,
             context.gain_db,
             &context.trim_db,
@@ -832,7 +834,7 @@ impl Controller {
         let mut steering = [Complex::new(1.0, 0.0); MAX_LANES];
         steer(
             &positions,
-            context.center_hz + offset_hz,
+            context.center_hz + context.shift_hz + offset_hz,
             Direction::horizon(bearing_deg - azimuth),
             &mut steering[..self.lanes],
         );
@@ -955,8 +957,12 @@ impl Controller {
         match event {
             AggregatorEvent::Captured { id } if current == Some(id) => self.captured(),
             AggregatorEvent::CaptureRefused { id } if current == Some(id) => self.refused(now),
-            AggregatorEvent::Solved { id, summary } if current == Some(id) => {
-                self.solved(&summary, now);
+            AggregatorEvent::Solved {
+                id,
+                summary,
+                shift_hz,
+            } if current == Some(id) => {
+                self.solved(&summary, shift_hz, now);
             }
             AggregatorEvent::SolveFailed { id, failure } if current == Some(id) => {
                 self.solve_failed(failure, now);
@@ -1067,7 +1073,7 @@ impl Controller {
         }
     }
 
-    fn solved(&mut self, summary: &SolveSummary, now: Instant) {
+    fn solved(&mut self, summary: &SolveSummary, shift_hz: f64, now: Instant) {
         let Some(run) = self.run else {
             return;
         };
@@ -1090,12 +1096,12 @@ impl Controller {
                 });
                 self.capture(now);
             }
-            Stage::Solve => self.finish_solve(&run, summary, now),
+            Stage::Solve => self.finish_solve(&run, summary, shift_hz, now),
             Stage::Check => {}
         }
     }
 
-    fn finish_solve(&mut self, run: &Run, summary: &SolveSummary, now: Instant) {
+    fn finish_solve(&mut self, run: &Run, summary: &SolveSummary, shift_hz: f64, now: Instant) {
         self.noise_off();
         self.run = None;
         let detail = self.take_detail(run.id);
@@ -1123,7 +1129,7 @@ impl Controller {
         });
         self.apply_verdict(&verdict, Stage::Solve);
         if phase && let Some(detail) = detail {
-            self.hold_record(run, summary, &detail);
+            self.hold_record(run, summary, &detail, shift_hz);
         }
         self.schedule_check(now);
     }
@@ -1353,7 +1359,13 @@ impl Controller {
         }
     }
 
-    fn hold_record(&mut self, run: &Run, summary: &SolveSummary, detail: &SolveDetail) {
+    fn hold_record(
+        &mut self,
+        run: &Run,
+        summary: &SolveSummary,
+        detail: &SolveDetail,
+        shift_hz: f64,
+    ) {
         let Some(source) = run.source.kind() else {
             return;
         };
@@ -1365,7 +1377,7 @@ impl Controller {
             return;
         }
         let band = Band {
-            center_hz: context.center_hz,
+            center_hz: context.center_hz + shift_hz,
             sample_rate: self.config.sample_rate,
             gain_db: self.board.control().gain_db.or(context.gain_db),
             keeps_phase: self.config.tier.keeps_phase,

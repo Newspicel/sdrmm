@@ -8,7 +8,9 @@ use sdrmm_wire::{
 use super::{ArrayState, Lease, find, find_mut, members};
 use crate::{
     Engine, EngineError, Inner,
-    array::{Command, ControlCommand, ControlConfig, LiveFrame, StatusBoard, SyncContext},
+    array::{
+        Command, ControlCommand, ControlConfig, LiveFrame, StatusBoard, SyncContext, array_shift,
+    },
     lock_runtime,
     runtime::DeviceRuntime,
 };
@@ -320,6 +322,7 @@ impl Engine {
         Ok(SyncContext {
             lanes,
             center_hz: state.tune.center_hz,
+            shift_hz: array_shift(&state.board.shifts()[..state.frame.lanes()]),
             gain_db: state.board.control().gain_db,
             trim_db: state.tune.trim_db.clone(),
             gain_steps_db: state

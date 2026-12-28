@@ -17,6 +17,8 @@ struct Span {
     len: usize,
     queued: u64,
     arrived: SystemTime,
+    /// How far above the lane's centre these samples were taken.
+    shift_hz: f64,
     /// The source ended here: an empty span that says so in its place among the samples.
     ends: bool,
 }
@@ -34,6 +36,7 @@ pub(crate) struct CaptureProducer {
     metrics: Arc<QueueMetrics>,
     room: Arc<SinkRoom>,
     next: Option<u64>,
+    shift_hz: f64,
 }
 
 pub(crate) struct CaptureConsumer {
@@ -62,6 +65,7 @@ pub(crate) fn capture_ring(capacity: usize) -> (CaptureProducer, CaptureConsumer
             metrics: metrics.clone(),
             room: room.clone(),
             next: None,
+            shift_hz: 0.0,
         },
         CaptureConsumer {
             samples: samples_rx,
@@ -83,6 +87,11 @@ impl CaptureProducer {
         self.room.clone()
     }
 
+    /// Every sample pushed from here on was taken `by_hz` above the lane's centre.
+    pub(crate) const fn shift(&mut self, by_hz: f64) {
+        self.shift_hz = by_hz;
+    }
+
     /// Skips a span the radio spent transmitting. Only a gap before it counts as dropped.
     pub(crate) fn deaf(&mut self, at: u64, samples: u64) {
         if let Some(next) = self.next {
@@ -100,6 +109,7 @@ impl CaptureProducer {
                 len: 0,
                 queued: self.metrics.now(),
                 arrived: SystemTime::now(),
+                shift_hz: self.shift_hz,
                 ends: true,
             }]);
         }
@@ -132,6 +142,7 @@ impl CaptureProducer {
             len,
             queued: self.metrics.now(),
             arrived: SystemTime::now(),
+            shift_hz: self.shift_hz,
             ends: false,
         }]);
         len
@@ -147,6 +158,15 @@ impl CaptureConsumer {
     /// Whether the source ended where the samples consumed so far end. True once for each end.
     pub(crate) fn take_ended(&mut self) -> bool {
         std::mem::take(&mut self.ended)
+    }
+
+    /// How far above the lane's centre the samples to consume next were taken, or none while
+    /// nothing waits. One consumed block never holds two shifts.
+    pub(crate) fn front(&mut self) -> Option<f64> {
+        if self.pending.is_none() {
+            self.pending = self.spans.pop().ok();
+        }
+        self.pending.map(|span| span.shift_hz)
     }
 
     #[cfg(test)]
@@ -283,6 +303,35 @@ mod tests {
         assert!(!consumer.take_ended());
         assert_eq!(drain(&mut consumer, 4), expected(6..8));
         assert!(!consumer.take_ended());
+    }
+
+    #[test]
+    fn every_sample_comes_out_with_the_shift_it_was_pushed_at() {
+        let (mut producer, mut consumer) = capture_ring(16);
+        assert_eq!(consumer.front(), None);
+        producer.push(&ramp(0, 6), 0);
+        producer.shift(2e6);
+        assert_eq!(producer.push(&ramp(6, 12), 6), 10);
+        assert_eq!(producer.push(&ramp(18, 4), 18), 0, "the ring is full");
+        let mut heard = Vec::new();
+        assert_no_alloc("reading shifts", || {
+            consumer.front();
+        });
+        while let Some(shift_hz) = consumer.front() {
+            let taken = consumer.consume(4, |_, _| {});
+            assert!(taken > 0);
+            heard.push((shift_hz, taken));
+        }
+        assert_eq!(heard, [(0.0, 4), (0.0, 2), (2e6, 4), (2e6, 4), (2e6, 2)]);
+
+        producer.ended(22);
+        producer.shift(0.0);
+        producer.push(&ramp(22, 2), 22);
+        assert_eq!(consumer.front(), Some(2e6));
+        assert_eq!(consumer.consume(4, |_, _| {}), 0);
+        assert!(consumer.take_ended());
+        assert_eq!(consumer.front(), Some(0.0));
+        assert_eq!(drain(&mut consumer, 4), expected(22..24));
     }
 
     #[test]

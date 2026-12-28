@@ -216,7 +216,7 @@ fn recorded_noise_windows_come_back_as_marks() {
     });
     let mut device = open(dir.path(), "cal");
     let lanes = play(device.as_mut(), 100);
-    for seen in &lanes {
+    for (lane, seen) in lanes.iter().enumerate() {
         assert_eq!(
             events_of(seen),
             vec![
@@ -236,10 +236,58 @@ fn recorded_noise_windows_come_back_as_marks() {
                 },
                 LaneEvent::Mark {
                     at: 80,
+                    mark: LaneMark::Shifted {
+                        by_hz: 1e6 - lane as f64 * 1e3
+                    }
+                },
+                LaneEvent::Mark {
+                    at: 80,
                     mark: LaneMark::Retuned { in_flight: 0 }
                 },
             ]
         );
+    }
+}
+
+#[test]
+fn a_retune_shifts_the_lanes_it_moved_after_the_gap_it_took() {
+    let dir = TempDir::new().unwrap();
+    let start = [100e6, 100.001e6, 100.002e6];
+    let moved = [101e6, 100.001e6, 100.002e6];
+    record(&dir.path().join("hop"), |writer| {
+        write(writer, 0, 50);
+        writer.gap(30).unwrap();
+        writer.retuned(&moved, "2026-09-28T12:00:00Z").unwrap();
+        write(writer, 50, 50);
+        writer.retuned(&moved, "2026-09-28T12:00:01Z").unwrap();
+        write(writer, 100, 50);
+        writer.retuned(&start, "2026-09-28T12:00:02Z").unwrap();
+        write(writer, 150, 50);
+    });
+    let mut device = open(dir.path(), "hop");
+    let before = device.settings().clone();
+    let lanes = play(device.as_mut(), 200);
+    assert_eq!(*device.settings(), before);
+    let retuned = |at| LaneEvent::Mark {
+        at,
+        mark: LaneMark::Retuned { in_flight: 0 },
+    };
+    let shifted = |at, by_hz| LaneEvent::Mark {
+        at,
+        mark: LaneMark::Shifted { by_hz },
+    };
+    assert_eq!(
+        events_of(&lanes[0]),
+        [
+            shifted(80, 1e6),
+            retuned(80),
+            retuned(130),
+            shifted(180, 0.0),
+            retuned(180)
+        ]
+    );
+    for lane in &lanes[1..] {
+        assert_eq!(events_of(lane), [80, 130, 180].map(retuned));
     }
 }
 

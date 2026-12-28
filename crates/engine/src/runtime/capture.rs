@@ -20,6 +20,7 @@ use super::{
     SpectrumTap, Waker,
     clip::ClipMeter,
     retire::Reclaimer,
+    shift::LaneShift,
     spectrum_size,
     worker::{LaneShared, dsp_loop},
 };
@@ -72,6 +73,7 @@ struct Lane {
     overruns: Arc<AtomicU64>,
     stalled_us: Arc<AtomicU64>,
     clip: Arc<ClipMeter>,
+    shift: Arc<LaneShift>,
     waker: Arc<Waker>,
     dsp: Option<Supervised>,
     capture_metrics: Arc<crate::metrics::QueueMetrics>,
@@ -92,6 +94,7 @@ impl Lane {
             overruns: capture_metrics.dropped_counter(),
             stalled_us: Arc::new(AtomicU64::new(0)),
             clip: Arc::new(ClipMeter::default()),
+            shift: Arc::default(),
             waker: Arc::new(Waker::default()),
             dsp: None,
             capture_metrics,
@@ -126,9 +129,10 @@ impl Lane {
         fatal: Fatal,
     ) -> Result<(), DeviceError> {
         let analyzer = plan.analyzer();
-        let (meta, stalled_us, waker) = (
+        let (meta, stalled_us, shift, waker) = (
             self.meta.clone(),
             self.stalled_us.clone(),
+            self.shift.clone(),
             self.waker.clone(),
         );
         let spectrum_size = plan.size();
@@ -153,6 +157,7 @@ impl Lane {
                     meta,
                     stop,
                     stalled_us,
+                    shift,
                     waker,
                     max_age,
                     spectrum_size,
@@ -204,6 +209,11 @@ impl VirtualLaneSink {
         self.producer.push(samples, self.next_index);
         self.next_index += samples.len() as u64;
         self.waker.wake();
+    }
+
+    /// Samples pushed from here on sit `by_hz` above the lane's centre.
+    pub(crate) const fn shift(&mut self, by_hz: f64) {
+        self.producer.shift(by_hz);
     }
 
     pub(crate) const fn skip(&mut self, samples: u64) {
@@ -427,6 +437,16 @@ impl CaptureRuntime {
 
     pub(crate) fn clip_meters(&self) -> Vec<Arc<ClipMeter>> {
         self.lanes.iter().map(|lane| lane.clip.clone()).collect()
+    }
+
+    pub(crate) fn lane_shifts(&self) -> Vec<Arc<LaneShift>> {
+        self.lanes.iter().map(|lane| lane.shift.clone()).collect()
+    }
+
+    pub(crate) fn virtual_shift(&self, stream: u32) -> Arc<LaneShift> {
+        self.virtual_lanes
+            .get(&stream)
+            .map_or_default(|lane| lane.shift.clone())
     }
 
     pub(crate) fn stall_counters(&self) -> Vec<Arc<AtomicU64>> {
@@ -699,13 +719,15 @@ fn lane_sink(
             }
             SinkItem::Event(LaneEvent::Deaf { at, samples }) => producer.deaf(at, samples),
             SinkItem::Event(event) => {
-                if let LaneEvent::Mark {
-                    at,
-                    mark: LaneMark::Ended,
-                } = event
-                {
-                    producer.ended(at);
-                    wake.wake();
+                if let LaneEvent::Mark { at, mark } = event {
+                    match mark {
+                        LaneMark::Ended => {
+                            producer.ended(at);
+                            wake.wake();
+                        }
+                        LaneMark::Shifted { by_hz } => producer.shift(by_hz),
+                        _ => {}
+                    }
                 }
                 writer.event(event);
             }

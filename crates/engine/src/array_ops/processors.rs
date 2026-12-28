@@ -14,7 +14,7 @@ use crate::{
     array::{
         ArrayShape, Command, ControlConfig, DedicatedPlan, HostPlan, HostSinks, LiveFrame,
         ProcessorAction, ProcessorHost, ProcessorSpec, ProcessorStats, SteerInput, SteerMailbox,
-        engine_host,
+        Tuned, engine_host,
     },
     lock_runtime,
     runtime::{DeviceRuntime, VirtualLaneSink},
@@ -74,7 +74,10 @@ impl ProcessorRecord {
 }
 
 struct View {
+    /// The array as it is set, which lane outputs are opened on.
     frame: LiveFrame,
+    /// The array as it is heard now, which processors are built on.
+    heard: LiveFrame,
     shape: ArrayShape,
     anchor: Option<u32>,
     previous: Option<ProcessorRecord>,
@@ -452,10 +455,11 @@ impl Engine {
         carried: Option<ProcessorRecord>,
     ) -> Result<View, EngineError> {
         let mut inner = self.lock();
-        let (frame, shape, anchor, previous) = {
+        let (frame, heard, shape, anchor, previous) = {
             let state = find(&inner, &spec.array)?;
             (
                 state.frame.clone(),
+                state.frame.shifted(&state.board.shifts()),
                 state.shape.clone(),
                 state.anchor,
                 carried.or_else(|| state.processors.get(&spec.node).cloned()),
@@ -475,6 +479,7 @@ impl Engine {
                 anchor: anchor.unwrap_or_default(),
             },
             frame,
+            heard,
             shape,
             anchor,
             previous,
@@ -495,6 +500,7 @@ impl Engine {
             return Ok(false);
         };
         let ctx = view.shape.ctx(&spec.node, &view.frame);
+        let heard = view.shape.ctx(&spec.node, &view.heard);
         let same_lanes = previous.lanes.len() == ports.len()
             && previous.lanes.iter().all(|lane| {
                 Some(lane.device_set) == view.anchor
@@ -516,10 +522,11 @@ impl Engine {
             (None, None)
         } else if let Some(dedicated) = &previous.dedicated {
             let gpu = descriptor.gpu(params);
-            let (prepared, plan) = dedicated.prepare(&ctx, params, gpu, engine_host())?;
+            let (prepared, plan) = dedicated.prepare(&heard, params, gpu, engine_host())?;
             let commit = Command::CommitDedicated {
                 node: spec.node.clone(),
                 prepared,
+                tuned: Tuned::of(&view.heard),
             };
             (Some(commit), Some(plan))
         } else if descriptor.in_place(previous_params, params) {
@@ -572,7 +579,7 @@ impl Engine {
             steer_out: view.steer_out.clone(),
             stats: stats.clone(),
         };
-        let built = ProcessorHost::build(plan, &view.frame)?;
+        let built = ProcessorHost::build(plan, &view.heard)?;
         let ctx = view.shape.ctx(&spec.node, &view.frame);
         let formats: Vec<(usize, String, LaneFormat)> = ports
             .iter()
@@ -764,12 +771,12 @@ impl Engine {
                 }
                 (state.runtime.clone(), stream)
             };
-            let (_retired, added) = {
+            let (_retired, added, shift) = {
                 let mut runtime = lock_runtime(&runtime);
                 let retired = runtime.remove_virtual_lane(stream);
                 let added =
                     runtime.add_virtual_lane(stream, format.center_hz, format.sample_rate, false);
-                (retired, added)
+                (retired, added, runtime.virtual_shift(stream))
             };
             let (sink, lane) = match added {
                 Ok((sink, cmd_tx)) => {
@@ -779,6 +786,7 @@ impl Engine {
                         center_hz: format.center_hz,
                         sample_rate: format.sample_rate,
                         cmd_tx,
+                        shift,
                     };
                     (Ok(sink), Some(lane))
                 }

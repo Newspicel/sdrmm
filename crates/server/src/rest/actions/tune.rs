@@ -232,16 +232,12 @@ fn auto_tuning(set: &DeviceSet, stream: u32) -> bool {
 }
 
 pub(super) fn reaches(set: &DeviceSet, stream: u32, band: ChannelBand, freq_hz: f64) -> bool {
-    let (center_hz, span_hz) = match set.virtual_lanes.iter().find(|lane| lane.stream == stream) {
-        Some(lane) => (Some(lane.center_hz), Some(lane.sample_rate)),
-        None => (
-            set.settings
-                .for_stream(stream, &set.capabilities.per_stream)
-                .center_hz,
-            set.settings.sample_rate,
-        ),
-    };
-    let (Some(center_hz), Some(span_hz)) = (center_hz, span_hz) else {
+    let span_hz = set
+        .virtual_lanes
+        .iter()
+        .find(|lane| lane.stream == stream)
+        .map_or(set.settings.sample_rate, |lane| Some(lane.sample_rate));
+    let (Some(center_hz), Some(span_hz)) = (set.heard_center_hz(stream), span_hz) else {
         return true;
     };
     if !center_hz.is_finite() || !span_hz.is_finite() || span_hz <= 0.0 {

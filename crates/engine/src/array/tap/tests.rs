@@ -401,3 +401,95 @@ fn samples_that_land_after_a_settle_never_run_past_an_unseen_gap_or_mark() {
         }]
     );
 }
+
+fn shifted(at: u64, by_hz: f64) -> LaneEvent {
+    LaneEvent::Mark {
+        at,
+        mark: LaneMark::Shifted { by_hz },
+    }
+}
+
+fn runs(feed: &mut LaneFeed) -> Vec<(u64, usize, f64)> {
+    let mut runs = Vec::new();
+    loop {
+        settle(feed);
+        let (read, ready) = (feed.read_index().unwrap_or(0), feed.ready());
+        if ready == 0 {
+            return runs;
+        }
+        runs.push((read, ready, feed.shift_hz()));
+        feed.skip(ready);
+    }
+}
+
+#[test]
+fn a_run_ends_on_the_sample_the_lane_shifted_at() {
+    let (port, mut writer) = TapPort::new();
+    let mut feed = port.lease(RATE).expect("lease");
+    let at = BLOCK as u64;
+    writer.samples(&block(BLOCK, 1.0), 0);
+    writer.event(shifted(at, 2e6));
+    writer.samples(&block(1_000, 2.0), at);
+    writer.event(shifted(at + 1_000, 3e6));
+    writer.samples(&block(2 * BLOCK, 3.0), at + 1_000);
+    assert_eq!(
+        runs(&mut feed),
+        [
+            (0, BLOCK - PRE_GUARD as usize, 0.0),
+            (at - PRE_GUARD, PRE_GUARD as usize, 0.0),
+            (at, 1_000, 2e6),
+            (at + 1_000, 2 * BLOCK - PRE_GUARD as usize, 3e6),
+        ]
+    );
+}
+
+#[test]
+fn a_lease_taken_after_the_shift_hears_it_with_its_first_sample() {
+    let (port, mut writer) = TapPort::new();
+    writer.samples(&block(BLOCK, 1.0), 0);
+    writer.event(shifted(BLOCK as u64, 2e6));
+    let mut feed = port.lease(RATE).expect("lease");
+    writer.samples(&block(BLOCK, 2.0), BLOCK as u64);
+    assert_eq!(
+        settle(&mut feed),
+        [AlignNote::Mark {
+            lane: 0,
+            at: BLOCK as u64,
+            mark: LaneMark::Shifted { by_hz: 2e6 }
+        }]
+    );
+    assert_eq!(feed.read_index(), Some(BLOCK as u64));
+    assert_eq!(feed.shift_hz(), 2e6);
+}
+
+#[test]
+fn samples_whose_shift_found_no_room_are_a_gap() {
+    let (port, mut writer) = TapPort::new();
+    let mut feed = port.lease(RATE).expect("lease");
+    writer.samples(&block(BLOCK, 1.0), 0);
+    let at = BLOCK as u64;
+    let retuned = LaneEvent::Mark {
+        at,
+        mark: LaneMark::Retuned { in_flight: 0 },
+    };
+    for _ in 0..TAP_EVENT_SLOTS {
+        writer.event(retuned);
+    }
+    writer.event(shifted(at, 2e6));
+    writer.samples(&block(100, 2.0), at);
+    settle(&mut feed);
+    feed.skip(feed.ready());
+    settle(&mut feed);
+    writer.samples(&block(2 * BLOCK, 3.0), at + 100);
+    let heard = runs(&mut feed);
+    assert!(
+        heard
+            .iter()
+            .all(|(read, len, shift)| (*shift == 0.0) == (read + *len as u64 <= at)),
+        "{heard:?}"
+    );
+    assert_eq!(
+        heard.last().map(|run| (run.0, run.2)),
+        Some((at + 100, 2e6))
+    );
+}

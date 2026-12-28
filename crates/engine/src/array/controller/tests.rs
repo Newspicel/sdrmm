@@ -109,6 +109,7 @@ struct Rig {
     solved: broadcast::Receiver<ArrayEvent>,
     t0: Instant,
     lanes: usize,
+    shift_hz: f64,
 }
 
 fn config(source: ArrayCalSource, check_s: u32, devices: usize) -> ControlConfig {
@@ -134,6 +135,7 @@ fn config(source: ArrayCalSource, check_s: u32, devices: usize) -> ControlConfig
 
 fn context(lanes: usize) -> SyncContext {
     SyncContext {
+        shift_hz: 0.0,
         trim_db: Vec::new(),
         lanes: (0..lanes as u32)
             .map(|stream| LaneKey {
@@ -198,6 +200,7 @@ fn cold_rig(lanes: usize, config: ControlConfig) -> Rig {
         solved,
         t0,
         lanes,
+        shift_hz: 0.0,
     }
 }
 
@@ -278,6 +281,7 @@ impl Rig {
         self.event(AggregatorEvent::Solved {
             id: request.id,
             summary,
+            shift_hz: self.shift_hz,
         });
         self.poll(seconds);
     }
@@ -816,8 +820,10 @@ fn solved_records_are_throttled_and_carry_the_lanes() {
     };
     assert_eq!(array, "array-1");
     assert_eq!(record.lanes.len(), 3);
+    assert_eq!(record.center_hz, 433.92e6);
     assert_eq!(record.source, CalSourceKind::Noise);
     assert!((record.solution[1].delay_samples - 10.25).abs() < 1e-9);
+    rig.shift_hz = 2e6;
     rig.command(ControlCommand::Recalibrate, 2.0);
     let solve = rig.expect_capture(CaptureKind::Solve);
     rig.solve(&solve, &[0.0, 10.3, 20.5], 2.0);
@@ -826,6 +832,7 @@ fn solved_records_are_throttled_and_carry_the_lanes() {
     let Ok(ArrayEvent::Solved { record, .. }) = rig.solved.try_recv() else {
         panic!("the held record");
     };
+    assert_eq!(record.center_hz, 435.92e6, "stored where it was solved");
     assert!((record.solution[1].delay_samples - 10.3).abs() < 1e-9);
 }
 
@@ -858,6 +865,7 @@ fn a_matching_warm_record_is_applied_before_the_first_solve() {
     rig.event(AggregatorEvent::Solved {
         id: order.id,
         summary: rig.summary(false),
+        shift_hz: 0.0,
     });
     rig.poll(0.1);
     assert_eq!(rig.status().cal, CalPhase::Warm);

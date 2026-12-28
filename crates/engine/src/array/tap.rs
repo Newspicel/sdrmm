@@ -57,18 +57,21 @@ pub(crate) struct TapRing {
     events: Producer<TapEvent>,
     ring_index: Option<u64>,
     pending: Option<TapEvent>,
+    told_hz: f64,
     events_lost: Arc<AtomicU64>,
 }
 
 impl TapRing {
-    fn write(&mut self, block: &[Complex<f32>], index: u64) {
+    /// A block whose shift cannot be told is held back as a gap: samples never pass under a
+    /// centre they were not taken at.
+    fn write(&mut self, block: &[Complex<f32>], index: u64, shift_hz: f64) {
         match self.ring_index {
             None => self.ring_index = Some(index),
             Some(expected) if index > expected => self.hold(expected, index - expected),
             Some(_) => {}
         }
         let end = index + block.len() as u64;
-        if self.samples.slots() == 0 || !self.flush() {
+        if self.samples.slots() == 0 || !self.flush() || !self.tell(index, shift_hz) {
             self.hold(index, block.len() as u64);
             self.ring_index = Some(end);
             return;
@@ -89,6 +92,21 @@ impl TapRing {
             self.hold(index + take as u64, (block.len() - take) as u64);
         }
         self.ring_index = Some(end);
+    }
+
+    fn tell(&mut self, at: u64, by_hz: f64) -> bool {
+        if by_hz == self.told_hz {
+            return true;
+        }
+        let shifted = LaneEvent::Mark {
+            at,
+            mark: LaneMark::Shifted { by_hz },
+        };
+        let told = self.events.push(TapEvent::Lane(shifted)).is_ok();
+        if told {
+            self.told_hz = by_hz;
+        }
+        told
     }
 
     fn event(&mut self, event: LaneEvent) {
@@ -141,16 +159,27 @@ pub(crate) struct TapWriter {
     outbox: Producer<Box<TapRing>>,
     active: Arc<AtomicU64>,
     current: Option<Box<TapRing>>,
+    shift_hz: f64,
 }
 
 impl TapWriter {
     pub(crate) fn samples(&mut self, samples: &[Complex<f32>], index: u64) {
+        let shift_hz = self.shift_hz;
         if let Some(ring) = self.live() {
-            ring.write(samples, index);
+            ring.write(samples, index, shift_hz);
         }
     }
 
+    /// A shift is kept even while nothing listens, and told with the samples it covers.
     pub(crate) fn event(&mut self, event: LaneEvent) {
+        if let LaneEvent::Mark {
+            mark: LaneMark::Shifted { by_hz },
+            ..
+        } = event
+        {
+            self.shift_hz = by_hz;
+            return;
+        }
         if let Some(ring) = self.live() {
             ring.event(event);
         }
@@ -210,6 +239,7 @@ impl TapPort {
                 outbox: outbox_tx,
                 active,
                 current: None,
+                shift_hz: 0.0,
             },
         )
     }
@@ -226,6 +256,7 @@ impl TapPort {
             events: events_tx,
             ring_index: None,
             pending: None,
+            told_hz: 0.0,
             events_lost: events_lost.clone(),
         });
         let mut inbox = lock(&self.inbox);
@@ -246,6 +277,8 @@ impl TapPort {
             visible: 0,
             end_at: None,
             origin: OriginEstimate::new(sample_rate),
+            shift_hz: 0.0,
+            shift_due: None,
             events_lost,
         })
     }
@@ -277,10 +310,27 @@ pub(crate) struct LaneFeed {
     visible: usize,
     end_at: Option<u64>,
     origin: OriginEstimate,
+    shift_hz: f64,
+    shift_due: Option<(u64, f64)>,
     events_lost: Arc<AtomicU64>,
 }
 
 impl LaneFeed {
+    /// How far above the lane's centre the samples to read next were taken. One ready run never
+    /// holds two shifts.
+    pub(crate) const fn shift_hz(&self) -> f64 {
+        self.shift_hz
+    }
+
+    fn reach_shift(&mut self) {
+        if let Some((at, by_hz)) = self.shift_due
+            && self.read_index.is_some_and(|read| at <= read)
+        {
+            self.shift_hz = by_hz;
+            self.shift_due = None;
+        }
+    }
+
     pub(crate) const fn lease(&self) -> u64 {
         self.lease
     }
@@ -324,6 +374,7 @@ impl LaneFeed {
             TapEvent::Lane(LaneEvent::HardwareTime { .. }) => {}
             TapEvent::Gap { at, missing } if at <= read => {
                 self.read_index = Some(read.max(at + missing));
+                self.reach_shift();
                 self.origin.reset();
                 notes.push(AlignNote::Gap {
                     lane,
@@ -350,7 +401,15 @@ impl LaneFeed {
                 at,
                 mark: LaneMark::Ended,
             }) if at <= read + PRE_GUARD => self.end_at = Some(at),
+            TapEvent::Lane(LaneEvent::Mark {
+                mark: LaneMark::Shifted { .. },
+                ..
+            }) if self.shift_due.is_some() => return false,
             TapEvent::Lane(LaneEvent::Mark { at, mark }) if at <= read + PRE_GUARD => {
+                if let LaneMark::Shifted { by_hz } = mark {
+                    self.shift_due = Some((at, by_hz));
+                    self.reach_shift();
+                }
                 notes.push(AlignNote::Mark {
                     lane,
                     at: common(at, offset),
@@ -375,6 +434,9 @@ impl LaneFeed {
             return 0;
         };
         let held = self.visible;
+        if let Some((at, _)) = self.shift_due {
+            return held.min(at.saturating_sub(read) as usize);
+        }
         match self.next {
             Some(TapEvent::Lane(LaneEvent::Mark { at, .. })) => {
                 held.min(at.saturating_sub(PRE_GUARD).saturating_sub(read) as usize)
@@ -425,6 +487,7 @@ impl LaneFeed {
         if let Some(read) = self.read_index.as_mut() {
             *read += count as u64;
         }
+        self.reach_shift();
         let resumed = self
             .end_at
             .zip(self.read_index)

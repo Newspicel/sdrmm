@@ -223,6 +223,7 @@ impl Windows {
                 LaneMark::Retuned { in_flight } => {
                     self.blank(at, in_flight, BlankCause::Retune, seen);
                 }
+                LaneMark::Shifted { .. } => self.blank(at, 0, BlankCause::Retune, seen),
                 LaneMark::GainChanged { in_flight } => {
                     self.blank(at, in_flight, BlankCause::Gain, seen);
                 }

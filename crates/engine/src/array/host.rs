@@ -22,7 +22,7 @@ use sdrmm_wire::{
 use tokio::sync::broadcast;
 
 use super::{
-    ArrayEvent, CorrectionSet, LiveFrame,
+    ArrayEvent, CorrectionSet, LiveFrame, Tuned,
     align::ALIGN_BLOCK,
     batch::{BatchRunner, BatchStart},
     board::{gate_code, gate_of},
@@ -350,11 +350,17 @@ pub(crate) struct Outputs {
     stats: Arc<ProcessorStats>,
     decoded_lost: Arc<AtomicU64>,
     freq_hz: f64,
+    shift_hz: f64,
     surface_seq: u32,
 }
 
 impl Outputs {
-    fn new(plan: &mut HostPlan, descriptor: &Descriptor, ctx: &ArrayCtx<'_>) -> io::Result<Self> {
+    fn new(
+        plan: &mut HostPlan,
+        descriptor: &Descriptor,
+        ctx: &ArrayCtx<'_>,
+        shift_hz: f64,
+    ) -> io::Result<Self> {
         let ports = descriptor.lane_ports().len().min(MAX_LANE_PORTS);
         let mut lanes = Vec::with_capacity(ports);
         let mut lane_ratio = [1.0; MAX_LANE_PORTS];
@@ -367,6 +373,9 @@ impl Outputs {
         }
         let mut sinks: Vec<Option<VirtualLaneSink>> = std::mem::take(&mut plan.sinks);
         sinks.resize_with(ports, || None);
+        for sink in sinks.iter_mut().flatten() {
+            sink.shift(shift_hz);
+        }
         let reading = descriptor.reading();
         let room = descriptor.event_bytes();
         let kind = descriptor.surface();
@@ -403,8 +412,17 @@ impl Outputs {
             stats: plan.stats.clone(),
             decoded_lost: plan.outputs.decoded_lost.clone(),
             freq_hz: ctx.center_hz,
+            shift_hz,
             surface_seq: 0,
         })
+    }
+
+    /// Every lane sent from here on sits `by_hz` above the centre it was opened at.
+    pub(crate) fn shift(&mut self, by_hz: f64) {
+        self.shift_hz = by_hz;
+        for sink in self.sinks.iter_mut().flatten() {
+            sink.shift(by_hz);
+        }
     }
 
     pub(crate) fn run(
@@ -533,8 +551,9 @@ impl Outputs {
     pub(crate) fn set_sink(
         &mut self,
         port: usize,
-        sink: VirtualLaneSink,
+        mut sink: VirtualLaneSink,
     ) -> Result<Option<VirtualLaneSink>, VirtualLaneSink> {
+        sink.shift(self.shift_hz);
         match self.sinks.get_mut(port) {
             Some(slot) => Ok(slot.replace(sink)),
             None => Err(sink),
@@ -610,7 +629,7 @@ fn send_event(node: &str, sinks: &HostSinks, freq_hz: f64, event: DecoderEvent) 
 
 pub(crate) enum Runner {
     Inline(Box<dyn ArrayProcessor>),
-    Batched(BatchRunner),
+    Batched(Box<BatchRunner>),
     Dedicated(Box<dyn DedicatedRunner>),
 }
 
@@ -645,6 +664,7 @@ pub(crate) struct ProcessorHost {
     steer_out: Arc<SteerMailbox>,
     steer_out_seen: u64,
     shape: ArrayShape,
+    tuned: Tuned,
 }
 
 impl ProcessorHost {
@@ -709,7 +729,8 @@ impl ProcessorHost {
             let shape = plan.shape.clone();
             let node = plan.node.clone();
             let ctx = shape.ctx(&node, frame);
-            Outputs::new(&mut plan, &descriptor, &ctx).map_err(|error| publisher_error(&error))?
+            Outputs::new(&mut plan, &descriptor, &ctx, frame.shift_hz)
+                .map_err(|error| publisher_error(&error))?
         };
         let runner = BatchRunner::start(
             BatchStart {
@@ -723,7 +744,13 @@ impl ProcessorHost {
             },
             frame,
         )?;
-        Self::assemble(plan, frame, descriptor, Runner::Batched(runner), false)
+        Self::assemble(
+            plan,
+            frame,
+            descriptor,
+            Runner::Batched(Box::new(runner)),
+            false,
+        )
     }
 
     fn assemble(
@@ -738,7 +765,7 @@ impl ProcessorHost {
             let node = plan.node.clone();
             let ctx = shape.ctx(&node, frame);
             Some(Box::new(
-                Outputs::new(&mut plan, &descriptor, &ctx)
+                Outputs::new(&mut plan, &descriptor, &ctx, frame.shift_hz)
                     .map_err(|error| publisher_error(&error))?,
             ))
         } else {
@@ -766,6 +793,7 @@ impl ProcessorHost {
             steer_out: plan.steer_out,
             steer_out_seen: 0,
             shape: plan.shape,
+            tuned: Tuned::of(frame),
         }))
     }
 
@@ -958,21 +986,29 @@ impl ProcessorHost {
 
     /// A dedicated runner holds plans built for one carrier, so a retune rebuilds it.
     pub(crate) fn retune(&mut self, frame: &LiveFrame) {
+        self.tuned = Tuned::of(frame);
+        if let Some(outputs) = self.outputs.as_deref_mut() {
+            outputs.shift(frame.shift_hz);
+        }
         let retuned = match &mut self.runner {
             Runner::Inline(processor) => {
                 let ctx = self.shape.ctx(&self.node, frame);
                 processor.retune(&ctx).is_ok()
             }
-            Runner::Batched(batch) => {
-                batch.retune(frame);
-                true
-            }
+            Runner::Batched(batch) => return batch.retune(frame),
             Runner::Dedicated(_) => false,
         };
         if retuned {
             self.reset(ResetCause::Retuned);
         } else {
             self.stats.rebuild.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Retunes a host that was built, or got its runner, before the centres last moved.
+    fn follow(&mut self, frame: &LiveFrame) {
+        if self.tuned != Tuned::of(frame) {
+            self.retune(frame);
         }
     }
 
@@ -1044,12 +1080,17 @@ impl ProcessorHost {
         }
     }
 
-    pub(crate) fn commit(&mut self, prepared: Prepared) -> Option<Box<dyn DedicatedRunner>> {
+    pub(crate) fn commit(
+        &mut self,
+        prepared: Prepared,
+        tuned: Tuned,
+    ) -> Option<Box<dyn DedicatedRunner>> {
         match &mut self.runner {
             Runner::Dedicated(runner) => {
                 let rebuild = matches!(prepared, Prepared::Rebuild(_));
                 let replaced = runner.commit(prepared);
                 if rebuild && replaced.is_some() {
+                    self.tuned = tuned;
                     self.installed();
                 }
                 replaced
@@ -1203,6 +1244,12 @@ impl HostList {
     pub(crate) fn retune(&mut self, frame: &LiveFrame) {
         for host in &mut self.hosts {
             host.retune(frame);
+        }
+    }
+
+    pub(crate) fn follow(&mut self, frame: &LiveFrame) {
+        for host in &mut self.hosts {
+            host.follow(frame);
         }
     }
 

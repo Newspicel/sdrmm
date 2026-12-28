@@ -108,6 +108,7 @@ pub(crate) struct Aligner {
     realigning: bool,
     delivered: bool,
     moved: bool,
+    shifts: [f64; MAX_LANES],
 }
 
 impl Aligner {
@@ -126,6 +127,7 @@ impl Aligner {
             realigning: false,
             delivered: false,
             moved: false,
+            shifts: [0.0; MAX_LANES],
         }
     }
 
@@ -186,6 +188,11 @@ impl Aligner {
         self.feeds.iter().flatten().map(LaneFeed::events_lost).sum()
     }
 
+    /// How far above its centre each lane of the last block was taken.
+    pub(crate) const fn shifts(&self) -> [f64; MAX_LANES] {
+        self.shifts
+    }
+
     pub(crate) fn origins(&self, out: &mut [Option<i64>]) {
         for (slot, feed) in out.iter_mut().zip(&self.feeds) {
             *slot = feed.as_ref().and_then(LaneFeed::origin_ns);
@@ -226,8 +233,10 @@ impl Aligner {
         if count == 0 {
             return None;
         }
-        for (feed, raw) in self.feeds.iter_mut().zip(&mut self.raw) {
+        let lanes = self.feeds.iter_mut().zip(&mut self.raw);
+        for ((feed, raw), shift) in lanes.zip(&mut self.shifts) {
             if let Some(feed) = feed {
+                *shift = feed.shift_hz();
                 feed.take_into(count, raw);
             }
         }

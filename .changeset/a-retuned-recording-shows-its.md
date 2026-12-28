@@ -2,4 +2,4 @@
 bump: patch
 ---
 
-A retuned recording shows its recorded center while it plays
+Playing a retuned recording moves its channels, spectrum and arrays to each recorded center

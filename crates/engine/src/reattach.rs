@@ -19,7 +19,7 @@ use crate::{
     network_export::{NetworkExportTap, NetworkRefeed},
     publishing::recording::RecordingPublisher,
     recording::RecorderTap,
-    runtime::{DeviceRuntime, DspCommand, clip::ClipMeter},
+    runtime::{DeviceRuntime, DspCommand, LaneShift, clip::ClipMeter},
     sample_rate_of,
     time_machine::TimeMachineTap,
     transmit::{ChannelFeeds, HeldFeeds},
@@ -174,6 +174,7 @@ pub(crate) struct Takeover {
     runtime: Arc<DeviceRuntime>,
     cmd_txs: Vec<mpsc::Sender<DspCommand>>,
     overruns: Vec<Arc<AtomicU64>>,
+    shifts: Vec<Arc<LaneShift>>,
     stalls: Vec<Arc<AtomicU64>>,
     clip_meters: Vec<Arc<ClipMeter>>,
 }
@@ -183,6 +184,7 @@ impl Takeover {
         Self {
             cmd_txs: runtime.command_senders(),
             overruns: runtime.overruns_counters(),
+            shifts: runtime.lane_shifts(),
             stalls: runtime.stall_counters(),
             clip_meters: runtime.clip_meters(),
             runtime: Arc::new(DeviceRuntime::new(runtime)),
@@ -268,6 +270,7 @@ impl DeviceSetState {
     pub(crate) fn adopt(&mut self, takeover: Takeover) -> Arc<DeviceRuntime> {
         self.cmd_txs = takeover.cmd_txs;
         self.adopt_overruns(takeover.overruns);
+        self.shifts = takeover.shifts;
         self.overruns_polled = None;
         self.loss = None;
         self.stalls = takeover.stalls;

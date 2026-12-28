@@ -276,6 +276,8 @@ fn play(
     let handoff = pace.handoff();
     let mut lanes: Vec<Vec<Complex<f32>>> = vec![Vec::with_capacity(piece); sinks.len()];
     let mut offsets: Option<Vec<i64>> = None;
+    let nominal = reader.centers_hz().to_vec();
+    let mut told = nominal.clone();
     let mut next = Instant::now();
     while running.load(Ordering::Acquire) {
         match reader.read(&mut lanes, piece) {
@@ -290,10 +292,11 @@ fn play(
                 mark_all(&mut sinks, LaneMark::NoiseSource { on, in_flight: 0 });
             }
             Ok(ReadChunk::Retuned(centers)) => {
+                mark_shifted(&mut sinks, &nominal, &mut told, &centers);
+                mark_all(&mut sinks, LaneMark::Retuned { in_flight: 0 });
                 if let Some(playing) = playing {
                     playing.store(Arc::new(centers));
                 }
-                mark_all(&mut sinks, LaneMark::Retuned { in_flight: 0 });
             }
             Ok(ReadChunk::Offsets(now)) => realign_moved(&mut sinks, &mut offsets, now),
             Ok(ReadChunk::End) => {
@@ -352,6 +355,17 @@ fn realign_moved(sinks: &mut [RxSink], held: &mut Option<Vec<i64>>, now: Vec<i64
         }
     }
     *held = Some(now);
+}
+
+fn mark_shifted(sinks: &mut [RxSink], nominal: &[f64], told: &mut [f64], centers: &[f64]) {
+    for (((sink, first), told), center) in sinks.iter_mut().zip(nominal).zip(told).zip(centers) {
+        if told != center {
+            sink.mark(LaneMark::Shifted {
+                by_hz: center - first,
+            });
+            *told = *center;
+        }
+    }
 }
 
 fn mark_all(sinks: &mut [RxSink], mark: LaneMark) {

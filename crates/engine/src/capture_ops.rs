@@ -459,11 +459,7 @@ impl Engine {
                             && state.check_physical(stream).is_ok()
                             && sample_rate_of(&state.settings) == rate =>
                     {
-                        let center = state
-                            .settings
-                            .for_stream(stream, &state.capabilities.per_stream)
-                            .center_hz
-                            .unwrap_or(DEFAULT_CENTER_HZ);
+                        let center = state.lane_center(stream);
                         let ((tap, refeed), writer) = armed.commit();
                         let export = NetworkExportState {
                             clients_seen: 0,

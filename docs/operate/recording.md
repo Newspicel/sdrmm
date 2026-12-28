@@ -40,7 +40,7 @@ Press **Rec** on an [Array](arrays.md) to save all lanes into one `.sigmf-collec
 
 ## Play a recording
 
-Open from **Library → Recordings → Open as source** or **Device → Recording**. Plays IQ (and recorded GPS on `position`) with seek. A recording that was retuned plays at its first frequency; **Recorded center** shows the real one. **Upload SigMF** accepts `.sigmf` archives or meta/data pairs up to 16 GiB.
+Open from **Library → Recordings → Open as source** or **Device → Recording**. Plays IQ (and recorded GPS on `position`) with seek. A recording that was retuned keeps its first frequency on the dial, while channels and arrays follow **Recorded center**. An array drops a moment around each retune and may calibrate again. **Upload SigMF** accepts `.sigmf` archives or meta/data pairs up to 16 GiB.
 
 ### Play a sound file
 

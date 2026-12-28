@@ -18,7 +18,7 @@ use sdrmm_wire::{ArrayOrientation, ArrayTuningMode, Coherence};
 
 use super::*;
 use crate::array::{
-    Command, CommandQueue, LiveFrame,
+    Command, CommandQueue, LiveFrame, Tuned,
     aggregator::{Aggregator, wire},
     board::StatusBoard,
     correct::CorrectionSet,
@@ -111,6 +111,7 @@ fn live_frame() -> LiveFrame {
         sample_rate: RATE,
         center_hz: CENTER_HZ,
         lane_centers_hz: vec![CENTER_HZ; LANES],
+        shift_hz: 0.0,
         orientation: ArrayOrientation::Fixed { azimuth_deg: 0.0 },
         tier: Coherence::PhaseCoherent,
         keeps_phase: true,
@@ -261,11 +262,17 @@ fn a_committed_rebuild_reopens_a_rebuilding_host() {
     let mut host = hosted(Box::new(Held::open()), &taps.sinks);
     host.stats().rebuild.store(true, Ordering::Relaxed);
     let old = host
-        .commit(Prepared::Rebuild(Box::new(Held::open())))
+        .commit(
+            Prepared::Rebuild(Box::new(Held::open())),
+            Tuned::of(&live_frame()),
+        )
         .expect("the replaced runner");
     old.retire().join().expect("old runner stopped");
     assert!(!host.stats().wants_rebuild());
-    assert!(host.commit(Prepared::Same).is_none());
+    assert!(
+        host.commit(Prepared::Same, Tuned::of(&live_frame()))
+            .is_none()
+    );
     host.poll(CENTER_HZ);
     let status = host.stats().status("held", "talker", None);
     assert!(status.running);

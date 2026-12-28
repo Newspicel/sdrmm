@@ -576,6 +576,7 @@ impl FanOut {
             LaneMark::GainChanged { in_flight } => LaneMark::GainChanged {
                 in_flight: self.per_lane(in_flight),
             },
+            LaneMark::Shifted { by_hz } => LaneMark::Shifted { by_hz },
             LaneMark::Ended => LaneMark::Ended,
         }
     }
@@ -811,7 +812,7 @@ mod tests {
         assert_eq!(right.try_recv().expect("lane 1").0, 51);
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
     enum Seen {
         Samples { index: u64, len: usize },
         Event(LaneEvent),

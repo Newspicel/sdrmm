@@ -38,18 +38,75 @@ pub struct FilePlayback {
     settings: DeviceSettings,
     shared: Arc<ArcSwap<PlaybackParams>>,
     transport: Arc<PlaybackShared>,
-    centers: Vec<(u64, f64)>,
+    centers: Arc<RecordedCenters>,
     worker: Worker,
 }
 
-/// Where the recording moves to a new center, first one included.
-fn recorded_centers(captures: &[SigmfCapture]) -> Vec<(u64, f64)> {
-    let mut centers: Vec<(u64, f64)> = captures
-        .iter()
-        .filter_map(|capture| Some((capture.sample_start, capture.frequency?)))
-        .collect();
-    centers.dedup_by_key(|(_, center_hz)| *center_hz);
-    centers
+/// The centers a recording was taken at, by the sample each took hold on. The nominal one is
+/// what the device reports for the whole recording.
+struct RecordedCenters {
+    nominal_hz: f64,
+    changes: Vec<(u64, f64)>,
+}
+
+impl RecordedCenters {
+    fn of(captures: &[SigmfCapture]) -> Result<Self, DeviceError> {
+        let nominal_hz = captures
+            .first()
+            .and_then(|capture| capture.frequency)
+            .unwrap_or(0.0);
+        let mut changes: Vec<(u64, f64)> = captures
+            .iter()
+            .filter_map(|capture| Some((capture.sample_start, capture.frequency?)))
+            .collect();
+        if let Some((_, center_hz)) = changes.iter().find(|(_, hz)| !hz.is_finite()) {
+            return Err(DeviceError::Unsupported(format!(
+                "recorded center_hz {center_hz}"
+            )));
+        }
+        changes.sort_by_key(|(at, _)| *at);
+        changes.dedup_by(|later, kept| {
+            let same_sample = later.0 == kept.0;
+            if same_sample {
+                kept.1 = later.1;
+            }
+            same_sample
+        });
+        if changes.first().is_none_or(|(at, _)| *at > 0) {
+            changes.insert(0, (0, nominal_hz));
+        }
+        changes.dedup_by_key(|(_, center_hz)| *center_hz);
+        Ok(Self {
+            nominal_hz,
+            changes,
+        })
+    }
+
+    fn moves(&self) -> bool {
+        self.changes.len() > 1
+    }
+
+    fn begun(&self, sample: u64) -> usize {
+        self.changes.partition_point(|(at, _)| *at <= sample)
+    }
+
+    fn at(&self, sample: u64) -> f64 {
+        self.begun(sample)
+            .checked_sub(1)
+            .map_or(self.nominal_hz, |change| self.changes[change].1)
+    }
+
+    fn shift_at(&self, sample: u64) -> f64 {
+        self.at(sample) - self.nominal_hz
+    }
+
+    fn samples_to_change(&self, sample: u64) -> usize {
+        self.changes
+            .get(self.begun(sample))
+            .map_or(usize::MAX, |(at, _)| {
+                usize::try_from(at - sample).unwrap_or(usize::MAX)
+            })
+    }
 }
 
 impl FilePlayback {
@@ -70,16 +127,8 @@ impl FilePlayback {
                 "recorded sample_rate {sample_rate}"
             )));
         }
-        let center_hz = meta
-            .captures
-            .first()
-            .and_then(|capture| capture.frequency)
-            .unwrap_or(0.0);
-        if !center_hz.is_finite() {
-            return Err(DeviceError::Unsupported(format!(
-                "recorded center_hz {center_hz}"
-            )));
-        }
+        let centers = Arc::new(RecordedCenters::of(&meta.captures)?);
+        let center_hz = centers.nominal_hz;
         let capabilities = Capabilities {
             freq_ranges: vec![Range {
                 min: center_hz,
@@ -120,7 +169,6 @@ impl FilePlayback {
             }],
             ..DeviceSettings::default()
         };
-        let centers = recorded_centers(&meta.captures);
         Ok(Self {
             stem: stem.to_path_buf(),
             sample_rate,
@@ -146,6 +194,7 @@ impl FilePlayback {
 
 struct Progress<'a> {
     transport: &'a PlaybackShared,
+    centers: &'a RecordedCenters,
     start: u64,
     generation: u64,
 }
@@ -164,13 +213,17 @@ fn hand_over(
     piece: usize,
     running: &AtomicBool,
     progress: &Progress<'_>,
+    told_hz: &mut f64,
 ) -> bool {
     let mut sent = 0;
     while sent < block.len() {
         if !running.load(Ordering::Acquire) {
             return false;
         }
-        let want = piece.min(block.len() - sent);
+        let at = progress.start + sent as u64;
+        let want = piece
+            .min(block.len() - sent)
+            .min(progress.centers.samples_to_change(at));
         if sink.room().is_some_and(|room| room.free() < want) {
             if progress.transport.seek_pending() {
                 return true;
@@ -182,6 +235,11 @@ fn hand_over(
         progress
             .transport
             .set_position(progress.start + end as u64, progress.generation);
+        let by_hz = progress.centers.shift_at(at);
+        if by_hz != *told_hz {
+            sink.mark(LaneMark::Shifted { by_hz });
+            *told_hz = by_hz;
+        }
         sink.push(&block[sent..end]);
         sent = end;
     }
@@ -258,6 +316,7 @@ impl SdrDevice for FilePlayback {
         let shared = self.shared.clone();
         let transport = self.transport.clone();
         let stem = self.stem.clone();
+        let centers = self.centers.clone();
         let sample_rate = self.sample_rate;
         let playback_speed = self.playback_speed;
         let faults = Faults::of([&sink]);
@@ -273,6 +332,7 @@ impl SdrDevice for FilePlayback {
                 let piece = ((sample_rate * BLOCK_SECS).round() as usize).max(1);
                 let n = ((piece as f64 * playback_speed).round() as usize).max(1);
                 let mut block = vec![Complex::new(0.0f32, 0.0); n];
+                let mut told_hz = 0.0;
                 let mut next = Instant::now();
                 'stream: while running.load(Ordering::Acquire) {
                     let params = *shared.load_full();
@@ -314,11 +374,19 @@ impl SdrDevice for FilePlayback {
                     }
                     let progress = Progress {
                         transport: &transport,
+                        centers: &centers,
                         start: reader.position().saturating_sub(filled as u64),
                         generation: position_generation,
                     };
                     if filled > 0
-                        && !hand_over(&mut sink, &block[..filled], piece, running, &progress)
+                        && !hand_over(
+                            &mut sink,
+                            &block[..filled],
+                            piece,
+                            running,
+                            &progress,
+                            &mut told_hz,
+                        )
                     {
                         return;
                     }
@@ -354,12 +422,11 @@ impl SdrDevice for FilePlayback {
     }
 
     fn readouts(&self) -> Result<Vec<Readout>, DeviceError> {
-        if self.centers.len() < 2 {
+        if !self.centers.moves() {
             return Ok(Vec::new());
         }
-        let played = self.transport.status().position_samples.max(1);
-        let past = self.centers.partition_point(|(at, _)| *at < played);
-        Ok(vec![recorded_center(self.centers[past.max(1) - 1].1)])
+        let playing = self.transport.status().position_samples.saturating_sub(1);
+        Ok(vec![recorded_center(self.centers.at(playing))])
     }
 }
 
@@ -873,6 +940,179 @@ mod tests {
 
         let still = FilePlayback::open(&record(dir.path(), "still", &tone(10))).unwrap();
         assert!(still.readouts().unwrap().is_empty());
+    }
+
+    const RETUNED_AT: usize = 9_000;
+
+    fn retuned_recording(dir: &Path, samples: &[Complex<f32>]) -> PathBuf {
+        let stem = dir.join("moved");
+        let mut writer = SigmfWriter::create(&stem, 250_000.0, 100e6, "test").unwrap();
+        writer.write_block(&samples[..RETUNED_AT]).unwrap();
+        writer.add_capture(88.5e6);
+        writer.write_block(&samples[RETUNED_AT..]).unwrap();
+        writer.finalize().unwrap();
+        stem
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Heard {
+        Samples { first: Complex<f32>, len: usize },
+        Shifted(f64),
+    }
+
+    fn listen(dev: &mut FilePlayback) -> mpsc::Receiver<Heard> {
+        use sdrmm_device::{LaneEvent, SinkItem};
+
+        let (tx, rx) = mpsc::channel();
+        dev.rx_start(vec![RxSink::with_items(
+            move |item: SinkItem<'_>| {
+                let heard = match item {
+                    SinkItem::Samples { samples, .. } => Heard::Samples {
+                        first: samples[0],
+                        len: samples.len(),
+                    },
+                    SinkItem::Event(LaneEvent::Mark {
+                        mark: LaneMark::Shifted { by_hz },
+                        ..
+                    }) => Heard::Shifted(by_hz),
+                    SinkItem::Event(_) => return,
+                };
+                let _ = tx.send(heard);
+            },
+            |_| {},
+        )])
+        .unwrap();
+        rx
+    }
+
+    fn shifts_and_counts(rx: &mpsc::Receiver<Heard>, samples: usize) -> Vec<(f64, usize)> {
+        let mut runs = vec![(0.0, 0)];
+        let mut heard = 0;
+        while heard < samples {
+            match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+                Heard::Samples { len, .. } => {
+                    heard += len;
+                    runs.last_mut().unwrap().1 += len;
+                }
+                Heard::Shifted(by_hz) => runs.push((by_hz, 0)),
+            }
+        }
+        runs
+    }
+
+    #[test]
+    fn a_retune_lands_on_its_exact_sample_and_the_loop_takes_it_back() {
+        let dir = TempDir::new().unwrap();
+        let recorded = tone(20_000);
+        let stem = retuned_recording(dir.path(), &recorded);
+        for speed in [1.0, 20.0] {
+            let mut dev = FilePlayback::open_at_speed(&stem, speed).unwrap();
+            let before = dev.settings().clone();
+            for _ in 0..2 {
+                let rx = listen(&mut dev);
+                let runs = shifts_and_counts(&rx, 40_000);
+                assert_eq!(
+                    runs[..4],
+                    [
+                        (0.0, RETUNED_AT),
+                        (-11.5e6, 20_000 - RETUNED_AT),
+                        (0.0, RETUNED_AT),
+                        (-11.5e6, 20_000 - RETUNED_AT)
+                    ],
+                    "at {speed}x"
+                );
+                dev.rx_stop();
+            }
+            assert_eq!(*dev.settings(), before);
+            assert_eq!(dev.capabilities().freq_ranges.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_seek_over_a_retune_lands_on_the_center_there() {
+        let dir = TempDir::new().unwrap();
+        let recorded = tone(20_000);
+        let stem = retuned_recording(dir.path(), &recorded);
+        let mut dev = FilePlayback::open(&stem).unwrap();
+        dev.apply(&loop_setting(false)).unwrap();
+        let control = dev.playback().unwrap();
+        control.control(&transport(PlaybackAction::Pause, None));
+        let rx = listen(&mut dev);
+        let mut told = 0.0;
+        for (target, by_hz) in [(12_000_u64, -11.5e6), (15_000, -11.5e6), (100, 0.0)] {
+            control.control(&transport(PlaybackAction::Seek, Some(target)));
+            control.control(&transport(PlaybackAction::Play, None));
+            loop {
+                match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+                    Heard::Shifted(by_hz) => told = by_hz,
+                    Heard::Samples { first, .. } if first == recorded[target as usize] => break,
+                    Heard::Samples { .. } => {}
+                }
+            }
+            control.control(&transport(PlaybackAction::Pause, None));
+            assert_eq!(told, by_hz, "at {target}");
+        }
+        dev.rx_stop();
+    }
+
+    #[test]
+    fn a_pause_says_nothing_about_the_center() {
+        let dir = TempDir::new().unwrap();
+        let recorded = tone(250_000);
+        let stem = retuned_recording(dir.path(), &recorded);
+        let mut dev = FilePlayback::open(&stem).unwrap();
+        let control = dev.playback().unwrap();
+        control.control(&transport(PlaybackAction::Seek, Some(10_000)));
+        let rx = listen(&mut dev);
+        shifts_and_counts(&rx, 1);
+        control.control(&transport(PlaybackAction::Pause, None));
+        while rx.recv_timeout(Duration::from_millis(200)).is_ok() {}
+        control.control(&transport(PlaybackAction::Play, None));
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Heard::Samples { .. }
+        ));
+        dev.rx_stop();
+    }
+
+    fn capture_at(sample_start: u64, frequency: Option<f64>) -> SigmfCapture {
+        SigmfCapture {
+            sample_start,
+            frequency,
+            ..SigmfCapture::default()
+        }
+    }
+
+    #[test]
+    fn captures_out_of_order_or_doubled_still_name_one_center_a_sample() {
+        let centers = RecordedCenters::of(&[
+            capture_at(0, Some(100e6)),
+            capture_at(300, Some(103e6)),
+            capture_at(100, Some(101e6)),
+            capture_at(100, Some(102e6)),
+            capture_at(200, None),
+        ])
+        .unwrap();
+        for (sample, center_hz, ahead) in [
+            (0, 100e6, 100),
+            (99, 100e6, 1),
+            (100, 102e6, 200),
+            (299, 102e6, 1),
+            (300, 103e6, usize::MAX),
+        ] {
+            assert_eq!(centers.at(sample), center_hz, "{sample}");
+            assert_eq!(centers.samples_to_change(sample), ahead, "{sample}");
+        }
+
+        let late = RecordedCenters::of(&[capture_at(0, None), capture_at(50, Some(7e6))]).unwrap();
+        assert_eq!((late.shift_at(49), late.shift_at(50)), (0.0, 7e6));
+        assert!(RecordedCenters::of(&[]).is_ok_and(|centers| !centers.moves()));
+        for center_hz in [f64::NAN, f64::INFINITY] {
+            assert!(matches!(
+                RecordedCenters::of(&[capture_at(0, Some(100e6)), capture_at(10, Some(center_hz))]),
+                Err(DeviceError::Unsupported(_))
+            ));
+        }
     }
 
     #[test]

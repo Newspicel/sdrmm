@@ -3,8 +3,8 @@
 use std::{path::Path, time::Duration};
 
 use crate::common::array::{
-    ARRAY, Bench, KRAKEN, LOCK_WAIT, WAIT, calibrated, df, kraken_array, lanes, processor_status,
-    status, wait_calibrated, wait_solve_after, wait_status, wrap_deg,
+    ARRAY, Bench, KRAKEN, LOCK_WAIT, WAIT, calibrated, df, kraken_array, lanes, next_reading,
+    processor_status, status, wait_calibrated, wait_for, wait_solve_after, wait_status, wrap_deg,
 };
 use sdrmm_device_virtual::ReportedGap;
 use sdrmm_recorder::{lane_stem, meta_path};
@@ -207,4 +207,49 @@ fn a_recording_gap_becomes_a_capture_with_a_global_index() {
         .filter(|jump| *jump != 0)
         .collect();
     assert_eq!(jumps, vec![i128::from(GAP)], "{captures:?}");
+}
+
+const STEP_HZ: f64 = 1_000_000.0;
+
+#[test]
+fn a_retuned_array_recording_takes_its_bearings_at_each_centre() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let bench = Bench::recording_into(dir.path().to_path_buf());
+    let ds = bench.open(KRAKEN);
+    bench.engine.apply_array(kraken_array(ds)).unwrap();
+    let first = wait_calibrated(&bench.engine, LOCK_WAIT);
+    let center_hz = first.center_hz;
+    let stem = bench
+        .engine
+        .start_array_recording(ARRAY, &named("bench-retuned"))
+        .unwrap();
+    bench.engine.calibrate_array(ARRAY).unwrap();
+    let solved = wait_solve_after(&bench.engine, &first, WAIT);
+    std::thread::sleep(TAIL);
+    bench
+        .engine
+        .tune_array(
+            ARRAY,
+            sdrmm_wire::ArrayTuneRequest {
+                center_hz: Some(center_hz + STEP_HZ),
+                ..sdrmm_wire::ArrayTuneRequest::default()
+            },
+        )
+        .unwrap();
+    wait_solve_after(&bench.engine, &solved, WAIT);
+    std::thread::sleep(TAIL);
+    stop(&bench);
+    replay(&bench, &stem);
+    let before = status(&bench.engine).center_hz;
+    bench.engine.apply_processor(&df("df")).unwrap();
+    let mut events = bench.engine.subscribe_arrays();
+    for wanted in [center_hz, center_hz + STEP_HZ] {
+        wait_for(&format!("a bearing at {wanted} Hz"), WAIT, || {
+            let reading = next_reading(&mut events, "df", WAIT);
+            let df = reading.get::<sdrmm_wire::DfReading>()?;
+            ((df.freq_hz - wanted).abs() < 1.0).then_some(())
+        });
+    }
+    assert_eq!(before, center_hz, "the dial starts at the first centre");
+    assert_eq!(status(&bench.engine).center_hz, before);
 }

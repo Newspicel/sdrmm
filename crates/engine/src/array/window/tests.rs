@@ -15,6 +15,7 @@ fn frame(lanes: usize, devices: &[u8]) -> LiveFrame {
         sample_rate: RATE,
         center_hz: 433.92e6,
         lane_centers_hz: vec![433.92e6; lanes],
+        shift_hz: 0.0,
         orientation: ArrayOrientation::default(),
         tier: Coherence::TimeSync,
         keeps_phase: false,
@@ -256,6 +257,20 @@ fn a_retune_blanks_in_flight_plus_settle() {
     }));
     feed.windows.prune(end);
     assert_eq!(feed.windows.gate_at(end - 1), None);
+}
+
+#[test]
+fn a_recorded_shift_blanks_the_guard_and_the_settle() {
+    let mut feed = Feed::new(2, &[0, 0]);
+    let end = 20_000 + (PLL_SETTLE_S * RATE) as u64;
+    feed.block(&[], |_| QUIET);
+    let seen = feed.block(&[mark(20_000, LaneMark::Shifted { by_hz: 2e6 })], |_| QUIET);
+    assert_eq!(seen.blank_began, Some(BlankCause::Retune));
+    assert_eq!(feed.windows.gate_at(20_000 - PRE_GUARD - 1), None);
+    for gated in [20_000 - PRE_GUARD, end - 1] {
+        assert_eq!(feed.windows.gate_at(gated), Some(ProcessorGate::Retuning));
+    }
+    assert_eq!(feed.windows.gate_at(end), None);
 }
 
 #[test]

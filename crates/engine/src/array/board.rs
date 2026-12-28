@@ -31,6 +31,7 @@ pub(crate) struct LaneBoard {
     pub(crate) gaps: AtomicU64,
     pub(crate) gap_samples: AtomicU64,
     pub(crate) uncertain: AtomicU64,
+    shift_hz: AtomicU64,
 }
 
 impl LaneBoard {
@@ -76,6 +77,10 @@ impl LaneBoard {
 
     pub(crate) fn set_sync(&self, state: SyncState) {
         self.sync.store(sync_code(state), Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_shift(&self, by_hz: f64) {
+        self.shift_hz.store(by_hz.to_bits(), Ordering::Relaxed);
     }
 
     fn fill(&self, status: &mut ArrayLaneStatus) {
@@ -153,6 +158,13 @@ impl StatusBoard {
 
     pub(crate) fn lane_count(&self) -> usize {
         usize::from(self.lane_count.load(Ordering::Relaxed)).min(MAX_LANES)
+    }
+
+    /// How far above its centre each lane is heard now.
+    pub(crate) fn shifts(&self) -> [f64; MAX_LANES] {
+        std::array::from_fn(|lane| {
+            f64::from_bits(self.lanes[lane].shift_hz.load(Ordering::Relaxed))
+        })
     }
 
     pub(crate) fn lane(&self, lane: usize) -> Option<&LaneBoard> {

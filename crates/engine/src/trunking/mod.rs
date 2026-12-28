@@ -365,7 +365,7 @@ impl Follower {
             let tuned = set
                 .settings
                 .for_stream(info.stream, &set.capabilities.per_stream);
-            let Some(center_hz) = tuned.center_hz else {
+            let Some(center_hz) = set.heard_center_hz(info.stream) else {
                 continue;
             };
             let absolute = info.settings.frequency_hz;

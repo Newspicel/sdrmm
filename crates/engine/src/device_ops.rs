@@ -11,8 +11,8 @@ use sdrmm_wire::{
 };
 
 use crate::{
-    ChannelMedia, DEFAULT_CENTER_HZ, DeviceSetState, Engine, EngineError, FaultGate, Inner,
-    RatePatchGuard, RebuildEntry, dc_block, fault_kind, hotplug, ids_of, lock_runtime, nodes_of,
+    ChannelMedia, DeviceSetState, Engine, EngineError, FaultGate, Inner, RatePatchGuard,
+    RebuildEntry, dc_block, fault_kind, hotplug, ids_of, lock_runtime, nodes_of,
     planning::{Span, plan_center, validate_streams},
     reattach::{OTHER_RATE, Takeover},
     refusal,
@@ -380,6 +380,7 @@ impl Engine {
         let mut baseband_faults: Vec<(u32, u32, String)> = Vec::new();
         let mut history_faults: Vec<(u32, String)> = Vec::new();
         let mut changed: Vec<u32> = Vec::new();
+        let mut moved: Vec<u32> = Vec::new();
         for (id, s) in &mut inner.device_sets {
             let now = s.overruns_live();
             let delta = now.saturating_sub(s.overruns_seen);
@@ -392,6 +393,10 @@ impl Engine {
                 dirty = true;
             }
             dirty |= s.counters_moved();
+            if s.follow_shifts() {
+                moved.push(*id);
+                dirty = true;
+            }
             let clipping = s.take_clipping();
             if clipping != s.clipping {
                 s.clipping = clipping;
@@ -510,6 +515,9 @@ impl Engine {
         }
         if !changed.is_empty() {
             inner.revision += 1;
+        }
+        for ds in moved {
+            inner.transmitters_follow(ds);
         }
         SinkPoll {
             grown,
@@ -902,6 +910,7 @@ impl Engine {
 
         let cmd_txs = runtime.command_senders();
         let overruns = runtime.overruns_counters();
+        let shifts = runtime.lane_shifts();
         let stalls = runtime.stall_counters();
         let clip_meters = runtime.clip_meters();
         let pending = {
@@ -940,6 +949,8 @@ impl Engine {
                     rate_patches: 0,
                     cmd_txs,
                     overruns,
+                    shifts,
+                    heard: Vec::new(),
                     overruns_retired: 0,
                     overruns_seen: 0,
                     overruns_polled: None,
@@ -1320,29 +1331,7 @@ impl Engine {
             if let Some(actual) = &actual {
                 state.settings.merge_from(actual);
             }
-            let export_center = state.network_export.as_ref().map(|export| {
-                state
-                    .settings
-                    .for_stream(export.stream, &state.capabilities.per_stream)
-                    .center_hz
-                    .unwrap_or(DEFAULT_CENTER_HZ)
-                    .round() as i64
-            });
-            if let (Some(export), Some(center_hz)) = (state.network_export.as_mut(), export_center)
-            {
-                export.center_hz = center_hz;
-            }
-            let history_center = state.pre_roll.as_ref().map(|history| {
-                state
-                    .settings
-                    .for_stream(history.stream, &state.capabilities.per_stream)
-                    .center_hz
-                    .unwrap_or(DEFAULT_CENTER_HZ)
-                    .round() as i64
-            });
-            if let (Some(history), Some(center_hz)) = (state.pre_roll.as_mut(), history_center) {
-                history.center_hz = center_hz;
-            }
+            state.recentre_outputs();
             let rate = sample_rate_of(&state.settings);
             let resized = ring_capacity(rate) != ring_capacity(old_rate)
                 || spectrum_size(rate) != spectrum_size(old_rate);

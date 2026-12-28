@@ -314,9 +314,9 @@ pub use speech::{
 pub use star_tracker::{SkyTarget, StarTrackerNode, StarTrackerParams, StarTrackerStatus};
 pub use state::{
     AudioRecordingStatus, ChannelLevel, DeviceFault, DeviceSet, DeviceSetStatus, HeardTalkgroup,
-    LaneLevel, NodeStream, PlaybackStatus, RecordingStatus, SettingsRefused, StateSnapshot,
-    TrunkChannel, TrunkChannelSource, TrunkControl, TrunkFollower, TrunkProbe, TrunkProblem,
-    TrunkSystemStatus,
+    LaneCenter, LaneLevel, NodeStream, PlaybackStatus, RecordingStatus, SettingsRefused,
+    StateSnapshot, TrunkChannel, TrunkChannelSource, TrunkControl, TrunkFollower, TrunkProbe,
+    TrunkProblem, TrunkSystemStatus,
 };
 pub use stream_out::{
     MAX_STREAM_ADDRESS_LEN, StreamOutNode, StreamOutStatus, StreamTransport, stream_out_path,
@@ -869,6 +869,7 @@ mod contract_tests {
             playback: None,
             agc_gains: Vec::new(),
             virtual_lanes: Vec::new(),
+            heard: Vec::new(),
             held: Vec::new(),
             loss: None,
             radio_use: crate::RadioUse::Receive,

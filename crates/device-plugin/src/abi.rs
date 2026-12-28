@@ -243,6 +243,7 @@ fn encode_mark(mark: LaneMark) -> EventV1 {
         LaneMark::Retuned { in_flight } => (1, 0, in_flight),
         LaneMark::GainChanged { in_flight } => (2, 0, in_flight),
         LaneMark::Ended => (3, 0, 0),
+        LaneMark::Shifted { by_hz } => (4, 0, by_hz.to_bits()),
     };
     EventV1 {
         kind: MARK,
@@ -263,6 +264,9 @@ fn decode_mark(event: EventV1) -> Option<LaneMark> {
         1 => LaneMark::Retuned { in_flight },
         2 => LaneMark::GainChanged { in_flight },
         3 => LaneMark::Ended,
+        4 => LaneMark::Shifted {
+            by_hz: Some(f64::from_bits(event.count)).filter(|by_hz| by_hz.is_finite())?,
+        },
         _ => return None,
     })
 }
@@ -420,6 +424,10 @@ mod tests {
                 at: 9,
                 mark: LaneMark::Ended,
             },
+            LaneEvent::Mark {
+                at: 9,
+                mark: LaneMark::Shifted { by_hz: -11.5e6 },
+            },
             LaneEvent::Uncertain {
                 at: 9,
                 error: 12,
@@ -444,6 +452,13 @@ mod tests {
             ..EventV1::default()
         };
         assert_eq!(unknown.decode(0), None);
+        for by_hz in [f64::NAN, f64::INFINITY] {
+            let shifted = EventV1::encode(LaneEvent::Mark {
+                at: 0,
+                mark: LaneMark::Shifted { by_hz },
+            });
+            assert_eq!(shifted.decode(0), None, "{by_hz}");
+        }
     }
 
     #[test]

@@ -11,7 +11,7 @@ use sdrmm_channels::{InmarsatAeroParams, NfmParams};
 use sdrmm_device::DeviceRegistry;
 use sdrmm_device_recording::{LOOP_SETTING, RecordingDriver};
 use sdrmm_device_virtual::{NFM_CARRIER_OFFSET_HZ, VirtualDriver};
-use sdrmm_engine::{Engine, FinalizedRecording};
+use sdrmm_engine::{Engine, FinalizedRecording, PcmBlock, PcmPayload};
 use sdrmm_recorder::{BYTES_PER_SAMPLE, SigmfReader, SigmfWriter};
 use sdrmm_wire::{
     ChannelParams, ChannelSettings, DeviceSettings, ExtraValue, GainKind, GainValue,
@@ -256,4 +256,113 @@ async fn a_recording_that_plays_out_hands_out_what_its_decoder_held_back() {
     .await;
     engine.remove_device_set(ds).unwrap();
     heard.expect("the frame the recording ends on");
+}
+
+const SPLIT_RATE: f64 = 240_000.0;
+const FIRST_HZ: f64 = 100_000_000.0;
+const SECOND_HZ: f64 = 101_000_000.0;
+const CARRIER_HZ: f64 = 50_000.0;
+
+/// A silent second at the first centre, then a second of AM tone above the second one.
+fn write_retuned(stem: &Path) {
+    let mut writer = SigmfWriter::create(stem, SPLIT_RATE, FIRST_HZ, "retunes to a tone").unwrap();
+    let len = SPLIT_RATE as usize;
+    writer
+        .write_block(&vec![num_complex::Complex::new(0.0, 0.0); len])
+        .unwrap();
+    writer.add_capture(SECOND_HZ);
+    let tone: Vec<num_complex::Complex<f32>> = (0..len)
+        .map(|at| {
+            let t = at as f64 / SPLIT_RATE;
+            let level = 0.3 * (1.0 + 0.8 * (std::f64::consts::TAU * 1_000.0 * t).sin());
+            let phase = std::f64::consts::TAU * CARRIER_HZ * t;
+            num_complex::Complex::from_polar(
+                level as f32,
+                phase.rem_euclid(std::f64::consts::TAU) as f32,
+            )
+        })
+        .collect();
+    writer.write_block(&tone).unwrap();
+    writer.finalize().unwrap();
+}
+
+async fn loudest(rx: &mut tokio::sync::broadcast::Receiver<PcmBlock>, span: Duration) -> f32 {
+    let deadline = tokio::time::Instant::now() + span;
+    let mut loudest = 0.0f32;
+    while let Ok(heard) = tokio::time::timeout_at(deadline, rx.recv()).await {
+        if let Ok(PcmBlock {
+            payload: PcmPayload::Samples(samples),
+            ..
+        }) = heard
+        {
+            loudest = samples
+                .iter()
+                .fold(loudest, |held, sample| held.max(sample.abs()));
+        }
+    }
+    loudest
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recording_that_retuned_plays_each_part_at_its_own_centre() {
+    let dir = TempDir::new().unwrap();
+    let engine = recording_engine(dir.path());
+    write_retuned(&dir.path().join("retuned"));
+    let ds = engine.create_device_set("recording:retuned").unwrap();
+    let before = engine.snapshot().device_sets[0].settings.clone();
+    let listen = |frequency_hz: f64| {
+        let ch = engine
+            .add_channel(
+                ds,
+                0,
+                ChannelSettings {
+                    frequency_hz,
+                    squelch: sdrmm_wire::Squelch::Off,
+                    params: ChannelParams::new("am", &sdrmm_channels::AmParams::default())
+                        .expect("am settings"),
+                    blanker: Default::default(),
+                    if_filter: Default::default(),
+                },
+            )
+            .unwrap();
+        engine.subscribe_pcm(ds, ch).unwrap()
+    };
+    let mut on_the_tone = listen(SECOND_HZ + CARRIER_HZ);
+    let mut on_the_dial = listen(FIRST_HZ + CARRIER_HZ);
+    let mut spectrum = engine.subscribe_spectrum(ds, 0).unwrap();
+    let mut centers = std::collections::BTreeSet::new();
+    let mut heard = Vec::new();
+    let mut known = None;
+    let mut missing = std::collections::HashSet::new();
+    let span = Duration::from_secs(5);
+    let watching = async {
+        let deadline = tokio::time::Instant::now() + span;
+        while let Ok(frame) = tokio::time::timeout_at(deadline, spectrum.recv()).await {
+            if let Ok(frame) = frame {
+                centers.insert(frame.center_hz as i64);
+            }
+            engine.hotplug_tick_for_test(&mut known, &mut missing);
+            let set = engine.snapshot().device_sets.remove(0);
+            assert_eq!(set.settings, before, "playback rewrote the tuning");
+            heard.push(set.heard_center_hz(0));
+        }
+    };
+    let (tone, dial, ()) = tokio::join!(
+        loudest(&mut on_the_tone, span),
+        loudest(&mut on_the_dial, span),
+        watching
+    );
+    assert!(tone > 0.05, "the tone at its recorded frequency: {tone}");
+    assert!(dial < 1e-3, "the tone under the first centre: {dial}");
+    assert_eq!(
+        centers.into_iter().collect::<Vec<_>>(),
+        [FIRST_HZ as i64, SECOND_HZ as i64]
+    );
+    for center_hz in [FIRST_HZ, SECOND_HZ] {
+        assert!(
+            heard.contains(&Some(center_hz)),
+            "{center_hz} was never told"
+        );
+    }
+    engine.remove_device_set(ds).unwrap();
 }

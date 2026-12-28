@@ -120,6 +120,15 @@ impl Rig {
         self.write(len, noise_at);
     }
 
+    fn shift(&mut self, by_hz: f64) {
+        for writer in &mut self.writers {
+            writer.event(LaneEvent::Mark {
+                at: self.index,
+                mark: LaneMark::Shifted { by_hz },
+            });
+        }
+    }
+
     fn settle(&mut self) -> usize {
         let mut worked = 0;
         while self.aggregator.step() == Step::Worked {
@@ -671,10 +680,11 @@ fn a_capture_reaches_the_worker_and_its_solution_applies() {
     let generation = rig.aggregator.generation();
     rig.aggregator.step();
     assert_eq!(rig.aggregator.generation(), generation + 1);
-    assert!(
-        rig.events()
-            .contains(&AggregatorEvent::Solved { id: 5, summary })
-    );
+    assert!(rig.events().contains(&AggregatorEvent::Solved {
+        id: 5,
+        summary,
+        shift_hz: 0.0,
+    }));
     let status = rig.status();
     assert!(status.phase_ready);
     assert!((status.lanes[1].delay_samples - 12.5).abs() < 1e-9);
@@ -1381,4 +1391,180 @@ fn an_end_waits_for_room_to_be_told() {
     rig.settle();
     assert_eq!(ends_and_resumes(&rig.events()), (1, 0));
     assert_eq!(rig.status().events_lost, lost);
+}
+
+const NOMINAL: f64 = 100e6;
+
+fn center_at(began: &[(u64, f64)], index: u64) -> f64 {
+    began
+        .iter()
+        .rev()
+        .find(|(from, _)| *from <= index)
+        .map_or(NOMINAL, |(_, center_hz)| *center_hz)
+}
+
+fn same_center(heard: &Heard, began: &[(u64, f64)]) {
+    let last = heard.first_index + heard.len as u64 - 1;
+    for index in [heard.first_index, last] {
+        assert_eq!(heard.center_hz, center_at(began, index), "{heard:?}");
+    }
+    assert_eq!(
+        heard.tuned_hz.unwrap_or(NOMINAL),
+        heard.center_hz,
+        "{heard:?}"
+    );
+}
+
+fn retuned_hosts(staged: bool, descriptor: sdrmm_array::Descriptor, corrected: bool) {
+    let mut rig = rig_with(2, frame(2), staged);
+    rig.board.set_sync(SyncState::Locked);
+    let mut log = rig.talker("talker", Talk::default(), descriptor);
+    let mut began: Vec<(u64, f64)> = Vec::new();
+    let mut heard: Vec<Heard> = Vec::new();
+    for by_hz in [0.0, 2e6, -1e6, 0.0] {
+        rig.shift(by_hz);
+        let from = rig.index;
+        began.push((from, NOMINAL + by_hz));
+        rig.noise(2 * BLOCK);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while heard.last().is_none_or(|last| last.first_index < from) {
+            rig.aggregator.step();
+            heard.extend(drain(&mut log));
+            assert!(Instant::now() < deadline, "the host heard {heard:?}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    for block in &heard {
+        assert_eq!(block.corrected, corrected);
+        same_center(block, &began);
+    }
+    for (_, center_hz) in began {
+        assert!(heard.iter().any(|block| block.center_hz == center_hz));
+    }
+    assert_eq!(rig.board.shifts(), [0.0; MAX_LANES]);
+}
+
+#[test]
+fn a_host_never_hears_a_block_under_a_centre_it_was_not_taken_at() {
+    retuned_hosts(false, talker_descriptor(), false);
+    retuned_hosts(false, wide(), true);
+    retuned_hosts(true, wide(), true);
+}
+
+#[test]
+fn a_shift_whose_note_was_lost_still_reaches_the_hosts() {
+    let mut rig = rig(2, frame(2));
+    let mut log = rig.talker("df", Talk::default(), talker_descriptor());
+    rig.noise(BLOCK);
+    rig.settle();
+    drain(&mut log);
+    for _ in 0..70 {
+        rig.writers[0].event(LaneEvent::Mark {
+            at: rig.index,
+            mark: LaneMark::GainChanged { in_flight: 0 },
+        });
+    }
+    let began = [(0, NOMINAL), (rig.index, NOMINAL + 2e6)];
+    rig.shift(2e6);
+    rig.noise(2 * BLOCK);
+    rig.settle();
+    let heard = drain(&mut log);
+    assert!(heard.iter().any(|block| block.center_hz == NOMINAL + 2e6));
+    for block in &heard {
+        same_center(block, &began);
+    }
+}
+
+#[test]
+fn a_new_frame_keeps_what_the_lanes_are_shifted_by() {
+    let mut rig = rig(2, frame(2));
+    let mut log = rig.talker("df", Talk::default(), talker_descriptor());
+    rig.noise(BLOCK);
+    rig.shift(2e6);
+    rig.noise(2 * BLOCK);
+    rig.settle();
+    drain(&mut log);
+    assert_eq!(rig.board.shifts()[..2], [2e6; 2]);
+    let mut moved = frame(2);
+    moved.center_hz = 90e6;
+    moved.lane_centers_hz = vec![90e6; 2];
+    rig.send(Command::Frame {
+        frame: Box::new(moved),
+    });
+    rig.noise(2 * BLOCK);
+    rig.settle();
+    let heard = drain(&mut log);
+    let last = heard.last().expect("a block");
+    assert_eq!((last.center_hz, last.tuned_hz), (92e6, Some(92e6)));
+}
+
+#[test]
+fn a_host_built_on_the_dial_takes_the_shift_when_it_comes_in() {
+    let mut rig = rig(2, frame(2));
+    rig.shift(2e6);
+    rig.noise(2 * BLOCK);
+    rig.settle();
+    let mut log = rig.talker("df", Talk::default(), talker_descriptor());
+    rig.noise(BLOCK);
+    rig.settle();
+    let heard = drain(&mut log);
+    assert!(!heard.is_empty());
+    for block in heard {
+        assert_eq!((block.center_hz, block.tuned_hz), (102e6, Some(102e6)));
+    }
+}
+
+#[test]
+fn following_a_shift_allocates_nothing() {
+    let mut rig = rig(2, frame(2));
+    let _log = rig.talker("df", Talk::default(), talker_descriptor());
+    rig.noise(BLOCK);
+    rig.shift(2e6);
+    rig.noise(2 * BLOCK);
+    assert_no_alloc("following a shift", || {
+        while rig.aggregator.step() == Step::Worked {}
+    });
+    assert_eq!(rig.board.shifts()[..2], [2e6; 2]);
+}
+
+#[test]
+fn an_array_take_keeps_the_sample_its_lanes_shifted_at() {
+    let dir = tempfile::TempDir::new().expect("scratch");
+    let stem = dir.path().join("shifted");
+    let (tap, recording) = crate::array::record::arm(
+        "sdrmm-array-rec-shift".to_owned(),
+        jiff::Timestamp::now(),
+        crate::array::record::tests::writer(&stem),
+        RATE,
+    )
+    .expect("recorder")
+    .commit();
+    let mut rig = rig(2, frame(2));
+    rig.send(Command::Record { writer: Some(tap) });
+    rig.noise(BLOCK);
+    rig.shift(2e6);
+    let at = rig.index;
+    rig.noise(2 * BLOCK);
+    rig.settle();
+    rig.send(Command::Record { writer: None });
+    drop(rig);
+    let status = recording.close();
+    assert_eq!(status.error, None);
+    let meta = std::fs::read_to_string(sdrmm_recorder::meta_path(&sdrmm_recorder::lane_stem(
+        &stem, 1,
+    )))
+    .expect("metadata");
+    let meta: serde_json::Value = serde_json::from_str(&meta).expect("json");
+    let captures: Vec<(u64, f64)> = meta["captures"]
+        .as_array()
+        .expect("captures")
+        .iter()
+        .map(|capture| {
+            (
+                capture["core:sample_start"].as_u64().expect("start"),
+                capture["core:frequency"].as_f64().expect("frequency"),
+            )
+        })
+        .collect();
+    assert_eq!(captures, [(0, 100e6), (at, 102e6)]);
 }

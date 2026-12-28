@@ -6,8 +6,7 @@ use sdrmm_wire::{
 use sdrmm_recorder::take_files;
 
 use crate::{
-    DEFAULT_CENTER_HZ, DeviceSetState, Engine, EngineError, TIME_MACHINE_STOP_POLL,
-    TIME_MACHINE_STOP_POLLS,
+    DeviceSetState, Engine, EngineError, TIME_MACHINE_STOP_POLL, TIME_MACHINE_STOP_POLLS,
     armed::{Armed, Refused, Writer, until_committed},
     reattach::SWEEPING,
     recording,
@@ -207,12 +206,7 @@ impl Engine {
                     "device set is not running".to_owned(),
                 ));
             }
-            let center = state
-                .settings
-                .for_stream(stream, &state.capabilities.per_stream)
-                .center_hz
-                .unwrap_or(DEFAULT_CENTER_HZ);
-            (sample_rate_of(&state.settings), center)
+            (sample_rate_of(&state.settings), state.lane_center(stream))
         };
         let capacity = pre_roll_capacity_samples(pre_roll_s, rate);
         let bytes = capacity * sdrmm_recorder::BYTES_PER_SAMPLE;

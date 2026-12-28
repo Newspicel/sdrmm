@@ -13561,6 +13561,13 @@
               }
             ]
           },
+          "heard": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LaneCenter"
+            },
+            "description": "The lanes heard off the centre they are set to, as while a recording that retuned plays."
+          },
           "held": {
             "type": "array",
             "items": {
@@ -16743,6 +16750,24 @@
           }
         ],
         "description": "How the frontend lays out a kind's events beyond the plain log. Each names fields by\n`Field::key`, so a renamed label keeps its column."
+      },
+      "LaneCenter": {
+        "type": "object",
+        "required": [
+          "stream",
+          "center_hz"
+        ],
+        "properties": {
+          "center_hz": {
+            "type": "number",
+            "format": "double"
+          },
+          "stream": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
       },
       "LaneLevel": {
         "type": "object",

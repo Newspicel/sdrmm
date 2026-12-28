@@ -332,6 +332,7 @@ impl Survey {
             sample_rate: self.rate(),
             center_hz,
             lane_centers_hz: lane_centers_hz.to_vec(),
+            shift_hz: 0.0,
             orientation: spec.settings.orientation,
             tier: tier.tier,
             keeps_phase: tier.keeps_phase,

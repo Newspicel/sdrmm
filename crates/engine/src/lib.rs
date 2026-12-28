@@ -18,7 +18,7 @@ pub use sdrmm_device_virtual::synthetic_devices_offered;
 use sdrmm_wire::{
     AudioRecordingStatus, AudioRoute, BandMiss, Capabilities, ChannelInfo, ChannelSettings,
     ChannelStatus, DecodedRecord, DeviceBackend, DeviceFault, DeviceInfo, DeviceSet,
-    DeviceSetStatus, DeviceSettings, EventOrigin, HeldLane, NetworkExportSettings,
+    DeviceSetStatus, DeviceSettings, EventOrigin, HeldLane, LaneCenter, NetworkExportSettings,
     NetworkExportStatus, PositionFix, RadioActivity, RadioUse, RecordingStatus, ServerEvent,
     SettingsRefused, StateScope, StateSnapshot, StreamScope, TrunkSystemStatus, VirtualLane,
 };
@@ -100,8 +100,8 @@ use crate::{
     network_export::NetworkExportShared,
     recording::RecordingShared,
     runtime::{
-        CaptureRuntime, ChannelSinks, Decoded, DecodedSink, DeviceRuntime, DspCommand, RawDecoded,
-        RawImage,
+        CaptureRuntime, ChannelSinks, Decoded, DecodedSink, DeviceRuntime, DspCommand, LaneShift,
+        RawDecoded, RawImage,
     },
     scanner::ScannerState,
     sinks::ChannelBasebandRecording,
@@ -670,6 +670,9 @@ struct DeviceSetState {
     rate_patches: u32,
     cmd_txs: Vec<mpsc::Sender<DspCommand>>,
     overruns: Vec<Arc<AtomicU64>>,
+    /// How far above its settings each lane hears now, and what clients were last told.
+    shifts: Vec<Arc<LaneShift>>,
+    heard: Vec<LaneCenter>,
     overruns_retired: u64,
     overruns_seen: u64,
     overruns_polled: Option<Instant>,
@@ -711,6 +714,22 @@ struct VirtualLaneState {
     center_hz: f64,
     sample_rate: f64,
     cmd_tx: mpsc::Sender<DspCommand>,
+    shift: Arc<LaneShift>,
+}
+
+/// Where a lane sits while its host is built. The host follows the shift by itself, so only a
+/// new rate or dial makes the build stale.
+#[derive(Clone, Copy)]
+struct LanePlace {
+    rate: f64,
+    dial_hz: f64,
+    center_hz: f64,
+}
+
+impl LanePlace {
+    fn stands(&self, now: &Self) -> bool {
+        self.rate == now.rate && self.dial_hz == now.dial_hz
+    }
 }
 
 impl VirtualLaneState {
@@ -768,17 +787,80 @@ impl DeviceSetState {
     }
 
     fn hears_with(&self, tuning: &DeviceSettings, stream: u32, settings: &ChannelSettings) -> bool {
-        match self.virtual_lanes.get(&stream) {
-            Some(lane) => planning::hears_at(lane.center_hz, lane.sample_rate, settings),
-            None => planning::hears(&self.capabilities, tuning, stream, settings),
-        }
+        let (dial_hz, rate) = self.virtual_lanes.get(&stream).map_or_else(
+            || {
+                (
+                    center_of(tuning, stream, self.capabilities.per_stream),
+                    sample_rate_of(tuning),
+                )
+            },
+            |lane| (lane.center_hz, lane.sample_rate),
+        );
+        planning::hears_at(dial_hz + self.lane_shift(stream), rate, settings)
     }
 
-    fn lane_center(&self, stream: u32) -> f64 {
+    /// The centre a lane is set to, which a recording that retuned plays away from.
+    fn lane_dial(&self, stream: u32) -> f64 {
         self.virtual_lanes.get(&stream).map_or_else(
             || center_of(&self.settings, stream, self.capabilities.per_stream),
             |lane| lane.center_hz,
         )
+    }
+
+    fn lane_shift(&self, stream: u32) -> f64 {
+        self.shifts
+            .get(stream as usize)
+            .or_else(|| self.virtual_lanes.get(&stream).map(|lane| &lane.shift))
+            .map_or(0.0, |shift| shift.hz())
+    }
+
+    fn lane_center(&self, stream: u32) -> f64 {
+        self.lane_dial(stream) + self.lane_shift(stream)
+    }
+
+    fn lane_place(&self, stream: u32) -> LanePlace {
+        LanePlace {
+            rate: self.lane_rate(stream),
+            dial_hz: self.lane_dial(stream),
+            center_hz: self.lane_center(stream),
+        }
+    }
+
+    fn heard_off_dial(&self) -> Vec<LaneCenter> {
+        (0..self.physical_streams())
+            .chain(self.virtual_lanes.keys().copied())
+            .filter(|stream| self.lane_shift(*stream) != 0.0)
+            .map(|stream| LaneCenter {
+                stream,
+                center_hz: self.lane_center(stream),
+            })
+            .collect()
+    }
+
+    /// Takes in where the lanes hear now. True when that moved since the last call.
+    fn follow_shifts(&mut self) -> bool {
+        let heard = self.heard_off_dial();
+        if heard == self.heard {
+            return false;
+        }
+        self.heard = heard;
+        self.recentre_outputs();
+        true
+    }
+
+    fn recentre_outputs(&mut self) {
+        if let Some(stream) = self.network_export.as_ref().map(|export| export.stream) {
+            let center_hz = self.lane_center(stream).round() as i64;
+            if let Some(export) = &mut self.network_export {
+                export.center_hz = center_hz;
+            }
+        }
+        if let Some(stream) = self.pre_roll.as_ref().map(|history| history.stream) {
+            let center_hz = self.lane_center(stream).round() as i64;
+            if let Some(history) = &mut self.pre_roll {
+                history.center_hz = center_hz;
+            }
+        }
     }
 
     fn lane_rate(&self, stream: u32) -> f64 {
@@ -844,6 +926,7 @@ impl DeviceSetState {
                 .iter()
                 .map(|(stream, lane)| lane.project(*stream))
                 .collect(),
+            heard: self.heard_off_dial(),
             held: self
                 .held
                 .iter()

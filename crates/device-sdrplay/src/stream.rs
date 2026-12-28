@@ -431,7 +431,7 @@ mod tests {
         assert_eq!(context.state().samples(), 0);
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
     enum Seen {
         Samples { index: u64, len: usize },
         Event(LaneEvent),

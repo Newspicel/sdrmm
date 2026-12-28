@@ -792,7 +792,7 @@ mod tests {
         assert_eq!(sink.index(), 1_008);
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
     enum Seen {
         Samples { index: u64, len: usize },
         Event(LaneEvent),

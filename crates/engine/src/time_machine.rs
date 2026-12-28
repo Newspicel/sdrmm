@@ -604,10 +604,9 @@ impl Keeper {
     fn begin(&mut self, writer: SigmfWriter) {
         self.close();
         let first = self.next - self.filled as u64;
-        let mut capture = Capture {
-            writer,
-            center_hz: self.marks.center_at(first),
-        };
+        let center_hz = self.marks.center_at(first);
+        let mut capture = Capture { writer, center_hz };
+        capture.writer.add_capture(center_hz);
         capture.writer.stamp_capture(&self.epoch.time_of(first));
         capture.writer.set_position(self.position.as_ref());
         let (head, tail) = window(&self.ring, self.write, self.filled);
@@ -1075,7 +1074,7 @@ mod tests {
         assert!(tap.push_on(&ramp(0, 256), 100e6));
         assert!(tap.push_on(&ramp(256, 256), 101e6));
         settle(&handle, 512);
-        let writer = SigmfWriter::create(&stem, RATE, 100e6, "test").expect("writer");
+        let writer = SigmfWriter::create(&stem, RATE, 101e6, "test").expect("writer");
         control
             .send(TimeMachineCommand::Capture(Box::new(writer)))
             .expect("capture");

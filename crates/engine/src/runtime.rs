@@ -7,6 +7,7 @@ mod downconvert;
 mod frontend;
 mod patches;
 pub(crate) mod retire;
+mod shift;
 mod spectrum;
 mod subbands;
 mod worker;
@@ -22,6 +23,7 @@ pub(crate) use channel::{
 pub(crate) use command::DspCommand;
 pub use frontend::DspMeta;
 pub(crate) use patches::DeviceRuntime;
+pub(crate) use shift::LaneShift;
 pub(crate) use spectrum::ScanPaceClaim;
 pub use spectrum::{BackgroundSpectrum, OverlapClaim, SpectrumSnapshot, SpectrumTap};
 pub(crate) use spectrum::{Watch, Watching, spectrum_size};

@@ -582,6 +582,7 @@ fn df_yaw_gate_fires_on_derived_rates() {
         sample_rate: RATE,
         center_hz: 433.92e6,
         lane_centers_hz: vec![433.92e6; 5],
+        shift_hz: 0.0,
         orientation: ArrayOrientation::Heading {
             mount_offset_deg: 0.0,
         },

@@ -28,6 +28,7 @@ pub(crate) struct Label {
     pub(crate) phase_ready: bool,
     pub(crate) gain_ready: bool,
     pub(crate) quality: CalQuality,
+    pub(crate) shifts: [f64; MAX_LANES],
 }
 
 pub(crate) struct StageJob {

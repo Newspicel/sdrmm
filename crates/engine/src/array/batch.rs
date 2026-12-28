@@ -41,6 +41,8 @@ pub(crate) struct BatchJob {
     correction_generation: Option<u32>,
     sample_rate: f64,
     skip_before: u64,
+    /// The centres to take on before these samples, so none is heard under the wrong ones.
+    retune: Option<RetuneFrame>,
 }
 
 impl BatchJob {
@@ -61,6 +63,7 @@ impl BatchJob {
             correction_generation: None,
             sample_rate: 0.0,
             skip_before: 0,
+            retune: None,
         }
     }
 
@@ -71,6 +74,7 @@ impl BatchJob {
         self.count = 0;
         self.skip_before = 0;
         self.gap_before = false;
+        self.retune = None;
     }
 
     fn start(&mut self, block: &ArrayBlock<'_>, correction: &CorrectionSet, gap: bool) {
@@ -107,6 +111,7 @@ impl BatchJob {
 pub(crate) struct RetuneFrame {
     pub(crate) sample_rate: f64,
     pub(crate) center_hz: f64,
+    pub(crate) shift_hz: f64,
     pub(crate) centers: [f64; MAX_LANES],
     pub(crate) lanes: usize,
     pub(crate) tier: Coherence,
@@ -120,6 +125,7 @@ impl RetuneFrame {
         Self {
             sample_rate: frame.sample_rate,
             center_hz: frame.center_hz,
+            shift_hz: frame.shift_hz,
             centers,
             lanes,
             tier: frame.tier,
@@ -129,7 +135,6 @@ impl RetuneFrame {
 
 pub(crate) enum BatchControl {
     Apply(Box<Params>),
-    Retune(RetuneFrame),
     Reset(ResetCause),
     Steer(Steer),
     Action(ProcessorAction),
@@ -151,6 +156,7 @@ pub(crate) struct BatchRunner {
     filling: Option<Box<BatchJob>>,
     batch: usize,
     pending_skip: u64,
+    pending_retune: Option<RetuneFrame>,
     gap: bool,
     stats: Arc<ProcessorStats>,
     worker: Supervised,
@@ -223,6 +229,7 @@ impl BatchRunner {
             filling: None,
             batch,
             pending_skip: 0,
+            pending_retune: None,
             gap: false,
             stats,
             worker,
@@ -269,6 +276,7 @@ impl BatchRunner {
                 job.unix_ns = block.unix_ns.saturating_add(span_ns(at, sample_rate));
                 job.sample_rate = sample_rate;
                 job.skip_before = std::mem::take(&mut self.pending_skip);
+                job.retune = self.pending_retune.take();
             }
             let take = (self.batch - job.count).min(len - at);
             for (lane, samples) in job.lanes.iter_mut().zip(block.lanes) {
@@ -304,6 +312,7 @@ impl BatchRunner {
             Ok(()) => self.wake(),
             Err(PushError::Full(mut job)) => {
                 self.pending_skip += job.skip_before;
+                self.pending_retune = self.pending_retune.take().or(job.retune.take());
                 self.drop_samples(job.count);
                 job.clear();
                 self.filling = Some(job);
@@ -320,6 +329,11 @@ impl BatchRunner {
     }
 
     pub(crate) fn skip(&mut self, samples: u64) {
+        self.submit_filling();
+        self.pending_skip += samples;
+    }
+
+    fn submit_filling(&mut self) {
         if let Some(job) = self.filling.take() {
             if job.count > 0 {
                 self.submit(job);
@@ -327,7 +341,6 @@ impl BatchRunner {
                 self.filling = Some(job);
             }
         }
-        self.pending_skip += samples;
     }
 
     fn send(&mut self, control: BatchControl) -> Option<BatchControl> {
@@ -350,8 +363,10 @@ impl BatchRunner {
         }
     }
 
+    /// The next job carries the new centres: a control could overtake jobs still waiting.
     pub(crate) fn retune(&mut self, frame: &LiveFrame) {
-        let _ = self.send(BatchControl::Retune(RetuneFrame::of(frame)));
+        self.submit_filling();
+        self.pending_retune = Some(RetuneFrame::of(frame));
     }
 
     pub(crate) fn reset(&mut self, cause: ResetCause) {
@@ -426,23 +441,6 @@ impl Worker {
     fn control(&mut self, control: BatchControl) {
         let result = match control {
             BatchControl::Apply(params) => self.processor.apply(&params),
-            BatchControl::Retune(retune) => {
-                self.frame.sample_rate = retune.sample_rate;
-                self.frame.center_hz = retune.center_hz;
-                self.frame.tier = retune.tier;
-                self.frame.lane_centers_hz.clear();
-                self.frame
-                    .lane_centers_hz
-                    .extend_from_slice(&retune.centers[..retune.lanes]);
-                let ctx = self.shape.ctx(&self.node, &self.frame);
-                let result = self.processor.retune(&ctx);
-                if result.is_err() {
-                    self.stats.rebuild.store(true, Ordering::Relaxed);
-                } else {
-                    self.processor.reset(ResetCause::Retuned);
-                }
-                Ok(())
-            }
             BatchControl::Reset(cause) => {
                 self.processor.reset(cause);
                 Ok(())
@@ -459,6 +457,24 @@ impl Worker {
         };
         if result.is_err() {
             self.stats.refused.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn retune(&mut self, retune: &RetuneFrame) {
+        self.frame.sample_rate = retune.sample_rate;
+        self.frame.center_hz = retune.center_hz;
+        self.frame.shift_hz = retune.shift_hz;
+        self.frame.tier = retune.tier;
+        self.frame.lane_centers_hz.clear();
+        self.frame
+            .lane_centers_hz
+            .extend_from_slice(&retune.centers[..retune.lanes]);
+        self.outputs.shift(retune.shift_hz);
+        let ctx = self.shape.ctx(&self.node, &self.frame);
+        if self.processor.retune(&ctx).is_err() {
+            self.stats.rebuild.store(true, Ordering::Relaxed);
+        } else {
+            self.processor.reset(ResetCause::Retuned);
         }
     }
 
@@ -481,6 +497,9 @@ impl Worker {
     fn job(&mut self, job: &BatchJob) {
         if job.skip_before > 0 {
             self.outputs.skip(job.skip_before);
+        }
+        if let Some(retune) = &job.retune {
+            self.retune(retune);
         }
         let mut view: [&[Complex<f32>]; MAX_LANES] = [&[]; MAX_LANES];
         for (slot, lane) in view.iter_mut().zip(&job.lanes) {

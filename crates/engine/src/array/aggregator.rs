@@ -18,6 +18,7 @@ use sdrmm_wire::{ArrayOrientation, CalPhase, ProcessorGate, SyncState};
 use super::{
     AggregatorEvent, CONTROL_EVENT_SLOTS, Command, LiveFrame, PoseSample, Retired,
     align::{AlignNotes, Aligner},
+    array_shift,
     board::StatusBoard,
     capture::{
         CAPTURE_MAX, CAPTURE_POOL, CalQuality, CaptureBuffers, CaptureJob, CaptureSlot,
@@ -283,6 +284,10 @@ pub(crate) struct Aggregator {
     dc: DcBank,
     hosts: HostList,
     frame: Box<LiveFrame>,
+    /// The frame as the hosts hear it now: they run behind the lanes, so behind their shifts too.
+    heard: LiveFrame,
+    shifts: [f64; MAX_LANES],
+    heard_shifts: [f64; MAX_LANES],
     board: Arc<StatusBoard>,
     commands: Consumer<Command>,
     io: AggregatorIo,
@@ -290,6 +295,7 @@ pub(crate) struct Aggregator {
     generation: u32,
     corrected_index: u64,
     record: Option<Box<RecordTap>>,
+    recorded_shifts: [f64; MAX_LANES],
     poses: PoseRing,
     notes: AlignNotes,
     timing: Timing,
@@ -318,6 +324,9 @@ impl Aggregator {
         stage: Option<CorrectionStage>,
     ) -> Self {
         let lanes = feeds.len().min(MAX_LANES);
+        for lane in &board.lanes {
+            lane.set_shift(0.0);
+        }
         Self {
             aligner: Aligner::new(feeds),
             windows: Windows::new(lanes, frame.sample_rate),
@@ -332,6 +341,7 @@ impl Aggregator {
             generation: 0,
             corrected_index: 0,
             record: None,
+            recorded_shifts: [0.0; MAX_LANES],
             poses: PoseRing::new(),
             notes: AlignNotes::new(),
             timing: Timing::new(),
@@ -344,6 +354,9 @@ impl Aggregator {
             clipped: 0,
             feed_losses: 0,
             priors: foreign_lanes(&frame),
+            heard: LiveFrame::clone(&frame),
+            shifts: [0.0; MAX_LANES],
+            heard_shifts: [0.0; MAX_LANES],
             frame,
             stage,
             stage_dropped: 0,
@@ -373,7 +386,7 @@ impl Aggregator {
                 Step::Idle
             }
         };
-        self.hosts.poll(self.frame.center_hz);
+        self.hosts.poll(self.heard.center_hz);
         self.reclaim_sinks();
         self.counters();
         step
@@ -441,6 +454,7 @@ impl Aggregator {
         self.notes.clear();
         self.forward_events();
         self.react(&seen);
+        self.follow_shifts(&seen);
         self.meter(count);
         self.record_block(count, index, &seen);
         if self.frame.dc_block {
@@ -486,6 +500,40 @@ impl Aggregator {
             self.bump_generation();
             self.discontinuity();
         }
+    }
+
+    /// A shift comes with a blank. One whose note was lost still ends what ran before it.
+    fn follow_shifts(&mut self, seen: &Observation) {
+        let shifts = self.aligner.shifts();
+        if shifts == self.shifts {
+            return;
+        }
+        self.shifts = shifts;
+        if !self.windows.blanking() && seen.blank_ended.is_none() {
+            self.discontinuity();
+        }
+    }
+
+    /// Moves the hosts to the centres the samples they get next were taken at.
+    fn hear(&mut self, shifts: [f64; MAX_LANES]) {
+        if shifts == self.heard_shifts {
+            return;
+        }
+        self.heard_shifts = shifts;
+        self.heard.shift(&self.frame, &shifts);
+        for (lane, by_hz) in self.board.lanes.iter().zip(shifts) {
+            lane.set_shift(by_hz);
+        }
+        self.hosts.retune(&self.heard);
+    }
+
+    fn lane_centers(&self) -> [f64; MAX_LANES] {
+        let mut centers = centers_of(&self.frame);
+        let lanes = self.frame.lanes();
+        for (center, shift) in centers[..lanes].iter_mut().zip(self.shifts) {
+            *center += shift;
+        }
+        centers
     }
 
     fn block_dc(&mut self, count: usize, index: u64) {
@@ -552,11 +600,17 @@ impl Aggregator {
     }
 
     fn record_block(&mut self, count: usize, index: u64, seen: &Observation) {
+        let centers = self.lane_centers();
         let Some(record) = self.record.as_mut() else {
             return;
         };
-        let mut notes = [RecordNote::Start { at: 0 }; 2];
+        let mut notes = [RecordNote::Start { at: 0 }; 3];
         let mut held = 0;
+        if self.recorded_shifts != self.shifts {
+            self.recorded_shifts = self.shifts;
+            notes[held] = RecordNote::Retuned { at: index, centers };
+            held += 1;
+        }
         if let Some(at) = seen.noise_began {
             notes[held] = RecordNote::NoiseOn { at };
             held += 1;
@@ -573,6 +627,7 @@ impl Aggregator {
         if !self.capture.armed() {
             return;
         }
+        let centers = self.lane_centers();
         let outcome = {
             let context = FillContext {
                 windows: &self.windows,
@@ -582,7 +637,7 @@ impl Aggregator {
                 generation: self.generation,
                 sample_rate: self.frame.sample_rate,
                 offsets: self.aligner.offsets(),
-                centers_hz: &self.frame.lane_centers_hz,
+                centers_hz: &centers[..self.frame.lanes()],
                 devices: &self.frame.devices,
             };
             let capture = &mut self.capture;
@@ -639,10 +694,11 @@ impl Aggregator {
             }
         }
         let transient = self.corrector.transient();
+        self.hear(self.shifts);
         let mut run = HostRun {
             hosts: &mut self.hosts,
             windows: &self.windows,
-            frame: &self.frame,
+            frame: &self.heard,
             board: &self.board,
             poses: &self.poses,
             timing: &self.timing,
@@ -685,6 +741,7 @@ impl Aggregator {
             phase_ready: self.phase_ready,
             gain_ready: self.gain_ready,
             quality: self.quality,
+            shifts: self.shifts,
         };
         let sent = match self.stage.as_mut() {
             Some(stage) => {
@@ -722,12 +779,13 @@ impl Aggregator {
             return;
         }
         let label = job.label();
+        self.hear(label.shifts);
         let mut gap_before = label.gap_before;
         let clock = self.clock();
         let mut run = HostRun {
             hosts: &mut self.hosts,
             windows: &self.windows,
-            frame: &self.frame,
+            frame: &self.heard,
             board: &self.board,
             poses: &self.poses,
             timing: &self.timing,
@@ -805,10 +863,13 @@ impl Aggregator {
                 self.discontinuity();
                 self.retire(Retired::Command(Command::LanesLost { slots }));
             }
-            Command::ReplaceHost { host } => match self.hosts.replace(host) {
-                Ok(Some(old)) | Err(old) => self.retire(Retired::Host(old)),
-                Ok(None) => {}
-            },
+            Command::ReplaceHost { host } => {
+                match self.hosts.replace(host) {
+                    Ok(Some(old)) | Err(old) => self.retire(Retired::Host(old)),
+                    Ok(None) => {}
+                }
+                self.hosts.follow(&self.heard);
+            }
             Command::RemoveHost { node } => {
                 if let Some(host) = self.hosts.remove(&node) {
                     self.retire(Retired::Host(host));
@@ -853,11 +914,16 @@ impl Aggregator {
             Command::Recalibrate => self.recalibrate(),
             Command::Record { writer } => self.swap_record(writer),
             Command::Pose { sample } => self.poses.push(sample),
-            Command::CommitDedicated { node, prepared } => {
+            Command::CommitDedicated {
+                node,
+                prepared,
+                tuned,
+            } => {
                 let left = match self.hosts.find_mut(&node) {
-                    Some(host) => host.commit(prepared).map(Retired::Runner),
+                    Some(host) => host.commit(prepared, tuned).map(Retired::Runner),
                     None => Some(Retired::Prepared(prepared)),
                 };
+                self.hosts.follow(&self.heard);
                 if let Some(left) = left {
                     self.retire(left);
                 }
@@ -883,6 +949,7 @@ impl Aggregator {
             self.priors = foreign_lanes(&frame);
         }
         let old = std::mem::replace(&mut self.frame, frame);
+        self.heard.shift(&self.frame, &self.heard_shifts);
         if rate_changed {
             self.windows.set_rate(self.frame.sample_rate);
             self.dc = DcBank::new(self.frame.sample_rate);
@@ -890,15 +957,16 @@ impl Aggregator {
         if rate_changed || !same_lanes {
             self.hosts.rebuild();
         } else if centers_changed {
-            self.hosts.retune(&self.frame);
+            self.hosts.retune(&self.heard);
         }
         if rate_changed || centers_changed {
             self.bump_generation();
             self.discontinuity();
+            let centers = self.lane_centers();
             if let Some(record) = self.record.as_mut() {
                 record.note(RecordNote::Retuned {
                     at: record.next().unwrap_or(0),
-                    centers: centers_of(&self.frame),
+                    centers,
                 });
             }
         }
@@ -927,7 +995,8 @@ impl Aggregator {
         if let Some(old) = old {
             self.retire(Retired::Record(old));
         }
-        let centers = centers_of(&self.frame);
+        let centers = self.lane_centers();
+        self.recorded_shifts = self.shifts;
         let offsets = offsets_of(self.aligner.offsets());
         if let Some(record) = self.record.as_mut() {
             let at = record.next().unwrap_or(0);
@@ -1005,6 +1074,7 @@ impl Aggregator {
         self.event(AggregatorEvent::Solved {
             id: solution.id,
             summary,
+            shift_hz: array_shift(&self.shifts[..self.frame.lanes()]),
         });
     }
 

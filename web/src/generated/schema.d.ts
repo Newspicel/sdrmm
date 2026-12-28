@@ -3929,6 +3929,8 @@ export interface components {
             device: components["schemas"]["DeviceInfo"];
             error?: string | null;
             fault?: components["schemas"]["DeviceFault"] | null;
+            /** @description The lanes heard off the centre they are set to, as while a recording that retuned plays. */
+            heard?: components["schemas"]["LaneCenter"][];
             held?: components["schemas"]["HeldLane"][];
             /** @description One hunt per decoder that is being hunted. */
             hunts?: components["schemas"]["HuntStatus"][];
@@ -4832,6 +4834,12 @@ export interface components {
         } | {
             /** @enum {string} */
             type: "picture";
+        };
+        LaneCenter: {
+            /** Format: double */
+            center_hz: number;
+            /** Format: int32 */
+            stream: number;
         };
         LaneLevel: {
             /** Format: float */

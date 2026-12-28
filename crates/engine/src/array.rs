@@ -206,6 +206,7 @@ pub(crate) enum Command {
     CommitDedicated {
         node: String,
         prepared: Prepared,
+        tuned: Tuned,
     },
     #[cfg(any(test, feature = "probe"))]
     Hold(Box<dyn FnOnce() + Send>),
@@ -226,6 +227,8 @@ pub(crate) struct LiveFrame {
     pub(crate) sample_rate: f64,
     pub(crate) center_hz: f64,
     pub(crate) lane_centers_hz: Vec<f64>,
+    /// How far above the array's tuning the centres here sit, while a recording that retuned plays.
+    pub(crate) shift_hz: f64,
     pub(crate) orientation: ArrayOrientation,
     pub(crate) tier: Coherence,
     pub(crate) keeps_phase: bool,
@@ -239,6 +242,42 @@ pub(crate) struct LiveFrame {
 impl LiveFrame {
     pub(crate) fn lanes(&self) -> usize {
         self.lane_centers_hz.len().min(MAX_LANES)
+    }
+
+    /// This frame as heard `shifts` above its lanes' centres.
+    pub(crate) fn shifted(&self, shifts: &[f64; MAX_LANES]) -> Self {
+        let mut heard = self.clone();
+        heard.shift(self, shifts);
+        heard
+    }
+
+    /// Takes on `nominal` heard `shifts` above its lanes' centres, without allocating while the
+    /// lanes stay as many.
+    pub(crate) fn shift(&mut self, nominal: &Self, shifts: &[f64; MAX_LANES]) {
+        let mut centers = std::mem::take(&mut self.lane_centers_hz);
+        centers.clear();
+        centers.extend(
+            nominal
+                .lane_centers_hz
+                .iter()
+                .zip(shifts)
+                .map(|(center, shift)| center + shift),
+        );
+        let shift_hz = array_shift(&shifts[..nominal.lanes()]);
+        *self = Self {
+            sample_rate: nominal.sample_rate,
+            center_hz: nominal.center_hz + shift_hz,
+            lane_centers_hz: centers,
+            shift_hz,
+            orientation: nominal.orientation,
+            tier: nominal.tier,
+            keeps_phase: nominal.keeps_phase,
+            needs_time: nominal.needs_time,
+            tuning: nominal.tuning,
+            dc_block: nominal.dc_block,
+            in_flight: nominal.in_flight,
+            devices: nominal.devices,
+        };
     }
 
     pub(crate) fn one_device(&self) -> bool {
@@ -257,6 +296,35 @@ impl LiveFrame {
             (self.in_flight as f64 * 1e9 / self.sample_rate).round() as i64
         } else {
             0
+        }
+    }
+}
+
+/// What an array's centre moves by when its lanes move by `shifts`: the middle of their span.
+pub(crate) fn array_shift(shifts: &[f64]) -> f64 {
+    let Some(first) = shifts.first() else {
+        return 0.0;
+    };
+    let (low, high) = shifts.iter().fold((*first, *first), |(low, high), shift| {
+        (low.min(*shift), high.max(*shift))
+    });
+    low + (high - low) / 2.0
+}
+
+/// The centres a processor was last built on or retuned to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Tuned {
+    center_hz: f64,
+    centers: [f64; MAX_LANES],
+}
+
+impl Tuned {
+    pub(crate) fn of(frame: &LiveFrame) -> Self {
+        let mut centers = [0.0; MAX_LANES];
+        centers[..frame.lanes()].copy_from_slice(&frame.lane_centers_hz[..frame.lanes()]);
+        Self {
+            center_hz: frame.center_hz,
+            centers,
         }
     }
 }
@@ -320,6 +388,7 @@ pub(crate) enum AggregatorEvent {
     Solved {
         id: u32,
         summary: SolveSummary,
+        shift_hz: f64,
     },
     SolveFailed {
         id: u32,

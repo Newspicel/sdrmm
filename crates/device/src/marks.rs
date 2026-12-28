@@ -5,11 +5,23 @@ use crate::{DeviceError, lock};
 pub const UNKNOWN_ERROR: u64 = u64::MAX;
 pub const MARK_SLOTS: usize = 16;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LaneMark {
-    NoiseSource { on: bool, in_flight: u64 },
-    Retuned { in_flight: u64 },
-    GainChanged { in_flight: u64 },
+    NoiseSource {
+        on: bool,
+        in_flight: u64,
+    },
+    Retuned {
+        in_flight: u64,
+    },
+    GainChanged {
+        in_flight: u64,
+    },
+    /// Samples from here on were taken `by_hz` above the centre the device reports, as when a
+    /// recording that retuned plays back.
+    Shifted {
+        by_hz: f64,
+    },
     Ended,
 }
 
@@ -29,7 +41,7 @@ pub enum GapScope {
     Device,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LaneEvent {
     Mark {
         at: u64,

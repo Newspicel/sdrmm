@@ -12,8 +12,8 @@ pub use playback::{FilePlayback, LOOP_SETTING};
 pub(crate) const DRIVER_ID: DeviceBackend = DeviceBackend::RECORDING;
 pub(crate) const BLOCK_SECS: f64 = 0.025;
 
-/// The center the samples playing now were recorded at. Playback stays on the first one, so
-/// only a recording that retunes shows it.
+/// The center the samples playing now were recorded at. The device reports the first one
+/// throughout, so only a recording that retunes shows it.
 pub(crate) fn recorded_center(center_hz: f64) -> Readout {
     Readout::number("recorded_center", "Recorded center", center_hz / 1e6, "MHz").decimals(4)
 }

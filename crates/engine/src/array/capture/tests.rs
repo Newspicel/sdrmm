@@ -106,6 +106,7 @@ fn a_noise_capture_waits_for_the_reference_window() {
         sample_rate: RATE,
         center_hz: 1e6,
         lane_centers_hz: vec![1e6],
+        shift_hz: 0.0,
         orientation: sdrmm_wire::ArrayOrientation::default(),
         tier: sdrmm_wire::Coherence::TimeSync,
         keeps_phase: false,

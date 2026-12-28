@@ -113,6 +113,9 @@ pub struct DeviceSet {
     pub playback: Option<PlaybackStatus>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub virtual_lanes: Vec<crate::array::VirtualLane>,
+    /// The lanes heard off the centre they are set to, as while a recording that retuned plays.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub heard: Vec<LaneCenter>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<crate::array::HeldLane>,
     /// What the radio is used for, narrowed to what it can do.
@@ -123,6 +126,34 @@ pub struct DeviceSet {
     pub uses: Vec<crate::RadioUse>,
     #[serde(default)]
     pub activity: crate::RadioActivity,
+}
+
+impl DeviceSet {
+    /// The centre the samples of `stream` sit at now, wherever the lane is set to.
+    #[must_use]
+    pub fn heard_center_hz(&self, stream: u32) -> Option<f64> {
+        self.heard
+            .iter()
+            .find(|lane| lane.stream == stream)
+            .map(|lane| lane.center_hz)
+            .or_else(|| {
+                self.virtual_lanes
+                    .iter()
+                    .find(|lane| lane.stream == stream)
+                    .map(|lane| lane.center_hz)
+            })
+            .or_else(|| {
+                self.settings
+                    .for_stream(stream, &self.capabilities.per_stream)
+                    .center_hz
+            })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct LaneCenter {
+    pub stream: u32,
+    pub center_hz: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -301,6 +332,8 @@ mod tests {
         let json = serde_json::to_value(&bare).expect("device set json");
         assert!(json.get("virtual_lanes").is_none());
         assert!(json.get("held").is_none());
+        assert!(json.get("heard").is_none());
+        assert_eq!(bare.heard_center_hz(0), None);
 
         let lanes = DeviceSet {
             virtual_lanes: vec![VirtualLane {
@@ -316,8 +349,18 @@ mod tests {
             }],
             ..bare
         };
+        assert_eq!(lanes.heard_center_hz(5), Some(433_920_000.0));
+        let lanes = DeviceSet {
+            heard: vec![LaneCenter {
+                stream: 5,
+                center_hz: 434_920_000.0,
+            }],
+            ..lanes
+        };
+        assert_eq!(lanes.heard_center_hz(5), Some(434_920_000.0));
         let json = serde_json::to_value(&lanes).expect("device set json");
         assert_eq!(json["virtual_lanes"][0]["stream"], 5);
+        assert_eq!(json["heard"][0]["center_hz"], 434_920_000.0);
         assert_eq!(json["held"][0]["array"], "array");
         let back: DeviceSet = serde_json::from_value(json).expect("device set back");
         assert_eq!(back, lanes);
